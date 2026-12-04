@@ -24,12 +24,17 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const (
 	toolLabel = "io.dravoip.tool"
 	toolName  = "g0run"
+	// maxContainers caps the running dravoip- containers on the host, anyone's.
+	maxContainers = 8
+	// runContainers is how many a G0a call keeps running at once.
+	runContainers = 5
 )
 
 // containerName is the fixed name of a G0a container.
@@ -44,8 +49,9 @@ func fixedNames(t topology.Topology, c Call) []string {
 	return out
 }
 
-// CheckClean refuses to start a run over leftovers of an earlier one. It
-// removes nothing; the error says what to run.
+// CheckClean refuses to start a run over leftovers of an earlier one, past
+// the host's container limit, or without the images. It removes nothing and
+// pulls nothing; the error says what to run.
 func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology, c Call) error {
 	var errs []error
 	cs, ns, err := rt.Owned(ctx, toolLabel+"="+toolName)
@@ -76,5 +82,37 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		errs = append(errs, errors.New(b.String()))
 	}
 
+	running, err := rt.Running(ctx)
+	if err != nil {
+		return err
+	}
+	if len(running)+runContainers > maxContainers {
+		errs = append(errs, fmt.Errorf("%d dravoip- containers are running and this run adds %d, over the limit of %d: %s",
+			len(running), runContainers, maxContainers, strings.Join(running, " ")))
+	}
+
+	for _, img := range []struct{ ref, fix string }{
+		{RTPengineImage, "hack/build-images.sh rtpengine"},
+		{PjsuaImage, "hack/build-images.sh pjsua"},
+		{kamailiocfg.Image, "podman pull " + kamailiocfg.Image},
+	} {
+		ok, err := rt.ImageExists(ctx, img.ref)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			errs = append(errs, fmt.Errorf("image %s is missing; run %s", img.ref, img.fix))
+			continue
+		}
+		if img.ref != PjsuaImage {
+			continue
+		}
+		// An older build without the label also predates the build-time checks.
+		if patch, err := rt.ImageLabel(ctx, img.ref, "dra-voip.upstream.patch"); err != nil {
+			return err
+		} else if patch == "" {
+			errs = append(errs, fmt.Errorf("image %s has no flush patch; rebuild it with %s", img.ref, img.fix))
+		}
+	}
 	return errors.Join(errs...)
 }

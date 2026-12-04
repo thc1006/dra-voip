@@ -21,16 +21,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// cleanHost is a fake host with nothing of ours left.
+// cleanHost is a fake host with the images present and nothing of ours left.
 func cleanHost(t *testing.T) *fake {
 	return newFake(t).
 		on("ps -a --filter label=io.dravoip.tool=g0run", fixed("", nil)).
 		on("network ls --filter label=io.dravoip.tool=g0run", fixed("", nil)).
 		on("network exists", fixed("", exit(1))).
-		on("container exists", fixed("", exit(1)))
+		on("container exists", fixed("", exit(1))).
+		on("ps --filter name=^dravoip-", fixed("", nil)).
+		on("image exists", fixed("", nil)).
+		on("image inspect --format {{index .Config.Labels \"dra-voip.upstream.patch\"}} "+PjsuaImage, fixed("wav_writer.c: flush\n", nil))
 }
 
 func noRemovals(t *testing.T, f *fake) {
@@ -88,4 +92,31 @@ func TestRefuseForeignName(t *testing.T) {
 	f := cleanHost(t).on("network exists dravoip-g0a", fixed("", nil))
 	wantErr(t, checkClean(t, f), "dravoip-g0a", "podman network rm dravoip-g0a")
 	noRemovals(t, f)
+}
+
+func TestMissingImage(t *testing.T) {
+	t.Run("rtpengine", func(t *testing.T) {
+		f := cleanHost(t).on("image exists "+RTPengineImage, fixed("", exit(1)))
+		wantErr(t, checkClean(t, f), "hack/build-images.sh rtpengine")
+	})
+	t.Run("pjsua without patch", func(t *testing.T) {
+		f := cleanHost(t).on("image inspect", fixed("\n", nil))
+		wantErr(t, checkClean(t, f), PjsuaImage, "flush patch", "hack/build-images.sh pjsua")
+	})
+	t.Run("kamailio", func(t *testing.T) {
+		f := cleanHost(t).on("image exists "+kamailiocfg.Image, fixed("", exit(1)))
+		wantErr(t, checkClean(t, f), "podman pull "+kamailiocfg.Image)
+	})
+}
+
+func TestTooManyContainers(t *testing.T) {
+	four := "dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\ndravoip-spike-z\n"
+	f := cleanHost(t).on("ps --filter name=^dravoip-", fixed(four, nil))
+	wantErr(t, checkClean(t, f), "dravoip-b2-w", "dravoip-b2-x", "dravoip-spike-y", "dravoip-spike-z")
+	noRemovals(t, f)
+
+	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed("dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\n", nil))
+	if err := checkClean(t, f); err != nil {
+		t.Errorf("3 running: %v", err)
+	}
 }
