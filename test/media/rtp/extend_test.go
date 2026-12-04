@@ -19,6 +19,7 @@ package rtp
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,6 +39,11 @@ func seqRun(seq0 uint16, ts0 uint32, at0 time.Time, n int) []Packet {
 		}
 	}
 	return pkts
+}
+
+// drop removes the packets at indexes from to to, inclusive.
+func drop(pkts []Packet, from, to int) []Packet {
+	return slices.Delete(slices.Clone(pkts), from, to+1)
 }
 
 // moveToEnd moves the packet with sequence number seq to the end, captured
@@ -132,15 +138,129 @@ func TestExtendSmallJump(t *testing.T) {
 	}
 }
 
+// With TestExtendSmallJump, pins the boundary at MAX_DROPOUT.
 func TestExtendBigJump(t *testing.T) {
-	for name, ts := range map[string]uint32{
-		"continuous timestamp":    9*160 + 3000*160,
-		"discontinuous timestamp": 9*160 + 777777,
+	for _, c := range []struct {
+		name string
+		ts   uint32
+		want Extended
+	}{
+		{"continuous timestamp", 9*160 + 3000*160, Extended{0, 4009}},
+		{"discontinuous timestamp", 9*160 + 777777, Extended{1, 4009}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := Extend(jumpAfter10(3000, ts), G0); !errors.Is(err, ErrUnestimable) {
-				t.Errorf("Extend = %v, want ErrUnestimable", err)
-			}
+		t.Run(c.name, func(t *testing.T) {
+			ext := mustExtend(t, jumpAfter10(3000, c.ts))
+			checkExt(t, ext, 10, c.want)
 		})
+	}
+}
+
+// The sender's capture misses 4000 packets.
+func TestExtendLongGap(t *testing.T) {
+	ext := mustExtend(t, drop(seqRun(1000, 0, t0, 4200), 100, 4099))
+	checkExt(t, ext, 99, Extended{0, 1099})
+	checkExt(t, ext, 100, Extended{0, 5100})
+	checkExt(t, ext, 199, Extended{0, 5199})
+}
+
+// The sender's capture misses 70000 packets, more than a cycle.
+func TestExtendLongGapWithWrap(t *testing.T) {
+	pkts := drop(seqRun(1000, 0, t0, 70200), 100, 70099)
+	if pkts[100].Seq != 5564 {
+		t.Fatalf("seq %d after the gap, want 5564", pkts[100].Seq)
+	}
+	ext := mustExtend(t, pkts)
+	checkExt(t, ext, 100, Extended{0, 71100})
+	checkExt(t, ext, 199, Extended{0, 71199})
+}
+
+// A.1 takes packets 100 and 150 late for big jumps.
+func TestExtendLateBeyondMisorder(t *testing.T) {
+	pkts := moveToEnd(moveToEnd(seqRun(5000, 0, t0, 201), 5100), 5050)
+	pkts = append(pkts, Packet{At: t0.Add(201 * 20 * time.Millisecond), Seq: 5201, Timestamp: 201 * 160})
+	ext := mustExtend(t, pkts)
+	checkExt(t, ext, 199, Extended{0, 5100})
+	checkExt(t, ext, 200, Extended{0, 5050})
+	checkExt(t, ext, 201, Extended{0, 5201})
+}
+
+func restart() []Packet {
+	return append(seqRun(1000, 0, t0, 100), seqRun(40000, 123456789, t0.Add(3*time.Second), 100)...)
+}
+
+func TestExtendRestart(t *testing.T) {
+	ext := mustExtend(t, restart())
+	checkExt(t, ext, 99, Extended{0, 1099})
+	checkExt(t, ext, 100, Extended{1, 40000})
+	checkExt(t, ext, 199, Extended{1, 40099})
+}
+
+// lateAcrossRestart returns restart() with 1099 captured after 40000.
+func lateAcrossRestart() []Packet {
+	s := restart()
+	late := s[99]
+	late.At = s[100].At.Add(time.Millisecond)
+	return slices.Concat(s[:99], []Packet{s[100], late}, s[101:])
+}
+
+// The late packet starts a segment of its own, and so does the next one.
+func TestExtendLateAcrossRestart(t *testing.T) {
+	ext := mustExtend(t, lateAcrossRestart())
+	checkExt(t, ext, 98, Extended{0, 1098})
+	checkExt(t, ext, 99, Extended{1, 40000})
+	checkExt(t, ext, 100, Extended{2, 1099})
+	checkExt(t, ext, 101, Extended{3, 40001})
+	checkExt(t, ext, 199, Extended{3, 40099})
+}
+
+// The sender's capture misses 65541 packets, a jump of a cycle plus 6.
+// Below 3000 the timestamp is not read, so the jump reads as 6, not 65542.
+func TestExtendCycleGapLooksSmall(t *testing.T) {
+	pkts := drop(seqRun(1000, 0, t0, 65800), 100, 65640)
+	if pkts[100].Seq != 1105 {
+		t.Fatalf("seq %d after the gap, want 1105", pkts[100].Seq)
+	}
+	checkExt(t, mustExtend(t, pkts), 100, Extended{0, 1105})
+}
+
+// cycleGapLooksLate returns packets whose capture misses 65436 packets
+// after sequence number 1099, a jump of a cycle minus 99.
+func cycleGapLooksLate() []Packet {
+	return drop(seqRun(1000, 0, t0, 65800), 100, 65535)
+}
+
+// A known limit, not desired behavior: after a jump of a cycle minus 99, A.1
+// takes the packets after it for late ones, and 1000 to 1099 are numbered
+// twice.
+func TestExtendCycleGapLooksLate(t *testing.T) {
+	pkts := cycleGapLooksLate()
+	if pkts[100].Seq != 1000 {
+		t.Fatalf("seq %d after the gap, want 1000", pkts[100].Seq)
+	}
+	ext := mustExtend(t, pkts)
+	checkExt(t, ext, 99, Extended{0, 1099})
+	checkExt(t, ext, 100, Extended{0, 1000})
+	checkExt(t, ext, 199, Extended{0, 1099})
+	checkExt(t, ext, 200, Extended{0, 1100})
+}
+
+// unestimable returns 100 packets and one whose timestamp says a cycle
+// passed while its capture time says none did.
+func unestimable() []Packet {
+	pkts := seqRun(1000, 0, t0, 100)
+	return append(pkts, Packet{
+		At:        pkts[99].At.Add(4001 * 20 * time.Millisecond),
+		Seq:       uint16((1000 + 70100) % 65536),
+		Timestamp: 70100 * 160,
+	})
+}
+
+func TestExtendUnestimable(t *testing.T) {
+	_, err := Extend(unestimable(), G0)
+	if !errors.Is(err, ErrUnestimable) {
+		t.Fatalf("Extend = %v, want ErrUnestimable", err)
+	}
+	if !strings.Contains(err.Error(), "timestamp 1, capture time 0") {
+		t.Errorf("error %q does not give both cycle counts", err)
 	}
 }

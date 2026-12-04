@@ -61,10 +61,20 @@ const (
 // as RFC 3550 A.1's update_seq extends them, without its probation and
 // without its restart on a jump of 3000 (MAX_DROPOUT) or more.
 //
+// A jump of 3000 or more is a gap if the RTP timestamp advanced by the same
+// number of packets, give or take whole cycles, and a restart that begins a
+// new segment otherwise. A gap whose cycle count the capture time
+// contradicts is ErrUnestimable. A packet late across a restart starts a
+// segment of its own, and so does the packet after it.
+//
 // Jumps below 3000 are taken as is, without reading the timestamp. A
 // restart landing within one goes unseen; landing fewer than 100
 // (MAX_MISORDER) behind the highest, it makes the old and new segments
-// share extended numbers.
+// share extended numbers. A jump (the advance in sequence number from the
+// highest) of whole cycles plus 0 to 2999 is counted as the remainder
+// alone. A jump of whole cycles minus 1 to 99 makes the packets after it
+// look late, so they share extended numbers with older packets and can
+// hide a loss.
 func Extend(pkts []Packet, c Clock) ([]Extended, error) {
 	if c.TSStep == 0 || c.Interval <= 0 {
 		return nil, fmt.Errorf("invalid clock %+v", c)
@@ -89,10 +99,50 @@ func Extend(pkts []Packet, c Clock) ([]Extended, error) {
 			out[i] = Extended{seg, high + int64(udelta) - 1<<16}
 			continue
 		default:
-			return nil, fmt.Errorf("%w: sequence number jumps by %d at packet %d; jumps of %d or more are not resolved",
-				ErrUnestimable, udelta, i, maxDropout)
+			k, ok := cycles(p, top, udelta, c)
+			if !ok {
+				seg, high, top = seg+1, int64(p.Seq), p
+				break
+			}
+			// Use capture time only to check k: it has half a cycle of slack.
+			nt := int64(p.At.Sub(top.At).Round(c.Interval) / c.Interval)
+			if kt := floorDiv(nt-int64(udelta)+1<<15, 1<<16); kt != k {
+				return nil, fmt.Errorf("%w: sequence number jumps by %d at packet %d; cycles passed by timestamp %d, capture time %d",
+					ErrUnestimable, udelta, i, k, kt)
+			}
+			ext := high + int64(udelta) + k<<16
+			if ext <= high {
+				out[i] = Extended{seg, ext}
+				continue
+			}
+			high, top = ext, p
 		}
 		out[i] = Extended{seg, high}
 	}
 	return out, nil
+}
+
+// cycles returns how many sequence number cycles a jump of udelta from top
+// to p spans by RTP timestamp, or false if the timestamp does not match the
+// jump in any cycle, which means the source restarted.
+func cycles(p, top Packet, udelta uint16, c Clock) (int64, bool) {
+	// Signed, so a late packet gives a negative count.
+	dts := int64(int32(p.Timestamp - top.Timestamp))
+	step := int64(c.TSStep)
+	if dts%step != 0 {
+		return 0, false
+	}
+	d := dts/step - int64(udelta)
+	if d%(1<<16) != 0 {
+		return 0, false
+	}
+	return d >> 16, true
+}
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && (a < 0) != (b < 0) {
+		q--
+	}
+	return q
 }
