@@ -134,3 +134,75 @@ func TestReassembleNoLast(t *testing.T) {
 		t.Errorf("%d datagrams, %+v", len(got), st)
 	}
 }
+
+// piece is the fragment of the IPv4 packet ip holding data bytes [off, end),
+// framed for Ethernet and seen at at.
+func piece(ip []byte, off, end int, mf bool, at time.Time) pkt {
+	f := append(slices.Clone(ip[:20]), ip[20+off:20+end]...)
+	binary.BigEndian.PutUint16(f[2:], uint16(len(f)))
+	binary.BigEndian.PutUint16(f[4:], 0x1234)
+	fo := uint16(off / 8)
+	if mf {
+		fo |= 0x2000
+	}
+	binary.BigEndian.PutUint16(f[6:], fo)
+	d := frame(layers.LinkTypeEthernet, etherIPv4, f)
+	return pkt{gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(d), Length: len(d)}, d}
+}
+
+// pieces cuts ip's data into consecutive fragments at the given offsets; the
+// one that reaches the end has no MF.
+func pieces(ip []byte, at time.Time, cuts ...int) []pkt {
+	var out []pkt
+	for i := 1; i < len(cuts); i++ {
+		out = append(out, piece(ip, cuts[i-1], cuts[i], cuts[i] < len(ip)-20, at))
+	}
+	return out
+}
+
+func TestReassemblePadding(t *testing.T) {
+	// With the UDP header the datagram is 1488 bytes, so the last fragment
+	// carries 8 and its frame is padded to 60 bytes.
+	payload := bigReply()[:1480]
+	pkts := fragPkts(t, layers.LinkTypeEthernet, payload, 1500, time.Unix(1, 0))
+	last := pkts[len(pkts)-1]
+	if len(last.data) != 60 {
+		t.Fatalf("last frame is %d bytes, want a padded 60", len(last.data))
+	}
+	// Padding bytes are unspecified; a copy with other padding, seen before
+	// the datagram completes, must still agree with the first.
+	other := pkt{last.ci, slices.Clone(last.data)}
+	for i := 14 + 28; i < 60; i++ {
+		other.data[i] = 0xaa
+	}
+	got, st := readFrags(t, []pkt{other, last, pkts[0]})
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, payload) || st.Reassembled != 1 || st.FragmentsDropped != 0 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+	// The UDP length hides the padding in the payload, so look at the end
+	// the last fragment sets.
+	re := newReassembler()
+	decode(nil, &Stats{}, re, layers.LinkTypeEthernet, last.ci, last.data, -1)
+	for _, g := range re.groups {
+		if g.total != 1488 {
+			t.Errorf("last fragment ends at %d, want 1488", g.total)
+		}
+	}
+}
+
+func TestReassembleFirstHeaderOptions(t *testing.T) {
+	ip := udp4(t, 25001, 5060, bigReply())
+	at := time.Unix(1, 0)
+	pkts := pieces(ip, at, 0, 1480, 2960, len(ip)-20)
+	// Only the first fragment carries an option, 4 bytes long.
+	f := pkts[0].data
+	opt := slices.Concat(f[:14+20], []byte{1, 1, 1, 0}, f[14+20:])
+	opt[14] = 0x46
+	binary.BigEndian.PutUint16(opt[14+2:], uint16(len(opt)-14))
+	pkts[0] = pkt{gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(opt), Length: len(opt)}, opt}
+	for name, order := range map[string][]pkt{"in order": pkts, "first last": {pkts[1], pkts[2], pkts[0]}} {
+		if got, st := readFrags(t, order); len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) {
+			t.Errorf("%s: %d datagrams, %+v", name, len(got), st)
+		}
+	}
+}

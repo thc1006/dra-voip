@@ -48,8 +48,8 @@ type reassembler struct {
 
 func newReassembler() *reassembler { return &reassembler{groups: map[fragKey]*fragGroup{}} }
 
-// add takes a fragment and returns the whole IPv4 packet once every byte from
-// 0 to the total length is there.
+// add takes a fragment, ip cut to its total length, and returns the whole
+// IPv4 packet once every byte from 0 to the total length is there.
 func (r *reassembler) add(ip []byte, ihl int) []byte {
 	k := fragKey{[4]byte(ip[12:16]), [4]byte(ip[16:20]), ip[9], binary.BigEndian.Uint16(ip[4:6])}
 	g := r.groups[k]
