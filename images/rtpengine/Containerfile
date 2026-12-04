@@ -28,6 +28,7 @@ ARG DEBIAN_SNAPSHOT
 ARG SECURITY_SNAPSHOT
 # Plain http: InRelease signatures guard integrity and the base has no CA
 # certificates. Valid-Until is ignored so the snapshot stays buildable.
+# snapshot.debian.org can rate-limit or return 503; retry 5 times, not apt's 3.
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && printf '%s\n' \
     'Types: deb' \
@@ -43,7 +44,8 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
     'Components: main' \
     'Check-Valid-Until: no' \
     'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
-    > /etc/apt/sources.list.d/snapshot.sources
+    > /etc/apt/sources.list.d/snapshot.sources \
+ && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80retries
 
 FROM apt AS build
 # Build packages from upstream's Dockerfile at the same tag, plus git.
