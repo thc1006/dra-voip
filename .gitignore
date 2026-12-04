@@ -1,0 +1,37 @@
+# Archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# Go build and test output
+/bin/
+/_output/
+*.test
+*.out
+coverage.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Test run artifacts
+/runs/
+*.pcap
+*.pcapng
+*.wav
+
+# Local environment and editors
+.env
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
