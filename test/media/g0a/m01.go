@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -32,17 +33,20 @@ import (
 
 // deps are what runM01 needs from outside; tests fake them.
 type deps struct {
-	rt *containers.Runtime
-	td Tcpdump
-	// logWait bounds the wait for a relay's or Kamailio's ready line.
-	logWait time.Duration
-	now     func() time.Time
+	rt          *containers.Runtime
+	td          Tcpdump
+	waitCallEnd func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error
+	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
+	// for a UA's prompt.
+	logWait, uaWait time.Duration
+	now             func() time.Time
 }
 
-// RunM01 starts the G0a relays and Kamailio for call c in dir, which must be
-// missing or empty, and tears everything down again, whatever failed.
+// RunM01 runs call c on the G0a topology in dir, which must be missing or
+// empty, and tears everything down again, whatever failed. It does not judge
+// the call.
 func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) error {
-	return runM01(ctx, deps{rt, td, 30 * time.Second, time.Now}, dir, runID, c)
+	return runM01(ctx, deps{rt, td, WaitCallEnd, 30 * time.Second, 20 * time.Second, time.Now}, dir, runID, c)
 }
 
 // runner is one run in progress.
@@ -55,6 +59,11 @@ type runner struct {
 
 func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) {
 	t := topology.G0a()
+	calleeArgs, err := CalleeArgs(t, c)
+	if err != nil {
+		return err
+	}
+	callerArgs, _ := CallerArgs(t, c) // same checks as above
 	if dir, err = filepath.Abs(dir); err != nil {
 		return err
 	}
@@ -71,7 +80,7 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 		err = errors.Join(err, down(ctx, r.session))
 		r.logf("done: %v", err)
 	}()
-	return r.run(ctx)
+	return r.run(ctx, c, callerArgs, calleeArgs)
 }
 
 func (r *runner) step(name string, err error) error {
@@ -83,7 +92,7 @@ func (r *runner) step(name string, err error) error {
 	return nil
 }
 
-func (r *runner) run(ctx context.Context) error {
+func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
 	t := r.t
 	if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
 		return err
@@ -123,7 +132,43 @@ func (r *runner) run(ctx context.Context) error {
 	if err := r.start(ctx, kam); err != nil {
 		return err
 	}
-	return r.step(kam.Name+" ready", waitLog(ctx, r.rt, kam.Name, "G0-READY", r.d.logWait))
+	if err := r.step(kam.Name+" ready", waitLog(ctx, r.rt, kam.Name, "G0-READY", r.d.logWait)); err != nil {
+		return err
+	}
+	for _, ua := range []struct {
+		name string
+		args []string
+	}{{c.Callee, calleeArgs}, {c.Caller, callerArgs}} {
+		u, _ := t.UA(ua.name) // checked by CallerArgs
+		s := uaSpec(t, r.dir, r.labels, u, ua.args)
+		r.logf("%s pjsua argv:\n\t%s", s.Name, strings.Join(ua.args, "\n\t"))
+		if err := r.start(ctx, s); err != nil {
+			return err
+		}
+		if err := r.step(s.Name+" ready", waitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
+			return err
+		}
+	}
+	caller, _ := t.UA(c.Caller)
+	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
+	err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), c.Duration+30*time.Second)
+	if err := r.step("call end", err); err != nil {
+		return err
+	}
+	var errs []error
+	for _, ua := range []string{c.Caller, c.Callee} {
+		n := containerName(t, ua)
+		code, err := quitUA(ctx, r.rt, n)
+		step := n + " quit"
+		if err == nil {
+			step = fmt.Sprintf("%s quit, exit %d", n, code)
+			if code != 0 {
+				err = fmt.Errorf("exited with %d", code)
+			}
+		}
+		errs = append(errs, r.step(step, err))
+	}
+	return errors.Join(errs...)
 }
 
 // start runs a container detached, recorded first so that down finds it

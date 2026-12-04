@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"context"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -77,7 +78,8 @@ func m01Host(t *testing.T) *fake {
 		on("network ls --filter label=io.dravoip.run=r1", fixed("", nil))
 }
 
-// m01Deps runs M01 against f with a fake tcpdump that plays a canned call.
+// m01Deps runs M01 against f with a fake tcpdump that plays a canned call
+// and a waitCallEnd that returns at once.
 func m01Deps(t *testing.T, f *fake) deps {
 	p := newPcapFile(t)
 	p.call()
@@ -97,7 +99,12 @@ func m01Deps(t *testing.T, f *fake) deps {
 				return syscall.Kill(pid, syscall.SIGINT)
 			},
 		},
+		waitCallEnd: func(context.Context, string, netip.AddrPort, time.Duration) error {
+			f.event("call ended")
+			return nil
+		},
 		logWait: time.Second,
+		uaWait:  time.Second,
 		now:     time.Now,
 	}
 }
@@ -133,6 +140,10 @@ func TestRunM01Order(t *testing.T) {
 		run("relay-1"), "network inspect --format {{.NetworkInterface}}", "capture start podman9",
 		run("relay-2"), "logs dravoip-g0a-relay-1", "logs dravoip-g0a-relay-2",
 		"run --rm --pull=never --name dravoip-g0a-kamailio-check", run("kamailio "), "logs dravoip-g0a-kamailio",
+		run("ua-b "), "exec dravoip-g0a-ua-b grep", "exec dravoip-g0a-ua-b sh -c kill -0",
+		run("ua-a "), "exec dravoip-g0a-ua-a grep", "call ended",
+		"exec dravoip-g0a-ua-a sh -c printf", "wait dravoip-g0a-ua-a",
+		"exec dravoip-g0a-ua-b sh -c printf", "wait dravoip-g0a-ua-b",
 		"capture stop", "rm -f", "network rm dravoip-g0a")
 	for _, call := range c {
 		if strings.HasPrefix(call, "run ") && !strings.Contains(call, " --label io.dravoip.run=r1 --label io.dravoip.tool=g0run ") {
@@ -145,6 +156,11 @@ func TestRunM01Order(t *testing.T) {
 	abs, _ := filepath.Abs(dir)
 	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-kamailio-check ",
 		"--network none", "-v "+abs+"/kamailio:/cfg:ro", "-w /cfg", " -c -f /cfg/g0.cfg")
+	argvHas(t, c, run("ua-a "), "--ip 10.77.10.21", "--userns=keep-id:uid=10001,gid=10001",
+		"--tmpfs /run/pjsua:rw,size=256m,mode=1777", "-v "+abs+"/ua-a/out:/out", "-v "+abs+"/ua-a/in:/in:ro")
+	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "dravoip-g0a-ua-a quit, exit 0: ok") {
+		t.Errorf("g0run.log has no exit code for ua-a:\n%s", b)
+	}
 }
 
 // argvHas fails unless the first call starting with prefix has every part.
@@ -171,6 +187,42 @@ func TestRunM01KamailioNotReady(t *testing.T) {
 		t.Error("a UA was started without Kamailio")
 	}
 	callsInOrder(t, c, "capture stop", "rm -f", "network rm dravoip-g0a")
+}
+
+func TestRunM01UAExit(t *testing.T) {
+	f := m01Host(t).on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
+	dir := runDir(t)
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), dir, "r1", m01), "dravoip-g0a-ua-b", "137")
+	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "dravoip-g0a-ua-b quit, exit 137: exited with 137") {
+		t.Errorf("g0run.log has no exit code for ua-b:\n%s", b)
+	}
+}
+
+func TestRunM01LogsArgv(t *testing.T) {
+	dir := runDir(t)
+	if err := runM01(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "g0run.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	callee, _ := CalleeArgs(topology.G0a(), m01)
+	caller, _ := CallerArgs(topology.G0a(), m01)
+	for name, want := range map[string][]string{"dravoip-g0a-ua-b": callee, "dravoip-g0a-ua-a": caller} {
+		_, after, ok := strings.Cut(string(b), name+" pjsua argv:\n")
+		var got []string
+		for l := range strings.Lines(after) {
+			arg, ok := strings.CutPrefix(strings.TrimSuffix(l, "\n"), "\t")
+			if !ok {
+				break
+			}
+			got = append(got, arg)
+		}
+		if !ok || !slices.Equal(got, want) {
+			t.Errorf("%s argv in g0run.log:\n got %q\nwant %q", name, got, want)
+		}
+	}
 }
 
 func TestContainerSpecs(t *testing.T) {
