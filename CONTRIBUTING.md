@@ -8,8 +8,7 @@ DCO for that commit. Git writes the trailer from your configured name and email 
 commit with `git commit -s`.
 
 On every pull request, the `dco` job in `.github/workflows/ci.yml` checks each commit of the
-pull request with the copy of `hack/verify-dco.sh` on the default branch. Until the default
-branch has that script, the check runs the pull request's own copy. A commit fails the
+pull request with the copy of `hack/verify-dco.sh` on the default branch. A commit fails the
 check if it has no `Signed-off-by` trailer whose email matches the commit's author email.
 A merge commit needs no sign-off when it holds exactly what git produces by merging its two
 parents without conflicts. A merge that resolves a conflict or adds other changes needs

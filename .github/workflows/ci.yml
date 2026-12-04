@@ -327,11 +327,9 @@ jobs:
             echo "::error::Cannot resolve the default branch $base."
             exit 1
           fi
-          if git cat-file -e "$base:hack/verify-dco.sh" 2>/dev/null; then
-            git show "$base:hack/verify-dco.sh" >"$script"
-          else
-            echo "::warning::The default branch has no hack/verify-dco.sh yet; running the copy from this pull request."
-            cp hack/verify-dco.sh "$script"
+          if ! git show "$base:hack/verify-dco.sh" >"$script"; then
+            echo "::error::The default branch has no hack/verify-dco.sh."
+            exit 1
           fi
           token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
           echo "::stop-commands::$token"
