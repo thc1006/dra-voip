@@ -1,0 +1,94 @@
+name: Failing acceptance case
+description: An acceptance case did not pass on the main branch.
+labels: ["needs-triage", "kind/failing-test"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a case whose verdict on main is FAIL or INVALID. A case that the environment cannot run is filed with the feature request form instead, and triage adds area/lab and blocked/environment. If the case already has an open issue, please add the new evidence there. Report security problems privately, as SECURITY.md describes.
+  - type: input
+    id: case
+    attributes:
+      label: Case
+      description: The case ID from docs/acceptance.md, for example M04 or D11-G1.
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Stage
+      options:
+        - G1
+        - G2
+        - G3
+        - G4
+    validations:
+      required: true
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Verdict
+      options:
+        - FAIL (project)
+        - FAIL (upstream)
+        - INVALID
+    validations:
+      required: true
+  - type: textarea
+    id: since
+    attributes:
+      label: Failing since
+      description: The commit, run ID and date of the first run that did not pass.
+    validations:
+      required: true
+  - type: input
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Link to the evidence bundle of the run.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: The required observation of the case.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed result
+      description: What the run recorded instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: cause
+    attributes:
+      label: Cause
+      options:
+        - Unknown
+        - This project
+        - Upstream
+        - Environment
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: upstream
+    attributes:
+      label: Upstream issue
+      description: Link to the upstream issue, if there is one.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and versions
+      description: Component versions and image digests from run.json, the kernel, and the Kubernetes and containerd versions.
+      render: text
+    validations:
+      required: true
