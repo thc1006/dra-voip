@@ -37,7 +37,8 @@ type sipPacket struct {
 	m        sipmsg.Message
 }
 
-var sipCheckNames = []string{"sip caller user", "sip offer to callee", "sip answer to caller"}
+var sipCheckNames = []string{"sip caller user", "sip offer to callee", "sip answer to caller",
+	"sip bye answered", "sip no failure response", "sip no early body"}
 
 // CheckSIP finds call c by the Call-ID of the caller's first INVITE to
 // Kamailio and checks that the SDP both UAs got points at the relay of the
@@ -79,7 +80,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		return legs, checks
 	}
 
-	var offer, answer *sipPacket
+	var offer, answer, byeOK, failure, early *sipPacket
 	for i := range call {
 		p := &call[i]
 		m, toCaller := p.m, p.dst == callerSIP
@@ -91,6 +92,12 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		case !toCaller || m.IsRequest:
 		case m.CSeqMethod == "INVITE" && m.Status == 200 && answer == nil:
 			answer = p
+		case m.CSeqMethod == "BYE" && m.Status == 200:
+			byeOK = p
+		case m.CSeqMethod == "INVITE" && m.Status >= 300 && failure == nil:
+			failure = p
+		case m.CSeqMethod == "INVITE" && m.Status < 200 && len(m.Body) > 0 && early == nil:
+			early = p
 		}
 	}
 	legs.Caller, _ = sdpAddr(invite.m)
@@ -105,7 +112,24 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		{Name: sipCheckNames[0], Err: userErr},
 		{Name: sipCheckNames[1], Err: offerErr},
 		{Name: sipCheckNames[2], Err: answerErr},
+		{Name: sipCheckNames[3], Err: present(byeOK, "no 200 for the caller's BYE")},
+		{Name: sipCheckNames[4], Err: absent(failure, "the caller got %d to its INVITE")},
+		{Name: sipCheckNames[5], Err: absent(early, "the caller got a %d with a body")},
 	}
+}
+
+func present(p *sipPacket, msg string) error {
+	if p == nil {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func absent(p *sipPacket, format string) error {
+	if p != nil {
+		return fmt.Errorf(format, p.m.Status)
+	}
+	return nil
 }
 
 func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {

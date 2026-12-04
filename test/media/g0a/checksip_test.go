@@ -145,6 +145,11 @@ func TestCheckSIPOtherCall(t *testing.T) {
 	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepInviteB, other)); len(f) > 0 {
 		t.Errorf("failed: %v", f)
 	}
+	// And a failure response of another call reaches the caller.
+	busy := sipStep{sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c2", "ua-a", "")}
+	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepOKToA, busy)); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
 }
 
 func TestCheckSIPNoInvite(t *testing.T) {
@@ -152,4 +157,21 @@ func TestCheckSIPNoInvite(t *testing.T) {
 	if f["sip caller user"] == nil || f["sip offer to callee"] == nil || f["sip answer to caller"] == nil {
 		t.Errorf("failed %v, want every check failed", f)
 	}
+}
+
+func TestCheckSIPNoByeResponse(t *testing.T) {
+	_, f := checkSIP(t, sipSteps()[:len(sipSteps())-1])
+	wantFailed(t, f, "sip bye answered")
+}
+
+func TestCheckSIPRejected(t *testing.T) {
+	s := slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")})
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip no failure response", "486")
+}
+
+func TestCheckSIPEarlySDP(t *testing.T) {
+	s := slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, sipMsg("SIP/2.0 183 Session Progress", "1 INVITE", "c1", "ua-a", sdp("10.77.10.11", 20002))})
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip no early body", "183")
 }
