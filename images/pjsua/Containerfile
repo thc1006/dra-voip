@@ -12,7 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# pjsua from pjproject 2.18 with the default configure, run by pjsua-wrapper.
+# pjsua from pjproject 2.18 with the default configure and a two-line patch
+# that flushes the recorder, run by pjsua-wrapper.
 # Build with hack/build-images.sh pjsua.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -57,6 +58,26 @@ RUN git init -q \
  && git fetch -q --depth 1 https://github.com/pjsip/pjproject.git "refs/tags/${PJ_VERSION}" \
  && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "${PJ_COMMIT}" \
  && git checkout -q FETCH_HEAD
+
+# The recorder never flushes stdio, so a reader polling the WAV size sees it
+# move in 4096-byte steps and miss one batch in 16; flush after each batch.
+RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; \
+    git show "HEAD:$f" | awk \
+      '/^static pj_status_t flush_buffer\(/ { defs++; body = 1 }; \
+       { print }; \
+       body && /pj_file_write\(/ { calls++; \
+         if (/^ +status = pj_file_write\(.*\);$/) { n++; \
+           print "    if (status == PJ_SUCCESS)"; \
+           print "        status = pj_file_flush(fport->fd);" } }; \
+       body && /^}/ { body = 0 }; \
+       END { if (defs != 1 || calls != 1 || n != 1) { \
+         printf "wav_writer.c: %d flush_buffer, %d pj_file_write in it, %d patched\n", \
+           defs, calls, n > "/dev/stderr"; \
+         exit 1 } }' \
+      > "$f.new"; \
+    mv "$f.new" "$f"; \
+    test "$(git diff --numstat | tr '\t' ' ')" = "2 0 $f"; \
+    git diff
 
 COPY config_site.h /src/config_site.h
 ARG JOBS=8
@@ -105,7 +126,8 @@ LABEL dra-voip.base="${BASE}" \
       dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
       dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
       dra-voip.upstream.version="${PJ_VERSION}" \
-      dra-voip.upstream.commit="${PJ_COMMIT}"
+      dra-voip.upstream.commit="${PJ_COMMIT}" \
+      dra-voip.upstream.patch="wav_writer.c: pj_file_flush after each batch"
 COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
 COPY pjsua-wrapper.sh /usr/local/bin/pjsua-wrapper
 # pjsua links only glibc (libc, libm), which the base has.

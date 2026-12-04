@@ -86,13 +86,14 @@ json_str() {
 # record NAME writes the build inputs of the built image. Each value is read
 # first, so a failed lookup stops the script instead of writing an empty one.
 record() {
-  local image=localhost/dra-voip/$1:${tags[$1]} id base deb sec ver commit
+  local image=localhost/dra-voip/$1:${tags[$1]} id base deb sec ver commit patch
   id=$("$runtime" image inspect --format '{{.Id}}' "$image")
   base=$(label "$image" base)
   deb=$(label "$image" apt-snapshot.debian)
   sec=$(label "$image" apt-snapshot.debian-security)
   ver=$(label "$image" upstream.version)
   commit=$(label "$image" upstream.commit)
+  patch=$(label "$image" upstream.patch)
   cat >"$out/$1.json" <<EOF
 {
   "image": "$image",
@@ -104,7 +105,8 @@ record() {
   },
   "upstream": {
     "version": $(json_str "$ver"),
-    "commit": $(json_str "$commit")
+    "commit": $(json_str "$commit"),
+    "patch": $(json_str "$patch")
   }
 }
 EOF
