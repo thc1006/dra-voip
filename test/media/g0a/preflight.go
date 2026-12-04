@@ -30,6 +30,7 @@ import (
 
 const (
 	toolLabel = "io.dravoip.tool"
+	runLabel  = "io.dravoip.run"
 	toolName  = "g0run"
 	// maxContainers caps the running dravoip- containers on the host, anyone's.
 	maxContainers = 8
