@@ -1,0 +1,104 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package containers
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+	"strings"
+)
+
+// NetworkCreate creates an internal network, one with no route out.
+func (r *Runtime) NetworkCreate(ctx context.Context, name string, subnet netip.Prefix, labels map[string]string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	args := []string{"network", "create", "--internal", "--subnet", subnet.String()}
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		args = append(args, "--label", k+"="+labels[k])
+	}
+	_, _, err := r.run(ctx, append(args, name)...)
+	return err
+}
+
+// NetworkInterface returns the host bridge of a network. Rootless podman
+// creates it when the first container joins.
+func (r *Runtime) NetworkInterface(ctx context.Context, name string) (string, error) {
+	br, err := r.inspect(ctx, "network", name, "{{.NetworkInterface}}")
+	if err == nil && br == "" {
+		err = fmt.Errorf("network %s has no bridge interface", name)
+	}
+	return br, err
+}
+
+// NetworkRemove removes a network.
+func (r *Runtime) NetworkRemove(ctx context.Context, name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	_, _, err := r.run(ctx, "network", "rm", name)
+	return err
+}
+
+// NetworkExists reports whether a network exists.
+func (r *Runtime) NetworkExists(ctx context.Context, name string) (bool, error) {
+	return r.exists(ctx, "network", "exists", name)
+}
+
+// NetworkLabel returns a network's label, or "" when it is unset.
+func (r *Runtime) NetworkLabel(ctx context.Context, name, key string) (string, error) {
+	return r.inspect(ctx, "network", name, `{{index .Labels "`+key+`"}}`)
+}
+
+// Owned lists the containers, running or not, and the networks that carry
+// label, which is key=value.
+func (r *Runtime) Owned(ctx context.Context, label string) (containers, networks []string, err error) {
+	containers, err = r.names(ctx, "ps", "-a", "--filter", "label="+label, "--format", "{{.Names}}")
+	if err != nil {
+		return nil, nil, err
+	}
+	networks, err = r.names(ctx, "network", "ls", "--filter", "label="+label, "--format", "{{.Name}}")
+	if err != nil {
+		return nil, nil, err
+	}
+	return containers, networks, nil
+}
+
+// Running lists the running containers named dravoip-*, whoever started them.
+func (r *Runtime) Running(ctx context.Context) ([]string, error) {
+	return r.names(ctx, "ps", "--filter", "name=^"+Prefix, "--format", "{{.Names}}")
+}
+
+// names returns the sorted output lines that start with Prefix; podman's
+// filters alone are not trusted to keep other names out.
+func (r *Runtime) names(ctx context.Context, args ...string) ([]string, error) {
+	out, _, err := r.run(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for l := range strings.FieldsSeq(string(out)) {
+		if strings.HasPrefix(l, Prefix) {
+			names = append(names, l)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
