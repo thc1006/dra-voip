@@ -18,11 +18,15 @@ package g0a
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -32,10 +36,13 @@ import (
 // by then, so every fake installs its trap before it.
 const listening = `echo "tcpdump: listening on fake0, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;`
 
-// fakeTcpdump runs script with sh in place of tcpdump; the bridge is $1.
-func fakeTcpdump(script string) Tcpdump {
+// fakeTcpdump runs script with sh in place of tcpdump; the bridge is $1 and
+// args follow from $2, so paths never become shell text.
+func fakeTcpdump(script string, args ...string) Tcpdump {
 	return Tcpdump{
-		Command:   func(bridge string) *exec.Cmd { return exec.Command("sh", "-c", script, "sh", bridge) },
+		Command: func(bridge string) *exec.Cmd {
+			return exec.Command("sh", append([]string{"-c", script, "sh", bridge}, args...)...)
+		},
 		Interrupt: func(pid int) error { return syscall.Kill(pid, syscall.SIGINT) },
 	}
 }
@@ -99,4 +106,138 @@ func TestCaptureDropsUnknown(t *testing.T) {
 	if err != nil || res.DropsKnown {
 		t.Errorf("Stop = %+v, %v; want drops unknown", res, err)
 	}
+}
+
+func TestCaptureOwnGroup(t *testing.T) {
+	// A Ctrl-C goes to the terminal's foreground group, which is ours.
+	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgid, err := syscall.Getpgid(c.PID())
+	if err != nil || pgid == syscall.Getpgrp() {
+		t.Errorf("capture in process group %d (%v), the test's is %d", pgid, err, syscall.Getpgrp())
+	}
+	if _, err := c.Stop(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCaptureSurvivor(t *testing.T) {
+	// The printed pid is a child that ignores SIGINT and outlives the wrapper.
+	// The pid is printed only once the child ignores SIGINT.
+	ready := filepath.Join(t.TempDir(), "ready")
+	td := fakeTcpdump(`(trap '' INT; : > "$2"; exec sleep 3) >/dev/null 2>&1 &
+		while [ ! -e "$2" ]; do sleep 0.01; done; echo "pid $!" >&2;`+listening+`sleep 0.3`, ready)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(c.PID(), syscall.SIGKILL) })
+	if _, err := c.Stop(); err == nil || !strings.Contains(err.Error(), "still exists") {
+		t.Errorf("Stop error = %v, want tcpdump still exists", err)
+	}
+}
+
+func TestCaptureExitedAnyway(t *testing.T) {
+	// tcpdump ends on its own, say on a Ctrl-C, as the interrupt fails.
+	td := fakeTcpdump(`echo "pid $$" >&2;` + listening + `sleep 0.2; echo "0 packets dropped by kernel" >&2`)
+	td.Interrupt = func(int) error { return errors.New("kill: no such process") }
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := c.Stop(); err != nil || !res.DropsKnown {
+		t.Errorf("Stop = %+v, %v", res, err)
+	}
+}
+
+func TestCaptureStopUnknownPID(t *testing.T) {
+	// 0 is what a capture whose pid line never came holds; 1 is no valid one.
+	for _, pid := range []int{0, 1} {
+		var sent []int
+		c := &Capture{pid: pid, done: make(chan struct{}), interrupt: func(p int) error { sent = append(sent, p); return nil }}
+		start := time.Now()
+		if _, err := c.Stop(); err == nil || len(sent) > 0 || time.Since(start) > time.Second {
+			t.Errorf("pid %d: Stop = %v after signaling %v in %v; want an error at once and no signal", pid, err, sent, time.Since(start))
+		}
+	}
+}
+
+func TestSignalable(t *testing.T) {
+	for pid, ok := range map[int]bool{0: false, -1: false, 1234: true, -1234: true} {
+		if err := signalable(pid); (err == nil) != ok {
+			t.Errorf("signalable(%d) = %v", pid, err)
+		}
+	}
+	// Guarded before podman runs, and bounded in time.
+	if err := podmanKill("true", time.Second)(0); err == nil {
+		t.Error("podmanKill(0) passed")
+	}
+	if err := podmanKill("true", time.Second)(1234); err != nil {
+		t.Error(err)
+	}
+	hung := filepath.Join(t.TempDir(), "podman")
+	if err := os.WriteFile(hung, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := podmanKill(hung, 100*time.Millisecond)(1234); err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("podmanKill on a hung podman = %v after %v", err, time.Since(start))
+	}
+}
+
+// childPID returns a script that starts child in the background, as podman
+// unshare runs its command in a child, and waits until child has written its
+// pid; the script takes args as $2 and $3. sh ignores SIGINT in background
+// jobs; env restores it, as a real child has it.
+func childPID(t *testing.T, child string) (script string, args []string, pid func() int) {
+	dir := t.TempDir()
+	f, sh := filepath.Join(dir, "pid"), filepath.Join(dir, "child.sh")
+	if err := os.WriteFile(sh, []byte("echo $$ > \"$1\"\n"+child+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script = `env --default-signal=INT sh "$3" "$2" & while [ ! -s "$2" ]; do sleep 0.01; done; `
+	return script, []string{f, sh}, func() int {
+		b, err := os.ReadFile(f)
+		n, err2 := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil || err2 != nil {
+			t.Fatal(err, err2)
+		}
+		return n
+	}
+}
+
+func TestCaptureCanceled(t *testing.T) {
+	// The pid line comes late, so it is unknown when the context ends.
+	script, args, pid := childPID(t, `sleep 0.5; echo "pid $$" >&2; exec sleep 30`)
+	var mu sync.Mutex
+	var cmd *exec.Cmd
+	var sent []int
+	td := Tcpdump{
+		Command: func(bridge string) *exec.Cmd {
+			mu.Lock()
+			defer mu.Unlock()
+			cmd = exec.Command("sh", append([]string{"-c", script + "wait", "sh", bridge}, args...)...)
+			return cmd
+		},
+		Interrupt: func(p int) error {
+			mu.Lock()
+			sent = append(sent, p)
+			mu.Unlock()
+			return syscall.Kill(p, syscall.SIGINT)
+		},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if c, err := td.Start(ctx, "fake0", captureDir(t)); c != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Start = %v, %v", c, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []int{-cmd.Process.Pid}; !slices.Equal(sent, want) {
+		t.Errorf("signaled %v, want only the wrapper's group %v", sent, want)
+	}
+	gone(t, pid())
 }
