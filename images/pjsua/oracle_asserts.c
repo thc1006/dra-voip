@@ -69,6 +69,11 @@ limitations under the License.
 #error "PJMEDIA_WSOLA_MAX_EXPAND_MSEC must be 80"
 #endif
 
+/* The cap needs PLC fading; the delay buffer's WSOLA never fades, so it has no cap. */
+#if !defined(PJMEDIA_WSOLA_PLC_NO_FADING) || PJMEDIA_WSOLA_PLC_NO_FADING != 0
+#error "PJMEDIA_WSOLA_PLC_NO_FADING must be 0"
+#endif
+
 #if !defined(PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND) || PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND != 2
 #error "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND must be 2"
 #endif

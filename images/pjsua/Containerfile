@@ -127,6 +127,7 @@ RUN set -eu; cc=$(cat /src/cc); echo "$cc"; \
       PJSUA_DEFAULT_AUDIO_FRAME_PTIME=10 \
       PJMEDIA_WSOLA_DELAY_MSEC=10 \
       PJMEDIA_WSOLA_MAX_EXPAND_MSEC=100 \
+      PJMEDIA_WSOLA_PLC_NO_FADING=1 \
       PJMEDIA_CONF_BACKEND=PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND; \
     do \
       if $cc "-D$kv" -c /src/oracle_asserts.c -o /dev/null 2>/src/err; then \
