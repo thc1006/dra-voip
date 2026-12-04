@@ -258,8 +258,8 @@ func TestFragment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Fragments != 1 {
-		t.Errorf("Fragments = %d, want 1", st.Fragments)
+	if st.Fragments != 1 || st.FragmentsDropped != 1 {
+		t.Errorf("Fragments = %d, FragmentsDropped = %d, want 1 and 1", st.Fragments, st.FragmentsDropped)
 	}
 	if len(got) != 3 {
 		t.Errorf("got %d UDP packets, want 3", len(got))

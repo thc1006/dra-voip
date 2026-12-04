@@ -36,7 +36,8 @@ var ErrNoDataYet = errors.New("capture: no complete pcap header yet")
 // ReadUDPFrom reads the pcap records from byte offset off on, where off is 0
 // or the next of an earlier call, for a file that is still being written.
 // next is the end of the last complete record; a record cut short is left for
-// the next call and sets Stats.IncompleteTail. pcapng is not supported.
+// the next call and sets Stats.IncompleteTail. Fragments split across calls
+// count as dropped. pcapng is not supported.
 func ReadUDPFrom(path string, off int64) (udps []UDP, st Stats, next int64, err error) {
 	f, err := os.Open(path)
 	if err != nil {
