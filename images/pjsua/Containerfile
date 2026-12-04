@@ -89,6 +89,25 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
  && cp pjsip-apps/bin/pjsua-* /usr/local/bin/pjsua \
  && make -s -f build.mak --eval='cflags: ; @echo $(PJ_CC) $(PJ_CFLAGS)' cflags > /src/cc
 
+# Every recorder batch must reach the tmpfs when written. The same check
+# linked with the unpatched wav_writer.c must find a wrong size (exit 1),
+# so a patch that does nothing fails the build.
+COPY wav_flush_check.c /src/wav_flush_check.c
+RUN set -eu; cc=$(cat /src/cc); \
+    ld=$(make -s -f build.mak --eval='ld: ; @echo $(PJ_LDFLAGS) $(PJ_LDLIBS)' ld); \
+    test "$(stat -f -c %T /dev/shm)" = tmpfs; \
+    $cc /src/wav_flush_check.c -o /src/check $ld; \
+    /src/check /dev/shm/patched.wav; \
+    git show HEAD:pjmedia/src/pjmedia/wav_writer.c > /src/wav_writer.upstream.c; \
+    $cc -c /src/wav_writer.upstream.c -o /src/wav_writer.upstream.o; \
+    $cc /src/wav_flush_check.c /src/wav_writer.upstream.o -o /src/check.upstream $ld; \
+    rc=0; /src/check.upstream /dev/shm/upstream.wav 2>/src/err || rc=$?; \
+    head -n 3 /src/err; \
+    if [ "$rc" != 1 ]; then \
+      echo "unpatched wav_writer.c: check exited $rc, want 1" >&2; exit 1; \
+    fi; \
+    rm /dev/shm/patched.wav /dev/shm/upstream.wav
+
 # The checks must compile cleanly with pjproject's own flags, and each one
 # must reject a wrong value of its macro by name. "if" instead of "!":
 # errexit ignores a failing "!" command.
