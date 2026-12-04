@@ -1,0 +1,96 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+// reply answers one podman call.
+type reply func(args []string) (stdout, stderr string, err error)
+
+// fixed answers every matching call the same way.
+func fixed(stdout string, err error) reply {
+	return func([]string) (string, string, error) { return stdout, "", err }
+}
+
+// exit is podman exiting with code.
+func exit(code int) error {
+	return &containers.ExitError{Code: code, Stderr: fmt.Sprintf("exit %d", code)}
+}
+
+type rule struct {
+	prefix string
+	reply  reply
+}
+
+// fake is a podman that answers by argv prefix and logs each call in order.
+// A call no rule matches fails the test, so a missed call cannot pass
+// unnoticed.
+type fake struct {
+	t     *testing.T
+	mu    sync.Mutex
+	rules []rule
+	log   []string
+}
+
+func newFake(t *testing.T) *fake { return &fake{t: t} }
+
+// on answers calls whose space-joined argv starts with prefix. Later rules
+// take precedence.
+func (f *fake) on(prefix string, r reply) *fake {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = append(f.rules, rule{prefix, r})
+	return f
+}
+
+// calls returns the log so far.
+func (f *fake) calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.log)
+}
+
+func (f *fake) runtime() *containers.Runtime {
+	return &containers.Runtime{Name: "podman", Cmd: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		argv := strings.Join(args, " ")
+		f.mu.Lock()
+		f.log = append(f.log, argv)
+		var r reply
+		for _, ru := range slices.Backward(f.rules) {
+			if strings.HasPrefix(argv, ru.prefix) {
+				r = ru.reply
+				break
+			}
+		}
+		f.mu.Unlock()
+		if r == nil {
+			f.t.Errorf("unexpected podman call: %s", argv)
+			return nil, nil, fmt.Errorf("fake: no rule for %s", argv)
+		}
+		stdout, stderr, err := r(args)
+		return []byte(stdout), []byte(stderr), err
+	}}
+}

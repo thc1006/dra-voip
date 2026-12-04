@@ -1,0 +1,91 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// cleanHost is a fake host with nothing of ours left.
+func cleanHost(t *testing.T) *fake {
+	return newFake(t).
+		on("ps -a --filter label=io.dravoip.tool=g0run", fixed("", nil)).
+		on("network ls --filter label=io.dravoip.tool=g0run", fixed("", nil)).
+		on("network exists", fixed("", exit(1))).
+		on("container exists", fixed("", exit(1)))
+}
+
+func noRemovals(t *testing.T, f *fake) {
+	t.Helper()
+	for _, c := range f.calls() {
+		for _, bad := range []string{"rm ", "network rm", "run ", "network create"} {
+			if strings.HasPrefix(c, bad) {
+				t.Errorf("CheckClean called podman %s", c)
+			}
+		}
+	}
+}
+
+func checkClean(t *testing.T, f *fake) error {
+	return CheckClean(t.Context(), f.runtime(), topology.G0a(), m01)
+}
+
+func wantErr(t *testing.T, err error, parts ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("no error, want one containing %q", parts)
+	}
+	for _, p := range parts {
+		if !strings.Contains(err.Error(), p) {
+			t.Errorf("error does not contain %q:\n%v", p, err)
+		}
+	}
+}
+
+func TestCleanHost(t *testing.T) {
+	f := cleanHost(t)
+	if err := checkClean(t, f); err != nil {
+		t.Fatal(err)
+	}
+	// Every fixed name is checked, labeled or not.
+	for _, n := range []string{"kamailio", "kamailio-check", "relay-1", "relay-2", "ua-a", "ua-b"} {
+		if !slices.Contains(f.calls(), "container exists dravoip-g0a-"+n) {
+			t.Errorf("dravoip-g0a-%s not checked", n)
+		}
+	}
+	if !slices.Contains(f.calls(), "network exists dravoip-g0a") {
+		t.Error("network dravoip-g0a not checked")
+	}
+}
+
+func TestRefuseLeftovers(t *testing.T) {
+	f := cleanHost(t).
+		on("ps -a --filter label=io.dravoip.tool=g0run", fixed("dravoip-g0a-relay-1\n", nil)).
+		on("network ls --filter label=io.dravoip.tool=g0run", fixed("dravoip-g0a\n", nil))
+	wantErr(t, checkClean(t, f), "dravoip-g0a-relay-1", "podman rm -f dravoip-g0a-relay-1", "podman network rm dravoip-g0a")
+	noRemovals(t, f)
+}
+
+func TestRefuseForeignName(t *testing.T) {
+	f := cleanHost(t).on("network exists dravoip-g0a", fixed("", nil))
+	wantErr(t, checkClean(t, f), "dravoip-g0a", "podman network rm dravoip-g0a")
+	noRemovals(t, f)
+}
