@@ -1,0 +1,110 @@
+# Acceptance status
+
+This table holds the verdict of every acceptance case. Each case is judged in one stage
+and one environment, its formal environment. Results from other stages or environments
+are kept as evidence and do not set a verdict. For example, the G0 media baseline records
+evidence for M01, M02 and M20 and judges no case.
+
+Core cases must pass for the first release. A stage is complete when all of its core cases
+pass, every other case of the stage has a verdict, each case that did not pass has an
+issue, and the demonstration that the stage's design sets has been shown.
+
+Four cases have two rows. M09, M15 and D09 are split into an MVP part and a phase 2 part.
+D11-G1 is the part of D11 that rebuilds the CDI spec and configuration after a reboot,
+judged in G1; the D11 row is the whole case, judged in G2. Cases NG01 to NG15 overlap some
+other cases, for example NG12 and M14, and each row gets its own verdict.
+
+| Verdict | Meaning |
+|---|---|
+| PASS | All three runs meet the required observation. |
+| FAIL (project) | The cause is in this project. |
+| FAIL (upstream) | The cause is in an upstream project. The issue links the upstream report. |
+| BLOCKED (environment) | The environment cannot run the case, so it was not run. |
+| FLAKY | The three runs disagree. |
+| INVALID | A run was voided or its fault injection had no effect, and so was its one rerun. |
+| PENDING | Not run yet. |
+
+In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
+virtual machines. G4 runs in the lab and on external hosts; of its cases, N01 to N03 are
+the ones that need an external host. The evidence column links
+the evidence bundle of the run that set the verdict.
+
+A failure that is a security problem is handled privately as [SECURITY.md](../SECURITY.md)
+describes.
+
+| Case | Stage | Core | Formal environment | Verdict | Evidence | Issue |
+|---|---|---|---|---|---|---|
+| K01 | G1 | Yes | kind | PENDING | | |
+| K02 | G1 | Yes | kind | PENDING | | |
+| K03 | G1 | Yes | kind | PENDING | | |
+| K04 | G1 | Yes | kind | PENDING | | |
+| D01 | G1 | Yes | kind | PENDING | | |
+| D02 | G1 | Yes | kind | PENDING | | |
+| D04 | G1 | Yes | kind | PENDING | | |
+| D05 | G1 | Yes | kind | PENDING | | |
+| D06 | G1 | Yes | kind | PENDING | | |
+| D07 | G1 | Yes | kind | PENDING | | |
+| D09-MVP | G1 | No | kind | PENDING | | |
+| D10 | G1 | No | kind | PENDING | | |
+| D11-G1 | G1 | Yes | lab | PENDING | | |
+| M01 | G2 | Yes | lab | PENDING | | |
+| M02 | G2 | Yes | lab | PENDING | | |
+| M20 | G2 | Yes | lab | PENDING | | |
+| M03 | G2 | No | lab | PENDING | | |
+| M04 | G2 | Yes | lab | PENDING | | |
+| M05 | G2 | Yes | lab | PENDING | | |
+| M06 | G2 | No | lab | PENDING | | |
+| M08 | G2 | No | lab | PENDING | | |
+| M09-MVP | G2 | No | lab | PENDING | | |
+| M10 | G2 | Yes | lab | PENDING | | |
+| M11 | G2 | Yes | lab | PENDING | | |
+| M12 | G2 | Yes | lab | PENDING | | |
+| M13 | G2 | Yes | lab | PENDING | | |
+| M14 | G2 | Yes | lab | PENDING | | |
+| M15-MVP | G2 | No | lab | PENDING | | |
+| M16 | G2 | Yes | lab | PENDING | | |
+| M17 | G2 | Yes | lab | PENDING | | |
+| M18 | G2 | Yes | lab | PENDING | | |
+| K05 | G2 | Yes | lab | PENDING | | |
+| K06 | G2 | Yes | lab | PENDING | | |
+| F06 | G2 | Yes | lab | PENDING | | |
+| D11 | G2 | Yes | lab | PENDING | | |
+| NG01 | G2 | Yes | lab | PENDING | | |
+| NG02 | G2 | Yes | lab | PENDING | | |
+| NG03 | G2 | Yes | lab | PENDING | | |
+| NG04 | G2 | Yes | lab | PENDING | | |
+| NG05 | G2 | Yes | lab | PENDING | | |
+| NG06 | G2 | Yes | lab | PENDING | | |
+| NG07 | G2 | Yes | lab | PENDING | | |
+| NG08 | G2 | Yes | lab | PENDING | | |
+| NG09 | G2 | Yes | lab | PENDING | | |
+| NG10 | G2 | Yes | lab | PENDING | | |
+| NG11 | G2 | Yes | lab | PENDING | | |
+| NG12 | G2 | Yes | lab | PENDING | | |
+| NG13 | G2 | Yes | lab | PENDING | | |
+| D03 | G3 | Yes | lab | PENDING | | |
+| D08 | G3 | Yes | lab | PENDING | | |
+| D12 | G3 | Yes | lab | PENDING | | |
+| D13 | G3 | Yes | lab | PENDING | | |
+| D14 | G3 | Yes | lab | PENDING | | |
+| F01 | G3 | No | lab | PENDING | | |
+| F02 | G3 | Yes | lab | PENDING | | |
+| F03 | G3 | Yes | lab | PENDING | | |
+| F04 | G3 | No | lab | PENDING | | |
+| M07 | G3 | No | lab | PENDING | | |
+| B01 | G3 | No | lab | PENDING | | |
+| B02 | G3 | No | lab | PENDING | | |
+| B03 | G3 | No | lab | PENDING | | |
+| X02 | G3 | No | lab | PENDING | | |
+| X03 | G3 | Yes | lab | PENDING | | |
+| M09-P2 | G4 | No | lab and external hosts | PENDING | | |
+| M15-P2 | G4 | No | lab and external hosts | PENDING | | |
+| M19 | G4 | No | lab and external hosts | PENDING | | |
+| D09-P2 | G4 | No | lab and external hosts | PENDING | | |
+| F05 | G4 | No | lab and external hosts | PENDING | | |
+| N01 | G4 | No | lab and external hosts | PENDING | | |
+| N02 | G4 | No | lab and external hosts | PENDING | | |
+| N03 | G4 | No | lab and external hosts | PENDING | | |
+| NG14 | G4 | No | lab and external hosts | PENDING | | |
+| NG15 | G4 | No | lab and external hosts | PENDING | | |
+| X01 | G4 | No | lab and external hosts | PENDING | | |

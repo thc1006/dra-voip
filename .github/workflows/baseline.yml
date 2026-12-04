@@ -1,0 +1,41 @@
+name: baseline
+
+# Manual for now; a schedule comes with the first real suite.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# One group of its own, never cancelled, so a dispatch never kills a running baseline.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Shell only. The media baseline, SIPp load and the kind DRA e2e land in a
+  # later plan. Evidence holds logs and run records, never image tarballs.
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run baseline suites
+        run: |
+          mkdir -p _output/evidence
+          echo "no baseline suites yet" | tee _output/evidence/summary.txt
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: baseline-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _output/evidence/
+          if-no-files-found: error
+          retention-days: 14

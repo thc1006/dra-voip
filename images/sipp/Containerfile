@@ -1,0 +1,92 @@
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# SIPp v3.8.0 with OpenSSL and pcap playback.
+# Build with hack/build-images.sh sipp.
+
+ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
+ARG DEBIAN_SNAPSHOT=20261130T210532Z
+ARG SECURITY_SNAPSHOT=20261130T220659Z
+# v3.8.0 is a lightweight tag on this commit.
+ARG SIPP_VERSION=v3.8.0
+ARG SIPP_COMMIT=c44a9fe5a5896665b2c6a19bfd6190e10a9144e2
+
+FROM ${BASE} AS apt
+ARG DEBIAN_SNAPSHOT
+ARG SECURITY_SNAPSHOT
+# Plain http: InRelease signatures guard integrity and the base has no CA
+# certificates. Valid-Until is ignored so the snapshot stays buildable.
+RUN rm /etc/apt/sources.list.d/debian.sources \
+ && printf '%s\n' \
+    'Types: deb' \
+    "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/" \
+    'Suites: trixie trixie-updates' \
+    'Components: main' \
+    'Check-Valid-Until: no' \
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+    '' \
+    'Types: deb' \
+    "URIs: http://snapshot.debian.org/archive/debian-security/${SECURITY_SNAPSHOT}/" \
+    'Suites: trixie-security' \
+    'Components: main' \
+    'Check-Valid-Until: no' \
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+    > /etc/apt/sources.list.d/snapshot.sources
+
+FROM apt AS build
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates cmake g++ git libncurses-dev libpcap-dev libssl-dev make pkgconf \
+ && rm -rf /var/lib/apt/lists/*
+
+# A git clone, unlike GitHub's source archive, has the tag that version.h is
+# generated from and the bundled pugixml submodule.
+ARG SIPP_VERSION
+ARG SIPP_COMMIT
+RUN git clone -q --depth 1 --branch "${SIPP_VERSION}" --recurse-submodules \
+      --shallow-submodules https://github.com/SIPp/sipp.git /src/sipp \
+ && test "$(git -C /src/sipp rev-parse HEAD)" = "${SIPP_COMMIT}"
+
+ARG JOBS=8
+WORKDIR /src/sipp/build
+RUN cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_PCAP=1 -DUSE_GSL=0 -DUSE_SCTP=0 -DUSE_LUA=OFF \
+ && make -j"${JOBS}" sipp \
+ && strip -o /usr/local/bin/sipp sipp
+
+FROM apt
+ARG BASE
+ARG DEBIAN_SNAPSHOT
+ARG SECURITY_SNAPSHOT
+ARG SIPP_VERSION
+ARG SIPP_COMMIT
+LABEL dra-voip.base="${BASE}" \
+      dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
+      dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
+      dra-voip.upstream.version="${SIPP_VERSION}" \
+      dra-voip.upstream.commit="${SIPP_COMMIT}"
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libncursesw6 libpcap0.8t64 libssl3t64 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/bin/sipp /usr/local/bin/sipp
+# ldd goes to a file so its own failure is not read as a pass.
+# sipp -v exits 99, so only grep decides.
+RUN ldd /usr/local/bin/sipp > /tmp/ldd \
+ && ! grep -q 'not found' /tmp/ldd \
+ && rm /tmp/ldd \
+ && sipp -v | grep -F 'SIPp v3.8.0' \
+ && groupadd --gid 10001 sipp \
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin sipp
+USER 10001:10001

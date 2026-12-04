@@ -1,0 +1,322 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+# Jobs are skipped with job-level if: rather than on.paths, because a skipped
+# job counts as success while a skipped workflow leaves required checks pending.
+# Caches are written only by pushes to main, one entry per commit since keys
+# are immutable; pull requests and main restore the newest matching entry.
+# Images stay out of the Actions cache and artifacts: anyone can read those in
+# a public repository, so storing the GPL binaries there distributes them.
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      images: ${{ steps.filter.outputs.images }}
+      media: ${{ steps.filter.outputs.media }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Fails safe: pushes to main, and pull requests whose diff cannot be
+      # listed, run every gate. File names are attacker-chosen, so they are
+      # read NUL-separated and unquoted, matched with case, and never printed.
+      - name: Detect changed areas
+        id: filter
+        run: |
+          code=true images=true media=true workflows=true
+          changed=$RUNNER_TEMP/changed
+          # HEAD is the pull request merge commit; its first parent is the base tip.
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
+            git -c core.quotePath=false diff -z --no-renames --name-only HEAD^1 HEAD >"$changed"; then
+            code=false images=false media=false workflows=false
+            count=0
+            while IFS= read -r -d '' f; do
+              count=$((count + 1))
+              # code stays false only if every file is documentation.
+              case $f in
+                *.go | go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true ;;
+                */testdata/* | testdata/*) code=true ;;
+                *.md | LICENSE | docs/*) ;;
+                *) code=true ;;
+              esac
+              case $f in
+                images/* | hack/build-images.sh) images=true ;;
+              esac
+              case $f in
+                test/media/* | config/*) media=true ;;
+              esac
+              case $f in
+                .github/*) workflows=true ;;
+              esac
+              case $f in
+                .github/workflows/ci.yml) code=true images=true media=true workflows=true ;;
+              esac
+            done <"$changed"
+            echo "$count changed files"
+          elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            echo "::warning::cannot list the changed files; running every gate"
+          fi
+          printf '%s\n' "code=$code" "images=$images" "media=$media" "workflows=$workflows" |
+            tee -a "$GITHUB_OUTPUT"
+
+  # No path condition: make verify checks files anywhere in the tree.
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Restore and save Go caches
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - run: make verify
+
+  # A separate job so it runs in parallel with verify; no path condition either.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Restore and save Go caches
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - run: make lint
+
+  vuln:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Restore and save Go caches
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      # Not the govulncheck action: it installs govulncheck@latest.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  unit:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - name: Restore and save Go caches
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      - run: make test
+
+  workflow-lint:
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Uses the runner's shellcheck for run: scripts.
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      # Plain mode fails the job on findings and needs no security-events: write.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
+
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Checks the PR head, not the checked-out test merge, which GitHub made
+      # and nobody signed. Takes the range base and the script from the
+      # default branch, since in a stack github.base_ref can name a lower PR's
+      # unmerged branch. This workflow file comes from the PR, so changes to
+      # it need review.
+      # Subjects and emails are attacker-chosen, so workflow commands in the
+      # output are switched off.
+      - name: Check Signed-off-by trailers
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=refs/remotes/origin/$DEFAULT_BRANCH
+          script=$RUNNER_TEMP/verify-dco.sh
+          if ! git rev-parse --quiet --verify "$base^{commit}" >/dev/null; then
+            echo "::error::Cannot resolve the default branch $base."
+            exit 1
+          fi
+          if git cat-file -e "$base:hack/verify-dco.sh" 2>/dev/null; then
+            git show "$base:hack/verify-dco.sh" >"$script"
+          else
+            echo "::warning::The default branch has no hack/verify-dco.sh yet; running the copy from this pull request."
+            cp hack/verify-dco.sh "$script"
+          fi
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          status=0
+          bash "$script" "$base" "$HEAD_SHA" 2>&1 || status=$?
+          echo "::$token::"
+          exit "$status"
+
+  # The only required check. Skipped jobs pass; failed or cancelled ones do not.
+  ci-ok:
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, dco]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail if a needed job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS"
+          exit 1

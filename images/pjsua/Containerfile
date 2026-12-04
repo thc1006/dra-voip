@@ -1,0 +1,162 @@
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# pjsua from pjproject 2.18 with the default configure and a two-line patch
+# that flushes the recorder, run by pjsua-wrapper.
+# Build with hack/build-images.sh pjsua.
+
+ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
+ARG DEBIAN_SNAPSHOT=20261130T210532Z
+ARG SECURITY_SNAPSHOT=20261130T220659Z
+ARG PJ_VERSION=2.18
+ARG PJ_COMMIT=bd4a7189d83d94237b6f42f3b8274664dbe6ff94
+
+FROM ${BASE} AS apt
+ARG DEBIAN_SNAPSHOT
+ARG SECURITY_SNAPSHOT
+# Plain http: InRelease signatures guard integrity and the base has no CA
+# certificates. Valid-Until is ignored so the snapshot stays buildable.
+RUN rm /etc/apt/sources.list.d/debian.sources \
+ && printf '%s\n' \
+    'Types: deb' \
+    "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/" \
+    'Suites: trixie trixie-updates' \
+    'Components: main' \
+    'Check-Valid-Until: no' \
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+    '' \
+    'Types: deb' \
+    "URIs: http://snapshot.debian.org/archive/debian-security/${SECURITY_SNAPSHOT}/" \
+    'Suites: trixie-security' \
+    'Components: main' \
+    'Check-Valid-Until: no' \
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+    > /etc/apt/sources.list.d/snapshot.sources
+
+FROM apt AS build
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG PJ_VERSION
+ARG PJ_COMMIT
+WORKDIR /src/pjproject
+RUN git init -q \
+ && git fetch -q --depth 1 https://github.com/pjsip/pjproject.git "refs/tags/${PJ_VERSION}" \
+ && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "${PJ_COMMIT}" \
+ && git checkout -q FETCH_HEAD
+
+# The recorder never flushes stdio, so a reader polling the WAV size sees it
+# move in 4096-byte steps and miss one batch in 16; flush after each batch.
+RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; \
+    git show "HEAD:$f" | awk \
+      '/^static pj_status_t flush_buffer\(/ { defs++; body = 1 }; \
+       { print }; \
+       body && /pj_file_write\(/ { calls++; \
+         if (/^ +status = pj_file_write\(.*\);$/) { n++; \
+           print "    if (status == PJ_SUCCESS)"; \
+           print "        status = pj_file_flush(fport->fd);" } }; \
+       body && /^}/ { body = 0 }; \
+       END { if (defs != 1 || calls != 1 || n != 1) { \
+         printf "wav_writer.c: %d flush_buffer, %d pj_file_write in it, %d patched\n", \
+           defs, calls, n > "/dev/stderr"; \
+         exit 1 } }' \
+      > "$f.new"; \
+    mv "$f.new" "$f"; \
+    test "$(git diff --numstat | tr '\t' ' ')" = "2 0 $f"; \
+    git diff
+
+COPY config_site.h /src/config_site.h
+ARG JOBS=8
+RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
+ && ./configure \
+ && make dep \
+ && make -j"${JOBS}" \
+ && cmp /src/config_site.h pjlib/include/pj/config_site.h \
+ && cp pjsip-apps/bin/pjsua-* /usr/local/bin/pjsua \
+ && make -s -f build.mak --eval='cflags: ; @echo $(PJ_CC) $(PJ_CFLAGS)' cflags > /src/cc
+
+# Every recorder batch must reach the tmpfs when written. The same check
+# linked with the unpatched wav_writer.c must find a wrong size (exit 1),
+# so a patch that does nothing fails the build.
+COPY wav_flush_check.c /src/wav_flush_check.c
+RUN set -eu; cc=$(cat /src/cc); \
+    ld=$(make -s -f build.mak --eval='ld: ; @echo $(PJ_LDFLAGS) $(PJ_LDLIBS)' ld); \
+    test "$(stat -f -c %T /dev/shm)" = tmpfs; \
+    $cc /src/wav_flush_check.c -o /src/check $ld; \
+    /src/check /dev/shm/patched.wav; \
+    git show HEAD:pjmedia/src/pjmedia/wav_writer.c > /src/wav_writer.upstream.c; \
+    $cc -c /src/wav_writer.upstream.c -o /src/wav_writer.upstream.o; \
+    $cc /src/wav_flush_check.c /src/wav_writer.upstream.o -o /src/check.upstream $ld; \
+    rc=0; /src/check.upstream /dev/shm/upstream.wav 2>/src/err || rc=$?; \
+    head -n 3 /src/err; \
+    if [ "$rc" != 1 ]; then \
+      echo "unpatched wav_writer.c: check exited $rc, want 1" >&2; exit 1; \
+    fi; \
+    rm /dev/shm/patched.wav /dev/shm/upstream.wav
+
+# The checks must compile cleanly with pjproject's own flags, and each one
+# must reject a wrong value of its macro by name. "if" instead of "!":
+# errexit ignores a failing "!" command.
+# PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND has no wrong-value case: config.h
+# defines it unconditionally, so -D only draws a "redefined" warning.
+COPY oracle_asserts.c /src/oracle_asserts.c
+RUN set -eu; cc=$(cat /src/cc); echo "$cc"; \
+    $cc -c /src/oracle_asserts.c -o /dev/null; \
+    for kv in \
+      PJMEDIA_MAX_PLC_DURATION_MSEC=100 \
+      PJMEDIA_JBUF_DISC_MIN_GAP=100 \
+      PJMEDIA_RTP_NAT_PROBATION_CNT=5 \
+      PJMEDIA_TRANSPORT_SWITCH_REMOTE_ADDR=0 \
+      PJMEDIA_STREAM_SOFT_START=0 \
+      PJMEDIA_HAS_ALAW_ULAW_TABLE=0 \
+      PJMEDIA_FILE_PORT_BUFSIZE=4096 \
+      PJSUA_DEFAULT_AUDIO_FRAME_PTIME=10 \
+      PJMEDIA_WSOLA_DELAY_MSEC=10 \
+      PJMEDIA_CONF_BACKEND=PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND; \
+    do \
+      if $cc "-D$kv" -c /src/oracle_asserts.c -o /dev/null 2>/src/err; then \
+        echo "oracle_asserts.c accepted -D$kv" >&2; exit 1; \
+      fi; \
+      if ! grep -F "#error \"${kv%%=*} " /src/err; then \
+        cat /src/err >&2; echo "no #error for ${kv%%=*} with -D$kv" >&2; exit 1; \
+      fi; \
+    done
+
+FROM apt
+ARG BASE
+ARG DEBIAN_SNAPSHOT
+ARG SECURITY_SNAPSHOT
+ARG PJ_VERSION
+ARG PJ_COMMIT
+LABEL dra-voip.base="${BASE}" \
+      dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
+      dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
+      dra-voip.upstream.version="${PJ_VERSION}" \
+      dra-voip.upstream.commit="${PJ_COMMIT}" \
+      dra-voip.upstream.patch="wav_writer.c: pj_file_flush after each batch"
+COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
+COPY pjsua-wrapper.sh /usr/local/bin/pjsua-wrapper
+# pjsua links only glibc (libc, libm), which the base has.
+# ldd goes to a file so its own failure is not read as a pass.
+RUN ldd /usr/local/bin/pjsua > /tmp/ldd \
+ && ! grep -q 'not found' /tmp/ldd \
+ && rm /tmp/ldd \
+ && groupadd --gid 10001 pjsua \
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin pjsua
+# pjsua.log has times of day only; the date comes from the capture in UTC.
+ENV TZ=UTC
+USER 10001:10001

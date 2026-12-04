@@ -1,0 +1,23 @@
+version: "2"
+
+run:
+  # Keep in sync with GO_BUILD_TAGS in the Makefile.
+  build-tags:
+    - upstream
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - misspell
+    - staticcheck
+    - unused
+  settings:
+    misspell:
+      locale: US
+
+formatters:
+  enable:
+    - gofmt

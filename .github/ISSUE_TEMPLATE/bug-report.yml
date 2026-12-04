@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in this repository does not work as documented.
+labels: ["needs-triage", "kind/bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security problems privately, as SECURITY.md describes. For an acceptance case that did not pass, please use the acceptance case forms.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected to happen
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The commands, configuration and inputs, as small as you can make them.
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: The DRA VoIP commit, and the Kubernetes, containerd, RTPengine and Kamailio versions that apply.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else

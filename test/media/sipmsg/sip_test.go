@@ -1,0 +1,266 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sipmsg
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const sdpBody = "v=0\r\n" +
+	"o=- 1 1 IN IP4 10.77.10.11\r\n" +
+	"s=-\r\n" +
+	"c=IN IP4 10.77.10.11\r\n" +
+	"t=0 0\r\n" +
+	"m=audio 20000 RTP/AVP 0\r\n"
+
+func msg(start string, headers []string, body string) []byte {
+	var b strings.Builder
+	b.WriteString(start + "\r\n")
+	for _, h := range headers {
+		b.WriteString(h + "\r\n")
+	}
+	b.WriteString("\r\n" + body)
+	return []byte(b.String())
+}
+
+func inviteHeaders(cl int) []string {
+	return []string{
+		"Via: SIP/2.0/UDP 10.77.10.11:5060;branch=z9hG4bK1",
+		"From: <sip:ua-a@10.77.10.21>;tag=abc",
+		"To: <sip:ua-b@10.77.10.11>",
+		"Call-ID: call-1@10.77.10.21",
+		"CSeq: 1 INVITE",
+		"Contact: <sip:ua-a@10.77.10.21:5060>",
+		"Content-Type: application/sdp",
+		fmt.Sprintf("Content-Length: %d", cl),
+	}
+}
+
+func TestParseInvite(t *testing.T) {
+	m, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)), sdpBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Message{
+		IsRequest: true, Method: "INVITE", RequestURI: "sip:ua-b@10.77.10.11",
+		CallID: "call-1@10.77.10.21", FromUser: "ua-a", FromTag: "abc",
+		CSeqNum: 1, CSeqMethod: "INVITE", ContentType: "application/sdp", Body: []byte(sdpBody),
+	}
+	if !reflect.DeepEqual(m, want) {
+		t.Errorf("got  %+v\nwant %+v", m, want)
+	}
+	if _, err := ParseSDP(m.Body); err != nil {
+		t.Errorf("body SDP: %v", err)
+	}
+}
+
+func TestParse200(t *testing.T) {
+	h := []string{
+		"Via: SIP/2.0/UDP 10.77.10.11:5060;branch=z9hG4bK1",
+		"From: <sip:ua-a@10.77.10.21>;tag=abc",
+		"To: <sip:ua-b@10.77.10.11>;tag=xyz",
+		"Call-ID: call-1@10.77.10.21",
+		"CSeq: 1 INVITE",
+		"Content-Type: application/sdp",
+		fmt.Sprintf("Content-Length: %d", len(sdpBody)),
+	}
+	m, err := Parse(msg("SIP/2.0 200 OK", h, sdpBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.IsRequest || m.Status != 200 || m.CSeqMethod != "INVITE" || m.CSeqNum != 1 || m.ToTag != "xyz" || m.FromTag != "abc" {
+		t.Errorf("got %+v", m)
+	}
+	if m.Method != "" || m.RequestURI != "" {
+		t.Errorf("response has Method %q URI %q", m.Method, m.RequestURI)
+	}
+}
+
+func TestCompactHeaders(t *testing.T) {
+	// To carries a tag in both sets, so a lost "t" mapping shows as an empty ToTag.
+	fullHdrs := inviteHeaders(len(sdpBody))
+	fullHdrs[2] = "To: <sip:ua-b@10.77.10.11>;tag=xyz"
+	full, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", fullHdrs, sdpBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.ToTag != "xyz" || full.FromTag != "abc" {
+		t.Fatalf("full headers: ToTag %q FromTag %q", full.ToTag, full.FromTag)
+	}
+	shortHdrs := []string{
+		"v: SIP/2.0/UDP 10.77.10.11:5060;branch=z9hG4bK1",
+		"f: <sip:ua-a@10.77.10.21>;tag=abc",
+		"t: <sip:ua-b@10.77.10.11>;tag=xyz",
+		"i: call-1@10.77.10.21",
+		"CSeq: 1 INVITE",
+		"m: <sip:ua-a@10.77.10.21:5060>",
+		"c: application/sdp",
+		fmt.Sprintf("l: %d", len(sdpBody)),
+	}
+	got, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", shortHdrs, sdpBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, full) {
+		t.Errorf("compact %+v\nfull    %+v", got, full)
+	}
+}
+
+func TestHeaderCaseAndFolding(t *testing.T) {
+	h := []string{
+		"CALL-ID: call-1@10.77.10.21",
+		"fRoM: \"Ann <x>\" <sip:ua-a:pw@10.77.10.21;transport=udp>",
+		" ;tag=abc",
+		"TO: sip:ua-b@10.77.10.11;tag=xyz",
+		"cseq: 7   BYE",
+		"CONTENT-LENGTH: 0",
+	}
+	m, err := Parse(msg("BYE sip:ua-b@10.77.10.11 SIP/2.0", h, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.CallID != "call-1@10.77.10.21" || m.FromUser != "ua-a" || m.FromTag != "abc" || m.ToTag != "xyz" ||
+		m.CSeqNum != 7 || m.CSeqMethod != "BYE" || len(m.Body) != 0 {
+		t.Errorf("got %+v", m)
+	}
+}
+
+func TestFoldedLines(t *testing.T) {
+	h := []string{
+		"Via: SIP/2.0/UDP a;branch=1",
+		"Via: SIP/2.0/UDP b",
+		" ;branch=2",
+		"Call-ID: call-1",
+		"CSeq: 1 BYE",
+		"From: <sip:ua-a@10.77.10.21>",
+		" ;tag=abc",
+	}
+	m, err := Parse(msg("BYE sip:ua-b@10.77.10.11 SIP/2.0", h, ""))
+	if err != nil {
+		t.Fatalf("folded line after a repeated header: %v", err)
+	}
+	// The folded first occurrence is joined with one space.
+	if m.FromUser != "ua-a" || m.FromTag != "abc" {
+		t.Errorf("From = %q tag %q", m.FromUser, m.FromTag)
+	}
+	if _, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{" stray", "Call-ID: x", "CSeq: 1 BYE"}, "")); err == nil {
+		t.Error("fold before any header: want error")
+	}
+}
+
+func TestFoldedValueJoined(t *testing.T) {
+	h := []string{"Call-ID: call-1", " @host", "CSeq: 1 BYE"}
+	m, err := Parse(msg("BYE sip:a@b SIP/2.0", h, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.CallID != "call-1 @host" {
+		t.Errorf("CallID = %q", m.CallID)
+	}
+}
+
+func TestBadStatus(t *testing.T) {
+	for _, l := range []string{"SIP/2.0 +20 OK", "SIP/2.0 -20 OK", "SIP/2.0 099 X", "SIP/2.0 700 X", "SIP/2.0 20 OK", "SIP/2.0 2000 OK"} {
+		if _, err := Parse(msg(l, []string{"Call-ID: x", "CSeq: 1 BYE"}, "")); err == nil {
+			t.Errorf("%q: want error", l)
+		}
+	}
+	if m, err := Parse(msg("SIP/2.0 699 X", []string{"Call-ID: x", "CSeq: 1 BYE"}, "")); err != nil || m.Status != 699 {
+		t.Errorf("699: %+v %v", m, err)
+	}
+}
+
+func TestContentLengthMismatch(t *testing.T) {
+	_, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)+10), sdpBody))
+	if err == nil {
+		t.Fatal("want error when Content-Length exceeds the body")
+	}
+	_, err = Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)-3), sdpBody))
+	if err == nil {
+		t.Fatal("want error when Content-Length is short of the body")
+	}
+}
+
+func TestNoContentLengthTakesRest(t *testing.T) {
+	h := inviteHeaders(0)
+	h = h[:len(h)-1]
+	m, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", h, sdpBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(m.Body, []byte(sdpBody)) {
+		t.Errorf("Body = %q", m.Body)
+	}
+}
+
+func TestParseMalformed(t *testing.T) {
+	good := inviteHeaders(0)
+	cases := map[string][]byte{
+		"empty":           nil,
+		"no blank line":   []byte("INVITE sip:a@b SIP/2.0\r\nCall-ID: x\r\n"),
+		"bad start line":  msg("HELLO", good, ""),
+		"bad status":      msg("SIP/2.0 2x0 OK", good, ""),
+		"no call-id":      msg("OPTIONS sip:a@b SIP/2.0", []string{"CSeq: 1 OPTIONS", "Content-Length: 0"}, ""),
+		"bad cseq":        msg("OPTIONS sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: one OPTIONS"}, ""),
+		"bad length":      msg("OPTIONS sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 OPTIONS", "l: ten"}, ""),
+		"header no colon": msg("OPTIONS sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 OPTIONS", "oops"}, ""),
+	}
+	for name, b := range cases {
+		if _, err := Parse(b); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
+func TestSpaceBeforeColon(t *testing.T) {
+	h := inviteHeaders(len(sdpBody))
+	h[1] = "From : <sip:ua-a@10.77.10.21>;tag=abc"
+	h[3] = "Call-ID : call-1@10.77.10.21"
+	m, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", h, sdpBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.FromUser != "ua-a" || m.FromTag != "abc" || m.CallID != "call-1@10.77.10.21" {
+		t.Errorf("got %+v", m)
+	}
+}
+
+func TestStatusWithoutReason(t *testing.T) {
+	m, err := Parse(msg("SIP/2.0 200", []string{"Call-ID: x", "CSeq: 1 BYE"}, ""))
+	if err != nil || m.IsRequest || m.Status != 200 {
+		t.Errorf("got %+v, %v", m, err)
+	}
+}
+
+func TestKeepAlive(t *testing.T) {
+	for _, d := range []string{"\r\n\r\n", "\r\n"} {
+		if _, err := Parse([]byte(d)); !errors.Is(err, ErrKeepAlive) {
+			t.Errorf("%q: got %v, want ErrKeepAlive", d, err)
+		}
+	}
+	// Anything else, empty or whitespace-only included, is an ordinary error.
+	for _, d := range []string{"", "\r\n\r\nx", "\r\n\r\n\r\n", "\r\n\r\n\r\n\r\n", "\n", "\r\n ", " \r\n", "\r\n\r\n\x00", "  "} {
+		if _, err := Parse([]byte(d)); err == nil || errors.Is(err, ErrKeepAlive) {
+			t.Errorf("%q: got %v, want an ordinary error", d, err)
+		}
+	}
+}
