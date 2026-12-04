@@ -241,7 +241,7 @@ func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopack
 			st.FragmentsDropped++
 		default:
 			// Cut to the total length, not the frame: Ethernet pads short frames.
-			if whole := re.add(ip[:tl], ihl); whole != nil {
+			if whole := re.add(ip[:tl], ihl, ifindex, capIf); whole != nil {
 				n := len(out)
 				// The header is the first fragment's, which may carry options the others lack.
 				out = decodeIPv4(out, st, whole, int(whole[0]&0x0f)*4, ci.Timestamp, ifindex, capIf)

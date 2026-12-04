@@ -26,6 +26,7 @@ import (
 
 	"github.com/gopacket/gopacket"
 	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
 )
 
 // fragment splits the IPv4 packet ip, which has a 20-byte header, into
@@ -160,6 +161,27 @@ func pieces(ip []byte, at time.Time, cuts ...int) []pkt {
 	return out
 }
 
+func TestReassembleKeys(t *testing.T) {
+	// Same addresses, protocol and IP id, but seen on two interfaces.
+	a := fragPkts(t, layers.LinkTypeLinuxSLL2, bigReply(), 1500, time.Unix(1, 0))
+	b := fragPkts(t, layers.LinkTypeLinuxSLL2, bytes.Repeat([]byte{9}, 3000), 1500, time.Unix(2, 0))
+	for _, p := range b {
+		binary.BigEndian.PutUint32(p.data[4:], 4)
+	}
+	pkts := []pkt{a[0], b[0], a[1], b[1], a[2], b[2], a[3], a[4]}
+	got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, pkts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || st.Reassembled != 2 || st.FragmentsDropped != 0 {
+		t.Fatalf("%d datagrams, %+v", len(got), st)
+	}
+	if got[0].IfIndex != 4 || !bytes.Equal(got[0].Payload, bytes.Repeat([]byte{9}, 3000)) ||
+		got[1].IfIndex != 3 || !bytes.Equal(got[1].Payload, bigReply()) {
+		t.Errorf("datagrams mixed up across interfaces")
+	}
+}
+
 func TestReassemblePadding(t *testing.T) {
 	// With the UDP header the datagram is 1488 bytes, so the last fragment
 	// carries 8 and its frame is padded to 60 bytes.
@@ -204,5 +226,45 @@ func TestReassembleFirstHeaderOptions(t *testing.T) {
 		if got, st := readFrags(t, order); len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) {
 			t.Errorf("%s: %d datagrams, %+v", name, len(got), st)
 		}
+	}
+}
+
+func TestReassembleKeyFields(t *testing.T) {
+	at := time.Unix(1, 0)
+	udp := udp4(t, 25001, 5060, bigReply())
+	// Same addresses and IP id, but not UDP.
+	icmp := ipv4(t, layers.IPProtocolICMPv4, 0, bytes.Repeat([]byte{9}, 3000))
+	u, o := pieces(udp, at, 0, 1480, 2960, len(udp)-20), pieces(icmp, at, 0, 1480, 2960, len(icmp)-20)
+	got, st := readFrags(t, []pkt{u[0], o[0], u[1], o[1], o[2], u[2]})
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.SkippedNonUDP != 1 || st.FragmentsDropped != 0 {
+		t.Errorf("protocols: %d datagrams, %+v", len(got), st)
+	}
+
+	// The same datagram key on two pcapng interfaces.
+	other := udp4(t, 25001, 5060, bytes.Repeat([]byte{9}, 3000))
+	v := pieces(other, at, 0, 1480, 2960, len(other)-20)
+	var b bytes.Buffer
+	w, err := pcapgo.NewNgWriter(&b, layers.LinkTypeEthernet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AddInterface(pcapgo.NgInterface{LinkType: layers.LinkTypeEthernet}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range v {
+		v[i].ci.InterfaceIndex = 1
+	}
+	for _, p := range []pkt{u[0], v[0], u[1], v[1], v[2], u[2]} {
+		if err := w.WritePacket(p.ci, p.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got, st, err = ReadUDP(save(t, "cap.pcapng", b.Bytes()))
+	if err != nil || len(got) != 2 || got[0].CaptureInterface != 1 || !bytes.Equal(got[0].Payload, other[28:]) ||
+		got[1].CaptureInterface != 0 || !bytes.Equal(got[1].Payload, bigReply()) {
+		t.Errorf("interfaces: %d datagrams, %+v, %v", len(got), st, err)
 	}
 }
