@@ -65,7 +65,35 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
  && make dep \
  && make -j"${JOBS}" \
  && cmp /src/config_site.h pjlib/include/pj/config_site.h \
- && cp pjsip-apps/bin/pjsua-* /usr/local/bin/pjsua
+ && cp pjsip-apps/bin/pjsua-* /usr/local/bin/pjsua \
+ && make -s -f build.mak --eval='cflags: ; @echo $(PJ_CC) $(PJ_CFLAGS)' cflags > /src/cc
+
+# The checks must compile cleanly with pjproject's own flags, and each one
+# must reject a wrong value of its macro by name. "if" instead of "!":
+# errexit ignores a failing "!" command.
+# PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND has no wrong-value case: config.h
+# defines it unconditionally, so -D only draws a "redefined" warning.
+COPY oracle_asserts.c /src/oracle_asserts.c
+RUN set -eu; cc=$(cat /src/cc); echo "$cc"; \
+    $cc -c /src/oracle_asserts.c -o /dev/null; \
+    for kv in \
+      PJMEDIA_MAX_PLC_DURATION_MSEC=100 \
+      PJMEDIA_JBUF_DISC_MIN_GAP=100 \
+      PJMEDIA_RTP_NAT_PROBATION_CNT=5 \
+      PJMEDIA_TRANSPORT_SWITCH_REMOTE_ADDR=0 \
+      PJMEDIA_STREAM_SOFT_START=0 \
+      PJMEDIA_HAS_ALAW_ULAW_TABLE=0 \
+      PJSUA_DEFAULT_AUDIO_FRAME_PTIME=10 \
+      PJMEDIA_WSOLA_DELAY_MSEC=10 \
+      PJMEDIA_CONF_BACKEND=PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND; \
+    do \
+      if $cc "-D$kv" -c /src/oracle_asserts.c -o /dev/null 2>/src/err; then \
+        echo "oracle_asserts.c accepted -D$kv" >&2; exit 1; \
+      fi; \
+      if ! grep -F "#error \"${kv%%=*} " /src/err; then \
+        cat /src/err >&2; echo "no #error for ${kv%%=*} with -D$kv" >&2; exit 1; \
+      fi; \
+    done
 
 FROM apt
 ARG BASE
