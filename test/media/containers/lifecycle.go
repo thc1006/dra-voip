@@ -1,0 +1,114 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package containers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Exec runs a command in a running container.
+func (r *Runtime) Exec(ctx context.Context, name string, args ...string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	_, _, err := r.run(ctx, append([]string{"exec", name}, args...)...)
+	return err
+}
+
+// Wait waits for a container to exit and returns its exit code.
+func (r *Runtime) Wait(ctx context.Context, name string) (int, error) {
+	out, _, err := r.run(ctx, "wait", name)
+	if err != nil {
+		return 0, err
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, fmt.Errorf("podman wait %s: %w", name, err)
+	}
+	return code, nil
+}
+
+// Logs returns a container's stdout followed by its stderr, where RTPengine
+// and Kamailio log.
+func (r *Runtime) Logs(ctx context.Context, name string) ([]byte, error) {
+	stdout, stderr, err := r.run(ctx, "logs", name)
+	return append(stdout, stderr...), err
+}
+
+// Stop stops a container, killing it after timeout.
+func (r *Runtime) Stop(ctx context.Context, name string, timeout time.Duration) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	_, _, err := r.run(ctx, "stop", "-t", strconv.Itoa(int(timeout.Seconds())), name)
+	return err
+}
+
+// Remove force-removes a container.
+func (r *Runtime) Remove(ctx context.Context, name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	_, _, err := r.run(ctx, "rm", "-f", name)
+	return err
+}
+
+// Exists reports whether a container exists.
+func (r *Runtime) Exists(ctx context.Context, name string) (bool, error) {
+	return r.exists(ctx, "container", "exists", name)
+}
+
+// ImageExists reports whether an image is present locally.
+func (r *Runtime) ImageExists(ctx context.Context, ref string) (bool, error) {
+	return r.exists(ctx, "image", "exists", ref)
+}
+
+// exists maps exit code 1 to false; podman uses 125 for real failures.
+func (r *Runtime) exists(ctx context.Context, args ...string) (bool, error) {
+	_, _, err := r.run(ctx, args...)
+	if exit, ok := errors.AsType[*ExitError](err); ok && exit.Code == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ImageLabel returns an image's label, or "" when it is unset.
+func (r *Runtime) ImageLabel(ctx context.Context, ref, key string) (string, error) {
+	return r.inspect(ctx, "image", ref, `{{index .Config.Labels "`+key+`"}}`)
+}
+
+// Label returns a container's label, or "" when it is unset.
+func (r *Runtime) Label(ctx context.Context, name, key string) (string, error) {
+	return r.inspect(ctx, "container", name, `{{index .Config.Labels "`+key+`"}}`)
+}
+
+func (r *Runtime) inspect(ctx context.Context, kind, name, format string) (string, error) {
+	out, _, err := r.run(ctx, kind, "inspect", "--format", format, name)
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(out))
+	if v == "<no value>" {
+		return "", nil
+	}
+	return v, nil
+}

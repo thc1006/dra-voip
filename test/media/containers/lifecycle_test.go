@@ -1,0 +1,112 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package containers_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+func TestLifecycle(t *testing.T) {
+	exit := func(code int) error { return &containers.ExitError{Code: code} }
+	for _, tc := range []struct {
+		name           string
+		stdout, stderr string
+		err            error
+		call           func(context.Context, *containers.Runtime) (any, error)
+		argv           string
+		want           any
+		wantErr        bool
+	}{
+		{name: "exec", argv: `exec dravoip-x sh -c printf "q\n" > /run/pjsua/stdin`,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return nil, rt.Exec(ctx, "dravoip-x", "sh", "-c", `printf "q\n" > /run/pjsua/stdin`)
+			}},
+		{name: "wait", stdout: "137\n", argv: "wait dravoip-x", want: 137,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Wait(ctx, "dravoip-x") }},
+		{name: "logs", stdout: "out\n", stderr: "err\n", argv: "logs dravoip-x", want: "out\nerr\n",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				b, err := rt.Logs(ctx, "dravoip-x")
+				return string(b), err
+			}},
+		{name: "stop", argv: "stop -t 10 dravoip-x",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return nil, rt.Stop(ctx, "dravoip-x", 10*time.Second)
+			}},
+		{name: "remove", argv: "rm -f dravoip-x",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return nil, rt.Remove(ctx, "dravoip-x")
+			}},
+		{name: "exists", argv: "container exists dravoip-x", want: true, call: exists},
+		{name: "exists 1", err: exit(1), argv: "container exists dravoip-x", want: false, call: exists},
+		{name: "exists 125", err: exit(125), argv: "container exists dravoip-x", wantErr: true, call: exists},
+		{name: "image exists", argv: "image exists img", want: true, call: imageExists},
+		{name: "image exists 1", err: exit(1), argv: "image exists img", want: false, call: imageExists},
+		{name: "image exists 125", err: exit(125), argv: "image exists img", wantErr: true, call: imageExists},
+		{name: "image label", stdout: "v\n", argv: `image inspect --format {{index .Config.Labels "k"}} img`, want: "v",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabel(ctx, "img", "k") }},
+		{name: "image label unset", stdout: "<no value>\n", argv: `image inspect --format {{index .Config.Labels "k"}} img`, want: "",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabel(ctx, "img", "k") }},
+		{name: "label", stdout: "r1\n", argv: `container inspect --format {{index .Config.Labels "k"}} dravoip-x`, want: "r1",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Label(ctx, "dravoip-x", "k") }},
+		{name: "label unset", stdout: "<no value>\n", argv: `container inspect --format {{index .Config.Labels "k"}} dravoip-x`, want: "",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Label(ctx, "dravoip-x", "k") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, calls := fakeRuntime(tc.stdout, tc.stderr, tc.err)
+			got, err := tc.call(t.Context(), rt)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, want error %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && tc.want != nil && fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+			if len(*calls) != 1 || strings.Join((*calls)[0], " ") != tc.argv {
+				t.Errorf("argv %q, want %s", *calls, tc.argv)
+			}
+		})
+	}
+}
+
+func exists(ctx context.Context, rt *containers.Runtime) (any, error) {
+	return rt.Exists(ctx, "dravoip-x")
+}
+
+func imageExists(ctx context.Context, rt *containers.Runtime) (any, error) {
+	return rt.ImageExists(ctx, "img")
+}
+
+func TestLifecycleRefusesForeignName(t *testing.T) {
+	rt, calls := fakeRuntime("", "", nil)
+	for name, err := range map[string]error{
+		"exec":   rt.Exec(t.Context(), "x-dravoip-a", "true"),
+		"stop":   rt.Stop(t.Context(), "x-dravoip-a", time.Second),
+		"remove": rt.Remove(t.Context(), "x-dravoip-a"),
+	} {
+		if err == nil {
+			t.Errorf("%s accepted x-dravoip-a", name)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("Cmd called: %v", *calls)
+	}
+}
