@@ -97,6 +97,33 @@ func TestStartArgs(t *testing.T) {
 	}
 }
 
+func TestStartRefusesBadSpec(t *testing.T) {
+	ok := containers.Spec{Name: "dravoip-x", Image: "img", Network: "dravoip-g0a", Workdir: "/cfg",
+		Mounts: []containers.Mount{{Host: "/d", Container: "/cfg"}}}
+	for name, change := range map[string]func(*containers.Spec){
+		"foreign name":     func(s *containers.Spec) { s.Name = "x-dravoip-a" },
+		"image as option":  func(s *containers.Spec) { s.Image = "--privileged" },
+		"no image":         func(s *containers.Spec) { s.Image = "" },
+		"host network":     func(s *containers.Spec) { s.Network = "host" },
+		"named volume":     func(s *containers.Spec) { s.Mounts[0].Host = "cfg" },
+		"colon in host":    func(s *containers.Spec) { s.Mounts[0].Host = "/d:/etc" },
+		"relative target":  func(s *containers.Spec) { s.Mounts[0].Container = "cfg" },
+		"relative workdir": func(s *containers.Spec) { s.Workdir = "cfg" },
+	} {
+		rt, calls := fakeRuntime("", "", nil)
+		s := ok
+		s.Mounts = slices.Clone(ok.Mounts)
+		change(&s)
+		if _, err := rt.RunOnce(t.Context(), s); rt.Start(t.Context(), s) == nil || err == nil || len(*calls) != 0 {
+			t.Errorf("%s: accepted, or podman called: %q", name, *calls)
+		}
+	}
+	rt, _ := fakeRuntime("", "", nil)
+	if err := rt.Start(t.Context(), ok); err != nil {
+		t.Errorf("good spec refused: %v", err)
+	}
+}
+
 func TestRunOnce(t *testing.T) {
 	rt, calls := fakeRuntime("out ", "boom", &containers.ExitError{Code: 255, Stderr: "boom"})
 	out, err := rt.RunOnce(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", Args: []string{"-c"}})

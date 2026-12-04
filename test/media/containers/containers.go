@@ -27,9 +27,14 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 )
+
+// Prefix starts the name of every container and network this package creates,
+// changes or removes. Which of those a caller owns is for its labels to say.
+const Prefix = "dravoip-"
 
 // Runtime runs container commands. Tests replace Cmd.
 type Runtime struct {
@@ -102,7 +107,11 @@ func (r *Runtime) RunOnce(ctx context.Context, s Spec) ([]byte, error) {
 }
 
 func (r *Runtime) runSpec(ctx context.Context, s Spec, mode string) ([]byte, error) {
-	stdout, stderr, err := r.run(ctx, runArgs(s, mode)...)
+	args, err := runArgs(s, mode)
+	if err != nil {
+		return nil, err
+	}
+	stdout, stderr, err := r.run(ctx, args...)
 	return append(stdout, stderr...), err
 }
 
@@ -114,7 +123,42 @@ func (r *Runtime) run(ctx context.Context, args ...string) ([]byte, []byte, erro
 	return stdout, stderr, err
 }
 
-func runArgs(s Spec, mode string) []string {
+func checkName(name string) error {
+	if !strings.HasPrefix(name, Prefix) {
+		return fmt.Errorf("refusing to touch %q: name does not start with %s", name, Prefix)
+	}
+	return nil
+}
+
+// checkSpec refuses what podman would read as something else: an image
+// taken for an option, another tool's network, a mount spec split by a colon
+// or a relative path taken for a named volume.
+func checkSpec(s Spec) error {
+	if err := checkName(s.Name); err != nil {
+		return err
+	}
+	if s.Image == "" || strings.HasPrefix(s.Image, "-") {
+		return fmt.Errorf("%s: bad image %q", s.Name, s.Image)
+	}
+	if s.Network != "" && !strings.HasPrefix(s.Network, Prefix) {
+		return fmt.Errorf("%s: network %q does not start with %s", s.Name, s.Network, Prefix)
+	}
+	paths := []string{s.Workdir}
+	for _, m := range s.Mounts {
+		paths = append(paths, m.Host, m.Container)
+	}
+	for _, p := range paths {
+		if p != "" && (!filepath.IsAbs(p) || strings.Contains(p, ":")) {
+			return fmt.Errorf("%s: path %q is not absolute or holds a colon", s.Name, p)
+		}
+	}
+	return nil
+}
+
+func runArgs(s Spec, mode string) ([]string, error) {
+	if err := checkSpec(s); err != nil {
+		return nil, err
+	}
 	args := []string{"run", mode, "--pull=never", "--name", s.Name}
 	for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
 		args = append(args, "--label", k+"="+s.Labels[k])
@@ -141,5 +185,5 @@ func runArgs(s Spec, mode string) []string {
 		args = append(args, "-w", s.Workdir)
 	}
 	args = append(args, s.Image)
-	return append(args, s.Args...)
+	return append(args, s.Args...), nil
 }
