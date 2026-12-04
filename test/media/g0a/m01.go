@@ -33,9 +33,10 @@ import (
 
 // deps are what runM01 needs from outside; tests fake them.
 type deps struct {
-	rt          *containers.Runtime
-	td          Tcpdump
-	waitCallEnd func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error
+	rt            *containers.Runtime
+	td            Tcpdump
+	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error
+	maxContainers int
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -46,7 +47,7 @@ type deps struct {
 // empty, and tears everything down again, whatever failed. It does not judge
 // the call.
 func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) error {
-	return runM01(ctx, deps{rt, td, WaitCallEnd, 30 * time.Second, 20 * time.Second, time.Now}, dir, runID, c)
+	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now}, dir, runID, c)
 }
 
 // runner is one run in progress.
@@ -55,6 +56,7 @@ type runner struct {
 	*session
 	t      topology.Topology
 	labels map[string]string
+	live   int // containers started and not yet removed
 }
 
 func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) {
@@ -77,6 +79,9 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
 	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
 	defer func() {
+		// Its own context, so a canceled run is still torn down.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
 		err = errors.Join(err, down(ctx, r.session))
 		r.logf("done: %v", err)
 	}()
@@ -174,12 +179,27 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 // start runs a container detached, recorded first so that down finds it
 // even when run fails halfway.
 func (r *runner) start(ctx context.Context, s containers.Spec) error {
+	if err := r.room(); err != nil {
+		return r.step("start "+s.Name, err)
+	}
 	r.containers = append(r.containers, s.Name)
+	r.live++
 	return r.step("start "+s.Name, r.rt.Start(ctx, s))
+}
+
+// room fails when one more container would pass the limit.
+func (r *runner) room() error {
+	if r.live >= r.d.maxContainers {
+		return fmt.Errorf("%d containers running, at the limit of %d", r.live, r.d.maxContainers)
+	}
+	return nil
 }
 
 func (r *runner) checkKamailio(ctx context.Context) error {
 	s := kamailioSpec(r.t, r.dir, r.labels, true)
+	if err := r.room(); err != nil {
+		return r.step("kamailio -c", err)
+	}
 	out, err := r.rt.RunOnce(ctx, s)
 	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), out, 0o644); err == nil {
 		err = werr

@@ -47,7 +47,7 @@ type rule struct {
 
 // fake is a podman that answers by argv prefix and logs each call in order.
 // A call no rule matches fails the test, so a missed call cannot pass
-// unnoticed.
+// unnoticed; a call with a canceled context is logged as canceled.
 type fake struct {
 	t     *testing.T
 	mu    sync.Mutex
@@ -81,8 +81,13 @@ func (f *fake) calls() []string {
 }
 
 func (f *fake) runtime() *containers.Runtime {
-	return &containers.Runtime{Name: "podman", Cmd: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+	return &containers.Runtime{Name: "podman", Cmd: func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		argv := strings.Join(args, " ")
+		if err := ctx.Err(); err != nil {
+			// As exec.CommandContext would, run nothing.
+			f.event("canceled: " + argv)
+			return nil, nil, err
+		}
 		f.mu.Lock()
 		f.log = append(f.log, argv)
 		var r reply

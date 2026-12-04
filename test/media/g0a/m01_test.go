@@ -103,9 +103,10 @@ func m01Deps(t *testing.T, f *fake) deps {
 			f.event("call ended")
 			return nil
 		},
-		logWait: time.Second,
-		uaWait:  time.Second,
-		now:     time.Now,
+		maxContainers: 8,
+		logWait:       time.Second,
+		uaWait:        time.Second,
+		now:           time.Now,
 	}
 }
 
@@ -223,6 +224,62 @@ func TestRunM01LogsArgv(t *testing.T) {
 			t.Errorf("%s argv in g0run.log:\n got %q\nwant %q", name, got, want)
 		}
 	}
+}
+
+func TestRunM01MaxContainers(t *testing.T) {
+	f := m01Host(t)
+	if err := runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01); err != nil {
+		t.Fatal(err)
+	}
+	live, most := 0, 0
+	for _, c := range f.calls() {
+		switch {
+		case strings.HasPrefix(c, "run "):
+			live++
+			most = max(most, live)
+			if strings.HasPrefix(c, "run --rm") {
+				live--
+			}
+		case strings.HasPrefix(c, "rm -f"):
+			live--
+		}
+	}
+	if most != 5 {
+		t.Errorf("at most %d containers at once, want 5", most)
+	}
+
+	// The kamailio -c container counts while it runs.
+	f = m01Host(t)
+	d := m01Deps(t, f)
+	d.maxContainers = 2
+	wantErr(t, runM01(t.Context(), d, runDir(t), "r1", m01), "kamailio -c", "limit of 2")
+	if slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, "run --rm") }) {
+		t.Error("kamailio -c ran over the limit")
+	}
+
+	f = m01Host(t)
+	d = m01Deps(t, f)
+	d.maxContainers = 4
+	wantErr(t, runM01(t.Context(), d, runDir(t), "r1", m01), "limit of 4")
+	if slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, run("ua-a ")) }) {
+		t.Error("ua-a started over the limit")
+	}
+	callsInOrder(t, f.calls(), "capture stop", "rm -f", "network rm dravoip-g0a")
+}
+
+func TestRunM01Canceled(t *testing.T) {
+	f := m01Host(t)
+	d := m01Deps(t, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	d.waitCallEnd = func(ctx context.Context, _ string, _ netip.AddrPort, _ time.Duration) error {
+		cancel()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := runM01(ctx, d, runDir(t), "r1", m01); err == nil {
+		t.Fatal("no error after the context was canceled")
+	}
+	callsInOrder(t, f.calls(), "capture stop", "rm -f", "network rm dravoip-g0a")
 }
 
 func TestContainerSpecs(t *testing.T) {
