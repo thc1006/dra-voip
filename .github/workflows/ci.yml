@@ -263,9 +263,51 @@ jobs:
           version: 1.33.1
           advanced-security: false
 
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Checks the PR head, not the checked-out test merge, which GitHub made
+      # and nobody signed. Takes the range base and the script from the
+      # default branch, since in a stack github.base_ref can name a lower PR's
+      # unmerged branch. This workflow file comes from the PR, so changes to
+      # it need review.
+      # Subjects and emails are attacker-chosen, so workflow commands in the
+      # output are switched off.
+      - name: Check Signed-off-by trailers
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=refs/remotes/origin/$DEFAULT_BRANCH
+          script=$RUNNER_TEMP/verify-dco.sh
+          if ! git rev-parse --quiet --verify "$base^{commit}" >/dev/null; then
+            echo "::error::Cannot resolve the default branch $base."
+            exit 1
+          fi
+          if git cat-file -e "$base:hack/verify-dco.sh" 2>/dev/null; then
+            git show "$base:hack/verify-dco.sh" >"$script"
+          else
+            echo "::warning::The default branch has no hack/verify-dco.sh yet; running the copy from this pull request."
+            cp hack/verify-dco.sh "$script"
+          fi
+          token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+          echo "::stop-commands::$token"
+          status=0
+          bash "$script" "$base" "$HEAD_SHA" 2>&1 || status=$?
+          echo "::$token::"
+          exit "$status"
+
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

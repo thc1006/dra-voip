@@ -49,3 +49,4 @@ verify-shellcheck:
 # Self-tests of the hack scripts.
 verify-hack:
 	hack/golangci-lint_test.sh
+	hack/verify-dco_test.sh
