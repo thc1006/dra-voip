@@ -1,0 +1,57 @@
+# Contributing to DRA VoIP
+
+## Sign off every commit
+
+This repository uses the [Developer Certificate of Origin](https://developercertificate.org/)
+(DCO). Each commit must end with a `Signed-off-by` trailer, and by adding it you certify the
+DCO for that commit. Git writes the trailer from your configured name and email when you
+commit with `git commit -s`.
+
+On every pull request, the `dco` job in `.github/workflows/ci.yml` checks each commit of the
+pull request with the copy of `hack/verify-dco.sh` on the default branch. Until the default
+branch has that script, the check runs the pull request's own copy. A commit fails the
+check if it has no `Signed-off-by` trailer whose email matches the commit's author email.
+A merge commit needs no sign-off when it holds exactly what git produces by merging its two
+parents without conflicts. A merge that resolves a conflict or adds other changes needs
+one. A pull request made only of merge commits fails the check, even when they are
+signed off. To add a missing sign-off, run `git commit --amend -s` for the last commit or
+`git rebase --signoff <base>` for several, then force-push the branch.
+
+Commits made in the GitHub web interface fail this check unless you type the
+`Signed-off-by` line into the commit message yourself, with the email that GitHub records
+as the commit author. Making the change in a local clone with `git commit -s` avoids the
+problem.
+
+## Before you open a pull request
+
+Run `make verify test lint` and make sure it passes. The Go version is set in `go.mod`, and
+`make verify` also needs `shellcheck` and git 2.43 or later.
+
+Each new source file starts with the license header in `hack/boilerplate/`. This applies to
+`.go`, `.c`, `.h` and `.sh` files, `Makefile`, `Containerfile` and Kamailio `.cfg` files,
+and `make verify` checks it.
+
+Dependencies must use a license that the
+[CNCF allowlist](https://github.com/cncf/foundation/blob/main/policies-guidance/allowed-third-party-license-policy.md)
+approves, such as Apache-2.0, BSD or MIT. Please do not add GPL code, or code copied from a
+GPL project, to the repository. The GPL tools used for building and testing are fetched at
+pinned versions instead; [THIRD_PARTY.md](THIRD_PARTY.md) lists them.
+
+Code, comments, commit messages and documentation are written in English. README.zh-TW.md is
+a translation of README.md.
+
+## Pull requests
+
+The pull request template asks what the change does, why it is needed and how you tested
+it. Refer to related issues with `Refs #N` and do not write `Fixes #N`. Acceptance tests
+run on the main branch, so an issue about an acceptance case is closed by hand after a run
+on main passes and its evidence is linked.
+
+## Issues
+
+Please open issues with the forms in this repository. An acceptance case that does not pass
+on main has one open issue at a time. If the case fails again, add the new evidence to that
+issue. [docs/acceptance.md](docs/acceptance.md) shows the status of every case.
+
+Please do not report a security problem in a public issue. [SECURITY.md](SECURITY.md)
+explains how to report it privately.
