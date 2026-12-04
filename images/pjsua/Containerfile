@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# pjsua from pjproject 2.18 with the default configure.
+# pjsua from pjproject 2.18 with the default configure, run by pjsua-wrapper.
 # Build with hack/build-images.sh pjsua.
 
 ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -79,6 +79,7 @@ LABEL dra-voip.base="${BASE}" \
       dra-voip.upstream.version="${PJ_VERSION}" \
       dra-voip.upstream.commit="${PJ_COMMIT}"
 COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
+COPY pjsua-wrapper.sh /usr/local/bin/pjsua-wrapper
 # pjsua links only glibc (libc, libm), which the base has.
 # ldd goes to a file so its own failure is not read as a pass.
 RUN ldd /usr/local/bin/pjsua > /tmp/ldd \

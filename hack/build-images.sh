@@ -64,7 +64,7 @@ verify() {
   local cmd
   # shellcheck disable=SC2016 # expanded by the container's shell
   case $1 in
-    pjsua) cmd='ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test "$(id -u)" = 10001' ;;
+    pjsua) cmd='ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test -x /usr/local/bin/pjsua-wrapper && test "$(id -u)" = 10001' ;;
     nft-helper) cmd='nft --version && ip -V' ;;
   esac
   "$runtime" run --rm --name "dravoip-verify-$1" "${limits[@]}" --network none \
