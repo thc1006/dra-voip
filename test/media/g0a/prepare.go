@@ -1,0 +1,74 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+const sampleRate = 8000
+
+// Prepare lays out a run directory, which must be missing or empty: the
+// Kamailio config, each UA's test tone and the empty output directories.
+func Prepare(dir string, t topology.Topology, c Call) error {
+	if _, _, err := c.check(t); err != nil {
+		return err
+	}
+	switch entries, err := os.ReadDir(dir); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case len(entries) > 0:
+		return fmt.Errorf("run directory %s is not empty", dir)
+	}
+	for _, d := range []string{"kamailio", "capture", "logs", c.Caller + "/in", c.Caller + "/out", c.Callee + "/in", c.Callee + "/out"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			return err
+		}
+	}
+	var sets bytes.Buffer
+	if err := kamailiocfg.WriteSets(&sets, t); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0.cfg"), kamailio.G0, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-sets.cfg"), sets.Bytes(), 0o644); err != nil {
+		return err
+	}
+	// Longer than either side of the call, so pjsua never loops it.
+	n := int((c.Duration + calleeExtra + 10*time.Second).Seconds()) * sampleRate
+	for ua, f := range map[string]float64{c.Caller: tone.Frequencies[0], c.Callee: tone.Frequencies[1]} {
+		s := tone.Sine(f, ToneAmplitude, 0, sampleRate, n)
+		if err := wav.Write(filepath.Join(dir, ua, "in/tone.wav"), sampleRate, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
