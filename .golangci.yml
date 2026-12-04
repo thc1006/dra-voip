@@ -4,6 +4,7 @@ run:
   # Keep in sync with GO_BUILD_TAGS in the Makefile.
   build-tags:
     - upstream
+    - g0a
 
 linters:
   default: none
