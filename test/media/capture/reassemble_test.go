@@ -161,6 +161,73 @@ func pieces(ip []byte, at time.Time, cuts ...int) []pkt {
 	return out
 }
 
+func TestReassembleConflict(t *testing.T) {
+	ip := udp4(t, 25001, 5060, bigReply())
+	end, at := len(ip)-20, time.Unix(1, 0)
+	for _, differ := range []bool{true, false} {
+		// [1472, 2960) overlaps [0, 1480) by 8 bytes; Linux gives up the
+		// datagram even when those bytes agree.
+		over := piece(ip, 1472, 2960, true, at)
+		if differ {
+			over.data[14+20] ^= 0xff
+		}
+		pkts := slices.Insert(pieces(ip, at, 0, 1480, 2960, end), 1, over)
+		got, st := readFrags(t, pkts)
+		if len(got) != 0 || st.Fragments != 4 || st.FragmentsDropped != 4 {
+			t.Errorf("overlap, bytes differ %v: %d datagrams, %+v", differ, len(got), st)
+		}
+	}
+
+	// A copy inside an earlier fragment is ignored, whatever its bytes.
+	inside := piece(ip, 1480, 2000, true, at)
+	inside.data[14+20] ^= 0xff
+	pkts := pieces(ip, at, 0, 1480, 2960, end)
+	pkts = slices.Insert(pkts, 2, inside, pkts[1])
+	if got, st := readFrags(t, pkts); len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 0 {
+		t.Errorf("duplicates: %d datagrams, %+v", len(got), st)
+	}
+}
+
+func TestReassembleGiveUp(t *testing.T) {
+	ip := udp4(t, 25001, 5060, bigReply())
+	end, at := len(ip)-20, time.Unix(1, 0)
+	// 20 + 65520 bytes is over the 64 KiB an IPv4 packet can hold.
+	big := append(slices.Clone(ip[:20]), make([]byte, 65520)...)
+	bigCuts := []int{65520}
+	for off := 65520 - 1480; off > 0; off -= 1480 {
+		bigCuts = append([]int{off}, bigCuts...)
+	}
+	for _, tc := range []struct {
+		name string
+		pkts []pkt
+	}{
+		{"empty fragment", []pkt{piece(ip, 0, 1480, true, at), piece(ip, 1480, 1480, true, at), piece(ip, 1480, end, false, at)}},
+		{"two ends", []pkt{piece(ip, 2960, 4440, false, at), piece(ip, 4440, end, false, at), piece(ip, 0, 1480, true, at), piece(ip, 1480, 2960, true, at)}},
+		{"end before data", []pkt{piece(ip, 2960, 4440, true, at), piece(ip, 1480, 2960, false, at), piece(ip, 0, 1480, true, at)}},
+		{"past the end", []pkt{piece(ip, 2960, 4440, false, at), piece(ip, 4440, 5920, true, at), piece(ip, 0, 1480, true, at), piece(ip, 1480, 2960, true, at)}},
+		// A copy of [1480, 2960) without MF ends the datagram at 2960.
+		{"duplicate last", append([]pkt{piece(ip, 0, 1480, true, at), piece(ip, 1480, 2960, true, at), piece(ip, 1480, 2960, false, at)},
+			pieces(ip, at, 2960, 4440, 5920, end)...)},
+		{"over 64 KiB", pieces(big, at, append([]int{0}, bigCuts...)...)},
+	} {
+		got, st := readFrags(t, tc.pkts)
+		if len(got) != 0 || st.FragmentsDropped != len(tc.pkts) {
+			t.Errorf("%s: %d datagrams, %+v", tc.name, len(got), st)
+		}
+	}
+}
+
+func TestReassembleExpired(t *testing.T) {
+	// An incomplete datagram, then another with the same IP id 96 s later.
+	old := udp4(t, 25001, 5060, bytes.Repeat([]byte{1}, 4000))
+	ip := udp4(t, 25001, 5060, bigReply())
+	pkts := append(pieces(old, time.Unix(1, 0), 0, 1480, 2960), pieces(ip, time.Unix(97, 0), 0, 1480, 2960, len(ip)-20)...)
+	got, st := readFrags(t, pkts)
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 2 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+}
+
 func TestReassembleKeys(t *testing.T) {
 	// Same addresses, protocol and IP id, but seen on two interfaces.
 	a := fragPkts(t, layers.LinkTypeLinuxSLL2, bigReply(), 1500, time.Unix(1, 0))
@@ -179,6 +246,17 @@ func TestReassembleKeys(t *testing.T) {
 	if got[0].IfIndex != 4 || !bytes.Equal(got[0].Payload, bytes.Repeat([]byte{9}, 3000)) ||
 		got[1].IfIndex != 3 || !bytes.Equal(got[1].Payload, bigReply()) {
 		t.Errorf("datagrams mixed up across interfaces")
+	}
+}
+
+func TestReassembleTruncated(t *testing.T) {
+	pkts := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, time.Unix(1, 0))
+	pkts[1].data = pkts[1].data[:200]
+	pkts[1].ci.CaptureLength = 200
+	got, st := readFrags(t, pkts)
+	// The cut fragment counts as truncated, the four kept ones as dropped.
+	if len(got) != 0 || st.Fragments != 5 || st.Truncated != 1 || st.FragmentsDropped != 4 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
 	}
 }
 

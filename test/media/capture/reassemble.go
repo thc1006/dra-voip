@@ -20,7 +20,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"slices"
+	"time"
 )
+
+// fragTimeout is the Linux default of net.ipv4.ipfrag_time.
+const fragTimeout = 30 * time.Second
 
 // fragKey groups the fragments of one datagram. The interface is part of it,
 // so that copies seen on two interfaces of an "any" capture stay apart.
@@ -39,34 +43,65 @@ type fragPiece struct {
 type fragGroup struct {
 	header []byte // of the fragment at offset 0
 	total  int    // set by the fragment without MF; -1 until then
+	maxEnd int
 	pieces []fragPiece
 	n      int // fragments seen
+	first  time.Time
 }
 
-// reassembler collects IPv4 fragments within one read.
+// reassembler collects IPv4 fragments within one read. The capture stands in
+// for what the receiver got, so it gives up a datagram where Linux 6.12 does
+// (net/ipv4/ip_fragment.c): on an overlap other than a fragment inside an
+// earlier one, which is ignored whatever its bytes; on an empty fragment; on
+// a second end or data past the end; past 64 KiB; and 30 s after the first
+// fragment. Unlike Linux, a fragment inside two adjacent earlier ones counts
+// as an overlap, not a duplicate.
 type reassembler struct {
 	groups map[fragKey]*fragGroup
+	lost   int // fragments of datagrams given up
 }
 
 func newReassembler() *reassembler { return &reassembler{groups: map[fragKey]*fragGroup{}} }
 
-// add takes a fragment, ip cut to its total length, and returns the whole
-// IPv4 packet once every byte from 0 to the total length is there.
-func (r *reassembler) add(ip []byte, ihl, ifIndex, captureIfc int) []byte {
+// add takes a fragment seen at at, with ip cut to its total length, and
+// returns the whole IPv4 packet once every byte from 0 to the total length is
+// there.
+func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc int) []byte {
 	k := fragKey{[4]byte(ip[12:16]), [4]byte(ip[16:20]), ip[9], binary.BigEndian.Uint16(ip[4:6]), ifIndex, captureIfc}
 	g := r.groups[k]
+	if g != nil && at.Sub(g.first) > fragTimeout {
+		r.giveUp(k)
+		g = nil
+	}
 	if g == nil {
-		g = &fragGroup{total: -1}
+		g = &fragGroup{total: -1, first: at}
 		r.groups[k] = g
 	}
 	g.n++
 	fo := binary.BigEndian.Uint16(ip[6:8])
 	p := fragPiece{int(fo&0x1fff) * 8, bytes.Clone(ip[ihl:])}
+	end, last := p.off+len(p.data), fo&0x2000 == 0
+	if end == p.off || (last && (end < g.maxEnd || g.total >= 0 && end != g.total)) || (!last && g.total >= 0 && end > g.total) {
+		r.giveUp(k)
+		return nil
+	}
+	// As in Linux, the end counts even when the fragment is a duplicate.
+	if last {
+		g.total = end
+	}
+	g.maxEnd = max(g.maxEnd, end)
+	for _, q := range g.pieces {
+		qEnd := q.off + len(q.data)
+		if p.off >= q.off && end <= qEnd {
+			return nil // a duplicate; the first copy stays
+		}
+		if p.off < qEnd && q.off < end {
+			r.giveUp(k)
+			return nil
+		}
+	}
 	if p.off == 0 {
 		g.header = bytes.Clone(ip[:ihl])
-	}
-	if fo&0x2000 == 0 {
-		g.total = p.off + len(p.data)
 	}
 	g.pieces = append(g.pieces, p)
 	if g.total < 0 || g.header == nil {
@@ -80,7 +115,8 @@ func (r *reassembler) add(ip []byte, ihl, ifIndex, captureIfc int) []byte {
 		}
 		covered = max(covered, q.off+len(q.data))
 	}
-	if covered != g.total || len(g.header)+g.total > 0xffff {
+	if len(g.header)+g.total > 0xffff {
+		r.giveUp(k)
 		return nil
 	}
 	delete(r.groups, k)
@@ -93,9 +129,14 @@ func (r *reassembler) add(ip []byte, ihl, ifIndex, captureIfc int) []byte {
 	return whole
 }
 
-// unreturned counts the fragments of datagrams not complete.
+func (r *reassembler) giveUp(k fragKey) {
+	r.lost += r.groups[k].n
+	delete(r.groups, k)
+}
+
+// unreturned counts the fragments of datagrams given up or not complete.
 func (r *reassembler) unreturned() int {
-	n := 0
+	n := r.lost
 	for _, g := range r.groups {
 		n += g.n
 	}

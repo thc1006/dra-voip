@@ -65,8 +65,9 @@ type Stats struct {
 	// Reassembled counts the UDP datagrams returned from fragments.
 	Reassembled int
 	// FragmentsDropped counts the fragments of datagrams that were not put
-	// together: incomplete at the end of the call, cut short, or with no
-	// data after the header.
+	// together: incomplete at the end of the call, given up as the Linux
+	// receiver would (see reassembler), or with a total length under the
+	// header's. A fragment cut short counts as Truncated instead.
 	FragmentsDropped int
 	// Truncated counts frames cut short by the snaplen, inside a header or the
 	// UDP payload, and whole frames whose IPv4 total length or UDP length
@@ -237,11 +238,13 @@ func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopack
 		st.Fragments++
 		tl := int(binary.BigEndian.Uint16(ip[2:4]))
 		switch {
-		case tl > len(ip) || tl <= ihl:
+		case tl > len(ip):
+			st.Truncated++
+		case tl < ihl:
 			st.FragmentsDropped++
 		default:
 			// Cut to the total length, not the frame: Ethernet pads short frames.
-			if whole := re.add(ip[:tl], ihl, ifindex, capIf); whole != nil {
+			if whole := re.add(ip[:tl], ihl, ci.Timestamp, ifindex, capIf); whole != nil {
 				n := len(out)
 				// The header is the first fragment's, which may carry options the others lack.
 				out = decodeIPv4(out, st, whole, int(whole[0]&0x0f)*4, ci.Timestamp, ifindex, capIf)
