@@ -1,0 +1,108 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+var m01 = Call{"ua-a", "ua-b", 20 * time.Second}
+
+// pjsuaCommon is the shared pjsua argument list, in order, for the given
+// address and duration.
+func pjsuaCommon(ip, duration string) []string {
+	return []string{
+		"--null-audio", "--clock-rate=8000", "--play-file=/in/tone.wav", "--auto-play",
+		"--rec-file=/run/pjsua/rec.wav", "--auto-rec", "--no-vad", "--dis-codec=*", "--add-codec=PCMU",
+		"--use-timer=0", "--bound-addr=" + ip, "--ip-addr=" + ip, "--rtp-port=4000",
+		"--duration=" + duration, "--outbound=sip:10.77.10.5;lr", "--jb-max-size=500", "--ptime=20",
+		"--no-tcp", "--log-file=/run/pjsua/pjsua.log", "--log-level=5",
+	}
+}
+
+func TestCallerArgs(t *testing.T) {
+	got, err := CallerArgs(topology.G0a(), m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(pjsuaCommon("10.77.10.21", "20"), "--id=sip:ua-a@10.77.10.21", "sip:ua-b@10.77.10.22")
+	if !slices.Equal(got, want) {
+		t.Errorf("CallerArgs\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestCalleeArgs(t *testing.T) {
+	got, err := CalleeArgs(topology.G0a(), m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append(pjsuaCommon("10.77.10.22", "30"), "--id=sip:ua-b@10.77.10.22", "--auto-answer=200")
+	if !slices.Equal(got, want) {
+		t.Errorf("CalleeArgs\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRelayArgs(t *testing.T) {
+	r, err := topology.G0a().Relay(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"rtpengine", "--config-file=none", "--foreground", "--log-stderr", "--table=-1",
+		"--interface=10.77.10.11!10.77.10.11", "--port-min=20000", "--port-max=20255",
+		"--listen-ng=10.77.10.11:25001",
+	}
+	if got := RelayArgs(r); !slices.Equal(got, want) {
+		t.Errorf("RelayArgs\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestKamailioArgs(t *testing.T) {
+	if got, want := KamailioArgs(false), []string{"-f", "/cfg/g0.cfg"}; !slices.Equal(got, want) {
+		t.Errorf("KamailioArgs(false) = %q, want %q", got, want)
+	}
+	if got, want := KamailioArgs(true), []string{"-c", "-f", "/cfg/g0.cfg"}; !slices.Equal(got, want) {
+		t.Errorf("KamailioArgs(true) = %q, want %q", got, want)
+	}
+}
+
+func TestCallLimits(t *testing.T) {
+	for _, c := range []Call{
+		{"ua-a", "ua-b", 20500 * time.Millisecond},
+		{"ua-a", "ua-b", 4 * time.Second},
+		{"ua-a", "ua-b", 31 * time.Minute},
+		{"ua-x", "ua-b", 20 * time.Second},
+		{"ua-a", "ua-x", 20 * time.Second},
+		{"ua-a", "ua-a", 20 * time.Second},
+	} {
+		if _, err := CallerArgs(topology.G0a(), c); err == nil {
+			t.Errorf("CallerArgs accepted %+v", c)
+		}
+		if _, err := CalleeArgs(topology.G0a(), c); err == nil {
+			t.Errorf("CalleeArgs accepted %+v", c)
+		}
+	}
+	for _, d := range []time.Duration{5 * time.Second, 30 * time.Minute} {
+		if _, err := CallerArgs(topology.G0a(), Call{"ua-a", "ua-b", d}); err != nil {
+			t.Errorf("%v: %v", d, err)
+		}
+	}
+}

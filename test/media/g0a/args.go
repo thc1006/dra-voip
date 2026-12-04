@@ -1,0 +1,109 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package g0a runs and checks the G0a media smoke call on rootless podman.
+package g0a
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+const (
+	// Built by hack/build-images.sh.
+	PjsuaImage     = "localhost/dra-voip/pjsua:2.18"
+	RTPengineImage = "localhost/dra-voip/rtpengine:mr26.0.1.30"
+	// ToneAmplitude is the test tone's peak; not a calibrated level.
+	ToneAmplitude = 8192
+)
+
+// Call is one call from Caller to Callee, both UA names.
+type Call struct {
+	Caller, Callee string
+	Duration       time.Duration
+}
+
+// calleeExtra keeps the callee up longer, so the caller always sends the BYE.
+const calleeExtra = 10 * time.Second
+
+func (c Call) check(t topology.Topology) (caller, callee topology.UA, err error) {
+	if c.Duration%time.Second != 0 || c.Duration < 5*time.Second || c.Duration > 30*time.Minute {
+		return caller, callee, fmt.Errorf("call duration %v is not whole seconds from 5s to 30m", c.Duration)
+	}
+	if c.Caller == c.Callee {
+		return caller, callee, errors.New("caller and callee are the same UA")
+	}
+	if caller, err = t.UA(c.Caller); err != nil {
+		return caller, callee, err
+	}
+	callee, err = t.UA(c.Callee)
+	return caller, callee, err
+}
+
+func pjsuaArgs(t topology.Topology, ua topology.UA, d time.Duration) []string {
+	ip := ua.IP.String()
+	return []string{
+		"--null-audio", "--clock-rate=8000", "--play-file=/in/tone.wav", "--auto-play",
+		"--rec-file=/run/pjsua/rec.wav", "--auto-rec", "--no-vad", "--dis-codec=*", "--add-codec=PCMU",
+		"--use-timer=0", "--bound-addr=" + ip, "--ip-addr=" + ip, "--rtp-port=" + strconv.Itoa(int(ua.RTPPort)),
+		"--duration=" + strconv.Itoa(int(d.Seconds())), "--outbound=sip:" + t.Kamailio.IP.String() + ";lr",
+		"--jb-max-size=500", "--ptime=20", "--no-tcp", "--log-file=/run/pjsua/pjsua.log", "--log-level=5",
+		"--id=sip:" + ua.Name + "@" + ip,
+	}
+}
+
+// CallerArgs returns the caller's pjsua arguments.
+func CallerArgs(t topology.Topology, c Call) ([]string, error) {
+	caller, callee, err := c.check(t)
+	if err != nil {
+		return nil, err
+	}
+	return append(pjsuaArgs(t, caller, c.Duration), "sip:"+callee.Name+"@"+callee.IP.String()), nil
+}
+
+// CalleeArgs returns the callee's pjsua arguments.
+func CalleeArgs(t topology.Topology, c Call) ([]string, error) {
+	_, callee, err := c.check(t)
+	if err != nil {
+		return nil, err
+	}
+	return append(pjsuaArgs(t, callee, c.Duration+calleeExtra), "--auto-answer=200"), nil
+}
+
+// RelayArgs returns a relay's command line.
+func RelayArgs(r topology.Relay) []string {
+	ip := r.IP.String()
+	return []string{
+		"rtpengine", "--config-file=none", "--foreground", "--log-stderr", "--table=-1",
+		"--interface=" + ip + "!" + ip,
+		fmt.Sprintf("--port-min=%d", r.MediaMin), fmt.Sprintf("--port-max=%d", r.MediaMax),
+		fmt.Sprintf("--listen-ng=%s:%d", ip, r.NGPort),
+	}
+}
+
+// KamailioArgs returns Kamailio's arguments after the image's entrypoint;
+// check only parses the config.
+func KamailioArgs(check bool) []string {
+	args := []string{"-f", "/cfg/g0.cfg"}
+	if check {
+		return append([]string{"-c"}, args...)
+	}
+	return args
+}
