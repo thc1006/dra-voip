@@ -107,21 +107,33 @@ func readPcap(r io.Reader) ([]UDP, Stats, error) {
 		return nil, Stats{}, err
 	}
 	st := Stats{LinkType: lt.String(), Snaplen: pr.Snaplen()}
+	out, _, err := readRecords(pr, &st)
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	return out, st, nil
+}
+
+// readRecords decodes pcap records to the end of the file and returns the
+// number of bytes in the complete ones.
+func readRecords(pr *pcapgo.Reader, st *Stats) ([]UDP, int64, error) {
 	var out []UDP
+	var n int64
 	for {
 		data, ci, err := pr.ReadPacketData()
 		// A record header with no data after it also reads as io.EOF.
 		if errors.Is(err, io.EOF) && ci.CaptureLength == 0 {
-			return out, st, nil
+			return out, n, nil
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			st.IncompleteTail = true
-			return out, st, nil
+			return out, n, nil
 		}
 		if err != nil {
-			return nil, Stats{}, err
+			return nil, 0, err
 		}
-		out = decode(out, &st, lt, ci, data, -1)
+		n += 16 + int64(ci.CaptureLength)
+		out = decode(out, st, pr.LinkType(), ci, data, -1)
 	}
 }
 
