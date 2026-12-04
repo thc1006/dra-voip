@@ -51,6 +51,11 @@ on main passes and its evidence is linked.
 Please open issues with the forms in this repository. An acceptance case that does not pass
 on main has one open issue at a time. If the case fails again, add the new evidence to that
 issue. [docs/acceptance.md](docs/acceptance.md) shows the status of every case.
+The "good first issue" and "help wanted" labels follow the Kubernetes
+[help wanted guidelines](https://www.kubernetes.dev/docs/guide/help-wanted/). Labels are set
+by hand here, since the `/help` and `/good-first-issue` commands on that page do not work in
+this repository. Whoever triages an issue removes `needs-triage` when adding a `triage/`
+label.
 
 Please do not report a security problem in a public issue. [SECURITY.md](SECURITY.md)
 explains how to report it privately.

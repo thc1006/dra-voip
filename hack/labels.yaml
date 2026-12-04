@@ -107,7 +107,7 @@ labels:
   # Specific to this project: Kubernetes has no blocked/ labels.
   - name: blocked/upstream
     color: 5319e7
-    description: Waiting on an upstream fix. Specific to this project; Kubernetes has no blocked/ labels.
+    description: Waiting on an upstream fix.
   - name: blocked/environment
     color: 5319e7
-    description: Waiting on a test environment change. Specific to this project; Kubernetes has no blocked/ labels.
+    description: Waiting on a test environment change.
