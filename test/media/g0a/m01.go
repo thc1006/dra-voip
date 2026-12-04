@@ -17,13 +17,130 @@ limitations under the License.
 package g0a
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// deps are what runM01 needs from outside; tests fake them.
+type deps struct {
+	rt *containers.Runtime
+	td Tcpdump
+	// logWait bounds the wait for a relay's or Kamailio's ready line.
+	logWait time.Duration
+	now     func() time.Time
+}
+
+// RunM01 starts the G0a relays and Kamailio for call c in dir, which must be
+// missing or empty, and tears everything down again, whatever failed.
+func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) error {
+	return runM01(ctx, deps{rt, td, 30 * time.Second, time.Now}, dir, runID, c)
+}
+
+// runner is one run in progress.
+type runner struct {
+	d deps
+	*session
+	t      topology.Topology
+	labels map[string]string
+}
+
+func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) {
+	t := topology.G0a()
+	if dir, err = filepath.Abs(dir); err != nil {
+		return err
+	}
+	if err := CheckClean(ctx, d.rt, t, c); err != nil {
+		return err
+	}
+	if err := Prepare(dir, t, c); err != nil {
+		return err
+	}
+	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now}, t: t,
+		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
+	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
+	defer func() {
+		err = errors.Join(err, down(ctx, r.session))
+		r.logf("done: %v", err)
+	}()
+	return r.run(ctx)
+}
+
+func (r *runner) step(name string, err error) error {
+	if err != nil {
+		r.logf("%s: %v", name, err)
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	r.logf("%s: ok", name)
+	return nil
+}
+
+func (r *runner) run(ctx context.Context) error {
+	t := r.t
+	if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
+		return err
+	}
+	r.network = t.Network
+	// Rootless podman creates the bridge with the network's first container.
+	if err := r.start(ctx, relaySpec(t, r.labels, t.Relays[0])); err != nil {
+		return err
+	}
+	bridge, err := r.rt.NetworkInterface(ctx, t.Network)
+	if err := r.step("find bridge "+bridge, err); err != nil {
+		return err
+	}
+	capture, err := r.d.td.Start(ctx, bridge, r.dir)
+	if capture != nil {
+		r.capture = capture
+	}
+	if err := r.step("start capture", err); err != nil {
+		return err
+	}
+	for _, relay := range t.Relays[1:] {
+		if err := r.start(ctx, relaySpec(t, r.labels, relay)); err != nil {
+			return err
+		}
+	}
+	// The rtpengine module disables a relay it cannot ping at startup.
+	for _, relay := range t.Relays {
+		n := containerName(t, relay.Name)
+		if err := r.step(n+" ready", waitLog(ctx, r.rt, n, "Startup complete", r.d.logWait)); err != nil {
+			return err
+		}
+	}
+	if err := r.checkKamailio(ctx); err != nil {
+		return err
+	}
+	kam := kamailioSpec(t, r.dir, r.labels, false)
+	if err := r.start(ctx, kam); err != nil {
+		return err
+	}
+	return r.step(kam.Name+" ready", waitLog(ctx, r.rt, kam.Name, "G0-READY", r.d.logWait))
+}
+
+// start runs a container detached, recorded first so that down finds it
+// even when run fails halfway.
+func (r *runner) start(ctx context.Context, s containers.Spec) error {
+	r.containers = append(r.containers, s.Name)
+	return r.step("start "+s.Name, r.rt.Start(ctx, s))
+}
+
+func (r *runner) checkKamailio(ctx context.Context) error {
+	s := kamailioSpec(r.t, r.dir, r.labels, true)
+	out, err := r.rt.RunOnce(ctx, s)
+	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), out, 0o644); err == nil {
+		err = werr
+	}
+	return r.step("kamailio -c", err)
+}
 
 // relaySpec, kamailioSpec and uaSpec describe the G0a containers.
 func relaySpec(t topology.Topology, labels map[string]string, relay topology.Relay) containers.Spec {

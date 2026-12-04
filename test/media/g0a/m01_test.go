@@ -18,13 +18,160 @@ package g0a
 
 import (
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// m01Host is a fake host on which run r1 of M01 goes through. A container
+// exists from its run -d to its rm -f.
+func m01Host(t *testing.T) *fake {
+	var mu sync.Mutex
+	exists := map[string]bool{}
+	f := cleanHost(t).
+		on("network create", fixed("", nil)).
+		on("network inspect --format {{.NetworkInterface}} dravoip-g0a", fixed("podman9\n", nil)).
+		on("run -d", func(args []string) (string, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			exists[args[slices.Index(args, "--name")+1]] = true
+			return "", "", nil
+		}).
+		on("run --rm", fixed("config file ok\n", nil)).
+		on("logs ", fixed("log\n", nil)).
+		on("logs dravoip-g0a-relay-", fixed("Startup complete\n", nil)).
+		on("logs dravoip-g0a-kamailio", fixed("G0-READY\n", nil)).
+		on("exec ", fixed("", nil)).
+		on("wait ", fixed("0\n", nil))
+	// Teardown.
+	return f.on("container exists", func(args []string) (string, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !exists[args[2]] {
+			return "", "", exit(1)
+		}
+		return "", "", nil
+	}).
+		on(`container inspect --format {{index .Config.Labels "io.dravoip.run"}}`, fixed("r1\n", nil)).
+		on("stop -t 10 ", fixed("", nil)).
+		on("rm -f ", func(args []string) (string, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			delete(exists, args[2])
+			return "", "", nil
+		}).
+		on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, fixed("r1\n", nil)).
+		on("network rm dravoip-g0a", fixed("", nil)).
+		on("ps -a --filter label=io.dravoip.run=r1", fixed("", nil)).
+		on("network ls --filter label=io.dravoip.run=r1", fixed("", nil))
+}
+
+// m01Deps runs M01 against f with a fake tcpdump that plays a canned call.
+func m01Deps(t *testing.T, f *fake) deps {
+	p := newPcapFile(t)
+	p.call()
+	p.byeOK()
+	script := `trap 'echo "0 packets dropped by kernel" >&2; exit 0' INT
+		echo "pid $$" >&2; echo "tcpdump: listening on $1, link-type EN10MB (Ethernet)" >&2
+		cat "$2"; while :; do sleep 0.05; done`
+	return deps{
+		rt: f.runtime(),
+		td: Tcpdump{
+			Command: func(bridge string) *exec.Cmd {
+				f.event("capture start " + bridge)
+				return exec.Command("sh", "-c", script, "sh", bridge, p.path)
+			},
+			Interrupt: func(pid int) error {
+				f.event("capture stop")
+				return syscall.Kill(pid, syscall.SIGINT)
+			},
+		},
+		logWait: time.Second,
+		now:     time.Now,
+	}
+}
+
+func runDir(t *testing.T) string { return filepath.Join(t.TempDir(), "run") }
+
+// callsInOrder fails unless the first call starting with each prefix comes after
+// the previous one's.
+func callsInOrder(t *testing.T, calls []string, prefixes ...string) {
+	t.Helper()
+	last := -1
+	for _, p := range prefixes {
+		i := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, p) })
+		if i <= last {
+			t.Errorf("%q at %d, not after %q; calls:\n%s", p, i, prefixes, strings.Join(calls, "\n"))
+			return
+		}
+		last = i
+	}
+}
+
+func run(name string) string { return "run -d --pull=never --name dravoip-g0a-" + name }
+
+func TestRunM01Order(t *testing.T) {
+	f := m01Host(t)
+	dir := runDir(t)
+	if err := runM01(t.Context(), m01Deps(t, f), dir, "r1", m01); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c,
+		"ps -a --filter label=io.dravoip.tool=g0run", "image exists", "network create",
+		run("relay-1"), "network inspect --format {{.NetworkInterface}}", "capture start podman9",
+		run("relay-2"), "logs dravoip-g0a-relay-1", "logs dravoip-g0a-relay-2",
+		"run --rm --pull=never --name dravoip-g0a-kamailio-check", run("kamailio "), "logs dravoip-g0a-kamailio",
+		"capture stop", "rm -f", "network rm dravoip-g0a")
+	for _, call := range c {
+		if strings.HasPrefix(call, "run ") && !strings.Contains(call, " --label io.dravoip.run=r1 --label io.dravoip.tool=g0run ") {
+			t.Errorf("run without the run labels: %s", call)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "logs/kamailio-check.log")); err != nil || string(b) != "config file ok\n" {
+		t.Errorf("logs/kamailio-check.log = %q, %v", b, err)
+	}
+	abs, _ := filepath.Abs(dir)
+	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-kamailio-check ",
+		"--network none", "-v "+abs+"/kamailio:/cfg:ro", "-w /cfg", " -c -f /cfg/g0.cfg")
+}
+
+// argvHas fails unless the first call starting with prefix has every part.
+func argvHas(t *testing.T, calls []string, prefix string, parts ...string) {
+	t.Helper()
+	i := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, prefix) })
+	if i < 0 {
+		t.Fatalf("no call %q", prefix)
+	}
+	for _, p := range parts {
+		if !strings.Contains(calls[i], p) {
+			t.Errorf("%s lacks %q", calls[i], p)
+		}
+	}
+}
+
+func TestRunM01KamailioNotReady(t *testing.T) {
+	f := m01Host(t).on("logs dravoip-g0a-kamailio", fixed("starting\n", nil))
+	d := m01Deps(t, f)
+	d.logWait = 300 * time.Millisecond
+	wantErr(t, runM01(t.Context(), d, runDir(t), "r1", m01), "G0-READY")
+	c := f.calls()
+	if slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, run("ua-")) }) {
+		t.Error("a UA was started without Kamailio")
+	}
+	callsInOrder(t, c, "capture stop", "rm -f", "network rm dravoip-g0a")
+}
 
 func TestContainerSpecs(t *testing.T) {
 	g := topology.G0a()
