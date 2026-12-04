@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -37,6 +38,9 @@ func NewRunID() string {
 	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b)
 }
 
+// stopper is the capture as down sees it.
+type stopper interface{ Stop() (StopResult, error) }
+
 // session records what a run created, so down removes that and nothing else.
 type session struct {
 	rt         *containers.Runtime
@@ -44,6 +48,7 @@ type session struct {
 	now        func() time.Time
 	network    string   // set only once this run created it
 	containers []string // in start order, failed starts included
+	capture    stopper
 }
 
 // logf appends a timestamped line to g0run.log.
@@ -65,14 +70,30 @@ func (s *session) foreign(name, label, cmd string) error {
 	return fmt.Errorf("not removing %s of run %q; remove it with: %s", name, label, cmd)
 }
 
-// down saves each container's log and removes it, then the network. It goes
-// on past errors and returns them all.
+// down stops the capture first, since the bridge goes away with the last
+// container, then saves each container's log and removes it, then the
+// network. It goes on past errors and returns them all.
 func down(ctx context.Context, s *session) error {
 	var errs []error
 	fail := func(err error) {
 		if err != nil {
 			s.logf("down: %v", err)
 			errs = append(errs, err)
+		}
+	}
+	if s.capture != nil {
+		res, err := s.capture.Stop()
+		fail(err)
+		// Stop returns stderr, which starts with the pid line, only once
+		// tcpdump has ended.
+		if res.Stderr != "" {
+			fail(os.WriteFile(filepath.Join(s.dir, "capture/tcpdump.stderr"), []byte(res.Stderr), 0o644))
+			fail(os.WriteFile(filepath.Join(s.dir, "capture/tcpdump.exit"), []byte(strconv.Itoa(res.ExitCode)+"\n"), 0o644))
+			drops := "unknown"
+			if res.DropsKnown {
+				drops = strconv.Itoa(res.KernelDrops)
+			}
+			s.logf("capture stopped: exit %d, kernel drops %s", res.ExitCode, drops)
 		}
 	}
 	for _, n := range slices.Backward(s.containers) {

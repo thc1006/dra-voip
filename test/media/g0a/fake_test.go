@@ -66,6 +66,13 @@ func (f *fake) on(prefix string, r reply) *fake {
 	return f
 }
 
+// event adds a non-podman event, such as a capture stop, to the log.
+func (f *fake) event(s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log = append(f.log, s)
+}
+
 // calls returns the log so far.
 func (f *fake) calls() []string {
 	f.mu.Lock()

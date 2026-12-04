@@ -27,6 +27,20 @@ import (
 	"time"
 )
 
+// fakeStopper is a capture that logs its stop to f and returns res and err.
+type fakeStopper struct {
+	f   *fake
+	res StopResult
+	err error
+}
+
+func (s fakeStopper) Stop() (StopResult, error) {
+	s.f.event("capture stop")
+	return s.res, s.err
+}
+
+var stopped = StopResult{DropsKnown: true, Stderr: "tcpdump: listening on podman4\n0 packets dropped by kernel\n"}
+
 // downHost is a fake host on which every container of run r1 exists.
 func downHost(t *testing.T) *fake {
 	return newFake(t).
@@ -44,13 +58,13 @@ func downHost(t *testing.T) *fake {
 // downSession is run r1 with relay-1 and kamailio started on dravoip-g0a.
 func downSession(t *testing.T, f *fake) *session {
 	dir := t.TempDir()
-	for _, d := range []string{"logs"} {
+	for _, d := range []string{"logs", "capture"} {
 		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return &session{rt: f.runtime(), runID: "r1", dir: dir, now: time.Now, network: "dravoip-g0a",
-		containers: []string{"dravoip-g0a-relay-1", "dravoip-g0a-kamailio"}}
+		containers: []string{"dravoip-g0a-relay-1", "dravoip-g0a-kamailio"}, capture: fakeStopper{f, stopped, nil}}
 }
 
 // index is where call is in calls; it must be there.
@@ -70,10 +84,11 @@ func TestDownOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := f.calls()
+	stop := index(t, c, "capture stop")
 	for _, n := range s.containers {
 		l, st, rm := index(t, c, "logs "+n), index(t, c, "stop -t 10 "+n), index(t, c, "rm -f "+n)
-		if !slices.IsSorted([]int{l, st, rm, index(t, c, "network rm dravoip-g0a")}) {
-			t.Errorf("%s: logs %d, stop %d, rm %d, network rm after; calls %q", n, l, st, rm, c)
+		if !slices.IsSorted([]int{stop, l, st, rm, index(t, c, "network rm dravoip-g0a")}) {
+			t.Errorf("%s: capture stop %d, logs %d, stop %d, rm %d, network rm after; calls %q", n, stop, l, st, rm, c)
 		}
 	}
 	if last := c[len(c)-2:]; last[0] != "ps -a --filter label=io.dravoip.run=r1 --format {{.Names}}" {
@@ -82,9 +97,38 @@ func TestDownOrder(t *testing.T) {
 	for name, want := range map[string]string{
 		"logs/dravoip-g0a-relay-1.log":  "out of dravoip-g0a-relay-1\n",
 		"logs/dravoip-g0a-kamailio.log": "out of dravoip-g0a-kamailio\n",
+		"capture/tcpdump.stderr":        "tcpdump: listening on podman4\n0 packets dropped by kernel\n",
+		"capture/tcpdump.exit":          "0\n",
 	} {
 		if b, err := os.ReadFile(filepath.Join(s.dir, name)); err != nil || string(b) != want {
 			t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+		}
+	}
+}
+
+func TestDownCaptureLog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop fakeStopper
+		want string
+	}{
+		{"counted", fakeStopper{res: stopped}, "capture stopped: exit 0, kernel drops 0\n"},
+		{"no count", fakeStopper{res: StopResult{Stderr: "pid 7\n"}}, "capture stopped: exit 0, kernel drops unknown\n"},
+		{"not stopped", fakeStopper{err: errors.New("still running")}, ""},
+	} {
+		f := downHost(t)
+		s := downSession(t, f)
+		tc.stop.f = f
+		s.capture = tc.stop
+		_ = down(t.Context(), s)
+		b, _ := os.ReadFile(filepath.Join(s.dir, "g0run.log"))
+		got := ""
+		if _, l, ok := strings.Cut(string(b), " capture stopped"); ok {
+			got = "capture stopped" + l[:strings.Index(l, "\n")+1]
+		}
+		_, err := os.Stat(filepath.Join(s.dir, "capture/tcpdump.exit"))
+		if got != tc.want || (tc.want == "") != errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: g0run.log has %q, want %q; tcpdump.exit: %v", tc.name, got, tc.want, err)
 		}
 	}
 }
