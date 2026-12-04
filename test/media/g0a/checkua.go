@@ -1,0 +1,81 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// Check is one smoke check; a nil Err means ok. Detail holds counts worth
+// reporting either way.
+type Check struct {
+	Name   string
+	Err    error
+	Detail string
+}
+
+// CheckUA checks a UA's out directory as the pjsua wrapper left it.
+func CheckUA(dir string) []Check {
+	read := func(name string) (string, error) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		return string(b), err
+	}
+	contains := func(file, want string) error {
+		s, err := read(file)
+		if err == nil && !strings.Contains(s, want) {
+			err = fmt.Errorf("%s has no %q", file, want)
+		}
+		return err
+	}
+	status, err := read("exit-status")
+	if err == nil && strings.TrimSpace(status) != "0" {
+		err = fmt.Errorf("exit-status is %q", strings.TrimSpace(status))
+	}
+	checks := []Check{
+		{Name: "pjsua exit", Err: err},
+		{Name: "pjsua prompt", Err: contains("stdout.log", ">>> ")},
+	}
+	// A killed pjsua leaves its log cut short; do not read into it.
+	quitErr := errors.New("pjsua did not quit on q")
+	if err == nil {
+		checks = append(checks,
+			Check{Name: "call confirmed", Err: contains("pjsua.log", "state changed to CONFIRMED")},
+			Check{Name: "pjsua destroyed", Err: contains("pjsua.log", "PJSUA destroyed")})
+	} else {
+		checks = append(checks, Check{Name: "call confirmed", Err: quitErr}, Check{Name: "pjsua destroyed", Err: quitErr})
+	}
+	return append(checks, checkRecording(filepath.Join(dir, "rec.wav")))
+}
+
+func checkRecording(path string) Check {
+	c := Check{Name: "recording"}
+	info, s, err := wav.Read(path)
+	if err == nil {
+		err = wav.CheckPJMedia(info)
+	}
+	if err == nil && len(s) == 0 {
+		err = errors.New("rec.wav has no samples")
+	}
+	c.Err, c.Detail = err, fmt.Sprintf("%d samples", len(s))
+	return c
+}
