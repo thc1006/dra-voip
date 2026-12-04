@@ -1,0 +1,193 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package sipmsg parses the SIP and SDP messages found in G0 captures.
+package sipmsg
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// ErrKeepAlive marks a datagram that is exactly CRLFCRLF (the RFC 5626 ping)
+// or exactly CRLF (the pong, which pjproject sends as its UDP keep-alive), so
+// a capture walker can count them apart from malformed messages.
+var ErrKeepAlive = errors.New("sip: keep-alive")
+
+// Message is the subset of a SIP message the media tests look at.
+type Message struct {
+	IsRequest   bool
+	Method      string
+	Status      int
+	RequestURI  string
+	CallID      string
+	FromUser    string
+	FromTag     string
+	ToTag       string
+	CSeqNum     uint32
+	CSeqMethod  string
+	ContentType string
+	Body        []byte
+}
+
+// compact maps RFC 3261 section 7.3.3 short names to the long ones.
+var compact = map[string]string{
+	"i": "call-id", "f": "from", "t": "to", "c": "content-type",
+	"l": "content-length", "v": "via", "m": "contact",
+}
+
+// Parse reads one message from one UDP payload. A Content-Length that
+// disagrees with the body is an error, even when it is shorter than the
+// body, since it means a truncated or coalesced datagram. A caller walking
+// a capture should count a parse error and carry on, not abort.
+func Parse(b []byte) (Message, error) {
+	if string(b) == "\r\n\r\n" || string(b) == "\r\n" {
+		return Message{}, ErrKeepAlive
+	}
+	head, body, ok := bytes.Cut(b, []byte("\r\n\r\n"))
+	if !ok {
+		return Message{}, errors.New("sip: no blank line after headers")
+	}
+	lines := strings.Split(string(head), "\r\n")
+	var m Message
+	if err := parseStartLine(&m, lines[0]); err != nil {
+		return Message{}, err
+	}
+	hdr := map[string]string{}
+	// last is the header being read; keep is false once its value is discarded.
+	var last string
+	keep := false
+	for _, l := range lines[1:] {
+		if l != "" && (l[0] == ' ' || l[0] == '\t') {
+			if last == "" {
+				return Message{}, errors.New("sip: folded line before any header")
+			}
+			if keep {
+				hdr[last] += " " + strings.TrimSpace(l)
+			}
+			continue
+		}
+		name, val, ok := strings.Cut(l, ":")
+		if !ok {
+			return Message{}, fmt.Errorf("sip: malformed header line %q", l)
+		}
+		name = strings.ToLower(strings.TrimSpace(name))
+		if long, ok := compact[name]; ok {
+			name = long
+		}
+		last = name
+		// The first occurrence wins; repeats only matter for Via and friends.
+		if _, dup := hdr[name]; dup {
+			keep = false
+			continue
+		}
+		keep = true
+		hdr[name] = strings.TrimSpace(val)
+	}
+
+	if m.CallID = hdr["call-id"]; m.CallID == "" {
+		return Message{}, errors.New("sip: no Call-ID")
+	}
+	num, meth, _ := strings.Cut(hdr["cseq"], " ")
+	n, err := strconv.ParseUint(num, 10, 32)
+	if err != nil || strings.TrimSpace(meth) == "" {
+		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
+	}
+	m.CSeqNum, m.CSeqMethod = uint32(n), strings.TrimSpace(meth)
+	m.ContentType = hdr["content-type"]
+	m.FromUser, m.FromTag = addrUserTag(hdr["from"])
+	_, m.ToTag = addrUserTag(hdr["to"])
+	if cl, ok := hdr["content-length"]; ok {
+		n, err := strconv.ParseUint(cl, 10, 31)
+		if err != nil {
+			return Message{}, fmt.Errorf("sip: bad Content-Length %q", cl)
+		}
+		if int(n) != len(body) {
+			return Message{}, fmt.Errorf("sip: Content-Length %d but body is %d bytes", n, len(body))
+		}
+	}
+	m.Body = bytes.Clone(body)
+	return m, nil
+}
+
+func parseStartLine(m *Message, l string) error {
+	if rest, ok := strings.CutPrefix(l, "SIP/2.0 "); ok {
+		code, _, _ := strings.Cut(rest, " ")
+		n, err := strconv.Atoi(code)
+		if err != nil || len(code) != 3 || code[0] < '1' || code[0] > '6' || code[1] < '0' || code[1] > '9' || code[2] < '0' || code[2] > '9' {
+			return fmt.Errorf("sip: bad status line %q", l)
+		}
+		m.Status = n
+		return nil
+	}
+	f := strings.Fields(l)
+	if len(f) != 3 || f[2] != "SIP/2.0" {
+		return fmt.Errorf("sip: bad start line %q", l)
+	}
+	m.IsRequest, m.Method, m.RequestURI = true, f[0], f[1]
+	return nil
+}
+
+// addrUserTag takes a From or To value and returns the URI user and the
+// header's tag parameter.
+func addrUserTag(v string) (user, tag string) {
+	var uri, params string
+	s := v
+	if strings.HasPrefix(s, `"`) {
+		// Skip a quoted display name, which may hold '<' or ';'.
+		i := 1
+		for i < len(s) && s[i] != '"' {
+			if s[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i >= len(s) {
+			return "", ""
+		}
+		s = s[i+1:]
+	}
+	if lt := strings.IndexByte(s, '<'); lt >= 0 {
+		rest := s[lt+1:]
+		u, after, ok := strings.Cut(rest, ">")
+		if !ok {
+			return "", ""
+		}
+		uri, params = u, after
+	} else {
+		// Without brackets, ';' ends the URI and starts header parameters.
+		uri, params, _ = strings.Cut(strings.TrimSpace(s), ";")
+		params = ";" + params
+	}
+	for p := range strings.SplitSeq(params, ";") {
+		if k, val, ok := strings.Cut(strings.TrimSpace(p), "="); ok && strings.EqualFold(k, "tag") {
+			tag = val
+		}
+	}
+	_, rest, ok := strings.Cut(uri, ":")
+	if !ok {
+		return "", tag
+	}
+	userinfo, _, ok := strings.Cut(rest, "@")
+	if !ok {
+		return "", tag
+	}
+	user, _, _ = strings.Cut(userinfo, ":")
+	return user, tag
+}
