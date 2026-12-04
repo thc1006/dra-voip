@@ -1,0 +1,176 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+var ngKam, ngRelay1, ngRelay2 = netip.MustParseAddrPort("10.77.10.5:34567"),
+	netip.MustParseAddrPort("10.77.10.11:25001"), netip.MustParseAddrPort("10.77.10.12:25001")
+
+func ng(src, dst netip.AddrPort, cookie, body string) capture.UDP {
+	return capture.UDP{Src: src, Dst: dst, Payload: []byte(cookie + " " + body), IfIndex: -1, CaptureInterface: -1}
+}
+
+func ngCmd(cmd string) string { return fmt.Sprintf("d7:call-id2:c17:command%d:%se", len(cmd), cmd) }
+
+const ngOK = "d6:result2:oke"
+
+// deleteReply is a delete reply padded to n bytes, like RTPengine's.
+func deleteReply(cookie string, n int) string {
+	head := cookie + " d6:result2:ok5:stats"
+	pad := n - len(head) - len("e") - len("1234:") // a four-digit length
+	return head + fmt.Sprintf("%d:", pad) + strings.Repeat("x", pad) + "e"
+}
+
+// ngFlow is Kamailio's NG traffic for one call through relay-1.
+func ngFlow() []capture.UDP {
+	return []capture.UDP{
+		ng(ngKam, ngRelay1, "p1", ngCmd("ping")), ng(ngRelay1, ngKam, "p1", "d6:result4:ponge"),
+		ng(ngKam, ngRelay2, "p2", ngCmd("ping")), ng(ngRelay2, ngKam, "p2", "d6:result4:ponge"),
+		ng(ngKam, ngRelay1, "o1", ngCmd("offer")), ng(ngRelay1, ngKam, "o1", ngOK),
+		ng(ngKam, ngRelay1, "a1", ngCmd("answer")), ng(ngRelay1, ngKam, "a1", ngOK),
+		ng(ngKam, ngRelay1, "d1", ngCmd("delete")), ng(ngRelay1, ngKam, "d1", ngOK),
+	}
+}
+
+const kamLog = " 0(1) ERROR: rtpengine [rtpengine.c:3264]: select_rtpp_set(): script error-invalid id_set to be selected\n" +
+	" 6(13) NOTICE: <script>: G0-READY\n"
+
+func checkNG(udps []capture.UDP, log string) map[string]error {
+	return failed(CheckNG(udps, topology.G0a(), m01, []byte(log)))
+}
+
+func TestCheckNGGood(t *testing.T) {
+	checks := CheckNG(ngFlow(), topology.G0a(), m01, []byte(kamLog))
+	if len(checks) != 5 {
+		t.Errorf("%d checks, want 5", len(checks))
+	}
+	if f := failed(checks); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
+func TestCheckNGRetransmit(t *testing.T) {
+	udps := slices.Insert(ngFlow(), 5, ng(ngKam, ngRelay1, "o1", ngCmd("offer")))
+	if f := checkNG(udps, kamLog); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
+func TestCheckNGTwoOffers(t *testing.T) {
+	udps := append(ngFlow(), ng(ngKam, ngRelay1, "o2", ngCmd("offer")), ng(ngRelay1, ngKam, "o2", ngOK))
+	wantFailed(t, checkNG(udps, kamLog), "ng offer", "2")
+}
+
+func TestCheckNGDeleteFailed(t *testing.T) {
+	udps := ngFlow()
+	udps[len(udps)-1] = ng(ngRelay1, ngKam, "d1", "d6:result5:errore")
+	wantFailed(t, checkNG(udps, kamLog), "ng delete", "d1")
+	wantFailed(t, checkNG(ngFlow()[:len(udps)-1], kamLog), "ng delete", "d1")
+}
+
+func TestCheckNGNoAnswer(t *testing.T) {
+	udps := slices.Delete(ngFlow(), 6, 8)
+	wantFailed(t, checkNG(udps, kamLog), "ng answer")
+}
+
+func TestCheckNGOtherRelay(t *testing.T) {
+	udps := append(ngFlow(), ng(ngKam, ngRelay2, "o3", ngCmd("offer")))
+	wantFailed(t, checkNG(udps, kamLog), "ng other relays", "10.77.10.12", "offer")
+}
+
+func TestCheckNGKamailioLog(t *testing.T) {
+	wantFailed(t, checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL answer ci=c1\n"), "kamailio log", "G0-FAIL answer")
+}
+
+// fragments splits an IPv4 UDP datagram into IPv4 fragments of at most mtu
+// bytes, as the relay's kernel does.
+func fragments(t *testing.T, src, dst netip.AddrPort, payload []byte, mtu int) [][]byte {
+	t.Helper()
+	ip := &layers.IPv4{Version: 4, IHL: 5, TTL: 64, Id: 0x4242, Protocol: layers.IPProtocolUDP, SrcIP: src.Addr().AsSlice(), DstIP: dst.Addr().AsSlice()}
+	u := &layers.UDP{SrcPort: layers.UDPPort(src.Port()), DstPort: layers.UDPPort(dst.Port())}
+	if err := u.SetNetworkLayerForChecksum(ip); err != nil {
+		t.Fatal(err)
+	}
+	buf := gopacket.NewSerializeBuffer()
+	if err := gopacket.SerializeLayers(buf, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, ip, u, gopacket.Payload(payload)); err != nil {
+		t.Fatal(err)
+	}
+	whole := buf.Bytes()
+	data, step := whole[20:], (mtu-20)&^7
+	var out [][]byte
+	for off := 0; off < len(data); off += step {
+		end := min(off+step, len(data))
+		f := append(slices.Clone(whole[:20]), data[off:end]...)
+		binary.BigEndian.PutUint16(f[2:], uint16(len(f)))
+		fo := uint16(off / 8)
+		if end < len(data) {
+			fo |= 0x2000 // more fragments
+		}
+		binary.BigEndian.PutUint16(f[6:], fo)
+		out = append(out, f)
+	}
+	return out
+}
+
+func TestCheckNGFragmentedReply(t *testing.T) {
+	reply := deleteReply("d1", 7385)
+	frags := fragments(t, ngRelay1, ngKam, []byte(reply), 1500)
+	if len(reply) != 7385 || len(frags) != 5 {
+		t.Fatalf("%d-byte reply in %d fragments, want 7385 in 5", len(reply), len(frags))
+	}
+	for _, tc := range []struct {
+		name    string
+		skip    int
+		dropped int
+		wantOK  bool
+	}{{"all fragments", -1, 0, true}, {"third missing", 2, 4, false}} {
+		p := newPcapFile(t)
+		for _, u := range ngFlow()[:len(ngFlow())-1] {
+			p.udp(u.Src, u.Dst, u.Payload)
+		}
+		for i, f := range frags {
+			if i != tc.skip {
+				p.ipFrame(f)
+			}
+		}
+		udps, st, err := capture.ReadUDP(p.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := checkNG(udps, kamLog)
+		if (len(f) == 0) != tc.wantOK || st.FragmentsDropped != tc.dropped {
+			t.Errorf("%s: failed %v, FragmentsDropped %d", tc.name, f, st.FragmentsDropped)
+		}
+		if !tc.wantOK && f["ng delete"] == nil {
+			t.Errorf("%s: ng delete passed", tc.name)
+		}
+	}
+}
