@@ -30,6 +30,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       images: ${{ steps.filter.outputs.images }}
+      image-names: ${{ steps.filter.outputs.image-names }}
       media: ${{ steps.filter.outputs.media }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
@@ -43,12 +44,13 @@ jobs:
       - name: Detect changed areas
         id: filter
         run: |
-          code=true images=true media=true workflows=true
+          code=true images=true media=true workflows=true image_names=all
           changed=$RUNNER_TEMP/changed
           # HEAD is the pull request merge commit; its first parent is the base tip.
           if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
             git -c core.quotePath=false diff -z --no-renames --name-only HEAD^1 HEAD >"$changed"; then
-            code=false images=false media=false workflows=false
+            code=false images=false media=false workflows=false image_names=''
+            all_images=false
             count=0
             while IFS= read -r -d '' f; do
               count=$((count + 1))
@@ -59,8 +61,18 @@ jobs:
                 *.md | LICENSE | docs/*) ;;
                 *) code=true ;;
               esac
+              # name is one of the four directory names the pattern lists.
               case $f in
-                images/* | hack/build-images.sh) images=true ;;
+                images/pjsua/* | images/rtpengine/* | images/nft-helper/* | images/sipp/*)
+                  images=true
+                  name=${f#images/}
+                  name=${name%%/*}
+                  case " $image_names " in
+                    *" $name "*) ;;
+                    *) image_names+=" $name" ;;
+                  esac
+                  ;;
+                images/* | hack/build-images.sh) images=true all_images=true ;;
               esac
               case $f in
                 test/media/* | config/*) media=true ;;
@@ -69,14 +81,18 @@ jobs:
                 .github/*) workflows=true ;;
               esac
               case $f in
-                .github/workflows/ci.yml) code=true images=true media=true workflows=true ;;
+                .github/workflows/ci.yml) code=true images=true media=true workflows=true all_images=true ;;
               esac
             done <"$changed"
+            if [[ $all_images == true ]]; then
+              image_names=all
+            fi
             echo "$count changed files"
           elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             echo "::warning::cannot list the changed files; running every gate"
           fi
-          printf '%s\n' "code=$code" "images=$images" "media=$media" "workflows=$workflows" |
+          printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
+            "media=$media" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
 
   # No path condition: make verify checks files anywhere in the tree.
@@ -263,6 +279,25 @@ jobs:
           version: 1.33.1
           advanced-security: false
 
+  # Builds and smoke-tests the changed images. Nothing is pushed, cached or uploaded.
+  images:
+    needs: changes
+    if: needs.changes.outputs.images == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build images
+        env:
+          IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
+        run: |
+          read -ra names <<<"$IMAGE_NAMES"
+          hack/build-images.sh "${names[@]}"
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -292,11 +327,9 @@ jobs:
             echo "::error::Cannot resolve the default branch $base."
             exit 1
           fi
-          if git cat-file -e "$base:hack/verify-dco.sh" 2>/dev/null; then
-            git show "$base:hack/verify-dco.sh" >"$script"
-          else
-            echo "::warning::The default branch has no hack/verify-dco.sh yet; running the copy from this pull request."
-            cp hack/verify-dco.sh "$script"
+          if ! git show "$base:hack/verify-dco.sh" >"$script"; then
+            echo "::error::The default branch has no hack/verify-dco.sh."
+            exit 1
           fi
           token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
           echo "::stop-commands::$token"
@@ -307,7 +340,7 @@ jobs:
 
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, images, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

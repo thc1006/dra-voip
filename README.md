@@ -12,11 +12,12 @@ instances, and the SIP proxy [Kamailio](https://github.com/kamailio/kamailio)
 controls them. In telecom, DRA often means the Diameter Routing Agent. Here it
 means the Kubernetes feature.
 
-The project is at an early stage, and there is no DRA code yet. The repository
-holds the CI setup, the analysis code for the first media tests in
-[`test/media`](test/media) (WAV files, G.711 mu-law, test tones, packet captures,
-SIP and SDP) and container images for pjsua, SIPp, RTPengine and an nftables
-helper.
+There is no DRA code yet. The repository includes the CI setup and the
+acceptance status table in [`docs/acceptance.md`](docs/acceptance.md).
+[`test/media`](test/media) holds the analysis code for the first media tests.
+It covers WAV files, G.711 mu-law, test tones, packet captures, SIP and SDP.
+There are also Containerfiles for pjsua, SIPp, RTPengine and nftables helper
+images.
 
 ## Design
 

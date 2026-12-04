@@ -30,10 +30,10 @@ all=(pjsua rtpengine nft-helper sipp)
 declare -A tags=([pjsua]=2.18 [rtpengine]=mr26.0.1.30 [nft-helper]=0.1 [sipp]=v3.8.0)
 limits=(--memory=16g --memory-swap=16g)
 
-# apt_sources FILE prints the RUN step that writes the apt sources, without
-# the line continuation after its last line.
+# apt_sources FILE prints the RUN step that writes the apt sources and retry
+# setting, without the line continuation after its last line.
 apt_sources() {
-  sed -n '\|^RUN rm /etc/apt/sources.list.d/debian.sources|,\|> /etc/apt/sources.list.d/snapshot.sources|p' "$1" |
+  sed -n '\|^RUN rm /etc/apt/sources.list.d/debian.sources|,\|> /etc/apt/apt.conf.d/80retries|p' "$1" |
     sed 's/ *\\$//'
 }
 
@@ -43,8 +43,8 @@ check_shared_inputs() {
   for name in "${all[@]}"; do
     file=$root/images/$name/Containerfile
     sources=$(apt_sources "$file")
-    if [[ $sources != *'> /etc/apt/sources.list.d/snapshot.sources' ]]; then
-      echo "$file: no apt sources step ending in snapshot.sources" >&2
+    if [[ $sources != *'> /etc/apt/apt.conf.d/80retries' ]]; then
+      echo "$file: no apt sources step ending in apt.conf.d/80retries" >&2
       exit 1
     fi
     got=$(grep -E '^ARG (BASE|DEBIAN_SNAPSHOT|SECURITY_SNAPSHOT)=' "$file")
