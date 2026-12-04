@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package capture reads IPv4 UDP datagrams out of pcap files.
+// Package capture reads IPv4 UDP datagrams out of pcap and pcapng files.
 package capture
 
 import (
@@ -41,13 +41,16 @@ type UDP struct {
 	// IfIndex is the kernel ifindex from the SLL2 header, or -1 when the link
 	// type carries none.
 	IfIndex int
+	// CaptureInterface is the pcapng interface index, or -1 for pcap.
+	CaptureInterface int
 }
 
 // Stats describes what ReadUDP saw.
 type Stats struct {
-	// LinkType names the file's link type.
+	// LinkType names the first link type seen; pcapng may mix several.
 	LinkType string
-	// Snaplen is the file header's; 0 means no limit.
+	// Snaplen is the file header's (pcap) or that of the first packet's
+	// interface (pcapng); 0 means no limit.
 	Snaplen uint32
 	Frames  int
 	UDP     int
@@ -65,7 +68,9 @@ type Stats struct {
 	IncompleteTail bool
 }
 
-// ReadUDP returns the IPv4 UDP datagrams in a pcap file.
+var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
+
+// ReadUDP returns the IPv4 UDP datagrams in a pcap or pcapng file.
 // It fails on a link type it cannot decode rather than return nothing.
 // A file cut inside a record is not an error; see Stats.IncompleteTail.
 func ReadUDP(path string) ([]UDP, Stats, error) {
@@ -74,7 +79,18 @@ func ReadUDP(path string) ([]UDP, Stats, error) {
 		return nil, Stats{}, err
 	}
 	defer func() { _ = f.Close() }() // read-only
-	out, st, err := readPcap(bufio.NewReader(f))
+	br := bufio.NewReader(f)
+	magic, err := br.Peek(4)
+	if err != nil {
+		return nil, Stats{}, fmt.Errorf("%s: not a capture file: %w", path, err)
+	}
+	var out []UDP
+	var st Stats
+	if bytes.Equal(magic, pcapngMagic) {
+		out, st, err = readNg(br)
+	} else {
+		out, st, err = readPcap(br)
+	}
 	if err != nil {
 		return nil, Stats{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -105,7 +121,45 @@ func readPcap(r io.Reader) ([]UDP, Stats, error) {
 		if err != nil {
 			return nil, Stats{}, err
 		}
-		out = decode(out, &st, lt, ci, data)
+		out = decode(out, &st, lt, ci, data, -1)
+	}
+}
+
+func readNg(r io.Reader) ([]UDP, Stats, error) {
+	// Mixed mode hands over each packet's own link type; the default drops
+	// packets whose interface differs from the first one without a word.
+	nr, err := pcapgo.NewNgReader(r, pcapgo.NgReaderOptions{WantMixedLinkType: true})
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	var st Stats
+	var out []UDP
+	for {
+		data, ci, err := nr.ReadPacketData()
+		if errors.Is(err, io.EOF) {
+			return out, st, nil
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			st.IncompleteTail = true
+			return out, st, nil
+		}
+		if err != nil {
+			return nil, Stats{}, err
+		}
+		lt, ok := ci.AncillaryData[0].(layers.LinkType)
+		if !ok {
+			return nil, Stats{}, errors.New("pcapng packet without a link type")
+		}
+		if err := checkLinkType(lt); err != nil {
+			return nil, Stats{}, err
+		}
+		if st.LinkType == "" {
+			st.LinkType = lt.String()
+			if ifc, err := nr.Interface(ci.InterfaceIndex); err == nil {
+				st.Snaplen = ifc.SnapLength
+			}
+		}
+		out = decode(out, &st, lt, ci, data, ci.InterfaceIndex)
 	}
 }
 
@@ -117,7 +171,7 @@ func checkLinkType(lt layers.LinkType) error {
 	return fmt.Errorf("unsupported link type %v (%d)", lt, uint32(lt))
 }
 
-func decode(out []UDP, st *Stats, lt layers.LinkType, ci gopacket.CaptureInfo, data []byte) []UDP {
+func decode(out []UDP, st *Stats, lt layers.LinkType, ci gopacket.CaptureInfo, data []byte, capIf int) []UDP {
 	st.Frames++
 	cut := ci.CaptureLength < ci.Length
 	ip, ifindex, ok, short := ipv4Payload(lt, data)
@@ -190,11 +244,12 @@ func decode(out []UDP, st *Stats, lt layers.LinkType, ci gopacket.CaptureInfo, d
 	payload = payload[:ul-8]
 	st.UDP++
 	return append(out, UDP{
-		At:      ci.Timestamp,
-		Src:     netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[12:16])), binary.BigEndian.Uint16(u[0:2])),
-		Dst:     netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[16:20])), binary.BigEndian.Uint16(u[2:4])),
-		Payload: bytes.Clone(payload),
-		IfIndex: ifindex,
+		At:               ci.Timestamp,
+		Src:              netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[12:16])), binary.BigEndian.Uint16(u[0:2])),
+		Dst:              netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[16:20])), binary.BigEndian.Uint16(u[2:4])),
+		Payload:          bytes.Clone(payload),
+		IfIndex:          ifindex,
+		CaptureInterface: capIf,
 	})
 }
 

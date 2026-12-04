@@ -132,6 +132,24 @@ func writePcap(t *testing.T, lt layers.LinkType, snaplen uint32, pkts []pkt) str
 	return save(t, "cap.pcap", b.Bytes())
 }
 
+func writePcapng(t *testing.T, lt layers.LinkType, pkts []pkt) string {
+	t.Helper()
+	var b bytes.Buffer
+	w, err := pcapgo.NewNgWriter(&b, lt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pkts {
+		if err := w.WritePacket(p.ci, p.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return save(t, "cap.pcapng", b.Bytes())
+}
+
 func save(t *testing.T, name string, b []byte) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
@@ -144,18 +162,28 @@ func save(t *testing.T, name string, b []byte) string {
 func TestReadLinkTypes(t *testing.T) {
 	base := time.Unix(1764806400, 0).UTC()
 	cases := []struct {
-		name    string
-		lt      layers.LinkType
-		want    string
-		ifIndex int
+		name           string
+		lt             layers.LinkType
+		ng             bool
+		want           string
+		ifIndex, capIf int
 	}{
-		{"ethernet pcap", layers.LinkTypeEthernet, "Ethernet", -1},
-		{"sll pcap", layers.LinkTypeLinuxSLL, "Linux SLL", -1},
-		{"sll2 pcap", layers.LinkTypeLinuxSLL2, "Linux SLL2", 3},
+		{"ethernet pcap", layers.LinkTypeEthernet, false, "Ethernet", -1, -1},
+		{"sll pcap", layers.LinkTypeLinuxSLL, false, "Linux SLL", -1, -1},
+		{"sll2 pcap", layers.LinkTypeLinuxSLL2, false, "Linux SLL2", 3, -1},
+		{"sll2 pcapng", layers.LinkTypeLinuxSLL2, true, "Linux SLL2", 3, 0},
+		{"ethernet pcapng", layers.LinkTypeEthernet, true, "Ethernet", -1, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, st, err := ReadUDP(writePcap(t, tc.lt, 262144, packets(t, tc.lt, base)))
+			pkts := packets(t, tc.lt, base)
+			var path string
+			if tc.ng {
+				path = writePcapng(t, tc.lt, pkts)
+			} else {
+				path = writePcap(t, tc.lt, 262144, pkts)
+			}
+			got, st, err := ReadUDP(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,8 +204,8 @@ func TestReadLinkTypes(t *testing.T) {
 				t.Errorf("payload = %x", u.Payload)
 			}
 			for i, u := range got {
-				if u.IfIndex != tc.ifIndex {
-					t.Errorf("packet %d IfIndex = %d, want %d", i, u.IfIndex, tc.ifIndex)
+				if u.IfIndex != tc.ifIndex || u.CaptureInterface != tc.capIf {
+					t.Errorf("packet %d IfIndex, CaptureInterface = %d, %d; want %d, %d", i, u.IfIndex, u.CaptureInterface, tc.ifIndex, tc.capIf)
 				}
 			}
 			if want := base.Add(40 * time.Millisecond); !u.At.Equal(want) {
@@ -208,9 +236,17 @@ func TestEthernetPadding(t *testing.T) {
 func TestUnsupportedLinkType(t *testing.T) {
 	d := make([]byte, 40)
 	ci := gopacket.CaptureInfo{Timestamp: time.Unix(1, 0), CaptureLength: len(d), Length: len(d)}
-	got, _, err := ReadUDP(writePcap(t, layers.LinkTypeIEEE802_11, 65535, []pkt{{ci, d}}))
-	if err == nil {
-		t.Errorf("want error, got %d packets", len(got))
+	for _, ng := range []bool{false, true} {
+		var path string
+		if ng {
+			path = writePcapng(t, layers.LinkTypeIEEE802_11, []pkt{{ci, d}})
+		} else {
+			path = writePcap(t, layers.LinkTypeIEEE802_11, 65535, []pkt{{ci, d}})
+		}
+		got, _, err := ReadUDP(path)
+		if err == nil {
+			t.Errorf("ng=%v: want error, got %d packets", ng, len(got))
+		}
 	}
 }
 
@@ -297,6 +333,86 @@ func TestVLANTag(t *testing.T) {
 	}
 }
 
+func TestPcapngUnknownVersion(t *testing.T) {
+	pkts := packets(t, layers.LinkTypeEthernet, time.Unix(1, 0))
+	first, err := os.ReadFile(writePcapng(t, layers.LinkTypeEthernet, pkts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := bytes.Clone(first)
+	// Section header: type, length, byte-order magic, then major version.
+	binary.LittleEndian.PutUint16(second[12:], 9)
+	// The packets of a skipped second section would vanish without a word.
+	got, _, err := ReadUDP(save(t, "v9.pcapng", append(first, second...)))
+	if err == nil {
+		t.Fatalf("want error, got %d packets", len(got))
+	}
+}
+
+func TestMixedLinkTypesPcapng(t *testing.T) {
+	var b bytes.Buffer
+	w, err := pcapgo.NewNgWriter(&b, layers.LinkTypeEthernet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intf := pcapgo.DefaultNgInterface
+	intf.Name, intf.LinkType = "intf1", layers.LinkTypeLinuxSLL2
+	if _, err := w.AddInterface(intf); err != nil {
+		t.Fatal(err)
+	}
+	for i, lt := range []layers.LinkType{layers.LinkTypeEthernet, layers.LinkTypeLinuxSLL2} {
+		for _, p := range packets(t, lt, time.Unix(1, 0)) {
+			p.ci.InterfaceIndex = i
+			if err := w.WritePacket(p.ci, p.data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got, st, err := ReadUDP(save(t, "mixed.pcapng", b.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 6 || st.UDP != 6 || st.SkippedNonUDP != 2 || st.LinkType != "Ethernet" {
+		t.Fatalf("got %d packets, stats %+v", len(got), st)
+	}
+	for i, u := range got {
+		// The first three are Ethernet, the last three SLL2 with ifindex 3.
+		wantIf := -1
+		if i >= 3 {
+			wantIf = 3
+		}
+		if u.CaptureInterface != i/3 || u.IfIndex != wantIf {
+			t.Errorf("packet %d CaptureInterface, IfIndex = %d, %d; want %d, %d", i, u.CaptureInterface, u.IfIndex, i/3, wantIf)
+		}
+	}
+}
+
+func TestSLL2IfIndexPcapng(t *testing.T) {
+	// A capture on "any" has one pcapng interface; the SLL2 header names the real one.
+	pkts := packets(t, layers.LinkTypeLinuxSLL2, time.Unix(1, 0))
+	for i, ifindex := range []uint32{7, 0, 9, 2} {
+		binary.BigEndian.PutUint32(pkts[i].data[4:], ifindex)
+	}
+	got, _, err := ReadUDP(writePcapng(t, layers.LinkTypeLinuxSLL2, pkts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ifs []int
+	for _, u := range got {
+		if u.CaptureInterface != 0 {
+			t.Errorf("CaptureInterface = %d, want 0", u.CaptureInterface)
+		}
+		ifs = append(ifs, u.IfIndex)
+	}
+	// Packet 1 is the ARP frame.
+	if want := []int{7, 9, 2}; !slices.Equal(ifs, want) {
+		t.Errorf("IfIndex = %v, want %v", ifs, want)
+	}
+}
+
 // call returns the frames of a short call: SIP, then 10 RTP packets.
 func call(t *testing.T) []pkt {
 	t.Helper()
@@ -315,44 +431,66 @@ func call(t *testing.T) []pkt {
 // killed tcpdump can leave it: the complete records still count.
 func TestIncompleteTail(t *testing.T) {
 	pkts := call(t)
-	var b bytes.Buffer
-	// ends[i] is the file length after i records.
-	var ends []int
-	w := pcapgo.NewWriter(&b)
-	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
-		t.Fatal(err)
-	}
-	ends = append(ends, b.Len())
-	for _, p := range pkts {
-		if err := w.WritePacket(p.ci, p.data); err != nil {
-			t.Fatal(err)
+	for _, ng := range []bool{false, true} {
+		var b bytes.Buffer
+		// ends[i] is the file length after i records.
+		var ends []int
+		if ng {
+			w, err := pcapgo.NewNgWriter(&b, layers.LinkTypeEthernet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			ends = append(ends, b.Len())
+			for _, p := range pkts {
+				if err := w.WritePacket(p.ci, p.data); err != nil {
+					t.Fatal(err)
+				}
+				if err := w.Flush(); err != nil {
+					t.Fatal(err)
+				}
+				ends = append(ends, b.Len())
+			}
+		} else {
+			w := pcapgo.NewWriter(&b)
+			if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+				t.Fatal(err)
+			}
+			ends = append(ends, b.Len())
+			for _, p := range pkts {
+				if err := w.WritePacket(p.ci, p.data); err != nil {
+					t.Fatal(err)
+				}
+				ends = append(ends, b.Len())
+			}
 		}
-		ends = append(ends, b.Len())
-	}
-	full := b.Bytes()
-	dir := t.TempDir()
-	records := 0
-	for n := ends[0]; n <= len(full); n++ {
-		for records+1 < len(ends) && ends[records+1] <= n {
-			records++
-		}
-		path := filepath.Join(dir, "cut")
-		if err := os.WriteFile(path, full[:n], 0o600); err != nil {
-			t.Fatal(err)
-		}
-		got, st, err := ReadUDP(path)
-		if err != nil {
-			t.Fatalf("cut at %d of %d: %v", n, len(full), err)
-		}
-		// records counts whole records; packet 1 is the ARP frame.
-		wantUDP := records
-		if records >= 2 {
-			wantUDP--
-		}
-		wantTail := n != ends[records]
-		if st.Frames != records || len(got) != wantUDP || st.IncompleteTail != wantTail {
-			t.Fatalf("cut at %d of %d: %d frames, %d UDP, IncompleteTail %v; want %d, %d, %v",
-				n, len(full), st.Frames, len(got), st.IncompleteTail, records, wantUDP, wantTail)
+		full := b.Bytes()
+		dir := t.TempDir()
+		records := 0
+		for n := ends[0]; n <= len(full); n++ {
+			for records+1 < len(ends) && ends[records+1] <= n {
+				records++
+			}
+			path := filepath.Join(dir, "cut")
+			if err := os.WriteFile(path, full[:n], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, st, err := ReadUDP(path)
+			if err != nil {
+				t.Fatalf("ng=%v cut at %d of %d: %v", ng, n, len(full), err)
+			}
+			// records counts whole records; packet 1 is the ARP frame.
+			wantUDP := records
+			if records >= 2 {
+				wantUDP--
+			}
+			wantTail := n != ends[records]
+			if st.Frames != records || len(got) != wantUDP || st.IncompleteTail != wantTail {
+				t.Fatalf("ng=%v cut at %d of %d: %d frames, %d UDP, IncompleteTail %v; want %d, %d, %v",
+					ng, n, len(full), st.Frames, len(got), st.IncompleteTail, records, wantUDP, wantTail)
+			}
 		}
 	}
 }
