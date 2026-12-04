@@ -18,13 +18,20 @@ SHELL := bash
 GO ?= go
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
 SHELLCHECK ?= shellcheck
+# Its release binary must be built with a Go at least as new as go.mod's,
+# as the pinned one is. Checksums are in hack/golangci-lint.sh.
+GOLANGCI_LINT_VERSION := v2.15.0
+GOLANGCI_LINT_FLAGS ?=
 
-.PHONY: test verify verify-gofmt verify-govet verify-gomod verify-shellcheck
+.PHONY: test lint verify verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
 
 test:
 	$(GO) test -race ./...
 
-verify: verify-gofmt verify-govet verify-gomod verify-shellcheck
+lint:
+	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
+
+verify: verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
 
 verify-gofmt:
 	@out=$$(hack/ls-files.sh '*.go' | xargs -0 -r $(GOFMT) -l); \
@@ -38,3 +45,7 @@ verify-gomod:
 
 verify-shellcheck:
 	hack/ls-files.sh '*.sh' | xargs -0 -r $(SHELLCHECK)
+
+# Self-tests of the hack scripts.
+verify-hack:
+	hack/golangci-lint_test.sh
