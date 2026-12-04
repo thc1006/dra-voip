@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/build-images.sh [nft-helper|all]...
+# Usage: hack/build-images.sh [pjsua|nft-helper|all]...
 #
 # Builds the G0 images from images/<name>/ one at a time, smoke-tests each in
 # a dravoip-verify-<name> container, and writes its build inputs to
@@ -26,8 +26,8 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
-all=(nft-helper)
-declare -A tags=([nft-helper]=0.1)
+all=(pjsua nft-helper)
+declare -A tags=([pjsua]=2.18 [nft-helper]=0.1)
 limits=(--memory=16g --memory-swap=16g)
 
 # apt_sources FILE prints the RUN step that writes the apt sources, without
@@ -62,7 +62,9 @@ check_shared_inputs() {
 # verify NAME smoke-tests the built image without a network.
 verify() {
   local cmd
+  # shellcheck disable=SC2016 # expanded by the container's shell
   case $1 in
+    pjsua) cmd='ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test "$(id -u)" = 10001' ;;
     nft-helper) cmd='nft --version && ip -V' ;;
   esac
   "$runtime" run --rm --name "dravoip-verify-$1" "${limits[@]}" --network none \
@@ -121,9 +123,9 @@ names=()
 for arg in "${@:-all}"; do
   case $arg in
     all) names+=("${all[@]}") ;;
-    nft-helper) names+=("$arg") ;;
+    pjsua | nft-helper) names+=("$arg") ;;
     *)
-      echo "usage: $0 [nft-helper|all]..." >&2
+      echo "usage: $0 [pjsua|nft-helper|all]..." >&2
       exit 2
       ;;
   esac

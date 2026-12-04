@@ -1,0 +1,91 @@
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# pjsua from pjproject 2.18 with the default configure.
+# Build with hack/build-images.sh pjsua.
+
+ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
+ARG DEBIAN_SNAPSHOT=20261130T210532Z
+ARG SECURITY_SNAPSHOT=20261130T220659Z
+ARG PJ_VERSION=2.18
+ARG PJ_COMMIT=bd4a7189d83d94237b6f42f3b8274664dbe6ff94
+
+FROM ${BASE} AS apt
+ARG DEBIAN_SNAPSHOT
+ARG SECURITY_SNAPSHOT
+# Plain http: InRelease signatures guard integrity and the base has no CA
+# certificates. Valid-Until is ignored so the snapshot stays buildable.
+RUN rm /etc/apt/sources.list.d/debian.sources \
+ && printf '%s\n' \
+    'Types: deb' \
+    "URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/" \
+    'Suites: trixie trixie-updates' \
+    'Components: main' \
+    'Check-Valid-Until: no' \
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+    '' \
+    'Types: deb' \
+    "URIs: http://snapshot.debian.org/archive/debian-security/${SECURITY_SNAPSHOT}/" \
+    'Suites: trixie-security' \
+    'Components: main' \
+    'Check-Valid-Until: no' \
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+    > /etc/apt/sources.list.d/snapshot.sources
+
+FROM apt AS build
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG PJ_VERSION
+ARG PJ_COMMIT
+WORKDIR /src/pjproject
+RUN git init -q \
+ && git fetch -q --depth 1 https://github.com/pjsip/pjproject.git "refs/tags/${PJ_VERSION}" \
+ && test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "${PJ_COMMIT}" \
+ && git checkout -q FETCH_HEAD
+
+COPY config_site.h /src/config_site.h
+ARG JOBS=8
+RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
+ && ./configure \
+ && make dep \
+ && make -j"${JOBS}" \
+ && cmp /src/config_site.h pjlib/include/pj/config_site.h \
+ && cp pjsip-apps/bin/pjsua-* /usr/local/bin/pjsua
+
+FROM apt
+ARG BASE
+ARG DEBIAN_SNAPSHOT
+ARG SECURITY_SNAPSHOT
+ARG PJ_VERSION
+ARG PJ_COMMIT
+LABEL dra-voip.base="${BASE}" \
+      dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
+      dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
+      dra-voip.upstream.version="${PJ_VERSION}" \
+      dra-voip.upstream.commit="${PJ_COMMIT}"
+COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
+# pjsua links only glibc (libc, libm), which the base has.
+# ldd goes to a file so its own failure is not read as a pass.
+RUN ldd /usr/local/bin/pjsua > /tmp/ldd \
+ && ! grep -q 'not found' /tmp/ldd \
+ && rm /tmp/ldd \
+ && groupadd --gid 10001 pjsua \
+ && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin pjsua
+# pjsua.log has times of day only; the date comes from the capture in UTC.
+ENV TZ=UTC
+USER 10001:10001
