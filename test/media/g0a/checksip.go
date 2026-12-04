@@ -1,0 +1,137 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// Legs are the RTP addresses from the call's SDP: each UA's own, and the
+// relay address each UA was told to send to.
+type Legs struct {
+	Caller, Callee, RelayForCaller, RelayForCallee netip.AddrPort
+}
+
+type sipPacket struct {
+	src, dst netip.AddrPort
+	m        sipmsg.Message
+}
+
+var sipCheckNames = []string{"sip caller user", "sip offer to callee", "sip answer to caller"}
+
+// CheckSIP finds call c by the Call-ID of the caller's first INVITE to
+// Kamailio and checks that the SDP both UAs got points at the relay of the
+// caller's set. Datagrams that do not parse as SIP are skipped.
+func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
+	var legs Legs
+	caller, callee, err := c.check(t)
+	var relay topology.Relay
+	if err == nil {
+		relay, err = t.Relay(t.Sets[c.Caller])
+	}
+	callerSIP := netip.AddrPortFrom(caller.IP, t.SIPPort)
+	kamSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
+	var call []sipPacket
+	var invite *sipPacket
+	for _, u := range udps {
+		if err != nil || (u.Src.Port() != t.SIPPort && u.Dst.Port() != t.SIPPort) {
+			continue
+		}
+		m, perr := sipmsg.Parse(u.Payload)
+		if perr != nil {
+			continue
+		}
+		if invite == nil && m.IsRequest && m.Method == "INVITE" && u.Src == callerSIP && u.Dst == kamSIP {
+			invite = &sipPacket{u.Src, u.Dst, m}
+		}
+		if invite != nil && m.CallID == invite.m.CallID {
+			call = append(call, sipPacket{u.Src, u.Dst, m})
+		}
+	}
+	if err == nil && invite == nil {
+		err = fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
+	}
+	if err != nil {
+		var checks []Check
+		for _, n := range sipCheckNames {
+			checks = append(checks, Check{Name: n, Err: err})
+		}
+		return legs, checks
+	}
+
+	var offer, answer *sipPacket
+	for i := range call {
+		p := &call[i]
+		m, toCaller := p.m, p.dst == callerSIP
+		switch {
+		case m.IsRequest && m.Method == "INVITE" && p.dst.Addr() == callee.IP && offer == nil:
+			offer = p
+		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2 && p.src.Addr() == callee.IP:
+			legs.Callee, _ = sdpAddr(m)
+		case !toCaller || m.IsRequest:
+		case m.CSeqMethod == "INVITE" && m.Status == 200 && answer == nil:
+			answer = p
+		}
+	}
+	legs.Caller, _ = sdpAddr(invite.m)
+	var userErr error
+	if invite.m.FromUser != c.Caller {
+		userErr = fmt.Errorf("the INVITE's From user is %q, want %q", invite.m.FromUser, c.Caller)
+	}
+	var offerErr, answerErr error
+	legs.RelayForCallee, offerErr = viaRelay(offer, relay, "INVITE to the callee")
+	legs.RelayForCaller, answerErr = viaRelay(answer, relay, "200 to the caller")
+	return legs, []Check{
+		{Name: sipCheckNames[0], Err: userErr},
+		{Name: sipCheckNames[1], Err: offerErr},
+		{Name: sipCheckNames[2], Err: answerErr},
+	}
+}
+
+func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
+	s, err := sipmsg.ParseSDP(m.Body)
+	if err == nil && s.Audio == nil {
+		err = errors.New("no audio stream in the SDP")
+	}
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	return netip.AddrPortFrom(s.ConnAddr, s.Audio.Port), nil
+}
+
+// viaRelay checks that p's SDP sends the media to the relay.
+func viaRelay(p *sipPacket, relay topology.Relay, what string) (netip.AddrPort, error) {
+	if p == nil {
+		return netip.AddrPort{}, fmt.Errorf("no %s", what)
+	}
+	a, err := sdpAddr(p.m)
+	switch {
+	case err != nil:
+		return a, fmt.Errorf("%s: %w", what, err)
+	case a.Addr() != relay.IP:
+		return a, fmt.Errorf("%s has c=%s, want %s's %s", what, a.Addr(), relay.Name, relay.IP)
+	case a.Port() < relay.MediaMin || a.Port() > relay.MediaMax:
+		return a, fmt.Errorf("%s has port %d, outside %d to %d", what, a.Port(), relay.MediaMin, relay.MediaMax)
+	}
+	return a, nil
+}

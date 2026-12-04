@@ -36,14 +36,18 @@ var (
 	sipKam = netip.MustParseAddrPort("10.77.10.5:5060")
 )
 
-// sipMsg is a SIP message; from is the From user and body an optional SDP.
+// sipMsg is a SIP message; from is the From user, if any, and body an
+// optional SDP.
 func sipMsg(start, cseq, callID, from, body string) []byte {
 	ct := ""
 	if body != "" {
 		ct = "Content-Type: application/sdp\r\n"
 	}
+	if from != "" {
+		from += "@"
+	}
 	return fmt.Appendf(nil, "%s\r\nVia: SIP/2.0/UDP 10.77.10.21:5060;branch=z9hG4bK1\r\n"+
-		"From: <sip:%s@10.77.10.21>;tag=a\r\nTo: <sip:ua-b@10.77.10.22>\r\nCall-ID: %s\r\nCSeq: %s\r\n%s"+
+		"From: <sip:%s10.77.10.21>;tag=a\r\nTo: <sip:ua-b@10.77.10.22>\r\nCall-ID: %s\r\nCSeq: %s\r\n%s"+
 		"Content-Length: %d\r\n\r\n%s", start, from, callID, cseq, ct, len(body), body)
 }
 
