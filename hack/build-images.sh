@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|all]...
+# Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all]...
 #
 # Builds the G0 images from images/<name>/ one at a time, smoke-tests each in
 # a dravoip-verify-<name> container, and writes its build inputs to
@@ -26,8 +26,8 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
-all=(pjsua rtpengine nft-helper)
-declare -A tags=([pjsua]=2.18 [rtpengine]=mr26.0.1.30 [nft-helper]=0.1)
+all=(pjsua rtpengine nft-helper sipp)
+declare -A tags=([pjsua]=2.18 [rtpengine]=mr26.0.1.30 [nft-helper]=0.1 [sipp]=v3.8.0)
 limits=(--memory=16g --memory-swap=16g)
 
 # apt_sources FILE prints the RUN step that writes the apt sources, without
@@ -67,6 +67,8 @@ verify() {
     pjsua) cmd='ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test -x /usr/local/bin/pjsua-wrapper && test "$(id -u)" = 10001' ;;
     rtpengine) cmd='rtpengine --version && ldd /usr/local/bin/rtpengine > /tmp/ldd && ! grep "not found" /tmp/ldd && grep libavcodec /tmp/ldd && test "$(id -u)" = 10001' ;;
     nft-helper) cmd='nft --version && ip -V' ;;
+    # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
+    sipp) cmd='sipp -v | grep -F "SIPp v3.8.0"' ;;
   esac
   "$runtime" run --rm --name "dravoip-verify-$1" "${limits[@]}" --network none \
     "localhost/dra-voip/$1:${tags[$1]}" sh -c "$cmd"
@@ -124,9 +126,9 @@ names=()
 for arg in "${@:-all}"; do
   case $arg in
     all) names+=("${all[@]}") ;;
-    pjsua | rtpengine | nft-helper) names+=("$arg") ;;
+    pjsua | rtpengine | nft-helper | sipp) names+=("$arg") ;;
     *)
-      echo "usage: $0 [pjsua|rtpengine|nft-helper|all]..." >&2
+      echo "usage: $0 [pjsua|rtpengine|nft-helper|sipp|all]..." >&2
       exit 2
       ;;
   esac
