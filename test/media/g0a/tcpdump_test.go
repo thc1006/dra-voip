@@ -188,6 +188,49 @@ func TestSignalable(t *testing.T) {
 	}
 }
 
+func TestCaptureWriteError(t *testing.T) {
+	dir := captureDir(t)
+	if err := os.Symlink("/dev/full", filepath.Join(dir, "capture/bridge.pcap")); err != nil {
+		t.Fatal(err)
+	}
+	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do printf abc; sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := c.Stop(); err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		t.Errorf("Stop error = %v, want the write error", err)
+	}
+}
+
+func TestCaptureEarlyExit(t *testing.T) {
+	td := fakeTcpdump(`echo "pid $$" >&2; echo "tcpdump: $1: No such device exists" >&2; exit 1`)
+	start := time.Now()
+	_, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err == nil || !strings.Contains(err.Error(), "tcpdump: fake0: No such device exists") {
+		t.Errorf("Start error = %v", err)
+	}
+	// At once, not after the wait for listening.
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Start took %v", d)
+	}
+}
+
+func TestCaptureInterfaceGone(t *testing.T) {
+	// Ignores SIGINT, so it is still up when Stop is called but exits on its own.
+	td := fakeTcpdump(`trap '' INT; echo "pid $$" >&2;` + listening + `sleep 0.2
+		echo "tcpdump: pcap_loop: The interface disappeared" >&2; exit 1`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Stop()
+	if err == nil || !strings.Contains(err.Error(), "pcap_loop: The interface disappeared") || res.ExitCode != 1 {
+		t.Errorf("Stop = %+v, %v", res, err)
+	}
+}
+
 // childPID returns a script that starts child in the background, as podman
 // unshare runs its command in a child, and waits until child has written its
 // pid; the script takes args as $2 and $3. sh ignores SIGINT in background
@@ -206,6 +249,22 @@ func childPID(t *testing.T, child string) (script string, args []string, pid fun
 			t.Fatal(err, err2)
 		}
 		return n
+	}
+}
+
+func TestCaptureNoPID(t *testing.T) {
+	// pid 0 would make a later kill hit Start's own process group.
+	for _, first := range []string{"hello", "pid 0", "pid 1"} {
+		script, args, pid := childPID(t, "exec sleep 30")
+		td := fakeTcpdump(script+`echo "`+first+`" >&2;`+listening+` wait`, args...)
+		start := time.Now()
+		if _, err := td.Start(t.Context(), "fake0", captureDir(t)); err == nil || !strings.Contains(err.Error(), first) {
+			t.Errorf("%s: Start error = %v", first, err)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: Start took %v", first, d)
+		}
+		gone(t, pid())
 	}
 }
 

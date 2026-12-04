@@ -92,6 +92,7 @@ type Capture struct {
 	interrupt func(int) error
 	cmd       *exec.Cmd
 	done      chan struct{} // closed once the command is reaped
+	writeErr  error         // set before done is closed
 	mu        sync.Mutex
 	pid       int
 	stderr    strings.Builder
@@ -102,6 +103,21 @@ type StopResult struct {
 	ExitCode, KernelDrops int
 	DropsKnown            bool // false when tcpdump printed no count
 	Stderr                string
+}
+
+// pcapWriter writes each read straight to the file, with no buffering. After
+// a failed write it keeps the error and discards the rest, so that tcpdump
+// never blocks on a full pipe and still stops on SIGINT.
+type pcapWriter struct {
+	f   *os.File
+	err error
+}
+
+func (w *pcapWriter) Write(p []byte) (int, error) {
+	if w.err == nil {
+		_, w.err = w.f.Write(p)
+	}
+	return len(p), nil
 }
 
 // Start captures bridge into dir/capture/bridge.pcap, which readers can follow
@@ -135,15 +151,15 @@ func (td Tcpdump) Start(ctx context.Context, bridge, dir string) (*Capture, erro
 	}
 
 	started := make(chan error, 1)
+	w := &pcapWriter{f: pcap}
 	var wg sync.WaitGroup
 	// Not tcpdump -w FILE: AppArmor keeps the host's tcpdump out of $HOME.
-	// Hiding ReadFrom makes each read a plain write, with no buffering.
-	wg.Go(func() { _, _ = io.Copy(struct{ io.Writer }{pcap}, stdout) })
+	wg.Go(func() { _, _ = io.Copy(w, stdout) })
 	wg.Go(func() { c.readErr(stderr, errFile, started) })
 	go func() {
 		wg.Wait()
 		_ = c.cmd.Wait() // the exit code is read from ProcessState
-		_ = pcap.Close()
+		c.writeErr = errors.Join(w.err, pcap.Close())
 		_ = errFile.Close()
 		close(c.done)
 	}()
@@ -156,6 +172,8 @@ func (td Tcpdump) Start(ctx context.Context, bridge, dir string) (*Capture, erro
 		if fail == nil {
 			return c, nil
 		}
+	case <-c.done:
+		fail = fmt.Errorf("tcpdump exited before listening:\n%s", c.stderrText())
 	case <-timer.C:
 		fail = fmt.Errorf("tcpdump not listening after %v:\n%s", captureWait, c.stderrText())
 	case <-ctx.Done():
@@ -191,8 +209,8 @@ func (c *Capture) signal(pid int) error {
 	return c.interrupt(pid)
 }
 
-// readErr keeps stderr, takes tcpdump's pid from the first line and reports
-// on started once tcpdump is listening.
+// readErr keeps stderr and reports on started whether tcpdump got to
+// listening with its pid on the first line.
 func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) {
 	sc := bufio.NewScanner(r)
 	for first, reported := true, false; sc.Scan(); first = false {
@@ -201,16 +219,20 @@ func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) {
 		c.mu.Lock()
 		c.stderr.WriteString(l + "\n")
 		c.mu.Unlock()
-		if v, ok := strings.CutPrefix(l, "pid "); first && ok {
-			if pid, err := strconv.Atoi(v); err == nil && pid > 1 {
-				c.mu.Lock()
-				c.pid = pid
-				c.mu.Unlock()
+		if first {
+			v, ok := strings.CutPrefix(l, "pid ")
+			pid, err := strconv.Atoi(v)
+			if !ok || err != nil || pid <= 1 {
+				started <- fmt.Errorf("tcpdump wrapper did not print its pid first: %q", l)
+				reported = true
+				continue
 			}
+			c.mu.Lock()
+			c.pid = pid
+			c.mu.Unlock()
 		}
-		// tcpdump prints "tcpdump: listening on <interface>, ...". Without a
-		// pid first, Stop would have nothing to signal, so Start waits on.
-		if !reported && c.PID() > 1 && strings.Contains(l, "listening on ") {
+		// tcpdump prints "tcpdump: listening on <interface>, ...".
+		if !reported && strings.Contains(l, "listening on ") {
 			started <- nil
 			reported = true
 		}
@@ -266,6 +288,12 @@ func (c *Capture) Stop() (StopResult, error) {
 	// EPERM would mean it lives on under another uid.
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		errs = append(errs, fmt.Errorf("tcpdump (pid %d) still exists after its wrapper exited: %v", pid, err))
+	}
+	if c.writeErr != nil {
+		errs = append(errs, fmt.Errorf("writing bridge.pcap: %w", c.writeErr))
+	}
+	if res.ExitCode != 0 {
+		errs = append(errs, fmt.Errorf("tcpdump exited with %d:\n%s", res.ExitCode, res.Stderr))
 	}
 	return res, errors.Join(errs...)
 }
