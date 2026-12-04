@@ -23,7 +23,7 @@ SHELLCHECK ?= shellcheck
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT_FLAGS ?=
 
-.PHONY: test lint verify verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+.PHONY: test lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
 
 test:
 	$(GO) test -race ./...
@@ -31,7 +31,10 @@ test:
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
-verify: verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+
+verify-boilerplate:
+	hack/verify-boilerplate.sh
 
 verify-gofmt:
 	@out=$$(hack/ls-files.sh '*.go' | xargs -0 -r $(GOFMT) -l); \
@@ -49,4 +52,5 @@ verify-shellcheck:
 # Self-tests of the hack scripts.
 verify-hack:
 	hack/golangci-lint_test.sh
+	hack/verify-boilerplate_test.sh
 	hack/verify-dco_test.sh
