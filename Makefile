@@ -23,6 +23,9 @@ SHELLCHECK ?= shellcheck
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT_FLAGS ?=
 
+# Build tags whose files must be vetted and linted too.
+GO_BUILD_TAGS := upstream
+
 .PHONY: test lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
 
 test:
@@ -42,6 +45,7 @@ verify-gofmt:
 
 verify-govet:
 	$(GO) vet ./...
+	$(GO) vet -tags $(GO_BUILD_TAGS) ./...
 
 verify-gomod:
 	$(GO) mod tidy -diff

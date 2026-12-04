@@ -1,5 +1,10 @@
 version: "2"
 
+run:
+  # Keep in sync with GO_BUILD_TAGS in the Makefile.
+  build-tags:
+    - upstream
+
 linters:
   default: none
   enable:
