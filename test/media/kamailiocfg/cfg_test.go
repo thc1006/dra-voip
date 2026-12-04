@@ -35,14 +35,14 @@ func g0(t *testing.T) string {
 	return b.String()
 }
 
-// block returns the braced body that follows the first occurrence of head.
+// block returns the body of the first braced block that head starts.
 func block(t *testing.T, cfg, head string) string {
 	t.Helper()
 	i := strings.Index(cfg, head)
 	if i < 0 {
 		t.Fatalf("no %q in g0.cfg", head)
 	}
-	open := i + len(head) + strings.Index(cfg[i+len(head):], "{")
+	open := i + strings.Index(cfg[i:], "{")
 	depth := 0
 	for j := open; j < len(cfg); j++ {
 		switch cfg[j] {
@@ -116,5 +116,45 @@ func TestG0ConfigRules(t *testing.T) {
 	}
 	if !strings.Contains(block(t, cfg, "event_route[core:worker-one-init]"), "G0-READY") {
 		t.Error("event_route[core:worker-one-init] does not log G0-READY")
+	}
+}
+
+func TestG0ConfigMedia(t *testing.T) {
+	cfg := g0(t)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
+		"t_newtran()", "route(SELECT_SET)", `has_body("application/sdp")`, "G0-FAIL", `t_reply("488"`,
+		"rtpengine_offer(", "G0-FAIL", `t_reply("503"`, "t_on_failure(", "t_relay()")
+
+	// A core onreply_route, unlike a t_on_reply one, cannot see the
+	// transaction's AVPs, hence the htable.
+	reply := block(t, cfg, "onreply_route {")
+	if n, m := strings.Count(cfg, "rtpengine_answer("), strings.Count(reply, "rtpengine_answer("); n != 1 || m != 1 {
+		t.Errorf("rtpengine_answer( occurs %d times, %d of them in onreply_route; want 1 and 1", n, m)
+	}
+	if strings.Contains(cfg, "t_on_reply") {
+		t.Error("g0.cfg uses t_on_reply")
+	}
+	inOrder(t, "onreply_route", reply, "$rs >= 101", "$rs <= 199", `$rb != ""`, "G0-FAIL", "drop",
+		"$sht(callset=>$ci)", "drop", "$avp(setid) = $sht(callset=>$ci)", "rtpengine_answer(", "drop")
+
+	if !strings.Contains(block(t, cfg, "failure_route["), "rtpengine_delete(") {
+		t.Error("failure_route does not call rtpengine_delete")
+	}
+	inDialog := block(t, cfg, "route[IN_DIALOG]")
+	bye := block(t, inDialog, `is_method("BYE")`)
+	inOrder(t, "BYE", bye, "$dlg_var(setid) == $null", "G0-FAIL", "$avp(setid) = $(dlg_var(setid)", "rtpengine_delete(", "G0-FAIL")
+	// The BYE goes on whatever the delete did.
+	after := inDialog[strings.Index(inDialog, bye)+len(bye)+1:]
+	if strings.Contains(bye, "exit") || !strings.HasPrefix(strings.TrimSpace(after), "t_relay();") {
+		t.Errorf("the BYE block can stop the BYE, or t_relay() does not follow it:\n%s}%s", bye, after)
+	}
+	inOrder(t, "re-INVITE", block(t, inDialog, `is_method("INVITE|UPDATE")`), "t_newtran()", "G0-FAIL", `t_reply("488"`)
+
+	if !strings.Contains(block(t, cfg, "route[SELECT_SET]"), "$sht(callset=>$ci) = ") {
+		t.Error("route[SELECT_SET] does not write $sht(callset=>$ci)")
+	}
+	inOrder(t, "htable", cfg, `modparam("htable", "htable", "callset=>`, "autoexpire=3600")
+	if strings.Contains(cfg, "replace-session-connection") {
+		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")
 	}
 }
