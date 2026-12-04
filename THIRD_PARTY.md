@@ -1,0 +1,26 @@
+# Third-party tools under the GPL
+
+This repository contains no GPL code and no code copied from GPL projects. The tools below
+are under the GPL. The build and test scripts fetch each one at a pinned version, or build
+it from pinned source, on the machine that runs them; the table says which are not in place
+yet. None of them is distributed with this repository.
+
+| Tool | License | Pinned version | Fetched or built | Used for |
+|---|---|---|---|---|
+| pjproject (pjsua) | GPL-2.0-or-later | 2.18, commit `bd4a7189d83d94237b6f42f3b8274664dbe6ff94` | Built from source with the pjsua test image. The `upstream`-tagged mu-law test also fetches one source file, `alaw_ulaw_table.c`. | SIP user agents that place test calls and record the audio |
+| RTPengine | GPL-3.0 | mr26.0.1.30, commit `b72a11e868e8a462c84d1129c0b741b752465639` | Built from source with the RTPengine test image | The media relay under test |
+| Kamailio | GPL-2.0-or-later | 6.1.6, image `ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4` | To be pulled by digest by the media tests, which are not in the repository yet | The SIP proxy in the tests |
+| SIPp | GPL-2.0-or-later; two source files are under a BSD license | v3.8.0, commit `c44a9fe5a5896665b2c6a19bfd6190e10a9144e2` | Built from source with the SIPp test image | SIP call load in later test stages |
+| golangci-lint | GPL-3.0 | v2.15.0, commit `25c5369a93aacb8cccea0d46e1569ca4a194564d` | Release archive fetched by `make lint` on Linux and macOS (amd64 and arm64) and checked against a pinned sha256; built with `go run` on other platforms or with `GOLANGCI_LINT_FROM_SOURCE=1` | Go lint checks |
+
+The licenses come from each project's license file and source headers at the pinned
+version.
+
+The test images are built only on a developer's machine, and they are not published. No CI
+job builds them yet. When one does, it must keep them out of the Actions cache and out of
+uploaded artifacts, since both are readable by anyone in a public repository. The images
+also install Debian packages, each under its own license, from snapshot.debian.org at a
+fixed point in time.
+
+In a deployment, the user provides the RTPengine and Kamailio images. This project does
+not publish an image that contains either of them.
