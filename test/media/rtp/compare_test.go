@@ -1,0 +1,281 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package rtp
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+// without removes the packets with the given sequence numbers.
+func without(pkts []Packet, seqs ...uint16) []Packet {
+	return slices.DeleteFunc(slices.Clone(pkts), func(p Packet) bool { return slices.Contains(seqs, p.Seq) })
+}
+
+func seqs(from, to uint16) []uint16 {
+	var s []uint16
+	for q := from; q <= to; q++ {
+		s = append(s, q)
+	}
+	return s
+}
+
+// checkLoss compares the estimable counts of got and want.
+func checkLoss(t *testing.T, got, want Result) {
+	t.Helper()
+	if got.Unestimable != "" {
+		t.Fatalf("unestimable: %s", got.Unestimable)
+	}
+	if got.Lost != want.Lost || got.Denominator != want.Denominator || got.Extra != want.Extra || got.Segments != want.Segments {
+		t.Errorf("Lost %d, Denominator %d, Extra %d, Segments %d; want %d, %d, %d, %d",
+			got.Lost, got.Denominator, got.Extra, got.Segments, want.Lost, want.Denominator, want.Extra, want.Segments)
+	}
+}
+
+func TestLossFirstLast(t *testing.T) {
+	s := seqRun(1, 0, t0, 100)
+	checkLoss(t, Compare(s, without(s, 1, 100), G0), Result{Lost: 2, Denominator: 100, Segments: 1})
+}
+
+func TestLossBlock(t *testing.T) {
+	s := seqRun(1, 0, t0, 100)
+	checkLoss(t, Compare(s, without(s, seqs(40, 59)...), G0), Result{Lost: 20, Denominator: 100, Segments: 1})
+}
+
+func TestLossAll(t *testing.T) {
+	checkLoss(t, Compare(seqRun(1, 0, t0, 100), nil, G0), Result{Lost: 100, Denominator: 100, Segments: 1})
+}
+
+// Sender packets minus distinct receiver sequence numbers would give 1.
+func TestLossBothSidesDuplicate(t *testing.T) {
+	p := seqRun(100, 0, t0, 2)
+	pkts := []Packet{p[0], p[0], p[1]}
+	r := Compare(pkts, pkts, G0)
+	checkLoss(t, r, Result{Denominator: 2, Segments: 1})
+	want := Side{Packets: 3, Duplicates: 1}
+	if r.Sender != want || r.Receiver != want {
+		t.Errorf("Sender %+v, Receiver %+v, want %+v", r.Sender, r.Receiver, want)
+	}
+}
+
+// A.1's expected minus received would be -1.
+func TestLossDuplicate(t *testing.T) {
+	s := seqRun(1, 0, t0, 100)
+	r := Compare(s, slices.Insert(slices.Clone(s), 7, s[6]), G0)
+	checkLoss(t, r, Result{Denominator: 100, Segments: 1})
+	if want := (Side{Packets: 101, Duplicates: 1}); r.Receiver != want {
+		t.Errorf("Receiver %+v, want %+v", r.Receiver, want)
+	}
+}
+
+// swap56 swaps sequence numbers 5 and 6 of seqRun(1, ...) and keeps the
+// capture times in order.
+func swap56(pkts []Packet) []Packet {
+	pkts = slices.Clone(pkts)
+	pkts[4], pkts[5] = pkts[5], pkts[4]
+	pkts[4].At, pkts[5].At = pkts[5].At, pkts[4].At
+	return pkts
+}
+
+func TestLossReorder(t *testing.T) {
+	s := seqRun(1, 0, t0, 100)
+	t.Run("receiver", func(t *testing.T) {
+		r := Compare(s, swap56(s), G0)
+		checkLoss(t, r, Result{Denominator: 100, Segments: 1})
+		if r.Receiver.Reordered != 1 || r.Sender.Reordered != 0 {
+			t.Errorf("Receiver.Reordered %d, Sender.Reordered %d; want 1, 0", r.Receiver.Reordered, r.Sender.Reordered)
+		}
+	})
+	t.Run("sender", func(t *testing.T) {
+		r := Compare(swap56(s), s, G0)
+		checkLoss(t, r, Result{Denominator: 100, Segments: 1})
+		if r.Sender.Reordered != 1 || r.Receiver.Reordered != 0 {
+			t.Errorf("Sender.Reordered %d, Receiver.Reordered %d; want 1, 0", r.Sender.Reordered, r.Receiver.Reordered)
+		}
+	})
+}
+
+// Sequence number 10 arrives 290 late, beyond A.1's misorder window; the
+// receiver does not extend its own packets, so it is still matched.
+func TestLossReceiverLate(t *testing.T) {
+	s := seqRun(1, 0, t0, 300)
+	r := Compare(s, moveToEnd(s, 10), G0)
+	checkLoss(t, r, Result{Denominator: 300, Segments: 1})
+	if r.Receiver.Reordered != 1 {
+		t.Errorf("Receiver.Reordered %d, want 1", r.Receiver.Reordered)
+	}
+}
+
+func TestLossConflict(t *testing.T) {
+	p := seqRun(100, 0, t0, 3)
+	changed := p[1]
+	changed.Payload = []byte("changed")
+	later := p[1]
+	later.Timestamp += 8000
+	for _, c := range []struct {
+		name             string
+		sender, receiver []Packet
+		wantSnd, wantRcv Side
+	}{
+		{"receiver payload", p, []Packet{p[0], changed, p[2]},
+			Side{Packets: 3}, Side{Packets: 3, Conflicts: 1}},
+		{"receiver both payloads", p, []Packet{p[0], p[1], changed, p[2]},
+			Side{Packets: 3}, Side{Packets: 4, Conflicts: 1}},
+		{"sender timestamp", []Packet{p[0], p[1], later, p[2]}, p,
+			Side{Packets: 4, Conflicts: 1}, Side{Packets: 3}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := Compare(c.sender, c.receiver, G0)
+			checkLoss(t, r, Result{Denominator: 3, Segments: 1})
+			if r.Sender != c.wantSnd || r.Receiver != c.wantRcv {
+				t.Errorf("Sender %+v, Receiver %+v; want %+v, %+v", r.Sender, r.Receiver, c.wantSnd, c.wantRcv)
+			}
+		})
+	}
+}
+
+// Extend splits the late packet and what follows into segments of their
+// own; loss is still right and nothing counts as reordered.
+func TestLossLateAcrossRestart(t *testing.T) {
+	s := lateAcrossRestart()
+	r := Compare(s, without(s, 1010, 40050), G0)
+	checkLoss(t, r, Result{Lost: 2, Denominator: 200, Segments: 4})
+	if r.Sender.Reordered != 0 || r.Receiver.Reordered != 0 {
+		t.Errorf("Reordered %d and %d, want 0", r.Sender.Reordered, r.Receiver.Reordered)
+	}
+}
+
+// A known limit, not desired behavior: after a jump of a cycle minus 99,
+// 1000 to 1099 are numbered twice. The denominator shrinks to 264 of 364
+// packets, and a receiver that misses the old 1050 shows no loss.
+func TestLossCycleGapLooksLate(t *testing.T) {
+	s := cycleGapLooksLate()
+	r := Compare(s, s, G0)
+	checkLoss(t, r, Result{Denominator: 264, Segments: 1})
+	if want := (Side{Packets: 364, Reordered: 99, Conflicts: 100}); r.Sender != want || r.Receiver != want {
+		t.Errorf("Sender %+v, Receiver %+v, want %+v", r.Sender, r.Receiver, want)
+	}
+
+	r = Compare(s, slices.Delete(slices.Clone(s), 50, 51), G0)
+	checkLoss(t, r, Result{Denominator: 264, Segments: 1})
+	if r.Receiver.Conflicts != 99 {
+		t.Errorf("Receiver.Conflicts %d, want 99", r.Receiver.Conflicts)
+	}
+}
+
+// Sender packets minus distinct receiver sequence numbers would give 0: the
+// lost packet and the extra one cancel out.
+func TestLossMissingAndExtra(t *testing.T) {
+	p := seqRun(100, 0, t0, 4)
+	r := Compare([]Packet{p[0], p[1], p[2]}, []Packet{p[0], p[2], p[3]}, G0)
+	checkLoss(t, r, Result{Lost: 1, Extra: 1, Denominator: 3, Segments: 1})
+}
+
+func TestLossWrap(t *testing.T) {
+	s := seqRun(65530, 7, t0, 17)
+	checkLoss(t, Compare(s, s, G0), Result{Denominator: 17, Segments: 1})
+	checkLoss(t, Compare(s, without(s, 0), G0), Result{Lost: 1, Denominator: 17, Segments: 1})
+}
+
+// Each side extending on its own would give Lost 500 and Extra 492.
+func TestLossReceiverMissesPreWrap(t *testing.T) {
+	s := seqRun(65530, 7, t0, 500)
+	checkLoss(t, Compare(s, s[8:], G0), Result{Lost: 8, Denominator: 500, Segments: 1})
+}
+
+// The receiver misses 4000 packets across the wrap. Each side extending on
+// its own would give Lost 7000 and Extra 3000 with A.1 restarting at the
+// jump, or 7000 and 2999 restarting on the second packet as A.1 is written.
+func TestLossLongGap(t *testing.T) {
+	s := seqRun(62536, 7, t0, 10000)
+	checkLoss(t, Compare(s, drop(s, 3000, 6999), G0), Result{Lost: 4000, Denominator: 10000, Segments: 1})
+}
+
+func TestLossRestart(t *testing.T) {
+	s := restart()
+	r := Compare(s, without(s, 1010, 1011, 40050, 40051, 40052), G0)
+	checkLoss(t, r, Result{Lost: 5, Denominator: 200, Segments: 2})
+}
+
+// The sender's capture misses 4000 packets that the receiver has.
+func TestLossSenderLongGap(t *testing.T) {
+	all := seqRun(1000, 0, t0, 4200)
+	r := Compare(drop(all, 100, 4099), drop(drop(all, 4150, 4150), 10, 11), G0)
+	checkLoss(t, r, Result{Lost: 3, Extra: 4000, Denominator: 200, Segments: 1})
+}
+
+// The sender's capture misses sequence number 100 of the second cycle and the
+// receiver that of the first. Matching across cycles would give Lost 0 and
+// Extra 0.
+func TestLossOtherCycleIsExtra(t *testing.T) {
+	all := seqRun(0, 0, t0, 65700)
+	r := Compare(drop(all, 65636, 65636), drop(all, 100, 100), G0)
+	checkLoss(t, r, Result{Lost: 1, Extra: 1, Denominator: 65699, Segments: 1})
+}
+
+func TestLossUnestimable(t *testing.T) {
+	r := Compare(unestimable(), unestimable(), G0)
+	if r.Unestimable == "" || r != (Result{Unestimable: r.Unestimable}) {
+		t.Errorf("%+v, want unestimable and nothing else", r)
+	}
+}
+
+// TSStep 0 would divide by zero at the jump.
+func TestLossInvalidClock(t *testing.T) {
+	pkts := jumpAfter10(3000, 9*160+3000*160)
+	r := Compare(pkts, pkts, Clock{Interval: 20 * time.Millisecond})
+	if r.Unestimable == "" || r != (Result{Unestimable: r.Unestimable}) {
+		t.Errorf("%+v, want unestimable and nothing else", r)
+	}
+}
+
+// The receiver cannot see that 1 and 100 are missing.
+func TestReceiverOnlyGap(t *testing.T) {
+	r := ReceiverOnly(without(seqRun(1, 0, t0, 100), append(seqs(40, 59), 1, 100)...), G0)
+	if want := (Result{ReceiverOnly: true, Gap: 20, Segments: 1, Receiver: Side{Packets: 78}}); r != want {
+		t.Errorf("%+v, want %+v", r, want)
+	}
+}
+
+func TestReceiverOnlyLongGap(t *testing.T) {
+	r := ReceiverOnly(drop(seqRun(62536, 7, t0, 10000), 3000, 6999), G0)
+	if !r.ReceiverOnly || r.Gap != 4000 || r.Segments != 1 {
+		t.Errorf("%+v, want Gap 4000 in 1 segment", r)
+	}
+}
+
+// One segment would give Gap 38900.
+func TestReceiverOnlyRestart(t *testing.T) {
+	r := ReceiverOnly(restart(), G0)
+	if !r.ReceiverOnly || r.Gap != 0 || r.Segments != 2 {
+		t.Errorf("%+v, want Gap 0 in 2 segments", r)
+	}
+}
+
+func TestReceiverOnlyEmpty(t *testing.T) {
+	if r := ReceiverOnly(nil, G0); r.Unestimable == "" {
+		t.Errorf("%+v, want unestimable", r)
+	}
+}
+
+func TestReceiverOnlyInvalidClock(t *testing.T) {
+	r := ReceiverOnly(seqRun(1, 0, t0, 10), Clock{})
+	if r.Unestimable == "" || r != (Result{Unestimable: r.Unestimable}) {
+		t.Errorf("%+v, want unestimable and nothing else", r)
+	}
+}
