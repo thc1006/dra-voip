@@ -243,3 +243,39 @@ func TestLossInvalidClock(t *testing.T) {
 		t.Errorf("%+v, want unestimable and nothing else", r)
 	}
 }
+
+// The receiver cannot see that 1 and 100 are missing.
+func TestReceiverOnlyGap(t *testing.T) {
+	r := ReceiverOnly(without(seqRun(1, 0, t0, 100), append(seqs(40, 59), 1, 100)...), G0)
+	if want := (Result{ReceiverOnly: true, Gap: 20, Segments: 1, Receiver: Side{Packets: 78}}); r != want {
+		t.Errorf("%+v, want %+v", r, want)
+	}
+}
+
+func TestReceiverOnlyLongGap(t *testing.T) {
+	r := ReceiverOnly(drop(seqRun(62536, 7, t0, 10000), 3000, 6999), G0)
+	if !r.ReceiverOnly || r.Gap != 4000 || r.Segments != 1 {
+		t.Errorf("%+v, want Gap 4000 in 1 segment", r)
+	}
+}
+
+// One segment would give Gap 38900.
+func TestReceiverOnlyRestart(t *testing.T) {
+	r := ReceiverOnly(restart(), G0)
+	if !r.ReceiverOnly || r.Gap != 0 || r.Segments != 2 {
+		t.Errorf("%+v, want Gap 0 in 2 segments", r)
+	}
+}
+
+func TestReceiverOnlyEmpty(t *testing.T) {
+	if r := ReceiverOnly(nil, G0); r.Unestimable == "" {
+		t.Errorf("%+v, want unestimable", r)
+	}
+}
+
+func TestReceiverOnlyInvalidClock(t *testing.T) {
+	r := ReceiverOnly(seqRun(1, 0, t0, 10), Clock{})
+	if r.Unestimable == "" || r != (Result{Unestimable: r.Unestimable}) {
+		t.Errorf("%+v, want unestimable and nothing else", r)
+	}
+}

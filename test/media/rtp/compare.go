@@ -33,6 +33,12 @@ type Result struct {
 	Segments int
 	// Sender and Receiver count each capture's own packets.
 	Sender, Receiver Side
+	// ReceiverOnly is set when the leg has no sender capture. Gap then counts
+	// the extended numbers missing between the first and last of each
+	// receiver segment, Segments counts the receiver's, and Lost,
+	// Denominator and Extra are zero.
+	ReceiverOnly bool
+	Gap          int
 }
 
 // Side counts one capture's packets of a leg.
@@ -157,6 +163,32 @@ func Compare(sender, receiver []Packet, c Clock) Result {
 	if len(ext) > 0 {
 		r.Segments = ext[len(ext)-1].Segment + 1
 	}
+	return r
+}
+
+// ReceiverOnly reports the gaps in the receiver's capture of a leg without a
+// sender capture, extending the receiver's packets as Extend does.
+func ReceiverOnly(receiver []Packet, c Clock) Result {
+	if len(receiver) == 0 {
+		return Result{Unestimable: "no receiver packets and no sender capture"}
+	}
+	ext, err := Extend(receiver, c)
+	if err != nil {
+		return Result{Unestimable: err.Error()}
+	}
+	rcv := newTally()
+	low := map[int]int64{}
+	for i, p := range receiver {
+		rcv.add(slot{ext: ext[i]}, p)
+		if l, ok := low[ext[i].Segment]; !ok || ext[i].Seq < l {
+			low[ext[i].Segment] = ext[i].Seq
+		}
+	}
+	r := Result{ReceiverOnly: true, Segments: ext[len(ext)-1].Segment + 1, Receiver: rcv.side(nil)}
+	for seg, l := range low {
+		r.Gap += int(rcv.high[seg]-l) + 1
+	}
+	r.Gap -= len(rcv.contents)
 	return r
 }
 
