@@ -1,0 +1,238 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package capture reads IPv4 UDP datagrams out of pcap files.
+package capture
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+)
+
+// UDP is one IPv4 UDP datagram.
+type UDP struct {
+	At       time.Time
+	Src, Dst netip.AddrPort
+	Payload  []byte
+	// IfIndex is the kernel ifindex from the SLL2 header, or -1 when the link
+	// type carries none.
+	IfIndex int
+}
+
+// Stats describes what ReadUDP saw.
+type Stats struct {
+	// LinkType names the file's link type.
+	LinkType string
+	// Snaplen is the file header's; 0 means no limit.
+	Snaplen uint32
+	Frames  int
+	UDP     int
+	// SkippedNonUDP counts frames that are not IPv4 UDP, fragments aside.
+	SkippedNonUDP int
+	// Fragments counts IPv4 fragments; they are not reassembled.
+	Fragments int
+	// Truncated counts frames cut short by the snaplen, inside a header or the
+	// UDP payload, and whole frames whose IPv4 total length or UDP length
+	// claims more than was captured; they are not returned.
+	Truncated int
+	// IncompleteTail is set when the file ends inside a record, as a killed
+	// tcpdump leaves it. The records before it are returned; a caller must
+	// not rely on what the capture did not see.
+	IncompleteTail bool
+}
+
+// ReadUDP returns the IPv4 UDP datagrams in a pcap file.
+// It fails on a link type it cannot decode rather than return nothing.
+// A file cut inside a record is not an error; see Stats.IncompleteTail.
+func ReadUDP(path string) ([]UDP, Stats, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	defer func() { _ = f.Close() }() // read-only
+	out, st, err := readPcap(bufio.NewReader(f))
+	if err != nil {
+		return nil, Stats{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return out, st, nil
+}
+
+func readPcap(r io.Reader) ([]UDP, Stats, error) {
+	pr, err := pcapgo.NewReader(r)
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	lt := pr.LinkType()
+	if err := checkLinkType(lt); err != nil {
+		return nil, Stats{}, err
+	}
+	st := Stats{LinkType: lt.String(), Snaplen: pr.Snaplen()}
+	var out []UDP
+	for {
+		data, ci, err := pr.ReadPacketData()
+		// A record header with no data after it also reads as io.EOF.
+		if errors.Is(err, io.EOF) && ci.CaptureLength == 0 {
+			return out, st, nil
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			st.IncompleteTail = true
+			return out, st, nil
+		}
+		if err != nil {
+			return nil, Stats{}, err
+		}
+		out = decode(out, &st, lt, ci, data)
+	}
+}
+
+func checkLinkType(lt layers.LinkType) error {
+	switch lt {
+	case layers.LinkTypeEthernet, layers.LinkTypeLinuxSLL, layers.LinkTypeLinuxSLL2:
+		return nil
+	}
+	return fmt.Errorf("unsupported link type %v (%d)", lt, uint32(lt))
+}
+
+func decode(out []UDP, st *Stats, lt layers.LinkType, ci gopacket.CaptureInfo, data []byte) []UDP {
+	st.Frames++
+	cut := ci.CaptureLength < ci.Length
+	ip, ifindex, ok, short := ipv4Payload(lt, data)
+	if short && cut {
+		st.Truncated++
+		return out
+	}
+	if !ok {
+		st.SkippedNonUDP++
+		return out
+	}
+	if len(ip) < 20 {
+		if cut && (len(ip) == 0 || ip[0]>>4 == 4) {
+			st.Truncated++
+		} else {
+			st.SkippedNonUDP++
+		}
+		return out
+	}
+	if ip[0]>>4 != 4 {
+		st.SkippedNonUDP++
+		return out
+	}
+	ihl := int(ip[0]&0x0f) * 4
+	if ihl < 20 || len(ip) < ihl {
+		if ihl >= 20 && cut {
+			st.Truncated++
+		} else {
+			st.SkippedNonUDP++
+		}
+		return out
+	}
+	// MF set or a non-zero offset.
+	if binary.BigEndian.Uint16(ip[6:8])&0x3fff != 0 {
+		st.Fragments++
+		return out
+	}
+	if ip[9] != uint8(layers.IPProtocolUDP) {
+		st.SkippedNonUDP++
+		return out
+	}
+	// A zero total length is segmentation offload; the UDP length decides then.
+	if tl := int(binary.BigEndian.Uint16(ip[2:4])); tl != 0 {
+		if tl < ihl+8 {
+			st.SkippedNonUDP++
+			return out
+		}
+		if tl > len(ip) {
+			st.Truncated++
+			return out
+		}
+		// Drop link-layer padding.
+		ip = ip[:tl]
+	}
+	u := ip[ihl:]
+	if len(u) < 8 {
+		st.Truncated++
+		return out
+	}
+	ul := int(binary.BigEndian.Uint16(u[4:6]))
+	if ul < 8 {
+		st.SkippedNonUDP++
+		return out
+	}
+	payload := u[8:]
+	if ul-8 > len(payload) {
+		st.Truncated++
+		return out
+	}
+	payload = payload[:ul-8]
+	st.UDP++
+	return append(out, UDP{
+		At:      ci.Timestamp,
+		Src:     netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[12:16])), binary.BigEndian.Uint16(u[0:2])),
+		Dst:     netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[16:20])), binary.BigEndian.Uint16(u[2:4])),
+		Payload: bytes.Clone(payload),
+		IfIndex: ifindex,
+	})
+}
+
+// ipv4Payload strips the link header and returns the bytes after it when the
+// frame carries IPv4, with the SLL2 ifindex or -1. short is set when d ends
+// inside the link header.
+func ipv4Payload(lt layers.LinkType, d []byte) (ip []byte, ifindex int, ok, short bool) {
+	ifindex = -1
+	var et uint16
+	var hl int
+	switch lt {
+	case layers.LinkTypeEthernet:
+		if len(d) < 14 {
+			return nil, -1, false, true
+		}
+		et, hl = binary.BigEndian.Uint16(d[12:14]), 14
+		for et == 0x8100 || et == 0x88a8 {
+			if len(d) < hl+4 {
+				return nil, -1, false, true
+			}
+			et, hl = binary.BigEndian.Uint16(d[hl+2:hl+4]), hl+4
+		}
+	case layers.LinkTypeLinuxSLL:
+		if len(d) < 16 {
+			return nil, -1, false, true
+		}
+		et, hl = binary.BigEndian.Uint16(d[14:16]), 16
+	case layers.LinkTypeLinuxSLL2:
+		if len(d) < 20 {
+			return nil, -1, false, true
+		}
+		et, hl = binary.BigEndian.Uint16(d[0:2]), 20
+		ifindex = int(binary.BigEndian.Uint32(d[4:8]))
+	default:
+		return nil, -1, false, false
+	}
+	if et != 0x0800 {
+		return nil, -1, false, false
+	}
+	return d[hl:], ifindex, true, false
+}
