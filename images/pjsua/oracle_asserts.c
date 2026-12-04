@@ -53,6 +53,10 @@ limitations under the License.
 #error "PJMEDIA_HAS_ALAW_ULAW_TABLE must be 1"
 #endif
 
+#if !defined(PJMEDIA_FILE_PORT_BUFSIZE) || PJMEDIA_FILE_PORT_BUFSIZE != 4000
+#error "PJMEDIA_FILE_PORT_BUFSIZE must be 4000"
+#endif
+
 #if !defined(PJSUA_DEFAULT_AUDIO_FRAME_PTIME) || PJSUA_DEFAULT_AUDIO_FRAME_PTIME != 20
 #error "PJSUA_DEFAULT_AUDIO_FRAME_PTIME must be 20"
 #endif
