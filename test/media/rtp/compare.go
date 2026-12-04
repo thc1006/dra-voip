@@ -31,12 +31,95 @@ type Result struct {
 	Extra int
 	// Segments counts the sender's source segments.
 	Segments int
+	// Sender and Receiver count each capture's own packets.
+	Sender, Receiver Side
+}
+
+// Side counts one capture's packets of a leg.
+type Side struct {
+	Packets int
+	// Duplicates is Packets minus the number of distinct packets.
+	Duplicates int
+	// Reordered counts first copies captured after a higher extended
+	// sequence number of their segment.
+	Reordered int
+	// Conflicts counts sequence numbers seen with two timestamps or
+	// payloads, or at the receiver with one the sender's packet lacks.
+	Conflicts int
 }
 
 // seqTS identifies a receiver packet that matches no sender packet.
 type seqTS struct {
 	seq uint16
 	ts  uint32
+}
+
+// slot is an extended sequence number, or seqTS for an extra packet.
+type slot struct {
+	ext   Extended
+	extra bool
+	seqTS
+}
+
+type content struct {
+	ts      uint32
+	payload string
+}
+
+// tally collects one side's distinct packets per slot.
+type tally struct {
+	Side
+	contents map[slot]map[content]bool
+	high     map[int]int64 // highest extended number per segment
+}
+
+func newTally() *tally {
+	return &tally{contents: map[slot]map[content]bool{}, high: map[int]int64{}}
+}
+
+func (t *tally) add(s slot, p Packet) {
+	t.Packets++
+	c := content{p.Timestamp, string(p.Payload)}
+	cs := t.contents[s]
+	if cs == nil {
+		cs = map[content]bool{}
+		t.contents[s] = cs
+	}
+	if cs[c] {
+		t.Duplicates++
+		return
+	}
+	cs[c] = true
+	if s.extra {
+		return
+	}
+	h, ok := t.high[s.ext.Segment]
+	if ok && s.ext.Seq < h {
+		t.Reordered++
+	}
+	if !ok || s.ext.Seq > h {
+		t.high[s.ext.Segment] = s.ext.Seq
+	}
+}
+
+// side returns t's counts, checking its contents against ref's if not nil.
+func (t *tally) side(ref *tally) Side {
+	sd := t.Side
+	for s, cs := range t.contents {
+		if len(cs) > 1 {
+			sd.Conflicts++
+			continue
+		}
+		if ref == nil || s.extra {
+			continue
+		}
+		for c := range cs {
+			if !ref.contents[s][c] {
+				sd.Conflicts++
+			}
+		}
+	}
+	return sd
 }
 
 // Compare counts the loss between the sender's and the receiver's capture
@@ -47,24 +130,28 @@ func Compare(sender, receiver []Packet, c Clock) Result {
 	if err != nil {
 		return Result{Unestimable: err.Error()}
 	}
-	received := make(map[Extended]bool, len(ext))
+	snd, rcv := newTally(), newTally()
 	bySeq := make(map[uint16][]int)
 	for i, p := range sender {
-		received[ext[i]] = false
+		snd.add(slot{ext: ext[i]}, p)
 		bySeq[p.Seq] = append(bySeq[p.Seq], i)
 	}
-	extra := make(map[seqTS]bool)
 	for _, p := range receiver {
 		if j := match(p, sender, bySeq[p.Seq], c); j >= 0 {
-			received[ext[j]] = true
+			rcv.add(slot{ext: ext[j]}, p)
 		} else {
-			extra[seqTS{p.Seq, p.Timestamp}] = true
+			rcv.add(slot{extra: true, seqTS: seqTS{p.Seq, p.Timestamp}}, p)
 		}
 	}
-	r := Result{Denominator: len(received), Extra: len(extra)}
-	for _, ok := range received {
-		if !ok {
+	r := Result{Denominator: len(snd.contents), Sender: snd.side(nil), Receiver: rcv.side(snd)}
+	for s := range snd.contents {
+		if rcv.contents[s] == nil {
 			r.Lost++
+		}
+	}
+	for s := range rcv.contents {
+		if s.extra {
+			r.Extra++
 		}
 	}
 	if len(ext) > 0 {

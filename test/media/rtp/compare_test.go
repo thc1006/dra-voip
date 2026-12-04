@@ -65,7 +65,117 @@ func TestLossAll(t *testing.T) {
 func TestLossBothSidesDuplicate(t *testing.T) {
 	p := seqRun(100, 0, t0, 2)
 	pkts := []Packet{p[0], p[0], p[1]}
-	checkLoss(t, Compare(pkts, pkts, G0), Result{Denominator: 2, Segments: 1})
+	r := Compare(pkts, pkts, G0)
+	checkLoss(t, r, Result{Denominator: 2, Segments: 1})
+	want := Side{Packets: 3, Duplicates: 1}
+	if r.Sender != want || r.Receiver != want {
+		t.Errorf("Sender %+v, Receiver %+v, want %+v", r.Sender, r.Receiver, want)
+	}
+}
+
+// A.1's expected minus received would be -1.
+func TestLossDuplicate(t *testing.T) {
+	s := seqRun(1, 0, t0, 100)
+	r := Compare(s, slices.Insert(slices.Clone(s), 7, s[6]), G0)
+	checkLoss(t, r, Result{Denominator: 100, Segments: 1})
+	if want := (Side{Packets: 101, Duplicates: 1}); r.Receiver != want {
+		t.Errorf("Receiver %+v, want %+v", r.Receiver, want)
+	}
+}
+
+// swap56 swaps sequence numbers 5 and 6 of seqRun(1, ...) and keeps the
+// capture times in order.
+func swap56(pkts []Packet) []Packet {
+	pkts = slices.Clone(pkts)
+	pkts[4], pkts[5] = pkts[5], pkts[4]
+	pkts[4].At, pkts[5].At = pkts[5].At, pkts[4].At
+	return pkts
+}
+
+func TestLossReorder(t *testing.T) {
+	s := seqRun(1, 0, t0, 100)
+	t.Run("receiver", func(t *testing.T) {
+		r := Compare(s, swap56(s), G0)
+		checkLoss(t, r, Result{Denominator: 100, Segments: 1})
+		if r.Receiver.Reordered != 1 || r.Sender.Reordered != 0 {
+			t.Errorf("Receiver.Reordered %d, Sender.Reordered %d; want 1, 0", r.Receiver.Reordered, r.Sender.Reordered)
+		}
+	})
+	t.Run("sender", func(t *testing.T) {
+		r := Compare(swap56(s), s, G0)
+		checkLoss(t, r, Result{Denominator: 100, Segments: 1})
+		if r.Sender.Reordered != 1 || r.Receiver.Reordered != 0 {
+			t.Errorf("Sender.Reordered %d, Receiver.Reordered %d; want 1, 0", r.Sender.Reordered, r.Receiver.Reordered)
+		}
+	})
+}
+
+// Sequence number 10 arrives 290 late, beyond A.1's misorder window; the
+// receiver does not extend its own packets, so it is still matched.
+func TestLossReceiverLate(t *testing.T) {
+	s := seqRun(1, 0, t0, 300)
+	r := Compare(s, moveToEnd(s, 10), G0)
+	checkLoss(t, r, Result{Denominator: 300, Segments: 1})
+	if r.Receiver.Reordered != 1 {
+		t.Errorf("Receiver.Reordered %d, want 1", r.Receiver.Reordered)
+	}
+}
+
+func TestLossConflict(t *testing.T) {
+	p := seqRun(100, 0, t0, 3)
+	changed := p[1]
+	changed.Payload = []byte("changed")
+	later := p[1]
+	later.Timestamp += 8000
+	for _, c := range []struct {
+		name             string
+		sender, receiver []Packet
+		wantSnd, wantRcv Side
+	}{
+		{"receiver payload", p, []Packet{p[0], changed, p[2]},
+			Side{Packets: 3}, Side{Packets: 3, Conflicts: 1}},
+		{"receiver both payloads", p, []Packet{p[0], p[1], changed, p[2]},
+			Side{Packets: 3}, Side{Packets: 4, Conflicts: 1}},
+		{"sender timestamp", []Packet{p[0], p[1], later, p[2]}, p,
+			Side{Packets: 4, Conflicts: 1}, Side{Packets: 3}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := Compare(c.sender, c.receiver, G0)
+			checkLoss(t, r, Result{Denominator: 3, Segments: 1})
+			if r.Sender != c.wantSnd || r.Receiver != c.wantRcv {
+				t.Errorf("Sender %+v, Receiver %+v; want %+v, %+v", r.Sender, r.Receiver, c.wantSnd, c.wantRcv)
+			}
+		})
+	}
+}
+
+// Extend splits the late packet and what follows into segments of their
+// own; loss is still right and nothing counts as reordered.
+func TestLossLateAcrossRestart(t *testing.T) {
+	s := lateAcrossRestart()
+	r := Compare(s, without(s, 1010, 40050), G0)
+	checkLoss(t, r, Result{Lost: 2, Denominator: 200, Segments: 4})
+	if r.Sender.Reordered != 0 || r.Receiver.Reordered != 0 {
+		t.Errorf("Reordered %d and %d, want 0", r.Sender.Reordered, r.Receiver.Reordered)
+	}
+}
+
+// A known limit, not desired behavior: after a jump of a cycle minus 99,
+// 1000 to 1099 are numbered twice. The denominator shrinks to 264 of 364
+// packets, and a receiver that misses the old 1050 shows no loss.
+func TestLossCycleGapLooksLate(t *testing.T) {
+	s := cycleGapLooksLate()
+	r := Compare(s, s, G0)
+	checkLoss(t, r, Result{Denominator: 264, Segments: 1})
+	if want := (Side{Packets: 364, Reordered: 99, Conflicts: 100}); r.Sender != want || r.Receiver != want {
+		t.Errorf("Sender %+v, Receiver %+v, want %+v", r.Sender, r.Receiver, want)
+	}
+
+	r = Compare(s, slices.Delete(slices.Clone(s), 50, 51), G0)
+	checkLoss(t, r, Result{Denominator: 264, Segments: 1})
+	if r.Receiver.Conflicts != 99 {
+		t.Errorf("Receiver.Conflicts %d, want 99", r.Receiver.Conflicts)
+	}
 }
 
 // Sender packets minus distinct receiver sequence numbers would give 0: the
