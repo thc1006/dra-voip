@@ -21,6 +21,11 @@
 
 set -o errexit -o nounset -o pipefail
 
+# Keep throwaway repositories out of the caller's (git rebase --exec).
+mapfile -t git_local < <(git rev-parse --local-env-vars)
+wait "$!"
+unset "${git_local[@]}"
+
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script=$hack/verify-boilerplate.sh
 gohdr=$hack/boilerplate/boilerplate.go.txt

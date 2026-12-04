@@ -59,3 +59,4 @@ verify-hack:
 	hack/verify-boilerplate_test.sh
 	hack/verify-dco_test.sh
 	hack/sync-labels_test.sh
+	hack/git-env_test.sh
