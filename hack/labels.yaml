@@ -1,0 +1,113 @@
+# Labels for this repository, applied with hack/sync-labels.sh.
+#
+# Names, colors and descriptions of the kind/, priority/ and triage/ labels,
+# needs-triage, "good first issue" and "help wanted" are copied from
+# kubernetes/test-infra label_sync/labels.yaml at commit
+# f9ceedce5be145ce699cf23226c6390c565f8b90; kind/design is in that file's
+# kubernetes/kubernetes section. The area/ and blocked/ labels belong to
+# this project.
+#
+# Format, kept simple so the sync script can read it without a YAML parser:
+# a top-level "labels:" list; each entry has name, color and description, one
+# per line. A value is plain, or wrapped in single quotes with '' for a quote.
+# Colors are six lowercase hex digits; GitHub allows 100 characters of
+# description.
+
+labels:
+  - name: kind/bug
+    color: e11d21
+    description: Categorizes issue or PR as related to a bug.
+  - name: kind/failing-test
+    color: e11d21
+    description: Categorizes issue or PR as related to a consistently or frequently failing test.
+  - name: kind/flake
+    color: f7c6c7
+    description: Categorizes issue or PR as related to a flaky test.
+  - name: kind/feature
+    color: c7def8
+    description: Categorizes issue or PR as related to a new feature.
+  - name: kind/documentation
+    color: c7def8
+    description: Categorizes issue or PR as related to documentation.
+  - name: kind/cleanup
+    color: c7def8
+    description: Categorizes issue or PR as related to cleaning up code, process, or technical debt.
+  - name: kind/design
+    color: c7def8
+    description: Categorizes issue or PR as related to design.
+
+  - name: priority/critical-urgent
+    color: e11d21
+    description: Highest priority. Must be actively worked on as someone's top priority right now.
+  - name: priority/important-soon
+    color: eb6420
+    description: Must be staffed and worked on either currently, or very soon, ideally in time for the next release.
+  - name: priority/important-longterm
+    color: eb6420
+    description: Important over the long term, but may not be staffed and/or may need multiple releases to complete.
+  - name: priority/backlog
+    color: fbca04
+    description: Higher priority than priority/awaiting-more-evidence.
+  - name: priority/awaiting-more-evidence
+    color: fef2c0
+    description: Lowest priority. Possibly useful, but not yet enough support to actually get it done.
+
+  - name: triage/accepted
+    color: 8fc951
+    description: Indicates an issue or PR is ready to be actively worked on.
+  - name: triage/needs-information
+    color: d455d0
+    description: Indicates an issue needs more information in order to work on it.
+  - name: triage/not-reproducible
+    color: d455d0
+    description: Indicates an issue can not be reproduced as described.
+  - name: triage/duplicate
+    color: d455d0
+    description: Indicates an issue is a duplicate of other open issue.
+  - name: needs-triage
+    color: ededed
+    description: Indicates an issue or PR lacks a `triage/foo` label and requires one.
+
+  - name: good first issue
+    color: 7057ff
+    description: Denotes an issue ready for a new contributor, according to the "help wanted" guidelines.
+  - name: help wanted
+    color: 006b75
+    description: Denotes an issue that needs help from a contributor. Must meet "help wanted" guidelines.
+
+  # Project labels. The area/ color matches the area/ labels in test-infra.
+  - name: area/driver
+    color: 0052cc
+    description: Issues or PRs related to the dra-voip-node DRA driver.
+  - name: area/relay
+    color: 0052cc
+    description: Issues or PRs related to voip-relay and the relay Pods.
+  - name: area/gate
+    color: 0052cc
+    description: Issues or PRs related to the NG control gate in voip-relay.
+  - name: area/controller
+    color: 0052cc
+    description: Issues or PRs related to voip-controller and admission.
+  - name: area/kamailio
+    color: 0052cc
+    description: Issues or PRs related to the Kamailio configuration.
+  - name: area/lab
+    color: 0052cc
+    description: Issues or PRs related to the acceptance lab and its hosts.
+  - name: area/ci
+    color: 0052cc
+    description: Issues or PRs related to CI workflows.
+  - name: area/media-test
+    color: 0052cc
+    description: Issues or PRs related to the media test tools and their verdicts.
+  - name: area/docs
+    color: 0052cc
+    description: Issues or PRs related to documentation.
+
+  # Specific to this project: Kubernetes has no blocked/ labels.
+  - name: blocked/upstream
+    color: 5319e7
+    description: Waiting on an upstream fix. Specific to this project; Kubernetes has no blocked/ labels.
+  - name: blocked/environment
+    color: 5319e7
+    description: Waiting on a test environment change. Specific to this project; Kubernetes has no blocked/ labels.
