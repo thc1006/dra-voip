@@ -158,7 +158,7 @@ check "match fetches the release URL" grep -qxF \
   "https://github.com/golangci/golangci-lint/releases/download/$version/$name.tar.gz" "$tmp/fetch.log"
 check "match execs the binary" called lint "run ./..."
 check "match does not fall back" not_called go
-check "match installs only the binary" bin_files "golangci-lint-$version"
+check "match installs only the binary" bin_files "golangci-lint-$version-linux-amd64"
 check "match extracts only the binary" extracted "$name/golangci-lint"
 check "match removes its temp dir" tmpdir_empty
 
@@ -166,6 +166,11 @@ run linux-amd64 "" run ./...
 check "installed binary is reused" test "$rc" -eq 0
 check "reuse does not download" fetches 0
 check "reuse execs the binary" called lint "run ./..."
+
+# A checkout shared with another platform does not run this one's binary.
+run linux-arm64 "" run ./...
+check "other platform downloads its own" fetches 1
+check "other platform does not exec this binary" not_called lint
 
 rm -rf "$tmp/repo/_output"
 
