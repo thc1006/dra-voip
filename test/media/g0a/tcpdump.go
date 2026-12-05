@@ -32,6 +32,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
 // captureWait bounds the wait for tcpdump to listen, to exit, and for each
@@ -76,6 +78,8 @@ func podmanKill(podman string, timeout time.Duration) func(int) error {
 		// A group of its own, as for containers.New's podman: a second
 		// terminal Ctrl-C must not kill the stop of the capture.
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// As for containers.New's podman: a child holding the output is cut off.
+		c.WaitDelay = containers.WaitDelay
 		out, err := c.CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
