@@ -62,6 +62,9 @@ type runner struct {
 	t      topology.Topology
 	labels map[string]string
 	live   int // containers started and not yet removed
+	// images maps each image reference to the ID resolved at the start;
+	// every container runs by ID.
+	images map[string]string
 }
 
 func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) {
@@ -188,18 +191,32 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	return errors.Join(errs...)
 }
 
-// recordImages writes the local ID of each image the run uses to
-// images.txt: with --pull=never, a local tag names whatever was built last.
+// recordImages resolves each image the run uses to its local ID, which the
+// containers then run by: with --pull=never, a local tag names whatever was
+// built last. It writes "<ref> <ID>" lines to images.txt, with the digest
+// after them for a reference pinned by one.
 func (r *runner) recordImages(ctx context.Context) error {
 	var b strings.Builder
+	r.images = map[string]string{}
 	for _, ref := range []string{RTPengineImage, kamailiocfg.Image, PjsuaImage} {
 		id, err := r.rt.ImageID(ctx, ref)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(&b, "%s %s\n", ref, id)
+		r.images[ref] = id
+		fmt.Fprintf(&b, "%s %s", ref, id)
+		if _, digest, ok := strings.Cut(ref, "@"); ok {
+			fmt.Fprintf(&b, " %s", digest)
+		}
+		b.WriteString("\n")
 	}
 	return os.WriteFile(filepath.Join(r.dir, "images.txt"), []byte(b.String()), 0o644)
+}
+
+// byID is s run by the ID its image resolved to.
+func (r *runner) byID(s containers.Spec) containers.Spec {
+	s.Image = r.images[s.Image]
+	return s
 }
 
 // start runs a container detached, recorded first so that down finds it
@@ -210,7 +227,7 @@ func (r *runner) start(ctx context.Context, s containers.Spec) error {
 	}
 	r.containers = append(r.containers, s.Name)
 	r.live++
-	return r.step("start "+s.Name, r.rt.Start(ctx, s))
+	return r.step("start "+s.Name, r.rt.Start(ctx, r.byID(s)))
 }
 
 // room fails when one more container would pass the limit.
@@ -230,7 +247,7 @@ func (r *runner) checkKamailio(ctx context.Context) error {
 	// for down to stop, read and remove. Not --rm, which would remove it on
 	// that stop, before down reads its log.
 	r.containers = append(r.containers, s.Name)
-	out, err := r.rt.Run(ctx, s)
+	out, err := r.rt.Run(ctx, r.byID(s))
 	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), out, 0o644); err == nil {
 		err = werr
 	}

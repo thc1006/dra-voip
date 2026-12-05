@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -202,7 +203,9 @@ func TestRunM01Order(t *testing.T) {
 			t.Errorf("run without the run labels: %s", call)
 		}
 	}
-	wantImages := RTPengineImage + " id of " + RTPengineImage + "\n" + kamailiocfg.Image + " id of " + kamailiocfg.Image + "\n" +
+	_, digest, _ := strings.Cut(kamailiocfg.Image, "@")
+	wantImages := RTPengineImage + " id of " + RTPengineImage + "\n" +
+		kamailiocfg.Image + " id of " + kamailiocfg.Image + " " + digest + "\n" +
 		PjsuaImage + " id of " + PjsuaImage + "\n"
 	if b, err := os.ReadFile(filepath.Join(dir, "images.txt")); err != nil || string(b) != wantImages {
 		t.Errorf("images.txt = %q, %v; want %q", b, err, wantImages)
@@ -252,6 +255,39 @@ func TestRunM01UAExit(t *testing.T) {
 	wantErr(t, runM01(t.Context(), m01Deps(t, f), dir, "r1", m01), "dravoip-g0a-ua-b", "137")
 	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "dravoip-g0a-ua-b quit, exit 137: exited with 137") {
 		t.Errorf("g0run.log has no exit code for ua-b:\n%s", b)
+	}
+}
+
+func TestRunM01ByImageID(t *testing.T) {
+	// The tags are rebuilt once the run has resolved them: what runs is
+	// still the images resolved at the start.
+	var resolved bool
+	f := m01Host(t).on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) {
+		if resolved {
+			return "new id of " + args[4] + "\n", "", nil
+		}
+		return "id" + strconv.Itoa(len(args[4])) + "\n", "", nil
+	})
+	f.on("network create", func([]string) (string, string, error) { resolved = true; return "", "", nil })
+	if err := runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{RTPengineImage: "id" + strconv.Itoa(len(RTPengineImage)), PjsuaImage: "id" + strconv.Itoa(len(PjsuaImage)),
+		kamailiocfg.Image: "id" + strconv.Itoa(len(kamailiocfg.Image))}
+	for _, c := range f.calls() {
+		if !strings.HasPrefix(c, "run ") {
+			continue
+		}
+		ref := RTPengineImage
+		switch {
+		case strings.Contains(c, "--name dravoip-g0a-ua-"):
+			ref = PjsuaImage
+		case strings.Contains(c, "--name dravoip-g0a-kamailio"):
+			ref = kamailiocfg.Image
+		}
+		if !strings.Contains(c, " "+ids[ref]+" ") || strings.Contains(c, ref) {
+			t.Errorf("%s: want image %s, resolved from %s, not the reference", c, ids[ref], ref)
+		}
 	}
 }
 
