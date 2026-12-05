@@ -33,9 +33,11 @@ type DirectionLoss struct {
 // must forward SSRC and sequence numbers unchanged.
 //
 // End to end is unestimable with reason "relay rewrites RTP" when more than
-// half the receiver's packets conflict with or are missing from the
-// sender's capture. A sender capture that missed that many packets triggers
-// it too.
+// half the receiver's slots conflict with or are missing from the sender's
+// capture. A slot is one per extended number matched, or one per sequence
+// number and timestamp the sender lacks; it counts once, and as a conflict
+// if any copy is unlike the sender's packet. A sender capture that missed
+// that many packets triggers it too.
 func Direction(up, down Hop, c Clock) DirectionLoss {
 	return DirectionLoss{hopLoss(up, c), hopLoss(down, c), endToEnd(up.Near, down.Far, c)}
 }
@@ -65,10 +67,10 @@ func endToEnd(near, far *Leg, c Clock) Result {
 	case near.Key.SSRC != far.Key.SSRC:
 		return Result{Unestimable: "SSRC changes at the relay"}
 	}
-	r := Compare(near.Packets, far.Packets, c)
+	r, mismatched, slots := compare(near.Packets, far.Packets, c)
 	// A relay that rewrites timestamps, as a transcoding relay may, turns
 	// most packets into conflicts or, past half a cycle, extras.
-	if r.Unestimable == "" && (2*r.Receiver.Conflicts > r.Receiver.Packets || 2*r.Extra > r.Receiver.Packets) {
+	if r.Unestimable == "" && 2*mismatched > slots {
 		return Result{Unestimable: "relay rewrites RTP"}
 	}
 	return r

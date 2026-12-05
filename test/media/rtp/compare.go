@@ -114,21 +114,29 @@ func (t *tally) add(s slot, p Packet) {
 // side returns t's counts, checking its contents against ref's if not nil.
 func (t *tally) side(ref *tally) Side {
 	sd := t.Side
-	for s, cs := range t.contents {
-		if len(cs) > 1 {
+	for s := range t.contents {
+		if t.conflict(s, ref) {
 			sd.Conflicts++
-			continue
-		}
-		if ref == nil || s.extra {
-			continue
-		}
-		for c := range cs {
-			if !ref.contents[s][c] {
-				sd.Conflicts++
-			}
 		}
 	}
 	return sd
+}
+
+// conflict reports whether t has two contents at s, or one that ref, if not
+// nil, lacks there.
+func (t *tally) conflict(s slot, ref *tally) bool {
+	if len(t.contents[s]) > 1 {
+		return true
+	}
+	if ref == nil || s.extra {
+		return false
+	}
+	for c := range t.contents[s] {
+		if !ref.contents[s][c] {
+			return true
+		}
+	}
+	return false
 }
 
 // Compare counts the loss between the sender's and the receiver's capture
@@ -138,9 +146,16 @@ func (t *tally) side(ref *tally) Side {
 // that Extend placed apart, as when a restarted source reuses a sequence
 // number and timestamp: which one it is decides the loss.
 func Compare(sender, receiver []Packet, c Clock) Result {
+	r, _, _ := compare(sender, receiver, c)
+	return r
+}
+
+// compare is Compare that also counts the receiver's slots and those of them
+// that are extra or conflict with the sender's.
+func compare(sender, receiver []Packet, c Clock) (r Result, mismatched, slots int) {
 	ext, err := Extend(sender, c)
 	if err != nil {
-		return Result{Unestimable: err.Error()}
+		return Result{Unestimable: err.Error()}, 0, 0
 	}
 	snd, rcv := newTally(), newTally()
 	bySeq := make(map[uint16][]int)
@@ -152,7 +167,7 @@ func Compare(sender, receiver []Packet, c Clock) Result {
 		j, tie := match(p, sender, ext, bySeq[p.Seq], c)
 		if tie >= 0 {
 			return Result{Unestimable: fmt.Sprintf("%v: receiver packet %d matches sender packets %d (%+v) and %d (%+v) equally",
-				ErrUnestimable, i, j, ext[j], tie, ext[tie])}
+				ErrUnestimable, i, j, ext[j], tie, ext[tie])}, 0, 0
 		}
 		if j >= 0 {
 			rcv.add(slot{ext: ext[j]}, p)
@@ -160,7 +175,7 @@ func Compare(sender, receiver []Packet, c Clock) Result {
 			rcv.add(slot{extra: true, seqTS: seqTS{p.Seq, p.Timestamp}}, p)
 		}
 	}
-	r := Result{Denominator: len(snd.contents), Sender: snd.side(nil), Receiver: rcv.side(snd)}
+	r = Result{Denominator: len(snd.contents), Sender: snd.side(nil), Receiver: rcv.side(snd)}
 	for s := range snd.contents {
 		if rcv.contents[s] == nil {
 			r.Lost++
@@ -170,11 +185,14 @@ func Compare(sender, receiver []Packet, c Clock) Result {
 		if s.extra {
 			r.Extra++
 		}
+		if s.extra || rcv.conflict(s, snd) {
+			mismatched++
+		}
 	}
 	if len(ext) > 0 {
 		r.Segments = ext[len(ext)-1].Segment + 1
 	}
-	return r
+	return r, mismatched, len(rcv.contents)
 }
 
 // ReceiverOnly reports the gaps in the receiver's capture of a leg without a

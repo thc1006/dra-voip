@@ -124,6 +124,38 @@ func TestDirectionEmptySender(t *testing.T) {
 	})
 }
 
+// The rewrite test counts the receiver's slots: a duplicate counts once,
+// and a slot with a changed copy is a conflict.
+func TestDirectionRewriteCounts(t *testing.T) {
+	s := seqRun(10, 1600, t0, 3)
+	changed := func(p Packet) Packet {
+		p.Payload = []byte("changed")
+		return p
+	}
+	extra := Packet{At: t0.Add(60 * time.Millisecond), Seq: 40, Timestamp: 6400, Payload: []byte("extra")}
+	for _, c := range []struct {
+		name             string
+		sender, receiver []Packet
+		rewrites         bool
+	}{
+		{"conflict and extra", s, []Packet{s[0], changed(s[1]), extra}, true},
+		{"changed twice", s[:1], []Packet{changed(s[0]), changed(s[0])}, true},
+		{"duplicates count once", s, []Packet{s[0], s[0], s[0], s[0], changed(s[1]), extra}, true},
+		{"changed copy among good ones", s, []Packet{s[0], s[1], changed(s[1]), s[2]}, false},
+		{"one conflict of three", s, []Packet{s[0], changed(s[1]), s[2]}, false},
+		// Exactly half is not more than half.
+		{"half extra", s, []Packet{s[0], extra}, false},
+		{"half conflict", s, []Packet{s[0], changed(s[1])}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := Direction(Hop{Near: leg("a", ua, relayA, 7, c.sender)}, Hop{Far: leg("b", relayB, ub, 7, c.receiver)}, G0)
+			if got := d.EndToEnd.Unestimable == "relay rewrites RTP"; got != c.rewrites {
+				t.Errorf("EndToEnd %+v, want rewrites %v", d.EndToEnd, c.rewrites)
+			}
+		})
+	}
+}
+
 // A transcoding relay keeps SSRC and sequence numbers but shifts
 // timestamps.
 func TestDirectionRelayRewrites(t *testing.T) {
