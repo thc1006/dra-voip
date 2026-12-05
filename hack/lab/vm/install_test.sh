@@ -62,6 +62,21 @@ setup() {
   for t in bash awk cat chmod cp cut grep head mkdir mktemp mv printf rm sed sha256sum sort tr wc; do
     ln -s "$(command -v "$t")" "$sys/$t"
   done
+  mkdir -p "$R/etc/apt/sources.list.d" "$R/usr/share/keyrings"
+  : >"$R/usr/share/keyrings/debian-archive-keyring.gpg"
+  cat >"$R/etc/apt/sources.list.d/debian.sources" <<'EOF'
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: http://deb.debian.org/debian-security
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
   cat >"$R/etc/dravoip/versions.env" <<'EOF'
 DRAVOIP_CONTAINERD_SHA256=CONTAINERD_SHA
 DRAVOIP_CONTAINERD_VERSION=2.3.8
@@ -149,8 +164,29 @@ failed() { # STAGE-PREFIX
   }
 }
 
+same() { # FILE WANT
+  [[ $(cat "$1" 2>/dev/null) == "$2" ]] || {
+    err="$1 is: $(cat "$1" 2>/dev/null || echo missing)"
+    return 1
+  }
+}
+sources="Types: deb
+URIs: https://snapshot.debian.org/archive/debian/20261201T000000Z/
+Suites: trixie trixie-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no
+
+Types: deb
+URIs: https://snapshot.debian.org/archive/debian-security/20261201T000000Z/
+Suites: trixie-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Check-Valid-Until: no"
+
 # A ua VM with a cold APT cache.
 setup
+orig=$(cat "$R/etc/apt/sources.list.d/debian.sources")
 run ua
 check "ua: succeeds" ok
 check "ua: stops what may run" logged '^timeout -k 10 [0-9]+ systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service$'
@@ -162,6 +198,8 @@ check "ua: install-done is readable by the VM user" test "$(stat -c %a "$R/var/l
 check "ua: install-done asks dpkg for each package's status" grep -qxF 'dpkg-query -W -f ${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n' "$T/log"
 check "ua: install-done keeps an installed package's status" grep -qxP 'ii \tchrony\t4\.6\.1-3\tamd64' "$R/var/lib/dravoip/install-done"
 check "ua: install-done keeps a removed package's status" grep -qxP 'rc \tsystemd-timesyncd\t257\.13-1~deb13u1\tamd64' "$R/var/lib/dravoip/install-done"
+check "ua: snapshot sources" same "$R/etc/apt/sources.list.d/debian.sources" "$sources"
+check "ua: keeps the original sources" same "$R/etc/apt/sources.list.d/debian.sources.orig" "$orig"
 
 # A bad role, user, version line or missing version, or a failing command
 # stops the run, and an install-done of an earlier run does not stay next to
@@ -193,6 +231,27 @@ setup
 echo 'disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' >"$T/systemctl-fail"
 run ua
 check "a failing command fails its stage" failed 'stop-auto-upgrades: command failed'
+
+# Two Signed-By values, also in another case, or one naming a missing file,
+# or no debian.sources at all, stop the run.
+setup
+sed -i '0,/^Signed-By:.*/s//Signed-By: \/usr\/share\/keyrings\/other.gpg/' "$R/etc/apt/sources.list.d/debian.sources"
+: >"$R/usr/share/keyrings/other.gpg"
+run ua
+check "two keys: fails" failed set-sources:
+setup
+sed -i '0,/^Signed-By:.*/s//signed-by: \/usr\/share\/keyrings\/other.gpg/' "$R/etc/apt/sources.list.d/debian.sources"
+: >"$R/usr/share/keyrings/other.gpg"
+run ua
+check "two keys, one lowercase: fails" failed set-sources:
+setup
+rm "$R/etc/apt/sources.list.d/debian.sources"
+run ua
+check "no debian.sources: fails" failed 'set-sources: no '
+setup
+rm "$R/usr/share/keyrings/debian-archive-keyring.gpg"
+run ua
+check "missing key file: fails" failed set-sources:
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)

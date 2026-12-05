@@ -73,6 +73,37 @@ stop_auto_upgrades() {
   timeout -k 10 60 systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
 }
 
+# set_sources points APT at the Debian snapshot, signed by the key the image's
+# own debian.sources names. The original stays as debian.sources.orig.
+# deb822 field names are case-insensitive.
+set_sources() {
+  step set-sources
+  local src=$root/etc/apt/sources.list.d/debian.sources keys tmp snap=${DRAVOIP_DEBIAN_SNAPSHOT}
+  [[ -f $src ]] || fail "$stage" "no $src"
+  mapfile -t keys < <(sed -n 's/^signed-by:[[:space:]]*//Ip' "$src" | sort -u)
+  ((${#keys[@]} == 1)) || fail "$stage" "want one Signed-By value in $src, found ${#keys[@]}"
+  [[ ${keys[0]} == /* && -f $root${keys[0]} ]] || fail "$stage" "Signed-By ${keys[0]} is not a file"
+  [[ -e $src.orig ]] || cp -p "$src" "$src.orig"
+  tmp=$(mktemp "$src.XXXXXX")
+  cat >"$tmp" <<EOF
+Types: deb
+URIs: https://snapshot.debian.org/archive/debian/$snap/
+Suites: trixie trixie-updates
+Components: main
+Signed-By: ${keys[0]}
+Check-Valid-Until: no
+
+Types: deb
+URIs: https://snapshot.debian.org/archive/debian-security/$snap/
+Suites: trixie-security
+Components: main
+Signed-By: ${keys[0]}
+Check-Valid-Until: no
+EOF
+  chmod 0644 "$tmp"
+  mv "$tmp" "$src"
+}
+
 mkdir -p "$state"
 rm -f "$state/install-done" "$state/install-failed"
 role=${1:-} vmuser=${2:-}
@@ -83,6 +114,7 @@ esac
 [[ $vmuser =~ ^[a-z_][a-z0-9_-]*$ ]] || fail usage "bad VMUSER '$vmuser'"
 read_versions
 stop_auto_upgrades
+set_sources
 report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"
