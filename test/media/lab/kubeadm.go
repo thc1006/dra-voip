@@ -30,7 +30,10 @@ const (
 	criSocket  = "unix:///run/containerd/containerd.sock"
 )
 
-var bootstrapToken = regexp.MustCompile(`^[a-z0-9]{6}\.[a-z0-9]{16}$`)
+var (
+	bootstrapToken = regexp.MustCompile(`^[a-z0-9]{6}\.[a-z0-9]{16}$`)
+	k8sVersion     = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+)
 
 // NewBootstrapToken returns a kubeadm bootstrap token,
 // [a-z0-9]{6}.[a-z0-9]{16}, from the random bytes of r. Bytes of 252 and
@@ -93,6 +96,9 @@ func register(v VM) nodeRegistration {
 func KubeadmInit(l Lab, v Versions, token string) ([]byte, error) {
 	if !bootstrapToken.MatchString(token) {
 		return nil, errors.New("bootstrap token is not [a-z0-9]{6}.[a-z0-9]{16}")
+	}
+	if !k8sVersion.MatchString(v.Kubernetes) {
+		return nil, fmt.Errorf("kubernetesVersion %q is not v<major>.<minor>.<patch>", v.Kubernetes)
 	}
 	cp, err := l.controlPlane()
 	if err != nil {

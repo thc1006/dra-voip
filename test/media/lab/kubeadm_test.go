@@ -105,6 +105,12 @@ func TestKubeadmInit(t *testing.T) {
 	if b, err := KubeadmInit(G0b(), v, testToken); err != nil || field(t, kubeadmDocs(t, b)[1], "kubernetesVersion") != `"v1.99.1"` {
 		t.Errorf("KubeadmInit with Kubernetes v1.99.1: %v", err)
 	}
+	for _, k := range []string{"", "1.37.3", "v1.37", "v1.37.3\n", "v1.37.3 x"} {
+		v.Kubernetes = k
+		if _, err := KubeadmInit(G0b(), v, testToken); err == nil {
+			t.Errorf("Kubernetes version %q did not fail", k)
+		}
+	}
 }
 
 func TestNewBootstrapToken(t *testing.T) {
