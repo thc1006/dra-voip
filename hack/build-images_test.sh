@@ -81,7 +81,14 @@ case $1 in
       sleep 30
       echo "smoked after the signal" >"$FAKE_STORE"
     fi
-    sleep "${FAKE_SMOKE_SLEEP:-0}"
+    # Holds the smoke test until FAKE_SMOKE_GATE exists, after saying so.
+    if [[ -n ${FAKE_SMOKE_GATE:-} ]]; then
+      : >"$FAKE_SMOKE_GATE.waiting"
+      for ((n = 0; n < 600; n++)); do
+        [[ -e $FAKE_SMOKE_GATE ]] && break
+        sleep 0.1
+      done
+    fi
     ;;
   tag)
     [[ $FAKE_FAIL != tag ]] || exit 46
@@ -312,17 +319,22 @@ check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 9
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
-# runs; each record keeps the image its own attempt built and tested.
+# runs; each record keeps the image its own attempt built and tested. The
+# slow attempt's smoke test waits for the other attempt to finish.
 copy "$tmp/other"
-FAKE_SMOKE_SLEEP=2 FAKE_ATTEMPT=slow FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
+FAKE_SMOKE_GATE=$tmp/gate FAKE_ATTEMPT=slow FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
   "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
 slow=$!
-sleep 0.5
+for ((i = 0; i < 600; i++)); do
+  [[ -e $tmp/gate.waiting ]] && break
+  sleep 0.1
+done
 rc=0
 FAKE_ATTEMPT=quick FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
   "$tmp/other/hack/build-images.sh" nft-helper >"$tmp/other.out" 2>&1 || rc=$?
 check "race: other attempt passes" rc_is 0
 check "race: other record" published quick "$tmp/other/_output/images"
+: >"$tmp/gate"
 rc=0
 wait "$slow" || rc=$?
 err=$(<"$tmp/out")
