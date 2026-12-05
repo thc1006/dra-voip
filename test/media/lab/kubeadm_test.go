@@ -212,3 +212,101 @@ func TestCACertHash(t *testing.T) {
 		}
 	}
 }
+
+// flannelManifest is laid out like the v0.28.11 release manifest: list
+// items at six spaces, their keys at eight, image before name in the
+// init containers.
+const flannelManifest = `apiVersion: v1
+data:
+  net-conf.json: |
+    {
+      "Network": "10.244.0.0/16",
+      "EnableNFTables": false,
+      "Backend": {
+        "Type": "vxlan"
+      }
+    }
+kind: ConfigMap
+---
+apiVersion: apps/v1
+kind: DaemonSet
+spec:
+  template:
+    spec:
+      containers:
+      - args:
+        - --ip-masq
+        - --kube-subnet-mgr
+        command:
+        - /opt/bin/flanneld
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        image: ghcr.io/flannel-io/flannel:v0.28.11
+        name: kube-flannel
+        securityContext:
+          privileged: false
+      hostNetwork: true
+      initContainers:
+      - args:
+        - -f
+        - /flannel
+        - /opt/cni/bin/flannel
+        command:
+        - cp
+        image: ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1
+        name: install-cni-plugin
+      - args:
+        - -f
+        - /etc/kube-flannel/cni-conf.json
+        - /etc/cni/net.d/10-flannel.conflist
+        command:
+        - cp
+        image: ghcr.io/flannel-io/flannel:v0.28.11
+        name: install-cni
+      serviceAccountName: flannel
+`
+
+func flannelDigests() map[string]string {
+	v := DefaultVersions()
+	return map[string]string{"kube-flannel": v.FlannelImage, "install-cni": v.FlannelImage, "install-cni-plugin": v.FlannelCNIImage}
+}
+
+func TestPatchFlannel(t *testing.T) {
+	out, err := PatchFlannel([]byte(flannelManifest), flannelDigests())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := DefaultVersions()
+	want := strings.NewReplacer(
+		"image: ghcr.io/flannel-io/flannel:v0.28.11\n", "image: "+v.FlannelImage+"\n",
+		"image: ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1\n", "image: "+v.FlannelCNIImage+"\n",
+	).Replace(flannelManifest)
+	if string(out) != want {
+		t.Errorf("patched manifest:\n%s\nwant\n%s", out, want)
+	}
+	for l := range strings.Lines(string(out)) {
+		if strings.Contains(l, "image:") && !strings.Contains(l, "@sha256:") {
+			t.Errorf("image without digest: %q", l)
+		}
+	}
+	plugin := "        image: ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1\n        name: install-cni-plugin\n"
+	// installCNI is the whole install-cni item.
+	installCNI := flannelManifest[strings.LastIndex(flannelManifest, "      - args:\n        - -f\n"):strings.Index(flannelManifest, "      serviceAccountName:")]
+	for name, m := range map[string]string{
+		"no install-cni":   strings.Replace(flannelManifest, "        name: install-cni\n", "", 1),
+		"fourth container": strings.Replace(flannelManifest, "      serviceAccountName:", "      - image: busybox:1\n        name: extra\n      serviceAccountName:", 1),
+		"other repository": strings.Replace(flannelManifest, "flannel-cni-plugin:v1.10.0-flannel1", "flannel:v0.28.11", 1),
+		"two images":       strings.Replace(flannelManifest, plugin, "        image: x:1\n"+plugin, 1),
+		"other network":    strings.Replace(flannelManifest, "10.244.0.0/16", "10.245.0.0/16", 1),
+		"init indented":    strings.ReplaceAll(flannelManifest, "      - args:\n        - -f", "        - args:\n          - -f"),
+		"install-cni gone": strings.Replace(flannelManifest, installCNI, "", 1),
+		"init swapped":     strings.Replace(strings.Replace(flannelManifest, installCNI, "", 1), "      initContainers:\n", "      initContainers:\n"+installCNI, 1),
+	} {
+		if _, err := PatchFlannel([]byte(m), flannelDigests()); err == nil {
+			t.Errorf("%s did not fail", name)
+		}
+	}
+}
