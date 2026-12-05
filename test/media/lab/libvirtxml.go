@@ -259,6 +259,7 @@ func checkNetSpec(n NetSpec) error {
 // DomainInput is what DomainXML needs for one VM.
 type DomainInput struct {
 	VM              VM
+	Boot            Boot
 	BuildID, Commit string
 }
 
@@ -274,7 +275,10 @@ type domainXML struct {
 	Current attr `xml:"currentMemory"`
 	VCPU    attr `xml:"vcpu"`
 	OS      struct {
-		Type attr `xml:"type"`
+		Type    attr   `xml:"type"`
+		Kernel  string `xml:"kernel"`
+		Initrd  string `xml:"initrd,omitempty"`
+		Cmdline string `xml:"cmdline"`
 	} `xml:"os"`
 	Features struct {
 		ACPI struct{} `xml:"acpi"`
@@ -288,8 +292,9 @@ type domainXML struct {
 }
 
 // DomainXML returns the virsh define XML of a lab VM: KVM on q35 with the
-// host's CPU, marked with its build and commit. ACPI lets virsh shutdown
-// work. The domain has a fixed UUID and no autostart.
+// host's CPU and direct kernel boot without video, marked with its build
+// and commit. ACPI lets virsh shutdown work. The domain has a fixed UUID
+// and no autostart.
 func DomainXML(in DomainInput) ([]byte, error) {
 	v := in.VM
 	uuid, err := VMUUID(v.Name)
@@ -312,5 +317,6 @@ func DomainXML(in DomainInput) ([]byte, error) {
 	}
 	x.Metadata.Lab = labMeta{VM: v.Name, Build: in.BuildID, Commit: in.Commit}
 	x.OS.Type = attr{Arch: "x86_64", Machine: "q35", Text: "hvm"}
+	x.OS.Kernel, x.OS.Initrd, x.OS.Cmdline = in.Boot.Kernel, in.Boot.Initrd, in.Boot.Cmdline
 	return xml.MarshalIndent(x, "", "  ")
 }

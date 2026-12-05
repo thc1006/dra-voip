@@ -262,6 +262,9 @@ domain/memory unit=MiB: 8192
 domain/currentMemory unit=MiB: 8192
 domain/vcpu placement=static: 4
 domain/os/type arch=x86_64 machine=q35: hvm
+domain/os/kernel: DIR/boot/vmlinuz-6.12.118+deb13-cloud-amd64
+domain/os/initrd: DIR/boot/initrd.img-6.12.118+deb13-cloud-amd64
+domain/os/cmdline: root=PARTUUID=x ro  console=ttyS0,115200 a<b&c
 domain/features/acpi
 domain/features/apic
 domain/cpu mode=host-passthrough
@@ -277,14 +280,16 @@ func domainInput(t *testing.T, vm string) DomainInput {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const kv = "6.12.118+deb13-cloud-amd64"
 	return DomainInput{
 		VM:      v,
+		Boot:    Boot{Kernel: ImageDir + "/boot/vmlinuz-" + kv, Initrd: ImageDir + "/boot/initrd.img-" + kv, Cmdline: "root=PARTUUID=x ro  console=ttyS0,115200 a<b&c"},
 		BuildID: "build-1", Commit: testCommit,
 	}
 }
 
 func TestDomainXML(t *testing.T) {
-	cp := strings.ReplaceAll(cpDomain, "COMMIT", testCommit)
+	cp := strings.NewReplacer("COMMIT", testCommit, "DIR", ImageDir).Replace(cpDomain)
 	for vm, want := range map[string]string{
 		"cp": cp,
 		"ua-2": strings.NewReplacer("d53e25a8-fc83-5525-bf5a-1a69f1c9fc22", "6e4b6a9b-0d6f-54e7-a025-1d5992e153b4",
@@ -303,5 +308,16 @@ func TestDomainXML(t *testing.T) {
 		if !bytes.Contains(data, []byte(`<lab xmlns="`+MetadataNS+`">`)) {
 			t.Errorf("%s domain XML has no lab element in %s:\n%s", vm, MetadataNS, data)
 		}
+	}
+}
+
+func TestDomainXMLBootRoundTrip(t *testing.T) {
+	in := domainInput(t, "worker-b")
+	data, err := DomainXML(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ParseDomainBoot(data); err != nil || got != in.Boot {
+		t.Errorf("ParseDomainBoot = %+v, %v; want %+v", got, err, in.Boot)
 	}
 }
