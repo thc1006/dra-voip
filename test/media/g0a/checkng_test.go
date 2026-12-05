@@ -107,6 +107,15 @@ func TestCheckNGNoAnswer(t *testing.T) {
 	wantFailed(t, checkNG(udps, kamLog), "ng answer")
 }
 
+func TestCheckNGAnswerAfterDelete(t *testing.T) {
+	udps := append(ngFlow(), ng(ngKam, ngRelay1, "a2", ngCmd("answer")), ng(ngRelay1, ngKam, "a2", ngOK))
+	wantFailed(t, checkNG(udps, kamLog), "ng answer", "after the delete: a2")
+	// The answer sent before the delete, retransmitted after it.
+	if f := checkNG(append(ngFlow(), ng(ngKam, ngRelay1, "a1", ngCmd("answer"))), kamLog); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
 func TestCheckNGOtherRelay(t *testing.T) {
 	udps := append(ngFlow(), ng(ngKam, ngRelay2, "o3", ngCmd("offer")))
 	wantFailed(t, checkNG(udps, kamLog), "ng other relays", "10.77.10.12", "offer")

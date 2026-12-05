@@ -154,8 +154,9 @@ type ngDatagram struct {
 
 // CheckNG checks the NG traffic of call c, by the Call-ID of the caller's
 // first INVITE: the caller's relay must get one offer cookie (a
-// retransmission reuses it) and at least one answer and delete, each delete
-// answered ok; other relays none of its commands. A reply answers a request
+// retransmission reuses it) and at least one answer and delete, no new
+// answer after a delete, each delete answered ok; other relays none of its
+// commands. A reply answers a request
 // with its cookie, from the request's destination to its source, after it.
 // NG datagrams that do not parse fail the checks that need a command to be
 // absent. Kamailio's log must have G0-READY and no G0-FAIL.
@@ -187,6 +188,8 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 		return slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return a == netip.AddrPortFrom(r.IP, r.NGPort) })
 	}
 	cookies := map[string][]string{}
+	deleted := false
+	var late []string // cookies of answers first sent after a delete
 	var requests, replies []ngDatagram
 	var others []string
 	unparsed := 0
@@ -206,6 +209,10 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 			others = append(others, fmt.Sprintf("%s to %s", m.dict["command"], u.Dst))
 		default:
 			cmd := m.dict["command"]
+			deleted = deleted || cmd == "delete"
+			if cmd == "answer" && deleted && !slices.Contains(cookies[cmd], m.cookie) {
+				late = append(late, m.cookie)
+			}
 			if !slices.Contains(cookies[cmd], m.cookie) {
 				cookies[cmd] = append(cookies[cmd], m.cookie)
 			}
@@ -234,6 +241,9 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 	}
 	if len(cookies["answer"]) == 0 {
 		answerErr = fmt.Errorf("no answer to %s", relay.Name)
+	}
+	if len(late) > 0 {
+		answerErr = fmt.Errorf("answers after the delete: %s", strings.Join(late, ", "))
 	}
 	if len(cookies["delete"]) == 0 {
 		deleteErr = fmt.Errorf("no delete to %s", relay.Name)
