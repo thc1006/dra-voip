@@ -1029,6 +1029,103 @@ func TestOtherSSRCs(t *testing.T) {
 	})
 }
 
+func TestInjectionInterval(t *testing.T) {
+	ms := func(f float64) time.Duration { return time.Duration(f * float64(time.Millisecond)) }
+	// shift sets epsilonRelMs and moves the main interval by it.
+	shift := func(eps float64) func(r *Run) {
+		return func(r *Run) {
+			in := &r.Injections[0]
+			in.EpsilonRelMs = new(eps)
+			in.EMinMain, in.EMaxMain = new(in.EMin.Add(-ms(eps))), new(in.EMax.Add(ms(eps)))
+			*in.WidthMs = float64(in.EMaxMain.Sub(*in.EMinMain)) / float64(time.Millisecond)
+		}
+	}
+	checkChanges(t, "g0a-baseline", []change{
+		{"eMin after eMax", func(r *Run) {
+			in := &r.Injections[0]
+			*in.EMin = in.EMax.Add(time.Millisecond)
+			in.EMinMain, in.EMaxMain = in.EMin, in.EMax
+		}, "injections[0].eMin", "after eMax"},
+		{"eMinMain off by 2 us", func(r *Run) {
+			in := &r.Injections[0]
+			in.EMinMain = new(in.EMin.Add(-2 * time.Microsecond))
+			*in.WidthMs += 0.002
+		}, "injections[0].eMinMain", "eMin"},
+		{"width short by 0.01", func(r *Run) { *r.Injections[0].WidthMs -= 0.01 }, "injections[0].widthMs", "eMaxMain"},
+		{"epsilon on G0a", shift(0.43), "injections[0].epsilonRelMs", "VM"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"epsilon 0.43 not applied", func(r *Run) { r.Injections[0].EMinMain = new(*r.Injections[0].EMin) }, "injections[0].eMinMain", "epsilonRelMs"},
+		{"no epsilon on a VM", func(r *Run) { shift(0)(r); r.Injections[0].EpsilonRelMs = nil }, "injections[0].epsilonRelMs", "required"},
+		{"negative epsilon", shift(-5), "injections[0].epsilonRelMs", "negative"},
+		{"inverted main interval", shift(-5), "injections[0].eMinMain", "after eMaxMain"},
+		{"negative width", shift(-5), "injections[0].widthMs", "negative"},
+		{"epsilon of a reverted VM", shift(69600), "", ""},
+		{"epsilon 1e9", shift(1e9), "", ""},
+		{"epsilon over 1e9", shift(1e9 + 1), "injections[0].epsilonRelMs", "over 1000000000 ms"},
+		{"epsilon 1e13", shift(1e13), "injections[0].epsilonRelMs", "over 1000000000 ms"},
+		// The clock's host decides, not the host the fault was injected on.
+		{"VM host, lab-host clock", func(r *Run) {
+			shift(0)(r)
+			r.Injections[0].Clock, r.Injections[0].EpsilonRelMs = "CLOCK_REALTIME@lab-host", nil
+		}, "", ""},
+		{"lab-host host, VM clock", func(r *Run) { r.Injections[0].Host = "lab-host" }, "", ""},
+	})
+}
+
+// noBound records that the bounds on the clock of the first injection did
+// not intersect.
+func noBound(r *Run) {
+	in := &r.Injections[0]
+	in.EpsilonRelMs, in.EpsilonRelEmpty, in.EMinMain, in.EMaxMain, in.WidthMs = nil, true, nil, nil, nil
+}
+
+func TestEpsilonRelEmpty(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"empty", noBound, "", ""},
+		{"with a value", func(r *Run) { r.Injections[0].EpsilonRelEmpty = true }, "injections[0].epsilonRelEmpty", "has a value"},
+		{"with eMinMain", func(r *Run) { noBound(r); r.Injections[0].EMinMain = r.Injections[0].EMin }, "injections[0].eMinMain", "no bound"},
+		{"with eMaxMain", func(r *Run) { noBound(r); r.Injections[0].EMaxMain = r.Injections[0].EMax }, "injections[0].eMaxMain", "no bound"},
+		{"with a width", func(r *Run) { noBound(r); r.Injections[0].WidthMs = new(1.25) }, "injections[0].widthMs", "no bound"},
+		{"without eMax", func(r *Run) { noBound(r); r.Injections[0].EMax = nil }, "injections[0].eMax", "required"},
+		{"neither", func(r *Run) { noBound(r); r.Injections[0].EpsilonRelEmpty = false }, "injections[0].epsilonRelMs", "unless epsilonRelEmpty"},
+		{"eMin after eMax", func(r *Run) { noBound(r); *r.Injections[0].EMin = r.Injections[0].EMax.Add(time.Millisecond) }, "injections[0].eMin", "after eMax"},
+	})
+	checkChanges(t, "g0b-t3-no-stop", []change{{"not observed", noBound, "", ""}})
+	checkChanges(t, "g0a-baseline", []change{{"on G0a", noBound, "injections[0].epsilonRelEmpty", "VM"}})
+	// Written out, the bound is null or absent, and so is all that needs it.
+	data := string(readFile(t, "testdata/g0b-baseline.json"))
+	for old, repl := range map[string]string{
+		`"epsilonRelMs": 0.43,`:                      `"epsilonRelMs": null, "epsilonRelEmpty": true,`,
+		`"eMinMain": "2026-12-05T02:00:29.999695Z",`: `"eMinMain": null,`,
+		`"eMaxMain": "2026-12-05T02:00:30.001805Z",`: `"eMaxMain": null,`,
+		`"widthMs": 2.11`:                            `"widthMs": null`,
+	} {
+		if !strings.Contains(data, old) {
+			t.Fatalf("g0b-baseline has no %s", old)
+		}
+		data = strings.Replace(data, old, repl, 1)
+	}
+	if _, err := Decode(strings.NewReader(data)); err != nil {
+		t.Errorf("null epsilonRelMs with epsilonRelEmpty: %v", err)
+	}
+}
+
+func TestInjectionNotObserved(t *testing.T) {
+	checkChanges(t, "g0b-t3-no-stop", []change{
+		{"eMax set", func(r *Run) { r.Injections[0].EMax = new(r.End) }, "injections[0].eMax", "observed"},
+		{"no reason", func(r *Run) { r.Injections[0].NotObservedReason = "" }, "injections[0].notObservedReason", "required"},
+		{"width", func(r *Run) { r.Injections[0].WidthMs = new(1.0) }, "injections[0].widthMs", "observed"},
+		{"main eMax", func(r *Run) { r.Injections[0].EMaxMain = new(r.End) }, "injections[0].eMaxMain", "observed"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"observed without eMax", func(r *Run) { r.Injections[0].EMax = nil }, "injections[0].eMax", "required"},
+		{"observed with reason", func(r *Run) { r.Injections[0].NotObservedReason = "x" }, "injections[0].notObservedReason", "observed"},
+		{"observed without width", func(r *Run) { r.Injections[0].WidthMs = nil }, "injections[0].widthMs", "required"},
+		{"observed without eMin", func(r *Run) { r.Injections[0].EMin = nil }, "injections[0].eMin", "required"},
+	})
+}
+
 func TestInjectionKinds(t *testing.T) {
 	checkChanges(t, "g0b-baseline", []change{
 		{"stop-relay without target", func(r *Run) { r.Injections[0].Target = nil }, "injections[0].target", "required"},

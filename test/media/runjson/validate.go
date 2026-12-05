@@ -1114,12 +1114,27 @@ func (c *checker) counts(p string, l LossResult) {
 	}
 }
 
-// injections checks the injected faults.
+// rounding is the error allowed when moving a time to the main timeline.
+const rounding = time.Microsecond
+
+// maxEpsilonRelMs bounds epsilonRelMs only to keep it far from the 9.2e12 ms
+// at which a time.Duration overflows and the main interval wraps around. A
+// VM paused or reverted during the call gives a value of many seconds; that
+// run is voided, and its run.json must still be valid.
+const maxEpsilonRelMs = 1_000_000_000
+
+// injections checks the injected faults and their intervals.
 func (c *checker) injections(r *Run) {
 	if len(r.NotStarted) > 0 && len(r.Injections) > 0 {
 		c.add("injections", "must be empty for a run that did not start (notStarted)")
 	}
 	n, hosts := 0, r.hosts()
+	vms := map[string]bool{}
+	for _, k := range r.Build.Kernels {
+		if k.Role == "vm" {
+			vms[string(k.Host)] = true
+		}
+	}
 	for i, in := range r.Injections {
 		p := index("injections", i)
 		if in.Kind != "pre-block" {
@@ -1155,8 +1170,88 @@ func (c *checker) injections(r *Run) {
 			c.add(join(p, "nftCounter.after"), "is %d, below before %d", in.NFTCounter.After, in.NFTCounter.Before)
 		}
 		c.fileRef(r, join(p, "readings"), in.Readings, "observer-readings")
+		c.interval(p, in, vms[host])
 	}
 	if r.Events.FaultInjections != n {
 		c.add("events.faultInjections", "is %d, but %d injections are not pre-block", r.Events.FaultInjections, n)
+	}
+}
+
+// interval checks [eMin, eMax] and its move to the main timeline. An
+// observed injection has all of it; one that was not has no end, and eMin
+// is the last reading before the expected effect, if any. onVM says whether
+// the clock is a VM's: only such a clock differs from the main timeline's.
+func (c *checker) interval(p string, in Injection, onVM bool) {
+	empty := in.EpsilonRelEmpty
+	switch eps := in.EpsilonRelMs; {
+	case empty && !onVM:
+		c.add(join(p, "epsilonRelEmpty"), "is only for a clock on a VM")
+	case empty && eps != nil:
+		c.add(join(p, "epsilonRelEmpty"), "is set, but epsilonRelMs has a value")
+	case onVM && eps == nil && !empty:
+		c.add(join(p, "epsilonRelMs"), "is required for a clock on a VM, unless epsilonRelEmpty is set")
+	case !onVM && eps != nil:
+		c.add(join(p, "epsilonRelMs"), "is only for a clock on a VM")
+	case eps != nil && *eps < 0:
+		c.add(join(p, "epsilonRelMs"), "is negative")
+	case eps != nil && *eps > maxEpsilonRelMs:
+		c.add(join(p, "epsilonRelMs"), "is %v, over %d ms", *eps, maxEpsilonRelMs)
+	}
+	for _, f := range []struct {
+		name           string
+		set, end, main bool
+	}{
+		{"eMin", in.EMin != nil, false, false}, {"eMinMain", in.EMinMain != nil, false, true},
+		{"eMax", in.EMax != nil, true, false}, {"eMaxMain", in.EMaxMain != nil, true, true}, {"widthMs", in.WidthMs != nil, true, true},
+	} {
+		switch {
+		// The bound is not taken from the two ends when they do not
+		// intersect, so nothing can be moved to the main timeline.
+		case empty && f.main:
+			if f.set {
+				c.add(join(p, f.name), "is set, but epsilonRelEmpty leaves no bound to move it by")
+			}
+		case in.Observed && !f.set:
+			c.add(join(p, f.name), "is required for an observed injection")
+		case !in.Observed && f.set && f.end:
+			c.add(join(p, f.name), "is set, but the injection was not observed")
+		}
+	}
+	if in.Observed != (in.NotObservedReason == "") {
+		c.add(join(p, "notObservedReason"), "is required exactly when the injection was not observed")
+	}
+	if in.EMin != nil && in.EMax != nil && in.EMin.After(*in.EMax) {
+		c.add(join(p, "eMin"), "is after eMax")
+	}
+	if in.EMinMain != nil && in.EMaxMain != nil && in.EMinMain.After(*in.EMaxMain) {
+		c.add(join(p, "eMinMain"), "is after eMaxMain")
+	}
+	if in.WidthMs != nil && *in.WidthMs < 0 {
+		c.add(join(p, "widthMs"), "is negative")
+	}
+	if empty {
+		return
+	}
+	var eps time.Duration
+	if in.EpsilonRelMs != nil {
+		eps = time.Duration(*in.EpsilonRelMs * float64(time.Millisecond))
+	}
+	near := func(a, b time.Time) bool { return a.Sub(b).Abs() <= rounding }
+	for _, f := range []struct {
+		name      string
+		own, main *time.Time
+		shift     time.Duration
+	}{{"eMinMain", in.EMin, in.EMinMain, -eps}, {"eMaxMain", in.EMax, in.EMaxMain, eps}} {
+		switch {
+		case (f.own == nil) != (f.main == nil):
+			c.add(join(p, f.name), "is set only on one timeline")
+		case f.own != nil && !near(f.own.Add(f.shift), *f.main):
+			c.add(join(p, f.name), "is not eMin or eMax moved by epsilonRelMs")
+		}
+	}
+	if in.WidthMs != nil && in.EMinMain != nil && in.EMaxMain != nil {
+		if d := time.Duration(*in.WidthMs * float64(time.Millisecond)); (d - in.EMaxMain.Sub(*in.EMinMain)).Abs() > rounding {
+			c.add(join(p, "widthMs"), "is not eMaxMain minus eMinMain")
+		}
 	}
 }
