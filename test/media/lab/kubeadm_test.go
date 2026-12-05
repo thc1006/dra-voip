@@ -320,3 +320,15 @@ func TestPatchFlannel(t *testing.T) {
 		t.Error("an interface name with a space did not fail")
 	}
 }
+
+func TestFlannelManifestPinned(t *testing.T) {
+	v := DefaultVersions()
+	if _, err := PatchFlannelPinned([]byte(flannelManifest), v); err == nil {
+		t.Error("a manifest that is not the pinned one did not fail")
+	}
+	sum := sha256.Sum256([]byte(flannelManifest))
+	v.FlannelManifestSHA256 = hex.EncodeToString(sum[:])
+	if out, err := PatchFlannelPinned([]byte(flannelManifest), v); err != nil || !strings.Contains(string(out), "--iface=mgmt0") {
+		t.Errorf("PatchFlannelPinned = %v", err)
+	}
+}

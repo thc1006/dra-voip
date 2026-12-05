@@ -295,3 +295,16 @@ func PatchFlannel(manifest []byte, iface string, digests map[string]string) ([]b
 	}
 	return []byte(strings.Join(lines, "")), nil
 }
+
+// PatchFlannelPinned checks that manifest is the pinned release manifest and
+// patches it with the pinned images and the lab-mgmt interface, mgmt0.
+func PatchFlannelPinned(manifest []byte, v Versions) ([]byte, error) {
+	if sum := sha256.Sum256(manifest); hex.EncodeToString(sum[:]) != v.FlannelManifestSHA256 {
+		return nil, fmt.Errorf("flannel manifest has sha256 %x, want %s", sum, v.FlannelManifestSHA256)
+	}
+	return PatchFlannel(manifest, "mgmt0", map[string]string{
+		"kube-flannel":       v.FlannelImage,
+		"install-cni":        v.FlannelImage,
+		"install-cni-plugin": v.FlannelCNIImage,
+	})
+}
