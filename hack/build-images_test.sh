@@ -19,13 +19,13 @@
 # Runs copies of hack/build-images.sh nft-helper with a fake container
 # runtime whose tag store is a file. Attempts pass, or fail in the build, the
 # smoke test, an image inspect, the tag, either rename or on SIGTERM during
-# the build or the smoke test, also with a build that ignores TERM; one
-# attempt runs while another moves the tag.
+# the build or the smoke test, on SIGINT during the smoke test, and with a
+# build that ignores TERM; one attempt runs while another moves the tag.
 # Checks that only a passing attempt tags its image and replaces
 # nft-helper.json, that the record names the image and the log of the
-# attempt that wrote it, and that a failed attempt keeps its log marked
-# failed. No container runtime is called. Set VERBOSE=1 to print passing
-# checks too.
+# attempt that wrote it, that a failed attempt keeps its log marked failed,
+# and that a signal leaves no smoke container. No container runtime is
+# called. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -97,6 +97,8 @@ case $1 in
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
     if [[ $FAKE_FAIL == signalrun ]]; then
+      # The container outlives this client, as under podman's conmon.
+      trap - EXIT
       echo $$ >"$FAKE_PIDFILE"
       sleep 30
       echo "smoked after the signal" >"$FAKE_STORE"
@@ -144,6 +146,24 @@ case $1 in
         ;;
     esac
     ;;
+  kill)
+    # A kill that hangs and ignores TERM, with FAKE_RM_DEAF set.
+    if [[ -n ${FAKE_RM_DEAF:-} ]]; then
+      trap '' TERM
+      sleep "$FAKE_RM_HANG"
+    fi
+    ;;
+  rm)
+    [[ $2 == -f ]] || exit 99
+    # A removal that hangs, as one stuck in the runtime does, and with
+    # FAKE_RM_DEAF set ignores TERM too.
+    if [[ -n ${FAKE_RM_DEAF:-} ]]; then trap '' TERM; fi
+    if [[ -n ${FAKE_RM_HANG:-} ]]; then
+      sleep "$FAKE_RM_HANG"
+      exit 0
+    fi
+    rmdir "$FAKE_NAMES/$3" 2>/dev/null || true
+    ;;
   *)
     echo "fake runtime: unexpected call: $*" >&2
     exit 99
@@ -185,6 +205,7 @@ check() { # NAME COMMAND...
 rc_is() { [[ $rc == "$1" ]]; }
 no_failed() { ! grep -q failed <<<"$err"; }
 says() { grep -qF -- "$1" <<<"$err"; }
+not_says() { ! grep -qF -- "$1" <<<"$err"; }
 tagged() { [[ $(<"$FAKE_STORE") == "$1" ]]; }
 
 # logged [DIR]: the log the record names.
@@ -318,7 +339,7 @@ done
 # signal FAIL ATTEMPT LINE NAME: SIGTERM while the step FAIL names runs stops
 # that step at once; it never writes the tag and nothing is published.
 signal() {
-  local fail=$1 attempt=$2 line=$3 name=$4 pid i start
+  local fail=$1 attempt=$2 line=$3 name=$4 sig=${5:-TERM} want=${6:-143} limit=${7:-10} pid i start
   rm -f "$FAKE_PIDFILE"
   set -m
   FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime \
@@ -331,22 +352,41 @@ signal() {
     sleep 0.1
   done
   start=$SECONDS
-  kill -TERM "$pid"
+  kill -"$sig" "$pid"
+  for ((i = 0; i < 600; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  elapsed=$((SECONDS - start))
+  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; fi
   rc=0
   wait "$pid" || rc=$?
-  elapsed=$((SECONDS - start))
   err=$(<"$tmp/out")
-  check "$name: exit 143" rc_is 143
-  check "$name: exits at once" test "$elapsed" -lt 10
+  check "$name: exit $want" rc_is "$want"
+  check "$name: exits within $limit s" test "$elapsed" -lt "$limit"
   check "$name: step stopped" sleeper_gone
   check "$name: record unchanged" unchanged
   check "$name: tag unchanged" tagged one
   check "$name: failed log has $line" failed_log "$attempt" "$line"
   check "$name: tidy" tidy
+  if [[ -z ${FAKE_RM_HANG:-} ]]; then
+    check "$name: no container left" no_container
+  else
+    check "$name: names the container left" says 'could not remove dravoip-verify-nft-helper.'
+    check "$name: no Killed notice" not_says 'Killed'
+  fi
 }
+no_container() { [[ -z $(ls -A "$FAKE_NAMES" 2>/dev/null) ]]; }
 sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
 signal signal nine "build nine" "signal in build"
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
+signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
+# A container removal that hangs is given up after its bound.
+FAKE_RM_HANG=40 signal signalrun twentyone "smoke twentyone on twentyone" "removal hangs" TERM 143 25
+rm -rf "${FAKE_NAMES:?}"/*
+# So are a kill and a removal that also ignore TERM.
+FAKE_RM_HANG=100 FAKE_RM_DEAF=1 signal signalrun twentythree "smoke twentythree on twentythree" "kill and removal ignore TERM" TERM 143 45
+rm -rf "${FAKE_NAMES:?}"/*
 
 # stubborn ATTEMPT NAME LIMIT [SIG]: a build step that ignores TERM is killed
 # within LIMIT seconds of a TERM, or, on a second signal SIG sent once the
@@ -456,6 +496,7 @@ stderr_gone() {
   check "$name: exit 143" rc_is 143
   check "$name: step stopped" sleeper_gone
   check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
+  check "$name: no container left" no_container
 }
 
 # tee_group FAIL ATTEMPT NAME: "build-images.sh 2>&1 | tee" runs in its own
@@ -486,17 +527,20 @@ EOF
   check "$name: exit 130" rc_is 130
   check "$name: step stopped" sleeper_gone
   check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
+  check "$name: no container left" no_container
 }
 stderr_gone signal stderrgone "stderr reader gone"
 tee_group signal teegroup "Ctrl-C on a pipe to tee"
+stderr_gone signalrun stderrgonesmoke "stderr reader gone in smoke"
+tee_group signalrun teegroupsmoke "Ctrl-C on a pipe to tee in smoke"
 
 run ten ''
 check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 14
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 12
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 17
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 15
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test

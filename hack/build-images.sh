@@ -179,6 +179,8 @@ EOF
 attempt=
 # Set by a second signal while the first is being handled.
 hurry=
+# The smoke container of the attempt while it may run.
+smoke_ctr=
 
 # fail_attempt marks the log of an attempt that stopped before it was
 # published, keeps the record of the last passing attempt and the exit status.
@@ -227,6 +229,17 @@ on_signal() {
   # Taken before TERM: a step whose parent dies is no longer below the script.
   mapfile -t pids < <(descendants $$)
   signal_pids TERM "${pids[@]}"
+  # The container runs under podman's conmon, not below the script. kill
+  # first: rm -f alone waits out the container's stop timeout. Each gets
+  # TERM after 10 s and KILL 5 s later, so this takes at most 30 s, and a
+  # second signal does not cut it short. The braces keep bash's "Killed"
+  # notice for a timeout it killed off stderr; the failure is reported below.
+  if [[ -n $smoke_ctr ]]; then
+    { timeout -k 5 10 "$runtime" kill "$smoke_ctr"; } >/dev/null 2>&1 || true
+    if ! { timeout -k 5 10 "$runtime" rm -f "$smoke_ctr"; } >/dev/null 2>&1; then
+      echo "could not remove $smoke_ctr; remove it with: $runtime rm -f $smoke_ctr" >&2 || true
+    fi
+  fi
   # podman stop also gives a container 10 s between TERM and KILL.
   settle 10 "${pids[@]}" || settled=$?
   if ((settled)); then
@@ -281,8 +294,10 @@ build() {
   ) &
   wait "$!"
   id=$(image_id "$(<"$attempt.iid")")
-  (verify "$name" "$id" "dravoip-verify-${attempt##*/}" 2>&1 | tee -a "$attempt" >&2) &
+  smoke_ctr=dravoip-verify-${attempt##*/}
+  (verify "$name" "$id" "$smoke_ctr" 2>&1 | tee -a "$attempt" >&2) &
   wait "$!"
+  smoke_ctr=
   check_labels "$name" "$id"
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
   "$runtime" tag "$id" "$image"
