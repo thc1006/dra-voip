@@ -27,10 +27,15 @@ GOLANGCI_LINT_FLAGS ?=
 # run.build-tags in .golangci.yml.
 GO_BUILD_TAGS := upstream,g0a
 
-.PHONY: test lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
 
 test:
 	$(GO) test -race ./...
+
+# The M01 call on rootless podman, with the images of hack/build-images.sh.
+# -count=1 because go test cannot see that the containers changed.
+smoke-g0a:
+	$(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
 
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
