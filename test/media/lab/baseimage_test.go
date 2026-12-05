@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -205,6 +206,71 @@ func TestParseSfdiskJSON(t *testing.T) {
 	} {
 		if p, err := ParseSfdiskJSON([]byte(js), 1); err == nil {
 			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+}
+
+func TestExtractSteps(t *testing.T) {
+	const base, w = "/img/base.qcow2", "/w/work"
+	e := GrubEntry{Kernel: "/boot/vmlinuz-6.12.118+deb13-cloud-amd64", Initrd: "/boot/initrd.img-6.12.118+deb13-cloud-amd64", Cmdline: "root=PARTUUID=x"}
+	var got []ExtractStep
+	for _, f := range []func() ([]ExtractStep, error){
+		func() ([]ExtractStep, error) { return ImageSteps(base, w) },
+		func() ([]ExtractStep, error) { return PartitionSteps(w, Partition{262144, 6027231}) },
+		func() ([]ExtractStep, error) { return DumpSteps(w, e) },
+	} {
+		s, err := f()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, s...)
+	}
+	want := []ExtractStep{
+		{[]string{"qemu-img", "convert", "-f", "qcow2", "-O", "raw", base, w + "/base.raw"}, "", w + "/base.raw"},
+		{[]string{"/usr/sbin/sfdisk", "-J", w + "/base.raw"}, w + "/sfdisk.json", w + "/sfdisk.json"},
+		{[]string{"dd", "if=" + w + "/base.raw", "of=" + w + "/p1.img", "bs=512", "skip=262144", "count=6027231", "conv=sparse", "status=none"}, "", w + "/p1.img"},
+		{[]string{"/usr/sbin/debugfs", "-R", "cat /boot/grub/grub.cfg", w + "/p1.img"}, w + "/grub.cfg", w + "/grub.cfg"},
+		{[]string{"/usr/sbin/debugfs", "-R", "dump " + e.Kernel + " " + w + "/vmlinuz", w + "/p1.img"}, "", w + "/vmlinuz"},
+		{[]string{"/usr/sbin/debugfs", "-R", "dump " + e.Initrd + " " + w + "/initrd.img", w + "/p1.img"}, "", w + "/initrd.img"},
+	}
+	if !slices.EqualFunc(got, want, func(a, b ExtractStep) bool {
+		return slices.Equal(a.Argv, b.Argv) && a.Out == b.Out && a.Check == b.Check
+	}) {
+		t.Errorf("steps:\n%q\nwant\n%q", got, want)
+	}
+
+	for name, f := range map[string]func() ([]ExtractStep, error){
+		"relative base":  func() ([]ExtractStep, error) { return ImageSteps("base.qcow2", w) },
+		"relative work":  func() ([]ExtractStep, error) { return ImageSteps(base, "work") },
+		"zero sectors":   func() ([]ExtractStep, error) { return PartitionSteps(w, Partition{262144, 0}) },
+		"negative start": func() ([]ExtractStep, error) { return PartitionSteps(w, Partition{-1, 10}) },
+		"space in work":  func() ([]ExtractStep, error) { return PartitionSteps("/w/my work", Partition{1, 10}) },
+		"space in kernel": func() ([]ExtractStep, error) {
+			return DumpSteps(w, GrubEntry{Kernel: "/boot/vm linuz", Initrd: e.Initrd})
+		},
+		"tab in initrd": func() ([]ExtractStep, error) {
+			return DumpSteps(w, GrubEntry{Kernel: e.Kernel, Initrd: "/boot/i\tnitrd"})
+		},
+		"relative kernel":  func() ([]ExtractStep, error) { return DumpSteps(w, GrubEntry{Kernel: "vmlinuz", Initrd: e.Initrd}) },
+		"quote in initrd":  func() ([]ExtractStep, error) { return DumpSteps(w, GrubEntry{Kernel: e.Kernel, Initrd: `/boot/"x`}) },
+		"space in dump to": func() ([]ExtractStep, error) { return DumpSteps("/w/my work", e) },
+		"unclean work":     func() ([]ExtractStep, error) { return ImageSteps(base, "/w/../etc") },
+		"root as work":     func() ([]ExtractStep, error) { return PartitionSteps("/", Partition{1, 10}) },
+		"unclean base":     func() ([]ExtractStep, error) { return ImageSteps("/img/./base.qcow2", w) },
+		"work with /":      func() ([]ExtractStep, error) { return PartitionSteps("/w/work/", Partition{1, 10}) },
+		"unclean kernel": func() ([]ExtractStep, error) {
+			return DumpSteps(w, GrubEntry{Kernel: "/boot//vmlinuz", Initrd: e.Initrd})
+		},
+		"both relative": func() ([]ExtractStep, error) { return ImageSteps("b", "w") },
+		"accent in kernel": func() ([]ExtractStep, error) {
+			return DumpSteps(w, GrubEntry{Kernel: "/boot/vmlinuz-caf\u00e9", Initrd: e.Initrd})
+		},
+		"backslash": func() ([]ExtractStep, error) { return DumpSteps(w, GrubEntry{Kernel: e.Kernel, Initrd: `/boot/a\b`}) },
+	} {
+		if s, err := f(); err == nil {
+			t.Errorf("%s: got %q", name, s)
+		} else if strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: error has more than one line: %q", name, err)
 		}
 	}
 }
