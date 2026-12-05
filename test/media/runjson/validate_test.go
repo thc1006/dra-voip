@@ -19,6 +19,7 @@ package runjson
 import (
 	"bytes"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -325,4 +326,132 @@ func TestNotStartedByPurpose(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"calibration included", func(r *Run) { toCalibration(r); r.NotStarted = ns }, "calibration.included", "notStarted"},
 	})
+}
+
+// noErrAt fails if err has a line at one of paths.
+func noErrAt(t *testing.T, err error, paths ...string) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		for _, p := range paths {
+			if strings.HasPrefix(line, p+": ") {
+				t.Error(line)
+			}
+		}
+	}
+}
+
+// orEmpty returns s, or one empty string if s is nil.
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{""}
+	}
+	return s
+}
+
+func TestG0Items(t *testing.T) {
+	g0 := []Environment{"g0a-podman", "g0a-docker", "g0b"}
+	for _, it := range g0Items {
+		if (it.declared != nil && it.declared[0] == "fail") != (it.checks != nil) {
+			t.Errorf("%s %v: checks %v with declared %v", it.caseID, it.variants, it.checks, it.declared)
+		}
+		for _, v := range orEmpty(it.variants) {
+			for _, env := range g0 {
+				if it.envs != nil && !slices.Contains(it.envs, string(env)) || it.purpose == "robustness" && env != "g0b" {
+					continue
+				}
+				for _, d := range orEmpty(it.declared) {
+					base := "g0a-baseline"
+					if env == "g0b" {
+						base = "g0b-baseline"
+					}
+					r := fixture(t, base)
+					r.Purpose, r.CaseID, r.Variant, r.Environment = it.purpose, it.caseID, v, env
+					switch it.purpose {
+					case "calibration":
+						r.Outcome, r.Calibration = nil, &Calibration{Included: true}
+					case "smoke":
+						r.Outcome, r.Smoke = nil, []SmokeCheck{{Name: "run", OK: true}}
+					default:
+						reason := []Reason{"declared-limit/gap: 900 ms"}
+						*r.Outcome = Outcome{Declared: Declared(d), DeclaredReasons: reason, Reasons: reason, Holds: true}
+					}
+					noErrAt(t, r.Validate(), "caseID", "variant", "environment", "outcome.declared")
+				}
+			}
+		}
+	}
+	checkChanges(t, "g0a-baseline", []change{
+		{"M20 without variant", func(r *Run) { r.Variant = "" }, "variant", "port-block"},
+		{"selftest 4c", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "selftest", "4c", "fail" }, "variant", "4b"},
+		{"T8 1s", func(r *Run) { r.CaseID, r.Variant = "T8", "1s" }, "variant", "400ms"},
+		{"M01 with variant", func(r *Run) { r.CaseID, r.Variant = "M01", "port-block" }, "variant", "no variant"},
+		{"T99", func(r *Run) { r.CaseID = "T99" }, "caseID", "G0"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"T2 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "T2", "", "condition" }, "environment", "g0b"},
+		{"T9 in g0b", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "T9", "", "fail" }, "environment", "g0b"},
+	})
+	r := fixture(t, "g0a-baseline")
+	r.Environment, r.CaseID, r.Variant, r.Outcome.Declared = "g0a-docker", "T9", "", "fail"
+	noErrAt(t, r.Validate(), "caseID", "variant", "environment", "outcome.declared")
+}
+
+func TestDeclared(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"M01 fail", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "M01", "", "fail" }, "outcome.declared", "pass"},
+		{"M20 pass", func(r *Run) { r.Outcome.Declared = "pass" }, "outcome.declared", "negative"},
+	})
+	r := fixture(t, "g0a-baseline")
+	r.CaseID, r.Variant, r.Outcome.Declared = "selftest", "3", "fail"
+	noErrAt(t, r.Validate(), "caseID", "variant", "outcome.declared")
+	checkChanges(t, "g0b-baseline", []change{
+		{"robustness pass", func(r *Run) { r.Purpose, r.Outcome.Declared = "robustness", "pass" }, "outcome.declared", "void"},
+	})
+	r = fixture(t, "g0b-baseline")
+	reason := []Reason{"observation-requirement/capture-completeness: kernel drops"}
+	r.Purpose, *r.Outcome = "robustness", Outcome{Declared: "void", DeclaredReasons: reason, Reasons: reason, Holds: true}
+	noErrAt(t, r.Validate(), "outcome.declared")
+}
+
+func TestSmokeItems(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"M20 stop-relay", func(r *Run) { r.CaseID, r.Variant = "M20", "stop-relay" }, "variant", "port-block"},
+	})
+	r := minimal(t)
+	r.CaseID, r.Variant = "M20", "port-block"
+	noErrAt(t, r.Validate(), "caseID", "variant")
+}
+
+// toSmoke turns the kind fixture into a smoke run.
+func toSmoke(r *Run) {
+	r.Purpose, r.Verdict, r.Smoke = "smoke", nil, []SmokeCheck{{Name: "run", OK: true}}
+}
+
+func TestFormalCaseID(t *testing.T) {
+	checkChanges(t, "kind-formal", []change{
+		{"m01", func(r *Run) { r.CaseID = "m01" }, "caseID", "match"},
+		{"M1", func(r *Run) { r.CaseID = "M1" }, "caseID", "match"},
+		{"M09-MVP", func(r *Run) { r.CaseID = "M09-MVP" }, "", ""},
+		{"D11-G1", func(r *Run) { r.CaseID = "D11-G1" }, "", ""},
+		{"NG15", func(r *Run) { r.CaseID = "NG15" }, "", ""},
+		{"variant", func(r *Run) { r.Variant = "port-block" }, "variant", "formal"},
+		{"smoke without case", func(r *Run) { toSmoke(r); r.CaseID = "" }, "caseID", "match"},
+		{"smoke of no case", func(r *Run) { toSmoke(r); r.CaseID = "anything at all" }, "caseID", "match"},
+		{"smoke", toSmoke, "", ""},
+	})
+	n := 0
+	for line := range strings.SplitSeq(string(readFile(t, "../../../docs/acceptance.md")), "\n") {
+		if f := strings.Split(line, " | "); len(f) > 2 && strings.HasPrefix(f[1], "G") {
+			n++
+			if id := strings.TrimPrefix(f[0], "| "); !formalCaseID.MatchString(id) {
+				t.Errorf("acceptance case %q does not match", id)
+			}
+		}
+	}
+	if n < 50 {
+		t.Errorf("read %d cases from docs/acceptance.md", n)
+	}
 }

@@ -89,6 +89,7 @@ func (r Run) Validate() error {
 	}
 	c.identity(&r)
 	c.results(&r)
+	c.item(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -296,5 +297,101 @@ func (c *checker) results(r *Run) {
 		if !s.OK && s.Error == "" {
 			c.add(join(index("smoke", i), "error"), "is required when ok is false")
 		}
+	}
+}
+
+// g0Item is what one G0 item may record: its variants, the outcomes it
+// may declare, the judgment kinds that must fail when it declares fail,
+// and the environments it runs in.
+type g0Item struct {
+	purpose  Purpose
+	caseID   string
+	variants []string // nil: no variant
+	declared []string // nil: no outcome
+	checks   []string
+	envs     []string // nil: every G0 environment the purpose allows
+}
+
+func list(s ...string) []string { return s }
+
+var (
+	m20   = list("port-block", "stop-relay", "wrong-advertised-ip")
+	g0a   = list("g0a-podman", "g0a-docker")
+	fail  = list("fail")
+	arriv = list("negative-arrival", "negative-audio")
+)
+
+// g0Items lists the G0 items. G0b runs neither T2 nor T9.
+var g0Items = []g0Item{
+	{"baseline", "M01", nil, list("pass"), nil, nil},
+	{"baseline", "crosstalk", list("different-relay", "same-relay"), list("pass"), nil, nil},
+	{"baseline", "M20", m20, list("negative"), nil, nil},
+	{"baseline", "selftest", list("1"), fail, list("sdp", "packets"), nil},
+	{"baseline", "selftest", list("2"), fail, list("sdp"), nil},
+	{"baseline", "selftest", list("3"), fail, list("own-frequency"), nil},
+	{"baseline", "selftest", list("4a"), fail, list("crosstalk"), nil},
+	{"baseline", "selftest", list("4b"), fail, list("packets"), nil},
+	{"baseline", "selftest", list("5"), fail, list("no-transcoding"), nil},
+	{"baseline", "T1", list("0ms", "200ms", "2000ms"), list("condition"), nil, nil},
+	{"baseline", "T2", nil, list("condition"), nil, g0a},
+	{"baseline", "T3", list("no-stop", "late-stop"), list("injection-invalid"), nil, nil},
+	{"baseline", "T4", nil, list("injection-invalid"), nil, nil},
+	{"baseline", "T5", list("port-block", "stop-relay"), list("injection-invalid"), nil, nil},
+	{"baseline", "T6", list("kill", "no-auto-rec", "wrong-ip-no-auto-rec"), list("void"), nil, nil},
+	{"baseline", "T7", nil, fail, arriv, nil},
+	{"baseline", "T8", list("1.5s", "400ms"), list("void"), nil, nil},
+	{"baseline", "T9", nil, fail, arriv, g0a},
+	{"calibration", "M01", nil, nil, nil, nil},
+	{"calibration", "M20", m20, nil, nil, nil},
+	{"robustness", "M20", list("port-block", "stop-relay"), list("negative", "injection-invalid", "void"), nil, nil},
+	{"smoke", "M01", nil, nil, nil, nil},
+	{"smoke", "M20", list("port-block"), nil, nil, nil},
+}
+
+// formalCaseID matches every case ID in docs/acceptance.md.
+var formalCaseID = regexp.MustCompile(`^[A-Z]+[0-9]{2}(-[A-Z0-9]+)?$`)
+
+// item checks the case, variant and declared outcome against g0Items.
+func (c *checker) item(r *Run) {
+	if !r.g0() {
+		if !formalCaseID.MatchString(r.CaseID) {
+			c.add("caseID", "%q does not match %s", r.CaseID, formalCaseID)
+		}
+		if r.Purpose == "formal" && r.Variant != "" {
+			c.add("variant", "is set, but formal cases have no variants")
+		}
+		return
+	}
+	var rows []g0Item
+	for _, it := range g0Items {
+		if it.purpose == r.Purpose && it.caseID == r.CaseID {
+			rows = append(rows, it)
+		}
+	}
+	if rows == nil {
+		c.add("caseID", "%q is not a G0 %s item", r.CaseID, r.Purpose)
+		return
+	}
+	i := slices.IndexFunc(rows, func(it g0Item) bool {
+		return slices.Contains(it.variants, r.Variant) || it.variants == nil && r.Variant == ""
+	})
+	if i < 0 {
+		var all []string
+		for _, it := range rows {
+			all = append(all, it.variants...)
+		}
+		if all == nil {
+			c.add("variant", "is %q, but %s has no variant", r.Variant, r.CaseID)
+		} else {
+			c.add("variant", "is %q, want one of %s", r.Variant, strings.Join(all, ", "))
+		}
+		return
+	}
+	it := rows[i]
+	if it.envs != nil && !slices.Contains(it.envs, string(r.Environment)) {
+		c.add("environment", "%s does not run in %s", r.CaseID, r.Environment)
+	}
+	if r.Outcome != nil && !slices.Contains(it.declared, string(r.Outcome.Declared)) {
+		c.add("outcome.declared", "is %s, but %s %s declares %s", r.Outcome.Declared, r.CaseID, r.Variant, strings.Join(it.declared, " or "))
 	}
 }
