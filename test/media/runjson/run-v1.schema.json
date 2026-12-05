@@ -368,14 +368,25 @@
       "properties": {"at": {"$ref": "#/$defs/Time"}, "on": {"type": "boolean"}}
     },
     "Direction": {
-      "type": "object", "additionalProperties": false, "required": ["callID", "from", "to", "loss"],
+      "type": "object", "additionalProperties": false, "required": ["callID", "from", "to", "firstRTPOffsetMs", "loss"],
       "properties": {
         "callID": {"type": "string"},
         "from": {"$ref": "#/$defs/Name"},
         "to": {"$ref": "#/$defs/Name"},
-        "loss": {"$ref": "#/$defs/DirectionLoss"}
+        "firstRTPOffsetMs": {"anyOf": [{"type": "number"}, {"type": "null"}], "description": "The first RTP packet's time minus w0, the time of the recording's first sample, in ms; null without either."},
+        "loss": {"$ref": "#/$defs/DirectionLoss"},
+        "otherSSRCs": {"type": "array", "items": {"$ref": "#/$defs/OtherSSRC"}}
       }
     },
+    "OtherSSRC": {
+      "type": "object", "additionalProperties": false, "required": ["ssrc", "packets"],
+      "properties": {
+        "ssrc": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "packets": {"type": "integer"},
+        "legs": {"type": "array", "items": {"$ref": "#/$defs/Leg"}}
+      }
+    },
+    "Leg": {"enum": ["senderToRelay", "relayToReceiver"]},
     "DirectionLoss": {
       "type": "object", "additionalProperties": false, "required": ["senderToRelay", "relayToReceiver", "endToEnd"],
       "properties": {

@@ -214,6 +214,7 @@ func TestFixturesMatchSchema(t *testing.T) {
 		{"seed -1", "g0a-baseline", `"value": 4242`, `"value": -1`, "at '/seed/value'", "seed.value"},
 		{"seed 2^64", "g0a-baseline", `"value": 4242`, `"value": 18446744073709551616`, "at '/seed/value'", "seed.value"},
 		{"null modparam", "g0a-baseline", `"modparams": {`, `"modparams": {"tm.fr_timer": null,`, "at '/kamailio/modparams/tm.fr_timer'", "kamailio.modparams.tm.fr_timer: must not be null"},
+		{"ssrc 2^32", "g0a-baseline", `"ssrc": 305419896`, `"ssrc": 4294967296`, "at '/directions/0/otherSSRCs/0/ssrc'", "ssrc"},
 	} {
 		data := readFile(t, "testdata/"+tc.fixture+".json")
 		if !bytes.Contains(data, []byte(tc.old)) {

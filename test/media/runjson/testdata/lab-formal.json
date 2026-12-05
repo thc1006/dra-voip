@@ -396,6 +396,7 @@
       "callID": "e2f3a4@ua-a",
       "from": "ua-a",
       "to": "ua-b",
+      "firstRTPOffsetMs": 18.75,
       "loss": {
         "senderToRelay": {
           "unestimable": "no receiver capture",
@@ -430,6 +431,7 @@
       "callID": "e2f3a4@ua-a",
       "from": "ua-b",
       "to": "ua-a",
+      "firstRTPOffsetMs": 19.125,
       "loss": {
         "senderToRelay": {
           "unestimable": "no receiver capture",

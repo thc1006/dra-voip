@@ -425,11 +425,27 @@ type PromiscSample struct {
 }
 
 // Direction is the RTP of one call from one UA to another.
+// FirstRTPOffsetMs is the first RTP packet's time minus w0, null without
+// either. OtherSSRCs are the SSRCs on the direction's 5-tuple other than
+// the peer's, whose packets the loss counts leave out.
 type Direction struct {
-	CallID string        `json:"callID"`
-	From   Name          `json:"from"`
-	To     Name          `json:"to"`
-	Loss   DirectionLoss `json:"loss"`
+	CallID           string        `json:"callID"`
+	From             Name          `json:"from"`
+	To               Name          `json:"to"`
+	FirstRTPOffsetMs *float64      `json:"firstRTPOffsetMs"`
+	Loss             DirectionLoss `json:"loss"`
+	OtherSSRCs       []OtherSSRC   `json:"otherSSRCs,omitempty"`
+}
+
+// Leg is a hop of a direction.
+type Leg string
+
+// OtherSSRC counts the packets of an SSRC that is not the peer's, and the
+// legs it was seen on.
+type OtherSSRC struct {
+	SSRC    uint32 `json:"ssrc"`
+	Packets int    `json:"packets"`
+	Legs    []Leg  `json:"legs,omitempty"`
 }
 
 // DirectionLoss is the loss of a direction on each leg and end to end.

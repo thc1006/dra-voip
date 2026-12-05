@@ -371,6 +371,7 @@
       "callID": "5d0e81@ua-a",
       "from": "ua-a",
       "to": "ua-b",
+      "firstRTPOffsetMs": 21.375,
       "loss": {
         "senderToRelay": {
           "unestimable": "one capture point",
@@ -410,12 +411,22 @@
             "conflicts": 0
           }
         }
-      }
+      },
+      "otherSSRCs": [
+        {
+          "ssrc": 305419896,
+          "packets": 3,
+          "legs": [
+            "relayToReceiver"
+          ]
+        }
+      ]
     },
     {
       "callID": "5d0e81@ua-a",
       "from": "ua-b",
       "to": "ua-a",
+      "firstRTPOffsetMs": 19.5,
       "loss": {
         "senderToRelay": {
           "unestimable": "one capture point",

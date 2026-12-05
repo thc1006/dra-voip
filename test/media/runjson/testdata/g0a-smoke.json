@@ -341,6 +341,7 @@
       "callID": "7f1c2a@ua-a",
       "from": "ua-a",
       "to": "ua-b",
+      "firstRTPOffsetMs": null,
       "loss": {
         "senderToRelay": {
           "unestimable": "one capture point",
@@ -386,6 +387,7 @@
       "callID": "7f1c2a@ua-a",
       "from": "ua-b",
       "to": "ua-a",
+      "firstRTPOffsetMs": null,
       "loss": {
         "senderToRelay": {
           "unestimable": "one capture point",

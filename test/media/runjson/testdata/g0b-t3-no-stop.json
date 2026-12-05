@@ -383,6 +383,7 @@
       "callID": "c40d2e@ua-a",
       "from": "ua-b",
       "to": "ua-a",
+      "firstRTPOffsetMs": 20.5,
       "loss": {
         "senderToRelay": {
           "unestimable": "no receiver capture",
@@ -427,6 +428,7 @@
       "callID": "c40d2e@ua-a",
       "from": "ua-a",
       "to": "ua-b",
+      "firstRTPOffsetMs": 21,
       "loss": {
         "senderToRelay": {
           "unestimable": "no receiver capture",

@@ -42,6 +42,7 @@ var (
 	kernelRoles     = []string{"g0a-host", "ci-runner", "lab-host", "vm"}
 	cfgReadAts      = []string{"start", "end"}
 	stopSignals     = []string{"SIGINT", "SIGTERM", "none"}
+	legs            = []string{"senderToRelay", "relayToReceiver"}
 	fileKinds       = []string{
 		// Media.
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
@@ -75,6 +76,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[KernelRole]():    kernelRoles,
 	reflect.TypeFor[CfgReadAt]():     cfgReadAts,
 	reflect.TypeFor[StopSignal]():    stopSignals,
+	reflect.TypeFor[Leg]():           legs,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -968,6 +970,20 @@ func (c *checker) directions(r *Run) {
 		c.loss(join(p, "loss.senderToRelay"), d.Loss.SenderToRelay)
 		c.loss(join(p, "loss.relayToReceiver"), d.Loss.RelayToReceiver)
 		c.loss(join(p, "loss.endToEnd"), d.Loss.EndToEnd)
+		ssrcs := map[uint32]bool{}
+		for j, o := range d.OtherSSRCs {
+			q := index(join(p, "otherSSRCs"), j)
+			if dup(ssrcs, o.SSRC) {
+				c.add(join(q, "ssrc"), "%d is listed twice", o.SSRC)
+			}
+			if o.Packets <= 0 {
+				c.add(join(q, "packets"), "is %d, want a positive count", o.Packets)
+			}
+			if len(o.Legs) == 0 {
+				c.add(join(q, "legs"), "needs at least one leg")
+			}
+			unique(c, join(q, "legs"), o.Legs)
+		}
 	}
 }
 

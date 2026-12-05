@@ -1005,6 +1005,23 @@ func TestDirections(t *testing.T) {
 		{"to itself", func(r *Run) { r.Directions[0].To = r.Directions[0].From }, "directions[0].to", "from"},
 		{"unknown call", func(r *Run) { r.Directions[0].CallID = "x" }, "directions[0].callID", "callIDs"},
 		{"none", func(r *Run) { r.Directions = nil }, "directions", "required"},
+		{"no w0 offset", func(r *Run) { r.Directions[0].FirstRTPOffsetMs = nil }, "", ""},
 	})
 	checkChanges(t, "g0a-smoke", []change{{"smoke without", func(r *Run) { r.Directions = nil }, "", ""}})
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte(`"firstRTPOffsetMs": null,`), nil, 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "directions[0].firstRTPOffsetMs: missing") {
+		t.Errorf("without firstRTPOffsetMs: err = %v", err)
+	}
+}
+
+func TestOtherSSRCs(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"no packets", func(r *Run) { r.Directions[0].OtherSSRCs[0].Packets = 0 }, "directions[0].otherSSRCs[0].packets", "positive"},
+		{"twice", func(r *Run) {
+			r.Directions[0].OtherSSRCs = append(r.Directions[0].OtherSSRCs, r.Directions[0].OtherSSRCs[0])
+		}, "directions[0].otherSSRCs[1].ssrc", "twice"},
+		{"no legs", func(r *Run) { r.Directions[0].OtherSSRCs[0].Legs = nil }, "directions[0].otherSSRCs[0].legs", "at least one"},
+		{"endToEnd leg", func(r *Run) { r.Directions[0].OtherSSRCs[0].Legs = []Leg{"endToEnd"} }, "directions[0].otherSSRCs[0].legs[0]", "not one of"},
+		{"none", func(r *Run) { r.Directions[0].OtherSSRCs = nil }, "", ""},
+	})
 }
