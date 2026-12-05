@@ -18,10 +18,19 @@ package lab
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // kubeadmDocs splits kubeadm config at its document separators, as kubeadm
@@ -133,5 +142,38 @@ func TestNewBootstrapToken(t *testing.T) {
 	}
 	if tok, err := NewBootstrapToken(bytes.NewReader(skewed)); err != nil || tok != "abcdef.ghijklmnopqrstuv" {
 		t.Errorf("token from bytes 252 to 255 and 0 to 21 = %q, %v; want abcdef.ghijklmnopqrstuv", tok, err)
+	}
+}
+
+func TestCACertHash(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "kubernetes"},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(spki)
+	got, err := CACertHash(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	if want := "sha256:" + hex.EncodeToString(sum[:]); err != nil || got != want {
+		t.Errorf("CACertHash = %q, %v; want %q", got, err, want)
+	}
+	for name, in := range map[string][]byte{
+		"DER":         der,
+		"private key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
+		"bad cert":    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der[:20]}),
+	} {
+		if _, err := CACertHash(in); err == nil {
+			t.Errorf("%s did not fail", name)
+		}
 	}
 }
