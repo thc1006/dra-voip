@@ -161,6 +161,27 @@ func TestAnalyzeKamailioLog(t *testing.T) {
 	wantOnly(t, failed(analyze(dir)), "kamailio log")
 }
 
+func TestAnalyzeDeleteError(t *testing.T) {
+	for _, body := range []string{
+		// ok only inside another value.
+		"d12:error-reason28:unrelated text: 6:result2:ok6:result5:errore",
+		"d12:error-reason4:nope6:result5:errore",
+	} {
+		checks := analyze(goodRunDir(t, func(p *pcapFile) {
+			u := ng(ngRelay1, ngKam, "d1", body)
+			p.udp(u.Src, u.Dst, u.Payload)
+		}))
+		wantOnly(t, failed(checks), "ng delete")
+		var b strings.Builder
+		if err := WriteReport(&b, checks); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), "\nfailed ng delete: ") {
+			t.Errorf("%s: report:\n%s", body, b.String())
+		}
+	}
+}
+
 func TestAnalyzeFragments(t *testing.T) {
 	dir := goodRunDir(t, func(p *pcapFile) {
 		for i, f := range fragments(t, ngRelay1, ngKam, []byte(deleteReply("d1", 7385)), 1500) {
