@@ -144,6 +144,30 @@ fail_attempt() {
   exit "$rc"
 }
 
+# descendants PID prints the processes below PID, children last.
+descendants() {
+  local c
+  for c in $(pgrep -P "$1"); do
+    descendants "$c"
+    echo "$c"
+  done
+}
+
+# on_signal stops what the attempt runs, so no build or smoke step keeps
+# running after the attempt is marked failed. Steps run in the background so
+# that this runs at once and not when the step ends.
+on_signal() {
+  local pids
+  trap - TERM INT
+  pids=$(descendants $$) || true
+  if [[ -n $pids ]]; then
+    # shellcheck disable=SC2086 # one PID per word
+    kill -TERM $pids 2>/dev/null || true
+  fi
+  wait || true
+  exit "$1"
+}
+
 build() {
   local name=$1 start=$SECONDS image=localhost/dra-voip/$1:${tags[$1]} id
   echo "building $image" >&2
@@ -152,11 +176,15 @@ build() {
   # Built untagged and tagged only after the smoke test, so a failed attempt
   # or one built at the same time elsewhere cannot change what is tested and
   # recorded.
-  "$runtime" build "${limits[@]}" --build-arg JOBS=8 --iidfile "$attempt.iid" \
-    -f "$root/images/$name/Containerfile" "$root/images/$name" 2>&1 |
-    tee "$attempt" >&2
+  (
+    "$runtime" build "${limits[@]}" --build-arg JOBS=8 --iidfile "$attempt.iid" \
+      -f "$root/images/$name/Containerfile" "$root/images/$name" 2>&1 |
+      tee "$attempt" >&2
+  ) &
+  wait "$!"
   id=$(image_id "$(<"$attempt.iid")")
-  verify "$name" "$id" 2>&1 | tee -a "$attempt" >&2
+  (verify "$name" "$id" 2>&1 | tee -a "$attempt" >&2) &
+  wait "$!"
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
   "$runtime" tag "$id" "$image"
   if [[ $(image_id "$image") != "$id" ]]; then
@@ -187,6 +215,8 @@ done
 check_shared_inputs
 mkdir -p "$out"
 trap fail_attempt EXIT
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
 for name in "${names[@]}"; do
   build "$name"
 done

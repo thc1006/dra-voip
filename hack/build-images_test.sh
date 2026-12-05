@@ -18,12 +18,13 @@
 #
 # Runs copies of hack/build-images.sh nft-helper with a fake container
 # runtime whose tag store is a file. Attempts pass, or fail in the build, the
-# smoke test, an image inspect, the tag or either rename; one attempt runs
-# while another moves the tag. Checks that only a passing attempt tags its
-# image and replaces nft-helper.json, that the record names the image and the
-# log of the attempt that wrote it, and that a failed attempt keeps its log
-# marked failed. No container runtime is called. Set VERBOSE=1 to print
-# passing checks too.
+# smoke test, an image inspect, the tag, either rename or on SIGTERM during
+# the build or the smoke test; one attempt runs while another moves the tag.
+# Checks that only a passing attempt tags its image and replaces
+# nft-helper.json, that the record names the image and the log of the
+# attempt that wrote it, and that a failed attempt keeps its log marked
+# failed. No container runtime is called. Set VERBOSE=1 to print passing
+# checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -47,7 +48,7 @@ copy() {
 root=$tmp/repo
 copy "$root"
 out=$root/_output/images
-export FAKE_STORE=$tmp/tag REAL_MV
+export FAKE_STORE=$tmp/tag FAKE_PIDFILE=$tmp/pid REAL_MV
 REAL_MV=$(command -v mv)
 
 # The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
@@ -61,6 +62,11 @@ case $1 in
   build)
     echo "build $FAKE_ATTEMPT"
     [[ $FAKE_FAIL != build ]] || exit 41
+    if [[ $FAKE_FAIL == signal ]]; then
+      echo $$ >"$FAKE_PIDFILE"
+      sleep 30
+      echo "built after the signal" >"$FAKE_STORE"
+    fi
     while (($#)); do
       if [[ $1 == --iidfile ]]; then echo "sha256:$FAKE_ATTEMPT" >"$2"; fi
       if [[ $1 == -t ]]; then echo "$FAKE_ATTEMPT" >"$FAKE_STORE"; fi
@@ -70,6 +76,11 @@ case $1 in
   run)
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
+    if [[ $FAKE_FAIL == signalrun ]]; then
+      echo $$ >"$FAKE_PIDFILE"
+      sleep 30
+      echo "smoked after the signal" >"$FAKE_STORE"
+    fi
     sleep "${FAKE_SMOKE_SLEEP:-0}"
     ;;
   tag)
@@ -259,13 +270,45 @@ for f in "$out"/nft-helper.*; do
   esac
 done
 
+# signal FAIL ATTEMPT LINE NAME: SIGTERM while the step FAIL names runs stops
+# that step at once; it never writes the tag and nothing is published.
+signal() {
+  local fail=$1 attempt=$2 line=$3 name=$4 pid i start
+  rm -f "$FAKE_PIDFILE"
+  set -m
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime \
+    "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+  pid=$!
+  set +m
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $FAKE_PIDFILE ]] && break
+    sleep 0.1
+  done
+  start=$SECONDS
+  kill -TERM "$pid"
+  rc=0
+  wait "$pid" || rc=$?
+  elapsed=$((SECONDS - start))
+  err=$(<"$tmp/out")
+  check "$name: exit 143" rc_is 143
+  check "$name: exits at once" test "$elapsed" -lt 10
+  check "$name: step stopped" sleeper_gone
+  check "$name: record unchanged" unchanged
+  check "$name: tag unchanged" tagged one
+  check "$name: failed log has $line" failed_log "$attempt" "$line"
+  check "$name: tidy" tidy
+}
+sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
+signal signal nine "build nine" "signal in build"
+signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
+
 run ten ''
 check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 9
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 7
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 11
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 9
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
