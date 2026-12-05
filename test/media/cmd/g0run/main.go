@@ -58,6 +58,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		warn(fmt.Errorf("%w\n%s", err, usage))
 		return 2
 	}
+	if err := g0a.CheckMemory(); err != nil {
+		warn(err)
+		return 1
+	}
 	rt, err := containers.New()
 	if err != nil {
 		warn(err)

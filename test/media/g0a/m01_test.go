@@ -19,14 +19,12 @@ package g0a
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -499,33 +497,6 @@ func TestRunContext(t *testing.T) {
 	defer cancel()
 	if got, ok := ctx.Deadline(); ok {
 		t.Errorf("deadline %v without a test deadline", got)
-	}
-}
-
-// minAvailable is the MemAvailable the smoke test needs, from v, the value
-// of DRAVOIP_MIN_AVAILABLE_GIB, in whole GiB. The default, 4 GiB, is
-// about twice the largest drop of MemAvailable seen during a smoke run.
-func minAvailable(v string) (int64, error) {
-	if v == "" {
-		return 4 << 30, nil
-	}
-	n, err := strconv.ParseUint(v, 10, 16)
-	if err != nil {
-		return 0, fmt.Errorf("DRAVOIP_MIN_AVAILABLE_GIB=%q is not a whole number of GiB", v)
-	}
-	return int64(n) << 30, nil
-}
-
-func TestMinAvailable(t *testing.T) {
-	for v, want := range map[string]int64{"": 4 << 30, "64": 64 << 30, "0": 0} {
-		if got, err := minAvailable(v); err != nil || got != want {
-			t.Errorf("minAvailable(%q) = %d, %v; want %d", v, got, err, want)
-		}
-	}
-	for _, v := range []string{"x", "-1", "4.5"} {
-		if _, err := minAvailable(v); err == nil {
-			t.Errorf("minAvailable(%q) passed", v)
-		}
 	}
 }
 

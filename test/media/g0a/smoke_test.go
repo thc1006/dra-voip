@@ -40,12 +40,8 @@ import (
 // TestM01Smoke runs the M01 call on rootless podman and checks it. The run
 // directory stays under _output/g0a/ in the repository.
 func TestM01Smoke(t *testing.T) {
-	want, err := minAvailable(os.Getenv("DRAVOIP_MIN_AVAILABLE_GIB"))
-	if err != nil {
+	if err := CheckMemory(); err != nil {
 		t.Fatal(err)
-	}
-	if avail := memAvailable(t); avail <= want {
-		t.Fatalf("MemAvailable is %d GiB, want over %d (DRAVOIP_MIN_AVAILABLE_GIB)", avail>>30, want>>30)
 	}
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
@@ -90,25 +86,6 @@ func TestM01Smoke(t *testing.T) {
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Errorf("kill(%d, 0) = %v, want ESRCH: tcpdump is still there", pid, err)
 	}
-}
-
-func memAvailable(t *testing.T) int64 {
-	t.Helper()
-	b, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for l := range strings.Lines(string(b)) {
-		if f := strings.Fields(l); len(f) == 3 && f[0] == "MemAvailable:" && f[2] == "kB" {
-			kb, err := strconv.ParseInt(f[1], 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return kb << 10
-		}
-	}
-	t.Fatal("no MemAvailable in /proc/meminfo")
-	return 0
 }
 
 // repoRoot is the nearest directory above the test's with a go.mod.

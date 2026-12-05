@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -122,4 +124,49 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// MinAvailableVar names the variable with the MemAvailable a run needs, in
+// whole GiB, 4 by default: about twice the largest drop of MemAvailable,
+// 1.63 GiB, in a smoke run sampled each second on 2026-12-05.
+const MinAvailableVar = "DRAVOIP_MIN_AVAILABLE_GIB"
+
+// meminfo is read by CheckMemory; a variable for tests.
+var meminfo = "/proc/meminfo"
+
+// CheckMemory fails unless MemAvailable is over the floor MinAvailableVar
+// sets.
+func CheckMemory() error {
+	want, err := minAvailable(os.Getenv(MinAvailableVar))
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(meminfo)
+	if err != nil {
+		return err
+	}
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "MemAvailable:" && f[2] == "kB" {
+			kb, err := strconv.ParseInt(f[1], 10, 64)
+			if err != nil {
+				return fmt.Errorf("%s: %w", meminfo, err)
+			}
+			if avail := kb << 10; avail <= want {
+				return fmt.Errorf("MemAvailable is %d GiB, want over %d (%s)", avail>>30, want>>30, MinAvailableVar)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("no MemAvailable in %s", meminfo)
+}
+
+func minAvailable(v string) (int64, error) {
+	if v == "" {
+		return 4 << 30, nil
+	}
+	n, err := strconv.ParseUint(v, 10, 16)
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q is not a whole number of GiB", MinAvailableVar, v)
+	}
+	return int64(n) << 30, nil
 }

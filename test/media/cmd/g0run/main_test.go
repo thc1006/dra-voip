@@ -257,3 +257,17 @@ func TestSmokeBeforeStdout(t *testing.T) {
 		t.Errorf("exit %d; smoke.txt there at the stdout write: %v", code, w.there)
 	}
 }
+
+func TestMemoryFloor(t *testing.T) {
+	// More than any host has: g0run refuses before podman is called.
+	called := fakePodman(t, "")
+	t.Setenv("DRAVOIP_MIN_AVAILABLE_GIB", "60000")
+	out := filepath.Join(t.TempDir(), "run")
+	code, _, stderr := run2("m01", "-out", out)
+	if code != 1 || !strings.Contains(stderr, "MemAvailable") || !strings.Contains(stderr, "DRAVOIP_MIN_AVAILABLE_GIB") {
+		t.Errorf("exit %d, stderr %q; want 1 and the memory floor", code, stderr)
+	}
+	if _, err := os.Stat(called); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("podman was called: %v", err)
+	}
+}
