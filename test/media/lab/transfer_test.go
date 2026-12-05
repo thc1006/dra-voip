@@ -304,6 +304,96 @@ func TestPushFilesPartial(t *testing.T) {
 	}
 }
 
+func TestPullFiles(t *testing.T) {
+	s, remote, local := testSSH(t), tree(t, testFiles), t.TempDir()
+	var log [][]string
+	m, err := PullFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, remote, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkManifest(t, m)
+	if lm, err := LocalManifest(local); err != nil || !slices.Equal(lm, m) {
+		t.Errorf("local manifest %v, %v", lm, err)
+	}
+	if _, err := PullFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, remote, local); err == nil {
+		t.Error("pulling into a directory that is not empty did not fail")
+	}
+	if _, err := PullFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, remote, filepath.Join(local, "none")); err == nil {
+		t.Error("pulling into a missing directory did not fail")
+	}
+	if fi, err := os.Stat(filepath.Join(local, "ua-a", "out")); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("pulled subdirectory: %v, %v; want mode 0700", fi, err)
+	}
+	// scp would expand a glob in the remote directory.
+	for _, p := range []string{remote + "/u*", remote + "/[uz]"} {
+		if _, err := PullFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, p, t.TempDir()); err == nil {
+			t.Errorf("pulling %q did not fail", p)
+		}
+	}
+}
+
+// TestTransferRealSCP runs the real scp against the local sftp-server, no
+// network: files land at their final paths, never one level deeper.
+func TestTransferRealSCP(t *testing.T) {
+	var server string
+	for _, p := range []string{"/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server", "/usr/lib/ssh/sftp-server"} {
+		if _, err := os.Stat(p); err == nil {
+			server = p
+			break
+		}
+	}
+	if server == "" {
+		t.Fatal("no sftp-server; install openssh-sftp-server")
+	}
+	s := testSSH(t)
+	ssh, local := loopback(t), LocalExec()
+	e := func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "scp" {
+			argv = append([]string{"scp", "-D", server}, argv[1:]...)
+			return local(ctx, argv, stdin)
+		}
+		return ssh(ctx, argv, stdin)
+	}
+	// Push to bin/COMMIT, which does not exist: no bin/COMMIT/bin.
+	build := tree(t, map[string]string{"labctl": "bin\n"})
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PushFiles(t.Context(), e, s, testHost, build, filepath.Join(root, "bin", "commit")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "bin", "commit", "labctl")); err != nil || string(b) != "bin\n" {
+		t.Errorf("pushed labctl: %q, %v", b, err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(root, "bin")); err != nil || len(entries) != 1 {
+		t.Errorf("bin holds %v, %v; want only commit", entries, err)
+	}
+	// Pull out into an ua-a/out that exists: no ua-a/out/out.
+	vm := tree(t, map[string]string{"out/rec.wav": "RIFF"})
+	run := t.TempDir()
+	out := filepath.Join(run, "ua-a", "out")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PullFiles(t.Context(), e, s, testHost, filepath.Join(vm, "out"), out); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := LocalManifest(run); err != nil || len(m) != 1 || m[0].Rel != "ua-a/out/rec.wav" {
+		t.Errorf("pulled files %v, %v", m, err)
+	}
+	// An out with a stale file from an earlier round is refused, not mixed.
+	if err := os.WriteFile(filepath.Join(out, "rec.wav"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "stale.wav"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PullFiles(t.Context(), e, s, testHost, filepath.Join(vm, "out"), out); err == nil {
+		t.Error("pulling over an earlier round did not fail")
+	}
+}
+
 func TestCheckRel(t *testing.T) {
 	for _, rel := range []string{"labctl", "ua-a/out/rec.wav", "z/1.log", "a_b.c-d"} {
 		if err := checkRel(rel); err != nil {

@@ -304,3 +304,40 @@ func PushFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, localDir, re
 	}
 	return m, nil
 }
+
+// PullFiles copies the files under remoteDir on host to localDir, which
+// must exist and be empty, each to its final path with its own scp. The
+// local manifest must then equal the remote one.
+func PullFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, remoteDir, localDir string) (Manifest, error) {
+	if err := RemotePath("remote directory", remoteDir); err != nil {
+		return nil, err
+	}
+	if entries, err := os.ReadDir(localDir); err != nil || len(entries) != 0 {
+		return nil, fmt.Errorf("pulling to %s: want an empty directory: %d entries, %v", localDir, len(entries), err)
+	}
+	m, err := RemoteManifest(ctx, e, s, host, remoteDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range m {
+		dst := filepath.Join(localDir, filepath.FromSlash(f.Rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			return nil, err
+		}
+		argv, err := s.CopyFrom(host, remoteDir+"/"+f.Rel, dst)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err := e(ctx, argv, nil); err != nil {
+			return nil, fmt.Errorf("pulling %s from %s: %w", f.Rel, host, err)
+		}
+	}
+	got, err := LocalManifest(localDir)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(got, m) {
+		return nil, fmt.Errorf("pulled files %v differ from remote %v", got, m)
+	}
+	return m, nil
+}
