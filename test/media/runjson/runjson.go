@@ -1,0 +1,182 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package runjson reads and writes run.json, the record of one test run
+// that its evidence bundle is judged from.
+//
+// Decode is strict: it rejects unknown fields and any version but
+// SchemaVersion. Once a version is merged, every new or changed field, enum
+// value or validation rule bumps SchemaVersion, so that the version tells a
+// reader which rules a file was written under. Older files are read with the
+// commit of their version.
+package runjson
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+	"time"
+)
+
+// SchemaVersion is the only version Decode accepts and Encode writes.
+const SchemaVersion = 1
+
+// Run is the content of run.json.
+type Run struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	CaseID        string `json:"caseID"`
+	Variant       string `json:"variant,omitempty"`
+	RunID         string `json:"runID"`
+	// Attempt counts the runs of the case, from 1.
+	Attempt     int    `json:"attempt"`
+	Purpose     string `json:"purpose"`
+	Environment string `json:"environment"`
+	// Start is when the run began. The run ID is made before that.
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	// NotStarted has one reason per pre-run check that failed.
+	NotStarted []string `json:"notStarted,omitempty"`
+}
+
+// fieldError is a problem with the value at a JSON path.
+type fieldError struct{ path, msg string }
+
+func (e *fieldError) Error() string { return strings.TrimPrefix(e.path+": "+e.msg, ": ") }
+
+func join(path, name string) string { return strings.TrimPrefix(path+"."+name, ".") }
+
+func index(path string, i int) string { return fmt.Sprintf("%s[%d]", path, i) }
+
+// jsonField returns the JSON name of f and whether its key may be left out.
+func jsonField(f reflect.StructField) (string, bool) {
+	name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+	return name, opts == "omitempty" || opts == "omitzero"
+}
+
+// Validate reports every rule r breaks.
+func (r Run) Validate() error {
+	if r.SchemaVersion != SchemaVersion {
+		return &fieldError{"schemaVersion", fmt.Sprintf("is %d, want %d", r.SchemaVersion, SchemaVersion)}
+	}
+	return nil
+}
+
+// Decode reads one run.json and validates it. Keys are checked in the raw
+// JSON, since a missing key and a zero value decode alike.
+func Decode(r io.Reader) (Run, error) {
+	dec := json.NewDecoder(r)
+	var data json.RawMessage
+	if err := dec.Decode(&data); err != nil {
+		return Run{}, fmt.Errorf("run.json: %w", err)
+	}
+	if dec.Decode(new(json.RawMessage)) != io.EOF {
+		return Run{}, errors.New("run.json: data after the object")
+	}
+	strict := json.NewDecoder(bytes.NewReader(data))
+	strict.DisallowUnknownFields()
+	var run Run
+	if err := strict.Decode(&run); err != nil {
+		return Run{}, fmt.Errorf("run.json: %w", err)
+	}
+	var errs []error
+	checkKeys("", reflect.TypeFor[Run](), data, &errs)
+	if len(errs) > 0 {
+		return Run{}, errors.Join(errs...)
+	}
+	return run, run.Validate()
+}
+
+// checkKeys reports keys of data, the JSON of a t, that are missing or
+// unknown, and nulls where t is not a pointer.
+func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error) {
+	if string(data) == "null" {
+		if t.Kind() != reflect.Pointer {
+			*errs = append(*errs, &fieldError{path, "must not be null"})
+		}
+		return
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch {
+	case t.Kind() == reflect.Slice:
+		var elems []json.RawMessage
+		_ = json.Unmarshal(data, &elems) // the decoder checked the shape
+		for i, e := range elems {
+			checkKeys(index(path, i), t.Elem(), e, errs)
+		}
+	case t.Kind() == reflect.Struct && t != reflect.TypeFor[time.Time]():
+		m := members(path, data, errs)
+		known := map[string]bool{}
+		for f := range t.Fields() {
+			name, optional := jsonField(f)
+			known[name] = true
+			if v, ok := m[name]; ok {
+				checkKeys(join(path, name), f.Type, v, errs)
+			} else if !optional {
+				*errs = append(*errs, &fieldError{join(path, name), "missing"})
+			}
+		}
+		for k := range m {
+			if !known[k] {
+				// The decoder matches keys case-insensitively.
+				*errs = append(*errs, &fieldError{join(path, k), "unknown field"})
+			}
+		}
+	}
+}
+
+// members returns the members of the object in data and reports repeated keys.
+func members(path string, data json.RawMessage, errs *[]error) map[string]json.RawMessage {
+	m := map[string]json.RawMessage{}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, _ := dec.Token(); tok != json.Delim('{') {
+		return m // the decoder checked the shape
+	}
+	for dec.More() {
+		tok, _ := dec.Token()
+		k, _ := tok.(string)
+		var v json.RawMessage
+		_ = dec.Decode(&v) // data is valid JSON
+		if _, ok := m[k]; ok {
+			// Readers in other languages may keep the first, not the last.
+			*errs = append(*errs, &fieldError{join(path, k), "appears twice"})
+		}
+		m[k] = v
+	}
+	return m
+}
+
+// Encode validates r and writes it indented by two spaces. It writes
+// nothing if r is not valid.
+func (r Run) Encode(w io.Writer) error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(r); err != nil {
+		return err
+	}
+	_, err := w.Write(b.Bytes())
+	return err
+}

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "caseID": "M01",
+  "runID": "20261204T143000Z-1a2b",
+  "attempt": 1,
+  "purpose": "smoke",
+  "environment": "g0a-podman",
+  "start": "2026-12-04T14:30:00.123456789Z",
+  "end": "2026-12-04T14:31:05.5Z"
+}
