@@ -292,6 +292,18 @@ func TestPushFiles(t *testing.T) {
 	}
 }
 
+func TestPushFilesPartial(t *testing.T) {
+	fixedID(t)
+	local, remote := tree(t, testFiles), filepath.Join(t.TempDir(), "run")
+	partial := remote + ".partial-id"
+	var log [][]string
+	_, err := PushFiles(t.Context(), fakeCopy(t, &log, 2), testSSH(t), testHost, local, remote)
+	if err == nil || !strings.Contains(err.Error(), `"`+partial+`"`) || !strings.Contains(err.Error(), `"`+partial+`/labctl"`) ||
+		!strings.Contains(err.Error(), partial+"/ua-a/out/a.txt may be cut short") || exists(remote) {
+		t.Errorf("err = %v, want one naming %s, %s/labctl and the file being copied, and no %s", err, partial, partial, remote)
+	}
+}
+
 func TestCheckRel(t *testing.T) {
 	for _, rel := range []string{"labctl", "ua-a/out/rec.wav", "z/1.log", "a_b.c-d"} {
 		if err := checkRel(rel); err != nil {

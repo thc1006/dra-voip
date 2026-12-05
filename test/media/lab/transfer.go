@@ -220,8 +220,10 @@ const freeThen = `if [ -e "$2" ] || [ -L "$2" ]; then exit 3; fi; `
 // file more or less, is it renamed to remoteDir, after checking again that
 // remoteDir does not exist: mv -T would replace an empty directory. So
 // remoteDir never holds part of a copy. Between that check and the rename
-// another writer is not detected. On failure the error names the partial
-// directory, which the caller removes.
+// another writer is not detected. On failure the error names the remote
+// paths made, all under the partial directory, and the file being copied
+// at the time, which may be cut short; the caller removes the partial
+// directory.
 func PushFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, localDir, remoteDir string) (Manifest, error) {
 	if err := RemotePath("remote directory", remoteDir); err != nil {
 		return nil, err
@@ -238,8 +240,14 @@ func PushFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, localDir, re
 		return nil, err
 	}
 	partial := remoteDir + ".partial-" + id
+	var made []string
+	copying := ""
 	fail := func(err error) (Manifest, error) {
-		return nil, fmt.Errorf("pushing %s to %s:%s through %s: %w", localDir, host, remoteDir, partial, err)
+		msg := fmt.Sprintf("pushing %s to %s:%s, made %q", localDir, host, remoteDir, made)
+		if copying != "" {
+			msg += ", " + copying + " may be cut short"
+		}
+		return nil, fmt.Errorf("%s: %w", msg, err)
 	}
 	run := func(remote ...string) error {
 		argv, err := s.Argv(host, remote)
@@ -255,6 +263,7 @@ func PushFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, localDir, re
 	if err := run("sh", "-c", freeThen+`mkdir -- "$1"`, "sh", partial, remoteDir); err != nil {
 		return fail(err)
 	}
+	made = append(made, partial)
 	var dirs []string
 	for _, f := range m {
 		for d := path.Dir(f.Rel); d != "."; d = path.Dir(d) {
@@ -268,6 +277,7 @@ func PushFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, localDir, re
 		if err := run(append([]string{"mkdir", "--"}, dirs...)...); err != nil {
 			return fail(fmt.Errorf("making the subdirectories: %w", err))
 		}
+		made = append(made, dirs...)
 	}
 	for _, f := range m {
 		dst := partial + "/" + f.Rel
@@ -275,9 +285,12 @@ func PushFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, localDir, re
 		if err != nil {
 			return fail(err)
 		}
+		copying = dst
 		if _, _, err := e(ctx, argv, nil); err != nil {
 			return fail(fmt.Errorf("copying %s: %w", f.Rel, err))
 		}
+		copying = ""
+		made = append(made, dst)
 	}
 	got, err := RemoteManifest(ctx, e, s, host, partial)
 	if err != nil {
