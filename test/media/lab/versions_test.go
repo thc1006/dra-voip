@@ -19,6 +19,7 @@ package lab
 import (
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -65,5 +66,26 @@ func TestDefaultVersions(t *testing.T) {
 		if val == "" {
 			t.Errorf("%s is empty", name)
 		}
+	}
+}
+
+func TestEnvSorted(t *testing.T) {
+	env := string(DefaultVersions().Env())
+	if !strings.HasSuffix(env, "\n") {
+		t.Fatalf("Env() does not end in a newline:\n%s", env)
+	}
+	var keys []string
+	for l := range strings.Lines(env) {
+		k, v, ok := strings.Cut(strings.TrimSuffix(l, "\n"), "=")
+		if !ok || !regexp.MustCompile(`^DRAVOIP_[A-Z0-9_]+$`).MatchString(k) || v == "" || strings.ContainsAny(v, " \t\"'\\$`") {
+			t.Errorf("line %q is not DRAVOIP_KEY=value without blanks or quotes", l)
+		}
+		keys = append(keys, k)
+	}
+	want := []string{"DRAVOIP_CONTAINERD_SHA256", "DRAVOIP_CONTAINERD_VERSION", "DRAVOIP_CRI_TOOLS_DEB",
+		"DRAVOIP_DEBIAN_SNAPSHOT", "DRAVOIP_K8S_KEY_FINGERPRINT", "DRAVOIP_K8S_REPO", "DRAVOIP_KUBERNETES_CNI_DEB",
+		"DRAVOIP_KUBE_DEB", "DRAVOIP_RUNC_SHA256", "DRAVOIP_RUNC_VERSION"}
+	if !slices.Equal(keys, want) || !slices.IsSorted(keys) {
+		t.Errorf("Env() keys = %q, want %q", keys, want)
 	}
 }

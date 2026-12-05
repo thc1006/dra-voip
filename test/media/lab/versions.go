@@ -16,6 +16,11 @@ limitations under the License.
 
 package lab
 
+import (
+	"bytes"
+	"fmt"
+)
+
 // Versions are the pinned versions and hashes of what a lab is built from.
 // The flannel images are full references with their index digest.
 // K8sKeySHA256Seen is the hash of Release.key as first read, kept only as a
@@ -58,4 +63,25 @@ func DefaultVersions() Versions {
 		FlannelImage:          "ghcr.io/flannel-io/flannel:v0.28.11@sha256:b1a9ddf5f93425acff2ab79c01cc5660ef15bbb1bd4503d8c31522fc8ef16310",
 		FlannelCNIImage:       "ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1@sha256:ec045a03f34228c2f9e357fbe6c3681935c70038c412ef24fc07de9e109d03ce",
 	}
+}
+
+// Env returns /etc/dravoip/versions.env for the VM install script: one
+// KEY=value line per value it reads, sorted by key byte by byte.
+func (v Versions) Env() []byte {
+	var b bytes.Buffer
+	for _, kv := range [][2]string{
+		{"DRAVOIP_CONTAINERD_SHA256", v.ContainerdSHA256},
+		{"DRAVOIP_CONTAINERD_VERSION", v.Containerd},
+		{"DRAVOIP_CRI_TOOLS_DEB", v.CRIToolsDeb},
+		{"DRAVOIP_DEBIAN_SNAPSHOT", v.DebianSnapshot},
+		{"DRAVOIP_K8S_KEY_FINGERPRINT", v.K8sKeyFingerprint},
+		{"DRAVOIP_K8S_REPO", v.K8sRepo},
+		{"DRAVOIP_KUBERNETES_CNI_DEB", v.KubernetesCNIDeb},
+		{"DRAVOIP_KUBE_DEB", v.KubeDeb},
+		{"DRAVOIP_RUNC_SHA256", v.RuncSHA256},
+		{"DRAVOIP_RUNC_VERSION", v.Runc},
+	} {
+		fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
+	}
+	return b.Bytes()
 }
