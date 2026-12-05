@@ -25,9 +25,9 @@ GOLANGCI_LINT_FLAGS ?=
 
 # Build tags whose files must be vetted and linted too. Keep in sync with
 # run.build-tags in .golangci.yml.
-GO_BUILD_TAGS := upstream,g0a,markerfull
+GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe test-clockprobe
 
 test:
 	$(GO) test -race ./...
@@ -79,3 +79,7 @@ clockprobe:
 	mkdir -p _output/clockprobe
 	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/resp hack/lab/clockprobe/resp.c
 	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/probe hack/lab/clockprobe/probe.c
+
+# Needs podman and the nft-helper image, so verify does not run it.
+test-clockprobe:
+	hack/lab/clockprobe/container_test.sh

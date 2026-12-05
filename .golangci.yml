@@ -6,6 +6,7 @@ run:
     - upstream
     - g0a
     - markerfull
+    - clockprobe
 
 linters:
   default: none
