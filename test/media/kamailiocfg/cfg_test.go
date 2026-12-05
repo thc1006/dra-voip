@@ -137,7 +137,8 @@ func TestG0ConfigMedia(t *testing.T) {
 	inOrder(t, "onreply_route", reply, "$rs >= 101", "$rs <= 199", `$rb != ""`, "G0-FAIL", "drop",
 		"$sht(callset=>$ci)", "drop", "$avp(setid) = $sht(callset=>$ci)", "rtpengine_answer(", "drop")
 
-	if !strings.Contains(block(t, cfg, "failure_route["), "rtpengine_delete(") {
+	failure := block(t, cfg, "failure_route[")
+	if !strings.Contains(failure, "rtpengine_delete(") {
 		t.Error("failure_route does not call rtpengine_delete")
 	}
 	inDialog := block(t, cfg, "route[IN_DIALOG]")
@@ -154,6 +155,16 @@ func TestG0ConfigMedia(t *testing.T) {
 		t.Error("route[SELECT_SET] does not write $sht(callset=>$ci)")
 	}
 	inOrder(t, "htable", cfg, `modparam("htable", "htable", "callset=>`, "autoexpire=3600")
+	// Once the media is deleted, a late or retransmitted 2xx must not set it
+	// up again; it is dropped like any other 2xx the relay did not rewrite.
+	inOrder(t, "htable", cfg, `modparam("htable", "htable", "deleted=>`, "autoexpire=3600")
+	for where, b := range map[string]string{"BYE": bye, "failure_route": failure} {
+		inOrder(t, where, b, "$sht(deleted=>$ci) = 1;", "rtpengine_delete(")
+	}
+	inOrder(t, "onreply_route", reply, "$sht(deleted=>$ci) != $null", "G0-FAIL", "drop", "rtpengine_answer(")
+	if before, _, ok := strings.Cut(bye, "$sht(deleted=>$ci) = 1;"); ok && strings.Contains(before, "if") {
+		t.Errorf("the BYE block marks the call deleted only on some path:\n%s", bye)
+	}
 	if strings.Contains(cfg, "replace-session-connection") {
 		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")
 	}
