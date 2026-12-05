@@ -260,6 +260,12 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      # A push to main expires the restored test results, so every test runs at
+      # that commit and the cache saved afterwards holds fresh results for
+      # pull requests.
+      - name: Clear cached test results
+        if: github.event_name != 'pull_request'
+        run: go clean -testcache
       - run: make test
 
   workflow-lint:
