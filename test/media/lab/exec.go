@@ -22,9 +22,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"strings"
 	"syscall"
@@ -227,6 +229,10 @@ func (s SSH) scp() []string {
 	return append([]string{"scp", o[0], o[1], "-q"}, o[2:]...)
 }
 
+// ErrTransport is ssh itself failing, exit status 255: the remote side
+// said nothing, so whether a file is there is unknown.
+var ErrTransport = errors.New("ssh transport failed")
+
 // readFile is the remote command that prints the file at path. Its exit
 // status tells the outcomes apart without reading stderr, whose wording
 // depends on the locale: 3 no such file, 4 not readable, 5 read failed.
@@ -256,3 +262,64 @@ const missing = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then
   exit 3
 fi
 `
+
+type remoteFS struct {
+	ctx  context.Context
+	e    Exec
+	s    SSH
+	host netip.Addr
+}
+
+// FS returns the file system of host, rooted at /, read over ssh one file
+// at a time. A missing file is fs.ErrNotExist and an unreadable one
+// fs.ErrPermission; a failed ssh is ErrTransport, which a gate must treat
+// as unknown, never as a missing file.
+func (s SSH) FS(ctx context.Context, e Exec, host netip.Addr) fs.FS {
+	return remoteFS{ctx, e, s, host}
+}
+
+func (r remoteFS) Open(name string) (fs.File, error) {
+	fail := func(err error) (fs.File, error) { return nil, &fs.PathError{Op: "open", Path: name, Err: err} }
+	if !fs.ValidPath(name) {
+		return fail(fs.ErrInvalid)
+	}
+	argv, err := r.s.Argv(r.host, readFile("/"+name))
+	if err != nil {
+		return fail(err)
+	}
+	out, _, err := r.e(r.ctx, argv, nil)
+	if ctxErr := r.ctx.Err(); ctxErr != nil {
+		return fail(ctxErr)
+	}
+	if exit, ok := errors.AsType[*ExitError](err); ok {
+		switch exit.Code {
+		case 3:
+			return fail(fs.ErrNotExist)
+		case 4:
+			return fail(fs.ErrPermission)
+		case 255:
+			return fail(fmt.Errorf("%w: %s", ErrTransport, strings.TrimSpace(exit.Stderr)))
+		}
+		return fail(fmt.Errorf("remote read failed: %w", err))
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return &remoteFile{Reader: bytes.NewReader(out), name: path.Base(name), size: int64(len(out))}, nil
+}
+
+// remoteFile is a remote file read whole.
+type remoteFile struct {
+	*bytes.Reader
+	name string
+	size int64
+}
+
+func (f *remoteFile) Stat() (fs.FileInfo, error) { return f, nil }
+func (f *remoteFile) Close() error               { return nil }
+func (f *remoteFile) Name() string               { return f.name }
+func (f *remoteFile) Size() int64                { return f.size }
+func (f *remoteFile) Mode() fs.FileMode          { return 0o444 }
+func (f *remoteFile) ModTime() time.Time         { return time.Time{} }
+func (f *remoteFile) IsDir() bool                { return false }
+func (f *remoteFile) Sys() any                   { return nil }

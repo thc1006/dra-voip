@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -191,6 +192,60 @@ func TestSSHArgv(t *testing.T) {
 		if _, err := bad.CopyFrom(host, "/r/a", "/l/a"); err == nil {
 			t.Errorf("CopyFrom with a %s did not fail", name)
 		}
+	}
+}
+
+// fakeSSH answers ssh argvs by the remote file path, the last word of the
+// command: content to print, or an exit code.
+func fakeSSH(t *testing.T, files map[string]string, codes map[string]int) Exec {
+	return func(ctx context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if argv[0] != "ssh" || argv[len(argv)-2] != "--" {
+			t.Fatalf("argv %q is not ssh", argv)
+		}
+		cmd := argv[len(argv)-1]
+		path := strings.Trim(cmd[strings.LastIndex(cmd, " ")+1:], "'")
+		if c, ok := codes[path]; ok {
+			return nil, []byte("failed\n"), &ExitError{Code: c, Stderr: "failed\n"}
+		}
+		return []byte(files[path]), nil, nil
+	}
+}
+
+func TestSSHFS(t *testing.T) {
+	s := testSSH(t)
+	host := netip.MustParseAddr("10.78.0.11")
+	fsys := s.FS(t.Context(), fakeSSH(t, map[string]string{
+		"/sys/devices/system/clocksource/clocksource0/current_clocksource": "kvm-clock\n",
+		"/proc/sys/kernel/tainted":        "0\n",
+		"/proc/sys/kernel/osrelease":      "6.12.118+deb13-cloud-amd64\n",
+		"/proc/sys/kernel/random/boot_id": "3f2c\n",
+	}, map[string]int{"/missing": 3, "/secret": 4, "/broken": 5, "/down": 255}), host)
+	b, err := fs.ReadFile(fsys, "sys/devices/system/clocksource/clocksource0/current_clocksource")
+	if err != nil || string(b) != "kvm-clock\n" {
+		t.Errorf("clocksource = %q, %v", b, err)
+	}
+	if k, err := ReadKernelState(fsys); err != nil || k.Release != "6.12.118+deb13-cloud-amd64" {
+		t.Errorf("ReadKernelState = %+v, %v", k, err)
+	}
+	for name, want := range map[string]error{"missing": fs.ErrNotExist, "secret": fs.ErrPermission, "down": ErrTransport} {
+		if _, err := fs.ReadFile(fsys, name); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", name, err, want)
+		}
+	}
+	_, err = fs.ReadFile(fsys, "broken")
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, ErrTransport) {
+		t.Errorf("broken: %v, want another error", err)
+	}
+	if _, err := fs.ReadFile(fsys, "../etc/passwd"); !errors.Is(err, fs.ErrInvalid) {
+		t.Errorf("../etc/passwd: %v, want fs.ErrInvalid", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := fs.ReadFile(s.FS(ctx, fakeSSH(t, nil, nil), host), "proc/uptime"); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled: %v", err)
 	}
 }
 
