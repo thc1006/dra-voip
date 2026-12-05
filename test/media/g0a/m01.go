@@ -85,6 +85,9 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 		defer cancel()
 		err = errors.Join(err, down(ctx, r.session))
 		r.logf("done: %v", err)
+		if r.logErr != nil {
+			err = errors.Join(err, fmt.Errorf("g0run.log is incomplete: %w", r.logErr))
+		}
 	}()
 	return r.run(ctx, c, callerArgs, calleeArgs)
 }

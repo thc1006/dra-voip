@@ -86,10 +86,12 @@ func TestDownOrder(t *testing.T) {
 	}
 	c := f.calls()
 	stop := index(t, c, "capture stop")
+	// Logs after the stop, so that what the process wrote while it shut
+	// down is in them.
 	for _, n := range s.containers {
-		l, st, rm := index(t, c, "logs "+n), index(t, c, "stop -t 10 "+n), index(t, c, "rm -f "+n)
-		if !slices.IsSorted([]int{stop, l, st, rm, index(t, c, "network rm dravoip-g0a")}) {
-			t.Errorf("%s: capture stop %d, logs %d, stop %d, rm %d, network rm after; calls %q", n, stop, l, st, rm, c)
+		st, l, rm := index(t, c, "stop -t 10 "+n), index(t, c, "logs "+n), index(t, c, "rm -f "+n)
+		if !slices.IsSorted([]int{stop, st, l, rm, index(t, c, "network rm dravoip-g0a")}) {
+			t.Errorf("%s: capture stop %d, stop %d, logs %d, rm %d, network rm after; calls %q", n, stop, st, l, rm, c)
 		}
 	}
 	if last := c[len(c)-2:]; last[0] != "ps -a --filter label=io.dravoip.run=r1 --format {{.Names}}" {
@@ -229,10 +231,33 @@ func TestDownNotCreated(t *testing.T) {
 
 func TestDownKeepsGoing(t *testing.T) {
 	f := downHost(t).on("stop -t 10 dravoip-g0a-relay-1", fixed("", errors.New("boom")))
-	err := down(t.Context(), downSession(t, f))
+	s := downSession(t, f)
+	err := down(t.Context(), s)
 	wantErr(t, err, "dravoip-g0a-relay-1", "boom")
 	index(t, f.calls(), "rm -f dravoip-g0a-kamailio")
 	index(t, f.calls(), "network rm dravoip-g0a")
+	// The log of the container that did not stop is kept.
+	if b, err := os.ReadFile(filepath.Join(s.dir, "logs/dravoip-g0a-relay-1.log")); err != nil || string(b) != "out of dravoip-g0a-relay-1\n" {
+		t.Errorf("relay-1 log = %q, %v", b, err)
+	}
+}
+
+func TestDownLogError(t *testing.T) {
+	for name, spoil := range map[string]func(log string) error{
+		"open":  func(log string) error { return os.Mkdir(log, 0o755) },
+		"write": func(log string) error { return os.Symlink("/dev/full", log) },
+	} {
+		s := downSession(t, downHost(t))
+		if err := spoil(filepath.Join(s.dir, "g0run.log")); err != nil {
+			t.Fatal(err)
+		}
+		if err := down(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if s.logErr == nil {
+			t.Errorf("%s: no error kept for g0run.log", name)
+		}
+	}
 }
 
 func TestNewRunID(t *testing.T) {

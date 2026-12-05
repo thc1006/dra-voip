@@ -51,16 +51,19 @@ type session struct {
 	network    string    // set only once this run created it
 	containers []string  // in start order, failed starts included
 	capture    stopper
+	logErr     error // the first failure to write g0run.log
 }
 
 // logf appends a timestamped line to g0run.log.
 func (s *session) logf(format string, args ...any) {
 	f, err := os.OpenFile(filepath.Join(s.dir, "g0run.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return
+	if err == nil {
+		_, err = fmt.Fprintf(f, "%s %s\n", s.now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
+		err = errors.Join(err, f.Close())
 	}
-	defer func() { _ = f.Close() }() // best effort, like the write
-	_, _ = fmt.Fprintf(f, "%s %s\n", s.now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
+	if err != nil && s.logErr == nil {
+		s.logErr = err
+	}
 }
 
 // foreign fails unless label is this run's; the error says how to remove the
@@ -73,8 +76,8 @@ func (s *session) foreign(name, label, cmd string) error {
 }
 
 // down stops the capture first, since the bridge goes away with the last
-// container, then saves each container's log and removes it, then the
-// network. It goes on past errors and returns them all.
+// container, then stops each container, saves its log and removes it, then
+// the network. It goes on past errors and returns them all.
 func down(ctx context.Context, s *session) error {
 	var errs []error
 	fail := func(err error) {
@@ -117,10 +120,12 @@ func down(ctx context.Context, s *session) error {
 			fail(err)
 			continue
 		}
+		// The log is read after the stop, so it has what the process wrote
+		// while it shut down, and also when the stop failed.
+		fail(s.rt.Stop(ctx, n, 10*time.Second))
 		out, err := s.rt.Logs(ctx, n)
 		fail(err)
 		fail(os.WriteFile(filepath.Join(s.dir, "logs", n+".log"), out, 0o644))
-		fail(s.rt.Stop(ctx, n, 10*time.Second))
 		fail(s.rt.Remove(ctx, n))
 	}
 	if s.network != "" {

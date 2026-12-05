@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -198,6 +199,16 @@ func TestRunM01UAExit(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "dravoip-g0a-ua-b quit, exit 137: exited with 137") {
 		t.Errorf("g0run.log has no exit code for ua-b:\n%s", b)
 	}
+}
+
+func TestRunM01LostLog(t *testing.T) {
+	dir := runDir(t)
+	f := m01Host(t).on("network create", func([]string) (string, string, error) {
+		// From here on, g0run.log cannot be opened.
+		log := filepath.Join(dir, "g0run.log")
+		return "", "", errors.Join(os.Remove(log), os.Mkdir(log, 0o755))
+	})
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), dir, "r1", m01), "g0run.log is incomplete")
 }
 
 func TestRunM01LogsArgv(t *testing.T) {
