@@ -19,6 +19,7 @@ package g0a
 import (
 	"errors"
 	"fmt"
+	"mime"
 	"net/netip"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -167,7 +168,12 @@ func absent(p *sipPacket, format string) error {
 	return nil
 }
 
+// sdpAddr returns the audio RTP address of m's SDP body. Only a body
+// declared application/sdp is read as SDP.
 func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
+	if mt, _, err := mime.ParseMediaType(m.ContentType); err != nil || mt != "application/sdp" {
+		return netip.AddrPort{}, fmt.Errorf("no SDP: Content-Type is %q", m.ContentType)
+	}
 	s, err := sipmsg.ParseSDP(m.Body)
 	if err == nil && s.Audio == nil {
 		err = errors.New("no audio stream in the SDP")

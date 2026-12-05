@@ -160,6 +160,23 @@ func TestCheckSIPOriginalSDP(t *testing.T) {
 	}
 }
 
+func TestCheckSIPContentType(t *testing.T) {
+	// withType is step i of sipSteps with the Content-Type ct.
+	withType := func(i int, ct string) []sipStep {
+		s := sipSteps()
+		s[i].msg = bytes.Replace(s[i].msg, []byte("Content-Type: application/sdp\r\n"), []byte("Content-Type: "+ct+"\r\n"), 1)
+		return s
+	}
+	_, f := checkSIP(t, withType(stepInvite, "text/plain"))
+	wantFailed(t, f, "sip offer from caller", "no SDP", "text/plain")
+	_, f = checkSIP(t, withType(stepOKFromB, "application/sdp-x"))
+	wantFailed(t, f, "sip answer from callee", "no SDP")
+	// Case and parameters do not matter.
+	if _, f := checkSIP(t, withType(stepOKToA, "Application/SDP; charset=utf-8")); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
 func TestCheckSIPWrongSet(t *testing.T) {
 	s := sipSteps()
 	s[stepInviteB].msg = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.12", 20000))
