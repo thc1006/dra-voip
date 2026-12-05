@@ -292,6 +292,34 @@ func TestLossOtherCycleIsExtra(t *testing.T) {
 	checkLoss(t, r, Result{Lost: 1, Extra: 1, Denominator: 65699, Segments: 1})
 }
 
+// A receiver timestamp less than half a cycle off matches; half a cycle
+// off is the same number in another cycle.
+func TestLossHalfCycleBound(t *testing.T) {
+	half := uint32(1<<15) * G0.TSStep
+	s := seqRun(100, 0, t0, 1)
+	for _, c := range []struct {
+		name string
+		ts   uint32
+		want Result
+		conf int
+	}{
+		{"just inside", half - 1, Result{Denominator: 1, Segments: 1}, 1},
+		{"just inside, earlier", -(half - 1), Result{Denominator: 1, Segments: 1}, 1},
+		{"at half", half, Result{Lost: 1, Extra: 1, Denominator: 1, Segments: 1}, 0},
+		{"at half, earlier", -half, Result{Lost: 1, Extra: 1, Denominator: 1, Segments: 1}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := s[0]
+			p.Timestamp = c.ts
+			r := Compare(s, []Packet{p}, G0)
+			checkLoss(t, r, c.want)
+			if r.Receiver.Conflicts != c.conf {
+				t.Errorf("Receiver.Conflicts %d, want %d", r.Receiver.Conflicts, c.conf)
+			}
+		})
+	}
+}
+
 func TestLossUnestimable(t *testing.T) {
 	r := Compare(unestimable(), unestimable(), G0)
 	if r.Unestimable == "" || r != (Result{Unestimable: r.Unestimable}) {
