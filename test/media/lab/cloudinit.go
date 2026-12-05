@@ -19,8 +19,11 @@ package lab
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
+	"strings"
 
 	labfiles "github.com/thc1006/dra-voip/hack/lab"
 )
@@ -109,6 +112,13 @@ func (l Lab) NetworkConfig(v VM) ([]byte, error) {
 	})
 }
 
+var (
+	userName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	// ed25519Key is one OpenSSH ed25519 public key line, with an optional
+	// comment and no newline.
+	ed25519Key = regexp.MustCompile(`^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [^\n\r]*)?$`)
+)
+
 type writeFile struct {
 	Path        string `json:"path"`
 	Content     string `json:"content"`
@@ -127,6 +137,15 @@ func UserData(in SeedInput, files labfiles.VMFiles) ([]byte, error) {
 	v := in.VM
 	if _, err := VMUUID(v.Name); err != nil {
 		return nil, err
+	}
+	if !userName.MatchString(in.User) {
+		return nil, fmt.Errorf("user name %q is not a plain login name", in.User)
+	}
+	if !ed25519Key.MatchString(in.AuthorizedKey) || !ed25519Key.MatchString(in.HostKeyPublic) {
+		return nil, errors.New("authorized and host public keys must each be one ssh-ed25519 key line")
+	}
+	if !strings.HasPrefix(in.HostKeyPrivate, "-----BEGIN OPENSSH PRIVATE KEY-----\n") {
+		return nil, errors.New("host private key is not an OpenSSH private key")
 	}
 	wf := []writeFile{
 		{"/etc/dravoip/versions.env", string(in.Versions.Env()), "root:root", "0644"},

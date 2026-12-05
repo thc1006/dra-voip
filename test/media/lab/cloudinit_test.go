@@ -210,3 +210,43 @@ func TestUserData(t *testing.T) {
 		}
 	}
 }
+
+func TestUserDataNoHTMLEscape(t *testing.T) {
+	files, err := labfiles.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := UserData(seedInput(t, "ua-2"), files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `b3Blbn<&>`) || strings.Contains(string(b), `\u003c`) || strings.Contains(string(b), `\u0026`) {
+		t.Errorf("user data escapes < or &:\n%s", b)
+	}
+}
+
+func TestUserDataRejects(t *testing.T) {
+	files, err := labfiles.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, set := range map[string]func(*SeedInput){
+		"RSA authorized key":  func(in *SeedInput) { in.AuthorizedKey = "ssh-rsa AAAAB3Nza lab" },
+		"empty key":           func(in *SeedInput) { in.AuthorizedKey = "" },
+		"PEM host key":        func(in *SeedInput) { in.HostKeyPrivate = "-----BEGIN PRIVATE KEY-----\nx\n" },
+		"RSA host public key": func(in *SeedInput) { in.HostKeyPublic = "ssh-rsa AAAAB3Nza root@cp" },
+		"user with a space":   func(in *SeedInput) { in.User = "dra voip" },
+		"two authorized keys": func(in *SeedInput) { in.AuthorizedKey += "\nssh-rsa AAAAB3Nza evil" },
+		"newline in host key": func(in *SeedInput) { in.HostKeyPublic += "\nssh-ed25519 AAAAC3Nza other" },
+		"CR in key":           func(in *SeedInput) { in.AuthorizedKey += "\r" },
+		"key without base64":  func(in *SeedInput) { in.AuthorizedKey = "ssh-ed25519 lab!" },
+		"key type only":       func(in *SeedInput) { in.HostKeyPublic = "ssh-ed25519 " },
+		"no user":             func(in *SeedInput) { in.User = "" },
+	} {
+		in := seedInput(t, "cp")
+		set(&in)
+		if _, err := UserData(in, files); err == nil {
+			t.Errorf("%s did not fail", name)
+		}
+	}
+}
