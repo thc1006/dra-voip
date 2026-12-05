@@ -126,6 +126,30 @@ func TestWaitCallEndBye(t *testing.T) {
 	}
 }
 
+func TestWaitCallEndThisBye(t *testing.T) {
+	p := newPcapFile(t)
+	inv, bye := "INVITE sip:ua-b@10.77.10.22 SIP/2.0", "BYE sip:ua-b@10.77.10.22 SIP/2.0"
+	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	// None of these answers the caller's BYE: one comes before the BYE, one
+	// is of another call, one has another CSeq. Nor do the rejections of
+	// another call's INVITE and of a re-INVITE end the call.
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "2 BYE", "c1", "ua-a", ""))
+	p.udp(sipA, sipKam, sipMsg(bye, "2 BYE", "c1", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "2 BYE", "c2", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c2", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 488 Not Acceptable Here", "5 INVITE", "c1", "ua-a", ""))
+	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 300*time.Millisecond), "no 200 for the BYE")
+
+	// The BYE is retransmitted, then answered.
+	p.udp(sipA, sipKam, sipMsg(bye, "2 BYE", "c1", "ua-a", ""))
+	p.byeOK()
+	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestWaitCallEndRejected(t *testing.T) {
 	p := newPcapFile(t)
 	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))

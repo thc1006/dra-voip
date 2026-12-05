@@ -87,10 +87,13 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	}
 
 	var offer, calleeAnswer, answer, byeOK, failure, early *sipPacket
+	byes := map[uint32]bool{} // CSeq numbers of the caller's BYEs
 	for i := range call {
 		p := &call[i]
 		m, toCaller := p.m, p.dst == callerSIP
 		switch {
+		case m.IsRequest && m.Method == "BYE" && p.src == callerSIP:
+			byes[m.CSeqNum] = true
 		case m.IsRequest && m.Method == "INVITE" && p.dst.Addr() == callee.IP && offer == nil:
 			offer = p
 		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2 && p.src.Addr() == callee.IP && calleeAnswer == nil:
@@ -98,7 +101,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		case !toCaller || m.IsRequest:
 		case m.CSeqMethod == "INVITE" && m.Status == 200 && answer == nil:
 			answer = p
-		case m.CSeqMethod == "BYE" && m.Status == 200:
+		case m.CSeqMethod == "BYE" && m.Status == 200 && byes[m.CSeqNum]:
 			byeOK = p
 		case m.CSeqMethod == "INVITE" && m.Status >= 300 && failure == nil:
 			failure = p
@@ -110,6 +113,10 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var unparsedErr error
 	if unparsed > 0 {
 		unparsedErr = fmt.Errorf("SIP datagrams that did not parse: %d", unparsed)
+	}
+	byeMsg := "no 200 for the caller's BYE"
+	if len(byes) == 0 {
+		byeMsg = "no BYE from the caller"
 	}
 	var userErr error
 	if invite.m.FromUser != c.Caller {
@@ -126,7 +133,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		{Name: sipCheckNames[2], Err: offerErr},
 		{Name: sipCheckNames[3], Err: calleeErr},
 		{Name: sipCheckNames[4], Err: answerErr},
-		{Name: sipCheckNames[5], Err: present(byeOK, "no 200 for the caller's BYE")},
+		{Name: sipCheckNames[5], Err: present(byeOK, byeMsg)},
 		{Name: sipCheckNames[6], Err: errors.Join(absent(failure, "the caller got %d to its INVITE"), unparsedErr)},
 		{Name: sipCheckNames[7], Err: errors.Join(absent(early, "the caller got a %d with a body"), unparsedErr)},
 	}

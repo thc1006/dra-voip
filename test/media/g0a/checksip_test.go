@@ -47,6 +47,12 @@ const (
 	stepInviteB
 	stepOKFromB
 	stepOKToA
+	stepAck
+	stepAckB
+	stepBye
+	stepByeB
+	stepByeOKFromB
+	stepByeOKToA
 )
 
 // sipSteps is ua-a calling ua-b through Kamailio with relay-1 in the media
@@ -191,6 +197,19 @@ func TestCheckSIPNoInvite(t *testing.T) {
 func TestCheckSIPNoByeResponse(t *testing.T) {
 	_, f := checkSIP(t, sipSteps()[:len(sipSteps())-1])
 	wantFailed(t, f, "sip bye answered")
+}
+
+func TestCheckSIPByeOfThisCall(t *testing.T) {
+	_, f := checkSIP(t, slices.Delete(sipSteps(), stepBye, stepBye+1))
+	wantFailed(t, f, "sip bye answered", "no BYE from the caller")
+	s := sipSteps()
+	s[stepByeOKToA].msg = sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", "")
+	_, f = checkSIP(t, s)
+	wantFailed(t, f, "sip bye answered", "no 200 for the caller's BYE")
+	// A retransmitted BYE.
+	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepByeB, sipSteps()[stepBye])); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
 }
 
 func TestCheckSIPRejected(t *testing.T) {

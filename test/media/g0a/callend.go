@@ -31,12 +31,17 @@ import (
 var readUDPFrom = capture.ReadUDPFrom
 
 // WaitCallEnd follows a capture that is still being written until caller
-// receives the 200 for its BYE. pjsua's log is not flushed during the call,
-// so the capture is what shows the end. A final response of 300 or more to
-// the caller's INVITE ends the wait early with an error.
+// receives the 200 for its BYE: a response with the Call-ID of the caller's
+// first INVITE and the CSeq of a BYE the caller was seen to send. pjsua's
+// log is not flushed during the call, so the capture is what shows the end.
+// A final response of 300 or more to that INVITE ends the wait early with
+// an error.
 func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error {
 	var next int64
 	var rejected error
+	var callID string
+	var inviteCSeq uint32
+	byes := map[uint32]bool{}
 	err := poll(ctx, timeout, func() (bool, error) {
 		udps, _, n, err := readUDPFrom(pcap, next)
 		if errors.Is(err, capture.ErrNoDataYet) {
@@ -47,17 +52,24 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeou
 		}
 		next = n
 		for _, u := range udps {
-			if u.Dst != caller {
+			if u.Src != caller && u.Dst != caller {
 				continue
 			}
 			m, err := sipmsg.Parse(u.Payload)
-			if err != nil || m.IsRequest {
+			if err != nil {
 				continue
 			}
+			sent := u.Src == caller && m.IsRequest
 			switch {
-			case m.CSeqMethod == "BYE" && m.Status == 200:
+			case sent && m.Method == "INVITE" && callID == "":
+				callID, inviteCSeq = m.CallID, m.CSeqNum
+			case callID == "" || m.CallID != callID:
+			case sent && m.Method == "BYE":
+				byes[m.CSeqNum] = true
+			case u.Dst != caller || m.IsRequest:
+			case m.CSeqMethod == "BYE" && byes[m.CSeqNum] && m.Status == 200:
 				return true, nil
-			case m.CSeqMethod == "INVITE" && m.Status >= 300:
+			case m.CSeqMethod == "INVITE" && m.CSeqNum == inviteCSeq && m.Status >= 300:
 				rejected = fmt.Errorf("%s: the INVITE got %d", caller, m.Status)
 				return true, nil
 			}
