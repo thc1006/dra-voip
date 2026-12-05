@@ -17,6 +17,7 @@ limitations under the License.
 package lab
 
 import (
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -52,6 +53,8 @@ func cleanNFT(t *testing.T) NFTResidueInput {
 		Tables:        []string{"table ip libvirt_network", "table ip6 libvirt_network", "table inet host_firewall"},
 		LibvirtTables: map[string][]byte{"ip": []byte(emptyIP), "ip6": []byte(emptyIP6)},
 		Template:      string(tmpl),
+		LabNames:      []string{"lab-media", "lab-mgmt", "lm-ua-1", "lg-ua-1", "lg-worker-a"},
+		LabCIDRs:      []netip.Prefix{netip.MustParsePrefix("10.77.0.0/24"), netip.MustParsePrefix("10.78.0.0/24")},
 	}
 }
 
@@ -100,13 +103,36 @@ func TestResidueTablesGone(t *testing.T) {
 }
 
 func TestResidueOtherNetworkActive(t *testing.T) {
-	in := cleanNFT(t)
-	in.ActiveNetworks = []string{"default"}
-	in.LibvirtTables["ip"] = []byte(strings.Replace(emptyIP, "chain guest_output {\n",
-		"chain guest_output {\n\t\tiifname \"virbr0\" ip saddr 192.168.122.0/24 counter accept\n", 1))
-	r := CheckNFTResidue(in)
-	if len(r.Violations) != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "not compared") }) {
-		t.Errorf("violations %q, notes %q; want only a note that the tables are not compared", r.Violations, r.Notes)
+	withRule := func(rule string) NFTResidueInput {
+		in := cleanNFT(t)
+		in.ActiveNetworks = []string{"default"}
+		in.LibvirtTables["ip"] = []byte(strings.Replace(emptyIP, "chain guest_output {\n",
+			"chain guest_output {\n\t\tiifname \"virbr0\" ip saddr 192.168.122.0/24 counter accept\n\t\t"+rule+"\n", 1))
+		return in
+	}
+	for rule, bad := range map[string]bool{
+		`oifname "virbr0" ip daddr 192.168.122.0/24 counter accept`: false,
+		`oifname "lm-ua-1" counter accept`:                          true,
+		`iifname { "virbr0", "lg-worker-a" } counter accept`:        true,
+		`ip daddr 10.78.0.5 counter accept`:                         true,
+		`ip daddr 10.77.0.0/25 counter accept`:                      true,
+		`ip daddr 10.77.0.1-10.77.0.9 counter accept`:               true,
+		`ip daddr 110.77.0.1 counter accept`:                        false,
+		`ip daddr 10.0.0.0/8 counter accept`:                        false,
+		`ip daddr 10.77.0.0/16 counter accept`:                      false,
+		`oifname "lm-ua-10" counter accept`:                         false,
+		`oifname "xlm-ua-1" counter accept`:                         false,
+		`oifname "lm-ua-*" counter accept`:                          true,
+		`oifname "lm-*" counter accept`:                             true,
+		`oifname "virbr*" counter accept`:                           false,
+		`counter accept comment "lm-ua-1:spoof"`:                    true,
+		`oifname "lm-ua-1.100" counter accept`:                      true,
+		`ip daddr & 255.255.255.0 == 10.77.0.0 accept`:              true,
+	} {
+		r := CheckNFTResidue(withRule(rule))
+		if got := len(r.Violations) != 0; got != bad {
+			t.Errorf("%s: violations %q; want violation %v", rule, r.Violations, bad)
+		}
 	}
 }
 
@@ -138,5 +164,64 @@ func TestResidueTablesForm(t *testing.T) {
 		if r := CheckNFTResidue(in); len(r.Violations) != 1 || !strings.Contains(r.Violations[0], line) {
 			t.Errorf("%q: violations %q; want one naming the line", line, r.Violations)
 		}
+	}
+}
+
+func TestResidueNoLabNames(t *testing.T) {
+	for name, change := range map[string]func(*NFTResidueInput){
+		"no names":        func(in *NFTResidueInput) { in.LabNames = nil },
+		"no CIDRs":        func(in *NFTResidueInput) { in.LabCIDRs = nil },
+		"blank name":      func(in *NFTResidueInput) { in.LabNames = append(in.LabNames, "") },
+		"name with a dot": func(in *NFTResidueInput) { in.LabNames = append(in.LabNames, "br.lab") },
+		"wildcard name":   func(in *NFTResidueInput) { in.LabNames = append(in.LabNames, "lm-*") },
+		"zero CIDR":       func(in *NFTResidueInput) { in.LabCIDRs = append(in.LabCIDRs, netip.Prefix{}) },
+		"33-bit CIDR": func(in *NFTResidueInput) {
+			in.LabCIDRs = append(in.LabCIDRs, netip.PrefixFrom(netip.MustParseAddr("10.77.0.0"), 33))
+		},
+		"name with +": func(in *NFTResidueInput) { in.LabNames = append(in.LabNames, "lm+1") },
+		"IPv6 CIDR":   func(in *NFTResidueInput) { in.LabCIDRs = append(in.LabCIDRs, netip.MustParsePrefix("2001:db8::/64")) },
+	} {
+		in := cleanNFT(t)
+		change(&in)
+		if r := CheckNFTResidue(in); len(r.Violations) != 1 {
+			t.Errorf("%s: violations %q; want one", name, r.Violations)
+		}
+	}
+}
+
+func TestMentionsLab(t *testing.T) {
+	in := cleanNFT(t)
+	for line, want := range map[string]string{
+		"-A LIBVIRT_FWO -i lg-worker-a+ -j REJECT":  "lg-worker-a+",
+		"-A LIBVIRT_FWO -i lg-+ -j REJECT":          "lg-+",
+		"-A LIBVIRT_FWI -d 10.77.0.0/255.255.255.0": "10.77.0.0/255.255.255.0",
+		"-A LIBVIRT_FWI -d 10.0.0.0/255.0.0.0":      "",
+		"-A LIBVIRT_FWI -d 10.77.0.5/33":            "",
+		`counter accept comment "a * b + c"`:        "",
+		`oifname "lab-mgmt" accept`:                 "lab-mgmt",
+		"-A LIBVIRT_FWI -d 10.77.0.0/255.0.0.0":     "",
+		`oifname "lm-ua" accept`:                    "",
+		`oifname "x_lm-ua-1" accept`:                "",
+		"-A LIBVIRT_FWI -d 10.77.0.0/255.255.0.255": "",
+	} {
+		if got := mentionsLab(line, in.LabNames, in.LabCIDRs); got != want {
+			t.Errorf("mentionsLab(%q) = %q; want %q", line, got, want)
+		}
+	}
+}
+
+func TestResidueLabNameForms(t *testing.T) {
+	in := cleanNFT(t)
+	in.LabNames = append(in.LabNames, "lm_ua_9", "LM-UA-8")
+	if r := CheckNFTResidue(in); len(r.Violations) != 0 {
+		t.Errorf("_ and upper case: violations %q; want none", r.Violations)
+	}
+	// An invalid name is reported once and not matched: x+ would equal the
+	// word x+ in the rule below.
+	in.LabNames = append(in.LabNames, "x+")
+	in.ActiveNetworks = []string{"default"}
+	in.LibvirtTables["ip"] = []byte(strings.Replace(emptyIP, "chain guest_output {\n", "chain guest_output {\n\t\toifname \"x+\" accept\n", 1))
+	if r := CheckNFTResidue(in); len(r.Violations) != 1 {
+		t.Errorf("invalid name: violations %q; want only the one about the name", r.Violations)
 	}
 }
