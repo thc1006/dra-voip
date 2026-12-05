@@ -215,6 +215,33 @@ func TestOutFlag(t *testing.T) {
 	}
 }
 
+func TestHelpAndSize(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := cli([]string{"-h"}, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "usage: issue-facts -out DIR") {
+		t.Errorf("-h: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+	in, err := os.ReadFile(failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The limit is written out here, so that the test also holds maxSize.
+	// Spaces after the object keep the file a valid run.json.
+	for size, want := range map[int]string{4 << 20: "", 4<<20 + 1: "too large"} {
+		path := filepath.Join(t.TempDir(), "run.json")
+		if err := os.WriteFile(path, append(bytes.Clone(in), bytes.Repeat([]byte(" "), size-len(in))...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		_, err := run([]string{"-out", dir, "-acceptance", acceptance, path})
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%d bytes: err = %v", size, err)
+		}
+		if names, _ := os.ReadDir(dir); (len(names) == 1) != (want == "") {
+			t.Errorf("%d bytes: wrote %v", size, names)
+		}
+	}
+}
+
 func TestNoNetwork(t *testing.T) {
 	out, err := exec.Command("go", "list", "-deps", ".").Output()
 	if err != nil {

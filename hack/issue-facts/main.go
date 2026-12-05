@@ -26,6 +26,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,19 +41,31 @@ import (
 
 const usage = "usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON"
 
+// maxSize bounds a run.json. It holds the IDs and hashes of the evidence,
+// not the evidence, and the fixtures, with at most one call each, are
+// under 18 KB. A file over maxSize is likely the wrong one, such as a pcap.
+const maxSize = 4 << 20
+
 // openDraft creates the draft and never overwrites one. A test replaces it
 // to make the write or the close fail.
 var openDraft = func(path string) (io.WriteCloser, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 }
 
-func main() {
-	path, err := run(os.Args[1:])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "issue-facts:", err)
-		os.Exit(1)
+func main() { os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func cli(args []string, stdout, stderr io.Writer) int {
+	path, err := run(args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		_, _ = fmt.Fprintln(stdout, usage)
+		return 0
+	case err != nil:
+		_, _ = fmt.Fprintln(stderr, "issue-facts:", err)
+		return 1
 	}
-	fmt.Println(path)
+	_, _ = fmt.Fprintln(stdout, path)
+	return 0
 }
 
 // run drafts the facts of the run.json in args and returns the path of
@@ -112,7 +125,14 @@ func read(path string) (runjson.Run, error) {
 		return runjson.Run{}, err
 	}
 	defer func() { _ = f.Close() }() // read only
-	r, err := runjson.Decode(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	if len(data) > maxSize {
+		return runjson.Run{}, fmt.Errorf("%s is over %d bytes, too large for a run.json", path, maxSize)
+	}
+	r, err := runjson.Decode(bytes.NewReader(data))
 	if err != nil {
 		return runjson.Run{}, fmt.Errorf("%s: %w", path, err)
 	}
