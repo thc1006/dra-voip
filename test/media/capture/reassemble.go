@@ -26,6 +26,9 @@ import (
 // fragTimeout is the Linux default of net.ipv4.ipfrag_time.
 const fragTimeout = 30 * time.Second
 
+// fragMaxDist is the Linux default of net.ipv4.ipfrag_max_dist.
+const fragMaxDist = 64
+
 // fragKey groups the fragments of one datagram. The interface is part of it,
 // so that copies seen on two interfaces of an "any" capture stay apart.
 type fragKey struct {
@@ -33,6 +36,18 @@ type fragKey struct {
 	proto               uint8
 	id                  uint16
 	ifIndex, captureIfc int
+}
+
+// peer is k without protocol and IP id. Linux counts fragments per source
+// (inet_peer); the destination stands in for the receiving host.
+func (k fragKey) peer() fragKey {
+	k.proto, k.id = 0, 0
+	return k
+}
+
+type fragPeer struct {
+	seen   int // fragments added
+	groups int // datagrams in progress
 }
 
 type fragPiece struct {
@@ -47,6 +62,7 @@ type fragGroup struct {
 	pieces []fragPiece
 	n      int // fragments seen
 	first  time.Time
+	seen   int // the peer's count at the last fragment
 }
 
 // reassembler collects IPv4 fragments within one read. The capture stands in
@@ -54,31 +70,46 @@ type fragGroup struct {
 // (net/ipv4/ip_fragment.c), after cutting a fragment with MF to a multiple of
 // 8 bytes as Linux does: on an overlap other than a fragment inside an
 // earlier one, which is ignored whatever its bytes; on an empty fragment; on
-// a second end or data past the end; past 64 KiB; and 30 s after the first
-// fragment. Unlike Linux, a fragment inside two adjacent earlier ones counts
+// a second end or data past the end; past 64 KiB; 30 s after the first
+// fragment; and when more than 64 fragments from the peer came since the
+// last one. Unlike Linux, a fragment inside two adjacent earlier ones counts
 // as an overlap, not a duplicate.
 type reassembler struct {
 	groups map[fragKey]*fragGroup
+	peers  map[fragKey]*fragPeer
 	lost   int // fragments of datagrams given up
 }
 
-func newReassembler() *reassembler { return &reassembler{groups: map[fragKey]*fragGroup{}} }
+func newReassembler() *reassembler {
+	return &reassembler{groups: map[fragKey]*fragGroup{}, peers: map[fragKey]*fragPeer{}}
+}
 
 // add takes a fragment seen at at, with ip cut to its total length, and
 // returns the whole IPv4 packet once every byte from 0 to the total length is
 // there.
 func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc int) []byte {
-	k := fragKey{[4]byte(ip[12:16]), [4]byte(ip[16:20]), ip[9], binary.BigEndian.Uint16(ip[4:6]), ifIndex, captureIfc}
-	g := r.groups[k]
-	if g != nil && at.Sub(g.first) > fragTimeout {
-		r.giveUp(k)
-		g = nil
+	k := r.key(ip, ifIndex, captureIfc)
+	pr := r.peers[k.peer()]
+	if pr == nil {
+		pr = &fragPeer{}
+		r.peers[k.peer()] = pr
 	}
+	pr.seen++
+	g := r.groups[k]
 	if g == nil {
+		pr.groups++
+	}
+	// Linux starts a datagram over 30 s after its first fragment, and when
+	// more than fragMaxDist fragments from the peer came since its last one.
+	if g == nil || at.Sub(g.first) > fragTimeout || pr.seen-g.seen > fragMaxDist {
+		if g != nil {
+			r.lost += g.n
+		}
 		g = &fragGroup{total: -1, first: at}
 		r.groups[k] = g
 	}
 	g.n++
+	g.seen = pr.seen
 	fo := binary.BigEndian.Uint16(ip[6:8])
 	p := fragPiece{int(fo&0x1fff) * 8, bytes.Clone(ip[ihl:])}
 	end, last := p.off+len(p.data), fo&0x2000 == 0
@@ -124,7 +155,7 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 		r.giveUp(k)
 		return nil
 	}
-	delete(r.groups, k)
+	r.remove(k)
 	whole := append(g.header, make([]byte, g.total)...)
 	for _, q := range g.pieces {
 		copy(whole[len(g.header)+q.off:], q.data)
@@ -134,9 +165,41 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 	return whole
 }
 
+func (r *reassembler) key(ip []byte, ifIndex, captureIfc int) fragKey {
+	return fragKey{[4]byte(ip[12:16]), [4]byte(ip[16:20]), ip[9], binary.BigEndian.Uint16(ip[4:6]), ifIndex, captureIfc}
+}
+
+// cut takes a fragment whose header the capture holds but not all its data.
+// The receiver had it whole, so it moves its peer's count and its
+// datagram's last one, or starts that datagram over if too far behind; its
+// bytes cannot be kept. A datagram past fragTimeout is the next add's.
+func (r *reassembler) cut(ip []byte, ifIndex, captureIfc int) {
+	k := r.key(ip, ifIndex, captureIfc)
+	pr := r.peers[k.peer()]
+	if pr == nil {
+		return // no datagram in progress for the count to decide
+	}
+	pr.seen++
+	if g := r.groups[k]; g != nil {
+		if pr.seen-g.seen > fragMaxDist {
+			r.giveUp(k)
+			return
+		}
+		g.seen = pr.seen
+	}
+}
+
 func (r *reassembler) giveUp(k fragKey) {
 	r.lost += r.groups[k].n
+	r.remove(k)
+}
+
+func (r *reassembler) remove(k fragKey) {
 	delete(r.groups, k)
+	pr := r.peers[k.peer()]
+	if pr.groups--; pr.groups == 0 {
+		delete(r.peers, k.peer())
+	}
 }
 
 // unreturned counts the fragments of datagrams given up or not complete.

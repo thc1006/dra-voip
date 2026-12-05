@@ -251,6 +251,7 @@ func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopack
 		switch {
 		case tl > len(ip):
 			st.Truncated++
+			re.cut(ip, ifindex, capIf)
 		case tl < ihl:
 			st.FragmentsDropped++
 		default:
