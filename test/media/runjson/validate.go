@@ -1,0 +1,137 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package runjson
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+var (
+	purposes     = []string{"smoke", "calibration", "baseline", "robustness", "formal"}
+	environments = []string{"g0a-podman", "g0a-docker", "g0b", "lab", "kind"}
+)
+
+// enums maps each enum type to its values.
+var enums = map[reflect.Type][]string{
+	reflect.TypeFor[Purpose]():     purposes,
+	reflect.TypeFor[Environment](): environments,
+}
+
+// formats maps each string type with a fixed format to its pattern.
+var formats = map[reflect.Type]*regexp.Regexp{
+	reflect.TypeFor[RunID](): regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`),
+}
+
+// checker collects the rules a run breaks.
+type checker struct{ errs []error }
+
+func (c *checker) add(path, format string, args ...any) {
+	c.errs = append(c.errs, &fieldError{path, fmt.Sprintf(format, args...)})
+}
+
+// Validate reports every rule r breaks, each error starting with its JSON
+// path.
+func (r Run) Validate() error {
+	c := &checker{}
+	c.value("", reflect.ValueOf(r), false)
+	if r.SchemaVersion != SchemaVersion {
+		c.add("schemaVersion", "is %d, want %d", r.SchemaVersion, SchemaVersion)
+	}
+	c.identity(&r)
+	return errors.Join(c.errs...)
+}
+
+// value checks the times, enums and formats in v and below it.
+func (c *checker) value(path string, v reflect.Value, optional bool) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			c.value(path, v.Elem(), false)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			c.value(index(path, i), v.Index(i), false)
+		}
+	case reflect.Struct:
+		if t, ok := v.Interface().(time.Time); ok {
+			switch {
+			case t.IsZero():
+				if !optional {
+					c.add(path, "is required")
+				}
+			case t.Location() != time.UTC:
+				c.add(path, "must be in UTC and end in Z, not %s", t.Format("-07:00"))
+			}
+			return
+		}
+		for f := range v.Type().Fields() {
+			name, opt := jsonField(f)
+			c.value(join(path, name), v.FieldByIndex(f.Index), opt)
+		}
+	case reflect.String:
+		s := v.String()
+		re, isFormat := formats[v.Type()]
+		values, isEnum := enums[v.Type()]
+		switch {
+		case s == "":
+			if !optional && (isFormat || isEnum) {
+				c.add(path, "is required")
+			}
+		case isFormat && !re.MatchString(s):
+			c.add(path, "%q does not match %s", s, re)
+		case isEnum && !slices.Contains(values, s):
+			c.add(path, "%q is not one of %s", s, strings.Join(values, ", "))
+		}
+	}
+}
+
+// g0 reports whether r ran in a G0 environment.
+func (r *Run) g0() bool {
+	return r.Environment == "g0a-podman" || r.Environment == "g0a-docker" || r.Environment == "g0b"
+}
+
+func (c *checker) identity(r *Run) {
+	switch {
+	case r.Purpose == "formal" && r.g0():
+		// G0 results are baseline evidence and set no case verdict.
+		c.add("environment", "a formal run is not in a G0 environment")
+	case r.Purpose == "robustness" && r.Environment != "g0b":
+		c.add("environment", "robustness runs are only in g0b")
+	case !r.g0() && (r.Purpose == "baseline" || r.Purpose == "calibration"):
+		c.add("purpose", "%s runs are G0 work, not for %s", r.Purpose, r.Environment)
+	}
+	if r.Purpose == "calibration" || r.Purpose == "smoke" {
+		if r.Attempt < 1 {
+			c.add("attempt", "is %d, want at least 1", r.Attempt)
+		}
+	} else if r.Attempt < 1 || r.Attempt > 3 {
+		c.add("attempt", "is %d, want 1 to 3", r.Attempt)
+	}
+	if r.End.Before(r.Start) {
+		c.add("end", "is before start")
+	}
+	// The ID is made first: G0b then waits for the clocks before it starts.
+	if at := r.Start.UTC().Format("20060102T150405Z"); formats[reflect.TypeFor[RunID]()].MatchString(string(r.RunID)) && string(r.RunID[:16]) > at {
+		c.add("runID", "is later than the start time, %s", at)
+	}
+}

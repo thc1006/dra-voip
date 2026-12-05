@@ -38,16 +38,26 @@ import (
 // SchemaVersion is the only version Decode accepts and Encode writes.
 const SchemaVersion = 1
 
+// RunID is the UTC time the ID was made, to the second, and four random
+// hex digits. That time is not later than Start.
+type RunID string
+
+// Purpose says why a run was made.
+type Purpose string
+
+// Environment is where a run ran.
+type Environment string
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
 	CaseID        string `json:"caseID"`
 	Variant       string `json:"variant,omitempty"`
-	RunID         string `json:"runID"`
+	RunID         RunID  `json:"runID"`
 	// Attempt counts the runs of the case, from 1.
-	Attempt     int    `json:"attempt"`
-	Purpose     string `json:"purpose"`
-	Environment string `json:"environment"`
+	Attempt     int         `json:"attempt"`
+	Purpose     Purpose     `json:"purpose"`
+	Environment Environment `json:"environment"`
 	// Start is when the run began. The run ID is made before that.
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
@@ -68,14 +78,6 @@ func index(path string, i int) string { return fmt.Sprintf("%s[%d]", path, i) }
 func jsonField(f reflect.StructField) (string, bool) {
 	name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
 	return name, opts == "omitempty" || opts == "omitzero"
-}
-
-// Validate reports every rule r breaks.
-func (r Run) Validate() error {
-	if r.SchemaVersion != SchemaVersion {
-		return &fieldError{"schemaVersion", fmt.Sprintf("is %d, want %d", r.SchemaVersion, SchemaVersion)}
-	}
-	return nil
 }
 
 // Decode reads one run.json and validates it. Keys are checked in the raw

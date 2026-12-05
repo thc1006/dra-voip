@@ -45,6 +45,16 @@ func readFile(t *testing.T, path string) []byte {
 	return data
 }
 
+// fixture decodes testdata/NAME.json.
+func fixture(t *testing.T, name string) Run {
+	t.Helper()
+	r, err := Decode(bytes.NewReader(readFile(t, "testdata/"+name+".json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func TestRoundTripFixtures(t *testing.T) {
 	for _, path := range fixtures(t) {
 		data := readFile(t, path)
@@ -103,10 +113,7 @@ func TestRequiredFields(t *testing.T) {
 }
 
 func TestEncodeInvalid(t *testing.T) {
-	r, err := Decode(bytes.NewReader(readFile(t, "testdata/g0a-smoke.json")))
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := fixture(t, "g0a-smoke")
 	r.SchemaVersion = 99
 	var out bytes.Buffer
 	if err := r.Encode(&out); err == nil || out.Len() > 0 {
