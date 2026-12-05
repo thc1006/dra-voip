@@ -150,6 +150,20 @@
       "path": "sbom/rtpengine.spdx.json",
       "sha256": "db8d9624303c7390dbfd3d22d89479b323ad5450bcecbfcd60c430d79b220556",
       "bytes": 120533
+    },
+    {
+      "id": "bridge-pcap",
+      "kind": "pcap",
+      "path": "capture/bridge.pcap",
+      "sha256": "5e6d497be8f84d5eff0eb4a72185eee47f4d1cc44740660cef47d40d53251268",
+      "bytes": 1904332
+    },
+    {
+      "id": "bridge-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/bridge.stderr",
+      "sha256": "a1ed606932ed0e19c07b233dd2785c16e821661319718dddfa9667d6e7562657",
+      "bytes": 161
     }
   ],
   "uas": [
@@ -300,5 +314,36 @@
         "value": "1"
       }
     ]
-  }
+  },
+  "captures": [
+    {
+      "id": "bridge",
+      "host": "g0a-host",
+      "netns": "rootless-netns",
+      "interface": "podman1",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "start": "2026-12-04T15:00:00.25Z",
+      "end": "2026-12-04T15:01:10.75Z",
+      "stderr": "tcpdump: listening on podman1, link-type EN10MB, snapshot length 262144 bytes\n6012 packets captured\n6012 packets received by filter\n0 packets dropped by kernel\n",
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "promisc": [
+        {
+          "at": "2026-12-04T15:00:00.25Z",
+          "on": true
+        },
+        {
+          "at": "2026-12-04T15:01:10.75Z",
+          "on": true
+        }
+      ],
+      "pcap": "bridge-pcap",
+      "stderrFile": "bridge-stderr"
+    }
+  ]
 }

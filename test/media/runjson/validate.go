@@ -137,6 +137,7 @@ func (r Run) Validate() error {
 	c.toolsAndKernels(&r)
 	c.platform(&r)
 	c.kamailio(&r)
+	c.captures(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -550,21 +551,27 @@ func (c *checker) inputs(r *Run) {
 	}
 }
 
-// files checks the evidence files and that no two of them share an ID.
+// files checks the evidence files and that no two files or captures
+// share an ID.
 func (c *checker) files(r *Run) {
 	seen, paths := map[ID]bool{}, map[RelPath]bool{}
+	id := func(path string, id ID) {
+		if dup(seen, id) {
+			c.add(path, "%s is used twice", id)
+		}
+	}
 	for i, f := range r.Files {
 		p := index("files", i)
-		if seen[f.ID] {
-			c.add(join(p, "id"), "%s is used twice", f.ID)
-		}
-		seen[f.ID] = true
+		id(join(p, "id"), f.ID)
 		if dup(paths, f.Path) {
 			c.add(join(p, "path"), "%s is listed twice", f.Path)
 		}
 		if f.Bytes < 0 {
 			c.add(join(p, "bytes"), "is negative")
 		}
+	}
+	for i, cp := range r.Captures {
+		id(join(index("captures", i), "id"), cp.ID)
 	}
 }
 
@@ -814,5 +821,64 @@ func (c *checker) kamailio(r *Run) {
 	}
 	if len(k.CfgReads) != len(want) {
 		c.add("kamailio.cfgReads", "has %d reads, want %d", len(k.CfgReads), len(want))
+	}
+}
+
+// g0a reports whether r ran in G0a, whose single capture point is the
+// bridge.
+func (r *Run) g0a() bool { return r.Environment == "g0a-podman" || r.Environment == "g0a-docker" }
+
+// hosts returns the hosts in build.kernels.
+func (r *Run) hosts() map[Name]bool {
+	return setOf(r.Build.Kernels, func(k Kernel) Name { return k.Host })
+}
+
+// captures checks the capture points.
+func (c *checker) captures(r *Run) {
+	if len(r.Captures) == 0 && r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
+		c.add("captures", "is required in %s", r.Environment)
+	}
+	hosts := r.hosts()
+	for i, cp := range r.Captures {
+		p := index("captures", i)
+		if !hosts[cp.Host] {
+			c.add(join(p, "host"), "%s is not a host in build.kernels", cp.Host)
+		}
+		switch sum := fmt.Sprintf("%x", sha256.Sum256([]byte(cp.Filter))); {
+		case cp.Filter == "" && cp.FilterSHA256 != "":
+			c.add(join(p, "filterSHA256"), "is set, but there is no filter")
+		case cp.Filter != "" && string(cp.FilterSHA256) != sum:
+			c.add(join(p, "filterSHA256"), "is not the SHA-256 of filter")
+		}
+		for _, f := range []struct{ name, v string }{
+			{"netns", cp.Netns}, {"interface", cp.Interface}, {"linkType", cp.LinkType}, {"tcpdump", cp.Tcpdump}, {"libpcap", cp.Libpcap},
+		} {
+			if f.v == "" {
+				c.add(join(p, f.name), "is required")
+			}
+		}
+		if r.g0() && cp.Filter != "" {
+			c.add(join(p, "filter"), "is set, but G0 captures take no filter")
+		}
+		if cp.Snaplen <= 0 {
+			c.add(join(p, "snaplen"), "is %d, want a positive length", cp.Snaplen)
+		}
+		if cp.End.Before(cp.Start) {
+			c.add(join(p, "end"), "is before start")
+		}
+		for _, f := range []struct {
+			name string
+			n    *int
+		}{{"kernelDrops", cp.KernelDrops}, {"droppedByInterface", cp.DroppedByInterface}} {
+			if f.n != nil && *f.n < 0 {
+				c.add(join(p, f.name), "is negative")
+			}
+		}
+		// Unicast between bridge ports is seen only in promiscuous mode.
+		if r.g0a() && len(cp.Promisc) == 0 {
+			c.add(join(p, "promisc"), "is required on the G0a bridge")
+		}
+		c.fileRef(r, join(p, "pcap"), cp.PCAP, "pcap")
+		c.fileRef(r, join(p, "stderrFile"), cp.StderrFile, "tcpdump-stderr")
 	}
 }

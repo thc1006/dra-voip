@@ -364,6 +364,38 @@ type PjsuaBuild struct {
 	ConfigSiteSHA256  SHA256   `json:"configSiteSHA256"`
 }
 
+// Capture is one tcpdump capture point. Filter is empty in G0;
+// FilterSHA256 is the hash of a filter that is set. KernelDrops is null
+// when tcpdump printed no statistics; DroppedByInterface is null when
+// tcpdump printed no such count, which it leaves out when the count is 0.
+type Capture struct {
+	ID                 ID              `json:"id"`
+	Host               Name            `json:"host"`
+	Netns              string          `json:"netns"`
+	Interface          string          `json:"interface"`
+	LinkType           string          `json:"linkType"`
+	Tcpdump            string          `json:"tcpdump"`
+	Libpcap            string          `json:"libpcap"`
+	Filter             string          `json:"filter"`
+	FilterSHA256       SHA256          `json:"filterSHA256,omitempty"`
+	Snaplen            int             `json:"snaplen"`
+	Start              time.Time       `json:"start"`
+	End                time.Time       `json:"end"`
+	Stderr             string          `json:"stderr"`
+	StatsPrinted       bool            `json:"statsPrinted"`
+	KernelDrops        *int            `json:"kernelDrops"`
+	DroppedByInterface *int            `json:"droppedByInterface"`
+	Promisc            []PromiscSample `json:"promisc,omitempty"`
+	PCAP               ID              `json:"pcap"`
+	StderrFile         ID              `json:"stderrFile"`
+}
+
+// PromiscSample is whether the interface was promiscuous at a time.
+type PromiscSample struct {
+	At time.Time `json:"at"`
+	On bool      `json:"on"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -407,6 +439,7 @@ type Run struct {
 
 	Build    Build     `json:"build"`
 	Kamailio *Kamailio `json:"kamailio,omitempty"`
+	Captures []Capture `json:"captures,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

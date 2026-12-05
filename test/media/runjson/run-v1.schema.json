@@ -32,7 +32,8 @@
     "uas": {"type": "array", "items": {"$ref": "#/$defs/UA"}},
     "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}},
     "build": {"$ref": "#/$defs/Build"},
-    "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]}
+    "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]},
+    "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
@@ -314,6 +315,36 @@
         "conferenceBackend": {"type": "integer"},
         "configSiteSHA256": {"$ref": "#/$defs/SHA256"}
       }
+    },
+    "Capture": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "host", "netns", "interface", "linkType", "tcpdump", "libpcap", "filter", "snaplen", "start", "end", "stderr",
+        "statsPrinted", "kernelDrops", "droppedByInterface", "pcap", "stderrFile"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "host": {"$ref": "#/$defs/Name"},
+        "netns": {"type": "string"},
+        "interface": {"type": "string"},
+        "linkType": {"type": "string"},
+        "tcpdump": {"type": "string"},
+        "libpcap": {"type": "string"},
+        "filter": {"type": "string", "description": "Empty in G0."},
+        "filterSHA256": {"$ref": "#/$defs/SHA256"},
+        "snaplen": {"type": "integer"},
+        "start": {"$ref": "#/$defs/Time"},
+        "end": {"$ref": "#/$defs/Time"},
+        "stderr": {"type": "string"},
+        "statsPrinted": {"type": "boolean"},
+        "kernelDrops": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no statistics."},
+        "droppedByInterface": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no such count, which it leaves out when the count is 0."},
+        "promisc": {"type": "array", "items": {"$ref": "#/$defs/PromiscSample"}},
+        "pcap": {"$ref": "#/$defs/ID"},
+        "stderrFile": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "PromiscSample": {
+      "type": "object", "additionalProperties": false, "required": ["at", "on"],
+      "properties": {"at": {"$ref": "#/$defs/Time"}, "on": {"type": "boolean"}}
     },
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {

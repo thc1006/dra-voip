@@ -128,6 +128,20 @@
       "path": "lab/boot-worker-a.txt",
       "sha256": "fb91539d4aa6b4a73a465f85463e6581bc0a03e87724aef216c3288cef535da3",
       "bytes": 2048
+    },
+    {
+      "id": "tap-lm-ua-1-pcap",
+      "kind": "pcap",
+      "path": "capture/tap-lm-ua-1.pcap",
+      "sha256": "b942ad0b27ae81700b29b2466013f9de8890c4771907784ec68209faa7f31158",
+      "bytes": 1904332
+    },
+    {
+      "id": "tap-lm-ua-1-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tap-lm-ua-1.stderr",
+      "sha256": "24e062fec4e9c836cbf2b89acf4e040ece67a0ec60c75b4da2e583e61ec8ab0b",
+      "bytes": 161
     }
   ],
   "uas": [
@@ -334,5 +348,26 @@
         "value": "1"
       }
     ]
-  }
+  },
+  "captures": [
+    {
+      "id": "tap-lm-ua-1",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lm-ua-1",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "start": "2026-12-05T03:00:00.5Z",
+      "end": "2026-12-05T03:01:30Z",
+      "stderr": "tcpdump: listening on lm-ua-1, link-type EN10MB, snapshot length 262144 bytes\n6012 packets captured\n6012 packets received by filter\n0 packets dropped by kernel\n",
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "tap-lm-ua-1-pcap",
+      "stderrFile": "tap-lm-ua-1-stderr"
+    }
+  ]
 }

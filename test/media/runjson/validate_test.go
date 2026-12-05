@@ -18,6 +18,7 @@ package runjson
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"reflect"
 	"slices"
@@ -723,6 +724,7 @@ func TestHosts(t *testing.T) {
 	checkChanges(t, "g0b-baseline", []change{
 		{"vm ua-1", func(r *Run) { r.Build.Kernels[1].Host = "ua-1" }, "", ""},
 		{"vm name", func(r *Run) { r.Build.Kernels[1].Host = "UA_1" }, "build.kernels[1].host", "match"},
+		{"capture host", func(r *Run) { r.Captures[0].Host = "ua-9" }, "captures[0].host", "build.kernels"},
 	})
 }
 
@@ -794,5 +796,61 @@ func TestVMBoot(t *testing.T) {
 	})
 	checkChanges(t, "kind-formal", []change{
 		{"vm", func(r *Run) { r.Build.Kernels[0].Role, r.Build.Kernels[0].Host = "vm", "node-1" }, "build.kernels[0].role", "kind"},
+	})
+}
+
+func TestCaptureFilter(t *testing.T) {
+	sum := func(s string) SHA256 { return SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(s)))) }
+	checkChanges(t, "g0a-baseline", []change{
+		{"hash without filter", func(r *Run) { r.Captures[0].FilterSHA256 = sum("") }, "captures[0].filterSHA256", "no filter"},
+		{"wrong hash", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("tcp") }, "captures[0].filterSHA256", "filter"},
+		{"filter without hash", func(r *Run) { r.Captures[0].Filter = "udp" }, "captures[0].filterSHA256", "filter"},
+		{"G0 filter", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp") }, "captures[0].filter", "G0"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"G0b filter", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp") }, "captures[0].filter", "G0"},
+	})
+}
+
+func TestCaptureDrops(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"unknown", func(r *Run) { r.Captures[0].KernelDrops = nil }, "", ""},
+		{"negative", func(r *Run) { r.Captures[0].KernelDrops = new(-1) }, "captures[0].kernelDrops", "negative"},
+		{"negative interface", func(r *Run) { r.Captures[0].DroppedByInterface = new(-1) }, "captures[0].droppedByInterface", "negative"},
+	})
+	data := bytes.Replace(readFile(t, "testdata/g0a-baseline.json"), []byte(`"kernelDrops": 0,`), nil, 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "captures[0].kernelDrops: missing") {
+		t.Errorf("without kernelDrops: err = %v", err)
+	}
+}
+
+func TestCapturePromisc(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"podman", func(r *Run) { r.Captures[0].Promisc = nil }, "captures[0].promisc", "required"},
+		{"docker", func(r *Run) { r.Environment, r.Captures[0].Promisc = "g0a-docker", nil }, "captures[0].promisc", "required"},
+	})
+	checkChanges(t, "g0b-baseline", []change{{"g0b", func(r *Run) { r.Captures[0].Promisc = nil }, "", ""}})
+}
+
+func TestCaptureIDs(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"pcap kind", func(r *Run) { r.Captures[0].PCAP = r.Captures[0].StderrFile }, "captures[0].pcap", "want pcap"},
+		{"stderr kind", func(r *Run) { r.Captures[0].StderrFile = r.Captures[0].PCAP }, "captures[0].stderrFile", "want tcpdump-stderr"},
+		{"same as a file", func(r *Run) { r.Captures[0].ID = r.Files[0].ID }, "captures[0].id", "twice"},
+		{"no captures", func(r *Run) { r.Captures = nil }, "captures", "required"},
+	})
+}
+
+func TestCaptureFields(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"snaplen 0", func(r *Run) { r.Captures[0].Snaplen = 0 }, "captures[0].snaplen", "positive"},
+		{"no interface", func(r *Run) { r.Captures[0].Interface = "" }, "captures[0].interface", "required"},
+		{"end before start", func(r *Run) { r.Captures[0].End = r.Captures[0].Start.Add(-1) }, "captures[0].end", "before start"},
+	})
+}
+
+func TestSmokeRunFailedCaptures(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"run failed", func(r *Run) { r.Smoke[0].OK, r.Smoke[0].Error, r.Captures = false, "tcpdump did not start", nil }, "", ""},
 	})
 }

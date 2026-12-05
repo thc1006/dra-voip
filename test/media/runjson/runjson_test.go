@@ -176,3 +176,10 @@ func TestEncodeInvalid(t *testing.T) {
 		t.Errorf("err = %v, wrote %q", err, out.String())
 	}
 }
+
+func TestRejectDuplicateNestedKeys(t *testing.T) {
+	data := bytes.Replace(readFile(t, "testdata/g0a-baseline.json"), []byte(`"kernelDrops": `), []byte(`"kernelDrops": 7, "kernelDrops": `), 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "captures[0].kernelDrops: appears twice") {
+		t.Errorf("err = %v", err)
+	}
+}
