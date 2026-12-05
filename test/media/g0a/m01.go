@@ -213,6 +213,15 @@ func (r *runner) recordImages(ctx context.Context) error {
 	return os.WriteFile(filepath.Join(r.dir, "images.txt"), []byte(b.String()), 0o644)
 }
 
+// sameImage fails unless container name runs the ID ref resolved to.
+func (r *runner) sameImage(ctx context.Context, name, ref string) error {
+	got, err := r.rt.ContainerImage(ctx, name)
+	if err == nil && got != r.images[ref] {
+		err = fmt.Errorf("%s runs image %s, want %s, resolved from %s", name, got, r.images[ref], ref)
+	}
+	return err
+}
+
 // byID is s run by the ID its image resolved to.
 func (r *runner) byID(s containers.Spec) containers.Spec {
 	s.Image = r.images[s.Image]
@@ -227,7 +236,11 @@ func (r *runner) start(ctx context.Context, s containers.Spec) error {
 	}
 	r.containers = append(r.containers, s.Name)
 	r.live++
-	return r.step("start "+s.Name, r.rt.Start(ctx, r.byID(s)))
+	err := r.rt.Start(ctx, r.byID(s))
+	if err == nil {
+		err = r.sameImage(ctx, s.Name, s.Image)
+	}
+	return r.step("start "+s.Name, err)
 }
 
 // room fails when one more container would pass the limit.
@@ -251,11 +264,14 @@ func (r *runner) checkKamailio(ctx context.Context) error {
 	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), out, 0o644); err == nil {
 		err = werr
 	}
-	// It has exited unless ctx ended: remove it now, if it is this run's.
-	// Whatever is left is down's.
+	// It has exited unless ctx ended: check its image and remove it now, if
+	// it is this run's. Whatever is left is down's.
 	if ctx.Err() == nil {
-		if label, lerr := r.rt.Label(ctx, s.Name, runLabel); lerr == nil && label == r.runID && r.rt.Remove(ctx, s.Name) == nil {
-			r.containers = slices.DeleteFunc(r.containers, func(n string) bool { return n == s.Name })
+		if label, lerr := r.rt.Label(ctx, s.Name, runLabel); lerr == nil && label == r.runID {
+			err = errors.Join(err, r.sameImage(ctx, s.Name, s.Image))
+			if r.rt.Remove(ctx, s.Name) == nil {
+				r.containers = slices.DeleteFunc(r.containers, func(n string) bool { return n == s.Name })
+			}
 		}
 	}
 	return r.step("kamailio -c", err)

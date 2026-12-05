@@ -108,6 +108,16 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		return "", "", nil
 	}).
 		on(`container inspect --format {{index .Config.Labels "io.dravoip.run"}}`, fixed("r1\n", nil)).
+		on("container inspect --format {{.Image}} ", func(args []string) (string, string, error) {
+			ref := RTPengineImage
+			switch n := args[4]; {
+			case strings.HasPrefix(n, "dravoip-g0a-ua-"):
+				ref = PjsuaImage
+			case strings.HasPrefix(n, "dravoip-g0a-kamailio"):
+				ref = kamailiocfg.Image
+			}
+			return "id of " + ref + "\n", "", nil
+		}).
 		on("stop -t 10 ", func(args []string) (string, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -269,6 +279,16 @@ func TestRunM01ByImageID(t *testing.T) {
 		return "id" + strconv.Itoa(len(args[4])) + "\n", "", nil
 	})
 	f.on("network create", func([]string) (string, string, error) { resolved = true; return "", "", nil })
+	f.on("container inspect --format {{.Image}} ", func(args []string) (string, string, error) {
+		ref := RTPengineImage
+		switch n := args[4]; {
+		case strings.HasPrefix(n, "dravoip-g0a-ua-"):
+			ref = PjsuaImage
+		case strings.HasPrefix(n, "dravoip-g0a-kamailio"):
+			ref = kamailiocfg.Image
+		}
+		return "id" + strconv.Itoa(len(ref)) + "\n", "", nil
+	})
 	if err := runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01); err != nil {
 		t.Fatal(err)
 	}
@@ -289,6 +309,19 @@ func TestRunM01ByImageID(t *testing.T) {
 			t.Errorf("%s: want image %s, resolved from %s, not the reference", c, ids[ref], ref)
 		}
 	}
+}
+
+func TestRunM01ImageMismatch(t *testing.T) {
+	f := m01Host(t).on("container inspect --format {{.Image}} dravoip-g0a-relay-2", fixed("other id\n", nil))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-relay-2", "other id", "id of "+RTPengineImage)
+	// The kamailio -c container is checked too.
+	f = m01Host(t).on("container inspect --format {{.Image}} dravoip-g0a-kamailio-check", fixed("other id\n", nil))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-kamailio-check", "other id")
+}
+
+func TestRunM01ImageEmpty(t *testing.T) {
+	f := m01Host(t).on("container inspect --format {{.Image}} dravoip-g0a-relay-1", fixed("\n", nil))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-relay-1 runs image ,")
 }
 
 func TestRunM01NoImageID(t *testing.T) {

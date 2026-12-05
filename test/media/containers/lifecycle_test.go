@@ -74,6 +74,10 @@ func TestLifecycle(t *testing.T) {
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageID(ctx, "img") }},
 		{name: "image ID empty", stdout: "\n", argv: "image inspect --format {{.Id}} img", wantErr: true,
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageID(ctx, "img") }},
+		{name: "container image", stdout: "e0790a08\n", argv: "container inspect --format {{.Image}} dravoip-x", want: "e0790a08",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return rt.ContainerImage(ctx, "dravoip-x")
+			}},
 		{name: "label", stdout: "r1\n", argv: `container inspect --format {{index .Config.Labels "k"}} dravoip-x`, want: "r1",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Label(ctx, "dravoip-x", "k") }},
 		{name: "label unset", stdout: "<no value>\n", argv: `container inspect --format {{index .Config.Labels "k"}} dravoip-x`, want: "",

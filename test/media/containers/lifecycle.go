@@ -111,6 +111,14 @@ func (r *Runtime) ImageID(ctx context.Context, ref string) (string, error) {
 	return id, err
 }
 
+// ContainerImage returns the ID of the image a container runs.
+func (r *Runtime) ContainerImage(ctx context.Context, name string) (string, error) {
+	if err := checkName(name); err != nil {
+		return "", err
+	}
+	return r.inspect(ctx, "container", name, "{{.Image}}")
+}
+
 // Label returns a container's label, or "" when it is unset.
 func (r *Runtime) Label(ctx context.Context, name, key string) (string, error) {
 	return r.inspect(ctx, "container", name, `{{index .Config.Labels "`+key+`"}}`)
