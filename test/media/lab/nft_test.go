@@ -162,9 +162,44 @@ func TestLintRejects(t *testing.T) {
 		"log":                labText(`log prefix "x"`, ""),
 		"notrack":            labText(`notrack`, ""),
 		"nftrace":            labText(`meta nftrace set 1`, ""),
+		// Statements LabTable does not write, after a lab tap.
+		"ct":              labText(`iifname "lm-ua-1" ct state established accept`, ""),
+		"set after a tap": labText(`iifname "lm-ua-1" meta mark set 1`, ""),
+		"log after a tap": labText(`iifname "lm-ua-1" log`, ""),
+		"queue":           labText(`iifname "lm-ua-1" queue`, ""),
+		"dup":             labText(`iifname "lm-ua-1" dup to 192.0.2.9`, ""),
+		"fwd":             labText(`iifname "lm-ua-1" fwd to "lm-ua-2"`, ""),
+		"synproxy":        labText(`iifname "lm-ua-1" synproxy mss 1460`, ""),
+		"meta ibrname":    labText(`iifname "lm-ua-1" meta ibrname "br0" drop`, ""),
+		"reject":          labText(`iifname "lm-ua-1" reject`, ""),
+		"continue":        labText(`iifname "lm-ua-1" continue`, ""),
+		"return":          labText(`iifname "lm-ua-1" return`, ""),
+		"jump":            labText(`iifname "lm-ua-1" jump post`, ""),
+		"goto":            labText(`iifname "lm-ua-1" goto post`, ""),
+		"quoted value":    labText(`iifname "lm-ua-1" ip saddr "192.0.2.1" accept`, ""),
+		"quoted word":     labText(`iifname "lm-ua-1" counter "x" accept`, ""),
+		"iiftype":         labText(`iifname "lm-ua-1" iiftype ether counter`, ""),
+		"iifgroup":        labText(`iifname "lm-ua-1" iifgroup 1 counter`, ""),
+		"ibriport":        labText(`iifname "lm-ua-1" ibriport "x" counter`, ""),
+		"ibrvproto":       labText(`iifname "lm-ua-1" ibrvproto 1 counter`, ""),
+		"ibrpvid":         labText(`iifname "lm-ua-1" ibrpvid 1 counter`, ""),
+		"oiftype":         labText("", `oifname "lm-ua-1" oiftype ether counter`),
+		"obriport":        labText("", `oifname "lm-ua-1" obriport "x" counter`),
+		"obrname":         labText(`iifname "lm-ua-1" obrname "lab-media" counter`, ""),
 	} {
 		if err := LintTable(text, testTaps); err == nil {
 			t.Errorf("%s: LintTable = nil; want an error", name)
+		}
+	}
+}
+
+func TestLintRuleWords(t *testing.T) {
+	for _, w := range []string{"set", "log", "queue", "dup", "fwd", "notrack", "ct", "jump", "goto", "reject", "continue",
+		"return", "synproxy", "meta", "mark", "iiftype", "iifgroup", "ibrname", "ibriport", "ibrvproto", "ibrpvid", "oiftype",
+		"oifkind", "oifgroup", "obrname", "obriport", "daddr", "ip6", "vlan", "include", "table"} {
+		err := LintTable(labText(`iifname "lm-ua-1" counter `+w, ""), testTaps)
+		if err == nil || !strings.Contains(err.Error(), "is not used by LabTable") {
+			t.Errorf("%s: LintTable = %v; want an error about the word", w, err)
 		}
 	}
 }
@@ -179,8 +214,27 @@ func TestLintRejectsTokens(t *testing.T) {
 	}
 }
 
+// listedLabTable is how nft 1.1.3 lists LabTable's output, trimmed to one
+// UA tap: nft -s list drops the implied ether type.
+const listedLabTable = `table bridge dravoip_lab {
+	chain pre {
+		type filter hook prerouting priority 0; policy accept;
+		iifname "lm-probe" ether type 0x88b5 counter comment "dravoip:probe"
+		iifname "lm-ua-1" arp saddr ip 192.0.2.11 accept
+		iifname "lm-ua-1" ip saddr 192.0.2.11 accept
+		iifname "lm-ua-1" counter drop comment "dravoip:spoof-lm-ua-1"
+	}
+
+	chain post {
+		type filter hook postrouting priority 0; policy accept;
+	}
+}
+`
+
 func TestLintAccepts(t *testing.T) {
 	for name, text := range map[string]string{
+		"nft -s list output":  listedLabTable,
+		"listed counters":     labText(`iifname "lm-ua-1" counter packets 0 bytes 0 drop comment "dravoip:spoof-lm-ua-1"`, ""),
 		"comment line":        "# generated\n" + labText(`iifname "lm-ua-1" accept`, ""),
 		"crlf":                strings.ReplaceAll(labText(`iifname "lm-ua-1" accept`, `oifname "lm-ua-1" accept`), "\n", "\r\n"),
 		"ct in a comment":     labText(`iifname "lm-ua-1" counter comment "no ct here"`, ""),

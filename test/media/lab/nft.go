@@ -56,15 +56,21 @@ func LabTable(c TableConfig) string {
 	return b.String()
 }
 
+// ruleWords are the words LabTable's rules use after the tap.
+var ruleWords = []string{"ether", "type", "arp", "ip", "saddr", "counter", "packets", "bytes", "comment", "accept", "drop"}
+
 // LintTable rejects nft text that could act on anything but taps. It
 // allows only table bridge dravoip_lab, alone or after add, create, delete
 // or flush; chains in it with the line type filter hook prerouting or
 // postrouting priority 0, and policy accept; and rules that start with
-// iifname or oifname and one of taps, and never use both. Outside quotes
-// every word must be lowercase letters, digits and _, a decimal or 0x
-// number, or an IPv4 address. It does not check that the table is loaded
-// or that LabTable's anti-spoofing rules are there: an empty text passes,
-// and so does a rule that accepts all from a tap.
+// iifname or oifname and one of taps, never use both, and then use only
+// ether type, arp or ip saddr, counter with its packets and bytes,
+// comment, accept and drop, so that nothing such as set, log, queue, dup,
+// fwd, notrack, ct or a jump can rewrite frames or reach other bridges.
+// Outside quotes every word must be lowercase letters, digits and _, a
+// decimal or 0x number, or an IPv4 address. It does not check that the
+// table is loaded or that LabTable's anti-spoofing rules are there: an
+// empty text passes, and so does a rule that accepts all from a tap.
 func LintTable(text string, taps []string) error {
 	toks, err := lexNFT(text)
 	if err != nil {
@@ -177,8 +183,19 @@ func lintStatement(s []string, depth int, ch *lintChain, taps []string) error {
 	case len(s) < 2 || s[1][0] != '"' || !slices.Contains(taps, s[1][1:len(s[1])-1]):
 		return errors.New("a rule must name one of the lab taps")
 	}
-	if slices.Contains(s[2:], "iifname") || slices.Contains(s[2:], "oifname") {
-		return errors.New("matches both interfaces, which neither prerouting nor postrouting has")
+	for i := 2; i < len(s); i++ {
+		switch t := s[i]; {
+		case t == "iifname" || t == "oifname":
+			return errors.New("matches both interfaces, which neither prerouting nor postrouting has")
+		case t[0] == '"':
+			if s[i-1] != "comment" {
+				return errors.New("a quoted string may only follow iifname, oifname or comment")
+			}
+		case t[0] >= 'a' && t[0] <= 'z' || t[0] == '_':
+			if !slices.Contains(ruleWords, t) {
+				return fmt.Errorf("%s is not used by LabTable", t)
+			}
+		}
 	}
 	ch.in, ch.out = ch.in || s[0] == "iifname", ch.out || s[0] == "oifname"
 	return nil
