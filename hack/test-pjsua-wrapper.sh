@@ -158,3 +158,9 @@ wait_ready
 "$runtime" stop -t 30 "$ctr" >/dev/null || fail "$ctr: could not stop"
 finish stop 143
 done_case stop
+
+# Fails on purpose: this pull request shows whether a failing images job
+# fails ci-ok. It is closed without merging.
+if [[ -z ${CI_PROOF_PASS:-} ]]; then
+  fail "deliberate failure after all cases passed"
+fi
