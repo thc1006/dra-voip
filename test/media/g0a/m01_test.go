@@ -325,13 +325,14 @@ const (
 	analyzeMargin = 20 * time.Second
 	// teardownBudget is kept after a test's run, since deferred calls do not
 	// run when go test -timeout fires. Once the run's context ends, its
-	// podman calls are killed and its step returns, except Capture.Start:
-	// aborting a capture that is not yet listening takes up to
-	// 2*captureWait, and leaves no capture for down to stop. The teardown's
-	// podman calls end teardownTimeout after it starts; the wait after the
-	// BYE (up to 1 s) and Capture.Stop (up to 2*captureWait) run within that
-	// time. Then come the leftover check and Analyze.
-	teardownBudget = 2*captureWait + teardownTimeout + ownedTimeout + analyzeMargin
+	// podman call is killed and returns within containers.WaitDelay, and its
+	// step returns, except Capture.Start: aborting a capture that is not yet
+	// listening takes up to 2*captureWait, and leaves no capture for down to
+	// stop. The teardown's podman calls end teardownTimeout after it starts,
+	// plus WaitDelay for the one cut then; the wait after the BYE (up to 1 s)
+	// and Capture.Stop (up to 2*captureWait) run within that time. Then come
+	// the leftover check, also up to WaitDelay past its timeout, and Analyze.
+	teardownBudget = 2*captureWait + teardownTimeout + ownedTimeout + 2*containers.WaitDelay + analyzeMargin
 )
 
 func TestTeardownBudget(t *testing.T) {
@@ -340,7 +341,11 @@ func TestTeardownBudget(t *testing.T) {
 	if time.Second+2*captureWait >= teardownTimeout {
 		t.Errorf("the wait after the BYE and Capture.Stop, %v, do not fit in teardownTimeout, %v", time.Second+2*captureWait, teardownTimeout)
 	}
-	worst := 2*captureWait + teardownTimeout + ownedTimeout
+	// A podman call cut when the run's context ends fits in the abort's time.
+	if containers.WaitDelay > 2*captureWait {
+		t.Errorf("containers.WaitDelay %v is longer than the capture abort, %v", containers.WaitDelay, 2*captureWait)
+	}
+	worst := 2*captureWait + teardownTimeout + ownedTimeout + 2*containers.WaitDelay
 	if teardownBudget < worst+analyzeMargin {
 		t.Errorf("teardownBudget %v leaves less than %v for Analyze after the worst teardown, %v", teardownBudget, analyzeMargin, worst)
 	}

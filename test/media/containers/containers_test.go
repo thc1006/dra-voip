@@ -20,9 +20,12 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -176,5 +179,48 @@ func TestDefaultCmdOwnGroup(t *testing.T) {
 	start := time.Now()
 	if _, _, err := rt.Cmd(ctx, "-c", "exec sleep 10"); err == nil || time.Since(start) > 5*time.Second {
 		t.Errorf("canceled Cmd = %v after %v, want an error at once", err, time.Since(start))
+	}
+}
+
+func TestDefaultCmdChildHoldsOutput(t *testing.T) {
+	t.Setenv("CONTAINER_RUNTIME", "")
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Name = "sh"
+	// The fake writes its pid, its group's since Cmd gives it a group of its
+	// own, once the child runs; the context is canceled only then, so every
+	// run has a child holding the pipes, and cleanup ends the group.
+	pgid := filepath.Join(t.TempDir(), "pgid")
+	t.Setenv("PGID_FILE", pgid)
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pgid); err == nil {
+			if id, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && id > 1 {
+				_ = syscall.Kill(-id, syscall.SIGKILL)
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var canceled atomic.Int64 // unix ns
+	go func() {
+		defer cancel()
+		for range 1000 {
+			if b, err := os.ReadFile(pgid); err == nil && strings.HasSuffix(string(b), "\n") {
+				canceled.Store(time.Now().UnixNano())
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	_, _, err = rt.Cmd(ctx, "-c", `sleep 30 & echo $$ > "$PGID_FILE"; exec sleep 30`)
+	at := canceled.Load()
+	if at == 0 {
+		t.Fatalf("the fake did not start its child within 10s: %v", err)
+	}
+	took := time.Since(time.Unix(0, at))
+	if err == nil || took > containers.WaitDelay+2*time.Second {
+		t.Errorf("canceled Cmd = %v after %v, want an error within %v", err, took, containers.WaitDelay)
 	}
 }

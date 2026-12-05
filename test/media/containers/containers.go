@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Prefix starts the name of every container and network this package creates,
@@ -53,6 +54,12 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit status %d: %s", e.Code, strings.TrimSpace(e.Stderr))
 }
 
+// WaitDelay bounds how long a command killed by its context may keep its
+// caller waiting for its output, as when a child of it still holds the pipes.
+// A call that exits 0 while a child holds them that long fails with
+// exec.ErrWaitDelay.
+const WaitDelay = 2 * time.Second
+
 // New returns the runtime CONTAINER_RUNTIME names; only podman is supported.
 func New() (*Runtime, error) {
 	switch name := os.Getenv("CONTAINER_RUNTIME"); name {
@@ -70,6 +77,8 @@ func New() (*Runtime, error) {
 		// ctx, and not to a podman call of the teardown.
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		c.Stdout, c.Stderr = &stdout, &stderr
+		// podman writes before it exits; a child holding the pipes after that is cut off.
+		c.WaitDelay = WaitDelay
 		err := c.Run()
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 {
 			err = &ExitError{Code: exit.ExitCode(), Stderr: stderr.String()}
