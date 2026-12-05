@@ -37,6 +37,11 @@ type EtcResidueInput struct {
 	FirstSHA map[string]string
 	// LoadedProfiles is /sys/kernel/security/apparmor/profiles.
 	LoadedProfiles string
+	// QemuFiles maps each file and link under /etc/libvirt/qemu, by its
+	// path relative to that directory, to its SHA-256.
+	QemuFiles map[string]string
+	// LabVMs and LabNetworks are the lab's libvirt domain and network names.
+	LabVMs, LabNetworks []string
 }
 
 // labUUID is how VMUUID writes a UUID and libvirt names its files.
@@ -103,6 +108,40 @@ func CheckEtcResidue(in EtcResidueInput) Residue {
 			r.Notes = append(r.Notes, fmt.Sprintf("/etc/apparmor.d/libvirt/%s %s", f, in.AppArmorFiles[f]))
 		case !isProfile || !slices.Contains(uuids, u):
 			bad("%s is left", f)
+		}
+	}
+	// Undefining a domain or network removes its definition; autostart
+	// links would be removed with it, though the lab sets none.
+	if len(in.LabVMs) == 0 || len(in.LabNetworks) == 0 {
+		bad("no lab domain or network names given, so no qemu file can be judged")
+	}
+	// Copies such as <name>.xml.new, <name>.xml-bak and editor files such as
+	// .<name>.xml.swp count too. Only a file that continues the name and
+	// ends in .xml, such as <name>.xml2.xml, can be another domain's
+	// definition: libvirt reads nothing else.
+	var prefixes []string
+	for _, kind := range []struct {
+		dir   string
+		names []string
+	}{{"", in.LabVMs}, {"networks/", in.LabNetworks}} {
+		for _, n := range kind.names {
+			if !labName.MatchString(n) {
+				bad("lab domain or network name %q is not letters, digits, _ and -", n)
+				continue
+			}
+			for _, d := range []string{kind.dir, kind.dir + "autostart/"} {
+				prefixes = append(prefixes, d+n+".xml", d+"."+n+".xml")
+			}
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(in.QemuFiles)) {
+		if slices.ContainsFunc(prefixes, func(p string) bool {
+			rest, ok := strings.CutPrefix(f, p)
+			return ok && (rest == "" || !labName.MatchString(rest[:1]) || !strings.HasSuffix(f, ".xml"))
+		}) {
+			bad("/etc/libvirt/qemu/%s is left", f)
+		} else {
+			r.Notes = append(r.Notes, fmt.Sprintf("/etc/libvirt/qemu/%s %s", f, in.QemuFiles[f]))
 		}
 	}
 	return r

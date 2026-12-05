@@ -38,6 +38,13 @@ func etcAfter(t *testing.T, n int) (EtcResidueInput, []string) {
 		},
 		FirstSHA:       map[string]string{},
 		LoadedProfiles: "/usr/sbin/chronyd (enforce)\nlibvirt-" + otherUUID + " (enforce)\n",
+		QemuFiles: map[string]string{
+			"foo.xml":                        strings.Repeat("1", 64),
+			"networks/default.xml":           strings.Repeat("2", 64),
+			"networks/autostart/default.xml": strings.Repeat("2", 64),
+		},
+		LabVMs:      []string{"lab-cp", "lab-worker-a", "lab-worker-b", "lab-ua-1", "lab-ua-2"},
+		LabNetworks: []string{"lab-media", "lab-mgmt"},
 	}
 	for i, vm := range []string{"cp", "worker-a", "worker-b", "ua-1", "ua-2"} {
 		u, err := VMUUID(vm)
@@ -71,6 +78,9 @@ func TestEtcClean(t *testing.T) {
 		if !hasNote(r, f) {
 			t.Errorf("notes %q; want %q", r.Notes, f)
 		}
+	}
+	if !hasNote(r, "/etc/libvirt/qemu/foo.xml "+strings.Repeat("1", 64)) || !hasNote(r, "networks/autostart/default.xml") {
+		t.Errorf("notes %q; want the qemu files of others", r.Notes)
 	}
 	if hasNote(r, "libvirt-"+in.LabUUIDs[0]) {
 		t.Errorf("notes %q; a lab profile is judged, not noted", r.Notes)
@@ -201,6 +211,30 @@ func TestEtcBadLabUUIDs(t *testing.T) {
 	}
 }
 
+func TestEtcQemuLeft(t *testing.T) {
+	for _, f := range []string{"lab-ua-1.xml", "autostart/lab-cp.xml", "networks/lab-mgmt.xml", "networks/autostart/lab-media.xml",
+		"lab-ua-1.xml.new", "networks/lab-media.xml.new", ".lab-ua-1.xml.swp", "networks/autostart/.lab-mgmt.xml.swp",
+		"lab-ua-1.xml-bak", "lab-ua-1.xml_old", "lab-ua-1.xml~", "lab-ua-1.xml1", "networks/lab-media.xml-bak", "lab-ua-1.xml~.xml"} {
+		in, _ := cleanEtc(t)
+		in.QemuFiles[f] = strings.Repeat("3", 64)
+		r := CheckEtcResidue(in)
+		if len(r.Violations) != 1 || !strings.Contains(r.Violations[0], f) {
+			t.Errorf("%s: violations %q; want one", f, r.Violations)
+		}
+		if hasNote(r, f) {
+			t.Errorf("%s: notes %q; a lab file is judged, not noted", f, r.Notes)
+		}
+	}
+	for _, f := range []string{"lab-media.xml", "networks/lab-ua-1.xml", "autostart/lab-mgmt.xml", "lab-ua-10.xml",
+		"lab-ua-1.xml2.xml", "lab-ua-1.xml-old.xml", "x.lab-ua-1.xml"} {
+		in, _ := cleanEtc(t)
+		in.QemuFiles[f] = strings.Repeat("3", 64)
+		if r := CheckEtcResidue(in); len(r.Violations) != 0 {
+			t.Errorf("%s: violations %q; want none", f, r.Violations)
+		}
+	}
+}
+
 func TestEtcFileOfAnInvalidUUID(t *testing.T) {
 	// libvirt-<uuid>x holds a lab UUID; the invalid entry <uuid>x must
 	// not make it pass as a profile.
@@ -209,5 +243,25 @@ func TestEtcFileOfAnInvalidUUID(t *testing.T) {
 	in.AppArmorFiles["libvirt-"+uuids[0]+"x"] = strings.Repeat("d", 64)
 	if r := CheckEtcResidue(in); len(r.Violations) != 2 {
 		t.Errorf("violations %q; want the invalid UUID and the file left", r.Violations)
+	}
+}
+
+func TestEtcNoLabNames(t *testing.T) {
+	for name, change := range map[string]func(*EtcResidueInput){
+		"no VMs":      func(in *EtcResidueInput) { in.LabVMs = nil },
+		"no networks": func(in *EtcResidueInput) { in.LabNetworks = nil },
+		"blank VM":    func(in *EtcResidueInput) { in.LabVMs = append(in.LabVMs, "") },
+		"VM with a dot": func(in *EtcResidueInput) {
+			in.LabVMs = append(in.LabVMs, "lab.cp")
+			in.QemuFiles["lab.cp.xml"] = strings.Repeat("3", 64) // matched by no name
+		},
+		"blank network":  func(in *EtcResidueInput) { in.LabNetworks = append(in.LabNetworks, "") },
+		"network with /": func(in *EtcResidueInput) { in.LabNetworks = append(in.LabNetworks, "lab/media") },
+	} {
+		in, _ := cleanEtc(t)
+		change(&in)
+		if r := CheckEtcResidue(in); len(r.Violations) != 1 {
+			t.Errorf("%s: violations %q; want one", name, r.Violations)
+		}
 	}
 }
