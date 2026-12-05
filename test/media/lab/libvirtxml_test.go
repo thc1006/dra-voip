@@ -157,6 +157,8 @@ func TestParseLabMetadata(t *testing.T) {
 	for in, want := range map[string]LabMeta{
 		netDump: {Build: "build-1", Commit: testCommit},
 		domDump: {VM: "cp", Build: "build-2", Commit: testCommit},
+		domDump + "\n<!-- dumped -->\n<?note dumped?>\n":          {VM: "cp", Build: "build-2", Commit: testCommit},
+		`<?xml version="1.0"?>` + "\n<!-- dumped -->\n" + domDump: {VM: "cp", Build: "build-2", Commit: testCommit},
 	} {
 		if got, err := ParseLabMetadata([]byte(in)); err != nil || got != want {
 			t.Errorf("ParseLabMetadata = %+v, %v; want %+v", got, err, want)
@@ -185,8 +187,13 @@ func TestParseLabMetadata(t *testing.T) {
 		}
 	}
 	for name, in := range map[string]string{
-		"unreadable": `<domain><metadata>`,
-		"pool":       strings.NewReplacer("<domain", "<pool", "</domain>", "</pool>").Replace(domDump),
+		"unreadable":       `<domain><metadata>`,
+		"markup after end": domDump + "\n<domain/>",
+		"text after end":   domDump + "\nx",
+		"text before":      "x\n" + domDump,
+		"element before":   "<x/>\n" + domDump,
+		"doctype before":   "<!DOCTYPE domain>\n" + domDump,
+		"pool":             strings.NewReplacer("<domain", "<pool", "</domain>", "</pool>").Replace(domDump),
 	} {
 		_, err := ParseLabMetadata([]byte(in))
 		if _, ok := errors.AsType[*NotLabError](err); err == nil || ok {

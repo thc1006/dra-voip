@@ -17,8 +17,11 @@ limitations under the License.
 package lab
 
 import (
+	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"regexp"
@@ -114,8 +117,8 @@ func ParseLabMetadata(data []byte) (LabMeta, error) {
 			} `xml:"https://github.com/thc1006/dra-voip/lab lab"`
 		} `xml:"metadata"`
 	}
-	if err := xml.Unmarshal(data, &x); err != nil {
-		return LabMeta{}, fmt.Errorf("libvirt XML: %w", err)
+	if err := decodeRoot(data, &x); err != nil {
+		return LabMeta{}, err
 	}
 	if r := x.XMLName; r.Space != "" || (r.Local != "domain" && r.Local != "network") {
 		return LabMeta{}, fmt.Errorf("libvirt XML root is <%s>, want <domain> or <network>", r.Local)
@@ -136,6 +139,54 @@ func ParseLabMetadata(data []byte) (LabMeta, error) {
 		return LabMeta{}, &NotLabError{err.Error()}
 	}
 	return LabMeta{vm, m.Build[0], m.Commit[0]}, nil
+}
+
+// decodeRoot decodes the root element of libvirt XML into v. Only an XML
+// declaration, comments, processing instructions and white space may come
+// before or after it: encoding/xml would skip other text and stop at the
+// end of the first element.
+func decodeRoot(data []byte, v any) error {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var root *xml.StartElement
+	for root == nil {
+		tok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("libvirt XML: %w", err)
+		}
+		if t, ok := tok.(xml.StartElement); ok {
+			root = &t
+		} else if err := outsideRoot(tok); err != nil {
+			return err
+		}
+	}
+	if err := dec.DecodeElement(v, root); err != nil {
+		return fmt.Errorf("libvirt XML: %w", err)
+	}
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("libvirt XML: %w", err)
+		}
+		if err := outsideRoot(tok); err != nil {
+			return err
+		}
+	}
+}
+
+func outsideRoot(tok xml.Token) error {
+	switch t := tok.(type) {
+	case xml.Comment, xml.ProcInst:
+		return nil
+	case xml.CharData:
+		if len(bytes.TrimSpace(t)) == 0 {
+			return nil
+		}
+		return errors.New("libvirt XML has text outside its root element")
+	}
+	return errors.New("libvirt XML has markup outside its root element")
 }
 
 type networkXML struct {
