@@ -24,14 +24,16 @@
 # package dpkg knows: its status, such as ii or rc for one removed with its
 # config kept, name, version and architecture; failure writes
 # install-failed, whose first line is "<stage>: <reason>", and exits non-zero.
+# The whole run has DRAVOIP_DEADLINE_S seconds, 1500 by default.
 # DRAVOIP_ROOT prefixes every file path, for the tests.
 
 set -o errexit -o errtrace -o nounset -o pipefail
 
 root=${DRAVOIP_ROOT:-}
+deadline=${DRAVOIP_DEADLINE_S:-1500}
 state=$root/var/lib/dravoip
 env_file=$root/etc/dravoip/versions.env
-stage=start
+stage=start budget=$deadline lim=0
 apt_opts=(-o Acquire::Retries=8 -o DPkg::Lock::Timeout=600)
 
 # fail STAGE REASON: records the failure and exits.
@@ -43,15 +45,49 @@ fail() {
 }
 trap 'fail "$stage" "command failed: $BASH_COMMAND"' ERR
 
-# step NAME: starts stage NAME.
+# tick sets now to the time in seconds. A failing date fails the stage:
+# inside $(( )) its failure would be lost.
+tick() {
+  now=$(date +%s)
+  [[ $now =~ ^[0-9]+$ ]] || fail "$stage" "date +%s printed '$now'"
+}
+
+# remaining sets left to the seconds left of the deadline.
+remaining() {
+  tick
+  left=$((deadline - (now - started)))
+}
+
+# step NAME: starts stage NAME, unless less than 30 seconds are left.
 step() {
   stage=$1
+  remaining
+  budget=$left
+  if ((budget < 30)); then fail "$stage" deadline; fi
+}
+
+# limit SECONDS: sets lim to SECONDS or to what is left of the deadline,
+# whichever is less. With less than a second left, the stage fails, as
+# timeout 0 would mean no limit at all.
+limit() {
+  remaining
+  if ((left < 1)); then fail "$stage" deadline; fi
+  lim=$((left < $1 ? left : $1))
+}
+
+# bounded SECONDS COMMAND...: runs COMMAND under timeout, for at most
+# SECONDS and what is left of the deadline.
+bounded() {
+  limit "$1"
+  shift
+  timeout -k 10 "$lim" "$@"
 }
 
 # apt_get ARGS...: apt-get with retries and up to ten minutes of waiting
-# for the dpkg lock.
+# for the dpkg lock, for at most 20 minutes and what is left.
 apt_get() {
-  DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" "$@"
+  limit 1200
+  DEBIAN_FRONTEND=noninteractive timeout -k 30 "$lim" apt-get "${apt_opts[@]}" "$@"
 }
 
 # read_versions sets the DRAVOIP_ variables of versions.env, all of which
@@ -76,8 +112,8 @@ read_versions() {
 # again.
 stop_auto_upgrades() {
   step stop-auto-upgrades
-  timeout -k 10 600 systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
-  timeout -k 10 60 systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+  bounded 600 systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
+  bounded 60 systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
 }
 
 # set_sources points APT at the Debian snapshot, signed by the key the image's
@@ -126,8 +162,9 @@ refresh_index() {
 # is one of the pinned ones.
 check_sources() {
   local repos r snap=${DRAVOIP_DEBIAN_SNAPSHOT}
+  limit 60
   # shellcheck disable=SC2016 # $(REPO_URI) is apt's field, not the shell's
-  repos=$(timeout -k 10 60 apt-get indextargets --no-release-info --format '$(REPO_URI)')
+  repos=$(timeout -k 10 "$lim" apt-get indextargets --no-release-info --format '$(REPO_URI)')
   [[ -n $repos ]] || fail "$stage" "apt-get indextargets lists no repository"
   while read -r r; do
     case $r in
@@ -141,7 +178,7 @@ check_sources() {
 # image's kernel and an update would change the modules under it.
 hold_kernel() {
   step hold-kernel
-  timeout -k 10 60 apt-mark hold linux-image-cloud-amd64 "linux-image-$(uname -r)"
+  bounded 60 apt-mark hold linux-image-cloud-amd64 "linux-image-$(uname -r)"
 }
 
 install_packages() {
@@ -165,6 +202,8 @@ case $role in
   *) fail usage "ROLE must be control-plane, worker or ua, not '$role'" ;;
 esac
 [[ $vmuser =~ ^[a-z_][a-z0-9_-]*$ ]] || fail usage "bad VMUSER '$vmuser'"
+tick
+started=$now
 read_versions
 stop_auto_upgrades
 set_sources
@@ -176,7 +215,7 @@ report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"
   # shellcheck disable=SC2016 # ${db:Status-Abbrev} and the rest are dpkg-query's fields
-  timeout -k 10 60 dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n'
+  bounded 60 dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n'
 } >"$report"
 chmod 0644 "$report"
 mv "$report" "$state/install-done"

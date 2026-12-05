@@ -117,6 +117,10 @@ case " $* " in
   mkdir -p "$DRAVOIP_ROOT/var/lib/apt/lists"
   echo new >"$DRAVOIP_ROOT/var/lib/apt/lists/index" ;;
 esac'
+  echo 1000 >"$T/dates"
+  # date +%s pops the next of $FAKE/dates and repeats the last; a line
+  # "fail" makes it fail.
+  fake date 'd=$(head -1 "$FAKE/dates"); [[ $(wc -l <"$FAKE/dates") -gt 1 ]] && sed -i 1d "$FAKE/dates"; [[ $d != fail ]] || exit 1; echo "$d"'
   fake apt-mark ''
   fake uname 'echo 6.12.118+deb13-cloud-amd64'
   # install [-d] [-o U] [-g G] [-m M] ARGS...: with -d, makes the ARGS
@@ -173,6 +177,15 @@ timed() {
     err="$1 without timeout at log lines: ${bad:-none, and no $1 at all}"
     return 1
   }
+}
+
+# dates_until PATTERN: how many date calls the log has before the first
+# line matching PATTERN, or all of them without such a line.
+dates_until() {
+  local l
+  l=$(line "$1")
+  if [[ -z $l ]]; then l=$(($(wc -l <"$T/log") + 1)); fi
+  head -n "$((l - 1))" "$T/log" | grep -c '^date +%s$' || true
 }
 
 ok() {
@@ -237,9 +250,10 @@ check "ua: updates before installing" before ' update ' ' install '
 check "ua: lists the sources before installing" before '^apt-get indextargets ' ' install '
 check "ua: holds the kernel" logged '^apt-mark hold linux-image-cloud-amd64 linux-image-6.12.118\+deb13-cloud-amd64$'
 check "ua: installs its packages" logged "^$apt install -y chrony tcpdump curl ca-certificates podman$"
-for c in apt-mark dpkg-query; do
+for c in apt-get apt-mark dpkg-query; do
   check "ua: every $c runs under timeout" timed $c
 done
+check "ua: twenty minute timeout" logged '^timeout -k 30 1200 apt-get '
 check "ua: run and kamailio dirs" logged "^install -d -o dravoip -g dravoip -m 0755 $R/var/lib/dravoip/runs $R/var/lib/dravoip/kamailio$"
 check "ua: kubeadm dir" logged "^install -d -o dravoip -g dravoip -m 0700 $R/var/lib/dravoip/kubeadm$"
 
@@ -328,6 +342,60 @@ rm "$R/usr/share/keyrings/debian-archive-keyring.gpg"
 run ua
 check "missing key file: fails" failed set-sources:
 check "missing key file: no update" not_logged ' update '
+
+# The deadline. The fake clock moves only where a test sets it: the update
+# takes 1000 seconds and the install 480, each within its 20 minutes, and
+# the next step finds less than 30 seconds left.
+setup
+run ua
+u=$(dates_until ' update ') i=$(dates_until ' install ') s=$(dates_until '^timeout .* systemctl stop ')
+setup
+{
+  for ((k = 0; k < u; k++)); do echo 1000; done
+  for ((k = u; k < i; k++)); do echo 2000; done
+  echo 2480
+} >"$T/dates"
+run ua
+check "deadline: update and install each fit" logged '^timeout -k 30 500 apt-get .* install '
+check "deadline: the next step stops" failed 'make-dirs: deadline'
+check "deadline: no directories" not_logged '^install -d'
+# The stop of the automatic upgrades gets what is left, not its ten minutes.
+setup
+{
+  for ((k = 1; k < s; k++)); do echo 1000; done
+  echo 2000
+} >"$T/dates"
+run ua
+check "deadline: the stop gets what is left" logged '^timeout -k 10 500 systemctl stop '
+# A failing date fails the run, at the first call and at a later one.
+for at in 1 2 "$u"; do
+  setup
+  {
+    for ((k = 1; k < at; k++)); do echo 1000; done
+    echo fail
+  } >"$T/dates"
+  run ua
+  check "deadline: date failing at call $at fails" failed ''
+done
+setup
+printf '1000\n\n' >"$T/dates"
+run ua
+check "deadline: date printing nothing fails" failed 'stop-auto-upgrades: date +%s printed'
+setup
+{
+  for ((k = 1; k < u; k++)); do echo 1000; done
+  echo 2000
+} >"$T/dates"
+run ua
+check "deadline: apt-get gets what is left" logged '^timeout -k 30 500 apt-get .* update '
+setup
+{
+  for ((k = 1; k < u; k++)); do echo 1000; done
+  echo 2500
+} >"$T/dates"
+run ua
+check "deadline: no second left fails, not timeout 0" failed 'refresh-index-debian: deadline'
+check "deadline: no apt-get with no time" not_logged 'apt-get'
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)
