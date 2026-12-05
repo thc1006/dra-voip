@@ -449,15 +449,18 @@ const (
 	analyzeMargin = 20 * time.Second
 	// teardownBudget is kept after a test's run, since deferred calls do not
 	// run when go test -timeout fires. Once the run's context ends, its
-	// podman call is killed and returns within containers.WaitDelay, and its
-	// step returns, except Capture.Start: aborting a capture that is not yet
-	// listening takes up to 2*captureWait plus WaitDelay (the podman kill and
-	// the wait for the wrapper), and leaves no capture for down to stop. The
-	// teardown's podman calls end teardownTimeout after it starts, plus
-	// WaitDelay for the one cut then; the wait after the BYE (up to 1 s) and
-	// Capture.Stop (as long as the abort) run within that time. Then come the
-	// leftover check, also up to WaitDelay past its timeout, and Analyze.
-	teardownBudget = 2*captureWait + teardownTimeout + ownedTimeout + 3*containers.WaitDelay + analyzeMargin
+	// podman call is ended and returns within containers.WaitDelay, or
+	// RunWaitDelay for a podman run, and its step returns, except
+	// Capture.Start: aborting a capture that is not yet listening takes up
+	// to 2*captureWait plus WaitDelay (the podman kill and the wait for the
+	// wrapper), and leaves no capture for down to stop. The teardown's
+	// podman calls, none of them a run, end teardownTimeout after it starts,
+	// plus WaitDelay for the one cut then; the wait after the BYE (up to
+	// 1 s) and Capture.Stop (as long as the abort) run within that time.
+	// Then come the leftover check, also up to WaitDelay past its timeout,
+	// and Analyze.
+	teardownBudget = max(2*captureWait+containers.WaitDelay, containers.RunWaitDelay) + teardownTimeout + ownedTimeout +
+		2*containers.WaitDelay + analyzeMargin
 )
 
 func TestTeardownBudget(t *testing.T) {
@@ -467,9 +470,10 @@ func TestTeardownBudget(t *testing.T) {
 	if time.Second+stop >= teardownTimeout {
 		t.Errorf("the wait after the BYE and Capture.Stop, %v, do not fit in teardownTimeout, %v", time.Second+stop, teardownTimeout)
 	}
-	// The run's last step (at most the abort, which outlasts a cut podman
-	// call), the teardown and its cut call, the leftover check and its cut call.
-	worst := stop + teardownTimeout + containers.WaitDelay + ownedTimeout + containers.WaitDelay
+	// The run's last step (the abort, or a cut podman run, which waits the
+	// longest), the teardown and its cut call, the leftover check and its
+	// cut call.
+	worst := max(stop, containers.RunWaitDelay) + teardownTimeout + containers.WaitDelay + ownedTimeout + containers.WaitDelay
 	if teardownBudget < worst+analyzeMargin {
 		t.Errorf("teardownBudget %v leaves less than %v for Analyze after the worst teardown, %v", teardownBudget, analyzeMargin, worst)
 	}

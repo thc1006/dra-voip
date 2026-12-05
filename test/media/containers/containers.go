@@ -60,6 +60,18 @@ func (e *ExitError) Error() string {
 // exec.ErrWaitDelay.
 const WaitDelay = 2 * time.Second
 
+// RunWaitDelay is WaitDelay for podman run. Rootless podman holds SIGTERM
+// off while it creates a container, and killing it then can leave a
+// container that only storage knows; it gets this long to finish first.
+const RunWaitDelay = 30 * time.Second
+
+func waitDelay(args []string) time.Duration {
+	if len(args) > 0 && args[0] == "run" {
+		return RunWaitDelay
+	}
+	return WaitDelay
+}
+
 // New returns the runtime CONTAINER_RUNTIME names; only podman is supported.
 func New() (*Runtime, error) {
 	switch name := os.Getenv("CONTAINER_RUNTIME"); name {
@@ -76,9 +88,10 @@ func New() (*Runtime, error) {
 		// A group of its own: a terminal Ctrl-C goes to g0run, which cancels
 		// ctx, and not to a podman call of the teardown.
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		c.Cancel = func() error { return cancelGroup(c.Process.Pid) }
 		c.Stdout, c.Stderr = &stdout, &stderr
 		// podman writes before it exits; a child holding the pipes after that is cut off.
-		c.WaitDelay = WaitDelay
+		c.WaitDelay = waitDelay(args)
 		err := c.Run()
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 {
 			err = &ExitError{Code: exit.ExitCode(), Stderr: stderr.String()}
@@ -86,6 +99,18 @@ func New() (*Runtime, error) {
 		return stdout.Bytes(), stderr.Bytes(), err
 	}
 	return rt, nil
+}
+
+// cancelGroup sends SIGTERM to the group a canceled call leads. Not SIGKILL:
+// rootless podman holds SIGTERM off while it creates a container and has
+// its children get SIGTERM when it dies, and SIGKILL to them all can leave
+// a container that only storage knows. WaitDelay kills podman later if it
+// must.
+func cancelGroup(pid int) error {
+	if err := syscall.Kill(-pid, syscall.SIGTERM); !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return os.ErrProcessDone
 }
 
 // Mount is a bind mount.
