@@ -160,3 +160,18 @@ func CheckTapName(name string) error {
 	}
 	return nil
 }
+
+// hostOf maps topology names to the VM that runs them.
+var hostOf = map[string]string{
+	"kamailio": "cp", "relay-1": "worker-a", "relay-2": "worker-b",
+	"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2", "injector": "ua-2",
+}
+
+// HostOf returns the VM that runs the topology host topologyName.
+func (l Lab) HostOf(topologyName string) (VM, error) {
+	vm, ok := hostOf[topologyName]
+	if !ok {
+		return VM{}, fmt.Errorf("no lab VM runs %q", topologyName)
+	}
+	return l.VM(vm)
+}
