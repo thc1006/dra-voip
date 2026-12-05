@@ -17,8 +17,10 @@ limitations under the License.
 package lab
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -52,4 +54,173 @@ func LabTable(c TableConfig) string {
 	}
 	b.WriteString("\t}\n\tchain post {\n\t\ttype filter hook postrouting priority 0; policy accept;\n\t}\n}\n")
 	return b.String()
+}
+
+// LintTable rejects nft text that could act on anything but taps. It
+// allows only table bridge dravoip_lab, alone or after add, create, delete
+// or flush; chains in it with the line type filter hook prerouting or
+// postrouting priority 0, and policy accept; and rules that start with
+// iifname or oifname and one of taps, and never use both. It does not
+// check that the table is loaded or that LabTable's anti-spoofing rules
+// are there: an empty text passes, and so does a rule that accepts all
+// from a tap.
+func LintTable(text string, taps []string) error {
+	toks, err := lexNFT(text)
+	if err != nil {
+		return err
+	}
+	var (
+		depth int // 0 top level, 1 table, 2 chain
+		ch    lintChain
+		stmt  []string
+	)
+	end := func() error {
+		defer func() { stmt = stmt[:0] }()
+		if len(stmt) == 0 {
+			return nil
+		}
+		if err := lintStatement(stmt, depth, &ch, taps); err != nil {
+			return fmt.Errorf("%w: %s", err, strings.Join(stmt, " "))
+		}
+		return nil
+	}
+	for _, t := range toks {
+		switch t {
+		case ";", "\n":
+			if err := end(); err != nil {
+				return err
+			}
+		case "{":
+			switch {
+			case depth == 0 && len(stmt) > 0 && stmt[0] == "table":
+				if err := end(); err != nil {
+					return err
+				}
+			case depth == 1 && len(stmt) == 2 && stmt[0] == "chain":
+				stmt = stmt[:0]
+			default:
+				return fmt.Errorf("only table and chain blocks are allowed: %s {", strings.Join(stmt, " "))
+			}
+			ch = lintChain{}
+			depth++
+		case "}":
+			if err := end(); err != nil {
+				return err
+			}
+			if depth == 0 {
+				return errors.New("unbalanced }")
+			}
+			if depth == 2 {
+				if err := ch.check(); err != nil {
+					return err
+				}
+			}
+			depth--
+		default:
+			stmt = append(stmt, t)
+		}
+	}
+	if err := end(); err != nil {
+		return err
+	}
+	if depth != 0 {
+		return errors.New("unclosed {")
+	}
+	return nil
+}
+
+// lintChain is what a chain declared by the time its } is read: nft
+// accepts the hook after the rules.
+type lintChain struct {
+	hook    string
+	in, out bool
+}
+
+func (c lintChain) check() error {
+	switch {
+	case c.hook == "":
+		return errors.New("chain without type filter hook prerouting or postrouting priority 0")
+	case c.hook == "prerouting" && c.out:
+		return errors.New("oifname in a prerouting chain, which has no output interface")
+	case c.hook == "postrouting" && c.in:
+		return errors.New("iifname in a postrouting chain, which has no input interface")
+	}
+	return nil
+}
+
+func lintStatement(s []string, depth int, ch *lintChain, taps []string) error {
+	switch depth {
+	case 0:
+		if slices.Contains([]string{"add", "create", "delete", "flush"}, s[0]) {
+			s = s[1:]
+		}
+		if !slices.Equal(s, []string{"table", "bridge", "dravoip_lab"}) {
+			return errors.New("not a command on table bridge dravoip_lab")
+		}
+		return nil
+	case 1:
+		return errors.New("only chains may be declared in the table")
+	}
+	switch {
+	case len(s) == 6 && slices.Equal(s[:3], []string{"type", "filter", "hook"}) && (s[3] == "prerouting" || s[3] == "postrouting") &&
+		slices.Equal(s[4:], []string{"priority", "0"}):
+		if ch.hook != "" {
+			return errors.New("a second hook line")
+		}
+		ch.hook = s[3]
+		return nil
+	case slices.Equal(s, []string{"policy", "accept"}):
+		return nil
+	case s[0] != "iifname" && s[0] != "oifname":
+		return errors.New("a rule must start with iifname or oifname")
+	case len(s) < 2 || s[1][0] != '"' || !slices.Contains(taps, s[1][1:len(s[1])-1]):
+		return errors.New("a rule must name one of the lab taps")
+	}
+	if slices.Contains(s[2:], "iifname") || slices.Contains(s[2:], "oifname") {
+		return errors.New("matches both interfaces, which neither prerouting nor postrouting has")
+	}
+	ch.in, ch.out = ch.in || s[0] == "iifname", ch.out || s[0] == "oifname"
+	return nil
+}
+
+// lexNFT splits nft text into words, whole quoted strings and the
+// separators {, }, ; and line ends. A # outside quotes starts a comment.
+func lexNFT(text string) ([]string, error) {
+	toks := make([]string, 0, len(text)/4)
+	for i := 0; i < len(text); {
+		switch c := text[i]; {
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+		case c == '#':
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+		case c == '"':
+			j := strings.IndexAny(text[i+1:], "\"\n")
+			if j < 0 || text[i+1+j] != '"' {
+				return nil, errors.New("unterminated string")
+			}
+			toks = append(toks, text[i:i+j+2])
+			i += j + 2
+		case strings.IndexByte("{};\n", c) >= 0:
+			toks = append(toks, text[i:i+1])
+			i++
+		default:
+			j := i
+			for j < len(text) && !isSep(text[j]) {
+				j++
+			}
+			toks = append(toks, text[i:j])
+			i = j
+		}
+	}
+	return toks, nil
+}
+
+func isSep(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '{', '}', ';', '"', '#':
+		return true
+	}
+	return false
 }

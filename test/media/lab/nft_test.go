@@ -65,3 +65,123 @@ func TestLabTable(t *testing.T) {
 		}
 	}
 }
+
+// testTaps are the taps labText's rules may name.
+var testTaps = []string{"lm-ua-1", "lm-ua-2", "lm-probe"}
+
+func TestLabTableLints(t *testing.T) {
+	if err := LintTable(LabTable(labConfig), []string{"lm-probe", "lm-ua-1", "lm-ua-2"}); err != nil {
+		t.Errorf("LintTable(LabTable) = %v", err)
+	}
+}
+
+// labText is a lab table with the given rules in its two chains.
+func labText(pre, post string) string {
+	return "table bridge dravoip_lab {\n\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n\t\t" +
+		pre + "\n\t}\n\tchain post {\n\t\ttype filter hook postrouting priority 0; policy accept;\n\t\t" +
+		post + "\n\t}\n}\n"
+}
+
+func TestLintRejects(t *testing.T) {
+	if err := LintTable(labText(`iifname "lm-ua-1" accept`, `oifname "lm-ua-1" accept`), testTaps); err != nil {
+		t.Fatalf("valid table: %v", err)
+	}
+	// Either hook also rejects such a rule; the message names the cause.
+	if err := LintTable(labText(`iifname "lm-ua-1" oifname "lm-ua-2" drop`, ""), testTaps); err == nil || !strings.Contains(err.Error(), "both interfaces") {
+		t.Errorf("both interfaces: LintTable = %v; want an error about both interfaces", err)
+	}
+	// The tap must be quoted, not a word that merely holds its name.
+	if err := LintTable(labText(`iifname apb accept`, ""), []string{"p"}); err == nil {
+		t.Errorf("unquoted word holding a tap: LintTable = nil; want an error")
+	}
+	head := "table bridge dravoip_lab {\n\tchain pre {\n\t\t"
+	for name, text := range map[string]string{
+		// Tables, commands and blocks.
+		"another table":               "table inet host_firewall {\n}\n",
+		"default family":              "table dravoip_lab {\n}\n",
+		"lab name, netdev":            "table netdev dravoip_lab {\n}\n",
+		"no table name":               "table bridge {\n}\n",
+		"word after the name":         "delete table bridge dravoip_lab now\n",
+		"delete another":              "delete table inet host_firewall\n",
+		"destroy":                     "destroy table bridge dravoip_lab\n",
+		"list command":                "list table bridge dravoip_lab\n",
+		"rule in another table":       "add rule inet host_firewall input accept\n",
+		"flush ruleset":               "flush ruleset\n",
+		"second table":                labText("", "") + "table bridge other {\n}\n",
+		"add with a body":             "add table inet host_firewall {\n\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n\t}\n}\n",
+		"define with a set":           "define taps = { \"lm-ua-1\" }\n" + labText("", ""),
+		"include":                     "table bridge dravoip_lab {\n\tinclude \"/etc/nftables.d/x.nft\"\n}\n",
+		"ct helper object":            "table bridge dravoip_lab {\n\tct helper sip { type \"sip\" protocol udp; }\n}\n",
+		"chain with two names":        "table bridge dravoip_lab {\n\tchain pre x {\n\t\ttype filter hook prerouting priority 0; policy accept;\n\t}\n}\n",
+		"anonymous set":               labText(`iifname { "lm-ua-1", "lm-ua-2" } drop`, ""),
+		"unbalanced":                  labText("", "") + "}\n",
+		"unclosed":                    "table bridge dravoip_lab {\n",
+		"unterminated string":         labText(`iifname "lm-ua-1 accept`, ""),
+		"last line without a newline": labText("", "") + "flush ruleset",
+		"comment hides a line end":    labText("iifname \"lm-ua-1\" counter # c\n\t\tdrop", ""),
+		"backslash before a quote":    labText(`iifname "lm-ua-1" counter comment "a\"; drop # "`, ""),
+		"drop before }":               "table bridge dravoip_lab {\n\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n\t\tdrop }\n}\n",
+		"table command before }":      "table bridge dravoip_lab {\n\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n\t\tdelete table bridge dravoip_lab } }",
+		"longer tap":                  labText(`iifname "lm-ua-10" accept`, ""),
+		"shorter tap":                 labText(`iifname "lm-ua" accept`, ""),
+		"oifname then iifname":        labText("oifname \"lm-ua-1\" counter\n\t\tiifname \"lm-ua-1\" counter", ""),
+		"iifname then oifname":        labText("", "iifname \"lm-ua-1\" counter\n\t\toifname \"lm-ua-1\" counter"),
+		// Chain lines.
+		"chain without a hook":   head + "iifname \"lm-ua-1\" counter\n\t}\n}\n",
+		"hook after the rule":    head + "oifname \"lm-ua-1\" drop\n\t\ttype filter hook prerouting priority 0; policy accept;\n\t}\n}\n",
+		"forward hook":           head + "type filter hook forward priority 0; policy accept;\n\t}\n}\n",
+		"priority filter":        head + "type filter hook prerouting priority filter; policy accept;\n\t}\n}\n",
+		"priority -300":          head + "type filter hook prerouting priority -300; policy accept;\n\t}\n}\n",
+		"two hooks":              head + "type filter hook prerouting priority 0;\n\t\ttype filter hook postrouting priority 0;\n\t}\n}\n",
+		"policy drop":            head + "type filter hook prerouting priority 0; policy drop;\n\t}\n}\n",
+		"policy without a value": head + "type filter hook prerouting priority 0; policy;\n\t}\n}\n",
+		"policy accept drop":     head + "type filter hook prerouting priority 0; policy accept drop;\n\t}\n}\n",
+		// Interfaces.
+		"oifname in prerouting":  labText(`oifname "lm-ua-1" drop`, ""),
+		"iifname in postrouting": labText("", `iifname "lm-ua-1" drop`),
+		"iifname twice":          labText(`iifname "lm-ua-1" iifname "lm-ua-2" drop`, ""),
+		"other tap":              labText(`iifname "eth0" drop`, ""),
+		"virbr0":                 labText(`iifname "virbr0" counter drop`, ""),
+		"unquoted tap":           labText(`iifname lm-ua-1 accept`, ""),
+		"no tap":                 labText(`iifname`, ""),
+		"iif":                    labText(`iif "lm-ua-1" accept`, ""),
+		"meta iif":               labText(`meta iif "lm-ua-1" accept`, ""),
+		// Rules that do not start with a lab tap.
+		"counter only":       labText(`counter`, ""),
+		"ether type counter": labText(`ether type 0x88b5 counter`, ""),
+		"bare accept":        labText(`accept`, ""),
+		"bare drop":          labText(`drop`, ""),
+		"verdict last":       labText(`counter drop comment "x"`, ""),
+		"ibrname with drop":  labText(`ibrname "virbr0" drop`, ""),
+		"iifname later":      labText(`counter iifname "lm-ua-1" drop`, ""),
+		"broute":             labText(`meta broute set 1`, ""),
+		"mark set":           labText(`meta mark set 1`, ""),
+		"dscp set":           labText(`ip dscp set cs1`, ""),
+		"pkttype set":        labText(`meta pkttype set other`, ""),
+		"vlan id set":        labText(`vlan id set 5`, ""),
+		"log":                labText(`log prefix "x"`, ""),
+		"notrack":            labText(`notrack`, ""),
+		"nftrace":            labText(`meta nftrace set 1`, ""),
+	} {
+		if err := LintTable(text, testTaps); err == nil {
+			t.Errorf("%s: LintTable = nil; want an error", name)
+		}
+	}
+}
+
+func TestLintAccepts(t *testing.T) {
+	for name, text := range map[string]string{
+		"comment line":        "# generated\n" + labText(`iifname "lm-ua-1" accept`, ""),
+		"crlf":                strings.ReplaceAll(labText(`iifname "lm-ua-1" accept`, `oifname "lm-ua-1" accept`), "\n", "\r\n"),
+		"ct in a comment":     labText(`iifname "lm-ua-1" counter comment "no ct here"`, ""),
+		"braces in a comment": labText(`iifname "lm-ua-1" counter comment "{ oifname }"`, ""),
+		"nft -a handle":       labText(`iifname "lm-ua-1" counter drop # handle 5`, ""),
+		"policy line again":   labText(`policy accept`, ""),
+		"empty text":          "",
+		"only a delete":       "delete table bridge dravoip_lab\n",
+	} {
+		if err := LintTable(text, testTaps); err != nil {
+			t.Errorf("%s: LintTable = %v; want nil", name, err)
+		}
+	}
+}
