@@ -18,9 +18,94 @@ package lab
 
 import (
 	"bytes"
+	"encoding/json"
 	"regexp"
+	"strings"
 	"testing"
 )
+
+// kubeadmDocs splits kubeadm config at its document separators, as kubeadm
+// does, and decodes each document.
+func kubeadmDocs(t *testing.T, b []byte) []map[string]any {
+	t.Helper()
+	var docs []map[string]any
+	for d := range strings.SplitSeq(string(b), "---\n") {
+		var m map[string]any
+		dec := json.NewDecoder(strings.NewReader(d))
+		dec.UseNumber()
+		if err := dec.Decode(&m); err != nil {
+			t.Fatalf("%v in document\n%s", err, d)
+		}
+		docs = append(docs, m)
+	}
+	return docs
+}
+
+// field returns the JSON of the value at the dotted path in m.
+func field(t *testing.T, m map[string]any, path string) string {
+	t.Helper()
+	var v any = m
+	for k := range strings.SplitSeq(path, ".") {
+		mm, ok := v.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: %s is not an object", path, k)
+		}
+		v = mm[k]
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const testToken = "abcdef.0123456789abcdef"
+
+func TestKubeadmInit(t *testing.T) {
+	b, err := KubeadmInit(G0b(), DefaultVersions(), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := kubeadmDocs(t, b)
+	if len(docs) != 3 {
+		t.Fatalf("%d documents, want 3", len(docs))
+	}
+	for i, want := range []map[string]string{{
+		"apiVersion":                        `"kubeadm.k8s.io/v1beta4"`,
+		"kind":                              `"InitConfiguration"`,
+		"bootstrapTokens":                   `[{"token":"abcdef.0123456789abcdef","ttl":"2h0m0s"}]`,
+		"localAPIEndpoint":                  `{"advertiseAddress":"10.78.0.10","bindPort":6443}`,
+		"nodeRegistration.name":             `"cp"`,
+		"nodeRegistration.criSocket":        `"unix:///run/containerd/containerd.sock"`,
+		"nodeRegistration.kubeletExtraArgs": `[{"name":"node-ip","value":"10.78.0.10"}]`,
+		"timeouts":                          `{"controlPlaneComponentHealthCheck":"10m0s","kubernetesAPICall":"5m0s"}`,
+	}, {
+		"apiVersion":           `"kubeadm.k8s.io/v1beta4"`,
+		"kind":                 `"ClusterConfiguration"`,
+		"kubernetesVersion":    `"v1.37.3"`,
+		"controlPlaneEndpoint": `"10.78.0.10:6443"`,
+		"networking":           `{"podSubnet":"10.244.0.0/16","serviceSubnet":"10.96.0.0/12"}`,
+	}, {
+		"apiVersion":   `"kubelet.config.k8s.io/v1beta1"`,
+		"kind":         `"KubeletConfiguration"`,
+		"cgroupDriver": `"systemd"`,
+		"logging":      `{"verbosity":4}`,
+	}} {
+		for path, w := range want {
+			if got := field(t, docs[i], path); got != w {
+				t.Errorf("document %d %s = %s, want %s", i, path, got, w)
+			}
+		}
+	}
+	if _, err := KubeadmInit(G0b(), DefaultVersions(), "abcdef.0123456789ABCDEF"); err == nil {
+		t.Error("an uppercase token did not fail")
+	}
+	v := DefaultVersions()
+	v.Kubernetes = "v1.99.1"
+	if b, err := KubeadmInit(G0b(), v, testToken); err != nil || field(t, kubeadmDocs(t, b)[1], "kubernetesVersion") != `"v1.99.1"` {
+		t.Errorf("KubeadmInit with Kubernetes v1.99.1: %v", err)
+	}
+}
 
 func TestNewBootstrapToken(t *testing.T) {
 	src := bytes.Repeat([]byte{0, 35, 36, 251, 252, 255, 7}, 10)

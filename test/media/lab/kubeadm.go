@@ -17,9 +17,20 @@ limitations under the License.
 package lab
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"net/netip"
+	"regexp"
 )
+
+const (
+	kubeadmAPI = "kubeadm.k8s.io/v1beta4"
+	criSocket  = "unix:///run/containerd/containerd.sock"
+)
+
+var bootstrapToken = regexp.MustCompile(`^[a-z0-9]{6}\.[a-z0-9]{16}$`)
 
 // NewBootstrapToken returns a kubeadm bootstrap token,
 // [a-z0-9]{6}.[a-z0-9]{16}, from the random bytes of r. Bytes of 252 and
@@ -41,4 +52,85 @@ func NewBootstrapToken(r io.Reader) (string, error) {
 		}
 	}
 	return string(tok), nil
+}
+
+type kubeletArg struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type nodeRegistration struct {
+	Name             string       `json:"name"`
+	CRISocket        string       `json:"criSocket"`
+	KubeletExtraArgs []kubeletArg `json:"kubeletExtraArgs"`
+}
+
+// controlPlane returns the lab's one control-plane VM.
+func (l Lab) controlPlane() (VM, error) {
+	var cps []VM
+	for _, v := range l.VMs {
+		if v.Role == RoleControlPlane {
+			cps = append(cps, v)
+		}
+	}
+	if len(cps) != 1 {
+		return VM{}, fmt.Errorf("lab has %d control-plane VMs, want 1", len(cps))
+	}
+	return cps[0], nil
+}
+
+func register(v VM) nodeRegistration {
+	return nodeRegistration{v.Name, criSocket, []kubeletArg{{"node-ip", v.Mgmt.String()}}}
+}
+
+// KubeadmInit returns the kubeadm init config of the lab's control plane:
+// InitConfiguration, ClusterConfiguration and KubeletConfiguration as JSON
+// documents between YAML document separators. Every node uses its lab-mgmt
+// address. The API call timeout is 5 minutes, as one minute was too short
+// on a host under IO load. kubelet logs at verbosity 4, set in its config
+// file so that the hash of that file records it. The Kubernetes version is
+// v.Kubernetes.
+func KubeadmInit(l Lab, v Versions, token string) ([]byte, error) {
+	if !bootstrapToken.MatchString(token) {
+		return nil, errors.New("bootstrap token is not [a-z0-9]{6}.[a-z0-9]{16}")
+	}
+	cp, err := l.controlPlane()
+	if err != nil {
+		return nil, err
+	}
+	endpoint := netip.AddrPortFrom(cp.Mgmt, 6443).String()
+	var out bytes.Buffer
+	for i, doc := range []any{
+		map[string]any{
+			"apiVersion":       kubeadmAPI,
+			"kind":             "InitConfiguration",
+			"bootstrapTokens":  []map[string]string{{"token": token, "ttl": "2h0m0s"}},
+			"localAPIEndpoint": map[string]any{"advertiseAddress": cp.Mgmt.String(), "bindPort": 6443},
+			"nodeRegistration": register(cp),
+			"timeouts":         map[string]string{"controlPlaneComponentHealthCheck": "10m0s", "kubernetesAPICall": "5m0s"},
+		},
+		map[string]any{
+			"apiVersion":           kubeadmAPI,
+			"kind":                 "ClusterConfiguration",
+			"kubernetesVersion":    v.Kubernetes,
+			"controlPlaneEndpoint": endpoint,
+			"networking":           map[string]string{"podSubnet": "10.244.0.0/16", "serviceSubnet": "10.96.0.0/12"},
+		},
+		map[string]any{
+			"apiVersion":   "kubelet.config.k8s.io/v1beta1",
+			"kind":         "KubeletConfiguration",
+			"cgroupDriver": "systemd",
+			"logging":      map[string]int{"verbosity": 4},
+		},
+	} {
+		b, err := writeJSON("", doc)
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 {
+			out.WriteString("---\n")
+		}
+		out.Write(b)
+	}
+	return out.Bytes(), nil
 }
