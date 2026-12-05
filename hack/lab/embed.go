@@ -22,12 +22,12 @@ import "embed"
 
 // Files are the embedded files, by their path under hack/lab.
 //
-//go:embed libvirt-network-empty.nft vm/install.sh
+//go:embed libvirt-network-empty.nft vm/install.sh vm/containerd.service
 var Files embed.FS
 
 // VMFiles are the files that cloud-init writes into a lab VM.
 type VMFiles struct {
-	Install []byte
+	Install, ContainerdUnit []byte
 }
 
 // Load reads the VM files.
@@ -36,7 +36,11 @@ func Load() (VMFiles, error) {
 	if err != nil {
 		return VMFiles{}, err
 	}
-	return VMFiles{Install: install}, nil
+	unit, err := Files.ReadFile("vm/containerd.service")
+	if err != nil {
+		return VMFiles{}, err
+	}
+	return VMFiles{Install: install, ContainerdUnit: unit}, nil
 }
 
 // EmptyLibvirtTable returns the text that nft -s list table ip

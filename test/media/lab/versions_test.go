@@ -126,3 +126,17 @@ func TestEnvCoversInstallScript(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadVMFiles(t *testing.T) {
+	f, err := labfiles.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(f.Install, []byte("#!/usr/bin/env bash\n")) {
+		t.Errorf("install script starts with %.40q", f.Install)
+	}
+	if !bytes.Contains(f.ContainerdUnit, []byte("\nExecStart=/usr/local/bin/containerd\n")) ||
+		!bytes.Contains(f.ContainerdUnit, []byte("\n[Install]\nWantedBy=multi-user.target\n")) {
+		t.Errorf("containerd unit:\n%s", f.ContainerdUnit)
+	}
+}
