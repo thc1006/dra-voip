@@ -504,7 +504,22 @@ type Injection struct {
 	EMinMain        *time.Time  `json:"eMinMain"`
 	EMaxMain        *time.Time  `json:"eMaxMain"`
 	WidthMs         *float64    `json:"widthMs"`
-	NFTCounter      *NFTCounter `json:"nftCounter,omitempty"`
+	FinishedAt      *FinishedAt `json:"finishedAt,omitempty"`
+	// DiedEvent says whether the runtime reported the container died. It
+	// serves only to cross-check FinishedAt.
+	DiedEvent  *bool       `json:"diedEvent,omitempty"`
+	NFTCounter *NFTCounter `json:"nftCounter,omitempty"`
+}
+
+// FinishedAt is State.FinishedAt of a stopped container with its exit
+// code, error and start, and whether it may bound the stop.
+type FinishedAt struct {
+	Value     time.Time `json:"value"`
+	ExitCode  int       `json:"exitCode"`
+	Error     string    `json:"error,omitempty"`
+	StartedAt time.Time `json:"startedAt"`
+	Accepted  bool      `json:"accepted"`
+	Reason    string    `json:"reason,omitempty"`
 }
 
 // Target is the process an injection stops, from /proc/<pid>/stat and

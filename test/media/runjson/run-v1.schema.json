@@ -432,7 +432,21 @@
         "epsilonRelEmpty": {"type": "boolean", "description": "Set in place of epsilonRelMs when the two bounds on the clock's offset did not intersect."},
         "eMinMain": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "eMaxMain": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
         "widthMs": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "finishedAt": {"anyOf": [{"$ref": "#/$defs/FinishedAt"}, {"type": "null"}]},
+        "diedEvent": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "description": "Used only to cross-check finishedAt."},
         "nftCounter": {"anyOf": [{"$ref": "#/$defs/NFTCounter"}, {"type": "null"}]}
+      }
+    },
+    "FinishedAt": {
+      "type": "object", "additionalProperties": false, "required": ["value", "exitCode", "startedAt", "accepted"],
+      "description": "State.FinishedAt of the stopped container, and whether it may bound the stop.",
+      "properties": {
+        "value": {"$ref": "#/$defs/Time"},
+        "exitCode": {"type": "integer"},
+        "error": {"type": "string"},
+        "startedAt": {"$ref": "#/$defs/Time"},
+        "accepted": {"type": "boolean"},
+        "reason": {"type": "string"}
       }
     },
     "InjectionKind": {"enum": ["port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"]},

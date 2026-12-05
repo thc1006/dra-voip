@@ -1171,3 +1171,44 @@ func TestIDNamespace(t *testing.T) {
 		{"not started", func(r *Run) { r.NotStarted, r.Directions = []Reason{"precondition/clocksource: tsc"}, nil }, "injections", "notStarted"},
 	})
 }
+
+// toStopRelay turns g0a-baseline into a valid G0a run of M20 stop-relay.
+func toStopRelay(t *testing.T) func(r *Run) {
+	return func(r *Run) {
+		in := &r.Injections[0]
+		in.Kind, in.Observer, in.Rule, in.NFTCounter = "stop-relay", "pidfd-wait", "", nil
+		in.Target = fixture(t, "g0b-baseline").Injections[0].Target
+		in.FinishedAt = &FinishedAt{Value: *in.EMax, StartedAt: r.Start, Accepted: true}
+		in.DiedEvent = new(true)
+		r.Variant = "stop-relay"
+	}
+}
+
+func TestFinishedAt(t *testing.T) {
+	stop := toStopRelay(t)
+	checkChanges(t, "g0a-baseline", []change{
+		{"valid", stop, "", ""},
+		{"no finishedAt", func(r *Run) { stop(r); r.Injections[0].FinishedAt = nil }, "injections[0].finishedAt", "required"},
+		{"no diedEvent", func(r *Run) { stop(r); r.Injections[0].DiedEvent = nil }, "injections[0].diedEvent", "required"},
+		{"accepted exit -1", func(r *Run) { stop(r); r.Injections[0].FinishedAt.ExitCode = -1 }, "injections[0].finishedAt.exitCode", "-1"},
+		{"accepted with error", func(r *Run) { stop(r); r.Injections[0].FinishedAt.Error = "OCI runtime error" }, "injections[0].finishedAt.error", "accepted"},
+		{"accepted started late", func(r *Run) {
+			stop(r)
+			f := r.Injections[0].FinishedAt
+			f.StartedAt = f.Value.Add(time.Second)
+		}, "injections[0].finishedAt.startedAt", "value"},
+		{"rejected without reason", func(r *Run) { stop(r); r.Injections[0].FinishedAt.Accepted = false }, "injections[0].finishedAt.reason", "required"},
+		{"rejected", func(r *Run) {
+			stop(r)
+			f := r.Injections[0].FinishedAt
+			f.Accepted, f.ExitCode, f.Reason = false, -1, "exit code -1: the container state is unknown"
+		}, "", ""},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"port-block with finishedAt", func(r *Run) {
+			r.Injections[0].FinishedAt = &FinishedAt{Value: *r.Injections[0].EMax, StartedAt: r.Start, Accepted: true}
+		}, "injections[0].finishedAt", "stop-relay"},
+		{"port-block with diedEvent", func(r *Run) { r.Injections[0].DiedEvent = new(false) }, "injections[0].diedEvent", "stop-relay"},
+	})
+	checkChanges(t, "g0b-baseline", []change{{"g0b without", func(r *Run) { r.Injections[0].FinishedAt = nil }, "", ""}})
+}

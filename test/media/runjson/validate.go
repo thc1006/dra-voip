@@ -1171,6 +1171,7 @@ func (c *checker) injections(r *Run) {
 		}
 		c.fileRef(r, join(p, "readings"), in.Readings, "observer-readings")
 		c.interval(p, in, vms[host])
+		c.finishedAt(r, p, in)
 	}
 	if r.Events.FaultInjections != n {
 		c.add("events.faultInjections", "is %d, but %d injections are not pre-block", r.Events.FaultInjections, n)
@@ -1253,5 +1254,45 @@ func (c *checker) interval(p string, in Injection, onVM bool) {
 		if d := time.Duration(*in.WidthMs * float64(time.Millisecond)); (d - in.EMaxMain.Sub(*in.EMinMain)).Abs() > rounding {
 			c.add(join(p, "widthMs"), "is not eMaxMain minus eMinMain")
 		}
+	}
+}
+
+// finishedAt checks the container exit record of a stopped relay.
+func (c *checker) finishedAt(r *Run, p string, in Injection) {
+	if r.g0a() && in.Kind == "stop-relay" {
+		if in.FinishedAt == nil {
+			c.add(join(p, "finishedAt"), "is required for a G0a stop-relay")
+		}
+		if in.DiedEvent == nil {
+			c.add(join(p, "diedEvent"), "is required for a G0a stop-relay")
+		}
+	}
+	if in.Kind != "stop-relay" {
+		if in.FinishedAt != nil {
+			c.add(join(p, "finishedAt"), "is only for stop-relay")
+		}
+		if in.DiedEvent != nil {
+			c.add(join(p, "diedEvent"), "is only for stop-relay")
+		}
+	}
+	f := in.FinishedAt
+	if f == nil {
+		return
+	}
+	p = join(p, "finishedAt")
+	if !f.Accepted {
+		if f.Reason == "" {
+			c.add(join(p, "reason"), "is required when finishedAt is not accepted")
+		}
+		return
+	}
+	if f.ExitCode == -1 {
+		c.add(join(p, "exitCode"), "is -1, but finishedAt is accepted")
+	}
+	if f.Error != "" {
+		c.add(join(p, "error"), "is set, but finishedAt is accepted")
+	}
+	if !f.StartedAt.Before(f.Value) {
+		c.add(join(p, "startedAt"), "is not before value, but finishedAt is accepted")
 	}
 }
