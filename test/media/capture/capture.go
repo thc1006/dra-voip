@@ -356,12 +356,6 @@ func ipv4Payload(lt layers.LinkType, d []byte) (ip []byte, ifindex int, ok, shor
 			return nil, -1, false, true
 		}
 		et, hl = binary.BigEndian.Uint16(d[12:14]), 14
-		for et == 0x8100 || et == 0x88a8 {
-			if len(d) < hl+4 {
-				return nil, -1, false, true
-			}
-			et, hl = binary.BigEndian.Uint16(d[hl+2:hl+4]), hl+4
-		}
 	case layers.LinkTypeLinuxSLL:
 		if len(d) < 16 {
 			return nil, -1, false, true
@@ -375,6 +369,13 @@ func ipv4Payload(lt layers.LinkType, d []byte) (ip []byte, ifindex int, ok, shor
 		ifindex = int(binary.BigEndian.Uint32(d[4:8]))
 	default:
 		return nil, -1, false, false
+	}
+	// libpcap puts VLAN tags back for Ethernet and cooked v1, not for v2.
+	for lt != layers.LinkTypeLinuxSLL2 && (et == 0x8100 || et == 0x88a8) {
+		if len(d) < hl+4 {
+			return nil, -1, false, true
+		}
+		et, hl = binary.BigEndian.Uint16(d[hl+2:hl+4]), hl+4
 	}
 	if et != 0x0800 {
 		return nil, -1, false, false

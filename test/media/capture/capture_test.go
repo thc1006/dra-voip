@@ -341,6 +341,42 @@ func TestVLANTag(t *testing.T) {
 	}
 }
 
+// libpcap puts the VLAN tags back into a Linux cooked v1 frame, after its
+// protocol field.
+func TestVLANTagSLL(t *testing.T) {
+	l3 := udp4(t, 20000, 20002, []byte{9, 9})
+	for name, tags := range map[string][]byte{
+		"none":           nil,
+		"802.1Q":         {0, 5, 0x08, 0x00},
+		"802.1ad+802.1Q": {0, 7, 0x81, 0x00, 0, 5, 0x08, 0x00},
+	} {
+		et := uint16(0x0800)
+		if tags != nil {
+			et = 0x8100
+			if len(tags) > 4 {
+				et = 0x88a8
+			}
+		}
+		d := frame(layers.LinkTypeLinuxSLL, et, append(slices.Clone(tags), l3...))
+		got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL, 65535, []pkt{{ci(d), d}}))
+		if err != nil || len(got) != 1 || !bytes.Equal(got[0].Payload, []byte{9, 9}) {
+			t.Errorf("%s: %d datagrams, %+v, %v", name, len(got), st, err)
+		}
+	}
+	// Cooked v2 frames carry no tags, so 0x8100 there is not stripped.
+	d := frame(layers.LinkTypeLinuxSLL2, 0x8100, append([]byte{0, 5, 0x08, 0x00}, l3...))
+	if got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, []pkt{{ci(d), d}})); err != nil || len(got) != 0 || st.SkippedNonUDP != 1 {
+		t.Errorf("cooked v2: %d datagrams, %+v, %v", len(got), st, err)
+	}
+	// A frame cut inside a tag is truncated, not skipped.
+	d = frame(layers.LinkTypeLinuxSLL, 0x8100, []byte{0, 5})
+	c := ci(d)
+	c.Length += 30
+	if _, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL, 18, []pkt{{c, d}})); err != nil || st.Truncated != 1 {
+		t.Errorf("cut in a tag: %+v, %v", st, err)
+	}
+}
+
 func TestPcapngUnknownVersion(t *testing.T) {
 	pkts := packets(t, layers.LinkTypeEthernet, time.Unix(1, 0))
 	first, err := os.ReadFile(writePcapng(t, layers.LinkTypeEthernet, pkts))
