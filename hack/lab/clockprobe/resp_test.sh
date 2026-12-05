@@ -19,10 +19,10 @@
 # Builds resp, runs it on a UDP port of this host and checks that it drops a
 # datagram one byte short, answers a probe and a final message with its own
 # PID and the host's boot ID and t2 no later than t3, and reports the drop on
-# SIGTERM. A clock set cannot be tested here, since it needs CAP_SYS_TIME and
-# moves the clock of the whole host, so a build with -DRESP_UNIT calls
-# count_cancel directly, and resp must arm the timer in one place,
-# timerfd.h.
+# SIGTERM; and that probe refuses bad arguments. A clock set cannot be tested
+# here, since it needs CAP_SYS_TIME and moves the clock of the whole host, so
+# a build with -DRESP_UNIT calls count_cancel directly, and the programs must
+# arm the timer in one place, timerfd.h.
 
 set -o errexit -o nounset -o pipefail
 
@@ -136,6 +136,16 @@ pid=
 [[ $rc == 0 ]] || fail "resp exited $rc after SIGTERM"
 grep -qxF 'resp: dropped 1 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tmp/stderr")"
 
+# probe takes no argument with trailing characters or out of range.
+cc -O2 -static -Wall -Wextra -Werror -o "$tmp/probe" "$dir/probe.c"
+for args in "127.0.0.1 9 2x" "127.0.0.1 9x 2000" "127.0.0.1 0 2000" "127.0.0.1 9 0" \
+  "127.0.0.1 9 1000001" "127.0.0.1 9 9223372036854775807" "127.0.0.1x 9 2000"; do
+  rc=0
+  # shellcheck disable=SC2086 # one argument per word
+  timeout -k 1 5 "$tmp/probe" $args "$tmp/probes" 2>/dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "probe $args: exit $rc, want 2"
+done
+
 cat >"$tmp/unit.c" <<'UNIT'
 #include "resp.c"
 
@@ -155,7 +165,7 @@ UNIT
 cc -DRESP_UNIT -Wall -Wextra -Werror -I"$dir" -o "$tmp/unit" "$tmp/unit.c"
 "$tmp/unit" || fail "count_cancel: unit check $? failed"
 
-n=$(cat "$dir/resp.c" "$dir/timerfd.h" | grep -c 'timerfd_settime(') || true
+n=$(cat "$dir/resp.c" "$dir/probe.c" "$dir/timerfd.h" | grep -c 'timerfd_settime(') || true
 [[ $n == 1 ]] || fail "timerfd_settime is called $n times, want 1"
 
 if ((fails)); then

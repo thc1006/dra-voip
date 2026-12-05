@@ -94,6 +94,16 @@ static inline int64_t now(void)
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
+/* format_boot_id writes id as the UUID that boot_id holds. */
+static inline void format_boot_id(const uint8_t id[16], char out[37])
+{
+    char *p = out;
+    int i;
+
+    for (i = 0; i < 16; i++)
+        p += sprintf(p, "%s%02x", i == 4 || i == 6 || i == 8 || i == 10 ? "-" : "", id[i]);
+}
+
 /* read_identity sets m's PID, START and boot ID to this process's. */
 static inline int read_identity(struct msg *m)
 {

@@ -78,3 +78,4 @@ verify-hack:
 clockprobe:
 	mkdir -p _output/clockprobe
 	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/resp hack/lab/clockprobe/resp.c
+	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/probe hack/lab/clockprobe/probe.c
