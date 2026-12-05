@@ -224,3 +224,33 @@ func TestReadShortFmt(t *testing.T) {
 		})
 	}
 }
+
+// The file is sparse; Read refuses it by its size, without reading it.
+func TestReadTooLarge(t *testing.T) {
+	p := writeFile(t, header(1, 8000, 0))
+	if err := os.Truncate(p, wav.MaxFileBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := wav.Read(p); !errors.Is(err, wav.ErrTooLarge) {
+		t.Fatalf("got %v, want ErrTooLarge", err)
+	}
+}
+
+// A data length past the end of the file is a mismatch, before any samples
+// are made.
+func TestReadDataPastEnd(t *testing.T) {
+	_, s, err := wav.Read(writeFile(t, append(header(1, 8000, 0xfffffffe), 0, 0)))
+	if !errors.Is(err, wav.ErrLengthMismatch) || s != nil {
+		t.Fatalf("got %d samples, %v; want ErrLengthMismatch", len(s), err)
+	}
+}
+
+func TestWriteOverflow(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.wav")
+	if err := wav.Write(p, 1<<31, nil); err == nil {
+		t.Fatal("byte rate over 32 bits: want error")
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("file written anyway: %v", err)
+	}
+}

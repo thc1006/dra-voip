@@ -21,7 +21,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
+	"slices"
 )
 
 var (
@@ -30,7 +33,13 @@ var (
 	ErrUnsupported = errors.New("wav: unsupported format")
 	// ErrLengthMismatch means the data chunk length differs from the bytes in the file.
 	ErrLengthMismatch = errors.New("wav: data length does not match file size")
+	// ErrTooLarge means the file is over MaxFileBytes.
+	ErrTooLarge = errors.New("wav: file too large")
 )
+
+// MaxFileBytes bounds the files Read takes: over 18 hours of 8 kHz mono
+// 16-bit samples.
+const MaxFileBytes = 1 << 30
 
 // Info describes a parsed file.
 type Info struct {
@@ -48,10 +57,27 @@ type Info struct {
 
 const headerSize = 44
 
-// Read parses a mono 16-bit PCM file whose data chunk is the last chunk.
+// Read parses a mono 16-bit PCM file whose data chunk is the last chunk. It
+// refuses a file over MaxFileBytes without reading it.
 func Read(path string) (Info, []int16, error) {
-	b, err := os.ReadFile(path)
+	return read(path, MaxFileBytes)
+}
+
+func read(path string, maxBytes int64) (Info, []int16, error) {
+	f, err := os.Open(path)
 	if err != nil {
+		return Info{}, nil, err
+	}
+	defer func() { _ = f.Close() }() // read-only
+	fi, err := f.Stat()
+	if err != nil {
+		return Info{}, nil, err
+	}
+	if fi.Size() > maxBytes {
+		return Info{}, nil, fmt.Errorf("%w: %d bytes, over %d", ErrTooLarge, fi.Size(), maxBytes)
+	}
+	b := make([]byte, fi.Size())
+	if _, err := io.ReadFull(f, b); err != nil {
 		return Info{}, nil, err
 	}
 	if len(b) < 12 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
@@ -130,10 +156,28 @@ func CheckPJMedia(info Info) error {
 	return nil
 }
 
-// Write writes samples as a mono 16-bit PCM file with a 44-byte header.
+// Write writes samples as a mono 16-bit PCM file with a 44-byte header. It
+// refuses what overflows the header's 32-bit sizes and byte rate.
 func Write(path string, sampleRate uint32, samples []int16) error {
-	n := uint32(len(samples)) * 2
-	b := make([]byte, headerSize, headerSize+int(n))
+	b, err := pcmHeader(sampleRate, len(samples))
+	if err != nil {
+		return err
+	}
+	b = slices.Grow(b, 2*len(samples))
+	for _, s := range samples {
+		b = binary.LittleEndian.AppendUint16(b, uint16(s))
+	}
+	return os.WriteFile(path, b, 0o644)
+}
+
+// pcmHeader returns the 44-byte header for samples samples at sampleRate.
+func pcmHeader(sampleRate uint32, samples int) ([]byte, error) {
+	// The RIFF size counts the data and the 36 header bytes after it.
+	if samples > (math.MaxUint32-(headerSize-8))/2 || sampleRate > math.MaxUint32/2 {
+		return nil, fmt.Errorf("wav: %d samples at %d Hz overflow the 32-bit header fields", samples, sampleRate)
+	}
+	n := uint32(samples) * 2
+	b := make([]byte, headerSize)
 	copy(b[0:], "RIFF")
 	binary.LittleEndian.PutUint32(b[4:], 36+n)
 	copy(b[8:], "WAVEfmt ")
@@ -146,8 +190,5 @@ func Write(path string, sampleRate uint32, samples []int16) error {
 	binary.LittleEndian.PutUint16(b[34:], 16)
 	copy(b[36:], "data")
 	binary.LittleEndian.PutUint32(b[40:], n)
-	for _, s := range samples {
-		b = binary.LittleEndian.AppendUint16(b, uint16(s))
-	}
-	return os.WriteFile(path, b, 0o644)
+	return b, nil
 }
