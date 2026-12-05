@@ -194,9 +194,20 @@ func TestContentLengthMismatch(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error when Content-Length exceeds the body")
 	}
-	_, err = Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)-3), sdpBody))
-	if err == nil {
-		t.Fatal("want error when Content-Length is short of the body")
+}
+
+// RFC 3261 section 18.3: over UDP, bytes past the Content-Length are
+// discarded.
+func TestContentLengthShortOfDatagram(t *testing.T) {
+	for _, extra := range []string{"\r\n", "junk", sdpBody} {
+		m, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)), sdpBody+extra))
+		if err != nil || string(m.Body) != sdpBody {
+			t.Errorf("%q after the body: Body %q, %v", extra, m.Body, err)
+		}
+	}
+	m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 BYE", "l: 0"}, "trailing"))
+	if err != nil || len(m.Body) != 0 {
+		t.Errorf("Content-Length 0: Body %q, %v", m.Body, err)
 	}
 }
 

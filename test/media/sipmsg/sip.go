@@ -59,11 +59,11 @@ var single = map[string]string{
 	"content-length": "Content-Length", "content-type": "Content-Type",
 }
 
-// Parse reads one message from one UDP payload. A Content-Length that
-// disagrees with the body is an error, even when it is shorter than the
-// body, since it means a truncated or coalesced datagram. So is a header
-// Parse reads, such as Call-ID, appearing twice. A caller walking a capture
-// should count a parse error and carry on, not abort.
+// Parse reads one message from one UDP payload. Bytes after the body that
+// Content-Length declares are dropped (RFC 3261 section 18.3). A
+// Content-Length past the end of the datagram is an error, and so is a
+// header Parse reads, such as Call-ID, appearing twice. A caller walking a
+// capture should count a parse error and carry on, not abort.
 func Parse(b []byte) (Message, error) {
 	if string(b) == "\r\n\r\n" || string(b) == "\r\n" {
 		return Message{}, ErrKeepAlive
@@ -133,9 +133,11 @@ func Parse(b []byte) (Message, error) {
 		if err != nil {
 			return Message{}, fmt.Errorf("sip: bad Content-Length %q", cl)
 		}
-		if int(n) != len(body) {
+		// RFC 3261 section 18.3: over UDP, bytes past the body are discarded.
+		if int(n) > len(body) {
 			return Message{}, fmt.Errorf("sip: Content-Length %d but body is %d bytes", n, len(body))
 		}
+		body = body[:n]
 	}
 	m.Body = bytes.Clone(body)
 	return m, nil
