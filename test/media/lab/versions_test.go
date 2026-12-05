@@ -108,3 +108,21 @@ func TestEmptyLibvirtTable(t *testing.T) {
 	}
 	t.Error("no rule line")
 }
+
+func TestEnvCoversInstallScript(t *testing.T) {
+	files, err := labfiles.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]bool{}
+	for l := range strings.Lines(string(DefaultVersions().Env())) {
+		k, _, _ := strings.Cut(l, "=")
+		env[k] = true
+	}
+	for _, m := range regexp.MustCompile(`\$\{?(DRAVOIP_[A-Z0-9_]+)`).FindAllStringSubmatch(string(files.Install), -1) {
+		// The file path prefix of the tests is no version.
+		if k := m[1]; k != "DRAVOIP_ROOT" && !env[k] {
+			t.Errorf("install.sh reads %s, which Env does not write", k)
+		}
+	}
+}
