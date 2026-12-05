@@ -511,7 +511,10 @@ func TestOracleHash(t *testing.T) {
 		{"baseline without", func(r *Run) { r.OracleSHA256 = "" }, "oracleSHA256", "required"},
 		{"upper", func(r *Run) { r.OracleSHA256 = SHA256(strings.ToUpper(string(r.OracleSHA256))) }, "oracleSHA256", "match"},
 	})
-	checkChanges(t, "kind-formal", []change{{"kind with", func(r *Run) { r.OracleSHA256 = sum }, "oracleSHA256", "media"}})
+	checkChanges(t, "kind-formal", []change{
+		{"kind with", func(r *Run) { r.OracleSHA256 = sum }, "oracleSHA256", "media"},
+		{"UAs without calls", func(r *Run) { r.UAs = fixture(t, "g0a-baseline").UAs }, "oracleSHA256", "required"},
+	})
 }
 
 func TestSeed(t *testing.T) {
@@ -546,6 +549,8 @@ func TestResolved(t *testing.T) {
 			p := r.Resolved.RelayPorts[0]
 			p.Relay, p.Port = "relay-2", 40000
 			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, p)
+			r.Relays = append(r.Relays, r.Relays[0])
+			r.Relays[1].Name = "relay-2"
 		}, "", ""},
 		{"port reused by a later call", func(r *Run) {
 			p := r.Resolved.RelayPorts[0]
@@ -600,6 +605,39 @@ func TestFiles(t *testing.T) {
 		}, "files[1].path", "twice"},
 		{"short hash", func(r *Run) { r.Files[0].SHA256 = r.Files[0].SHA256[1:] }, "files[0].sha256", "match"},
 		{"negative size", func(r *Run) { r.Files[0].Bytes = -1 }, "files[0].bytes", "negative"},
-		{"same id", func(r *Run) { r.Files = append(r.Files, r.Files[0]) }, "files[1].id", "twice"},
+		{"same id", func(r *Run) { r.Files = append(r.Files[:1], r.Files[0]) }, "files[1].id", "twice"},
+	})
+}
+
+func TestUAs(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"argv", func(r *Run) { r.UAs[0].Argv[0] = "/usr/bin/pjsua" }, "uas[0].argv", "pjsua"},
+		{"wav kind", func(r *Run) { r.UAs[0].WAV = "analysis" }, "uas[0].wav", "want wav"},
+		{"wav missing", func(r *Run) { r.UAs[0].WAV = "nowhere" }, "uas[0].wav", "not in files"},
+		{"no log", func(r *Run) { r.UAs[0].Log = "" }, "", ""},
+		{"no wavPoll", func(r *Run) { r.UAs[0].WAVPoll = "" }, "uas[0].wavPoll", "required"},
+		{"same name", func(r *Run) { r.UAs[1].Name = r.UAs[0].Name }, "uas[1].name", "twice"},
+		{"bad host", func(r *Run) { r.UAs[0].Host = "UA A" }, "uas[0].host", "match"},
+		{"no UAs", func(r *Run) { r.UAs = nil }, "uas", "required"},
+	})
+	mustValid(t, fixture(t, "kind-formal"))
+}
+
+func TestSmokeRunFailedUAs(t *testing.T) {
+	fail := func(r *Run) { r.Smoke[0].OK, r.Smoke[0].Error = false, "pjsua of ua-a exited" }
+	checkChanges(t, "g0a-smoke", []change{
+		{"no UAs", func(r *Run) { fail(r); r.UAs, r.Resolved.RelayPorts = nil, nil }, "", ""},
+		{"empty argv", func(r *Run) { fail(r); r.UAs = r.UAs[:1]; r.UAs[0].Argv = nil }, "uas[0].argv", "pjsua"},
+	})
+}
+
+func TestRelays(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"empty argv", func(r *Run) { r.Relays[0].Argv = nil }, "relays[0].argv", "required"},
+		{"same name", func(r *Run) { r.Relays = append(r.Relays, r.Relays[0]) }, "relays[1].name", "twice"},
+		{"port of no relay", func(r *Run) { r.Resolved.RelayPorts[0].Relay = "relay-9" }, "resolved.relayPorts[0].relay", "not in relays"},
+		{"port towards no UA", func(r *Run) { r.Resolved.RelayPorts[0].UA = "ua-z" }, "resolved.relayPorts[0].ua", "not in uas"},
+		{"port without a UA", func(r *Run) { r.Resolved.RelayPorts[0].UA = "" }, "resolved.relayPorts[0].ua", "not in uas"},
+		{"NG request to no relay", func(r *Run) { r.NGRequests[0].Relay = "relay-9" }, "ngRequests[0].relay", "not in relays"},
 	})
 }

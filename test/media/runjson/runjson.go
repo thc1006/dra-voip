@@ -198,6 +198,31 @@ type File struct {
 	Bytes  int64    `json:"bytes"`
 }
 
+// Name is a name in the test topology, such as ua-a, relay-1 or worker-a.
+type Name string
+
+// UA is a pjsua user agent. Argv is pjsua's own, without pjsua-wrapper.
+// WAV, Log, Stdout and WAVPoll are file IDs; Log may be missing if the UA
+// was killed.
+type UA struct {
+	Name    Name     `json:"name"`
+	Host    Name     `json:"host"`
+	Image   ImageID  `json:"image"`
+	Argv    []string `json:"argv,omitempty"`
+	WAV     ID       `json:"wav"`
+	Log     ID       `json:"log,omitempty"`
+	Stdout  ID       `json:"stdout"`
+	WAVPoll ID       `json:"wavPoll"`
+}
+
+// Process is a process the test started, such as a relay.
+type Process struct {
+	Name  Name     `json:"name"`
+	Host  Name     `json:"host"`
+	Image ImageID  `json:"image"`
+	Argv  []string `json:"argv,omitempty"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -235,7 +260,9 @@ type Run struct {
 	NGRequests   []NGRequest `json:"ngRequests,omitempty"`
 
 	// Files are the raw inputs of the judgments, for others to judge again.
-	Files []File `json:"files,omitempty"`
+	Files  []File    `json:"files,omitempty"`
+	UAs    []UA      `json:"uas,omitempty"`
+	Relays []Process `json:"relays,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

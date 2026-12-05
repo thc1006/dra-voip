@@ -95,12 +95,17 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[ImageID]():        regexp.MustCompile(`^sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[ID]():             regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`),
 	reflect.TypeFor[RelPath]():        regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$`),
+	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
 		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: \S.*$`),
 }
 
 // checker collects the rules a run breaks.
-type checker struct{ errs []error }
+type checker struct {
+	errs []error
+	// kinds maps each file ID to its kind; fileRef fills it.
+	kinds map[ID]FileKind
+}
 
 func (c *checker) add(path, format string, args ...any) {
 	c.errs = append(c.errs, &fieldError{path, fmt.Sprintf(format, args...)})
@@ -120,6 +125,7 @@ func (r Run) Validate() error {
 	c.reruns(&r)
 	c.inputs(&r)
 	c.files(&r)
+	c.processes(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -460,8 +466,14 @@ func (c *checker) reruns(r *Run) {
 	}
 }
 
-// media reports whether r is a media run.
-func (r *Run) media() bool { return len(r.Resolved.CallIDs) > 0 }
+// media reports whether r is a media run, one with UAs.
+func (r *Run) media() bool { return len(r.UAs) > 0 }
+
+// failed reports whether the smoke check called name failed. Such a run
+// may lack what that check would have produced.
+func (r *Run) failed(name string) bool {
+	return slices.ContainsFunc(r.Smoke, func(s SmokeCheck) bool { return s.Name == name && !s.OK })
+}
 
 // unique reports the second of two equal elements.
 func unique[T comparable](c *checker, path string, list []T) {
@@ -541,6 +553,66 @@ func (c *checker) files(r *Run) {
 		}
 		if f.Bytes < 0 {
 			c.add(join(p, "bytes"), "is negative")
+		}
+	}
+}
+
+// fileRef checks that id, if set, names a file of the kind.
+func (c *checker) fileRef(r *Run, path string, id ID, kind FileKind) {
+	if c.kinds == nil {
+		c.kinds = map[ID]FileKind{}
+		for _, f := range slices.Backward(r.Files) {
+			c.kinds[f.ID] = f.Kind // of two files with one ID, the first
+		}
+	}
+	switch got, ok := c.kinds[id]; {
+	case id == "":
+	case !ok:
+		c.add(path, "%s is not in files", id)
+	case got != kind:
+		c.add(path, "%s is a %s file, want %s", id, got, kind)
+	}
+}
+
+// processes checks the UAs and relays.
+func (c *checker) processes(r *Run) {
+	if len(r.UAs) == 0 && r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
+		c.add("uas", "is required in %s", r.Environment)
+	}
+	names := map[Name]bool{}
+	for i, ua := range r.UAs {
+		p := index("uas", i)
+		if dup(names, ua.Name) {
+			c.add(join(p, "name"), "%s is used twice", ua.Name)
+		}
+		if len(ua.Argv) == 0 || ua.Argv[0] != "pjsua" {
+			c.add(join(p, "argv"), "must start with pjsua")
+		}
+		c.fileRef(r, join(p, "wav"), ua.WAV, "wav")
+		c.fileRef(r, join(p, "log"), ua.Log, "pjsua-log")
+		c.fileRef(r, join(p, "stdout"), ua.Stdout, "pjsua-stdout")
+		c.fileRef(r, join(p, "wavPoll"), ua.WAVPoll, "wav-poll")
+	}
+	relays := map[Name]bool{}
+	for i, p := range r.Relays {
+		if dup(relays, p.Name) {
+			c.add(join(index("relays", i), "name"), "%s is used twice", p.Name)
+		}
+		if len(p.Argv) == 0 {
+			c.add(join(index("relays", i), "argv"), "is required")
+		}
+	}
+	for i, p := range r.Resolved.RelayPorts {
+		if !relays[Name(p.Relay)] {
+			c.add(join(index("resolved.relayPorts", i), "relay"), "%s is not in relays", p.Relay)
+		}
+		if !names[Name(p.UA)] {
+			c.add(join(index("resolved.relayPorts", i), "ua"), "%q is not in uas", p.UA)
+		}
+	}
+	for i, q := range r.NGRequests {
+		if !relays[Name(q.Relay)] {
+			c.add(join(index("ngRequests", i), "relay"), "%s is not in relays", q.Relay)
 		}
 	}
 }
