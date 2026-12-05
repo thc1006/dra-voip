@@ -46,7 +46,8 @@ type ngMessage struct {
 }
 
 // parseNG reads an NG message. Nested values are checked and skipped; a
-// repeated top-level key and bytes after the dictionary are errors.
+// repeated key in any dictionary and bytes after the top-level one are
+// errors.
 func parseNG(b []byte) (ngMessage, error) {
 	cookie, rest, ok := bytes.Cut(b, []byte(" "))
 	if !ok || len(cookie) == 0 || len(rest) == 0 || rest[0] != 'd' {
@@ -125,11 +126,14 @@ func (d *bdecoder) skip(depth int) error {
 		d.i += j + 1
 	case c == 'l' || c == 'd':
 		d.i++
+		keys := map[string]bool{}
 		for d.i < len(d.b) && d.b[d.i] != 'e' {
 			if c == 'd' {
-				if _, err := d.str(); err != nil {
-					return err
+				k, err := d.str()
+				if err != nil || keys[string(k)] {
+					return errBencode
 				}
+				keys[string(k)] = true
 			}
 			if err := d.skip(depth + 1); err != nil {
 				return err

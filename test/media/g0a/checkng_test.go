@@ -139,10 +139,11 @@ func TestCheckNGParsed(t *testing.T) {
 	udps[9] = ng(ngRelay1, ngKam, "d1", "d6:result5:error7:warning12:6:result2:oke")
 	wantFailed(t, checkNG(udps, kamLog), "ng delete", "d1")
 	// Requests that do not parse: no dictionary, a cut string, bytes after
-	// the dictionary, nesting past the bound, a repeated key, a bad nested
-	// integer.
+	// the dictionary, nesting past the bound, a repeated key at the top and
+	// in a nested dictionary, a bad nested integer, a seven-digit length.
 	for _, body := range []string{"l4:pinge", "d7:call-id9:c1e", ngCmd("offer") + "x", "d1:a" + strings.Repeat("l", 40) + strings.Repeat("e", 41),
-		"d7:command5:offer7:command6:deletee", "d1:ald1:bixeeee"} {
+		"d7:command5:offer7:command6:deletee", "d1:ald1:bixeeee",
+		"d1:ad1:bi1e1:bi2eee", "d7:call-id1234567:c1e"} {
 		f := checkNG(append(ngFlow(), ng(ngKam, ngRelay1, "o2", body)), kamLog)
 		wantOnly(t, f, "ng offer", "ng other relays")
 		if err := f["ng offer"]; err != nil && !strings.Contains(err.Error(), "did not parse: 1") {
