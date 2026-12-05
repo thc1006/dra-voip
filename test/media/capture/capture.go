@@ -86,7 +86,25 @@ var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 // pcapng file of more than one section, and when incomplete IPv4 datagrams
 // hold more than 65536 fragments or 64 MiB at once.
 // A file cut inside a record is not an error; see Stats.IncompleteTail.
+// Each destination address is taken for a receiving host of its own; see
+// ReadUDPHosts.
 func ReadUDP(path string) ([]UDP, Stats, error) {
+	return ReadUDPHosts(path, nil)
+}
+
+// ReadUDPHosts is ReadUDP for a capture that sees receiving hosts with more
+// than one address: hosts lists the addresses of each such host. Linux
+// counts ipfrag_max_dist per source in each receiving host; both readers
+// count per source, receiving host and capture interface, so in a capture
+// of several interfaces, such as one on "any", fragments a host got from
+// one source on two interfaces are counted apart where Linux counts them
+// together. Both also take nothing on the path to defragment before the
+// capture point.
+func ReadUDPHosts(path string, hosts [][]netip.Addr) ([]UDP, Stats, error) {
+	re := newReassembler()
+	if err := re.setHosts(hosts); err != nil {
+		return nil, Stats{}, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, Stats{}, err
@@ -100,9 +118,9 @@ func ReadUDP(path string) ([]UDP, Stats, error) {
 	var out []UDP
 	var st Stats
 	if bytes.Equal(magic, pcapngMagic) {
-		out, st, err = readNg(br)
+		out, st, err = readNg(br, re)
 	} else {
-		out, st, err = readPcap(br)
+		out, st, err = readPcap(br, re)
 	}
 	if err != nil {
 		return nil, Stats{}, fmt.Errorf("%s: %w", path, err)
@@ -110,7 +128,7 @@ func ReadUDP(path string) ([]UDP, Stats, error) {
 	return out, st, nil
 }
 
-func readPcap(r io.Reader) ([]UDP, Stats, error) {
+func readPcap(r io.Reader, re *reassembler) ([]UDP, Stats, error) {
 	pr, err := pcapgo.NewReader(r)
 	if err != nil {
 		return nil, Stats{}, err
@@ -120,7 +138,6 @@ func readPcap(r io.Reader) ([]UDP, Stats, error) {
 		return nil, Stats{}, err
 	}
 	st := Stats{LinkType: lt.String(), Snaplen: pr.Snaplen()}
-	re := newReassembler()
 	out, _, err := readRecords(pr, &st, re)
 	if err != nil {
 		return nil, Stats{}, err
@@ -156,7 +173,7 @@ func readRecords(pr *pcapgo.Reader, st *Stats, re *reassembler) ([]UDP, int64, e
 	}
 }
 
-func readNg(r io.Reader) ([]UDP, Stats, error) {
+func readNg(r io.Reader, re *reassembler) ([]UDP, Stats, error) {
 	sections := 1
 	nr, err := pcapgo.NewNgReader(r, pcapgo.NgReaderOptions{
 		// Mixed mode hands over each packet's own link type; the default drops
@@ -170,7 +187,6 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 	}
 	var st Stats
 	var out []UDP
-	re := newReassembler()
 	for {
 		data, ci, err := nr.ReadPacketData()
 		// Neither UDP nor the reassembler carries the section, so packets and

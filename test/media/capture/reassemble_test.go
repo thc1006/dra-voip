@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/rand/v2"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -257,34 +258,60 @@ func withIP(p pkt, id uint16, f func(ip []byte)) pkt {
 }
 
 // Linux starts a datagram over when more than 64 fragments from its source
-// arrived since its last one.
+// arrived at its receiving host since its last one. By default each address
+// is a host of its own.
 func TestReassembleMaxDist(t *testing.T) {
 	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
 	at := time.Unix(1, 0)
 	head, tail := piece(ip, 0, 8, true, at), piece(ip, 8, 16, false, at)
 	otherSrc := func(ip []byte) { ip[12] = 192 }
 	otherDst := func(ip []byte) { ip[16] = 192 }
+	oneHost := [][]netip.Addr{{netip.MustParseAddr("10.77.10.21"), netip.MustParseAddr("192.77.10.21")}}
 	for _, c := range []struct {
 		name  string
 		n     int
 		f     func([]byte)
+		hosts [][]netip.Addr
 		whole int
 	}{
-		{"64 from the source", 64, nil, 0},
-		{"63 from the source", 63, nil, 1},
-		{"64 from another source", 64, otherSrc, 1},
-		{"64 to another destination", 64, otherDst, 1},
+		{"64 from the source", 64, nil, nil, 0},
+		{"63 from the source", 63, nil, nil, 1},
+		{"64 from another source", 64, otherSrc, nil, 1},
+		{"64 to another host", 64, otherDst, nil, 1},
+		{"64 to another address of the host", 64, otherDst, oneHost, 0},
+		{"64 to the host, other hosts declared", 64, nil, [][]netip.Addr{{netip.MustParseAddr("192.77.10.21")}}, 0},
 	} {
 		pkts := []pkt{head}
 		for i := range c.n {
 			pkts = append(pkts, withIP(head, uint16(i+1), c.f))
 		}
 		pkts = append(pkts, tail)
-		got, st := readFrags(t, pkts)
-		if len(got) != c.whole || st.FragmentsDropped != len(pkts)-2*c.whole {
-			t.Errorf("%s: %d datagrams, %+v", c.name, len(got), st)
+		got, st, err := ReadUDPHosts(writePcap(t, layers.LinkTypeEthernet, 65535, pkts), c.hosts)
+		if err != nil || len(got) != c.whole || st.FragmentsDropped != len(pkts)-2*c.whole {
+			t.Errorf("%s: %d datagrams, %+v, %v", c.name, len(got), st, err)
 		}
 		feed(t, pkts)
+	}
+}
+
+func TestReadUDPHostsInvalid(t *testing.T) {
+	path := writePcap(t, layers.LinkTypeEthernet, 65535, nil)
+	a, b := netip.MustParseAddr("10.77.10.21"), netip.MustParseAddr("10.77.10.22")
+	for _, c := range []struct {
+		hosts [][]netip.Addr
+		want  string
+	}{
+		{[][]netip.Addr{{a, b}, {b}}, "address 10.77.10.22 given for two hosts"},
+		{[][]netip.Addr{{a, b}, {a}}, "address 10.77.10.21 given for two hosts"},
+		{[][]netip.Addr{{a, b, a}}, "address 10.77.10.21 given twice"},
+		{[][]netip.Addr{{a, netip.MustParseAddr("fd00::1")}}, "host address fd00::1 is not IPv4"},
+	} {
+		if _, _, err := ReadUDPHosts(path, c.hosts); err == nil || err.Error() != c.want {
+			t.Errorf("%v: %v, want %q", c.hosts, err, c.want)
+		}
+	}
+	if _, _, err := ReadUDPHosts(path, [][]netip.Addr{{a, b}, {}}); err != nil {
+		t.Errorf("valid hosts: %v", err)
 	}
 }
 

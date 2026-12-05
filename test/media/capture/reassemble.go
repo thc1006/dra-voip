@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"slices"
 	"time"
 )
@@ -41,15 +42,19 @@ const (
 // so that copies seen on two interfaces of an "any" capture stay apart.
 type fragKey struct {
 	src, dst            [4]byte
+	host                [4]byte // dst's receiving host
 	proto               uint8
 	id                  uint16
 	ifIndex, captureIfc int
 }
 
-// peer is k without protocol and IP id. Linux counts fragments per source
-// (inet_peer); the destination stands in for the receiving host.
+// peer is k without destination, protocol and IP id. Linux counts fragments
+// per source address and vif in each receiving host (inet_peer), and the
+// capture interface keeps copies seen on two apart. This takes each host to
+// have the addresses given to setHosts, or one, and nothing on the path to
+// defragment before the capture point.
 func (k fragKey) peer() fragKey {
-	k.proto, k.id = 0, 0
+	k.dst, k.proto, k.id = [4]byte{}, 0, 0
 	return k
 }
 
@@ -93,6 +98,7 @@ type reassembler struct {
 	maxHeld, maxBytes int
 	err               error
 	nextSweep         time.Time
+	hosts             map[[4]byte][4]byte // address to its host's first
 }
 
 func newReassembler() *reassembler {
@@ -193,7 +199,12 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 }
 
 func (r *reassembler) key(ip []byte, ifIndex, captureIfc int) fragKey {
-	return fragKey{[4]byte(ip[12:16]), [4]byte(ip[16:20]), ip[9], binary.BigEndian.Uint16(ip[4:6]), ifIndex, captureIfc}
+	dst := [4]byte(ip[16:20])
+	host, ok := r.hosts[dst]
+	if !ok {
+		host = dst
+	}
+	return fragKey{[4]byte(ip[12:16]), dst, host, ip[9], binary.BigEndian.Uint16(ip[4:6]), ifIndex, captureIfc}
 }
 
 // cut takes a fragment whose header the capture holds but not all its data.
@@ -214,6 +225,30 @@ func (r *reassembler) cut(ip []byte, ifIndex, captureIfc int) {
 		}
 		g.seen = pr.seen
 	}
+}
+
+// setHosts says which addresses belong to one receiving host, a list per
+// host; any other address is a host of its own.
+func (r *reassembler) setHosts(hosts [][]netip.Addr) error {
+	m := map[[4]byte][4]byte{}
+	in := map[[4]byte]int{} // the host each address is listed for
+	for i, h := range hosts {
+		for _, a := range h {
+			if !a.Is4() {
+				return fmt.Errorf("host address %v is not IPv4", a)
+			}
+			switch j, dup := in[a.As4()]; {
+			case dup && j == i:
+				return fmt.Errorf("address %v given twice", a)
+			case dup:
+				return fmt.Errorf("address %v given for two hosts", a)
+			}
+			in[a.As4()] = i
+			m[a.As4()] = h[0].As4()
+		}
+	}
+	r.hosts = m
+	return nil
 }
 
 func (r *reassembler) giveUp(k fragKey) {
