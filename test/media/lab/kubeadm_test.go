@@ -332,3 +332,38 @@ func TestFlannelManifestPinned(t *testing.T) {
 		t.Errorf("PatchFlannelPinned = %v", err)
 	}
 }
+
+// flannelDaemonSet is the DaemonSet as the API returns it, cut down.
+func flannelDaemonSet(v Versions) string {
+	return `{"kind":"DaemonSet","spec":{"template":{"spec":{
+"initContainers":[
+ {"name":"install-cni-plugin","image":"` + v.FlannelCNIImage + `","args":["-f","/flannel","/opt/cni/bin/flannel"]},
+ {"name":"install-cni","image":"` + v.FlannelImage + `","args":["-f","/etc/kube-flannel/cni-conf.json","/etc/cni/net.d/10-flannel.conflist"]}],
+"containers":[
+ {"name":"kube-flannel","image":"` + v.FlannelImage + `","args":["--ip-masq","--kube-subnet-mgr","--iface=mgmt0"]}]}}}}`
+}
+
+func TestCheckFlannelDaemonSet(t *testing.T) {
+	v := DefaultVersions()
+	ds := flannelDaemonSet(v)
+	if err := CheckFlannelDaemonSet([]byte(ds), v, "mgmt0"); err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]string{
+		"no install-cni": strings.Replace(ds, `"name":"install-cni",`, `"name":"other",`, 1),
+		"init swapped": strings.NewReplacer(`"name":"install-cni-plugin","image":"`+v.FlannelCNIImage, `"name":"install-cni","image":"`+v.FlannelImage,
+			`"name":"install-cni","image":"`+v.FlannelImage, `"name":"install-cni-plugin","image":"`+v.FlannelCNIImage).Replace(ds),
+		"no kube-flannel": strings.Replace(ds, `"name":"kube-flannel",`, `"name":"other",`, 1),
+		"tagged image":    strings.Replace(ds, v.FlannelCNIImage, "ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1", 1),
+		"swapped images":  strings.Replace(ds, `"install-cni","image":"`+v.FlannelImage, `"install-cni","image":"`+v.FlannelCNIImage, 1),
+		"two ifaces":      strings.Replace(ds, `"--iface=mgmt0"`, `"--iface=mgmt0","--iface=eth0"`, 1),
+		"other iface":     strings.Replace(ds, `"--iface=mgmt0"`, `"--iface=eth0"`, 1),
+		"no iface":        strings.Replace(ds, `,"--iface=mgmt0"`, ``, 1),
+		"extra container": strings.Replace(ds, `"containers":[`, `"containers":[{"name":"x","image":"x"},`, 1),
+		"not a DaemonSet": `[]`,
+	} {
+		if err := CheckFlannelDaemonSet([]byte(d), v, "mgmt0"); err == nil {
+			t.Errorf("%s did not fail", name)
+		}
+	}
+}
