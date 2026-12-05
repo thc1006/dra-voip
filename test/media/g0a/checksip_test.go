@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -196,6 +197,19 @@ func TestCheckSIPRejected(t *testing.T) {
 	s := slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")})
 	_, f := checkSIP(t, s)
 	wantFailed(t, f, "sip no failure response", "486")
+}
+
+func TestCheckSIPUnparsed(t *testing.T) {
+	// A 486 whose Content-Length is wrong does not parse.
+	busy := sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")
+	busy = append(bytes.TrimSuffix(busy, []byte("Content-Length: 0\r\n\r\n")), "Content-Length: 5\r\n\r\n"...)
+	_, f := checkSIP(t, slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, busy}))
+	wantOnly(t, f, "sip no failure response", "sip no early body")
+	for _, err := range f {
+		if !strings.Contains(err.Error(), "did not parse: 1") {
+			t.Errorf("%v, want the count of datagrams that did not parse", err)
+		}
+	}
 }
 
 func TestCheckSIPEarlySDP(t *testing.T) {

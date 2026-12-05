@@ -42,8 +42,9 @@ var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip of
 
 // CheckSIP finds call c by the Call-ID of the caller's first INVITE to
 // Kamailio. It checks that each UA sent an audio SDP and that the SDP both
-// UAs got points at the relay of the caller's set. Datagrams that do not
-// parse as SIP are skipped.
+// UAs got points at the relay of the caller's set. A datagram to or from
+// the SIP port that does not parse, keep-alives aside, fails the checks
+// that need a message to be absent.
 func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var legs Legs
 	caller, callee, err := c.check(t)
@@ -55,12 +56,16 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	kamSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 	var call []sipPacket
 	var invite *sipPacket
+	unparsed := 0
 	for _, u := range udps {
 		if err != nil || (u.Src.Port() != t.SIPPort && u.Dst.Port() != t.SIPPort) {
 			continue
 		}
 		m, perr := sipmsg.Parse(u.Payload)
 		if perr != nil {
+			if !errors.Is(perr, sipmsg.ErrKeepAlive) {
+				unparsed++
+			}
 			continue
 		}
 		if invite == nil && m.IsRequest && m.Method == "INVITE" && u.Src == callerSIP && u.Dst == kamSIP {
@@ -101,6 +106,11 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 			early = p
 		}
 	}
+	// Any of them may be the message that must be absent.
+	var unparsedErr error
+	if unparsed > 0 {
+		unparsedErr = fmt.Errorf("SIP datagrams that did not parse: %d", unparsed)
+	}
 	var userErr error
 	if invite.m.FromUser != c.Caller {
 		userErr = fmt.Errorf("the INVITE's From user is %q, want %q", invite.m.FromUser, c.Caller)
@@ -117,8 +127,8 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		{Name: sipCheckNames[3], Err: calleeErr},
 		{Name: sipCheckNames[4], Err: answerErr},
 		{Name: sipCheckNames[5], Err: present(byeOK, "no 200 for the caller's BYE")},
-		{Name: sipCheckNames[6], Err: absent(failure, "the caller got %d to its INVITE")},
-		{Name: sipCheckNames[7], Err: absent(early, "the caller got a %d with a body")},
+		{Name: sipCheckNames[6], Err: errors.Join(absent(failure, "the caller got %d to its INVITE"), unparsedErr)},
+		{Name: sipCheckNames[7], Err: errors.Join(absent(early, "the caller got a %d with a body"), unparsedErr)},
 	}
 }
 
