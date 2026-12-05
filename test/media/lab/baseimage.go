@@ -14,14 +14,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// The grub.cfg reader here knows only the pinned base image, whose default
+// entry is 0. It is not a GRUB interpreter.
+
 package lab
 
 import (
+	"bytes"
 	"crypto/sha512"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -52,4 +58,79 @@ func FileSHA512(path string) (string, error) {
 // from a kernel command line, such as /proc/cmdline, and keeps the rest.
 func NormalizeCmdline(s string) string {
 	return strings.Trim(s, " \t\n")
+}
+
+// isBlank is what separates grub.cfg words: space and tab, as in the image.
+func isBlank(r rune) bool { return r == ' ' || r == '\t' }
+
+// GrubEntry is the boot of a grub.cfg menu entry, with paths inside the
+// image.
+type GrubEntry struct {
+	Kernel, Initrd, Cmdline string
+}
+
+// ParseGrubDefault returns the first top-level menuentry of cfg, which must
+// have a set default="0" line. A submenu before it is an error; later ones
+// are skipped, and so are blocks nested in the entry. Words are split on
+// spaces and tabs only, and a CR anywhere is an error. Cmdline is the text
+// after the kernel path, with its ends trimmed; it must hold root=PARTUUID=
+// with a value.
+func ParseGrubDefault(cfg []byte) (GrubEntry, error) {
+	var defaultZero, inEntry, done bool
+	var depth int
+	var linux, initrd [][]string
+	var e GrubEntry
+	if bytes.IndexByte(cfg, '\r') >= 0 {
+		return GrubEntry{}, errors.New("grub.cfg has a CR; the image's file has LF line ends only")
+	}
+	for l := range bytes.Lines(cfg) {
+		line := strings.TrimSuffix(string(l), "\n")
+		f := strings.FieldsFunc(line, isBlank)
+		switch {
+		case len(f) == 0:
+			continue
+		case len(f) == 2 && f[0] == "set" && f[1] == `default="0"`:
+			defaultZero = true
+		case inEntry && depth == 1 && f[0] == "linux":
+			linux = append(linux, f)
+			if len(f) >= 2 {
+				// The text after the keyword and the path.
+				rest := strings.TrimLeftFunc(line, isBlank)[len(f[0]):]
+				rest = strings.TrimLeftFunc(rest, isBlank)[len(f[1]):]
+				e.Kernel, e.Cmdline = f[1], NormalizeCmdline(rest)
+			}
+		case inEntry && depth == 1 && f[0] == "initrd":
+			initrd = append(initrd, f)
+		}
+		if f[len(f)-1] == "{" {
+			if depth == 0 && !done && f[0] == "submenu" {
+				return GrubEntry{}, errors.New("grub.cfg has a submenu before its first menuentry")
+			}
+			if depth == 0 && !done && f[0] == "menuentry" {
+				inEntry = true
+			}
+			depth++
+		} else if len(f) == 1 && f[0] == "}" {
+			if depth--; depth == 0 && inEntry {
+				inEntry, done = false, true
+			}
+		}
+	}
+	switch {
+	case !defaultZero:
+		return GrubEntry{}, errors.New(`grub.cfg has no set default="0" line`)
+	case !done:
+		return GrubEntry{}, errors.New("grub.cfg has no complete top-level menuentry")
+	case len(linux) != 1 || len(linux[0]) < 2:
+		return GrubEntry{}, fmt.Errorf("the first menuentry has %d linux lines, want one with a path", len(linux))
+	case len(initrd) != 1 || len(initrd[0]) != 2:
+		return GrubEntry{}, fmt.Errorf("the first menuentry has %d initrd lines, want one with one path", len(initrd))
+	case !slices.ContainsFunc(strings.FieldsFunc(e.Cmdline, isBlank), func(a string) bool {
+		v, ok := strings.CutPrefix(a, "root=PARTUUID=")
+		return ok && v != ""
+	}):
+		return GrubEntry{}, fmt.Errorf("kernel command line %q has no root=PARTUUID= with a value", e.Cmdline)
+	}
+	e.Initrd = initrd[0][1]
+	return e, nil
 }

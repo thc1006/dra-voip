@@ -62,3 +62,91 @@ func TestNormalizeCmdline(t *testing.T) {
 		}
 	}
 }
+
+// grubCfg follows the structure of the image's grub.cfg: two set default
+// lines, a menuentry whose linux line starts with a tab and ends in a space,
+// then a submenu with two more entries.
+const grubCfg = `### BEGIN /etc/grub.d/00_header ###
+if [ "${next_entry}" ] ; then
+   set default="${next_entry}"
+   set next_entry=
+else
+   set default="0"
+fi
+function load_video {
+  insmod all_video
+}
+menuentry 'Debian GNU/Linux' --class debian $menuentry_id_option 'gnulinux-simple-x' {
+	load_video
+	if [ x$grub_platform = xxen ]; then insmod xzio; insmod lzopio; fi
+	search --no-floppy --fs-uuid --set=root x
+	echo	'Loading Linux 6.12.118+deb13-cloud-amd64 ...'
+	linux	/boot/vmlinuz-6.12.118+deb13-cloud-amd64 root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0 
+	echo	'Loading initial ramdisk ...'
+	initrd	/boot/initrd.img-6.12.118+deb13-cloud-amd64
+}
+submenu 'Advanced options for Debian GNU/Linux' $menuentry_id_option 'gnulinux-advanced-x' {
+	menuentry 'Debian GNU/Linux, with Linux other' $menuentry_id_option 'gnulinux-other' {
+		linux	/boot/vmlinuz-other root=PARTUUID=y ro
+		initrd	/boot/initrd.img-other
+	}
+	menuentry 'Debian GNU/Linux, with Linux other (recovery mode)' {
+		linux	/boot/vmlinuz-other root=PARTUUID=y ro single
+		initrd	/boot/initrd.img-other
+	}
+}
+`
+
+func TestParseGrubDefault(t *testing.T) {
+	const kernel = "/boot/vmlinuz-6.12.118+deb13-cloud-amd64"
+	cmdline := "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 earlyprintk=ttyS0,115200 consoleblank=0"
+	for cfg, want := range map[string]GrubEntry{
+		grubCfg: {kernel, "/boot/initrd.img-6.12.118+deb13-cloud-amd64", cmdline},
+		strings.Replace(grubCfg, " ro console=tty0", " ro  console=tty0", 1): {
+			kernel, "/boot/initrd.img-6.12.118+deb13-cloud-amd64", strings.Replace(cmdline, "ro ", "ro  ", 1)},
+		strings.Replace(grubCfg, "\tlinux\t"+kernel, "\tlinux\tx", 1): {"x", "/boot/initrd.img-6.12.118+deb13-cloud-amd64", cmdline},
+		// A block nested in the entry, before its initrd line, and another
+		// top-level entry after the submenu are not the default entry.
+		strings.Replace(grubCfg, "\techo\t'Loading initial", "\tmenuentry 'nested' {\n\t\tlinux\t/boot/vmlinuz-nested root=PARTUUID=z\n\t}\n\techo\t'Loading initial", 1) +
+			"menuentry 'Other' {\n\tlinux\t/boot/vmlinuz-later root=PARTUUID=w\n\tinitrd\t/boot/initrd.img-later\n}\n": {
+			kernel, "/boot/initrd.img-6.12.118+deb13-cloud-amd64", cmdline},
+	} {
+		if got, err := ParseGrubDefault([]byte(cfg)); err != nil || got != want {
+			t.Errorf("ParseGrubDefault = %+v, %v; want %+v", got, err, want)
+		}
+	}
+}
+
+func TestParseGrubDefaultRejects(t *testing.T) {
+	linux := "\tlinux\t/boot/vmlinuz-6.12.118+deb13-cloud-amd64 root=PARTUUID="
+	top := grubCfg[:strings.Index(grubCfg, "submenu")]
+	entry, sub := strings.Index(grubCfg, "menuentry 'Debian GNU/Linux' --class"), strings.Index(grubCfg, "submenu")
+	for name, cfg := range map[string]string{
+		"only next_entry":      strings.Replace(grubCfg, `set default="0"`, "", 1),
+		"no menuentry":         strings.Replace(top, "menuentry 'Debian GNU/Linux' --class", "if true; then # --class", 1),
+		"no linux":             strings.Replace(grubCfg, linux, "\t# ", 1),
+		"two linux":            strings.Replace(grubCfg, linux, linux+"x ro\n"+linux, 1),
+		"no PARTUUID":          strings.Replace(grubCfg, "root=PARTUUID=1593", "root=UUID=1593", 1),
+		"empty PARTUUID":       strings.Replace(grubCfg, "root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215", "root=PARTUUID=", 1),
+		"NBSP after linux":     strings.Replace(grubCfg, "\tlinux\t/boot/vmlinuz", "\tlinux\u00a0/boot/vmlinuz", 1),
+		"no initrd":            strings.Replace(grubCfg, "\tinitrd\t/boot/initrd.img-6", "\t# /boot/initrd.img-6", 1),
+		"unterminated":         top[:strings.LastIndex(top, "}")],
+		"bare linux":           strings.Replace(grubCfg, linux, "\tlinux\n\t# ", 1),
+		"submenu first":        grubCfg[:entry] + grubCfg[sub:] + grubCfg[entry:sub],
+		"two initrd":           strings.Replace(grubCfg, "initrd.img-6.12.118+deb13-cloud-amd64", "initrd.img-6.12.118+deb13-cloud-amd64 /boot/x", 1),
+		"default 0 and a word": strings.Replace(grubCfg, `set default="0"`, `set default="0" x`, 1),
+		"default unquoted":     strings.Replace(grubCfg, `set default="0"`, `set default=0`, 1),
+		"} else {":             strings.Replace(grubCfg, "\tload_video\n", "\tload_video\n\tif true; then\n\t} else {\n", 1),
+	} {
+		if e, err := ParseGrubDefault([]byte(cfg)); err == nil {
+			t.Errorf("%s: got %+v", name, e)
+		}
+	}
+	if _, err := ParseGrubDefault([]byte(strings.Replace(grubCfg, linux, "\tlinux\n\t# ", 1))); err == nil || !strings.Contains(err.Error(), "linux lines") {
+		t.Errorf("a linux line without a path: %v, want an error about the linux lines", err)
+	}
+	crlf := strings.ReplaceAll(grubCfg, "\n", "\r\n")
+	if e, err := ParseGrubDefault([]byte(crlf)); err == nil || !strings.Contains(err.Error(), "CR") {
+		t.Errorf("CRLF grub.cfg: got %+v, %v; want an error about CR", e, err)
+	}
+}
