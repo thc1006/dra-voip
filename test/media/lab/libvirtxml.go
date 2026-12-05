@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -46,13 +47,21 @@ func (l Lab) Networks() []NetSpec {
 	}
 }
 
+// attr is an element with attributes and text. Unset ones are left out;
+// attributes are written in field order.
 type attr struct {
-	Name  string `xml:"name,attr,omitempty"`
-	Mode  string `xml:"mode,attr,omitempty"`
-	STP   string `xml:"stp,attr,omitempty"`
-	Delay string `xml:"delay,attr,omitempty"`
-	Addr  string `xml:"address,attr,omitempty"`
-	Mask  string `xml:"netmask,attr,omitempty"`
+	Name    string `xml:"name,attr,omitempty"`
+	Mode    string `xml:"mode,attr,omitempty"`
+	STP     string `xml:"stp,attr,omitempty"`
+	Delay   string `xml:"delay,attr,omitempty"`
+	Addr    string `xml:"address,attr,omitempty"`
+	Mask    string `xml:"netmask,attr,omitempty"`
+	Arch    string `xml:"arch,attr,omitempty"`
+	Machine string `xml:"machine,attr,omitempty"`
+	Unit    string `xml:"unit,attr,omitempty"`
+	Place   string `xml:"placement,attr,omitempty"`
+	Offset  string `xml:"offset,attr,omitempty"`
+	Text    string `xml:",chardata"`
 }
 
 // LabMeta is the lab element of a domain's or network's <metadata>. VM is
@@ -245,4 +254,63 @@ func checkNetSpec(n NetSpec) error {
 		return fmt.Errorf("host address %v is not IPv4", n.Host)
 	}
 	return nil
+}
+
+// DomainInput is what DomainXML needs for one VM.
+type DomainInput struct {
+	VM              VM
+	BuildID, Commit string
+}
+
+type domainXML struct {
+	XMLName  xml.Name `xml:"domain"`
+	Type     string   `xml:"type,attr"`
+	Name     string   `xml:"name"`
+	UUID     string   `xml:"uuid"`
+	Metadata struct {
+		Lab labMeta
+	} `xml:"metadata"`
+	Memory  attr `xml:"memory"`
+	Current attr `xml:"currentMemory"`
+	VCPU    attr `xml:"vcpu"`
+	OS      struct {
+		Type attr `xml:"type"`
+	} `xml:"os"`
+	Features struct {
+		ACPI struct{} `xml:"acpi"`
+		APIC struct{} `xml:"apic"`
+	} `xml:"features"`
+	CPU      attr   `xml:"cpu"`
+	Clock    attr   `xml:"clock"`
+	Poweroff string `xml:"on_poweroff"`
+	Reboot   string `xml:"on_reboot"`
+	Crash    string `xml:"on_crash"`
+}
+
+// DomainXML returns the virsh define XML of a lab VM: KVM on q35 with the
+// host's CPU, marked with its build and commit. ACPI lets virsh shutdown
+// work. The domain has a fixed UUID and no autostart.
+func DomainXML(in DomainInput) ([]byte, error) {
+	v := in.VM
+	uuid, err := VMUUID(v.Name)
+	if err != nil {
+		return nil, err
+	}
+	mem := strconv.Itoa(v.MemoryMiB)
+	x := domainXML{
+		Type:     "kvm",
+		Name:     DomainName(v.Name),
+		UUID:     uuid,
+		Memory:   attr{Unit: "MiB", Text: mem},
+		Current:  attr{Unit: "MiB", Text: mem},
+		VCPU:     attr{Place: "static", Text: strconv.Itoa(v.VCPUs)},
+		CPU:      attr{Mode: "host-passthrough"},
+		Clock:    attr{Offset: "utc"},
+		Poweroff: "destroy",
+		Reboot:   "restart",
+		Crash:    "destroy",
+	}
+	x.Metadata.Lab = labMeta{VM: v.Name, Build: in.BuildID, Commit: in.Commit}
+	x.OS.Type = attr{Arch: "x86_64", Machine: "q35", Text: "hvm"}
+	return xml.MarshalIndent(x, "", "  ")
 }

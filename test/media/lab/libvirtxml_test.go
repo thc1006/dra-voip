@@ -17,9 +17,11 @@ limitations under the License.
 package lab
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"strings"
 	"testing"
@@ -198,6 +200,108 @@ func TestParseLabMetadata(t *testing.T) {
 		_, err := ParseLabMetadata([]byte(in))
 		if _, ok := errors.AsType[*NotLabError](err); err == nil || ok {
 			t.Errorf("%s: got %v, want an error other than NotLabError", name, err)
+		}
+	}
+}
+
+// flatXML decodes XML into one line per element that has attributes, text
+// or no children: its path, its attributes in order and its text.
+func flatXML(t *testing.T, data []byte) []string {
+	t.Helper()
+	type elem struct {
+		path, attrs, text string
+		parent            bool
+	}
+	var out []string
+	var stack []*elem
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("%v in\n%s", err, data)
+		}
+		switch tok := tok.(type) {
+		case xml.StartElement:
+			e := &elem{path: tok.Name.Local}
+			if n := len(stack); n > 0 {
+				stack[n-1].parent = true
+				e.path = stack[n-1].path + "/" + e.path
+			}
+			for _, a := range tok.Attr {
+				if a.Name.Local != "xmlns" {
+					e.attrs += " " + a.Name.Local + "=" + a.Value
+				}
+			}
+			stack = append(stack, e)
+		case xml.CharData:
+			if len(stack) > 0 {
+				stack[len(stack)-1].text += strings.TrimSpace(string(tok))
+			}
+		case xml.EndElement:
+			e := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if e.text != "" {
+				e.attrs += ": " + e.text
+			}
+			if e.attrs != "" || !e.parent {
+				out = append(out, e.path+e.attrs)
+			}
+		}
+	}
+}
+
+const cpDomain = `domain/name: dravoip-lab-cp
+domain/uuid: d53e25a8-fc83-5525-bf5a-1a69f1c9fc22
+domain/metadata/lab/vm: cp
+domain/metadata/lab/build: build-1
+domain/metadata/lab/commit: COMMIT
+domain/memory unit=MiB: 8192
+domain/currentMemory unit=MiB: 8192
+domain/vcpu placement=static: 4
+domain/os/type arch=x86_64 machine=q35: hvm
+domain/features/acpi
+domain/features/apic
+domain/cpu mode=host-passthrough
+domain/clock offset=utc
+domain/on_poweroff: destroy
+domain/on_reboot: restart
+domain/on_crash: destroy
+domain type=kvm`
+
+func domainInput(t *testing.T, vm string) DomainInput {
+	t.Helper()
+	v, err := G0b().VM(vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return DomainInput{
+		VM:      v,
+		BuildID: "build-1", Commit: testCommit,
+	}
+}
+
+func TestDomainXML(t *testing.T) {
+	cp := strings.ReplaceAll(cpDomain, "COMMIT", testCommit)
+	for vm, want := range map[string]string{
+		"cp": cp,
+		"ua-2": strings.NewReplacer("d53e25a8-fc83-5525-bf5a-1a69f1c9fc22", "6e4b6a9b-0d6f-54e7-a025-1d5992e153b4",
+			"-cp", "-ua-2", "vm: cp", "vm: ua-2", "8192", "2048", "static: 4", "static: 2", "00:0a", "00:16").Replace(cp),
+	} {
+		data, err := DomainXML(domainInput(t, vm))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(flatXML(t, data), "\n"); got != want {
+			t.Errorf("%s domain:\n%s\nwant\n%s", vm, got, want)
+		}
+		if m, err := ParseLabMetadata(data); err != nil || m != (LabMeta{VM: vm, Build: "build-1", Commit: testCommit}) {
+			t.Errorf("%s metadata %+v, %v", vm, m, err)
+		}
+		if !bytes.Contains(data, []byte(`<lab xmlns="`+MetadataNS+`">`)) {
+			t.Errorf("%s domain XML has no lab element in %s:\n%s", vm, MetadataNS, data)
 		}
 	}
 }
