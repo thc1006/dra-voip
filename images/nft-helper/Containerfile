@@ -25,6 +25,8 @@ FROM ${BASE}
 ARG BASE
 ARG DEBIAN_SNAPSHOT
 ARG SECURITY_SNAPSHOT
+# build-images.sh passes JOBS to every image; nothing is compiled here.
+ARG JOBS
 LABEL dra-voip.base="${BASE}" \
       dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
       dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}"
