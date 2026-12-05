@@ -71,7 +71,7 @@ jobs:
                   ;;
                 # The images job runs it on the pjsua image.
                 hack/test-pjsua-wrapper.sh) name=pjsua ;;
-                images/* | hack/build-images.sh) images=true all_images=true ;;
+                images/* | hack/build-images.sh | hack/build-inputs_test.sh) images=true all_images=true ;;
               esac
               if [[ -n $name ]]; then
                 images=true

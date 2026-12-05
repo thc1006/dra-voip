@@ -20,6 +20,9 @@ ARG BASE=docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd
 # Resolved from snapshot.debian.org 20261201T000000Z; same in every image.
 ARG DEBIAN_SNAPSHOT=20261130T210532Z
 ARG SECURITY_SNAPSHOT=20261130T220659Z
+# Hash of sbom.txt, which the build checks: a change to the image's packages
+# must update it.
+ARG SBOM_SHA256=268bc8493358eb7c7f813fbd97bd612434e3e1e44cd31fb223560c89b1e4d61e
 
 FROM ${BASE}
 ARG BASE
@@ -27,9 +30,11 @@ ARG DEBIAN_SNAPSHOT
 ARG SECURITY_SNAPSHOT
 # build-images.sh passes JOBS to every image; nothing is compiled here.
 ARG JOBS
+ARG SBOM_SHA256
 LABEL dra-voip.base="${BASE}" \
       dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
-      dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}"
+      dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
+      dra-voip.sbom.sha256="${SBOM_SHA256}"
 # Plain http: InRelease signatures guard integrity and the base has no CA
 # certificates. Valid-Until is ignored so the snapshot stays buildable.
 # snapshot.debian.org can rate-limit or return 503; retry 5 times, not apt's 3.
@@ -60,3 +65,12 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     iproute2 nftables \
  && rm -rf /var/lib/apt/lists/*
+# The image's packages, last so that no later step changes them.
+RUN dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' > /tmp/sbom \
+ && mkdir -p /usr/share/dra-voip/build-inputs \
+ && LC_ALL=C sort /tmp/sbom > /usr/share/dra-voip/build-inputs/sbom.txt \
+ && rm /tmp/sbom \
+ && sum=$(sha256sum < /usr/share/dra-voip/build-inputs/sbom.txt) \
+ && if [ "${sum%% *}" != "${SBOM_SHA256}" ]; then \
+      echo "sbom.txt has sha256 ${sum%% *}, not SBOM_SHA256 ${SBOM_SHA256}" >&2; exit 1; \
+    fi

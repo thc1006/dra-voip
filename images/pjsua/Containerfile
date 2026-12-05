@@ -26,6 +26,10 @@ ARG SECURITY_SNAPSHOT=20261130T220659Z
 ARG PJ_VERSION=2.18-9-g1ddb4e0f
 ARG PJ_REF=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
 ARG PJ_COMMIT=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
+# Hashes of flush-patch.txt and sbom.txt, which the build checks: a change
+# to the patch or to the image's packages must update them.
+ARG FLUSH_PATCH_SHA256=9551067d066e7a2d84ba3d2925ff810dcdf8c38d2ac0d3842cbd1d5065ea41d5
+ARG SBOM_SHA256=d868ba99b99de094083c220fc26b15a3b44917c10262ce6a5b2579fdc3bfe4f8
 
 FROM ${BASE} AS apt
 ARG DEBIAN_SNAPSHOT
@@ -77,14 +81,18 @@ RUN git init -q \
 
 # The recorder never flushes stdio, so a reader polling the WAV size sees it
 # move in 4096-byte steps and miss one batch in 16; flush after each batch.
-RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; \
-    git show "HEAD:$f" | awk \
+# The image records the inserted lines from the file the awk reads them from.
+ARG FLUSH_PATCH_SHA256
+RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; p=/src/flush-patch.txt; \
+    printf '%s\n' '    if (status == PJ_SUCCESS)' \
+      '        status = pj_file_flush(fport->fd);' > "$p"; \
+    echo "${FLUSH_PATCH_SHA256}  $p" | sha256sum -c -; \
+    git show "HEAD:$f" | awk -v patch="$p" \
       '/^static pj_status_t flush_buffer\(/ { defs++; body = 1 }; \
        { print }; \
        body && /pj_file_write\(/ { calls++; \
          if (/^ +status = pj_file_write\(.*\);$/) { n++; \
-           print "    if (status == PJ_SUCCESS)"; \
-           print "        status = pj_file_flush(fport->fd);" } }; \
+           while ((getline line < patch) > 0) print line; close(patch) } }; \
        body && /^}/ { body = 0 }; \
        END { if (defs != 1 || calls != 1 || n != 1) { \
          printf "wav_writer.c: %d flush_buffer, %d pj_file_write in it, %d patched\n", \
@@ -95,10 +103,13 @@ RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; \
     test "$(git diff --numstat | tr '\t' ' ')" = "2 0 $f"; \
     git diff
 
+# configure-args.txt holds the arguments for ./configure, one per line; none.
 COPY config_site.h /src/config_site.h
 ARG JOBS=8
 RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
- && ./configure \
+ && (cd /src && sha256sum config_site.h > config-site.sha256) \
+ && : > /src/configure-args.txt \
+ && xargs -a /src/configure-args.txt -d '\n' ./configure \
  && make dep \
  && make -j"${JOBS}" \
  && cmp /src/config_site.h pjlib/include/pj/config_site.h \
@@ -167,9 +178,13 @@ RUN set -eu; \
 # errexit ignores a failing "!" command.
 # PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND has no wrong-value case: config.h
 # defines it unconditionally, so -D only draws a "redefined" warning.
-COPY oracle_asserts.c /src/oracle_asserts.c
+# conf_backend prints the conference bridge backend for the image to record.
+COPY oracle_asserts.c conf_backend.c /src/
 RUN set -eu; cc=$(cat /src/cc); echo "$cc"; \
     $cc -c /src/oracle_asserts.c -o /dev/null; \
+    $cc /src/conf_backend.c -o /src/conf_backend; \
+    /src/conf_backend > /src/conf-backend.txt; \
+    cat /src/conf-backend.txt; \
     for kv in \
       PJMEDIA_MAX_PLC_DURATION_MSEC=100 \
       PJMEDIA_JBUF_DISC_MIN_GAP=100 \
@@ -198,12 +213,18 @@ ARG DEBIAN_SNAPSHOT
 ARG SECURITY_SNAPSHOT
 ARG PJ_VERSION
 ARG PJ_COMMIT
+ARG FLUSH_PATCH_SHA256
+ARG SBOM_SHA256
 LABEL dra-voip.base="${BASE}" \
       dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
       dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
       dra-voip.upstream.version="${PJ_VERSION}" \
       dra-voip.upstream.commit="${PJ_COMMIT}" \
-      dra-voip.upstream.patch="wav_writer.c: pj_file_flush after each batch"
+      dra-voip.upstream.patch="wav_writer.c: pj_file_flush after each batch" \
+      dra-voip.upstream.patch.sha256="${FLUSH_PATCH_SHA256}" \
+      dra-voip.sbom.sha256="${SBOM_SHA256}"
+COPY --from=build /src/flush-patch.txt /src/configure-args.txt /src/conf-backend.txt \
+     /src/config-site.sha256 /usr/share/dra-voip/build-inputs/
 COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
 COPY --from=build /src/wavpoll /usr/local/bin/wavpoll
 COPY pjsua-wrapper.sh /usr/local/bin/pjsua-wrapper
@@ -218,4 +239,13 @@ RUN ldd /usr/local/bin/pjsua > /tmp/ldd \
 ENV TZ=UTC
 # The --rec-file G0 runs give pjsua, for wavpoll to watch.
 ENV WAVPOLL_FILE=/run/pjsua/rec.wav
+# The image's packages, last so that no later step changes them.
+RUN dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' > /tmp/sbom \
+ && mkdir -p /usr/share/dra-voip/build-inputs \
+ && LC_ALL=C sort /tmp/sbom > /usr/share/dra-voip/build-inputs/sbom.txt \
+ && rm /tmp/sbom \
+ && sum=$(sha256sum < /usr/share/dra-voip/build-inputs/sbom.txt) \
+ && if [ "${sum%% *}" != "${SBOM_SHA256}" ]; then \
+      echo "sbom.txt has sha256 ${sum%% *}, not SBOM_SHA256 ${SBOM_SHA256}" >&2; exit 1; \
+    fi
 USER 10001:10001

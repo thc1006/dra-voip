@@ -22,6 +22,9 @@ ARG DEBIAN_SNAPSHOT=20261130T210532Z
 ARG SECURITY_SNAPSHOT=20261130T220659Z
 ARG RTPENGINE_VERSION=mr26.0.1.30
 ARG RTPENGINE_COMMIT=b72a11e868e8a462c84d1129c0b741b752465639
+# Hash of sbom.txt, which the build checks: a change to the image's packages
+# must update it.
+ARG SBOM_SHA256=d787a3201e6dffea5ad76fe124a55416f7487fa92f5563797033c57717dc36d7
 
 FROM ${BASE} AS apt
 ARG DEBIAN_SNAPSHOT
@@ -90,11 +93,13 @@ ARG DEBIAN_SNAPSHOT
 ARG SECURITY_SNAPSHOT
 ARG RTPENGINE_VERSION
 ARG RTPENGINE_COMMIT
+ARG SBOM_SHA256
 LABEL dra-voip.base="${BASE}" \
       dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
       dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
       dra-voip.upstream.version="${RTPENGINE_VERSION}" \
-      dra-voip.upstream.commit="${RTPENGINE_COMMIT}"
+      dra-voip.upstream.commit="${RTPENGINE_COMMIT}" \
+      dra-voip.sbom.sha256="${SBOM_SHA256}"
 # Runtime libraries from upstream's Dockerfile at the same tag, without the
 # shell tools; libip4tc2 comes through iptables there.
 RUN apt-get update \
@@ -112,4 +117,13 @@ RUN ldd /usr/local/bin/rtpengine > /tmp/ldd \
  && rm /tmp/ldd \
  && groupadd --gid 10001 rtpengine \
  && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin rtpengine
+# The image's packages, last so that no later step changes them.
+RUN dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' > /tmp/sbom \
+ && mkdir -p /usr/share/dra-voip/build-inputs \
+ && LC_ALL=C sort /tmp/sbom > /usr/share/dra-voip/build-inputs/sbom.txt \
+ && rm /tmp/sbom \
+ && sum=$(sha256sum < /usr/share/dra-voip/build-inputs/sbom.txt) \
+ && if [ "${sum%% *}" != "${SBOM_SHA256}" ]; then \
+      echo "sbom.txt has sha256 ${sum%% *}, not SBOM_SHA256 ${SBOM_SHA256}" >&2; exit 1; \
+    fi
 USER 10001:10001
