@@ -9,5 +9,14 @@
   "end": "2026-12-10T08:02:00.9Z",
   "verdict": {
     "value": "PASS"
-  }
+  },
+  "reruns": [
+    {
+      "runID": "20261209T080000Z-4b5c",
+      "category": "void-or-invalid",
+      "reasons": [
+        "observation-requirement/capture-completeness: kernel drops on lm-ua-1"
+      ]
+    }
+  ]
 }

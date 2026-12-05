@@ -20,7 +20,8 @@
     "verdict": {"anyOf": [{"$ref": "#/$defs/Verdict"}, {"type": "null"}], "description": "Only for formal runs."},
     "outcome": {"anyOf": [{"$ref": "#/$defs/Outcome"}, {"type": "null"}], "description": "Only for baseline and robustness runs."},
     "calibration": {"anyOf": [{"$ref": "#/$defs/Calibration"}, {"type": "null"}], "description": "Only for calibration runs."},
-    "smoke": {"type": "array", "items": {"$ref": "#/$defs/SmokeCheck"}, "description": "Only for smoke runs, starting with the check called run."}
+    "smoke": {"type": "array", "items": {"$ref": "#/$defs/SmokeCheck"}, "description": "Only for smoke runs, starting with the check called run."},
+    "reruns": {"type": "array", "items": {"$ref": "#/$defs/Rerun"}, "description": "The earlier runs this one replaces."}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
@@ -63,6 +64,15 @@
         "error": {"type": "string"}
       }
     },
+    "Rerun": {
+      "type": "object", "additionalProperties": false, "required": ["runID", "category"],
+      "properties": {
+        "runID": {"$ref": "#/$defs/RunID"},
+        "category": {"$ref": "#/$defs/RerunCategory"},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}}
+      }
+    },
+    "RerunCategory": {"enum": ["void-or-invalid", "environment", "maintenance", "t8-pause"]},
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {
       "type": "string",

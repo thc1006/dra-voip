@@ -18,6 +18,7 @@ package runjson
 
 import (
 	"bytes"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -453,5 +454,40 @@ func TestFormalCaseID(t *testing.T) {
 	}
 	if n < 50 {
 		t.Errorf("read %d cases from docs/acceptance.md", n)
+	}
+}
+
+func TestReruns(t *testing.T) {
+	// rerun returns a rerun of the day before every fixture, at the hour.
+	rerun := func(cat RerunCategory, hour int) Rerun {
+		return Rerun{RunID(fmt.Sprintf("20261203T%02d0000Z-0001", hour)), cat, []Reason{"maintenance/steal-time: 0.12 at 08:00:05"}}
+	}
+	checkChanges(t, "lab-formal", []change{
+		{"two void-or-invalid", func(r *Run) { r.Reruns = []Rerun{rerun("void-or-invalid", 1), rerun("void-or-invalid", 2)} }, "reruns", "at most 1"},
+		{"void-or-invalid and environment", func(r *Run) { r.Reruns = []Rerun{rerun("environment", 1), rerun("void-or-invalid", 2)} }, "reruns", "at most 1"},
+		{"maintenance and void-or-invalid", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1), rerun("void-or-invalid", 2)} }, "", ""},
+		{"two maintenance", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1), rerun("maintenance", 2)} }, "", ""},
+		{"same run twice", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1), rerun("maintenance", 1)} }, "reruns[1].runID", "twice"},
+		{"other", func(r *Run) { r.Reruns = []Rerun{rerun("other", 1)} }, "reruns[0].category", "not one of"},
+		{"no reasons", func(r *Run) { r.Reruns[0].Reasons = nil }, "reruns[0].reasons", "at least one"},
+		{"bad run ID", func(r *Run) { r.Reruns[0].RunID = "run-1" }, "reruns[0].runID", "match"},
+		{"itself", func(r *Run) { r.Reruns[0].RunID = r.RunID }, "reruns[0].runID", "earlier"},
+		{"later", func(r *Run) { r.Reruns[0].RunID = "20261211T080000Z-4b5c" }, "reruns[0].runID", "earlier"},
+		{"t8-pause on M01", func(r *Run) { r.Reruns = []Rerun{rerun("t8-pause", 1)} }, "reruns[0].category", "T8"},
+	})
+	checkChanges(t, "g0a-smoke", []change{
+		{"smoke", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1)} }, "reruns", "only"},
+	})
+	for n, want := range map[int]bool{3: true, 4: false} {
+		r := fixture(t, "g0a-baseline")
+		r.CaseID, r.Variant = "T8", "400ms"
+		for hour := range n {
+			r.Reruns = append(r.Reruns, rerun("t8-pause", hour))
+		}
+		if err := r.Validate(); want {
+			noErrAt(t, err, "reruns", "reruns[0].category", "reruns[0].runID", "reruns[1].runID")
+		} else {
+			wantErr(t, err, "reruns", "at most 3")
+		}
 	}
 }

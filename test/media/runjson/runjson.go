@@ -111,6 +111,16 @@ type SmokeCheck struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// RerunCategory says why an earlier run was run again.
+type RerunCategory string
+
+// Rerun is an earlier run of the case that this run replaces.
+type Rerun struct {
+	RunID    RunID         `json:"runID"`
+	Category RerunCategory `json:"category"`
+	Reasons  []Reason      `json:"reasons,omitempty"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -134,6 +144,9 @@ type Run struct {
 	Outcome     *Outcome     `json:"outcome,omitempty"`
 	Calibration *Calibration `json:"calibration,omitempty"`
 	Smoke       []SmokeCheck `json:"smoke,omitempty"`
+
+	// Reruns are the earlier runs this one replaces.
+	Reruns []Rerun `json:"reruns,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

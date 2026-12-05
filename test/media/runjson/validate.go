@@ -32,15 +32,19 @@ var (
 	verdictValues = []string{"PASS", "FAIL", "BLOCKED", "INVALID"}
 	causes        = []string{"unknown", "project", "upstream", "environment"}
 	declared      = []string{"pass", "negative", "fail", "void", "injection-invalid", "condition"}
+	// A run whose kernel was tainted or whose bridge netfilter changed is
+	// not run again, so neither has a category.
+	rerunCategories = []string{"void-or-invalid", "environment", "maintenance", "t8-pause"}
 )
 
 // enums maps each enum type to its values.
 var enums = map[reflect.Type][]string{
-	reflect.TypeFor[Purpose]():      purposes,
-	reflect.TypeFor[Environment]():  environments,
-	reflect.TypeFor[VerdictValue](): verdictValues,
-	reflect.TypeFor[Cause]():        causes,
-	reflect.TypeFor[Declared]():     declared,
+	reflect.TypeFor[Purpose]():       purposes,
+	reflect.TypeFor[Environment]():   environments,
+	reflect.TypeFor[VerdictValue]():  verdictValues,
+	reflect.TypeFor[Cause]():         causes,
+	reflect.TypeFor[Declared]():      declared,
+	reflect.TypeFor[RerunCategory](): rerunCategories,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -90,6 +94,7 @@ func (r Run) Validate() error {
 	c.identity(&r)
 	c.results(&r)
 	c.item(&r)
+	c.reruns(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -393,5 +398,39 @@ func (c *checker) item(r *Run) {
 	}
 	if r.Outcome != nil && !slices.Contains(it.declared, string(r.Outcome.Declared)) {
 		c.add("outcome.declared", "is %s, but %s %s declares %s", r.Outcome.Declared, r.CaseID, r.Variant, strings.Join(it.declared, " or "))
+	}
+}
+
+// reruns checks the reruns of a baseline or formal run. A run voided or
+// with an ineffective injection is run again at most once, and T8 400ms
+// up to three times for a pause that missed the anchor check. Runs blocked
+// by maintenance are run again without limit.
+func (c *checker) reruns(r *Run) {
+	if len(r.Reruns) > 0 && r.Purpose != "baseline" && r.Purpose != "formal" {
+		c.add("reruns", "are only for baseline and formal runs")
+	}
+	n := map[RerunCategory]int{}
+	ids := map[RunID]bool{}
+	for i, rr := range r.Reruns {
+		n[rr.Category]++
+		if len(rr.Reasons) == 0 {
+			c.add(join(index("reruns", i), "reasons"), "needs at least one reason")
+		}
+		// Run IDs start with the time, so they sort by it.
+		switch {
+		case rr.RunID >= r.RunID:
+			c.add(join(index("reruns", i), "runID"), "%s is not earlier than this run, %s", rr.RunID, r.RunID)
+		case dup(ids, rr.RunID):
+			c.add(join(index("reruns", i), "runID"), "%s is listed twice", rr.RunID)
+		}
+		if rr.Category == "t8-pause" && (r.CaseID != "T8" || r.Variant != "400ms") {
+			c.add(join(index("reruns", i), "category"), "t8-pause is only for T8 400ms")
+		}
+	}
+	if n["void-or-invalid"]+n["environment"] > 1 {
+		c.add("reruns", "has %d void-or-invalid and environment reruns, at most 1", n["void-or-invalid"]+n["environment"])
+	}
+	if n["t8-pause"] > 3 {
+		c.add("reruns", "has %d t8-pause reruns, at most 3", n["t8-pause"])
 	}
 }
