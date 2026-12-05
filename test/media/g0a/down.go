@@ -48,7 +48,7 @@ type session struct {
 	now        func() time.Time
 	sleep      func(time.Duration)
 	callEnd    time.Time // the capture time of the 200 for the BYE, if any
-	network    string    // set only once this run created it
+	network    string    // set once this run tried to create it
 	containers []string  // in start order, failed starts and kamailio -c included
 	capture    stopper
 	logErr     error // the first failure to write g0run.log
@@ -129,12 +129,16 @@ func down(ctx context.Context, s *session) error {
 		fail(s.rt.Remove(ctx, n))
 	}
 	if s.network != "" {
-		label, err := s.rt.NetworkLabel(ctx, s.network, runLabel)
-		if err == nil {
-			err = s.foreign(s.network, label, "podman network rm "+s.network)
-		}
-		if err == nil {
-			err = s.rt.NetworkRemove(ctx, s.network)
+		// A create that failed may have left it, or found someone else's.
+		ok, err := s.rt.NetworkExists(ctx, s.network)
+		if err == nil && ok {
+			var label string
+			if label, err = s.rt.NetworkLabel(ctx, s.network, runLabel); err == nil {
+				err = s.foreign(s.network, label, "podman network rm "+s.network)
+			}
+			if err == nil {
+				err = s.rt.NetworkRemove(ctx, s.network)
+			}
 		}
 		fail(err)
 	}

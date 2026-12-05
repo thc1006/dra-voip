@@ -50,6 +50,7 @@ func downHost(t *testing.T) *fake {
 		on("logs ", func(args []string) (string, string, error) { return "out of " + args[1] + "\n", "", nil }).
 		on("stop -t 10 ", fixed("", nil)).
 		on("rm -f ", fixed("", nil)).
+		on("network exists dravoip-g0a", fixed("", nil)).
 		on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, fixed("r1\n", nil)).
 		on("network rm dravoip-g0a", fixed("", nil)).
 		on("ps -a --filter label=io.dravoip.run=r1", fixed("", nil)).
@@ -213,12 +214,12 @@ func TestDownForeignRunLabel(t *testing.T) {
 	}
 }
 
-// TestDownNotCreated: a network that create failed on, maybe someone
-// else's, and a container that run -d never created are left alone.
+// TestDownNotCreated: a network and a container that this run tried to
+// create but that do not exist are left alone.
 func TestDownNotCreated(t *testing.T) {
-	f := downHost(t).on("container exists dravoip-g0a-kamailio", fixed("", exit(1)))
+	f := downHost(t).on("container exists dravoip-g0a-kamailio", fixed("", exit(1))).
+		on("network exists dravoip-g0a", fixed("", exit(1)))
 	s := downSession(t, f)
-	s.network = ""
 	if err := down(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +227,15 @@ func TestDownNotCreated(t *testing.T) {
 		if strings.HasPrefix(c, "network rm") || strings.HasPrefix(c, "network inspect") || c == "logs dravoip-g0a-kamailio" || c == "rm -f dravoip-g0a-kamailio" {
 			t.Errorf("down touched something it did not create: %s", c)
 		}
+	}
+}
+
+func TestDownForeignNetwork(t *testing.T) {
+	// Another run's network, which this run's create failed on.
+	f := downHost(t).on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, fixed("r0\n", nil))
+	wantErr(t, down(t.Context(), downSession(t, f)), "podman network rm dravoip-g0a")
+	if slices.Contains(f.calls(), "network rm dravoip-g0a") {
+		t.Error("down removed another run's network")
 	}
 }
 

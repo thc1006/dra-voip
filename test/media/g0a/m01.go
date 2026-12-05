@@ -110,10 +110,11 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	if err := r.step("record image IDs", r.recordImages(ctx)); err != nil {
 		return err
 	}
+	// Recorded first: podman may create it and its reply be lost.
+	r.network = t.Network
 	if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
 		return err
 	}
-	r.network = t.Network
 	// Rootless podman creates the bridge with the network's first container.
 	if err := r.start(ctx, relaySpec(t, r.labels, t.Relays[0])); err != nil {
 		return err

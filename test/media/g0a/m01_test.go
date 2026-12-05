@@ -48,6 +48,7 @@ func m01Host(t *testing.T) *fake { return newM01Host(t, nil) }
 func newM01Host(t *testing.T, killCheck func()) *fake {
 	var mu sync.Mutex
 	exists, autoRm := map[string]bool{}, map[string]bool{}
+	network := false
 	name := func(args []string) string { return args[slices.Index(args, "--name")+1] }
 	logs := func(args []string) (string, string, error) {
 		mu.Lock()
@@ -59,7 +60,20 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 	}
 	f := cleanHost(t).
 		on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) { return "id of " + args[4] + "\n", "", nil }).
-		on("network create", fixed("", nil)).
+		on("network create", func([]string) (string, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			network = true
+			return "", "", nil
+		}).
+		on("network exists dravoip-g0a", func([]string) (string, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if !network {
+				return "", "", exit(1)
+			}
+			return "", "", nil
+		}).
 		on("network inspect --format {{.NetworkInterface}} dravoip-g0a", fixed("podman9\n", nil)).
 		on("run ", func(args []string) (string, string, error) {
 			mu.Lock()
@@ -278,6 +292,33 @@ func TestRunM01CheckForeign(t *testing.T) {
 	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "kamailio -c", "name is in use")
 	if slices.Contains(f.calls(), "rm -f dravoip-g0a-kamailio-check") {
 		t.Error("removed another run's kamailio -c container")
+	}
+}
+
+func TestRunM01NetworkReplyLost(t *testing.T) {
+	// podman created the network, but its reply was lost.
+	var created bool
+	f := m01Host(t).
+		on("network create", func([]string) (string, string, error) {
+			created = true
+			return "", "", errors.New("signal: killed")
+		}).
+		on("network exists dravoip-g0a", func([]string) (string, string, error) {
+			if !created {
+				return "", "", exit(1)
+			}
+			return "", "", nil
+		})
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "create network")
+	callsInOrder(t, f.calls(), "network create", `network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, "network rm dravoip-g0a")
+
+	// Not created at all: nothing to look at.
+	f = m01Host(t).on("network create", fixed("", exit(125)))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "create network")
+	for _, c := range f.calls() {
+		if strings.HasPrefix(c, "network inspect --format {{index .Labels") || strings.HasPrefix(c, "network rm") {
+			t.Errorf("down touched a network that was never created: %s", c)
+		}
 	}
 }
 
