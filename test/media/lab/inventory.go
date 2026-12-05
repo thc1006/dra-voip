@@ -81,3 +81,18 @@ func (l Lab) VM(name string) (VM, error) {
 	}
 	return VM{}, fmt.Errorf("no lab VM %q", name)
 }
+
+// Names returns the VM names in a fixed order, whatever the call.
+func (l Lab) Names() []string {
+	var n []string
+	for _, v := range l.VMs {
+		n = append(n, v.Name)
+	}
+	return n
+}
+
+// StealHosts returns the machines whose steal time every run samples: the
+// lab host, recorded by its role, and each VM.
+func (l Lab) StealHosts() []string {
+	return append([]string{"lab-host"}, l.Names()...)
+}

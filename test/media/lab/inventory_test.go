@@ -19,6 +19,7 @@ package lab
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -69,5 +70,22 @@ func TestUUIDsAreFixed(t *testing.T) {
 		if want, ok := vmUUIDs[v.Name]; err != nil || !ok || got != want {
 			t.Errorf("VMUUID(%q) = %q, %v; want %q", v.Name, got, err, want)
 		}
+	}
+}
+
+func TestMachineSets(t *testing.T) {
+	l := G0b()
+	names := []string{"cp", "worker-a", "worker-b", "ua-1", "ua-2"}
+	if got := l.Names(); !slices.Equal(got, names) {
+		t.Errorf("Names() = %q, want %q", got, names)
+	}
+	steal := append([]string{"lab-host"}, names...)
+	got := l.StealHosts()
+	if !slices.Equal(got, steal) {
+		t.Errorf("StealHosts() = %q, want %q", got, steal)
+	}
+	got[0] = "changed"
+	if again := l.StealHosts(); !slices.Equal(again, steal) {
+		t.Errorf("StealHosts() after a caller's change = %q", again)
 	}
 }
