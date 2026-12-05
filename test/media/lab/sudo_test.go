@@ -39,6 +39,9 @@ func TestSudoAllowed(t *testing.T) {
 		call("iptables-save"),
 		call("ip6tables-save"),
 		call("cat -- /sys/kernel/security/apparmor/profiles"),
+		call("tcpdump -i lab-media --immediate-mode -s 0 -U -w -"),
+		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
+		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),
 	}
 	for _, c := range calls {
 		got, err := Sudo(c, state)
@@ -63,6 +66,9 @@ func TestSudoRefused(t *testing.T) {
 		call("qemu-img convert -f qcow2 -O raw /var/lib/libvirt/images/dravoip-lab/cp.qcow2 /tmp/x"),
 		call("qemu-img resize /var/lib/libvirt/images/dravoip-lab/cp.qcow2 20G"),
 		call("qemu-img info /var/lib/libvirt/images/dravoip-lab/cp.qcow2"),
+		call("tcpdump -i eth0 --immediate-mode -s 0 -U -w -"),
+		call("tcpdump -i lm-other --immediate-mode -s 0 -U -w -"),
+		call("tcpdump -i lm-ua-1 -s 0 -U -w -"),
 		call("nft flush ruleset"),
 		call("nft delete table inet host_firewall"),
 		call("nft -f " + state + "/table.nft"),

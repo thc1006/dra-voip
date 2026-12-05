@@ -47,6 +47,16 @@ var fixedRoot = [][]string{
 	{"cat", "--", "/sys/kernel/security/apparmor/profiles"},
 }
 
+// captureIfaces are the interfaces tcpdump may capture on: the two lab
+// bridges and the two taps of each VM.
+func captureIfaces() []string {
+	ifs := []string{MediaBridge, MgmtBridge}
+	for _, vm := range G0b().Names() {
+		ifs = append(ifs, MgmtTap(vm), MediaTap(vm))
+	}
+	return ifs
+}
+
 // Sudo returns c as sudo -n -- argv if argv is on the root allowlist, with
 // Stdin unchanged.
 func Sudo(c SudoCall, stateDir string) (SudoCall, error) {
@@ -61,8 +71,14 @@ func allowed(c SudoCall, stateDir string) error {
 	if slices.ContainsFunc(fixedRoot, func(f []string) bool { return slices.Equal(f, a) }) {
 		return nil
 	}
-	if len(a) == 0 {
+	n := len(a)
+	switch {
+	case n == 0:
 		return fmt.Errorf("empty command")
+	case n == 9 && a[0] == "tcpdump" && a[1] == "-i" && slices.Equal(a[3:], []string{"--immediate-mode", "-s", "0", "-U", "-w", "-"}):
+		if slices.Contains(captureIfaces(), a[2]) {
+			return nil
+		}
 	}
 	return fmt.Errorf("no rule matches")
 }
