@@ -18,8 +18,11 @@ package lab
 
 import (
 	"encoding/xml"
+	"fmt"
 	"net"
 	"net/netip"
+	"regexp"
+	"strings"
 )
 
 // NetSpec is a libvirt network of the lab. An invalid Host means the host
@@ -61,6 +64,9 @@ type networkXML struct {
 // NetworkXML returns the virsh net-define XML of n. lab-mgmt has no DHCP;
 // libvirt still runs dnsmasq on it, which the VMs use for DNS.
 func NetworkXML(n NetSpec) ([]byte, error) {
+	if err := checkNetSpec(n); err != nil {
+		return nil, fmt.Errorf("lab network %s: %w", n.Name, err)
+	}
 	x := networkXML{
 		Name:   n.Name,
 		Bridge: attr{Name: n.Bridge, STP: "off", Delay: "0"},
@@ -73,4 +79,24 @@ func NetworkXML(n NetSpec) ([]byte, error) {
 		x.IP = &attr{Addr: n.Host.Addr().String(), Mask: net.IP(net.CIDRMask(n.Host.Bits(), 32)).String()}
 	}
 	return xml.MarshalIndent(x, "", "  ")
+}
+
+var qemuMAC = regexp.MustCompile(`^52:54:00(:[0-9a-f]{2}){3}$`)
+
+// checkNetSpec refuses a network that teardown would not see as the lab's
+// or that libvirt and the kernel would name or address otherwise.
+func checkNetSpec(n NetSpec) error {
+	if rest, ok := strings.CutPrefix(n.Name, DomainPrefix); !ok || rest == "" {
+		return fmt.Errorf("name does not start with %s and a name", DomainPrefix)
+	}
+	if !ifName.MatchString(n.Bridge) {
+		return fmt.Errorf("bridge name %q is not 1 to 15 lowercase letters, digits or -, with no - first", n.Bridge)
+	}
+	if !qemuMAC.MatchString(n.MAC) {
+		return fmt.Errorf("MAC %q is not 52:54:00 and three lowercase hex bytes", n.MAC)
+	}
+	if n.Host.IsValid() && !n.Host.Addr().Is4() {
+		return fmt.Errorf("host address %v is not IPv4", n.Host)
+	}
+	return nil
 }

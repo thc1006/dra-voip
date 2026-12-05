@@ -19,6 +19,8 @@ package lab
 import (
 	"encoding/xml"
 	"fmt"
+	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -74,6 +76,33 @@ func TestNetworkXML(t *testing.T) {
 		}
 		if got := netSummary(t, data); got != want[i] {
 			t.Errorf("network %d:\n got %s\nwant %s", i, got, want[i])
+		}
+	}
+}
+
+func TestNetworkXMLRejects(t *testing.T) {
+	ok := NetSpec{Name: "dravoip-lab-x", Bridge: "lab-x", MAC: "52:54:00:4d:00:01"}
+	if _, err := NetworkXML(ok); err != nil {
+		t.Fatal(err)
+	}
+	for name, n := range map[string]NetSpec{
+		"other prefix": {Name: "dravoip-x", Bridge: ok.Bridge, MAC: ok.MAC},
+		"prefix only":  {Name: DomainPrefix, Bridge: ok.Bridge, MAC: ok.MAC},
+		"no bridge":    {Name: ok.Name, MAC: ok.MAC},
+		"long bridge":  {Name: ok.Name, Bridge: "lab-0123456789ab", MAC: ok.MAC},
+		"IPv6 host":    {Name: ok.Name, Bridge: ok.Bridge, MAC: ok.MAC, Host: netip.MustParsePrefix("fd00::1/64")},
+		"bridge Lab-x": {Name: ok.Name, Bridge: "Lab-x", MAC: ok.MAC},
+		"bridge lab_x": {Name: ok.Name, Bridge: "lab_x", MAC: ok.MAC},
+		"bridge -x":    {Name: ok.Name, Bridge: "-x", MAC: ok.MAC},
+		"no MAC":       {Name: ok.Name, Bridge: ok.Bridge},
+		"other OUI":    {Name: ok.Name, Bridge: ok.Bridge, MAC: "52:54:01:4d:00:01"},
+		"uppercase":    {Name: ok.Name, Bridge: ok.Bridge, MAC: "52:54:00:4D:00:01"},
+		"short MAC":    {Name: ok.Name, Bridge: ok.Bridge, MAC: "52:54:00:4d:00"},
+	} {
+		if _, err := NetworkXML(n); err == nil {
+			t.Errorf("%s: NetworkXML(%+v) did not fail", name, n)
+		} else if !strings.HasPrefix(err.Error(), "lab network "+n.Name+": ") {
+			t.Errorf("%s: error %q does not start with the network", name, err)
 		}
 	}
 }
