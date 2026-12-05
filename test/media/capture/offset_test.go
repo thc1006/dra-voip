@@ -138,3 +138,60 @@ func TestReadUDPFromBadOffset(t *testing.T) {
 		}
 	}
 }
+
+func TestFollowerFragmentsAcrossReads(t *testing.T) {
+	base := time.Unix(1764806400, 0).UTC()
+	b, ends := pcapBytes(t, fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, base))
+	whole, _, err := ReadUDP(save(t, "whole.pcap", b))
+	if err != nil || len(whole) != 1 {
+		t.Fatalf("whole file: %d datagrams, %v", len(whole), err)
+	}
+	// The file grows by two fragments, then by the rest.
+	path := save(t, "cap.pcap", b[:ends[1]])
+	// ReadUDPFrom keeps nothing between calls: the two count as dropped.
+	if _, st, _, err := ReadUDPFrom(path, 0); err != nil || st.FragmentsDropped != 2 {
+		t.Errorf("ReadUDPFrom: %+v, %v; want 2 fragments dropped", st, err)
+	}
+	f := NewFollower(path)
+	first, st, err := f.Read()
+	// The two wait for the rest: held, not dropped.
+	if err != nil || len(first) != 0 || st.Fragments != 2 || st.FragmentsDropped != 0 {
+		t.Fatalf("first read: %d datagrams, %+v, %v; want 2 fragments held", len(first), st, err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, st, err := f.Read()
+	if err != nil || !reflect.DeepEqual(second, whole) || st.Reassembled != 1 || f.Offset() != ends[len(ends)-1] {
+		t.Errorf("second read: %d datagrams, %+v, offset %d, %v; want the whole file's one datagram", len(second), st, f.Offset(), err)
+	}
+	if third, _, err := f.Read(); err != nil || len(third) != 0 {
+		t.Errorf("third read: %d datagrams, %v; want none", len(third), err)
+	}
+}
+
+func TestFollowerGivesUp(t *testing.T) {
+	// The rest of the datagram comes 31 s after its first fragment, too
+	// late: the first two are given up, the rest wait for theirs.
+	base := time.Unix(1764806400, 0).UTC()
+	pkts := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, base)
+	for i := 2; i < len(pkts); i++ {
+		pkts[i].ci.Timestamp = pkts[i].ci.Timestamp.Add(31 * time.Second)
+	}
+	b, ends := pcapBytes(t, pkts)
+	path := save(t, "cap.pcap", b[:ends[1]])
+	f := NewFollower(path)
+	if _, st, err := f.Read(); err != nil || st.FragmentsDropped != 0 {
+		t.Fatalf("first read: %+v, %v", st, err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, st, err := f.Read()
+	if err != nil || len(got) != 0 || st.FragmentsDropped != 2 {
+		t.Errorf("second read: %d datagrams, %+v, %v; want the first two fragments dropped", len(got), st, err)
+	}
+	if _, st, err := f.Read(); err != nil || st.FragmentsDropped != 0 {
+		t.Errorf("third read: %+v, %v; want nothing dropped again", st, err)
+	}
+}

@@ -27,8 +27,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
-// readUDPFrom is the capture reader; a seam for tests that count the reads.
-var readUDPFrom = capture.ReadUDPFrom
+// readNext reads what the follower has not read yet; a seam for tests that
+// count the reads.
+var readNext = (*capture.Follower).Read
 
 // WaitCallEnd follows a capture that is still being written until caller
 // receives the 200 for its BYE: a response with the Call-ID of the caller's
@@ -37,21 +38,20 @@ var readUDPFrom = capture.ReadUDPFrom
 // A final response of 300 or more to that INVITE ends the wait early with
 // an error. It returns the capture time of the 200.
 func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) (time.Time, error) {
-	var next int64
+	f := capture.NewFollower(pcap)
 	var end time.Time
 	var rejected error
 	var callID string
 	var inviteCSeq uint32
 	byes := map[uint32]bool{}
 	err := poll(ctx, timeout, func(context.Context) (bool, error) {
-		udps, _, n, err := readUDPFrom(pcap, next)
+		udps, _, err := readNext(f)
 		if errors.Is(err, capture.ErrNoDataYet) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		next = n
 		for _, u := range udps {
 			if u.Src != caller && u.Dst != caller {
 				continue

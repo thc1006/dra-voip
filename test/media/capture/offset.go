@@ -37,8 +37,48 @@ var ErrNoDataYet = errors.New("capture: no complete pcap header yet")
 // or the next of an earlier call, for a file that is still being written.
 // next is the end of the last complete record; a record cut short is left for
 // the next call and sets Stats.IncompleteTail. Fragments split across calls
-// count as dropped. pcapng is not supported.
+// count as dropped; a Follower keeps them. pcapng is not supported.
 func ReadUDPFrom(path string, off int64) (udps []UDP, st Stats, next int64, err error) {
+	re := newReassembler()
+	udps, st, next, err = readFrom(path, off, re)
+	if err == nil {
+		st.FragmentsDropped += re.unreturned()
+	}
+	return udps, st, next, err
+}
+
+// Follower reads a pcap file that is still being written: each Read returns
+// the datagrams of the records completed since the last one. The fragments
+// of a datagram split across reads are kept until it completes, so they are
+// not counted as dropped; those of a datagram given up are, in the Read that
+// gave it up. pcapng is not supported.
+type Follower struct {
+	path string
+	next int64
+	re   *reassembler
+	lost int // fragments given up and reported
+}
+
+// NewFollower follows the pcap file at path from its start.
+func NewFollower(path string) *Follower { return &Follower{path: path, re: newReassembler()} }
+
+// Read returns the datagrams completed since the last Read, and the Stats
+// of the records it read. ErrNoDataYet means the header is not all there.
+func (f *Follower) Read() ([]UDP, Stats, error) {
+	udps, st, next, err := readFrom(f.path, f.next, f.re)
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	f.next = next
+	st.FragmentsDropped += f.re.lost - f.lost
+	f.lost = f.re.lost
+	return udps, st, nil
+}
+
+// Offset is the end of the last complete record read.
+func (f *Follower) Offset() int64 { return f.next }
+
+func readFrom(path string, off int64, re *reassembler) (udps []UDP, st Stats, next int64, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, Stats{}, 0, err
@@ -74,7 +114,7 @@ func ReadUDPFrom(path string, off int64) (udps []UDP, st Stats, next int64, err 
 		return nil, Stats{}, 0, fmt.Errorf("%s: %w", path, err)
 	}
 	st = Stats{LinkType: pr.LinkType().String(), Snaplen: pr.Snaplen()}
-	udps, n2, err := readRecords(pr, &st)
+	udps, n2, err := readRecords(pr, &st, re)
 	if err != nil {
 		return nil, Stats{}, 0, fmt.Errorf("%s: %w", path, err)
 	}

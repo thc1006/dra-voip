@@ -17,10 +17,12 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +184,30 @@ func TestWaitCallEndTime(t *testing.T) {
 	}
 }
 
+func TestWaitCallEndFragmented(t *testing.T) {
+	// The 200 for the BYE is fragmented, and its fragments reach the file
+	// in two polls.
+	p := newPcapFile(t)
+	p.call()
+	body := strings.Repeat("x", 3000)
+	ok := sipMsg("SIP/2.0 200 OK", "2 BYE", "c1", "ua-a", "")
+	ok = append(bytes.Replace(ok, []byte("Content-Length: 0\r\n\r\n"), fmt.Appendf(nil, "Content-Type: text/plain\r\nContent-Length: %d\r\n\r\n", len(body)), 1), body...)
+	frags := fragments(t, sipKam, sipA, ok, 1500)
+	p.ipFrame(frags[0])
+	done := make(chan error)
+	go func() {
+		_, err := WaitCallEnd(t.Context(), p.path, sipA, 3*time.Second)
+		done <- err
+	}()
+	time.Sleep(500 * time.Millisecond)
+	for _, f := range frags[1:] {
+		p.ipFrame(f)
+	}
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
 func TestWaitCallEndTimeout(t *testing.T) {
 	p := newPcapFile(t)
 	p.call()
@@ -204,13 +230,13 @@ func TestWaitCallEndGrowing(t *testing.T) {
 func TestWaitCallEndReadsOnce(t *testing.T) {
 	var offs []int64
 	total := 0
-	readUDPFrom = func(path string, off int64) ([]capture.UDP, capture.Stats, int64, error) {
-		udps, st, next, err := capture.ReadUDPFrom(path, off)
-		offs = append(offs, off)
+	readNext = func(f *capture.Follower) ([]capture.UDP, capture.Stats, error) {
+		offs = append(offs, f.Offset())
+		udps, st, err := f.Read()
 		total += len(udps)
-		return udps, st, next, err
+		return udps, st, err
 	}
-	t.Cleanup(func() { readUDPFrom = capture.ReadUDPFrom })
+	t.Cleanup(func() { readNext = (*capture.Follower).Read })
 
 	p := newPcapFile(t)
 	for i := range 1000 {
