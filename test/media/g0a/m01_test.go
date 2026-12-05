@@ -42,6 +42,7 @@ func m01Host(t *testing.T) *fake {
 	var mu sync.Mutex
 	exists := map[string]bool{}
 	f := cleanHost(t).
+		on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) { return "id of " + args[4] + "\n", "", nil }).
 		on("network create", fixed("", nil)).
 		on("network inspect --format {{.NetworkInterface}} dravoip-g0a", fixed("podman9\n", nil)).
 		on("run -d", func(args []string) (string, string, error) {
@@ -139,7 +140,7 @@ func TestRunM01Order(t *testing.T) {
 	}
 	c := f.calls()
 	callsInOrder(t, c,
-		"ps -a --filter label=io.dravoip.tool=g0run", "image exists", "network create",
+		"ps -a --filter label=io.dravoip.tool=g0run", "image exists", "image inspect --format {{.Id}}", "network create",
 		run("relay-1"), "network inspect --format {{.NetworkInterface}}", "capture start podman9",
 		run("relay-2"), "logs dravoip-g0a-relay-1", "logs dravoip-g0a-relay-2",
 		"run --rm --pull=never --name dravoip-g0a-kamailio-check", run("kamailio "), "logs dravoip-g0a-kamailio",
@@ -152,6 +153,11 @@ func TestRunM01Order(t *testing.T) {
 		if strings.HasPrefix(call, "run ") && !strings.Contains(call, " --label io.dravoip.run=r1 --label io.dravoip.tool=g0run ") {
 			t.Errorf("run without the run labels: %s", call)
 		}
+	}
+	wantImages := RTPengineImage + " id of " + RTPengineImage + "\n" + kamailiocfg.Image + " id of " + kamailiocfg.Image + "\n" +
+		PjsuaImage + " id of " + PjsuaImage + "\n"
+	if b, err := os.ReadFile(filepath.Join(dir, "images.txt")); err != nil || string(b) != wantImages {
+		t.Errorf("images.txt = %q, %v; want %q", b, err, wantImages)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "logs/kamailio-check.log")); err != nil || string(b) != "config file ok\n" {
 		t.Errorf("logs/kamailio-check.log = %q, %v", b, err)
@@ -198,6 +204,14 @@ func TestRunM01UAExit(t *testing.T) {
 	wantErr(t, runM01(t.Context(), m01Deps(t, f), dir, "r1", m01), "dravoip-g0a-ua-b", "137")
 	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "dravoip-g0a-ua-b quit, exit 137: exited with 137") {
 		t.Errorf("g0run.log has no exit code for ua-b:\n%s", b)
+	}
+}
+
+func TestRunM01NoImageID(t *testing.T) {
+	f := m01Host(t).on("image inspect --format {{.Id}} "+PjsuaImage, fixed("", exit(125)))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "record image IDs")
+	if slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, "network create") }) {
+		t.Error("the run went on without the image IDs")
 	}
 }
 

@@ -96,6 +96,15 @@ func (r *Runtime) ImageLabel(ctx context.Context, ref, key string) (string, erro
 	return r.inspect(ctx, "image", ref, `{{index .Config.Labels "`+key+`"}}`)
 }
 
+// ImageID returns the ID of the local image ref names.
+func (r *Runtime) ImageID(ctx context.Context, ref string) (string, error) {
+	id, err := r.inspect(ctx, "image", ref, "{{.Id}}")
+	if err == nil && id == "" {
+		err = fmt.Errorf("%s inspect: no ID for image %s", r.Name, ref)
+	}
+	return id, err
+}
+
 // Label returns a container's label, or "" when it is unset.
 func (r *Runtime) Label(ctx context.Context, name, key string) (string, error) {
 	return r.inspect(ctx, "container", name, `{{index .Config.Labels "`+key+`"}}`)

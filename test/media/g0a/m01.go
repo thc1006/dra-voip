@@ -106,6 +106,9 @@ func (r *runner) step(name string, err error) error {
 
 func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
 	t := r.t
+	if err := r.step("record image IDs", r.recordImages(ctx)); err != nil {
+		return err
+	}
 	if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
 		return err
 	}
@@ -181,6 +184,20 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 		errs = append(errs, r.step(step, err))
 	}
 	return errors.Join(errs...)
+}
+
+// recordImages writes the local ID of each image the run uses to
+// images.txt: with --pull=never, a local tag names whatever was built last.
+func (r *runner) recordImages(ctx context.Context) error {
+	var b strings.Builder
+	for _, ref := range []string{RTPengineImage, kamailiocfg.Image, PjsuaImage} {
+		id, err := r.rt.ImageID(ctx, ref)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s %s\n", ref, id)
+	}
+	return os.WriteFile(filepath.Join(r.dir, "images.txt"), []byte(b.String()), 0o644)
 }
 
 // start runs a container detached, recorded first so that down finds it
