@@ -18,9 +18,8 @@ limitations under the License.
  * Usage: resp PORT
  *
  * Answers clock probes (proto.h) on UDP PORT until SIGTERM or SIGINT, then
- * prints how many bad datagrams it dropped. STEPS counts the ECANCELED reads
- * of a CLOCK_REALTIME timerfd armed with TFD_TIMER_CANCEL_ON_SET: whether the
- * clock was set, not how often. Exits 1 when the timer or the socket fails,
+ * prints how many bad datagrams it dropped. STEPS in an answer is resp's
+ * clock set count (timerfd.h). Exits 1 when the timer or the socket fails,
  * and 2 on a usage error.
  */
 
@@ -32,27 +31,9 @@ limitations under the License.
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/socket.h>
-#include <sys/timerfd.h>
-#include <time.h>
 
 #include "proto.h"
-
-/*
- * count_cancel handles a timerfd read that returned n with errno err:
- * ECANCELED counts one clock set, and the timer stays armed. Re-arming it
- * would let timerfd_settime return ECANCELED too, which would also have to
- * count; resp never re-arms it. Returns -1 for any other error.
- */
-static int count_cancel(ssize_t n, int err, int64_t *steps)
-{
-    if (n >= 0 || err == EAGAIN)
-        return 0;
-    if (err == ECANCELED) {
-        (*steps)++;
-        return 0;
-    }
-    return -1;
-}
+#include "timerfd.h"
 
 #ifndef RESP_UNIT
 static volatile sig_atomic_t stop;
@@ -63,29 +44,8 @@ static void on_signal(int sig)
     stop = 1;
 }
 
-static int64_t now(void)
-{
-    struct timespec ts;
-
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
-}
-
-static int read_timer(int tfd, int64_t *steps)
-{
-    uint64_t expirations;
-    ssize_t n = read(tfd, &expirations, sizeof(expirations));
-
-    if (count_cancel(n, errno, steps) == 0)
-        return 0;
-    perror("resp: timerfd read");
-    return -1;
-}
-
 int main(int argc, char **argv)
 {
-    /* Far in the future: only the cancel matters. */
-    struct itimerspec far = {.it_value = {.tv_sec = (time_t)1 << 33}};
     struct sockaddr_in addr = {.sin_family = AF_INET}, from;
     socklen_t fromlen;
     struct sigaction sa = {.sa_handler = on_signal};
@@ -107,9 +67,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "resp: cannot read the boot ID or process start\n");
         return 1;
     }
-    tfd = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK);
-    if (tfd < 0 ||
-        timerfd_settime(tfd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &far, NULL) != 0) {
+    if ((tfd = arm_timer()) < 0) {
         perror("resp: timerfd");
         return 1;
     }

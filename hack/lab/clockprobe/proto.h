@@ -31,6 +31,7 @@ limitations under the License.
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PROTO_MAGIC 0x44524150u
@@ -82,6 +83,15 @@ static inline int decode(const uint8_t *b, size_t n, struct msg *m)
     }
     memcpy(m->boot_id, b + 72, sizeof(m->boot_id));
     return 0;
+}
+
+/* now reads CLOCK_REALTIME in ns. */
+static inline int64_t now(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
 /* read_identity sets m's PID, START and boot ID to this process's. */

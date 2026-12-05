@@ -21,7 +21,8 @@
 # PID and the host's boot ID and t2 no later than t3, and reports the drop on
 # SIGTERM. A clock set cannot be tested here, since it needs CAP_SYS_TIME and
 # moves the clock of the whole host, so a build with -DRESP_UNIT calls
-# count_cancel directly, and resp.c must arm the timer in one place only.
+# count_cancel directly, and resp must arm the timer in one place,
+# timerfd.h.
 
 set -o errexit -o nounset -o pipefail
 
@@ -154,8 +155,8 @@ UNIT
 cc -DRESP_UNIT -Wall -Wextra -Werror -I"$dir" -o "$tmp/unit" "$tmp/unit.c"
 "$tmp/unit" || fail "count_cancel: unit check $? failed"
 
-n=$(grep -c 'timerfd_settime(' "$dir/resp.c") || true
-[[ $n == 1 ]] || fail "resp.c calls timerfd_settime $n times, want 1"
+n=$(cat "$dir/resp.c" "$dir/timerfd.h" | grep -c 'timerfd_settime(') || true
+[[ $n == 1 ]] || fail "timerfd_settime is called $n times, want 1"
 
 if ((fails)); then
   echo "resp_test: $fails checks failed" >&2
