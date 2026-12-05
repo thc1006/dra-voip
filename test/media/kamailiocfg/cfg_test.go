@@ -165,6 +165,12 @@ func TestG0ConfigMedia(t *testing.T) {
 	if before, _, ok := strings.Cut(bye, "$sht(deleted=>$ci) = 1;"); ok && strings.Contains(before, "if") {
 		t.Errorf("the BYE block marks the call deleted only on some path:\n%s", bye)
 	}
+	// A final INVITE 2xx without SDP is logged and still forwarded: the
+	// caller must get it to send its ACK.
+	noSDP := block(t, reply, `!has_body("application/sdp")`)
+	if !strings.Contains(noSDP, "G0-FAIL") || strings.Contains(noSDP, "drop") {
+		t.Errorf("the block for a 2xx without SDP must log G0-FAIL and not drop:\n%s", noSDP)
+	}
 	if strings.Contains(cfg, "replace-session-connection") {
 		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")
 	}
