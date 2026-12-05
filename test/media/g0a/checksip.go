@@ -56,6 +56,9 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	kamSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 	var call []sipPacket
 	var invite *sipPacket
+	if err == nil {
+		invite = callerInvite(udps, callerSIP, kamSIP)
+	}
 	unparsed := 0
 	for _, u := range udps {
 		if err != nil || (u.Src.Port() != t.SIPPort && u.Dst.Port() != t.SIPPort) {
@@ -67,9 +70,6 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 				unparsed++
 			}
 			continue
-		}
-		if invite == nil && m.IsRequest && m.Method == "INVITE" && u.Src == callerSIP && u.Dst == kamSIP {
-			invite = &sipPacket{u.Src, u.Dst, m}
 		}
 		if invite != nil && m.CallID == invite.m.CallID {
 			call = append(call, sipPacket{u.Src, u.Dst, m})
@@ -137,6 +137,20 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		{Name: sipCheckNames[6], Err: errors.Join(absent(failure, "the caller got %d to its INVITE"), unparsedErr)},
 		{Name: sipCheckNames[7], Err: errors.Join(absent(early, "the caller got a %d with a body"), unparsedErr)},
 	}
+}
+
+// callerInvite returns the caller's first INVITE to Kamailio, whose Call-ID
+// names the call, or nil.
+func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *sipPacket {
+	for _, u := range udps {
+		if u.Src != callerSIP || u.Dst != kamSIP {
+			continue
+		}
+		if m, err := sipmsg.Parse(u.Payload); err == nil && m.IsRequest && m.Method == "INVITE" {
+			return &sipPacket{u.Src, u.Dst, m}
+		}
+	}
+	return nil
 }
 
 func present(p *sipPacket, msg string) error {
