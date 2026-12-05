@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -104,20 +105,62 @@ func TestRejectTrailingData(t *testing.T) {
 	}
 }
 
+// withoutEach calls check once per required key of v, the JSON of a t in
+// root, with the key's path and root marshaled without the key.
+func withoutEach(root, v any, t reflect.Type, path string, check func(path string, data []byte)) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch v := v.(type) {
+	case []any:
+		for i, e := range v {
+			withoutEach(root, e, t.Elem(), index(path, i), check)
+		}
+	case map[string]any:
+		if t.Kind() != reflect.Struct {
+			return
+		}
+		for f := range t.Fields() {
+			name, optional := jsonField(f)
+			e, ok := v[name]
+			if !ok {
+				continue
+			}
+			if !optional {
+				delete(v, name)
+				data, _ := json.Marshal(root)
+				check(join(path, name), data)
+				v[name] = e
+			}
+			withoutEach(root, e, f.Type, join(path, name), check)
+		}
+	}
+}
+
 func TestRequiredFields(t *testing.T) {
-	data := readFile(t, "testdata/g0a-smoke.json")
-	for _, key := range []string{"schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end"} {
-		var m map[string]json.RawMessage
-		_ = json.Unmarshal(data, &m)
-		delete(m, key)
-		bad, _ := json.Marshal(m)
-		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), key+": ") {
-			t.Errorf("without %s: err = %v", key, err)
+	for _, file := range fixtures(t) {
+		dec := json.NewDecoder(bytes.NewReader(readFile(t, file)))
+		dec.UseNumber()
+		var root any
+		if err := dec.Decode(&root); err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		withoutEach(root, root, reflect.TypeFor[Run](), "", func(path string, data []byte) {
+			found = append(found, path)
+			if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), path+": missing") {
+				t.Errorf("%s without %s: err = %v", file, path, err)
+			}
+		})
+		for _, key := range []string{"schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end"} {
+			if !slices.Contains(found, key) {
+				t.Errorf("%s: %s is not required", file, key)
+			}
 		}
 	}
 	// A null is not a value: attempt would decode as 0.
-	bad := bytes.Replace(data, []byte(`"attempt": 1`), []byte(`"attempt": null`), 1)
-	if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), "attempt: ") {
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte(`"attempt": 1`), []byte(`"attempt": null`), 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "attempt: ") {
 		t.Errorf("attempt null: err = %v", err)
 	}
 }

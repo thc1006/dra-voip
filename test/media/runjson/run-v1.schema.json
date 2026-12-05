@@ -16,13 +16,36 @@
     "environment": {"$ref": "#/$defs/Environment"},
     "start": {"$ref": "#/$defs/Time"},
     "end": {"$ref": "#/$defs/Time"},
-    "notStarted": {"type": "array", "items": {"$ref": "#/$defs/Reason"}, "description": "One reason per pre-run check that failed."}
+    "notStarted": {"type": "array", "items": {"$ref": "#/$defs/Reason"}, "description": "One reason per pre-run check that failed."},
+    "verdict": {"anyOf": [{"$ref": "#/$defs/Verdict"}, {"type": "null"}], "description": "Only for formal runs."},
+    "outcome": {"anyOf": [{"$ref": "#/$defs/Outcome"}, {"type": "null"}], "description": "Only for baseline and robustness runs."}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
     "Time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$", "description": "RFC 3339 in UTC, ending in Z."},
     "Purpose": {"enum": ["smoke", "calibration", "baseline", "robustness", "formal"]},
     "Environment": {"enum": ["g0a-podman", "g0a-docker", "g0b", "lab", "kind"]},
+    "Verdict": {
+      "type": "object", "additionalProperties": false, "required": ["value"],
+      "properties": {
+        "value": {"$ref": "#/$defs/VerdictValue"},
+        "cause": {"$ref": "#/$defs/Cause"},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}}
+      }
+    },
+    "VerdictValue": {"enum": ["PASS", "FAIL", "BLOCKED", "INVALID"], "description": "FLAKY and PENDING are verdicts of a case only."},
+    "Cause": {"enum": ["unknown", "project", "upstream", "environment"]},
+    "Outcome": {
+      "type": "object", "additionalProperties": false, "required": ["declared", "holds"],
+      "properties": {
+        "declared": {"$ref": "#/$defs/Declared"},
+        "declaredReasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}},
+        "holds": {"type": "boolean"},
+        "notCounted": {"type": "array", "items": {"$ref": "#/$defs/Reason"}}
+      }
+    },
+    "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {
       "type": "string",
       "pattern": "^(derivation|environment-assumption|sample-tolerance|acceptance-limit|observation-requirement|declared-limit|precondition|execution|maintenance|content)/[a-z0-9][a-z0-9-]*: \\S.*$",

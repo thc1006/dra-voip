@@ -6,5 +6,12 @@
   "purpose": "formal",
   "environment": "kind",
   "start": "2026-12-08T10:00:00Z",
-  "end": "2026-12-08T10:00:45.333Z"
+  "end": "2026-12-08T10:00:45.333Z",
+  "verdict": {
+    "value": "FAIL",
+    "cause": "project",
+    "reasons": [
+      "acceptance-limit/resource-slice: no ResourceSlice within 30 s"
+    ]
+  }
 }

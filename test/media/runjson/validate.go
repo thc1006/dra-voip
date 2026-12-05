@@ -27,14 +27,20 @@ import (
 )
 
 var (
-	purposes     = []string{"smoke", "calibration", "baseline", "robustness", "formal"}
-	environments = []string{"g0a-podman", "g0a-docker", "g0b", "lab", "kind"}
+	purposes      = []string{"smoke", "calibration", "baseline", "robustness", "formal"}
+	environments  = []string{"g0a-podman", "g0a-docker", "g0b", "lab", "kind"}
+	verdictValues = []string{"PASS", "FAIL", "BLOCKED", "INVALID"}
+	causes        = []string{"unknown", "project", "upstream", "environment"}
+	declared      = []string{"pass", "negative", "fail", "void", "injection-invalid", "condition"}
 )
 
 // enums maps each enum type to its values.
 var enums = map[reflect.Type][]string{
-	reflect.TypeFor[Purpose]():     purposes,
-	reflect.TypeFor[Environment](): environments,
+	reflect.TypeFor[Purpose]():      purposes,
+	reflect.TypeFor[Environment]():  environments,
+	reflect.TypeFor[VerdictValue](): verdictValues,
+	reflect.TypeFor[Cause]():        causes,
+	reflect.TypeFor[Declared]():     declared,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -82,6 +88,7 @@ func (r Run) Validate() error {
 		c.add("schemaVersion", "is %d, want %d", r.SchemaVersion, SchemaVersion)
 	}
 	c.identity(&r)
+	c.results(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -157,5 +164,87 @@ func (c *checker) identity(r *Run) {
 	// The ID is made first: G0b then waits for the clocks before it starts.
 	if at := r.Start.UTC().Format("20060102T150405Z"); formats[reflect.TypeFor[RunID]()].MatchString(string(r.RunID)) && string(r.RunID[:16]) > at {
 		c.add("runID", "is later than the start time, %s", at)
+	}
+}
+
+// setOf returns the keys of list as a set. A lookup in it for each element
+// of another list takes linear time in all, where a scan would be quadratic.
+func setOf[T any, K comparable](list []T, key func(T) K) map[K]bool {
+	set := make(map[K]bool, len(list))
+	for _, v := range list {
+		set[key(v)] = true
+	}
+	return set
+}
+
+// reasonKey returns the category and item of r, without its text.
+func reasonKey(r Reason) string {
+	key, _, _ := strings.Cut(string(r), ":")
+	return key
+}
+
+// results checks the result block the purpose calls for.
+func (c *checker) results(r *Run) {
+	for _, b := range []struct {
+		name     string
+		set      bool
+		purposes []Purpose
+	}{
+		{"verdict", r.Verdict != nil, []Purpose{"formal"}},
+		{"outcome", r.Outcome != nil, []Purpose{"baseline", "robustness"}},
+	} {
+		switch want := slices.Contains(b.purposes, r.Purpose); {
+		case want && !b.set:
+			c.add(b.name, "is required for a %s run", r.Purpose)
+		case !want && b.set:
+			c.add(b.name, "is only for %v runs", b.purposes)
+		}
+	}
+	if v := r.Verdict; v != nil {
+		switch v.Value {
+		case "FLAKY", "PENDING":
+			c.add("verdict.value", "%s is a case-level verdict, kept in docs/acceptance.md", v.Value)
+		case "PASS":
+			if v.Cause != "" {
+				c.add("verdict.cause", "a PASS has no cause")
+			}
+		case "FAIL", "INVALID":
+			switch {
+			case v.Cause == "":
+				c.add("verdict.cause", "is required for %s", v.Value)
+			case v.Value == "FAIL" && v.Cause == "environment":
+				c.add("verdict.cause", "is environment, but a failure caused by the environment is recorded as INVALID")
+			}
+		case "BLOCKED":
+			if v.Cause != "environment" {
+				c.add("verdict.cause", "is %q; a BLOCKED run is blocked by its environment", v.Cause)
+			}
+		}
+		if v.Value != "PASS" && len(v.Reasons) == 0 {
+			c.add("verdict.reasons", "%s needs at least one reason", v.Value)
+		}
+	}
+	if o := r.Outcome; o != nil {
+		voidable := o.Declared == "void" || o.Declared == "injection-invalid"
+		switch {
+		case voidable && len(o.DeclaredReasons) == 0:
+			c.add("outcome.declaredReasons", "is required for %s", o.Declared)
+		case !voidable && len(o.DeclaredReasons) > 0:
+			c.add("outcome.declaredReasons", "is only for void and injection-invalid")
+		}
+		if voidable && o.Holds {
+			found := setOf(o.Reasons, reasonKey) // the text may differ
+			for i, d := range o.DeclaredReasons {
+				if !found[reasonKey(d)] {
+					c.add(index("outcome.declaredReasons", i), "%q is not among the reasons, so the outcome does not hold", d)
+				}
+			}
+		}
+		if !o.Holds && len(o.Reasons) == 0 {
+			c.add("outcome.reasons", "an outcome that does not hold needs at least one reason")
+		}
+		if o.Holds && len(o.NotCounted) > 0 {
+			c.add("outcome.holds", "is true, but notCounted is not empty")
+		}
 	}
 }

@@ -7,5 +7,15 @@
   "purpose": "baseline",
   "environment": "g0b",
   "start": "2026-12-05T03:00:00.5Z",
-  "end": "2026-12-05T03:01:30Z"
+  "end": "2026-12-05T03:01:30Z",
+  "outcome": {
+    "declared": "injection-invalid",
+    "declaredReasons": [
+      "observation-requirement/injection-not-observed: the relay is never stopped"
+    ],
+    "reasons": [
+      "observation-requirement/injection-not-observed: no exit of relay-1 was observed"
+    ],
+    "holds": true
+  }
 }

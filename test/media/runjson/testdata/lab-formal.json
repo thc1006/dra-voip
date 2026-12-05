@@ -6,5 +6,8 @@
   "purpose": "formal",
   "environment": "lab",
   "start": "2026-12-10T08:00:00.1Z",
-  "end": "2026-12-10T08:02:00.9Z"
+  "end": "2026-12-10T08:02:00.9Z",
+  "verdict": {
+    "value": "PASS"
+  }
 }

@@ -204,3 +204,65 @@ func TestNotStartedReasons(t *testing.T) {
 		}, "", ""},
 	})
 }
+
+func TestVerdictEnum(t *testing.T) {
+	checkChanges(t, "lab-formal", []change{
+		{"OK", func(r *Run) { r.Verdict.Value = "OK" }, "verdict.value", "not one of"},
+		{"FLAKY", func(r *Run) { r.Verdict.Value = "FLAKY" }, "verdict.value", "case-level"},
+		{"PENDING", func(r *Run) { r.Verdict.Value = "PENDING" }, "verdict.value", "case-level"},
+	})
+}
+
+func TestVerdictCause(t *testing.T) {
+	reason := []Reason{"acceptance-limit/resource-slice: none within 30 s"}
+	checkChanges(t, "lab-formal", []change{
+		{"FAIL without cause", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Reasons: reason} }, "verdict.cause", "required"},
+		{"INVALID without cause", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Reasons: reason} }, "verdict.cause", "required"},
+		{"BLOCKED project", func(r *Run) { *r.Verdict = Verdict{"BLOCKED", "project", reason} }, "verdict.cause", "environment"},
+		{"PASS with cause", func(r *Run) { r.Verdict.Cause = "unknown" }, "verdict.cause", "PASS"},
+		{"FAIL without reason", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Cause: "unknown"} }, "verdict.reasons", "at least one"},
+		{"BLOCKED without reason", func(r *Run) { *r.Verdict = Verdict{Value: "BLOCKED", Cause: "environment"} }, "verdict.reasons", "at least one"},
+		{"INVALID without reason", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Cause: "unknown"} }, "verdict.reasons", "at least one"},
+		{"FAIL unknown", func(r *Run) { *r.Verdict = Verdict{"FAIL", "unknown", reason} }, "", ""},
+		{"INVALID environment", func(r *Run) { *r.Verdict = Verdict{"INVALID", "environment", reason} }, "", ""},
+		{"FAIL environment", func(r *Run) { *r.Verdict = Verdict{"FAIL", "environment", reason} }, "verdict.cause", "recorded as INVALID"},
+	})
+}
+
+func TestFailCausedByEnvironment(t *testing.T) {
+	r := Run{Purpose: "formal", Verdict: &Verdict{"FAIL", "environment", []Reason{"content/sdp: relay-2 is in the SDP"}}}
+	wantErr(t, r.Validate(), "verdict.cause", "recorded as INVALID")
+}
+
+func TestOneResultBlock(t *testing.T) {
+	checkChanges(t, "lab-formal", []change{
+		{"formal without verdict", func(r *Run) { r.Verdict = nil }, "verdict", "required"},
+	})
+	checkChanges(t, "g0a-smoke", []change{
+		{"smoke with verdict", func(r *Run) { r.Verdict = &Verdict{Value: "PASS"} }, "verdict", "only"},
+		{"calibration with outcome", func(r *Run) {
+			r.Purpose, r.Outcome = "calibration", &Outcome{Declared: "pass", Holds: true}
+		}, "outcome", "only"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"baseline without outcome", func(r *Run) { r.Outcome = nil }, "outcome", "required"},
+	})
+}
+
+func TestOutcome(t *testing.T) {
+	stop := Reason("observation-requirement/injection-not-observed: relay-1 never exited")
+	other := Reason("observation-requirement/probe-coverage: probes stopped early")
+	checkChanges(t, "g0b-t3-no-stop", []change{
+		{"declared reason missing", func(r *Run) { r.Outcome.Reasons = []Reason{other} }, "outcome.declaredReasons[0]", "not among"},
+		{"declared reason present", func(r *Run) { r.Outcome.Reasons = []Reason{other, stop} }, "", ""},
+		{"void without declared reasons", func(r *Run) {
+			*r.Outcome = Outcome{Declared: "void", Reasons: []Reason{stop}, Holds: true}
+		}, "outcome.declaredReasons", "required"},
+		{"notCounted and holds", func(r *Run) { r.Outcome.NotCounted = []Reason{other} }, "outcome.holds", "notCounted"},
+		{"not holding without reasons", func(r *Run) { r.Outcome.Holds, r.Outcome.Reasons = false, nil }, "outcome.reasons", "at least one"},
+		{"not holding", func(r *Run) { r.Outcome.Holds, r.Outcome.Reasons = false, []Reason{other} }, "", ""},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"declared reasons on negative", func(r *Run) { r.Outcome.DeclaredReasons = []Reason{other} }, "outcome.declaredReasons", "only"},
+	})
+}

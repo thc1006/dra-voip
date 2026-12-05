@@ -66,6 +66,36 @@ type ID string
 // Reason is "<category>/<item>: <text>".
 type Reason string
 
+// VerdictValue is the verdict of a run. FLAKY and PENDING are verdicts
+// of a case only.
+type VerdictValue string
+
+// Cause says where a failure comes from.
+type Cause string
+
+// Declared is the outcome a G0 item declares.
+type Declared string
+
+// Verdict is the verdict of a formal run.
+type Verdict struct {
+	Value   VerdictValue `json:"value"`
+	Cause   Cause        `json:"cause,omitempty"`
+	Reasons []Reason     `json:"reasons,omitempty"`
+}
+
+// Outcome compares a baseline or robustness run with what its item
+// declares.
+type Outcome struct {
+	Declared Declared `json:"declared"`
+	// DeclaredReasons are the item's reasons for void or injection-invalid.
+	DeclaredReasons []Reason `json:"declaredReasons,omitempty"`
+	// Reasons are all the reasons the analyzer found.
+	Reasons []Reason `json:"reasons,omitempty"`
+	Holds   bool     `json:"holds"`
+	// NotCounted says why the run does not count.
+	NotCounted []Reason `json:"notCounted,omitempty"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -81,6 +111,11 @@ type Run struct {
 	End   time.Time `json:"end"`
 	// NotStarted has one reason per pre-run check that failed.
 	NotStarted []Reason `json:"notStarted,omitempty"`
+
+	// Verdict is set only for formal runs, Outcome only for baseline and
+	// robustness runs.
+	Verdict *Verdict `json:"verdict,omitempty"`
+	Outcome *Outcome `json:"outcome,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.
@@ -141,6 +176,10 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 		_ = json.Unmarshal(data, &elems) // the decoder checked the shape
 		for i, e := range elems {
 			checkKeys(index(path, i), t.Elem(), e, errs)
+		}
+	case t.Kind() == reflect.String && (formats[t] != nil || enums[t] != nil):
+		if string(data) == `""` {
+			*errs = append(*errs, &fieldError{path, "must not be an empty string"})
 		}
 	case t == reflect.TypeFor[time.Time]():
 		var s string

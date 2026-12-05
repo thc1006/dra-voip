@@ -7,5 +7,9 @@
   "purpose": "baseline",
   "environment": "g0b",
   "start": "2026-12-05T02:00:00.000125Z",
-  "end": "2026-12-05T02:01:20.5Z"
+  "end": "2026-12-05T02:01:20.5Z",
+  "outcome": {
+    "declared": "negative",
+    "holds": true
+  }
 }

@@ -210,6 +210,7 @@ func TestFixturesMatchSchema(t *testing.T) {
 		{"month 13", "g0a-smoke", `"2026-12-04T14:30:00.123456789Z"`, `"2026-13-04T14:30:00Z"`, "at '/start'", "month out of range"},
 		// Only the date-time format, not the pattern, refuses February 30.
 		{"February 30", "g0a-smoke", `"2026-12-04T14:30:00.123456789Z"`, `"2026-02-30T14:30:00Z"`, "at '/start'", "day out of range"},
+		{"empty cause", "lab-formal", `"value": "PASS"`, `"value": "PASS", "cause": ""`, "at '/verdict/cause'", "verdict.cause: must not be an empty string"},
 	} {
 		data := readFile(t, "testdata/"+tc.fixture+".json")
 		if !bytes.Contains(data, []byte(tc.old)) {
