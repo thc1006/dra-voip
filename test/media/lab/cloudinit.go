@@ -19,6 +19,8 @@ package lab
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/netip"
 )
 
 // SeedInput is what the cloud-init seed of one VM holds besides its files.
@@ -56,5 +58,51 @@ func MetaData(in SeedInput) ([]byte, error) {
 	return writeJSON("", map[string]string{
 		"instance-id":    DomainName(in.VM.Name) + "-" + in.BuildID,
 		"local-hostname": in.VM.Name,
+	})
+}
+
+type ethernet struct {
+	Match       map[string]string   `json:"match"`
+	SetName     string              `json:"set-name"`
+	Addresses   []string            `json:"addresses"`
+	LinkLocal   []string            `json:"link-local"`
+	AcceptRA    bool                `json:"accept-ra"`
+	Routes      []map[string]string `json:"routes,omitempty"`
+	Nameservers *struct {
+		Addresses []string `json:"addresses"`
+	} `json:"nameservers,omitempty"`
+}
+
+// NetworkConfig returns the version 2 network config of v: static addresses
+// on both NICs, found by MAC and renamed mgmt0 and media0, the default route
+// and DNS through the lab-mgmt gateway, and on UA VMs a blackhole route for
+// 192.0.2.0/24 on lab-media. The VMs are IPv4 only: no link-local address
+// and no router advertisements on either NIC, so they send no IPv6 at all
+// on the lab networks.
+func (l Lab) NetworkConfig(v VM) ([]byte, error) {
+	if MgmtMAC(v) == "" || MediaMAC(v) == "" {
+		return nil, fmt.Errorf("lab VM %s needs an IPv4 lab-mgmt address and a primary lab-media address", v.Name)
+	}
+	gw := l.MgmtGateway.String()
+	mgmt := ethernet{
+		Match:     map[string]string{"macaddress": MgmtMAC(v)},
+		SetName:   "mgmt0",
+		Addresses: []string{netip.PrefixFrom(v.Mgmt, l.MgmtPrefix.Bits()).String()},
+		LinkLocal: []string{},
+		Routes:    []map[string]string{{"to": "default", "via": gw}},
+	}
+	mgmt.Nameservers = &struct {
+		Addresses []string `json:"addresses"`
+	}{[]string{gw}}
+	media := ethernet{Match: map[string]string{"macaddress": MediaMAC(v)}, SetName: "media0", LinkLocal: []string{}}
+	for _, a := range v.Media {
+		media.Addresses = append(media.Addresses, netip.PrefixFrom(a, l.MediaPrefix.Bits()).String())
+	}
+	if v.Role == RoleUA {
+		media.Routes = []map[string]string{{"to": "192.0.2.0/24", "type": "blackhole"}}
+	}
+	return writeJSON("", map[string]any{
+		"version":   2,
+		"ethernets": map[string]ethernet{"mgmt0": mgmt, "media0": media},
 	})
 }
