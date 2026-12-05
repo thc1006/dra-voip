@@ -160,6 +160,18 @@ func TestCheckSIPOriginalSDP(t *testing.T) {
 	}
 }
 
+func TestCheckSIPOwnAddress(t *testing.T) {
+	// Each UA's SDP must name its own address and RTP port.
+	s := sipSteps()
+	s[stepInvite].msg = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.21", 4002))
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip offer from caller", "10.77.10.21:4002", "10.77.10.21:4000")
+	s = sipSteps()
+	s[stepOKFromB].msg = sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", sdp("10.77.10.23", 4000))
+	_, f = checkSIP(t, s)
+	wantFailed(t, f, "sip answer from callee", "10.77.10.23:4000", "10.77.10.22:4000")
+}
+
 func TestCheckSIPContentType(t *testing.T) {
 	// withType is step i of sipSteps with the Content-Type ct.
 	withType := func(i int, ct string) []sipStep {

@@ -42,10 +42,10 @@ var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip of
 	"sip answer to caller", "sip bye answered", "sip no failure response", "sip no early body"}
 
 // CheckSIP finds call c by the Call-ID of the caller's first INVITE to
-// Kamailio. It checks that each UA sent an audio SDP and that the SDP both
-// UAs got points at the relay of the caller's set. A datagram to or from
-// the SIP port that does not parse, keep-alives aside, fails the checks
-// that need a message to be absent.
+// Kamailio. It checks that each UA sent an audio SDP with its own address
+// and RTP port, and that the SDP both UAs got points at the relay of the
+// caller's set. A datagram to or from the SIP port that does not parse,
+// keep-alives aside, fails the checks that need a message to be absent.
 func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var legs Legs
 	caller, callee, err := c.check(t)
@@ -124,9 +124,9 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		userErr = fmt.Errorf("the INVITE's From user is %q, want %q", invite.m.FromUser, c.Caller)
 	}
 	var callerErr, offerErr, calleeErr, answerErr error
-	legs.Caller, callerErr = sdpOf(invite, "INVITE from "+callerSIP.String())
+	legs.Caller, callerErr = ownSDP(invite, caller, "INVITE from "+callerSIP.String())
 	legs.RelayForCallee, offerErr = viaRelay(offer, relay, "INVITE to the callee")
-	legs.Callee, calleeErr = sdpOf(calleeAnswer, "200 from "+netip.AddrPortFrom(callee.IP, t.SIPPort).String())
+	legs.Callee, calleeErr = ownSDP(calleeAnswer, callee, "200 from "+netip.AddrPortFrom(callee.IP, t.SIPPort).String())
 	legs.RelayForCaller, answerErr = viaRelay(answer, relay, "200 to the caller")
 	return legs, []Check{
 		{Name: sipCheckNames[0], Err: userErr},
@@ -194,6 +194,15 @@ func sdpOf(p *sipPacket, what string) (netip.AddrPort, error) {
 		return a, fmt.Errorf("%s: %w", what, err)
 	}
 	return a, nil
+}
+
+// ownSDP checks that p's SDP names ua's own address and RTP port.
+func ownSDP(p *sipPacket, ua topology.UA, what string) (netip.AddrPort, error) {
+	a, err := sdpOf(p, what)
+	if want := netip.AddrPortFrom(ua.IP, ua.RTPPort); err == nil && a != want {
+		err = fmt.Errorf("%s names %s, want %s's %s", what, a, ua.Name, want)
+	}
+	return a, err
 }
 
 // viaRelay checks that p's SDP sends the media to the relay.
