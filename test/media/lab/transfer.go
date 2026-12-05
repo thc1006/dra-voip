@@ -17,14 +17,18 @@ limitations under the License.
 package lab
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -112,6 +116,83 @@ func LocalManifest(dir string) (Manifest, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	slices.SortFunc(m, func(a, b FileEntry) int { return strings.Compare(a.Rel, b.Rel) })
+	return m, nil
+}
+
+// listDir is the remote command that lists dir: one "<type> <size> <path>"
+// line per entry, then sha256sum of every regular file. Exit status 3 means
+// that dir is not there, 6 that it is no directory and 4 that it could not
+// be listed, which includes an ancestor that cannot be searched.
+func listDir(dir string) []string {
+	return []string{"sh", "-c", missing + `[ -d "$1" ] || exit 6
+cd -- "$1" 2>/dev/null || exit 4
+find . -mindepth 1 -printf '%y %s %P\n' || exit 4
+find . -type f -exec sha256sum -- {} + || exit 4`, "sh", dir}
+}
+
+var hashLine = regexp.MustCompile(`^([0-9a-f]{64})  \./(.+)$`)
+
+// RemoteManifest lists the files under dir on host, by the same rules as
+// LocalManifest. A dir that is not there wraps fs.ErrNotExist; a failed
+// ssh wraps ErrTransport.
+func RemoteManifest(ctx context.Context, e Exec, s SSH, host netip.Addr, dir string) (Manifest, error) {
+	argv, err := s.Argv(host, listDir(dir))
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := e(ctx, argv, nil)
+	if exit, ok := errors.AsType[*ExitError](err); ok && exit.Code == 3 {
+		return nil, fmt.Errorf("%s on %s: %w", dir, host, fs.ErrNotExist)
+	} else if ok && exit.Code == 6 {
+		return nil, fmt.Errorf("%s on %s is not a directory", dir, host)
+	} else if ok && exit.Code == 255 {
+		return nil, fmt.Errorf("listing %s on %s: %w: %s", dir, host, ErrTransport, strings.TrimSpace(exit.Stderr))
+	} else if err != nil {
+		return nil, fmt.Errorf("listing %s on %s: %w", dir, host, err)
+	}
+	var m Manifest
+	var dirs []string
+	hashes := map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimSuffix(line, "\n")
+		if h := hashLine.FindStringSubmatch(line); h != nil {
+			if _, dup := hashes[h[2]]; dup {
+				return nil, fmt.Errorf("listing %s on %s: two hashes of %s", dir, host, h[2])
+			}
+			hashes[h[2]] = h[1]
+			continue
+		}
+		f := strings.SplitN(line, " ", 3)
+		if len(f) != 3 {
+			return nil, fmt.Errorf("listing %s on %s: bad line %q", dir, host, line)
+		}
+		if err := checkRel(f[2]); err != nil {
+			return nil, err
+		}
+		size, err := strconv.ParseInt(f[1], 10, 64)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("listing %s on %s: bad size in %q", dir, host, line)
+		case f[0] == "f":
+			m = append(m, FileEntry{Rel: f[2], Size: size})
+		case f[0] == "d":
+			dirs = append(dirs, f[2])
+		default:
+			return nil, fmt.Errorf("transfer path %s on %s is not a regular file", f[2], host)
+		}
+	}
+	if len(hashes) != len(m) {
+		return nil, fmt.Errorf("listing %s on %s: %d files but %d hashes", dir, host, len(m), len(hashes))
+	}
+	for i := range m {
+		if m[i].SHA256 = hashes[m[i].Rel]; m[i].SHA256 == "" {
+			return nil, fmt.Errorf("listing %s on %s: no hash of %s", dir, host, m[i].Rel)
+		}
+	}
+	if err := checkNoEmptyDir(dirs, m); err != nil {
+		return nil, fmt.Errorf("listing %s on %s: %w", dir, host, err)
 	}
 	slices.SortFunc(m, func(a, b FileEntry) int { return strings.Compare(a.Rel, b.Rel) })
 	return m, nil

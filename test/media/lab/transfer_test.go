@@ -17,12 +17,30 @@ limitations under the License.
 package lab
 
 import (
+	"context"
+	"errors"
+	"io/fs"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
+
+// loopback runs ssh argvs' remote commands with the local sh, as if this
+// machine were the remote host.
+func loopback(t *testing.T) Exec {
+	local := LocalExec()
+	return func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "ssh" {
+			return local(ctx, []string{"sh", "-c", argv[len(argv)-1]}, stdin)
+		}
+		t.Fatalf("loopback cannot run %q", argv)
+		return nil, nil, nil
+	}
+}
 
 // tree writes files, by relative path, under a new directory.
 func tree(t *testing.T, files map[string]string) string {
@@ -92,6 +110,62 @@ func TestLocalManifest(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := LocalManifest(dir); err == nil {
+			t.Errorf("%s did not fail", name)
+		}
+	}
+}
+
+func TestRemoteManifest(t *testing.T) {
+	s := testSSH(t)
+	host := netip.MustParseAddr("10.78.0.21")
+	dir := tree(t, testFiles)
+	m, err := RemoteManifest(t.Context(), loopback(t), s, host, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkManifest(t, m)
+	if err := os.WriteFile(filepath.Join(dir, "a b"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoteManifest(t.Context(), loopback(t), s, host, dir); err == nil {
+		t.Error("a remote name with a space did not fail")
+	}
+	_, err = RemoteManifest(t.Context(), loopback(t), s, host, filepath.Join(dir, "none"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing directory: %v, want fs.ErrNotExist", err)
+	}
+	closed := filepath.Join(t.TempDir(), "closed")
+	if err := os.MkdirAll(filepath.Join(closed, "out"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	for name, p := range map[string]string{"a file": filepath.Join(dir, "labctl"), "under a closed directory": filepath.Join(closed, "out")} {
+		if _, err := RemoteManifest(t.Context(), loopback(t), s, host, p); err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v, want an error other than fs.ErrNotExist", name, err)
+		}
+	}
+	failing := func(context.Context, []string, []byte) ([]byte, []byte, error) {
+		return nil, nil, &ExitError{Code: 255, Stderr: "Connection refused"}
+	}
+	_, err = RemoteManifest(t.Context(), failing, s, host, dir)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || !errors.Is(err, ErrTransport) {
+		t.Errorf("failed ssh: %v, want ErrTransport and not fs.ErrNotExist", err)
+	}
+	for name, out := range map[string]string{
+		"bad name":     "f 1 A\n" + strings.Repeat("0", 64) + "  ./A\n",
+		"no hash":      "f 1 a\n",
+		"extra hash":   strings.Repeat("0", 64) + "  ./a\n",
+		"symlink":      "l 1 a\n",
+		"bad size":     "f x a\n" + strings.Repeat("0", 64) + "  ./a\n",
+		"garbage line": "f 1 a\nhello\n" + strings.Repeat("0", 64) + "  ./a\n",
+		"empty dir":    "d 0 e\nf 1 a\n" + strings.Repeat("0", 64) + "  ./a\n",
+		"nested empty": "d 0 e\nd 0 e/f\nf 1 e/a\n" + strings.Repeat("0", 64) + "  ./e/a\n",
+	} {
+		canned := func(context.Context, []string, []byte) ([]byte, []byte, error) { return []byte(out), nil, nil }
+		if _, err := RemoteManifest(t.Context(), canned, s, host, "/x"); err == nil {
 			t.Errorf("%s did not fail", name)
 		}
 	}
