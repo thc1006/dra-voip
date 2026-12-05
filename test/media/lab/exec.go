@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -184,4 +185,44 @@ func (s SSH) Argv(host netip.Addr, remote []string) ([]string, error) {
 		return nil, err
 	}
 	return append(append([]string{"ssh"}, s.options()...), s.User+"@"+host.String(), "--", q), nil
+}
+
+// CopyTo returns the scp argv that copies the file src to the final path
+// dst on host. It never copies a directory: scp puts a directory inside
+// one that already exists. dst must pass RemotePath.
+func (s SSH) CopyTo(host netip.Addr, src, dst string) ([]string, error) {
+	if err := firstErr(s.check(), RemotePath("scp destination", dst)); err != nil {
+		return nil, err
+	}
+	return append(s.scp(), src, s.User+"@"+host.String()+":"+dst), nil
+}
+
+// CopyFrom returns the scp argv that copies the file src on host to the
+// final path dst. src must pass RemotePath.
+func (s SSH) CopyFrom(host netip.Addr, src, dst string) ([]string, error) {
+	if err := firstErr(s.check(), RemotePath("scp source", src)); err != nil {
+		return nil, err
+	}
+	return append(s.scp(), s.User+"@"+host.String()+":"+src, dst), nil
+}
+
+var remoteChars = regexp.MustCompile(`^[A-Za-z0-9._/+-]+$`)
+
+// RemotePath refuses a remote path that is not absolute and clean, or that
+// has a character other than letters, digits, '.', '_', '/', '+' and '-'.
+// scp in SFTP mode expands glob characters such as *, ? and [ in a remote
+// path, and the remote shell more.
+func RemotePath(what, p string) error {
+	if err := plainPath(what, p); err != nil {
+		return err
+	}
+	if !remoteChars.MatchString(p) {
+		return fmt.Errorf("%s %q has a character other than letters, digits, '.', '_', '/', '+' and '-'", what, p)
+	}
+	return nil
+}
+
+func (s SSH) scp() []string {
+	o := s.options()
+	return append([]string{"scp", o[0], o[1], "-q"}, o[2:]...)
 }

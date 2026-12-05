@@ -141,11 +141,28 @@ func TestSSHArgv(t *testing.T) {
 	if want := "ssh -F none " + opts + " dravoip@10.78.0.21 -- 'cat' '--' '/var/lib/dravoip/install-done'"; err != nil || strings.Join(argv, " ") != want {
 		t.Errorf("Argv = %q, %v\nwant %s", argv, err, want)
 	}
+	argv, err = s.CopyTo(host, "/l/rec.wav", "/r/out/rec.wav")
+	if want := "scp -F none -q " + opts + " /l/rec.wav dravoip@10.78.0.21:/r/out/rec.wav"; err != nil || strings.Join(argv, " ") != want {
+		t.Errorf("CopyTo = %q, %v\nwant %s", argv, err, want)
+	}
+	argv, err = s.CopyFrom(host, "/r/out/rec.wav", "/l/rec.wav")
+	if want := "scp -F none -q " + opts + " dravoip@10.78.0.21:/r/out/rec.wav /l/rec.wav"; err != nil || strings.Join(argv, " ") != want {
+		t.Errorf("CopyFrom = %q, %v\nwant %s", argv, err, want)
+	}
 	if _, err := s.Argv(host, []string{"a\x00"}); err == nil {
 		t.Error("a remote argument with NUL did not fail")
 	}
 	if _, err := s.Argv(host, nil); err == nil {
 		t.Error("no remote command, which would open a login shell, did not fail")
+	}
+	// scp expands glob characters in a remote path.
+	for _, p := range []string{"/r/a[12]", "/r/*", "/r/a?b", "/r/{a,b}", "/r/~x", "/r/a b", "r/a", "/r/../a", "/r/$x", "/r/a;b"} {
+		if _, err := s.CopyFrom(host, p, "/l/a"); err == nil {
+			t.Errorf("CopyFrom %q did not fail", p)
+		}
+		if _, err := s.CopyTo(host, "/l/a", p); err == nil {
+			t.Errorf("CopyTo %q did not fail", p)
+		}
 	}
 	missing, spaced, hosts := s, s, s
 	missing.Key = s.Key + "-missing"
@@ -167,6 +184,12 @@ func TestSSHArgv(t *testing.T) {
 		"user with newline": {User: "dravoip\n", Key: s.Key, KnownHosts: s.KnownHosts}} {
 		if _, err := bad.Argv(host, []string{"true"}); err == nil {
 			t.Errorf("Argv with a %s did not fail", name)
+		}
+		if _, err := bad.CopyTo(host, "/l/a", "/r/a"); err == nil {
+			t.Errorf("CopyTo with a %s did not fail", name)
+		}
+		if _, err := bad.CopyFrom(host, "/r/a", "/l/a"); err == nil {
+			t.Errorf("CopyFrom with a %s did not fail", name)
 		}
 	}
 }
