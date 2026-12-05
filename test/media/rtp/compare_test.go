@@ -160,6 +160,70 @@ func TestLossLateAcrossRestart(t *testing.T) {
 	}
 }
 
+// restarts returns first, a packet of a restarted source and second after
+// the source restarts again, with one SSRC: three segments.
+func restarts(first, second Packet) []Packet {
+	mid := Packet{At: t0.Add(20 * time.Millisecond), Seq: 5000, Timestamp: 9999, Payload: []byte("B")}
+	second.At = t0.Add(40 * time.Millisecond)
+	return []Packet{first, mid, second}
+}
+
+// After a restart, a source may reuse a sequence number, timestamp and
+// payload. A receiver's copy then fits two sender packets equally, and
+// which one it is decides what is lost or duplicated.
+func TestLossAmbiguousAcrossRestart(t *testing.T) {
+	a := Packet{At: t0, Seq: 1, Timestamp: 0, Payload: []byte("A")}
+	changed := a
+	changed.Payload = []byte("changed")
+	s := restarts(a, a)
+	for _, c := range []struct {
+		name     string
+		receiver []Packet
+	}{
+		{"same lists", s},
+		{"one copy", s[:2]},
+		{"changed copy", []Packet{changed, s[1]}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := Compare(s, c.receiver, G0)
+			if r.Unestimable == "" || r != (Result{Unestimable: r.Unestimable}) {
+				t.Errorf("%+v, want unestimable and nothing else", r)
+			}
+		})
+	}
+}
+
+// The timestamp or the payload tells the segments apart, and a late copy of
+// a packet sent once is a duplicate.
+func TestLossUnambiguousAcrossRestart(t *testing.T) {
+	a := Packet{At: t0, Seq: 1, Timestamp: 0, Payload: []byte("A")}
+	otherTS, otherPayload := a, a
+	otherTS.Timestamp = 160
+	otherPayload.Payload = []byte("C")
+	nearerAfterTie := slices.Concat(restarts(a, Packet{Seq: 1, Timestamp: 320, Payload: []byte("A")}),
+		restarts(Packet{Seq: 5000, Timestamp: 9999, Payload: []byte("B")}, Packet{Seq: 1, Timestamp: 160, Payload: []byte("A")})[1:])
+	for _, c := range []struct {
+		name             string
+		sender, receiver []Packet
+		want             Result
+		dups             int
+	}{
+		{"other timestamp", restarts(a, otherTS), restarts(a, otherTS), Result{Denominator: 3, Segments: 3}, 0},
+		{"other payload", restarts(a, otherPayload), restarts(a, otherPayload), Result{Denominator: 3, Segments: 3}, 0},
+		{"late copy", restarts(a, a)[:2], restarts(a, a), Result{Denominator: 2, Segments: 2}, 1},
+		// Two earlier packets tie, and a later one is nearer.
+		{"nearer after a tie", nearerAfterTie, nearerAfterTie[4:], Result{Lost: 4, Denominator: 5, Segments: 5}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := Compare(c.sender, c.receiver, G0)
+			checkLoss(t, r, c.want)
+			if r.Receiver.Duplicates != c.dups {
+				t.Errorf("Receiver.Duplicates %d, want %d", r.Receiver.Duplicates, c.dups)
+			}
+		})
+	}
+}
+
 // A known limit, not desired behavior: after a jump of a cycle minus 99,
 // 1000 to 1099 are numbered twice. The denominator shrinks to 264 of 364
 // packets, and a receiver that misses the old 1050 shows no loss.

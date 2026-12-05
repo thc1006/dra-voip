@@ -16,7 +16,10 @@ limitations under the License.
 
 package rtp
 
-import "bytes"
+import (
+	"bytes"
+	"fmt"
+)
 
 // Result is the RTP loss on one leg.
 type Result struct {
@@ -130,7 +133,10 @@ func (t *tally) side(ref *tally) Side {
 
 // Compare counts the loss between the sender's and the receiver's capture
 // of one leg. Only the sender's packets are extended; each receiver packet
-// takes the extended number of the sender packet it matches.
+// takes the extended number of the sender packet it matches. Loss is
+// unestimable if a receiver packet matches equally well two sender packets
+// that Extend placed apart, as when a restarted source reuses a sequence
+// number and timestamp: which one it is decides the loss.
 func Compare(sender, receiver []Packet, c Clock) Result {
 	ext, err := Extend(sender, c)
 	if err != nil {
@@ -142,8 +148,13 @@ func Compare(sender, receiver []Packet, c Clock) Result {
 		snd.add(slot{ext: ext[i]}, p)
 		bySeq[p.Seq] = append(bySeq[p.Seq], i)
 	}
-	for _, p := range receiver {
-		if j := match(p, sender, bySeq[p.Seq], c); j >= 0 {
+	for i, p := range receiver {
+		j, tie := match(p, sender, ext, bySeq[p.Seq], c)
+		if tie >= 0 {
+			return Result{Unestimable: fmt.Sprintf("%v: receiver packet %d matches sender packets %d (%+v) and %d (%+v) equally",
+				ErrUnestimable, i, j, ext[j], tie, ext[tie])}
+		}
+		if j >= 0 {
 			rcv.add(slot{ext: ext[j]}, p)
 		} else {
 			rcv.add(slot{extra: true, seqTS: seqTS{p.Seq, p.Timestamp}}, p)
@@ -193,18 +204,23 @@ func ReceiverOnly(receiver []Packet, c Clock) Result {
 }
 
 // match returns the index, among the sender packets at cands, of the one
-// whose timestamp is nearest p's, preferring an equal payload and then the
-// earlier capture. It returns -1 if none is within half a sequence number
-// cycle: one further off has the same sequence number in another cycle.
-func match(p Packet, sender []Packet, cands []int, c Clock) int {
-	best, bestDist := -1, int64(1<<15)*int64(c.TSStep)
+// whose timestamp is nearest p's, preferring an equal payload. It returns -1
+// if none is within half a sequence number cycle: one further off has the
+// same sequence number in another cycle. tie is another candidate as good
+// that Extend placed elsewhere, or -1.
+func match(p Packet, sender []Packet, ext []Extended, cands []int, c Clock) (best, tie int) {
+	best, tie = -1, -1
+	bestDist, bestEq := int64(1<<15)*int64(c.TSStep), false
 	for _, j := range cands {
 		d := int64(int32(p.Timestamp - sender[j].Timestamp))
 		d = max(d, -d)
-		if d < bestDist || d == bestDist && best >= 0 &&
-			!bytes.Equal(sender[best].Payload, p.Payload) && bytes.Equal(sender[j].Payload, p.Payload) {
-			best, bestDist = j, d
+		eq := bytes.Equal(sender[j].Payload, p.Payload)
+		switch {
+		case d < bestDist || d == bestDist && best >= 0 && eq && !bestEq:
+			best, tie, bestDist, bestEq = j, -1, d, eq
+		case d == bestDist && best >= 0 && eq == bestEq && ext[j] != ext[best]:
+			tie = j
 		}
 	}
-	return best
+	return best, tie
 }
