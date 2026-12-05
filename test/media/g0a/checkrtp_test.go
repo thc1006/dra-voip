@@ -46,13 +46,16 @@ func rtpUDP(src, dst netip.AddrPort, pt uint8, ssrc uint32, seq uint16) capture.
 // rtpFlow is 60 PCMU packets on each leg of rtpLegs, in the order ua-a to
 // relay, relay to ua-a, ua-b to relay and relay to ua-b, then a few RTCP
 // datagrams.
-func rtpFlow() []capture.UDP {
-	l := rtpLegs
+func rtpFlow() []capture.UDP { return rtpFlowOf(rtpLegs, 0) }
+
+// rtpFlowOf is rtpFlow for the call with legs l, its SSRCs counted from
+// base+1.
+func rtpFlowOf(l Legs, base uint32) []capture.UDP {
 	var out []capture.UDP
 	for i, leg := range [][2]netip.AddrPort{{l.Caller, l.RelayForCaller}, {l.RelayForCaller, l.Caller},
 		{l.Callee, l.RelayForCallee}, {l.RelayForCallee, l.Callee}} {
 		for seq := range 60 {
-			out = append(out, rtpUDP(leg[0], leg[1], 0, uint32(i+1), uint16(seq)))
+			out = append(out, rtpUDP(leg[0], leg[1], 0, base+uint32(i+1), uint16(seq)))
 		}
 	}
 	rtcp := func(a, b netip.AddrPort) capture.UDP {
@@ -127,6 +130,45 @@ func TestCheckRTPOtherRelay(t *testing.T) {
 	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no other relay", "relay-2")
 	udps = append(rtpFlow(), rtpUDP(rtpLegs.Caller, netip.MustParseAddrPort("10.77.10.12:20255"), 0, 1, 1))
 	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no other relay", "relay-2")
+}
+
+func TestCheckRTPTwoCalls(t *testing.T) {
+	// ua-c calls ua-d through relay-2 while ua-a calls ua-b through relay-1.
+	cd := Call{"ua-c", "ua-d", m01.Duration}
+	legsCD := Legs{netip.MustParseAddrPort("10.77.10.23:4000"), netip.MustParseAddrPort("10.77.10.24:4000"),
+		netip.MustParseAddrPort("10.77.10.12:20002"), netip.MustParseAddrPort("10.77.10.12:20000")}
+	both := slices.Concat(rtpFlow(), rtpFlowOf(legsCD, 10))
+	check := func(udps []capture.UDP, c Call, legs Legs) map[string]error {
+		return failed(CheckRTP(udps, ethernet, topology.G0a(), c, legs))
+	}
+	if f, g := check(both, m01, rtpLegs), check(both, cd, legsCD); len(f)+len(g) > 0 {
+		t.Errorf("two good calls: ua-a's failed %v, ua-c's failed %v", f, g)
+	}
+	// Some of ua-a's call goes to relay-2: from ua-a's RTP port, from
+	// another of its ports, or from its relay-1 address. Only ua-a's call
+	// fails.
+	relay2 := netip.MustParseAddrPort("10.77.10.12:20004")
+	for _, src := range []netip.AddrPort{rtpLegs.Caller, netip.MustParseAddrPort("10.77.10.21:4001"), rtpLegs.RelayForCaller} {
+		bad := append(slices.Clone(both), rtpUDP(src, relay2, 0, 1, 1))
+		wantFailed(t, check(bad, m01, rtpLegs), "rtp no other relay", "relay-2")
+		if g := check(bad, cd, legsCD); len(g) > 0 {
+			t.Errorf("ua-c's call failed for ua-a's from %s: %v", src, g)
+		}
+	}
+	// ua-a's media leaves relay-1 for relay-2 from a port not in the SDP,
+	// and comes back: no UA or SDP address, but ua-a's SSRC.
+	r1, r2 := netip.MustParseAddrPort("10.77.10.11:20010"), netip.MustParseAddrPort("10.77.10.12:20004")
+	bad := append(slices.Clone(both), rtpUDP(r1, r2, 0, 1, 1), rtpUDP(r2, r1, 0, 1, 1))
+	wantFailed(t, check(bad, m01, rtpLegs), "rtp no other relay", "relay-2")
+	if g := check(bad, cd, legsCD); len(g) > 0 {
+		t.Errorf("ua-c's call failed for ua-a's relay-to-relay media: %v", g)
+	}
+	// ua-c and ua-d talk directly: only their call fails.
+	bad = append(slices.Clone(both), rtpUDP(legsCD.Caller, legsCD.Callee, 0, 9, 1))
+	wantFailed(t, check(bad, cd, legsCD), "rtp no direct path", "10.77.10.23")
+	if f := check(bad, m01, rtpLegs); len(f) > 0 {
+		t.Errorf("ua-a's call failed for ua-c's: %v", f)
+	}
 }
 
 func TestCheckRTPNotRelay(t *testing.T) {

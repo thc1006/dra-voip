@@ -38,7 +38,9 @@ const minPackets = 50
 // CheckRTP checks the RTP of call c in a capture of the G0a bridge. Each of
 // the four legs between a UA and the relay address from the SDP must carry
 // one SSRC and at least minPackets packets, all PCMU. No UDP may pass
-// between the two UAs, and none to or from another relay's media ports.
+// between the two UAs, and none of this call's, to or from one of its UAs
+// or SDP addresses or with one of its legs' SSRCs, to or from another
+// relay's media ports: another call may use that relay.
 func CheckRTP(udps []capture.UDP, st capture.Stats, t topology.Topology, c Call, legs Legs) []Check {
 	caller, callee, err := c.check(t)
 	var relay topology.Relay
@@ -67,11 +69,31 @@ func CheckRTP(udps []capture.UDP, st capture.Stats, t topology.Topology, c Call,
 		legCheck(names[4], groups, udps, relay, legs.RelayForCallee, legs.Callee, legs.RelayForCallee),
 	}
 
+	ends := []netip.AddrPort{legs.Caller, legs.Callee, legs.RelayForCaller, legs.RelayForCallee}
+	ssrcs := map[uint32]bool{} // of the four legs
+	for _, g := range groups {
+		for _, l := range [][2]netip.AddrPort{{legs.Caller, legs.RelayForCaller}, {legs.RelayForCaller, legs.Caller},
+			{legs.Callee, legs.RelayForCallee}, {legs.RelayForCallee, legs.Callee}} {
+			if g.Key.Src == l[0] && g.Key.Dst == l[1] {
+				ssrcs[g.Key.SSRC] = true
+			}
+		}
+	}
+	ours := func(u capture.UDP) bool {
+		if h, _, err := rtp.Parse(u.Payload); err == nil && ssrcs[h.SSRC] {
+			return true
+		}
+		return slices.Contains([]netip.Addr{caller.IP, callee.IP}, u.Src.Addr()) || slices.Contains([]netip.Addr{caller.IP, callee.IP}, u.Dst.Addr()) ||
+			slices.Contains(ends, u.Src) || slices.Contains(ends, u.Dst)
+	}
 	direct, other, others := 0, 0, map[string]bool{}
 	for _, u := range udps {
 		s, d := u.Src.Addr(), u.Dst.Addr()
 		if s == caller.IP && d == callee.IP || s == callee.IP && d == caller.IP {
 			direct++
+		}
+		if !ours(u) {
+			continue
 		}
 		for _, r := range t.Relays {
 			if r.SetID != relay.SetID && (inMedia(r, u.Src) || inMedia(r, u.Dst)) {
