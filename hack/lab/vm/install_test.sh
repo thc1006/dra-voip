@@ -117,6 +117,12 @@ case " $* " in
   mkdir -p "$DRAVOIP_ROOT/var/lib/apt/lists"
   echo new >"$DRAVOIP_ROOT/var/lib/apt/lists/index" ;;
 esac'
+  fake apt-mark ''
+  fake uname 'echo 6.12.118+deb13-cloud-amd64'
+  # install [-d] [-o U] [-g G] [-m M] ARGS...: with -d, makes the ARGS
+  # directories; without, copies the first ARG to the second.
+  fake install 'd=0; while [[ $1 == -* ]]; do case $1 in -d) d=1; shift ;; -o | -g | -m) shift 2 ;; *) exit 99 ;; esac; done
+if ((d)); then mkdir -p "$@"; else cp "$1" "$2"; fi'
 }
 
 # run ROLE [VMUSER]: runs install.sh for ROLE as VMUSER, dravoip by default,
@@ -227,6 +233,15 @@ check "ua: updates with errors on" logged "^$apt update --error-on=any$"
 check "ua: stops upgrades before updating" before '^systemctl disable' ' update '
 check "ua: lists the sources after updating" before ' update ' '^apt-get indextargets --no-release-info --format \$\(REPO_URI\)$'
 check "ua: lists them under timeout" logged '^timeout -k 10 60 apt-get indextargets '
+check "ua: updates before installing" before ' update ' ' install '
+check "ua: lists the sources before installing" before '^apt-get indextargets ' ' install '
+check "ua: holds the kernel" logged '^apt-mark hold linux-image-cloud-amd64 linux-image-6.12.118\+deb13-cloud-amd64$'
+check "ua: installs its packages" logged "^$apt install -y chrony tcpdump curl ca-certificates podman$"
+for c in apt-mark dpkg-query; do
+  check "ua: every $c runs under timeout" timed $c
+done
+check "ua: run and kamailio dirs" logged "^install -d -o dravoip -g dravoip -m 0755 $R/var/lib/dravoip/runs $R/var/lib/dravoip/kamailio$"
+check "ua: kubeadm dir" logged "^install -d -o dravoip -g dravoip -m 0700 $R/var/lib/dravoip/kubeadm$"
 
 # A bad role, user, version line or missing version, or a failing command
 # stops the run, and an install-done of an earlier run does not stay next to
@@ -266,6 +281,7 @@ echo old >"$R/var/lib/apt/lists/index"
 echo 1 >"$T/update-fail-at"
 run ua
 check "stale index: fails at the update" failed refresh-index-debian:
+check "stale index: installs nothing" not_logged ' install '
 
 # A source other than the snapshot, in sources.list or another file, stops
 # the run after the update.
@@ -274,6 +290,7 @@ for f in sources.list sources.list.d/mirror.list; do
   echo 'deb http://deb.debian.org/debian trixie main' >"$R/etc/apt/$f"
   run ua
   check "extra source in $f: fails" failed 'refresh-index-debian: APT has a source that is not pinned: http://deb.debian.org/debian'
+  check "extra source in $f: installs nothing" not_logged ' install '
 done
 setup
 printf 'Types: deb\nURIs: http://deb.debian.org/debian/\nSuites: trixie\n' >"$R/etc/apt/sources.list.d/other.sources"
@@ -287,6 +304,7 @@ run ua
 run ua
 check "rerun: succeeds" ok
 check "rerun: updates again" logged "^$apt update --error-on=any$"
+check "rerun: updates before installing" before ' update ' ' install '
 check "rerun: keeps the image's sources as .orig" same "$R/etc/apt/sources.list.d/debian.sources.orig" "$orig"
 
 # Two Signed-By values, also in another case, or one naming a missing file,

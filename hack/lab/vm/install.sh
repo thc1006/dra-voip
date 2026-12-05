@@ -137,6 +137,26 @@ check_sources() {
   done < <(sort -u <<<"$repos")
 }
 
+# hold_kernel keeps the kernel packages, as VMs boot the host's copy of the
+# image's kernel and an update would change the modules under it.
+hold_kernel() {
+  step hold-kernel
+  timeout -k 10 60 apt-mark hold linux-image-cloud-amd64 "linux-image-$(uname -r)"
+}
+
+install_packages() {
+  step install-packages
+  local pkgs=(chrony tcpdump curl ca-certificates)
+  if [[ $1 == ua ]]; then pkgs+=(podman); fi
+  apt_get install -y "${pkgs[@]}"
+}
+
+make_dirs() {
+  step make-dirs
+  install -d -o "$1" -g "$1" -m 0755 "$state/runs" "$state/kamailio"
+  install -d -o "$1" -g "$1" -m 0700 "$state/kubeadm"
+}
+
 mkdir -p "$state"
 rm -f "$state/install-done" "$state/install-failed"
 role=${1:-} vmuser=${2:-}
@@ -149,11 +169,14 @@ read_versions
 stop_auto_upgrades
 set_sources
 refresh_index debian
+hold_kernel
+install_packages "$role"
+make_dirs "$vmuser"
 report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"
   # shellcheck disable=SC2016 # ${db:Status-Abbrev} and the rest are dpkg-query's fields
-  dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n'
+  timeout -k 10 60 dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n'
 } >"$report"
 chmod 0644 "$report"
 mv "$report" "$state/install-done"
