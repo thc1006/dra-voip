@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -159,5 +160,26 @@ func TestAnalyzeFragments(t *testing.T) {
 	i := slices.IndexFunc(checks, func(c Check) bool { return c.Name == "capture fragments" })
 	if d := checks[i].Detail; !strings.Contains(d, "0 reassembled") || !strings.Contains(d, "4 dropped") {
 		t.Errorf("capture fragments detail %q, want the reassembled and dropped counts", d)
+	}
+}
+
+func TestWriteReport(t *testing.T) {
+	var b strings.Builder
+	err := WriteReport(&b, []Check{
+		{Name: "capture drops", Detail: "0 packets dropped by kernel"},
+		{Name: "ua-a tone", Err: errors.New("643 Hz too quiet")},
+		{Name: "capture stopped", Err: errors.Join(errors.New("tcpdump exited with 1"), errors.New("second line"))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ok capture drops (0 packets dropped by kernel)\n" +
+		"failed ua-a tone: 643 Hz too quiet\n" +
+		"failed capture stopped: tcpdump exited with 1; second line\n"
+	if b.String() != want {
+		t.Errorf("report:\n%s\nwant:\n%s", b.String(), want)
+	}
+	if strings.Contains(b.String(), "PASS") {
+		t.Error("the report says PASS")
 	}
 }

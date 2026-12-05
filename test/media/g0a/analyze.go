@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,4 +106,24 @@ func toneCheck(dir, ua string, want, other float64) Check {
 		err = CheckTone(s, want, other)
 	}
 	return Check{Name: ua + " tone", Err: err}
+}
+
+// WriteReport writes one line per check, "ok <name>" or "failed <name>:
+// <reason>", with the detail in parentheses. A smoke run gives no verdict,
+// so the report never says PASS.
+func WriteReport(w io.Writer, checks []Check) error {
+	var b strings.Builder
+	for _, c := range checks {
+		if c.Err == nil {
+			fmt.Fprintf(&b, "ok %s", c.Name)
+		} else {
+			fmt.Fprintf(&b, "failed %s: %s", c.Name, strings.ReplaceAll(strings.TrimSpace(c.Err.Error()), "\n", "; "))
+		}
+		if c.Detail != "" {
+			fmt.Fprintf(&b, " (%s)", c.Detail)
+		}
+		b.WriteString("\n")
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
 }
