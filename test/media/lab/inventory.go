@@ -1,0 +1,72 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"net/netip"
+)
+
+// Role is what a lab VM runs.
+type Role string
+
+const (
+	RoleControlPlane Role = "control-plane"
+	RoleWorker       Role = "worker"
+	RoleUA           Role = "ua"
+)
+
+// VM is one lab VM. Media[0] is the primary address of its lab-media NIC.
+// Probed VMs run resp.
+type VM struct {
+	Name                      string
+	Role                      Role
+	VCPUs, MemoryMiB, DiskGiB int
+	Mgmt                      netip.Addr
+	Media                     []netip.Addr
+	Probed                    bool
+}
+
+// Lab is the VMs of a lab and its lab-mgmt and lab-media networks.
+type Lab struct {
+	VMs                     []VM
+	MgmtPrefix, MediaPrefix netip.Prefix
+	MgmtGateway             netip.Addr
+}
+
+// G0b is the five VM lab of stage G0b. Disk sizes are initial values.
+func G0b() Lab {
+	mgmt := func(last byte) netip.Addr { return netip.AddrFrom4([4]byte{10, 78, 0, last}) }
+	media := func(last ...byte) []netip.Addr {
+		var a []netip.Addr
+		for _, b := range last {
+			a = append(a, netip.AddrFrom4([4]byte{10, 77, 0, b}))
+		}
+		return a
+	}
+	return Lab{
+		VMs: []VM{
+			{Name: "cp", Role: RoleControlPlane, VCPUs: 4, MemoryMiB: 8192, DiskGiB: 20, Mgmt: mgmt(10), Media: media(10)},
+			{Name: "worker-a", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(11), Media: media(11), Probed: true},
+			{Name: "worker-b", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(12), Media: media(12), Probed: true},
+			{Name: "ua-1", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(21), Media: media(21, 23), Probed: true},
+			{Name: "ua-2", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(22), Media: media(22, 24, 25), Probed: true},
+		},
+		MgmtPrefix:  netip.PrefixFrom(mgmt(0), 24),
+		MediaPrefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 77, 0, 0}), 24),
+		MgmtGateway: mgmt(1),
+	}
+}

@@ -1,0 +1,67 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"fmt"
+	"net/netip"
+	"testing"
+)
+
+func TestG0bInventory(t *testing.T) {
+	l := G0b()
+	want := []string{
+		"cp control-plane 4 8192 20 10.78.0.10 [10.77.0.10] false",
+		"worker-a worker 4 6144 20 10.78.0.11 [10.77.0.11] true",
+		"worker-b worker 4 6144 20 10.78.0.12 [10.77.0.12] true",
+		"ua-1 ua 2 2048 10 10.78.0.21 [10.77.0.21 10.77.0.23] true",
+		"ua-2 ua 2 2048 10 10.78.0.22 [10.77.0.22 10.77.0.24 10.77.0.25] true",
+	}
+	if len(l.VMs) != len(want) {
+		t.Fatalf("%d VMs, want %d", len(l.VMs), len(want))
+	}
+	for i, v := range l.VMs {
+		got := fmt.Sprint(v.Name, " ", v.Role, " ", v.VCPUs, v.MemoryMiB, v.DiskGiB, " ", v.Mgmt, " ", v.Media, " ", v.Probed)
+		if got != want[i] {
+			t.Errorf("VMs[%d] = %s, want %s", i, got, want[i])
+		}
+	}
+	if l.MgmtPrefix != netip.MustParsePrefix("10.78.0.0/24") || l.MediaPrefix != netip.MustParsePrefix("10.77.0.0/24") ||
+		l.MgmtGateway != netip.MustParseAddr("10.78.0.1") {
+		t.Errorf("networks %v %v gateway %v", l.MgmtPrefix, l.MediaPrefix, l.MgmtGateway)
+	}
+}
+
+func TestG0bTotals(t *testing.T) {
+	var cpu, mib int
+	for _, v := range G0b().VMs {
+		cpu += v.VCPUs
+		mib += v.MemoryMiB
+	}
+	if cpu != 16 || mib != 24576 {
+		t.Errorf("%d vCPUs and %d MiB, want 16 and 24576", cpu, mib)
+	}
+}
+
+func TestUUIDsAreFixed(t *testing.T) {
+	for _, v := range G0b().VMs {
+		got, err := VMUUID(v.Name)
+		if want, ok := vmUUIDs[v.Name]; err != nil || !ok || got != want {
+			t.Errorf("VMUUID(%q) = %q, %v; want %q", v.Name, got, err, want)
+		}
+	}
+}
