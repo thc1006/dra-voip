@@ -17,6 +17,7 @@ limitations under the License.
 package rtp
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -136,8 +137,6 @@ func TestLossConflict(t *testing.T) {
 			Side{Packets: 3}, Side{Packets: 3, Conflicts: 1}},
 		{"receiver both payloads", p, []Packet{p[0], p[1], changed, p[2]},
 			Side{Packets: 3}, Side{Packets: 4, Conflicts: 1}},
-		{"sender timestamp", []Packet{p[0], p[1], later, p[2]}, p,
-			Side{Packets: 4, Conflicts: 1}, Side{Packets: 3}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := Compare(c.sender, c.receiver, G0)
@@ -147,6 +146,10 @@ func TestLossConflict(t *testing.T) {
 			}
 		})
 	}
+	// A conflict, not a duplicate; at the sender, the slot then stands for two packets.
+	t.Run("sender timestamp", func(t *testing.T) {
+		checkSenderConflicts(t, Compare([]Packet{p[0], p[1], later, p[2]}, p, G0), 1)
+	})
 }
 
 // Extend splits the late packet and what follows into segments of their
@@ -224,21 +227,51 @@ func TestLossUnambiguousAcrossRestart(t *testing.T) {
 	}
 }
 
-// A known limit, not desired behavior: after a jump of a cycle minus 99,
-// 1000 to 1099 are numbered twice. The denominator shrinks to 264 of 364
-// packets, and a receiver that misses the old 1050 shows no loss.
+// checkSenderConflicts checks that r is unestimable for n sender conflicts
+// and nothing else.
+func checkSenderConflicts(t *testing.T, r Result, n int) {
+	t.Helper()
+	want := fmt.Sprintf("unestimable: sender capture has sequence number conflicts (%d)", n)
+	if r != (Result{Unestimable: want}) {
+		t.Errorf("%+v, want Unestimable %q and nothing else", r, want)
+	}
+}
+
+// After a jump of a cycle minus 99, 1000 to 1099 are numbered twice. Counted
+// anyway, the denominator would shrink to 264 of 364 packets and a receiver
+// that misses the old 1050 would show no loss.
 func TestLossCycleGapLooksLate(t *testing.T) {
 	s := cycleGapLooksLate()
-	r := Compare(s, s, G0)
-	checkLoss(t, r, Result{Denominator: 264, Segments: 1})
-	if want := (Side{Packets: 364, Reordered: 99, Conflicts: 100}); r.Sender != want || r.Receiver != want {
-		t.Errorf("Sender %+v, Receiver %+v, want %+v", r.Sender, r.Receiver, want)
-	}
+	checkSenderConflicts(t, Compare(s, s, G0), 100)
+	checkSenderConflicts(t, Compare(s, slices.Delete(slices.Clone(s), 50, 51), G0), 100)
+}
 
-	r = Compare(s, slices.Delete(slices.Clone(s), 50, 51), G0)
-	checkLoss(t, r, Result{Denominator: 264, Segments: 1})
-	if r.Receiver.Conflicts != 99 {
-		t.Errorf("Receiver.Conflicts %d, want 99", r.Receiver.Conflicts)
+// The source restarts 2 s later at the same sequence numbers, which look
+// late, and the receiver has only the second ten. Counted anyway, Lost
+// would be 0 of 10.
+func TestLossShortRestart(t *testing.T) {
+	first := seqRun(100, 0, t0, 10)
+	second := seqRun(100, 8000, t0.Add(2*time.Second), 10)
+	sender := slices.Concat(first, second)
+	checkSenderConflicts(t, Compare(sender, second, G0), 10)
+	d := Direction(Hop{Near: leg("a", ua, relayA, 7, sender)}, Hop{Far: leg("b", relayB, ub, 7, second)}, G0)
+	checkSenderConflicts(t, d.EndToEnd, 10)
+}
+
+// The source sends 100 and 101 at timestamps 0 and 160 with payloads A and
+// B, then the same again 2 s later, and the receiver has only the second
+// pair. Loss is the difference between the sets of packets these fields
+// identify. They cannot tell a resend from a second generation of the
+// source, so the two pairs count as one, with two sender duplicates, and
+// none as lost.
+func TestLossIdenticalGenerations(t *testing.T) {
+	a := Packet{At: t0, Seq: 100, Timestamp: 0, Payload: []byte("A")}
+	b := Packet{At: t0.Add(20 * time.Millisecond), Seq: 101, Timestamp: 160, Payload: []byte("B")}
+	a2, b2 := a, b
+	a2.At, b2.At = a.At.Add(2*time.Second), b.At.Add(2*time.Second)
+	want := Result{Denominator: 2, Segments: 1, Sender: Side{Packets: 4, Duplicates: 2}, Receiver: Side{Packets: 2}}
+	if r := Compare([]Packet{a, b, a2, b2}, []Packet{a2, b2}, G0); r != want {
+		t.Errorf("%+v, want %+v", r, want)
 	}
 }
 
@@ -356,6 +389,30 @@ func TestReceiverOnlyRestart(t *testing.T) {
 	r := ReceiverOnly(restart(), G0)
 	if !r.ReceiverOnly || r.Gap != 0 || r.Segments != 2 {
 		t.Errorf("%+v, want Gap 0 in 2 segments", r)
+	}
+}
+
+// The same short restart seen only at the receiver: 100 to 104 are numbered
+// twice, so the gap between first and last says nothing.
+func TestReceiverOnlyShortRestart(t *testing.T) {
+	r := ReceiverOnly(slices.Concat(seqRun(100, 0, t0, 5), seqRun(100, 8000, t0.Add(2*time.Second), 10)), G0)
+	if want := "unestimable: receiver capture has sequence number conflicts (5)"; r != (Result{Unestimable: want}) {
+		t.Errorf("%+v, want Unestimable %q and nothing else", r, want)
+	}
+}
+
+// One packet with another payload is enough; duplicates alone are not.
+func TestReceiverOnlyConflictOrDuplicates(t *testing.T) {
+	s := seqRun(1, 0, t0, 10)
+	other := s[3]
+	other.At, other.Payload = other.At.Add(time.Millisecond), []byte("x")
+	r := ReceiverOnly(slices.Concat(s[:4], []Packet{other}, s[4:]), G0)
+	if want := "unestimable: receiver capture has sequence number conflicts (1)"; r != (Result{Unestimable: want}) {
+		t.Errorf("one conflict: %+v, want Unestimable %q", r, want)
+	}
+	r = ReceiverOnly(slices.Concat(s[:5], []Packet{s[4], s[2]}, s[6:]), G0)
+	if want := (Result{ReceiverOnly: true, Gap: 1, Segments: 1, Receiver: Side{Packets: 11, Duplicates: 2}}); r != want {
+		t.Errorf("duplicates: %+v, want %+v", r, want)
 	}
 }
 

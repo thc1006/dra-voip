@@ -144,7 +144,10 @@ func (t *tally) conflict(s slot, ref *tally) bool {
 // takes the extended number of the sender packet it matches. Loss is
 // unestimable if a receiver packet matches equally well two sender packets
 // that Extend placed apart, as when a restarted source reuses a sequence
-// number and timestamp: which one it is decides the loss.
+// number and timestamp: which one it is decides the loss. It is unestimable
+// too if the sender's capture has sequence number conflicts: Extend numbered
+// two different packets alike, as after a short restart, and one slot stands
+// for both.
 func Compare(sender, receiver []Packet, c Clock) Result {
 	r, _, _ := compare(sender, receiver, c)
 	return r
@@ -163,6 +166,10 @@ func compare(sender, receiver []Packet, c Clock) (r Result, mismatched, slots in
 		snd.add(slot{ext: ext[i]}, p)
 		bySeq[p.Seq] = append(bySeq[p.Seq], i)
 	}
+	sndSide := snd.side(nil)
+	if sndSide.Conflicts > 0 {
+		return Result{Unestimable: fmt.Sprintf("%v: sender capture has sequence number conflicts (%d)", ErrUnestimable, sndSide.Conflicts)}, 0, 0
+	}
 	for i, p := range receiver {
 		j, tie := match(p, sender, ext, bySeq[p.Seq], c)
 		if tie >= 0 {
@@ -175,7 +182,7 @@ func compare(sender, receiver []Packet, c Clock) (r Result, mismatched, slots in
 			rcv.add(slot{extra: true, seqTS: seqTS{p.Seq, p.Timestamp}}, p)
 		}
 	}
-	r = Result{Denominator: len(snd.contents), Sender: snd.side(nil), Receiver: rcv.side(snd)}
+	r = Result{Denominator: len(snd.contents), Sender: sndSide, Receiver: rcv.side(snd)}
 	for s := range snd.contents {
 		if rcv.contents[s] == nil {
 			r.Lost++
@@ -196,7 +203,8 @@ func compare(sender, receiver []Packet, c Clock) (r Result, mismatched, slots in
 }
 
 // ReceiverOnly reports the gaps in the receiver's capture of a leg without a
-// sender capture, extending the receiver's packets as Extend does.
+// sender capture, extending the receiver's packets as Extend does. As in
+// Compare, sequence number conflicts make them unestimable.
 func ReceiverOnly(receiver []Packet, c Clock) Result {
 	if len(receiver) == 0 {
 		return Result{Unestimable: "no receiver packets and no sender capture"}
@@ -213,7 +221,11 @@ func ReceiverOnly(receiver []Packet, c Clock) Result {
 			low[ext[i].Segment] = ext[i].Seq
 		}
 	}
-	r := Result{ReceiverOnly: true, Segments: ext[len(ext)-1].Segment + 1, Receiver: rcv.side(nil)}
+	sd := rcv.side(nil)
+	if sd.Conflicts > 0 {
+		return Result{Unestimable: fmt.Sprintf("%v: receiver capture has sequence number conflicts (%d)", ErrUnestimable, sd.Conflicts)}
+	}
+	r := Result{ReceiverOnly: true, Segments: ext[len(ext)-1].Segment + 1, Receiver: sd}
 	for seg, l := range low {
 		r.Gap += int(rcv.high[seg]-l) + 1
 	}
