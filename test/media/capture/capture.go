@@ -82,8 +82,9 @@ type Stats struct {
 var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 
 // ReadUDP returns the IPv4 UDP datagrams in a pcap or pcapng file.
-// It fails on a link type it cannot decode rather than return nothing, and
-// on a pcapng file of more than one section.
+// It fails on a link type it cannot decode rather than return nothing, on a
+// pcapng file of more than one section, and when incomplete IPv4 datagrams
+// hold more than 65536 fragments or 64 MiB at once.
 // A file cut inside a record is not an error; see Stats.IncompleteTail.
 func ReadUDP(path string) ([]UDP, Stats, error) {
 	f, err := os.Open(path)
@@ -149,6 +150,9 @@ func readRecords(pr *pcapgo.Reader, st *Stats, re *reassembler) ([]UDP, int64, e
 		}
 		n += 16 + int64(ci.CaptureLength)
 		out = decode(out, st, re, pr.LinkType(), ci, data, -1)
+		if re.err != nil {
+			return nil, 0, re.err
+		}
 	}
 }
 
@@ -200,6 +204,9 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 			}
 		}
 		out = decode(out, &st, re, lt, ci, data, ci.InterfaceIndex)
+		if re.err != nil {
+			return nil, Stats{}, re.err
+		}
 	}
 }
 

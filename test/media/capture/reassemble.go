@@ -19,6 +19,7 @@ package capture
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -28,6 +29,13 @@ const fragTimeout = 30 * time.Second
 
 // fragMaxDist is the Linux default of net.ipv4.ipfrag_max_dist.
 const fragMaxDist = 64
+
+// Limits on what datagrams in progress hold at once. By default Linux holds
+// 4 MiB per network namespace (net.ipv4.ipfrag_high_thresh).
+const (
+	maxFragHeld  = 1 << 16
+	maxFragBytes = 64 << 20
+)
 
 // fragKey groups the fragments of one datagram. The interface is part of it,
 // so that copies seen on two interfaces of an "any" capture stay apart.
@@ -63,6 +71,7 @@ type fragGroup struct {
 	n      int // fragments seen
 	first  time.Time
 	seen   int // the peer's count at the last fragment
+	bytes  int // of header and pieces
 }
 
 // reassembler collects IPv4 fragments within one read. The capture stands in
@@ -78,10 +87,16 @@ type reassembler struct {
 	groups map[fragKey]*fragGroup
 	peers  map[fragKey]*fragPeer
 	lost   int // fragments of datagrams given up
+	// held and heldBytes count the pieces of datagrams in progress; past
+	// maxHeld or maxBytes, err is set.
+	held, heldBytes   int
+	maxHeld, maxBytes int
+	err               error
+	nextSweep         time.Time
 }
 
 func newReassembler() *reassembler {
-	return &reassembler{groups: map[fragKey]*fragGroup{}, peers: map[fragKey]*fragPeer{}}
+	return &reassembler{groups: map[fragKey]*fragGroup{}, peers: map[fragKey]*fragPeer{}, maxHeld: maxFragHeld, maxBytes: maxFragBytes}
 }
 
 // add takes a fragment seen at at, with ip cut to its total length, and
@@ -89,6 +104,7 @@ func newReassembler() *reassembler {
 // there.
 func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc int) []byte {
 	k := r.key(ip, ifIndex, captureIfc)
+	r.expire(at)
 	pr := r.peers[k.peer()]
 	if pr == nil {
 		pr = &fragPeer{}
@@ -104,6 +120,7 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 	if g == nil || at.Sub(g.first) > fragTimeout || pr.seen-g.seen > fragMaxDist {
 		if g != nil {
 			r.lost += g.n
+			r.release(g)
 		}
 		g = &fragGroup{total: -1, first: at}
 		r.groups[k] = g
@@ -136,10 +153,20 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 			return nil
 		}
 	}
+	n := len(p.data)
 	if p.off == 0 {
 		g.header = bytes.Clone(ip[:ihl])
+		n += ihl
 	}
 	g.pieces = append(g.pieces, p)
+	g.bytes += n
+	r.held++
+	r.heldBytes += n
+	if r.held > r.maxHeld || r.heldBytes > r.maxBytes {
+		r.err = fmt.Errorf("incomplete IPv4 datagrams hold %d fragments and %d bytes, over the limit of %d fragments or %d bytes",
+			r.held, r.heldBytes, r.maxHeld, r.maxBytes)
+		return nil
+	}
 	if g.total < 0 || g.header == nil {
 		return nil
 	}
@@ -195,10 +222,30 @@ func (r *reassembler) giveUp(k fragKey) {
 }
 
 func (r *reassembler) remove(k fragKey) {
+	r.release(r.groups[k])
 	delete(r.groups, k)
 	pr := r.peers[k.peer()]
 	if pr.groups--; pr.groups == 0 {
 		delete(r.peers, k.peer())
+	}
+}
+
+func (r *reassembler) release(g *fragGroup) {
+	r.held -= len(g.pieces)
+	r.heldBytes -= g.bytes
+}
+
+// expire gives up the datagrams that Linux would have timed out by at. It
+// looks once per second of capture time; add checks a datagram's age itself.
+func (r *reassembler) expire(at time.Time) {
+	if at.Before(r.nextSweep) {
+		return
+	}
+	r.nextSweep = at.Add(time.Second)
+	for k, g := range r.groups {
+		if at.Sub(g.first) > fragTimeout {
+			r.giveUp(k)
+		}
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +241,7 @@ func TestReassembleGiveUp(t *testing.T) {
 		if len(got) != 0 || st.FragmentsDropped != len(tc.pkts) {
 			t.Errorf("%s: %d datagrams, %+v", tc.name, len(got), st)
 		}
+		feed(t, tc.pkts)
 	}
 }
 
@@ -282,21 +284,41 @@ func TestReassembleMaxDist(t *testing.T) {
 		if len(got) != c.whole || st.FragmentsDropped != len(pkts)-2*c.whole {
 			t.Errorf("%s: %d datagrams, %+v", c.name, len(got), st)
 		}
-		re := newReassembler()
-		for _, p := range pkts {
-			decode(nil, &Stats{}, re, layers.LinkTypeEthernet, p.ci, p.data, -1)
-			checkPeers(t, re)
-		}
+		feed(t, pkts)
 	}
 }
 
-// checkPeers checks that re keeps a peer exactly while it has datagrams in
-// progress, and counts them.
-func checkPeers(t *testing.T, re *reassembler) {
+// feed decodes pkts with one reassembler, checking its counts after each.
+func feed(t *testing.T, pkts []pkt) *reassembler {
 	t.Helper()
+	re := newReassembler()
+	for _, p := range pkts {
+		decode(nil, &Stats{}, re, layers.LinkTypeEthernet, p.ci, p.data, -1)
+		checkCounts(t, re)
+	}
+	return re
+}
+
+// checkCounts checks what re holds against its datagrams in progress, and
+// that it keeps a peer exactly while the peer has some.
+func checkCounts(t *testing.T, re *reassembler) {
+	t.Helper()
+	held, heldBytes := 0, 0
 	n := map[fragKey]int{}
-	for k := range re.groups {
+	for k, g := range re.groups {
 		n[k.peer()]++
+		b := len(g.header)
+		for _, q := range g.pieces {
+			b += len(q.data)
+		}
+		if g.bytes != b {
+			t.Fatalf("datagram %+v counts %d bytes, has %d", k, g.bytes, b)
+		}
+		held += len(g.pieces)
+		heldBytes += b
+	}
+	if re.held != held || re.heldBytes != heldBytes {
+		t.Fatalf("held %d fragments, %d bytes; have %d, %d", re.held, re.heldBytes, held, heldBytes)
 	}
 	for k, pr := range re.peers {
 		if pr.groups != n[k] || pr.groups == 0 {
@@ -316,6 +338,80 @@ func TestReassembleExpired(t *testing.T) {
 	got, st := readFrags(t, pkts)
 	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 2 {
 		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+	feed(t, pkts)
+
+	// Between sweeps, the datagram's own age decides: the fragment at 31 s,
+	// 30 s after the old one, sweeps and puts the next sweep at 32 s.
+	other := withIP(pkts[0], 1, nil)
+	other.ci.Timestamp = time.Unix(31, 0)
+	pkts = slices.Concat(pieces(old, time.Unix(1, 0), 0, 1480, 2960), []pkt{other},
+		pieces(ip, time.Unix(31, 5e8), 0, 1480, 2960, len(ip)-20))
+	got, st = readFrags(t, pkts)
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 3 {
+		t.Errorf("between looks: %d datagrams, %+v", len(got), st)
+	}
+	feed(t, pkts)
+}
+
+// unique returns the first fragments of n datagrams with distinct keys, each
+// with 8 data bytes, seen every gap from at.
+func unique(t *testing.T, n int, at time.Time, gap time.Duration) []pkt {
+	head := piece(udp4(t, 25001, 5060, []byte("ABCDEFGH")), 0, 8, true, at)
+	out := make([]pkt, n)
+	for i := range out {
+		out[i] = withIP(head, uint16(i), func(ip []byte) { ip[13] = byte(i >> 16) })
+		out[i].ci.Timestamp = at.Add(time.Duration(i) * gap)
+	}
+	return out
+}
+
+// Datagrams that never complete are given up 30 s on as capture time
+// passes, not only when their key comes again.
+func TestReassembleExpiresAll(t *testing.T) {
+	pkts := unique(t, 20000, time.Unix(1, 0), 50*time.Millisecond)
+	re := newReassembler()
+	most := 0
+	for _, p := range pkts {
+		decode(nil, &Stats{}, re, layers.LinkTypeEthernet, p.ci, p.data, -1)
+		most = max(most, len(re.groups))
+	}
+	checkCounts(t, re)
+	// 20 a second for 30 s, and for up to 1 s between sweeps.
+	if most > 31*20+1 {
+		t.Errorf("%d datagrams in progress at once, want at most %d", most, 31*20+1)
+	}
+	if _, st := readFrags(t, pkts); st.FragmentsDropped != len(pkts) {
+		t.Errorf("%+v", st)
+	}
+}
+
+// Fragments of datagrams in progress are bounded; past the bound the read
+// fails rather than grow.
+func TestReassembleLimit(t *testing.T) {
+	at := time.Unix(1, 0)
+	if _, st := readFrags(t, unique(t, 65536, at, 0)); st.FragmentsDropped != 65536 {
+		t.Errorf("at the limit: %+v", st)
+	}
+	over := unique(t, 65537, at, 0)
+	want := "incomplete IPv4 datagrams hold 65537 fragments and 1835036 bytes, over the limit of 65536 fragments or 67108864 bytes"
+	for name, path := range map[string]string{
+		"pcap":   writePcap(t, layers.LinkTypeEthernet, 65535, over),
+		"pcapng": writePcapng(t, layers.LinkTypeEthernet, over),
+	} {
+		if _, _, err := ReadUDP(path); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", name, err, want)
+		}
+	}
+
+	// 28 bytes a datagram here.
+	re := newReassembler()
+	re.maxBytes = 3 * 28
+	for i, p := range unique(t, 4, at, 0) {
+		decode(nil, &Stats{}, re, layers.LinkTypeEthernet, p.ci, p.data, -1)
+		if (re.err != nil) != (i == 3) {
+			t.Errorf("bytes, after %d datagrams: %v", i+1, re.err)
+		}
 	}
 }
 
