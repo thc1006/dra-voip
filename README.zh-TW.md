@@ -6,7 +6,7 @@
 
 DRA VoIP 是一份設計：讓 Kubernetes 叢集裡的每個 RTP relay，都透過 [Dynamic Resource Allocation](https://kubernetes.io/docs/concepts/resource-management/dynamic-resource-allocation/)（DRA）取得一組固定的 IP 位址與 UDP 埠區塊。Relay 使用 [RTPengine](https://github.com/sipwise/rtpengine)，由 SIP proxy [Kamailio](https://github.com/kamailio/kamailio) 控制。電信領域常用 DRA 指 Diameter Routing Agent，這裡指的是 Kubernetes 的功能。
 
-目前還沒有 DRA 的程式碼。這個 repository 包括 CI 設定，以及 [`docs/acceptance.md`](docs/acceptance.md) 裡的驗收案例狀態表。[`test/media`](test/media) 放的是第一批媒體測試的分析程式，涵蓋 WAV、G.711 μ-law、測試音、封包擷取、SIP 與 SDP。另外還有 pjsua、SIPp、RTPengine 和 nftables 輔助工具 image 的 Containerfile。
+目前還沒有 DRA 的程式碼。這個 repository 包括 CI 設定，以及 [`docs/acceptance.md`](docs/acceptance.md) 裡的驗收案例狀態表。[`test/media`](test/media) 放的是第一個媒體測試的程式。這個測試在 rootless podman 容器裡，讓兩個 pjsua user agent 透過 Kamailio 和 RTPengine 打一通電話。執行 `make smoke-g0a` 會打這通電話，打完再檢查封包擷取檔和錄下的聲音。另外還有 pjsua、SIPp、RTPengine 和 nftables 輔助工具 image 的 Containerfile。
 
 ## 設計
 

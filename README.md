@@ -14,10 +14,11 @@ means the Kubernetes feature.
 
 There is no DRA code yet. The repository includes the CI setup and the
 acceptance status table in [`docs/acceptance.md`](docs/acceptance.md).
-[`test/media`](test/media) holds the analysis code for the first media tests.
-It covers WAV files, G.711 mu-law, test tones, packet captures, SIP and SDP.
-There are also Containerfiles for pjsua, SIPp, RTPengine and nftables helper
-images.
+[`test/media`](test/media) holds the code for the first media test, a call
+between two pjsua user agents through Kamailio and RTPengine in rootless podman
+containers. `make smoke-g0a` runs that call and checks the packet capture and
+the recorded audio. There are also Containerfiles for pjsua, SIPp, RTPengine
+and nftables helper images.
 
 ## Design
 
