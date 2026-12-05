@@ -33,9 +33,28 @@ work=$(mktemp -d)
 ctr=
 keep=
 
+# rt_for SECONDS ARG... runs the container runtime with ARGs, stopped after
+# SECONDS. --foreground keeps it in the test's process group, so Ctrl-C
+# reaches it.
+rt_for() {
+  timeout --foreground -k 5 "$1" "$runtime" "${@:2}"
+}
+
+# rt ARG... is rt_for with 60 s, so no step can hang the test; stop -t 30
+# fits.
+rt() {
+  rt_for 60 "$@"
+}
+
 cleanup() {
-  if [[ -n $ctr ]]; then
-    "$runtime" rm -f "$ctr" >/dev/null 2>&1 || true
+  local rc=0 err
+  if [[ -n $ctr ]] && ! rt rm -f "$ctr" >/dev/null 2>&1; then
+    err=$(rt inspect --type container "$ctr" 2>&1 >/dev/null) || rc=$?
+    # Only "no such container" rules a leftover out: podman's exit status
+    # 125 also covers other errors, and a timeout answers nothing.
+    if ((rc == 0)) || [[ ${err,,} != *"no such container"* ]]; then
+      echo "could not remove $ctr; remove it with: $runtime rm -f $ctr" >&2
+    fi
   fi
   if [[ -n $keep ]]; then
     echo "output kept in $work" >&2
@@ -48,7 +67,7 @@ trap cleanup EXIT
 fail() {
   echo "FAIL: $*" >&2
   if [[ -n $ctr ]]; then
-    "$runtime" logs "$ctr" >&2 || true
+    rt logs "$ctr" >&2 || true
   fi
   keep=1
   exit 1
@@ -57,7 +76,7 @@ fail() {
 # refuse_leftover NAME stops the run when a container of that name exists; one
 # left by an earlier run is not this run's to remove.
 refuse_leftover() {
-  if "$runtime" inspect --type container "$1" >/dev/null 2>&1; then
+  if rt inspect --type container "$1" >/dev/null 2>&1; then
     fail "$1 already exists; remove it with: $runtime rm -f $1"
   fi
 }
@@ -65,7 +84,7 @@ refuse_leftover() {
 # start CASE [RUN_ARG]... runs the wrapper detached, with its outdir at
 # $work/CASE.
 start() {
-  local name=dravoip-test-pjsua-wrapper-$1 out=$work/$1 user=() state
+  local name=dravoip-test-pjsua-wrapper-$1 out=$work/$1 user=() state rc=0
   shift
   mkdir "$out"
   case $runtime in
@@ -74,18 +93,25 @@ start() {
     *) chmod 0777 "$out" ;;
   esac
   refuse_leftover "$name"
-  if ! "$runtime" run -d --name "$name" "${user[@]}" \
+  rt run -d --name "$name" "${user[@]}" \
     --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
     --memory=16g --memory-swap=16g --network none "$@" \
     -v "$out:/out" "$image" \
     pjsua-wrapper /out --null-audio --no-tcp --local-port=5070 \
     --rec-file=/run/pjsua/rec.wav \
-    --log-level=5 --log-file=/run/pjsua/pjsua.log >/dev/null; then
+    --log-level=5 --log-file=/run/pjsua/pjsua.log >/dev/null || rc=$?
+  if ((rc == 124 || rc == 137)); then
+    # The limit can stop run after the container started; cleanup removes
+    # it.
+    ctr=$name
+    fail "$name: $runtime run did not finish in 60 s"
+  fi
+  if ((rc)); then
     # run can create the container and then fail to start it.
-    state=$("$runtime" inspect --type container --format '{{.State.Status}}' "$name" 2>/dev/null) || state=
+    state=$(rt inspect --type container --format '{{.State.Status}}' "$name" 2>/dev/null) || state=
     case $state in
       '') ;;
-      created) "$runtime" rm "$name" >/dev/null || echo "remove it with: $runtime rm $name" >&2 ;;
+      created) rt rm "$name" >/dev/null || echo "remove it with: $runtime rm $name" >&2 ;;
       *) echo "$name is $state; remove it with: $runtime rm -f $name" >&2 ;;
     esac
     fail "$name: $runtime run failed"
@@ -93,27 +119,29 @@ start() {
   ctr=$name
 }
 
-# wait_ready waits for the menu prompt, which pjsua prints only after it
-# initialized, then requires pjsua to still be alive: pjsua returns 0 when
-# its initialization fails, so a clean exit status alone proves nothing.
+# wait_ready waits up to 60 s for the menu prompt, which pjsua prints only
+# after it initialized; each exec gets only the time left, plus 5 s for its
+# KILL. It then requires pjsua to still be alive: pjsua returns 0 when its
+# initialization fails, so a clean exit status alone proves nothing.
 wait_ready() {
-  local i
-  for ((i = 0; i < 100; i++)); do
-    if "$runtime" exec "$ctr" grep -qF '>>> ' /run/pjsua/stdout.log 2>/dev/null; then
+  local end=$((SECONDS + 60)) left
+  while true; do
+    left=$((end - SECONDS))
+    ((left >= 1)) || fail "$ctr: no menu prompt in stdout.log"
+    if rt_for "$left" exec "$ctr" grep -qF '>>> ' /run/pjsua/stdout.log 2>/dev/null; then
       break
     fi
     sleep 0.2
   done
-  ((i < 100)) || fail "$ctr: no menu prompt in stdout.log"
   # shellcheck disable=SC2016 # expanded by the container's shell
-  "$runtime" exec "$ctr" sh -c 'kill -0 "$(cat /run/pjsua/pjsua.pid)"' ||
+  rt exec "$ctr" sh -c 'kill -0 "$(cat /run/pjsua/pjsua.pid)"' ||
     fail "$ctr: pjsua is not running"
 }
 
 # finish CASE WANT waits for the container and checks the copied output.
 finish() {
   local out=$work/$1 want=$2 got
-  got=$(timeout 60 "$runtime" wait "$ctr") || fail "$ctr: did not exit"
+  got=$(rt wait "$ctr") || fail "$ctr: did not exit"
   [[ $got == "$want" ]] || fail "$ctr: wrapper exited $got, want $want"
   # pjsua writes its log through stdio without flushing, so a killed pjsua
   # can leave it empty; only the "q" case checks its content.
@@ -146,7 +174,7 @@ polled() {
 }
 
 done_case() {
-  "$runtime" rm "$ctr" >/dev/null
+  rt rm "$ctr" >/dev/null || fail "$ctr: could not remove"
   ctr=
   echo "PASS: $1"
 }
@@ -155,17 +183,20 @@ done_case() {
 # usage error.
 name=dravoip-test-pjsua-wrapper-relative
 refuse_leftover "$name"
+# Removed by cleanup if the limit kills run before --rm does.
+ctr=$name
 got=0
-"$runtime" run --rm --name "$name" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
+rt run --rm --name "$name" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
   --memory=16g --memory-swap=16g --network none "$image" \
   pjsua-wrapper out --null-audio >/dev/null 2>"$work/relative.err" || got=$?
 [[ $got == 2 ]] || fail "$name: wrapper exited $got, want 2"
 grep -qF 'absolute' "$work/relative.err" || fail "$name: no usage error: $(<"$work/relative.err")"
+ctr=
 echo "PASS: relative"
 
 start quit
 wait_ready
-"$runtime" exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+rt exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
   fail "$ctr: could not send q"
 finish quit 0
 grep -qF '>>> ' "$work/quit/stdout.log" || fail "$ctr: no menu prompt in copied stdout.log"
@@ -178,7 +209,7 @@ done_case quit
 start kill
 wait_ready
 # shellcheck disable=SC2016 # expanded by the container's shell
-"$runtime" exec "$ctr" sh -c 'kill -9 "$(cat /run/pjsua/pjsua.pid)"' ||
+rt exec "$ctr" sh -c 'kill -9 "$(cat /run/pjsua/pjsua.pid)"' ||
   fail "$ctr: could not kill pjsua"
 finish kill 137
 # The killed pjsua never closes the recording, but wavpoll still ends its last line.
@@ -187,7 +218,7 @@ done_case kill
 
 start stop
 wait_ready
-"$runtime" stop -t 30 "$ctr" >/dev/null || fail "$ctr: could not stop"
+rt stop -t 30 "$ctr" >/dev/null || fail "$ctr: could not stop"
 finish stop 143
 polled stop 1 -1 0 44
 done_case stop
@@ -196,14 +227,14 @@ done_case stop
 # exits 1 and OUTDIR gets no exit-status, so the copy cannot pass as whole.
 start partial
 wait_ready
-"$runtime" exec "$ctr" chmod 000 /run/pjsua/stderr.log ||
+rt exec "$ctr" chmod 000 /run/pjsua/stderr.log ||
   fail "$ctr: could not make stderr.log unreadable"
-"$runtime" exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+rt exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
   fail "$ctr: could not send q"
-got=$(timeout 60 "$runtime" wait "$ctr") || fail "$ctr: did not exit"
+got=$(rt wait "$ctr") || fail "$ctr: did not exit"
 [[ $got == 1 ]] || fail "$ctr: wrapper exited $got, want 1"
 [[ ! -e $work/partial/exit-status ]] || fail "$ctr: exit-status in outdir after a failed copy"
-"$runtime" logs "$ctr" 2>&1 | grep -qF 'copying to /out failed' ||
+rt logs "$ctr" 2>&1 | grep -qF 'copying to /out failed' ||
   fail "$ctr: no copy failure in the wrapper's output"
 done_case partial
 
@@ -211,7 +242,7 @@ done_case partial
 # wrapper still exits with pjsua's status.
 start wavpoll-fails -e WAVPOLL_OUT_DIR_RO=1
 wait_ready
-"$runtime" exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+rt exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
   fail "$ctr: could not send q"
 finish wavpoll-fails 0
 [[ ! -e $work/wavpoll-fails/wavpoll.txt ]] || fail "$ctr: wavpoll.txt in outdir"
@@ -225,7 +256,7 @@ printf '#!/bin/sh\ntrap "" TERM\nexec sleep 1000\n' >"$work/stuck"
 chmod 0755 "$work/stuck"
 start wavpoll-stuck -v "$work/stuck:/usr/local/bin/wavpoll:ro"
 wait_ready
-"$runtime" exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+rt exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
   fail "$ctr: could not send q"
 finish wavpoll-stuck 0
 got=$(cat "$work/wavpoll-stuck/wavpoll-status" 2>&1) || true
