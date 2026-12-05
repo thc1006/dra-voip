@@ -52,7 +52,16 @@ type attr struct {
 	Mask  string `xml:"netmask,attr,omitempty"`
 }
 
-var buildIDChars = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+// LabMeta is the lab element of a domain's or network's <metadata>. VM is
+// empty for a network.
+type LabMeta struct {
+	VM, Build, Commit string
+}
+
+var (
+	buildIDChars = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	objectID     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // CheckBuildID refuses a build ID that is not 1 to 64 letters, digits, '.',
 // '_' or '-' after a letter or digit, so that it is never empty, an option
@@ -62,6 +71,63 @@ func CheckBuildID(id string) error {
 		return fmt.Errorf("build ID %q is not 1 to 64 letters, digits, '.', '_' or '-' after a letter or digit", id)
 	}
 	return nil
+}
+
+// checkMeta checks the build ID and the commit, a full SHA-256 object ID,
+// that mark a lab resource.
+func checkMeta(buildID, commit string) error {
+	if err := CheckBuildID(buildID); err != nil {
+		return err
+	}
+	if !objectID.MatchString(commit) {
+		return fmt.Errorf("commit %q is not 64 lowercase hex digits", commit)
+	}
+	return nil
+}
+
+// NotLabError is returned for readable XML that carries no valid lab
+// metadata: the resource is someone else's.
+type NotLabError struct{ Reason string }
+
+func (e *NotLabError) Error() string { return "not a lab resource: " + e.Reason }
+
+// ParseLabMetadata reads the lab element in the <metadata> of virsh dumpxml
+// or net-dumpxml output, whose root must be <domain> or <network>. Elements
+// of other namespaces are ignored. The lab element must hold one build and
+// one commit, and at most one vm, all in its namespace.
+func ParseLabMetadata(data []byte) (LabMeta, error) {
+	var x struct {
+		XMLName  xml.Name
+		Metadata []struct {
+			Lab []struct {
+				VM     []string `xml:"https://github.com/thc1006/dra-voip/lab vm"`
+				Build  []string `xml:"https://github.com/thc1006/dra-voip/lab build"`
+				Commit []string `xml:"https://github.com/thc1006/dra-voip/lab commit"`
+			} `xml:"https://github.com/thc1006/dra-voip/lab lab"`
+		} `xml:"metadata"`
+	}
+	if err := xml.Unmarshal(data, &x); err != nil {
+		return LabMeta{}, fmt.Errorf("libvirt XML: %w", err)
+	}
+	if r := x.XMLName; r.Space != "" || (r.Local != "domain" && r.Local != "network") {
+		return LabMeta{}, fmt.Errorf("libvirt XML root is <%s>, want <domain> or <network>", r.Local)
+	}
+	if len(x.Metadata) != 1 || len(x.Metadata[0].Lab) != 1 {
+		return LabMeta{}, &NotLabError{"no single lab element in one <metadata>"}
+	}
+	m := x.Metadata[0].Lab[0]
+	if len(m.VM) > 1 || len(m.Build) != 1 || len(m.Commit) != 1 {
+		return LabMeta{}, &NotLabError{fmt.Sprintf("lab element in %s has %d vm, %d build and %d commit elements, want at most one, one and one",
+			MetadataNS, len(m.VM), len(m.Build), len(m.Commit))}
+	}
+	var vm string
+	if len(m.VM) == 1 {
+		vm = m.VM[0]
+	}
+	if err := checkMeta(m.Build[0], m.Commit[0]); err != nil {
+		return LabMeta{}, &NotLabError{err.Error()}
+	}
+	return LabMeta{vm, m.Build[0], m.Commit[0]}, nil
 }
 
 type networkXML struct {

@@ -18,11 +18,14 @@ package lab
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
 )
+
+var testCommit = strings.Repeat("0123456789abcdef", 4)
 
 // netSummary decodes network XML into one line, "-" for absent elements.
 func netSummary(t *testing.T, data []byte) string {
@@ -116,6 +119,69 @@ func TestCheckBuildID(t *testing.T) {
 	for _, id := range []string{"", "..", ".x", "-x", "-rf", "_x", "a/b", "a b", "a\n", strings.Repeat("x", 65)} {
 		if err := CheckBuildID(id); err == nil {
 			t.Errorf("CheckBuildID(%q) did not fail", id)
+		}
+	}
+}
+
+var (
+	netDump = strings.ReplaceAll(`<network>
+  <name>dravoip-lab-mgmt</name>
+  <uuid>5f0c7e43-3f6b-4b8e-9a51-0d2f1c6b7e10</uuid>
+  <metadata>
+    <lab:lab xmlns:lab="https://github.com/thc1006/dra-voip/lab">
+      <lab:build>build-1</lab:build>
+      <lab:commit>COMMIT</lab:commit>
+    </lab:lab>
+  </metadata>
+  <forward mode='nat'/>
+</network>`, "COMMIT", testCommit)
+	domDump = strings.ReplaceAll(`<domain type='kvm' id='3'>
+  <name>dravoip-lab-cp</name>
+  <metadata>
+    <mon xmlns="https://example.com/mon"><build>other</build></mon>
+    <lab xmlns="https://github.com/thc1006/dra-voip/lab"><vm>cp</vm><build>build-2</build><commit>COMMIT</commit></lab>
+  </metadata>
+</domain>`, "COMMIT", testCommit)
+)
+
+func TestParseLabMetadata(t *testing.T) {
+	for in, want := range map[string]LabMeta{
+		netDump: {Build: "build-1", Commit: testCommit},
+		domDump: {VM: "cp", Build: "build-2", Commit: testCommit},
+	} {
+		if got, err := ParseLabMetadata([]byte(in)); err != nil || got != want {
+			t.Errorf("ParseLabMetadata = %+v, %v; want %+v", got, err, want)
+		}
+	}
+	for name, in := range map[string]string{
+		"no metadata":     `<domain><name>dravoip-lab-cp</name></domain>`,
+		"other namespace": strings.ReplaceAll(domDump, "dra-voip/lab", "dra-voip/other"),
+		"no namespace":    `<domain><metadata><lab><build>b</build></lab></metadata></domain>`,
+		"empty build":     strings.Replace(domDump, "build-2", "", 1),
+		"build b/2":       strings.Replace(domDump, "build-2", "b/2", 1),
+		"short commit":    strings.Replace(domDump, testCommit, testCommit[1:], 1),
+		"uppercase":       strings.Replace(domDump, testCommit, strings.ToUpper(testCommit), 1),
+		"two lab":         strings.Replace(netDump, "</metadata>", `<lab xmlns="https://github.com/thc1006/dra-voip/lab"><build>b</build></lab></metadata>`, 1),
+		"two metadata":    strings.Replace(domDump, "</metadata>", "</metadata><metadata/>", 1),
+		"two build":       strings.Replace(domDump, "<build>build-2</build>", "<build>build-2</build><build>build-3</build>", 1),
+		"two commit":      strings.Replace(domDump, "</commit>", "</commit><commit>"+testCommit+"</commit>", 1),
+		"two vm":          strings.Replace(domDump, "<vm>cp</vm>", "<vm>cp</vm><vm>ua-1</vm>", 1),
+		"build elsewhere": strings.Replace(domDump, "<build>build-2</build>", `<o:build xmlns:o="urn:other">build-2</o:build>`, 1),
+		"build ..":        strings.Replace(domDump, "build-2", "..", 1),
+		"build -rf":       strings.Replace(domDump, "build-2", "-rf", 1),
+	} {
+		_, err := ParseLabMetadata([]byte(in))
+		if _, ok := errors.AsType[*NotLabError](err); !ok {
+			t.Errorf("%s: got %v, want a NotLabError", name, err)
+		}
+	}
+	for name, in := range map[string]string{
+		"unreadable": `<domain><metadata>`,
+		"pool":       strings.NewReplacer("<domain", "<pool", "</domain>", "</pool>").Replace(domDump),
+	} {
+		_, err := ParseLabMetadata([]byte(in))
+		if _, ok := errors.AsType[*NotLabError](err); err == nil || ok {
+			t.Errorf("%s: got %v, want an error other than NotLabError", name, err)
 		}
 	}
 }
