@@ -68,6 +68,12 @@ func TestSudoAllowed(t *testing.T) {
 		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),
 		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(sudoTable())},
+		call("ls -1A -- " + img),
+		call("ls -1A -- " + img + "/boot"),
+		call("journalctl -n 1 -o json --output-fields=_BOOT_ID"),
+		call("journalctl --cursor s=4f1c;i=2a;b=9e;m=1d;t=5f;x=77 -o json --output-fields=_BOOT_ID"),
+		call("journalctl _TRANSPORT=kernel --after-cursor s=4f1c;i=2a -o json --output-fields=MESSAGE"),
+		call("journalctl -u chrony --after-cursor s=4f1c;i=2a -o json --output-fields=MESSAGE"),
 	}
 	for _, c := range calls {
 		got, err := Sudo(c, state)
@@ -129,6 +135,15 @@ func TestSudoRefused(t *testing.T) {
 		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(strings.Replace(sudoTable(), "counter drop", "ct state new counter drop", 1))},
 		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(strings.ReplaceAll(sudoTable(), "lm-ua-2", "lm-other"))},
 		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(strings.ReplaceAll(sudoTable(), "lm-ua-2", "vnet0"))},
+		call("ls -1 -- " + img),
+		call("ls -1A " + img),
+		call("ls -1A -- /etc"),
+		call("journalctl -u ssh -o json --output-fields=MESSAGE"),
+		call("journalctl -k --since 2026-12-06 -o json --output-fields=MESSAGE"),
+		call("journalctl -n 1 -o json --output-fields=_BOOT_ID,_HOSTNAME"),
+		{Argv: []string{"journalctl", "--cursor", "s=1 x", "-o", "json", "--output-fields=_BOOT_ID"}},
+		call("journalctl --cursor s=1'x -o json --output-fields=_BOOT_ID"),
+		call("journalctl _TRANSPORT=kernel --after-cursor s=1 -o json --output-fields=MESSAGE,_HOSTNAME"),
 	}
 	for _, c := range refused {
 		if got, err := Sudo(c, state); err == nil {

@@ -53,6 +53,7 @@ var fixedRoot = [][]string{
 var (
 	bootVersion = regexp.MustCompile(`^[A-Za-z0-9.+-]{1,64}$`)
 	qemuName    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	cursor      = regexp.MustCompile(`^[a-z0-9=;]{1,256}$`)
 )
 
 // under returns p's path below dir, compared by path parts, not by string
@@ -138,6 +139,8 @@ func allowed(c SudoCall, stateDir string) error {
 		return LintTable(string(c.Stdin), labTaps())
 	case n == 5 && a[0] == "install" && a[1] == "-d" && a[2] == "-m" && a[3] == "0711" && labDir(a[4]):
 		return nil
+	case n == 4 && slices.Equal(a[:3], []string{"ls", "-1A", "--"}) && labDir(a[3]):
+		return nil
 	case n == 4 && slices.Equal(a[:3], []string{"rm", "-f", "--"}) && labFile(a[3]) != "":
 		return nil
 	case n == 3 && slices.Equal(a[:2], []string{"rmdir", "--"}) && labDir(a[2]):
@@ -155,6 +158,8 @@ func allowed(c SudoCall, stateDir string) error {
 		if slices.Contains(captureIfaces(), a[2]) {
 			return nil
 		}
+	case n >= 6 && a[0] == "journalctl" && journal(a):
+		return nil
 	}
 	return fmt.Errorf("no rule matches")
 }
@@ -166,4 +171,24 @@ func labTaps() []string {
 		taps = append(taps, MediaTap(vm))
 	}
 	return taps
+}
+
+// journal reports whether a is one of the four journalctl shapes: the
+// starting cursor, the identity and time of each entry from it, and the
+// messages of the kernel and of chrony after it. None prints host names,
+// and none filters by a clock that may have jumped.
+func journal(a []string) bool {
+	tail := func(i int, fields string) bool {
+		return slices.Equal(a[i:], []string{"-o", "json", "--output-fields=" + fields})
+	}
+	switch len(a) {
+	case 6:
+		return slices.Equal(a[1:3], []string{"-n", "1"}) && tail(3, "_BOOT_ID") ||
+			a[1] == "--cursor" && cursor.MatchString(a[2]) && tail(3, "_BOOT_ID")
+	case 7:
+		return a[1] == "_TRANSPORT=kernel" && a[2] == "--after-cursor" && cursor.MatchString(a[3]) && tail(4, "MESSAGE")
+	case 8:
+		return slices.Equal(a[1:4], []string{"-u", "chrony", "--after-cursor"}) && cursor.MatchString(a[4]) && tail(5, "MESSAGE")
+	}
+	return false
 }
