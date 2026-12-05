@@ -16,9 +16,12 @@
 
 # Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all]...
 #
-# Builds the G0 images from images/<name>/ one at a time, smoke-tests each in
-# a dravoip-verify-<name> container, and writes its build inputs to
-# _output/images/<name>.json and its build log to _output/images/<name>.log.
+# Builds the G0 images from images/<name>/ one at a time and smoke-tests each
+# in a dravoip-verify-<name> container. Each attempt logs to its own file,
+# _output/images/<name>.<UTC time>.<random>, renamed with .log when the
+# attempt passes and .failed.log when it fails. Only a passing attempt
+# replaces _output/images/<name>.json, which holds the build inputs and in
+# buildLog the name of the attempt's log in _output/images.
 # CONTAINER_RUNTIME selects podman (default) or docker.
 
 set -o errexit -o nounset -o pipefail
@@ -59,7 +62,7 @@ check_shared_inputs() {
   done
 }
 
-# verify NAME smoke-tests the built image without a network.
+# verify NAME IMAGE smoke-tests IMAGE, built for NAME, without a network.
 verify() {
   local cmd
   # shellcheck disable=SC2016 # expanded by the container's shell
@@ -71,7 +74,11 @@ verify() {
     sipp) cmd='sipp -v | grep -F "SIPp v3.8.0"' ;;
   esac
   "$runtime" run --rm --name "dravoip-verify-$1" "${limits[@]}" --network none \
-    "localhost/dra-voip/$1:${tags[$1]}" sh -c "$cmd"
+    "$2" sh -c "$cmd"
+}
+
+image_id() {
+  "$runtime" image inspect --format '{{.Id}}' "$1"
 }
 
 label() {
@@ -83,21 +90,22 @@ json_str() {
   if [[ -z $1 || $1 == '<no value>' ]]; then echo null; else printf '"%s"' "$1"; fi
 }
 
-# record NAME writes the build inputs of the built image. Each value is read
-# first, so a failed lookup stops the script instead of writing an empty one.
+# record NAME ID LOG prints the build inputs of image ID. LOG is relative to
+# _output/images. Each value is read first, so a failed lookup stops the
+# script instead of printing an empty one.
 record() {
-  local image=localhost/dra-voip/$1:${tags[$1]} id base deb sec ver commit patch
-  id=$("$runtime" image inspect --format '{{.Id}}' "$image")
-  base=$(label "$image" base)
-  deb=$(label "$image" apt-snapshot.debian)
-  sec=$(label "$image" apt-snapshot.debian-security)
-  ver=$(label "$image" upstream.version)
-  commit=$(label "$image" upstream.commit)
-  patch=$(label "$image" upstream.patch)
-  cat >"$out/$1.json" <<EOF
+  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch
+  base=$(label "$2" base)
+  deb=$(label "$2" apt-snapshot.debian)
+  sec=$(label "$2" apt-snapshot.debian-security)
+  ver=$(label "$2" upstream.version)
+  commit=$(label "$2" upstream.commit)
+  patch=$(label "$2" upstream.patch)
+  cat <<EOF
 {
   "image": "$image",
-  "imageID": "$id",
+  "imageID": "$2",
+  "buildLog": "$3",
   "base": $(json_str "$base"),
   "aptSnapshot": {
     "debian": $(json_str "$deb"),
@@ -112,16 +120,46 @@ record() {
 EOF
 }
 
+# The attempt in progress: its log, and its record until it is published.
+attempt=
+
+# fail_attempt marks the log of an attempt that stopped before it was
+# published, keeps the record of the last passing attempt and the exit status.
+fail_attempt() {
+  local rc=$? file=${attempt##*/} log=$attempt
+  if [[ -n $attempt ]]; then
+    rm -f "$attempt.json" || true
+    # The first rename may be done and the second not.
+    if [[ ! -e $attempt && -e $attempt.log ]] &&
+      ! grep -qF "\"buildLog\": \"$file.log\"" "$out/${file%%.*}.json" 2>/dev/null; then
+      log=$attempt.log
+    fi
+    if [[ -e $log ]] && mv -f "$log" "$attempt.failed.log"; then
+      log=$attempt.failed.log
+    fi
+    echo "failed, log in $log; ${file%%.*}.json not replaced" >&2
+    ((rc)) || rc=1
+  fi
+  exit "$rc"
+}
+
 build() {
-  local name=$1 start=$SECONDS
-  echo "building localhost/dra-voip/$name:${tags[$name]}" >&2
-  "$runtime" build "${limits[@]}" --build-arg JOBS=8 \
-    -t "localhost/dra-voip/$name:${tags[$name]}" \
+  local name=$1 start=$SECONDS image=localhost/dra-voip/$1:${tags[$1]} id
+  echo "building $image" >&2
+  attempt=$(mktemp "$out/$name.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
+  chmod "$(printf %o $((0666 & ~0$(umask))))" "$attempt"
+  "$runtime" build "${limits[@]}" --build-arg JOBS=8 -t "$image" \
     -f "$root/images/$name/Containerfile" "$root/images/$name" 2>&1 |
-    tee "$out/$name.log" >&2
-  verify "$name" 2>&1 | tee -a "$out/$name.log" >&2
-  record "$name"
-  echo "built $name in $((SECONDS - start))s, inputs in $out/$name.json" >&2
+    tee "$attempt" >&2
+  verify "$name" "$image" 2>&1 | tee -a "$attempt" >&2
+  id=$(image_id "$image")
+  record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
+  # The record names its log, so a stop between the renames leaves the
+  # published record and its log a pair.
+  mv "$attempt" "$attempt.log"
+  mv -f "$attempt.json" "$out/$name.json"
+  echo "built $name in $((SECONDS - start))s, inputs in $out/$name.json, log in $attempt.log" >&2
+  attempt=
 }
 
 names=()
@@ -138,6 +176,7 @@ done
 
 check_shared_inputs
 mkdir -p "$out"
+trap fail_attempt EXIT
 for name in "${names[@]}"; do
   build "$name"
 done

@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/build-images_test.sh
+#
+# Runs a copy of hack/build-images.sh nft-helper with a fake container
+# runtime. Attempts pass, or fail in the build, the smoke test, an image
+# inspect or either rename. Checks that only a passing attempt replaces
+# nft-helper.json, that the record names the log of the attempt that wrote
+# it, and that a failed attempt keeps its log marked failed. No container runtime is called. Set
+# VERBOSE=1 to print passing checks too.
+
+set -o errexit -o nounset -o pipefail
+
+hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fails=0 passes=0 rc=0 err=
+
+# copy DIR: a copy of the script and the Containerfiles under DIR, so the
+# records land there and not in this worktree.
+copy() {
+  local f d
+  mkdir -p "$1/hack"
+  cp "$hack/build-images.sh" "$1/hack/"
+  for f in "$hack"/../images/*/Containerfile; do
+    d=$1/images/$(basename "$(dirname "$f")")
+    mkdir -p "$d"
+    cp "$f" "$d/"
+  done
+}
+root=$tmp/repo
+copy "$root"
+out=$root/_output/images
+export FAKE_STORE=$tmp/tag REAL_MV
+REAL_MV=$(command -v mv)
+
+# The fake builds image FAKE_ATTEMPT under the tag it is given, kept in
+# FAKE_STORE, and exits non-zero in the step FAKE_FAIL names. A label reads
+# back as its own key, except upstream.patch, which is unset.
+mkdir "$tmp/bin"
+cat >"$tmp/runtime" <<'FAKE'
+#!/usr/bin/env bash
+case $1 in
+  build)
+    echo "build $FAKE_ATTEMPT"
+    [[ $FAKE_FAIL != build ]] || exit 41
+    echo "$FAKE_ATTEMPT" >"$FAKE_STORE"
+    ;;
+  run)
+    echo "smoke $FAKE_ATTEMPT"
+    [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
+    ;;
+  image)
+    [[ $FAKE_FAIL != inspect ]] || exit 45
+    ref=$5
+    if [[ $ref == localhost/* ]]; then ref=$(<"$FAKE_STORE"); fi
+    case $4 in
+      '{{.Id}}') echo "${ref#sha256:}" ;;
+      *upstream.patch*) echo '<no value>' ;;
+      *)
+        key=${4#*\"}
+        echo "${key%%\"*}"
+        ;;
+    esac
+    ;;
+  *)
+    echo "fake runtime: unexpected call: $*" >&2
+    exit 99
+    ;;
+esac
+FAKE
+# The fake mv fails the rename of the passing log (logmv), of the record
+# (jsonmv) or of a failed attempt's log (runmv).
+cat >"$tmp/bin/mv" <<'FAKE'
+#!/usr/bin/env bash
+dst=${*: -1}
+case $FAKE_FAIL:$dst in
+  runmv:*.failed.log) exit 1 ;;
+  logmv:*.failed.log | jsonmv:*.failed.log) ;;
+  logmv:*.log | jsonmv:*/nft-helper.json) exit 1 ;;
+esac
+exec "$REAL_MV" "$@"
+FAKE
+chmod +x "$tmp/runtime" "$tmp/bin/mv"
+
+run() { # ATTEMPT FAIL [ROOT]
+  rc=0
+  FAKE_ATTEMPT=$1 FAKE_FAIL=$2 CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+    "${3:-$root}/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 || rc=$?
+  err=$(<"$tmp/out")
+}
+check() { # NAME COMMAND...
+  local name=$1
+  shift
+  if "$@"; then
+    passes=$((passes + 1))
+    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
+  else
+    fails=$((fails + 1))
+    echo "FAIL $name (rc=$rc)"
+    printf 'output:\n%s\nfiles:\n%s\n' "$err" "$(ls -lA "$out" 2>&1)" | sed 's/^/    /'
+  fi
+}
+rc_is() { [[ $rc == "$1" ]]; }
+no_failed() { ! grep -q failed <<<"$err"; }
+says() { grep -qF -- "$1" <<<"$err"; }
+
+# logged [DIR]: the log the record names.
+logged() { sed -n 's/^  "buildLog": "\(.*\)",$/\1/p' "${1:-$out}/nft-helper.json" 2>/dev/null; }
+
+# published ATTEMPT [DIR]: the record is the one ATTEMPT wrote, and the log it
+# names is that attempt's passing log.
+published() {
+  local dir=${2:-$out} log
+  log=$(logged "$dir")
+  [[ $log == nft-helper.*.log && $log != *.failed.log ]] || return 1
+  grep -qxF "build $1" "$dir/$log" && grep -qxF "smoke $1" "$dir/$log" || return 1
+  diff -u - "$dir/nft-helper.json" <<EOF
+{
+  "image": "localhost/dra-voip/nft-helper:0.1",
+  "imageID": "$1",
+  "buildLog": "$log",
+  "base": "dra-voip.base",
+  "aptSnapshot": {
+    "debian": "dra-voip.apt-snapshot.debian",
+    "debianSecurity": "dra-voip.apt-snapshot.debian-security"
+  },
+  "upstream": {
+    "version": "dra-voip.upstream.version",
+    "commit": "dra-voip.upstream.commit",
+    "patch": null
+  }
+}
+EOF
+}
+unchanged() { cmp -s "$tmp/one.json" "$out/nft-helper.json"; }
+
+# count GLOB N: N files in the output directory match GLOB.
+count() {
+  local n=0 f
+  for f in "$out"/$1; do
+    [[ -e $f ]] && n=$((n + 1))
+  done
+  [[ $n == "$2" ]]
+}
+
+# failed_log ATTEMPT LINE: the failed log of ATTEMPT holds LINE.
+failed_log() {
+  local f
+  for f in "$out"/nft-helper.*.failed.log; do
+    if grep -qxF "build $1" "$f" 2>/dev/null; then
+      grep -qxF "$2" "$f"
+      return
+    fi
+  done
+  return 1
+}
+
+# Only the record and logs stay: no unfinished attempt, image ID file or
+# record that was never published.
+tidy() {
+  local f
+  for f in "$out"/*; do
+    case ${f##*/} in
+      nft-helper.json | nft-helper.*.log) ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# The log is as readable as the record.
+same_mode() {
+  local log
+  log=$(logged)
+  # shellcheck disable=SC2012 # both names are known
+  [[ $(ls -l "$out/$log" | cut -c1-10) == $(ls -l "$out/nft-helper.json" | cut -c1-10) ]]
+}
+
+run one ''
+check "pass: exit 0" rc_is 0
+check "pass: published" published one
+check "pass: one log" count 'nft-helper.*.log' 1
+check "pass: no failure reported" no_failed
+check "pass: log mode as the record's" same_mode
+check "pass: tidy" tidy
+cp "$out/nft-helper.json" "$tmp/one.json"
+
+# failing FAIL RC ATTEMPT LINE NAME: an attempt failing in FAIL exits RC,
+# leaves the record, and keeps a failed log holding LINE.
+failing() {
+  local fail=$1 want=$2 attempt=$3 line=$4 name=$5 n=0 f
+  for f in "$out"/nft-helper.*.failed.log; do
+    [[ -e $f ]] && n=$((n + 1))
+  done
+  run "$attempt" "$fail"
+  check "$name: exit $want" rc_is "$want"
+  check "$name: record unchanged" unchanged
+  check "$name: record still published" published one
+  check "$name: log marked failed" count 'nft-helper.*.failed.log' $((n + 1))
+  check "$name: failed log has $line" failed_log "$attempt" "$line"
+  check "$name: names the failed log" says '.failed.log; nft-helper.json not replaced'
+  check "$name: tidy" tidy
+}
+failing run 44 two "smoke two" "smoke fails"
+failing build 41 three "build three" "build fails"
+failing inspect 45 four "build four" "inspect fails"
+failing logmv 1 seven "smoke seven" "log rename fails"
+failing jsonmv 1 eight "smoke eight" "record rename fails"
+
+# The smoke test fails and so does the rename that marks its log: the exit
+# status is still the smoke test's, and the message names the log left.
+run eleven runmv
+check "mark fails: exit 44" rc_is 44
+check "mark fails: record unchanged" unchanged
+check "mark fails: names the unmarked log" grep -qE 'failed, log in .*/nft-helper\.[0-9TZ]+\.[[:alnum:]]+; nft-helper\.json not replaced$' <<<"$err"
+for f in "$out"/nft-helper.*; do
+  case $f in
+    *.log | *.json) ;;
+    *) rm "$f" ;;
+  esac
+done
+
+run ten ''
+check "pass again: exit 0" rc_is 0
+check "pass again: published" published ten
+check "pass again: no failure reported" no_failed
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 7
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 5
+check "pass again: tidy" tidy
+
+if ((fails)); then
+  echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2
+  exit 1
+fi
+echo "build-images_test: $passes checks passed"
