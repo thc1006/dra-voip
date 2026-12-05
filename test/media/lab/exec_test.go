@@ -193,3 +193,52 @@ func TestSSHArgv(t *testing.T) {
 		}
 	}
 }
+
+// TestSSHFSScript runs the remote read command with the local sh and
+// checks its exit codes.
+func TestSSHFSScript(t *testing.T) {
+	dir := t.TempDir()
+	ok, secret := filepath.Join(dir, "ok"), filepath.Join(dir, "secret")
+	if err := os.WriteFile(ok, []byte("data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	// A file under a directory that cannot be searched is not known to be
+	// missing.
+	closed := filepath.Join(dir, "closed")
+	if err := os.Mkdir(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(closed, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	// A symlink to a missing file is missing; one whose target cannot be
+	// reached or resolved, such as a link into closed or a loop, is not
+	// known to be.
+	link, dangling := filepath.Join(dir, "link"), filepath.Join(dir, "dangling")
+	intoClosed, intoClosedNone, loop := filepath.Join(dir, "into-closed"), filepath.Join(dir, "into-closed-none"), filepath.Join(dir, "loop")
+	if err := errors.Join(os.Symlink(ok, link), os.Symlink(filepath.Join(dir, "none"), dangling),
+		os.Symlink(filepath.Join(closed, "f"), intoClosed), os.Symlink(filepath.Join(closed, "none"), intoClosedNone),
+		os.Symlink("loop", loop)); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{ok: 0, link: 0, dangling: 3, intoClosed: 4, intoClosedNone: 4, loop: 4, filepath.Join(loop, "x"): 4,
+		secret: 4, filepath.Join(dir, "none"): 3, filepath.Join(dir, "none", "deeper"): 3, dir: 5,
+		filepath.Join(closed, "f"): 4, filepath.Join(closed, "none"): 4, filepath.Join(closed, "none", "deeper"): 4} {
+		cmd := exec.Command("sh", append([]string{"-c"}, readFile(path)[2:]...)...)
+		out, err := cmd.Output()
+		code := 0
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			code = exit.ExitCode()
+		}
+		if code != want || code == 0 && string(out) != "data\n" {
+			t.Errorf("%s: exit %d, output %q; want exit %d", path, code, out, want)
+		}
+	}
+}

@@ -226,3 +226,33 @@ func (s SSH) scp() []string {
 	o := s.options()
 	return append([]string{"scp", o[0], o[1], "-q"}, o[2:]...)
 }
+
+// readFile is the remote command that prints the file at path. Its exit
+// status tells the outcomes apart without reading stderr, whose wording
+// depends on the locale: 3 no such file, 4 not readable, 5 read failed.
+// A path that does not show is missing only if its nearest existing
+// ancestor can be searched; otherwise it may be there, unreadable. A
+// symlink whose target is missing by the same rule is missing too, as for
+// os.Open; one whose target cannot be resolved may be there.
+func readFile(path string) []string {
+	return []string{"sh", "-c", missing + `if [ ! -e "$1" ]; then
+  t=$(readlink -m -- "$1") || exit 4
+  [ "$t" != "$1" ] || exit 4
+  d=$t
+  while d=$(dirname -- "$d"); [ ! -e "$d" ]; do [ ! -L "$d" ] || exit 4; done
+  [ -x "$d" ] || exit 4
+  exit 3
+fi
+[ -r "$1" ] || exit 4; cat -- "$1" || exit 5`, "sh", path}
+}
+
+// missing is the start of a remote command that exits 3 when "$1" is not
+// there and 4 when an ancestor cannot be searched, or is a symlink that
+// cannot be resolved, to tell.
+const missing = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+  d=$1
+  while d=$(dirname -- "$d"); [ ! -e "$d" ]; do [ ! -L "$d" ] || exit 4; done
+  [ -x "$d" ] || exit 4
+  exit 3
+fi
+`
