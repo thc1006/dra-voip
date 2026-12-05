@@ -129,6 +129,55 @@ func facts(r runjson.Run, verdict, cause string) string {
 	for _, reason := range r.Verdict.Reasons {
 		p("- %s", reason)
 	}
-	p("\n### Cause\n\n%s", cause)
+	for _, d := range r.Directions {
+		for _, leg := range []struct {
+			name string
+			l    runjson.LossResult
+		}{{"senderToRelay", d.Loss.SenderToRelay}, {"relayToReceiver", d.Loss.RelayToReceiver}, {"endToEnd", d.Loss.EndToEnd}} {
+			p("- %s %s to %s %s: %s", d.CallID, d.From, d.To, leg.name, loss(leg.l))
+		}
+	}
+	p("\n### Cause\n\n%s\n", cause)
+	p("### Environment and versions\n\n```text")
+	p("Environment: %s", r.Environment)
+	p("Test commit %s, analyzer commit %s", r.Commits.Test, r.Commits.Analyzer)
+	if r.Commits.Lab != "" {
+		p("Lab commit %s", r.Commits.Lab)
+	}
+	for _, im := range r.Build.Images {
+		p("Image %s %s (%s)", im.Name, im.ID, im.Ref)
+	}
+	t := r.Build.Tools
+	tools := []string{"tcpdump " + t.Tcpdump, "libpcap " + t.Libpcap, t.Go, t.ContainerRuntime}
+	if t.Pjsua != "" {
+		tools = append(tools, "pjsua "+t.Pjsua)
+	}
+	if t.SIPp != "" {
+		tools = append(tools, "SIPp "+t.SIPp)
+	}
+	p("Tools: %s", strings.Join(tools, ", "))
+	for _, k := range r.Build.Kernels {
+		p("Kernel %s %s", k.Host, k.Release)
+	}
+	if k := r.Build.Kubernetes; k != nil {
+		p("Kubernetes %s, containerd %s, runc %s", k.Version, k.Containerd, k.Runc)
+	}
+	p("```")
 	return b.String()
+}
+
+// loss puts lost and receiver conflicts on one line: a relay that forges
+// packets in place of lost ones shows only in the conflicts.
+func loss(l runjson.LossResult) string {
+	var s string
+	switch {
+	case l.Unestimable != "":
+		// Some reasons of the rtp package start with the word already.
+		return "unestimable (" + strings.TrimPrefix(l.Unestimable, "unestimable: ") + ")"
+	case l.ReceiverOnly:
+		s = fmt.Sprintf("receiver only, gap %d", l.Gap)
+	default:
+		s = fmt.Sprintf("lost %d/%d, extra %d", l.Lost, l.Denominator, l.Extra)
+	}
+	return s + fmt.Sprintf(", receiver conflicts %d", l.Receiver.Conflicts)
 }

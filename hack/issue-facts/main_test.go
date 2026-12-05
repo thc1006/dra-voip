@@ -83,7 +83,37 @@ func TestFormalFacts(t *testing.T) {
 		"### Case\n\nM01\n", "### Verdict\n\nFAIL\n", "### Cause\n\nUpstream\n",
 		"Run 20261210T080000Z-9c0d, attempt 3, started 2026-12-10T08:00:00.1Z",
 		"- content/sdp: relay-2 is in the SDP of ua-b\n",
+		"Environment: lab\n", "Lab commit ", "Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3\n",
+		"Image pjsua sha256:", "Image rtpengine sha256:", "Image kamailio sha256:",
+		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5, pjsua 2.18\n",
+		"Kernel lab-host 6.12.88+deb13-amd64", "Kernel ua-1 6.12.57+deb13-cloud-amd64",
+		"ua-a to ua-b senderToRelay: unestimable (no receiver capture)\n",
+		"ua-a to ua-b endToEnd: unestimable (no receiver capture)\n",
+		"ua-b to ua-a relayToReceiver: receiver only, gap 1, receiver conflicts 0\n",
+		"ua-b to ua-a endToEnd: receiver only, gap 1, receiver conflicts 0\n",
 	)
+	wantAll(t, draft(t, testdata+"kind-formal.json"),
+		"### Verdict\n\nFAIL\n", "### Cause\n\nThis project\n",
+		"- acceptance-limit/resource-slice: no ResourceSlice within 30 s\n",
+		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5\n",
+	)
+}
+
+func TestLossLine(t *testing.T) {
+	side := &runjson.Side{Packets: 2999}
+	for _, tc := range []struct {
+		l    runjson.LossResult
+		want string
+	}{
+		{runjson.LossResult{Unestimable: "one capture point"}, "unestimable (one capture point)"},
+		{runjson.LossResult{Unestimable: "unestimable: sender capture has sequence number conflicts (2)"}, "unestimable (sender capture has sequence number conflicts (2))"},
+		{runjson.LossResult{ReceiverOnly: true, Gap: 1, Receiver: side}, "receiver only, gap 1, receiver conflicts 0"},
+		{runjson.LossResult{Lost: 2, Denominator: 3000, Sender: side, Receiver: &runjson.Side{Packets: 2998, Conflicts: 4}}, "lost 2/3000, extra 0, receiver conflicts 4"},
+	} {
+		if got := loss(tc.l); got != tc.want {
+			t.Errorf("loss = %q, want %q", got, tc.want)
+		}
+	}
 }
 
 func TestVerdictMapping(t *testing.T) {
