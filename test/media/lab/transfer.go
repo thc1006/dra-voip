@@ -18,6 +18,7 @@ package lab
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -195,5 +197,97 @@ func RemoteManifest(ctx context.Context, e Exec, s SSH, host netip.Addr, dir str
 		return nil, fmt.Errorf("listing %s on %s: %w", dir, host, err)
 	}
 	slices.SortFunc(m, func(a, b FileEntry) int { return strings.Compare(a.Rel, b.Rel) })
+	return m, nil
+}
+
+// newTransferID names the partial directory of a push; tests replace it.
+var newTransferID = func() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// freeThen is a remote command that exits 3 when "$2" exists, a dangling
+// symlink too, and runs the rest otherwise.
+const freeThen = `if [ -e "$2" ] || [ -L "$2" ]; then exit 3; fi; `
+
+// PushFiles copies the files under localDir, at least one, to remoteDir on
+// host, which must not exist. It first makes <remoteDir>.partial-<id> next
+// to it and copies each file there to its final path with its own scp.
+// Only when the manifest of that directory equals the local one, with no
+// file more or less, is it renamed to remoteDir, after checking again that
+// remoteDir does not exist: mv -T would replace an empty directory. So
+// remoteDir never holds part of a copy. Between that check and the rename
+// another writer is not detected. On failure the error names the partial
+// directory, which the caller removes.
+func PushFiles(ctx context.Context, e Exec, s SSH, host netip.Addr, localDir, remoteDir string) (Manifest, error) {
+	if err := RemotePath("remote directory", remoteDir); err != nil {
+		return nil, err
+	}
+	m, err := LocalManifest(localDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(m) == 0 {
+		return nil, fmt.Errorf("pushing %s: no files", localDir)
+	}
+	id, err := newTransferID()
+	if err != nil {
+		return nil, err
+	}
+	partial := remoteDir + ".partial-" + id
+	fail := func(err error) (Manifest, error) {
+		return nil, fmt.Errorf("pushing %s to %s:%s through %s: %w", localDir, host, remoteDir, partial, err)
+	}
+	run := func(remote ...string) error {
+		argv, err := s.Argv(host, remote)
+		if err != nil {
+			return err
+		}
+		_, _, err = e(ctx, argv, nil)
+		if exit, ok := errors.AsType[*ExitError](err); ok && exit.Code == 3 {
+			return fmt.Errorf("%s already exists", remoteDir)
+		}
+		return err
+	}
+	if err := run("sh", "-c", freeThen+`mkdir -- "$1"`, "sh", partial, remoteDir); err != nil {
+		return fail(err)
+	}
+	var dirs []string
+	for _, f := range m {
+		for d := path.Dir(f.Rel); d != "."; d = path.Dir(d) {
+			if p := partial + "/" + d; !slices.Contains(dirs, p) {
+				dirs = append(dirs, p)
+			}
+		}
+	}
+	if len(dirs) > 0 {
+		slices.Sort(dirs) // a parent sorts before its children
+		if err := run(append([]string{"mkdir", "--"}, dirs...)...); err != nil {
+			return fail(fmt.Errorf("making the subdirectories: %w", err))
+		}
+	}
+	for _, f := range m {
+		dst := partial + "/" + f.Rel
+		argv, err := s.CopyTo(host, filepath.Join(localDir, f.Rel), dst)
+		if err != nil {
+			return fail(err)
+		}
+		if _, _, err := e(ctx, argv, nil); err != nil {
+			return fail(fmt.Errorf("copying %s: %w", f.Rel, err))
+		}
+	}
+	got, err := RemoteManifest(ctx, e, s, host, partial)
+	if err != nil {
+		return fail(err)
+	}
+	if !slices.Equal(got, m) {
+		return fail(fmt.Errorf("remote files %v differ from local %v", got, m))
+	}
+	if err := run("sh", "-c", freeThen+`mv -T -- "$1" "$2"`, "sh", partial, remoteDir); err != nil {
+		return fail(err)
+	}
 	return m, nil
 }

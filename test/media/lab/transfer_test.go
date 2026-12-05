@@ -171,6 +171,127 @@ func TestRemoteManifest(t *testing.T) {
 	}
 }
 
+// fakeCopy is loopback plus scp done with cp, failing the scp numbered
+// failAt (from 1), and logs every argv.
+func fakeCopy(t *testing.T, log *[][]string, failAt int) Exec {
+	ssh := loopback(t)
+	n := 0
+	return func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		*log = append(*log, argv)
+		if argv[0] == "ssh" {
+			return ssh(ctx, argv, stdin)
+		}
+		if n++; n == failAt {
+			return nil, nil, &ExitError{Code: 1, Stderr: "scp failed"}
+		}
+		src, dst := argv[len(argv)-2], argv[len(argv)-1]
+		for _, p := range []*string{&src, &dst} {
+			if _, path, remote := strings.Cut(*p, "@10.78.0.21:"); remote {
+				*p = path
+			}
+		}
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, os.WriteFile(dst, b, 0o644)
+	}
+}
+
+var testHost = netip.MustParseAddr("10.78.0.21")
+
+// fixedID makes pushes use the partial directory <remote>.partial-id.
+func fixedID(t *testing.T) {
+	saved := newTransferID
+	newTransferID = func() (string, error) { return "id", nil }
+	t.Cleanup(func() { newTransferID = saved })
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+func TestPushFiles(t *testing.T) {
+	fixedID(t)
+	s, local, remote := testSSH(t), tree(t, testFiles), filepath.Join(t.TempDir(), "run")
+	partial := remote + ".partial-id"
+	var log [][]string
+	m, err := PushFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, local, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkManifest(t, m)
+	if got, err := LocalManifest(remote); err != nil || !slices.Equal(got, m) {
+		t.Errorf("final directory holds %v, %v", got, err)
+	}
+	if exists(partial) {
+		t.Errorf("%s is left", partial)
+	}
+	// scp would expand a glob in the remote directory.
+	for _, p := range []string{remote + "x/u*", remote + "x/[uz]"} {
+		if _, err := PushFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, local, p); err == nil {
+			t.Errorf("pushing to %q did not fail", p)
+		}
+	}
+	last := func(argv []string) string { return argv[len(argv)-1] }
+	if got := last(log[0]); !strings.Contains(got, `mkdir -- "$1"`) || !strings.HasSuffix(got, "'"+partial+"' '"+remote+"'") {
+		t.Errorf("first command %s, want a check of %s and a mkdir of %s", got, remote, partial)
+	}
+	if got, want := last(log[1]), "'mkdir' '--' '"+partial+"/ua-a' '"+partial+"/ua-a/out' '"+partial+"/z'"; got != want {
+		t.Errorf("second command %s, want %s", got, want)
+	}
+	if got := last(log[len(log)-1]); !strings.Contains(got, `mv -T -- "$1" "$2"`) || !strings.HasSuffix(got, "'"+partial+"' '"+remote+"'") {
+		t.Errorf("last command %s, want a rename of %s to %s", got, partial, remote)
+	}
+	var dsts []string
+	for _, argv := range log {
+		if argv[0] == "scp" {
+			if slices.Contains(argv, "-r") {
+				t.Errorf("scp with -r: %q", argv)
+			}
+			dsts = append(dsts, last(argv))
+		}
+	}
+	if want := []string{"dravoip@10.78.0.21:" + partial + "/labctl", "dravoip@10.78.0.21:" + partial + "/ua-a/out/a.txt",
+		"dravoip@10.78.0.21:" + partial + "/ua-a/out/rec.wav", "dravoip@10.78.0.21:" + partial + "/z/1.log"}; !slices.Equal(dsts, want) {
+		t.Errorf("scp destinations %q, want %q", dsts, want)
+	}
+
+	log = nil
+	if _, err := PushFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, local, remote); err == nil || len(log) != 1 || exists(partial) {
+		t.Errorf("pushing to an existing directory: %v after %d commands, partial left %v", err, len(log), exists(partial))
+	}
+	empty := t.TempDir()
+	if _, err := PushFiles(t.Context(), fakeCopy(t, &log, 0), s, testHost, empty, remote+"2"); err == nil {
+		t.Error("pushing an empty directory did not fail")
+	}
+
+	run3 := filepath.Join(filepath.Dir(remote), "run3")
+	extra := func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "scp" {
+			_ = os.WriteFile(run3+".partial-id/extra", nil, 0o644)
+		}
+		return fakeCopy(t, &log, 0)(ctx, argv, stdin)
+	}
+	_, err = PushFiles(t.Context(), extra, s, testHost, local, run3)
+	if err == nil || exists(run3) || !strings.Contains(err.Error(), run3+".partial-id") {
+		t.Errorf("an extra remote file: %v, final directory made %v", err, exists(run3))
+	}
+
+	run4 := filepath.Join(filepath.Dir(remote), "run4")
+	late := func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if argv[0] == "ssh" && strings.Contains(last(argv), "mv -T") {
+			_ = os.Mkdir(run4, 0o755)
+		}
+		return fakeCopy(t, &log, 0)(ctx, argv, stdin)
+	}
+	_, err = PushFiles(t.Context(), late, s, testHost, local, run4)
+	if entries, _ := os.ReadDir(run4); err == nil || len(entries) != 0 || !exists(run4+".partial-id/labctl") {
+		t.Errorf("a final directory made before the rename: %v, it holds %d entries", err, len(entries))
+	}
+}
+
 func TestCheckRel(t *testing.T) {
 	for _, rel := range []string{"labctl", "ua-a/out/rec.wav", "z/1.log", "a_b.c-d"} {
 		if err := checkRel(rel); err != nil {
