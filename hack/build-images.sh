@@ -123,6 +123,8 @@ EOF
 
 # The attempt in progress: its log, and its record until it is published.
 attempt=
+# Set by a second signal while the first is being handled.
+hurry=
 
 # fail_attempt marks the log of an attempt that stopped before it was
 # published, keeps the record of the last passing attempt and the exit status.
@@ -138,7 +140,7 @@ fail_attempt() {
     if [[ -e $log ]] && mv -f "$log" "$attempt.failed.log"; then
       log=$attempt.failed.log
     fi
-    echo "failed, log in $log; ${file%%.*}.json not replaced" >&2
+    echo "failed, log in $log; ${file%%.*}.json not replaced" >&2 || true
     ((rc)) || rc=1
   fi
   exit "$rc"
@@ -148,24 +150,66 @@ fail_attempt() {
 descendants() {
   local c
   for c in $(pgrep -P "$1"); do
+    # The subshell running this, when called as $(descendants $$).
+    [[ $c != "$BASHPID" ]] || continue
     descendants "$c"
     echo "$c"
   done
 }
 
-# on_signal stops what the attempt runs, so no build or smoke step keeps
-# running after the attempt is marked failed. Steps run in the background so
-# that this runs at once and not when the step ends.
+# on_signal sends TERM to the processes below the script and, after 10 s or
+# at once on a second TERM or INT, KILL to those still alive, before the
+# attempt is marked failed. A step that double-forks away from the script is
+# out of its reach. Steps run in the background so that this runs at once and
+# not when the step ends.
 on_signal() {
-  local pids
-  trap - TERM INT
-  pids=$(descendants $$) || true
-  if [[ -n $pids ]]; then
-    # shellcheck disable=SC2086 # one PID per word
-    kill -TERM $pids 2>/dev/null || true
+  local -a pids
+  local settled=0
+  trap 'hurry=1' TERM INT
+  # stderr's reader may be gone, as with Ctrl-C on a pipe to tee; the
+  # messages are then lost, but the cleanup still runs.
+  trap '' PIPE
+  echo "signaled; stopping the attempt" >&2 || true
+  # Taken before TERM: a step whose parent dies is no longer below the script.
+  mapfile -t pids < <(descendants $$)
+  signal_pids TERM "${pids[@]}"
+  # podman stop also gives a container 10 s between TERM and KILL.
+  settle 10 "${pids[@]}" || settled=$?
+  if ((settled)); then
+    if ((settled == 2)); then echo "signaled again; sending KILL now" >&2 || true; fi
+    mapfile -t -O "${#pids[@]}" pids < <(descendants $$)
+    signal_pids KILL "${pids[@]}"
+    hurry=
+    settle 2 "${pids[@]}" || true
   fi
-  wait || true
   exit "$1"
+}
+
+# signal_pids SIG PID... sends SIG to each PID.
+signal_pids() {
+  local sig=$1
+  shift
+  if (($#)); then
+    kill -"$sig" "$@" 2>/dev/null || true
+  fi
+}
+
+# settle SECONDS PID... waits up to SECONDS until no PID and no process below
+# the script is left. It returns 1 when time is up, and 2 at once when hurry
+# is set.
+settle() {
+  local end=$((SECONDS + $1)) p alive
+  shift
+  while ((SECONDS < end)); do
+    [[ -z $hurry ]] || return 2
+    alive=$(descendants $$) || true
+    for p; do
+      if kill -0 "$p" 2>/dev/null; then alive+=" $p"; fi
+    done
+    [[ -n $alive ]] || return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 build() {

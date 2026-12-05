@@ -19,7 +19,8 @@
 # Runs copies of hack/build-images.sh nft-helper with a fake container
 # runtime whose tag store is a file. Attempts pass, or fail in the build, the
 # smoke test, an image inspect, the tag, either rename or on SIGTERM during
-# the build or the smoke test; one attempt runs while another moves the tag.
+# the build or the smoke test, also with a build that ignores TERM; one
+# attempt runs while another moves the tag.
 # Checks that only a passing attempt tags its image and replaces
 # nft-helper.json, that the record names the image and the log of the
 # attempt that wrote it, and that a failed attempt keeps its log marked
@@ -48,7 +49,7 @@ copy() {
 root=$tmp/repo
 copy "$root"
 out=$root/_output/images
-export FAKE_STORE=$tmp/tag FAKE_PIDFILE=$tmp/pid REAL_MV
+export FAKE_STORE=$tmp/tag FAKE_PIDFILE=$tmp/pid FAKE_MARKER=$tmp/marker REAL_MV
 REAL_MV=$(command -v mv)
 
 # The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
@@ -66,6 +67,15 @@ case $1 in
       echo $$ >"$FAKE_PIDFILE"
       sleep 30
       echo "built after the signal" >"$FAKE_STORE"
+    fi
+    # Ignores TERM and counts in FAKE_MARKER for at most 60 s.
+    if [[ $FAKE_FAIL == stubborn ]]; then
+      trap '' TERM
+      echo $$ >"$FAKE_PIDFILE"
+      for ((n = 1; n <= 600; n++)); do
+        echo "$n" >"$FAKE_MARKER"
+        sleep 0.1
+      done
     fi
     while (($#)); do
       if [[ $1 == --iidfile ]]; then echo "sha256:$FAKE_ATTEMPT" >"$2"; fi
@@ -287,8 +297,9 @@ signal() {
     "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
   pid=$!
   set +m
+  # The step has started and its line has reached the attempt's log.
   for ((i = 0; i < 100; i++)); do
-    [[ -s $FAKE_PIDFILE ]] && break
+    [[ -s $FAKE_PIDFILE ]] && grep -qsxF "$line" "$out"/nft-helper.* && break
     sleep 0.1
   done
   start=$SECONDS
@@ -309,13 +320,155 @@ sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
 signal signal nine "build nine" "signal in build"
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
 
+# stubborn ATTEMPT NAME LIMIT [SIG]: a build step that ignores TERM is killed
+# within LIMIT seconds of a TERM, or, on a second signal SIG sent once the
+# script says it is stopping, killed without waiting out the grace period.
+# The test gives the script 30 s, then kills it and the step itself.
+stubborn() {
+  local attempt=$1 name=$2 limit=$3 second=${4:-} pid i start
+  rm -f "$FAKE_PIDFILE" "$FAKE_MARKER"
+  set -m
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=stubborn CONTAINER_RUNTIME=$tmp/runtime \
+    "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+  pid=$!
+  set +m
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $FAKE_PIDFILE && -s $FAKE_MARKER ]] && grep -qsxF "build $attempt" "$out"/nft-helper.* && break
+    sleep 0.1
+  done
+  step=$(<"$FAKE_PIDFILE")
+  start=$SECONDS
+  kill -TERM "$pid"
+  if [[ -n $second ]]; then
+    for ((i = 0; i < 300; i++)); do
+      grep -qF 'stopping the attempt' "$tmp/out" && break
+      sleep 0.1
+    done
+    kill -"$second" "$pid" 2>/dev/null || true
+  fi
+  for ((i = 0; i < 300; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  elapsed=$((SECONDS - start))
+  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; fi
+  rc=0
+  wait "$pid" || rc=$?
+  err=$(<"$tmp/out")
+  check "$name: exit 143" rc_is 143
+  if [[ -n $second ]]; then
+    check "$name: KILL sent at the second signal" says 'signaled again; sending KILL now'
+  else
+    check "$name: exits within $limit s" test "$elapsed" -lt "$limit"
+  fi
+  check "$name: step killed" step_killed
+  kill -KILL "$step" 2>/dev/null || true
+  check "$name: record unchanged" unchanged
+  check "$name: tag unchanged" tagged one
+  check "$name: failed log has the build" failed_log "$attempt" "build $attempt"
+  check "$name: tidy" tidy
+}
+# step_killed: the step is gone within 5 s and its counter stops.
+step_killed() {
+  local i marker
+  for ((i = 0; i < 50; i++)); do
+    kill -0 "$step" 2>/dev/null || break
+    sleep 0.1
+  done
+  ! kill -0 "$step" 2>/dev/null || return 1
+  marker=$(<"$FAKE_MARKER")
+  sleep 0.5
+  [[ $(<"$FAKE_MARKER") == "$marker" ]]
+}
+stubborn thirteen "TERM ignored" 25
+stubborn twenty "second TERM" '' TERM
+
+# wait_step DIR ATTEMPT: waits until the fake step runs and its first line
+# has reached the attempt's log in the tree DIR.
+wait_step() {
+  local i
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $FAKE_PIDFILE ]] && grep -qsxF "build $2" "$1"/_output/images/nft-helper.* && break
+    sleep 0.1
+  done
+}
+
+# wait_gone PID: waits up to 30 s for PID to end, then kills it.
+wait_gone() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL "$1" 2>/dev/null || true
+}
+
+# stderr_gone FAIL ATTEMPT NAME: the script's stderr is a fifo whose reader
+# stops after two lines; TERM during the step FAIL names still stops the
+# step, exits 143 and marks the log failed.
+stderr_gone() {
+  local fail=$1 attempt=$2 name=$3 dir=$tmp/$2 reader pid
+  copy "$dir"
+  rm -f "$FAKE_PIDFILE" "$tmp/fifo"
+  mkfifo "$tmp/fifo"
+  head -n 2 <"$tmp/fifo" >/dev/null &
+  reader=$!
+  set -m
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime \
+    "$dir/hack/build-images.sh" nft-helper >/dev/null 2>"$tmp/fifo" &
+  pid=$!
+  set +m
+  wait_step "$dir" "$attempt"
+  wait "$reader"
+  kill -TERM "$pid"
+  wait_gone "$pid"
+  rc=0
+  wait "$pid" || rc=$?
+  err=
+  check "$name: exit 143" rc_is 143
+  check "$name: step stopped" sleeper_gone
+  check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
+}
+
+# tee_group FAIL ATTEMPT NAME: "build-images.sh 2>&1 | tee" runs in its own
+# process group, which gets INT, as on Ctrl-C, during the step FAIL names.
+# tee goes first; the script still exits 130 and marks the log failed.
+tee_group() {
+  local fail=$1 attempt=$2 name=$3 dir=$tmp/$2 pid
+  copy "$dir"
+  rm -f "$FAKE_PIDFILE" "$tmp/teerc"
+  cat >"$tmp/tee.sh" <<EOF
+#!/usr/bin/env bash
+set -o pipefail
+trap true INT
+"$dir/hack/build-images.sh" nft-helper 2>&1 | tee "$tmp/tee.log" >/dev/null
+echo "\${PIPESTATUS[0]}" >"$tmp/teerc"
+EOF
+  chmod +x "$tmp/tee.sh"
+  set -m
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime "$tmp/tee.sh" &
+  pid=$!
+  set +m
+  wait_step "$dir" "$attempt"
+  kill -INT -- "-$pid"
+  wait_gone "$pid"
+  wait "$pid" || true
+  rc=$(cat "$tmp/teerc" 2>/dev/null) || rc=none
+  err=$(cat "$tmp/tee.log" 2>/dev/null) || err=
+  check "$name: exit 130" rc_is 130
+  check "$name: step stopped" sleeper_gone
+  check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
+}
+stderr_gone signal stderrgone "stderr reader gone"
+tee_group signal teegroup "Ctrl-C on a pipe to tee"
+
 run ten ''
 check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 11
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 9
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 13
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 11
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
