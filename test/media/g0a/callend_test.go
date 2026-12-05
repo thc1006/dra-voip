@@ -62,7 +62,11 @@ type pcapFile struct {
 
 func newPcapFile(t *testing.T) *pcapFile {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "bridge.pcap")
+	return newPcapFileAt(t, filepath.Join(t.TempDir(), "bridge.pcap"))
+}
+
+func newPcapFileAt(t *testing.T, path string) *pcapFile {
+	t.Helper()
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)

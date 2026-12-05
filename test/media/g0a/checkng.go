@@ -28,6 +28,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
+// kamailioLogCheck is the one CheckNG check that does not read the capture.
+const kamailioLogCheck = "kamailio log"
+
 // ngCommands are the NG commands of a call, as bencode within the request.
 var ngCommands = []string{"offer", "answer", "delete"}
 
@@ -52,7 +55,7 @@ func ngCookie(payload []byte) (string, []byte) {
 // answered ok; other relays no call command, pings aside; and Kamailio's
 // log no G0-FAIL.
 func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte) []Check {
-	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays", "kamailio log"}
+	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays", kamailioLogCheck}
 	relay, err := t.Relay(t.Sets[c.Caller])
 	if err != nil {
 		var checks []Check

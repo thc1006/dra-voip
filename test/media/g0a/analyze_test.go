@@ -1,0 +1,189 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gopacket/gopacket"
+
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+const tcpdumpStderr = "pid 42\ntcpdump: listening on podman4, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n" +
+	"3 packets captured\n3 packets received by filter\n0 packets dropped by kernel\n"
+
+// goodRunDir lays out what RunM01 leaves after a good M01 call. The capture
+// holds sipSteps, rtpFlow and ngFlow, except the delete reply, which reply
+// writes.
+func goodRunDir(t *testing.T, reply func(p *pcapFile)) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, d := range []string{"capture", "logs", "ua-a/out", "ua-b/out"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := newPcapFileAt(t, filepath.Join(dir, "capture/bridge.pcap"))
+	for _, s := range sipSteps() {
+		p.udp(s.src, s.dst, s.msg)
+	}
+	for _, u := range rtpFlow() {
+		p.udp(u.Src, u.Dst, u.Payload)
+	}
+	ngs := ngFlow()
+	for _, u := range ngs[:len(ngs)-1] {
+		p.udp(u.Src, u.Dst, u.Payload)
+	}
+	reply(p)
+	writeFile(t, dir, "capture/tcpdump.stderr", tcpdumpStderr)
+	writeFile(t, dir, "capture/tcpdump.exit", "0\n")
+	writeFile(t, dir, "logs/dravoip-g0a-kamailio.log", kamLog)
+	// Each UA recorded three seconds of the other's tone.
+	for ua, f := range map[string]float64{"ua-a": tone.Frequencies[1], "ua-b": tone.Frequencies[0]} {
+		out := filepath.Join(dir, ua, "out")
+		writeUAOut(t, out, nil)
+		if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tone.Sine(f, ToneAmplitude, 0, 8000, 3*8000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func writeFile(t *testing.T, dir, name, s string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func plainReply(p *pcapFile) {
+	ngs := ngFlow()
+	u := ngs[len(ngs)-1]
+	p.udp(u.Src, u.Dst, u.Payload)
+}
+
+func analyze(dir string) []Check { return Analyze(dir, topology.G0a(), m01) }
+
+// analyzeChecks is the number of checks Analyze makes.
+const analyzeChecks = 35
+
+// wantOnly fails unless exactly the named checks failed.
+func wantOnly(t *testing.T, f map[string]error, names ...string) {
+	t.Helper()
+	if got := slices.Sorted(maps.Keys(f)); !slices.Equal(got, slices.Sorted(slices.Values(names))) {
+		t.Errorf("failed %v, want only %q", f, names)
+	}
+}
+
+func TestAnalyzeGood(t *testing.T) {
+	checks := analyze(goodRunDir(t, plainReply))
+	if f := failed(checks); len(checks) != analyzeChecks || len(f) > 0 {
+		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks, f)
+	}
+}
+
+func TestAnalyzeMissing(t *testing.T) {
+	checks := analyze(t.TempDir())
+	names := map[string]bool{}
+	for _, c := range checks {
+		if c.Err == nil {
+			t.Errorf("%s passed on an empty directory", c.Name)
+		}
+		if c.Name == "" || names[c.Name] {
+			t.Errorf("check name %q is empty or repeated", c.Name)
+		}
+		names[c.Name] = true
+	}
+	if len(checks) != analyzeChecks {
+		t.Errorf("%d checks, want %d", len(checks), analyzeChecks)
+	}
+}
+
+func TestAnalyzeCapture(t *testing.T) {
+	dir := goodRunDir(t, func(p *pcapFile) {
+		plainReply(p)
+		// A record header for 100 bytes, then only 10 of them.
+		hdr := []byte{0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0}
+		if _, err := p.f.Write(append(hdr, make([]byte, 10)...)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	writeFile(t, dir, "capture/tcpdump.exit", "1\n")
+	wantOnly(t, failed(analyze(dir)), "capture stopped", "capture read")
+
+	dir = goodRunDir(t, plainReply)
+	writeFile(t, dir, "capture/tcpdump.stderr", "pid 42\n")
+	wantOnly(t, failed(analyze(dir)), "capture listening", "capture drops")
+
+	// A frame cut by the snaplen inside its UDP payload.
+	dir = goodRunDir(t, func(p *pcapFile) {
+		plainReply(p)
+		ip := fragments(t, ngKam, ngRelay1, make([]byte, 100), 1500)[0]
+		eth := append([]byte{2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x08, 0x00}, ip...)
+		ci := gopacket.CaptureInfo{Timestamp: p.at, CaptureLength: 60, Length: len(eth)}
+		if err := p.w.WritePacket(ci, eth[:60]); err != nil {
+			t.Fatal(err)
+		}
+	})
+	wantOnly(t, failed(analyze(dir)), "capture read")
+}
+
+func TestAnalyzeFragments(t *testing.T) {
+	dir := goodRunDir(t, func(p *pcapFile) {
+		for i, f := range fragments(t, ngRelay1, ngKam, []byte(deleteReply("d1", 7385)), 1500) {
+			if i != 2 {
+				p.ipFrame(f)
+			}
+		}
+	})
+	checks := analyze(dir)
+	wantOnly(t, failed(checks), "capture fragments", "ng delete")
+	i := slices.IndexFunc(checks, func(c Check) bool { return c.Name == "capture fragments" })
+	if d := checks[i].Detail; !strings.Contains(d, "0 reassembled") || !strings.Contains(d, "4 dropped") {
+		t.Errorf("capture fragments detail %q, want the reassembled and dropped counts", d)
+	}
+}
+
+func TestWriteReport(t *testing.T) {
+	var b strings.Builder
+	err := WriteReport(&b, []Check{
+		{Name: "capture drops", Detail: "0 packets dropped by kernel"},
+		{Name: "ua-a tone", Err: errors.New("643 Hz too quiet")},
+		{Name: "capture stopped", Err: errors.Join(errors.New("tcpdump exited with 1"), errors.New("second line"))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ok capture drops (0 packets dropped by kernel)\n" +
+		"failed ua-a tone: 643 Hz too quiet\n" +
+		"failed capture stopped: tcpdump exited with 1; second line\n"
+	if b.String() != want {
+		t.Errorf("report:\n%s\nwant:\n%s", b.String(), want)
+	}
+	if strings.Contains(b.String(), "PASS") {
+		t.Error("the report says PASS")
+	}
+}

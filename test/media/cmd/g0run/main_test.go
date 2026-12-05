@@ -1,0 +1,147 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// fakePodman puts a podman that prints out on every call, and leaves a
+// file beside itself, alone on PATH.
+func fakePodman(t *testing.T, out string) (called string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\n: > \"$0.called\"\nprintf '%s\\n' '" + out + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return filepath.Join(bin, "podman.called")
+}
+
+func run2(args ...string) (code int, stdout, stderr string) {
+	var o, e strings.Builder
+	code = run(args, &o, &e)
+	return code, o.String(), e.String()
+}
+
+func TestUsage(t *testing.T) {
+	called := fakePodman(t, "")
+	out := filepath.Join(t.TempDir(), "run")
+	used := t.TempDir()
+	if err := os.WriteFile(filepath.Join(used, "keep"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		nil,
+		{"m02"},
+		{"m01"},
+		{"m01", "-out", out, "extra"},
+		{"m01", "-out", out, "-duration", "abc"},
+		{"m01", "-out", out, "-duration", "4s"},
+		{"m01", "-out", out, "-duration", "20.5s"},
+		{"m01", "-out", used},
+	} {
+		code, _, stderr := run2(args...)
+		if code != 2 || !strings.Contains(stderr, "usage: g0run m01 -out DIR") {
+			t.Errorf("g0run %q: exit %d, stderr %q; want 2 and the usage", args, code, stderr)
+		}
+	}
+	if _, err := os.Stat(called); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("podman was called: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(used, "keep")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDocker(t *testing.T) {
+	called := fakePodman(t, "")
+	t.Setenv("CONTAINER_RUNTIME", "docker")
+	out := filepath.Join(t.TempDir(), "run")
+	code, _, stderr := run2("m01", "-out", out)
+	if code != 1 || !strings.Contains(stderr, "not supported yet") {
+		t.Errorf("exit %d, stderr %q; want 1 and not supported yet", code, stderr)
+	}
+	for _, f := range []string{called, out} {
+		if _, err := os.Stat(f); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v, want it missing", f, err)
+		}
+	}
+}
+
+func TestRefused(t *testing.T) {
+	// Every podman call names a leftover container, so the run is refused
+	// before it prepares the directory, and nothing is written there.
+	fakePodman(t, "dravoip-g0a-relay-1")
+	out := t.TempDir()
+	code, _, stderr := run2("m01", "-out", out)
+	if code != 1 || !strings.Contains(stderr, "podman rm -f dravoip-g0a-relay-1") {
+		t.Errorf("exit %d, stderr %q; want 1 and the leftover", code, stderr)
+	}
+	if entries, err := os.ReadDir(out); err != nil || len(entries) > 0 {
+		t.Errorf("%s holds %v (%v), want it empty", out, entries, err)
+	}
+}
+
+func TestSignal(t *testing.T) {
+	// A podman that lets the run prepare its directory and then hangs on
+	// network create, after leaving a mark.
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+"container exists"* | "network exists"*) exit 1 ;;
+"image inspect"*) echo patch ;;
+"network create"*) : > "$0.create"; exec sleep 30 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	out := filepath.Join(t.TempDir(), "run")
+	done := make(chan int)
+	var stderr strings.Builder
+	go func() { done <- run([]string{"m01", "-out", out}, io.Discard, &stderr) }()
+	for _, err := os.Stat(filepath.Join(bin, "podman.create")); err != nil; _, err = os.Stat(filepath.Join(bin, "podman.create")) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Without a handler, this ends the test binary.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		// The context kills the hanging podman.
+		if code != 1 || !strings.Contains(stderr.String(), "create network") {
+			t.Errorf("exit %d, stderr %q; want 1 and the canceled network create", code, stderr.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("run did not return after SIGINT")
+	}
+	if _, err := os.Stat(filepath.Join(out, "smoke.txt")); err != nil {
+		t.Errorf("the canceled run was not analyzed: %v", err)
+	}
+}
