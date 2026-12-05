@@ -79,7 +79,14 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	} else if ok && !slices.Contains(ns, t.Network) {
 		ns = append(ns, t.Network)
 	}
-	if len(cs)+len(ns) > 0 {
+	// A conmon whose container podman no longer lists.
+	var orphans []conmonProc
+	for _, o := range orphanConmons(fixedNames(t, c)) {
+		if !slices.Contains(cs, o.name) {
+			orphans = append(orphans, o)
+		}
+	}
+	if len(cs)+len(ns)+len(orphans) > 0 {
 		var b strings.Builder
 		b.WriteString("leftovers of an earlier run; check them, then remove them with:")
 		for _, n := range cs {
@@ -87,6 +94,9 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		}
 		for _, n := range ns {
 			fmt.Fprintf(&b, "\n  podman network rm %s", n)
+		}
+		for _, o := range orphans {
+			fmt.Fprintf(&b, "\n  %s  # conmon pid %d of %s, which podman no longer lists", o.cleanup(), o.pid, o.name)
 		}
 		errs = append(errs, errors.New(b.String()))
 	}
