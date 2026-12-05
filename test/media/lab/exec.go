@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -135,4 +137,51 @@ func ShellQuote(argv []string) (string, error) {
 		q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
 	return strings.Join(q, " "), nil
+}
+
+// SSH reaches lab VMs as User with the lab's own key and known_hosts,
+// ignoring every ssh config file, and only with the pinned ed25519 host
+// key.
+type SSH struct {
+	User, Key, KnownHosts string
+}
+
+// check refuses a user that is not a plain login name, such as one ssh
+// would read as an option, paths ssh would split at a space, and a key that
+// is not a file: ssh then only warns and offers the user's own keys instead.
+func (s SSH) check() error {
+	if !userName.MatchString(s.User) {
+		return fmt.Errorf("ssh user %q is not a plain login name", s.User)
+	}
+	if err := firstErr(plainPath("ssh key", s.Key), plainPath("ssh known_hosts", s.KnownHosts)); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(s.Key); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("ssh key %s is not a file", s.Key)
+	}
+	return nil
+}
+
+func (s SSH) options() []string {
+	return []string{"-F", "none", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", s.Key,
+		"-o", "UserKnownHostsFile=" + s.KnownHosts, "-o", "GlobalKnownHostsFile=/dev/null",
+		"-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ConnectTimeout=10",
+		"-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"}
+}
+
+// Argv returns the ssh argv that runs remote on host, quoted so that the
+// remote shell gives it back unchanged. An empty remote is an error: ssh
+// would open a login shell instead.
+func (s SSH) Argv(host netip.Addr, remote []string) ([]string, error) {
+	if len(remote) == 0 {
+		return nil, errors.New("no remote command")
+	}
+	q, err := ShellQuote(remote)
+	if err == nil {
+		err = s.check()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]string{"ssh"}, s.options()...), s.User+"@"+host.String(), "--", q), nil
 }

@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -116,5 +117,56 @@ func TestShellQuoteRoundTrip(t *testing.T) {
 	}
 	if _, err := ShellQuote([]string{"a\x00b"}); err == nil {
 		t.Error("an argument with NUL did not fail")
+	}
+}
+
+// testSSH returns an SSH whose key file exists, in a new directory.
+func testSSH(t *testing.T) SSH {
+	t.Helper()
+	dir := t.TempDir()
+	key := filepath.Join(dir, "id")
+	if err := os.WriteFile(key, []byte("key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return SSH{User: "dravoip", Key: key, KnownHosts: filepath.Join(dir, "known_hosts")}
+}
+
+func TestSSHArgv(t *testing.T) {
+	s := testSSH(t)
+	host := netip.MustParseAddr("10.78.0.21")
+	opts := "-o BatchMode=yes -o IdentitiesOnly=yes -i " + s.Key + " -o UserKnownHostsFile=" + s.KnownHosts + " " +
+		"-o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 " +
+		"-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
+	argv, err := s.Argv(host, []string{"cat", "--", "/var/lib/dravoip/install-done"})
+	if want := "ssh -F none " + opts + " dravoip@10.78.0.21 -- 'cat' '--' '/var/lib/dravoip/install-done'"; err != nil || strings.Join(argv, " ") != want {
+		t.Errorf("Argv = %q, %v\nwant %s", argv, err, want)
+	}
+	if _, err := s.Argv(host, []string{"a\x00"}); err == nil {
+		t.Error("a remote argument with NUL did not fail")
+	}
+	if _, err := s.Argv(host, nil); err == nil {
+		t.Error("no remote command, which would open a login shell, did not fail")
+	}
+	missing, spaced, hosts := s, s, s
+	missing.Key = s.Key + "-missing"
+	spaced.Key = filepath.Join(filepath.Dir(s.Key), "my id")
+	if err := os.WriteFile(spaced.Key, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hosts.KnownHosts = filepath.Join(filepath.Dir(s.Key), "known hosts")
+	for name, bad := range map[string]SSH{"missing key": missing, "key with a space": spaced, "known_hosts with a space": hosts,
+		"key directory":     {User: "dravoip", Key: filepath.Dir(s.Key), KnownHosts: s.KnownHosts},
+		"ProxyCommand user": {User: "-oProxyCommand=touch /tmp/x", Key: s.Key, KnownHosts: s.KnownHosts},
+		"option user":       {User: "-x", Key: s.Key, KnownHosts: s.KnownHosts},
+		"no user":           {Key: s.Key, KnownHosts: s.KnownHosts},
+		"user with a space": {User: "dra voip", Key: s.Key, KnownHosts: s.KnownHosts},
+		"user with a tab":   {User: "dra\tvoip", Key: s.Key, KnownHosts: s.KnownHosts},
+		"user with a host":  {User: "root@10.78.0.1", Key: s.Key, KnownHosts: s.KnownHosts},
+		"user with a colon": {User: "a:b", Key: s.Key, KnownHosts: s.KnownHosts},
+		"uppercase user":    {User: "Root", Key: s.Key, KnownHosts: s.KnownHosts},
+		"user with newline": {User: "dravoip\n", Key: s.Key, KnownHosts: s.KnownHosts}} {
+		if _, err := bad.Argv(host, []string{"true"}); err == nil {
+			t.Errorf("Argv with a %s did not fail", name)
+		}
 	}
 }
