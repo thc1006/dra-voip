@@ -153,3 +153,58 @@ func TestParseGrubDefaultRejects(t *testing.T) {
 		t.Errorf("CRLF grub.cfg: got %+v, %v; want an error about CR", e, err)
 	}
 }
+
+// sfdiskJSON is sfdisk -J output for a raw image whose partition 1 starts
+// after 14 and 15, as in Debian cloud images.
+const sfdiskJSON = `{
+   "partitiontable": {
+      "label": "gpt",
+      "device": "/w/base.raw",
+      "unit": "sectors",
+      "firstlba": 2048,
+      "lastlba": 6291422,
+      "sectorsize": 512,
+      "partitions": [
+         {"node": "/w/base.raw1", "start": 262144, "size": 6027231, "type": "x", "name": ""},
+         {"node": "/w/base.raw14", "start": 2048, "size": 6144, "type": "x"},
+         {"node": "/w/base.raw15", "start": 8192, "size": 253952, "type": "x"}
+      ]
+   }
+}`
+
+func TestParseSfdiskJSON(t *testing.T) {
+	for n, want := range map[int]Partition{1: {262144, 6027231}, 14: {2048, 6144}, 15: {8192, 253952}} {
+		if got, err := ParseSfdiskJSON([]byte(sfdiskJSON), n); err != nil || got != want {
+			t.Errorf("partition %d = %+v, %v; want %+v", n, got, err, want)
+		}
+	}
+	// Partition 1 may end on the last usable sector.
+	last := strings.Replace(sfdiskJSON, `"size": 6027231`, `"size": 6029279`, 1)
+	if got, err := ParseSfdiskJSON([]byte(last), 1); err != nil || got != (Partition{262144, 6029279}) {
+		t.Errorf("partition 1 up to lastlba = %+v, %v", got, err)
+	}
+	loop := strings.NewReplacer(`/w/base.raw"`, `/dev/loop0"`, "/w/base.raw", "/dev/loop0p").Replace(sfdiskJSON)
+	for n, want := range map[int]Partition{1: {262144, 6027231}, 14: {2048, 6144}, 15: {8192, 253952}} {
+		if got, err := ParseSfdiskJSON([]byte(loop), n); err != nil || got != want {
+			t.Errorf("partition %d of a loop device = %+v, %v; want %+v", n, got, err, want)
+		}
+	}
+	for name, js := range map[string]string{
+		"sector size 4096": strings.Replace(sfdiskJSON, `"sectorsize": 512`, `"sectorsize": 4096`, 1),
+		"no sector size":   strings.Replace(sfdiskJSON, `"sectorsize": 512,`, "", 1),
+		"no partition 1":   strings.Replace(sfdiskJSON, `base.raw1"`, `base.raw2"`, 1),
+		"no size":          strings.Replace(sfdiskJSON, `"size": 6027231,`, "", 1),
+		"no start":         strings.Replace(sfdiskJSON, `"start": 262144,`, "", 1),
+		"zero size":        strings.Replace(sfdiskJSON, `"size": 6027231`, `"size": 0`, 1),
+		"two partition 1":  strings.Replace(sfdiskJSON, `base.raw14"`, `base.raw1"`, 1),
+		"negative start":   strings.Replace(sfdiskJSON, `"start": 262144`, `"start": -1`, 1),
+		"no device":        strings.NewReplacer(`"device": "/w/base.raw"`, `"device": ""`, `"node": "/w/base.raw1"`, `"node": "1"`).Replace(sfdiskJSON),
+		"past lastlba":     strings.Replace(sfdiskJSON, `"size": 6027231`, `"size": 6029280`, 1),
+		"no lastlba":       strings.Replace(sfdiskJSON, `"lastlba": 6291422,`, "", 1),
+		"not JSON":         sfdiskJSON[1:],
+	} {
+		if p, err := ParseSfdiskJSON([]byte(js), 1); err == nil {
+			t.Errorf("%s: got %+v", name, p)
+		}
+	}
+}

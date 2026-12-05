@@ -23,11 +23,13 @@ import (
 	"bytes"
 	"crypto/sha512"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -142,4 +144,53 @@ func ParseGrubDefault(cfg []byte) (GrubEntry, error) {
 	}
 	e.Initrd = initrd[0][1]
 	return e, nil
+}
+
+// Partition is a partition's first sector and length in 512 byte sectors.
+type Partition struct {
+	Start, Sectors int64
+}
+
+// ParseSfdiskJSON returns partition n of sfdisk -J output for an image
+// with 512 byte sectors. The partition's node is the device and n, with or
+// without a p between them, and the partition must end by the table's last
+// usable sector.
+func ParseSfdiskJSON(js []byte, n int) (Partition, error) {
+	var d struct {
+		Table struct {
+			Device     string `json:"device"`
+			LastLBA    *int64 `json:"lastlba"`
+			SectorSize int    `json:"sectorsize"`
+			Partitions []struct {
+				Node  string `json:"node"`
+				Start *int64 `json:"start"`
+				Size  *int64 `json:"size"` // in sectors
+			} `json:"partitions"`
+		} `json:"partitiontable"`
+	}
+	if err := json.Unmarshal(js, &d); err != nil {
+		return Partition{}, fmt.Errorf("sfdisk -J: %w", err)
+	}
+	t := d.Table
+	if t.SectorSize != 512 {
+		return Partition{}, fmt.Errorf("sfdisk -J: sector size %d, want 512", t.SectorSize)
+	}
+	num := strconv.Itoa(n)
+	var found []Partition
+	for _, p := range t.Partitions {
+		if t.Device == "" || n <= 0 || (p.Node != t.Device+num && p.Node != t.Device+"p"+num) {
+			continue
+		}
+		if p.Start == nil || p.Size == nil || *p.Start < 0 || *p.Size <= 0 {
+			return Partition{}, fmt.Errorf("sfdisk -J: %s needs a start and a positive size", p.Node)
+		}
+		if t.LastLBA == nil || *p.Size-1 > *t.LastLBA-*p.Start {
+			return Partition{}, fmt.Errorf("sfdisk -J: %s does not end by the last usable sector", p.Node)
+		}
+		found = append(found, Partition{*p.Start, *p.Size})
+	}
+	if len(found) != 1 {
+		return Partition{}, fmt.Errorf("sfdisk -J: %d partitions numbered %d on %q, want 1", len(found), n, t.Device)
+	}
+	return found[0], nil
 }
