@@ -17,7 +17,7 @@
 # Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all]...
 #
 # Builds the G0 images from images/<name>/ one at a time and smoke-tests each
-# in a dravoip-verify-<name> container. Only an image that passes gets the
+# in a dravoip-verify-<attempt> container. Only an image that passes gets the
 # tag localhost/dra-voip/<name>:<tag>. Each attempt logs to its own file,
 # _output/images/<name>.<UTC time>.<random>, renamed with .log when the
 # attempt passes and .failed.log when it fails. Only a passing attempt
@@ -63,7 +63,9 @@ check_shared_inputs() {
   done
 }
 
-# verify NAME ID smoke-tests image ID, built for NAME, without a network.
+# verify NAME ID CTR smoke-tests image ID, built for NAME, without a network
+# in container CTR. CTR is unique to the attempt, so trees that test the same
+# image at once do not collide.
 verify() {
   local cmd
   # shellcheck disable=SC2016 # expanded by the container's shell
@@ -74,7 +76,7 @@ verify() {
     # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
     sipp) cmd='sipp -v | grep -F "SIPp v3.8.0"' ;;
   esac
-  "$runtime" run --rm --name "dravoip-verify-$1" "${limits[@]}" --network none \
+  "$runtime" run --rm --name "$3" "${limits[@]}" --network none \
     "$2" sh -c "$cmd"
 }
 
@@ -227,7 +229,7 @@ build() {
   ) &
   wait "$!"
   id=$(image_id "$(<"$attempt.iid")")
-  (verify "$name" "$id" 2>&1 | tee -a "$attempt" >&2) &
+  (verify "$name" "$id" "dravoip-verify-${attempt##*/}" 2>&1 | tee -a "$attempt" >&2) &
   wait "$!"
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
   "$runtime" tag "$id" "$image"

@@ -50,6 +50,7 @@ root=$tmp/repo
 copy "$root"
 out=$root/_output/images
 export FAKE_STORE=$tmp/tag FAKE_PIDFILE=$tmp/pid FAKE_MARKER=$tmp/marker REAL_MV
+export FAKE_NAMES=$tmp/names
 REAL_MV=$(command -v mv)
 
 # The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
@@ -84,6 +85,15 @@ case $1 in
     done
     ;;
   run)
+    # Like podman, refuses a name a live container already has.
+    while [[ $1 != --name ]]; do shift; done
+    [[ $2 == dravoip-* ]] || exit 98
+    mkdir -p "$FAKE_NAMES"
+    if ! mkdir "$FAKE_NAMES/$2" 2>/dev/null; then
+      echo "the container name \"$2\" is already in use" >&2
+      exit 125
+    fi
+    trap 'rmdir "$FAKE_NAMES/$2"' EXIT
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
     if [[ $FAKE_FAIL == signalrun ]]; then
