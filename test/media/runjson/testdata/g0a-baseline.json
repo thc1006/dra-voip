@@ -11,5 +11,66 @@
   "outcome": {
     "declared": "negative",
     "holds": true
-  }
+  },
+  "commits": {
+    "test": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e",
+    "analyzer": "f872136e7f3fe61f0ffd6a75a5dd2b19df00081cf214e2f9215eec49fa62cf26"
+  },
+  "oracleSHA256": "a59905e6c33d9ba48825f9324438c8fe4e1aa2d822620cf87c7866a5b992a17e",
+  "seed": {
+    "value": 4242,
+    "controls": [
+      "test-order",
+      "call-start-jitter",
+      "tone-phase"
+    ]
+  },
+  "resolved": {
+    "callIDs": [
+      "5d0e81@ua-a"
+    ],
+    "relayPorts": [
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-a",
+        "component": "rtp",
+        "port": 30000
+      },
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-a",
+        "component": "rtcp",
+        "port": 30001
+      },
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-b",
+        "component": "rtp",
+        "port": 30002
+      },
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-b",
+        "component": "rtcp",
+        "port": 30003
+      }
+    ]
+  },
+  "events": {
+    "calls": 1,
+    "ngCommands": 3,
+    "faultInjections": 1
+  },
+  "ngRequests": [
+    {
+      "at": "2026-12-04T15:00:02.5Z",
+      "relay": "relay-1",
+      "command": "offer",
+      "bytes": 412
+    }
+  ]
 }

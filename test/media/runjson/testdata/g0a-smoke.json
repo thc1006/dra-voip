@@ -19,5 +19,36 @@
       "detail": "",
       "error": "pjsua.log has no PJSUA destroyed"
     }
-  ]
+  ],
+  "commits": {
+    "test": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e",
+    "testDirty": true,
+    "analyzer": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e"
+  },
+  "resolved": {
+    "callIDs": [
+      "7f1c2a@ua-a"
+    ],
+    "relayPorts": [
+      {
+        "relay": "relay-1",
+        "callID": "7f1c2a@ua-a",
+        "ua": "ua-a",
+        "component": "rtp",
+        "port": 20144
+      },
+      {
+        "relay": "relay-1",
+        "callID": "7f1c2a@ua-a",
+        "ua": "ua-b",
+        "component": "rtp",
+        "port": 20170
+      }
+    ]
+  },
+  "events": {
+    "calls": 1,
+    "ngCommands": 3,
+    "faultInjections": 0
+  }
 }

@@ -17,5 +17,24 @@
       "observation-requirement/injection-not-observed: no exit of relay-1 was observed"
     ],
     "holds": true
+  },
+  "commits": {
+    "test": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e",
+    "analyzer": "f872136e7f3fe61f0ffd6a75a5dd2b19df00081cf214e2f9215eec49fa62cf26",
+    "lab": "541f8caf7b2fa6e712d2f831ef9fa653fb5810e3afffdd25408ff0964ea9dfa3"
+  },
+  "oracleSHA256": "a59905e6c33d9ba48825f9324438c8fe4e1aa2d822620cf87c7866a5b992a17e",
+  "seed": {
+    "value": 18
+  },
+  "resolved": {
+    "callIDs": [
+      "c40d2e@ua-a"
+    ]
+  },
+  "events": {
+    "calls": 1,
+    "ngCommands": 3,
+    "faultInjections": 0
   }
 }

@@ -35,6 +35,8 @@ var (
 	// A run whose kernel was tainted or whose bridge netfilter changed is
 	// not run again, so neither has a category.
 	rerunCategories = []string{"void-or-invalid", "environment", "maintenance", "t8-pause"}
+	seedControls    = []string{"test-order", "call-start-jitter", "tone-phase"}
+	portComponents  = []string{"rtp", "rtcp"}
 )
 
 // enums maps each enum type to its values.
@@ -45,6 +47,8 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[Cause]():         causes,
 	reflect.TypeFor[Declared]():      declared,
 	reflect.TypeFor[RerunCategory](): rerunCategories,
+	reflect.TypeFor[SeedControl]():   seedControls,
+	reflect.TypeFor[PortComponent](): portComponents,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -95,6 +99,7 @@ func (r Run) Validate() error {
 	c.results(&r)
 	c.item(&r)
 	c.reruns(&r)
+	c.inputs(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -432,5 +437,72 @@ func (c *checker) reruns(r *Run) {
 	}
 	if n["t8-pause"] > 3 {
 		c.add("reruns", "has %d t8-pause reruns, at most 3", n["t8-pause"])
+	}
+}
+
+// media reports whether r is a media run.
+func (r *Run) media() bool { return len(r.Resolved.CallIDs) > 0 }
+
+// unique reports the second of two equal elements.
+func unique[T comparable](c *checker, path string, list []T) {
+	seen := map[T]bool{}
+	for i, v := range list {
+		if dup(seen, v) {
+			c.add(index(path, i), "%v is listed twice", v)
+		}
+	}
+}
+
+// inputs checks the commits, oracle hash, seed and events.
+func (c *checker) inputs(r *Run) {
+	if r.Commits.Lab == "" && (r.Environment == "g0b" || r.Environment == "lab") {
+		c.add("commits.lab", "is required in %s", r.Environment)
+	}
+	switch {
+	case r.Purpose == "smoke" || r.Purpose == "calibration":
+		if r.OracleSHA256 != "" {
+			c.add("oracleSHA256", "is set, but a %s run uses no oracle-v1.json", r.Purpose)
+		}
+	case r.media() && r.OracleSHA256 == "":
+		c.add("oracleSHA256", "is required for a %s media run", r.Purpose)
+	case !r.media() && r.OracleSHA256 != "":
+		c.add("oracleSHA256", "is set, but this is not a media run")
+	}
+	if r.Seed == nil && r.Purpose != "smoke" {
+		c.add("seed", "is required for a %s run", r.Purpose)
+	}
+	if r.Seed != nil {
+		unique(c, "seed.controls", r.Seed.Controls)
+	}
+	unique(c, "resolved.callIDs", r.Resolved.CallIDs)
+	calls := setOf(r.Resolved.CallIDs, func(id string) string { return id })
+	ports := map[[4]string]bool{}
+	for i, p := range r.Resolved.RelayPorts {
+		if p.Port < 1 || p.Port > 65535 {
+			c.add(join(index("resolved.relayPorts", i), "port"), "is %d, want 1 to 65535", p.Port)
+		}
+		if !calls[p.CallID] {
+			c.add(join(index("resolved.relayPorts", i), "callID"), "%q is not in resolved.callIDs", p.CallID)
+		}
+		// Not by port: a relay may give a later call a port it released.
+		if dup(ports, [4]string{p.Relay, p.CallID, p.UA, string(p.Component)}) {
+			c.add(index("resolved.relayPorts", i), "the %s port of %s towards %s for %q is listed twice", p.Component, p.Relay, p.UA, p.CallID)
+		}
+	}
+	if r.Events.Calls != len(r.Resolved.CallIDs) {
+		c.add("events.calls", "is %d, but resolved.callIDs has %d", r.Events.Calls, len(r.Resolved.CallIDs))
+	}
+	for name, n := range map[string]int{"ngCommands": r.Events.NGCommands, "faultInjections": r.Events.FaultInjections} {
+		if n < 0 {
+			c.add(join("events", name), "is negative")
+		}
+	}
+	for i, q := range r.NGRequests {
+		if q.Bytes <= 0 {
+			c.add(join(index("ngRequests", i), "bytes"), "is %d, want a positive size", q.Bytes)
+		}
+		if q.At.Before(r.Start) || q.At.After(r.End) {
+			c.add(join(index("ngRequests", i), "at"), "is not between start and end")
+		}
 	}
 }

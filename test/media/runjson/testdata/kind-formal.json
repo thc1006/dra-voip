@@ -13,5 +13,21 @@
     "reasons": [
       "acceptance-limit/resource-slice: no ResourceSlice within 30 s"
     ]
+  },
+  "commits": {
+    "test": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e",
+    "analyzer": "f872136e7f3fe61f0ffd6a75a5dd2b19df00081cf214e2f9215eec49fa62cf26"
+  },
+  "seed": {
+    "value": 5,
+    "controls": [
+      "test-order"
+    ]
+  },
+  "resolved": {},
+  "events": {
+    "calls": 0,
+    "ngCommands": 0,
+    "faultInjections": 0
   }
 }

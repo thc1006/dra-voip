@@ -274,6 +274,7 @@ func TestOutcome(t *testing.T) {
 // toCalibration turns the smoke fixture into a valid calibration run.
 func toCalibration(r *Run) {
 	r.Purpose, r.Smoke, r.Calibration = "calibration", nil, &Calibration{Included: true}
+	r.Seed = &Seed{Value: 7}
 }
 
 func TestCalibration(t *testing.T) {
@@ -490,4 +491,85 @@ func TestReruns(t *testing.T) {
 			wantErr(t, err, "reruns", "at most 3")
 		}
 	}
+}
+
+func TestCommits(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"test 40", func(r *Run) { r.Commits.Test = Commit(strings.Repeat("a", 40)) }, "commits.test", "match"},
+		{"g0b without lab", func(r *Run) { r.Commits.Lab = "" }, "commits.lab", "required"},
+	})
+	checkChanges(t, "g0a-baseline", []change{{"g0a without lab", func(r *Run) { r.Commits.Lab = "" }, "", ""}})
+}
+
+func TestOracleHash(t *testing.T) {
+	sum := SHA256(strings.Repeat("e", 64))
+	checkChanges(t, "g0a-smoke", []change{
+		{"smoke", func(r *Run) { r.OracleSHA256 = sum }, "oracleSHA256", "smoke"},
+		{"calibration", func(r *Run) { toCalibration(r); r.OracleSHA256 = sum }, "oracleSHA256", "calibration"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"baseline without", func(r *Run) { r.OracleSHA256 = "" }, "oracleSHA256", "required"},
+		{"upper", func(r *Run) { r.OracleSHA256 = SHA256(strings.ToUpper(string(r.OracleSHA256))) }, "oracleSHA256", "match"},
+	})
+	checkChanges(t, "kind-formal", []change{{"kind with", func(r *Run) { r.OracleSHA256 = sum }, "oracleSHA256", "media"}})
+}
+
+func TestSeed(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"baseline without", func(r *Run) { r.Seed = nil }, "seed", "required"},
+		{"call-order", func(r *Run) { r.Seed.Controls = append(r.Seed.Controls, "call-order") }, "seed.controls[3]", "not one of"},
+		{"twice", func(r *Run) { r.Seed.Controls = append(r.Seed.Controls, "tone-phase") }, "seed.controls[3]", "twice"},
+	})
+	checkChanges(t, "g0a-smoke", []change{{"smoke without", func(r *Run) { r.Seed = nil }, "", ""}})
+}
+
+func TestResolved(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"unknown call", func(r *Run) { r.Resolved.RelayPorts[0].CallID = "x" }, "resolved.relayPorts[0].callID", "callIDs"},
+		{"calls", func(r *Run) { r.Events.Calls++ }, "events.calls", "callIDs"},
+		{"same call twice", func(r *Run) {
+			r.Resolved.CallIDs = append(r.Resolved.CallIDs, r.Resolved.CallIDs[0])
+			r.Events.Calls++
+		}, "resolved.callIDs[1]", "twice"},
+		{"negative", func(r *Run) { r.Events.NGCommands = -1 }, "events.ngCommands", "negative"},
+		{"port 0", func(r *Run) { r.Resolved.RelayPorts[0].Port = 0 }, "resolved.relayPorts[0].port", "1 to 65535"},
+		{"port 65536", func(r *Run) { r.Resolved.RelayPorts[0].Port = 65536 }, "resolved.relayPorts[0].port", "1 to 65535"},
+		{"same port twice", func(r *Run) {
+			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, r.Resolved.RelayPorts[1])
+		}, "resolved.relayPorts[4]", "twice"},
+		{"same port with another number", func(r *Run) {
+			p := r.Resolved.RelayPorts[1]
+			p.Port++
+			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, p)
+		}, "resolved.relayPorts[4]", "twice"},
+		{"same call at a second relay", func(r *Run) {
+			p := r.Resolved.RelayPorts[0]
+			p.Relay, p.Port = "relay-2", 40000
+			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, p)
+		}, "", ""},
+		{"port reused by a later call", func(r *Run) {
+			p := r.Resolved.RelayPorts[0]
+			p.CallID = "6e1f92@ua-a"
+			r.Resolved.CallIDs, r.Resolved.RelayPorts, r.Events.Calls = append(r.Resolved.CallIDs, p.CallID), append(r.Resolved.RelayPorts, p), 2
+		}, "", ""},
+		{"RTP ports only", func(r *Run) {
+			r.Resolved.RelayPorts = []RelayPort{r.Resolved.RelayPorts[0], r.Resolved.RelayPorts[2]}
+		}, "", ""},
+		{"sctp", func(r *Run) { r.Resolved.RelayPorts[0].Component = "sctp" }, "resolved.relayPorts[0].component", "not one of"},
+		{"no component", func(r *Run) { r.Resolved.RelayPorts[0].Component = "" }, "resolved.relayPorts[0].component", "required"},
+	})
+	// One fixture has the RTP and RTCP ports towards both UAs, one the RTP ports only.
+	if four, two := len(fixture(t, "g0a-baseline").Resolved.RelayPorts), len(fixture(t, "g0a-smoke").Resolved.RelayPorts); four != 4 || two != 2 {
+		t.Errorf("g0a-baseline has %d relay ports and g0a-smoke %d", four, two)
+	}
+}
+
+func TestNGRequests(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"0 bytes", func(r *Run) { r.NGRequests[0].Bytes = 0 }, "ngRequests[0].bytes", "positive"},
+		{"before start", func(r *Run) { r.NGRequests[0].At = r.Start.Add(-1) }, "ngRequests[0].at", "between"},
+		{"after end", func(r *Run) { r.NGRequests[0].At = r.End.Add(1) }, "ngRequests[0].at", "between"},
+		{"at end", func(r *Run) { r.NGRequests[0].At = r.End }, "", ""},
+		{"at start", func(r *Run) { r.NGRequests[0].At = r.Start }, "", ""},
+	})
 }

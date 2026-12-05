@@ -121,6 +121,62 @@ type Rerun struct {
 	Reasons  []Reason      `json:"reasons,omitempty"`
 }
 
+// Commits are the commits a run used.
+type Commits struct {
+	// Test is the commit the test ran from; on a pull request, its head.
+	Test Commit `json:"test"`
+	// TestDirty is set if the worktree had uncommitted changes.
+	TestDirty bool   `json:"testDirty,omitzero"`
+	Analyzer  Commit `json:"analyzer"`
+	// Lab is the commit the lab was built from.
+	Lab Commit `json:"lab,omitempty"`
+}
+
+// SeedControl is something the seed decides.
+type SeedControl string
+
+// Seed is the seed of a run and what it decides.
+type Seed struct {
+	Value    uint64        `json:"value"`
+	Controls []SeedControl `json:"controls,omitempty"`
+}
+
+// Resolved is what the seed does not decide: Call-IDs and relay ports.
+type Resolved struct {
+	CallIDs    []string    `json:"callIDs,omitempty"`
+	RelayPorts []RelayPort `json:"relayPorts,omitempty"`
+}
+
+// PortComponent is what a relay port carries, RTP or RTCP.
+type PortComponent string
+
+// RelayPort is a port a relay chose for a call. A relay takes an RTP and
+// an RTCP port towards each UA of the call, so UA names the UA the port
+// faces. A run may list the RTP ports only.
+type RelayPort struct {
+	Relay     string        `json:"relay"`
+	CallID    string        `json:"callID"`
+	UA        string        `json:"ua"`
+	Component PortComponent `json:"component"`
+	Port      int           `json:"port"`
+}
+
+// Events counts the events of a run.
+type Events struct {
+	Calls           int `json:"calls"`
+	NGCommands      int `json:"ngCommands"`
+	FaultInjections int `json:"faultInjections"`
+}
+
+// NGRequest is an NG request Kamailio sent, as captured. Bytes counts
+// the cookie and the bencoded body.
+type NGRequest struct {
+	At      time.Time `json:"at"`
+	Relay   string    `json:"relay"`
+	Command string    `json:"command"`
+	Bytes   int       `json:"bytes"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -147,6 +203,15 @@ type Run struct {
 
 	// Reruns are the earlier runs this one replaces.
 	Reruns []Rerun `json:"reruns,omitempty"`
+
+	Commits Commits `json:"commits"`
+	// OracleSHA256 is the hash of oracle-v1.json, set for the media runs
+	// that use it.
+	OracleSHA256 SHA256      `json:"oracleSHA256,omitempty"`
+	Seed         *Seed       `json:"seed,omitempty"`
+	Resolved     Resolved    `json:"resolved"`
+	Events       Events      `json:"events"`
+	NGRequests   []NGRequest `json:"ngRequests,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

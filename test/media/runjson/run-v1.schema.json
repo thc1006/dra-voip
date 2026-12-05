@@ -5,7 +5,7 @@
   "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end"],
+  "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events"],
   "properties": {
     "schemaVersion": {"const": 1},
     "caseID": {"type": "string"},
@@ -21,11 +21,19 @@
     "outcome": {"anyOf": [{"$ref": "#/$defs/Outcome"}, {"type": "null"}], "description": "Only for baseline and robustness runs."},
     "calibration": {"anyOf": [{"$ref": "#/$defs/Calibration"}, {"type": "null"}], "description": "Only for calibration runs."},
     "smoke": {"type": "array", "items": {"$ref": "#/$defs/SmokeCheck"}, "description": "Only for smoke runs, starting with the check called run."},
-    "reruns": {"type": "array", "items": {"$ref": "#/$defs/Rerun"}, "description": "The earlier runs this one replaces."}
+    "reruns": {"type": "array", "items": {"$ref": "#/$defs/Rerun"}, "description": "The earlier runs this one replaces."},
+    "commits": {"$ref": "#/$defs/Commits"},
+    "oracleSHA256": {"$ref": "#/$defs/SHA256", "description": "The hash of oracle-v1.json, for the media runs that use it."},
+    "seed": {"anyOf": [{"$ref": "#/$defs/Seed"}, {"type": "null"}]},
+    "resolved": {"$ref": "#/$defs/Resolved"},
+    "events": {"$ref": "#/$defs/Events"},
+    "ngRequests": {"type": "array", "items": {"$ref": "#/$defs/NGRequest"}}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
     "Time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$", "description": "RFC 3339 in UTC, ending in Z."},
+    "SHA256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "Commit": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "A commit of this repository, whose object names are SHA-256."},
     "Purpose": {"enum": ["smoke", "calibration", "baseline", "robustness", "formal"]},
     "Environment": {"enum": ["g0a-podman", "g0a-docker", "g0b", "lab", "kind"]},
     "Verdict": {
@@ -73,6 +81,54 @@
       }
     },
     "RerunCategory": {"enum": ["void-or-invalid", "environment", "maintenance", "t8-pause"]},
+    "Commits": {
+      "type": "object", "additionalProperties": false, "required": ["test", "analyzer"],
+      "properties": {
+        "test": {"$ref": "#/$defs/Commit", "description": "The commit the test ran from; on a pull request, its head."},
+        "testDirty": {"type": "boolean"},
+        "analyzer": {"$ref": "#/$defs/Commit"},
+        "lab": {"$ref": "#/$defs/Commit", "description": "The commit the lab was built from."}
+      }
+    },
+    "Seed": {
+      "type": "object", "additionalProperties": false, "required": ["value"],
+      "properties": {
+        "value": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "controls": {"type": "array", "items": {"$ref": "#/$defs/SeedControl"}}
+      }
+    },
+    "SeedControl": {"enum": ["test-order", "call-start-jitter", "tone-phase"]},
+    "Resolved": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "callIDs": {"type": "array", "items": {"type": "string"}},
+        "relayPorts": {"type": "array", "items": {"$ref": "#/$defs/RelayPort"}}
+      }
+    },
+    "RelayPort": {
+      "type": "object", "additionalProperties": false, "required": ["relay", "callID", "ua", "component", "port"],
+      "properties": {
+        "relay": {"type": "string"},
+        "callID": {"type": "string"},
+        "ua": {"type": "string", "description": "The UA the port faces."},
+        "component": {"$ref": "#/$defs/PortComponent"},
+        "port": {"type": "integer"}
+      }
+    },
+    "PortComponent": {"enum": ["rtp", "rtcp"]},
+    "Events": {
+      "type": "object", "additionalProperties": false, "required": ["calls", "ngCommands", "faultInjections"],
+      "properties": {"calls": {"type": "integer"}, "ngCommands": {"type": "integer"}, "faultInjections": {"type": "integer"}}
+    },
+    "NGRequest": {
+      "type": "object", "additionalProperties": false, "required": ["at", "relay", "command", "bytes"],
+      "properties": {
+        "at": {"$ref": "#/$defs/Time"},
+        "relay": {"type": "string"},
+        "command": {"type": "string"},
+        "bytes": {"type": "integer", "description": "Size in bytes of the cookie and the bencoded body."}
+      }
+    },
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {
       "type": "string",
