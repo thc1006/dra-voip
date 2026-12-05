@@ -18,6 +18,8 @@ package lab
 
 import (
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -35,8 +37,26 @@ func sudoTable() string {
 	})
 }
 
+// stateFile makes a regular file in a new state directory.
+func stateFile(t *testing.T) (state, file string) {
+	t.Helper()
+	state = t.TempDir()
+	file = filepath.Join(state, "work", "cp.qcow2")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return state, file
+}
+
 func TestSudoAllowed(t *testing.T) {
-	state := t.TempDir()
+	state, src := stateFile(t)
+	boot := filepath.Join(state, "work", "vmlinuz")
+	if err := os.WriteFile(boot, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	calls := []SudoCall{
 		call("nft -j list table bridge dravoip_lab"),
 		call("nft -s list table bridge dravoip_lab"),
@@ -68,6 +88,10 @@ func TestSudoAllowed(t *testing.T) {
 		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),
 		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(sudoTable())},
+		call("install -m 0600 -o root -g root " + src + " " + img + "/cp.qcow2"),
+		call("install -m 0600 -o root -g root " + src + " " + img + "/ua-1-seed.iso"),
+		call("install -m 0644 -o root -g root " + boot + " " + img + "/boot/vmlinuz-6.12.118+deb13-cloud-amd64"),
+		call("install -m 0644 -o root -g root " + boot + " " + img + "/boot/initrd.img-6.12.118+deb13-cloud-amd64"),
 		call("ls -1A -- " + img),
 		call("ls -1A -- " + img + "/boot"),
 		call("journalctl -n 1 -o json --output-fields=_BOOT_ID"),
@@ -149,5 +173,53 @@ func TestSudoRefused(t *testing.T) {
 		if got, err := Sudo(c, state); err == nil {
 			t.Errorf("%q was allowed as %q", c.Argv, got.Argv)
 		}
+	}
+}
+
+func TestSudoInstall(t *testing.T) {
+	state, src := stateFile(t)
+	dst := img + "/cp.qcow2"
+	install := func(mode, src, dst string) SudoCall {
+		return SudoCall{Argv: []string{"install", "-m", mode, "-o", "root", "-g", "root", src, dst}}
+	}
+	link := filepath.Join(state, "work", "link.qcow2")
+	if err := os.Symlink(src, link); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(state, "linked")
+	if err := os.Symlink(filepath.Join(state, "work"), linkDir); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "cp.qcow2")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]SudoCall{
+		"0644 disk":        install("0644", src, dst),
+		"0644 seed":        install("0644", src, img+"/cp-seed.iso"),
+		"0600 kernel":      install("0600", src, img+"/boot/vmlinuz-6.12.118+deb13-cloud-amd64"),
+		"destination out":  install("0600", src, "/var/lib/libvirt/images/cp.qcow2"),
+		"serial log":       install("0600", src, img+"/cp-serial.log"),
+		"source out":       install("0600", other, dst),
+		"source symlink":   install("0600", link, dst),
+		"parent symlink":   install("0600", filepath.Join(linkDir, "cp.qcow2"), dst),
+		"source directory": install("0600", filepath.Join(state, "work"), dst),
+		"missing source":   install("0600", filepath.Join(state, "work", "none"), dst),
+		"relative state":   {Argv: install("0600", src, dst).Argv},
+		"no -o root":       {Argv: []string{"install", "-m", "0600", "-o", "nobody", "-g", "root", src, dst}},
+	} {
+		dir := state
+		if name == "relative state" {
+			dir = "state"
+		}
+		if got, err := Sudo(c, dir); err == nil {
+			t.Errorf("%s: %q was allowed as %q", name, c.Argv, got.Argv)
+		}
+	}
+	saved := fileUID
+	defer func() { fileUID = saved }()
+	fileUID = func(os.FileInfo) uint32 { return 0 }
+	if _, err := Sudo(install("0600", src, dst), state); err == nil || !strings.Contains(err.Error(), "uid 0") {
+		t.Errorf("a source owned by root: %v", err)
 	}
 }

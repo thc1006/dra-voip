@@ -23,10 +23,12 @@ package lab
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // SudoCall is a command to run as root on the lab host.
@@ -139,6 +141,8 @@ func allowed(c SudoCall, stateDir string) error {
 		return LintTable(string(c.Stdin), labTaps())
 	case n == 5 && a[0] == "install" && a[1] == "-d" && a[2] == "-m" && a[3] == "0711" && labDir(a[4]):
 		return nil
+	case n == 9 && a[0] == "install" && a[1] == "-m" && slices.Equal(a[3:7], []string{"-o", "root", "-g", "root"}):
+		return installFile(a[2], a[7], a[8], stateDir)
 	case n == 4 && slices.Equal(a[:3], []string{"ls", "-1A", "--"}) && labDir(a[3]):
 		return nil
 	case n == 4 && slices.Equal(a[:3], []string{"rm", "-f", "--"}) && labFile(a[3]) != "":
@@ -171,6 +175,39 @@ func labTaps() []string {
 		taps = append(taps, MediaTap(vm))
 	}
 	return taps
+}
+
+// fileUID returns the owner of a file; tests replace it.
+var fileUID = func(fi os.FileInfo) uint32 { return fi.Sys().(*syscall.Stat_t).Uid }
+
+// installFile allows install -m MODE -o root -g root SRC DST. The mode is
+// fixed by the class of DST: 0644 for the Debian boot files, 0600 for disks
+// and seeds, which hold cluster certificates and host keys. SRC must be a
+// regular file of the caller's under stateDir, reached without symlinks;
+// otherwise a -state of / would let it copy a file only root can read.
+func installFile(mode, src, dst, stateDir string) error {
+	switch class := labFile(dst); {
+	case class == "boot" && mode == "0644", (class == "disk" || class == "seed") && mode == "0600":
+	default:
+		return fmt.Errorf("install mode %s does not fit %s", mode, dst)
+	}
+	if _, ok := under(stateDir, src); !ok || !filepath.IsAbs(stateDir) || stateDir != filepath.Clean(stateDir) {
+		return fmt.Errorf("install source %s is not under %s", src, stateDir)
+	}
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("install source %s is not a regular file", src)
+	}
+	if real, err := filepath.EvalSymlinks(src); err != nil || real != src {
+		return fmt.Errorf("install source %s is reached through a symlink", src)
+	}
+	if uid := fileUID(fi); uid != uint32(os.Getuid()) {
+		return fmt.Errorf("install source %s belongs to uid %d, not %d", src, uid, os.Getuid())
+	}
+	return nil
 }
 
 // journal reports whether a is one of the four journalctl shapes: the
