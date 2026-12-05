@@ -39,7 +39,8 @@ type TableConfig struct {
 
 // LabTable returns an nft -f script that replaces table bridge dravoip_lab
 // and no other table. Rules match taps by name, since iif and oif bind the
-// ifindex at load time and a recreated tap gets a new one.
+// ifindex at load time and a recreated tap gets a new one. It does not
+// check its input: LintTable rejects bad names and addresses.
 func LabTable(c TableConfig) string {
 	var b strings.Builder
 	b.WriteString("table bridge dravoip_lab {}\ndelete table bridge dravoip_lab\n")
@@ -56,22 +57,37 @@ func LabTable(c TableConfig) string {
 	return b.String()
 }
 
+// Taps returns the names LabTable matches, for LintTable.
+func (c TableConfig) Taps() []string {
+	taps := []string{c.ProbeTap}
+	for _, t := range c.UATaps {
+		taps = append(taps, t.Name)
+	}
+	return taps
+}
+
 // ruleWords are the words LabTable's rules use after the tap.
 var ruleWords = []string{"ether", "type", "arp", "ip", "saddr", "counter", "packets", "bytes", "comment", "accept", "drop"}
 
-// LintTable rejects nft text that could act on anything but taps. It
-// allows only table bridge dravoip_lab, alone or after add, create, delete
-// or flush; chains in it with the line type filter hook prerouting or
-// postrouting priority 0, and policy accept; and rules that start with
-// iifname or oifname and one of taps, never use both, and then use only
-// ether type, arp or ip saddr, counter with its packets and bytes,
-// comment, accept and drop, so that nothing such as set, log, queue, dup,
-// fwd, notrack, ct or a jump can rewrite frames or reach other bridges.
-// Outside quotes every word must be lowercase letters, digits and _, a
-// decimal or 0x number, or an IPv4 address. It does not check that the
-// table is loaded or that LabTable's anti-spoofing rules are there: an
-// empty text passes, and so does a rule that accepts all from a tap.
+// LintTable rejects nft text that could act on anything but taps, each 1
+// to 15 lowercase letters, digits or hyphens. It allows only table bridge
+// dravoip_lab, alone or after add, create, delete or flush; chains in it
+// with the line type filter hook prerouting or postrouting priority 0, and
+// policy accept; and rules that start with iifname or oifname and one of
+// taps, never use both, and then use only ether type, arp or ip saddr with
+// an IPv4 address, counter with its packets and bytes, comment, accept
+// and drop, so that nothing such as set, log, queue, dup, fwd, notrack, ct
+// or a jump can rewrite frames or reach other bridges. Outside quotes
+// every word must be lowercase letters, digits and _, a decimal or 0x
+// number, or an IPv4 address. It does not check that the table is loaded
+// or that LabTable's anti-spoofing rules are there: an empty text passes,
+// and so does a rule that accepts all from a tap.
 func LintTable(text string, taps []string) error {
+	for _, t := range taps {
+		if len(t) == 0 || len(t) > 15 || !allBytes(t, func(c byte) bool { return isLower(c) || isDigit(c) || c == '-' }) {
+			return fmt.Errorf("tap %q is not 1 to 15 lowercase letters, digits or hyphens", t)
+		}
+	}
 	toks, err := lexNFT(text)
 	if err != nil {
 		return err
@@ -194,6 +210,15 @@ func lintStatement(s []string, depth int, ch *lintChain, taps []string) error {
 		case t[0] >= 'a' && t[0] <= 'z' || t[0] == '_':
 			if !slices.Contains(ruleWords, t) {
 				return fmt.Errorf("%s is not used by LabTable", t)
+			}
+		}
+		if s[i] == "saddr" {
+			rest := slices.Concat(s[i+1:], []string{""}) // "" for a missing address
+			if rest[0] == "ip" {
+				rest = rest[1:] // arp saddr ip
+			}
+			if a, err := netip.ParseAddr(rest[0]); err != nil || !a.Is4() {
+				return errors.New("saddr needs an IPv4 address")
 			}
 		}
 	}

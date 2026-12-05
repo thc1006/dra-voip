@@ -17,7 +17,11 @@ limitations under the License.
 package lab
 
 import (
+	"math/rand/v2"
 	"net/netip"
+	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -70,7 +74,10 @@ func TestLabTable(t *testing.T) {
 var testTaps = []string{"lm-ua-1", "lm-ua-2", "lm-probe"}
 
 func TestLabTableLints(t *testing.T) {
-	if err := LintTable(LabTable(labConfig), []string{"lm-probe", "lm-ua-1", "lm-ua-2"}); err != nil {
+	if got, want := labConfig.Taps(), []string{"lm-probe", "lm-ua-1", "lm-ua-2"}; !slices.Equal(got, want) {
+		t.Errorf("Taps = %q; want %q", got, want)
+	}
+	if err := LintTable(LabTable(labConfig), labConfig.Taps()); err != nil {
 		t.Errorf("LintTable(LabTable) = %v", err)
 	}
 }
@@ -247,5 +254,79 @@ func TestLintAccepts(t *testing.T) {
 		if err := LintTable(text, testTaps); err != nil {
 			t.Errorf("%s: LintTable = %v; want nil", name, err)
 		}
+	}
+}
+
+func TestLintTapsAndSources(t *testing.T) {
+	for _, tap := range []string{"LM-UA-1", "lm-ua-1234567890", "", "lm_ua_1", "lm.ua.1", `a"b`} {
+		if err := LintTable(labText(`iifname "lm-ua-1" accept`, ""), []string{"lm-ua-1", tap}); err == nil {
+			t.Errorf("tap %q: LintTable = nil; want an error", tap)
+		}
+	}
+	for name, rule := range map[string]string{
+		"source prefix":             `iifname "lm-ua-1" ip saddr 192.0.2.0/24 accept`,
+		"ARP source prefix":         `iifname "lm-ua-1" arp saddr ip 192.0.2.0/24 accept`,
+		"source without an address": `iifname "lm-ua-1" ip saddr`,
+		"source word":               `iifname "lm-ua-1" ip saddr counter accept`,
+	} {
+		if err := LintTable(labText(rule, ""), testTaps); err == nil {
+			t.Errorf("%s: LintTable = nil; want an error", name)
+		}
+	}
+}
+
+func TestLabTableBadInput(t *testing.T) {
+	ip := netip.MustParseAddr("192.0.2.11")
+	for name, c := range map[string]TableConfig{
+		"quote in tap":  {UATaps: []Tap{{Name: `a"b`, IP: ip}}, ProbeTap: "lm-probe"},
+		"uppercase tap": {UATaps: []Tap{{Name: "LM-UA-1", IP: ip}}, ProbeTap: "lm-probe"},
+		"long tap":      {UATaps: []Tap{{Name: "lm-ua-1234567890", IP: ip}}, ProbeTap: "lm-probe"},
+		"non-ASCII tap": {UATaps: []Tap{{Name: "lm-ü", IP: ip}}, ProbeTap: "lm-probe"},
+		"IPv6 address":  {UATaps: []Tap{{Name: "lm-ua-1", IP: netip.MustParseAddr("2001:db8::1")}}, ProbeTap: "lm-probe"},
+		"zero address":  {UATaps: []Tap{{Name: "lm-ua-1"}}, ProbeTap: "lm-probe"},
+		"no probe tap":  {UATaps: []Tap{{Name: "lm-ua-1", IP: ip}}},
+		"bad probe tap": {UATaps: []Tap{{Name: "lm-ua-1", IP: ip}}, ProbeTap: "lm probe"},
+	} {
+		if err := LintTable(LabTable(c), c.Taps()); err == nil {
+			t.Errorf("%s: LintTable(LabTable) = nil; want an error", name)
+		}
+	}
+}
+
+// TestLabTableRandom checks that the lint passes every table LabTable
+// writes for valid taps, including taps named like nft keywords: 200000
+// tables from fixed seeds, or 20000 under the race detector.
+func TestLabTableRandom(t *testing.T) {
+	n := 25000
+	if bi, ok := debug.ReadBuildInfo(); ok && slices.Contains(bi.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
+		n = 2500
+	}
+	keywords := []string{"ct", "drop", "accept", "iifname", "oifname", "hook", "policy", "table", "set", "0", "-", "---------------"}
+	for shard := range 8 {
+		t.Run(strconv.Itoa(shard), func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(1, uint64(shard)))
+			name := func() string {
+				if rng.IntN(8) == 0 {
+					return keywords[rng.IntN(len(keywords))]
+				}
+				const chars = "abcdefghijklmnopqrstuvwxyz0123456789-"
+				b := make([]byte, 1+rng.IntN(15))
+				for i := range b {
+					b[i] = chars[rng.IntN(len(chars))]
+				}
+				return string(b)
+			}
+			for range n {
+				c := TableConfig{ProbeTap: name()}
+				for range rng.IntN(7) {
+					ip := netip.AddrFrom4([4]byte{byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256)), byte(rng.IntN(256))})
+					c.UATaps = append(c.UATaps, Tap{Name: name(), IP: ip})
+				}
+				if err := LintTable(LabTable(c), c.Taps()); err != nil {
+					t.Fatalf("%+v: %v", c, err)
+				}
+			}
+		})
 	}
 }
