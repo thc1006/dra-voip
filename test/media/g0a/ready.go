@@ -27,33 +27,50 @@ import (
 
 const pollEvery = 200 * time.Millisecond
 
-// quitWait bounds how long a UA may take to exit after q; a variable for tests.
+// quitWait bounds how long a UA may take to take q and exit; a variable for
+// tests.
 var quitWait = 60 * time.Second
 
-// poll calls try until it returns true or an error, or timeout passes.
-func poll(ctx context.Context, timeout time.Duration, try func() (bool, error)) error {
-	deadline := time.Now().Add(timeout)
+// poll calls try until it returns true or an error, or timeout passes. try
+// gets a context that ends then, so that a stuck call ends too, and a true
+// it returns after that does not count. The error says whether the timeout
+// or ctx ended the wait.
+func poll(ctx context.Context, timeout time.Duration, try func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, fmt.Errorf("not within %v", timeout))
+	defer cancel()
 	for {
-		if ok, err := try(); ok || err != nil {
-			return err
+		ok, err := try(ctx)
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("not within %v", timeout)
+		if ok || err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
 		case <-time.After(pollEvery):
 		}
 	}
 }
 
+// cut adds why ctx ended, a step's timeout or the run's cancel, to the
+// error of a call it cut short.
+func cut(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", context.Cause(ctx), err)
+	}
+	return err
+}
+
 // waitLog waits for want in a container's log.
 func waitLog(ctx context.Context, rt *containers.Runtime, name, want string, timeout time.Duration) error {
 	var log []byte
-	err := poll(ctx, timeout, func() (bool, error) {
-		var err error
-		log, err = rt.Logs(ctx, name)
+	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
+		l, err := rt.Logs(ctx, name)
+		if err == nil {
+			log = l
+		}
 		return strings.Contains(string(log), want), err
 	})
 	if err != nil {
@@ -68,10 +85,12 @@ func lastLines(s string, n int) string {
 }
 
 // waitUA waits for pjsua's menu prompt, then checks that pjsua is alive:
-// pjsua exits 0 even when it fails to initialize.
+// pjsua exits 0 even when it fails to initialize. Both are within timeout.
 func waitUA(ctx context.Context, rt *containers.Runtime, name string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, fmt.Errorf("not within %v", timeout))
+	defer cancel()
 	var last error
-	err := poll(ctx, timeout, func() (bool, error) {
+	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
 		last = rt.Exec(ctx, name, "grep", "-qF", ">>> ", "/run/pjsua/stdout.log")
 		return last == nil, nil
 	})
@@ -79,22 +98,22 @@ func waitUA(ctx context.Context, rt *containers.Runtime, name string, timeout ti
 		return fmt.Errorf("%s: no pjsua menu prompt: %w; last check: %v", name, err, last)
 	}
 	if err := rt.Exec(ctx, name, "sh", "-c", `kill -0 "$(cat /run/pjsua/pjsua.pid)"`); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("%s: kill -0 check: %w", name, cut(ctx, err))
+		}
 		return fmt.Errorf("%s: pjsua is not running: %w", name, err)
 	}
 	return nil
 }
 
 // quitUA sends q to pjsua, so it writes the WAV lengths, and returns the
-// container's exit code.
+// container's exit code. Both are within quitWait.
 func quitUA(ctx context.Context, rt *containers.Runtime, name string) (int, error) {
-	if err := rt.Exec(ctx, name, "sh", "-c", `printf "q\n" > /run/pjsua/stdin`); err != nil {
-		return 0, fmt.Errorf("%s: cannot send q: %w", name, err)
-	}
-	ctx, cancel := context.WithTimeoutCause(ctx, quitWait, fmt.Errorf("%s did not exit within %v of q", name, quitWait))
+	ctx, cancel := context.WithTimeoutCause(ctx, quitWait, fmt.Errorf("%s did not quit within %v", name, quitWait))
 	defer cancel()
-	code, err := rt.Wait(ctx, name)
-	if err != nil && ctx.Err() != nil {
-		err = fmt.Errorf("%w: %w", context.Cause(ctx), err)
+	if err := rt.Exec(ctx, name, "sh", "-c", `printf "q\n" > /run/pjsua/stdin`); err != nil {
+		return 0, fmt.Errorf("%s: cannot send q: %w", name, cut(ctx, err))
 	}
-	return code, err
+	code, err := rt.Wait(ctx, name)
+	return code, cut(ctx, err)
 }

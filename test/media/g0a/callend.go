@@ -43,7 +43,7 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeou
 	var callID string
 	var inviteCSeq uint32
 	byes := map[uint32]bool{}
-	err := poll(ctx, timeout, func() (bool, error) {
+	err := poll(ctx, timeout, func(context.Context) (bool, error) {
 		udps, _, n, err := readUDPFrom(pcap, next)
 		if errors.Is(err, capture.ErrNoDataYet) {
 			return false, nil

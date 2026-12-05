@@ -201,6 +201,16 @@ func TestRunM01UAExit(t *testing.T) {
 	}
 }
 
+func TestRunM01StepHangs(t *testing.T) {
+	f := m01Host(t).hang("exec dravoip-g0a-ua-b grep")
+	ok, err := within(10*time.Second, func() error { return runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01) })
+	if !ok {
+		t.Fatal("runM01 still waits")
+	}
+	wantErr(t, err, "dravoip-g0a-ua-b", "not within 1s")
+	callsInOrder(t, f.calls(), "killed: exec dravoip-g0a-ua-b grep", "capture stop", "rm -f", "network rm dravoip-g0a")
+}
+
 func TestRunM01LostLog(t *testing.T) {
 	dir := runDir(t)
 	f := m01Host(t).on("network create", func([]string) (string, string, error) {
