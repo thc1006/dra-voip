@@ -120,7 +120,7 @@ func Parse(b []byte) (Message, error) {
 	if len(cseq) != 2 || !isToken(cseq[1]) {
 		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
 	}
-	n, err := strconv.ParseUint(cseq[0], 10, 32)
+	n, err := strconv.ParseUint(cseq[0], 10, 31) // below 2**31, RFC 3261 section 8.1.1.5
 	if err != nil {
 		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
 	}

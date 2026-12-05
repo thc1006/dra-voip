@@ -359,3 +359,23 @@ func TestTagQuotedParams(t *testing.T) {
 		}
 	}
 }
+
+// RFC 3261 section 8.1.1.5: the CSeq number is below 2**31.
+func TestCSeqRange(t *testing.T) {
+	for _, c := range []struct {
+		v  string
+		ok bool
+	}{
+		{"0 BYE", true},
+		{"2147483647 BYE", true},
+		{"2147483647\tBYE", true},
+		{"2147483648 BYE", false},
+		{"4294967295 BYE", false},
+		{"4294967296 BYE", false},
+	} {
+		m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: " + c.v}, ""))
+		if (err == nil) != c.ok {
+			t.Errorf("CSeq %q: got %d, %v; want ok %v", c.v, m.CSeqNum, err, c.ok)
+		}
+	}
+}
