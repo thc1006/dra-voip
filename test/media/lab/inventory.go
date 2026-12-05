@@ -17,6 +17,7 @@ limitations under the License.
 package lab
 
 import (
+	"fmt"
 	"net/netip"
 )
 
@@ -69,4 +70,14 @@ func G0b() Lab {
 		MediaPrefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 77, 0, 0}), 24),
 		MgmtGateway: mgmt(1),
 	}
+}
+
+// VM returns the VM with the given name.
+func (l Lab) VM(name string) (VM, error) {
+	for _, v := range l.VMs {
+		if v.Name == name {
+			return v, nil
+		}
+	}
+	return VM{}, fmt.Errorf("no lab VM %q", name)
 }

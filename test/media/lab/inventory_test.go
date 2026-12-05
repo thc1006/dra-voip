@@ -44,6 +44,12 @@ func TestG0bInventory(t *testing.T) {
 		l.MgmtGateway != netip.MustParseAddr("10.78.0.1") {
 		t.Errorf("networks %v %v gateway %v", l.MgmtPrefix, l.MediaPrefix, l.MgmtGateway)
 	}
+	if v, err := l.VM("ua-2"); err != nil || v.Name != "ua-2" {
+		t.Errorf(`VM("ua-2") = %s, %v`, v.Name, err)
+	}
+	if _, err := l.VM("worker-c"); err == nil {
+		t.Error(`VM("worker-c") did not fail`)
+	}
 }
 
 func TestG0bTotals(t *testing.T) {
