@@ -17,11 +17,14 @@ limitations under the License.
 package lab
 
 import (
+	"bytes"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	labfiles "github.com/thc1006/dra-voip/hack/lab"
 )
 
 func TestDefaultVersions(t *testing.T) {
@@ -88,4 +91,20 @@ func TestEnvSorted(t *testing.T) {
 	if !slices.Equal(keys, want) || !slices.IsSorted(keys) {
 		t.Errorf("Env() keys = %q, want %q", keys, want)
 	}
+}
+
+func TestEmptyLibvirtTable(t *testing.T) {
+	b, err := labfiles.EmptyLibvirtTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for l := range bytes.Lines(b) {
+		if s := strings.TrimSpace(string(l)); s != "" && !strings.HasPrefix(s, "#") {
+			if s != "table ip libvirt_network {" {
+				t.Errorf("first rule line %q", s)
+			}
+			return
+		}
+	}
+	t.Error("no rule line")
 }
