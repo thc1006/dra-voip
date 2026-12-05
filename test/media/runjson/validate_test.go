@@ -1286,3 +1286,79 @@ func TestBridgeNetfilterChanged(t *testing.T) {
 		}, "", ""},
 	})
 }
+
+// TestValidateScales grows a list to tens of thousands of entries, which a
+// run.json of a few MiB can hold, and fails if Validate scans the list once
+// per entry: that takes seconds to minutes where one pass takes a fraction
+// of a second.
+func TestValidateScales(t *testing.T) {
+	call := func(r *Run, i int) string {
+		id := fmt.Sprintf("call-%d@ua-a", i)
+		r.Resolved.CallIDs, r.Events.Calls = append(r.Resolved.CallIDs, id), r.Events.Calls+1
+		return id
+	}
+	for _, tc := range []struct {
+		name, base string
+		n          int
+		grow       func(r *Run, i int)
+	}{
+		{"callIDs and relayPorts", "g0b-baseline", 100000, func(r *Run, i int) {
+			p := r.Resolved.RelayPorts[0]
+			p.CallID = call(r, i)
+			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, p)
+		}},
+		{"otherSSRCs", "g0b-baseline", 100000, func(r *Run, i int) {
+			d := &r.Directions[0]
+			d.OtherSSRCs = append(d.OtherSSRCs, OtherSSRC{uint32(i), 1, []Leg{"senderToRelay"}})
+		}},
+		{"smoke checks", "g0a-smoke", 100000, func(r *Run, i int) {
+			r.Smoke = append(r.Smoke, SmokeCheck{Name: fmt.Sprintf("check-%d", i), OK: true})
+		}},
+		{"files", "g0b-baseline", 40000, func(r *Run, i int) {
+			f := r.Files[0]
+			f.ID, f.Path = ID(fmt.Sprintf("file-%d", i)), RelPath(fmt.Sprintf("more/%d.wav", i))
+			r.Files = append(r.Files, f)
+		}},
+		{"relays and ngRequests", "g0a-baseline", 30000, func(r *Run, i int) {
+			p, q := r.Relays[0], r.NGRequests[0]
+			p.Name = Name(fmt.Sprintf("relay-%d", i+10))
+			q.Relay = string(p.Name)
+			r.Relays, r.NGRequests = append(r.Relays, p), append(r.NGRequests, q)
+		}},
+		{"reasons", "g0b-t3-no-stop", 20000, func(r *Run, i int) {
+			reason := Reason(fmt.Sprintf("declared-limit/limit-%d: reached", i))
+			r.Outcome.DeclaredReasons, r.Outcome.Reasons = append(r.Outcome.DeclaredReasons, reason), append(r.Outcome.Reasons, reason)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			timeOf := func(n int) time.Duration {
+				r := fixture(t, tc.base)
+				for i := range n {
+					tc.grow(&r, i)
+				}
+				start := time.Now()
+				err := r.Validate()
+				d := time.Since(start)
+				if err != nil {
+					t.Fatalf("%d entries: %.300s", n, err.Error())
+				}
+				return d
+			}
+			// One pass takes well under a second. A slow machine or the race
+			// detector may need more, but ten times the entries then still
+			// take about ten times as long, not a hundred. A pair of timings
+			// that says otherwise is taken again, twice at most, so that one
+			// stall does not fail the test.
+			var big, small time.Duration
+			for range 3 {
+				if big = timeOf(tc.n); big <= time.Second {
+					return
+				}
+				if small = timeOf(tc.n / 10); big <= 20*small {
+					return
+				}
+			}
+			t.Errorf("%d entries took %v, but %d took %v", tc.n, big, tc.n/10, small)
+		})
+	}
+}
