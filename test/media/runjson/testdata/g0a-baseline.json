@@ -171,6 +171,13 @@
       "path": "capture/bridge-link.json",
       "sha256": "3b06bf1f69e5e87ded779b73b0d455d78d59b30041de18c0d91eb9b1771a3dab",
       "bytes": 4410
+    },
+    {
+      "id": "block-readings",
+      "kind": "observer-readings",
+      "path": "injection/block-readings.txt",
+      "sha256": "3cf2c9f243ba86a177657a60e9019e54c6c456e7146833f01d51b00976e62348",
+      "bytes": 1532
     }
   ],
   "uas": [
@@ -277,7 +284,8 @@
       "go": "go1.26.11",
       "containerRuntime": "podman 5.4.2",
       "pjsua": "2.18",
-      "sipp": "v3.8.0"
+      "sipp": "v3.8.0",
+      "nftclock": "0bfb8e689e552ee5df69fce27c60e09bdffe65caf09016ba314559abc253cd6e"
     },
     "kernels": [
       {
@@ -466,6 +474,27 @@
             "conflicts": 0
           }
         }
+      }
+    }
+  ],
+  "injections": [
+    {
+      "id": "block",
+      "kind": "port-block",
+      "observer": "nftclock",
+      "host": "g0a-host",
+      "clock": "CLOCK_REALTIME@g0a-host",
+      "rule": "ip daddr 10.89.0.12 udp dport 4000 drop",
+      "observed": true,
+      "eMin": "2026-12-04T15:00:30.25Z",
+      "eMax": "2026-12-04T15:00:30.250512Z",
+      "readings": "block-readings",
+      "eMinMain": "2026-12-04T15:00:30.25Z",
+      "eMaxMain": "2026-12-04T15:00:30.250512Z",
+      "widthMs": 0.512,
+      "nftCounter": {
+        "before": 0,
+        "after": 96
       }
     }
   ]

@@ -43,7 +43,9 @@ var (
 	cfgReadAts      = []string{"start", "end"}
 	stopSignals     = []string{"SIGINT", "SIGTERM", "none"}
 	legs            = []string{"senderToRelay", "relayToReceiver"}
-	fileKinds       = []string{
+	// pre-block is T5's rule loaded before the call; it is not an injection.
+	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"}
+	fileKinds      = []string{
 		// Media.
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
 		"tcpdump-stderr", "promisc", "link-stats", "filter-validation", "container-log",
@@ -77,6 +79,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[CfgReadAt]():     cfgReadAts,
 	reflect.TypeFor[StopSignal]():    stopSignals,
 	reflect.TypeFor[Leg]():           legs,
+	reflect.TypeFor[InjectionKind](): injectionKinds,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -143,6 +146,7 @@ func (r Run) Validate() error {
 	c.kamailio(&r)
 	c.captures(&r)
 	c.directions(&r)
+	c.injections(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -556,8 +560,8 @@ func (c *checker) inputs(r *Run) {
 	}
 }
 
-// files checks the evidence files and that no two files or captures
-// share an ID.
+// files checks the evidence files and that no two files, captures or
+// injections share an ID.
 func (c *checker) files(r *Run) {
 	seen, paths := map[ID]bool{}, map[RelPath]bool{}
 	id := func(path string, id ID) {
@@ -577,6 +581,9 @@ func (c *checker) files(r *Run) {
 	}
 	for i, cp := range r.Captures {
 		id(join(index("captures", i), "id"), cp.ID)
+	}
+	for i, in := range r.Injections {
+		id(join(index("injections", i), "id"), in.ID)
 	}
 }
 
@@ -1104,5 +1111,52 @@ func (c *checker) counts(p string, l LossResult) {
 		if took := l.Denominator - l.Lost + l.Extra; distinct < took {
 			c.add(join(p, "receiver.packets"), "leaves %d distinct packets, under the denominator less lost plus extra, %d", distinct, took)
 		}
+	}
+}
+
+// injections checks the injected faults.
+func (c *checker) injections(r *Run) {
+	if len(r.NotStarted) > 0 && len(r.Injections) > 0 {
+		c.add("injections", "must be empty for a run that did not start (notStarted)")
+	}
+	n, hosts := 0, r.hosts()
+	for i, in := range r.Injections {
+		p := index("injections", i)
+		if in.Kind != "pre-block" {
+			n++
+		}
+		if !hosts[in.Host] {
+			c.add(join(p, "host"), "%s is not a host in build.kernels", in.Host)
+		}
+		name, host, ok := strings.Cut(in.Clock, "@")
+		switch {
+		case !ok || name == "":
+			c.add(join(p, "clock"), "%q is not <clock>@<host>", in.Clock)
+		case !hosts[Name(host)]:
+			c.add(join(p, "clock"), "%s is not a host in build.kernels", host)
+		}
+		if in.Observer == "nftclock" && r.Build.Tools.Nftclock == "" {
+			c.add("build.tools.nftclock", "is required, as %s uses nftclock", p)
+		}
+		rule := slices.Contains([]InjectionKind{"port-block", "pre-block", "unblock", "half-block"}, in.Kind)
+		counter := slices.Contains([]InjectionKind{"port-block", "pre-block", "half-block"}, in.Kind)
+		for _, f := range []struct {
+			name    string
+			missing bool
+		}{
+			{"target", in.Kind == "stop-relay" && in.Target == nil}, {"observer", in.Observer == ""},
+			{"rule", rule && in.Rule == ""}, {"nftCounter", counter && in.NFTCounter == nil},
+		} {
+			if f.missing {
+				c.add(join(p, f.name), "is required for %s", in.Kind)
+			}
+		}
+		if in.NFTCounter != nil && in.NFTCounter.After < in.NFTCounter.Before {
+			c.add(join(p, "nftCounter.after"), "is %d, below before %d", in.NFTCounter.After, in.NFTCounter.Before)
+		}
+		c.fileRef(r, join(p, "readings"), in.Readings, "observer-readings")
+	}
+	if r.Events.FaultInjections != n {
+		c.add("events.faultInjections", "is %d, but %d injections are not pre-block", r.Events.FaultInjections, n)
 	}
 }

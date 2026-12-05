@@ -727,6 +727,9 @@ func TestHosts(t *testing.T) {
 		{"vm ua-1", func(r *Run) { r.Build.Kernels[1].Host = "ua-1" }, "", ""},
 		{"vm name", func(r *Run) { r.Build.Kernels[1].Host = "UA_1" }, "build.kernels[1].host", "match"},
 		{"capture host", func(r *Run) { r.Captures[0].Host = "ua-9" }, "captures[0].host", "build.kernels"},
+		{"injection host", func(r *Run) { r.Injections[0].Host = "ua-9" }, "injections[0].host", "build.kernels"},
+		{"clock host", func(r *Run) { r.Injections[0].Clock = "CLOCK_REALTIME@ci-runner" }, "injections[0].clock", "build.kernels"},
+		{"clock without host", func(r *Run) { r.Injections[0].Clock = "CLOCK_REALTIME" }, "injections[0].clock", "@"},
 	})
 }
 
@@ -1023,5 +1026,51 @@ func TestOtherSSRCs(t *testing.T) {
 		{"no legs", func(r *Run) { r.Directions[0].OtherSSRCs[0].Legs = nil }, "directions[0].otherSSRCs[0].legs", "at least one"},
 		{"endToEnd leg", func(r *Run) { r.Directions[0].OtherSSRCs[0].Legs = []Leg{"endToEnd"} }, "directions[0].otherSSRCs[0].legs[0]", "not one of"},
 		{"none", func(r *Run) { r.Directions[0].OtherSSRCs = nil }, "", ""},
+	})
+}
+
+func TestInjectionKinds(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"stop-relay without target", func(r *Run) { r.Injections[0].Target = nil }, "injections[0].target", "required"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"port-block without rule", func(r *Run) { r.Injections[0].Rule = "" }, "injections[0].rule", "required"},
+		{"port-block without counter", func(r *Run) { r.Injections[0].NFTCounter = nil }, "injections[0].nftCounter", "required"},
+		{"reboot", func(r *Run) { r.Injections[0].Kind = "reboot" }, "injections[0].kind", "not one of"},
+		{"no observer", func(r *Run) { r.Injections[0].Observer = "" }, "injections[0].observer", "required"},
+		{"counter down", func(r *Run) { r.Injections[0].NFTCounter.After = r.Injections[0].NFTCounter.Before - 1 }, "injections[0].nftCounter.after", "below"},
+		{"no clock name", func(r *Run) { r.Injections[0].Clock = "@g0a-host" }, "injections[0].clock", "<clock>@<host>"},
+		{"pause without rule", func(r *Run) {
+			r.CaseID, r.Variant, r.Outcome.Declared, r.Outcome.DeclaredReasons = "T8", "400ms", "void", []Reason{"declared-limit/gap: 400 ms"}
+			r.Outcome.Reasons = r.Outcome.DeclaredReasons
+			in := &r.Injections[0]
+			in.Kind, in.Rule, in.NFTCounter = "pause", "", nil
+		}, "", ""},
+	})
+}
+
+func TestNftclockTool(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"no hash", func(r *Run) { r.Build.Tools.Nftclock = "" }, "build.tools.nftclock", "required"},
+	})
+}
+
+func TestFaultInjectionCount(t *testing.T) {
+	pre := func(r *Run) {
+		p := r.Injections[0]
+		p.ID, p.Kind = "pre-block", "pre-block"
+		r.Injections = append(r.Injections, p)
+	}
+	checkChanges(t, "g0a-baseline", []change{
+		{"1", pre, "", ""},
+		{"2", func(r *Run) { pre(r); r.Events.FaultInjections = 2 }, "events.faultInjections", "pre-block"},
+	})
+}
+
+func TestIDNamespace(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"injection as file", func(r *Run) { r.Injections[0].ID = r.Files[0].ID }, "injections[0].id", "twice"},
+		{"readings kind", func(r *Run) { r.Injections[0].Readings = r.Files[0].ID }, "injections[0].readings", "want observer-readings"},
+		{"not started", func(r *Run) { r.NotStarted, r.Directions = []Reason{"precondition/clocksource: tsc"}, nil }, "injections", "notStarted"},
 	})
 }

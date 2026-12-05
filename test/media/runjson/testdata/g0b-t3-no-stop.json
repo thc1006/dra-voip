@@ -35,7 +35,7 @@
   "events": {
     "calls": 1,
     "ngCommands": 3,
-    "faultInjections": 0
+    "faultInjections": 1
   },
   "files": [
     {
@@ -142,6 +142,13 @@
       "path": "capture/tap-lm-ua-1.stderr",
       "sha256": "24e062fec4e9c836cbf2b89acf4e040ece67a0ec60c75b4da2e583e61ec8ab0b",
       "bytes": 161
+    },
+    {
+      "id": "stop-readings",
+      "kind": "observer-readings",
+      "path": "injection/stop-readings.txt",
+      "sha256": "fb3be78c44ff51258b2fc81f0fa69caa4bd2f8ba1d88c54fcd488c6bb54ef2b9",
+      "bytes": 2210
     }
   ],
   "uas": [
@@ -458,6 +465,29 @@
           "gap": 0
         }
       }
+    }
+  ],
+  "injections": [
+    {
+      "id": "stop",
+      "kind": "stop-relay",
+      "observer": "pidfd-wait",
+      "host": "worker-a",
+      "clock": "CLOCK_REALTIME@worker-a",
+      "target": {
+        "pid": 4127,
+        "startTime": 982211,
+        "cmdline": "rtpengine --config-file=none --foreground --table=-1"
+      },
+      "observed": false,
+      "notObservedReason": "the pidfd of relay-1 never became readable",
+      "eMin": "2026-12-05T03:00:30.5Z",
+      "eMax": null,
+      "readings": "stop-readings",
+      "epsilonRelMs": 0.43,
+      "eMinMain": "2026-12-05T03:00:30.49957Z",
+      "eMaxMain": null,
+      "widthMs": null
     }
   ]
 }

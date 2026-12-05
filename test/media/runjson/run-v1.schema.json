@@ -34,7 +34,8 @@
     "build": {"$ref": "#/$defs/Build"},
     "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]},
     "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}},
-    "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}}
+    "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}},
+    "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
@@ -414,6 +415,34 @@
     "Side": {
       "type": "object", "additionalProperties": false, "required": ["packets", "duplicates", "reordered", "conflicts"],
       "properties": {"packets": {"type": "integer"}, "duplicates": {"type": "integer"}, "reordered": {"type": "integer"}, "conflicts": {"type": "integer"}}
+    },
+    "Injection": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "observer", "host", "clock", "observed", "eMin", "eMax", "readings", "eMinMain", "eMaxMain", "widthMs"],
+      "description": "eMin and eMax bound the effect on the observer's clock; eMinMain and eMaxMain on the main timeline.",
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"}, "kind": {"$ref": "#/$defs/InjectionKind"},
+        "observer": {"type": "string"}, "host": {"$ref": "#/$defs/Name"},
+        "clock": {"type": "string", "description": "<clock>@<host>, such as CLOCK_REALTIME@worker-a."},
+        "target": {"anyOf": [{"$ref": "#/$defs/Target"}, {"type": "null"}]}, "rule": {"type": "string"},
+        "observed": {"type": "boolean"}, "notObservedReason": {"type": "string"},
+        "eMin": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "eMax": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "readings": {"$ref": "#/$defs/ID"},
+        "epsilonRelMs": {"anyOf": [{"type": "number"}, {"type": "null"}], "description": "Only for a clock on a VM."},
+        "epsilonRelEmpty": {"type": "boolean", "description": "Set in place of epsilonRelMs when the two bounds on the clock's offset did not intersect."},
+        "eMinMain": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "eMaxMain": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "widthMs": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "nftCounter": {"anyOf": [{"$ref": "#/$defs/NFTCounter"}, {"type": "null"}]}
+      }
+    },
+    "InjectionKind": {"enum": ["port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"]},
+    "Target": {
+      "type": "object", "additionalProperties": false, "required": ["pid", "startTime", "cmdline"],
+      "properties": {"pid": {"type": "integer"}, "startTime": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615, "description": "Clock ticks since boot."}, "cmdline": {"type": "string"}}
+    },
+    "NFTCounter": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after"],
+      "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}}
     },
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {

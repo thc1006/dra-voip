@@ -476,6 +476,51 @@ type Side struct {
 	Conflicts  int `json:"conflicts"`
 }
 
+// InjectionKind is the kind of an injected fault.
+type InjectionKind string
+
+// Injection is an injected fault and when it took effect: EMin is the last
+// reading before the effect and EMax the first after it, on Clock;
+// EMinMain and EMaxMain move them to the main timeline, widened by
+// EpsilonRelMs if Clock is a VM's. An unobserved one has no EMax.
+type Injection struct {
+	ID                ID            `json:"id"`
+	Kind              InjectionKind `json:"kind"`
+	Observer          string        `json:"observer"`
+	Host              Name          `json:"host"`
+	Clock             string        `json:"clock"`
+	Target            *Target       `json:"target,omitempty"`
+	Rule              string        `json:"rule,omitempty"`
+	Observed          bool          `json:"observed"`
+	NotObservedReason string        `json:"notObservedReason,omitempty"`
+	EMin              *time.Time    `json:"eMin"`
+	EMax              *time.Time    `json:"eMax"`
+	Readings          ID            `json:"readings"`
+	EpsilonRelMs      *float64      `json:"epsilonRelMs,omitempty"`
+	// EpsilonRelEmpty is set in place of EpsilonRelMs when the two bounds
+	// on the offset of a VM's clock did not intersect. The times on the
+	// main timeline and the width are then null.
+	EpsilonRelEmpty bool        `json:"epsilonRelEmpty,omitzero"`
+	EMinMain        *time.Time  `json:"eMinMain"`
+	EMaxMain        *time.Time  `json:"eMaxMain"`
+	WidthMs         *float64    `json:"widthMs"`
+	NFTCounter      *NFTCounter `json:"nftCounter,omitempty"`
+}
+
+// Target is the process an injection stops, from /proc/<pid>/stat and
+// /proc/<pid>/cmdline. StartTime is in clock ticks since boot.
+type Target struct {
+	PID       int    `json:"pid"`
+	StartTime uint64 `json:"startTime"`
+	Cmdline   string `json:"cmdline"`
+}
+
+// NFTCounter is the hit count of the injected rule before and after.
+type NFTCounter struct {
+	Before int64 `json:"before"`
+	After  int64 `json:"after"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -522,6 +567,7 @@ type Run struct {
 	Captures []Capture `json:"captures,omitempty"`
 
 	Directions []Direction `json:"directions,omitempty"`
+	Injections []Injection `json:"injections,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.
