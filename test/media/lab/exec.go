@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"syscall"
 	"time"
@@ -71,5 +72,49 @@ func LocalExec() Exec {
 			return stdout.Bytes(), stderr.Bytes(), &ExitError{Code: exit.ExitCode(), Stderr: stderr.String()}
 		}
 		return stdout.Bytes(), stderr.Bytes(), err
+	}
+}
+
+// Proc is a long-running command this process started.
+type Proc interface {
+	// Interrupt sends SIGINT to the started process only.
+	Interrupt() error
+	// Wait waits for it and returns its exit code.
+	Wait() (code int, err error)
+}
+
+// Starter starts a long-running command, such as a capture, on this
+// machine. It is not for commands over ssh: stopping the local ssh client
+// does not stop the remote command.
+type Starter func(ctx context.Context, argv []string, stdout, stderr io.Writer) (Proc, error)
+
+type localProc struct{ cmd *exec.Cmd }
+
+func (p localProc) Interrupt() error { return p.cmd.Process.Signal(syscall.SIGINT) }
+
+func (p localProc) Wait() (int, error) {
+	err := p.cmd.Wait()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.Exited() {
+		return exit.ExitCode(), nil
+	}
+	if err != nil {
+		return -1, err
+	}
+	return 0, nil
+}
+
+// LocalStarter starts commands on this machine, each in its own process
+// group.
+func LocalStarter() Starter {
+	return func(ctx context.Context, argv []string, stdout, stderr io.Writer) (Proc, error) {
+		cmd, err := command(ctx, argv)
+		if err != nil {
+			return nil, err
+		}
+		cmd.Stdout, cmd.Stderr = stdout, stderr
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		return localProc{cmd}, nil
 	}
 }

@@ -17,8 +17,10 @@ limitations under the License.
 package lab
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,4 +77,23 @@ func TestLocalExecKillsGroup(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Errorf("child %d still runs", pid)
+}
+
+func TestLocalStarter(t *testing.T) {
+	r, w := io.Pipe()
+	p, err := LocalStarter()(t.Context(), []string{"sh", "-c", `trap 'exit 7' INT; echo ready; while :; do sleep 0.1; done`}, w, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err := bufio.NewReader(r).ReadString('\n'); err != nil || l != "ready\n" {
+		t.Fatalf("first line %q, %v", l, err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, r) }()
+	if err := p.Interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := p.Wait(); code != 7 || err != nil {
+		t.Errorf("Wait = %d, %v; want 7", code, err)
+	}
+	_ = w.Close()
 }
