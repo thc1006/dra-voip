@@ -119,6 +119,13 @@ func (r *Runtime) RunOnce(ctx context.Context, s Spec) ([]byte, error) {
 	return r.runSpec(ctx, s, "--rm")
 }
 
+// Run is RunOnce without removing the container, which the caller then
+// does. Unlike with --rm, a container whose podman client was killed stays
+// after a stop, with its log.
+func (r *Runtime) Run(ctx context.Context, s Spec) ([]byte, error) {
+	return r.runSpec(ctx, s, "")
+}
+
 func (r *Runtime) runSpec(ctx context.Context, s Spec, mode string) ([]byte, error) {
 	args, err := runArgs(s, mode)
 	if err != nil {
@@ -172,7 +179,11 @@ func runArgs(s Spec, mode string) ([]string, error) {
 	if err := checkSpec(s); err != nil {
 		return nil, err
 	}
-	args := []string{"run", mode, "--pull=never", "--name", s.Name}
+	args := []string{"run"}
+	if mode != "" {
+		args = append(args, mode)
+	}
+	args = append(args, "--pull=never", "--name", s.Name)
 	for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
 		args = append(args, "--label", k+"="+s.Labels[k])
 	}

@@ -36,25 +36,51 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// m01Host is a fake host on which run r1 of M01 goes through. A container
-// exists from its run -d to its rm -f.
-func m01Host(t *testing.T) *fake {
+// m01Host is a fake host on which run r1 of M01 goes through.
+func m01Host(t *testing.T) *fake { return newM01Host(t, nil) }
+
+// newM01Host is m01Host. As with podman, a container exists from its run to
+// its rm -f, or, when run with --rm, until it exits or is stopped. When
+// killCheck is set, it is called as the client of the kamailio -c run is
+// killed, which leaves that container running.
+func newM01Host(t *testing.T, killCheck func()) *fake {
 	var mu sync.Mutex
-	exists := map[string]bool{}
+	exists, autoRm := map[string]bool{}, map[string]bool{}
+	name := func(args []string) string { return args[slices.Index(args, "--name")+1] }
+	logs := func(args []string) (string, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !exists[args[1]] {
+			return "", "", &containers.ExitError{Code: 125, Stderr: "no container with name or ID " + args[1]}
+		}
+		return "log\n", "", nil
+	}
 	f := cleanHost(t).
 		on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) { return "id of " + args[4] + "\n", "", nil }).
 		on("network create", fixed("", nil)).
 		on("network inspect --format {{.NetworkInterface}} dravoip-g0a", fixed("podman9\n", nil)).
-		on("run -d", func(args []string) (string, string, error) {
+		on("run ", func(args []string) (string, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
-			exists[args[slices.Index(args, "--name")+1]] = true
+			n, rm := name(args), slices.Contains(args, "--rm")
+			switch {
+			case args[1] == "-d":
+				exists[n] = true
+			case killCheck != nil:
+				killCheck()
+				exists[n], autoRm[n] = true, rm
+				return "", "", errors.New("signal: killed")
+			default:
+				// It has exited.
+				exists[n] = !rm
+				return "config file ok\n", "", nil
+			}
 			return "", "", nil
 		}).
-		on("run --rm", fixed("config file ok\n", nil)).
-		on("logs ", fixed("log\n", nil)).
+		on("logs ", logs).
 		on("logs dravoip-g0a-relay-", fixed("Startup complete\n", nil)).
 		on("logs dravoip-g0a-kamailio", fixed("G0-READY\n", nil)).
+		on("logs dravoip-g0a-kamailio-check", logs).
 		on("exec ", fixed("", nil)).
 		on("wait ", fixed("0\n", nil))
 	// Teardown.
@@ -67,7 +93,14 @@ func m01Host(t *testing.T) *fake {
 		return "", "", nil
 	}).
 		on(`container inspect --format {{index .Config.Labels "io.dravoip.run"}}`, fixed("r1\n", nil)).
-		on("stop -t 10 ", fixed("", nil)).
+		on("stop -t 10 ", func(args []string) (string, string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if autoRm[args[3]] {
+				delete(exists, args[3])
+			}
+			return "", "", nil
+		}).
 		on("rm -f ", func(args []string) (string, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -143,12 +176,13 @@ func TestRunM01Order(t *testing.T) {
 		"ps -a --filter label=io.dravoip.tool=g0run", "image exists", "image inspect --format {{.Id}}", "network create",
 		run("relay-1"), "network inspect --format {{.NetworkInterface}}", "capture start podman9",
 		run("relay-2"), "logs dravoip-g0a-relay-1", "logs dravoip-g0a-relay-2",
-		"run --rm --pull=never --name dravoip-g0a-kamailio-check", run("kamailio "), "logs dravoip-g0a-kamailio",
+		"run --pull=never --name dravoip-g0a-kamailio-check ", `container inspect --format {{index .Config.Labels "io.dravoip.run"}} dravoip-g0a-kamailio-check`,
+		"rm -f dravoip-g0a-kamailio-check", run("kamailio "), "logs dravoip-g0a-kamailio",
 		run("ua-b "), "exec dravoip-g0a-ua-b grep", "exec dravoip-g0a-ua-b sh -c kill -0",
 		run("ua-a "), "exec dravoip-g0a-ua-a grep", "call ended",
 		"exec dravoip-g0a-ua-a sh -c printf", "wait dravoip-g0a-ua-a",
 		"exec dravoip-g0a-ua-b sh -c printf", "wait dravoip-g0a-ua-b",
-		"sleep", "capture stop", "rm -f", "network rm dravoip-g0a")
+		"sleep", "capture stop", "rm -f dravoip-g0a-relay-1", "network rm dravoip-g0a")
 	for _, call := range c {
 		if strings.HasPrefix(call, "run ") && !strings.Contains(call, " --label io.dravoip.run=r1 --label io.dravoip.tool=g0run ") {
 			t.Errorf("run without the run labels: %s", call)
@@ -163,7 +197,7 @@ func TestRunM01Order(t *testing.T) {
 		t.Errorf("logs/kamailio-check.log = %q, %v", b, err)
 	}
 	abs, _ := filepath.Abs(dir)
-	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-kamailio-check ",
+	argvHas(t, c, "run --pull=never --name dravoip-g0a-kamailio-check ",
 		"--network none", "-v "+abs+"/kamailio:/cfg:ro", "-w /cfg", " -c -f /cfg/g0.cfg")
 	argvHas(t, c, run("ua-a "), "--ip 10.77.10.21", "--userns=keep-id:uid=10001,gid=10001",
 		"--tmpfs /run/pjsua:rw,size=256m,mode=1777", "-v "+abs+"/ua-a/out:/out", "-v "+abs+"/ua-a/in:/in:ro")
@@ -195,7 +229,7 @@ func TestRunM01KamailioNotReady(t *testing.T) {
 	if slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, run("ua-")) }) {
 		t.Error("a UA was started without Kamailio")
 	}
-	callsInOrder(t, c, "capture stop", "rm -f", "network rm dravoip-g0a")
+	callsInOrder(t, c, "capture stop", "rm -f dravoip-g0a-relay-1", "network rm dravoip-g0a")
 }
 
 func TestRunM01UAExit(t *testing.T) {
@@ -215,6 +249,36 @@ func TestRunM01NoImageID(t *testing.T) {
 	}
 }
 
+func TestRunM01CheckCanceled(t *testing.T) {
+	// The run is canceled once the kamailio -c container exists; it keeps
+	// running, and down must stop it, save its log and remove it.
+	ctx, cancel := context.WithCancel(t.Context())
+	f := newM01Host(t, cancel)
+	dir := runDir(t)
+	if err := runM01(ctx, m01Deps(t, f), dir, "r1", m01); err == nil {
+		t.Fatal("no error after the context was canceled")
+	}
+	callsInOrder(t, f.calls(), "run --pull=never --name dravoip-g0a-kamailio-check",
+		`container inspect --format {{index .Config.Labels "io.dravoip.run"}} dravoip-g0a-kamailio-check`,
+		"stop -t 10 dravoip-g0a-kamailio-check", "logs dravoip-g0a-kamailio-check", "rm -f dravoip-g0a-kamailio-check",
+		"network rm dravoip-g0a")
+	if b, err := os.ReadFile(filepath.Join(dir, "logs/dravoip-g0a-kamailio-check.log")); err != nil || string(b) != "log\n" {
+		t.Errorf("kamailio -c log = %q, %v", b, err)
+	}
+}
+
+func TestRunM01CheckForeign(t *testing.T) {
+	// Another run's container took the name: the run fails, and its
+	// container is left alone.
+	f := m01Host(t).
+		on("run --pull=never --name dravoip-g0a-kamailio-check", fixed("", &containers.ExitError{Code: 125, Stderr: "name is in use"})).
+		on(`container inspect --format {{index .Config.Labels "io.dravoip.run"}} dravoip-g0a-kamailio-check`, fixed("r0\n", nil))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "kamailio -c", "name is in use")
+	if slices.Contains(f.calls(), "rm -f dravoip-g0a-kamailio-check") {
+		t.Error("removed another run's kamailio -c container")
+	}
+}
+
 func TestRunM01StepHangs(t *testing.T) {
 	f := m01Host(t).hang("exec dravoip-g0a-ua-b grep")
 	ok, err := within(10*time.Second, func() error { return runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01) })
@@ -222,7 +286,7 @@ func TestRunM01StepHangs(t *testing.T) {
 		t.Fatal("runM01 still waits")
 	}
 	wantErr(t, err, "dravoip-g0a-ua-b", "not within 1s")
-	callsInOrder(t, f.calls(), "killed: exec dravoip-g0a-ua-b grep", "capture stop", "rm -f", "network rm dravoip-g0a")
+	callsInOrder(t, f.calls(), "killed: exec dravoip-g0a-ua-b grep", "capture stop", "rm -f dravoip-g0a-relay-1", "network rm dravoip-g0a")
 }
 
 func TestRunM01LostLog(t *testing.T) {
@@ -273,9 +337,6 @@ func TestRunM01MaxContainers(t *testing.T) {
 		case strings.HasPrefix(c, "run "):
 			live++
 			most = max(most, live)
-			if strings.HasPrefix(c, "run --rm") {
-				live--
-			}
 		case strings.HasPrefix(c, "rm -f"):
 			live--
 		}
@@ -289,8 +350,12 @@ func TestRunM01MaxContainers(t *testing.T) {
 	d := m01Deps(t, f)
 	d.maxContainers = 2
 	wantErr(t, runM01(t.Context(), d, runDir(t), "r1", m01), "kamailio -c", "limit of 2")
-	if slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, "run --rm") }) {
+	if slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, "run --pull=never --name dravoip-g0a-kamailio-check") }) {
 		t.Error("kamailio -c ran over the limit")
+	}
+	// Refused, it is not down's to look for; CheckClean looked once.
+	if n := len(slices.DeleteFunc(f.calls(), func(s string) bool { return s != "container exists dravoip-g0a-kamailio-check" })); n != 1 {
+		t.Errorf("%d checks for the kamailio -c container, want only CheckClean's", n)
 	}
 
 	f = m01Host(t)
@@ -300,7 +365,7 @@ func TestRunM01MaxContainers(t *testing.T) {
 	if slices.ContainsFunc(f.calls(), func(s string) bool { return strings.HasPrefix(s, run("ua-a ")) }) {
 		t.Error("ua-a started over the limit")
 	}
-	callsInOrder(t, f.calls(), "capture stop", "rm -f", "network rm dravoip-g0a")
+	callsInOrder(t, f.calls(), "capture stop", "rm -f dravoip-g0a-relay-1", "network rm dravoip-g0a")
 }
 
 func TestRunM01Canceled(t *testing.T) {
@@ -315,7 +380,7 @@ func TestRunM01Canceled(t *testing.T) {
 	if err := runM01(ctx, d, runDir(t), "r1", m01); err == nil {
 		t.Fatal("no error after the context was canceled")
 	}
-	callsInOrder(t, f.calls(), "capture stop", "rm -f", "network rm dravoip-g0a")
+	callsInOrder(t, f.calls(), "capture stop", "rm -f dravoip-g0a-relay-1", "network rm dravoip-g0a")
 }
 
 const (

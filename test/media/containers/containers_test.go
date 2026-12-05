@@ -145,6 +145,18 @@ func TestRunOnce(t *testing.T) {
 	}
 }
 
+func TestRun(t *testing.T) {
+	rt, calls := fakeRuntime("out ", "err", nil)
+	out, err := rt.Run(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", Args: []string{"-c"}})
+	if err != nil || string(out) != "out err" {
+		t.Errorf("Run = %q, %v; want stdout then stderr", out, err)
+	}
+	want := "run --pull=never --name dravoip-x --memory=16g --memory-swap=16g --network none img -c"
+	if got := strings.Join((*calls)[0], " "); got != want {
+		t.Errorf("argv\n got %s\nwant %s", got, want)
+	}
+}
+
 func TestDefaultCmd(t *testing.T) {
 	t.Setenv("CONTAINER_RUNTIME", "")
 	rt, err := containers.New()

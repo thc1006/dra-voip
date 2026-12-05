@@ -49,7 +49,7 @@ type session struct {
 	sleep      func(time.Duration)
 	callEnd    time.Time // the capture time of the 200 for the BYE, if any
 	network    string    // set only once this run created it
-	containers []string  // in start order, failed starts included
+	containers []string  // in start order, failed starts and kamailio -c included
 	capture    stopper
 	logErr     error // the first failure to write g0run.log
 }
