@@ -74,8 +74,9 @@ jobs:
                   ;;
                 images/* | hack/build-images.sh) images=true all_images=true ;;
               esac
+              # go.mod also sets the toolchain the tagged tests build with.
               case $f in
-                test/media/* | config/*) media=true ;;
+                test/media/* | config/* | go.mod | go.sum) media=true ;;
               esac
               case $f in
                 .github/*) workflows=true ;;
@@ -279,6 +280,38 @@ jobs:
           version: 1.33.1
           advanced-security: false
 
+  # Runs the tests behind build tags: the G.711 encoder against pjproject's
+  # tables, which it downloads, and kamailio -c on the G0 config in the
+  # pinned Kamailio image, which it runs with podman.
+  media:
+    needs: changes
+    if: needs.changes.outputs.media == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Run twice at most, for a failed download; a table mismatch fails both.
+      - name: Compare the G.711 tables with pjproject's
+        run: go test -tags upstream ./test/media/g711/ || go test -tags upstream ./test/media/g711/
+      # The test runs the image with --pull=never.
+      - name: Pull the Kamailio image
+        run: |
+          image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
+          if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
+            echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
+            exit 1
+          fi
+          podman pull "$image"
+      - run: go test -tags g0a ./test/media/kamailiocfg/
+
   # Builds and smoke-tests the changed images. Nothing is pushed, cached or uploaded.
   images:
     needs: changes
@@ -340,7 +373,7 @@ jobs:
 
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, images, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, images, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
