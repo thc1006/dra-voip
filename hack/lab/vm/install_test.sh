@@ -237,6 +237,13 @@ setup_node() {
   printf '%s\n' 'pub:-:2048:1:234654DA9A296436:1661472824:1798511624::-:::scESC::::::23::0:' \
     'fpr:::::::::DE15B14486CD377B9E876E1A234654DA9A296436:' >"$T/gpg-out"
   fake gpg 'cat "$FAKE/gpg-out"'
+  echo 0 >"$T/crictl-fails"
+  fake modprobe ''
+  fake sysctl ''
+  # sleep N moves the fake clock on by N once its sequence is used up.
+  fake sleep '[[ $(wc -l <"$FAKE/dates") == 1 ]] && echo $(($(cat "$FAKE/dates") + $1)) >"$FAKE/dates"; true'
+  # crictl fails while $FAKE/crictl-fails counts down.
+  fake crictl 'k=$(cat "$FAKE/crictl-fails"); echo $((k - 1)) >"$FAKE/crictl-fails"; ((k <= 0))'
 }
 
 apt='apt-get -o Acquire::Retries=8 -o DPkg::Lock::Timeout=600'
@@ -568,6 +575,49 @@ echo 2 >"$T/update-fail-at"
 run worker
 check "kubernetes: failed update fails" failed refresh-index-kubernetes:
 check "kubernetes: failed update installs nothing" not_logged ' install -y kubelet'
+
+# A worker loads its modules and sysctls now and waits for the CRI.
+setup_node
+echo 3 >"$T/crictl-fails"
+run worker
+check "cri: succeeds after three failures" ok
+check "cri: four tries, each bounded" test "$(grep -c '^crictl --timeout 2s version$' "$T/log")" = 4
+check "cri: modules at boot" same "$R/etc/modules-load.d/dravoip-k8s.conf" 'overlay
+br_netfilter'
+check "cri: sysctls at boot" same "$R/etc/sysctl.d/90-dravoip-k8s.conf" 'net.ipv4.ip_forward = 1
+net.bridge.bridge-nf-call-iptables = 1
+net.bridge.bridge-nf-call-ip6tables = 1'
+check "cri: overlay now" before '^modprobe overlay$' '^crictl '
+check "cri: br_netfilter now" before '^modprobe br_netfilter$' '^crictl '
+check "cri: sysctls now" before '^sysctl --system$' '^crictl '
+for c in modprobe sysctl crictl; do
+  check "cri: every $c runs under timeout" timed $c
+done
+# The clock moves 2 seconds per sleep: 120 seconds hold 60 tries and the
+# one at the end. The socket is a real one, so a check of the socket alone
+# would pass.
+setup_node
+echo 1000 >"$T/crictl-fails"
+mkdir -p "$R/run/containerd"
+# Bound by a relative name: an absolute path may pass the 108 byte limit of
+# a socket address when TMPDIR is long.
+(cd "$R/run/containerd" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("containerd.sock")')
+run worker
+check "cri: a socket without answers fails" failed wait-cri:
+check "cri: gives up after 120 seconds" test "$(grep -c '^crictl ' "$T/log")" = 61
+check "cri: no chrony restart after it" test "$(grep -c '^systemctl restart chrony$' "$T/log")" = 1
+# With less than 120 seconds left, the tries stop at the deadline: 60
+# seconds hold 30 tries and the one at the end.
+w=$(dates_until '^crictl ')
+setup_node
+echo 1000 >"$T/crictl-fails"
+{
+  for ((k = 1; k < w - 1; k++)); do echo 1000; done
+  echo 2440
+} >"$T/dates"
+run worker
+check "cri: gives up at the deadline" test "$(grep -c '^crictl ' "$T/log")" = 31
+check "cri: the deadline fails it" failed 'wait-cri: crictl version did not answer'
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)

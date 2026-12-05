@@ -288,6 +288,34 @@ install_kubernetes() {
   printf 'runtime-endpoint: unix:///run/containerd/containerd.sock\n' >"$root/etc/crictl.yaml"
 }
 
+# apply_kernel_settings loads the modules and sets the sysctls Kubernetes
+# needs now, and on every later boot. kubeadm runs before the next boot.
+apply_kernel_settings() {
+  step kernel-settings
+  mkdir -p "$root/etc/modules-load.d" "$root/etc/sysctl.d"
+  printf 'overlay\nbr_netfilter\n' >"$root/etc/modules-load.d/dravoip-k8s.conf"
+  printf '%s\n' 'net.ipv4.ip_forward = 1' 'net.bridge.bridge-nf-call-iptables = 1' \
+    'net.bridge.bridge-nf-call-ip6tables = 1' >"$root/etc/sysctl.d/90-dravoip-k8s.conf"
+  bounded 60 modprobe overlay
+  bounded 60 modprobe br_netfilter
+  bounded 60 sysctl --system
+}
+
+# wait_cri waits for containerd to answer a CRI call, trying every 2 seconds
+# until 120 seconds, or what is left of the deadline, have passed. Each try
+# waits at most 2 seconds. The socket alone does not count.
+wait_cri() {
+  step wait-cri
+  local end
+  tick
+  end=$((now + (budget < 120 ? budget : 120)))
+  until timeout -k 1 5 crictl --timeout 2s version >/dev/null 2>&1; do
+    tick
+    ((now < end)) || fail "$stage" "crictl version did not answer"
+    sleep 2
+  done
+}
+
 make_dirs() {
   step make-dirs
   install -d -o "$1" -g "$1" -m 0755 "$state/runs" "$state/kamailio"
@@ -330,6 +358,8 @@ set_chrony
 if [[ $role != ua ]]; then
   install_runtime
   install_kubernetes
+  apply_kernel_settings
+  wait_cri
 fi
 make_dirs "$vmuser"
 report=$(mktemp "$state/install-done.XXXXXX")
