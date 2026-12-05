@@ -114,6 +114,7 @@ finish() {
   # can leave it empty; only the "q" case checks its content.
   [[ -f $out/pjsua.log ]] || fail "$ctr: no pjsua.log in outdir"
   [[ -f $out/stdout.log ]] || fail "$ctr: no stdout.log in outdir"
+  [[ -f $out/stderr.log ]] || fail "$ctr: no stderr.log in outdir"
   [[ -f $out/exit-status ]] || fail "$ctr: no exit-status in outdir"
   got=$(<"$out/exit-status")
   [[ $got == "$want" ]] || fail "$ctr: exit-status $got, want $want"
