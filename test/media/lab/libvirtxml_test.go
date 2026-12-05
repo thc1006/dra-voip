@@ -344,3 +344,65 @@ func TestDomainXMLBootRoundTrip(t *testing.T) {
 		t.Errorf("ParseDomainBoot = %+v, %v; want %+v", got, err, in.Boot)
 	}
 }
+
+func TestDomainXMLRejects(t *testing.T) {
+	if _, err := DomainXML(domainInput(t, "cp")); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]func(*DomainInput, string){
+		"disk":   func(in *DomainInput, p string) { in.Disk = p },
+		"seed":   func(in *DomainInput, p string) { in.Seed = p },
+		"kernel": func(in *DomainInput, p string) { in.Boot.Kernel = p },
+		"initrd": func(in *DomainInput, p string) { in.Boot.Initrd = p },
+		"serial": func(in *DomainInput, p string) { in.SerialLog = p },
+	}
+	ok := domainInput(t, "cp")
+	own := map[string]string{"disk": ok.Disk, "seed": ok.Seed, "kernel": ok.Boot.Kernel, "initrd": ok.Boot.Initrd, "serial": ok.SerialLog}
+	for name, set := range paths {
+		// Each path is refused anywhere else, as another VM's or another
+		// file's path, so that one domain never writes over another file.
+		for _, p := range []string{"", "x", "/var/lib/libvirt/images/x", ImageDir, ImageDir + "/", ImageDir + "-x/y",
+			ImageDir + "/../x", ImageDir + "/./x", ImageDir + "//x", ImageDir + "/x/",
+			ImageDir + "/a b", ImageDir + "/a\tb", ImageDir + "/a\nb", ImageDir + "/a\x7fb",
+			ImageDir + "/a\u00a0b", ImageDir + "/caf\u00e9", ImageDir + "/x",
+			ok.Disk, ok.Seed, ok.SerialLog, ok.Boot.Kernel, ok.Boot.Initrd, DiskPath("worker-a"), SerialPath("worker-a"),
+			ImageDir + "/boot/vmlinuz-", ImageDir + "/boot/initrd.img-", ImageDir + "/boot/x/vmlinuz-6", ImageDir + "/vmlinuz-6"} {
+			if p == own[name] {
+				continue
+			}
+			in := domainInput(t, "cp")
+			set(&in, p)
+			if _, err := DomainXML(in); err == nil {
+				t.Errorf("%s %q did not fail", name, p)
+			} else if !strings.HasPrefix(err.Error(), "lab domain cp: ") {
+				t.Errorf("%s %q: error %q does not start with the domain", name, p, err)
+			}
+		}
+	}
+	for name, set := range map[string]func(*DomainInput){
+		"empty cmdline":      func(in *DomainInput) { in.Boot.Cmdline = "" },
+		"< in build":         func(in *DomainInput) { in.BuildID = "build<1" },
+		"empty build":        func(in *DomainInput) { in.BuildID = "" },
+		"short commit":       func(in *DomainInput) { in.Commit = testCommit[1:] },
+		"uppercase":          func(in *DomainInput) { in.Commit = strings.ToUpper(testCommit) },
+		"no commit":          func(in *DomainInput) { in.Commit = "" },
+		"unnamed machine":    func(in *DomainInput) { in.VM.Name = "" },
+		"long name":          func(in *DomainInput) { in.VM.Name = "worker-abcdefghij" },
+		"no mgmt address":    func(in *DomainInput) { in.VM.Mgmt = netip.Addr{} },
+		"no media address":   func(in *DomainInput) { in.VM.Media = nil },
+		"newline in cmdline": func(in *DomainInput) { in.Boot.Cmdline += "\n" },
+		"NUL in cmdline":     func(in *DomainInput) { in.Boot.Cmdline += "\x00" },
+		"tab in cmdline":     func(in *DomainInput) { in.Boot.Cmdline = "root=PARTUUID=x\tro" },
+		"spaces as cmdline":  func(in *DomainInput) { in.Boot.Cmdline = "   " },
+		"NBSP in cmdline":    func(in *DomainInput) { in.Boot.Cmdline = "root=PARTUUID=x\u00a0ro" },
+		"e acute in cmdline": func(in *DomainInput) { in.Boot.Cmdline += " caf\u00e9" },
+	} {
+		in := domainInput(t, "cp")
+		set(&in)
+		if _, err := DomainXML(in); err == nil {
+			t.Errorf("%s did not fail", name)
+		} else if !strings.HasPrefix(err.Error(), "lab domain "+in.VM.Name+": ") {
+			t.Errorf("%s: error %q does not start with the domain", name, err)
+		}
+	}
+}

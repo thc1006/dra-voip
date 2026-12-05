@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/netip"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -273,7 +274,10 @@ func SeedPath(vm string) string { return path.Join(ImageDir, vm+"-seed.iso") }
 // SerialPath returns the path of VM vm's serial log.
 func SerialPath(vm string) string { return path.Join(ImageDir, vm+"-serial.log") }
 
-// DomainInput is what DomainXML needs for one VM.
+// DomainInput is what DomainXML needs for one VM. Disk, Seed and SerialLog
+// must be the VM's own DiskPath, SeedPath and SerialPath, as libvirt writes
+// the serial log and QEMU the disk; the kernel and initrd must be
+// vmlinuz-<version> and initrd.img-<version> in ImageDir/boot.
 type DomainInput struct {
 	VM                                     VM
 	Boot                                   Boot
@@ -344,8 +348,11 @@ type domainXML struct {
 func DomainXML(in DomainInput) ([]byte, error) {
 	v := in.VM
 	uuid, err := VMUUID(v.Name)
+	if err == nil {
+		err = checkDomainInput(in)
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("lab domain %s: %w", v.Name, err)
 	}
 	mem := strconv.Itoa(v.MemoryMiB)
 	x := domainXML{
@@ -382,4 +389,46 @@ func DomainXML(in DomainInput) ([]byte, error) {
 	d.Serial.Target = attr{Port: "0"}
 	d.Console = attr{Type: "pty"}
 	return xml.MarshalIndent(x, "", "  ")
+}
+
+// checkDomainInput refuses a domain whose taps or MACs libvirt would make
+// up, whose files lie outside ImageDir or would be cut or escaped on the
+// way, or whose metadata ParseLabMetadata would not read back.
+func checkDomainInput(in DomainInput) error {
+	v := in.VM
+	for _, tap := range []string{MgmtTap(v.Name), MediaTap(v.Name)} {
+		if err := CheckTapName(tap); err != nil {
+			return err
+		}
+	}
+	if MgmtMAC(v) == "" || MediaMAC(v) == "" {
+		return errors.New("no IPv4 lab-mgmt or primary lab-media address for a MAC")
+	}
+	for _, p := range []struct{ what, path string }{
+		{"disk", in.Disk}, {"seed", in.Seed}, {"kernel", in.Boot.Kernel}, {"initrd", in.Boot.Initrd}, {"serial log", in.SerialLog},
+	} {
+		if !strings.HasPrefix(p.path, ImageDir+"/") || p.path != filepath.Clean(p.path) ||
+			strings.ContainsFunc(p.path, func(r rune) bool { return r <= ' ' || r > '~' }) {
+			return fmt.Errorf("%s %q is not a clean path under %s, or has a space or anything but printable ASCII", p.what, p.path, ImageDir)
+		}
+	}
+	for _, p := range []struct{ what, path, want string }{
+		{"disk", in.Disk, DiskPath(v.Name)}, {"seed", in.Seed, SeedPath(v.Name)}, {"serial log", in.SerialLog, SerialPath(v.Name)},
+	} {
+		if p.path != p.want {
+			return fmt.Errorf("%s %q is not %s", p.what, p.path, p.want)
+		}
+	}
+	for _, p := range []struct{ what, path, prefix string }{
+		{"kernel", in.Boot.Kernel, "vmlinuz-"}, {"initrd", in.Boot.Initrd, "initrd.img-"},
+	} {
+		if dir, file := path.Split(p.path); dir != ImageDir+"/boot/" || len(file) <= len(p.prefix) || !strings.HasPrefix(file, p.prefix) {
+			return fmt.Errorf("%s %q is not %s/boot/%s<version>", p.what, p.path, ImageDir, p.prefix)
+		}
+	}
+	c := in.Boot.Cmdline
+	if strings.Trim(c, " ") == "" || strings.ContainsFunc(c, func(r rune) bool { return r < ' ' || r > '~' }) {
+		return fmt.Errorf("kernel command line %q is blank or has anything but printable ASCII", c)
+	}
+	return checkMeta(in.BuildID, in.Commit)
 }
