@@ -48,19 +48,42 @@ type fragKey struct {
 	ifIndex, captureIfc int
 }
 
-// peer is k without destination, protocol and IP id. Linux counts fragments
-// per source address and vif in each receiving host (inet_peer), and the
-// capture interface keeps copies seen on two apart. This takes each host to
-// have the addresses given to setHosts, or one, and nothing on the path to
-// defragment before the capture point.
+// peer is k without destination, protocol, IP id and interface. Linux counts
+// fragments per source address and vif, the ifindex of the L3 master device
+// of the interface they came in on, in the receiving network namespace
+// (net/ipv4/ip_fragment.c lines 91 to 92 and 487 in v6.12). A vif is 0 for
+// an ordinary interface, and the readers take none other, so this counts per
+// source and receiving host: one with the addresses given to setHosts, or
+// one address. Copies of a fragment on interfaces the capture tells apart
+// count once; see count. Nothing on the path is taken to defragment before
+// the capture point.
 func (k fragKey) peer() fragKey {
-	k.dst, k.proto, k.id = [4]byte{}, 0, 0
+	k.dst, k.proto, k.id, k.ifIndex, k.captureIfc = [4]byte{}, 0, 0, 0, 0
 	return k
 }
 
+// copyKey is what the copies of one fragment have in common: its addresses,
+// protocol, IP id, total length, flags and offset.
+type copyKey struct {
+	src, dst  [4]byte
+	proto     uint8
+	id, n, fo uint16
+}
+
+// fragCopies counts a fragment on each capture interface that saw it.
+type fragCopies struct {
+	at    time.Time // when first seen
+	peer  fragKey
+	seens []int // the peer's count each time the host got it, as qp->rid
+	ifcs  []ifcCount
+}
+
+type ifcCount struct{ ifIndex, captureIfc, n int }
+
 type fragPeer struct {
-	seen   int // fragments added
+	seen   int // fragments its host got; see count
 	groups int // datagrams in progress
+	copies int // fragments that count keeps
 }
 
 type fragPiece struct {
@@ -99,10 +122,14 @@ type reassembler struct {
 	err               error
 	nextSweep         time.Time
 	hosts             map[[4]byte][4]byte // address to its host's first
+	// copies has the fragments that count keeps, oldest first in order.
+	copies map[copyKey]*fragCopies
+	order  []copyKey
 }
 
 func newReassembler() *reassembler {
-	return &reassembler{groups: map[fragKey]*fragGroup{}, peers: map[fragKey]*fragPeer{}, maxHeld: maxFragHeld, maxBytes: maxFragBytes}
+	return &reassembler{groups: map[fragKey]*fragGroup{}, peers: map[fragKey]*fragPeer{}, maxHeld: maxFragHeld, maxBytes: maxFragBytes,
+		copies: map[copyKey]*fragCopies{}}
 }
 
 // add takes a fragment seen at at, with ip cut to its total length, and
@@ -111,19 +138,14 @@ func newReassembler() *reassembler {
 func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc int) []byte {
 	k := r.key(ip, ifIndex, captureIfc)
 	r.expire(at)
-	pr := r.peers[k.peer()]
-	if pr == nil {
-		pr = &fragPeer{}
-		r.peers[k.peer()] = pr
-	}
-	pr.seen++
+	seen := r.count(ip, k, at)
 	g := r.groups[k]
 	if g == nil {
-		pr.groups++
+		r.peers[k.peer()].groups++
 	}
 	// Linux starts a datagram over 30 s after its first fragment, and when
 	// more than fragMaxDist fragments from the peer came since its last one.
-	if g == nil || at.Sub(g.first) > fragTimeout || pr.seen-g.seen > fragMaxDist {
+	if g == nil || at.Sub(g.first) > fragTimeout || seen-g.seen > fragMaxDist {
 		if g != nil {
 			r.lost += g.n
 			r.release(g)
@@ -132,7 +154,7 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 		r.groups[k] = g
 	}
 	g.n++
-	g.seen = pr.seen
+	g.seen = seen
 	fo := binary.BigEndian.Uint16(ip[6:8])
 	p := fragPiece{int(fo&0x1fff) * 8, bytes.Clone(ip[ihl:])}
 	end, last := p.off+len(p.data), fo&0x2000 == 0
@@ -211,20 +233,68 @@ func (r *reassembler) key(ip []byte, ifIndex, captureIfc int) fragKey {
 // The receiver had it whole, so it moves its peer's count and its
 // datagram's last one, or starts that datagram over if too far behind; its
 // bytes cannot be kept. A datagram past fragTimeout is the next add's.
-func (r *reassembler) cut(ip []byte, ifIndex, captureIfc int) {
+func (r *reassembler) cut(ip []byte, at time.Time, ifIndex, captureIfc int) {
 	k := r.key(ip, ifIndex, captureIfc)
-	pr := r.peers[k.peer()]
-	if pr == nil {
-		return // no datagram in progress for the count to decide
-	}
-	pr.seen++
+	seen := r.count(ip, k, at)
 	if g := r.groups[k]; g != nil {
-		if pr.seen-g.seen > fragMaxDist {
+		if seen-g.seen > fragMaxDist {
 			r.giveUp(k)
 			return
 		}
-		g.seen = pr.seen
+		g.seen = seen
 	}
+}
+
+// count takes the fragment ip of datagram k, seen at at, toward its peer's
+// count and returns the count it got, as Linux's qp->rid. The host got a
+// fragment as often as the capture interface that saw it most, and the nth
+// copy on an interface gets the count of the nth time the host got it.
+// count keeps the fragments of the last fragTimeout, at most maxHeld, and
+// their peers, so copies further apart count twice. A fragment's counts
+// grow by one for each time the host got it, which maxHeld does not bound.
+func (r *reassembler) count(ip []byte, k fragKey, at time.Time) int {
+	for len(r.order) > 0 && at.Sub(r.copies[r.order[0]].at) > fragTimeout {
+		r.dropCopy()
+	}
+	be := binary.BigEndian
+	ck := copyKey{[4]byte(ip[12:16]), [4]byte(ip[16:20]), ip[9], be.Uint16(ip[4:6]), be.Uint16(ip[2:4]), be.Uint16(ip[6:8])}
+	c := r.copies[ck]
+	if c == nil {
+		for len(r.order) > 0 && len(r.order) >= r.maxHeld {
+			r.dropCopy()
+		}
+		pr := r.peers[k.peer()]
+		if pr == nil {
+			pr = &fragPeer{}
+			r.peers[k.peer()] = pr
+		}
+		pr.copies++
+		c = &fragCopies{at: at, peer: k.peer()}
+		r.copies[ck] = c
+		r.order = append(r.order, ck)
+	}
+	i := slices.IndexFunc(c.ifcs, func(x ifcCount) bool { return x.ifIndex == k.ifIndex && x.captureIfc == k.captureIfc })
+	if i < 0 {
+		i = len(c.ifcs)
+		c.ifcs = append(c.ifcs, ifcCount{k.ifIndex, k.captureIfc, 0})
+	}
+	c.ifcs[i].n++
+	if n := c.ifcs[i].n; n > len(c.seens) {
+		pr := r.peers[c.peer]
+		pr.seen++
+		c.seens = append(c.seens, pr.seen)
+	}
+	return c.seens[c.ifcs[i].n-1]
+}
+
+// dropCopy forgets the oldest fragment that count keeps.
+func (r *reassembler) dropCopy() {
+	c := r.copies[r.order[0]]
+	delete(r.copies, r.order[0])
+	r.order = r.order[1:]
+	pr := r.peers[c.peer]
+	pr.copies--
+	r.forget(c.peer, pr)
 }
 
 // setHosts says which addresses belong to one receiving host, a list per
@@ -260,8 +330,14 @@ func (r *reassembler) remove(k fragKey) {
 	r.release(r.groups[k])
 	delete(r.groups, k)
 	pr := r.peers[k.peer()]
-	if pr.groups--; pr.groups == 0 {
-		delete(r.peers, k.peer())
+	pr.groups--
+	r.forget(k.peer(), pr)
+}
+
+// forget drops the peer at key pk once nothing needs its count.
+func (r *reassembler) forget(pk fragKey, pr *fragPeer) {
+	if pr.groups == 0 && pr.copies == 0 {
+		delete(r.peers, pk)
 	}
 }
 

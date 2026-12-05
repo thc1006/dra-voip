@@ -94,12 +94,18 @@ func ReadUDP(path string) ([]UDP, Stats, error) {
 
 // ReadUDPHosts is ReadUDP for a capture that sees receiving hosts with more
 // than one address: hosts lists the addresses of each such host. Linux
-// counts ipfrag_max_dist per source in each receiving host; both readers
-// count per source, receiving host and capture interface, so in a capture
-// of several interfaces, such as one on "any", fragments a host got from
-// one source on two interfaces are counted apart where Linux counts them
-// together. Both also take nothing on the path to defragment before the
-// capture point.
+// counts ipfrag_max_dist per source in each receiving host, whichever of
+// its ordinary interfaces a fragment came in on; both readers do too.
+// Copies of a fragment on several interfaces of a capture, such as one on
+// "any", count once if their frames tell the interfaces apart, by a cooked
+// v2 ifindex or a pcapng interface, and they are read within 65536
+// fragments of the first and before any fragment more than 30 s after it.
+// Both treat each interface as an ordinary one, not under an L3 master
+// device such as a VRF, and assume nothing on the path defragments before
+// the capture point. They count fragments in the order read and keep time
+// by their stamps. For a capture that writes its interfaces in turn, or one
+// on "any" in cooked v1, libpcap's default (tcpdump asks for v2 since
+// 4.99), the datagrams returned can differ from those Linux delivered.
 func ReadUDPHosts(path string, hosts [][]netip.Addr) ([]UDP, Stats, error) {
 	re := newReassembler()
 	if err := re.setHosts(hosts); err != nil {
@@ -274,7 +280,7 @@ func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopack
 		switch {
 		case tl > len(ip):
 			st.Truncated++
-			re.cut(ip, ifindex, capIf)
+			re.cut(ip, ci.Timestamp, ifindex, capIf)
 		case tl < ihl:
 			st.FragmentsDropped++
 		default:

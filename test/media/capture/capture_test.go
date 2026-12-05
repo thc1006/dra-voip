@@ -140,7 +140,14 @@ func writePcapng(t *testing.T, lt layers.LinkType, pkts []pkt) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ifcs := 1
 	for _, p := range pkts {
+		// Interfaces of lt up to the highest index a packet names.
+		for ; ifcs <= p.ci.InterfaceIndex; ifcs++ {
+			if _, err := w.AddInterface(pcapgo.NgInterface{LinkType: lt}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := w.WritePacket(p.ci, p.data); err != nil {
 			t.Fatal(err)
 		}

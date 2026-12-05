@@ -315,6 +315,184 @@ func TestReadUDPHostsInvalid(t *testing.T) {
 	}
 }
 
+// Linux counts toward the distance what the host got on all its ordinary
+// interfaces. A pcapng file of two interfaces has the head and tail of a
+// datagram to 10.77.10.21 on the first and, between them, 64 heads from the
+// same source to 10.77.10.22 on the second.
+func TestReassembleMaxDistTwoInterfaces(t *testing.T) {
+	ip := udp4(t, 40000, 40002, []byte("TARGET_PAYLOAD_!"))
+	at := time.Unix(1, 0)
+	pkts := []pkt{piece(ip, 0, 16, true, at)}
+	for i := range 64 {
+		p := withIP(piece(ip, 0, 8, true, at), uint16(1000+i), func(ip []byte) { ip[19] = 22 })
+		p.ci.InterfaceIndex = 1
+		pkts = append(pkts, p)
+	}
+	pkts = append(pkts, piece(ip, 16, 24, false, at))
+	path := writePcapng(t, layers.LinkTypeEthernet, pkts)
+	host := [][]netip.Addr{{netip.MustParseAddr("10.77.10.21"), netip.MustParseAddr("10.77.10.22")}}
+	got, st, err := ReadUDPHosts(path, host)
+	if err != nil || len(got) != 0 || st.Fragments != 66 || st.FragmentsDropped != 66 {
+		t.Errorf("one host: %d datagrams, %+v, %v", len(got), st, err)
+	}
+	got, st, err = ReadUDP(path)
+	if err != nil || len(got) != 1 || string(got[0].Payload) != "TARGET_PAYLOAD_!" || st.FragmentsDropped != 64 {
+		t.Errorf("two hosts: %d datagrams, %+v, %v", len(got), st, err)
+	}
+}
+
+// A capture on "any" sees a fragment on each interface it crosses, but the
+// host got it once. A capture that drains its interfaces in turn writes the
+// copies of one interface after those of the other.
+func TestReassembleMaxDistCopies(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	head := piece(ip, 0, 8, true, at)
+	// sll2 frames p for SLL2 on ifindex, the IP header and 4 bytes of data
+	// only if cut.
+	sll2 := func(p pkt, ifindex uint32, cut bool) pkt {
+		d := frame(layers.LinkTypeLinuxSLL2, etherIPv4, p.data[14:])
+		binary.BigEndian.PutUint32(d[4:], ifindex)
+		ci := gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(d), Length: len(d)}
+		if cut {
+			d = d[:20+20+4]
+			ci.CaptureLength = len(d)
+		}
+		return pkt{ci, d}
+	}
+	for _, c := range []struct {
+		n, cut, whole int
+		inTurn        bool
+	}{{63, 0, 2, false}, {64, 0, 0, false}, {63, 1, 2, false}, {64, 1, 0, false}, {63, 0, 2, true}, {64, 0, 0, true}} {
+		seq := []pkt{head}
+		for i := range c.n {
+			seq = append(seq, withIP(head, uint16(i+1), nil))
+		}
+		seq = append(seq, piece(ip, 8, 16, false, at))
+		var pkts []pkt
+		if c.inTurn {
+			for _, ifindex := range []uint32{2, 3} {
+				for i, p := range seq {
+					pkts = append(pkts, sll2(p, ifindex, i > 0 && i <= c.cut))
+				}
+			}
+		} else {
+			for i, p := range seq {
+				pkts = append(pkts, sll2(p, 2, i > 0 && i <= c.cut), sll2(p, 3, i > 0 && i <= c.cut))
+			}
+		}
+		got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, pkts))
+		if err != nil || len(got) != c.whole || st.Truncated != 2*c.cut || st.FragmentsDropped != len(pkts)-2*c.whole-2*c.cut {
+			t.Errorf("%d others, %d cut, in turn %v: %d datagrams, %+v, %v", c.n, c.cut, c.inTurn, len(got), st, err)
+		}
+	}
+	// The host got the head, 40 others and the tail, then 70 others and the
+	// tail again, which starts a datagram that never completes. Drained in
+	// turn, the first copy of the tail on ifindex 3 has the first count.
+	tail := piece(ip, 8, 16, false, at)
+	seq := []pkt{head}
+	for i := range 40 {
+		seq = append(seq, withIP(head, uint16(i+1), nil))
+	}
+	seq = append(seq, tail)
+	for i := range 70 {
+		seq = append(seq, withIP(head, uint16(i+100), nil))
+	}
+	seq = append(seq, tail)
+	var pkts []pkt
+	for _, ifindex := range []uint32{2, 3} {
+		for _, p := range seq {
+			pkts = append(pkts, sll2(p, ifindex, false))
+		}
+	}
+	got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, pkts))
+	if err != nil || len(got) != 2 || st.FragmentsDropped != len(pkts)-4 {
+		t.Errorf("tail resent, in turn: %d datagrams, %+v, %v", len(got), st, err)
+	}
+}
+
+// A peer outlives the copies count keeps while a datagram of it is in
+// progress: between sweeps, the head's copy ages out before the datagram.
+func TestReassemblePeerKeptForDatagram(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	head := piece(ip, 0, 8, true, time.Unix(0, 5e8))
+	w := withIP(head, 2, func(ip []byte) { ip[15]++ }) // another source
+	w.ci.Timestamp = time.Unix(30, 4e8)
+	y := withIP(head, 3, nil)
+	y.ci.Timestamp = time.Unix(30, 6e8)
+	feed(t, []pkt{head, w, y})
+}
+
+// A host got a fragment as often as the interface that saw it most, within
+// fragTimeout; a copy gets the count of the first.
+func TestReassembleCount(t *testing.T) {
+	re := newReassembler()
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	for i, c := range []struct {
+		ifIndex int
+		at      time.Time
+		want    int
+	}{
+		{2, at, 1}, {3, at, 1}, {3, at, 2}, {2, at, 2}, {2, at, 3},
+		// Then a copy and, past fragTimeout, a fragment anew for a peer
+		// that starts over.
+		{4, at.Add(fragTimeout), 1}, {4, at.Add(fragTimeout + 1), 1},
+	} {
+		if got := re.count(ip, re.key(ip, c.ifIndex, -1), c.at); got != c.want {
+			t.Errorf("fragment %d on %d: count %d, want %d", i, c.ifIndex, got, c.want)
+		}
+	}
+	// At most maxHeld fragments are kept.
+	re = newReassembler()
+	re.maxHeld = 2
+	a, b, d := withIP(piece(ip, 0, 8, true, at), 1, nil), withIP(piece(ip, 0, 8, true, at), 2, nil), withIP(piece(ip, 0, 8, true, at), 3, nil)
+	for i, c := range []struct {
+		p       pkt
+		ifIndex int
+		want    int
+	}{{a, 2, 1}, {b, 2, 2}, {a, 3, 1}, {d, 2, 3}, {a, 4, 4}} {
+		ip := c.p.data[14:]
+		if got := re.count(ip, re.key(ip, c.ifIndex, -1), at); got != c.want {
+			t.Errorf("bounded, fragment %d: count %d, want %d", i, got, c.want)
+		}
+	}
+	// A fragment cut short counts with no datagram in progress, so its copy
+	// does not.
+	re = newReassembler()
+	re.cut(a.data[14:], at, 2, -1)
+	if got := re.count(a.data[14:], re.key(a.data[14:], 3, -1), at); got != 1 {
+		t.Errorf("copy of a fragment cut short: count %d, want 1", got)
+	}
+}
+
+// Fragments that differ in offset, length or destination are not copies.
+// The same fragment on two interfaces of a pcapng file is a copy, and it
+// counts again when one interface sees it a second time.
+func TestReassembleCountNotCopies(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	head := piece(ip, 0, 8, true, at).data[14:]
+	for name, other := range map[string][]byte{
+		"offset": piece(ip, 8, 16, true, at).data[14:],
+		"length": piece(ip, 0, 16, true, at).data[14:],
+		"dst":    withIP(piece(ip, 0, 8, true, at), 0x1234, func(ip []byte) { ip[19]++ }).data[14:],
+	} {
+		re := newReassembler()
+		re.count(head, re.key(head, 2, -1), at)
+		re.count(other, re.key(other, 3, -1), at)
+		if len(re.copies) != 2 {
+			t.Errorf("%s: taken for a copy", name)
+		}
+	}
+	re := newReassembler()
+	for i, want := range []int{1, 1, 2} {
+		if got := re.count(head, re.key(head, -1, min(i, 1)), at); got != want {
+			t.Errorf("pcapng interface %d, fragment %d: count %d, want %d", min(i, 1), i, got, want)
+		}
+	}
+}
+
 // feed decodes pkts with one reassembler, checking its counts after each.
 func feed(t *testing.T, pkts []pkt) *reassembler {
 	t.Helper()
@@ -326,8 +504,9 @@ func feed(t *testing.T, pkts []pkt) *reassembler {
 	return re
 }
 
-// checkCounts checks what re holds against its datagrams in progress, and
-// that it keeps a peer exactly while the peer has some.
+// checkCounts checks what re holds against its datagrams in progress and the
+// fragments that count keeps, and that it keeps a peer exactly while either
+// needs it.
 func checkCounts(t *testing.T, re *reassembler) {
 	t.Helper()
 	held, heldBytes := 0, 0
@@ -347,13 +526,26 @@ func checkCounts(t *testing.T, re *reassembler) {
 	if re.held != held || re.heldBytes != heldBytes {
 		t.Fatalf("held %d fragments, %d bytes; have %d, %d", re.held, re.heldBytes, held, heldBytes)
 	}
+	c := map[fragKey]int{}
+	for _, cp := range re.copies {
+		c[cp.peer]++
+	}
+	if len(re.order) != len(re.copies) {
+		t.Fatalf("%d fragments in order, %d kept", len(re.order), len(re.copies))
+	}
 	for k, pr := range re.peers {
-		if pr.groups != n[k] || pr.groups == 0 {
-			t.Fatalf("peer %+v counts %d datagrams, has %d", k, pr.groups, n[k])
+		if pr.groups != n[k] || pr.copies != c[k] || pr.groups+pr.copies == 0 {
+			t.Fatalf("peer %+v counts %d datagrams and %d fragments, has %d and %d", k, pr.groups, pr.copies, n[k], c[k])
 		}
 	}
-	if len(re.peers) != len(n) {
-		t.Fatalf("%d peers for %d", len(re.peers), len(n))
+	want := len(n)
+	for k := range c {
+		if n[k] == 0 {
+			want++
+		}
+	}
+	if len(re.peers) != want {
+		t.Fatalf("%d peers for %d", len(re.peers), want)
 	}
 }
 
