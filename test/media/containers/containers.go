@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // Prefix starts the name of every container and network this package creates,
@@ -65,6 +66,9 @@ func New() (*Runtime, error) {
 	rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		var stdout, stderr bytes.Buffer
 		c := exec.CommandContext(ctx, rt.Name, args...)
+		// A group of its own: a terminal Ctrl-C goes to g0run, which cancels
+		// ctx, and not to a podman call of the teardown.
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		c.Stdout, c.Stderr = &stdout, &stderr
 		err := c.Run()
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 {

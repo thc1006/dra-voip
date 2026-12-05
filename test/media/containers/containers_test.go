@@ -21,8 +21,11 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 )
@@ -150,5 +153,28 @@ func TestDefaultCmd(t *testing.T) {
 	exit, ok := errors.AsType[*containers.ExitError](err)
 	if !ok || exit.Code != 3 || exit.Stderr != "e\n" || string(stdout) != "o\n" || string(stderr) != "e\n" {
 		t.Errorf("Cmd = %q, %q, %v", stdout, stderr, err)
+	}
+}
+
+func TestDefaultCmdOwnGroup(t *testing.T) {
+	t.Setenv("CONTAINER_RUNTIME", "")
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Name = "sh"
+	// Field 5 of /proc/<pid>/stat is the process group.
+	out, _, err := rt.Cmd(t.Context(), "-c", `cut -d" " -f5 /proc/$$/stat`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pgid := strings.TrimSpace(string(out)); pgid == strconv.Itoa(syscall.Getpgrp()) {
+		t.Errorf("podman runs in the caller's process group %s, where a terminal Ctrl-C reaches it", pgid)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, _, err := rt.Cmd(ctx, "-c", "exec sleep 10"); err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("canceled Cmd = %v after %v, want an error at once", err, time.Since(start))
 	}
 }
