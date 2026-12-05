@@ -115,6 +115,27 @@ func TestGroupSplitsInterfaces(t *testing.T) {
 	checkDuplicates(t, legs[0].Packets, 50)
 }
 
+// A later check keeps only the negotiated payload type.
+func TestGroupPayloadType(t *testing.T) {
+	var udps []capture.UDP
+	for i, b1 := range []byte{0, 8, 0x80 | 8} { // the last with the marker bit
+		u := datagram(ua, relayA, i, -1, 0)
+		u.Payload[1] = b1
+		udps = append(udps, u)
+	}
+	legs, _ := Group("bridge", udps)
+	if len(legs) != 1 {
+		t.Fatalf("%d legs, want 1", len(legs))
+	}
+	var got []uint8
+	for _, p := range legs[0].Packets {
+		got = append(got, p.PayloadType)
+	}
+	if want := []uint8{0, 8, 8}; !slices.Equal(got, want) {
+		t.Errorf("payload types %v, want %v", got, want)
+	}
+}
+
 func TestGroupNotRTP(t *testing.T) {
 	legs, notRTP := Group("bridge", []capture.UDP{
 		{Src: ua, Dst: ub, Payload: []byte("INVITE sip:ua-b@10.77.10.22 SIP/2.0\r\n")},
