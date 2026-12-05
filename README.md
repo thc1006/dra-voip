@@ -20,6 +20,12 @@ containers. `make smoke-g0a` runs that call and checks the packet capture and
 the recorded audio. There are also Containerfiles for pjsua, SIPp, RTPengine
 and nftables helper images.
 
+The test needs rootless podman and tcpdump on the host, and it stops unless
+more than 64 GiB of memory is available. It does not build or pull images. It
+uses a pinned Kamailio image and the pjsua and RTPengine images that
+`hack/build-images.sh pjsua rtpengine` builds, and when one is missing it
+prints the command that provides it.
+
 ## Design
 
 A media relay writes its IP address and ports into the SDP of a call, and the

@@ -8,6 +8,8 @@ DRA VoIP 是一份設計：讓 Kubernetes 叢集裡的每個 RTP relay，都透�
 
 目前還沒有 DRA 的程式碼。這個 repository 包括 CI 設定，以及 [`docs/acceptance.md`](docs/acceptance.md) 裡的驗收案例狀態表。[`test/media`](test/media) 放的是第一個媒體測試的程式。這個測試在 rootless podman 容器裡，讓兩個 pjsua user agent 透過 Kamailio 和 RTPengine 打一通電話。執行 `make smoke-g0a` 會打這通電話，打完再檢查封包擷取檔和錄下的聲音。另外還有 pjsua、SIPp、RTPengine 和 nftables 輔助工具 image 的 Containerfile。
 
+這個測試需要主機上有 rootless podman 和 tcpdump，而且可用記憶體要超過 64 GiB，否則不會開始。它不會自己建置或下載 image。pjsua 和 RTPengine 的 image 由 `hack/build-images.sh pjsua rtpengine` 建置，Kamailio 用的是固定版本的 image。缺少哪一個，測試會印出該執行的指令。
+
 ## 設計
 
 Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再把 RTP 送到那裡。所以進行中的通話，要靠這組位址和埠一直不變。Kamailio 也必須把同一通電話的每個控制命令，送到負責這通電話的 relay。
