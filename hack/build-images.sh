@@ -17,7 +17,8 @@
 # Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all]...
 #
 # Builds the G0 images from images/<name>/ one at a time and smoke-tests each
-# in a dravoip-verify-<name> container. Each attempt logs to its own file,
+# in a dravoip-verify-<name> container. Only an image that passes gets the
+# tag localhost/dra-voip/<name>:<tag>. Each attempt logs to its own file,
 # _output/images/<name>.<UTC time>.<random>, renamed with .log when the
 # attempt passes and .failed.log when it fails. Only a passing attempt
 # replaces _output/images/<name>.json, which holds the build inputs and in
@@ -62,7 +63,7 @@ check_shared_inputs() {
   done
 }
 
-# verify NAME IMAGE smoke-tests IMAGE, built for NAME, without a network.
+# verify NAME ID smoke-tests image ID, built for NAME, without a network.
 verify() {
   local cmd
   # shellcheck disable=SC2016 # expanded by the container's shell
@@ -128,7 +129,7 @@ attempt=
 fail_attempt() {
   local rc=$? file=${attempt##*/} log=$attempt
   if [[ -n $attempt ]]; then
-    rm -f "$attempt.json" || true
+    rm -f "$attempt.json" "$attempt.iid" || true
     # The first rename may be done and the second not.
     if [[ ! -e $attempt && -e $attempt.log ]] &&
       ! grep -qF "\"buildLog\": \"$file.log\"" "$out/${file%%.*}.json" 2>/dev/null; then
@@ -148,16 +149,25 @@ build() {
   echo "building $image" >&2
   attempt=$(mktemp "$out/$name.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
   chmod "$(printf %o $((0666 & ~0$(umask))))" "$attempt"
-  "$runtime" build "${limits[@]}" --build-arg JOBS=8 -t "$image" \
+  # Built untagged and tagged only after the smoke test, so a failed attempt
+  # or one built at the same time elsewhere cannot change what is tested and
+  # recorded.
+  "$runtime" build "${limits[@]}" --build-arg JOBS=8 --iidfile "$attempt.iid" \
     -f "$root/images/$name/Containerfile" "$root/images/$name" 2>&1 |
     tee "$attempt" >&2
-  verify "$name" "$image" 2>&1 | tee -a "$attempt" >&2
-  id=$(image_id "$image")
+  id=$(image_id "$(<"$attempt.iid")")
+  verify "$name" "$id" 2>&1 | tee -a "$attempt" >&2
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
+  "$runtime" tag "$id" "$image"
+  if [[ $(image_id "$image") != "$id" ]]; then
+    echo "$image was moved off $id by another build" >&2
+    exit 1
+  fi
   # The record names its log, so a stop between the renames leaves the
   # published record and its log a pair.
   mv "$attempt" "$attempt.log"
   mv -f "$attempt.json" "$out/$name.json"
+  rm -f "$attempt.iid"
   echo "built $name in $((SECONDS - start))s, inputs in $out/$name.json, log in $attempt.log" >&2
   attempt=
 }

@@ -16,12 +16,14 @@
 
 # Usage: hack/build-images_test.sh
 #
-# Runs a copy of hack/build-images.sh nft-helper with a fake container
-# runtime. Attempts pass, or fail in the build, the smoke test, an image
-# inspect or either rename. Checks that only a passing attempt replaces
-# nft-helper.json, that the record names the log of the attempt that wrote
-# it, and that a failed attempt keeps its log marked failed. No container runtime is called. Set
-# VERBOSE=1 to print passing checks too.
+# Runs copies of hack/build-images.sh nft-helper with a fake container
+# runtime whose tag store is a file. Attempts pass, or fail in the build, the
+# smoke test, an image inspect, the tag or either rename; one attempt runs
+# while another moves the tag. Checks that only a passing attempt tags its
+# image and replaces nft-helper.json, that the record names the image and the
+# log of the attempt that wrote it, and that a failed attempt keeps its log
+# marked failed. No container runtime is called. Set VERBOSE=1 to print
+# passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -48,9 +50,10 @@ out=$root/_output/images
 export FAKE_STORE=$tmp/tag REAL_MV
 REAL_MV=$(command -v mv)
 
-# The fake builds image FAKE_ATTEMPT under the tag it is given, kept in
-# FAKE_STORE, and exits non-zero in the step FAKE_FAIL names. A label reads
-# back as its own key, except upstream.patch, which is unset.
+# The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
+# is given, keeps the tag in FAKE_STORE and exits non-zero in the step
+# FAKE_FAIL names. A label reads back as its own key, except upstream.patch,
+# which is unset.
 mkdir "$tmp/bin"
 cat >"$tmp/runtime" <<'FAKE'
 #!/usr/bin/env bash
@@ -58,11 +61,21 @@ case $1 in
   build)
     echo "build $FAKE_ATTEMPT"
     [[ $FAKE_FAIL != build ]] || exit 41
-    echo "$FAKE_ATTEMPT" >"$FAKE_STORE"
+    while (($#)); do
+      if [[ $1 == --iidfile ]]; then echo "sha256:$FAKE_ATTEMPT" >"$2"; fi
+      if [[ $1 == -t ]]; then echo "$FAKE_ATTEMPT" >"$FAKE_STORE"; fi
+      shift
+    done
     ;;
   run)
-    echo "smoke $FAKE_ATTEMPT"
+    echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
+    sleep "${FAKE_SMOKE_SLEEP:-0}"
+    ;;
+  tag)
+    [[ $FAKE_FAIL != tag ]] || exit 46
+    echo "$2" >"$FAKE_STORE"
+    if [[ $FAKE_FAIL == retag ]]; then echo other >"$FAKE_STORE"; fi
     ;;
   image)
     [[ $FAKE_FAIL != inspect ]] || exit 45
@@ -118,17 +131,18 @@ check() { # NAME COMMAND...
 rc_is() { [[ $rc == "$1" ]]; }
 no_failed() { ! grep -q failed <<<"$err"; }
 says() { grep -qF -- "$1" <<<"$err"; }
+tagged() { [[ $(<"$FAKE_STORE") == "$1" ]]; }
 
 # logged [DIR]: the log the record names.
 logged() { sed -n 's/^  "buildLog": "\(.*\)",$/\1/p' "${1:-$out}/nft-helper.json" 2>/dev/null; }
 
 # published ATTEMPT [DIR]: the record is the one ATTEMPT wrote, and the log it
-# names is that attempt's passing log.
+# names is that attempt's passing log, with the smoke test run on its image.
 published() {
   local dir=${2:-$out} log
   log=$(logged "$dir")
   [[ $log == nft-helper.*.log && $log != *.failed.log ]] || return 1
-  grep -qxF "build $1" "$dir/$log" && grep -qxF "smoke $1" "$dir/$log" || return 1
+  grep -qxF "build $1" "$dir/$log" && grep -qxF "smoke $1 on $1" "$dir/$log" || return 1
   diff -u - "$dir/nft-helper.json" <<EOF
 {
   "image": "localhost/dra-voip/nft-helper:0.1",
@@ -193,6 +207,7 @@ same_mode() {
 run one ''
 check "pass: exit 0" rc_is 0
 check "pass: published" published one
+check "pass: tagged" tagged one
 check "pass: one log" count 'nft-helper.*.log' 1
 check "pass: no failure reported" no_failed
 check "pass: log mode as the record's" same_mode
@@ -210,16 +225,26 @@ failing() {
   check "$name: exit $want" rc_is "$want"
   check "$name: record unchanged" unchanged
   check "$name: record still published" published one
+  case $fail in
+    # The image passed and was tagged before the renames.
+    logmv | jsonmv) check "$name: tagged" tagged "$attempt" ;;
+    retag) ;;
+    *) check "$name: tag unchanged" tagged one ;;
+  esac
+  echo one >"$FAKE_STORE"
   check "$name: log marked failed" count 'nft-helper.*.failed.log' $((n + 1))
   check "$name: failed log has $line" failed_log "$attempt" "$line"
   check "$name: names the failed log" says '.failed.log; nft-helper.json not replaced'
   check "$name: tidy" tidy
 }
-failing run 44 two "smoke two" "smoke fails"
+failing run 44 two "smoke two on two" "smoke fails"
 failing build 41 three "build three" "build fails"
 failing inspect 45 four "build four" "inspect fails"
-failing logmv 1 seven "smoke seven" "log rename fails"
-failing jsonmv 1 eight "smoke eight" "record rename fails"
+failing tag 46 five "smoke five on five" "tag fails"
+failing retag 1 six "smoke six on six" "tag moved"
+check "tag moved: says so" says 'was moved off six by another build'
+failing logmv 1 seven "smoke seven on seven" "log rename fails"
+failing jsonmv 1 eight "smoke eight on eight" "record rename fails"
 
 # The smoke test fails and so does the rename that marks its log: the exit
 # status is still the smoke test's, and the message names the log left.
@@ -237,10 +262,30 @@ done
 run ten ''
 check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
+check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 7
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 5
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 9
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 7
 check "pass again: tidy" tidy
+
+# Another worktree builds the same image while this attempt's smoke test
+# runs; each record keeps the image its own attempt built and tested.
+copy "$tmp/other"
+FAKE_SMOKE_SLEEP=2 FAKE_ATTEMPT=slow FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
+  "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+slow=$!
+sleep 0.5
+rc=0
+FAKE_ATTEMPT=quick FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
+  "$tmp/other/hack/build-images.sh" nft-helper >"$tmp/other.out" 2>&1 || rc=$?
+check "race: other attempt passes" rc_is 0
+check "race: other record" published quick "$tmp/other/_output/images"
+rc=0
+wait "$slow" || rc=$?
+err=$(<"$tmp/out")
+check "race: slow attempt passes" rc_is 0
+check "race: slow record keeps its image" published slow
+check "race: tag names the last image tagged" tagged slow
 
 if ((fails)); then
   echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2
