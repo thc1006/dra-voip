@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +105,31 @@ func TestVerdictMapping(t *testing.T) {
 		if verdict != tc.verdict || cause != tc.cause || (err == nil) != (tc.e == "") || err != nil && !strings.Contains(err.Error(), tc.e) {
 			t.Errorf("%s %s: %q, %q, %v", tc.v.Value, tc.v.Cause, verdict, cause, err)
 		}
+	}
+}
+
+// TestFormOptions checks that the Verdict and Cause options of the issue
+// form are the strings in formCauses, no more and no fewer.
+func TestFormOptions(t *testing.T) {
+	b, err := os.ReadFile("../../.github/ISSUE_TEMPLATE/failing-acceptance-case.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := regexp.MustCompile(`id: (verdict|cause)\n(?:    .*\n)*?      options:\n((?:        - .*\n)+)`)
+	var form, ours []string
+	for _, m := range options.FindAllStringSubmatch(string(b), -1) {
+		for o := range strings.Lines(m[2]) {
+			form = append(form, m[1]+": "+strings.TrimSpace(strings.TrimPrefix(o, "        - ")))
+		}
+	}
+	for v, causes := range formCauses {
+		ours = append(ours, "verdict: "+string(v))
+		for _, c := range causes {
+			ours = append(ours, "cause: "+c)
+		}
+	}
+	if f, o := slices.Sorted(slices.Values(form)), slices.Compact(slices.Sorted(slices.Values(ours))); !slices.Equal(f, o) {
+		t.Errorf("the form has %q, but issue-facts writes %q", f, o)
 	}
 }
 
