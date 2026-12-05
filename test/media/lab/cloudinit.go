@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+
+	labfiles "github.com/thc1006/dra-voip/hack/lab"
 )
 
 // SeedInput is what the cloud-init seed of one VM holds besides its files.
@@ -104,5 +106,51 @@ func (l Lab) NetworkConfig(v VM) ([]byte, error) {
 	return writeJSON("", map[string]any{
 		"version":   2,
 		"ethernets": map[string]ethernet{"mgmt0": mgmt, "media0": media},
+	})
+}
+
+type writeFile struct {
+	Path        string `json:"path"`
+	Content     string `json:"content"`
+	Owner       string `json:"owner"`
+	Permissions string `json:"permissions"`
+}
+
+// UserData returns the cloud-config of in.VM: one user with sudo and the
+// lab's SSH key, a host key from the build instead of generated ones (with
+// ssh_keys set, cloud-init generates none and ignores ssh_genkeytypes, whose
+// schema refuses an empty list), no package changes by cloud-init, the
+// versions, the install script, a file that turns off network config from
+// the next boot on, and on Kubernetes nodes the containerd unit. runcmd
+// runs the install script.
+func UserData(in SeedInput, files labfiles.VMFiles) ([]byte, error) {
+	v := in.VM
+	if _, err := VMUUID(v.Name); err != nil {
+		return nil, err
+	}
+	wf := []writeFile{
+		{"/etc/dravoip/versions.env", string(in.Versions.Env()), "root:root", "0644"},
+		{"/usr/local/sbin/dravoip-install", string(files.Install), "root:root", "0755"},
+		{"/etc/cloud/cloud.cfg.d/99-dravoip-network.cfg", "network: {config: disabled}\n", "root:root", "0644"},
+	}
+	if v.Role != RoleUA {
+		wf = append(wf, writeFile{"/etc/systemd/system/containerd.service", string(files.ContainerdUnit), "root:root", "0644"})
+	}
+	return writeJSON("#cloud-config\n", map[string]any{
+		"hostname":         v.Name,
+		"manage_etc_hosts": true,
+		"users": []map[string]any{{
+			"name":                in.User,
+			"sudo":                "ALL=(ALL) NOPASSWD:ALL",
+			"lock_passwd":         true,
+			"ssh_authorized_keys": []string{in.AuthorizedKey},
+		}},
+		"ssh_pwauth":      false,
+		"disable_root":    true,
+		"ssh_keys":        map[string]string{"ed25519_private": in.HostKeyPrivate, "ed25519_public": in.HostKeyPublic},
+		"package_update":  false,
+		"package_upgrade": false,
+		"write_files":     wf,
+		"runcmd":          [][]string{{"/usr/local/sbin/dravoip-install", string(v.Role), in.User}},
 	})
 }
