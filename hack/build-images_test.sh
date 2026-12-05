@@ -113,13 +113,18 @@ case $1 in
     fi
     ;;
   tag)
-    [[ $FAKE_FAIL != tag ]] || exit 46
+    [[ $FAKE_FAIL != tag && $FAKE_FAIL != taghang ]] || exit 46
     echo "$2" >"$FAKE_STORE"
     if [[ $FAKE_FAIL == retag ]]; then echo other >"$FAKE_STORE"; fi
     ;;
   image)
     [[ $FAKE_FAIL != inspect ]] || exit 45
     ref=$5
+    # A tag lookup that hangs, after saying so in FAKE_MARKER.
+    if [[ $FAKE_FAIL == taghang && $ref == localhost/* ]]; then
+      : >"$FAKE_MARKER"
+      sleep 20
+    fi
     if [[ $ref == localhost/* ]]; then ref=$(<"$FAKE_STORE"); fi
     case $4 in
       '{{.Id}}') echo "${ref#sha256:}" ;;
@@ -171,7 +176,9 @@ case $1 in
 esac
 FAKE
 # The fake mv fails the rename of the passing log (logmv), of the record
-# (jsonmv) or of a failed attempt's log (runmv).
+# (jsonmv) or of a failed attempt's log (runmv). After it publishes the
+# record it can also fail (afterpub), fail leaving it unreadable (pubunread)
+# or signal the script (sigpub).
 cat >"$tmp/bin/mv" <<'FAKE'
 #!/usr/bin/env bash
 dst=${*: -1}
@@ -179,6 +186,20 @@ case $FAKE_FAIL:$dst in
   runmv:*.failed.log) exit 1 ;;
   logmv:*.failed.log | jsonmv:*.failed.log) ;;
   logmv:*.log | jsonmv:*/nft-helper.json) exit 1 ;;
+  afterpub:*/nft-helper.json)
+    "$REAL_MV" "$@"
+    exit 1
+    ;;
+  pubunread:*/nft-helper.json)
+    "$REAL_MV" "$@"
+    chmod 000 "$dst"
+    exit 1
+    ;;
+  sigpub:*/nft-helper.json)
+    "$REAL_MV" "$@"
+    kill -TERM "$PPID"
+    exit 0
+    ;;
 esac
 exec "$REAL_MV" "$@"
 FAKE
@@ -302,9 +323,15 @@ failing() {
   check "$name: record still published" published one
   case $fail in
     # The image passed and was tagged before the renames.
-    logmv | jsonmv) check "$name: tagged" tagged "$attempt" ;;
+    logmv | jsonmv)
+      check "$name: tagged" tagged "$attempt"
+      check "$name: says the tag moved" says "nft-helper:0.1 names this attempt's image $attempt"
+      ;;
     retag) ;;
-    *) check "$name: tag unchanged" tagged one ;;
+    *)
+      check "$name: tag unchanged" tagged one
+      check "$name: does not say the tag moved" not_says "names this attempt's image"
+      ;;
   esac
   echo one >"$FAKE_STORE"
   check "$name: log marked failed" count 'nft-helper.*.failed.log' $((n + 1))
@@ -594,6 +621,99 @@ run ctrllabel ctrllabel "$tmp/ctrllabel"
 check "label only control characters: exit 1" rc_is 1
 check "label only control characters: names it" says 'label dra-voip.apt-snapshot.debian is empty'
 check "label only control characters: no record" test ! -e "$tmp/ctrllabel/_output/images/nft-helper.json"
+
+# A failure or a signal right after the record is published leaves the
+# record and its log as they are, and says the record was published.
+afterpub() { # FAIL ATTEMPT RC NAME
+  copy "$tmp/$1"
+  run "$2" "$1" "$tmp/$1"
+  check "$4: exit $3" rc_is "$3"
+  check "$4: record published" published "$2" "$tmp/$1/_output/images"
+  check "$4: says published" says 'nft-helper.json was published with log'
+  check "$4: does not say not replaced" not_says 'not replaced'
+  check "$4: no failed log" test -z "$(find "$tmp/$1/_output/images" -name '*.failed.log')"
+}
+afterpub afterpub seventeen 1 "fails after publishing"
+afterpub sigpub eighteen 143 "signal after publishing"
+
+# A stop after the record's rename and before the attempt is cleared, here a
+# failing write of the "built" line, still counts as published. BASH_ENV
+# gives the script an echo that fails on that line.
+cat >"$tmp/builtecho.bash" <<'EOF'
+echo() {
+  if [[ ${1-} == built\ * ]]; then return 1; fi
+  builtin echo "$@"
+}
+EOF
+copy "$tmp/builtecho"
+BASH_ENV=$tmp/builtecho.bash run twentyseven '' "$tmp/builtecho"
+check "fails after the rename: exit 1" rc_is 1
+check "fails after the rename: record published" published twentyseven "$tmp/builtecho/_output/images"
+check "fails after the rename: says published" says 'nft-helper.json was published with log'
+check "fails after the rename: no failed log" test -z "$(find "$tmp/builtecho/_output/images" -name '*.failed.log')"
+
+# A record that cannot be read after the rename leaves the state unknown:
+# nothing is renamed or removed.
+copy "$tmp/pubunread"
+run twentytwo pubunread "$tmp/pubunread"
+unread_out=$tmp/pubunread/_output/images
+check "record unreadable: exit 1" rc_is 1
+check "record unreadable: says unknown" says 'so whether it was replaced is unknown'
+check "record unreadable: log kept" test -n "$(find "$unread_out" -name 'nft-helper.*.log' ! -name '*.failed.log')"
+check "record unreadable: no failed log" test -z "$(find "$unread_out" -name '*.failed.log')"
+chmod 644 "$unread_out/nft-helper.json"
+
+# oldrecord FAIL ATTEMPT RC NAME BREAK: with an earlier record that BREAK
+# (unreadable or dir) makes unusable, an attempt failing in FAIL before
+# publishing still marks its log failed, says the record was not replaced,
+# and leaves no unpublished record behind.
+# empty_or_file PATH: PATH is not a directory, or an empty one.
+empty_or_file() { [[ ! -d $1 || -z $(ls -A "$1") ]]; }
+oldrecord() {
+  local fail=$1 attempt=$2 want=$3 name=$4 brk=$5 dir=$tmp/old-$2 o
+  copy "$dir"
+  o=$dir/_output/images
+  mkdir -p "$o"
+  case $brk in
+    unreadable) echo '{}' >"$o/nft-helper.json" && chmod 000 "$o/nft-helper.json" ;;
+    dir) mkdir "$o/nft-helper.json" ;;
+  esac
+  run "$attempt" "$fail" "$dir"
+  check "$name: exit $want" rc_is "$want"
+  check "$name: says not replaced" says '.failed.log; nft-helper.json not replaced'
+  check "$name: log marked failed" test -n "$(find "$o" -name 'nft-helper.*.failed.log')"
+  check "$name: no unpublished record" test -z "$(find "$o" -name 'nft-helper.*.json')"
+  check "$name: record left as it was" empty_or_file "$o/nft-helper.json"
+  chmod 755 "$o/nft-helper.json" 2>/dev/null || true
+}
+oldrecord run twentyfour 44 "old record unreadable, smoke fails" unreadable
+oldrecord tag twentyfive 46 "old record unreadable, tag fails" unreadable
+
+# INT, as from Ctrl-C to the process group, while the exit trap of a failed
+# attempt waits for the image inspect: the trap still marks the log failed,
+# removes the unpublished record and keeps the failure's exit status.
+copy "$tmp/trapint"
+rm -f "$FAKE_MARKER"
+set -m
+FAKE_ATTEMPT=twentyeight FAKE_FAIL=taghang CONTAINER_RUNTIME=$tmp/runtime \
+  "$tmp/trapint/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+pid=$!
+set +m
+for ((i = 0; i < 300; i++)); do
+  [[ -e $FAKE_MARKER ]] && break
+  sleep 0.1
+done
+kill -INT -- "-$pid" 2>/dev/null || true
+wait_gone "$pid"
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/out")
+trapint_out=$tmp/trapint/_output/images
+check "INT in the exit trap: exit 46" rc_is 46
+check "INT in the exit trap: log marked failed" test -n "$(find "$trapint_out" -name 'nft-helper.*.failed.log')"
+check "INT in the exit trap: no unpublished record" test -z "$(find "$trapint_out" -name 'nft-helper.*.json')"
+check "INT in the exit trap: says not replaced" says '.failed.log; nft-helper.json not replaced'
+oldrecord '' twentysix 1 "old record is a directory" dir
 
 # A label holding a quote, a backslash and a tab still gives valid JSON with
 # the same value.

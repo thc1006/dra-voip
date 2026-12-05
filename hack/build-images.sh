@@ -189,22 +189,54 @@ attempt=
 hurry=
 # The smoke container of the attempt while it may run.
 smoke_ctr=
+# The image ID the attempt built, once known.
+attempt_id=
+# Set from just before the record's rename until the attempt is done.
+publishing=
 
 # fail_attempt marks the log of an attempt that stopped before it was
-# published, keeps the record of the last passing attempt and the exit status.
+# published, keeps the record of the last passing attempt and the exit status,
+# and leaves a record that was published, and its log, as they are.
 fail_attempt() {
-  local rc=$? file=${attempt##*/} log=$attempt
+  local rc=$? file=${attempt##*/} name log=$attempt state=0 image tag=
+  # A signal now must not run on_signal, whose exit would end this trap
+  # before the log is marked and the record removed; the failure's exit
+  # status stands.
+  trap 'hurry=1' TERM INT
   if [[ -n $attempt ]]; then
-    rm -f "$attempt.json" "$attempt.iid" || true
-    # The first rename may be done and the second not.
-    if [[ ! -e $attempt && -e $attempt.log ]] &&
-      ! grep -qF "\"buildLog\": \"$file.log\"" "$out/${file%%.*}.json" 2>/dev/null; then
-      log=$attempt.log
+    name=${file%%.*}
+    image=localhost/dra-voip/$name:${tags[$name]}
+    rm -f "$attempt.iid" || true
+    # Not published before the record's rename starts, or while the attempt's
+    # record is still beside its log. After that it is published once the
+    # record names this attempt's log, read from disk so that no stop between
+    # the rename and any bookkeeping can miss it.
+    if [[ -z $publishing || -e $attempt.json ]]; then
+      state=1
+    elif [[ -e $out/$name.json ]]; then
+      grep -qF "\"buildLog\": \"$file.log\"" "$out/$name.json" 2>/dev/null || state=$?
+    else
+      state=1
     fi
-    if [[ -e $log ]] && mv -f "$log" "$attempt.failed.log"; then
-      log=$attempt.failed.log
+    if [[ -n $attempt_id ]] &&
+      [[ $({ timeout -k 5 10 "$runtime" image inspect --format '{{.Id}}' "$image"; } 2>/dev/null) == "$attempt_id" ]]; then
+      tag="; $image names this attempt's image $attempt_id"
     fi
-    echo "failed, log in $log; ${file%%.*}.json not replaced" >&2 || true
+    if ((state == 0)); then
+      echo "$name.json was published with log $attempt.log; a later step failed$tag" >&2 || true
+    elif ((state != 1)); then
+      echo "cannot read $out/$name.json, so whether it was replaced is unknown; the attempt's files are left as they are$tag" >&2 || true
+    else
+      rm -f "$attempt.json" || true
+      # The first rename may be done and the second not.
+      if [[ ! -e $attempt && -e $attempt.log ]]; then
+        log=$attempt.log
+      fi
+      if [[ -e $log ]] && mv -f "$log" "$attempt.failed.log"; then
+        log=$attempt.failed.log
+      fi
+      echo "failed, log in $log; $name.json not replaced$tag" >&2 || true
+    fi
     ((rc)) || rc=1
   fi
   exit "$rc"
@@ -302,6 +334,7 @@ build() {
   ) &
   wait "$!"
   id=$(image_id "$(<"$attempt.iid")")
+  attempt_id=$id
   smoke_ctr=dravoip-verify-${attempt##*/}
   (verify "$name" "$id" "$smoke_ctr" 2>&1 | tee -a "$attempt" >&2) &
   wait "$!"
@@ -315,11 +348,14 @@ build() {
   fi
   # The record names its log, so a stop between the renames leaves the
   # published record and its log a pair.
-  mv "$attempt" "$attempt.log"
-  mv -f "$attempt.json" "$out/$name.json"
   rm -f "$attempt.iid"
+  mv "$attempt" "$attempt.log"
+  publishing=1
+  mv -fT "$attempt.json" "$out/$name.json"
+  attempt_id=
   echo "built $name in $((SECONDS - start))s, inputs in $out/$name.json, log in $attempt.log" >&2
   attempt=
+  publishing=
 }
 
 names=()
