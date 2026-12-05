@@ -96,6 +96,27 @@ EOF
   # dpkg-query prints an installed package and one removed with its
   # config kept, as dpkg-query -W lists both.
   fake dpkg-query 'printf "ii \tchrony\t4.6.1-3\tamd64\nrc \tsystemd-timesyncd\t257.13-1~deb13u1\tamd64\n"'
+  # apt-get update fails while $FAKE/update-fail-at counts down to 1.
+  fake apt-get '
+case " $* " in
+" indextargets --no-release-info --format \$(REPO_URI) ")
+  # The URIs of the deb822 sources and of the one-line ones.
+  for f in "$DRAVOIP_ROOT"/etc/apt/sources.list.d/*.sources; do
+    [[ ! -f $f ]] || sed -n "s/^URIs:[[:space:]]*//p" "$f" | tr " " "\n"
+  done
+  for f in "$DRAVOIP_ROOT"/etc/apt/sources.list "$DRAVOIP_ROOT"/etc/apt/sources.list.d/*.list; do
+    [[ ! -f $f ]] || awk "\$1 == \"deb\" { print \$2 }" "$f"
+  done ;;
+*" indextargets "*) exit 100 ;;
+*" update "*)
+  if [[ -f $FAKE/update-fail-at ]]; then
+    k=$(cat "$FAKE/update-fail-at")
+    echo $((k - 1)) >"$FAKE/update-fail-at"
+    [[ $k == 1 ]] && exit 100
+  fi
+  mkdir -p "$DRAVOIP_ROOT/var/lib/apt/lists"
+  echo new >"$DRAVOIP_ROOT/var/lib/apt/lists/index" ;;
+esac'
 }
 
 # run ROLE [VMUSER]: runs install.sh for ROLE as VMUSER, dravoip by default,
@@ -170,6 +191,8 @@ same() { # FILE WANT
     return 1
   }
 }
+
+apt='apt-get -o Acquire::Retries=8 -o DPkg::Lock::Timeout=600'
 sources="Types: deb
 URIs: https://snapshot.debian.org/archive/debian/20261201T000000Z/
 Suites: trixie trixie-updates
@@ -200,6 +223,10 @@ check "ua: install-done keeps an installed package's status" grep -qxP 'ii \tchr
 check "ua: install-done keeps a removed package's status" grep -qxP 'rc \tsystemd-timesyncd\t257\.13-1~deb13u1\tamd64' "$R/var/lib/dravoip/install-done"
 check "ua: snapshot sources" same "$R/etc/apt/sources.list.d/debian.sources" "$sources"
 check "ua: keeps the original sources" same "$R/etc/apt/sources.list.d/debian.sources.orig" "$orig"
+check "ua: updates with errors on" logged "^$apt update --error-on=any$"
+check "ua: stops upgrades before updating" before '^systemctl disable' ' update '
+check "ua: lists the sources after updating" before ' update ' '^apt-get indextargets --no-release-info --format \$\(REPO_URI\)$'
+check "ua: lists them under timeout" logged '^timeout -k 10 60 apt-get indextargets '
 
 # A bad role, user, version line or missing version, or a failing command
 # stops the run, and an install-done of an earlier run does not stay next to
@@ -232,6 +259,36 @@ echo 'disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrad
 run ua
 check "a failing command fails its stage" failed 'stop-auto-upgrades: command failed'
 
+# An old index and a failing update: the run stops there.
+setup
+mkdir -p "$R/var/lib/apt/lists"
+echo old >"$R/var/lib/apt/lists/index"
+echo 1 >"$T/update-fail-at"
+run ua
+check "stale index: fails at the update" failed refresh-index-debian:
+
+# A source other than the snapshot, in sources.list or another file, stops
+# the run after the update.
+for f in sources.list sources.list.d/mirror.list; do
+  setup
+  echo 'deb http://deb.debian.org/debian trixie main' >"$R/etc/apt/$f"
+  run ua
+  check "extra source in $f: fails" failed 'refresh-index-debian: APT has a source that is not pinned: http://deb.debian.org/debian'
+done
+setup
+printf 'Types: deb\nURIs: http://deb.debian.org/debian/\nSuites: trixie\n' >"$R/etc/apt/sources.list.d/other.sources"
+run ua
+check "extra deb822 source: fails" failed 'refresh-index-debian: APT has a source that is not pinned'
+
+# A run after a successful one updates again.
+setup
+run ua
+: >"$T/log"
+run ua
+check "rerun: succeeds" ok
+check "rerun: updates again" logged "^$apt update --error-on=any$"
+check "rerun: keeps the image's sources as .orig" same "$R/etc/apt/sources.list.d/debian.sources.orig" "$orig"
+
 # Two Signed-By values, also in another case, or one naming a missing file,
 # or no debian.sources at all, stop the run.
 setup
@@ -252,6 +309,7 @@ setup
 rm "$R/usr/share/keyrings/debian-archive-keyring.gpg"
 run ua
 check "missing key file: fails" failed set-sources:
+check "missing key file: no update" not_logged ' update '
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)

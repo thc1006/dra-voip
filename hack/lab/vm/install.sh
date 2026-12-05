@@ -32,6 +32,7 @@ root=${DRAVOIP_ROOT:-}
 state=$root/var/lib/dravoip
 env_file=$root/etc/dravoip/versions.env
 stage=start
+apt_opts=(-o Acquire::Retries=8 -o DPkg::Lock::Timeout=600)
 
 # fail STAGE REASON: records the failure and exits.
 fail() {
@@ -45,6 +46,12 @@ trap 'fail "$stage" "command failed: $BASH_COMMAND"' ERR
 # step NAME: starts stage NAME.
 step() {
   stage=$1
+}
+
+# apt_get ARGS...: apt-get with retries and up to ten minutes of waiting
+# for the dpkg lock.
+apt_get() {
+  DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" "$@"
 }
 
 # read_versions sets the DRAVOIP_ variables of versions.env, all of which
@@ -104,6 +111,32 @@ EOF
   mv "$tmp" "$src"
 }
 
+# refresh_index NAME: apt-get update right after a source changed. Any error,
+# a transient one too, fails it, so an old index is never used. Then every
+# source APT has must be the pinned snapshot: one that the image or
+# cloud-init added would be used too.
+refresh_index() {
+  step "refresh-index-$1"
+  apt_get update --error-on=any || fail "$stage" "apt-get update failed"
+  check_sources
+}
+
+# check_sources fails unless every repository of every index target, as
+# apt-get indextargets lists it for all configured sources, fetched or not,
+# is one of the pinned ones.
+check_sources() {
+  local repos r snap=${DRAVOIP_DEBIAN_SNAPSHOT}
+  # shellcheck disable=SC2016 # $(REPO_URI) is apt's field, not the shell's
+  repos=$(timeout -k 10 60 apt-get indextargets --no-release-info --format '$(REPO_URI)')
+  [[ -n $repos ]] || fail "$stage" "apt-get indextargets lists no repository"
+  while read -r r; do
+    case $r in
+      "https://snapshot.debian.org/archive/debian/$snap/" | "https://snapshot.debian.org/archive/debian-security/$snap/") ;;
+      *) fail "$stage" "APT has a source that is not pinned: $r" ;;
+    esac
+  done < <(sort -u <<<"$repos")
+}
+
 mkdir -p "$state"
 rm -f "$state/install-done" "$state/install-failed"
 role=${1:-} vmuser=${2:-}
@@ -115,6 +148,7 @@ esac
 read_versions
 stop_auto_upgrades
 set_sources
+refresh_index debian
 report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"
