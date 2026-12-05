@@ -51,6 +51,9 @@ func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID 
 	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep}, dir, runID, c)
 }
 
+// teardownTimeout bounds the podman calls of a run's teardown.
+const teardownTimeout = 2 * time.Minute
+
 // runner is one run in progress.
 type runner struct {
 	d deps
@@ -81,7 +84,7 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
 	defer func() {
 		// Its own context, so a canceled run is still torn down.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
 		defer cancel()
 		err = errors.Join(err, down(ctx, r.session))
 		r.logf("done: %v", err)

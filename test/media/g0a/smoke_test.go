@@ -21,6 +21,7 @@ package g0a
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -56,10 +57,14 @@ func TestM01Smoke(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), "_output/g0a", runID)
 	t.Logf("run directory %s", dir)
 	c := Call{"ua-a", "ua-b", 20 * time.Second}
-	// Ctrl-C on make cancels the run, which still tears down.
-	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	// Ctrl-C on make, or the coming go test -timeout, cancels the run,
+	// which still tears down.
+	deadline, ok := t.Deadline()
+	ctx, cancel := runContext(t.Context(), deadline, ok)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	err = RunM01(ctx, rt, DefaultTcpdump(), dir, runID, c)
 	stop()
+	cancel()
 	if err != nil {
 		t.Error(err)
 	}
@@ -74,7 +79,9 @@ func TestM01Smoke(t *testing.T) {
 		t.Errorf("smoke.txt:\n%s", b.String())
 	}
 
-	cs, ns, err := rt.Owned(t.Context(), toolLabel+"="+toolName)
+	ctx, cancel = context.WithTimeout(t.Context(), ownedTimeout)
+	cs, ns, err := rt.Owned(ctx, toolLabel+"="+toolName)
+	cancel()
 	if err != nil || len(cs)+len(ns) > 0 {
 		t.Errorf("left behind: containers %q, networks %q (%v)", cs, ns, err)
 	}

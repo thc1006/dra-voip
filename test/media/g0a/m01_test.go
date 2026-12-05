@@ -294,6 +294,57 @@ func TestRunM01Canceled(t *testing.T) {
 	callsInOrder(t, f.calls(), "capture stop", "rm -f", "network rm dravoip-g0a")
 }
 
+const (
+	// ownedTimeout bounds the smoke test's check for leftovers.
+	ownedTimeout = 10 * time.Second
+	// analyzeMargin is the time left for Analyze and writing smoke.txt.
+	analyzeMargin = 20 * time.Second
+	// teardownBudget is kept after a test's run, since deferred calls do not
+	// run when go test -timeout fires. Once the run's context ends, its
+	// podman calls are killed and its step returns, except Capture.Start:
+	// aborting a capture that is not yet listening takes up to
+	// 2*captureWait, and leaves no capture for down to stop. The teardown's
+	// podman calls end teardownTimeout after it starts; the wait after the
+	// BYE (up to 1 s) and Capture.Stop (up to 2*captureWait) run within that
+	// time. Then come the leftover check and Analyze.
+	teardownBudget = 2*captureWait + teardownTimeout + ownedTimeout + analyzeMargin
+)
+
+func TestTeardownBudget(t *testing.T) {
+	// The wait after the BYE and Capture.Stop must fit in the teardown's
+	// time for them not to add to it.
+	if time.Second+2*captureWait >= teardownTimeout {
+		t.Errorf("the wait after the BYE and Capture.Stop, %v, do not fit in teardownTimeout, %v", time.Second+2*captureWait, teardownTimeout)
+	}
+	worst := 2*captureWait + teardownTimeout + ownedTimeout
+	if teardownBudget < worst+analyzeMargin {
+		t.Errorf("teardownBudget %v leaves less than %v for Analyze after the worst teardown, %v", teardownBudget, analyzeMargin, worst)
+	}
+}
+
+// runContext is ctx ending teardownBudget before a test's deadline, if it
+// has one.
+func runContext(ctx context.Context, deadline time.Time, ok bool) (context.Context, context.CancelFunc) {
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline.Add(-teardownBudget))
+}
+
+func TestRunContext(t *testing.T) {
+	d := time.Now().Add(10 * time.Minute)
+	ctx, cancel := runContext(t.Context(), d, true)
+	defer cancel()
+	if got, ok := ctx.Deadline(); !ok || !got.Equal(d.Add(-teardownBudget)) {
+		t.Errorf("deadline %v, %v; want %v", got, ok, d.Add(-teardownBudget))
+	}
+	ctx, cancel = runContext(t.Context(), time.Time{}, false)
+	defer cancel()
+	if got, ok := ctx.Deadline(); ok {
+		t.Errorf("deadline %v without a test deadline", got)
+	}
+}
+
 func TestContainerSpecs(t *testing.T) {
 	g := topology.G0a()
 	labels := map[string]string{toolLabel: toolName, runLabel: "r1"}
