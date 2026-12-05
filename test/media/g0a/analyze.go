@@ -49,10 +49,10 @@ func Analyze(dir string, t topology.Topology, c Call) []Check {
 		toneCheck(dir, c.Caller, tone.Frequencies[1], tone.Frequencies[0]),
 		toneCheck(dir, c.Callee, tone.Frequencies[0], tone.Frequencies[1]))
 
-	_, sip := CheckSIP(udps, t, c)
+	legs, sip := CheckSIP(udps, t, c)
 	klog, logErr := os.ReadFile(filepath.Join(dir, "logs", containerName(t, "kamailio")+".log"))
 	ng := CheckNG(udps, t, c, klog)
-	seen := slices.Concat(sip, ng)
+	seen := slices.Concat(sip, CheckRTP(udps, st, t, c, legs), ng)
 	for i := range seen {
 		switch {
 		case seen[i].Name == kamailioLogCheck:

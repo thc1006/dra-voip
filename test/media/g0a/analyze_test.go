@@ -36,7 +36,8 @@ const tcpdumpStderr = "pid 42\ntcpdump: listening on podman4, link-type EN10MB (
 	"3 packets captured\n3 packets received by filter\n0 packets dropped by kernel\n"
 
 // goodRunDir lays out what RunM01 leaves after a good M01 call. The capture
-// holds sipSteps and ngFlow, except the delete reply, which reply writes.
+// holds sipSteps, rtpFlow and ngFlow, except the delete reply, which reply
+// writes.
 func goodRunDir(t *testing.T, reply func(p *pcapFile)) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -48,6 +49,9 @@ func goodRunDir(t *testing.T, reply func(p *pcapFile)) string {
 	p := newPcapFileAt(t, filepath.Join(dir, "capture/bridge.pcap"))
 	for _, s := range sipSteps() {
 		p.udp(s.src, s.dst, s.msg)
+	}
+	for _, u := range rtpFlow() {
+		p.udp(u.Src, u.Dst, u.Payload)
 	}
 	ngs := ngFlow()
 	for _, u := range ngs[:len(ngs)-1] {
@@ -84,7 +88,7 @@ func plainReply(p *pcapFile) {
 func analyze(dir string) []Check { return Analyze(dir, topology.G0a(), m01) }
 
 // analyzeChecks is the number of checks Analyze makes.
-const analyzeChecks = 28
+const analyzeChecks = 35
 
 // wantOnly fails unless exactly the named checks failed.
 func wantOnly(t *testing.T, f map[string]error, names ...string) {

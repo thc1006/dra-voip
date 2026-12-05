@@ -1,0 +1,146 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gopacket/gopacket/layers"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// rtpLegs are the RTP addresses of sipSteps.
+var rtpLegs = Legs{netip.MustParseAddrPort("10.77.10.21:4000"), netip.MustParseAddrPort("10.77.10.22:4000"),
+	netip.MustParseAddrPort("10.77.10.11:20002"), netip.MustParseAddrPort("10.77.10.11:20000")}
+
+// rtpUDP is an RTP datagram with a 12-byte header and 160 bytes of payload.
+func rtpUDP(src, dst netip.AddrPort, pt uint8, ssrc uint32, seq uint16) capture.UDP {
+	b := make([]byte, 12+160)
+	b[0], b[1] = 0x80, pt
+	binary.BigEndian.PutUint16(b[2:], seq)
+	binary.BigEndian.PutUint32(b[4:], uint32(seq)*160)
+	binary.BigEndian.PutUint32(b[8:], ssrc)
+	return capture.UDP{Src: src, Dst: dst, Payload: b, IfIndex: -1, CaptureInterface: -1}
+}
+
+// rtpFlow is 60 PCMU packets on each leg of rtpLegs, in the order ua-a to
+// relay, relay to ua-a, ua-b to relay and relay to ua-b, then a few RTCP
+// datagrams.
+func rtpFlow() []capture.UDP {
+	l := rtpLegs
+	var out []capture.UDP
+	for i, leg := range [][2]netip.AddrPort{{l.Caller, l.RelayForCaller}, {l.RelayForCaller, l.Caller},
+		{l.Callee, l.RelayForCallee}, {l.RelayForCallee, l.Callee}} {
+		for seq := range 60 {
+			out = append(out, rtpUDP(leg[0], leg[1], 0, uint32(i+1), uint16(seq)))
+		}
+	}
+	rtcp := func(a, b netip.AddrPort) capture.UDP {
+		next := func(p netip.AddrPort) netip.AddrPort { return netip.AddrPortFrom(p.Addr(), p.Port()+1) }
+		return capture.UDP{Src: next(a), Dst: next(b), Payload: []byte{0x80, 200, 0, 1, 0, 0, 0, 1}, IfIndex: -1, CaptureInterface: -1}
+	}
+	return append(out, rtcp(l.Caller, l.RelayForCaller), rtcp(l.RelayForCallee, l.Callee))
+}
+
+var ethernet = capture.Stats{LinkType: layers.LinkTypeEthernet.String()}
+
+func checkRTP(udps []capture.UDP, st capture.Stats, legs Legs) map[string]error {
+	return failed(CheckRTP(udps, st, topology.G0a(), m01, legs))
+}
+
+func TestCheckRTPGood(t *testing.T) {
+	checks := CheckRTP(rtpFlow(), ethernet, topology.G0a(), m01, rtpLegs)
+	if f := failed(checks); len(checks) != 7 || len(f) > 0 {
+		t.Errorf("%d checks, want 7; failed: %v", len(checks), f)
+	}
+}
+
+func TestCheckRTPMissingLeg(t *testing.T) {
+	udps := slices.DeleteFunc(rtpFlow(), func(u capture.UDP) bool { return u.Src == rtpLegs.Callee })
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-b to relay-1", "10.77.10.22:4000", "10.77.10.11:20000")
+	// Fewer than 50 packets.
+	udps = slices.Delete(rtpFlow(), 120, 131)
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-b to relay-1", "49 packets")
+}
+
+func TestCheckRTPNoLegs(t *testing.T) {
+	f := checkRTP(rtpFlow(), ethernet, Legs{})
+	for _, n := range []string{"rtp ua-a to relay-1", "rtp relay-1 to ua-a", "rtp ua-b to relay-1", "rtp relay-1 to ua-b"} {
+		if err := f[n]; err == nil || !strings.Contains(err.Error(), "SDP") {
+			t.Errorf("%s: %v, want it failed for want of addresses from the SDP", n, err)
+		}
+	}
+}
+
+func TestCheckRTPPayloadType(t *testing.T) {
+	udps := rtpFlow()
+	udps[70] = rtpUDP(rtpLegs.RelayForCaller, rtpLegs.Caller, 8, 2, 10)
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp relay-1 to ua-a", "payload type 8")
+}
+
+func TestCheckRTPDirect(t *testing.T) {
+	udps := rtpFlow()
+	for seq := range 10 {
+		udps = append(udps, rtpUDP(rtpLegs.Caller, rtpLegs.Callee, 0, 9, uint16(seq)))
+	}
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no direct path", "10")
+	udps = append(rtpFlow(), rtpUDP(rtpLegs.Callee, rtpLegs.Caller, 0, 9, 1))
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no direct path", "1 datagrams")
+}
+
+func TestCheckRTPTwoSSRC(t *testing.T) {
+	udps := rtpFlow()
+	udps[200] = rtpUDP(rtpLegs.RelayForCallee, rtpLegs.Callee, 0, 7, 20)
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp relay-1 to ua-b", "2 SSRCs")
+}
+
+func TestCheckRTPLinkType(t *testing.T) {
+	st := capture.Stats{LinkType: layers.LinkTypeLinuxSLL2.String()}
+	wantFailed(t, checkRTP(rtpFlow(), st, rtpLegs), "rtp link type", st.LinkType)
+}
+
+func TestCheckRTPOtherRelay(t *testing.T) {
+	relay2 := netip.MustParseAddrPort("10.77.10.12:20000")
+	udps := append(rtpFlow(), rtpUDP(rtpLegs.Caller, relay2, 0, 1, 1))
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no other relay", "relay-2")
+	udps = append(rtpFlow(), rtpUDP(relay2, rtpLegs.Callee, 0, 1, 1))
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no other relay", "relay-2")
+	udps = append(rtpFlow(), rtpUDP(rtpLegs.Caller, netip.MustParseAddrPort("10.77.10.12:20255"), 0, 1, 1))
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no other relay", "relay-2")
+}
+
+func TestCheckRTPNotRelay(t *testing.T) {
+	// The offer reached ua-b unrewritten, and the UAs talk directly.
+	legs := rtpLegs
+	legs.RelayForCallee = legs.Caller
+	var udps []capture.UDP
+	for seq := range 60 {
+		udps = append(udps, rtpUDP(legs.Callee, legs.Caller, 0, 3, uint16(seq)), rtpUDP(legs.Caller, legs.Callee, 0, 4, uint16(seq)))
+	}
+	f := checkRTP(append(rtpFlow()[:120], udps...), ethernet, legs)
+	for _, n := range []string{"rtp ua-b to relay-1", "rtp relay-1 to ua-b"} {
+		if err := f[n]; err == nil || !strings.Contains(err.Error(), "10.77.10.21:4000") {
+			t.Errorf("%s: %v, want it failed for an address off relay-1", n, err)
+		}
+	}
+}
