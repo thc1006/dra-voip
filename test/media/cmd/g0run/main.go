@@ -29,6 +29,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,13 +63,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// A signal cancels the run; RunM01 still tears it down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	runErr := g0a.RunM01(ctx, rt, g0a.DefaultTcpdump(), dir, g0a.NewRunID(), c)
+	runID := g0a.NewRunID()
+	runErr := g0a.RunM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
 	if runErr != nil {
 		warn(fmt.Errorf("m01: %w", runErr))
 	}
-	// The directory was empty, so a g0run.log means this run prepared it.
-	// A failed run is analyzed too, for clues.
-	if _, err := os.Stat(filepath.Join(dir, "g0run.log")); err != nil {
+	// Only a directory this run claimed is analyzed; a failed run too, for
+	// clues.
+	if b, err := os.ReadFile(filepath.Join(dir, g0a.RunIDFile)); err != nil || strings.TrimSpace(string(b)) != runID {
 		return 1
 	}
 	checks := g0a.Analyze(dir, t, c)

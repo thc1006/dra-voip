@@ -145,3 +145,29 @@ esac
 		t.Errorf("the canceled run was not analyzed: %v", err)
 	}
 }
+
+func TestOtherRunsDirectory(t *testing.T) {
+	// A podman with nothing left over and every image. While g0run checks
+	// the host, another run claims -out and starts its g0run.log there.
+	out := filepath.Join(t.TempDir(), "run")
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+"container exists"|"network exists") exit 1 ;;
+"image inspect") echo patched ;;
+"image exists") mkdir -p "$OUT" && echo r0 > "$OUT/run-id" && echo "run r0" > "$OUT/g0run.log" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("OUT", out)
+	code, _, stderr := run2("m01", "-out", out)
+	if code != 1 || !strings.Contains(stderr, "is not empty") {
+		t.Errorf("exit %d, stderr %q; want 1 and the refusal", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(out, "smoke.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("g0run wrote smoke.txt into the other run's directory: %v", err)
+	}
+}

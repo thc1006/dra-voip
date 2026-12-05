@@ -34,9 +34,14 @@ import (
 
 const sampleRate = 8000
 
-// Prepare lays out a run directory, which must be missing or empty: the
+// RunIDFile holds the ID of the run that claimed a run directory.
+const RunIDFile = "run-id"
+
+// Prepare claims a run directory for run runID and lays it out: the
 // Kamailio config, each UA's test tone and the empty output directories.
-func Prepare(dir string, t topology.Topology, c Call) error {
+// The directory must be missing or empty; of runs that find it so at once,
+// only one claims it.
+func Prepare(dir, runID string, t topology.Topology, c Call) error {
 	if _, _, err := c.check(t); err != nil {
 		return err
 	}
@@ -46,6 +51,9 @@ func Prepare(dir string, t topology.Topology, c Call) error {
 		return err
 	case len(entries) > 0:
 		return fmt.Errorf("run directory %s is not empty", dir)
+	}
+	if err := claim(dir, runID); err != nil {
+		return err
 	}
 	for _, d := range []string{"kamailio", "capture", "logs", c.Caller + "/in", c.Caller + "/out", c.Callee + "/in", c.Callee + "/out"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
@@ -71,4 +79,20 @@ func Prepare(dir string, t topology.Topology, c Call) error {
 		}
 	}
 	return nil
+}
+
+// claim creates dir's run ID file, which only one run can.
+func claim(dir, runID string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, RunIDFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("run directory %s is claimed by another run", dir)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(f, runID)
+	return errors.Join(err, f.Close())
 }

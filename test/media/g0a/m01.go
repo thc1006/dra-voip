@@ -45,8 +45,8 @@ type deps struct {
 }
 
 // RunM01 runs call c on the G0a topology in dir, which must be missing or
-// empty, and tears everything down again, whatever failed. It does not judge
-// the call.
+// empty and which Prepare claims for runID, and tears everything down
+// again, whatever failed. It does not judge the call.
 func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) error {
 	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep}, dir, runID, c)
 }
@@ -76,7 +76,7 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 	if err := CheckClean(ctx, d.rt, t, c); err != nil {
 		return err
 	}
-	if err := Prepare(dir, t, c); err != nil {
+	if err := Prepare(dir, runID, t, c); err != nil {
 		return err
 	}
 	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep}, t: t,
