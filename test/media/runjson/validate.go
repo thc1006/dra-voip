@@ -37,6 +37,23 @@ var (
 	rerunCategories = []string{"void-or-invalid", "environment", "maintenance", "t8-pause"}
 	seedControls    = []string{"test-order", "call-start-jitter", "tone-phase"}
 	portComponents  = []string{"rtp", "rtcp"}
+	fileKinds       = []string{
+		// Media.
+		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
+		"tcpdump-stderr", "promisc", "link-stats", "filter-validation", "container-log",
+		"container-events", "container-state", "nft-counters", "ng-query", "observer-readings",
+		"kamailio-cfg", "g0a-bridge-netfilter", "call-params",
+		// Clocks.
+		"clock-probes", "chronyd-log", "chrony-tracking", "chrony-sources", "chrony-sourcestats",
+		"domain-events",
+		// Build.
+		"sbom",
+		// Lab.
+		"steal-time", "netem-calibration", "tc-qdisc", "nft-ruleset", "bridge-netfilter",
+		"boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state",
+		// API and driver cases, which G0 does not have.
+		"api-snapshot", "state-db", "cdi-spec", "component-log",
+	}
 )
 
 // enums maps each enum type to its values.
@@ -49,6 +66,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[RerunCategory](): rerunCategories,
 	reflect.TypeFor[SeedControl]():   seedControls,
 	reflect.TypeFor[PortComponent](): portComponents,
+	reflect.TypeFor[FileKind]():      fileKinds,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -76,6 +94,7 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[UpstreamCommit](): regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`),
 	reflect.TypeFor[ImageID]():        regexp.MustCompile(`^sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[ID]():             regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`),
+	reflect.TypeFor[RelPath]():        regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
 		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: \S.*$`),
 }
@@ -100,6 +119,7 @@ func (r Run) Validate() error {
 	c.item(&r)
 	c.reruns(&r)
 	c.inputs(&r)
+	c.files(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -503,6 +523,24 @@ func (c *checker) inputs(r *Run) {
 		}
 		if q.At.Before(r.Start) || q.At.After(r.End) {
 			c.add(join(index("ngRequests", i), "at"), "is not between start and end")
+		}
+	}
+}
+
+// files checks the evidence files and that no two of them share an ID.
+func (c *checker) files(r *Run) {
+	seen, paths := map[ID]bool{}, map[RelPath]bool{}
+	for i, f := range r.Files {
+		p := index("files", i)
+		if seen[f.ID] {
+			c.add(join(p, "id"), "%s is used twice", f.ID)
+		}
+		seen[f.ID] = true
+		if dup(paths, f.Path) {
+			c.add(join(p, "path"), "%s is listed twice", f.Path)
+		}
+		if f.Bytes < 0 {
+			c.add(join(p, "bytes"), "is negative")
 		}
 	}
 }

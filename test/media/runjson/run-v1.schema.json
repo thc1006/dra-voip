@@ -27,12 +27,15 @@
     "seed": {"anyOf": [{"$ref": "#/$defs/Seed"}, {"type": "null"}]},
     "resolved": {"$ref": "#/$defs/Resolved"},
     "events": {"$ref": "#/$defs/Events"},
-    "ngRequests": {"type": "array", "items": {"$ref": "#/$defs/NGRequest"}}
+    "ngRequests": {"type": "array", "items": {"$ref": "#/$defs/NGRequest"}},
+    "files": {"type": "array", "items": {"$ref": "#/$defs/File"}, "description": "The raw inputs of the judgments."}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
     "Time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$", "description": "RFC 3339 in UTC, ending in Z."},
     "SHA256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "ID": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "description": "Files, captures and injections share one namespace."},
+    "RelPath": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$", "description": "A slash-separated path relative to the run directory."},
     "Commit": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "A commit of this repository, whose object names are SHA-256."},
     "Purpose": {"enum": ["smoke", "calibration", "baseline", "robustness", "formal"]},
     "Environment": {"enum": ["g0a-podman", "g0a-docker", "g0b", "lab", "kind"]},
@@ -128,6 +131,30 @@
         "command": {"type": "string"},
         "bytes": {"type": "integer", "description": "Size in bytes of the cookie and the bencoded body."}
       }
+    },
+    "File": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "path", "sha256", "bytes"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "kind": {"$ref": "#/$defs/FileKind"},
+        "path": {"$ref": "#/$defs/RelPath"},
+        "sha256": {"$ref": "#/$defs/SHA256"},
+        "bytes": {"type": "integer"}
+      }
+    },
+    "FileKind": {
+      "enum": [
+        "wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
+        "tcpdump-stderr", "promisc", "link-stats", "filter-validation", "container-log",
+        "container-events", "container-state", "nft-counters", "ng-query", "observer-readings",
+        "kamailio-cfg", "g0a-bridge-netfilter", "call-params",
+        "clock-probes", "chronyd-log", "chrony-tracking", "chrony-sources", "chrony-sourcestats",
+        "domain-events",
+        "sbom",
+        "steal-time", "netem-calibration", "tc-qdisc", "nft-ruleset", "bridge-netfilter",
+        "boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state",
+        "api-snapshot", "state-db", "cdi-spec", "component-log"
+      ]
     },
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {

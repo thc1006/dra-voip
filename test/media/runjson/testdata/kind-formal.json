@@ -29,5 +29,14 @@
     "calls": 0,
     "ngCommands": 0,
     "faultInjections": 0
-  }
+  },
+  "files": [
+    {
+      "id": "resourceslices",
+      "kind": "api-snapshot",
+      "path": "api/resourceslices.yaml",
+      "sha256": "bda789fac09896651433a7756e4aa5ce0a0f2de908d71bac5bb69820b23ad01f",
+      "bytes": 5120
+    }
+  ]
 }

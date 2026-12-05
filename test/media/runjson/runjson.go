@@ -177,6 +177,27 @@ type NGRequest struct {
 	Bytes   int       `json:"bytes"`
 }
 
+// FileKind says what an evidence file holds.
+type FileKind string
+
+// RelPath is a slash-separated path relative to the run directory. Each
+// element starts with a lowercase letter or digit and continues with those,
+// dot, underscore and hyphen. It has no . or .. element, drive,
+// backslash, control character or uppercase letter, so it stays inside
+// the run directory when joined to it, and no two paths differ only in
+// case. A writer chooses names that fit: in lower case and without a +,
+// which a kernel version or an API kind would bring.
+type RelPath string
+
+// File is an evidence file.
+type File struct {
+	ID     ID       `json:"id"`
+	Kind   FileKind `json:"kind"`
+	Path   RelPath  `json:"path"`
+	SHA256 SHA256   `json:"sha256"`
+	Bytes  int64    `json:"bytes"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -212,6 +233,9 @@ type Run struct {
 	Resolved     Resolved    `json:"resolved"`
 	Events       Events      `json:"events"`
 	NGRequests   []NGRequest `json:"ngRequests,omitempty"`
+
+	// Files are the raw inputs of the judgments, for others to judge again.
+	Files []File `json:"files,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

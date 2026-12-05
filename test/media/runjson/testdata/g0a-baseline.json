@@ -72,5 +72,14 @@
       "command": "offer",
       "bytes": 412
     }
+  ],
+  "files": [
+    {
+      "id": "analysis",
+      "kind": "analysis",
+      "path": "analysis.json",
+      "sha256": "17df74e08d862a3f0bfec8003cd56f5c76324b756b27cdacbc0d49a847758cb1",
+      "bytes": 18234
+    }
   ]
 }

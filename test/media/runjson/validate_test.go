@@ -573,3 +573,33 @@ func TestNGRequests(t *testing.T) {
 		{"at start", func(r *Run) { r.NGRequests[0].At = r.Start }, "", ""},
 	})
 }
+
+func TestFilePaths(t *testing.T) {
+	for p, ok := range map[RelPath]bool{
+		"analysis.json": true, "ua-a/rec_1.wav": true, "a/b/c.d": true, "0/a..b": true,
+		"/tmp/a.wav": false, "ua-a/../x": false, "..": false, "./x": false, ".": false, "ua-a/": false, "ua-a//x": false,
+		`ua-a\x`: false, "C:/x": false, "c:x": false, "a:b": false, "a\x00b": false, "a\nb": false, "a b": false,
+		"A.txt": false, "caf\u00e9.txt": false, "cafe\u0301.txt": false, ".hidden": false, "-rf": false, "a/-b": false,
+	} {
+		r := fixture(t, "g0a-baseline")
+		r.Files[0].Path = p
+		if err := r.Validate(); ok {
+			noErrAt(t, err, "files[0].path")
+		} else {
+			wantErr(t, err, "files[0].path", "match")
+		}
+	}
+}
+
+func TestFiles(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"empty path", func(r *Run) { r.Files[0].Path = "" }, "files[0].path", "required"},
+		{"mp3", func(r *Run) { r.Files[0].Kind = "mp3" }, "files[0].kind", "not one of"},
+		{"same path", func(r *Run) {
+			r.Files = append(r.Files[:1:1], File{ID: "other", Kind: "wav", Path: r.Files[0].Path, SHA256: r.Files[0].SHA256})
+		}, "files[1].path", "twice"},
+		{"short hash", func(r *Run) { r.Files[0].SHA256 = r.Files[0].SHA256[1:] }, "files[0].sha256", "match"},
+		{"negative size", func(r *Run) { r.Files[0].Bytes = -1 }, "files[0].bytes", "negative"},
+		{"same id", func(r *Run) { r.Files = append(r.Files, r.Files[0]) }, "files[1].id", "twice"},
+	})
+}
