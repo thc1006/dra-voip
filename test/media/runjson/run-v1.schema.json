@@ -31,13 +31,14 @@
     "files": {"type": "array", "items": {"$ref": "#/$defs/File"}, "description": "The raw inputs of the judgments."},
     "uas": {"type": "array", "items": {"$ref": "#/$defs/UA"}},
     "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}},
-    "build": {"$ref": "#/$defs/Build"}
+    "build": {"$ref": "#/$defs/Build"},
+    "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
     "Time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$", "description": "RFC 3339 in UTC, ending in Z."},
     "SHA256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-    "Name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "A name in the test topology."},
+    "Name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "A name in the test topology, or the role of a machine."},
     "ImageID": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
     "ID": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "description": "Files, captures and injections share one namespace."},
     "RelPath": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$", "description": "A slash-separated path relative to the run directory."},
@@ -184,12 +185,55 @@
       }
     },
     "Build": {
-      "type": "object", "additionalProperties": false,
+      "type": "object", "additionalProperties": false, "required": ["tools"],
       "properties": {
         "images": {"type": "array", "items": {"$ref": "#/$defs/Image"}},
-        "pjsua": {"anyOf": [{"$ref": "#/$defs/PjsuaBuild"}, {"type": "null"}]}
+        "pjsua": {"anyOf": [{"$ref": "#/$defs/PjsuaBuild"}, {"type": "null"}]},
+        "tools": {"$ref": "#/$defs/Tools"},
+        "kernels": {"type": "array", "items": {"$ref": "#/$defs/Kernel"}}
       }
     },
+    "Tools": {
+      "type": "object", "additionalProperties": false, "required": ["tcpdump", "libpcap", "go", "containerRuntime"],
+      "properties": {
+        "tcpdump": {"type": "string"},
+        "libpcap": {"type": "string"},
+        "go": {"type": "string"},
+        "containerRuntime": {"type": "string"},
+        "pjsua": {"type": "string"},
+        "sipp": {"type": "string"},
+        "nftclock": {"$ref": "#/$defs/SHA256", "description": "The SHA-256 of the nftclock binary."}
+      }
+    },
+    "Kernel": {
+      "type": "object", "additionalProperties": false, "required": ["host", "role", "release"],
+      "properties": {
+        "host": {"$ref": "#/$defs/Name", "description": "The role, or for a VM its name in the topology."},
+        "role": {"$ref": "#/$defs/KernelRole"},
+        "release": {"type": "string"}
+      }
+    },
+    "KernelRole": {"enum": ["g0a-host", "ci-runner", "lab-host", "vm"]},
+    "Kamailio": {
+      "type": "object", "additionalProperties": false, "required": ["image", "cfgSHA256", "setsSHA256"],
+      "properties": {
+        "image": {"$ref": "#/$defs/ImageID"},
+        "cfgSHA256": {"$ref": "#/$defs/SHA256"},
+        "setsSHA256": {"$ref": "#/$defs/SHA256"},
+        "modparams": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Effective values, as numbers in strings."},
+        "cfgReads": {"type": "array", "items": {"$ref": "#/$defs/CfgRead"}}
+      }
+    },
+    "CfgRead": {
+      "type": "object", "additionalProperties": false, "required": ["at", "group", "name", "value"],
+      "properties": {
+        "at": {"$ref": "#/$defs/CfgReadAt"},
+        "group": {"type": "string"},
+        "name": {"type": "string"},
+        "value": {"type": "string"}
+      }
+    },
+    "CfgReadAt": {"enum": ["start", "end"]},
     "Image": {
       "type": "object", "additionalProperties": false, "required": ["name", "ref", "id", "upstream"],
       "description": "Images whose ref starts with localhost/dra-voip/ are built by this project and record their build inputs; others are pulled by repoDigest.",

@@ -63,6 +63,19 @@
         },
         "sbom": "sbom-driver"
       }
+    ],
+    "tools": {
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "go": "go1.26.11",
+      "containerRuntime": "containerd 2.1.5"
+    },
+    "kernels": [
+      {
+        "host": "ci-runner",
+        "role": "ci-runner",
+        "release": "6.11.0-1018-azure"
+      }
     ]
   }
 }

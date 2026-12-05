@@ -694,3 +694,70 @@ func TestPjsuaBuild(t *testing.T) {
 		{"no configure args", func(r *Run) { r.Build.Pjsua.ConfigureArgs = nil }, "", ""},
 	})
 }
+
+func TestTools(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"no tcpdump", func(r *Run) { r.Build.Tools.Tcpdump = "" }, "build.tools.tcpdump", "required"},
+		{"no sipp", func(r *Run) { r.Build.Tools.SIPp = "" }, "", ""},
+		{"media without pjsua", func(r *Run) { r.Build.Tools.Pjsua = "" }, "build.tools.pjsua", "required"},
+	})
+	if r := fixture(t, "kind-formal"); r.Build.Tools.Pjsua != "" {
+		t.Error("kind-formal has a pjsua version")
+	}
+}
+
+func TestKernels(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"laptop", func(r *Run) { r.Build.Kernels[0].Role = "laptop" }, "build.kernels[0].role", "not one of"},
+		{"no lab-host", func(r *Run) { r.Build.Kernels = r.Build.Kernels[1:] }, "build.kernels", "lab-host"},
+		{"none", func(r *Run) { r.Build.Kernels = nil }, "build.kernels", "at least one"},
+		{"host twice", func(r *Run) { r.Build.Kernels = append(r.Build.Kernels, r.Build.Kernels[1]) }, "build.kernels[4].host", "twice"},
+		{"no release", func(r *Run) { r.Build.Kernels[0].Release = "" }, "build.kernels[0].release", "required"},
+	})
+}
+
+func TestHosts(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"hostname", func(r *Run) { r.Build.Kernels[0].Host = "build-7" }, "build.kernels[0].host", "g0a-host"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"vm ua-1", func(r *Run) { r.Build.Kernels[1].Host = "ua-1" }, "", ""},
+		{"vm name", func(r *Run) { r.Build.Kernels[1].Host = "UA_1" }, "build.kernels[1].host", "match"},
+	})
+}
+
+// cfgRead returns the index of the read of group.name at at.
+func cfgRead(k *Kamailio, at CfgReadAt, group, name string) int {
+	return slices.IndexFunc(k.CfgReads, func(c CfgRead) bool { return c.At == at && c.Group == group && c.Name == name })
+}
+
+func TestKamailio(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"image", func(r *Run) { r.Kamailio.Image = ImageID("sha256:" + strings.Repeat("0", 64)) }, "kamailio.image", "build.images"},
+		{"no ping_mode", func(r *Run) { delete(r.Kamailio.Modparams, "rtpengine.ping_mode") }, "kamailio.modparams", "rtpengine.ping_mode"},
+		{"default", func(r *Run) { r.Kamailio.Modparams["rtpengine.ping_interval"] = "default" }, "kamailio.modparams", "number"},
+		{"no end read", func(r *Run) {
+			r.Kamailio.CfgReads = slices.Delete(r.Kamailio.CfgReads, 3, 4)
+		}, "kamailio.cfgReads", "end tm.cancel_b_method"},
+		{"middle", func(r *Run) { r.Kamailio.CfgReads[0].At = "middle" }, "kamailio.cfgReads[0].at", "not one of"},
+		{"extra read", func(r *Run) {
+			r.Kamailio.CfgReads = append(r.Kamailio.CfgReads, CfgRead{"start", "core", "debug", "2"})
+		}, "kamailio.cfgReads", "want 4"},
+		{"no Kamailio", func(r *Run) { r.Kamailio = nil }, "kamailio", "required"},
+	})
+	if i := cfgRead(fixture(t, "g0a-baseline").Kamailio, "end", "tm", "cancel_b_method"); i != 3 {
+		t.Fatalf("end tm.cancel_b_method is read %d", i)
+	}
+	mustValid(t, fixture(t, "kind-formal"))
+	twice := bytes.Replace(readFile(t, "testdata/g0a-baseline.json"), []byte(`"rtpengine.ping_mode": "1"`), []byte(`"rtpengine.ping_mode": "1", "rtpengine.ping_mode": "0"`), 1)
+	if _, err := Decode(bytes.NewReader(twice)); err == nil || !strings.Contains(err.Error(), "kamailio.modparams.rtpengine.ping_mode: appears twice") {
+		t.Errorf("a modparam twice: err = %v", err)
+	}
+}
+
+func TestSmokeRunFailedKamailio(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"run failed", func(r *Run) { r.Smoke[0].OK, r.Smoke[0].Error, r.Kamailio = false, "kamailio exited", nil }, "", ""},
+		{"run ok", func(r *Run) { r.Kamailio = nil }, "kamailio", "required"},
+	})
+}

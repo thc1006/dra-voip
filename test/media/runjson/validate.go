@@ -38,6 +38,8 @@ var (
 	rerunCategories = []string{"void-or-invalid", "environment", "maintenance", "t8-pause"}
 	seedControls    = []string{"test-order", "call-start-jitter", "tone-phase"}
 	portComponents  = []string{"rtp", "rtcp"}
+	kernelRoles     = []string{"g0a-host", "ci-runner", "lab-host", "vm"}
+	cfgReadAts      = []string{"start", "end"}
 	fileKinds       = []string{
 		// Media.
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
@@ -68,6 +70,8 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[SeedControl]():   seedControls,
 	reflect.TypeFor[PortComponent](): portComponents,
 	reflect.TypeFor[FileKind]():      fileKinds,
+	reflect.TypeFor[KernelRole]():    kernelRoles,
+	reflect.TypeFor[CfgReadAt]():     cfgReadAts,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -129,6 +133,8 @@ func (r Run) Validate() error {
 	c.files(&r)
 	c.processes(&r)
 	c.images(&r)
+	c.toolsAndKernels(&r)
+	c.kamailio(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -673,5 +679,78 @@ func (c *checker) images(r *Run) {
 	}
 	if len(r.UAs) > 0 && r.Build.Pjsua == nil {
 		c.add("build.pjsua", "is required with UAs")
+	}
+}
+
+// toolsAndKernels checks the tool versions and kernels.
+func (c *checker) toolsAndKernels(r *Run) {
+	t := r.Build.Tools
+	for _, f := range []struct{ name, v string }{
+		{"tcpdump", t.Tcpdump}, {"libpcap", t.Libpcap}, {"go", t.Go}, {"containerRuntime", t.ContainerRuntime},
+	} {
+		if f.v == "" {
+			c.add(join("build.tools", f.name), "is required")
+		}
+	}
+	if t.Pjsua == "" && r.media() {
+		c.add("build.tools.pjsua", "is required for a media run")
+	}
+	if len(r.Build.Kernels) == 0 {
+		c.add("build.kernels", "needs at least one kernel")
+	}
+	hosts := map[Name]bool{}
+	for i, k := range r.Build.Kernels {
+		if dup(hosts, k.Host) {
+			c.add(join(index("build.kernels", i), "host"), "%s is listed twice", k.Host)
+		}
+		if k.Release == "" {
+			c.add(join(index("build.kernels", i), "release"), "is required")
+		}
+		// Hosts are named by role: published evidence must not carry hostnames.
+		if k.Role != "vm" && string(k.Host) != string(k.Role) {
+			c.add(join(index("build.kernels", i), "host"), "is %s, want the role %s", k.Host, k.Role)
+		}
+	}
+	if (r.Environment == "g0b" || r.Environment == "lab") && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
+		c.add("build.kernels", "needs the lab-host in %s", r.Environment)
+	}
+}
+
+// numeric matches the effective value of a modparam.
+var numeric = regexp.MustCompile(`^-?[0-9]+$`)
+
+// kamailio checks the Kamailio record that G0 runs need.
+func (c *checker) kamailio(r *Run) {
+	k := r.Kamailio
+	if k == nil {
+		if r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
+			c.add("kamailio", "is required in %s", r.Environment)
+		}
+		return
+	}
+	if !slices.ContainsFunc(r.Build.Images, func(im Image) bool { return im.ID == k.Image }) {
+		c.add("kamailio.image", "%s is not in build.images", k.Image)
+	}
+	for _, m := range []string{"rtpengine.ping_interval", "rtpengine.ping_mode"} {
+		if !numeric.MatchString(k.Modparams[m]) {
+			c.add("kamailio.modparams", "%s is %q, want its effective number", m, k.Modparams[m])
+		}
+	}
+	// Both settings are read at the start and at the end.
+	want := []CfgRead{{"start", "core", "use_dns_failover", ""}, {"start", "tm", "cancel_b_method", ""},
+		{"end", "core", "use_dns_failover", ""}, {"end", "tm", "cancel_b_method", ""}}
+	for _, w := range want {
+		n := 0
+		for _, got := range k.CfgReads {
+			if got.At == w.At && got.Group == w.Group && got.Name == w.Name {
+				n++
+			}
+		}
+		if n != 1 {
+			c.add("kamailio.cfgReads", "has %d reads of %s %s.%s, want 1", n, w.At, w.Group, w.Name)
+		}
+	}
+	if len(k.CfgReads) != len(want) {
+		c.add("kamailio.cfgReads", "has %d reads, want %d", len(k.CfgReads), len(want))
 	}
 }

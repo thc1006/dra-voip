@@ -209,6 +209,70 @@
     "pjsua": {
       "conferenceBackend": 1,
       "configSiteSHA256": "1703e0720c7b699bf5705b0b3d9412b12b5467fb5c95f4a7704c4fd59596a60d"
-    }
+    },
+    "tools": {
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "go": "go1.26.11",
+      "containerRuntime": "containerd 2.1.5",
+      "pjsua": "2.18"
+    },
+    "kernels": [
+      {
+        "host": "lab-host",
+        "role": "lab-host",
+        "release": "6.12.88+deb13-amd64"
+      },
+      {
+        "host": "ua-1",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64"
+      },
+      {
+        "host": "ua-2",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64"
+      },
+      {
+        "host": "worker-a",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64"
+      }
+    ]
+  },
+  "kamailio": {
+    "image": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",
+    "cfgSHA256": "5dcfa3ee5323437035eb659751d7f68ee98ea13a2b34aeb7351fe7b3f61ca135",
+    "setsSHA256": "e96902603dee6828ad2ebefd03640d2b4dd49a2388966487058ab0a330af5ce3",
+    "modparams": {
+      "rtpengine.ping_interval": "60",
+      "rtpengine.ping_mode": "1"
+    },
+    "cfgReads": [
+      {
+        "at": "start",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0"
+      },
+      {
+        "at": "start",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1"
+      },
+      {
+        "at": "end",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0"
+      },
+      {
+        "at": "end",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1"
+      }
+    ]
   }
 }

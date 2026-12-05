@@ -30,7 +30,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -198,7 +200,8 @@ type File struct {
 	Bytes  int64    `json:"bytes"`
 }
 
-// Name is a name in the test topology, such as ua-a, relay-1 or worker-a.
+// Name is a name in the test topology, such as ua-a, relay-1 or worker-a,
+// or the role of a machine, such as lab-host.
 type Name string
 
 // UA is a pjsua user agent. Argv is pjsua's own, without pjsua-wrapper.
@@ -228,8 +231,55 @@ type SnapshotTime string
 
 // Build holds the build inputs of the run.
 type Build struct {
-	Images []Image     `json:"images,omitempty"`
-	Pjsua  *PjsuaBuild `json:"pjsua,omitempty"`
+	Images  []Image     `json:"images,omitempty"`
+	Pjsua   *PjsuaBuild `json:"pjsua,omitempty"`
+	Tools   Tools       `json:"tools"`
+	Kernels []Kernel    `json:"kernels,omitempty"`
+}
+
+// Tools holds the versions of the tools the run used.
+type Tools struct {
+	Tcpdump          string `json:"tcpdump"`
+	Libpcap          string `json:"libpcap"`
+	Go               string `json:"go"`
+	ContainerRuntime string `json:"containerRuntime"`
+	Pjsua            string `json:"pjsua,omitempty"`
+	SIPp             string `json:"sipp,omitempty"`
+	// Nftclock is the SHA-256 of the nftclock binary, which is to be
+	// mounted into the containers rather than built into an image.
+	Nftclock SHA256 `json:"nftclock,omitempty"`
+}
+
+// KernelRole is the role of a machine.
+type KernelRole string
+
+// Kernel is the kernel of one machine. Host is the role, or for a VM its
+// name in the topology, never a hostname.
+type Kernel struct {
+	Host    Name       `json:"host"`
+	Role    KernelRole `json:"role"`
+	Release string     `json:"release"`
+}
+
+// CfgReadAt says whether a value was read at the start or end of a run.
+type CfgReadAt string
+
+// Kamailio records the Kamailio of a run. Modparams holds the effective
+// values, as numbers in strings.
+type Kamailio struct {
+	Image      ImageID           `json:"image"`
+	CfgSHA256  SHA256            `json:"cfgSHA256"`
+	SetsSHA256 SHA256            `json:"setsSHA256"`
+	Modparams  map[string]string `json:"modparams,omitempty"`
+	CfgReads   []CfgRead         `json:"cfgReads,omitempty"`
+}
+
+// CfgRead is a configuration value read from the running Kamailio.
+type CfgRead struct {
+	At    CfgReadAt `json:"at"`
+	Group string    `json:"group"`
+	Name  string    `json:"name"`
+	Value string    `json:"value"`
 }
 
 // Image is a container image the run used. We build those whose Ref
@@ -317,7 +367,8 @@ type Run struct {
 	UAs    []UA      `json:"uas,omitempty"`
 	Relays []Process `json:"relays,omitempty"`
 
-	Build Build `json:"build"`
+	Build    Build     `json:"build"`
+	Kamailio *Kamailio `json:"kamailio,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.
@@ -387,6 +438,11 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 		var s string
 		if json.Unmarshal(data, &s) == nil && !timePattern.MatchString(s) {
 			*errs = append(*errs, &fieldError{path, s + " is not RFC 3339 in UTC ending in Z"})
+		}
+	case t.Kind() == reflect.Map:
+		m := members(path, data, errs)
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			checkKeys(join(path, k), t.Elem(), m[k], errs)
 		}
 	case t.Kind() == reflect.Struct:
 		m := members(path, data, errs)

@@ -139,24 +139,27 @@ func withoutEach(root, v any, t reflect.Type, path string, check func(path strin
 
 func TestRequiredFields(t *testing.T) {
 	for _, file := range fixtures(t) {
-		dec := json.NewDecoder(bytes.NewReader(readFile(t, file)))
-		dec.UseNumber()
-		var root any
-		if err := dec.Decode(&root); err != nil {
-			t.Fatal(err)
-		}
-		var found []string
-		withoutEach(root, root, reflect.TypeFor[Run](), "", func(path string, data []byte) {
-			found = append(found, path)
-			if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), path+": missing") {
-				t.Errorf("%s without %s: err = %v", file, path, err)
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			t.Parallel()
+			dec := json.NewDecoder(bytes.NewReader(readFile(t, file)))
+			dec.UseNumber()
+			var root any
+			if err := dec.Decode(&root); err != nil {
+				t.Fatal(err)
+			}
+			var found []string
+			withoutEach(root, root, reflect.TypeFor[Run](), "", func(path string, data []byte) {
+				found = append(found, path)
+				if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), path+": missing") {
+					t.Errorf("without %s: err = %v", path, err)
+				}
+			})
+			for _, key := range []string{"schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end"} {
+				if !slices.Contains(found, key) {
+					t.Errorf("%s is not required", key)
+				}
 			}
 		})
-		for _, key := range []string{"schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end"} {
-			if !slices.Contains(found, key) {
-				t.Errorf("%s: %s is not required", file, key)
-			}
-		}
 	}
 	// A null is not a value: attempt would decode as 0.
 	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte(`"attempt": 1`), []byte(`"attempt": null`), 1)
