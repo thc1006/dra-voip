@@ -329,3 +329,15 @@ func TestRepeatedHeaders(t *testing.T) {
 		t.Errorf("Via and Contact again: %v", err)
 	}
 }
+
+// RFC 3261 section 25.1: EQUAL and SEMI are SWS "=" SWS and SWS ";" SWS.
+func TestTagWhitespace(t *testing.T) {
+	for _, v := range []string{"tag=abc", "tag =abc", "tag= abc", "tag = abc", "tag\t=\tabc", "TAG = abc", "tag=abc ;x=y", "tag=abc\t;x=y"} {
+		for _, from := range []string{"<sip:ua-a@10.77.10.21> ;" + v, "<sip:ua-a@10.77.10.21>; " + v, "sip:ua-a@10.77.10.21 ; " + v} {
+			m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 BYE", "From: " + from, "To: " + from}, ""))
+			if err != nil || m.FromTag != "abc" || m.ToTag != "abc" || m.FromUser != "ua-a" {
+				t.Errorf("%q: FromTag %q, ToTag %q, FromUser %q, %v", from, m.FromTag, m.ToTag, m.FromUser, err)
+			}
+		}
+	}
+}

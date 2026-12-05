@@ -205,8 +205,9 @@ func addrUserTag(v string) (user, tag string) {
 		params = ";" + params
 	}
 	for p := range strings.SplitSeq(params, ";") {
-		if k, val, ok := strings.Cut(strings.TrimSpace(p), "="); ok && strings.EqualFold(k, "tag") {
-			tag = val
+		// EQUAL is SWS "=" SWS (RFC 3261 section 25.1).
+		if k, val, ok := strings.Cut(p, "="); ok && strings.EqualFold(strings.TrimSpace(k), "tag") {
+			tag = strings.TrimSpace(val)
 		}
 	}
 	_, rest, ok := strings.Cut(uri, ":")
