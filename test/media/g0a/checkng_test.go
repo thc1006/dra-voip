@@ -106,6 +106,32 @@ func TestCheckNGOtherRelay(t *testing.T) {
 	wantFailed(t, checkNG(udps, kamLog), "ng other relays", "10.77.10.12", "offer")
 }
 
+func TestCheckNGParsed(t *testing.T) {
+	// A delete with the bytes of an offer command in another value, and a
+	// reply with nested values like RTPengine's.
+	udps := ngFlow()
+	udps[8] = ng(ngKam, ngRelay1, "d1", "d7:call-id2:c17:command6:delete4:note16:7:command5:offere")
+	udps[9] = ng(ngRelay1, ngKam, "d1", "d6:result2:ok6:totalsd3:RTPd7:packetsi12eee4:listl1:ai-3eee")
+	if f := checkNG(udps, kamLog); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+	// An error reply with the bytes of ok in another value.
+	udps = ngFlow()
+	udps[9] = ng(ngRelay1, ngKam, "d1", "d6:result5:error7:warning12:6:result2:oke")
+	wantFailed(t, checkNG(udps, kamLog), "ng delete", "d1")
+	// Requests that do not parse: no dictionary, a cut string, bytes after
+	// the dictionary, nesting past the bound, a repeated key, a bad nested
+	// integer.
+	for _, body := range []string{"l4:pinge", "d7:call-id9:c1e", ngCmd("offer") + "x", "d1:a" + strings.Repeat("l", 40) + strings.Repeat("e", 41),
+		"d7:command5:offer7:command6:deletee", "d1:ald1:bixeeee"} {
+		f := checkNG(append(ngFlow(), ng(ngKam, ngRelay1, "o2", body)), kamLog)
+		wantOnly(t, f, "ng offer", "ng other relays")
+		if err := f["ng offer"]; err != nil && !strings.Contains(err.Error(), "did not parse: 1") {
+			t.Errorf("%q: %v, want the count of datagrams that did not parse", body, err)
+		}
+	}
+}
+
 func TestCheckNGKamailioLog(t *testing.T) {
 	wantFailed(t, checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL answer ci=c1\n"), "kamailio log", "G0-FAIL answer")
 	wantFailed(t, checkNG(ngFlow(), ""), "kamailio log", "empty")
