@@ -96,6 +96,12 @@ func TestG0ConfigRules(t *testing.T) {
 		}
 	}
 
+	// In-dialog retransmissions are absorbed before route(IN_DIALOG), as in
+	// the 6.1.6 default config, so a retransmitted BYE deletes once.
+	inDialog := block(t, req, "if (has_totag())")
+	inOrder(t, "in-dialog request", inDialog, `if (!is_method("ACK"))`, "t_precheck_trans()", "t_check_trans()", "exit;",
+		"t_check_trans()", "route(IN_DIALOG)")
+
 	inv := block(t, cfg, "route[INITIAL_INVITE]")
 	inOrder(t, "route[INITIAL_INVITE]", inv,
 		"loose_route()", "t_precheck_trans()", "t_check_trans()", "t_check_trans()",
