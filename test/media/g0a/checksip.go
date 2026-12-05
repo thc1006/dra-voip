@@ -37,12 +37,13 @@ type sipPacket struct {
 	m        sipmsg.Message
 }
 
-var sipCheckNames = []string{"sip caller user", "sip offer to callee", "sip answer to caller",
-	"sip bye answered", "sip no failure response", "sip no early body"}
+var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip offer to callee", "sip answer from callee",
+	"sip answer to caller", "sip bye answered", "sip no failure response", "sip no early body"}
 
 // CheckSIP finds call c by the Call-ID of the caller's first INVITE to
-// Kamailio and checks that the SDP both UAs got points at the relay of the
-// caller's set. Datagrams that do not parse as SIP are skipped.
+// Kamailio. It checks that each UA sent an audio SDP and that the SDP both
+// UAs got points at the relay of the caller's set. Datagrams that do not
+// parse as SIP are skipped.
 func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var legs Legs
 	caller, callee, err := c.check(t)
@@ -80,15 +81,15 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		return legs, checks
 	}
 
-	var offer, answer, byeOK, failure, early *sipPacket
+	var offer, calleeAnswer, answer, byeOK, failure, early *sipPacket
 	for i := range call {
 		p := &call[i]
 		m, toCaller := p.m, p.dst == callerSIP
 		switch {
 		case m.IsRequest && m.Method == "INVITE" && p.dst.Addr() == callee.IP && offer == nil:
 			offer = p
-		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2 && p.src.Addr() == callee.IP:
-			legs.Callee, _ = sdpAddr(m)
+		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2 && p.src.Addr() == callee.IP && calleeAnswer == nil:
+			calleeAnswer = p
 		case !toCaller || m.IsRequest:
 		case m.CSeqMethod == "INVITE" && m.Status == 200 && answer == nil:
 			answer = p
@@ -100,21 +101,24 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 			early = p
 		}
 	}
-	legs.Caller, _ = sdpAddr(invite.m)
 	var userErr error
 	if invite.m.FromUser != c.Caller {
 		userErr = fmt.Errorf("the INVITE's From user is %q, want %q", invite.m.FromUser, c.Caller)
 	}
-	var offerErr, answerErr error
+	var callerErr, offerErr, calleeErr, answerErr error
+	legs.Caller, callerErr = sdpOf(invite, "INVITE from "+callerSIP.String())
 	legs.RelayForCallee, offerErr = viaRelay(offer, relay, "INVITE to the callee")
+	legs.Callee, calleeErr = sdpOf(calleeAnswer, "200 from "+netip.AddrPortFrom(callee.IP, t.SIPPort).String())
 	legs.RelayForCaller, answerErr = viaRelay(answer, relay, "200 to the caller")
 	return legs, []Check{
 		{Name: sipCheckNames[0], Err: userErr},
-		{Name: sipCheckNames[1], Err: offerErr},
-		{Name: sipCheckNames[2], Err: answerErr},
-		{Name: sipCheckNames[3], Err: present(byeOK, "no 200 for the caller's BYE")},
-		{Name: sipCheckNames[4], Err: absent(failure, "the caller got %d to its INVITE")},
-		{Name: sipCheckNames[5], Err: absent(early, "the caller got a %d with a body")},
+		{Name: sipCheckNames[1], Err: callerErr},
+		{Name: sipCheckNames[2], Err: offerErr},
+		{Name: sipCheckNames[3], Err: calleeErr},
+		{Name: sipCheckNames[4], Err: answerErr},
+		{Name: sipCheckNames[5], Err: present(byeOK, "no 200 for the caller's BYE")},
+		{Name: sipCheckNames[6], Err: absent(failure, "the caller got %d to its INVITE")},
+		{Name: sipCheckNames[7], Err: absent(early, "the caller got a %d with a body")},
 	}
 }
 
@@ -143,15 +147,24 @@ func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(s.ConnAddr, s.Audio.Port), nil
 }
 
-// viaRelay checks that p's SDP sends the media to the relay.
-func viaRelay(p *sipPacket, relay topology.Relay, what string) (netip.AddrPort, error) {
+// sdpOf returns the RTP address in the SDP of p, the message what.
+func sdpOf(p *sipPacket, what string) (netip.AddrPort, error) {
 	if p == nil {
 		return netip.AddrPort{}, fmt.Errorf("no %s", what)
 	}
 	a, err := sdpAddr(p.m)
+	if err != nil {
+		return a, fmt.Errorf("%s: %w", what, err)
+	}
+	return a, nil
+}
+
+// viaRelay checks that p's SDP sends the media to the relay.
+func viaRelay(p *sipPacket, relay topology.Relay, what string) (netip.AddrPort, error) {
+	a, err := sdpOf(p, what)
 	switch {
 	case err != nil:
-		return a, fmt.Errorf("%s: %w", what, err)
+		return a, err
 	case a.Addr() != relay.IP:
 		return a, fmt.Errorf("%s has c=%s, want %s's %s", what, a.Addr(), relay.Name, relay.IP)
 	case a.Port() < relay.MediaMin || a.Port() > relay.MediaMax:

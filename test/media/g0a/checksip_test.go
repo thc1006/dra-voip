@@ -125,6 +125,34 @@ func TestCheckSIPAnswerNotRewritten(t *testing.T) {
 	wantFailed(t, f, "sip answer to caller", "30000")
 }
 
+func TestCheckSIPOriginalSDP(t *testing.T) {
+	// The callee's 200 is missing while Kamailio's to the caller is there.
+	legs, f := checkSIP(t, slices.Delete(sipSteps(), stepOKFromB, stepOKFromB+1))
+	wantFailed(t, f, "sip answer from callee", "no 200 from 10.77.10.22:5060")
+	if legs.Callee.IsValid() {
+		t.Errorf("legs.Callee = %v without the callee's answer", legs.Callee)
+	}
+	for _, tc := range []struct {
+		step       int
+		check, msg string
+		body       string
+	}{
+		{stepOKFromB, "sip answer from callee", "bad c= line", "v=0\r\nc=IN\r\nm=audio 4000 RTP/AVP 0\r\n"},
+		{stepOKFromB, "sip answer from callee", "no audio", "v=0\r\nc=IN IP4 10.77.10.22\r\n"},
+		{stepInvite, "sip offer from caller", "bad c= line", "v=0\r\nc=IN\r\nm=audio 4000 RTP/AVP 0\r\n"},
+		{stepInvite, "sip offer from caller", "no audio", "v=0\r\nc=IN IP4 10.77.10.21\r\n"},
+	} {
+		s := sipSteps()
+		start := "SIP/2.0 200 OK"
+		if tc.step == stepInvite {
+			start = "INVITE sip:ua-b@10.77.10.22 SIP/2.0"
+		}
+		s[tc.step].msg = sipMsg(start, "1 INVITE", "c1", "ua-a", tc.body)
+		_, f := checkSIP(t, s)
+		wantFailed(t, f, tc.check, tc.msg)
+	}
+}
+
 func TestCheckSIPWrongSet(t *testing.T) {
 	s := sipSteps()
 	s[stepInviteB].msg = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.12", 20000))
