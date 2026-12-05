@@ -17,9 +17,11 @@
 # Usage: hack/test-pjsua-wrapper.sh
 #
 # Runs pjsua-wrapper in the pjsua image and checks that it copies pjsua's
-# logs and exit status out when pjsua quits on "q", is killed with SIGKILL,
-# or the container is stopped, that it refuses a relative OUTDIR, and that a
-# copy that fails part way leaves no exit-status in OUTDIR.
+# logs, recording and exit status and wavpoll's record out when pjsua quits
+# on "q", is killed with SIGKILL, or the container is stopped, that a failed
+# or stuck wavpoll loses none of pjsua's files, that it refuses a relative
+# OUTDIR, and that a copy that fails part way leaves no exit-status in
+# OUTDIR.
 # CONTAINER_RUNTIME selects podman (default) or docker; PJSUA_IMAGE
 # overrides the image.
 
@@ -60,9 +62,11 @@ refuse_leftover() {
   fi
 }
 
-# start CASE runs the wrapper detached, with its outdir at $work/CASE.
+# start CASE [RUN_ARG]... runs the wrapper detached, with its outdir at
+# $work/CASE.
 start() {
   local name=dravoip-test-pjsua-wrapper-$1 out=$work/$1 user=() state
+  shift
   mkdir "$out"
   case $runtime in
     # Maps the host user to the image's UID so the wrapper can write $out.
@@ -72,9 +76,10 @@ start() {
   refuse_leftover "$name"
   if ! "$runtime" run -d --name "$name" "${user[@]}" \
     --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
-    --memory=16g --memory-swap=16g --network none \
+    --memory=16g --memory-swap=16g --network none "$@" \
     -v "$out:/out" "$image" \
     pjsua-wrapper /out --null-audio --no-tcp --local-port=5070 \
+    --rec-file=/run/pjsua/rec.wav \
     --log-level=5 --log-file=/run/pjsua/pjsua.log >/dev/null; then
     # run can create the container and then fail to start it.
     state=$("$runtime" inspect --type container --format '{{.State.Status}}' "$name" 2>/dev/null) || state=
@@ -118,6 +123,26 @@ finish() {
   [[ -f $out/exit-status ]] || fail "$ctr: no exit-status in outdir"
   got=$(<"$out/exit-status")
   [[ $got == "$want" ]] || fail "$ctr: exit-status $got, want $want"
+  [[ -f $out/rec.wav ]] || fail "$ctr: no rec.wav in outdir"
+}
+
+# polled CASE MIN SIZE...: wavpoll.txt in the outdir has at least MIN lines,
+# each START END SIZE with a SIZE listed, the first -1 and none smaller than
+# the one before.
+polled() {
+  local f=$work/$1/wavpoll.txt min=$2 err
+  shift 2
+  [[ -f $f ]] || fail "$ctr: no wavpoll.txt in outdir"
+  # $(...) drops a trailing newline, so a whole last line leaves nothing.
+  [[ -z $(tail -c 1 "$f") ]] || fail "$ctr: wavpoll.txt ends in a partial line"
+  err=$(awk -v min="$min" -v sizes=" $* " '
+    !/^[0-9]+ [0-9]+ -?[0-9]+$/ { print "line " NR " is not START END SIZE"; exit }
+    index(sizes, " " $3 " ") == 0 { print "line " NR " has size " $3; exit }
+    NR == 1 && $3 != -1 { print "first size " $3 ", want -1"; exit }
+    NR > 1 && $3 < last { print "line " NR " shrinks the size"; exit }
+    { last = $3 }
+    END { if (NR < min) print NR " lines, want at least " min }' "$f")
+  [[ -z $err ]] || fail "$ctr: wavpoll.txt: $err"
 }
 
 done_case() {
@@ -145,6 +170,9 @@ wait_ready
 finish quit 0
 grep -qF '>>> ' "$work/quit/stdout.log" || fail "$ctr: no menu prompt in copied stdout.log"
 grep -qF 'PJSUA destroyed' "$work/quit/pjsua.log" || fail "$ctr: pjsua.log does not show a clean shutdown"
+# No call: 0 until the close writes the header.
+polled quit 100 -1 0 44
+[[ ! -e $work/quit/wavpoll-status ]] || fail "$ctr: wavpoll-status $(<"$work/quit/wavpoll-status") after a clean stop"
 done_case quit
 
 start kill
@@ -153,12 +181,15 @@ wait_ready
 "$runtime" exec "$ctr" sh -c 'kill -9 "$(cat /run/pjsua/pjsua.pid)"' ||
   fail "$ctr: could not kill pjsua"
 finish kill 137
+# The killed pjsua never closes the recording, but wavpoll still ends its last line.
+polled kill 1 -1 0
 done_case kill
 
 start stop
 wait_ready
 "$runtime" stop -t 30 "$ctr" >/dev/null || fail "$ctr: could not stop"
 finish stop 143
+polled stop 1 -1 0 44
 done_case stop
 
 # A log the wrapper cannot read makes the copy fail part way: the wrapper
@@ -175,3 +206,28 @@ got=$(timeout 60 "$runtime" wait "$ctr") || fail "$ctr: did not exit"
 "$runtime" logs "$ctr" 2>&1 | grep -qF 'copying to /out failed' ||
   fail "$ctr: no copy failure in the wrapper's output"
 done_case partial
+
+# A wavpoll that cannot write its record loses nothing else, and the
+# wrapper still exits with pjsua's status.
+start wavpoll-fails -e WAVPOLL_OUT_DIR_RO=1
+wait_ready
+"$runtime" exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+  fail "$ctr: could not send q"
+finish wavpoll-fails 0
+[[ ! -e $work/wavpoll-fails/wavpoll.txt ]] || fail "$ctr: wavpoll.txt in outdir"
+got=$(cat "$work/wavpoll-fails/wavpoll-status" 2>&1) || true
+[[ $got == 1 ]] || fail "$ctr: wavpoll-status $got, want 1"
+done_case wavpoll-fails
+
+# A wavpoll that ignores SIGTERM is killed after 5 s instead of holding up
+# the copy.
+printf '#!/bin/sh\ntrap "" TERM\nexec sleep 1000\n' >"$work/stuck"
+chmod 0755 "$work/stuck"
+start wavpoll-stuck -v "$work/stuck:/usr/local/bin/wavpoll:ro"
+wait_ready
+"$runtime" exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+  fail "$ctr: could not send q"
+finish wavpoll-stuck 0
+got=$(cat "$work/wavpoll-stuck/wavpoll-status" 2>&1) || true
+[[ $got == 137 ]] || fail "$ctr: wavpoll-status $got, want 137"
+done_case wavpoll-stuck
