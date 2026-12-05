@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package clock reads the G0b clock probe records.
+// Package clock reads the G0b clock probe records and bounds the offset
+// between a VM's clock and the host's.
 package clock
 
 import (
