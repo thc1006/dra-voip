@@ -37,14 +37,15 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// minAvailable is the memory the host must have free before the run.
-const minAvailable = 64 << 30
-
 // TestM01Smoke runs the M01 call on rootless podman and checks it. The run
 // directory stays under _output/g0a/ in the repository.
 func TestM01Smoke(t *testing.T) {
-	if avail := memAvailable(t); avail <= minAvailable {
-		t.Fatalf("MemAvailable is %d GiB, want over %d", avail>>30, minAvailable>>30)
+	want, err := minAvailable(os.Getenv("DRAVOIP_MIN_AVAILABLE_GIB"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if avail := memAvailable(t); avail <= want {
+		t.Fatalf("MemAvailable is %d GiB, want over %d (DRAVOIP_MIN_AVAILABLE_GIB)", avail>>30, want>>30)
 	}
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
