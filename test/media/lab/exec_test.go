@@ -22,7 +22,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -96,4 +98,23 @@ func TestLocalStarter(t *testing.T) {
 		t.Errorf("Wait = %d, %v; want 7", code, err)
 	}
 	_ = w.Close()
+}
+
+func TestShellQuoteRoundTrip(t *testing.T) {
+	args := []string{"--dis-codec=*", "--outbound=sip:10.77.0.10;lr", "a b", "it's", "$HOME", "", "\\", "*", "a\tb", "first\nsecond"}
+	q, err := ShellQuote(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("/bin/sh", "-c", `printf '%s\0' `+q).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if !slices.Equal(got, args) {
+		t.Errorf("/bin/sh got %q, want %q", got, args)
+	}
+	if _, err := ShellQuote([]string{"a\x00b"}); err == nil {
+		t.Error("an argument with NUL did not fail")
+	}
 }

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -117,4 +118,21 @@ func LocalStarter() Starter {
 		}
 		return localProc{cmd}, nil
 	}
+}
+
+// ShellQuote joins argv for a POSIX shell, such as the remote one ssh
+// passes its command to: each argument in single quotes, where a single
+// quote ends the quoting, adds a backslash-escaped quote and starts it
+// again. The shell gives back each argument byte for byte, tabs and
+// newlines too, which Bash's printf %q does not under sh. NUL cannot be
+// in an argument.
+func ShellQuote(argv []string) (string, error) {
+	q := make([]string, len(argv))
+	for i, a := range argv {
+		if strings.IndexByte(a, 0) >= 0 {
+			return "", fmt.Errorf("argument %d holds a NUL byte", i)
+		}
+		q[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return strings.Join(q, " "), nil
 }
