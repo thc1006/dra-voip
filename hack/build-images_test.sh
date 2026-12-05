@@ -122,6 +122,13 @@ case $1 in
     case $4 in
       '{{.Id}}') echo "${ref#sha256:}" ;;
       *upstream.patch*) echo '<no value>' ;;
+      *apt-snapshot.debian\"*)
+        case $FAKE_FAIL in
+          nolabel) echo '<no value>' ;;
+          ctrllabel) printf '\001\t\n' ;;
+          *) echo dra-voip.apt-snapshot.debian ;;
+        esac
+        ;;
       *upstream.version*)
         case $FAKE_FAIL in
           odd) printf '2.18 "a" \\b\tc\n' ;;
@@ -292,6 +299,8 @@ failing retag 1 six "smoke six on six" "tag moved"
 check "tag moved: says so" says 'was moved off six by another build'
 failing logmv 1 seven "smoke seven on seven" "log rename fails"
 failing jsonmv 1 eight "smoke eight on eight" "record rename fails"
+failing nolabel 1 fourteen "smoke fourteen on fourteen" "label missing"
+check "label missing: names it" says 'label dra-voip.apt-snapshot.debian is empty'
 
 # The smoke test fails and so does the rename that marks its log: the exit
 # status is still the smoke test's, and the message names the log left.
@@ -486,8 +495,8 @@ check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 13
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 11
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 14
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 12
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
@@ -513,6 +522,21 @@ err=$(<"$tmp/out")
 check "race: slow attempt passes" rc_is 0
 check "race: slow record keeps its image" published slow
 check "race: tag names the last image tagged" tagged slow
+
+# The labels an image must have do not depend on its Containerfile: one
+# without its apt-snapshot.debian LABEL line still fails without the label.
+copy "$tmp/nolabelfile"
+sed -i '/dra-voip.apt-snapshot.debian=/d' "$tmp/nolabelfile/images/nft-helper/Containerfile"
+run sixteen nolabel "$tmp/nolabelfile"
+check "label line removed: exit 1" rc_is 1
+check "label line removed: names it" says 'label dra-voip.apt-snapshot.debian is empty'
+
+# A label of control characters and spaces only counts as empty.
+copy "$tmp/ctrllabel"
+run ctrllabel ctrllabel "$tmp/ctrllabel"
+check "label only control characters: exit 1" rc_is 1
+check "label only control characters: names it" says 'label dra-voip.apt-snapshot.debian is empty'
+check "label only control characters: no record" test ! -e "$tmp/ctrllabel/_output/images/nft-helper.json"
 
 # A label holding a quote, a backslash and a tab still gives valid JSON with
 # the same value.

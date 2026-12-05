@@ -88,6 +88,35 @@ label() {
   "$runtime" image inspect --format "{{index .Config.Labels \"dra-voip.$2\"}}" "$1"
 }
 
+# Build input labels each image must have, fixed here so that removing a
+# LABEL line from a Containerfile cannot drop a requirement.
+inputs='base apt-snapshot.debian apt-snapshot.debian-security'
+declare -A required=(
+  [pjsua]="$inputs upstream.version upstream.commit upstream.patch"
+  [rtpengine]="$inputs upstream.version upstream.commit"
+  [nft-helper]="$inputs"
+  [sipp]="$inputs upstream.version upstream.commit"
+)
+
+# check_labels NAME ID fails unless image ID has a value for every label
+# NAME requires.
+check_labels() {
+  local key v
+  for key in ${required[$1]}; do
+    v=$(label "$2" "$key")
+    if [[ $v == '<no value>' ]] || ! visible "$v"; then
+      echo "$2: label dra-voip.$key is empty or has nothing to read" >&2
+      return 1
+    fi
+  done
+}
+
+# visible VALUE: VALUE has a byte that is neither a control nor a space.
+visible() {
+  local LC_ALL=C
+  [[ -n ${1//[[:cntrl:][:space:]]/} ]]
+}
+
 # json_str VALUE prints VALUE as a JSON string, or null if it is empty.
 json_str() {
   local LC_ALL=C s=$1 c e i
@@ -254,6 +283,7 @@ build() {
   id=$(image_id "$(<"$attempt.iid")")
   (verify "$name" "$id" "dravoip-verify-${attempt##*/}" 2>&1 | tee -a "$attempt" >&2) &
   wait "$!"
+  check_labels "$name" "$id"
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
   "$runtime" tag "$id" "$image"
   if [[ $(image_id "$image") != "$id" ]]; then
