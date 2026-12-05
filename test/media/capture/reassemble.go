@@ -51,7 +51,8 @@ type fragGroup struct {
 
 // reassembler collects IPv4 fragments within one read. The capture stands in
 // for what the receiver got, so it gives up a datagram where Linux 6.12 does
-// (net/ipv4/ip_fragment.c): on an overlap other than a fragment inside an
+// (net/ipv4/ip_fragment.c), after cutting a fragment with MF to a multiple of
+// 8 bytes as Linux does: on an overlap other than a fragment inside an
 // earlier one, which is ignored whatever its bytes; on an empty fragment; on
 // a second end or data past the end; past 64 KiB; and 30 s after the first
 // fragment. Unlike Linux, a fragment inside two adjacent earlier ones counts
@@ -81,6 +82,10 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 	fo := binary.BigEndian.Uint16(ip[6:8])
 	p := fragPiece{int(fo&0x1fff) * 8, bytes.Clone(ip[ihl:])}
 	end, last := p.off+len(p.data), fo&0x2000 == 0
+	if !last {
+		end &^= 7
+		p.data = p.data[:end-p.off]
+	}
 	if end == p.off || (last && (end < g.maxEnd || g.total >= 0 && end != g.total)) || (!last && g.total >= 0 && end > g.total) {
 		r.giveUp(k)
 		return nil

@@ -188,6 +188,32 @@ func TestReassembleConflict(t *testing.T) {
 	}
 }
 
+// Linux cuts a fragment with MF to a multiple of 8 bytes, so [0, 17) then
+// [16, 24) do not overlap, and byte 16 of the first is never used.
+func TestReassembleUnaligned(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOP"))
+	at := time.Unix(1, 0)
+	first := piece(ip, 0, 17, true, at)
+	first.data[14+20+16] ^= 0xff
+	for name, order := range map[string][]pkt{
+		"in order": {first, piece(ip, 16, 24, false, at)},
+		"reversed": {piece(ip, 16, 24, false, at), first},
+	} {
+		got, st := readFrags(t, order)
+		if len(got) != 1 || string(got[0].Payload) != "ABCDEFGHIJKLMNOP" || st.FragmentsDropped != 0 {
+			t.Errorf("%s: %d datagrams, %+v", name, len(got), st)
+		}
+	}
+
+	// Under 8 bytes with MF, a fragment is empty: given up alone, before it
+	// can overlap [1480, 2960).
+	big := udp4(t, 25001, 5060, bigReply())
+	pkts := append([]pkt{piece(big, 1480, 1487, true, at)}, pieces(big, at, 0, 1480, 2960, len(big)-20)...)
+	if got, st := readFrags(t, pkts); len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 1 {
+		t.Errorf("short: %d datagrams, %+v", len(got), st)
+	}
+}
+
 func TestReassembleGiveUp(t *testing.T) {
 	ip := udp4(t, 25001, 5060, bigReply())
 	end, at := len(ip)-20, time.Unix(1, 0)
