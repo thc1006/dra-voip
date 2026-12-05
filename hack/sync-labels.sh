@@ -114,11 +114,13 @@ parse
 validate
 
 # Current labels, keyed by lower-case name. Names and descriptions are single
-# lines on GitHub, so the list comes as three lines per label.
+# lines on GitHub, so the list comes as three lines per label. The "." keeps
+# the newline of an empty last description, which $(...) would drop.
 declare -A cur_name=() cur_color=() cur_desc=()
 cur_order=()
 current=$(gh label list --repo "$repo" --limit 1000 \
-  --json name,color,description --jq '.[] | .name, .color, .description')
+  --json name,color,description --jq '.[] | .name, .color, .description' && echo .)
+current=${current%.}
 while IFS= read -r name && IFS= read -r color && IFS= read -r desc; do
   key=${name,,}
   cur_order+=("$key")

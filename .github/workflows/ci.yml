@@ -309,9 +309,20 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Run twice at most, for a failed download; a table mismatch fails both.
+      # The other tests run once and any failure fails the step.
+      # TestUpstreamTables, the only one that reads the network, gets one more
+      # run for a failed download; a table mismatch fails both runs. Each run
+      # must report it passed, so a name that matches no test fails too.
       - name: Compare the G.711 tables with pjproject's
-        run: go test -tags upstream ./test/media/g711/ || go test -tags upstream ./test/media/g711/
+        run: |
+          go test -tags upstream -skip '^TestUpstreamTables$' ./test/media/g711/
+          tables() {
+            local out rc=0
+            out=$(go test -tags upstream -run '^TestUpstreamTables$' -v ./test/media/g711/ 2>&1) || rc=$?
+            printf '%s\n' "$out"
+            ((rc == 0)) && grep -q '^--- PASS: TestUpstreamTables ' <<<"$out"
+          }
+          tables || tables
       # The test runs the image with --pull=never.
       - name: Pull the Kamailio image
         run: |
@@ -324,7 +335,8 @@ jobs:
       - run: go test -tags g0a ./test/media/kamailiocfg/
 
   # Builds and smoke-tests the changed images, and runs the pjsua wrapper test
-  # when pjsua is one of them. Nothing is pushed, cached or uploaded.
+  # when pjsua is one of them. Nothing is pushed or cached; only the text
+  # records of the builds are uploaded, never an image.
   images:
     needs: changes
     if: needs.changes.outputs.images == 'true'
@@ -352,6 +364,19 @@ jobs:
             *" all "* | *" pjsua "*) hack/test-pjsua-wrapper.sh ;;
             *) echo "pjsua was not built" ;;
           esac
+      # Build inputs and image IDs, and the logs of the passing builds.
+      # Also after a failed step, so the records of the images that passed stay.
+      - name: Upload image records
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-records-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            _output/images/*.json
+            _output/images/*.log
+            !_output/images/*.failed.log
+          if-no-files-found: warn
+          retention-days: 14
 
   dco:
     if: github.event_name == 'pull_request'

@@ -100,7 +100,8 @@ main() {
 
   if [[ ${GOLANGCI_LINT_FROM_SOURCE:-} != 1 ]]; then
     if p=$(host_platform) && [[ -n ${sums[$version/$p]:-} ]]; then
-      local bin=$root/_output/bin/golangci-lint-$version
+      # Per platform, since a checkout can be shared between hosts.
+      local bin=$root/_output/bin/golangci-lint-$version-$p
       if [[ ! -x $bin ]]; then install_release "$version" "$p" "$bin"; fi
       exec "$bin" "$@"
     fi

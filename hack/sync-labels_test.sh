@@ -233,6 +233,19 @@ check "apply: edit argv" argv "[label][edit][--repo][example/other][--name=help 
 check "apply: delete argv" argv "[label][delete][--repo][example/other][--yes][--][-stray]"
 check "apply: only label subcommands" only_gh_label
 
+# 8. The last current label may have an empty description.
+printf 'kind/bug\ne11d21\nCategorizes issue or PR as related to a bug.\nstray\nffffff\n\n' >"$tmp/last-empty"
+cat >"$tmp/one.yaml" <<'EOF'
+labels:
+  - name: kind/bug
+    color: e11d21
+    description: Categorizes issue or PR as related to a bug.
+EOF
+GH_FIXTURE=$tmp/last-empty run --file "$tmp/one.yaml"
+check "last empty: exits 0" rc_is 0
+check "last empty: deletes it" has "delete stray"
+check "last empty: summary" grep -qF "0 to create, 0 to update, 1 to delete" <<<"$out"
+
 if ((fails)); then
   echo "sync-labels_test: $fails of $((fails + passes)) checks failed" >&2
   exit 1

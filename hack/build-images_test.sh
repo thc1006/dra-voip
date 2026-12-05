@@ -19,12 +19,13 @@
 # Runs copies of hack/build-images.sh nft-helper with a fake container
 # runtime whose tag store is a file. Attempts pass, or fail in the build, the
 # smoke test, an image inspect, the tag, either rename or on SIGTERM during
-# the build or the smoke test; one attempt runs while another moves the tag.
+# the build or the smoke test, on SIGINT during the smoke test, and with a
+# build that ignores TERM; one attempt runs while another moves the tag.
 # Checks that only a passing attempt tags its image and replaces
 # nft-helper.json, that the record names the image and the log of the
-# attempt that wrote it, and that a failed attempt keeps its log marked
-# failed. No container runtime is called. Set VERBOSE=1 to print passing
-# checks too.
+# attempt that wrote it, that a failed attempt keeps its log marked failed,
+# and that a signal leaves no smoke container. No container runtime is
+# called. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -48,7 +49,8 @@ copy() {
 root=$tmp/repo
 copy "$root"
 out=$root/_output/images
-export FAKE_STORE=$tmp/tag FAKE_PIDFILE=$tmp/pid REAL_MV
+export FAKE_STORE=$tmp/tag FAKE_PIDFILE=$tmp/pid FAKE_MARKER=$tmp/marker REAL_MV
+export FAKE_NAMES=$tmp/names
 REAL_MV=$(command -v mv)
 
 # The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
@@ -67,6 +69,15 @@ case $1 in
       sleep 30
       echo "built after the signal" >"$FAKE_STORE"
     fi
+    # Ignores TERM and counts in FAKE_MARKER for at most 60 s.
+    if [[ $FAKE_FAIL == stubborn ]]; then
+      trap '' TERM
+      echo $$ >"$FAKE_PIDFILE"
+      for ((n = 1; n <= 600; n++)); do
+        echo "$n" >"$FAKE_MARKER"
+        sleep 0.1
+      done
+    fi
     while (($#)); do
       if [[ $1 == --iidfile ]]; then echo "sha256:$FAKE_ATTEMPT" >"$2"; fi
       if [[ $1 == -t ]]; then echo "$FAKE_ATTEMPT" >"$FAKE_STORE"; fi
@@ -74,32 +85,89 @@ case $1 in
     done
     ;;
   run)
+    # Like podman, refuses a name a live container already has.
+    while [[ $1 != --name ]]; do shift; done
+    [[ $2 == dravoip-* ]] || exit 98
+    mkdir -p "$FAKE_NAMES"
+    if ! mkdir "$FAKE_NAMES/$2" 2>/dev/null; then
+      echo "the container name \"$2\" is already in use" >&2
+      exit 125
+    fi
+    trap 'rmdir "$FAKE_NAMES/$2"' EXIT
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
     if [[ $FAKE_FAIL == signalrun ]]; then
+      # The container outlives this client, as under podman's conmon.
+      trap - EXIT
       echo $$ >"$FAKE_PIDFILE"
       sleep 30
       echo "smoked after the signal" >"$FAKE_STORE"
     fi
-    sleep "${FAKE_SMOKE_SLEEP:-0}"
+    # Holds the smoke test until FAKE_SMOKE_GATE exists, after saying so.
+    if [[ -n ${FAKE_SMOKE_GATE:-} ]]; then
+      : >"$FAKE_SMOKE_GATE.waiting"
+      for ((n = 0; n < 600; n++)); do
+        [[ -e $FAKE_SMOKE_GATE ]] && break
+        sleep 0.1
+      done
+    fi
     ;;
   tag)
-    [[ $FAKE_FAIL != tag ]] || exit 46
+    [[ $FAKE_FAIL != tag && $FAKE_FAIL != taghang ]] || exit 46
     echo "$2" >"$FAKE_STORE"
     if [[ $FAKE_FAIL == retag ]]; then echo other >"$FAKE_STORE"; fi
     ;;
   image)
     [[ $FAKE_FAIL != inspect ]] || exit 45
     ref=$5
+    # A tag lookup that hangs, after saying so in FAKE_MARKER.
+    if [[ $FAKE_FAIL == taghang && $ref == localhost/* ]]; then
+      : >"$FAKE_MARKER"
+      sleep 20
+    fi
     if [[ $ref == localhost/* ]]; then ref=$(<"$FAKE_STORE"); fi
     case $4 in
       '{{.Id}}') echo "${ref#sha256:}" ;;
       *upstream.patch*) echo '<no value>' ;;
+      *apt-snapshot.debian\"*)
+        case $FAKE_FAIL in
+          nolabel) echo '<no value>' ;;
+          ctrllabel) printf '\001\t\n' ;;
+          *) echo dra-voip.apt-snapshot.debian ;;
+        esac
+        ;;
+      *upstream.version*)
+        case $FAKE_FAIL in
+          odd) printf '2.18 "a" \\b\tc\n' ;;
+          badutf8) printf '2.18 \xff\n' ;;
+          # Above U+10FFFF, which UTF-8 to UTF-8 conversion lets through.
+          badutf8high) printf '2.18 \xf4\x90\x80\x80\n' ;;
+          *) echo dra-voip.upstream.version ;;
+        esac
+        ;;
       *)
         key=${4#*\"}
         echo "${key%%\"*}"
         ;;
     esac
+    ;;
+  kill)
+    # A kill that hangs and ignores TERM, with FAKE_RM_DEAF set.
+    if [[ -n ${FAKE_RM_DEAF:-} ]]; then
+      trap '' TERM
+      sleep "$FAKE_RM_HANG"
+    fi
+    ;;
+  rm)
+    [[ $2 == -f ]] || exit 99
+    # A removal that hangs, as one stuck in the runtime does, and with
+    # FAKE_RM_DEAF set ignores TERM too.
+    if [[ -n ${FAKE_RM_DEAF:-} ]]; then trap '' TERM; fi
+    if [[ -n ${FAKE_RM_HANG:-} ]]; then
+      sleep "$FAKE_RM_HANG"
+      exit 0
+    fi
+    rmdir "$FAKE_NAMES/$3" 2>/dev/null || true
     ;;
   *)
     echo "fake runtime: unexpected call: $*" >&2
@@ -108,7 +176,9 @@ case $1 in
 esac
 FAKE
 # The fake mv fails the rename of the passing log (logmv), of the record
-# (jsonmv) or of a failed attempt's log (runmv).
+# (jsonmv) or of a failed attempt's log (runmv). After it publishes the
+# record it can also fail (afterpub), fail leaving it unreadable (pubunread)
+# or signal the script (sigpub).
 cat >"$tmp/bin/mv" <<'FAKE'
 #!/usr/bin/env bash
 dst=${*: -1}
@@ -116,6 +186,20 @@ case $FAKE_FAIL:$dst in
   runmv:*.failed.log) exit 1 ;;
   logmv:*.failed.log | jsonmv:*.failed.log) ;;
   logmv:*.log | jsonmv:*/nft-helper.json) exit 1 ;;
+  afterpub:*/nft-helper.json)
+    "$REAL_MV" "$@"
+    exit 1
+    ;;
+  pubunread:*/nft-helper.json)
+    "$REAL_MV" "$@"
+    chmod 000 "$dst"
+    exit 1
+    ;;
+  sigpub:*/nft-helper.json)
+    "$REAL_MV" "$@"
+    kill -TERM "$PPID"
+    exit 0
+    ;;
 esac
 exec "$REAL_MV" "$@"
 FAKE
@@ -142,6 +226,7 @@ check() { # NAME COMMAND...
 rc_is() { [[ $rc == "$1" ]]; }
 no_failed() { ! grep -q failed <<<"$err"; }
 says() { grep -qF -- "$1" <<<"$err"; }
+not_says() { ! grep -qF -- "$1" <<<"$err"; }
 tagged() { [[ $(<"$FAKE_STORE") == "$1" ]]; }
 
 # logged [DIR]: the log the record names.
@@ -238,9 +323,15 @@ failing() {
   check "$name: record still published" published one
   case $fail in
     # The image passed and was tagged before the renames.
-    logmv | jsonmv) check "$name: tagged" tagged "$attempt" ;;
+    logmv | jsonmv)
+      check "$name: tagged" tagged "$attempt"
+      check "$name: says the tag moved" says "nft-helper:0.1 names this attempt's image $attempt"
+      ;;
     retag) ;;
-    *) check "$name: tag unchanged" tagged one ;;
+    *)
+      check "$name: tag unchanged" tagged one
+      check "$name: does not say the tag moved" not_says "names this attempt's image"
+      ;;
   esac
   echo one >"$FAKE_STORE"
   check "$name: log marked failed" count 'nft-helper.*.failed.log' $((n + 1))
@@ -256,6 +347,8 @@ failing retag 1 six "smoke six on six" "tag moved"
 check "tag moved: says so" says 'was moved off six by another build'
 failing logmv 1 seven "smoke seven on seven" "log rename fails"
 failing jsonmv 1 eight "smoke eight on eight" "record rename fails"
+failing nolabel 1 fourteen "smoke fourteen on fourteen" "label missing"
+check "label missing: names it" says 'label dra-voip.apt-snapshot.debian is empty'
 
 # The smoke test fails and so does the rename that marks its log: the exit
 # status is still the smoke test's, and the message names the log left.
@@ -273,62 +366,377 @@ done
 # signal FAIL ATTEMPT LINE NAME: SIGTERM while the step FAIL names runs stops
 # that step at once; it never writes the tag and nothing is published.
 signal() {
-  local fail=$1 attempt=$2 line=$3 name=$4 pid i start
+  local fail=$1 attempt=$2 line=$3 name=$4 sig=${5:-TERM} want=${6:-143} limit=${7:-10} pid i start
   rm -f "$FAKE_PIDFILE"
   set -m
   FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime \
     "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
   pid=$!
   set +m
+  # The step has started and its line has reached the attempt's log.
   for ((i = 0; i < 100; i++)); do
-    [[ -s $FAKE_PIDFILE ]] && break
+    [[ -s $FAKE_PIDFILE ]] && grep -qsxF "$line" "$out"/nft-helper.* && break
     sleep 0.1
   done
   start=$SECONDS
-  kill -TERM "$pid"
+  kill -"$sig" "$pid"
+  for ((i = 0; i < 600; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  elapsed=$((SECONDS - start))
+  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; fi
   rc=0
   wait "$pid" || rc=$?
-  elapsed=$((SECONDS - start))
   err=$(<"$tmp/out")
-  check "$name: exit 143" rc_is 143
-  check "$name: exits at once" test "$elapsed" -lt 10
+  check "$name: exit $want" rc_is "$want"
+  check "$name: exits within $limit s" test "$elapsed" -lt "$limit"
   check "$name: step stopped" sleeper_gone
   check "$name: record unchanged" unchanged
   check "$name: tag unchanged" tagged one
   check "$name: failed log has $line" failed_log "$attempt" "$line"
   check "$name: tidy" tidy
+  if [[ -z ${FAKE_RM_HANG:-} ]]; then
+    check "$name: no container left" no_container
+  else
+    check "$name: names the container left" says 'could not remove dravoip-verify-nft-helper.'
+    check "$name: no Killed notice" not_says 'Killed'
+  fi
 }
+no_container() { [[ -z $(ls -A "$FAKE_NAMES" 2>/dev/null) ]]; }
 sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
 signal signal nine "build nine" "signal in build"
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
+signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
+# A container removal that hangs is given up after its bound.
+FAKE_RM_HANG=40 signal signalrun twentyone "smoke twentyone on twentyone" "removal hangs" TERM 143 25
+rm -rf "${FAKE_NAMES:?}"/*
+# So are a kill and a removal that also ignore TERM.
+FAKE_RM_HANG=100 FAKE_RM_DEAF=1 signal signalrun twentythree "smoke twentythree on twentythree" "kill and removal ignore TERM" TERM 143 45
+rm -rf "${FAKE_NAMES:?}"/*
+
+# stubborn ATTEMPT NAME LIMIT [SIG]: a build step that ignores TERM is killed
+# within LIMIT seconds of a TERM, or, on a second signal SIG sent once the
+# script says it is stopping, killed without waiting out the grace period.
+# The test gives the script 30 s, then kills it and the step itself.
+stubborn() {
+  local attempt=$1 name=$2 limit=$3 second=${4:-} pid i start
+  rm -f "$FAKE_PIDFILE" "$FAKE_MARKER"
+  set -m
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=stubborn CONTAINER_RUNTIME=$tmp/runtime \
+    "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+  pid=$!
+  set +m
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $FAKE_PIDFILE && -s $FAKE_MARKER ]] && grep -qsxF "build $attempt" "$out"/nft-helper.* && break
+    sleep 0.1
+  done
+  step=$(<"$FAKE_PIDFILE")
+  start=$SECONDS
+  kill -TERM "$pid"
+  if [[ -n $second ]]; then
+    for ((i = 0; i < 300; i++)); do
+      grep -qF 'stopping the attempt' "$tmp/out" && break
+      sleep 0.1
+    done
+    kill -"$second" "$pid" 2>/dev/null || true
+  fi
+  for ((i = 0; i < 300; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  elapsed=$((SECONDS - start))
+  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; fi
+  rc=0
+  wait "$pid" || rc=$?
+  err=$(<"$tmp/out")
+  check "$name: exit 143" rc_is 143
+  if [[ -n $second ]]; then
+    check "$name: KILL sent at the second signal" says 'signaled again; sending KILL now'
+  else
+    check "$name: exits within $limit s" test "$elapsed" -lt "$limit"
+  fi
+  check "$name: step killed" step_killed
+  kill -KILL "$step" 2>/dev/null || true
+  check "$name: record unchanged" unchanged
+  check "$name: tag unchanged" tagged one
+  check "$name: failed log has the build" failed_log "$attempt" "build $attempt"
+  check "$name: tidy" tidy
+}
+# step_killed: the step is gone within 5 s and its counter stops.
+step_killed() {
+  local i marker
+  for ((i = 0; i < 50; i++)); do
+    kill -0 "$step" 2>/dev/null || break
+    sleep 0.1
+  done
+  ! kill -0 "$step" 2>/dev/null || return 1
+  marker=$(<"$FAKE_MARKER")
+  sleep 0.5
+  [[ $(<"$FAKE_MARKER") == "$marker" ]]
+}
+stubborn thirteen "TERM ignored" 25
+stubborn twenty "second TERM" '' TERM
+
+# wait_step DIR ATTEMPT: waits until the fake step runs and its first line
+# has reached the attempt's log in the tree DIR.
+wait_step() {
+  local i
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $FAKE_PIDFILE ]] && grep -qsxF "build $2" "$1"/_output/images/nft-helper.* && break
+    sleep 0.1
+  done
+}
+
+# wait_gone PID: waits up to 30 s for PID to end, then kills it.
+wait_gone() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL "$1" 2>/dev/null || true
+}
+
+# stderr_gone FAIL ATTEMPT NAME: the script's stderr is a fifo whose reader
+# stops after two lines; TERM during the step FAIL names still stops the
+# step, exits 143 and marks the log failed.
+stderr_gone() {
+  local fail=$1 attempt=$2 name=$3 dir=$tmp/$2 reader pid
+  copy "$dir"
+  rm -f "$FAKE_PIDFILE" "$tmp/fifo"
+  mkfifo "$tmp/fifo"
+  head -n 2 <"$tmp/fifo" >/dev/null &
+  reader=$!
+  set -m
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime \
+    "$dir/hack/build-images.sh" nft-helper >/dev/null 2>"$tmp/fifo" &
+  pid=$!
+  set +m
+  wait_step "$dir" "$attempt"
+  wait "$reader"
+  kill -TERM "$pid"
+  wait_gone "$pid"
+  rc=0
+  wait "$pid" || rc=$?
+  err=
+  check "$name: exit 143" rc_is 143
+  check "$name: step stopped" sleeper_gone
+  check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
+  check "$name: no container left" no_container
+}
+
+# tee_group FAIL ATTEMPT NAME: "build-images.sh 2>&1 | tee" runs in its own
+# process group, which gets INT, as on Ctrl-C, during the step FAIL names.
+# tee goes first; the script still exits 130 and marks the log failed.
+tee_group() {
+  local fail=$1 attempt=$2 name=$3 dir=$tmp/$2 pid
+  copy "$dir"
+  rm -f "$FAKE_PIDFILE" "$tmp/teerc"
+  cat >"$tmp/tee.sh" <<EOF
+#!/usr/bin/env bash
+set -o pipefail
+trap true INT
+"$dir/hack/build-images.sh" nft-helper 2>&1 | tee "$tmp/tee.log" >/dev/null
+echo "\${PIPESTATUS[0]}" >"$tmp/teerc"
+EOF
+  chmod +x "$tmp/tee.sh"
+  set -m
+  FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime "$tmp/tee.sh" &
+  pid=$!
+  set +m
+  wait_step "$dir" "$attempt"
+  kill -INT -- "-$pid"
+  wait_gone "$pid"
+  wait "$pid" || true
+  rc=$(cat "$tmp/teerc" 2>/dev/null) || rc=none
+  err=$(cat "$tmp/tee.log" 2>/dev/null) || err=
+  check "$name: exit 130" rc_is 130
+  check "$name: step stopped" sleeper_gone
+  check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
+  check "$name: no container left" no_container
+}
+stderr_gone signal stderrgone "stderr reader gone"
+tee_group signal teegroup "Ctrl-C on a pipe to tee"
+stderr_gone signalrun stderrgonesmoke "stderr reader gone in smoke"
+tee_group signalrun teegroupsmoke "Ctrl-C on a pipe to tee in smoke"
 
 run ten ''
 check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 11
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 9
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 17
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 15
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
-# runs; each record keeps the image its own attempt built and tested.
+# runs; each record keeps the image its own attempt built and tested. The
+# slow attempt's smoke test waits for the other attempt to finish.
 copy "$tmp/other"
-FAKE_SMOKE_SLEEP=2 FAKE_ATTEMPT=slow FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
+FAKE_SMOKE_GATE=$tmp/gate FAKE_ATTEMPT=slow FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
   "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
 slow=$!
-sleep 0.5
+for ((i = 0; i < 600; i++)); do
+  [[ -e $tmp/gate.waiting ]] && break
+  sleep 0.1
+done
 rc=0
 FAKE_ATTEMPT=quick FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime \
   "$tmp/other/hack/build-images.sh" nft-helper >"$tmp/other.out" 2>&1 || rc=$?
 check "race: other attempt passes" rc_is 0
 check "race: other record" published quick "$tmp/other/_output/images"
+: >"$tmp/gate"
 rc=0
 wait "$slow" || rc=$?
 err=$(<"$tmp/out")
 check "race: slow attempt passes" rc_is 0
 check "race: slow record keeps its image" published slow
 check "race: tag names the last image tagged" tagged slow
+
+# Every image must upgrade from the snapshot and fail on a held-back package.
+copy "$tmp/noupgrade"
+sed -i "/ 0 not upgraded/d" "$tmp/noupgrade/images/sipp/Containerfile"
+run noupgrade '' "$tmp/noupgrade"
+check "no upgrade check: exit 1" rc_is 1
+check "no upgrade check: names it" says 'images/sipp/Containerfile: no upgrade from the snapshot'
+# A commented-out check does not count.
+copy "$tmp/commentedupgrade"
+sed -i "s/^ && { grep -q ' 0 not upgraded/# &/" "$tmp/commentedupgrade/images/sipp/Containerfile"
+run commentedupgrade '' "$tmp/commentedupgrade"
+check "commented-out upgrade check: exit 1" rc_is 1
+check "commented-out upgrade check: names it" says 'images/sipp/Containerfile: no upgrade from the snapshot'
+
+# The labels an image must have do not depend on its Containerfile: one
+# without its apt-snapshot.debian LABEL line still fails without the label.
+copy "$tmp/nolabelfile"
+sed -i '/dra-voip.apt-snapshot.debian=/d' "$tmp/nolabelfile/images/nft-helper/Containerfile"
+run sixteen nolabel "$tmp/nolabelfile"
+check "label line removed: exit 1" rc_is 1
+check "label line removed: names it" says 'label dra-voip.apt-snapshot.debian is empty'
+
+# A label of control characters and spaces only counts as empty.
+copy "$tmp/ctrllabel"
+run ctrllabel ctrllabel "$tmp/ctrllabel"
+check "label only control characters: exit 1" rc_is 1
+check "label only control characters: names it" says 'label dra-voip.apt-snapshot.debian is empty'
+check "label only control characters: no record" test ! -e "$tmp/ctrllabel/_output/images/nft-helper.json"
+
+# A failure or a signal right after the record is published leaves the
+# record and its log as they are, and says the record was published.
+afterpub() { # FAIL ATTEMPT RC NAME
+  copy "$tmp/$1"
+  run "$2" "$1" "$tmp/$1"
+  check "$4: exit $3" rc_is "$3"
+  check "$4: record published" published "$2" "$tmp/$1/_output/images"
+  check "$4: says published" says 'nft-helper.json was published with log'
+  check "$4: does not say not replaced" not_says 'not replaced'
+  check "$4: no failed log" test -z "$(find "$tmp/$1/_output/images" -name '*.failed.log')"
+}
+afterpub afterpub seventeen 1 "fails after publishing"
+afterpub sigpub eighteen 143 "signal after publishing"
+
+# A stop after the record's rename and before the attempt is cleared, here a
+# failing write of the "built" line, still counts as published. BASH_ENV
+# gives the script an echo that fails on that line.
+cat >"$tmp/builtecho.bash" <<'EOF'
+echo() {
+  if [[ ${1-} == built\ * ]]; then return 1; fi
+  builtin echo "$@"
+}
+EOF
+copy "$tmp/builtecho"
+BASH_ENV=$tmp/builtecho.bash run twentyseven '' "$tmp/builtecho"
+check "fails after the rename: exit 1" rc_is 1
+check "fails after the rename: record published" published twentyseven "$tmp/builtecho/_output/images"
+check "fails after the rename: says published" says 'nft-helper.json was published with log'
+check "fails after the rename: no failed log" test -z "$(find "$tmp/builtecho/_output/images" -name '*.failed.log')"
+
+# A record that cannot be read after the rename leaves the state unknown:
+# nothing is renamed or removed.
+copy "$tmp/pubunread"
+run twentytwo pubunread "$tmp/pubunread"
+unread_out=$tmp/pubunread/_output/images
+check "record unreadable: exit 1" rc_is 1
+check "record unreadable: says unknown" says 'so whether it was replaced is unknown'
+check "record unreadable: log kept" test -n "$(find "$unread_out" -name 'nft-helper.*.log' ! -name '*.failed.log')"
+check "record unreadable: no failed log" test -z "$(find "$unread_out" -name '*.failed.log')"
+chmod 644 "$unread_out/nft-helper.json"
+
+# oldrecord FAIL ATTEMPT RC NAME BREAK: with an earlier record that BREAK
+# (unreadable or dir) makes unusable, an attempt failing in FAIL before
+# publishing still marks its log failed, says the record was not replaced,
+# and leaves no unpublished record behind.
+# empty_or_file PATH: PATH is not a directory, or an empty one.
+empty_or_file() { [[ ! -d $1 || -z $(ls -A "$1") ]]; }
+oldrecord() {
+  local fail=$1 attempt=$2 want=$3 name=$4 brk=$5 dir=$tmp/old-$2 o
+  copy "$dir"
+  o=$dir/_output/images
+  mkdir -p "$o"
+  case $brk in
+    unreadable) echo '{}' >"$o/nft-helper.json" && chmod 000 "$o/nft-helper.json" ;;
+    dir) mkdir "$o/nft-helper.json" ;;
+  esac
+  run "$attempt" "$fail" "$dir"
+  check "$name: exit $want" rc_is "$want"
+  check "$name: says not replaced" says '.failed.log; nft-helper.json not replaced'
+  check "$name: log marked failed" test -n "$(find "$o" -name 'nft-helper.*.failed.log')"
+  check "$name: no unpublished record" test -z "$(find "$o" -name 'nft-helper.*.json')"
+  check "$name: record left as it was" empty_or_file "$o/nft-helper.json"
+  chmod 755 "$o/nft-helper.json" 2>/dev/null || true
+}
+oldrecord run twentyfour 44 "old record unreadable, smoke fails" unreadable
+oldrecord tag twentyfive 46 "old record unreadable, tag fails" unreadable
+
+# INT, as from Ctrl-C to the process group, while the exit trap of a failed
+# attempt waits for the image inspect: the trap still marks the log failed,
+# removes the unpublished record and keeps the failure's exit status.
+copy "$tmp/trapint"
+rm -f "$FAKE_MARKER"
+set -m
+FAKE_ATTEMPT=twentyeight FAKE_FAIL=taghang CONTAINER_RUNTIME=$tmp/runtime \
+  "$tmp/trapint/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
+pid=$!
+set +m
+for ((i = 0; i < 300; i++)); do
+  [[ -e $FAKE_MARKER ]] && break
+  sleep 0.1
+done
+kill -INT -- "-$pid" 2>/dev/null || true
+wait_gone "$pid"
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/out")
+trapint_out=$tmp/trapint/_output/images
+check "INT in the exit trap: exit 46" rc_is 46
+check "INT in the exit trap: log marked failed" test -n "$(find "$trapint_out" -name 'nft-helper.*.failed.log')"
+check "INT in the exit trap: no unpublished record" test -z "$(find "$trapint_out" -name 'nft-helper.*.json')"
+check "INT in the exit trap: says not replaced" says '.failed.log; nft-helper.json not replaced'
+oldrecord '' twentysix 1 "old record is a directory" dir
+
+# A label holding a quote, a backslash and a tab still gives valid JSON with
+# the same value.
+copy "$tmp/odd"
+run odd odd "$tmp/odd"
+odd_version() {
+  [[ $(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["upstream"]["version"], end="")' \
+    <"$tmp/odd/_output/images/nft-helper.json" 2>/dev/null) == $'2.18 "a" \\b\tc' ]]
+}
+check "odd label: exit 0" rc_is 0
+check "odd label: record parses with the value" odd_version
+
+# A label that is not valid UTF-8 fails the attempt instead of giving a
+# record that Python's json module refuses.
+copy "$tmp/badutf8"
+run badutf8 badutf8 "$tmp/badutf8"
+check "label not UTF-8: exit 1" rc_is 1
+check "label not UTF-8: says so" says 'is not valid UTF-8'
+check "label not UTF-8: no record" test ! -e "$tmp/badutf8/_output/images/nft-helper.json"
+copy "$tmp/badutf8high"
+run badutf8high badutf8high "$tmp/badutf8high"
+check "label above U+10FFFF: exit 1" rc_is 1
+check "label above U+10FFFF: no record" test ! -e "$tmp/badutf8high/_output/images/nft-helper.json"
 
 if ((fails)); then
   echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2

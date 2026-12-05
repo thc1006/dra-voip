@@ -33,6 +33,9 @@ LABEL dra-voip.base="${BASE}" \
 # Plain http: InRelease signatures guard integrity and the base has no CA
 # certificates. Valid-Until is ignored so the snapshot stays buildable.
 # snapshot.debian.org can rate-limit or return 503; retry 5 times, not apt's 3.
+# The base digest is older than the snapshot, so upgrade from the snapshot
+# first; /var/log/apt/history.log in the image lists what was upgraded, and a
+# package held back fails the build.
 RUN rm /etc/apt/sources.list.d/debian.sources \
  && printf '%s\n' \
     'Types: deb' \
@@ -51,6 +54,9 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
     > /etc/apt/sources.list.d/snapshot.sources \
  && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80retries \
  && apt-get update \
+ && { LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -y upgrade >/tmp/upgrade 2>&1; rc=$?; cat /tmp/upgrade; test "$rc" = 0; } \
+ && { grep -q ' 0 not upgraded\.$' /tmp/upgrade || { echo 'apt-get upgrade left packages not upgraded' >&2; false; }; } \
+ && rm -f /tmp/upgrade \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     iproute2 nftables \
  && rm -rf /var/lib/apt/lists/*

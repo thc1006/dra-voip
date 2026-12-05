@@ -17,7 +17,7 @@
 # Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all]...
 #
 # Builds the G0 images from images/<name>/ one at a time and smoke-tests each
-# in a dravoip-verify-<name> container. Only an image that passes gets the
+# in a dravoip-verify-<attempt> container. Only an image that passes gets the
 # tag localhost/dra-voip/<name>:<tag>. Each attempt logs to its own file,
 # _output/images/<name>.<UTC time>.<random>, renamed with .log when the
 # attempt passes and .failed.log when it fails. Only a passing attempt
@@ -41,6 +41,10 @@ apt_sources() {
     sed 's/ *\\$//'
 }
 
+# The line of every Containerfile that fails the build when the upgrade from
+# the snapshot leaves a package not upgraded.
+upgrade_check=" && { grep -q ' 0 not upgraded\.\$' /tmp/upgrade || { echo 'apt-get upgrade left packages not upgraded' >&2; false; }; } \\"
+
 # The images must share one base, one apt snapshot and one apt source text.
 check_shared_inputs() {
   local name file ref='' got sources
@@ -49,6 +53,10 @@ check_shared_inputs() {
     sources=$(apt_sources "$file")
     if [[ $sources != *'> /etc/apt/apt.conf.d/80retries' ]]; then
       echo "$file: no apt sources step ending in apt.conf.d/80retries" >&2
+      exit 1
+    fi
+    if ! grep -qxF "$upgrade_check" "$file"; then
+      echo "$file: no upgrade from the snapshot that fails on a held-back package" >&2
       exit 1
     fi
     got=$(grep -E '^ARG (BASE|DEBIAN_SNAPSHOT|SECURITY_SNAPSHOT)=' "$file")
@@ -63,7 +71,9 @@ check_shared_inputs() {
   done
 }
 
-# verify NAME ID smoke-tests image ID, built for NAME, without a network.
+# verify NAME ID CTR smoke-tests image ID, built for NAME, without a network
+# in container CTR. CTR is unique to the attempt, so trees that test the same
+# image at once do not collide.
 verify() {
   local cmd
   # shellcheck disable=SC2016 # expanded by the container's shell
@@ -74,7 +84,7 @@ verify() {
     # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
     sipp) cmd='sipp -v | grep -F "SIPp v3.8.0"' ;;
   esac
-  "$runtime" run --rm --name "dravoip-verify-$1" "${limits[@]}" --network none \
+  "$runtime" run --rm --name "$3" "${limits[@]}" --network none \
     "$2" sh -c "$cmd"
 }
 
@@ -86,27 +96,79 @@ label() {
   "$runtime" image inspect --format "{{index .Config.Labels \"dra-voip.$2\"}}" "$1"
 }
 
+# Build input labels each image must have, fixed here so that removing a
+# LABEL line from a Containerfile cannot drop a requirement.
+inputs='base apt-snapshot.debian apt-snapshot.debian-security'
+declare -A required=(
+  [pjsua]="$inputs upstream.version upstream.commit upstream.patch"
+  [rtpengine]="$inputs upstream.version upstream.commit"
+  [nft-helper]="$inputs"
+  [sipp]="$inputs upstream.version upstream.commit"
+)
+
+# check_labels NAME ID fails unless image ID has a value for every label
+# NAME requires.
+check_labels() {
+  local key v
+  for key in ${required[$1]}; do
+    v=$(label "$2" "$key")
+    if [[ $v == '<no value>' ]] || ! visible "$v"; then
+      echo "$2: label dra-voip.$key is empty or has nothing to read" >&2
+      return 1
+    fi
+  done
+}
+
+# visible VALUE: VALUE has a byte that is neither a control nor a space.
+visible() {
+  local LC_ALL=C
+  [[ -n ${1//[[:cntrl:][:space:]]/} ]]
+}
+
 # json_str VALUE prints VALUE as a JSON string, or null if it is empty.
 json_str() {
-  if [[ -z $1 || $1 == '<no value>' ]]; then echo null; else printf '"%s"' "$1"; fi
+  local LC_ALL=C s=$1 c e i
+  if [[ -z $s || $s == '<no value>' ]]; then
+    echo null
+    return
+  fi
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  # One replacement per control character, so the time is linear in the
+  # length of the value.
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    for i in {1..31} 127; do
+      printf -v c %b "\\x$(printf %x "$i")"
+      printf -v e '\\u%04x' "$i"
+      s=${s//"$c"/"$e"}
+    done
+  fi
+  printf '"%s"' "$s"
 }
 
 # record NAME ID LOG prints the build inputs of image ID. LOG is relative to
-# _output/images. Each value is read first, so a failed lookup stops the
-# script instead of printing an empty one.
+# _output/images. Each value is read first, so a failed lookup or a value that
+# is not UTF-8 stops the script instead of printing it.
 record() {
-  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch
+  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch v
   base=$(label "$2" base)
   deb=$(label "$2" apt-snapshot.debian)
   sec=$(label "$2" apt-snapshot.debian-security)
   ver=$(label "$2" upstream.version)
   commit=$(label "$2" upstream.commit)
   patch=$(label "$2" upstream.patch)
+  for v in "$base" "$deb" "$sec" "$ver" "$commit" "$patch"; do
+    # To UTF-16, which also refuses code points above U+10FFFF.
+    if ! printf '%s' "$v" | iconv -f UTF-8 -t UTF-16LE >/dev/null 2>&1; then
+      echo "$2: a label value is not valid UTF-8" >&2
+      return 1
+    fi
+  done
   cat <<EOF
 {
-  "image": "$image",
-  "imageID": "$2",
-  "buildLog": "$3",
+  "image": $(json_str "$image"),
+  "imageID": $(json_str "$2"),
+  "buildLog": $(json_str "$3"),
   "base": $(json_str "$base"),
   "aptSnapshot": {
     "debian": $(json_str "$deb"),
@@ -123,22 +185,58 @@ EOF
 
 # The attempt in progress: its log, and its record until it is published.
 attempt=
+# Set by a second signal while the first is being handled.
+hurry=
+# The smoke container of the attempt while it may run.
+smoke_ctr=
+# The image ID the attempt built, once known.
+attempt_id=
+# Set from just before the record's rename until the attempt is done.
+publishing=
 
 # fail_attempt marks the log of an attempt that stopped before it was
-# published, keeps the record of the last passing attempt and the exit status.
+# published, keeps the record of the last passing attempt and the exit status,
+# and leaves a record that was published, and its log, as they are.
 fail_attempt() {
-  local rc=$? file=${attempt##*/} log=$attempt
+  local rc=$? file=${attempt##*/} name log=$attempt state=0 image tag=
+  # A signal now must not run on_signal, whose exit would end this trap
+  # before the log is marked and the record removed; the failure's exit
+  # status stands.
+  trap 'hurry=1' TERM INT
   if [[ -n $attempt ]]; then
-    rm -f "$attempt.json" "$attempt.iid" || true
-    # The first rename may be done and the second not.
-    if [[ ! -e $attempt && -e $attempt.log ]] &&
-      ! grep -qF "\"buildLog\": \"$file.log\"" "$out/${file%%.*}.json" 2>/dev/null; then
-      log=$attempt.log
+    name=${file%%.*}
+    image=localhost/dra-voip/$name:${tags[$name]}
+    rm -f "$attempt.iid" || true
+    # Not published before the record's rename starts, or while the attempt's
+    # record is still beside its log. After that it is published once the
+    # record names this attempt's log, read from disk so that no stop between
+    # the rename and any bookkeeping can miss it.
+    if [[ -z $publishing || -e $attempt.json ]]; then
+      state=1
+    elif [[ -e $out/$name.json ]]; then
+      grep -qF "\"buildLog\": \"$file.log\"" "$out/$name.json" 2>/dev/null || state=$?
+    else
+      state=1
     fi
-    if [[ -e $log ]] && mv -f "$log" "$attempt.failed.log"; then
-      log=$attempt.failed.log
+    if [[ -n $attempt_id ]] &&
+      [[ $({ timeout -k 5 10 "$runtime" image inspect --format '{{.Id}}' "$image"; } 2>/dev/null) == "$attempt_id" ]]; then
+      tag="; $image names this attempt's image $attempt_id"
     fi
-    echo "failed, log in $log; ${file%%.*}.json not replaced" >&2
+    if ((state == 0)); then
+      echo "$name.json was published with log $attempt.log; a later step failed$tag" >&2 || true
+    elif ((state != 1)); then
+      echo "cannot read $out/$name.json, so whether it was replaced is unknown; the attempt's files are left as they are$tag" >&2 || true
+    else
+      rm -f "$attempt.json" || true
+      # The first rename may be done and the second not.
+      if [[ ! -e $attempt && -e $attempt.log ]]; then
+        log=$attempt.log
+      fi
+      if [[ -e $log ]] && mv -f "$log" "$attempt.failed.log"; then
+        log=$attempt.failed.log
+      fi
+      echo "failed, log in $log; $name.json not replaced$tag" >&2 || true
+    fi
     ((rc)) || rc=1
   fi
   exit "$rc"
@@ -148,24 +246,77 @@ fail_attempt() {
 descendants() {
   local c
   for c in $(pgrep -P "$1"); do
+    # The subshell running this, when called as $(descendants $$).
+    [[ $c != "$BASHPID" ]] || continue
     descendants "$c"
     echo "$c"
   done
 }
 
-# on_signal stops what the attempt runs, so no build or smoke step keeps
-# running after the attempt is marked failed. Steps run in the background so
-# that this runs at once and not when the step ends.
+# on_signal sends TERM to the processes below the script and, after 10 s or
+# at once on a second TERM or INT, KILL to those still alive, before the
+# attempt is marked failed. A step that double-forks away from the script is
+# out of its reach. Steps run in the background so that this runs at once and
+# not when the step ends.
 on_signal() {
-  local pids
-  trap - TERM INT
-  pids=$(descendants $$) || true
-  if [[ -n $pids ]]; then
-    # shellcheck disable=SC2086 # one PID per word
-    kill -TERM $pids 2>/dev/null || true
+  local -a pids
+  local settled=0
+  trap 'hurry=1' TERM INT
+  # stderr's reader may be gone, as with Ctrl-C on a pipe to tee; the
+  # messages are then lost, but the cleanup still runs.
+  trap '' PIPE
+  echo "signaled; stopping the attempt" >&2 || true
+  # Taken before TERM: a step whose parent dies is no longer below the script.
+  mapfile -t pids < <(descendants $$)
+  signal_pids TERM "${pids[@]}"
+  # The container runs under podman's conmon, not below the script. kill
+  # first: rm -f alone waits out the container's stop timeout. Each gets
+  # TERM after 10 s and KILL 5 s later, so this takes at most 30 s, and a
+  # second signal does not cut it short. The braces keep bash's "Killed"
+  # notice for a timeout it killed off stderr; the failure is reported below.
+  if [[ -n $smoke_ctr ]]; then
+    { timeout -k 5 10 "$runtime" kill "$smoke_ctr"; } >/dev/null 2>&1 || true
+    if ! { timeout -k 5 10 "$runtime" rm -f "$smoke_ctr"; } >/dev/null 2>&1; then
+      echo "could not remove $smoke_ctr; remove it with: $runtime rm -f $smoke_ctr" >&2 || true
+    fi
   fi
-  wait || true
+  # podman stop also gives a container 10 s between TERM and KILL.
+  settle 10 "${pids[@]}" || settled=$?
+  if ((settled)); then
+    if ((settled == 2)); then echo "signaled again; sending KILL now" >&2 || true; fi
+    mapfile -t -O "${#pids[@]}" pids < <(descendants $$)
+    signal_pids KILL "${pids[@]}"
+    hurry=
+    settle 2 "${pids[@]}" || true
+  fi
   exit "$1"
+}
+
+# signal_pids SIG PID... sends SIG to each PID.
+signal_pids() {
+  local sig=$1
+  shift
+  if (($#)); then
+    kill -"$sig" "$@" 2>/dev/null || true
+  fi
+}
+
+# settle SECONDS PID... waits up to SECONDS until no PID and no process below
+# the script is left. It returns 1 when time is up, and 2 at once when hurry
+# is set.
+settle() {
+  local end=$((SECONDS + $1)) p alive
+  shift
+  while ((SECONDS < end)); do
+    [[ -z $hurry ]] || return 2
+    alive=$(descendants $$) || true
+    for p; do
+      if kill -0 "$p" 2>/dev/null; then alive+=" $p"; fi
+    done
+    [[ -n $alive ]] || return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 build() {
@@ -183,8 +334,12 @@ build() {
   ) &
   wait "$!"
   id=$(image_id "$(<"$attempt.iid")")
-  (verify "$name" "$id" 2>&1 | tee -a "$attempt" >&2) &
+  attempt_id=$id
+  smoke_ctr=dravoip-verify-${attempt##*/}
+  (verify "$name" "$id" "$smoke_ctr" 2>&1 | tee -a "$attempt" >&2) &
   wait "$!"
+  smoke_ctr=
+  check_labels "$name" "$id"
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
   "$runtime" tag "$id" "$image"
   if [[ $(image_id "$image") != "$id" ]]; then
@@ -193,11 +348,14 @@ build() {
   fi
   # The record names its log, so a stop between the renames leaves the
   # published record and its log a pair.
-  mv "$attempt" "$attempt.log"
-  mv -f "$attempt.json" "$out/$name.json"
   rm -f "$attempt.iid"
+  mv "$attempt" "$attempt.log"
+  publishing=1
+  mv -fT "$attempt.json" "$out/$name.json"
+  attempt_id=
   echo "built $name in $((SECONDS - start))s, inputs in $out/$name.json, log in $attempt.log" >&2
   attempt=
+  publishing=
 }
 
 names=()

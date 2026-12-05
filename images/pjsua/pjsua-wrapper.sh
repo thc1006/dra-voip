@@ -24,6 +24,9 @@
 #
 # When pjsua exits, however it exits, the wrapper copies /run/pjsua/*.wav,
 # /run/pjsua/*.log and exit-status to OUTDIR and exits with pjsua's status.
+# exit-status is moved into OUTDIR last, so OUTDIR holds it only when every
+# file was copied; a failed copy exits 1 and leaves its files in a .copy.*
+# directory inside OUTDIR.
 # SIGTERM is forwarded to pjsua. exit-status is pjsua's exit status, or 128
 # plus the signal that killed it. pjsua also returns 0 when its
 # initialization fails, so 0 means only that no signal killed it, not that
@@ -77,8 +80,20 @@ trap - TERM
 
 echo "$status" >exit-status
 shopt -s nullglob
-if ! cp -- ./*.wav ./*.log exit-status "$outdir"/; then
-  echo "pjsua-wrapper: copying to $outdir failed" >&2
+tmp=
+if ! tmp=$(mktemp -d "$outdir/.copy.XXXXXX") ||
+  ! cp -- ./*.wav ./*.log exit-status "$tmp"/; then
+  echo "pjsua-wrapper: copying to $outdir failed${tmp:+, partial copy in $tmp}" >&2
+  exit 1
+fi
+for f in "$tmp"/*; do
+  if [[ ${f##*/} != exit-status ]] && ! mv -- "$f" "$outdir"/; then
+    echo "pjsua-wrapper: moving $f to $outdir failed" >&2
+    exit 1
+  fi
+done
+if ! mv -- "$tmp/exit-status" "$outdir"/ || ! rmdir "$tmp"; then
+  echo "pjsua-wrapper: moving exit-status to $outdir failed" >&2
   exit 1
 fi
 exit "$status"
