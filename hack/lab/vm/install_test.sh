@@ -140,8 +140,8 @@ if ((d)); then mkdir -p "$@"; else cp "$1" "$2"; fi'
 # in the empty directory $T/cwd; sets rc.
 run() {
   rc=0
-  mkdir -p "$T/cwd"
-  (cd "$T/cwd" && env -i PATH="$T/bin:$sys" HOME="$T/home" FAKE="$T" DRAVOIP_ROOT="$R" \
+  mkdir -p "$T/tmp" "$T/cwd"
+  (cd "$T/cwd" && env -i PATH="$T/bin:$sys" HOME="$T/home" TMPDIR="$T/tmp" FAKE="$T" DRAVOIP_ROOT="$R" \
     "$sys/bash" "$script" "$1" "${2-dravoip}") >"$T/out" 2>&1 || rc=$?
 }
 
@@ -233,6 +233,10 @@ setup_node() {
   fake curl 'u=${@: -1}; cp "$FAKE/files/${u##*/}" "${@: -2:1}"'
   fake tar ''
   fake containerd 'if [[ $2 == default ]]; then cat "$FAKE/containerd-default.toml"; else cat "$DRAVOIP_ROOT/etc/containerd/config.toml"; fi'
+  echo 'kubernetes key' >"$T/files/Release.key"
+  printf '%s\n' 'pub:-:2048:1:234654DA9A296436:1661472824:1798511624::-:::scESC::::::23::0:' \
+    'fpr:::::::::DE15B14486CD377B9E876E1A234654DA9A296436:' >"$T/gpg-out"
+  fake gpg 'cat "$FAKE/gpg-out"'
 }
 
 apt='apt-get -o Acquire::Retries=8 -o DPkg::Lock::Timeout=600'
@@ -506,6 +510,64 @@ for c in daemon-reload 'enable --now containerd' 'is-active containerd'; do
   run worker
   check "runtime: systemctl $c fails" failed start-containerd:
 done
+
+# A worker adds the Kubernetes repository after checking its key.
+setup_node
+run worker
+check "kubernetes: succeeds" ok
+check "kubernetes: installs gpg first" before "^$apt install -y chrony tcpdump curl ca-certificates gpg$" '^gpg '
+check "kubernetes: gpg in a fresh home" logged '^gpg --homedir /[^ ]+ --show-keys --with-colons '
+home=$(sed -n 's/^gpg --homedir \([^ ]*\) .*/\1/p' "$T/log")
+check "kubernetes: gpg home under the test's TMPDIR" test "${home#"$T/tmp/"}" != "$home"
+check "kubernetes: gpg home removed" test ! -e "$home"
+check "kubernetes: no gpg files in the root" test ! -e "$R/root/.gnupg"
+check "kubernetes: key in place" same "$R/etc/apt/keyrings/kubernetes.asc" 'kubernetes key'
+check "kubernetes: sources" same "$R/etc/apt/sources.list.d/kubernetes.sources" 'Types: deb
+URIs: https://pkgs.k8s.io/core:/stable:/v1.37/deb/
+Suites: /
+Signed-By: /etc/apt/keyrings/kubernetes.asc'
+check "kubernetes: key hash and expiry recorded" grep -qx "k8s_key_sha256=$(sha256sum <"$T/files/Release.key" | cut -d' ' -f1) k8s_key_expires=1798511624" "$R/var/lib/dravoip/install-done"
+k8s_update=$(grep -nE '^timeout .* update ' "$T/log" | sed -n 2p | cut -d: -f1)
+check "kubernetes: second update after the key" test "$(line '^gpg ')" -lt "${k8s_update:-0}"
+check "kubernetes: pinned packages" logged "^$apt install -y kubelet=1.37.3-1.1 kubeadm=1.37.3-1.1 kubectl=1.37.3-1.1 cri-tools=1.37.0-1.1 kubernetes-cni=1.9.1-1.1 conntrack ethtool socat iptables$"
+check "kubernetes: installs after the second update" test "${k8s_update:-99}" -lt "$(line ' install -y kubelet=')"
+check "kubernetes: holds them" logged '^apt-mark hold kubelet kubeadm kubectl cri-tools kubernetes-cni$'
+for c in gpg apt-mark apt-get; do
+  check "kubernetes: every $c runs under timeout" timed $c
+done
+check "kubernetes: its repository is a pinned source" logged '^apt-get indextargets '
+check "kubernetes: crictl config" same "$R/etc/crictl.yaml" 'runtime-endpoint: unix:///run/containerd/containerd.sock'
+setup_node
+echo 'kubernetes key, later expiry' >"$T/files/Release.key"
+run worker
+check "kubernetes: another file with the same key passes" ok
+setup_node
+printf 'sub:-:2048:1:1:1661472824:1798511624:::::e:\nfpr:::::::::0000000000000000000000000000000000000001:\n' >>"$T/gpg-out"
+run worker
+check "kubernetes: a subkey after the key passes" ok
+pub='pub:-:2048:1:234654DA9A296436:1661472824:1798511624::-:::scESC::::::23::0:'
+fpr='fpr:::::::::DE15B14486CD377B9E876E1A234654DA9A296436:'
+other='fpr:::::::::0000000000000000000000000000000000000001:'
+for c in fingerprint expired today unset two-pubs subkey-only; do
+  setup_node
+  case $c in
+    fingerprint) printf '%s\n' "$pub" "$other" >"$T/gpg-out" ;;
+    expired) printf '%s\n' "${pub/1798511624/999}" "$fpr" >"$T/gpg-out" ;;
+    today) printf '%s\n' "${pub/1798511624/1000}" "$fpr" >"$T/gpg-out" ;;
+    unset) printf '%s\n' "${pub/1798511624/}" "$fpr" >"$T/gpg-out" ;;
+    two-pubs) printf '%s\n' "$pub" "$fpr" "$pub" "$fpr" >"$T/gpg-out" ;;
+    subkey-only) printf '%s\n' "$pub" "$other" 'sub:-:2048:1:1:1661472824:1798511624:::::e:' "$fpr" >"$T/gpg-out" ;;
+  esac
+  run worker
+  check "kubernetes: key $c fails" failed check-k8s-key:
+  check "kubernetes: key $c names what it read" grep -q "fingerprint '[0-9A-F]*' and expiry '[0-9]*'" "$R/var/lib/dravoip/install-failed"
+  check "kubernetes: key $c adds no source" test ! -e "$R/etc/apt/sources.list.d/kubernetes.sources"
+done
+setup_node
+echo 2 >"$T/update-fail-at"
+run worker
+check "kubernetes: failed update fails" failed refresh-index-kubernetes:
+check "kubernetes: failed update installs nothing" not_logged ' install -y kubelet'
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)

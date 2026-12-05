@@ -117,12 +117,20 @@ func TestEnvCoversInstallScript(t *testing.T) {
 	env := map[string]bool{}
 	for l := range strings.Lines(string(DefaultVersions().Env())) {
 		k, _, _ := strings.Cut(l, "=")
-		env[k] = true
+		env[k] = false
 	}
 	for _, m := range regexp.MustCompile(`\$\{?(DRAVOIP_[A-Z0-9_]+)`).FindAllStringSubmatch(string(files.Install), -1) {
 		// The file path prefix of the tests and the deadline are no versions.
-		if k := m[1]; k != "DRAVOIP_ROOT" && k != "DRAVOIP_DEADLINE_S" && !env[k] {
-			t.Errorf("install.sh reads %s, which Env does not write", k)
+		if k := m[1]; k != "DRAVOIP_ROOT" && k != "DRAVOIP_DEADLINE_S" {
+			if _, ok := env[k]; !ok {
+				t.Errorf("install.sh reads %s, which Env does not write", k)
+			}
+			env[k] = true
+		}
+	}
+	for k, used := range env {
+		if !used {
+			t.Errorf("Env writes %s, which install.sh never reads", k)
 		}
 	}
 }

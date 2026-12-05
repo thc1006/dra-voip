@@ -149,8 +149,8 @@ EOF
 
 # refresh_index NAME: apt-get update right after a source changed. Any error,
 # a transient one too, fails it, so an old index is never used. Then every
-# source APT has must be the pinned snapshot: one that the image or
-# cloud-init added would be used too.
+# source APT has must be the pinned snapshot or Kubernetes repository: one
+# that the image or cloud-init added would be used too.
 refresh_index() {
   step "refresh-index-$1"
   apt_get update --error-on=any || fail "$stage" "apt-get update failed"
@@ -168,7 +168,7 @@ check_sources() {
   [[ -n $repos ]] || fail "$stage" "apt-get indextargets lists no repository"
   while read -r r; do
     case $r in
-      "https://snapshot.debian.org/archive/debian/$snap/" | "https://snapshot.debian.org/archive/debian-security/$snap/") ;;
+      "https://snapshot.debian.org/archive/debian/$snap/" | "https://snapshot.debian.org/archive/debian-security/$snap/" | "${DRAVOIP_K8S_REPO}") ;;
       *) fail "$stage" "APT has a source that is not pinned: $r" ;;
     esac
   done < <(sort -u <<<"$repos")
@@ -184,7 +184,7 @@ hold_kernel() {
 install_packages() {
   step install-packages
   local pkgs=(chrony tcpdump curl ca-certificates)
-  if [[ $1 == ua ]]; then pkgs+=(podman); fi
+  if [[ $1 == ua ]]; then pkgs+=(podman); else pkgs+=(gpg); fi
   apt_get install -y "${pkgs[@]}"
 }
 
@@ -243,6 +243,51 @@ cgroup_line() {
     END { exit !(n == 1 && ok) }' "$1"
 }
 
+# check_key FILE: FILE is the pinned key, by its fingerprint, and has not
+# expired. The file changes when its expiry is extended, so its hash is only
+# recorded. gpg gets a fresh home, removed again, so it writes nowhere else.
+check_key() {
+  local home colons pubs fpr expires
+  home=$(mktemp -d)
+  limit 60
+  colons=$(timeout -k 10 "$lim" gpg --homedir "$home" --show-keys --with-colons "$1") || {
+    rm -rf "$home"
+    fail "$stage" "gpg cannot read $1"
+  }
+  rm -rf "$home"
+  pubs=$(grep -c '^pub:' <<<"$colons" || true)
+  fpr=$(awk -F: '/^pub:/ { p = 1; next } p && /^fpr:/ { print $10; exit }' <<<"$colons")
+  expires=$(awk -F: '/^pub:/ { print $7; exit }' <<<"$colons")
+  tick
+  if [[ $pubs != 1 || $fpr != "${DRAVOIP_K8S_KEY_FINGERPRINT}" || ! $expires =~ ^[0-9]+$ ]] || ((expires <= now)); then
+    fail "$stage" "Kubernetes key has $pubs pub lines, fingerprint '$fpr' and expiry '$expires', want one, ${DRAVOIP_K8S_KEY_FINGERPRINT} and after $now"
+  fi
+  key_report="k8s_key_sha256=$(sha256sum "$1" | cut -d' ' -f1) k8s_key_expires=$expires"
+}
+
+# install_kubernetes adds the pinned Kubernetes repository and installs its
+# packages at the pinned versions.
+install_kubernetes() {
+  step check-k8s-key
+  local keyring=$root/etc/apt/keyrings tmp
+  mkdir -p "$keyring"
+  tmp=$(mktemp "$keyring/kubernetes.asc.XXXXXX")
+  download "${DRAVOIP_K8S_REPO}Release.key" "$tmp"
+  check_key "$tmp"
+  chmod 0644 "$tmp"
+  mv "$tmp" "$keyring/kubernetes.asc"
+  tmp=$(mktemp "$root/etc/apt/sources.list.d/kubernetes.sources.XXXXXX")
+  printf 'Types: deb\nURIs: %s\nSuites: /\nSigned-By: /etc/apt/keyrings/kubernetes.asc\n' "${DRAVOIP_K8S_REPO}" >"$tmp"
+  chmod 0644 "$tmp"
+  mv "$tmp" "$root/etc/apt/sources.list.d/kubernetes.sources"
+  refresh_index kubernetes
+  step install-kubernetes
+  apt_get install -y "kubelet=${DRAVOIP_KUBE_DEB}" "kubeadm=${DRAVOIP_KUBE_DEB}" "kubectl=${DRAVOIP_KUBE_DEB}" \
+    "cri-tools=${DRAVOIP_CRI_TOOLS_DEB}" "kubernetes-cni=${DRAVOIP_KUBERNETES_CNI_DEB}" conntrack ethtool socat iptables
+  bounded 60 apt-mark hold kubelet kubeadm kubectl cri-tools kubernetes-cni
+  printf 'runtime-endpoint: unix:///run/containerd/containerd.sock\n' >"$root/etc/crictl.yaml"
+}
+
 make_dirs() {
   step make-dirs
   install -d -o "$1" -g "$1" -m 0755 "$state/runs" "$state/kamailio"
@@ -274,6 +319,7 @@ esac
 [[ $vmuser =~ ^[a-z_][a-z0-9_-]*$ ]] || fail usage "bad VMUSER '$vmuser'"
 tick
 started=$now
+key_report=
 read_versions
 stop_auto_upgrades
 set_sources
@@ -283,11 +329,13 @@ install_packages "$role"
 set_chrony
 if [[ $role != ua ]]; then
   install_runtime
+  install_kubernetes
 fi
 make_dirs "$vmuser"
 report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"
+  if [[ -n $key_report ]]; then echo "$key_report"; fi
   # shellcheck disable=SC2016 # ${db:Status-Abbrev} and the rest are dpkg-query's fields
   bounded 60 dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n'
 } >"$report"
