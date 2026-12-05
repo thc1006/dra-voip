@@ -204,10 +204,11 @@ func addrUserTag(v string) (user, tag string) {
 		uri, params, _ = strings.Cut(strings.TrimSpace(s), ";")
 		params = ";" + params
 	}
-	for p := range strings.SplitSeq(params, ";") {
+	for _, p := range splitParams(params) {
 		// EQUAL is SWS "=" SWS (RFC 3261 section 25.1).
 		if k, val, ok := strings.Cut(p, "="); ok && strings.EqualFold(strings.TrimSpace(k), "tag") {
 			tag = strings.TrimSpace(val)
+			break
 		}
 	}
 	_, rest, ok := strings.Cut(uri, ":")
@@ -220,4 +221,23 @@ func addrUserTag(v string) (user, tag string) {
 	}
 	user, _, _ = strings.Cut(userinfo, ":")
 	return user, tag
+}
+
+// splitParams cuts s at each ';' outside a quoted-string, in which a
+// quoted-pair may escape a '"' (RFC 3261 section 25.1).
+func splitParams(s string) []string {
+	var out []string
+	start, quoted := 0, false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case quoted && s[i] == '\\':
+			i++
+		case s[i] == '"':
+			quoted = !quoted
+		case !quoted && s[i] == ';':
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
 }

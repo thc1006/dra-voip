@@ -341,3 +341,21 @@ func TestTagWhitespace(t *testing.T) {
 		}
 	}
 }
+
+// RFC 3261 section 25.1: a generic-param value may be a quoted-string, in
+// which ';' and an escaped '"' do not end it. The first tag is the tag.
+func TestTagQuotedParams(t *testing.T) {
+	for _, c := range []struct{ from, tag string }{
+		{`<sip:ua-a@10.77.10.21>;tag=good;x="y; tag = evil"`, "good"},
+		{`<sip:ua-a@10.77.10.21>;tag=good;x="y;tag=evil"`, "good"},
+		{`sip:ua-a@10.77.10.21;tag=good;x="y;tag=evil"`, "good"},
+		{`<sip:ua-a@10.77.10.21>;x="y; tag = evil";tag=good`, "good"},
+		{`<sip:ua-a@10.77.10.21>;x="a\";tag=evil";tag=good`, "good"},
+		{`<sip:ua-a@10.77.10.21>;tag=first;tag=second`, "first"},
+	} {
+		m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 BYE", "From: " + c.from}, ""))
+		if err != nil || m.FromTag != c.tag || m.FromUser != "ua-a" {
+			t.Errorf("%s: FromTag %q, FromUser %q, %v; want %q", c.from, m.FromTag, m.FromUser, err, c.tag)
+		}
+	}
+}
