@@ -60,10 +60,11 @@ func LabTable(c TableConfig) string {
 // allows only table bridge dravoip_lab, alone or after add, create, delete
 // or flush; chains in it with the line type filter hook prerouting or
 // postrouting priority 0, and policy accept; and rules that start with
-// iifname or oifname and one of taps, and never use both. It does not
-// check that the table is loaded or that LabTable's anti-spoofing rules
-// are there: an empty text passes, and so does a rule that accepts all
-// from a tap.
+// iifname or oifname and one of taps, and never use both. Outside quotes
+// every word must be lowercase letters, digits and _, a decimal or 0x
+// number, or an IPv4 address. It does not check that the table is loaded
+// or that LabTable's anti-spoofing rules are there: an empty text passes,
+// and so does a rule that accepts all from a tap.
 func LintTable(text string, taps []string) error {
 	toks, err := lexNFT(text)
 	if err != nil {
@@ -185,6 +186,8 @@ func lintStatement(s []string, depth int, ch *lintChain, taps []string) error {
 
 // lexNFT splits nft text into words, whole quoted strings and the
 // separators {, }, ; and line ends. A # outside quotes starts a comment.
+// Every other word must pass bareOK, so that no keyword can hide in one,
+// as ct does in 1ct or (ct.
 func lexNFT(text string) ([]string, error) {
 	toks := make([]string, 0, len(text)/4)
 	for i := 0; i < len(text); {
@@ -210,11 +213,30 @@ func lexNFT(text string) ([]string, error) {
 			for j < len(text) && !isSep(text[j]) {
 				j++
 			}
+			if !bareOK(text[i:j]) {
+				return nil, fmt.Errorf("%q is not a lowercase word, a number or an IPv4 address", text[i:j])
+			}
 			toks = append(toks, text[i:j])
 			i = j
 		}
 	}
 	return toks, nil
+}
+
+// bareOK reports whether w is a word of lowercase letters, digits and _
+// that starts with a letter or _, a decimal or 0x number, or an IPv4
+// address.
+func bareOK(w string) bool {
+	switch {
+	case isLower(w[0]) || w[0] == '_':
+		return allBytes(w, func(c byte) bool { return isLower(c) || isDigit(c) || c == '_' })
+	case allBytes(w, isDigit):
+		return true
+	case len(w) > 2 && w[:2] == "0x":
+		return allBytes(w[2:], func(c byte) bool { return isDigit(c) || c >= 'a' && c <= 'f' })
+	}
+	a, err := netip.ParseAddr(w)
+	return err == nil && a.Is4()
 }
 
 func isSep(c byte) bool {
@@ -223,4 +245,17 @@ func isSep(c byte) bool {
 		return true
 	}
 	return false
+}
+
+func isLower(c byte) bool { return c >= 'a' && c <= 'z' }
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func allBytes(s string, ok func(byte) bool) bool {
+	for i := range len(s) {
+		if !ok(s[i]) {
+			return false
+		}
+	}
+	return true
 }

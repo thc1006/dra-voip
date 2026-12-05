@@ -169,6 +169,16 @@ func TestLintRejects(t *testing.T) {
 	}
 }
 
+func TestLintRejectsTokens(t *testing.T) {
+	for _, tok := range []string{"(", ")", "|", "&", "^", "=", "!", "<", ">", ",", "@", "$",
+		"1ct", "5accept", "1oifname", "br*drop", "1-ct", ":ct", "\\", "Accept", "0X88B5", "0x88g5", "counter-x", "2001:db8::1", "::ffff:192.0.2.1", "10.0.0.0/8", "192.0.2.0/24"} {
+		text := labText(`iifname "lm-ua-1" counter `+tok, "")
+		if err := LintTable(text, testTaps); err == nil || !strings.Contains(err.Error(), "is not a lowercase word") {
+			t.Errorf("%s: LintTable = %v; want an error about the word", tok, err)
+		}
+	}
+}
+
 func TestLintAccepts(t *testing.T) {
 	for name, text := range map[string]string{
 		"comment line":        "# generated\n" + labText(`iifname "lm-ua-1" accept`, ""),
