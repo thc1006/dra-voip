@@ -188,6 +188,61 @@ install_packages() {
   apt_get install -y "${pkgs[@]}"
 }
 
+# download URL FILE: curl for at most 10 minutes and what is left of the
+# deadline.
+download() {
+  limit 600
+  timeout -k 30 "$lim" curl -fsSL --retry 5 --connect-timeout 30 --max-time "$lim" -o "$2" "$1"
+}
+
+# fetch URL FILE SHA256: downloads URL to FILE and checks its hash.
+fetch() {
+  local got
+  download "$1" "$2"
+  got=$(sha256sum "$2" | cut -d' ' -f1)
+  [[ $got == "$3" ]] || fail "$stage" "sha256 of ${2##*/} is $got, want $3"
+}
+
+# install_runtime installs the release binaries of containerd and runc and
+# starts containerd with the systemd cgroup driver. cloud-init has written
+# its unit file.
+install_runtime() {
+  step install-runtime
+  local dl=$state/download v=${DRAVOIP_CONTAINERD_VERSION} tgz conf tmp table
+  tgz=containerd-$v-linux-amd64.tar.gz
+  mkdir -p "$dl" "$root/etc/containerd"
+  fetch "https://github.com/containerd/containerd/releases/download/v$v/$tgz" "$dl/$tgz" "${DRAVOIP_CONTAINERD_SHA256}"
+  bounded 120 tar -C "$root/usr/local" -xzf "$dl/$tgz"
+  fetch "https://github.com/opencontainers/runc/releases/download/v${DRAVOIP_RUNC_VERSION}/runc.amd64" "$dl/runc.amd64" "${DRAVOIP_RUNC_SHA256}"
+  install -m 0755 "$dl/runc.amd64" "$root/usr/local/sbin/runc"
+  conf=$root/etc/containerd/config.toml
+  table="[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]"
+  tmp=$(mktemp "$conf.XXXXXX")
+  bounded 60 containerd config default >"$tmp"
+  cgroup_line "$tmp" "$table" false || fail "$stage" "containerd config default does not have one SystemdCgroup = false, under $table"
+  sed -i 's/^\([[:space:]]*\)SystemdCgroup = false$/\1SystemdCgroup = true/' "$tmp"
+  mv "$tmp" "$conf"
+  bounded 60 containerd config dump >"$state/containerd-dump.toml"
+  cgroup_line "$state/containerd-dump.toml" "$table" true || fail "$stage" "containerd config dump does not have one SystemdCgroup = true, under $table"
+  step start-containerd
+  bounded 60 systemctl daemon-reload || fail "$stage" "systemctl daemon-reload failed"
+  bounded 120 systemctl enable --now containerd || fail "$stage" "systemctl enable --now containerd failed"
+  bounded 30 systemctl is-active containerd || fail "$stage" "containerd is not active"
+}
+
+# cgroup_line FILE TABLE VALUE: FILE has exactly one SystemdCgroup line, it
+# is SystemdCgroup = VALUE and it is in TABLE.
+cgroup_line() {
+  awk -v table="$2" -v want="SystemdCgroup = $3" '
+    /^[[:space:]]*\[/ { cur = $0; sub(/^[[:space:]]+/, "", cur); sub(/[[:space:]]+$/, "", cur) }
+    /^[[:space:]]*SystemdCgroup[[:space:]]*=/ {
+      n++
+      line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+      ok = (cur == table && line == want)
+    }
+    END { exit !(n == 1 && ok) }' "$1"
+}
+
 make_dirs() {
   step make-dirs
   install -d -o "$1" -g "$1" -m 0755 "$state/runs" "$state/kamailio"
@@ -226,6 +281,9 @@ refresh_index debian
 hold_kernel
 install_packages "$role"
 set_chrony
+if [[ $role != ua ]]; then
+  install_runtime
+fi
 make_dirs "$vmuser"
 report=$(mktemp "$state/install-done.XXXXXX")
 {

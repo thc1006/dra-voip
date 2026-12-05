@@ -218,6 +218,23 @@ same() { # FILE WANT
   }
 }
 
+# setup_node: setup plus the release files and the node fakes.
+setup_node() {
+  setup
+  local table="[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]"
+  mkdir -p "$R/usr/local/sbin" "$R/usr/local/bin" "$T/files"
+  echo 'containerd release' >"$T/files/containerd-2.3.8-linux-amd64.tar.gz"
+  echo 'runc release' >"$T/files/runc.amd64"
+  sed -i -e "s/=CONTAINERD_SHA$/=$(sha256sum <"$T/files/containerd-2.3.8-linux-amd64.tar.gz" | cut -d' ' -f1)/" \
+    -e "s/=RUNC_SHA$/=$(sha256sum <"$T/files/runc.amd64" | cut -d' ' -f1)/" "$R/etc/dravoip/versions.env"
+  printf 'version = 3\n\n[plugins]\n  %s\n    BinaryName = %s\n    SystemdCgroup = false\n\n  [plugins.x]\n    y = 1\n' \
+    "$table" "''" >"$T/containerd-default.toml"
+  # curl ... -o FILE URL copies the file named like the URL.
+  fake curl 'u=${@: -1}; cp "$FAKE/files/${u##*/}" "${@: -2:1}"'
+  fake tar ''
+  fake containerd 'if [[ $2 == default ]]; then cat "$FAKE/containerd-default.toml"; else cat "$DRAVOIP_ROOT/etc/containerd/config.toml"; fi'
+}
+
 apt='apt-get -o Acquire::Retries=8 -o DPkg::Lock::Timeout=600'
 sources="Types: deb
 URIs: https://snapshot.debian.org/archive/debian/20261201T000000Z/
@@ -435,6 +452,60 @@ sed -i /pool/d "$T/chrony.conf"
 run ua
 check "chrony: no pool line fails" failed 'set-chrony: chrony'
 check "chrony: no restart after a failure" not_logged 'restart chrony'
+
+# A worker installs containerd and runc and starts containerd.
+setup_node
+run worker
+check "runtime: succeeds" ok
+check "runtime: downloads within the deadline" logged '^timeout -k 30 600 curl -fsSL --retry 5 --connect-timeout 30 --max-time 600 -o '
+check "runtime: unpacks containerd" logged "^tar -C $R/usr/local -xzf $R/var/lib/dravoip/download/containerd-2.3.8-linux-amd64.tar.gz$"
+check "runtime: downloads the pinned runc" logged '^curl .* https://github.com/opencontainers/runc/releases/download/v1.5.3/runc.amd64$'
+check "runtime: installs runc" logged "^install -m 0755 $R/var/lib/dravoip/download/runc.amd64 $R/usr/local/sbin/runc$"
+check "runtime: systemd cgroups in the runc table" same "$R/etc/containerd/config.toml" "$(sed 's/SystemdCgroup = false/SystemdCgroup = true/' "$T/containerd-default.toml")"
+check "runtime: reads the config back" logged '^containerd config dump$'
+check "runtime: reloads before enabling" before '^systemctl daemon-reload$' '^systemctl enable --now containerd$'
+check "runtime: checks it is active" before '^systemctl enable --now containerd$' '^systemctl is-active containerd$'
+check "runtime: unit starts at boot" grep -qx 'WantedBy=multi-user.target' "$vm/containerd.service"
+for c in tar containerd systemctl; do
+  check "runtime: every $c runs under timeout" timed $c
+done
+r=$(dates_until '^timeout .* curl .*runc.amd64$')
+setup_node
+{
+  for ((k = 1; k < r; k++)); do echo 1000; done
+  echo 2500
+} >"$T/dates"
+run worker
+check "runtime: no second left for runc fails" failed 'install-runtime: deadline'
+check "runtime: no curl with no time" not_logged 'curl .*runc.amd64'
+setup_node
+echo 'other release' >"$T/files/containerd-2.3.8-linux-amd64.tar.gz"
+run worker
+check "runtime: wrong containerd hash fails" failed install-runtime:
+check "runtime: names the file" grep -q 'containerd-2.3.8-linux-amd64.tar.gz' "$R/var/lib/dravoip/install-failed"
+check "runtime: unpacks nothing" not_logged '^tar '
+setup_node
+echo 'other runc' >"$T/files/runc.amd64"
+run worker
+check "runtime: wrong runc hash fails" failed 'install-runtime: sha256 of runc.amd64'
+check "runtime: installs no runc" not_logged '^install -m 0755'
+for c in none two elsewhere; do
+  setup_node
+  case $c in
+    none) sed -i /SystemdCgroup/d "$T/containerd-default.toml" ;;
+    two) sed -i 's/^    y = 1$/    SystemdCgroup = false/' "$T/containerd-default.toml" ;;
+    elsewhere) sed -i -e /SystemdCgroup/d -e 's/^    y = 1$/    SystemdCgroup = false/' "$T/containerd-default.toml" ;;
+  esac
+  run worker
+  check "runtime: SystemdCgroup $c fails" failed install-runtime:
+  check "runtime: SystemdCgroup $c starts nothing" not_logged 'enable --now'
+done
+for c in daemon-reload 'enable --now containerd' 'is-active containerd'; do
+  setup_node
+  echo "$c" >"$T/systemctl-fail"
+  run worker
+  check "runtime: systemctl $c fails" failed start-containerd:
+done
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)
