@@ -124,3 +124,21 @@ func TestNames(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckTapName(t *testing.T) {
+	for _, bad := range []string{"", "lm-0123456789abc", "vnet0", "vif1", "macvtap0", "macvlan0",
+		"Lm-cp", "lm_cp", "lm.cp", "lm cp", "lm/cp", "lm-cp\n", "-x", "--", "-i"} {
+		if err := CheckTapName(bad); err == nil {
+			t.Errorf("CheckTapName(%q) did not fail", bad)
+		}
+	}
+	good := []string{"lm-worker-a", "lm-0123456789ab"}
+	for _, n := range G0b().Names() {
+		good = append(good, MgmtTap(n), MediaTap(n))
+	}
+	for _, n := range good {
+		if err := CheckTapName(n); err != nil {
+			t.Errorf("CheckTapName(%q): %v", n, err)
+		}
+	}
+}

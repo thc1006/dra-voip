@@ -19,6 +19,8 @@ package lab
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
+	"strings"
 )
 
 // Role is what a lab VM runs.
@@ -137,4 +139,24 @@ func mac(net byte, a netip.Addr) string {
 		return ""
 	}
 	return fmt.Sprintf("52:54:00:%02x:00:%02x", net, a.As4()[3])
+}
+
+// ifName is what lab bridge and tap names may be: lowercase letters,
+// digits and -, at most 15 bytes, which is all the kernel takes, and no -
+// first, so that the name never reads as an option in an argv.
+var ifName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,14}$`)
+
+// CheckTapName refuses a tap name that is not an ifName or that libvirt
+// treats as its own: it ignores a target with a vnet, vif, macvtap or
+// macvlan prefix and generates a name instead.
+func CheckTapName(name string) error {
+	if !ifName.MatchString(name) {
+		return fmt.Errorf("tap name %q is not 1 to 15 lowercase letters, digits or -, with no - first", name)
+	}
+	for _, p := range []string{"vnet", "vif", "macvtap", "macvlan"} {
+		if strings.HasPrefix(name, p) {
+			return fmt.Errorf("tap name %q starts with %s, which libvirt reserves", name, p)
+		}
+	}
+	return nil
 }
