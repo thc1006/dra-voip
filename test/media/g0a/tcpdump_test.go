@@ -196,6 +196,22 @@ func TestSignalable(t *testing.T) {
 	}
 }
 
+func TestPodmanKillOwnGroup(t *testing.T) {
+	podman := filepath.Join(t.TempDir(), "podman")
+	// Field 5 of /proc/<pid>/stat is the process group; the exit status 1
+	// makes podmanKill return the output.
+	if err := os.WriteFile(podman, []byte("#!/bin/sh\ncut -d\" \" -f5 /proc/$$/stat\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := podmanKill(podman, 5*time.Second)(1234)
+	if err == nil {
+		t.Fatal("podmanKill passed")
+	}
+	if f := strings.Fields(err.Error()); f[len(f)-1] == strconv.Itoa(syscall.Getpgrp()) {
+		t.Errorf("podman unshare kill runs in the caller's process group, where a terminal Ctrl-C reaches it: %v", err)
+	}
+}
+
 func TestCaptureWriteError(t *testing.T) {
 	dir := captureDir(t)
 	if err := os.Symlink("/dev/full", filepath.Join(dir, "capture/bridge.pcap")); err != nil {

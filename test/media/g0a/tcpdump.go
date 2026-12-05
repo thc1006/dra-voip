@@ -72,7 +72,11 @@ func podmanKill(podman string, timeout time.Duration) func(int) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, podman, "unshare", "kill", "-INT", "--", strconv.Itoa(pid)).CombinedOutput()
+		c := exec.CommandContext(ctx, podman, "unshare", "kill", "-INT", "--", strconv.Itoa(pid))
+		// A group of its own, as for containers.New's podman: a second
+		// terminal Ctrl-C must not kill the stop of the capture.
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		out, err := c.CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 		}
