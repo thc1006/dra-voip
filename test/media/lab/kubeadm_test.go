@@ -145,6 +145,41 @@ func TestNewBootstrapToken(t *testing.T) {
 	}
 }
 
+func TestKubeadmJoin(t *testing.T) {
+	l := G0b()
+	hash := "sha256:" + strings.Repeat("ab", 32)
+	v, _ := l.VM("worker-a")
+	b, err := KubeadmJoin(l, v, testToken, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := kubeadmDocs(t, b)
+	if len(docs) != 1 {
+		t.Fatalf("%d documents, want 1", len(docs))
+	}
+	for path, w := range map[string]string{
+		"apiVersion": `"kubeadm.k8s.io/v1beta4"`,
+		"kind":       `"JoinConfiguration"`,
+		"discovery.bootstrapToken": `{"apiServerEndpoint":"10.78.0.10:6443","caCertHashes":["` + hash +
+			`"],"token":"abcdef.0123456789abcdef"}`,
+		"nodeRegistration": `{"criSocket":"unix:///run/containerd/containerd.sock","kubeletExtraArgs":[{"name":"node-ip","value":"10.78.0.11"}],"name":"worker-a"}`,
+		"timeouts":         `{"discovery":"10m0s","tlsBootstrap":"10m0s"}`,
+	} {
+		if got := field(t, docs[0], path); got != w {
+			t.Errorf("%s = %s, want %s", path, got, w)
+		}
+	}
+	for _, vm := range []string{"cp", "ua-1"} {
+		v, _ := l.VM(vm)
+		if _, err := KubeadmJoin(l, v, testToken, hash); err == nil {
+			t.Errorf("join config for %s did not fail", vm)
+		}
+	}
+	if _, err := KubeadmJoin(l, v, testToken, strings.Repeat("ab", 32)); err == nil {
+		t.Error("a CA hash without sha256: did not fail")
+	}
+}
+
 func TestCACertHash(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

@@ -145,6 +145,39 @@ func KubeadmInit(l Lab, v Versions, token string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+var caCertHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// KubeadmJoin returns the kubeadm join config of worker v: bootstrap token
+// discovery against the control plane's lab-mgmt address, pinned to the
+// cluster CA by caHash, and the same node registration as on the control
+// plane. TLS bootstrap and discovery may take 10 minutes each.
+func KubeadmJoin(l Lab, v VM, token, caHash string) ([]byte, error) {
+	if v.Role != RoleWorker {
+		return nil, fmt.Errorf("lab VM %s is a %s, not a worker", v.Name, v.Role)
+	}
+	if !bootstrapToken.MatchString(token) {
+		return nil, errors.New("bootstrap token is not [a-z0-9]{6}.[a-z0-9]{16}")
+	}
+	if !caCertHash.MatchString(caHash) {
+		return nil, fmt.Errorf("CA hash %q is not sha256: and 64 lowercase hex digits", caHash)
+	}
+	cp, err := l.controlPlane()
+	if err != nil {
+		return nil, err
+	}
+	return writeJSON("", map[string]any{
+		"apiVersion": kubeadmAPI,
+		"kind":       "JoinConfiguration",
+		"discovery": map[string]any{"bootstrapToken": map[string]any{
+			"apiServerEndpoint": netip.AddrPortFrom(cp.Mgmt, 6443).String(),
+			"token":             token,
+			"caCertHashes":      []string{caHash},
+		}},
+		"nodeRegistration": register(v),
+		"timeouts":         map[string]string{"tlsBootstrap": "10m0s", "discovery": "10m0s"},
+	})
+}
+
 // CACertHash returns the hash kubeadm join pins the cluster CA by:
 // sha256: and the hex SHA-256 of the certificate's SubjectPublicKeyInfo.
 func CACertHash(caPEM []byte) (string, error) {
