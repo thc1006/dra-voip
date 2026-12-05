@@ -218,6 +218,7 @@ func TestDownForeignRunLabel(t *testing.T) {
 // create but that do not exist are left alone.
 func TestDownNotCreated(t *testing.T) {
 	f := downHost(t).on("container exists dravoip-g0a-kamailio", fixed("", exit(1))).
+		on("container exists --external dravoip-g0a-kamailio", fixed("", exit(1))).
 		on("network exists dravoip-g0a", fixed("", exit(1)))
 	s := downSession(t, f)
 	if err := down(t.Context(), s); err != nil {
@@ -274,5 +275,16 @@ func TestNewRunID(t *testing.T) {
 	id := NewRunID()
 	if !regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{4}$`).MatchString(id) {
 		t.Errorf("NewRunID() = %q", id)
+	}
+}
+
+func TestDownStorageOnly(t *testing.T) {
+	// Kamailio's creation was cut short: libpod does not know it, storage
+	// does. down says how to remove it and leaves it.
+	f := downHost(t).on("container exists dravoip-g0a-kamailio", fixed("", exit(1))).
+		on("container exists --external dravoip-g0a-kamailio", fixed("", nil))
+	wantErr(t, down(t.Context(), downSession(t, f)), "dravoip-g0a-kamailio", "podman rm -f dravoip-g0a-kamailio")
+	if slices.Contains(f.calls(), "rm -f dravoip-g0a-kamailio") {
+		t.Error("down removed a container whose label it cannot read")
 	}
 }

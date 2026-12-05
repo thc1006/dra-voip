@@ -66,6 +66,16 @@ func (s *session) logf(format string, args ...any) {
 	}
 }
 
+// storageOnly reports container name if only storage knows it, as after
+// a creation cut short; its label cannot be read, so down leaves it.
+func (s *session) storageOnly(ctx context.Context, name string) error {
+	ok, err := s.rt.ExistsInStorage(ctx, name)
+	if err == nil && ok {
+		err = fmt.Errorf("%s exists in storage only, maybe this run's; check it, then remove it with: podman rm -f %s", name, name)
+	}
+	return err
+}
+
 // foreign fails unless label is this run's; the error says how to remove the
 // resource by hand.
 func (s *session) foreign(name, label, cmd string) error {
@@ -110,6 +120,9 @@ func down(ctx context.Context, s *session) error {
 	for _, n := range slices.Backward(s.containers) {
 		if ok, err := s.rt.Exists(ctx, n); err != nil || !ok {
 			fail(err)
+			if err == nil {
+				fail(s.storageOnly(ctx, n))
+			}
 			continue
 		}
 		label, err := s.rt.Label(ctx, n, runLabel)

@@ -120,3 +120,10 @@ func TestTooManyContainers(t *testing.T) {
 		t.Errorf("3 running: %v", err)
 	}
 }
+
+func TestCheckCleanStorageOnly(t *testing.T) {
+	// A container whose creation was cut short: only storage knows it.
+	f := cleanHost(t).on("container exists --external dravoip-g0a-relay-1", fixed("", nil))
+	wantErr(t, checkClean(t, f), "dravoip-g0a-relay-1", "podman rm -f dravoip-g0a-relay-1")
+	noRemovals(t, f)
+}

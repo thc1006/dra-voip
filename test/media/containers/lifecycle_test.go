@@ -59,6 +59,10 @@ func TestLifecycle(t *testing.T) {
 		{name: "exists", argv: "container exists dravoip-x", want: true, call: exists},
 		{name: "exists 1", err: exit(1), argv: "container exists dravoip-x", want: false, call: exists},
 		{name: "exists 125", err: exit(125), argv: "container exists dravoip-x", wantErr: true, call: exists},
+		{name: "exists in storage", argv: "container exists --external dravoip-x", want: true,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return rt.ExistsInStorage(ctx, "dravoip-x")
+			}},
 		{name: "image exists", argv: "image exists img", want: true, call: imageExists},
 		{name: "image exists 1", err: exit(1), argv: "image exists img", want: false, call: imageExists},
 		{name: "image exists 125", err: exit(125), argv: "image exists img", wantErr: true, call: imageExists},

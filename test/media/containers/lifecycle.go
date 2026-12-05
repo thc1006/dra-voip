@@ -77,6 +77,12 @@ func (r *Runtime) Exists(ctx context.Context, name string) (bool, error) {
 	return r.exists(ctx, "container", "exists", name)
 }
 
+// ExistsInStorage reports whether a container exists in storage, which
+// holds one whose creation was cut short and that libpod does not know.
+func (r *Runtime) ExistsInStorage(ctx context.Context, name string) (bool, error) {
+	return r.exists(ctx, "container", "exists", "--external", name)
+}
+
 // ImageExists reports whether an image is present locally.
 func (r *Runtime) ImageExists(ctx context.Context, ref string) (bool, error) {
 	return r.exists(ctx, "image", "exists", ref)

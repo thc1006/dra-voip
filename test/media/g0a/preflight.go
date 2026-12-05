@@ -60,9 +60,15 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		return err
 	}
 	for _, n := range fixedNames(t, c) {
-		if ok, err := rt.Exists(ctx, n); err != nil {
+		ok, err := rt.Exists(ctx, n)
+		if err == nil && !ok {
+			// A container whose creation was cut short is in storage only.
+			ok, err = rt.ExistsInStorage(ctx, n)
+		}
+		if err != nil {
 			return err
-		} else if ok && !slices.Contains(cs, n) {
+		}
+		if ok && !slices.Contains(cs, n) {
 			cs = append(cs, n)
 		}
 	}
