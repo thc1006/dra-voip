@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: dravoip-install ROLE VMUSER
+#
+# Installs a lab VM on its first boot, run by cloud-init from runcmd as
+# /usr/local/sbin/dravoip-install. ROLE is control-plane, worker or ua and
+# VMUSER is the user cloud-init made. Pinned values come from
+# /etc/dravoip/versions.env. Success writes /var/lib/dravoip/install-done,
+# only once everything is in effect, with those values and one line per
+# package dpkg knows: its status, such as ii or rc for one removed with its
+# config kept, name, version and architecture; failure writes
+# install-failed, whose first line is "<stage>: <reason>", and exits non-zero.
+# DRAVOIP_ROOT prefixes every file path, for the tests.
+
+set -o errexit -o errtrace -o nounset -o pipefail
+
+root=${DRAVOIP_ROOT:-}
+state=$root/var/lib/dravoip
+env_file=$root/etc/dravoip/versions.env
+stage=start
+
+# fail STAGE REASON: records the failure and exits.
+fail() {
+  mkdir -p "$state"
+  printf '%s: %s\n' "$1" "$2" >"$state/install-failed"
+  echo "dravoip-install: $1: $2" >&2
+  exit 1
+}
+trap 'fail "$stage" "command failed: $BASH_COMMAND"' ERR
+
+mkdir -p "$state"
+rm -f "$state/install-done" "$state/install-failed"
+role=${1:-} vmuser=${2:-}
+case $role in
+  control-plane | worker | ua) ;;
+  *) fail usage "ROLE must be control-plane, worker or ua, not '$role'" ;;
+esac
+[[ $vmuser =~ ^[a-z_][a-z0-9_-]*$ ]] || fail usage "bad VMUSER '$vmuser'"
+report=$(mktemp "$state/install-done.XXXXXX")
+{
+  grep '^DRAVOIP_' "$env_file"
+  # shellcheck disable=SC2016 # ${db:Status-Abbrev} and the rest are dpkg-query's fields
+  dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n'
+} >"$report"
+chmod 0644 "$report"
+mv "$report" "$state/install-done"
