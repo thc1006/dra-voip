@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -51,6 +52,7 @@ func (l Lab) Networks() []NetSpec {
 // attributes are written in field order.
 type attr struct {
 	Name    string `xml:"name,attr,omitempty"`
+	Type    string `xml:"type,attr,omitempty"`
 	Mode    string `xml:"mode,attr,omitempty"`
 	STP     string `xml:"stp,attr,omitempty"`
 	Delay   string `xml:"delay,attr,omitempty"`
@@ -61,6 +63,12 @@ type attr struct {
 	Unit    string `xml:"unit,attr,omitempty"`
 	Place   string `xml:"placement,attr,omitempty"`
 	Offset  string `xml:"offset,attr,omitempty"`
+	Net     string `xml:"network,attr,omitempty"`
+	File    string `xml:"file,attr,omitempty"`
+	Append  string `xml:"append,attr,omitempty"`
+	Dev     string `xml:"dev,attr,omitempty"`
+	Bus     string `xml:"bus,attr,omitempty"`
+	Port    string `xml:"port,attr,omitempty"`
 	Text    string `xml:",chardata"`
 }
 
@@ -256,11 +264,37 @@ func checkNetSpec(n NetSpec) error {
 	return nil
 }
 
+// DiskPath returns the path of VM vm's qcow2 disk.
+func DiskPath(vm string) string { return path.Join(ImageDir, vm+".qcow2") }
+
+// SeedPath returns the path of VM vm's cloud-init seed ISO.
+func SeedPath(vm string) string { return path.Join(ImageDir, vm+"-seed.iso") }
+
+// SerialPath returns the path of VM vm's serial log.
+func SerialPath(vm string) string { return path.Join(ImageDir, vm+"-serial.log") }
+
 // DomainInput is what DomainXML needs for one VM.
 type DomainInput struct {
-	VM              VM
-	Boot            Boot
-	BuildID, Commit string
+	VM                                     VM
+	Boot                                   Boot
+	Disk, Seed, SerialLog, BuildID, Commit string
+}
+
+type diskXML struct {
+	Type     string    `xml:"type,attr"`
+	Device   string    `xml:"device,attr"`
+	Driver   attr      `xml:"driver"`
+	Source   attr      `xml:"source"`
+	Target   attr      `xml:"target"`
+	ReadOnly *struct{} `xml:"readonly"`
+}
+
+type nicXML struct {
+	Type   string `xml:"type,attr"`
+	MAC    attr   `xml:"mac"`
+	Source attr   `xml:"source"`
+	Target attr   `xml:"target"`
+	Model  attr   `xml:"model"`
 }
 
 type domainXML struct {
@@ -289,12 +323,24 @@ type domainXML struct {
 	Poweroff string `xml:"on_poweroff"`
 	Reboot   string `xml:"on_reboot"`
 	Crash    string `xml:"on_crash"`
+	Devices  struct {
+		Disks  []diskXML `xml:"disk"`
+		NICs   []nicXML  `xml:"interface"`
+		Serial struct {
+			Type   string `xml:"type,attr"`
+			Log    attr   `xml:"log"`
+			Target attr   `xml:"target"`
+		} `xml:"serial"`
+		Console attr `xml:"console"`
+	} `xml:"devices"`
 }
 
-// DomainXML returns the virsh define XML of a lab VM: KVM on q35 with the
-// host's CPU and direct kernel boot without video, marked with its build
-// and commit. ACPI lets virsh shutdown work. The domain has a fixed UUID
-// and no autostart.
+// DomainXML returns the virsh define XML of a lab VM, marked with its build
+// and commit: KVM on q35, the host's CPU, direct kernel boot without video,
+// a virtio disk, the seed as a read-only SATA CD-ROM, one virtio NIC on each
+// lab network with a fixed tap and a serial log rewritten at each start.
+// ACPI lets virsh shutdown work. The domain has a fixed UUID and no
+// autostart.
 func DomainXML(in DomainInput) ([]byte, error) {
 	v := in.VM
 	uuid, err := VMUUID(v.Name)
@@ -318,5 +364,22 @@ func DomainXML(in DomainInput) ([]byte, error) {
 	x.Metadata.Lab = labMeta{VM: v.Name, Build: in.BuildID, Commit: in.Commit}
 	x.OS.Type = attr{Arch: "x86_64", Machine: "q35", Text: "hvm"}
 	x.OS.Kernel, x.OS.Initrd, x.OS.Cmdline = in.Boot.Kernel, in.Boot.Initrd, in.Boot.Cmdline
+	d := &x.Devices
+	d.Disks = []diskXML{
+		{Type: "file", Device: "disk", Driver: attr{Name: "qemu", Type: "qcow2"},
+			Source: attr{File: in.Disk}, Target: attr{Dev: "vda", Bus: "virtio"}},
+		{Type: "file", Device: "cdrom", Driver: attr{Name: "qemu", Type: "raw"},
+			Source: attr{File: in.Seed}, Target: attr{Dev: "sda", Bus: "sata"}, ReadOnly: &struct{}{}},
+	}
+	d.NICs = []nicXML{
+		{Type: "network", MAC: attr{Addr: MgmtMAC(v)}, Source: attr{Net: MgmtNetwork},
+			Target: attr{Dev: MgmtTap(v.Name)}, Model: attr{Type: "virtio"}},
+		{Type: "network", MAC: attr{Addr: MediaMAC(v)}, Source: attr{Net: MediaNetwork},
+			Target: attr{Dev: MediaTap(v.Name)}, Model: attr{Type: "virtio"}},
+	}
+	d.Serial.Type = "pty"
+	d.Serial.Log = attr{File: in.SerialLog, Append: "off"}
+	d.Serial.Target = attr{Port: "0"}
+	d.Console = attr{Type: "pty"}
 	return xml.MarshalIndent(x, "", "  ")
 }

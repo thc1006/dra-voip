@@ -272,6 +272,29 @@ domain/clock offset=utc
 domain/on_poweroff: destroy
 domain/on_reboot: restart
 domain/on_crash: destroy
+domain/devices/disk/driver name=qemu type=qcow2
+domain/devices/disk/source file=DIR/cp.qcow2
+domain/devices/disk/target dev=vda bus=virtio
+domain/devices/disk type=file device=disk
+domain/devices/disk/driver name=qemu type=raw
+domain/devices/disk/source file=DIR/cp-seed.iso
+domain/devices/disk/target dev=sda bus=sata
+domain/devices/disk/readonly
+domain/devices/disk type=file device=cdrom
+domain/devices/interface/mac address=52:54:00:4e:00:0a
+domain/devices/interface/source network=dravoip-lab-mgmt
+domain/devices/interface/target dev=lg-cp
+domain/devices/interface/model type=virtio
+domain/devices/interface type=network
+domain/devices/interface/mac address=52:54:00:4d:00:0a
+domain/devices/interface/source network=dravoip-lab-media
+domain/devices/interface/target dev=lm-cp
+domain/devices/interface/model type=virtio
+domain/devices/interface type=network
+domain/devices/serial/log file=DIR/cp-serial.log append=off
+domain/devices/serial/target port=0
+domain/devices/serial type=pty
+domain/devices/console type=pty
 domain type=kvm`
 
 func domainInput(t *testing.T, vm string) DomainInput {
@@ -282,9 +305,9 @@ func domainInput(t *testing.T, vm string) DomainInput {
 	}
 	const kv = "6.12.118+deb13-cloud-amd64"
 	return DomainInput{
-		VM:      v,
-		Boot:    Boot{Kernel: ImageDir + "/boot/vmlinuz-" + kv, Initrd: ImageDir + "/boot/initrd.img-" + kv, Cmdline: "root=PARTUUID=x ro  console=ttyS0,115200 a<b&c"},
-		BuildID: "build-1", Commit: testCommit,
+		VM:   v,
+		Boot: Boot{Kernel: ImageDir + "/boot/vmlinuz-" + kv, Initrd: ImageDir + "/boot/initrd.img-" + kv, Cmdline: "root=PARTUUID=x ro  console=ttyS0,115200 a<b&c"},
+		Disk: DiskPath(vm), Seed: SeedPath(vm), SerialLog: SerialPath(vm), BuildID: "build-1", Commit: testCommit,
 	}
 }
 
@@ -293,7 +316,7 @@ func TestDomainXML(t *testing.T) {
 	for vm, want := range map[string]string{
 		"cp": cp,
 		"ua-2": strings.NewReplacer("d53e25a8-fc83-5525-bf5a-1a69f1c9fc22", "6e4b6a9b-0d6f-54e7-a025-1d5992e153b4",
-			"-cp", "-ua-2", "vm: cp", "vm: ua-2", "8192", "2048", "static: 4", "static: 2", "00:0a", "00:16").Replace(cp),
+			"-cp", "-ua-2", "/cp.", "/ua-2.", "/cp-", "/ua-2-", "vm: cp", "vm: ua-2", "8192", "2048", "static: 4", "static: 2", "00:0a", "00:16").Replace(cp),
 	} {
 		data, err := DomainXML(domainInput(t, vm))
 		if err != nil {
