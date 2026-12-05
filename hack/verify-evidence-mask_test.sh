@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/verify-evidence-mask_test.sh
+#
+# Runs hack/verify-evidence-mask.sh on evidence directories, most of one file
+# each, with HOME, USER and a fake hostname fixed so that no detail of this
+# host matters, and with file or hostname missing from PATH. Set VERBOSE=1 to
+# print passing checks too.
+
+set -o errexit -o nounset -o pipefail
+
+hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+trap 'chmod -R u+rwx "$tmp"; rm -rf "$tmp"' EXIT
+fails=0 passes=0
+
+mkdir "$tmp/bin"
+cat >"$tmp/bin/hostname" <<'FAKE'
+#!/usr/bin/env bash
+case $1 in
+  -s) echo "${FAKE_SHORT-evhost}" ;;
+  -f) echo "${FAKE_FULL-evhost.lab.example}" ;;
+esac
+FAKE
+chmod +x "$tmp/bin/hostname"
+
+# check NAME DIR WANT NAMED [VAR=VALUE]...: runs the check on DIR, which must
+# exit WANT and, unless NAMED is empty, name NAMED on stderr.
+check() {
+  local name=$1 d=$2 want=$3 named=$4 rc=0
+  shift 4
+  env PATH="$tmp/bin:$PATH" HOME=/home/evuser USER=evuser MASK_PATTERNS= "$@" \
+    "$hack/verify-evidence-mask.sh" "$d" >/dev/null 2>"$tmp/err" || rc=$?
+  err=$(<"$tmp/err")
+  if [[ $rc == "$want" ]] && { [[ -z $named ]] || grep -qF "$named" <<<"$err"; }; then
+    passes=$((passes + 1))
+    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
+  else
+    fails=$((fails + 1))
+    echo "FAIL $name: exit $rc, want $want"
+    printf '%s\n' "$err" | sed 's/^/    /'
+  fi
+}
+
+# scan NAME WANT FILE CONTENT [VAR=VALUE]...: checks a directory holding only
+# FILE with CONTENT, which printf %b expands. On a hit the check must name
+# FILE but not print CONTENT.
+scan() {
+  local name=$1 want=$2 file=$3 content=$4 d
+  shift 4
+  d=$(mktemp -d "$tmp/ev.XXXXXX")
+  mkdir -p "$(dirname "$d/$file")"
+  printf '%b\n' "$content" >"$d/$file"
+  check "$name" "$d" "$want" "$([[ $want == 0 ]] || echo "$d/$file")" "$@"
+  if grep -qF "$content" <<<"$err"; then
+    fails=$((fails + 1))
+    echo "FAIL $name: printed the content"
+  fi
+}
+
+scan clean 0 run.json '{"role": "ci-runner", "ua": "10.77.10.11", "kernel": "6.12.107+deb13-amd64"}'
+scan "clean sdp" 0 ua-a/pjsua.log 'c=IN IP4 10.77.10.11\no=- 1 1 IN IP4 172.16.0.5\nVia: SIP/2.0/UDP 192.168.1.2:5060'
+scan home 1 ua-a/pjsua.log 'opened /home/evuser/rec.wav'
+scan "home elsewhere" 1 g0run.log 'cwd /home/other/dra-voip'
+scan "short hostname" 1 g0run.log 'running on evhost'
+scan "full hostname" 1 g0run.log 'From: <sip:a@evhost.lab.example>'
+scan "mask pattern" 1 g0run.log 'route via tailnet-gw' MASK_PATTERNS=$'other\ntailnet-gw'
+scan cgnat 1 kamailio.log 'peer=100.100.1.1'
+scan "cgnat alone" 1 peers.txt '100.100.1.1'
+scan public 1 capture.log 'src 8.8.8.8:5060'
+scan "public in sdp" 1 ua-b/pjsua.log 'c=IN IP4 203.0.113.7'
+scan "public in sdp with crlf" 1 ua-b/pjsua.log 'c=IN IP4 203.0.113.7\r'
+scan "test net" 0 kamailio.log 'c=IN IP4 192.0.2.1'
+scan "zero address" 0 kamailio.log 'bind=0.0.0.0:5060'
+scan "loopback" 0 kamailio.log 'listen=127.0.0.1:5060'
+scan "version" 0 versions.txt 'libfoo 1.2.3.4'
+scan "version with crlf" 0 versions.txt 'libfoo 1.2.3.4\r'
+scan "kernel version" 0 versions.txt 'version 6.12.107.1'
+scan "five parts" 0 versions.txt 'id=1.2.3.4.5'
+scan "octet over 255" 0 versions.txt 'id=1.2.3.256'
+scan "sbom" 0 images/rtpengine/sbom.txt 'libbar\t2.36.1.2\namd64-only=8.8.8.8'
+scan "not sbom" 1 images/rtpengine/notes.txt 'amd64-only=8.8.8.8'
+scan "sbom keeps strings" 1 images/rtpengine/sbom.txt 'evhost\t1.0\tamd64'
+scan "user as a word" 0 run.json '"role": "ci-runner"' USER=runner HOME=/home/runner
+scan "user at host" 1 g0run.log 'login runner@host' USER=runner HOME=/home/runner
+scan "user variable" 1 env.txt 'USER=runner' USER=runner HOME=/home/runner
+scan "empty user and hostname" 0 run.json '{"role": "ci-runner"}' USER= FAKE_SHORT= FAKE_FULL=
+scan "binary" 1 ua-a/rec.wav 'RIFF\0\0\0\0WAVE/home/evuser\0\0'
+scan "binary address" 1 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 8.8.4.4\r\n\0'
+scan "binary clean" 0 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 10.77.10.11\r\n\0'
+scan "json string" 1 run.json '{"advertisedIP": "203.0.113.9"}'
+scan "json string cgnat" 1 run.json '{"host": "100.100.1.1"}'
+scan "single quotes" 1 g0run.log "peer '100.100.1.1'"
+scan "sip uri" 1 g0run.log 'Contact: <sip:a@8.8.8.8>'
+scan "private json string" 0 run.json '{"ua": "10.77.10.11"}'
+scan "sip route" 1 g0run.log 'Route: <sip:8.8.8.8;lr>'
+scan "angle brackets" 1 g0run.log 'Route: <8.8.8.8>'
+scan "request uri" 1 g0run.log 'INVITE sip:8.8.8.8:5060 SIP/2.0'
+scan "sips uri" 1 g0run.log 'Contact: <sips:8.8.8.8:5061>'
+scan "mapped ipv6" 1 g0run.log '::ffff:8.8.8.8'
+scan "mapped ipv6 via" 1 g0run.log 'Via: SIP/2.0/UDP [::ffff:8.8.8.8]:5060'
+scan "address list" 1 g0run.log 'peers=10.77.10.11,8.8.8.8'
+scan "semicolon list" 1 g0run.log 'peers=10.77.10.11;8.8.8.8'
+scan "epoch version" 0 versions.txt 'libfoo\t1:2.3.4-5'
+# file(1) calls these text, but grep alone would call them binary.
+scan "latin-1 text" 1 pjsua.log 'opened /home/evuser/rec.wav caf\xe9'
+d=$(mktemp -d "$tmp/ev.XXXXXX")
+{
+  head -c 1100000 /dev/zero | tr '\0' a
+  printf '\nopened /home/evuser/x\n\0\n'
+} >"$d/big.log"
+check "NUL after the first MiB" "$d" 1 "$d/big.log"
+
+if [[ $(id -u) == 0 ]]; then
+  echo "SKIP unreadable directory and file: chmod 000 does not stop root"
+else
+  d=$(mktemp -d "$tmp/ev.XXXXXX")
+  mkdir "$d/sub"
+  printf 'clean\n' >"$d/sub/a.log"
+  chmod 000 "$d/sub"
+  check "unreadable directory" "$d" 1 ""
+  d=$(mktemp -d "$tmp/ev.XXXXXX")
+  printf 'clean\n' >"$d/a.log"
+  chmod 000 "$d/a.log"
+  check "unreadable file" "$d" 1 "$d/a.log"
+fi
+d=$(mktemp -d "$tmp/ev.XXXXXX")
+printf 'clean\n' >"$tmp/outside.log"
+ln -s "$tmp/outside.log" "$d/link.log"
+check "symlink" "$d" 1 "$d/link.log"
+
+# PATH holds only what the check needs, without file or without hostname.
+d=$(mktemp -d "$tmp/ev.XXXXXX")
+printf 'clean\n' >"$d/a.log"
+for tool in file hostname; do
+  mkdir "$tmp/no-$tool"
+  for t in bash awk cut find grep tr wc file; do
+    if [[ $t != "$tool" ]]; then ln -s "$(command -v "$t")" "$tmp/no-$tool/$t"; fi
+  done
+  if [[ $tool != hostname ]]; then ln -s "$tmp/bin/hostname" "$tmp/no-$tool/hostname"; fi
+  check "no $tool" "$d" 2 "$tool" PATH="$tmp/no-$tool"
+done
+
+if ((fails)); then
+  echo "verify-evidence-mask_test: $fails of $((fails + passes)) checks failed" >&2
+  exit 1
+fi
+echo "verify-evidence-mask_test: $passes checks passed"
