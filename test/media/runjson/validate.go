@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -134,6 +135,7 @@ func (r Run) Validate() error {
 	c.processes(&r)
 	c.images(&r)
 	c.toolsAndKernels(&r)
+	c.platform(&r)
 	c.kamailio(&r)
 	return errors.Join(c.errs...)
 }
@@ -711,8 +713,68 @@ func (c *checker) toolsAndKernels(r *Run) {
 			c.add(join(index("build.kernels", i), "host"), "is %s, want the role %s", k.Host, k.Role)
 		}
 	}
-	if (r.Environment == "g0b" || r.Environment == "lab") && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
+	if r.libvirt() && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
 		c.add("build.kernels", "needs the lab-host in %s", r.Environment)
+	}
+}
+
+// libvirt reports whether r ran on the lab's VMs.
+func (r *Run) libvirt() bool { return r.Environment == "g0b" || r.Environment == "lab" }
+
+// platform checks the virtualization platform, the cluster and how each
+// VM booted.
+func (c *checker) platform(r *Run) {
+	if r.libvirt() && r.Build.Platform == nil {
+		c.add("build.platform", "is required in %s", r.Environment)
+	}
+	if p := r.Build.Platform; p != nil {
+		for _, f := range []struct{ name, v string }{{"libvirt", p.Libvirt}, {"qemu", p.QEMU}, {"cpuModel", p.CPUModel}} {
+			if f.v == "" {
+				c.add(join("build.platform", f.name), "is required")
+			}
+		}
+	}
+	if k := r.Build.Kubernetes; k == nil {
+		if r.libvirt() || r.Environment == "kind" {
+			c.add("build.kubernetes", "is required in %s", r.Environment)
+		}
+	} else {
+		for _, f := range []struct {
+			name, v string
+			need    bool
+		}{
+			{"version", k.Version, true}, {"containerd", k.Containerd, true}, {"runc", k.Runc, true},
+			{"cniPlugins", k.CNIPlugins, r.libvirt()}, {"flannel", k.Flannel, r.libvirt()},
+		} {
+			if f.need && f.v == "" {
+				c.add(join("build.kubernetes", f.name), "is required")
+			}
+		}
+	}
+	for i, k := range r.Build.Kernels {
+		p := index("build.kernels", i)
+		switch {
+		case k.Role == "vm" && !r.libvirt():
+			c.add(join(p, "role"), "is vm, but only g0b and lab runs have VMs, not %s", r.Environment)
+		case k.Role == "vm" && k.Boot == nil:
+			c.add(join(p, "boot"), "is required for a lab VM")
+		case k.Role != "vm" && k.Boot != nil:
+			c.add(join(p, "boot"), "is only for a VM")
+		}
+		if b := k.Boot; b != nil {
+			p = join(p, "boot")
+			for _, f := range []struct{ name, v string }{{"kernelPath", b.KernelPath}, {"initrdPath", b.InitrdPath}} {
+				if !path.IsAbs(f.v) {
+					c.add(join(p, f.name), "%q is not an absolute path", f.v)
+				}
+			}
+			for _, f := range []struct{ name, v string }{{"cmdline", b.Cmdline}, {"procCmdline", b.ProcCmdline}} {
+				if f.v == "" {
+					c.add(join(p, f.name), "is required")
+				}
+			}
+			c.fileRef(r, join(p, "record"), b.Record, "boot-check")
+		}
 	}
 }
 

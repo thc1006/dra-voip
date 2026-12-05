@@ -190,7 +190,43 @@
         "images": {"type": "array", "items": {"$ref": "#/$defs/Image"}},
         "pjsua": {"anyOf": [{"$ref": "#/$defs/PjsuaBuild"}, {"type": "null"}]},
         "tools": {"$ref": "#/$defs/Tools"},
-        "kernels": {"type": "array", "items": {"$ref": "#/$defs/Kernel"}}
+        "kernels": {"type": "array", "items": {"$ref": "#/$defs/Kernel"}},
+        "platform": {"anyOf": [{"$ref": "#/$defs/Platform"}, {"type": "null"}]},
+        "kubernetes": {"anyOf": [{"$ref": "#/$defs/Kubernetes"}, {"type": "null"}]}
+      }
+    },
+    "Platform": {
+      "type": "object", "additionalProperties": false, "required": ["libvirt", "qemu", "cpuModel"],
+      "properties": {"libvirt": {"type": "string"}, "qemu": {"type": "string"}, "cpuModel": {"type": "string"}}
+    },
+    "Kubernetes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "containerd", "runc", "kubeletConfigSHA256", "containerdConfigSHA256", "systemdCgroup"],
+      "properties": {
+        "version": {"type": "string"},
+        "containerd": {"type": "string"},
+        "runc": {"type": "string"},
+        "cniPlugins": {"type": "string"},
+        "flannel": {"type": "string"},
+        "helmChart": {"type": "string"},
+        "featureGates": {"type": "object", "additionalProperties": {"type": "boolean"}},
+        "kubeletConfigSHA256": {"$ref": "#/$defs/SHA256"},
+        "containerdConfigSHA256": {"$ref": "#/$defs/SHA256"},
+        "systemdCgroup": {"type": "boolean"}
+      }
+    },
+    "VMBoot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kernelPath", "initrdPath", "cmdline", "kernelSHA256", "initrdSHA256", "procCmdline", "record"],
+      "description": "How a lab VM booted, from virsh dumpxml and hashed just before the run.",
+      "properties": {
+        "kernelPath": {"type": "string"},
+        "initrdPath": {"type": "string"},
+        "cmdline": {"type": "string"},
+        "kernelSHA256": {"$ref": "#/$defs/SHA256"},
+        "initrdSHA256": {"$ref": "#/$defs/SHA256"},
+        "procCmdline": {"type": "string", "description": "/proc/cmdline in the VM."},
+        "record": {"$ref": "#/$defs/ID", "description": "The boot-check file."}
       }
     },
     "Tools": {
@@ -210,7 +246,8 @@
       "properties": {
         "host": {"$ref": "#/$defs/Name", "description": "The role, or for a VM its name in the topology."},
         "role": {"$ref": "#/$defs/KernelRole"},
-        "release": {"type": "string"}
+        "release": {"type": "string"},
+        "boot": {"anyOf": [{"$ref": "#/$defs/VMBoot"}, {"type": "null"}]}
       }
     },
     "KernelRole": {"enum": ["g0a-host", "ci-runner", "lab-host", "vm"]},

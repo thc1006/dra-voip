@@ -110,6 +110,27 @@
       "path": "sbom/rtpengine.spdx.json",
       "sha256": "db8d9624303c7390dbfd3d22d89479b323ad5450bcecbfcd60c430d79b220556",
       "bytes": 120533
+    },
+    {
+      "id": "boot-ua-1",
+      "kind": "boot-check",
+      "path": "lab/boot-ua-1.txt",
+      "sha256": "a8adf76616bfeb3f94d9c82a97c84e3faed2d5eb05cd1e8e10b0563b580fae35",
+      "bytes": 2048
+    },
+    {
+      "id": "boot-ua-2",
+      "kind": "boot-check",
+      "path": "lab/boot-ua-2.txt",
+      "sha256": "725bcd5aac6e70b6eb6e4ff7397e2712caa905fc841190262ec3c9556ada59c8",
+      "bytes": 2048
+    },
+    {
+      "id": "boot-worker-a",
+      "kind": "boot-check",
+      "path": "lab/boot-worker-a.txt",
+      "sha256": "fb91539d4aa6b4a73a465f85463e6581bc0a03e87724aef216c3288cef535da3",
+      "bytes": 2048
     }
   ],
   "uas": [
@@ -226,19 +247,61 @@
       {
         "host": "ua-1",
         "role": "vm",
-        "release": "6.12.57+deb13-cloud-amd64"
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-ua-1"
+        }
       },
       {
         "host": "ua-2",
         "role": "vm",
-        "release": "6.12.57+deb13-cloud-amd64"
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-ua-2"
+        }
       },
       {
         "host": "worker-a",
         "role": "vm",
-        "release": "6.12.57+deb13-cloud-amd64"
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-worker-a"
+        }
       }
-    ]
+    ],
+    "platform": {
+      "libvirt": "11.3.0",
+      "qemu": "10.0.2",
+      "cpuModel": "AMD EPYC 7763 64-Core Processor"
+    },
+    "kubernetes": {
+      "version": "v1.37.3",
+      "containerd": "2.1.5",
+      "runc": "1.3.3",
+      "cniPlugins": "v1.8.0",
+      "flannel": "v0.27.4",
+      "kubeletConfigSHA256": "2d249b97f6bca33613b10f9dbc8bfcafc5b4627fc6c7b4a2fa42c02173394df6",
+      "containerdConfigSHA256": "fbcd39b7c203c406837455cc45be271fe1e425d117ac6c1298f80d5d2d62fc11",
+      "systemdCgroup": true
+    }
   },
   "kamailio": {
     "image": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",

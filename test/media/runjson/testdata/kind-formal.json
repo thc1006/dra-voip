@@ -76,6 +76,18 @@
         "role": "ci-runner",
         "release": "6.11.0-1018-azure"
       }
-    ]
+    ],
+    "kubernetes": {
+      "version": "v1.37.3",
+      "containerd": "2.1.5",
+      "runc": "1.3.3",
+      "helmChart": "dra-voip-0.1.0",
+      "featureGates": {
+        "DRAPartitionableDevices": true
+      },
+      "kubeletConfigSHA256": "2d249b97f6bca33613b10f9dbc8bfcafc5b4627fc6c7b4a2fa42c02173394df6",
+      "containerdConfigSHA256": "fbcd39b7c203c406837455cc45be271fe1e425d117ac6c1298f80d5d2d62fc11",
+      "systemdCgroup": true
+    }
   }
 }

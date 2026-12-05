@@ -761,3 +761,38 @@ func TestSmokeRunFailedKamailio(t *testing.T) {
 		{"run ok", func(r *Run) { r.Kamailio = nil }, "kamailio", "required"},
 	})
 }
+
+func TestPlatformAndKubernetes(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"no platform", func(r *Run) { r.Build.Platform = nil }, "build.platform", "required"},
+		{"no flannel", func(r *Run) { r.Build.Kubernetes.Flannel = "" }, "build.kubernetes.flannel", "required"},
+		{"no CNI plugins", func(r *Run) { r.Build.Kubernetes.CNIPlugins = "" }, "build.kubernetes.cniPlugins", "required"},
+		{"no Helm chart", func(r *Run) { r.Build.Kubernetes.HelmChart = "" }, "", ""},
+		{"no runc", func(r *Run) { r.Build.Kubernetes.Runc = "" }, "build.kubernetes.runc", "required"},
+		{"no containerd", func(r *Run) { r.Build.Kubernetes.Containerd = "" }, "build.kubernetes.containerd", "required"},
+		{"no QEMU", func(r *Run) { r.Build.Platform.QEMU = "" }, "build.platform.qemu", "required"},
+	})
+	checkChanges(t, "kind-formal", []change{
+		{"no Kubernetes", func(r *Run) { r.Build.Kubernetes = nil }, "build.kubernetes", "required"},
+		{"no flannel", func(r *Run) { r.Build.Kubernetes.Flannel = "" }, "", ""},
+	})
+	if r := fixture(t, "g0a-baseline"); r.Build.Platform != nil || r.Build.Kubernetes != nil {
+		t.Error("g0a-baseline has a platform or Kubernetes")
+	}
+}
+
+func TestVMBoot(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"no boot", func(r *Run) { r.Build.Kernels[1].Boot = nil }, "build.kernels[1].boot", "required"},
+		{"short hash", func(r *Run) { r.Build.Kernels[1].Boot.KernelSHA256 = r.Build.Kernels[1].Boot.KernelSHA256[1:] }, "build.kernels[1].boot.kernelSHA256", "match"},
+		{"relative kernel", func(r *Run) { r.Build.Kernels[1].Boot.KernelPath = "vmlinuz" }, "build.kernels[1].boot.kernelPath", "absolute"},
+		{"no cmdline", func(r *Run) { r.Build.Kernels[1].Boot.Cmdline = "" }, "build.kernels[1].boot.cmdline", "required"},
+		{"relative initrd", func(r *Run) { r.Build.Kernels[1].Boot.InitrdPath = "initrd.img" }, "build.kernels[1].boot.initrdPath", "absolute"},
+		{"no /proc/cmdline", func(r *Run) { r.Build.Kernels[1].Boot.ProcCmdline = "" }, "build.kernels[1].boot.procCmdline", "required"},
+		{"record kind", func(r *Run) { r.Build.Kernels[1].Boot.Record = r.UAs[0].WAV }, "build.kernels[1].boot.record", "want boot-check"},
+		{"lab-host boot", func(r *Run) { r.Build.Kernels[0].Boot = r.Build.Kernels[1].Boot }, "build.kernels[0].boot", "VM"},
+	})
+	checkChanges(t, "kind-formal", []change{
+		{"vm", func(r *Run) { r.Build.Kernels[0].Role, r.Build.Kernels[0].Host = "vm", "node-1" }, "build.kernels[0].role", "kind"},
+	})
+}

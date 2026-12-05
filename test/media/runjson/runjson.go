@@ -235,6 +235,30 @@ type Build struct {
 	Pjsua   *PjsuaBuild `json:"pjsua,omitempty"`
 	Tools   Tools       `json:"tools"`
 	Kernels []Kernel    `json:"kernels,omitempty"`
+	// Platform and Kubernetes are set for the lab and its clusters.
+	Platform   *Platform   `json:"platform,omitempty"`
+	Kubernetes *Kubernetes `json:"kubernetes,omitempty"`
+}
+
+// Platform is the virtualization platform of the lab.
+type Platform struct {
+	Libvirt  string `json:"libvirt"`
+	QEMU     string `json:"qemu"`
+	CPUModel string `json:"cpuModel"`
+}
+
+// Kubernetes records the cluster a run used.
+type Kubernetes struct {
+	Version                string          `json:"version"`
+	Containerd             string          `json:"containerd"`
+	Runc                   string          `json:"runc"`
+	CNIPlugins             string          `json:"cniPlugins,omitempty"`
+	Flannel                string          `json:"flannel,omitempty"`
+	HelmChart              string          `json:"helmChart,omitempty"`
+	FeatureGates           map[string]bool `json:"featureGates,omitempty"`
+	KubeletConfigSHA256    SHA256          `json:"kubeletConfigSHA256"`
+	ContainerdConfigSHA256 SHA256          `json:"containerdConfigSHA256"`
+	SystemdCgroup          bool            `json:"systemdCgroup"`
 }
 
 // Tools holds the versions of the tools the run used.
@@ -259,6 +283,20 @@ type Kernel struct {
 	Host    Name       `json:"host"`
 	Role    KernelRole `json:"role"`
 	Release string     `json:"release"`
+	Boot    *VMBoot    `json:"boot,omitempty"`
+}
+
+// VMBoot is how a lab VM booted, taken from virsh dumpxml and hashed just
+// before the run. ProcCmdline is /proc/cmdline in the VM, and Record the
+// ID of the boot-check file.
+type VMBoot struct {
+	KernelPath   string `json:"kernelPath"`
+	InitrdPath   string `json:"initrdPath"`
+	Cmdline      string `json:"cmdline"`
+	KernelSHA256 SHA256 `json:"kernelSHA256"`
+	InitrdSHA256 SHA256 `json:"initrdSHA256"`
+	ProcCmdline  string `json:"procCmdline"`
+	Record       ID     `json:"record"`
 }
 
 // CfgReadAt says whether a value was read at the start or end of a run.
