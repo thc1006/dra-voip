@@ -567,6 +567,19 @@ check "race: slow attempt passes" rc_is 0
 check "race: slow record keeps its image" published slow
 check "race: tag names the last image tagged" tagged slow
 
+# Every image must upgrade from the snapshot and fail on a held-back package.
+copy "$tmp/noupgrade"
+sed -i "/ 0 not upgraded/d" "$tmp/noupgrade/images/sipp/Containerfile"
+run noupgrade '' "$tmp/noupgrade"
+check "no upgrade check: exit 1" rc_is 1
+check "no upgrade check: names it" says 'images/sipp/Containerfile: no upgrade from the snapshot'
+# A commented-out check does not count.
+copy "$tmp/commentedupgrade"
+sed -i "s/^ && { grep -q ' 0 not upgraded/# &/" "$tmp/commentedupgrade/images/sipp/Containerfile"
+run commentedupgrade '' "$tmp/commentedupgrade"
+check "commented-out upgrade check: exit 1" rc_is 1
+check "commented-out upgrade check: names it" says 'images/sipp/Containerfile: no upgrade from the snapshot'
+
 # The labels an image must have do not depend on its Containerfile: one
 # without its apt-snapshot.debian LABEL line still fails without the label.
 copy "$tmp/nolabelfile"

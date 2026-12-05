@@ -47,6 +47,15 @@ RUN rm /etc/apt/sources.list.d/debian.sources \
     > /etc/apt/sources.list.d/snapshot.sources \
  && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80retries
 
+# The base digest is older than the snapshot; upgrading here makes every
+# stage built on it match the snapshot. /var/log/apt/history.log in the image
+# lists what was upgraded; a package held back fails the build.
+RUN apt-get update \
+ && { LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -y upgrade >/tmp/upgrade 2>&1; rc=$?; cat /tmp/upgrade; test "$rc" = 0; } \
+ && { grep -q ' 0 not upgraded\.$' /tmp/upgrade || { echo 'apt-get upgrade left packages not upgraded' >&2; false; }; } \
+ && rm -f /tmp/upgrade \
+ && rm -rf /var/lib/apt/lists/*
+
 FROM apt AS build
 # Build packages from upstream's Dockerfile at the same tag, plus git.
 RUN apt-get update \

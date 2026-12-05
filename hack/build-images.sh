@@ -41,6 +41,10 @@ apt_sources() {
     sed 's/ *\\$//'
 }
 
+# The line of every Containerfile that fails the build when the upgrade from
+# the snapshot leaves a package not upgraded.
+upgrade_check=" && { grep -q ' 0 not upgraded\.\$' /tmp/upgrade || { echo 'apt-get upgrade left packages not upgraded' >&2; false; }; } \\"
+
 # The images must share one base, one apt snapshot and one apt source text.
 check_shared_inputs() {
   local name file ref='' got sources
@@ -49,6 +53,10 @@ check_shared_inputs() {
     sources=$(apt_sources "$file")
     if [[ $sources != *'> /etc/apt/apt.conf.d/80retries' ]]; then
       echo "$file: no apt sources step ending in apt.conf.d/80retries" >&2
+      exit 1
+    fi
+    if ! grep -qxF "$upgrade_check" "$file"; then
+      echo "$file: no upgrade from the snapshot that fails on a held-back package" >&2
       exit 1
     fi
     got=$(grep -E '^ARG (BASE|DEBIAN_SNAPSHOT|SECURITY_SNAPSHOT)=' "$file")
