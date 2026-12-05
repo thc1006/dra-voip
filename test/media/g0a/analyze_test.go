@@ -151,6 +151,16 @@ func TestAnalyzeCapture(t *testing.T) {
 	wantOnly(t, failed(analyze(dir)), "capture read")
 }
 
+func TestAnalyzeKamailioLog(t *testing.T) {
+	dir := goodRunDir(t, plainReply)
+	writeFile(t, dir, "logs/dravoip-g0a-kamailio.log", "")
+	wantOnly(t, failed(analyze(dir)), "kamailio log")
+	if err := os.Remove(filepath.Join(dir, "logs/dravoip-g0a-kamailio.log")); err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, failed(analyze(dir)), "kamailio log")
+}
+
 func TestAnalyzeFragments(t *testing.T) {
 	dir := goodRunDir(t, func(p *pcapFile) {
 		for i, f := range fragments(t, ngRelay1, ngKam, []byte(deleteReply("d1", 7385)), 1500) {

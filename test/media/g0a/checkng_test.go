@@ -108,6 +108,12 @@ func TestCheckNGOtherRelay(t *testing.T) {
 
 func TestCheckNGKamailioLog(t *testing.T) {
 	wantFailed(t, checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL answer ci=c1\n"), "kamailio log", "G0-FAIL answer")
+	wantFailed(t, checkNG(ngFlow(), ""), "kamailio log", "empty")
+	// Cut before Kamailio was ready, or the ready line of something else.
+	for _, log := range []string{" 0(1) INFO: <core> [core/sctp_core.c:53]: sctp_core_init(): SCTP API not enabled\n",
+		" 6(13) NOTICE: <script>: G0-READY to go\n"} {
+		wantFailed(t, checkNG(ngFlow(), log), "kamailio log", "no G0-READY")
+	}
 }
 
 // fragments splits an IPv4 UDP datagram into IPv4 fragments of at most mtu

@@ -53,7 +53,7 @@ func ngCookie(payload []byte) (string, []byte) {
 // Call-ID matching: the caller's relay must get one offer cookie (a
 // retransmission reuses it) and at least one answer and delete, each delete
 // answered ok; other relays no call command, pings aside; and Kamailio's
-// log no G0-FAIL.
+// log G0-READY and no G0-FAIL.
 func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte) []Check {
 	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays", kamailioLogCheck}
 	relay, err := t.Relay(t.Sets[c.Caller])
@@ -108,15 +108,25 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 	if len(others) > 0 {
 		otherErr = fmt.Errorf("commands to other relays: %s", strings.Join(others, ", "))
 	}
-	// A G0-FAIL marks every place where g0.cfg fails closed.
+	// G0-READY shows the log covers Kamailio from its start, so an empty or
+	// cut log cannot pass. A G0-FAIL marks every place where g0.cfg fails
+	// closed.
+	ready := false
 	var fails []string
 	for l := range strings.Lines(string(kamailioLog)) {
+		ready = ready || strings.HasSuffix(strings.TrimSpace(l), "<script>: G0-READY")
 		if i := strings.Index(l, "G0-FAIL"); i >= 0 {
 			fails = append(fails, strings.TrimSpace(l[i:]))
 		}
 	}
+	switch {
+	case len(kamailioLog) == 0:
+		logErr = errors.New("the kamailio log is empty")
+	case !ready:
+		logErr = errors.New("the kamailio log has no G0-READY")
+	}
 	if len(fails) > 0 {
-		logErr = fmt.Errorf("kamailio logged %s", strings.Join(fails, "; "))
+		logErr = errors.Join(logErr, fmt.Errorf("kamailio logged %s", strings.Join(fails, "; ")))
 	}
 	return []Check{
 		{Name: names[0], Err: offerErr}, {Name: names[1], Err: answerErr}, {Name: names[2], Err: deleteErr},
