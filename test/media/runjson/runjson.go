@@ -536,6 +536,57 @@ type NFTCounter struct {
 	After  int64 `json:"after"`
 }
 
+// Lab is the state of the lab around a run. The file IDs hold only this
+// project's nft table and qdiscs; the host's nftables ruleset, its ip
+// rules and one extra routing table those rules select are kept only as
+// HostStateSHA256.
+type Lab struct {
+	NetemCalibration ID                   `json:"netemCalibration"`
+	TCQdisc          ID                   `json:"tcQdisc"`
+	NFTRuleset       ID                   `json:"nftRuleset"`
+	HostStateSHA256  SHA256               `json:"hostStateSHA256"`
+	BridgeNetfilter  BridgeNetfilterState `json:"bridgeNetfilter"`
+}
+
+// BridgeNetfilterState is the bridge netfilter check before and after a
+// run. After may be null only for a run that did not start. Changed is
+// set if the two differ in anything but At and File.
+type BridgeNetfilterState struct {
+	Before  BridgeNetfilter  `json:"before"`
+	After   *BridgeNetfilter `json:"after"`
+	Changed bool             `json:"changed"`
+}
+
+// BridgeNetfilter is one bridge netfilter check of the lab host. Global
+// is null when br_netfilter is not loaded, since its sysctls exist only
+// then; the per-bridge flags come from bridge.ko. OK is set if nothing
+// sends bridged traffic through netfilter.
+type BridgeNetfilter struct {
+	At                      time.Time     `json:"at"`
+	BrNetfilterLoaded       bool          `json:"brNetfilterLoaded"`
+	Global                  *NFCall       `json:"global"`
+	Bridges                 []BridgeFlags `json:"bridges,omitempty"`
+	BridgeCtRules           bool          `json:"bridgeCtRules"`
+	NfConntrackBridgeLoaded bool          `json:"nfConntrackBridgeLoaded"`
+	File                    ID            `json:"file"`
+	OK                      bool          `json:"ok"`
+}
+
+// NFCall holds the net.bridge.bridge-nf-call-* sysctls.
+type NFCall struct {
+	BridgeNfCallIptables  int `json:"bridgeNfCallIptables"`
+	BridgeNfCallIp6tables int `json:"bridgeNfCallIp6tables"`
+	BridgeNfCallArptables int `json:"bridgeNfCallArptables"`
+}
+
+// BridgeFlags holds the nf_call flags of one bridge.
+type BridgeFlags struct {
+	Name            string `json:"name"`
+	NFCallIptables  int    `json:"nfCallIptables"`
+	NFCallIp6tables int    `json:"nfCallIp6tables"`
+	NFCallArptables int    `json:"nfCallArptables"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -583,6 +634,9 @@ type Run struct {
 
 	Directions []Direction `json:"directions,omitempty"`
 	Injections []Injection `json:"injections,omitempty"`
+
+	// Lab is set for G0b and lab runs.
+	Lab *Lab `json:"lab,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

@@ -1212,3 +1212,77 @@ func TestFinishedAt(t *testing.T) {
 	})
 	checkChanges(t, "g0b-baseline", []change{{"g0b without", func(r *Run) { r.Injections[0].FinishedAt = nil }, "", ""}})
 }
+
+func TestLab(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"g0b without", func(r *Run) { r.Lab = nil }, "lab", "required"},
+		{"host state", func(r *Run) { r.Lab.HostStateSHA256 = "x" }, "lab.hostStateSHA256", "match"},
+		{"ruleset kind", func(r *Run) { r.Lab.NFTRuleset = r.Lab.TCQdisc }, "lab.nftRuleset", "want nft-ruleset"},
+		{"check kind", func(r *Run) { r.Lab.BridgeNetfilter.Before.File = r.Lab.TCQdisc }, "lab.bridgeNetfilter.before.file", "want bridge-netfilter"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"g0a with", func(r *Run) { r.Lab = fixture(t, "g0b-baseline").Lab }, "lab", "g0b"},
+	})
+}
+
+// loaded makes c a check with br_netfilter loaded and the global values.
+func loaded(c *BridgeNetfilter, iptables int) {
+	c.BrNetfilterLoaded, c.Global = true, &NFCall{BridgeNfCallIptables: iptables}
+	c.OK = iptables == 0
+}
+
+func TestBridgeNetfilterOK(t *testing.T) {
+	for _, which := range []string{"before", "after"} {
+		check := func(r *Run) *BridgeNetfilter {
+			if which == "before" {
+				return &r.Lab.BridgeNetfilter.Before
+			}
+			return r.Lab.BridgeNetfilter.After
+		}
+		p := "lab.bridgeNetfilter." + which
+		checkChanges(t, "g0b-baseline", []change{
+			{which + " unloaded ok", func(r *Run) { check(r).OK = false }, p + ".ok", "recomputed"},
+			{which + " loaded 1", func(r *Run) { loaded(check(r), 1); check(r).OK = true }, p + ".ok", "recomputed"},
+			{which + " flag", func(r *Run) { check(r).Bridges[0].NFCallIptables = 1 }, p + ".ok", "recomputed"},
+			{which + " ct", func(r *Run) { check(r).BridgeCtRules = true }, p + ".ok", "recomputed"},
+			{which + " no bridges", func(r *Run) { check(r).Bridges = nil }, p + ".bridges", "lab-mgmt"},
+			{which + " no lab-mgmt", func(r *Run) { check(r).Bridges = check(r).Bridges[:1] }, p + ".bridges", "lab-mgmt"},
+			{which + " loaded without global", func(r *Run) { loaded(check(r), 0); check(r).Global = nil }, p + ".global", "required"},
+			{which + " unloaded with global", func(r *Run) { check(r).Global = &NFCall{} }, p + ".global", "not loaded"},
+		})
+	}
+}
+
+func TestBridgeNetfilterBlocks(t *testing.T) {
+	ns := []Reason{"precondition/bridge-netfilter: bridge-nf-call-iptables is 1"}
+	checkChanges(t, "lab-formal", []change{
+		{"not ok", func(r *Run) { loaded(&r.Lab.BridgeNetfilter.Before, 1); r.Lab.BridgeNetfilter.Changed = true }, "notStarted", "precondition/bridge-netfilter"},
+		{"not started", func(r *Run) {
+			loaded(&r.Lab.BridgeNetfilter.Before, 1)
+			r.Lab.BridgeNetfilter.After = nil
+			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
+		}, "", ""},
+		{"unloaded", func(r *Run) {}, "", ""},
+		{"reason while ok", func(r *Run) {
+			r.Lab.BridgeNetfilter.After = nil
+			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
+		}, "notStarted", "passed"},
+	})
+}
+
+func TestBridgeNetfilterChanged(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"loaded after", func(r *Run) { loaded(r.Lab.BridgeNetfilter.After, 0) }, "lab.bridgeNetfilter.changed", "recomputed"},
+		{"loaded after, changed", func(r *Run) { loaded(r.Lab.BridgeNetfilter.After, 0); r.Lab.BridgeNetfilter.Changed = true }, "", ""},
+		{"only at", func(r *Run) { r.Lab.BridgeNetfilter.Changed = true }, "lab.bridgeNetfilter.changed", "recomputed"},
+		{"bridges reordered", func(r *Run) { slices.Reverse(r.Lab.BridgeNetfilter.After.Bridges) }, "", ""},
+		{"no after", func(r *Run) { r.Lab.BridgeNetfilter.After = nil }, "lab.bridgeNetfilter.after", "required"},
+		{"after before before", func(r *Run) {
+			r.Lab.BridgeNetfilter.After.At = r.Lab.BridgeNetfilter.Before.At.Add(-time.Second)
+		}, "lab.bridgeNetfilter.after.at", "before"},
+		{"before after the end", func(r *Run) { r.Lab.BridgeNetfilter.Before.At = r.End.Add(1) }, "lab.bridgeNetfilter.before.at", "after the end"},
+		{"before at the end", func(r *Run) {
+			r.Lab.BridgeNetfilter.Before.At, r.Lab.BridgeNetfilter.After.At = r.End, r.End
+		}, "", ""},
+	})
+}

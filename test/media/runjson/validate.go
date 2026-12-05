@@ -147,6 +147,7 @@ func (r Run) Validate() error {
 	c.captures(&r)
 	c.directions(&r)
 	c.injections(&r)
+	c.lab(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -1294,5 +1295,83 @@ func (c *checker) finishedAt(r *Run, p string, in Injection) {
 	}
 	if !f.StartedAt.Before(f.Value) {
 		c.add(join(p, "startedAt"), "is not before value, but finishedAt is accepted")
+	}
+}
+
+// labBridges are the lab's two bridges, lab-media and lab-mgmt; each is
+// also the libvirt network of that name.
+var labBridges = []string{"lab-media", "lab-mgmt"}
+
+// lab checks the lab files and the bridge netfilter checks.
+func (c *checker) lab(r *Run) {
+	l := r.Lab
+	switch {
+	case l == nil && r.libvirt():
+		c.add("lab", "is required in %s", r.Environment)
+	case l != nil && !r.libvirt():
+		c.add("lab", "is only for g0b and lab runs")
+	}
+	if l == nil {
+		return
+	}
+	c.fileRef(r, "lab.netemCalibration", l.NetemCalibration, "netem-calibration")
+	c.fileRef(r, "lab.tcQdisc", l.TCQdisc, "tc-qdisc")
+	c.fileRef(r, "lab.nftRuleset", l.NFTRuleset, "nft-ruleset")
+	bn := l.BridgeNetfilter
+	c.bridgeCheck(r, "lab.bridgeNetfilter.before", bn.Before)
+	if bn.After != nil {
+		c.bridgeCheck(r, "lab.bridgeNetfilter.after", *bn.After)
+	} else if len(r.NotStarted) == 0 {
+		c.add("lab.bridgeNetfilter.after", "is required for a run that started")
+	}
+	// A module not loaded passes; a failed check stops the run.
+	switch reason := setOf(r.NotStarted, reasonKey)["precondition/bridge-netfilter"]; {
+	case !bn.Before.OK && !reason:
+		c.add("notStarted", "lacks precondition/bridge-netfilter, but the check before the run failed")
+	case bn.Before.OK && reason:
+		c.add("notStarted", "has precondition/bridge-netfilter, but the check before the run passed")
+	}
+	if bn.After != nil && bn.After.At.Before(bn.Before.At) {
+		c.add("lab.bridgeNetfilter.after.at", "is before before.at")
+	}
+	if bn.Before.At.After(r.End) {
+		c.add("lab.bridgeNetfilter.before.at", "is after the end of the run")
+	}
+	changed := false
+	if bn.After != nil {
+		key := func(b BridgeNetfilter) BridgeNetfilter {
+			b.At, b.File = time.Time{}, ""
+			b.Bridges = slices.SortedFunc(slices.Values(b.Bridges), func(x, y BridgeFlags) int { return strings.Compare(x.Name, y.Name) })
+			return b
+		}
+		changed = !reflect.DeepEqual(key(bn.Before), key(*bn.After))
+	}
+	if bn.Changed != changed {
+		c.add("lab.bridgeNetfilter.changed", "is %v, recomputed %v", bn.Changed, changed)
+	}
+}
+
+// bridgeCheck checks one bridge netfilter check and recomputes its ok.
+func (c *checker) bridgeCheck(r *Run, p string, b BridgeNetfilter) {
+	c.fileRef(r, join(p, "file"), b.File, "bridge-netfilter")
+	switch {
+	case b.BrNetfilterLoaded && b.Global == nil:
+		c.add(join(p, "global"), "is required when br_netfilter is loaded")
+	case !b.BrNetfilterLoaded && b.Global != nil:
+		c.add(join(p, "global"), "is set, but br_netfilter is not loaded")
+	}
+	var names []string
+	ok := !b.BridgeCtRules && (b.Global == nil || *b.Global == NFCall{})
+	for _, br := range b.Bridges {
+		names = append(names, br.Name)
+		ok = ok && br.NFCallIptables == 0 && br.NFCallIp6tables == 0 && br.NFCallArptables == 0
+	}
+	// An empty list would make "every flag is 0" hold trivially.
+	slices.Sort(names)
+	if !slices.Equal(names, labBridges) {
+		c.add(join(p, "bridges"), "are %v, want %v", names, labBridges)
+	}
+	if b.OK != ok {
+		c.add(join(p, "ok"), "is %v, recomputed %v", b.OK, ok)
 	}
 }

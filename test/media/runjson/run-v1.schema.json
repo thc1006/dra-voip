@@ -35,7 +35,8 @@
     "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]},
     "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}},
     "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}},
-    "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}}
+    "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}},
+    "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
@@ -457,6 +458,47 @@
     "NFTCounter": {
       "type": "object", "additionalProperties": false, "required": ["before", "after"],
       "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}}
+    },
+    "Lab": {
+      "type": "object", "additionalProperties": false,
+      "required": ["netemCalibration", "tcQdisc", "nftRuleset", "hostStateSHA256", "bridgeNetfilter"],
+      "properties": {
+        "netemCalibration": {"$ref": "#/$defs/ID"},
+        "tcQdisc": {"$ref": "#/$defs/ID"},
+        "nftRuleset": {"$ref": "#/$defs/ID"},
+        "hostStateSHA256": {"$ref": "#/$defs/SHA256", "description": "Of the host's nftables ruleset, its ip rules and one extra routing table those rules select."},
+        "bridgeNetfilter": {"$ref": "#/$defs/BridgeNetfilterState"}
+      }
+    },
+    "BridgeNetfilterState": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after", "changed"],
+      "properties": {
+        "before": {"$ref": "#/$defs/BridgeNetfilter"},
+        "after": {"anyOf": [{"$ref": "#/$defs/BridgeNetfilter"}, {"type": "null"}], "description": "May be null only for a run that did not start."},
+        "changed": {"type": "boolean"}
+      }
+    },
+    "BridgeNetfilter": {
+      "type": "object", "additionalProperties": false,
+      "required": ["at", "brNetfilterLoaded", "global", "bridgeCtRules", "nfConntrackBridgeLoaded", "file", "ok"],
+      "properties": {
+        "at": {"$ref": "#/$defs/Time"},
+        "brNetfilterLoaded": {"type": "boolean"},
+        "global": {"anyOf": [{"$ref": "#/$defs/NFCall"}, {"type": "null"}], "description": "Null when br_netfilter is not loaded."},
+        "bridges": {"type": "array", "items": {"$ref": "#/$defs/BridgeFlags"}},
+        "bridgeCtRules": {"type": "boolean"},
+        "nfConntrackBridgeLoaded": {"type": "boolean"},
+        "file": {"$ref": "#/$defs/ID"},
+        "ok": {"type": "boolean"}
+      }
+    },
+    "NFCall": {
+      "type": "object", "additionalProperties": false, "required": ["bridgeNfCallIptables", "bridgeNfCallIp6tables", "bridgeNfCallArptables"],
+      "properties": {"bridgeNfCallIptables": {"type": "integer"}, "bridgeNfCallIp6tables": {"type": "integer"}, "bridgeNfCallArptables": {"type": "integer"}}
+    },
+    "BridgeFlags": {
+      "type": "object", "additionalProperties": false, "required": ["name", "nfCallIptables", "nfCallIp6tables", "nfCallArptables"],
+      "properties": {"name": {"type": "string"}, "nfCallIptables": {"type": "integer"}, "nfCallIp6tables": {"type": "integer"}, "nfCallArptables": {"type": "integer"}}
     },
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {

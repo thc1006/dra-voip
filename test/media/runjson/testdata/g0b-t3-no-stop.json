@@ -149,6 +149,41 @@
       "path": "injection/stop-readings.txt",
       "sha256": "fb3be78c44ff51258b2fc81f0fa69caa4bd2f8ba1d88c54fcd488c6bb54ef2b9",
       "bytes": 2210
+    },
+    {
+      "id": "netem-calibration",
+      "kind": "netem-calibration",
+      "path": "lab/netem-calibration.json",
+      "sha256": "43a927c89622bb530bcca2da1a1521ae773456b56adc22dbe54afb499b2a519e",
+      "bytes": 2860
+    },
+    {
+      "id": "tc-qdisc",
+      "kind": "tc-qdisc",
+      "path": "lab/tc-qdisc.txt",
+      "sha256": "e89e70af2e88917f5ea3f417d4c599a4acfd6eef4a8cd4dc94ecf613ac2710f7",
+      "bytes": 1720
+    },
+    {
+      "id": "nft-ruleset",
+      "kind": "nft-ruleset",
+      "path": "lab/nft-ruleset.txt",
+      "sha256": "002b1cb43e2a01910b875547e305758a9c7508cf84138bffb74f82b014c01635",
+      "bytes": 3310
+    },
+    {
+      "id": "bridge-netfilter-before",
+      "kind": "bridge-netfilter",
+      "path": "lab/bridge-netfilter-before.txt",
+      "sha256": "05a12294c16b0dddecd0b3b0b3f2715f67a8f582c7ad3a2e05891288cddacb5f",
+      "bytes": 640
+    },
+    {
+      "id": "bridge-netfilter-after",
+      "kind": "bridge-netfilter",
+      "path": "lab/bridge-netfilter-after.txt",
+      "sha256": "1a9b3941504a870455d1a8fca5c64c81ab30e57bc802c3adddcd6edea2a12715",
+      "bytes": 640
     }
   ],
   "uas": [
@@ -489,5 +524,60 @@
       "eMaxMain": null,
       "widthMs": null
     }
-  ]
+  ],
+  "lab": {
+    "netemCalibration": "netem-calibration",
+    "tcQdisc": "tc-qdisc",
+    "nftRuleset": "nft-ruleset",
+    "hostStateSHA256": "f593bdfdc3a63a92a75f1648a1089a9d78f3e85113d991cac222edb8e8ff0112",
+    "bridgeNetfilter": {
+      "before": {
+        "at": "2026-12-05T02:59:55.5Z",
+        "brNetfilterLoaded": false,
+        "global": null,
+        "bridges": [
+          {
+            "name": "lab-media",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          },
+          {
+            "name": "lab-mgmt",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          }
+        ],
+        "bridgeCtRules": false,
+        "nfConntrackBridgeLoaded": false,
+        "file": "bridge-netfilter-before",
+        "ok": true
+      },
+      "after": {
+        "at": "2026-12-05T03:01:32Z",
+        "brNetfilterLoaded": false,
+        "global": null,
+        "bridges": [
+          {
+            "name": "lab-media",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          },
+          {
+            "name": "lab-mgmt",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          }
+        ],
+        "bridgeCtRules": false,
+        "nfConntrackBridgeLoaded": false,
+        "file": "bridge-netfilter-after",
+        "ok": true
+      },
+      "changed": false
+    }
+  }
 }
