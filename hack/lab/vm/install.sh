@@ -42,6 +42,22 @@ fail() {
 }
 trap 'fail "$stage" "command failed: $BASH_COMMAND"' ERR
 
+# read_versions sets the DRAVOIP_ variables of versions.env, all of which
+# must be there.
+read_versions() {
+  local k v
+  [[ -f $env_file ]] || fail read-versions "no $env_file"
+  while IFS='=' read -r k v; do
+    [[ $k =~ ^DRAVOIP_[A-Z0-9_]+$ && -n $v ]] || fail read-versions "bad line in $env_file: $k"
+    printf -v "$k" '%s' "$v"
+  done <"$env_file"
+  for k in CONTAINERD_SHA256 CONTAINERD_VERSION CRI_TOOLS_DEB DEBIAN_SNAPSHOT K8S_KEY_FINGERPRINT \
+    K8S_REPO KUBERNETES_CNI_DEB KUBE_DEB RUNC_SHA256 RUNC_VERSION; do
+    k=DRAVOIP_$k
+    [[ -n ${!k:-} ]] || fail read-versions "no $k in $env_file"
+  done
+}
+
 mkdir -p "$state"
 rm -f "$state/install-done" "$state/install-failed"
 role=${1:-} vmuser=${2:-}
@@ -50,6 +66,7 @@ case $role in
   *) fail usage "ROLE must be control-plane, worker or ua, not '$role'" ;;
 esac
 [[ $vmuser =~ ^[a-z_][a-z0-9_-]*$ ]] || fail usage "bad VMUSER '$vmuser'"
+read_versions
 report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"

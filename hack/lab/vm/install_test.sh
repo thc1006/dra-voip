@@ -115,8 +115,8 @@ check "ua: install-done asks dpkg for each package's status" grep -qxF 'dpkg-que
 check "ua: install-done keeps an installed package's status" grep -qxP 'ii \tchrony\t4\.6\.1-3\tamd64' "$R/var/lib/dravoip/install-done"
 check "ua: install-done keeps a removed package's status" grep -qxP 'rc \tsystemd-timesyncd\t257\.13-1~deb13u1\tamd64' "$R/var/lib/dravoip/install-done"
 
-# A bad role or user stops the run, and an install-done of an earlier run
-# does not stay next to install-failed.
+# A bad role, user, version line or missing version stops the run, and an
+# install-done of an earlier run does not stay next to install-failed.
 setup
 mkdir -p "$R/var/lib/dravoip"
 : >"$R/var/lib/dravoip/install-done"
@@ -126,6 +126,18 @@ for u in 'bad user' -x '' Dravoip 'a;b'; do
   setup
   run ua "$u"
   check "usage: user '$u' fails" failed usage:
+done
+setup
+sed -i /RUNC_VERSION/d "$R/etc/dravoip/versions.env"
+run ua
+check "versions: a missing key fails" failed 'read-versions: no DRAVOIP_RUNC_VERSION'
+# printf -v would run the $( ) of an array subscript in a key.
+for l in "DRAVOIP_A[\$(mkdir $tmp/pwned)]=1" 'DRAVOIP_X=' 'dravoip_x=1' 'DRAVOIP_X'; do
+  setup
+  echo "$l" >>"$R/etc/dravoip/versions.env"
+  run ua
+  check "versions: line '$l' fails" failed 'read-versions: bad line'
+  check "versions: line '$l' runs nothing" test ! -e "$tmp/pwned"
 done
 
 # Nothing writes outside the fake root and the test's own directory.
