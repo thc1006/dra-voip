@@ -17,6 +17,7 @@ limitations under the License.
 package runjson
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"reflect"
@@ -96,6 +97,7 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[ID]():             regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`),
 	reflect.TypeFor[RelPath]():        regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$`),
 	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
+	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
 		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: \S.*$`),
 }
@@ -126,6 +128,7 @@ func (r Run) Validate() error {
 	c.inputs(&r)
 	c.files(&r)
 	c.processes(&r)
+	c.images(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -614,5 +617,61 @@ func (c *checker) processes(r *Run) {
 		if !relays[Name(q.Relay)] {
 			c.add(join(index("ngRequests", i), "relay"), "%s is not in relays", q.Relay)
 		}
+	}
+}
+
+// images checks the image build inputs and that every UA and relay image
+// is listed.
+func (c *checker) images(r *Run) {
+	if len(r.Build.Images) == 0 {
+		c.add("build.images", "needs at least one image")
+	}
+	ids, names := map[ImageID]bool{}, map[string]bool{}
+	for i, im := range r.Build.Images {
+		p := index("build.images", i)
+		if byID, byName := dup(ids, im.ID), dup(names, im.Name); byID || byName {
+			c.add(p, "%s %s is listed twice", im.Name, im.ID)
+		}
+		if strings.HasPrefix(im.Ref, OurImages) {
+			for _, f := range []struct {
+				name    string
+				missing bool
+			}{
+				{"base", im.Base == ""}, {"aptSnapshot", im.AptSnapshot == nil},
+				{"upstream.commit", im.Upstream.Commit == ""}, {"sbom", im.SBOM == ""},
+			} {
+				if f.missing {
+					c.add(join(p, f.name), "is required for an image we build")
+				}
+			}
+			if im.RepoDigest != "" {
+				c.add(join(p, "repoDigest"), "is set, but a local build has no digest others can pull")
+			}
+		} else if !strings.Contains(im.Ref, "@sha256:") {
+			c.add(join(p, "ref"), "%s neither starts with %s nor is pinned by digest", im.Ref, OurImages)
+		} else if im.RepoDigest == "" {
+			c.add(join(p, "repoDigest"), "is required for a pulled image")
+		}
+		if im.Upstream.Version == "" {
+			c.add(join(p, "upstream.version"), "is required")
+		}
+		if pt := im.Upstream.Patch; pt != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))) != string(pt.SHA256) {
+			c.add(join(p, "upstream.patch.sha256"), "is not the SHA-256 of content")
+		}
+		c.fileRef(r, join(p, "sbom"), im.SBOM, "sbom")
+	}
+	listed := func(path string, id ImageID) {
+		if !ids[id] {
+			c.add(path, "%s is not in build.images", id)
+		}
+	}
+	for i, ua := range r.UAs {
+		listed(join(index("uas", i), "image"), ua.Image)
+	}
+	for i, p := range r.Relays {
+		listed(join(index("relays", i), "image"), p.Image)
+	}
+	if len(r.UAs) > 0 && r.Build.Pjsua == nil {
+		c.add("build.pjsua", "is required with UAs")
 	}
 }

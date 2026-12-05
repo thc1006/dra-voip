@@ -223,6 +223,59 @@ type Process struct {
 	Argv  []string `json:"argv,omitempty"`
 }
 
+// SnapshotTime is a snapshot.debian.org time, such as 20261201T000000Z.
+type SnapshotTime string
+
+// Build holds the build inputs of the run.
+type Build struct {
+	Images []Image     `json:"images,omitempty"`
+	Pjsua  *PjsuaBuild `json:"pjsua,omitempty"`
+}
+
+// Image is a container image the run used. We build those whose Ref
+// starts with OurImages and record their inputs, since nobody else can
+// fetch them by digest; the others are pulled by RepoDigest.
+type Image struct {
+	Name        string       `json:"name"`
+	Ref         string       `json:"ref"`
+	ID          ImageID      `json:"id"`
+	RepoDigest  string       `json:"repoDigest,omitempty"`
+	Base        string       `json:"base,omitempty"`
+	AptSnapshot *AptSnapshot `json:"aptSnapshot,omitempty"`
+	Upstream    Upstream     `json:"upstream"`
+	SBOM        ID           `json:"sbom,omitempty"`
+}
+
+// OurImages prefixes the references of the images we build.
+const OurImages = "localhost/dra-voip/"
+
+// AptSnapshot holds the snapshot times of the Debian archives.
+type AptSnapshot struct {
+	Debian         SnapshotTime `json:"debian"`
+	DebianSecurity SnapshotTime `json:"debianSecurity"`
+}
+
+// Upstream is the upstream source of an image.
+type Upstream struct {
+	Version string         `json:"version"`
+	Commit  UpstreamCommit `json:"commit,omitempty"`
+	Patch   *Patch         `json:"patch,omitempty"`
+}
+
+// Patch is text the build inserts into the upstream source.
+type Patch struct {
+	Description string `json:"description"`
+	Content     string `json:"content"`
+	SHA256      SHA256 `json:"sha256"`
+}
+
+// PjsuaBuild records how pjsua was built.
+type PjsuaBuild struct {
+	ConfigureArgs     []string `json:"configureArgs,omitempty"`
+	ConferenceBackend int      `json:"conferenceBackend"`
+	ConfigSiteSHA256  SHA256   `json:"configSiteSHA256"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -263,6 +316,8 @@ type Run struct {
 	Files  []File    `json:"files,omitempty"`
 	UAs    []UA      `json:"uas,omitempty"`
 	Relays []Process `json:"relays,omitempty"`
+
+	Build Build `json:"build"`
 }
 
 // fieldError is a problem with the value at a JSON path.

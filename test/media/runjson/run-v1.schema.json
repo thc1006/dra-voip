@@ -5,7 +5,7 @@
   "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events"],
+  "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events", "build"],
   "properties": {
     "schemaVersion": {"const": 1},
     "caseID": {"type": "string"},
@@ -30,7 +30,8 @@
     "ngRequests": {"type": "array", "items": {"$ref": "#/$defs/NGRequest"}},
     "files": {"type": "array", "items": {"$ref": "#/$defs/File"}, "description": "The raw inputs of the judgments."},
     "uas": {"type": "array", "items": {"$ref": "#/$defs/UA"}},
-    "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}}
+    "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}},
+    "build": {"$ref": "#/$defs/Build"}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
@@ -180,6 +181,57 @@
         "host": {"$ref": "#/$defs/Name"},
         "image": {"$ref": "#/$defs/ImageID"},
         "argv": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "Build": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "images": {"type": "array", "items": {"$ref": "#/$defs/Image"}},
+        "pjsua": {"anyOf": [{"$ref": "#/$defs/PjsuaBuild"}, {"type": "null"}]}
+      }
+    },
+    "Image": {
+      "type": "object", "additionalProperties": false, "required": ["name", "ref", "id", "upstream"],
+      "description": "Images whose ref starts with localhost/dra-voip/ are built by this project and record their build inputs; others are pulled by repoDigest.",
+      "properties": {
+        "name": {"type": "string"},
+        "ref": {"type": "string"},
+        "id": {"$ref": "#/$defs/ImageID"},
+        "repoDigest": {"type": "string"},
+        "base": {"type": "string"},
+        "aptSnapshot": {"anyOf": [{"$ref": "#/$defs/AptSnapshot"}, {"type": "null"}]},
+        "upstream": {"$ref": "#/$defs/Upstream"},
+        "sbom": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "AptSnapshot": {
+      "type": "object", "additionalProperties": false, "required": ["debian", "debianSecurity"],
+      "properties": {"debian": {"$ref": "#/$defs/SnapshotTime"}, "debianSecurity": {"$ref": "#/$defs/SnapshotTime"}}
+    },
+    "SnapshotTime": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z$"},
+    "Upstream": {
+      "type": "object", "additionalProperties": false, "required": ["version"],
+      "properties": {
+        "version": {"type": "string"},
+        "commit": {"$ref": "#/$defs/UpstreamCommit"},
+        "patch": {"anyOf": [{"$ref": "#/$defs/Patch"}, {"type": "null"}]}
+      }
+    },
+    "UpstreamCommit": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+    "Patch": {
+      "type": "object", "additionalProperties": false, "required": ["description", "content", "sha256"],
+      "properties": {
+        "description": {"type": "string"},
+        "content": {"type": "string", "description": "The inserted text."},
+        "sha256": {"$ref": "#/$defs/SHA256"}
+      }
+    },
+    "PjsuaBuild": {
+      "type": "object", "additionalProperties": false, "required": ["conferenceBackend", "configSiteSHA256"],
+      "properties": {
+        "configureArgs": {"type": "array", "items": {"type": "string"}},
+        "conferenceBackend": {"type": "integer"},
+        "configSiteSHA256": {"$ref": "#/$defs/SHA256"}
       }
     },
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},

@@ -641,3 +641,56 @@ func TestRelays(t *testing.T) {
 		{"NG request to no relay", func(r *Run) { r.NGRequests[0].Relay = "relay-9" }, "ngRequests[0].relay", "not in relays"},
 	})
 }
+
+// image returns the index of the image called name.
+func image(r *Run, name string) int {
+	return slices.IndexFunc(r.Build.Images, func(i Image) bool { return i.Name == name })
+}
+
+func TestPatchHash(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"content changed", func(r *Run) { r.Build.Images[image(r, "pjsua")].Upstream.Patch.Content += " " }, "build.images[0].upstream.patch.sha256", "content"},
+	})
+}
+
+func TestImages(t *testing.T) {
+	ours := func(r *Run) *Image { return &r.Build.Images[image(r, "pjsua")] }
+	kamailio := func(r *Run) *Image { return &r.Build.Images[image(r, "kamailio")] }
+	checkChanges(t, "g0a-baseline", []change{
+		{"no prefix", func(r *Run) { ours(r).ID = ImageID(strings.TrimPrefix(string(ours(r).ID), "sha256:")) }, "build.images[0].id", "match"},
+		{"ours without base", func(r *Run) { ours(r).Base = "" }, "build.images[0].base", "required"},
+		{"ours without sbom", func(r *Run) { ours(r).SBOM = "" }, "build.images[0].sbom", "required"},
+		{"ours with repoDigest", func(r *Run) { ours(r).RepoDigest = kamailio(r).RepoDigest }, "build.images[0].repoDigest", "local"},
+		{"pulled without repoDigest", func(r *Run) { kamailio(r).RepoDigest = "" }, "build.images[2].repoDigest", "required"},
+		{"neither", func(r *Run) { kamailio(r).Ref = "docker.io/library/debian:trixie" }, "build.images[2].ref", "digest"},
+		{"UA image unknown", func(r *Run) { r.UAs[0].Image = ImageID("sha256:" + strings.Repeat("0", 64)) }, "uas[0].image", "build.images"},
+		{"relay image unknown", func(r *Run) { r.Relays[0].Image = ImageID("sha256:" + strings.Repeat("0", 64)) }, "relays[0].image", "build.images"},
+		{"sbom kind", func(r *Run) { ours(r).SBOM = r.UAs[0].WAV }, "build.images[0].sbom", "want sbom"},
+		{"no images", func(r *Run) { r.Build.Images, r.UAs, r.Relays = nil, nil, nil }, "build.images", "at least one"},
+		{"upstream 40", func(r *Run) { ours(r).Upstream.Commit = "bd4a7189d83d94237b6f42f3b8274664dbe6ff94" }, "", ""},
+		{"no patch", func(r *Run) { ours(r).Upstream.Patch = nil }, "", ""},
+		{"no version", func(r *Run) { kamailio(r).Upstream.Version = "" }, "build.images[2].upstream.version", "required"},
+		{"ours without apt snapshot", func(r *Run) { ours(r).AptSnapshot = nil }, "build.images[0].aptSnapshot", "required"},
+		{"ours without upstream commit", func(r *Run) { ours(r).Upstream.Commit = "" }, "build.images[0].upstream.commit", "required"},
+		{"twice", func(r *Run) { r.Build.Images = append(r.Build.Images, r.Build.Images[0]) }, "build.images[3]", "twice"},
+		{"same ID", func(r *Run) {
+			r.Build.Images = append(r.Build.Images, r.Build.Images[0])
+			r.Build.Images[3].Name = "pjsua-2"
+		}, "build.images[3]", "twice"},
+		{"same name", func(r *Run) {
+			r.Build.Images = append(r.Build.Images, r.Build.Images[0])
+			r.Build.Images[3].ID = ImageID("sha256:" + strings.Repeat("0", 64))
+		}, "build.images[3]", "twice"},
+	})
+	r := fixture(t, "g0a-baseline")
+	if k := kamailio(&r); k.AptSnapshot != nil || k.SBOM != "" || k.Base != "" {
+		t.Errorf("the Kamailio fixture image has build inputs: %+v", k)
+	}
+}
+
+func TestPjsuaBuild(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"UAs without pjsua", func(r *Run) { r.Build.Pjsua = nil }, "build.pjsua", "required"},
+		{"no configure args", func(r *Run) { r.Build.Pjsua.ConfigureArgs = nil }, "", ""},
+	})
+}

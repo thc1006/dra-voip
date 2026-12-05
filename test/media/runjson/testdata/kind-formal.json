@@ -37,6 +37,32 @@
       "path": "api/resourceslices.yaml",
       "sha256": "bda789fac09896651433a7756e4aa5ce0a0f2de908d71bac5bb69820b23ad01f",
       "bytes": 5120
+    },
+    {
+      "id": "sbom-driver",
+      "kind": "sbom",
+      "path": "sbom/driver.spdx.json",
+      "sha256": "2526849b42432e5b328b2a762a0dff349d33fe2b02fdf8e9724863b322b06ffc",
+      "bytes": 70300
     }
-  ]
+  ],
+  "build": {
+    "images": [
+      {
+        "name": "driver",
+        "ref": "localhost/dra-voip/driver:dev",
+        "id": "sha256:c773ca314a687bab309d209d502e63a830c74798165a0e05418733cafbab493d",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "0.1.0",
+          "commit": "f910a2af2691b61e6b304748caa2f34c59b28365fdbc79a8b033acaa17593a7f"
+        },
+        "sbom": "sbom-driver"
+      }
+    ]
+  }
 }

@@ -136,6 +136,20 @@
       "path": "ua-b/wav-poll.log",
       "sha256": "96513bc334e6bea038b36b6caeddeb1b2027e826d06cfffcd0a2b66d7d9e2b17",
       "bytes": 9000
+    },
+    {
+      "id": "sbom-pjsua",
+      "kind": "sbom",
+      "path": "sbom/pjsua.spdx.json",
+      "sha256": "a5b486e36684a628a4fc4d368ce125d37ea245100a2505ce3d04d59a27bcc884",
+      "bytes": 90211
+    },
+    {
+      "id": "sbom-rtpengine",
+      "kind": "sbom",
+      "path": "sbom/rtpengine.spdx.json",
+      "sha256": "db8d9624303c7390dbfd3d22d89479b323ad5450bcecbfcd60c430d79b220556",
+      "bytes": 120533
     }
   ],
   "uas": [
@@ -184,5 +198,57 @@
         "--table=-1"
       ]
     }
-  ]
+  ],
+  "build": {
+    "images": [
+      {
+        "name": "pjsua",
+        "ref": "localhost/dra-voip/pjsua:2.18",
+        "id": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "2.18",
+          "commit": "bd4a7189d83d94237b6f42f3b8274664dbe6ff94",
+          "patch": {
+            "description": "Flush the WAV recorder after every write",
+            "content": "fixture text: flush the WAV file after each write",
+            "sha256": "fd7404b8acc793bd8b8585656854b15d601db8aea3753456ddd2e99d0bd1eb0e"
+          }
+        },
+        "sbom": "sbom-pjsua"
+      },
+      {
+        "name": "rtpengine",
+        "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30",
+        "id": "sha256:a9caba74da432f13b79a1c78f4d6b901eccb362354dc8a7765aea337a8b4d87d",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "mr26.0.1.30",
+          "commit": "b72a11e868e8a462c84d1129c0b741b752465639"
+        },
+        "sbom": "sbom-rtpengine"
+      },
+      {
+        "name": "kamailio",
+        "ref": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "id": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",
+        "repoDigest": "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "upstream": {
+          "version": "6.1.6"
+        }
+      }
+    ],
+    "pjsua": {
+      "conferenceBackend": 1,
+      "configSiteSHA256": "1703e0720c7b699bf5705b0b3d9412b12b5467fb5c95f4a7704c4fd59596a60d"
+    }
+  }
 }
