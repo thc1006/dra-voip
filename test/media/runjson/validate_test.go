@@ -961,6 +961,43 @@ func TestLossConflicts(t *testing.T) {
 	})
 }
 
+func TestLossCounts(t *testing.T) {
+	e := "directions[0].loss.endToEnd"
+	empty := LossResult{Sender: &Side{}, Receiver: &Side{}}
+	// The fixture lost 2 of 3000, and the receiver has 2999 packets, one a duplicate.
+	checkChanges(t, "g0a-baseline", []change{
+		{"denominator over the sender", func(r *Run) { endToEnd(r).Sender.Packets = 2990 }, e + ".denominator", "2990 distinct"},
+		{"denominator under the sender", func(r *Run) { endToEnd(r).Sender.Packets = 3010 }, e + ".denominator", "3010 distinct"},
+		{"sender duplicates", func(r *Run) { endToEnd(r).Sender.Packets, endToEnd(r).Sender.Duplicates = 3004, 4 }, "", ""},
+		{"sender duplicates over packets", func(r *Run) { endToEnd(r).Sender.Duplicates = 3001 }, e + ".sender.duplicates", "over the 3000"},
+		{"sender reordered", func(r *Run) { endToEnd(r).Sender.Reordered = 3001 }, e + ".sender.reordered", "over the 3000"},
+		{"sender all reordered", func(r *Run) { endToEnd(r).Sender.Reordered = 3000 }, "", ""},
+		{"duplicates over packets", func(r *Run) { endToEnd(r).Receiver.Duplicates = 3000 }, e + ".receiver.duplicates", "over the 2999"},
+		{"reordered", func(r *Run) { endToEnd(r).Receiver.Reordered = 2999 }, e + ".receiver.reordered", "over the 2998"},
+		{"all reordered", func(r *Run) { endToEnd(r).Receiver.Reordered = 2998 }, "", ""},
+		{"extra", func(r *Run) { endToEnd(r).Lost, endToEnd(r).Extra = 3000, 2999 }, e + ".extra", "over the receiver's 2998"},
+		{"all extra", func(r *Run) { endToEnd(r).Lost, endToEnd(r).Extra = 3000, 2998 }, "", ""},
+		{"receiver conflicts", func(r *Run) { endToEnd(r).Receiver.Conflicts = 2999 }, e + ".receiver.conflicts", "over the receiver's 2998"},
+		{"no segments", func(r *Run) { endToEnd(r).Segments = 0 }, e + ".segments", "both are 0"},
+		{"segments without packets", func(r *Run) { *endToEnd(r) = empty; endToEnd(r).Segments = 1 }, e + ".segments", "both are 0"},
+		{"no packets", func(r *Run) { *endToEnd(r) = empty }, "", ""},
+		{"segments over the denominator", func(r *Run) { endToEnd(r).Segments = 3001 }, e + ".segments", "1 to the denominator"},
+		{"a segment per packet", func(r *Run) { endToEnd(r).Segments = 3000 }, "", ""},
+		{"receiver short by one", func(r *Run) { endToEnd(r).Receiver.Packets = 2998 }, e + ".receiver.packets", "leaves 2997 distinct packets"},
+		{"receiver short by an extra", func(r *Run) { endToEnd(r).Extra = 1 }, e + ".receiver.packets", "leaves 2998 distinct packets"},
+		{"receiver empty, none lost", func(r *Run) { endToEnd(r).Lost, endToEnd(r).Receiver = 0, &Side{} }, e + ".receiver.packets", "leaves 0 distinct packets"},
+		{"receiver with conflicting copies", func(r *Run) { endToEnd(r).Receiver.Packets, endToEnd(r).Receiver.Conflicts = 3002, 3 }, "", ""},
+	})
+	// The fixture has one segment of 2999 packets and no sender capture.
+	checkChanges(t, "g0b-baseline", []change{
+		{"receiver only, no segments", func(r *Run) { endToEnd(r).Segments = 0 }, e + ".segments", "want 1 to"},
+		{"receiver only, a segment per packet", func(r *Run) { endToEnd(r).Segments = 2999 }, "", ""},
+		{"receiver only, more segments than packets", func(r *Run) { endToEnd(r).Segments = 3000 }, e + ".segments", "2999 distinct"},
+		{"receiver only, a segment per packet and a duplicate", func(r *Run) { endToEnd(r).Receiver.Duplicates = 1; endToEnd(r).Segments = 2999 }, e + ".segments", "2998 distinct"},
+		{"receiver only, no packets", func(r *Run) { endToEnd(r).Receiver = &Side{} }, e + ".receiver.packets", "at least one packet"},
+	})
+}
+
 func TestDirections(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
 		{"twice", func(r *Run) { r.Directions[1] = r.Directions[0] }, "directions[1]", "twice"},

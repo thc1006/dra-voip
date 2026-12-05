@@ -1038,4 +1038,55 @@ func (c *checker) loss(p string, l LossResult) {
 	if l.ReceiverOnly && l.Receiver != nil && l.Receiver.Conflicts > 0 {
 		c.add(join(p, "receiver.conflicts"), "is %d, but receiver conflicts make a receiver-only count unestimable", l.Receiver.Conflicts)
 	}
+	c.counts(p, l)
+}
+
+// counts checks the numbers of an estimable loss count against each other,
+// as rtp.Compare and rtp.ReceiverOnly count them. A side's distinct packets
+// are its packets less its duplicates.
+func (c *checker) counts(p string, l LossResult) {
+	for _, s := range []struct {
+		name string
+		side *Side
+	}{{"sender", l.Sender}, {"receiver", l.Receiver}} {
+		switch {
+		case s.side == nil:
+		case s.side.Duplicates > s.side.Packets:
+			c.add(join(p, s.name+".duplicates"), "is %d, over the %d packets", s.side.Duplicates, s.side.Packets)
+		case s.side.Reordered > s.side.Packets-s.side.Duplicates:
+			c.add(join(p, s.name+".reordered"), "is %d, over the %d distinct packets", s.side.Reordered, s.side.Packets-s.side.Duplicates)
+		}
+	}
+	r := l.Receiver
+	if r == nil {
+		return
+	}
+	distinct := r.Packets - r.Duplicates
+	if l.Extra > distinct {
+		c.add(join(p, "extra"), "is %d, over the receiver's %d distinct packets", l.Extra, distinct)
+	}
+	if r.Conflicts > distinct {
+		c.add(join(p, "receiver.conflicts"), "is %d, over the receiver's %d distinct packets", r.Conflicts, distinct)
+	}
+	switch {
+	case l.ReceiverOnly:
+		if r.Packets < 1 {
+			c.add(join(p, "receiver.packets"), "is %d, but a receiverOnly count has at least one packet", r.Packets)
+		}
+		if l.Segments < 1 || l.Segments > distinct {
+			c.add(join(p, "segments"), "is %d, want 1 to the receiver's %d distinct packets", l.Segments, distinct)
+		}
+	case l.Sender != nil:
+		// Without sender conflicts, each sequence number is one distinct packet.
+		if d := l.Sender.Packets - l.Sender.Duplicates; l.Denominator != d {
+			c.add(join(p, "denominator"), "is %d, but the sender has %d distinct packets", l.Denominator, d)
+		}
+		if (l.Segments >= 1) != (l.Denominator >= 1) || l.Segments > l.Denominator {
+			c.add(join(p, "segments"), "is %d with a denominator of %d; both are 0, or it is 1 to the denominator", l.Segments, l.Denominator)
+		}
+		// The receiver has each sender packet that is not lost, and the extra.
+		if took := l.Denominator - l.Lost + l.Extra; distinct < took {
+			c.add(join(p, "receiver.packets"), "leaves %d distinct packets, under the denominator less lost plus extra, %d", distinct, took)
+		}
+	}
 }
