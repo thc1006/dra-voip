@@ -27,7 +27,7 @@ GOLANGCI_LINT_FLAGS ?=
 # run.build-tags in .golangci.yml.
 GO_BUILD_TAGS := upstream,g0a,markerfull
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe
 
 test:
 	$(GO) test -race ./...
@@ -72,3 +72,8 @@ verify-hack:
 	hack/verify-dco_test.sh
 	hack/sync-labels_test.sh
 	hack/git-env_test.sh
+
+# Static builds of the lab's clock probe programs.
+clockprobe:
+	mkdir -p _output/clockprobe
+	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/resp hack/lab/clockprobe/resp.c
