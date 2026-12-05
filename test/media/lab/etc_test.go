@@ -123,6 +123,21 @@ func TestEtcProfileUnrecorded(t *testing.T) {
 	}
 }
 
+func TestEtcRecordOfNoLabUUID(t *testing.T) {
+	// A record under another key leaves its lab VM unrecorded, so its
+	// removed profile would pass.
+	_, uuids := cleanEtc(t)
+	for _, k := range []string{strings.ToUpper(uuids[1]), uuids[1] + " ", otherUUID} {
+		in, _ := cleanEtc(t)
+		in.FirstSHA[k] = in.FirstSHA[uuids[1]]
+		delete(in.FirstSHA, uuids[1])
+		delete(in.AppArmorFiles, "libvirt-"+uuids[1])
+		if r := CheckEtcResidue(in); len(r.Violations) != 1 || !strings.Contains(r.Violations[0], fmt.Sprintf("for %q, which is not a lab UUID", k)) {
+			t.Errorf("%q: violations %q; want one about the record", k, r.Violations)
+		}
+	}
+}
+
 func TestEtcFilesLeft(t *testing.T) {
 	// A lab VM's .files must be gone, whether its profile was recorded or not.
 	for _, n := range []int{5, 2} {
@@ -156,7 +171,7 @@ func TestEtcProfileLoaded(t *testing.T) {
 
 func TestEtcNoLabUUIDs(t *testing.T) {
 	in, _ := cleanEtc(t)
-	in.LabUUIDs = nil
+	in.LabUUIDs, in.FirstSHA = nil, nil
 	if r := CheckEtcResidue(in); len(r.Violations) != 1 {
 		t.Errorf("violations %q; want one", r.Violations)
 	}

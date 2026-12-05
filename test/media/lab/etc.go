@@ -50,7 +50,8 @@ var labUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 // unchanged. One there but not recorded is noted for the record, and none
 // is asked for without a record. Any other file of a lab UUID, such as its
 // .files, must be gone. Lab teardown deletes none of these files: retiring
-// a VM's profile is a manual step with a backup.
+// a VM's profile is a manual step with a backup. The build record must
+// hold only lab UUIDs, each with 64 lowercase hex digits.
 func CheckEtcResidue(in EtcResidueInput) Residue {
 	var r Residue
 	bad := func(format string, a ...any) { r.Violations = append(r.Violations, fmt.Sprintf(format, a...)) }
@@ -76,6 +77,12 @@ func CheckEtcResidue(in EtcResidueInput) Residue {
 			bad("%s is missing, though the build record has its first SHA-256", p)
 		case sum != first:
 			bad("%s changed: SHA-256 %s, first %s", p, sum, first)
+		}
+	}
+	// A record under any other key would leave its lab VM unrecorded.
+	for _, k := range slices.Sorted(maps.Keys(in.FirstSHA)) {
+		if !slices.Contains(uuids, k) {
+			bad("the build record has a first SHA-256 for %q, which is not a lab UUID", k)
 		}
 	}
 	// A lab UUID written in upper case counts too.
