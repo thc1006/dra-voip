@@ -75,6 +75,9 @@ DRAVOIP_RUNC_SHA256=RUNC_SHA
 DRAVOIP_RUNC_VERSION=1.5.3
 EOF
   : >"$T/log"
+  # systemctl fails for the argv in $FAKE/systemctl-fail.
+  fake systemctl '[[ ! -f $FAKE/systemctl-fail || "$*" != "$(cat "$FAKE/systemctl-fail")" ]]'
+  fake timeout 'if [[ $1 == -k ]]; then shift 2; fi; shift; exec "$@"'
   # dpkg-query prints an installed package and one removed with its
   # config kept, as dpkg-query -W lists both.
   fake dpkg-query 'printf "ii \tchrony\t4.6.1-3\tamd64\nrc \tsystemd-timesyncd\t257.13-1~deb13u1\tamd64\n"'
@@ -87,6 +90,47 @@ run() {
   mkdir -p "$T/cwd"
   (cd "$T/cwd" && env -i PATH="$T/bin:$sys" HOME="$T/home" FAKE="$T" DRAVOIP_ROOT="$R" \
     "$sys/bash" "$script" "$1" "${2-dravoip}") >"$T/out" 2>&1 || rc=$?
+}
+
+# line PATTERN: the first log line number matching the extended regexp.
+line() {
+  grep -nE -m1 -- "$1" "$T/log" | cut -d: -f1
+}
+
+# before A B: the first A comes before the first B in the log.
+before() {
+  local a b
+  a=$(line "$1") b=$(line "$2")
+  [[ -n $a && -n $b && $a -lt $b ]] || {
+    err="'$1' at ${a:-none}, '$2' at ${b:-none}"
+    return 1
+  }
+}
+
+logged() { # PATTERN
+  grep -qE -- "$1" "$T/log" || {
+    err="no log line matches $1"
+    return 1
+  }
+}
+
+not_logged() { # PATTERN
+  ! grep -qE -- "$1" "$T/log" || {
+    err="log line matches $1: $(grep -E -m1 -- "$1" "$T/log")"
+    return 1
+  }
+}
+
+# timed COMMAND: every COMMAND in the log comes right after the timeout
+# that ran it, and there is one.
+timed() {
+  local bad
+  bad=$(awk -v c="$1" 'index($0, c " ") == 1 && (prev !~ /^timeout -k [0-9]+ [0-9]+ / || substr(prev, index(prev, c " ")) != $0) { print NR }
+    { prev = $0 }' "$T/log")
+  [[ -z $bad && -n $(line "^$1 ") ]] || {
+    err="$1 without timeout at log lines: ${bad:-none, and no $1 at all}"
+    return 1
+  }
 }
 
 ok() {
@@ -109,14 +153,19 @@ failed() { # STAGE-PREFIX
 setup
 run ua
 check "ua: succeeds" ok
+check "ua: stops what may run" logged '^timeout -k 10 [0-9]+ systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service$'
+check "ua: stops before disabling" before '^systemctl stop ' '^systemctl disable '
+check "ua: disables automatic upgrades" logged '^systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer$'
+check "ua: every systemctl runs under timeout" timed systemctl
 check "ua: install-done has the versions" grep -qx 'DRAVOIP_DEBIAN_SNAPSHOT=20261201T000000Z' "$R/var/lib/dravoip/install-done"
 check "ua: install-done is readable by the VM user" test "$(stat -c %a "$R/var/lib/dravoip/install-done")" = 644
 check "ua: install-done asks dpkg for each package's status" grep -qxF 'dpkg-query -W -f ${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n' "$T/log"
 check "ua: install-done keeps an installed package's status" grep -qxP 'ii \tchrony\t4\.6\.1-3\tamd64' "$R/var/lib/dravoip/install-done"
 check "ua: install-done keeps a removed package's status" grep -qxP 'rc \tsystemd-timesyncd\t257\.13-1~deb13u1\tamd64' "$R/var/lib/dravoip/install-done"
 
-# A bad role, user, version line or missing version stops the run, and an
-# install-done of an earlier run does not stay next to install-failed.
+# A bad role, user, version line or missing version, or a failing command
+# stops the run, and an install-done of an earlier run does not stay next to
+# install-failed.
 setup
 mkdir -p "$R/var/lib/dravoip"
 : >"$R/var/lib/dravoip/install-done"
@@ -131,6 +180,7 @@ setup
 sed -i /RUNC_VERSION/d "$R/etc/dravoip/versions.env"
 run ua
 check "versions: a missing key fails" failed 'read-versions: no DRAVOIP_RUNC_VERSION'
+check "versions: nothing runs" not_logged '^systemctl'
 # printf -v would run the $( ) of an array subscript in a key.
 for l in "DRAVOIP_A[\$(mkdir $tmp/pwned)]=1" 'DRAVOIP_X=' 'dravoip_x=1' 'DRAVOIP_X'; do
   setup
@@ -139,6 +189,10 @@ for l in "DRAVOIP_A[\$(mkdir $tmp/pwned)]=1" 'DRAVOIP_X=' 'dravoip_x=1' 'DRAVOIP
   check "versions: line '$l' fails" failed 'read-versions: bad line'
   check "versions: line '$l' runs nothing" test ! -e "$tmp/pwned"
 done
+setup
+echo 'disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer' >"$T/systemctl-fail"
+run ua
+check "a failing command fails its stage" failed 'stop-auto-upgrades: command failed'
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)

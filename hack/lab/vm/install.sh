@@ -42,6 +42,11 @@ fail() {
 }
 trap 'fail "$stage" "command failed: $BASH_COMMAND"' ERR
 
+# step NAME: starts stage NAME.
+step() {
+  stage=$1
+}
+
 # read_versions sets the DRAVOIP_ variables of versions.env, all of which
 # must be there.
 read_versions() {
@@ -58,6 +63,16 @@ read_versions() {
   done
 }
 
+# stop_auto_upgrades stops what may be running, apt-daily with the lists
+# lock, apt-daily-upgrade with the dpkg lock and unattended-upgrades, whose
+# stop waits for an upgrade in progress, and keeps it all from starting
+# again.
+stop_auto_upgrades() {
+  step stop-auto-upgrades
+  timeout -k 10 600 systemctl stop apt-daily.service apt-daily-upgrade.service unattended-upgrades.service
+  timeout -k 10 60 systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+}
+
 mkdir -p "$state"
 rm -f "$state/install-done" "$state/install-failed"
 role=${1:-} vmuser=${2:-}
@@ -67,6 +82,7 @@ case $role in
 esac
 [[ $vmuser =~ ^[a-z_][a-z0-9_-]*$ ]] || fail usage "bad VMUSER '$vmuser'"
 read_versions
+stop_auto_upgrades
 report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"
