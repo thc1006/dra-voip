@@ -17,9 +17,15 @@ limitations under the License.
 package topology_test
 
 import (
+	"bytes"
+	"fmt"
+	"maps"
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -136,5 +142,52 @@ func TestLookup(t *testing.T) {
 	}
 	if _, err := g.Relay(0); err == nil {
 		t.Error("Relay(0) did not fail")
+	}
+}
+
+func TestG0bTopology(t *testing.T) {
+	g := topology.G0b()
+	if g.Network != "dravoip-g0b" || g.Subnet != netip.MustParsePrefix("10.77.0.0/24") || g.SIPPort != 5060 {
+		t.Fatalf("network %q %v SIP port %d", g.Network, g.Subnet, g.SIPPort)
+	}
+	got := []string{fmt.Sprint(g.Kamailio), fmt.Sprint(g.Injector)}
+	for _, r := range g.Relays {
+		got = append(got, fmt.Sprint(r))
+	}
+	for _, u := range g.UAs {
+		got = append(got, fmt.Sprint(u))
+	}
+	want := []string{
+		"{kamailio 10.77.0.10}", "{injector 10.77.0.25}",
+		"{{relay-1 10.77.0.11} 1 25001 20000 20255}", "{{relay-2 10.77.0.12} 2 25001 20000 20255}",
+		"{{ua-a 10.77.0.21} 4000 0}", "{{ua-b 10.77.0.22} 4000 1}", "{{ua-c 10.77.0.23} 4000 2}", "{{ua-d 10.77.0.24} 4000 3}",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("hosts = %q, want %q", got, want)
+	}
+	if !maps.Equal(g.Sets, topology.G0a().Sets) {
+		t.Errorf("Sets = %v, want those of G0a", g.Sets)
+	}
+	for _, u := range g.UAs {
+		if a, err := topology.G0a().UA(u.Name); err != nil || u.Tone != a.Tone {
+			t.Errorf("%s plays tone %d, want G0a's: %+v, %v", u.Name, u.Tone, a, err)
+		}
+	}
+}
+
+func TestWriteSetsG0b(t *testing.T) {
+	var b bytes.Buffer
+	if err := kamailiocfg.WriteSets(&b, topology.G0b()); err != nil {
+		t.Fatal(err)
+	}
+	first := ""
+	for l := range strings.Lines(b.String()) {
+		if !strings.HasPrefix(l, "#") {
+			first = l
+			break
+		}
+	}
+	if first != "listen=udp:10.77.0.10:5060\n" {
+		t.Errorf("first setting %q in\n%s", first, b.String())
 	}
 }
