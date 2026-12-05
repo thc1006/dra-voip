@@ -70,11 +70,12 @@ type GrubEntry struct {
 }
 
 // ParseGrubDefault returns the first top-level menuentry of cfg, which must
-// have a set default="0" line. A submenu before it is an error; later ones
-// are skipped, and so are blocks nested in the entry. Words are split on
-// spaces and tabs only, and a CR anywhere is an error. Cmdline is the text
-// after the kernel path, with its ends trimmed; it must hold root=PARTUUID=
-// with a value.
+// have a set default="0" line and may set default only to that and to
+// "${next_entry}". A submenu before it is an error; later ones are skipped,
+// and so are blocks nested in the entry. A line that starts with } must be
+// } alone. Words are split on spaces and tabs only, and a CR anywhere is an
+// error. Cmdline is the text after the kernel path, with its ends trimmed;
+// it must hold root=PARTUUID= with a value.
 func ParseGrubDefault(cfg []byte) (GrubEntry, error) {
 	var defaultZero, inEntry, done bool
 	var depth int
@@ -89,8 +90,16 @@ func ParseGrubDefault(cfg []byte) (GrubEntry, error) {
 		switch {
 		case len(f) == 0:
 			continue
-		case len(f) == 2 && f[0] == "set" && f[1] == `default="0"`:
-			defaultZero = true
+		case f[0] == "set" && len(f) >= 2 && strings.HasPrefix(f[1], "default="):
+			switch {
+			case len(f) == 2 && f[1] == `default="0"`:
+				defaultZero = true
+			case len(f) == 2 && f[1] == `default="${next_entry}"`:
+			default:
+				return GrubEntry{}, fmt.Errorf("grub.cfg line %q sets another default than \"0\" or \"${next_entry}\"", line)
+			}
+		case f[0] == "}" && len(f) != 1:
+			return GrubEntry{}, fmt.Errorf("grub.cfg line %q has more than } on it", line)
 		case inEntry && depth == 1 && f[0] == "linux":
 			linux = append(linux, f)
 			if len(f) >= 2 {

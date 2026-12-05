@@ -135,8 +135,11 @@ func TestParseGrubDefaultRejects(t *testing.T) {
 		"submenu first":        grubCfg[:entry] + grubCfg[sub:] + grubCfg[entry:sub],
 		"two initrd":           strings.Replace(grubCfg, "initrd.img-6.12.118+deb13-cloud-amd64", "initrd.img-6.12.118+deb13-cloud-amd64 /boot/x", 1),
 		"default 0 and a word": strings.Replace(grubCfg, `set default="0"`, `set default="0" x`, 1),
+		"default 1 later":      strings.Replace(grubCfg, `set default="0"`, `set default="0"`+"\n   set default=\"1\"", 1),
 		"default unquoted":     strings.Replace(grubCfg, `set default="0"`, `set default=0`, 1),
 		"} else {":             strings.Replace(grubCfg, "\tload_video\n", "\tload_video\n\tif true; then\n\t} else {\n", 1),
+		"} and a word":         strings.Replace(grubCfg, "consoleblank=0 \n", "consoleblank=0 \n\t{\n\t} x\n\t}\n", 1),
+		"entry ends in } x":    strings.Replace(grubCfg, "initrd.img-6.12.118+deb13-cloud-amd64\n}\n", "initrd.img-6.12.118+deb13-cloud-amd64\n} x\n", 1),
 	} {
 		if e, err := ParseGrubDefault([]byte(cfg)); err == nil {
 			t.Errorf("%s: got %+v", name, e)
