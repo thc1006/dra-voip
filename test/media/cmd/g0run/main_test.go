@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -26,6 +27,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // fakePodman puts a podman that prints out on every call, and leaves a
@@ -169,5 +174,41 @@ esac
 	}
 	if _, err := os.Stat(filepath.Join(out, "smoke.txt")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("g0run wrote smoke.txt into the other run's directory: %v", err)
+	}
+}
+
+// fakeRun stands in for RunM01, which claims dir for runID and succeeds,
+// and for Analyze, which calls during and then reports checks.
+func fakeRun(t *testing.T, checks []g0a.Check, during func()) {
+	t.Helper()
+	fakePodman(t, "")
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call) error {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	analyze = func(string, topology.Topology, g0a.Call) []g0a.Check {
+		during()
+		return checks
+	}
+	t.Cleanup(func() { runM01, analyze = g0a.RunM01, g0a.Analyze })
+}
+
+func TestSignalDuringAnalysis(t *testing.T) {
+	ok := []g0a.Check{{Name: "sip bye answered"}}
+	fakeRun(t, ok, func() {})
+	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 0 {
+		t.Fatalf("exit %d, stderr %q; want 0 with every check ok", code, stderr)
+	}
+	// A Ctrl-C while the checks run: they finish, but the exit is not 0.
+	fakeRun(t, ok, func() {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(100 * time.Millisecond) // for the signal to arrive
+	})
+	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 1 || !strings.Contains(stderr, "interrupted") {
+		t.Errorf("exit %d, stderr %q; want 1 and interrupted", code, stderr)
 	}
 }

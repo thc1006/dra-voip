@@ -47,6 +47,9 @@ the run or a check failed, 2 for a usage error.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+// runM01 and analyze are seams for tests.
+var runM01, analyze = g0a.RunM01, g0a.Analyze
+
 func run(args []string, stdout, stderr io.Writer) int {
 	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
 	t := topology.G0a()
@@ -64,7 +67,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	runID := g0a.NewRunID()
-	runErr := g0a.RunM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
+	runErr := runM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
 	if runErr != nil {
 		warn(fmt.Errorf("m01: %w", runErr))
 	}
@@ -73,7 +76,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if b, err := os.ReadFile(filepath.Join(dir, g0a.RunIDFile)); err != nil || strings.TrimSpace(string(b)) != runID {
 		return 1
 	}
-	checks := g0a.Analyze(dir, t, c)
+	checks := analyze(dir, t, c)
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
 	_, _ = stdout.Write(b.Bytes())
@@ -82,6 +85,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if runErr != nil || slices.ContainsFunc(checks, func(c g0a.Check) bool { return c.Err != nil }) {
+		return 1
+	}
+	// Analyze does not stop on a signal; a run interrupted after RunM01
+	// returned does not pass either.
+	if ctx.Err() != nil {
+		warn(errors.New("interrupted"))
 		return 1
 	}
 	return 0
