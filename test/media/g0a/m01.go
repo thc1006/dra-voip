@@ -35,19 +35,20 @@ import (
 type deps struct {
 	rt            *containers.Runtime
 	td            Tcpdump
-	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error
+	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) (time.Time, error)
 	maxContainers int
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
 	now             func() time.Time
+	sleep           func(time.Duration)
 }
 
 // RunM01 runs call c on the G0a topology in dir, which must be missing or
 // empty, and tears everything down again, whatever failed. It does not judge
 // the call.
 func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) error {
-	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now}, dir, runID, c)
+	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep}, dir, runID, c)
 }
 
 // runner is one run in progress.
@@ -75,7 +76,7 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 	if err := Prepare(dir, t, c); err != nil {
 		return err
 	}
-	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now}, t: t,
+	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep}, t: t,
 		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
 	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
 	defer func() {
@@ -156,7 +157,7 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	}
 	caller, _ := t.UA(c.Caller)
 	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
-	err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), c.Duration+30*time.Second)
+	r.callEnd, err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), c.Duration+30*time.Second)
 	if err := r.step("call end", err); err != nil {
 		return err
 	}

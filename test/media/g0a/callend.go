@@ -35,9 +35,10 @@ var readUDPFrom = capture.ReadUDPFrom
 // first INVITE and the CSeq of a BYE the caller was seen to send. pjsua's
 // log is not flushed during the call, so the capture is what shows the end.
 // A final response of 300 or more to that INVITE ends the wait early with
-// an error.
-func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error {
+// an error. It returns the capture time of the 200.
+func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) (time.Time, error) {
 	var next int64
+	var end time.Time
 	var rejected error
 	var callID string
 	var inviteCSeq uint32
@@ -68,6 +69,7 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeou
 				byes[m.CSeqNum] = true
 			case u.Dst != caller || m.IsRequest:
 			case m.CSeqMethod == "BYE" && byes[m.CSeqNum] && m.Status == 200:
+				end = u.At
 				return true, nil
 			case m.CSeqMethod == "INVITE" && m.CSeqNum == inviteCSeq && m.Status >= 300:
 				rejected = fmt.Errorf("%s: the INVITE got %d", caller, m.Status)
@@ -77,7 +79,10 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeou
 		return false, nil
 	})
 	if err != nil {
-		return fmt.Errorf("%s got no 200 for the BYE: %w", caller, err)
+		return time.Time{}, fmt.Errorf("%s got no 200 for the BYE: %w", caller, err)
 	}
-	return rejected
+	if rejected != nil {
+		return time.Time{}, rejected
+	}
+	return end, nil
 }

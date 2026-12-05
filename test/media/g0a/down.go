@@ -46,8 +46,10 @@ type session struct {
 	rt         *containers.Runtime
 	runID, dir string
 	now        func() time.Time
-	network    string   // set only once this run created it
-	containers []string // in start order, failed starts included
+	sleep      func(time.Duration)
+	callEnd    time.Time // the capture time of the 200 for the BYE, if any
+	network    string    // set only once this run created it
+	containers []string  // in start order, failed starts included
 	capture    stopper
 }
 
@@ -82,6 +84,12 @@ func down(ctx context.Context, s *session) error {
 		}
 	}
 	if s.capture != nil {
+		// Packets that reach tcpdump just before SIGINT can be lost; the last
+		// of the call should be well in. A zero callEnd is long past.
+		if d := s.callEnd.Add(time.Second).Sub(s.now()); d > 0 {
+			s.logf("waiting %v after the BYE response before stopping the capture", d)
+			s.sleep(d)
+		}
 		res, err := s.capture.Stop()
 		fail(err)
 		// Stop returns stderr, which starts with the pid line, only once

@@ -78,8 +78,8 @@ func m01Host(t *testing.T) *fake {
 		on("network ls --filter label=io.dravoip.run=r1", fixed("", nil))
 }
 
-// m01Deps runs M01 against f with a fake tcpdump that plays a canned call
-// and a waitCallEnd that returns at once.
+// m01Deps runs M01 against f with a fake tcpdump that plays a canned call,
+// a waitCallEnd that returns at once and a sleep that only logs.
 func m01Deps(t *testing.T, f *fake) deps {
 	p := newPcapFile(t)
 	p.call()
@@ -99,14 +99,15 @@ func m01Deps(t *testing.T, f *fake) deps {
 				return syscall.Kill(pid, syscall.SIGINT)
 			},
 		},
-		waitCallEnd: func(context.Context, string, netip.AddrPort, time.Duration) error {
+		waitCallEnd: func(context.Context, string, netip.AddrPort, time.Duration) (time.Time, error) {
 			f.event("call ended")
-			return nil
+			return time.Now(), nil
 		},
 		maxContainers: 8,
 		logWait:       time.Second,
 		uaWait:        time.Second,
 		now:           time.Now,
+		sleep:         func(time.Duration) { f.event("sleep") },
 	}
 }
 
@@ -145,7 +146,7 @@ func TestRunM01Order(t *testing.T) {
 		run("ua-a "), "exec dravoip-g0a-ua-a grep", "call ended",
 		"exec dravoip-g0a-ua-a sh -c printf", "wait dravoip-g0a-ua-a",
 		"exec dravoip-g0a-ua-b sh -c printf", "wait dravoip-g0a-ua-b",
-		"capture stop", "rm -f", "network rm dravoip-g0a")
+		"sleep", "capture stop", "rm -f", "network rm dravoip-g0a")
 	for _, call := range c {
 		if strings.HasPrefix(call, "run ") && !strings.Contains(call, " --label io.dravoip.run=r1 --label io.dravoip.tool=g0run ") {
 			t.Errorf("run without the run labels: %s", call)
@@ -271,10 +272,10 @@ func TestRunM01Canceled(t *testing.T) {
 	f := m01Host(t)
 	d := m01Deps(t, f)
 	ctx, cancel := context.WithCancel(t.Context())
-	d.waitCallEnd = func(ctx context.Context, _ string, _ netip.AddrPort, _ time.Duration) error {
+	d.waitCallEnd = func(ctx context.Context, _ string, _ netip.AddrPort, _ time.Duration) (time.Time, error) {
 		cancel()
 		<-ctx.Done()
-		return ctx.Err()
+		return time.Time{}, ctx.Err()
 	}
 	if err := runM01(ctx, d, runDir(t), "r1", m01); err == nil {
 		t.Fatal("no error after the context was canceled")

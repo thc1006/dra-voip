@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,6 +103,43 @@ func TestDownOrder(t *testing.T) {
 	} {
 		if b, err := os.ReadFile(filepath.Join(s.dir, name)); err != nil || string(b) != want {
 			t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+		}
+	}
+}
+
+func TestDownWaitsAfterCallEnd(t *testing.T) {
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		callEnd time.Time
+		want    []time.Duration
+	}{
+		{"just ended", now.Add(-300 * time.Millisecond), []time.Duration{700 * time.Millisecond}},
+		{"ended a while ago", now.Add(-900 * time.Millisecond), []time.Duration{100 * time.Millisecond}},
+		{"ended long ago", now.Add(-2 * time.Second), nil},
+		{"did not end", time.Time{}, nil},
+	} {
+		f := downHost(t)
+		s := downSession(t, f)
+		var slept []time.Duration
+		s.now, s.callEnd = func() time.Time { return now }, tc.callEnd
+		s.sleep = func(d time.Duration) {
+			f.event("sleep")
+			slept = append(slept, d)
+		}
+		if err := down(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(slept, tc.want) {
+			t.Errorf("%s: slept %v, want %v", tc.name, slept, tc.want)
+		}
+		if tc.want != nil && index(t, f.calls(), "sleep") > index(t, f.calls(), "capture stop") {
+			t.Errorf("%s: slept after the capture stopped: %q", tc.name, f.calls())
+		}
+		b, _ := os.ReadFile(filepath.Join(s.dir, "g0run.log"))
+		logged := tc.want != nil && strings.Contains(string(b), fmt.Sprintf(" waiting %v after the BYE response before stopping the capture\n", tc.want[0]))
+		if logged != (tc.want != nil) || (tc.want == nil && strings.Contains(string(b), " waiting ")) {
+			t.Errorf("%s: g0run.log:\n%s", tc.name, b)
 		}
 	}
 }

@@ -36,6 +36,14 @@ import (
 // by then, so every fake installs its trap before it.
 const listening = `echo "tcpdump: listening on fake0, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;`
 
+func TestTcpdumpImmediateMode(t *testing.T) {
+	args := DefaultTcpdump().Command("podman4").Args
+	script := args[slices.Index(args, "-c")+1]
+	if i := strings.Index(script, " --immediate-mode "); i < 0 || i > strings.Index(script, " -w -") {
+		t.Errorf("tcpdump command %q, want --immediate-mode before -w -", script)
+	}
+}
+
 // fakeTcpdump runs script with sh in place of tcpdump; the bridge is $1 and
 // args follow from $2, so paths never become shell text.
 func fakeTcpdump(script string, args ...string) Tcpdump {

@@ -121,7 +121,7 @@ func TestWaitCallEndBye(t *testing.T) {
 	p := newPcapFile(t)
 	p.call()
 	p.byeOK()
-	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
 		t.Error(err)
 	}
 }
@@ -140,12 +140,13 @@ func TestWaitCallEndThisBye(t *testing.T) {
 	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", ""))
 	p.udp(sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c2", "ua-a", ""))
 	p.udp(sipKam, sipA, sipMsg("SIP/2.0 488 Not Acceptable Here", "5 INVITE", "c1", "ua-a", ""))
-	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 300*time.Millisecond), "no 200 for the BYE")
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, 300*time.Millisecond)
+	wantErr(t, err, "no 200 for the BYE")
 
 	// The BYE is retransmitted, then answered.
 	p.udp(sipA, sipKam, sipMsg(bye, "2 BYE", "c1", "ua-a", ""))
 	p.byeOK()
-	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
 		t.Error(err)
 	}
 }
@@ -155,16 +156,37 @@ func TestWaitCallEndRejected(t *testing.T) {
 	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
 	p.udp(sipKam, sipA, sipMsg("SIP/2.0 403 No Media Set", "1 INVITE", "c1", "ua-a", ""))
 	start := time.Now()
-	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second), "403")
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second)
+	wantErr(t, err, "403")
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("took %v, want it before the timeout", d)
+	}
+}
+
+func TestWaitCallEndTime(t *testing.T) {
+	p := newPcapFile(t)
+	t0 := p.at
+	p.call()
+	p.at = t0.Add(5*time.Second - 20*time.Millisecond) // the next frame is 20 ms later
+	p.byeOK()
+	end, err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second)
+	if want := t0.Add(5 * time.Second); err != nil || !end.Equal(want) {
+		t.Errorf("WaitCallEnd = %v, %v; want %v", end, err, want)
+	}
+
+	p = newPcapFile(t)
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 403 No Media Set", "1 INVITE", "c1", "ua-a", ""))
+	if end, err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err == nil || !end.IsZero() {
+		t.Errorf("WaitCallEnd = %v, %v after a 403; want the zero time and an error", end, err)
 	}
 }
 
 func TestWaitCallEndTimeout(t *testing.T) {
 	p := newPcapFile(t)
 	p.call()
-	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 300*time.Millisecond), "no 200 for the BYE")
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, 300*time.Millisecond)
+	wantErr(t, err, "no 200 for the BYE")
 }
 
 func TestWaitCallEndGrowing(t *testing.T) {
@@ -174,7 +196,7 @@ func TestWaitCallEndGrowing(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		p.byeOK()
 	}()
-	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
 		t.Error(err)
 	}
 }
@@ -196,7 +218,10 @@ func TestWaitCallEndReadsOnce(t *testing.T) {
 	}
 	p.call()
 	done := make(chan error)
-	go func() { done <- WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second) }()
+	go func() {
+		_, err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second)
+		done <- err
+	}()
 	time.Sleep(500 * time.Millisecond)
 	p.byeOK()
 	if err := <-done; err != nil {

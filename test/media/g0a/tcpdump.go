@@ -54,8 +54,10 @@ func DefaultTcpdump() Tcpdump {
 	return Tcpdump{
 		Command: func(bridge string) *exec.Cmd {
 			// No -p: the bridge hands us forwarded unicast only in promiscuous mode.
+			// --immediate-mode: otherwise packets still in the kernel's buffer
+			// block at SIGINT are neither written nor counted as dropped.
 			return exec.Command("podman", "unshare", "--rootless-netns", "sh", "-c",
-				`echo "pid $$" >&2; exec tcpdump -i "$1" -s 0 -U -w -`, "sh", bridge)
+				`echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -s 0 -U -w -`, "sh", bridge)
 		},
 		Interrupt: podmanKill("podman", captureWait),
 	}
