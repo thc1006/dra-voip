@@ -96,3 +96,45 @@ func (l Lab) Names() []string {
 func (l Lab) StealHosts() []string {
 	return append([]string{"lab-host"}, l.Names()...)
 }
+
+// Names of lab objects on the host and in the cluster. A libvirt network
+// and its Linux bridge are named apart, one to one.
+const (
+	DomainPrefix = "dravoip-lab-"
+	MgmtNetwork  = DomainPrefix + "mgmt"
+	MediaNetwork = DomainPrefix + "media"
+	MgmtBridge   = "lab-mgmt"
+	MediaBridge  = "lab-media"
+	ImageDir     = "/var/lib/libvirt/images/dravoip-lab"
+	SnapshotName = "dravoip-base"
+	Namespace    = "dravoip-g0b"
+	MetadataNS   = "https://github.com/thc1006/dra-voip/lab"
+)
+
+// DomainName returns the libvirt domain name of VM vm.
+func DomainName(vm string) string { return DomainPrefix + vm }
+
+// MgmtTap returns the name of VM vm's tap on lab-mgmt.
+func MgmtTap(vm string) string { return "lg-" + vm }
+
+// MediaTap returns the name of VM vm's tap on lab-media.
+func MediaTap(vm string) string { return "lm-" + vm }
+
+// MgmtMAC returns v's MAC on lab-mgmt: the QEMU prefix, 4e (78) and the
+// last byte of v.Mgmt. It returns "" without an IPv4 address.
+func MgmtMAC(v VM) string { return mac(0x4e, v.Mgmt) }
+
+// MediaMAC is MgmtMAC for lab-media, 4d (77), and v.Media[0].
+func MediaMAC(v VM) string {
+	if len(v.Media) == 0 {
+		return ""
+	}
+	return mac(0x4d, v.Media[0])
+}
+
+func mac(net byte, a netip.Addr) string {
+	if !a.Is4() {
+		return ""
+	}
+	return fmt.Sprintf("52:54:00:%02x:00:%02x", net, a.As4()[3])
+}

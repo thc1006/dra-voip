@@ -89,3 +89,38 @@ func TestMachineSets(t *testing.T) {
 		t.Errorf("StealHosts() after a caller's change = %q", again)
 	}
 }
+
+func TestNames(t *testing.T) {
+	ua1, err := G0b().VM("ua-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ got, want string }{
+		{DomainName("worker-a"), "dravoip-lab-worker-a"},
+		{DomainPrefix, "dravoip-lab-"},
+		{MgmtTap("worker-a"), "lg-worker-a"},
+		{MediaTap("worker-a"), "lm-worker-a"},
+		{MgmtMAC(ua1), "52:54:00:4e:00:15"},
+		{MediaMAC(ua1), "52:54:00:4d:00:15"},
+		{MgmtNetwork, "dravoip-lab-mgmt"},
+		{MediaNetwork, "dravoip-lab-media"},
+		{MgmtBridge, "lab-mgmt"},
+		{MediaBridge, "lab-media"},
+		{ImageDir, "/var/lib/libvirt/images/dravoip-lab"},
+		{SnapshotName, "dravoip-base"},
+		{Namespace, "dravoip-g0b"},
+		{MetadataNS, "https://github.com/thc1006/dra-voip/lab"},
+	} {
+		if c.got != c.want {
+			t.Errorf("got %q, want %q", c.got, c.want)
+		}
+	}
+	for _, v := range G0b().VMs {
+		if m := MgmtMAC(v); m[len(m)-2:] != fmt.Sprintf("%02x", v.Mgmt.As4()[3]) {
+			t.Errorf("%s lab-mgmt MAC %s, address %v", v.Name, m, v.Mgmt)
+		}
+		if m := MediaMAC(v); m[len(m)-2:] != fmt.Sprintf("%02x", v.Media[0].As4()[3]) {
+			t.Errorf("%s lab-media MAC %s, address %v", v.Name, m, v.Media[0])
+		}
+	}
+}
