@@ -17,6 +17,7 @@ limitations under the License.
 package runjson
 
 import (
+	"bytes"
 	"reflect"
 	"strings"
 	"testing"
@@ -246,6 +247,7 @@ func TestOneResultBlock(t *testing.T) {
 	})
 	checkChanges(t, "g0a-baseline", []change{
 		{"baseline without outcome", func(r *Run) { r.Outcome = nil }, "outcome", "required"},
+		{"baseline with smoke", func(r *Run) { r.Smoke = []SmokeCheck{{Name: "run", OK: true}} }, "smoke", "only"},
 	})
 }
 
@@ -264,5 +266,63 @@ func TestOutcome(t *testing.T) {
 	})
 	checkChanges(t, "g0a-baseline", []change{
 		{"declared reasons on negative", func(r *Run) { r.Outcome.DeclaredReasons = []Reason{other} }, "outcome.declaredReasons", "only"},
+	})
+}
+
+// toCalibration turns the smoke fixture into a valid calibration run.
+func toCalibration(r *Run) {
+	r.Purpose, r.Smoke, r.Calibration = "calibration", nil, &Calibration{Included: true}
+}
+
+func TestCalibration(t *testing.T) {
+	excluded := Reason("content/leak: tone of ua-a heard at ua-c")
+	checkChanges(t, "g0a-smoke", []change{
+		{"included", toCalibration, "", ""},
+		{"excluded", func(r *Run) { toCalibration(r); *r.Calibration = Calibration{false, excluded} }, "", ""},
+		{"excluded without reason", func(r *Run) { toCalibration(r); r.Calibration.Included = false }, "calibration.excludedReason", "required"},
+		{"included with reason", func(r *Run) { toCalibration(r); r.Calibration.ExcludedReason = excluded }, "calibration.excludedReason", "included"},
+		{"without calibration", func(r *Run) { toCalibration(r); r.Calibration = nil }, "calibration", "required"},
+	})
+}
+
+func TestSmokeRunFirst(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"not run", func(r *Run) { r.Smoke[0].Name = "pjsua exit" }, "smoke[0].name", "run"},
+		{"empty", func(r *Run) { r.Smoke = []SmokeCheck{} }, "smoke", "required"},
+	})
+}
+
+func TestSmokeNoPass(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"verdict", func(r *Run) { r.Verdict = &Verdict{Value: "PASS"} }, "verdict", "only"},
+		{"failed without error", func(r *Run) { r.Smoke[0].OK = false }, "smoke[0].error", "required"},
+		{"same name twice", func(r *Run) { r.Smoke = append(r.Smoke, r.Smoke[1]) }, "smoke[2].name", "twice"},
+	})
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte(`"ok": true,`), nil, 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "smoke[0].ok: missing") {
+		t.Errorf("without ok: err = %v", err)
+	}
+}
+
+func TestNotStartedByPurpose(t *testing.T) {
+	ns := []Reason{"precondition/bridge-netfilter: bridge-nf-call-iptables is 1"}
+	checkChanges(t, "kind-formal", []change{
+		{"formal FAIL", func(r *Run) { r.NotStarted = ns }, "verdict.value", "BLOCKED"},
+		{"formal BLOCKED", func(r *Run) { r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", ns} }, "", ""},
+		{"formal BLOCKED without the reason", func(r *Run) {
+			r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", []Reason{"precondition/clocksource: tsc"}}
+		}, "verdict.reasons", string(ns[0])},
+		{"formal BLOCKED with the reason reworded", func(r *Run) {
+			r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", []Reason{"precondition/bridge-netfilter: was 1"}}
+		}, "verdict.reasons", string(ns[0])},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"baseline holds", func(r *Run) { r.NotStarted = ns }, "outcome.holds", "notStarted"},
+		{"baseline notCounted", func(r *Run) {
+			r.NotStarted, r.Outcome.Holds, r.Outcome.Reasons = ns, false, ns
+		}, "outcome.notCounted", "notStarted"},
+	})
+	checkChanges(t, "g0a-smoke", []change{
+		{"calibration included", func(r *Run) { toCalibration(r); r.NotStarted = ns }, "calibration.included", "notStarted"},
 	})
 }

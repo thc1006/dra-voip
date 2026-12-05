@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "caseID": "M20",
+  "variant": "port-block",
+  "runID": "20261204T150000Z-2c4d",
+  "attempt": 1,
+  "purpose": "calibration",
+  "environment": "g0a-podman",
+  "start": "2026-12-04T15:00:00.25Z",
+  "end": "2026-12-04T15:01:10.75Z",
+  "calibration": {
+    "included": false,
+    "excludedReason": "content/leak: the tone of ua-a was heard at ua-b while the port was blocked"
+  }
+}

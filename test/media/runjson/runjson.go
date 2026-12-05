@@ -96,6 +96,21 @@ type Outcome struct {
 	NotCounted []Reason `json:"notCounted,omitempty"`
 }
 
+// Calibration says whether a calibration run counts toward the
+// thresholds.
+type Calibration struct {
+	Included       bool   `json:"included"`
+	ExcludedReason Reason `json:"excludedReason,omitempty"`
+}
+
+// SmokeCheck is one check of a smoke run.
+type SmokeCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+	Error  string `json:"error,omitempty"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -112,10 +127,13 @@ type Run struct {
 	// NotStarted has one reason per pre-run check that failed.
 	NotStarted []Reason `json:"notStarted,omitempty"`
 
-	// Verdict is set only for formal runs, Outcome only for baseline and
-	// robustness runs.
-	Verdict *Verdict `json:"verdict,omitempty"`
-	Outcome *Outcome `json:"outcome,omitempty"`
+	// Exactly one result fits each purpose: Verdict for formal runs,
+	// Outcome for baseline and robustness runs, Calibration and Smoke for
+	// their own. Smoke starts with the check called run.
+	Verdict     *Verdict     `json:"verdict,omitempty"`
+	Outcome     *Outcome     `json:"outcome,omitempty"`
+	Calibration *Calibration `json:"calibration,omitempty"`
+	Smoke       []SmokeCheck `json:"smoke,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

@@ -6,5 +6,18 @@
   "purpose": "smoke",
   "environment": "g0a-podman",
   "start": "2026-12-04T14:30:00.123456789Z",
-  "end": "2026-12-04T14:31:05.5Z"
+  "end": "2026-12-04T14:31:05.5Z",
+  "smoke": [
+    {
+      "name": "run",
+      "ok": true,
+      "detail": "1 call, 2 recordings"
+    },
+    {
+      "name": "ua-b pjsua destroyed",
+      "ok": false,
+      "detail": "",
+      "error": "pjsua.log has no PJSUA destroyed"
+    }
+  ]
 }

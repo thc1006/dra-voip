@@ -177,6 +177,13 @@ func setOf[T any, K comparable](list []T, key func(T) K) map[K]bool {
 	return set
 }
 
+// dup reports whether k is in seen already, and adds it.
+func dup[K comparable](seen map[K]bool, k K) bool {
+	was := seen[k]
+	seen[k] = true
+	return was
+}
+
 // reasonKey returns the category and item of r, without its text.
 func reasonKey(r Reason) string {
 	key, _, _ := strings.Cut(string(r), ":")
@@ -192,6 +199,8 @@ func (c *checker) results(r *Run) {
 	}{
 		{"verdict", r.Verdict != nil, []Purpose{"formal"}},
 		{"outcome", r.Outcome != nil, []Purpose{"baseline", "robustness"}},
+		{"calibration", r.Calibration != nil, []Purpose{"calibration"}},
+		{"smoke", len(r.Smoke) > 0, []Purpose{"smoke"}},
 	} {
 		switch want := slices.Contains(b.purposes, r.Purpose); {
 		case want && !b.set:
@@ -223,6 +232,17 @@ func (c *checker) results(r *Run) {
 		if v.Value != "PASS" && len(v.Reasons) == 0 {
 			c.add("verdict.reasons", "%s needs at least one reason", v.Value)
 		}
+		if len(r.NotStarted) > 0 {
+			if v.Value != "BLOCKED" {
+				c.add("verdict.value", "is %s, but a run that did not start is BLOCKED", v.Value)
+			}
+			given := setOf(v.Reasons, func(n Reason) Reason { return n })
+			for _, n := range r.NotStarted {
+				if !given[n] {
+					c.add("verdict.reasons", "lacks %q from notStarted", n)
+				}
+			}
+		}
 	}
 	if o := r.Outcome; o != nil {
 		voidable := o.Declared == "void" || o.Declared == "injection-invalid"
@@ -245,6 +265,36 @@ func (c *checker) results(r *Run) {
 		}
 		if o.Holds && len(o.NotCounted) > 0 {
 			c.add("outcome.holds", "is true, but notCounted is not empty")
+		}
+		if len(r.NotStarted) > 0 {
+			if o.Holds {
+				c.add("outcome.holds", "is true for a run that did not start (notStarted)")
+			}
+			if !slices.Equal(o.NotCounted, r.NotStarted) {
+				c.add("outcome.notCounted", "must equal notStarted")
+			}
+		}
+	}
+	if cal := r.Calibration; cal != nil {
+		switch {
+		case !cal.Included && cal.ExcludedReason == "":
+			c.add("calibration.excludedReason", "is required when the run is not included")
+		case cal.Included && cal.ExcludedReason != "":
+			c.add("calibration.excludedReason", "is set, but the run is included")
+		case cal.Included && len(r.NotStarted) > 0:
+			c.add("calibration.included", "is true for a run that did not start (notStarted)")
+		}
+	}
+	if r.Purpose == "smoke" && len(r.Smoke) > 0 && r.Smoke[0].Name != "run" {
+		c.add("smoke[0].name", "is %q, want run", r.Smoke[0].Name)
+	}
+	names := map[string]bool{}
+	for i, s := range r.Smoke {
+		if dup(names, s.Name) {
+			c.add(join(index("smoke", i), "name"), "%s is listed twice", s.Name)
+		}
+		if !s.OK && s.Error == "" {
+			c.add(join(index("smoke", i), "error"), "is required when ok is false")
 		}
 	}
 }
