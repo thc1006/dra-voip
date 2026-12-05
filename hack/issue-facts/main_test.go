@@ -27,14 +27,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-const testdata = "../../test/media/runjson/testdata/"
+const (
+	testdata   = "../../test/media/runjson/testdata/"
+	acceptance = "../../docs/acceptance.md"
+)
 
-// failing writes lab-formal with verdict v and returns its path.
-func failing(t *testing.T, v runjson.Verdict) string {
+// failing writes lab-formal with verdict v, changed by mod if not nil, and returns its path.
+func failing(t *testing.T, v runjson.Verdict, mod func(r *runjson.Run)) string {
 	t.Helper()
 	data, err := os.ReadFile(testdata + "lab-formal.json")
 	if err != nil {
@@ -45,6 +49,9 @@ func failing(t *testing.T, v runjson.Verdict) string {
 		t.Fatal(err)
 	}
 	*r.Verdict = v
+	if mod != nil {
+		mod(&r)
+	}
 	var b bytes.Buffer
 	path := filepath.Join(t.TempDir(), "run.json")
 	if err := errors.Join(r.Encode(&b), os.WriteFile(path, b.Bytes(), 0o644)); err != nil {
@@ -57,7 +64,7 @@ var reasons = []runjson.Reason{"content/sdp: relay-2 is in the SDP of ua-b"}
 
 func draft(t *testing.T, in string, flags ...string) string {
 	t.Helper()
-	path, err := run(append(append([]string{"-out", t.TempDir()}, flags...), in))
+	path, err := run(append(append([]string{"-out", t.TempDir(), "-acceptance", acceptance}, flags...), in))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,9 +85,9 @@ func wantAll(t *testing.T, got string, want ...string) {
 }
 
 func TestFormalFacts(t *testing.T) {
-	got := draft(t, failing(t, runjson.Verdict{Value: "FAIL", Cause: "upstream", Reasons: reasons}))
+	got := draft(t, failing(t, runjson.Verdict{Value: "FAIL", Cause: "upstream", Reasons: reasons}, nil))
 	wantAll(t, got,
-		"### Case\n\nM01\n", "### Verdict\n\nFAIL\n", "### Cause\n\nUpstream\n",
+		"### Case\n\nM01\n", "### Stage\n\nG2\n", "### Verdict\n\nFAIL\n", "### Cause\n\nUpstream\n",
 		"Run 20261210T080000Z-9c0d, attempt 3, started 2026-12-10T08:00:00.1Z",
 		"- content/sdp: relay-2 is in the SDP of ua-b\n",
 		"Environment: lab\n", "Lab commit ", "Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3\n",
@@ -175,7 +182,7 @@ func TestRefuses(t *testing.T) {
 		env:                            "recorded as INVALID",
 	} {
 		dir := t.TempDir()
-		if _, err := run([]string{"-out", dir, in}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := run([]string{"-out", dir, "-acceptance", acceptance, in}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v", in, err)
 		}
 		if names, _ := os.ReadDir(dir); len(names) > 0 {
@@ -186,21 +193,21 @@ func TestRefuses(t *testing.T) {
 
 func TestOutFlag(t *testing.T) {
 	dir := t.TempDir()
-	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons})
-	if _, err := run([]string{in}); err == nil || !strings.Contains(err.Error(), "-out") {
+	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)
+	if _, err := run([]string{"-acceptance", acceptance, in}); err == nil || !strings.Contains(err.Error(), "-out") {
 		t.Errorf("no -out: err = %v", err)
 	}
-	if _, err := run([]string{"-out", filepath.Join(dir, "missing"), in}); err == nil {
+	if _, err := run([]string{"-out", filepath.Join(dir, "missing"), "-acceptance", acceptance, in}); err == nil {
 		t.Error("missing -out directory: no error")
 	}
-	path, err := run([]string{"-out", dir, in})
+	path, err := run([]string{"-out", dir, "-acceptance", acceptance, in})
 	if err != nil || filepath.Base(path) != "M01-20261210T080000Z-9c0d.md" {
 		t.Fatalf("path %q, err %v", path, err)
 	}
 	if err := os.WriteFile(path, []byte("edited"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run([]string{"-out", dir, in}); err == nil {
+	if _, err := run([]string{"-out", dir, "-acceptance", acceptance, in}); err == nil {
 		t.Error("existing file: no error")
 	}
 	if b, _ := os.ReadFile(path); string(b) != "edited" {
@@ -215,6 +222,81 @@ func TestNoNetwork(t *testing.T) {
 	}
 	if deps := strings.Fields(string(out)); len(deps) < 10 || slices.Contains(deps, "net/http") {
 		t.Errorf("deps: %v", deps)
+	}
+}
+
+func TestFirstFailure(t *testing.T) {
+	fail := runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}
+	in := failing(t, fail, nil)
+	wantAll(t, draft(t, in), "### Failing since\n\nTest commit `", ", run 20261210T080000Z-9c0d on 2026-12-10, first seen in this run.\n")
+	older := failing(t, fail, func(r *runjson.Run) {
+		r.RunID, r.Commits.Test = "20261207T080000Z-0aa1", runjson.Commit(strings.Repeat("c", 64))
+		r.Start, r.End, r.Reruns = r.Start.AddDate(0, 0, -3), r.End.AddDate(0, 0, -3), nil
+		bn := &r.Lab.BridgeNetfilter
+		bn.Before.At, bn.After.At = bn.Before.At.AddDate(0, 0, -3), bn.After.At.AddDate(0, 0, -3)
+	})
+	want := "Test commit `" + strings.Repeat("c", 64) + "`, run 20261207T080000Z-0aa1 on 2026-12-07.\n"
+	wantAll(t, draft(t, in, "-first", older), want)
+	dir := t.TempDir()
+	if _, err := run([]string{"-out", dir, "-acceptance", acceptance, "-first", testdata + "kind-formal.json", in}); err == nil || !strings.Contains(err.Error(), "D01") {
+		t.Errorf("-first of another case: err = %v", err)
+	}
+	if _, err := run([]string{"-out", dir, "-acceptance", acceptance, "-first", testdata + "lab-formal.json", in}); err == nil || !strings.Contains(err.Error(), "PASS") {
+		t.Errorf("-first of a run that passed: err = %v", err)
+	}
+	if names, _ := os.ReadDir(dir); len(names) > 0 {
+		t.Errorf("wrote %v", names)
+	}
+}
+
+func TestCheckFirst(t *testing.T) {
+	r := runjson.Run{CaseID: "M01", Purpose: "formal", Environment: "lab", Start: time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)}
+	verdict := func(v runjson.VerdictValue) func(f *runjson.Run) {
+		return func(f *runjson.Run) { f.Verdict = &runjson.Verdict{Value: v} }
+	}
+	for _, tc := range []struct {
+		mod  func(f *runjson.Run)
+		want string
+	}{
+		{func(f *runjson.Run) {}, ""},
+		{verdict("INVALID"), ""},
+		{verdict("PASS"), "PASS"},
+		{verdict("BLOCKED"), "BLOCKED"},
+		{func(f *runjson.Run) { f.Purpose = "smoke" }, "smoke"},
+		{func(f *runjson.Run) { f.CaseID = "M02" }, "M02"},
+		{func(f *runjson.Run) { f.Environment = "kind" }, "kind"},
+		{func(f *runjson.Run) { f.Start = r.Start }, "not before"},
+	} {
+		first := r
+		first.Start, first.Verdict = r.Start.Add(-time.Hour), &runjson.Verdict{Value: "FAIL"}
+		tc.mod(&first)
+		if err := checkFirst(r, first); (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("want %q: err = %v", tc.want, err)
+		}
+	}
+}
+
+func TestStage(t *testing.T) {
+	wantAll(t, draft(t, testdata+"kind-formal.json"), "### Stage\n\nG1\n")
+	for id, want := range map[string]string{"D11-G1": "G1", "D11": "G2", "M09-P2": "G4"} {
+		if got, err := stageOf(acceptance, id); got != want || err != nil {
+			t.Errorf("stage of %s: %q, %v; want %s", id, got, err, want)
+		}
+	}
+	table := filepath.Join(t.TempDir(), "acceptance.md")
+	if err := os.WriteFile(table, []byte("| Case | Stage |\n|---|---|\n| D01 | G1 |\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)
+	dir := t.TempDir()
+	if _, err := run([]string{"-out", dir, "-acceptance", table, in}); err == nil || !strings.Contains(err.Error(), "M01") {
+		t.Errorf("unknown case: err = %v", err)
+	}
+	if _, err := run([]string{"-out", dir, in}); err == nil || !strings.Contains(err.Error(), "-acceptance") {
+		t.Errorf("no -acceptance: err = %v", err)
+	}
+	if names, _ := os.ReadDir(dir); len(names) > 0 {
+		t.Errorf("wrote %v", names)
 	}
 }
 
@@ -243,21 +325,21 @@ func (f faulty) Close() error {
 func TestFailedDraftIsRemoved(t *testing.T) {
 	create := openDraft
 	t.Cleanup(func() { openDraft = create })
-	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons})
+	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)
 	for failWrite, want := range map[bool]string{true: "no space left", false: "input/output error"} {
 		openDraft = func(path string) (io.WriteCloser, error) {
 			f, err := create(path)
 			return faulty{f, failWrite}, err
 		}
 		dir := t.TempDir()
-		if _, err := run([]string{"-out", dir, in}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := run([]string{"-out", dir, "-acceptance", acceptance, in}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want %q: err = %v", want, err)
 		}
 		if names, _ := os.ReadDir(dir); len(names) > 0 {
 			t.Errorf("want %q: left %v", want, names)
 		}
 		openDraft = create
-		if _, err := run([]string{"-out", dir, in}); err != nil {
+		if _, err := run([]string{"-out", dir, "-acceptance", acceptance, in}); err != nil {
 			t.Errorf("next attempt: %v", err)
 		}
 	}

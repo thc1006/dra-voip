@@ -18,9 +18,11 @@ limitations under the License.
 // issue from the run.json of a formal run whose verdict is FAIL or INVALID.
 // People write the rest.
 //
-// Usage: issue-facts -out DIR RUN.JSON
+// Usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON
 //
-// It writes DIR/<caseID>-<runID>.md and never overwrites one.
+// It writes DIR/<caseID>-<runID>.md and never overwrites one. The stage
+// comes from the table in docs/acceptance.md. FIRST.json is the first run
+// of the case that did not pass, if it was not this one.
 package main
 
 import (
@@ -35,6 +37,8 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+const usage = "usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON"
 
 // openDraft creates the draft and never overwrites one. A test replaces it
 // to make the write or the close fail.
@@ -57,20 +61,17 @@ func run(args []string) (string, error) {
 	fs := flag.NewFlagSet("issue-facts", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	out := fs.String("out", "", "existing directory to write the draft into")
+	table := fs.String("acceptance", "", "docs/acceptance.md, for the stage of the case")
+	firstPath := fs.String("first", "", "run.json of the first run that did not pass, if not this one")
 	if err := fs.Parse(args); err != nil {
 		return "", err
 	}
-	if *out == "" || fs.NArg() != 1 {
-		return "", errors.New("usage: issue-facts -out DIR RUN.JSON")
+	if *out == "" || *table == "" || fs.NArg() != 1 {
+		return "", errors.New(usage)
 	}
-	f, err := os.Open(fs.Arg(0))
+	r, err := read(fs.Arg(0))
 	if err != nil {
 		return "", err
-	}
-	r, err := runjson.Decode(f)
-	_ = f.Close() // read only
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
 	if r.Purpose != "formal" {
 		return "", fmt.Errorf("%s is a %s run; only formal runs get an issue, and G0 results go to the umbrella issue #36", fs.Arg(0), r.Purpose)
@@ -79,17 +80,60 @@ func run(args []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	first := r
+	if *firstPath != "" {
+		if first, err = read(*firstPath); err != nil {
+			return "", err
+		}
+		if err := checkFirst(r, first); err != nil {
+			return "", fmt.Errorf("%s: %w", *firstPath, err)
+		}
+	}
+	stage, err := stageOf(*table, r.CaseID)
+	if err != nil {
+		return "", err
+	}
 	path := filepath.Join(*out, fmt.Sprintf("%s-%s.md", r.CaseID, r.RunID))
 	draft, err := openDraft(path)
 	if err != nil {
 		return "", err
 	}
-	_, err = io.WriteString(draft, facts(r, verdict, cause))
+	_, err = io.WriteString(draft, facts(r, first, stage, verdict, cause))
 	if err = errors.Join(err, draft.Close()); err != nil {
 		// A partial draft left behind would make the next attempt fail.
 		return "", errors.Join(err, os.Remove(path))
 	}
 	return path, nil
+}
+
+func read(path string) (runjson.Run, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	defer func() { _ = f.Close() }() // read only
+	r, err := runjson.Decode(f)
+	if err != nil {
+		return runjson.Run{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return r, nil
+}
+
+// checkFirst checks that first can be the first failing run before r.
+func checkFirst(r, first runjson.Run) error {
+	switch {
+	case first.Purpose != "formal":
+		return fmt.Errorf("is a %s run, not a formal one", first.Purpose)
+	case first.Verdict.Value != "FAIL" && first.Verdict.Value != "INVALID":
+		return fmt.Errorf("has the verdict %s, so the case did not fail in it", first.Verdict.Value)
+	case first.CaseID != r.CaseID:
+		return fmt.Errorf("is a run of %s, not %s", first.CaseID, r.CaseID)
+	case first.Environment != r.Environment:
+		return fmt.Errorf("ran in %s, not %s", first.Environment, r.Environment)
+	case !first.Start.Before(r.Start):
+		return fmt.Errorf("started at %s, not before this run", first.Start.Format(time.RFC3339Nano))
+	}
+	return nil
 }
 
 // formCauses gives the Cause field of the failing-acceptance-case form for
@@ -116,15 +160,38 @@ func formFields(v runjson.Verdict) (verdict, cause string, err error) {
 	return "", "", fmt.Errorf("the verdict is %s with cause %s, which docs/acceptance.md does not have", v.Value, v.Cause)
 }
 
+// stageOf returns the stage of the case from the table in path.
+func stageOf(path, caseID string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Split(line, "|"); len(f) > 3 && strings.TrimSpace(f[1]) == caseID {
+			return strings.TrimSpace(f[2]), nil
+		}
+	}
+	return "", fmt.Errorf("%s has no row for %s", path, caseID)
+}
+
 // facts renders the fact fields under the headings of the issue form.
-func facts(r runjson.Run, verdict, cause string) string {
+// first is the first run of the case that did not pass, r itself if
+// none came before.
+func facts(r, first runjson.Run, stage, verdict, cause string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	p("<!-- Facts drafted by hack/issue-facts from run.json. Write the other fields. -->\n")
 	p("### Case\n\n%s\n", r.CaseID)
+	p("### Stage\n\n%s\n", stage)
 	p("### Verdict\n\n%s\n", verdict)
 	p("### Failing since\n")
-	p("Test commit `%s`. Run %s, attempt %d, started %s.\n", r.Commits.Test, r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
+	since := fmt.Sprintf("Test commit `%s`, run %s on %s", first.Commits.Test, first.RunID, first.Start.Format(time.DateOnly))
+	if first.RunID == r.RunID {
+		since += ", first seen in this run"
+	}
+	p("%s.\n", since)
+	p("### Evidence\n")
+	p("Run %s, attempt %d, started %s.\n", r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
 	p("### Observed result\n")
 	for _, reason := range r.Verdict.Reasons {
 		p("- %s", reason)
