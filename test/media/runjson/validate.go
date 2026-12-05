@@ -41,6 +41,7 @@ var (
 	portComponents  = []string{"rtp", "rtcp"}
 	kernelRoles     = []string{"g0a-host", "ci-runner", "lab-host", "vm"}
 	cfgReadAts      = []string{"start", "end"}
+	stopSignals     = []string{"SIGINT", "SIGTERM", "none"}
 	fileKinds       = []string{
 		// Media.
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
@@ -73,6 +74,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[FileKind]():      fileKinds,
 	reflect.TypeFor[KernelRole]():    kernelRoles,
 	reflect.TypeFor[CfgReadAt]():     cfgReadAts,
+	reflect.TypeFor[StopSignal]():    stopSignals,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -839,6 +841,7 @@ func (c *checker) captures(r *Run) {
 		c.add("captures", "is required in %s", r.Environment)
 	}
 	hosts := r.hosts()
+	needTx := r.g0a() && !r.failed("run") && !r.failed("link-stats")
 	for i, cp := range r.Captures {
 		p := index("captures", i)
 		if !hosts[cp.Host] {
@@ -880,5 +883,49 @@ func (c *checker) captures(r *Run) {
 		}
 		c.fileRef(r, join(p, "pcap"), cp.PCAP, "pcap")
 		c.fileRef(r, join(p, "stderrFile"), cp.StderrFile, "tcpdump-stderr")
+		c.captureStop(r, p, cp, needTx)
+	}
+}
+
+// captureStop checks how a capture ended. needTx says whether a capture
+// must record tx_dropped.
+func (c *checker) captureStop(r *Run, p string, cp Capture, needTx bool) {
+	if cp.Filter != "" && cp.FilterValidation == "" {
+		c.add(join(p, "filterValidation"), "is required with a filter")
+	}
+	c.fileRef(r, join(p, "filterValidation"), cp.FilterValidation, "filter-validation")
+	if !cp.ImmediateMode {
+		// Without it, up to a second of packets may never reach the file.
+		c.add(join(p, "immediateMode"), "is false, but tcpdump must run with --immediate-mode")
+	}
+	switch {
+	case cp.Stop.Signal == "none" && cp.Stop.At != nil:
+		c.add(join(p, "stop.at"), "is set, but the signal is none")
+	case cp.Stop.Signal != "none" && cp.Stop.At == nil:
+		c.add(join(p, "stop.at"), "is required when a signal was sent")
+	case cp.Stop.At != nil && cp.Stop.At.Before(cp.Start):
+		c.add(join(p, "stop.at"), "is before start")
+	case cp.Stop.At != nil && cp.Stop.At.After(cp.End):
+		c.add(join(p, "stop.at"), "is after end")
+	}
+	switch {
+	case cp.LastPacketAt == nil:
+	case cp.LastPacketAt.Before(cp.Start):
+		c.add(join(p, "lastPacketAt"), "is before start")
+	case cp.LastPacketAt.After(cp.End):
+		c.add(join(p, "lastPacketAt"), "is after end")
+	}
+	switch tx := cp.TxDropped; {
+	case tx == nil:
+		if needTx {
+			c.add(join(p, "txDropped"), "is required on the G0a bridge")
+		}
+	case !r.g0a():
+		c.add(join(p, "txDropped"), "is only for the G0a bridge")
+	default:
+		if tx.After < tx.Before {
+			c.add(join(p, "txDropped.after"), "is %d, before was %d", tx.After, tx.Before)
+		}
+		c.fileRef(r, join(p, "txDropped.stats"), tx.Stats, "link-stats")
 	}
 }

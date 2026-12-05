@@ -318,8 +318,8 @@
     },
     "Capture": {
       "type": "object", "additionalProperties": false,
-      "required": ["id", "host", "netns", "interface", "linkType", "tcpdump", "libpcap", "filter", "snaplen", "start", "end", "stderr",
-        "statsPrinted", "kernelDrops", "droppedByInterface", "pcap", "stderrFile"],
+      "required": ["id", "host", "netns", "interface", "linkType", "tcpdump", "libpcap", "filter", "snaplen", "immediateMode", "start", "end",
+        "stderr", "stop", "lastPacketAt", "tailComplete", "statsPrinted", "kernelDrops", "droppedByInterface", "pcap", "stderrFile"],
       "properties": {
         "id": {"$ref": "#/$defs/ID"},
         "host": {"$ref": "#/$defs/Name"},
@@ -331,16 +331,36 @@
         "filter": {"type": "string", "description": "Empty in G0."},
         "filterSHA256": {"$ref": "#/$defs/SHA256"},
         "snaplen": {"type": "integer"},
+        "immediateMode": {"type": "boolean"},
         "start": {"$ref": "#/$defs/Time"},
         "end": {"$ref": "#/$defs/Time"},
         "stderr": {"type": "string"},
+        "stop": {"$ref": "#/$defs/CaptureStop"},
+        "lastPacketAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "Time of the last complete record, null if none."},
+        "tailComplete": {"type": "boolean"},
         "statsPrinted": {"type": "boolean"},
         "kernelDrops": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no statistics."},
         "droppedByInterface": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no such count, which it leaves out when the count is 0."},
         "promisc": {"type": "array", "items": {"$ref": "#/$defs/PromiscSample"}},
         "pcap": {"$ref": "#/$defs/ID"},
-        "stderrFile": {"$ref": "#/$defs/ID"}
+        "stderrFile": {"$ref": "#/$defs/ID"},
+        "txDropped": {"anyOf": [{"$ref": "#/$defs/TxDropped"}, {"type": "null"}]},
+        "filterValidation": {"$ref": "#/$defs/ID"}
       }
+    },
+    "CaptureStop": {
+      "type": "object", "additionalProperties": false, "required": ["signal", "at", "exitCode"],
+      "properties": {
+        "signal": {"$ref": "#/$defs/StopSignal"},
+        "at": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "When the signal was sent, null for none."},
+        "exitCode": {"type": "integer"}
+      }
+    },
+    "StopSignal": {"enum": ["SIGINT", "SIGTERM", "none"]},
+    "TxDropped": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after", "stats"],
+      "description": "tx_dropped of the G0a bridge when the capture started and ended.",
+      "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}, "stats": {"$ref": "#/$defs/ID"}}
     },
     "PromiscSample": {
       "type": "object", "additionalProperties": false, "required": ["at", "on"],

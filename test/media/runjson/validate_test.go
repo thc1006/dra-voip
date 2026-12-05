@@ -173,9 +173,9 @@ func TestTimePattern(t *testing.T) {
 
 func TestErrorPaths(t *testing.T) {
 	r := minimal(t)
-	r.Environment, r.Attempt = "g0a", 0
+	r.RunID, r.Attempt = "run-1", 0
 	err := r.Validate()
-	wantErr(t, err, "environment", "g0a")
+	wantErr(t, err, "runID", "run-1")
 	wantErr(t, err, "attempt", "is 0")
 	if n := len(strings.Split(err.Error(), "\n")); n != 2 {
 		t.Errorf("%d errors, want 2: %v", n, err)
@@ -806,6 +806,12 @@ func TestCaptureFilter(t *testing.T) {
 		{"wrong hash", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("tcp") }, "captures[0].filterSHA256", "filter"},
 		{"filter without hash", func(r *Run) { r.Captures[0].Filter = "udp" }, "captures[0].filterSHA256", "filter"},
 		{"G0 filter", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp") }, "captures[0].filter", "G0"},
+		{"filter without validation", func(r *Run) {
+			r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp")
+		}, "captures[0].filterValidation", "required"},
+	})
+	checkChanges(t, "lab-formal", []change{
+		{"validation kind", func(r *Run) { r.Captures[0].FilterValidation = r.Captures[0].PCAP }, "captures[0].filterValidation", "want filter-validation"},
 	})
 	checkChanges(t, "g0b-baseline", []change{
 		{"G0b filter", func(r *Run) { r.Captures[0].Filter, r.Captures[0].FilterSHA256 = "udp", sum("udp") }, "captures[0].filter", "G0"},
@@ -850,7 +856,51 @@ func TestCaptureFields(t *testing.T) {
 }
 
 func TestSmokeRunFailedCaptures(t *testing.T) {
+	linkStats := func(r *Run) {
+		r.Smoke = append(r.Smoke, SmokeCheck{Name: "link-stats", Detail: "ip -s -j link failed", Error: "exit status 1"})
+	}
 	checkChanges(t, "g0a-smoke", []change{
 		{"run failed", func(r *Run) { r.Smoke[0].OK, r.Smoke[0].Error, r.Captures = false, "tcpdump did not start", nil }, "", ""},
+		{"link-stats failed", func(r *Run) { linkStats(r); r.Captures[0].TxDropped = nil }, "", ""},
+		{"run and link-stats ok", func(r *Run) { r.Captures[0].TxDropped = nil }, "captures[0].txDropped", "required"},
+		{"link-stats failed, bad txDropped", func(r *Run) { linkStats(r); r.Captures[0].TxDropped.After = -1 }, "captures[0].txDropped.after", "before"},
+	})
+}
+
+func TestCaptureStop(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"SIGKILL", func(r *Run) { r.Captures[0].Stop.Signal = "SIGKILL" }, "captures[0].stop.signal", "not one of"},
+		{"SIGINT without time", func(r *Run) { r.Captures[0].Stop.At = nil }, "captures[0].stop.at", "required"},
+		{"none with time", func(r *Run) { r.Captures[0].Stop.Signal = "none" }, "captures[0].stop.at", "none"},
+		{"none", func(r *Run) { r.Captures[0].Stop.Signal, r.Captures[0].Stop.At = "none", nil }, "", ""},
+		{"before start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start.Add(-1)) }, "captures[0].stop.at", "before start"},
+		{"at start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start) }, "", ""},
+		{"after end", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].End.Add(1)) }, "captures[0].stop.at", "after end"},
+		{"at end", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].End) }, "", ""},
+	})
+}
+
+func TestCaptureImmediateMode(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"off", func(r *Run) { r.Captures[0].ImmediateMode = false }, "captures[0].immediateMode", "--immediate-mode"},
+	})
+}
+
+func TestCaptureLastPacket(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"before start", func(r *Run) { r.Captures[0].LastPacketAt = new(r.Captures[0].Start.Add(-time.Millisecond)) }, "captures[0].lastPacketAt", "before"},
+		{"no packets", func(r *Run) { r.Captures[0].LastPacketAt = nil }, "", ""},
+		{"after end", func(r *Run) { r.Captures[0].LastPacketAt = new(r.Captures[0].End.Add(time.Millisecond)) }, "captures[0].lastPacketAt", "after end"},
+	})
+}
+
+func TestTxDropped(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"podman without", func(r *Run) { r.Captures[0].TxDropped = nil }, "captures[0].txDropped", "required"},
+		{"after below before", func(r *Run) { r.Captures[0].TxDropped.After = r.Captures[0].TxDropped.Before - 1 }, "captures[0].txDropped.after", "before"},
+		{"stats kind", func(r *Run) { r.Captures[0].TxDropped.Stats = r.Captures[0].PCAP }, "captures[0].txDropped.stats", "want link-stats"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"g0b with", func(r *Run) { r.Captures[0].TxDropped = fixture(t, "g0a-baseline").Captures[0].TxDropped }, "captures[0].txDropped", "G0a"},
 	})
 }

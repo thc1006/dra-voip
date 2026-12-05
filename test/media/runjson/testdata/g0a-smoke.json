@@ -135,6 +135,13 @@
       "path": "capture/bridge.stderr",
       "sha256": "a1ed606932ed0e19c07b233dd2785c16e821661319718dddfa9667d6e7562657",
       "bytes": 161
+    },
+    {
+      "id": "bridge-link-stats",
+      "kind": "link-stats",
+      "path": "capture/bridge-link.json",
+      "sha256": "3b06bf1f69e5e87ded779b73b0d455d78d59b30041de18c0d91eb9b1771a3dab",
+      "bytes": 4410
     }
   ],
   "uas": [
@@ -296,9 +303,17 @@
       "libpcap": "1.10.5",
       "filter": "",
       "snaplen": 262144,
+      "immediateMode": true,
       "start": "2026-12-04T14:30:00.123456789Z",
       "end": "2026-12-04T14:31:05.5Z",
       "stderr": "tcpdump: listening on podman1, link-type EN10MB, snapshot length 262144 bytes\n6012 packets captured\n6012 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-04T14:31:05.2Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-04T14:31:04Z",
+      "tailComplete": true,
       "statsPrinted": true,
       "kernelDrops": 0,
       "droppedByInterface": null,
@@ -313,7 +328,12 @@
         }
       ],
       "pcap": "bridge-pcap",
-      "stderrFile": "bridge-stderr"
+      "stderrFile": "bridge-stderr",
+      "txDropped": {
+        "before": 12,
+        "after": 12,
+        "stats": "bridge-link-stats"
+      }
     }
   ]
 }

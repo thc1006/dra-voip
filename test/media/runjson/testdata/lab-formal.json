@@ -143,6 +143,13 @@
       "path": "capture/tap-lm-ua-1.stderr",
       "sha256": "24e062fec4e9c836cbf2b89acf4e040ece67a0ec60c75b4da2e583e61ec8ab0b",
       "bytes": 161
+    },
+    {
+      "id": "tap-lm-ua-1-filter-validation",
+      "kind": "filter-validation",
+      "path": "capture/tap-lm-ua-1-filter.txt",
+      "sha256": "0e994f96b8b420214416201fe022e7b12a35217f59c0f9e4fbd5325eed991fa5",
+      "bytes": 3302
     }
   ],
   "uas": [
@@ -362,16 +369,26 @@
       "linkType": "EN10MB",
       "tcpdump": "4.99.5",
       "libpcap": "1.10.5",
-      "filter": "",
+      "filter": "udp or (ip[6:2] & 0x1fff) != 0",
+      "filterSHA256": "aca18cb0b563dd77e497079844796ff0f8072198b20668db10fca29de7382a07",
       "snaplen": 262144,
+      "immediateMode": true,
       "start": "2026-12-10T08:00:00.1Z",
       "end": "2026-12-10T08:02:00.9Z",
       "stderr": "tcpdump: listening on lm-ua-1, link-type EN10MB, snapshot length 262144 bytes\n6012 packets captured\n6012 packets received by filter\n0 packets dropped by kernel\n3 packets dropped by interface\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-10T08:02:00.6Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-10T08:01:59.4Z",
+      "tailComplete": true,
       "statsPrinted": true,
       "kernelDrops": 0,
       "droppedByInterface": 3,
       "pcap": "tap-lm-ua-1-pcap",
-      "stderrFile": "tap-lm-ua-1-stderr"
+      "stderrFile": "tap-lm-ua-1-stderr",
+      "filterValidation": "tap-lm-ua-1-filter-validation"
     }
   ]
 }

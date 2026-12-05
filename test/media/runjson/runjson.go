@@ -365,9 +365,12 @@ type PjsuaBuild struct {
 }
 
 // Capture is one tcpdump capture point. Filter is empty in G0;
-// FilterSHA256 is the hash of a filter that is set. KernelDrops is null
-// when tcpdump printed no statistics; DroppedByInterface is null when
-// tcpdump printed no such count, which it leaves out when the count is 0.
+// FilterSHA256 is the hash of a filter that is set, and FilterValidation
+// the file showing on labeled samples that it keeps the expected and the
+// unexpected paths. KernelDrops is null when tcpdump printed no
+// statistics; DroppedByInterface is null when tcpdump printed no such
+// count, which it leaves out when the count is 0. LastPacketAt is the
+// time of the last complete record of the pcap, null if it has none.
 type Capture struct {
 	ID                 ID              `json:"id"`
 	Host               Name            `json:"host"`
@@ -379,15 +382,40 @@ type Capture struct {
 	Filter             string          `json:"filter"`
 	FilterSHA256       SHA256          `json:"filterSHA256,omitempty"`
 	Snaplen            int             `json:"snaplen"`
+	ImmediateMode      bool            `json:"immediateMode"`
 	Start              time.Time       `json:"start"`
 	End                time.Time       `json:"end"`
 	Stderr             string          `json:"stderr"`
+	Stop               CaptureStop     `json:"stop"`
+	LastPacketAt       *time.Time      `json:"lastPacketAt"`
+	TailComplete       bool            `json:"tailComplete"`
 	StatsPrinted       bool            `json:"statsPrinted"`
 	KernelDrops        *int            `json:"kernelDrops"`
 	DroppedByInterface *int            `json:"droppedByInterface"`
 	Promisc            []PromiscSample `json:"promisc,omitempty"`
 	PCAP               ID              `json:"pcap"`
 	StderrFile         ID              `json:"stderrFile"`
+	TxDropped          *TxDropped      `json:"txDropped,omitempty"`
+	FilterValidation   ID              `json:"filterValidation,omitempty"`
+}
+
+// StopSignal is how a capture was stopped.
+type StopSignal string
+
+// CaptureStop is how tcpdump was stopped. At is when the signal was sent,
+// null for none.
+type CaptureStop struct {
+	Signal   StopSignal `json:"signal"`
+	At       *time.Time `json:"at"`
+	ExitCode int        `json:"exitCode"`
+}
+
+// TxDropped is tx_dropped of the G0a bridge when the capture started and
+// ended. Stats is the file of ip -s -j link output.
+type TxDropped struct {
+	Before int64 `json:"before"`
+	After  int64 `json:"after"`
+	Stats  ID    `json:"stats"`
 }
 
 // PromiscSample is whether the interface was promiscuous at a time.

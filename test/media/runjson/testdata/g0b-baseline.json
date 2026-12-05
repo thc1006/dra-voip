@@ -363,9 +363,17 @@
       "libpcap": "1.10.5",
       "filter": "",
       "snaplen": 262144,
+      "immediateMode": true,
       "start": "2026-12-05T02:00:00.000125Z",
       "end": "2026-12-05T02:01:20.5Z",
       "stderr": "tcpdump: listening on lm-ua-1, link-type EN10MB, snapshot length 262144 bytes\n6012 packets captured\n6012 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-05T02:01:20.2Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-05T02:01:19Z",
+      "tailComplete": true,
       "statsPrinted": true,
       "kernelDrops": 0,
       "droppedByInterface": null,
