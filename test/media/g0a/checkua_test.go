@@ -31,6 +31,12 @@ import (
 func uaOut(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
+	writeUAOut(t, dir, files)
+	return dir
+}
+
+func writeUAOut(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
 	base := map[string]string{
 		"exit-status": "0\n",
 		"stdout.log":  "You have 0 active call\n>>> ",
@@ -49,7 +55,6 @@ func uaOut(t *testing.T, files map[string]string) string {
 			t.Fatal(err)
 		}
 	}
-	return dir
 }
 
 // failed returns the checks that failed, by name.
