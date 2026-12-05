@@ -122,6 +122,15 @@ case $1 in
     case $4 in
       '{{.Id}}') echo "${ref#sha256:}" ;;
       *upstream.patch*) echo '<no value>' ;;
+      *upstream.version*)
+        case $FAKE_FAIL in
+          odd) printf '2.18 "a" \\b\tc\n' ;;
+          badutf8) printf '2.18 \xff\n' ;;
+          # Above U+10FFFF, which UTF-8 to UTF-8 conversion lets through.
+          badutf8high) printf '2.18 \xf4\x90\x80\x80\n' ;;
+          *) echo dra-voip.upstream.version ;;
+        esac
+        ;;
       *)
         key=${4#*\"}
         echo "${key%%\"*}"
@@ -504,6 +513,29 @@ err=$(<"$tmp/out")
 check "race: slow attempt passes" rc_is 0
 check "race: slow record keeps its image" published slow
 check "race: tag names the last image tagged" tagged slow
+
+# A label holding a quote, a backslash and a tab still gives valid JSON with
+# the same value.
+copy "$tmp/odd"
+run odd odd "$tmp/odd"
+odd_version() {
+  [[ $(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["upstream"]["version"], end="")' \
+    <"$tmp/odd/_output/images/nft-helper.json" 2>/dev/null) == $'2.18 "a" \\b\tc' ]]
+}
+check "odd label: exit 0" rc_is 0
+check "odd label: record parses with the value" odd_version
+
+# A label that is not valid UTF-8 fails the attempt instead of giving a
+# record that Python's json module refuses.
+copy "$tmp/badutf8"
+run badutf8 badutf8 "$tmp/badutf8"
+check "label not UTF-8: exit 1" rc_is 1
+check "label not UTF-8: says so" says 'is not valid UTF-8'
+check "label not UTF-8: no record" test ! -e "$tmp/badutf8/_output/images/nft-helper.json"
+copy "$tmp/badutf8high"
+run badutf8high badutf8high "$tmp/badutf8high"
+check "label above U+10FFFF: exit 1" rc_is 1
+check "label above U+10FFFF: no record" test ! -e "$tmp/badutf8high/_output/images/nft-helper.json"
 
 if ((fails)); then
   echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2

@@ -90,25 +90,48 @@ label() {
 
 # json_str VALUE prints VALUE as a JSON string, or null if it is empty.
 json_str() {
-  if [[ -z $1 || $1 == '<no value>' ]]; then echo null; else printf '"%s"' "$1"; fi
+  local LC_ALL=C s=$1 c e i
+  if [[ -z $s || $s == '<no value>' ]]; then
+    echo null
+    return
+  fi
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  # One replacement per control character, so the time is linear in the
+  # length of the value.
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    for i in {1..31} 127; do
+      printf -v c %b "\\x$(printf %x "$i")"
+      printf -v e '\\u%04x' "$i"
+      s=${s//"$c"/"$e"}
+    done
+  fi
+  printf '"%s"' "$s"
 }
 
 # record NAME ID LOG prints the build inputs of image ID. LOG is relative to
-# _output/images. Each value is read first, so a failed lookup stops the
-# script instead of printing an empty one.
+# _output/images. Each value is read first, so a failed lookup or a value that
+# is not UTF-8 stops the script instead of printing it.
 record() {
-  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch
+  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch v
   base=$(label "$2" base)
   deb=$(label "$2" apt-snapshot.debian)
   sec=$(label "$2" apt-snapshot.debian-security)
   ver=$(label "$2" upstream.version)
   commit=$(label "$2" upstream.commit)
   patch=$(label "$2" upstream.patch)
+  for v in "$base" "$deb" "$sec" "$ver" "$commit" "$patch"; do
+    # To UTF-16, which also refuses code points above U+10FFFF.
+    if ! printf '%s' "$v" | iconv -f UTF-8 -t UTF-16LE >/dev/null 2>&1; then
+      echo "$2: a label value is not valid UTF-8" >&2
+      return 1
+    fi
+  done
   cat <<EOF
 {
-  "image": "$image",
-  "imageID": "$2",
-  "buildLog": "$3",
+  "image": $(json_str "$image"),
+  "imageID": $(json_str "$2"),
+  "buildLog": $(json_str "$3"),
   "base": $(json_str "$base"),
   "aptSnapshot": {
     "debian": $(json_str "$deb"),
