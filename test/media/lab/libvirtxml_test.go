@@ -106,3 +106,16 @@ func TestNetworkXMLRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckBuildID(t *testing.T) {
+	for _, id := range []string{"b", "lab-20261206T010203Z-ab12", "a.b_c-d", strings.Repeat("x", 64)} {
+		if err := CheckBuildID(id); err != nil {
+			t.Errorf("CheckBuildID(%q): %v", id, err)
+		}
+	}
+	for _, id := range []string{"", "..", ".x", "-x", "-rf", "_x", "a/b", "a b", "a\n", strings.Repeat("x", 65)} {
+		if err := CheckBuildID(id); err == nil {
+			t.Errorf("CheckBuildID(%q) did not fail", id)
+		}
+	}
+}

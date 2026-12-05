@@ -52,6 +52,18 @@ type attr struct {
 	Mask  string `xml:"netmask,attr,omitempty"`
 }
 
+var buildIDChars = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// CheckBuildID refuses a build ID that is not 1 to 64 letters, digits, '.',
+// '_' or '-' after a letter or digit, so that it is never empty, an option
+// or a path part such as "..".
+func CheckBuildID(id string) error {
+	if !buildIDChars.MatchString(id) {
+		return fmt.Errorf("build ID %q is not 1 to 64 letters, digits, '.', '_' or '-' after a letter or digit", id)
+	}
+	return nil
+}
+
 type networkXML struct {
 	XMLName xml.Name `xml:"network"`
 	Name    string   `xml:"name"`
