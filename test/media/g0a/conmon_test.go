@@ -17,6 +17,8 @@ limitations under the License.
 package g0a
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeProc is a /proc with a process for each cmdline, by pid.
@@ -114,5 +117,42 @@ func TestCheckCleanConmon(t *testing.T) {
 	wantErr(t, err, "podman rm -f dravoip-g0a-relay-1")
 	if strings.Contains(err.Error(), "crun") {
 		t.Errorf("CheckClean offered crun for a listed container: %v", err)
+	}
+}
+
+func TestDownConmon(t *testing.T) {
+	old := conmonWait
+	conmonWait = time.Second
+	t.Cleanup(func() { conmonWait = old })
+	root := fakeProc(t, map[int][]string{
+		4242: conmonArgv("abc123", "dravoip-g0a-kamailio"),
+		4343: conmonArgv("def456", "dravoip-g0a-relay-1"),
+	})
+	useProc(t, root)
+	// relay-1's conmon exits 50 ms after its rm -f; kamailio's stays.
+	f := downHost(t).on("rm -f dravoip-g0a-relay-1", func([]string) (string, string, error) {
+		time.AfterFunc(50*time.Millisecond, func() { _ = os.RemoveAll(filepath.Join(root, "4343")) })
+		return "", "", nil
+	})
+	err := down(t.Context(), downSession(t, f))
+	wantErr(t, err, "conmon", "4242", "dravoip-g0a-kamailio", "abc123")
+	if strings.Contains(err.Error(), "4343") {
+		t.Errorf("down reported a conmon that exited: %v", err)
+	}
+
+	// The wait ends with down's context.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	start := time.Now()
+	if got := conmonGone(ctx, "dravoip-g0a-kamailio"); got == nil || time.Since(start) > 50*time.Millisecond {
+		t.Errorf("conmonGone on a done context = %v after %v", got, time.Since(start))
+	}
+
+	// A container that rm -f did not remove still owns its conmon.
+	f = downHost(t).on("rm -f dravoip-g0a-kamailio", fixed("", errors.New("rm failed")))
+	err = down(t.Context(), downSession(t, f))
+	wantErr(t, err, "rm failed")
+	if strings.Contains(err.Error(), "crun") {
+		t.Errorf("down offered crun for a container it did not remove: %v", err)
 	}
 }

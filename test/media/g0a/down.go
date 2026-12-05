@@ -139,7 +139,11 @@ func down(ctx context.Context, s *session) error {
 		out, err := s.rt.Logs(ctx, n)
 		fail(err)
 		fail(os.WriteFile(filepath.Join(s.dir, "logs", n+".log"), out, 0o644))
-		fail(s.rt.Remove(ctx, n))
+		if err := s.rt.Remove(ctx, n); err != nil {
+			fail(err)
+			continue
+		}
+		fail(conmonGone(ctx, n))
 	}
 	if s.network != "" {
 		// A create that failed may have left it, or found someone else's.
@@ -161,4 +165,24 @@ func down(ctx context.Context, s *session) error {
 		fail(fmt.Errorf("run %s left %q behind", s.runID, left))
 	}
 	return errors.Join(errs...)
+}
+
+// conmonGone waits up to conmonWait, within ctx, for the conmon of removed
+// container n to exit, and reports one that has not.
+func conmonGone(ctx context.Context, n string) error {
+	ctx, cancel := context.WithTimeout(ctx, conmonWait)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		left := orphanConmons([]string{n})
+		if len(left) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%v still runs after podman rm; end it with: %s", left[0], left[0].cleanup())
+		case <-tick.C:
+		}
+	}
 }

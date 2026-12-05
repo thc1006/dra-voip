@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 // procRoot is where orphanConmons looks for processes.
@@ -32,6 +33,9 @@ var procRoot = "/proc"
 
 // ownUID is the uid whose conmon processes count.
 var ownUID = uint32(os.Getuid())
+
+// conmonWait is how long down waits for a removed container's conmon to go.
+var conmonWait = 2 * time.Second
 
 // A conmonProc is a conmon of ours that runs a container by its name.
 type conmonProc struct {
