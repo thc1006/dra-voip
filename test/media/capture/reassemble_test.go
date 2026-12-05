@@ -246,6 +246,44 @@ func TestReassembleGiveUp(t *testing.T) {
 	}
 }
 
+// A fragment inside earlier ones is a duplicate only if they form one run,
+// as Linux keeps them: [0, 8) then [8, 16) do, [8, 16) then [0, 8) do not.
+// Past the highest end, only the run that reaches it is checked.
+func TestReassembleRuns(t *testing.T) {
+	ip32 := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOPQRSTUVWX"))
+	ip24 := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOP"))
+	at := time.Unix(1, 0)
+	type frag struct {
+		off, end int
+		mf       bool
+	}
+	for _, c := range []struct {
+		name         string
+		ip           []byte
+		frags        []frag
+		whole, drops int
+	}{
+		{"in order", ip32, []frag{{0, 8, true}, {8, 16, true}, {0, 16, true}, {16, 32, false}}, 1, 0},
+		{"reversed", ip32, []frag{{8, 16, true}, {0, 8, true}, {0, 16, true}, {16, 32, false}}, 0, 4},
+		// [8, 16) fills a gap, so [16, 32) overlaps the run [16, 24).
+		{"after a gap", ip32, []frag{{0, 8, true}, {16, 24, true}, {8, 16, true}, {16, 32, false}}, 0, 4},
+		// [0, 8) is a run of its own below the end, and [0, 16) overlaps it.
+		{"across a run below the end", ip24, []frag{{16, 24, false}, {0, 8, true}, {0, 16, true}}, 0, 3},
+		// Each run is looked at, not only the first.
+		{"across the second run", ip24, []frag{{0, 8, true}, {16, 24, false}, {8, 24, false}}, 0, 3},
+	} {
+		var pkts []pkt
+		for _, f := range c.frags {
+			pkts = append(pkts, piece(c.ip, f.off, f.end, f.mf, at))
+		}
+		got, st := readFrags(t, pkts)
+		if len(got) != c.whole || st.FragmentsDropped != c.drops {
+			t.Errorf("%s: %d datagrams, %+v", c.name, len(got), st)
+		}
+		feed(t, pkts)
+	}
+}
+
 // withIP returns a copy of the Ethernet frame p with IP id id, changed by f
 // if not nil.
 func withIP(p pkt, id uint16, f func(ip []byte)) pkt {

@@ -91,11 +91,17 @@ type fragPiece struct {
 	data []byte
 }
 
+// fragRun is [off, end) of fragments that arrived each at the highest end so
+// far, or of one that did not (inet_frag_queue_insert).
+type fragRun struct{ off, end int }
+
 type fragGroup struct {
 	header []byte // of the fragment at offset 0
 	total  int    // set by the fragment without MF; -1 until then
 	maxEnd int
 	pieces []fragPiece
+	runs   []fragRun
+	tail   int // index in runs of the run with the highest end
 	n      int // fragments seen
 	first  time.Time
 	seen   int // the peer's count at the last fragment
@@ -105,12 +111,11 @@ type fragGroup struct {
 // reassembler collects IPv4 fragments within one read. The capture stands in
 // for what the receiver got, so it gives up a datagram where Linux 6.12 does
 // (net/ipv4/ip_fragment.c), after cutting a fragment with MF to a multiple of
-// 8 bytes as Linux does: on an overlap other than a fragment inside an
-// earlier one, which is ignored whatever its bytes; on an empty fragment; on
-// a second end or data past the end; past 64 KiB; 30 s after the first
-// fragment; and when more than 64 fragments from the peer came since the
-// last one. Unlike Linux, a fragment inside two adjacent earlier ones counts
-// as an overlap, not a duplicate.
+// 8 bytes as Linux does: on an overlap other than a fragment inside one
+// earlier run (see fragRun), which is ignored whatever its bytes; on an empty
+// fragment; on a second end or data past the end; past 64 KiB; 30 s after
+// the first fragment; and when more than 64 fragments from the peer came
+// since the last one.
 type reassembler struct {
 	groups map[fragKey]*fragGroup
 	peers  map[fragKey]*fragPeer
@@ -171,15 +176,29 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 		g.total = end
 	}
 	g.maxEnd = max(g.maxEnd, end)
-	for _, q := range g.pieces {
-		qEnd := q.off + len(q.data)
-		if p.off >= q.off && end <= qEnd {
-			return nil // a duplicate; the first copy stays
-		}
-		if p.off < qEnd && q.off < end {
+	if n := len(g.runs); n == 0 || end > g.runs[g.tail].end {
+		// Past the highest end, only the last run is checked.
+		switch {
+		case n > 0 && p.off < g.runs[g.tail].end:
 			r.giveUp(k)
 			return nil
+		case n > 0 && p.off == g.runs[g.tail].end:
+			g.runs[g.tail].end = end
+		default:
+			g.runs = append(g.runs, fragRun{p.off, end})
+			g.tail = n
 		}
+	} else {
+		for _, q := range g.runs {
+			if p.off < q.end && q.off < end {
+				if p.off >= q.off && end <= q.end {
+					return nil // a duplicate; the first copy stays
+				}
+				r.giveUp(k)
+				return nil
+			}
+		}
+		g.runs = append(g.runs, fragRun{p.off, end})
 	}
 	n := len(p.data)
 	if p.off == 0 {
