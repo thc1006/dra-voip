@@ -131,6 +131,11 @@ func allowed(c SudoCall, stateDir string) error {
 	switch {
 	case n == 0:
 		return fmt.Errorf("empty command")
+	case slices.Equal(a, []string{"nft", "-f", "-"}):
+		if len(c.Stdin) == 0 {
+			return fmt.Errorf("nft -f - without input")
+		}
+		return LintTable(string(c.Stdin), labTaps())
 	case n == 5 && a[0] == "install" && a[1] == "-d" && a[2] == "-m" && a[3] == "0711" && labDir(a[4]):
 		return nil
 	case n == 4 && slices.Equal(a[:3], []string{"rm", "-f", "--"}) && labFile(a[3]) != "":
@@ -152,4 +157,13 @@ func allowed(c SudoCall, stateDir string) error {
 		}
 	}
 	return fmt.Errorf("no rule matches")
+}
+
+// labTaps are the taps the lab table may name: lm-<vm> of each VM.
+func labTaps() []string {
+	var taps []string
+	for _, vm := range G0b().Names() {
+		taps = append(taps, MediaTap(vm))
+	}
+	return taps
 }

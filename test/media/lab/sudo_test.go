@@ -17,6 +17,7 @@ limitations under the License.
 package lab
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,13 @@ const img = ImageDir
 
 // call splits a command line on spaces.
 func call(line string) SudoCall { return SudoCall{Argv: strings.Split(line, " ")} }
+
+func sudoTable() string {
+	return LabTable(TableConfig{
+		UATaps:   []Tap{{Name: "lm-ua-1", IP: netip.MustParseAddr("10.77.0.21")}, {Name: "lm-ua-2", IP: netip.MustParseAddr("10.77.0.22")}},
+		ProbeTap: "lm-worker-a",
+	})
+}
 
 func TestSudoAllowed(t *testing.T) {
 	state := t.TempDir()
@@ -59,6 +67,7 @@ func TestSudoAllowed(t *testing.T) {
 		call("tcpdump -i lab-media --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),
+		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(sudoTable())},
 	}
 	for _, c := range calls {
 		got, err := Sudo(c, state)
@@ -113,6 +122,13 @@ func TestSudoRefused(t *testing.T) {
 		call("install -d -m 0755 " + img),
 		call("install -d -m 0711 /var/lib/libvirt/images"),
 		{},
+		{Argv: []string{"nft", "-f", "-"}},
+		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte("flush ruleset\n")},
+		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(sudoTable() + "delete table inet host_firewall\n")},
+		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(sudoTable() + "table bridge other {\n}\n")},
+		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(strings.Replace(sudoTable(), "counter drop", "ct state new counter drop", 1))},
+		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(strings.ReplaceAll(sudoTable(), "lm-ua-2", "lm-other"))},
+		{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(strings.ReplaceAll(sudoTable(), "lm-ua-2", "vnet0"))},
 	}
 	for _, c := range refused {
 		if got, err := Sudo(c, state); err == nil {
