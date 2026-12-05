@@ -127,11 +127,20 @@ esac
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	out := filepath.Join(t.TempDir(), "run")
-	done := make(chan int)
+	// Buffered, and waited on with the marker: a run that returns before
+	// the marker must not leave the test waiting forever.
+	done := make(chan int, 1)
 	var stderr strings.Builder
 	go func() { done <- run([]string{"m01", "-out", out}, io.Discard, &stderr) }()
+	deadline := time.After(20 * time.Second)
 	for _, err := os.Stat(filepath.Join(bin, "podman.create")); err != nil; _, err = os.Stat(filepath.Join(bin, "podman.create")) {
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case code := <-done:
+			t.Fatalf("run returned %d before network create; stderr %q", code, stderr.String())
+		case <-deadline:
+			t.Fatal("no network create within 20s")
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	// Without a handler, this ends the test binary.
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
