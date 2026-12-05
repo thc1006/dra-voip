@@ -203,20 +203,23 @@ var flannelContainers = map[string][]string{
 }
 
 type flannelItem struct {
-	list          string
-	names, images []int
+	list                  string
+	names, images, subnet []int
 }
 
 // PatchFlannel pins the images of the flannel release manifest to the
-// references in digests, by container name. It reads only the layout of
-// the pinned manifest: list items at six spaces, their keys at eight.
-// Anything else, or a container, image or pod network other than expected,
-// is an error.
-func PatchFlannel(manifest []byte, digests map[string]string) ([]byte, error) {
+// references in digests, by container name, and makes kube-flannel use
+// interface iface. It reads only the layout of the pinned manifest: list
+// items at six spaces, their keys at eight. Anything else, or a container,
+// image, argument or pod network other than expected, is an error.
+func PatchFlannel(manifest []byte, iface string, digests map[string]string) ([]byte, error) {
+	if !ifName.MatchString(iface) {
+		return nil, fmt.Errorf("flannel interface %q is not an interface name", iface)
+	}
 	lines := strings.SplitAfter(string(manifest), "\n")
 	var items []*flannelItem
 	var cur *flannelItem
-	list, network := "", 0
+	list, subnets, network := "", 0, 0
 	for i, l := range lines {
 		body := strings.TrimSuffix(l, "\n")
 		key := ""
@@ -235,7 +238,15 @@ func PatchFlannel(manifest []byte, digests map[string]string) ([]byte, error) {
 		default:
 			list, cur = "", nil
 		}
-		if t := strings.TrimSpace(body); strings.HasPrefix(t, `"Network":`) {
+		switch t := strings.TrimSpace(body); {
+		case strings.Contains(t, "--iface"):
+			return nil, fmt.Errorf("flannel manifest line %d already sets an interface", i+1)
+		case t == "- --kube-subnet-mgr":
+			subnets++
+			if cur != nil {
+				cur.subnet = append(cur.subnet, i)
+			}
+		case strings.HasPrefix(t, `"Network":`):
 			network++
 			if t != `"Network": "10.244.0.0/16",` {
 				return nil, fmt.Errorf("flannel pod network is %s, want 10.244.0.0/16", t)
@@ -248,8 +259,8 @@ func PatchFlannel(manifest []byte, digests map[string]string) ([]byte, error) {
 			cur.images = append(cur.images, i)
 		}
 	}
-	if network != 1 {
-		return nil, fmt.Errorf("flannel manifest has %d Network lines, want one", network)
+	if subnets != 1 || network != 1 {
+		return nil, fmt.Errorf("flannel manifest has %d --kube-subnet-mgr and %d Network lines, want one each", subnets, network)
 	}
 	seen := map[string][]string{}
 	for _, it := range items {
@@ -269,6 +280,13 @@ func PatchFlannel(manifest []byte, digests map[string]string) ([]byte, error) {
 			return nil, fmt.Errorf("flannel container %s has image %s, want %s pinned by digest", name, strings.TrimSpace(img[at:]), tagged)
 		}
 		lines[it.images[0]] = img[:at] + ref + "\n"
+		if name == "kube-flannel" {
+			if len(it.subnet) != 1 {
+				return nil, errors.New("kube-flannel has no --kube-subnet-mgr argument")
+			}
+			s := lines[it.subnet[0]]
+			lines[it.subnet[0]] = s + s[:strings.Index(s, "- ")] + "- --iface=" + iface + "\n"
+		}
 	}
 	for list, want := range flannelContainers {
 		if !slices.Equal(seen[list], want) {

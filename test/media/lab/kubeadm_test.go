@@ -275,17 +275,21 @@ func flannelDigests() map[string]string {
 }
 
 func TestPatchFlannel(t *testing.T) {
-	out, err := PatchFlannel([]byte(flannelManifest), flannelDigests())
+	out, err := PatchFlannel([]byte(flannelManifest), "mgmt0", flannelDigests())
 	if err != nil {
 		t.Fatal(err)
 	}
 	v := DefaultVersions()
 	want := strings.NewReplacer(
+		"        - --kube-subnet-mgr\n", "        - --kube-subnet-mgr\n        - --iface=mgmt0\n",
 		"image: ghcr.io/flannel-io/flannel:v0.28.11\n", "image: "+v.FlannelImage+"\n",
 		"image: ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1\n", "image: "+v.FlannelCNIImage+"\n",
 	).Replace(flannelManifest)
 	if string(out) != want {
 		t.Errorf("patched manifest:\n%s\nwant\n%s", out, want)
+	}
+	if strings.Count(string(out), "--iface") != 1 {
+		t.Errorf("%d --iface lines", strings.Count(string(out), "--iface"))
 	}
 	for l := range strings.Lines(string(out)) {
 		if strings.Contains(l, "image:") && !strings.Contains(l, "@sha256:") {
@@ -296,17 +300,23 @@ func TestPatchFlannel(t *testing.T) {
 	// installCNI is the whole install-cni item.
 	installCNI := flannelManifest[strings.LastIndex(flannelManifest, "      - args:\n        - -f\n"):strings.Index(flannelManifest, "      serviceAccountName:")]
 	for name, m := range map[string]string{
-		"no install-cni":   strings.Replace(flannelManifest, "        name: install-cni\n", "", 1),
-		"fourth container": strings.Replace(flannelManifest, "      serviceAccountName:", "      - image: busybox:1\n        name: extra\n      serviceAccountName:", 1),
-		"other repository": strings.Replace(flannelManifest, "flannel-cni-plugin:v1.10.0-flannel1", "flannel:v0.28.11", 1),
-		"two images":       strings.Replace(flannelManifest, plugin, "        image: x:1\n"+plugin, 1),
-		"other network":    strings.Replace(flannelManifest, "10.244.0.0/16", "10.245.0.0/16", 1),
-		"init indented":    strings.ReplaceAll(flannelManifest, "      - args:\n        - -f", "        - args:\n          - -f"),
-		"install-cni gone": strings.Replace(flannelManifest, installCNI, "", 1),
-		"init swapped":     strings.Replace(strings.Replace(flannelManifest, installCNI, "", 1), "      initContainers:\n", "      initContainers:\n"+installCNI, 1),
+		"no install-cni":    strings.Replace(flannelManifest, "        name: install-cni\n", "", 1),
+		"fourth container":  strings.Replace(flannelManifest, "      serviceAccountName:", "      - image: busybox:1\n        name: extra\n      serviceAccountName:", 1),
+		"other repository":  strings.Replace(flannelManifest, "flannel-cni-plugin:v1.10.0-flannel1", "flannel:v0.28.11", 1),
+		"two images":        strings.Replace(flannelManifest, plugin, "        image: x:1\n"+plugin, 1),
+		"no subnet manager": strings.Replace(flannelManifest, "        - --kube-subnet-mgr\n", "", 1),
+		"two subnet mgrs":   strings.Replace(flannelManifest, "        - --kube-subnet-mgr\n", "        - --kube-subnet-mgr\n        - --kube-subnet-mgr\n", 1),
+		"other network":     strings.Replace(flannelManifest, "10.244.0.0/16", "10.245.0.0/16", 1),
+		"iface already":     strings.Replace(flannelManifest, "        - --ip-masq\n", "        - --ip-masq\n        - --iface=eth0\n", 1),
+		"init indented":     strings.ReplaceAll(flannelManifest, "      - args:\n        - -f", "        - args:\n          - -f"),
+		"install-cni gone":  strings.Replace(flannelManifest, installCNI, "", 1),
+		"init swapped":      strings.Replace(strings.Replace(flannelManifest, installCNI, "", 1), "      initContainers:\n", "      initContainers:\n"+installCNI, 1),
 	} {
-		if _, err := PatchFlannel([]byte(m), flannelDigests()); err == nil {
+		if _, err := PatchFlannel([]byte(m), "mgmt0", flannelDigests()); err == nil {
 			t.Errorf("%s did not fail", name)
 		}
+	}
+	if _, err := PatchFlannel([]byte(flannelManifest), "mgmt 0", flannelDigests()); err == nil {
+		t.Error("an interface name with a space did not fail")
 	}
 }
