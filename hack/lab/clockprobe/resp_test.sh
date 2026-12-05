@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/lab/clockprobe/resp_test.sh
+#
+# Builds resp, runs it on a UDP port of this host and checks that it drops a
+# datagram one byte short, answers a probe and a final message with its own
+# PID and the host's boot ID and t2 no later than t3, and reports the drop on
+# SIGTERM. A clock set cannot be tested here, since it needs CAP_SYS_TIME and
+# moves the clock of the whole host, so a build with -DRESP_UNIT calls
+# count_cancel directly, and resp.c must arm the timer in one place only.
+
+set -o errexit -o nounset -o pipefail
+
+dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+pid=
+cleanup() {
+  if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+fails=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  fails=$((fails + 1))
+}
+
+cc -O2 -static -Wall -Wextra -Werror -o "$tmp/resp" "$dir/resp.c"
+
+# le N V prints V as N little-endian bytes in printf escapes.
+le() {
+  local i s=
+  for ((i = 0; i < $1; i++)); do s+=$(printf '\\x%02x' $((($2 >> (8 * i)) & 255))); done
+  printf '%s' "$s"
+}
+
+# msg FILE TYPE SEQ T1 LEN writes the first LEN bytes of a message to FILE,
+# so that one write sends it as one datagram.
+msg() {
+  {
+    # shellcheck disable=SC2059 # the format is built from escapes
+    printf "$(le 4 0x44524150)$(le 4 1)$(le 4 "$2")$(le 4 0)$(le 8 "$3")$(le 8 "$4")"
+    head -c 64 /dev/zero
+  } | head -c "$5" >"$1"
+}
+
+# ask FILE: sends FILE and waits up to 1 s for an answer in $tmp/answer.
+ask() {
+  cat "$1" >&4
+  timeout 1 head -c 96 <&4 >"$tmp/answer" 2>/dev/null || true
+}
+
+# field TYPE SKIP: the integer at byte SKIP of the answer, as od -t TYPE reads
+# it; TYPE is u4 or d8.
+field() {
+  od -An -v --endian=little -t "$1" -j "$2" -N "${1:1}" "$tmp/answer" | tr -d ' '
+}
+
+# Starts resp on a random port, on another one while it exits at once, as
+# on a port in use, and waits until it answers a final message.
+msg "$tmp/ready" 2 0 0 96
+ready=
+for ((try = 0; try < 5 && !ready; try++)); do
+  port=$((20000 + RANDOM % 20000))
+  "$tmp/resp" "$port" 2>"$tmp/stderr" &
+  pid=$!
+  exec 4<>"/dev/udp/127.0.0.1/$port"
+  for ((i = 0; i < 20; i++)); do
+    ask "$tmp/ready"
+    if [[ -s $tmp/answer ]]; then
+      ready=1
+      break
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ -z $ready ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+    pid=
+  fi
+done
+if [[ -z $ready ]]; then
+  cat "$tmp/stderr" >&2
+  echo "FAIL: resp did not answer" >&2
+  exit 1
+fi
+
+msg "$tmp/short" 1 1 100 95
+ask "$tmp/short"
+[[ ! -s $tmp/answer ]] || fail "answered a datagram one byte short"
+
+boot=$(tr -d -- '-\n' </proc/sys/kernel/random/boot_id)
+for type in 1 2; do
+  msg "$tmp/msg" "$type" 7 123456789 96
+  ask "$tmp/msg"
+  if [[ $(stat -c %s "$tmp/answer") != 96 ]]; then
+    fail "type $type: no 96-byte answer"
+    continue
+  fi
+  [[ $(field u4 0) == 1146241360 && $(field u4 4) == 1 && $(field u4 8) == "$type" ]] ||
+    fail "type $type: header $(od -An -tx1 -N 16 "$tmp/answer")"
+  [[ $(field d8 16) == 7 && $(field d8 24) == 123456789 ]] || fail "type $type: seq or t1 not echoed"
+  [[ $(field d8 56) == "$pid" ]] || fail "type $type: pid $(field d8 56), want $pid"
+  # Field 22 of /proc/PID/stat is the 20th after the command name's ')'.
+  start=$(awk '{sub(/.*\) /, ""); print $20}' "/proc/$pid/stat")
+  [[ $(field d8 64) == "$start" ]] || fail "type $type: start $(field d8 64), want $start"
+  [[ $(od -An -v -t x1 -j 72 -N 16 "$tmp/answer" | tr -d ' \n') == "$boot" ]] ||
+    fail "type $type: boot ID is not the host's"
+  if ((type == 1)); then
+    t2=$(field d8 32) t3=$(field d8 40)
+    ((t2 > 0 && t2 <= t3)) || fail "t2 $t2, t3 $t3"
+  fi
+done
+
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+pid=
+[[ $rc == 0 ]] || fail "resp exited $rc after SIGTERM"
+grep -qxF 'resp: dropped 1 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tmp/stderr")"
+
+cat >"$tmp/unit.c" <<'UNIT'
+#include "resp.c"
+
+int main(void)
+{
+    int64_t steps = 3;
+
+    if (count_cancel(-1, ECANCELED, &steps) != 0 || steps != 4)
+        return 1;
+    if (count_cancel(-1, EAGAIN, &steps) != 0 || steps != 4)
+        return 2;
+    if (count_cancel(-1, EBADF, &steps) != -1 || steps != 4)
+        return 3;
+    return 0;
+}
+UNIT
+cc -DRESP_UNIT -Wall -Wextra -Werror -I"$dir" -o "$tmp/unit" "$tmp/unit.c"
+"$tmp/unit" || fail "count_cancel: unit check $? failed"
+
+n=$(grep -c 'timerfd_settime(' "$dir/resp.c") || true
+[[ $n == 1 ]] || fail "resp.c calls timerfd_settime $n times, want 1"
+
+if ((fails)); then
+  echo "resp_test: $fails checks failed" >&2
+  exit 1
+fi
+echo "resp_test: passed"

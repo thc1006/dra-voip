@@ -72,6 +72,7 @@ verify-hack:
 	hack/verify-dco_test.sh
 	hack/sync-labels_test.sh
 	hack/git-env_test.sh
+	hack/lab/clockprobe/resp_test.sh
 
 # Static builds of the lab's clock probe programs.
 clockprobe:
