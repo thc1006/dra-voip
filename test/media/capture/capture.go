@@ -83,8 +83,9 @@ var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 
 // ReadUDP returns the IPv4 UDP datagrams in a pcap or pcapng file.
 // It fails on a link type it cannot decode rather than return nothing, on a
-// pcapng file of more than one section, and when incomplete IPv4 datagrams
-// hold more than 65536 fragments or 64 MiB at once.
+// pcapng file of more than one section or with a packet at the zero time, as
+// in a Simple Packet Block, and when incomplete IPv4 datagrams hold more
+// than 65536 fragments or 64 MiB at once.
 // A file cut inside a record is not an error; see Stats.IncompleteTail.
 // Each destination address is taken for a receiving host of its own; see
 // ReadUDPHosts.
@@ -211,6 +212,13 @@ func readNg(r io.Reader, re *reassembler) ([]UDP, Stats, error) {
 		}
 		if err != nil {
 			return nil, Stats{}, err
+		}
+		// gopacket gives the zero time to a Simple Packet Block, which has no
+		// timestamp; an Enhanced Packet Block gets it only when its seconds,
+		// worked out in unsigned arithmetic, wrap to a negative int64, as with
+		// a negative if_tsoffset.
+		if ci.Timestamp.IsZero() {
+			return nil, Stats{}, errors.New("pcapng packet at the zero time (gopacket gives one to a Simple Packet Block)")
 		}
 		lt, ok := ci.AncillaryData[0].(layers.LinkType)
 		if !ok {

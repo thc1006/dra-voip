@@ -422,6 +422,34 @@ func TestPcapngTwoSections(t *testing.T) {
 	}
 }
 
+// ngBlock frames a pcapng block of type typ around body.
+func ngBlock(typ uint32, body []byte) []byte {
+	body = append(slices.Clone(body), make([]byte, -len(body)&3)...)
+	b := binary.LittleEndian.AppendUint32(nil, typ)
+	b = binary.LittleEndian.AppendUint32(b, uint32(12+len(body)))
+	b = append(b, body...)
+	return binary.LittleEndian.AppendUint32(b, uint32(12+len(body)))
+}
+
+// A Simple Packet Block has no timestamp, and gopacket gives it the zero
+// time; a packet at the Unix epoch is not refused.
+func TestPcapngSimplePacket(t *testing.T) {
+	d := frame(layers.LinkTypeEthernet, etherIPv4, udp4(t, 20000, 20002, []byte{9, 9}))
+	file := slices.Concat(
+		ngBlock(0x0a0d0d0a, []byte{0x4d, 0x3c, 0x2b, 0x1a, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}),
+		ngBlock(1, []byte{1, 0, 0, 0, 0, 0, 0, 0}),
+		ngBlock(6, slices.Concat(make([]byte, 12), binary.LittleEndian.AppendUint32(nil, uint32(len(d))),
+			binary.LittleEndian.AppendUint32(nil, uint32(len(d))), d)))
+	if got, _, err := ReadUDP(save(t, "epb.pcapng", file)); err != nil || len(got) != 1 || !got[0].At.Equal(time.Unix(0, 0)) {
+		t.Fatalf("epoch: %+v, %v", got, err)
+	}
+	file = append(file, ngBlock(3, slices.Concat(binary.LittleEndian.AppendUint32(nil, uint32(len(d))), d))...)
+	got, _, err := ReadUDP(save(t, "spb.pcapng", file))
+	if err == nil || !strings.Contains(err.Error(), "Simple Packet Block") {
+		t.Errorf("got %d datagrams, %v; want an error naming the Simple Packet Block", len(got), err)
+	}
+}
+
 func TestMixedLinkTypesPcapng(t *testing.T) {
 	var b bytes.Buffer
 	w, err := pcapgo.NewNgWriter(&b, layers.LinkTypeEthernet)
