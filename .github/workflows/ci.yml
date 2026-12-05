@@ -309,9 +309,20 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Run twice at most, for a failed download; a table mismatch fails both.
+      # The other tests run once and any failure fails the step.
+      # TestUpstreamTables, the only one that reads the network, gets one more
+      # run for a failed download; a table mismatch fails both runs. Each run
+      # must report it passed, so a name that matches no test fails too.
       - name: Compare the G.711 tables with pjproject's
-        run: go test -tags upstream ./test/media/g711/ || go test -tags upstream ./test/media/g711/
+        run: |
+          go test -tags upstream -skip '^TestUpstreamTables$' ./test/media/g711/
+          tables() {
+            local out rc=0
+            out=$(go test -tags upstream -run '^TestUpstreamTables$' -v ./test/media/g711/ 2>&1) || rc=$?
+            printf '%s\n' "$out"
+            ((rc == 0)) && grep -q '^--- PASS: TestUpstreamTables ' <<<"$out"
+          }
+          tables || tables
       # The test runs the image with --pull=never.
       - name: Pull the Kamailio image
         run: |
