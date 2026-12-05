@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -184,5 +185,50 @@ func TestNoNetwork(t *testing.T) {
 	}
 	if deps := strings.Fields(string(out)); len(deps) < 10 || slices.Contains(deps, "net/http") {
 		t.Errorf("deps: %v", deps)
+	}
+}
+
+// faulty is a draft whose write stops halfway with an error, or whose
+// close reports one after all was written.
+type faulty struct {
+	io.WriteCloser
+	failWrite bool
+}
+
+func (f faulty) Write(p []byte) (int, error) {
+	if !f.failWrite {
+		return f.WriteCloser.Write(p)
+	}
+	n, _ := f.WriteCloser.Write(p[:len(p)/2])
+	return n, errors.New("no space left on device")
+}
+
+func (f faulty) Close() error {
+	if err := f.WriteCloser.Close(); err != nil || f.failWrite {
+		return err
+	}
+	return errors.New("input/output error")
+}
+
+func TestFailedDraftIsRemoved(t *testing.T) {
+	create := openDraft
+	t.Cleanup(func() { openDraft = create })
+	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons})
+	for failWrite, want := range map[bool]string{true: "no space left", false: "input/output error"} {
+		openDraft = func(path string) (io.WriteCloser, error) {
+			f, err := create(path)
+			return faulty{f, failWrite}, err
+		}
+		dir := t.TempDir()
+		if _, err := run([]string{"-out", dir, in}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q: err = %v", want, err)
+		}
+		if names, _ := os.ReadDir(dir); len(names) > 0 {
+			t.Errorf("want %q: left %v", want, names)
+		}
+		openDraft = create
+		if _, err := run([]string{"-out", dir, in}); err != nil {
+			t.Errorf("next attempt: %v", err)
+		}
 	}
 }

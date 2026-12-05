@@ -36,6 +36,12 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// openDraft creates the draft and never overwrites one. A test replaces it
+// to make the write or the close fail.
+var openDraft = func(path string) (io.WriteCloser, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+}
+
 func main() {
 	path, err := run(os.Args[1:])
 	if err != nil {
@@ -74,15 +80,16 @@ func run(args []string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(*out, fmt.Sprintf("%s-%s.md", r.CaseID, r.RunID))
-	f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	draft, err := openDraft(path)
 	if err != nil {
 		return "", err
 	}
-	if _, err := io.WriteString(f, facts(r, verdict, cause)); err != nil {
-		_ = f.Close()
-		return "", err
+	_, err = io.WriteString(draft, facts(r, verdict, cause))
+	if err = errors.Join(err, draft.Close()); err != nil {
+		// A partial draft left behind would make the next attempt fail.
+		return "", errors.Join(err, os.Remove(path))
 	}
-	return path, f.Close()
+	return path, nil
 }
 
 // formCauses gives the Cause field of the failing-acceptance-case form for
