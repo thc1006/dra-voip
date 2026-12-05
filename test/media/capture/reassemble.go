@@ -101,8 +101,9 @@ type fragGroup struct {
 	maxEnd int
 	pieces []fragPiece
 	runs   []fragRun
-	tail   int // index in runs of the run with the highest end
-	n      int // fragments seen
+	tail   int   // index in runs of the run with the highest end
+	ecn    uint8 // bit 1<<ECN of each fragment kept
+	n      int   // fragments seen
 	first  time.Time
 	seen   int // the peer's count at the last fragment
 	bytes  int // of header and pieces
@@ -114,8 +115,8 @@ type fragGroup struct {
 // 8 bytes as Linux does: on an overlap other than a fragment inside one
 // earlier run (see fragRun), which is ignored whatever its bytes; on an empty
 // fragment; on a second end or data past the end; past 64 KiB; 30 s after
-// the first fragment; and when more than 64 fragments from the peer came
-// since the last one.
+// the first fragment; when more than 64 fragments from the peer came since
+// the last one; and when its fragments mix ECN codepoint 0 with another.
 type reassembler struct {
 	groups map[fragKey]*fragGroup
 	peers  map[fragKey]*fragPeer
@@ -206,6 +207,7 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 		n += ihl
 	}
 	g.pieces = append(g.pieces, p)
+	g.ecn |= 1 << (ip[1] & 3)
 	g.bytes += n
 	r.held++
 	r.heldBytes += n
@@ -225,7 +227,8 @@ func (r *reassembler) add(ip []byte, ihl int, at time.Time, ifIndex, captureIfc 
 		}
 		covered = max(covered, q.off+len(q.data))
 	}
-	if len(g.header)+g.total > 0xffff {
+	// Linux drops ECN codepoint 0 mixed with another (ip_frag_ecn_table).
+	if len(g.header)+g.total > 0xffff || g.ecn&1 != 0 && g.ecn != 1 {
 		r.giveUp(k)
 		return nil
 	}

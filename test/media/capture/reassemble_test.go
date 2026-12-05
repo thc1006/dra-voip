@@ -284,6 +284,37 @@ func TestReassembleRuns(t *testing.T) {
 	}
 }
 
+// Linux drops a datagram whose fragments mix ECN codepoint 0, not ECN
+// capable, with another; other mixes are fine, a duplicate does not count.
+func TestReassembleECN(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOP"))
+	at := time.Unix(1, 0)
+	tos := func(p pkt, ecn byte) pkt {
+		p.data[14+1] = ecn
+		return p
+	}
+	for _, c := range []struct {
+		name         string
+		ecn          [3]byte // codepoints of [0, 16), a copy of it, and [16, 24)
+		whole, drops int
+	}{
+		{"0 then 2", [3]byte{0, 0, 2}, 0, 3},
+		{"0 then 3", [3]byte{0, 0, 3}, 0, 3},
+		{"1 then 0", [3]byte{1, 1, 0}, 0, 3},
+		{"2 then 3", [3]byte{2, 2, 3}, 1, 0},
+		{"1 then 2", [3]byte{1, 1, 2}, 1, 0},
+		{"duplicate 2", [3]byte{0, 2, 0}, 1, 0},
+	} {
+		pkts := []pkt{tos(piece(ip, 0, 16, true, at), c.ecn[0]), tos(piece(ip, 0, 16, true, at), c.ecn[1]),
+			tos(piece(ip, 16, 24, false, at), c.ecn[2])}
+		got, st := readFrags(t, pkts)
+		if len(got) != c.whole || st.FragmentsDropped != c.drops {
+			t.Errorf("%s: %d datagrams, %+v", c.name, len(got), st)
+		}
+		feed(t, pkts)
+	}
+}
+
 // withIP returns a copy of the Ethernet frame p with IP id id, changed by f
 // if not nil.
 func withIP(p pkt, id uint16, f func(ip []byte)) pkt {
