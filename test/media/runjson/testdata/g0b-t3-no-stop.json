@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "caseID": "T3",
+  "variant": "no-stop",
+  "runID": "20261205T030000Z-7a8b",
+  "attempt": 1,
+  "purpose": "baseline",
+  "environment": "g0b",
+  "start": "2026-12-05T03:00:00.5Z",
+  "end": "2026-12-05T03:01:30Z"
+}

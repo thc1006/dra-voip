@@ -17,10 +17,14 @@ limitations under the License.
 package runjson
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+// minimal returns the G0a smoke fixture, a run of M01.
+func minimal(t *testing.T) Run { t.Helper(); return fixture(t, "g0a-smoke") }
 
 func mustValid(t *testing.T, r Run) {
 	t.Helper()
@@ -118,5 +122,85 @@ func TestTimes(t *testing.T) {
 		{"+08:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 8*3600)) }, "start", "UTC"},
 		{"+00:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 0)) }, "start", "not +00:00"},
 		{"zero", func(r *Run) { r.Start = time.Time{} }, "start", "required"},
+	})
+}
+
+func TestFormats(t *testing.T) {
+	hex := strings.Repeat
+	for _, tc := range []struct {
+		typ reflect.Type
+		s   string
+		ok  bool
+	}{
+		{reflect.TypeFor[SHA256](), hex("0a", 32), true},
+		{reflect.TypeFor[SHA256](), hex("a", 63), false},
+		{reflect.TypeFor[SHA256](), hex("A", 64), false},
+		{reflect.TypeFor[Commit](), hex("b", 64), true},
+		{reflect.TypeFor[Commit](), hex("b", 40), false},
+		{reflect.TypeFor[UpstreamCommit](), "bd4a7189d83d94237b6f42f3b8274664dbe6ff94", true},
+		{reflect.TypeFor[UpstreamCommit](), hex("c", 64), true},
+		{reflect.TypeFor[UpstreamCommit](), hex("c", 41), false},
+		{reflect.TypeFor[UpstreamCommit](), hex("C", 40), false},
+		{reflect.TypeFor[ImageID](), "sha256:" + hex("d", 64), true},
+		{reflect.TypeFor[ImageID](), hex("d", 64), false},
+		{reflect.TypeFor[ID](), "ua-a.wav_1", true},
+		{reflect.TypeFor[ID](), "-a", false},
+		{reflect.TypeFor[ID](), "Ua", false},
+		{reflect.TypeFor[ID](), "ua/a", false},
+	} {
+		if got := formats[tc.typ].MatchString(tc.s); got != tc.ok {
+			t.Errorf("%s %q: match %v, want %v", tc.typ.Name(), tc.s, got, tc.ok)
+		}
+	}
+}
+
+func TestTimePattern(t *testing.T) {
+	for s, ok := range map[string]bool{
+		"2026-12-04T14:30:00Z": true, "2026-12-31T23:59:59.123456789Z": true, "2026-01-01T00:00:00.5Z": true,
+		"2026-13-04T14:30:00Z": false, "2026-00-04T14:30:00Z": false, "2026-12-00T14:30:00Z": false,
+		"2026-12-32T14:30:00Z": false, "2026-12-04T24:00:00Z": false, "2026-12-04T23:60:00Z": false,
+		"2026-12-04T23:59:60Z": false, "2026-12-04T14:30:00.1234567891Z": false, "2026-12-04t14:30:00z": false,
+	} {
+		if got := timePattern.MatchString(s); got != ok {
+			t.Errorf("%s: match %v, want %v", s, got, ok)
+		}
+	}
+}
+
+func TestErrorPaths(t *testing.T) {
+	r := minimal(t)
+	r.Environment, r.Attempt = "g0a", 0
+	err := r.Validate()
+	wantErr(t, err, "environment", "g0a")
+	wantErr(t, err, "attempt", "is 0")
+	if n := len(strings.Split(err.Error(), "\n")); n != 2 {
+		t.Errorf("%d errors, want 2: %v", n, err)
+	}
+}
+
+func TestReasonFormat(t *testing.T) {
+	for s, ok := range map[string]bool{
+		"precondition/bridge-netfilter: bridge-nf-call-iptables is 1": true,
+		"maintenance/steal-time: 0.12 at 10:00:01":                    true,
+		"foo/bar: x":                   false,
+		"content/x:":                   false,
+		"content/x: ":                  false,
+		"declared-limit/Epsilon: x":    false,
+		"bridge netfilter: x":          false,
+		"precondition/-netfilter: x":   false,
+		"execution/kernel-taint-added": false,
+	} {
+		if got := formats[reflect.TypeFor[Reason]()].MatchString(s); got != ok {
+			t.Errorf("%q: match %v, want %v", s, got, ok)
+		}
+	}
+}
+
+func TestNotStartedReasons(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"bad", func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc", "clocksource is tsc"} }, "notStarted[1]", "match"},
+		{"two", func(r *Run) {
+			r.NotStarted = []Reason{"precondition/clocksource: tsc", "declared-limit/chrony-convergence: waited 900 s"}
+		}, "", ""},
 	})
 }

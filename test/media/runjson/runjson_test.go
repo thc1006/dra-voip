@@ -84,6 +84,16 @@ func TestRejectUnknownField(t *testing.T) {
 	}
 }
 
+func TestRejectTimeFormats(t *testing.T) {
+	data := readFile(t, "testdata/g0a-smoke.json")
+	for _, s := range []string{"2026-12-04T14:30:00.123456789+00:00", "2026-12-04T22:30:00+08:00", "2026-12-04T14:30:00.1234567891Z"} {
+		bad := bytes.Replace(data, []byte(`"2026-12-04T14:30:00.123456789Z"`), []byte(`"`+s+`"`), 1)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), "start: "+s+" is not") {
+			t.Errorf("%s: err = %v", s, err)
+		}
+	}
+}
+
 func TestRejectTrailingData(t *testing.T) {
 	data := readFile(t, "testdata/g0a-smoke.json")
 	if _, err := Decode(bytes.NewReader(append(slices.Clone(data), "{}"...))); err == nil || !strings.Contains(err.Error(), "after") {

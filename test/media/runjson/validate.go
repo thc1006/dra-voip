@@ -37,9 +37,33 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[Environment](): environments,
 }
 
+// reasonCategories classify reasons. The first seven say why a judgment
+// was voided, an injection had no effect or a run did not start;
+// execution, maintenance and content give every other reason the same
+// format.
+var reasonCategories = []string{
+	"derivation", "environment-assumption", "sample-tolerance", "acceptance-limit",
+	"observation-requirement", "declared-limit", "precondition",
+	"execution", "maintenance", "content",
+}
+
+// timePattern is RFC 3339 in UTC ending in Z, with at most nanoseconds;
+// the decoder alone also takes offsets and more digits. Each field is held
+// to its range, so that a schema reader that does not assert the date-time
+// format still refuses month 13; only the length of a month is left to it.
+var timePattern = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
+	`T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$`)
+
 // formats maps each string type with a fixed format to its pattern.
 var formats = map[reflect.Type]*regexp.Regexp{
-	reflect.TypeFor[RunID](): regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`),
+	reflect.TypeFor[RunID]():          regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`),
+	reflect.TypeFor[SHA256]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
+	reflect.TypeFor[Commit]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
+	reflect.TypeFor[UpstreamCommit](): regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`),
+	reflect.TypeFor[ImageID]():        regexp.MustCompile(`^sha256:[0-9a-f]{64}$`),
+	reflect.TypeFor[ID]():             regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`),
+	reflect.TypeFor[Reason](): regexp.MustCompile(
+		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: \S.*$`),
 }
 
 // checker collects the rules a run breaks.

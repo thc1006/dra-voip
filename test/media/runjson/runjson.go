@@ -48,6 +48,24 @@ type Purpose string
 // Environment is where a run ran.
 type Environment string
 
+// SHA256 is a SHA-256 in lowercase hex.
+type SHA256 string
+
+// Commit is a commit of this repository, whose object names are SHA-256.
+type Commit string
+
+// UpstreamCommit is a commit of an upstream repository: SHA-1 or SHA-256.
+type UpstreamCommit string
+
+// ImageID is a container image ID with its sha256: prefix.
+type ImageID string
+
+// ID names a file, capture or injection; the three share one namespace.
+type ID string
+
+// Reason is "<category>/<item>: <text>".
+type Reason string
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -62,7 +80,7 @@ type Run struct {
 	Start time.Time `json:"start"`
 	End   time.Time `json:"end"`
 	// NotStarted has one reason per pre-run check that failed.
-	NotStarted []string `json:"notStarted,omitempty"`
+	NotStarted []Reason `json:"notStarted,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.
@@ -124,7 +142,12 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 		for i, e := range elems {
 			checkKeys(index(path, i), t.Elem(), e, errs)
 		}
-	case t.Kind() == reflect.Struct && t != reflect.TypeFor[time.Time]():
+	case t == reflect.TypeFor[time.Time]():
+		var s string
+		if json.Unmarshal(data, &s) == nil && !timePattern.MatchString(s) {
+			*errs = append(*errs, &fieldError{path, s + " is not RFC 3339 in UTC ending in Z"})
+		}
+	case t.Kind() == reflect.Struct:
 		m := members(path, data, errs)
 		known := map[string]bool{}
 		for f := range t.Fields() {
