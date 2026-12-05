@@ -1,0 +1,160 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kamailiocfg_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/config/kamailio"
+)
+
+// g0 is g0.cfg without comment lines, so a comment cannot satisfy a rule.
+func g0(t *testing.T) string {
+	t.Helper()
+	var b strings.Builder
+	for l := range strings.Lines(string(kamailio.G0)) {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			b.WriteString(l)
+		}
+	}
+	return b.String()
+}
+
+// block returns the body of the first braced block that head starts.
+func block(t *testing.T, cfg, head string) string {
+	t.Helper()
+	i := strings.Index(cfg, head)
+	if i < 0 {
+		t.Fatalf("no %q in g0.cfg", head)
+	}
+	open := i + strings.Index(cfg[i:], "{")
+	depth := 0
+	for j := open; j < len(cfg); j++ {
+		switch cfg[j] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return cfg[open+1 : j]
+			}
+		}
+	}
+	t.Fatalf("unbalanced braces after %q", head)
+	return ""
+}
+
+// inOrder fails unless each of want occurs in s after the previous one.
+func inOrder(t *testing.T, where, s string, want ...string) {
+	t.Helper()
+	at := 0
+	for _, w := range want {
+		i := strings.Index(s[at:], w)
+		if i < 0 {
+			t.Errorf("%s: no %q after %q", where, w, s[max(0, at-40):at])
+			return
+		}
+		at += i + len(w)
+	}
+}
+
+func TestG0ConfigRules(t *testing.T) {
+	cfg := g0(t)
+	inc := `include_file "g0-sets.cfg"`
+	if n := strings.Count(cfg, inc); n != 1 {
+		t.Errorf("%s occurs %d times, want 1", inc, n)
+	}
+	if strings.Index(cfg, inc) < strings.LastIndex(cfg, "loadmodule") {
+		t.Errorf("%s comes before the last loadmodule", inc)
+	}
+
+	req := block(t, cfg, "request_route")
+	if !strings.HasPrefix(strings.TrimSpace(req), `if (is_method("CANCEL"))`) {
+		t.Errorf("request_route does not start with the CANCEL block:\n%s", req[:min(len(req), 200)])
+	}
+	cancel := block(t, req, `is_method("CANCEL")`)
+	if !strings.Contains(cancel, "t_check_trans()") {
+		t.Errorf("CANCEL block has no t_check_trans():\n%s", cancel)
+	}
+	for _, bad := range []string{"rtpengine_", "loose_route", "$dlg_var"} {
+		if strings.Contains(cancel, bad) {
+			t.Errorf("CANCEL block uses %s:\n%s", bad, cancel)
+		}
+	}
+
+	inv := block(t, cfg, "route[INITIAL_INVITE]")
+	inOrder(t, "route[INITIAL_INVITE]", inv,
+		"loose_route()", "t_precheck_trans()", "t_check_trans()", "t_check_trans()",
+		"t_newtran()", "dlg_manage()", "route(SELECT_SET)", "record_route()", "t_relay()")
+
+	for _, bad := range []string{"rtpengine_manage", "set_rtpengine_set", "setid_default"} {
+		if strings.Contains(cfg, bad) {
+			t.Errorf("g0.cfg uses %s", bad)
+		}
+	}
+	inOrder(t, "sanity", cfg, `modparam("sanity", "autodrop", 0)`, "if (!sanity_check())", "G0-FAIL", "exit;")
+	sel := block(t, cfg, "route[SELECT_SET]")
+	inOrder(t, "route[SELECT_SET]", sel, `t_reply("403"`, "exit;")
+	for _, w := range []string{"route(SET_OF_USER)", `t_reply("403"`, "G0-FAIL", "$avp(setid)", "$dlg_var(setid)"} {
+		if !strings.Contains(sel, w) {
+			t.Errorf("route[SELECT_SET] has no %s", w)
+		}
+	}
+	if !strings.Contains(block(t, cfg, "event_route[core:worker-one-init]"), "G0-READY") {
+		t.Error("event_route[core:worker-one-init] does not log G0-READY")
+	}
+}
+
+func TestG0ConfigMedia(t *testing.T) {
+	cfg := g0(t)
+	inOrder(t, "route[INITIAL_INVITE]", block(t, cfg, "route[INITIAL_INVITE]"),
+		"t_newtran()", "route(SELECT_SET)", `has_body("application/sdp")`, "G0-FAIL", `t_reply("488"`,
+		"rtpengine_offer(", "G0-FAIL", `t_reply("503"`, "t_on_failure(", "t_relay()")
+
+	// A core onreply_route, unlike a t_on_reply one, cannot see the
+	// transaction's AVPs, hence the htable.
+	reply := block(t, cfg, "onreply_route {")
+	if n, m := strings.Count(cfg, "rtpengine_answer("), strings.Count(reply, "rtpengine_answer("); n != 1 || m != 1 {
+		t.Errorf("rtpengine_answer( occurs %d times, %d of them in onreply_route; want 1 and 1", n, m)
+	}
+	if strings.Contains(cfg, "t_on_reply") {
+		t.Error("g0.cfg uses t_on_reply")
+	}
+	inOrder(t, "onreply_route", reply, "$rs >= 101", "$rs <= 199", `$rb != ""`, "G0-FAIL", "drop",
+		"$sht(callset=>$ci)", "drop", "$avp(setid) = $sht(callset=>$ci)", "rtpengine_answer(", "drop")
+
+	if !strings.Contains(block(t, cfg, "failure_route["), "rtpengine_delete(") {
+		t.Error("failure_route does not call rtpengine_delete")
+	}
+	inDialog := block(t, cfg, "route[IN_DIALOG]")
+	bye := block(t, inDialog, `is_method("BYE")`)
+	inOrder(t, "BYE", bye, "$dlg_var(setid) == $null", "G0-FAIL", "$avp(setid) = $(dlg_var(setid)", "rtpengine_delete(", "G0-FAIL")
+	// The BYE goes on whatever the delete did.
+	after := inDialog[strings.Index(inDialog, bye)+len(bye)+1:]
+	if strings.Contains(bye, "exit") || !strings.HasPrefix(strings.TrimSpace(after), "t_relay();") {
+		t.Errorf("the BYE block can stop the BYE, or t_relay() does not follow it:\n%s}%s", bye, after)
+	}
+	inOrder(t, "re-INVITE", block(t, inDialog, `is_method("INVITE|UPDATE")`), "t_newtran()", "G0-FAIL", `t_reply("488"`)
+
+	if !strings.Contains(block(t, cfg, "route[SELECT_SET]"), "$sht(callset=>$ci) = ") {
+		t.Error("route[SELECT_SET] does not write $sht(callset=>$ci)")
+	}
+	inOrder(t, "htable", cfg, `modparam("htable", "htable", "callset=>`, "autoexpire=3600")
+	if strings.Contains(cfg, "replace-session-connection") {
+		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")
+	}
+}

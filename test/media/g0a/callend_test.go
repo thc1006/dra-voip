@@ -1,0 +1,185 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+)
+
+var (
+	sipA   = netip.MustParseAddrPort("10.77.10.21:5060")
+	sipKam = netip.MustParseAddrPort("10.77.10.5:5060")
+)
+
+// sipMsg is a SIP message; from is the From user, if any, and body an
+// optional SDP.
+func sipMsg(start, cseq, callID, from, body string) []byte {
+	ct := ""
+	if body != "" {
+		ct = "Content-Type: application/sdp\r\n"
+	}
+	if from != "" {
+		from += "@"
+	}
+	return fmt.Appendf(nil, "%s\r\nVia: SIP/2.0/UDP 10.77.10.21:5060;branch=z9hG4bK1\r\n"+
+		"From: <sip:%s10.77.10.21>;tag=a\r\nTo: <sip:ua-b@10.77.10.22>\r\nCall-ID: %s\r\nCSeq: %s\r\n%s"+
+		"Content-Length: %d\r\n\r\n%s", start, from, callID, cseq, ct, len(body), body)
+}
+
+// pcapFile is a growing Ethernet pcap whose packets are 20 ms apart.
+type pcapFile struct {
+	t    *testing.T
+	path string
+	f    *os.File
+	w    *pcapgo.Writer
+	at   time.Time
+}
+
+func newPcapFile(t *testing.T) *pcapFile {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "bridge.pcap")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	w := pcapgo.NewWriter(f)
+	if err := w.WriteFileHeader(0, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	return &pcapFile{t: t, path: path, f: f, w: w, at: time.Unix(1764806400, 0)}
+}
+
+// ipFrame writes an Ethernet frame around an IPv4 packet.
+func (p *pcapFile) ipFrame(ip []byte) {
+	eth := append([]byte{2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x08, 0x00}, ip...)
+	p.at = p.at.Add(20 * time.Millisecond)
+	ci := gopacket.CaptureInfo{Timestamp: p.at, CaptureLength: len(eth), Length: len(eth)}
+	if err := p.w.WritePacket(ci, eth); err != nil {
+		p.t.Error(err)
+	}
+}
+
+// udp writes one unfragmented IPv4 UDP datagram.
+func (p *pcapFile) udp(src, dst netip.AddrPort, payload []byte) {
+	ip := &layers.IPv4{Version: 4, IHL: 5, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: src.Addr().AsSlice(), DstIP: dst.Addr().AsSlice()}
+	u := &layers.UDP{SrcPort: layers.UDPPort(src.Port()), DstPort: layers.UDPPort(dst.Port())}
+	if err := u.SetNetworkLayerForChecksum(ip); err != nil {
+		p.t.Fatal(err)
+	}
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
+	if err := gopacket.SerializeLayers(buf, opts, ip, u, gopacket.Payload(payload)); err != nil {
+		p.t.Error(err)
+	}
+	p.ipFrame(buf.Bytes())
+}
+
+// call writes ua-a's side of a call up to the BYE.
+func (p *pcapFile) call() {
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 100 Trying", "1 INVITE", "c1", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipA, sipKam, sipMsg("ACK sip:ua-b@10.77.10.22 SIP/2.0", "1 ACK", "c1", "ua-a", ""))
+	p.udp(sipA, sipKam, sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "2 BYE", "c1", "ua-a", ""))
+}
+
+func (p *pcapFile) byeOK() {
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "2 BYE", "c1", "ua-a", ""))
+}
+
+func TestWaitCallEndBye(t *testing.T) {
+	p := newPcapFile(t)
+	p.call()
+	p.byeOK()
+	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWaitCallEndRejected(t *testing.T) {
+	p := newPcapFile(t)
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 403 No Media Set", "1 INVITE", "c1", "ua-a", ""))
+	start := time.Now()
+	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second), "403")
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %v, want it before the timeout", d)
+	}
+}
+
+func TestWaitCallEndTimeout(t *testing.T) {
+	p := newPcapFile(t)
+	p.call()
+	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 300*time.Millisecond), "no 200 for the BYE")
+}
+
+func TestWaitCallEndGrowing(t *testing.T) {
+	p := newPcapFile(t)
+	p.call()
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		p.byeOK()
+	}()
+	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWaitCallEndReadsOnce(t *testing.T) {
+	var offs []int64
+	total := 0
+	readUDPFrom = func(path string, off int64) ([]capture.UDP, capture.Stats, int64, error) {
+		udps, st, next, err := capture.ReadUDPFrom(path, off)
+		offs = append(offs, off)
+		total += len(udps)
+		return udps, st, next, err
+	}
+	t.Cleanup(func() { readUDPFrom = capture.ReadUDPFrom })
+
+	p := newPcapFile(t)
+	for i := range 1000 {
+		p.udp(netip.MustParseAddrPort("10.77.10.11:20000"), netip.MustParseAddrPort("10.77.10.21:4000"), []byte{byte(i)})
+	}
+	p.call()
+	done := make(chan error)
+	go func() { done <- WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second) }()
+	time.Sleep(500 * time.Millisecond)
+	p.byeOK()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(offs) < 3 || offs[0] != 0 || total != 1006 {
+		t.Fatalf("offsets %v, %d datagrams in all; want several reads, each record once", offs, total)
+	}
+	for i := 1; i < len(offs); i++ {
+		if offs[i] <= 0 || offs[i] < offs[i-1] {
+			t.Errorf("offsets %v: read %d went back", offs, i)
+		}
+	}
+}

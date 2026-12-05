@@ -1,0 +1,118 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/tone"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+// uaOut writes a pjsua output directory as the wrapper leaves it after q.
+func uaOut(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	base := map[string]string{
+		"exit-status": "0\n",
+		"stdout.log":  "You have 0 active call\n>>> ",
+		"pjsua.log":   "12:00:01.000 pjsua_call.c  ....Call 0 state changed to CONFIRMED\n12:00:21.000 pjsua_core.c  PJSUA destroyed...\n",
+	}
+	for k, v := range files {
+		base[k] = v
+	}
+	for k, v := range base {
+		if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := files["rec.wav"]; !ok {
+		if err := wav.Write(filepath.Join(dir, "rec.wav"), 8000, tone.Sine(643, ToneAmplitude, 0, 8000, 8000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// failed returns the checks that failed, by name.
+func failed(checks []Check) map[string]error {
+	out := map[string]error{}
+	for _, c := range checks {
+		if c.Err != nil {
+			out[c.Name] = c.Err
+		}
+	}
+	return out
+}
+
+func TestCheckUAGood(t *testing.T) {
+	checks := CheckUA(uaOut(t, nil))
+	if len(checks) != 5 {
+		t.Errorf("%d checks, want 5: %+v", len(checks), checks)
+	}
+	if f := failed(checks); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
+func TestCheckUAKilled(t *testing.T) {
+	f := failed(CheckUA(uaOut(t, map[string]string{"exit-status": "137\n"})))
+	if f["pjsua exit"] == nil {
+		t.Error("exit status 137 passed")
+	}
+	for _, n := range []string{"call confirmed", "pjsua destroyed"} {
+		if err := f[n]; err == nil || !strings.Contains(err.Error(), "pjsua did not quit on q") {
+			t.Errorf("%s: %v, want it failed because pjsua did not quit on q", n, err)
+		}
+	}
+}
+
+func TestCheckUANoConfirmed(t *testing.T) {
+	f := failed(CheckUA(uaOut(t, map[string]string{"pjsua.log": "PJSUA destroyed\n"})))
+	if len(f) != 1 || f["call confirmed"] == nil {
+		t.Errorf("failed %v, want only call confirmed", f)
+	}
+}
+
+func TestCheckUAWAV(t *testing.T) {
+	dir := uaOut(t, nil)
+	rec := filepath.Join(dir, "rec.wav")
+	b, err := os.ReadFile(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a killed pjsua leaves: samples, but a data length of 0.
+	killed := append(append([]byte{}, b[:40]...), 0, 0, 0, 0)
+	killed = append(killed, make([]byte, 3200)...)
+	if err := os.WriteFile(rec, killed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := failed(CheckUA(dir))["recording"]; !errors.Is(err, wav.ErrLengthMismatch) {
+		t.Errorf("killed writer: %v, want ErrLengthMismatch", err)
+	}
+
+	if err := wav.Write(rec, 8000, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := failed(CheckUA(dir))["recording"]; err == nil {
+		t.Error("an empty recording passed")
+	}
+}

@@ -35,6 +35,8 @@ import (
 
 // UDP is one IPv4 UDP datagram.
 type UDP struct {
+	// At is the capture time; for a reassembled datagram, that of the
+	// fragment that completed it.
 	At       time.Time
 	Src, Dst netip.AddrPort
 	Payload  []byte
@@ -54,10 +56,19 @@ type Stats struct {
 	Snaplen uint32
 	Frames  int
 	UDP     int
-	// SkippedNonUDP counts frames that are not IPv4 UDP, fragments aside.
+	// SkippedNonUDP counts frames, and reassembled packets, that are not
+	// IPv4 UDP or whose UDP header is malformed.
 	SkippedNonUDP int
-	// Fragments counts IPv4 fragments; they are not reassembled.
+	// Fragments counts the IPv4 fragments seen. Those of a datagram are
+	// reassembled within one call, then decoded like a frame.
 	Fragments int
+	// Reassembled counts the UDP datagrams returned from fragments.
+	Reassembled int
+	// FragmentsDropped counts the fragments of datagrams that were not put
+	// together: incomplete at the end of the call, given up as the Linux
+	// receiver would (see reassembler), or with a total length under the
+	// header's. A fragment cut short counts as Truncated instead.
+	FragmentsDropped int
 	// Truncated counts frames cut short by the snaplen, inside a header or the
 	// UDP payload, and whole frames whose IPv4 total length or UDP length
 	// claims more than was captured; they are not returned.
@@ -107,21 +118,36 @@ func readPcap(r io.Reader) ([]UDP, Stats, error) {
 		return nil, Stats{}, err
 	}
 	st := Stats{LinkType: lt.String(), Snaplen: pr.Snaplen()}
+	out, _, err := readRecords(pr, &st)
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	return out, st, nil
+}
+
+// readRecords decodes pcap records to the end of the file and returns the
+// number of bytes in the complete ones.
+func readRecords(pr *pcapgo.Reader, st *Stats) ([]UDP, int64, error) {
 	var out []UDP
+	var n int64
+	re := newReassembler()
 	for {
 		data, ci, err := pr.ReadPacketData()
 		// A record header with no data after it also reads as io.EOF.
 		if errors.Is(err, io.EOF) && ci.CaptureLength == 0 {
-			return out, st, nil
+			st.FragmentsDropped += re.unreturned()
+			return out, n, nil
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			st.IncompleteTail = true
-			return out, st, nil
+			st.FragmentsDropped += re.unreturned()
+			return out, n, nil
 		}
 		if err != nil {
-			return nil, Stats{}, err
+			return nil, 0, err
 		}
-		out = decode(out, &st, lt, ci, data, -1)
+		n += 16 + int64(ci.CaptureLength)
+		out = decode(out, st, re, pr.LinkType(), ci, data, -1)
 	}
 }
 
@@ -134,13 +160,16 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 	}
 	var st Stats
 	var out []UDP
+	re := newReassembler()
 	for {
 		data, ci, err := nr.ReadPacketData()
 		if errors.Is(err, io.EOF) {
+			st.FragmentsDropped += re.unreturned()
 			return out, st, nil
 		}
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			st.IncompleteTail = true
+			st.FragmentsDropped += re.unreturned()
 			return out, st, nil
 		}
 		if err != nil {
@@ -159,7 +188,7 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 				st.Snaplen = ifc.SnapLength
 			}
 		}
-		out = decode(out, &st, lt, ci, data, ci.InterfaceIndex)
+		out = decode(out, &st, re, lt, ci, data, ci.InterfaceIndex)
 	}
 }
 
@@ -171,7 +200,7 @@ func checkLinkType(lt layers.LinkType) error {
 	return fmt.Errorf("unsupported link type %v (%d)", lt, uint32(lt))
 }
 
-func decode(out []UDP, st *Stats, lt layers.LinkType, ci gopacket.CaptureInfo, data []byte, capIf int) []UDP {
+func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopacket.CaptureInfo, data []byte, capIf int) []UDP {
 	st.Frames++
 	cut := ci.CaptureLength < ci.Length
 	ip, ifindex, ok, short := ipv4Payload(lt, data)
@@ -207,8 +236,28 @@ func decode(out []UDP, st *Stats, lt layers.LinkType, ci gopacket.CaptureInfo, d
 	// MF set or a non-zero offset.
 	if binary.BigEndian.Uint16(ip[6:8])&0x3fff != 0 {
 		st.Fragments++
+		tl := int(binary.BigEndian.Uint16(ip[2:4]))
+		switch {
+		case tl > len(ip):
+			st.Truncated++
+		case tl < ihl:
+			st.FragmentsDropped++
+		default:
+			// Cut to the total length, not the frame: Ethernet pads short frames.
+			if whole := re.add(ip[:tl], ihl, ci.Timestamp, ifindex, capIf); whole != nil {
+				n := len(out)
+				// The header is the first fragment's, which may carry options the others lack.
+				out = decodeIPv4(out, st, whole, int(whole[0]&0x0f)*4, ci.Timestamp, ifindex, capIf)
+				st.Reassembled += len(out) - n
+			}
+		}
 		return out
 	}
+	return decodeIPv4(out, st, ip, ihl, ci.Timestamp, ifindex, capIf)
+}
+
+// decodeIPv4 decodes an unfragmented IPv4 packet with a valid header.
+func decodeIPv4(out []UDP, st *Stats, ip []byte, ihl int, at time.Time, ifindex, capIf int) []UDP {
 	if ip[9] != uint8(layers.IPProtocolUDP) {
 		st.SkippedNonUDP++
 		return out
@@ -244,7 +293,7 @@ func decode(out []UDP, st *Stats, lt layers.LinkType, ci gopacket.CaptureInfo, d
 	payload = payload[:ul-8]
 	st.UDP++
 	return append(out, UDP{
-		At:               ci.Timestamp,
+		At:               at,
 		Src:              netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[12:16])), binary.BigEndian.Uint16(u[0:2])),
 		Dst:              netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip[16:20])), binary.BigEndian.Uint16(u[2:4])),
 		Payload:          bytes.Clone(payload),

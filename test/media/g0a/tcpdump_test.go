@@ -1,0 +1,302 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// listening is tcpdump's ready line. Real tcpdump has its signal handlers set
+// by then, so every fake installs its trap before it.
+const listening = `echo "tcpdump: listening on fake0, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;`
+
+// fakeTcpdump runs script with sh in place of tcpdump; the bridge is $1 and
+// args follow from $2, so paths never become shell text.
+func fakeTcpdump(script string, args ...string) Tcpdump {
+	return Tcpdump{
+		Command: func(bridge string) *exec.Cmd {
+			return exec.Command("sh", append([]string{"-c", script, "sh", bridge}, args...)...)
+		},
+		Interrupt: func(pid int) error { return syscall.Kill(pid, syscall.SIGINT) },
+	}
+}
+
+func captureDir(t *testing.T) string {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "capture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// gone fails unless pid is gone within a second; an orphan waits for init
+// to reap it.
+func gone(t *testing.T, pid int) {
+	t.Helper()
+	var err error
+	for range 100 {
+		if err = syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("kill(%d, 0) = %v, want ESRCH", pid, err)
+}
+
+func TestCaptureStop(t *testing.T) {
+	dir := captureDir(t)
+	td := fakeTcpdump(`trap 'echo "3 packets captured" >&2; echo "0 packets dropped by kernel" >&2; exit 0' INT
+		echo "pid $$" >&2; printf abc;` + listening + `
+		while :; do printf abc; sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 || !res.DropsKnown || res.KernelDrops != 0 {
+		t.Errorf("Stop = %+v", res)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil || len(b) == 0 || !bytes.Equal(b, bytes.Repeat([]byte("abc"), len(b)/3)) {
+		t.Errorf("bridge.pcap = %q, %v", b, err)
+	}
+	stderr, err := os.ReadFile(filepath.Join(dir, "capture/tcpdump.stderr"))
+	if err != nil || !strings.Contains(string(stderr), "listening on fake0") || !strings.Contains(string(stderr), "0 packets dropped by kernel") {
+		t.Errorf("tcpdump.stderr = %q, %v", stderr, err)
+	}
+	gone(t, c.PID())
+}
+
+func TestCaptureDropsUnknown(t *testing.T) {
+	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Stop()
+	if err != nil || res.DropsKnown {
+		t.Errorf("Stop = %+v, %v; want drops unknown", res, err)
+	}
+}
+
+func TestCaptureOwnGroup(t *testing.T) {
+	// A Ctrl-C goes to the terminal's foreground group, which is ours.
+	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgid, err := syscall.Getpgid(c.PID())
+	if err != nil || pgid == syscall.Getpgrp() {
+		t.Errorf("capture in process group %d (%v), the test's is %d", pgid, err, syscall.Getpgrp())
+	}
+	if _, err := c.Stop(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCaptureSurvivor(t *testing.T) {
+	// The printed pid is a child that ignores SIGINT and outlives the wrapper.
+	// The pid is printed only once the child ignores SIGINT.
+	ready := filepath.Join(t.TempDir(), "ready")
+	td := fakeTcpdump(`(trap '' INT; : > "$2"; exec sleep 3) >/dev/null 2>&1 &
+		while [ ! -e "$2" ]; do sleep 0.01; done; echo "pid $!" >&2;`+listening+`sleep 0.3`, ready)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(c.PID(), syscall.SIGKILL) })
+	if _, err := c.Stop(); err == nil || !strings.Contains(err.Error(), "still exists") {
+		t.Errorf("Stop error = %v, want tcpdump still exists", err)
+	}
+}
+
+func TestCaptureExitedAnyway(t *testing.T) {
+	// tcpdump ends on its own, say on a Ctrl-C, as the interrupt fails.
+	td := fakeTcpdump(`echo "pid $$" >&2;` + listening + `sleep 0.2; echo "0 packets dropped by kernel" >&2`)
+	td.Interrupt = func(int) error { return errors.New("kill: no such process") }
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := c.Stop(); err != nil || !res.DropsKnown {
+		t.Errorf("Stop = %+v, %v", res, err)
+	}
+}
+
+func TestCaptureStopUnknownPID(t *testing.T) {
+	// 0 is what a capture whose pid line never came holds; 1 is no valid one.
+	for _, pid := range []int{0, 1} {
+		var sent []int
+		c := &Capture{pid: pid, done: make(chan struct{}), interrupt: func(p int) error { sent = append(sent, p); return nil }}
+		start := time.Now()
+		if _, err := c.Stop(); err == nil || len(sent) > 0 || time.Since(start) > time.Second {
+			t.Errorf("pid %d: Stop = %v after signaling %v in %v; want an error at once and no signal", pid, err, sent, time.Since(start))
+		}
+	}
+}
+
+func TestSignalable(t *testing.T) {
+	for pid, ok := range map[int]bool{0: false, -1: false, 1234: true, -1234: true} {
+		if err := signalable(pid); (err == nil) != ok {
+			t.Errorf("signalable(%d) = %v", pid, err)
+		}
+	}
+	// Guarded before podman runs, and bounded in time.
+	if err := podmanKill("true", time.Second)(0); err == nil {
+		t.Error("podmanKill(0) passed")
+	}
+	if err := podmanKill("true", time.Second)(1234); err != nil {
+		t.Error(err)
+	}
+	hung := filepath.Join(t.TempDir(), "podman")
+	if err := os.WriteFile(hung, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := podmanKill(hung, 100*time.Millisecond)(1234); err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("podmanKill on a hung podman = %v after %v", err, time.Since(start))
+	}
+}
+
+func TestCaptureWriteError(t *testing.T) {
+	dir := captureDir(t)
+	if err := os.Symlink("/dev/full", filepath.Join(dir, "capture/bridge.pcap")); err != nil {
+		t.Fatal(err)
+	}
+	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do printf abc; sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := c.Stop(); err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		t.Errorf("Stop error = %v, want the write error", err)
+	}
+}
+
+func TestCaptureEarlyExit(t *testing.T) {
+	td := fakeTcpdump(`echo "pid $$" >&2; echo "tcpdump: $1: No such device exists" >&2; exit 1`)
+	start := time.Now()
+	_, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err == nil || !strings.Contains(err.Error(), "tcpdump: fake0: No such device exists") {
+		t.Errorf("Start error = %v", err)
+	}
+	// At once, not after the wait for listening.
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Start took %v", d)
+	}
+}
+
+func TestCaptureInterfaceGone(t *testing.T) {
+	// Ignores SIGINT, so it is still up when Stop is called but exits on its own.
+	td := fakeTcpdump(`trap '' INT; echo "pid $$" >&2;` + listening + `sleep 0.2
+		echo "tcpdump: pcap_loop: The interface disappeared" >&2; exit 1`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Stop()
+	if err == nil || !strings.Contains(err.Error(), "pcap_loop: The interface disappeared") || res.ExitCode != 1 {
+		t.Errorf("Stop = %+v, %v", res, err)
+	}
+}
+
+// childPID returns a script that starts child in the background, as podman
+// unshare runs its command in a child, and waits until child has written its
+// pid; the script takes args as $2 and $3. sh ignores SIGINT in background
+// jobs; env restores it, as a real child has it.
+func childPID(t *testing.T, child string) (script string, args []string, pid func() int) {
+	dir := t.TempDir()
+	f, sh := filepath.Join(dir, "pid"), filepath.Join(dir, "child.sh")
+	if err := os.WriteFile(sh, []byte("echo $$ > \"$1\"\n"+child+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script = `env --default-signal=INT sh "$3" "$2" & while [ ! -s "$2" ]; do sleep 0.01; done; `
+	return script, []string{f, sh}, func() int {
+		b, err := os.ReadFile(f)
+		n, err2 := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil || err2 != nil {
+			t.Fatal(err, err2)
+		}
+		return n
+	}
+}
+
+func TestCaptureNoPID(t *testing.T) {
+	// pid 0 would make a later kill hit Start's own process group.
+	for _, first := range []string{"hello", "pid 0", "pid 1"} {
+		script, args, pid := childPID(t, "exec sleep 30")
+		td := fakeTcpdump(script+`echo "`+first+`" >&2;`+listening+` wait`, args...)
+		start := time.Now()
+		if _, err := td.Start(t.Context(), "fake0", captureDir(t)); err == nil || !strings.Contains(err.Error(), first) {
+			t.Errorf("%s: Start error = %v", first, err)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: Start took %v", first, d)
+		}
+		gone(t, pid())
+	}
+}
+
+func TestCaptureCanceled(t *testing.T) {
+	// The pid line comes late, so it is unknown when the context ends.
+	script, args, pid := childPID(t, `sleep 0.5; echo "pid $$" >&2; exec sleep 30`)
+	var mu sync.Mutex
+	var cmd *exec.Cmd
+	var sent []int
+	td := Tcpdump{
+		Command: func(bridge string) *exec.Cmd {
+			mu.Lock()
+			defer mu.Unlock()
+			cmd = exec.Command("sh", append([]string{"-c", script + "wait", "sh", bridge}, args...)...)
+			return cmd
+		},
+		Interrupt: func(p int) error {
+			mu.Lock()
+			sent = append(sent, p)
+			mu.Unlock()
+			return syscall.Kill(p, syscall.SIGINT)
+		},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if c, err := td.Start(ctx, "fake0", captureDir(t)); c != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Start = %v, %v", c, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []int{-cmd.Process.Pid}; !slices.Equal(sent, want) {
+		t.Errorf("signaled %v, want only the wrapper's group %v", sent, want)
+	}
+	gone(t, pid())
+}

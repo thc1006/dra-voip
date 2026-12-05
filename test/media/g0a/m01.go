@@ -1,0 +1,236 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// deps are what runM01 needs from outside; tests fake them.
+type deps struct {
+	rt            *containers.Runtime
+	td            Tcpdump
+	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error
+	maxContainers int
+	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
+	// for a UA's prompt.
+	logWait, uaWait time.Duration
+	now             func() time.Time
+}
+
+// RunM01 runs call c on the G0a topology in dir, which must be missing or
+// empty, and tears everything down again, whatever failed. It does not judge
+// the call.
+func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) error {
+	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now}, dir, runID, c)
+}
+
+// runner is one run in progress.
+type runner struct {
+	d deps
+	*session
+	t      topology.Topology
+	labels map[string]string
+	live   int // containers started and not yet removed
+}
+
+func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) {
+	t := topology.G0a()
+	calleeArgs, err := CalleeArgs(t, c)
+	if err != nil {
+		return err
+	}
+	callerArgs, _ := CallerArgs(t, c) // same checks as above
+	if dir, err = filepath.Abs(dir); err != nil {
+		return err
+	}
+	if err := CheckClean(ctx, d.rt, t, c); err != nil {
+		return err
+	}
+	if err := Prepare(dir, t, c); err != nil {
+		return err
+	}
+	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now}, t: t,
+		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
+	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
+	defer func() {
+		// Its own context, so a canceled run is still torn down.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		err = errors.Join(err, down(ctx, r.session))
+		r.logf("done: %v", err)
+	}()
+	return r.run(ctx, c, callerArgs, calleeArgs)
+}
+
+func (r *runner) step(name string, err error) error {
+	if err != nil {
+		r.logf("%s: %v", name, err)
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	r.logf("%s: ok", name)
+	return nil
+}
+
+func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
+	t := r.t
+	if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
+		return err
+	}
+	r.network = t.Network
+	// Rootless podman creates the bridge with the network's first container.
+	if err := r.start(ctx, relaySpec(t, r.labels, t.Relays[0])); err != nil {
+		return err
+	}
+	bridge, err := r.rt.NetworkInterface(ctx, t.Network)
+	if err := r.step("find bridge "+bridge, err); err != nil {
+		return err
+	}
+	capture, err := r.d.td.Start(ctx, bridge, r.dir)
+	if capture != nil {
+		r.capture = capture
+	}
+	if err := r.step("start capture", err); err != nil {
+		return err
+	}
+	for _, relay := range t.Relays[1:] {
+		if err := r.start(ctx, relaySpec(t, r.labels, relay)); err != nil {
+			return err
+		}
+	}
+	// The rtpengine module disables a relay it cannot ping at startup.
+	for _, relay := range t.Relays {
+		n := containerName(t, relay.Name)
+		if err := r.step(n+" ready", waitLog(ctx, r.rt, n, "Startup complete", r.d.logWait)); err != nil {
+			return err
+		}
+	}
+	if err := r.checkKamailio(ctx); err != nil {
+		return err
+	}
+	kam := kamailioSpec(t, r.dir, r.labels, false)
+	if err := r.start(ctx, kam); err != nil {
+		return err
+	}
+	if err := r.step(kam.Name+" ready", waitLog(ctx, r.rt, kam.Name, "G0-READY", r.d.logWait)); err != nil {
+		return err
+	}
+	for _, ua := range []struct {
+		name string
+		args []string
+	}{{c.Callee, calleeArgs}, {c.Caller, callerArgs}} {
+		u, _ := t.UA(ua.name) // checked by CallerArgs
+		s := uaSpec(t, r.dir, r.labels, u, ua.args)
+		r.logf("%s pjsua argv:\n\t%s", s.Name, strings.Join(ua.args, "\n\t"))
+		if err := r.start(ctx, s); err != nil {
+			return err
+		}
+		if err := r.step(s.Name+" ready", waitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
+			return err
+		}
+	}
+	caller, _ := t.UA(c.Caller)
+	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
+	err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), c.Duration+30*time.Second)
+	if err := r.step("call end", err); err != nil {
+		return err
+	}
+	var errs []error
+	for _, ua := range []string{c.Caller, c.Callee} {
+		n := containerName(t, ua)
+		code, err := quitUA(ctx, r.rt, n)
+		step := n + " quit"
+		if err == nil {
+			step = fmt.Sprintf("%s quit, exit %d", n, code)
+			if code != 0 {
+				err = fmt.Errorf("exited with %d", code)
+			}
+		}
+		errs = append(errs, r.step(step, err))
+	}
+	return errors.Join(errs...)
+}
+
+// start runs a container detached, recorded first so that down finds it
+// even when run fails halfway.
+func (r *runner) start(ctx context.Context, s containers.Spec) error {
+	if err := r.room(); err != nil {
+		return r.step("start "+s.Name, err)
+	}
+	r.containers = append(r.containers, s.Name)
+	r.live++
+	return r.step("start "+s.Name, r.rt.Start(ctx, s))
+}
+
+// room fails when one more container would pass the limit.
+func (r *runner) room() error {
+	if r.live >= r.d.maxContainers {
+		return fmt.Errorf("%d containers running, at the limit of %d", r.live, r.d.maxContainers)
+	}
+	return nil
+}
+
+func (r *runner) checkKamailio(ctx context.Context) error {
+	s := kamailioSpec(r.t, r.dir, r.labels, true)
+	if err := r.room(); err != nil {
+		return r.step("kamailio -c", err)
+	}
+	out, err := r.rt.RunOnce(ctx, s)
+	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), out, 0o644); err == nil {
+		err = werr
+	}
+	return r.step("kamailio -c", err)
+}
+
+// relaySpec, kamailioSpec and uaSpec describe the G0a containers.
+func relaySpec(t topology.Topology, labels map[string]string, relay topology.Relay) containers.Spec {
+	return containers.Spec{Name: containerName(t, relay.Name), Image: RTPengineImage, Labels: labels,
+		Network: t.Network, IP: relay.IP, Args: RelayArgs(relay)}
+}
+
+// kamailioSpec with check is the kamailio -c run, without a network.
+func kamailioSpec(t topology.Topology, dir string, labels map[string]string, check bool) containers.Spec {
+	s := containers.Spec{Name: containerName(t, "kamailio"), Image: kamailiocfg.Image, Labels: labels,
+		Network: t.Network, IP: t.Kamailio.IP, Workdir: "/cfg", Args: KamailioArgs(check),
+		Mounts: []containers.Mount{{Host: filepath.Join(dir, "kamailio"), Container: "/cfg", ReadOnly: true}}}
+	if check {
+		s.Name, s.Network, s.IP = containerName(t, "kamailio-check"), "", netip.Addr{}
+	}
+	return s
+}
+
+// uaSpec gives each UA its own out directory; pjsua.log would clash otherwise.
+func uaSpec(t topology.Topology, dir string, labels map[string]string, ua topology.UA, args []string) containers.Spec {
+	return containers.Spec{Name: containerName(t, ua.Name), Image: PjsuaImage, Labels: labels,
+		Network: t.Network, IP: ua.IP, KeepID: true, Tmpfs: []string{"/run/pjsua:rw,size=256m,mode=1777"},
+		Mounts: []containers.Mount{
+			{Host: filepath.Join(dir, ua.Name, "out"), Container: "/out"},
+			{Host: filepath.Join(dir, ua.Name, "in"), Container: "/in", ReadOnly: true},
+		},
+		Args: append([]string{"pjsua-wrapper", "/out"}, args...)}
+}

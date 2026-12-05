@@ -1,0 +1,299 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// captureWait bounds the wait for tcpdump to listen, to exit, and for each
+// interrupt.
+const captureWait = 10 * time.Second
+
+// Tcpdump starts and interrupts the capture. Tests replace both.
+type Tcpdump struct {
+	// Command must print "pid <tcpdump's pid>" as the first stderr line.
+	Command func(bridge string) *exec.Cmd
+	// Interrupt sends SIGINT to pid, or to process group -pid when pid is
+	// negative.
+	Interrupt func(pid int) error
+}
+
+// DefaultTcpdump captures a rootless podman bridge from inside the rootless
+// network namespace. tcpdump runs there as a subuid, so only a kill from
+// inside the user namespace reaches it.
+func DefaultTcpdump() Tcpdump {
+	return Tcpdump{
+		Command: func(bridge string) *exec.Cmd {
+			// No -p: the bridge hands us forwarded unicast only in promiscuous mode.
+			return exec.Command("podman", "unshare", "--rootless-netns", "sh", "-c",
+				`echo "pid $$" >&2; exec tcpdump -i "$1" -s 0 -U -w -`, "sh", bridge)
+		},
+		Interrupt: podmanKill("podman", captureWait),
+	}
+}
+
+// podmanKill sends SIGINT from inside the rootless user namespace, giving up
+// after timeout.
+func podmanKill(podman string, timeout time.Duration) func(int) error {
+	return func(pid int) error {
+		if err := signalable(pid); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, podman, "unshare", "kill", "-INT", "--", strconv.Itoa(pid)).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+		}
+		return nil
+	}
+}
+
+// signalable refuses the pids kill(2) takes as the caller's own process group
+// and as every process.
+func signalable(pid int) error {
+	if pid == 0 || pid == -1 {
+		return fmt.Errorf("refusing to signal pid %d", pid)
+	}
+	return nil
+}
+
+// Capture is a running tcpdump.
+type Capture struct {
+	interrupt func(int) error
+	cmd       *exec.Cmd
+	done      chan struct{} // closed once the command is reaped
+	writeErr  error         // set before done is closed
+	mu        sync.Mutex
+	pid       int
+	stderr    strings.Builder
+}
+
+// StopResult is how a capture ended.
+type StopResult struct {
+	ExitCode, KernelDrops int
+	DropsKnown            bool // false when tcpdump printed no count
+	Stderr                string
+}
+
+// pcapWriter writes each read straight to the file, with no buffering. After
+// a failed write it keeps the error and discards the rest, so that tcpdump
+// never blocks on a full pipe and still stops on SIGINT.
+type pcapWriter struct {
+	f   *os.File
+	err error
+}
+
+func (w *pcapWriter) Write(p []byte) (int, error) {
+	if w.err == nil {
+		_, w.err = w.f.Write(p)
+	}
+	return len(p), nil
+}
+
+// Start captures bridge into dir/capture/bridge.pcap, which readers can follow
+// as it grows, and returns once tcpdump is listening. When tcpdump does not
+// get there, Start ends it again before it returns.
+func (td Tcpdump) Start(ctx context.Context, bridge, dir string) (*Capture, error) {
+	pcap, err := os.Create(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		return nil, err
+	}
+	errFile, err := os.Create(filepath.Join(dir, "capture/tcpdump.stderr"))
+	if err != nil {
+		_ = pcap.Close()
+		return nil, err
+	}
+	c := &Capture{interrupt: td.Interrupt, cmd: td.Command(bridge), done: make(chan struct{})}
+	// A group of its own: a Ctrl-C at the terminal does not reach tcpdump
+	// before down stops it, and a failed start can end the wrapper's child.
+	if c.cmd.SysProcAttr == nil {
+		c.cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	c.cmd.SysProcAttr.Setpgid, c.cmd.SysProcAttr.Pgid = true, 0
+	stdout, err1 := c.cmd.StdoutPipe()
+	stderr, err2 := c.cmd.StderrPipe()
+	err = errors.Join(err1, err2)
+	if err == nil {
+		err = c.cmd.Start()
+	}
+	if err != nil {
+		return nil, errors.Join(err, pcap.Close(), errFile.Close())
+	}
+
+	started := make(chan error, 1)
+	w := &pcapWriter{f: pcap}
+	var wg sync.WaitGroup
+	// Not tcpdump -w FILE: AppArmor keeps the host's tcpdump out of $HOME.
+	wg.Go(func() { _, _ = io.Copy(w, stdout) })
+	wg.Go(func() { c.readErr(stderr, errFile, started) })
+	go func() {
+		wg.Wait()
+		_ = c.cmd.Wait() // the exit code is read from ProcessState
+		c.writeErr = errors.Join(w.err, pcap.Close())
+		_ = errFile.Close()
+		close(c.done)
+	}()
+
+	timer := time.NewTimer(captureWait)
+	defer timer.Stop()
+	var fail error
+	select {
+	case fail = <-started:
+		if fail == nil {
+			return c, nil
+		}
+	case <-c.done:
+		fail = fmt.Errorf("tcpdump exited before listening:\n%s", c.stderrText())
+	case <-timer.C:
+		fail = fmt.Errorf("tcpdump not listening after %v:\n%s", captureWait, c.stderrText())
+	case <-ctx.Done():
+		fail = fmt.Errorf("tcpdump not listening: %w", ctx.Err())
+	}
+	return nil, errors.Join(fail, c.abort())
+}
+
+// abort ends a capture that did not start. It signals the wrapper's whole
+// process group, since the wrapper's child, which is tcpdump, outlives the
+// wrapper and its pid may not be known.
+func (c *Capture) abort() error {
+	select {
+	case <-c.done: // a reaped wrapper's pid may be reused
+		return nil
+	default:
+	}
+	group := -c.cmd.Process.Pid
+	err := c.signal(group)
+	select {
+	case <-c.done:
+		return nil
+	case <-time.After(captureWait):
+		return fmt.Errorf("capture wrapper (pid %d) still running %v after SIGINT to its group (%v); a tcpdump may be left in the rootless netns",
+			-group, captureWait, err)
+	}
+}
+
+func (c *Capture) signal(pid int) error {
+	if err := signalable(pid); err != nil {
+		return err
+	}
+	return c.interrupt(pid)
+}
+
+// readErr keeps stderr and reports on started whether tcpdump got to
+// listening with its pid on the first line.
+func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) {
+	sc := bufio.NewScanner(r)
+	for first, reported := true, false; sc.Scan(); first = false {
+		l := sc.Text()
+		_, _ = fmt.Fprintln(w, l)
+		c.mu.Lock()
+		c.stderr.WriteString(l + "\n")
+		c.mu.Unlock()
+		if first {
+			v, ok := strings.CutPrefix(l, "pid ")
+			pid, err := strconv.Atoi(v)
+			if !ok || err != nil || pid <= 1 {
+				started <- fmt.Errorf("tcpdump wrapper did not print its pid first: %q", l)
+				reported = true
+				continue
+			}
+			c.mu.Lock()
+			c.pid = pid
+			c.mu.Unlock()
+		}
+		// tcpdump prints "tcpdump: listening on <interface>, ...".
+		if !reported && strings.Contains(l, "listening on ") {
+			started <- nil
+			reported = true
+		}
+	}
+	_, _ = io.Copy(io.Discard, r)
+}
+
+func (c *Capture) stderrText() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stderr.String()
+}
+
+// PID is tcpdump's pid, as it printed it.
+func (c *Capture) PID() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pid
+}
+
+var kernelDrops = regexp.MustCompile(`(?m)^(\d+) packets? dropped by kernel$`)
+
+// Stop interrupts tcpdump, waits for it to print its counts and exit, and
+// checks that it is gone. It signals only the pid tcpdump's wrapper printed,
+// and never sends SIGKILL: a tcpdump that does not exit is left for a person
+// to look at.
+func (c *Capture) Stop() (StopResult, error) {
+	pid := c.PID()
+	if pid <= 1 {
+		return StopResult{}, errors.New("tcpdump's pid is not known; not signaling anything")
+	}
+	var ierr error
+	select {
+	case <-c.done:
+	default:
+		ierr = c.signal(pid)
+	}
+	select {
+	case <-c.done:
+		// A failed interrupt is no error if tcpdump has exited anyway.
+	case <-time.After(captureWait):
+		if ierr != nil {
+			return StopResult{}, fmt.Errorf("interrupt tcpdump (pid %d): %w", pid, ierr)
+		}
+		return StopResult{}, fmt.Errorf("tcpdump (pid %d) still running %v after SIGINT", pid, captureWait)
+	}
+	res := StopResult{ExitCode: c.cmd.ProcessState.ExitCode(), Stderr: c.stderrText()}
+	if m := kernelDrops.FindStringSubmatch(res.Stderr); m != nil {
+		res.KernelDrops, _ = strconv.Atoi(m[1])
+		res.DropsKnown = true
+	}
+	var errs []error
+	// EPERM would mean it lives on under another uid.
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		errs = append(errs, fmt.Errorf("tcpdump (pid %d) still exists after its wrapper exited: %v", pid, err))
+	}
+	if c.writeErr != nil {
+		errs = append(errs, fmt.Errorf("writing bridge.pcap: %w", c.writeErr))
+	}
+	if res.ExitCode != 0 {
+		errs = append(errs, fmt.Errorf("tcpdump exited with %d:\n%s", res.ExitCode, res.Stderr))
+	}
+	return res, errors.Join(errs...)
+}

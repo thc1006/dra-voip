@@ -1,0 +1,348 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package capture
+
+import (
+	"bytes"
+	"encoding/binary"
+	"math/rand/v2"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+)
+
+// fragment splits the IPv4 packet ip, which has a 20-byte header, into
+// fragments of at most mtu bytes with IP id id.
+func fragment(ip []byte, mtu int, id uint16) [][]byte {
+	data := ip[20:]
+	step := (mtu - 20) &^ 7
+	var out [][]byte
+	for off := 0; off < len(data); off += step {
+		end := min(off+step, len(data))
+		f := append(slices.Clone(ip[:20]), data[off:end]...)
+		binary.BigEndian.PutUint16(f[2:], uint16(len(f)))
+		binary.BigEndian.PutUint16(f[4:], id)
+		fo := uint16(off / 8)
+		if end < len(data) {
+			fo |= 0x2000 // MF
+		}
+		binary.BigEndian.PutUint16(f[6:], fo)
+		out = append(out, f)
+	}
+	return out
+}
+
+// fragPkts frames the fragments of a UDP datagram carrying payload, 1 ms
+// apart from base, padding short Ethernet frames to 60 bytes.
+func fragPkts(t *testing.T, lt layers.LinkType, payload []byte, mtu int, base time.Time) []pkt {
+	t.Helper()
+	var out []pkt
+	for i, f := range fragment(udp4(t, 25001, 5060, payload), mtu, 0x1234) {
+		d := frame(lt, etherIPv4, f)
+		if lt == layers.LinkTypeEthernet && len(d) < 60 {
+			d = append(d, make([]byte, 60-len(d))...)
+		}
+		ci := gopacket.CaptureInfo{Timestamp: base.Add(time.Duration(i) * time.Millisecond), CaptureLength: len(d), Length: len(d)}
+		out = append(out, pkt{ci, d})
+	}
+	return out
+}
+
+// bigReply is the size of RTPengine's reply to a delete in the G0a smoke
+// call, which MTU 1500 splits into 5 fragments.
+func bigReply() []byte {
+	b := make([]byte, 7385)
+	for i := range b {
+		b[i] = byte(i * 7)
+	}
+	return b
+}
+
+func readFrags(t *testing.T, pkts []pkt) ([]UDP, Stats) {
+	t.Helper()
+	got, st, err := ReadUDP(writePcap(t, layers.LinkTypeEthernet, 65535, pkts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got, st
+}
+
+func TestReassembleFive(t *testing.T) {
+	base := time.Unix(1764806400, 0).UTC()
+	pkts := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, base)
+	if len(pkts) != 5 {
+		t.Fatalf("%d fragments, want 5", len(pkts))
+	}
+	got, st := readFrags(t, pkts)
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) {
+		t.Fatalf("got %d datagrams", len(got))
+	}
+	if !got[0].At.Equal(base.Add(4 * time.Millisecond)) {
+		t.Errorf("At = %v, want the last fragment's time", got[0].At)
+	}
+	if got[0].Src.String() != "10.77.10.11:25001" || got[0].Dst.String() != "10.77.10.21:5060" {
+		t.Errorf("%v to %v", got[0].Src, got[0].Dst)
+	}
+	if st.Fragments != 5 || st.Reassembled != 1 || st.FragmentsDropped != 0 || st.UDP != 1 {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+func TestReassembleOutOfOrder(t *testing.T) {
+	base := time.Unix(1764806400, 0).UTC()
+	pkts := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, base)
+	r := rand.New(rand.NewPCG(1, 2))
+	r.Shuffle(len(pkts), func(i, j int) { pkts[i], pkts[j] = pkts[j], pkts[i] })
+	got, st := readFrags(t, pkts)
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || !got[0].At.Equal(pkts[4].ci.Timestamp) {
+		t.Fatalf("got %d datagrams", len(got))
+	}
+	if st.Fragments != 5 || st.Reassembled != 1 || st.FragmentsDropped != 0 {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+func TestReassembleMissing(t *testing.T) {
+	pkts := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, time.Unix(1, 0))
+	got, st := readFrags(t, slices.Delete(pkts, 2, 3))
+	if len(got) != 0 || st.Fragments != 4 || st.FragmentsDropped != 4 || st.Reassembled != 0 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+}
+
+func TestReassembleNoLast(t *testing.T) {
+	pkts := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, time.Unix(1, 0))
+	got, st := readFrags(t, pkts[:4])
+	if len(got) != 0 || st.Fragments != 4 || st.FragmentsDropped != 4 || st.Reassembled != 0 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+}
+
+// piece is the fragment of the IPv4 packet ip holding data bytes [off, end),
+// framed for Ethernet and seen at at.
+func piece(ip []byte, off, end int, mf bool, at time.Time) pkt {
+	f := append(slices.Clone(ip[:20]), ip[20+off:20+end]...)
+	binary.BigEndian.PutUint16(f[2:], uint16(len(f)))
+	binary.BigEndian.PutUint16(f[4:], 0x1234)
+	fo := uint16(off / 8)
+	if mf {
+		fo |= 0x2000
+	}
+	binary.BigEndian.PutUint16(f[6:], fo)
+	d := frame(layers.LinkTypeEthernet, etherIPv4, f)
+	return pkt{gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(d), Length: len(d)}, d}
+}
+
+// pieces cuts ip's data into consecutive fragments at the given offsets; the
+// one that reaches the end has no MF.
+func pieces(ip []byte, at time.Time, cuts ...int) []pkt {
+	var out []pkt
+	for i := 1; i < len(cuts); i++ {
+		out = append(out, piece(ip, cuts[i-1], cuts[i], cuts[i] < len(ip)-20, at))
+	}
+	return out
+}
+
+func TestReassembleConflict(t *testing.T) {
+	ip := udp4(t, 25001, 5060, bigReply())
+	end, at := len(ip)-20, time.Unix(1, 0)
+	for _, differ := range []bool{true, false} {
+		// [1472, 2960) overlaps [0, 1480) by 8 bytes; Linux gives up the
+		// datagram even when those bytes agree.
+		over := piece(ip, 1472, 2960, true, at)
+		if differ {
+			over.data[14+20] ^= 0xff
+		}
+		pkts := slices.Insert(pieces(ip, at, 0, 1480, 2960, end), 1, over)
+		got, st := readFrags(t, pkts)
+		if len(got) != 0 || st.Fragments != 4 || st.FragmentsDropped != 4 {
+			t.Errorf("overlap, bytes differ %v: %d datagrams, %+v", differ, len(got), st)
+		}
+	}
+
+	// A copy inside an earlier fragment is ignored, whatever its bytes.
+	inside := piece(ip, 1480, 2000, true, at)
+	inside.data[14+20] ^= 0xff
+	pkts := pieces(ip, at, 0, 1480, 2960, end)
+	pkts = slices.Insert(pkts, 2, inside, pkts[1])
+	if got, st := readFrags(t, pkts); len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 0 {
+		t.Errorf("duplicates: %d datagrams, %+v", len(got), st)
+	}
+}
+
+func TestReassembleGiveUp(t *testing.T) {
+	ip := udp4(t, 25001, 5060, bigReply())
+	end, at := len(ip)-20, time.Unix(1, 0)
+	// 20 + 65520 bytes is over the 64 KiB an IPv4 packet can hold.
+	big := append(slices.Clone(ip[:20]), make([]byte, 65520)...)
+	bigCuts := []int{65520}
+	for off := 65520 - 1480; off > 0; off -= 1480 {
+		bigCuts = append([]int{off}, bigCuts...)
+	}
+	for _, tc := range []struct {
+		name string
+		pkts []pkt
+	}{
+		{"empty fragment", []pkt{piece(ip, 0, 1480, true, at), piece(ip, 1480, 1480, true, at), piece(ip, 1480, end, false, at)}},
+		{"two ends", []pkt{piece(ip, 2960, 4440, false, at), piece(ip, 4440, end, false, at), piece(ip, 0, 1480, true, at), piece(ip, 1480, 2960, true, at)}},
+		{"end before data", []pkt{piece(ip, 2960, 4440, true, at), piece(ip, 1480, 2960, false, at), piece(ip, 0, 1480, true, at)}},
+		{"past the end", []pkt{piece(ip, 2960, 4440, false, at), piece(ip, 4440, 5920, true, at), piece(ip, 0, 1480, true, at), piece(ip, 1480, 2960, true, at)}},
+		// A copy of [1480, 2960) without MF ends the datagram at 2960.
+		{"duplicate last", append([]pkt{piece(ip, 0, 1480, true, at), piece(ip, 1480, 2960, true, at), piece(ip, 1480, 2960, false, at)},
+			pieces(ip, at, 2960, 4440, 5920, end)...)},
+		{"over 64 KiB", pieces(big, at, append([]int{0}, bigCuts...)...)},
+	} {
+		got, st := readFrags(t, tc.pkts)
+		if len(got) != 0 || st.FragmentsDropped != len(tc.pkts) {
+			t.Errorf("%s: %d datagrams, %+v", tc.name, len(got), st)
+		}
+	}
+}
+
+func TestReassembleExpired(t *testing.T) {
+	// An incomplete datagram, then another with the same IP id 96 s later.
+	old := udp4(t, 25001, 5060, bytes.Repeat([]byte{1}, 4000))
+	ip := udp4(t, 25001, 5060, bigReply())
+	pkts := append(pieces(old, time.Unix(1, 0), 0, 1480, 2960), pieces(ip, time.Unix(97, 0), 0, 1480, 2960, len(ip)-20)...)
+	got, st := readFrags(t, pkts)
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 2 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+}
+
+func TestReassembleKeys(t *testing.T) {
+	// Same addresses, protocol and IP id, but seen on two interfaces.
+	a := fragPkts(t, layers.LinkTypeLinuxSLL2, bigReply(), 1500, time.Unix(1, 0))
+	b := fragPkts(t, layers.LinkTypeLinuxSLL2, bytes.Repeat([]byte{9}, 3000), 1500, time.Unix(2, 0))
+	for _, p := range b {
+		binary.BigEndian.PutUint32(p.data[4:], 4)
+	}
+	pkts := []pkt{a[0], b[0], a[1], b[1], a[2], b[2], a[3], a[4]}
+	got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, pkts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || st.Reassembled != 2 || st.FragmentsDropped != 0 {
+		t.Fatalf("%d datagrams, %+v", len(got), st)
+	}
+	if got[0].IfIndex != 4 || !bytes.Equal(got[0].Payload, bytes.Repeat([]byte{9}, 3000)) ||
+		got[1].IfIndex != 3 || !bytes.Equal(got[1].Payload, bigReply()) {
+		t.Errorf("datagrams mixed up across interfaces")
+	}
+}
+
+func TestReassembleTruncated(t *testing.T) {
+	pkts := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, time.Unix(1, 0))
+	pkts[1].data = pkts[1].data[:200]
+	pkts[1].ci.CaptureLength = 200
+	got, st := readFrags(t, pkts)
+	// The cut fragment counts as truncated, the four kept ones as dropped.
+	if len(got) != 0 || st.Fragments != 5 || st.Truncated != 1 || st.FragmentsDropped != 4 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+}
+
+func TestReassemblePadding(t *testing.T) {
+	// With the UDP header the datagram is 1488 bytes, so the last fragment
+	// carries 8 and its frame is padded to 60 bytes.
+	payload := bigReply()[:1480]
+	pkts := fragPkts(t, layers.LinkTypeEthernet, payload, 1500, time.Unix(1, 0))
+	last := pkts[len(pkts)-1]
+	if len(last.data) != 60 {
+		t.Fatalf("last frame is %d bytes, want a padded 60", len(last.data))
+	}
+	// Padding bytes are unspecified; a copy with other padding, seen before
+	// the datagram completes, must still agree with the first.
+	other := pkt{last.ci, slices.Clone(last.data)}
+	for i := 14 + 28; i < 60; i++ {
+		other.data[i] = 0xaa
+	}
+	got, st := readFrags(t, []pkt{other, last, pkts[0]})
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, payload) || st.Reassembled != 1 || st.FragmentsDropped != 0 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+	// The UDP length hides the padding in the payload, so look at the end
+	// the last fragment sets.
+	re := newReassembler()
+	decode(nil, &Stats{}, re, layers.LinkTypeEthernet, last.ci, last.data, -1)
+	for _, g := range re.groups {
+		if g.total != 1488 {
+			t.Errorf("last fragment ends at %d, want 1488", g.total)
+		}
+	}
+}
+
+func TestReassembleFirstHeaderOptions(t *testing.T) {
+	ip := udp4(t, 25001, 5060, bigReply())
+	at := time.Unix(1, 0)
+	pkts := pieces(ip, at, 0, 1480, 2960, len(ip)-20)
+	// Only the first fragment carries an option, 4 bytes long.
+	f := pkts[0].data
+	opt := slices.Concat(f[:14+20], []byte{1, 1, 1, 0}, f[14+20:])
+	opt[14] = 0x46
+	binary.BigEndian.PutUint16(opt[14+2:], uint16(len(opt)-14))
+	pkts[0] = pkt{gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(opt), Length: len(opt)}, opt}
+	for name, order := range map[string][]pkt{"in order": pkts, "first last": {pkts[1], pkts[2], pkts[0]}} {
+		if got, st := readFrags(t, order); len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) {
+			t.Errorf("%s: %d datagrams, %+v", name, len(got), st)
+		}
+	}
+}
+
+func TestReassembleKeyFields(t *testing.T) {
+	at := time.Unix(1, 0)
+	udp := udp4(t, 25001, 5060, bigReply())
+	// Same addresses and IP id, but not UDP.
+	icmp := ipv4(t, layers.IPProtocolICMPv4, 0, bytes.Repeat([]byte{9}, 3000))
+	u, o := pieces(udp, at, 0, 1480, 2960, len(udp)-20), pieces(icmp, at, 0, 1480, 2960, len(icmp)-20)
+	got, st := readFrags(t, []pkt{u[0], o[0], u[1], o[1], o[2], u[2]})
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.SkippedNonUDP != 1 || st.FragmentsDropped != 0 {
+		t.Errorf("protocols: %d datagrams, %+v", len(got), st)
+	}
+
+	// The same datagram key on two pcapng interfaces.
+	other := udp4(t, 25001, 5060, bytes.Repeat([]byte{9}, 3000))
+	v := pieces(other, at, 0, 1480, 2960, len(other)-20)
+	var b bytes.Buffer
+	w, err := pcapgo.NewNgWriter(&b, layers.LinkTypeEthernet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.AddInterface(pcapgo.NgInterface{LinkType: layers.LinkTypeEthernet}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range v {
+		v[i].ci.InterfaceIndex = 1
+	}
+	for _, p := range []pkt{u[0], v[0], u[1], v[1], v[2], u[2]} {
+		if err := w.WritePacket(p.ci, p.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got, st, err = ReadUDP(save(t, "cap.pcapng", b.Bytes()))
+	if err != nil || len(got) != 2 || got[0].CaptureInterface != 1 || !bytes.Equal(got[0].Payload, other[28:]) ||
+		got[1].CaptureInterface != 0 || !bytes.Equal(got[1].Payload, bigReply()) {
+		t.Errorf("interfaces: %d datagrams, %+v, %v", len(got), st, err)
+	}
+}

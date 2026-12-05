@@ -1,0 +1,177 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+var sipB = netip.MustParseAddrPort("10.77.10.22:5060")
+
+func sdp(ip string, port int) string {
+	return fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\n", ip, ip, port)
+}
+
+// sipStep is one SIP datagram on the bridge.
+type sipStep struct {
+	src, dst netip.AddrPort
+	msg      []byte
+}
+
+// Indexes into sipSteps.
+const (
+	stepInvite = iota
+	stepTrying
+	stepInviteB
+	stepOKFromB
+	stepOKToA
+)
+
+// sipSteps is ua-a calling ua-b through Kamailio with relay-1 in the media
+// path, up to the 200 for the BYE.
+func sipSteps() []sipStep {
+	msg := func(start, cseq, body string) []byte { return sipMsg(start, cseq, "c1", "ua-a", body) }
+	inv, bye, ack := "INVITE sip:ua-b@10.77.10.22 SIP/2.0", "BYE sip:ua-b@10.77.10.22 SIP/2.0", "ACK sip:ua-b@10.77.10.22 SIP/2.0"
+	return []sipStep{
+		{sipA, sipKam, msg(inv, "1 INVITE", sdp("10.77.10.21", 4000))},
+		{sipKam, sipA, msg("SIP/2.0 100 Trying", "1 INVITE", "")},
+		{sipKam, sipB, msg(inv, "1 INVITE", sdp("10.77.10.11", 20000))},
+		{sipB, sipKam, msg("SIP/2.0 200 OK", "1 INVITE", sdp("10.77.10.22", 4000))},
+		{sipKam, sipA, msg("SIP/2.0 200 OK", "1 INVITE", sdp("10.77.10.11", 20002))},
+		{sipA, sipKam, msg(ack, "1 ACK", "")},
+		{sipKam, sipB, msg(ack, "1 ACK", "")},
+		{sipA, sipKam, msg(bye, "2 BYE", "")},
+		{sipKam, sipB, msg(bye, "2 BYE", "")},
+		{sipB, sipKam, msg("SIP/2.0 200 OK", "2 BYE", "")},
+		{sipKam, sipA, msg("SIP/2.0 200 OK", "2 BYE", "")},
+	}
+}
+
+// sipFlow turns steps into datagrams, with a keep-alive and a non-SIP
+// datagram mixed in.
+func sipFlow(steps []sipStep) []capture.UDP {
+	out := []capture.UDP{{Src: sipA, Dst: sipKam, Payload: []byte("\r\n\r\n")}}
+	for _, s := range steps {
+		out = append(out, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, IfIndex: -1, CaptureInterface: -1})
+	}
+	return append(out, capture.UDP{Src: netip.MustParseAddrPort("10.77.10.21:4000"), Dst: netip.MustParseAddrPort("10.77.10.11:20002"), Payload: []byte{0x80}})
+}
+
+func checkSIP(t *testing.T, steps []sipStep) (Legs, map[string]error) {
+	t.Helper()
+	legs, checks := CheckSIP(sipFlow(steps), topology.G0a(), m01)
+	if len(checks) == 0 {
+		t.Fatal("no checks")
+	}
+	return legs, failed(checks)
+}
+
+func TestCheckSIPGood(t *testing.T) {
+	legs, f := checkSIP(t, sipSteps())
+	if len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+	want := Legs{netip.MustParseAddrPort("10.77.10.21:4000"), netip.MustParseAddrPort("10.77.10.22:4000"),
+		netip.MustParseAddrPort("10.77.10.11:20002"), netip.MustParseAddrPort("10.77.10.11:20000")}
+	if legs != want {
+		t.Errorf("legs %+v, want %+v", legs, want)
+	}
+}
+
+// wantFailed fails unless exactly the named check failed, with an error
+// containing each of parts.
+func wantFailed(t *testing.T, f map[string]error, name string, parts ...string) {
+	t.Helper()
+	if len(f) != 1 || f[name] == nil {
+		t.Fatalf("failed %v, want only %s", f, name)
+	}
+	for _, p := range parts {
+		if !strings.Contains(f[name].Error(), p) {
+			t.Errorf("%s: %v, want %q in it", name, f[name], p)
+		}
+	}
+}
+
+func TestCheckSIPAnswerNotRewritten(t *testing.T) {
+	// What Kamailio would forward if it lost the set and did not drop the 200.
+	s := sipSteps()
+	s[stepOKToA].msg = sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", sdp("10.77.10.22", 4000))
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip answer to caller", "10.77.10.22", "10.77.10.11")
+	// The relay's address, but outside its port range.
+	s[stepOKToA].msg = sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", sdp("10.77.10.11", 30000))
+	_, f = checkSIP(t, s)
+	wantFailed(t, f, "sip answer to caller", "30000")
+}
+
+func TestCheckSIPWrongSet(t *testing.T) {
+	s := sipSteps()
+	s[stepInviteB].msg = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.12", 20000))
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip offer to callee", "10.77.10.11")
+}
+
+func TestCheckSIPNoFromUser(t *testing.T) {
+	s := sipSteps()
+	s[stepInvite].msg = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "", sdp("10.77.10.21", 4000))
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip caller user", "ua-a")
+}
+
+func TestCheckSIPOtherCall(t *testing.T) {
+	// Another call's INVITE to the callee, through relay-2, comes first.
+	other := sipStep{sipKam, sipB, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c2", "ua-c", sdp("10.77.10.12", 20000))}
+	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepInviteB, other)); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+	// And a failure response of another call reaches the caller.
+	busy := sipStep{sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c2", "ua-a", "")}
+	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepOKToA, busy)); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
+func TestCheckSIPNoInvite(t *testing.T) {
+	_, f := checkSIP(t, sipSteps()[stepTrying:])
+	if f["sip caller user"] == nil || f["sip offer to callee"] == nil || f["sip answer to caller"] == nil {
+		t.Errorf("failed %v, want every check failed", f)
+	}
+}
+
+func TestCheckSIPNoByeResponse(t *testing.T) {
+	_, f := checkSIP(t, sipSteps()[:len(sipSteps())-1])
+	wantFailed(t, f, "sip bye answered")
+}
+
+func TestCheckSIPRejected(t *testing.T) {
+	s := slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")})
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip no failure response", "486")
+}
+
+func TestCheckSIPEarlySDP(t *testing.T) {
+	s := slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, sipMsg("SIP/2.0 183 Session Progress", "1 INVITE", "c1", "ua-a", sdp("10.77.10.11", 20002))})
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip no early body", "183")
+}

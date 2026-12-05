@@ -1,0 +1,134 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+// NewRunID returns the UTC time and four random hex digits.
+func NewRunID() string {
+	b := make([]byte, 2)
+	_, _ = rand.Read(b) // never fails
+	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b)
+}
+
+// stopper is the capture as down sees it.
+type stopper interface{ Stop() (StopResult, error) }
+
+// session records what a run created, so down removes that and nothing else.
+type session struct {
+	rt         *containers.Runtime
+	runID, dir string
+	now        func() time.Time
+	network    string   // set only once this run created it
+	containers []string // in start order, failed starts included
+	capture    stopper
+}
+
+// logf appends a timestamped line to g0run.log.
+func (s *session) logf(format string, args ...any) {
+	f, err := os.OpenFile(filepath.Join(s.dir, "g0run.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }() // best effort, like the write
+	_, _ = fmt.Fprintf(f, "%s %s\n", s.now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
+}
+
+// foreign fails unless label is this run's; the error says how to remove the
+// resource by hand.
+func (s *session) foreign(name, label, cmd string) error {
+	if label == s.runID {
+		return nil
+	}
+	return fmt.Errorf("not removing %s of run %q; remove it with: %s", name, label, cmd)
+}
+
+// down stops the capture first, since the bridge goes away with the last
+// container, then saves each container's log and removes it, then the
+// network. It goes on past errors and returns them all.
+func down(ctx context.Context, s *session) error {
+	var errs []error
+	fail := func(err error) {
+		if err != nil {
+			s.logf("down: %v", err)
+			errs = append(errs, err)
+		}
+	}
+	if s.capture != nil {
+		res, err := s.capture.Stop()
+		fail(err)
+		// Stop returns stderr, which starts with the pid line, only once
+		// tcpdump has ended.
+		if res.Stderr != "" {
+			fail(os.WriteFile(filepath.Join(s.dir, "capture/tcpdump.stderr"), []byte(res.Stderr), 0o644))
+			fail(os.WriteFile(filepath.Join(s.dir, "capture/tcpdump.exit"), []byte(strconv.Itoa(res.ExitCode)+"\n"), 0o644))
+			drops := "unknown"
+			if res.DropsKnown {
+				drops = strconv.Itoa(res.KernelDrops)
+			}
+			s.logf("capture stopped: exit %d, kernel drops %s", res.ExitCode, drops)
+		}
+	}
+	for _, n := range slices.Backward(s.containers) {
+		if ok, err := s.rt.Exists(ctx, n); err != nil || !ok {
+			fail(err)
+			continue
+		}
+		label, err := s.rt.Label(ctx, n, runLabel)
+		if err == nil {
+			err = s.foreign(n, label, "podman rm -f "+n)
+		}
+		if err != nil {
+			fail(err)
+			continue
+		}
+		out, err := s.rt.Logs(ctx, n)
+		fail(err)
+		fail(os.WriteFile(filepath.Join(s.dir, "logs", n+".log"), out, 0o644))
+		fail(s.rt.Stop(ctx, n, 10*time.Second))
+		fail(s.rt.Remove(ctx, n))
+	}
+	if s.network != "" {
+		label, err := s.rt.NetworkLabel(ctx, s.network, runLabel)
+		if err == nil {
+			err = s.foreign(s.network, label, "podman network rm "+s.network)
+		}
+		if err == nil {
+			err = s.rt.NetworkRemove(ctx, s.network)
+		}
+		fail(err)
+	}
+	cs, ns, err := s.rt.Owned(ctx, runLabel+"="+s.runID)
+	fail(err)
+	if left := slices.Concat(cs, ns); len(left) > 0 {
+		fail(fmt.Errorf("run %s left %q behind", s.runID, left))
+	}
+	return errors.Join(errs...)
+}

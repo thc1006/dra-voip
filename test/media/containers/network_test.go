@@ -1,0 +1,120 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package containers_test
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+)
+
+// seqRuntime answers the nth call with stdouts[n].
+func seqRuntime(stdouts ...string) (*containers.Runtime, *[]string) {
+	var calls []string
+	return &containers.Runtime{Name: "podman", Cmd: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return []byte(stdouts[len(calls)-1]), nil, nil
+	}}, &calls
+}
+
+func TestNetwork(t *testing.T) {
+	ctx := t.Context()
+	rt, calls := seqRuntime("", "podman4\n", "", "", "r1\n")
+	labels := map[string]string{"io.dravoip.tool": "g0run", "io.dravoip.run": "r1"}
+	if err := rt.NetworkCreate(ctx, "dravoip-g0a", netip.MustParsePrefix("10.77.10.0/24"), labels); err != nil {
+		t.Fatal(err)
+	}
+	if br, err := rt.NetworkInterface(ctx, "dravoip-g0a"); err != nil || br != "podman4" {
+		t.Errorf("NetworkInterface = %q, %v", br, err)
+	}
+	if err := rt.NetworkRemove(ctx, "dravoip-g0a"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := rt.NetworkExists(ctx, "dravoip-g0a"); err != nil || !ok {
+		t.Errorf("NetworkExists = %v, %v", ok, err)
+	}
+	if v, err := rt.NetworkLabel(ctx, "dravoip-g0a", "k"); err != nil || v != "r1" {
+		t.Errorf("NetworkLabel = %q, %v", v, err)
+	}
+	want := []string{
+		"network create --internal --subnet 10.77.10.0/24 --label io.dravoip.run=r1 --label io.dravoip.tool=g0run dravoip-g0a",
+		"network inspect --format {{.NetworkInterface}} dravoip-g0a",
+		"network rm dravoip-g0a",
+		"network exists dravoip-g0a",
+		`network inspect --format {{index .Labels "k"}} dravoip-g0a`,
+	}
+	if !slices.Equal(*calls, want) {
+		t.Errorf("calls\n got %q\nwant %q", *calls, want)
+	}
+}
+
+func TestNetworkInterfaceEmpty(t *testing.T) {
+	rt, _ := seqRuntime("\n")
+	if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err == nil {
+		t.Errorf("NetworkInterface = %q, want an error", br)
+	}
+}
+
+func TestNetworkRefusesForeignName(t *testing.T) {
+	rt, calls := seqRuntime()
+	ctx := t.Context()
+	if rt.NetworkCreate(ctx, "podman", netip.MustParsePrefix("10.0.0.0/24"), nil) == nil || rt.NetworkRemove(ctx, "podman") == nil {
+		t.Error("foreign network name accepted")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("Cmd called: %q", *calls)
+	}
+}
+
+func TestRunning(t *testing.T) {
+	rt, calls := seqRuntime("dravoip-g0a-relay-1\ndravoip-b2-x\nx-dravoip-a\n")
+	got, err := rt.Running(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"dravoip-b2-x", "dravoip-g0a-relay-1"}; !slices.Equal(got, want) {
+		t.Errorf("Running = %q, want %q", got, want)
+	}
+	if want := []string{"ps --filter name=^dravoip- --format {{.Names}}"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+}
+
+func TestOwned(t *testing.T) {
+	rt, calls := seqRuntime("dravoip-g0a-ua-a\nx-dravoip-a\ndravoip-g0a-relay-1\n", "dravoip-g0a\n")
+	cs, ns, err := rt.Owned(t.Context(), "io.dravoip.tool=g0run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"dravoip-g0a-relay-1", "dravoip-g0a-ua-a"}; !slices.Equal(cs, want) {
+		t.Errorf("containers %q, want %q", cs, want)
+	}
+	if want := []string{"dravoip-g0a"}; !slices.Equal(ns, want) {
+		t.Errorf("networks %q, want %q", ns, want)
+	}
+	want := []string{
+		"ps -a --filter label=io.dravoip.tool=g0run --format {{.Names}}",
+		"network ls --filter label=io.dravoip.tool=g0run --format {{.Name}}",
+	}
+	if !slices.Equal(*calls, want) {
+		t.Errorf("calls\n got %q\nwant %q", *calls, want)
+	}
+}

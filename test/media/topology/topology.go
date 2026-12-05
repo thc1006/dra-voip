@@ -1,0 +1,95 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package topology holds the addresses of the G0 lab networks.
+package topology
+
+import (
+	"fmt"
+	"net/netip"
+)
+
+// Host is a container with a fixed address.
+type Host struct {
+	Name string
+	IP   netip.Addr
+}
+
+// Relay is an RTPengine instance, alone in its set.
+type Relay struct {
+	Host
+	SetID              int
+	NGPort             uint16
+	MediaMin, MediaMax uint16
+}
+
+// UA is a pjsua instance.
+type UA struct {
+	Host
+	RTPPort uint16
+}
+
+// Topology is one lab network.
+type Topology struct {
+	Network  string
+	Subnet   netip.Prefix
+	SIPPort  uint16
+	Kamailio Host
+	Relays   []Relay
+	UAs      []UA
+	Injector Host
+	// Sets maps a caller's SIP user name to the relay set of its calls.
+	Sets map[string]int
+}
+
+// G0a is the single-host podman network of stage G0a.
+func G0a() Topology {
+	ip := func(last byte) netip.Addr { return netip.AddrFrom4([4]byte{10, 77, 10, last}) }
+	relay := func(name string, last byte, set int) Relay {
+		return Relay{Host: Host{name, ip(last)}, SetID: set, NGPort: 25001, MediaMin: 20000, MediaMax: 20255}
+	}
+	ua := func(name string, last byte) UA { return UA{Host: Host{name, ip(last)}, RTPPort: 4000} }
+	return Topology{
+		Network:  "dravoip-g0a",
+		Subnet:   netip.PrefixFrom(ip(0), 24),
+		SIPPort:  5060,
+		Kamailio: Host{"kamailio", ip(5)},
+		Relays:   []Relay{relay("relay-1", 11, 1), relay("relay-2", 12, 2)},
+		UAs:      []UA{ua("ua-a", 21), ua("ua-b", 22), ua("ua-c", 23), ua("ua-d", 24)},
+		Injector: Host{"injector", ip(30)},
+		Sets:     map[string]int{"ua-a": 1, "ua-b": 1, "ua-c": 2, "ua-d": 2},
+	}
+}
+
+// UA returns the UA with the given name.
+func (t Topology) UA(name string) (UA, error) {
+	for _, u := range t.UAs {
+		if u.Name == name {
+			return u, nil
+		}
+	}
+	return UA{}, fmt.Errorf("no UA %q in %s", name, t.Network)
+}
+
+// Relay returns the relay of the given set.
+func (t Topology) Relay(setID int) (Relay, error) {
+	for _, r := range t.Relays {
+		if r.SetID == setID {
+			return r, nil
+		}
+	}
+	return Relay{}, fmt.Errorf("no relay for set %d in %s", setID, t.Network)
+}
