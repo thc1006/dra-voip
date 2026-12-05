@@ -256,6 +256,9 @@ func (c *Capture) stderrText() string {
 	return c.stderr.String()
 }
 
+// Done is closed once tcpdump's wrapper has exited and its output is in.
+func (c *Capture) Done() <-chan struct{} { return c.done }
+
 // PID is tcpdump's pid, as it printed it.
 func (c *Capture) PID() int {
 	c.mu.Lock()

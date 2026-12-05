@@ -150,7 +150,7 @@ func m01Deps(t *testing.T, f *fake) deps {
 				return syscall.Kill(pid, syscall.SIGINT)
 			},
 		},
-		waitCallEnd: func(context.Context, string, netip.AddrPort, time.Duration) (time.Time, error) {
+		waitCallEnd: func(context.Context, string, netip.AddrPort, <-chan struct{}, time.Duration) (time.Time, error) {
 			f.event("call ended")
 			return time.Now(), nil
 		},
@@ -322,6 +322,22 @@ func TestRunM01NetworkReplyLost(t *testing.T) {
 	}
 }
 
+func TestRunM01CaptureEnded(t *testing.T) {
+	// tcpdump writes the call up to the BYE and exits.
+	p := newPcapFile(t)
+	p.call()
+	script := `echo "pid $$" >&2; echo "tcpdump: listening on $1, link-type EN10MB (Ethernet)" >&2; cat "$2"`
+	f := m01Host(t)
+	d := m01Deps(t, f)
+	d.td.Command = func(bridge string) *exec.Cmd { return exec.Command("sh", "-c", script, "sh", bridge, p.path) }
+	d.waitCallEnd = WaitCallEnd
+	start := time.Now()
+	err := runM01(t.Context(), d, runDir(t), "r1", m01)
+	if took := time.Since(start); err == nil || !strings.Contains(err.Error(), "capture ended") || took > 10*time.Second {
+		t.Errorf("runM01 = %v after %v; want the capture's end reported at once", err, took)
+	}
+}
+
 func TestRunM01StepHangs(t *testing.T) {
 	f := m01Host(t).hang("exec dravoip-g0a-ua-b grep")
 	ok, err := within(10*time.Second, func() error { return runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01) })
@@ -415,7 +431,7 @@ func TestRunM01Canceled(t *testing.T) {
 	f := m01Host(t)
 	d := m01Deps(t, f)
 	ctx, cancel := context.WithCancel(t.Context())
-	d.waitCallEnd = func(ctx context.Context, _ string, _ netip.AddrPort, _ time.Duration) (time.Time, error) {
+	d.waitCallEnd = func(ctx context.Context, _ string, _ netip.AddrPort, _ <-chan struct{}, _ time.Duration) (time.Time, error) {
 		cancel()
 		<-ctx.Done()
 		return time.Time{}, ctx.Err()

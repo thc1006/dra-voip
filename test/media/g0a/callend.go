@@ -27,6 +27,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
+var errCaptureEnded = errors.New("the capture ended before it")
+
 // readNext reads what the follower has not read yet; a seam for tests that
 // count the reads.
 var readNext = (*capture.Follower).Read
@@ -36,8 +38,9 @@ var readNext = (*capture.Follower).Read
 // first INVITE and the CSeq of a BYE the caller was seen to send. pjsua's
 // log is not flushed during the call, so the capture is what shows the end.
 // A final response of 300 or more to that INVITE ends the wait early with
-// an error. It returns the capture time of the 200.
-func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) (time.Time, error) {
+// an error, and so does the close of ended, the capture's end, once the
+// capture is read to its end. It returns the capture time of the 200.
+func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
 	f := capture.NewFollower(pcap)
 	var end time.Time
 	var rejected error
@@ -45,8 +48,18 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeou
 	var inviteCSeq uint32
 	byes := map[uint32]bool{}
 	err := poll(ctx, timeout, func(context.Context) (bool, error) {
+		// Checked before the read, which then takes the capture's last bytes.
+		stopped := false
+		select {
+		case <-ended:
+			stopped = true
+		default:
+		}
 		udps, _, err := readNext(f)
 		if errors.Is(err, capture.ErrNoDataYet) {
+			if stopped {
+				return false, errCaptureEnded
+			}
 			return false, nil
 		}
 		if err != nil {
@@ -75,6 +88,9 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeou
 				rejected = fmt.Errorf("%s: the INVITE got %d", caller, m.Status)
 				return true, nil
 			}
+		}
+		if stopped {
+			return false, errCaptureEnded
 		}
 		return false, nil
 	})

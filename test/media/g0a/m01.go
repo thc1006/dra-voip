@@ -36,7 +36,7 @@ import (
 type deps struct {
 	rt            *containers.Runtime
 	td            Tcpdump
-	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) (time.Time, error)
+	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	maxContainers int
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
@@ -168,7 +168,7 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	}
 	caller, _ := t.UA(c.Caller)
 	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
-	r.callEnd, err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), c.Duration+30*time.Second)
+	r.callEnd, err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), capture.Done(), c.Duration+30*time.Second)
 	if err := r.step("call end", err); err != nil {
 		return err
 	}
