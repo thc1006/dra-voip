@@ -1,5 +1,8 @@
 # Contributing to DRA VoIP
 
+Everyone who takes part in DRA VoIP is asked to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Sign off every commit
 
 This repository uses the [Developer Certificate of Origin](https://developercertificate.org/)
