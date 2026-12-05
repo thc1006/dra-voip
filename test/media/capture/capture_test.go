@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -346,6 +347,35 @@ func TestPcapngUnknownVersion(t *testing.T) {
 	got, _, err := ReadUDP(save(t, "v9.pcapng", append(first, second...)))
 	if err == nil {
 		t.Fatalf("want error, got %d packets", len(got))
+	}
+}
+
+// Each section numbers its interfaces from 0, so the packets of two
+// sections would join one leg and the fragments of one datagram.
+func TestPcapngTwoSections(t *testing.T) {
+	base := time.Unix(1764806400, 0).UTC()
+	frags := fragPkts(t, layers.LinkTypeEthernet, bigReply(), 1500, base)
+	var file []byte
+	for _, pkts := range [][]pkt{
+		append(packets(t, layers.LinkTypeEthernet, base), frags[:2]...),
+		append(packets(t, layers.LinkTypeEthernet, base), frags[2:]...),
+	} {
+		b, err := os.ReadFile(writePcapng(t, layers.LinkTypeEthernet, pkts))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file = append(file, b...)
+	}
+	got, st, err := ReadUDP(save(t, "two.pcapng", file))
+	if err == nil {
+		var ifs []int
+		for _, u := range got {
+			ifs = append(ifs, u.CaptureInterface)
+		}
+		t.Fatalf("want error, got %d datagrams on interfaces %v, %d reassembled", len(got), ifs, st.Reassembled)
+	}
+	if !strings.Contains(err.Error(), "more than one pcapng section") {
+		t.Errorf("error %q does not name the sections", err)
 	}
 }
 

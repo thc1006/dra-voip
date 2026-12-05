@@ -25,10 +25,11 @@ import (
 // Packet is one RTP packet as one capture point saw it. Slices of packets
 // are in capture order.
 type Packet struct {
-	At        time.Time
-	Seq       uint16
-	Timestamp uint32
-	Payload   []byte
+	At          time.Time
+	PayloadType uint8
+	Seq         uint16
+	Timestamp   uint32
+	Payload     []byte
 }
 
 // Clock is how far the timestamp advances per packet and how often packets

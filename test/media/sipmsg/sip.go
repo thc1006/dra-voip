@@ -104,12 +104,16 @@ func Parse(b []byte) (Message, error) {
 	if m.CallID = hdr["call-id"]; m.CallID == "" {
 		return Message{}, errors.New("sip: no Call-ID")
 	}
-	num, meth, _ := strings.Cut(hdr["cseq"], " ")
-	n, err := strconv.ParseUint(num, 10, 32)
-	if err != nil || strings.TrimSpace(meth) == "" {
+	// RFC 3261 section 25.1: 1*DIGIT LWS Method, with LWS unfolded above.
+	cseq := strings.FieldsFunc(hdr["cseq"], func(r rune) bool { return r == ' ' || r == '\t' })
+	if len(cseq) != 2 || !isToken(cseq[1]) {
 		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
 	}
-	m.CSeqNum, m.CSeqMethod = uint32(n), strings.TrimSpace(meth)
+	n, err := strconv.ParseUint(cseq[0], 10, 32)
+	if err != nil {
+		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
+	}
+	m.CSeqNum, m.CSeqMethod = uint32(n), cseq[1]
 	m.ContentType = hdr["content-type"]
 	m.FromUser, m.FromTag = addrUserTag(hdr["from"])
 	_, m.ToTag = addrUserTag(hdr["to"])
@@ -124,6 +128,18 @@ func Parse(b []byte) (Message, error) {
 	}
 	m.Body = bytes.Clone(body)
 	return m, nil
+}
+
+// isToken reports whether s is an RFC 3261 section 25.1 token.
+func isToken(s string) bool {
+	for _, r := range s {
+		switch {
+		case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9', strings.ContainsRune("-.!%*_+`'~", r):
+		default:
+			return false
+		}
+	}
+	return s != ""
 }
 
 func parseStartLine(m *Message, l string) error {

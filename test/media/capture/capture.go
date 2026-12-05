@@ -82,7 +82,8 @@ type Stats struct {
 var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 
 // ReadUDP returns the IPv4 UDP datagrams in a pcap or pcapng file.
-// It fails on a link type it cannot decode rather than return nothing.
+// It fails on a link type it cannot decode rather than return nothing, and
+// on a pcapng file of more than one section.
 // A file cut inside a record is not an error; see Stats.IncompleteTail.
 func ReadUDP(path string) ([]UDP, Stats, error) {
 	f, err := os.Open(path)
@@ -152,9 +153,14 @@ func readRecords(pr *pcapgo.Reader, st *Stats) ([]UDP, int64, error) {
 }
 
 func readNg(r io.Reader) ([]UDP, Stats, error) {
-	// Mixed mode hands over each packet's own link type; the default drops
-	// packets whose interface differs from the first one without a word.
-	nr, err := pcapgo.NewNgReader(r, pcapgo.NgReaderOptions{WantMixedLinkType: true})
+	sections := 1
+	nr, err := pcapgo.NewNgReader(r, pcapgo.NgReaderOptions{
+		// Mixed mode hands over each packet's own link type; the default drops
+		// packets whose interface differs from the first one without a word.
+		WantMixedLinkType: true,
+		// Called as each section after the first begins.
+		SectionEndCallback: func([]pcapgo.NgInterface, pcapgo.NgSectionInfo) { sections++ },
+	})
 	if err != nil {
 		return nil, Stats{}, err
 	}
@@ -163,6 +169,11 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 	re := newReassembler()
 	for {
 		data, ci, err := nr.ReadPacketData()
+		// Neither UDP nor the reassembler carries the section, so packets and
+		// fragments of two sections would mix.
+		if sections > 1 {
+			return nil, Stats{}, errors.New("more than one pcapng section; interface numbers restart in each")
+		}
 		if errors.Is(err, io.EOF) {
 			st.FragmentsDropped += re.unreturned()
 			return out, st, nil

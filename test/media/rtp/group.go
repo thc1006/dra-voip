@@ -64,7 +64,7 @@ func Group(capturePoint string, udps []capture.UDP) (legs []Leg, notRTP int) {
 			index[k] = i
 			legs = append(legs, Leg{Key: k})
 		}
-		legs[i].Packets = append(legs[i].Packets, Packet{At: u.At, Seq: h.Seq, Timestamp: h.Timestamp, Payload: payload})
+		legs[i].Packets = append(legs[i].Packets, Packet{At: u.At, PayloadType: h.PayloadType, Seq: h.Seq, Timestamp: h.Timestamp, Payload: payload})
 	}
 	return legs, notRTP
 }
