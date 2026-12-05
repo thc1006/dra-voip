@@ -212,3 +212,39 @@ func TestSignalDuringAnalysis(t *testing.T) {
 		t.Errorf("exit %d, stderr %q; want 1 and interrupted", code, stderr)
 	}
 }
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestStdoutWriteFails(t *testing.T) {
+	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
+	var stderr strings.Builder
+	if code := run([]string{"m01", "-out", filepath.Join(t.TempDir(), "run")}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
+		t.Errorf("exit %d, stderr %q; want 1 and the write error", code, stderr.String())
+	}
+}
+
+// orderWriter records whether smoke.txt was there when the report was
+// written to it.
+type orderWriter struct {
+	smoke string
+	there bool
+}
+
+func (w *orderWriter) Write(p []byte) (int, error) {
+	_, err := os.Stat(w.smoke)
+	w.there = err == nil
+	return len(p), nil
+}
+
+func TestSmokeBeforeStdout(t *testing.T) {
+	// A closed pipe kills g0run on the write to stdout, so smoke.txt goes
+	// first.
+	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
+	out := filepath.Join(t.TempDir(), "run")
+	w := &orderWriter{smoke: filepath.Join(out, "smoke.txt")}
+	if code := run([]string{"m01", "-out", out}, w, io.Discard); code != 0 || !w.there {
+		t.Errorf("exit %d; smoke.txt there at the stdout write: %v", code, w.there)
+	}
+}

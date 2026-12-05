@@ -79,8 +79,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	checks := analyze(dir, t, c)
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
-	_, _ = stdout.Write(b.Bytes())
-	if err := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644); err != nil {
+	// smoke.txt first: a closed pipe on stdout kills g0run with SIGPIPE.
+	fileErr := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644)
+	_, outErr := stdout.Write(b.Bytes())
+	if err := errors.Join(fileErr, outErr); err != nil {
 		warn(err)
 		return 1
 	}
