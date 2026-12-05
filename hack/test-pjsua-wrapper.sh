@@ -18,7 +18,8 @@
 #
 # Runs pjsua-wrapper in the pjsua image and checks that it copies pjsua's
 # logs and exit status out when pjsua quits on "q", is killed with SIGKILL,
-# or the container is stopped, and that it refuses a relative OUTDIR.
+# or the container is stopped, that it refuses a relative OUTDIR, and that a
+# copy that fails part way leaves no exit-status in OUTDIR.
 # CONTAINER_RUNTIME selects podman (default) or docker; PJSUA_IMAGE
 # overrides the image.
 
@@ -158,3 +159,18 @@ wait_ready
 "$runtime" stop -t 30 "$ctr" >/dev/null || fail "$ctr: could not stop"
 finish stop 143
 done_case stop
+
+# A log the wrapper cannot read makes the copy fail part way: the wrapper
+# exits 1 and OUTDIR gets no exit-status, so the copy cannot pass as whole.
+start partial
+wait_ready
+"$runtime" exec "$ctr" chmod 000 /run/pjsua/stderr.log ||
+  fail "$ctr: could not make stderr.log unreadable"
+"$runtime" exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+  fail "$ctr: could not send q"
+got=$(timeout 60 "$runtime" wait "$ctr") || fail "$ctr: did not exit"
+[[ $got == 1 ]] || fail "$ctr: wrapper exited $got, want 1"
+[[ ! -e $work/partial/exit-status ]] || fail "$ctr: exit-status in outdir after a failed copy"
+"$runtime" logs "$ctr" 2>&1 | grep -qF 'copying to /out failed' ||
+  fail "$ctr: no copy failure in the wrapper's output"
+done_case partial
