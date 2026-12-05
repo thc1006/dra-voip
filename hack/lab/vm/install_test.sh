@@ -116,6 +116,12 @@ case " $* " in
   fi
   mkdir -p "$DRAVOIP_ROOT/var/lib/apt/lists"
   echo new >"$DRAVOIP_ROOT/var/lib/apt/lists/index" ;;
+*" install "*" chrony "*)
+  # Installing chrony brings chrony.conf unless $FAKE/no-chrony-conf exists.
+  if [[ ! -f $FAKE/no-chrony-conf ]]; then
+    mkdir -p "$DRAVOIP_ROOT/etc/chrony"
+    cp "$FAKE/chrony.conf" "$DRAVOIP_ROOT/etc/chrony/chrony.conf"
+  fi ;;
 esac'
   echo 1000 >"$T/dates"
   # date +%s pops the next of $FAKE/dates and repeats the last; a line
@@ -127,6 +133,7 @@ esac'
   # directories; without, copies the first ARG to the second.
   fake install 'd=0; while [[ $1 == -* ]]; do case $1 in -d) d=1; shift ;; -o | -g | -m) shift 2 ;; *) exit 99 ;; esac; done
 if ((d)); then mkdir -p "$@"; else cp "$1" "$2"; fi'
+  printf 'pool 2.debian.pool.ntp.org iburst\nsourcedir /run/chrony-dhcp\nsourcedir /etc/chrony/sources.d\n' >"$T/chrony.conf"
 }
 
 # run ROLE [VMUSER]: runs install.sh for ROLE as VMUSER, dravoip by default,
@@ -357,7 +364,7 @@ setup
 } >"$T/dates"
 run ua
 check "deadline: update and install each fit" logged '^timeout -k 30 500 apt-get .* install '
-check "deadline: the next step stops" failed 'make-dirs: deadline'
+check "deadline: the next step stops" failed 'set-chrony: deadline'
 check "deadline: no directories" not_logged '^install -d'
 # The stop of the automatic upgrades gets what is left, not its ten minutes.
 setup
@@ -396,6 +403,38 @@ setup
 run ua
 check "deadline: no second left fails, not timeout 0" failed 'refresh-index-debian: deadline'
 check "deadline: no apt-get with no time" not_logged 'apt-get'
+
+# chrony: its pool line is commented out and the lab host is its source.
+setup
+run ua
+check "chrony: pool commented out" same "$R/etc/chrony/chrony.conf" "#pool 2.debian.pool.ntp.org iburst
+sourcedir /run/chrony-dhcp
+sourcedir /etc/chrony/sources.d"
+check "chrony: lab host source" same "$R/etc/chrony/sources.d/dravoip-host.sources" 'server 10.78.0.1 iburst'
+check "chrony: installed before configured" before ' install .*chrony' '^systemctl restart chrony$'
+check "chrony: restarted before the next stage" before '^systemctl restart chrony$' '^install -d'
+check "chrony: restart is the last command" same <(tail -1 "$T/log") 'systemctl restart chrony'
+setup
+printf 'server 2.debian.pool.ntp.org iburst\npool 3.debian.pool.ntp.org\nsourcedir /etc/chrony/sources.d\n' >"$T/chrony.conf"
+run ua
+check "chrony: server and pool lines commented out" same "$R/etc/chrony/chrony.conf" "#server 2.debian.pool.ntp.org iburst
+#pool 3.debian.pool.ntp.org
+sourcedir /etc/chrony/sources.d"
+setup
+sed -i '\#sources.d#d' "$T/chrony.conf"
+run ua
+check "chrony: no sourcedir for the lab host fails" failed 'set-chrony: chrony'
+check "chrony: no sourcedir changes nothing" grep -q '^pool ' "$R/etc/chrony/chrony.conf"
+setup
+: >"$T/no-chrony-conf"
+run ua
+check "chrony: no chrony.conf fails" failed set-chrony:
+check "chrony: no chrony.conf is named" grep -q chrony "$R/var/lib/dravoip/install-failed"
+setup
+sed -i /pool/d "$T/chrony.conf"
+run ua
+check "chrony: no pool line fails" failed 'set-chrony: chrony'
+check "chrony: no restart after a failure" not_logged 'restart chrony'
 
 # Nothing writes outside the fake root and the test's own directory.
 strays=$(find "$tmp" -path '*/cwd/*' -print | head -5)

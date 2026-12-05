@@ -194,6 +194,21 @@ make_dirs() {
   install -d -o "$1" -g "$1" -m 0700 "$state/kubeadm"
 }
 
+# set_chrony points chrony at the lab host only, through its sourcedir, and
+# restarts it, so the clock follows the lab host from right after the
+# packages on.
+set_chrony() {
+  step set-chrony
+  local conf=$root/etc/chrony/chrony.conf
+  [[ -f $conf ]] || fail "$stage" "chrony: no $conf after installing chrony"
+  grep -qE '^(pool|server)[[:space:]]' "$conf" || fail "$stage" "chrony: no pool or server line in $conf"
+  grep -qx 'sourcedir /etc/chrony/sources.d' "$conf" || fail "$stage" "chrony: $conf does not read /etc/chrony/sources.d"
+  sed -i -E 's/^(pool|server)([[:space:]])/#\1\2/' "$conf"
+  mkdir -p "$root/etc/chrony/sources.d"
+  echo 'server 10.78.0.1 iburst' >"$root/etc/chrony/sources.d/dravoip-host.sources"
+  bounded 60 systemctl restart chrony
+}
+
 mkdir -p "$state"
 rm -f "$state/install-done" "$state/install-failed"
 role=${1:-} vmuser=${2:-}
@@ -210,6 +225,7 @@ set_sources
 refresh_index debian
 hold_kernel
 install_packages "$role"
+set_chrony
 make_dirs "$vmuser"
 report=$(mktemp "$state/install-done.XXXXXX")
 {
@@ -218,4 +234,6 @@ report=$(mktemp "$state/install-done.XXXXXX")
   bounded 60 dpkg-query -W -f '${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n'
 } >"$report"
 chmod 0644 "$report"
+step restart-chrony
+bounded 60 systemctl restart chrony
 mv "$report" "$state/install-done"
