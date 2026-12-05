@@ -220,7 +220,7 @@ jobs:
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
       # Not the govulncheck action: it installs govulncheck@latest.
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -show verbose ./...
 
   unit:
     needs: changes
