@@ -285,3 +285,36 @@ func TestKeepAlive(t *testing.T) {
 		}
 	}
 }
+
+// RFC 3261 section 7.3.1: a header may repeat only if its value is a
+// comma-separated list. Those Parse reads are not, so a second one, in
+// either form and even with the same value, is an error.
+func TestRepeatedHeaders(t *testing.T) {
+	cl := fmt.Sprintf("%d", len(sdpBody))
+	for _, c := range []struct{ line, name string }{
+		{"Call-ID: call-2@10.77.10.21", "Call-ID"},
+		{"i: call-1@10.77.10.21", "Call-ID"},
+		{"CSeq: 1 INVITE", "CSeq"},
+		{"From: <sip:ua-c@10.77.10.21>;tag=def", "From"},
+		{"f: <sip:ua-a@10.77.10.21>;tag=abc", "From"},
+		{"To: <sip:ua-c@10.77.10.11>", "To"},
+		{"t: <sip:ua-b@10.77.10.11>", "To"},
+		{"Content-Type: application/sdp", "Content-Type"},
+		{"c: text/plain", "Content-Type"},
+		{"Content-Length: " + cl, "Content-Length"},
+		{"l: 0", "Content-Length"},
+	} {
+		_, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", append(inviteHeaders(len(sdpBody)), c.line), sdpBody))
+		if want := "sip: repeated " + c.name + " header"; err == nil || err.Error() != want {
+			t.Errorf("%q again: got %v, want %q", c.line, err, want)
+		}
+	}
+	if _, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"i: x", "CSeq: 1 BYE", "Call-ID: x"}, "")); err == nil {
+		t.Error("i then Call-ID: want error")
+	}
+	// Via and Contact are lists.
+	h := append(inviteHeaders(len(sdpBody)), "Via: SIP/2.0/UDP 10.77.10.12:5060;branch=z9hG4bK2", "m: <sip:ua-a@10.77.10.12:5060>")
+	if _, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", h, sdpBody)); err != nil {
+		t.Errorf("Via and Contact again: %v", err)
+	}
+}

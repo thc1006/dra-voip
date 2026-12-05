@@ -52,10 +52,18 @@ var compact = map[string]string{
 	"l": "content-length", "v": "via", "m": "contact",
 }
 
+// single names the headers Parse reads. None has a comma-separated list for
+// its value, so none may repeat (RFC 3261 section 7.3.1).
+var single = map[string]string{
+	"call-id": "Call-ID", "cseq": "CSeq", "from": "From", "to": "To",
+	"content-length": "Content-Length", "content-type": "Content-Type",
+}
+
 // Parse reads one message from one UDP payload. A Content-Length that
 // disagrees with the body is an error, even when it is shorter than the
-// body, since it means a truncated or coalesced datagram. A caller walking
-// a capture should count a parse error and carry on, not abort.
+// body, since it means a truncated or coalesced datagram. So is a header
+// Parse reads, such as Call-ID, appearing twice. A caller walking a capture
+// should count a parse error and carry on, not abort.
 func Parse(b []byte) (Message, error) {
 	if string(b) == "\r\n\r\n" || string(b) == "\r\n" {
 		return Message{}, ErrKeepAlive
@@ -92,8 +100,11 @@ func Parse(b []byte) (Message, error) {
 			name = long
 		}
 		last = name
-		// The first occurrence wins; repeats only matter for Via and friends.
+		// Of a list header such as Via, only the first is kept.
 		if _, dup := hdr[name]; dup {
+			if s, ok := single[name]; ok {
+				return Message{}, fmt.Errorf("sip: repeated %s header", s)
+			}
 			keep = false
 			continue
 		}
