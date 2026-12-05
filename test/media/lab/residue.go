@@ -36,8 +36,9 @@ type Residue struct {
 
 // NFTResidueInput is the nftables state read after lab teardown.
 type NFTResidueInput struct {
-	// Tables is nft list tables, one table per line.
-	Tables []string
+	// Tables is nft list tables, one table per line, and BaselineTables
+	// the same from before the lab was built.
+	Tables, BaselineTables []string
 	// ActiveNetworks is virsh net-list --name without blank lines.
 	ActiveNetworks []string
 	// LibvirtTables maps ip and ip6 to nft -s list table <family>
@@ -49,6 +50,9 @@ type NFTResidueInput struct {
 	// LabNames are the lab's bridge and tap names.
 	LabNames []string
 	LabCIDRs []netip.Prefix
+	// IPTablesSave and IP6TablesSave are the output of iptables-save and
+	// ip6tables-save.
+	IPTablesSave, IP6TablesSave string
 }
 
 // CheckNFTResidue judges the nftables state after lab teardown. The
@@ -76,8 +80,8 @@ func CheckNFTResidue(in NFTResidueInput) Residue {
 		}
 		cidrs = append(cidrs, c)
 	}
-	tables := trimmed(in.Tables)
-	for _, t := range tables {
+	tables, before := trimmed(in.Tables), trimmed(in.BaselineTables)
+	for _, t := range slices.Concat(tables, before) {
 		// A line in any other form could hide a table.
 		if f := strings.Fields(t); len(f) != 3 || f[0] != "table" || t != strings.Join(f, " ") {
 			r.Violations = append(r.Violations, fmt.Sprintf("nft list tables line %q is not table <family> <name>", t))
@@ -112,6 +116,35 @@ func CheckNFTResidue(in NFTResidueInput) Residue {
 			}
 		}
 	}
+	for _, s := range []struct{ name, text string }{{"iptables-save", in.IPTablesSave}, {"ip6tables-save", in.IP6TablesSave}} {
+		chains := 0
+		for l := range strings.SplitSeq(s.text, "\n") {
+			if strings.HasPrefix(l, ":LIBVIRT") {
+				chains++
+			}
+			// Only rules can match lab traffic; a chain line cannot. -c puts
+			// the counters first.
+			rule := saveCounters.ReplaceAllLiteralString(l, "")
+			if m := mentionsLab(l, names, cidrs); m != "" && strings.HasPrefix(rule, "-A ") {
+				r.Violations = append(r.Violations, fmt.Sprintf("%s mentions %s: %s", s.name, m, l))
+			}
+		}
+		r.Notes = append(r.Notes, fmt.Sprintf("%s has %d LIBVIRT chains", s.name, chains))
+	}
+	// Other tables are someone else's: only how they changed is noted.
+	other := func(t string) bool {
+		return t != "table bridge dravoip_lab" && !strings.HasSuffix(t, " libvirt_network")
+	}
+	for _, t := range tables {
+		if other(t) && !slices.Contains(before, t) {
+			r.Notes = append(r.Notes, t+" was not there before the lab")
+		}
+	}
+	for _, t := range before {
+		if other(t) && !slices.Contains(tables, t) {
+			r.Notes = append(r.Notes, t+" was there before the lab and is gone")
+		}
+	}
 	return r
 }
 
@@ -141,6 +174,8 @@ func firstDiff(want, got string) string {
 	}
 	return fmt.Sprintf("line %d is %s, want %s", i+1, line(g), line(w))
 }
+
+var saveCounters = regexp.MustCompile(`^\[[0-9]+:[0-9]+\] `)
 
 // labName is what a word of mentionsLab can equal.
 var labName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
