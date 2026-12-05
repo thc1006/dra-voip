@@ -81,11 +81,41 @@ type Stats struct {
 
 var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 
+// Bounds on one read. A G0 call of 30 minutes with four RTP legs at 50
+// packets a second each is about 360000 datagrams, some 85 MB of pcap;
+// these leave more than ten times that, and MaxDatagrams such datagrams
+// take about 1.3 GB.
+const (
+	MaxCaptureBytes = 2 << 30
+	MaxDatagrams    = 4 << 20
+)
+
+// The bounds in force, which tests lower.
+var (
+	maxCaptureBytes int64 = MaxCaptureBytes
+	maxDatagrams          = MaxDatagrams
+)
+
+func checkCaptureSize(n int64) error {
+	if n > maxCaptureBytes {
+		return fmt.Errorf("capture file is %d bytes, over the limit of %d", n, maxCaptureBytes)
+	}
+	return nil
+}
+
+func checkDatagrams(out []UDP) error {
+	if len(out) > maxDatagrams {
+		return fmt.Errorf("capture holds more than %d UDP datagrams", maxDatagrams)
+	}
+	return nil
+}
+
 // ReadUDP returns the IPv4 UDP datagrams in a pcap or pcapng file.
 // It fails on a link type it cannot decode rather than return nothing, on a
 // pcapng file of more than one section or with a packet at the zero time, as
 // in a Simple Packet Block, and when incomplete IPv4 datagrams hold more
-// than 65536 fragments or 64 MiB at once.
+// than 65536 fragments or 64 MiB at once, and on a file over MaxCaptureBytes
+// or with more than MaxDatagrams UDP datagrams.
 // A file cut inside a record is not an error; see Stats.IncompleteTail.
 // Each destination address is taken for a receiving host of its own; see
 // ReadUDPHosts.
@@ -117,6 +147,13 @@ func ReadUDPHosts(path string, hosts [][]netip.Addr) ([]UDP, Stats, error) {
 		return nil, Stats{}, err
 	}
 	defer func() { _ = f.Close() }() // read-only
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	if err := checkCaptureSize(fi.Size()); err != nil {
+		return nil, Stats{}, fmt.Errorf("%s: %w", path, err)
+	}
 	br := bufio.NewReader(f)
 	magic, err := br.Peek(4)
 	if err != nil {
@@ -177,6 +214,9 @@ func readRecords(pr *pcapgo.Reader, st *Stats, re *reassembler) ([]UDP, int64, e
 		if re.err != nil {
 			return nil, 0, re.err
 		}
+		if err := checkDatagrams(out); err != nil {
+			return nil, 0, err
+		}
 	}
 }
 
@@ -236,6 +276,9 @@ func readNg(r io.Reader, re *reassembler) ([]UDP, Stats, error) {
 		out = decode(out, &st, re, lt, ci, data, ci.InterfaceIndex)
 		if re.err != nil {
 			return nil, Stats{}, re.err
+		}
+		if err := checkDatagrams(out); err != nil {
+			return nil, Stats{}, err
 		}
 	}
 }
