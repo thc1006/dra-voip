@@ -113,6 +113,17 @@ func TestG0ConfigRules(t *testing.T) {
 		}
 	}
 	inOrder(t, "sanity", cfg, `modparam("sanity", "autodrop", 0)`, "if (!sanity_check())", "G0-FAIL", "exit;")
+	// 6.1.6's sanity_check lets an empty Call-ID through; the rule covers
+	// the other required headers too.
+	inOrder(t, "required headers", req, "if (!sanity_check())", "if ($hdrc(Call-ID) != 1", "G0-FAIL sanity headers", "exit;", "if (has_totag())")
+	_, cond, _ := strings.Cut(req, "if (")
+	_, cond, _ = strings.Cut(cond, "if (!sanity_check())")
+	cond, _, _ = strings.Cut(cond, "G0-FAIL sanity headers")
+	for _, h := range []string{"Call-ID", "CSeq", "From", "To", "Via"} {
+		if !strings.Contains(cond, "$hdrc("+h+")") || !strings.Contains(cond, "$(hdr("+h+"){s.trim}) == \"\"") {
+			t.Errorf("the required-header check does not test %s for a count and an empty body:\n%s", h, cond)
+		}
+	}
 	sel := block(t, cfg, "route[SELECT_SET]")
 	inOrder(t, "route[SELECT_SET]", sel, `t_reply("403"`, "exit;")
 	for _, w := range []string{"route(SET_OF_USER)", `t_reply("403"`, "G0-FAIL", "$avp(setid)", "$dlg_var(setid)"} {
