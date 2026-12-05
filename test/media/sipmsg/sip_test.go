@@ -231,6 +231,27 @@ func TestParseMalformed(t *testing.T) {
 	}
 }
 
+// RFC 3261 section 25.1: CSeq is 1*DIGIT LWS Method, and LWS is spaces and
+// tabs once folding is undone.
+func TestCSeqWhitespace(t *testing.T) {
+	for _, v := range []string{"17 BYE", "17\tBYE", "17 \t BYE", "17\t\tBYE", "17\r\n BYE", "17\r\n\tBYE"} {
+		m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: " + v}, ""))
+		if err != nil || m.CSeqNum != 17 || m.CSeqMethod != "BYE" {
+			t.Errorf("CSeq %q: got %d %q, %v; want 17 BYE", v, m.CSeqNum, m.CSeqMethod, err)
+		}
+	}
+	// Method is a token: alphanumerics and -.!%*_+`'~.
+	if m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 17 X-Ext.1!%*_+`'~"}, "")); err != nil || m.CSeqMethod != "X-Ext.1!%*_+`'~" {
+		t.Errorf("extension method: got %q, %v", m.CSeqMethod, err)
+	}
+	for _, v := range []string{"17", "17 ", "17\t", "BYE", "17 BYE x", "17\tBYE\tx", "17 BYE BYE", "17BYE", "+17 BYE",
+		"17 BYE;x", "17 BYE,", "17 B\"YE", "17 \u00c4BYE", "17 BYE/"} {
+		if m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: " + v}, "")); err == nil {
+			t.Errorf("CSeq %q: got %d %q, want error", v, m.CSeqNum, m.CSeqMethod)
+		}
+	}
+}
+
 func TestSpaceBeforeColon(t *testing.T) {
 	h := inviteHeaders(len(sdpBody))
 	h[1] = "From : <sip:ua-a@10.77.10.21>;tag=abc"
