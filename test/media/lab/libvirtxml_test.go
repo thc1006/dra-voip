@@ -73,19 +73,22 @@ func TestNetworkXML(t *testing.T) {
 		t.Fatalf("%d networks, want %d", len(nets), len(want))
 	}
 	for i, n := range nets {
-		data, err := NetworkXML(n)
+		data, err := NetworkXML(n, "build-1", testCommit)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got := netSummary(t, data); got != want[i] {
 			t.Errorf("network %d:\n got %s\nwant %s", i, got, want[i])
 		}
+		if m, err := ParseLabMetadata(data); err != nil || m != (LabMeta{Build: "build-1", Commit: testCommit}) {
+			t.Errorf("%s metadata %+v, %v", n.Name, m, err)
+		}
 	}
 }
 
 func TestNetworkXMLRejects(t *testing.T) {
 	ok := NetSpec{Name: "dravoip-lab-x", Bridge: "lab-x", MAC: "52:54:00:4d:00:01"}
-	if _, err := NetworkXML(ok); err != nil {
+	if _, err := NetworkXML(ok, "b", testCommit); err != nil {
 		t.Fatal(err)
 	}
 	for name, n := range map[string]NetSpec{
@@ -102,11 +105,17 @@ func TestNetworkXMLRejects(t *testing.T) {
 		"uppercase":    {Name: ok.Name, Bridge: ok.Bridge, MAC: "52:54:00:4D:00:01"},
 		"short MAC":    {Name: ok.Name, Bridge: ok.Bridge, MAC: "52:54:00:4d:00"},
 	} {
-		if _, err := NetworkXML(n); err == nil {
+		if _, err := NetworkXML(n, "b", testCommit); err == nil {
 			t.Errorf("%s: NetworkXML(%+v) did not fail", name, n)
 		} else if !strings.HasPrefix(err.Error(), "lab network "+n.Name+": ") {
 			t.Errorf("%s: error %q does not start with the network", name, err)
 		}
+	}
+	if _, err := NetworkXML(ok, "", testCommit); err == nil {
+		t.Error("NetworkXML without a build ID did not fail")
+	}
+	if _, err := NetworkXML(ok, "b", testCommit[1:]); err == nil {
+		t.Error("NetworkXML with a 63 digit commit did not fail")
 	}
 }
 

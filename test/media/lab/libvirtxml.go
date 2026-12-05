@@ -58,6 +58,14 @@ type LabMeta struct {
 	VM, Build, Commit string
 }
 
+// labMeta is LabMeta in the MetadataNS namespace.
+type labMeta struct {
+	XMLName xml.Name `xml:"https://github.com/thc1006/dra-voip/lab lab"`
+	VM      string   `xml:"vm,omitempty"`
+	Build   string   `xml:"build"`
+	Commit  string   `xml:"commit"`
+}
+
 var (
 	buildIDChars = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	objectID     = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -131,18 +139,26 @@ func ParseLabMetadata(data []byte) (LabMeta, error) {
 }
 
 type networkXML struct {
-	XMLName xml.Name `xml:"network"`
-	Name    string   `xml:"name"`
-	Forward *attr    `xml:"forward"`
-	Bridge  attr     `xml:"bridge"`
-	MAC     attr     `xml:"mac"`
-	IP      *attr    `xml:"ip"`
+	XMLName  xml.Name `xml:"network"`
+	Name     string   `xml:"name"`
+	Metadata struct {
+		Lab labMeta
+	} `xml:"metadata"`
+	Forward *attr `xml:"forward"`
+	Bridge  attr  `xml:"bridge"`
+	MAC     attr  `xml:"mac"`
+	IP      *attr `xml:"ip"`
 }
 
-// NetworkXML returns the virsh net-define XML of n. lab-mgmt has no DHCP;
-// libvirt still runs dnsmasq on it, which the VMs use for DNS.
-func NetworkXML(n NetSpec) ([]byte, error) {
-	if err := checkNetSpec(n); err != nil {
+// NetworkXML returns the virsh net-define XML of n, marked with the build
+// and commit. lab-mgmt has no DHCP; libvirt still runs dnsmasq on it, which
+// the VMs use for DNS.
+func NetworkXML(n NetSpec, buildID, commit string) ([]byte, error) {
+	err := checkNetSpec(n)
+	if err == nil {
+		err = checkMeta(buildID, commit)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("lab network %s: %w", n.Name, err)
 	}
 	x := networkXML{
@@ -150,6 +166,7 @@ func NetworkXML(n NetSpec) ([]byte, error) {
 		Bridge: attr{Name: n.Bridge, STP: "off", Delay: "0"},
 		MAC:    attr{Addr: n.MAC},
 	}
+	x.Metadata.Lab = labMeta{Build: buildID, Commit: commit}
 	if n.NAT {
 		x.Forward = &attr{Mode: "nat"}
 	}
