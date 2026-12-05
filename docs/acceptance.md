@@ -17,12 +17,15 @@ other cases, for example NG12 and M14, and each row gets its own verdict.
 | Verdict | Meaning |
 |---|---|
 | PASS | All three runs meet the required observation. |
-| FAIL (project) | The cause is in this project. |
-| FAIL (upstream) | The cause is in an upstream project. The issue links the upstream report. |
+| FAIL | All three runs fail the required observation. The issue gives the cause: this project, an upstream project, or not yet known. For an upstream cause, it links the upstream report. |
 | BLOCKED (environment) | The environment cannot run the case, so it was not run. |
-| FLAKY | The three runs disagree. |
-| INVALID | A run was voided or its fault injection had no effect, and so was its one rerun. |
+| FLAKY | Valid runs of the same commit and setup disagree. |
+| INVALID | A run was voided or its fault injection had no effect, and so was its one rerun; or a failure was traced to the environment. |
 | PENDING | Not run yet. |
+
+While a failure is investigated, it is recorded as FAIL with the cause not yet known. A
+failure traced to the environment is recorded as INVALID, and its issue names the
+environment as the cause.
 
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
 virtual machines. G4 runs in the lab and on external hosts; of its cases, N01 to N03 are
