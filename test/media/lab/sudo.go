@@ -23,7 +23,10 @@ package lab
 
 import (
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // SudoCall is a command to run as root on the lab host.
@@ -45,6 +48,59 @@ var fixedRoot = [][]string{
 	{"iptables-save"},
 	{"ip6tables-save"},
 	{"cat", "--", "/sys/kernel/security/apparmor/profiles"},
+}
+
+var (
+	bootVersion = regexp.MustCompile(`^[A-Za-z0-9.+-]{1,64}$`)
+	qemuName    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
+
+// under returns p's path below dir, compared by path parts, not by string
+// prefix. p must be absolute and equal to its filepath.Clean form.
+func under(dir, p string) ([]string, bool) {
+	if !filepath.IsAbs(p) || p != filepath.Clean(p) || p == "/" {
+		return nil, false
+	}
+	d, parts := strings.Split(dir, "/"), strings.Split(p, "/")
+	if len(parts) <= len(d) || !slices.Equal(parts[:len(d)], d) {
+		return nil, false
+	}
+	return parts[len(d):], true
+}
+
+// labFile returns the class of p, a file of a lab VM in ImageDir: disk,
+// seed, serial (with rotated logs, one digit), or boot under ImageDir/boot.
+func labFile(p string) string {
+	rel, ok := under(ImageDir, p)
+	switch {
+	case !ok:
+		return ""
+	case len(rel) == 2 && rel[0] == "boot":
+		for _, prefix := range []string{"vmlinuz-", "initrd.img-"} {
+			if v, ok := strings.CutPrefix(rel[1], prefix); ok && bootVersion.MatchString(v) {
+				return "boot"
+			}
+		}
+		return ""
+	case len(rel) != 1:
+		return ""
+	}
+	for _, vm := range G0b().Names() {
+		switch name := rel[0]; {
+		case name == vm+".qcow2":
+			return "disk"
+		case name == vm+"-seed.iso":
+			return "seed"
+		case name == vm+"-serial.log", len(name) == len(vm)+13 && strings.HasPrefix(name, vm+"-serial.log.") && name[len(name)-1] >= '0' && name[len(name)-1] <= '9':
+			return "serial"
+		}
+	}
+	return ""
+}
+
+// labDir reports whether p is ImageDir or ImageDir/boot.
+func labDir(p string) bool {
+	return p == ImageDir || p == ImageDir+"/boot"
 }
 
 // captureIfaces are the interfaces tcpdump may capture on: the two lab
@@ -75,6 +131,21 @@ func allowed(c SudoCall, stateDir string) error {
 	switch {
 	case n == 0:
 		return fmt.Errorf("empty command")
+	case n == 5 && a[0] == "install" && a[1] == "-d" && a[2] == "-m" && a[3] == "0711" && labDir(a[4]):
+		return nil
+	case n == 4 && slices.Equal(a[:3], []string{"rm", "-f", "--"}) && labFile(a[3]) != "":
+		return nil
+	case n == 3 && slices.Equal(a[:2], []string{"rmdir", "--"}) && labDir(a[2]):
+		return nil
+	case n == 3 && slices.Equal(a[:2], []string{"sha256sum", "--"}):
+		if labFile(a[2]) != "" {
+			return nil
+		}
+		if rel, ok := under("/etc/libvirt/qemu", a[2]); ok && !slices.ContainsFunc(rel, func(s string) bool { return !qemuName.MatchString(s) }) {
+			return nil
+		}
+	case n == 3 && slices.Equal(a[:2], []string{"cat", "--"}) && labFile(a[2]) == "serial":
+		return nil
 	case n == 9 && a[0] == "tcpdump" && a[1] == "-i" && slices.Equal(a[3:], []string{"--immediate-mode", "-s", "0", "-U", "-w", "-"}):
 		if slices.Contains(captureIfaces(), a[2]) {
 			return nil
