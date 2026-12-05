@@ -140,6 +140,7 @@ func (r Run) Validate() error {
 	c.platform(&r)
 	c.kamailio(&r)
 	c.captures(&r)
+	c.directions(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -927,5 +928,114 @@ func (c *checker) captureStop(r *Run, p string, cp Capture, needTx bool) {
 			c.add(join(p, "txDropped.after"), "is %d, before was %d", tx.After, tx.Before)
 		}
 		c.fileRef(r, join(p, "txDropped.stats"), tx.Stats, "link-stats")
+	}
+}
+
+// directions checks the RTP loss of each direction.
+func (c *checker) directions(r *Run) {
+	switch {
+	case len(r.NotStarted) > 0 && len(r.Directions) > 0:
+		c.add("directions", "must be empty for a run that did not start (notStarted)")
+	case len(r.Directions) == 0 && r.g0() && r.Purpose != "smoke" && len(r.NotStarted) == 0:
+		c.add("directions", "is required in %s", r.Environment)
+	}
+	uas := setOf(r.UAs, func(u UA) Name { return u.Name })
+	calls := setOf(r.Resolved.CallIDs, func(id string) string { return id })
+	type key struct {
+		callID   string
+		from, to Name
+	}
+	seen := map[key]bool{}
+	for i, d := range r.Directions {
+		p := index("directions", i)
+		if dup(seen, key{d.CallID, d.From, d.To}) {
+			c.add(p, "%s from %s to %s is listed twice", d.CallID, d.From, d.To)
+		}
+		if !calls[d.CallID] {
+			c.add(join(p, "callID"), "%q is not in resolved.callIDs", d.CallID)
+		}
+		for _, f := range []struct {
+			name string
+			ua   Name
+		}{{"from", d.From}, {"to", d.To}} {
+			if !uas[f.ua] {
+				c.add(join(p, f.name), "%s is not in uas", f.ua)
+			}
+		}
+		if d.From == d.To {
+			c.add(join(p, "to"), "is from too")
+		}
+		c.loss(join(p, "loss.senderToRelay"), d.Loss.SenderToRelay)
+		c.loss(join(p, "loss.relayToReceiver"), d.Loss.RelayToReceiver)
+		c.loss(join(p, "loss.endToEnd"), d.Loss.EndToEnd)
+	}
+}
+
+// loss checks which fields one loss count sets together, as the results
+// of the rtp package do.
+func (c *checker) loss(p string, l LossResult) {
+	nonNegative := func(path string, v reflect.Value) {
+		for f := range v.Type().Fields() {
+			if n := v.FieldByIndex(f.Index); n.Kind() == reflect.Int && n.Int() < 0 {
+				name, _ := jsonField(f)
+				c.add(join(path, name), "is negative")
+			}
+		}
+	}
+	nonNegative(p, reflect.ValueOf(l))
+	for _, s := range []struct {
+		name string
+		side *Side
+	}{{"sender", l.Sender}, {"receiver", l.Receiver}} {
+		if s.side != nil {
+			nonNegative(join(p, s.name), reflect.ValueOf(*s.side))
+		}
+	}
+	if l.Unestimable != "" {
+		for _, f := range []struct {
+			name string
+			bad  bool
+		}{
+			{"lost", l.Lost != 0}, {"denominator", l.Denominator != 0}, {"extra", l.Extra != 0}, {"segments", l.Segments != 0},
+			{"receiverOnly", l.ReceiverOnly}, {"gap", l.Gap != 0}, {"sender", l.Sender != nil}, {"receiver", l.Receiver != nil},
+		} {
+			if f.bad {
+				c.add(join(p, f.name), "is set, but the loss is unestimable")
+			}
+		}
+		return
+	}
+	// A forged packet in place of a lost one hides the loss from lost but
+	// not from receiver.conflicts, so the receiver is always reported.
+	if l.Receiver == nil {
+		c.add(p, "receiver is required unless the loss is unestimable")
+	}
+	if l.ReceiverOnly {
+		for _, f := range []struct {
+			name string
+			bad  bool
+		}{{"lost", l.Lost != 0}, {"denominator", l.Denominator != 0}, {"extra", l.Extra != 0}, {"sender", l.Sender != nil}} {
+			if f.bad {
+				c.add(join(p, f.name), "is set, but the count is receiverOnly")
+			}
+		}
+	} else {
+		if l.Gap != 0 {
+			c.add(join(p, "gap"), "is set, but only a receiverOnly count has a gap")
+		}
+		if l.Sender == nil {
+			c.add(join(p, "sender"), "is required unless the count is receiverOnly")
+		}
+		if l.Lost > l.Denominator {
+			c.add(join(p, "lost"), "is %d, over the denominator %d", l.Lost, l.Denominator)
+		}
+	}
+	// rtp.Compare gives up on any conflicts at the sender, and
+	// rtp.ReceiverOnly on any at the receiver.
+	if l.Sender != nil && l.Sender.Conflicts > 0 {
+		c.add(join(p, "sender.conflicts"), "is %d, but sender conflicts make the loss unestimable", l.Sender.Conflicts)
+	}
+	if l.ReceiverOnly && l.Receiver != nil && l.Receiver.Conflicts > 0 {
+		c.add(join(p, "receiver.conflicts"), "is %d, but receiver conflicts make a receiver-only count unestimable", l.Receiver.Conflicts)
 	}
 }

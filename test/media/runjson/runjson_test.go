@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -105,16 +106,20 @@ func TestRejectTrailingData(t *testing.T) {
 	}
 }
 
-// withoutEach calls check once per required key of v, the JSON of a t in
-// root, with the key's path and root marshaled without the key.
-func withoutEach(root, v any, t reflect.Type, path string, check func(path string, data []byte)) {
+// indexes matches the array indexes of a path.
+var indexes = regexp.MustCompile(`\[[0-9]+\]`)
+
+// withoutEach calls check with the path of each required key of v, the
+// JSON of a t in root, and root marshaled without that key. Of the keys
+// whose paths differ only in array indexes, only the first is checked.
+func withoutEach(root, v any, t reflect.Type, path string, seen map[string]bool, check func(path string, data []byte)) {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	switch v := v.(type) {
 	case []any:
 		for i, e := range v {
-			withoutEach(root, e, t.Elem(), index(path, i), check)
+			withoutEach(root, e, t.Elem(), index(path, i), seen, check)
 		}
 	case map[string]any:
 		if t.Kind() != reflect.Struct {
@@ -126,13 +131,15 @@ func withoutEach(root, v any, t reflect.Type, path string, check func(path strin
 			if !ok {
 				continue
 			}
-			if !optional {
+			p := join(path, name)
+			if key := indexes.ReplaceAllString(p, "[]"); !optional && !seen[key] {
+				seen[key] = true
 				delete(v, name)
 				data, _ := json.Marshal(root)
-				check(join(path, name), data)
+				check(p, data)
 				v[name] = e
 			}
-			withoutEach(root, e, f.Type, join(path, name), check)
+			withoutEach(root, e, f.Type, p, seen, check)
 		}
 	}
 }
@@ -148,7 +155,7 @@ func TestRequiredFields(t *testing.T) {
 				t.Fatal(err)
 			}
 			var found []string
-			withoutEach(root, root, reflect.TypeFor[Run](), "", func(path string, data []byte) {
+			withoutEach(root, root, reflect.TypeFor[Run](), "", map[string]bool{}, func(path string, data []byte) {
 				found = append(found, path)
 				if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), path+": missing") {
 					t.Errorf("without %s: err = %v", path, err)

@@ -33,7 +33,8 @@
     "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}},
     "build": {"$ref": "#/$defs/Build"},
     "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]},
-    "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}}
+    "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}},
+    "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
@@ -365,6 +366,43 @@
     "PromiscSample": {
       "type": "object", "additionalProperties": false, "required": ["at", "on"],
       "properties": {"at": {"$ref": "#/$defs/Time"}, "on": {"type": "boolean"}}
+    },
+    "Direction": {
+      "type": "object", "additionalProperties": false, "required": ["callID", "from", "to", "loss"],
+      "properties": {
+        "callID": {"type": "string"},
+        "from": {"$ref": "#/$defs/Name"},
+        "to": {"$ref": "#/$defs/Name"},
+        "loss": {"$ref": "#/$defs/DirectionLoss"}
+      }
+    },
+    "DirectionLoss": {
+      "type": "object", "additionalProperties": false, "required": ["senderToRelay", "relayToReceiver", "endToEnd"],
+      "properties": {
+        "senderToRelay": {"$ref": "#/$defs/LossResult"},
+        "relayToReceiver": {"$ref": "#/$defs/LossResult"},
+        "endToEnd": {"$ref": "#/$defs/LossResult"}
+      }
+    },
+    "LossResult": {
+      "type": "object", "additionalProperties": false,
+      "required": ["lost", "denominator", "extra", "segments", "receiverOnly", "gap"],
+      "description": "rtp.Result of the analyzer.",
+      "properties": {
+        "unestimable": {"type": "string"},
+        "lost": {"type": "integer"},
+        "denominator": {"type": "integer"},
+        "extra": {"type": "integer"},
+        "segments": {"type": "integer"},
+        "receiverOnly": {"type": "boolean"},
+        "gap": {"type": "integer"},
+        "sender": {"anyOf": [{"$ref": "#/$defs/Side"}, {"type": "null"}]},
+        "receiver": {"anyOf": [{"$ref": "#/$defs/Side"}, {"type": "null"}]}
+      }
+    },
+    "Side": {
+      "type": "object", "additionalProperties": false, "required": ["packets", "duplicates", "reordered", "conflicts"],
+      "properties": {"packets": {"type": "integer"}, "duplicates": {"type": "integer"}, "reordered": {"type": "integer"}, "conflicts": {"type": "integer"}}
     },
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {

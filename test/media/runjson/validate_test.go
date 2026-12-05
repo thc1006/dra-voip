@@ -205,7 +205,9 @@ func TestNotStartedReasons(t *testing.T) {
 		{"bad", func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc", "clocksource is tsc"} }, "notStarted[1]", "match"},
 		{"two", func(r *Run) {
 			r.NotStarted = []Reason{"precondition/clocksource: tsc", "declared-limit/chrony-convergence: waited 900 s"}
+			r.Directions = nil
 		}, "", ""},
+		{"with directions", func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc"} }, "directions", "notStarted"},
 	})
 }
 
@@ -627,7 +629,7 @@ func TestUAs(t *testing.T) {
 func TestSmokeRunFailedUAs(t *testing.T) {
 	fail := func(r *Run) { r.Smoke[0].OK, r.Smoke[0].Error = false, "pjsua of ua-a exited" }
 	checkChanges(t, "g0a-smoke", []change{
-		{"no UAs", func(r *Run) { fail(r); r.UAs, r.Resolved.RelayPorts = nil, nil }, "", ""},
+		{"no UAs", func(r *Run) { fail(r); r.UAs, r.Directions, r.Resolved.RelayPorts = nil, nil, nil }, "", ""},
 		{"empty argv", func(r *Run) { fail(r); r.UAs = r.UAs[:1]; r.UAs[0].Argv = nil }, "uas[0].argv", "pjsua"},
 	})
 }
@@ -903,4 +905,69 @@ func TestTxDropped(t *testing.T) {
 	checkChanges(t, "g0b-baseline", []change{
 		{"g0b with", func(r *Run) { r.Captures[0].TxDropped = fixture(t, "g0a-baseline").Captures[0].TxDropped }, "captures[0].txDropped", "G0a"},
 	})
+}
+
+// endToEnd returns the end-to-end loss of the first direction.
+func endToEnd(r *Run) *LossResult { return &r.Directions[0].Loss.EndToEnd }
+
+func TestLossUnestimable(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"lost", func(r *Run) { r.Directions[0].Loss.SenderToRelay.Lost = 3 }, "directions[0].loss.senderToRelay.lost", "unestimable"},
+		{"receiver", func(r *Run) {
+			r.Directions[0].Loss.SenderToRelay.Receiver = endToEnd(r).Receiver
+		}, "directions[0].loss.senderToRelay.receiver", "unestimable"},
+		{"segments", func(r *Run) { r.Directions[0].Loss.SenderToRelay.Segments = 1 }, "directions[0].loss.senderToRelay.segments", "unestimable"},
+		{"receiverOnly", func(r *Run) { r.Directions[0].Loss.SenderToRelay.ReceiverOnly = true }, "directions[0].loss.senderToRelay.receiverOnly", "unestimable"},
+		{"gap", func(r *Run) { r.Directions[0].Loss.SenderToRelay.Gap = 1 }, "directions[0].loss.senderToRelay.gap", "unestimable"},
+		{"sender", func(r *Run) { r.Directions[0].Loss.SenderToRelay.Sender = endToEnd(r).Sender }, "directions[0].loss.senderToRelay.sender", "unestimable"},
+	})
+}
+
+func TestLossNeedsReceiver(t *testing.T) {
+	// A relay that drops 100 packets and forges 100 in their place leaves
+	// lost at 0; only receiver.conflicts shows it, so it cannot be left out.
+	checkChanges(t, "g0a-baseline", []change{
+		{"no receiver", func(r *Run) { endToEnd(r).Lost, endToEnd(r).Receiver = 0, nil }, "directions[0].loss.endToEnd", "receiver is required"},
+	})
+}
+
+func TestLossReceiverOnly(t *testing.T) {
+	recvOnly := func(r *Run) *LossResult { return &r.Directions[0].Loss.EndToEnd }
+	checkChanges(t, "g0b-baseline", []change{
+		{"valid", func(r *Run) {}, "", ""},
+		{"lost", func(r *Run) { recvOnly(r).Lost = 1 }, "directions[0].loss.endToEnd.lost", "receiverOnly"},
+		{"denominator", func(r *Run) { recvOnly(r).Denominator = 1 }, "directions[0].loss.endToEnd.denominator", "receiverOnly"},
+		{"extra", func(r *Run) { recvOnly(r).Extra = 1 }, "directions[0].loss.endToEnd.extra", "receiverOnly"},
+		{"sender", func(r *Run) { recvOnly(r).Sender = recvOnly(r).Receiver }, "directions[0].loss.endToEnd.sender", "receiverOnly"},
+		{"no receiver", func(r *Run) { recvOnly(r).Receiver = nil }, "directions[0].loss.endToEnd", "receiver is required"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"gap with sender", func(r *Run) { endToEnd(r).Gap = 2 }, "directions[0].loss.endToEnd.gap", "receiverOnly"},
+		{"no sender", func(r *Run) { endToEnd(r).Sender = nil }, "directions[0].loss.endToEnd.sender", "required"},
+		{"lost over denominator", func(r *Run) { endToEnd(r).Lost = endToEnd(r).Denominator + 1 }, "directions[0].loss.endToEnd.lost", "denominator"},
+		{"negative", func(r *Run) { endToEnd(r).Receiver.Duplicates = -1 }, "directions[0].loss.endToEnd.receiver.duplicates", "negative"},
+		{"negative lost", func(r *Run) { endToEnd(r).Lost = -1 }, "directions[0].loss.endToEnd.lost", "negative"},
+	})
+}
+
+func TestLossConflicts(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"sender conflicts", func(r *Run) { endToEnd(r).Sender.Conflicts = 50 }, "directions[0].loss.endToEnd.sender.conflicts", "unestimable"},
+		{"one sender conflict", func(r *Run) { endToEnd(r).Sender.Conflicts = 1 }, "directions[0].loss.endToEnd.sender.conflicts", "unestimable"},
+		{"receiver conflicts", func(r *Run) { endToEnd(r).Receiver.Conflicts = 100 }, "", ""},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"receiver-only conflicts", func(r *Run) { endToEnd(r).Receiver.Conflicts = 1 }, "directions[0].loss.endToEnd.receiver.conflicts", "unestimable"},
+	})
+}
+
+func TestDirections(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"twice", func(r *Run) { r.Directions[1] = r.Directions[0] }, "directions[1]", "twice"},
+		{"from not a UA", func(r *Run) { r.Directions[0].From = "ua-z" }, "directions[0].from", "uas"},
+		{"to itself", func(r *Run) { r.Directions[0].To = r.Directions[0].From }, "directions[0].to", "from"},
+		{"unknown call", func(r *Run) { r.Directions[0].CallID = "x" }, "directions[0].callID", "callIDs"},
+		{"none", func(r *Run) { r.Directions = nil }, "directions", "required"},
+	})
+	checkChanges(t, "g0a-smoke", []change{{"smoke without", func(r *Run) { r.Directions = nil }, "", ""}})
 }

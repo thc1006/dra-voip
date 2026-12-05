@@ -424,6 +424,42 @@ type PromiscSample struct {
 	On bool      `json:"on"`
 }
 
+// Direction is the RTP of one call from one UA to another.
+type Direction struct {
+	CallID string        `json:"callID"`
+	From   Name          `json:"from"`
+	To     Name          `json:"to"`
+	Loss   DirectionLoss `json:"loss"`
+}
+
+// DirectionLoss is the loss of a direction on each leg and end to end.
+type DirectionLoss struct {
+	SenderToRelay   LossResult `json:"senderToRelay"`
+	RelayToReceiver LossResult `json:"relayToReceiver"`
+	EndToEnd        LossResult `json:"endToEnd"`
+}
+
+// LossResult is rtp.Result in JSON, field by field.
+type LossResult struct {
+	Unestimable  string `json:"unestimable,omitempty"`
+	Lost         int    `json:"lost"`
+	Denominator  int    `json:"denominator"`
+	Extra        int    `json:"extra"`
+	Segments     int    `json:"segments"`
+	ReceiverOnly bool   `json:"receiverOnly"`
+	Gap          int    `json:"gap"`
+	Sender       *Side  `json:"sender,omitempty"`
+	Receiver     *Side  `json:"receiver,omitempty"`
+}
+
+// Side is rtp.Side: one capture's packets of a leg.
+type Side struct {
+	Packets    int `json:"packets"`
+	Duplicates int `json:"duplicates"`
+	Reordered  int `json:"reordered"`
+	Conflicts  int `json:"conflicts"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int    `json:"schemaVersion"`
@@ -468,6 +504,8 @@ type Run struct {
 	Build    Build     `json:"build"`
 	Kamailio *Kamailio `json:"kamailio,omitempty"`
 	Captures []Capture `json:"captures,omitempty"`
+
+	Directions []Direction `json:"directions,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

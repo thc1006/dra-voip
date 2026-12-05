@@ -343,5 +343,97 @@
         "stats": "bridge-link-stats"
       }
     }
+  ],
+  "directions": [
+    {
+      "callID": "5d0e81@ua-a",
+      "from": "ua-a",
+      "to": "ua-b",
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "endToEnd": {
+          "lost": 2,
+          "denominator": 3000,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": false,
+          "gap": 0,
+          "sender": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "receiver": {
+            "packets": 2999,
+            "duplicates": 1,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        }
+      }
+    },
+    {
+      "callID": "5d0e81@ua-a",
+      "from": "ua-b",
+      "to": "ua-a",
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "endToEnd": {
+          "lost": 0,
+          "denominator": 3000,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": false,
+          "gap": 0,
+          "sender": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "receiver": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        }
+      }
+    }
   ]
 }

@@ -380,5 +380,85 @@
       "pcap": "tap-lm-ua-1-pcap",
       "stderrFile": "tap-lm-ua-1-stderr"
     }
+  ],
+  "directions": [
+    {
+      "callID": "a19b3c@ua-a",
+      "from": "ua-b",
+      "to": "ua-a",
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": true,
+          "gap": 1,
+          "receiver": {
+            "packets": 2999,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        },
+        "endToEnd": {
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": true,
+          "gap": 1,
+          "receiver": {
+            "packets": 2999,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        }
+      }
+    },
+    {
+      "callID": "a19b3c@ua-a",
+      "from": "ua-a",
+      "to": "ua-b",
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "endToEnd": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        }
+      }
+    }
   ]
 }
