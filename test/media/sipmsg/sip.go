@@ -52,10 +52,18 @@ var compact = map[string]string{
 	"l": "content-length", "v": "via", "m": "contact",
 }
 
-// Parse reads one message from one UDP payload. A Content-Length that
-// disagrees with the body is an error, even when it is shorter than the
-// body, since it means a truncated or coalesced datagram. A caller walking
-// a capture should count a parse error and carry on, not abort.
+// single names the headers Parse reads. None has a comma-separated list for
+// its value, so none may repeat (RFC 3261 section 7.3.1).
+var single = map[string]string{
+	"call-id": "Call-ID", "cseq": "CSeq", "from": "From", "to": "To",
+	"content-length": "Content-Length", "content-type": "Content-Type",
+}
+
+// Parse reads one message from one UDP payload. Bytes after the body that
+// Content-Length declares are dropped (RFC 3261 section 18.3). A
+// Content-Length past the end of the datagram is an error, and so is a
+// header Parse reads, such as Call-ID, appearing twice. A caller walking a
+// capture should count a parse error and carry on, not abort.
 func Parse(b []byte) (Message, error) {
 	if string(b) == "\r\n\r\n" || string(b) == "\r\n" {
 		return Message{}, ErrKeepAlive
@@ -92,8 +100,11 @@ func Parse(b []byte) (Message, error) {
 			name = long
 		}
 		last = name
-		// The first occurrence wins; repeats only matter for Via and friends.
+		// Of a list header such as Via, only the first is kept.
 		if _, dup := hdr[name]; dup {
+			if s, ok := single[name]; ok {
+				return Message{}, fmt.Errorf("sip: repeated %s header", s)
+			}
 			keep = false
 			continue
 		}
@@ -109,7 +120,7 @@ func Parse(b []byte) (Message, error) {
 	if len(cseq) != 2 || !isToken(cseq[1]) {
 		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
 	}
-	n, err := strconv.ParseUint(cseq[0], 10, 32)
+	n, err := strconv.ParseUint(cseq[0], 10, 31) // below 2**31, RFC 3261 section 8.1.1.5
 	if err != nil {
 		return Message{}, fmt.Errorf("sip: bad CSeq %q", hdr["cseq"])
 	}
@@ -122,9 +133,11 @@ func Parse(b []byte) (Message, error) {
 		if err != nil {
 			return Message{}, fmt.Errorf("sip: bad Content-Length %q", cl)
 		}
-		if int(n) != len(body) {
+		// RFC 3261 section 18.3: over UDP, bytes past the body are discarded.
+		if int(n) > len(body) {
 			return Message{}, fmt.Errorf("sip: Content-Length %d but body is %d bytes", n, len(body))
 		}
+		body = body[:n]
 	}
 	m.Body = bytes.Clone(body)
 	return m, nil
@@ -191,9 +204,11 @@ func addrUserTag(v string) (user, tag string) {
 		uri, params, _ = strings.Cut(strings.TrimSpace(s), ";")
 		params = ";" + params
 	}
-	for p := range strings.SplitSeq(params, ";") {
-		if k, val, ok := strings.Cut(strings.TrimSpace(p), "="); ok && strings.EqualFold(k, "tag") {
-			tag = val
+	for _, p := range splitParams(params) {
+		// EQUAL is SWS "=" SWS (RFC 3261 section 25.1).
+		if k, val, ok := strings.Cut(p, "="); ok && strings.EqualFold(strings.TrimSpace(k), "tag") {
+			tag = strings.TrimSpace(val)
+			break
 		}
 	}
 	_, rest, ok := strings.Cut(uri, ":")
@@ -206,4 +221,23 @@ func addrUserTag(v string) (user, tag string) {
 	}
 	user, _, _ = strings.Cut(userinfo, ":")
 	return user, tag
+}
+
+// splitParams cuts s at each ';' outside a quoted-string, in which a
+// quoted-pair may escape a '"' (RFC 3261 section 25.1).
+func splitParams(s string) []string {
+	var out []string
+	start, quoted := 0, false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case quoted && s[i] == '\\':
+			i++
+		case s[i] == '"':
+			quoted = !quoted
+		case !quoted && s[i] == ';':
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
 }

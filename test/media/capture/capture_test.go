@@ -140,7 +140,14 @@ func writePcapng(t *testing.T, lt layers.LinkType, pkts []pkt) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ifcs := 1
 	for _, p := range pkts {
+		// Interfaces of lt up to the highest index a packet names.
+		for ; ifcs <= p.ci.InterfaceIndex; ifcs++ {
+			if _, err := w.AddInterface(pcapgo.NgInterface{LinkType: lt}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := w.WritePacket(p.ci, p.data); err != nil {
 			t.Fatal(err)
 		}
@@ -334,6 +341,42 @@ func TestVLANTag(t *testing.T) {
 	}
 }
 
+// libpcap puts the VLAN tags back into a Linux cooked v1 frame, after its
+// protocol field.
+func TestVLANTagSLL(t *testing.T) {
+	l3 := udp4(t, 20000, 20002, []byte{9, 9})
+	for name, tags := range map[string][]byte{
+		"none":           nil,
+		"802.1Q":         {0, 5, 0x08, 0x00},
+		"802.1ad+802.1Q": {0, 7, 0x81, 0x00, 0, 5, 0x08, 0x00},
+	} {
+		et := uint16(0x0800)
+		if tags != nil {
+			et = 0x8100
+			if len(tags) > 4 {
+				et = 0x88a8
+			}
+		}
+		d := frame(layers.LinkTypeLinuxSLL, et, append(slices.Clone(tags), l3...))
+		got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL, 65535, []pkt{{ci(d), d}}))
+		if err != nil || len(got) != 1 || !bytes.Equal(got[0].Payload, []byte{9, 9}) {
+			t.Errorf("%s: %d datagrams, %+v, %v", name, len(got), st, err)
+		}
+	}
+	// Cooked v2 frames carry no tags, so 0x8100 there is not stripped.
+	d := frame(layers.LinkTypeLinuxSLL2, 0x8100, append([]byte{0, 5, 0x08, 0x00}, l3...))
+	if got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, []pkt{{ci(d), d}})); err != nil || len(got) != 0 || st.SkippedNonUDP != 1 {
+		t.Errorf("cooked v2: %d datagrams, %+v, %v", len(got), st, err)
+	}
+	// A frame cut inside a tag is truncated, not skipped.
+	d = frame(layers.LinkTypeLinuxSLL, 0x8100, []byte{0, 5})
+	c := ci(d)
+	c.Length += 30
+	if _, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL, 18, []pkt{{c, d}})); err != nil || st.Truncated != 1 {
+		t.Errorf("cut in a tag: %+v, %v", st, err)
+	}
+}
+
 func TestPcapngUnknownVersion(t *testing.T) {
 	pkts := packets(t, layers.LinkTypeEthernet, time.Unix(1, 0))
 	first, err := os.ReadFile(writePcapng(t, layers.LinkTypeEthernet, pkts))
@@ -376,6 +419,34 @@ func TestPcapngTwoSections(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "more than one pcapng section") {
 		t.Errorf("error %q does not name the sections", err)
+	}
+}
+
+// ngBlock frames a pcapng block of type typ around body.
+func ngBlock(typ uint32, body []byte) []byte {
+	body = append(slices.Clone(body), make([]byte, -len(body)&3)...)
+	b := binary.LittleEndian.AppendUint32(nil, typ)
+	b = binary.LittleEndian.AppendUint32(b, uint32(12+len(body)))
+	b = append(b, body...)
+	return binary.LittleEndian.AppendUint32(b, uint32(12+len(body)))
+}
+
+// A Simple Packet Block has no timestamp, and gopacket gives it the zero
+// time; a packet at the Unix epoch is not refused.
+func TestPcapngSimplePacket(t *testing.T) {
+	d := frame(layers.LinkTypeEthernet, etherIPv4, udp4(t, 20000, 20002, []byte{9, 9}))
+	file := slices.Concat(
+		ngBlock(0x0a0d0d0a, []byte{0x4d, 0x3c, 0x2b, 0x1a, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}),
+		ngBlock(1, []byte{1, 0, 0, 0, 0, 0, 0, 0}),
+		ngBlock(6, slices.Concat(make([]byte, 12), binary.LittleEndian.AppendUint32(nil, uint32(len(d))),
+			binary.LittleEndian.AppendUint32(nil, uint32(len(d))), d)))
+	if got, _, err := ReadUDP(save(t, "epb.pcapng", file)); err != nil || len(got) != 1 || !got[0].At.Equal(time.Unix(0, 0)) {
+		t.Fatalf("epoch: %+v, %v", got, err)
+	}
+	file = append(file, ngBlock(3, slices.Concat(binary.LittleEndian.AppendUint32(nil, uint32(len(d))), d))...)
+	got, _, err := ReadUDP(save(t, "spb.pcapng", file))
+	if err == nil || !strings.Contains(err.Error(), "Simple Packet Block") {
+		t.Errorf("got %d datagrams, %v; want an error naming the Simple Packet Block", len(got), err)
 	}
 }
 

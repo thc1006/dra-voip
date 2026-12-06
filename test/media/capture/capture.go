@@ -81,16 +81,79 @@ type Stats struct {
 
 var pcapngMagic = []byte{0x0a, 0x0d, 0x0d, 0x0a}
 
+// Bounds on one read. A G0 call of 30 minutes with four RTP legs at 50
+// packets a second each is about 360000 datagrams, some 85 MB of pcap;
+// these leave more than ten times that, and MaxDatagrams such datagrams
+// take about 1.3 GB.
+const (
+	MaxCaptureBytes = 2 << 30
+	MaxDatagrams    = 4 << 20
+)
+
+// The bounds in force, which tests lower.
+var (
+	maxCaptureBytes int64 = MaxCaptureBytes
+	maxDatagrams          = MaxDatagrams
+)
+
+func checkCaptureSize(n int64) error {
+	if n > maxCaptureBytes {
+		return fmt.Errorf("capture file is %d bytes, over the limit of %d", n, maxCaptureBytes)
+	}
+	return nil
+}
+
+func checkDatagrams(out []UDP) error {
+	if len(out) > maxDatagrams {
+		return fmt.Errorf("capture holds more than %d UDP datagrams", maxDatagrams)
+	}
+	return nil
+}
+
 // ReadUDP returns the IPv4 UDP datagrams in a pcap or pcapng file.
-// It fails on a link type it cannot decode rather than return nothing, and
-// on a pcapng file of more than one section.
+// It fails on a link type it cannot decode rather than return nothing, on a
+// pcapng file of more than one section or with a packet at the zero time, as
+// in a Simple Packet Block, and when incomplete IPv4 datagrams hold more
+// than 65536 fragments or 64 MiB at once, and on a file over MaxCaptureBytes
+// or with more than MaxDatagrams UDP datagrams.
 // A file cut inside a record is not an error; see Stats.IncompleteTail.
+// Each destination address is taken for a receiving host of its own; see
+// ReadUDPHosts.
 func ReadUDP(path string) ([]UDP, Stats, error) {
+	return ReadUDPHosts(path, nil)
+}
+
+// ReadUDPHosts is ReadUDP for a capture that sees receiving hosts with more
+// than one address: hosts lists the addresses of each such host. Linux
+// counts ipfrag_max_dist per source in each receiving host, whichever of
+// its ordinary interfaces a fragment came in on; both readers do too.
+// Copies of a fragment on several interfaces of a capture, such as one on
+// "any", count once if their frames tell the interfaces apart, by a cooked
+// v2 ifindex or a pcapng interface, and they are read within 65536
+// fragments of the first and before any fragment more than 30 s after it.
+// Both treat each interface as an ordinary one, not under an L3 master
+// device such as a VRF, and assume nothing on the path defragments before
+// the capture point. They count fragments in the order read and keep time
+// by their stamps. For a capture that writes its interfaces in turn, or one
+// on "any" in cooked v1, libpcap's default (tcpdump asks for v2 since
+// 4.99), the datagrams returned can differ from those Linux delivered.
+func ReadUDPHosts(path string, hosts [][]netip.Addr) ([]UDP, Stats, error) {
+	re := newReassembler()
+	if err := re.setHosts(hosts); err != nil {
+		return nil, Stats{}, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, Stats{}, err
 	}
 	defer func() { _ = f.Close() }() // read-only
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, Stats{}, err
+	}
+	if err := checkCaptureSize(fi.Size()); err != nil {
+		return nil, Stats{}, fmt.Errorf("%s: %w", path, err)
+	}
 	br := bufio.NewReader(f)
 	magic, err := br.Peek(4)
 	if err != nil {
@@ -99,9 +162,9 @@ func ReadUDP(path string) ([]UDP, Stats, error) {
 	var out []UDP
 	var st Stats
 	if bytes.Equal(magic, pcapngMagic) {
-		out, st, err = readNg(br)
+		out, st, err = readNg(br, re)
 	} else {
-		out, st, err = readPcap(br)
+		out, st, err = readPcap(br, re)
 	}
 	if err != nil {
 		return nil, Stats{}, fmt.Errorf("%s: %w", path, err)
@@ -109,7 +172,7 @@ func ReadUDP(path string) ([]UDP, Stats, error) {
 	return out, st, nil
 }
 
-func readPcap(r io.Reader) ([]UDP, Stats, error) {
+func readPcap(r io.Reader, re *reassembler) ([]UDP, Stats, error) {
 	pr, err := pcapgo.NewReader(r)
 	if err != nil {
 		return nil, Stats{}, err
@@ -119,7 +182,6 @@ func readPcap(r io.Reader) ([]UDP, Stats, error) {
 		return nil, Stats{}, err
 	}
 	st := Stats{LinkType: lt.String(), Snaplen: pr.Snaplen()}
-	re := newReassembler()
 	out, _, err := readRecords(pr, &st, re)
 	if err != nil {
 		return nil, Stats{}, err
@@ -149,10 +211,16 @@ func readRecords(pr *pcapgo.Reader, st *Stats, re *reassembler) ([]UDP, int64, e
 		}
 		n += 16 + int64(ci.CaptureLength)
 		out = decode(out, st, re, pr.LinkType(), ci, data, -1)
+		if re.err != nil {
+			return nil, 0, re.err
+		}
+		if err := checkDatagrams(out); err != nil {
+			return nil, 0, err
+		}
 	}
 }
 
-func readNg(r io.Reader) ([]UDP, Stats, error) {
+func readNg(r io.Reader, re *reassembler) ([]UDP, Stats, error) {
 	sections := 1
 	nr, err := pcapgo.NewNgReader(r, pcapgo.NgReaderOptions{
 		// Mixed mode hands over each packet's own link type; the default drops
@@ -166,7 +234,6 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 	}
 	var st Stats
 	var out []UDP
-	re := newReassembler()
 	for {
 		data, ci, err := nr.ReadPacketData()
 		// Neither UDP nor the reassembler carries the section, so packets and
@@ -186,6 +253,13 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 		if err != nil {
 			return nil, Stats{}, err
 		}
+		// gopacket gives the zero time to a Simple Packet Block, which has no
+		// timestamp; an Enhanced Packet Block gets it only when its seconds,
+		// worked out in unsigned arithmetic, wrap to a negative int64, as with
+		// a negative if_tsoffset.
+		if ci.Timestamp.IsZero() {
+			return nil, Stats{}, errors.New("pcapng packet at the zero time (gopacket gives one to a Simple Packet Block)")
+		}
 		lt, ok := ci.AncillaryData[0].(layers.LinkType)
 		if !ok {
 			return nil, Stats{}, errors.New("pcapng packet without a link type")
@@ -200,6 +274,12 @@ func readNg(r io.Reader) ([]UDP, Stats, error) {
 			}
 		}
 		out = decode(out, &st, re, lt, ci, data, ci.InterfaceIndex)
+		if re.err != nil {
+			return nil, Stats{}, re.err
+		}
+		if err := checkDatagrams(out); err != nil {
+			return nil, Stats{}, err
+		}
 	}
 }
 
@@ -251,6 +331,7 @@ func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopack
 		switch {
 		case tl > len(ip):
 			st.Truncated++
+			re.cut(ip, ci.Timestamp, ifindex, capIf)
 		case tl < ihl:
 			st.FragmentsDropped++
 		default:
@@ -326,12 +407,6 @@ func ipv4Payload(lt layers.LinkType, d []byte) (ip []byte, ifindex int, ok, shor
 			return nil, -1, false, true
 		}
 		et, hl = binary.BigEndian.Uint16(d[12:14]), 14
-		for et == 0x8100 || et == 0x88a8 {
-			if len(d) < hl+4 {
-				return nil, -1, false, true
-			}
-			et, hl = binary.BigEndian.Uint16(d[hl+2:hl+4]), hl+4
-		}
 	case layers.LinkTypeLinuxSLL:
 		if len(d) < 16 {
 			return nil, -1, false, true
@@ -345,6 +420,13 @@ func ipv4Payload(lt layers.LinkType, d []byte) (ip []byte, ifindex int, ok, shor
 		ifindex = int(binary.BigEndian.Uint32(d[4:8]))
 	default:
 		return nil, -1, false, false
+	}
+	// libpcap puts VLAN tags back for Ethernet and cooked v1, not for v2.
+	for lt != layers.LinkTypeLinuxSLL2 && (et == 0x8100 || et == 0x88a8) {
+		if len(d) < hl+4 {
+			return nil, -1, false, true
+		}
+		et, hl = binary.BigEndian.Uint16(d[hl+2:hl+4]), hl+4
 	}
 	if et != 0x0800 {
 		return nil, -1, false, false

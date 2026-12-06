@@ -194,9 +194,20 @@ func TestContentLengthMismatch(t *testing.T) {
 	if err == nil {
 		t.Fatal("want error when Content-Length exceeds the body")
 	}
-	_, err = Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)-3), sdpBody))
-	if err == nil {
-		t.Fatal("want error when Content-Length is short of the body")
+}
+
+// RFC 3261 section 18.3: over UDP, bytes past the Content-Length are
+// discarded.
+func TestContentLengthShortOfDatagram(t *testing.T) {
+	for _, extra := range []string{"\r\n", "junk", sdpBody} {
+		m, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", inviteHeaders(len(sdpBody)), sdpBody+extra))
+		if err != nil || string(m.Body) != sdpBody {
+			t.Errorf("%q after the body: Body %q, %v", extra, m.Body, err)
+		}
+	}
+	m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 BYE", "l: 0"}, "trailing"))
+	if err != nil || len(m.Body) != 0 {
+		t.Errorf("Content-Length 0: Body %q, %v", m.Body, err)
 	}
 }
 
@@ -282,6 +293,89 @@ func TestKeepAlive(t *testing.T) {
 	for _, d := range []string{"", "\r\n\r\nx", "\r\n\r\n\r\n", "\r\n\r\n\r\n\r\n", "\n", "\r\n ", " \r\n", "\r\n\r\n\x00", "  "} {
 		if _, err := Parse([]byte(d)); err == nil || errors.Is(err, ErrKeepAlive) {
 			t.Errorf("%q: got %v, want an ordinary error", d, err)
+		}
+	}
+}
+
+// RFC 3261 section 7.3.1: a header may repeat only if its value is a
+// comma-separated list. Those Parse reads are not, so a second one, in
+// either form and even with the same value, is an error.
+func TestRepeatedHeaders(t *testing.T) {
+	cl := fmt.Sprintf("%d", len(sdpBody))
+	for _, c := range []struct{ line, name string }{
+		{"Call-ID: call-2@10.77.10.21", "Call-ID"},
+		{"i: call-1@10.77.10.21", "Call-ID"},
+		{"CSeq: 1 INVITE", "CSeq"},
+		{"From: <sip:ua-c@10.77.10.21>;tag=def", "From"},
+		{"f: <sip:ua-a@10.77.10.21>;tag=abc", "From"},
+		{"To: <sip:ua-c@10.77.10.11>", "To"},
+		{"t: <sip:ua-b@10.77.10.11>", "To"},
+		{"Content-Type: application/sdp", "Content-Type"},
+		{"c: text/plain", "Content-Type"},
+		{"Content-Length: " + cl, "Content-Length"},
+		{"l: 0", "Content-Length"},
+	} {
+		_, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", append(inviteHeaders(len(sdpBody)), c.line), sdpBody))
+		if want := "sip: repeated " + c.name + " header"; err == nil || err.Error() != want {
+			t.Errorf("%q again: got %v, want %q", c.line, err, want)
+		}
+	}
+	if _, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"i: x", "CSeq: 1 BYE", "Call-ID: x"}, "")); err == nil {
+		t.Error("i then Call-ID: want error")
+	}
+	// Via and Contact are lists.
+	h := append(inviteHeaders(len(sdpBody)), "Via: SIP/2.0/UDP 10.77.10.12:5060;branch=z9hG4bK2", "m: <sip:ua-a@10.77.10.12:5060>")
+	if _, err := Parse(msg("INVITE sip:ua-b@10.77.10.11 SIP/2.0", h, sdpBody)); err != nil {
+		t.Errorf("Via and Contact again: %v", err)
+	}
+}
+
+// RFC 3261 section 25.1: EQUAL and SEMI are SWS "=" SWS and SWS ";" SWS.
+func TestTagWhitespace(t *testing.T) {
+	for _, v := range []string{"tag=abc", "tag =abc", "tag= abc", "tag = abc", "tag\t=\tabc", "TAG = abc", "tag=abc ;x=y", "tag=abc\t;x=y"} {
+		for _, from := range []string{"<sip:ua-a@10.77.10.21> ;" + v, "<sip:ua-a@10.77.10.21>; " + v, "sip:ua-a@10.77.10.21 ; " + v} {
+			m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 BYE", "From: " + from, "To: " + from}, ""))
+			if err != nil || m.FromTag != "abc" || m.ToTag != "abc" || m.FromUser != "ua-a" {
+				t.Errorf("%q: FromTag %q, ToTag %q, FromUser %q, %v", from, m.FromTag, m.ToTag, m.FromUser, err)
+			}
+		}
+	}
+}
+
+// RFC 3261 section 25.1: a generic-param value may be a quoted-string, in
+// which ';' and an escaped '"' do not end it. The first tag is the tag.
+func TestTagQuotedParams(t *testing.T) {
+	for _, c := range []struct{ from, tag string }{
+		{`<sip:ua-a@10.77.10.21>;tag=good;x="y; tag = evil"`, "good"},
+		{`<sip:ua-a@10.77.10.21>;tag=good;x="y;tag=evil"`, "good"},
+		{`sip:ua-a@10.77.10.21;tag=good;x="y;tag=evil"`, "good"},
+		{`<sip:ua-a@10.77.10.21>;x="y; tag = evil";tag=good`, "good"},
+		{`<sip:ua-a@10.77.10.21>;x="a\";tag=evil";tag=good`, "good"},
+		{`<sip:ua-a@10.77.10.21>;tag=first;tag=second`, "first"},
+	} {
+		m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 BYE", "From: " + c.from}, ""))
+		if err != nil || m.FromTag != c.tag || m.FromUser != "ua-a" {
+			t.Errorf("%s: FromTag %q, FromUser %q, %v; want %q", c.from, m.FromTag, m.FromUser, err, c.tag)
+		}
+	}
+}
+
+// RFC 3261 section 8.1.1.5: the CSeq number is below 2**31.
+func TestCSeqRange(t *testing.T) {
+	for _, c := range []struct {
+		v  string
+		ok bool
+	}{
+		{"0 BYE", true},
+		{"2147483647 BYE", true},
+		{"2147483647\tBYE", true},
+		{"2147483648 BYE", false},
+		{"4294967295 BYE", false},
+		{"4294967296 BYE", false},
+	} {
+		m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: " + c.v}, ""))
+		if (err == nil) != c.ok {
+			t.Errorf("CSeq %q: got %d, %v; want ok %v", c.v, m.CSeqNum, err, c.ok)
 		}
 	}
 }

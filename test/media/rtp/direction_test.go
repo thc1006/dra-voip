@@ -156,6 +156,18 @@ func TestDirectionRewriteCounts(t *testing.T) {
 	}
 }
 
+// When the sender's capture already holds two contents for a slot, the
+// relay is not to blame for the receiver's.
+func TestDirectionSenderConflictNotRewrite(t *testing.T) {
+	a := Packet{At: t0, Seq: 10, Timestamp: 1600, Payload: []byte("A")}
+	b := a
+	b.At, b.Payload = t0.Add(time.Millisecond), []byte("B")
+	for name, rcv := range map[string][]Packet{"both": {a, b}, "first": {a}, "second": {b}} {
+		d := Direction(Hop{Near: leg("a", ua, relayA, 7, []Packet{a, b})}, Hop{Far: leg("b", relayB, ub, 7, rcv)}, G0)
+		checkUnestimable(t, name, d.EndToEnd, "unestimable: sender capture has sequence number conflicts (1)")
+	}
+}
+
 // A transcoding relay keeps SSRC and sequence numbers but shifts
 // timestamps.
 func TestDirectionRelayRewrites(t *testing.T) {

@@ -20,7 +20,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/rand/v2"
+	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,6 +190,32 @@ func TestReassembleConflict(t *testing.T) {
 	}
 }
 
+// Linux cuts a fragment with MF to a multiple of 8 bytes, so [0, 17) then
+// [16, 24) do not overlap, and byte 16 of the first is never used.
+func TestReassembleUnaligned(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOP"))
+	at := time.Unix(1, 0)
+	first := piece(ip, 0, 17, true, at)
+	first.data[14+20+16] ^= 0xff
+	for name, order := range map[string][]pkt{
+		"in order": {first, piece(ip, 16, 24, false, at)},
+		"reversed": {piece(ip, 16, 24, false, at), first},
+	} {
+		got, st := readFrags(t, order)
+		if len(got) != 1 || string(got[0].Payload) != "ABCDEFGHIJKLMNOP" || st.FragmentsDropped != 0 {
+			t.Errorf("%s: %d datagrams, %+v", name, len(got), st)
+		}
+	}
+
+	// Under 8 bytes with MF, a fragment is empty: given up alone, before it
+	// can overlap [1480, 2960).
+	big := udp4(t, 25001, 5060, bigReply())
+	pkts := append([]pkt{piece(big, 1480, 1487, true, at)}, pieces(big, at, 0, 1480, 2960, len(big)-20)...)
+	if got, st := readFrags(t, pkts); len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 1 {
+		t.Errorf("short: %d datagrams, %+v", len(got), st)
+	}
+}
+
 func TestReassembleGiveUp(t *testing.T) {
 	ip := udp4(t, 25001, 5060, bigReply())
 	end, at := len(ip)-20, time.Unix(1, 0)
@@ -214,6 +242,379 @@ func TestReassembleGiveUp(t *testing.T) {
 		if len(got) != 0 || st.FragmentsDropped != len(tc.pkts) {
 			t.Errorf("%s: %d datagrams, %+v", tc.name, len(got), st)
 		}
+		feed(t, tc.pkts)
+	}
+}
+
+// A fragment inside earlier ones is a duplicate only if they form one run,
+// as Linux keeps them: [0, 8) then [8, 16) do, [8, 16) then [0, 8) do not.
+// Past the highest end, only the run that reaches it is checked.
+func TestReassembleRuns(t *testing.T) {
+	ip32 := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOPQRSTUVWX"))
+	ip24 := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOP"))
+	at := time.Unix(1, 0)
+	type frag struct {
+		off, end int
+		mf       bool
+	}
+	for _, c := range []struct {
+		name         string
+		ip           []byte
+		frags        []frag
+		whole, drops int
+	}{
+		{"in order", ip32, []frag{{0, 8, true}, {8, 16, true}, {0, 16, true}, {16, 32, false}}, 1, 0},
+		{"reversed", ip32, []frag{{8, 16, true}, {0, 8, true}, {0, 16, true}, {16, 32, false}}, 0, 4},
+		// [8, 16) fills a gap, so [16, 32) overlaps the run [16, 24).
+		{"after a gap", ip32, []frag{{0, 8, true}, {16, 24, true}, {8, 16, true}, {16, 32, false}}, 0, 4},
+		// [0, 8) is a run of its own below the end, and [0, 16) overlaps it.
+		{"across a run below the end", ip24, []frag{{16, 24, false}, {0, 8, true}, {0, 16, true}}, 0, 3},
+		// Each run is looked at, not only the first.
+		{"across the second run", ip24, []frag{{0, 8, true}, {16, 24, false}, {8, 24, false}}, 0, 3},
+	} {
+		var pkts []pkt
+		for _, f := range c.frags {
+			pkts = append(pkts, piece(c.ip, f.off, f.end, f.mf, at))
+		}
+		got, st := readFrags(t, pkts)
+		if len(got) != c.whole || st.FragmentsDropped != c.drops {
+			t.Errorf("%s: %d datagrams, %+v", c.name, len(got), st)
+		}
+		feed(t, pkts)
+	}
+}
+
+// Linux drops a datagram whose fragments mix ECN codepoint 0, not ECN
+// capable, with another; other mixes are fine, a duplicate does not count.
+func TestReassembleECN(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOP"))
+	at := time.Unix(1, 0)
+	tos := func(p pkt, ecn byte) pkt {
+		p.data[14+1] = ecn
+		return p
+	}
+	for _, c := range []struct {
+		name         string
+		ecn          [3]byte // codepoints of [0, 16), a copy of it, and [16, 24)
+		whole, drops int
+	}{
+		{"0 then 2", [3]byte{0, 0, 2}, 0, 3},
+		{"0 then 3", [3]byte{0, 0, 3}, 0, 3},
+		{"1 then 0", [3]byte{1, 1, 0}, 0, 3},
+		{"2 then 3", [3]byte{2, 2, 3}, 1, 0},
+		{"1 then 2", [3]byte{1, 1, 2}, 1, 0},
+		{"duplicate 2", [3]byte{0, 2, 0}, 1, 0},
+	} {
+		pkts := []pkt{tos(piece(ip, 0, 16, true, at), c.ecn[0]), tos(piece(ip, 0, 16, true, at), c.ecn[1]),
+			tos(piece(ip, 16, 24, false, at), c.ecn[2])}
+		got, st := readFrags(t, pkts)
+		if len(got) != c.whole || st.FragmentsDropped != c.drops {
+			t.Errorf("%s: %d datagrams, %+v", c.name, len(got), st)
+		}
+		feed(t, pkts)
+	}
+}
+
+// withIP returns a copy of the Ethernet frame p with IP id id, changed by f
+// if not nil.
+func withIP(p pkt, id uint16, f func(ip []byte)) pkt {
+	d := slices.Clone(p.data)
+	binary.BigEndian.PutUint16(d[14+4:], id)
+	if f != nil {
+		f(d[14:])
+	}
+	return pkt{p.ci, d}
+}
+
+// Linux starts a datagram over when more than 64 fragments from its source
+// arrived at its receiving host since its last one. By default each address
+// is a host of its own.
+func TestReassembleMaxDist(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	head, tail := piece(ip, 0, 8, true, at), piece(ip, 8, 16, false, at)
+	otherSrc := func(ip []byte) { ip[12] = 192 }
+	otherDst := func(ip []byte) { ip[16] = 192 }
+	oneHost := [][]netip.Addr{{netip.MustParseAddr("10.77.10.21"), netip.MustParseAddr("192.77.10.21")}}
+	for _, c := range []struct {
+		name  string
+		n     int
+		f     func([]byte)
+		hosts [][]netip.Addr
+		whole int
+	}{
+		{"64 from the source", 64, nil, nil, 0},
+		{"63 from the source", 63, nil, nil, 1},
+		{"64 from another source", 64, otherSrc, nil, 1},
+		{"64 to another host", 64, otherDst, nil, 1},
+		{"64 to another address of the host", 64, otherDst, oneHost, 0},
+		{"64 to the host, other hosts declared", 64, nil, [][]netip.Addr{{netip.MustParseAddr("192.77.10.21")}}, 0},
+	} {
+		pkts := []pkt{head}
+		for i := range c.n {
+			pkts = append(pkts, withIP(head, uint16(i+1), c.f))
+		}
+		pkts = append(pkts, tail)
+		got, st, err := ReadUDPHosts(writePcap(t, layers.LinkTypeEthernet, 65535, pkts), c.hosts)
+		if err != nil || len(got) != c.whole || st.FragmentsDropped != len(pkts)-2*c.whole {
+			t.Errorf("%s: %d datagrams, %+v, %v", c.name, len(got), st, err)
+		}
+		feed(t, pkts)
+	}
+}
+
+func TestReadUDPHostsInvalid(t *testing.T) {
+	path := writePcap(t, layers.LinkTypeEthernet, 65535, nil)
+	a, b := netip.MustParseAddr("10.77.10.21"), netip.MustParseAddr("10.77.10.22")
+	for _, c := range []struct {
+		hosts [][]netip.Addr
+		want  string
+	}{
+		{[][]netip.Addr{{a, b}, {b}}, "address 10.77.10.22 given for two hosts"},
+		{[][]netip.Addr{{a, b}, {a}}, "address 10.77.10.21 given for two hosts"},
+		{[][]netip.Addr{{a, b, a}}, "address 10.77.10.21 given twice"},
+		{[][]netip.Addr{{a, netip.MustParseAddr("fd00::1")}}, "host address fd00::1 is not IPv4"},
+	} {
+		if _, _, err := ReadUDPHosts(path, c.hosts); err == nil || err.Error() != c.want {
+			t.Errorf("%v: %v, want %q", c.hosts, err, c.want)
+		}
+	}
+	if _, _, err := ReadUDPHosts(path, [][]netip.Addr{{a, b}, {}}); err != nil {
+		t.Errorf("valid hosts: %v", err)
+	}
+}
+
+// Linux counts toward the distance what the host got on all its ordinary
+// interfaces. A pcapng file of two interfaces has the head and tail of a
+// datagram to 10.77.10.21 on the first and, between them, 64 heads from the
+// same source to 10.77.10.22 on the second.
+func TestReassembleMaxDistTwoInterfaces(t *testing.T) {
+	ip := udp4(t, 40000, 40002, []byte("TARGET_PAYLOAD_!"))
+	at := time.Unix(1, 0)
+	pkts := []pkt{piece(ip, 0, 16, true, at)}
+	for i := range 64 {
+		p := withIP(piece(ip, 0, 8, true, at), uint16(1000+i), func(ip []byte) { ip[19] = 22 })
+		p.ci.InterfaceIndex = 1
+		pkts = append(pkts, p)
+	}
+	pkts = append(pkts, piece(ip, 16, 24, false, at))
+	path := writePcapng(t, layers.LinkTypeEthernet, pkts)
+	host := [][]netip.Addr{{netip.MustParseAddr("10.77.10.21"), netip.MustParseAddr("10.77.10.22")}}
+	got, st, err := ReadUDPHosts(path, host)
+	if err != nil || len(got) != 0 || st.Fragments != 66 || st.FragmentsDropped != 66 {
+		t.Errorf("one host: %d datagrams, %+v, %v", len(got), st, err)
+	}
+	got, st, err = ReadUDP(path)
+	if err != nil || len(got) != 1 || string(got[0].Payload) != "TARGET_PAYLOAD_!" || st.FragmentsDropped != 64 {
+		t.Errorf("two hosts: %d datagrams, %+v, %v", len(got), st, err)
+	}
+}
+
+// A capture on "any" sees a fragment on each interface it crosses, but the
+// host got it once. A capture that drains its interfaces in turn writes the
+// copies of one interface after those of the other.
+func TestReassembleMaxDistCopies(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	head := piece(ip, 0, 8, true, at)
+	// sll2 frames p for SLL2 on ifindex, the IP header and 4 bytes of data
+	// only if cut.
+	sll2 := func(p pkt, ifindex uint32, cut bool) pkt {
+		d := frame(layers.LinkTypeLinuxSLL2, etherIPv4, p.data[14:])
+		binary.BigEndian.PutUint32(d[4:], ifindex)
+		ci := gopacket.CaptureInfo{Timestamp: at, CaptureLength: len(d), Length: len(d)}
+		if cut {
+			d = d[:20+20+4]
+			ci.CaptureLength = len(d)
+		}
+		return pkt{ci, d}
+	}
+	for _, c := range []struct {
+		n, cut, whole int
+		inTurn        bool
+	}{{63, 0, 2, false}, {64, 0, 0, false}, {63, 1, 2, false}, {64, 1, 0, false}, {63, 0, 2, true}, {64, 0, 0, true}} {
+		seq := []pkt{head}
+		for i := range c.n {
+			seq = append(seq, withIP(head, uint16(i+1), nil))
+		}
+		seq = append(seq, piece(ip, 8, 16, false, at))
+		var pkts []pkt
+		if c.inTurn {
+			for _, ifindex := range []uint32{2, 3} {
+				for i, p := range seq {
+					pkts = append(pkts, sll2(p, ifindex, i > 0 && i <= c.cut))
+				}
+			}
+		} else {
+			for i, p := range seq {
+				pkts = append(pkts, sll2(p, 2, i > 0 && i <= c.cut), sll2(p, 3, i > 0 && i <= c.cut))
+			}
+		}
+		got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, pkts))
+		if err != nil || len(got) != c.whole || st.Truncated != 2*c.cut || st.FragmentsDropped != len(pkts)-2*c.whole-2*c.cut {
+			t.Errorf("%d others, %d cut, in turn %v: %d datagrams, %+v, %v", c.n, c.cut, c.inTurn, len(got), st, err)
+		}
+	}
+	// The host got the head, 40 others and the tail, then 70 others and the
+	// tail again, which starts a datagram that never completes. Drained in
+	// turn, the first copy of the tail on ifindex 3 has the first count.
+	tail := piece(ip, 8, 16, false, at)
+	seq := []pkt{head}
+	for i := range 40 {
+		seq = append(seq, withIP(head, uint16(i+1), nil))
+	}
+	seq = append(seq, tail)
+	for i := range 70 {
+		seq = append(seq, withIP(head, uint16(i+100), nil))
+	}
+	seq = append(seq, tail)
+	var pkts []pkt
+	for _, ifindex := range []uint32{2, 3} {
+		for _, p := range seq {
+			pkts = append(pkts, sll2(p, ifindex, false))
+		}
+	}
+	got, st, err := ReadUDP(writePcap(t, layers.LinkTypeLinuxSLL2, 65535, pkts))
+	if err != nil || len(got) != 2 || st.FragmentsDropped != len(pkts)-4 {
+		t.Errorf("tail resent, in turn: %d datagrams, %+v, %v", len(got), st, err)
+	}
+}
+
+// A peer outlives the copies count keeps while a datagram of it is in
+// progress: between sweeps, the head's copy ages out before the datagram.
+func TestReassemblePeerKeptForDatagram(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	head := piece(ip, 0, 8, true, time.Unix(0, 5e8))
+	w := withIP(head, 2, func(ip []byte) { ip[15]++ }) // another source
+	w.ci.Timestamp = time.Unix(30, 4e8)
+	y := withIP(head, 3, nil)
+	y.ci.Timestamp = time.Unix(30, 6e8)
+	feed(t, []pkt{head, w, y})
+}
+
+// A host got a fragment as often as the interface that saw it most, within
+// fragTimeout; a copy gets the count of the first.
+func TestReassembleCount(t *testing.T) {
+	re := newReassembler()
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	for i, c := range []struct {
+		ifIndex int
+		at      time.Time
+		want    int
+	}{
+		{2, at, 1}, {3, at, 1}, {3, at, 2}, {2, at, 2}, {2, at, 3},
+		// Then a copy and, past fragTimeout, a fragment anew for a peer
+		// that starts over.
+		{4, at.Add(fragTimeout), 1}, {4, at.Add(fragTimeout + 1), 1},
+	} {
+		if got := re.count(ip, re.key(ip, c.ifIndex, -1), c.at); got != c.want {
+			t.Errorf("fragment %d on %d: count %d, want %d", i, c.ifIndex, got, c.want)
+		}
+	}
+	// At most maxHeld fragments are kept.
+	re = newReassembler()
+	re.maxHeld = 2
+	a, b, d := withIP(piece(ip, 0, 8, true, at), 1, nil), withIP(piece(ip, 0, 8, true, at), 2, nil), withIP(piece(ip, 0, 8, true, at), 3, nil)
+	for i, c := range []struct {
+		p       pkt
+		ifIndex int
+		want    int
+	}{{a, 2, 1}, {b, 2, 2}, {a, 3, 1}, {d, 2, 3}, {a, 4, 4}} {
+		ip := c.p.data[14:]
+		if got := re.count(ip, re.key(ip, c.ifIndex, -1), at); got != c.want {
+			t.Errorf("bounded, fragment %d: count %d, want %d", i, got, c.want)
+		}
+	}
+	// A fragment cut short counts with no datagram in progress, so its copy
+	// does not.
+	re = newReassembler()
+	re.cut(a.data[14:], at, 2, -1)
+	if got := re.count(a.data[14:], re.key(a.data[14:], 3, -1), at); got != 1 {
+		t.Errorf("copy of a fragment cut short: count %d, want 1", got)
+	}
+}
+
+// Fragments that differ in offset, length or destination are not copies.
+// The same fragment on two interfaces of a pcapng file is a copy, and it
+// counts again when one interface sees it a second time.
+func TestReassembleCountNotCopies(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	head := piece(ip, 0, 8, true, at).data[14:]
+	for name, other := range map[string][]byte{
+		"offset": piece(ip, 8, 16, true, at).data[14:],
+		"length": piece(ip, 0, 16, true, at).data[14:],
+		"dst":    withIP(piece(ip, 0, 8, true, at), 0x1234, func(ip []byte) { ip[19]++ }).data[14:],
+	} {
+		re := newReassembler()
+		re.count(head, re.key(head, 2, -1), at)
+		re.count(other, re.key(other, 3, -1), at)
+		if len(re.copies) != 2 {
+			t.Errorf("%s: taken for a copy", name)
+		}
+	}
+	re := newReassembler()
+	for i, want := range []int{1, 1, 2} {
+		if got := re.count(head, re.key(head, -1, min(i, 1)), at); got != want {
+			t.Errorf("pcapng interface %d, fragment %d: count %d, want %d", min(i, 1), i, got, want)
+		}
+	}
+}
+
+// feed decodes pkts with one reassembler, checking its counts after each.
+func feed(t *testing.T, pkts []pkt) *reassembler {
+	t.Helper()
+	re := newReassembler()
+	for _, p := range pkts {
+		decode(nil, &Stats{}, re, layers.LinkTypeEthernet, p.ci, p.data, -1)
+		checkCounts(t, re)
+	}
+	return re
+}
+
+// checkCounts checks what re holds against its datagrams in progress and the
+// fragments that count keeps, and that it keeps a peer exactly while either
+// needs it.
+func checkCounts(t *testing.T, re *reassembler) {
+	t.Helper()
+	held, heldBytes := 0, 0
+	n := map[fragKey]int{}
+	for k, g := range re.groups {
+		n[k.peer()]++
+		b := len(g.header)
+		for _, q := range g.pieces {
+			b += len(q.data)
+		}
+		if g.bytes != b {
+			t.Fatalf("datagram %+v counts %d bytes, has %d", k, g.bytes, b)
+		}
+		held += len(g.pieces)
+		heldBytes += b
+	}
+	if re.held != held || re.heldBytes != heldBytes {
+		t.Fatalf("held %d fragments, %d bytes; have %d, %d", re.held, re.heldBytes, held, heldBytes)
+	}
+	c := map[fragKey]int{}
+	for _, cp := range re.copies {
+		c[cp.peer]++
+	}
+	if len(re.order) != len(re.copies) {
+		t.Fatalf("%d fragments in order, %d kept", len(re.order), len(re.copies))
+	}
+	for k, pr := range re.peers {
+		if pr.groups != n[k] || pr.copies != c[k] || pr.groups+pr.copies == 0 {
+			t.Fatalf("peer %+v counts %d datagrams and %d fragments, has %d and %d", k, pr.groups, pr.copies, n[k], c[k])
+		}
+	}
+	want := len(n)
+	for k := range c {
+		if n[k] == 0 {
+			want++
+		}
+	}
+	if len(re.peers) != want {
+		t.Fatalf("%d peers for %d", len(re.peers), want)
 	}
 }
 
@@ -225,6 +626,80 @@ func TestReassembleExpired(t *testing.T) {
 	got, st := readFrags(t, pkts)
 	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 2 {
 		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+	feed(t, pkts)
+
+	// Between sweeps, the datagram's own age decides: the fragment at 31 s,
+	// 30 s after the old one, sweeps and puts the next sweep at 32 s.
+	other := withIP(pkts[0], 1, nil)
+	other.ci.Timestamp = time.Unix(31, 0)
+	pkts = slices.Concat(pieces(old, time.Unix(1, 0), 0, 1480, 2960), []pkt{other},
+		pieces(ip, time.Unix(31, 5e8), 0, 1480, 2960, len(ip)-20))
+	got, st = readFrags(t, pkts)
+	if len(got) != 1 || !bytes.Equal(got[0].Payload, bigReply()) || st.FragmentsDropped != 3 {
+		t.Errorf("between looks: %d datagrams, %+v", len(got), st)
+	}
+	feed(t, pkts)
+}
+
+// unique returns the first fragments of n datagrams with distinct keys, each
+// with 8 data bytes, seen every gap from at.
+func unique(t *testing.T, n int, at time.Time, gap time.Duration) []pkt {
+	head := piece(udp4(t, 25001, 5060, []byte("ABCDEFGH")), 0, 8, true, at)
+	out := make([]pkt, n)
+	for i := range out {
+		out[i] = withIP(head, uint16(i), func(ip []byte) { ip[13] = byte(i >> 16) })
+		out[i].ci.Timestamp = at.Add(time.Duration(i) * gap)
+	}
+	return out
+}
+
+// Datagrams that never complete are given up 30 s on as capture time
+// passes, not only when their key comes again.
+func TestReassembleExpiresAll(t *testing.T) {
+	pkts := unique(t, 20000, time.Unix(1, 0), 50*time.Millisecond)
+	re := newReassembler()
+	most := 0
+	for _, p := range pkts {
+		decode(nil, &Stats{}, re, layers.LinkTypeEthernet, p.ci, p.data, -1)
+		most = max(most, len(re.groups))
+	}
+	checkCounts(t, re)
+	// 20 a second for 30 s, and for up to 1 s between sweeps.
+	if most > 31*20+1 {
+		t.Errorf("%d datagrams in progress at once, want at most %d", most, 31*20+1)
+	}
+	if _, st := readFrags(t, pkts); st.FragmentsDropped != len(pkts) {
+		t.Errorf("%+v", st)
+	}
+}
+
+// Fragments of datagrams in progress are bounded; past the bound the read
+// fails rather than grow.
+func TestReassembleLimit(t *testing.T) {
+	at := time.Unix(1, 0)
+	if _, st := readFrags(t, unique(t, 65536, at, 0)); st.FragmentsDropped != 65536 {
+		t.Errorf("at the limit: %+v", st)
+	}
+	over := unique(t, 65537, at, 0)
+	want := "incomplete IPv4 datagrams hold 65537 fragments and 1835036 bytes, over the limit of 65536 fragments or 67108864 bytes"
+	for name, path := range map[string]string{
+		"pcap":   writePcap(t, layers.LinkTypeEthernet, 65535, over),
+		"pcapng": writePcapng(t, layers.LinkTypeEthernet, over),
+	} {
+		if _, _, err := ReadUDP(path); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", name, err, want)
+		}
+	}
+
+	// 28 bytes a datagram here.
+	re := newReassembler()
+	re.maxBytes = 3 * 28
+	for i, p := range unique(t, 4, at, 0) {
+		decode(nil, &Stats{}, re, layers.LinkTypeEthernet, p.ci, p.data, -1)
+		if (re.err != nil) != (i == 3) {
+			t.Errorf("bytes, after %d datagrams: %v", i+1, re.err)
+		}
 	}
 }
 
@@ -344,5 +819,86 @@ func TestReassembleKeyFields(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].CaptureInterface != 1 || !bytes.Equal(got[0].Payload, other[28:]) ||
 		got[1].CaptureInterface != 0 || !bytes.Equal(got[1].Payload, bigReply()) {
 		t.Errorf("interfaces: %d datagrams, %+v, %v", len(got), st, err)
+	}
+}
+
+// Linux starts the queue over with the fragment that came too far behind,
+// so it is kept: only the first head and the 64 others are lost.
+func TestReassembleMaxDistKeepsNew(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	head := piece(ip, 0, 8, true, at)
+	pkts := []pkt{head}
+	for i := range 64 {
+		pkts = append(pkts, withIP(head, uint16(i+1), nil))
+	}
+	pkts = append(pkts, head, piece(ip, 8, 16, false, at))
+	got, st := readFrags(t, pkts)
+	if len(got) != 1 || string(got[0].Payload) != "ABCDEFGH" || st.FragmentsDropped != 65 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+}
+
+// The distance runs from the datagram's last fragment, not its first: 40
+// others between each of three fragments are not too many.
+func TestReassembleMaxDistFromLast(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGHIJKLMNOP"))
+	at := time.Unix(1, 0)
+	a := piece(ip, 0, 8, true, at)
+	pkts := []pkt{a}
+	for i := range 40 {
+		pkts = append(pkts, withIP(a, uint16(i+1), nil))
+	}
+	pkts = append(pkts, piece(ip, 8, 16, true, at))
+	for i := range 40 {
+		pkts = append(pkts, withIP(a, uint16(i+100), nil))
+	}
+	pkts = append(pkts, piece(ip, 16, 24, false, at))
+	if got, st := readFrags(t, pkts); len(got) != 1 || st.FragmentsDropped != 80 {
+		t.Errorf("%d datagrams, %+v", len(got), st)
+	}
+}
+
+// cutShort returns p as a capture with a short snap length keeps it: the IP
+// header and 4 bytes of data.
+func cutShort(p pkt) pkt {
+	d := slices.Clone(p.data[:14+20+4])
+	ci := p.ci
+	ci.CaptureLength = len(d)
+	return pkt{ci, d}
+}
+
+// The receiver had a fragment the capture cut short whole: it counts
+// toward the distance, and for its own datagram it is the last one seen.
+func TestReassembleMaxDistCutShort(t *testing.T) {
+	ip := udp4(t, 25001, 5060, []byte("ABCDEFGH"))
+	at := time.Unix(1, 0)
+	head, tail := piece(ip, 0, 8, true, at), piece(ip, 8, 16, false, at)
+	// Another datagram with the same key.
+	next := udp4(t, 25001, 5060, []byte("abcdefgh"))
+	others := func(n, from int) []pkt {
+		var out []pkt
+		for i := range n {
+			out = append(out, withIP(head, uint16(from+i), nil))
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name         string
+		pkts         []pkt
+		whole, drops int
+	}{
+		{"one of 64 others cut", slices.Concat([]pkt{head}, others(63, 1), []pkt{cutShort(withIP(head, 64, nil)), tail}), 0, 65},
+		{"a copy of the head cut", slices.Concat([]pkt{head}, others(40, 1), []pkt{cutShort(head)}, others(40, 100), []pkt{tail}), 1, 80},
+		// 64 behind is not too far.
+		{"a copy of the head cut, 63 between", slices.Concat([]pkt{head}, others(63, 1), []pkt{cutShort(head)}, others(40, 100), []pkt{tail}), 1, 103},
+		// Its cut head starts the next datagram over, so the old head does
+		// not join its tail.
+		{"too far, cut", slices.Concat([]pkt{head}, others(64, 1), []pkt{cutShort(piece(next, 0, 8, true, at)), piece(next, 8, 16, false, at)}), 0, 66},
+	} {
+		got, st := readFrags(t, c.pkts)
+		if len(got) != c.whole || st.Truncated != 1 || st.FragmentsDropped != c.drops {
+			t.Errorf("%s: %d datagrams, %+v", c.name, len(got), st)
+		}
 	}
 }

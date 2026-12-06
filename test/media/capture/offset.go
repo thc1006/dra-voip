@@ -37,7 +37,9 @@ var ErrNoDataYet = errors.New("capture: no complete pcap header yet")
 // or the next of an earlier call, for a file that is still being written.
 // next is the end of the last complete record; a record cut short is left for
 // the next call and sets Stats.IncompleteTail. Fragments split across calls
-// count as dropped; a Follower keeps them. pcapng is not supported.
+// count as dropped; a Follower keeps them. pcapng is not supported. It
+// fails as ReadUDP does on a file over MaxCaptureBytes, and on more than
+// MaxDatagrams in one call.
 func ReadUDPFrom(path string, off int64) (udps []UDP, st Stats, next int64, err error) {
 	re := newReassembler()
 	udps, st, next, err = readFrom(path, off, re)
@@ -51,7 +53,8 @@ func ReadUDPFrom(path string, off int64) (udps []UDP, st Stats, next int64, err 
 // the datagrams of the records completed since the last one. The fragments
 // of a datagram split across reads are kept until it completes, so they are
 // not counted as dropped; those of a datagram given up are, in the Read that
-// gave it up. pcapng is not supported.
+// gave it up. pcapng is not supported. Each Read has the bounds of
+// ReadUDPFrom.
 type Follower struct {
 	path string
 	next int64
@@ -99,6 +102,9 @@ func readFrom(path string, off int64, re *reassembler) (udps []UDP, st Stats, ne
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, Stats{}, 0, err
+	}
+	if err := checkCaptureSize(fi.Size()); err != nil {
+		return nil, Stats{}, 0, fmt.Errorf("%s: %w", path, err)
 	}
 	if (off != 0 && off < pcapHeaderLen) || start > fi.Size() {
 		return nil, Stats{}, 0, fmt.Errorf("%s: offset %d is not after the header and within the %d-byte file", path, off, fi.Size())
