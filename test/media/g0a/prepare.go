@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -39,13 +41,17 @@ const sampleRate = 8000
 const RunIDFile = "run-id"
 
 // Prepare claims a run directory for run runID and lays it out: the
-// Kamailio config, each UA's test tone and the empty output directories.
-// The directory must be missing or empty; of runs that find it so at once,
-// only one claims it.
-func Prepare(dir, runID string, t topology.Topology, c Call) error {
-	caller, callee, err := c.check(t)
-	if err != nil {
-		return err
+// Kamailio config, each UA's play file at the phase seed picks and the
+// empty output directories. The directory must be missing or empty; of
+// runs that find it so at once, only one claims it.
+func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64) error {
+	var specs []playfile.Spec
+	for _, ua := range []string{c.Caller, c.Callee} {
+		s, err := PlaySpec(t, ua, c, seed, ToneAmplitude)
+		if err != nil {
+			return err
+		}
+		specs = append(specs, s)
 	}
 	switch entries, err := os.ReadDir(dir); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -72,15 +78,44 @@ func Prepare(dir, runID string, t topology.Topology, c Call) error {
 	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-sets.cfg"), sets.Bytes(), 0o644); err != nil {
 		return err
 	}
-	// Longer than either side of the call, so pjsua never loops it.
-	n := int((c.Duration + calleeExtra + 10*time.Second).Seconds()) * sampleRate
-	for _, u := range []topology.UA{caller, callee} {
-		s := tone.Sine(tone.Frequencies[u.Tone], ToneAmplitude, 0, sampleRate, n)
-		if err := wav.Write(filepath.Join(dir, u.Name, "in/tone.wav"), sampleRate, s); err != nil {
+	for _, s := range specs {
+		if err := wav.Write(filepath.Join(dir, s.UA, "in/tone.wav"), sampleRate, playfile.Build(s)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// tonePhases is how many equally spaced tone phases a seed picks from,
+// until a settings file gives the count.
+const tonePhases = 32
+
+// PlaySpec returns the play file of ua, the caller or callee of c: ua's
+// tone at amplitude amp and phase 2*pi*(seed mod 32)/32.
+func PlaySpec(t topology.Topology, ua string, c Call, seed uint64, amp int) (playfile.Spec, error) {
+	caller, callee, err := c.check(t)
+	if err != nil {
+		return playfile.Spec{}, err
+	}
+	u := caller
+	switch ua {
+	case c.Caller:
+	case c.Callee:
+		u = callee
+	default:
+		return playfile.Spec{}, fmt.Errorf("%s is not in the call from %s to %s", ua, c.Caller, c.Callee)
+	}
+	if amp < 1 || amp > math.MaxInt16 {
+		return playfile.Spec{}, fmt.Errorf("tone amplitude %d is not from 1 to 32767", amp)
+	}
+	return playfile.Spec{
+		UA:        ua,
+		Freq:      tone.Frequencies[u.Tone],
+		Amplitude: amp,
+		Phase:     2 * math.Pi * float64(seed%tonePhases) / tonePhases,
+		// Longer than either side of the call, so pjsua never loops it.
+		Seconds: int((c.Duration + calleeExtra + 10*time.Second).Seconds()),
+	}, nil
 }
 
 // Claimed reports whether run runID claimed dir.

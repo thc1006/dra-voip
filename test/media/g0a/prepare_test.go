@@ -18,14 +18,19 @@ package g0a
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 	"github.com/thc1006/dra-voip/test/media/wav"
@@ -44,7 +49,7 @@ func midMagnitude(s []int16, freq float64) float64 {
 func TestPrepareLayout(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
 	g := topology.G0a()
-	if err := Prepare(dir, "r1", g, m01); err != nil {
+	if err := Prepare(dir, "r1", g, m01, 0); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, RunIDFile)); err != nil || string(b) != "r1\n" {
@@ -97,7 +102,7 @@ func wantTone(t *testing.T, dir, ua string, own, other float64) []int16 {
 
 func TestPrepareToneByUA(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
-	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}); err != nil {
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 0); err != nil {
 		t.Fatal(err)
 	}
 	wantTone(t, dir, "ua-c", 1523, 1987)
@@ -110,7 +115,7 @@ func TestPrepareRefusesNonEmpty(t *testing.T) {
 	if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Prepare(dir, "r1", topology.G0a(), m01); err == nil {
+	if err := Prepare(dir, "r1", topology.G0a(), m01, 0); err == nil {
 		t.Error("Prepare accepted a non-empty directory")
 	}
 	if b, err := os.ReadFile(keep); err != nil || string(b) != "x" {
@@ -121,6 +126,16 @@ func TestPrepareRefusesNonEmpty(t *testing.T) {
 	}
 }
 
+func TestPrepareRefusesCall(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-a", "ua-a", 20 * time.Second}, 0); err == nil {
+		t.Error("Prepare accepted a call from ua-a to itself")
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Prepare left %s: %v", dir, err)
+	}
+}
+
 func TestPrepareClaim(t *testing.T) {
 	// Of two runs that find the directory empty at once, one claims it.
 	for range 10 {
@@ -128,7 +143,7 @@ func TestPrepareClaim(t *testing.T) {
 		errs := make([]error, 2)
 		var wg sync.WaitGroup
 		for i, id := range []string{"r1", "r2"} {
-			wg.Go(func() { errs[i] = Prepare(dir, id, topology.G0a(), m01) })
+			wg.Go(func() { errs[i] = Prepare(dir, id, topology.G0a(), m01, 0) })
 		}
 		wg.Wait()
 		if (errs[0] == nil) == (errs[1] == nil) {
@@ -143,5 +158,61 @@ func TestPrepareClaim(t *testing.T) {
 	wantErr(t, claim(dir, "r2"), "claimed by another run")
 	if b, _ := os.ReadFile(filepath.Join(dir, RunIDFile)); string(b) != "r1\n" {
 		t.Errorf("%s = %q after a second claim", RunIDFile, b)
+	}
+}
+
+func TestPlaySpec(t *testing.T) {
+	got, err := PlaySpec(topology.G0a(), "ua-b", m01, 0, 100)
+	// The callee's 30 s plus 10 s, so pjsua never loops it.
+	want := playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 100, Seconds: 40}
+	if err != nil || got != want {
+		t.Errorf("PlaySpec = %+v, %v; want %+v", got, err, want)
+	}
+	for _, c := range []struct {
+		ua  string
+		amp int
+	}{{"ua-c", ToneAmplitude}, {"ua-a", 0}, {"ua-a", 32768}} {
+		if _, err := PlaySpec(topology.G0a(), c.ua, m01, 0, c.amp); err == nil {
+			t.Errorf("PlaySpec accepted %s at amplitude %d in %+v", c.ua, c.amp, m01)
+		}
+	}
+	if _, err := PlaySpec(topology.G0a(), "ua-a", Call{"ua-a", "ua-a", 20 * time.Second}, 0, 100); err == nil {
+		t.Error("PlaySpec accepted a call to itself")
+	}
+}
+
+func TestPlaySpecPhase(t *testing.T) {
+	// Seed k picks phase 2*pi*k/32, k taken modulo 32.
+	for _, c := range []struct {
+		seed  uint64
+		phase float64
+	}{{0, 0}, {1, math.Pi / 16}, {8, math.Pi / 2}, {31, 31 * math.Pi / 16}, {32, 0}, {33, math.Pi / 16}} {
+		s, err := PlaySpec(topology.G0a(), "ua-b", m01, c.seed, ToneAmplitude)
+		if err != nil || math.Abs(s.Phase-c.phase) > 1e-12 {
+			t.Errorf("seed %d: phase %v, %v; want %v", c.seed, s.Phase, err, c.phase)
+		}
+	}
+}
+
+func TestPrepareWritesMarkers(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 8); err != nil {
+		t.Fatal(err)
+	}
+	for ua, f := range map[string]float64{"ua-c": 1523, "ua-d": 1987} {
+		_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed 8 is phase pi/2.
+		want := playfile.Build(playfile.Spec{UA: ua, Freq: f, Amplitude: ToneAmplitude, Phase: math.Pi / 2, Seconds: 40})
+		if !slices.Equal(got, want) {
+			t.Errorf("%s/in/tone.wav is not %s's play file at phase pi/2", ua, ua)
+		}
+		for _, s := range []int{0, 39} {
+			if len(got) < (s+1)*8000 || !slices.Equal(got[s*8000:s*8000+160], playfile.Marker(ua, s, ToneAmplitude)) {
+				t.Errorf("%s: no marker at second %d", ua, s)
+			}
+		}
 	}
 }
