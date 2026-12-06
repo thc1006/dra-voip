@@ -48,6 +48,10 @@ type fakeHost struct {
 	// loaded while labTable, its nft -s listing, is set.
 	tables   []string
 	labTable string
+	// libvirt is nft -s list table <family> libvirt_network by family;
+	// iptables is what iptables-save and ip6tables-save print.
+	libvirt  map[string]string
+	iptables string
 	// files are lab.ImageDir and what is under it; lstatErr fails Lstat.
 	files    map[string]fakeFile
 	lstatErr map[string]error
@@ -75,7 +79,7 @@ type fakeFile struct {
 // newFakeHost also makes lstat read the fake files until the test ends.
 func newFakeHost(t *testing.T) *fakeHost {
 	h := &fakeHost{t: t, domains: map[string]*fakeDomain{}, networks: map[string]*fakeNetwork{},
-		files: map[string]fakeFile{}, lstatErr: map[string]error{}, fail: map[string]error{}, out: map[string]string{}}
+		libvirt: map[string]string{}, files: map[string]fakeFile{}, lstatErr: map[string]error{}, fail: map[string]error{}, out: map[string]string{}}
 	old := lstat
 	lstat = h.lstat
 	t.Cleanup(func() { lstat = old })
@@ -211,6 +215,14 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 			t = append(t, "table bridge dravoip_lab")
 		}
 		return []byte(strings.Join(t, "\n") + "\n"), nil, nil
+	case "nft -s list table ip libvirt_network", "nft -s list table ip6 libvirt_network":
+		text, ok := h.libvirt[strings.Fields(cmd)[4]]
+		if !ok {
+			return nil, nil, &lab.ExitError{Code: 1, Stderr: "Error: No such file or directory"}
+		}
+		return []byte(text), nil, nil
+	case "iptables-save", "ip6tables-save":
+		return []byte(h.iptables), nil, nil
 	case "nft -s list table bridge dravoip_lab":
 		if h.labTable == "" {
 			return nil, nil, &lab.ExitError{Code: 1, Stderr: "Error: No such file or directory"}
@@ -313,5 +325,5 @@ func (h *fakeHost) changing() []string {
 var readOnly = []string{
 	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
 	virshKey("net-list "), virshKey("net-dumpxml "), sudoKey("nft list tables"), sudoKey("nft -s list "),
-	sudoKey("ls -1A -- "),
+	sudoKey("ls -1A -- "), sudoKey("iptables-save"), sudoKey("ip6tables-save"),
 }
