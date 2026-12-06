@@ -133,6 +133,36 @@ func (t *teardown) stopDomains(ctx context.Context) error {
 	return t.allRemoved(domains)
 }
 
+// removeNetworks stops and undefines the lab networks, by the UUID each
+// had when it was proven the lab's: a network defined anew under the same
+// name since has another UUID and is left alone.
+func (t *teardown) removeNetworks(ctx context.Context) error {
+	nets := t.owned(KindNetwork)
+	found := map[string]FoundNetwork{}
+	for _, n := range t.f.Networks {
+		found[n.Name] = n
+	}
+	for _, r := range nets {
+		if found[r.Name].Active {
+			if _, err := t.e.virsh(ctx, "net-destroy", found[r.Name].UUID); err != nil {
+				return err
+			}
+		}
+	}
+	if err := t.gone(ctx, nets, "net-list", "--name"); err != nil {
+		return err
+	}
+	for _, r := range nets {
+		if _, err := t.e.virsh(ctx, "net-undefine", found[r.Name].UUID); err != nil {
+			return err
+		}
+	}
+	if err := t.gone(ctx, nets, "net-list", "--all", "--name"); err != nil {
+		return err
+	}
+	return t.allRemoved(nets)
+}
+
 // gone fails if virsh args still lists any of rs.
 func (t *teardown) gone(ctx context.Context, rs []Resource, args ...string) error {
 	names, err := t.e.virshList(ctx, args...)

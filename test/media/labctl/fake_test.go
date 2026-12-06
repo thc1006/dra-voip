@@ -327,13 +327,31 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 		}
 		return []byte(b.String() + "\n"), nil, nil
 	}
-	if a[0] == "net-dumpxml" {
+	if strings.HasPrefix(a[0], "net-") {
+		// A network is named by its name or its UUID.
+		for name, n := range h.networks {
+			if n.uuid == a[1] {
+				a[1] = name
+			}
+		}
 		n, ok := h.networks[a[1]]
 		if !ok {
 			msg := fmt.Sprintf("error: failed to get network '%s'\n", a[1])
 			return nil, []byte(msg), &lab.ExitError{Code: 1, Stderr: msg}
 		}
-		return []byte(n.xml(a[1])), nil, nil
+		switch a[0] {
+		case "net-dumpxml":
+			return []byte(n.xml(a[1])), nil, nil
+		case "net-destroy":
+			n.active = false
+			return nil, nil, nil
+		case "net-undefine":
+			if n.active {
+				h.t.Errorf("undefined active network %s", a[1])
+			}
+			delete(h.networks, a[1])
+			return nil, nil, nil
+		}
 	}
 	// A domain is named by its name or its UUID.
 	name := a[len(a)-1]

@@ -217,3 +217,83 @@ func TestDownUndefineFails(t *testing.T) {
 		}
 	}
 }
+
+func TestDownNetworks(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	h.networks[lab.MediaNetwork].active = false
+	td := prepared(t, e)
+	if err := td.stopDomains(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := td.removeNetworks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if h.indexOf(virshKey("net-destroy", mediaUUID)) >= 0 || h.indexOf(virshKey("net-destroy", mgmtUUID)) < 0 {
+		t.Errorf("calls %q", h.changing())
+	}
+	if len(h.networks) != 0 {
+		t.Errorf("networks left %v", slices.Collect(maps.Keys(h.networks)))
+	}
+	for _, r := range load(t, e.StateDir).Current.Inventory.Resources {
+		if (r.Kind == KindDomain || r.Kind == KindNetwork) != (r.Step == StepRemoved) {
+			t.Errorf("%s %s is %s", r.Kind, r.Name, r.Step)
+		}
+	}
+
+	h, e = labHost(t, true, nil)
+	td = prepared(t, e)
+	h.fail[virshKey("net-undefine", mgmtUUID)] = &lab.ExitError{Code: 1}
+	if err := td.removeNetworks(t.Context()); err == nil {
+		t.Error("a failed net-undefine passed")
+	}
+
+	// A net-destroy that answers 0 and leaves the network active stops
+	// removal before any net-undefine.
+	h, e = labHost(t, true, nil)
+	td = prepared(t, e)
+	h.noop[virshKey("net-destroy", mgmtUUID)] = true
+	if err := td.removeNetworks(t.Context()); err == nil {
+		t.Error("lab-mgmt still active, and removal passed")
+	}
+	if i := h.indexOf(virshKey("net-undefine")); i >= 0 {
+		t.Errorf("net-undefine while lab-mgmt is active: %q", h.calls[i])
+	}
+
+	// A net-undefine that answers 0 and leaves the network is caught by
+	// the list after it.
+	h, e = labHost(t, true, nil)
+	td = prepared(t, e)
+	h.noop[virshKey("net-undefine", mgmtUUID)] = true
+	if err := td.removeNetworks(t.Context()); err == nil {
+		t.Error("lab-mgmt still defined, and removal passed")
+	}
+	for _, r := range load(t, e.StateDir).Current.Inventory.Resources {
+		if r.Kind == KindNetwork && r.Step == StepRemoved {
+			t.Errorf("%s recorded removed while lab-mgmt is still defined", r.Name)
+		}
+	}
+
+	// So is an inactive network defined anew after the proof.
+	h, e = labHost(t, true, nil)
+	h.networks[lab.MediaNetwork].active = false
+	td = prepared(t, e)
+	h.networks[lab.MediaNetwork] = &fakeNetwork{uuid: "9d4f3a85-6041-4c9e-8f4d-3e5f60718293", bridge: lab.MediaBridge}
+	if err := td.removeNetworks(t.Context()); err == nil {
+		t.Error("an inactive network defined anew was removed")
+	}
+	if h.networks[lab.MediaNetwork] == nil {
+		t.Error("the inactive network defined anew is gone")
+	}
+
+	// A network defined anew under the lab name after the proof has
+	// another UUID and stays.
+	h, e = labHost(t, true, nil)
+	td = prepared(t, e)
+	h.networks[lab.MgmtNetwork].uuid = "9d4f3a85-6041-4c9e-8f4d-3e5f60718293"
+	if err := td.removeNetworks(t.Context()); err == nil {
+		t.Error("a network defined anew was removed")
+	}
+	if n := h.networks[lab.MgmtNetwork]; n == nil || !n.active {
+		t.Error("the network defined anew was stopped or undefined")
+	}
+}
