@@ -59,6 +59,13 @@ not start unless more than 4 GiB of memory is available. It builds and pulls
 nothing. For any missing image, including the pinned Kamailio image, it names
 the command to run.
 
+The test keeps each run in a directory under `_output/g0a/`. To list the NG
+requests that Kamailio sent to the relays in a run, with the size of each in
+bytes, run `go run ./test/media/cmd/g0run ng-sizes -dir DIR` on that directory.
+It reads only the run's `capture` directory and prints JSON. If tcpdump
+reported dropped packets or the capture is incomplete, it prints an error
+instead.
+
 ## Related projects
 
 This design drew on [gke-labs/dravip](https://github.com/gke-labs/dravip), a
