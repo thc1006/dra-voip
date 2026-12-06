@@ -1,0 +1,270 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command issue-facts drafts the fact fields of a failing-acceptance-case
+// issue from the run.json of a formal run whose verdict is FAIL or INVALID.
+// People write the rest.
+//
+// Usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON
+//
+// It writes DIR/<caseID>-<runID>.md and never overwrites one. The stage
+// comes from the table in docs/acceptance.md. FIRST.json is the first run
+// of the case that did not pass, if it was not this one.
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+const usage = "usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON"
+
+// maxSize bounds a run.json. It holds the IDs and hashes of the evidence,
+// not the evidence, and the fixtures, with at most one call each, are
+// under 18 KB. A file over maxSize is likely the wrong one, such as a pcap.
+const maxSize = 4 << 20
+
+// openDraft creates the draft and never overwrites one. A test replaces it
+// to make the write or the close fail.
+var openDraft = func(path string) (io.WriteCloser, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+}
+
+func main() { os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func cli(args []string, stdout, stderr io.Writer) int {
+	path, err := run(args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		_, _ = fmt.Fprintln(stdout, usage)
+		return 0
+	case err != nil:
+		_, _ = fmt.Fprintln(stderr, "issue-facts:", err)
+		return 1
+	}
+	_, _ = fmt.Fprintln(stdout, path)
+	return 0
+}
+
+// run drafts the facts of the run.json in args and returns the path of
+// the file it wrote.
+func run(args []string) (string, error) {
+	fs := flag.NewFlagSet("issue-facts", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	out := fs.String("out", "", "existing directory to write the draft into")
+	table := fs.String("acceptance", "", "docs/acceptance.md, for the stage of the case")
+	firstPath := fs.String("first", "", "run.json of the first run that did not pass, if not this one")
+	if err := fs.Parse(args); err != nil {
+		return "", err
+	}
+	if *out == "" || *table == "" || fs.NArg() != 1 {
+		return "", errors.New(usage)
+	}
+	r, err := read(fs.Arg(0))
+	if err != nil {
+		return "", err
+	}
+	if r.Purpose != "formal" {
+		return "", fmt.Errorf("%s is a %s run; only formal runs get an issue, and G0 results go to the umbrella issue #36", fs.Arg(0), r.Purpose)
+	}
+	verdict, cause, err := formFields(*r.Verdict)
+	if err != nil {
+		return "", err
+	}
+	first := r
+	if *firstPath != "" {
+		if first, err = read(*firstPath); err != nil {
+			return "", err
+		}
+		if err := checkFirst(r, first); err != nil {
+			return "", fmt.Errorf("%s: %w", *firstPath, err)
+		}
+	}
+	stage, err := stageOf(*table, r.CaseID)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(*out, fmt.Sprintf("%s-%s.md", r.CaseID, r.RunID))
+	draft, err := openDraft(path)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.WriteString(draft, facts(r, first, stage, verdict, cause))
+	if err = errors.Join(err, draft.Close()); err != nil {
+		// A partial draft left behind would make the next attempt fail.
+		return "", errors.Join(err, os.Remove(path))
+	}
+	return path, nil
+}
+
+func read(path string) (runjson.Run, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	defer func() { _ = f.Close() }() // read only
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return runjson.Run{}, err
+	}
+	if len(data) > maxSize {
+		return runjson.Run{}, fmt.Errorf("%s is over %d bytes, too large for a run.json", path, maxSize)
+	}
+	r, err := runjson.Decode(bytes.NewReader(data))
+	if err != nil {
+		return runjson.Run{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return r, nil
+}
+
+// checkFirst checks that first can be the first failing run before r.
+func checkFirst(r, first runjson.Run) error {
+	switch {
+	case first.Purpose != "formal":
+		return fmt.Errorf("is a %s run, not a formal one", first.Purpose)
+	case first.Verdict.Value != "FAIL" && first.Verdict.Value != "INVALID":
+		return fmt.Errorf("has the verdict %s, so the case did not fail in it", first.Verdict.Value)
+	case first.CaseID != r.CaseID:
+		return fmt.Errorf("is a run of %s, not %s", first.CaseID, r.CaseID)
+	case first.Environment != r.Environment:
+		return fmt.Errorf("ran in %s, not %s", first.Environment, r.Environment)
+	case !first.Start.Before(r.Start):
+		return fmt.Errorf("started at %s, not before this run", first.Start.Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+// formCauses gives the Cause field of the failing-acceptance-case form for
+// each verdict and cause of a run that gets an issue. FAIL is one verdict
+// whatever its cause, and a failure traced to the environment is INVALID,
+// not FAIL, as docs/acceptance.md says.
+var formCauses = map[runjson.VerdictValue]map[runjson.Cause]string{
+	"FAIL":    {"project": "This project", "upstream": "Upstream", "unknown": "Unknown"},
+	"INVALID": {"project": "This project", "upstream": "Upstream", "unknown": "Unknown", "environment": "Environment"},
+}
+
+// formFields returns the Verdict and Cause fields for v, or why v gets
+// no issue from this form.
+func formFields(v runjson.Verdict) (verdict, cause string, err error) {
+	switch v.Value {
+	case "PASS":
+		return "", "", errors.New("the verdict is PASS, which needs no issue")
+	case "BLOCKED":
+		return "", "", errors.New("the verdict is BLOCKED; file it with the feature request form instead")
+	}
+	if cause, ok := formCauses[v.Value][v.Cause]; ok {
+		return string(v.Value), cause, nil
+	}
+	return "", "", fmt.Errorf("the verdict is %s with cause %s, which docs/acceptance.md does not have", v.Value, v.Cause)
+}
+
+// stageOf returns the stage of the case from the table in path.
+func stageOf(path, caseID string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Split(line, "|"); len(f) > 3 && strings.TrimSpace(f[1]) == caseID {
+			return strings.TrimSpace(f[2]), nil
+		}
+	}
+	return "", fmt.Errorf("%s has no row for %s", path, caseID)
+}
+
+// facts renders the fact fields under the headings of the issue form.
+// first is the first run of the case that did not pass, r itself if
+// none came before.
+func facts(r, first runjson.Run, stage, verdict, cause string) string {
+	var b strings.Builder
+	p := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	p("<!-- Facts drafted by hack/issue-facts from run.json. Write the other fields. -->\n")
+	p("### Case\n\n%s\n", r.CaseID)
+	p("### Stage\n\n%s\n", stage)
+	p("### Verdict\n\n%s\n", verdict)
+	p("### Failing since\n")
+	since := fmt.Sprintf("Test commit `%s`, run %s on %s", first.Commits.Test, first.RunID, first.Start.Format(time.DateOnly))
+	if first.RunID == r.RunID {
+		since += ", first seen in this run"
+	}
+	p("%s.\n", since)
+	p("### Evidence\n")
+	p("Run %s, attempt %d, started %s.\n", r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
+	p("### Observed result\n")
+	for _, reason := range r.Verdict.Reasons {
+		p("- %s", reason)
+	}
+	for _, d := range r.Directions {
+		for _, leg := range []struct {
+			name string
+			l    runjson.LossResult
+		}{{"senderToRelay", d.Loss.SenderToRelay}, {"relayToReceiver", d.Loss.RelayToReceiver}, {"endToEnd", d.Loss.EndToEnd}} {
+			p("- %s %s to %s %s: %s", d.CallID, d.From, d.To, leg.name, loss(leg.l))
+		}
+	}
+	p("\n### Cause\n\n%s\n", cause)
+	p("### Environment and versions\n\n```text")
+	p("Environment: %s", r.Environment)
+	p("Test commit %s, analyzer commit %s", r.Commits.Test, r.Commits.Analyzer)
+	if r.Commits.Lab != "" {
+		p("Lab commit %s", r.Commits.Lab)
+	}
+	for _, im := range r.Build.Images {
+		p("Image %s %s (%s)", im.Name, im.ID, im.Ref)
+	}
+	t := r.Build.Tools
+	tools := []string{"tcpdump " + t.Tcpdump, "libpcap " + t.Libpcap, t.Go, t.ContainerRuntime}
+	if t.Pjsua != "" {
+		tools = append(tools, "pjsua "+t.Pjsua)
+	}
+	if t.SIPp != "" {
+		tools = append(tools, "SIPp "+t.SIPp)
+	}
+	p("Tools: %s", strings.Join(tools, ", "))
+	for _, k := range r.Build.Kernels {
+		p("Kernel %s %s", k.Host, k.Release)
+	}
+	if k := r.Build.Kubernetes; k != nil {
+		p("Kubernetes %s, containerd %s, runc %s", k.Version, k.Containerd, k.Runc)
+	}
+	p("```")
+	return b.String()
+}
+
+// loss puts lost and receiver conflicts on one line: a relay that forges
+// packets in place of lost ones shows only in the conflicts.
+func loss(l runjson.LossResult) string {
+	var s string
+	switch {
+	case l.Unestimable != "":
+		// Some reasons of the rtp package start with the word already.
+		return "unestimable (" + strings.TrimPrefix(l.Unestimable, "unestimable: ") + ")"
+	case l.ReceiverOnly:
+		s = fmt.Sprintf("receiver only, gap %d", l.Gap)
+	default:
+		s = fmt.Sprintf("lost %d/%d, extra %d", l.Lost, l.Denominator, l.Extra)
+	}
+	return s + fmt.Sprintf(", receiver conflicts %d", l.Receiver.Conflicts)
+}

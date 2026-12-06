@@ -1,0 +1,510 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v1.schema.json",
+  "title": "run.json version 1",
+  "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events", "build"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "caseID": {"type": "string"},
+    "variant": {"type": "string"},
+    "runID": {"$ref": "#/$defs/RunID"},
+    "attempt": {"type": "integer", "description": "Counts the runs of the case, from 1."},
+    "purpose": {"$ref": "#/$defs/Purpose"},
+    "environment": {"$ref": "#/$defs/Environment"},
+    "start": {"$ref": "#/$defs/Time"},
+    "end": {"$ref": "#/$defs/Time"},
+    "notStarted": {"type": "array", "items": {"$ref": "#/$defs/Reason"}, "description": "One reason per pre-run check that failed."},
+    "verdict": {"anyOf": [{"$ref": "#/$defs/Verdict"}, {"type": "null"}], "description": "Only for formal runs."},
+    "outcome": {"anyOf": [{"$ref": "#/$defs/Outcome"}, {"type": "null"}], "description": "Only for baseline and robustness runs."},
+    "calibration": {"anyOf": [{"$ref": "#/$defs/Calibration"}, {"type": "null"}], "description": "Only for calibration runs."},
+    "smoke": {"type": "array", "items": {"$ref": "#/$defs/SmokeCheck"}, "description": "Only for smoke runs, starting with the check called run."},
+    "reruns": {"type": "array", "items": {"$ref": "#/$defs/Rerun"}, "description": "The earlier runs this one replaces."},
+    "commits": {"$ref": "#/$defs/Commits"},
+    "oracleSHA256": {"$ref": "#/$defs/SHA256", "description": "The hash of oracle-v1.json, for the media runs that use it."},
+    "seed": {"anyOf": [{"$ref": "#/$defs/Seed"}, {"type": "null"}]},
+    "resolved": {"$ref": "#/$defs/Resolved"},
+    "events": {"$ref": "#/$defs/Events"},
+    "ngRequests": {"type": "array", "items": {"$ref": "#/$defs/NGRequest"}},
+    "files": {"type": "array", "items": {"$ref": "#/$defs/File"}, "description": "The raw inputs of the judgments."},
+    "uas": {"type": "array", "items": {"$ref": "#/$defs/UA"}},
+    "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}},
+    "build": {"$ref": "#/$defs/Build"},
+    "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]},
+    "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}},
+    "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}},
+    "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}},
+    "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."}
+  },
+  "$defs": {
+    "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
+    "Time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$", "description": "RFC 3339 in UTC, ending in Z."},
+    "SHA256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "Name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "A name in the test topology, or the role of a machine."},
+    "ImageID": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "ID": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "description": "Files, captures and injections share one namespace."},
+    "RelPath": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$", "description": "A slash-separated path relative to the run directory."},
+    "Commit": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "A commit of this repository, whose object names are SHA-256."},
+    "Purpose": {"enum": ["smoke", "calibration", "baseline", "robustness", "formal"]},
+    "Environment": {"enum": ["g0a-podman", "g0a-docker", "g0b", "lab", "kind"]},
+    "Verdict": {
+      "type": "object", "additionalProperties": false, "required": ["value"],
+      "properties": {
+        "value": {"$ref": "#/$defs/VerdictValue"},
+        "cause": {"$ref": "#/$defs/Cause"},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}}
+      }
+    },
+    "VerdictValue": {"enum": ["PASS", "FAIL", "BLOCKED", "INVALID"], "description": "FLAKY and PENDING are verdicts of a case only."},
+    "Cause": {"enum": ["unknown", "project", "upstream", "environment"]},
+    "Outcome": {
+      "type": "object", "additionalProperties": false, "required": ["declared", "holds"],
+      "properties": {
+        "declared": {"$ref": "#/$defs/Declared"},
+        "declaredReasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}},
+        "holds": {"type": "boolean"},
+        "notCounted": {"type": "array", "items": {"$ref": "#/$defs/Reason"}}
+      }
+    },
+    "Calibration": {
+      "type": "object", "additionalProperties": false, "required": ["included"],
+      "properties": {
+        "included": {"type": "boolean"},
+        "excludedReason": {"$ref": "#/$defs/Reason"}
+      }
+    },
+    "SmokeCheck": {
+      "type": "object", "additionalProperties": false, "required": ["name", "ok", "detail"],
+      "properties": {
+        "name": {"type": "string"},
+        "ok": {"type": "boolean"},
+        "detail": {"type": "string"},
+        "error": {"type": "string"}
+      }
+    },
+    "Rerun": {
+      "type": "object", "additionalProperties": false, "required": ["runID", "category"],
+      "properties": {
+        "runID": {"$ref": "#/$defs/RunID"},
+        "category": {"$ref": "#/$defs/RerunCategory"},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}}
+      }
+    },
+    "RerunCategory": {"enum": ["void-or-invalid", "environment", "maintenance", "t8-pause"]},
+    "Commits": {
+      "type": "object", "additionalProperties": false, "required": ["test", "analyzer"],
+      "properties": {
+        "test": {"$ref": "#/$defs/Commit", "description": "The commit the test ran from; on a pull request, its head."},
+        "testDirty": {"type": "boolean"},
+        "analyzer": {"$ref": "#/$defs/Commit"},
+        "lab": {"$ref": "#/$defs/Commit", "description": "The commit the lab was built from."}
+      }
+    },
+    "Seed": {
+      "type": "object", "additionalProperties": false, "required": ["value"],
+      "properties": {
+        "value": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "controls": {"type": "array", "items": {"$ref": "#/$defs/SeedControl"}}
+      }
+    },
+    "SeedControl": {"enum": ["test-order", "call-start-jitter", "tone-phase"]},
+    "Resolved": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "callIDs": {"type": "array", "items": {"type": "string"}},
+        "relayPorts": {"type": "array", "items": {"$ref": "#/$defs/RelayPort"}}
+      }
+    },
+    "RelayPort": {
+      "type": "object", "additionalProperties": false, "required": ["relay", "callID", "ua", "component", "port"],
+      "properties": {
+        "relay": {"type": "string"},
+        "callID": {"type": "string"},
+        "ua": {"type": "string", "description": "The UA the port faces."},
+        "component": {"$ref": "#/$defs/PortComponent"},
+        "port": {"type": "integer"}
+      }
+    },
+    "PortComponent": {"enum": ["rtp", "rtcp"]},
+    "Events": {
+      "type": "object", "additionalProperties": false, "required": ["calls", "ngCommands", "faultInjections"],
+      "properties": {"calls": {"type": "integer"}, "ngCommands": {"type": "integer"}, "faultInjections": {"type": "integer"}}
+    },
+    "NGRequest": {
+      "type": "object", "additionalProperties": false, "required": ["at", "relay", "command", "bytes"],
+      "properties": {
+        "at": {"$ref": "#/$defs/Time"},
+        "relay": {"type": "string"},
+        "command": {"type": "string"},
+        "bytes": {"type": "integer", "description": "Size in bytes of the cookie and the bencoded body."}
+      }
+    },
+    "File": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "path", "sha256", "bytes"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "kind": {"$ref": "#/$defs/FileKind"},
+        "path": {"$ref": "#/$defs/RelPath"},
+        "sha256": {"$ref": "#/$defs/SHA256"},
+        "bytes": {"type": "integer"}
+      }
+    },
+    "FileKind": {
+      "enum": [
+        "wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
+        "tcpdump-stderr", "promisc", "link-stats", "filter-validation", "container-log",
+        "container-events", "container-state", "nft-counters", "ng-query", "observer-readings",
+        "kamailio-cfg", "g0a-bridge-netfilter", "call-params",
+        "clock-probes", "chronyd-log", "chrony-tracking", "chrony-sources", "chrony-sourcestats",
+        "domain-events",
+        "sbom",
+        "steal-time", "netem-calibration", "tc-qdisc", "nft-ruleset", "bridge-netfilter",
+        "boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state",
+        "api-snapshot", "state-db", "cdi-spec", "component-log"
+      ]
+    },
+    "UA": {
+      "type": "object", "additionalProperties": false, "required": ["name", "host", "image", "wav", "stdout", "wavPoll"],
+      "properties": {
+        "name": {"$ref": "#/$defs/Name"},
+        "host": {"$ref": "#/$defs/Name"},
+        "image": {"$ref": "#/$defs/ImageID"},
+        "argv": {"type": "array", "items": {"type": "string"}, "description": "pjsua's own argv, without pjsua-wrapper."},
+        "wav": {"$ref": "#/$defs/ID"},
+        "log": {"$ref": "#/$defs/ID"},
+        "stdout": {"$ref": "#/$defs/ID"},
+        "wavPoll": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "Process": {
+      "type": "object", "additionalProperties": false, "required": ["name", "host", "image"],
+      "properties": {
+        "name": {"$ref": "#/$defs/Name"},
+        "host": {"$ref": "#/$defs/Name"},
+        "image": {"$ref": "#/$defs/ImageID"},
+        "argv": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "Build": {
+      "type": "object", "additionalProperties": false, "required": ["tools"],
+      "properties": {
+        "images": {"type": "array", "items": {"$ref": "#/$defs/Image"}},
+        "pjsua": {"anyOf": [{"$ref": "#/$defs/PjsuaBuild"}, {"type": "null"}]},
+        "tools": {"$ref": "#/$defs/Tools"},
+        "kernels": {"type": "array", "items": {"$ref": "#/$defs/Kernel"}},
+        "platform": {"anyOf": [{"$ref": "#/$defs/Platform"}, {"type": "null"}]},
+        "kubernetes": {"anyOf": [{"$ref": "#/$defs/Kubernetes"}, {"type": "null"}]}
+      }
+    },
+    "Platform": {
+      "type": "object", "additionalProperties": false, "required": ["libvirt", "qemu", "cpuModel"],
+      "properties": {"libvirt": {"type": "string"}, "qemu": {"type": "string"}, "cpuModel": {"type": "string"}}
+    },
+    "Kubernetes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "containerd", "runc", "kubeletConfigSHA256", "containerdConfigSHA256", "systemdCgroup"],
+      "properties": {
+        "version": {"type": "string"},
+        "containerd": {"type": "string"},
+        "runc": {"type": "string"},
+        "cniPlugins": {"type": "string"},
+        "flannel": {"type": "string"},
+        "helmChart": {"type": "string"},
+        "featureGates": {"type": "object", "additionalProperties": {"type": "boolean"}},
+        "kubeletConfigSHA256": {"$ref": "#/$defs/SHA256"},
+        "containerdConfigSHA256": {"$ref": "#/$defs/SHA256"},
+        "systemdCgroup": {"type": "boolean"}
+      }
+    },
+    "VMBoot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kernelPath", "initrdPath", "cmdline", "kernelSHA256", "initrdSHA256", "procCmdline", "record"],
+      "description": "How a lab VM booted, from virsh dumpxml and hashed just before the run.",
+      "properties": {
+        "kernelPath": {"type": "string"},
+        "initrdPath": {"type": "string"},
+        "cmdline": {"type": "string"},
+        "kernelSHA256": {"$ref": "#/$defs/SHA256"},
+        "initrdSHA256": {"$ref": "#/$defs/SHA256"},
+        "procCmdline": {"type": "string", "description": "/proc/cmdline in the VM."},
+        "record": {"$ref": "#/$defs/ID", "description": "The boot-check file."}
+      }
+    },
+    "Tools": {
+      "type": "object", "additionalProperties": false, "required": ["tcpdump", "libpcap", "go", "containerRuntime"],
+      "properties": {
+        "tcpdump": {"type": "string"},
+        "libpcap": {"type": "string"},
+        "go": {"type": "string"},
+        "containerRuntime": {"type": "string"},
+        "pjsua": {"type": "string"},
+        "sipp": {"type": "string"},
+        "nftclock": {"$ref": "#/$defs/SHA256", "description": "The SHA-256 of the nftclock binary."}
+      }
+    },
+    "Kernel": {
+      "type": "object", "additionalProperties": false, "required": ["host", "role", "release"],
+      "properties": {
+        "host": {"$ref": "#/$defs/Name", "description": "The role, or for a VM its name in the topology."},
+        "role": {"$ref": "#/$defs/KernelRole"},
+        "release": {"type": "string"},
+        "boot": {"anyOf": [{"$ref": "#/$defs/VMBoot"}, {"type": "null"}]}
+      }
+    },
+    "KernelRole": {"enum": ["g0a-host", "ci-runner", "lab-host", "vm"]},
+    "Kamailio": {
+      "type": "object", "additionalProperties": false, "required": ["image", "cfgSHA256", "setsSHA256"],
+      "properties": {
+        "image": {"$ref": "#/$defs/ImageID"},
+        "cfgSHA256": {"$ref": "#/$defs/SHA256"},
+        "setsSHA256": {"$ref": "#/$defs/SHA256"},
+        "modparams": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Effective values, as numbers in strings."},
+        "cfgReads": {"type": "array", "items": {"$ref": "#/$defs/CfgRead"}}
+      }
+    },
+    "CfgRead": {
+      "type": "object", "additionalProperties": false, "required": ["at", "group", "name", "value"],
+      "properties": {
+        "at": {"$ref": "#/$defs/CfgReadAt"},
+        "group": {"type": "string"},
+        "name": {"type": "string"},
+        "value": {"type": "string"}
+      }
+    },
+    "CfgReadAt": {"enum": ["start", "end"]},
+    "Image": {
+      "type": "object", "additionalProperties": false, "required": ["name", "ref", "id", "upstream"],
+      "description": "Images whose ref starts with localhost/dra-voip/ are built by this project and record their build inputs; others are pulled by repoDigest.",
+      "properties": {
+        "name": {"type": "string"},
+        "ref": {"type": "string"},
+        "id": {"$ref": "#/$defs/ImageID"},
+        "repoDigest": {"type": "string"},
+        "base": {"type": "string"},
+        "aptSnapshot": {"anyOf": [{"$ref": "#/$defs/AptSnapshot"}, {"type": "null"}]},
+        "upstream": {"$ref": "#/$defs/Upstream"},
+        "sbom": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "AptSnapshot": {
+      "type": "object", "additionalProperties": false, "required": ["debian", "debianSecurity"],
+      "properties": {"debian": {"$ref": "#/$defs/SnapshotTime"}, "debianSecurity": {"$ref": "#/$defs/SnapshotTime"}}
+    },
+    "SnapshotTime": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z$"},
+    "Upstream": {
+      "type": "object", "additionalProperties": false, "required": ["version"],
+      "properties": {
+        "version": {"type": "string"},
+        "commit": {"$ref": "#/$defs/UpstreamCommit"},
+        "patch": {"anyOf": [{"$ref": "#/$defs/Patch"}, {"type": "null"}]}
+      }
+    },
+    "UpstreamCommit": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},
+    "Patch": {
+      "type": "object", "additionalProperties": false, "required": ["description", "content", "sha256"],
+      "properties": {
+        "description": {"type": "string"},
+        "content": {"type": "string", "description": "The inserted text."},
+        "sha256": {"$ref": "#/$defs/SHA256"}
+      }
+    },
+    "PjsuaBuild": {
+      "type": "object", "additionalProperties": false, "required": ["conferenceBackend", "configSiteSHA256"],
+      "properties": {
+        "configureArgs": {"type": "array", "items": {"type": "string"}},
+        "conferenceBackend": {"type": "integer"},
+        "configSiteSHA256": {"$ref": "#/$defs/SHA256"}
+      }
+    },
+    "Capture": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "host", "netns", "interface", "linkType", "tcpdump", "libpcap", "filter", "snaplen", "immediateMode", "start", "end",
+        "stderr", "stop", "lastPacketAt", "tailComplete", "statsPrinted", "kernelDrops", "droppedByInterface", "pcap", "stderrFile"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "host": {"$ref": "#/$defs/Name"},
+        "netns": {"type": "string"},
+        "interface": {"type": "string"},
+        "linkType": {"type": "string"},
+        "tcpdump": {"type": "string"},
+        "libpcap": {"type": "string"},
+        "filter": {"type": "string", "description": "Empty in G0."},
+        "filterSHA256": {"$ref": "#/$defs/SHA256"},
+        "snaplen": {"type": "integer"},
+        "immediateMode": {"type": "boolean"},
+        "start": {"$ref": "#/$defs/Time"},
+        "end": {"$ref": "#/$defs/Time"},
+        "stderr": {"type": "string"},
+        "stop": {"$ref": "#/$defs/CaptureStop"},
+        "lastPacketAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "Time of the last complete record, null if none."},
+        "tailComplete": {"type": "boolean"},
+        "statsPrinted": {"type": "boolean"},
+        "kernelDrops": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no statistics."},
+        "droppedByInterface": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no such count, which it leaves out when the count is 0."},
+        "promisc": {"type": "array", "items": {"$ref": "#/$defs/PromiscSample"}},
+        "pcap": {"$ref": "#/$defs/ID"},
+        "stderrFile": {"$ref": "#/$defs/ID"},
+        "txDropped": {"anyOf": [{"$ref": "#/$defs/TxDropped"}, {"type": "null"}]},
+        "filterValidation": {"$ref": "#/$defs/ID"}
+      }
+    },
+    "CaptureStop": {
+      "type": "object", "additionalProperties": false, "required": ["signal", "at", "exitCode"],
+      "properties": {
+        "signal": {"$ref": "#/$defs/StopSignal"},
+        "at": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "When the signal was sent, null for none."},
+        "exitCode": {"type": "integer"}
+      }
+    },
+    "StopSignal": {"enum": ["SIGINT", "SIGTERM", "none"]},
+    "TxDropped": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after", "stats"],
+      "description": "tx_dropped of the G0a bridge when the capture started and ended.",
+      "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}, "stats": {"$ref": "#/$defs/ID"}}
+    },
+    "PromiscSample": {
+      "type": "object", "additionalProperties": false, "required": ["at", "on"],
+      "properties": {"at": {"$ref": "#/$defs/Time"}, "on": {"type": "boolean"}}
+    },
+    "Direction": {
+      "type": "object", "additionalProperties": false, "required": ["callID", "from", "to", "firstRTPOffsetMs", "loss"],
+      "properties": {
+        "callID": {"type": "string"},
+        "from": {"$ref": "#/$defs/Name"},
+        "to": {"$ref": "#/$defs/Name"},
+        "firstRTPOffsetMs": {"anyOf": [{"type": "number"}, {"type": "null"}], "description": "The first RTP packet's time minus w0, the time of the recording's first sample, in ms; null without either."},
+        "loss": {"$ref": "#/$defs/DirectionLoss"},
+        "otherSSRCs": {"type": "array", "items": {"$ref": "#/$defs/OtherSSRC"}}
+      }
+    },
+    "OtherSSRC": {
+      "type": "object", "additionalProperties": false, "required": ["ssrc", "packets"],
+      "properties": {
+        "ssrc": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "packets": {"type": "integer"},
+        "legs": {"type": "array", "items": {"$ref": "#/$defs/Leg"}}
+      }
+    },
+    "Leg": {"enum": ["senderToRelay", "relayToReceiver"]},
+    "DirectionLoss": {
+      "type": "object", "additionalProperties": false, "required": ["senderToRelay", "relayToReceiver", "endToEnd"],
+      "properties": {
+        "senderToRelay": {"$ref": "#/$defs/LossResult"},
+        "relayToReceiver": {"$ref": "#/$defs/LossResult"},
+        "endToEnd": {"$ref": "#/$defs/LossResult"}
+      }
+    },
+    "LossResult": {
+      "type": "object", "additionalProperties": false,
+      "required": ["lost", "denominator", "extra", "segments", "receiverOnly", "gap"],
+      "description": "rtp.Result of the analyzer.",
+      "properties": {
+        "unestimable": {"type": "string"},
+        "lost": {"type": "integer"},
+        "denominator": {"type": "integer"},
+        "extra": {"type": "integer"},
+        "segments": {"type": "integer"},
+        "receiverOnly": {"type": "boolean"},
+        "gap": {"type": "integer"},
+        "sender": {"anyOf": [{"$ref": "#/$defs/Side"}, {"type": "null"}]},
+        "receiver": {"anyOf": [{"$ref": "#/$defs/Side"}, {"type": "null"}]}
+      }
+    },
+    "Side": {
+      "type": "object", "additionalProperties": false, "required": ["packets", "duplicates", "reordered", "conflicts"],
+      "properties": {"packets": {"type": "integer"}, "duplicates": {"type": "integer"}, "reordered": {"type": "integer"}, "conflicts": {"type": "integer"}}
+    },
+    "Injection": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "observer", "host", "clock", "observed", "eMin", "eMax", "readings", "eMinMain", "eMaxMain", "widthMs"],
+      "description": "eMin and eMax bound the effect on the observer's clock; eMinMain and eMaxMain on the main timeline.",
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"}, "kind": {"$ref": "#/$defs/InjectionKind"},
+        "observer": {"type": "string"}, "host": {"$ref": "#/$defs/Name"},
+        "clock": {"type": "string", "description": "<clock>@<host>, such as CLOCK_REALTIME@worker-a."},
+        "target": {"anyOf": [{"$ref": "#/$defs/Target"}, {"type": "null"}]}, "rule": {"type": "string"},
+        "observed": {"type": "boolean"}, "notObservedReason": {"type": "string"},
+        "eMin": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "eMax": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "readings": {"$ref": "#/$defs/ID"},
+        "epsilonRelMs": {"anyOf": [{"type": "number"}, {"type": "null"}], "description": "Only for a clock on a VM."},
+        "epsilonRelEmpty": {"type": "boolean", "description": "Set in place of epsilonRelMs when the two bounds on the clock's offset did not intersect."},
+        "eMinMain": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "eMaxMain": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "widthMs": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "finishedAt": {"anyOf": [{"$ref": "#/$defs/FinishedAt"}, {"type": "null"}]},
+        "diedEvent": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "description": "Used only to cross-check finishedAt."},
+        "nftCounter": {"anyOf": [{"$ref": "#/$defs/NFTCounter"}, {"type": "null"}]}
+      }
+    },
+    "FinishedAt": {
+      "type": "object", "additionalProperties": false, "required": ["value", "exitCode", "startedAt", "accepted"],
+      "description": "State.FinishedAt of the stopped container, and whether it may bound the stop.",
+      "properties": {
+        "value": {"$ref": "#/$defs/Time"},
+        "exitCode": {"type": "integer"},
+        "error": {"type": "string"},
+        "startedAt": {"$ref": "#/$defs/Time"},
+        "accepted": {"type": "boolean"},
+        "reason": {"type": "string"}
+      }
+    },
+    "InjectionKind": {"enum": ["port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"]},
+    "Target": {
+      "type": "object", "additionalProperties": false, "required": ["pid", "startTime", "cmdline"],
+      "properties": {"pid": {"type": "integer"}, "startTime": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615, "description": "Clock ticks since boot."}, "cmdline": {"type": "string"}}
+    },
+    "NFTCounter": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after"],
+      "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}}
+    },
+    "Lab": {
+      "type": "object", "additionalProperties": false,
+      "required": ["netemCalibration", "tcQdisc", "nftRuleset", "hostStateSHA256", "bridgeNetfilter"],
+      "properties": {
+        "netemCalibration": {"$ref": "#/$defs/ID"},
+        "tcQdisc": {"$ref": "#/$defs/ID"},
+        "nftRuleset": {"$ref": "#/$defs/ID"},
+        "hostStateSHA256": {"$ref": "#/$defs/SHA256", "description": "Of the host's nftables ruleset, its ip rules and one extra routing table those rules select."},
+        "bridgeNetfilter": {"$ref": "#/$defs/BridgeNetfilterState"}
+      }
+    },
+    "BridgeNetfilterState": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after", "changed"],
+      "properties": {
+        "before": {"$ref": "#/$defs/BridgeNetfilter"},
+        "after": {"anyOf": [{"$ref": "#/$defs/BridgeNetfilter"}, {"type": "null"}], "description": "May be null only for a run that did not start."},
+        "changed": {"type": "boolean"}
+      }
+    },
+    "BridgeNetfilter": {
+      "type": "object", "additionalProperties": false,
+      "required": ["at", "brNetfilterLoaded", "global", "bridgeCtRules", "nfConntrackBridgeLoaded", "file", "ok"],
+      "properties": {
+        "at": {"$ref": "#/$defs/Time"},
+        "brNetfilterLoaded": {"type": "boolean"},
+        "global": {"anyOf": [{"$ref": "#/$defs/NFCall"}, {"type": "null"}], "description": "Null when br_netfilter is not loaded."},
+        "bridges": {"type": "array", "items": {"$ref": "#/$defs/BridgeFlags"}},
+        "bridgeCtRules": {"type": "boolean"},
+        "nfConntrackBridgeLoaded": {"type": "boolean"},
+        "file": {"$ref": "#/$defs/ID"},
+        "ok": {"type": "boolean"}
+      }
+    },
+    "NFCall": {
+      "type": "object", "additionalProperties": false, "required": ["bridgeNfCallIptables", "bridgeNfCallIp6tables", "bridgeNfCallArptables"],
+      "properties": {"bridgeNfCallIptables": {"type": "integer"}, "bridgeNfCallIp6tables": {"type": "integer"}, "bridgeNfCallArptables": {"type": "integer"}}
+    },
+    "BridgeFlags": {
+      "type": "object", "additionalProperties": false, "required": ["name", "nfCallIptables", "nfCallIp6tables", "nfCallArptables"],
+      "properties": {"name": {"type": "string"}, "nfCallIptables": {"type": "integer"}, "nfCallIp6tables": {"type": "integer"}, "nfCallArptables": {"type": "integer"}}
+    },
+    "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
+    "Reason": {
+      "type": "string",
+      "pattern": "^(derivation|environment-assumption|sample-tolerance|acceptance-limit|observation-requirement|declared-limit|precondition|execution|maintenance|content)/[a-z0-9][a-z0-9-]*: \\S.*$",
+      "description": "<category>/<item>: <text>"
+    }
+  }
+}

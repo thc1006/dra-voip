@@ -1,0 +1,192 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package runjson
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fixtures returns the fixtures in testdata.
+func fixtures(t *testing.T) []string {
+	t.Helper()
+	all, err := filepath.Glob("testdata/*.json")
+	if err != nil || len(all) == 0 {
+		t.Fatalf("no fixtures: %v", err)
+	}
+	return all
+}
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// fixture decodes testdata/NAME.json.
+func fixture(t *testing.T, name string) Run {
+	t.Helper()
+	r, err := Decode(bytes.NewReader(readFile(t, "testdata/"+name+".json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRoundTripFixtures(t *testing.T) {
+	for _, path := range fixtures(t) {
+		data := readFile(t, path)
+		r, err := Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		var out bytes.Buffer
+		if err := r.Encode(&out); err != nil {
+			t.Errorf("%s: Encode: %v", path, err)
+		} else if !bytes.Equal(out.Bytes(), data) {
+			t.Errorf("%s: Encode wrote\n%s", path, out.Bytes())
+		}
+	}
+}
+
+func TestRejectUnknownField(t *testing.T) {
+	data := readFile(t, "testdata/g0a-smoke.json")
+	// The decoder alone would take "caseid" for caseID, and the last of two
+	// caseID keys.
+	for key, want := range map[string]string{"verdicts": "verdicts", "caseid": "caseid: unknown", "caseID": "caseID: appears twice"} {
+		bad := bytes.Replace(data, []byte("{\n"), []byte(`{"`+key+`": "x",`), 1)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v", key, err)
+		}
+	}
+}
+
+func TestRejectTimeFormats(t *testing.T) {
+	data := readFile(t, "testdata/g0a-smoke.json")
+	for _, s := range []string{"2026-12-04T14:30:00.123456789+00:00", "2026-12-04T22:30:00+08:00", "2026-12-04T14:30:00.1234567891Z"} {
+		bad := bytes.Replace(data, []byte(`"2026-12-04T14:30:00.123456789Z"`), []byte(`"`+s+`"`), 1)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), "start: "+s+" is not") {
+			t.Errorf("%s: err = %v", s, err)
+		}
+	}
+}
+
+func TestRejectTrailingData(t *testing.T) {
+	data := readFile(t, "testdata/g0a-smoke.json")
+	if _, err := Decode(bytes.NewReader(append(slices.Clone(data), "{}"...))); err == nil || !strings.Contains(err.Error(), "after") {
+		t.Errorf("trailing {}: err = %v", err)
+	}
+	if _, err := Decode(bytes.NewReader(append(slices.Clone(data), " \n\t\n"...))); err != nil {
+		t.Errorf("trailing space: %v", err)
+	}
+}
+
+// indexes matches the array indexes of a path.
+var indexes = regexp.MustCompile(`\[[0-9]+\]`)
+
+// withoutEach calls check with the path of each required key of v, the
+// JSON of a t in root, and root marshaled without that key. Of the keys
+// whose paths differ only in array indexes, only the first is checked.
+func withoutEach(root, v any, t reflect.Type, path string, seen map[string]bool, check func(path string, data []byte)) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch v := v.(type) {
+	case []any:
+		for i, e := range v {
+			withoutEach(root, e, t.Elem(), index(path, i), seen, check)
+		}
+	case map[string]any:
+		if t.Kind() != reflect.Struct {
+			return
+		}
+		for f := range t.Fields() {
+			name, optional := jsonField(f)
+			e, ok := v[name]
+			if !ok {
+				continue
+			}
+			p := join(path, name)
+			if key := indexes.ReplaceAllString(p, "[]"); !optional && !seen[key] {
+				seen[key] = true
+				delete(v, name)
+				data, _ := json.Marshal(root)
+				check(p, data)
+				v[name] = e
+			}
+			withoutEach(root, e, f.Type, p, seen, check)
+		}
+	}
+}
+
+func TestRequiredFields(t *testing.T) {
+	for _, file := range fixtures(t) {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			t.Parallel()
+			dec := json.NewDecoder(bytes.NewReader(readFile(t, file)))
+			dec.UseNumber()
+			var root any
+			if err := dec.Decode(&root); err != nil {
+				t.Fatal(err)
+			}
+			var found []string
+			withoutEach(root, root, reflect.TypeFor[Run](), "", map[string]bool{}, func(path string, data []byte) {
+				found = append(found, path)
+				if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), path+": missing") {
+					t.Errorf("without %s: err = %v", path, err)
+				}
+			})
+			for _, key := range []string{"schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end"} {
+				if !slices.Contains(found, key) {
+					t.Errorf("%s is not required", key)
+				}
+			}
+		})
+	}
+	// A null is not a value: attempt would decode as 0.
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte(`"attempt": 1`), []byte(`"attempt": null`), 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "attempt: ") {
+		t.Errorf("attempt null: err = %v", err)
+	}
+}
+
+func TestEncodeInvalid(t *testing.T) {
+	r := fixture(t, "g0a-smoke")
+	r.SchemaVersion = 99
+	var out bytes.Buffer
+	if err := r.Encode(&out); err == nil || out.Len() > 0 {
+		t.Errorf("err = %v, wrote %q", err, out.String())
+	}
+}
+
+func TestRejectDuplicateNestedKeys(t *testing.T) {
+	data := bytes.Replace(readFile(t, "testdata/g0a-baseline.json"), []byte(`"kernelDrops": `), []byte(`"kernelDrops": 7, "kernelDrops": `), 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "captures[0].kernelDrops: appears twice") {
+		t.Errorf("err = %v", err)
+	}
+}

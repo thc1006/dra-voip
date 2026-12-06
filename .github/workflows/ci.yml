@@ -58,6 +58,7 @@ jobs:
               case $f in
                 *.go | go.mod | go.sum | go.work* | */go.mod | */go.sum | */go.work*) code=true ;;
                 */testdata/* | testdata/*) code=true ;;
+                docs/acceptance.md) code=true ;; # Go tests read its case table
                 *.md | LICENSE | docs/*) ;;
                 *) code=true ;;
               esac

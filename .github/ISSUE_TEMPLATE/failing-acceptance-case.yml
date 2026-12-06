@@ -29,8 +29,7 @@ body:
     attributes:
       label: Verdict
       options:
-        - FAIL (project)
-        - FAIL (upstream)
+        - FAIL
         - INVALID
     validations:
       required: true

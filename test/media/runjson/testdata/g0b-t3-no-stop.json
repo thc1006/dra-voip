@@ -1,0 +1,583 @@
+{
+  "schemaVersion": 1,
+  "caseID": "T3",
+  "variant": "no-stop",
+  "runID": "20261205T030000Z-7a8b",
+  "attempt": 1,
+  "purpose": "baseline",
+  "environment": "g0b",
+  "start": "2026-12-05T03:00:00.5Z",
+  "end": "2026-12-05T03:01:30Z",
+  "outcome": {
+    "declared": "injection-invalid",
+    "declaredReasons": [
+      "observation-requirement/injection-not-observed: the relay is never stopped"
+    ],
+    "reasons": [
+      "observation-requirement/injection-not-observed: no exit of relay-1 was observed"
+    ],
+    "holds": true
+  },
+  "commits": {
+    "test": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e",
+    "analyzer": "f872136e7f3fe61f0ffd6a75a5dd2b19df00081cf214e2f9215eec49fa62cf26",
+    "lab": "541f8caf7b2fa6e712d2f831ef9fa653fb5810e3afffdd25408ff0964ea9dfa3"
+  },
+  "oracleSHA256": "a59905e6c33d9ba48825f9324438c8fe4e1aa2d822620cf87c7866a5b992a17e",
+  "seed": {
+    "value": 18
+  },
+  "resolved": {
+    "callIDs": [
+      "c40d2e@ua-a"
+    ]
+  },
+  "events": {
+    "calls": 1,
+    "ngCommands": 3,
+    "faultInjections": 1
+  },
+  "files": [
+    {
+      "id": "ua-a-wav",
+      "kind": "wav",
+      "path": "ua-a/rec.wav",
+      "sha256": "cd64817dd895d4a0e716d5e95315dbaf9f14ba7c17e8058151afcb6d8c405845",
+      "bytes": 1280044
+    },
+    {
+      "id": "ua-a-log",
+      "kind": "pjsua-log",
+      "path": "ua-a/pjsua.log",
+      "sha256": "ec89918c7d9ffc39175b9dc6f5156c9c99bca8bef74ad57b8b2fb6504827fe65",
+      "bytes": 48211
+    },
+    {
+      "id": "ua-a-stdout",
+      "kind": "pjsua-stdout",
+      "path": "ua-a/stdout.log",
+      "sha256": "32495e295f67076f7c3f33f9807dac788a86676f956e77c9ba0453133a2b5c10",
+      "bytes": 3120
+    },
+    {
+      "id": "ua-a-wav-poll",
+      "kind": "wav-poll",
+      "path": "ua-a/wav-poll.log",
+      "sha256": "3e3676aee227516c622639e637ebb5f8fd354f5027a5e755648025f7481a8014",
+      "bytes": 9000
+    },
+    {
+      "id": "ua-b-wav",
+      "kind": "wav",
+      "path": "ua-b/rec.wav",
+      "sha256": "3e98ac9bef33efa304dc307aa4df2d07d65b3a609ed2d6b1086e01f23e1235cb",
+      "bytes": 1280044
+    },
+    {
+      "id": "ua-b-log",
+      "kind": "pjsua-log",
+      "path": "ua-b/pjsua.log",
+      "sha256": "d5b3f1d2a32feae60726bc0575a069028307b2434ced898b3d194c7011189152",
+      "bytes": 48211
+    },
+    {
+      "id": "ua-b-stdout",
+      "kind": "pjsua-stdout",
+      "path": "ua-b/stdout.log",
+      "sha256": "21fe051f1456b77299bf2ac06887daeb8d814bcef5aa60e57a8133ed26793370",
+      "bytes": 3120
+    },
+    {
+      "id": "ua-b-wav-poll",
+      "kind": "wav-poll",
+      "path": "ua-b/wav-poll.log",
+      "sha256": "96513bc334e6bea038b36b6caeddeb1b2027e826d06cfffcd0a2b66d7d9e2b17",
+      "bytes": 9000
+    },
+    {
+      "id": "sbom-pjsua",
+      "kind": "sbom",
+      "path": "sbom/pjsua.spdx.json",
+      "sha256": "a5b486e36684a628a4fc4d368ce125d37ea245100a2505ce3d04d59a27bcc884",
+      "bytes": 90211
+    },
+    {
+      "id": "sbom-rtpengine",
+      "kind": "sbom",
+      "path": "sbom/rtpengine.spdx.json",
+      "sha256": "db8d9624303c7390dbfd3d22d89479b323ad5450bcecbfcd60c430d79b220556",
+      "bytes": 120533
+    },
+    {
+      "id": "boot-ua-1",
+      "kind": "boot-check",
+      "path": "lab/boot-ua-1.txt",
+      "sha256": "a8adf76616bfeb3f94d9c82a97c84e3faed2d5eb05cd1e8e10b0563b580fae35",
+      "bytes": 2048
+    },
+    {
+      "id": "boot-ua-2",
+      "kind": "boot-check",
+      "path": "lab/boot-ua-2.txt",
+      "sha256": "725bcd5aac6e70b6eb6e4ff7397e2712caa905fc841190262ec3c9556ada59c8",
+      "bytes": 2048
+    },
+    {
+      "id": "boot-worker-a",
+      "kind": "boot-check",
+      "path": "lab/boot-worker-a.txt",
+      "sha256": "fb91539d4aa6b4a73a465f85463e6581bc0a03e87724aef216c3288cef535da3",
+      "bytes": 2048
+    },
+    {
+      "id": "tap-lm-ua-1-pcap",
+      "kind": "pcap",
+      "path": "capture/tap-lm-ua-1.pcap",
+      "sha256": "b942ad0b27ae81700b29b2466013f9de8890c4771907784ec68209faa7f31158",
+      "bytes": 1904332
+    },
+    {
+      "id": "tap-lm-ua-1-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tap-lm-ua-1.stderr",
+      "sha256": "24e062fec4e9c836cbf2b89acf4e040ece67a0ec60c75b4da2e583e61ec8ab0b",
+      "bytes": 161
+    },
+    {
+      "id": "stop-readings",
+      "kind": "observer-readings",
+      "path": "injection/stop-readings.txt",
+      "sha256": "fb3be78c44ff51258b2fc81f0fa69caa4bd2f8ba1d88c54fcd488c6bb54ef2b9",
+      "bytes": 2210
+    },
+    {
+      "id": "netem-calibration",
+      "kind": "netem-calibration",
+      "path": "lab/netem-calibration.json",
+      "sha256": "43a927c89622bb530bcca2da1a1521ae773456b56adc22dbe54afb499b2a519e",
+      "bytes": 2860
+    },
+    {
+      "id": "tc-qdisc",
+      "kind": "tc-qdisc",
+      "path": "lab/tc-qdisc.txt",
+      "sha256": "e89e70af2e88917f5ea3f417d4c599a4acfd6eef4a8cd4dc94ecf613ac2710f7",
+      "bytes": 1720
+    },
+    {
+      "id": "nft-ruleset",
+      "kind": "nft-ruleset",
+      "path": "lab/nft-ruleset.txt",
+      "sha256": "002b1cb43e2a01910b875547e305758a9c7508cf84138bffb74f82b014c01635",
+      "bytes": 3310
+    },
+    {
+      "id": "bridge-netfilter-before",
+      "kind": "bridge-netfilter",
+      "path": "lab/bridge-netfilter-before.txt",
+      "sha256": "05a12294c16b0dddecd0b3b0b3f2715f67a8f582c7ad3a2e05891288cddacb5f",
+      "bytes": 640
+    },
+    {
+      "id": "bridge-netfilter-after",
+      "kind": "bridge-netfilter",
+      "path": "lab/bridge-netfilter-after.txt",
+      "sha256": "1a9b3941504a870455d1a8fca5c64c81ab30e57bc802c3adddcd6edea2a12715",
+      "bytes": 640
+    }
+  ],
+  "uas": [
+    {
+      "name": "ua-a",
+      "host": "ua-1",
+      "image": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+      "argv": [
+        "pjsua",
+        "--null-audio",
+        "--rec-file=/run/pjsua/rec.wav",
+        "--auto-rec",
+        "sip:ua-b@192.168.100.12"
+      ],
+      "wav": "ua-a-wav",
+      "log": "ua-a-log",
+      "stdout": "ua-a-stdout",
+      "wavPoll": "ua-a-wav-poll"
+    },
+    {
+      "name": "ua-b",
+      "host": "ua-2",
+      "image": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+      "argv": [
+        "pjsua",
+        "--null-audio",
+        "--rec-file=/run/pjsua/rec.wav",
+        "--auto-rec",
+        "--auto-answer=200"
+      ],
+      "wav": "ua-b-wav",
+      "log": "ua-b-log",
+      "stdout": "ua-b-stdout",
+      "wavPoll": "ua-b-wav-poll"
+    }
+  ],
+  "relays": [
+    {
+      "name": "relay-1",
+      "host": "worker-a",
+      "image": "sha256:a9caba74da432f13b79a1c78f4d6b901eccb362354dc8a7765aea337a8b4d87d",
+      "argv": [
+        "rtpengine",
+        "--config-file=none",
+        "--foreground",
+        "--table=-1"
+      ]
+    }
+  ],
+  "build": {
+    "images": [
+      {
+        "name": "pjsua",
+        "ref": "localhost/dra-voip/pjsua:2.18",
+        "id": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "2.18",
+          "commit": "bd4a7189d83d94237b6f42f3b8274664dbe6ff94",
+          "patch": {
+            "description": "Flush the WAV recorder after every write",
+            "content": "fixture text: flush the WAV file after each write",
+            "sha256": "fd7404b8acc793bd8b8585656854b15d601db8aea3753456ddd2e99d0bd1eb0e"
+          }
+        },
+        "sbom": "sbom-pjsua"
+      },
+      {
+        "name": "rtpengine",
+        "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30",
+        "id": "sha256:a9caba74da432f13b79a1c78f4d6b901eccb362354dc8a7765aea337a8b4d87d",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "mr26.0.1.30",
+          "commit": "b72a11e868e8a462c84d1129c0b741b752465639"
+        },
+        "sbom": "sbom-rtpengine"
+      },
+      {
+        "name": "kamailio",
+        "ref": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "id": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",
+        "repoDigest": "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "upstream": {
+          "version": "6.1.6"
+        }
+      }
+    ],
+    "pjsua": {
+      "conferenceBackend": 1,
+      "configSiteSHA256": "1703e0720c7b699bf5705b0b3d9412b12b5467fb5c95f4a7704c4fd59596a60d"
+    },
+    "tools": {
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "go": "go1.26.11",
+      "containerRuntime": "containerd 2.1.5",
+      "pjsua": "2.18"
+    },
+    "kernels": [
+      {
+        "host": "lab-host",
+        "role": "lab-host",
+        "release": "6.12.88+deb13-amd64"
+      },
+      {
+        "host": "ua-1",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-ua-1"
+        }
+      },
+      {
+        "host": "ua-2",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-ua-2"
+        }
+      },
+      {
+        "host": "worker-a",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-worker-a"
+        }
+      }
+    ],
+    "platform": {
+      "libvirt": "11.3.0",
+      "qemu": "10.0.2",
+      "cpuModel": "AMD EPYC 7763 64-Core Processor"
+    },
+    "kubernetes": {
+      "version": "v1.37.3",
+      "containerd": "2.1.5",
+      "runc": "1.3.3",
+      "cniPlugins": "v1.8.0",
+      "flannel": "v0.27.4",
+      "kubeletConfigSHA256": "2d249b97f6bca33613b10f9dbc8bfcafc5b4627fc6c7b4a2fa42c02173394df6",
+      "containerdConfigSHA256": "fbcd39b7c203c406837455cc45be271fe1e425d117ac6c1298f80d5d2d62fc11",
+      "systemdCgroup": true
+    }
+  },
+  "kamailio": {
+    "image": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",
+    "cfgSHA256": "5dcfa3ee5323437035eb659751d7f68ee98ea13a2b34aeb7351fe7b3f61ca135",
+    "setsSHA256": "e96902603dee6828ad2ebefd03640d2b4dd49a2388966487058ab0a330af5ce3",
+    "modparams": {
+      "rtpengine.ping_interval": "60",
+      "rtpengine.ping_mode": "1"
+    },
+    "cfgReads": [
+      {
+        "at": "start",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0"
+      },
+      {
+        "at": "start",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1"
+      },
+      {
+        "at": "end",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0"
+      },
+      {
+        "at": "end",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1"
+      }
+    ]
+  },
+  "captures": [
+    {
+      "id": "tap-lm-ua-1",
+      "host": "lab-host",
+      "netns": "host",
+      "interface": "lm-ua-1",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-05T03:00:00.5Z",
+      "end": "2026-12-05T03:01:30Z",
+      "stderr": "tcpdump: listening on lm-ua-1, link-type EN10MB, snapshot length 262144 bytes\n6012 packets captured\n6012 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-05T03:01:29.7Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-05T03:01:28.5Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "pcap": "tap-lm-ua-1-pcap",
+      "stderrFile": "tap-lm-ua-1-stderr"
+    }
+  ],
+  "directions": [
+    {
+      "callID": "c40d2e@ua-a",
+      "from": "ua-b",
+      "to": "ua-a",
+      "firstRTPOffsetMs": 20.5,
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": true,
+          "gap": 0,
+          "receiver": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        },
+        "endToEnd": {
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": true,
+          "gap": 0,
+          "receiver": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        }
+      }
+    },
+    {
+      "callID": "c40d2e@ua-a",
+      "from": "ua-a",
+      "to": "ua-b",
+      "firstRTPOffsetMs": 21,
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "endToEnd": {
+          "unestimable": "no receiver capture",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        }
+      }
+    }
+  ],
+  "injections": [
+    {
+      "id": "stop",
+      "kind": "stop-relay",
+      "observer": "pidfd-wait",
+      "host": "worker-a",
+      "clock": "CLOCK_REALTIME@worker-a",
+      "target": {
+        "pid": 4127,
+        "startTime": 982211,
+        "cmdline": "rtpengine --config-file=none --foreground --table=-1"
+      },
+      "observed": false,
+      "notObservedReason": "the pidfd of relay-1 never became readable",
+      "eMin": "2026-12-05T03:00:30.5Z",
+      "eMax": null,
+      "readings": "stop-readings",
+      "epsilonRelMs": 0.43,
+      "eMinMain": "2026-12-05T03:00:30.49957Z",
+      "eMaxMain": null,
+      "widthMs": null
+    }
+  ],
+  "lab": {
+    "netemCalibration": "netem-calibration",
+    "tcQdisc": "tc-qdisc",
+    "nftRuleset": "nft-ruleset",
+    "hostStateSHA256": "f593bdfdc3a63a92a75f1648a1089a9d78f3e85113d991cac222edb8e8ff0112",
+    "bridgeNetfilter": {
+      "before": {
+        "at": "2026-12-05T02:59:55.5Z",
+        "brNetfilterLoaded": false,
+        "global": null,
+        "bridges": [
+          {
+            "name": "lab-media",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          },
+          {
+            "name": "lab-mgmt",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          }
+        ],
+        "bridgeCtRules": false,
+        "nfConntrackBridgeLoaded": false,
+        "file": "bridge-netfilter-before",
+        "ok": true
+      },
+      "after": {
+        "at": "2026-12-05T03:01:32Z",
+        "brNetfilterLoaded": false,
+        "global": null,
+        "bridges": [
+          {
+            "name": "lab-media",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          },
+          {
+            "name": "lab-mgmt",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          }
+        ],
+        "bridgeCtRules": false,
+        "nfConntrackBridgeLoaded": false,
+        "file": "bridge-netfilter-after",
+        "ok": true
+      },
+      "changed": false
+    }
+  }
+}

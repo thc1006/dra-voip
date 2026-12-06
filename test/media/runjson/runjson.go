@@ -1,0 +1,772 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package runjson reads and writes run.json, the record of one test run
+// that its evidence bundle is judged from.
+//
+// Decode is strict: it rejects unknown fields and any version but
+// SchemaVersion. Once a version is merged, every new or changed field, enum
+// value or validation rule bumps SchemaVersion, so that the version tells a
+// reader which rules a file was written under. Older files are read with the
+// commit of their version.
+package runjson
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+// SchemaVersion is the only version Decode accepts and Encode writes.
+const SchemaVersion = 1
+
+// RunID is the UTC time the ID was made, to the second, and four random
+// hex digits. That time is not later than Start.
+type RunID string
+
+// Purpose says why a run was made.
+type Purpose string
+
+// Environment is where a run ran.
+type Environment string
+
+// SHA256 is a SHA-256 in lowercase hex.
+type SHA256 string
+
+// Commit is a commit of this repository, whose object names are SHA-256.
+type Commit string
+
+// UpstreamCommit is a commit of an upstream repository: SHA-1 or SHA-256.
+type UpstreamCommit string
+
+// ImageID is a container image ID with its sha256: prefix.
+type ImageID string
+
+// ID names a file, capture or injection; the three share one namespace.
+type ID string
+
+// Reason is "<category>/<item>: <text>".
+type Reason string
+
+// VerdictValue is the verdict of a run. FLAKY and PENDING are verdicts
+// of a case only.
+type VerdictValue string
+
+// Cause says where a failure comes from.
+type Cause string
+
+// Declared is the outcome a G0 item declares.
+type Declared string
+
+// Verdict is the verdict of a formal run.
+type Verdict struct {
+	Value   VerdictValue `json:"value"`
+	Cause   Cause        `json:"cause,omitempty"`
+	Reasons []Reason     `json:"reasons,omitempty"`
+}
+
+// Outcome compares a baseline or robustness run with what its item
+// declares.
+type Outcome struct {
+	Declared Declared `json:"declared"`
+	// DeclaredReasons are the item's reasons for void or injection-invalid.
+	DeclaredReasons []Reason `json:"declaredReasons,omitempty"`
+	// Reasons are all the reasons the analyzer found.
+	Reasons []Reason `json:"reasons,omitempty"`
+	Holds   bool     `json:"holds"`
+	// NotCounted says why the run does not count.
+	NotCounted []Reason `json:"notCounted,omitempty"`
+}
+
+// Calibration says whether a calibration run counts toward the
+// thresholds.
+type Calibration struct {
+	Included       bool   `json:"included"`
+	ExcludedReason Reason `json:"excludedReason,omitempty"`
+}
+
+// SmokeCheck is one check of a smoke run.
+type SmokeCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+	Error  string `json:"error,omitempty"`
+}
+
+// RerunCategory says why an earlier run was run again.
+type RerunCategory string
+
+// Rerun is an earlier run of the case that this run replaces.
+type Rerun struct {
+	RunID    RunID         `json:"runID"`
+	Category RerunCategory `json:"category"`
+	Reasons  []Reason      `json:"reasons,omitempty"`
+}
+
+// Commits are the commits a run used.
+type Commits struct {
+	// Test is the commit the test ran from; on a pull request, its head.
+	Test Commit `json:"test"`
+	// TestDirty is set if the worktree had uncommitted changes.
+	TestDirty bool   `json:"testDirty,omitzero"`
+	Analyzer  Commit `json:"analyzer"`
+	// Lab is the commit the lab was built from.
+	Lab Commit `json:"lab,omitempty"`
+}
+
+// SeedControl is something the seed decides.
+type SeedControl string
+
+// Seed is the seed of a run and what it decides.
+type Seed struct {
+	Value    uint64        `json:"value"`
+	Controls []SeedControl `json:"controls,omitempty"`
+}
+
+// Resolved is what the seed does not decide: Call-IDs and relay ports.
+type Resolved struct {
+	CallIDs    []string    `json:"callIDs,omitempty"`
+	RelayPorts []RelayPort `json:"relayPorts,omitempty"`
+}
+
+// PortComponent is what a relay port carries, RTP or RTCP.
+type PortComponent string
+
+// RelayPort is a port a relay chose for a call. A relay takes an RTP and
+// an RTCP port towards each UA of the call, so UA names the UA the port
+// faces. A run may list the RTP ports only.
+type RelayPort struct {
+	Relay     string        `json:"relay"`
+	CallID    string        `json:"callID"`
+	UA        string        `json:"ua"`
+	Component PortComponent `json:"component"`
+	Port      int           `json:"port"`
+}
+
+// Events counts the events of a run.
+type Events struct {
+	Calls           int `json:"calls"`
+	NGCommands      int `json:"ngCommands"`
+	FaultInjections int `json:"faultInjections"`
+}
+
+// NGRequest is an NG request Kamailio sent, as captured. Bytes counts
+// the cookie and the bencoded body.
+type NGRequest struct {
+	At      time.Time `json:"at"`
+	Relay   string    `json:"relay"`
+	Command string    `json:"command"`
+	Bytes   int       `json:"bytes"`
+}
+
+// FileKind says what an evidence file holds.
+type FileKind string
+
+// RelPath is a slash-separated path relative to the run directory. Each
+// element starts with a lowercase letter or digit and continues with those,
+// dot, underscore and hyphen. It has no . or .. element, drive,
+// backslash, control character or uppercase letter, so it stays inside
+// the run directory when joined to it, and no two paths differ only in
+// case. A writer chooses names that fit: in lower case and without a +,
+// which a kernel version or an API kind would bring.
+type RelPath string
+
+// File is an evidence file.
+type File struct {
+	ID     ID       `json:"id"`
+	Kind   FileKind `json:"kind"`
+	Path   RelPath  `json:"path"`
+	SHA256 SHA256   `json:"sha256"`
+	Bytes  int64    `json:"bytes"`
+}
+
+// Name is a name in the test topology, such as ua-a, relay-1 or worker-a,
+// or the role of a machine, such as lab-host.
+type Name string
+
+// UA is a pjsua user agent. Argv is pjsua's own, without pjsua-wrapper.
+// WAV, Log, Stdout and WAVPoll are file IDs; Log may be missing if the UA
+// was killed.
+type UA struct {
+	Name    Name     `json:"name"`
+	Host    Name     `json:"host"`
+	Image   ImageID  `json:"image"`
+	Argv    []string `json:"argv,omitempty"`
+	WAV     ID       `json:"wav"`
+	Log     ID       `json:"log,omitempty"`
+	Stdout  ID       `json:"stdout"`
+	WAVPoll ID       `json:"wavPoll"`
+}
+
+// Process is a process the test started, such as a relay.
+type Process struct {
+	Name  Name     `json:"name"`
+	Host  Name     `json:"host"`
+	Image ImageID  `json:"image"`
+	Argv  []string `json:"argv,omitempty"`
+}
+
+// SnapshotTime is a snapshot.debian.org time, such as 20261201T000000Z.
+type SnapshotTime string
+
+// Build holds the build inputs of the run.
+type Build struct {
+	Images  []Image     `json:"images,omitempty"`
+	Pjsua   *PjsuaBuild `json:"pjsua,omitempty"`
+	Tools   Tools       `json:"tools"`
+	Kernels []Kernel    `json:"kernels,omitempty"`
+	// Platform and Kubernetes are set for the lab and its clusters.
+	Platform   *Platform   `json:"platform,omitempty"`
+	Kubernetes *Kubernetes `json:"kubernetes,omitempty"`
+}
+
+// Platform is the virtualization platform of the lab.
+type Platform struct {
+	Libvirt  string `json:"libvirt"`
+	QEMU     string `json:"qemu"`
+	CPUModel string `json:"cpuModel"`
+}
+
+// Kubernetes records the cluster a run used.
+type Kubernetes struct {
+	Version                string          `json:"version"`
+	Containerd             string          `json:"containerd"`
+	Runc                   string          `json:"runc"`
+	CNIPlugins             string          `json:"cniPlugins,omitempty"`
+	Flannel                string          `json:"flannel,omitempty"`
+	HelmChart              string          `json:"helmChart,omitempty"`
+	FeatureGates           map[string]bool `json:"featureGates,omitempty"`
+	KubeletConfigSHA256    SHA256          `json:"kubeletConfigSHA256"`
+	ContainerdConfigSHA256 SHA256          `json:"containerdConfigSHA256"`
+	SystemdCgroup          bool            `json:"systemdCgroup"`
+}
+
+// Tools holds the versions of the tools the run used.
+type Tools struct {
+	Tcpdump          string `json:"tcpdump"`
+	Libpcap          string `json:"libpcap"`
+	Go               string `json:"go"`
+	ContainerRuntime string `json:"containerRuntime"`
+	Pjsua            string `json:"pjsua,omitempty"`
+	SIPp             string `json:"sipp,omitempty"`
+	// Nftclock is the SHA-256 of the nftclock binary, which is to be
+	// mounted into the containers rather than built into an image.
+	Nftclock SHA256 `json:"nftclock,omitempty"`
+}
+
+// KernelRole is the role of a machine.
+type KernelRole string
+
+// Kernel is the kernel of one machine. Host is the role, or for a VM its
+// name in the topology, never a hostname.
+type Kernel struct {
+	Host    Name       `json:"host"`
+	Role    KernelRole `json:"role"`
+	Release string     `json:"release"`
+	Boot    *VMBoot    `json:"boot,omitempty"`
+}
+
+// VMBoot is how a lab VM booted, taken from virsh dumpxml and hashed just
+// before the run. ProcCmdline is /proc/cmdline in the VM, and Record the
+// ID of the boot-check file.
+type VMBoot struct {
+	KernelPath   string `json:"kernelPath"`
+	InitrdPath   string `json:"initrdPath"`
+	Cmdline      string `json:"cmdline"`
+	KernelSHA256 SHA256 `json:"kernelSHA256"`
+	InitrdSHA256 SHA256 `json:"initrdSHA256"`
+	ProcCmdline  string `json:"procCmdline"`
+	Record       ID     `json:"record"`
+}
+
+// CfgReadAt says whether a value was read at the start or end of a run.
+type CfgReadAt string
+
+// Kamailio records the Kamailio of a run. Modparams holds the effective
+// values, as numbers in strings.
+type Kamailio struct {
+	Image      ImageID           `json:"image"`
+	CfgSHA256  SHA256            `json:"cfgSHA256"`
+	SetsSHA256 SHA256            `json:"setsSHA256"`
+	Modparams  map[string]string `json:"modparams,omitempty"`
+	CfgReads   []CfgRead         `json:"cfgReads,omitempty"`
+}
+
+// CfgRead is a configuration value read from the running Kamailio.
+type CfgRead struct {
+	At    CfgReadAt `json:"at"`
+	Group string    `json:"group"`
+	Name  string    `json:"name"`
+	Value string    `json:"value"`
+}
+
+// Image is a container image the run used. We build those whose Ref
+// starts with OurImages and record their inputs, since nobody else can
+// fetch them by digest; the others are pulled by RepoDigest.
+type Image struct {
+	Name        string       `json:"name"`
+	Ref         string       `json:"ref"`
+	ID          ImageID      `json:"id"`
+	RepoDigest  string       `json:"repoDigest,omitempty"`
+	Base        string       `json:"base,omitempty"`
+	AptSnapshot *AptSnapshot `json:"aptSnapshot,omitempty"`
+	Upstream    Upstream     `json:"upstream"`
+	SBOM        ID           `json:"sbom,omitempty"`
+}
+
+// OurImages prefixes the references of the images we build.
+const OurImages = "localhost/dra-voip/"
+
+// AptSnapshot holds the snapshot times of the Debian archives.
+type AptSnapshot struct {
+	Debian         SnapshotTime `json:"debian"`
+	DebianSecurity SnapshotTime `json:"debianSecurity"`
+}
+
+// Upstream is the upstream source of an image.
+type Upstream struct {
+	Version string         `json:"version"`
+	Commit  UpstreamCommit `json:"commit,omitempty"`
+	Patch   *Patch         `json:"patch,omitempty"`
+}
+
+// Patch is text the build inserts into the upstream source.
+type Patch struct {
+	Description string `json:"description"`
+	Content     string `json:"content"`
+	SHA256      SHA256 `json:"sha256"`
+}
+
+// PjsuaBuild records how pjsua was built.
+type PjsuaBuild struct {
+	ConfigureArgs     []string `json:"configureArgs,omitempty"`
+	ConferenceBackend int      `json:"conferenceBackend"`
+	ConfigSiteSHA256  SHA256   `json:"configSiteSHA256"`
+}
+
+// Capture is one tcpdump capture point. Filter is empty in G0;
+// FilterSHA256 is the hash of a filter that is set, and FilterValidation
+// the file showing on labeled samples that it keeps the expected and the
+// unexpected paths. KernelDrops is null when tcpdump printed no
+// statistics; DroppedByInterface is null when tcpdump printed no such
+// count, which it leaves out when the count is 0. LastPacketAt is the
+// time of the last complete record of the pcap, null if it has none.
+type Capture struct {
+	ID                 ID              `json:"id"`
+	Host               Name            `json:"host"`
+	Netns              string          `json:"netns"`
+	Interface          string          `json:"interface"`
+	LinkType           string          `json:"linkType"`
+	Tcpdump            string          `json:"tcpdump"`
+	Libpcap            string          `json:"libpcap"`
+	Filter             string          `json:"filter"`
+	FilterSHA256       SHA256          `json:"filterSHA256,omitempty"`
+	Snaplen            int             `json:"snaplen"`
+	ImmediateMode      bool            `json:"immediateMode"`
+	Start              time.Time       `json:"start"`
+	End                time.Time       `json:"end"`
+	Stderr             string          `json:"stderr"`
+	Stop               CaptureStop     `json:"stop"`
+	LastPacketAt       *time.Time      `json:"lastPacketAt"`
+	TailComplete       bool            `json:"tailComplete"`
+	StatsPrinted       bool            `json:"statsPrinted"`
+	KernelDrops        *int            `json:"kernelDrops"`
+	DroppedByInterface *int            `json:"droppedByInterface"`
+	Promisc            []PromiscSample `json:"promisc,omitempty"`
+	PCAP               ID              `json:"pcap"`
+	StderrFile         ID              `json:"stderrFile"`
+	TxDropped          *TxDropped      `json:"txDropped,omitempty"`
+	FilterValidation   ID              `json:"filterValidation,omitempty"`
+}
+
+// StopSignal is how a capture was stopped.
+type StopSignal string
+
+// CaptureStop is how tcpdump was stopped. At is when the signal was sent,
+// null for none.
+type CaptureStop struct {
+	Signal   StopSignal `json:"signal"`
+	At       *time.Time `json:"at"`
+	ExitCode int        `json:"exitCode"`
+}
+
+// TxDropped is tx_dropped of the G0a bridge when the capture started and
+// ended. Stats is the file of ip -s -j link output.
+type TxDropped struct {
+	Before int64 `json:"before"`
+	After  int64 `json:"after"`
+	Stats  ID    `json:"stats"`
+}
+
+// PromiscSample is whether the interface was promiscuous at a time.
+type PromiscSample struct {
+	At time.Time `json:"at"`
+	On bool      `json:"on"`
+}
+
+// Direction is the RTP of one call from one UA to another.
+// FirstRTPOffsetMs is the first RTP packet's time minus w0, null without
+// either. OtherSSRCs are the SSRCs on the direction's 5-tuple other than
+// the peer's, whose packets the loss counts leave out.
+type Direction struct {
+	CallID           string        `json:"callID"`
+	From             Name          `json:"from"`
+	To               Name          `json:"to"`
+	FirstRTPOffsetMs *float64      `json:"firstRTPOffsetMs"`
+	Loss             DirectionLoss `json:"loss"`
+	OtherSSRCs       []OtherSSRC   `json:"otherSSRCs,omitempty"`
+}
+
+// Leg is a hop of a direction.
+type Leg string
+
+// OtherSSRC counts the packets of an SSRC that is not the peer's, and the
+// legs it was seen on.
+type OtherSSRC struct {
+	SSRC    uint32 `json:"ssrc"`
+	Packets int    `json:"packets"`
+	Legs    []Leg  `json:"legs,omitempty"`
+}
+
+// DirectionLoss is the loss of a direction on each leg and end to end.
+type DirectionLoss struct {
+	SenderToRelay   LossResult `json:"senderToRelay"`
+	RelayToReceiver LossResult `json:"relayToReceiver"`
+	EndToEnd        LossResult `json:"endToEnd"`
+}
+
+// LossResult is rtp.Result in JSON, field by field.
+type LossResult struct {
+	Unestimable  string `json:"unestimable,omitempty"`
+	Lost         int    `json:"lost"`
+	Denominator  int    `json:"denominator"`
+	Extra        int    `json:"extra"`
+	Segments     int    `json:"segments"`
+	ReceiverOnly bool   `json:"receiverOnly"`
+	Gap          int    `json:"gap"`
+	Sender       *Side  `json:"sender,omitempty"`
+	Receiver     *Side  `json:"receiver,omitempty"`
+}
+
+// Side is rtp.Side: one capture's packets of a leg.
+type Side struct {
+	Packets    int `json:"packets"`
+	Duplicates int `json:"duplicates"`
+	Reordered  int `json:"reordered"`
+	Conflicts  int `json:"conflicts"`
+}
+
+// InjectionKind is the kind of an injected fault.
+type InjectionKind string
+
+// Injection is an injected fault and when it took effect: EMin is the last
+// reading before the effect and EMax the first after it, on Clock;
+// EMinMain and EMaxMain move them to the main timeline, widened by
+// EpsilonRelMs if Clock is a VM's. An unobserved one has no EMax.
+type Injection struct {
+	ID                ID            `json:"id"`
+	Kind              InjectionKind `json:"kind"`
+	Observer          string        `json:"observer"`
+	Host              Name          `json:"host"`
+	Clock             string        `json:"clock"`
+	Target            *Target       `json:"target,omitempty"`
+	Rule              string        `json:"rule,omitempty"`
+	Observed          bool          `json:"observed"`
+	NotObservedReason string        `json:"notObservedReason,omitempty"`
+	EMin              *time.Time    `json:"eMin"`
+	EMax              *time.Time    `json:"eMax"`
+	Readings          ID            `json:"readings"`
+	EpsilonRelMs      *float64      `json:"epsilonRelMs,omitempty"`
+	// EpsilonRelEmpty is set in place of EpsilonRelMs when the two bounds
+	// on the offset of a VM's clock did not intersect. The times on the
+	// main timeline and the width are then null.
+	EpsilonRelEmpty bool        `json:"epsilonRelEmpty,omitzero"`
+	EMinMain        *time.Time  `json:"eMinMain"`
+	EMaxMain        *time.Time  `json:"eMaxMain"`
+	WidthMs         *float64    `json:"widthMs"`
+	FinishedAt      *FinishedAt `json:"finishedAt,omitempty"`
+	// DiedEvent says whether the runtime reported the container died. It
+	// serves only to cross-check FinishedAt.
+	DiedEvent  *bool       `json:"diedEvent,omitempty"`
+	NFTCounter *NFTCounter `json:"nftCounter,omitempty"`
+}
+
+// FinishedAt is State.FinishedAt of a stopped container with its exit
+// code, error and start, and whether it may bound the stop.
+type FinishedAt struct {
+	Value     time.Time `json:"value"`
+	ExitCode  int       `json:"exitCode"`
+	Error     string    `json:"error,omitempty"`
+	StartedAt time.Time `json:"startedAt"`
+	Accepted  bool      `json:"accepted"`
+	Reason    string    `json:"reason,omitempty"`
+}
+
+// Target is the process an injection stops, from /proc/<pid>/stat and
+// /proc/<pid>/cmdline. StartTime is in clock ticks since boot.
+type Target struct {
+	PID       int    `json:"pid"`
+	StartTime uint64 `json:"startTime"`
+	Cmdline   string `json:"cmdline"`
+}
+
+// NFTCounter is the hit count of the injected rule before and after.
+type NFTCounter struct {
+	Before int64 `json:"before"`
+	After  int64 `json:"after"`
+}
+
+// Lab is the state of the lab around a run. The file IDs hold only this
+// project's nft table and qdiscs; the host's nftables ruleset, its ip
+// rules and one extra routing table those rules select are kept only as
+// HostStateSHA256.
+type Lab struct {
+	NetemCalibration ID                   `json:"netemCalibration"`
+	TCQdisc          ID                   `json:"tcQdisc"`
+	NFTRuleset       ID                   `json:"nftRuleset"`
+	HostStateSHA256  SHA256               `json:"hostStateSHA256"`
+	BridgeNetfilter  BridgeNetfilterState `json:"bridgeNetfilter"`
+}
+
+// BridgeNetfilterState is the bridge netfilter check before and after a
+// run. After may be null only for a run that did not start. Changed is
+// set if the two differ in anything but At and File.
+type BridgeNetfilterState struct {
+	Before  BridgeNetfilter  `json:"before"`
+	After   *BridgeNetfilter `json:"after"`
+	Changed bool             `json:"changed"`
+}
+
+// BridgeNetfilter is one bridge netfilter check of the lab host. Global
+// is null when br_netfilter is not loaded, since its sysctls exist only
+// then; the per-bridge flags come from bridge.ko. OK is set if nothing
+// sends bridged traffic through netfilter.
+type BridgeNetfilter struct {
+	At                      time.Time     `json:"at"`
+	BrNetfilterLoaded       bool          `json:"brNetfilterLoaded"`
+	Global                  *NFCall       `json:"global"`
+	Bridges                 []BridgeFlags `json:"bridges,omitempty"`
+	BridgeCtRules           bool          `json:"bridgeCtRules"`
+	NfConntrackBridgeLoaded bool          `json:"nfConntrackBridgeLoaded"`
+	File                    ID            `json:"file"`
+	OK                      bool          `json:"ok"`
+}
+
+// NFCall holds the net.bridge.bridge-nf-call-* sysctls.
+type NFCall struct {
+	BridgeNfCallIptables  int `json:"bridgeNfCallIptables"`
+	BridgeNfCallIp6tables int `json:"bridgeNfCallIp6tables"`
+	BridgeNfCallArptables int `json:"bridgeNfCallArptables"`
+}
+
+// BridgeFlags holds the nf_call flags of one bridge.
+type BridgeFlags struct {
+	Name            string `json:"name"`
+	NFCallIptables  int    `json:"nfCallIptables"`
+	NFCallIp6tables int    `json:"nfCallIp6tables"`
+	NFCallArptables int    `json:"nfCallArptables"`
+}
+
+// Run is the content of run.json.
+type Run struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	CaseID        string `json:"caseID"`
+	Variant       string `json:"variant,omitempty"`
+	RunID         RunID  `json:"runID"`
+	// Attempt counts the runs of the case, from 1.
+	Attempt     int         `json:"attempt"`
+	Purpose     Purpose     `json:"purpose"`
+	Environment Environment `json:"environment"`
+	// Start is when the run began. The run ID is made before that.
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	// NotStarted has one reason per pre-run check that failed.
+	NotStarted []Reason `json:"notStarted,omitempty"`
+
+	// Exactly one result fits each purpose: Verdict for formal runs,
+	// Outcome for baseline and robustness runs, Calibration and Smoke for
+	// their own. Smoke starts with the check called run.
+	Verdict     *Verdict     `json:"verdict,omitempty"`
+	Outcome     *Outcome     `json:"outcome,omitempty"`
+	Calibration *Calibration `json:"calibration,omitempty"`
+	Smoke       []SmokeCheck `json:"smoke,omitempty"`
+
+	// Reruns are the earlier runs this one replaces.
+	Reruns []Rerun `json:"reruns,omitempty"`
+
+	Commits Commits `json:"commits"`
+	// OracleSHA256 is the hash of oracle-v1.json, set for the media runs
+	// that use it.
+	OracleSHA256 SHA256      `json:"oracleSHA256,omitempty"`
+	Seed         *Seed       `json:"seed,omitempty"`
+	Resolved     Resolved    `json:"resolved"`
+	Events       Events      `json:"events"`
+	NGRequests   []NGRequest `json:"ngRequests,omitempty"`
+
+	// Files are the raw inputs of the judgments, for others to judge again.
+	Files  []File    `json:"files,omitempty"`
+	UAs    []UA      `json:"uas,omitempty"`
+	Relays []Process `json:"relays,omitempty"`
+
+	Build    Build     `json:"build"`
+	Kamailio *Kamailio `json:"kamailio,omitempty"`
+	Captures []Capture `json:"captures,omitempty"`
+
+	Directions []Direction `json:"directions,omitempty"`
+	Injections []Injection `json:"injections,omitempty"`
+
+	// Lab is set for G0b and lab runs.
+	Lab *Lab `json:"lab,omitempty"`
+}
+
+// fieldError is a problem with the value at a JSON path.
+type fieldError struct{ path, msg string }
+
+func (e *fieldError) Error() string { return strings.TrimPrefix(e.path+": "+e.msg, ": ") }
+
+func join(path, name string) string { return strings.TrimPrefix(path+"."+name, ".") }
+
+func index(path string, i int) string { return fmt.Sprintf("%s[%d]", path, i) }
+
+// jsonField returns the JSON name of f and whether its key may be left out.
+func jsonField(f reflect.StructField) (string, bool) {
+	name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+	return name, opts == "omitempty" || opts == "omitzero"
+}
+
+// Decode reads one run.json and validates it. Keys are checked in the raw
+// JSON, since a missing key and a zero value decode alike.
+func Decode(r io.Reader) (Run, error) {
+	dec := json.NewDecoder(r)
+	var data json.RawMessage
+	if err := dec.Decode(&data); err != nil {
+		return Run{}, fmt.Errorf("run.json: %w", err)
+	}
+	if dec.Decode(new(json.RawMessage)) != io.EOF {
+		return Run{}, errors.New("run.json: data after the object")
+	}
+	strict := json.NewDecoder(bytes.NewReader(data))
+	strict.DisallowUnknownFields()
+	var run Run
+	if err := strict.Decode(&run); err != nil {
+		return Run{}, fmt.Errorf("run.json: %w", err)
+	}
+	var errs []error
+	checkKeys("", reflect.TypeFor[Run](), data, &errs)
+	if len(errs) > 0 {
+		return Run{}, errors.Join(errs...)
+	}
+	return run, run.Validate()
+}
+
+// checkKeys reports keys of data, the JSON of a t, that are missing or
+// unknown, and nulls where t is not a pointer.
+func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error) {
+	if string(data) == "null" {
+		if t.Kind() != reflect.Pointer {
+			*errs = append(*errs, &fieldError{path, "must not be null"})
+		}
+		return
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch {
+	case t.Kind() == reflect.Slice:
+		var elems []json.RawMessage
+		_ = json.Unmarshal(data, &elems) // the decoder checked the shape
+		for i, e := range elems {
+			checkKeys(index(path, i), t.Elem(), e, errs)
+		}
+	case t.Kind() == reflect.String && (formats[t] != nil || enums[t] != nil):
+		if string(data) == `""` {
+			*errs = append(*errs, &fieldError{path, "must not be an empty string"})
+		}
+	case t == reflect.TypeFor[time.Time]():
+		var s string
+		if json.Unmarshal(data, &s) == nil && !timePattern.MatchString(s) {
+			*errs = append(*errs, &fieldError{path, s + " is not RFC 3339 in UTC ending in Z"})
+		}
+	case t.Kind() == reflect.Map:
+		m := members(path, data, errs)
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			checkKeys(join(path, k), t.Elem(), m[k], errs)
+		}
+	case t.Kind() == reflect.Struct:
+		m := members(path, data, errs)
+		known := map[string]bool{}
+		for f := range t.Fields() {
+			name, optional := jsonField(f)
+			known[name] = true
+			if v, ok := m[name]; ok {
+				checkKeys(join(path, name), f.Type, v, errs)
+			} else if !optional {
+				*errs = append(*errs, &fieldError{join(path, name), "missing"})
+			}
+		}
+		for k := range m {
+			if !known[k] {
+				// The decoder matches keys case-insensitively.
+				*errs = append(*errs, &fieldError{join(path, k), "unknown field"})
+			}
+		}
+	}
+}
+
+// members returns the members of the object in data and reports repeated keys.
+func members(path string, data json.RawMessage, errs *[]error) map[string]json.RawMessage {
+	m := map[string]json.RawMessage{}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, _ := dec.Token(); tok != json.Delim('{') {
+		return m // the decoder checked the shape
+	}
+	for dec.More() {
+		tok, _ := dec.Token()
+		k, _ := tok.(string)
+		var v json.RawMessage
+		_ = dec.Decode(&v) // data is valid JSON
+		if _, ok := m[k]; ok {
+			// Readers in other languages may keep the first, not the last.
+			*errs = append(*errs, &fieldError{join(path, k), "appears twice"})
+		}
+		m[k] = v
+	}
+	return m
+}
+
+// Encode validates r and writes it indented by two spaces. It writes
+// nothing if r is not valid.
+func (r Run) Encode(w io.Writer) error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(r); err != nil {
+		return err
+	}
+	_, err := w.Write(b.Bytes())
+	return err
+}

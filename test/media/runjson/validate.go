@@ -1,0 +1,1377 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package runjson
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"path"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+var (
+	purposes      = []string{"smoke", "calibration", "baseline", "robustness", "formal"}
+	environments  = []string{"g0a-podman", "g0a-docker", "g0b", "lab", "kind"}
+	verdictValues = []string{"PASS", "FAIL", "BLOCKED", "INVALID"}
+	causes        = []string{"unknown", "project", "upstream", "environment"}
+	declared      = []string{"pass", "negative", "fail", "void", "injection-invalid", "condition"}
+	// A run whose kernel was tainted or whose bridge netfilter changed is
+	// not run again, so neither has a category.
+	rerunCategories = []string{"void-or-invalid", "environment", "maintenance", "t8-pause"}
+	seedControls    = []string{"test-order", "call-start-jitter", "tone-phase"}
+	portComponents  = []string{"rtp", "rtcp"}
+	kernelRoles     = []string{"g0a-host", "ci-runner", "lab-host", "vm"}
+	cfgReadAts      = []string{"start", "end"}
+	stopSignals     = []string{"SIGINT", "SIGTERM", "none"}
+	legs            = []string{"senderToRelay", "relayToReceiver"}
+	// pre-block is T5's rule loaded before the call; it is not an injection.
+	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"}
+	fileKinds      = []string{
+		// Media.
+		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
+		"tcpdump-stderr", "promisc", "link-stats", "filter-validation", "container-log",
+		"container-events", "container-state", "nft-counters", "ng-query", "observer-readings",
+		"kamailio-cfg", "g0a-bridge-netfilter", "call-params",
+		// Clocks.
+		"clock-probes", "chronyd-log", "chrony-tracking", "chrony-sources", "chrony-sourcestats",
+		"domain-events",
+		// Build.
+		"sbom",
+		// Lab.
+		"steal-time", "netem-calibration", "tc-qdisc", "nft-ruleset", "bridge-netfilter",
+		"boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state",
+		// API and driver cases, which G0 does not have.
+		"api-snapshot", "state-db", "cdi-spec", "component-log",
+	}
+)
+
+// enums maps each enum type to its values.
+var enums = map[reflect.Type][]string{
+	reflect.TypeFor[Purpose]():       purposes,
+	reflect.TypeFor[Environment]():   environments,
+	reflect.TypeFor[VerdictValue]():  verdictValues,
+	reflect.TypeFor[Cause]():         causes,
+	reflect.TypeFor[Declared]():      declared,
+	reflect.TypeFor[RerunCategory](): rerunCategories,
+	reflect.TypeFor[SeedControl]():   seedControls,
+	reflect.TypeFor[PortComponent](): portComponents,
+	reflect.TypeFor[FileKind]():      fileKinds,
+	reflect.TypeFor[KernelRole]():    kernelRoles,
+	reflect.TypeFor[CfgReadAt]():     cfgReadAts,
+	reflect.TypeFor[StopSignal]():    stopSignals,
+	reflect.TypeFor[Leg]():           legs,
+	reflect.TypeFor[InjectionKind](): injectionKinds,
+}
+
+// reasonCategories classify reasons. The first seven say why a judgment
+// was voided, an injection had no effect or a run did not start;
+// execution, maintenance and content give every other reason the same
+// format.
+var reasonCategories = []string{
+	"derivation", "environment-assumption", "sample-tolerance", "acceptance-limit",
+	"observation-requirement", "declared-limit", "precondition",
+	"execution", "maintenance", "content",
+}
+
+// timePattern is RFC 3339 in UTC ending in Z, with at most nanoseconds;
+// the decoder alone also takes offsets and more digits. Each field is held
+// to its range, so that a schema reader that does not assert the date-time
+// format still refuses month 13; only the length of a month is left to it.
+var timePattern = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
+	`T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$`)
+
+// formats maps each string type with a fixed format to its pattern.
+var formats = map[reflect.Type]*regexp.Regexp{
+	reflect.TypeFor[RunID]():          regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`),
+	reflect.TypeFor[SHA256]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
+	reflect.TypeFor[Commit]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
+	reflect.TypeFor[UpstreamCommit](): regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`),
+	reflect.TypeFor[ImageID]():        regexp.MustCompile(`^sha256:[0-9a-f]{64}$`),
+	reflect.TypeFor[ID]():             regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`),
+	reflect.TypeFor[RelPath]():        regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$`),
+	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
+	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`),
+	reflect.TypeFor[Reason](): regexp.MustCompile(
+		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: \S.*$`),
+}
+
+// checker collects the rules a run breaks.
+type checker struct {
+	errs []error
+	// kinds maps each file ID to its kind; fileRef fills it.
+	kinds map[ID]FileKind
+}
+
+func (c *checker) add(path, format string, args ...any) {
+	c.errs = append(c.errs, &fieldError{path, fmt.Sprintf(format, args...)})
+}
+
+// Validate reports every rule r breaks, each error starting with its JSON
+// path.
+func (r Run) Validate() error {
+	c := &checker{}
+	c.value("", reflect.ValueOf(r), false)
+	if r.SchemaVersion != SchemaVersion {
+		c.add("schemaVersion", "is %d, want %d", r.SchemaVersion, SchemaVersion)
+	}
+	c.identity(&r)
+	c.results(&r)
+	c.item(&r)
+	c.reruns(&r)
+	c.inputs(&r)
+	c.files(&r)
+	c.processes(&r)
+	c.images(&r)
+	c.toolsAndKernels(&r)
+	c.platform(&r)
+	c.kamailio(&r)
+	c.captures(&r)
+	c.directions(&r)
+	c.injections(&r)
+	c.lab(&r)
+	return errors.Join(c.errs...)
+}
+
+// value checks the times, enums and formats in v and below it.
+func (c *checker) value(path string, v reflect.Value, optional bool) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			c.value(path, v.Elem(), false)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			c.value(index(path, i), v.Index(i), false)
+		}
+	case reflect.Struct:
+		if t, ok := v.Interface().(time.Time); ok {
+			switch {
+			case t.IsZero():
+				if !optional {
+					c.add(path, "is required")
+				}
+			case t.Location() != time.UTC:
+				c.add(path, "must be in UTC and end in Z, not %s", t.Format("-07:00"))
+			}
+			return
+		}
+		for f := range v.Type().Fields() {
+			name, opt := jsonField(f)
+			c.value(join(path, name), v.FieldByIndex(f.Index), opt)
+		}
+	case reflect.String:
+		s := v.String()
+		re, isFormat := formats[v.Type()]
+		values, isEnum := enums[v.Type()]
+		switch {
+		case s == "":
+			if !optional && (isFormat || isEnum) {
+				c.add(path, "is required")
+			}
+		case isFormat && !re.MatchString(s):
+			c.add(path, "%q does not match %s", s, re)
+		case isEnum && !slices.Contains(values, s):
+			c.add(path, "%q is not one of %s", s, strings.Join(values, ", "))
+		}
+	}
+}
+
+// g0 reports whether r ran in a G0 environment.
+func (r *Run) g0() bool {
+	return r.Environment == "g0a-podman" || r.Environment == "g0a-docker" || r.Environment == "g0b"
+}
+
+func (c *checker) identity(r *Run) {
+	switch {
+	case r.Purpose == "formal" && r.g0():
+		// G0 results are baseline evidence and set no case verdict.
+		c.add("environment", "a formal run is not in a G0 environment")
+	case r.Purpose == "robustness" && r.Environment != "g0b":
+		c.add("environment", "robustness runs are only in g0b")
+	case !r.g0() && (r.Purpose == "baseline" || r.Purpose == "calibration"):
+		c.add("purpose", "%s runs are G0 work, not for %s", r.Purpose, r.Environment)
+	}
+	if r.Purpose == "calibration" || r.Purpose == "smoke" {
+		if r.Attempt < 1 {
+			c.add("attempt", "is %d, want at least 1", r.Attempt)
+		}
+	} else if r.Attempt < 1 || r.Attempt > 3 {
+		c.add("attempt", "is %d, want 1 to 3", r.Attempt)
+	}
+	if r.End.Before(r.Start) {
+		c.add("end", "is before start")
+	}
+	// The ID is made first: G0b then waits for the clocks before it starts.
+	if at := r.Start.UTC().Format("20060102T150405Z"); formats[reflect.TypeFor[RunID]()].MatchString(string(r.RunID)) && string(r.RunID[:16]) > at {
+		c.add("runID", "is later than the start time, %s", at)
+	}
+}
+
+// setOf returns the keys of list as a set. A lookup in it for each element
+// of another list takes linear time in all, where a scan would be quadratic.
+func setOf[T any, K comparable](list []T, key func(T) K) map[K]bool {
+	set := make(map[K]bool, len(list))
+	for _, v := range list {
+		set[key(v)] = true
+	}
+	return set
+}
+
+// dup reports whether k is in seen already, and adds it.
+func dup[K comparable](seen map[K]bool, k K) bool {
+	was := seen[k]
+	seen[k] = true
+	return was
+}
+
+// reasonKey returns the category and item of r, without its text.
+func reasonKey(r Reason) string {
+	key, _, _ := strings.Cut(string(r), ":")
+	return key
+}
+
+// results checks the result block the purpose calls for.
+func (c *checker) results(r *Run) {
+	for _, b := range []struct {
+		name     string
+		set      bool
+		purposes []Purpose
+	}{
+		{"verdict", r.Verdict != nil, []Purpose{"formal"}},
+		{"outcome", r.Outcome != nil, []Purpose{"baseline", "robustness"}},
+		{"calibration", r.Calibration != nil, []Purpose{"calibration"}},
+		{"smoke", len(r.Smoke) > 0, []Purpose{"smoke"}},
+	} {
+		switch want := slices.Contains(b.purposes, r.Purpose); {
+		case want && !b.set:
+			c.add(b.name, "is required for a %s run", r.Purpose)
+		case !want && b.set:
+			c.add(b.name, "is only for %v runs", b.purposes)
+		}
+	}
+	if v := r.Verdict; v != nil {
+		switch v.Value {
+		case "FLAKY", "PENDING":
+			c.add("verdict.value", "%s is a case-level verdict, kept in docs/acceptance.md", v.Value)
+		case "PASS":
+			if v.Cause != "" {
+				c.add("verdict.cause", "a PASS has no cause")
+			}
+		case "FAIL", "INVALID":
+			switch {
+			case v.Cause == "":
+				c.add("verdict.cause", "is required for %s", v.Value)
+			case v.Value == "FAIL" && v.Cause == "environment":
+				c.add("verdict.cause", "is environment, but a failure caused by the environment is recorded as INVALID")
+			}
+		case "BLOCKED":
+			if v.Cause != "environment" {
+				c.add("verdict.cause", "is %q; a BLOCKED run is blocked by its environment", v.Cause)
+			}
+		}
+		if v.Value != "PASS" && len(v.Reasons) == 0 {
+			c.add("verdict.reasons", "%s needs at least one reason", v.Value)
+		}
+		if len(r.NotStarted) > 0 {
+			if v.Value != "BLOCKED" {
+				c.add("verdict.value", "is %s, but a run that did not start is BLOCKED", v.Value)
+			}
+			given := setOf(v.Reasons, func(n Reason) Reason { return n })
+			for _, n := range r.NotStarted {
+				if !given[n] {
+					c.add("verdict.reasons", "lacks %q from notStarted", n)
+				}
+			}
+		}
+	}
+	if o := r.Outcome; o != nil {
+		voidable := o.Declared == "void" || o.Declared == "injection-invalid"
+		switch {
+		case voidable && len(o.DeclaredReasons) == 0:
+			c.add("outcome.declaredReasons", "is required for %s", o.Declared)
+		case !voidable && len(o.DeclaredReasons) > 0:
+			c.add("outcome.declaredReasons", "is only for void and injection-invalid")
+		}
+		if voidable && o.Holds {
+			found := setOf(o.Reasons, reasonKey) // the text may differ
+			for i, d := range o.DeclaredReasons {
+				if !found[reasonKey(d)] {
+					c.add(index("outcome.declaredReasons", i), "%q is not among the reasons, so the outcome does not hold", d)
+				}
+			}
+		}
+		if !o.Holds && len(o.Reasons) == 0 {
+			c.add("outcome.reasons", "an outcome that does not hold needs at least one reason")
+		}
+		if o.Holds && len(o.NotCounted) > 0 {
+			c.add("outcome.holds", "is true, but notCounted is not empty")
+		}
+		if len(r.NotStarted) > 0 {
+			if o.Holds {
+				c.add("outcome.holds", "is true for a run that did not start (notStarted)")
+			}
+			if !slices.Equal(o.NotCounted, r.NotStarted) {
+				c.add("outcome.notCounted", "must equal notStarted")
+			}
+		}
+	}
+	if cal := r.Calibration; cal != nil {
+		switch {
+		case !cal.Included && cal.ExcludedReason == "":
+			c.add("calibration.excludedReason", "is required when the run is not included")
+		case cal.Included && cal.ExcludedReason != "":
+			c.add("calibration.excludedReason", "is set, but the run is included")
+		case cal.Included && len(r.NotStarted) > 0:
+			c.add("calibration.included", "is true for a run that did not start (notStarted)")
+		}
+	}
+	if r.Purpose == "smoke" && len(r.Smoke) > 0 && r.Smoke[0].Name != "run" {
+		c.add("smoke[0].name", "is %q, want run", r.Smoke[0].Name)
+	}
+	names := map[string]bool{}
+	for i, s := range r.Smoke {
+		if dup(names, s.Name) {
+			c.add(join(index("smoke", i), "name"), "%s is listed twice", s.Name)
+		}
+		if !s.OK && s.Error == "" {
+			c.add(join(index("smoke", i), "error"), "is required when ok is false")
+		}
+	}
+}
+
+// g0Item is what one G0 item may record: its variants, the outcomes it
+// may declare, the judgment kinds that must fail when it declares fail,
+// and the environments it runs in.
+type g0Item struct {
+	purpose  Purpose
+	caseID   string
+	variants []string // nil: no variant
+	declared []string // nil: no outcome
+	checks   []string
+	envs     []string // nil: every G0 environment the purpose allows
+}
+
+func list(s ...string) []string { return s }
+
+var (
+	m20   = list("port-block", "stop-relay", "wrong-advertised-ip")
+	g0a   = list("g0a-podman", "g0a-docker")
+	fail  = list("fail")
+	arriv = list("negative-arrival", "negative-audio")
+)
+
+// g0Items lists the G0 items. G0b runs neither T2 nor T9.
+var g0Items = []g0Item{
+	{"baseline", "M01", nil, list("pass"), nil, nil},
+	{"baseline", "crosstalk", list("different-relay", "same-relay"), list("pass"), nil, nil},
+	{"baseline", "M20", m20, list("negative"), nil, nil},
+	{"baseline", "selftest", list("1"), fail, list("sdp", "packets"), nil},
+	{"baseline", "selftest", list("2"), fail, list("sdp"), nil},
+	{"baseline", "selftest", list("3"), fail, list("own-frequency"), nil},
+	{"baseline", "selftest", list("4a"), fail, list("crosstalk"), nil},
+	{"baseline", "selftest", list("4b"), fail, list("packets"), nil},
+	{"baseline", "selftest", list("5"), fail, list("no-transcoding"), nil},
+	{"baseline", "T1", list("0ms", "200ms", "2000ms"), list("condition"), nil, nil},
+	{"baseline", "T2", nil, list("condition"), nil, g0a},
+	{"baseline", "T3", list("no-stop", "late-stop"), list("injection-invalid"), nil, nil},
+	{"baseline", "T4", nil, list("injection-invalid"), nil, nil},
+	{"baseline", "T5", list("port-block", "stop-relay"), list("injection-invalid"), nil, nil},
+	{"baseline", "T6", list("kill", "no-auto-rec", "wrong-ip-no-auto-rec"), list("void"), nil, nil},
+	{"baseline", "T7", nil, fail, arriv, nil},
+	{"baseline", "T8", list("1.5s", "400ms"), list("void"), nil, nil},
+	{"baseline", "T9", nil, fail, arriv, g0a},
+	{"calibration", "M01", nil, nil, nil, nil},
+	{"calibration", "M20", m20, nil, nil, nil},
+	{"robustness", "M20", list("port-block", "stop-relay"), list("negative", "injection-invalid", "void"), nil, nil},
+	{"smoke", "M01", nil, nil, nil, nil},
+	{"smoke", "M20", list("port-block"), nil, nil, nil},
+}
+
+// formalCaseID matches every case ID in docs/acceptance.md.
+var formalCaseID = regexp.MustCompile(`^[A-Z]+[0-9]{2}(-[A-Z0-9]+)?$`)
+
+// item checks the case, variant and declared outcome against g0Items.
+func (c *checker) item(r *Run) {
+	if !r.g0() {
+		if !formalCaseID.MatchString(r.CaseID) {
+			c.add("caseID", "%q does not match %s", r.CaseID, formalCaseID)
+		}
+		if r.Purpose == "formal" && r.Variant != "" {
+			c.add("variant", "is set, but formal cases have no variants")
+		}
+		return
+	}
+	var rows []g0Item
+	for _, it := range g0Items {
+		if it.purpose == r.Purpose && it.caseID == r.CaseID {
+			rows = append(rows, it)
+		}
+	}
+	if rows == nil {
+		c.add("caseID", "%q is not a G0 %s item", r.CaseID, r.Purpose)
+		return
+	}
+	i := slices.IndexFunc(rows, func(it g0Item) bool {
+		return slices.Contains(it.variants, r.Variant) || it.variants == nil && r.Variant == ""
+	})
+	if i < 0 {
+		var all []string
+		for _, it := range rows {
+			all = append(all, it.variants...)
+		}
+		if all == nil {
+			c.add("variant", "is %q, but %s has no variant", r.Variant, r.CaseID)
+		} else {
+			c.add("variant", "is %q, want one of %s", r.Variant, strings.Join(all, ", "))
+		}
+		return
+	}
+	it := rows[i]
+	if it.envs != nil && !slices.Contains(it.envs, string(r.Environment)) {
+		c.add("environment", "%s does not run in %s", r.CaseID, r.Environment)
+	}
+	if r.Outcome != nil && !slices.Contains(it.declared, string(r.Outcome.Declared)) {
+		c.add("outcome.declared", "is %s, but %s %s declares %s", r.Outcome.Declared, r.CaseID, r.Variant, strings.Join(it.declared, " or "))
+	}
+}
+
+// reruns checks the reruns of a baseline or formal run. A run voided or
+// with an ineffective injection is run again at most once, and T8 400ms
+// up to three times for a pause that missed the anchor check. Runs blocked
+// by maintenance are run again without limit.
+func (c *checker) reruns(r *Run) {
+	if len(r.Reruns) > 0 && r.Purpose != "baseline" && r.Purpose != "formal" {
+		c.add("reruns", "are only for baseline and formal runs")
+	}
+	n := map[RerunCategory]int{}
+	ids := map[RunID]bool{}
+	for i, rr := range r.Reruns {
+		n[rr.Category]++
+		if len(rr.Reasons) == 0 {
+			c.add(join(index("reruns", i), "reasons"), "needs at least one reason")
+		}
+		// Run IDs start with the time, so they sort by it.
+		switch {
+		case rr.RunID >= r.RunID:
+			c.add(join(index("reruns", i), "runID"), "%s is not earlier than this run, %s", rr.RunID, r.RunID)
+		case dup(ids, rr.RunID):
+			c.add(join(index("reruns", i), "runID"), "%s is listed twice", rr.RunID)
+		}
+		if rr.Category == "t8-pause" && (r.CaseID != "T8" || r.Variant != "400ms") {
+			c.add(join(index("reruns", i), "category"), "t8-pause is only for T8 400ms")
+		}
+	}
+	if n["void-or-invalid"]+n["environment"] > 1 {
+		c.add("reruns", "has %d void-or-invalid and environment reruns, at most 1", n["void-or-invalid"]+n["environment"])
+	}
+	if n["t8-pause"] > 3 {
+		c.add("reruns", "has %d t8-pause reruns, at most 3", n["t8-pause"])
+	}
+}
+
+// media reports whether r is a media run, one with UAs.
+func (r *Run) media() bool { return len(r.UAs) > 0 }
+
+// failed reports whether the smoke check called name failed. Such a run
+// may lack what that check would have produced.
+func (r *Run) failed(name string) bool {
+	return slices.ContainsFunc(r.Smoke, func(s SmokeCheck) bool { return s.Name == name && !s.OK })
+}
+
+// unique reports the second of two equal elements.
+func unique[T comparable](c *checker, path string, list []T) {
+	seen := map[T]bool{}
+	for i, v := range list {
+		if dup(seen, v) {
+			c.add(index(path, i), "%v is listed twice", v)
+		}
+	}
+}
+
+// inputs checks the commits, oracle hash, seed and events.
+func (c *checker) inputs(r *Run) {
+	if r.Commits.Lab == "" && (r.Environment == "g0b" || r.Environment == "lab") {
+		c.add("commits.lab", "is required in %s", r.Environment)
+	}
+	switch {
+	case r.Purpose == "smoke" || r.Purpose == "calibration":
+		if r.OracleSHA256 != "" {
+			c.add("oracleSHA256", "is set, but a %s run uses no oracle-v1.json", r.Purpose)
+		}
+	case r.media() && r.OracleSHA256 == "":
+		c.add("oracleSHA256", "is required for a %s media run", r.Purpose)
+	case !r.media() && r.OracleSHA256 != "":
+		c.add("oracleSHA256", "is set, but this is not a media run")
+	}
+	if r.Seed == nil && r.Purpose != "smoke" {
+		c.add("seed", "is required for a %s run", r.Purpose)
+	}
+	if r.Seed != nil {
+		unique(c, "seed.controls", r.Seed.Controls)
+	}
+	unique(c, "resolved.callIDs", r.Resolved.CallIDs)
+	calls := setOf(r.Resolved.CallIDs, func(id string) string { return id })
+	ports := map[[4]string]bool{}
+	for i, p := range r.Resolved.RelayPorts {
+		if p.Port < 1 || p.Port > 65535 {
+			c.add(join(index("resolved.relayPorts", i), "port"), "is %d, want 1 to 65535", p.Port)
+		}
+		if !calls[p.CallID] {
+			c.add(join(index("resolved.relayPorts", i), "callID"), "%q is not in resolved.callIDs", p.CallID)
+		}
+		// Not by port: a relay may give a later call a port it released.
+		if dup(ports, [4]string{p.Relay, p.CallID, p.UA, string(p.Component)}) {
+			c.add(index("resolved.relayPorts", i), "the %s port of %s towards %s for %q is listed twice", p.Component, p.Relay, p.UA, p.CallID)
+		}
+	}
+	if r.Events.Calls != len(r.Resolved.CallIDs) {
+		c.add("events.calls", "is %d, but resolved.callIDs has %d", r.Events.Calls, len(r.Resolved.CallIDs))
+	}
+	for name, n := range map[string]int{"ngCommands": r.Events.NGCommands, "faultInjections": r.Events.FaultInjections} {
+		if n < 0 {
+			c.add(join("events", name), "is negative")
+		}
+	}
+	for i, q := range r.NGRequests {
+		if q.Bytes <= 0 {
+			c.add(join(index("ngRequests", i), "bytes"), "is %d, want a positive size", q.Bytes)
+		}
+		if q.At.Before(r.Start) || q.At.After(r.End) {
+			c.add(join(index("ngRequests", i), "at"), "is not between start and end")
+		}
+	}
+}
+
+// files checks the evidence files and that no two files, captures or
+// injections share an ID.
+func (c *checker) files(r *Run) {
+	seen, paths := map[ID]bool{}, map[RelPath]bool{}
+	id := func(path string, id ID) {
+		if dup(seen, id) {
+			c.add(path, "%s is used twice", id)
+		}
+	}
+	for i, f := range r.Files {
+		p := index("files", i)
+		id(join(p, "id"), f.ID)
+		if dup(paths, f.Path) {
+			c.add(join(p, "path"), "%s is listed twice", f.Path)
+		}
+		if f.Bytes < 0 {
+			c.add(join(p, "bytes"), "is negative")
+		}
+	}
+	for i, cp := range r.Captures {
+		id(join(index("captures", i), "id"), cp.ID)
+	}
+	for i, in := range r.Injections {
+		id(join(index("injections", i), "id"), in.ID)
+	}
+}
+
+// fileRef checks that id, if set, names a file of the kind.
+func (c *checker) fileRef(r *Run, path string, id ID, kind FileKind) {
+	if c.kinds == nil {
+		c.kinds = map[ID]FileKind{}
+		for _, f := range slices.Backward(r.Files) {
+			c.kinds[f.ID] = f.Kind // of two files with one ID, the first
+		}
+	}
+	switch got, ok := c.kinds[id]; {
+	case id == "":
+	case !ok:
+		c.add(path, "%s is not in files", id)
+	case got != kind:
+		c.add(path, "%s is a %s file, want %s", id, got, kind)
+	}
+}
+
+// processes checks the UAs and relays.
+func (c *checker) processes(r *Run) {
+	if len(r.UAs) == 0 && r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
+		c.add("uas", "is required in %s", r.Environment)
+	}
+	names := map[Name]bool{}
+	for i, ua := range r.UAs {
+		p := index("uas", i)
+		if dup(names, ua.Name) {
+			c.add(join(p, "name"), "%s is used twice", ua.Name)
+		}
+		if len(ua.Argv) == 0 || ua.Argv[0] != "pjsua" {
+			c.add(join(p, "argv"), "must start with pjsua")
+		}
+		c.fileRef(r, join(p, "wav"), ua.WAV, "wav")
+		c.fileRef(r, join(p, "log"), ua.Log, "pjsua-log")
+		c.fileRef(r, join(p, "stdout"), ua.Stdout, "pjsua-stdout")
+		c.fileRef(r, join(p, "wavPoll"), ua.WAVPoll, "wav-poll")
+	}
+	relays := map[Name]bool{}
+	for i, p := range r.Relays {
+		if dup(relays, p.Name) {
+			c.add(join(index("relays", i), "name"), "%s is used twice", p.Name)
+		}
+		if len(p.Argv) == 0 {
+			c.add(join(index("relays", i), "argv"), "is required")
+		}
+	}
+	for i, p := range r.Resolved.RelayPorts {
+		if !relays[Name(p.Relay)] {
+			c.add(join(index("resolved.relayPorts", i), "relay"), "%s is not in relays", p.Relay)
+		}
+		if !names[Name(p.UA)] {
+			c.add(join(index("resolved.relayPorts", i), "ua"), "%q is not in uas", p.UA)
+		}
+	}
+	for i, q := range r.NGRequests {
+		if !relays[Name(q.Relay)] {
+			c.add(join(index("ngRequests", i), "relay"), "%s is not in relays", q.Relay)
+		}
+	}
+}
+
+// images checks the image build inputs and that every UA and relay image
+// is listed.
+func (c *checker) images(r *Run) {
+	if len(r.Build.Images) == 0 {
+		c.add("build.images", "needs at least one image")
+	}
+	ids, names := map[ImageID]bool{}, map[string]bool{}
+	for i, im := range r.Build.Images {
+		p := index("build.images", i)
+		if byID, byName := dup(ids, im.ID), dup(names, im.Name); byID || byName {
+			c.add(p, "%s %s is listed twice", im.Name, im.ID)
+		}
+		if strings.HasPrefix(im.Ref, OurImages) {
+			for _, f := range []struct {
+				name    string
+				missing bool
+			}{
+				{"base", im.Base == ""}, {"aptSnapshot", im.AptSnapshot == nil},
+				{"upstream.commit", im.Upstream.Commit == ""}, {"sbom", im.SBOM == ""},
+			} {
+				if f.missing {
+					c.add(join(p, f.name), "is required for an image we build")
+				}
+			}
+			if im.RepoDigest != "" {
+				c.add(join(p, "repoDigest"), "is set, but a local build has no digest others can pull")
+			}
+		} else if !strings.Contains(im.Ref, "@sha256:") {
+			c.add(join(p, "ref"), "%s neither starts with %s nor is pinned by digest", im.Ref, OurImages)
+		} else if im.RepoDigest == "" {
+			c.add(join(p, "repoDigest"), "is required for a pulled image")
+		}
+		if im.Upstream.Version == "" {
+			c.add(join(p, "upstream.version"), "is required")
+		}
+		if pt := im.Upstream.Patch; pt != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))) != string(pt.SHA256) {
+			c.add(join(p, "upstream.patch.sha256"), "is not the SHA-256 of content")
+		}
+		c.fileRef(r, join(p, "sbom"), im.SBOM, "sbom")
+	}
+	listed := func(path string, id ImageID) {
+		if !ids[id] {
+			c.add(path, "%s is not in build.images", id)
+		}
+	}
+	for i, ua := range r.UAs {
+		listed(join(index("uas", i), "image"), ua.Image)
+	}
+	for i, p := range r.Relays {
+		listed(join(index("relays", i), "image"), p.Image)
+	}
+	if len(r.UAs) > 0 && r.Build.Pjsua == nil {
+		c.add("build.pjsua", "is required with UAs")
+	}
+}
+
+// toolsAndKernels checks the tool versions and kernels.
+func (c *checker) toolsAndKernels(r *Run) {
+	t := r.Build.Tools
+	for _, f := range []struct{ name, v string }{
+		{"tcpdump", t.Tcpdump}, {"libpcap", t.Libpcap}, {"go", t.Go}, {"containerRuntime", t.ContainerRuntime},
+	} {
+		if f.v == "" {
+			c.add(join("build.tools", f.name), "is required")
+		}
+	}
+	if t.Pjsua == "" && r.media() {
+		c.add("build.tools.pjsua", "is required for a media run")
+	}
+	if len(r.Build.Kernels) == 0 {
+		c.add("build.kernels", "needs at least one kernel")
+	}
+	hosts := map[Name]bool{}
+	for i, k := range r.Build.Kernels {
+		if dup(hosts, k.Host) {
+			c.add(join(index("build.kernels", i), "host"), "%s is listed twice", k.Host)
+		}
+		if k.Release == "" {
+			c.add(join(index("build.kernels", i), "release"), "is required")
+		}
+		// Hosts are named by role: published evidence must not carry hostnames.
+		if k.Role != "vm" && string(k.Host) != string(k.Role) {
+			c.add(join(index("build.kernels", i), "host"), "is %s, want the role %s", k.Host, k.Role)
+		}
+	}
+	if r.libvirt() && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
+		c.add("build.kernels", "needs the lab-host in %s", r.Environment)
+	}
+}
+
+// libvirt reports whether r ran on the lab's VMs.
+func (r *Run) libvirt() bool { return r.Environment == "g0b" || r.Environment == "lab" }
+
+// platform checks the virtualization platform, the cluster and how each
+// VM booted.
+func (c *checker) platform(r *Run) {
+	if r.libvirt() && r.Build.Platform == nil {
+		c.add("build.platform", "is required in %s", r.Environment)
+	}
+	if p := r.Build.Platform; p != nil {
+		for _, f := range []struct{ name, v string }{{"libvirt", p.Libvirt}, {"qemu", p.QEMU}, {"cpuModel", p.CPUModel}} {
+			if f.v == "" {
+				c.add(join("build.platform", f.name), "is required")
+			}
+		}
+	}
+	if k := r.Build.Kubernetes; k == nil {
+		if r.libvirt() || r.Environment == "kind" {
+			c.add("build.kubernetes", "is required in %s", r.Environment)
+		}
+	} else {
+		for _, f := range []struct {
+			name, v string
+			need    bool
+		}{
+			{"version", k.Version, true}, {"containerd", k.Containerd, true}, {"runc", k.Runc, true},
+			{"cniPlugins", k.CNIPlugins, r.libvirt()}, {"flannel", k.Flannel, r.libvirt()},
+		} {
+			if f.need && f.v == "" {
+				c.add(join("build.kubernetes", f.name), "is required")
+			}
+		}
+	}
+	for i, k := range r.Build.Kernels {
+		p := index("build.kernels", i)
+		switch {
+		case k.Role == "vm" && !r.libvirt():
+			c.add(join(p, "role"), "is vm, but only g0b and lab runs have VMs, not %s", r.Environment)
+		case k.Role == "vm" && k.Boot == nil:
+			c.add(join(p, "boot"), "is required for a lab VM")
+		case k.Role != "vm" && k.Boot != nil:
+			c.add(join(p, "boot"), "is only for a VM")
+		}
+		if b := k.Boot; b != nil {
+			p = join(p, "boot")
+			for _, f := range []struct{ name, v string }{{"kernelPath", b.KernelPath}, {"initrdPath", b.InitrdPath}} {
+				if !path.IsAbs(f.v) {
+					c.add(join(p, f.name), "%q is not an absolute path", f.v)
+				}
+			}
+			for _, f := range []struct{ name, v string }{{"cmdline", b.Cmdline}, {"procCmdline", b.ProcCmdline}} {
+				if f.v == "" {
+					c.add(join(p, f.name), "is required")
+				}
+			}
+			c.fileRef(r, join(p, "record"), b.Record, "boot-check")
+		}
+	}
+}
+
+// numeric matches the effective value of a modparam.
+var numeric = regexp.MustCompile(`^-?[0-9]+$`)
+
+// kamailio checks the Kamailio record that G0 runs need.
+func (c *checker) kamailio(r *Run) {
+	k := r.Kamailio
+	if k == nil {
+		if r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
+			c.add("kamailio", "is required in %s", r.Environment)
+		}
+		return
+	}
+	if !slices.ContainsFunc(r.Build.Images, func(im Image) bool { return im.ID == k.Image }) {
+		c.add("kamailio.image", "%s is not in build.images", k.Image)
+	}
+	for _, m := range []string{"rtpengine.ping_interval", "rtpengine.ping_mode"} {
+		if !numeric.MatchString(k.Modparams[m]) {
+			c.add("kamailio.modparams", "%s is %q, want its effective number", m, k.Modparams[m])
+		}
+	}
+	// Both settings are read at the start and at the end.
+	want := []CfgRead{{"start", "core", "use_dns_failover", ""}, {"start", "tm", "cancel_b_method", ""},
+		{"end", "core", "use_dns_failover", ""}, {"end", "tm", "cancel_b_method", ""}}
+	for _, w := range want {
+		n := 0
+		for _, got := range k.CfgReads {
+			if got.At == w.At && got.Group == w.Group && got.Name == w.Name {
+				n++
+			}
+		}
+		if n != 1 {
+			c.add("kamailio.cfgReads", "has %d reads of %s %s.%s, want 1", n, w.At, w.Group, w.Name)
+		}
+	}
+	if len(k.CfgReads) != len(want) {
+		c.add("kamailio.cfgReads", "has %d reads, want %d", len(k.CfgReads), len(want))
+	}
+}
+
+// g0a reports whether r ran in G0a, whose single capture point is the
+// bridge.
+func (r *Run) g0a() bool { return r.Environment == "g0a-podman" || r.Environment == "g0a-docker" }
+
+// hosts returns the hosts in build.kernels.
+func (r *Run) hosts() map[Name]bool {
+	return setOf(r.Build.Kernels, func(k Kernel) Name { return k.Host })
+}
+
+// captures checks the capture points.
+func (c *checker) captures(r *Run) {
+	if len(r.Captures) == 0 && r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
+		c.add("captures", "is required in %s", r.Environment)
+	}
+	hosts := r.hosts()
+	needTx := r.g0a() && !r.failed("run") && !r.failed("link-stats")
+	for i, cp := range r.Captures {
+		p := index("captures", i)
+		if !hosts[cp.Host] {
+			c.add(join(p, "host"), "%s is not a host in build.kernels", cp.Host)
+		}
+		switch sum := fmt.Sprintf("%x", sha256.Sum256([]byte(cp.Filter))); {
+		case cp.Filter == "" && cp.FilterSHA256 != "":
+			c.add(join(p, "filterSHA256"), "is set, but there is no filter")
+		case cp.Filter != "" && string(cp.FilterSHA256) != sum:
+			c.add(join(p, "filterSHA256"), "is not the SHA-256 of filter")
+		}
+		for _, f := range []struct{ name, v string }{
+			{"netns", cp.Netns}, {"interface", cp.Interface}, {"linkType", cp.LinkType}, {"tcpdump", cp.Tcpdump}, {"libpcap", cp.Libpcap},
+		} {
+			if f.v == "" {
+				c.add(join(p, f.name), "is required")
+			}
+		}
+		if r.g0() && cp.Filter != "" {
+			c.add(join(p, "filter"), "is set, but G0 captures take no filter")
+		}
+		if cp.Snaplen <= 0 {
+			c.add(join(p, "snaplen"), "is %d, want a positive length", cp.Snaplen)
+		}
+		if cp.End.Before(cp.Start) {
+			c.add(join(p, "end"), "is before start")
+		}
+		for _, f := range []struct {
+			name string
+			n    *int
+		}{{"kernelDrops", cp.KernelDrops}, {"droppedByInterface", cp.DroppedByInterface}} {
+			if f.n != nil && *f.n < 0 {
+				c.add(join(p, f.name), "is negative")
+			}
+		}
+		// Unicast between bridge ports is seen only in promiscuous mode.
+		if r.g0a() && len(cp.Promisc) == 0 {
+			c.add(join(p, "promisc"), "is required on the G0a bridge")
+		}
+		c.fileRef(r, join(p, "pcap"), cp.PCAP, "pcap")
+		c.fileRef(r, join(p, "stderrFile"), cp.StderrFile, "tcpdump-stderr")
+		c.captureStop(r, p, cp, needTx)
+	}
+}
+
+// captureStop checks how a capture ended. needTx says whether a capture
+// must record tx_dropped.
+func (c *checker) captureStop(r *Run, p string, cp Capture, needTx bool) {
+	if cp.Filter != "" && cp.FilterValidation == "" {
+		c.add(join(p, "filterValidation"), "is required with a filter")
+	}
+	c.fileRef(r, join(p, "filterValidation"), cp.FilterValidation, "filter-validation")
+	if !cp.ImmediateMode {
+		// Without it, up to a second of packets may never reach the file.
+		c.add(join(p, "immediateMode"), "is false, but tcpdump must run with --immediate-mode")
+	}
+	switch {
+	case cp.Stop.Signal == "none" && cp.Stop.At != nil:
+		c.add(join(p, "stop.at"), "is set, but the signal is none")
+	case cp.Stop.Signal != "none" && cp.Stop.At == nil:
+		c.add(join(p, "stop.at"), "is required when a signal was sent")
+	case cp.Stop.At != nil && cp.Stop.At.Before(cp.Start):
+		c.add(join(p, "stop.at"), "is before start")
+	case cp.Stop.At != nil && cp.Stop.At.After(cp.End):
+		c.add(join(p, "stop.at"), "is after end")
+	}
+	switch {
+	case cp.LastPacketAt == nil:
+	case cp.LastPacketAt.Before(cp.Start):
+		c.add(join(p, "lastPacketAt"), "is before start")
+	case cp.LastPacketAt.After(cp.End):
+		c.add(join(p, "lastPacketAt"), "is after end")
+	}
+	switch tx := cp.TxDropped; {
+	case tx == nil:
+		if needTx {
+			c.add(join(p, "txDropped"), "is required on the G0a bridge")
+		}
+	case !r.g0a():
+		c.add(join(p, "txDropped"), "is only for the G0a bridge")
+	default:
+		if tx.After < tx.Before {
+			c.add(join(p, "txDropped.after"), "is %d, before was %d", tx.After, tx.Before)
+		}
+		c.fileRef(r, join(p, "txDropped.stats"), tx.Stats, "link-stats")
+	}
+}
+
+// directions checks the RTP loss of each direction.
+func (c *checker) directions(r *Run) {
+	switch {
+	case len(r.NotStarted) > 0 && len(r.Directions) > 0:
+		c.add("directions", "must be empty for a run that did not start (notStarted)")
+	case len(r.Directions) == 0 && r.g0() && r.Purpose != "smoke" && len(r.NotStarted) == 0:
+		c.add("directions", "is required in %s", r.Environment)
+	}
+	uas := setOf(r.UAs, func(u UA) Name { return u.Name })
+	calls := setOf(r.Resolved.CallIDs, func(id string) string { return id })
+	type key struct {
+		callID   string
+		from, to Name
+	}
+	seen := map[key]bool{}
+	for i, d := range r.Directions {
+		p := index("directions", i)
+		if dup(seen, key{d.CallID, d.From, d.To}) {
+			c.add(p, "%s from %s to %s is listed twice", d.CallID, d.From, d.To)
+		}
+		if !calls[d.CallID] {
+			c.add(join(p, "callID"), "%q is not in resolved.callIDs", d.CallID)
+		}
+		for _, f := range []struct {
+			name string
+			ua   Name
+		}{{"from", d.From}, {"to", d.To}} {
+			if !uas[f.ua] {
+				c.add(join(p, f.name), "%s is not in uas", f.ua)
+			}
+		}
+		if d.From == d.To {
+			c.add(join(p, "to"), "is from too")
+		}
+		c.loss(join(p, "loss.senderToRelay"), d.Loss.SenderToRelay)
+		c.loss(join(p, "loss.relayToReceiver"), d.Loss.RelayToReceiver)
+		c.loss(join(p, "loss.endToEnd"), d.Loss.EndToEnd)
+		ssrcs := map[uint32]bool{}
+		for j, o := range d.OtherSSRCs {
+			q := index(join(p, "otherSSRCs"), j)
+			if dup(ssrcs, o.SSRC) {
+				c.add(join(q, "ssrc"), "%d is listed twice", o.SSRC)
+			}
+			if o.Packets <= 0 {
+				c.add(join(q, "packets"), "is %d, want a positive count", o.Packets)
+			}
+			if len(o.Legs) == 0 {
+				c.add(join(q, "legs"), "needs at least one leg")
+			}
+			unique(c, join(q, "legs"), o.Legs)
+		}
+	}
+}
+
+// loss checks which fields one loss count sets together, as the results
+// of the rtp package do.
+func (c *checker) loss(p string, l LossResult) {
+	nonNegative := func(path string, v reflect.Value) {
+		for f := range v.Type().Fields() {
+			if n := v.FieldByIndex(f.Index); n.Kind() == reflect.Int && n.Int() < 0 {
+				name, _ := jsonField(f)
+				c.add(join(path, name), "is negative")
+			}
+		}
+	}
+	nonNegative(p, reflect.ValueOf(l))
+	for _, s := range []struct {
+		name string
+		side *Side
+	}{{"sender", l.Sender}, {"receiver", l.Receiver}} {
+		if s.side != nil {
+			nonNegative(join(p, s.name), reflect.ValueOf(*s.side))
+		}
+	}
+	if l.Unestimable != "" {
+		for _, f := range []struct {
+			name string
+			bad  bool
+		}{
+			{"lost", l.Lost != 0}, {"denominator", l.Denominator != 0}, {"extra", l.Extra != 0}, {"segments", l.Segments != 0},
+			{"receiverOnly", l.ReceiverOnly}, {"gap", l.Gap != 0}, {"sender", l.Sender != nil}, {"receiver", l.Receiver != nil},
+		} {
+			if f.bad {
+				c.add(join(p, f.name), "is set, but the loss is unestimable")
+			}
+		}
+		return
+	}
+	// A forged packet in place of a lost one hides the loss from lost but
+	// not from receiver.conflicts, so the receiver is always reported.
+	if l.Receiver == nil {
+		c.add(p, "receiver is required unless the loss is unestimable")
+	}
+	if l.ReceiverOnly {
+		for _, f := range []struct {
+			name string
+			bad  bool
+		}{{"lost", l.Lost != 0}, {"denominator", l.Denominator != 0}, {"extra", l.Extra != 0}, {"sender", l.Sender != nil}} {
+			if f.bad {
+				c.add(join(p, f.name), "is set, but the count is receiverOnly")
+			}
+		}
+	} else {
+		if l.Gap != 0 {
+			c.add(join(p, "gap"), "is set, but only a receiverOnly count has a gap")
+		}
+		if l.Sender == nil {
+			c.add(join(p, "sender"), "is required unless the count is receiverOnly")
+		}
+		if l.Lost > l.Denominator {
+			c.add(join(p, "lost"), "is %d, over the denominator %d", l.Lost, l.Denominator)
+		}
+	}
+	// rtp.Compare gives up on any conflicts at the sender, and
+	// rtp.ReceiverOnly on any at the receiver.
+	if l.Sender != nil && l.Sender.Conflicts > 0 {
+		c.add(join(p, "sender.conflicts"), "is %d, but sender conflicts make the loss unestimable", l.Sender.Conflicts)
+	}
+	if l.ReceiverOnly && l.Receiver != nil && l.Receiver.Conflicts > 0 {
+		c.add(join(p, "receiver.conflicts"), "is %d, but receiver conflicts make a receiver-only count unestimable", l.Receiver.Conflicts)
+	}
+	c.counts(p, l)
+}
+
+// counts checks the numbers of an estimable loss count against each other,
+// as rtp.Compare and rtp.ReceiverOnly count them. A side's distinct packets
+// are its packets less its duplicates.
+func (c *checker) counts(p string, l LossResult) {
+	for _, s := range []struct {
+		name string
+		side *Side
+	}{{"sender", l.Sender}, {"receiver", l.Receiver}} {
+		switch {
+		case s.side == nil:
+		case s.side.Duplicates > s.side.Packets:
+			c.add(join(p, s.name+".duplicates"), "is %d, over the %d packets", s.side.Duplicates, s.side.Packets)
+		case s.side.Reordered > s.side.Packets-s.side.Duplicates:
+			c.add(join(p, s.name+".reordered"), "is %d, over the %d distinct packets", s.side.Reordered, s.side.Packets-s.side.Duplicates)
+		}
+	}
+	r := l.Receiver
+	if r == nil {
+		return
+	}
+	distinct := r.Packets - r.Duplicates
+	if l.Extra > distinct {
+		c.add(join(p, "extra"), "is %d, over the receiver's %d distinct packets", l.Extra, distinct)
+	}
+	if r.Conflicts > distinct {
+		c.add(join(p, "receiver.conflicts"), "is %d, over the receiver's %d distinct packets", r.Conflicts, distinct)
+	}
+	switch {
+	case l.ReceiverOnly:
+		if r.Packets < 1 {
+			c.add(join(p, "receiver.packets"), "is %d, but a receiverOnly count has at least one packet", r.Packets)
+		}
+		if l.Segments < 1 || l.Segments > distinct {
+			c.add(join(p, "segments"), "is %d, want 1 to the receiver's %d distinct packets", l.Segments, distinct)
+		}
+	case l.Sender != nil:
+		// Without sender conflicts, each sequence number is one distinct packet.
+		if d := l.Sender.Packets - l.Sender.Duplicates; l.Denominator != d {
+			c.add(join(p, "denominator"), "is %d, but the sender has %d distinct packets", l.Denominator, d)
+		}
+		if (l.Segments >= 1) != (l.Denominator >= 1) || l.Segments > l.Denominator {
+			c.add(join(p, "segments"), "is %d with a denominator of %d; both are 0, or it is 1 to the denominator", l.Segments, l.Denominator)
+		}
+		// The receiver has each sender packet that is not lost, and the extra.
+		if took := l.Denominator - l.Lost + l.Extra; distinct < took {
+			c.add(join(p, "receiver.packets"), "leaves %d distinct packets, under the denominator less lost plus extra, %d", distinct, took)
+		}
+	}
+}
+
+// rounding is the error allowed when moving a time to the main timeline.
+const rounding = time.Microsecond
+
+// maxEpsilonRelMs bounds epsilonRelMs only to keep it far from the 9.2e12 ms
+// at which a time.Duration overflows and the main interval wraps around. A
+// VM paused or reverted during the call gives a value of many seconds; that
+// run is voided, and its run.json must still be valid.
+const maxEpsilonRelMs = 1_000_000_000
+
+// injections checks the injected faults and their intervals.
+func (c *checker) injections(r *Run) {
+	if len(r.NotStarted) > 0 && len(r.Injections) > 0 {
+		c.add("injections", "must be empty for a run that did not start (notStarted)")
+	}
+	n, hosts := 0, r.hosts()
+	vms := map[string]bool{}
+	for _, k := range r.Build.Kernels {
+		if k.Role == "vm" {
+			vms[string(k.Host)] = true
+		}
+	}
+	for i, in := range r.Injections {
+		p := index("injections", i)
+		if in.Kind != "pre-block" {
+			n++
+		}
+		if !hosts[in.Host] {
+			c.add(join(p, "host"), "%s is not a host in build.kernels", in.Host)
+		}
+		name, host, ok := strings.Cut(in.Clock, "@")
+		switch {
+		case !ok || name == "":
+			c.add(join(p, "clock"), "%q is not <clock>@<host>", in.Clock)
+		case !hosts[Name(host)]:
+			c.add(join(p, "clock"), "%s is not a host in build.kernels", host)
+		}
+		if in.Observer == "nftclock" && r.Build.Tools.Nftclock == "" {
+			c.add("build.tools.nftclock", "is required, as %s uses nftclock", p)
+		}
+		rule := slices.Contains([]InjectionKind{"port-block", "pre-block", "unblock", "half-block"}, in.Kind)
+		counter := slices.Contains([]InjectionKind{"port-block", "pre-block", "half-block"}, in.Kind)
+		for _, f := range []struct {
+			name    string
+			missing bool
+		}{
+			{"target", in.Kind == "stop-relay" && in.Target == nil}, {"observer", in.Observer == ""},
+			{"rule", rule && in.Rule == ""}, {"nftCounter", counter && in.NFTCounter == nil},
+		} {
+			if f.missing {
+				c.add(join(p, f.name), "is required for %s", in.Kind)
+			}
+		}
+		if in.NFTCounter != nil && in.NFTCounter.After < in.NFTCounter.Before {
+			c.add(join(p, "nftCounter.after"), "is %d, below before %d", in.NFTCounter.After, in.NFTCounter.Before)
+		}
+		c.fileRef(r, join(p, "readings"), in.Readings, "observer-readings")
+		c.interval(p, in, vms[host])
+		c.finishedAt(r, p, in)
+	}
+	if r.Events.FaultInjections != n {
+		c.add("events.faultInjections", "is %d, but %d injections are not pre-block", r.Events.FaultInjections, n)
+	}
+}
+
+// interval checks [eMin, eMax] and its move to the main timeline. An
+// observed injection has all of it; one that was not has no end, and eMin
+// is the last reading before the expected effect, if any. onVM says whether
+// the clock is a VM's: only such a clock differs from the main timeline's.
+func (c *checker) interval(p string, in Injection, onVM bool) {
+	empty := in.EpsilonRelEmpty
+	switch eps := in.EpsilonRelMs; {
+	case empty && !onVM:
+		c.add(join(p, "epsilonRelEmpty"), "is only for a clock on a VM")
+	case empty && eps != nil:
+		c.add(join(p, "epsilonRelEmpty"), "is set, but epsilonRelMs has a value")
+	case onVM && eps == nil && !empty:
+		c.add(join(p, "epsilonRelMs"), "is required for a clock on a VM, unless epsilonRelEmpty is set")
+	case !onVM && eps != nil:
+		c.add(join(p, "epsilonRelMs"), "is only for a clock on a VM")
+	case eps != nil && *eps < 0:
+		c.add(join(p, "epsilonRelMs"), "is negative")
+	case eps != nil && *eps > maxEpsilonRelMs:
+		c.add(join(p, "epsilonRelMs"), "is %v, over %d ms", *eps, maxEpsilonRelMs)
+	}
+	for _, f := range []struct {
+		name           string
+		set, end, main bool
+	}{
+		{"eMin", in.EMin != nil, false, false}, {"eMinMain", in.EMinMain != nil, false, true},
+		{"eMax", in.EMax != nil, true, false}, {"eMaxMain", in.EMaxMain != nil, true, true}, {"widthMs", in.WidthMs != nil, true, true},
+	} {
+		switch {
+		// The bound is not taken from the two ends when they do not
+		// intersect, so nothing can be moved to the main timeline.
+		case empty && f.main:
+			if f.set {
+				c.add(join(p, f.name), "is set, but epsilonRelEmpty leaves no bound to move it by")
+			}
+		case in.Observed && !f.set:
+			c.add(join(p, f.name), "is required for an observed injection")
+		case !in.Observed && f.set && f.end:
+			c.add(join(p, f.name), "is set, but the injection was not observed")
+		}
+	}
+	if in.Observed != (in.NotObservedReason == "") {
+		c.add(join(p, "notObservedReason"), "is required exactly when the injection was not observed")
+	}
+	if in.EMin != nil && in.EMax != nil && in.EMin.After(*in.EMax) {
+		c.add(join(p, "eMin"), "is after eMax")
+	}
+	if in.EMinMain != nil && in.EMaxMain != nil && in.EMinMain.After(*in.EMaxMain) {
+		c.add(join(p, "eMinMain"), "is after eMaxMain")
+	}
+	if in.WidthMs != nil && *in.WidthMs < 0 {
+		c.add(join(p, "widthMs"), "is negative")
+	}
+	if empty {
+		return
+	}
+	var eps time.Duration
+	if in.EpsilonRelMs != nil {
+		eps = time.Duration(*in.EpsilonRelMs * float64(time.Millisecond))
+	}
+	near := func(a, b time.Time) bool { return a.Sub(b).Abs() <= rounding }
+	for _, f := range []struct {
+		name      string
+		own, main *time.Time
+		shift     time.Duration
+	}{{"eMinMain", in.EMin, in.EMinMain, -eps}, {"eMaxMain", in.EMax, in.EMaxMain, eps}} {
+		switch {
+		case (f.own == nil) != (f.main == nil):
+			c.add(join(p, f.name), "is set only on one timeline")
+		case f.own != nil && !near(f.own.Add(f.shift), *f.main):
+			c.add(join(p, f.name), "is not eMin or eMax moved by epsilonRelMs")
+		}
+	}
+	if in.WidthMs != nil && in.EMinMain != nil && in.EMaxMain != nil {
+		if d := time.Duration(*in.WidthMs * float64(time.Millisecond)); (d - in.EMaxMain.Sub(*in.EMinMain)).Abs() > rounding {
+			c.add(join(p, "widthMs"), "is not eMaxMain minus eMinMain")
+		}
+	}
+}
+
+// finishedAt checks the container exit record of a stopped relay.
+func (c *checker) finishedAt(r *Run, p string, in Injection) {
+	if r.g0a() && in.Kind == "stop-relay" {
+		if in.FinishedAt == nil {
+			c.add(join(p, "finishedAt"), "is required for a G0a stop-relay")
+		}
+		if in.DiedEvent == nil {
+			c.add(join(p, "diedEvent"), "is required for a G0a stop-relay")
+		}
+	}
+	if in.Kind != "stop-relay" {
+		if in.FinishedAt != nil {
+			c.add(join(p, "finishedAt"), "is only for stop-relay")
+		}
+		if in.DiedEvent != nil {
+			c.add(join(p, "diedEvent"), "is only for stop-relay")
+		}
+	}
+	f := in.FinishedAt
+	if f == nil {
+		return
+	}
+	p = join(p, "finishedAt")
+	if !f.Accepted {
+		if f.Reason == "" {
+			c.add(join(p, "reason"), "is required when finishedAt is not accepted")
+		}
+		return
+	}
+	if f.ExitCode == -1 {
+		c.add(join(p, "exitCode"), "is -1, but finishedAt is accepted")
+	}
+	if f.Error != "" {
+		c.add(join(p, "error"), "is set, but finishedAt is accepted")
+	}
+	if !f.StartedAt.Before(f.Value) {
+		c.add(join(p, "startedAt"), "is not before value, but finishedAt is accepted")
+	}
+}
+
+// labBridges are the lab's two bridges, lab-media and lab-mgmt; each is
+// also the libvirt network of that name.
+var labBridges = []string{"lab-media", "lab-mgmt"}
+
+// lab checks the lab files and the bridge netfilter checks.
+func (c *checker) lab(r *Run) {
+	l := r.Lab
+	switch {
+	case l == nil && r.libvirt():
+		c.add("lab", "is required in %s", r.Environment)
+	case l != nil && !r.libvirt():
+		c.add("lab", "is only for g0b and lab runs")
+	}
+	if l == nil {
+		return
+	}
+	c.fileRef(r, "lab.netemCalibration", l.NetemCalibration, "netem-calibration")
+	c.fileRef(r, "lab.tcQdisc", l.TCQdisc, "tc-qdisc")
+	c.fileRef(r, "lab.nftRuleset", l.NFTRuleset, "nft-ruleset")
+	bn := l.BridgeNetfilter
+	c.bridgeCheck(r, "lab.bridgeNetfilter.before", bn.Before)
+	if bn.After != nil {
+		c.bridgeCheck(r, "lab.bridgeNetfilter.after", *bn.After)
+	} else if len(r.NotStarted) == 0 {
+		c.add("lab.bridgeNetfilter.after", "is required for a run that started")
+	}
+	// A module not loaded passes; a failed check stops the run.
+	switch reason := setOf(r.NotStarted, reasonKey)["precondition/bridge-netfilter"]; {
+	case !bn.Before.OK && !reason:
+		c.add("notStarted", "lacks precondition/bridge-netfilter, but the check before the run failed")
+	case bn.Before.OK && reason:
+		c.add("notStarted", "has precondition/bridge-netfilter, but the check before the run passed")
+	}
+	if bn.After != nil && bn.After.At.Before(bn.Before.At) {
+		c.add("lab.bridgeNetfilter.after.at", "is before before.at")
+	}
+	if bn.Before.At.After(r.End) {
+		c.add("lab.bridgeNetfilter.before.at", "is after the end of the run")
+	}
+	changed := false
+	if bn.After != nil {
+		key := func(b BridgeNetfilter) BridgeNetfilter {
+			b.At, b.File = time.Time{}, ""
+			b.Bridges = slices.SortedFunc(slices.Values(b.Bridges), func(x, y BridgeFlags) int { return strings.Compare(x.Name, y.Name) })
+			return b
+		}
+		changed = !reflect.DeepEqual(key(bn.Before), key(*bn.After))
+	}
+	if bn.Changed != changed {
+		c.add("lab.bridgeNetfilter.changed", "is %v, recomputed %v", bn.Changed, changed)
+	}
+}
+
+// bridgeCheck checks one bridge netfilter check and recomputes its ok.
+func (c *checker) bridgeCheck(r *Run, p string, b BridgeNetfilter) {
+	c.fileRef(r, join(p, "file"), b.File, "bridge-netfilter")
+	switch {
+	case b.BrNetfilterLoaded && b.Global == nil:
+		c.add(join(p, "global"), "is required when br_netfilter is loaded")
+	case !b.BrNetfilterLoaded && b.Global != nil:
+		c.add(join(p, "global"), "is set, but br_netfilter is not loaded")
+	}
+	var names []string
+	ok := !b.BridgeCtRules && (b.Global == nil || *b.Global == NFCall{})
+	for _, br := range b.Bridges {
+		names = append(names, br.Name)
+		ok = ok && br.NFCallIptables == 0 && br.NFCallIp6tables == 0 && br.NFCallArptables == 0
+	}
+	// An empty list would make "every flag is 0" hold trivially.
+	slices.Sort(names)
+	if !slices.Equal(names, labBridges) {
+		c.add(join(p, "bridges"), "are %v, want %v", names, labBridges)
+	}
+	if b.OK != ok {
+		c.add(join(p, "ok"), "is %v, recomputed %v", b.OK, ok)
+	}
+}
