@@ -63,6 +63,21 @@ type Resource struct {
 	Detail map[string]string `json:"detail,omitempty"`
 }
 
+// Kinds and steps of a Resource. intent is on disk before the action,
+// created once it succeeded, removed once teardown has seen the resource
+// gone.
+const (
+	KindDomain  = "domain"
+	KindNetwork = "network"
+	KindTable   = "table"
+	KindFile    = "file"
+	KindDir     = "dir"
+
+	StepIntent  = "intent"
+	StepCreated = "created"
+	StepRemoved = "removed"
+)
+
 // Inventory is builds/<buildID>/resources.json.
 type Inventory struct {
 	Schema    int        `json:"schema"`
@@ -255,6 +270,74 @@ func (a *Attempt) Publish() error {
 	return err
 }
 
+// Intent records r as about to be made. It must be new to the inventory.
+func (a *Attempt) Intent(r Resource) error {
+	if a.find(r) >= 0 {
+		return fmt.Errorf("lab build %s already records %s %s", a.StateFile.BuildID, r.Kind, r.Name)
+	}
+	r.Step, r.Detail = StepIntent, maps.Clone(r.Detail)
+	return a.saveResources(append(slices.Clone(a.Inventory.Resources), r))
+}
+
+// Created records that r was made; r.Detail, if set, is what identifies it,
+// such as a UUID.
+func (a *Attempt) Created(r Resource) error { return a.advance(r, StepCreated) }
+
+// Removed records that r is gone. Its details stay.
+func (a *Attempt) Removed(r Resource) error { return a.advance(r, StepRemoved) }
+
+func (a *Attempt) find(r Resource) int {
+	return slices.IndexFunc(a.Inventory.Resources, func(x Resource) bool { return x.Kind == r.Kind && x.Name == r.Name })
+}
+
+func (a *Attempt) advance(r Resource, step string) error {
+	i := a.find(r)
+	if i < 0 {
+		return fmt.Errorf("lab build %s does not record %s %s", a.StateFile.BuildID, r.Kind, r.Name)
+	}
+	res := slices.Clone(a.Inventory.Resources)
+	if step == StepCreated && res[i].Step != StepIntent {
+		return fmt.Errorf("%s %s is %s, not intent", r.Kind, r.Name, res[i].Step)
+	}
+	res[i].Step = step
+	if r.Detail != nil {
+		res[i].Detail = maps.Clone(r.Detail)
+	}
+	return a.saveResources(res)
+}
+
+func (a *Attempt) saveResources(res []Resource) error {
+	inv := a.Inventory
+	inv.Resources = res
+	if err := checkResources(res); err != nil {
+		return err
+	}
+	if err := a.writeJSON(resourceName, inv); err != nil {
+		return err
+	}
+	a.Inventory = inv
+	return nil
+}
+
+func checkResources(res []Resource) error {
+	if res == nil {
+		return errors.New("resources.json has no resource list")
+	}
+	for i, r := range res {
+		switch {
+		case !slices.Contains([]string{KindDomain, KindNetwork, KindTable, KindFile, KindDir}, r.Kind):
+			return fmt.Errorf("resource kind %q", r.Kind)
+		case !slices.Contains([]string{StepIntent, StepCreated, StepRemoved}, r.Step):
+			return fmt.Errorf("resource step %q", r.Step)
+		case r.Name == "":
+			return fmt.Errorf("%s without a name", r.Kind)
+		case slices.ContainsFunc(res[:i], func(x Resource) bool { return x.Kind == r.Kind && x.Name == r.Name }):
+			return fmt.Errorf("%s %s recorded twice", r.Kind, r.Name)
+		}
+	}
+	return nil
+}
+
 // LoadState reads the builds that current and pending name, from disk only.
 // A missing pointer is no build; any other problem is ErrStateUnknown.
 func LoadState(stateDir string) (State, error) {
@@ -310,10 +393,8 @@ func checkAttempt(f StateFile, inv Inventory, id string) error {
 		return errors.New("state.json has no update time")
 	case f.State == StateFailed && f.Phase == "":
 		return errors.New("a failed build names no phase")
-	case inv.Resources == nil:
-		return errors.New("resources.json has no resource list")
 	}
-	return nil
+	return checkResources(inv.Resources)
 }
 
 func readJSON(path string, v any) error {

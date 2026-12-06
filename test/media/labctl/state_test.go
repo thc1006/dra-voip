@@ -259,6 +259,21 @@ func TestStateWriteFailureKeepsOld(t *testing.T) {
 			t.Errorf("temporary file %s left", e.Name())
 		}
 	}
+
+	path = filepath.Join(dir, "builds", testBuild, "resources.json")
+	if before, err = os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	failWrites(t, "resources.json")
+	if err := a.Intent(Resource{Kind: KindTable, Name: "bridge dravoip_lab"}); err == nil {
+		t.Fatal("Intent did not fail")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Errorf("resources.json changed to %q %v", after, err)
+	}
+	if len(a.Inventory.Resources) != 0 {
+		t.Errorf("in memory %d resources after a failed write", len(a.Inventory.Resources))
+	}
 }
 
 func TestLoadStateRejectsCorrupt(t *testing.T) {
@@ -282,6 +297,16 @@ func TestLoadStateRejectsCorrupt(t *testing.T) {
 		},
 		"other build ID in resources": func(dir, build string) error {
 			return rewrite(filepath.Join(build, "resources.json"), testBuild, otherBuild)
+		},
+		"unknown resource kind": func(dir, build string) error {
+			return rewrite(filepath.Join(build, "resources.json"), `"resources": []`, `"resources": [{"kind":"volume","name":"x","step":"intent"}]`)
+		},
+		"resource twice": func(dir, build string) error {
+			r := `{"kind":"dir","name":"/x","step":"intent"}`
+			return rewrite(filepath.Join(build, "resources.json"), `"resources": []`, `"resources": [`+r+`,`+r+`]`)
+		},
+		"unknown step": func(dir, build string) error {
+			return rewrite(filepath.Join(build, "resources.json"), `"resources": []`, `"resources": [{"kind":"dir","name":"/x","step":"made"}]`)
 		},
 		"empty resources": func(dir, build string) error {
 			return os.WriteFile(filepath.Join(build, "resources.json"), nil, 0o600)
@@ -329,6 +354,57 @@ func rewrite(path, old, new string) error {
 		err = os.WriteFile(path, []byte(strings.Replace(string(b), old, new, 1)), 0o600)
 	}
 	return err
+}
+
+func TestInventoryIntentBeforeEffect(t *testing.T) {
+	dir := t.TempDir()
+	a, err := NewAttempt(dir, testBuild, prereqRaw())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := Resource{Kind: KindDomain, Name: "dravoip-lab-cp"}
+	serial := Resource{Kind: KindFile, Name: "/var/lib/libvirt/images/dravoip-lab/cp-serial.log", Detail: map[string]string{"class": "serial-log"}}
+	steps := func() map[string]Resource {
+		m := map[string]Resource{}
+		for _, r := range load(t, dir).Pending.Inventory.Resources {
+			m[r.Name] = r
+		}
+		return m
+	}
+	for _, r := range []Resource{cp, serial} {
+		if err := a.Intent(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := steps(); got[cp.Name].Step != StepIntent || got[serial.Name].Step != StepIntent || got[serial.Name].Detail["class"] != "serial-log" {
+		t.Errorf("after Intent: %+v", got)
+	}
+	if err := a.Created(Resource{Kind: KindDomain, Name: cp.Name, Detail: map[string]string{"uuid": "d53e25a8-fc83-5525-bf5a-1a69f1c9fc22"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps()[cp.Name]; got.Step != StepCreated || got.Detail["uuid"] != "d53e25a8-fc83-5525-bf5a-1a69f1c9fc22" {
+		t.Errorf("after Created: %+v", got)
+	}
+	if err := a.Removed(cp); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps()[cp.Name]; got.Step != StepRemoved || got.Detail["uuid"] == "" {
+		t.Errorf("after Removed: %+v, want the UUID kept", got)
+	}
+	for name, err := range map[string]error{
+		"Intent twice":       a.Intent(serial),
+		"Created unrecorded": a.Created(Resource{Kind: KindDomain, Name: "dravoip-lab-ua-1"}),
+		"Created removed":    a.Created(cp),
+		"Intent of no kind":  a.Intent(Resource{Kind: "volume", Name: "x"}),
+		"Intent of no name":  a.Intent(Resource{Kind: KindDir}),
+	} {
+		if err == nil {
+			t.Errorf("%s was recorded", name)
+		}
+	}
+	if n := len(steps()); n != 2 {
+		t.Errorf("%d resources recorded, want 2", n)
+	}
 }
 
 func TestWriteFile(t *testing.T) {
