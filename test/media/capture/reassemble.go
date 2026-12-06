@@ -38,8 +38,10 @@ const (
 	maxFragBytes = 64 << 20
 )
 
-// fragKey groups the fragments of one datagram. The interface is part of it,
-// so that copies seen on two interfaces of an "any" capture stay apart.
+// fragKey groups the fragments of one datagram. The SLL2 ifindex and the
+// pcapng interface are part of it, so that copies seen on two interfaces
+// stay apart. In cooked v1 on "any", pcap or pcapng, the copies share a
+// key and join one group.
 type fragKey struct {
 	src, dst            [4]byte
 	host                [4]byte // dst's receiving host
@@ -109,14 +111,15 @@ type fragGroup struct {
 	bytes  int // of header and pieces
 }
 
-// reassembler collects IPv4 fragments within one read. The capture stands in
-// for what the receiver got, so it gives up a datagram where Linux 6.12 does
-// (net/ipv4/ip_fragment.c), after cutting a fragment with MF to a multiple of
-// 8 bytes as Linux does: on an overlap other than a fragment inside one
-// earlier run (see fragRun), which is ignored whatever its bytes; on an empty
-// fragment; on a second end or data past the end; past 64 KiB; 30 s after
-// the first fragment; when more than 64 fragments from the peer came since
-// the last one; and when its fragments mix ECN codepoint 0 with another.
+// reassembler collects IPv4 fragments; a Follower keeps one across its reads.
+// The capture stands in for what the receiver got, so it gives up a datagram
+// where Linux 6.12 does (net/ipv4/ip_fragment.c), after cutting a fragment
+// with MF to a multiple of 8 bytes as Linux does: on an overlap other than a
+// fragment inside one earlier run (see fragRun), which is ignored whatever its
+// bytes; on an empty fragment; on a second end or data past the end; past
+// 64 KiB; 30 s after the first fragment; when more than 64 fragments from the
+// peer came since the last one; and when its fragments mix ECN codepoint 0
+// with another.
 type reassembler struct {
 	groups map[fragKey]*fragGroup
 	peers  map[fragKey]*fragPeer
