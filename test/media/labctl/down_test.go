@@ -297,3 +297,28 @@ func TestDownNetworks(t *testing.T) {
 		t.Error("the network defined anew was stopped or undefined")
 	}
 }
+
+func TestDownSavesSerialLogs(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	delete(h.files, lab.SerialPath("ua-1")) // ua-1 never started
+	td := prepared(t, e)
+	if err := td.saveSerialLogs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	serial := filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial")
+	var names []string
+	entries, err := os.ReadDir(serial)
+	for _, d := range entries {
+		names = append(names, d.Name())
+	}
+	if want := []string{"cp.log", "cp.log.0", "ua-2.log", "worker-a.log", "worker-b.log"}; err != nil || !slices.Equal(names, want) {
+		t.Errorf("saved %q %v, want %q", names, err, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(serial, "cp.log.0")); err != nil || string(b) != "serial of cp-serial.log.0\n" {
+		t.Errorf("cp.log.0 holds %q %v", b, err)
+	}
+	h.fail[sudoKey("cat", "--", lab.SerialPath("worker-a"))] = &lab.ExitError{Code: 1}
+	if err := td.saveSerialLogs(t.Context()); err == nil {
+		t.Error("a serial log that cannot be read was skipped")
+	}
+}

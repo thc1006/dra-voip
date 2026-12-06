@@ -284,6 +284,9 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 	if p, ok := strings.CutPrefix(cmd, "sha256sum -- /etc/libvirt/qemu/"); ok && strings.HasPrefix(h.qemu[p], "f ") {
 		return []byte(sha256Hex(h.qemu[p][2:]) + "  /etc/libvirt/qemu/" + p + "\n"), nil, nil
 	}
+	if p, ok := strings.CutPrefix(cmd, "cat -- "+lab.ImageDir+"/"); ok {
+		return []byte("serial of " + p + "\n"), nil, nil
+	}
 	if dir, ok := strings.CutPrefix(cmd, "ls -1A -- "); ok {
 		if !h.files[dir].mode.IsDir() {
 			msg := fmt.Sprintf("ls: cannot access '%s': No such file or directory\n", dir)

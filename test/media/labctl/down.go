@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -194,4 +196,33 @@ func (t *teardown) logf(format string, a ...any) {
 	if t.e.Log != nil {
 		_, _ = fmt.Fprintf(t.e.Log, "lab down: "+format+"\n", a...)
 	}
+}
+
+// saveSerialLogs copies each lab VM's serial log, and the ones virtlogd
+// rotated, into the build's evidence before teardown. A VM that never
+// started has none.
+func (t *teardown) saveSerialLogs(ctx context.Context) error {
+	if t.a == nil {
+		return nil
+	}
+	dir := filepath.Join(t.e.EvidenceDir, "lab-build", t.a.StateFile.BuildID, "serial")
+	for _, ff := range t.f.Files {
+		class, rec := imageFile(t.e.Lab, ff.Path)
+		if class != "serial-log" {
+			continue
+		}
+		vm := strings.TrimSuffix(filepath.Base(rec), "-serial.log")
+		name := vm + ".log" + strings.TrimPrefix(ff.Path, rec)
+		out, err := t.e.sudo(ctx, "cat", "--", ff.Path)
+		if err == nil {
+			err = os.MkdirAll(dir, 0o700)
+		}
+		if err == nil {
+			err = writeFile(filepath.Join(dir, name), out)
+		}
+		if err != nil {
+			return fmt.Errorf("saving the serial log of %s: %w", vm, err)
+		}
+	}
+	return nil
 }
