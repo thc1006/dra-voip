@@ -17,7 +17,11 @@ limitations under the License.
 package labctl
 
 import (
+	"errors"
+	"io/fs"
+	"maps"
 	"net/netip"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -190,6 +194,61 @@ func TestResidueVirginAndPartial(t *testing.T) {
 		if err != nil || len(r.Violations) != 0 {
 			t.Errorf("%s: %q %v", name, r.Violations, err)
 		}
+	}
+}
+
+func TestFirstAppArmorRecorded(t *testing.T) {
+	h := cleanHost(t)
+	e := h.env()
+	cp, ua := uuidOf("cp"), uuidOf("ua-1")
+	h.appArmor["libvirt-"+cp] = profile("cp")
+	h.appArmor["libvirt-"+ua] = profile("ua-1")
+	if err := writeFirstAppArmor(e.StateDir, map[string]string{cp: sha256Hex(profile("cp"))}); err != nil {
+		t.Fatal(err)
+	}
+	base, err := loadBaseline(e.StateDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.NoBuild, base.BuildID = false, testBuild
+	r, err := GatherResidue(t.Context(), e, base)
+	if err != nil || len(r.Violations) != 0 {
+		t.Fatalf("an unrecorded profile: %q %v", r.Violations, err)
+	}
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "recorded late") && strings.Contains(n, ua) }) {
+		t.Errorf("notes %q", r.Notes)
+	}
+	first, err := readFirstAppArmor(e.StateDir)
+	if err != nil || first[ua] != sha256Hex(profile("ua-1")) || first[cp] != sha256Hex(profile("cp")) {
+		t.Errorf("persistent record %v %v", first, err)
+	}
+
+	// A recorded profile that is gone stays a violation, and so does a
+	// record of no lab UUID, which is kept as it is.
+	delete(h.appArmor, "libvirt-"+cp)
+	first["NOT-A-UUID"] = "x"
+	if err := writeFirstAppArmor(e.StateDir, first); err != nil {
+		t.Fatal(err)
+	}
+	if base.FirstAppArmor, err = readFirstAppArmor(e.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = GatherResidue(t.Context(), e, base); err != nil || len(r.Violations) != 2 {
+		t.Errorf("violations %q %v, want a missing profile and a bad record", r.Violations, err)
+	}
+	if after, _ := readFirstAppArmor(e.StateDir); !maps.Equal(after, first) {
+		t.Errorf("the record changed to %v", after)
+	}
+
+	// Without a build nothing is recorded late; the note stays.
+	h = cleanHost(t)
+	e = h.env()
+	h.appArmor["libvirt-"+ua] = profile("ua-1")
+	if r, err = GatherResidue(t.Context(), e, Baseline{NoBuild: true, BuildID: testBuild, FirstAppArmor: map[string]string{}}); err != nil || len(r.Violations) != 0 {
+		t.Fatalf("no build: %q %v", r.Violations, err)
+	}
+	if _, err := os.Stat(firstAppArmorPath(e.StateDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a record was written without a build: %v", err)
 	}
 }
 

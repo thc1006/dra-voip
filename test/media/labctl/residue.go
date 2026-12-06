@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -67,6 +68,19 @@ func GatherResidue(ctx context.Context, e Env, base Baseline) (lab.Residue, erro
 	} else {
 		r.Notes = append(r.Notes, sinceBaseline(appArmorDir, base.AppArmor, etc.AppArmorFiles)...)
 		r.Notes = append(r.Notes, sinceBaseline(qemuDir, base.Qemu, etc.QemuFiles)...)
+	}
+	// Profiles libvirt made before up could record them are recorded
+	// now, so the next check holds them to their hash; without a build,
+	// the note above is all.
+	if late := lateProfiles(etc); len(late) > 0 && !base.NoBuild {
+		first := maps.Clone(base.FirstAppArmor)
+		maps.Copy(first, late)
+		if err := writeFirstAppArmor(e.StateDir, first); err != nil {
+			return lab.Residue{}, err
+		}
+		for _, u := range slices.Sorted(maps.Keys(late)) {
+			r.Notes = append(r.Notes, fmt.Sprintf("libvirt-%s recorded late with SHA-256 %s", u, late[u]))
+		}
 	}
 	return r, nil
 }
@@ -246,4 +260,29 @@ func gatherEtc(ctx context.Context, e Env, base Baseline) (lab.EtcResidueInput, 
 		in.LabNetworks = append(in.LabNetworks, n.Name)
 	}
 	return in, nil
+}
+
+// lateProfiles returns the profiles of lab UUIDs that are there with a
+// valid hash but not yet recorded: libvirt made them, and the process
+// ended before up recorded them.
+func lateProfiles(in lab.EtcResidueInput) map[string]string {
+	late := map[string]string{}
+	for _, u := range in.LabUUIDs {
+		sum, ok := in.AppArmorFiles["libvirt-"+u]
+		if _, rec := in.FirstSHA[u]; ok && !rec && len(sum) == 64 && strings.Trim(sum, "0123456789abcdef") == "" {
+			late[u] = sum
+		}
+	}
+	return late
+}
+
+func writeFirstAppArmor(stateDir string, first map[string]string) error {
+	if err := os.MkdirAll(filepath.Dir(firstAppArmorPath(stateDir)), 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(first, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(firstAppArmorPath(stateDir), append(b, '\n'))
 }
