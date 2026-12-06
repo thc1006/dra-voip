@@ -30,14 +30,19 @@ import (
 
 const testCommit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// fakeHost is a lab host for tests. virsh acts on its domains and
-// networks, and every argv is recorded. fail makes an argv, joined by
-// spaces, fail before it acts; out gives it a fixed output.
+// fakeHost is a lab host for tests. virsh and the root commands act on its
+// domains, networks and tables, and every argv is recorded. fail makes an
+// argv, joined by spaces, fail before it acts; out gives it a fixed
+// output.
 type fakeHost struct {
 	t        *testing.T
 	mu       sync.Mutex
 	domains  map[string]*fakeDomain
 	networks map[string]*fakeNetwork
+	// tables are the lines of nft list tables but the lab table, which is
+	// loaded while labTable, its nft -s listing, is set.
+	tables   []string
+	labTable string
 	fail     map[string]error
 	out      map[string]string
 	calls    [][]string
@@ -105,6 +110,19 @@ func (n *fakeNetwork) xml(name string) string {
 		name, n.uuid, meta, n.bridge)
 }
 
+// labListing is a listing of the lab table without counters.
+const labListing = `table bridge dravoip_lab {
+	chain pre {
+		type filter hook prerouting priority 0; policy accept;
+		iifname "lm-ua-1" ether type 0x88b5 counter comment "dravoip:probe"
+	}
+
+	chain post {
+		type filter hook postrouting priority 0; policy accept;
+	}
+}
+`
+
 func (h *fakeHost) exec(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -116,11 +134,32 @@ func (h *fakeHost) exec(_ context.Context, argv []string, _ []byte) ([]byte, []b
 	if out, ok := h.out[key]; ok {
 		return []byte(out), nil, nil
 	}
+	if cmd, ok := strings.CutPrefix(key, "sudo -n -- "); ok {
+		return h.sudo(cmd)
+	}
 	if virsh, ok := strings.CutPrefix(key, "env LC_ALL=C virsh -c qemu:///system "); ok {
 		return h.virsh(strings.Fields(virsh))
 	}
 	h.t.Errorf("fake host cannot run %q", argv)
 	return nil, nil, &lab.ExitError{Code: 127}
+}
+
+func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
+	switch cmd {
+	case "nft list tables":
+		t := slices.Clone(h.tables)
+		if h.labTable != "" {
+			t = append(t, "table bridge dravoip_lab")
+		}
+		return []byte(strings.Join(t, "\n") + "\n"), nil, nil
+	case "nft -s list table bridge dravoip_lab":
+		if h.labTable == "" {
+			return nil, nil, &lab.ExitError{Code: 1, Stderr: "Error: No such file or directory"}
+		}
+		return []byte(h.labTable), nil, nil
+	}
+	h.t.Errorf("fake sudo cannot run %q", cmd)
+	return nil, nil, &lab.ExitError{Code: 1}
 }
 
 func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
@@ -175,6 +214,9 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 	return nil, nil, &lab.ExitError{Code: 1}
 }
 
+// sudoKey is the key of a root argv in fail and out.
+func sudoKey(argv ...string) string { return "sudo -n -- " + strings.Join(argv, " ") }
+
 // virshKey is the key of a virsh argv in fail and out.
 func virshKey(args ...string) string {
 	return "env LC_ALL=C virsh -c qemu:///system " + strings.Join(args, " ")
@@ -196,5 +238,5 @@ func (h *fakeHost) changing() []string {
 
 var readOnly = []string{
 	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
-	virshKey("net-list "), virshKey("net-dumpxml "),
+	virshKey("net-list "), virshKey("net-dumpxml "), sudoKey("nft list tables"), sudoKey("nft -s list "),
 }

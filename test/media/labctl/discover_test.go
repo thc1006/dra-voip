@@ -17,6 +17,8 @@ limitations under the License.
 package labctl
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"testing"
@@ -254,6 +256,11 @@ func TestDiscoverDomainWithMonitorLeftover(t *testing.T) {
 	}
 }
 
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
 func discoverOf(t *testing.T, h *fakeHost) (Found, error) {
 	t.Helper()
 	return Discover(t.Context(), h.env())
@@ -263,11 +270,12 @@ func TestDiscoverEmpty(t *testing.T) {
 	h := newFakeHost(t)
 	h.domains["other-vm"] = &fakeDomain{uuid: "11111111-2222-3333-4444-555555555555", state: "running", persistent: true}
 	h.networks["default"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "virbr0"}
+	h.tables = []string{"table inet filter", "table ip libvirt_network"}
 	f, err := discoverOf(t, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Domains)+len(f.Networks)+len(f.Unknown) != 0 {
+	if len(f.Domains)+len(f.Networks)+len(f.Unknown) != 0 || f.Table.Present {
 		t.Errorf("found %+v", f)
 	}
 }
@@ -277,6 +285,7 @@ func TestDiscoverLab(t *testing.T) {
 	h.labDomains(testBuild)
 	h.labNetworks(testBuild)
 	h.networks["default"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "virbr0"}
+	h.labTable = labListing
 	f, err := discoverOf(t, h)
 	if err != nil {
 		t.Fatal(err)
@@ -290,6 +299,9 @@ func TestDiscoverLab(t *testing.T) {
 	}
 	if len(f.Networks) != len(want) || !slices.Contains(f.Networks, want[0]) || !slices.Contains(f.Networks, want[1]) {
 		t.Errorf("networks %+v, want %+v", f.Networks, want)
+	}
+	if !f.Table.Present || f.Table.StatelessSHA256 != sha256Hex(labListing) {
+		t.Errorf("table %+v", f.Table)
 	}
 }
 
@@ -359,6 +371,33 @@ func TestDiscoverNetworkUnknown(t *testing.T) {
 		}
 		if len(f.Networks) != 1 || len(f.Unknown) != 1 || !strings.Contains(f.Unknown[0], lab.MgmtNetwork) {
 			t.Errorf("%s: networks %+v, unknown %q", name, f.Networks, f.Unknown)
+		}
+	}
+}
+
+func TestDiscoverTableUnknown(t *testing.T) {
+	for name, setup := range map[string]func(h *fakeHost){
+		"list fails": func(h *fakeHost) {
+			h.fail[sudoKey("nft", "list", "tables")] = &lab.ExitError{Code: 1, Stderr: "netlink: Error"}
+		},
+		"sudo refused": func(h *fakeHost) {
+			h.fail[sudoKey("nft", "list", "tables")] = &lab.ExitError{Code: 1, Stderr: "sudo: a password is required"}
+		},
+		"other format": func(h *fakeHost) { h.out[sudoKey("nft", "list", "tables")] = "table bridge\n" },
+		"listing fails": func(h *fakeHost) {
+			h.labTable = labListing
+			h.fail[sudoKey("nft", "-s", "list", "table", "bridge", "dravoip_lab")] = &lab.ExitError{Code: 1}
+		},
+	} {
+		h := newFakeHost(t)
+		h.tables = []string{"table inet filter"}
+		setup(h)
+		f, err := discoverOf(t, h)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if f.Table.Present || len(f.Unknown) != 1 {
+			t.Errorf("%s: table %+v, unknown %q", name, f.Table, f.Unknown)
 		}
 	}
 }

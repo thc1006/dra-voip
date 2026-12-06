@@ -18,6 +18,8 @@ package labctl
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -81,6 +83,7 @@ func (e Env) virshList(ctx context.Context, args ...string) ([]string, error) {
 type Found struct {
 	Domains  []FoundDomain
 	Networks []FoundNetwork
+	Table    FoundTable
 	Unknown  []string
 	// others are the domains without the lab prefix.
 	others []string
@@ -188,16 +191,42 @@ type FoundNetwork struct {
 	MetaErr            string
 }
 
+// FoundTable is table bridge dravoip_lab: whether it is loaded and the
+// SHA-256 of its listing without counters.
+type FoundTable struct {
+	Present         bool
+	StatelessSHA256 string
+	// listing is what was hashed, for Classify.
+	listing []byte
+}
+
+// labTable is the lab table as nft list tables prints it.
+const labTable = "table bridge dravoip_lab"
+
 // Discover finds what of the lab is on the host, reading only. It returns
 // an error when a lab name is used by something else, once every check
 // has run, so that each reason shows at once.
 func Discover(ctx context.Context, e Env) (Found, error) {
 	var f Found
 	err := errors.Join(discoverDomains(ctx, e, &f), discoverNetworks(ctx, e, &f))
+	discoverTable(ctx, e, &f)
 	if err != nil {
 		return Found{}, err
 	}
 	return f, nil
+}
+
+// sudo runs argv as root if the root allowlist has it.
+func (e Env) sudo(ctx context.Context, argv ...string) ([]byte, error) {
+	c, err := lab.Sudo(lab.SudoCall{Argv: argv}, e.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := e.Exec(ctx, c.Argv, c.Stdin)
+	if err != nil {
+		return nil, fmt.Errorf("sudo %s: %w", strings.Join(argv, " "), err)
+	}
+	return out, nil
 }
 
 type networkXML struct {
@@ -261,4 +290,43 @@ func discoverNetworks(ctx context.Context, e Env, f *Found) error {
 		f.Networks = append(f.Networks, n)
 	}
 	return errors.Join(refuse...)
+}
+
+// discoverTable records whether the lab table is loaded. A failed or
+// unreadable listing makes it unknown, never absent.
+func discoverTable(ctx context.Context, e Env, f *Found) {
+	out, err := e.sudo(ctx, "nft", "list", "tables")
+	if err != nil {
+		f.Unknown = append(f.Unknown, err.Error())
+		return
+	}
+	tables, err := tableLines(out)
+	if err != nil {
+		f.Unknown = append(f.Unknown, err.Error())
+		return
+	}
+	if !slices.Contains(tables, labTable) {
+		return
+	}
+	if out, err = e.sudo(ctx, "nft", "-s", "list", "table", "bridge", "dravoip_lab"); err != nil {
+		f.Unknown = append(f.Unknown, err.Error())
+		return
+	}
+	sum := sha256.Sum256(out)
+	f.Table = FoundTable{Present: true, StatelessSHA256: hex.EncodeToString(sum[:]), listing: out}
+}
+
+// tableLines reads nft list tables, one table <family> <name> per line.
+func tableLines(out []byte) ([]string, error) {
+	var tables []string
+	for l := range strings.Lines(string(out)) {
+		if l = strings.TrimSuffix(l, "\n"); l == "" {
+			continue
+		}
+		if f := strings.Fields(l); len(f) != 3 || f[0] != "table" || l != strings.Join(f, " ") {
+			return nil, fmt.Errorf("nft list tables printed %q, not table <family> <name>", l)
+		}
+		tables = append(tables, l)
+	}
+	return tables, nil
 }
