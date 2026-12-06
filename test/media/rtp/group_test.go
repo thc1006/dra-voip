@@ -115,7 +115,7 @@ func TestGroupSplitsInterfaces(t *testing.T) {
 	checkDuplicates(t, legs[0].Packets, 50)
 }
 
-// A later check keeps only the negotiated payload type.
+// Each packet keeps its own payload type, without the marker bit.
 func TestGroupPayloadType(t *testing.T) {
 	var udps []capture.UDP
 	for i, b1 := range []byte{0, 8, 0x80 | 8} { // the last with the marker bit
