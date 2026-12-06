@@ -27,12 +27,27 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // DownOptions chooses what Down removes. Build empty is the build current
 // or pending names.
 type DownOptions struct {
 	Build string
+}
+
+// Down removes the lab build that current or pending names: its domains,
+// networks, table and files, then the build's keys, seeds and tokens and
+// its pointer, and checks the residue. It changes nothing unless every
+// lab resource on the host is proven the build's and nothing else uses
+// them.
+func Down(ctx context.Context, e Env, o DownOptions) (lab.ResidueSummary, error) {
+	t, err := prepareDown(ctx, e, o)
+	if err != nil {
+		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+	}
+	return t.run(ctx)
 }
 
 // teardown is what lab teardown proved its own before changing anything.
@@ -284,4 +299,71 @@ func (t *teardown) removeFiles(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// run is the part of Down that changes the host.
+func (t *teardown) run(ctx context.Context) (lab.ResidueSummary, error) {
+	err := t.saveSerialLogs(ctx)
+	for _, step := range []func(context.Context) error{t.stopDomains, t.removeNetworks, t.removeTable, t.removeFiles} {
+		if err != nil {
+			break
+		}
+		err = step(ctx)
+	}
+	if err != nil {
+		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+	}
+	return t.finish(ctx)
+}
+
+// finish checks that no lab resource is left by fixed name or record,
+// checks the residue, and only then removes the build's keys, seeds and
+// tokens and its pointer.
+func (t *teardown) finish(ctx context.Context) (lab.ResidueSummary, error) {
+	here, err := present(ctx, t.e, expected(t.e.Lab, t.s))
+	if err != nil {
+		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+	}
+	if len(here) > 0 {
+		return lab.ResidueSummary{}, fmt.Errorf("lab down: still on the host: %v", here)
+	}
+	base, err := loadBaseline(t.e.StateDir, t.a)
+	if err != nil {
+		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+	}
+	r, err := GatherResidue(ctx, t.e, base)
+	if err != nil {
+		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+	}
+	if t.a == nil {
+		_, sum, err := summarize("", r)
+		if err == nil && len(r.Violations) > 0 {
+			err = fmt.Errorf("lab down: residue without a build: %s", strings.Join(r.Violations, "; "))
+		}
+		return sum, err
+	}
+	id := t.a.StateFile.BuildID
+	_, sum, err := summarize(id, r)
+	if err != nil {
+		return sum, err
+	}
+	if len(r.Violations) > 0 {
+		return sum, fmt.Errorf("lab down: %d residue violations, see %s", len(r.Violations),
+			filepath.Join(t.e.EvidenceDir, "lab-build", id, "residue.json"))
+	}
+	dir := t.a.dir()
+	for _, p := range []string{"ssh", "seed", "kubeadm", "kubeconfig", "work"} {
+		if err := os.RemoveAll(filepath.Join(dir, p)); err != nil {
+			return sum, err
+		}
+	}
+	for _, name := range []string{pendingName, currentName} {
+		p := filepath.Join(t.e.StateDir, name)
+		if b, err := os.ReadFile(p); err == nil && string(b) == id+"\n" {
+			if err := os.Remove(p); err != nil {
+				return sum, err
+			}
+		}
+	}
+	return sum, syncDir(t.e.StateDir)
 }

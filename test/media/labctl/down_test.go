@@ -17,6 +17,8 @@ limitations under the License.
 package labctl
 
 import (
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -72,8 +74,8 @@ func TestDownZeroWritesBeforeOwnership(t *testing.T) {
 			h, e := labHost(t, true, nil)
 			spoil(h, e)
 			before, evBefore := tree(t, e.StateDir), tree(t, e.EvidenceDir)
-			if _, err := prepareDown(t.Context(), e, DownOptions{}); err == nil {
-				t.Fatal("teardown was not refused")
+			if _, err := Down(t.Context(), e, DownOptions{}); err == nil {
+				t.Fatal("Down did not refuse")
 			}
 			if c := h.changing(); len(c) != 0 {
 				t.Errorf("changing calls %q", c)
@@ -298,6 +300,132 @@ func TestDownNetworks(t *testing.T) {
 	}
 }
 
+// secrets adds the local files of a build that down must remove.
+func secrets(t *testing.T, e Env, build string) {
+	t.Helper()
+	dir := filepath.Join(e.StateDir, "builds", build)
+	for _, p := range []string{"ssh/id_ed25519", "seed/cp/user-data", "kubeadm/init.json", "work/cp.qcow2", "kubeconfig", "build.json"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// downClean runs Down and checks that nothing of the lab is left.
+func downClean(t *testing.T, h *fakeHost, e Env) lab.ResidueSummary {
+	t.Helper()
+	sum, err := Down(t.Context(), e, DownOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Discover(t.Context(), e)
+	if err != nil || len(f.Domains)+len(f.Networks)+len(f.Files)+len(f.Unknown) != 0 || f.Table.Present {
+		t.Errorf("after Down: %+v %v", f, err)
+	}
+	if s := load(t, e.StateDir); s.Current != nil || s.Pending != nil {
+		t.Error("a pointer is left")
+	}
+	return sum
+}
+
+func TestDownOrder(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	sum := downClean(t, h, e)
+	if len(sum.Violations) != 0 || sum.BuildID != testBuild {
+		t.Errorf("summary %+v", sum)
+	}
+	var steps []string
+	for _, c := range h.changing() {
+		f := strings.Fields(strings.TrimPrefix(strings.TrimPrefix(c, "env LC_ALL=C virsh -c qemu:///system "), "sudo -n -- "))
+		steps = append(steps, f[0])
+	}
+	want := []string{"destroy", "destroy", "destroy", "destroy", "destroy",
+		"undefine", "undefine", "undefine", "undefine", "undefine", "net-destroy", "net-destroy", "net-undefine", "net-undefine", "nft"}
+	for range 18 {
+		want = append(want, "rm")
+	}
+	want = append(want, "rmdir", "rmdir")
+	if !slices.Equal(steps, want) {
+		t.Errorf("steps %q, want %q", steps, want)
+	}
+	// Serial logs are saved before anything stops.
+	if cat := h.indexOf(sudoKey("cat", "--", lab.SerialPath("cp"))); cat < 0 || cat > h.indexOf(virshKey("destroy")) {
+		t.Errorf("cp's serial log read at %d", cat)
+	}
+	serial := filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial")
+	for _, name := range []string{"cp.log", "cp.log.0", "ua-2.log"} {
+		if _, err := os.Stat(filepath.Join(serial, name)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestDownRemovesSecrets(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	secrets(t, e, testBuild)
+	downClean(t, h, e)
+	dir := filepath.Join(e.StateDir, "builds", testBuild)
+	for _, p := range []string{"ssh", "seed", "kubeadm", "kubeconfig", "work"} {
+		if _, err := os.Lstat(filepath.Join(dir, p)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	for _, p := range []string{"state.json", "resources.json", "build.json", "host/tables-before-prereq.txt", "residue-full.json"} {
+		if _, err := os.Lstat(filepath.Join(dir, p)); err != nil {
+			t.Error(err)
+		}
+	}
+	var inv Inventory
+	if err := readJSON(filepath.Join(dir, "resources.json"), &inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range inv.Resources {
+		if r.Step != StepRemoved {
+			t.Errorf("%s %s is %s", r.Kind, r.Name, r.Step)
+		}
+	}
+}
+
+// A pointer that names another build by the end of teardown stays.
+func TestDownKeepsOtherPointer(t *testing.T) {
+	h, e := labHost(t, false, nil)
+	h.before[sudoKey("rmdir", "--", lab.ImageDir)] = func() {
+		if err := os.WriteFile(filepath.Join(e.StateDir, "current"), []byte(otherBuild+"\n"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := Down(t.Context(), e, DownOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(e.StateDir, "current")); err != nil || string(b) != otherBuild+"\n" {
+		t.Errorf("current holds %q %v, want %s", b, err, otherBuild)
+	}
+	if _, err := os.Lstat(filepath.Join(e.StateDir, "pending")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("pending: %v, want none", err)
+	}
+}
+
+// A lab domain back on the host by the end keeps the keys and the pointer:
+// without them no later down could claim it.
+func TestDownChecksAllGoneAtEnd(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	secrets(t, e, testBuild)
+	h.before[sudoKey("rmdir", "--", lab.ImageDir)] = func() {
+		h.domains["dravoip-lab-cp"] = &fakeDomain{uuid: uuidOf("cp"), state: "running", persistent: true, xml: domainXML("cp", testBuild, "")}
+	}
+	if _, err := Down(t.Context(), e, DownOptions{}); err == nil || !strings.Contains(err.Error(), "dravoip-lab-cp") {
+		t.Fatalf("Down with cp back: %v", err)
+	}
+	for _, p := range []string{filepath.Join(e.StateDir, "builds", testBuild, "ssh"), filepath.Join(e.StateDir, "current")} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // A lab table changed after the proof stays.
 func TestDownTableChangedAfterProof(t *testing.T) {
 	h, e := labHost(t, true, nil)
@@ -319,6 +447,47 @@ func TestDownTableChangedAfterProof(t *testing.T) {
 	}
 	if h.labTable == "" || h.indexOf(sudoKey("nft", "delete")) >= 0 {
 		t.Error("the table that cannot be listed is gone")
+	}
+}
+
+func TestDownIdempotent(t *testing.T) {
+	h := cleanHost(t)
+	e := h.env()
+	before, evBefore := tree(t, e.StateDir), tree(t, e.EvidenceDir)
+	sum, err := Down(t.Context(), e, DownOptions{})
+	if err != nil || len(sum.Violations) != 0 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changing calls %q", c)
+	}
+	if !maps.Equal(before, tree(t, e.StateDir)) || !maps.Equal(evBefore, tree(t, e.EvidenceDir)) {
+		t.Error("a file was written without a build")
+	}
+}
+
+func TestDownReportsResidue(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	h.iptables = "-A FORWARD -i lab-mgmt -j ACCEPT\n"
+	_, err := Down(t.Context(), e, DownOptions{})
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(e.EvidenceDir, "lab-build", testBuild, "residue.json")) {
+		t.Fatalf("error %v does not point at the evidence", err)
+	}
+	if s := load(t, e.StateDir); s.Current == nil {
+		t.Error("current was removed")
+	}
+}
+
+func TestDownNeverTouches(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	h.networks["default"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "virbr0"}
+	downClean(t, h, e)
+	for _, c := range h.changing() {
+		for _, bad := range []string{"nftables", "libvirtd", "net-undefine default", "libvirt_network", "/etc/", "ip_forward", "sysctl"} {
+			if strings.Contains(c, bad) {
+				t.Errorf("call %q", c)
+			}
+		}
 	}
 }
 
