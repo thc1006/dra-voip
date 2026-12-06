@@ -18,7 +18,11 @@ package labctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -37,8 +41,8 @@ const tableName = "bridge dravoip_lab"
 
 // Classify decides which found resources belong to the builds of s. A
 // domain or network must carry the build in its metadata and be in that
-// build's inventory; files carry nothing, so the inventory alone
-// decides.
+// build's inventory; the table and files carry nothing, so the inventory
+// alone decides, with the table's listing as recorded when it was loaded.
 func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 	v := Verdict{Unknown: slices.Clone(f.Unknown)}
 	var builds []*Attempt
@@ -82,9 +86,8 @@ func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 			return detailIs(r, "uuid", n.UUID) && detailIs(r, "bridge", n.Bridge)
 		})
 	}
-	// A loaded lab table is never owned without checks of its listing.
 	if f.Table.Present {
-		v.Foreign = append(v.Foreign, "table "+tableName+" is loaded")
+		classifyTable(e, f.Table, builds, &v)
 	}
 	for _, ff := range f.Files {
 		kind, name := KindFile, ff.Path
@@ -138,4 +141,137 @@ func detailIs(r Resource, key, value string) bool {
 		return r.Step == StepIntent
 	}
 	return got == value
+}
+
+// classifyTable judges the lab table. A table recorded as created must
+// list as it did when loaded. One recorded only as intent, as when nft -f
+// took effect but its answer was lost, is the build's only if the host had
+// no lab table before the build and the listing is one the lab loads.
+func classifyTable(e Env, t FoundTable, builds []*Attempt, v *Verdict) {
+	for _, a := range builds {
+		r, ok := recordOf(a, KindTable, tableName)
+		if !ok {
+			continue
+		}
+		if r.Step == StepCreated {
+			if r.Detail["sha256"] != t.StatelessSHA256 {
+				v.Foreign = append(v.Foreign, fmt.Sprintf("table %s lists with SHA-256 %s, not %s as loaded", tableName, t.StatelessSHA256, r.Detail["sha256"]))
+				return
+			}
+			v.Owned = append(v.Owned, r)
+			return
+		}
+		before, err := os.ReadFile(filepath.Join(a.dir(), "host", "tables-before-prereq.txt"))
+		if err != nil {
+			v.Unknown = append(v.Unknown, fmt.Sprintf("table %s: baseline of build %s: %v", tableName, a.StateFile.BuildID, err))
+			return
+		}
+		tables, err := tableLines(before)
+		switch {
+		case err != nil:
+			v.Unknown = append(v.Unknown, fmt.Sprintf("table %s: baseline of build %s: %v", tableName, a.StateFile.BuildID, err))
+		case slices.Contains(tables, labTable):
+			v.Foreign = append(v.Foreign, fmt.Sprintf("table %s was there before build %s", tableName, a.StateFile.BuildID))
+		default:
+			if err := checkTableListing(string(t.listing), labTaps(e.Lab)); err != nil {
+				v.Foreign = append(v.Foreign, fmt.Sprintf("table %s is not one the lab loads: %v", tableName, err))
+			} else {
+				v.Owned = append(v.Owned, r)
+			}
+		}
+		return
+	}
+	v.Foreign = append(v.Foreign, fmt.Sprintf("table %s is in no inventory of %s", tableName, e.StateDir))
+}
+
+// labTaps are the taps the lab table may name: lm-<vm> of each VM.
+func labTaps(l lab.Lab) []string {
+	var taps []string
+	for _, vm := range l.Names() {
+		taps = append(taps, lab.MediaTap(vm))
+	}
+	return taps
+}
+
+// checkTableListing passes an nft listing of the lab table only if
+// LintTable does, it has exactly the chains pre, hooked to prerouting, and
+// post, hooked to postrouting, and pre holds the dravoip:probe rule.
+// LintTable alone passes an empty table or an extra chain.
+func checkTableListing(listing string, taps []string) error {
+	if err := lab.LintTable(listing, taps); err != nil {
+		return err
+	}
+	hooks := map[string]string{}
+	probe := map[string]bool{}
+	var chain string
+	depth := 0
+	for _, stmt := range nftStatements(listing) {
+		switch {
+		case stmt[0] == "{":
+			depth++
+		case stmt[0] == "}":
+			depth--
+		case depth == 1 && len(stmt) == 2 && stmt[0] == "chain":
+			chain = stmt[1]
+			hooks[chain] = ""
+		case depth == 2 && len(stmt) > 3 && slices.Equal(stmt[:3], []string{"type", "filter", "hook"}):
+			hooks[chain] = stmt[3]
+		case depth == 2 && slices.Contains(stmt, `"dravoip:probe"`):
+			probe[chain] = true
+		}
+	}
+	if want := map[string]string{"pre": "prerouting", "post": "postrouting"}; !maps.Equal(hooks, want) {
+		return fmt.Errorf("chains and hooks %v, want %v", hooks, want)
+	}
+	if !probe["pre"] {
+		return errors.New(`chain pre has no comment "dravoip:probe" rule`)
+	}
+	return nil
+}
+
+// nftStatements splits nft text into statements of words, with { and }
+// statements of their own. Quoted strings stay whole, and # starts a
+// comment.
+func nftStatements(text string) [][]string {
+	var out [][]string
+	var cur []string
+	end := func() {
+		if len(cur) > 0 {
+			out = append(out, cur)
+			cur = nil
+		}
+	}
+	for i := 0; i < len(text); {
+		switch text[i] {
+		case '"':
+			j := strings.IndexByte(text[i+1:], '"') + i + 2
+			if j < i+2 {
+				j = len(text)
+			}
+			cur = append(cur, text[i:j])
+			i = j
+		case '#':
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+		case '{', '}':
+			end()
+			out = append(out, []string{text[i : i+1]})
+			i++
+		case ';', '\n':
+			end()
+			i++
+		case ' ', '\t', '\r':
+			i++
+		default:
+			j := i
+			for j < len(text) && !strings.ContainsRune(" \t\r\n{};\"#", rune(text[j])) {
+				j++
+			}
+			cur = append(cur, text[i:j])
+			i = j
+		}
+	}
+	end()
+	return out
 }
