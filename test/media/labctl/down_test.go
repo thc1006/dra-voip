@@ -298,6 +298,30 @@ func TestDownNetworks(t *testing.T) {
 	}
 }
 
+// A lab table changed after the proof stays.
+func TestDownTableChangedAfterProof(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	td := prepared(t, e)
+	h.labTable = strings.Replace(labListing, "\tchain post {", "\tchain someone {\n\t\ttype filter hook prerouting priority 0; policy accept;\n\t}\n\tchain post {", 1)
+	if err := td.removeTable(t.Context()); err == nil {
+		t.Error("a changed table was deleted")
+	}
+	if h.labTable == "" || h.indexOf(sudoKey("nft", "delete")) >= 0 {
+		t.Error("the changed table is gone")
+	}
+
+	// A table that cannot be listed again is not known to be the lab's.
+	h, e = labHost(t, true, nil)
+	td = prepared(t, e)
+	h.fail[sudoKey("nft", "-s", "list", "table", "bridge", "dravoip_lab")] = &lab.ExitError{Code: 1}
+	if err := td.removeTable(t.Context()); err == nil {
+		t.Error("a table that cannot be listed was deleted")
+	}
+	if h.labTable == "" || h.indexOf(sudoKey("nft", "delete")) >= 0 {
+		t.Error("the table that cannot be listed is gone")
+	}
+}
+
 func TestDownSavesSerialLogs(t *testing.T) {
 	h, e := labHost(t, true, nil)
 	delete(h.files, lab.SerialPath("ua-1")) // ua-1 never started
@@ -320,5 +344,82 @@ func TestDownSavesSerialLogs(t *testing.T) {
 	h.fail[sudoKey("cat", "--", lab.SerialPath("worker-a"))] = &lab.ExitError{Code: 1}
 	if err := td.saveSerialLogs(t.Context()); err == nil {
 		t.Error("a serial log that cannot be read was skipped")
+	}
+}
+
+// removedSteps returns the inventory step of each resource of kind.
+func removedSteps(t *testing.T, e Env, kind string) map[string]string {
+	t.Helper()
+	steps := map[string]string{}
+	for _, r := range load(t, e.StateDir).Current.Inventory.Resources {
+		if r.Kind == kind {
+			steps[r.Name] = r.Step
+		}
+	}
+	return steps
+}
+
+func TestDownRemoveTable(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	if err := prepared(t, e).removeTable(t.Context()); err != nil || h.labTable != "" {
+		t.Fatalf("table %q left: %v", h.labTable, err)
+	}
+	if s := removedSteps(t, e, KindTable); s[tableName] != StepRemoved {
+		t.Errorf("table steps %v", s)
+	}
+
+	// A delete that answers 0 and leaves the table is caught by the list
+	// after it, and the table is not recorded removed.
+	h, e = labHost(t, true, nil)
+	h.noop[sudoKey("nft", "delete", "table", "bridge", "dravoip_lab")] = true
+	if err := prepared(t, e).removeTable(t.Context()); err == nil || !strings.Contains(err.Error(), "still loaded") {
+		t.Errorf("table still loaded: %v", err)
+	}
+	if s := removedSteps(t, e, KindTable); s[tableName] == StepRemoved {
+		t.Errorf("table steps %v", s)
+	}
+}
+
+func TestDownRemoveFiles(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	if err := prepared(t, e).removeFiles(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.files) != 0 {
+		t.Errorf("left %v", slices.Collect(maps.Keys(h.files)))
+	}
+	// Every rm comes before the rmdir of the boot directory, and that
+	// before the rmdir of the image directory.
+	var rmdirs []string
+	for i, c := range h.changing() {
+		if p, ok := strings.CutPrefix(c, sudoKey("rmdir", "--")+" "); ok {
+			rmdirs = append(rmdirs, p)
+		} else if len(rmdirs) > 0 {
+			t.Errorf("call %d %q after an rmdir", i, c)
+		}
+	}
+	if len(rmdirs) != 2 || rmdirs[1] != lab.ImageDir {
+		t.Errorf("rmdir of %q, want the boot directory, then %s", rmdirs, lab.ImageDir)
+	}
+	for _, kind := range []string{KindFile, KindDir} {
+		for name, step := range removedSteps(t, e, kind) {
+			if step != StepRemoved {
+				t.Errorf("%s %s is %s", kind, name, step)
+			}
+		}
+	}
+
+	// An rm that answers 0 and leaves the file stops before any rmdir,
+	// and the file is not recorded removed.
+	h, e = labHost(t, true, nil)
+	h.noop[sudoKey("rm", "-f", "--", lab.DiskPath("cp"))] = true
+	if err := prepared(t, e).removeFiles(t.Context()); err == nil || !strings.Contains(err.Error(), lab.DiskPath("cp")) {
+		t.Errorf("cp's disk still there: %v", err)
+	}
+	if h.indexOf(sudoKey("rmdir")) >= 0 {
+		t.Errorf("rmdir with cp's disk still there: %q", h.changing())
+	}
+	if s := removedSteps(t, e, KindFile); s[lab.DiskPath("cp")] == StepRemoved {
+		t.Errorf("cp's disk is %s", s[lab.DiskPath("cp")])
 	}
 }

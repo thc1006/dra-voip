@@ -275,6 +275,9 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 		return []byte(h.iptables), nil, nil
 	case "cat -- /sys/kernel/security/apparmor/profiles":
 		return []byte(h.profiles), nil, nil
+	case "nft delete table bridge dravoip_lab":
+		h.labTable = ""
+		return nil, nil, nil
 	case "nft -s list table bridge dravoip_lab":
 		if h.labTable == "" {
 			return nil, nil, &lab.ExitError{Code: 1, Stderr: "Error: No such file or directory"}
@@ -286,6 +289,22 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 	}
 	if p, ok := strings.CutPrefix(cmd, "cat -- "+lab.ImageDir+"/"); ok {
 		return []byte("serial of " + p + "\n"), nil, nil
+	}
+	if p, ok := strings.CutPrefix(cmd, "rm -f -- "); ok {
+		if h.files[p].mode.IsDir() {
+			return nil, nil, &lab.ExitError{Code: 1, Stderr: "rm: cannot remove: Is a directory"}
+		}
+		delete(h.files, p)
+		return nil, nil, nil
+	}
+	if p, ok := strings.CutPrefix(cmd, "rmdir -- "); ok {
+		for q := range h.files {
+			if filepath.Dir(q) == p {
+				return nil, nil, &lab.ExitError{Code: 1, Stderr: "rmdir: failed to remove: Directory not empty"}
+			}
+		}
+		delete(h.files, p)
+		return nil, nil, nil
 	}
 	if dir, ok := strings.CutPrefix(cmd, "ls -1A -- "); ok {
 		if !h.files[dir].mode.IsDir() {

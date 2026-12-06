@@ -18,8 +18,11 @@ package labctl
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -222,6 +225,62 @@ func (t *teardown) saveSerialLogs(ctx context.Context) error {
 		}
 		if err != nil {
 			return fmt.Errorf("saving the serial log of %s: %w", vm, err)
+		}
+	}
+	return nil
+}
+
+// removeTable deletes the lab table, if it still lists as when it was
+// proven the lab's, and checks that nft no longer lists it.
+func (t *teardown) removeTable(ctx context.Context) error {
+	for _, r := range t.owned(KindTable) {
+		out, err := t.e.sudo(ctx, "nft", "-s", "list", "table", "bridge", "dravoip_lab")
+		if err != nil {
+			return err
+		}
+		if sum := sha256.Sum256(out); hex.EncodeToString(sum[:]) != t.f.Table.StatelessSHA256 {
+			return fmt.Errorf("%s changed since it was proven the lab's", labTable)
+		}
+		if _, err := t.e.sudo(ctx, "nft", "delete", "table", "bridge", "dravoip_lab"); err != nil {
+			return err
+		}
+		if out, err = t.e.sudo(ctx, "nft", "list", "tables"); err != nil {
+			return err
+		}
+		tables, err := tableLines(out)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(tables, labTable) {
+			return fmt.Errorf("%s is still loaded", labTable)
+		}
+		if err := t.removed(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeFiles deletes the lab files, then the boot directory and the image
+// directory, each checked gone with the operator's own Lstat.
+func (t *teardown) removeFiles(ctx context.Context) error {
+	// The boot directory, the longer name, goes before the image directory.
+	dirs := t.owned(KindDir)
+	slices.SortFunc(dirs, func(a, b Resource) int { return len(b.Name) - len(a.Name) })
+	files := t.owned(KindFile)
+	for _, r := range slices.Concat(files, dirs) {
+		argv := []string{"rm", "-f", "--", r.Name}
+		if r.Kind == KindDir {
+			argv = []string{"rmdir", "--", r.Name}
+		}
+		if _, err := t.e.sudo(ctx, argv...); err != nil {
+			return err
+		}
+		if _, err := lstat(r.Name); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s is still there after %s: %v", r.Name, argv[0], err)
+		}
+		if err := t.removed(r); err != nil {
+			return err
 		}
 	}
 	return nil
