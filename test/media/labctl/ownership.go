@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -46,7 +47,8 @@ const tableName = "bridge dravoip_lab"
 // domain or network must carry the build in its metadata and be in that
 // build's inventory; the table and files carry nothing, so the inventory
 // alone decides, with the table's listing as recorded when it was loaded.
-// Other domains that use lab resources are Consumers.
+// Other domains that use lab resources are Consumers. It fails if the
+// host holds a lab resource, by fixed name or inventory, that f lacks.
 func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 	v := Verdict{Unknown: slices.Clone(f.Unknown)}
 	var builds []*Attempt
@@ -110,6 +112,13 @@ func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 		v.Owned = append(v.Owned, r)
 	}
 	classifyConsumers(ctx, e, f.others, &v)
+	here, err := present(ctx, e, expected(e.Lab, s))
+	if err != nil {
+		return Verdict{}, err
+	}
+	if m := missed(f, here); len(m) > 0 {
+		return Verdict{}, fmt.Errorf("on the host, yet not found: %s", strings.Join(m, ", "))
+	}
 	return v, nil
 }
 
@@ -348,4 +357,102 @@ func classifyConsumers(ctx context.Context, e Env, others []string, v *Verdict) 
 			}
 		}
 	}
+}
+
+// expected returns every lab resource that may be on the host: the fixed
+// names of l and whatever the inventories of s record. It does not use
+// Discover, so what Discover misses is still looked for.
+func expected(l lab.Lab, s State) []Resource {
+	var rs []Resource
+	add := func(kind, name string) {
+		if !slices.ContainsFunc(rs, func(r Resource) bool { return r.Kind == kind && r.Name == name }) {
+			rs = append(rs, Resource{Kind: kind, Name: name})
+		}
+	}
+	for _, vm := range l.Names() {
+		add(KindDomain, lab.DomainName(vm))
+		for _, p := range []string{lab.DiskPath(vm), lab.SeedPath(vm), lab.SerialPath(vm)} {
+			add(KindFile, p)
+		}
+	}
+	for _, n := range l.Networks() {
+		add(KindNetwork, n.Name)
+	}
+	add(KindTable, tableName)
+	add(KindDir, lab.ImageDir)
+	add(KindDir, lab.ImageDir+"/boot")
+	for _, a := range []*Attempt{s.Current, s.Pending} {
+		if a != nil {
+			for _, r := range a.Inventory.Resources {
+				add(r.Kind, r.Name)
+			}
+		}
+	}
+	return rs
+}
+
+// present asks the host directly which of rs are there. A failed query is
+// an error, never absent.
+func present(ctx context.Context, e Env, rs []Resource) ([]Resource, error) {
+	domains, err := e.virshList(ctx, "list", "--all", "--name")
+	if err != nil {
+		return nil, err
+	}
+	networks, err := e.virshList(ctx, "net-list", "--all", "--name")
+	if err != nil {
+		return nil, err
+	}
+	out, err := e.sudo(ctx, "nft", "list", "tables")
+	if err != nil {
+		return nil, err
+	}
+	tables, err := tableLines(out)
+	if err != nil {
+		return nil, err
+	}
+	var here []Resource
+	for _, r := range rs {
+		var there bool
+		switch r.Kind {
+		case KindDomain:
+			there = slices.Contains(domains, r.Name)
+		case KindNetwork:
+			there = slices.Contains(networks, r.Name)
+		case KindTable:
+			there = slices.Contains(tables, "table "+r.Name)
+		default:
+			_, err := lstat(r.Name)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			there = err == nil
+		}
+		if there {
+			here = append(here, r)
+		}
+	}
+	return here, nil
+}
+
+// missed returns the resources of here that f neither found nor left
+// unknown.
+func missed(f Found, here []Resource) []string {
+	var out []string
+	for _, r := range here {
+		var found bool
+		switch r.Kind {
+		case KindDomain:
+			found = slices.ContainsFunc(f.Domains, func(d FoundDomain) bool { return d.Name == r.Name })
+		case KindNetwork:
+			found = slices.ContainsFunc(f.Networks, func(n FoundNetwork) bool { return n.Name == r.Name })
+		case KindTable:
+			found = f.Table.Present
+		default:
+			found = slices.ContainsFunc(f.Files, func(ff FoundFile) bool { return ff.Path == r.Name })
+		}
+		if !found && !slices.ContainsFunc(f.Unknown, func(u string) bool { return strings.Contains(u, r.Name) }) {
+			out = append(out, r.Kind+" "+r.Name)
+		}
+	}
+	return out
 }

@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -443,5 +444,44 @@ func TestConsumerOutputNotStored(t *testing.T) {
 				t.Errorf("%s holds other-vm", p)
 			}
 		}
+	}
+}
+
+func TestExpectedSetIsIndependent(t *testing.T) {
+	if n := len(expected(lab.G0b(), State{})); n != 25 {
+		t.Errorf("%d resources expected without a build, want 5 domains, 2 networks, the table, 2 directories and 15 files", n)
+	}
+	_, e := labHost(t, true, nil)
+	s, err := LoadState(e.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Discover(t.Context(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Discover missing what is there must not read as nothing there.
+	for name, miss := range map[string]func(f *Found){
+		"all":        func(f *Found) { *f = Found{} },
+		"one domain": func(f *Found) { f.Domains = f.Domains[1:] },
+		"a network":  func(f *Found) { f.Networks = f.Networks[:1] },
+		"the table":  func(f *Found) { f.Table = FoundTable{} },
+		"a file":     func(f *Found) { f.Files = f.Files[:len(f.Files)-1] },
+	} {
+		g := f
+		miss(&g)
+		if _, err := Classify(t.Context(), e, g, s); err == nil {
+			t.Errorf("%s missing from Found, and Classify passed", name)
+		}
+	}
+
+	// A lab file whose Lstat fails may be there: that is no clean host.
+	h, e := labHost(t, true, nil)
+	h.lstatErr[lab.DiskPath("cp")] = syscall.EACCES
+	if f, err = Discover(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Classify(t.Context(), e, f, load(t, e.StateDir)); err == nil {
+		t.Error("an unreadable lab file was taken as absent")
 	}
 }
