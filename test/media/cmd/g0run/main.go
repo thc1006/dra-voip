@@ -29,7 +29,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -77,7 +76,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	// Only a directory this run claimed is analyzed; a failed run too, for
 	// clues.
-	if b, err := os.ReadFile(filepath.Join(dir, g0a.RunIDFile)); err != nil || strings.TrimSpace(string(b)) != runID {
+	if !g0a.Claimed(dir, runID) {
 		return 1
 	}
 	checks := analyze(dir, t, c)

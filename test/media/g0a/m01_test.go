@@ -268,6 +268,33 @@ func TestRunM01UAExit(t *testing.T) {
 	}
 }
 
+// A failed run leaves something to analyze only once it claimed its
+// directory.
+func TestRunM01Claimed(t *testing.T) {
+	missing := m01Host(t).on("image exists "+RTPengineImage, fixed("", exit(1)))
+	dir := runDir(t)
+	wantErr(t, runM01(t.Context(), m01Deps(t, missing), dir, "r1", m01), "is missing")
+	if Claimed(dir, "r1") {
+		t.Error("claimed after a failed check, before the run")
+	}
+
+	other := t.TempDir()
+	if err := claim(other, "r0"); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, runM01(t.Context(), m01Deps(t, m01Host(t)), other, "r1", m01), "not empty")
+	if Claimed(other, "r1") {
+		t.Error("claimed when another run had the directory")
+	}
+
+	failed := m01Host(t).on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
+	dir = runDir(t)
+	wantErr(t, runM01(t.Context(), m01Deps(t, failed), dir, "r1", m01), "137")
+	if !Claimed(dir, "r1") {
+		t.Error("not claimed after a run that started and failed")
+	}
+}
+
 func TestRunM01ByImageID(t *testing.T) {
 	// The tags are rebuilt once the run has resolved them: what runs is
 	// still the images resolved at the start.

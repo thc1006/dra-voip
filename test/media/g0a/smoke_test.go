@@ -62,6 +62,11 @@ func TestM01Smoke(t *testing.T) {
 	err = RunM01(ctx, rt, DefaultTcpdump(), dir, runID, c)
 	stop()
 	cancel()
+	// As in g0run, only a directory this run claimed is analyzed; a failed
+	// run too, for clues.
+	if !Claimed(dir, runID) {
+		t.Fatal(err)
+	}
 	if err != nil {
 		t.Error(err)
 	}
