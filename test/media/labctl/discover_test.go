@@ -176,3 +176,80 @@ func TestDiscoverIgnoresOtherTools(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverRefusesForeignBuild(t *testing.T) {
+	h := newFakeHost(t)
+	h.labDomains(testBuild)
+	h.domains["dravoip-lab-cp"].xml = domainXML("cp", "", "")
+	h.domains["dravoip-lab-worker-a"].xml = strings.Replace(domainXML("worker-a", testBuild, ""), lab.MetadataNS, "https://example.com/lab", 1)
+	h.domains["dravoip-lab-worker-b"].xml = domainXML("worker-b", otherBuild, "")
+	f, err := discoverDomainsOf(t, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range f.Domains {
+		switch d.Name {
+		case "dravoip-lab-cp", "dravoip-lab-worker-a":
+			if d.MetaErr == "" || d.Meta != (lab.LabMeta{}) {
+				t.Errorf("%s: meta %+v, error %q; want only an error", d.Name, d.Meta, d.MetaErr)
+			}
+		case "dravoip-lab-worker-b":
+			if d.Meta.Build != otherBuild || d.MetaErr != "" {
+				t.Errorf("%s: meta %+v, error %q; want build %s", d.Name, d.Meta, d.MetaErr, otherBuild)
+			}
+		default:
+			if d.Meta != (lab.LabMeta{VM: strings.TrimPrefix(d.Name, lab.DomainPrefix), Build: testBuild, Commit: testCommit}) {
+				t.Errorf("%s: meta %+v", d.Name, d.Meta)
+			}
+		}
+	}
+}
+
+func TestDiscoverQueryFailureIsUnknown(t *testing.T) {
+	for _, args := range [][]string{{"list", "--all", "--name"}, {"list", "--name"}, {"list", "--all", "--transient", "--name"}} {
+		h := newFakeHost(t)
+		h.labDomains(testBuild)
+		h.fail[virshKey(args...)] = &lab.ExitError{Code: 1, Stderr: "error: failed to connect to the hypervisor"}
+		if f, err := discoverDomainsOf(t, h); err == nil {
+			t.Errorf("virsh %q failed and gave %d domains", args, len(f.Domains))
+		}
+	}
+	for name, setup := range map[string]func(h *fakeHost){
+		"domuuid fails":  func(h *fakeHost) { h.fail[virshKey("domuuid", "dravoip-lab-cp")] = &lab.ExitError{Code: 1} },
+		"domstate fails": func(h *fakeHost) { h.fail[virshKey("domstate", "dravoip-lab-cp")] = &lab.ExitError{Code: 1} },
+		"dumpxml fails":  func(h *fakeHost) { h.fail[virshKey("dumpxml", "dravoip-lab-cp")] = &lab.ExitError{Code: 1} },
+		"dumpxml cut short": func(h *fakeHost) {
+			x := h.domains["dravoip-lab-cp"].xml
+			h.domains["dravoip-lab-cp"].xml = x[:len(x)/2]
+		},
+		"domuuid not a UUID": func(h *fakeHost) { h.domains["dravoip-lab-cp"].uuid = "d53e25a8" },
+	} {
+		h := newFakeHost(t)
+		h.labDomains(testBuild)
+		setup(h)
+		f, err := discoverDomainsOf(t, h)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(f.Unknown) != 1 || !strings.Contains(f.Unknown[0], "dravoip-lab-cp") {
+			t.Errorf("%s: unknown %q", name, f.Unknown)
+		}
+		if len(f.Domains) != 4 || f.Domains[0].Name == "dravoip-lab-cp" {
+			t.Errorf("%s: %d domains found, cp among them", name, len(f.Domains))
+		}
+	}
+}
+
+func TestDiscoverDomainWithMonitorLeftover(t *testing.T) {
+	h := newFakeHost(t)
+	h.labDomains(testBuild)
+	h.domains["dravoip-lab-cp"].xml = strings.Replace(domainXML("cp", testBuild, ""), "</metadata>",
+		`<mon:mon xmlns:mon="https://github.com/thc1006/dra-voip/monitor"><mon:run>r1</mon:run></mon:mon></metadata>`, 1)
+	f, err := discoverDomainsOf(t, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := f.Domains[0]; d.Meta.Build != testBuild || d.MetaErr != "" {
+		t.Errorf("cp with a monitor mark: meta %+v, error %q", d.Meta, d.MetaErr)
+	}
+}

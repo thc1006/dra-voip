@@ -95,8 +95,9 @@ var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 
 // discoverDomains adds the lab's domains to f. A lab name that is no VM of
 // e.Lab or that has another UUID is an error: the name is reserved for the
-// lab, and a domain under it is not the lab's to remove or to keep.
-// Domains of other names are only listed.
+// lab, and a domain under it is not the lab's to remove or to keep. The
+// build in each domain's metadata is recorded, not judged. Domains of
+// other names are only listed.
 func discoverDomains(ctx context.Context, e Env, f *Found) error {
 	all, err := e.virshList(ctx, "list", "--all", "--name")
 	if err != nil {
@@ -145,6 +146,19 @@ func discoverDomains(ctx context.Context, e Env, f *Found) error {
 			continue
 		}
 		d.State = strings.TrimSpace(string(out))
+		if out, err = e.virsh(ctx, "dumpxml", name); err != nil {
+			f.Unknown = append(f.Unknown, err.Error())
+			continue
+		}
+		// Metadata that is not the lab's is recorded for Classify; XML
+		// that cannot be read leaves the domain unknown.
+		d.Meta, err = lab.ParseLabMetadata(out)
+		if notLab, ok := errors.AsType[*lab.NotLabError](err); ok {
+			d.MetaErr = notLab.Reason
+		} else if err != nil {
+			f.Unknown = append(f.Unknown, fmt.Sprintf("virsh dumpxml %s: %v", name, err))
+			continue
+		}
 		byVM[vm] = d
 	}
 	// A lab domain must be in the full list; one only in the others may
