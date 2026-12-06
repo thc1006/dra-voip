@@ -28,7 +28,7 @@ import (
 
 const (
 	// Built by hack/build-images.sh.
-	PjsuaImage     = "localhost/dra-voip/pjsua:2.18"
+	PjsuaImage     = "localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f"
 	RTPengineImage = "localhost/dra-voip/rtpengine:mr26.0.1.30"
 	// ToneAmplitude is the test tone's peak; not a calibrated level.
 	ToneAmplitude = 8192

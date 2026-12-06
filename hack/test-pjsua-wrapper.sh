@@ -26,7 +26,7 @@
 set -o errexit -o nounset -o pipefail
 
 runtime=${CONTAINER_RUNTIME:-podman}
-image=${PJSUA_IMAGE:-localhost/dra-voip/pjsua:2.18}
+image=${PJSUA_IMAGE:-localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f}
 work=$(mktemp -d)
 ctr=
 keep=

@@ -31,7 +31,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
 all=(pjsua rtpengine nft-helper sipp)
-declare -A tags=([pjsua]=2.18 [rtpengine]=mr26.0.1.30 [nft-helper]=0.1 [sipp]=v3.8.0)
+declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [nft-helper]=0.1 [sipp]=v3.8.0)
 limits=(--memory=16g --memory-swap=16g)
 
 # apt_sources FILE prints the RUN step that writes the apt sources and retry

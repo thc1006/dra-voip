@@ -70,7 +70,7 @@ func TestStartArgs(t *testing.T) {
 		name: "ua",
 		spec: containers.Spec{
 			Name:    "dravoip-g0a-ua-a",
-			Image:   "localhost/dra-voip/pjsua:2.18",
+			Image:   "localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f",
 			Labels:  map[string]string{"io.dravoip.tool": "g0run", "io.dravoip.run": "r1"},
 			Network: "dravoip-g0a",
 			IP:      netip.MustParseAddr("10.77.10.21"),
@@ -82,7 +82,7 @@ func TestStartArgs(t *testing.T) {
 		want: "run -d --pull=never --name dravoip-g0a-ua-a --label io.dravoip.run=r1 --label io.dravoip.tool=g0run" + base +
 			" --network dravoip-g0a --ip 10.77.10.21 --userns=keep-id:uid=10001,gid=10001" +
 			" --tmpfs /run/pjsua:rw,size=256m,mode=1777 -v /x/ua-a/out:/out -v /x/ua-a/in:/in:ro" +
-			" localhost/dra-voip/pjsua:2.18 pjsua-wrapper /out --null-audio",
+			" localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f pjsua-wrapper /out --null-audio",
 	}, {
 		name: "no network",
 		spec: containers.Spec{Name: "dravoip-x", Image: "img", IP: netip.MustParseAddr("10.77.10.5"), Args: []string{"a"}},
