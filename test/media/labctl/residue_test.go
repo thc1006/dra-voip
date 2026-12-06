@@ -18,10 +18,12 @@ package labctl
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -118,9 +120,29 @@ func TestGatherResidueNoBuild(t *testing.T) {
 	if err != nil || !base.NoBuild || base.BuildID != "" || base.Tables != nil {
 		t.Fatalf("no build: %+v %v", base, err)
 	}
+	before, evBefore := tree(t, e.StateDir), tree(t, e.EvidenceDir)
 	r, err := GatherResidue(t.Context(), e, base)
 	if err != nil || len(r.Violations) != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "no lab build") }) {
 		t.Errorf("no build: violations %q, notes %q, %v", r.Violations, r.Notes, err)
+	}
+	if !maps.Equal(before, tree(t, e.StateDir)) || !maps.Equal(evBefore, tree(t, e.EvidenceDir)) {
+		t.Error("a file was written without a build")
+	}
+
+	// A build claimed by ID without its baseline is filed under that ID.
+	h.appArmor["libvirt-"+uuidOf("cp")] = profile("cp")
+	base.BuildID = testBuild
+	if _, err := GatherResidue(t.Context(), e, base); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(e.StateDir, "builds", testBuild, "residue-full.json"),
+		filepath.Join(e.EvidenceDir, "lab-build", testBuild, "residue.json")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(firstAppArmorPath(e.StateDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a profile was recorded late without a build: %v", err)
 	}
 }
 
@@ -294,5 +316,99 @@ func TestResidueNotesLibvirtRunState(t *testing.T) {
 	r, err = GatherResidue(t.Context(), h.env(), Baseline{NoBuild: true})
 	if err != nil || len(r.Violations) != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "are not known") }) {
 		t.Errorf("a failed listing: %q, notes %q, %v", r.Violations, r.Notes, err)
+	}
+}
+
+func TestResidueSummary(t *testing.T) {
+	for name, dirty := range map[string]bool{"clean": false, "dirty": true} {
+		h := cleanHost(t)
+		h.qemu["other-vm.xml"] = "f <domain/>"
+		if dirty {
+			h.labTable = labListing
+			h.profiles = "libvirt-" + uuidOf("cp") + " (enforce)\n"
+		}
+		e := h.env()
+		r, err := GatherResidue(t.Context(), e, Baseline{BuildID: testBuild, FirstAppArmor: map[string]string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "someone_else") }) ||
+			!slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "other-vm.xml") }) {
+			t.Fatalf("%s: notes %q lack the other table or file", name, r.Notes)
+		}
+		full, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "residue-full.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := os.ReadFile(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "residue.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, s, err := summarize(testBuild, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var onDisk lab.ResidueSummary
+		if err := decodeStrict(pub, &onDisk); err != nil || !reflect.DeepEqual(onDisk, s) {
+			t.Errorf("%s: residue.json %+v %v, want %+v", name, onDisk, err, s)
+		}
+		if s.FullSHA256 != sha256Hex(string(full)) || s.Notes != len(r.Notes) || s.BuildID != testBuild {
+			t.Errorf("%s: summary %+v", name, s)
+		}
+		want := []string{}
+		if dirty {
+			want = []string{"lab-table-present", "apparmor-profile-loaded"}
+		}
+		if !slices.Equal(s.Violations, want) {
+			t.Errorf("%s: violations %q, want %q", name, s.Violations, want)
+		}
+		for _, secret := range []string{"someone_else", "other-vm"} {
+			if strings.Contains(string(pub), secret) || strings.Contains(fmt.Sprint(s), secret) {
+				t.Errorf("%s: the summary names %s", name, secret)
+			}
+		}
+	}
+}
+
+func TestResidueCodes(t *testing.T) {
+	uuid := uuidOf("cp")
+	var violations []string
+	for _, r := range []lab.Residue{
+		lab.CheckNFTResidue(lab.NFTResidueInput{
+			Tables:        []string{"table bridge dravoip_lab", "table ip libvirt_network", "table ip6 libvirt_network", "table bridge"},
+			LibvirtTables: map[string][]byte{"ip6": []byte("table ip6 libvirt_network {\n}\n")},
+			LabNames:      []string{"lab-mgmt", "bad name"}, LabCIDRs: []netip.Prefix{netip.MustParsePrefix("10.78.0.0/24"), netip.MustParsePrefix("fd00::/64")},
+			IPTablesSave: "-A FORWARD -i lab-mgmt -j ACCEPT\n", IP6TablesSave: "-A FORWARD -o lab-mgmt -j ACCEPT\n",
+		}),
+		lab.CheckNFTResidue(lab.NFTResidueInput{ActiveNetworks: []string{"default"}, LabNames: []string{"lab-mgmt"},
+			LabCIDRs: []netip.Prefix{netip.MustParsePrefix("10.78.0.0/24")}, LibvirtTables: map[string][]byte{"ip": []byte("iifname lab-mgmt accept\n")}}),
+		lab.CheckNFTResidue(lab.NFTResidueInput{}),
+		lab.CheckEtcResidue(lab.EtcResidueInput{
+			AppArmorFiles:  map[string]string{"libvirt-" + uuid: strings.Repeat("a", 64), "libvirt-" + uuid + ".files": "x"},
+			LabUUIDs:       []string{uuid, uuidOf("ua-1"), uuidOf("ua-2"), "BAD"},
+			FirstSHA:       map[string]string{uuid: strings.Repeat("b", 64), uuidOf("ua-1"): strings.Repeat("c", 64), uuidOf("ua-2"): "short", "other": strings.Repeat("d", 64)},
+			LoadedProfiles: "libvirt-" + uuid + " (enforce)\n",
+			QemuFiles:      map[string]string{"dravoip-lab-cp.xml": "x"},
+			LabVMs:         []string{"dravoip-lab-cp", "bad name"}, LabNetworks: []string{"dravoip-lab-mgmt"},
+		}),
+		lab.CheckEtcResidue(lab.EtcResidueInput{}),
+	} {
+		violations = append(violations, r.Violations...)
+	}
+	got := map[string]bool{}
+	for _, v := range violations {
+		c := residueCode(v)
+		if c == "unclassified" {
+			t.Errorf("no code for %q", v)
+		}
+		got[c] = true
+	}
+	for _, c := range residueCodes {
+		if !got[c.code] {
+			t.Errorf("no violation gave %s", c.code)
+		}
+	}
+	if c := residueCode("something new"); c != "unclassified" {
+		t.Errorf("an unknown violation gave %s", c)
 	}
 }

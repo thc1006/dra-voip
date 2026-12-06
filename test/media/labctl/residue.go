@@ -18,6 +18,8 @@ package labctl
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +29,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -48,8 +51,10 @@ type Baseline struct {
 }
 
 // GatherResidue reads what lab teardown may have left on the host and
-// judges it with lab.CheckNFTResidue. Only lab names count; other tables
-// are noted. A failed query is an error, not a clean host.
+// judges it with lab.CheckNFTResidue and lab.CheckEtcResidue. Only lab
+// names and UUIDs count; other tables and files are noted. A failed query
+// is an error, not a clean host. With a build ID, the full residue goes to
+// the build's directory and only its summary to the evidence directory.
 func GatherResidue(ctx context.Context, e Env, base Baseline) (lab.Residue, error) {
 	in, err := gatherNFT(ctx, e, base)
 	if err != nil {
@@ -81,6 +86,11 @@ func GatherResidue(ctx context.Context, e Env, base Baseline) (lab.Residue, erro
 		}
 		for _, u := range slices.Sorted(maps.Keys(late)) {
 			r.Notes = append(r.Notes, fmt.Sprintf("libvirt-%s recorded late with SHA-256 %s", u, late[u]))
+		}
+	}
+	if base.BuildID != "" {
+		if _, err := writeResidue(e, base.BuildID, r); err != nil {
+			return lab.Residue{}, err
 		}
 	}
 	return r, nil
@@ -313,4 +323,75 @@ func runNotes(ctx context.Context, e Env) []string {
 		}
 	}
 	return notes
+}
+
+// residueCodes turn the violations of lab.CheckNFTResidue and
+// lab.CheckEtcResidue into codes that name nothing on the host. The first
+// match wins.
+var residueCodes = []struct {
+	code string
+	re   *regexp.Regexp
+}{
+	{"lab-table-present", regexp.MustCompile(`^table bridge dravoip_lab is still loaded$`)},
+	{"nft-tables-unreadable", regexp.MustCompile(`^nft list tables line `)},
+	{"libvirt-table-unread", regexp.MustCompile(`^table ip6? libvirt_network is listed by nft list tables, but its text was not given$`)},
+	{"libvirt-table-not-empty", regexp.MustCompile(`^table ip6? libvirt_network is not the empty template `)},
+	{"libvirt-table-mentions-lab", regexp.MustCompile(`^table ip6? libvirt_network mentions `)},
+	{"iptables-mentions-lab", regexp.MustCompile(`^ip6?tables-save mentions `)},
+	{"apparmor-profile-loaded", regexp.MustCompile(`^AppArmor profile .* is still loaded$`)},
+	{"apparmor-profile-missing", regexp.MustCompile(`^libvirt-\S+ is missing, though the build record has its first SHA-256$`)},
+	{"apparmor-profile-changed", regexp.MustCompile(`^libvirt-\S+ changed: SHA-256 `)},
+	{"apparmor-record-invalid", regexp.MustCompile(`^the build record('s first| has a first) SHA-256 for `)},
+	{"qemu-file-left", regexp.MustCompile(`^/etc/libvirt/qemu/.* is left$`)},
+	{"apparmor-file-left", regexp.MustCompile(` is left$`)},
+	{"residue-input", regexp.MustCompile(`^(no lab |lab (name|CIDR|UUID|domain or network name) )`)},
+}
+
+func residueCode(violation string) string {
+	for _, c := range residueCodes {
+		if c.re.MatchString(violation) {
+			return c.code
+		}
+	}
+	return "unclassified"
+}
+
+// summarize returns the full residue as written to the state directory
+// and its public summary.
+func summarize(buildID string, r lab.Residue) ([]byte, lab.ResidueSummary, error) {
+	full, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return nil, lab.ResidueSummary{}, err
+	}
+	full = append(full, '\n')
+	sum := sha256.Sum256(full)
+	s := lab.ResidueSummary{Schema: schema, BuildID: buildID, Violations: []string{}, Notes: len(r.Notes), FullSHA256: hex.EncodeToString(sum[:])}
+	for _, v := range r.Violations {
+		s.Violations = append(s.Violations, residueCode(v))
+	}
+	return full, s, nil
+}
+
+// writeResidue files r under its build: whole in the state directory,
+// where the names of other tables and files may stay, and as a summary in
+// the evidence directory.
+func writeResidue(e Env, buildID string, r lab.Residue) (lab.ResidueSummary, error) {
+	full, s, err := summarize(buildID, r)
+	if err != nil {
+		return s, err
+	}
+	pub, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return s, err
+	}
+	dir, ev := buildDir(e.StateDir, buildID), filepath.Join(e.EvidenceDir, "lab-build", buildID)
+	for _, d := range []string{dir, ev} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return s, err
+		}
+	}
+	if err := writeFile(filepath.Join(dir, "residue-full.json"), full); err != nil {
+		return s, err
+	}
+	return s, writeFile(filepath.Join(ev, "residue.json"), append(pub, '\n'))
 }
