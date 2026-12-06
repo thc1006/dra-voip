@@ -29,8 +29,8 @@ type Result struct {
 	// Lost counts the sender's (segment, extended sequence number) pairs the
 	// receiver lacks, out of Denominator.
 	Lost, Denominator int
-	// Extra counts distinct (sequence number, timestamp) pairs the receiver
-	// has and the sender does not.
+	// Extra counts distinct (sequence number, timestamp) pairs of receiver
+	// packets that match no sender packet.
 	Extra int
 	// Segments counts the sender's source segments.
 	Segments int
