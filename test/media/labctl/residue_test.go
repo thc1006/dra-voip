@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -116,5 +117,93 @@ func TestGatherResidueNoBuild(t *testing.T) {
 	r, err := GatherResidue(t.Context(), e, base)
 	if err != nil || len(r.Violations) != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "no lab build") }) {
 		t.Errorf("no build: violations %q, notes %q, %v", r.Violations, r.Notes, err)
+	}
+}
+
+// profile is the text of a lab VM's AppArmor profile in the fake host.
+func profile(vm string) string { return "profile libvirt-" + uuidOf(vm) + " {\n}\n" }
+
+func uuidOf(vm string) string {
+	u, err := lab.VMUUID(vm)
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
+func TestGatherEtcInputs(t *testing.T) {
+	h := cleanHost(t)
+	h.appArmor["TEMPLATE.qemu"] = "template\n"
+	h.appArmor["libvirt-"+uuidOf("cp")] = profile("cp")
+	h.qemu["other-vm.xml"] = "f <domain/>"
+	h.qemu["networks"] = "d"
+	h.qemu["networks/default.xml"] = "f <network/>"
+	h.qemu["networks/autostart"] = "d"
+	h.qemu["networks/autostart/default.xml"] = "l"
+	h.profiles = "libvirtd (enforce)\n"
+	first := map[string]string{uuidOf("cp"): sha256Hex(profile("cp")), "NOT-A-UUID": "x"}
+	in, err := gatherEtc(t.Context(), h.env(), Baseline{FirstAppArmor: first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uuids []string
+	for _, vm := range lab.G0b().Names() {
+		uuids = append(uuids, uuidOf(vm))
+	}
+	want := lab.EtcResidueInput{
+		AppArmorFiles:  map[string]string{"TEMPLATE.qemu": sha256Hex("template\n"), "libvirt-" + uuidOf("cp"): sha256Hex(profile("cp"))},
+		LabUUIDs:       uuids,
+		FirstSHA:       first,
+		LoadedProfiles: "libvirtd (enforce)\n",
+		QemuFiles: map[string]string{"other-vm.xml": sha256Hex("<domain/>"), "networks/default.xml": sha256Hex("<network/>"),
+			"networks/autostart/default.xml": "type l"},
+		LabVMs:      []string{"dravoip-lab-cp", "dravoip-lab-worker-a", "dravoip-lab-worker-b", "dravoip-lab-ua-1", "dravoip-lab-ua-2"},
+		LabNetworks: []string{"dravoip-lab-mgmt", "dravoip-lab-media"},
+	}
+	if !reflect.DeepEqual(in, want) {
+		t.Errorf("input\n%+v\nwant\n%+v", in, want)
+	}
+	for _, k := range []string{"ls -1A -- /etc/apparmor.d/libvirt", sudoKey("cat", "--", "/sys/kernel/security/apparmor/profiles"),
+		sudoKey("sha256sum", "--", "/etc/libvirt/qemu/other-vm.xml")} {
+		h.fail[k] = &lab.ExitError{Code: 1}
+		if _, err := gatherEtc(t.Context(), h.env(), Baseline{}); err == nil {
+			t.Errorf("%s failed, and /etc was read", k)
+		}
+		delete(h.fail, k)
+	}
+}
+
+func TestResidueVirginAndPartial(t *testing.T) {
+	for name, started := range map[string][]string{"virgin host": nil, "failed before any VM started": {}, "only cp started": {"cp"}} {
+		h := cleanHost(t)
+		e := h.env()
+		first := map[string]string{}
+		for _, vm := range started {
+			h.appArmor["libvirt-"+uuidOf(vm)] = profile(vm)
+			first[uuidOf(vm)] = sha256Hex(profile(vm))
+		}
+		base := Baseline{NoBuild: started == nil, FirstAppArmor: first}
+		if started != nil {
+			base.BuildID, base.Tables = testBuild, []string{"table inet someone_else"}
+		}
+		r, err := GatherResidue(t.Context(), e, base)
+		if err != nil || len(r.Violations) != 0 {
+			t.Errorf("%s: %q %v", name, r.Violations, err)
+		}
+	}
+}
+
+func TestResidueNeverWritesEtc(t *testing.T) {
+	h := cleanHost(t)
+	h.appArmor["libvirt-"+uuidOf("cp")] = profile("cp")
+	h.qemu["networks/default.xml"] = "f <network/>"
+	if _, err := GatherResidue(t.Context(), h.env(), Baseline{BuildID: testBuild, FirstAppArmor: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range h.calls {
+		k := strings.Join(c, " ")
+		if strings.Contains(k, "/etc") && !slices.ContainsFunc([]string{"ls -1A -- ", "sha256sum -- ", "find ", sudoKey("sha256sum -- ")}, func(p string) bool { return strings.HasPrefix(k, p) }) {
+			t.Errorf("call %q touches /etc", k)
+		}
 	}
 }

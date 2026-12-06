@@ -18,9 +18,13 @@ package labctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,10 +55,39 @@ func GatherResidue(ctx context.Context, e Env, base Baseline) (lab.Residue, erro
 		return lab.Residue{}, fmt.Errorf("residue: %w", err)
 	}
 	r := lab.CheckNFTResidue(in)
+	etc, err := gatherEtc(ctx, e, base)
+	if err != nil {
+		return lab.Residue{}, fmt.Errorf("residue: %w", err)
+	}
+	er := lab.CheckEtcResidue(etc)
+	r.Violations = append(r.Violations, er.Violations...)
+	r.Notes = append(r.Notes, er.Notes...)
 	if base.NoBuild {
 		r.Notes = append(r.Notes, "no lab build to compare with, so only lab names were judged")
+	} else {
+		r.Notes = append(r.Notes, sinceBaseline(appArmorDir, base.AppArmor, etc.AppArmorFiles)...)
+		r.Notes = append(r.Notes, sinceBaseline(qemuDir, base.Qemu, etc.QemuFiles)...)
 	}
 	return r, nil
+}
+
+// sinceBaseline notes how the files of dir changed since before the
+// build; only the residue check above judges them.
+func sinceBaseline(dir string, before, now map[string]string) []string {
+	var notes []string
+	for _, f := range slices.Sorted(maps.Keys(now)) {
+		if b, ok := before[f]; !ok {
+			notes = append(notes, fmt.Sprintf("%s/%s was not there before the build", dir, f))
+		} else if b != now[f] {
+			notes = append(notes, fmt.Sprintf("%s/%s changed since before the build", dir, f))
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(before)) {
+		if _, ok := now[f]; !ok {
+			notes = append(notes, fmt.Sprintf("%s/%s was there before the build and is gone", dir, f))
+		}
+	}
+	return notes
 }
 
 func gatherNFT(ctx context.Context, e Env, base Baseline) (lab.NFTResidueInput, error) {
@@ -98,19 +131,119 @@ func gatherNFT(ctx context.Context, e Env, base Baseline) (lab.NFTResidueInput, 
 }
 
 // loadBaseline reads the baseline of build a from its host directory, or
-// of no build when a is nil.
+// of no build when a is nil, and the first profile hashes.
 func loadBaseline(stateDir string, a *Attempt) (Baseline, error) {
-	b := Baseline{NoBuild: a == nil}
+	first, err := readFirstAppArmor(stateDir)
+	if err != nil {
+		return Baseline{}, err
+	}
+	b := Baseline{NoBuild: a == nil, FirstAppArmor: first}
 	if a == nil {
 		return b, nil
 	}
 	b.BuildID = a.StateFile.BuildID
-	out, err := os.ReadFile(filepath.Join(a.dir(), "host", "tables-before-prereq.txt"))
+	host := filepath.Join(a.dir(), "host")
+	out, err := os.ReadFile(filepath.Join(host, "tables-before-prereq.txt"))
 	if err == nil {
 		b.Tables, err = tableLines(out)
+	}
+	var etc etcBaseline
+	if err == nil {
+		err = readJSON(filepath.Join(host, "etc-baseline.json"), &etc)
 	}
 	if err != nil {
 		return Baseline{}, unknown("baseline of lab build %s: %v", b.BuildID, err)
 	}
+	b.AppArmor, b.Qemu = etc.AppArmor, etc.Qemu
 	return b, nil
+}
+
+// firstAppArmorPath is where the first SHA-256 of each lab VM's AppArmor
+// profile is kept across builds, by lab UUID.
+func firstAppArmorPath(stateDir string) string {
+	return filepath.Join(stateDir, "persistent", "apparmor-first-sha256.json")
+}
+
+// readFirstAppArmor reads the first profile hashes; none is an empty map.
+func readFirstAppArmor(stateDir string) (map[string]string, error) {
+	m := map[string]string{}
+	err := readJSON(firstAppArmorPath(stateDir), &m)
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, unknown("%v", err)
+	}
+	return m, nil
+}
+
+const (
+	appArmorDir = "/etc/apparmor.d/libvirt"
+	qemuDir     = "/etc/libvirt/qemu"
+)
+
+// sha256Of returns the hash sha256sum printed for one file.
+func sha256Of(out []byte) (string, error) {
+	sum, _, _ := strings.Cut(string(out), " ")
+	if len(sum) != 64 || strings.Trim(sum, "0123456789abcdef") != "" {
+		return "", fmt.Errorf("sha256sum printed %q", out)
+	}
+	return sum, nil
+}
+
+// gatherEtc reads libvirt's files under /etc. The AppArmor directory is
+// readable to all; files under /etc/libvirt/qemu are hashed as root, as
+// network definitions are 0600, and the loaded profiles are read as root.
+func gatherEtc(ctx context.Context, e Env, base Baseline) (lab.EtcResidueInput, error) {
+	in := lab.EtcResidueInput{AppArmorFiles: map[string]string{}, QemuFiles: map[string]string{}, FirstSHA: base.FirstAppArmor}
+	out, _, err := e.Exec(ctx, []string{"ls", "-1A", "--", appArmorDir}, nil)
+	if err != nil {
+		return in, fmt.Errorf("ls %s: %w", appArmorDir, err)
+	}
+	for name := range strings.Lines(string(out)) {
+		p := appArmorDir + "/" + strings.TrimSuffix(name, "\n")
+		out, _, err := e.Exec(ctx, []string{"sha256sum", "--", p}, nil)
+		if err == nil {
+			in.AppArmorFiles[path.Base(p)], err = sha256Of(out)
+		}
+		if err != nil {
+			return in, fmt.Errorf("sha256sum %s: %w", p, err)
+		}
+	}
+	// %y is the type: f a file, l a link, d a directory.
+	if out, _, err = e.Exec(ctx, []string{"find", qemuDir, "-mindepth", "1", "-printf", `%y %P\n`}, nil); err != nil {
+		return in, fmt.Errorf("find %s: %w", qemuDir, err)
+	}
+	for l := range strings.Lines(string(out)) {
+		typ, rel, _ := strings.Cut(strings.TrimSuffix(l, "\n"), " ")
+		switch typ {
+		case "d":
+		case "f":
+			out, err := e.sudo(ctx, "sha256sum", "--", qemuDir+"/"+rel)
+			if err == nil {
+				in.QemuFiles[rel], err = sha256Of(out)
+			}
+			if err != nil {
+				return in, err
+			}
+		default:
+			in.QemuFiles[rel] = "type " + typ
+		}
+	}
+	if out, err = e.sudo(ctx, "cat", "--", "/sys/kernel/security/apparmor/profiles"); err != nil {
+		return in, err
+	}
+	in.LoadedProfiles = string(out)
+	for _, vm := range e.Lab.Names() {
+		u, err := lab.VMUUID(vm)
+		if err != nil {
+			return in, err
+		}
+		in.LabUUIDs = append(in.LabUUIDs, u)
+		in.LabVMs = append(in.LabVMs, lab.DomainName(vm))
+	}
+	for _, n := range e.Lab.Networks() {
+		in.LabNetworks = append(in.LabNetworks, n.Name)
+	}
+	return in, nil
 }

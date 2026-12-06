@@ -52,6 +52,10 @@ type fakeHost struct {
 	// iptables is what iptables-save and ip6tables-save print.
 	libvirt  map[string]string
 	iptables string
+	// appArmor maps the files of /etc/apparmor.d/libvirt to their text;
+	// qemu maps paths under /etc/libvirt/qemu to f and the text, d or l.
+	appArmor, qemu map[string]string
+	profiles       string
 	// files are lab.ImageDir and what is under it; lstatErr fails Lstat.
 	files    map[string]fakeFile
 	lstatErr map[string]error
@@ -79,7 +83,7 @@ type fakeFile struct {
 // newFakeHost also makes lstat read the fake files until the test ends.
 func newFakeHost(t *testing.T) *fakeHost {
 	h := &fakeHost{t: t, domains: map[string]*fakeDomain{}, networks: map[string]*fakeNetwork{},
-		libvirt: map[string]string{}, files: map[string]fakeFile{}, lstatErr: map[string]error{}, fail: map[string]error{}, out: map[string]string{}}
+		libvirt: map[string]string{}, appArmor: map[string]string{}, qemu: map[string]string{}, files: map[string]fakeFile{}, lstatErr: map[string]error{}, fail: map[string]error{}, out: map[string]string{}}
 	old := lstat
 	lstat = h.lstat
 	t.Cleanup(func() { lstat = old })
@@ -200,11 +204,38 @@ func (h *fakeHost) exec(_ context.Context, argv []string, _ []byte) ([]byte, []b
 	if cmd, ok := strings.CutPrefix(key, "sudo -n -- "); ok {
 		return h.sudo(cmd)
 	}
+	if out, ok := h.etc(key); ok {
+		return []byte(out), nil, nil
+	}
 	if virsh, ok := strings.CutPrefix(key, "env LC_ALL=C virsh -c qemu:///system "); ok {
 		return h.virsh(strings.Fields(virsh))
 	}
 	h.t.Errorf("fake host cannot run %q", argv)
 	return nil, nil, &lab.ExitError{Code: 127}
+}
+
+// etc answers what the operator reads under /etc without root.
+func (h *fakeHost) etc(key string) (string, bool) {
+	switch key {
+	case "ls -1A -- /etc/apparmor.d/libvirt":
+		var b strings.Builder
+		for _, n := range slices.Sorted(maps.Keys(h.appArmor)) {
+			b.WriteString(n + "\n")
+		}
+		return b.String(), true
+	case `find /etc/libvirt/qemu -mindepth 1 -printf %y %P\n`:
+		var b strings.Builder
+		for _, p := range slices.Sorted(maps.Keys(h.qemu)) {
+			_, _ = fmt.Fprintf(&b, "%s %s\n", h.qemu[p][:1], p)
+		}
+		return b.String(), true
+	}
+	if p, ok := strings.CutPrefix(key, "sha256sum -- /etc/apparmor.d/libvirt/"); ok {
+		if text, ok := h.appArmor[p]; ok {
+			return sha256Hex(text) + "  /etc/apparmor.d/libvirt/" + p + "\n", true
+		}
+	}
+	return "", false
 }
 
 func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
@@ -223,11 +254,16 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 		return []byte(text), nil, nil
 	case "iptables-save", "ip6tables-save":
 		return []byte(h.iptables), nil, nil
+	case "cat -- /sys/kernel/security/apparmor/profiles":
+		return []byte(h.profiles), nil, nil
 	case "nft -s list table bridge dravoip_lab":
 		if h.labTable == "" {
 			return nil, nil, &lab.ExitError{Code: 1, Stderr: "Error: No such file or directory"}
 		}
 		return []byte(h.labTable), nil, nil
+	}
+	if p, ok := strings.CutPrefix(cmd, "sha256sum -- /etc/libvirt/qemu/"); ok && strings.HasPrefix(h.qemu[p], "f ") {
+		return []byte(sha256Hex(h.qemu[p][2:]) + "  /etc/libvirt/qemu/" + p + "\n"), nil, nil
 	}
 	if dir, ok := strings.CutPrefix(cmd, "ls -1A -- "); ok {
 		if !h.files[dir].mode.IsDir() {
@@ -325,5 +361,6 @@ func (h *fakeHost) changing() []string {
 var readOnly = []string{
 	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
 	virshKey("net-list "), virshKey("net-dumpxml "), sudoKey("nft list tables"), sudoKey("nft -s list "),
-	sudoKey("ls -1A -- "), sudoKey("iptables-save"), sudoKey("ip6tables-save"),
+	sudoKey("ls -1A -- "), sudoKey("iptables-save"), sudoKey("ip6tables-save"), sudoKey("sha256sum -- "), sudoKey("cat -- "),
+	"ls -1A -- /etc/", "sha256sum -- /etc/", "find /etc/libvirt/qemu ",
 }
