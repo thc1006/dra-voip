@@ -450,6 +450,53 @@ func TestDownTableChangedAfterProof(t *testing.T) {
 	}
 }
 
+// A domain that comes to use a lab file during teardown stops it before
+// any file goes, whatever its name or state.
+func TestDownConsumerAppearsMidway(t *testing.T) {
+	disk := "<disk type='file'><source file='" + lab.DiskPath("cp") + "'/></disk>"
+	seed := "<disk type='file'><source file='" + lab.SeedPath("ua-1") + "'/></disk>"
+	for name, add := range map[string]func(h *fakeHost) *fakeDomain{
+		"other-vm": func(h *fakeHost) *fakeDomain { return otherVM(disk, "") },
+		"dravoip-lab-cp": func(h *fakeHost) *fakeDomain {
+			return &fakeDomain{uuid: uuidOf("cp"), state: "running", persistent: true, xml: domainXML("cp", "", disk)}
+		},
+		"dravoip-lab-x": func(h *fakeHost) *fakeDomain {
+			return &fakeDomain{uuid: "11111111-2222-3333-4444-555555555555", state: "running", persistent: true, xml: domainXML("x", "", disk)}
+		},
+		"unreadable other-vm": func(h *fakeHost) *fakeDomain {
+			h.fail[virshKey("dumpxml", "other-vm")] = &lab.ExitError{Code: 1}
+			return otherVM("", "")
+		},
+		"shut off other-vm": func(h *fakeHost) *fakeDomain {
+			d := otherVM("", seed)
+			d.state = "shut off"
+			return d
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, e := labHost(t, true, nil)
+			secrets(t, e, testBuild)
+			dom := strings.TrimPrefix(name, "unreadable ")
+			dom = strings.TrimPrefix(dom, "shut off ")
+			h.before[sudoKey("nft", "delete", "table", "bridge", "dravoip_lab")] = func() { h.domains[dom] = add(h) }
+			if _, err := Down(t.Context(), e, DownOptions{}); err == nil || !strings.Contains(err.Error(), dom) {
+				t.Fatalf("Down: %v", err)
+			}
+			if i := h.indexOf(sudoKey("rm")); i >= 0 {
+				t.Errorf("removed a file: %q", h.calls[i])
+			}
+			for _, p := range []string{filepath.Join(e.StateDir, "builds", testBuild, "ssh"), filepath.Join(e.StateDir, "current")} {
+				if _, err := os.Lstat(p); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, ok := h.files[lab.DiskPath("cp")]; !ok {
+				t.Error("cp's disk is gone")
+			}
+		})
+	}
+}
+
 func TestDownPendingLocalOnly(t *testing.T) {
 	h := cleanHost(t)
 	e := h.env()

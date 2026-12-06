@@ -301,10 +301,32 @@ func (t *teardown) removeFiles(ctx context.Context) error {
 	return nil
 }
 
+// noNewConsumers checks again, just before the files go, that no other
+// domain has come to use them since the proof.
+func (t *teardown) noNewConsumers(ctx context.Context) error {
+	names, err := t.e.virshList(ctx, "list", "--all", "--name")
+	if err != nil {
+		return err
+	}
+	// This run's domains are gone by now: a lab name is a domain defined
+	// since the proof.
+	var v Verdict
+	for _, n := range names {
+		if strings.HasPrefix(n, lab.DomainPrefix) {
+			v.Consumers = append(v.Consumers, "lab domain "+n+" is back on the host")
+		}
+	}
+	classifyConsumers(ctx, t.e, slices.DeleteFunc(names, func(n string) bool { return strings.HasPrefix(n, lab.DomainPrefix) }), &v)
+	if why := slices.Concat(v.Consumers, v.Unknown); len(why) > 0 {
+		return fmt.Errorf("lab files kept: %s", strings.Join(why, "; "))
+	}
+	return nil
+}
+
 // run is the part of Down that changes the host.
 func (t *teardown) run(ctx context.Context) (lab.ResidueSummary, error) {
 	err := t.saveSerialLogs(ctx)
-	for _, step := range []func(context.Context) error{t.stopDomains, t.removeNetworks, t.removeTable, t.removeFiles} {
+	for _, step := range []func(context.Context) error{t.stopDomains, t.removeNetworks, t.removeTable, t.noNewConsumers, t.removeFiles} {
 		if err != nil {
 			break
 		}
