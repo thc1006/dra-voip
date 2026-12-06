@@ -28,7 +28,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
-// header builds a 44-byte mono 16-bit header with the given data length field.
+// header builds a 44-byte 16-bit PCM header with the given data length field.
 func header(channels uint16, rate, dataLen uint32) []byte {
 	h := make([]byte, 44)
 	copy(h[0:], "RIFF")

@@ -31,7 +31,8 @@ var (
 	// ErrUnsupported means the file is not mono 16-bit PCM WAV, is malformed,
 	// or, from CheckPJMedia, is not laid out as pjmedia writes it.
 	ErrUnsupported = errors.New("wav: unsupported format")
-	// ErrLengthMismatch means the data chunk length differs from the bytes in the file.
+	// ErrLengthMismatch means the data chunk length is odd or differs from the
+	// bytes after the chunk header.
 	ErrLengthMismatch = errors.New("wav: data length does not match file size")
 	// ErrTooLarge means the file is over MaxFileBytes.
 	ErrTooLarge = errors.New("wav: file too large")
