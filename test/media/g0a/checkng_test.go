@@ -42,7 +42,7 @@ func ngCmd(cmd string) string { return fmt.Sprintf("d7:call-id2:c17:command%d:%s
 
 const ngOK = "d6:result2:oke"
 
-// deleteReply is a delete reply padded to n bytes, like RTPengine's.
+// deleteReply is an ok delete reply whose stats string pads it to n bytes.
 func deleteReply(cookie string, n int) string {
 	head := cookie + " d6:result2:ok5:stats"
 	pad := n - len(head) - len("e") - len("1234:") // a four-digit length

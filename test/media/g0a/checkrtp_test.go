@@ -45,7 +45,7 @@ func rtpUDP(src, dst netip.AddrPort, pt uint8, ssrc uint32, seq uint16) capture.
 }
 
 // rtpFlow is 60 PCMU packets on each leg of rtpLegs, in the order ua-a to
-// relay, relay to ua-a, ua-b to relay and relay to ua-b, then a few RTCP
+// relay, relay to ua-a, ua-b to relay and relay to ua-b, then two RTCP
 // datagrams.
 func rtpFlow() []capture.UDP { return rtpFlowOf(rtpLegs, 0) }
 
@@ -137,8 +137,8 @@ func TestSlots(t *testing.T) {
 }
 
 func TestCheckRTPTimestamps(t *testing.T) {
-	// 59 packets on one timestamp and one 7840 later span enough but
-	// carry one packet's worth of media time.
+	// 59 packets on one timestamp and one 7840 later span enough but fill
+	// only two 20 ms slots.
 	udps := rtpFlow()
 	for i := range 60 {
 		binary.BigEndian.PutUint32(udps[i].Payload[4:], 1234)

@@ -274,9 +274,8 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 // checkKamailioLog checks Kamailio's log for G0-READY and against G0-FAIL.
 func checkKamailioLog(kamailioLog []byte) error {
 	var logErr error
-	// G0-READY shows the log covers Kamailio from its start, so an empty or
-	// cut log cannot pass. A G0-FAIL marks every place where g0.cfg fails
-	// closed.
+	// G0-READY is logged at startup, so an empty log, or one cut before
+	// Kamailio was ready, cannot pass.
 	ready := false
 	var fails []string
 	for l := range strings.Lines(string(kamailioLog)) {
