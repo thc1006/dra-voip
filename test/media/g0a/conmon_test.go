@@ -57,9 +57,9 @@ func conmonArgv(id, name string) []string {
 }
 
 func useProc(t *testing.T, root string) {
-	old := procRoot
-	procRoot = root
-	t.Cleanup(func() { procRoot = old })
+	old := ProcRoot
+	ProcRoot = root
+	t.Cleanup(func() { ProcRoot = old })
 }
 
 func TestOrphanConmons(t *testing.T) {
