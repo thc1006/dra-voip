@@ -25,6 +25,35 @@ import (
 	"testing"
 )
 
+const (
+	testBuild  = "lab-20261207T010203Z-a1b2"
+	otherBuild = "lab-20261207T040506Z-c3d4"
+)
+
+func TestNewAttemptExclusive(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := NewAttempt(dir, testBuild); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAttempt(dir, testBuild); err == nil {
+		t.Error("a second attempt with the same build ID was made")
+	}
+	if _, err := NewAttempt(dir, otherBuild); err == nil {
+		t.Error("a second attempt was made while one is pending")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "pending")); err != nil || string(b) != testBuild+"\n" {
+		t.Errorf("pending holds %q %v, want %s", b, err, testBuild)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "current")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("current: %v, want none", err)
+	}
+	for _, id := range []string{"", ".", "..", "a/b", "lab x"} {
+		if _, err := NewAttempt(t.TempDir(), id); err == nil {
+			t.Errorf("build ID %q was taken", id)
+		}
+	}
+}
+
 // failWrites makes the write of the file named base stop halfway with
 // ENOSPC.
 func failWrites(t *testing.T, base string) {
