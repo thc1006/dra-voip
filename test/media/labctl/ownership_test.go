@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -303,5 +304,144 @@ func TestClassifyUnknown(t *testing.T) {
 	v := classifyOf(t, h, e)
 	if len(v.Unknown) != 1 || !strings.Contains(v.Unknown[0], "dravoip-lab-ua-2") {
 		t.Errorf("unknown %q", v.Unknown)
+	}
+}
+
+// tree returns every file and directory under dir with its mode and
+// content.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		v := info.Mode().String()
+		if d.Type().IsRegular() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			v += " " + string(b)
+		}
+		m[p] = v
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// otherVM is a domain of someone else's with devices in its live and
+// inactive XML.
+func otherVM(live, inactive string) *fakeDomain {
+	x := func(devices string) string {
+		return "<domain type='kvm'>\n  <name>other-vm</name>\n  <os><type>hvm</type></os>\n  <devices>" + devices + "</devices>\n</domain>\n"
+	}
+	return &fakeDomain{uuid: "11111111-2222-3333-4444-555555555555", state: "running", persistent: true, xml: x(live), inactiveXML: x(inactive)}
+}
+
+func TestConsumerUsesLabNetwork(t *testing.T) {
+	for name, nic := range map[string]string{
+		"network":       "<interface type='network'><source network='dravoip-lab-media'/></interface>",
+		"live bridge":   "<interface type='network'><source network='other' bridge='lab-media'/></interface>",
+		"bridge":        "<interface type='bridge'><source bridge='lab-mgmt'/></interface>",
+		"direct":        "<interface type='direct'><source dev='lab-media' mode='bridge'/></interface>",
+		"inactive only": "",
+	} {
+		h, e := labHost(t, true, nil)
+		inactive := nic
+		if name == "inactive only" {
+			inactive = "<interface type='network'><source network='dravoip-lab-mgmt'/></interface>"
+		}
+		h.domains["other-vm"] = otherVM(nic, inactive)
+		v := classifyOf(t, h, e)
+		if len(v.Consumers) != 1 || !strings.Contains(v.Consumers[0], "other-vm") {
+			t.Errorf("%s: consumers %q", name, v.Consumers)
+		}
+	}
+}
+
+func TestConsumerUsesLabDisk(t *testing.T) {
+	disk := func(src string) string { return "<disk type='file' device='disk'><source file='" + src + "'/></disk>" }
+	for name, c := range map[string]struct {
+		live, inactive string
+		consumer       bool
+	}{
+		"disk in the image directory": {"", disk(lab.DiskPath("cp")), true},
+		"seed":                        {disk(lab.SeedPath("ua-1")), "", true},
+		"backing file": {"<disk type='file'><source file='/var/lib/libvirt/images/o.qcow2'/><backingStore type='file'><source file='" +
+			lab.DiskPath("cp") + "'/></backingStore></disk>", "", true},
+		"block device":        {"<disk type='block'><source dev='" + lab.ImageDir + "/x'/></disk>", "", true},
+		"unclean path":        {disk("/var/lib/libvirt/images//dravoip-lab/cp.qcow2"), "", true},
+		"sibling directory":   {disk("/var/lib/libvirt/images/dravoip-lab2/cp.qcow2"), "", false},
+		"other image":         {disk("/var/lib/libvirt/images/base/debian.qcow2"), "", false},
+		"kernel in boot":      {"", "", true},
+		"qemu command line":   {"", "", true},
+		"filesystem":          {"<filesystem type='mount'><source dir='" + lab.ImageDir + "'/><target dir='lab'/></filesystem>", "", true},
+		"serial log":          {"<serial type='pty'><log file='" + lab.SerialPath("cp") + "'/></serial>", "", true},
+		"spike with own disk": {disk("/var/lib/libvirt/images/spike/vm1.qcow2"), "", false},
+	} {
+		h, e := labHost(t, true, nil)
+		d := otherVM(c.live, c.inactive)
+		if name == "kernel in boot" {
+			d.inactiveXML = strings.Replace(d.inactiveXML, "<type>hvm</type>", "<type>hvm</type><kernel>"+lab.ImageDir+"/boot/vmlinuz-"+bootVersion+"</kernel>", 1)
+		}
+		if name == "qemu command line" {
+			d.xml = strings.Replace(d.xml, "</domain>", "<qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"+
+				"<qemu:arg value='-drive'/><qemu:arg value='file="+lab.DiskPath("cp")+",if=virtio'/></qemu:commandline></domain>", 1)
+		}
+		h.domains["other-vm"] = d
+		v := classifyOf(t, h, e)
+		if (len(v.Consumers) == 1) != c.consumer || len(v.Consumers) > 1 {
+			t.Errorf("%s: consumers %q", name, v.Consumers)
+		}
+	}
+}
+
+func TestConsumerQueryFails(t *testing.T) {
+	for _, args := range [][]string{{"dumpxml", "other-vm"}, {"dumpxml", "--inactive", "other-vm"}} {
+		h, e := labHost(t, true, nil)
+		h.domains["other-vm"] = otherVM("", "")
+		h.fail[virshKey(args...)] = &lab.ExitError{Code: 1}
+		v := classifyOf(t, h, e)
+		if len(v.Unknown) != 1 || !strings.Contains(v.Unknown[0], "other-vm") {
+			t.Errorf("%q failed: unknown %q", args, v.Unknown)
+		}
+	}
+	for name, out := range map[string]string{
+		"empty":       "",
+		"newline":     "\n",
+		"comment":     "<!-- no domain -->\n",
+		"cut short":   "<domain type='kvm'>\n  <name>other-vm</name>\n  <devi",
+		"pool volume": "<domain><devices><disk type='volume'><source pool='p' volume='cp.qcow2'/></disk></devices></domain>",
+	} {
+		h, e := labHost(t, true, nil)
+		h.domains["other-vm"] = otherVM("", "")
+		h.out[virshKey("dumpxml", "other-vm")] = out
+		v := classifyOf(t, h, e)
+		if len(v.Unknown) != 1 || !strings.Contains(v.Unknown[0], "other-vm") {
+			t.Errorf("dumpxml %s: unknown %q", name, v.Unknown)
+		}
+	}
+}
+
+func TestConsumerOutputNotStored(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	h.domains["other-vm"] = otherVM("<interface type='network'><source network='dravoip-lab-media'/></interface>", "")
+	if v := classifyOf(t, h, e); len(v.Consumers) != 1 {
+		t.Fatalf("consumers %q", v.Consumers)
+	}
+	for _, dir := range []string{e.StateDir, e.EvidenceDir} {
+		for p, content := range tree(t, dir) {
+			if strings.Contains(p+content, "other-vm") {
+				t.Errorf("%s holds other-vm", p)
+			}
+		}
 	}
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io/fs"
@@ -56,9 +57,9 @@ type fakeHost struct {
 }
 
 type fakeDomain struct {
-	uuid, state string
-	persistent  bool
-	xml         string
+	uuid, state      string
+	persistent       bool
+	xml, inactiveXML string
 }
 
 type fakeNetwork struct {
@@ -280,6 +281,8 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 		return []byte(d.state + "\n\n"), nil, nil
 	case "dumpxml":
 		return []byte(d.xml), nil, nil
+	case "dumpxml --inactive":
+		return []byte(cmp.Or(d.inactiveXML, d.xml)), nil, nil
 	}
 	h.t.Errorf("fake virsh cannot run %q", a)
 	return nil, nil, &lab.ExitError{Code: 1}

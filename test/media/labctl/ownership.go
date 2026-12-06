@@ -17,9 +17,12 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -43,6 +46,7 @@ const tableName = "bridge dravoip_lab"
 // domain or network must carry the build in its metadata and be in that
 // build's inventory; the table and files carry nothing, so the inventory
 // alone decides, with the table's listing as recorded when it was loaded.
+// Other domains that use lab resources are Consumers.
 func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 	v := Verdict{Unknown: slices.Clone(f.Unknown)}
 	var builds []*Attempt
@@ -105,6 +109,7 @@ func Classify(ctx context.Context, e Env, f Found, s State) (Verdict, error) {
 		r.Name = ff.Path
 		v.Owned = append(v.Owned, r)
 	}
+	classifyConsumers(ctx, e, f.others, &v)
 	return v, nil
 }
 
@@ -274,4 +279,73 @@ func nftStatements(text string) [][]string {
 	}
 	end()
 	return out
+}
+
+// uses returns the first lab resource that domain XML x uses, or "": an
+// attribute or text anywhere in it that holds a path in the image
+// directory or names a lab network or bridge. That covers disks and their
+// backing chains, kernels, filesystems, serial logs, direct NICs and
+// QEMU command line arguments. A disk from a storage pool is an error,
+// as its path is not in the XML; a path that reaches the image directory
+// through a symlink is not seen.
+func (e Env) uses(x []byte) (string, error) {
+	var names []string
+	for _, n := range e.Lab.Networks() {
+		names = append(names, n.Name, n.Bridge)
+	}
+	hit := func(v string) bool {
+		c := filepath.Clean(v)
+		return strings.Contains(v, lab.ImageDir+"/") || strings.HasPrefix(v, "/") && (c == lab.ImageDir || strings.HasPrefix(c, lab.ImageDir+"/")) ||
+			slices.Contains(names, v)
+	}
+	dec := xml.NewDecoder(bytes.NewReader(x))
+	seen := false
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) && seen {
+			return "", nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("domain XML: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			seen = true
+			for _, a := range t.Attr {
+				if t.Name.Local == "disk" && a.Name.Local == "type" && a.Value == "volume" {
+					return "", errors.New("domain XML: a disk from a storage pool, whose path it does not show")
+				}
+				if hit(a.Value) {
+					return a.Value, nil
+				}
+			}
+		case xml.CharData:
+			if v := strings.TrimSpace(string(t)); v != "" && hit(v) {
+				return v, nil
+			}
+		}
+	}
+}
+
+// classifyConsumers puts each other domain whose live or inactive XML uses
+// the image directory, a lab network or a lab bridge into v.Consumers.
+// The XML is read only here and kept nowhere.
+func classifyConsumers(ctx context.Context, e Env, others []string, v *Verdict) {
+	for _, name := range others {
+		for _, args := range [][]string{{"dumpxml", name}, {"dumpxml", "--inactive", name}} {
+			out, err := e.virsh(ctx, args...)
+			var u string
+			if err == nil {
+				u, err = e.uses(out)
+			}
+			if err != nil {
+				v.Unknown = append(v.Unknown, fmt.Sprintf("domain %s: %v", name, err))
+				break
+			}
+			if u != "" {
+				v.Consumers = append(v.Consumers, fmt.Sprintf("domain %s uses %s", name, u))
+				break
+			}
+		}
+	}
 }
