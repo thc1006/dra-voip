@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package kamailiocfg generates and checks the G0 Kamailio configuration.
+// Package kamailiocfg writes the G0 Kamailio sets file and pins the Kamailio
+// image.
 package kamailiocfg
 
 import (
