@@ -160,10 +160,11 @@ type ngDatagram struct {
 // first INVITE: the caller's relay must get one offer cookie (a
 // retransmission reuses it) and at least one answer and delete, no new
 // answer after a delete, each delete answered ok; other relays none of its
-// commands. A reply answers a request
-// with its cookie, from the request's destination to its source, after it.
-// NG datagrams that do not parse fail the checks that need a command to be
-// absent. Kamailio's log must have G0-READY and no G0-FAIL.
+// commands. A reply answers a request with its cookie, from the request's
+// destination to its source, after it. NG datagrams that do not parse fail
+// all four NG checks, since one could be a second offer, a late answer, a
+// delete with no ok reply or a command to another relay. Kamailio's log
+// must have G0-READY and no G0-FAIL.
 func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte) []Check {
 	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays"}
 	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog)}
@@ -265,8 +266,8 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 		otherErr = fmt.Errorf("commands to other relays: %s", strings.Join(others, ", "))
 	}
 	return []Check{
-		{Name: names[0], Err: errors.Join(offerErr, unparsedErr)}, {Name: names[1], Err: answerErr}, {Name: names[2], Err: deleteErr},
-		{Name: names[3], Err: errors.Join(otherErr, unparsedErr)}, logCheck,
+		{Name: names[0], Err: errors.Join(offerErr, unparsedErr)}, {Name: names[1], Err: errors.Join(answerErr, unparsedErr)},
+		{Name: names[2], Err: errors.Join(deleteErr, unparsedErr)}, {Name: names[3], Err: errors.Join(otherErr, unparsedErr)}, logCheck,
 	}
 }
 

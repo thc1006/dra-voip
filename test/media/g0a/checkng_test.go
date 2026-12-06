@@ -145,9 +145,11 @@ func TestCheckNGParsed(t *testing.T) {
 		"d7:command5:offer7:command6:deletee", "d1:ald1:bixeeee",
 		"d1:ad1:bi1e1:bi2eee", "d7:call-id1234567:c1e"} {
 		f := checkNG(append(ngFlow(), ng(ngKam, ngRelay1, "o2", body)), kamLog)
-		wantOnly(t, f, "ng offer", "ng other relays")
-		if err := f["ng offer"]; err != nil && !strings.Contains(err.Error(), "did not parse: 1") {
-			t.Errorf("%q: %v, want the count of datagrams that did not parse", body, err)
+		wantOnly(t, f, "ng offer", "ng answer", "ng delete", "ng other relays")
+		for _, name := range []string{"ng offer", "ng answer", "ng delete", "ng other relays"} {
+			if err := f[name]; err != nil && !strings.Contains(err.Error(), "did not parse: 1") {
+				t.Errorf("%q: %s: %v, want the count of datagrams that did not parse", body, name, err)
+			}
 		}
 	}
 }
