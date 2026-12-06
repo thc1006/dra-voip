@@ -7,7 +7,7 @@ with this repository.
 
 | Tool | License | Pinned version | Fetched or built | Used for |
 |---|---|---|---|---|
-| pjproject (pjsua) | GPL-2.0-or-later | 2.18, commit `bd4a7189d83d94237b6f42f3b8274664dbe6ff94` | Built from source with the pjsua test image, which applies a two-line patch that flushes the WAV recorder. The `upstream`-tagged mu-law test also fetches one source file, `alaw_ulaw_table.c`. | SIP user agents that place test calls and record the audio |
+| pjproject (pjsua) | GPL-2.0-or-later | 2.18-9-g1ddb4e0f, the 2.18.x branch with the fixes for the advisories published 2026-12-01 to 2026-12-04, commit `1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a` | Built from source with the pjsua test image, which applies a two-line patch that flushes the WAV recorder. The `upstream`-tagged mu-law test also fetches one source file, `alaw_ulaw_table.c`. | SIP user agents that place test calls and record the audio |
 | RTPengine | GPL-3.0 | mr26.0.1.30, commit `b72a11e868e8a462c84d1129c0b741b752465639` | Built from source with the RTPengine test image | The media relay under test |
 | Kamailio | GPL-2.0-or-later | 6.1.6, image `ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4` | Pulled by digest by the user, or by the `media` job in CI. `g0run` and the `g0a`-tagged tests run it but never pull it, and `g0run` prints the `podman pull` command when it is missing. It runs with this project's own config, `config/kamailio/g0.cfg`. | The SIP proxy in the tests |
 | SIPp | GPL-2.0-or-later; two source files are under a BSD license | v3.8.0, commit `c44a9fe5a5896665b2c6a19bfd6190e10a9144e2` | Built from source with the SIPp test image | SIP call load in later test stages |
