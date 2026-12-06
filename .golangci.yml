@@ -5,6 +5,7 @@ run:
   build-tags:
     - upstream
     - g0a
+    - markerfull
 
 linters:
   default: none

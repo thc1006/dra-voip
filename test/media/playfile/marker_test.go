@@ -18,11 +18,17 @@ package playfile_test
 
 import (
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
+
+// seconds covers the longest play file g0a writes: a 30 min call plus 20 s.
+const seconds = 30*60 + 20
+
+var uas = []string{"ua-a", "ua-b", "ua-c", "ua-d"}
 
 func TestMarkerVector(t *testing.T) {
 	// From a separate implementation of the mapping. The hash of
@@ -42,6 +48,40 @@ func TestMarkerVector(t *testing.T) {
 		if len(m) != playfile.MarkerSamples || !slices.Equal(m[:4], c.want) {
 			t.Errorf("Marker(%s, %d, %d) = %d samples from %v, want %d from %v",
 				c.ua, c.second, c.amp, len(m), m[:min(4, len(m))], playfile.MarkerSamples, c.want)
+		}
+	}
+}
+
+// corr is the Pearson correlation of x and y; NaN if either is constant.
+func corr(x, y []int16) float64 {
+	var mx, my float64
+	for i := range x {
+		mx += float64(x[i])
+		my += float64(y[i])
+	}
+	mx /= float64(len(x))
+	my /= float64(len(y))
+	var sxy, sxx, syy float64
+	for i := range x {
+		dx, dy := float64(x[i])-mx, float64(y[i])-my
+		sxy += dx * dy
+		sxx += dx * dx
+		syy += dy * dy
+	}
+	return sxy / math.Sqrt(sxx*syy)
+}
+
+func TestMarkerDistinct(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	for n := 0; n < 2000; {
+		ua1, s1, ua2, s2 := uas[r.IntN(4)], r.IntN(seconds), uas[r.IntN(4)], r.IntN(seconds)
+		if ua1 == ua2 && s1 == s2 {
+			continue
+		}
+		n++
+		a, b := playfile.Marker(ua1, s1, 8192), playfile.Marker(ua2, s2, 8192)
+		if c := corr(a, b); slices.Equal(a, b) || !(math.Abs(c) < 0.5) {
+			t.Errorf("%s at %d and %s at %d: correlation %.3f", ua1, s1, ua2, s2, c)
 		}
 	}
 }
