@@ -173,7 +173,7 @@ RUN set -eu; \
     rm /dev/shm/patched.wav /dev/shm/patched-close.wav \
       /dev/shm/upstream.wav /dev/shm/upstream-close.wav
 
-# The checks must compile cleanly with pjproject's own flags, and each one
+# The checks must compile with pjproject's own flags, and each one
 # must reject a wrong value of its macro by name. "if" instead of "!":
 # errexit ignores a failing "!" command.
 # PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND has no wrong-value case: config.h

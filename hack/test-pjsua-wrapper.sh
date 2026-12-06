@@ -22,8 +22,8 @@
 # or stuck wavpoll loses none of pjsua's files, that it refuses a relative
 # OUTDIR, and that a copy that fails part way leaves no exit-status in
 # OUTDIR.
-# CONTAINER_RUNTIME selects podman (default) or docker; PJSUA_IMAGE
-# overrides the image.
+# CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
+# PJSUA_IMAGE overrides the image.
 
 set -o errexit -o nounset -o pipefail
 

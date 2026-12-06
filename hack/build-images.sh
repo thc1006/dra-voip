@@ -24,7 +24,7 @@
 # attempt passes and .failed.log when it fails. Only a passing attempt
 # replaces _output/images/<name>.json, which holds the build inputs and in
 # buildLog the name of the attempt's log in _output/images.
-# CONTAINER_RUNTIME selects podman (default) or docker.
+# CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -36,7 +36,7 @@ declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [nft-helper]=0
 limits=(--memory=16g --memory-swap=16g)
 
 # apt_sources FILE prints the RUN step that writes the apt sources and retry
-# setting, without the line continuation after its last line.
+# setting, with its line continuations removed.
 apt_sources() {
   sed -n '\|^RUN rm /etc/apt/sources.list.d/debian.sources|,\|> /etc/apt/apt.conf.d/80retries|p' "$1" |
     sed 's/ *\\$//'
@@ -46,7 +46,8 @@ apt_sources() {
 # the snapshot leaves a package not upgraded.
 upgrade_check=" && { grep -q ' 0 not upgraded\.\$' /tmp/upgrade || { echo 'apt-get upgrade left packages not upgraded' >&2; false; }; } \\"
 
-# The images must share one base, one apt snapshot and one apt source text.
+# The images must share one base, both apt snapshots and the apt source text,
+# and each must have the upgrade check.
 check_shared_inputs() {
   local name file ref='' got sources
   for name in "${all[@]}"; do
@@ -139,8 +140,7 @@ json_str() {
   fi
   s=${s//\\/\\\\}
   s=${s//\"/\\\"}
-  # One replacement per control character, so the time is linear in the
-  # length of the value.
+  # One global replacement per control character.
   if [[ $s == *[[:cntrl:]]* ]]; then
     for i in {1..31} 127; do
       printf -v c %b "\\x$(printf %x "$i")"
@@ -262,11 +262,12 @@ descendants() {
   done
 }
 
-# on_signal sends TERM to the processes below the script and, after 10 s or
-# at once on a second TERM or INT, KILL to those still alive, before the
-# attempt is marked failed. A step that double-forks away from the script is
-# out of its reach. Steps run in the background so that this runs at once and
-# not when the step ends.
+# on_signal sends TERM to the processes below the script and removes the
+# smoke container, if there is one. Then, after 10 s or at once on a second
+# TERM or INT, it sends KILL to those still alive, before the attempt is
+# marked failed. A step that double-forks away from the script is out of its
+# reach. The build and the smoke test run in the background so that this runs
+# at once and not when they end.
 on_signal() {
   local -a pids
   local settled=0

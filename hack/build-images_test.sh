@@ -22,11 +22,12 @@
 # the build, the smoke test or the build inputs check, on SIGINT during the
 # smoke test, with a build that ignores TERM, and with an SBOM that does not
 # match its label; one attempt runs while another moves the tag.
-# Checks that only a passing attempt tags its image and replaces
-# nft-helper.json, that the record names the image and the log of the
-# attempt that wrote it, that a failed attempt keeps its log marked failed,
-# and that a signal leaves no smoke container. No container runtime is
-# called. Set VERBOSE=1 to print passing checks too.
+# Checks that only a passing attempt replaces nft-helper.json and that one
+# failing before the tag leaves the tag where it was. The record must name
+# the image and the log of the attempt that wrote it, and a failed attempt
+# keeps its log marked failed. A signal leaves no smoke container, or the
+# script names the one it could not remove. No container runtime is called.
+# Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -387,8 +388,10 @@ for f in "$out"/nft-helper.*; do
   esac
 done
 
-# signal FAIL ATTEMPT LINE NAME: SIGTERM while the step FAIL names runs stops
-# that step at once; it never writes the tag and nothing is published.
+# signal FAIL ATTEMPT LINE NAME [SIG RC LIMIT]: SIG (TERM by default) while
+# the step FAIL names runs stops that step at once. The script exits RC (143)
+# within LIMIT seconds (10), the step never writes the tag and nothing is
+# published.
 signal() {
   local fail=$1 attempt=$2 line=$3 name=$4 sig=${5:-TERM} want=${6:-143} limit=${7:-10} pid i start
   rm -f "$FAKE_PIDFILE"

@@ -33,7 +33,7 @@ test:
 	$(GO) test -race ./...
 
 # The M01 call on rootless podman, with the images of hack/build-images.sh.
-# -count=1 because go test cannot see that the containers changed. It needs
+# -count=1 because go test cannot see that the images changed. It needs
 # MemAvailable over SMOKE_MIN_AVAILABLE_GIB, 4 by default or the caller's
 # DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for other work, as
 # with SMOKE_MIN_AVAILABLE_GIB=64. g0run m01 reads the same floor from
