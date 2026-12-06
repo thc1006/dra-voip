@@ -23,5 +23,5 @@ import "path/filepath"
 // Unit tests see no real conmon, even while a smoke run is up; the smoke
 // test, built with the g0a tag, scans the real /proc.
 func init() {
-	procRoot = filepath.Join("testdata", "no-proc")
+	ProcRoot = filepath.Join("testdata", "no-proc")
 }

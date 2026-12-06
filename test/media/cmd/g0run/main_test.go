@@ -33,6 +33,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
+// The tests see no conmon of the host, even while a smoke run is up.
+func init() { g0a.ProcRoot = filepath.Join("testdata", "no-proc") }
+
 // fakePodman puts a podman that prints out on every call, and leaves a
 // file beside itself, alone on PATH.
 func fakePodman(t *testing.T, out string) (called string) {
@@ -183,6 +186,41 @@ esac
 	}
 	if _, err := os.Stat(filepath.Join(out, "smoke.txt")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("g0run wrote smoke.txt into the other run's directory: %v", err)
+	}
+}
+
+func TestConmonScan(t *testing.T) {
+	// A podman with nothing left over and every image; the network create
+	// after the preflight fails.
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+"container exists"|"network exists"|"network create") exit 1 ;;
+"image inspect") echo patched ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 1 || !strings.Contains(stderr, "create network") {
+		t.Errorf("exit %d, stderr %q; want 1 and the failed network create", code, stderr)
+	}
+
+	// A conmon under ProcRoot whose container podman does not list.
+	proc := t.TempDir()
+	if err := os.Mkdir(filepath.Join(proc, "4242"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argv := "conmon\x00-c\x00abc\x00-r\x00/usr/bin/crun\x00-n\x00dravoip-g0a-relay-1\x00"
+	if err := os.WriteFile(filepath.Join(proc, "4242", "cmdline"), []byte(argv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := g0a.ProcRoot
+	g0a.ProcRoot = proc
+	t.Cleanup(func() { g0a.ProcRoot = old })
+	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 1 || !strings.Contains(stderr, "conmon pid 4242 of dravoip-g0a-relay-1") {
+		t.Errorf("exit %d, stderr %q; want 1 and the orphan conmon", code, stderr)
 	}
 }
 

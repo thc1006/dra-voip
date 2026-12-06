@@ -28,8 +28,9 @@ import (
 	"time"
 )
 
-// procRoot is where orphanConmons looks for processes.
-var procRoot = "/proc"
+// ProcRoot is where CheckClean and RunM01 look for conmon processes; unit
+// tests point it away from the host's.
+var ProcRoot = "/proc"
 
 // ownUID is the uid whose conmon processes count.
 var ownUID = uint32(os.Getuid())
@@ -62,11 +63,11 @@ func (c conmonProc) cleanup() string {
 // orphanConmons returns the conmon processes of this uid whose -n is one of
 // names. A podman killed after starting conmon but before saving the
 // container's state leaves conmon running, and podman rm -f then removes
-// the container but not it. The scan finds nothing where procRoot cannot
+// the container but not it. The scan finds nothing where ProcRoot cannot
 // be read, and cannot see docker, podman remote, or a conmon of another
 // uid, such as rootful podman's or one that hidepid hides.
 func orphanConmons(names []string) []conmonProc {
-	dirs, err := os.ReadDir(procRoot)
+	dirs, err := os.ReadDir(ProcRoot)
 	if err != nil {
 		return nil
 	}
@@ -76,7 +77,7 @@ func orphanConmons(names []string) []conmonProc {
 		if err != nil {
 			continue
 		}
-		dir := filepath.Join(procRoot, d.Name())
+		dir := filepath.Join(ProcRoot, d.Name())
 		if fi, err := os.Stat(dir); err != nil || fi.Sys().(*syscall.Stat_t).Uid != ownUID {
 			continue
 		}
