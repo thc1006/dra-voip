@@ -19,8 +19,10 @@ package labctl
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -275,7 +277,7 @@ func TestDiscoverEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Domains)+len(f.Networks)+len(f.Unknown) != 0 || f.Table.Present {
+	if len(f.Domains)+len(f.Networks)+len(f.Files)+len(f.Unknown) != 0 || f.Table.Present {
 		t.Errorf("found %+v", f)
 	}
 }
@@ -286,6 +288,7 @@ func TestDiscoverLab(t *testing.T) {
 	h.labNetworks(testBuild)
 	h.networks["default"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "virbr0"}
 	h.labTable = labListing
+	h.labFiles()
 	f, err := discoverOf(t, h)
 	if err != nil {
 		t.Fatal(err)
@@ -302,6 +305,23 @@ func TestDiscoverLab(t *testing.T) {
 	}
 	if !f.Table.Present || f.Table.StatelessSHA256 != sha256Hex(labListing) {
 		t.Errorf("table %+v", f.Table)
+	}
+	files := map[string]FoundFile{}
+	for _, ff := range f.Files {
+		files[ff.Path] = ff
+	}
+	if len(f.Files) != 19 {
+		t.Errorf("%d files, want 19", len(f.Files))
+	}
+	for p, want := range map[string]FoundFile{
+		lab.ImageDir: {Mode: fs.ModeDir | 0o711},
+		lab.ImageDir + "/boot/vmlinuz-" + bootVersion: {Mode: 0o644},
+		lab.DiskPath("ua-2"):                          {Mode: 0o600, UID: 64055, GID: 992},
+		lab.SerialPath("cp"):                          {Mode: 0o600},
+	} {
+		if want.Path = p; files[p] != want {
+			t.Errorf("%s: %+v, want %+v", p, files[p], want)
+		}
 	}
 }
 
@@ -323,10 +343,12 @@ func TestDiscoverReportsEveryRefusal(t *testing.T) {
 	h := newFakeHost(t)
 	h.labDomains(testBuild)
 	h.labNetworks(testBuild)
+	h.labFiles()
 	h.domains["dravoip-lab-cp"].uuid = "11111111-2222-3333-4444-555555555555"
 	h.networks["dravoip-lab-mgmt"].bridge = "virbr9"
+	h.files[lab.ImageDir+"/notes.txt"] = fakeFile{mode: 0o644}
 	_, err := discoverOf(t, h)
-	for _, s := range []string{"dravoip-lab-cp", "virbr9"} {
+	for _, s := range []string{"dravoip-lab-cp", "virbr9", "notes.txt"} {
 		if err == nil || !strings.Contains(err.Error(), s) {
 			t.Errorf("error %v does not name %s", err, s)
 		}
@@ -399,5 +421,72 @@ func TestDiscoverTableUnknown(t *testing.T) {
 		if f.Table.Present || len(f.Unknown) != 1 {
 			t.Errorf("%s: table %+v, unknown %q", name, f.Table, f.Unknown)
 		}
+	}
+}
+
+func TestDiscoverFiles(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup   func(h *fakeHost)
+		files   int
+		unknown bool
+		refused bool
+	}{
+		"empty directory": {setup: func(h *fakeHost) { h.files[lab.ImageDir] = fakeFile{mode: fs.ModeDir | 0o711} }, files: 1},
+		"only .keep": {setup: func(h *fakeHost) {
+			h.files[lab.ImageDir] = fakeFile{mode: fs.ModeDir | 0o711}
+			h.files[lab.ImageDir+"/.keep"] = fakeFile{mode: 0o644}
+		}, refused: true},
+		"directory EACCES": {setup: func(h *fakeHost) { h.lstatErr[lab.ImageDir] = syscall.EACCES }, unknown: true},
+		"file EACCES": {setup: func(h *fakeHost) {
+			h.labFiles()
+			h.lstatErr[lab.DiskPath("cp")] = syscall.EACCES
+		}, files: 18, unknown: true},
+		"ls fails": {setup: func(h *fakeHost) {
+			h.labFiles()
+			h.fail[sudoKey("ls", "-1A", "--", lab.ImageDir)] = &lab.ExitError{Code: 1, Stderr: "sudo: a password is required"}
+		}, files: 1, unknown: true},
+		"disk is a symlink": {setup: func(h *fakeHost) {
+			h.labFiles()
+			h.files[lab.DiskPath("cp")] = fakeFile{mode: fs.ModeSymlink | 0o777}
+		}, refused: true},
+		"disk is a directory": {setup: func(h *fakeHost) {
+			h.labFiles()
+			h.files[lab.DiskPath("cp")] = fakeFile{mode: fs.ModeDir | 0o700}
+		}, refused: true},
+		"image directory is a symlink": {setup: func(h *fakeHost) {
+			h.files[lab.ImageDir] = fakeFile{mode: fs.ModeSymlink | 0o777}
+		}, refused: true},
+	} {
+		h := newFakeHost(t)
+		c.setup(h)
+		f, err := discoverOf(t, h)
+		if (err != nil) != c.refused {
+			t.Errorf("%s: error %v", name, err)
+		}
+		if c.refused {
+			continue
+		}
+		if len(f.Files) != c.files || (len(f.Unknown) != 0) != c.unknown {
+			t.Errorf("%s: %d files, unknown %q", name, len(f.Files), f.Unknown)
+		}
+	}
+}
+
+func TestDiscoverRefusesStrayFile(t *testing.T) {
+	for _, p := range []string{"notes.txt", "worker-c.qcow2", "boot/vmlinuz-a b", "boot/vmlinuz-", "boot/grub.cfg", "cp-serial.log.10", "cp-serial.log.a", "cp.qcow2.bak"} {
+		h := newFakeHost(t)
+		h.labFiles()
+		h.files[lab.ImageDir+"/"+p] = fakeFile{mode: 0o600}
+		if _, err := discoverOf(t, h); err == nil || !strings.Contains(err.Error(), p) {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	h := newFakeHost(t)
+	h.labFiles()
+	for _, p := range []string{"cp-serial.log.0", "ua-2-serial.log.9"} {
+		h.files[lab.ImageDir+"/"+p] = fakeFile{mode: 0o600}
+	}
+	if f, err := discoverOf(t, h); err != nil || len(f.Files) != 21 {
+		t.Errorf("rotated serial logs: %d files, %v", len(f.Files), err)
 	}
 }

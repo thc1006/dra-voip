@@ -24,10 +24,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -84,6 +87,7 @@ type Found struct {
 	Domains  []FoundDomain
 	Networks []FoundNetwork
 	Table    FoundTable
+	Files    []FoundFile
 	Unknown  []string
 	// others are the domains without the lab prefix.
 	others []string
@@ -210,6 +214,7 @@ func Discover(ctx context.Context, e Env) (Found, error) {
 	var f Found
 	err := errors.Join(discoverDomains(ctx, e, &f), discoverNetworks(ctx, e, &f))
 	discoverTable(ctx, e, &f)
+	err = errors.Join(err, discoverFiles(ctx, e, &f))
 	if err != nil {
 		return Found{}, err
 	}
@@ -329,4 +334,111 @@ func tableLines(out []byte) ([]string, error) {
 		tables = append(tables, l)
 	}
 	return tables, nil
+}
+
+// FoundFile is lab.ImageDir, its boot directory or a file in them.
+type FoundFile struct {
+	Path     string
+	Mode     fs.FileMode
+	UID, GID uint32
+}
+
+// lstat is os.Lstat; tests replace it.
+var lstat = os.Lstat
+
+var bootVersionRE = regexp.MustCompile(`^[A-Za-z0-9.+-]{1,64}$`)
+
+// imageFile returns the class of p, a lab file in lab.ImageDir, and the
+// path it is recorded under, which differs only for a serial log that
+// virtlogd rotated. It returns "" for any other path.
+func imageFile(l lab.Lab, p string) (class, recorded string) {
+	rel, ok := strings.CutPrefix(p, lab.ImageDir+"/")
+	if !ok {
+		return "", ""
+	}
+	if name, ok := strings.CutPrefix(rel, "boot/"); ok {
+		for _, prefix := range []string{"vmlinuz-", "initrd.img-"} {
+			if v, ok := strings.CutPrefix(name, prefix); ok && bootVersionRE.MatchString(v) {
+				return "boot", p
+			}
+		}
+		return "", ""
+	}
+	for _, vm := range l.Names() {
+		switch {
+		case rel == vm+".qcow2":
+			return "disk", p
+		case rel == vm+"-seed.iso":
+			return "seed", p
+		case rel == vm+"-serial.log":
+			return "serial-log", p
+		case len(rel) == len(vm)+len("-serial.log.0") && strings.HasPrefix(rel, vm+"-serial.log.") && isDigit(rel[len(rel)-1]):
+			return "serial-log", lab.SerialPath(vm)
+		}
+	}
+	return "", ""
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func statFile(p string) (FoundFile, error) {
+	fi, err := lstat(p)
+	if err != nil {
+		return FoundFile{}, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return FoundFile{}, fmt.Errorf("lstat %s gave no owner", p)
+	}
+	return FoundFile{Path: p, Mode: fi.Mode(), UID: st.Uid, GID: st.Gid}, nil
+}
+
+// discoverFiles adds lab.ImageDir, its boot directory and their files. The
+// operator may search the image directory but not read it, so names come
+// from ls -1A as root, dot files included, and types from the operator's
+// own Lstat. A name the lab does not use or a file of another type is an
+// error; a failed ls or Lstat is unknown, and only ENOENT for
+// lab.ImageDir itself means there are no lab files.
+func discoverFiles(ctx context.Context, e Env, f *Found) error {
+	var refuse []error
+	for dirs := []string{lab.ImageDir}; len(dirs) > 0; dirs = dirs[1:] {
+		dir, err := statFile(dirs[0])
+		switch {
+		case errors.Is(err, fs.ErrNotExist) && dirs[0] == lab.ImageDir:
+			return nil
+		case err != nil:
+			f.Unknown = append(f.Unknown, err.Error())
+			continue
+		case !dir.Mode.IsDir():
+			refuse = append(refuse, fmt.Errorf("%s is %v, not a directory", dir.Path, dir.Mode))
+			continue
+		}
+		f.Files = append(f.Files, dir)
+		out, err := e.sudo(ctx, "ls", "-1A", "--", dir.Path)
+		if err != nil {
+			f.Unknown = append(f.Unknown, err.Error())
+			continue
+		}
+		for name := range strings.Lines(string(out)) {
+			p := dir.Path + "/" + strings.TrimSuffix(name, "\n")
+			if p == lab.ImageDir+"/boot" {
+				dirs = append(dirs, p)
+				continue
+			}
+			if class, _ := imageFile(e.Lab, p); class == "" {
+				refuse = append(refuse, fmt.Errorf("%s is no lab file", p))
+				continue
+			}
+			file, err := statFile(p)
+			switch {
+			case err != nil:
+				f.Unknown = append(f.Unknown, err.Error())
+			case !file.Mode.IsRegular():
+				refuse = append(refuse, fmt.Errorf("%s is %v, not a regular file", p, file.Mode))
+			default:
+				f.Files = append(f.Files, file)
+			}
+		}
+	}
+	return errors.Join(refuse...)
 }

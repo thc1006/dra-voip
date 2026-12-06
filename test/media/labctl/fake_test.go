@@ -19,11 +19,15 @@ package labctl
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -43,6 +47,9 @@ type fakeHost struct {
 	// loaded while labTable, its nft -s listing, is set.
 	tables   []string
 	labTable string
+	// files are lab.ImageDir and what is under it; lstatErr fails Lstat.
+	files    map[string]fakeFile
+	lstatErr map[string]error
 	fail     map[string]error
 	out      map[string]string
 	calls    [][]string
@@ -59,9 +66,60 @@ type fakeNetwork struct {
 	active              bool
 }
 
+type fakeFile struct {
+	mode     fs.FileMode
+	uid, gid uint32
+}
+
+// newFakeHost also makes lstat read the fake files until the test ends.
 func newFakeHost(t *testing.T) *fakeHost {
-	return &fakeHost{t: t, domains: map[string]*fakeDomain{}, networks: map[string]*fakeNetwork{},
-		fail: map[string]error{}, out: map[string]string{}}
+	h := &fakeHost{t: t, domains: map[string]*fakeDomain{}, networks: map[string]*fakeNetwork{},
+		files: map[string]fakeFile{}, lstatErr: map[string]error{}, fail: map[string]error{}, out: map[string]string{}}
+	old := lstat
+	lstat = h.lstat
+	t.Cleanup(func() { lstat = old })
+	return h
+}
+
+const bootVersion = "6.12.118+deb13-cloud-amd64"
+
+// labFiles adds the image directory of a lab whose VMs have all started:
+// root owns the directories and boot files, QEMU the disks and seeds.
+func (h *fakeHost) labFiles() {
+	h.files[lab.ImageDir] = fakeFile{mode: fs.ModeDir | 0o711}
+	h.files[lab.ImageDir+"/boot"] = fakeFile{mode: fs.ModeDir | 0o711}
+	h.files[lab.ImageDir+"/boot/vmlinuz-"+bootVersion] = fakeFile{mode: 0o644}
+	h.files[lab.ImageDir+"/boot/initrd.img-"+bootVersion] = fakeFile{mode: 0o644}
+	for _, vm := range lab.G0b().Names() {
+		h.files[lab.DiskPath(vm)] = fakeFile{mode: 0o600, uid: 64055, gid: 992}
+		h.files[lab.SeedPath(vm)] = fakeFile{mode: 0o600, uid: 64055, gid: 992}
+		h.files[lab.SerialPath(vm)] = fakeFile{mode: 0o600}
+	}
+}
+
+type fakeInfo struct {
+	name string
+	f    fakeFile
+}
+
+func (i fakeInfo) Name() string       { return i.name }
+func (i fakeInfo) Size() int64        { return 0 }
+func (i fakeInfo) Mode() fs.FileMode  { return i.f.mode }
+func (i fakeInfo) ModTime() time.Time { return time.Time{} }
+func (i fakeInfo) IsDir() bool        { return i.f.mode.IsDir() }
+func (i fakeInfo) Sys() any           { return &syscall.Stat_t{Uid: i.f.uid, Gid: i.f.gid} }
+
+func (h *fakeHost) lstat(p string) (fs.FileInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.lstatErr[p]; err != nil {
+		return nil, &fs.PathError{Op: "lstat", Path: p, Err: err}
+	}
+	f, ok := h.files[p]
+	if !ok {
+		return nil, &fs.PathError{Op: "lstat", Path: p, Err: syscall.ENOENT}
+	}
+	return fakeInfo{filepath.Base(p), f}, nil
 }
 
 func (h *fakeHost) env() Env {
@@ -158,6 +216,19 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 		}
 		return []byte(h.labTable), nil, nil
 	}
+	if dir, ok := strings.CutPrefix(cmd, "ls -1A -- "); ok {
+		if !h.files[dir].mode.IsDir() {
+			msg := fmt.Sprintf("ls: cannot access '%s': No such file or directory\n", dir)
+			return nil, []byte(msg), &lab.ExitError{Code: 2, Stderr: msg}
+		}
+		var b strings.Builder
+		for _, p := range slices.Sorted(maps.Keys(h.files)) {
+			if filepath.Dir(p) == dir {
+				b.WriteString(filepath.Base(p) + "\n")
+			}
+		}
+		return []byte(b.String()), nil, nil
+	}
 	h.t.Errorf("fake sudo cannot run %q", cmd)
 	return nil, nil, &lab.ExitError{Code: 1}
 }
@@ -239,4 +310,5 @@ func (h *fakeHost) changing() []string {
 var readOnly = []string{
 	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
 	virshKey("net-list "), virshKey("net-dumpxml "), sudoKey("nft list tables"), sudoKey("nft -s list "),
+	sudoKey("ls -1A -- "),
 }
