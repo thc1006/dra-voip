@@ -34,7 +34,8 @@ const (
 	toolLabel = "io.dravoip.tool"
 	runLabel  = "io.dravoip.run"
 	toolName  = "g0run"
-	// maxContainers caps the running dravoip- containers on the host, anyone's.
+	// maxContainers caps the running dravoip- containers of this user's
+	// podman, whatever started them.
 	maxContainers = 8
 	// runContainers is how many a G0a call keeps running at once.
 	runContainers = 5
@@ -136,9 +137,9 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	return errors.Join(errs...)
 }
 
-// MinAvailableVar names the variable with the MemAvailable a run needs, in
-// whole GiB, 4 by default: about twice the largest drop of MemAvailable,
-// 1.63 GiB, in a smoke run sampled each second on 2026-12-05.
+// MinAvailableVar names the variable that sets the MemAvailable floor of a
+// run, in whole GiB, 4 by default: more than twice the largest drop of
+// MemAvailable, 1.63 GiB, in a smoke run sampled each second on 2026-12-05.
 const MinAvailableVar = "DRAVOIP_MIN_AVAILABLE_GIB"
 
 // meminfo is read by CheckMemory; a variable for tests.

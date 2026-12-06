@@ -6,7 +6,8 @@ on:
 
 permissions: {}
 
-# One group of its own, never cancelled, so a dispatch never kills a running baseline.
+# One group of its own: a dispatch waits for a running baseline and replaces
+# one already waiting.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false

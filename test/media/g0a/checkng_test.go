@@ -42,7 +42,7 @@ func ngCmd(cmd string) string { return fmt.Sprintf("d7:call-id2:c17:command%d:%s
 
 const ngOK = "d6:result2:oke"
 
-// deleteReply is a delete reply padded to n bytes, like RTPengine's.
+// deleteReply is an ok delete reply whose stats string pads it to n bytes.
 func deleteReply(cookie string, n int) string {
 	head := cookie + " d6:result2:ok5:stats"
 	pad := n - len(head) - len("e") - len("1234:") // a four-digit length
@@ -145,9 +145,11 @@ func TestCheckNGParsed(t *testing.T) {
 		"d7:command5:offer7:command6:deletee", "d1:ald1:bixeeee",
 		"d1:ad1:bi1e1:bi2eee", "d7:call-id1234567:c1e"} {
 		f := checkNG(append(ngFlow(), ng(ngKam, ngRelay1, "o2", body)), kamLog)
-		wantOnly(t, f, "ng offer", "ng other relays")
-		if err := f["ng offer"]; err != nil && !strings.Contains(err.Error(), "did not parse: 1") {
-			t.Errorf("%q: %v, want the count of datagrams that did not parse", body, err)
+		wantOnly(t, f, "ng offer", "ng answer", "ng delete", "ng other relays")
+		for _, name := range []string{"ng offer", "ng answer", "ng delete", "ng other relays"} {
+			if err := f[name]; err != nil && !strings.Contains(err.Error(), "did not parse: 1") {
+				t.Errorf("%q: %s: %v, want the count of datagrams that did not parse", body, name, err)
+			}
 		}
 	}
 }

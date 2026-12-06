@@ -35,7 +35,7 @@ import (
 )
 
 // listening is tcpdump's ready line. Real tcpdump has its signal handlers set
-// by then, so every fake installs its trap before it.
+// by then, so a fake that traps SIGINT installs its trap before it.
 const listening = `echo "tcpdump: listening on fake0, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;`
 
 func TestTcpdumpImmediateMode(t *testing.T) {
@@ -151,7 +151,7 @@ func TestCaptureSurvivor(t *testing.T) {
 }
 
 func TestCaptureExitedAnyway(t *testing.T) {
-	// tcpdump ends on its own, say on a Ctrl-C, as the interrupt fails.
+	// tcpdump exits on its own while the interrupt fails.
 	td := fakeTcpdump(`echo "pid $$" >&2;` + listening + `sleep 0.2; echo "0 packets dropped by kernel" >&2`)
 	td.Interrupt = func(int) error { return errors.New("kill: no such process") }
 	c, err := td.Start(t.Context(), "fake0", captureDir(t))

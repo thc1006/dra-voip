@@ -233,7 +233,8 @@ func TestDefaultCmdChildHoldsOutput(t *testing.T) {
 		t.Fatalf("the fake did not start its child within 10s: %v", err)
 	}
 	took := time.Since(time.Unix(0, at))
-	// Sooner than WaitDelay, and the child was not holding the output.
+	// An error well before WaitDelay would mean the child did not hold the
+	// output.
 	if err == nil || took < containers.WaitDelay-200*time.Millisecond || took > containers.WaitDelay+2*time.Second {
 		t.Errorf("canceled Cmd = %v after %v, want an error after about %v", err, took, containers.WaitDelay)
 	}

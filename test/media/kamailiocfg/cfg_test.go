@@ -23,7 +23,8 @@ import (
 	"github.com/thc1006/dra-voip/config/kamailio"
 )
 
-// g0 is g0.cfg without comment lines, so a comment cannot satisfy a rule.
+// g0 is g0.cfg without its # lines, indented or not, so no such line can
+// satisfy a rule.
 func g0(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
@@ -173,7 +174,8 @@ func TestG0ConfigMedia(t *testing.T) {
 	}
 	inOrder(t, "htable", cfg, `modparam("htable", "htable", "callset=>`, "autoexpire=3600")
 	// Once the media is deleted, a late or retransmitted 2xx must not set it
-	// up again; it is dropped like any other 2xx the relay did not rewrite.
+	// up again; it is dropped like any other 2xx with SDP that the relay did
+	// not rewrite.
 	inOrder(t, "htable", cfg, `modparam("htable", "htable", "deleted=>`, "autoexpire=3600")
 	for where, b := range map[string]string{"BYE": bye, "failure_route": failure} {
 		inOrder(t, where, b, "$sht(deleted=>$ci) = 1;", "rtpengine_delete(")

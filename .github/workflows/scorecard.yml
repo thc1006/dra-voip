@@ -1,6 +1,7 @@
 name: scorecard
 
-# Scorecard supports push and schedule on the default branch only.
+# Scorecard supports push and schedule on the default branch; workflow_dispatch
+# is experimental.
 on:
   push:
     branches: [main]

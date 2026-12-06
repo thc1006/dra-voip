@@ -35,9 +35,9 @@ type DirectionLoss struct {
 // End to end is unestimable with reason "relay rewrites RTP" when more than
 // half the receiver's slots conflict with or are missing from the sender's
 // capture. A slot is one per extended number matched, or one per sequence
-// number and timestamp the sender lacks; it counts once, and as a conflict
-// if any copy is unlike the sender's packet. A sender capture that missed
-// that many packets triggers it too.
+// number and timestamp that matched nothing; it counts once, and as a
+// conflict if any copy is unlike the sender's packet. A sender capture that
+// missed that many packets triggers it too.
 func Direction(up, down Hop, c Clock) DirectionLoss {
 	return DirectionLoss{hopLoss(up, c), hopLoss(down, c), endToEnd(up.Near, down.Far, c)}
 }

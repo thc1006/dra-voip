@@ -163,7 +163,9 @@ func (td Tcpdump) Start(ctx context.Context, bridge, dir string) (*Capture, erro
 	started := make(chan error, 1)
 	w := &pcapWriter{f: pcap}
 	var wg sync.WaitGroup
-	// Not tcpdump -w FILE: AppArmor keeps the host's tcpdump out of $HOME.
+	// Not tcpdump -w FILE: tcpdump opens FILE only after dropping to its own
+	// user, a subuid here, and the host's AppArmor profile denies it the
+	// hidden directories under $HOME.
 	wg.Go(func() { _, _ = io.Copy(w, stdout) })
 	wg.Go(func() { c.readErr(stderr, errFile, started) })
 	go func() {

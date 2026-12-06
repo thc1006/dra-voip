@@ -54,7 +54,7 @@ func TestRoundTripIdempotent(t *testing.T) {
 	}
 }
 
-// Truncating s/4 instead of an arithmetic shift fails at s = -1.
+// Truncating s/4 instead of an arithmetic shift fails this test.
 func TestEncodeShiftConsistency(t *testing.T) {
 	for s := math.MinInt16; s <= math.MaxInt16; s++ {
 		if a, b := g711.EncodeULaw(int16(s)), g711.EncodeULaw(int16(s)&^3); a != b {

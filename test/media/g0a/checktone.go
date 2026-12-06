@@ -24,9 +24,9 @@ import (
 
 // CheckTone looks at the middle second of a recording for the peer's tone,
 // want, and against the recorder's own, other. want must reach a tenth of
-// the magnitude a full-amplitude tone would have, so silence fails, and
-// other must stay under a hundredth of want. These are smoke bounds, not
-// calibrated ones.
+// the magnitude a tone at ToneAmplitude would have, so silence fails, and
+// other must stay at or under a hundredth of want. These are smoke bounds,
+// not calibrated ones.
 func CheckTone(samples []int16, want, other float64) error {
 	if len(samples) < sampleRate {
 		return fmt.Errorf("%d samples, less than a second", len(samples))

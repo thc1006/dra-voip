@@ -160,10 +160,11 @@ type ngDatagram struct {
 // first INVITE: the caller's relay must get one offer cookie (a
 // retransmission reuses it) and at least one answer and delete, no new
 // answer after a delete, each delete answered ok; other relays none of its
-// commands. A reply answers a request
-// with its cookie, from the request's destination to its source, after it.
-// NG datagrams that do not parse fail the checks that need a command to be
-// absent. Kamailio's log must have G0-READY and no G0-FAIL.
+// commands. A reply answers a request with its cookie, from the request's
+// destination to its source, after it. NG datagrams that do not parse fail
+// all four NG checks, since one could be a second offer, a late answer, a
+// delete with no ok reply or a command to another relay. Kamailio's log
+// must have G0-READY and no G0-FAIL.
 func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte) []Check {
 	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays"}
 	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog)}
@@ -265,17 +266,16 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 		otherErr = fmt.Errorf("commands to other relays: %s", strings.Join(others, ", "))
 	}
 	return []Check{
-		{Name: names[0], Err: errors.Join(offerErr, unparsedErr)}, {Name: names[1], Err: answerErr}, {Name: names[2], Err: deleteErr},
-		{Name: names[3], Err: errors.Join(otherErr, unparsedErr)}, logCheck,
+		{Name: names[0], Err: errors.Join(offerErr, unparsedErr)}, {Name: names[1], Err: errors.Join(answerErr, unparsedErr)},
+		{Name: names[2], Err: errors.Join(deleteErr, unparsedErr)}, {Name: names[3], Err: errors.Join(otherErr, unparsedErr)}, logCheck,
 	}
 }
 
 // checkKamailioLog checks Kamailio's log for G0-READY and against G0-FAIL.
 func checkKamailioLog(kamailioLog []byte) error {
 	var logErr error
-	// G0-READY shows the log covers Kamailio from its start, so an empty or
-	// cut log cannot pass. A G0-FAIL marks every place where g0.cfg fails
-	// closed.
+	// G0-READY is logged at startup, so an empty log, or one cut before
+	// Kamailio was ready, cannot pass.
 	ready := false
 	var fails []string
 	for l := range strings.Lines(string(kamailioLog)) {
