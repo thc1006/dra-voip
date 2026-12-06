@@ -96,7 +96,71 @@ func captureChecks(dir string, st capture.Stats, readErr error) []Check {
 	if readErr == nil && st.FragmentsDropped > 0 {
 		frags.Err = fmt.Errorf("%d fragments not put together", st.FragmentsDropped)
 	}
+	if c := fragmentsCaveat(dir); c != "" {
+		frags.Detail += "; " + c
+	}
 	return []Check{listening, stopped, drops, read, frags}
+}
+
+// fragCounters are the IPv4 reassembly and fragmentation counters of
+// /proc/net/snmp.
+var fragCounters = []string{"ReasmReqds", "ReasmOKs", "ReasmFails", "FragOKs", "FragFails", "FragCreates"}
+
+// fragmentsCaveat says why the capture's fragments are analyzer input only,
+// or is "" when the fragCounters of the bridge's network namespace did not
+// change during the capture. In a test on 2026-12-06, after a rootless
+// network with NAT had been set up, that namespace reassembled fragments
+// crossing an internal bridge before the capture and cut them again toward
+// the receiver.
+func fragmentsCaveat(dir string) string {
+	var ip [2]map[string]string
+	for i, name := range snmpFiles {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil {
+			ip[i], err = ipCounters(name, b)
+		}
+		if err != nil {
+			return "analyzer input only: whether the bridge's network namespace reassembled fragments is not known: " + err.Error()
+		}
+	}
+	// A decrease counts too: in one namespace they only go up.
+	var changed []string
+	for _, k := range fragCounters {
+		if ip[0][k] != ip[1][k] {
+			changed = append(changed, fmt.Sprintf("%s %s to %s", k, ip[0][k], ip[1][k]))
+		}
+	}
+	if len(changed) == 0 {
+		return ""
+	}
+	return "analyzer input only: the IPv4 reassembly and fragmentation counters of the bridge's network namespace changed " +
+		"during the capture (" + strings.Join(changed, ", ") + "), so the capture may show reassembled datagrams " +
+		"instead of the fragments sent, and the receiver may get them cut again"
+}
+
+// ipCounters maps the names in the Ip header line of /proc/net/snmp to the
+// values in the Ip line after it; errors name file. It fails if one of
+// fragCounters is missing.
+func ipCounters(file string, snmp []byte) (map[string]string, error) {
+	var rows [][]string
+	for l := range strings.Lines(string(snmp)) {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == "Ip:" {
+			rows = append(rows, f[1:])
+		}
+	}
+	if len(rows) != 2 || len(rows[0]) != len(rows[1]) {
+		return nil, fmt.Errorf("%s: want one Ip header and one Ip value line", file)
+	}
+	m := map[string]string{}
+	for i, k := range rows[0] {
+		m[k] = rows[1][i]
+	}
+	for _, k := range fragCounters {
+		if _, ok := m[k]; !ok {
+			return nil, fmt.Errorf("%s: no %s", file, k)
+		}
+	}
+	return m, nil
 }
 
 // toneCheck checks ua's recording for want and against other.

@@ -38,8 +38,9 @@ func (r *Runtime) NetworkCreate(ctx context.Context, name string, subnet netip.P
 	return err
 }
 
-// NetworkInterface returns the host bridge of a network. Rootless podman
-// creates it when the first container joins.
+// NetworkInterface returns the name of a network's bridge. Rootless podman
+// creates it in its rootless network namespace when the first container
+// joins.
 func (r *Runtime) NetworkInterface(ctx context.Context, name string) (string, error) {
 	br, err := r.inspect(ctx, "network", name, "{{.NetworkInterface}}")
 	if err == nil && br == "" {
@@ -81,9 +82,17 @@ func (r *Runtime) Owned(ctx context.Context, label string) (containers, networks
 	return containers, networks, nil
 }
 
-// Running lists the running containers named dravoip-*, whoever started them.
+// Running lists this user's running containers named dravoip-*, whichever
+// run or tool started them.
 func (r *Runtime) Running(ctx context.Context) ([]string, error) {
 	return r.names(ctx, "ps", "--filter", "name=^"+Prefix, "--format", "{{.Names}}")
+}
+
+// RootlessNetnsSNMP returns /proc/net/snmp of the network namespace that
+// holds the bridges of rootless podman's networks.
+func (r *Runtime) RootlessNetnsSNMP(ctx context.Context) ([]byte, error) {
+	out, _, err := r.run(ctx, "unshare", "--rootless-netns", "cat", "/proc/net/snmp")
+	return out, err
 }
 
 // names returns the sorted output lines that start with Prefix; podman's

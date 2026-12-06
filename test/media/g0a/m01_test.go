@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -97,7 +98,8 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		on("logs dravoip-g0a-kamailio", fixed("G0-READY\n", nil)).
 		on("logs dravoip-g0a-kamailio-check", logs).
 		on("exec ", fixed("", nil)).
-		on("wait ", fixed("0\n", nil))
+		on("wait ", fixed("0\n", nil)).
+		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil))
 	// Teardown.
 	return f.on("container exists", func(args []string) (string, string, error) {
 		mu.Lock()
@@ -245,6 +247,73 @@ func argvHas(t *testing.T, calls []string, prefix string, parts ...string) {
 			t.Errorf("%s lacks %q", calls[i], p)
 		}
 	}
+}
+
+func TestRunM01FragCounters(t *testing.T) {
+	host := func() *fake {
+		var n atomic.Int32
+		return m01Host(t).on("unshare --rootless-netns cat /proc/net/snmp", func([]string) (string, string, error) {
+			if n.Add(1) == 1 {
+				return snmpIdle, "", nil
+			}
+			return snmpReassembled, "", nil
+		})
+	}
+	f := host()
+	dir := runDir(t)
+	if err := runM01(t.Context(), m01Deps(t, f), dir, "r1", m01); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"capture/snmp-before.txt": snmpIdle, "capture/snmp-after.txt": snmpReassembled} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
+			t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+		}
+	}
+	// Right before the capture starts and right after it stops, while the
+	// bridge is still there.
+	const bridge = "network inspect --format {{.NetworkInterface}}"
+	var got []string
+	for _, c := range f.calls() {
+		for _, p := range []string{bridge, "unshare --rootless-netns cat", "capture start", "capture stop", "rm -f dravoip-g0a-relay-1"} {
+			if strings.HasPrefix(c, p) {
+				got = append(got, p)
+			}
+		}
+	}
+	want := []string{bridge, "unshare --rootless-netns cat", "capture start", "capture stop", "unshare --rootless-netns cat", "rm -f dravoip-g0a-relay-1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("calls in order %q, want %q", got, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "record capture/snmp-after.txt: ok") {
+		t.Errorf("g0run.log has no line for capture/snmp-after.txt:\n%s", b)
+	}
+
+	// A run that fails once the capture runs still reads them after it.
+	f = host().on("logs dravoip-g0a-kamailio", fixed("starting\n", nil))
+	d := m01Deps(t, f)
+	d.logWait = 300 * time.Millisecond
+	dir = runDir(t)
+	wantErr(t, runM01(t.Context(), d, dir, "r1", m01), "G0-READY")
+	if b, err := os.ReadFile(filepath.Join(dir, "capture/snmp-after.txt")); err != nil || string(b) != snmpReassembled {
+		t.Errorf("capture/snmp-after.txt = %q, %v", b, err)
+	}
+
+	// Unread before, there is no capture; unread after, the run fails and
+	// is still torn down.
+	f = m01Host(t).on("unshare --rootless-netns cat /proc/net/snmp", fixed("", exit(125)))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "record capture/snmp-before.txt")
+	if slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, "capture start") }) {
+		t.Error("the capture started without capture/snmp-before.txt")
+	}
+	var n atomic.Int32
+	f = m01Host(t).on("unshare --rootless-netns cat /proc/net/snmp", func([]string) (string, string, error) {
+		if n.Add(1) == 1 {
+			return snmpIdle, "", nil
+		}
+		return "", "", exit(125)
+	})
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "record capture/snmp-after.txt")
+	callsInOrder(t, f.calls(), "capture stop", "rm -f dravoip-g0a-relay-1", "network rm dravoip-g0a")
 }
 
 func TestRunM01KamailioNotReady(t *testing.T) {
