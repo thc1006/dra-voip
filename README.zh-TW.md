@@ -24,6 +24,8 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 先用 `hack/build-images.sh pjsua rtpengine` 建置 pjsua 和 RTPengine 的 image，再執行 `make smoke-g0a`，它會呼叫 `go test`。主機上要有 rootless podman 和 tcpdump。可用記憶體要超過 4 GiB，否則不會開始。測試本身不建置也不下載 image；缺哪一個，包括固定版本的 Kamailio image，都會印出該執行的指令。
 
+測試會把每次執行的檔案留在 `_output/g0a/` 底下的一個目錄。要列出某次執行裡 Kamailio 送給 relay 的每則 NG 請求和它的位元組數，對那個目錄執行 `go run ./test/media/cmd/g0run ng-sizes -dir DIR`。它只讀該次執行的 `capture` 目錄，輸出 JSON。tcpdump 回報掉了封包，或擷取檔不完整時，它會印出錯誤，不輸出結果。
+
 ## 相關專案
 
 這份設計參考了 [gke-labs/dravip](https://github.com/gke-labs/dravip)，一個為 Pod 線上遷移管理浮動 IP 位址的 DRA driver。[KubeVoIP](https://github.com/kubevoip/kubevoip) 是給 SIP 平台用的 Kubernetes operator，會執行 Kamailio gateway 和 RTPengine media relay。
