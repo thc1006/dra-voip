@@ -25,15 +25,15 @@ GOLANGCI_LINT_FLAGS ?=
 
 # Build tags whose files must be vetted and linted too. Keep in sync with
 # run.build-tags in .golangci.yml.
-GO_BUILD_TAGS := upstream,g0a,markerfull
+GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe test-clockprobe
 
 test:
 	$(GO) test -race ./...
 
 # The M01 call on rootless podman, with the images of hack/build-images.sh.
-# -count=1 because go test cannot see that the containers changed. It needs
+# -count=1 because go test cannot see that the images changed. It needs
 # MemAvailable over SMOKE_MIN_AVAILABLE_GIB, 4 by default or the caller's
 # DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for other work, as
 # with SMOKE_MIN_AVAILABLE_GIB=64. g0run m01 reads the same floor from
@@ -72,3 +72,15 @@ verify-hack:
 	hack/verify-dco_test.sh
 	hack/sync-labels_test.sh
 	hack/git-env_test.sh
+	hack/lab/clockprobe/resp_test.sh
+	hack/verify-evidence-mask_test.sh
+
+# Static builds of the lab's clock probe programs.
+clockprobe:
+	mkdir -p _output/clockprobe
+	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/resp hack/lab/clockprobe/resp.c
+	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/probe hack/lab/clockprobe/probe.c
+
+# Needs podman and the nft-helper image, so verify does not run it.
+test-clockprobe:
+	hack/lab/clockprobe/container_test.sh

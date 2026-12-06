@@ -26,6 +26,10 @@ ARG SECURITY_SNAPSHOT=20261130T220659Z
 ARG PJ_VERSION=2.18-9-g1ddb4e0f
 ARG PJ_REF=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
 ARG PJ_COMMIT=1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a
+# Hashes of flush-patch.txt and sbom.txt, which the build checks: a change
+# to the patch or to the image's packages must update them.
+ARG FLUSH_PATCH_SHA256=9551067d066e7a2d84ba3d2925ff810dcdf8c38d2ac0d3842cbd1d5065ea41d5
+ARG SBOM_SHA256=d868ba99b99de094083c220fc26b15a3b44917c10262ce6a5b2579fdc3bfe4f8
 
 FROM ${BASE} AS apt
 ARG DEBIAN_SNAPSHOT
@@ -77,14 +81,18 @@ RUN git init -q \
 
 # The recorder never flushes stdio, so a reader polling the WAV size sees it
 # move in 4096-byte steps and miss one batch in 16; flush after each batch.
-RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; \
-    git show "HEAD:$f" | awk \
+# The image records the inserted lines from the file the awk reads them from.
+ARG FLUSH_PATCH_SHA256
+RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; p=/src/flush-patch.txt; \
+    printf '%s\n' '    if (status == PJ_SUCCESS)' \
+      '        status = pj_file_flush(fport->fd);' > "$p"; \
+    echo "${FLUSH_PATCH_SHA256}  $p" | sha256sum -c -; \
+    git show "HEAD:$f" | awk -v patch="$p" \
       '/^static pj_status_t flush_buffer\(/ { defs++; body = 1 }; \
        { print }; \
        body && /pj_file_write\(/ { calls++; \
          if (/^ +status = pj_file_write\(.*\);$/) { n++; \
-           print "    if (status == PJ_SUCCESS)"; \
-           print "        status = pj_file_flush(fport->fd);" } }; \
+           while ((getline line < patch) > 0) print line; close(patch) } }; \
        body && /^}/ { body = 0 }; \
        END { if (defs != 1 || calls != 1 || n != 1) { \
          printf "wav_writer.c: %d flush_buffer, %d pj_file_write in it, %d patched\n", \
@@ -95,10 +103,13 @@ RUN set -eu; f=pjmedia/src/pjmedia/wav_writer.c; \
     test "$(git diff --numstat | tr '\t' ' ')" = "2 0 $f"; \
     git diff
 
+# configure-args.txt holds the arguments for ./configure, one per line; none.
 COPY config_site.h /src/config_site.h
 ARG JOBS=8
 RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
- && ./configure \
+ && (cd /src && sha256sum config_site.h > config-site.sha256) \
+ && : > /src/configure-args.txt \
+ && xargs -a /src/configure-args.txt -d '\n' ./configure \
  && make dep \
  && make -j"${JOBS}" \
  && cmp /src/config_site.h pjlib/include/pj/config_site.h \
@@ -109,8 +120,44 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
 # recording must hold all its frames. The same check linked with the
 # unpatched wav_writer.c must find a wrong size (exit 1), so a patch that
 # does nothing fails the build.
-COPY wav_flush_check.c /src/wav_flush_check.c
-RUN set -eu; cc=$(cat /src/cc); \
+# wavpoll must be static, and its record of a file that appears and grows
+# must start at -1, never shrink, end at the final size and hold reads about
+# 5 ms apart.
+COPY wav_flush_check.c wavpoll.c /src/
+RUN set -eu; \
+    cc -O2 -static -Wall -Wextra -Werror -o /src/wavpoll /src/wavpoll.c; \
+    ldd /src/wavpoll >/tmp/ldd 2>&1 || true; \
+    grep -q 'not a dynamic executable' /tmp/ldd; \
+    d=/dev/shm/wavpoll; mkdir "$d"; \
+    /src/wavpoll "$d/f" "$d/out" & p=$!; \
+    sleep 0.1; : >"$d/f"; \
+    for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
+    sleep 0.1; \
+    kill -TERM "$p" || { echo "wavpoll exited before SIGTERM" >&2; exit 1; }; \
+    wait "$p"; \
+    awk 'NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^-?[0-9]+$/ { \
+           bad = "line " NR " is not START END SIZE"; exit }; \
+         $2 < $1 { bad = "line " NR " ends before it starts"; exit }; \
+         NR == 1 && $3 != -1 { bad = "first size " $3 ", want -1"; exit }; \
+         NR > 1 && $3 < size { bad = "line " NR " shrinks the size"; exit }; \
+         NR > 1 { gap[NR - 1] = ($1 - start) / 1e6 }; \
+         { start = $1; size = $3 }; \
+         END { \
+           n = NR - 1; \
+           if (bad == "" && NR < 50) bad = NR " lines, want at least 50"; \
+           if (bad == "" && size != 38400) bad = "last size " size ", want 38400"; \
+           if (bad == "") { \
+             for (i = 2; i <= n; i++) { \
+               v = gap[i]; \
+               for (j = i - 1; j >= 1 && gap[j] > v; j--) gap[j + 1] = gap[j]; \
+               gap[j + 1] = v; \
+             }; \
+             m = n % 2 ? gap[(n + 1) / 2] : (gap[n / 2] + gap[n / 2 + 1]) / 2; \
+             if (m < 4 || m > 6) bad = "median read interval " m " ms, want 4 to 6"; \
+           }; \
+           if (bad != "") { print "wavpoll: " bad > "/dev/stderr"; exit 1 } }' "$d/out"; \
+    rm -r "$d"; \
+    cc=$(cat /src/cc); \
     ld=$(make -s -f build.mak --eval='ld: ; @echo $(PJ_LDFLAGS) $(PJ_LDLIBS)' ld); \
     test "$(stat -f -c %T /dev/shm)" = tmpfs; \
     $cc /src/wav_flush_check.c -o /src/check $ld; \
@@ -126,14 +173,18 @@ RUN set -eu; cc=$(cat /src/cc); \
     rm /dev/shm/patched.wav /dev/shm/patched-close.wav \
       /dev/shm/upstream.wav /dev/shm/upstream-close.wav
 
-# The checks must compile cleanly with pjproject's own flags, and each one
+# The checks must compile with pjproject's own flags, and each one
 # must reject a wrong value of its macro by name. "if" instead of "!":
 # errexit ignores a failing "!" command.
 # PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND has no wrong-value case: config.h
 # defines it unconditionally, so -D only draws a "redefined" warning.
-COPY oracle_asserts.c /src/oracle_asserts.c
+# conf_backend prints the conference bridge backend for the image to record.
+COPY oracle_asserts.c conf_backend.c /src/
 RUN set -eu; cc=$(cat /src/cc); echo "$cc"; \
     $cc -c /src/oracle_asserts.c -o /dev/null; \
+    $cc /src/conf_backend.c -o /src/conf_backend; \
+    /src/conf_backend > /src/conf-backend.txt; \
+    cat /src/conf-backend.txt; \
     for kv in \
       PJMEDIA_MAX_PLC_DURATION_MSEC=100 \
       PJMEDIA_JBUF_DISC_MIN_GAP=100 \
@@ -162,13 +213,20 @@ ARG DEBIAN_SNAPSHOT
 ARG SECURITY_SNAPSHOT
 ARG PJ_VERSION
 ARG PJ_COMMIT
+ARG FLUSH_PATCH_SHA256
+ARG SBOM_SHA256
 LABEL dra-voip.base="${BASE}" \
       dra-voip.apt-snapshot.debian="${DEBIAN_SNAPSHOT}" \
       dra-voip.apt-snapshot.debian-security="${SECURITY_SNAPSHOT}" \
       dra-voip.upstream.version="${PJ_VERSION}" \
       dra-voip.upstream.commit="${PJ_COMMIT}" \
-      dra-voip.upstream.patch="wav_writer.c: pj_file_flush after each batch"
+      dra-voip.upstream.patch="wav_writer.c: pj_file_flush after each batch" \
+      dra-voip.upstream.patch.sha256="${FLUSH_PATCH_SHA256}" \
+      dra-voip.sbom.sha256="${SBOM_SHA256}"
+COPY --from=build /src/flush-patch.txt /src/configure-args.txt /src/conf-backend.txt \
+     /src/config-site.sha256 /usr/share/dra-voip/build-inputs/
 COPY --from=build /usr/local/bin/pjsua /usr/local/bin/pjsua
+COPY --from=build /src/wavpoll /usr/local/bin/wavpoll
 COPY pjsua-wrapper.sh /usr/local/bin/pjsua-wrapper
 # pjsua links only glibc (libc, libm), which the base has.
 # ldd goes to a file so its own failure is not read as a pass.
@@ -179,4 +237,15 @@ RUN ldd /usr/local/bin/pjsua > /tmp/ldd \
  && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin pjsua
 # pjsua.log has times of day only; the date comes from the capture in UTC.
 ENV TZ=UTC
+# The --rec-file G0 runs give pjsua, for wavpoll to watch.
+ENV WAVPOLL_FILE=/run/pjsua/rec.wav
+# The image's packages, last so that no later step changes them.
+RUN dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' > /tmp/sbom \
+ && mkdir -p /usr/share/dra-voip/build-inputs \
+ && LC_ALL=C sort /tmp/sbom > /usr/share/dra-voip/build-inputs/sbom.txt \
+ && rm /tmp/sbom \
+ && sum=$(sha256sum < /usr/share/dra-voip/build-inputs/sbom.txt) \
+ && if [ "${sum%% *}" != "${SBOM_SHA256}" ]; then \
+      echo "sbom.txt has sha256 ${sum%% *}, not SBOM_SHA256 ${SBOM_SHA256}" >&2; exit 1; \
+    fi
 USER 10001:10001

@@ -22,15 +22,23 @@
 # /run/pjsua/pjsua.pid, and its stdout and stderr go to stdout.log and
 # stderr.log there.
 #
-# When pjsua exits, however it exits, the wrapper copies /run/pjsua/*.wav,
-# /run/pjsua/*.log and exit-status to OUTDIR and exits with pjsua's status.
+# Before pjsua starts, the wrapper starts wavpoll on $WAVPOLL_FILE, which
+# records the recording's size in /run/pjsua/wavpoll.txt.
+#
+# When pjsua exits, however it exits, the wrapper stops wavpoll, copies
+# /run/pjsua/*.wav, /run/pjsua/*.log, exit-status and, when they exist,
+# wavpoll.txt and wavpoll-status to OUTDIR and exits with pjsua's status.
 # exit-status is moved into OUTDIR last, so OUTDIR holds it only when every
 # file was copied; a failed copy exits 1 and leaves its files in a .copy.*
 # directory inside OUTDIR.
 # SIGTERM is forwarded to pjsua. exit-status is pjsua's exit status, or 128
 # plus the signal that killed it. pjsua also returns 0 when its
 # initialization fails, so 0 means only that no signal killed it, not that
-# it ran or quit on "q".
+# it ran or quit on "q". wavpoll-status is wavpoll's exit status when it is
+# not 0.
+#
+# Test switch: WAVPOLL_OUT_DIR_RO=1 points wavpoll's record at a read-only
+# path, so that wavpoll fails.
 
 set -o errexit -o nounset -o pipefail
 
@@ -61,6 +69,14 @@ mkfifo stdin
 # reads EOF, which it treats as "q".
 exec 3<>stdin
 
+# Started first, so the reads before pjsua creates the recording show -1.
+poll_out=$run/wavpoll.txt
+if [[ ${WAVPOLL_OUT_DIR_RO:-} == 1 ]]; then
+  poll_out=/sys/wavpoll.txt
+fi
+wavpoll "$WAVPOLL_FILE" "$poll_out" 3<&- &
+wpid=$!
+
 pjsua "$@" <&3 3<&- >stdout.log 2>stderr.log &
 pid=$!
 echo "$pid" >pjsua.pid
@@ -78,11 +94,33 @@ while true; do
 done
 trap - TERM
 
+# Stopped after pjsua, so the record holds the close's flush, and killed
+# after 5 s, so a stuck wavpoll cannot hold up the copy. A bare wait would
+# end the wrapper under errexit before the copy.
+kill -TERM "$wpid" 2>/dev/null || true
+(
+  sleep 5
+  kill -KILL "$wpid" 2>/dev/null || true
+) &
+killer=$!
+ws=0
+wait "$wpid" || ws=$?
+kill "$killer" 2>/dev/null || true
+
 echo "$status" >exit-status
+if ((ws)); then
+  echo "$ws" >wavpoll-status
+fi
 shopt -s nullglob
+files=(./*.wav ./*.log exit-status)
+for f in wavpoll.txt wavpoll-status; do
+  if [[ -e $f ]]; then
+    files+=("$f")
+  fi
+done
 tmp=
 if ! tmp=$(mktemp -d "$outdir/.copy.XXXXXX") ||
-  ! cp -- ./*.wav ./*.log exit-status "$tmp"/; then
+  ! cp -- "${files[@]}" "$tmp"/; then
   echo "pjsua-wrapper: copying to $outdir failed${tmp:+, partial copy in $tmp}" >&2
   exit 1
 fi

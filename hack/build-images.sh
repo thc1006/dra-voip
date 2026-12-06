@@ -17,13 +17,14 @@
 # Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all]...
 #
 # Builds the G0 images from images/<name>/ one at a time and smoke-tests each
-# in a dravoip-verify-<attempt> container. Only an image that passes gets the
+# in a dravoip-verify-<attempt> container; pjsua, rtpengine and nft-helper
+# must also pass hack/build-inputs_test.sh. Only an image that passes gets the
 # tag localhost/dra-voip/<name>:<tag>. Each attempt logs to its own file,
 # _output/images/<name>.<UTC time>.<random>, renamed with .log when the
 # attempt passes and .failed.log when it fails. Only a passing attempt
 # replaces _output/images/<name>.json, which holds the build inputs and in
 # buildLog the name of the attempt's log in _output/images.
-# CONTAINER_RUNTIME selects podman (default) or docker.
+# CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
 
 set -o errexit -o nounset -o pipefail
 
@@ -35,7 +36,7 @@ declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [nft-helper]=0
 limits=(--memory=16g --memory-swap=16g)
 
 # apt_sources FILE prints the RUN step that writes the apt sources and retry
-# setting, without the line continuation after its last line.
+# setting, with its line continuations removed.
 apt_sources() {
   sed -n '\|^RUN rm /etc/apt/sources.list.d/debian.sources|,\|> /etc/apt/apt.conf.d/80retries|p' "$1" |
     sed 's/ *\\$//'
@@ -45,7 +46,8 @@ apt_sources() {
 # the snapshot leaves a package not upgraded.
 upgrade_check=" && { grep -q ' 0 not upgraded\.\$' /tmp/upgrade || { echo 'apt-get upgrade left packages not upgraded' >&2; false; }; } \\"
 
-# The images must share one base, one apt snapshot and one apt source text.
+# The images must share one base, both apt snapshots and the apt source text,
+# and each must have the upgrade check.
 check_shared_inputs() {
   local name file ref='' got sources
   for name in "${all[@]}"; do
@@ -72,8 +74,9 @@ check_shared_inputs() {
 }
 
 # verify NAME ID CTR smoke-tests image ID, built for NAME, without a network
-# in container CTR. CTR is unique to the attempt, so trees that test the same
-# image at once do not collide.
+# in container CTR, and then checks the build inputs of pjsua, rtpengine and
+# nft-helper in containers of the same name, one at a time. CTR is unique to
+# the attempt, so trees that test the same image at once do not collide.
 verify() {
   local cmd
   # shellcheck disable=SC2016 # expanded by the container's shell
@@ -86,6 +89,9 @@ verify() {
   esac
   "$runtime" run --rm --name "$3" "${limits[@]}" --network none \
     "$2" sh -c "$cmd"
+  case $1 in
+    pjsua | rtpengine | nft-helper) "$root/hack/build-inputs_test.sh" "$1" "$2" "$3" ;;
+  esac
 }
 
 image_id() {
@@ -100,9 +106,9 @@ label() {
 # LABEL line from a Containerfile cannot drop a requirement.
 inputs='base apt-snapshot.debian apt-snapshot.debian-security'
 declare -A required=(
-  [pjsua]="$inputs upstream.version upstream.commit upstream.patch"
-  [rtpengine]="$inputs upstream.version upstream.commit"
-  [nft-helper]="$inputs"
+  [pjsua]="$inputs sbom.sha256 upstream.version upstream.commit upstream.patch upstream.patch.sha256"
+  [rtpengine]="$inputs sbom.sha256 upstream.version upstream.commit"
+  [nft-helper]="$inputs sbom.sha256"
   [sipp]="$inputs upstream.version upstream.commit"
 )
 
@@ -134,8 +140,7 @@ json_str() {
   fi
   s=${s//\\/\\\\}
   s=${s//\"/\\\"}
-  # One replacement per control character, so the time is linear in the
-  # length of the value.
+  # One global replacement per control character.
   if [[ $s == *[[:cntrl:]]* ]]; then
     for i in {1..31} 127; do
       printf -v c %b "\\x$(printf %x "$i")"
@@ -150,14 +155,16 @@ json_str() {
 # _output/images. Each value is read first, so a failed lookup or a value that
 # is not UTF-8 stops the script instead of printing it.
 record() {
-  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch v
+  local image=localhost/dra-voip/$1:${tags[$1]} base deb sec ver commit patch psum sbom v
   base=$(label "$2" base)
   deb=$(label "$2" apt-snapshot.debian)
   sec=$(label "$2" apt-snapshot.debian-security)
   ver=$(label "$2" upstream.version)
   commit=$(label "$2" upstream.commit)
   patch=$(label "$2" upstream.patch)
-  for v in "$base" "$deb" "$sec" "$ver" "$commit" "$patch"; do
+  psum=$(label "$2" upstream.patch.sha256)
+  sbom=$(label "$2" sbom.sha256)
+  for v in "$base" "$deb" "$sec" "$ver" "$commit" "$patch" "$psum" "$sbom"; do
     # To UTF-16, which also refuses code points above U+10FFFF.
     if ! printf '%s' "$v" | iconv -f UTF-8 -t UTF-16LE >/dev/null 2>&1; then
       echo "$2: a label value is not valid UTF-8" >&2
@@ -174,10 +181,12 @@ record() {
     "debian": $(json_str "$deb"),
     "debianSecurity": $(json_str "$sec")
   },
+  "sbomSHA256": $(json_str "$sbom"),
   "upstream": {
     "version": $(json_str "$ver"),
     "commit": $(json_str "$commit"),
-    "patch": $(json_str "$patch")
+    "patch": $(json_str "$patch"),
+    "patchSHA256": $(json_str "$psum")
   }
 }
 EOF
@@ -253,11 +262,12 @@ descendants() {
   done
 }
 
-# on_signal sends TERM to the processes below the script and, after 10 s or
-# at once on a second TERM or INT, KILL to those still alive, before the
-# attempt is marked failed. A step that double-forks away from the script is
-# out of its reach. Steps run in the background so that this runs at once and
-# not when the step ends.
+# on_signal sends TERM to the processes below the script and removes the
+# smoke container, if there is one. Then, after 10 s or at once on a second
+# TERM or INT, it sends KILL to those still alive, before the attempt is
+# marked failed. A step that double-forks away from the script is out of its
+# reach. The build and the smoke test run in the background so that this runs
+# at once and not when they end.
 on_signal() {
   local -a pids
   local settled=0

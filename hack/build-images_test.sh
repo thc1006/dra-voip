@@ -19,13 +19,15 @@
 # Runs copies of hack/build-images.sh nft-helper with a fake container
 # runtime whose tag store is a file. Attempts pass, or fail in the build, the
 # smoke test, an image inspect, the tag, either rename or on SIGTERM during
-# the build or the smoke test, on SIGINT during the smoke test, and with a
-# build that ignores TERM; one attempt runs while another moves the tag.
-# Checks that only a passing attempt tags its image and replaces
-# nft-helper.json, that the record names the image and the log of the
-# attempt that wrote it, that a failed attempt keeps its log marked failed,
-# and that a signal leaves no smoke container. No container runtime is
-# called. Set VERBOSE=1 to print passing checks too.
+# the build, the smoke test or the build inputs check, on SIGINT during the
+# smoke test, with a build that ignores TERM, and with an SBOM that does not
+# match its label; one attempt runs while another moves the tag.
+# Checks that only a passing attempt replaces nft-helper.json and that one
+# failing before the tag leaves the tag where it was. The record must name
+# the image and the log of the attempt that wrote it, and a failed attempt
+# keeps its log marked failed. A signal leaves no smoke container, or the
+# script names the one it could not remove. No container runtime is called.
+# Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -39,7 +41,7 @@ fails=0 passes=0 rc=0 err=
 copy() {
   local f d
   mkdir -p "$1/hack"
-  cp "$hack/build-images.sh" "$1/hack/"
+  cp "$hack/build-images.sh" "$hack/build-inputs_test.sh" "$1/hack/"
   for f in "$hack"/../images/*/Containerfile; do
     d=$1/images/$(basename "$(dirname "$f")")
     mkdir -p "$d"
@@ -55,8 +57,10 @@ REAL_MV=$(command -v mv)
 
 # The fake builds image FAKE_ATTEMPT, smoke-tests and inspects the image it
 # is given, keeps the tag in FAKE_STORE and exits non-zero in the step
-# FAKE_FAIL names. A label reads back as its own key, except upstream.patch,
-# which is unset.
+# FAKE_FAIL names. A label reads back as its own key, except the upstream.patch
+# ones, which are unset, and sbom.sha256, the hash of the sbom.txt that cat
+# prints: "sbom IMAGE", or something else when FAKE_FAIL is sbom; nosbom
+# unsets it. cat also says on stderr in which container it ran.
 mkdir "$tmp/bin"
 cat >"$tmp/runtime" <<'FAKE'
 #!/usr/bin/env bash
@@ -94,6 +98,16 @@ case $1 in
       exit 125
     fi
     trap 'rmdir "$FAKE_NAMES/$2"' EXIT
+    if [[ ${*: -2:1} == cat ]]; then
+      echo "inputs $FAKE_ATTEMPT in $2" >&2
+      if [[ $FAKE_FAIL == signalinputs ]]; then
+        trap - EXIT
+        echo $$ >"$FAKE_PIDFILE"
+        sleep 30
+      fi
+      if [[ $FAKE_FAIL == sbom ]]; then echo "other sbom"; else echo "sbom ${*: -3:1}"; fi
+      exit 0
+    fi
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
     if [[ $FAKE_FAIL == signalrun ]]; then
@@ -144,6 +158,10 @@ case $1 in
           badutf8high) printf '2.18 \xf4\x90\x80\x80\n' ;;
           *) echo dra-voip.upstream.version ;;
         esac
+        ;;
+      *sbom.sha256*)
+        sum=$(echo "sbom $ref" | sha256sum)
+        if [[ $FAKE_FAIL == nosbom ]]; then echo '<no value>'; else echo "${sum%% *}"; fi
         ;;
       *)
         key=${4#*\"}
@@ -235,8 +253,9 @@ logged() { sed -n 's/^  "buildLog": "\(.*\)",$/\1/p' "${1:-$out}/nft-helper.json
 # published ATTEMPT [DIR]: the record is the one ATTEMPT wrote, and the log it
 # names is that attempt's passing log, with the smoke test run on its image.
 published() {
-  local dir=${2:-$out} log
+  local dir=${2:-$out} log sbom
   log=$(logged "$dir")
+  sbom=$(echo "sbom $1" | sha256sum)
   [[ $log == nft-helper.*.log && $log != *.failed.log ]] || return 1
   grep -qxF "build $1" "$dir/$log" && grep -qxF "smoke $1 on $1" "$dir/$log" || return 1
   diff -u - "$dir/nft-helper.json" <<EOF
@@ -249,10 +268,12 @@ published() {
     "debian": "dra-voip.apt-snapshot.debian",
     "debianSecurity": "dra-voip.apt-snapshot.debian-security"
   },
+  "sbomSHA256": "${sbom%% *}",
   "upstream": {
     "version": "dra-voip.upstream.version",
     "commit": "dra-voip.upstream.commit",
-    "patch": null
+    "patch": null,
+    "patchSHA256": null
   }
 }
 EOF
@@ -308,6 +329,8 @@ check "pass: one log" count 'nft-helper.*.log' 1
 check "pass: no failure reported" no_failed
 check "pass: log mode as the record's" same_mode
 check "pass: tidy" tidy
+check "pass: inputs read in the attempt's container" \
+  grep -qE '^inputs one in dravoip-verify-nft-helper\.[0-9]{8}T[0-9]{6}Z\.[[:alnum:]]{6}$' <<<"$err"
 cp "$out/nft-helper.json" "$tmp/one.json"
 
 # failing FAIL RC ATTEMPT LINE NAME: an attempt failing in FAIL exits RC,
@@ -349,6 +372,8 @@ failing logmv 1 seven "smoke seven on seven" "log rename fails"
 failing jsonmv 1 eight "smoke eight on eight" "record rename fails"
 failing nolabel 1 fourteen "smoke fourteen on fourteen" "label missing"
 check "label missing: names it" says 'label dra-voip.apt-snapshot.debian is empty'
+failing sbom 1 thirty "smoke thirty on thirty" "sbom differs"
+check "sbom differs: says so" says 'FAIL: nft-helper: sbom.txt has sha256'
 
 # The smoke test fails and so does the rename that marks its log: the exit
 # status is still the smoke test's, and the message names the log left.
@@ -363,8 +388,10 @@ for f in "$out"/nft-helper.*; do
   esac
 done
 
-# signal FAIL ATTEMPT LINE NAME: SIGTERM while the step FAIL names runs stops
-# that step at once; it never writes the tag and nothing is published.
+# signal FAIL ATTEMPT LINE NAME [SIG RC LIMIT]: SIG (TERM by default) while
+# the step FAIL names runs stops that step at once. The script exits RC (143)
+# within LIMIT seconds (10), the step never writes the tag and nothing is
+# published.
 signal() {
   local fail=$1 attempt=$2 line=$3 name=$4 sig=${5:-TERM} want=${6:-143} limit=${7:-10} pid i start
   rm -f "$FAKE_PIDFILE"
@@ -408,6 +435,9 @@ sleeper_gone() { ! kill -0 "$(<"$FAKE_PIDFILE")" 2>/dev/null; }
 signal signal nine "build nine" "signal in build"
 signal signalrun twelve "smoke twelve on twelve" "signal in smoke"
 signal signalrun fifteen "smoke fifteen on fifteen" "interrupt in smoke" INT 130
+# The build inputs check reads in a container of the smoke test's name, so
+# the signal removes it too.
+signal signalinputs thirtyone "smoke thirtyone on thirtyone" "signal in inputs check"
 # A container removal that hangs is given up after its bound.
 FAKE_RM_HANG=40 signal signalrun twentyone "smoke twentyone on twentyone" "removal hangs" TERM 143 25
 rm -rf "${FAKE_NAMES:?}"/*
@@ -566,8 +596,8 @@ check "pass again: exit 0" rc_is 0
 check "pass again: published" published ten
 check "pass again: tagged" tagged ten
 check "pass again: no failure reported" no_failed
-check "pass again: earlier logs kept" count 'nft-helper.*.log' 17
-check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 15
+check "pass again: earlier logs kept" count 'nft-helper.*.log' 19
+check "pass again: failed logs kept" count 'nft-helper.*.failed.log' 17
 check "pass again: tidy" tidy
 
 # Another worktree builds the same image while this attempt's smoke test
@@ -614,6 +644,15 @@ sed -i '/dra-voip.apt-snapshot.debian=/d' "$tmp/nolabelfile/images/nft-helper/Co
 run sixteen nolabel "$tmp/nolabelfile"
 check "label line removed: exit 1" rc_is 1
 check "label line removed: names it" says 'label dra-voip.apt-snapshot.debian is empty'
+
+# sbom.sha256 is required apart from the build inputs check, which compares
+# it with sbom.txt: without that check the label must still be there.
+copy "$tmp/nosbom"
+printf '#!/bin/sh\n' >"$tmp/nosbom/hack/build-inputs_test.sh"
+run nineteen nosbom "$tmp/nosbom"
+check "sbom label missing: exit 1" rc_is 1
+check "sbom label missing: names it" says 'label dra-voip.sbom.sha256 is empty'
+check "sbom label missing: no record" test ! -e "$tmp/nosbom/_output/images/nft-helper.json"
 
 # A label of control characters and spaces only counts as empty.
 copy "$tmp/ctrllabel"
