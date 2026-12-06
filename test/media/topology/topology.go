@@ -40,6 +40,8 @@ type Relay struct {
 type UA struct {
 	Host
 	RTPPort uint16
+	// Tone indexes tone.Frequencies.
+	Tone int
 }
 
 // Topology is one lab network.
@@ -61,14 +63,16 @@ func G0a() Topology {
 	relay := func(name string, last byte, set int) Relay {
 		return Relay{Host: Host{name, ip(last)}, SetID: set, NGPort: 25001, MediaMin: 20000, MediaMax: 20255}
 	}
-	ua := func(name string, last byte) UA { return UA{Host: Host{name, ip(last)}, RTPPort: 4000} }
+	ua := func(name string, last byte, tone int) UA {
+		return UA{Host: Host{name, ip(last)}, RTPPort: 4000, Tone: tone}
+	}
 	return Topology{
 		Network:  "dravoip-g0a",
 		Subnet:   netip.PrefixFrom(ip(0), 24),
 		SIPPort:  5060,
 		Kamailio: Host{"kamailio", ip(5)},
 		Relays:   []Relay{relay("relay-1", 11, 1), relay("relay-2", 12, 2)},
-		UAs:      []UA{ua("ua-a", 21), ua("ua-b", 22), ua("ua-c", 23), ua("ua-d", 24)},
+		UAs:      []UA{ua("ua-a", 21, 0), ua("ua-b", 22, 1), ua("ua-c", 23, 2), ua("ua-d", 24, 3)},
 		Injector: Host{"injector", ip(30)},
 		Sets:     map[string]int{"ua-a": 1, "ua-b": 1, "ua-c": 2, "ua-d": 2},
 	}

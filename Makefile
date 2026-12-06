@@ -25,7 +25,7 @@ GOLANGCI_LINT_FLAGS ?=
 
 # Build tags whose files must be vetted and linted too. Keep in sync with
 # run.build-tags in .golangci.yml.
-GO_BUILD_TAGS := upstream,g0a
+GO_BUILD_TAGS := upstream,g0a,markerfull
 
 .PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
 

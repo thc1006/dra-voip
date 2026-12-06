@@ -107,6 +107,20 @@ func TestG0aSets(t *testing.T) {
 	}
 }
 
+func TestG0aTones(t *testing.T) {
+	// Tones A to D, one per UA.
+	want := map[string]int{"ua-a": 0, "ua-b": 1, "ua-c": 2, "ua-d": 3}
+	g := topology.G0a()
+	if len(g.UAs) != len(want) {
+		t.Fatalf("%d UAs, want %d", len(g.UAs), len(want))
+	}
+	for _, u := range g.UAs {
+		if w, ok := want[u.Name]; !ok || u.Tone != w {
+			t.Errorf("%s plays tone %d, want %d", u.Name, u.Tone, w)
+		}
+	}
+}
+
 func TestLookup(t *testing.T) {
 	g := topology.G0a()
 	u, err := g.UA("ua-b")

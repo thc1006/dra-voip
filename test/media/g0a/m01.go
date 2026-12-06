@@ -80,7 +80,7 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 	if err := CheckClean(ctx, d.rt, t, c); err != nil {
 		return err
 	}
-	if err := Prepare(dir, runID, t, c); err != nil {
+	if err := Prepare(dir, runID, t, c, 0); err != nil {
 		return err
 	}
 	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep}, t: t,
