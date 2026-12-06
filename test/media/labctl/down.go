@@ -41,7 +41,7 @@ type DownOptions struct {
 // networks, table and files, then the build's keys, seeds and tokens and
 // its pointer, and checks the residue. It changes nothing unless every
 // lab resource on the host is proven the build's and nothing else uses
-// them.
+// them. Run again after a failure, it takes up where it stopped.
 func Down(ctx context.Context, e Env, o DownOptions) (lab.ResidueSummary, error) {
 	t, err := prepareDown(ctx, e, o)
 	if err != nil {
@@ -317,8 +317,8 @@ func (t *teardown) run(ctx context.Context) (lab.ResidueSummary, error) {
 }
 
 // finish checks that no lab resource is left by fixed name or record,
-// checks the residue, and only then removes the build's keys, seeds and
-// tokens and its pointer.
+// records every one removed, checks the residue, and only then removes
+// the build's keys, seeds and tokens and its pointer.
 func (t *teardown) finish(ctx context.Context) (lab.ResidueSummary, error) {
 	here, err := present(ctx, t.e, expected(t.e.Lab, t.s))
 	if err != nil {
@@ -326,6 +326,15 @@ func (t *teardown) finish(ctx context.Context) (lab.ResidueSummary, error) {
 	}
 	if len(here) > 0 {
 		return lab.ResidueSummary{}, fmt.Errorf("lab down: still on the host: %v", here)
+	}
+	if t.a != nil {
+		for _, r := range t.a.Inventory.Resources {
+			if r.Step != StepRemoved {
+				if err := t.a.Removed(r); err != nil {
+					return lab.ResidueSummary{}, err
+				}
+			}
+		}
 	}
 	base, err := loadBaseline(t.e.StateDir, t.a)
 	if err != nil {

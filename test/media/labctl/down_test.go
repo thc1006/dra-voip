@@ -450,6 +450,36 @@ func TestDownTableChangedAfterProof(t *testing.T) {
 	}
 }
 
+func TestDownPendingLocalOnly(t *testing.T) {
+	h := cleanHost(t)
+	e := h.env()
+	a, err := NewAttempt(e.StateDir, testBuild, prereqRaw())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Intent(Resource{Kind: KindDir, Name: lab.ImageDir}); err != nil {
+		t.Fatal(err)
+	}
+	secrets(t, e, testBuild)
+	for range 2 {
+		if _, err := Down(t.Context(), e, DownOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if c := h.changing(); len(c) != 0 {
+			t.Errorf("changing calls %q", c)
+		}
+	}
+	dir := filepath.Join(e.StateDir, "builds", testBuild)
+	for p, gone := range map[string]bool{"ssh": true, "seed": true, "work": true, "state.json": false, "build.json": false, "host": false} {
+		if _, err := os.Lstat(filepath.Join(dir, p)); errors.Is(err, fs.ErrNotExist) != gone {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if s := load(t, e.StateDir); s.Pending != nil {
+		t.Error("pending is left")
+	}
+}
+
 func TestDownIdempotent(t *testing.T) {
 	h := cleanHost(t)
 	e := h.env()
@@ -463,6 +493,81 @@ func TestDownIdempotent(t *testing.T) {
 	}
 	if !maps.Equal(before, tree(t, e.StateDir)) || !maps.Equal(evBefore, tree(t, e.EvidenceDir)) {
 		t.Error("a file was written without a build")
+	}
+}
+
+func TestDownInterruptedTwice(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	secrets(t, e, testBuild)
+	h.fail[virshKey("net-destroy", mgmtUUID)] = &lab.ExitError{Code: 1}
+	if _, err := Down(t.Context(), e, DownOptions{}); err == nil {
+		t.Fatal("first Down passed")
+	}
+	delete(h.fail, virshKey("net-destroy", mgmtUUID))
+	h.fail[sudoKey("rm", "-f", "--", lab.SeedPath("ua-1"))] = &lab.ExitError{Code: 1}
+	if _, err := Down(t.Context(), e, DownOptions{}); err == nil {
+		t.Fatal("second Down passed")
+	}
+	delete(h.fail, sudoKey("rm", "-f", "--", lab.SeedPath("ua-1")))
+	downClean(t, h, e)
+}
+
+func TestDownHostObjectsGoneRecordRemains(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	secrets(t, e, testBuild)
+	clear(h.domains)
+	clear(h.networks)
+	clear(h.files)
+	h.labTable = ""
+	downClean(t, h, e)
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changing calls %q", c)
+	}
+	var inv Inventory
+	if err := readJSON(filepath.Join(e.StateDir, "builds", testBuild, "resources.json"), &inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range inv.Resources {
+		if r.Step != StepRemoved {
+			t.Errorf("%s %s is %s, though it is gone", r.Kind, r.Name, r.Step)
+		}
+	}
+}
+
+func TestDownRetry(t *testing.T) {
+	failing := func(h *fakeHost, k string) { h.fail[k] = &lab.ExitError{Code: 1} }
+	for name, setup := range map[string]func(h *fakeHost){
+		"destroy":  func(h *fakeHost) { failing(h, virshKey("destroy", uuidOf("cp"))) },
+		"undefine": func(h *fakeHost) { failing(h, virshKey("undefine", "--snapshots-metadata", uuidOf("ua-2"))) },
+		// The active list fails only once the domains are being stopped.
+		"active list": func(h *fakeHost) {
+			h.before[virshKey("destroy", uuidOf("ua-2"))] = func() { failing(h, virshKey("list", "--name")) }
+		},
+		"net-undefine": func(h *fakeHost) { failing(h, virshKey("net-undefine", mediaUUID)) },
+		"nft delete":   func(h *fakeHost) { failing(h, sudoKey("nft", "delete", "table", "bridge", "dravoip_lab")) },
+		"rm":           func(h *fakeHost) { failing(h, sudoKey("rm", "-f", "--", lab.DiskPath("worker-a"))) },
+		"rmdir":        func(h *fakeHost) { failing(h, sudoKey("rmdir", "--", lab.ImageDir)) },
+		"residue":      func(h *fakeHost) { failing(h, sudoKey("iptables-save")) },
+		// Steps that answer 0 and change nothing.
+		"net-undefine does nothing": func(h *fakeHost) { h.noop[virshKey("net-undefine", mediaUUID)] = true },
+		"nft delete does nothing":   func(h *fakeHost) { h.noop[sudoKey("nft", "delete", "table", "bridge", "dravoip_lab")] = true },
+		"rm does nothing":           func(h *fakeHost) { h.noop[sudoKey("rm", "-f", "--", lab.DiskPath("cp"))] = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, e := labHost(t, true, nil)
+			secrets(t, e, testBuild)
+			setup(h)
+			if _, err := Down(t.Context(), e, DownOptions{}); err == nil {
+				t.Fatal("Down passed")
+			}
+			if _, err := os.Stat(filepath.Join(e.StateDir, "builds", testBuild, "ssh")); err != nil {
+				t.Errorf("keys removed after a failed Down: %v", err)
+			}
+			clear(h.fail)
+			clear(h.before)
+			clear(h.noop)
+			downClean(t, h, e)
+		})
 	}
 }
 
