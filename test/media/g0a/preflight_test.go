@@ -17,6 +17,8 @@ limitations under the License.
 package g0a
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -119,4 +121,56 @@ func TestTooManyContainers(t *testing.T) {
 	if err := checkClean(t, f); err != nil {
 		t.Errorf("3 running: %v", err)
 	}
+}
+
+func TestCheckCleanStorageOnly(t *testing.T) {
+	// A container whose creation was cut short: only storage knows it.
+	f := cleanHost(t).on("container exists --external dravoip-g0a-relay-1", fixed("", nil))
+	wantErr(t, checkClean(t, f), "dravoip-g0a-relay-1", "podman rm -f dravoip-g0a-relay-1")
+	noRemovals(t, f)
+}
+
+func TestMinAvailable(t *testing.T) {
+	for v, want := range map[string]int64{"": 4 << 30, "64": 64 << 30, "0": 0} {
+		if got, err := minAvailable(v); err != nil || got != want {
+			t.Errorf("minAvailable(%q) = %d, %v; want %d", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"x", "-1", "4.5"} {
+		if _, err := minAvailable(v); err == nil {
+			t.Errorf("minAvailable(%q) passed", v)
+		}
+	}
+}
+
+func TestCheckMemory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "meminfo")
+	meminfo = file
+	t.Cleanup(func() { meminfo = "/proc/meminfo" })
+	write := func(kb string) {
+		if err := os.WriteFile(file, []byte("MemTotal: 67108864 kB\nMemAvailable: "+kb+" kB\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(MinAvailableVar, "")
+	write("5242880") // 5 GiB
+	if err := CheckMemory(); err != nil {
+		t.Errorf("5 GiB with the default floor: %v", err)
+	}
+	write("4194304") // 4 GiB, not over it
+	wantErr(t, CheckMemory(), "MemAvailable is 4 GiB, want over 4", MinAvailableVar)
+	t.Setenv(MinAvailableVar, "64")
+	write("67108864")
+	wantErr(t, CheckMemory(), "want over 64")
+}
+
+func TestCheckMemoryNoMemAvailable(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "meminfo")
+	meminfo = file
+	t.Cleanup(func() { meminfo = "/proc/meminfo" })
+	if err := os.WriteFile(file, []byte("MemTotal: 67108864 kB\nMemFree: 5242880 kB\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(MinAvailableVar, "")
+	wantErr(t, CheckMemory(), "no MemAvailable")
 }

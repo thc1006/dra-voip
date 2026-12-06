@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,20 +36,24 @@ import (
 type deps struct {
 	rt            *containers.Runtime
 	td            Tcpdump
-	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error
+	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	maxContainers int
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
 	now             func() time.Time
+	sleep           func(time.Duration)
 }
 
 // RunM01 runs call c on the G0a topology in dir, which must be missing or
-// empty, and tears everything down again, whatever failed. It does not judge
-// the call.
+// empty and which Prepare claims for runID, and tears everything down
+// again, whatever failed. It does not judge the call.
 func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) error {
-	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now}, dir, runID, c)
+	return runM01(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep}, dir, runID, c)
 }
+
+// teardownTimeout bounds the podman calls of a run's teardown.
+const teardownTimeout = 2 * time.Minute
 
 // runner is one run in progress.
 type runner struct {
@@ -57,6 +62,9 @@ type runner struct {
 	t      topology.Topology
 	labels map[string]string
 	live   int // containers started and not yet removed
+	// images maps each image reference to the ID resolved at the start;
+	// every container runs by ID.
+	images map[string]string
 }
 
 func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) {
@@ -72,18 +80,21 @@ func runM01(ctx context.Context, d deps, dir, runID string, c Call) (err error) 
 	if err := CheckClean(ctx, d.rt, t, c); err != nil {
 		return err
 	}
-	if err := Prepare(dir, t, c); err != nil {
+	if err := Prepare(dir, runID, t, c); err != nil {
 		return err
 	}
-	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now}, t: t,
+	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep}, t: t,
 		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
 	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
 	defer func() {
 		// Its own context, so a canceled run is still torn down.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
 		defer cancel()
 		err = errors.Join(err, down(ctx, r.session))
 		r.logf("done: %v", err)
+		if r.logErr != nil {
+			err = errors.Join(err, fmt.Errorf("g0run.log is incomplete: %w", r.logErr))
+		}
 	}()
 	return r.run(ctx, c, callerArgs, calleeArgs)
 }
@@ -99,10 +110,14 @@ func (r *runner) step(name string, err error) error {
 
 func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
 	t := r.t
+	if err := r.step("record image IDs", r.recordImages(ctx)); err != nil {
+		return err
+	}
+	// Recorded first: podman may create it and its reply be lost.
+	r.network = t.Network
 	if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
 		return err
 	}
-	r.network = t.Network
 	// Rootless podman creates the bridge with the network's first container.
 	if err := r.start(ctx, relaySpec(t, r.labels, t.Relays[0])); err != nil {
 		return err
@@ -156,7 +171,7 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	}
 	caller, _ := t.UA(c.Caller)
 	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
-	err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), c.Duration+30*time.Second)
+	r.callEnd, err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), capture.Done(), c.Duration+30*time.Second)
 	if err := r.step("call end", err); err != nil {
 		return err
 	}
@@ -176,6 +191,43 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	return errors.Join(errs...)
 }
 
+// recordImages resolves each image the run uses to its local ID, which the
+// containers then run by: with --pull=never, a local tag names whatever was
+// built last. It writes "<ref> <ID>" lines to images.txt, with the digest
+// after them for a reference pinned by one.
+func (r *runner) recordImages(ctx context.Context) error {
+	var b strings.Builder
+	r.images = map[string]string{}
+	for _, ref := range []string{RTPengineImage, kamailiocfg.Image, PjsuaImage} {
+		id, err := r.rt.ImageID(ctx, ref)
+		if err != nil {
+			return err
+		}
+		r.images[ref] = id
+		fmt.Fprintf(&b, "%s %s", ref, id)
+		if _, digest, ok := strings.Cut(ref, "@"); ok {
+			fmt.Fprintf(&b, " %s", digest)
+		}
+		b.WriteString("\n")
+	}
+	return os.WriteFile(filepath.Join(r.dir, "images.txt"), []byte(b.String()), 0o644)
+}
+
+// sameImage fails unless container name runs the ID ref resolved to.
+func (r *runner) sameImage(ctx context.Context, name, ref string) error {
+	got, err := r.rt.ContainerImage(ctx, name)
+	if err == nil && got != r.images[ref] {
+		err = fmt.Errorf("%s runs image %s, want %s, resolved from %s", name, got, r.images[ref], ref)
+	}
+	return err
+}
+
+// byID is s run by the ID its image resolved to.
+func (r *runner) byID(s containers.Spec) containers.Spec {
+	s.Image = r.images[s.Image]
+	return s
+}
+
 // start runs a container detached, recorded first so that down finds it
 // even when run fails halfway.
 func (r *runner) start(ctx context.Context, s containers.Spec) error {
@@ -184,7 +236,11 @@ func (r *runner) start(ctx context.Context, s containers.Spec) error {
 	}
 	r.containers = append(r.containers, s.Name)
 	r.live++
-	return r.step("start "+s.Name, r.rt.Start(ctx, s))
+	err := r.rt.Start(ctx, r.byID(s))
+	if err == nil {
+		err = r.sameImage(ctx, s.Name, s.Image)
+	}
+	return r.step("start "+s.Name, err)
 }
 
 // room fails when one more container would pass the limit.
@@ -200,9 +256,23 @@ func (r *runner) checkKamailio(ctx context.Context) error {
 	if err := r.room(); err != nil {
 		return r.step("kamailio -c", err)
 	}
-	out, err := r.rt.RunOnce(ctx, s)
+	// Recorded first: a killed podman client leaves the container running,
+	// for down to stop, read and remove. Not --rm, which would remove it on
+	// that stop, before down reads its log.
+	r.containers = append(r.containers, s.Name)
+	out, err := r.rt.Run(ctx, r.byID(s))
 	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), out, 0o644); err == nil {
 		err = werr
+	}
+	// It has exited unless ctx ended: check its image and remove it now, if
+	// it is this run's. Whatever is left is down's.
+	if ctx.Err() == nil {
+		if label, lerr := r.rt.Label(ctx, s.Name, runLabel); lerr == nil && label == r.runID {
+			err = errors.Join(err, r.sameImage(ctx, s.Name, s.Image))
+			if r.rt.Remove(ctx, s.Name) == nil {
+				r.containers = slices.DeleteFunc(r.containers, func(n string) bool { return n == s.Name })
+			}
+		}
 	}
 	return r.step("kamailio -c", err)
 }

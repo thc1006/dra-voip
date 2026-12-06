@@ -46,19 +46,34 @@ type session struct {
 	rt         *containers.Runtime
 	runID, dir string
 	now        func() time.Time
-	network    string   // set only once this run created it
-	containers []string // in start order, failed starts included
+	sleep      func(time.Duration)
+	callEnd    time.Time // the capture time of the 200 for the BYE, if any
+	network    string    // set once this run tried to create it
+	containers []string  // in start order, failed starts and kamailio -c included
 	capture    stopper
+	logErr     error // the first failure to write g0run.log
 }
 
 // logf appends a timestamped line to g0run.log.
 func (s *session) logf(format string, args ...any) {
 	f, err := os.OpenFile(filepath.Join(s.dir, "g0run.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return
+	if err == nil {
+		_, err = fmt.Fprintf(f, "%s %s\n", s.now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
+		err = errors.Join(err, f.Close())
 	}
-	defer func() { _ = f.Close() }() // best effort, like the write
-	_, _ = fmt.Fprintf(f, "%s %s\n", s.now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
+	if err != nil && s.logErr == nil {
+		s.logErr = err
+	}
+}
+
+// storageOnly reports container name if only storage knows it, as after
+// a creation cut short; its label cannot be read, so down leaves it.
+func (s *session) storageOnly(ctx context.Context, name string) error {
+	ok, err := s.rt.ExistsInStorage(ctx, name)
+	if err == nil && ok {
+		err = fmt.Errorf("%s exists in storage only, maybe this run's; check it, then remove it with: podman rm -f %s", name, name)
+	}
+	return err
 }
 
 // foreign fails unless label is this run's; the error says how to remove the
@@ -71,8 +86,8 @@ func (s *session) foreign(name, label, cmd string) error {
 }
 
 // down stops the capture first, since the bridge goes away with the last
-// container, then saves each container's log and removes it, then the
-// network. It goes on past errors and returns them all.
+// container, then stops each container, saves its log and removes it, then
+// the network. It goes on past errors and returns them all.
 func down(ctx context.Context, s *session) error {
 	var errs []error
 	fail := func(err error) {
@@ -82,6 +97,12 @@ func down(ctx context.Context, s *session) error {
 		}
 	}
 	if s.capture != nil {
+		// Packets that reach tcpdump just before SIGINT can be lost; the last
+		// of the call should be well in. A zero callEnd is long past.
+		if d := s.callEnd.Add(time.Second).Sub(s.now()); d > 0 {
+			s.logf("waiting %v after the BYE response before stopping the capture", d)
+			s.sleep(d)
+		}
 		res, err := s.capture.Stop()
 		fail(err)
 		// Stop returns stderr, which starts with the pid line, only once
@@ -99,6 +120,9 @@ func down(ctx context.Context, s *session) error {
 	for _, n := range slices.Backward(s.containers) {
 		if ok, err := s.rt.Exists(ctx, n); err != nil || !ok {
 			fail(err)
+			if err == nil {
+				fail(s.storageOnly(ctx, n))
+			}
 			continue
 		}
 		label, err := s.rt.Label(ctx, n, runLabel)
@@ -109,19 +133,29 @@ func down(ctx context.Context, s *session) error {
 			fail(err)
 			continue
 		}
+		// The log is read after the stop, so it has what the process wrote
+		// while it shut down, and also when the stop failed.
+		fail(s.rt.Stop(ctx, n, 10*time.Second))
 		out, err := s.rt.Logs(ctx, n)
 		fail(err)
 		fail(os.WriteFile(filepath.Join(s.dir, "logs", n+".log"), out, 0o644))
-		fail(s.rt.Stop(ctx, n, 10*time.Second))
-		fail(s.rt.Remove(ctx, n))
+		if err := s.rt.Remove(ctx, n); err != nil {
+			fail(err)
+			continue
+		}
+		fail(conmonGone(ctx, n))
 	}
 	if s.network != "" {
-		label, err := s.rt.NetworkLabel(ctx, s.network, runLabel)
-		if err == nil {
-			err = s.foreign(s.network, label, "podman network rm "+s.network)
-		}
-		if err == nil {
-			err = s.rt.NetworkRemove(ctx, s.network)
+		// A create that failed may have left it, or found someone else's.
+		ok, err := s.rt.NetworkExists(ctx, s.network)
+		if err == nil && ok {
+			var label string
+			if label, err = s.rt.NetworkLabel(ctx, s.network, runLabel); err == nil {
+				err = s.foreign(s.network, label, "podman network rm "+s.network)
+			}
+			if err == nil {
+				err = s.rt.NetworkRemove(ctx, s.network)
+			}
 		}
 		fail(err)
 	}
@@ -131,4 +165,24 @@ func down(ctx context.Context, s *session) error {
 		fail(fmt.Errorf("run %s left %q behind", s.runID, left))
 	}
 	return errors.Join(errs...)
+}
+
+// conmonGone waits up to conmonWait, within ctx, for the conmon of removed
+// container n to exit, and reports one that has not.
+func conmonGone(ctx context.Context, n string) error {
+	ctx, cancel := context.WithTimeout(ctx, conmonWait)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		left := orphanConmons([]string{n})
+		if len(left) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%v still runs after podman rm; end it with: %s", left[0], left[0].cleanup())
+		case <-tick.C:
+		}
+	}
 }

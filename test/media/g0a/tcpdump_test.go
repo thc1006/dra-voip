@@ -30,11 +30,21 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
 // listening is tcpdump's ready line. Real tcpdump has its signal handlers set
 // by then, so every fake installs its trap before it.
 const listening = `echo "tcpdump: listening on fake0, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;`
+
+func TestTcpdumpImmediateMode(t *testing.T) {
+	args := DefaultTcpdump().Command("podman4").Args
+	script := args[slices.Index(args, "-c")+1]
+	if i := strings.Index(script, " --immediate-mode "); i < 0 || i > strings.Index(script, " -w -") {
+		t.Errorf("tcpdump command %q, want --immediate-mode before -w -", script)
+	}
+}
 
 // fakeTcpdump runs script with sh in place of tcpdump; the bridge is $1 and
 // args follow from $2, so paths never become shell text.
@@ -185,6 +195,55 @@ func TestSignalable(t *testing.T) {
 	start := time.Now()
 	if err := podmanKill(hung, 100*time.Millisecond)(1234); err == nil || time.Since(start) > 5*time.Second {
 		t.Errorf("podmanKill on a hung podman = %v after %v", err, time.Since(start))
+	}
+}
+
+func TestPodmanKillOwnGroup(t *testing.T) {
+	podman := filepath.Join(t.TempDir(), "podman")
+	// Field 5 of /proc/<pid>/stat is the process group; the exit status 1
+	// makes podmanKill return the output.
+	if err := os.WriteFile(podman, []byte("#!/bin/sh\ncut -d\" \" -f5 /proc/$$/stat\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := podmanKill(podman, 5*time.Second)(1234)
+	if err == nil {
+		t.Fatal("podmanKill passed")
+	}
+	if f := strings.Fields(err.Error()); f[len(f)-1] == strconv.Itoa(syscall.Getpgrp()) {
+		t.Errorf("podman unshare kill runs in the caller's process group, where a terminal Ctrl-C reaches it: %v", err)
+	}
+}
+
+func TestPodmanKillChildHoldsOutput(t *testing.T) {
+	podman := filepath.Join(t.TempDir(), "podman")
+	// A child that outlives the killed podman and keeps its output open. The
+	// fake writes its pid, its group's since podmanKill gives it a group of
+	// its own, so that cleanup can end the group, and marks when the child
+	// runs: a run in which the kill came first proves nothing and fails.
+	dir := t.TempDir()
+	pgid, started := filepath.Join(dir, "pgid"), filepath.Join(dir, "started")
+	script := "#!/bin/sh\necho $$ > \"$PGID_FILE\"\nsleep 30 &\n: > \"$STARTED_FILE\"\nexec sleep 30\n"
+	if err := os.WriteFile(podman, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PGID_FILE", pgid)
+	t.Setenv("STARTED_FILE", started)
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pgid); err == nil {
+			if id, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && id > 1 {
+				_ = syscall.Kill(-id, syscall.SIGKILL)
+			}
+		}
+	})
+	const timeout = 2 * time.Second
+	start := time.Now()
+	err := podmanKill(podman, timeout)(1234)
+	took := time.Since(start)
+	if _, serr := os.Stat(started); serr != nil {
+		t.Fatalf("the fake did not start its child within %v: %v", timeout, err)
+	}
+	if err == nil || took > timeout+containers.WaitDelay+2*time.Second {
+		t.Errorf("podmanKill on a podman whose child holds its output = %v after %v", err, took)
 	}
 }
 

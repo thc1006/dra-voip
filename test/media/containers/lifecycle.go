@@ -77,6 +77,12 @@ func (r *Runtime) Exists(ctx context.Context, name string) (bool, error) {
 	return r.exists(ctx, "container", "exists", name)
 }
 
+// ExistsInStorage reports whether a container exists in storage, which
+// holds one whose creation was cut short and that libpod does not know.
+func (r *Runtime) ExistsInStorage(ctx context.Context, name string) (bool, error) {
+	return r.exists(ctx, "container", "exists", "--external", name)
+}
+
 // ImageExists reports whether an image is present locally.
 func (r *Runtime) ImageExists(ctx context.Context, ref string) (bool, error) {
 	return r.exists(ctx, "image", "exists", ref)
@@ -94,6 +100,23 @@ func (r *Runtime) exists(ctx context.Context, args ...string) (bool, error) {
 // ImageLabel returns an image's label, or "" when it is unset.
 func (r *Runtime) ImageLabel(ctx context.Context, ref, key string) (string, error) {
 	return r.inspect(ctx, "image", ref, `{{index .Config.Labels "`+key+`"}}`)
+}
+
+// ImageID returns the ID of the local image ref names.
+func (r *Runtime) ImageID(ctx context.Context, ref string) (string, error) {
+	id, err := r.inspect(ctx, "image", ref, "{{.Id}}")
+	if err == nil && id == "" {
+		err = fmt.Errorf("%s inspect: no ID for image %s", r.Name, ref)
+	}
+	return id, err
+}
+
+// ContainerImage returns the ID of the image a container runs.
+func (r *Runtime) ContainerImage(ctx context.Context, name string) (string, error) {
+	if err := checkName(name); err != nil {
+		return "", err
+	}
+	return r.inspect(ctx, "container", name, "{{.Image}}")
 }
 
 // Label returns a container's label, or "" when it is unset.

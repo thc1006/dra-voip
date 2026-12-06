@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -31,95 +32,266 @@ import (
 // kamailioLogCheck is the one CheckNG check that does not read the capture.
 const kamailioLogCheck = "kamailio log"
 
-// ngCommands are the NG commands of a call, as bencode within the request.
-var ngCommands = []string{"offer", "answer", "delete"}
+// ngMaxDepth bounds the nesting parseNG follows; RTPengine's replies nest
+// a few levels.
+const ngMaxDepth = 32
 
-func ngCommand(payload []byte) string {
-	for _, c := range ngCommands {
-		if bytes.Contains(payload, fmt.Appendf(nil, "7:command%d:%s", len(c), c)) {
-			return c
+var errBencode = errors.New("ng: bad bencode")
+
+// ngMessage is an NG datagram: a cookie, a space and a bencoded dictionary,
+// of which only the top-level string values are kept.
+type ngMessage struct {
+	cookie string
+	dict   map[string]string
+}
+
+// parseNG reads an NG message. Nested values are checked and skipped; a
+// repeated key in any dictionary and bytes after the top-level one are
+// errors.
+func parseNG(b []byte) (ngMessage, error) {
+	cookie, rest, ok := bytes.Cut(b, []byte(" "))
+	if !ok || len(cookie) == 0 || len(rest) == 0 || rest[0] != 'd' {
+		return ngMessage{}, errors.New("ng: no cookie and dictionary")
+	}
+	m := ngMessage{cookie: string(cookie), dict: map[string]string{}}
+	d := bdecoder{b: rest, i: 1}
+	seen := map[string]bool{}
+	for d.i < len(rest) && rest[d.i] != 'e' {
+		k, err := d.str()
+		if err != nil {
+			return ngMessage{}, err
+		}
+		// Keys are unique; with a repeat, readers could disagree on the value.
+		if seen[string(k)] {
+			return ngMessage{}, fmt.Errorf("ng: key %q repeated", k)
+		}
+		seen[string(k)] = true
+		if d.i < len(rest) && isDigit(rest[d.i]) {
+			v, err := d.str()
+			if err != nil {
+				return ngMessage{}, err
+			}
+			m.dict[string(k)] = string(v)
+		} else if err := d.skip(1); err != nil {
+			return ngMessage{}, err
 		}
 	}
-	return ""
+	if d.i != len(rest)-1 {
+		return ngMessage{}, errBencode
+	}
+	return m, nil
 }
 
-// ngCookie splits an NG message into its cookie and the rest.
-func ngCookie(payload []byte) (string, []byte) {
-	c, rest, _ := bytes.Cut(payload, []byte(" "))
-	return string(c), rest
+type bdecoder struct {
+	b []byte
+	i int
 }
 
-// CheckNG checks the NG traffic in a capture of the single call c, with no
-// Call-ID matching: the caller's relay must get one offer cookie (a
-// retransmission reuses it) and at least one answer and delete, each delete
-// answered ok; other relays no call command, pings aside; and Kamailio's
-// log no G0-FAIL.
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// str reads a byte string, <length>:<bytes>.
+func (d *bdecoder) str() ([]byte, error) {
+	j := d.i
+	for j < len(d.b) && isDigit(d.b[j]) {
+		j++
+	}
+	if j == d.i || j-d.i > 6 || j >= len(d.b) || d.b[j] != ':' {
+		return nil, errBencode
+	}
+	n, _ := strconv.Atoi(string(d.b[d.i:j])) // at most six digits
+	if n > len(d.b)-j-1 {
+		return nil, errBencode
+	}
+	d.i = j + 1 + n
+	return d.b[j+1 : d.i], nil
+}
+
+// skip reads one value of any kind.
+func (d *bdecoder) skip(depth int) error {
+	if depth > ngMaxDepth || d.i >= len(d.b) {
+		return errBencode
+	}
+	switch c := d.b[d.i]; {
+	case isDigit(c):
+		_, err := d.str()
+		return err
+	case c == 'i':
+		j := bytes.IndexByte(d.b[d.i:], 'e')
+		if j < 0 {
+			return errBencode
+		}
+		if _, err := strconv.ParseInt(string(d.b[d.i+1:d.i+j]), 10, 64); err != nil {
+			return errBencode
+		}
+		d.i += j + 1
+	case c == 'l' || c == 'd':
+		d.i++
+		keys := map[string]bool{}
+		for d.i < len(d.b) && d.b[d.i] != 'e' {
+			if c == 'd' {
+				k, err := d.str()
+				if err != nil || keys[string(k)] {
+					return errBencode
+				}
+				keys[string(k)] = true
+			}
+			if err := d.skip(depth + 1); err != nil {
+				return err
+			}
+		}
+		if d.i >= len(d.b) {
+			return errBencode
+		}
+		d.i++
+	default:
+		return errBencode
+	}
+	return nil
+}
+
+// ngDatagram is a parsed NG message and where it was in the capture.
+type ngDatagram struct {
+	at       int // index in the capture
+	src, dst netip.AddrPort
+	m        ngMessage
+}
+
+// CheckNG checks the NG traffic of call c, by the Call-ID of the caller's
+// first INVITE: the caller's relay must get one offer cookie (a
+// retransmission reuses it) and at least one answer and delete, no new
+// answer after a delete, each delete answered ok; other relays none of its
+// commands. A reply answers a request
+// with its cookie, from the request's destination to its source, after it.
+// NG datagrams that do not parse fail the checks that need a command to be
+// absent. Kamailio's log must have G0-READY and no G0-FAIL.
 func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte) []Check {
-	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays", kamailioLogCheck}
-	relay, err := t.Relay(t.Sets[c.Caller])
+	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays"}
+	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog)}
+	caller, _, err := c.check(t)
+	var relay topology.Relay
+	if err == nil {
+		relay, err = t.Relay(t.Sets[c.Caller])
+	}
+	var invite *sipPacket
+	if err == nil {
+		callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
+		if invite = callerInvite(udps, callerSIP, kamSIP); invite == nil {
+			err = fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
+		}
+	}
 	if err != nil {
 		var checks []Check
 		for _, n := range names {
 			checks = append(checks, Check{Name: n, Err: err})
 		}
-		return checks
-	}
-	ngAddr := netip.AddrPortFrom(relay.IP, relay.NGPort)
-	cookies := map[string][]string{}
-	replies := map[string][]byte{}
-	var others []string
-	for _, u := range udps {
-		if u.Src == ngAddr {
-			cookie, rest := ngCookie(u.Payload)
-			replies[cookie] = rest
-			continue
-		}
-		cmd := ngCommand(u.Payload)
-		if cmd == "" || u.Src.Addr() != t.Kamailio.IP {
-			continue
-		}
-		cookie, _ := ngCookie(u.Payload)
-		switch {
-		case u.Dst == ngAddr:
-			if !slices.Contains(cookies[cmd], cookie) {
-				cookies[cmd] = append(cookies[cmd], cookie)
-			}
-		case slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return u.Dst == netip.AddrPortFrom(r.IP, r.NGPort) }):
-			others = append(others, fmt.Sprintf("%s to %s", cmd, u.Dst))
-		}
+		return append(checks, logCheck)
 	}
 
-	var offerErr, answerErr, deleteErr, otherErr, logErr error
+	ngAddr := netip.AddrPortFrom(relay.IP, relay.NGPort)
+	isNG := func(a netip.AddrPort) bool {
+		return slices.ContainsFunc(t.Relays, func(r topology.Relay) bool { return a == netip.AddrPortFrom(r.IP, r.NGPort) })
+	}
+	cookies := map[string][]string{}
+	deleted := false
+	var late []string // cookies of answers first sent after a delete
+	var requests, replies []ngDatagram
+	var others []string
+	unparsed := 0
+	for i, u := range udps {
+		toNG, fromNG := isNG(u.Dst), isNG(u.Src)
+		if !toNG && !fromNG {
+			continue
+		}
+		m, err := parseNG(u.Payload)
+		switch {
+		case err != nil:
+			unparsed++
+		case fromNG:
+			replies = append(replies, ngDatagram{i, u.Src, u.Dst, m})
+		case u.Src.Addr() != t.Kamailio.IP || m.dict["call-id"] != invite.m.CallID || m.dict["command"] == "ping":
+		case u.Dst != ngAddr:
+			others = append(others, fmt.Sprintf("%s to %s", m.dict["command"], u.Dst))
+		default:
+			cmd := m.dict["command"]
+			deleted = deleted || cmd == "delete"
+			if cmd == "answer" && deleted && !slices.Contains(cookies[cmd], m.cookie) {
+				late = append(late, m.cookie)
+			}
+			if !slices.Contains(cookies[cmd], m.cookie) {
+				cookies[cmd] = append(cookies[cmd], m.cookie)
+			}
+			requests = append(requests, ngDatagram{i, u.Src, u.Dst, m})
+		}
+	}
+	// replied finds the first reply to req.
+	replied := func(req ngDatagram) (ngMessage, bool) {
+		i := slices.IndexFunc(replies, func(r ngDatagram) bool {
+			return r.at > req.at && r.m.cookie == req.m.cookie && r.src == req.dst && r.dst == req.src
+		})
+		if i < 0 {
+			return ngMessage{}, false
+		}
+		return replies[i].m, true
+	}
+
+	// Any of them may be the command that must be absent.
+	var unparsedErr error
+	if unparsed > 0 {
+		unparsedErr = fmt.Errorf("NG datagrams that did not parse: %d", unparsed)
+	}
+	var offerErr, answerErr, deleteErr, otherErr error
 	if n := len(cookies["offer"]); n != 1 {
 		offerErr = fmt.Errorf("%d offers to %s, want 1", n, relay.Name)
 	}
 	if len(cookies["answer"]) == 0 {
 		answerErr = fmt.Errorf("no answer to %s", relay.Name)
 	}
+	if len(late) > 0 {
+		answerErr = fmt.Errorf("answers after the delete: %s", strings.Join(late, ", "))
+	}
 	if len(cookies["delete"]) == 0 {
 		deleteErr = fmt.Errorf("no delete to %s", relay.Name)
 	}
 	for _, cookie := range cookies["delete"] {
-		r, ok := replies[cookie]
-		if !ok || !bytes.Contains(r, []byte("6:result2:ok")) {
+		ok := slices.ContainsFunc(requests, func(req ngDatagram) bool {
+			r, found := replied(req)
+			return req.m.cookie == cookie && found && r.dict["result"] == "ok"
+		})
+		if !ok {
 			deleteErr = errors.Join(deleteErr, fmt.Errorf("delete %s: no ok reply from %s", cookie, relay.Name))
 		}
 	}
 	if len(others) > 0 {
 		otherErr = fmt.Errorf("commands to other relays: %s", strings.Join(others, ", "))
 	}
-	// A G0-FAIL marks every place where g0.cfg fails closed.
+	return []Check{
+		{Name: names[0], Err: errors.Join(offerErr, unparsedErr)}, {Name: names[1], Err: answerErr}, {Name: names[2], Err: deleteErr},
+		{Name: names[3], Err: errors.Join(otherErr, unparsedErr)}, logCheck,
+	}
+}
+
+// checkKamailioLog checks Kamailio's log for G0-READY and against G0-FAIL.
+func checkKamailioLog(kamailioLog []byte) error {
+	var logErr error
+	// G0-READY shows the log covers Kamailio from its start, so an empty or
+	// cut log cannot pass. A G0-FAIL marks every place where g0.cfg fails
+	// closed.
+	ready := false
 	var fails []string
 	for l := range strings.Lines(string(kamailioLog)) {
+		ready = ready || strings.HasSuffix(strings.TrimSpace(l), "<script>: G0-READY")
 		if i := strings.Index(l, "G0-FAIL"); i >= 0 {
 			fails = append(fails, strings.TrimSpace(l[i:]))
 		}
 	}
+	switch {
+	case len(kamailioLog) == 0:
+		logErr = errors.New("the kamailio log is empty")
+	case !ready:
+		logErr = errors.New("the kamailio log has no G0-READY")
+	}
 	if len(fails) > 0 {
-		logErr = fmt.Errorf("kamailio logged %s", strings.Join(fails, "; "))
+		logErr = errors.Join(logErr, fmt.Errorf("kamailio logged %s", strings.Join(fails, "; ")))
 	}
-	return []Check{
-		{Name: names[0], Err: offerErr}, {Name: names[1], Err: answerErr}, {Name: names[2], Err: deleteErr},
-		{Name: names[3], Err: otherErr}, {Name: names[4], Err: logErr},
-	}
+	return logErr
 }

@@ -59,6 +59,10 @@ func TestLifecycle(t *testing.T) {
 		{name: "exists", argv: "container exists dravoip-x", want: true, call: exists},
 		{name: "exists 1", err: exit(1), argv: "container exists dravoip-x", want: false, call: exists},
 		{name: "exists 125", err: exit(125), argv: "container exists dravoip-x", wantErr: true, call: exists},
+		{name: "exists in storage", argv: "container exists --external dravoip-x", want: true,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return rt.ExistsInStorage(ctx, "dravoip-x")
+			}},
 		{name: "image exists", argv: "image exists img", want: true, call: imageExists},
 		{name: "image exists 1", err: exit(1), argv: "image exists img", want: false, call: imageExists},
 		{name: "image exists 125", err: exit(125), argv: "image exists img", wantErr: true, call: imageExists},
@@ -66,6 +70,14 @@ func TestLifecycle(t *testing.T) {
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabel(ctx, "img", "k") }},
 		{name: "image label unset", stdout: "<no value>\n", argv: `image inspect --format {{index .Config.Labels "k"}} img`, want: "",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabel(ctx, "img", "k") }},
+		{name: "image ID", stdout: "e0790a08\n", argv: "image inspect --format {{.Id}} img", want: "e0790a08",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageID(ctx, "img") }},
+		{name: "image ID empty", stdout: "\n", argv: "image inspect --format {{.Id}} img", wantErr: true,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageID(ctx, "img") }},
+		{name: "container image", stdout: "e0790a08\n", argv: "container inspect --format {{.Image}} dravoip-x", want: "e0790a08",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return rt.ContainerImage(ctx, "dravoip-x")
+			}},
 		{name: "label", stdout: "r1\n", argv: `container inspect --format {{index .Config.Labels "k"}} dravoip-x`, want: "r1",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Label(ctx, "dravoip-x", "k") }},
 		{name: "label unset", stdout: "<no value>\n", argv: `container inspect --format {{index .Config.Labels "k"}} dravoip-x`, want: "",

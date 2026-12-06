@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -26,6 +27,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // fakePodman puts a podman that prints out on every call, and leaves a
@@ -122,11 +127,20 @@ esac
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	out := filepath.Join(t.TempDir(), "run")
-	done := make(chan int)
+	// Buffered, and waited on with the marker: a run that returns before
+	// the marker must not leave the test waiting forever.
+	done := make(chan int, 1)
 	var stderr strings.Builder
 	go func() { done <- run([]string{"m01", "-out", out}, io.Discard, &stderr) }()
+	deadline := time.After(20 * time.Second)
 	for _, err := os.Stat(filepath.Join(bin, "podman.create")); err != nil; _, err = os.Stat(filepath.Join(bin, "podman.create")) {
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case code := <-done:
+			t.Fatalf("run returned %d before network create; stderr %q", code, stderr.String())
+		case <-deadline:
+			t.Fatal("no network create within 20s")
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	// Without a handler, this ends the test binary.
 	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
@@ -143,5 +157,117 @@ esac
 	}
 	if _, err := os.Stat(filepath.Join(out, "smoke.txt")); err != nil {
 		t.Errorf("the canceled run was not analyzed: %v", err)
+	}
+}
+
+func TestOtherRunsDirectory(t *testing.T) {
+	// A podman with nothing left over and every image. While g0run checks
+	// the host, another run claims -out and starts its g0run.log there.
+	out := filepath.Join(t.TempDir(), "run")
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+"container exists"|"network exists") exit 1 ;;
+"image inspect") echo patched ;;
+"image exists") mkdir -p "$OUT" && echo r0 > "$OUT/run-id" && echo "run r0" > "$OUT/g0run.log" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("OUT", out)
+	code, _, stderr := run2("m01", "-out", out)
+	if code != 1 || !strings.Contains(stderr, "is not empty") {
+		t.Errorf("exit %d, stderr %q; want 1 and the refusal", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(out, "smoke.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("g0run wrote smoke.txt into the other run's directory: %v", err)
+	}
+}
+
+// fakeRun stands in for RunM01, which claims dir for runID and succeeds,
+// and for Analyze, which calls during and then reports checks.
+func fakeRun(t *testing.T, checks []g0a.Check, during func()) {
+	t.Helper()
+	fakePodman(t, "")
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call) error {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	analyze = func(string, topology.Topology, g0a.Call) []g0a.Check {
+		during()
+		return checks
+	}
+	t.Cleanup(func() { runM01, analyze = g0a.RunM01, g0a.Analyze })
+}
+
+func TestSignalDuringAnalysis(t *testing.T) {
+	ok := []g0a.Check{{Name: "sip bye answered"}}
+	fakeRun(t, ok, func() {})
+	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 0 {
+		t.Fatalf("exit %d, stderr %q; want 0 with every check ok", code, stderr)
+	}
+	// A Ctrl-C while the checks run: they finish, but the exit is not 0.
+	fakeRun(t, ok, func() {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(100 * time.Millisecond) // for the signal to arrive
+	})
+	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 1 || !strings.Contains(stderr, "interrupted") {
+		t.Errorf("exit %d, stderr %q; want 1 and interrupted", code, stderr)
+	}
+}
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestStdoutWriteFails(t *testing.T) {
+	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
+	var stderr strings.Builder
+	if code := run([]string{"m01", "-out", filepath.Join(t.TempDir(), "run")}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
+		t.Errorf("exit %d, stderr %q; want 1 and the write error", code, stderr.String())
+	}
+}
+
+// orderWriter records whether smoke.txt was there when the report was
+// written to it.
+type orderWriter struct {
+	smoke string
+	there bool
+}
+
+func (w *orderWriter) Write(p []byte) (int, error) {
+	_, err := os.Stat(w.smoke)
+	w.there = err == nil
+	return len(p), nil
+}
+
+func TestSmokeBeforeStdout(t *testing.T) {
+	// A closed pipe kills g0run on the write to stdout, so smoke.txt goes
+	// first.
+	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
+	out := filepath.Join(t.TempDir(), "run")
+	w := &orderWriter{smoke: filepath.Join(out, "smoke.txt")}
+	if code := run([]string{"m01", "-out", out}, w, io.Discard); code != 0 || !w.there {
+		t.Errorf("exit %d; smoke.txt there at the stdout write: %v", code, w.there)
+	}
+}
+
+func TestMemoryFloor(t *testing.T) {
+	// More than any host has: g0run refuses before podman is called.
+	called := fakePodman(t, "")
+	t.Setenv("DRAVOIP_MIN_AVAILABLE_GIB", "60000")
+	out := filepath.Join(t.TempDir(), "run")
+	code, _, stderr := run2("m01", "-out", out)
+	if code != 1 || !strings.Contains(stderr, "MemAvailable") || !strings.Contains(stderr, "DRAVOIP_MIN_AVAILABLE_GIB") {
+		t.Errorf("exit %d, stderr %q; want 1 and the memory floor", code, stderr)
+	}
+	if _, err := os.Stat(called); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("podman was called: %v", err)
 	}
 }

@@ -32,6 +32,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
 // captureWait bounds the wait for tcpdump to listen, to exit, and for each
@@ -54,8 +56,10 @@ func DefaultTcpdump() Tcpdump {
 	return Tcpdump{
 		Command: func(bridge string) *exec.Cmd {
 			// No -p: the bridge hands us forwarded unicast only in promiscuous mode.
+			// --immediate-mode: otherwise packets still in the kernel's buffer
+			// block at SIGINT are neither written nor counted as dropped.
 			return exec.Command("podman", "unshare", "--rootless-netns", "sh", "-c",
-				`echo "pid $$" >&2; exec tcpdump -i "$1" -s 0 -U -w -`, "sh", bridge)
+				`echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -s 0 -U -w -`, "sh", bridge)
 		},
 		Interrupt: podmanKill("podman", captureWait),
 	}
@@ -70,7 +74,13 @@ func podmanKill(podman string, timeout time.Duration) func(int) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, podman, "unshare", "kill", "-INT", "--", strconv.Itoa(pid)).CombinedOutput()
+		c := exec.CommandContext(ctx, podman, "unshare", "kill", "-INT", "--", strconv.Itoa(pid))
+		// A group of its own, as for containers.New's podman: a second
+		// terminal Ctrl-C must not kill the stop of the capture.
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// As for containers.New's podman: a child holding the output is cut off.
+		c.WaitDelay = containers.WaitDelay
+		out, err := c.CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 		}
@@ -245,6 +255,9 @@ func (c *Capture) stderrText() string {
 	defer c.mu.Unlock()
 	return c.stderr.String()
 }
+
+// Done is closed once tcpdump's wrapper has exited and its output is in.
+func (c *Capture) Done() <-chan struct{} { return c.done }
 
 // PID is tcpdump's pid, as it printed it.
 func (c *Capture) PID() int {

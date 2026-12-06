@@ -21,6 +21,7 @@ package g0a
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -36,14 +37,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// minAvailable is the memory the host must have free before the run.
-const minAvailable = 64 << 30
-
 // TestM01Smoke runs the M01 call on rootless podman and checks it. The run
 // directory stays under _output/g0a/ in the repository.
 func TestM01Smoke(t *testing.T) {
-	if avail := memAvailable(t); avail <= minAvailable {
-		t.Fatalf("MemAvailable is %d GiB, want over %d", avail>>30, minAvailable>>30)
+	if err := CheckMemory(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatal(err)
@@ -56,10 +54,14 @@ func TestM01Smoke(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), "_output/g0a", runID)
 	t.Logf("run directory %s", dir)
 	c := Call{"ua-a", "ua-b", 20 * time.Second}
-	// Ctrl-C on make cancels the run, which still tears down.
-	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	// Ctrl-C on make, or the coming go test -timeout, cancels the run,
+	// which still tears down.
+	deadline, ok := t.Deadline()
+	ctx, cancel := runContext(t.Context(), deadline, ok)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	err = RunM01(ctx, rt, DefaultTcpdump(), dir, runID, c)
 	stop()
+	cancel()
 	if err != nil {
 		t.Error(err)
 	}
@@ -74,7 +76,9 @@ func TestM01Smoke(t *testing.T) {
 		t.Errorf("smoke.txt:\n%s", b.String())
 	}
 
-	cs, ns, err := rt.Owned(t.Context(), toolLabel+"="+toolName)
+	ctx, cancel = context.WithTimeout(t.Context(), ownedTimeout)
+	cs, ns, err := rt.Owned(ctx, toolLabel+"="+toolName)
+	cancel()
 	if err != nil || len(cs)+len(ns) > 0 {
 		t.Errorf("left behind: containers %q, networks %q (%v)", cs, ns, err)
 	}
@@ -82,25 +86,6 @@ func TestM01Smoke(t *testing.T) {
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Errorf("kill(%d, 0) = %v, want ESRCH: tcpdump is still there", pid, err)
 	}
-}
-
-func memAvailable(t *testing.T) int64 {
-	t.Helper()
-	b, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for l := range strings.Lines(string(b)) {
-		if f := strings.Fields(l); len(f) == 3 && f[0] == "MemAvailable:" && f[2] == "kB" {
-			kb, err := strconv.ParseInt(f[1], 10, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return kb << 10
-		}
-	}
-	t.Fatal("no MemAvailable in /proc/meminfo")
-	return 0
 }
 
 // repoRoot is the nearest directory above the test's with a go.mod.

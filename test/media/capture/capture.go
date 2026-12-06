@@ -119,29 +119,29 @@ func readPcap(r io.Reader) ([]UDP, Stats, error) {
 		return nil, Stats{}, err
 	}
 	st := Stats{LinkType: lt.String(), Snaplen: pr.Snaplen()}
-	out, _, err := readRecords(pr, &st)
+	re := newReassembler()
+	out, _, err := readRecords(pr, &st, re)
 	if err != nil {
 		return nil, Stats{}, err
 	}
+	st.FragmentsDropped += re.unreturned()
 	return out, st, nil
 }
 
-// readRecords decodes pcap records to the end of the file and returns the
-// number of bytes in the complete ones.
-func readRecords(pr *pcapgo.Reader, st *Stats) ([]UDP, int64, error) {
+// readRecords decodes pcap records to the end of the file with re and
+// returns the number of bytes in the complete ones. Fragments re still holds
+// are the caller's to count.
+func readRecords(pr *pcapgo.Reader, st *Stats, re *reassembler) ([]UDP, int64, error) {
 	var out []UDP
 	var n int64
-	re := newReassembler()
 	for {
 		data, ci, err := pr.ReadPacketData()
 		// A record header with no data after it also reads as io.EOF.
 		if errors.Is(err, io.EOF) && ci.CaptureLength == 0 {
-			st.FragmentsDropped += re.unreturned()
 			return out, n, nil
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			st.IncompleteTail = true
-			st.FragmentsDropped += re.unreturned()
 			return out, n, nil
 		}
 		if err != nil {

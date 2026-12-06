@@ -96,6 +96,12 @@ func TestG0ConfigRules(t *testing.T) {
 		}
 	}
 
+	// In-dialog retransmissions are absorbed before route(IN_DIALOG), as in
+	// the 6.1.6 default config, so a retransmitted BYE deletes once.
+	inDialog := block(t, req, "if (has_totag())")
+	inOrder(t, "in-dialog request", inDialog, `if (!is_method("ACK"))`, "t_precheck_trans()", "t_check_trans()", "exit;",
+		"t_check_trans()", "route(IN_DIALOG)")
+
 	inv := block(t, cfg, "route[INITIAL_INVITE]")
 	inOrder(t, "route[INITIAL_INVITE]", inv,
 		"loose_route()", "t_precheck_trans()", "t_check_trans()", "t_check_trans()",
@@ -107,6 +113,17 @@ func TestG0ConfigRules(t *testing.T) {
 		}
 	}
 	inOrder(t, "sanity", cfg, `modparam("sanity", "autodrop", 0)`, "if (!sanity_check())", "G0-FAIL", "exit;")
+	// 6.1.6's sanity_check lets an empty Call-ID through; the rule covers
+	// the other required headers too.
+	inOrder(t, "required headers", req, "if (!sanity_check())", "if ($hdrc(Call-ID) != 1", "G0-FAIL sanity headers", "exit;", "if (has_totag())")
+	_, cond, _ := strings.Cut(req, "if (")
+	_, cond, _ = strings.Cut(cond, "if (!sanity_check())")
+	cond, _, _ = strings.Cut(cond, "G0-FAIL sanity headers")
+	for _, h := range []string{"Call-ID", "CSeq", "From", "To", "Via"} {
+		if !strings.Contains(cond, "$hdrc("+h+")") || !strings.Contains(cond, "$(hdr("+h+"){s.trim}) == \"\"") {
+			t.Errorf("the required-header check does not test %s for a count and an empty body:\n%s", h, cond)
+		}
+	}
 	sel := block(t, cfg, "route[SELECT_SET]")
 	inOrder(t, "route[SELECT_SET]", sel, `t_reply("403"`, "exit;")
 	for _, w := range []string{"route(SET_OF_USER)", `t_reply("403"`, "G0-FAIL", "$avp(setid)", "$dlg_var(setid)"} {
@@ -137,7 +154,8 @@ func TestG0ConfigMedia(t *testing.T) {
 	inOrder(t, "onreply_route", reply, "$rs >= 101", "$rs <= 199", `$rb != ""`, "G0-FAIL", "drop",
 		"$sht(callset=>$ci)", "drop", "$avp(setid) = $sht(callset=>$ci)", "rtpengine_answer(", "drop")
 
-	if !strings.Contains(block(t, cfg, "failure_route["), "rtpengine_delete(") {
+	failure := block(t, cfg, "failure_route[")
+	if !strings.Contains(failure, "rtpengine_delete(") {
 		t.Error("failure_route does not call rtpengine_delete")
 	}
 	inDialog := block(t, cfg, "route[IN_DIALOG]")
@@ -154,6 +172,22 @@ func TestG0ConfigMedia(t *testing.T) {
 		t.Error("route[SELECT_SET] does not write $sht(callset=>$ci)")
 	}
 	inOrder(t, "htable", cfg, `modparam("htable", "htable", "callset=>`, "autoexpire=3600")
+	// Once the media is deleted, a late or retransmitted 2xx must not set it
+	// up again; it is dropped like any other 2xx the relay did not rewrite.
+	inOrder(t, "htable", cfg, `modparam("htable", "htable", "deleted=>`, "autoexpire=3600")
+	for where, b := range map[string]string{"BYE": bye, "failure_route": failure} {
+		inOrder(t, where, b, "$sht(deleted=>$ci) = 1;", "rtpengine_delete(")
+	}
+	inOrder(t, "onreply_route", reply, "$sht(deleted=>$ci) != $null", "G0-FAIL", "drop", "rtpengine_answer(")
+	if before, _, ok := strings.Cut(bye, "$sht(deleted=>$ci) = 1;"); ok && strings.Contains(before, "if") {
+		t.Errorf("the BYE block marks the call deleted only on some path:\n%s", bye)
+	}
+	// A final INVITE 2xx without SDP is logged and still forwarded: the
+	// caller must get it to send its ACK.
+	noSDP := block(t, reply, `!has_body("application/sdp")`)
+	if !strings.Contains(noSDP, "G0-FAIL") || strings.Contains(noSDP, "drop") {
+		t.Errorf("the block for a 2xx without SDP must log G0-FAIL and not drop:\n%s", noSDP)
+	}
 	if strings.Contains(cfg, "replace-session-connection") {
 		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")
 	}

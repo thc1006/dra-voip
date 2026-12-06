@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
@@ -42,8 +43,11 @@ func midMagnitude(s []int16, freq float64) float64 {
 func TestPrepareLayout(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
 	g := topology.G0a()
-	if err := Prepare(dir, g, m01); err != nil {
+	if err := Prepare(dir, "r1", g, m01); err != nil {
 		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, RunIDFile)); err != nil || string(b) != "r1\n" {
+		t.Errorf("%s = %q, %v; want the run ID", RunIDFile, b, err)
 	}
 	for _, d := range []string{"kamailio", "ua-a/in", "ua-a/out", "ua-b/in", "ua-b/out", "capture", "logs"} {
 		if fi, err := os.Stat(filepath.Join(dir, d)); err != nil || !fi.IsDir() {
@@ -84,7 +88,7 @@ func TestPrepareRefusesNonEmpty(t *testing.T) {
 	if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Prepare(dir, topology.G0a(), m01); err == nil {
+	if err := Prepare(dir, "r1", topology.G0a(), m01); err == nil {
 		t.Error("Prepare accepted a non-empty directory")
 	}
 	if b, err := os.ReadFile(keep); err != nil || string(b) != "x" {
@@ -92,5 +96,30 @@ func TestPrepareRefusesNonEmpty(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("Prepare wrote into %s: %v", dir, entries)
+	}
+}
+
+func TestPrepareClaim(t *testing.T) {
+	// Of two runs that find the directory empty at once, one claims it.
+	for range 10 {
+		dir := filepath.Join(t.TempDir(), "run")
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i, id := range []string{"r1", "r2"} {
+			wg.Go(func() { errs[i] = Prepare(dir, id, topology.G0a(), m01) })
+		}
+		wg.Wait()
+		if (errs[0] == nil) == (errs[1] == nil) {
+			t.Fatalf("Prepare twice on one directory: %v and %v, want one error", errs[0], errs[1])
+		}
+	}
+	// The claim is what keeps the second run out.
+	dir := t.TempDir()
+	if err := claim(dir, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, claim(dir, "r2"), "claimed by another run")
+	if b, _ := os.ReadFile(filepath.Join(dir, RunIDFile)); string(b) != "r1\n" {
+		t.Errorf("%s = %q after a second claim", RunIDFile, b)
 	}
 }

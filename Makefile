@@ -33,9 +33,14 @@ test:
 	$(GO) test -race ./...
 
 # The M01 call on rootless podman, with the images of hack/build-images.sh.
-# -count=1 because go test cannot see that the containers changed.
+# -count=1 because go test cannot see that the containers changed. It needs
+# MemAvailable over SMOKE_MIN_AVAILABLE_GIB, 4 by default or the caller's
+# DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for other work, as
+# with SMOKE_MIN_AVAILABLE_GIB=64. g0run m01 reads the same floor from
+# DRAVOIP_MIN_AVAILABLE_GIB.
+SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
 smoke-g0a:
-	$(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
+	DRAVOIP_MIN_AVAILABLE_GIB=$(SMOKE_MIN_AVAILABLE_GIB) $(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
 
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...

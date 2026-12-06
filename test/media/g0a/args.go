@@ -50,6 +50,10 @@ func (c Call) check(t topology.Topology) (caller, callee topology.UA, err error)
 	if c.Caller == c.Callee {
 		return caller, callee, errors.New("caller and callee are the same UA")
 	}
+	// pjsua's arguments and URIs carry no port, so pjsua listens on 5060.
+	if t.SIPPort != 5060 {
+		return caller, callee, fmt.Errorf("SIP port %d: the pjsua arguments support only 5060", t.SIPPort)
+	}
 	if caller, err = t.UA(c.Caller); err != nil {
 		return caller, callee, err
 	}

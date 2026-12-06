@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,5 +105,14 @@ func TestCallLimits(t *testing.T) {
 		if _, err := CallerArgs(topology.G0a(), Call{"ua-a", "ua-b", d}); err != nil {
 			t.Errorf("%v: %v", d, err)
 		}
+	}
+}
+
+func TestCallSIPPort(t *testing.T) {
+	// pjsua's arguments and URIs carry no port, so pjsua uses 5060.
+	g := topology.G0a()
+	g.SIPPort = 5070
+	if _, err := CallerArgs(g, m01); err == nil || !strings.Contains(err.Error(), "5070") {
+		t.Errorf("CallerArgs with SIP port 5070: %v, want an error", err)
 	}
 }

@@ -27,45 +27,78 @@ import (
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 )
 
-// readUDPFrom is the capture reader; a seam for tests that count the reads.
-var readUDPFrom = capture.ReadUDPFrom
+var errCaptureEnded = errors.New("the capture ended before it")
+
+// readNext reads what the follower has not read yet; a seam for tests that
+// count the reads.
+var readNext = (*capture.Follower).Read
 
 // WaitCallEnd follows a capture that is still being written until caller
-// receives the 200 for its BYE. pjsua's log is not flushed during the call,
-// so the capture is what shows the end. A final response of 300 or more to
-// the caller's INVITE ends the wait early with an error.
-func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, timeout time.Duration) error {
-	var next int64
+// receives the 200 for its BYE: a response with the Call-ID of the caller's
+// first INVITE and the CSeq of a BYE the caller was seen to send. pjsua's
+// log is not flushed during the call, so the capture is what shows the end.
+// A final response of 300 or more to that INVITE ends the wait early with
+// an error, and so does the close of ended, the capture's end, once the
+// capture is read to its end. It returns the capture time of the 200.
+func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
+	f := capture.NewFollower(pcap)
+	var end time.Time
 	var rejected error
-	err := poll(ctx, timeout, func() (bool, error) {
-		udps, _, n, err := readUDPFrom(pcap, next)
+	var callID string
+	var inviteCSeq uint32
+	byes := map[uint32]bool{}
+	err := poll(ctx, timeout, func(context.Context) (bool, error) {
+		// Checked before the read, which then takes the capture's last bytes.
+		stopped := false
+		select {
+		case <-ended:
+			stopped = true
+		default:
+		}
+		udps, _, err := readNext(f)
 		if errors.Is(err, capture.ErrNoDataYet) {
+			if stopped {
+				return false, errCaptureEnded
+			}
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		next = n
 		for _, u := range udps {
-			if u.Dst != caller {
+			if u.Src != caller && u.Dst != caller {
 				continue
 			}
 			m, err := sipmsg.Parse(u.Payload)
-			if err != nil || m.IsRequest {
+			if err != nil {
 				continue
 			}
+			sent := u.Src == caller && m.IsRequest
 			switch {
-			case m.CSeqMethod == "BYE" && m.Status == 200:
+			case sent && m.Method == "INVITE" && callID == "":
+				callID, inviteCSeq = m.CallID, m.CSeqNum
+			case callID == "" || m.CallID != callID:
+			case sent && m.Method == "BYE":
+				byes[m.CSeqNum] = true
+			case u.Dst != caller || m.IsRequest:
+			case m.CSeqMethod == "BYE" && byes[m.CSeqNum] && m.Status == 200:
+				end = u.At
 				return true, nil
-			case m.CSeqMethod == "INVITE" && m.Status >= 300:
+			case m.CSeqMethod == "INVITE" && m.CSeqNum == inviteCSeq && m.Status >= 300:
 				rejected = fmt.Errorf("%s: the INVITE got %d", caller, m.Status)
 				return true, nil
 			}
 		}
+		if stopped {
+			return false, errCaptureEnded
+		}
 		return false, nil
 	})
 	if err != nil {
-		return fmt.Errorf("%s got no 200 for the BYE: %w", caller, err)
+		return time.Time{}, fmt.Errorf("%s got no 200 for the BYE: %w", caller, err)
 	}
-	return rejected
+	if rejected != nil {
+		return time.Time{}, rejected
+	}
+	return end, nil
 }

@@ -88,7 +88,7 @@ func plainReply(p *pcapFile) {
 func analyze(dir string) []Check { return Analyze(dir, topology.G0a(), m01) }
 
 // analyzeChecks is the number of checks Analyze makes.
-const analyzeChecks = 35
+const analyzeChecks = 37
 
 // wantOnly fails unless exactly the named checks failed.
 func wantOnly(t *testing.T, f map[string]error, names ...string) {
@@ -149,6 +149,37 @@ func TestAnalyzeCapture(t *testing.T) {
 		}
 	})
 	wantOnly(t, failed(analyze(dir)), "capture read")
+}
+
+func TestAnalyzeKamailioLog(t *testing.T) {
+	dir := goodRunDir(t, plainReply)
+	writeFile(t, dir, "logs/dravoip-g0a-kamailio.log", "")
+	wantOnly(t, failed(analyze(dir)), "kamailio log")
+	if err := os.Remove(filepath.Join(dir, "logs/dravoip-g0a-kamailio.log")); err != nil {
+		t.Fatal(err)
+	}
+	wantOnly(t, failed(analyze(dir)), "kamailio log")
+}
+
+func TestAnalyzeDeleteError(t *testing.T) {
+	for _, body := range []string{
+		// ok only inside another value.
+		"d12:error-reason28:unrelated text: 6:result2:ok6:result5:errore",
+		"d12:error-reason4:nope6:result5:errore",
+	} {
+		checks := analyze(goodRunDir(t, func(p *pcapFile) {
+			u := ng(ngRelay1, ngKam, "d1", body)
+			p.udp(u.Src, u.Dst, u.Payload)
+		}))
+		wantOnly(t, failed(checks), "ng delete")
+		var b strings.Builder
+		if err := WriteReport(&b, checks); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), "\nfailed ng delete: ") {
+			t.Errorf("%s: report:\n%s", body, b.String())
+		}
+	}
 }
 
 func TestAnalyzeFragments(t *testing.T) {

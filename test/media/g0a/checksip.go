@@ -19,6 +19,7 @@ package g0a
 import (
 	"errors"
 	"fmt"
+	"mime"
 	"net/netip"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -37,12 +38,14 @@ type sipPacket struct {
 	m        sipmsg.Message
 }
 
-var sipCheckNames = []string{"sip caller user", "sip offer to callee", "sip answer to caller",
-	"sip bye answered", "sip no failure response", "sip no early body"}
+var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip offer to callee", "sip answer from callee",
+	"sip answer to caller", "sip bye answered", "sip no failure response", "sip no early body"}
 
 // CheckSIP finds call c by the Call-ID of the caller's first INVITE to
-// Kamailio and checks that the SDP both UAs got points at the relay of the
-// caller's set. Datagrams that do not parse as SIP are skipped.
+// Kamailio. It checks that each UA sent an audio SDP with its own address
+// and RTP port, and that the SDP both UAs got points at the relay of the
+// caller's set. A datagram to or from the SIP port that does not parse,
+// keep-alives aside, fails the checks that need a message to be absent.
 func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var legs Legs
 	caller, callee, err := c.check(t)
@@ -54,16 +57,20 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	kamSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 	var call []sipPacket
 	var invite *sipPacket
+	if err == nil {
+		invite = callerInvite(udps, callerSIP, kamSIP)
+	}
+	unparsed := 0
 	for _, u := range udps {
 		if err != nil || (u.Src.Port() != t.SIPPort && u.Dst.Port() != t.SIPPort) {
 			continue
 		}
 		m, perr := sipmsg.Parse(u.Payload)
 		if perr != nil {
+			if !errors.Is(perr, sipmsg.ErrKeepAlive) {
+				unparsed++
+			}
 			continue
-		}
-		if invite == nil && m.IsRequest && m.Method == "INVITE" && u.Src == callerSIP && u.Dst == kamSIP {
-			invite = &sipPacket{u.Src, u.Dst, m}
 		}
 		if invite != nil && m.CallID == invite.m.CallID {
 			call = append(call, sipPacket{u.Src, u.Dst, m})
@@ -80,19 +87,22 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		return legs, checks
 	}
 
-	var offer, answer, byeOK, failure, early *sipPacket
+	var offer, calleeAnswer, answer, byeOK, failure, early *sipPacket
+	byes := map[uint32]bool{} // CSeq numbers of the caller's BYEs
 	for i := range call {
 		p := &call[i]
 		m, toCaller := p.m, p.dst == callerSIP
 		switch {
+		case m.IsRequest && m.Method == "BYE" && p.src == callerSIP:
+			byes[m.CSeqNum] = true
 		case m.IsRequest && m.Method == "INVITE" && p.dst.Addr() == callee.IP && offer == nil:
 			offer = p
-		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2 && p.src.Addr() == callee.IP:
-			legs.Callee, _ = sdpAddr(m)
+		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2 && p.src.Addr() == callee.IP && calleeAnswer == nil:
+			calleeAnswer = p
 		case !toCaller || m.IsRequest:
 		case m.CSeqMethod == "INVITE" && m.Status == 200 && answer == nil:
 			answer = p
-		case m.CSeqMethod == "BYE" && m.Status == 200:
+		case m.CSeqMethod == "BYE" && m.Status == 200 && byes[m.CSeqNum]:
 			byeOK = p
 		case m.CSeqMethod == "INVITE" && m.Status >= 300 && failure == nil:
 			failure = p
@@ -100,22 +110,48 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 			early = p
 		}
 	}
-	legs.Caller, _ = sdpAddr(invite.m)
+	// Any of them may be the message that must be absent.
+	var unparsedErr error
+	if unparsed > 0 {
+		unparsedErr = fmt.Errorf("SIP datagrams that did not parse: %d", unparsed)
+	}
+	byeMsg := "no 200 for the caller's BYE"
+	if len(byes) == 0 {
+		byeMsg = "no BYE from the caller"
+	}
 	var userErr error
 	if invite.m.FromUser != c.Caller {
 		userErr = fmt.Errorf("the INVITE's From user is %q, want %q", invite.m.FromUser, c.Caller)
 	}
-	var offerErr, answerErr error
+	var callerErr, offerErr, calleeErr, answerErr error
+	legs.Caller, callerErr = ownSDP(invite, caller, "INVITE from "+callerSIP.String())
 	legs.RelayForCallee, offerErr = viaRelay(offer, relay, "INVITE to the callee")
+	legs.Callee, calleeErr = ownSDP(calleeAnswer, callee, "200 from "+netip.AddrPortFrom(callee.IP, t.SIPPort).String())
 	legs.RelayForCaller, answerErr = viaRelay(answer, relay, "200 to the caller")
 	return legs, []Check{
 		{Name: sipCheckNames[0], Err: userErr},
-		{Name: sipCheckNames[1], Err: offerErr},
-		{Name: sipCheckNames[2], Err: answerErr},
-		{Name: sipCheckNames[3], Err: present(byeOK, "no 200 for the caller's BYE")},
-		{Name: sipCheckNames[4], Err: absent(failure, "the caller got %d to its INVITE")},
-		{Name: sipCheckNames[5], Err: absent(early, "the caller got a %d with a body")},
+		{Name: sipCheckNames[1], Err: callerErr},
+		{Name: sipCheckNames[2], Err: offerErr},
+		{Name: sipCheckNames[3], Err: calleeErr},
+		{Name: sipCheckNames[4], Err: answerErr},
+		{Name: sipCheckNames[5], Err: present(byeOK, byeMsg)},
+		{Name: sipCheckNames[6], Err: errors.Join(absent(failure, "the caller got %d to its INVITE"), unparsedErr)},
+		{Name: sipCheckNames[7], Err: errors.Join(absent(early, "the caller got a %d with a body"), unparsedErr)},
 	}
+}
+
+// callerInvite returns the caller's first INVITE to Kamailio, whose Call-ID
+// names the call, or nil.
+func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *sipPacket {
+	for _, u := range udps {
+		if u.Src != callerSIP || u.Dst != kamSIP {
+			continue
+		}
+		if m, err := sipmsg.Parse(u.Payload); err == nil && m.IsRequest && m.Method == "INVITE" {
+			return &sipPacket{u.Src, u.Dst, m}
+		}
+	}
+	return nil
 }
 
 func present(p *sipPacket, msg string) error {
@@ -132,7 +168,12 @@ func absent(p *sipPacket, format string) error {
 	return nil
 }
 
+// sdpAddr returns the audio RTP address of m's SDP body. Only a body
+// declared application/sdp is read as SDP.
 func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
+	if mt, _, err := mime.ParseMediaType(m.ContentType); err != nil || mt != "application/sdp" {
+		return netip.AddrPort{}, fmt.Errorf("no SDP: Content-Type is %q", m.ContentType)
+	}
 	s, err := sipmsg.ParseSDP(m.Body)
 	if err == nil && s.Audio == nil {
 		err = errors.New("no audio stream in the SDP")
@@ -143,15 +184,33 @@ func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(s.ConnAddr, s.Audio.Port), nil
 }
 
-// viaRelay checks that p's SDP sends the media to the relay.
-func viaRelay(p *sipPacket, relay topology.Relay, what string) (netip.AddrPort, error) {
+// sdpOf returns the RTP address in the SDP of p, the message what.
+func sdpOf(p *sipPacket, what string) (netip.AddrPort, error) {
 	if p == nil {
 		return netip.AddrPort{}, fmt.Errorf("no %s", what)
 	}
 	a, err := sdpAddr(p.m)
+	if err != nil {
+		return a, fmt.Errorf("%s: %w", what, err)
+	}
+	return a, nil
+}
+
+// ownSDP checks that p's SDP names ua's own address and RTP port.
+func ownSDP(p *sipPacket, ua topology.UA, what string) (netip.AddrPort, error) {
+	a, err := sdpOf(p, what)
+	if want := netip.AddrPortFrom(ua.IP, ua.RTPPort); err == nil && a != want {
+		err = fmt.Errorf("%s names %s, want %s's %s", what, a, ua.Name, want)
+	}
+	return a, err
+}
+
+// viaRelay checks that p's SDP sends the media to the relay.
+func viaRelay(p *sipPacket, relay topology.Relay, what string) (netip.AddrPort, error) {
+	a, err := sdpOf(p, what)
 	switch {
 	case err != nil:
-		return a, fmt.Errorf("%s: %w", what, err)
+		return a, err
 	case a.Addr() != relay.IP:
 		return a, fmt.Errorf("%s has c=%s, want %s's %s", what, a.Addr(), relay.Name, relay.IP)
 	case a.Port() < relay.MediaMin || a.Port() > relay.MediaMax:

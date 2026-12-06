@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -46,6 +47,12 @@ const (
 	stepInviteB
 	stepOKFromB
 	stepOKToA
+	stepAck
+	stepAckB
+	stepBye
+	stepByeB
+	stepByeOKFromB
+	stepByeOKToA
 )
 
 // sipSteps is ua-a calling ua-b through Kamailio with relay-1 in the media
@@ -125,6 +132,63 @@ func TestCheckSIPAnswerNotRewritten(t *testing.T) {
 	wantFailed(t, f, "sip answer to caller", "30000")
 }
 
+func TestCheckSIPOriginalSDP(t *testing.T) {
+	// The callee's 200 is missing while Kamailio's to the caller is there.
+	legs, f := checkSIP(t, slices.Delete(sipSteps(), stepOKFromB, stepOKFromB+1))
+	wantFailed(t, f, "sip answer from callee", "no 200 from 10.77.10.22:5060")
+	if legs.Callee.IsValid() {
+		t.Errorf("legs.Callee = %v without the callee's answer", legs.Callee)
+	}
+	for _, tc := range []struct {
+		step       int
+		check, msg string
+		body       string
+	}{
+		{stepOKFromB, "sip answer from callee", "bad c= line", "v=0\r\nc=IN\r\nm=audio 4000 RTP/AVP 0\r\n"},
+		{stepOKFromB, "sip answer from callee", "no audio", "v=0\r\nc=IN IP4 10.77.10.22\r\n"},
+		{stepInvite, "sip offer from caller", "bad c= line", "v=0\r\nc=IN\r\nm=audio 4000 RTP/AVP 0\r\n"},
+		{stepInvite, "sip offer from caller", "no audio", "v=0\r\nc=IN IP4 10.77.10.21\r\n"},
+	} {
+		s := sipSteps()
+		start := "SIP/2.0 200 OK"
+		if tc.step == stepInvite {
+			start = "INVITE sip:ua-b@10.77.10.22 SIP/2.0"
+		}
+		s[tc.step].msg = sipMsg(start, "1 INVITE", "c1", "ua-a", tc.body)
+		_, f := checkSIP(t, s)
+		wantFailed(t, f, tc.check, tc.msg)
+	}
+}
+
+func TestCheckSIPOwnAddress(t *testing.T) {
+	// Each UA's SDP must name its own address and RTP port.
+	s := sipSteps()
+	s[stepInvite].msg = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.21", 4002))
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip offer from caller", "10.77.10.21:4002", "10.77.10.21:4000")
+	s = sipSteps()
+	s[stepOKFromB].msg = sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", sdp("10.77.10.23", 4000))
+	_, f = checkSIP(t, s)
+	wantFailed(t, f, "sip answer from callee", "10.77.10.23:4000", "10.77.10.22:4000")
+}
+
+func TestCheckSIPContentType(t *testing.T) {
+	// withType is step i of sipSteps with the Content-Type ct.
+	withType := func(i int, ct string) []sipStep {
+		s := sipSteps()
+		s[i].msg = bytes.Replace(s[i].msg, []byte("Content-Type: application/sdp\r\n"), []byte("Content-Type: "+ct+"\r\n"), 1)
+		return s
+	}
+	_, f := checkSIP(t, withType(stepInvite, "text/plain"))
+	wantFailed(t, f, "sip offer from caller", "no SDP", "text/plain")
+	_, f = checkSIP(t, withType(stepOKFromB, "application/sdp-x"))
+	wantFailed(t, f, "sip answer from callee", "no SDP")
+	// Case and parameters do not matter.
+	if _, f := checkSIP(t, withType(stepOKToA, "Application/SDP; charset=utf-8")); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
 func TestCheckSIPWrongSet(t *testing.T) {
 	s := sipSteps()
 	s[stepInviteB].msg = sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.12", 20000))
@@ -164,10 +228,36 @@ func TestCheckSIPNoByeResponse(t *testing.T) {
 	wantFailed(t, f, "sip bye answered")
 }
 
+func TestCheckSIPByeOfThisCall(t *testing.T) {
+	_, f := checkSIP(t, slices.Delete(sipSteps(), stepBye, stepBye+1))
+	wantFailed(t, f, "sip bye answered", "no BYE from the caller")
+	s := sipSteps()
+	s[stepByeOKToA].msg = sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", "")
+	_, f = checkSIP(t, s)
+	wantFailed(t, f, "sip bye answered", "no 200 for the caller's BYE")
+	// A retransmitted BYE.
+	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepByeB, sipSteps()[stepBye])); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
 func TestCheckSIPRejected(t *testing.T) {
 	s := slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")})
 	_, f := checkSIP(t, s)
 	wantFailed(t, f, "sip no failure response", "486")
+}
+
+func TestCheckSIPUnparsed(t *testing.T) {
+	// A 486 whose Content-Length is wrong does not parse.
+	busy := sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")
+	busy = append(bytes.TrimSuffix(busy, []byte("Content-Length: 0\r\n\r\n")), "Content-Length: 5\r\n\r\n"...)
+	_, f := checkSIP(t, slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, busy}))
+	wantOnly(t, f, "sip no failure response", "sip no early body")
+	for _, err := range f {
+		if !strings.Contains(err.Error(), "did not parse: 1") {
+			t.Errorf("%v, want the count of datagrams that did not parse", err)
+		}
+	}
 }
 
 func TestCheckSIPEarlySDP(t *testing.T) {

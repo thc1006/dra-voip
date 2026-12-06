@@ -63,12 +63,18 @@ func ngFlow() []capture.UDP {
 const kamLog = " 0(1) ERROR: rtpengine [rtpengine.c:3264]: select_rtpp_set(): script error-invalid id_set to be selected\n" +
 	" 6(13) NOTICE: <script>: G0-READY\n"
 
+// withInvite puts the caller's INVITE of call c1 before udps.
+func withInvite(udps []capture.UDP) []capture.UDP {
+	s := sipSteps()[stepInvite]
+	return append([]capture.UDP{{Src: s.src, Dst: s.dst, Payload: s.msg}}, udps...)
+}
+
 func checkNG(udps []capture.UDP, log string) map[string]error {
-	return failed(CheckNG(udps, topology.G0a(), m01, []byte(log)))
+	return failed(CheckNG(withInvite(udps), topology.G0a(), m01, []byte(log)))
 }
 
 func TestCheckNGGood(t *testing.T) {
-	checks := CheckNG(ngFlow(), topology.G0a(), m01, []byte(kamLog))
+	checks := CheckNG(withInvite(ngFlow()), topology.G0a(), m01, []byte(kamLog))
 	if len(checks) != 5 {
 		t.Errorf("%d checks, want 5", len(checks))
 	}
@@ -101,13 +107,96 @@ func TestCheckNGNoAnswer(t *testing.T) {
 	wantFailed(t, checkNG(udps, kamLog), "ng answer")
 }
 
+func TestCheckNGAnswerAfterDelete(t *testing.T) {
+	udps := append(ngFlow(), ng(ngKam, ngRelay1, "a2", ngCmd("answer")), ng(ngRelay1, ngKam, "a2", ngOK))
+	wantFailed(t, checkNG(udps, kamLog), "ng answer", "after the delete: a2")
+	// The answer sent before the delete, retransmitted after it.
+	if f := checkNG(append(ngFlow(), ng(ngKam, ngRelay1, "a1", ngCmd("answer"))), kamLog); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
 func TestCheckNGOtherRelay(t *testing.T) {
 	udps := append(ngFlow(), ng(ngKam, ngRelay2, "o3", ngCmd("offer")))
 	wantFailed(t, checkNG(udps, kamLog), "ng other relays", "10.77.10.12", "offer")
 }
 
+func TestCheckNGNoInvite(t *testing.T) {
+	wantOnly(t, failed(CheckNG(ngFlow(), topology.G0a(), m01, []byte(kamLog))), "ng offer", "ng answer", "ng delete", "ng other relays")
+}
+
+func TestCheckNGParsed(t *testing.T) {
+	// A delete with the bytes of an offer command in another value, and a
+	// reply with nested values like RTPengine's.
+	udps := ngFlow()
+	udps[8] = ng(ngKam, ngRelay1, "d1", "d7:call-id2:c17:command6:delete4:note16:7:command5:offere")
+	udps[9] = ng(ngRelay1, ngKam, "d1", "d6:result2:ok6:totalsd3:RTPd7:packetsi12eee4:listl1:ai-3eee")
+	if f := checkNG(udps, kamLog); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+	// An error reply with the bytes of ok in another value.
+	udps = ngFlow()
+	udps[9] = ng(ngRelay1, ngKam, "d1", "d6:result5:error7:warning12:6:result2:oke")
+	wantFailed(t, checkNG(udps, kamLog), "ng delete", "d1")
+	// Requests that do not parse: no dictionary, a cut string, bytes after
+	// the dictionary, nesting past the bound, a repeated key at the top and
+	// in a nested dictionary, a bad nested integer, a seven-digit length.
+	for _, body := range []string{"l4:pinge", "d7:call-id9:c1e", ngCmd("offer") + "x", "d1:a" + strings.Repeat("l", 40) + strings.Repeat("e", 41),
+		"d7:command5:offer7:command6:deletee", "d1:ald1:bixeeee",
+		"d1:ad1:bi1e1:bi2eee", "d7:call-id1234567:c1e"} {
+		f := checkNG(append(ngFlow(), ng(ngKam, ngRelay1, "o2", body)), kamLog)
+		wantOnly(t, f, "ng offer", "ng other relays")
+		if err := f["ng offer"]; err != nil && !strings.Contains(err.Error(), "did not parse: 1") {
+			t.Errorf("%q: %v, want the count of datagrams that did not parse", body, err)
+		}
+	}
+}
+
+func TestCheckNGReplyOf(t *testing.T) {
+	// The ok reply comes from another relay, goes to another port than the
+	// delete came from, or comes before the delete.
+	udps := ngFlow()
+	udps[9] = ng(ngRelay2, ngKam, "d1", ngOK)
+	wantFailed(t, checkNG(udps, kamLog), "ng delete", "d1")
+	udps = ngFlow()
+	udps[9] = ng(ngRelay1, netip.MustParseAddrPort("10.77.10.5:40000"), "d1", ngOK)
+	wantFailed(t, checkNG(udps, kamLog), "ng delete", "d1")
+	udps = ngFlow()
+	udps[8], udps[9] = udps[9], udps[8]
+	wantFailed(t, checkNG(udps, kamLog), "ng delete", "d1")
+	// A retransmitted delete answered once.
+	if f := checkNG(slices.Insert(ngFlow(), 9, ngFlow()[8]), kamLog); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
+func TestCheckNGNotFromKamailio(t *testing.T) {
+	// An offer with this call's call-id from a UA, not Kamailio.
+	ua := netip.MustParseAddrPort("10.77.10.21:5000")
+	udps := append(ngFlow(), ng(ua, ngRelay1, "o7", ngCmd("offer")), ng(ua, ngRelay2, "o8", ngCmd("offer")))
+	if f := checkNG(udps, kamLog); len(f) > 0 {
+		t.Errorf("commands not from Kamailio counted: %v", f)
+	}
+}
+
+func TestCheckNGOtherCall(t *testing.T) {
+	offer := ng(ngKam, ngRelay1, "o9", "d7:call-id2:c27:command5:offere")
+	other := []capture.UDP{offer, ng(ngRelay1, ngKam, "o9", ngOK)}
+	offer.Dst = ngRelay2
+	other = append(other, offer, ng(ngRelay2, ngKam, "o9", ngOK))
+	if f := checkNG(append(ngFlow(), other...), kamLog); len(f) > 0 {
+		t.Errorf("another call's offers counted: %v", f)
+	}
+}
+
 func TestCheckNGKamailioLog(t *testing.T) {
 	wantFailed(t, checkNG(ngFlow(), kamLog+" 7(14) ERROR: <script>: G0-FAIL answer ci=c1\n"), "kamailio log", "G0-FAIL answer")
+	wantFailed(t, checkNG(ngFlow(), ""), "kamailio log", "empty")
+	// Cut before Kamailio was ready, or the ready line of something else.
+	for _, log := range []string{" 0(1) INFO: <core> [core/sctp_core.c:53]: sctp_core_init(): SCTP API not enabled\n",
+		" 6(13) NOTICE: <script>: G0-READY to go\n"} {
+		wantFailed(t, checkNG(ngFlow(), log), "kamailio log", "no G0-READY")
+	}
 }
 
 // fragments splits an IPv4 UDP datagram into IPv4 fragments of at most mtu

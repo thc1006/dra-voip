@@ -20,9 +20,13 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -142,6 +146,18 @@ func TestRunOnce(t *testing.T) {
 	}
 }
 
+func TestRun(t *testing.T) {
+	rt, calls := fakeRuntime("out ", "err", nil)
+	out, err := rt.Run(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", Args: []string{"-c"}})
+	if err != nil || string(out) != "out err" {
+		t.Errorf("Run = %q, %v; want stdout then stderr", out, err)
+	}
+	want := "run --pull=never --name dravoip-x --memory=16g --memory-swap=16g --network none img -c"
+	if got := strings.Join((*calls)[0], " "); got != want {
+		t.Errorf("argv\n got %s\nwant %s", got, want)
+	}
+}
+
 func TestDefaultCmd(t *testing.T) {
 	t.Setenv("CONTAINER_RUNTIME", "")
 	rt, err := containers.New()
@@ -176,5 +192,233 @@ func TestDefaultCmdOwnGroup(t *testing.T) {
 	start := time.Now()
 	if _, _, err := rt.Cmd(ctx, "-c", "exec sleep 10"); err == nil || time.Since(start) > 5*time.Second {
 		t.Errorf("canceled Cmd = %v after %v, want an error at once", err, time.Since(start))
+	}
+}
+
+func TestDefaultCmdChildHoldsOutput(t *testing.T) {
+	t.Setenv("CONTAINER_RUNTIME", "")
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Name = "sh"
+	// The child leaves the call's group with setsid, so the group kill does
+	// not reach it, and holds the pipes. It writes its pid once it has left;
+	// the context is canceled only then, and cleanup ends the child.
+	pgid := filepath.Join(t.TempDir(), "pgid")
+	t.Setenv("PGID_FILE", pgid)
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pgid); err == nil {
+			if id, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && id > 1 {
+				_ = syscall.Kill(id, syscall.SIGKILL)
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var canceled atomic.Int64 // unix ns
+	go func() {
+		defer cancel()
+		for range 1000 {
+			if b, err := os.ReadFile(pgid); err == nil && strings.HasSuffix(string(b), "\n") {
+				canceled.Store(time.Now().UnixNano())
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	_, _, err = rt.Cmd(ctx, "-c", `setsid sh -c 'echo $$ > "$PGID_FILE"; exec sleep 30' & exec sleep 30`)
+	at := canceled.Load()
+	if at == 0 {
+		t.Fatalf("the fake did not start its child within 10s: %v", err)
+	}
+	took := time.Since(time.Unix(0, at))
+	// Sooner than WaitDelay, and the child was not holding the output.
+	if err == nil || took < containers.WaitDelay-200*time.Millisecond || took > containers.WaitDelay+2*time.Second {
+		t.Errorf("canceled Cmd = %v after %v, want an error after about %v", err, took, containers.WaitDelay)
+	}
+}
+
+func TestDefaultCmdKillsGroup(t *testing.T) {
+	t.Setenv("CONTAINER_RUNTIME", "")
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Name = "sh"
+	// The shell leads its own group and writes its pid, the group's, once
+	// its child runs; the context ends 40 ms after that.
+	pgid := filepath.Join(t.TempDir(), "pgid")
+	t.Setenv("PGID_FILE", pgid)
+	readPgid := func() int {
+		b, err := os.ReadFile(pgid)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0
+		}
+		id, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return id
+	}
+	t.Cleanup(func() {
+		if id := readPgid(); id > 1 {
+			_ = syscall.Kill(-id, syscall.SIGKILL)
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var canceled atomic.Int64 // unix ns
+	go func() {
+		defer cancel()
+		for range 1000 {
+			if readPgid() > 1 {
+				time.Sleep(40 * time.Millisecond)
+				canceled.Store(time.Now().UnixNano())
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	_, _, err = rt.Cmd(ctx, "-c", `sleep 30 & echo $$ > "$PGID_FILE"; wait`)
+	at := canceled.Load()
+	if at == 0 {
+		t.Fatalf("the fake did not start its child within 10s: %v", err)
+	}
+	if took := time.Since(time.Unix(0, at)); err == nil || took > 500*time.Millisecond {
+		t.Errorf("canceled Cmd = %v after %v, want an error at once", err, took)
+	}
+	// Nothing is left in the group once the killed are reaped.
+	var gone error
+	for range 100 {
+		if gone = syscall.Kill(-readPgid(), 0); errors.Is(gone, syscall.ESRCH) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !errors.Is(gone, syscall.ESRCH) {
+		t.Errorf("kill(-%d, 0) = %v, want ESRCH: the child outlived the call", readPgid(), gone)
+	}
+}
+
+func TestDefaultCmdTermsGroup(t *testing.T) {
+	t.Setenv("CONTAINER_RUNTIME", "")
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Name = "sh"
+	// As podman guards a container's creation against SIGTERM, the fake
+	// takes SIGTERM to finish its work, here a mark; SIGKILL leaves none.
+	dir := t.TempDir()
+	pgid, mark := filepath.Join(dir, "pgid"), filepath.Join(dir, "mark")
+	t.Setenv("PGID_FILE", pgid)
+	t.Setenv("MARK_FILE", mark)
+	readPgid := func() int {
+		b, err := os.ReadFile(pgid)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0
+		}
+		id, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return id
+	}
+	t.Cleanup(func() {
+		if id := readPgid(); id > 1 {
+			_ = syscall.Kill(-id, syscall.SIGKILL)
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		defer cancel()
+		for range 1000 {
+			if readPgid() > 1 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	_, _, err = rt.Cmd(ctx, "-c", `trap 'echo done > "$MARK_FILE"; exit 0' TERM; sleep 30 & echo $$ > "$PGID_FILE"; wait`)
+	if b, _ := os.ReadFile(mark); string(b) != "done\n" || time.Since(start) > 5*time.Second {
+		t.Errorf("canceled Cmd = %v after %v, mark %q; want the group's SIGTERM handled", err, time.Since(start), b)
+	}
+}
+
+func TestCancelGroupGone(t *testing.T) {
+	// A call that ended just as its context did: no group to signal.
+	c := exec.Command("true")
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := containers.CancelGroup(c.Process.Pid); !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("CancelGroup of a reaped group = %v, want os.ErrProcessDone", err)
+	}
+}
+
+func TestWaitDelayFor(t *testing.T) {
+	// podman run gets longer: killed while it creates a container, it can
+	// leave one that only storage knows.
+	for args, want := range map[string]time.Duration{"run -d x": containers.RunWaitDelay, "run --pull=never x": containers.RunWaitDelay,
+		"logs x": containers.WaitDelay, "rm -f x": containers.WaitDelay, "": containers.WaitDelay} {
+		if got := containers.WaitDelayFor(strings.Fields(args)); got != want {
+			t.Errorf("WaitDelayFor(%q) = %v, want %v", args, got, want)
+		}
+	}
+}
+
+func TestDefaultCmdRunWaitsLonger(t *testing.T) {
+	t.Setenv("CONTAINER_RUNTIME", "")
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A podman whose child leaves its group and holds the output.
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child")
+	rt.Name = filepath.Join(dir, "podman")
+	if err := os.WriteFile(rt.Name, []byte("#!/bin/sh\nsetsid sh -c 'echo $$ > \"$CHILD_FILE\"; exec sleep 30' &\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CHILD_FILE", child)
+	pid := func() int {
+		b, err := os.ReadFile(child)
+		if err != nil || !strings.HasSuffix(string(b), "\n") {
+			return 0
+		}
+		id, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return id
+	}
+	t.Cleanup(func() {
+		if id := pid(); id > 1 {
+			_ = syscall.Kill(id, syscall.SIGKILL)
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := rt.Cmd(ctx, "run", "-d", "x")
+		done <- err
+	}()
+	for i := 0; pid() <= 1; i++ {
+		if i == 1000 {
+			t.Fatal("the fake did not start its child within 10s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	// Past WaitDelay, a podman run is still waited for.
+	select {
+	case err := <-done:
+		t.Fatalf("podman run returned %v within %v of its cancel", err, containers.WaitDelay+time.Second)
+	case <-time.After(containers.WaitDelay + time.Second):
+	}
+	_ = syscall.Kill(pid(), syscall.SIGKILL)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a canceled podman run returned no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("podman run still waits after its child ended")
 	}
 }

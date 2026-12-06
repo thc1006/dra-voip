@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,6 +50,7 @@ func downHost(t *testing.T) *fake {
 		on("logs ", func(args []string) (string, string, error) { return "out of " + args[1] + "\n", "", nil }).
 		on("stop -t 10 ", fixed("", nil)).
 		on("rm -f ", fixed("", nil)).
+		on("network exists dravoip-g0a", fixed("", nil)).
 		on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, fixed("r1\n", nil)).
 		on("network rm dravoip-g0a", fixed("", nil)).
 		on("ps -a --filter label=io.dravoip.run=r1", fixed("", nil)).
@@ -85,10 +87,12 @@ func TestDownOrder(t *testing.T) {
 	}
 	c := f.calls()
 	stop := index(t, c, "capture stop")
+	// Logs after the stop, so that what the process wrote while it shut
+	// down is in them.
 	for _, n := range s.containers {
-		l, st, rm := index(t, c, "logs "+n), index(t, c, "stop -t 10 "+n), index(t, c, "rm -f "+n)
-		if !slices.IsSorted([]int{stop, l, st, rm, index(t, c, "network rm dravoip-g0a")}) {
-			t.Errorf("%s: capture stop %d, logs %d, stop %d, rm %d, network rm after; calls %q", n, stop, l, st, rm, c)
+		st, l, rm := index(t, c, "stop -t 10 "+n), index(t, c, "logs "+n), index(t, c, "rm -f "+n)
+		if !slices.IsSorted([]int{stop, st, l, rm, index(t, c, "network rm dravoip-g0a")}) {
+			t.Errorf("%s: capture stop %d, stop %d, logs %d, rm %d, network rm after; calls %q", n, stop, st, l, rm, c)
 		}
 	}
 	if last := c[len(c)-2:]; last[0] != "ps -a --filter label=io.dravoip.run=r1 --format {{.Names}}" {
@@ -102,6 +106,43 @@ func TestDownOrder(t *testing.T) {
 	} {
 		if b, err := os.ReadFile(filepath.Join(s.dir, name)); err != nil || string(b) != want {
 			t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+		}
+	}
+}
+
+func TestDownWaitsAfterCallEnd(t *testing.T) {
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		callEnd time.Time
+		want    []time.Duration
+	}{
+		{"just ended", now.Add(-300 * time.Millisecond), []time.Duration{700 * time.Millisecond}},
+		{"ended a while ago", now.Add(-900 * time.Millisecond), []time.Duration{100 * time.Millisecond}},
+		{"ended long ago", now.Add(-2 * time.Second), nil},
+		{"did not end", time.Time{}, nil},
+	} {
+		f := downHost(t)
+		s := downSession(t, f)
+		var slept []time.Duration
+		s.now, s.callEnd = func() time.Time { return now }, tc.callEnd
+		s.sleep = func(d time.Duration) {
+			f.event("sleep")
+			slept = append(slept, d)
+		}
+		if err := down(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(slept, tc.want) {
+			t.Errorf("%s: slept %v, want %v", tc.name, slept, tc.want)
+		}
+		if tc.want != nil && index(t, f.calls(), "sleep") > index(t, f.calls(), "capture stop") {
+			t.Errorf("%s: slept after the capture stopped: %q", tc.name, f.calls())
+		}
+		b, _ := os.ReadFile(filepath.Join(s.dir, "g0run.log"))
+		logged := tc.want != nil && strings.Contains(string(b), fmt.Sprintf(" waiting %v after the BYE response before stopping the capture\n", tc.want[0]))
+		if logged != (tc.want != nil) || (tc.want == nil && strings.Contains(string(b), " waiting ")) {
+			t.Errorf("%s: g0run.log:\n%s", tc.name, b)
 		}
 	}
 }
@@ -173,12 +214,13 @@ func TestDownForeignRunLabel(t *testing.T) {
 	}
 }
 
-// TestDownNotCreated: a network that create failed on, maybe someone
-// else's, and a container that run -d never created are left alone.
+// TestDownNotCreated: a network and a container that this run tried to
+// create but that do not exist are left alone.
 func TestDownNotCreated(t *testing.T) {
-	f := downHost(t).on("container exists dravoip-g0a-kamailio", fixed("", exit(1)))
+	f := downHost(t).on("container exists dravoip-g0a-kamailio", fixed("", exit(1))).
+		on("container exists --external dravoip-g0a-kamailio", fixed("", exit(1))).
+		on("network exists dravoip-g0a", fixed("", exit(1)))
 	s := downSession(t, f)
-	s.network = ""
 	if err := down(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
@@ -189,17 +231,60 @@ func TestDownNotCreated(t *testing.T) {
 	}
 }
 
+func TestDownForeignNetwork(t *testing.T) {
+	// Another run's network, which this run's create failed on.
+	f := downHost(t).on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, fixed("r0\n", nil))
+	wantErr(t, down(t.Context(), downSession(t, f)), "podman network rm dravoip-g0a")
+	if slices.Contains(f.calls(), "network rm dravoip-g0a") {
+		t.Error("down removed another run's network")
+	}
+}
+
 func TestDownKeepsGoing(t *testing.T) {
 	f := downHost(t).on("stop -t 10 dravoip-g0a-relay-1", fixed("", errors.New("boom")))
-	err := down(t.Context(), downSession(t, f))
+	s := downSession(t, f)
+	err := down(t.Context(), s)
 	wantErr(t, err, "dravoip-g0a-relay-1", "boom")
 	index(t, f.calls(), "rm -f dravoip-g0a-kamailio")
 	index(t, f.calls(), "network rm dravoip-g0a")
+	// The log of the container that did not stop is kept.
+	if b, err := os.ReadFile(filepath.Join(s.dir, "logs/dravoip-g0a-relay-1.log")); err != nil || string(b) != "out of dravoip-g0a-relay-1\n" {
+		t.Errorf("relay-1 log = %q, %v", b, err)
+	}
+}
+
+func TestDownLogError(t *testing.T) {
+	for name, spoil := range map[string]func(log string) error{
+		"open":  func(log string) error { return os.Mkdir(log, 0o755) },
+		"write": func(log string) error { return os.Symlink("/dev/full", log) },
+	} {
+		s := downSession(t, downHost(t))
+		if err := spoil(filepath.Join(s.dir, "g0run.log")); err != nil {
+			t.Fatal(err)
+		}
+		if err := down(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if s.logErr == nil {
+			t.Errorf("%s: no error kept for g0run.log", name)
+		}
+	}
 }
 
 func TestNewRunID(t *testing.T) {
 	id := NewRunID()
 	if !regexp.MustCompile(`^\d{8}T\d{6}Z-[0-9a-f]{4}$`).MatchString(id) {
 		t.Errorf("NewRunID() = %q", id)
+	}
+}
+
+func TestDownStorageOnly(t *testing.T) {
+	// Kamailio's creation was cut short: libpod does not know it, storage
+	// does. down says how to remove it and leaves it.
+	f := downHost(t).on("container exists dravoip-g0a-kamailio", fixed("", exit(1))).
+		on("container exists --external dravoip-g0a-kamailio", fixed("", nil))
+	wantErr(t, down(t.Context(), downSession(t, f)), "dravoip-g0a-kamailio", "podman rm -f dravoip-g0a-kamailio")
+	if slices.Contains(f.calls(), "rm -f dravoip-g0a-kamailio") {
+		t.Error("down removed a container whose label it cannot read")
 	}
 }

@@ -37,8 +37,11 @@ const minPackets = 50
 
 // CheckRTP checks the RTP of call c in a capture of the G0a bridge. Each of
 // the four legs between a UA and the relay address from the SDP must carry
-// one SSRC and at least minPackets packets, all PCMU. No UDP may pass
-// between the two UAs, and none to or from another relay's media ports.
+// one SSRC and at least minPackets distinct packets, all PCMU and none
+// empty, whose timestamps span as much media time as they should. No UDP
+// may pass between the two UAs, and none of this call's, to or from one of
+// its UAs or SDP addresses or with one of its legs' SSRCs, to or from
+// another relay's media ports: another call may use that relay.
 func CheckRTP(udps []capture.UDP, st capture.Stats, t topology.Topology, c Call, legs Legs) []Check {
 	caller, callee, err := c.check(t)
 	var relay topology.Relay
@@ -67,11 +70,31 @@ func CheckRTP(udps []capture.UDP, st capture.Stats, t topology.Topology, c Call,
 		legCheck(names[4], groups, udps, relay, legs.RelayForCallee, legs.Callee, legs.RelayForCallee),
 	}
 
+	ends := []netip.AddrPort{legs.Caller, legs.Callee, legs.RelayForCaller, legs.RelayForCallee}
+	ssrcs := map[uint32]bool{} // of the four legs
+	for _, g := range groups {
+		for _, l := range [][2]netip.AddrPort{{legs.Caller, legs.RelayForCaller}, {legs.RelayForCaller, legs.Caller},
+			{legs.Callee, legs.RelayForCallee}, {legs.RelayForCallee, legs.Callee}} {
+			if g.Key.Src == l[0] && g.Key.Dst == l[1] {
+				ssrcs[g.Key.SSRC] = true
+			}
+		}
+	}
+	ours := func(u capture.UDP) bool {
+		if h, _, err := rtp.Parse(u.Payload); err == nil && ssrcs[h.SSRC] {
+			return true
+		}
+		return slices.Contains([]netip.Addr{caller.IP, callee.IP}, u.Src.Addr()) || slices.Contains([]netip.Addr{caller.IP, callee.IP}, u.Dst.Addr()) ||
+			slices.Contains(ends, u.Src) || slices.Contains(ends, u.Dst)
+	}
 	direct, other, others := 0, 0, map[string]bool{}
 	for _, u := range udps {
 		s, d := u.Src.Addr(), u.Dst.Addr()
 		if s == caller.IP && d == callee.IP || s == callee.IP && d == caller.IP {
 			direct++
+		}
+		if !ours(u) {
+			continue
 		}
 		for _, r := range t.Relays {
 			if r.SetID != relay.SetID && (inMedia(r, u.Src) || inMedia(r, u.Dst)) {
@@ -94,6 +117,20 @@ func inMedia(r topology.Relay, a netip.AddrPort) bool {
 	return a.Addr() == r.IP && a.Port() >= r.MediaMin && a.Port() <= r.MediaMax
 }
 
+// slots counts the 20 ms slots that relative timestamps fill: in order, a
+// timestamp counts when it is at least 160 samples after the last counted.
+func slots(rel []int32) int {
+	sorted := slices.Sorted(slices.Values(rel))
+	n := 0
+	var last int32
+	for i, d := range sorted {
+		if i == 0 || int64(d)-int64(last) >= 160 {
+			n, last = n+1, d
+		}
+	}
+	return n
+}
+
 // legCheck checks the RTP from src to dst, one of which, end, must be on
 // relay.
 func legCheck(name string, groups []rtp.Leg, udps []capture.UDP, relay topology.Relay, src, dst, end netip.AddrPort) Check {
@@ -108,27 +145,63 @@ func legCheck(name string, groups []rtp.Leg, udps []capture.UDP, relay topology.
 	}
 	var ssrcs []string
 	n := 0
+	// A packet captured twice counts once: by sequence number and timestamp.
+	type id struct {
+		seq uint16
+		ts  uint32
+	}
+	distinct := map[id]bool{}
+	var rel []int32 // timestamps relative to the first
+	var first uint32
+	var lo, hi int32 // timestamps relative to the first, across a wrap
 	for _, g := range groups {
-		if g.Key.Src == src && g.Key.Dst == dst {
-			ssrcs = append(ssrcs, fmt.Sprintf("%#x", g.Key.SSRC))
-			n += len(g.Packets)
+		if g.Key.Src != src || g.Key.Dst != dst {
+			continue
+		}
+		ssrcs = append(ssrcs, fmt.Sprintf("%#x", g.Key.SSRC))
+		n += len(g.Packets)
+		for _, p := range g.Packets {
+			if len(distinct) == 0 {
+				first = p.Timestamp
+			}
+			distinct[id{p.Seq, p.Timestamp}] = true
+			d := int32(p.Timestamp - first)
+			rel = append(rel, d)
+			lo, hi = min(lo, d), max(hi, d)
 		}
 	}
-	bad, badPT := 0, uint8(0)
+	bad, badPT, empty := 0, uint8(0), 0
 	for _, u := range udps {
-		if h, _, err := rtp.Parse(u.Payload); err == nil && u.Src == src && u.Dst == dst && h.PayloadType != 0 {
+		h, payload, err := rtp.Parse(u.Payload)
+		if err != nil || u.Src != src || u.Dst != dst {
+			continue
+		}
+		if h.PayloadType != 0 {
 			bad, badPT = bad+1, h.PayloadType
+		}
+		if len(payload) == 0 {
+			empty++
 		}
 	}
 	tuple := fmt.Sprintf("UDP %s to %s", src, dst)
-	c.Detail = fmt.Sprintf("%d packets, SSRC %s", n, strings.Join(ssrcs, " "))
+	span := int64(hi) - int64(lo)
+	c.Detail = fmt.Sprintf("%d packets, %d distinct, timestamps span %d (%.2f s), SSRC %s",
+		n, len(distinct), span, float64(span)/sampleRate, strings.Join(ssrcs, " "))
 	switch {
 	case n == 0:
 		c.Err, c.Detail = fmt.Errorf("no RTP on %s", tuple), ""
 	case len(ssrcs) > 1:
 		c.Err = fmt.Errorf("%d SSRCs on %s", len(ssrcs), tuple)
-	case n < minPackets:
-		c.Err = fmt.Errorf("%d packets on %s, want at least %d", n, tuple, minPackets)
+	case len(distinct) < minPackets:
+		c.Err = fmt.Errorf("%d distinct packets on %s, want at least %d", len(distinct), tuple, minPackets)
+	// As many 20 ms packets must span at least this much media time, each
+	// in a 20 ms slot of its own.
+	case span < (minPackets-1)*160:
+		c.Err = fmt.Errorf("RTP timestamps on %s span %d, want at least %d", tuple, span, (minPackets-1)*160)
+	case slots(rel) < minPackets:
+		c.Err = fmt.Errorf("RTP timestamps on %s fill %d slots of 20 ms, want at least %d", tuple, slots(rel), minPackets)
+	case empty > 0:
+		c.Err = fmt.Errorf("%d packets on %s with no payload", empty, tuple)
 	case bad > 0:
 		c.Err = fmt.Errorf("%d packets on %s with payload type %d, want 0 (PCMU)", bad, tuple, badPT)
 	}

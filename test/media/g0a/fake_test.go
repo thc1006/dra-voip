@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -45,7 +46,8 @@ type rule struct {
 	reply  reply
 }
 
-// fake is a podman that answers by argv prefix and logs each call in order.
+// fake is a podman that answers by argv prefix, or hangs, and logs each
+// call in order.
 // A call no rule matches fails the test, so a missed call cannot pass
 // unnoticed; a call with a canceled context is logged as canceled.
 type fake struct {
@@ -65,6 +67,10 @@ func (f *fake) on(prefix string, r reply) *fake {
 	f.rules = append(f.rules, rule{prefix, r})
 	return f
 }
+
+// hang makes calls whose argv starts with prefix block until their context
+// ends, then fail as exec.CommandContext's kill makes them.
+func (f *fake) hang(prefix string) *fake { return f.on(prefix, nil) }
 
 // event adds a non-podman event, such as a capture stop, to the log.
 func (f *fake) event(s string) {
@@ -91,16 +97,22 @@ func (f *fake) runtime() *containers.Runtime {
 		f.mu.Lock()
 		f.log = append(f.log, argv)
 		var r reply
+		found := false
 		for _, ru := range slices.Backward(f.rules) {
 			if strings.HasPrefix(argv, ru.prefix) {
-				r = ru.reply
+				r, found = ru.reply, true
 				break
 			}
 		}
 		f.mu.Unlock()
-		if r == nil {
+		switch {
+		case !found:
 			f.t.Errorf("unexpected podman call: %s", argv)
 			return nil, nil, fmt.Errorf("fake: no rule for %s", argv)
+		case r == nil:
+			<-ctx.Done()
+			f.event("killed: " + argv)
+			return nil, nil, errors.New("signal: killed")
 		}
 		stdout, stderr, err := r(args)
 		return []byte(stdout), []byte(stderr), err

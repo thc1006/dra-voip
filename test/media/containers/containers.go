@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Prefix starts the name of every container and network this package creates,
@@ -53,6 +54,24 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit status %d: %s", e.Code, strings.TrimSpace(e.Stderr))
 }
 
+// WaitDelay bounds how long a command killed by its context may keep its
+// caller waiting for its output, as when a child of it still holds the pipes.
+// A call that exits 0 while a child holds them that long fails with
+// exec.ErrWaitDelay.
+const WaitDelay = 2 * time.Second
+
+// RunWaitDelay is WaitDelay for podman run. Rootless podman holds SIGTERM
+// off while it creates a container, and killing it then can leave a
+// container that only storage knows; it gets this long to finish first.
+const RunWaitDelay = 30 * time.Second
+
+func waitDelay(args []string) time.Duration {
+	if len(args) > 0 && args[0] == "run" {
+		return RunWaitDelay
+	}
+	return WaitDelay
+}
+
 // New returns the runtime CONTAINER_RUNTIME names; only podman is supported.
 func New() (*Runtime, error) {
 	switch name := os.Getenv("CONTAINER_RUNTIME"); name {
@@ -69,7 +88,10 @@ func New() (*Runtime, error) {
 		// A group of its own: a terminal Ctrl-C goes to g0run, which cancels
 		// ctx, and not to a podman call of the teardown.
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		c.Cancel = func() error { return cancelGroup(c.Process.Pid) }
 		c.Stdout, c.Stderr = &stdout, &stderr
+		// podman writes before it exits; a child holding the pipes after that is cut off.
+		c.WaitDelay = waitDelay(args)
 		err := c.Run()
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 {
 			err = &ExitError{Code: exit.ExitCode(), Stderr: stderr.String()}
@@ -77,6 +99,18 @@ func New() (*Runtime, error) {
 		return stdout.Bytes(), stderr.Bytes(), err
 	}
 	return rt, nil
+}
+
+// cancelGroup sends SIGTERM to the group a canceled call leads. Not SIGKILL:
+// rootless podman holds SIGTERM off while it creates a container and has
+// its children get SIGTERM when it dies, and SIGKILL to them all can leave
+// a container that only storage knows. WaitDelay kills podman later if it
+// must.
+func cancelGroup(pid int) error {
+	if err := syscall.Kill(-pid, syscall.SIGTERM); !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return os.ErrProcessDone
 }
 
 // Mount is a bind mount.
@@ -108,6 +142,13 @@ func (r *Runtime) Start(ctx context.Context, s Spec) error {
 // its stderr. A non-zero exit is an *ExitError, which holds the stderr.
 func (r *Runtime) RunOnce(ctx context.Context, s Spec) ([]byte, error) {
 	return r.runSpec(ctx, s, "--rm")
+}
+
+// Run is RunOnce without removing the container, which the caller then
+// does. Unlike with --rm, a container whose podman client was killed stays
+// after a stop, with its log.
+func (r *Runtime) Run(ctx context.Context, s Spec) ([]byte, error) {
+	return r.runSpec(ctx, s, "")
 }
 
 func (r *Runtime) runSpec(ctx context.Context, s Spec, mode string) ([]byte, error) {
@@ -163,7 +204,11 @@ func runArgs(s Spec, mode string) ([]string, error) {
 	if err := checkSpec(s); err != nil {
 		return nil, err
 	}
-	args := []string{"run", mode, "--pull=never", "--name", s.Name}
+	args := []string{"run"}
+	if mode != "" {
+		args = append(args, mode)
+	}
+	args = append(args, "--pull=never", "--name", s.Name)
 	for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
 		args = append(args, "--label", k+"="+s.Labels[k])
 	}

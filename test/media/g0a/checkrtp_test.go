@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"encoding/binary"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -46,13 +47,16 @@ func rtpUDP(src, dst netip.AddrPort, pt uint8, ssrc uint32, seq uint16) capture.
 // rtpFlow is 60 PCMU packets on each leg of rtpLegs, in the order ua-a to
 // relay, relay to ua-a, ua-b to relay and relay to ua-b, then a few RTCP
 // datagrams.
-func rtpFlow() []capture.UDP {
-	l := rtpLegs
+func rtpFlow() []capture.UDP { return rtpFlowOf(rtpLegs, 0) }
+
+// rtpFlowOf is rtpFlow for the call with legs l, its SSRCs counted from
+// base+1.
+func rtpFlowOf(l Legs, base uint32) []capture.UDP {
 	var out []capture.UDP
 	for i, leg := range [][2]netip.AddrPort{{l.Caller, l.RelayForCaller}, {l.RelayForCaller, l.Caller},
 		{l.Callee, l.RelayForCallee}, {l.RelayForCallee, l.Callee}} {
 		for seq := range 60 {
-			out = append(out, rtpUDP(leg[0], leg[1], 0, uint32(i+1), uint16(seq)))
+			out = append(out, rtpUDP(leg[0], leg[1], 0, base+uint32(i+1), uint16(seq)))
 		}
 	}
 	rtcp := func(a, b netip.AddrPort) capture.UDP {
@@ -80,7 +84,97 @@ func TestCheckRTPMissingLeg(t *testing.T) {
 	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-b to relay-1", "10.77.10.22:4000", "10.77.10.11:20000")
 	// Fewer than 50 packets.
 	udps = slices.Delete(rtpFlow(), 120, 131)
-	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-b to relay-1", "49 packets")
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-b to relay-1", "49 distinct packets")
+}
+
+func TestCheckRTPCopies(t *testing.T) {
+	// ua-b's leg holds 30 packets, each captured twice.
+	udps := slices.DeleteFunc(rtpFlow(), func(u capture.UDP) bool { return u.Src == rtpLegs.Callee })
+	for seq := range 30 {
+		u := rtpUDP(rtpLegs.Callee, rtpLegs.RelayForCallee, 0, 3, uint16(seq))
+		udps = append(udps, u, u)
+	}
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-b to relay-1", "30 distinct packets", "want at least 50")
+
+	checks := CheckRTP(rtpFlow(), ethernet, topology.G0a(), m01, rtpLegs)
+	i := slices.IndexFunc(checks, func(c Check) bool { return c.Name == "rtp ua-a to relay-1" })
+	if d, want := checks[i].Detail, "60 packets, 60 distinct, timestamps span 9440 (1.18 s), SSRC 0x1"; d != want {
+		t.Errorf("detail %q, want %q", d, want)
+	}
+	// The same leg with timestamps that wrap, its first two packets
+	// swapped: the span is the same.
+	udps = rtpFlow()
+	for i := range 60 {
+		binary.BigEndian.PutUint32(udps[i].Payload[4:], 0xffffffff-800+uint32(i)*160)
+	}
+	udps[0], udps[1] = udps[1], udps[0]
+	checks = CheckRTP(udps, ethernet, topology.G0a(), m01, rtpLegs)
+	if d := checks[i].Detail; !strings.Contains(d, "span 9440 (1.18 s)") {
+		t.Errorf("detail %q, want a span of 9440", d)
+	}
+}
+
+func TestCheckRTPMediaTime(t *testing.T) {
+	// One timestamp on every packet of ua-a's leg: no media time.
+	udps := rtpFlow()
+	for i := range 60 {
+		binary.BigEndian.PutUint32(udps[i].Payload[4:], 1234)
+	}
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-a to relay-1", "span 0", "want at least 7840")
+	// Header-only packets on ua-a's leg.
+	udps = rtpFlow()
+	for i := range 60 {
+		udps[i].Payload = udps[i].Payload[:12]
+	}
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-a to relay-1", "60 packets", "no payload")
+}
+
+func TestSlots(t *testing.T) {
+	// 2^31 samples apart, more than an int32 difference holds.
+	if n := slots([]int32{0, math.MinInt32}); n != 2 {
+		t.Errorf("slots across 2^31 = %d, want 2", n)
+	}
+}
+
+func TestCheckRTPTimestamps(t *testing.T) {
+	// 59 packets on one timestamp and one 7840 later span enough but
+	// carry one packet's worth of media time.
+	udps := rtpFlow()
+	for i := range 60 {
+		binary.BigEndian.PutUint32(udps[i].Payload[4:], 1234)
+	}
+	binary.BigEndian.PutUint32(udps[59].Payload[4:], 1234+7840)
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-a to relay-1", "2 slots of 20 ms", "want at least 50")
+
+	// 59 timestamps a sample apart and one 7840 after the first: as many
+	// timestamps, still two 20 ms slots.
+	udps = rtpFlow()
+	for i := range 59 {
+		binary.BigEndian.PutUint32(udps[i].Payload[4:], 1234+uint32(i))
+	}
+	binary.BigEndian.PutUint32(udps[59].Payload[4:], 1234+7840)
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-a to relay-1", "2 slots of 20 ms")
+
+	// ua-a's leg cut to its first 50 packets spans 49*160 = 7840 and
+	// passes; one sample less fails.
+	udps = slices.Delete(rtpFlow(), 50, 60)
+	if f := checkRTP(udps, ethernet, rtpLegs); len(f) > 0 {
+		t.Errorf("span 7840: failed %v", f)
+	}
+	binary.BigEndian.PutUint32(udps[49].Payload[4:], 7839)
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-a to relay-1", "span 7839")
+
+	// The same 50 packets captured in reverse order fill the same slots.
+	udps = slices.Delete(rtpFlow(), 50, 60)
+	slices.Reverse(udps[:50])
+	if f := checkRTP(udps, ethernet, rtpLegs); len(f) > 0 {
+		t.Errorf("reversed: failed %v", f)
+	}
+
+	// The same 50 packets with the second 159 after the first: 49 slots.
+	udps = slices.Delete(rtpFlow(), 50, 60)
+	binary.BigEndian.PutUint32(udps[1].Payload[4:], 159)
+	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp ua-a to relay-1", "49 slots of 20 ms")
 }
 
 func TestCheckRTPNoLegs(t *testing.T) {
@@ -127,6 +221,45 @@ func TestCheckRTPOtherRelay(t *testing.T) {
 	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no other relay", "relay-2")
 	udps = append(rtpFlow(), rtpUDP(rtpLegs.Caller, netip.MustParseAddrPort("10.77.10.12:20255"), 0, 1, 1))
 	wantFailed(t, checkRTP(udps, ethernet, rtpLegs), "rtp no other relay", "relay-2")
+}
+
+func TestCheckRTPTwoCalls(t *testing.T) {
+	// ua-c calls ua-d through relay-2 while ua-a calls ua-b through relay-1.
+	cd := Call{"ua-c", "ua-d", m01.Duration}
+	legsCD := Legs{netip.MustParseAddrPort("10.77.10.23:4000"), netip.MustParseAddrPort("10.77.10.24:4000"),
+		netip.MustParseAddrPort("10.77.10.12:20002"), netip.MustParseAddrPort("10.77.10.12:20000")}
+	both := slices.Concat(rtpFlow(), rtpFlowOf(legsCD, 10))
+	check := func(udps []capture.UDP, c Call, legs Legs) map[string]error {
+		return failed(CheckRTP(udps, ethernet, topology.G0a(), c, legs))
+	}
+	if f, g := check(both, m01, rtpLegs), check(both, cd, legsCD); len(f)+len(g) > 0 {
+		t.Errorf("two good calls: ua-a's failed %v, ua-c's failed %v", f, g)
+	}
+	// Some of ua-a's call goes to relay-2: from ua-a's RTP port, from
+	// another of its ports, or from its relay-1 address. Only ua-a's call
+	// fails.
+	relay2 := netip.MustParseAddrPort("10.77.10.12:20004")
+	for _, src := range []netip.AddrPort{rtpLegs.Caller, netip.MustParseAddrPort("10.77.10.21:4001"), rtpLegs.RelayForCaller} {
+		bad := append(slices.Clone(both), rtpUDP(src, relay2, 0, 1, 1))
+		wantFailed(t, check(bad, m01, rtpLegs), "rtp no other relay", "relay-2")
+		if g := check(bad, cd, legsCD); len(g) > 0 {
+			t.Errorf("ua-c's call failed for ua-a's from %s: %v", src, g)
+		}
+	}
+	// ua-a's media leaves relay-1 for relay-2 from a port not in the SDP,
+	// and comes back: no UA or SDP address, but ua-a's SSRC.
+	r1, r2 := netip.MustParseAddrPort("10.77.10.11:20010"), netip.MustParseAddrPort("10.77.10.12:20004")
+	bad := append(slices.Clone(both), rtpUDP(r1, r2, 0, 1, 1), rtpUDP(r2, r1, 0, 1, 1))
+	wantFailed(t, check(bad, m01, rtpLegs), "rtp no other relay", "relay-2")
+	if g := check(bad, cd, legsCD); len(g) > 0 {
+		t.Errorf("ua-c's call failed for ua-a's relay-to-relay media: %v", g)
+	}
+	// ua-c and ua-d talk directly: only their call fails.
+	bad = append(slices.Clone(both), rtpUDP(legsCD.Caller, legsCD.Callee, 0, 9, 1))
+	wantFailed(t, check(bad, cd, legsCD), "rtp no direct path", "10.77.10.23")
+	if f := check(bad, m01, rtpLegs); len(f) > 0 {
+		t.Errorf("ua-a's call failed for ua-c's: %v", f)
+	}
 }
 
 func TestCheckRTPNotRelay(t *testing.T) {

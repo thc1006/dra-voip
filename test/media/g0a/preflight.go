@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -60,9 +62,15 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		return err
 	}
 	for _, n := range fixedNames(t, c) {
-		if ok, err := rt.Exists(ctx, n); err != nil {
+		ok, err := rt.Exists(ctx, n)
+		if err == nil && !ok {
+			// A container whose creation was cut short is in storage only.
+			ok, err = rt.ExistsInStorage(ctx, n)
+		}
+		if err != nil {
 			return err
-		} else if ok && !slices.Contains(cs, n) {
+		}
+		if ok && !slices.Contains(cs, n) {
 			cs = append(cs, n)
 		}
 	}
@@ -71,7 +79,14 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	} else if ok && !slices.Contains(ns, t.Network) {
 		ns = append(ns, t.Network)
 	}
-	if len(cs)+len(ns) > 0 {
+	// A conmon whose container podman no longer lists.
+	var orphans []conmonProc
+	for _, o := range orphanConmons(fixedNames(t, c)) {
+		if !slices.Contains(cs, o.name) {
+			orphans = append(orphans, o)
+		}
+	}
+	if len(cs)+len(ns)+len(orphans) > 0 {
 		var b strings.Builder
 		b.WriteString("leftovers of an earlier run; check them, then remove them with:")
 		for _, n := range cs {
@@ -79,6 +94,9 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		}
 		for _, n := range ns {
 			fmt.Fprintf(&b, "\n  podman network rm %s", n)
+		}
+		for _, o := range orphans {
+			fmt.Fprintf(&b, "\n  %s  # conmon pid %d of %s, which podman no longer lists", o.cleanup(), o.pid, o.name)
 		}
 		errs = append(errs, errors.New(b.String()))
 	}
@@ -116,4 +134,49 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// MinAvailableVar names the variable with the MemAvailable a run needs, in
+// whole GiB, 4 by default: about twice the largest drop of MemAvailable,
+// 1.63 GiB, in a smoke run sampled each second on 2026-12-05.
+const MinAvailableVar = "DRAVOIP_MIN_AVAILABLE_GIB"
+
+// meminfo is read by CheckMemory; a variable for tests.
+var meminfo = "/proc/meminfo"
+
+// CheckMemory fails unless MemAvailable is over the floor MinAvailableVar
+// sets.
+func CheckMemory() error {
+	want, err := minAvailable(os.Getenv(MinAvailableVar))
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(meminfo)
+	if err != nil {
+		return err
+	}
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "MemAvailable:" && f[2] == "kB" {
+			kb, err := strconv.ParseInt(f[1], 10, 64)
+			if err != nil {
+				return fmt.Errorf("%s: %w", meminfo, err)
+			}
+			if avail := kb << 10; avail <= want {
+				return fmt.Errorf("MemAvailable is %d GiB, want over %d (%s)", avail>>30, want>>30, MinAvailableVar)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("no MemAvailable in %s", meminfo)
+}
+
+func minAvailable(v string) (int64, error) {
+	if v == "" {
+		return 4 << 30, nil
+	}
+	n, err := strconv.ParseUint(v, 10, 16)
+	if err != nil {
+		return 0, fmt.Errorf("%s=%q is not a whole number of GiB", MinAvailableVar, v)
+	}
+	return int64(n) << 30, nil
 }

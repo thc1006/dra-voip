@@ -17,10 +17,12 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,7 +123,32 @@ func TestWaitCallEndBye(t *testing.T) {
 	p := newPcapFile(t)
 	p.call()
 	p.byeOK()
-	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWaitCallEndThisBye(t *testing.T) {
+	p := newPcapFile(t)
+	inv, bye := "INVITE sip:ua-b@10.77.10.22 SIP/2.0", "BYE sip:ua-b@10.77.10.22 SIP/2.0"
+	p.udp(sipA, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	// None of these answers the caller's BYE: one comes before the BYE, one
+	// is of another call, one has another CSeq. Nor do the rejections of
+	// another call's INVITE and of a re-INVITE end the call.
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "2 BYE", "c1", "ua-a", ""))
+	p.udp(sipA, sipKam, sipMsg(bye, "2 BYE", "c1", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "2 BYE", "c2", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c2", "ua-a", ""))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 488 Not Acceptable Here", "5 INVITE", "c1", "ua-a", ""))
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 300*time.Millisecond)
+	wantErr(t, err, "no 200 for the BYE")
+
+	// The BYE is retransmitted, then answered.
+	p.udp(sipA, sipKam, sipMsg(bye, "2 BYE", "c1", "ua-a", ""))
+	p.byeOK()
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil {
 		t.Error(err)
 	}
 }
@@ -131,16 +158,117 @@ func TestWaitCallEndRejected(t *testing.T) {
 	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
 	p.udp(sipKam, sipA, sipMsg("SIP/2.0 403 No Media Set", "1 INVITE", "c1", "ua-a", ""))
 	start := time.Now()
-	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second), "403")
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second)
+	wantErr(t, err, "403")
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("took %v, want it before the timeout", d)
+	}
+}
+
+func TestWaitCallEndTime(t *testing.T) {
+	p := newPcapFile(t)
+	t0 := p.at
+	p.call()
+	p.at = t0.Add(5*time.Second - 20*time.Millisecond) // the next frame is 20 ms later
+	p.byeOK()
+	end, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second)
+	if want := t0.Add(5 * time.Second); err != nil || !end.Equal(want) {
+		t.Errorf("WaitCallEnd = %v, %v; want %v", end, err, want)
+	}
+
+	p = newPcapFile(t)
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	p.udp(sipKam, sipA, sipMsg("SIP/2.0 403 No Media Set", "1 INVITE", "c1", "ua-a", ""))
+	if end, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second); err == nil || !end.IsZero() {
+		t.Errorf("WaitCallEnd = %v, %v after a 403; want the zero time and an error", end, err)
+	}
+}
+
+func TestWaitCallEndFragmented(t *testing.T) {
+	// The 200 for the BYE is fragmented, and its fragments reach the file
+	// in two polls.
+	p := newPcapFile(t)
+	p.call()
+	body := strings.Repeat("x", 3000)
+	ok := sipMsg("SIP/2.0 200 OK", "2 BYE", "c1", "ua-a", "")
+	ok = append(bytes.Replace(ok, []byte("Content-Length: 0\r\n\r\n"), fmt.Appendf(nil, "Content-Type: text/plain\r\nContent-Length: %d\r\n\r\n", len(body)), 1), body...)
+	frags := fragments(t, sipKam, sipA, ok, 1500)
+	p.ipFrame(frags[0])
+	done := make(chan error)
+	go func() {
+		_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 3*time.Second)
+		done <- err
+	}()
+	time.Sleep(500 * time.Millisecond)
+	for _, f := range frags[1:] {
+		p.ipFrame(f)
+	}
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWaitCallEndCaptureEnded(t *testing.T) {
+	ended := make(chan struct{})
+	close(ended)
+	p := newPcapFile(t)
+	p.call()
+	start := time.Now()
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, ended, 5*time.Second)
+	wantErr(t, err, "no 200 for the BYE", "capture ended")
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("took %v, want it at once", took)
+	}
+	// The 200 in the capture's last bytes still counts.
+	p.byeOK()
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, ended, 5*time.Second); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestWaitCallEndEndedNoHeader(t *testing.T) {
+	// tcpdump ended before it wrote the pcap header.
+	path := filepath.Join(t.TempDir(), "bridge.pcap")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	close(ended)
+	start := time.Now()
+	_, err := WaitCallEnd(t.Context(), path, sipA, ended, 5*time.Second)
+	wantErr(t, err, "capture ended")
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("took %v, want it at once", took)
+	}
+}
+
+func TestWaitCallEndEndsDuringRead(t *testing.T) {
+	// The capture ends, with the 200 in its last bytes, during a read: the
+	// end must be seen before the read, so the next read takes the 200.
+	p := newPcapFile(t)
+	p.call()
+	ended := make(chan struct{})
+	first := true
+	readNext = func(f *capture.Follower) ([]capture.UDP, capture.Stats, error) {
+		udps, st, err := f.Read()
+		if first {
+			first = false
+			p.byeOK()
+			close(ended)
+		}
+		return udps, st, err
+	}
+	t.Cleanup(func() { readNext = (*capture.Follower).Read })
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, ended, 5*time.Second); err != nil {
+		t.Error(err)
 	}
 }
 
 func TestWaitCallEndTimeout(t *testing.T) {
 	p := newPcapFile(t)
 	p.call()
-	wantErr(t, WaitCallEnd(t.Context(), p.path, sipA, 300*time.Millisecond), "no 200 for the BYE")
+	_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 300*time.Millisecond)
+	wantErr(t, err, "no 200 for the BYE")
 }
 
 func TestWaitCallEndGrowing(t *testing.T) {
@@ -150,7 +278,7 @@ func TestWaitCallEndGrowing(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		p.byeOK()
 	}()
-	if err := WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second); err != nil {
+	if _, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second); err != nil {
 		t.Error(err)
 	}
 }
@@ -158,13 +286,13 @@ func TestWaitCallEndGrowing(t *testing.T) {
 func TestWaitCallEndReadsOnce(t *testing.T) {
 	var offs []int64
 	total := 0
-	readUDPFrom = func(path string, off int64) ([]capture.UDP, capture.Stats, int64, error) {
-		udps, st, next, err := capture.ReadUDPFrom(path, off)
-		offs = append(offs, off)
+	readNext = func(f *capture.Follower) ([]capture.UDP, capture.Stats, error) {
+		offs = append(offs, f.Offset())
+		udps, st, err := f.Read()
 		total += len(udps)
-		return udps, st, next, err
+		return udps, st, err
 	}
-	t.Cleanup(func() { readUDPFrom = capture.ReadUDPFrom })
+	t.Cleanup(func() { readNext = (*capture.Follower).Read })
 
 	p := newPcapFile(t)
 	for i := range 1000 {
@@ -172,7 +300,10 @@ func TestWaitCallEndReadsOnce(t *testing.T) {
 	}
 	p.call()
 	done := make(chan error)
-	go func() { done <- WaitCallEnd(t.Context(), p.path, sipA, 5*time.Second) }()
+	go func() {
+		_, err := WaitCallEnd(t.Context(), p.path, sipA, nil, 5*time.Second)
+		done <- err
+	}()
 	time.Sleep(500 * time.Millisecond)
 	p.byeOK()
 	if err := <-done; err != nil {
