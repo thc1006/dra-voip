@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
@@ -79,6 +80,12 @@ func Prepare(dir, runID string, t topology.Topology, c Call) error {
 		}
 	}
 	return nil
+}
+
+// Claimed reports whether run runID claimed dir.
+func Claimed(dir, runID string) bool {
+	b, err := os.ReadFile(filepath.Join(dir, RunIDFile))
+	return err == nil && strings.TrimSpace(string(b)) == runID
 }
 
 // claim creates dir's run ID file, which only one run can.
