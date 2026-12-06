@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -152,6 +153,112 @@ func failWrites(t *testing.T, base string) {
 // isTemp reports whether p is a temporary file for a file named base.
 func isTemp(p, base string) bool {
 	return strings.HasPrefix(filepath.Base(p), "."+base+".tmp-")
+}
+
+func TestStateTransitions(t *testing.T) {
+	dir := t.TempDir()
+	a, err := NewAttempt(dir, testBuild, prereqRaw())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Publish(); err != nil {
+		t.Fatal(err)
+	}
+	if s := load(t, dir); buildOf(s.Current) != testBuild+"/ready" || s.Pending != nil {
+		t.Errorf("after Publish: %s %s", buildOf(s.Current), buildOf(s.Pending))
+	}
+	if err := a.Fail("checks", errors.New("late")); err == nil {
+		t.Error("a ready build failed")
+	}
+	if err := a.Publish(); err == nil {
+		t.Error("a ready build was published again")
+	}
+
+	dir = t.TempDir()
+	a, err = NewAttempt(dir, testBuild, prereqRaw())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failure that LoadState could not read back would leave the build
+	// unknown for good.
+	for phase, err := range map[string]error{"": errors.New("boom"), "Cluster": errors.New("boom"), "cluster": nil} {
+		if err := a.Fail(phase, err); err == nil {
+			t.Errorf("Fail(%q, %v) passed", phase, err)
+		}
+	}
+	if s := load(t, dir); buildOf(s.Pending) != testBuild+"/pending" {
+		t.Fatalf("after refused failures: %s", buildOf(s.Pending))
+	}
+	if err := a.Fail("cluster", errors.New("kubeadm init timed out")); err != nil {
+		t.Fatal(err)
+	}
+	s := load(t, dir)
+	if buildOf(s.Pending) != testBuild+"/failed" || s.Current != nil {
+		t.Fatalf("after Fail: %s %s", buildOf(s.Current), buildOf(s.Pending))
+	}
+	if f := s.Pending.StateFile; f.Phase != "cluster" || f.Error != "kubeadm init timed out" {
+		t.Errorf("failed state %+v", f)
+	}
+	if err := a.Publish(); err == nil {
+		t.Error("a failed build was published")
+	}
+}
+
+func TestPublishOrder(t *testing.T) {
+	for _, c := range []struct {
+		stop, current, pending string
+	}{
+		{stop: "state", pending: testBuild + "/ready"},
+		{stop: "current", current: testBuild + "/ready", pending: testBuild + "/ready"},
+		{stop: "none", current: testBuild + "/ready"},
+	} {
+		dir := t.TempDir()
+		a, err := NewAttempt(dir, testBuild, prereqRaw())
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps := interruptAt(t, c.stop)
+		err = a.Publish()
+		if (err == nil) != (c.stop == "none") {
+			t.Errorf("stop at %s: Publish: %v", c.stop, err)
+		}
+		if want := []string{"state", "current", "pending"}; c.stop == "none" && !slices.Equal(*steps, want) {
+			t.Errorf("steps %q, want %q", *steps, want)
+		}
+		s := load(t, dir)
+		if buildOf(s.Current) != c.current || buildOf(s.Pending) != c.pending {
+			t.Errorf("stop at %s: current %q pending %q, want %q %q", c.stop, buildOf(s.Current), buildOf(s.Pending), c.current, c.pending)
+		}
+	}
+}
+
+func TestStateWriteFailureKeepsOld(t *testing.T) {
+	dir := t.TempDir()
+	a, err := NewAttempt(dir, testBuild, prereqRaw())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "builds", testBuild, "state.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failWrites(t, "state.json")
+	if err := a.Fail("disks", errors.New("x")); err == nil {
+		t.Fatal("Fail did not fail")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Errorf("state.json changed to %q %v", after, err)
+	}
+	if a.StateFile.State != StatePending {
+		t.Errorf("in memory the state is %s after a failed write", a.StateFile.State)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	for _, e := range entries {
+		if isTemp(e.Name(), "state.json") {
+			t.Errorf("temporary file %s left", e.Name())
+		}
+	}
 }
 
 func TestLoadStateRejectsCorrupt(t *testing.T) {

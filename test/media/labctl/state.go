@@ -110,6 +110,8 @@ const (
 
 var (
 	phaseRE = regexp.MustCompile(`^(before|after):[a-z0-9-]+$`)
+	// phaseNameRE is a phase of up or rebuild, such as first-boot.
+	phaseNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
 
 // Tests replace these: writeData to fail a write, interrupt to stop after a
@@ -197,6 +199,60 @@ func (a *Attempt) WriteHost(raw HostRaw) error {
 		}
 	}
 	return nil
+}
+
+// Fail records that phase failed with err. Only a pending build can fail.
+func (a *Attempt) Fail(phase string, err error) error {
+	if a.StateFile.State != StatePending {
+		return fmt.Errorf("lab build %s is %s, not pending", a.StateFile.BuildID, a.StateFile.State)
+	}
+	if !phaseNameRE.MatchString(phase) || err == nil {
+		return fmt.Errorf("lab build %s: a failure needs a phase name and an error, not %q and %v", a.StateFile.BuildID, phase, err)
+	}
+	f := a.StateFile
+	f.State, f.Phase, f.Error, f.Updated = StateFailed, phase, err.Error(), time.Now().UTC()
+	if err := a.writeJSON(stateName, f); err != nil {
+		return err
+	}
+	a.StateFile = f
+	return nil
+}
+
+// Publish makes a complete build current: state.json becomes ready, then
+// current names the build, then pending goes. A crash between two steps
+// leaves a state LoadState reads.
+func (a *Attempt) Publish() error {
+	id := a.StateFile.BuildID
+	if a.StateFile.State != StatePending {
+		return fmt.Errorf("lab build %s is %s, not pending", id, a.StateFile.State)
+	}
+	pending := filepath.Join(a.stateDir, pendingName)
+	if b, err := os.ReadFile(pending); err != nil || string(b) != id+"\n" {
+		return fmt.Errorf("pending does not name lab build %s: %q %v", id, b, err)
+	}
+	f := a.StateFile
+	f.State, f.Updated = StateReady, time.Now().UTC()
+	err := a.writeJSON(stateName, f)
+	if err == nil {
+		a.StateFile = f
+		err = interrupt("state")
+	}
+	if err == nil {
+		err = createFile(filepath.Join(a.stateDir, currentName), []byte(id+"\n"))
+	}
+	if err == nil {
+		err = interrupt("current")
+	}
+	if err == nil {
+		err = os.Remove(pending)
+	}
+	if err == nil {
+		err = syncDir(a.stateDir)
+	}
+	if err == nil {
+		err = interrupt("pending")
+	}
+	return err
 }
 
 // LoadState reads the builds that current and pending name, from disk only.
