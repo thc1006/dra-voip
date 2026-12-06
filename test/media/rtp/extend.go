@@ -62,11 +62,14 @@ const (
 // as RFC 3550 A.1's update_seq extends them, without its probation and
 // without its restart on a jump of 3000 (MAX_DROPOUT) or more.
 //
-// A jump of 3000 or more is a gap if the RTP timestamp advanced by the same
-// number of packets, give or take whole cycles, and a restart that begins a
-// new segment otherwise. A gap whose cycle count the capture time
-// contradicts is ErrUnestimable. A packet late across a restart starts a
-// segment of its own, and so does the packet after it.
+// A jump of 3000 or more is read from the RTP timestamp. If it moved by the
+// same number of packets, give or take whole cycles, the packet is numbered
+// that far from the highest: ahead of it after a gap, behind it when late.
+// Otherwise the jump is a restart that begins a new segment. A cycle count
+// that the capture time contradicts is ErrUnestimable. A packet late across
+// a restart is measured from the new source's highest; if that jump also
+// reads as a restart, the packet starts a segment of its own, and so does
+// the packet after it.
 //
 // Jumps below 3000 are taken as is, without reading the timestamp. A
 // restart landing within one goes unseen; landing fewer than 100
@@ -95,8 +98,8 @@ func Extend(pkts []Packet, c Clock) ([]Extended, error) {
 		case udelta < maxDropout:
 			high, top = high+int64(udelta), p
 		case udelta > 1<<16-maxMisorder:
-			// Late; A.1 leaves it unextended. Negative if earlier than the
-			// first packet.
+			// Late; A.1 leaves it unextended. Negative if it falls in the
+			// cycle before the segment's first packet.
 			out[i] = Extended{seg, high + int64(udelta) - 1<<16}
 			continue
 		default:
@@ -125,7 +128,7 @@ func Extend(pkts []Packet, c Clock) ([]Extended, error) {
 
 // cycles returns how many sequence number cycles a jump of udelta from top
 // to p spans by RTP timestamp, or false if the timestamp does not match the
-// jump in any cycle, which means the source restarted.
+// jump in any cycle, which Extend takes for a restart.
 func cycles(p, top Packet, udelta uint16, c Clock) (int64, bool) {
 	// Signed, so a late packet gives a negative count.
 	dts := int64(int32(p.Timestamp - top.Timestamp))

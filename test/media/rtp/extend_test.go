@@ -174,7 +174,8 @@ func TestExtendLongGapWithWrap(t *testing.T) {
 	checkExt(t, ext, 199, Extended{0, 71199})
 }
 
-// A.1 takes packets 100 and 150 late for big jumps.
+// A.1 takes packets 100 and 150 behind the highest for big jumps; the
+// timestamp places them late.
 func TestExtendLateBeyondMisorder(t *testing.T) {
 	pkts := moveToEnd(moveToEnd(seqRun(5000, 0, t0, 201), 5100), 5050)
 	pkts = append(pkts, Packet{At: t0.Add(201 * 20 * time.Millisecond), Seq: 5201, Timestamp: 201 * 160})
