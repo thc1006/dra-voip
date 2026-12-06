@@ -14,12 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command g0run runs the G0a media smoke call on rootless podman.
+// Command g0run runs the G0a media smoke call on rootless podman and
+// measures the NG requests of a finished one.
 package main
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -38,11 +40,17 @@ import (
 )
 
 const usage = `usage: g0run m01 -out DIR [-duration 20s]
+       g0run ng-sizes -dir DIR
 
 m01 calls ua-b from ua-a through relay-1 for the duration, in whole seconds
 from 5s to 30m, then writes the smoke checks to DIR/smoke.txt and stdout.
 DIR must be missing or empty. Exit status: 0 when every check is ok, 1 when
-the run or a check failed, 2 for a usage error.`
+the run or a check failed, 2 for a usage error.
+
+ng-sizes reads the capture of the finished G0a run in DIR and writes each NG
+request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
+nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
+the output fails, 2 for a usage error.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -50,6 +58,9 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 var runM01, analyze = g0a.RunM01, g0a.Analyze
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "ng-sizes" {
+		return ngSizes(args[1:], stdout, stderr)
+	}
 	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
 	t := topology.G0a()
 	c, dir, err := parse(args, t)
@@ -101,10 +112,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func ngSizes(args []string, stdout, stderr io.Writer) int {
+	f := flag.NewFlagSet("ng-sizes", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	dir := f.String("dir", "", "")
+	err := f.Parse(args)
+	switch {
+	case err != nil:
+	case *dir == "":
+		err = errors.New("no -dir")
+	case f.NArg() > 0:
+		err = fmt.Errorf("unexpected %q", f.Args())
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run: %v\n%s\n", err, usage)
+		return 2
+	}
+	s, err := g0a.MeasureNGSizes(*dir, topology.G0a())
+	if err == nil {
+		err = json.NewEncoder(stdout).Encode(s)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run ng-sizes: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
 func parse(args []string, t topology.Topology) (g0a.Call, string, error) {
 	c := g0a.Call{Caller: "ua-a", Callee: "ua-b"}
 	if len(args) == 0 || args[0] != "m01" {
-		return c, "", errors.New("no m01")
+		return c, "", errors.New("no m01 or ng-sizes")
 	}
 	f := flag.NewFlagSet("m01", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
