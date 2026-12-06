@@ -18,9 +18,11 @@ package labctl
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -77,8 +79,9 @@ func (e Env) virshList(ctx context.Context, args ...string) ([]string, error) {
 // query that failed or printed what it could not read: a resource that may
 // be there.
 type Found struct {
-	Domains []FoundDomain
-	Unknown []string
+	Domains  []FoundDomain
+	Networks []FoundNetwork
+	Unknown  []string
 	// others are the domains without the lab prefix.
 	others []string
 }
@@ -172,6 +175,90 @@ func discoverDomains(ctx context.Context, e Env, f *Found) error {
 		if d, ok := byVM[vm]; ok {
 			f.Domains = append(f.Domains, d)
 		}
+	}
+	return errors.Join(refuse...)
+}
+
+// FoundNetwork is a network with a lab name, or with another name on a lab
+// bridge. MetaErr is why its metadata is not the lab's.
+type FoundNetwork struct {
+	Name, UUID, Bridge string
+	Active             bool
+	Meta               lab.LabMeta
+	MetaErr            string
+}
+
+// Discover finds what of the lab is on the host, reading only. It returns
+// an error when a lab name is used by something else, once every check
+// has run, so that each reason shows at once.
+func Discover(ctx context.Context, e Env) (Found, error) {
+	var f Found
+	err := errors.Join(discoverDomains(ctx, e, &f), discoverNetworks(ctx, e, &f))
+	if err != nil {
+		return Found{}, err
+	}
+	return f, nil
+}
+
+type networkXML struct {
+	Name   string `xml:"name"`
+	UUID   string `xml:"uuid"`
+	Bridge struct {
+		Name string `xml:"name,attr"`
+	} `xml:"bridge"`
+}
+
+// discoverNetworks adds the lab networks and any other network on a lab
+// bridge. A lab name that is no lab network or that has another bridge is
+// an error.
+func discoverNetworks(ctx context.Context, e Env, f *Found) error {
+	all, err := e.virshList(ctx, "net-list", "--all", "--name")
+	if err != nil {
+		return err
+	}
+	active, err := e.virshList(ctx, "net-list", "--name")
+	if err != nil {
+		return err
+	}
+	bridges := map[string]string{}
+	for _, n := range e.Lab.Networks() {
+		bridges[n.Name] = n.Bridge
+	}
+	var refuse []error
+	for _, name := range all {
+		out, err := e.virsh(ctx, "net-dumpxml", name)
+		if err != nil {
+			f.Unknown = append(f.Unknown, err.Error())
+			continue
+		}
+		var x networkXML
+		if err := xml.Unmarshal(out, &x); err != nil || x.Name != name || !uuidRE.MatchString(x.UUID) {
+			f.Unknown = append(f.Unknown, fmt.Sprintf("virsh net-dumpxml %s: no name, UUID and bridge: %v", name, err))
+			continue
+		}
+		n := FoundNetwork{Name: name, UUID: x.UUID, Bridge: x.Bridge.Name, Active: slices.Contains(active, name)}
+		want, isLab := bridges[name]
+		switch {
+		case strings.HasPrefix(name, lab.DomainPrefix) && !isLab:
+			refuse = append(refuse, fmt.Errorf("network %s has the lab prefix, but is no lab network", name))
+			continue
+		case isLab && n.Bridge != want:
+			refuse = append(refuse, fmt.Errorf("network %s has bridge %q, not the lab's %s", name, n.Bridge, want))
+			continue
+		case !isLab && !slices.Contains(slices.Collect(maps.Values(bridges)), n.Bridge):
+			continue
+		case !isLab:
+			n.MetaErr = "a network other than the lab's on a lab bridge"
+		default:
+			n.Meta, err = lab.ParseLabMetadata(out)
+			if notLab, ok := errors.AsType[*lab.NotLabError](err); ok {
+				n.MetaErr = notLab.Reason
+			} else if err != nil {
+				f.Unknown = append(f.Unknown, fmt.Sprintf("virsh net-dumpxml %s: %v", name, err))
+				continue
+			}
+		}
+		f.Networks = append(f.Networks, n)
 	}
 	return errors.Join(refuse...)
 }

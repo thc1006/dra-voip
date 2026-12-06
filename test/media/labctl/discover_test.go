@@ -253,3 +253,112 @@ func TestDiscoverDomainWithMonitorLeftover(t *testing.T) {
 		t.Errorf("cp with a monitor mark: meta %+v, error %q", d.Meta, d.MetaErr)
 	}
 }
+
+func discoverOf(t *testing.T, h *fakeHost) (Found, error) {
+	t.Helper()
+	return Discover(t.Context(), h.env())
+}
+
+func TestDiscoverEmpty(t *testing.T) {
+	h := newFakeHost(t)
+	h.domains["other-vm"] = &fakeDomain{uuid: "11111111-2222-3333-4444-555555555555", state: "running", persistent: true}
+	h.networks["default"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "virbr0"}
+	f, err := discoverOf(t, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Domains)+len(f.Networks)+len(f.Unknown) != 0 {
+		t.Errorf("found %+v", f)
+	}
+}
+
+func TestDiscoverLab(t *testing.T) {
+	h := newFakeHost(t)
+	h.labDomains(testBuild)
+	h.labNetworks(testBuild)
+	h.networks["default"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "virbr0"}
+	f, err := discoverOf(t, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Domains) != 5 || len(f.Unknown) != 0 {
+		t.Errorf("%d domains, unknown %q", len(f.Domains), f.Unknown)
+	}
+	want := []FoundNetwork{
+		{Name: "dravoip-lab-mgmt", UUID: mgmtUUID, Bridge: "lab-mgmt", Active: true, Meta: lab.LabMeta{Build: testBuild, Commit: testCommit}},
+		{Name: "dravoip-lab-media", UUID: mediaUUID, Bridge: "lab-media", Active: true, Meta: lab.LabMeta{Build: testBuild, Commit: testCommit}},
+	}
+	if len(f.Networks) != len(want) || !slices.Contains(f.Networks, want[0]) || !slices.Contains(f.Networks, want[1]) {
+		t.Errorf("networks %+v, want %+v", f.Networks, want)
+	}
+}
+
+func TestDiscoverRefusesForeignNetworkBridge(t *testing.T) {
+	h := newFakeHost(t)
+	h.labNetworks(testBuild)
+	h.networks["dravoip-lab-mgmt"].bridge = "virbr9"
+	if _, err := discoverOf(t, h); err == nil || !strings.Contains(err.Error(), "virbr9") {
+		t.Errorf("lab-mgmt on virbr9 gave %v", err)
+	}
+	h = newFakeHost(t)
+	h.networks["dravoip-lab-x"] = &fakeNetwork{uuid: mgmtUUID, bridge: "lab-x"}
+	if _, err := discoverOf(t, h); err == nil {
+		t.Error("dravoip-lab-x, which is no lab network, was taken")
+	}
+}
+
+func TestDiscoverReportsEveryRefusal(t *testing.T) {
+	h := newFakeHost(t)
+	h.labDomains(testBuild)
+	h.labNetworks(testBuild)
+	h.domains["dravoip-lab-cp"].uuid = "11111111-2222-3333-4444-555555555555"
+	h.networks["dravoip-lab-mgmt"].bridge = "virbr9"
+	_, err := discoverOf(t, h)
+	for _, s := range []string{"dravoip-lab-cp", "virbr9"} {
+		if err == nil || !strings.Contains(err.Error(), s) {
+			t.Errorf("error %v does not name %s", err, s)
+		}
+	}
+}
+
+func TestDiscoverForeignNetworkBuild(t *testing.T) {
+	h := newFakeHost(t)
+	h.labNetworks(otherBuild)
+	h.networks["dravoip-lab-media"].build = ""
+	h.networks["spike-net"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "lab-mgmt"}
+	f, err := discoverOf(t, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]FoundNetwork{}
+	for _, n := range f.Networks {
+		got[n.Name] = n
+	}
+	if n := got["dravoip-lab-mgmt"]; n.Meta.Build != otherBuild || n.MetaErr != "" {
+		t.Errorf("mgmt %+v", n)
+	}
+	if n := got["dravoip-lab-media"]; n.MetaErr == "" {
+		t.Errorf("media without metadata %+v", n)
+	}
+	if n := got["spike-net"]; n.Bridge != "lab-mgmt" || n.MetaErr == "" {
+		t.Errorf("spike-net on lab-mgmt %+v", n)
+	}
+}
+
+func TestDiscoverNetworkUnknown(t *testing.T) {
+	for name, setup := range map[string]func(h *fakeHost){
+		"UUID not a UUID":   func(h *fakeHost) { h.networks[lab.MgmtNetwork].uuid = "6a1f0c52" },
+		"net-dumpxml fails": func(h *fakeHost) { h.fail[virshKey("net-dumpxml", lab.MgmtNetwork)] = &lab.ExitError{Code: 1} },
+	} {
+		h := newFakeHost(t)
+		h.labNetworks(testBuild)
+		setup(h)
+		f, err := discoverOf(t, h)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(f.Networks) != 1 || len(f.Unknown) != 1 || !strings.Contains(f.Unknown[0], lab.MgmtNetwork) {
+			t.Errorf("%s: networks %+v, unknown %q", name, f.Networks, f.Unknown)
+		}
+	}
+}

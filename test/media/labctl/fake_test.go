@@ -30,16 +30,17 @@ import (
 
 const testCommit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// fakeHost is a lab host for tests. virsh acts on its domains, and every
-// argv is recorded. fail makes an argv, joined by spaces, fail before it
-// acts.
+// fakeHost is a lab host for tests. virsh acts on its domains and
+// networks, and every argv is recorded. fail makes an argv, joined by
+// spaces, fail before it acts; out gives it a fixed output.
 type fakeHost struct {
-	t       *testing.T
-	mu      sync.Mutex
-	domains map[string]*fakeDomain
-	fail    map[string]error
-	out     map[string]string
-	calls   [][]string
+	t        *testing.T
+	mu       sync.Mutex
+	domains  map[string]*fakeDomain
+	networks map[string]*fakeNetwork
+	fail     map[string]error
+	out      map[string]string
+	calls    [][]string
 }
 
 type fakeDomain struct {
@@ -48,8 +49,14 @@ type fakeDomain struct {
 	xml         string
 }
 
+type fakeNetwork struct {
+	uuid, bridge, build string
+	active              bool
+}
+
 func newFakeHost(t *testing.T) *fakeHost {
-	return &fakeHost{t: t, domains: map[string]*fakeDomain{}, fail: map[string]error{}, out: map[string]string{}}
+	return &fakeHost{t: t, domains: map[string]*fakeDomain{}, networks: map[string]*fakeNetwork{},
+		fail: map[string]error{}, out: map[string]string{}}
 }
 
 func (h *fakeHost) env() Env {
@@ -76,6 +83,26 @@ func domainXML(vm, build, devices string) string {
 			lab.MetadataNS, vm, build, testCommit)
 	}
 	return fmt.Sprintf("<domain type='kvm'>\n  <name>%s</name>\n  %s\n  <devices>%s</devices>\n</domain>\n", lab.DomainName(vm), meta, devices)
+}
+
+const (
+	mgmtUUID  = "6a1f0c52-3d1e-4f6b-9c1a-0b2c3d4e5f60"
+	mediaUUID = "7b2e1d63-4e2f-4a7c-8d2b-1c3d4e5f6071"
+)
+
+// labNetworks adds lab-mgmt and lab-media of build, active.
+func (h *fakeHost) labNetworks(build string) {
+	h.networks[lab.MgmtNetwork] = &fakeNetwork{uuid: mgmtUUID, bridge: lab.MgmtBridge, build: build, active: true}
+	h.networks[lab.MediaNetwork] = &fakeNetwork{uuid: mediaUUID, bridge: lab.MediaBridge, build: build, active: true}
+}
+
+func (n *fakeNetwork) xml(name string) string {
+	meta := ""
+	if n.build != "" {
+		meta = fmt.Sprintf(`<metadata><lab xmlns="%s"><build>%s</build><commit>%s</commit></lab></metadata>`, lab.MetadataNS, n.build, testCommit)
+	}
+	return fmt.Sprintf("<network>\n  <name>%s</name>\n  <uuid>%s</uuid>\n  %s\n  <bridge name='%s' stp='off' delay='0'/>\n</network>\n",
+		name, n.uuid, meta, n.bridge)
 }
 
 func (h *fakeHost) exec(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
@@ -113,6 +140,22 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 		return lines(func(d *fakeDomain) bool { return d.state != "shut off" })
 	case "list --all --transient --name":
 		return lines(func(d *fakeDomain) bool { return !d.persistent })
+	case "net-list --all --name", "net-list --name":
+		var b strings.Builder
+		for _, n := range slices.Sorted(maps.Keys(h.networks)) {
+			if a[1] == "--all" || h.networks[n].active {
+				b.WriteString(n + "\n")
+			}
+		}
+		return []byte(b.String() + "\n"), nil, nil
+	}
+	if a[0] == "net-dumpxml" {
+		n, ok := h.networks[a[1]]
+		if !ok {
+			msg := fmt.Sprintf("error: failed to get network '%s'\n", a[1])
+			return nil, []byte(msg), &lab.ExitError{Code: 1, Stderr: msg}
+		}
+		return []byte(n.xml(a[1])), nil, nil
 	}
 	name := a[len(a)-1]
 	d, ok := h.domains[name]
@@ -153,4 +196,5 @@ func (h *fakeHost) changing() []string {
 
 var readOnly = []string{
 	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
+	virshKey("net-list "), virshKey("net-dumpxml "),
 }
