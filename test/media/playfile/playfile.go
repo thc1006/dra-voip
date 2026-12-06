@@ -25,6 +25,9 @@ import (
 	"math"
 	"math/rand/v2"
 	"strconv"
+
+	"github.com/thc1006/dra-voip/test/media/g711"
+	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
 const (
@@ -60,4 +63,57 @@ func Marker(ua string, second, amplitude int) []int16 {
 		out[i] = int16(int64(pcg.Uint64()%n) - int64(amplitude))
 	}
 	return out
+}
+
+// Mix adds a second tone, at the file's amplitude and phase, from
+// FromSecond on.
+type Mix struct {
+	Freq       float64
+	FromSecond int
+}
+
+// Spec is a play file: UA's tone at Freq for Seconds seconds.
+type Spec struct {
+	UA        string
+	Freq      float64
+	Amplitude int
+	Phase     float64
+	Seconds   int
+	Mix       *Mix
+}
+
+// sampleRate is the rate of every play file.
+const sampleRate = 8000
+
+// Build returns s's samples: the tone plus the mix, clamped to int16, with
+// UA's marker over the start of each second. It panics if s has a second
+// and Marker refuses its amplitude.
+func Build(s Spec) []int16 {
+	n := max(s.Seconds, 0) * PeriodSamples
+	out := tone.Sine(s.Freq, float64(s.Amplitude), s.Phase, sampleRate, n)
+	if s.Mix != nil {
+		mix := tone.Sine(s.Mix.Freq, float64(s.Amplitude), s.Phase, sampleRate, n)
+		for i := max(s.Mix.FromSecond, 0) * PeriodSamples; i < n; i++ {
+			out[i] = int16(min(max(int(out[i])+int(mix[i]), math.MinInt16), math.MaxInt16))
+		}
+	}
+	for sec := range s.Seconds {
+		copy(out[MarkerStart(s, sec):], Marker(s.UA, sec, s.Amplitude))
+	}
+	return out
+}
+
+// MarkerStart returns the index of second's first marker sample in
+// Build(s), or -1 if s has no such second.
+func MarkerStart(s Spec, second int) int64 {
+	if second < 0 || second >= s.Seconds {
+		return -1
+	}
+	return int64(second) * PeriodSamples
+}
+
+// Reference returns pcm as the far end decodes it, through pjmedia's table
+// mu-law encoder and decoder.
+func Reference(pcm []int16) []int16 {
+	return g711.Decode(nil, g711.Encode(nil, pcm))
 }

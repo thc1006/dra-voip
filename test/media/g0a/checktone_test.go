@@ -19,6 +19,7 @@ package g0a
 import (
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
@@ -53,3 +54,11 @@ func TestToneBoth(t *testing.T) {
 func TestToneQuiet(t *testing.T) { toneFails(t, sine(643, 600, 3*8000)) }
 
 func TestToneShort(t *testing.T) { toneFails(t, sine(643, ToneAmplitude, 4000)) }
+
+func TestToneCheckWithMarkers(t *testing.T) {
+	// What ua-b receives from ua-a: tone A with its markers, after mu-law.
+	s := playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: ToneAmplitude, Seconds: 3}))
+	if err := CheckTone(s, 643, 1031); err != nil {
+		t.Error(err)
+	}
+}
