@@ -52,6 +52,22 @@ func interruptAt(t *testing.T, stop string) *[]string {
 	return &steps
 }
 
+func load(t *testing.T, dir string) State {
+	t.Helper()
+	s, err := LoadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func buildOf(a *Attempt) string {
+	if a == nil {
+		return ""
+	}
+	return a.StateFile.BuildID + "/" + string(a.StateFile.State)
+}
+
 func TestNewAttemptExclusive(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := NewAttempt(dir, testBuild, prereqRaw()); err != nil {
@@ -63,11 +79,8 @@ func TestNewAttemptExclusive(t *testing.T) {
 	if _, err := NewAttempt(dir, otherBuild, prereqRaw()); err == nil {
 		t.Error("a second attempt was made while one is pending")
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "pending")); err != nil || string(b) != testBuild+"\n" {
-		t.Errorf("pending holds %q %v, want %s", b, err, testBuild)
-	}
-	if _, err := os.Lstat(filepath.Join(dir, "current")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("current: %v, want none", err)
+	if s := load(t, dir); buildOf(s.Pending) != testBuild+"/pending" || s.Current != nil {
+		t.Errorf("state %s %s, want only %s pending", buildOf(s.Current), buildOf(s.Pending), testBuild)
 	}
 	for _, id := range []string{"", ".", "..", "a/b", "lab x"} {
 		if _, err := NewAttempt(t.TempDir(), id, prereqRaw()); err == nil {
@@ -103,6 +116,9 @@ func TestNewAttemptHostBeforePending(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(dir, "pending")); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("pending: %v, want none", err)
 			}
+			if s := load(t, dir); s.Current != nil || s.Pending != nil {
+				t.Errorf("state %s %s, want no build", buildOf(s.Current), buildOf(s.Pending))
+			}
 		})
 	}
 
@@ -136,6 +152,76 @@ func failWrites(t *testing.T, base string) {
 // isTemp reports whether p is a temporary file for a file named base.
 func isTemp(p, base string) bool {
 	return strings.HasPrefix(filepath.Base(p), "."+base+".tmp-")
+}
+
+func TestLoadStateRejectsCorrupt(t *testing.T) {
+	for name, corrupt := range map[string]func(dir, build string) error{
+		"empty state": func(dir, build string) error { return os.WriteFile(filepath.Join(build, "state.json"), nil, 0o600) },
+		"{} state": func(dir, build string) error {
+			return os.WriteFile(filepath.Join(build, "state.json"), []byte("{}"), 0o600)
+		},
+		"unknown key": func(dir, build string) error {
+			return rewrite(filepath.Join(build, "state.json"), `"state":`, `"extra":1,"state":`)
+		},
+		"two objects": func(dir, build string) error {
+			b, err := os.ReadFile(filepath.Join(build, "state.json"))
+			if err == nil {
+				err = os.WriteFile(filepath.Join(build, "state.json"), append(b, b...), 0o600)
+			}
+			return err
+		},
+		"other build ID in state": func(dir, build string) error {
+			return rewrite(filepath.Join(build, "state.json"), testBuild, otherBuild)
+		},
+		"other build ID in resources": func(dir, build string) error {
+			return rewrite(filepath.Join(build, "resources.json"), testBuild, otherBuild)
+		},
+		"empty resources": func(dir, build string) error {
+			return os.WriteFile(filepath.Join(build, "resources.json"), nil, 0o600)
+		},
+		"pending to no directory": func(dir, build string) error { return os.RemoveAll(build) },
+		"pointer without newline": func(dir, build string) error {
+			return os.WriteFile(filepath.Join(dir, "pending"), []byte(testBuild), 0o600)
+		},
+		"pointer with two IDs": func(dir, build string) error {
+			return os.WriteFile(filepath.Join(dir, "pending"), []byte(testBuild+"\n"+otherBuild+"\n"), 0o600)
+		},
+		"pointer to ..": func(dir, build string) error {
+			return os.WriteFile(filepath.Join(dir, "pending"), []byte("..\n"), 0o600)
+		},
+		"current not ready": func(dir, build string) error {
+			return os.Rename(filepath.Join(dir, "pending"), filepath.Join(dir, "current"))
+		},
+		"unreadable pointer": func(dir, build string) error {
+			if err := os.Remove(filepath.Join(dir, "pending")); err != nil {
+				return err
+			}
+			return os.Mkdir(filepath.Join(dir, "pending"), 0o700)
+		},
+	} {
+		dir := t.TempDir()
+		if _, err := NewAttempt(dir, testBuild, prereqRaw()); err != nil {
+			t.Fatal(err)
+		}
+		if err := corrupt(dir, filepath.Join(dir, "builds", testBuild)); err != nil {
+			t.Fatal(err)
+		}
+		s, err := LoadState(dir)
+		if !errors.Is(err, ErrStateUnknown) {
+			t.Errorf("%s: LoadState gave %s %s, %v; want ErrStateUnknown", name, buildOf(s.Current), buildOf(s.Pending), err)
+		}
+	}
+	if s := load(t, filepath.Join(t.TempDir(), "none")); s.Current != nil || s.Pending != nil {
+		t.Error("a missing state directory holds a build")
+	}
+}
+
+func rewrite(path, old, new string) error {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		err = os.WriteFile(path, []byte(strings.Replace(string(b), old, new, 1)), 0o600)
+	}
+	return err
 }
 
 func TestWriteFile(t *testing.T) {

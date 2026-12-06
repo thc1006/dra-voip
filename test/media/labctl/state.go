@@ -77,6 +77,11 @@ type Attempt struct {
 	stateDir  string
 }
 
+// State is the builds that the pointer files current and pending name.
+type State struct {
+	Current, Pending *Attempt
+}
+
 // HostRaw is what one read of the host state printed.
 type HostRaw struct {
 	Phase                                         string
@@ -90,10 +95,15 @@ type etcBaseline struct {
 	Qemu     map[string]string `json:"qemu"`
 }
 
+// ErrStateUnknown is a state file that cannot be read or does not fit the
+// others. It never means that there is no build.
+var ErrStateUnknown = errors.New("lab state unknown")
+
 const (
 	schema       = 1
 	prereqPhase  = "before:prereq"
 	pendingName  = "pending"
+	currentName  = "current"
 	stateName    = "state.json"
 	resourceName = "resources.json"
 )
@@ -108,6 +118,10 @@ var (
 	writeData = (*os.File).Write
 	interrupt = func(step string) error { return nil }
 )
+
+func unknown(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", ErrStateUnknown, fmt.Sprintf(format, a...))
+}
 
 func buildDir(stateDir, id string) string { return filepath.Join(stateDir, "builds", id) }
 
@@ -181,6 +195,78 @@ func (a *Attempt) WriteHost(raw HostRaw) error {
 		if err := createFile(filepath.Join(host, name), files[name]); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// LoadState reads the builds that current and pending name, from disk only.
+// A missing pointer is no build; any other problem is ErrStateUnknown.
+func LoadState(stateDir string) (State, error) {
+	var s State
+	var err error
+	if s.Current, err = loadPointer(stateDir, currentName); err != nil {
+		return State{}, err
+	}
+	if s.Pending, err = loadPointer(stateDir, pendingName); err != nil {
+		return State{}, err
+	}
+	// Only Publish writes current, after state.json is ready.
+	if s.Current != nil && s.Current.StateFile.State != StateReady {
+		return State{}, unknown("current names lab build %s, which is %s", s.Current.StateFile.BuildID, s.Current.StateFile.State)
+	}
+	return s, nil
+}
+
+func loadPointer(stateDir, name string) (*Attempt, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, unknown("%s: %v", name, err)
+	}
+	id, ok := strings.CutSuffix(string(b), "\n")
+	if !ok || lab.CheckBuildID(id) != nil {
+		return nil, unknown("%s holds %q, not one build ID and a newline", name, b)
+	}
+	a := &Attempt{stateDir: stateDir}
+	if err := readJSON(filepath.Join(a.stateDir, "builds", id, stateName), &a.StateFile); err != nil {
+		return nil, unknown("%s: %v", name, err)
+	}
+	if err := readJSON(filepath.Join(a.stateDir, "builds", id, resourceName), &a.Inventory); err != nil {
+		return nil, unknown("%s: %v", name, err)
+	}
+	if err := checkAttempt(a.StateFile, a.Inventory, id); err != nil {
+		return nil, unknown("%s: %v", name, err)
+	}
+	return a, nil
+}
+
+func checkAttempt(f StateFile, inv Inventory, id string) error {
+	switch {
+	case f.Schema != schema || inv.Schema != schema:
+		return fmt.Errorf("schema %d and %d, want %d", f.Schema, inv.Schema, schema)
+	case f.BuildID != id || inv.BuildID != id:
+		return fmt.Errorf("state.json is of %q and resources.json of %q, not %s", f.BuildID, inv.BuildID, id)
+	case f.State != StatePending && f.State != StateReady && f.State != StateFailed:
+		return fmt.Errorf("state %q", f.State)
+	case f.Updated.IsZero():
+		return errors.New("state.json has no update time")
+	case f.State == StateFailed && f.Phase == "":
+		return errors.New("a failed build names no phase")
+	case inv.Resources == nil:
+		return errors.New("resources.json has no resource list")
+	}
+	return nil
+}
+
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := decodeStrict(b, v); err != nil {
+		return fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	return nil
 }
