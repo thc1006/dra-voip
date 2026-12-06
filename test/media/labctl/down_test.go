@@ -97,3 +97,123 @@ func unrecord(t *testing.T, e Env, kind, name string) {
 		t.Fatal(err)
 	}
 }
+
+// prepared is prepareDown on h's lab, which must pass.
+func prepared(t *testing.T, e Env) *teardown {
+	t.Helper()
+	td, err := prepareDown(t.Context(), e, DownOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return td
+}
+
+// indexOf returns the index of the first call that starts with prefix, or
+// -1.
+func (h *fakeHost) indexOf(prefix string) int {
+	return slices.IndexFunc(h.calls, func(c []string) bool { return strings.HasPrefix(strings.Join(c, " "), prefix) })
+}
+
+func TestDownStopsEveryActiveState(t *testing.T) {
+	for _, c := range []struct {
+		state      string
+		persistent bool
+	}{{"paused", true}, {"pmsuspended", true}, {"in shutdown", true}, {"crashed", true}, {"running", false}} {
+		h, e := labHost(t, true, nil)
+		cp := h.domains["dravoip-lab-cp"]
+		cp.state, cp.persistent = c.state, c.persistent
+		td := prepared(t, e)
+		if err := td.stopDomains(t.Context()); err != nil {
+			t.Fatalf("%s: %v", c.state, err)
+		}
+		destroy, undefine := h.indexOf(virshKey("destroy", uuidOf("cp"))), h.indexOf(virshKey("undefine"))
+		undefinedCP := h.indexOf(virshKey("undefine", "--snapshots-metadata", uuidOf("cp"))) >= 0
+		if destroy < 0 || (undefine >= 0 && undefine < destroy) || undefinedCP != c.persistent {
+			t.Errorf("%s persistent %v: calls %q", c.state, c.persistent, h.changing())
+		}
+		if len(h.domains) != 0 {
+			t.Errorf("%s: domains left %v", c.state, slices.Collect(maps.Keys(h.domains)))
+		}
+	}
+}
+
+func TestDownStopFails(t *testing.T) {
+	for name, fail := range map[string]string{
+		"destroy fails":     virshKey("destroy", uuidOf("cp")),
+		"active list fails": virshKey("list", "--name"),
+	} {
+		h, e := labHost(t, true, nil)
+		td := prepared(t, e)
+		h.fail[fail] = &lab.ExitError{Code: 1}
+		if err := td.stopDomains(t.Context()); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if i := h.indexOf(virshKey("undefine")); i >= 0 {
+			t.Errorf("%s: undefined while a domain may run", name)
+		}
+	}
+}
+
+func TestDownDomainExitsDuringStop(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	h.domains["dravoip-lab-ua-1"].persistent = false
+	td := prepared(t, e)
+	// cp stops by itself just before destroy, which then fails.
+	h.before[virshKey("destroy", uuidOf("cp"))] = func() { h.domains["dravoip-lab-cp"].state = "shut off" }
+	h.fail[virshKey("destroy", uuidOf("cp"))] = &lab.ExitError{Code: 1, Stderr: "error: Requested operation is not valid: domain is not running"}
+	if err := td.stopDomains(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if h.indexOf(virshKey("undefine", "--snapshots-metadata", uuidOf("ua-1"))) >= 0 {
+		t.Error("transient ua-1 was undefined")
+	}
+	if len(h.domains) != 0 {
+		t.Errorf("domains left %v", slices.Collect(maps.Keys(h.domains)))
+	}
+}
+
+// A domain defined anew under a lab name after the proof has another UUID
+// and is neither stopped nor undefined.
+func TestDownDomainReplaced(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	td := prepared(t, e)
+	h.domains["dravoip-lab-cp"] = &fakeDomain{uuid: "11111111-2222-3333-4444-555555555555", state: "running", persistent: true}
+	if err := td.stopDomains(t.Context()); err == nil {
+		t.Error("stopping passed with cp replaced")
+	}
+	if d := h.domains["dravoip-lab-cp"]; d == nil || d.state != "running" || !d.persistent {
+		t.Errorf("the replacement of cp was stopped or undefined: %+v", d)
+	}
+}
+
+func TestDownUndefineFails(t *testing.T) {
+	h, e := labHost(t, true, nil)
+	td := prepared(t, e)
+	h.fail[virshKey("undefine", "--snapshots-metadata", uuidOf("worker-b"))] = &lab.ExitError{Code: 1}
+	if err := td.stopDomains(t.Context()); err == nil {
+		t.Fatal("no error")
+	}
+	if _, ok := h.domains["dravoip-lab-worker-b"]; !ok {
+		t.Error("worker-b is gone")
+	}
+	s := load(t, e.StateDir)
+	for _, r := range s.Current.Inventory.Resources {
+		if r.Kind == KindDomain && r.Step == StepRemoved {
+			t.Errorf("%s recorded removed before every domain was gone", r.Name)
+		}
+	}
+
+	// An undefine that answers 0 and leaves the domain is caught by the
+	// list after it.
+	h, e = labHost(t, true, nil)
+	td = prepared(t, e)
+	h.noop[virshKey("undefine", "--snapshots-metadata", uuidOf("worker-b"))] = true
+	if err := td.stopDomains(t.Context()); err == nil || !strings.Contains(err.Error(), "dravoip-lab-worker-b") {
+		t.Errorf("worker-b still defined: %v", err)
+	}
+	for _, r := range load(t, e.StateDir).Current.Inventory.Resources {
+		if r.Kind == KindDomain && r.Step == StepRemoved {
+			t.Errorf("%s recorded removed while worker-b is still defined", r.Name)
+		}
+	}
+}

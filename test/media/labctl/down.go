@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -76,4 +77,91 @@ func prepareDown(ctx context.Context, e Env, o DownOptions) (*teardown, error) {
 		return nil, fmt.Errorf("nothing changed, as lab resources are not proven this lab's alone:\n\t%s", strings.Join(why, "\n\t"))
 	}
 	return t, nil
+}
+
+// owned returns the owned resources of kind.
+func (t *teardown) owned(kind string) []Resource {
+	var out []Resource
+	for _, r := range t.v.Owned {
+		if r.Kind == kind {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// removed records r as removed in the build's inventory, if it has one.
+func (t *teardown) removed(r Resource) error {
+	if t.a == nil || t.a.find(r) < 0 {
+		return nil
+	}
+	return t.a.Removed(Resource{Kind: r.Kind, Name: r.Name})
+}
+
+// stopDomains stops every active lab domain, whatever its state, and only
+// once none is active undefines the persistent ones. A transient domain
+// is gone once stopped. Domains are named by UUID, so that one defined
+// anew under a lab name since the proof is left alone.
+func (t *teardown) stopDomains(ctx context.Context) error {
+	domains := t.owned(KindDomain)
+	found := map[string]FoundDomain{}
+	for _, d := range t.f.Domains {
+		found[d.Name] = d
+	}
+	for _, r := range domains {
+		if found[r.Name].Active {
+			// A domain may stop on its own in between; the list below
+			// decides.
+			if _, err := t.e.virsh(ctx, "destroy", found[r.Name].UUID); err != nil {
+				t.logf("%v", err)
+			}
+		}
+	}
+	if err := t.gone(ctx, domains, "list", "--name"); err != nil {
+		return fmt.Errorf("lab domains still active, nothing undefined: %w", err)
+	}
+	for _, r := range domains {
+		if found[r.Name].Persistent {
+			if _, err := t.e.virsh(ctx, "undefine", "--snapshots-metadata", found[r.Name].UUID); err != nil {
+				return err
+			}
+		}
+	}
+	if err := t.gone(ctx, domains, "list", "--all", "--name"); err != nil {
+		return err
+	}
+	return t.allRemoved(domains)
+}
+
+// gone fails if virsh args still lists any of rs.
+func (t *teardown) gone(ctx context.Context, rs []Resource, args ...string) error {
+	names, err := t.e.virshList(ctx, args...)
+	if err != nil {
+		return err
+	}
+	var left []string
+	for _, r := range rs {
+		if slices.Contains(names, r.Name) {
+			left = append(left, r.Name)
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("virsh %s still lists %s", strings.Join(args, " "), strings.Join(left, ", "))
+	}
+	return nil
+}
+
+func (t *teardown) allRemoved(rs []Resource) error {
+	for _, r := range rs {
+		if err := t.removed(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *teardown) logf(format string, a ...any) {
+	if t.e.Log != nil {
+		_, _ = fmt.Fprintf(t.e.Log, "lab down: "+format+"\n", a...)
+	}
 }

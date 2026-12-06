@@ -63,7 +63,11 @@ type fakeHost struct {
 	lstatErr map[string]error
 	fail     map[string]error
 	out      map[string]string
-	calls    [][]string
+	// before runs just before the argv it is keyed by, as if the host
+	// changed in between; noop makes an argv answer 0 and do nothing.
+	before map[string]func()
+	noop   map[string]bool
+	calls  [][]string
 }
 
 type fakeDomain struct {
@@ -85,7 +89,8 @@ type fakeFile struct {
 // newFakeHost also makes lstat read the fake files until the test ends.
 func newFakeHost(t *testing.T) *fakeHost {
 	h := &fakeHost{t: t, domains: map[string]*fakeDomain{}, networks: map[string]*fakeNetwork{},
-		libvirt: map[string]string{}, appArmor: map[string]string{}, qemu: map[string]string{}, files: map[string]fakeFile{}, lstatErr: map[string]error{}, fail: map[string]error{}, out: map[string]string{}}
+		libvirt: map[string]string{}, appArmor: map[string]string{}, qemu: map[string]string{}, files: map[string]fakeFile{}, lstatErr: map[string]error{}, fail: map[string]error{}, out: map[string]string{},
+		before: map[string]func(){}, noop: map[string]bool{}}
 	old := lstat
 	lstat = h.lstat
 	t.Cleanup(func() { lstat = old })
@@ -197,6 +202,12 @@ func (h *fakeHost) exec(_ context.Context, argv []string, _ []byte) ([]byte, []b
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, slices.Clone(argv))
 	key := strings.Join(argv, " ")
+	if b := h.before[key]; b != nil {
+		b()
+	}
+	if h.noop[key] {
+		return nil, nil, nil
+	}
 	if err := h.fail[key]; err != nil {
 		return nil, []byte(err.Error()), err
 	}
@@ -324,7 +335,13 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 		}
 		return []byte(n.xml(a[1])), nil, nil
 	}
+	// A domain is named by its name or its UUID.
 	name := a[len(a)-1]
+	for n, d := range h.domains {
+		if d.uuid == name {
+			name = n
+		}
+	}
 	d, ok := h.domains[name]
 	if !ok {
 		msg := fmt.Sprintf("error: failed to get domain '%s'\n", name)
@@ -339,6 +356,21 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 		return []byte(d.xml), nil, nil
 	case "dumpxml --inactive":
 		return []byte(cmp.Or(d.inactiveXML, d.xml)), nil, nil
+	case "destroy":
+		if d.state == "shut off" {
+			msg := "error: Requested operation is not valid: domain is not running\n"
+			return nil, []byte(msg), &lab.ExitError{Code: 1, Stderr: msg}
+		}
+		if d.state = "shut off"; !d.persistent {
+			delete(h.domains, name)
+		}
+		return nil, nil, nil
+	case "undefine --snapshots-metadata":
+		// libvirt keeps an active domain running, then transient.
+		if d.persistent = false; d.state == "shut off" {
+			delete(h.domains, name)
+		}
+		return nil, nil, nil
 	}
 	h.t.Errorf("fake virsh cannot run %q", a)
 	return nil, nil, &lab.ExitError{Code: 1}
