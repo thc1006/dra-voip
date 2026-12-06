@@ -1,0 +1,26 @@
+# The empty ip libvirt_network table that libvirt 11.3.0 leaves after
+# net-destroy, as nft -s list ruleset printed it on the lab host on
+# 2026-12-05. The ip6 table differs only in its family. With no libvirt
+# network active, both must equal the text below these comment lines
+# after lab teardown. Measure again after a libvirt upgrade.
+table ip libvirt_network {
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		counter jump guest_cross
+		counter jump guest_input
+		counter jump guest_output
+	}
+
+	chain guest_output {
+	}
+
+	chain guest_input {
+	}
+
+	chain guest_cross {
+	}
+
+	chain guest_nat {
+		type nat hook postrouting priority srcnat; policy accept;
+	}
+}

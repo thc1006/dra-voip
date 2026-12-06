@@ -1,0 +1,303 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+)
+
+// Tap is a UA VM's tap and the only source address it may send from.
+type Tap struct {
+	Name string
+	IP   netip.Addr
+}
+
+// TableConfig names the taps of the lab's bridge table.
+type TableConfig struct {
+	UATaps []Tap
+	// ProbeTap is where the frame that proves the counter works comes in.
+	ProbeTap string
+}
+
+// LabTable returns an nft -f script that replaces table bridge dravoip_lab
+// and no other table. Rules match taps by name, since iif and oif bind the
+// ifindex at load time and a recreated tap gets a new one. It does not
+// check its input: LintTable rejects bad names and addresses.
+func LabTable(c TableConfig) string {
+	var b strings.Builder
+	b.WriteString("table bridge dravoip_lab {}\ndelete table bridge dravoip_lab\n")
+	b.WriteString("table bridge dravoip_lab {\n\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n")
+	// 0x88b5 is the IEEE 802 local experimental EtherType. The probe rule
+	// comes first so that no drop rule can hide it.
+	fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type 0x88b5 counter comment \"dravoip:probe\"\n", c.ProbeTap)
+	for _, t := range c.UATaps {
+		fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type arp arp saddr ip %s accept\n", t.Name, t.IP)
+		fmt.Fprintf(&b, "\t\tiifname \"%s\" ether type ip ip saddr %s accept\n", t.Name, t.IP)
+		fmt.Fprintf(&b, "\t\tiifname \"%s\" counter drop comment \"dravoip:spoof-%s\"\n", t.Name, t.Name)
+	}
+	b.WriteString("\t}\n\tchain post {\n\t\ttype filter hook postrouting priority 0; policy accept;\n\t}\n}\n")
+	return b.String()
+}
+
+// Taps returns the names LabTable matches, for LintTable.
+func (c TableConfig) Taps() []string {
+	taps := []string{c.ProbeTap}
+	for _, t := range c.UATaps {
+		taps = append(taps, t.Name)
+	}
+	return taps
+}
+
+// ruleWords are the words LabTable's rules use after the tap.
+var ruleWords = []string{"ether", "type", "arp", "ip", "saddr", "counter", "packets", "bytes", "comment", "accept", "drop"}
+
+// LintTable rejects nft text that could act on anything but taps, each 1
+// to 15 lowercase letters, digits or hyphens. It allows only table bridge
+// dravoip_lab, alone or after add, create, delete or flush; chains in it
+// with the line type filter hook prerouting or postrouting priority 0, and
+// policy accept; and rules that start with iifname or oifname and one of
+// taps, never use both, and then use only ether type, arp or ip saddr with
+// an IPv4 address, counter with its packets and bytes, comment, accept
+// and drop, so that nothing such as set, log, queue, dup, fwd, notrack, ct
+// or a jump can rewrite frames or reach other bridges. Outside quotes
+// every word must be lowercase letters, digits and _, a decimal or 0x
+// number, or an IPv4 address. It does not check that the table is loaded
+// or that LabTable's anti-spoofing rules are there: an empty text passes,
+// and so does a rule that accepts all from a tap.
+func LintTable(text string, taps []string) error {
+	for _, t := range taps {
+		if len(t) == 0 || len(t) > 15 || !allBytes(t, func(c byte) bool { return isLower(c) || isDigit(c) || c == '-' }) {
+			return fmt.Errorf("tap %q is not 1 to 15 lowercase letters, digits or hyphens", t)
+		}
+	}
+	toks, err := lexNFT(text)
+	if err != nil {
+		return err
+	}
+	var (
+		depth int // 0 top level, 1 table, 2 chain
+		ch    lintChain
+		stmt  []string
+	)
+	end := func() error {
+		defer func() { stmt = stmt[:0] }()
+		if len(stmt) == 0 {
+			return nil
+		}
+		if err := lintStatement(stmt, depth, &ch, taps); err != nil {
+			return fmt.Errorf("%w: %s", err, strings.Join(stmt, " "))
+		}
+		return nil
+	}
+	for _, t := range toks {
+		switch t {
+		case ";", "\n":
+			if err := end(); err != nil {
+				return err
+			}
+		case "{":
+			switch {
+			case depth == 0 && len(stmt) > 0 && stmt[0] == "table":
+				if err := end(); err != nil {
+					return err
+				}
+			case depth == 1 && len(stmt) == 2 && stmt[0] == "chain":
+				stmt = stmt[:0]
+			default:
+				return fmt.Errorf("only table and chain blocks are allowed: %s {", strings.Join(stmt, " "))
+			}
+			ch = lintChain{}
+			depth++
+		case "}":
+			if err := end(); err != nil {
+				return err
+			}
+			if depth == 0 {
+				return errors.New("unbalanced }")
+			}
+			if depth == 2 {
+				if err := ch.check(); err != nil {
+					return err
+				}
+			}
+			depth--
+		default:
+			stmt = append(stmt, t)
+		}
+	}
+	if err := end(); err != nil {
+		return err
+	}
+	if depth != 0 {
+		return errors.New("unclosed {")
+	}
+	return nil
+}
+
+// lintChain is what a chain declared by the time its } is read: nft
+// accepts the hook after the rules.
+type lintChain struct {
+	hook    string
+	in, out bool
+}
+
+func (c lintChain) check() error {
+	switch {
+	case c.hook == "":
+		return errors.New("chain without type filter hook prerouting or postrouting priority 0")
+	case c.hook == "prerouting" && c.out:
+		return errors.New("oifname in a prerouting chain, which has no output interface")
+	case c.hook == "postrouting" && c.in:
+		return errors.New("iifname in a postrouting chain, which has no input interface")
+	}
+	return nil
+}
+
+func lintStatement(s []string, depth int, ch *lintChain, taps []string) error {
+	switch depth {
+	case 0:
+		if slices.Contains([]string{"add", "create", "delete", "flush"}, s[0]) {
+			s = s[1:]
+		}
+		if !slices.Equal(s, []string{"table", "bridge", "dravoip_lab"}) {
+			return errors.New("not a command on table bridge dravoip_lab")
+		}
+		return nil
+	case 1:
+		return errors.New("only chains may be declared in the table")
+	}
+	switch {
+	case len(s) == 6 && slices.Equal(s[:3], []string{"type", "filter", "hook"}) && (s[3] == "prerouting" || s[3] == "postrouting") &&
+		slices.Equal(s[4:], []string{"priority", "0"}):
+		if ch.hook != "" {
+			return errors.New("a second hook line")
+		}
+		ch.hook = s[3]
+		return nil
+	case slices.Equal(s, []string{"policy", "accept"}):
+		return nil
+	case s[0] != "iifname" && s[0] != "oifname":
+		return errors.New("a rule must start with iifname or oifname")
+	case len(s) < 2 || s[1][0] != '"' || !slices.Contains(taps, s[1][1:len(s[1])-1]):
+		return errors.New("a rule must name one of the lab taps")
+	}
+	for i := 2; i < len(s); i++ {
+		switch t := s[i]; {
+		case t == "iifname" || t == "oifname":
+			return errors.New("matches both interfaces, which neither prerouting nor postrouting has")
+		case t[0] == '"':
+			if s[i-1] != "comment" {
+				return errors.New("a quoted string may only follow iifname, oifname or comment")
+			}
+		case t[0] >= 'a' && t[0] <= 'z' || t[0] == '_':
+			if !slices.Contains(ruleWords, t) {
+				return fmt.Errorf("%s is not used by LabTable", t)
+			}
+		}
+		if s[i] == "saddr" {
+			rest := slices.Concat(s[i+1:], []string{""}) // "" for a missing address
+			if rest[0] == "ip" {
+				rest = rest[1:] // arp saddr ip
+			}
+			if a, err := netip.ParseAddr(rest[0]); err != nil || !a.Is4() {
+				return errors.New("saddr needs an IPv4 address")
+			}
+		}
+	}
+	ch.in, ch.out = ch.in || s[0] == "iifname", ch.out || s[0] == "oifname"
+	return nil
+}
+
+// lexNFT splits nft text into words, whole quoted strings and the
+// separators {, }, ; and line ends. A # outside quotes starts a comment.
+// Every other word must pass bareOK, so that no keyword can hide in one,
+// as ct does in 1ct or (ct.
+func lexNFT(text string) ([]string, error) {
+	toks := make([]string, 0, len(text)/4)
+	for i := 0; i < len(text); {
+		switch c := text[i]; {
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+		case c == '#':
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+		case c == '"':
+			j := strings.IndexAny(text[i+1:], "\"\n")
+			if j < 0 || text[i+1+j] != '"' {
+				return nil, errors.New("unterminated string")
+			}
+			toks = append(toks, text[i:i+j+2])
+			i += j + 2
+		case strings.IndexByte("{};\n", c) >= 0:
+			toks = append(toks, text[i:i+1])
+			i++
+		default:
+			j := i
+			for j < len(text) && !isSep(text[j]) {
+				j++
+			}
+			if !bareOK(text[i:j]) {
+				return nil, fmt.Errorf("%q is not a lowercase word, a number or an IPv4 address", text[i:j])
+			}
+			toks = append(toks, text[i:j])
+			i = j
+		}
+	}
+	return toks, nil
+}
+
+// bareOK reports whether w is a word of lowercase letters, digits and _
+// that starts with a letter or _, a decimal or 0x number, or an IPv4
+// address.
+func bareOK(w string) bool {
+	switch {
+	case isLower(w[0]) || w[0] == '_':
+		return allBytes(w, func(c byte) bool { return isLower(c) || isDigit(c) || c == '_' })
+	case allBytes(w, isDigit):
+		return true
+	case len(w) > 2 && w[:2] == "0x":
+		return allBytes(w[2:], func(c byte) bool { return isDigit(c) || c >= 'a' && c <= 'f' })
+	}
+	a, err := netip.ParseAddr(w)
+	return err == nil && a.Is4()
+}
+
+func isSep(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', '{', '}', ';', '"', '#':
+		return true
+	}
+	return false
+}
+
+func isLower(c byte) bool { return c >= 'a' && c <= 'z' }
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+func allBytes(s string, ok func(byte) bool) bool {
+	for i := range len(s) {
+		if !ok(s[i]) {
+			return false
+		}
+	}
+	return true
+}
