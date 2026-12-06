@@ -28,6 +28,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
+const testCommit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // fakeHost is a lab host for tests. virsh acts on its domains, and every
 // argv is recorded. fail makes an argv, joined by spaces, fail before it
 // acts.
@@ -52,6 +54,28 @@ func newFakeHost(t *testing.T) *fakeHost {
 
 func (h *fakeHost) env() Env {
 	return Env{Exec: h.exec, Lab: lab.G0b(), URI: SystemURI, StateDir: h.t.TempDir(), EvidenceDir: h.t.TempDir()}
+}
+
+// labDomains adds the five lab domains of build, running and persistent.
+func (h *fakeHost) labDomains(build string) {
+	for _, vm := range lab.G0b().Names() {
+		u, err := lab.VMUUID(vm)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.domains[lab.DomainName(vm)] = &fakeDomain{uuid: u, state: "running", persistent: true, xml: domainXML(vm, build, "")}
+	}
+}
+
+// domainXML is dumpxml output of lab VM vm marked with build; build "" has
+// no metadata. devices goes into <devices>.
+func domainXML(vm, build, devices string) string {
+	meta := ""
+	if build != "" {
+		meta = fmt.Sprintf(`<metadata><lab:lab xmlns:lab="%s"><lab:vm>%s</lab:vm><lab:build>%s</lab:build><lab:commit>%s</lab:commit></lab:lab></metadata>`,
+			lab.MetadataNS, vm, build, testCommit)
+	}
+	return fmt.Sprintf("<domain type='kvm'>\n  <name>%s</name>\n  %s\n  <devices>%s</devices>\n</domain>\n", lab.DomainName(vm), meta, devices)
 }
 
 func (h *fakeHost) exec(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
@@ -111,4 +135,22 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 // virshKey is the key of a virsh argv in fail and out.
 func virshKey(args ...string) string {
 	return "env LC_ALL=C virsh -c qemu:///system " + strings.Join(args, " ")
+}
+
+// changing returns the recorded argvs that are not read-only.
+func (h *fakeHost) changing() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, c := range h.calls {
+		k := strings.Join(c, " ")
+		if !slices.ContainsFunc(readOnly, func(p string) bool { return strings.HasPrefix(k, p) }) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+var readOnly = []string{
+	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
 }
