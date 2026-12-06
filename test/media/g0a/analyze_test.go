@@ -35,9 +35,9 @@ import (
 const tcpdumpStderr = "pid 42\ntcpdump: listening on podman4, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n" +
 	"3 packets captured\n3 packets received by filter\n0 packets dropped by kernel\n"
 
-// goodRunDir lays out what RunM01 leaves after a good M01 call. The capture
-// holds sipSteps, rtpFlow and ngFlow, except the delete reply, which reply
-// writes.
+// goodRunDir lays out the files of a good M01 call that Analyze reads. The
+// capture holds sipSteps, rtpFlow and ngFlow, except the delete reply,
+// which reply writes.
 func goodRunDir(t *testing.T, reply func(p *pcapFile)) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -61,6 +61,8 @@ func goodRunDir(t *testing.T, reply func(p *pcapFile)) string {
 	writeFile(t, dir, "capture/tcpdump.stderr", tcpdumpStderr)
 	writeFile(t, dir, "capture/tcpdump.exit", "0\n")
 	writeFile(t, dir, "logs/dravoip-g0a-kamailio.log", kamLog)
+	writeFile(t, dir, "capture/snmp-before.txt", snmpIdle)
+	writeFile(t, dir, "capture/snmp-after.txt", snmpIdle)
 	// Each UA recorded three seconds of the other's tone.
 	for ua, f := range map[string]float64{"ua-a": tone.Frequencies[1], "ua-b": tone.Frequencies[0]} {
 		out := filepath.Join(dir, ua, "out")
@@ -195,6 +197,67 @@ func TestAnalyzeFragments(t *testing.T) {
 	i := slices.IndexFunc(checks, func(c Check) bool { return c.Name == "capture fragments" })
 	if d := checks[i].Detail; !strings.Contains(d, "0 reassembled") || !strings.Contains(d, "4 dropped") {
 		t.Errorf("capture fragments detail %q, want the reassembled and dropped counts", d)
+	}
+}
+
+// snmpIdle and snmpReassembled are the Ip rows of /proc/net/snmp of the
+// rootless network namespace in the NAT test of 2026-12-06, cut down, before
+// the sends and after the wait that followed them, and a Udp row.
+const (
+	snmpIdle = "Ip: Forwarding DefaultTTL InReceives ReasmTimeout ReasmReqds ReasmOKs ReasmFails FragOKs FragFails FragCreates OutTransmits\n" +
+		"Ip: 1 64 144426 0 0 0 0 0 0 0 144432\n" +
+		"Udp: InDatagrams NoPorts\nUdp: 5 0\n"
+	snmpReassembled = "Ip: Forwarding DefaultTTL InReceives ReasmTimeout ReasmReqds ReasmOKs ReasmFails FragOKs FragFails FragCreates OutTransmits\n" +
+		"Ip: 1 64 145014 1 11 3 1 3 0 9 145020\n" +
+		"Udp: InDatagrams NoPorts\nUdp: 5 0\n"
+)
+
+func TestAnalyzeFragCounters(t *testing.T) {
+	const (
+		caveat  = "analyzer input only"
+		unknown = caveat + ": whether the bridge's network namespace reassembled fragments is not known: "
+	)
+	busy := strings.Replace(snmpIdle, "144426", "150000", 1)
+	type fragCase struct {
+		name, before, after string // "-" for no file
+		want                string // in the fragments detail; "" for no caveat
+	}
+	cases := []fragCase{
+		{"other traffic only", snmpIdle, busy, ""},
+		{"reassembled", snmpIdle, snmpReassembled, caveat + ": the IPv4 reassembly and fragmentation counters of the bridge's network namespace " +
+			"changed during the capture (ReasmReqds 0 to 11, ReasmOKs 0 to 3, ReasmFails 0 to 1, FragOKs 0 to 3, FragCreates 0 to 9), " +
+			"so the capture may show reassembled datagrams instead of the fragments sent, and the receiver may get them cut again"},
+		// In one namespace they only go up, so a decrease counts too.
+		{"decreased", snmpReassembled, snmpIdle, caveat + ": the IPv4 reassembly and fragmentation counters of the bridge's network namespace " +
+			"changed during the capture (ReasmReqds 11 to 0, "},
+		{"no after", snmpIdle, "-", unknown + "open "},
+		{"no values", "Ip: Forwarding\n", snmpIdle, unknown + "capture/snmp-before.txt: want one Ip header and one Ip value line"},
+	}
+	for _, k := range []string{"ReasmReqds", "ReasmOKs", "ReasmFails", "FragOKs", "FragFails", "FragCreates"} {
+		cases = append(cases, fragCase{"no " + k, strings.Replace(snmpIdle, " "+k+" ", " Other ", 1), snmpIdle,
+			unknown + "capture/snmp-before.txt: no " + k})
+	}
+	for _, tc := range cases {
+		dir := goodRunDir(t, plainReply)
+		for name, s := range map[string]string{"capture/snmp-before.txt": tc.before, "capture/snmp-after.txt": tc.after} {
+			if s == "-" {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			writeFile(t, dir, name, s)
+		}
+		checks := analyze(dir)
+		// The smoke checks are the same either way.
+		wantOnly(t, failed(checks))
+		i := slices.IndexFunc(checks, func(c Check) bool { return c.Name == "capture fragments" })
+		switch d := checks[i].Detail; {
+		case tc.want == "" && strings.Contains(d, caveat):
+			t.Errorf("%s: capture fragments detail %q, want no caveat", tc.name, d)
+		case !strings.Contains(d, tc.want):
+			t.Errorf("%s: capture fragments detail %q, want %q", tc.name, d, tc.want)
+		}
 	}
 }
 

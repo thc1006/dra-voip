@@ -126,6 +126,9 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	if err := r.step("find bridge "+bridge, err); err != nil {
 		return err
 	}
+	if err := r.step("record "+snmpFiles[0], r.recordSNMP(ctx, snmpFiles[0])); err != nil {
+		return err
+	}
 	capture, err := r.d.td.Start(ctx, bridge, r.dir)
 	if capture != nil {
 		r.capture = capture

@@ -66,6 +66,18 @@ func (s *session) logf(format string, args ...any) {
 	}
 }
 
+// snmpFiles hold /proc/net/snmp of the bridge's network namespace, read
+// right before the capture starts and right after it stops.
+var snmpFiles = [2]string{"capture/snmp-before.txt", "capture/snmp-after.txt"}
+
+func (s *session) recordSNMP(ctx context.Context, file string) error {
+	b, err := s.rt.RootlessNetnsSNMP(ctx)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(s.dir, file), b, 0o644)
+	}
+	return err
+}
+
 // storageOnly reports container name if only storage knows it, as after
 // a creation cut short; its label cannot be read, so down leaves it.
 func (s *session) storageOnly(ctx context.Context, name string) error {
@@ -115,6 +127,11 @@ func down(ctx context.Context, s *session) error {
 				drops = strconv.Itoa(res.KernelDrops)
 			}
 			s.logf("capture stopped: exit %d, kernel drops %s", res.ExitCode, drops)
+		}
+		if err := s.recordSNMP(ctx, snmpFiles[1]); err != nil {
+			fail(fmt.Errorf("record %s: %w", snmpFiles[1], err))
+		} else {
+			s.logf("record %s: ok", snmpFiles[1])
 		}
 	}
 	for _, n := range slices.Backward(s.containers) {

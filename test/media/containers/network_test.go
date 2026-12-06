@@ -118,3 +118,14 @@ func TestOwned(t *testing.T) {
 		t.Errorf("calls\n got %q\nwant %q", *calls, want)
 	}
 }
+
+func TestRootlessNetnsSNMP(t *testing.T) {
+	const snmp = "Ip: Forwarding ReasmReqds\nIp: 1 0\n"
+	rt, calls := seqRuntime(snmp)
+	if b, err := rt.RootlessNetnsSNMP(t.Context()); err != nil || string(b) != snmp {
+		t.Errorf("RootlessNetnsSNMP = %q, %v; want %q", b, err, snmp)
+	}
+	if want := []string{"unshare --rootless-netns cat /proc/net/snmp"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+}

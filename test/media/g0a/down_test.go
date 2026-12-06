@@ -54,7 +54,8 @@ func downHost(t *testing.T) *fake {
 		on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, fixed("r1\n", nil)).
 		on("network rm dravoip-g0a", fixed("", nil)).
 		on("ps -a --filter label=io.dravoip.run=r1", fixed("", nil)).
-		on("network ls --filter label=io.dravoip.run=r1", fixed("", nil))
+		on("network ls --filter label=io.dravoip.run=r1", fixed("", nil)).
+		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil))
 }
 
 // downSession is run r1 with relay-1 and kamailio started on dravoip-g0a.
