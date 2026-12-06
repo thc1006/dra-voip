@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -57,8 +58,18 @@ func (c Call) check(t topology.Topology) (caller, callee topology.UA, err error)
 	if caller, err = t.UA(c.Caller); err != nil {
 		return caller, callee, err
 	}
-	callee, err = t.UA(c.Callee)
-	return caller, callee, err
+	if callee, err = t.UA(c.Callee); err != nil {
+		return caller, callee, err
+	}
+	for _, u := range []topology.UA{caller, callee} {
+		if u.Tone < 0 || u.Tone >= len(tone.Frequencies) {
+			return caller, callee, fmt.Errorf("%s has no test tone %d", u.Name, u.Tone)
+		}
+	}
+	if caller.Tone == callee.Tone {
+		return caller, callee, fmt.Errorf("%s and %s play the same tone", c.Caller, c.Callee)
+	}
+	return caller, callee, nil
 }
 
 func pjsuaArgs(t topology.Topology, ua topology.UA, d time.Duration) []string {

@@ -45,9 +45,8 @@ func Analyze(dir string, t topology.Topology, c Call) []Check {
 		}
 	}
 	// Each recording must hold the tone Prepare gave the peer.
-	checks = append(checks,
-		toneCheck(dir, c.Caller, tone.Frequencies[1], tone.Frequencies[0]),
-		toneCheck(dir, c.Callee, tone.Frequencies[0], tone.Frequencies[1]))
+	caller, callee, callErr := c.check(t)
+	checks = append(checks, toneCheck(dir, c.Caller, callee, caller, callErr), toneCheck(dir, c.Callee, caller, callee, callErr))
 
 	legs, sip := CheckSIP(udps, t, c)
 	klog, logErr := os.ReadFile(filepath.Join(dir, "logs", containerName(t, "kamailio")+".log"))
@@ -163,11 +162,12 @@ func ipCounters(file string, snmp []byte) (map[string]string, error) {
 	return m, nil
 }
 
-// toneCheck checks ua's recording for want and against other.
-func toneCheck(dir, ua string, want, other float64) Check {
+// toneCheck checks ua's recording for peer's tone and against own's;
+// callErr, from Call.check, fails it.
+func toneCheck(dir, ua string, peer, own topology.UA, callErr error) Check {
 	_, s, err := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
-	if err == nil {
-		err = CheckTone(s, want, other)
+	if err = errors.Join(callErr, err); err == nil {
+		err = CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone])
 	}
 	return Check{Name: ua + " tone", Err: err}
 }

@@ -43,7 +43,8 @@ const RunIDFile = "run-id"
 // The directory must be missing or empty; of runs that find it so at once,
 // only one claims it.
 func Prepare(dir, runID string, t topology.Topology, c Call) error {
-	if _, _, err := c.check(t); err != nil {
+	caller, callee, err := c.check(t)
+	if err != nil {
 		return err
 	}
 	switch entries, err := os.ReadDir(dir); {
@@ -73,9 +74,9 @@ func Prepare(dir, runID string, t topology.Topology, c Call) error {
 	}
 	// Longer than either side of the call, so pjsua never loops it.
 	n := int((c.Duration + calleeExtra + 10*time.Second).Seconds()) * sampleRate
-	for ua, f := range map[string]float64{c.Caller: tone.Frequencies[0], c.Callee: tone.Frequencies[1]} {
-		s := tone.Sine(f, ToneAmplitude, 0, sampleRate, n)
-		if err := wav.Write(filepath.Join(dir, ua, "in/tone.wav"), sampleRate, s); err != nil {
+	for _, u := range []topology.UA{caller, callee} {
+		s := tone.Sine(tone.Frequencies[u.Tone], ToneAmplitude, 0, sampleRate, n)
+		if err := wav.Write(filepath.Join(dir, u.Name, "in/tone.wav"), sampleRate, s); err != nil {
 			return err
 		}
 	}

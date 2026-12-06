@@ -116,3 +116,14 @@ func TestCallSIPPort(t *testing.T) {
 		t.Errorf("CallerArgs with SIP port 5070: %v, want an error", err)
 	}
 }
+
+func TestCallTones(t *testing.T) {
+	// ua-b given ua-a's tone, then tones that do not exist.
+	for _, tone := range []int{0, -1, 4} {
+		g := topology.G0a()
+		g.UAs[slices.IndexFunc(g.UAs, func(u topology.UA) bool { return u.Name == "ua-b" })].Tone = tone
+		if _, err := CallerArgs(g, m01); err == nil {
+			t.Errorf("CallerArgs accepted ua-b with tone %d", tone)
+		}
+	}
+}

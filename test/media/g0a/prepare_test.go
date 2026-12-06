@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -68,18 +69,39 @@ func TestPrepareLayout(t *testing.T) {
 		ua         string
 		own, other float64
 	}{{"ua-a", 643, 1031}, {"ua-b", 1031, 643}} {
-		info, s, err := wav.Read(filepath.Join(dir, tc.ua, "in/tone.wav"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		s := wantTone(t, dir, tc.ua, tc.own, tc.other)
 		// The callee's 30 s plus 10 s, so the tone never loops.
-		if info.SampleRate != 8000 || len(s) != (30+10)*8000 {
-			t.Errorf("%s: %d Hz, %d samples", tc.ua, info.SampleRate, len(s))
-		}
-		if own, other := midMagnitude(s, tc.own), midMagnitude(s, tc.other); other*100 > own {
-			t.Errorf("%s: %v Hz at %g, %v Hz at %g", tc.ua, tc.own, own, tc.other, other)
+		if len(s) != (30+10)*8000 {
+			t.Errorf("%s: %d samples", tc.ua, len(s))
 		}
 	}
+}
+
+// wantTone reads ua's play file in dir and fails unless its middle second
+// holds own at nearly full amplitude and other under a hundredth of it.
+func wantTone(t *testing.T, dir, ua string, own, other float64) []int16 {
+	t.Helper()
+	info, s, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.SampleRate != 8000 {
+		t.Errorf("%s: %d Hz", ua, info.SampleRate)
+	}
+	// A full tone's magnitude over 8000 samples is ToneAmplitude*8000/2.
+	if o, x := midMagnitude(s, own), midMagnitude(s, other); o < 0.9*ToneAmplitude*4000 || x*100 > o {
+		t.Errorf("%s: %v Hz at %g, %v Hz at %g", ua, own, o, other, x)
+	}
+	return s
+}
+
+func TestPrepareToneByUA(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	wantTone(t, dir, "ua-c", 1523, 1987)
+	wantTone(t, dir, "ua-d", 1987, 1523)
 }
 
 func TestPrepareRefusesNonEmpty(t *testing.T) {

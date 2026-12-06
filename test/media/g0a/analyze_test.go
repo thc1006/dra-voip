@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gopacket/gopacket"
 
@@ -279,5 +280,37 @@ func TestWriteReport(t *testing.T) {
 	}
 	if strings.Contains(b.String(), "PASS") {
 		t.Error("the report says PASS")
+	}
+}
+
+func TestAnalyzeToneByUA(t *testing.T) {
+	dir := t.TempDir()
+	// ua-c recorded ua-d's 1987 Hz; ua-d, ua-c's 1523 Hz.
+	for ua, f := range map[string]float64{"ua-c": 1987, "ua-d": 1523} {
+		out := filepath.Join(dir, ua, "out")
+		if err := os.MkdirAll(out, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tone.Sine(f, ToneAmplitude, 0, 8000, 3*8000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := Call{"ua-c", "ua-d", 20 * time.Second}
+	checks := Analyze(dir, topology.G0a(), call)
+	for _, name := range []string{"ua-c tone", "ua-d tone"} {
+		switch i := slices.IndexFunc(checks, func(c Check) bool { return c.Name == name }); {
+		case i < 0:
+			t.Errorf("no %s check", name)
+		case checks[i].Err != nil:
+			t.Errorf("%s: %v", name, checks[i].Err)
+		}
+	}
+	// A call that Call.check refuses fails both.
+	g := topology.G0a()
+	g.UAs[slices.IndexFunc(g.UAs, func(u topology.UA) bool { return u.Name == "ua-d" })].Tone = 4
+	for _, c := range Analyze(dir, g, call) {
+		if strings.HasSuffix(c.Name, " tone") && c.Err == nil {
+			t.Errorf("%s passed with ua-d on tone 4", c.Name)
+		}
 	}
 }
