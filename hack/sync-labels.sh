@@ -157,7 +157,8 @@ for ((i = 0; i < count; i++)); do
   updates=$((updates + 1))
 done
 
-# Deletes come last so a failed run never leaves the repository with fewer labels.
+# Deletes come last, so a run that fails while creating or updating labels
+# deletes none.
 for key in "${cur_order[@]}"; do
   [[ -n ${wanted[$key]:-} ]] && continue
   echo "delete ${cur_name[$key]}"
