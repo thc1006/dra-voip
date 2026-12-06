@@ -19,10 +19,18 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -69,23 +77,54 @@ type Attempt struct {
 	stateDir  string
 }
 
+// HostRaw is what one read of the host state printed.
+type HostRaw struct {
+	Phase                                         string
+	Ruleset, Tables, IPRule, Table52, EtcBaseline []byte
+}
+
+// etcBaseline is host/etc-baseline.json: the SHA-256 of each file in
+// /etc/apparmor.d/libvirt and, by relative path, under /etc/libvirt/qemu.
+type etcBaseline struct {
+	AppArmor map[string]string `json:"appArmor"`
+	Qemu     map[string]string `json:"qemu"`
+}
+
 const (
 	schema       = 1
+	prereqPhase  = "before:prereq"
 	pendingName  = "pending"
 	stateName    = "state.json"
 	resourceName = "resources.json"
 )
 
-// writeData writes a file; tests replace it to fail a write.
-var writeData = (*os.File).Write
+var (
+	phaseRE = regexp.MustCompile(`^(before|after):[a-z0-9-]+$`)
+)
+
+// Tests replace these: writeData to fail a write, interrupt to stop after a
+// step as if the process had ended there.
+var (
+	writeData = (*os.File).Write
+	interrupt = func(step string) error { return nil }
+)
 
 func buildDir(stateDir, id string) string { return filepath.Join(stateDir, "builds", id) }
 
-// NewAttempt starts build buildID: its directory, state.json (pending) and
-// an empty resources.json, and only then the pointer pending.
-func NewAttempt(stateDir, buildID string) (*Attempt, error) {
+// NewAttempt starts build buildID: its directory, state.json (pending), an
+// empty resources.json and the prereq host state, and only then the
+// pointer pending. So pending always comes with the baseline teardown
+// reads.
+func NewAttempt(stateDir, buildID string, raw HostRaw) (*Attempt, error) {
 	if err := lab.CheckBuildID(buildID); err != nil {
 		return nil, err
+	}
+	if raw.Phase != prereqPhase {
+		return nil, fmt.Errorf("the first host state of a build is %s, not %q", prereqPhase, raw.Phase)
+	}
+	var etc etcBaseline
+	if err := decodeStrict(raw.EtcBaseline, &etc); err != nil || etc.AppArmor == nil || etc.Qemu == nil {
+		return nil, fmt.Errorf("etc baseline %q does not list both directories: %v", raw.EtcBaseline, err)
 	}
 	if err := os.MkdirAll(filepath.Join(stateDir, "builds"), 0o700); err != nil {
 		return nil, err
@@ -103,6 +142,12 @@ func NewAttempt(stateDir, buildID string) (*Attempt, error) {
 		err = a.writeJSON(resourceName, a.Inventory)
 	}
 	if err == nil {
+		err = a.WriteHost(raw)
+	}
+	if err == nil {
+		err = interrupt("host")
+	}
+	if err == nil {
 		err = createFile(filepath.Join(stateDir, pendingName), []byte(buildID+"\n"))
 	}
 	if err != nil {
@@ -112,6 +157,46 @@ func NewAttempt(stateDir, buildID string) (*Attempt, error) {
 }
 
 func (a *Attempt) dir() string { return buildDir(a.stateDir, a.StateFile.BuildID) }
+
+// WriteHost writes one read of the host state to host/, each output in a
+// file named for the phase, such as tables-before-prereq.txt; the /etc
+// baseline of prereq is etc-baseline.json. It never replaces a file.
+func (a *Attempt) WriteHost(raw HostRaw) error {
+	if !phaseRE.MatchString(raw.Phase) {
+		return fmt.Errorf("host state phase %q is not before:<phase> or after:<phase>", raw.Phase)
+	}
+	host := filepath.Join(a.dir(), "host")
+	if err := os.Mkdir(host, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	p := strings.Replace(raw.Phase, ":", "-", 1)
+	files := map[string][]byte{"tables-" + p + ".txt": raw.Tables, "ruleset-" + p + ".txt": raw.Ruleset,
+		"ip-rule-" + p + ".txt": raw.IPRule, "table52-" + p + ".txt": raw.Table52}
+	if raw.Phase == prereqPhase {
+		files["etc-baseline.json"] = raw.EtcBaseline
+	} else if raw.EtcBaseline != nil {
+		files["etc-"+p+".json"] = raw.EtcBaseline
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := createFile(filepath.Join(host, name), files[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// decodeStrict decodes exactly one JSON value without unknown keys.
+func decodeStrict(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("more than one JSON value")
+	}
+	return nil
+}
 
 func (a *Attempt) writeJSON(name string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")

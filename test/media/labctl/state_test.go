@@ -30,15 +30,37 @@ const (
 	otherBuild = "lab-20261207T040506Z-c3d4"
 )
 
+func prereqRaw() HostRaw {
+	return HostRaw{Phase: "before:prereq", Ruleset: []byte("table inet filter {\n}\n"), Tables: []byte("table inet filter\n"),
+		IPRule: []byte("0: from all lookup local\n"), Table52: []byte(""), EtcBaseline: []byte(`{"appArmor":{},"qemu":{}}`)}
+}
+
+// interruptAt makes the step named stop return an error, as if the process
+// ended there, and records the steps run.
+func interruptAt(t *testing.T, stop string) *[]string {
+	t.Helper()
+	var steps []string
+	old := interrupt
+	interrupt = func(step string) error {
+		steps = append(steps, step)
+		if step == stop {
+			return errors.New("interrupted at " + step)
+		}
+		return nil
+	}
+	t.Cleanup(func() { interrupt = old })
+	return &steps
+}
+
 func TestNewAttemptExclusive(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := NewAttempt(dir, testBuild); err != nil {
+	if _, err := NewAttempt(dir, testBuild, prereqRaw()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewAttempt(dir, testBuild); err == nil {
+	if _, err := NewAttempt(dir, testBuild, prereqRaw()); err == nil {
 		t.Error("a second attempt with the same build ID was made")
 	}
-	if _, err := NewAttempt(dir, otherBuild); err == nil {
+	if _, err := NewAttempt(dir, otherBuild, prereqRaw()); err == nil {
 		t.Error("a second attempt was made while one is pending")
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "pending")); err != nil || string(b) != testBuild+"\n" {
@@ -48,8 +70,50 @@ func TestNewAttemptExclusive(t *testing.T) {
 		t.Errorf("current: %v, want none", err)
 	}
 	for _, id := range []string{"", ".", "..", "a/b", "lab x"} {
-		if _, err := NewAttempt(t.TempDir(), id); err == nil {
+		if _, err := NewAttempt(t.TempDir(), id, prereqRaw()); err == nil {
 			t.Errorf("build ID %q was taken", id)
+		}
+	}
+}
+
+func TestNewAttemptHostBeforePending(t *testing.T) {
+	dir := t.TempDir()
+	raw := prereqRaw()
+	if _, err := NewAttempt(dir, testBuild, raw); err != nil {
+		t.Fatal(err)
+	}
+	host := filepath.Join(dir, "builds", testBuild, "host")
+	for name, want := range map[string][]byte{"tables-before-prereq.txt": raw.Tables, "etc-baseline.json": raw.EtcBaseline,
+		"ruleset-before-prereq.txt": raw.Ruleset, "ip-rule-before-prereq.txt": raw.IPRule, "table52-before-prereq.txt": raw.Table52} {
+		if got, err := os.ReadFile(filepath.Join(host, name)); err != nil || string(got) != string(want) {
+			t.Errorf("host/%s: %q %v, want %q", name, got, err, want)
+		}
+	}
+
+	for name, fail := range map[string]func(t *testing.T){
+		"host write fails": func(t *testing.T) { failWrites(t, "tables-before-prereq.txt") },
+		"stopped at host":  func(t *testing.T) { interruptAt(t, "host") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			fail(t)
+			if _, err := NewAttempt(dir, testBuild, raw); err == nil {
+				t.Fatal("NewAttempt did not fail")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "pending")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("pending: %v, want none", err)
+			}
+		})
+	}
+
+	for name, raw := range map[string]HostRaw{
+		"after prereq":    {Phase: "after:prereq", EtcBaseline: raw.EtcBaseline},
+		"no etc baseline": {Phase: "before:prereq"},
+		"etc {}":          {Phase: "before:prereq", EtcBaseline: []byte(`{}`)},
+		"etc unknown key": {Phase: "before:prereq", EtcBaseline: []byte(`{"appArmor":{},"qemu":{},"x":1}`)},
+	} {
+		if _, err := NewAttempt(t.TempDir(), testBuild, raw); err == nil {
+			t.Errorf("%s: NewAttempt took it", name)
 		}
 	}
 }
