@@ -44,8 +44,8 @@ type Media struct {
 	RTCPAddr netip.Addr
 }
 
-// ParseSDP reads a session description. It accepts one audio m-line and
-// IPv4 addresses only.
+// ParseSDP reads a session description. It accepts at most one audio
+// m-line, and IPv4 addresses only.
 func ParseSDP(b []byte) (SDP, error) {
 	var (
 		s           SDP

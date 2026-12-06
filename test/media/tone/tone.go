@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package tone generates the test tones and measures their leakage with the Goertzel sum.
+// Package tone generates the test tones and measures their leakage with a
+// one-frequency DFT, the value the Goertzel algorithm computes.
 package tone
 
 import (
@@ -22,7 +23,7 @@ import (
 	"math/cmplx"
 )
 
-// Frequencies are tones A to D. Each leaks little into the others' Goertzel
+// Frequencies are tones A to D. Each leaks little into the others' DFT
 // sums, and every third-order intermodulation product, folded at 4 kHz, is at
 // least 28 Hz from every tone.
 var Frequencies = [4]float64{643, 1031, 1523, 1987}
