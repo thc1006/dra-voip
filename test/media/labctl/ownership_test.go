@@ -32,6 +32,8 @@ func labHost(t *testing.T, publish bool, skip func(Resource) bool) (*fakeHost, E
 	h := newFakeHost(t)
 	h.labDomains(testBuild)
 	h.labNetworks(testBuild)
+	h.labFiles()
+	h.files[lab.SerialPath("cp")+".0"] = fakeFile{mode: 0o600}
 	e := h.env()
 	a, err := NewAttempt(e.StateDir, testBuild, prereqRaw())
 	if err != nil {
@@ -57,7 +59,7 @@ func labHost(t *testing.T, publish bool, skip func(Resource) bool) (*fakeHost, E
 }
 
 // labResources are the inventory records of what h holds, as up makes
-// them.
+// them: rotated serial logs have none of their own.
 func labResources(h *fakeHost) []Resource {
 	var r []Resource
 	for _, n := range slices.Sorted(maps.Keys(h.domains)) {
@@ -70,6 +72,14 @@ func labResources(h *fakeHost) []Resource {
 	}
 	if h.labTable != "" {
 		r = append(r, Resource{Kind: KindTable, Name: tableName, Detail: map[string]string{"sha256": sha256Hex(h.labTable)}})
+	}
+	for _, p := range slices.Sorted(maps.Keys(h.files)) {
+		switch class, rec := imageFile(lab.G0b(), p); {
+		case h.files[p].mode.IsDir():
+			r = append(r, Resource{Kind: KindDir, Name: p})
+		case rec == p:
+			r = append(r, Resource{Kind: KindFile, Name: p, Detail: map[string]string{"class": class}})
+		}
 	}
 	return r
 }
@@ -97,16 +107,26 @@ func TestClassifyOwned(t *testing.T) {
 	if len(v.Foreign)+len(v.Unknown)+len(v.Consumers) != 0 {
 		t.Fatalf("foreign %q, unknown %q, consumers %q", v.Foreign, v.Unknown, v.Consumers)
 	}
-	// 5 domains and 2 networks.
-	if len(v.Owned) != 7 {
-		t.Errorf("%d owned, want 7", len(v.Owned))
+	// 5 domains, 2 networks, 2 directories, 2 boot files, 5 disks, 5
+	// seeds, 5 serial logs and cp's rotated one.
+	if len(v.Owned) != 27 {
+		t.Errorf("%d owned, want 27", len(v.Owned))
+	}
+
+	// Without the records libvirt and install -d make for, the seven are
+	// someone else's, and so is the rotated log.
+	unrecorded := func(r Resource) bool { return r.Kind == KindDir || r.Detail["class"] == "serial-log" }
+	h, e = labHost(t, true, unrecorded)
+	v = classifyOf(t, h, e)
+	if len(v.Foreign) != 8 {
+		t.Errorf("foreign %q, want the 7 and cp-serial.log.0", v.Foreign)
 	}
 }
 
 func TestClassifyPending(t *testing.T) {
 	h, e := labHost(t, false, nil)
 	v := classifyOf(t, h, e)
-	if len(v.Owned) != 7 || len(v.Foreign)+len(v.Unknown) != 0 {
+	if len(v.Owned) != 27 || len(v.Foreign)+len(v.Unknown) != 0 {
 		t.Errorf("%d owned, foreign %q, unknown %q", len(v.Owned), v.Foreign, v.Unknown)
 	}
 }
@@ -160,7 +180,8 @@ func TestClassifyCreatedWithoutIdentity(t *testing.T) {
 
 func TestClassifyRemovedReappears(t *testing.T) {
 	_, e := labHost(t, true, nil)
-	gone := []Resource{{Kind: KindDomain, Name: "dravoip-lab-cp"}, {Kind: KindNetwork, Name: lab.MgmtNetwork}}
+	gone := []Resource{{Kind: KindDomain, Name: "dravoip-lab-cp"}, {Kind: KindNetwork, Name: lab.MgmtNetwork},
+		{Kind: KindFile, Name: lab.DiskPath("cp")}}
 	for i := range gone {
 		gone[i].Step = StepRemoved
 	}
