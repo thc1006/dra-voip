@@ -47,7 +47,8 @@ type UDP struct {
 	CaptureInterface int
 }
 
-// Stats describes what ReadUDP saw.
+// Stats describes what one read saw: a call to ReadUDP, ReadUDPHosts or
+// ReadUDPFrom, or a Follower's Read.
 type Stats struct {
 	// LinkType names the first link type seen; pcapng may mix several.
 	LinkType string
@@ -60,18 +61,19 @@ type Stats struct {
 	// IPv4 UDP or whose UDP header is malformed.
 	SkippedNonUDP int
 	// Fragments counts the IPv4 fragments seen. Those of a datagram are
-	// reassembled within one call, then decoded like a frame.
+	// reassembled, then decoded like a frame.
 	Fragments int
 	// Reassembled counts the UDP datagrams returned from fragments.
 	Reassembled int
 	// FragmentsDropped counts the fragments of datagrams that were not put
-	// together: incomplete at the end of the call, given up as the Linux
-	// receiver would (see reassembler), or with a total length under the
-	// header's. A fragment cut short counts as Truncated instead.
+	// together: incomplete at the end of the read (a Follower keeps them
+	// instead), given up as the Linux receiver would (see reassembler), or
+	// with a total length under the header's. A fragment cut short counts as
+	// Truncated instead.
 	FragmentsDropped int
 	// Truncated counts frames cut short by the snaplen, inside a header or the
-	// UDP payload, and whole frames whose IPv4 total length or UDP length
-	// claims more than was captured; they are not returned.
+	// UDP payload, and whole frames or reassembled packets whose IPv4 total
+	// length or UDP length claims more than they hold; they are not returned.
 	Truncated int
 	// IncompleteTail is set when the file ends inside a record, as a killed
 	// tcpdump leaves it. The records before it are returned; a caller must
@@ -223,8 +225,9 @@ func readRecords(pr *pcapgo.Reader, st *Stats, re *reassembler) ([]UDP, int64, e
 func readNg(r io.Reader, re *reassembler) ([]UDP, Stats, error) {
 	sections := 1
 	nr, err := pcapgo.NewNgReader(r, pcapgo.NgReaderOptions{
-		// Mixed mode hands over each packet's own link type; the default drops
-		// packets whose interface differs from the first one without a word.
+		// Mixed mode hands over each packet's own link type; the default drops,
+		// without a word, the packets of an interface whose link type differs
+		// from the first interface's.
 		WantMixedLinkType: true,
 		// Called as each section after the first begins.
 		SectionEndCallback: func([]pcapgo.NgInterface, pcapgo.NgSectionInfo) { sections++ },
@@ -354,7 +357,8 @@ func decodeIPv4(out []UDP, st *Stats, ip []byte, ihl int, at time.Time, ifindex,
 		st.SkippedNonUDP++
 		return out
 	}
-	// A zero total length is segmentation offload; the UDP length decides then.
+	// A zero total length is taken for segmentation offload; the UDP length
+	// decides then.
 	if tl := int(binary.BigEndian.Uint16(ip[2:4])); tl != 0 {
 		if tl < ihl+8 {
 			st.SkippedNonUDP++

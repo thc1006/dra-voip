@@ -112,7 +112,7 @@ func TestDirectionEmptySender(t *testing.T) {
 		zero("RelayToReceiver", d.RelayToReceiver)
 		zero("EndToEnd", d.EndToEnd)
 	})
-	// Without packets on both hops, SSRCs are not compared.
+	// Unless both ends have packets, SSRCs are not compared.
 	t.Run("receiver has SSRC 7", func(t *testing.T) {
 		s := seqRun(1, 0, t0, 100)
 		d := Direction(
@@ -168,8 +168,8 @@ func TestDirectionSenderConflictNotRewrite(t *testing.T) {
 	}
 }
 
-// A transcoding relay keeps SSRC and sequence numbers but shifts
-// timestamps.
+// The relay keeps SSRC and sequence numbers but shifts timestamps, as a
+// transcoding relay may.
 func TestDirectionRelayRewrites(t *testing.T) {
 	s := seqRun(1, 1000, t0, 100)
 	up := leg("bridge", ua, relayA, 7, s)

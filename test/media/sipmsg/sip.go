@@ -46,7 +46,8 @@ type Message struct {
 	Body        []byte
 }
 
-// compact maps RFC 3261 section 7.3.3 short names to the long ones.
+// compact maps RFC 3261 compact header names (section 7.3.3) to the long
+// ones. It leaves out e, k and s.
 var compact = map[string]string{
 	"i": "call-id", "f": "from", "t": "to", "c": "content-type",
 	"l": "content-length", "v": "via", "m": "contact",

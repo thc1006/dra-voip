@@ -514,7 +514,8 @@ func TestSLL2IfIndexPcapng(t *testing.T) {
 	}
 }
 
-// call returns the frames of a short call: SIP, then 10 RTP packets.
+// call returns the frames of a short call: the four frames of packets, then
+// 10 RTP packets.
 func call(t *testing.T) []pkt {
 	t.Helper()
 	base := time.Unix(1764806400, 0).UTC()

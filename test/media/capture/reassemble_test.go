@@ -68,8 +68,8 @@ func fragPkts(t *testing.T, lt layers.LinkType, payload []byte, mtu int, base ti
 	return out
 }
 
-// bigReply is the size of RTPengine's reply to a delete in the G0a smoke
-// call, which MTU 1500 splits into 5 fragments.
+// bigReply is a 7385-byte payload, about the size of RTPengine's reply to a
+// delete in a G0a smoke call. MTU 1500 splits it into 5 fragments.
 func bigReply() []byte {
 	b := make([]byte, 7385)
 	for i := range b {
