@@ -19,12 +19,92 @@ package g0a
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// NGRequest is an NG request Kamailio sent to a relay, as captured. At is
+// the capture time of its datagram; Bytes counts the cookie, the space and
+// the bencoded dictionary.
+type NGRequest struct {
+	At      time.Time `json:"at"`
+	Relay   string    `json:"relay"`
+	Command string    `json:"command"`
+	Bytes   int       `json:"bytes"`
+}
+
+// NGSizes holds the NG requests of a run. A retransmission is a request of
+// its own but reuses the cookie, so NGCommands counts distinct cookies.
+type NGSizes struct {
+	NGRequests []NGRequest `json:"ngRequests"`
+	NGCommands int         `json:"ngCommands"`
+	MaxBytes   int         `json:"maxBytes"`
+}
+
+// MeasureNGSizes returns every NG request from Kamailio to a relay's NG
+// port in the capture of the finished run in dir, pings included. It
+// returns none if tcpdumpFrames refuses the capture, if bridge.pcap is cut
+// or holds other than the frames tcpdump captured, or if a request does not
+// parse.
+func MeasureNGSizes(dir string, t topology.Topology) (NGSizes, error) {
+	dir = filepath.Join(dir, "capture")
+	frames, err := tcpdumpFrames(dir)
+	if err != nil {
+		return NGSizes{}, err
+	}
+	udps, st, err := capture.ReadUDP(filepath.Join(dir, "bridge.pcap"))
+	switch {
+	case err != nil:
+		return NGSizes{}, err
+	case st.IncompleteTail:
+		return NGSizes{}, errors.New("bridge.pcap ends inside a record")
+	case st.Truncated > 0:
+		return NGSizes{}, fmt.Errorf("%d frames cut short", st.Truncated)
+	case st.FragmentsDropped > 0:
+		return NGSizes{}, fmt.Errorf("%d fragments not put together", st.FragmentsDropped)
+	// A file that lost whole records at its end still reads cleanly.
+	case st.Frames != frames:
+		return NGSizes{}, fmt.Errorf("tcpdump captured %d frames, bridge.pcap holds %d", frames, st.Frames)
+	}
+
+	var s NGSizes
+	cookies := map[string]bool{}
+	for i, u := range udps {
+		r := slices.IndexFunc(t.Relays, func(r topology.Relay) bool { return u.Dst == netip.AddrPortFrom(r.IP, r.NGPort) })
+		if r < 0 || u.Src.Addr() != t.Kamailio.IP {
+			continue
+		}
+		relay := t.Relays[r].Name
+		m, err := parseNG(u.Payload)
+		if err != nil {
+			// Not err: it may quote the payload.
+			return NGSizes{}, fmt.Errorf("UDP datagram %d to %s: not an NG message", i+1, relay)
+		}
+		cmd := m.dict["command"]
+		if !utf8.ValidString(cmd) || strings.TrimSpace(cmd) == "" || strings.ContainsFunc(cmd, unicode.IsControl) {
+			return NGSizes{}, fmt.Errorf("UDP datagram %d to %s: no valid NG command", i+1, relay)
+		}
+		cookies[m.cookie] = true
+		s.NGRequests = append(s.NGRequests, NGRequest{At: u.At, Relay: relay, Command: cmd, Bytes: len(u.Payload)})
+		s.MaxBytes = max(s.MaxBytes, len(u.Payload))
+	}
+	if len(s.NGRequests) == 0 {
+		return NGSizes{}, errors.New("no NG requests from Kamailio to a relay")
+	}
+	s.NGCommands = len(cookies)
+	return s, nil
+}
 
 var (
 	tcpdumpListening = regexp.MustCompile(`^tcpdump: listening on [^[:space:],]+(,.*)?$`)

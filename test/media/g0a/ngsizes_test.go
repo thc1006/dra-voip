@@ -17,8 +17,16 @@ limitations under the License.
 package g0a
 
 import (
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 func TestTcpdumpFrames(t *testing.T) {
@@ -67,5 +75,128 @@ func TestTcpdumpFrames(t *testing.T) {
 				t.Errorf("got %d frames, %v; want an error with %q", frames, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// ngSizesRun lays out the capture directory of a run whose tcpdump
+// captured frames frames.
+func ngSizesRun(t *testing.T, frames int) (string, *pcapFile) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "capture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "capture/tcpdump.stderr", strings.ReplaceAll(tcpdumpStderr, "3 packets", fmt.Sprintf("%d packets", frames)))
+	writeFile(t, dir, "capture/tcpdump.exit", "0\n")
+	return dir, newPcapFileAt(t, filepath.Join(dir, "capture/bridge.pcap"))
+}
+
+func TestMeasureNGSizes(t *testing.T) {
+	offer := ng(ngKam, ngRelay1, "o1", ngCmd("offer"))
+	// Neither a call nor a command the smoke check knows is needed.
+	ping := ng(ngKam, ngRelay2, "p1", "d7:command4:pinge")
+	long := ng(ngKam, ngRelay2, "q1", "d7:command9:new query3:pad240:"+strings.Repeat("x", 240)+"e")
+	frags := fragments(t, long.Src, long.Dst, long.Payload, 108)
+	dir, p := ngSizesRun(t, 8+len(frags))
+	var at []time.Time
+	p.udp(ngRelay1, ngKam, []byte("not NG"))
+	p.udp(offer.Src, offer.Dst, offer.Payload)
+	at = append(at, p.at)
+	p.udp(ngKam, netip.AddrPortFrom(ngRelay2.Addr(), 20040), []byte("not an NG port"))
+	// A retransmission is a request, but not another command.
+	p.udp(offer.Src, offer.Dst, offer.Payload)
+	at = append(at, p.at)
+	p.udp(sipA, ngRelay1, []byte("not Kamailio"))
+	p.udp(ngKam, sipA, []byte("not a relay"))
+	p.ipFrame(frags[0])
+	p.udp(ping.Src, ping.Dst, ping.Payload)
+	at = append(at, p.at)
+	for _, f := range frags[1:] {
+		p.ipFrame(f)
+	}
+	at = append(at, p.at)
+	p.udp(ping.Src, ping.Dst, ping.Payload)
+	at = append(at, p.at)
+
+	got, err := MeasureNGSizes(dir, topology.G0a())
+	want := NGSizes{
+		NGRequests: []NGRequest{
+			{At: at[0].UTC(), Relay: "relay-1", Command: "offer", Bytes: len(offer.Payload)},
+			{At: at[1].UTC(), Relay: "relay-1", Command: "offer", Bytes: len(offer.Payload)},
+			{At: at[2].UTC(), Relay: "relay-2", Command: "ping", Bytes: len(ping.Payload)},
+			{At: at[3].UTC(), Relay: "relay-2", Command: "new query", Bytes: len(long.Payload)},
+			{At: at[4].UTC(), Relay: "relay-2", Command: "ping", Bytes: len(ping.Payload)},
+		},
+		NGCommands: 3,
+		MaxBytes:   len(long.Payload),
+	}
+	// == on At also checks that it is in UTC, as run.json needs.
+	if err != nil || !slices.Equal(got.NGRequests, want.NGRequests) || got.NGCommands != want.NGCommands || got.MaxBytes != want.MaxBytes {
+		t.Fatalf("got %+v, %v; want %+v", got, err, want)
+	}
+}
+
+func TestMeasureNGSizesBadRequest(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"no cookie", "d7:command4:pinge"},
+		{"no command", "secret d7:call-id7:privatee"},
+		{"nested command", "secret d7:commandli1eee"},
+		{"repeated key", "secret d7:command4:ping7:private1:a7:private1:be"},
+		{"empty command", "secret d7:command0:e"},
+		{"blank command", "secret d7:command2:  e"},
+		{"invalid UTF-8", "secret d7:command1:\xffe"},
+		{"control character", "secret d7:command2:p\ne"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, p := ngSizesRun(t, 2)
+			p.udp(ngKam, ngRelay1, []byte("p d7:command4:pinge"))
+			p.udp(ngKam, ngRelay2, []byte(tc.body))
+			got, err := MeasureNGSizes(dir, topology.G0a())
+			if err == nil || !strings.Contains(err.Error(), "UDP datagram 2 to relay-2") ||
+				strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "secret") || got.NGRequests != nil {
+				t.Errorf("got %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestMeasureNGSizesIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		add     func(*pcapFile)
+		wantErr string
+	}{
+		{"partial record", func(p *pcapFile) {
+			if _, err := p.f.Write([]byte{1, 2}); err != nil {
+				p.t.Fatal(err)
+			}
+		}, "ends inside a record"},
+		{"lost fragment", func(p *pcapFile) {
+			p.ipFrame(fragments(p.t, ngKam, ngRelay1, make([]byte, 200), 108)[0])
+		}, "1 fragments not put together"},
+		{"cut frame", func(p *pcapFile) {
+			f := fragments(p.t, ngKam, ngRelay1, make([]byte, 40), 100)[0]
+			p.ipFrame(f[:len(f)-1])
+		}, "1 frames cut short"},
+		{"lost frame", func(*pcapFile) {}, "tcpdump captured 2 frames, bridge.pcap holds 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, p := ngSizesRun(t, 2)
+			p.udp(ngKam, ngRelay1, []byte("p d7:command4:pinge"))
+			tc.add(p)
+			got, err := MeasureNGSizes(dir, topology.G0a())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || got.NGRequests != nil {
+				t.Errorf("got %+v, %v; want an error with %q", got, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestMeasureNGSizesNoRequests(t *testing.T) {
+	dir, p := ngSizesRun(t, 1)
+	p.udp(ngRelay1, ngKam, []byte("p d6:result4:ponge"))
+	got, err := MeasureNGSizes(dir, topology.G0a())
+	if err == nil || !strings.Contains(err.Error(), "no NG requests") || got.NGRequests != nil {
+		t.Errorf("got %+v, %v", got, err)
 	}
 }
