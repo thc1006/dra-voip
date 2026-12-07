@@ -32,7 +32,7 @@ fails=0 passes=0 rc=0 err=
 name=dravoip-g1-t
 export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
 export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
-export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json
+export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
 jq -n '{image: "localhost/dra-voip/kind-node:v1.37.3", imageID: "id-1", digest: "sha256:built",
   archivePath: "/a/kind-node-v1.37.3.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
 
@@ -44,6 +44,7 @@ case $1 in
   version) echo "kind $FAKE_KIND go1.26.7 linux/amd64" ;;
   get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
   create)
+    if [[ -e /proc/$$/fd/7 ]]; then echo held >"$FAKE_LOG/lock"; fi
     : >"$FAKE_STATE/network"
     printf 'container %s Up\n' "$4-control-plane" "$4-worker" >"$FAKE_STATE/containers"
     # The control plane's extraMounts path is relative to the working dir.
@@ -66,6 +67,7 @@ EOF
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/podman"
+if [[ -e /proc/$$/fd/7 ]]; then echo "podman $*" >>"$FAKE_LOG/lock"; fi
 case "$1 $2" in
   'ps -a') cat "$FAKE_STATE/containers" 2>/dev/null || true ;;
   'network exists') [[ -e $FAKE_STATE/network ]] ;;
@@ -228,6 +230,7 @@ FAKE_FAIL=create run create "$name" "$tmp/out"
 check "failed create fails" test "$rc" -ne 0
 check "failed create deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed create removes the network" test ! -e "$tmp/state/network"
+check "failed create runs nothing that holds the lock" test ! -e "$tmp/log/lock"
 
 # TERM while kind creates stops kind and deletes the cluster.
 fresh
@@ -244,6 +247,19 @@ err=$(<"$tmp/err")
 check "TERM during create exits 143" test "$rc" -eq 143
 check "TERM during create stops kind" not_alive "$(<"$tmp/log/kind.pid")"
 check "TERM during create deletes the cluster" calls kind "^delete cluster --name $name " 1
+
+# A second create of the name while one runs stops at the lock.
+fresh
+exec 9>"$tmp/dravoip-kind-$name.lock"
+flock 9
+run create "$name" "$tmp/out"
+exec 9>&-
+check "a second create fails" test "$rc" -ne 0
+check "a second create says so" has "another create of $name runs"
+check "a second create creates and deletes nothing" calls kind '^\(create\|delete\)' 0
+fresh
+run create "$name" "$tmp/out"
+check "kind and podman do not hold the lock" test ! -e "$tmp/log/lock"
 
 cluster
 run create "$name" "$tmp/out"

@@ -62,7 +62,7 @@ node_image() {
 # in_session CMD... runs CMD in a session of its own and waits for it, so
 # that stop_create can stop it with everything it started.
 in_session() {
-  setsid "$@" &
+  setsid "$@" 7>&- &
   child=$!
   wait "$child"
 }
@@ -73,7 +73,7 @@ stop_create() {
   kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
   wait "$child" || true
   echo "cluster.sh: creating $cname stopped; deleting it" >&2
-  delete "$cname" "$cdir" || true
+  delete "$cname" "$cdir" 7>&- || true
   exit "$1"
 }
 
@@ -87,13 +87,19 @@ create() { # NAME DIR
     return 1
   fi
   # A failed create deletes the cluster, so never start over one that is
-  # there: it may be another run's.
-  left=$(residue "$1")
+  # there or that another create of the name is making: it may be another
+  # run's. Nothing create runs gets a copy of the lock's descriptor.
+  exec 7>"${XDG_RUNTIME_DIR:-/tmp}/dravoip-kind-$1.lock"
+  if ! flock -n 7; then
+    echo "cluster.sh: another create of $1 runs" >&2
+    return 1
+  fi
+  left=$(residue "$1" 7>&-)
   if [[ -n $left ]]; then
     printf 'cluster.sh: %s exists; not creating it:\n%s\n' "$1" "$left" >&2
     return 1
   fi
-  node_image || return 1
+  node_image 7>&- || return 1
   # kind waits only for the control plane and returns 0 when the wait runs
   # out, so every node's Ready condition is waited for here; 300 s is what
   # K01 on kind used. record runs in a process of its own, so that errexit
@@ -110,7 +116,7 @@ create() { # NAME DIR
       wait --for=condition=Ready node --all --timeout=300s ||
     ! in_session "$self" record "$1" "$2"; then
     echo "cluster.sh: creating $1 failed; deleting it" >&2
-    delete "$1" "$2" || true
+    delete "$1" "$2" 7>&- || true
     return 1
   fi
 }
