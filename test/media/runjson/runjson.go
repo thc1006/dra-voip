@@ -153,7 +153,8 @@ type Commits struct {
 // SeedControl is something the seed decides.
 type SeedControl string
 
-// Seed is the seed of a run and what it decides.
+// Seed is the seed of a run and what it decides. Its value is at most
+// 2^53-1, so that readers that hold numbers as doubles read it exactly.
 type Seed struct {
 	Value    uint64        `json:"value"`
 	Controls []SeedControl `json:"controls,omitempty"`
@@ -551,7 +552,8 @@ type FinishedAt struct {
 }
 
 // Target is the process an injection stops, from /proc/<pid>/stat and
-// /proc/<pid>/cmdline. StartTime is in clock ticks since boot.
+// /proc/<pid>/cmdline. StartTime is in clock ticks since boot, at most
+// 2^53-1 as the seed is.
 type Target struct {
 	PID       int    `json:"pid"`
 	StartTime uint64 `json:"startTime"`

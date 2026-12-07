@@ -163,6 +163,10 @@ func (r Run) Validate() error {
 	return errors.Join(c.errs...)
 }
 
+// maxSafeInteger is 2^53-1, the largest integer that every double holds
+// together with its neighbors (RFC 7493, section 2.2).
+const maxSafeInteger = 1<<53 - 1
+
 // value checks the times, enums and formats in v and below it.
 func (c *checker) value(path string, v reflect.Value, optional bool) {
 	switch v.Kind() {
@@ -200,6 +204,10 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 				continue
 			}
 			c.value(join(path, k.String()), v.MapIndex(k), false)
+		}
+	case reflect.Uint64:
+		if v.Uint() > maxSafeInteger {
+			c.add(path, "is %d, over 2^53-1, which readers that hold numbers as doubles round", v.Uint())
 		}
 	case reflect.Float64:
 		if f := v.Float(); math.IsNaN(f) || math.IsInf(f, 0) {

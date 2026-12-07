@@ -1550,3 +1550,13 @@ func TestCompactDates(t *testing.T) {
 		{"run ID on February 30", func(r *Run) { r.RunID = "20260230T000000Z-1a2b" }, "runID", "not a date"},
 	})
 }
+
+// Readers that hold JSON numbers as doubles, such as JavaScript and jq,
+// round integers over 2^53.
+func TestIntegersFitDoubles(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"seed 2^53-1", func(r *Run) { r.Seed.Value = 1<<53 - 1 }, "", ""},
+		{"seed 2^53", func(r *Run) { r.Seed.Value = 1 << 53 }, "seed.value", "over 2^53-1"},
+		{"start time 2^64-1", func(r *Run) { r.Injections[0].Target.StartTime = math.MaxUint64 }, "injections[0].target.startTime", "over 2^53-1"},
+	})
+}

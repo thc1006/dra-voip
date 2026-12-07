@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"math"
 	"reflect"
 	"regexp/syntax"
 	"slices"
@@ -108,8 +109,10 @@ func typeSchema(t reflect.Type, defs map[string]any) any {
 		return map[string]any{"type": "boolean"}
 	case reflect.Int, reflect.Int64:
 		return map[string]any{"type": "integer"}
-	case reflect.Uint32, reflect.Uint64:
-		return map[string]any{"type": "integer", "minimum": 0.0, "maximum": float64(^uint64(0) >> (64 - t.Bits()))}
+	case reflect.Uint32:
+		return map[string]any{"type": "integer", "minimum": 0.0, "maximum": float64(math.MaxUint32)}
+	case reflect.Uint64:
+		return map[string]any{"type": "integer", "minimum": 0.0, "maximum": float64(maxSafeInteger)}
 	case reflect.Float64:
 		return map[string]any{"type": "number"}
 	}

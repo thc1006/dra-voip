@@ -112,7 +112,7 @@
     "Seed": {
       "type": "object", "additionalProperties": false, "required": ["value"],
       "properties": {
-        "value": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "value": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "controls": {"type": "array", "items": {"$ref": "#/$defs/SeedControl"}}
       }
     },
@@ -461,7 +461,7 @@
     "InjectionKind": {"enum": ["port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"]},
     "Target": {
       "type": "object", "additionalProperties": false, "required": ["pid", "startTime", "cmdline"],
-      "properties": {"pid": {"type": "integer"}, "startTime": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615, "description": "Clock ticks since boot."}, "cmdline": {"type": "string"}}
+      "properties": {"pid": {"type": "integer"}, "startTime": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Clock ticks since boot."}, "cmdline": {"type": "string"}}
     },
     "NFTCounter": {
       "type": "object", "additionalProperties": false, "required": ["before", "after"],
