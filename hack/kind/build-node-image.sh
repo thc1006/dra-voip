@@ -19,13 +19,15 @@
 # Builds the kind node image localhost/dra-voip/kind-node:v1.37.3, which kind
 # v0.33.0 does not publish, from the official server tarball after checking
 # its sha512 and sha256, on the kindest/base image pinned by digest. kind
-# builds a different image every time, so OUTPUT_DIR gets the saved image
-# and node-image.json: inputs, image ID and digest (podman only), the
-# archive's path and sha256, and the build time. CONTAINER_RUNTIME selects podman (default) or docker.
-# kind's builder runs docker, so with podman kind alone gets a docker shim
-# for podman on its PATH. kind's TMPDIR, where it extracts the tarball and
-# leaves it, is removed on exit. kind builds under a temporary tag, and the
-# image gets the tag above only after its checks; a failed build removes it.
+# builds a different image every time, so OUTPUT_DIR gets node-image.json
+# (inputs, image ID and build time) and, with podman, the image as podman
+# saves it, with its digest and the archive's path and sha256 in the
+# record. CONTAINER_RUNTIME selects podman (default) or docker; docker is
+# for CI, whose image is not kept. kind's builder runs docker, so with
+# podman kind alone gets a docker shim for podman on its PATH. kind's
+# TMPDIR, where it extracts the tarball and leaves it, is removed on exit.
+# kind builds under a temporary tag, and the image gets the tag above only
+# after its checks; a failed build removes it.
 # A rebuild leaves the image the tag pointed to before, untagged.
 
 set -o errexit -o nounset -o pipefail
@@ -71,8 +73,8 @@ main() {
     echo "usage: $0 OUTPUT_DIR" >&2
     exit 2
   fi
-  local kind tarball name digests path started t0 seconds check image_id digest='' base_id sum
-  local format=(--format docker-archive)
+  local kind tarball name digests path started t0 seconds check image_id digest base_id sum
+  local kept=()
   if [[ $runtime != podman && $runtime != docker ]]; then
     echo "build-node-image.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
     exit 2
@@ -154,21 +156,20 @@ EOF
   image_id=$("$rt" image inspect --format '{{.Id}}' "$image")
   base_id=$("$rt" image inspect --format '{{.Id}}' "$base")
   image_id=${image_id#sha256:} base_id=${base_id#sha256:}
-  # docker has no digest for a local image, and saves only one format.
+  # CI's image (docker) is only checked: not saved, and only its ID kept.
   if [[ $runtime == podman ]]; then
     digest=$("$rt" image inspect --format '{{.Digest}}' "$image")
-  else
-    format=()
+    "$rt" save --format docker-archive --output "$work/$archive" "$image"
+    sum=$(sha256sum "$work/$archive")
+    kept=(--arg digest "$digest" --arg archive "$archive" --arg archivePath "$out/$archive"
+      --arg archiveSHA256 "${sum%% *}")
   fi
-  "$rt" save "${format[@]}" --output "$work/$archive" "$image"
-  sum=$(sha256sum "$work/$archive")
   jq -n --arg kind "$kind" --arg runtime "$runtime" --arg platform linux/amd64 --arg version "$version" \
     --arg commit "$commit" --arg url "$url" --arg sha256 "$sha256" --arg sha512 "$sha512" \
     --arg base "$base" --arg baseID "$base_id" --arg image "$image" --arg imageID "$image_id" \
-    --arg digest "$digest" --arg archive "$archive" --arg archivePath "$out/$archive" \
-    --arg archiveSHA256 "${sum%% *}" --arg started "$started" --argjson seconds "$seconds" \
-    '$ARGS.named | if .digest == "" then del(.digest) else . end' >"$work/node-image.json"
-  mv "$work/$archive" "$work/node-image.json" "$out/"
+    "${kept[@]}" --arg started "$started" --argjson seconds "$seconds" '$ARGS.named' >"$work/node-image.json"
+  if [[ $runtime == podman ]]; then mv "$work/$archive" "$out/"; fi
+  mv "$work/node-image.json" "$out/"
   "$rt" rmi "$temp" >/dev/null
   temp=''
 }
