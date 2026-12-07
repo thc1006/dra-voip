@@ -82,8 +82,14 @@ case "$1 $2" in
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
       cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
-      kubectl) if [[ $6 == version ]]; then echo '{"serverVersion": {"gitVersion": "v1.37.3"}}'; else
-        echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"}}}"; fi ;;
+      kubectl)
+        case $6 in
+          version) echo '{"serverVersion": {"gitVersion": "v1.37.3"}}' ;;
+          wait) [[ $FAKE_FAIL != ready ]] ;;
+          *) echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"},
+            \"conditions\": [{\"type\": \"Ready\", \"status\": \"True\", \"lastTransitionTime\": \"t-$8\"}]}}" ;;
+        esac
+        ;;
     esac
     ;;
 esac
@@ -164,6 +170,16 @@ ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv
 check "create records the nodes' kubelets and ports" json \
   '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts, .kubeletFlags] | join(" ")] | unique | join(", ")' \
   "systemd /kubelet $ports --node-ip=x, systemd /kubelet $ports --node-ip=x --v=4"
+check "create waits for every node to be Ready" calls podman \
+  "kubectl --kubeconfig /etc/kubernetes/admin.conf wait --for=condition=Ready node --all --timeout=300s" 1
+check "create records each node's Ready condition" json \
+  '[.nodes[] | .ready.status + " " + .ready.lastTransitionTime] | join(", ")' \
+  "True t-$name-control-plane, True t-$name-worker, True t-$name-worker2"
+fresh
+FAKE_FAIL=ready run create "$name" "$tmp/out"
+check "nodes not Ready fail create" test "$rc" -ne 0
+check "nodes not Ready delete the cluster" calls kind "^delete cluster --name $name " 1
+check "nodes not Ready write no record" test ! -e "$tmp/out/cluster.json"
 fresh
 FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
 check "create records the NodePort range flag" json \

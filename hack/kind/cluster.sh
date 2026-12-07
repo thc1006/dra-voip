@@ -50,9 +50,14 @@ create() { # NAME DIR
     printf 'cluster.sh: %s exists; not creating it:\n%s\n' "$1" "$left" >&2
     return 1
   fi
-  # record runs in a process of its own, so that errexit holds in it.
+  # kind waits only for the control plane and returns 0 when the wait runs
+  # out, so every node's Ready condition is waited for here; 300 s is what
+  # K01 on kind used. record runs in a process of its own, so that errexit
+  # holds in it.
   if ! (cd "$root" && KIND_EXPERIMENTAL_PODMAN_NETWORK=$1 kind create cluster --name "$1" \
     --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s) ||
+    ! podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
+      wait --for=condition=Ready node --all --timeout=300s ||
     ! "${BASH_SOURCE[0]}" record "$1" "$2"; then
     echo "cluster.sh: creating $1 failed; deleting it" >&2
     delete "$1" "$2" || true
@@ -70,7 +75,8 @@ sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
 sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env'
 
 # record NAME DIR writes DIR/cluster.json: the versions, the NodePort range
-# and, for each node, its image, nodeInfo and what probe prints.
+# and, for each node, its image, nodeInfo, Ready condition and what probe
+# prints.
 record() {
   local node range kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
   range=$(podman exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
@@ -80,7 +86,8 @@ record() {
       --arg imageID "$(podman inspect --format '{{.Image}}' "$node")" \
       --argjson node "$("${kubectl[@]}" get node "$node" -o json)" \
       '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add +
-        {name: $name, imageID: $imageID, nodeInfo: $node.status.nodeInfo}'
+        {name: $name, imageID: $imageID, nodeInfo: $node.status.nodeInfo,
+         ready: ($node.status.conditions[] | select(.type == "Ready") | {status, lastTransitionTime})}'
   done | jq -s 'sort_by(.name)' >"$2/nodes.json"
   # Without the flag, the API server's default range applies.
   jq -n --arg kind "$(kind version)" --arg podman "$(podman version --format '{{.Client.Version}}')" \
@@ -106,6 +113,7 @@ delete() { # NAME DIR
   for try in 1 2 3 4; do
     if kind delete cluster --name "$1" --kubeconfig "$2/kubeconfig"; then break; fi
     echo "cluster.sh: deleting $1 failed, attempt $try of 4" >&2
+    # A node podman failed to stop was gone 10 s later in the runs seen.
     if ((try < 4)); then sleep 10; fi
   done
   # kind removes a node's volume after the node, so a create that failed
