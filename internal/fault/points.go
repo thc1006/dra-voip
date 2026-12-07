@@ -47,6 +47,10 @@ const (
 	WIDAfterChunkReseal        = "wid/after-chunk-reseal"
 	CreateAfterOpen            = "create/after-open"
 	CreateBeforeRename         = "create/before-rename"
+	FilesAfterTmpFsync         = "files/after-tmp-fsync"
+	// After the rename, before the directory sync that makes it durable.
+	FilesAfterRename   = "files/after-rename"
+	FilesAfterDirFsync = "files/after-dir-fsync"
 	// Before the node registers with the kubelet.
 	StartRegisterEarly = "start/register-early"
 	// After the claims directory fsync for a config directory made or removed.
@@ -83,6 +87,9 @@ var all = []string{
 	WIDAfterChunkReseal,
 	CreateAfterOpen,
 	CreateBeforeRename,
+	FilesAfterTmpFsync,
+	FilesAfterRename,
+	FilesAfterDirFsync,
 	StartRegisterEarly,
 	FilesAfterClaimsDirFsync,
 	FilesDeleteOwnAfterAbandon,

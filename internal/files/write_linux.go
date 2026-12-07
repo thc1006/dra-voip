@@ -26,6 +26,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/thc1006/dra-voip/internal/fault"
 )
 
 var randText = rand.Text
@@ -59,12 +61,21 @@ func WriteFile(dir, final, tmp string, data []byte, mode os.FileMode) (err error
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
+	if err := fault.Point(fault.FilesAfterTmpFsync); err != nil {
+		return err
+	}
 	path := filepath.Join(dir, final)
 	if err := os.Rename(name, path); err != nil {
 		return err
 	}
 	name = ""
+	if err := fault.Point(fault.FilesAfterRename); err != nil {
+		return err
+	}
 	if err := syncDir(dir); err != nil {
+		return err
+	}
+	if err := fault.Point(fault.FilesAfterDirFsync); err != nil {
 		return err
 	}
 	got, err := readNoFollow(path)
