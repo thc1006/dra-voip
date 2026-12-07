@@ -56,6 +56,7 @@ func TestRelayEpochStructure(t *testing.T) {
 		{"set id 2147483648", "spec.setID", int64(2147483648), field.ErrorTypeInvalid, ""},
 		{"no incarnation", "spec.incarnation", nil, field.ErrorTypeRequired, ""},
 		{"drain deadline 35", "spec.drain", map[string]any{"deadline": "2026-12-07T08:00:00.123456789+08:00"}, ok, "spec.drain.deadline"},
+		{"drain deadline not a time", "spec.drain", map[string]any{"deadline": "soon"}, field.ErrorTypeTypeInvalid, "spec.drain.deadline"},
 		{"drain deadline 36", "spec.drain", map[string]any{"deadline": "2026-12-07T08:00:00.123456789+08:000"}, tooLong, "spec.drain.deadline"},
 		{"phase other", "status.node.phase", "Other", field.ErrorTypeNotSupported, ""},
 		{"node status without phase", "status.node.phase", nil, field.ErrorTypeRequired, ""},
@@ -66,6 +67,7 @@ func TestRelayEpochStructure(t *testing.T) {
 		{"call id 257", "status.node.openCallIDs", []any{long(257)}, tooLong, "status.node.openCallIDs[0]"},
 		{"evidence request 32", "status.node.evidenceRequest", hex32, ok, ""},
 		{"evidence request 33", "status.node.evidenceRequest", long(33), tooLong, ""},
+		{"evidence request not hex", "status.node.evidenceRequest", long(31) + "g", field.ErrorTypeInvalid, ""},
 	})
 }
 
