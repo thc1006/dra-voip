@@ -17,14 +17,15 @@
 # Usage: hack/lab/clockprobe/resp_test.sh
 #
 # Builds resp, runs it on a UDP port of this host and checks that it drops a
-# datagram one byte short, answers a probe and a final message with its own
-# PID and the host's boot ID and t2 no later than t3, and reports the drop on
-# SIGTERM; that it reads its timer when a clock set wakes it and counts the
-# set in its next answer; that probe counts a set in its next line and in its
-# final one; and that probe refuses bad arguments. A real clock set needs
-# CAP_SYS_TIME and moves the clock of the whole host, so builds linked with
-# fake.c act as after a set, a build with -DRESP_UNIT calls count_cancel
-# directly, and the programs must arm the timer in one place, timerfd.h.
+# datagram one byte short or long, answers a probe and a final message with
+# its own PID and the host's boot ID and t2 no later than t3, and reports the
+# drops on SIGTERM; that it reads its timer when a clock set wakes it and
+# counts the set in its next answer; that probe counts a set in its next line
+# and in its final one; and that resp and probe refuse bad arguments. A real
+# clock set needs CAP_SYS_TIME and moves the clock of the whole host, so
+# builds linked with fake.c act as after a set, a build with -DRESP_UNIT
+# calls count_cancel directly, and the programs must arm the timer in one
+# place, timerfd.h.
 
 set -o errexit -o nounset -o pipefail
 
@@ -58,13 +59,13 @@ le() {
   printf '%s' "$s"
 }
 
-# msg FILE TYPE SEQ T1 LEN writes the first LEN bytes of a message to FILE,
-# so that one write sends it as one datagram.
+# msg FILE TYPE SEQ T1 LEN writes to FILE the first LEN bytes, up to 97, of a
+# message and one more zero byte, so that one write sends it as one datagram.
 msg() {
   {
     # shellcheck disable=SC2059 # the format is built from escapes
     printf "$(le 4 0x44524150)$(le 4 1)$(le 4 "$2")$(le 4 0)$(le 8 "$3")$(le 8 "$4")"
-    head -c 64 /dev/zero
+    head -c 65 /dev/zero
   } | head -c "$5" >"$1"
 }
 
@@ -145,9 +146,11 @@ grows() {
 
 start_resp "$tmp/resp"
 
-msg "$tmp/short" 1 1 100 95
-ask "$tmp/short"
-[[ ! -s $tmp/answer ]] || fail "answered a datagram one byte short"
+for len in 95 97; do
+  msg "$tmp/bad" 1 1 100 "$len"
+  ask "$tmp/bad"
+  [[ ! -s $tmp/answer ]] || fail "answered a datagram of $len bytes"
+done
 
 boot=$(tr -d -- '-\n' </proc/sys/kernel/random/boot_id)
 for type in 1 2; do
@@ -173,7 +176,7 @@ for type in 1 2; do
 done
 
 stop_resp
-grep -qxF 'resp: dropped 1 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tmp/stderr")"
+grep -qxF 'resp: dropped 2 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tmp/stderr")"
 
 # A clock set, through a seam: fake.c wraps the timerfd calls. The first read
 # of the timer after the file $FAKE_CLOCK_SET or $FAKE_CLOCK_WAKE appears
@@ -419,7 +422,13 @@ done
 [[ -n $shown ]] || fail "no run of 3 had a lost probe and a dropped answer"
 stop_resp
 
-# probe takes no argument with trailing characters or out of range.
+# resp and probe take no argument with trailing characters or out of range.
+for args in "" "9000 1" "9000x" "0" "65536"; do
+  rc=0
+  # shellcheck disable=SC2086 # one argument per word
+  timeout -k 1 5 "$tmp/resp" $args 2>/dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "resp $args: exit $rc, want 2"
+done
 cc -O2 -static -Wall -Wextra -Werror -o "$tmp/probe" "$dir/probe.c"
 for args in "127.0.0.1 9 2x" "127.0.0.1 9x 2000" "127.0.0.1 0 2000" "127.0.0.1 9 0" \
   "127.0.0.1 9 1000001" "127.0.0.1 9 9223372036854775807" "127.0.0.1x 9 2000"; do
