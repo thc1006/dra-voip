@@ -823,6 +823,17 @@ func (c *checker) processes(r *Run) {
 	for i, p := range r.Relays {
 		host(join(index("relays", i), "host"), p.Host)
 	}
+	// Every G0 call goes through a relay that Kamailio drives over NG.
+	if r.g0() && r.Events.Calls > 0 && !r.failed("run") {
+		for _, f := range []struct {
+			name string
+			n    int
+		}{{"relays", len(r.Relays)}, {"ngRequests", len(r.NGRequests)}} {
+			if f.n == 0 {
+				c.add(f.name, "is required for a G0 run with calls")
+			}
+		}
+	}
 	relays := map[Name]bool{}
 	for i, p := range r.Relays {
 		if dup(relays, p.Name) {
@@ -1183,7 +1194,7 @@ func (c *checker) directions(r *Run) {
 		callID   string
 		from, to Name
 	}
-	seen := map[key]bool{}
+	seen, all := map[key]bool{}, setOf(r.Directions, func(d Direction) key { return key{d.CallID, d.From, d.To} })
 	for i, d := range r.Directions {
 		p := index("directions", i)
 		if dup(seen, key{d.CallID, d.From, d.To}) {
@@ -1202,6 +1213,10 @@ func (c *checker) directions(r *Run) {
 		}
 		if d.From == d.To {
 			c.add(join(p, "to"), "is from too")
+		}
+		// A call carries RTP both ways.
+		if d.From != d.To && !all[key{d.CallID, d.To, d.From}] {
+			c.add(p, "%s to %s is listed, but not %s to %s", d.From, d.To, d.To, d.From)
 		}
 		c.loss(join(p, "loss.senderToRelay"), d.Loss.SenderToRelay)
 		c.loss(join(p, "loss.relayToReceiver"), d.Loss.RelayToReceiver)

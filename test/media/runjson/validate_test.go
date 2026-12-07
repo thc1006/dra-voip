@@ -1625,3 +1625,19 @@ func TestNGCommands(t *testing.T) {
 		{"no requests", func(r *Run) { r.NGRequests = nil }, "events.ngCommands", "but ngRequests has 0"},
 	})
 }
+
+func TestG0Calls(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"one direction", func(r *Run) { r.Directions = r.Directions[:1] }, "directions[0]", "is listed, but not ua-b to ua-a"},
+		{"no relays", func(r *Run) {
+			r.Relays, r.Resolved.RelayPorts, r.NGRequests, r.Events.NGCommands = nil, nil, nil, 0
+		}, "relays", "is required for a G0 run with calls"},
+		{"no NG requests", func(r *Run) { r.NGRequests, r.Events.NGCommands = nil, 0 }, "ngRequests", "is required for a G0 run with calls"},
+	})
+	checkChanges(t, "g0a-smoke", []change{
+		{"run check failed", func(r *Run) {
+			r.Smoke[0].OK, r.Smoke[0].Error = false, "exit 1"
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "", ""},
+	})
+}
