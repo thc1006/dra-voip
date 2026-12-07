@@ -19,7 +19,9 @@ package clock_test
 import (
 	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
 )
@@ -115,5 +117,30 @@ func TestFeasibleMatchesBrute(t *testing.T) {
 	}
 	if fit < 100 || fit > 900 {
 		t.Errorf("%d of 1000 sets fit; the test needs both kinds", fit)
+	}
+}
+
+// TestFeasibleLarge checks 900,000 probes, 30 min at 2 ms, within 2 s of
+// the thread's CPU time, or 20 s under the race detector, which slows it
+// about eight times; make test always uses it, so CI checks the 20 s.
+// Checking every pair would take hours.
+func TestFeasibleLarge(t *testing.T) {
+	if testing.Short() {
+		t.Skip("900,000 probes")
+	}
+	threadCPU(t) // skips here off Linux, before the probes are built
+	rng := rand.New(rand.NewPCG(55, 56))
+	s := sim{theta: 0.3e6, rate: 1 + 1e-6, out: 0.2e6, back: 0.3e6, proc: 50e3}
+	probes := s.run(rng, 900_000)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	start := threadCPU(t)
+	ok, i, j := clock.Feasible(probes, r)
+	limit := 2 * time.Second
+	if raceEnabled {
+		limit *= 10
+	}
+	if took := threadCPU(t) - start; !ok || took > limit {
+		t.Errorf("got %v, %d, %d in %v of CPU time; want true within %v", ok, i, j, took, limit)
 	}
 }
