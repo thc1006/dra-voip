@@ -142,7 +142,7 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	capture, err := r.d.td.Start(ctx, bridge, r.dir)
 	if capture != nil {
 		// Start returns as tcpdump says it is listening.
-		r.capture, cr.Start = capture, r.d.now()
+		r.capture, cr.Start, cr.Argv = capture, r.d.now(), capture.cmd.Args
 	}
 	if err := r.step("start capture", err); err != nil {
 		return err

@@ -52,11 +52,12 @@ type Container struct {
 }
 
 // CaptureRecord is when tcpdump listened, was signaled and ended, and how,
-// and the versions of tcpdump and libpcap.
+// the versions of tcpdump and libpcap, and the capture's argv.
 type CaptureRecord struct {
 	Start, SignalAt, End time.Time
 	Stop                 StopResult
 	Tcpdump, Libpcap     string
+	Argv                 []string
 }
 
 // utc drops t's zone and monotonic reading.

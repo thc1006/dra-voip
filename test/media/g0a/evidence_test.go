@@ -20,11 +20,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -166,5 +169,68 @@ func TestRecFileMatchesPoller(t *testing.T) {
 	}
 	if !slices.Contains(strings.Split(string(b), "\n"), "ENV WAVPOLL_FILE="+RecFile) {
 		t.Errorf("images/pjsua/Containerfile does not set WAVPOLL_FILE to %s", RecFile)
+	}
+}
+
+// captureSession is testSession with the capture of evidenceRunDir.
+func captureSession() Session {
+	s := testSession()
+	t0 := time.Unix(1764806400, 0).UTC() // newPcapFileAt's first packet is 20 ms later
+	s.Setup.Capture = CaptureRecord{Start: t0, SignalAt: t0.Add(30 * time.Second), End: t0.Add(31 * time.Second),
+		Stop: StopResult{DropsKnown: true, Signaled: true}, Tcpdump: "4.99.5", Libpcap: "1.10.5",
+		Argv: DefaultTcpdump().Command("podman4").Args}
+	return s
+}
+
+func TestCaptureRecord(t *testing.T) {
+	dir := evidenceRunDir(t)
+	writeFile(t, dir, promiscFile, "2025-12-04T00:00:00Z on\n2025-12-04T00:00:01Z error: exit status 1\n2025-12-04T00:00:02Z off\n")
+	s := captureSession()
+	r := evidence(t, dir, s)
+	if len(r.Captures) != 1 {
+		t.Fatalf("captures %+v, want one", r.Captures)
+	}
+	c := r.Captures[0]
+	last, _, err := capture.LastRecordTime(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := s.Setup.Capture
+	t0 := time.Unix(1764806400, 0).UTC()
+	want := runjson.Capture{ID: "bridge", Host: "g0a-host", Netns: "rootless-netns", Interface: "podman4", LinkType: "EN10MB",
+		Tcpdump: "4.99.5", Libpcap: "1.10.5", Snaplen: 262144, ImmediateMode: true, Start: cs.Start, End: cs.End, Stderr: tcpdumpStderr,
+		Stop: runjson.CaptureStop{Signal: "SIGINT", At: &cs.SignalAt}, LastPacketAt: &last, TailComplete: true, StatsPrinted: true,
+		KernelDrops: new(0), Promisc: []runjson.PromiscSample{{At: t0, On: true}, {At: t0.Add(2 * time.Second)}},
+		PCAP: "bridge-pcap", StderrFile: "bridge-stderr"}
+	if !reflect.DeepEqual(c, want) {
+		t.Errorf("capture\n%+v\nwant\n%+v", c, want)
+	}
+
+	// A drop count without the statistics is not recorded.
+	writeFile(t, dir, "capture/tcpdump.stderr", "pid 42\ntcpdump: listening on podman4\n2 packets dropped by interface\n")
+	if c := evidence(t, dir, s).Captures[0]; c.StatsPrinted || c.KernelDrops != nil || c.DroppedByInterface != nil {
+		t.Errorf("capture without statistics %+v", c)
+	}
+
+	// A count of interface drops, no --immediate-mode, not signaled, on
+	// docker.
+	writeFile(t, dir, "capture/tcpdump.stderr", "pid 42\ntcpdump: listening on podman4\n"+
+		"3 packets captured\n5 packets received by filter\n0 packets dropped by kernel\n2 packets dropped by interface\n")
+	s.Setup.Capture.SignalAt, s.Setup.Capture.Argv = time.Time{}, []string{"tcpdump", "-i", "podman4", "-w", "-"}
+	rt, _ := dockerHost(nil)
+	r, err = Evidence(EvidenceInput{Dir: dir, Topology: topology.G0a(), Call: m01, Session: s, Runtime: rt})
+	if err != nil || len(r.Captures) != 1 {
+		t.Fatalf("Evidence = %+v, %v", r.Captures, err)
+	}
+	c = r.Captures[0]
+	if c.KernelDrops == nil || *c.KernelDrops != 0 || c.DroppedByInterface == nil || *c.DroppedByInterface != 2 || c.ImmediateMode ||
+		c.Stop.Signal != "none" || c.Stop.At != nil || c.Netns != "host" {
+		t.Errorf("capture %+v", c)
+	}
+
+	// Without a promisc reading, no valid record can be made.
+	writeFile(t, dir, promiscFile, "2025-12-04T00:00:00Z error: exit status 1\n")
+	if r := evidence(t, dir, s); len(r.Captures) > 0 {
+		t.Errorf("captures %+v with no promisc reading", r.Captures)
 	}
 }

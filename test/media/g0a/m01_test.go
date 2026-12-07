@@ -310,7 +310,8 @@ func TestRunM01Session(t *testing.T) {
 	if cp.SignalAt.Before(s.Call.End.Add(time.Second)) {
 		t.Errorf("capture signaled at %v, before a second after the call ended at %v", cp.SignalAt, s.Call.End)
 	}
-	if cp.Stop.ExitCode != 0 || !cp.Stop.DropsKnown || !cp.Stop.Signaled || cp.Tcpdump != "4.99.5" || cp.Libpcap != "1.10.5" {
+	if cp.Stop.ExitCode != 0 || !cp.Stop.DropsKnown || !cp.Stop.Signaled || cp.Tcpdump != "4.99.5" || cp.Libpcap != "1.10.5" ||
+		len(cp.Argv) == 0 || cp.Argv[0] != "sh" {
 		t.Errorf("capture %+v", cp)
 	}
 	// Read when the capture starts and once more before it stops.

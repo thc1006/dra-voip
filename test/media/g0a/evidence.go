@@ -25,20 +25,26 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // EvidenceInput is what Evidence reads: the run directory Dir of call c on
-// Topology and the Session of its run.
+// Topology, the Session of its run and the Runtime it ran on.
 type EvidenceInput struct {
 	Dir      string
 	Topology topology.Topology
 	Call     Call
 	Session  Session
+	Runtime  *containers.Runtime
 }
 
 // Evidence returns the run.json record of a G0a run.
@@ -77,11 +83,87 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 				Image: runjson.ImageID(c.Image), Argv: c.Argv})
 		}
 	}
+	if c := captureRecord(in); c != nil {
+		r.Captures = []runjson.Capture{*c}
+	}
 	return r, nil
 }
 
 // hostRole names the machine the run ran on by its role.
 func hostRole() string { return "g0a-host" }
+
+var (
+	tcpdumpCaptured    = regexp.MustCompile(`(?m)^[0-9]+ packets? captured$`)
+	tcpdumpByInterface = regexp.MustCompile(`(?m)^([0-9]+) packets? dropped by interface$`)
+	tcpdumpLinkType    = regexp.MustCompile(`link-type (\S+)`)
+)
+
+// captureRecord returns the record of the bridge capture, or nil if the
+// run left too little for a valid one: no capture, stderr or promisc
+// reading.
+func captureRecord(in EvidenceInput) *runjson.Capture {
+	cr := in.Session.Setup.Capture
+	pcap := filepath.Join(in.Dir, "capture/bridge.pcap")
+	stderr, err := os.ReadFile(filepath.Join(in.Dir, "capture/tcpdump.stderr"))
+	_, st, rerr := capture.ReadUDP(pcap)
+	promisc := promiscSamples(filepath.Join(in.Dir, promiscFile))
+	if cr.Start.IsZero() || err != nil || rerr != nil || len(promisc) == 0 {
+		return nil
+	}
+	c := &runjson.Capture{ID: "bridge", Host: runjson.Name(hostRole()), Netns: "rootless-netns", Interface: in.Session.Setup.Bridge,
+		Tcpdump: cr.Tcpdump, Libpcap: cr.Libpcap, Snaplen: int(st.Snaplen),
+		Start: cr.Start, End: cr.End, Stderr: string(stderr), Stop: runjson.CaptureStop{Signal: "none", ExitCode: -1},
+		TailComplete: !st.IncompleteTail, StatsPrinted: tcpdumpCaptured.Match(stderr), Promisc: promisc,
+		PCAP: "bridge-pcap", StderrFile: "bridge-stderr"}
+	// libpcap's name, as run.json wants; st.LinkType is gopacket's.
+	if m := tcpdumpLinkType.FindSubmatch(stderr); m != nil {
+		c.LinkType = runjson.LinkType(m[1])
+	}
+	if in.Runtime != nil && in.Runtime.Name == "docker" {
+		c.Netns = "host"
+	}
+	for _, a := range cr.Argv {
+		c.ImmediateMode = c.ImmediateMode || slices.Contains(strings.Fields(a), "--immediate-mode")
+	}
+	if !cr.SignalAt.IsZero() {
+		c.Stop.Signal, c.Stop.At = "SIGINT", &cr.SignalAt
+	}
+	// down writes it once tcpdump has exited.
+	if b, err := os.ReadFile(filepath.Join(in.Dir, "capture/tcpdump.exit")); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			c.Stop.ExitCode = n
+		}
+	}
+	// The drop counts are part of the statistics tcpdump printed.
+	if m := kernelDrops.FindSubmatch(stderr); m != nil && c.StatsPrinted {
+		n, _ := strconv.Atoi(string(m[1]))
+		c.KernelDrops = &n
+	}
+	// tcpdump prints this count only when it is not 0, so null here is 0.
+	if m := tcpdumpByInterface.FindSubmatch(stderr); m != nil && c.StatsPrinted {
+		n, _ := strconv.Atoi(string(m[1]))
+		c.DroppedByInterface = &n
+	}
+	if at, ok, err := capture.LastRecordTime(pcap); err == nil && ok {
+		at = utc(at)
+		c.LastPacketAt = &at
+	}
+	return c
+}
+
+// promiscSamples reads the on and off lines of a promisc file.
+func promiscSamples(name string) []runjson.PromiscSample {
+	b, _ := os.ReadFile(name)
+	var out []runjson.PromiscSample
+	for l := range strings.Lines(string(b)) {
+		at, v, _ := strings.Cut(strings.TrimSpace(l), " ")
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err == nil && (v == "on" || v == "off") {
+			out = append(out, runjson.PromiscSample{At: utc(t), On: v == "on"})
+		}
+	}
+	return out
+}
 
 // RecFile is where pjsua records, which the image's wavpoll watches.
 const RecFile = "/run/pjsua/rec.wav"
