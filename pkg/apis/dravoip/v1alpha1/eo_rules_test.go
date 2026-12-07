@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -52,6 +53,17 @@ func ruleFailed(errs field.ErrorList, msg string) bool {
 	return false
 }
 
+// noRuleErrors fails t if a rule could not be evaluated, as when it reads a
+// field the object leaves out: the API server refuses such a write.
+func noRuleErrors(t *testing.T, errs field.ErrorList) {
+	t.Helper()
+	for _, e := range errs {
+		if strings.Contains(e.Detail, "evaluating rule") || strings.Contains(e.Detail, "for rule:") {
+			t.Errorf("rule not evaluated: %v", e)
+		}
+	}
+}
+
 type ruleCase[T any] struct {
 	name string
 	old  func(*T) // nil: a create
@@ -77,9 +89,11 @@ func runRules[T any](t *testing.T, file string, base func() T, cases []ruleCase[
 				c.old(&n)
 			}
 			c.obj(&n)
-			if errs := validate(t, file, toMap(t, &n), old); ruleFailed(errs, c.msg) != c.fail {
+			errs := validate(t, file, toMap(t, &n), old)
+			if ruleFailed(errs, c.msg) != c.fail {
 				t.Errorf("rule %q failed: want %v, got %v", c.msg, c.fail, errs)
 			}
+			noRuleErrors(t, errs)
 		})
 	}
 }
@@ -220,5 +234,15 @@ func TestEOOwnersAppendAfterRoundTrip(t *testing.T) {
 		if errs := validate(t, eoCRD, obj, nil); !errorAt(errs, field.ErrorTypeInvalid, index.ReplaceAllString(path, "[$1]")) {
 			t.Errorf("%s %v accepted: %v", path, empty, errs)
 		}
+	}
+}
+
+// TestEOCreateWithoutStatus creates a record as enroll does, without a
+// status, so every rule that reads the status must allow it to be absent.
+func TestEOCreateWithoutStatus(t *testing.T) {
+	l := lab()
+	l.Status = EndpointOwnershipStatus{}
+	if errs := validate(t, eoCRD, toMap(t, &l), nil); len(errs) > 0 {
+		t.Errorf("create without status: %v", errs)
 	}
 }
