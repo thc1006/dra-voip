@@ -22,6 +22,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -95,16 +97,47 @@ func Up(ctx context.Context, e Env, o UpOptions) (lab.BuildRecord, error) {
 		return rec, err
 	}
 	rec.BuildID, rec.HostStates = id, []lab.HostState{hs}
+	rec.EtcBaseline.Files, rec.EtcBaseline.SHA256 = etcFiles(raw.EtcBaseline), hexSHA256(raw.EtcBaseline)
 	rec.Phases = append(rec.Phases, phaseOf("prereq", start, e.Now(), nil))
 	u := &upRun{e: e, o: o, a: a, rec: rec}
 	for _, p := range upPhases {
 		if err := u.phase(ctx, p); err != nil {
-			u.rec.End = e.Now().UTC()
-			return u.rec, errors.Join(fmt.Errorf("lab up: %s: %w", p.name, err), a.Fail(p.name, err))
+			err = fmt.Errorf("lab up: %s: %w", p.name, err)
+			return u.rec, errors.Join(err, a.Fail(p.name, err), u.writeRecord())
 		}
 	}
-	u.rec.End = e.Now().UTC()
+	if err := u.writeRecord(); err != nil {
+		return u.rec, errors.Join(err, a.Fail("record", err))
+	}
 	return u.rec, a.Publish()
+}
+
+// etcFiles counts the files of an /etc baseline.
+func etcFiles(b []byte) int {
+	var etc etcBaseline
+	if decodeStrict(b, &etc) != nil {
+		return 0
+	}
+	return len(etc.AppArmor) + len(etc.Qemu)
+}
+
+// writeRecord writes build.json and its copy in the evidence directory,
+// byte for byte the same.
+func (u *upRun) writeRecord() error {
+	u.rec.End = u.e.Now().UTC()
+	p := filepath.Join(u.a.dir(), "build.json")
+	if err := lab.WriteRecord(p, u.rec); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	ev := filepath.Join(u.e.EvidenceDir, "lab-build", u.rec.BuildID)
+	if err := os.MkdirAll(ev, 0o700); err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(ev, "build.json"), b)
 }
 
 // phase runs p between two reads of the host state.

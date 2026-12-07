@@ -78,6 +78,7 @@ func newHostReads(t *testing.T, h *fakeHost) (fstest.MapFS, map[string]fakeMount
 	h.out["lsmod"] = "Module                  Size  Used by\nbr_netfilter           36864  0\n"
 	h.out[virshKey("version")] = virshVersion
 	h.out["apt-mark showhold"] = "kubeadm\nkubectl\nkubelet\n"
+	h.iptables = "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n"
 	h.appArmor["TEMPLATE.qemu"] = "profile template\n"
 	h.qemu["networks/default.xml"] = "f <network/>"
 	h.out["chronyc -c sources"] = "^,-,192.0.2.7,2,10,377,220,0.00001,0.00004,0.03\n^,*,198.51.100.4,2,10,377,220,0.00001,0.00004,0.03\n"

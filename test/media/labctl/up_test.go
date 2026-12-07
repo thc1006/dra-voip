@@ -175,3 +175,142 @@ func TestUpNeedsCommit(t *testing.T) {
 		t.Errorf("up with a short commit: %v, %d calls", err, len(h.calls))
 	}
 }
+
+// keyPhase writes a private key into the build, as the seeds phase does.
+var keyPhase = upPhase{"seeds", func(_ context.Context, u *upRun) error {
+	p := filepath.Join(u.a.dir(), "ssh", "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte("key of "+u.rec.BuildID), 0o600)
+}}
+
+func TestUpPublishesCurrentLast(t *testing.T) {
+	ok := func(context.Context, *upRun) error { return nil }
+	names := []string{"boot-files", "disks", "seeds", "networks"}
+	for i, failing := range names {
+		t.Run(failing, func(t *testing.T) {
+			h := newFakeHost(t)
+			newHostReads(t, h)
+			e := upEnv(h)
+			var phases []upPhase
+			for j, n := range names {
+				run := ok
+				if j == i {
+					run = func(context.Context, *upRun) error { return errors.New("failed at " + n) }
+				}
+				phases = append(phases, upPhase{n, run})
+			}
+			forUp(t, phases...)
+			if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil {
+				t.Fatal("no error")
+			}
+			s := load(t, e.StateDir)
+			if s.Current != nil || buildOf(s.Pending) != testBuild+"/failed" || s.Pending.StateFile.Phase != failing {
+				t.Errorf("current %s, pending %s", buildOf(s.Current), buildOf(s.Pending))
+			}
+			if b, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "build.json")); err != nil || !strings.Contains(string(b), "failed at "+failing) {
+				t.Errorf("build.json %s %v", b, err)
+			}
+		})
+	}
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	forUp(t, upPhase{"boot-files", ok}, keyPhase)
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := load(t, e.StateDir); buildOf(s.Current) != testBuild+"/ready" || s.Pending != nil {
+		t.Errorf("current %s, pending %s", buildOf(s.Current), buildOf(s.Pending))
+	}
+	rec, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "build.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev, err := os.ReadFile(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "build.json")); err != nil || string(ev) != string(rec) {
+		t.Errorf("evidence copy differs: %v", err)
+	}
+	if !strings.Contains(string(rec), `"hostRole": "lab-host"`) || strings.Contains(string(rec), e.StateDir) {
+		t.Errorf("build.json %s", rec)
+	}
+}
+
+func TestUpCrashAroundPublish(t *testing.T) {
+	for _, stop := range []string{"state", "current", "pending"} {
+		t.Run(stop, func(t *testing.T) {
+			h := newFakeHost(t)
+			newHostReads(t, h)
+			e := upEnv(h)
+			forUp(t, keyPhase)
+			interruptAt(t, stop)
+			_, _ = Up(context.Background(), e, UpOptions{VMUser: "dravoip"})
+			if s := load(t, e.StateDir); s.Current == nil && s.Pending == nil {
+				t.Error("a build with resources and neither current nor pending")
+			}
+		})
+	}
+	// Stopped after host/, before pending: a directory without a pointer,
+	// which is no build, and up runs again.
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	forUp(t, keyPhase)
+	stopped := interruptAt(t, "host")
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil || len(*stopped) != 1 {
+		t.Fatalf("up stopped at host: %v", err)
+	}
+	if s := load(t, e.StateDir); s.Current != nil || s.Pending != nil {
+		t.Error("a pointer after stopping before pending")
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed the host: %q", c)
+	}
+	interruptAt(t, "")
+	newBuildID = func(time.Time) (string, error) { return otherBuild, nil }
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err != nil {
+		t.Errorf("up after a stop before pending: %v", err)
+	}
+	// Stopped right after pending: down in a new process finds the
+	// baseline and cleans up.
+	h = newFakeHost(t)
+	newHostReads(t, h)
+	e = upEnv(h)
+	_, raw, err := prereq(context.Background(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAttempt(e.StateDir, testBuild, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Down(context.Background(), e, DownOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if s := load(t, e.StateDir); s.Pending != nil || s.Current != nil {
+		t.Errorf("a pointer after down: %s %s", buildOf(s.Pending), buildOf(s.Current))
+	}
+}
+
+func TestUpSecondRunRefused(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	forUp(t, keyPhase)
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, e.StateDir)
+	newBuildID = func(time.Time) (string, error) { return otherBuild, nil }
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil || !strings.Contains(err.Error(), "not-clean") {
+		t.Errorf("second up: %v", err)
+	}
+	if after := tree(t, e.StateDir); !maps.Equal(before, after) {
+		t.Error("the second up changed the state directory")
+	}
+	if _, err := Down(context.Background(), e, DownOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "builds", testBuild, "ssh")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the first build's keys are left: %v", err)
+	}
+}
