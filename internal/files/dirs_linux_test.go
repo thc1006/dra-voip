@@ -17,8 +17,10 @@ limitations under the License.
 package files
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 )
@@ -63,10 +65,47 @@ func TestMakeJournalDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Lstat(dir); err != nil || dir != filepath.Join(journal, testUID) || fi.Mode() != os.ModeDir|0o700 {
-		t.Errorf("made %s mode %v (%v), want %s mode drwx------", dir, fi.Mode(), err, filepath.Join(journal, testUID))
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != filepath.Join(journal, testUID) || fi.Mode() != os.ModeDir|0o700 {
+		t.Errorf("made %s mode %v, want %s mode drwx------", dir, fi.Mode(), filepath.Join(journal, testUID))
 	}
 	if _, err := MakeJournalDir(journal, testUID, os.Getuid()); err != nil {
 		t.Errorf("second call: %v", err)
+	}
+}
+
+// The parent is synced once the new directory is in it, and the journal
+// directory goes to the relay's user.
+func TestConfigDirCreateFsyncsClaims(t *testing.T) {
+	var calls []string
+	oldSync, oldChown := syncDir, lchown
+	syncDir = func(dir string) error {
+		_, err := os.Lstat(filepath.Join(dir, testUID))
+		calls = append(calls, fmt.Sprintf("sync %s (%v)", filepath.Base(dir), err))
+		return nil
+	}
+	lchown = func(path string, uid, gid int) error {
+		calls = append(calls, fmt.Sprintf("chown %s %d:%d", filepath.Base(path), uid, gid))
+		return nil
+	}
+	t.Cleanup(func() { syncDir, lchown = oldSync, oldChown })
+	root := t.TempDir()
+	for _, d := range []string{"claims", "journal"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := MakeConfigDir(filepath.Join(root, "claims"), testUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MakeJournalDir(filepath.Join(root, "journal"), testUID, 10001); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sync claims (<nil>)", "sync journal (<nil>)", "chown " + testUID + " 10001:10001"}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls %q, want %q", calls, want)
 	}
 }

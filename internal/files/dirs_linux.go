@@ -42,8 +42,10 @@ func MakeJournalDir(journal, uid string, owner int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return dir, os.Lchown(dir, owner, owner)
+	return dir, lchown(dir, owner, owner)
 }
+
+var lchown = os.Lchown
 
 // makeDir never makes a directory again: a running relay has it mounted.
 func makeDir(parent, uid string, mode os.FileMode) (string, error) {

@@ -139,7 +139,7 @@ func TestWriteFileReadBackMismatch(t *testing.T) {
 	}
 }
 
-func TestConfigDirFsyncsClaims(t *testing.T) {
+func TestConfigDirFaultKeepsDir(t *testing.T) {
 	claims := t.TempDir()
 	// The point comes after the sync; an error there leaves the directory.
 	faults(t, `[{"point":"`+fault.FilesAfterClaimsDirFsync+`","action":"error","count":1,"errno":5}]`)

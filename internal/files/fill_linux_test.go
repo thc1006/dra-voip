@@ -141,7 +141,7 @@ func TestNoAPICallUnderPerUIDLock(t *testing.T) {
 	}
 }
 
-func TestPerUIDWaitLimitRetryable(t *testing.T) {
+func TestPerUIDWaitLimit(t *testing.T) {
 	f := newFillTest(t)
 	_, release, err := locks.Acquire(context.Background(), locks.PerUID, f.deps.UIDLock, 0)
 	if err != nil {

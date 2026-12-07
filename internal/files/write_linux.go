@@ -103,7 +103,7 @@ func RemoveFile(dir, name string) error {
 	return syncDir(dir)
 }
 
-func syncDir(dir string) error {
+var syncDir = func(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return err
