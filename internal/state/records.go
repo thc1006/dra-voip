@@ -257,5 +257,5 @@ func verifyRecord(tx *bolt.Tx, rec [][]byte) error {
 			return &ValueError{Corrupt, append(rec, []byte(name)), fmt.Sprintf("%d keys, gen counts %d", n, *g.Counts.of(name))}
 		}
 	}
-	return nil
+	return verifyWID(tx, rec, g)
 }

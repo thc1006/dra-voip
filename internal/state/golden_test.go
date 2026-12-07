@@ -68,6 +68,11 @@ func scenario(tx *bolt.Tx) error {
 			return err
 		}
 	}
+	for s := range uint64(2) {
+		if err := l.AppendWriteID(testRecord, writeID(s)); err != nil {
+			return err
+		}
+	}
 	if err := l.CreateRecord("lab.10.77.0.12", Gen{Incarnation: 2, LocalGen: 1}); err != nil {
 		return err
 	}

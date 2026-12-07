@@ -41,6 +41,7 @@ const (
 	SyncAfterCAS               = "sync/after-cas"
 	HeartbeatAfterCAS          = "heartbeat/after-cas"
 	ReconcileRow5Files         = "reconcile/row5-files"
+	WIDAfterChunkReseal        = "wid/after-chunk-reseal"
 )
 
 // all lists every point, so that faults.json cannot name one that is not
@@ -65,4 +66,5 @@ var all = []string{
 	SyncAfterCAS,
 	HeartbeatAfterCAS,
 	ReconcileRow5Files,
+	WIDAfterChunkReseal,
 }
