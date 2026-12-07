@@ -233,3 +233,42 @@ func TestUpRecordsHostStateAroundEachPhase(t *testing.T) {
 		t.Errorf("host states %q", got)
 	}
 }
+
+func TestUpDomainSerialLogMissing(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	tl := newTools(h)
+	tl.noSerial = map[string]bool{"worker-a": true}
+	e.Exec = tl.exec
+	forUp(t, bootRecord(h), upPhase{"domains", domains})
+	_, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"})
+	if err == nil || !strings.Contains(err.Error(), "serial log of dravoip-lab-worker-a") {
+		t.Errorf("up: %v", err)
+	}
+	if r, _ := recordOf(load(t, e.StateDir).Pending, KindFile, lab.SerialPath("worker-a")); r.Step != StepIntent {
+		t.Errorf("serial log recorded %+v", r)
+	}
+}
+
+func TestUpDomainSeedLoosened(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	tl := newTools(h)
+	tl.afterStart = map[string]fs.FileMode{lab.SeedPath("worker-b"): 0o644}
+	e.Exec = tl.exec
+	forUp(t, bootRecord(h), upPhase{"domains", domains})
+	_, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"})
+	if err == nil || !strings.Contains(err.Error(), lab.SeedPath("worker-b")+" is -rw-r--r-- while dravoip-lab-worker-b runs") {
+		t.Errorf("up: %v", err)
+	}
+	if s := load(t, e.StateDir); buildOf(s.Pending) != testBuild+"/failed" || s.Pending.StateFile.Phase != "domains" {
+		t.Errorf("pending %s", buildOf(s.Pending))
+	}
+	if slices.ContainsFunc(h.calls, func(c []string) bool {
+		return strings.Join(c, " ") == virshKey("define", filepath.Join(e.StateDir, "builds", testBuild, "xml", "dravoip-lab-ua-1.xml"))
+	}) {
+		t.Error("went on after a seed others can read")
+	}
+}

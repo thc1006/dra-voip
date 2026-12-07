@@ -142,6 +142,10 @@ type tools struct {
 	nfCall map[string]int
 	// stdin is what nft -f - read.
 	stdin string
+	// noSerial keeps libvirt from making a VM's serial log; afterStart
+	// gives a file a mode when its VM starts.
+	noSerial   map[string]bool
+	afterStart map[string]fs.FileMode
 	// lost makes an argv act and then fail, as if its answer were lost.
 	lost map[string]bool
 	// vm answers a command on a VM, by VM name and the command joined by
@@ -398,10 +402,15 @@ func (t *tools) virsh(a []string) ([]byte, []byte, error) {
 		}
 		d.state = "running"
 		vm := strings.TrimPrefix(a[1], lab.DomainPrefix)
-		h.files[lab.SerialPath(vm)] = fakeFile{mode: 0o600}
+		if !t.noSerial[vm] {
+			h.files[lab.SerialPath(vm)] = fakeFile{mode: 0o600}
+		}
 		for _, p := range []string{lab.DiskPath(vm), lab.SeedPath(vm)} {
 			if f, ok := h.files[p]; ok {
 				h.files[p] = fakeFile{mode: f.mode, uid: 64055, gid: 64055}
+			}
+			if m, ok := t.afterStart[p]; ok {
+				h.files[p] = fakeFile{mode: m, uid: 64055, gid: 64055}
 			}
 		}
 		h.appArmor["libvirt-"+d.uuid] = "profile of " + d.uuid + "\n"
