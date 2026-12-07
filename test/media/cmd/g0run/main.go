@@ -43,9 +43,11 @@ const usage = `usage: g0run m01 -out DIR [-duration 20s]
        g0run ng-sizes -dir DIR
 
 m01 calls ua-b from ua-a through relay-1 for the duration, in whole seconds
-from 5s to 30m, then writes the smoke checks to DIR/smoke.txt and stdout.
+from 5s to 30m, then writes the smoke checks to DIR/smoke.txt and stdout,
+the first of them the run itself, and the run's record to DIR/run.json.
 DIR must be missing or empty. Exit status: 0 when every check is ok, 1 when
-the run or a check failed, 2 for a usage error.
+the run or a check failed or run.json could not be written, 2 for a usage
+error.
 
 ng-sizes reads the capture of the finished G0a run in DIR and writes each NG
 request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
@@ -54,8 +56,8 @@ the output fails, 2 for a usage error.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-// runM01 and analyze are seams for tests.
-var runM01, analyze = g0a.RunM01, g0a.Analyze
+// runM01, analyze and evidence are seams for tests.
+var runM01, analyze, evidence = g0a.RunM01, g0a.Analyze, g0a.Evidence
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "ng-sizes" {
@@ -81,7 +83,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	runID := g0a.NewRunID()
-	_, runErr := runM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
+	s, runErr := runM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
 	if runErr != nil {
 		warn(fmt.Errorf("m01: %w", runErr))
 	}
@@ -90,17 +92,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if !g0a.Claimed(dir, runID) {
 		return 1
 	}
-	checks := analyze(dir, t, c)
+	checks := append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...)
+	r, recErr := evidence(g0a.EvidenceInput{Dir: dir, CaseID: "M01", Topology: t, Call: c, Session: s, Runtime: rt})
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
 	// smoke.txt first: a closed pipe on stdout kills g0run with SIGPIPE.
 	fileErr := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644)
 	_, outErr := stdout.Write(b.Bytes())
-	if err := errors.Join(fileErr, outErr); err != nil {
+	if recErr == nil {
+		r.Smoke = g0a.SmokeChecks(checks)
+		recErr = g0a.WriteRunJSON(dir, r)
+	}
+	if recErr != nil {
+		recErr = fmt.Errorf("run.json: %w", recErr)
+	}
+	if err := errors.Join(fileErr, outErr, recErr); err != nil {
 		warn(err)
 		return 1
 	}
-	if runErr != nil || slices.ContainsFunc(checks, func(c g0a.Check) bool { return c.Err != nil }) {
+	if slices.ContainsFunc(checks, func(c g0a.Check) bool { return c.Err != nil }) {
 		return 1
 	}
 	// Analyze does not stop on a signal; a run interrupted after RunM01

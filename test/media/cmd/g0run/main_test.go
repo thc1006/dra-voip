@@ -30,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -229,21 +230,83 @@ esac
 }
 
 // fakeRun stands in for RunM01, which claims dir for runID and succeeds,
-// and for Analyze, which calls during and then reports checks.
+// for Analyze, which calls during and then reports checks, and for
+// Evidence, which gives the record of runjson's smoke fixture.
 func fakeRun(t *testing.T, checks []g0a.Check, during func()) {
+	t.Helper()
+	fakeRunErr(t, g0a.Session{}, nil, checks, during)
+}
+
+// fakeRunErr is fakeRun with a RunM01 that returns s and err.
+func fakeRunErr(t *testing.T, s g0a.Session, err error, checks []g0a.Check, during func()) {
 	t.Helper()
 	fakePodman(t, "")
 	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return g0a.Session{}, err
+			return s, err
 		}
-		return g0a.Session{}, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+		return s, errors.Join(err, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644))
 	}
 	analyze = func(string, topology.Topology, g0a.Call) []g0a.Check {
 		during()
 		return checks
 	}
-	t.Cleanup(func() { runM01, analyze = g0a.RunM01, g0a.Analyze })
+	evidence = func(g0a.EvidenceInput) (runjson.Run, error) {
+		f, err := os.Open("../../runjson/testdata/g0a-smoke.json")
+		if err != nil {
+			return runjson.Run{}, err
+		}
+		defer func() { _ = f.Close() }()
+		return runjson.Decode(f)
+	}
+	t.Cleanup(func() { runM01, analyze, evidence = g0a.RunM01, g0a.Analyze, g0a.Evidence })
+}
+
+func TestRunFromSession(t *testing.T) {
+	ok := []g0a.Check{{Name: "sip bye answered"}}
+	for _, tc := range []struct {
+		name string
+		s    g0a.Session
+		err  error
+		want string
+	}{
+		{"image rebuilt", g0a.Session{Problems: []string{"image x: build record has ID 1, the run used 2"}}, nil, "build record has ID 1"},
+		{"kamcmd", g0a.Session{Problems: []string{"kamcmd cfg.get tm cancel_b_method at the end: exit status 1"}}, nil, "kamcmd"},
+		{"ua failed", g0a.Session{}, errors.New("start dravoip-g0a-ua-a: exit status 125"), "start dravoip-g0a-ua-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRunErr(t, tc.s, tc.err, ok, func() {})
+			out := filepath.Join(t.TempDir(), "run")
+			code, stdout, _ := run2("m01", "-out", out)
+			first, _, _ := strings.Cut(stdout, "\n")
+			if code != 1 || !strings.HasPrefix(first, "failed run: ") || !strings.Contains(first, tc.want) {
+				t.Errorf("exit %d, first line %q; want 1 and the failed run", code, first)
+			}
+			smoke, err := os.ReadFile(filepath.Join(out, "smoke.txt"))
+			if err != nil || string(smoke) != stdout {
+				t.Errorf("smoke.txt = %q, %v; want stdout", smoke, err)
+			}
+			f, err := os.Open(filepath.Join(out, "run.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = f.Close() }()
+			r, err := runjson.Decode(f)
+			if err != nil || len(r.Smoke) != 2 || r.Smoke[0].Name != "run" || r.Smoke[0].OK || "failed run: "+r.Smoke[0].Error != first ||
+				r.Smoke[1] != (runjson.SmokeCheck{Name: "sip bye answered", OK: true}) {
+				t.Errorf("run.json smoke %+v, %v", r.Smoke, err)
+			}
+		})
+	}
+	// A record that is not valid is not written, and the run fails.
+	fakeRun(t, []g0a.Check{{Name: "run"}}, func() {})
+	out := filepath.Join(t.TempDir(), "run")
+	if code, _, stderr := run2("m01", "-out", out); code != 1 || !strings.Contains(stderr, "listed twice") {
+		t.Errorf("exit %d, stderr %q; want 1 and the Validate error", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(out, "run.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("run.json: %v", err)
+	}
 }
 
 func TestSignalDuringAnalysis(t *testing.T) {
