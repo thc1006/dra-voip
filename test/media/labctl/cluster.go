@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,10 +32,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
+// versions are the pinned versions; tests replace them.
+var versions = lab.DefaultVersions
+
 const (
 	// kubeadmDir is where the kubeadm configs go on a node, and is
 	// removed with them.
 	kubeadmDir = "/var/lib/dravoip/kubeadm/config"
+	// flannelDir is where the patched flannel manifest goes on cp.
+	flannelDir = "/var/lib/dravoip/kubeadm/flannel"
+	adminConf  = "/etc/kubernetes/admin.conf"
 	criWait    = 120 * time.Second
 	criRetry   = 2 * time.Second
 )
@@ -85,7 +92,7 @@ func clusterIn(ctx context.Context, e Env, dir string) error {
 }
 
 func (c *cluster) bootstrap(ctx context.Context) error {
-	init, err := lab.KubeadmInit(c.e.Lab, lab.DefaultVersions(), c.token)
+	init, err := lab.KubeadmInit(c.e.Lab, versions(), c.token)
 	if err != nil {
 		return err
 	}
@@ -118,7 +125,86 @@ func (c *cluster) bootstrap(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return c.flannel(ctx)
+}
+
+// kubectl runs kubectl in cp with the admin kubeconfig: the lab host's
+// own kubectl is an old, held version.
+func (c *cluster) kubectl(ctx context.Context, args ...string) ([]byte, error) {
+	return c.on(ctx, c.cp, append([]string{"sudo", "kubectl", "--kubeconfig", adminConf}, args...)...)
+}
+
+// flannel applies the pinned flannel release manifest, its images pinned
+// by digest and its interface set to mgmt0, and checks the DaemonSet as
+// applied, container by container.
+func (c *cluster) flannel(ctx context.Context) error {
+	v := versions()
+	manifest, err := flannelManifest(ctx, c.e, v)
+	if err != nil {
+		return err
+	}
+	patched, err := lab.PatchFlannelPinned(manifest, v)
+	if err != nil {
+		return err
+	}
+	local := filepath.Join(c.dir, "kubeadm", "flannel")
+	if err := os.MkdirAll(local, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(local, "flannel.yml"), patched, 0o600); err != nil {
+		return err
+	}
+	if _, err := lab.PushFiles(ctx, c.e.Exec, c.e.SSH, c.cp.Mgmt, local, flannelDir); err != nil {
+		return err
+	}
+	if _, err := c.kubectl(ctx, "apply", "-f", flannelDir+"/flannel.yml"); err != nil {
+		return err
+	}
+	ds, err := c.kubectl(ctx, "get", "daemonset", "kube-flannel-ds", "-n", "kube-flannel", "-o", "json")
+	if err != nil {
+		return err
+	}
+	return lab.CheckFlannelDaemonSet(ds, v, "mgmt0")
+}
+
+// flannelManifest returns the release's kube-flannel.yml from the cache in
+// ~/.cache/dra-voip-lab, downloaded first if it is not there. Either way
+// its SHA-256 must be the pinned one.
+func flannelManifest(ctx context.Context, e Env, v lab.Versions) ([]byte, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	p := filepath.Join(home, ".cache", "dra-voip-lab", "kube-flannel-"+v.Flannel+".yml")
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return nil, err
+		}
+		tmp := p + ".download"
+		_, _, err := e.Exec(ctx, []string{"curl", "-fL", "--retry", "3", "-sS", "-o", tmp, v.FlannelManifestURL}, nil)
+		if err == nil {
+			err = checkSHA256(tmp, v.FlannelManifestSHA256)
+		}
+		if err == nil {
+			err = os.Rename(tmp, p)
+		}
+		if err != nil {
+			_ = os.Remove(tmp)
+			return nil, fmt.Errorf("downloading %s: %w", v.FlannelManifestURL, err)
+		}
+	}
+	if err := checkSHA256(p, v.FlannelManifestSHA256); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(p)
+}
+
+func checkSHA256(p, want string) error {
+	got, err := lab.FileSHA256(p)
+	if err == nil && got != want {
+		err = fmt.Errorf("%s has SHA-256 %s, not the pinned %s", p, got, want)
+	}
+	return err
 }
 
 func (c *cluster) on(ctx context.Context, vm lab.VM, remote ...string) ([]byte, error) {

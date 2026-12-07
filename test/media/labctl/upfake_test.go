@@ -253,6 +253,9 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 		f := strings.Fields(a[2])
 		return write(f[2], "file "+f[1])
 	case "curl":
+		if a[7] == versions().FlannelManifestURL {
+			return write(a[6], testFlannel)
+		}
 		return write(a[6], "base image")
 	case "ssh-keygen":
 		// The real one, as each build must get new keys without a prompt.
@@ -433,6 +436,8 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return nil, nil, nil
 	case cmd == "cloud-init status --wait --long":
 		return []byte("status: done\nextended_status: done\n"), nil, nil
+	case cmd == "sudo kubectl --kubeconfig /etc/kubernetes/admin.conf get daemonset kube-flannel-ds -n kube-flannel -o json":
+		return []byte(flannelDS(versions().FlannelImage, versions().FlannelCNIImage)), nil, nil
 	case cmd == "sudo crictl info":
 		return []byte(criInfoJSON(true, true)), nil, nil
 	case cmd == "sudo cat -- /etc/kubernetes/pki/ca.crt":
@@ -511,3 +516,51 @@ var testCA = func() []byte {
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }()
+
+// testFlannel is a flannel manifest in the layout of the release's.
+const testFlannel = `kind: DaemonSet
+metadata:
+  name: kube-flannel-ds
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: install-cni-plugin
+        image: ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1
+      - name: install-cni
+        image: ghcr.io/flannel-io/flannel:v0.28.11
+      containers:
+      - name: kube-flannel
+        image: ghcr.io/flannel-io/flannel:v0.28.11
+        args:
+        - --ip-masq
+        - --kube-subnet-mgr
+---
+kind: ConfigMap
+data:
+  net-conf.json: |
+    {
+      "Network": "10.244.0.0/16",
+      "Backend": {"Type": "vxlan"}
+    }
+`
+
+// flannelDS is the flannel DaemonSet as kubectl returns it.
+func flannelDS(image, cni string) string {
+	return fmt.Sprintf(`{"spec": {"template": {"spec": {"initContainers": [{"name": "install-cni-plugin", "image": %q},`+
+		`{"name": "install-cni", "image": %q}], "containers": [{"name": "kube-flannel", "image": %q,`+
+		`"args": ["--ip-masq", "--kube-subnet-mgr", "--iface=mgmt0"]}]}}}}`, cni, image, image)
+}
+
+// pinFlannel pins testFlannel instead of the release manifest until the
+// test ends, and points HOME at a new directory for its cache.
+func pinFlannel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := versions
+	versions = func() lab.Versions {
+		v := old()
+		v.FlannelManifestSHA256 = sha256Hex(testFlannel)
+		return v
+	}
+	t.Cleanup(func() { versions = old })
+}

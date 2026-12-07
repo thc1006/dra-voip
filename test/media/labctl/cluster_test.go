@@ -19,8 +19,12 @@ package labctl
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -28,6 +32,7 @@ import (
 // clusterHost is a build host whose phases are the ssh keys and the
 // cluster.
 func clusterHost(t *testing.T, vm func(e Env) func(vm, cmd string) ([]byte, error)) (*buildHost, error) {
+	pinFlannel(t)
 	l := newBuildHost(t)
 	if vm != nil {
 		l.tl.vm = vm(l.e)
@@ -35,6 +40,8 @@ func clusterHost(t *testing.T, vm func(e Env) func(vm, cmd string) ([]byte, erro
 	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
 	return l, l.up()
 }
+
+const kubectl = "sudo kubectl --kubeconfig /etc/kubernetes/admin.conf "
 
 // vmCmds returns the commands up ran on vm, without the pushes.
 func vmCmds(l *buildHost, vm string) []string {
@@ -99,7 +106,8 @@ func TestClusterSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"cp":       {"sudo crictl info", "sudo timeout 900 kubeadm init --config " + kubeadmDir + "/init.json", "sudo cat -- /etc/kubernetes/pki/ca.crt"},
+		"cp": {"sudo crictl info", "sudo timeout 900 kubeadm init --config " + kubeadmDir + "/init.json", "sudo cat -- /etc/kubernetes/pki/ca.crt",
+			kubectl + "apply -f " + flannelDir + "/flannel.yml", kubectl + "get daemonset kube-flannel-ds -n kube-flannel -o json"},
 		"worker-a": {"sudo crictl info", "sudo timeout 900 kubeadm join --config " + kubeadmDir + "/join.json"},
 		"ua-1":     nil,
 	}
@@ -129,6 +137,7 @@ func TestClusterSequence(t *testing.T) {
 func TestClusterTokenNotLogged(t *testing.T) {
 	var log bytes.Buffer
 	var token string
+	pinFlannel(t)
 	l := newBuildHost(t)
 	l.e.Log = &log
 	l.tl.vm = func(vm, cmd string) ([]byte, error) {
@@ -142,5 +151,77 @@ func TestClusterTokenNotLogged(t *testing.T) {
 	err := l.up()
 	if err == nil || token == "" || strings.Contains(err.Error(), token) || strings.Contains(log.String(), token) || !strings.Contains(err.Error(), "<token>") {
 		t.Errorf("up: %v; token %q", err, token)
+	}
+}
+
+func TestClusterFlannel(t *testing.T) {
+	l, err := clusterHost(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := lab.PatchFlannelPinned([]byte(testFlannel), versions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.tl.vmFS["cp"][flannelDir+"/flannel.yml"]; got != string(want) || !strings.Contains(got, "- --iface=mgmt0") {
+		t.Errorf("applied %q", got)
+	}
+	home, _ := os.UserHomeDir()
+	if b, err := os.ReadFile(filepath.Join(home, ".cache", "dra-voip-lab", "kube-flannel-v0.28.11.yml")); err != nil || string(b) != testFlannel {
+		t.Errorf("cache %v", err)
+	}
+	// The cached copy is used again without a download.
+	n := len(l.h.calls)
+	for _, p := range []string{"current", "pending"} {
+		_ = os.Remove(filepath.Join(l.e.StateDir, p))
+	}
+	newBuildID = func(time.Time) (string, error) { return otherBuild, nil }
+	l.tl.vmFS = map[string]map[string]string{} // new VMs
+	if err := l.up(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range l.h.calls[n:] {
+		if c[0] == "curl" {
+			t.Errorf("downloaded again: %q", c)
+		}
+	}
+}
+
+func TestClusterFlannelRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		vm     func(vm, cmd string) ([]byte, error)
+		pin    string
+		reason string
+	}{
+		"image by tag": {func(vm, cmd string) ([]byte, error) {
+			if strings.HasSuffix(cmd, "get daemonset kube-flannel-ds -n kube-flannel -o json") {
+				return []byte(flannelDS("ghcr.io/flannel-io/flannel:v0.28.11", versions().FlannelCNIImage)), nil
+			}
+			return nil, nil
+		}, "", "flannel container"},
+		"other manifest": {nil, strings.Repeat("0", 64), "not the pinned"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pinFlannel(t)
+			if tc.pin != "" {
+				pinned := versions
+				versions = func() lab.Versions { v := pinned(); v.FlannelManifestSHA256 = tc.pin; return v }
+			}
+			l := newBuildHost(t)
+			l.tl.vm = tc.vm
+			forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
+			if err := l.up(); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("up: %v", err)
+			}
+			if tc.pin != "" {
+				home, _ := os.UserHomeDir()
+				if left, _ := os.ReadDir(filepath.Join(home, ".cache", "dra-voip-lab")); len(left) != 0 {
+					t.Errorf("cache holds %v", left)
+				}
+				if slices.Contains(vmCmds(l, "cp"), kubectl+"apply -f "+flannelDir+"/flannel.yml") {
+					t.Error("applied an unpinned manifest")
+				}
+			}
+		})
 	}
 }
