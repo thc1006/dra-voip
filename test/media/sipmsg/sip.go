@@ -127,8 +127,12 @@ func Parse(b []byte) (Message, error) {
 	}
 	m.CSeqNum, m.CSeqMethod = uint32(n), cseq[1]
 	m.ContentType = hdr["content-type"]
-	m.FromUser, m.FromTag = addrUserTag(hdr["from"])
-	_, m.ToTag = addrUserTag(hdr["to"])
+	if m.FromUser, m.FromTag, err = addrUserTag(hdr["from"]); err != nil {
+		return Message{}, fmt.Errorf("sip: From: %w", err)
+	}
+	if _, m.ToTag, err = addrUserTag(hdr["to"]); err != nil {
+		return Message{}, fmt.Errorf("sip: To: %w", err)
+	}
 	if cl, ok := hdr["content-length"]; ok {
 		n, err := strconv.ParseUint(cl, 10, 31)
 		if err != nil {
@@ -175,8 +179,8 @@ func parseStartLine(m *Message, l string) error {
 }
 
 // addrUserTag takes a From or To value and returns the URI user and the
-// header's tag parameter.
-func addrUserTag(v string) (user, tag string) {
+// header's tag parameter. A repeated tag is an error (RFC 3261 section 7.3.1).
+func addrUserTag(v string) (user, tag string, err error) {
 	var uri, params string
 	s := v
 	if strings.HasPrefix(s, `"`) {
@@ -189,7 +193,7 @@ func addrUserTag(v string) (user, tag string) {
 			i++
 		}
 		if i >= len(s) {
-			return "", ""
+			return "", "", nil
 		}
 		s = s[i+1:]
 	}
@@ -197,7 +201,7 @@ func addrUserTag(v string) (user, tag string) {
 		rest := s[lt+1:]
 		u, after, ok := strings.Cut(rest, ">")
 		if !ok {
-			return "", ""
+			return "", "", nil
 		}
 		uri, params = u, after
 	} else {
@@ -205,23 +209,26 @@ func addrUserTag(v string) (user, tag string) {
 		uri, params, _ = strings.Cut(strings.TrimSpace(s), ";")
 		params = ";" + params
 	}
+	seen := false
 	for _, p := range splitParams(params) {
 		// EQUAL is SWS "=" SWS (RFC 3261 section 25.1).
 		if k, val, ok := strings.Cut(p, "="); ok && strings.EqualFold(strings.TrimSpace(k), "tag") {
-			tag = strings.TrimSpace(val)
-			break
+			if seen {
+				return "", "", errors.New("repeated tag parameter")
+			}
+			tag, seen = strings.TrimSpace(val), true
 		}
 	}
 	_, rest, ok := strings.Cut(uri, ":")
 	if !ok {
-		return "", tag
+		return "", tag, nil
 	}
 	userinfo, _, ok := strings.Cut(rest, "@")
 	if !ok {
-		return "", tag
+		return "", tag, nil
 	}
 	user, _, _ = strings.Cut(userinfo, ":")
-	return user, tag
+	return user, tag, nil
 }
 
 // splitParams cuts s at each ';' outside a quoted-string, in which a

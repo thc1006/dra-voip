@@ -351,11 +351,32 @@ func TestTagQuotedParams(t *testing.T) {
 		{`sip:ua-a@10.77.10.21;tag=good;x="y;tag=evil"`, "good"},
 		{`<sip:ua-a@10.77.10.21>;x="y; tag = evil";tag=good`, "good"},
 		{`<sip:ua-a@10.77.10.21>;x="a\";tag=evil";tag=good`, "good"},
-		{`<sip:ua-a@10.77.10.21>;tag=first;tag=second`, "first"},
+		{`"tag=x;tag=y" <sip:ua-a@10.77.10.21>;tag=good`, "good"},
+		{`<sip:ua-a@10.77.10.21;tag=u;tag=v>;tag=good`, "good"},
+		{`<sip:ua-a@10.77.10.21>;x="y;tag=u";y="tag=v";tag=good`, "good"},
 	} {
 		m, err := Parse(msg("BYE sip:a@b SIP/2.0", []string{"Call-ID: x", "CSeq: 1 BYE", "From: " + c.from}, ""))
 		if err != nil || m.FromTag != c.tag || m.FromUser != "ua-a" {
 			t.Errorf("%s: FromTag %q, FromUser %q, %v; want %q", c.from, m.FromTag, m.FromUser, err, c.tag)
+		}
+	}
+}
+
+// RFC 3261 section 7.3.1: a parameter name MUST NOT appear more than once in
+// a header field value, and parameter names are case-insensitive.
+func TestTagRepeated(t *testing.T) {
+	for _, v := range []string{
+		"<sip:ua-a@10.77.10.21>;tag=first;tag=second",
+		"<sip:ua-a@10.77.10.21>;tag=first;TAG=second",
+		"<sip:ua-a@10.77.10.21>;Tag=same;tag=same",
+		"<sip:ua-a@10.77.10.21>;tag=first;x=y;tag = second",
+		"sip:ua-a@10.77.10.21;tag=first;tag=second",
+	} {
+		for _, h := range []string{"From", "To"} {
+			lines := []string{"Call-ID: x", "CSeq: 1 BYE", h + ": " + v}
+			if _, err := Parse(msg("BYE sip:a@b SIP/2.0", lines, "")); err == nil {
+				t.Errorf("%s: %s: want error", h, v)
+			}
 		}
 	}
 }
