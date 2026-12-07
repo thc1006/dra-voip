@@ -138,8 +138,9 @@ func (c *cluster) bootstrap(ctx context.Context) error {
 
 // finish pins CoreDNS to cp, adds the G0b namespace, waits for the nodes
 // and CoreDNS, keeps the admin kubeconfig in the build, and removes the
-// bootstrap token and every copy of the kubeadm configs, so none is left
-// in a VM or the base snapshot; its two hour TTL is only a second guard.
+// bootstrap token, every copy of the kubeadm configs and the flannel
+// manifest, so none is left in a VM or the base snapshot; the token's two
+// hour TTL is only a second guard.
 func (c *cluster) finish(ctx context.Context) error {
 	// One key is added: a JSON patch add of the whole nodeSelector would
 	// drop kubeadm's kubernetes.io/os.
@@ -167,8 +168,12 @@ func (c *cluster) finish(ctx context.Context) error {
 		return err
 	}
 	for _, vm := range c.e.Lab.VMs {
+		dirs := []string{kubeadmDir}
+		if vm.Role == lab.RoleControlPlane {
+			dirs = append(dirs, flannelDir)
+		}
 		if vm.Role != lab.RoleUA {
-			if _, err := c.on(ctx, vm, "rm", "-r", "--", kubeadmDir); err != nil {
+			if _, err := c.on(ctx, vm, append([]string{"rm", "-r", "--"}, dirs...)...); err != nil {
 				return err
 			}
 		}

@@ -531,8 +531,10 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 			fsys[d] = isDir
 		}
 	case a[0] == "rm":
-		for _, p := range append(under(a[3]), a[3]) {
-			delete(fsys, p)
+		for _, d := range a[3:] {
+			for _, p := range append(under(d), d) {
+				delete(fsys, p)
+			}
 		}
 	case a[0] == "sha256sum":
 		data, ok := fsys[a[2]]

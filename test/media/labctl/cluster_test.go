@@ -134,7 +134,7 @@ func TestClusterSequence(t *testing.T) {
 			kubectl + `patch deployment coredns -n kube-system --type=json -p [{"op":"add","path":"/spec/template/spec/nodeSelector/node-role.kubernetes.io~1control-plane","value":""}]`,
 			kubectl + "create namespace dravoip-g0b", kubectl + "wait --for=condition=Ready node --all --timeout=600s",
 			kubectl + "rollout status deployment/coredns -n kube-system --timeout=300s", "sudo cat -- /etc/kubernetes/admin.conf",
-			"sudo kubeadm token delete " + tokenID(l), "rm -r -- " + kubeadmDir},
+			"sudo kubeadm token delete " + tokenID(l), "rm -r -- " + kubeadmDir + " " + flannelDir},
 		"worker-a": {"sudo crictl info", "sudo timeout 900 kubeadm join --config " + kubeadmDir + "/join.json", "rm -r -- " + kubeadmDir},
 		"ua-1":     nil,
 	}
@@ -188,15 +188,23 @@ func TestClusterTokenNotLogged(t *testing.T) {
 }
 
 func TestClusterFlannel(t *testing.T) {
-	l, err := clusterHost(t, nil)
-	if err != nil {
+	var got string
+	l := newBuildHost(t)
+	l.tl.vm = func(vm, cmd string) ([]byte, error) {
+		if strings.HasSuffix(cmd, "apply -f "+flannelDir+"/flannel.yml") {
+			got = l.tl.vmFS[vm][flannelDir+"/flannel.yml"]
+		}
+		return nil, nil
+	}
+	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
+	if err := l.up(); err != nil {
 		t.Fatal(err)
 	}
 	want, err := lab.PatchFlannelPinned([]byte(testFlannel), versions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := l.tl.vmFS["cp"][flannelDir+"/flannel.yml"]; got != string(want) || !strings.Contains(got, "- --iface=mgmt0") {
+	if got != string(want) || !strings.Contains(got, "- --iface=mgmt0") {
 		t.Errorf("applied %q", got)
 	}
 	home, _ := os.UserHomeDir()
@@ -267,7 +275,7 @@ func TestClusterTokenRemoved(t *testing.T) {
 	}
 	for vm, fsys := range l.tl.vmFS {
 		for p := range fsys {
-			if strings.HasPrefix(p, kubeadmDir) {
+			if strings.HasPrefix(p, "/var/lib/dravoip/kubeadm/") {
 				t.Errorf("%s keeps %s", vm, p)
 			}
 		}
