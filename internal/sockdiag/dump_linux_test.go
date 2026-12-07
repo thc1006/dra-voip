@@ -17,8 +17,10 @@ limitations under the License.
 package sockdiag
 
 import (
+	"cmp"
 	"encoding/binary"
 	"net/netip"
+	"os"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -79,6 +81,48 @@ func TestParse(t *testing.T) {
 		if _, err := parse(b, 1, UDP, &d); err == nil {
 			t.Errorf("%s: no error, sockets %+v", name, d.Sockets)
 		}
+	}
+}
+
+// fakeConn replays datagrams; after the last one it returns err, or times
+// out like a socket that never gets NLMSG_DONE.
+type fakeConn struct {
+	replies [][]byte
+	trunc   bool
+	sender  uint32
+	err     error
+}
+
+func (c *fakeConn) send([]byte) error { return nil }
+func (c *fakeConn) recv(b []byte) (int, bool, uint32, error) {
+	if len(c.replies) == 0 {
+		return 0, false, 0, cmp.Or(c.err, os.ErrDeadlineExceeded)
+	}
+	n := copy(b, c.replies[0])
+	c.replies = c.replies[1:]
+	return n, c.trunc, c.sender, nil
+}
+
+func TestTruncatedDumpUnknown(t *testing.T) {
+	cut := append([]byte(nil), sockMsg...)
+	binary.NativeEndian.PutUint32(cut, uint32(len(sockMsg)+8))
+	for name, c := range map[string]*fakeConn{
+		"no NLMSG_DONE":        {replies: [][]byte{sockMsg}},
+		"done only for IPv4":   {replies: [][]byte{sockMsg, done(1, 0)}},
+		"MSG_TRUNC":            {replies: [][]byte{sockMsg, done(1, 0)}, trunc: true},
+		"message past the end": {replies: [][]byte{cut}},
+		"not from the kernel":  {replies: [][]byte{sockMsg, done(1, 0), done(2, 0)}, sender: 4242},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, err := read(t.Context(), c, UDP)
+			if err == nil || d.Complete {
+				t.Fatalf("complete %t, err %v", d.Complete, err)
+			}
+		})
+	}
+	whole := &fakeConn{replies: [][]byte{sockMsg, done(1, 0), done(2, 0)}}
+	if d, err := read(t.Context(), whole, UDP); err != nil || !d.Complete || len(d.Sockets) != 1 {
+		t.Fatalf("whole dump: %+v, %v", d, err)
 	}
 }
 
