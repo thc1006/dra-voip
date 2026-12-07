@@ -25,9 +25,11 @@ limitations under the License.
 //
 // nft's echo of a load comes first as "echo TAG LINE" and its stderr as
 // "detail TAG LINE"; a failed command ends its reply with "error TAG
-// MESSAGE". TAG is the inject's ID, or the command's name. Once nft has
-// exited, every later command fails with "session broken". At EOF nftclock
-// closes nft's stdin, waits for it and exits 0, or 1 if the session broke.
+// MESSAGE". TAG is the inject's ID, or the command's name. A command that
+// timed out may still complete, and its late generation line could not be
+// told from the next one's, so every later command fails with "session
+// broken". At EOF nftclock closes nft's stdin, waits for it and exits 0,
+// or 1 if the session broke.
 package main
 
 import (
@@ -37,6 +39,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -52,19 +55,24 @@ type line struct {
 }
 
 type session struct {
-	in     io.WriteCloser // nft's stdin
-	lines  chan line
-	out    io.Writer
-	broken bool
-	eofs   int // of nft's two pipes, how many have ended
+	in      io.WriteCloser // nft's stdin
+	lines   chan line
+	out     io.Writer
+	timeout time.Duration
+	broken  bool
+	eofs    int // of nft's two pipes, how many have ended
 }
+
+// marker is the last of nft's error lines, under the bad part.
+var marker = regexp.MustCompile(`^[ ~^]*[~^][ ~^]*$`)
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("nftclock", flag.ContinueOnError)
 	f.SetOutput(stderr)
+	timeout := f.Duration("timeout", time.Second, "how long nft gets for a command")
 	nftPath := f.String("nft", "nft", "the nft binary")
 	if err := f.Parse(args); err != nil || f.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: nftclock [-nft PATH] < COMMANDS")
+		_, _ = fmt.Fprintln(stderr, "usage: nftclock [-timeout D] [-nft PATH] < COMMANDS")
 		return 2
 	}
 	cmd := exec.Command(*nftPath, "-e", "-i")
@@ -83,7 +91,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "nftclock: %v\n", err)
 		return 1
 	}
-	s := &session{in: in, lines: make(chan line, 64), out: stdout}
+	s := &session{in: in, lines: make(chan line, 64), out: stdout, timeout: *timeout}
 	go s.read(outPipe, false)
 	go s.read(errPipe, true)
 	cmds := bufio.NewScanner(stdin)
@@ -122,7 +130,7 @@ func (s *session) do(c string) {
 	case tag == "" || rest == "":
 		s.reply("error", verb, "missing ID or nft command")
 		return
-	case s.broken:
+	case s.broken || s.stray():
 		s.reply("error", tag, "session broken")
 		return
 	}
@@ -143,31 +151,76 @@ func (s *session) do(c string) {
 	}
 }
 
+// stray reports, and breaks the session on, output that came while no
+// command waited: it belongs to none.
+func (s *session) stray() bool {
+	select {
+	case l := <-s.lines:
+		if l.eof {
+			s.eofs++
+		}
+		s.broken = true
+		return true
+	default:
+		return false
+	}
+}
+
 // await waits for nft's answer to a load: the time of its generation
 // line, or an error message.
 func (s *session) await(tag string) (time.Time, string) {
+	timer := time.NewTimer(s.timeout)
+	defer timer.Stop()
+	var nftErr string
 	for {
-		switch l := <-s.lines; {
-		case l.eof:
-			s.eofs++
+		select {
+		case <-timer.C:
+			if nftErr != "" {
+				return time.Time{}, nftErr
+			}
 			s.broken = true
-			return time.Time{}, "nft exited"
-		case l.stderr:
-			s.reply("detail", tag, l.text)
-		case strings.HasPrefix(l.text, "# new generation"):
-			return l.at, ""
-		default:
-			s.reply("echo", tag, l.text)
+			return time.Time{}, "timeout"
+		case l := <-s.lines:
+			switch {
+			case l.eof:
+				s.eofs++
+				s.broken = true
+				if nftErr != "" {
+					return time.Time{}, nftErr
+				}
+				return time.Time{}, "nft exited"
+			case l.stderr:
+				s.reply("detail", tag, l.text)
+				if nftErr == "" && strings.HasPrefix(l.text, "Error:") {
+					nftErr = l.text
+				}
+				if nftErr != "" && marker.MatchString(l.text) {
+					return time.Time{}, nftErr
+				}
+			case strings.HasPrefix(l.text, "# new generation"):
+				return l.at, ""
+			default:
+				s.reply("echo", tag, l.text)
+			}
 		}
 	}
 }
 
-// close ends nft by closing its stdin.
+// close ends nft once its stdin is closed, killing it after the timeout.
 func (s *session) close(cmd *exec.Cmd, stderr io.Writer) int {
 	_ = s.in.Close()
+	timer := time.NewTimer(s.timeout)
+	defer timer.Stop()
 	for s.eofs < 2 {
-		if l := <-s.lines; l.eof {
-			s.eofs++
+		select {
+		case l := <-s.lines:
+			if l.eof {
+				s.eofs++
+			}
+		case <-timer.C:
+			_ = cmd.Process.Kill()
+			s.broken = true
+			timer.Reset(s.timeout)
 		}
 	}
 	if err := cmd.Wait(); err != nil && !s.broken {

@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -40,13 +41,23 @@ func TestMain(m *testing.M) {
 }
 
 // fakeNFT reads lines until EOF. ok echoes each line and prints a new
-// generation; silent prints nothing.
+// generation; error prints nft's three error lines to stderr; silent prints
+// nothing; late prints the generation 300 ms after the line; twice prints
+// it twice.
 func fakeNFT(mode string) {
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
 		switch mode {
 		case "ok":
 			fmt.Printf("%s\n# new generation 3 by process 1 (nft)\n", in.Text())
+		case "error":
+			fmt.Fprintf(os.Stderr, "Error: Could not process rule: No such file or directory\n%s\n%s\n",
+				in.Text(), strings.Repeat("^", 6))
+		case "twice":
+			fmt.Print("# new generation 3 by process 1 (nft)\n# new generation 4 by process 1 (nft)\n")
+		case "late":
+			time.Sleep(300 * time.Millisecond)
+			fmt.Println("# new generation 4 by process 1 (nft)")
 		}
 	}
 }
@@ -91,6 +102,36 @@ func TestNftclockInject(t *testing.T) {
 	}
 }
 
+func TestNftclockError(t *testing.T) {
+	code, lines := nftclock(t, "error", "inject block add rule inet dravoip nosuch drop\n")
+	want := []string{
+		"detail block Error: Could not process rule: No such file or directory",
+		"detail block add rule inet dravoip nosuch drop",
+		"detail block ^^^^^^",
+		"error block Error: Could not process rule: No such file or directory",
+	}
+	if code != 0 || strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("exit %d, lines:\n%s\nwant 0 and:\n%s", code, strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestNftclockTimeout(t *testing.T) {
+	code, lines := nftclock(t, "silent", "inject a add table inet x\ninject b add table inet y\n", "-timeout", "100ms")
+	want := []string{"error a timeout", "error b session broken"}
+	if code != 1 || strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("exit %d, lines %q; want 1 and %q", code, lines, want)
+	}
+}
+
+func TestNftclockLateGeneration(t *testing.T) {
+	// The second inject comes after the first one's late generation line,
+	// which must not answer it.
+	code, lines := nftclock(t, "late", "inject a add table inet x\ninject b add table inet y\n", "-timeout", "100ms")
+	if code != 1 || len(lines) != 2 || lines[0] != "error a timeout" || lines[1] != "error b session broken" {
+		t.Errorf("exit %d, lines %q; want 1, a timed out and b refused", code, lines)
+	}
+}
+
 func TestNftclockEOF(t *testing.T) {
 	// nft exits only once its stdin is closed; a hang fails the test.
 	done := make(chan int)
@@ -105,5 +146,24 @@ func TestNftclockEOF(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("nftclock did not exit after its stdin closed")
+	}
+}
+
+func TestNftclockStray(t *testing.T) {
+	// The second generation line comes while no command waits.
+	t.Setenv(fakeVar, "twice")
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	r, w := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(w, "inject a add table inet x\n")
+		time.Sleep(200 * time.Millisecond)
+		_, _ = io.WriteString(w, "inject b add table inet y\n")
+		_ = w.Close()
+	}()
+	var out bytes.Buffer
+	code := run([]string{"-nft", os.Args[0]}, r, &out, io.Discard)
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], "inject a ") || lines[1] != "error b session broken" {
+		t.Errorf("exit %d, lines %q; want 1, a injected and b refused", code, lines)
 	}
 }
