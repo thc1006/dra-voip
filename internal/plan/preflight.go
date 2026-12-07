@@ -1,0 +1,150 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plan
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+)
+
+// StateDir is dra-voip-node's state directory on a node.
+const StateDir = "/var/lib/dra-voip"
+
+// Result is the outcome of one check item for one subject, a node or an
+// object. A warning does not fail the run.
+type Result struct {
+	Item, Subject string
+	Err           error
+	Warning       bool
+}
+
+// Report is the results of a check run, in order.
+type Report []Result
+
+func (r *Report) add(item, subject string, err error) {
+	*r = append(*r, Result{Item: item, Subject: subject, Err: err})
+}
+
+func (r *Report) warn(item, subject string, err error) {
+	*r = append(*r, Result{Item: item, Subject: subject, Err: err, Warning: true})
+}
+
+// OK reports whether no item failed.
+func (r Report) OK() bool {
+	return !slices.ContainsFunc(r, func(x Result) bool { return x.Err != nil && !x.Warning })
+}
+
+// Write prints a line per result: ok, warn or FAIL, the item, the subject
+// and what is wrong.
+func (r Report) Write(w io.Writer) error {
+	var b strings.Builder
+	for _, x := range r {
+		switch {
+		case x.Err == nil:
+			fmt.Fprintf(&b, "ok   %s %s\n", x.Item, x.Subject)
+		case x.Warning:
+			fmt.Fprintf(&b, "warn %s %s: %v\n", x.Item, x.Subject, x.Err)
+		default:
+			fmt.Fprintf(&b, "FAIL %s %s: %v\n", x.Item, x.Subject, x.Err)
+		}
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// Exec runs argv as root on node, over ssh or podman exec, with stdin, and
+// returns its standard output.
+type Exec func(ctx context.Context, node string, stdin io.Reader, argv ...string) ([]byte, error)
+
+// HostFacts is what "dra-voip-plan node-facts" reads on a node. A string
+// says why a probe failed and is empty when it passed.
+type HostFacts struct {
+	StateDir  string `json:"stateDir,omitempty"`
+	PeerPidfd string `json:"peerPidfd,omitempty"`
+	NetNSMode string `json:"netnsMode"`
+	VMGenID   string `json:"vmgenid,omitempty"`
+}
+
+// probeScript runs the program it reads from stdin with its arguments.
+const probeScript = `f=$(mktemp) && trap 'rm -f "$f"' EXIT && cat >"$f" && chmod 0700 "$f" && "$f" "$@"`
+
+// readHost runs probe, a dra-voip-plan binary for the node, as node-facts
+// on node.
+func readHost(ctx context.Context, ex Exec, node string, probe []byte) (HostFacts, error) {
+	var f HostFacts
+	out, err := ex(ctx, node, bytes.NewReader(probe), "sh", "-c", probeScript, "sh", "node-facts")
+	if err != nil {
+		return f, err
+	}
+	d := json.NewDecoder(bytes.NewReader(out))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&f); err != nil {
+		return f, fmt.Errorf("node-facts: %w", err)
+	}
+	return f, nil
+}
+
+// checkHost adds the results of the node's host probes.
+func checkHost(r *Report, node string, f HostFacts) {
+	r.add("state-dir", node, errOf(f.StateDir))
+	r.add("peer-pidfd", node, errOf(f.PeerPidfd))
+	if f.NetNSMode == "ioctl" {
+		r.add("netns-ioctl", node, nil)
+	} else {
+		r.warn("netns-ioctl", node, fmt.Errorf("mode %q: callers' network namespaces are read from /proc", f.NetNSMode))
+	}
+	if f.VMGenID != "" {
+		r.warn("vmgenid", node, errors.New(f.VMGenID))
+	} else {
+		r.add("vmgenid", node, nil)
+	}
+}
+
+func errOf(s string) error {
+	if s == "" {
+		return nil
+	}
+	return errors.New(s)
+}
+
+// Preflight runs the checks of a cluster before dra-voip is installed or
+// upgraded. probe is the dra-voip-plan binary that ex runs on each node.
+func Preflight(ctx context.Context, kc kubernetes.Interface, ex Exec, probe []byte) (Report, error) {
+	nodes, err := kc.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var r Report
+	for _, n := range nodes.Items {
+		f, err := readHost(ctx, ex, n.Name, probe)
+		if err != nil {
+			r.add("node-facts", n.Name, err)
+			continue
+		}
+		checkHost(&r, n.Name, f)
+	}
+	return r, nil
+}

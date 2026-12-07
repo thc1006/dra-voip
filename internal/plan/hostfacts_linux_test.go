@@ -1,0 +1,119 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plan
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// diskTemp returns a temporary directory that is not on tmpfs.
+func diskTemp(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	var fs unix.Statfs_t
+	if err := unix.Statfs(d, &fs); err != nil {
+		t.Fatal(err)
+	}
+	if fs.Type == unix.TMPFS_MAGIC && os.Getenv("CI") != "true" {
+		t.Skipf("the temporary directory %s is on tmpfs; set TMPDIR to a disk", d)
+	}
+	return d
+}
+
+func stateDir(t *testing.T, root string, mode os.FileMode) string {
+	t.Helper()
+	d := filepath.Join(root, "dra-voip")
+	if err := os.Mkdir(d, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, mode); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestStateDirChecks(t *testing.T) {
+	uid := os.Getuid()
+	good := stateDir(t, diskTemp(t), 0o700)
+	if err := checkStateDir(good, uid); err != nil {
+		t.Fatalf("good directory: %v", err)
+	}
+	if entries, _ := os.ReadDir(good); len(entries) != 0 {
+		t.Errorf("left %v behind", entries)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(good, link); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		dir  string
+		uid  int
+		want string
+	}{
+		"missing":   {filepath.Join(good, "none"), uid, "no such file"},
+		"link":      {link, uid, "is not a directory"},
+		"owner":     {good, uid + 1, "is owned by uid"},
+		"mode 0755": {stateDir(t, diskTemp(t), 0o755), uid, "has mode 0755, not 0700"},
+	}
+	if st, err := os.Stat("/dev/shm"); err == nil && st.IsDir() {
+		var fs unix.Statfs_t
+		if unix.Statfs("/dev/shm", &fs) == nil && fs.Type == unix.TMPFS_MAGIC {
+			shm, err := os.MkdirTemp("/dev/shm", "plan-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(shm) })
+			cases["tmpfs"] = struct {
+				dir  string
+				uid  int
+				want string
+			}{stateDir(t, shm, 0o700), uid, "is on tmpfs"}
+		}
+	}
+	for name, c := range cases {
+		if err := checkStateDir(c.dir, c.uid); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+func TestStateDirTrials(t *testing.T) {
+	for name, seam := range map[string]*func(string, string) error{"RENAME_EXCHANGE": &renameExchange} {
+		old := *seam
+		*seam = func(string, string) error { return unix.EINVAL }
+		d := stateDir(t, diskTemp(t), 0o700)
+		err := checkStateDir(d, os.Getuid())
+		*seam = old
+		if err == nil || !strings.Contains(err.Error(), name+": invalid argument") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if entries, _ := os.ReadDir(d); len(entries) != 0 {
+			t.Errorf("%s: left %v behind", name, entries)
+		}
+	}
+	old := openDirect
+	t.Cleanup(func() { openDirect = old })
+	openDirect = func(string) (int, error) { return -1, unix.EINVAL }
+	if err := checkStateDir(stateDir(t, diskTemp(t), 0o700), os.Getuid()); err == nil || !strings.Contains(err.Error(), "O_DIRECT read: invalid argument") {
+		t.Errorf("O_DIRECT: %v", err)
+	}
+}
