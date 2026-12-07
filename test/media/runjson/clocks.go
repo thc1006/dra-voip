@@ -20,6 +20,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // labVMs are the five lab VMs.
@@ -106,9 +107,60 @@ func (c *checker) clocks(r *Run) {
 	names = nil
 	for i, p := range k.Probes {
 		names = append(names, p.VM)
-		c.fileRef(r, join(index("clocks.probes", i), "file"), p.File, "clock-probes")
+		c.probes(r, index("clocks.probes", i), p, need)
 	}
 	if len(k.Probes) > 0 || len(r.NotStarted) == 0 {
 		hosts("clocks.probes", names, set, "the set")
+	}
+}
+
+// probes checks the probes of one VM.
+func (c *checker) probes(r *Run, path string, p Probes, need func(key, why string)) {
+	c.fileRef(r, join(path, "file"), p.File, "clock-probes")
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"count", p.Count}, {"lost", p.Lost}, {"gaps", p.Gaps}, {"emptyIntersections", p.EmptyIntersections}, {"uncoveredReadings", p.UncoveredReadings}} {
+		if f.n < 0 {
+			c.add(join(path, f.name), "is negative")
+		}
+	}
+	if p.Lost > p.Count {
+		c.add(join(path, "lost"), "is %d, over count %d", p.Lost, p.Count)
+	}
+	pre := p.PreRun
+	if pre.To.Sub(pre.From) < 10*time.Second {
+		c.add(join(path, "preRun.to"), "is %v after preRun.from, under 10 s", pre.To.Sub(pre.From))
+	}
+	// The warmup probes come first.
+	if p.FirstAt.After(pre.From) {
+		c.add(join(path, "firstAt"), "is after preRun.from")
+	}
+	if p.LastAt.Before(pre.To) {
+		c.add(join(path, "lastAt"), "is before preRun.to")
+	}
+	if pre.WarmupT1 != nil && !pre.WarmupT1.Before(pre.From) {
+		c.add(join(path, "preRun.warmupT1"), "is not before preRun.from")
+	}
+	if pre.WarmupT1 == nil || pre.WarmupT1.Before(pre.From.Add(-50*time.Millisecond)) {
+		need("observation-requirement/probe-coverage", string(p.VM)+" has no answered probe within 50 ms before the pre-run window")
+	}
+	if pre.EpsilonMs > r.Clocks.LimitMs {
+		need("declared-limit/epsilon-rel", string(p.VM)+" is over the limit before the run")
+	}
+	switch started := len(r.NotStarted) == 0; {
+	case !started && (p.LastReadingAt != nil || p.MaxEpsilonMs != nil):
+		c.add(join(path, "lastReadingAt"), "and maxEpsilonMs must be null for a run that did not start (notStarted)")
+	case started && !r.failed("run") && (p.LastReadingAt == nil || p.MaxEpsilonMs == nil):
+		c.add(join(path, "lastReadingAt"), "and maxEpsilonMs are required for a run that started")
+	}
+	// A missing final count, a changed identity or a gap counts as a
+	// step. The host's count starts at 0, since the probe arms its timer
+	// before the first probe.
+	s := p.Steps
+	step := s.HostFirst != 0 || s.HostFirst != s.HostLast || s.VMFirst != s.VMLast ||
+		!p.FinalReported || p.IdentityChanged || p.Gaps > 0
+	if p.StepHappened != step {
+		c.add(join(path, "stepHappened"), "is %v, recomputed %v", p.StepHappened, step)
 	}
 }

@@ -16,7 +16,10 @@ limitations under the License.
 
 package runjson
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func probes(r *Run) *Probes { return &r.Clocks.Probes[0] }
 
@@ -65,6 +68,68 @@ func TestClocksource(t *testing.T) {
 			notStartedG0b(r, reason)
 		}, "", ""},
 		{"host tsc", func(r *Run) { r.Clocks.Clocksource[0].Value = "tsc" }, "notStarted", "precondition/clocksource"},
+	})
+}
+
+func TestPreRun(t *testing.T) {
+	pre := func(r *Run) *PreRun { return &probes(r).PreRun }
+	checkChanges(t, "g0b-baseline", []change{
+		{"9.9 s", func(r *Run) { pre(r).To = pre(r).From.Add(9900 * time.Millisecond) }, "clocks.probes[0].preRun.to", "under 10 s"},
+		{"first probe in the window", func(r *Run) { probes(r).FirstAt = pre(r).From.Add(1) }, "clocks.probes[0].firstAt", "after preRun.from"},
+		{"no warmup", func(r *Run) { pre(r).WarmupT1 = nil }, "notStarted", "observation-requirement/probe-coverage"},
+		{"warmup 51 ms early", func(r *Run) { pre(r).WarmupT1 = new(pre(r).From.Add(-51 * time.Millisecond)) }, "notStarted", "observation-requirement/probe-coverage"},
+		{"warmup 50 ms early", func(r *Run) { pre(r).WarmupT1 = new(pre(r).From.Add(-50 * time.Millisecond)) }, "", ""},
+		{"no warmup, not started", func(r *Run) {
+			pre(r).WarmupT1 = nil
+			notStartedG0b(r, "observation-requirement/probe-coverage: no answered probe within 50 ms before the pre-run window")
+		}, "", ""},
+		{"epsilon 21 ms", func(r *Run) { pre(r).EpsilonMs = 21 }, "notStarted", "declared-limit/epsilon-rel"},
+		{"epsilon 20 ms", func(r *Run) { pre(r).EpsilonMs = 20 }, "", ""},
+		{"epsilon 21 ms, not started", func(r *Run) {
+			pre(r).EpsilonMs = 21
+			notStartedG0b(r, "declared-limit/epsilon-rel: 21.000 ms before the run, over 20 ms")
+		}, "", ""},
+		{"readings, not started", func(r *Run) {
+			notStartedG0b(r, "declared-limit/epsilon-rel: 21 ms")
+			pre(r).EpsilonMs = 21
+			probes(r).LastReadingAt = new(r.End)
+		}, "clocks.probes[0].lastReadingAt", "did not start"},
+		{"started without readings", func(r *Run) { probes(r).LastReadingAt = nil }, "clocks.probes[0].lastReadingAt", "required"},
+		{"smoke run failed without readings", func(r *Run) {
+			toG0bSmoke(r)
+			r.Smoke[0].OK, r.Smoke[0].Error = false, "pjsua exited"
+			probes(r).LastReadingAt, probes(r).MaxEpsilonMs = nil, nil
+		}, "", ""},
+		{"last probe before the window ends", func(r *Run) { probes(r).LastAt = pre(r).To.Add(-1) }, "clocks.probes[0].lastAt", "before preRun.to"},
+		{"warmup at the window", func(r *Run) { pre(r).WarmupT1 = new(pre(r).From) }, "clocks.probes[0].preRun.warmupT1", "not before preRun.from"},
+	})
+}
+
+func TestStepHappenedRecomputed(t *testing.T) {
+	const path = "clocks.probes[0].stepHappened"
+	checkChanges(t, "g0b-baseline", []change{
+		{"vm steps 3 to 4", func(r *Run) { probes(r).Steps.VMFirst, probes(r).Steps.VMLast = 3, 4 }, path, "recomputed true"},
+		{"host steps 0 to 1", func(r *Run) { probes(r).Steps.HostLast = 1 }, path, "recomputed true"},
+		// The host's count starts at 0: the probe arms its timer first.
+		{"host steps 1 to 1", func(r *Run) { probes(r).Steps.HostFirst, probes(r).Steps.HostLast = 1, 1 }, path, "recomputed true"},
+		{"final not reported", func(r *Run) { probes(r).FinalReported = false }, path, "recomputed true"},
+		{"identity changed", func(r *Run) { probes(r).IdentityChanged = true }, path, "recomputed true"},
+		{"a gap", func(r *Run) { probes(r).Gaps = 1 }, path, "recomputed true"},
+		{"a gap, recorded", func(r *Run) { probes(r).Gaps, probes(r).StepHappened = 1, true }, "", ""},
+		{"none, recorded", func(r *Run) { probes(r).StepHappened = true }, path, "recomputed false"},
+	})
+}
+
+func TestProbesCoverReadings(t *testing.T) {
+	// Probes that end too soon void the judgments that use the VM (CL 18);
+	// the file itself stays valid, so that the evidence is written.
+	checkChanges(t, "g0b-baseline", []change{
+		{"99 ms", func(r *Run) { probes(r).LastT2 = new(probes(r).LastReadingAt.Add(99 * time.Millisecond)) }, "", ""},
+		{"no answered probe", func(r *Run) { probes(r).LastT2 = nil }, "", ""},
+		{"3 uncovered", func(r *Run) { probes(r).UncoveredReadings = 3 }, "", ""},
+		{"-1 uncovered", func(r *Run) { probes(r).UncoveredReadings = -1 }, "clocks.probes[0].uncoveredReadings", "negative"},
+		{"lost over count", func(r *Run) { probes(r).Lost = probes(r).Count + 1 }, "clocks.probes[0].lost", "over count"},
+		{"file kind", func(r *Run) { probes(r).File = r.UAs[0].WAV }, "clocks.probes[0].file", "want clock-probes"},
 	})
 }
 
