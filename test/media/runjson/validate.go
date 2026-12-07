@@ -105,9 +105,13 @@ var reasonCategories = []string{
 var timePattern = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
 	`T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$`)
 
+// compactTime is a time in UTC to the second without separators, each
+// field held to its range as in timePattern.
+const compactTime = `[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z`
+
 // formats maps each string type with a fixed format to its pattern.
 var formats = map[reflect.Type]*regexp.Regexp{
-	reflect.TypeFor[RunID]():          regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`),
+	reflect.TypeFor[RunID]():          regexp.MustCompile(`^` + compactTime + `-[0-9a-f]{4}$`),
 	reflect.TypeFor[SHA256]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
 	reflect.TypeFor[Commit]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
 	reflect.TypeFor[UpstreamCommit](): regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`),
@@ -116,7 +120,7 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[RelPath]():        regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$`),
 	reflect.TypeFor[Variant]():        regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`),
 	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
-	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`),
+	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^` + compactTime + `$`),
 	reflect.TypeFor[PinnedRef]():      regexp.MustCompile(`^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
 		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: [!-~][ -~]*$`),
@@ -216,6 +220,11 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 			}
 		case isFormat && !re.MatchString(s):
 			c.add(path, "%q does not match %s", s, re)
+		case v.Type() == reflect.TypeFor[RunID]() || v.Type() == reflect.TypeFor[SnapshotTime]():
+			// The pattern leaves the length of a month to this.
+			if _, err := time.Parse("20060102T150405Z", s[:16]); err != nil {
+				c.add(path, "%q is not a date: %v", s, err)
+			}
 		case isEnum && !slices.Contains(values, s):
 			c.add(path, "%q is not one of %s", s, strings.Join(values, ", "))
 		}

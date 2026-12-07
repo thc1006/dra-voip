@@ -177,6 +177,13 @@ func TestFormats(t *testing.T) {
 		{reflect.TypeFor[ID](), "-a", false},
 		{reflect.TypeFor[ID](), "Ua", false},
 		{reflect.TypeFor[ID](), "ua/a", false},
+		{reflect.TypeFor[RunID](), "20261231T235959Z-0f0f", true},
+		{reflect.TypeFor[RunID](), "20260099T996099Z-1a2b", false},
+		{reflect.TypeFor[RunID](), "20261304T143000Z-1a2b", false},
+		{reflect.TypeFor[SnapshotTime](), "20261201T000000Z", true},
+		{reflect.TypeFor[SnapshotTime](), "99999999T999999Z", false},
+		{reflect.TypeFor[SnapshotTime](), "20261201T000000", false},
+		{reflect.TypeFor[SnapshotTime](), "20261201T240000Z", false},
 	} {
 		if got := formats[tc.typ].MatchString(tc.s); got != tc.ok {
 			t.Errorf("%s %q: match %v, want %v", tc.typ.Name(), tc.s, got, tc.ok)
@@ -1534,5 +1541,12 @@ func TestProcessHosts(t *testing.T) {
 			r.Relays[0].Host, r.Captures[0].Host = "ci-runner", "ci-runner"
 			r.Injections[0].Host, r.Injections[0].Clock = "ci-runner", "CLOCK_REALTIME@ci-runner"
 		}, "build.kernels", "needs the g0a-host"},
+	})
+}
+
+func TestCompactDates(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"snapshot on February 30", func(r *Run) { r.Build.Images[0].AptSnapshot.Debian = "20260230T000000Z" }, "build.images[0].aptSnapshot.debian", "not a date"},
+		{"run ID on February 30", func(r *Run) { r.RunID = "20260230T000000Z-1a2b" }, "runID", "not a date"},
 	})
 }

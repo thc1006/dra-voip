@@ -43,7 +43,7 @@
     "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."}
   },
   "$defs": {
-    "RunID": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$"},
+    "RunID": {"type": "string", "pattern": "^[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z-[0-9a-f]{4}$"},
     "Time": {"type": "string", "format": "date-time", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$", "description": "RFC 3339 in UTC, ending in Z."},
     "SHA256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "Variant": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$", "description": "A variant of a case, such as port-block or 1.5s."},
@@ -300,7 +300,7 @@
       "properties": {"debian": {"$ref": "#/$defs/SnapshotTime"}, "debianSecurity": {"$ref": "#/$defs/SnapshotTime"}}
     },
     "PinnedRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$", "description": "An image reference pinned by digest: a name, an optional tag in lower case, @sha256: and the digest."},
-    "SnapshotTime": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z$"},
+    "SnapshotTime": {"type": "string", "pattern": "^[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z$"},
     "Upstream": {
       "type": "object", "additionalProperties": false, "required": ["version"],
       "properties": {
