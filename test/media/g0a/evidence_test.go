@@ -46,7 +46,6 @@ func evidenceRunDir(t *testing.T) string {
 		}
 	}
 	for name, s := range map[string]string{
-		"ua-a/out/wavpoll.txt": "1 2 -1\n3 4 44\n", "ua-b/out/wavpoll.txt": "1 2 -1\n",
 		"ua-a/in/tone.wav": "tone a", "ua-b/in/tone.wav": "tone b",
 		"kamailio/g0.cfg": string(kamailio.G0), "kamailio/g0-sets.cfg": "sets\n",
 		"logs/kamailio-check.log": "config file ok\n", "logs/dravoip-g0a-relay-1.log": "Startup complete\n",
@@ -55,6 +54,14 @@ func evidenceRunDir(t *testing.T) string {
 		CallFile:    `{"caller":"ua-a","callee":"ua-b","duration":"20s"}` + "\n",
 	} {
 		writeFile(t, dir, name, s)
+	}
+	// Polls up to the recording's final size, as the wrapper leaves them.
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		info, err := os.Stat(filepath.Join(dir, ua, "out/rec.wav"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, ua+"/out/wavpoll.txt", fmt.Sprintf("1 2 -1\n3 4 44\n5 6 %d\n", info.Size()))
 	}
 	// As tcpdump counts them, which the NG measurement checks.
 	_, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
