@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"testing"
 
+	bolt "go.etcd.io/bbolt"
+
 	"github.com/thc1006/dra-voip/internal/fault"
 )
 
@@ -69,4 +71,30 @@ func TestCreateDBChild(t *testing.T) {
 	fault.Dir = dir
 	err := CreateDB(dir, testMeta.ProductUUID)
 	t.Fatalf("not killed: %v", err)
+}
+
+// An error at create/after-open stops the creation before anything is
+// committed to state.db.new.
+func TestCreateDBStopsAtFaultError(t *testing.T) {
+	dir := t.TempDir()
+	faults := `[{"point":"create/after-open","action":"error","count":1,"errno":5}]`
+	if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte(faults), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fault.Dir = dir
+	err := CreateDB(dir, testMeta.ProductUUID)
+	fault.Dir = noFaults
+	if err == nil {
+		t.Fatal("CreateDB went on past an error fault")
+	}
+	db := openAt(t, filepath.Join(dir, NewDBName))
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.View(func(tx *bolt.Tx) error {
+		if tx.Bucket([]byte("meta")) != nil {
+			t.Error("the stopped creation committed meta")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

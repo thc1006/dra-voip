@@ -62,15 +62,21 @@ func CreateDB(dir, productUUID string) error {
 	if err != nil {
 		return err
 	}
-	err = errors.Join(fault.Point(fault.CreateAfterOpen), db.Update(func(tx *bolt.Tx) error {
+	if err := fault.Point(fault.CreateAfterOpen); err != nil {
+		return errors.Join(err, db.Close())
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
 		for _, name := range rootBuckets {
 			if _, err := tx.CreateBucket([]byte(name)); err != nil {
 				return err
 			}
 		}
 		return putMeta(tx, m)
-	}))
-	if err := errors.Join(err, db.Close(), fault.Point(fault.CreateBeforeRename)); err != nil {
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	if err := fault.Point(fault.CreateBeforeRename); err != nil {
 		return err
 	}
 	if err := os.Rename(newPath, path); err != nil {
