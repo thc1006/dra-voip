@@ -27,6 +27,7 @@ import (
 )
 
 const usage = `usage: injector foreign -to IP:PORT -duration D [-amplitude A]
+       injector forge -from IP:PORT -to IP:PORT -ssrc N -seq N -ts N -duration D [-freq F] [-amplitude A]
 
 foreign sends RTP with PCMU of tone D, 1987 Hz, peaking at -amplitude
 (the UAs' tone peak by default), under a new random SSRC, from
@@ -34,6 +35,11 @@ this host's address to IP:PORT: one packet of 20 ms for each 20 ms of
 the duration. Each packet goes out 20 ms after the one before was sent,
 never sooner, so a late packet does not start a burst. It prints
 "sent SEQ TS UNIXNANO" for each, the time read right before the send.
+
+forge sends the same, with a tone of -freq Hz (tone A by default) and no
+marker, from the address and port of -from through a raw socket, so it
+needs CAP_NET_RAW. Its packets continue a stream whose last packet had
+SSRC N, sequence number -seq and timestamp -ts; all three must be given.
 
 Exit status: 0 when every packet was sent, 1 on a failure, 2 for a usage
 error.`
@@ -46,10 +52,15 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "foreign" {
-		return foreign(ctx, args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "foreign":
+			return foreign(ctx, args[1:], stdout, stderr)
+		case "forge":
+			return forge(ctx, args[1:], stdout, stderr)
+		}
 	}
-	return usageError(stderr, fmt.Errorf("no foreign: %q", args))
+	return usageError(stderr, fmt.Errorf("no foreign or forge: %q", args))
 }
 
 func usageError(stderr io.Writer, err error) int {
