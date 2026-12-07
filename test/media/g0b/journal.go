@@ -58,6 +58,7 @@ var ipv4 = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
 type journalWatch struct {
 	d       Deps
 	dir     string
+	priv    string // the state directory's host/run-<runID>
 	machine string
 	at      JournalStart
 	recs    []MonitorRecord
@@ -66,7 +67,7 @@ type journalWatch struct {
 }
 
 func newJournalWatch(d Deps, rc RunContext, machine string) *journalWatch {
-	w := &journalWatch{d: d, dir: rc.Dir, machine: machine}
+	w := &journalWatch{d: d, dir: rc.Dir, priv: hostRunDir(d, rc), machine: machine}
 	for _, s := range []struct{ source, file string }{{"boot-id-change", "journal-boot"}, {"kernel-clock-message", "kernel"}, {"clock-step", "chronyd"}} {
 		w.recs = append(w.recs, MonitorRecord{Source: s.source, Host: machine, File: "lab/" + s.file + "-" + machine + ".txt"})
 	}
@@ -191,10 +192,16 @@ func (w *journalWatch) stop(ctx context.Context) []MonitorRecord {
 		}
 	}
 	if err == nil {
-		// The whole kernel log stays out of the evidence: its line count
-		// and hash only.
+		// The whole kernel log stays in the state directory; evidence has
+		// its line count and hash.
 		err = os.WriteFile(filepath.Join(w.dir, "lab", "kernel-"+w.machine+".sum"),
 			[]byte(strconv.Itoa(bytes.Count(full, []byte("\n")))+" "+sha(full)+"\n"), 0o600)
+	}
+	if err == nil {
+		err = os.MkdirAll(w.priv, 0o700)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(w.priv, "kernel-"+w.machine+".json"), full, 0o600)
 	}
 	if err != nil {
 		for i := range w.recs {
