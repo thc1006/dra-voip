@@ -174,3 +174,94 @@ func TestEpsilonWindowEdge(t *testing.T) {
 		}
 	}
 }
+
+// TestPreRunMax makes one probe in the window wide: its reply takes 30 ms
+// and the probes within 50 ms of it are lost. A wider probe before the
+// window does not count.
+func TestPreRunMax(t *testing.T) {
+	rng := rand.New(rand.NewPCG(47, 48))
+	s := sim{theta: 0.3e6, rate: 1, out: 0.2e6, back: 0.3e6, proc: 50e3}
+	probes := s.run(rng, 5200)
+	widen := func(k int, back float64) {
+		p := s
+		p.back = back
+		probes[k], _, _ = p.probe(int64(k), float64(k)*2e6)
+		for j := k - 25; j <= k+25; j++ {
+			if j != k {
+				probes[j] = clock.Probe{Seq: int64(j), T1: probes[j].T1, Lost: true}
+			}
+		}
+	}
+	widen(2600, 30e6)
+	widen(60, 60e6)
+	from, to := probes[100].T1, probes[5100].T1
+	got, err := clock.PreRun(probes, from, to, r)
+	_, _, want, _ := clock.Epsilon(probes, probes[2600].T2, r)
+	if err != nil || got != want || want < 10e6 {
+		t.Fatalf("got %.0f, %v; want %.0f from the wide probe", got, err, want)
+	}
+	for _, p := range probes[100:5101] {
+		if _, _, eps, _ := clock.Epsilon(probes, p.T2, r); !p.Lost && eps > got {
+			t.Errorf("probe %d: eps %.0f over the maximum %.0f", p.Seq, eps, got)
+		}
+	}
+
+	// The two probes whose bounds do not intersect, in ms.
+	bad := []clock.Probe{{Seq: 0, T1: 0, T2: 3e6, T3: 3e6, T4: 2.5e6}, {Seq: 1, T1: 2e6, T2: 2e6, T3: 2e6, T4: 10e6},
+		{Seq: 2, T1: 4e6, T2: 4e6, T3: 4e6, T4: 4e6}}
+	if _, err := clock.PreRun(bad, 0, 2e6, r); !errors.Is(err, clock.ErrEmptyIntersection) {
+		t.Errorf("got %v, want an empty intersection", err)
+	}
+	if _, err := clock.PreRun(probes, 1, 2, r); err == nil {
+		t.Error("no error for a window without probes")
+	}
+}
+
+// TestCausal takes the latest T1 of the probes the VM got before v and the
+// earliest T4 of those it answered after v, including one answered across v.
+func TestCausal(t *testing.T) {
+	probes := []clock.Probe{
+		{Seq: 0, T1: 100, T2: 500, T3: 600, T4: 900},
+		{Seq: 1, T1: 300, T2: 900, T3: 1100, T4: 1500},
+		{Seq: 2, T1: 400, Lost: true},
+		{Seq: 3, T1: 1600, T2: 2000, T3: 2100, T4: 2400},
+	}
+	for _, tc := range []struct {
+		v      int64
+		lo, hi int64
+		ok     bool
+	}{
+		{1000, 300, 1500, true},
+		{700, 100, 1500, true},
+		{2050, 1600, 2400, true},
+		{400, 0, 0, false},
+		{2200, 0, 0, false},
+	} {
+		lo, hi, ok := clock.Causal(probes, tc.v)
+		if ok != tc.ok || ok && (lo != tc.lo || hi != tc.hi) {
+			t.Errorf("at %d: got [%d, %d] %v, want [%d, %d] %v", tc.v, lo, hi, ok, tc.lo, tc.hi, tc.ok)
+		}
+	}
+}
+
+// TestPreRunHostWindow ends the window, on the host's clock, at the T1 of a
+// wide probe. The probe counts, although the VM's clock read past the end
+// when it got the probe.
+func TestPreRunHostWindow(t *testing.T) {
+	rng := rand.New(rand.NewPCG(49, 50))
+	s := sim{theta: 0.3e6, rate: 1, out: 0.2e6, back: 0.3e6, proc: 50e3}
+	probes := s.run(rng, 500)
+	w := s
+	w.back = 30e6
+	probes[290], _, _ = w.probe(290, 290*2e6)
+	for j := 265; j <= 315; j++ {
+		if j != 290 {
+			probes[j] = clock.Probe{Seq: int64(j), T1: probes[j].T1, Lost: true}
+		}
+	}
+	got, err := clock.PreRun(probes, probes[100].T1, probes[290].T1, r)
+	_, _, want, _ := clock.Epsilon(probes, probes[290].T2, r)
+	if err != nil || got != want || want < 10e6 {
+		t.Errorf("got %.0f, %v; want %.0f from the probe sent at the window's end", got, err, want)
+	}
+}

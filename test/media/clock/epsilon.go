@@ -84,3 +84,44 @@ func Epsilon(probes []Probe, v int64, r float64) (lo, hi, eps float64, err error
 	}
 	return lo, hi, max(math.Abs(lo), math.Abs(hi)), nil
 }
+
+// PreRun returns the largest Epsilon over the probes sent from from to to,
+// ns of the host's clock, each taking its own T2 as the reading.
+func PreRun(probes []Probe, from, to int64, r float64) (maxEps float64, err error) {
+	n := 0
+	for _, p := range probes {
+		if p.Lost || p.T1 < from || p.T1 > to {
+			continue
+		}
+		n++
+		_, _, eps, err := Epsilon(probes, p.T2, r)
+		if err != nil {
+			return 0, fmt.Errorf("probe %d: %w", p.Seq, err)
+		}
+		maxEps = max(maxEps, eps)
+	}
+	if n == 0 {
+		return 0, fmt.Errorf("no probe answered between %d and %d", from, to)
+	}
+	return maxEps, nil
+}
+
+// Causal bounds the host's clock when the VM's clock reads v, assuming only
+// that neither clock runs backwards: it is no earlier than the T1 of a probe
+// the VM got before v and no later than the T4 of one it answered after v.
+// It is a diagnostic, not a bound on theta.
+func Causal(probes []Probe, v int64) (lo, hi int64, ok bool) {
+	lo, hi = math.MinInt64, math.MaxInt64
+	for _, p := range probes {
+		if p.Lost {
+			continue
+		}
+		if p.T2 < v {
+			lo = max(lo, p.T1)
+		}
+		if p.T3 > v {
+			hi = min(hi, p.T4)
+		}
+	}
+	return lo, hi, lo != math.MinInt64 && hi != math.MaxInt64
+}

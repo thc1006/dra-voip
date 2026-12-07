@@ -62,5 +62,10 @@ func TestContainerProbes(t *testing.T) {
 	if stepped, why := clock.StepHappened(rec); stepped {
 		t.Errorf("step: %s", why)
 	}
-	t.Logf("%d probes, %d lost, gaps %d", len(rec.Probes), lost, rec.Gaps)
+	// Each probe's epsilon at its own T2; the first has no probe before it.
+	eps, err := clock.PreRun(rec.Probes, rec.Probes[1].T1, rec.Probes[len(rec.Probes)-1].T1, 0.25)
+	if err != nil || eps >= 2e6 {
+		t.Errorf("largest epsilon %.0f ns, %v; want under 2 ms", eps, err)
+	}
+	t.Logf("%d probes, %d lost, gaps %d, largest epsilon %.0f ns", len(rec.Probes), lost, rec.Gaps, eps)
 }
