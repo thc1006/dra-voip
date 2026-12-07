@@ -25,6 +25,10 @@ limitations under the License.
 // columns Case, Stage and Formal environment, and the run must be in the
 // formal environment of the case. FIRST.json is the first run of the case
 // that did not pass, if it was not this one.
+//
+// The draft copies text from run.json, such as reasons and kernel
+// releases, into a public issue. Check it with
+// hack/verify-evidence-mask.sh DIR before posting it, as for evidence.
 package main
 
 import (
@@ -47,6 +51,9 @@ import (
 )
 
 const usage = "usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON"
+
+// help follows usage for -h.
+const help = "Check the draft with hack/verify-evidence-mask.sh DIR before posting it."
 
 // maxSize bounds a run.json. It holds the IDs and hashes of the evidence,
 // not the evidence, and the fixtures, with at most one call each, are
@@ -79,7 +86,7 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	path, err := runTo(args, stderr)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		_, _ = fmt.Fprintln(stdout, usage)
+		_, _ = fmt.Fprintln(stdout, usage+"\n"+help)
 		return 0
 	case err != nil:
 		_, _ = fmt.Fprintln(stderr, "issue-facts:", err)

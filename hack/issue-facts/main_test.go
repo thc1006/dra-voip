@@ -344,7 +344,8 @@ func TestOutFlag(t *testing.T) {
 
 func TestHelpAndSize(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := cli([]string{"-h"}, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "usage: issue-facts -out DIR") {
+	// The draft copies free text from run.json, which may name the host.
+	if code := cli([]string{"-h"}, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "usage: issue-facts -out DIR") || !strings.Contains(out.String(), "hack/verify-evidence-mask.sh DIR") {
 		t.Errorf("-h: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
 	}
 	in, err := os.ReadFile(failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil))
