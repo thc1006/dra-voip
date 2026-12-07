@@ -51,11 +51,12 @@ func datagram(src, dst netip.AddrPort, i, ifIndex int, d time.Duration) capture.
 	}
 }
 
+// checkDuplicates counts duplicates at a receiver: at a sender they make
+// Compare unestimable.
 func checkDuplicates(t *testing.T, pkts []Packet, want int) {
 	t.Helper()
-	r := Compare(pkts, pkts, G0)
-	if r.Sender.Duplicates != want || r.Receiver.Duplicates != want {
-		t.Errorf("Duplicates %d and %d, want %d", r.Sender.Duplicates, r.Receiver.Duplicates, want)
+	if r := ReceiverOnly(pkts, G0); r.Receiver.Duplicates != want {
+		t.Errorf("%+v, want %d duplicates", r, want)
 	}
 }
 

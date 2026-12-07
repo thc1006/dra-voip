@@ -62,16 +62,12 @@ func TestLossAll(t *testing.T) {
 	checkLoss(t, Compare(seqRun(1, 0, t0, 100), nil, G0), Result{Lost: 100, Denominator: 100, Segments: 1})
 }
 
-// Sender packets minus distinct receiver sequence numbers would give 1.
+// Sender packets minus distinct receiver sequence numbers would give 1; the
+// difference of the sets is 0.
 func TestLossBothSidesDuplicate(t *testing.T) {
 	p := seqRun(100, 0, t0, 2)
 	pkts := []Packet{p[0], p[0], p[1]}
-	r := Compare(pkts, pkts, G0)
-	checkLoss(t, r, Result{Denominator: 2, Segments: 1})
-	want := Side{Packets: 3, Duplicates: 1}
-	if r.Sender != want || r.Receiver != want {
-		t.Errorf("Sender %+v, Receiver %+v, want %+v", r.Sender, r.Receiver, want)
-	}
+	checkSenderDuplicates(t, Compare(pkts, pkts, G0), 1, 0)
 }
 
 // A.1's expected minus received would be -1.
@@ -237,6 +233,17 @@ func checkSenderConflicts(t *testing.T, r Result, n int) {
 	}
 }
 
+// checkSenderDuplicates checks that r is unestimable for dups sender
+// duplicates, with lacks distinct sender packets missing at the receiver,
+// and nothing else.
+func checkSenderDuplicates(t *testing.T, r Result, dups, lacks int) {
+	t.Helper()
+	want := fmt.Sprintf("unestimable: sender capture has duplicates (%d); receiver lacks %d of the sender's distinct packets", dups, lacks)
+	if r != (Result{Unestimable: want}) {
+		t.Errorf("%+v, want Unestimable %q and nothing else", r, want)
+	}
+}
+
 // After a jump of a cycle minus 99, 1000 to 1099 are numbered twice. Counted
 // anyway, the denominator would shrink to 264 of 364 packets and a receiver
 // that misses the old 1050 would show no loss.
@@ -258,20 +265,40 @@ func TestLossShortRestart(t *testing.T) {
 	checkSenderConflicts(t, d.EndToEnd, 10)
 }
 
-// The source sends 100 and 101 at timestamps 0 and 160 with payloads A and
-// B, then the same again 2 s later, and the receiver has only the second
-// pair. Loss is the difference between the sets of packets these fields
-// identify. They cannot tell a resend from a second generation of the
-// source, so the two pairs count as one, with two sender duplicates, and
-// none as lost.
+// The source sends the same packets twice, 2 s apart. Sequence number,
+// timestamp and payload cannot tell a resend from a second generation of
+// the source, and which it is decides the loss, so it is unestimable. The
+// reason gives the difference of the sets, a lower bound, and so does the
+// end to end result of Direction. lost and sent are the counts if the
+// second time is a new generation.
 func TestLossIdenticalGenerations(t *testing.T) {
 	a := Packet{At: t0, Seq: 100, Timestamp: 0, Payload: []byte("A")}
 	b := Packet{At: t0.Add(20 * time.Millisecond), Seq: 101, Timestamp: 160, Payload: []byte("B")}
 	a2, b2 := a, b
 	a2.At, b2.At = a.At.Add(2*time.Second), b.At.Add(2*time.Second)
-	want := Result{Denominator: 2, Segments: 1, Sender: Side{Packets: 4, Duplicates: 2}, Receiver: Side{Packets: 2}}
-	if r := Compare([]Packet{a, b, a2, b2}, []Packet{a2, b2}, G0); r != want {
-		t.Errorf("%+v, want %+v", r, want)
+	extra := Packet{At: b2.At.Add(20 * time.Millisecond), Seq: 200, Timestamp: 9999, Payload: []byte("X")}
+	second := seqRun(100, 0, t0.Add(2*time.Second), 10)
+	for _, c := range []struct {
+		name             string
+		sender, receiver []Packet
+		dups, lacks      int
+		lost, sent       int
+	}{
+		{"second pair", []Packet{a, b, a2, b2}, []Packet{a2, b2}, 2, 0, 2, 4},
+		{"second 101", []Packet{a, b, a2, b2}, []Packet{b2}, 2, 1, 3, 4},
+		{"second 101 and an extra", []Packet{a, b, a2, b2}, []Packet{b2, extra}, 2, 1, 3, 4},
+		{"nothing received", []Packet{a, b, a2, b2}, nil, 2, 2, 4, 4},
+		{"second ten", slices.Concat(seqRun(100, 0, t0, 10), second), second, 10, 0, 10, 20},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := Compare(c.sender, c.receiver, G0)
+			if r.Unestimable == "" {
+				t.Fatalf("Lost %d of %d; as two generations %d of %d", r.Lost, r.Denominator, c.lost, c.sent)
+			}
+			checkSenderDuplicates(t, r, c.dups, c.lacks)
+			d := Direction(Hop{Near: leg("a", ua, relayA, 7, c.sender)}, Hop{Far: leg("b", relayB, ub, 7, c.receiver)}, G0)
+			checkSenderDuplicates(t, d.EndToEnd, c.dups, c.lacks)
+		})
 	}
 }
 
