@@ -362,7 +362,7 @@ func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []stri
 		bad("table52", "routing table 52 overlaps the lab networks: %v %v", over, err)
 	}
 	why = append(why, checkLibvirtTables(ctx, e, raw.Tables)...)
-	return why
+	return append(why, checkSpace(hs)...)
 }
 
 // nftBackend reports whether network.conf has an uncommented
@@ -432,6 +432,42 @@ func checkLibvirtTables(ctx context.Context, e Env, tablesOut []byte) []string {
 		got, err := e.sudo(ctx, "nft", "-s", "list", "table", fam, "libvirt_network")
 		if want := strings.Replace(text, "table ip ", "table "+fam+" ", 1); err != nil || string(got) != want {
 			why = append(why, fmt.Sprintf("precondition/libvirt-tables: table %s libvirt_network is not the empty template while no libvirt network is active (%v)", fam, err))
+		}
+	}
+	return why
+}
+
+// Thresholds a build needs on the lab host, in KiB, to be measured again
+// in the first lab run. They decide whether to start, and promise no
+// headroom beyond that.
+const (
+	minMemAvailableKiB = 32 << 20
+	// minFreeInodes is per file system.
+	minFreeInodes = 100_000
+)
+
+// minFreeKiB is what each lab directory needs on its file system; paths
+// on one file system add up.
+var minFreeKiB = map[string]int64{"image": 80 << 20, "state": 20 << 20, "evidence": 10 << 20}
+
+// checkSpace returns why memory, space or inodes are short.
+func checkSpace(hs lab.HostState) []string {
+	var why []string
+	if hs.MemAvailableKiB < minMemAvailableKiB {
+		why = append(why, fmt.Sprintf("precondition/memory: MemAvailable is %d KiB, a build needs %d", hs.MemAvailableKiB, minMemAvailableKiB))
+	}
+	for _, m := range hs.Free {
+		var need int64
+		for _, r := range m.Roles {
+			need += minFreeKiB[r]
+		}
+		if m.AvailKiB < need {
+			why = append(why, fmt.Sprintf("precondition/disk-space: the file system of the %s directories has %d KiB free, a build needs %d",
+				strings.Join(m.Roles, " and "), m.AvailKiB, need))
+		}
+		if m.InodesFree < minFreeInodes {
+			why = append(why, fmt.Sprintf("precondition/inodes: the file system of the %s directories has %d free inodes, a build needs %d",
+				strings.Join(m.Roles, " and "), m.InodesFree, minFreeInodes))
 		}
 	}
 	return why

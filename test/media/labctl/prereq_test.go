@@ -336,3 +336,47 @@ func TestPrereqBaselines(t *testing.T) {
 		t.Errorf("state directory holds %v, %v", left, err)
 	}
 }
+
+func TestPrereqSpace(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(fstest.MapFS, map[string]fakeMount, Env)
+		reason string
+	}{
+		"MemAvailable 30 GiB": {func(r fstest.MapFS, _ map[string]fakeMount, _ Env) {
+			setFile(r, "proc/meminfo", "MemAvailable:   31457280 kB\n")
+		}, "precondition/memory"},
+		"image mount 70 GiB": {func(_ fstest.MapFS, m map[string]fakeMount, _ Env) {
+			m[lab.ImageDir] = fakeMount{dev: 2, avail: 70 * gib, inodes: 1e6}
+		}, "precondition/disk-space: the file system of the image directories has 73400320 KiB free, a build needs 83886080"},
+		"state mount short, image fine": {func(_ fstest.MapFS, m map[string]fakeMount, e Env) {
+			m[lab.ImageDir] = fakeMount{dev: 2, avail: 100 * gib, inodes: 1e6}
+			m[e.StateDir] = fakeMount{dev: 3, avail: 19 * gib, inodes: 1e6}
+		}, "the file system of the state directories has"},
+		"shared mount short of the sum": {func(_ fstest.MapFS, m map[string]fakeMount, e Env) {
+			for _, p := range []string{lab.ImageDir, e.StateDir, e.EvidenceDir} {
+				m[p] = fakeMount{dev: 7, avail: 105 * gib, inodes: 1e6}
+			}
+		}, "the file system of the image and state and evidence directories has 110100480 KiB free, a build needs 115343360"},
+		"inodes": {func(_ fstest.MapFS, m map[string]fakeMount, e Env) {
+			m[e.EvidenceDir] = fakeMount{dev: 4, avail: 50 * gib, inodes: 99_999}
+		}, "precondition/inodes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFakeHost(t)
+			root, mounts := newHostReads(t, h)
+			e := upEnv(h)
+			tc.change(root, mounts, e)
+			wantRefused(t, h, e, tc.reason)
+		})
+	}
+	// The same three paths on one file system with exactly the sum pass.
+	h := newFakeHost(t)
+	_, mounts := newHostReads(t, h)
+	e := upEnv(h)
+	for _, p := range []string{lab.ImageDir, e.StateDir, e.EvidenceDir} {
+		mounts[p] = fakeMount{dev: 7, avail: 110 * gib, inodes: 100_000}
+	}
+	if _, _, err := prereq(context.Background(), e); err != nil {
+		t.Error(err)
+	}
+}
