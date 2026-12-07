@@ -163,7 +163,11 @@ func TestFillEventOrder(t *testing.T) {
 	}
 	var kinds []string
 	for _, l := range strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n") {
-		kind, _, _ := strings.Cut(strings.SplitN(l, `"kind":"`, 2)[1], `"`)
+		_, rest, ok := strings.Cut(l, `"kind":"`)
+		if !ok {
+			t.Fatalf("event line %q has no kind", l)
+		}
+		kind, _, _ := strings.Cut(rest, `"`)
 		kinds = append(kinds, kind)
 	}
 	want := "rename dir-fsync read-back rename dir-fsync read-back"
