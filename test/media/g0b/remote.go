@@ -158,3 +158,32 @@ func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runI
 	}
 	return pushed, nil
 }
+
+// PullOutputs collects each UA's out files of run runID into its out
+// directory under dir, where g0a.Analyze reads them. That directory must be
+// the empty one g0a.Prepare made: a retry after a part pull fails rather
+// than mix two pulls, so the caller empties it first. Each file is copied
+// on its own and checked against the remote manifest (lab.PullFiles). It
+// returns the files pulled from each VM, keyed by VM name, relative to the
+// run's directory there.
+func PullOutputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, c g0a.Call) (map[string]lab.Manifest, error) {
+	if err := checkRunID(runID); err != nil {
+		return nil, err
+	}
+	pulled := map[string]lab.Manifest{}
+	for _, ua := range []string{c.Caller, c.Callee} {
+		vm, err := l.HostOf(ua)
+		if err != nil {
+			return nil, err
+		}
+		m, err := lab.PullFiles(ctx, e, s, vm.Mgmt, path.Join(RunsDir, runID, ua, "out"), filepath.Join(dir, ua, "out"))
+		if err != nil {
+			return nil, fmt.Errorf("collecting the outputs of %s, run %s: %w", ua, runID, err)
+		}
+		for _, f := range m {
+			f.Rel = ua + "/out/" + f.Rel
+			pulled[vm.Name] = append(pulled[vm.Name], f)
+		}
+	}
+	return pulled, nil
+}

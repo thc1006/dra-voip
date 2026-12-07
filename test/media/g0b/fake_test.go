@@ -177,13 +177,15 @@ func TestUnquote(t *testing.T) {
 // as install.sh makes them. sudo runs the command as the test's user, and
 // sudo -u #N reads a file only when others may read it. scp keeps the
 // source's mode less the VM's umask 022, as the real one does. The scp
-// numbered failCopy, from 1, fails.
+// numbered failCopy, from 1, fails. With sftpServer, the real scp copies,
+// through that local sftp-server and no network.
 type fsVMs struct {
-	t        *testing.T
-	root     string
-	failCopy int
-	copies   int
-	log      []string
+	t          *testing.T
+	root       string
+	failCopy   int
+	copies     int
+	log        []string
+	sftpServer string
 }
 
 func newFSVMs(t *testing.T) *fsVMs {
@@ -235,10 +237,16 @@ func (f *fsVMs) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 		}
 		ends := slices.Clone(argv[len(argv)-2:])
 		for i, p := range ends {
-			if _, hp, ok := strings.Cut(p, "@"); ok {
+			if user, hp, ok := strings.Cut(p, "@"); ok {
 				host, rp, _ := strings.Cut(hp, ":")
 				ends[i] = f.local(host, rp)
+				if f.sftpServer != "" {
+					ends[i] = user + "@" + host + ":" + ends[i]
+				}
 			}
+		}
+		if f.sftpServer != "" {
+			return lab.LocalExec()(ctx, slices.Concat([]string{"scp", "-D", f.sftpServer}, argv[1:len(argv)-2], ends), stdin)
 		}
 		b, err := os.ReadFile(ends[0])
 		fi, err2 := os.Stat(ends[0])

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,7 +33,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // localVM runs an ssh argv's remote command with the local sh, in a
@@ -262,5 +265,119 @@ func TestPushRunDirPartial(t *testing.T) {
 	_, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), prepared(t), testRunID, m01)
 	if err == nil || !strings.Contains(err.Error(), "scp failed") || !strings.Contains(err.Error(), KamailioDir+"/"+testRunID+".partial-") {
 		t.Errorf("PushRunDir = %v, want the scp failure and the paths it made", err)
+	}
+}
+
+// uaOutputs writes the outputs a pjsua that took q leaves, with a
+// recording of the peer's tone, into ua's out directory on its VM.
+func uaOutputs(t *testing.T, f *fsVMs, ua, peer string) {
+	vm, _ := lab.G0b().HostOf(ua)
+	out := f.local(vm.Mgmt.String(), RunsDir+"/"+testRunID+"/"+ua+"/out")
+	if err := os.MkdirAll(out, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for n, c := range map[string]string{"exit-status": "0\n", "stdout.log": ">>> \n",
+		"pjsua.log": "call state changed to CONFIRMED\nPJSUA destroyed\n"} {
+		if err := os.WriteFile(filepath.Join(out, n), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, _ := topology.G0b().UA(peer)
+	rec := filepath.Join(out, "rec.wav")
+	if err := wav.Write(rec, 8000, tone.Sine(tone.Frequencies[p.Tone], g0a.ToneAmplitude, 0, 8000, 3*8000)); err != nil {
+		t.Fatal(err)
+	}
+	// wavpoll's last read is the final size of rec.wav.
+	fi, err := os.Stat(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll := fmt.Sprintf("100 110 -1\n200 210 44\n300 310 %d\n", fi.Size())
+	if err := os.WriteFile(filepath.Join(out, "wavpoll.txt"), []byte(poll), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPullOutputs(t *testing.T) {
+	f := newFSVMs(t)
+	uaOutputs(t, f, "ua-a", "ua-b")
+	uaOutputs(t, f, "ua-b", "ua-a")
+	dir := prepared(t)
+	got, err := PullOutputs(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for vm, ua := range map[string]string{"ua-1": "ua-a", "ua-2": "ua-b"} {
+		local, err := lab.LocalManifest(filepath.Join(dir, ua, "out"))
+		if err != nil || len(local) != 5 || len(got[vm]) != 5 {
+			t.Fatalf("%s: local %v, %v; pulled %v", ua, local, err, got[vm])
+		}
+		for i := range local {
+			if want := (lab.FileEntry{Rel: ua + "/out/" + local[i].Rel, Size: local[i].Size, SHA256: local[i].SHA256}); got[vm][i] != want {
+				t.Errorf("%s: pulled %+v, want %+v", vm, got[vm][i], want)
+			}
+		}
+	}
+}
+
+func TestPullOutputsCases(t *testing.T) {
+	for name, change := range map[string]func(out string) error{
+		"no out directory":  os.RemoveAll,
+		"earlier rec.wav":   func(out string) error { return os.WriteFile(filepath.Join(out, "rec.wav"), []byte("old"), 0o644) },
+		"earlier part pull": func(out string) error { return os.WriteFile(filepath.Join(out, "exit-status"), []byte("0\n"), 0o644) },
+	} {
+		f := newFSVMs(t)
+		uaOutputs(t, f, "ua-a", "ua-b")
+		uaOutputs(t, f, "ua-b", "ua-a")
+		dir := prepared(t)
+		if err := change(filepath.Join(dir, "ua-a", "out")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := PullOutputs(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01); err == nil {
+			t.Errorf("%s: PullOutputs passed", name)
+		}
+	}
+}
+
+func TestPullOutputsBadRunID(t *testing.T) {
+	f := newFSVMs(t)
+	if _, err := PullOutputs(t.Context(), f.exec, testSSH(t), lab.G0b(), prepared(t), "../../../tmp/x", m01); err == nil || len(f.log) != 0 {
+		t.Errorf("PullOutputs with a run ID that leaves the runs directory = %v after %q", err, f.log)
+	}
+}
+
+// TestPullOutputsAnalyze pulls with the real scp, through the local
+// sftp-server, and hands the run directory to g0a.Analyze.
+func TestPullOutputsAnalyze(t *testing.T) {
+	f := newFSVMs(t)
+	for _, p := range []string{"/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server", "/usr/lib/ssh/sftp-server"} {
+		if _, err := os.Stat(p); err == nil {
+			f.sftpServer = p
+			break
+		}
+	}
+	if f.sftpServer == "" {
+		t.Fatal("no sftp-server; install openssh-sftp-server")
+	}
+	uaOutputs(t, f, "ua-a", "ua-b")
+	uaOutputs(t, f, "ua-b", "ua-a")
+	dir := prepared(t)
+	if _, err := PullOutputs(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ua-a", "out", "out")); err == nil {
+		t.Error("scp made ua-a/out/out")
+	}
+	n := 0
+	for _, c := range g0a.Analyze(dir, topology.G0b(), m01) {
+		if strings.HasPrefix(c.Name, "ua-a ") || strings.HasPrefix(c.Name, "ua-b ") {
+			n++
+			if c.Err != nil {
+				t.Errorf("%s: %v", c.Name, c.Err)
+			}
+		}
+	}
+	if n != 16 {
+		t.Errorf("%d UA checks, want 16", n)
 	}
 }
