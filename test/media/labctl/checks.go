@@ -18,10 +18,13 @@ package labctl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,7 +61,7 @@ func Checks(ctx context.Context, e Env, rec *lab.BuildRecord) error {
 		rec.VMs = append(rec.VMs, r)
 	}
 	for _, check := range []func(context.Context, Env, *lab.BuildRecord) []lab.Check{
-		checkClocksource, checkBoot, checkTimesync, checkKey,
+		checkClocksource, checkBoot, checkRuntime, checkAddresses, checkBridge, checkTimesync, checkKey,
 	} {
 		add(check(ctx, e, rec)...)
 	}
@@ -191,4 +194,151 @@ func checkKey(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
 		cs = append(cs, lab.Check{Name: "key/expiry", OK: true, Detail: fmt.Sprintf("warning: the pkgs.k8s.io key expires on %s", rec.KeyExpiry.Format(time.RFC3339))})
 	}
 	return cs
+}
+
+// checkRuntime wants each node to have loaded br_netfilter, overlay and
+// vxlan (flannel's, so after the cluster phase), a CRI that reports the
+// runtime and network ready, and runc under the systemd cgroup driver.
+func checkRuntime(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
+	var cs []lab.Check
+	for _, r := range rec.VMs {
+		v, err := e.Lab.VM(r.Name)
+		if err != nil || v.Role == lab.RoleUA {
+			continue
+		}
+		var why []string
+		for _, m := range []string{"br_netfilter", "overlay", "vxlan"} {
+			if !slices.Contains(r.Modules, m) {
+				why = append(why, m+" is not loaded")
+			}
+		}
+		var info struct {
+			Status struct{ Conditions []criCondition }
+		}
+		out, err := e.onVM(ctx, v, "sudo", "-n", "crictl", "info")
+		if err == nil {
+			err = json.Unmarshal(out, &info)
+		}
+		if err != nil {
+			why = append(why, err.Error())
+		}
+		for _, cond := range []string{"RuntimeReady", "NetworkReady"} {
+			if !slices.Contains(info.Status.Conditions, criCondition{cond, true}) {
+				why = append(why, cond+" is not true")
+			}
+		}
+		out, err = e.onVM(ctx, v, "sudo", "-n", "containerd", "config", "dump")
+		if err != nil {
+			why = append(why, err.Error())
+		} else if !systemdCgroup(string(out)) {
+			why = append(why, "SystemdCgroup is not true in the runc options")
+		}
+		cs = append(cs, result("runtime/"+v.Name, joinWhy(why)))
+	}
+	return cs
+}
+
+// criCondition is a condition crictl info reports.
+type criCondition struct {
+	Type   string
+	Status bool
+}
+
+// systemdCgroup reports whether a containerd config dump sets
+// SystemdCgroup = true in the table of the runc runtime's options.
+func systemdCgroup(toml string) bool {
+	in := false
+	for l := range strings.Lines(toml) {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "[") {
+			in = strings.HasSuffix(l, ".containerd.runtimes.runc.options]")
+		} else if in && strings.Join(strings.Fields(l), " ") == "SystemdCgroup = true" {
+			return true
+		}
+	}
+	return false
+}
+
+func joinWhy(why []string) error {
+	if len(why) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(why, "; "))
+}
+
+// checkAddresses wants the IPv4 addresses of mgmt0 and media0 in each VM to
+// be the inventory's, and the blackhole route for 192.0.2.0/24 in each ua
+// VM.
+func checkAddresses(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
+	var cs []lab.Check
+	for _, v := range e.Lab.VMs {
+		var why []string
+		for _, ifc := range []struct {
+			name string
+			want []netip.Addr
+		}{{"mgmt0", []netip.Addr{v.Mgmt}}, {"media0", v.Media}} {
+			got, err := e.inetAddrs(ctx, v, ifc.name)
+			if err != nil {
+				why = append(why, err.Error())
+			} else if !slices.Equal(got, ifc.want) {
+				why = append(why, fmt.Sprintf("%s has %v, want %v", ifc.name, got, ifc.want))
+			}
+		}
+		if v.Role == lab.RoleUA {
+			var routes []struct{ Dst string }
+			out, err := e.onVM(ctx, v, "ip", "-j", "route", "show", "type", "blackhole")
+			if err == nil {
+				err = json.Unmarshal(out, &routes)
+			}
+			if err != nil {
+				why = append(why, err.Error())
+			} else if !slices.ContainsFunc(routes, func(r struct{ Dst string }) bool { return r.Dst == "192.0.2.0/24" }) {
+				why = append(why, "no blackhole route for 192.0.2.0/24")
+			}
+		}
+		cs = append(cs, result("addresses/"+v.Name, joinWhy(why)))
+	}
+	return cs
+}
+
+// inetAddrs returns the IPv4 addresses of ifc in VM v, all /24, in order.
+func (e Env) inetAddrs(ctx context.Context, v lab.VM, ifc string) ([]netip.Addr, error) {
+	out, err := e.onVM(ctx, v, "ip", "-j", "addr", "show", ifc)
+	var links []struct {
+		AddrInfo []struct {
+			Family, Local string
+			Prefixlen     int
+		} `json:"addr_info"`
+	}
+	if err == nil {
+		err = json.Unmarshal(out, &links)
+	}
+	if err == nil && len(links) != 1 {
+		err = fmt.Errorf("%s: ip addr show %s lists %d links", v.Name, ifc, len(links))
+	}
+	if err != nil {
+		return nil, err
+	}
+	var as []netip.Addr
+	for _, a := range links[0].AddrInfo {
+		if a.Family != "inet" {
+			continue
+		}
+		ip, err := netip.ParseAddr(a.Local)
+		if err != nil || a.Prefixlen != 24 {
+			return nil, fmt.Errorf("%s: %s has %s/%d", v.Name, ifc, a.Local, a.Prefixlen)
+		}
+		as = append(as, ip)
+	}
+	return as, nil
+}
+
+// checkBridge wants bridged frames on the lab bridges to skip the IP
+// layer's hooks, judged on the newest host state up has read.
+func checkBridge(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
+	if len(rec.HostStates) == 0 {
+		return []lab.Check{result("bridge/"+lab.HostRole, errors.New("missing: no host state read"))}
+	}
+	_, why := rec.HostStates[len(rec.HostStates)-1].Bridge.LabOK([]string{lab.MgmtBridge, lab.MediaBridge})
+	return []lab.Check{result("bridge/"+lab.HostRole, joinWhy(why))}
 }

@@ -17,6 +17,8 @@ limitations under the License.
 package labctl
 
 import (
+	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -31,6 +34,20 @@ const (
 	clocksourcePath = "/sys/devices/system/clocksource/clocksource0/current_clocksource"
 	timesyncdCmd    = "dpkg-query -W -f=${db:Status-Abbrev} systemd-timesyncd"
 	installDone     = "DRAVOIP_K8S_KEY_FINGERPRINT=DE15B14486CD377B9E876E1A234654DA9A296436\nk8s_key_sha256=" + keySum + " k8s_key_expires=1798507224\n"
+)
+
+const (
+	criInfo          = `{"status":{"conditions":[{"type":"RuntimeReady","status":true},{"type":"NetworkReady","status":true}]},"config":{}}`
+	containerdConfig = `version = 3
+
+[plugins]
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+    runtime_type = 'io.containerd.runc.v2'
+
+    [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+      BinaryName = ''
+      SystemdCgroup = true
+`
 )
 
 var checksNow = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
@@ -50,7 +67,27 @@ func (h *vmHost) builtLab() *lab.BuildRecord {
 			h.run[v.Name+" cat /var/lib/dravoip/install-done"] = installDone
 		}
 	}
-	rec := &lab.BuildRecord{Versions: lab.DefaultVersions(), Boot: testBoot, KernelSHA256: kernelSum, InitrdSHA256: initrdSum,
+	for _, v := range lab.G0b().VMs {
+		addrs := func(ifname string, as []netip.Addr) string {
+			var info []string
+			for _, a := range as {
+				info = append(info, fmt.Sprintf(`{"family":"inet","local":"%s","prefixlen":24}`, a))
+			}
+			info = append(info, `{"family":"inet6","local":"fe80::1","prefixlen":64}`)
+			return fmt.Sprintf(`[{"ifname":"%s","addr_info":[%s]}]`, ifname, strings.Join(info, ","))
+		}
+		h.run[v.Name+" ip -j addr show mgmt0"] = addrs("mgmt0", []netip.Addr{v.Mgmt})
+		h.run[v.Name+" ip -j addr show media0"] = addrs("media0", v.Media)
+		if v.Role == lab.RoleUA {
+			h.run[v.Name+" ip -j route show type blackhole"] = `[{"type":"blackhole","dst":"192.0.2.0/24","flags":[]}]`
+			continue
+		}
+		h.run[v.Name+" lsmod"] = "Module Size Used by\nvxlan 1 0\nbr_netfilter 1 0\noverlay 1 0\n"
+		h.run[v.Name+" sudo -n crictl info"] = criInfo
+		h.run[v.Name+" sudo -n containerd config dump"] = containerdConfig
+	}
+	rec := &lab.BuildRecord{HostStates: []lab.HostState{{Phase: "before:checks", Bridge: bridgenf.State{
+		Bridges: map[string]bridgenf.Flags{lab.MgmtBridge: {}, lab.MediaBridge: {}}}}}, Versions: lab.DefaultVersions(), Boot: testBoot, KernelSHA256: kernelSum, InitrdSHA256: initrdSum,
 		Grub: lab.GrubEntry{Kernel: "/boot/vmlinuz-" + bootVersion, Initrd: "/boot/initrd.img-" + bootVersion, Cmdline: testCmdline + " "}}
 	return rec
 }
@@ -112,6 +149,21 @@ func TestChecksFail(t *testing.T) {
 		{"key", "key/worker-b", func(h *vmHost) {
 			h.run["worker-b cat /var/lib/dravoip/install-done"] = strings.Replace(installDone, "=DE15", "=0E15", 1)
 		}},
+		{"module", "runtime/worker-b", func(h *vmHost) { h.run["worker-b lsmod"] = "Module Size Used by\nvxlan 1 0\noverlay 1 0\n" }},
+		{"network not ready", "runtime/cp", func(h *vmHost) { h.run["cp sudo -n crictl info"] = strings.Replace(criInfo, "true}]", "false}]", 1) }},
+		{"cgroup driver", "runtime/worker-a", func(h *vmHost) {
+			h.run["worker-a sudo -n containerd config dump"] = strings.Replace(containerdConfig, "SystemdCgroup = true", "SystemdCgroup = false", 1)
+		}},
+		{"cgroup elsewhere", "runtime/cp", func(h *vmHost) {
+			h.run["cp sudo -n containerd config dump"] = strings.Replace(containerdConfig, "      SystemdCgroup = true\n", "", 1) + "[other]\n  SystemdCgroup = true\n"
+		}},
+		{"address", "addresses/ua-2", func(h *vmHost) {
+			h.run["ua-2 ip -j addr show media0"] = strings.Replace(h.run["ua-2 ip -j addr show media0"], "10.77.0.25", "10.77.0.26", 1)
+		}},
+		{"extra address", "addresses/cp", func(h *vmHost) {
+			h.run["cp ip -j addr show mgmt0"] = strings.Replace(h.run["cp ip -j addr show mgmt0"], `{"family":"inet6"`, `{"family":"inet","local":"10.78.0.99","prefixlen":24},{"family":"inet6"`, 1)
+		}},
+		{"blackhole", "addresses/ua-1", func(h *vmHost) { h.run["ua-1 ip -j route show type blackhole"] = "[]" }},
 		{"deb layer", "packages/deb/worker-a", func(h *vmHost) { h.vmFail["worker-a apt-cache show kubectl=1.37.3-1.1"] = &lab.ExitError{Code: 100} }},
 	} {
 		h := newVMHost(t)
@@ -120,6 +172,21 @@ func TestChecksFail(t *testing.T) {
 		err := Checks(t.Context(), h.checksEnv(), rec)
 		if f := failed(rec.Checks); err == nil || len(f) != 1 || !strings.HasPrefix(f[0], c.check+": ") {
 			t.Errorf("%s: err %v, failed %q; want only %s", c.name, err, f, c.check)
+		}
+	}
+}
+
+func TestChecksBridge(t *testing.T) {
+	for name, hs := range map[string][]lab.HostState{
+		"no host state": nil,
+		"flag set":      {{Bridge: bridgenf.State{Bridges: map[string]bridgenf.Flags{lab.MgmtBridge: {}, lab.MediaBridge: {IPTables: 1}}}}},
+	} {
+		h := newVMHost(t)
+		rec := h.builtLab()
+		rec.HostStates = hs
+		err := Checks(t.Context(), h.checksEnv(), rec)
+		if f := failed(rec.Checks); err == nil || len(f) != 1 || !strings.HasPrefix(f[0], "bridge/lab-host: ") {
+			t.Errorf("%s: err %v, failed %q", name, err, f)
 		}
 	}
 }
