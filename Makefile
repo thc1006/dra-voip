@@ -27,7 +27,7 @@ GOLANGCI_LINT_FLAGS ?=
 # run.build-tags in .golangci.yml.
 GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -85,6 +85,9 @@ verify-hack:
 	hack/verify-evidence-mask_test.sh
 	hack/endpoint-vectors_test.sh
 	hack/verify-codegen_test.sh
+	hack/fetch-control-plane_test.sh
+	hack/fetch-helm_test.sh
+	hack/fetch-timeouts_test.sh
 
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:
@@ -99,3 +102,8 @@ clockprobe:
 # Needs podman and the nft-helper image, so verify does not run it.
 test-clockprobe:
 	hack/lab/clockprobe/container_test.sh
+
+# Helm never upgrades the chart's crds/: run this before each helm upgrade.
+KUBECTL ?= kubectl
+apply-crds:
+	$(KUBECTL) apply --server-side --field-manager=dra-voip-crds -f deployments/helm/dra-voip/crds/
