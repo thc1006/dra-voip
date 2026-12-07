@@ -290,3 +290,19 @@ func TestClusterTokenRemoved(t *testing.T) {
 		}
 	}
 }
+
+func TestCRIReady(t *testing.T) {
+	for name, tc := range map[string]struct {
+		info string
+		ok   bool
+	}{
+		"runtime ready":          {criInfoJSON(true, true), true},
+		"only the network ready": {`{"status": {"conditions": [{"type": "RuntimeReady", "status": false}, {"type": "NetworkReady", "status": true}]}, "config": {"containerd": {"runtimes": {"runc": {"options": {"SystemdCgroup": true}}}}}}`, false},
+		"no runc":                {`{"status": {"conditions": [{"type": "RuntimeReady", "status": true}]}, "config": {"containerd": {"runtimes": {"crun": {"options": {"SystemdCgroup": true}}}}}}`, false},
+		"not json":               {"connect: connection refused", false},
+	} {
+		if err := criReady([]byte(tc.info)); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

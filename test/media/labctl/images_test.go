@@ -226,6 +226,22 @@ func TestRegistryImageRefused(t *testing.T) {
 			r := tl.registry[kamailiocfg.Image]
 			tl.registry[kamailiocfg.Image] = [2]string{r[0], "ghcr.io/kamailio/kamailio-ci@sha256:" + strings.Repeat("ff", 32)}
 		}, "without ghcr.io/kamailio/kamailio-ci@" + pinned},
+		"manifests differ": {func(tl *tools) {
+			// worker-b's CNI plugin index names another amd64 manifest
+			// with the same config.
+			cni := strings.Split(versions().FlannelCNIImage, "@")[1]
+			other := "sha256:" + strings.Repeat("bb", 32)
+			index := strings.Replace(tl.content[cni], "sha256:"+strings.Repeat("a2", 32), other, 1)
+			tl.vm = func(vm, cmd string) ([]byte, error) {
+				switch {
+				case vm == "worker-b" && cmd == "sudo ctr -n k8s.io content get "+cni:
+					return []byte(index), nil
+				case vm == "worker-b" && cmd == "sudo ctr -n k8s.io content get "+other:
+					return []byte(tl.content["sha256:"+strings.Repeat("a2", 32)]), nil
+				}
+				return nil, nil
+			}
+		}, "on another node"},
 		"nodes differ": {func(tl *tools) {
 			tl.vm = func(vm, cmd string) ([]byte, error) {
 				// worker-b holds another image under the same pin.

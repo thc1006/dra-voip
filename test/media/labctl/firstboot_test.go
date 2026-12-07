@@ -237,3 +237,17 @@ func TestUpResp(t *testing.T) {
 		t.Error(respUnit)
 	}
 }
+
+func TestUpRespChecked(t *testing.T) {
+	_, err := bootHost(t, func(*testing.T, Env) func(vm, cmd string) ([]byte, error) {
+		return func(vm, cmd string) ([]byte, error) {
+			if vm == "ua-1" && cmd == "sha256sum -- /usr/local/bin/dravoip-resp" {
+				return []byte(strings.Repeat("0", 64) + "  /usr/local/bin/dravoip-resp\n"), nil
+			}
+			return nil, nil
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "probe responder on ua-1: dravoip-resp on the VM has SHA-256") {
+		t.Errorf("up: %v", err)
+	}
+}
