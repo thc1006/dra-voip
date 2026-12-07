@@ -17,6 +17,8 @@ limitations under the License.
 package labctl
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -43,11 +47,6 @@ type JobRecord struct {
 	MaxSeconds int       `json:"maxSeconds"`
 }
 
-func mustJSON(v any) []byte {
-	b, _ := json.MarshalIndent(v, "", "  ") // the job types always marshal
-	return append(b, '\n')
-}
-
 // JobDone is jobs/<jobID>/done.json, which the supervisor writes last.
 type JobDone struct {
 	Schema   int       `json:"schema"`
@@ -55,6 +54,15 @@ type JobDone struct {
 	ExitCode int       `json:"exitCode"`
 	Canceled bool      `json:"canceled"`
 	Ended    time.Time `json:"ended"`
+}
+
+// jobMax bounds the life of a job; its supervisor cancels it then.
+const jobMax = 6 * time.Hour
+
+// selfArgv starts labctl again, for the supervisor; tests replace it.
+var selfArgv = func() ([]string, error) {
+	exe, err := os.Executable()
+	return []string{exe}, err
 }
 
 // g0runPath is the g0run beside labctl; tests replace it.
@@ -65,12 +73,112 @@ var g0runPath = func() (string, error) {
 
 func jobDir(state, id string) string { return filepath.Join(state, "jobs", id) }
 
+// startTicks reads the start time of pid, field 22 of /proc/<pid>/stat;
+// a process that has exited, a zombie included, has none.
+func startTicks(pid int) (uint64, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	f := strings.Fields(string(b[i+1:]))
+	if i < 0 || len(f) < 20 {
+		return 0, fmt.Errorf("/proc/%d/stat: %q", pid, b)
+	}
+	if f[0] == "Z" {
+		return 0, fmt.Errorf("process %d has exited", pid)
+	}
+	return strconv.ParseUint(f[19], 10, 64)
+}
+
 func readJSONFile(path string, v any) error {
 	b, err := os.ReadFile(path)
 	if err == nil {
 		err = json.Unmarshal(b, v)
 	}
 	return err
+}
+
+func jobMain(args []string, stdout, stderr io.Writer) int {
+	fail := func(code int, format string, a ...any) int {
+		_, _ = fmt.Fprintf(stderr, "labctl job: "+format+"\n", a...)
+		return code
+	}
+	if len(args) < 3 || args[1] != "-state" {
+		return fail(2, "usage: labctl job start -state DIR -- COMMAND...")
+	}
+	sub, state, rest := args[0], args[2], args[3:]
+	switch sub {
+	case "start":
+		if len(rest) < 2 || rest[0] != "--" {
+			return fail(2, "usage: labctl job start -state DIR -- COMMAND...")
+		}
+		id, err := startJob(state, rest[1:])
+		if err != nil {
+			return fail(1, "%v", err)
+		}
+		_, _ = fmt.Fprintf(stdout, "job %s\n", id)
+		return 0
+	case "supervise":
+		if len(rest) != 1 {
+			return fail(2, "usage: labctl job supervise -state DIR ID")
+		}
+		return supervise(state, rest[0], stderr)
+	}
+	return fail(2, "unknown job subcommand %q", sub)
+}
+
+// startJob starts a supervisor in a session of its own for argv, a
+// labctl subcommand or g0run and its arguments, and returns the job ID.
+func startJob(state string, argv []string) (string, error) {
+	if argv[0] == "g0run" {
+		p, err := g0runPath()
+		if err == nil {
+			_, err = exec.LookPath(p)
+		}
+		if err != nil {
+			return "", fmt.Errorf("no g0run to run: %w", err)
+		}
+	}
+	var r [2]byte
+	if _, err := rand.Read(r[:]); err != nil {
+		return "", err
+	}
+	id := time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(r[:])
+	dir := jobDir(state, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	rec := JobRecord{Schema: 1, JobID: id, Argv: argv, Started: time.Now().UTC(), MaxSeconds: int(jobMax / time.Second)}
+	self, err := selfArgv()
+	if err != nil {
+		return "", err
+	}
+	out, err := os.OpenFile(filepath.Join(dir, "out.log"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = out.Close() }()
+	cmd := exec.Command(self[0], append(self[1:], "job", "supervise", "-state", state, id)...)
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(rec)); err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	rec.PID = cmd.Process.Pid
+	if rec.StartTicks, err = startTicks(rec.PID); err != nil {
+		return "", err
+	}
+	_ = cmd.Process.Release()
+	return id, writeFile(filepath.Join(dir, "job.json"), mustJSON(rec))
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.MarshalIndent(v, "", "  ") // the job types always marshal
+	return append(b, '\n')
 }
 
 // supervise runs job id and writes done.json. The first SIGINT or

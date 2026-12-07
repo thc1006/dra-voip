@@ -43,7 +43,9 @@ subcommands:
   down      tear the lab down [-build ID]
   snapshot  take the base snapshot of the current build
   revert    revert the current build to its base snapshot
-  up, check, rebuild and job are not in this version.
+  job       start a subcommand or g0run as a job that outlives the ssh
+            session: labctl job start -state DIR -- g0run lab m01 ...
+  up, check and rebuild are not in this version.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
@@ -112,6 +114,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintf(stdout, "commit %s\ndirty %s\ndescribe %s\n", c, dirty, describe)
 		return 0
+	case "job":
+		return jobMain(args, stdout, stderr)
 	case "down", "snapshot", "revert":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
