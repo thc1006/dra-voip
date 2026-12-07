@@ -143,6 +143,8 @@ func TestEventLogOutcomes(t *testing.T) {
 		covered  string // "" when Covered passes, else part of its error
 	}{
 		{"quiet, one start mark", mark("01.000") + endMark("09.000") + trailer(2), 2, 0, ""},
+		// virsh 11.3.0 on the lab ends its record with a blank line.
+		{"quiet, blank line after the count", mark("01.000") + endMark("09.000") + trailer(2) + "\n", 2, 0, ""},
 		{"quiet, two start marks", mark("01.000") + mark("01.250") + endMark("09.000") + trailer(3), 3, 0, ""},
 		{"quiet, three start marks", mark("01.000") + mark("01.250") + mark("01.500") + endMark("09.000") + trailer(4), 4, 0, ""},
 		{"paused and resumed", mark("01.000") + pause + endMark("09.000") + trailer(4), 2, 2, ""},

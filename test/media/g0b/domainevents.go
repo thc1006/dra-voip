@@ -89,6 +89,8 @@ func ParseDomainEvents(r io.Reader, domain, markerURI string) (EventLog, error) 
 		}
 		count, isCount := strings.CutPrefix(line, "events received: ")
 		switch {
+		case l.HasTrailer && line == "":
+			// virsh 11.3.0 ends its record with a blank line.
 		case l.HasTrailer:
 			return fail(fmt.Errorf("%q after the closing count", line))
 		case line == "event loop interrupted", line == "event loop timed out":
