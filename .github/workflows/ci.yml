@@ -389,8 +389,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # The download, the build's 30 minute limit and the save.
-    timeout-minutes: 45
+    # The download's 15 and the build's 30 minute limits, and 10 minutes for
+    # the rest (pulling the base, the kubectl check).
+    timeout-minutes: 55
     permissions:
       contents: read
     steps:

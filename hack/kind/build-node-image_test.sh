@@ -200,16 +200,18 @@ check "failed save removes the image" called podman "rmi id-$(built)"
 FAKE_SUMS=1 FAKE_REPO_DIGEST=docker.io/kindest/base@sha256:0000 run
 refused "other base digest" "does not have digest ${base#*@}"
 check "other base digest builds nothing" test ! -e "$tmp/log/kind"
-# docker builds without the shim and saves without --format.
+# docker builds without the shim and saves no archive: that is CI's image.
 FAKE_SUMS=1 CONTAINER_RUNTIME=docker run
 check "docker build succeeds" test "$rc" -eq 0
 check "docker build runs kind with docker itself" test "$(<"$tmp/log/kind.docker")" == "$tmp/bin/docker"
 check "docker build runs the build container on docker" called docker "run -d --name=kind-build-1 base infinity"
-check "docker build saves with docker" called docker "save --output $(kind_tmpdir)/$archive $image"
+check "docker build saves no archive" not_called docker '^save '
+check "docker build writes no archive" test ! -e "$tmp/out/$archive"
 check "docker build uses no podman" test ! -e "$tmp/log/podman"
 check "docker build records the runtime" field .runtime docker
 check "docker build records plain IDs" field '.imageID + " " + .baseID' "id-$image id-$base"
-check "docker build records no digest" field 'has("digest")' false
+check "docker build records only the image ID of the image" field \
+  '[has("digest"), has("archive"), has("archivePath"), has("archiveSHA256")] | unique | tostring' '[false]'
 check "docker build removes its temp dirs" tmpdir_empty
 FAKE_SUMS=1 CONTAINER_RUNTIME=crio run
 refused "other runtime" "CONTAINER_RUNTIME must be podman or docker"
