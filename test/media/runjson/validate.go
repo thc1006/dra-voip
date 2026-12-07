@@ -716,6 +716,25 @@ func (c *checker) processes(r *Run) {
 		c.fileRef(r, join(p, "stdout"), ua.Stdout, "pjsua-stdout")
 		c.fileRef(r, join(p, "wavPoll"), ua.WAVPoll, "wav-poll")
 	}
+	// UAs and relays run on a machine in build.kernels; in the lab, on a VM.
+	hosts, vms := r.hosts(), map[Name]bool{}
+	for _, k := range r.Build.Kernels {
+		vms[k.Host] = k.Role == "vm"
+	}
+	host := func(path string, h Name) {
+		switch {
+		case r.libvirt() && !vms[h]:
+			c.add(path, "%s is not a VM in build.kernels", h)
+		case !hosts[h]:
+			c.add(path, "%s is not a host in build.kernels", h)
+		}
+	}
+	for i, ua := range r.UAs {
+		host(join(index("uas", i), "host"), ua.Host)
+	}
+	for i, p := range r.Relays {
+		host(join(index("relays", i), "host"), p.Host)
+	}
 	relays := map[Name]bool{}
 	for i, p := range r.Relays {
 		if dup(relays, p.Name) {
@@ -829,6 +848,9 @@ func (c *checker) toolsAndKernels(r *Run) {
 	}
 	if r.libvirt() && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
 		c.add("build.kernels", "needs the lab-host in %s", r.Environment)
+	}
+	if r.g0a() && !hosts["g0a-host"] {
+		c.add("build.kernels", "needs the g0a-host in %s", r.Environment)
 	}
 }
 

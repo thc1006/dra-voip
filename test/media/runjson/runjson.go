@@ -220,7 +220,9 @@ type File struct {
 // or the role of a machine, such as lab-host.
 type Name string
 
-// UA is a pjsua user agent. Argv is pjsua's own, without pjsua-wrapper.
+// UA is a pjsua user agent. Host is the machine it runs on, a host in
+// build.kernels: g0a-host in G0a, a VM in G0b and the lab. Argv is pjsua's
+// own, without pjsua-wrapper.
 // WAV, Log, Stdout and WAVPoll are file IDs; Log may be missing if the UA
 // was killed.
 type UA struct {
@@ -234,7 +236,8 @@ type UA struct {
 	WAVPoll ID       `json:"wavPoll"`
 }
 
-// Process is a process the test started, such as a relay.
+// Process is a process the test started, such as a relay. Host is the
+// machine it runs on, as for a UA.
 type Process struct {
 	Name  Name     `json:"name"`
 	Host  Name     `json:"host"`

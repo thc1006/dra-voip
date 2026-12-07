@@ -1515,3 +1515,22 @@ func TestLossCountsOverflow(t *testing.T) {
 		}, "directions[0].loss.endToEnd.receiver.packets", "under the denominator"},
 	})
 }
+
+func TestProcessHosts(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"UA on no kernel", func(r *Run) { r.UAs[0].Host = "ua-9" }, "uas[0].host", "not a VM in build.kernels"},
+		{"relay on no kernel", func(r *Run) { r.Relays[0].Host = "worker-z" }, "relays[0].host", "not a VM in build.kernels"},
+		{"UA on the lab host", func(r *Run) { r.UAs[0].Host = "lab-host" }, "uas[0].host", "not a VM in build.kernels"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"UA on its container", func(r *Run) { r.UAs[0].Host = "ua-a" }, "uas[0].host", "not a host in build.kernels"},
+		{"only a CI runner", func(r *Run) {
+			r.Build.Kernels[0].Host, r.Build.Kernels[0].Role = "ci-runner", "ci-runner"
+			for i := range r.UAs {
+				r.UAs[i].Host = "ci-runner"
+			}
+			r.Relays[0].Host, r.Captures[0].Host = "ci-runner", "ci-runner"
+			r.Injections[0].Host, r.Injections[0].Clock = "ci-runner", "CLOCK_REALTIME@ci-runner"
+		}, "build.kernels", "needs the g0a-host"},
+	})
+}

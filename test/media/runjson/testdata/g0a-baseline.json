@@ -183,7 +183,7 @@
   "uas": [
     {
       "name": "ua-a",
-      "host": "ua-a",
+      "host": "g0a-host",
       "image": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
       "argv": [
         "pjsua",
@@ -199,7 +199,7 @@
     },
     {
       "name": "ua-b",
-      "host": "ua-b",
+      "host": "g0a-host",
       "image": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
       "argv": [
         "pjsua",
@@ -217,7 +217,7 @@
   "relays": [
     {
       "name": "relay-1",
-      "host": "relay-1",
+      "host": "g0a-host",
       "image": "sha256:a9caba74da432f13b79a1c78f4d6b901eccb362354dc8a7765aea337a8b4d87d",
       "argv": [
         "rtpengine",
