@@ -41,8 +41,21 @@ func lab() EndpointOwnership {
 			Blocks: []BlockEntry{labBlock(0)},
 			Owners: []Owner{owner(1, "enroll")},
 		},
+		Status: EndpointOwnershipStatus{
+			Generation: 1, TxnID: hex32, WriterIncarnation: 1, BootNonce: hex32, WriteID: hex32,
+			WitnessRequest: WitnessRequest{Nonce: hex32, SetIDs: []int64{1}},
+			Witness: Witness{Nonce: hex32, Source: "none", ReadTime: "2026-12-07T08:00:01Z",
+				Counts: []WitnessCount{{SetID: 1, ClaimUID: uid, Epoch: hex32}}},
+			Conflicts: []Conflict{{NodeName: "worker-b", MachineUUID: uid, BootNonce: hex32,
+				Reason: "machine", At: "2026-12-07T08:00:02Z"}},
+		},
 	}
 }
+
+const (
+	hex32 = "0123456789abcdef0123456789abcdef"
+	uid   = "5f0c3c2e-7c1e-4bb4-9d7e-3a0e1b2c4d5e"
+)
 
 // labBlock(0) is block 1 of worker-a; others take ports and set ids after it.
 func labBlock(i int) BlockEntry {
@@ -66,6 +79,10 @@ func owner(incarnation int64, reason string) Owner {
 		Incarnation: incarnation, Reason: reason, At: "2026-12-07T08:00:00Z",
 	}
 }
+
+func retired(i int) RetiredBlock { return RetiredBlock{Name: labBlock(i).Name, Clean: true} }
+
+func conflict(int) Conflict { return lab().Status.Conflicts[0] }
 
 func toMap(t *testing.T, obj any) map[string]any {
 	t.Helper()
@@ -104,10 +121,10 @@ func list[T any](t *testing.T, n int, f func(int) T) []any {
 	l := make([]any, n)
 	for i := range n {
 		v := f(i)
-		if s, ok := any(v).(string); ok {
-			l[i] = s
-		} else {
+		if reflect.TypeFor[T]().Kind() == reflect.Struct {
 			l[i] = toMap(t, &v)
+		} else {
+			l[i] = v
 		}
 	}
 	return l
@@ -181,6 +198,38 @@ func TestEOStructure(t *testing.T) {
 		{"4096 retired claims", "spec.owners.0.retiredClaimUIDs", list(t, 4096, func(int) string { return long(36) }), ok, ""},
 		{"4097 retired claims", "spec.owners.0.retiredClaimUIDs", list(t, 4097, func(int) string { return long(36) }), tooMany, ""},
 		{"retired claim UID 37", "spec.owners.0.retiredClaimUIDs", []any{long(37)}, tooLong, "spec.owners[0].retiredClaimUIDs[0]"},
+		{"txnID 32", "status.txnID", long(32), ok, ""},
+		{"txnID 33", "status.txnID", long(33), tooLong, ""},
+		{"txnID upper case", "status.txnID", strings.ToUpper(hex32), invalid, ""},
+		{"bootNonce 33", "status.bootNonce", long(33), tooLong, ""},
+		{"writeID 33", "status.writeID", long(33), tooLong, ""},
+		{"request nonce 33", "status.witnessRequest.nonce", long(33), tooLong, ""},
+		{"request without nonce", "status.witnessRequest.nonce", nil, required, ""},
+		{"256 set ids", "status.witnessRequest.setIDs", list(t, 256, func(int) int64 { return 1 }), ok, ""},
+		{"257 set ids", "status.witnessRequest.setIDs", list(t, 257, func(int) int64 { return 1 }), tooMany, ""},
+		{"witness nonce 33", "status.witness.nonce", long(33), tooLong, ""},
+		{"witness source other", "status.witness.source", "other", enum, ""},
+		{"token 32", "status.witness.kamailioToken", long(32), ok, ""},
+		{"token 33", "status.witness.kamailioToken", long(33), tooLong, ""},
+		{"readTime 36", "status.witness.readTime", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
+		{"witness without readTime", "status.witness.readTime", nil, required, ""},
+		{"witness without unattributed", "status.witness.unattributed", nil, required, ""},
+		{"count claim UID 37", "status.witness.counts.0.claimUID", long(37), tooLong, ""},
+		{"count epoch 33", "status.witness.counts.0.epoch", long(33), tooLong, ""},
+		{"count without dialogs", "status.witness.counts.0.dialogs", nil, required, ""},
+		{"256 retired blocks", "status.retiredBlocks", list(t, 256, retired), ok, ""},
+		{"257 retired blocks", "status.retiredBlocks", list(t, 257, retired), tooMany, ""},
+		{"retired block twice", "status.retiredBlocks", list(t, 2, func(int) RetiredBlock { return retired(0) }), field.ErrorTypeDuplicate, "status.retiredBlocks[1]"},
+		{"retired block without clean", "status.retiredBlocks", []any{map[string]any{"name": hex32}}, required, "status.retiredBlocks[0].clean"},
+		{"1024 conflicts", "status.conflicts", list(t, 1024, conflict), ok, ""},
+		{"1025 conflicts", "status.conflicts", list(t, 1025, conflict), tooMany, ""},
+		{"conflict node 254", "status.conflicts.0.nodeName", long(254), tooLong, ""},
+		{"conflict machine 37", "status.conflicts.0.machineUUID", long(37), tooLong, ""},
+		{"conflict bootNonce 33", "status.conflicts.0.bootNonce", long(33), tooLong, ""},
+		{"conflict reason 64", "status.conflicts.0.reason", long(64), ok, ""},
+		{"conflict reason 65", "status.conflicts.0.reason", long(65), tooLong, ""},
+		{"conflict at 36", "status.conflicts.0.at", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
+		{"conflict without reason", "status.conflicts.0.reason", nil, required, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l := lab()
