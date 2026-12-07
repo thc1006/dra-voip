@@ -54,7 +54,19 @@ func evidenceRunDir(t *testing.T) string {
 	} {
 		writeFile(t, dir, name, s)
 	}
+	// As tcpdump counts them, which the NG measurement checks.
+	_, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(st.Frames))
 	return dir
+}
+
+// evidenceStderr is tcpdump's stderr after it captured n frames.
+func evidenceStderr(n int) string {
+	return fmt.Sprintf("pid 42\ntcpdump: listening on podman4, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
+		"%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", n, n)
 }
 
 // testSession is the session of a run that started all its containers.
@@ -203,8 +215,12 @@ func TestCaptureRecord(t *testing.T) {
 	}
 	cs := s.Setup.Capture
 	t0 := time.Unix(1764806400, 0).UTC()
+	stderr, err := os.ReadFile(filepath.Join(dir, "capture/tcpdump.stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := runjson.Capture{ID: "bridge", Host: "g0a-host", Netns: "rootless-netns", Interface: "podman4", LinkType: "EN10MB",
-		Tcpdump: "4.99.5", Libpcap: "1.10.5", Snaplen: 262144, ImmediateMode: true, Start: cs.Start, End: cs.End, Stderr: tcpdumpStderr,
+		Tcpdump: "4.99.5", Libpcap: "1.10.5", Snaplen: 262144, ImmediateMode: true, Start: cs.Start, End: cs.End, Stderr: string(stderr),
 		Stop: runjson.CaptureStop{Signal: "SIGINT", At: &cs.SignalAt}, LastPacketAt: &last, TailComplete: true, StatsPrinted: true,
 		KernelDrops: new(0), Promisc: []runjson.PromiscSample{{At: t0, On: true}, {At: t0.Add(2 * time.Second)}},
 		PCAP: "bridge-pcap", StderrFile: "bridge-stderr", TxDropped: &runjson.TxDropped{Before: 12, After: 12, Stats: "bridge-link-stats-before"}}
@@ -300,5 +316,28 @@ func TestImageInputs(t *testing.T) {
 	r = evidence(t, dir, withImages(t, t.TempDir(), testSession()))
 	if p := r.Build.Pjsua; p == nil || !slices.Equal(p.ConfigureArgs, []string{"--disable-video", "--disable-ssl"}) || p.ConferenceBackend != "PJMEDIA_CONF_SWITCH_BOARD_BACKEND" {
 		t.Errorf("pjsua build %+v", p)
+	}
+}
+
+func TestNGRequests(t *testing.T) {
+	dir := evidenceRunDir(t)
+	m, err := MeasureNGSizes(dir, topology.G0a())
+	if err != nil || len(m.NGRequests) == 0 {
+		t.Fatalf("MeasureNGSizes = %+v, %v", m, err)
+	}
+	r := evidence(t, dir, testSession())
+	if len(r.NGRequests) != len(m.NGRequests) || r.Events.NGCommands != m.NGCommands {
+		t.Fatalf("ngRequests %+v, ngCommands %d; want %+v", r.NGRequests, r.Events.NGCommands, m)
+	}
+	for i, q := range m.NGRequests {
+		if r.NGRequests[i] != q {
+			t.Errorf("ngRequests[%d] = %+v, want %+v", i, r.NGRequests[i], q)
+		}
+	}
+
+	// A capture that cannot be measured whole gives none.
+	writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(1))
+	if r := evidence(t, dir, testSession()); len(r.NGRequests) > 0 || r.Events.NGCommands != 0 {
+		t.Errorf("ngRequests %+v, ngCommands %d from a capture missing frames", r.NGRequests, r.Events.NGCommands)
 	}
 }

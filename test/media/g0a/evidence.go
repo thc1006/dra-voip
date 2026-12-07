@@ -86,6 +86,13 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if c := captureRecord(in); c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
+	// Only a capture measured whole: a request it lacks would go uncounted.
+	if m, err := MeasureNGSizes(in.Dir, in.Topology); err == nil {
+		r.Events.NGCommands = m.NGCommands
+		for _, q := range m.NGRequests {
+			r.NGRequests = append(r.NGRequests, runjson.NGRequest{At: utc(q.At), Relay: q.Relay, Command: q.Command, Bytes: q.Bytes})
+		}
+	}
 	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
 		return r, err
 	}
