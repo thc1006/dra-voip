@@ -23,6 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -318,4 +321,152 @@ func TestDumpOverFakeSockets(t *testing.T) {
 	if h, err := TableHandle(t.Context(), "other"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("no table: handle %d, %v", h, err)
 	}
+}
+
+const childEnv = "DRAVOIP_NFTCOUNT_NETNS_CHILD"
+
+// TestReadCounterInNetns creates tables and counters in a network
+// namespace of its own, as root of a new user namespace, and reads them.
+// It runs only with CI=true: nftables objects are made only on disposable
+// runners and VMs.
+func TestReadCounterInNetns(t *testing.T) {
+	if os.Getenv(childEnv) == "1" {
+		inNetns(t)
+		return
+	}
+	if os.Getenv("CI") != "true" {
+		t.Skip("creates nftables objects; runs only with CI=true")
+	}
+	unshare, err := exec.LookPath("unshare")
+	if err != nil {
+		t.Fatalf("no unshare: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), unshare, "--user", "--map-root-user", "--net", "--",
+		os.Args[0], "-test.run=^TestReadCounterInNetns$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), childEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestReadCounterInNetns") {
+		t.Fatalf("in a new network namespace: %v\n%s", err, out)
+	}
+}
+
+func inNetns(t *testing.T) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_NETFILTER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 5}); err != nil {
+		t.Fatal(err)
+	}
+	// Table inet dravoip with counter media-a and enough other counters
+	// that the dump spans datagrams, and table ip dravoip with a counter
+	// media-a of its own, which Read must not see.
+	const create = unix.NLM_F_REQUEST | unix.NLM_F_CREATE | unix.NLM_F_ACK
+	const others = 1000
+	seq := uint32(1)
+	add := func(typ uint16, family uint8, attrs ...[]byte) []byte {
+		seq++
+		return msg(unix.NFNL_SUBSYS_NFTABLES<<8|typ, create, seq, family, attrs...)
+	}
+	newCounter := func(family uint8, name string, packets, bytes uint64) []byte {
+		data := append(nla(unix.NFTA_COUNTER_BYTES, be64(bytes)), nla(unix.NFTA_COUNTER_PACKETS, be64(packets))...)
+		return add(unix.NFT_MSG_NEWOBJ, family, nla(unix.NFTA_OBJ_TABLE, cstr("dravoip")), nla(unix.NFTA_OBJ_NAME, cstr(name)),
+			nla(unix.NFTA_OBJ_TYPE, be32(unix.NFT_OBJECT_COUNTER)), nla(unix.NLA_F_NESTED|unix.NFTA_OBJ_DATA, data))
+	}
+	msgs := [][]byte{
+		add(unix.NFT_MSG_NEWTABLE, inet, nla(unix.NFTA_TABLE_NAME, cstr("dravoip"))),
+		add(unix.NFT_MSG_NEWTABLE, ip, nla(unix.NFTA_TABLE_NAME, cstr("dravoip"))),
+		newCounter(inet, "media-a", 7, 1234),
+		newCounter(ip, "media-a", 5, 6),
+	}
+	for i := range others {
+		msgs = append(msgs, newCounter(inet, fmt.Sprintf("other-%d", i), uint64(i), 0))
+	}
+	// A rule in a chain without a hook names media-a, so its use is 1.
+	objref := nla(unix.NLA_F_NESTED|unix.NFTA_EXPR_DATA, append(nla(unix.NFTA_OBJREF_IMM_TYPE, be32(unix.NFT_OBJECT_COUNTER)), nla(unix.NFTA_OBJREF_IMM_NAME, cstr("media-a"))...))
+	msgs = append(msgs,
+		add(unix.NFT_MSG_NEWCHAIN, inet, nla(unix.NFTA_CHAIN_TABLE, cstr("dravoip")), nla(unix.NFTA_CHAIN_NAME, cstr("c"))),
+		add(unix.NFT_MSG_NEWRULE, inet, nla(unix.NFTA_RULE_TABLE, cstr("dravoip")), nla(unix.NFTA_RULE_CHAIN, cstr("c")),
+			nla(unix.NLA_F_NESTED|unix.NFTA_RULE_EXPRESSIONS, nla(unix.NLA_F_NESTED|unix.NFTA_LIST_ELEM, append(nla(unix.NFTA_EXPR_NAME, cstr("objref")), objref...)))))
+	// nf_tables sends a batch's ACKs together; 50 fit a default receive
+	// buffer, 1000 do not.
+	buf := make([]byte, 8192)
+	for chunk := range slices.Chunk(msgs, 50) {
+		batch := batchMsg(unix.NFNL_MSG_BATCH_BEGIN, 1)
+		for _, m := range chunk {
+			batch = append(batch, m...)
+		}
+		batch = append(batch, batchMsg(unix.NFNL_MSG_BATCH_END, 1)...)
+		if err := unix.Sendto(fd, batch, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+			t.Fatal(err)
+		}
+		for acks := len(chunk); acks > 0; {
+			n, _, err := unix.Recvfrom(fd, buf, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for r := buf[:n]; len(r) > 0; {
+				l := int(binary.NativeEndian.Uint32(r))
+				if l < unix.NLMSG_HDRLEN+4 || l > len(r) {
+					t.Fatalf("malformed reply % x", r)
+				}
+				if binary.NativeEndian.Uint16(r[4:]) == unix.NLMSG_ERROR {
+					if code := int32(binary.NativeEndian.Uint32(r[unix.NLMSG_HDRLEN:])); code != 0 {
+						t.Fatalf("creating the objects: %v", unix.Errno(-code))
+					}
+					acks--
+				}
+				r = r[min((l+3)&^3, len(r)):]
+			}
+		}
+	}
+
+	// The rule makes media-a's values evidence; its handle stays put
+	// between reads. No rule uses the other counters.
+	first, err := Read(t.Context(), "dravoip", "media-a")
+	if err != nil || first.Packets != 7 || first.Bytes != 1234 || first.Use != 1 || first.Handle == 0 {
+		t.Errorf("media-a: %+v, %v", first, err)
+	}
+	if again, err := Read(t.Context(), "dravoip", "media-a"); err != nil || again.Handle != first.Handle {
+		t.Errorf("media-a read again: %+v, %v; first %+v", again, err, first)
+	}
+	if c, err := Read(t.Context(), "dravoip", fmt.Sprintf("other-%d", others-1)); !errors.Is(err, ErrUnreferenced) || c.Packets != others-1 {
+		t.Errorf("last counter: %+v, %v", c, err)
+	}
+	if _, err := Read(t.Context(), "dravoip", "media-b"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("media-b: %v", err)
+	}
+	if h, err := TableHandle(t.Context(), "dravoip"); err != nil || h == 0 {
+		t.Errorf("table dravoip: handle %d, %v", h, err)
+	}
+	if _, err := TableHandle(t.Context(), "other"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("table other: %v", err)
+	}
+
+	// The kernel paces a dump by the reader, so a receive buffer smaller
+	// than one datagram still reads all of it.
+	old := dial
+	t.Cleanup(func() { dial = old })
+	dial = func(ctx context.Context) (conn, error) {
+		c, err := dialNetlink(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var serr error
+		if err := c.rc.Control(func(fd uintptr) { serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, 4096) }); err != nil || serr != nil {
+			_ = c.close()
+			return nil, cmp.Or(err, serr)
+		}
+		return c, nil
+	}
+	if c, err := Read(t.Context(), "dravoip", fmt.Sprintf("other-%d", others-1)); !errors.Is(err, ErrUnreferenced) || c.Packets != others-1 {
+		t.Errorf("last counter with a 4 KiB receive buffer: %+v, %v", c, err)
+	}
+}
+
+func batchMsg(typ uint16, seq uint32) []byte {
+	b := msg(typ, unix.NLM_F_REQUEST, seq, 0)
+	binary.BigEndian.PutUint16(b[unix.NLMSG_HDRLEN+2:], unix.NFNL_SUBSYS_NFTABLES)
+	return b
 }
