@@ -766,7 +766,7 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 				*errs = append(*errs, &fieldError{join(path, name), "missing"})
 			}
 		}
-		for k := range m {
+		for _, k := range slices.Sorted(maps.Keys(m)) {
 			if !known[k] {
 				// The decoder matches keys case-insensitively.
 				*errs = append(*errs, &fieldError{join(path, k), "unknown field"})

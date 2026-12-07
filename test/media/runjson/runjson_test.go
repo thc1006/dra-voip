@@ -263,3 +263,18 @@ func TestOtherVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorOrder(t *testing.T) {
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte("{\n"),
+		[]byte(`{"CASEID": "M01", "RunId": "20261204T143000Z-1a2b", "PURPOSE": "smoke",`+"\n"), 1)
+	r := fixture(t, "g0a-baseline")
+	r.Events.NGCommands, r.Events.FaultInjections = -1, -1
+	seen := map[string]bool{}
+	for range 50 {
+		_, err := Decode(bytes.NewReader(data))
+		seen[err.Error()+"\n--\n"+r.Validate().Error()] = true
+	}
+	if len(seen) != 1 {
+		t.Errorf("%d texts for the same errors", len(seen))
+	}
+}

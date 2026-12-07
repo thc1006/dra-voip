@@ -635,9 +635,12 @@ func (c *checker) inputs(r *Run) {
 	if r.Events.Calls != len(r.Resolved.CallIDs) {
 		c.add("events.calls", "is %d, but resolved.callIDs has %d", r.Events.Calls, len(r.Resolved.CallIDs))
 	}
-	for name, n := range map[string]int{"ngCommands": r.Events.NGCommands, "faultInjections": r.Events.FaultInjections} {
-		if n < 0 {
-			c.add(join("events", name), "is negative")
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"ngCommands", r.Events.NGCommands}, {"faultInjections", r.Events.FaultInjections}} {
+		if f.n < 0 {
+			c.add(join("events", f.name), "is negative")
 		}
 	}
 	for i, q := range r.NGRequests {
