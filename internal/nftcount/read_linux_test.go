@@ -17,9 +17,12 @@ limitations under the License.
 package nftcount
 
 import (
+	"cmp"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -224,5 +227,95 @@ func TestParseTableReply(t *testing.T) {
 	}
 	if _, err := parseTables(table(inet, "dravoip", 0), 8, "dravoip", &h); err == nil {
 		t.Error("table without a handle")
+	}
+}
+
+// fakeConn replays datagrams; after the last one it returns err, or times
+// out like a socket that never gets NLMSG_DONE.
+type fakeConn struct {
+	replies [][]byte
+	trunc   bool
+	sender  uint32
+	err     error
+}
+
+func (c *fakeConn) send([]byte) error { return nil }
+func (c *fakeConn) close() error      { return nil }
+func (c *fakeConn) recv(b []byte) (int, bool, uint32, error) {
+	if len(c.replies) == 0 {
+		return 0, false, 0, cmp.Or(c.err, os.ErrDeadlineExceeded)
+	}
+	n := copy(b, c.replies[0])
+	c.replies = c.replies[1:]
+	return n, c.trunc, c.sender, nil
+}
+
+// useConns makes each dial return the next of conns.
+func useConns(t *testing.T, conns ...*fakeConn) {
+	old := dial
+	t.Cleanup(func() { dial = old })
+	dial = func(context.Context) (conn, error) {
+		if len(conns) == 0 {
+			return nil, errors.New("no more sockets")
+		}
+		c := conns[0]
+		conns = conns[1:]
+		return c, nil
+	}
+}
+
+func TestDumpOverFakeSockets(t *testing.T) {
+	media := counter(inet, "dravoip", "media-a", 7, 1234).msg(1)
+	interrupted := append([]byte(nil), media...)
+	binary.NativeEndian.PutUint16(interrupted[6:], unix.NLM_F_MULTI|unix.NLM_F_DUMP_INTR)
+	ok := func() *fakeConn { return &fakeConn{replies: [][]byte{media, done(1, 0)}} }
+
+	// The first dump gets media-a in, then an interrupted datagram.
+	other := counter(inet, "dravoip", "media-c", 1, 2).msg(1)
+	binary.NativeEndian.PutUint16(other[6:], unix.NLM_F_MULTI|unix.NLM_F_DUMP_INTR)
+	useConns(t, &fakeConn{replies: [][]byte{media, other}}, ok())
+	if c, err := Read(t.Context(), "dravoip", "media-a"); err != nil || c.Packets != 7 {
+		t.Errorf("after one interrupted dump: %+v, %v", c, err)
+	}
+	useConns(t, &fakeConn{replies: [][]byte{interrupted}}, &fakeConn{replies: [][]byte{interrupted}}, &fakeConn{replies: [][]byte{interrupted}}, ok())
+	if c, err := Read(t.Context(), "dravoip", "media-a"); !errors.Is(err, errInterrupted) {
+		t.Errorf("three interrupted dumps: %+v, %v", c, err)
+	}
+	// A full receive buffer drops datagrams; the dump starts over.
+	useConns(t, &fakeConn{replies: [][]byte{media}, err: unix.ENOBUFS}, ok())
+	if c, err := Read(t.Context(), "dravoip", "media-a"); err != nil || c.Packets != 7 {
+		t.Errorf("after ENOBUFS: %+v, %v", c, err)
+	}
+	overrun := func() *fakeConn { return &fakeConn{err: unix.ENOBUFS} }
+	useConns(t, overrun(), overrun(), overrun(), ok())
+	if c, err := Read(t.Context(), "dravoip", "media-a"); !errors.Is(err, unix.ENOBUFS) {
+		t.Errorf("three overruns: %+v, %v", c, err)
+	}
+	for name, c := range map[string]*fakeConn{
+		"MSG_TRUNC":           {replies: [][]byte{media, done(1, 0)}, trunc: true},
+		"not from the kernel": {replies: [][]byte{media, done(1, 0)}, sender: 4242},
+		"no NLMSG_DONE":       {replies: [][]byte{media}},
+		"permission":          {err: unix.EPERM},
+	} {
+		useConns(t, c)
+		if got, err := Read(t.Context(), "dravoip", "media-a"); err == nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+
+	nlerr := msg(unix.NLMSG_ERROR, 0, 1, 0, binary.NativeEndian.AppendUint32(nil, uint32(1<<32-1)), make([]byte, 12))
+	dravoip := table(inet, "dravoip", 13)
+	binary.NativeEndian.PutUint32(dravoip[8:], 1)
+	useConns(t, &fakeConn{replies: [][]byte{dravoip, nlerr}})
+	if h, err := TableHandle(t.Context(), "dravoip"); err == nil {
+		t.Errorf("table, then an error: handle %d", h)
+	}
+	useConns(t, &fakeConn{replies: [][]byte{dravoip, done(1, 0)}})
+	if h, err := TableHandle(t.Context(), "dravoip"); err != nil || h != 13 {
+		t.Errorf("table: handle %d, %v", h, err)
+	}
+	useConns(t, &fakeConn{replies: [][]byte{dravoip, done(1, 0)}})
+	if h, err := TableHandle(t.Context(), "other"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no table: handle %d, %v", h, err)
 	}
 }
