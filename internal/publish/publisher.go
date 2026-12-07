@@ -18,9 +18,8 @@ package publish
 
 import (
 	"context"
-	"net"
 	"net/http"
-	"strconv"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 
@@ -30,8 +29,10 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
+var readyzListener = endpoint.NodeHostListeners("")[0]
+
 // ReadyzAddr is the loopback address of /readyz, for the kubelet's probe.
-var ReadyzAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(endpoint.NodeReadyzPort))
+var ReadyzAddr = netip.AddrPortFrom(readyzListener.BindIP, readyzListener.Port)
 
 // Plugin is the kubelet plugin helper as far as publishing goes.
 type Plugin interface {

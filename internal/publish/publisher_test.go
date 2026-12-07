@@ -21,11 +21,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 var _ Plugin = (*kubeletplugin.Helper)(nil)
@@ -113,9 +116,15 @@ func TestReadyzAfterFirstPublish(t *testing.T) {
 	if got := readyz(p); got != http.StatusOK {
 		t.Errorf("after publishing: %d", got)
 	}
-	if ReadyzAddr != "127.0.0.1:9440" {
-		t.Errorf("ReadyzAddr %s", ReadyzAddr)
+}
+
+func TestReadyzAddr(t *testing.T) {
+	for _, l := range endpoint.NodeHostListeners(node) {
+		if l.Name == "dra-voip-node /readyz" && l.Transport == "TCP" && netip.AddrPortFrom(l.BindIP, l.Port) == ReadyzAddr {
+			return
+		}
 	}
+	t.Errorf("ReadyzAddr %v, want the /readyz listener in %v", ReadyzAddr, endpoint.NodeHostListeners(node))
 }
 
 // TestPluginOutlivesPublishCall starts the plugin in a Publish whose ctx
