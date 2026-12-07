@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,5 +99,23 @@ func TestPreRunNoWaitAfterAFailedGate(t *testing.T) {
 	}
 	if c := f.called("chronyc"); len(c) > 0 || slices.Contains(g.Ran, lab.ConvergenceGate) {
 		t.Errorf("waited for chrony after a gate failed: %q", c)
+	}
+}
+
+func TestPreRunKeepsReasonsOnError(t *testing.T) {
+	files := hostFiles()
+	files["proc/sys/kernel/tainted"] = &fstest.MapFile{Data: []byte("512\n")}
+	useHost(t, files)
+	f := newLabFake(t)
+	f.answer = func(_ string, argv []string) (string, error, bool) {
+		return "", errors.New("ip rule failed"), strings.Join(argv, " ") == "ip rule"
+	}
+	d := testDeps(t, f)
+	g, err := PreRun(context.Background(), d, runSetup(t, d))
+	if err == nil || len(g.NotStarted) != 1 || !strings.HasPrefix(g.NotStarted[0], "precondition/kernel-taint: lab-host: tainted is 512") {
+		t.Fatalf("%q, %v", g.NotStarted, err)
+	}
+	if o := Outcomes(g.Ran, g.NotStarted); o[slices.Index(GateNames, "kernel-taint")].OK {
+		t.Error("kernel-taint ok on a tainted host")
 	}
 }

@@ -55,12 +55,15 @@ func PreRun(ctx context.Context, d Deps, rc RunContext) (GateResult, error) {
 	g.Host, g.Ran, why = hostGates(ctx, d)
 	ran, w, err := driftGates(ctx, d, rc, &g.Host, "before")
 	if err != nil {
+		// The gates already failed stay failed.
+		g.NotStarted = why
 		return g, err
 	}
 	g.Ran, why = append(g.Ran, ran...), append(why, w...)
 	g.VMs, ran, w = vmGates(ctx, d, rc)
 	g.Ran, why = append(g.Ran, ran...), append(why, w...)
 	if g.RevertedAt, g.RunsSinceRevert, err = recordRevert(d, rc); err != nil {
+		g.NotStarted = why
 		return g, err
 	}
 	if len(why) == 0 {
