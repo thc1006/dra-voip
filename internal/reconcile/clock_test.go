@@ -43,7 +43,7 @@ func TestClockCheckBracket(t *testing.T) {
 	// The midpoint of BOOTTIME is 1100 and half of 201 ns rounds up.
 	read, n := reads(t, [3]int64{1000, rt, 1201})
 	s, ok := ClockCheck(read, ClockMaxWidth)
-	if want := (Sample{Real: rt, Delta: rt - 1100, HalfWidth: 101}); !ok || s != want || *n != 1 {
+	if want := (Sample{Real: rt, Boot: 1100, Delta: rt - 1100, HalfWidth: 101}); !ok || s != want || *n != 1 {
 		t.Errorf("got %+v, %v after %d reads, want %+v", s, ok, *n, want)
 	}
 
@@ -54,7 +54,7 @@ func TestClockCheckBracket(t *testing.T) {
 		[3]int64{500, rt, 400},
 		[3]int64{0, rt, 100_000})
 	s, ok = c.Read(read, ClockMaxWidth)
-	if want := (Sample{Real: rt, Delta: rt - 50_000, HalfWidth: 50_000}); !ok || s != want || *n != 3 {
+	if want := (Sample{Real: rt, Boot: 50_000, Delta: rt - 50_000, HalfWidth: 50_000}); !ok || s != want || *n != 3 {
 		t.Errorf("got %+v, %v after %d reads, want %+v", s, ok, *n, want)
 	}
 	if c != (ClockCounts{Wide: 2}) {
@@ -93,5 +93,59 @@ func TestSteppedSubtractsHalfWidths(t *testing.T) {
 	}
 	if c != (ClockCounts{Steps: 2}) {
 		t.Errorf("counts %+v after two steps", c)
+	}
+}
+
+func TestLeapSecondCrossesMidnight(t *testing.T) {
+	const (
+		s        = int64(time.Second)
+		ms       = int64(time.Millisecond)
+		midnight = 1_798_675_200 * s // 2026-12-31T00:00:00Z
+	)
+	// sample is taken at BOOTTIME boot, with REALTIME offset by delta.
+	sample := func(boot, delta int64) Sample {
+		return Sample{Real: boot + delta, Boot: boot, Delta: delta, HalfWidth: ms / 2}
+	}
+	base := midnight - 100*s
+	for _, c := range []struct {
+		name       string
+		prev       int64 // REALTIME of the earlier sample, from midnight
+		change     int64
+		leap, step bool
+	}{
+		{"insertion, next sample after midnight", -3 * s, -s, true, true},
+		// REALTIME goes back from 00:00:00 to 23:59:59, so the next
+		// sample reads 23:59:59.5 and only BOOTTIME shows the midnight.
+		{"insertion, next sample in the repeated second", -4*s - s/2, -s, true, true},
+		{"deletion", -3 * s, s, true, true},
+		// After a deletion the later sample may be past midnight while
+		// BOOTTIME alone does not reach it.
+		{"deletion, only the next sample past midnight", -5*s - s/2, s, true, true},
+		{"deletion, next sample at midnight", -6 * s, s, true, true},
+		{"one second within the half-widths", -3 * s, s + s/2000, true, true},
+		{"one second at the half-widths", -3 * s, s + ms, true, true},
+		{"one second beyond the half-widths", -3 * s, s + 2*ms, false, true},
+		{"two seconds at midnight", -3 * s, 2 * s, false, true},
+		{"one second at noon", -12 * 3600 * s, -s, false, true},
+		{"no change at midnight", -3 * s, 0, false, false},
+	} {
+		prev := sample(base, midnight+c.prev-base)
+		cur := sample(base+5*s, prev.Delta+c.change)
+		if got := LeapSecond(prev, cur); got != c.leap {
+			t.Errorf("%s: LeapSecond %v, want %v", c.name, got, c.leap)
+		}
+		var n ClockCounts
+		if got := n.Stepped(prev, cur, ClockThreshold); got != c.step {
+			t.Errorf("%s: Stepped %v", c.name, got)
+		}
+		want := ClockCounts{}
+		if c.step && c.leap {
+			want.Leaps = 1
+		} else if c.step {
+			want.Steps = 1
+		}
+		if n != want {
+			t.Errorf("%s: counts %+v, want %+v", c.name, n, want)
+		}
 	}
 }
