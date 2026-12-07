@@ -1,0 +1,112 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package oracle
+
+import (
+	"math"
+	"strings"
+	"testing"
+)
+
+// checkCase runs Check on the fixture after f and wants a problem that
+// contains want, or none if want is empty.
+func checkCase(t *testing.T, name, want string, f func(p *Params)) {
+	t.Helper()
+	p, _, err := Load(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f(&p)
+	got := p.Check()
+	if want == "" && len(got) > 0 || want != "" && !strings.Contains(strings.Join(got, "\n"), want) {
+		t.Errorf("%s: Check() = %q, want %q", name, got, want)
+	}
+}
+
+func TestCheckFixture(t *testing.T) { checkCase(t, "fixture", "", func(*Params) {}) }
+
+// threshold returns a threshold whose ends are gapDb apart; 20 dB is a
+// power ratio of exactly 100.
+func threshold(absent, ratio float64) Threshold {
+	present := absent * ratio
+	lo, hi := 10*math.Log10(absent), 10*math.Log10(present)
+	mid := (lo + hi) / 2
+	return Threshold{PresentMin: present, AbsentMax: absent, MidpointDb: mid, MarginLowDb: mid - lo, MarginHighDb: hi - mid, GapDb: hi - lo}
+}
+
+func TestCheckGap(t *testing.T) {
+	for _, c := range []struct {
+		gapDb float64
+		ratio float64
+		ok    bool
+	}{{15, math.Pow(10, 1.5), false}, {19.9, math.Pow(10, 1.99), false}, {20.0, 100, true}} {
+		for _, window := range []string{"cell", "subwindow"} {
+			want := "detection." + window + ": gap"
+			if c.ok {
+				want = ""
+			}
+			checkCase(t, window, want, func(p *Params) {
+				d := &p.Batches[0].Detection
+				*map[string]*Threshold{"cell": &d.Cell, "subwindow": &d.Subwindow}[window] = threshold(1e-5, c.ratio)
+			})
+		}
+	}
+	checkCase(t, "midpoint", "detection.cell: midpoint", func(p *Params) { p.Batches[1].Detection.Cell.MidpointDb += 0.01 })
+}
+
+func TestCheckPQ(t *testing.T) {
+	checkCase(t, "p 0.95", "", func(p *Params) { p.Batches[0].P = 0.95 })
+	checkCase(t, "p 0.9499", "p 0.9499 is under 0.95", func(p *Params) { p.Batches[0].P = 0.9499 })
+	checkCase(t, "q 0.05", "", func(p *Params) { p.Batches[0].Q = 0.05 })
+	checkCase(t, "q 0.0501", "q 0.0501 is over 0.05", func(p *Params) { p.Batches[0].Q = 0.0501 })
+}
+
+func TestCheckAnchorPrior(t *testing.T) {
+	checkCase(t, "300.0", "", func(p *Params) { p.Batches[0].AnchorGapMs.StopRelay.ThresholdMs = 300.0 })
+	checkCase(t, "300.01", "anchorGapMs.stop-relay 300.01 ms is over the prior 300 ms", func(p *Params) { p.Batches[0].AnchorGapMs.StopRelay.ThresholdMs = 300.01 })
+	checkCase(t, "clean", "anchorGapMs.clean 300.01", func(p *Params) { p.Batches[1].AnchorGapMs.Clean.ThresholdMs = 300.01 })
+}
+
+func TestCheckDDirPrior(t *testing.T) {
+	checkCase(t, "at prior", "", func(p *Params) { p.Batches[0].DDirMs["ua-a/relay-1/ua-b"] = 20 })
+	checkCase(t, "over prior", "dDirMs ua-a/relay-1/ua-b 20.01 ms is over the prior 20 ms", func(p *Params) { p.Batches[0].DDirMs["ua-a/relay-1/ua-b"] = 20.01 })
+	checkCase(t, "derivation", "derivation.dDirPriorMs 20, want dDirPriorMs 100", func(p *Params) { p.Batches[1].Derivation.DDirPriorMs = 20 })
+}
+
+func TestCheckGridConstants(t *testing.T) {
+	checkCase(t, "cell", "grid hann 50 ms cells", func(p *Params) { p.Grid.CellMs = 50 })
+	checkCase(t, "subwindow", "and 20 ms subwindows", func(p *Params) { p.Grid.SubMs = 20 })
+	checkCase(t, "window", "grid rect", func(p *Params) { p.Grid.Window = "rect" })
+	checkCase(t, "span", "coverage.preInjectionSpanCells 20 is not counts.n 10 over cMin 0.6", func(p *Params) { p.Coverage.CMin = 0.6 })
+	// A cMin over 1 cannot be met; 10 over 1.5 rounds up to 7.
+	checkCase(t, "cMin", "over cMin 1.5", func(p *Params) { p.Coverage.CMin, p.Coverage.PreInjectionSpanCells = 1.5, 7 })
+}
+
+func TestCheckToneMarker(t *testing.T) {
+	checkCase(t, "frequency", "tone.frequencies", func(p *Params) { p.Tone.Frequencies[2] = 1500 })
+	checkCase(t, "phases", "tone.phases 0", func(p *Params) { p.Tone.Phases = 0 })
+	checkCase(t, "amplitude", "tone.amplitude 32768", func(p *Params) { p.Tone.Amplitude, p.Marker.Amplitude = 32768, 32768 })
+	for name, f := range map[string]func(m *Marker){
+		"generator": func(m *Marker) { m.Generator = "other" },
+		"samples":   func(m *Marker) { m.Samples = 80 },
+		"period":    func(m *Marker) { m.PeriodSamples = 4000 },
+		"offset":    func(m *Marker) { m.Offset = 1 },
+	} {
+		checkCase(t, name, "marker ", func(p *Params) { f(&p.Marker) })
+	}
+	checkCase(t, "marker amplitude", "marker.amplitude 4096, want tone.amplitude 8192", func(p *Params) { p.Marker.Amplitude = 4096 })
+}
