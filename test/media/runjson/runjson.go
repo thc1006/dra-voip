@@ -1003,6 +1003,9 @@ type Judgment struct {
 	EvidenceTo           *time.Time     `json:"evidenceTo"`
 	InEventUncertainty   bool           `json:"inEventUncertainty"`
 	MaintenanceSensitive bool           `json:"maintenanceSensitive"`
+	// MaintenanceWindows are the IDs of the maintenance windows that
+	// overlap the span of the evidence; Validate recomputes them.
+	MaintenanceWindows []ID `json:"maintenanceWindows,omitempty"`
 }
 
 // DirectionKey names a direction of directions.

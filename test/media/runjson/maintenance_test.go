@@ -101,6 +101,9 @@ func TestKernelState(t *testing.T) {
 			rebooted(r)
 			r.Lab.Maintenance = []Maintenance{{ID: "boot-ua-1", From: r.Start, To: r.End, Source: "boot-id-change",
 				Record: "kernel-after", Detail: "boot ID of ua-1 changed"}}
+			for i := range r.Judgments {
+				r.Judgments[i].MaintenanceWindows = []ID{"boot-ua-1"}
+			}
 		}, "", ""},
 		{"rebooted with a short window", func(r *Run) {
 			rebooted(r)
@@ -137,5 +140,24 @@ func TestKernelState(t *testing.T) {
 			r.NotStarted = append(r.NotStarted, "precondition/kernel-taint: 512 on the lab host")
 			r.Outcome.NotCounted, r.Outcome.Reasons = r.NotStarted, r.NotStarted
 		}, "", ""},
+	})
+}
+
+func TestMaintenanceWindows(t *testing.T) {
+	// The window of g0b-t3-no-stop is a second from 42 s into the run.
+	spanAt := func(from, to time.Duration) func(r *Run) {
+		return func(r *Run) {
+			j := &r.Judgments[0]
+			j.EvidenceFrom, j.EvidenceTo = new(r.Start.Add(from)), new(r.Start.Add(to))
+		}
+	}
+	const p = "judgments[0].maintenanceWindows"
+	listed := func(r *Run) { r.Judgments[0].MaintenanceWindows = []ID{"steal-1"} }
+	checkChanges(t, "g0b-t3-no-stop", []change{
+		{"overlaps, not listed", spanAt(40*time.Second, 50*time.Second), p, "recomputed [steal-1]"},
+		{"overlaps, listed", func(r *Run) { spanAt(40*time.Second, 50*time.Second)(r); listed(r) }, "", ""},
+		{"ends as the window starts", func(r *Run) { spanAt(30*time.Second, 42*time.Second)(r); listed(r) }, "", ""},
+		{"ends before the window", func(r *Run) { spanAt(30*time.Second, 41*time.Second)(r); listed(r) }, p, "recomputed []"},
+		{"no span, listed", listed, p, "recomputed []"},
 	})
 }

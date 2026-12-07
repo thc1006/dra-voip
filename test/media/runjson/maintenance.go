@@ -159,3 +159,26 @@ func span(probes []Probes) (first, last time.Time) {
 	}
 	return first, last
 }
+
+// judgmentWindows recomputes the maintenance windows of each judgment:
+// those that overlap the span of its evidence, both ends included.
+// A judgment without a span overlaps none.
+func (c *checker) judgmentWindows(r *Run) {
+	var windows []Maintenance
+	if r.Lab != nil {
+		windows = r.Lab.Maintenance
+	}
+	for i, j := range r.Judgments {
+		var want []ID
+		for _, m := range windows {
+			if j.EvidenceFrom != nil && j.EvidenceTo != nil && !m.From.After(*j.EvidenceTo) && !m.To.Before(*j.EvidenceFrom) {
+				want = append(want, m.ID)
+			}
+		}
+		got := slices.Sorted(slices.Values(j.MaintenanceWindows))
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			c.add(join(index("judgments", i), "maintenanceWindows"), "is %v, recomputed %v", j.MaintenanceWindows, want)
+		}
+	}
+}

@@ -547,7 +547,8 @@
         "evidenceFrom": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "The span of the evidence on the main timeline, both ends included."},
         "evidenceTo": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
         "inEventUncertainty": {"type": "boolean"},
-        "maintenanceSensitive": {"type": "boolean"}
+        "maintenanceSensitive": {"type": "boolean"},
+        "maintenanceWindows": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "description": "The maintenance windows that overlap the span of the evidence."}
       }
     },
     "DirectionKey": {
