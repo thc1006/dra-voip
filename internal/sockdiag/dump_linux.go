@@ -22,6 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -38,6 +41,16 @@ var native = binary.NativeEndian
 type conn interface {
 	send(b []byte) error
 	recv(b []byte) (n int, trunc bool, sender uint32, err error)
+}
+
+// Read dumps the sockets of p in the current network namespace.
+func Read(ctx context.Context, p Proto) (Dump, error) {
+	c, err := dialNetlink(ctx)
+	if err != nil {
+		return Dump{}, err
+	}
+	defer func() { _ = c.close() }()
+	return read(ctx, c, p)
 }
 
 // read dumps the IPv4 and IPv6 sockets of p in every state. The dump is
@@ -148,4 +161,63 @@ func socket(b []byte, p Proto) (Socket, error) {
 	}
 	s.Local = netip.AddrPortFrom(a, binary.BigEndian.Uint16(b[4:]))
 	return s, nil
+}
+
+type nlConn struct {
+	f    *os.File
+	rc   syscall.RawConn
+	stop func() bool
+}
+
+func dialNetlink(ctx context.Context) (*nlConn, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.NETLINK_SOCK_DIAG)
+	if err != nil {
+		return nil, fmt.Errorf("sockdiag: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), "sock_diag")
+	rc, err := f.SyscallConn()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = f.SetDeadline(time.Now()) })
+	return &nlConn{f: f, rc: rc, stop: stop}, nil
+}
+
+func (c *nlConn) send(b []byte) error {
+	var serr error
+	err := c.rc.Write(func(fd uintptr) bool {
+		serr = unix.Sendto(int(fd), b, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK})
+		return serr != unix.EAGAIN
+	})
+	if err == nil {
+		err = serr
+	}
+	return err
+}
+
+func (c *nlConn) recv(b []byte) (int, bool, uint32, error) {
+	var n, flags int
+	var from unix.Sockaddr
+	var rerr error
+	err := c.rc.Read(func(fd uintptr) bool {
+		n, _, flags, from, rerr = unix.Recvmsg(int(fd), b, nil, 0)
+		return rerr != unix.EAGAIN
+	})
+	if err == nil {
+		err = rerr
+	}
+	if err != nil {
+		return 0, false, 0, err
+	}
+	sender := ^uint32(0)
+	if sa, ok := from.(*unix.SockaddrNetlink); ok {
+		sender = sa.Pid
+	}
+	return n, flags&unix.MSG_TRUNC != 0, sender, nil
+}
+
+func (c *nlConn) close() error {
+	c.stop()
+	return c.f.Close()
 }
