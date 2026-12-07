@@ -258,7 +258,7 @@ func viaRelay(p *sipPacket, relay topology.Relay, what string) (netip.AddrPort, 
 		return a, err
 	case a.Addr() != relay.IP:
 		return a, fmt.Errorf("%s has c=%s, want %s's %s", what, a.Addr(), relay.Name, relay.IP)
-	case a.Port() < relay.MediaMin || a.Port() > relay.MediaMax:
+	case !relay.InMedia(a):
 		return a, fmt.Errorf("%s has port %d, outside %d to %d", what, a.Port(), relay.MediaMin, relay.MediaMax)
 	}
 	return a, nil
