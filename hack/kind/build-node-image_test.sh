@@ -55,7 +55,9 @@ command -v docker >"$FAKE_LOG/kind.docker"
 echo "$TMPDIR" >"$FAKE_LOG/kind.tmpdir"
 mkdir "$TMPDIR/k8s-tar-extract-1"
 docker run -d --name=kind-build-1 base infinity
+ps -o args= -p "$PPID" >"$FAKE_LOG/kind.parent"
 [[ $FAKE_FAIL != build ]] || { echo 'kind build failed' >&2 && exit 1; }
+if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec sleep 30; fi
 EOF
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
@@ -124,6 +126,7 @@ field() { [[ $(jq -r "$1" "$tmp/out/node-image.json") == "$2" ]]; }
 kind_tmpdir() { cat "$tmp/log/kind.tmpdir"; }
 built() { sed -n 's/.* --image \([^ ]*\) .*/\1/p' "$tmp/log/kind"; }
 not_called() { ! grep -q -- "$2" "$tmp/log/$1"; }
+not_alive() { ! kill -0 "$1" 2>/dev/null; }
 # refused NAME MESSAGE: the run failed with MESSAGE and left nothing behind.
 refused() {
   check "$1 fails" test "$rc" -ne 0
@@ -160,6 +163,24 @@ sum=$(sha256sum "$tmp/out/$archive") s512=$(sha512sum <<<tarball)
 check "record names the inputs and outputs" field \
   '[.archive, .archiveSHA256, .imageID, .digest, .base, .baseID, .sha512, .commit, (.seconds | type)] | join(" ")' \
   "$archive ${sum%% *} id-$image sha256:digest-$image $base id-$base ${s512%% *} $commit number"
+
+check "kind build has a time limit" grep -q '^timeout 1800 kind build' "$tmp/log/kind.parent"
+
+# TERM while kind builds stops kind and cleans up.
+rm -rf "$tmp/log" "$tmp/out" "$tmp/tmpdir"
+mkdir "$tmp/log" "$tmp/tmpdir"
+FAKE_SUMS=1 FAKE_FAIL=hang SCRIPT=$script FAKE_LOG=$tmp/log TMPDIR=$tmp/tmpdir PATH=$tmp/bin:$PATH \
+  bash "$tmp/driver.sh" "$tmp/out" >/dev/null 2>"$tmp/err" &
+pid=$!
+for _ in {1..100}; do [[ -s $tmp/log/kind.pid ]] && break; sleep 0.1; done
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/err")
+check "TERM during the build exits 143" test "$rc" -eq 143
+check "TERM during the build stops kind" not_alive "$(<"$tmp/log/kind.pid")"
+check "TERM during the build removes the build container" called podman "rm --force --volumes kind-build-1"
+check "TERM during the build removes its temp dirs" tmpdir_empty
 
 FAKE_SUMS=1 FAKE_FAIL=build run
 refused "failed build" "kind build failed"
