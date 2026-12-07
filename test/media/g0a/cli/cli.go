@@ -119,7 +119,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if !g0a.Claimed(dir, runID) {
 		return 1
 	}
-	checks := append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...)
+	checks := g0a.MaskPaths(dir, append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...))
 	r, recErr := evidence(g0a.EvidenceInput{Dir: dir, CaseID: "M01", Topology: t, Call: c, Session: s, Runtime: rt})
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
@@ -171,7 +171,7 @@ func analyzeDir(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
 		return 1
 	}
-	checks := analyze(*dir, topology.G0a(), c)
+	checks := g0a.MaskPaths(*dir, analyze(*dir, topology.G0a(), c))
 	if err := g0a.WriteReport(stdout, checks); err != nil {
 		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
 		return 1

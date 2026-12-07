@@ -40,7 +40,7 @@ func (s *session) recordLinkStats(ctx context.Context, bridge, file string) erro
 	}
 	if err != nil {
 		s.logf("record %s: %v", file, err)
-		out, _ = json.Marshal(map[string]string{"error": "ip -s -j link show " + bridge + ": " + err.Error()})
+		out, _ = json.Marshal(map[string]string{"error": "ip -s -j link show " + bridge + ": " + s.masked(err.Error())})
 	}
 	return os.WriteFile(filepath.Join(s.dir, file), out, 0o644)
 }

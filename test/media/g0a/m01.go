@@ -85,7 +85,7 @@ func runSession(ctx context.Context, d deps, dir, runID string, c Call) (s Sessi
 	if err := Prepare(dir, runID, t, c, 0); err != nil {
 		return s, err
 	}
-	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep}, t: t,
+	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep, mask: hostPaths(dir)}, t: t,
 		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
 	r.rec.Start = d.now()
 	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
@@ -297,7 +297,7 @@ func (r *runner) checkKamailio(ctx context.Context) error {
 	// that stop, before down reads its log.
 	r.containers = append(r.containers, s.Name)
 	out, err := r.rt.Run(ctx, r.byID(s))
-	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), out, 0o644); err == nil {
+	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), []byte(r.masked(string(out))), 0o644); err == nil {
 		err = werr
 	}
 	// It has exited unless ctx ended: check its image and remove it now, if

@@ -66,7 +66,7 @@ func (s *session) samplePromisc(ctx context.Context, bridge string, every time.D
 		on, err := readPromisc(ctx, s.rt, bridge)
 		line := map[bool]string{true: "on", false: "off"}[on]
 		if err != nil {
-			line = "error: " + strings.ReplaceAll(err.Error(), "\n", "; ")
+			line = "error: " + strings.ReplaceAll(s.masked(err.Error()), "\n", "; ")
 		}
 		f, err := os.OpenFile(filepath.Join(s.dir, promiscFile), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 		if err == nil {
