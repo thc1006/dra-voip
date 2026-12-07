@@ -214,8 +214,9 @@ RUN set -eu; cc=$(cat /src/cc); echo "$cc"; \
 # the sha256 of plcgen.c and PJ_COMMIT, which the image also records in
 # dra-voip.upstream.commit. The input's samples are the bytes of a pinned
 # source file. Operands with signs, spaces or leading zeros, and operations
-# that leave no samples, must be refused.
-COPY plcgen.c /src/
+# that leave no samples, must be refused. plcgen_check runs the PLC
+# operations and fails unless their outputs match their labels row for row.
+COPY plcgen.c plcgen_check.c /src/
 RUN set -eu; cc=$(cat /src/cc); \
     ld=$(make -s -f build.mak --eval='ld: ; @echo $(PJ_LDFLAGS) $(PJ_LDLIBS)' ld); \
     sum=$(sha256sum /src/plcgen.c); sum=${sum%% *}; \
@@ -245,6 +246,8 @@ RUN set -eu; cc=$(cat /src/cc); \
     done; \
     rc=0; /src/plcgen in.wav o.wav o.tsv 1 'del:10: 1' 2>/dev/null || rc=$?; \
     test "$rc" = 2 || fail "del:10: 1: exit status $rc, want 2"; \
+    cc -O2 -Wall -Wextra -Werror /src/plcgen_check.c -o /src/plcgen_check -lm; \
+    /src/plcgen_check /src/plcgen "$d"; \
     cd /; rm -r "$d"
 
 FROM apt

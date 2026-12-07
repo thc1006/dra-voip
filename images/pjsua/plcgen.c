@@ -24,7 +24,15 @@ limitations under the License.
  * operation is KIND:FRAME:COUNT, FRAME and COUNT decimals without sign or
  * leading zero, in 80-sample frames, the 10 ms G.711 frame:
  *
- *   del  drops COUNT frames from FRAME on, as a jitter buffer discards them.
+ *   del  drops COUNT frames from FRAME on, as a jitter buffer discards them;
+ *   plc  replaces COUNT frames from FRAME on with pjmedia's PLC, as for lost
+ *        packets;
+ *   ins  adds COUNT frames of pjmedia's PLC before FRAME, as for frames a
+ *        jitter buffer finds empty.
+ *
+ * PLC runs as in a G.711 stream: every frame goes through pjmedia_plc,
+ * whose 5 ms delay plcgen takes out, and COUNT is at most the 24 frames
+ * pjmedia conceals before it plays silence.
  *
  * LABELS.tsv has a comment line, a header line and rows OUT LEN SRC KIND:
  * output samples OUT to OUT+LEN-1 are copies of input samples SRC to
@@ -38,6 +46,7 @@ limitations under the License.
  */
 
 #include <pjlib.h>
+#include <pjmedia.h>
 
 #include <errno.h>
 #include <stdint.h>
@@ -47,6 +56,9 @@ limitations under the License.
 
 #define FRAME 80 /* 10 ms at 8 kHz */
 #define HEADER 44
+/* The PLC's delay, PJMEDIA_WSOLA_DELAY_MSEC at 8 kHz. */
+#define DELAY (PJMEDIA_WSOLA_DELAY_MSEC * 8)
+#define MAX_PLC (PJMEDIA_MAX_PLC_DURATION_MSEC / 10)
 
 /* The pjproject commit plcgen is built from, the image's
  * dra-voip.upstream.commit, and the sha256 of this file. */
@@ -66,6 +78,7 @@ typedef struct {
 } track;
 
 static pj_int16_t *input;
+static pj_caching_pool cp;
 
 /* push appends n samples from s, or zeros if s is NULL, with sources from
  * src, or -1 if src is NULL. */
@@ -159,6 +172,55 @@ static int write_labels(const char *path, const track *t, const char *seed,
     return fclose(f);
 }
 
+/* conceal runs in through pjmedia's PLC with gen frames concealed before
+ * frame f and the skip frames from f on lost, and takes out its delay. The
+ * PLC crossfades the 5 ms before the concealment with the input a pitch
+ * period earlier and the 5 ms after it with concealed samples, so those
+ * have no single source either. */
+static int conceal(const track *in, track *out, long f, long skip, long gen)
+{
+    pj_pool_t *pool = pj_pool_create(&cp.factory, "plcgen", 4096, 4096, NULL);
+    pjmedia_plc *plc;
+    pj_int16_t s[FRAME];
+    int32_t src[FRAME];
+    track raw = {0};
+    long k, i, m, after = 0;
+
+    if (!pool || pjmedia_plc_create(pool, 8000, FRAME, 0, &plc) != PJ_SUCCESS)
+        return 1;
+    /* raw.src is where each sample would be without the delay. */
+    for (k = 0; k * FRAME < in->n || k == f; k++) {
+        if (k == f) {
+            for (i = raw.n - DELAY; i >= 0 && i < raw.n; i++)
+                raw.src[i] = -1;
+            after = 1;
+            for (i = 0; i < gen; i++) {
+                pjmedia_plc_generate(plc, s);
+                push(&raw, s, NULL, FRAME);
+            }
+            k += skip;
+        }
+        m = in->n - k * FRAME < FRAME ? in->n - k * FRAME : FRAME;
+        if (m <= 0)
+            break;
+        memset(s, 0, sizeof s);
+        memcpy(s, in->s + k * FRAME, m * sizeof *s);
+        for (i = 0; i < FRAME; i++)
+            src[i] = i < m && !(after && i < DELAY) ? in->src[k * FRAME + i] : -1;
+        after = 0;
+        pjmedia_plc_save(plc, s);
+        push(&raw, s, src, FRAME);
+    }
+    memset(s, 0, sizeof s);
+    pjmedia_plc_save(plc, s);
+    push(&raw, s, NULL, FRAME);
+    push(out, raw.s + DELAY, raw.src, in->n + (gen - skip) * FRAME);
+    free(raw.s);
+    free(raw.src);
+    pj_pool_release(pool);
+    return 0;
+}
+
 /* decimal parses s, a decimal of at most 9 digits without sign or
  * leading zero, into v. */
 static int decimal(const char *s, long *v)
@@ -190,6 +252,11 @@ static int apply(const char *op, const track *in, track *out)
              in->n - (f + c) * FRAME);
         return 0;
     }
+    if (!strcmp(k, "plc") || !strcmp(k, "ins")) {
+        if (c > MAX_PLC || f + (k[0] == 'p' ? c : 0) > frames)
+            return 1;
+        return conceal(in, out, f, k[0] == 'p' ? c : 0, c);
+    }
     return 2;
 }
 
@@ -210,6 +277,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "plcgen: SEED %s is not an unsigned 64-bit decimal\n", argv[4]);
         return 2;
     }
+    pj_log_set_level(1);
+    if (pj_init() != PJ_SUCCESS)
+        return 1;
+    pj_caching_pool_init(&cp, NULL, 0);
     if (read_wav(argv[1], &cur)) {
         fprintf(stderr, "plcgen: %s is not whole 10 ms frames of 8 kHz mono "
                 "16-bit PCM with pjmedia's header\n", argv[1]);
@@ -239,5 +310,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "plcgen: cannot write %s or %s\n", argv[2], argv[3]);
         return 1;
     }
+    pj_caching_pool_destroy(&cp);
+    pj_shutdown();
     return 0;
 }
