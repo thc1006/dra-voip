@@ -1587,3 +1587,30 @@ func TestNothingRanBeforeStart(t *testing.T) {
 		}, "ngRequests", "did not start"},
 	})
 }
+
+func TestFileListAgrees(t *testing.T) {
+	const empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	add := func(r *Run, f File) { r.Files = append(r.Files, f) }
+	checkChanges(t, "g0a-baseline", []change{
+		{"file and directory", func(r *Run) {
+			f := r.Files[0]
+			f.ID, f.Path = "inner", f.Path+"/inner"
+			add(r, f)
+		}, "files[15].path", "files[0] is a file"},
+		{"empty file", func(r *Run) { r.Files[0].Bytes, r.Files[0].SHA256 = 0, empty }, "", ""},
+		{"empty with a hash", func(r *Run) { r.Files[0].Bytes = 0 }, "files[0].sha256", "not the SHA-256 of no bytes"},
+		{"hash of no bytes", func(r *Run) { r.Files[0].SHA256 = empty }, "files[0].bytes", "the SHA-256 of no bytes"},
+		{"same hash, other size", func(r *Run) {
+			f := r.Files[0]
+			f.ID, f.Path, f.Bytes = "copy", "copy.json", f.Bytes+1
+			add(r, f)
+		}, "files[15].bytes", "files[0] has the same sha256"},
+		{"same hash and size", func(r *Run) {
+			f := r.Files[0]
+			f.ID, f.Path = "copy", "copy.json"
+			add(r, f)
+		}, "", ""},
+		{"long name", func(r *Run) { r.Files[0].Path = RelPath(strings.Repeat("a", 256)) }, "files[0].path", "over 255 bytes"},
+		{"name of 255", func(r *Run) { r.Files[0].Path = RelPath(strings.Repeat("a", 255)) }, "", ""},
+	})
+}

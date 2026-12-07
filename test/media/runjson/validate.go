@@ -707,14 +707,39 @@ func (c *checker) files(r *Run) {
 			c.add(path, "%s is used twice", id)
 		}
 	}
+	byPath, byHash := map[RelPath]int{}, map[SHA256]int{}
 	for i, f := range r.Files {
 		p := index("files", i)
 		id(join(p, "id"), f.ID)
 		if dup(paths, f.Path) {
 			c.add(join(p, "path"), "%s is listed twice", f.Path)
 		}
-		if f.Bytes < 0 {
+		byPath[f.Path] = i
+		switch j, ok := byHash[f.SHA256]; {
+		case !ok:
+			byHash[f.SHA256] = i
+		case r.Files[j].Bytes != f.Bytes:
+			c.add(join(p, "bytes"), "is %d, but files[%d] has the same sha256 and %d", f.Bytes, j, r.Files[j].Bytes)
+		}
+		switch {
+		case f.Bytes < 0:
 			c.add(join(p, "bytes"), "is negative")
+		case f.Bytes == 0 && f.SHA256 != emptySHA256:
+			c.add(join(p, "sha256"), "is not the SHA-256 of no bytes, but bytes is 0")
+		case f.Bytes > 0 && f.SHA256 == emptySHA256:
+			c.add(join(p, "bytes"), "is %d, but sha256 is the SHA-256 of no bytes", f.Bytes)
+		}
+		// NAME_MAX on Linux.
+		if slices.ContainsFunc(strings.Split(string(f.Path), "/"), func(e string) bool { return len(e) > 255 }) {
+			c.add(join(p, "path"), "has a name over 255 bytes")
+		}
+	}
+	// A path is not also a directory of another.
+	for i, f := range r.Files {
+		for dir, _, ok := cutLast(string(f.Path)); ok; dir, _, ok = cutLast(dir) {
+			if j, ok := byPath[RelPath(dir)]; ok {
+				c.add(join(index("files", i), "path"), "is under %s, but files[%d] is a file", dir, j)
+			}
 		}
 	}
 	for i, cp := range r.Captures {
@@ -723,6 +748,17 @@ func (c *checker) files(r *Run) {
 	for i, in := range r.Injections {
 		id(join(index("injections", i), "id"), in.ID)
 	}
+}
+
+// emptySHA256 is the SHA-256 of no bytes.
+const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// cutLast cuts s around its last slash.
+func cutLast(s string) (before, after string, found bool) {
+	if i := strings.LastIndexByte(s, '/'); i >= 0 {
+		return s[:i], s[i+1:], true
+	}
+	return s, "", false
 }
 
 // fileRef checks that id, if set, names a file of the kind.
