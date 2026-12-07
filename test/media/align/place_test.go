@@ -1,0 +1,151 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package align_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/align"
+)
+
+// frameAt returns the placement of frame f of the packet with content c.
+func frameAt(t *testing.T, ps []align.Placed, c int64, f int) align.Placed {
+	t.Helper()
+	for _, p := range ps {
+		if p.Content == c+80*int64(f) && p.Frame == f {
+			return p
+		}
+	}
+	t.Fatalf("no frame %d of content %d", f, c)
+	return align.Placed{}
+}
+
+func TestExactWhole(t *testing.T) {
+	spec, st, cm, wav := call()
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
+	if len(ps) != 2*len(st.Pkts) {
+		t.Fatalf("%d frames, want %d", len(ps), 2*len(st.Pkts))
+	}
+	for i, p := range ps {
+		want := align.Placed{Pkt: i / 2, Frame: i % 2, Content: int64(80 * i), Method: align.Exact, Pos: lead + int64(80*i), Lo: lead + int64(80*i), Hi: lead + int64(80*i)}
+		if p != want {
+			t.Fatalf("frame %d = %+v, want %+v", i, p, want)
+		}
+	}
+}
+
+// The jitter buffer discards the first frame of the packet at content
+// 12000: the second one is found alone, and the rest are 80 samples early.
+func TestExactHalves(t *testing.T) {
+	spec, st, cm, wav := call()
+	wav = slices.Delete(wav, lead+12000, lead+12080)
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
+	if p := frameAt(t, ps, 12000, 0); p.Method == align.Exact {
+		t.Errorf("discarded frame = %+v, want it not matched", p)
+	}
+	for _, c := range []struct {
+		content int64
+		frame   int
+		pos     int64
+	}{
+		{11840, 1, lead + 11920},
+		{12000, 1, lead + 12000},
+		{12160, 0, lead + 12080},
+		{40000, 0, lead + 39920},
+	} {
+		if p := frameAt(t, ps, c.content, c.frame); p.Method != align.Exact || p.Pos != c.pos {
+			t.Errorf("frame %d of %d = %+v, want exact at %d", c.frame, c.content, p, c.pos)
+		}
+	}
+}
+
+// A frame found twice between the packets placed around it is not placed;
+// a copy outside them does not count.
+func TestExactAmbiguous(t *testing.T) {
+	spec, st, cm, wav := call()
+	second := slices.Clone(wav[lead+12080 : lead+12160])
+	for _, at := range []int64{lead + 10000, lead + 14000} {
+		far := slices.Clone(wav)
+		clear(far[lead+12000 : lead+12080])
+		copy(far[at:], second)
+		ps := align.Place(far, st, cm, align.LocateMarkers(far, st, cm, spec, align.Method2{}), spec, align.Method2{})
+		if p := frameAt(t, ps, 12000, 1); p.Method != align.Exact || p.Pos != lead+12080 {
+			t.Errorf("frame with a copy at %d = %+v, want exact at %d", at, p, lead+12080)
+		}
+	}
+
+	// So does a copy of the whole packet.
+	whole := slices.Clone(wav)
+	copy(whole[lead+10000:], wav[lead+12000:lead+12160])
+	ps := align.Place(whole, st, cm, align.LocateMarkers(whole, st, cm, spec, align.Method2{}), spec, align.Method2{})
+	for f := range 2 {
+		if p := frameAt(t, ps, 12000, f); p.Method != align.Exact || p.Pos != lead+12000+80*int64(f) {
+			t.Errorf("packet with a copy: frame %d = %+v, want exact at %d", f, p, lead+12000+80*f)
+		}
+	}
+
+	copy(wav[lead+12000:], second)
+	ps = align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
+	for f := range 2 {
+		if p := frameAt(t, ps, 12000, f); p.Method == align.Exact {
+			t.Errorf("frame %d = %+v, want it not matched", f, p)
+		}
+	}
+}
+
+// A packet found whole twice keeps the place between the packets placed
+// whole around it, even when one of its frames is found twice there too.
+func TestExactWholeInOrder(t *testing.T) {
+	spec, st, cm, wav := call()
+	w := slices.Clone(wav)
+	copy(w[lead+10000:], wav[lead+12000:lead+12160])
+	copy(w[lead+12240:], wav[lead+12000:lead+12080])
+	ps := align.Place(w, st, cm, align.LocateMarkers(w, st, cm, spec, align.Method2{}), spec, align.Method2{})
+	for f := range 2 {
+		if p := frameAt(t, ps, 12000, f); p.Method != align.Exact || p.Pos != lead+12000+80*int64(f) {
+			t.Errorf("frame %d = %+v, want exact at %d", f, p, lead+12000+80*f)
+		}
+	}
+}
+
+// The search runs from the located marker before the packet to the one
+// after it, both ends included.
+func TestExactRangeEdges(t *testing.T) {
+	spec, st, cm, wav := call()
+	markers := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
+	one := st
+	one.Pkts = st.Pkts[60:61] // content 9600, between markers 1 and 2
+	x := one.Pkts[0].Samples
+	lo, hi := markers[1].Pos, markers[2].Pos
+	for _, c := range []struct {
+		at    int64
+		found bool
+	}{
+		{lo, true}, {hi, true}, {lo - 1, false}, {hi + 1, false},
+	} {
+		w := make([]int16, len(wav))
+		copy(w[c.at:], x)
+		ps := align.Place(w, one, cm, markers, spec, align.Method2{})
+		if len(ps) != 2 {
+			t.Fatalf("%d frames, want 2", len(ps))
+		}
+		if got := ps[0].Method == align.Exact && ps[0].Pos == c.at; got != c.found {
+			t.Errorf("packet at %d: %+v, found %v, want %v", c.at, ps[0], got, c.found)
+		}
+	}
+}
