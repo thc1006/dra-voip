@@ -1,0 +1,165 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package endpoint
+
+import (
+	"net/netip"
+	"slices"
+	"testing"
+)
+
+// labBlock is a dra block of realm lab.
+func labBlock(local, advertised string, first, last, gate, backend uint16, set int32) Block {
+	ip := netip.MustParseAddr(local)
+	return Block{
+		Realm:         "lab",
+		LocalIP:       ip,
+		AdvertisedIP:  netip.MustParseAddr(advertised),
+		MediaFirst:    first,
+		MediaLast:     last,
+		GateIngress:   Listener{Transport: "UDP", BindIP: ip, Port: gate},
+		RelayBackend:  Listener{Transport: "TCP", BindIP: loopback, Port: backend},
+		KamailioSetID: set,
+		Authority:     AuthorityDRA,
+	}
+}
+
+// baseLab returns the lab blocks of vectors.tsv on worker-a and worker-b,
+// and the host listeners of both nodes, worker-a's metrics first.
+func baseLab(t *testing.T) ([]Placed, []HostListener) {
+	rows := readTable(t, "vectors.tsv", 11)
+	var blocks []Placed
+	for _, id := range []string{"lab-a-1", "lab-a-2", "lab-b-1", "lab-b-2", "b01-a-1", "b01-a-2", "b01-b-1", "b01-b-2"} {
+		node := "worker-" + id[len(id)-3:len(id)-2] // lab-b-1 is on worker-b
+		blocks = append(blocks, Placed{Node: node, Name: id, Block: vectorBlock(t, rows[id])})
+	}
+	host := []HostListener{metrics("TCP", "10.78.0.11", 9400),
+		{Node: "worker-b", Name: "metrics", Transport: "TCP", BindIP: netip.MustParseAddr("10.78.0.12"), Port: 9400}}
+	return blocks, host
+}
+
+// metrics is a metrics listener of worker-a.
+func metrics(transport, ip string, port uint16) HostListener {
+	return HostListener{Node: "worker-a", Name: "metrics", Transport: transport, BindIP: netip.MustParseAddr(ip), Port: port}
+}
+
+// check returns the collisions of the block named subject, or of every
+// block for "all", with the others.
+func check(blocks []Placed, host []HostListener, subject string) []Collision {
+	var cs []Collision
+	for i, p := range blocks {
+		if subject == "all" || p.Name == subject {
+			cs = append(cs, Collisions(slices.Delete(slices.Clone(blocks), i, i+1), host, p)...)
+		}
+	}
+	return cs
+}
+
+func verdict(cs []Collision) string {
+	if len(cs) == 0 {
+		return "accept"
+	}
+	return "reject"
+}
+
+// TestCollisionsAgreed adds a block to the lab and checks subject.
+func TestCollisionsAgreed(t *testing.T) {
+	a, a31 := "10.77.0.11", "10.77.0.31"
+	add := func(b Block) *Placed { return &Placed{Node: "worker-a", Name: "new", Block: b} }
+	adjacent := add(labBlock(a, a, 20512, 20515, 25003, 26003, 23))
+	baseline := labBlock(a, a, 20000, 20255, 25103, 26103, 15)
+	baseline.Authority = AuthorityBaseline
+	golden := readTable(t, "vectors.golden", 4)
+	for _, tc := range []struct {
+		name, subject string
+		add           *Placed
+		want          Rule
+	}{
+		{"lab", "all", nil, ""},
+		{"same-ip-media-overlap", "new", add(labBlock(a, a, 20510, 20513, 25003, 26003, 23)), RuleBindTuple},
+		{"same-ip-media-adjacent", "new", adjacent, ""},
+		{"same-ip-media-adjacent", "lab-a-1", adjacent, ""},
+		{"same-ip-media-adjacent", "lab-a-2", adjacent, ""},
+		{"other-ip-same-backend", "new", add(labBlock(a31, a31, 20000, 20003, 25001, 26001, 24)), RuleBindTuple},
+		{"other-ip-other-backend", "new", add(labBlock(a31, a31, 20000, 20003, 25001, 26003, 24)), ""},
+		{"gate-on-media-first", "new", add(labBlock(a, a, 22000, 22003, 20000, 26003, 25)), RuleBindTuple},
+		{"gate-on-media-last", "new", add(labBlock(a, a, 22000, 22003, 20255, 26003, 25)), RuleBindTuple},
+		{"gate-past-media", "new", add(labBlock(a, a, 22000, 22003, 20512, 26003, 25)), ""},
+		{"gate-in-own-media", "new", add(labBlock(a, a, 22000, 22003, 22001, 26003, 25)), RuleBindTuple},
+		{"copy-of-block", "new", add(labBlock(a, a, 20000, 20255, 25001, 26001, 1)), RuleBindTuple},
+		{"baseline-on-dra-media", "new", add(baseline), RuleBindTuple},
+	} {
+		blocks, host := baseLab(t)
+		if tc.add != nil {
+			blocks = append(blocks, *tc.add)
+		}
+		got := check(blocks, host, tc.subject)
+		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
+		if tc.want == "" && len(got) > 0 || tc.want != "" && !slices.ContainsFunc(got, func(c Collision) bool { return c.Rule == tc.want }) {
+			t.Errorf("%s: %s: %v, want rule %q", tc.name, tc.subject, got, tc.want)
+		}
+		// An added block leaves the published names of the others.
+		if tc.add != nil && tc.subject != "new" {
+			i := slices.IndexFunc(blocks, func(p Placed) bool { return p.Name == tc.subject })
+			if got, want := DeviceName(blocks[i].Block), golden[tc.subject][3]; got != want {
+				t.Errorf("%s: %s is named %s, want %s", tc.name, tc.subject, got, want)
+			}
+		}
+	}
+}
+
+// TestWildcardMetrics replaces the metrics listener of one node.
+func TestWildcardMetrics(t *testing.T) {
+	bind := func(subject, field, other string) []Collision {
+		return []Collision{{Rule: RuleBindTuple, Subject: subject, Field: field, Other: other}}
+	}
+	onB := metrics("TCP", "0.0.0.0", 26001)
+	onB.Node = "worker-b"
+	for _, tc := range []struct {
+		name    string
+		metrics HostListener
+		subject string
+		want    []Collision
+	}{
+		{"metrics-v4-wildcard-on-backend", metrics("TCP", "0.0.0.0", 26001), "lab-a-1", bind("lab-a-1", "relayBackend", "metrics TCP 0.0.0.0:26001")},
+		{"metrics-v6-wildcard-on-backend", metrics("TCP", "::", 26002), "lab-a-2", bind("lab-a-2", "relayBackend", "metrics TCP [::]:26002")},
+		{"metrics-other-ip", metrics("TCP", "10.78.0.11", 26001), "lab-a-1", nil},
+		{"metrics-other-transport", metrics("UDP", "0.0.0.0", 26001), "lab-a-1", nil},
+		{"metrics-wildcard-on-gate", metrics("UDP", "0.0.0.0", 25001), "lab-a-1", bind("lab-a-1", "gateIngress", "metrics UDP 0.0.0.0:25001")},
+		{"metrics-v4-mapped-on-backend", metrics("TCP", "::ffff:127.0.0.1", 26001), "lab-a-1", bind("lab-a-1", "relayBackend", "metrics TCP [::ffff:127.0.0.1]:26001")},
+		{"metrics-other-node", onB, "lab-a-1", nil},
+		{"metrics-other-node", onB, "lab-b-1", bind("lab-b-1", "relayBackend", "metrics TCP 0.0.0.0:26001")},
+	} {
+		blocks, host := baseLab(t)
+		host[slices.IndexFunc(host, func(h HostListener) bool { return h.Node == tc.metrics.Node })] = tc.metrics
+		got := check(blocks, host, tc.subject)
+		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestMediaBindsLocalIP: media binds localIP, whatever advertisedIP is.
+func TestMediaBindsLocalIP(t *testing.T) {
+	blocks, host := baseLab(t)
+	cand := Placed{Node: "worker-a", Name: "new", Block: labBlock("10.77.0.11", "192.0.2.11", 20000, 20003, 25003, 26003, 40)}
+	want := []Collision{{Rule: RuleBindTuple, Subject: "new", Field: "media", Other: "lab-a-1 media"}}
+	if got := Collisions(blocks, host, cand); !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+}
