@@ -59,7 +59,7 @@ func TestM01Smoke(t *testing.T) {
 	deadline, ok := t.Deadline()
 	ctx, cancel := runContext(t.Context(), deadline, ok)
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	err = RunM01(ctx, rt, DefaultTcpdump(), dir, runID, c)
+	_, err = RunM01(ctx, rt, DefaultTcpdump(), dir, runID, c)
 	stop()
 	cancel()
 	// As in g0run, only a directory this run claimed is analyzed; a failed

@@ -229,11 +229,11 @@ esac
 func fakeRun(t *testing.T, checks []g0a.Check, during func()) {
 	t.Helper()
 	fakePodman(t, "")
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call) error {
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+			return g0a.Session{}, err
 		}
-		return os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+		return g0a.Session{}, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
 	}
 	analyze = func(string, topology.Topology, g0a.Call) []g0a.Check {
 		during()

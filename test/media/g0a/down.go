@@ -51,7 +51,8 @@ type session struct {
 	network    string    // set once this run tried to create it
 	containers []string  // in start order, failed starts and kamailio -c included
 	capture    stopper
-	logErr     error // the first failure to write g0run.log
+	logErr     error   // the first failure to write g0run.log
+	rec        Session // what the run did
 }
 
 // logf appends a timestamped line to g0run.log.
@@ -115,7 +116,13 @@ func down(ctx context.Context, s *session) error {
 			s.logf("waiting %v after the BYE response before stopping the capture", d)
 			s.sleep(d)
 		}
+		at := s.now()
 		res, err := s.capture.Stop()
+		c := &s.rec.Setup.Capture
+		c.End, c.Stop = s.now(), res
+		if res.Signaled {
+			c.SignalAt = at
+		}
 		fail(err)
 		// Stop returns stderr, which starts with the pid line, only once
 		// tcpdump has ended.

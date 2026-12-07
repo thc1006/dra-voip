@@ -81,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	runID := g0a.NewRunID()
-	runErr := runM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
+	_, runErr := runM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
 	if runErr != nil {
 		warn(fmt.Errorf("m01: %w", runErr))
 	}

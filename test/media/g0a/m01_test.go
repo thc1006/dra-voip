@@ -179,6 +179,12 @@ func runDir(t *testing.T) string { return filepath.Join(t.TempDir(), "run") }
 // fakeID is the image ID, as podman prints it, that the fake gives s.
 func fakeID(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 
+// runM01 is runSession for tests that need only its error.
+func runM01(ctx context.Context, d deps, dir, runID string, c Call) error {
+	_, err := runSession(ctx, d, dir, runID, c)
+	return err
+}
+
 // callsInOrder fails unless the first call starting with each prefix comes after
 // the previous one's.
 func callsInOrder(t *testing.T, calls []string, prefixes ...string) {
@@ -236,6 +242,90 @@ func TestRunM01Order(t *testing.T) {
 		"--tmpfs /run/pjsua:rw,size=256m,mode=1777", "-v "+abs+"/ua-a/out:/out", "-v "+abs+"/ua-a/in:/in:ro")
 	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "dravoip-g0a-ua-a quit, exit 0: ok") {
 		t.Errorf("g0run.log has no exit code for ua-a:\n%s", b)
+	}
+}
+
+// fakeClock is a clock in another zone that advances 1ms per reading and
+// by each sleep.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(time.Millisecond)
+	return c.t
+}
+
+func (c *fakeClock) sleep(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func TestRunM01Session(t *testing.T) {
+	clk := &fakeClock{t: time.Now().In(time.FixedZone("UTC+8", 8*3600))}
+	f := m01Host(t)
+	d := m01Deps(t, f)
+	d.now, d.sleep = clk.now, clk.sleep
+	d.waitCallEnd = func(context.Context, string, netip.AddrPort, <-chan struct{}, time.Duration) (time.Time, error) {
+		return clk.now(), nil
+	}
+	s, err := runSession(t.Context(), d, runDir(t), "r1", m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topo := topology.G0a()
+	callee, _ := CalleeArgs(topo, m01)
+	caller, _ := CallerArgs(topo, m01)
+	want := map[string][]string{"dravoip-g0a-relay-1": RelayArgs(topo.Relays[0]), "dravoip-g0a-relay-2": RelayArgs(topo.Relays[1]),
+		"dravoip-g0a-kamailio": KamailioArgs(false), "dravoip-g0a-ua-b": callee, "dravoip-g0a-ua-a": caller}
+	all := slices.Concat(s.Setup.Containers, s.Call.UAs)
+	if len(all) != len(want) || len(s.Call.UAs) != 2 {
+		t.Errorf("containers %+v and UAs %+v, want %d in all and 2 UAs", s.Setup.Containers, s.Call.UAs, len(want))
+	}
+	for _, c := range all {
+		if !strings.HasPrefix(c.Image, "sha256:") || len(c.Image) != 71 || !slices.Equal(c.Argv, want[c.Name]) {
+			t.Errorf("%s: image %q, argv %q; want a sha256: ID and %q", c.Name, c.Image, c.Argv, want[c.Name])
+		}
+	}
+	if s.Setup.Network != "dravoip-g0a" || s.Setup.Bridge != "podman9" {
+		t.Errorf("network %q, bridge %q", s.Setup.Network, s.Setup.Bridge)
+	}
+	cp := s.Setup.Capture
+	times := []time.Time{s.Start, cp.Start, s.Call.End, cp.SignalAt, cp.End, s.End}
+	for i, tm := range times {
+		if tm.IsZero() || tm.Location() != time.UTC || strings.Contains(tm.String(), "m=") {
+			t.Errorf("time %d is %v, want a UTC time with no monotonic reading", i, tm)
+		}
+		if i > 0 && !tm.After(times[i-1]) {
+			t.Errorf("times %v are not in order", times)
+		}
+	}
+	if cp.SignalAt.Before(s.Call.End.Add(time.Second)) {
+		t.Errorf("capture signaled at %v, before a second after the call ended at %v", cp.SignalAt, s.Call.End)
+	}
+	if cp.Stop.ExitCode != 0 || !cp.Stop.DropsKnown || !cp.Stop.Signaled {
+		t.Errorf("capture stop %+v", cp.Stop)
+	}
+
+	// Cut short, the session still lists what started.
+	f = m01Host(t).on("logs dravoip-g0a-kamailio", fixed("starting\n", nil))
+	d = m01Deps(t, f)
+	d.logWait = 300 * time.Millisecond
+	s, err = runSession(t.Context(), d, runDir(t), "r1", m01)
+	wantErr(t, err, "G0-READY")
+	var names []string
+	for _, c := range s.Setup.Containers {
+		names = append(names, c.Name)
+	}
+	if want := []string{"dravoip-g0a-relay-1", "dravoip-g0a-relay-2", "dravoip-g0a-kamailio"}; !slices.Equal(names, want) || len(s.Call.UAs) > 0 {
+		t.Errorf("containers %q and UAs %+v, want %q and none", names, s.Call.UAs, want)
+	}
+	if s.Start.IsZero() || s.End.IsZero() || s.Setup.Capture.End.IsZero() || !s.Call.End.IsZero() {
+		t.Errorf("session %+v", s)
 	}
 }
 

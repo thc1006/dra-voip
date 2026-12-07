@@ -112,6 +112,7 @@ type Capture struct {
 type StopResult struct {
 	ExitCode, KernelDrops int
 	DropsKnown            bool // false when tcpdump printed no count
+	Signaled              bool // false when tcpdump had exited first
 	Stderr                string
 }
 
@@ -279,22 +280,24 @@ func (c *Capture) Stop() (StopResult, error) {
 	if pid <= 1 {
 		return StopResult{}, errors.New("tcpdump's pid is not known; not signaling anything")
 	}
+	var res StopResult
 	var ierr error
 	select {
 	case <-c.done:
 	default:
 		ierr = c.signal(pid)
+		res.Signaled = ierr == nil
 	}
 	select {
 	case <-c.done:
 		// A failed interrupt is no error if tcpdump has exited anyway.
 	case <-time.After(captureWait):
 		if ierr != nil {
-			return StopResult{}, fmt.Errorf("interrupt tcpdump (pid %d): %w", pid, ierr)
+			return res, fmt.Errorf("interrupt tcpdump (pid %d): %w", pid, ierr)
 		}
-		return StopResult{}, fmt.Errorf("tcpdump (pid %d) still running %v after SIGINT", pid, captureWait)
+		return res, fmt.Errorf("tcpdump (pid %d) still running %v after SIGINT", pid, captureWait)
 	}
-	res := StopResult{ExitCode: c.cmd.ProcessState.ExitCode(), Stderr: c.stderrText()}
+	res.ExitCode, res.Stderr = c.cmd.ProcessState.ExitCode(), c.stderrText()
 	if m := kernelDrops.FindStringSubmatch(res.Stderr); m != nil {
 		res.KernelDrops, _ = strconv.Atoi(m[1])
 		res.DropsKnown = true
