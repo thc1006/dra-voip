@@ -25,6 +25,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -137,8 +139,19 @@ func etcFiles(b []byte) int {
 // byte for byte the same.
 func (u *upRun) writeRecord() error {
 	u.rec.End = u.e.Now().UTC()
+	// Errors name local paths; the record goes into evidence, which names
+	// no user or home directory. state.json keeps them whole.
+	rec := u.rec
+	rec.Phases = slices.Clone(u.rec.Phases)
+	pairs := []string{u.e.StateDir, "$STATE", u.e.EvidenceDir, "$EVIDENCE"}
+	if home, err := os.UserHomeDir(); err == nil {
+		pairs = append(pairs, home, "~")
+	}
+	for i := range rec.Phases {
+		rec.Phases[i].Error = strings.NewReplacer(pairs...).Replace(rec.Phases[i].Error)
+	}
 	p := filepath.Join(u.a.dir(), "build.json")
-	if err := lab.WriteRecord(p, u.rec); err != nil {
+	if err := lab.WriteRecord(p, rec); err != nil {
 		return err
 	}
 	b, err := os.ReadFile(p)

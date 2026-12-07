@@ -19,6 +19,7 @@ package labctl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -313,4 +314,47 @@ func TestUpSecondRunRefused(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.StateDir, "builds", testBuild, "ssh")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the first build's keys are left: %v", err)
 	}
+}
+
+func TestUpFailedRecordNamesNoPaths(t *testing.T) {
+	check := func(t *testing.T, e Env) {
+		t.Helper()
+		home, _ := os.UserHomeDir()
+		ev, err := os.ReadFile(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "build.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{e.StateDir, e.EvidenceDir, home} {
+			if strings.Contains(string(ev), p) {
+				t.Errorf("evidence build.json names %s", p)
+			}
+		}
+		if st, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "state.json")); err != nil || !strings.Contains(string(st), e.StateDir) {
+			t.Errorf("state.json lost the full message: %s %v", st, err)
+		}
+	}
+	for _, name := range []string{"boot-files", "disks", "seeds", "networks", "table", "domains", "first-boot", "cluster", "images"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			h := newFakeHost(t)
+			newHostReads(t, h)
+			e := upEnv(h)
+			home, _ := os.UserHomeDir()
+			forUp(t, upPhase{name, func(context.Context, *upRun) error {
+				return fmt.Errorf("failed in %s/builds, %s/lab-build and %s/.cache", e.StateDir, e.EvidenceDir, home)
+			}})
+			if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil {
+				t.Fatal("up did not fail")
+			}
+			check(t, e)
+		})
+	}
+	// A real failure: debugfs leaves no grub.cfg in the work directory.
+	l := newBuildHost(t)
+	l.tl.skip = "grub.cfg"
+	forUp(t)
+	if err := l.up(); err == nil {
+		t.Fatal("up did not fail")
+	}
+	check(t, l.e)
 }
