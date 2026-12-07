@@ -16,7 +16,11 @@ limitations under the License.
 
 package runjson
 
-import "slices"
+import (
+	"maps"
+	"slices"
+	"strings"
+)
 
 // labVMs are the five lab VMs.
 var labVMs = []Name{"cp", "worker-a", "worker-b", "ua-1", "ua-2"}
@@ -50,6 +54,29 @@ func (c *checker) clocks(r *Run) {
 		}
 	}
 	set := slices.Sorted(slices.Values(k.Set))
+	// The design fixes the clock set of G0b, which has no run plan: the VMs of
+	// the UAs, and for each relay a run stops, its worker and the VM whose
+	// clock times the stop. A run that did not start has neither.
+	if r.Environment == "g0b" && len(r.NotStarted) == 0 {
+		want := map[Name]bool{}
+		for _, ua := range r.UAs {
+			want[ua.Host] = true
+		}
+		for _, in := range r.Injections {
+			if in.Kind != "stop-relay" {
+				continue
+			}
+			_, vm, _ := strings.Cut(in.Clock, "@")
+			for _, n := range []Name{in.Host, Name(vm)} {
+				if slices.Contains(labVMs, n) {
+					want[n] = true
+				}
+			}
+		}
+		if w := slices.Sorted(maps.Keys(want)); !slices.Equal(set, w) {
+			c.add("clocks.set", "is %v, want %v, the hosts of the UAs and of each stopped relay", set, w)
+		}
+	}
 	hosts := func(path string, got []Name, want []Name, what string) {
 		if !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 			c.add(path, "are for %v, want %s, %v", got, what, want)

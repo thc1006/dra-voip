@@ -40,6 +40,19 @@ func TestClockSet(t *testing.T) {
 		{"no probes", func(r *Run) { r.Clocks.Probes = nil }, "clocks.probes", "want the set"},
 		{"r 0", func(r *Run) { r.Clocks.R = 0 }, "clocks.r", "0 to 1"},
 		{"limit 0", func(r *Run) { r.Clocks.LimitMs = 0 }, "clocks.limitMs", "positive"},
+		// The VMs of the UAs, and the worker of a relay that is stopped.
+		{"stop-relay without its worker", func(r *Run) {
+			c := r.Clocks
+			c.Set, c.Clocksource, c.Probes = c.Set[:2], c.Clocksource[:3], c.Probes[:2]
+		}, "clocks.set", "want [ua-1 ua-2 worker-a]"},
+		{"an extra VM", func(r *Run) {
+			c := r.Clocks
+			c.Set = append(c.Set, "worker-b")
+			c.Clocksource = append(c.Clocksource, Clocksource{"worker-b", "vm", "kvm-clock"})
+			p := c.Probes[0]
+			p.VM = "worker-b"
+			c.Probes = append(c.Probes, p)
+		}, "clocks.set", "want [ua-1 ua-2 worker-a]"},
 	})
 }
 
