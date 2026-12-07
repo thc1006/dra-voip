@@ -135,7 +135,7 @@ func handles(argv []string) bool {
 		a := argv[3:]
 		return a[0] == "install" || a[0] == "sha256sum" && strings.HasPrefix(a[2], lab.ImageDir+"/")
 	}
-	return slices.Contains([]string{"qemu-img", "/usr/sbin/sfdisk", "dd", "/usr/sbin/debugfs", "curl"}, argv[0])
+	return slices.Contains([]string{"qemu-img", "/usr/sbin/sfdisk", "dd", "/usr/sbin/debugfs", "curl", "ssh-keygen", "cloud-localds"}, argv[0])
 }
 
 func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
@@ -183,6 +183,13 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 		return write(f[2], "file "+f[1])
 	case "curl":
 		return write(a[6], "base image")
+	case "ssh-keygen":
+		// The real one, as each build must get new keys without a prompt.
+		h.mu.Unlock()
+		defer h.mu.Lock()
+		return lab.LocalExec()(ctx, a, nil)
+	case "cloud-localds":
+		return write(a[3], "seed of "+a[4])
 	}
 	a := argv[3:]
 	switch {

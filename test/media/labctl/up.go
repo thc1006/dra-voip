@@ -62,6 +62,7 @@ type upPhase struct {
 var upPhases = []upPhase{
 	{"boot-files", bootFiles},
 	{"disks", disks},
+	{"seeds", seeds},
 }
 
 // upRun is one lab build under way.
