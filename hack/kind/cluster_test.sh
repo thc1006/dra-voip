@@ -34,6 +34,8 @@ name=dravoip-g1-t
 export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
 export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
 export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
+# The docker checks below set it themselves.
+unset CONTAINER_RUNTIME
 jq -n '{image: "localhost/dra-voip/kind-node:v1.37.3", imageID: "id-1", digest: "sha256:built",
   archivePath: "/a/kind-node-v1.37.3.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
 
