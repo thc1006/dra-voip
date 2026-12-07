@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
@@ -98,4 +100,117 @@ func lsmodNames(text string) []string {
 		}
 	}
 	return names
+}
+
+// dpkgFormat is the dpkg-query format of install-done: with the status,
+// so that a package removed but for its configuration does not read as
+// installed.
+const dpkgFormat = `${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\n`
+
+// PackageFacts reads where node v's Kubernetes packages came from, in three
+// layers that each stand alone: the SHA-256 of each signed InRelease, the
+// deb hashes the index declares and what dpkg installed. Each layer gives
+// one check, which fails as missing when the layer cannot be read and as
+// differs when it does not match ver.
+func PackageFacts(ctx context.Context, e Env, v lab.VM, ver lab.Versions) (lab.PackageRecord, []lab.Check) {
+	var p lab.PackageRecord
+	want := []lab.Deb{{Name: "kubeadm", Version: ver.KubeDeb, SHA256: ver.KubeadmDebSHA256},
+		{Name: "kubelet", Version: ver.KubeDeb, SHA256: ver.KubeletDebSHA256}, {Name: "kubectl", Version: ver.KubeDeb, SHA256: ver.KubectlDebSHA256},
+		{Name: "cri-tools", Version: ver.CRIToolsDeb}, {Name: "kubernetes-cni", Version: ver.KubernetesCNIDeb}}
+	check := func(layer string, missing, differs []string) lab.Check {
+		c := lab.Check{Name: "packages/" + layer + "/" + v.Name, OK: len(missing)+len(differs) == 0}
+		if len(missing) > 0 {
+			c.Detail = "missing: " + strings.Join(missing, "; ")
+		} else if len(differs) > 0 {
+			c.Detail = "differs: " + strings.Join(differs, "; ")
+		}
+		return c
+	}
+	var cs []lab.Check
+
+	var missing []string
+	out, err := e.onVM(ctx, v, "find", "/var/lib/apt/lists", "-maxdepth", "1", "-name", "*_InRelease", "-exec", "sha256sum", "--", "{}", "+")
+	if err != nil {
+		missing = append(missing, err.Error())
+	} else {
+		p.InRelease = map[string]string{}
+		for l := range strings.Lines(string(out)) {
+			if sum, err := sha256Of([]byte(l)); err == nil {
+				_, path, _ := strings.Cut(strings.TrimSuffix(l, "\n"), "  ")
+				p.InRelease[path[strings.LastIndexByte(path, '/')+1:]] = sum
+			}
+		}
+		for _, src := range []string{"snapshot.debian.org_", "pkgs.k8s.io_"} {
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(p.InRelease)), func(n string) bool { return strings.HasPrefix(n, src) }) {
+				missing = append(missing, "no InRelease of "+strings.TrimSuffix(src, "_"))
+			}
+		}
+	}
+	cs = append(cs, check("inrelease", missing, nil))
+
+	var differs []string
+	missing = nil
+	for _, w := range want {
+		d, err := e.aptDeb(ctx, v, w.Name, w.Version)
+		if err != nil {
+			missing = append(missing, err.Error())
+			continue
+		}
+		p.Debs = append(p.Debs, d)
+		if w.SHA256 != "" && d.SHA256 != w.SHA256 {
+			differs = append(differs, fmt.Sprintf("%s=%s SHA256 %s, pinned %s", w.Name, w.Version, d.SHA256, w.SHA256))
+		}
+	}
+	cs = append(cs, check("deb", missing, differs))
+
+	differs, missing = nil, nil
+	args := []string{"dpkg-query", "-W", "-f", dpkgFormat}
+	for _, w := range want {
+		args = append(args, w.Name)
+	}
+	out, err = e.onVM(ctx, v, args...)
+	if err != nil {
+		missing = append(missing, err.Error())
+	} else {
+		for l := range strings.Lines(string(out)) {
+			if f := strings.Split(strings.TrimSuffix(l, "\n"), "\t"); len(f) == 4 && f[0] == "ii " {
+				p.Installed = append(p.Installed, lab.Deb{Name: f[1], Version: f[2], Arch: f[3]})
+			}
+		}
+		for _, w := range want {
+			i := slices.IndexFunc(p.Installed, func(d lab.Deb) bool { return d.Name == w.Name })
+			if i < 0 {
+				differs = append(differs, w.Name+" is not installed")
+			} else if p.Installed[i].Version != w.Version {
+				differs = append(differs, fmt.Sprintf("%s %s installed, pinned %s", w.Name, p.Installed[i].Version, w.Version))
+			}
+		}
+	}
+	cs = append(cs, check("installed", missing, differs))
+	return p, cs
+}
+
+// aptDeb reads the first stanza apt-cache show prints for name=version.
+func (e Env) aptDeb(ctx context.Context, v lab.VM, name, version string) (lab.Deb, error) {
+	out, err := e.onVM(ctx, v, "apt-cache", "show", name+"="+version)
+	if err != nil {
+		return lab.Deb{}, err
+	}
+	stanza, _, _ := strings.Cut(string(out), "\n\n")
+	d := lab.Deb{Name: name}
+	for l := range strings.Lines(stanza) {
+		k, val, _ := strings.Cut(strings.TrimSuffix(l, "\n"), ": ")
+		switch k {
+		case "Version":
+			d.Version = val
+		case "Architecture":
+			d.Arch = val
+		case "SHA256":
+			d.SHA256 = val
+		}
+	}
+	if d.Version != version || len(d.SHA256) != 64 {
+		return lab.Deb{}, fmt.Errorf("%s: apt-cache show %s=%s has no SHA256 of that version", v.Name, name, version)
+	}
+	return d, nil
 }
