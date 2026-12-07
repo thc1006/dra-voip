@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,7 +31,6 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
-	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const epoch = "0123456789abcdef0123456789abcdef"
@@ -147,11 +145,11 @@ func reuseAddr(fd uintptr) (int, error) {
 	return syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR)
 }
 
-func endpointListener(transport string, port uint16) endpoint.Listener {
-	return endpoint.Listener{Transport: transport, BindIP: netip.MustParseAddr("127.0.0.1"), Port: port}
+func endpointListener(transport string, port uint16) files.EndpointListener {
+	return files.EndpointListener{Transport: transport, BindIP: "127.0.0.1", Port: int64(port)}
 }
 
-func gate(port uint16) endpoint.Listener { return endpointListener("UDP", port) }
+func gate(port uint16) files.EndpointListener { return endpointListener("UDP", port) }
 
 func TestNoReuseAddr(t *testing.T) {
 	g, err := BindGate(gate(0))

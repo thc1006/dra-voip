@@ -27,7 +27,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/internal/files"
 )
 
 // rtpengine is RTPengine in the relay's image; a seam for tests.
@@ -39,21 +39,22 @@ const backendWait = 10 * time.Second
 // stopWait is how long RTPengine has to exit after SIGTERM.
 const stopWait = 5 * time.Second
 
-// rtpengineArgs is RTPengine's fixed argv for b, after the binary.
-func rtpengineArgs(b endpoint.Block) []string {
+// rtpengineArgs is RTPengine's fixed argv for e, after the binary. A
+// decoded endpoint.json has its addresses in canonical form.
+func rtpengineArgs(e files.Endpoint) []string {
 	return []string{"--config-file=none", "--foreground", "--log-stderr", "--table=-1",
-		"--interface=" + b.LocalIP.String() + "!" + b.AdvertisedIP.String(),
-		fmt.Sprintf("--port-min=%d", b.MediaFirst), fmt.Sprintf("--port-max=%d", b.MediaLast),
-		fmt.Sprintf("--listen-tcp-ng=127.0.0.1:%d", b.RelayBackend.Port)}
+		"--interface=" + e.LocalIP + "!" + e.AdvertisedIP,
+		fmt.Sprintf("--port-min=%d", e.MediaFirst), fmt.Sprintf("--port-max=%d", e.MediaLast),
+		fmt.Sprintf("--listen-tcp-ng=127.0.0.1:%d", e.RelayBackend.Port)}
 }
 
-// DemoMedia runs RTPengine for b as a child, connects to its TCP NG
+// DemoMedia runs RTPengine for e as a child, connects to its TCP NG
 // listener and runs the gate on it, until ctx ends or a part fails. It
 // stops RTPengine and closes gate before it returns. This is the demo's
 // media: the relay never sent ConfirmStart, so the block stays Starting.
-func DemoMedia(ctx context.Context, b endpoint.Block, gate *net.UDPConn, log *slog.Logger) error {
+func DemoMedia(ctx context.Context, e files.Endpoint, gate *net.UDPConn, log *slog.Logger) error {
 	defer func() { _ = gate.Close() }()
-	cmd := exec.Command(rtpengine, rtpengineArgs(b)...)
+	cmd := exec.Command(rtpengine, rtpengineArgs(e)...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return err
@@ -66,7 +67,7 @@ func DemoMedia(ctx context.Context, b endpoint.Block, gate *net.UDPConn, log *sl
 	}()
 	defer stop(cmd, exited, log)
 
-	backend, err := dialBackend(ctx, b.RelayBackend.Port, exited)
+	backend, err := dialBackend(ctx, e.RelayBackend.Port, exited)
 	if errors.Is(err, errExited) {
 		return fmt.Errorf("%w: %v", err, waitErr)
 	}
@@ -89,7 +90,7 @@ func DemoMedia(ctx context.Context, b endpoint.Block, gate *net.UDPConn, log *sl
 var errExited = errors.New("rtpengine exited before it listened")
 
 // dialBackend connects to RTPengine's TCP NG listener once it listens.
-func dialBackend(ctx context.Context, port uint16, exited <-chan struct{}) (net.Conn, error) {
+func dialBackend(ctx context.Context, port int64, exited <-chan struct{}) (net.Conn, error) {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	end := time.Now().Add(backendWait)
 	for {

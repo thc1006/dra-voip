@@ -22,7 +22,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +31,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/thc1006/dra-voip/pkg/endpoint"
+	"github.com/thc1006/dra-voip/internal/files"
 )
 
 // With RELAY_FAKE_RTPENGINE set, the test binary is RTPengine: it writes
@@ -83,18 +82,17 @@ func freePort(t *testing.T) uint16 {
 	return uint16(l.Addr().(*net.TCPAddr).Port)
 }
 
-func demoBlock(t *testing.T) endpoint.Block {
-	ip := netip.MustParseAddr("127.0.0.1")
-	return endpoint.Block{LocalIP: ip, AdvertisedIP: netip.MustParseAddr("192.0.2.7"), MediaFirst: 20000, MediaLast: 20255,
-		RelayBackend: endpoint.Listener{Transport: "TCP", BindIP: ip, Port: freePort(t)}}
+func demoEndpoint(t *testing.T) files.Endpoint {
+	return files.Endpoint{LocalIP: "127.0.0.1", AdvertisedIP: "192.0.2.7", MediaFirst: 20000, MediaLast: 20255,
+		RelayBackend: files.EndpointListener{Transport: "TCP", BindIP: "127.0.0.1", Port: int64(freePort(t))}}
 }
 
 func TestRTPengineArgs(t *testing.T) {
-	b := demoBlock(t)
-	b.RelayBackend.Port = 26001
+	e := demoEndpoint(t)
+	e.RelayBackend.Port = 26001
 	want := []string{"--config-file=none", "--foreground", "--log-stderr", "--table=-1", "--interface=127.0.0.1!192.0.2.7",
 		"--port-min=20000", "--port-max=20255", "--listen-tcp-ng=127.0.0.1:26001"}
-	if got := rtpengineArgs(b); !slices.Equal(got, want) {
+	if got := rtpengineArgs(e); !slices.Equal(got, want) {
 		t.Errorf("argv %q", got)
 	}
 }
@@ -109,7 +107,7 @@ func fakeDemo(t *testing.T, ctx context.Context) (gate *net.UDPConn, pidFile str
 	t.Setenv("RELAY_FAKE_RTPENGINE", pidFile)
 	gate = udp(t)
 	ch := make(chan error, 1)
-	go func() { ch <- DemoMedia(ctx, demoBlock(t), gate, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	go func() { ch <- DemoMedia(ctx, demoEndpoint(t), gate, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
 	return gate, pidFile, ch
 }
 
@@ -160,7 +158,7 @@ func TestDemoMediaNeedsBackend(t *testing.T) {
 	old := rtpengine
 	t.Cleanup(func() { rtpengine = old })
 	rtpengine = "true"
-	err := DemoMedia(t.Context(), demoBlock(t), udp(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	err := DemoMedia(t.Context(), demoEndpoint(t), udp(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err == nil || !strings.Contains(err.Error(), "rtpengine exited before it listened") {
 		t.Errorf("DemoMedia: %v", err)
 	}
