@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/kind/cluster.sh create|delete|prepare|record NAME DIR
+#        hack/kind/cluster.sh load NAME IMAGE...
+#
+# Creates or deletes the G1 kind cluster NAME, which must start with
+# dravoip-g1-, on rootless podman from hack/kind/cluster.yaml and the node
+# image that KIND_NODE_IMAGE_RECORD, the node-image.json of
+# hack/kind/build-node-image.sh, describes; create and record refuse an
+# image or a node with another image ID. The cluster has a podman network
+# of its own name, and its kubeconfig is DIR/kubeconfig, not the user's.
+# create then makes /var/lib/dra-voip (0700, root) on every node, as
+# prepare does, waits for the nodes to be Ready and records the cluster in
+# DIR/cluster.json, as record does; a failed create deletes what it left.
+# create needs kind v0.33.0 and refuses a cluster of that name that exists
+# or that another create is making. Stop create with TERM or INT, which
+# stop the running step and delete the cluster. Each step runs in a session
+# of its own, which a KILL to create or to its process group does not
+# reach: after a KILL, or any other failed exit, run delete NAME DIR.
+# podman can fail to stop a node, so deleting is retried three times; then
+# any container, network or volume of the cluster left is listed.
+# load copies podman's images into the nodes without docker.
+
+set -o errexit -o nounset -o pipefail
+
+# create runs from the repository root, so the script and the record are
+# named by absolute paths.
+self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}
+root=${self%/hack/kind/*}
+if [[ -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
+  KIND_NODE_IMAGE_RECORD=$(realpath -e "$KIND_NODE_IMAGE_RECORD")
+fi
+export KIND_EXPERIMENTAL_PROVIDER=podman
+
+# node_image sets image and image_id from KIND_NODE_IMAGE_RECORD and checks
+# that the image of that name is still the one built.
+node_image() {
+  local id
+  if [[ ! -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
+    echo "cluster.sh: needs KIND_NODE_IMAGE_RECORD, the node-image.json of the node image" >&2
+    return 1
+  fi
+  image=$(jq -er .image "$KIND_NODE_IMAGE_RECORD") || return 1
+  image_id=$(jq -er .imageID "$KIND_NODE_IMAGE_RECORD") || return 1
+  id=$(podman image inspect --format '{{.Id}}' "$image") || return 1
+  if [[ ${id#sha256:} != "$image_id" ]]; then
+    echo "cluster.sh: $image is ${id#sha256:}, not $image_id of $KIND_NODE_IMAGE_RECORD" >&2
+    return 1
+  fi
+}
+
+# in_session CMD... runs CMD in a session of its own and waits for it, so
+# that stop_create can stop it with everything it started.
+in_session() {
+  setsid "$@" 7>&- &
+  child=$!
+  wait "$child"
+}
+
+# stop_create STATUS stops the running step, deletes the cluster create was
+# making and exits with STATUS.
+stop_create() {
+  kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+  wait "$child" || true
+  echo "cluster.sh: creating $cname stopped; deleting it" >&2
+  delete "$cname" "$cdir" 7>&- || true
+  exit "$1"
+}
+
+create() { # NAME DIR
+  local kind left
+  # cluster.yaml relies on how kind v0.33.0 resolves hostPath and merges
+  # node patches.
+  kind=$(kind version)
+  if [[ $kind != "kind v0.33.0 "* ]]; then
+    echo "cluster.sh: needs kind v0.33.0, not $kind" >&2
+    return 1
+  fi
+  # A failed create deletes the cluster, so never start over one that is
+  # there or that another create of the name is making: it may be another
+  # run's. Nothing create runs gets a copy of the lock's descriptor.
+  exec 7>"${XDG_RUNTIME_DIR:-/tmp}/dravoip-kind-$1.lock"
+  if ! flock -n 7; then
+    echo "cluster.sh: another create of $1 runs" >&2
+    return 1
+  fi
+  left=$(residue "$1" 7>&-)
+  if [[ -n $left ]]; then
+    printf 'cluster.sh: %s exists; not creating it:\n%s\n' "$1" "$left" >&2
+    return 1
+  fi
+  node_image 7>&- || return 1
+  # kind waits only for the control plane and returns 0 when the wait runs
+  # out, so every node's Ready condition is waited for here; 300 s is what
+  # K01 on kind used. record runs in a process of its own, so that errexit
+  # holds in it. A signal stops the step that runs and deletes the cluster.
+  cd "$root"
+  cname=$1 cdir=$2
+  trap 'stop_create 129' HUP
+  trap 'stop_create 130' INT
+  trap 'stop_create 143' TERM
+  if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" kind create cluster --name "$1" \
+    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
+    ! in_session "$self" prepare "$1" "$2" ||
+    ! in_session podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
+      wait --for=condition=Ready node --all --timeout=300s ||
+    ! in_session "$self" record "$1" "$2"; then
+    echo "cluster.sh: creating $1 failed; deleting it" >&2
+    delete "$1" "$2" 7>&- || true
+    return 1
+  fi
+}
+
+# probe prints the port sysctls and the kubelet's cgroup settings and
+# flags of the node it runs in. Not read: dash reads one byte at a time, and
+# a sysctl file reads empty after its first byte.
+# shellcheck disable=SC2016 # expanded in the node
+probe='echo "ipLocalPortRange=$(tr "\t" - </proc/sys/net/ipv4/ip_local_port_range)"
+echo "ipLocalReservedPorts=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
+echo "ipUnprivilegedPortStart=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)"
+sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
+sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env'
+
+# record NAME DIR writes DIR/cluster.json: the versions, the NodePort range,
+# the node image (its build record and the digest of the image the nodes
+# run), the SHA-256 of the config files and, for each node, its image,
+# nodeInfo, Ready condition and what probe prints.
+record() {
+  local node range other used count kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  range=$(podman exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
+    sed -n 's/^ *- --service-node-port-range=//p')
+  for node in $(kind get nodes --name "$1"); do
+    podman exec "$node" sh -c "$probe" | jq -nR --arg name "$node" \
+      --arg imageID "$(podman inspect --format '{{.Image}}' "$node")" \
+      --argjson node "$("${kubectl[@]}" get node "$node" -o json)" \
+      '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add +
+        {name: $name, imageID: $imageID, nodeInfo: $node.status.nodeInfo,
+         ready: (first($node.status.conditions[]? | select(.type == "Ready")
+           | {status, lastTransitionTime}) // null)}'
+  done | jq -s 'sort_by(.name)' >"$2/nodes.json"
+  count=$(kind get nodes --name "$1" | wc -l)
+  if [[ $(jq length "$2/nodes.json") != "$count" ]]; then
+    echo "cluster.sh: recorded $(jq length "$2/nodes.json") of $count nodes" >&2
+    exit 1
+  fi
+  node_image
+  other=$(jq -r --arg id "$image_id" '.[] | select(.imageID != $id) | "\(.name) runs image \(.imageID), not \($id)"' "$2/nodes.json")
+  if [[ -n $other ]]; then
+    echo "cluster.sh: $other" >&2
+    exit 1
+  fi
+  used=$(podman image inspect --format '{{.Digest}}' "$image_id")
+  # Without the flag, the API server's default range applies.
+  jq -n --arg kind "$(kind version)" --arg podman "$(podman version --format '{{.Client.Version}}')" \
+    --arg image "$image" --argjson server "$("${kubectl[@]}" version -o json)" \
+    --arg serviceNodePortRange "${range:-30000-32767}" \
+    --arg serviceNodePortRangeSource "$([[ -n $range ]] && echo flag || echo default)" \
+    --slurpfile nodes "$2/nodes.json" --slurpfile build "$KIND_NODE_IMAGE_RECORD" \
+    --arg record "$KIND_NODE_IMAGE_RECORD" --arg used "$used" \
+    --arg cluster "$(sha256sum <"$root/hack/kind/cluster.yaml")" \
+    --arg podSecurity "$(sha256sum <"$root/hack/kind/pod-security.yaml")" \
+    '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]
+      | .nodeImage = ($build[0] | {imageID, digest, archivePath, archiveSHA256})
+        + {record: $record, usedDigest: $used}
+      | .configs = {"hack/kind/cluster.yaml": ($cluster | split(" ")[0]),
+          "hack/kind/pod-security.yaml": ($podSecurity | split(" ")[0])}
+      | del(.build, .record, .used, .cluster, .podSecurity)' >"$2/cluster.json"
+  rm "$2/nodes.json"
+}
+
+# prepare NAME DIR makes on every node the directory dra-voip-node keeps its
+# state in: the chart mounts it as a Directory that must exist.
+prepare() {
+  local node
+  for node in $(kind get nodes --name "$1"); do
+    podman exec "$node" install -d -m 0700 -o root -g root /var/lib/dra-voip
+  done
+}
+
+# residue NAME prints the containers, network and volumes of cluster NAME.
+# kind labels a node's volume with the node's name.
+residue() {
+  podman ps -a --filter "label=io.x-k8s.kind.cluster=$1" --format 'container {{.Names}} {{.Status}}'
+  if podman network exists "$1"; then echo "network $1"; fi
+  podman volume ls --format json | jq -r --arg re "^$1-(control-plane|worker)[0-9]*\$" \
+    '.[] | select(.Labels // {} | keys | any(test($re))) | "volume \(.Name)"'
+}
+
+delete() { # NAME DIR
+  local try left vol
+  for try in 1 2 3 4; do
+    if kind delete cluster --name "$1" --kubeconfig "$2/kubeconfig"; then break; fi
+    echo "cluster.sh: deleting $1 failed, attempt $try of 4" >&2
+    # A node podman failed to stop was gone 10 s later in the runs seen.
+    if ((try < 4)); then sleep 10; fi
+  done
+  # kind removes a node's volume after the node, so a create that failed
+  # after removing some nodes leaves their volumes.
+  for vol in $(residue "$1" | sed -n 's/^volume //p'); do
+    podman volume rm "$vol" >/dev/null || true
+  done
+  if podman network exists "$1"; then podman network rm "$1" >/dev/null || true; fi
+  left=$(residue "$1")
+  if [[ -n $left ]]; then
+    printf 'cluster.sh: left after deleting %s:\n%s\n' "$1" "$left" >&2
+    return 1
+  fi
+  rm -f "$2/kubeconfig"
+}
+
+# load NAME IMAGE... loads each image through an archive podman saves, as
+# kind load docker-image runs docker.
+load() {
+  local img
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  for img in "${@:2}"; do
+    podman save --format docker-archive --output "$work/image.tar" "$img"
+    kind load image-archive "$work/image.tar" --name "$1"
+    rm "$work/image.tar"
+  done
+}
+
+case ${1:-} in
+  create | delete | prepare | record) (($# == 3)) ;;
+  load) (($# > 2)) ;;
+  *) false ;;
+esac || {
+  echo "usage: $0 create|delete|prepare|record NAME DIR, or $0 load NAME IMAGE..." >&2
+  exit 2
+}
+if [[ ! $2 =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then
+  echo "cluster.sh: cluster name $2 does not start with dravoip-g1-" >&2
+  exit 2
+fi
+if [[ $1 == load ]]; then
+  load "${@:2}"
+else
+  mkdir -p "$3"
+  "$1" "$2" "$(cd "$3" && pwd)"
+fi

@@ -1,0 +1,50 @@
+# The G1 kind cluster, created by hack/kind/cluster.sh from the repository
+# root, where the extraMounts path below resolves.
+#
+# kubeadm's timeouts are raised: on a busy host, containerd in a node can take
+# a minute to unpack the control plane images, as long as kubeadm's default
+# kubernetesAPICall limit. Worker kubelets log at -v=4 through
+# kubeletExtraArgs, because kubeadm join drops a KubeletConfiguration patch.
+# The API server reads the Pod Security configuration in pod-security.yaml.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  extraMounts:
+  - hostPath: hack/kind/pod-security.yaml
+    containerPath: /etc/kubernetes/dra-voip/pod-security.yaml
+    readOnly: true
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    timeouts:
+      controlPlaneComponentHealthCheck: 10m0s
+      kubernetesAPICall: 5m0s
+      kubeletHealthCheck: 10m0s
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+      - name: admission-control-config-file
+        value: /etc/kubernetes/dra-voip/pod-security.yaml
+      extraVolumes:
+      - name: dra-voip-pod-security
+        hostPath: /etc/kubernetes/dra-voip/pod-security.yaml
+        mountPath: /etc/kubernetes/dra-voip/pod-security.yaml
+        readOnly: true
+        pathType: File
+- role: worker
+  kubeadmConfigPatches: &worker
+  - |
+    kind: JoinConfiguration
+    timeouts:
+      kubernetesAPICall: 5m0s
+      kubeletHealthCheck: 10m0s
+      tlsBootstrap: 10m0s
+      discovery: 10m0s
+    nodeRegistration:
+      kubeletExtraArgs:
+      - name: v
+        value: "4"
+- role: worker
+  kubeadmConfigPatches: *worker

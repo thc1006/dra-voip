@@ -88,6 +88,8 @@ verify-hack:
 	hack/fetch-control-plane_test.sh
 	hack/fetch-helm_test.sh
 	hack/fetch-timeouts_test.sh
+	hack/kind/build-node-image_test.sh
+	hack/kind/cluster_test.sh
 
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:

@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/kind/build-node-image_test.sh
+#
+# Runs hack/kind/build-node-image.sh with fake curl, kind, podman, docker and
+# uname on PATH, so it needs no network and no container runtime. The fake
+# kind runs docker as kind's node image builder does and leaves an extraction
+# directory in its TMPDIR. The fake docker differs from the fake podman as
+# docker does: repository digests without docker.io/, no .Digest, and save
+# has no --format. Set VERBOSE=1 to print passing checks too.
+
+set -o errexit -o nounset -o pipefail
+
+script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/build-node-image.sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fails=0 passes=0 rc=0 err=
+
+# shellcheck source=/dev/null
+pinned() { (source "$script" && echo "${!1}"); }
+base=$(pinned base) image=$(pinned image) commit=$(pinned commit)
+tarball=kubernetes-server-linux-amd64.tar.gz archive=kind-node-v1.37.3.tar
+export FAKE_KIND=v0.33.0 FAKE_COMMIT=$commit FAKE_FAIL='' FAKE_SUMS=''
+export FAKE_REPO_DIGEST=docker.io/kindest/base@${base#*@}
+
+mkdir "$tmp/bin"
+cat >"$tmp/bin/uname" <<'EOF'
+#!/usr/bin/env bash
+echo 'Linux x86_64'
+EOF
+cat >"$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG/curl"
+echo tarball >"${*: -2:1}"
+EOF
+cat >"$tmp/bin/kind" <<'EOF'
+#!/usr/bin/env bash
+[[ $1 != version ]] || { echo "kind $FAKE_KIND go1.26.7 linux/amd64" && exit; }
+echo "$*" >"$FAKE_LOG/kind"
+command -v docker >"$FAKE_LOG/kind.docker"
+echo "$TMPDIR" >"$FAKE_LOG/kind.tmpdir"
+mkdir "$TMPDIR/k8s-tar-extract-1"
+docker run -d --name=kind-build-1 base infinity
+ps -o args= -p "$PPID" >"$FAKE_LOG/kind.parent"
+[[ $FAKE_FAIL != build ]] || { echo 'kind build failed' >&2 && exit 1; }
+if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec sleep 30; fi
+EOF
+cat >"$tmp/bin/podman" <<'EOF'
+#!/usr/bin/env bash
+rt=${0##*/}
+echo "$*" >>"$FAKE_LOG/$rt"
+case $1 in
+  run) [[ $* != *'--entrypoint kubectl'* ]] ||
+    printf '{"clientVersion":{"gitVersion":"v1.37.3","gitCommit":"%s"}}\n' "$FAKE_COMMIT" ;;
+  image)
+    case $4 in
+      # docker prefixes IDs with sha256:.
+      '{{.Id}}') if [[ $rt == docker ]]; then echo "sha256:id-$5"; else echo "id-$5"; fi ;;
+      '{{.Digest}}')
+        [[ $rt == podman ]] || { echo "can't evaluate field Digest" >&2 && exit 1; }
+        echo "sha256:digest-$5"
+        ;;
+      *RepoDigests*) if [[ $rt == docker ]]; then echo "${FAKE_REPO_DIGEST#docker.io/}"; else echo "$FAKE_REPO_DIGEST"; fi ;;
+    esac
+    ;;
+  save)
+    [[ $FAKE_FAIL != save ]] || exit 1
+    command -v docker >"$FAKE_LOG/save.docker" || true
+    echo "archive of ${*: -1}" >"${*: -2:1}"
+    ;;
+esac
+EOF
+cp "$tmp/bin/podman" "$tmp/bin/docker"
+chmod +x "$tmp"/bin/*
+
+# Sources the script and, with FAKE_SUMS set, pins the fake tarball's sums:
+# both, or with FAKE_SUMS=sha256 or sha512 only that one.
+cat >"$tmp/driver.sh" <<'EOF'
+source "$SCRIPT"
+if [[ -n $FAKE_SUMS ]]; then
+  s256=$(sha256sum <<<tarball) s512=$(sha512sum <<<tarball)
+  if [[ $FAKE_SUMS != sha512 ]]; then sha256=${s256%% *}; fi
+  if [[ $FAKE_SUMS != sha256 ]]; then sha512=${s512%% *}; fi
+fi
+main "$@"
+EOF
+
+run() {
+  rm -rf "$tmp/log" "$tmp/out" "$tmp/tmpdir"
+  mkdir "$tmp/log" "$tmp/tmpdir"
+  rc=0
+  SCRIPT=$script FAKE_LOG=$tmp/log TMPDIR=$tmp/tmpdir PATH=$tmp/bin:$PATH \
+    bash "$tmp/driver.sh" "$tmp/out" >/dev/null 2>"$tmp/err" || rc=$?
+  err=$(<"$tmp/err")
+}
+check() { # NAME COMMAND...
+  local name=$1
+  shift
+  if "$@"; then
+    passes=$((passes + 1))
+    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
+  else
+    fails=$((fails + 1))
+    echo "FAIL $name (rc=$rc)"
+    printf '%s\n' "$err" | sed 's/^/    /'
+  fi
+}
+has() { grep -qF -- "$1" <<<"$err"; }
+called() { grep -qxF -- "$2" "$tmp/log/$1"; }
+tmpdir_empty() { [[ -z $(ls -A "$tmp/tmpdir") ]]; }
+no_output() { [[ ! -e $tmp/out/node-image.json && ! -e $tmp/out/$archive ]]; }
+field() { [[ $(jq -r "$1" "$tmp/out/node-image.json") == "$2" ]]; }
+kind_tmpdir() { cat "$tmp/log/kind.tmpdir"; }
+built() { sed -n 's/.* --image \([^ ]*\) .*/\1/p' "$tmp/log/kind"; }
+not_called() { ! grep -q -- "$2" "$tmp/log/$1"; }
+not_alive() { ! kill -0 "$1" 2>/dev/null; }
+# refused NAME MESSAGE: the run failed with MESSAGE and left nothing behind.
+refused() {
+  check "$1 fails" test "$rc" -ne 0
+  check "$1 is reported" has "$2"
+  check "$1 writes nothing" no_output
+  check "$1 removes its temp dir" tmpdir_empty
+}
+
+for sums in '' sha256 sha512; do
+  FAKE_SUMS=$sums run
+  refused "checksum mismatch (${sums:-no sum} matching)" "checksum mismatch for"
+  check "checksum mismatch (${sums:-no sum} matching) builds nothing" test ! -e "$tmp/log/kind"
+done
+
+FAKE_SUMS=1 run
+check "build succeeds" test "$rc" -eq 0
+check "tarball fetched over https from dl.k8s.io" grep -qE -- \
+  "^--proto =https --proto-redir =https .* https://dl.k8s.io/release/v1.37.3/$tarball\$" "$tmp/log/curl"
+check "base pulled by digest" called podman "pull --platform linux/amd64 $base"
+check "kind builds the tarball on the base" called kind \
+  "build node-image --arch amd64 --type file --image $(built) --base-image $base $(kind_tmpdir)/$tarball"
+check "kind builds under a temporary tag" grep -qxE "$image-build-[0-9]+" <<<"$(built)"
+check "checked image gets the tag" called podman "tag $(built) $image"
+check "temporary tag removed" called podman "rmi $(built)"
+check "kind extracts into the script's temp dir" test "$(kind_tmpdir)" != "$tmp/tmpdir"
+check "kind runs docker from the shim" test "$(<"$tmp/log/kind.docker")" == "$(kind_tmpdir)/bin/docker"
+check "shim runs podman with memory limits" called podman \
+  "run --memory=16g --memory-swap=16g -d --name=kind-build-1 base infinity"
+check "only kind sees the shim" test "$(<"$tmp/log/save.docker")" != "$(kind_tmpdir)/bin/docker"
+check "build container removed" called podman "rm --force --volumes kind-build-1"
+check "extraction and temp dirs removed" tmpdir_empty
+check "image saved" test "$(<"$tmp/out/$archive")" == "archive of $image"
+sum=$(sha256sum "$tmp/out/$archive") s512=$(sha512sum <<<tarball)
+check "record names the inputs and outputs" field \
+  '[.archive, .archiveSHA256, .imageID, .digest, .base, .baseID, .sha512, .commit, (.seconds | type)] | join(" ")' \
+  "$archive ${sum%% *} id-$image sha256:digest-$image $base id-$base ${s512%% *} $commit number"
+check "record has the archive's path" field .archivePath "$tmp/out/$archive"
+
+check "kind build has a time limit" grep -q '^timeout 1800 kind build' "$tmp/log/kind.parent"
+
+# TERM while kind builds stops kind and cleans up.
+rm -rf "$tmp/log" "$tmp/out" "$tmp/tmpdir"
+mkdir "$tmp/log" "$tmp/tmpdir"
+FAKE_SUMS=1 FAKE_FAIL=hang SCRIPT=$script FAKE_LOG=$tmp/log TMPDIR=$tmp/tmpdir PATH=$tmp/bin:$PATH \
+  bash "$tmp/driver.sh" "$tmp/out" >/dev/null 2>"$tmp/err" &
+pid=$!
+for _ in {1..100}; do [[ -s $tmp/log/kind.pid ]] && break; sleep 0.1; done
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/err")
+check "TERM during the build exits 143" test "$rc" -eq 143
+check "TERM during the build stops kind" not_alive "$(<"$tmp/log/kind.pid")"
+check "TERM during the build removes the build container" called podman "rm --force --volumes kind-build-1"
+check "TERM during the build removes its temp dirs" tmpdir_empty
+
+FAKE_SUMS=1 FAKE_FAIL=build run
+refused "failed build" "kind build failed"
+check "failed build removes the build container" called podman \
+  "rm --force --volumes kind-build-1"
+
+FAKE_SUMS=1 FAKE_COMMIT=0000000 run
+refused "other kubectl" "kubectl in $(built) is not v1.37.3 ($commit)"
+check "other kubectl leaves the tag alone" not_called podman "^tag "
+check "other kubectl removes the image" called podman "rmi id-$(built)"
+FAKE_SUMS=1 FAKE_FAIL=save run
+check "failed save fails" test "$rc" -ne 0
+check "failed save takes the tag back" called podman "rmi $image"
+check "failed save removes the image" called podman "rmi id-$(built)"
+FAKE_SUMS=1 FAKE_REPO_DIGEST=docker.io/kindest/base@sha256:0000 run
+refused "other base digest" "does not have digest ${base#*@}"
+check "other base digest builds nothing" test ! -e "$tmp/log/kind"
+# docker builds without the shim and saves no archive: that is CI's image.
+FAKE_SUMS=1 CONTAINER_RUNTIME=docker run
+check "docker build succeeds" test "$rc" -eq 0
+check "docker build runs kind with docker itself" test "$(<"$tmp/log/kind.docker")" == "$tmp/bin/docker"
+check "docker build runs the build container on docker" called docker "run -d --name=kind-build-1 base infinity"
+check "docker build saves no archive" not_called docker '^save '
+check "docker build writes no archive" test ! -e "$tmp/out/$archive"
+check "docker build uses no podman" test ! -e "$tmp/log/podman"
+check "docker build records the runtime" field .runtime docker
+check "docker build records plain IDs" field '.imageID + " " + .baseID' "id-$image id-$base"
+check "docker build records only the image ID of the image" field \
+  '[has("digest"), has("archive"), has("archivePath"), has("archiveSHA256")] | unique | tostring' '[false]'
+check "docker build removes its temp dirs" tmpdir_empty
+FAKE_SUMS=1 CONTAINER_RUNTIME=crio run
+refused "other runtime" "CONTAINER_RUNTIME must be podman or docker"
+
+FAKE_KIND=v0.32.0 run
+refused "other kind" "needs kind v0.33.0"
+check "other kind downloads nothing" test ! -e "$tmp/log/curl"
+
+if ((fails)); then
+  echo "build-node-image_test: $fails of $((fails + passes)) checks failed" >&2
+  exit 1
+fi
+echo "build-node-image_test: $passes checks passed"
