@@ -34,7 +34,6 @@ import (
 // clusterHost is a build host whose phases are the ssh keys and the
 // cluster.
 func clusterHost(t *testing.T, vm func(e Env) func(vm, cmd string) ([]byte, error)) (*buildHost, error) {
-	pinFlannel(t)
 	l := newBuildHost(t)
 	if vm != nil {
 		l.tl.vm = vm(l.e)
@@ -122,7 +121,6 @@ func keepJoin(l *buildHost) func(vm, cmd string) ([]byte, error) {
 }
 
 func TestClusterSequence(t *testing.T) {
-	pinFlannel(t)
 	l := newBuildHost(t)
 	l.tl.vm = keepJoin(l)
 	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
@@ -173,7 +171,6 @@ func TestClusterSequence(t *testing.T) {
 func TestClusterTokenNotLogged(t *testing.T) {
 	var log bytes.Buffer
 	var token string
-	pinFlannel(t)
 	l := newBuildHost(t)
 	l.e.Log = &log
 	l.tl.vm = func(vm, cmd string) ([]byte, error) {
@@ -238,12 +235,11 @@ func TestClusterFlannelRefused(t *testing.T) {
 		"other manifest": {nil, strings.Repeat("0", 64), "not the pinned"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			pinFlannel(t)
+			l := newBuildHost(t)
 			if tc.pin != "" {
 				pinned := versions
 				versions = func() lab.Versions { v := pinned(); v.FlannelManifestSHA256 = tc.pin; return v }
 			}
-			l := newBuildHost(t)
 			l.tl.vm = tc.vm
 			forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
 			if err := l.up(); err == nil || !strings.Contains(err.Error(), tc.reason) {
@@ -263,7 +259,6 @@ func TestClusterFlannelRefused(t *testing.T) {
 }
 
 func TestClusterTokenRemoved(t *testing.T) {
-	pinFlannel(t)
 	l := newBuildHost(t)
 	l.tl.vm = keepJoin(l)
 	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})

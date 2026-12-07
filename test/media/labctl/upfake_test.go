@@ -32,6 +32,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -191,7 +192,7 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 		return t.h.exec(ctx, argv, stdin)
 	}
 	out, stderr, err := t.act(ctx, argv, stdin)
-	if err == nil && t.lost[strings.Join(argv, " ")] {
+	if err == nil && t.lost[stableKey(strings.Join(argv, " "))] {
 		return nil, nil, &lab.ExitError{Code: 255, Stderr: "connection lost"}
 	}
 	return out, stderr, err
@@ -203,10 +204,10 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, slices.Clone(argv))
 	key := strings.Join(argv, " ")
-	if b := h.before[key]; b != nil {
+	if b := h.before[stableKey(key)]; b != nil {
 		b()
 	}
-	if err := h.fail[key]; err != nil {
+	if err := h.fail[stableKey(key)]; err != nil {
 		return nil, []byte(err.Error()), err
 	}
 	if out, ok := h.out[key]; ok {
@@ -634,3 +635,9 @@ func registryImagesOf(v lab.Versions) (map[string][2]string, map[string]string) 
 	}
 	return reg, content
 }
+
+var randomName = regexp.MustCompile(`\.(partial|push)-[0-9a-f]+`)
+
+// stableKey is an argv joined by spaces with the random part of transfer
+// and staging directory names left out, the same in every run.
+func stableKey(key string) string { return randomName.ReplaceAllString(key, ".$1-X") }

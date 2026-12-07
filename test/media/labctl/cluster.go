@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -32,8 +33,12 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-// versions are the pinned versions; tests replace them.
-var versions = lab.DefaultVersions
+// versions are the pinned versions and tokenRand the source of bootstrap
+// tokens; tests replace them.
+var (
+	versions            = lab.DefaultVersions
+	tokenRand io.Reader = rand.Reader
+)
 
 const (
 	// kubeadmDir is where the kubeadm configs go on a node, and is
@@ -82,7 +87,7 @@ func clusterIn(ctx context.Context, e Env, dir string) error {
 		return errors.New("the lab has no control plane VM")
 	}
 	var err error
-	if c.token, err = lab.NewBootstrapToken(rand.Reader); err != nil {
+	if c.token, err = lab.NewBootstrapToken(tokenRand); err != nil {
 		return err
 	}
 	if err := c.bootstrap(ctx); err != nil {

@@ -36,11 +36,20 @@ type buildHost struct {
 	base string
 }
 
+// newBuildHost is a fake lab host with what a build takes from the
+// operator: the base image, resp, the image archives and, in the cache,
+// the flannel manifest.
 func newBuildHost(t *testing.T) *buildHost {
 	h := newFakeHost(t)
 	newHostReads(t, h)
+	pinFlannel(t)
+	resp(t)
 	l := &buildHost{h: h, tl: newTools(h), e: upEnv(h), base: baseImage(t)}
 	l.e.Exec = l.tl.exec
+	writeImages(t, l.e.StateDir, "")
+	old := tokenRand
+	tokenRand = strings.NewReader(strings.Repeat("token source ", 100))
+	t.Cleanup(func() { tokenRand = old })
 	return l
 }
 
@@ -58,7 +67,8 @@ func writes(t *testing.T) []string {
 	}
 	var out []string
 	for _, k := range l.h.changing() {
-		k = strings.ReplaceAll(strings.ReplaceAll(k, l.e.StateDir, "$STATE"), l.base, "$BASE")
+		home, _ := os.UserHomeDir()
+		k = stableKey(strings.NewReplacer(l.e.StateDir, "$STATE", l.base, "$BASE", home, "$HOME").Replace(k))
 		if !slices.Contains(out, k) {
 			out = append(out, k)
 		}
@@ -68,7 +78,8 @@ func writes(t *testing.T) []string {
 
 // argv is k of writes for l's host.
 func (l *buildHost) argv(k string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(k, "$STATE", l.e.StateDir), "$BASE", l.base)
+	home, _ := os.UserHomeDir()
+	return strings.NewReplacer("$STATE", l.e.StateDir, "$BASE", l.base, "$HOME", home).Replace(k)
 }
 
 // downAll runs down in a new process and checks the three things: the
@@ -96,9 +107,9 @@ func downAll(t *testing.T, l *buildHost) {
 
 func TestUpFailsAtEveryStep(t *testing.T) {
 	needKeygen(t)
-	forUp(t, throughDomains...)
+	forUp(t)
 	all := writes(t)
-	if len(all) < 30 {
+	if len(all) < 100 {
 		t.Fatalf("only %d writes: %q", len(all), all)
 	}
 	for i, k := range all {
@@ -123,7 +134,7 @@ func TestUpFailsAtEveryStep(t *testing.T) {
 
 func TestUpEffectAppliedButReplyLost(t *testing.T) {
 	needKeygen(t)
-	forUp(t, throughDomains...)
+	forUp(t)
 	for i, k := range writes(t) {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			t.Log(k)
@@ -151,7 +162,7 @@ type killed struct{}
 
 func TestUpKilledAfterIntent(t *testing.T) {
 	needKeygen(t)
-	forUp(t, throughDomains...)
+	forUp(t)
 	for i, k := range writes(t) {
 		if !strings.HasPrefix(k, "sudo") && !strings.HasPrefix(k, virshKey()) {
 			continue
