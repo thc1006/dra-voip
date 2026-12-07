@@ -125,7 +125,50 @@ func (c *cluster) bootstrap(ctx context.Context) error {
 			return err
 		}
 	}
-	return c.flannel(ctx)
+	if err := c.flannel(ctx); err != nil {
+		return err
+	}
+	return c.finish(ctx)
+}
+
+// finish pins CoreDNS to cp, adds the G0b namespace, waits for the nodes
+// and CoreDNS, keeps the admin kubeconfig in the build, and removes the
+// bootstrap token and every copy of the kubeadm configs, so none is left
+// in a VM or the base snapshot; its two hour TTL is only a second guard.
+func (c *cluster) finish(ctx context.Context) error {
+	// One key is added: a JSON patch add of the whole nodeSelector would
+	// drop kubeadm's kubernetes.io/os.
+	for _, args := range [][]string{
+		{"patch", "deployment", "coredns", "-n", "kube-system", "--type=json", "-p",
+			`[{"op":"add","path":"/spec/template/spec/nodeSelector/node-role.kubernetes.io~1control-plane","value":""}]`},
+		{"create", "namespace", "dravoip-g0b"},
+		{"wait", "--for=condition=Ready", "node", "--all", "--timeout=600s"},
+		{"rollout", "status", "deployment/coredns", "-n", "kube-system", "--timeout=300s"},
+	} {
+		if _, err := c.kubectl(ctx, args...); err != nil {
+			return err
+		}
+	}
+	conf, err := c.on(ctx, c.cp, "sudo", "cat", "--", adminConf)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(c.dir, "kubeconfig"), conf, 0o600); err != nil {
+		return err
+	}
+	// The ID names the token; its secret half stays out of the argv.
+	id, _, _ := strings.Cut(c.token, ".")
+	if _, err := c.on(ctx, c.cp, "sudo", "kubeadm", "token", "delete", id); err != nil {
+		return err
+	}
+	for _, vm := range c.e.Lab.VMs {
+		if vm.Role != lab.RoleUA {
+			if _, err := c.on(ctx, vm, "rm", "-r", "--", kubeadmDir); err != nil {
+				return err
+			}
+		}
+	}
+	return os.RemoveAll(filepath.Join(c.dir, "kubeadm"))
 }
 
 // kubectl runs kubectl in cp with the admin kubeconfig: the lab host's

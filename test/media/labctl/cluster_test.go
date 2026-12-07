@@ -19,6 +19,8 @@ package labctl
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,20 +102,55 @@ func TestClusterWaitsForCRI(t *testing.T) {
 	}
 }
 
+// tokenID is the ID of the token in the join config worker-b received.
+func tokenID(l *buildHost) string {
+	id, _, _ := strings.Cut(strings.Split(strings.Split(joined, `"token": "`)[1], `"`)[0], ".")
+	return id
+}
+
+// joined is the last join config a fake worker ran kubeadm join with.
+var joined string
+
+// keepJoin saves the join config of worker-b before kubeadm join runs.
+func keepJoin(l *buildHost) func(vm, cmd string) ([]byte, error) {
+	return func(vm, cmd string) ([]byte, error) {
+		if vm == "worker-b" && strings.Contains(cmd, "kubeadm join") {
+			joined = l.tl.vmFS[vm][kubeadmDir+"/join.json"]
+		}
+		return nil, nil
+	}
+}
+
 func TestClusterSequence(t *testing.T) {
-	l, err := clusterHost(t, nil)
+	pinFlannel(t)
+	l := newBuildHost(t)
+	l.tl.vm = keepJoin(l)
+	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
+	err := l.up()
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
 		"cp": {"sudo crictl info", "sudo timeout 900 kubeadm init --config " + kubeadmDir + "/init.json", "sudo cat -- /etc/kubernetes/pki/ca.crt",
-			kubectl + "apply -f " + flannelDir + "/flannel.yml", kubectl + "get daemonset kube-flannel-ds -n kube-flannel -o json"},
-		"worker-a": {"sudo crictl info", "sudo timeout 900 kubeadm join --config " + kubeadmDir + "/join.json"},
+			kubectl + "apply -f " + flannelDir + "/flannel.yml", kubectl + "get daemonset kube-flannel-ds -n kube-flannel -o json",
+			kubectl + `patch deployment coredns -n kube-system --type=json -p [{"op":"add","path":"/spec/template/spec/nodeSelector/node-role.kubernetes.io~1control-plane","value":""}]`,
+			kubectl + "create namespace dravoip-g0b", kubectl + "wait --for=condition=Ready node --all --timeout=600s",
+			kubectl + "rollout status deployment/coredns -n kube-system --timeout=300s", "sudo cat -- /etc/kubernetes/admin.conf",
+			"sudo kubeadm token delete " + tokenID(l), "rm -r -- " + kubeadmDir},
+		"worker-a": {"sudo crictl info", "sudo timeout 900 kubeadm join --config " + kubeadmDir + "/join.json", "rm -r -- " + kubeadmDir},
 		"ua-1":     nil,
 	}
 	for vm, w := range want {
 		if got := vmCmds(l, vm); strings.Join(got, ";") != strings.Join(w, ";") {
 			t.Errorf("on %s: %q", vm, got)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(l.e.StateDir, "builds", testBuild, "kubeconfig")); err != nil || string(b) != "cp: sudo cat -- /etc/kubernetes/admin.conf\n" {
+		t.Errorf("kubeconfig %q %v", b, err)
+	}
+	for _, c := range l.h.calls {
+		if c[0] == "kubectl" || c[0] == "kubeadm" {
+			t.Errorf("on the lab host: %q", c)
 		}
 	}
 	var join struct {
@@ -124,12 +161,11 @@ func TestClusterSequence(t *testing.T) {
 			} `json:"bootstrapToken"`
 		} `json:"discovery"`
 	}
-	if err := json.Unmarshal([]byte(l.tl.vmFS["worker-b"][kubeadmDir+"/join.json"]), &join); err != nil {
+	if err := json.Unmarshal([]byte(joined), &join); err != nil {
 		t.Fatal(err)
 	}
 	hash, _ := lab.CACertHash(testCA)
-	if b := join.Discovery.BootstrapToken; len(b.CACertHashes) != 1 || b.CACertHashes[0] != hash || b.Token == "" ||
-		!strings.Contains(l.tl.vmFS["cp"][kubeadmDir+"/init.json"], b.Token) {
+	if b := join.Discovery.BootstrapToken; len(b.CACertHashes) != 1 || b.CACertHashes[0] != hash || !strings.HasPrefix(b.Token, tokenID(l)+".") {
 		t.Errorf("join %+v", b)
 	}
 }
@@ -223,5 +259,31 @@ func TestClusterFlannelRefused(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestClusterTokenRemoved(t *testing.T) {
+	pinFlannel(t)
+	l := newBuildHost(t)
+	l.tl.vm = keepJoin(l)
+	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
+	if err := l.up(); err != nil {
+		t.Fatal(err)
+	}
+	for vm, fsys := range l.tl.vmFS {
+		for p := range fsys {
+			if strings.HasPrefix(p, kubeadmDir) {
+				t.Errorf("%s keeps %s", vm, p)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(l.e.StateDir, "builds", testBuild, "kubeadm")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the host keeps the kubeadm configs: %v", err)
+	}
+	token := strings.Split(strings.Split(joined, `"token": "`)[1], `"`)[0]
+	for _, c := range l.h.calls {
+		if strings.Contains(strings.Join(c, " "), token) {
+			t.Errorf("argv with the token: %q", c)
+		}
 	}
 }
