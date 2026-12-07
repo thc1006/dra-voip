@@ -137,3 +137,57 @@ type EndpointOwnershipList struct {
 
 	Items []EndpointOwnership `json:"items"`
 }
+
+// RelayEpoch is one start of a relay on a block, created by the node when
+// it grants the epoch. Its name comes from RelayEpochName.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type RelayEpoch struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   RelayEpochSpec   `json:"spec"`
+	Status RelayEpochStatus `json:"status,omitzero"`
+}
+
+// RelayEpochSpec never changes, except Drain, which the controller writes.
+type RelayEpochSpec struct {
+	Node        string `json:"node"`
+	Block       string `json:"block"`
+	ClaimUID    string `json:"claimUID"`
+	PodUID      string `json:"podUID"`
+	Epoch       string `json:"epoch"`
+	SetID       int64  `json:"setID"`
+	Incarnation int64  `json:"incarnation"`
+	Drain       Drain  `json:"drain,omitzero"`
+}
+
+// Drain asks the relay to drain by Deadline.
+type Drain struct {
+	Requested bool   `json:"requested,omitzero"`
+	Deadline  string `json:"deadline,omitempty"`
+	Force     bool   `json:"force,omitzero"`
+}
+
+// RelayEpochStatus holds what the node of the spec reports.
+type RelayEpochStatus struct {
+	Node RelayNodeStatus `json:"node,omitzero"`
+}
+
+// RelayNodeStatus is the node's view of the epoch. Phase only moves forward.
+type RelayNodeStatus struct {
+	Phase           string   `json:"phase"`
+	EndReason       string   `json:"endReason,omitempty"`
+	OpenCallIDs     []string `json:"openCallIDs,omitempty"`
+	EvidenceRequest string   `json:"evidenceRequest,omitempty"`
+}
+
+// RelayEpochList is a list of RelayEpoch.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type RelayEpochList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []RelayEpoch `json:"items"`
+}

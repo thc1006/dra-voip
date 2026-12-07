@@ -36,6 +36,7 @@ import (
 const (
 	crdDir = "../../../../deployments/helm/dra-voip/crds/"
 	eoCRD  = crdDir + "endpointownerships.yaml"
+	reCRD  = crdDir + "relayepochs.yaml"
 )
 
 func lab() EndpointOwnership {
@@ -276,6 +277,7 @@ func TestEODefaults(t *testing.T) {
 func TestTypesMatchCRD(t *testing.T) {
 	for file, typ := range map[string]reflect.Type{
 		eoCRD: reflect.TypeFor[EndpointOwnership](),
+		reCRD: reflect.TypeFor[RelayEpoch](),
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {
