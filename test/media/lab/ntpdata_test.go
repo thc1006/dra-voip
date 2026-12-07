@@ -81,3 +81,21 @@ func TestParseNTPDataRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectedSource(t *testing.T) {
+	for _, c := range []struct {
+		name, csv, want string
+		ok              bool
+	}{
+		{"selected", "^,-,192.0.2.1,2,6,377,12,0.000012,0.000012,0.000300\n^,*,192.0.2.2,2,6,377,13,0.000010,0.000010,0.000200\n", "192.0.2.2", true},
+		{"none selected", "^,+,192.0.2.1,2,6,377,12,0.000012,0.000012,0.000300\n", "", false},
+		{"selected peer", "=,*,192.0.2.3,2,6,377,12,0.0,0.0,0.0\n", "", false},
+		{"empty", "", "", false},
+		{"no name", "^,*,,2,6,377,12,0.0,0.0,0.0\n", "", false},
+		{"two selected", "^,*,192.0.2.1,2,6,377,12,0,0,0\n^,*,192.0.2.2,2,6,377,12,0,0,0\n", "", false},
+	} {
+		if got, ok := SelectedSource(c.csv); got != c.want || ok != c.ok {
+			t.Errorf("%s: got %q, %v; want %q, %v", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}
