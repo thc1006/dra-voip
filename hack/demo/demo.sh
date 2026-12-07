@@ -34,7 +34,7 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 name=dravoip-g1-demo
 worker=$name-worker
-ns=voip-demo
+ns=voip-ns1
 rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.30
 
 if (($# != 1)); then

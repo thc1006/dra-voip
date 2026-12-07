@@ -82,6 +82,7 @@ check "the node leaves the worker" logged kubectl '"nodeSelector":{"dra.voip/dem
 check "the worker loses state.db" logged podman "exec dravoip-g1-demo-worker rm /var/lib/dra-voip/state.db"
 check "the node comes back" logged kubectl '"path":"/spec/template/spec/nodeSelector/dra.voip~1demo"'
 check "the end is written down" test "$(tail -1 "$tmp/out/failures.txt")" == "failures: done"
+check "the relay is in voip-ns1" logged kubectl "wait -n voip-ns1 --for=condition=Ready pod/relay-1"
 check "the cluster is deleted" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 
 FAKE_RELAY_LOG='level=INFO msg="second AuthorizeStart" result=OK' FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"

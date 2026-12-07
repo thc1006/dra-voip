@@ -29,7 +29,7 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 name=dravoip-g1-demo
 worker=$name-worker
-ns=voip-demo
+ns=voip-ns1
 
 if (($# != 1)) || [[ ! -f $1/manifests.yaml ]]; then
   echo "usage: $0 OUT_DIR, the directory of a DEMO_KEEP=1 run of hack/demo/demo.sh" >&2
