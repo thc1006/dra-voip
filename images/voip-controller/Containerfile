@@ -1,0 +1,47 @@
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# voip-controller. Build with hack/build-images.sh voip-controller, from an
+# export of HEAD with vendored modules and no network.
+
+ARG GO_IMAGE=docker.io/library/golang:1.26.11@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+ARG BASE=gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
+# Hash of sbom.txt, go version -m of the binary: a change to the modules
+# linked in must update it.
+ARG SBOM_SHA256=947104bd83f92f00fe7847c30bec5751c4e7fdc0c742a74eb19f394e56396947
+
+FROM ${GO_IMAGE} AS build
+ARG JOBS
+ARG SBOM_SHA256
+WORKDIR /src
+COPY . .
+RUN CGO_ENABLED=0 GOFLAGS=-mod=vendor GOTOOLCHAIN=local go build -p "${JOBS}" -trimpath -o /out/voip-controller ./cmd/voip-controller \
+ && cd /out && go version -m voip-controller > sbom.txt \
+ && sum=$(sha256sum < sbom.txt) \
+ && if [ "${sum%% *}" != "${SBOM_SHA256}" ]; then \
+      echo "sbom.txt has sha256 ${sum%% *}, not SBOM_SHA256 ${SBOM_SHA256}" >&2; exit 1; \
+    fi
+
+FROM ${BASE}
+ARG BASE
+ARG SBOM_SHA256
+ARG COMMIT
+ARG VERSION
+LABEL dra-voip.base="${BASE}" \
+      dra-voip.sbom.sha256="${SBOM_SHA256}" \
+      dra-voip.upstream.version="${VERSION}" \
+      dra-voip.upstream.commit="${COMMIT}"
+COPY --from=build /out/sbom.txt /usr/share/dra-voip/build-inputs/sbom.txt
+COPY --from=build /out/voip-controller /usr/local/bin/voip-controller
+ENTRYPOINT ["/usr/local/bin/voip-controller"]

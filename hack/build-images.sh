@@ -14,9 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all]...
+# Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all|voip-controller|voip-relay]...
 #
-# Builds the G0 images from images/<name>/ one at a time and smoke-tests each
+# Builds the images from images/<name>/ one at a time and smoke-tests each
 # in a dravoip-verify-<attempt> container; pjsua, rtpengine and nft-helper
 # must also pass hack/build-inputs_test.sh. Only an image that passes gets the
 # tag localhost/dra-voip/<name>:<tag>. Each attempt logs to its own file,
@@ -24,6 +24,8 @@
 # attempt passes and .failed.log when it fails. Only a passing attempt
 # replaces _output/images/<name>.json, which holds the build inputs and in
 # buildLog the name of the attempt's log in _output/images.
+# all is the G0 images. The Go images build from an export of HEAD with its
+# modules vendored, without a network, and are tagged with HEAD's commit.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
 
 set -o errexit -o nounset -o pipefail
@@ -33,6 +35,7 @@ runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
 all=(pjsua rtpengine nft-helper sipp)
 declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [nft-helper]=0.1 [sipp]=v3.8.0)
+go_images=(voip-controller voip-relay)
 limits=(--memory=16g --memory-swap=16g)
 
 # apt_sources FILE prints the RUN step that writes the apt sources and retry
@@ -78,17 +81,23 @@ check_shared_inputs() {
 # nft-helper in containers of the same name, one at a time. CTR is unique to
 # the attempt, so trees that test the same image at once do not collide.
 verify() {
-  local cmd
+  local cmd out
   # shellcheck disable=SC2016 # expanded by the container's shell
   case $1 in
-    pjsua) cmd='ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test -x /usr/local/bin/pjsua-wrapper && test "$(id -u)" = 10001' ;;
-    rtpengine) cmd='rtpengine --version && ldd /usr/local/bin/rtpengine > /tmp/ldd && ! grep "not found" /tmp/ldd && grep libavcodec /tmp/ldd && test "$(id -u)" = 10001' ;;
-    nft-helper) cmd='nft --version && ip -V' ;;
+    pjsua) cmd=(sh -c 'ldd /usr/local/bin/pjsua > /tmp/ldd && ! grep "not found" /tmp/ldd && test -x /usr/local/bin/pjsua-wrapper && test "$(id -u)" = 10001') ;;
+    rtpengine) cmd=(sh -c 'rtpengine --version && ldd /usr/local/bin/rtpengine > /tmp/ldd && ! grep "not found" /tmp/ldd && grep libavcodec /tmp/ldd && test "$(id -u)" = 10001') ;;
+    nft-helper) cmd=(sh -c 'nft --version && ip -V') ;;
     # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
-    sipp) cmd='sipp -v | grep -F "SIPp v3.8.0"' ;;
+    sipp) cmd=(sh -c 'sipp -v | grep -F "SIPp v3.8.0"') ;;
+    voip-relay) cmd=(install /tmp/voip-relay) ;;
+    # Without a cluster it can only print its flags, and -h exits 2.
+    voip-controller)
+      out=$("$runtime" run --rm --name "$3" "${limits[@]}" --network none "$2" -h 2>&1) || true
+      grep -F -- -witness-source <<<"$out"
+      return
+      ;;
   esac
-  "$runtime" run --rm --name "$3" "${limits[@]}" --network none \
-    "$2" sh -c "$cmd"
+  "$runtime" run --rm --name "$3" "${limits[@]}" --network none "$2" "${cmd[@]}"
   case $1 in
     pjsua | rtpengine | nft-helper) "$root/hack/build-inputs_test.sh" "$1" "$2" "$3" ;;
   esac
@@ -110,6 +119,8 @@ declare -A required=(
   [rtpengine]="$inputs sbom.sha256 upstream.version upstream.commit"
   [nft-helper]="$inputs sbom.sha256"
   [sipp]="$inputs upstream.version upstream.commit"
+  [voip-controller]="base sbom.sha256 upstream.version upstream.commit"
+  [voip-relay]="base sbom.sha256 upstream.version upstream.commit"
 )
 
 # check_labels NAME ID fails unless image ID has a value for every label
@@ -329,8 +340,36 @@ settle() {
   return 1
 }
 
+# go_image NAME: NAME is one of the Go images.
+go_image() {
+  [[ " ${go_images[*]} " == *" $1 "* ]]
+}
+
+# export_head exports HEAD into src, a new directory in _output/images, and
+# vendors its modules there, and tags the Go images with HEAD's commit. A
+# failed run leaves src.
+export_head() {
+  local name
+  if ! git -C "$root" diff --quiet HEAD; then
+    echo "the Go images build from HEAD; commit or stash the changes first" >&2
+    exit 1
+  fi
+  commit=$(git -C "$root" rev-parse HEAD)
+  for name in "${go_images[@]}"; do
+    tags[$name]=${commit:0:12}
+  done
+  src=$(mktemp -d "$out/src.XXXXXX")
+  git -C "$root" archive HEAD | tar -x -C "$src"
+  (cd "$src" && go mod vendor)
+}
+
 build() {
   local name=$1 start=$SECONDS image=localhost/dra-voip/$1:${tags[$1]} id
+  local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=()
+  if go_image "$name"; then
+    ctx=$src file=$src/images/$name/Containerfile
+    args=(--network none --build-arg "COMMIT=$commit" --build-arg "VERSION=${tags[$name]}")
+  fi
   echo "building $image" >&2
   attempt=$(mktemp "$out/$name.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
   chmod "$(printf %o $((0666 & ~0$(umask))))" "$attempt"
@@ -338,8 +377,8 @@ build() {
   # or one built at the same time elsewhere cannot change what is tested and
   # recorded.
   (
-    "$runtime" build "${limits[@]}" --build-arg JOBS=8 --iidfile "$attempt.iid" \
-      -f "$root/images/$name/Containerfile" "$root/images/$name" 2>&1 |
+    "$runtime" build "${limits[@]}" --build-arg JOBS=8 "${args[@]}" --iidfile "$attempt.iid" \
+      -f "$file" "$ctx" 2>&1 |
       tee "$attempt" >&2
   ) &
   wait "$!"
@@ -372,9 +411,9 @@ names=()
 for arg in "${@:-all}"; do
   case $arg in
     all) names+=("${all[@]}") ;;
-    pjsua | rtpengine | nft-helper | sipp) names+=("$arg") ;;
+    pjsua | rtpengine | nft-helper | sipp | voip-controller | voip-relay) names+=("$arg") ;;
     *)
-      echo "usage: $0 [pjsua|rtpengine|nft-helper|sipp|all]..." >&2
+      echo "usage: $0 [pjsua|rtpengine|nft-helper|sipp|all|voip-controller|voip-relay]..." >&2
       exit 2
       ;;
   esac
@@ -382,9 +421,14 @@ done
 
 check_shared_inputs
 mkdir -p "$out"
+src=
+for name in "${names[@]}"; do
+  if go_image "$name" && [[ -z $src ]]; then export_head; fi
+done
 trap fail_attempt EXIT
 trap 'on_signal 143' TERM
 trap 'on_signal 130' INT
 for name in "${names[@]}"; do
   build "$name"
 done
+if [[ -n $src ]]; then rm -rf "$src"; fi
