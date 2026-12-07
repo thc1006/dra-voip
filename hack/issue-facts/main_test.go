@@ -358,7 +358,19 @@ func shift(v reflect.Value, d time.Duration) {
 func TestFirstFailure(t *testing.T) {
 	fail := runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}
 	in := failing(t, fail, nil)
-	wantAll(t, draft(t, in), "### Failing since\n\nTest commit `", ", run 20261210T080000Z-9c0d on 2026-12-10, first seen in this run.\n")
+	// lab-formal is attempt 3 and replaces a voided run.
+	wantAll(t, draft(t, in), "### Failing since\n\nTODO: Not given. Run 20261210T080000Z-9c0d is attempt 3 of the case and replaces run 20261209T080000Z-4b5c, and FAIL means that the earlier attempts failed too. Draft again with -first and the run.json of the first run that failed.\n")
+	wantAll(t, draft(t, failing(t, fail, func(r *runjson.Run) { r.Reruns = nil })), "\n\nTODO: Not given. Run 20261210T080000Z-9c0d is attempt 3 of the case, and FAIL means")
+	env := runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: reasons}
+	for attempt, want := range map[int]string{1: ", run 20261210T080000Z-9c0d on 2026-12-10, first seen in this run.\n", 2: "TODO: Not given. Run 20261210T080000Z-9c0d is attempt 2 of the case. If no earlier run of the case failed or was voided, this run is the first: Test commit `"} {
+		wantAll(t, draft(t, failing(t, env, func(r *runjson.Run) { r.Attempt, r.Reruns = attempt, nil })), want)
+	}
+	// The voided run it replaces did not pass either.
+	wantAll(t, draft(t, failing(t, env, func(r *runjson.Run) { r.Attempt = 1 })), "TODO: Not given. Run 20261210T080000Z-9c0d is attempt 1 of the case and replaces run 20261209T080000Z-4b5c, which did not pass either. Draft again with -first and the run.json of the first run that did not pass.\n")
+	environment := func(r *runjson.Run) { r.Attempt, r.Reruns[0].Category = 2, "environment" }
+	wantAll(t, draft(t, failing(t, env, environment)), "is attempt 2 of the case and replaces run 20261209T080000Z-4b5c, which did not pass either.")
+	maintenance := func(r *runjson.Run) { r.Attempt, r.Reruns[0].Category = 1, "maintenance" }
+	wantAll(t, draft(t, failing(t, env, maintenance)), "TODO: Not given. Run 20261210T080000Z-9c0d is attempt 1 of the case and replaces run 20261209T080000Z-4b5c. If no earlier run of the case failed or was voided, this run is the first: Test commit `", ", run 20261210T080000Z-9c0d on 2026-12-10. Otherwise draft again with -first.\n")
 	older := failing(t, fail, func(r *runjson.Run) {
 		r.RunID, r.Commits.Test, r.Reruns = "20261207T080000Z-0aa1", runjson.Commit(strings.Repeat("c", 64)), nil
 		shift(reflect.ValueOf(r).Elem(), -72*time.Hour)

@@ -314,11 +314,7 @@ func facts(r, first runjson.Run, stage, verdict, cause string) string {
 	p("### Stage\n\n%s\n", stage)
 	p("### Verdict\n\n%s\n", verdict)
 	p("### Failing since\n")
-	since := fmt.Sprintf("Test commit `%s`, run %s on %s", first.Commits.Test, first.RunID, first.Start.Format(time.DateOnly))
-	if first.RunID == r.RunID {
-		since += ", first seen in this run"
-	}
-	p("%s.\n", since)
+	p("%s.\n", since(r, first))
 	p("### Evidence\n")
 	p("Run %s, attempt %d, started %s.\n", r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
 	p("### Observed result\n")
@@ -360,6 +356,37 @@ func facts(r, first runjson.Run, stage, verdict, cause string) string {
 	}
 	p("```")
 	return b.String()
+}
+
+// since gives the first run of the case that did not pass. Without
+// FIRST.json, that is r only if no run of the case came before it, and
+// otherwise the draft says what is missing.
+func since(r, first runjson.Run) string {
+	s := fmt.Sprintf("Test commit `%s`, run %s on %s", first.Commits.Test, first.RunID, first.Start.Format(time.DateOnly))
+	switch {
+	case first.RunID != r.RunID:
+		return s
+	case r.Attempt == 1 && len(r.Reruns) == 0:
+		return s + ", first seen in this run"
+	}
+	todo := fmt.Sprintf("TODO: Not given. Run %s is attempt %d of the case", r.RunID, r.Attempt)
+	if len(r.Reruns) > 0 {
+		ids := make([]string, len(r.Reruns))
+		for i, rr := range r.Reruns {
+			ids[i] = string(rr.RunID)
+		}
+		todo += fmt.Sprintf(" and replaces run %s", strings.Join(ids, ", run "))
+	}
+	if r.Verdict.Value == "FAIL" {
+		return todo + ", and FAIL means that the earlier attempts failed too. Draft again with -first and the run.json of the first run that failed"
+	}
+	if slices.ContainsFunc(r.Reruns, func(rr runjson.Rerun) bool {
+		return rr.Category == "void-or-invalid" || rr.Category == "environment"
+	}) {
+		return todo + ", which did not pass either. Draft again with -first and the run.json of the first run that did not pass"
+	}
+	// An INVALID run may follow runs that passed, and then it is the first.
+	return todo + ". If no earlier run of the case failed or was voided, this run is the first: " + s + ". Otherwise draft again with -first"
 }
 
 // loss puts lost and receiver conflicts on one line: a relay that forges
