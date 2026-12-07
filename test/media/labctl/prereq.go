@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -31,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	labfiles "github.com/thc1006/dra-voip/hack/lab"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -232,12 +234,20 @@ func freeSpace(e Env) ([]lab.MountFree, error) {
 	return free, nil
 }
 
-// libvirtIdleWait bounds the wait for libvirtd to exit idle.
-const libvirtIdleWait = 10 * time.Minute
+// Versions of libvirt and QEMU the lab was designed and measured on.
+const (
+	wantLibvirt = "11.3.0"
+	wantQEMU    = "10.0.13"
+	// localRefID is the Reference ID chronyc tracking prints on the lab
+	// host, 127.127.1.1.
+	localRefID = "7F7F0101"
+	// libvirtIdleWait bounds the wait for libvirtd to exit idle.
+	libvirtIdleWait = 10 * time.Minute
+)
 
 // prereq decides, reading only, whether a lab may be built: no build in
-// StateDir and no lab resource on the host. It returns the host state as
-// read before the build.
+// StateDir, no lab resource on the host, and a host as the lab needs it.
+// It returns the host state as read before the build.
 func prereq(ctx context.Context, e Env) (lab.HostState, HostRaw, error) {
 	s, err := LoadState(e.StateDir)
 	if err != nil {
@@ -270,7 +280,14 @@ func prereq(ctx context.Context, e Env) (lab.HostState, HostRaw, error) {
 	if len(why) > 0 {
 		return lab.HostState{}, HostRaw{}, errors.New(strings.Join(why, "\n"))
 	}
-	return ReadHostState(ctx, e, prereqPhase)
+	hs, raw, err := ReadHostState(ctx, e, prereqPhase)
+	if err != nil {
+		return hs, raw, err
+	}
+	if why = checkHost(ctx, e, hs, raw); len(why) > 0 {
+		return hs, raw, errors.New(strings.Join(why, "\n"))
+	}
+	return hs, raw, nil
 }
 
 // waitLibvirtTables waits, before any virsh call, until libvirtd exits
@@ -305,4 +322,117 @@ func waitLibvirtTables(ctx context.Context, e Env) error {
 			return err
 		}
 	}
+}
+
+// checkHost returns every reason the host read in hs and raw is unfit.
+func checkHost(ctx context.Context, e Env, hs lab.HostState, raw HostRaw) []string {
+	var why []string
+	bad := func(item, format string, a ...any) {
+		why = append(why, "precondition/"+item+": "+fmt.Sprintf(format, a...))
+	}
+	if hs.Libvirt != wantLibvirt || hs.QEMU != wantQEMU {
+		bad("libvirt", "libvirt %s and QEMU %s, want %s and %s", hs.Libvirt, hs.QEMU, wantLibvirt, wantQEMU)
+	}
+	if conf, err := fs.ReadFile(hostRoot, "etc/libvirt/network.conf"); err != nil || !nftBackend(string(conf)) {
+		bad("firewall-backend", "/etc/libvirt/network.conf does not set firewall_backend = \"nftables\" (%v)", err)
+	}
+	// The lab bridges come with the networks; here only the global
+	// settings and conntrack count.
+	_, reasons := hs.Bridge.LabOK(nil)
+	if reasons = slices.DeleteFunc(reasons, func(r string) bool { return r == "no bridge to check" }); len(reasons) > 0 {
+		bad("bridge-netfilter", "%s", strings.Join(reasons, "; "))
+	}
+	if hs.Kernel.Tainted != 0 {
+		bad("taint", "kernel taint mask is %d", hs.Kernel.Tainted)
+	}
+	if hs.IPv4Forward != 1 {
+		bad("ip-forward", "net.ipv4.ip_forward is %d; libvirt sets it to 1 when it starts lab-mgmt, a host-wide change the operator must decide on, and labctl does not make it", hs.IPv4Forward)
+	}
+	if src, _, err := e.Exec(ctx, []string{"chronyc", "-c", "sources"}, nil); err != nil {
+		bad("chrony", "chronyc sources: %v", err)
+	} else if _, ok := lab.SelectedSource(string(src)); !ok {
+		bad("chrony", "chrony has no selected source")
+	}
+	if tr, _, err := e.Exec(ctx, []string{"chronyc", "-c", "tracking"}, nil); err != nil {
+		bad("chrony", "chronyc tracking: %v", err)
+	} else if id, _, _ := strings.Cut(string(tr), ","); id != localRefID {
+		bad("chrony", "chrony tracks reference %q, not %s", id, localRefID)
+	}
+	if over, err := table52Overlap(raw.Table52, e.Lab); err != nil || len(over) > 0 {
+		bad("table52", "routing table 52 overlaps the lab networks: %v %v", over, err)
+	}
+	why = append(why, checkLibvirtTables(ctx, e, raw.Tables)...)
+	return why
+}
+
+// nftBackend reports whether network.conf has an uncommented
+// firewall_backend = "nftables".
+func nftBackend(conf string) bool {
+	for l := range strings.Lines(conf) {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
+		if ok && strings.TrimSpace(k) == "firewall_backend" && strings.TrimSpace(v) == `"nftables"` {
+			return true
+		}
+	}
+	return false
+}
+
+// table52Overlap returns the routes of ip -j route show table 52 that
+// overlap a lab network; default is 0.0.0.0/0.
+func table52Overlap(js []byte, l lab.Lab) ([]string, error) {
+	var routes []struct {
+		Dst string `json:"dst"`
+	}
+	if err := json.Unmarshal(js, &routes); err != nil {
+		return nil, fmt.Errorf("table 52: %w", err)
+	}
+	var over []string
+	for _, r := range routes {
+		dst := r.Dst
+		if dst == "default" {
+			dst = "0.0.0.0/0"
+		} else if !strings.Contains(dst, "/") {
+			dst += "/32"
+		}
+		p, err := netip.ParsePrefix(dst)
+		if err != nil {
+			return nil, fmt.Errorf("table 52 route %q: %w", r.Dst, err)
+		}
+		if p.Overlaps(l.MgmtPrefix) || p.Overlaps(l.MediaPrefix) {
+			over = append(over, r.Dst)
+		}
+	}
+	return over, nil
+}
+
+// checkLibvirtTables refuses a libvirt_network table that is not the
+// empty template while no libvirt network is active: the build uses both.
+func checkLibvirtTables(ctx context.Context, e Env, tablesOut []byte) []string {
+	active, err := e.virshList(ctx, "net-list", "--name")
+	if err != nil {
+		return []string{"precondition/libvirt-tables: " + err.Error()}
+	}
+	if len(active) > 0 {
+		return nil
+	}
+	tmpl, err := labfiles.EmptyLibvirtTable()
+	if err != nil {
+		return []string{"precondition/libvirt-tables: " + err.Error()}
+	}
+	text := string(tmpl)
+	for strings.HasPrefix(text, "#") {
+		_, text, _ = strings.Cut(text, "\n")
+	}
+	var why []string
+	for _, fam := range []string{"ip", "ip6"} {
+		// A missing table was waited for: the next libvirtd makes it.
+		if !strings.Contains(string(tablesOut), "table "+fam+" libvirt_network\n") {
+			continue
+		}
+		got, err := e.sudo(ctx, "nft", "-s", "list", "table", fam, "libvirt_network")
+		if want := strings.Replace(text, "table ip ", "table "+fam+" ", 1); err != nil || string(got) != want {
+			why = append(why, fmt.Sprintf("precondition/libvirt-tables: table %s libvirt_network is not the empty template while no libvirt network is active (%v)", fam, err))
+		}
+	}
+	return why
 }

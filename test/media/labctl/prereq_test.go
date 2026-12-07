@@ -184,6 +184,36 @@ func TestPrereqRefuses(t *testing.T) {
 		change func(*fakeHost, fstest.MapFS, Env)
 		reason string
 	}{
+		"libvirt 12.9.0": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.out[virshKey("version")] = strings.ReplaceAll(virshVersion, "libvirt 11.3.0", "libvirt 12.9.0")
+		}, "precondition/libvirt:"},
+		"firewall backend commented": {func(_ *fakeHost, r fstest.MapFS, _ Env) {
+			setFile(r, "etc/libvirt/network.conf", "#firewall_backend = \"nftables\"\n")
+		}, "precondition/firewall-backend"},
+		"bridge-nf-call-iptables 1": {func(_ *fakeHost, r fstest.MapFS, _ Env) {
+			setFile(r, "proc/sys/net/bridge/bridge-nf-call-iptables", "1\n")
+		}, "precondition/bridge-netfilter"},
+		"ct in the bridge family": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.out[sudoKey("nft", "-j", "list", "ruleset")] = bridgeCtJSON
+		}, "precondition/bridge-netfilter"},
+		"taint 4096": {func(_ *fakeHost, r fstest.MapFS, _ Env) {
+			setFile(r, "proc/sys/kernel/tainted", "4096\n")
+		}, "precondition/taint"},
+		"ip_forward 0": {func(_ *fakeHost, r fstest.MapFS, _ Env) {
+			setFile(r, "proc/sys/net/ipv4/ip_forward", "0\n")
+		}, "precondition/ip-forward: net.ipv4.ip_forward is 0; libvirt sets it to 1"},
+		"no selected chrony source": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.out["chronyc -c sources"] = "^,-,192.0.2.7,2,10,377,220,0.00001,0.00004,0.03\n"
+		}, "precondition/chrony: chrony has no selected source"},
+		"chrony tracks another reference": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.out["chronyc -c tracking"] = "C6336404,198.51.100.4,2\n"
+		}, "precondition/chrony: chrony tracks"},
+		"table 52 overlaps": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.out["ip -j route show table 52"] = `[{"dst":"10.77.0.0/16","dev":"tailscale0"}]`
+		}, "precondition/table52"},
+		"table 52 default": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.out["ip -j route show table 52"] = `[{"dst":"default","dev":"tailscale0"}]`
+		}, "precondition/table52"},
 		"lab domain found": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
 			h.labDomains(testBuild)
 		}, "precondition/not-clean"},
@@ -212,6 +242,18 @@ func TestPrereqRefuses(t *testing.T) {
 			tc.change(h, root, e)
 			wantRefused(t, h, e, tc.reason)
 		})
+	}
+}
+
+func TestPrereqNeverWritesForwarding(t *testing.T) {
+	h := newFakeHost(t)
+	root, _ := newHostReads(t, h)
+	setFile(root, "proc/sys/net/ipv4/ip_forward", "0\n")
+	_, _, _ = prereq(context.Background(), upEnv(h))
+	for _, c := range h.calls {
+		if k := strings.Join(c, " "); strings.Contains(k, "sysctl") || strings.Contains(k, "ip_forward") {
+			t.Errorf("argv %q", k)
+		}
 	}
 }
 
@@ -255,6 +297,23 @@ func TestPrereqWaitsForLibvirtdIdle(t *testing.T) {
 	_, _, err := prereq(context.Background(), upEnv(h))
 	if err == nil || !strings.Contains(err.Error(), "precondition/libvirt-tables") || slices.ContainsFunc(h.calls, func(c []string) bool { return slices.Contains(c, "virsh") }) {
 		t.Errorf("libvirtd never idle: %v", err)
+	}
+}
+
+func TestPrereqLibvirtTables(t *testing.T) {
+	for _, fam := range []string{"ip", "ip6"} {
+		h := newFakeHost(t)
+		newHostReads(t, h)
+		h.libvirt[fam] += "\ttable extra\n"
+		wantRefused(t, h, upEnv(h), "table "+fam+" libvirt_network is not the empty template")
+	}
+	// An active libvirt network may have filled the tables.
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	h.libvirt["ip"] += "\tchain x\n"
+	h.networks["default"] = &fakeNetwork{uuid: mgmtUUID, bridge: "virbr0", active: true}
+	if _, _, err := prereq(context.Background(), upEnv(h)); err != nil {
+		t.Error(err)
 	}
 }
 
