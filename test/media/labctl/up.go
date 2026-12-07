@@ -67,6 +67,7 @@ var upPhases = []upPhase{
 	{"table", table},
 	{"domains", domains},
 	{"first-boot", firstBoot},
+	{"cluster", clusterPhase},
 }
 
 // upRun is one lab build under way.

@@ -425,6 +425,8 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return nil, nil, nil
 	case cmd == "cloud-init status --wait --long":
 		return []byte("status: done\nextended_status: done\n"), nil, nil
+	case cmd == "sudo crictl info":
+		return []byte(criInfoJSON(true, true)), nil, nil
 	case a[0] == "sh" && strings.Contains(a[2], `mkdir -- "$1"`):
 		if _, ok := fsys[a[5]]; ok {
 			return exit(3)
@@ -477,4 +479,10 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return []byte(vm + ": " + cmd + "\n"), nil, nil
 	}
 	return nil, nil, nil
+}
+
+// criInfo is crictl info of a node before its CNI is up.
+func criInfoJSON(runtimeReady, systemd bool) string {
+	return fmt.Sprintf(`{"status": {"conditions": [{"type": "RuntimeReady", "status": %t}, {"type": "NetworkReady", "status": false}]},`+
+		`"config": {"containerd": {"runtimes": {"runc": {"options": {"SystemdCgroup": %t}}}}}}`, runtimeReady, systemd)
 }

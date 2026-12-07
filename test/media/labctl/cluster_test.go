@@ -1,0 +1,89 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package labctl
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
+)
+
+// clusterHost is a build host whose phases are the ssh keys and the
+// cluster.
+func clusterHost(t *testing.T, vm func(e Env) func(vm, cmd string) ([]byte, error)) (*buildHost, error) {
+	l := newBuildHost(t)
+	if vm != nil {
+		l.tl.vm = vm(l.e)
+	}
+	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
+	return l, l.up()
+}
+
+// vmCmds returns the commands up ran on vm, without the pushes.
+func vmCmds(l *buildHost, vm string) []string {
+	var out []string
+	for _, c := range l.h.calls {
+		if c[0] == "ssh" && vmOf(c[len(c)-3]) == vm {
+			if a := unquote(l.h.t, c[len(c)-1]); a[0] != "sh" {
+				out = append(out, strings.Join(a, " "))
+			}
+		}
+	}
+	return out
+}
+
+func TestClusterWaitsForCRI(t *testing.T) {
+	tries := 0
+	l, err := clusterHost(t, func(Env) func(vm, cmd string) ([]byte, error) {
+		return func(vm, cmd string) ([]byte, error) {
+			if vm == "cp" && cmd == "sudo crictl info" {
+				switch tries++; tries {
+				case 1:
+					return nil, &lab.ExitError{Code: 1, Stderr: "connect: connection refused"}
+				case 2:
+					return []byte(criInfoJSON(false, true)), nil
+				}
+			}
+			return nil, nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := vmCmds(l, "cp"); tries != 3 || got[3] != "sudo timeout 900 kubeadm init --config /var/lib/dravoip/kubeadm/config/init.json" ||
+		!l.e.Now().Equal(testNow.Add(2*criRetry)) {
+		t.Errorf("%d tries, at %v, on cp %q", tries, l.e.Now(), got)
+	}
+}
+
+func TestClusterSequence(t *testing.T) {
+	l, err := clusterHost(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"cp":       {"sudo crictl info", "sudo timeout 900 kubeadm init --config " + kubeadmDir + "/init.json"},
+		"worker-a": nil,
+		"ua-1":     nil,
+	}
+	for vm, w := range want {
+		if got := vmCmds(l, vm); strings.Join(got, ";") != strings.Join(w, ";") {
+			t.Errorf("on %s: %q", vm, got)
+		}
+	}
+}

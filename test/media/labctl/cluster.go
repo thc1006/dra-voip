@@ -1,0 +1,169 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package labctl
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
+)
+
+const (
+	// kubeadmDir is where the kubeadm configs go on a node, and is
+	// removed with them.
+	kubeadmDir = "/var/lib/dravoip/kubeadm/config"
+	criWait    = 120 * time.Second
+	criRetry   = 2 * time.Second
+)
+
+// cluster is a kubeadm bootstrap of the lab: e reaches the VMs, dir is
+// the build's directory and token the bootstrap token.
+type cluster struct {
+	e     Env
+	dir   string
+	token string
+	cp    lab.VM
+}
+
+// Cluster bootstraps Kubernetes on the VMs of the pending lab build.
+func Cluster(ctx context.Context, e Env) error {
+	s, err := LoadState(e.StateDir)
+	if err != nil {
+		return err
+	}
+	if s.Pending == nil {
+		return errors.New("no pending lab build to bootstrap")
+	}
+	return clusterIn(ctx, e, s.Pending.dir())
+}
+
+func clusterPhase(ctx context.Context, u *upRun) error { return clusterIn(ctx, u.e, u.a.dir()) }
+
+func clusterIn(ctx context.Context, e Env, dir string) error {
+	c := &cluster{e: e, dir: dir}
+	for _, vm := range e.Lab.VMs {
+		if vm.Role == lab.RoleControlPlane {
+			c.cp = vm
+		}
+	}
+	if c.cp.Name == "" {
+		return errors.New("the lab has no control plane VM")
+	}
+	var err error
+	if c.token, err = lab.NewBootstrapToken(rand.Reader); err != nil {
+		return err
+	}
+	return c.bootstrap(ctx)
+}
+
+func (c *cluster) bootstrap(ctx context.Context) error {
+	init, err := lab.KubeadmInit(c.e.Lab, lab.DefaultVersions(), c.token)
+	if err != nil {
+		return err
+	}
+	if err := c.push(ctx, c.cp, "init.json", init); err != nil {
+		return err
+	}
+	if _, err := c.on(ctx, c.cp, "sudo", "timeout", "900", "kubeadm", "init", "--config", kubeadmDir+"/init.json"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *cluster) on(ctx context.Context, vm lab.VM, remote ...string) ([]byte, error) {
+	out, err := c.e.onVM(ctx, vm, remote...)
+	if err != nil {
+		return out, fmt.Errorf("on %s: %s: %w", vm.Name, strings.Join(remote, " "), err)
+	}
+	return out, nil
+}
+
+// push copies one kubeadm config to kubeadmDir on vm, once its CRI
+// answers: kubeadm must not start before containerd does.
+func (c *cluster) push(ctx context.Context, vm lab.VM, name string, data []byte) error {
+	if err := c.waitCRI(ctx, vm); err != nil {
+		return err
+	}
+	local := filepath.Join(c.dir, "kubeadm", vm.Name)
+	if err := os.MkdirAll(local, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(local, name), data, 0o600); err != nil {
+		return err
+	}
+	_, err := lab.PushFiles(ctx, c.e.Exec, c.e.SSH, vm.Mgmt, local, kubeadmDir)
+	return err
+}
+
+// waitCRI waits until crictl info, a call through the CRI socket, says
+// RuntimeReady with runc in the systemd cgroup. NetworkReady waits for
+// the CNI.
+func (c *cluster) waitCRI(ctx context.Context, vm lab.VM) error {
+	deadline := c.e.Now().Add(criWait)
+	for {
+		out, err := c.on(ctx, vm, "sudo", "crictl", "info")
+		if err == nil {
+			err = criReady(out)
+		}
+		if err == nil {
+			return nil
+		}
+		if !c.e.Now().Add(criRetry).Before(deadline) {
+			return fmt.Errorf("the CRI of %s is not ready in %v: %w", vm.Name, criWait, err)
+		}
+		if err := c.e.Sleep(ctx, criRetry); err != nil {
+			return err
+		}
+	}
+}
+
+// criReady reads crictl info: RuntimeReady true and runc's SystemdCgroup.
+func criReady(info []byte) error {
+	var v struct {
+		Status struct {
+			Conditions []criCondition `json:"conditions"`
+		} `json:"status"`
+		Config struct {
+			Containerd struct {
+				Runtimes map[string]struct {
+					Options struct {
+						SystemdCgroup bool `json:"SystemdCgroup"`
+					} `json:"options"`
+				} `json:"runtimes"`
+			} `json:"containerd"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(info, &v); err != nil {
+		return fmt.Errorf("crictl info: %w", err)
+	}
+	switch {
+	case !slices.Contains(v.Status.Conditions, criCondition{"RuntimeReady", true}):
+		return errors.New("RuntimeReady is not true")
+	case !v.Config.Containerd.Runtimes["runc"].Options.SystemdCgroup:
+		return errors.New("runc does not use the systemd cgroup driver")
+	}
+	return nil
+}
