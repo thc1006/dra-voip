@@ -92,7 +92,7 @@ func plainReply(p *pcapFile) {
 func analyze(dir string) []Check { return Analyze(dir, topology.G0a(), m01) }
 
 // analyzeChecks is the number of checks Analyze makes.
-const analyzeChecks = 40
+const analyzeChecks = 41
 
 // wantOnly fails unless exactly the named checks failed.
 func wantOnly(t *testing.T, f map[string]error, names ...string) {

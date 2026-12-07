@@ -230,11 +230,11 @@ func TestCheckSIPNoByeResponse(t *testing.T) {
 
 func TestCheckSIPByeOfThisCall(t *testing.T) {
 	_, f := checkSIP(t, slices.Delete(sipSteps(), stepBye, stepBye+1))
-	wantFailed(t, f, "sip bye answered", "no BYE from the caller")
+	wantFailed(t, f, "sip bye answered", "no BYE from 10.77.10.21:5060")
 	s := sipSteps()
 	s[stepByeOKToA].msg = sipMsg("SIP/2.0 200 OK", "3 BYE", "c1", "ua-a", "")
 	_, f = checkSIP(t, s)
-	wantFailed(t, f, "sip bye answered", "no 200 for the caller's BYE")
+	wantFailed(t, f, "sip bye answered", "for the caller's BYE")
 	// A retransmitted BYE.
 	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepByeB, sipSteps()[stepBye])); len(f) > 0 {
 		t.Errorf("failed: %v", f)
@@ -252,7 +252,7 @@ func TestCheckSIPUnparsed(t *testing.T) {
 	busy := sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")
 	busy = append(bytes.TrimSuffix(busy, []byte("Content-Length: 0\r\n\r\n")), "Content-Length: 5\r\n\r\n"...)
 	_, f := checkSIP(t, slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, busy}))
-	wantOnly(t, f, "sip no failure response", "sip no early body", "sip one invite transaction")
+	wantOnly(t, f, "sip no failure response", "sip no early body", "sip one invite transaction", "sip no stray message")
 	for _, err := range f {
 		if !strings.Contains(err.Error(), "did not parse: 1") {
 			t.Errorf("%v, want the count of datagrams that did not parse", err)
@@ -304,7 +304,7 @@ func TestCheckSIPAnswerCSeq(t *testing.T) {
 	wantFailed(t, f, "sip answer from callee", "no 200 from 10.77.10.22:5060")
 	// The callee's 200 needs no INVITE to the callee in the capture.
 	_, f = checkSIP(t, slices.Delete(sipSteps(), stepInviteB, stepInviteB+1))
-	wantFailed(t, f, "sip offer to callee", "no INVITE to the callee")
+	wantFailed(t, f, "sip offer to callee", "no INVITE from 10.77.10.5:5060 to 10.77.10.22:5060")
 	// Retransmissions of the answer on both hops.
 	s = slices.Insert(sipSteps(), stepBye, sipSteps()[stepOKFromB], sipSteps()[stepOKToA])
 	if _, f := checkSIP(t, s); len(f) > 0 {
@@ -334,4 +334,74 @@ func TestCheckSIPEarlySDP(t *testing.T) {
 	s := slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, sipMsg("SIP/2.0 183 Session Progress", "1 INVITE", "c1", "ua-a", sdp("10.77.10.11", 20002))})
 	_, f := checkSIP(t, s)
 	wantFailed(t, f, "sip no early body", "183")
+}
+
+// hopChanges each move one end of a step off its hop: to ua-c, which is not
+// in the call, or to port 5070.
+var hopChanges = []func(*sipStep){
+	func(s *sipStep) { s.src = netip.MustParseAddrPort("10.77.10.23:5060") },
+	func(s *sipStep) { s.src = netip.AddrPortFrom(s.src.Addr(), 5070) },
+	func(s *sipStep) { s.dst = netip.MustParseAddrPort("10.77.10.23:5060") },
+	func(s *sipStep) { s.dst = netip.AddrPortFrom(s.dst.Addr(), 5070) },
+}
+
+func TestCheckSIPHopEnds(t *testing.T) {
+	// A message a check uses needs both ends of its hop, ports included.
+	for _, tc := range []struct {
+		step  int
+		check string
+	}{
+		{stepInvite, "sip offer from caller"},
+		{stepInviteB, "sip offer to callee"},
+		{stepOKFromB, "sip answer from callee"},
+		{stepOKToA, "sip answer to caller"},
+		{stepBye, "sip bye answered"},
+		{stepByeOKToA, "sip bye answered"},
+	} {
+		for _, change := range hopChanges {
+			s := sipSteps()
+			hop := fmt.Sprintf("from %s to %s", s[tc.step].src, s[tc.step].dst)
+			change(&s[tc.step])
+			t.Run(fmt.Sprintf("%d %s to %s", tc.step, s[tc.step].src, s[tc.step].dst), func(t *testing.T) {
+				_, f := checkSIP(t, s)
+				if f["sip no stray message"] == nil {
+					t.Errorf("sip no stray message passed")
+				}
+				if tc.step == stepInvite && len(f) == len(sipCheckNames) {
+					// Without the INVITE, every check fails.
+					f = map[string]error{tc.check: f[tc.check]}
+				}
+				// otherInvite may report the same message; not under test here.
+				delete(f, "sip one invite transaction")
+				delete(f, "sip no stray message")
+				wantFailed(t, f, tc.check, hop)
+			})
+		}
+	}
+}
+
+func TestCheckSIPRetransmission(t *testing.T) {
+	// The same message again on the same hop.
+	for i := range sipSteps() {
+		if _, f := checkSIP(t, slices.Insert(sipSteps(), i+1, sipSteps()[i])); len(f) > 0 {
+			t.Errorf("step %d twice: failed %v", i, f)
+		}
+	}
+}
+
+func TestCheckSIPStray(t *testing.T) {
+	// A copy of a message off the call's hops, next to the original.
+	for i := range sipSteps() {
+		for _, change := range hopChanges {
+			c := sipSteps()[i]
+			change(&c)
+			hop := fmt.Sprintf("from %s to %s", c.src, c.dst)
+			t.Run(fmt.Sprintf("%d %s", i, hop), func(t *testing.T) {
+				_, f := checkSIP(t, slices.Insert(sipSteps(), i+1, c))
+				// otherInvite may report the same message; not under test here.
+				delete(f, "sip one invite transaction")
+				wantFailed(t, f, "sip no stray message", hop)
+			})
+		}
+	}
 }
