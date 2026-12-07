@@ -104,6 +104,17 @@ func TestPassCoverageVoid(t *testing.T) {
 		{"under half", 50, 24, 1, 1 << 40, "void", "observation-requirement/coverage"},
 		{"gap at G_max", 50, 25, 1, 25 * 800, "pass", ""},
 		{"gap over G_max", 50, 25, 1, 25*800 - 1, "void", "declared-limit/gap"},
+		// Coverage is in cells of 800 samples; 50% of 50 is 25 and
+		// of 51 is 25.5.
+		{"one over half of 50", 50, 26, 1, 1 << 40, "pass", ""},
+		{"one under half of 51", 51, 25, 1, 1 << 40, "void", "observation-requirement/coverage"},
+		{"one over half of 51", 51, 26, 1, 1 << 40, "pass", ""},
+		// G_max is 4000 samples (500 ms), the gap 5 cells of 800.
+		{"gap 4000 of 4000", 40, 35, 1, 4000, "pass", ""},
+		{"gap 4000 of 3999", 40, 35, 1, 3999, "void", "declared-limit/gap"},
+		{"gap 4000 of 4001", 40, 35, 1, 4001, "pass", ""},
+		{"gap 3200 of 4000", 40, 36, 1, 4000, "pass", ""},
+		{"gap 4800 of 4000", 40, 34, 1, 4000, "void", "declared-limit/gap"},
 		{"half together", 40, 20, 1, 800, "void", "declared-limit/gap"},
 		{"half spread", 40, 20, 2, 800, "pass", ""},
 		{"no cells", 4, 0, 1, 1 << 40, "void", "observation-requirement/coverage"},
