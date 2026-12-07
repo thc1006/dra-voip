@@ -36,8 +36,7 @@ import (
 // RelayUID is the user and group a relay runs as.
 const RelayUID = 10001
 
-// RequestTimeout bounds a request from its first byte to the end of its
-// reply. A connection has no deadline: the relay holds it.
+// RequestTimeout bounds a request, not a connection, which the relay holds.
 const RequestTimeout = 25 * time.Second
 
 var requestTimeout = RequestTimeout

@@ -25,8 +25,7 @@ import (
 	"time"
 )
 
-// Rank is a lock's place in the one order a path may take them: forward
-// only, possibly skipping some, never back (decision 21).
+// Rank orders the locks: a path takes them forward only (decision 21).
 type Rank int
 
 const (

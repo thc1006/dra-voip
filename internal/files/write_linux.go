@@ -32,8 +32,7 @@ import (
 
 var randText = rand.Text
 
-// CDITempPrefix starts the name of uid's temporary CDI spec, so that a
-// scan finds the UID of one left by a crash.
+// CDITempPrefix starts uid's temporary CDI spec name, for scans after a crash.
 func CDITempPrefix(uid string) string { return "dra.voip-claim-" + uid }
 
 // WriteFile replaces dir/final with data. It writes a temporary file

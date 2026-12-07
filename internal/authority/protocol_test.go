@@ -24,8 +24,7 @@ import (
 
 const testEpoch = "00112233445566778899aabbccddeeff"
 
-// fakeHandler answers every request with OK and the epoch it was given,
-// or testEpoch for AuthorizeStart.
+// fakeHandler answers OK, echoing the epoch or giving testEpoch.
 type fakeHandler struct{ ops []string }
 
 func (h *fakeHandler) AuthorizeStart(_ context.Context, _ Caller) Reply {

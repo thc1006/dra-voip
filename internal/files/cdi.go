@@ -14,8 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package files writes the files a granted claim gets: its CDI spec and
-// its config directory.
+// Package files writes a granted claim's CDI spec and config directory.
 package files
 
 import (
