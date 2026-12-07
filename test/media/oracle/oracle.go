@@ -44,6 +44,9 @@ type Params struct {
 	// capture and its jitter buffer.
 	Assumptions []string `json:"assumptions"`
 	Method2     Method2  `json:"method2"`
+	Batches     []Batch  `json:"batches"`
+	// Provenance covers the top-level keys; each batch has its own.
+	Provenance []Provenance `json:"provenance"`
 }
 
 // Tone is the test tones: one frequency per UA, played at Amplitude and at
