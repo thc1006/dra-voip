@@ -17,6 +17,8 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -97,13 +99,48 @@ func TestClusterSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"cp":       {"sudo crictl info", "sudo timeout 900 kubeadm init --config " + kubeadmDir + "/init.json"},
-		"worker-a": nil,
+		"cp":       {"sudo crictl info", "sudo timeout 900 kubeadm init --config " + kubeadmDir + "/init.json", "sudo cat -- /etc/kubernetes/pki/ca.crt"},
+		"worker-a": {"sudo crictl info", "sudo timeout 900 kubeadm join --config " + kubeadmDir + "/join.json"},
 		"ua-1":     nil,
 	}
 	for vm, w := range want {
 		if got := vmCmds(l, vm); strings.Join(got, ";") != strings.Join(w, ";") {
 			t.Errorf("on %s: %q", vm, got)
 		}
+	}
+	var join struct {
+		Discovery struct {
+			BootstrapToken struct {
+				Token        string   `json:"token"`
+				CACertHashes []string `json:"caCertHashes"`
+			} `json:"bootstrapToken"`
+		} `json:"discovery"`
+	}
+	if err := json.Unmarshal([]byte(l.tl.vmFS["worker-b"][kubeadmDir+"/join.json"]), &join); err != nil {
+		t.Fatal(err)
+	}
+	hash, _ := lab.CACertHash(testCA)
+	if b := join.Discovery.BootstrapToken; len(b.CACertHashes) != 1 || b.CACertHashes[0] != hash || b.Token == "" ||
+		!strings.Contains(l.tl.vmFS["cp"][kubeadmDir+"/init.json"], b.Token) {
+		t.Errorf("join %+v", b)
+	}
+}
+
+func TestClusterTokenNotLogged(t *testing.T) {
+	var log bytes.Buffer
+	var token string
+	l := newBuildHost(t)
+	l.e.Log = &log
+	l.tl.vm = func(vm, cmd string) ([]byte, error) {
+		if vm == "worker-b" && strings.Contains(cmd, "kubeadm join") {
+			token = strings.Split(strings.Split(l.tl.vmFS["cp"][kubeadmDir+"/init.json"], `"token": "`)[1], `"`)[0]
+			return nil, &lab.ExitError{Code: 1, Stderr: "bad token " + token}
+		}
+		return nil, nil
+	}
+	forUp(t, sshKeys, upPhase{"cluster", clusterPhase})
+	err := l.up()
+	if err == nil || token == "" || strings.Contains(err.Error(), token) || strings.Contains(log.String(), token) || !strings.Contains(err.Error(), "<token>") {
+		t.Errorf("up: %v; token %q", err, token)
 	}
 }

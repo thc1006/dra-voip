@@ -18,10 +18,17 @@ package labctl
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"encoding/xml"
 	"fmt"
 	"io/fs"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +36,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	labfiles "github.com/thc1006/dra-voip/hack/lab"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -427,6 +435,8 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return []byte("status: done\nextended_status: done\n"), nil, nil
 	case cmd == "sudo crictl info":
 		return []byte(criInfoJSON(true, true)), nil, nil
+	case cmd == "sudo cat -- /etc/kubernetes/pki/ca.crt":
+		return testCA, nil, nil
 	case a[0] == "sh" && strings.Contains(a[2], `mkdir -- "$1"`):
 		if _, ok := fsys[a[5]]; ok {
 			return exit(3)
@@ -486,3 +496,18 @@ func criInfoJSON(runtimeReady, systemd bool) string {
 	return fmt.Sprintf(`{"status": {"conditions": [{"type": "RuntimeReady", "status": %t}, {"type": "NetworkReady", "status": false}]},`+
 		`"config": {"containerd": {"runtimes": {"runc": {"options": {"SystemdCgroup": %t}}}}}}`, runtimeReady, systemd)
 }
+
+// testCA is the cluster CA of the fake cp.
+var testCA = func() []byte {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "kubernetes"},
+		NotBefore: testNow, NotAfter: testNow.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}()

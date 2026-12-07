@@ -40,7 +40,8 @@ const (
 )
 
 // cluster is a kubeadm bootstrap of the lab: e reaches the VMs, dir is
-// the build's directory and token the bootstrap token.
+// the build's directory and token the bootstrap token, kept out of every
+// message.
 type cluster struct {
 	e     Env
 	dir   string
@@ -48,7 +49,8 @@ type cluster struct {
 	cp    lab.VM
 }
 
-// Cluster bootstraps Kubernetes on the VMs of the pending lab build.
+// Cluster bootstraps Kubernetes on the VMs of the pending lab build:
+// kubeadm init on cp, join on the workers, flannel and CoreDNS.
 func Cluster(ctx context.Context, e Env) error {
 	s, err := LoadState(e.StateDir)
 	if err != nil {
@@ -76,7 +78,10 @@ func clusterIn(ctx context.Context, e Env, dir string) error {
 	if c.token, err = lab.NewBootstrapToken(rand.Reader); err != nil {
 		return err
 	}
-	return c.bootstrap(ctx)
+	if err := c.bootstrap(ctx); err != nil {
+		return errors.New(strings.ReplaceAll(err.Error(), c.token, "<token>"))
+	}
+	return nil
 }
 
 func (c *cluster) bootstrap(ctx context.Context) error {
@@ -89,6 +94,29 @@ func (c *cluster) bootstrap(ctx context.Context) error {
 	}
 	if _, err := c.on(ctx, c.cp, "sudo", "timeout", "900", "kubeadm", "init", "--config", kubeadmDir+"/init.json"); err != nil {
 		return err
+	}
+	ca, err := c.on(ctx, c.cp, "sudo", "cat", "--", "/etc/kubernetes/pki/ca.crt")
+	if err != nil {
+		return err
+	}
+	hash, err := lab.CACertHash(ca)
+	if err != nil {
+		return err
+	}
+	for _, vm := range c.e.Lab.VMs {
+		if vm.Role != lab.RoleWorker {
+			continue
+		}
+		join, err := lab.KubeadmJoin(c.e.Lab, vm, c.token, hash)
+		if err != nil {
+			return err
+		}
+		if err := c.push(ctx, vm, "join.json", join); err != nil {
+			return err
+		}
+		if _, err := c.on(ctx, vm, "sudo", "timeout", "900", "kubeadm", "join", "--config", kubeadmDir+"/join.json"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
