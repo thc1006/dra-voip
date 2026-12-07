@@ -17,6 +17,8 @@ limitations under the License.
 package clock
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -114,4 +116,64 @@ func Converged(t Tracking, p ConvergeParams) (bool, string) {
 		return false, fmt.Sprintf("system time %g s, beyond %g", t.SystemTime, p.MaxSystemTime)
 	}
 	return true, ""
+}
+
+// Sample is one read of a VM's chronyc -c tracking.
+type Sample struct {
+	At   time.Time // when the read started
+	Line string
+	Err  string // set when the read failed
+}
+
+// Convergence records a wait for a VM's chrony to converge.
+type Convergence struct {
+	From, To time.Time
+	Samples  []Sample
+	// Last is the last tracking read without an error.
+	Last      Tracking
+	Converged bool
+}
+
+// WaitConverged reads tracking every p.Interval from now() until it converges
+// or p.MaxWait has passed. Each read gets p.Interval; a read that fails or
+// runs out of time counts as not converged. Running out of time is not an
+// error; a canceled ctx is. To is the start of the read that converged, or when
+// the wait gave up, so To-From is at most MaxWait in the first case and more
+// than MaxWait-Interval in the second. read must return when its context ends;
+// a hung read then delays giving up by at most one Interval.
+func WaitConverged(ctx context.Context, read func(context.Context) (Tracking, error), p ConvergeParams, now func() time.Time, sleep func(context.Context, time.Duration) error) (Convergence, error) {
+	if p.Interval <= 0 {
+		return Convergence{}, errors.New("convergence interval must be positive")
+	}
+	c := Convergence{From: now()}
+	deadline := c.From.Add(p.MaxWait)
+	for at := c.From; !at.After(deadline); at = now() {
+		rctx, cancel := context.WithTimeout(ctx, p.Interval)
+		t, err := read(rctx)
+		cancel()
+		if cerr := ctx.Err(); cerr != nil {
+			return c, cerr
+		}
+		s := Sample{At: at}
+		if err != nil {
+			s.Err = err.Error()
+		} else {
+			s.Line, c.Last = t.Line, t
+			c.Converged, _ = Converged(t, p)
+		}
+		c.Samples = append(c.Samples, s)
+		if c.Converged {
+			c.To = at
+			return c, nil
+		}
+		next := at.Add(p.Interval)
+		if next.After(deadline) {
+			break
+		}
+		if err := sleep(ctx, next.Sub(now())); err != nil {
+			return c, err
+		}
+	}
+	c.To = now()
+	return c, nil
 }

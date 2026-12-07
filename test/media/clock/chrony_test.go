@@ -17,9 +17,12 @@ limitations under the License.
 package clock_test
 
 import (
+	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
 )
@@ -92,6 +95,154 @@ func TestConverged(t *testing.T) {
 		ok, why := clock.Converged(tr, clock.DefaultConvergeParams())
 		if ok != (c.why == "") || why != c.why {
 			t.Errorf("%s: got %v, %q, want %q", c.name, ok, why, c.why)
+		}
+	}
+}
+
+// fakeClock moves only when slept on or when a read takes time.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time { return c.t }
+
+func (c *fakeClock) sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.t = c.t.Add(max(d, 0))
+	return nil
+}
+
+// reader's read n (from 1) takes took and converges from read good on, or
+// fails while n <= fail.
+func (c *fakeClock) reader(t *testing.T, good, fail int, took time.Duration) func(context.Context) (clock.Tracking, error) {
+	n := 0
+	return func(context.Context) (clock.Tracking, error) {
+		n++
+		c.t = c.t.Add(took)
+		if n <= fail {
+			return clock.Tracking{}, errors.New("506 Cannot talk to daemon")
+		}
+		tr, err := clock.ParseTracking(tracking)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n < good {
+			tr.Skew = 3
+		}
+		return tr, nil
+	}
+}
+
+func TestWaitConverged(t *testing.T) {
+	p := clock.DefaultConvergeParams()
+	for _, c := range []struct {
+		name            string
+		good, fail      int
+		took            time.Duration
+		converged       bool
+		to              time.Duration
+		samples, failed int
+	}{
+		{"14th read", 14, 0, 0, true, 130 * time.Second, 14, 0},
+		{"never", 1 << 30, 0, 0, false, 900 * time.Second, 91, 0},
+		{"after two failures", 0, 2, 0, true, 20 * time.Second, 3, 2},
+		{"slow reads, last chance", 91, 0, 5 * time.Second, true, 900 * time.Second, 91, 0},
+		{"stuck read", 1 << 30, 0, 1000 * time.Second, false, 1000 * time.Second, 1, 0},
+	} {
+		fc := &fakeClock{t: time.Unix(1796400000, 0)}
+		from := fc.t
+		got, err := clock.WaitConverged(t.Context(), fc.reader(t, c.good, c.fail, c.took), p, fc.now, fc.sleep)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got.Converged != c.converged || !got.From.Equal(from) || got.To.Sub(from) != c.to || len(got.Samples) != c.samples {
+			t.Errorf("%s: got converged %v, from %v, to %v later, %d samples", c.name, got.Converged, got.From, got.To.Sub(from), len(got.Samples))
+			continue
+		}
+		for i, s := range got.Samples {
+			if want := from.Add(time.Duration(i) * p.Interval); !s.At.Equal(want) || (s.Err != "") != (i < c.failed) || (s.Line == "") != (i < c.failed) {
+				t.Errorf("%s: sample %d is %+v, want at %v", c.name, i, s, want)
+			}
+		}
+		if ok, why := clock.Converged(got.Last, p); ok != got.Converged {
+			t.Errorf("%s: last %+v gives %v, %q", c.name, got.Last, ok, why)
+		}
+	}
+}
+
+func TestWaitConvergedCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	fc := &fakeClock{t: time.Unix(1796400000, 0)}
+	read := fc.reader(t, 1<<30, 0, 0)
+	n := 0
+	cancelThird := func(ctx context.Context) (clock.Tracking, error) {
+		if n++; n == 3 {
+			cancel()
+		}
+		return read(ctx)
+	}
+	got, err := clock.WaitConverged(ctx, cancelThird, clock.DefaultConvergeParams(), fc.now, fc.sleep)
+	if !errors.Is(err, context.Canceled) || len(got.Samples) != 2 {
+		t.Errorf("got %v and %d samples, want context.Canceled after 2", err, len(got.Samples))
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	reads := 0
+	count := func(ctx context.Context) (clock.Tracking, error) { reads++; return read(ctx) }
+	cancelSleep := func(ctx context.Context, d time.Duration) error { cancel(); return fc.sleep(ctx, d) }
+	if _, err := clock.WaitConverged(ctx, count, clock.DefaultConvergeParams(), fc.now, cancelSleep); !errors.Is(err, context.Canceled) || reads != 1 {
+		t.Errorf("got %v after %d reads, want context.Canceled after 1", err, reads)
+	}
+
+	p := clock.DefaultConvergeParams()
+	p.Interval = 0
+	if _, err := clock.WaitConverged(t.Context(), read, p, fc.now, fc.sleep); err == nil {
+		t.Error("no error for a zero interval")
+	}
+}
+
+func TestWaitConvergedLast(t *testing.T) {
+	fc := &fakeClock{t: time.Unix(1796400000, 0)}
+	read := fc.reader(t, 1<<30, 0, 0)
+	n := 0
+	failLater := func(ctx context.Context) (clock.Tracking, error) {
+		if n++; n > 1 {
+			return clock.Tracking{}, errors.New("506 Cannot talk to daemon")
+		}
+		return read(ctx)
+	}
+	got, err := clock.WaitConverged(t.Context(), failLater, clock.DefaultConvergeParams(), fc.now, fc.sleep)
+	if err != nil || got.Converged || len(got.Samples) != 91 || got.Last.Skew != 3 || got.Last.Line != tracking {
+		t.Errorf("got %v, converged %v, %d samples, last %+v", err, got.Converged, len(got.Samples), got.Last)
+	}
+}
+
+// A read that returns when its context ends delays giving up by at most one
+// Interval.
+func TestWaitConvergedHungRead(t *testing.T) {
+	p := clock.DefaultConvergeParams()
+	p.Interval, p.MaxWait = 100*time.Millisecond, 300*time.Millisecond
+	hang := func(ctx context.Context) (clock.Tracking, error) {
+		<-ctx.Done()
+		return clock.Tracking{}, ctx.Err()
+	}
+	sleep := func(ctx context.Context, d time.Duration) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+			return nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	got, err := clock.WaitConverged(ctx, hang, p, time.Now, sleep)
+	if err != nil || got.Converged || len(got.Samples) < 3 || got.To.Sub(got.From) > p.MaxWait+p.Interval+500*time.Millisecond {
+		t.Fatalf("got %v, converged %v, %d samples, waited %v", err, got.Converged, len(got.Samples), got.To.Sub(got.From))
+	}
+	for i, s := range got.Samples {
+		if s.Err == "" {
+			t.Errorf("sample %d of a hung read has no error", i)
 		}
 	}
 }
