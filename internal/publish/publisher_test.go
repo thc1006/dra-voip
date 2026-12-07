@@ -74,6 +74,13 @@ func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 	if !started[0].stopped || started[1].stopped || len(started[0].published) != 2 || len(started[1].published) != 1 {
 		t.Errorf("first plugin %+v, second %+v", started[0], started[1])
 	}
+	fail = true
+	if err := p.Publish(t.Context(), "uid-3", entries); err == nil {
+		t.Fatal("published for uid-3 without a plugin")
+	}
+	if got := readyz(p); !started[1].stopped || got != http.StatusServiceUnavailable {
+		t.Errorf("uid-2's plugin stopped %v, uid-3's failed to start: /readyz %d, want 503", started[1].stopped, got)
+	}
 }
 
 func TestReadyzAfterFirstPublish(t *testing.T) {

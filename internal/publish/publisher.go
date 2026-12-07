@@ -69,6 +69,7 @@ func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry)
 	if p.plugin != nil && p.uid != uid {
 		p.plugin.Stop()
 		p.plugin = nil
+		p.published.Store(false)
 	}
 	if p.plugin == nil {
 		plugin, err := p.start(p.ctx, uid)
@@ -84,8 +85,8 @@ func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry)
 	return nil
 }
 
-// Readyz answers /readyz: 200 once a Publish went through, 503 before
-// and after the node process's ctx ends, which stops the plugin.
+// Readyz answers /readyz: 200 once the running plugin has published, 503
+// before and once the node process's ctx ends, which stops the plugin.
 func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
 	if p.ctx.Err() != nil {
 		http.Error(w, "plugin stopped", http.StatusServiceUnavailable)
