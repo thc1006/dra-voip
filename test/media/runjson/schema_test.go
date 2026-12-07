@@ -18,7 +18,9 @@ package runjson
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"reflect"
@@ -45,8 +47,28 @@ func TestSchemaIsJSON(t *testing.T) {
 	if s["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
 		t.Errorf("$schema = %v", s["$schema"])
 	}
-	if id, _ := s["$id"].(string); !strings.Contains(id, "run-v1") {
-		t.Errorf("$id = %v", s["$id"])
+	name := fmt.Sprintf("run-v%d.schema.json", SchemaVersion)
+	if id := "https://github.com/thc1006/dra-voip/test/media/runjson/" + name; s["$id"] != id {
+		t.Errorf("$id = %v, want %s", s["$id"], id)
+	}
+	if !bytes.Equal(readFile(t, name), Schema()) {
+		t.Errorf("Schema is not %s", name)
+	}
+}
+
+// schemaSHA256 holds the SHA-256 of the schema of each version. Version 1
+// is not frozen yet: until the first writer, as the package comment
+// defines it, is merged, it may change in place and its hash with it. The
+// pull request that adds that writer replaces this sentence with "Version
+// 1 is frozen". After that, a change to the schema bumps SchemaVersion and
+// adds a hash here.
+var schemaSHA256 = map[int]string{
+	1: "e00625d6c6fd06b39500cef445ccebf65b383bf2d2c863d00ebdf253ddef98a5",
+}
+
+func TestSchemaPinned(t *testing.T) {
+	if got := fmt.Sprintf("%x", sha256.Sum256(Schema())); got != schemaSHA256[SchemaVersion] {
+		t.Errorf("the schema of version %d has SHA-256 %s, not %s", SchemaVersion, got, schemaSHA256[SchemaVersion])
 	}
 }
 
