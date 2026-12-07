@@ -55,7 +55,9 @@ type fakeHost struct {
 	// appArmor maps the files of /etc/apparmor.d/libvirt to their text;
 	// qemu maps paths under /etc/libvirt/qemu to f and the text, d or l.
 	appArmor, qemu map[string]string
-	profiles       string
+	// runNetwork are the entries of /run/libvirt/network.
+	runNetwork []string
+	profiles   string
 	// files are lab.ImageDir and what is under it; lstatErr fails Lstat.
 	files    map[string]fakeFile
 	lstatErr map[string]error
@@ -217,6 +219,12 @@ func (h *fakeHost) exec(_ context.Context, argv []string, _ []byte) ([]byte, []b
 // etc answers what the operator reads under /etc without root.
 func (h *fakeHost) etc(key string) (string, bool) {
 	switch key {
+	case "ls -1A -- /run/libvirt/network":
+		var b strings.Builder
+		for _, n := range h.runNetwork {
+			b.WriteString(n + "\n")
+		}
+		return b.String(), true
 	case "ls -1A -- /etc/apparmor.d/libvirt":
 		var b strings.Builder
 		for _, n := range slices.Sorted(maps.Keys(h.appArmor)) {
@@ -362,5 +370,5 @@ var readOnly = []string{
 	virshKey("list "), virshKey("domuuid "), virshKey("domstate "), virshKey("dumpxml "),
 	virshKey("net-list "), virshKey("net-dumpxml "), sudoKey("nft list tables"), sudoKey("nft -s list "),
 	sudoKey("ls -1A -- "), sudoKey("iptables-save"), sudoKey("ip6tables-save"), sudoKey("sha256sum -- "), sudoKey("cat -- "),
-	"ls -1A -- /etc/", "sha256sum -- /etc/", "find /etc/libvirt/qemu ",
+	"ls -1A -- /etc/", "ls -1A -- /run/libvirt/network", "sha256sum -- /etc/", "find /etc/libvirt/qemu ",
 }

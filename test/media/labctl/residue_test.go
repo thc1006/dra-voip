@@ -266,3 +266,33 @@ func TestResidueNeverWritesEtc(t *testing.T) {
 		}
 	}
 }
+
+// TestResidueNotesLibvirtRunState checks the entries libvirt leaves in
+// /run/libvirt/network after the lab networks are gone: noted for lab
+// networks, never judged, and nothing for other networks.
+func TestResidueNotesLibvirtRunState(t *testing.T) {
+	h := cleanHost(t)
+	h.runNetwork = []string{"default", "default.pid", "dravoip-lab-media", "dravoip-lab-mgmt", "dravoip-lab-mgmt.pid",
+		"dravoip-lab-mgmt.xml", "dravoip-other-mgmt.pid", "dravoip-lab-mgmtx"}
+	r, err := GatherResidue(t.Context(), h.env(), Baseline{NoBuild: true})
+	if err != nil || len(r.Violations) != 0 {
+		t.Fatalf("%q %v", r.Violations, err)
+	}
+	var got []string
+	for _, n := range r.Notes {
+		if strings.Contains(n, libvirtRunDir+"/") {
+			got = append(got, strings.Fields(n)[0])
+		}
+	}
+	want := []string{libvirtRunDir + "/dravoip-lab-media", libvirtRunDir + "/dravoip-lab-mgmt", libvirtRunDir + "/dravoip-lab-mgmt.pid",
+		libvirtRunDir + "/dravoip-lab-mgmt.xml"}
+	if !slices.Equal(got, want) {
+		t.Errorf("noted %q, want %q", got, want)
+	}
+	h = cleanHost(t)
+	h.fail["ls -1A -- "+libvirtRunDir] = &lab.ExitError{Code: 2, Stderr: "ls: cannot access"}
+	r, err = GatherResidue(t.Context(), h.env(), Baseline{NoBuild: true})
+	if err != nil || len(r.Violations) != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "are not known") }) {
+		t.Errorf("a failed listing: %q, notes %q, %v", r.Violations, r.Notes, err)
+	}
+}

@@ -63,6 +63,7 @@ func GatherResidue(ctx context.Context, e Env, base Baseline) (lab.Residue, erro
 	er := lab.CheckEtcResidue(etc)
 	r.Violations = append(r.Violations, er.Violations...)
 	r.Notes = append(r.Notes, er.Notes...)
+	r.Notes = append(r.Notes, runNotes(ctx, e)...)
 	if base.NoBuild {
 		r.Notes = append(r.Notes, "no lab build to compare with, so only lab names were judged")
 	} else {
@@ -285,4 +286,31 @@ func writeFirstAppArmor(stateDir string, first map[string]string) error {
 		return err
 	}
 	return writeFile(firstAppArmorPath(stateDir), append(b, '\n'))
+}
+
+// libvirtRunDir is where libvirt keeps the run state of its networks.
+// libvirt 11.3.0 leaves an entry per network there, and the dnsmasq pid
+// file of a network with addresses, after net-destroy and net-undefine,
+// and does not remove them later either. They are libvirt's, like the
+// libvirt_network tables, so teardown leaves them and the check only
+// notes those of lab networks.
+const libvirtRunDir = "/run/libvirt/network"
+
+// runNotes lists libvirtRunDir, readable to all, and notes each entry of a
+// lab network: the network's own, <name>.pid and <name>.xml.
+func runNotes(ctx context.Context, e Env) []string {
+	out, _, err := e.Exec(ctx, []string{"ls", "-1A", "--", libvirtRunDir}, nil)
+	if err != nil {
+		return []string{fmt.Sprintf("ls %s failed, so its lab network entries are not known: %v", libvirtRunDir, err)}
+	}
+	var notes []string
+	for l := range strings.Lines(string(out)) {
+		entry := strings.TrimSuffix(l, "\n")
+		for _, n := range e.Lab.Networks() {
+			if entry == n.Name || entry == n.Name+".pid" || entry == n.Name+".xml" {
+				notes = append(notes, fmt.Sprintf("%s/%s of lab network %s is libvirt's run state, left as libvirt keeps it", libvirtRunDir, entry, n.Name))
+			}
+		}
+	}
+	return notes
 }
