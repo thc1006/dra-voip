@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,89 @@ func TestParseDomainEventsRefuses(t *testing.T) {
 		if l, err := ParseDomainEvents(strings.NewReader(in), ua2, MonitorURI); err == nil {
 			t.Errorf("%s: parsed %+v", name, l)
 		}
+	}
+}
+
+func mark(ts string) string {
+	return ev(ts, "'metadata-change' for domain '"+ua2+"': type element, uri "+MonitorURI)
+}
+
+func endMark(ts string) string {
+	return ev(ts, "'metadata-change' for domain '"+ua2+"': type element, uri "+MonitorURI+"/end")
+}
+
+func trailer(n int) string {
+	return "event loop interrupted\nevents received: " + strconv.Itoa(n) + "\n"
+}
+
+func TestEventLogOutcomes(t *testing.T) {
+	pause := ev("05.000", "'lifecycle' for domain '"+ua2+"': Suspended Paused") +
+		ev("06.000", "'lifecycle' for domain '"+ua2+"': Resumed Unpaused")
+	for _, tc := range []struct {
+		name     string
+		in       string
+		markers  int
+		relevant int
+		covered  string // "" when Covered passes, else part of its error
+	}{
+		{"quiet, one start mark", mark("01.000") + endMark("09.000") + trailer(2), 2, 0, ""},
+		{"quiet, two start marks", mark("01.000") + mark("01.250") + endMark("09.000") + trailer(3), 3, 0, ""},
+		{"quiet, three start marks", mark("01.000") + mark("01.250") + mark("01.500") + endMark("09.000") + trailer(4), 4, 0, ""},
+		{"paused and resumed", mark("01.000") + pause + endMark("09.000") + trailer(4), 2, 2, ""},
+		{"two start marks, end lost", mark("01.000") + mark("01.250") + trailer(2), 2, 0, "end"},
+		{"events after the end mark", mark("01.000") + endMark("08.000") + pause + trailer(4), 2, 2, "end"},
+		{"end mark twice", mark("01.000") + endMark("08.000") + endMark("09.000") + trailer(3), 3, 0, "end"},
+		{"end mark first", endMark("01.000") + endMark("09.000") + trailer(2), 2, 0, "before"},
+		{"no closing lines", mark("01.000") + endMark("09.000"), 2, 0, "closing"},
+		{"closed with nothing", trailer(0), 0, 0, "no mark"},
+		{"one mark only", mark("01.000") + trailer(1), 1, 0, "end"},
+		{"lost after two marks", mark("01.000") + mark("01.250") + pause + trailer(4), 2, 2, "end"},
+		{"empty", "", 0, 0, "closing"},
+		{"lost before the end mark", mark("01.000") + pause + trailer(3), 1, 2, "end"},
+		{"events before the first mark", pause + endMark("09.000") + trailer(3), 1, 2, "before"},
+		{"timed out", mark("01.000") + endMark("09.000") + "event loop timed out\nevents received: 2\n", 2, 0, "timed out"},
+	} {
+		l, err := ParseDomainEvents(strings.NewReader(tc.in), ua2, MonitorURI)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		err = l.Covered()
+		if l.Markers != tc.markers || ClockRelevant(l.Events) != tc.relevant ||
+			(tc.covered == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.covered) {
+			t.Errorf("%s: %d marks, %d relevant, Covered %v; want %d, %d, %q", tc.name, l.Markers, ClockRelevant(l.Events), err, tc.markers, tc.relevant, tc.covered)
+		}
+	}
+}
+
+func TestEventLogTrailer(t *testing.T) {
+	l, err := ParseDomainEvents(strings.NewReader(mark("01.000")+ev("02.000", "'rtc-change' for domain '"+ua2+"': 1")+endMark("09.000")+trailer(3)), ua2, MonitorURI)
+	if err != nil || !l.FirstIsMarker || !l.LastIsMarker || !l.Interrupted || !l.HasTrailer || l.Received != 3 || len(l.Events) != 1 {
+		t.Errorf("ParseDomainEvents = %+v, %v", l, err)
+	}
+	other := ev("01.000", "'metadata-change' for domain '"+ua2+"': type element, uri https://example.com/other")
+	if l, err := ParseDomainEvents(strings.NewReader(other+trailer(1)), ua2, MonitorURI); err != nil || l.Markers != 0 || len(l.Events) != 1 {
+		t.Errorf("metadata of another namespace: %+v, %v; want an event, not a mark", l, err)
+	}
+	for name, in := range map[string]string{
+		"tab line after a mark": ev("01.000", "'tunable' for domain '"+ua2+"':") + mark("02.000") + "\tx: 1\n" + trailer(2),
+		"count too high":        mark("01.000") + endMark("09.000") + trailer(3),
+		"count too low":         mark("01.000") + endMark("09.000") + trailer(1),
+		"event after the end":   mark("01.000") + trailer(1) + endMark("09.000"),
+		"count with no loop":    mark("01.000") + "events received: 1\n",
+		"loop line twice":       mark("01.000") + "event loop interrupted\n" + trailer(1),
+		"count twice":           mark("01.000") + trailer(1) + "events received: 1\n",
+		"event inside closing":  mark("01.000") + "event loop interrupted\n" + endMark("09.000") + "events received: 2\n",
+		"bad count":             mark("01.000") + "event loop interrupted\nevents received: one\n",
+	} {
+		if l, err := ParseDomainEvents(strings.NewReader(in), ua2, MonitorURI); err == nil {
+			t.Errorf("%s: parsed %+v", name, l)
+		}
+	}
+	// Cut after the loop line: parsed, but it proves nothing.
+	l, err = ParseDomainEvents(strings.NewReader(mark("01.000")+"event loop interrupted\n"), ua2, MonitorURI)
+	if err != nil || l.Covered() == nil {
+		t.Errorf("cut after the loop line: %+v, %v; want it parsed and not covered", l, err)
 	}
 }
 

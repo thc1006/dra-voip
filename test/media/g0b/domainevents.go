@@ -17,9 +17,11 @@ limitations under the License.
 package g0b
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,14 +44,27 @@ type DomainEvent struct {
 	Domain, Event, Kind, Detail string
 }
 
-// EventLog is a parsed virsh event record of one lab domain.
+// EventLog is a parsed virsh event record of one lab domain. The run's
+// marks are metadata-change events: start marks in markerURI, the end mark
+// in markerURI/end, as virsh prints only a mark's namespace. They are
+// counted in Markers, the end marks also in EndMarks, and left out of
+// Events. FirstIsMarker tells whether the first event line is a start
+// mark, LastIsMarker whether the last is the end mark. virsh closes the
+// record with a loop line, Interrupted when SIGINT ended it, and the
+// count of event lines, Received with HasTrailer.
 type EventLog struct {
-	Events []DomainEvent
+	Events                      []DomainEvent
+	Markers, EndMarks           int
+	FirstIsMarker, LastIsMarker bool
+	Interrupted                 bool
+	Received                    int
+	HasTrailer                  bool
 }
 
 // ParseDomainEvents parses the record virsh event --loop --timestamp wrote
 // for domain under LC_ALL=C. Any line it does not know, an event of another
-// domain and a record cut in a line are errors, never skipped.
+// domain, a record cut in a line, a line after the closing count and a
+// count other than the number of event lines are errors, never skipped.
 func ParseDomainEvents(r io.Reader, domain, markerURI string) (EventLog, error) {
 	b, err := io.ReadAll(r)
 	if err != nil {
@@ -60,20 +75,82 @@ func ParseDomainEvents(r io.Reader, domain, markerURI string) (EventLog, error) 
 	if last := lines[len(lines)-1]; last != "" {
 		return EventLog{}, fmt.Errorf("event record of %s ends in a part line %q", domain, last)
 	}
+	n, loopEnded := 0, false
+	end := markerURI + "/end"
 	var prev *DomainEvent // the event the line before belongs to
 	for i, line := range lines[:len(lines)-1] {
 		if prev != nil && continues(prev.Kind, line) {
 			prev.Detail += "\n" + line
 			continue
 		}
-		e, err := parseEvent(line, domain)
-		if err != nil {
+		prev = nil
+		fail := func(err error) (EventLog, error) {
 			return EventLog{}, fmt.Errorf("event record of %s, line %d: %w", domain, i+1, err)
 		}
-		l.Events = append(l.Events, e)
-		prev = &l.Events[len(l.Events)-1]
+		count, isCount := strings.CutPrefix(line, "events received: ")
+		switch {
+		case l.HasTrailer:
+			return fail(fmt.Errorf("%q after the closing count", line))
+		case line == "event loop interrupted", line == "event loop timed out":
+			if loopEnded {
+				return fail(errors.New("a second loop line"))
+			}
+			loopEnded, l.Interrupted = true, line == "event loop interrupted"
+		case isCount:
+			var err error
+			if l.Received, err = strconv.Atoi(count); err != nil || !loopEnded {
+				return fail(fmt.Errorf("bad closing count %q", line))
+			}
+			l.HasTrailer = true
+		case loopEnded:
+			return fail(fmt.Errorf("%q after the loop ended", line))
+		default:
+			e, err := parseEvent(line, domain)
+			if err != nil {
+				return fail(err)
+			}
+			mark := e.Kind == "metadata-change" && e.Detail == "type element, uri "+markerURI
+			endMark := e.Kind == "metadata-change" && e.Detail == "type element, uri "+end
+			if n == 0 {
+				l.FirstIsMarker = mark
+			}
+			n, l.LastIsMarker = n+1, endMark
+			switch {
+			case endMark:
+				l.Markers++
+				l.EndMarks++
+			case mark:
+				l.Markers++
+			default:
+				l.Events = append(l.Events, e)
+				prev = &l.Events[len(l.Events)-1]
+			}
+		}
+	}
+	if l.HasTrailer && l.Received != n {
+		return EventLog{}, fmt.Errorf("event record of %s: virsh counted %d events, the record has %d", domain, l.Received, n)
 	}
 	return l, nil
+}
+
+// Covered fails unless the record proves the subscription over the whole
+// run: closed by an interrupt, with a start mark first and the one end
+// mark last. An empty record, or one that lost its end, says nothing of
+// the events.
+func (l EventLog) Covered() error {
+	switch {
+	case !l.HasTrailer:
+		return errors.New("no closing lines: virsh ended early or the record was lost")
+	case !l.Interrupted:
+		return errors.New("the event loop timed out instead of being interrupted")
+	case l.Markers == 0:
+		return errors.New("no mark: the subscription is not proven")
+	case !l.FirstIsMarker:
+		return errors.New("events came before the first mark")
+	case !l.LastIsMarker || l.EndMarks != 1:
+		return errors.New("the record does not end with the one end mark")
+	}
+	return nil
 }
 
 // followLines are the starts of the further lines libvirt v11.3.0's virsh
