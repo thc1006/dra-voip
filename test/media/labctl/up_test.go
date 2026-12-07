@@ -32,15 +32,18 @@ import (
 	"time"
 )
 
-// forUp sets the commit and build ID up uses and the phases it runs.
+// forUp sets the commit and build ID up uses and the phases it runs:
+// with none given, those before checks, which only reads and which the
+// build host fake does not answer.
 func forUp(t *testing.T, phases ...upPhase) {
 	t.Helper()
 	oldCommit, oldID, oldPhases := commit, newBuildID, upPhases
 	commit = testCommit
 	newBuildID = func(time.Time) (string, error) { return testBuild, nil }
-	if phases != nil {
-		upPhases = phases
+	if phases == nil {
+		phases = upPhases[:len(upPhases)-1]
 	}
+	upPhases = phases
 	t.Cleanup(func() { commit, newBuildID, upPhases = oldCommit, oldID, oldPhases })
 }
 

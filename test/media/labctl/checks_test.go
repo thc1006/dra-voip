@@ -343,3 +343,31 @@ func TestChecksKeyExpiryWarns(t *testing.T) {
 		t.Errorf("key expiry %v", rec.KeyExpiry)
 	}
 }
+
+func TestUpChecksPhase(t *testing.T) {
+	var names []string
+	for _, p := range upPhases {
+		names = append(names, p.name)
+	}
+	if want := lab.UpPhases(); !slices.Equal(names, want[1:len(want)-1]) {
+		t.Fatalf("up phases %q, want %q but prereq and snapshot", names, want)
+	}
+	h := newVMHost(t)
+	rec := h.builtLab()
+	u := &upRun{e: h.checksEnv(), rec: *rec}
+	if err := upPhases[len(upPhases)-1].run(t.Context(), u); err != nil {
+		t.Fatalf("checks: %v; failed %q", err, failed(u.rec.Checks))
+	}
+	// A G0b run reads each VM's baseline from the build record.
+	if len(u.rec.VMs) != 5 || u.rec.VMs[3].Boot.Release == "" || u.rec.VMs[3].Clocksource != "kvm-clock" {
+		t.Errorf("VMs %+v", u.rec.VMs)
+	}
+	// A failed check fails the phase, so up does not make the build current.
+	h = newVMHost(t)
+	rec = h.builtLab()
+	h.vmFiles["worker-a "+clocksourcePath] = "hpet\n"
+	u = &upRun{e: h.checksEnv(), rec: *rec}
+	if err := upPhases[len(upPhases)-1].run(t.Context(), u); err == nil {
+		t.Error("checks with worker-a on hpet: no error")
+	}
+}

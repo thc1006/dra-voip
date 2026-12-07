@@ -71,6 +71,7 @@ var upPhases = []upPhase{
 	{"first-boot", firstBoot},
 	{"cluster", clusterPhase},
 	{"images", imagesPhase},
+	{"checks", func(ctx context.Context, u *upRun) error { return Checks(ctx, u.e, &u.rec) }},
 }
 
 // upRun is one lab build under way.
