@@ -187,8 +187,10 @@ type Events struct {
 	FaultInjections int `json:"faultInjections"`
 }
 
-// NGRequest is an NG request Kamailio sent, as captured. Bytes counts
-// the cookie and the bencoded body.
+// NGRequest is an NG request Kamailio sent to a relay, pings included, as
+// captured. At is the capture time of its datagram or, for a fragmented
+// one, of the fragment that completed it; Bytes counts the cookie, the
+// space and the bencoded dictionary.
 type NGRequest struct {
 	At      time.Time `json:"at"`
 	Relay   string    `json:"relay"`
