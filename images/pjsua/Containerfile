@@ -122,7 +122,8 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
 # does nothing fails the build.
 # wavpoll must be static, and its record of a file that appears and grows
 # must start at -1, never shrink, end at the final size and hold reads about
-# 5 ms apart.
+# 5 ms apart. The last append comes while wavpoll is stopped, so only a read
+# after SIGTERM can see the final size.
 COPY wav_flush_check.c wavpoll.c /src/
 RUN set -eu; \
     cc -O2 -static -Wall -Wextra -Werror -o /src/wavpoll /src/wavpoll.c; \
@@ -131,9 +132,11 @@ RUN set -eu; \
     d=/dev/shm/wavpoll; mkdir "$d"; \
     /src/wavpoll "$d/f" "$d/out" & p=$!; \
     sleep 0.1; : >"$d/f"; \
-    for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
-    sleep 0.1; \
-    kill -TERM "$p" || { echo "wavpoll exited before SIGTERM" >&2; exit 1; }; \
+    for i in 1 2 3 4 5 6 7 8 9; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
+    sleep 0.02; \
+    kill -STOP "$p" || { echo "wavpoll exited before SIGTERM" >&2; exit 1; }; \
+    head -c 3840 /dev/zero >>"$d/f"; \
+    kill -TERM "$p"; kill -CONT "$p"; \
     wait "$p"; \
     awk 'NF != 3 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^-?[0-9]+$/ { \
            bad = "line " NR " is not START END SIZE"; exit }; \

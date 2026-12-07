@@ -94,9 +94,9 @@ while true; do
 done
 trap - TERM
 
-# Stopped after pjsua, so the record holds the close's flush, and killed
-# after 5 s, so a stuck wavpoll cannot hold up the copy. A bare wait would
-# end the wrapper under errexit before the copy.
+# Stopped after pjsua, so wavpoll's read after SIGTERM sees the close's
+# flush, and killed after 5 s, so a stuck wavpoll cannot hold up the copy. A
+# bare wait would end the wrapper under errexit before the copy.
 kill -TERM "$wpid" 2>/dev/null || true
 (
   sleep 5
