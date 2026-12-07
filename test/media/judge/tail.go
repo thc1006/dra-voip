@@ -16,10 +16,14 @@ limitations under the License.
 
 package judge
 
+import "github.com/thc1006/dra-voip/test/media/anchors"
+
 const (
 	msNs    = 1_000_000
 	frameNs = 125_000 // one frame at 8 kHz
 	earlyNs = msNs    // a callback may run up to 1 ms before its schedule
+	// callbackFrames is what the bridge hands the recorder per 20 ms tick.
+	callbackFrames = 160
 )
 
 // Media is the pjmedia timing, in ms, that tail bounds are built from.
@@ -45,9 +49,11 @@ func (c Clocks) epsilon() int64 {
 // LastPacket is a direction's last RTP before an injection: its arrival
 // at the receiving capture point, ns on the main time line, and the frame
 // of its first sample in the recording. Lo and Hi bound that frame and are
-// equal unless it is bracketed.
+// equal unless it is bracketed. Placed is false if it is neither placed
+// nor bracketed.
 type LastPacket struct {
 	Arrival int64
+	Placed  bool
 	Lo, Hi  int64
 }
 
@@ -68,4 +74,42 @@ func framesUp(ns int64) int64 {
 func MeasuredTail(p LastPacket, eMax, dDir int64, m Media, c Clocks) int64 {
 	ns := eMax - p.Arrival + dDir + int64(m.PLCMaxMs+m.BridgePtimeMs)*msNs + earlyNs + 2*c.epsilon()
 	return p.Hi + framesUp(ns)
+}
+
+// Tail is where a direction's negative window starts.
+type Tail struct {
+	Frame int64
+	// Derived is set when the jitter buffer delay was not measured. Anchor
+	// then bounds the deadline and Lag is its lag in callbacks.
+	Derived bool
+	Anchor  anchors.Bound
+	Lag     int64
+}
+
+// DerivedTail returns the negative window's first frame from the derived
+// jitter buffer delay. The deadline eMax + dDir goes into the recording by
+// the first anchor written after it, plus the 160 frames of its callback;
+// then come the frames of the jitter buffer's most, WSOLA's delay and a
+// frame, the PLC's fill, a bridge period and 1 ms, and the anchor's lag in
+// callbacks, which covers callbacks run late to catch up. Only the
+// deadline is ordered against the polls, so only it takes epsilon. Callers
+// check r.Void first.
+func DerivedTail(r anchors.Result, eMax, dDir, frameCount int64, m Media, c Clocks) Tail {
+	_, hi := anchors.EventBounds(r, eMax+dDir, eMax+dDir, c.epsilon(), frameCount)
+	t := Tail{Derived: true, Anchor: hi}
+	if hi.Anchor != nil {
+		t.Lag = anchors.Lag(r, *hi.Anchor)
+	}
+	ms := int64(m.JBMaxMs+m.WSOLADelayMs+m.FrameMs+m.PLCMaxMs+m.BridgePtimeMs) * msNs
+	t.Frame = hi.Frames + framesUp(ms+earlyNs) + t.Lag*callbackFrames
+	return t
+}
+
+// NegativeStart returns the measured tail of p, or the derived one when p
+// is not placed or its bracket is wider than bracketTol ns.
+func NegativeStart(r anchors.Result, p LastPacket, eMax, dDir, frameCount, bracketTol int64, m Media, c Clocks) Tail {
+	if !p.Placed || (p.Hi-p.Lo)*frameNs > bracketTol {
+		return DerivedTail(r, eMax, dDir, frameCount, m, c)
+	}
+	return Tail{Frame: MeasuredTail(p, eMax, dDir, m, c)}
 }
