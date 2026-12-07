@@ -147,3 +147,108 @@ func TestDeclaredReasons(t *testing.T) {
 		t.Errorf("declared reason missing: %+v, want OracleError", a)
 	}
 }
+
+var (
+	itemT6Kill = Item{Declared: "void", DeclaredReasons: []judge.Key{judge.DerivationWAVStructure},
+		Rerun: Policy{EnvOnly: true}}
+	itemT8Pause = Item{Declared: "void", DeclaredReasons: []judge.Key{judge.ToleranceAnchorGap},
+		Rerun: Policy{EnvOnly: true, Pauses: 3}}
+	premise   = "execution/premise: the capture dropped 2 packets"
+	hostState = "execution/host-state-change: ctRules false before, true after"
+)
+
+func TestEnvironmentOnly(t *testing.T) {
+	// A premise not met is a cause in the environment: run again once,
+	// with that reason first.
+	r := RunResult{NotCounted: []string{premise}, Judgments: []judge.Judgment{packetsVoid}}
+	a := Next(itemT6Kill, r, nil)
+	if a.Decision != Rerun || a.Category != "environment" || !slices.Equal(a.Reasons, []string{premise, packetsVoid.Reasons[0]}) {
+		t.Errorf("%+v, want an environment rerun", a)
+	}
+	if a := Next(itemT6Kill, r, []runjson.RerunCategory{"environment"}); a.Decision != Uncounted {
+		t.Errorf("after a rerun: %+v, want Uncounted", a)
+	}
+	r.Judgments = append(r.Judgments, rtcpFail)
+	if a := Next(itemT6Kill, r, nil); a.Decision != Uncounted {
+		t.Errorf("with a definite violation: %+v, want Uncounted", a)
+	}
+	// A container that did not come up leaves the capture incomplete.
+	down := "execution/premise: capture-completeness void, dravoip-g0a-ua-b did not start"
+	if a := Next(itemT3NoStop, RunResult{NotCounted: []string{down}}, nil); a.Decision != Rerun || a.Category != "environment" {
+		t.Errorf("container down: %+v, want an environment rerun", a)
+	}
+}
+
+func TestHostStateChange(t *testing.T) {
+	r := RunResult{NotCounted: []string{hostState}, Judgments: []judge.Judgment{passHolds}}
+	// Items run again at most once do not count; their group is run three
+	// times once the cause is known.
+	for _, it := range []Item{itemM01, itemSelftest1} {
+		if a := Next(it, r, nil); a.Decision != Uncounted {
+			t.Errorf("%s: %+v, want Uncounted", it.Declared, a)
+		}
+	}
+	// Items declared void are run again once.
+	if a := Next(itemT3NoStop, r, nil); a.Decision != Rerun || a.Category != "environment" {
+		t.Errorf("T3: %+v, want an environment rerun", a)
+	}
+}
+
+func TestT8Pauses(t *testing.T) {
+	r := RunResult{NotCounted: []string{"execution/premise: STOP at 7.2 s is outside the anchor check"}, PauseMissed: true}
+	for _, done := range [][]runjson.RerunCategory{nil, {"t8-pause", "t8-pause"}, {"environment", "t8-pause", "t8-pause"}} {
+		if a := Next(itemT8Pause, r, done); a.Decision != Rerun || a.Category != "t8-pause" {
+			t.Errorf("after %q: %+v, want a t8-pause rerun", done, a)
+		}
+	}
+	if a := Next(itemT8Pause, r, []runjson.RerunCategory{"t8-pause", "t8-pause", "t8-pause"}); a.Decision != Uncounted {
+		t.Errorf("after three: %+v, want Uncounted", a)
+	}
+	// The environment rerun is apart from the three.
+	two := []runjson.RerunCategory{"t8-pause", "t8-pause"}
+	if a := Next(itemT8Pause, RunResult{NotCounted: []string{premise}}, two); a.Decision != Rerun || a.Category != "environment" {
+		t.Errorf("premise after two pauses: %+v, want an environment rerun", a)
+	}
+	// A change of host state takes the environment rerun, not a pause one.
+	both := RunResult{NotCounted: []string{hostState}, PauseMissed: true}
+	if a := Next(itemT8Pause, both, nil); a.Decision != Rerun || a.Category != "environment" {
+		t.Errorf("host state and pause: %+v, want an environment rerun", a)
+	}
+	if a := Next(itemT8Pause, both, []runjson.RerunCategory{"environment"}); a.Decision != Uncounted {
+		t.Errorf("host state and pause again: %+v, want Uncounted", a)
+	}
+	// Without its reason, the missed pause brings one.
+	a := Next(itemT8Pause, RunResult{PauseMissed: true}, nil)
+	if a.Decision != Rerun || len(a.Reasons) != 1 || judge.KeyOf(a.Reasons[0]) != judge.ExecutionPremise {
+		t.Errorf("pause alone: %+v, want a t8-pause rerun with an execution/premise reason", a)
+	}
+}
+
+func TestMaintenance(t *testing.T) {
+	// A run blocked by maintenance is run again outside the limit, but a
+	// second block of the same run stops.
+	r := RunResult{NotCounted: []string{"maintenance/steal-time: 0.31 at 10:00:02"}, Judgments: []judge.Judgment{passVoid}}
+	if a := Next(itemM01, r, []runjson.RerunCategory{"void-or-invalid"}); a.Decision != Rerun || a.Category != "maintenance" {
+		t.Errorf("%+v, want a maintenance rerun", a)
+	}
+	if a := Next(itemM01, r, []runjson.RerunCategory{"maintenance"}); a.Decision != Uncounted {
+		t.Errorf("blocked twice: %+v, want Uncounted", a)
+	}
+}
+
+func TestNotRunAgain(t *testing.T) {
+	// A tainted kernel or a change of bridge netfilter is never run again,
+	// nor is a run that did not start.
+	for _, s := range []string{
+		"execution/kernel-taint-added: 0 before, 512 after",
+		"execution/bridge-netfilter-change: lab-media nfCallIptables 0 to 1",
+		"precondition/host-state: natChain true",
+	} {
+		for _, it := range []Item{itemM01, itemT6Kill} {
+			r := RunResult{NotCounted: []string{"maintenance/steal-time: 0.31 at 10:00:02", s}}
+			if a := Next(it, r, nil); a.Decision != Uncounted {
+				t.Errorf("%s, %s: %+v, want Uncounted", it.Declared, s, a)
+			}
+		}
+	}
+}

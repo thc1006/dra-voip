@@ -32,6 +32,9 @@ type Policy struct {
 	// are run again only for causes in the environment. Other items run a
 	// void or ineffective-injection run again once.
 	EnvOnly bool
+	// Pauses is how often a run whose pause missed the span the anchors
+	// check is run again: 3 for T8 400ms.
+	Pauses int
 }
 
 // Item is a G0 baseline item and what it declares.
@@ -48,6 +51,12 @@ type Item struct {
 // RunResult is what one run of an item came to.
 type RunResult struct {
 	Judgments []judge.Judgment
+	// NotCounted are the reasons the run does not count, from outside the
+	// oracle: a premise not met, a change of host state, maintenance.
+	NotCounted []string
+	// PauseMissed is set when T8's pause missed the span the anchors
+	// check. Next adds an execution/premise reason if NotCounted has none.
+	PauseMissed bool
 }
 
 // Decision says what follows a run.
@@ -71,7 +80,9 @@ type Action struct {
 	Decision Decision
 	// Category is set for a rerun.
 	Category runjson.RerunCategory
-	// Reasons are those of the run's judgments that do not hold.
+	// Reasons are the run's NotCounted, with an execution/premise reason
+	// for a missed pause if it has none, then those of its judgments that
+	// do not hold.
 	Reasons []string
 	Why     string
 }
@@ -90,6 +101,14 @@ func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 		}
 		fails = fails || j.Result == judge.Fail
 		voids = voids || j.Result == judge.Void || j.Result == judge.InjectionInvalid
+	}
+	if len(r.NotCounted) > 0 || r.PauseMissed {
+		nc := slices.Clone(r.NotCounted)
+		if r.PauseMissed && !slices.ContainsFunc(nc, func(s string) bool { return judge.KeyOf(s) == judge.ExecutionPremise }) {
+			nc = append(nc, judge.ExecutionPremise.Reason("the pause missed the span the anchors check"))
+		}
+		a.Reasons = append(nc, a.Reasons...)
+		return a.environment(it, r, fails, done)
 	}
 	switch it.Declared {
 	case "fail":
@@ -148,6 +167,55 @@ func result(js []judge.Judgment, k judge.Kind) (res judge.Result, seen bool) {
 		return judge.Holds, true
 	}
 	return judge.Void, seen
+}
+
+// environment decides on a run that does not count for a cause outside
+// the oracle. A container that did not come up leaves a capture
+// incomplete, which is a premise not met: such a run is run again once.
+// A run that did not start, with a precondition reason, is never run
+// again: the suite stops before it writes run.json.
+func (a Action) environment(it Item, r RunResult, fails bool, done []runjson.RerunCategory) Action {
+	blocked, hostState := false, false
+	for _, s := range r.NotCounted {
+		switch k := judge.KeyOf(s); {
+		case k.Category() == "maintenance":
+			blocked = true
+		case k == judge.ExecutionHostStateChange:
+			hostState = true
+		case k != judge.ExecutionPremise:
+			// A tainted kernel, a change of bridge netfilter or a run that
+			// did not start.
+			return a.with(Uncounted, fmt.Sprintf("%s is not run again", k))
+		}
+	}
+	switch {
+	case blocked && slices.Contains(done, "maintenance"):
+		return a.with(Uncounted, "blocked by maintenance twice")
+	case blocked:
+		// Outside the limit on reruns.
+		return a.rerun("maintenance", "blocked by maintenance")
+	case !it.Rerun.EnvOnly:
+		return a.with(Uncounted, "a run with a limit of one rerun does not count")
+	case fails:
+		return a.with(Uncounted, "a definite violation is not run again")
+	case r.PauseMissed && it.Rerun.Pauses > 0 && !hostState:
+		// A change of host state takes the one environment rerun instead.
+		if n := count(done, "t8-pause"); n < it.Rerun.Pauses {
+			return a.rerun("t8-pause", "the pause missed the anchor check")
+		}
+		return a.with(Uncounted, fmt.Sprintf("the pause missed the anchor check %d times", it.Rerun.Pauses+1))
+	}
+	return a.once(done, "environment", "causes in the environment")
+}
+
+func count(done []runjson.RerunCategory, c runjson.RerunCategory) int {
+	n := 0
+	for _, d := range done {
+		if d == c {
+			n++
+		}
+	}
+	return n
 }
 
 func (a Action) with(d Decision, why string) Action {
