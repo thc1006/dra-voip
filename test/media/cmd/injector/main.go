@@ -32,7 +32,8 @@ foreign sends RTP with PCMU of tone D, 1987 Hz, peaking at -amplitude
 (the UAs' tone peak by default), under a new random SSRC, from
 this host's address to IP:PORT: one packet of 20 ms for each 20 ms of
 the duration. Each packet goes out 20 ms after the one before was sent,
-never sooner, so a late packet does not start a burst.
+never sooner, so a late packet does not start a burst. It prints
+"sent SEQ TS UNIXNANO" for each, the time read right before the send.
 
 Exit status: 0 when every packet was sent, 1 on a failure, 2 for a usage
 error.`

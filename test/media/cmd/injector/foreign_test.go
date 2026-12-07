@@ -17,11 +17,13 @@ limitations under the License.
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
-	"io"
 	"math"
 	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,9 +46,9 @@ func listen(t *testing.T) *net.UDPConn {
 
 func TestForeign(t *testing.T) {
 	ua := listen(t)
-	var errOut strings.Builder
+	var out, errOut strings.Builder
 	args := []string{"foreign", "-to", ua.LocalAddr().String(), "-duration", "400ms"}
-	if code := run(context.Background(), args, io.Discard, &errOut); code != 0 {
+	if code := run(context.Background(), args, &out, &errOut); code != 0 {
 		t.Fatalf("exit status %d, stderr %q", code, errOut.String())
 	}
 
@@ -95,6 +97,35 @@ func TestForeign(t *testing.T) {
 		}
 	}
 
+	// Each line is "sent SEQ TS UNIXNANO"; each send is 20 ms or more after
+	// the one before, which a catch-up after a late send would break.
+	var seqs, sends []int64
+	sc := bufio.NewScanner(strings.NewReader(out.String()))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) != 4 || f[0] != "sent" {
+			t.Fatalf("line %q, want sent SEQ TS UNIXNANO", sc.Text())
+		}
+		seq, _ := strconv.ParseInt(f[1], 10, 64)
+		at, _ := strconv.ParseInt(f[3], 10, 64)
+		seqs, sends = append(seqs, seq), append(sends, at)
+	}
+	if len(sends) != 20 {
+		t.Fatalf("%d sends, want 20", len(sends))
+	}
+	var gaps []time.Duration
+	for i := 1; i < len(sends); i++ {
+		if seqs[i] != (seqs[i-1]+1)%65536 {
+			t.Errorf("send %d: seq %d after %d", i, seqs[i], seqs[i-1])
+		}
+		gap := time.Duration(sends[i] - sends[i-1])
+		if gap < 19*time.Millisecond {
+			t.Errorf("send %d is %v after the one before, want at least 19 ms", i, gap)
+		}
+		gaps = append(gaps, gap)
+	}
+	slices.Sort(gaps)
+	t.Logf("median gap %v", gaps[len(gaps)/2])
 }
 
 func TestUsage(t *testing.T) {

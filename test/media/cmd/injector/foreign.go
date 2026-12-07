@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -68,11 +69,16 @@ func foreign(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for i, p := range payloads {
 		pkts[i] = inject.Packet(i == 0, seq+uint16(i), ts+uint32(i*inject.Samples), ssrc, p)
 	}
+	var werr error
 	err = inject.NewSender(func(p []byte) error {
 		_, err := c.Write(p)
 		return err
-	}).Stream(ctx, pkts, func(int, time.Time) {})
-	if err != nil {
+	}).Stream(ctx, pkts, func(i int, at time.Time) {
+		if _, err := fmt.Fprintf(stdout, "sent %d %d %d\n", seq+uint16(i), ts+uint32(i*inject.Samples), at.UnixNano()); werr == nil {
+			werr = err
+		}
+	})
+	if err = errors.Join(err, werr); err != nil {
 		return failed(stderr, err)
 	}
 	return 0
