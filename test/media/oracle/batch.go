@@ -17,9 +17,19 @@ limitations under the License.
 package oracle
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 )
+
+// batchEnvironments maps each batch name to the environments it serves.
+// Each environment has one batch; lab's formal runs read G0b's.
+var batchEnvironments = map[string][]string{
+	"g0a-podman": {"g0a-podman"},
+	"g0a-docker": {"g0a-docker"},
+	"g0b":        {"g0b", "lab"},
+}
 
 // Batch is the thresholds calibrated in one environment. The pointer
 // fields and ClockAssumptions are G0b's alone.
@@ -186,4 +196,49 @@ func (p Params) Batch(env string) (Batch, error) {
 		}
 	}
 	return Batch{}, fmt.Errorf("oracle: no batch for environment %q", env)
+}
+
+// checkBatches reports batches that are unknown, repeated, serve other
+// environments or carry another environment's keys.
+func checkBatches(bs []Batch) error {
+	var errs []error
+	add := func(i int, format string, a ...any) {
+		errs = append(errs, fmt.Errorf("batches[%d]: "+format, append([]any{i}, a...)...))
+	}
+	if len(bs) == 0 {
+		errs = append(errs, errors.New("batches: empty"))
+	}
+	seen := map[string]bool{}
+	for i, b := range bs {
+		envs, ok := batchEnvironments[b.Name]
+		switch {
+		case !ok:
+			add(i, "unknown batch %q", b.Name)
+		case seen[b.Name]:
+			add(i, "batch %q appears twice", b.Name)
+		case !slices.Equal(b.Environments, envs):
+			add(i, "%s serves %q, want %q", b.Name, b.Environments, envs)
+		}
+		seen[b.Name] = true
+		g0b := map[string]bool{
+			"epsilonRelMs":     b.EpsilonRelMs != nil,
+			"r":                b.R != nil,
+			"chrony":           b.Chrony != nil,
+			"stealThreshold":   b.StealThreshold != nil,
+			"clockAssumptions": len(b.ClockAssumptions) > 0,
+			"kernel":           b.Kernel != nil,
+		}
+		for _, key := range slices.Sorted(maps.Keys(g0b)) {
+			switch has := g0b[key]; {
+			case has && b.Name != "g0b":
+				add(i, "%s: only the g0b batch has it", key)
+			case !has && b.Name == "g0b":
+				add(i, "%s: missing in the g0b batch", key)
+			}
+		}
+		if b.Name == "g0a-podman" && (b.HostState.CTRules || b.HostState.NATChain) {
+			add(i, "g0a-podman needs a netns without ct rules or a NAT chain")
+		}
+	}
+	return errors.Join(errs...)
 }

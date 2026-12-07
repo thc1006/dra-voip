@@ -55,6 +55,9 @@ func Decode(r io.Reader) (Params, error) {
 	if p.Version != Version {
 		return Params{}, fmt.Errorf("oracle: version %d, want %d", p.Version, Version)
 	}
+	if err := checkBatches(p.Batches); err != nil {
+		return Params{}, fmt.Errorf("oracle: %w", err)
+	}
 	return p, nil
 }
 
@@ -102,9 +105,14 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 		for f := range t.Fields() {
 			name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
 			known[name] = true
-			if v, ok := m[name]; ok {
+			v, ok := m[name]
+			switch {
+			case ok && opts == "omitempty" && empty(v):
+				// An optional key is given a value or left out.
+				*errs = append(*errs, fmt.Errorf("%s: empty, leave it out instead", join(path, name)))
+			case ok:
 				checkKeys(join(path, name), f.Type, v, errs)
-			} else if opts != "omitempty" {
+			case opts != "omitempty":
 				*errs = append(*errs, fmt.Errorf("%s: missing", join(path, name)))
 			}
 		}
@@ -114,7 +122,31 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 				*errs = append(*errs, fmt.Errorf("%s: unknown field", join(path, k)))
 			}
 		}
+	case reflect.Map:
+		m := members(path, data, errs)
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			checkKeys(join(path, k), t.Elem(), m[k], errs)
+		}
 	}
+}
+
+// empty reports whether v is null or an empty array, object or string.
+func empty(v json.RawMessage) bool {
+	var x any
+	if json.Unmarshal(v, &x) != nil {
+		return false
+	}
+	switch x := x.(type) {
+	case nil:
+		return true
+	case []any:
+		return len(x) == 0
+	case map[string]any:
+		return len(x) == 0
+	case string:
+		return x == ""
+	}
+	return false
 }
 
 func join(path, name string) string { return strings.TrimPrefix(path+"."+name, ".") }
