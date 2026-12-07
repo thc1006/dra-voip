@@ -27,7 +27,7 @@ GOLANGCI_LINT_FLAGS ?=
 # run.build-tags in .golangci.yml.
 GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe test-clockprobe
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors clockprobe test-clockprobe
 
 test:
 	$(GO) test -race ./...
@@ -45,7 +45,7 @@ smoke-g0a:
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
-verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors
 
 verify-boilerplate:
 	hack/verify-boilerplate.sh
@@ -74,6 +74,11 @@ verify-hack:
 	hack/git-env_test.sh
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
+	hack/endpoint-vectors_test.sh
+
+# The endpoint test vectors, recomputed with sha256sum.
+verify-endpoint-vectors:
+	hack/endpoint-vectors.sh -check
 
 # Static builds of the lab's clock probe programs.
 clockprobe:
