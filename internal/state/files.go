@@ -77,7 +77,11 @@ func (l *LocalTx) GrantFilesFor(r, uid, endpointSHA256, cdiSHA256 string) (Grant
 		dst  *[]byte
 	}{{FileEndpoint, endpointSHA256, &f.Endpoint}, {FileCDI, cdiSHA256, &f.CDI}} {
 		k := append(key[:len(key):len(key)], c.kind)
-		_, payload, err := Open(path, k, getValue(l.tx, path, k))
+		v := getValue(l.tx, path, k)
+		if v == nil {
+			return GrantFiles{}, &ValueError{Corrupt, append(path, k), "no stored file"}
+		}
+		_, payload, err := Open(path, k, v)
 		if err != nil {
 			return GrantFiles{}, err
 		}
@@ -92,8 +96,9 @@ func (l *LocalTx) GrantFilesFor(r, uid, endpointSHA256, cdiSHA256 string) (Grant
 // CommitGrantFiles is the files' part of committing grant txn to
 // Prepared: it rereads both stored files and checks them, and the files
 // read back from disk, against the intent, then writes their SHA-256 and
-// cdiID into block. The caller's transaction must not commit if it fails.
-func (l *LocalTx) CommitGrantFiles(r string, txn ids.TxnID, block, cdiID string, readBack GrantFiles) error {
+// cdiID into the intent's block. The caller's transaction must not commit
+// if it fails.
+func (l *LocalTx) CommitGrantFiles(r string, txn ids.TxnID, cdiID string, readBack GrantFiles) error {
 	in, ok, err := l.Intent(r, txn)
 	if err != nil {
 		return err
@@ -107,7 +112,7 @@ func (l *LocalTx) CommitGrantFiles(r string, txn ids.TxnID, block, cdiID string,
 	if sha256Hex(readBack.Endpoint) != in.EndpointSHA256 || sha256Hex(readBack.CDI) != in.CDISHA256 {
 		return fmt.Errorf("files of %s read back differ from the stored ones", in.Body.ClaimUID)
 	}
-	return l.ChangeBlock(r, block, func(b *BlockRecord) error {
+	return l.ChangeBlock(r, in.Body.Block, func(b *BlockRecord) error {
 		b.EndpointSHA256, b.CDISHA256, b.CDIID = in.EndpointSHA256, in.CDISHA256, cdiID
 		return nil
 	})

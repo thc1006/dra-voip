@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -41,6 +42,7 @@ func hexSHA(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(
 // grantIntent is a grant of the test block to testUID, files not set.
 func grantIntent() Intent {
 	in := testIntent
+	in.Body.Block = testName()
 	in.EndpointSHA256, in.CDISHA256 = "", ""
 	return in
 }
@@ -82,7 +84,7 @@ func TestGrantFiles(t *testing.T) {
 		if err := tx.WriteGrantIntent(testRecord, ids.TxnID{0x9b}, grantIntent(), testFiles); err == nil {
 			t.Error("a second grant intent wrote over stored files")
 		}
-		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI, testFiles)
+		return tx.CommitGrantFiles(testRecord, grantTxn, testCDI, testFiles)
 	})
 	localUpdate(t, db, func(tx *LocalTx) error {
 		b, _, err := tx.Block(testRecord, testName())
@@ -112,7 +114,7 @@ func TestGrantFilesMismatch(t *testing.T) {
 		return bucketAt(tx, path).Put(key, Seal(path, key, Header{KindFile, 1, Raw}, other))
 	})
 	err := Update(db, func(tx *LocalTx) error {
-		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI, testFiles)
+		return tx.CommitGrantFiles(testRecord, grantTxn, testCDI, testFiles)
 	})
 	if verdict(err) != Corrupt {
 		t.Errorf("commit over changed bytes: %v, want corrupt", err)
@@ -203,7 +205,7 @@ func TestCommitGrantFilesChecksReadBack(t *testing.T) {
 	db := filesDB(t)
 	readBack := GrantFiles{Endpoint: testFiles.Endpoint, CDI: []byte("{}\n")}
 	err := Update(db, func(tx *LocalTx) error {
-		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI, readBack)
+		return tx.CommitGrantFiles(testRecord, grantTxn, testCDI, readBack)
 	})
 	if err == nil {
 		t.Fatal("committed a grant whose CDI spec read back differently")
@@ -216,5 +218,17 @@ func TestCommitGrantFilesChecksReadBack(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A missing stored file says so instead of reading as a short value.
+func TestGrantFilesMissing(t *testing.T) {
+	db := filesDB(t)
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		return bucketAt(tx, bs("rec", testRecord, "files")).Delete(append(uidKey(t, testUID), FileCDI))
+	})
+	err := Update(db, func(tx *LocalTx) error { return tx.CommitGrantFiles(testRecord, grantTxn, testCDI, testFiles) })
+	if verdict(err) != Corrupt || !strings.Contains(err.Error(), "no stored file") {
+		t.Errorf("commit without a stored file: %v", err)
 	}
 }

@@ -62,7 +62,7 @@ func TestIntentsAndAttempts(t *testing.T) {
 	db := intentDB(t)
 	localUpdate(t, db, func(tx *LocalTx) error {
 		in, ok, err := tx.Intent(testRecord, testTxn)
-		if !ok || in.Attempts != 2 || in.Body != testIntent.Body {
+		if !ok || in.Attempts != 2 || in.Body != grantIntent().Body {
 			t.Errorf("Intent = %+v, %v, %v", in, ok, err)
 		}
 		ws, err := tx.Attempts(testRecord, testTxn)
