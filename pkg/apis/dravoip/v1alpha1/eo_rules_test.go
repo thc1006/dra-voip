@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"testing"
 
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -187,4 +188,31 @@ func TestEOSpecRules(t *testing.T) {
 			e.Spec.Owners = append(e.Spec.Owners, o)
 		}, msgOwnerList, true},
 	})
+}
+
+// TestEOOwnersAppendAfterRoundTrip appends an owner to a record that a
+// client other than Go wrote, after reading it into the Go types: the old
+// owners must come back unchanged, or the append is refused.
+func TestEOOwnersAppendAfterRoundTrip(t *testing.T) {
+	l := lab()
+	o := owner(1, "enroll")
+	o.RetiredClaimUIDs = []string{uid}
+	l.Spec.Owners = []Owner{o}
+	old := toMap(t, &l)
+	var e EndpointOwnership
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(old, &e); err != nil {
+		t.Fatal(err)
+	}
+	e.Spec.Owners = append(e.Spec.Owners, transfer(2, "case-1"))
+	if errs := validate(t, eoCRD, toMap(t, &e), old); len(errs) > 0 {
+		t.Errorf("append after a round trip: %v", errs)
+	}
+	// Empty values have one spelling, omitted, so a round trip cannot drop them.
+	for path, empty := range map[string]any{"spec.owners.0.retiredClaimUIDs": []any{}, "spec.owners.0.fencingRef": ""} {
+		obj := toMap(t, &l)
+		set(obj, path, empty)
+		if errs := validate(t, eoCRD, obj, nil); !errorAt(errs, field.ErrorTypeInvalid, index.ReplaceAllString(path, "[$1]")) {
+			t.Errorf("%s %v accepted: %v", path, empty, errs)
+		}
+	}
 }

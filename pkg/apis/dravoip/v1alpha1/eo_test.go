@@ -180,6 +180,7 @@ func errorBelow(errs field.ErrorList, path string) bool {
 
 func TestEOStructure(t *testing.T) {
 	long := func(n int) string { return strings.Repeat("a", n) }
+	enrolled := owner(1, "enroll")
 	owners := func(n int) []any {
 		return list(t, n, func(i int) Owner { return owner(1, map[bool]string{true: "enroll", false: "reenroll"}[i == 0]) })
 	}
@@ -234,6 +235,11 @@ func TestEOStructure(t *testing.T) {
 		{"at 36", "spec.owners.0.at", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
 		{"at not a time", "spec.owners.0.at", "yesterday", field.ErrorTypeTypeInvalid, ""},
 		{"owner without at", "spec.owners.0.at", nil, required, ""},
+		{"empty fencingRef", "spec.owners.0.fencingRef", "", invalid, ""},
+		{"transfer with an empty fencingRef", "spec.owners", []any{toMap(t, &enrolled), map[string]any{
+			"machineUUID": uid, "nodeName": "worker-b", "incarnation": int64(2), "reason": "transfer",
+			"at": "2026-12-07T09:00:00Z", "fencingRef": ""}}, invalid, "spec.owners[1].fencingRef"},
+		{"empty retired claims", "spec.owners.0.retiredClaimUIDs", []any{}, invalid, ""},
 		{"fencingRef 512", "spec.owners.0.fencingRef", long(512), ok, ""},
 		{"fencingRef 513", "spec.owners.0.fencingRef", long(513), tooLong, ""},
 		{"4096 retired claims", "spec.owners.0.retiredClaimUIDs", list(t, 4096, func(int) string { return long(36) }), ok, ""},
