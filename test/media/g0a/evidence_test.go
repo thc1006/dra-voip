@@ -47,6 +47,7 @@ func evidenceRunDir(t *testing.T) string {
 		"ua-a/in/tone.wav": "tone a", "ua-b/in/tone.wav": "tone b",
 		"kamailio/g0.cfg": string(kamailio.G0), "kamailio/g0-sets.cfg": "sets\n",
 		"logs/kamailio-check.log": "config file ok\n", "logs/dravoip-g0a-relay-1.log": "Startup complete\n",
+		promiscFile: "2025-12-04T00:00:00Z on\n",
 	} {
 		writeFile(t, dir, name, s)
 	}
@@ -92,10 +93,12 @@ func TestEvidenceFiles(t *testing.T) {
 		"bridge-pcap": "capture/bridge.pcap", "bridge-stderr": "capture/tcpdump.stderr",
 		"kamailio-cfg": "kamailio/g0.cfg", "kamailio-sets": "kamailio/g0-sets.cfg",
 		"kamailio-check-log": "logs/kamailio-check.log", "dravoip-g0a-relay-1-log": "logs/dravoip-g0a-relay-1.log",
-		"dravoip-g0a-kamailio-log": "logs/dravoip-g0a-kamailio.log",
+		"dravoip-g0a-kamailio-log": "logs/dravoip-g0a-kamailio.log", "bridge-promisc": promiscFile,
+		"bridge-link-stats-before": linkStatsFiles[0], "bridge-link-stats-after": linkStatsFiles[1],
 	}
 	kinds := map[string]runjson.FileKind{"wav": "wav", "log": "pjsua-log", "stdout": "pjsua-stdout", "poll": "wav-poll",
-		"tone": "tone", "pcap": "pcap", "stderr": "tcpdump-stderr", "cfg": "kamailio-cfg", "sets": "kamailio-cfg"}
+		"tone": "tone", "pcap": "pcap", "stderr": "tcpdump-stderr", "cfg": "kamailio-cfg", "sets": "kamailio-cfg",
+		"promisc": "promisc", "before": "link-stats", "after": "link-stats"}
 	if len(r.Files) != len(want) {
 		t.Errorf("%d files, want %d: %+v", len(r.Files), len(want), r.Files)
 	}
@@ -201,7 +204,7 @@ func TestCaptureRecord(t *testing.T) {
 		Tcpdump: "4.99.5", Libpcap: "1.10.5", Snaplen: 262144, ImmediateMode: true, Start: cs.Start, End: cs.End, Stderr: tcpdumpStderr,
 		Stop: runjson.CaptureStop{Signal: "SIGINT", At: &cs.SignalAt}, LastPacketAt: &last, TailComplete: true, StatsPrinted: true,
 		KernelDrops: new(0), Promisc: []runjson.PromiscSample{{At: t0, On: true}, {At: t0.Add(2 * time.Second)}},
-		PCAP: "bridge-pcap", StderrFile: "bridge-stderr"}
+		PCAP: "bridge-pcap", StderrFile: "bridge-stderr", TxDropped: &runjson.TxDropped{Before: 12, After: 12, Stats: "bridge-link-stats-before"}}
 	if !reflect.DeepEqual(c, want) {
 		t.Errorf("capture\n%+v\nwant\n%+v", c, want)
 	}

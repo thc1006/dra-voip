@@ -144,6 +144,9 @@ func captureRecord(in EvidenceInput) *runjson.Capture {
 		n, _ := strconv.Atoi(string(m[1]))
 		c.DroppedByInterface = &n
 	}
+	if n, err := readTxDropped(in.Dir); err == nil {
+		c.TxDropped = &runjson.TxDropped{Before: n[0], After: n[1], Stats: "bridge-link-stats-before"}
+	}
 	if at, ok, err := capture.LastRecordTime(pcap); err == nil && ok {
 		at = utc(at)
 		c.LastPacketAt = &at
@@ -179,6 +182,8 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 			entry{ua + "-tone", "tone", ua + "/in/tone.wav"})
 	}
 	list = append(list, entry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, entry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"},
+		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", linkStatsFiles[0]},
+		entry{"bridge-link-stats-after", "link-stats", linkStatsFiles[1]},
 		entry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"}, entry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {

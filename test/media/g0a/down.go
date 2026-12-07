@@ -141,6 +141,9 @@ func down(ctx context.Context, s *session) error {
 			}
 			s.logf("capture stopped: exit %d, kernel drops %s", res.ExitCode, drops)
 		}
+		if err := s.recordLinkStats(ctx, s.rec.Setup.Bridge, linkStatsFiles[1]); err != nil {
+			fail(fmt.Errorf("record %s: %w", linkStatsFiles[1], err))
+		}
 		if err := s.recordSNMP(ctx, snmpFiles[1]); err != nil {
 			fail(fmt.Errorf("record %s: %w", snmpFiles[1], err))
 		} else {

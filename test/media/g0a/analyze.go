@@ -98,7 +98,7 @@ func captureChecks(dir string, st capture.Stats, readErr error) []Check {
 	if c := fragmentsCaveat(dir); c != "" {
 		frags.Detail += "; " + c
 	}
-	return []Check{listening, stopped, drops, read, frags}
+	return []Check{listening, stopped, drops, read, frags, linkStatsCheck(dir)}
 }
 
 // fragCounters are the IPv4 reassembly and fragmentation counters of
