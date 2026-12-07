@@ -146,6 +146,7 @@ func (r Run) Validate() error {
 		c.add("schemaVersion", "is %d, want %d", r.SchemaVersion, SchemaVersion)
 	}
 	c.identity(&r)
+	c.notStarted(&r)
 	c.results(&r)
 	c.item(&r)
 	c.reruns(&r)
@@ -292,6 +293,30 @@ func (c *checker) identity(r *Run) {
 	// The ID is made first: G0b then waits for the clocks before it starts.
 	if at := r.Start.UTC().Format("20060102T150405Z"); formats[reflect.TypeFor[RunID]()].MatchString(string(r.RunID)) && string(r.RunID[:16]) > at {
 		c.add("runID", "is later than the start time, %s", at)
+	}
+}
+
+// notStarted checks that a run that did not start has nothing that
+// starting it would bring.
+func (c *checker) notStarted(r *Run) {
+	if len(r.NotStarted) == 0 {
+		return
+	}
+	unique(c, "notStarted", r.NotStarted)
+	for _, f := range []struct {
+		name string
+		n    int
+	}{
+		{"events.calls", r.Events.Calls}, {"ngRequests", len(r.NGRequests)}, {"captures", len(r.Captures)},
+		// The checks run before the UAs and relays start.
+		{"uas", len(r.UAs)}, {"relays", len(r.Relays)},
+	} {
+		if f.n > 0 {
+			c.add(f.name, "has %d, but the run did not start (notStarted)", f.n)
+		}
+	}
+	if r.Purpose == "smoke" && len(r.Smoke) > 0 && r.Smoke[0].OK {
+		c.add("smoke[0].ok", "is true, but the run did not start (notStarted)")
 	}
 }
 
@@ -626,7 +651,9 @@ func (c *checker) inputs(r *Run) {
 		}
 	case r.media() && r.OracleSHA256 == "":
 		c.add("oracleSHA256", "is required for a %s media run", r.Purpose)
-	case !r.media() && r.OracleSHA256 != "":
+	// The hash is fixed before the run, so one that did not start, and has
+	// no UAs, may keep it.
+	case !r.media() && r.OracleSHA256 != "" && len(r.NotStarted) == 0:
 		c.add("oracleSHA256", "is set, but this is not a media run")
 	}
 	if r.Seed == nil && r.Purpose != "smoke" {

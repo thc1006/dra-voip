@@ -245,8 +245,7 @@ func TestNotStartedReasons(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"bad", func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc", "clocksource is tsc"} }, "notStarted[1]", "match"},
 		{"two", func(r *Run) {
-			r.NotStarted = []Reason{"precondition/clocksource: tsc", "declared-limit/chrony-convergence: waited 900 s"}
-			r.Directions = nil
+			notStarted(r, "precondition/clocksource: tsc", "declared-limit/chrony-convergence: waited 900 s")
 		}, "", ""},
 		{"with directions", func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc"} }, "directions", "notStarted"},
 	})
@@ -1328,6 +1327,7 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 			loaded(&r.Lab.BridgeNetfilter.Before, 1)
 			r.Lab.BridgeNetfilter.After = nil
 			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
+			r.Captures, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, Resolved{}, 0, nil, nil
 		}, "", ""},
 		{"unloaded", func(r *Run) {}, "", ""},
 		{"reason while ok", func(r *Run) {
@@ -1558,5 +1558,32 @@ func TestIntegersFitDoubles(t *testing.T) {
 		{"seed 2^53-1", func(r *Run) { r.Seed.Value = 1<<53 - 1 }, "", ""},
 		{"seed 2^53", func(r *Run) { r.Seed.Value = 1 << 53 }, "seed.value", "over 2^53-1"},
 		{"start time 2^64-1", func(r *Run) { r.Injections[0].Target.StartTime = math.MaxUint64 }, "injections[0].target.startTime", "over 2^53-1"},
+	})
+}
+
+// notStarted clears what a smoke fixture did once it started.
+func notStarted(r *Run, reasons ...Reason) {
+	r.NotStarted, r.Directions, r.Captures, r.UAs, r.Relays = reasons, nil, nil, nil, nil
+	r.Resolved, r.Events.Calls, r.NGRequests = Resolved{}, 0, nil
+	r.Smoke[0].OK, r.Smoke[0].Error = false, "did not start"
+}
+
+func TestNothingRanBeforeStart(t *testing.T) {
+	ns := Reason("precondition/clocksource: tsc")
+	checkChanges(t, "g0a-smoke", []change{
+		{"valid", func(r *Run) { notStarted(r, ns) }, "", ""},
+		{"run check ok", func(r *Run) { notStarted(r, ns); r.Smoke[0].OK, r.Smoke[0].Error = true, "" }, "smoke[0].ok", "did not start"},
+		{"a call", func(r *Run) { notStarted(r, ns); r.Resolved.CallIDs, r.Events.Calls = []string{"c1"}, 1 }, "events.calls", "did not start"},
+		{"a capture", func(r *Run) { c := r.Captures; notStarted(r, ns); r.Captures = c }, "captures", "did not start"},
+		{"a reason twice", func(r *Run) { notStarted(r, ns, ns) }, "notStarted[1]", "twice"},
+		{"a UA", func(r *Run) { u := r.UAs; notStarted(r, ns); r.UAs = u }, "uas", "did not start"},
+		{"a relay", func(r *Run) { p := r.Relays; notStarted(r, ns); r.Relays = p }, "relays", "did not start"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"an NG request", func(r *Run) {
+			r.NotStarted, r.Directions, r.Injections, r.Events.FaultInjections = []Reason{ns}, nil, nil, 0
+			r.Captures, r.Resolved, r.Events.Calls = nil, Resolved{}, 0
+			r.Outcome.Holds, r.Outcome.Reasons, r.Outcome.NotCounted = false, r.NotStarted, r.NotStarted
+		}, "ngRequests", "did not start"},
 	})
 }
