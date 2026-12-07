@@ -49,17 +49,13 @@ const (
 	CreateBeforeRename         = "create/before-rename"
 	// Before the node registers with the kubelet.
 	StartRegisterEarly = "start/register-early"
-	// After the fsync of the claims directory that made the creation or
-	// removal of a config directory durable.
+	// After the claims directory fsync for a config directory made or removed.
 	FilesAfterClaimsDirFsync = "files/after-claims-dir-fsync"
-	// At the removal of the files a writer wrote for an intent that was
-	// abandoned meanwhile; an error there stands for a failed removal.
+	// Removal of a writer's files of an abandoned intent; an error fails it.
 	FilesDeleteOwnAfterAbandon = "files/delete-own-after-abandon"
 )
 
-// ErrReorder is what StartRegisterEarly returns when faults.json reorders
-// the start: the caller then registers before it rebuilds the CDI specs.
-// No other point can return it.
+// ErrReorder tells the caller of StartRegisterEarly to register first.
 var ErrReorder = errors.New("fault: register before the CDI specs are rebuilt")
 
 // all lists every point, so that faults.json cannot name one that is not
