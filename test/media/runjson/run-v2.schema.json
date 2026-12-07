@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v1.schema.json",
-  "title": "run.json version 1",
+  "$id": "https://github.com/thc1006/dra-voip/test/media/runjson/run-v2.schema.json",
+  "title": "run.json version 2",
   "description": "The record of one test run. This schema checks the shape, enums and patterns; every other rule, such as a count that is not negative or two fields that must agree, is enforced by Validate in the Go package test/media/runjson.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "caseID", "runID", "attempt", "purpose", "environment", "start", "end", "commits", "resolved", "events", "build"],
   "properties": {
-    "schemaVersion": {"const": 1},
+    "schemaVersion": {"const": 2},
     "caseID": {"type": "string"},
     "variant": {"$ref": "#/$defs/Variant"},
     "runID": {"$ref": "#/$defs/RunID"},
@@ -38,6 +38,7 @@
     "build": {"$ref": "#/$defs/Build"},
     "kamailio": {"anyOf": [{"$ref": "#/$defs/Kamailio"}, {"type": "null"}]},
     "captures": {"type": "array", "items": {"$ref": "#/$defs/Capture"}},
+    "captureHealth": {"type": "array", "items": {"$ref": "#/$defs/CaptureHealth"}, "description": "One entry per capture."},
     "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}},
     "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}},
     "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."}
@@ -372,6 +373,37 @@
       }
     },
     "StopSignal": {"enum": ["SIGINT", "SIGTERM", "none"]},
+    "CaptureHealth": {
+      "type": "object", "additionalProperties": false, "required": ["capture", "ready", "stop", "drops"],
+      "description": "Whether a capture point can back a judgment that it saw no packet.",
+      "properties": {
+        "capture": {"$ref": "#/$defs/ID"},
+        "ready": {"$ref": "#/$defs/Ready"},
+        "stop": {"$ref": "#/$defs/StopHealth"},
+        "drops": {"$ref": "#/$defs/Drops"}
+      }
+    },
+    "Ready": {
+      "type": "object", "additionalProperties": false,
+      "required": ["listeningAt", "callStartAt", "connectAt", "carriesSIP", "inviteAndOK", "rtpBothWays", "ok"],
+      "properties": {
+        "listeningAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "When tcpdump printed listening on."},
+        "callStartAt": {"$ref": "#/$defs/Time", "description": "When the first INVITE was sent."},
+        "connectAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "When the ACK reached the callee's side, null if the call did not connect."},
+        "carriesSIP": {"type": "boolean"},
+        "inviteAndOK": {"type": "boolean"},
+        "rtpBothWays": {"type": "boolean"},
+        "ok": {"type": "boolean"}
+      }
+    },
+    "StopHealth": {
+      "type": "object", "additionalProperties": false, "required": ["intervalEnd", "ok"],
+      "properties": {
+        "intervalEnd": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "The first BYE at the capture point."},
+        "ok": {"type": "boolean"}
+      }
+    },
+    "Drops": {"type": "object", "additionalProperties": false, "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
     "TxDropped": {
       "type": "object", "additionalProperties": false, "required": ["before", "after", "stats"],
       "description": "tx_dropped of the G0a bridge when the capture started and ended.",

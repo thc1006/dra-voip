@@ -243,21 +243,26 @@ func TestEncodeOnlyJSON(t *testing.T) {
 }
 
 // A file of another version may have other fields; the error says which
-// version it is.
+// version it is. Version 1 is older and frozen.
 func TestOtherVersion(t *testing.T) {
 	data := readFile(t, "testdata/g0a-smoke.json")
-	for _, v2 := range []string{`"schemaVersion": 2, "planHash": "ab",`, `"schemaVersion": 2, "attempt": "1",`} {
-		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(v2), 1)
-		if _, err := Decode(bytes.NewReader(bad)); err == nil || err.Error() != "run.json: schemaVersion is 2; read it with the commit that froze version 2" {
-			t.Errorf("%s: err = %v", v2, err)
+	for other, v := range map[string]int{
+		`"schemaVersion": 1,`:                   1,
+		`"schemaVersion": 3, "planHash": "ab",`: 3,
+		`"schemaVersion": 3, "attempt": "1",`:   3,
+	} {
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 2,`), []byte(other), 1)
+		want := fmt.Sprintf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v", other, err)
 		}
 	}
 	// No version 0 exists, and another spelling of the key is unknown.
 	for old, want := range map[string]string{
-		`"schemaVersion": 0,`:                     "schemaVersion: is 0, want 1",
-		`"schemaVersion": 1, "SCHEMAVERSION": 2,`: "SCHEMAVERSION: unknown field",
+		`"schemaVersion": 0,`:                     "schemaVersion: is 0, want 2",
+		`"schemaVersion": 2, "SCHEMAVERSION": 3,`: "SCHEMAVERSION: unknown field",
 	} {
-		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(old), 1)
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 2,`), []byte(old), 1)
 		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v", old, err)
 		}

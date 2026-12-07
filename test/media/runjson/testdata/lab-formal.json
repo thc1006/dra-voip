@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "caseID": "M01",
   "runID": "20261210T080000Z-9c0d",
   "attempt": 3,
@@ -453,6 +453,27 @@
       "pcap": "tap-lm-ua-1-pcap",
       "stderrFile": "tap-lm-ua-1-stderr",
       "filterValidation": "tap-lm-ua-1-filter-validation"
+    }
+  ],
+  "captureHealth": [
+    {
+      "capture": "tap-lm-ua-1",
+      "ready": {
+        "listeningAt": "2026-12-10T08:00:00.6Z",
+        "callStartAt": "2026-12-10T08:00:02.1Z",
+        "connectAt": "2026-12-10T08:00:02.6Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "stop": {
+        "intervalEnd": "2026-12-10T08:01:59.15Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
     }
   ],
   "directions": [

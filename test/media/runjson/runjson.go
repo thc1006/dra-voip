@@ -20,10 +20,11 @@ limitations under the License.
 // Decode is strict: it rejects unknown fields and any version but
 // SchemaVersion. A writer is any program of this repository, Go or script,
 // that writes run.json outside a test; g0run m01 is the first, so version
-// 1 is frozen. Every new or changed field, enum value or validation rule
-// bumps SchemaVersion, so that the version tells a reader which rules a
-// file was written under. Older files are read with the commit that froze
-// their version.
+// 1 is frozen. Version 2 is still open: the changes that build it may
+// change it in place, and the last of them freezes it. After that, every
+// new or changed field, enum value or validation rule bumps SchemaVersion,
+// so that the version tells a reader which rules a file was written under.
+// Older files are read with the commit that froze their version.
 package runjson
 
 import (
@@ -43,7 +44,7 @@ import (
 )
 
 // SchemaVersion is the only version Decode accepts and Encode writes.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // RunID is the UTC time the ID was made, to the second, and four random
 // hex digits. That time is not later than Start.
@@ -476,6 +477,41 @@ type TxDropped struct {
 	Stats  ID    `json:"stats"`
 }
 
+// CaptureHealth says whether a capture point can back a judgment that it
+// saw no packet.
+type CaptureHealth struct {
+	Capture ID         `json:"capture"`
+	Ready   Ready      `json:"ready"`
+	Stop    StopHealth `json:"stop"`
+	Drops   Drops      `json:"drops"`
+}
+
+// Ready says whether tcpdump listened before the call and holds it.
+// ListeningAt is when tcpdump printed "listening on", CallStartAt when the
+// first INVITE was sent and ConnectAt when the ACK reached the callee's
+// side, null if the call did not connect.
+type Ready struct {
+	ListeningAt *time.Time `json:"listeningAt"`
+	CallStartAt time.Time  `json:"callStartAt"`
+	ConnectAt   *time.Time `json:"connectAt"`
+	CarriesSIP  bool       `json:"carriesSIP"`
+	InviteAndOK bool       `json:"inviteAndOK"`
+	RTPBothWays bool       `json:"rtpBothWays"`
+	OK          bool       `json:"ok"`
+}
+
+// StopHealth says whether tcpdump stopped normally. IntervalEnd is the
+// first BYE at the capture point, null if none was seen.
+type StopHealth struct {
+	IntervalEnd *time.Time `json:"intervalEnd"`
+	OK          bool       `json:"ok"`
+}
+
+// Drops says whether tcpdump reported no kernel drops.
+type Drops struct {
+	OK bool `json:"ok"`
+}
+
 // PromiscSample is whether the interface was promiscuous at a time.
 type PromiscSample struct {
 	At time.Time `json:"at"`
@@ -699,6 +735,8 @@ type Run struct {
 	Build    Build     `json:"build"`
 	Kamailio *Kamailio `json:"kamailio,omitempty"`
 	Captures []Capture `json:"captures,omitempty"`
+	// CaptureHealth has one entry per capture.
+	CaptureHealth []CaptureHealth `json:"captureHealth,omitempty"`
 
 	Directions []Direction `json:"directions,omitempty"`
 	Injections []Injection `json:"injections,omitempty"`
@@ -759,7 +797,7 @@ func Decode(r io.Reader) (Run, error) {
 	// Other versions may have other fields, so the version comes first.
 	// The key is matched exactly; json.Unmarshal would ignore case.
 	var v int
-	if json.Unmarshal(members("", data, new([]error))["schemaVersion"], &v) == nil && v > SchemaVersion {
+	if json.Unmarshal(members("", data, new([]error))["schemaVersion"], &v) == nil && v > 0 && v != SchemaVersion {
 		return Run{}, fmt.Errorf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
 	}
 	strict := json.NewDecoder(bytes.NewReader(data))

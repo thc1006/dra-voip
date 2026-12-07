@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "caseID": "M20",
   "variant": "stop-relay",
   "runID": "20261205T020000Z-5e6f",
@@ -447,6 +447,27 @@
       "droppedByInterface": null,
       "pcap": "tap-lm-ua-1-pcap",
       "stderrFile": "tap-lm-ua-1-stderr"
+    }
+  ],
+  "captureHealth": [
+    {
+      "capture": "tap-lm-ua-1",
+      "ready": {
+        "listeningAt": "2026-12-05T02:00:00.500125Z",
+        "callStartAt": "2026-12-05T02:00:02.000125Z",
+        "connectAt": "2026-12-05T02:00:02.500125Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "stop": {
+        "intervalEnd": "2026-12-05T02:01:18.75Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
     }
   ],
   "directions": [

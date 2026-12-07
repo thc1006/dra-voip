@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "caseID": "T3",
   "variant": "no-stop",
   "runID": "20261205T030000Z-7a8b",
@@ -444,6 +444,27 @@
       "droppedByInterface": null,
       "pcap": "tap-lm-ua-1-pcap",
       "stderrFile": "tap-lm-ua-1-stderr"
+    }
+  ],
+  "captureHealth": [
+    {
+      "capture": "tap-lm-ua-1",
+      "ready": {
+        "listeningAt": "2026-12-05T03:00:01Z",
+        "callStartAt": "2026-12-05T03:00:02.5Z",
+        "connectAt": "2026-12-05T03:00:03Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "stop": {
+        "intervalEnd": "2026-12-05T03:01:28.25Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
     }
   ],
   "directions": [

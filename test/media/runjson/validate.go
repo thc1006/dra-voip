@@ -162,6 +162,7 @@ func (r Run) Validate() error {
 	c.platform(&r)
 	c.kamailio(&r)
 	c.captures(&r)
+	c.captureHealth(&r)
 	c.directions(&r)
 	c.injections(&r)
 	c.lab(&r)

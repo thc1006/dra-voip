@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "caseID": "M20",
   "variant": "port-block",
   "runID": "20261204T150000Z-0c3d",
@@ -389,6 +389,27 @@
         "before": 12,
         "after": 12,
         "stats": "bridge-link-stats"
+      }
+    }
+  ],
+  "captureHealth": [
+    {
+      "capture": "bridge",
+      "ready": {
+        "listeningAt": "2026-12-04T15:00:00.75Z",
+        "callStartAt": "2026-12-04T15:00:02.25Z",
+        "connectAt": "2026-12-04T15:00:02.75Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "stop": {
+        "intervalEnd": "2026-12-04T15:01:09Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
       }
     }
   ],

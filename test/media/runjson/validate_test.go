@@ -77,8 +77,8 @@ func checkChanges(t *testing.T, base string, cases []change) {
 
 func TestSchemaVersion(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 1"},
-		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 1"},
+		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 2"},
+		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 2"},
 	})
 }
 
@@ -318,6 +318,11 @@ func TestOutcome(t *testing.T) {
 func toCalibration(r *Run) {
 	r.Purpose, r.Smoke, r.Calibration = "calibration", nil, &Calibration{Included: true}
 	r.Seed = &Seed{Value: 7}
+	if r.CaptureHealth == nil {
+		for _, cp := range r.Captures {
+			r.CaptureHealth = append(r.CaptureHealth, healthOf(cp))
+		}
+	}
 }
 
 func TestCalibration(t *testing.T) {
@@ -1333,7 +1338,7 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 			loaded(&r.Lab.BridgeNetfilter.Before, 1)
 			r.Lab.BridgeNetfilter.After = nil
 			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
-			r.Captures, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, Resolved{}, 0, nil, nil
+			r.Captures, r.CaptureHealth, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, nil, Resolved{}, 0, nil, nil
 			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
 		{"unloaded", func(r *Run) {}, "", ""},
@@ -1570,7 +1575,7 @@ func TestIntegersFitDoubles(t *testing.T) {
 
 // notStarted clears what a smoke fixture did once it started.
 func notStarted(r *Run, reasons ...Reason) {
-	r.NotStarted, r.Directions, r.Captures, r.UAs, r.Relays = reasons, nil, nil, nil, nil
+	r.NotStarted, r.Directions, r.Captures, r.CaptureHealth, r.UAs, r.Relays = reasons, nil, nil, nil, nil, nil
 	r.Resolved, r.Events.Calls, r.Events.NGCommands, r.NGRequests = Resolved{}, 0, 0, nil
 	r.Smoke[0].OK, r.Smoke[0].Error = false, "did not start"
 }
