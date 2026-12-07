@@ -1,0 +1,37 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package files
+
+import (
+	"errors"
+	"unicode/utf8"
+
+	sjson "sigs.k8s.io/json"
+)
+
+// DecodeStrict decodes b into v by the rules of endpoint.json: valid
+// UTF-8, one JSON value, keys matched by case, no unknown or repeated keys.
+func DecodeStrict(b []byte, v any) error {
+	if !utf8.Valid(b) {
+		return errors.New("not UTF-8")
+	}
+	strict, err := sjson.UnmarshalStrict(b, v, sjson.DisallowDuplicateFields, sjson.DisallowUnknownFields)
+	if err != nil {
+		return err
+	}
+	return errors.Join(strict...)
+}

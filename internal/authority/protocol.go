@@ -20,13 +20,11 @@ package authority
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"unicode/utf8"
 
-	sjson "sigs.k8s.io/json"
-
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 )
 
@@ -109,20 +107,12 @@ func EncodeReply(r Reply) []byte {
 	}
 }
 
-// decode is the strict decoding endpoint.json also has: UTF-8, one JSON
-// value, keys matched by case, no unknown or repeated keys.
+// decode is files.DecodeStrict within MaxMessage.
 func decode(b []byte, v any) error {
 	if len(b) > MaxMessage {
 		return fmt.Errorf("message of %d bytes is over %d", len(b), MaxMessage)
 	}
-	if !utf8.Valid(b) {
-		return errors.New("message is not UTF-8")
-	}
-	strict, err := sjson.UnmarshalStrict(b, v, sjson.DisallowDuplicateFields, sjson.DisallowUnknownFields)
-	if err != nil {
-		return err
-	}
-	return errors.Join(strict...)
+	return files.DecodeStrict(b, v)
 }
 
 // DecodeRequest decodes a line without its LF. On an error after the op
