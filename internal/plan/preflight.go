@@ -98,8 +98,8 @@ type HostFacts struct {
 	UDP, TCP                                        sockdiag.Dump
 	// Owners maps a socket's inode to the command of a process holding it.
 	Owners map[uint64]string
-	// OurSpecs are CDI specs of CDIKind in Containerd's directories other
-	// than CDIDir.
+	// OurSpecs are CDI specs of our kind in Containerd's directories other
+	// than /var/run/cdi.
 	Containerd       ContainerdConfig
 	OurSpecs         []string
 	KubeletVerbosity string

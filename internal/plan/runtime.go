@@ -21,13 +21,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/thc1006/dra-voip/internal/files"
 )
-
-// CDIDir is the CDI directory where dra-voip-node writes its specs.
-const CDIDir = "/var/run/cdi"
-
-// CDIKind is the kind of dra-voip-node's CDI specs.
-const CDIKind = "dra.voip/endpoint"
 
 // ContainerdConfig is what preflight needs of containerd config dump.
 type ContainerdConfig struct {
@@ -83,7 +79,7 @@ func kubeletVerbosity(log string) string {
 }
 
 // checkRuntime checks containerd's CDI and cgroup settings, our CDI specs
-// outside CDIDir, the kubelet's log verbosity on a worker and the node's
+// outside files.CDIDir, the kubelet's log verbosity on a worker and the node's
 // nft table. A probe that could not run fails its item.
 func checkRuntime(r *Report, node string, f HostFacts, worker bool) {
 	check := func(item string, err error) {
@@ -97,8 +93,8 @@ func checkRuntime(r *Report, node string, f HostFacts, worker bool) {
 	switch {
 	case !c.EnableCDI:
 		err = errors.New("enable_cdi is not true")
-	case !slices.Contains(c.CDISpecDirs, CDIDir):
-		err = fmt.Errorf("cdi_spec_dirs %q has no %s", c.CDISpecDirs, CDIDir)
+	case !slices.Contains(c.CDISpecDirs, files.CDIDir):
+		err = fmt.Errorf("cdi_spec_dirs %q has no %s", c.CDISpecDirs, files.CDIDir)
 	}
 	check("containerd-cdi", err)
 	err = nil
@@ -108,7 +104,7 @@ func checkRuntime(r *Report, node string, f HostFacts, worker bool) {
 	check("systemd-cgroup", err)
 	err = nil
 	if len(f.OurSpecs) > 0 {
-		err = fmt.Errorf("specs of kind %s outside %s: %s", CDIKind, CDIDir, strings.Join(f.OurSpecs, ", "))
+		err = fmt.Errorf("specs of kind %s outside %s: %s", files.CDIKind, files.CDIDir, strings.Join(f.OurSpecs, ", "))
 	}
 	check("cdi-other-dirs", err)
 	if worker {

@@ -32,6 +32,7 @@ import (
 	"golang.org/x/sys/unix"
 	"sigs.k8s.io/yaml"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/proc"
@@ -208,7 +209,7 @@ var (
 )
 
 // collectRuntime reads containerd's config, the CDI specs of our kind
-// outside CDIDir, the kubelet's log verbosity and the nft table inet
+// outside /var/run/cdi, the kubelet's log verbosity and the nft table inet
 // dravoip with the counters.
 func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 	f.Errs = map[string]string{}
@@ -242,12 +243,12 @@ func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 	}
 }
 
-// ourSpecs returns the CDI spec files of CDIKind in dirs other than CDIDir.
+// ourSpecs returns the CDI spec files of our kind outside files.CDIDir.
 // Files that do not parse are left out, as CDI leaves them out.
 func ourSpecs(dirs []string) ([]string, error) {
 	var found []string
 	for _, d := range dirs {
-		if filepath.Clean(d) == CDIDir {
+		if filepath.Clean(d) == files.CDIDir {
 			continue
 		}
 		entries, err := os.ReadDir(d)
@@ -269,7 +270,7 @@ func ourSpecs(dirs []string) ([]string, error) {
 			var spec struct {
 				Kind string `json:"kind"`
 			}
-			if yaml.Unmarshal(b, &spec) == nil && spec.Kind == CDIKind {
+			if yaml.Unmarshal(b, &spec) == nil && spec.Kind == files.CDIKind {
 				found = append(found, p)
 			}
 		}

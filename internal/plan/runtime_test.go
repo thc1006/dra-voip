@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/thc1006/dra-voip/internal/files"
 )
 
 // A cut of containerd v2.3.4's config dump on a kind node.
@@ -37,7 +39,7 @@ const dump = `[plugins]
 
 func TestParseContainerd(t *testing.T) {
 	c := parseContainerd(dump)
-	if !c.EnableCDI || !c.SystemdCgroup || !slices.Equal(c.CDISpecDirs, []string{"/etc/cdi", CDIDir}) {
+	if !c.EnableCDI || !c.SystemdCgroup || !slices.Equal(c.CDISpecDirs, []string{"/etc/cdi", files.CDIDir}) {
 		t.Errorf("%+v", c)
 	}
 	off := strings.NewReplacer("enable_cdi = true", "enable_cdi = false", "SystemdCgroup = true", "SystemdCgroup = false").Replace(dump)

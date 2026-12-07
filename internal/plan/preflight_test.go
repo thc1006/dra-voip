@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -70,7 +71,7 @@ func lines(t *testing.T, r Report) []string {
 
 var goodHost = HostFacts{NetNSMode: "ioctl", PortRange: "32768\t60999", UnprivilegedPortStart: "1024",
 	UDP: sockdiag.Dump{Complete: true}, TCP: sockdiag.Dump{Complete: true}, KubeletVerbosity: "4",
-	Containerd: ContainerdConfig{EnableCDI: true, SystemdCgroup: true, CDISpecDirs: []string{"/etc/cdi", CDIDir}}}
+	Containerd: ContainerdConfig{EnableCDI: true, SystemdCgroup: true, CDISpecDirs: []string{"/etc/cdi", files.CDIDir}}}
 
 // apiserver is a kube-apiserver Pod with args.
 func apiserver(name string, args ...string) *corev1.Pod {
