@@ -125,6 +125,11 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	syscall.Umask(0o077)
+	// The ssh key under it must be an absolute path.
+	if a.state, err = filepath.Abs(a.state); err != nil {
+		warn(err)
+		return 1
+	}
 	var lock *os.File
 	if a.lockFD >= 0 {
 		lock, err = labctl.InheritedLock(a.lockFD)

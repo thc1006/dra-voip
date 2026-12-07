@@ -157,3 +157,21 @@ func TestLabM01LockHeld(t *testing.T) {
 		t.Errorf("exit %d, %s; ran %+v", code, stderr.String(), *got)
 	}
 }
+
+func TestLabM01RelativeState(t *testing.T) {
+	var state string
+	fakeLab(t, "")
+	fake := runLab
+	runLab = func(ctx context.Context, d g0b.Deps, rc g0b.RunContext, c g0a.Call) (g0b.Session, error) {
+		state = d.StateDir
+		return fake(ctx, d, rc, c)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("state", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code := run([]string{"lab", "m01", "-state", "state", "-out", "run"}, &bytes.Buffer{}, &bytes.Buffer{})
+	if code != 0 || !filepath.IsAbs(state) {
+		t.Errorf("exit %d, state directory %q; want an absolute path, as the ssh key's must be", code, state)
+	}
+}
