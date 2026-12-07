@@ -132,7 +132,7 @@ func leftovers(ctx context.Context, d Deps) []string {
 		}
 		for _, u := range lines(vm, "systemctl", "list-units", "--all", "--plain", "--no-legend", "dravoip-mon-*") {
 			if strings.HasPrefix(u, "dravoip-mon-") {
-				bad("%s: unit %s is left; stop it with sudo systemctl stop %s", vm, u, u)
+				bad("%s: unit %s is left; remove it with sudo systemctl stop %s; sudo systemctl reset-failed %s", vm, u, u, u)
 			}
 		}
 	}

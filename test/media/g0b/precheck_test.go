@@ -142,7 +142,7 @@ func TestPreCheckLeftovers(t *testing.T) {
 	want := []string{
 		"precondition/clean-start: cp: pod/relay-1 is left; delete it with kubectl delete -n dravoip-g0b pod/relay-1",
 		"precondition/clean-start: cp: /etc/kubernetes/manifests/kamailio.json is left; remove it with sudo rm /etc/kubernetes/manifests/kamailio.json",
-		"precondition/clean-start: worker-a: unit dravoip-mon-20261207T110000Z-c3d4-steal.service is left; stop it with sudo systemctl stop dravoip-mon-20261207T110000Z-c3d4-steal.service",
+		"precondition/clean-start: worker-a: unit dravoip-mon-20261207T110000Z-c3d4-steal.service is left; remove it with sudo systemctl stop dravoip-mon-20261207T110000Z-c3d4-steal.service; sudo systemctl reset-failed dravoip-mon-20261207T110000Z-c3d4-steal.service",
 		"precondition/clean-start: ua-2: container dravoip-g0b-ua-b is left; remove it with sudo podman rm -f dravoip-g0b-ua-b",
 	}
 	if !slices.Equal(why, want) {

@@ -150,6 +150,7 @@ type vmUnit struct {
 	script     string
 	recs       []MonitorRecord
 	remoteFile []string
+	sent       bool // systemd-run went out: the unit may run
 }
 
 func newVMUnit(d Deps, rc RunContext, vm, kind, script string, sources, files []string) *vmUnit {
@@ -168,7 +169,10 @@ const (
 )
 
 func (u *vmUnit) start(ctx context.Context) error {
-	_, err := u.d.vm(ctx, u.vm, "sudo", "-n", "systemd-run", "--unit", u.unit, "--property", "RuntimeMaxSec="+strconv.Itoa(monMaxSec),
+	// --collect: a unit that ends failed, by RuntimeMaxSec too, is unloaded
+	// instead of listed until reset-failed.
+	u.sent = true
+	_, err := u.d.vm(ctx, u.vm, "sudo", "-n", "systemd-run", "--unit", u.unit, "--collect", "--property", "RuntimeMaxSec="+strconv.Itoa(monMaxSec),
 		"--quiet", "--", "sh", "-c", u.script, "sh", path.Dir(u.remoteFile[0]))
 	for deadline := u.d.Mono() + unitReady; err == nil; {
 		if _, err = u.d.vm(ctx, u.vm, "test", "-s", u.remoteFile[0]); err == nil {
@@ -199,17 +203,19 @@ func (u *vmUnit) state(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// stop stops the unit and confirms it stopped. It does not fetch the
-// files; collect does, for every unit of a VM at once.
+// stop stops a unit once systemd-run went out, ready or not, and confirms
+// it stopped. It does not fetch the files; collect does, for every unit
+// of a VM at once.
 func (u *vmUnit) stop(ctx context.Context) []MonitorRecord {
-	if !u.recs[0].Ready {
+	if !u.sent {
 		return u.recs
 	}
-	end := EndStopped
 	st, err := u.state(ctx)
+	end := EndStopped
 	if err == nil && st != "active" {
 		end = EndExitedEarly
 	}
+	// A unit that never got ready may still run: it is stopped too.
 	if err == nil {
 		_, err = u.d.vm(ctx, u.vm, "sudo", "-n", "systemctl", "stop", u.unit)
 	}
@@ -220,6 +226,9 @@ func (u *vmUnit) stop(ctx context.Context) []MonitorRecord {
 	}
 	if err != nil {
 		end = EndLost
+	}
+	if !u.recs[0].Ready {
+		return u.recs
 	}
 	for i := range u.recs {
 		u.recs[i].End, u.recs[i].To = end, u.d.Now()

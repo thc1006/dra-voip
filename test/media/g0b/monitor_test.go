@@ -128,7 +128,7 @@ func TestStealSix(t *testing.T) {
 		}
 		_ = b.Close()
 	}
-	if c := f.called("systemd-run --unit dravoip-mon-20261207T120000Z-a1b2-steal --property RuntimeMaxSec=3600"); len(c) != 5 {
+	if c := f.called("systemd-run --unit dravoip-mon-20261207T120000Z-a1b2-steal --collect --property RuntimeMaxSec=3600"); len(c) != 5 {
 		t.Errorf("units started: %q", c)
 	}
 }
@@ -158,6 +158,11 @@ func TestVMUnitEnds(t *testing.T) {
 		err := u.start(context.Background())
 		if r := u.stop(context.Background()); r[0].End != tc.end || (err != nil) != (tc.end == EndFailedToStart) {
 			t.Errorf("want %s: %+v, %v", tc.end, r[0], err)
+		}
+		// Sent once, stopped and confirmed, ready or not.
+		if len(f.called("systemd-run --unit dravoip-mon-20261207T120000Z-a1b2-steal --collect")) != 1 ||
+			len(f.called("systemctl stop")) != 1 || len(f.called("is-active")) < 1 {
+			t.Errorf("want %s: calls %q", tc.end, f.calls)
 		}
 	}
 }
