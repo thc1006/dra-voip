@@ -1641,3 +1641,16 @@ func TestG0Calls(t *testing.T) {
 		}, "", ""},
 	})
 }
+
+func TestFieldsThatDoNotApply(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"ok check with an error", func(r *Run) { r.Smoke[0].Error = "boom" }, "smoke[0].error", "is set, but ok is true"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"stop-relay with a rule", func(r *Run) { r.Injections[0].Rule = "drop" }, "injections[0].rule", "is only for"},
+		{"stop-relay with a counter", func(r *Run) { r.Injections[0].NFTCounter = &NFTCounter{5, 9} }, "injections[0].nftCounter", "is only for"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"unblock with a counter", func(r *Run) { r.Injections[0].Kind = "unblock" }, "injections[0].nftCounter", "is only for"},
+	})
+}

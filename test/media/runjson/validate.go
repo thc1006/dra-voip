@@ -446,8 +446,11 @@ func (c *checker) results(r *Run) {
 		if dup(names, s.Name) {
 			c.add(join(index("smoke", i), "name"), "%q is listed twice", s.Name)
 		}
-		if !s.OK && s.Error == "" {
+		switch {
+		case !s.OK && s.Error == "":
 			c.add(join(index("smoke", i), "error"), "is required when ok is false")
+		case s.OK && s.Error != "":
+			c.add(join(index("smoke", i), "error"), "is set, but ok is true")
 		}
 	}
 }
@@ -1375,6 +1378,13 @@ const rounding = time.Microsecond
 // run is voided, and its run.json must still be valid.
 const maxEpsilonRelMs = 1_000_000_000
 
+// ruleKinds are the injections that load or delete an nft rule, and
+// counterKinds those whose rule counts its hits.
+var (
+	ruleKinds    = []InjectionKind{"port-block", "pre-block", "unblock", "half-block"}
+	counterKinds = []InjectionKind{"port-block", "pre-block", "half-block"}
+)
+
 // injections checks the injected faults and their intervals.
 func (c *checker) injections(r *Run) {
 	if len(r.NotStarted) > 0 && len(r.Injections) > 0 {
@@ -1405,8 +1415,7 @@ func (c *checker) injections(r *Run) {
 		if in.Observer == "nftclock" && r.Build.Tools.Nftclock == "" {
 			c.add("build.tools.nftclock", "is required, as %s uses nftclock", p)
 		}
-		rule := slices.Contains([]InjectionKind{"port-block", "pre-block", "unblock", "half-block"}, in.Kind)
-		counter := slices.Contains([]InjectionKind{"port-block", "pre-block", "half-block"}, in.Kind)
+		rule, counter := slices.Contains(ruleKinds, in.Kind), slices.Contains(counterKinds, in.Kind)
 		for _, f := range []struct {
 			name    string
 			missing bool
@@ -1416,6 +1425,15 @@ func (c *checker) injections(r *Run) {
 		} {
 			if f.missing {
 				c.add(join(p, f.name), "is required for %s", in.Kind)
+			}
+		}
+		for _, f := range []struct {
+			name string
+			set  bool
+			kind []InjectionKind
+		}{{"rule", in.Rule != "", ruleKinds}, {"nftCounter", in.NFTCounter != nil, counterKinds}} {
+			if f.set && !slices.Contains(f.kind, in.Kind) {
+				c.add(join(p, f.name), "is only for %v", f.kind)
 			}
 		}
 		if in.NFTCounter != nil && in.NFTCounter.After < in.NFTCounter.Before {
