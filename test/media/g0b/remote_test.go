@@ -21,10 +21,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -379,5 +381,92 @@ func TestPullOutputsAnalyze(t *testing.T) {
 	}
 	if n != 16 {
 		t.Errorf("%d UA checks, want 16", n)
+	}
+}
+
+// podmanVM answers the podman commands RemoteRuntime sends to a ua VM;
+// reply gets the podman argv after sudo -n podman.
+func podmanVM(t *testing.T, reply func(args []string) (string, error)) (*containers.Runtime, *[]string) {
+	var calls []string
+	e := func(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
+		args := unquote(t, argv[len(argv)-1])[4:]
+		calls = append(calls, strings.Join(args, " "))
+		out, err := reply(args)
+		return []byte(out), nil, err
+	}
+	return RemoteRuntime(e, testSSH(t), netip.MustParseAddr("10.78.0.21")), &calls
+}
+
+func TestUAIsAJob(t *testing.T) {
+	exit := func(code int) error { return &lab.ExitError{Code: code, Stderr: "x"} }
+	for _, tc := range []struct {
+		name    string
+		reply   map[string]string // podman subcommand to stdout; "!N" exits N
+		want    UAState
+		wantErr string
+	}{
+		{"running", map[string]string{"exists": "", "Labels": testRunID, "State": "running"}, UARunning, ""},
+		{"exited", map[string]string{"exists": "", "Labels": testRunID, "State": "exited"}, UAExited, ""},
+		{"absent", map[string]string{"exists": "!1"}, UAAbsent, ""},
+		{"ssh lost", map[string]string{"exists": "!255"}, UAUnknown, "ssh transport failed"},
+		{"ssh lost later", map[string]string{"exists": "", "Labels": "!255"}, UAUnknown, "ssh transport failed"},
+		{"created", map[string]string{"exists": "", "Labels": testRunID, "State": "created"}, UAUnknown, "created"},
+		{"paused", map[string]string{"exists": "", "Labels": testRunID, "State": "paused"}, UAUnknown, "paused"},
+		{"no status", map[string]string{"exists": "", "Labels": testRunID, "State": ""}, UAUnknown, "status"},
+		{"ssh lost last", map[string]string{"exists": "", "Labels": testRunID, "State": "!255"}, UAUnknown, "ssh transport failed"},
+		{"other run", map[string]string{"exists": "", "Labels": "20261207T080000Z-0000", "State": "running"}, UAUnknown, "20261207T080000Z-0000"},
+	} {
+		rt, _ := podmanVM(t, func(args []string) (string, error) {
+			key := args[1]
+			for _, k := range []string{"Labels", "State"} {
+				if args[1] == "inspect" && strings.Contains(args[3], k) {
+					key = k
+				}
+			}
+			v := tc.reply[key]
+			if n, ok := strings.CutPrefix(v, "!"); ok {
+				code, _ := strconv.Atoi(n)
+				return "", exit(code)
+			}
+			return v + "\n", nil
+		})
+		got, err := QueryUA(t.Context(), rt, "dravoip-g0b-ua-a", testRunID)
+		if got != tc.want || (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: QueryUA = %q, %v; want %q and an error naming %q", tc.name, got, err, tc.want, tc.wantErr)
+		}
+	}
+}
+
+func TestStopUA(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		qFails    bool
+		wantCalls []string
+		wantErr   string
+	}{
+		{"takes q", false, []string{"exec dravoip-g0b-ua-a sh -c printf \"q\\n\" > /run/pjsua/stdin", "wait dravoip-g0b-ua-a"}, ""},
+		{"ignores q", true, []string{"exec dravoip-g0b-ua-a sh -c printf \"q\\n\" > /run/pjsua/stdin",
+			"stop -t 10 dravoip-g0b-ua-a", "wait dravoip-g0b-ua-a"}, "did not quit on q"},
+	} {
+		rt, calls := podmanVM(t, func(args []string) (string, error) {
+			if args[0] == "exec" && tc.qFails {
+				return "", &lab.ExitError{Code: 126, Stderr: "no fifo"}
+			}
+			if args[0] == "wait" {
+				return "0\n", nil
+			}
+			return "", nil
+		})
+		code, err := StopUA(t.Context(), rt, "dravoip-g0b-ua-a")
+		if code != 0 || (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: StopUA = %d, %v", tc.name, code, err)
+		}
+		if !slices.Equal(*calls, tc.wantCalls) {
+			t.Errorf("%s: podman calls %q, want %q", tc.name, *calls, tc.wantCalls)
+		}
+	}
+	rt, _ := podmanVM(t, func(args []string) (string, error) { return "", &lab.ExitError{Code: 255, Stderr: "lost"} })
+	if _, err := StopUA(t.Context(), rt, "dravoip-g0b-ua-a"); !errors.Is(err, lab.ErrTransport) {
+		t.Errorf("StopUA over a lost ssh = %v, want a transport error, not a stopped UA", err)
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -186,4 +187,64 @@ func PullOutputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, run
 		}
 	}
 	return pulled, nil
+}
+
+// UAState is what a run knows of a UA container on its ua VM: running,
+// exited, absent, or unknown when the VM did not answer or podman gave
+// another status. A lost ssh connection says nothing of the container,
+// which may still run.
+type UAState string
+
+const (
+	UARunning UAState = "running"
+	UAExited  UAState = "exited"
+	UAAbsent  UAState = "absent"
+	UAUnknown UAState = "unknown"
+)
+
+// QueryUA returns the state of UA container name of run runID; a container
+// of that name from another run is an error.
+func QueryUA(ctx context.Context, rt *containers.Runtime, name, runID string) (UAState, error) {
+	switch ok, err := rt.Exists(ctx, name); {
+	case err != nil:
+		return UAUnknown, err
+	case !ok:
+		return UAAbsent, nil
+	}
+	run, err := rt.Label(ctx, name, "io.dravoip.run")
+	if err == nil && run != runID {
+		err = fmt.Errorf("%s is of run %q, not %s", name, run, runID)
+	}
+	if err != nil {
+		return UAUnknown, err
+	}
+	out, _, err := rt.Cmd(ctx, "container", "inspect", "--format", "{{.State.Status}}", name)
+	if err != nil {
+		return UAUnknown, err
+	}
+	switch st := UAState(strings.TrimSpace(string(out))); st {
+	case UARunning, UAExited:
+		return st, nil
+	default:
+		return UAUnknown, fmt.Errorf("%s has podman status %q, neither running nor exited", name, st)
+	}
+}
+
+// StopUA stops UA container name and returns its exit code: q first, so
+// pjsua writes its WAV lengths, then podman stop when q did not end it. It
+// counts as stopped only once podman wait has returned; a UA that needed
+// podman stop is an error.
+func StopUA(ctx context.Context, rt *containers.Runtime, name string) (int, error) {
+	code, err := g0a.QuitUA(ctx, rt, name)
+	if err == nil {
+		return code, nil
+	}
+	if serr := rt.Stop(ctx, name, 10*time.Second); serr != nil {
+		return 0, errors.Join(err, serr)
+	}
+	code, werr := rt.Wait(ctx, name)
+	if werr != nil {
+		return 0, errors.Join(err, werr)
+	}
+	return code, fmt.Errorf("%s did not quit on q and was stopped: %w", name, err)
 }
