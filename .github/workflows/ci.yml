@@ -549,6 +549,40 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Builds the kind node image of Kubernetes v1.37.3 from the official
+  # tarball in every run, since kind v0.33.0 publishes none. On the runner it
+  # builds with docker, kind's default provider there. Like the images above,
+  # it carries GPL binaries and stays out of the cache and artifacts. Switch
+  # to a published image only when a kind release lists
+  # kindest/node:v1.37.3@sha256 and K01 passes with it.
+  kind:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Build the kind node image
+        env:
+          CONTAINER_RUNTIME: docker
+        run: hack/kind/build-node-image.sh "$RUNNER_TEMP/kind"
+      - name: Show the node image record
+        run: jq . "$RUNNER_TEMP/kind/node-image.json"
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -591,7 +625,7 @@ jobs:
 
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, images, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, images, kind, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
