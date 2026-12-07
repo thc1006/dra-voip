@@ -43,7 +43,8 @@ type Placed struct {
 // located marker before the packet to the one after, or to an end of wav.
 // A packet or frame found in more than one place keeps only the places
 // between the packets placed whole before and after it, and is placed if
-// one remains.
+// one remains. Playout is monotonic, so two placed frames out of content
+// order, or overlapping, are both unplaced, until none are.
 func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit) []Placed {
 	var located []MarkerHit
 	for _, m := range markers {
@@ -95,6 +96,7 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit) []Place
 			set(k, in[0])
 		}
 	}
+	untangle(out)
 	return out
 }
 
@@ -111,6 +113,34 @@ func searchRange(located []MarkerHit, c, n int64) (lo, hi int64) {
 		}
 	}
 	return lo, hi
+}
+
+// untangle unplaces both frames of each pair of placed frames, next in
+// content order, that playout cannot give: the later one starting before
+// the earlier one ends. It repeats until no pair is left.
+func untangle(out []Placed) {
+	for {
+		var idx []int
+		for k, p := range out {
+			if p.Pos >= 0 {
+				idx = append(idx, k)
+			}
+		}
+		slices.SortStableFunc(idx, func(i, j int) int { return cmp.Compare(out[i].Content, out[j].Content) })
+		bad := map[int]bool{}
+		for n := 1; n < len(idx); n++ {
+			a, b := out[idx[n-1]], out[idx[n]]
+			if a.Content < b.Content && b.Pos < a.Pos+frameSamples {
+				bad[idx[n-1]], bad[idx[n]] = true, true
+			}
+		}
+		if len(bad) == 0 {
+			return
+		}
+		for k := range bad {
+			out[k].Method, out[k].Pos, out[k].Lo, out[k].Hi = Unplaced, -1, -1, -1
+		}
+	}
 }
 
 // placed returns the placed frames in content order.
