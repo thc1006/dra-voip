@@ -120,7 +120,7 @@ func TestRelayEndAfterUnprepare(t *testing.T) {
 // unprepared leaves testBlock in Cleaning, never authorized.
 func (tn *testNode) unprepared(t *testing.T) {
 	t.Helper()
-	tn.prepared(t)
+	tn.mustPrepare(t)
 	if err := tn.unprepare(t, testUID); err != nil || tn.block(t).State != "Cleaning" {
 		t.Fatalf("Unprepare: %v, block %s", err, tn.block(t).State)
 	}
@@ -185,6 +185,69 @@ func TestCleaningDeadline120s(t *testing.T) {
 		tn.Boottime = func() int64 { return 42 + int64(c.after) }
 		if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != c.want {
 			t.Errorf("after %v: %v, block %s, want %s", c.after, err, tn.block(t).State, c.want)
+		}
+	}
+}
+
+// cooling leaves testBlock in Cooling since boottime 42 with base.
+func (tn *testNode) cooling(t *testing.T, base uint64) {
+	t.Helper()
+	tn.unprepared(t)
+	tn.Packets = func(context.Context, string) (uint64, error) { return base, nil }
+	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cooling" {
+		t.Fatalf("Clean: %v, block %s", err, tn.block(t).State)
+	}
+}
+
+// After 30 s of CLOCK_BOOTTIME without inbound packets, a relaxation
+// offers the block again.
+func TestCooling30s(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	gen := tn.api.eo.Status.Generation
+	for _, c := range []struct {
+		after time.Duration
+		want  string
+	}{{CoolingTime - time.Nanosecond, "Cooling"}, {CoolingTime, "Available"}} {
+		tn.Boottime = func() int64 { return 42 + int64(c.after) }
+		if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != c.want {
+			t.Errorf("after %v: %v, block %s, want %s", c.after, err, tn.block(t).State, c.want)
+		}
+	}
+	if b := tn.block(t); b.Epoch != (ids.EpochID{}) || b.CoolingBase != 0 || tn.api.eo.Status.Generation <= gen {
+		t.Errorf("block %+v at generation %d, want it reset and the record past %d", b, tn.api.eo.Status.Generation, gen)
+	}
+	tn.noIntent(t, "after Cooling")
+}
+
+// Inbound packets, a counter below the base or a holder keep the block
+// from Available.
+func TestCoolingNotOffered(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		packets uint64
+		holder  string
+		want    string
+	}{
+		{"inbound packet", 6, "", "Quarantined"},
+		{"counter reset", 4, "", "Quarantined"},
+		{"holder", 5, testUID, "Cooling"},
+	} {
+		tn := newTestNode(t)
+		tn.cooling(t, 5)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.ClaimUID = c.holder
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.Packets = func(context.Context, string) (uint64, error) { return c.packets, nil }
+		tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+		if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != c.want {
+			t.Errorf("%s: %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
 		}
 	}
 }

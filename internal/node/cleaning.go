@@ -191,3 +191,64 @@ func (n *Node) cool(ctx context.Context, block string) error {
 		})
 	})
 }
+
+// CoolingTime is how long a block cools before it is offered again.
+const CoolingTime = 30 * time.Second
+
+// FinishCooling offers again, through a relaxation, each block without
+// a holder that cooled for CoolingTime in this boot with no inbound
+// media packets since its base. Packets since, or a counter below the
+// base, put the block in Quarantined instead (design L712, L713).
+func (n *Node) FinishCooling(ctx context.Context) error {
+	var cooled []state.NamedBlock
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		all, err := tx.tx.Blocks(n.Record)
+		for _, b := range all {
+			if b.State == "Cooling" && b.ClaimUID == "" && b.StateBootID == n.BootID &&
+				time.Duration(n.Boottime()-b.StateBoottime) >= CoolingTime {
+				cooled = append(cooled, b)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, b := range cooled {
+		errs = append(errs, n.offer(ctx, b))
+	}
+	return errors.Join(errs...)
+}
+
+// offer moves cooled block b to Available, or to Quarantined when its
+// counter moved.
+func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
+	p, err := n.Packets(ctx, b.Name)
+	if err != nil {
+		return fmt.Errorf("media counter of %s: %w", b.Name, err)
+	}
+	if p != b.CoolingBase {
+		reason := map[bool]string{true: "CoolingInbound", false: "CounterReset"}[p > b.CoolingBase]
+		return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+			if r.State != "Cooling" {
+				return r.State, nil
+			}
+			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Name, ToState: "Quarantined", Reason: reason})
+		})
+	}
+	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{})
+	if err != nil {
+		return err
+	}
+	return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+		err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
+			r.Epoch, r.CoolingBase = ids.EpochID{}, 0
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return "Available", n.Reconcile.Commit(tx, in.TxnID)
+	})
+}
