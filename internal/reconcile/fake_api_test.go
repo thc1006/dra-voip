@@ -18,6 +18,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -51,6 +52,8 @@ type fakeAPI struct {
 	requests int // witness requests written
 	// afterGet runs after each Get has read the record.
 	afterGet func()
+	// loseReply makes a status write take effect and fail all the same.
+	loseReply func(eo *v1alpha1.EndpointOwnership) bool
 }
 
 func newFakeAPI(eo *v1alpha1.EndpointOwnership) *fakeAPI {
@@ -86,6 +89,9 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	req := eo.Status.WitnessRequest.Nonce
 	newRequest := req != a.latest().Status.WitnessRequest.Nonce
 	a.put(eo.Status)
+	if a.loseReply != nil && a.loseReply(eo) {
+		return nil, errors.New("connection reset")
+	}
 	out := a.latest().DeepCopy()
 	if !newRequest {
 		return out, nil

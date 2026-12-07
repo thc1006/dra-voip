@@ -88,14 +88,32 @@ func (r *Reconciler) sync(ctx context.Context) error {
 		return fmt.Errorf("%w: sync: %w", ErrRetry, err)
 	}
 	var w ids.WriteID
+	caughtUp := false
 	err = r.Ledger.Update(func(tx Tx) error {
+		// Row 12: an earlier sync took effect but its answer was lost.
+		if ext := eo.Status.Generation; ext > 0 && uint64(ext) > acked && uint64(ext) <= gen {
+			wid, werr := ids.ParseWriteID(eo.Status.WriteID)
+			seen, err := tx.WriteIDSeen(wid)
+			if err != nil {
+				return err
+			}
+			if werr == nil && seen {
+				if err := advance(tx, uint64(ext)); err != nil {
+					return err
+				}
+				caughtUp = uint64(ext) == gen
+			}
+		}
+		if caughtUp {
+			return nil
+		}
 		if err := r.checkWritten(tx, eo); err != nil {
 			return err
 		}
 		w, err = tx.NextWriteID()
 		return err
 	})
-	if err != nil {
+	if err != nil || caughtUp {
 		return err
 	}
 	rv := eo.ResourceVersion

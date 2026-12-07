@@ -132,3 +132,42 @@ func TestRelaxSyncsTighteningFirst(t *testing.T) {
 		t.Errorf("intent %+v, writes at generations %v: %v", in, gens, err)
 	}
 }
+
+func TestSyncCatchesUpAfterLostReply(t *testing.T) {
+	r, l, a := withAPI()
+	a.loseReply = func(*v1alpha1.EndpointOwnership) bool { return true }
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SyncTightenings(t.Context()); err == nil || l.record().acked != 5 {
+		t.Fatalf("lost answer: ackedGen %d, %v", l.record().acked, err)
+	}
+	a.loseReply = nil
+	versions := len(a.history)
+	if err := r.SyncTightenings(t.Context()); err != nil || l.record().acked != 6 || len(a.history) != versions {
+		t.Errorf("caught up: ackedGen %d, %d new versions, %v", l.record().acked, len(a.history)-versions, err)
+	}
+
+	// With a later tightening, the catch-up is followed by its write.
+	a.loseReply = func(*v1alpha1.EndpointOwnership) bool { return true }
+	for range 2 {
+		if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.SyncTightenings(t.Context())
+		a.loseReply = nil
+	}
+	if rec := l.record(); rec.local != 8 || rec.acked != 8 || len(rec.syncs) != 0 || a.latest().Status.Generation != 8 {
+		t.Errorf("record %+v, generation %d", rec, a.latest().Status.Generation)
+	}
+
+	// A generation past localGen is row 13, not a lost answer.
+	r, l, a = withAPI()
+	a.history[0].Status.Generation = 9
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SyncTightenings(t.Context()); !errors.Is(err, ErrTable) || l.record().acked != 5 {
+		t.Errorf("generation past localGen: ackedGen %d, %v", l.record().acked, err)
+	}
+}
