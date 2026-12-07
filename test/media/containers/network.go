@@ -80,6 +80,9 @@ func (r *Runtime) NetworkRemove(ctx context.Context, name string) error {
 
 // NetworkExists reports whether a network exists.
 func (r *Runtime) NetworkExists(ctx context.Context, name string) (bool, error) {
+	if r.Name == "docker" {
+		return r.listed(ctx, name, "network", "ls", "--filter", "name=^"+regexp.QuoteMeta(name)+"$", "--format", "{{.Name}}")
+	}
 	return r.exists(ctx, "network", "exists", name)
 }
 

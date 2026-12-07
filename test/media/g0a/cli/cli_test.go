@@ -94,10 +94,10 @@ func TestDocker(t *testing.T) {
 	}
 	t.Setenv("CONTAINER_RUNTIME", "docker")
 	out := filepath.Join(t.TempDir(), "run")
-	// The fake docker answers every check with success, so the preflight
-	// stops the run before it claims out.
-	if code, _, stderr := run2("m01", "-out", out); code != 1 {
-		t.Errorf("exit %d, stderr %q; want 1", code, stderr)
+	// The fake docker prints nothing, so the pjsua image has no flush patch
+	// label and the preflight stops the run before it claims out.
+	if code, _, stderr := run2("m01", "-out", out); code != 1 || !strings.Contains(stderr, "has no flush patch") {
+		t.Errorf("exit %d, stderr %q; want 1 and no flush patch", code, stderr)
 	}
 	if _, err := os.Stat(docker + ".called"); err != nil {
 		t.Errorf("docker was not called: %v", err)
