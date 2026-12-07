@@ -206,6 +206,22 @@ d=$(mktemp -d "$tmp/ev.XXXXXX")
   printf '\nopened /home/evuser/x\n\0\n'
 } >"$d/big.log"
 check "NUL after the first MiB" "$d" 1 "$d/big.log"
+
+# The check cannot read these, so they fail whatever they hold.
+scan "gzip magic" 1 logs.gz '\x1f\x8b\x08\0\0\0\0\0\0\x03'
+scan "xz magic" 1 logs.xz '\xfd7zXZ\0\0\x04\xe6\xd6\xb4\x46'
+scan "zstd magic" 1 logs.zst '\x28\xb5\x2f\xfd\x24\x04\x21\0\0'
+scan "bzip2 magic" 1 logs.bz2 'BZh91AY&SY\x80\0\0\0'
+scan "utf-16 text" 1 notes.txt '\xff\xfec\0l\0e\0a\0n\0\n\0'
+d=$(mktemp -d "$tmp/ev.XXXXXX")
+printf 'opened /home/evuser/x\n' | gzip -c >"$d/logs.gz"
+check "gzip" "$d" 1 "$d/logs.gz"
+# file(1) calls UTF-16 text with no byte order mark binary.
+scan "utf-16le host" 1 notes.txt 'r\0u\0n\0 \0o\0n\0 \0e\0v\0h\0o\0s\0t\0\n\0'
+scan "utf-16be user" 1 notes.txt '\0b\0y\0 \0e\0v\0u\0s\0e\0r\0\n'
+scan "utf-16le address" 1 notes.txt 'p\0e\0e\0r\0 \x009\0.\x009\0.\x009\0.\x009\0\n\0'
+scan "utf-16le clean" 0 notes.txt 'p\0e\0e\0r\0 \x001\x000\0.\x007\x007\0.\x001\x000\0.\x001\x001\0\n\0'
+
 # name NAME WANT: checks a directory holding only a clean file at NAME. A
 # name that is a hit must be counted, not printed.
 name() {

@@ -51,6 +51,12 @@
 # though harmless: versions with no such word before them, such as
 # "libfoo 1.2.3.4" and "1:2.36.1.2", outside sbom.txt.
 #
+# Compressed files, as file(1) names them, and UTF-16 and UTF-32 text that
+# file(1) tells apart fail whatever they hold, since the checks cannot read
+# them. Binary files are read as they are and again without NUL bytes, as
+# UTF-16 text with no byte order mark, which file(1) calls binary, has one
+# next to each ASCII character.
+#
 # File and directory names below DIR get the same checks. Each path that is a
 # hit, through its own name or a directory's, is counted and never printed,
 # and a file there is not read.
@@ -197,7 +203,8 @@ masks() {
 }
 
 list=$(mktemp)
-trap 'rm -f "$list"' EXIT
+nonul=$(mktemp)
+trap 'rm -f "$list" "$nonul"' EXIT
 hits=0 names=0
 if ! find "$1" -mindepth 1 -print0 >"$list"; then
   echo "$1: cannot list every file" >&2
@@ -220,13 +227,37 @@ while IFS= read -r -d '' f; do
     hits=1
     continue
   fi
-  if [[ $(file -b --mime-encoding "$f") == binary ]]; then
-    n=$(LC_ALL=C grep -c -a -i -F "${patterns[@]}" "$f") || true
-    if [[ -n $user ]]; then
-      u=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$f" | MASK_USER=$user awk "$userword" | wc -l)
-      n=$((n + u))
-    fi
-    a=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$f" | awk "$addresses" | wc -l)
+  mime=$(file -b --mime "$f")
+  enc=${mime##*charset=}
+  case ${mime%%;*} in
+    application/gzip | application/x-gzip | application/x-xz | application/x-bzip2 | \
+      application/zstd | application/x-lzma | application/x-lzip | application/x-lz4 | \
+      application/x-compress | application/zip | application/x-7z-compressed)
+      echo "$f: compressed, unpack it to check it" >&2
+      hits=1
+      continue
+      ;;
+  esac
+  if [[ $enc == utf-16* || $enc == utf-32* ]]; then
+    echo "$f: $enc text, convert it to UTF-8 to check it" >&2
+    hits=1
+    continue
+  fi
+  if [[ $enc == binary ]]; then
+    # Read once more without NUL bytes: UTF-16 text with no byte order mark,
+    # which file(1) calls binary, has one next to each ASCII character.
+    LC_ALL=C tr -d '\000' <"$f" >"$nonul"
+    n=0 a=0
+    for g in "$f" "$nonul"; do
+      c=$(LC_ALL=C grep -c -a -i -F "${patterns[@]}" "$g") || true
+      if [[ -n $user ]]; then
+        u=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | MASK_USER=$user awk "$userword" | wc -l)
+        c=$((c + u))
+      fi
+      n=$((c > n ? c : n))
+      c=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | awk "$addresses" | wc -l)
+      a=$((c > a ? c : a))
+    done
     if ((n + a)); then
       echo "$f: $n lines with a masked string, $a with an address" >&2
       hits=1
