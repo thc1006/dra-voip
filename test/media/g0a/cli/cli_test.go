@@ -393,6 +393,29 @@ func TestStdoutWriteFails(t *testing.T) {
 	}
 }
 
+func TestRunJSONWriteFails(t *testing.T) {
+	// An I/O error while the record is written: smoke.txt and the rest of
+	// the run directory stay, and the failure is reported.
+	out := filepath.Join(t.TempDir(), "run")
+	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {
+		if err := os.Mkdir(filepath.Join(out, "run.json"), 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	code, stdout, stderr := run2("m01", "-out", out)
+	if code != 1 || !strings.Contains(stderr, "run.json") {
+		t.Errorf("exit %d, stderr %q; want 1 and the run.json error", code, stderr)
+	}
+	if b, err := os.ReadFile(filepath.Join(out, "smoke.txt")); err != nil || string(b) != stdout || !strings.HasPrefix(stdout, "ok run\n") {
+		t.Errorf("smoke.txt = %q, %v; want the report %q", b, err, stdout)
+	}
+	for name, want := range map[string]bool{g0a.RunIDFile: true, "run.json.tmp": false} {
+		if _, err := os.Stat(filepath.Join(out, name)); (err == nil) != want {
+			t.Errorf("%s: %v, want it there: %v", name, err, want)
+		}
+	}
+}
+
 // orderWriter records whether smoke.txt was there when the report was
 // written to it.
 type orderWriter struct {
