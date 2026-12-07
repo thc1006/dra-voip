@@ -62,6 +62,7 @@ func (p Params) Check() []string {
 		add("coverage.preInjectionSpanCells %d is not counts.n %d over cMin %g, rounded up", c.PreInjectionSpanCells, p.Counts.N, c.CMin)
 	}
 	out = append(out, checkProvenance(p.Provenance, topProvenance)...)
+	out = append(out, p.checkDeclared()...)
 	for i, b := range p.Batches {
 		for _, s := range b.check(p.Limits) {
 			add("batches[%d] (%s): %s", i, b.Name, s)
