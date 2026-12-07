@@ -69,7 +69,9 @@ func isBlank(r rune) bool { return r == ' ' || r == '\t' }
 // GrubEntry is the boot of a grub.cfg menu entry, with paths inside the
 // image.
 type GrubEntry struct {
-	Kernel, Initrd, Cmdline string
+	Kernel  string `json:"kernel"`
+	Initrd  string `json:"initrd"`
+	Cmdline string `json:"cmdline"`
 }
 
 // ParseGrubDefault returns the first top-level menuentry of cfg, which must

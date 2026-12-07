@@ -237,3 +237,36 @@ func TestRecordHasNoHostIdentity(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordKeysCamelCase walks every struct a build record holds: each
+// field needs a camelCase JSON key, or build.json changes format when one
+// is added later.
+func TestRecordKeysCamelCase(t *testing.T) {
+	seen := map[reflect.Type]bool{}
+	var walk func(reflect.Type)
+	walk = func(typ reflect.Type) {
+		switch typ.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Map:
+			walk(typ.Elem())
+			return
+		case reflect.Struct:
+		default:
+			return
+		}
+		if seen[typ] || typ == reflect.TypeFor[time.Time]() {
+			return
+		}
+		seen[typ] = true
+		for i := range typ.NumField() {
+			f := typ.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			switch {
+			case f.Anonymous && name == "":
+			case name == "" || name[0] < 'a' || name[0] > 'z':
+				t.Errorf("%s.%s has JSON key %q", typ, f.Name, name)
+			}
+			walk(f.Type)
+		}
+	}
+	walk(reflect.TypeFor[BuildRecord]())
+}

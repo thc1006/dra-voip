@@ -26,8 +26,9 @@ import (
 // KernelState is what a machine's kernel reports before or after a run.
 // A different BootID after a run means the machine restarted during it.
 type KernelState struct {
-	Tainted         uint64
-	Release, BootID string
+	Tainted uint64 `json:"tainted"`
+	Release string `json:"release"`
+	BootID  string `json:"bootID"`
 }
 
 // ReadKernelState reads the taint mask, the release (what uname -r prints)
