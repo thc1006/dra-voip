@@ -293,8 +293,9 @@ jobs:
           advanced-security: false
 
   # Runs the tests behind build tags: the G.711 encoder against pjproject's
-  # tables, which it downloads, and kamailio -c on the G0 config in the
-  # pinned Kamailio image, which it runs with podman.
+  # tables, which it downloads, kamailio -c on the G0 config in the pinned
+  # Kamailio image, which it runs with podman, and the check of every pair
+  # of markers.
   media:
     needs: changes
     if: needs.changes.outputs.media == 'true'
@@ -334,6 +335,10 @@ jobs:
           fi
           podman pull "$image"
       - run: go test -tags g0a ./test/media/kamailiocfg/
+      # TestMarkerDistinctAll compares every pair of 7280 markers. Under the
+      # -race of make test that takes minutes, so it sits behind the
+      # markerfull tag; without -race it takes about 20 s.
+      - run: go test -tags markerfull ./test/media/playfile/
 
   # Builds and smoke-tests the changed images, and runs the pjsua wrapper test
   # when pjsua is one of them. Nothing is pushed or cached; only the text
