@@ -17,9 +17,12 @@ limitations under the License.
 package g0a
 
 import (
+	"archive/tar"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +31,33 @@ import (
 )
 
 const flushPatch = "    if (status == PJ_SUCCESS)\n        status = pj_file_flush(fport->fd);\n"
+
+// pjsuaInputs are the files of the pjsua image's build inputs.
+var pjsuaInputs = map[string]string{"sbom.txt": "libc6\t2.41-12\tamd64\n", "flush-patch.txt": flushPatch,
+	"configure-args.txt": "", "conf-backend.txt": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n",
+	"config-site.sha256": strings.Repeat("ab", 32) + "  config_site.h\n"}
+
+// tarOf is tar -cf - . of files.
+func tarOf(t *testing.T, files map[string]string) string {
+	t.Helper()
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	if err := w.WriteHeader(&tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := w.WriteHeader(&tar.Header{Name: "./" + name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(files[name]))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(files[name])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
 
 // imageLabels are the labels of the image built for ref, which may also
 // be one of the fake IDs of the image.
@@ -57,9 +87,18 @@ func writeImageRecords(t *testing.T) string {
 }
 
 func TestRecordBuildInputs(t *testing.T) {
-	s, err := runSession(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01)
+	dir := runDir(t)
+	s, err := runSession(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, want := range pjsuaInputs {
+		if b, err := os.ReadFile(filepath.Join(dir, "images/pjsua", name)); err != nil || string(b) != want {
+			t.Errorf("images/pjsua/%s = %q, %v; want %q", name, b, err, want)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "images/rtpengine/sbom.txt")); err != nil || len(b) == 0 {
+		t.Errorf("images/rtpengine/sbom.txt = %q, %v", b, err)
 	}
 	var names []string
 	for _, im := range s.Setup.Images {
@@ -105,4 +144,19 @@ func TestImagesMismatch(t *testing.T) {
 	if p := recordProblem(records, "pjsua", RTPengineImage, fakeID(PjsuaImage)); !strings.Contains(p, PjsuaImage) {
 		t.Errorf("recordProblem for another image = %q", p)
 	}
+}
+
+func TestPatchContent(t *testing.T) {
+	inputs := maps.Clone(pjsuaInputs)
+	inputs["flush-patch.txt"] = "something else\n"
+	f := m01Host(t).on("run --pull=never --name dravoip-g0a-inputs-pjsua", fixed(tarOf(t, inputs), nil))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "flush-patch.txt", "dra-voip.upstream.patch.sha256")
+	callsInOrder(t, f.calls(), "rm -f dravoip-g0a-inputs-pjsua")
+	if slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, "network create") }) {
+		t.Error("the run went on with a flush patch that is not the labeled one")
+	}
+
+	// An entry with a path is refused.
+	f = m01Host(t).on("run --pull=never --name dravoip-g0a-inputs-rtpengine", fixed(tarOf(t, map[string]string{"x/../../y": "z"}), nil))
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "inputs-rtpengine", "x/../../y")
 }

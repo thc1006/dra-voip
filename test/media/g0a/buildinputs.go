@@ -17,11 +17,19 @@ limitations under the License.
 package g0a
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
@@ -38,9 +46,13 @@ var runImages = []struct {
 	ours      bool
 }{{"rtpengine", RTPengineImage, true}, {"kamailio", kamailiocfg.Image, false}, {"pjsua", PjsuaImage, true}}
 
-// recordBuildInputs records the images of the run, with the labels of
-// ours. A build record that is not of the image the run uses is a problem
-// of the run, which goes on.
+// inputsDir is where our images keep what they were built from.
+const inputsDir = "/usr/share/dra-voip/build-inputs"
+
+// recordBuildInputs records the images of the run with their labels, and
+// copies the build inputs of ours to images/<name>/ in the run directory.
+// A build record that is not of the image the run uses is a problem of
+// the run, which goes on.
 func (r *runner) recordBuildInputs(ctx context.Context) error {
 	for _, im := range runImages {
 		id, err := containers.NormalizeImageID(r.images[im.ref])
@@ -52,6 +64,9 @@ func (r *runner) recordBuildInputs(ctx context.Context) error {
 			if rec.Labels, err = r.rt.ImageLabels(ctx, r.images[im.ref]); err != nil {
 				return err
 			}
+			if err := r.copyInputs(ctx, im.name, im.ref, rec.Labels); err != nil {
+				return fmt.Errorf("build inputs of %s: %w", im.ref, err)
+			}
 			if p := recordProblem(r.d.records, im.name, im.ref, id); p != "" {
 				r.problem(p)
 			}
@@ -59,6 +74,77 @@ func (r *runner) recordBuildInputs(ctx context.Context) error {
 		r.rec.Setup.Images = append(r.rec.Setup.Images, rec)
 	}
 	return nil
+}
+
+// copyInputs copies the build inputs out of image ref and checks the flush
+// patch among them against the image's label.
+func (r *runner) copyInputs(ctx context.Context, name, ref string, labels map[string]string) error {
+	s := containers.Spec{Name: containerName(r.t, "inputs-"+name), Image: ref, Labels: r.labels,
+		Args: []string{"tar", "-C", inputsDir, "-cf", "-", "."}}
+	out, err := r.runToEnd(ctx, s)
+	files, terr := untar(out)
+	if err = errors.Join(err, terr); err != nil {
+		return fmt.Errorf("%s: %w", s.Name, err)
+	}
+	if want := labels["dra-voip.upstream.patch.sha256"]; want != "" {
+		if got := fmt.Sprintf("%x", sha256.Sum256(files["flush-patch.txt"])); got != want {
+			return fmt.Errorf("flush-patch.txt has sha256 %s, its label dra-voip.upstream.patch.sha256 %s", got, want)
+		}
+	}
+	dir := filepath.Join(r.dir, "images", name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for f, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, f), b, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runToEnd runs s to its end and removes it, recorded first so that down
+// stops and removes it if the client is killed.
+func (r *runner) runToEnd(ctx context.Context, s containers.Spec) ([]byte, error) {
+	if err := r.room(); err != nil {
+		return nil, err
+	}
+	r.containers = append(r.containers, s.Name)
+	out, err := r.rt.Run(ctx, r.byID(s))
+	if ctx.Err() == nil {
+		if label, lerr := r.rt.Label(ctx, s.Name, runLabel); lerr == nil && label == r.runID && r.rt.Remove(ctx, s.Name) == nil {
+			r.containers = slices.DeleteFunc(r.containers, func(n string) bool { return n == s.Name })
+		}
+	}
+	return out, err
+}
+
+var inputName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+
+// untar returns the files of a tar of one directory, refusing any other
+// entry. Data after the archive's end, such as stderr, is ignored.
+func untar(b []byte) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	tr := tar.NewReader(bytes.NewReader(b))
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return files, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimPrefix(h.Name, "./")
+		switch {
+		case name == "" && h.Typeflag == tar.TypeDir:
+		case !inputName.MatchString(name) || h.Typeflag != tar.TypeReg || h.Size > 16<<20:
+			return nil, fmt.Errorf("unexpected tar entry %q", h.Name)
+		default:
+			if files[name], err = io.ReadAll(tr); err != nil {
+				return nil, err
+			}
+		}
+	}
 }
 
 // recordProblem says how the build record of our image name differs from

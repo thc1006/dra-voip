@@ -97,6 +97,8 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		on("image inspect --format {{json .Config.Labels}} ", func(args []string) (string, string, error) {
 			return imageLabels(args[4]), "", nil
 		}).
+		on("run --pull=never --name dravoip-g0a-inputs-pjsua", fixed(tarOf(t, pjsuaInputs), nil)).
+		on("run --pull=never --name dravoip-g0a-inputs-rtpengine", fixed(tarOf(t, map[string]string{"sbom.txt": "libc6\n"}), nil)).
 		on("logs ", logs).
 		on("logs dravoip-g0a-relay-", fixed("Startup complete\n", nil)).
 		on("logs dravoip-g0a-kamailio", fixed("G0-READY\n", nil)).
@@ -503,7 +505,7 @@ func TestRunM01ByImageID(t *testing.T) {
 		}
 		ref := RTPengineImage
 		switch {
-		case strings.Contains(c, "--name dravoip-g0a-ua-"):
+		case strings.Contains(c, "--name dravoip-g0a-ua-") || strings.Contains(c, "--name dravoip-g0a-inputs-pjsua"):
 			ref = PjsuaImage
 		case strings.Contains(c, "--name dravoip-g0a-kamailio"):
 			ref = kamailiocfg.Image
