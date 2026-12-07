@@ -69,7 +69,8 @@ func level(b []int16, s int, freq float64) float64 {
 }
 
 func TestBuildMix(t *testing.T) {
-	// ua-b's 1031 Hz with 1523 Hz from second 5 on, as one self-test needs.
+	// ua-b's 1031 Hz with 1523 Hz from second 5 on: a second tone that
+	// starts mid-file.
 	spec := playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 8192, Seconds: 7, Mix: &playfile.Mix{Freq: 1523, FromSecond: 5}}
 	b := playfile.Build(spec)
 	if len(b) != 7*8000 {

@@ -35,8 +35,9 @@ import (
 )
 
 // NGRequest is an NG request Kamailio sent to a relay, as captured. At is
-// the capture time of its datagram; Bytes counts the cookie, the space and
-// the bencoded dictionary.
+// the capture time of its datagram or, for a fragmented one, of the
+// fragment that completed it; Bytes counts the cookie, the space and the
+// bencoded dictionary.
 type NGRequest struct {
 	At      time.Time `json:"at"`
 	Relay   string    `json:"relay"`
