@@ -16,8 +16,8 @@
 
 # Usage: hack/kind/cluster_test.sh
 #
-# Runs hack/kind/cluster.sh with fake kind, podman and sleep on PATH, so no
-# cluster or container is made. The fake podman keeps a cluster's nodes,
+# Runs hack/kind/cluster.sh with fake kind, podman, sleep and docker on PATH,
+# so no cluster or container is made. The fake podman keeps a cluster's nodes,
 # network and volumes in files, and the fake kind deletes them after failing
 # FAKE_DELETE_FAILS times. In a node, the fake podman prints what the record
 # reads, with FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to
@@ -45,6 +45,7 @@ case $1 in
     [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create ]] ||
       { echo 'create failed' >&2 && exit 1; }
     ;;
+  load) echo "$(<"$3")" >>"$FAKE_LOG/loaded" ;;
   delete)
     echo >>"$FAKE_LOG/deletes"
     if (($(wc -l <"$FAKE_LOG/deletes") <= FAKE_DELETE_FAILS)); then
@@ -72,6 +73,7 @@ case "$1 $2" in
     ;;
   'version --format') echo 5.4.2 ;;
   'inspect --format') echo "image-of-$4" ;;
+  'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
   'exec '*)
     [[ $FAKE_FAIL != record ]] || exit 1
     case $3 in
@@ -83,6 +85,10 @@ case "$1 $2" in
     esac
     ;;
 esac
+EOF
+cat >"$tmp/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG/docker"
 EOF
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
@@ -132,6 +138,7 @@ has() { grep -qF -- "$1" <<<"$err"; }
 lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
 json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
+loaded() { [[ $(cat "$tmp/log/loaded" 2>/dev/null) == "$1" ]]; }
 root=$(cd "$hack/../.." && pwd)
 
 cluster
@@ -193,6 +200,17 @@ check "failed delete reports the network" has "network $name"
 check "failed delete reports the cluster's volume" has "volume v1"
 check "failed delete reports no other volume" lacks "volume v3"
 check "failed delete keeps the kubeconfig" test -e "$tmp/out/kubeconfig"
+
+run load "$name" one two
+check "load succeeds" test "$rc" -eq 0
+check "load saves each image" loaded "archive of one"$'\n'"archive of two"
+check "load uses kind's image-archive" calls kind "^load image-archive /.*/image.tar --name $name in " 2
+check "load runs no docker" test ! -e "$tmp/log/docker"
+archive=$(sed -n 's/^load image-archive \([^ ]*\) .*/\1/p' "$tmp/log/kind" 2>/dev/null | head -1) || true
+check "load removes the archives" test -n "$archive" -a ! -e "${archive%/*}"
+run load "$name" bad two
+check "failed save fails" test "$rc" -ne 0
+check "failed save loads nothing" test ! -e "$tmp/log/loaded"
 
 run delete kind "$tmp/out"
 check "other cluster name refused" test "$rc" -eq 2

@@ -15,6 +15,7 @@
 # limitations under the License.
 
 # Usage: hack/kind/cluster.sh create|delete|record NAME DIR
+#        hack/kind/cluster.sh load NAME IMAGE...
 #
 # Creates or deletes the G1 kind cluster NAME, which must start with
 # dravoip-g1-, on rootless podman from hack/kind/cluster.yaml and the node
@@ -24,6 +25,7 @@
 # cluster in DIR/cluster.json, as record does; a failed create deletes what
 # it left. podman can fail to stop a node, so deleting is retried three times;
 # then any container, network or volume of the cluster left is listed.
+# load copies podman's images into the nodes without docker.
 
 set -o errexit -o nounset -o pipefail
 
@@ -104,13 +106,34 @@ delete() { # NAME DIR
   rm -f "$2/kubeconfig"
 }
 
-if (($# != 3)) || [[ $1 != create && $1 != delete && $1 != record ]]; then
-  echo "usage: $0 create|delete|record NAME DIR" >&2
+# load NAME IMAGE... loads each image through an archive podman saves, as
+# kind load docker-image runs docker.
+load() {
+  local img
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  for img in "${@:2}"; do
+    podman save --format docker-archive --output "$work/image.tar" "$img"
+    kind load image-archive "$work/image.tar" --name "$1"
+    rm "$work/image.tar"
+  done
+}
+
+case ${1:-} in
+  create | delete | record) (($# == 3)) ;;
+  load) (($# > 2)) ;;
+  *) false ;;
+esac || {
+  echo "usage: $0 create|delete|record NAME DIR, or $0 load NAME IMAGE..." >&2
   exit 2
-fi
+}
 if [[ ! $2 =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then
   echo "cluster.sh: cluster name $2 does not start with dravoip-g1-" >&2
   exit 2
 fi
-mkdir -p "$3"
-"$1" "$2" "$(cd "$3" && pwd)"
+if [[ $1 == load ]]; then
+  load "${@:2}"
+else
+  mkdir -p "$3"
+  "$1" "$2" "$(cd "$3" && pwd)"
+fi
