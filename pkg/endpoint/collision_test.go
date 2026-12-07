@@ -305,3 +305,38 @@ func TestGateStaysTaken(t *testing.T) {
 		}
 	}
 }
+
+// TestPublicTupleApproved: media of blocks with the same realm and
+// advertisedIP never overlap, on one node or two, unless one retired clean;
+// a gate port is not part of the public tuple.
+func TestPublicTupleApproved(t *testing.T) {
+	a, a31, b32 := "10.77.0.11", "10.77.0.31", "10.77.0.32"
+	for _, tc := range []struct {
+		name, node, local string
+		first, last, gate uint16
+		clean             *bool
+		want              []string
+	}{
+		{"same-node-other-ip", "worker-a", a31, 20000, 20003, 25003, nil, []string{"publicTuple: media: new with lab-a-1 media"}},
+		{"same-node-retired-clean", "worker-a", a31, 20256, 20511, 25003, new(true), nil},
+		{"same-node-retired-unclean", "worker-a", a31, 20256, 20511, 25003, new(false), []string{"retiredUnclean: media: new with lab-a-2 media"}},
+		{"gate-in-media-other-ip", "worker-a", a31, 22000, 22003, 20000, nil, nil},
+		{"gate-in-media-other-node", "worker-b", b32, 22000, 22003, 20000, nil, nil},
+		{"media-on-gates-other-node", "worker-b", b32, 25000, 25003, 22000, nil, nil},
+		{"gate-in-media-same-ip", "worker-a", a, 22000, 22003, 20000, nil, []string{"bindTuple: gateIngress: new with lab-a-1 media"}},
+	} {
+		blocks, host := baseLab(t)
+		if tc.clean != nil {
+			retire(blocks, "lab-a-2", tc.clean)
+		}
+		cs := Collisions(blocks, host, Placed{Node: tc.node, Name: "new", Block: labBlock(tc.local, a, tc.first, tc.last, tc.gate, 26003, 34)})
+		t.Logf("verdict %s new %s", tc.name, verdict(cs))
+		var got []string
+		for _, c := range cs {
+			got = append(got, c.String())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
