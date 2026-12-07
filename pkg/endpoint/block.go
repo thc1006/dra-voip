@@ -56,7 +56,7 @@ type Block struct {
 	MediaLast     uint16
 	GateIngress   Listener
 	RelayBackend  Listener
-	KamailioSetID uint32
+	KamailioSetID int32
 	Authority     Authority
 }
 
@@ -236,16 +236,13 @@ func parseRealm(s string) error {
 	return nil
 }
 
-// parseSetID requires at least 1. The upper bound is undecided/D-17, so
-// only int32 values pass.
-func parseSetID(n int64) (uint32, error) {
-	switch {
-	case n < 1:
-		return 0, &FieldError{Field: "kamailioSetID", Reason: fmt.Sprintf("%d is less than 1", n)}
-	case n > math.MaxInt32:
-		return 0, &UndecidedError{ID: "D-17", Field: "kamailioSetID"}
+// parseSetID requires 1 to 2147483647: Kamailio reads set ids back as
+// signed ints.
+func parseSetID(n int64) (int32, error) {
+	if n < 1 || n > math.MaxInt32 {
+		return 0, &FieldError{Field: "kamailioSetID", Reason: fmt.Sprintf("%d is outside 1 to 2147483647", n)}
 	}
-	return uint32(n), nil
+	return int32(n), nil
 }
 
 func parseAuthority(s string) (Authority, error) {

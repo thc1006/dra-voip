@@ -131,9 +131,9 @@ func TestKamailioSetIDRange(t *testing.T) {
 	}{
 		{1, ""}, {2147483647, ""},
 		{0, "field:kamailioSetID"}, {-1, "field:kamailioSetID"},
-		// The type and upper bound of set ids are open.
-		{2147483648, "undecided/D-17: kamailioSetID"}, {4294967295, "undecided/D-17: kamailioSetID"},
-		{4294967296, "undecided/D-17: kamailioSetID"},
+		// Set ids are int32: Kamailio reports them as signed ints.
+		{2147483648, "field:kamailioSetID"}, {4294967295, "field:kamailioSetID"},
+		{4294967296, "field:kamailioSetID"},
 	} {
 		id, err := parseSetID(tc.in)
 		if got := kind(err); got != tc.want {
@@ -208,6 +208,7 @@ func TestParseBlockRejectVectors(t *testing.T) {
 		{"backend off loopback", func(r *RawBlock) { r.RelayBackend.BindIP = "10.77.0.11" }, "", "field:relayBackend.bindIP"},
 		{"backend over UDP", func(r *RawBlock) { r.RelayBackend.Transport = "UDP" }, "", "field:relayBackend.transport"},
 		{"set id 0", func(r *RawBlock) { r.KamailioSetID = 0 }, "", "field:kamailioSetID"},
+		{"set id 4294967295", func(r *RawBlock) { r.KamailioSetID = 4294967295 }, "", "field:kamailioSetID"},
 		{"other authority", func(r *RawBlock) { r.Authority = "other" }, "", "field:authority"},
 		{"name in upper case", nil, "ep-0CB72C033CCEC166614DD336", "field:name"},
 		{"another block's name", nil, "ep-0cb72c033ccec166614dd337", "field:name"},

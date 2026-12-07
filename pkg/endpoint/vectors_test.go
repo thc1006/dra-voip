@@ -69,7 +69,7 @@ func vectorBlock(t *testing.T, in []string) Block {
 		MediaLast:     uint16(parseUint(t, in[5], 16)),
 		GateIngress:   Listener{Transport: "UDP", BindIP: netip.MustParseAddr(in[6]), Port: uint16(parseUint(t, in[7], 16))},
 		RelayBackend:  Listener{Transport: "TCP", BindIP: netip.MustParseAddr("127.0.0.1"), Port: uint16(parseUint(t, in[8], 16))},
-		KamailioSetID: uint32(parseUint(t, in[9], 32)),
+		KamailioSetID: int32(parseUint(t, in[9], 31)),
 		Authority:     Authority(in[10]),
 	}
 }
@@ -79,8 +79,8 @@ func vectorBlock(t *testing.T, in []string) Block {
 func TestVectorsGolden(t *testing.T) {
 	inputs := readTable(t, "vectors.tsv", 11)
 	golden := readTable(t, "vectors.golden", 4)
-	if len(inputs) != 14 || len(golden) != len(inputs) {
-		t.Fatalf("%d inputs and %d golden rows, want 14 each", len(inputs), len(golden))
+	if len(inputs) != 13 || len(golden) != len(inputs) {
+		t.Fatalf("%d inputs and %d golden rows, want 13 each", len(inputs), len(golden))
 	}
 	for id, in := range inputs {
 		g, ok := golden[id]
@@ -113,12 +113,6 @@ func TestParseBlockVectors(t *testing.T) {
 			KamailioSetID: n(9),
 			Authority:     in[10],
 		})
-		if id == "set-id-4294967295" {
-			if kind(err) != "undecided/D-17: kamailioSetID" {
-				t.Errorf("%s: ParseBlock = %v, want undecided/D-17: kamailioSetID", id, err)
-			}
-			continue
-		}
 		if want := vectorBlock(t, in); err != nil || got != want {
 			t.Errorf("%s: ParseBlock = %+v, %v; want %+v", id, got, err, want)
 		}
