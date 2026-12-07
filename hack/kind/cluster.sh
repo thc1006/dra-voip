@@ -33,7 +33,8 @@
 # reach: after a KILL, or any other failed exit, run delete NAME DIR.
 # podman can fail to stop a node, so deleting is retried three times; then
 # any container, network or volume of the cluster left is listed.
-# load copies podman's images into the nodes without docker.
+# load copies podman's images into the nodes without docker and prints the
+# digest each has there.
 
 set -o errexit -o nounset -o pipefail
 
@@ -223,15 +224,30 @@ delete() { # NAME DIR
 }
 
 # load NAME IMAGE... loads each image through an archive podman saves, as
-# kind load docker-image runs docker.
+# kind load docker-image runs docker. Then it prints each image's
+# NAME@DIGEST in the nodes' containerd, which must agree: the chart takes
+# digests, and an imported archive's need not be podman's.
 load() {
-  local img
+  local img node digest first
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   for img in "${@:2}"; do
     podman save --format docker-archive --output "$work/image.tar" "$img"
     kind load image-archive "$work/image.tar" --name "$1"
     rm "$work/image.tar"
+  done
+  for img in "${@:2}"; do
+    first=
+    for node in $(kind get nodes --name "$1"); do
+      digest=$(podman exec "$node" crictl inspecti -o json "$img" |
+        jq -r --arg n "${img%:*}@" 'first(.status.repoDigests[] | select(startswith($n))) // empty')
+      if [[ -z $digest || $digest != "${first:-$digest}" ]]; then
+        echo "cluster.sh: $node has ${digest:-no digest} for $img${first:+, not $first}" >&2
+        exit 1
+      fi
+      first=$digest
+    done
+    echo "$first"
   done
 }
 

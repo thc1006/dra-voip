@@ -90,6 +90,13 @@ case "$1 $2" in
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
       cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
+      # The digest an imported archive gets, which worker2 does not share
+      # under FAKE_FAIL=digest.
+      crictl)
+        d="\"$7@sha256:d-$7\""
+        [[ $FAKE_FAIL != digest || $2 != *worker2 ]] || d="\"$7@sha256:other\""
+        [[ $FAKE_FAIL != nodigest ]] || d=
+        echo "{\"status\": {\"repoDigests\": [\"x/$7@sha256:x\"${d:+, $d}]}}" ;;
       kubectl)
         case $6 in
           version) echo '{"serverVersion": {"gitVersion": "v1.37.3"}}' ;;
@@ -140,7 +147,7 @@ run() { # ARGS...
   mkdir "$tmp/log" "$tmp/out"
   : >"$tmp/out/kubeconfig"
   rc=0
-  (cd / && PATH=$tmp/bin:$PATH "$hack/cluster.sh" "$@") >/dev/null 2>"$tmp/err" || rc=$?
+  (cd / && PATH=$tmp/bin:$PATH "$hack/cluster.sh" "$@") >"$tmp/stdout" 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
 check() { # NAME COMMAND...
@@ -326,6 +333,14 @@ check "load uses kind's image-archive" calls kind "^load image-archive /.*/image
 check "load runs no docker" test ! -e "$tmp/log/docker"
 archive=$(sed -n 's/^load image-archive \([^ ]*\) .*/\1/p' "$tmp/log/kind" 2>/dev/null | head -1) || true
 check "load removes the archives" test -n "$archive" -a ! -e "${archive%/*}"
+check "load prints each image's digest in the nodes" \
+  test "$(<"$tmp/stdout")" == $'one@sha256:d-one\ntwo@sha256:d-two'
+check "load reads the digest in every node" calls podman "^exec .* crictl inspecti -o json one$" 3
+FAKE_FAIL=digest run load "$name" one
+check "nodes with other digests fail load" test "$rc" -ne 0
+check "nodes with other digests are reported" has "$name-control-plane has one@sha256:d-one for one, not one@sha256:other"
+FAKE_FAIL=nodigest run load "$name" one
+check "a node without the digest fails load" has "has no digest for one"
 run load "$name" bad two
 check "failed save fails" test "$rc" -ne 0
 check "failed save loads nothing" test ! -e "$tmp/log/loaded"
