@@ -69,6 +69,18 @@ func checkRows(t *testing.T, cases []rowCase) {
 	}
 }
 
+// checkNotRows checks that no case lands on its row.
+func checkNotRows(t *testing.T, cases []rowCase) {
+	t.Helper()
+	for _, c := range cases {
+		l, e := normal()
+		c.edit(&l, &e)
+		if got := Evaluate(l, e); got.Row == c.want {
+			t.Errorf("%s: row %d", c.name, got.Row)
+		}
+	}
+}
+
 func TestRows1To4(t *testing.T) {
 	checkRows(t, []rowCase{
 		{"record missing", func(l *Local, e *External) { e.Exists = false }, 1},
@@ -98,4 +110,84 @@ func TestRows1To4(t *testing.T) {
 	if got := Evaluate(l, e); got.Row == 2 {
 		t.Errorf("row 2 without a local record")
 	}
+}
+
+// fresh is a node seen for the first time: no local record, one owner and
+// an external record nobody wrote.
+func fresh(l *Local, e *External) {
+	l.HasRecord, l.Incarnation, l.LocalGen, l.AckedGen = false, 0, 0, 0
+	l.Scan = ScanEmpty
+	e.Owners = e.Owners[1:]
+	e.Generation, e.WriterIncarnation = 0, 0
+	e.TxnID, e.WriteID, e.BootNonce = ids.TxnID{}, ids.WriteID{}, ids.Nonce{}
+}
+
+func TestRows5To7(t *testing.T) {
+	sent := func(l *Local, e *External) {
+		l.OpenIntents = []Intent{
+			{TxnID: ids.TxnID{2}, Kind: Grant, Attempts: []ids.WriteID{e.WriteID}},
+			{TxnID: e.TxnID, Kind: AuthorizeStart, Attempts: []ids.WriteID{{8: 3}, e.WriteID}},
+		}
+	}
+	checkRows(t, []rowCase{
+		{"own intent written", sent, 5},
+		{"own initialization written", func(l *Local, e *External) {
+			fresh(l, e)
+			e.Generation, e.WriterIncarnation = 1, 2
+			e.TxnID, e.WriteID = ids.TxnID{3}, ids.WriteID{8: 4}
+			l.OpenIntents = []Intent{{TxnID: e.TxnID, Kind: Init6, Init: true, Attempts: []ids.WriteID{e.WriteID}}}
+		}, 5},
+		{"first time", fresh, 6},
+		{"after a transfer, before the first start", func(l *Local, e *External) {
+			fresh(l, e)
+			e.Owners = []Owner{{MachineUUID: otherMachine, Incarnation: 1}, {MachineUUID: thisMachine, Incarnation: 2}}
+		}, 7},
+		{"after a transfer, no local record", func(l *Local, e *External) {
+			l.HasRecord = false
+			e.WriterIncarnation = 1
+		}, 7},
+		{"after a transfer, older local record", func(l *Local, e *External) {
+			l.Incarnation = 1
+			e.WriterIncarnation = 1
+		}, 7},
+		{"rows 4 and 5", func(l *Local, e *External) {
+			sent(l, e)
+			e.UnackedConflicts = 1
+		}, 4},
+	})
+
+	checkNotRows(t, []rowCase{
+		{"txnID matches, writeID of no attempt", func(l *Local, e *External) {
+			sent(l, e)
+			l.OpenIntents[1].Attempts = l.OpenIntents[1].Attempts[:1]
+		}, 5},
+		{"intent abandoned", func(l *Local, e *External) {
+			sent(l, e)
+			l.OpenIntents[1].Abandoned = true
+		}, 5},
+		{"sockets found", func(l *Local, e *External) {
+			fresh(l, e)
+			l.Scan = ScanFound
+		}, 6},
+		{"scan incomplete", func(l *Local, e *External) {
+			fresh(l, e)
+			l.Scan = ScanUnknown
+		}, 6},
+		{"archive marker", func(l *Local, e *External) {
+			fresh(l, e)
+			l.ArchiveMarker = true
+		}, 6},
+		{"generation written", func(l *Local, e *External) {
+			fresh(l, e)
+			e.Generation = 1
+		}, 6},
+		{"local record of the owner's incarnation", func(l *Local, e *External) {
+			e.WriterIncarnation = 1
+		}, 7},
+		{"one owner", func(l *Local, e *External) {
+			l.HasRecord = false
+			e.Owners = e.Owners[1:]
+			e.WriterIncarnation = 1
+		}, 7},
+	})
 }
