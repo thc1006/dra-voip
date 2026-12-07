@@ -75,6 +75,7 @@ verify-hack:
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
 	hack/kind/build-node-image_test.sh
+	hack/kind/cluster_test.sh
 
 # Static builds of the lab's clock probe programs.
 clockprobe:
