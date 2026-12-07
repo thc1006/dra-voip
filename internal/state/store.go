@@ -210,6 +210,10 @@ func del(tx *bolt.Tx, path [][]byte, key []byte) error {
 	if b == nil || b.Get(key) == nil {
 		return nil
 	}
+	// A corrupt value stays as evidence for the next start.
+	if _, _, err := Open(path, key, b.Get(key)); err != nil {
+		return err
+	}
 	if err := b.Delete(key); err != nil {
 		return err
 	}
