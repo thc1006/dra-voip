@@ -66,7 +66,7 @@ scan() {
   mkdir -p "$(dirname "$d/$file")"
   printf '%b\n' "$content" >"$d/$file"
   check "$name" "$d" "$want" "$([[ $want == 0 ]] || echo "$d/$file")" "$@"
-  if grep -qF "$content" <<<"$err"; then
+  if grep -qF -e "$content" <<<"$err"; then
     fails=$((fails + 1))
     echo "FAIL $name: printed the content"
   fi
@@ -93,9 +93,15 @@ scan "multicast and masks" 0 peers.txt 'p=224.0.0.251,239.255.255.250,255.255.25
 for a in 198.51.99.255 198.51.101.0 203.0.112.255 203.0.114.0 169.253.255.255 169.255.0.0 1.0.0.0 223.255.255.255; do
   scan "next to a range at $a" 1 peers.txt "p=$a"
 done
-scan "version" 0 versions.txt 'libfoo 1.2.3.4'
-scan "version with crlf" 0 versions.txt 'libfoo 1.2.3.4\r'
+# Between blanks a version reads as an address, unless a version word or a
+# suffix marks it.
+scan "version after a name" 1 versions.txt 'libfoo 1.2.3.4'
+scan "version after a name with crlf" 1 versions.txt 'libfoo 1.2.3.4\r'
 scan "kernel version" 0 versions.txt 'version 6.12.107.1'
+scan "version words" 0 versions.txt 'Version: 1.2.3.4 (upgrade from 1.2.3.3, upgraded from 1.2.3.2)'
+scan "section" 0 g0.cfg '# RFC 3261 section 13.2.2.4 says so'
+scan "version suffix" 0 versions.txt 'pkg 1.2.3.4+dfsg-1 1.2.3.4~rc1'
+scan "name and version" 0 versions.txt 'libfoo-1.2.3.4.tar.gz libfoo_1.2.3.4 v1.2.3.4'
 scan "five parts" 0 versions.txt 'id=1.2.3.4.5'
 scan "octet over 255" 0 versions.txt 'id=1.2.3.256'
 scan "sbom" 0 images/rtpengine/sbom.txt 'libbar\t2.36.1.2\namd64-only=8.8.8.8'
@@ -122,6 +128,33 @@ scan "mapped ipv6 via" 1 g0run.log 'Via: SIP/2.0/UDP [::ffff:8.8.8.8]:5060'
 scan "address list" 1 g0run.log 'peers=10.77.10.11,8.8.8.8'
 scan "semicolon list" 1 g0run.log 'peers=10.77.10.11;8.8.8.8'
 scan "epoch version" 0 versions.txt 'libfoo\t1:2.3.4-5'
+# Host tools write addresses between words.
+scan "chrony selected" 1 chrony.log 'chronyd[611]: Selected source 9.9.9.9 (2.debian.pool.ntp.org)'
+scan "chrony selected at line end" 1 chrony.log 'Selected source 9.9.9.9'
+scan "chrony selected private" 0 chrony.log 'Selected source 10.78.0.1 (lab-host)'
+scan "chrony replaced" 1 chrony.log 'Source 10.78.0.1 replaced with 9.9.9.9 (pool.example)'
+scan "chrony falseticker" 1 chrony.log 'Detected falseticker 9.9.9.9'
+scan "chrony in journal json" 1 journal.json '{"MESSAGE":"Selected source 9.9.9.9 (2.debian.pool.ntp.org)"}'
+scan "martian source" 1 kern.log 'IPv4: martian source 9.9.9.9 from 10.0.0.1, on dev br0'
+scan "sshd from" 1 auth.log 'Accepted publickey for lab from 9.9.9.9 port 22'
+scan "sshd closed by" 1 auth.log 'Connection closed by 9.9.9.9 port 22 [preauth]'
+scan "ip route via" 1 ip.txt 'default via 9.9.9.9 dev eth0 proto dhcp metric 100'
+scan "ip addr brd" 1 ip.txt 'inet 10.0.0.5/24 brd 9.9.9.255 scope global eth0'
+scan "nft saddr" 1 ruleset.nft 'ip saddr 9.9.9.9 accept'
+scan "dig answer" 1 dig.txt 'example.org.\t300\tIN\tA\t9.9.9.9'
+scan "traceroute hop" 1 trace.txt ' 1  9.9.9.9  0.512 ms'
+scan "peer between words" 1 g0run.log 'peer 9.9.9.9 port 5060'
+scan "tcpdump port" 1 capture.txt '10:00:00.000 IP 9.9.9.9.53 > 10.0.0.1.4000: UDP, length 40'
+scan "sentence end" 1 g0run.log 'connected to 9.9.9.9.'
+scan "tcpdump private" 0 capture.txt '10:00:00.000 IP 10.77.10.11.5060 > 10.77.10.12.5060: SIP'
+# A dash between two addresses makes a range.
+scan "nft range" 1 ruleset.nft 'ip saddr 149.112.112.112-149.112.112.120 accept'
+scan "nft range end" 1 ruleset.nft 'ip saddr 10.0.0.1-9.9.9.9 accept'
+scan "nft range start" 1 ruleset.nft 'flow 9.9.9.9-10.77.10.11'
+scan "nft set" 1 ruleset.nft 'ip saddr { 1.0.0.1-1.0.0.9, 10.0.0.0/8 } accept'
+scan "iptables range" 1 rules.txt '-A INPUT -m iprange --src-range 1.0.0.1-1.0.0.9 -j ACCEPT'
+scan "private range" 0 ruleset.nft 'ip saddr 10.0.0.1-10.0.0.9 accept'
+scan "version and release" 0 versions.txt 'pkg 1.2.3.4-1 2026-12-07-1.2.3.4'
 # file(1) calls these text, but grep alone would call them binary.
 scan "latin-1 text" 1 pjsua.log 'opened /home/evuser/rec.wav caf\xe9'
 d=$(mktemp -d "$tmp/ev.XXXXXX")

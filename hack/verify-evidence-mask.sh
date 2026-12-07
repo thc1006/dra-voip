@@ -27,17 +27,19 @@
 # and binary ones, such as pcap and WAV files, as raw bytes; sbom.txt files,
 # lists of packages and versions, get only the string checks.
 #
-# An address counts only next to one of = @ / ( [ : , ; " ' < "IN IP4 " or a
-# line start before it and one of : / ) ] , ; " ' > or a line end after it, or
-# with blanks on one side. A CR before the line end, as in CR LF, counts as
-# the line end. An address with a blank before it and a blank or the line end
-# after it, as in "libfoo 1.2.3.4", reads as a version.
+# An IPv4 address counts unless what is next to it makes it part of a word, a
+# longer number or a version: a letter, digit, _, . or - before it, or a
+# letter, digit, _, -, + or ~ after it, or a dot and a digit after it other
+# than tcpdump's port in "A.53 >" or "A.53:". A - counts as a blank when an
+# address stands on its other side, as in the range "A-B". It also passes
+# after "version", "section", "upgrade from" or "upgraded from", in any case
+# and with blanks, : or = between. A CR before the line end, as in CR LF,
+# counts as the line end.
 #
-# Not seen: addresses between blanks ("from 8.8.8.8 port") or next to any
-# other character, such as the dot in tcpdump's "8.8.8.8.53", addresses in the
-# binary headers of a pcap, and file and directory names. Seen though
-# harmless: four-part versions after an epoch, such as "1:2.36.1.2", outside
-# sbom.txt.
+# Not seen: addresses inside a word or a longer number, such as "host-8.8.8.8"
+# and "id=8.8.8.8.1", addresses in the binary headers of a pcap, and file and
+# directory names. Seen though harmless: versions with no such word before
+# them, such as "libfoo 1.2.3.4" and "1:2.36.1.2", outside sbom.txt.
 #
 # Prints the file and line of each hit, or the number of hits in a binary
 # file, never the text, and exits 1 if there is one, or if a file is a
@@ -85,19 +87,36 @@ function masked(a,  o) {
   if (o[1] == 192 && (o[2] == 168 || (o[2] == 0 && o[3] == 2))) return 0
   return !((o[1] == 198 && o[2] == 51 && o[3] == 100) || (o[1] == 203 && o[2] == 0 && o[3] == 113))
 }
+# 1 if t starts with an address, or ends with one if end is 1: an IPv4
+# address or a run of hex digits and colons with a colon in it.
+function edge(t, end) {
+  if (end) return t ~ /([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[0-9A-Fa-f]*:[0-9A-Fa-f:]*)$/
+  return t ~ /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[0-9A-Fa-f]*:[0-9A-Fa-f:]*)/
+}
+# 0 if what is around columns s to e - 1 makes them part of a word, a longer
+# number or a version.
+function alone(s, e,  w, b, a) {
+  b = s > 1 ? substr($0, s - 1, 1) : ""
+  a = substr($0, e, 1)
+  # A dash with an address on its other side makes a range, as in "A-B".
+  # At most 41 characters are read, the length of the longest IPv6 address.
+  if (b == "-" && edge(substr($0, s > 42 ? s - 42 : 1, s > 42 ? 41 : s - 2), 1)) b = " "
+  if (a == "-" && edge(substr($0, e + 1, 41), 0)) a = " "
+  if (b ~ /[A-Za-z0-9_.-]/ || a ~ /[A-Za-z0-9_+~-]/) return 0
+  # tcpdump writes a port after a dot: "A.53 > B.4000:".
+  if (substr($0, e, 2) ~ /^\.[0-9]/ && substr($0, e, 8) !~ /^\.[0-9]+(:| >)/) return 0
+  # Only the 16 characters before, so that a long line costs no more per
+  # address than a short one.
+  w = tolower(substr($0, s > 16 ? s - 16 : 1, s > 16 ? 16 : s - 1))
+  return w !~ /(^|[^a-z])(version|section|upgrade from|upgraded from)[ \t:=]*$/
+}
 {
   # Drops the CR of a CR LF line end.
   sub(/\r$/, "")
   rest = $0; off = 0
   while (match(rest, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)) {
     at = off + RSTART
-    before = at > 1 ? substr($0, at - 1, 1) : "^"
-    after = substr($0, at + RLENGTH, 1)
-    if (at > 7 && substr($0, at - 7, 7) == "IN IP4 ") before = "^"
-    # 2 for a delimiter, 1 for a blank or a line end after, 0 for neither.
-    b = index("^=@/([:,;\"\047<", before) ? 2 : index(" \t", before) ? 1 : 0
-    a = index(":/)],;\"\047>", after) && after != "" ? 2 : index(" \t", after) || after == "" ? 1 : 0
-    if (a && b && a + b > 2 && masked(substr(rest, RSTART, RLENGTH))) { print NR; next }
+    if (masked(substr(rest, RSTART, RLENGTH)) && alone(at, at + RLENGTH)) { print NR; next }
     off += RSTART + RLENGTH - 1
     rest = substr(rest, RSTART + RLENGTH)
   }
