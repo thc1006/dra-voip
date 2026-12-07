@@ -178,6 +178,26 @@ func (n *Node) checkClaim(ctx context.Context, c *resourceapi.ResourceClaim) (st
 	return string(pod.UID), nil
 }
 
+// recheck fails unless uid is not revoked and block is Available with no
+// holder: items 2 to 4 of Prepare, again in a grant's transaction.
+func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
+	_, revoked, err := tx.Claim(state.Revoked, uid)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return fmt.Errorf("%s: claim %s was unprepared", ClaimRevoked, uid)
+	}
+	b, _, err := tx.Block(n.Record, block)
+	if err != nil {
+		return err
+	}
+	if b.State != "Available" || b.ClaimUID != "" {
+		return fmt.Errorf("block %s is %s, held by %q", block, b.State, b.ClaimUID)
+	}
+	return nil
+}
+
 // heldFiles returns the files stored for uid's grant of block while uid
 // holds it and is not revoked.
 func (n *Node) heldFiles(ctx context.Context, uid, block string) (state.GrantFiles, bool, error) {

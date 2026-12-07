@@ -98,8 +98,12 @@ func (n *Node) commitBlockState(ctx context.Context, block, to string, f func(*l
 }
 
 // grantFiles is Ledger.GrantFiles: a grant's endpoint.json and CDI spec,
-// made from its block's canonical lines.
+// made from its block's canonical lines once the claim and block are
+// checked again in the transaction of the intent (design L249).
 func (n *Node) grantFiles(tx *state.LocalTx, body reconcile.Body) (state.GrantFiles, error) {
+	if err := n.recheck(tx, body.ClaimUID, body.Block); err != nil {
+		return state.GrantFiles{}, err
+	}
 	b, ok, err := tx.Block(n.Record, body.Block)
 	if err != nil {
 		return state.GrantFiles{}, err

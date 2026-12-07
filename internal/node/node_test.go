@@ -134,3 +134,39 @@ func TestGrantFilesFromBlock(t *testing.T) {
 		t.Errorf("CDI spec %q, want %q", got.CDI, cdi)
 	}
 }
+
+// The claim and block are checked again where the grant intent is written.
+func TestGrantFilesRecheck(t *testing.T) {
+	for _, c := range []struct {
+		state, holder string
+		revoke        bool
+		want          string
+	}{
+		{"Available", "", true, ClaimRevoked},
+		{"Cooling", "", false, "is Cooling"},
+		{"Available", testPod, false, "held by"},
+	} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			if c.revoke {
+				if _, err := tx.AddClaim(state.Revoked, testUID, state.ClaimEntry{Source: state.SourceUnprepare}); err != nil {
+					return err
+				}
+			}
+			err := tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State, b.ClaimUID = c.state, c.holder
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := tn.grantFiles(tx, reconcile.Body{Block: testBlock, ClaimUID: testUID}); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s held by %q, revoked %v: %v, want %q", c.state, c.holder, c.revoke, err, c.want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
