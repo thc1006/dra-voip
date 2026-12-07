@@ -47,7 +47,9 @@ func TestPostRun(t *testing.T) {
 		{"bridge netfilter", map[string]string{"proc/sys/net/bridge/bridge-nf-call-iptables": "1",
 			"proc/sys/net/bridge/bridge-nf-call-ip6tables": "0", "proc/sys/net/bridge/bridge-nf-call-arptables": "0"},
 			answerTo("lsmod", "Module Size Used by\nbr_netfilter 1 0\n"), nil,
-			func(a After) bool { return slices.Contains(a.Changed, "bridge-netfilter: BrNetfilterLoaded changed") }},
+			func(a After) bool {
+				return slices.Contains(a.Changed, "environment-assumption/bridge-netfilter: BrNetfilterLoaded changed")
+			}},
 		{"taint", map[string]string{"proc/sys/kernel/tainted": "512"}, nil, nil, func(a After) bool { return a.TaintAdded == 512 }},
 		{"boot ID", nil, func(where string, argv []string) (string, error, bool) {
 			return "new-boot\n", nil, where == "ua-1" && argv[len(argv)-1] == "/proc/sys/kernel/random/boot_id"

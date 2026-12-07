@@ -71,11 +71,11 @@ func PostRun(ctx context.Context, d Deps, rc RunContext, before GateResult) (Aft
 		return a, err
 	}
 	for _, f := range bridgenf.Changed(b.Bridge, a.Host.Bridge) {
-		a.Changed = append(a.Changed, "bridge-netfilter: "+f+" changed")
+		a.Changed = append(a.Changed, "environment-assumption/bridge-netfilter: "+f+" changed")
 	}
 	a.Changed = append(a.Changed, append(why, w...)...)
 	if a.Host.LibvirtRulesSHA256 != b.LibvirtRulesSHA256 {
-		a.Changed = append(a.Changed, "libvirt-rules: the lab's rules changed during the run")
+		a.Changed = append(a.Changed, "environment-assumption/libvirt-rules: the lab's rules changed during the run")
 	}
 	a.TaintAdded = lab.TaintAdded(b.Kernel, a.Host.Kernel)
 	if a.Host.Kernel.BootID != b.Kernel.BootID {
@@ -89,7 +89,7 @@ func PostRun(ctx context.Context, d Deps, rc RunContext, before GateResult) (Aft
 			k, err = lab.ReadKernelState(d.SSH.FS(ctx, d.Exec, v.Mgmt))
 		}
 		if err != nil {
-			a.Changed = append(a.Changed, fmt.Sprintf("kernel: %s cannot be read: %v", name, err))
+			a.Changed = append(a.Changed, fmt.Sprintf("observation-requirement/kernel-state: %s cannot be read: %v", name, err))
 			continue
 		}
 		a.VMs[name] = VMFacts{Kernel: k}
@@ -102,7 +102,7 @@ func PostRun(ctx context.Context, d Deps, rc RunContext, before GateResult) (Aft
 		s, perr := lab.ParseStealSamples(f)
 		_ = f.Close()
 		if perr != nil {
-			a.Changed = append(a.Changed, "steal-time: "+perr.Error())
+			a.Changed = append(a.Changed, "observation-requirement/steal-time: "+perr.Error())
 		}
 		a.StealWindows = lab.StealWindows(s, StealThreshold)
 	}
