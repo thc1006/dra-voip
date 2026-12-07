@@ -17,10 +17,10 @@
 # Usage: pjsua-wrapper OUTDIR [PJSUA_ARG]...
 #
 # Runs pjsua in /run/pjsua, which must be a tmpfs, so that host disk stalls
-# cannot stop the media clock. OUTDIR must be absolute. pjsua's stdin is
-# the FIFO /run/pjsua/stdin (send "q" by writing to it), its pid is in
-# /run/pjsua/pjsua.pid, and its stdout and stderr go to stdout.log and
-# stderr.log there.
+# cannot stop the media clock. OUTDIR must be absolute and must not hold an
+# exit-status. pjsua's stdin is the FIFO /run/pjsua/stdin (send "q" by
+# writing to it), its pid is in /run/pjsua/pjsua.pid, and its stdout and
+# stderr go to stdout.log and stderr.log there.
 #
 # Before pjsua starts, the wrapper starts wavpoll on $WAVPOLL_FILE, which
 # records the recording's size in /run/pjsua/wavpoll.txt.
@@ -57,6 +57,11 @@ if (($# < 1)) || [[ $1 != /* ]]; then
 fi
 outdir=$1
 shift
+# An old exit-status would vouch for a copy of this run that failed.
+if [[ -e $outdir/exit-status || -L $outdir/exit-status ]]; then
+  echo "pjsua-wrapper: $outdir already has an exit-status" >&2
+  exit 2
+fi
 run=/run/pjsua
 
 if [[ $(stat -f -c %T "$run" 2>/dev/null) != tmpfs ]]; then
