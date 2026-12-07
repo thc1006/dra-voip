@@ -17,9 +17,12 @@ limitations under the License.
 package reconcile
 
 import (
+	"context"
 	"errors"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // ErrRetry marks an error after which the caller may try again later.
@@ -69,4 +72,14 @@ type Tx interface {
 type Ledger interface {
 	// Update runs f in one local transaction, rolled back if f fails.
 	Update(f func(Tx) error) error
+}
+
+// ExternalStore reads and writes EndpointOwnerships on the API server.
+type ExternalStore interface {
+	// Get is a quorum read. It returns the Date of the response.
+	Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error)
+	// UpdateStatus writes eo's status if the record is still at rv.
+	UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership, rv string) (*v1alpha1.EndpointOwnership, error)
+	// Watch sends the record each time it changes after rv.
+	Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.EndpointOwnership, error)
 }

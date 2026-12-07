@@ -28,9 +28,11 @@ import (
 
 // Config is what a Reconciler works on: one record and this boot.
 type Config struct {
+	Name        string // of the EndpointOwnership
 	MachineUUID string
 	Incarnation int64
 	BootNonce   ids.Nonce
+	External    ExternalStore
 	Ledger      Ledger
 }
 
