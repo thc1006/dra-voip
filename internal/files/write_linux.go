@@ -1,0 +1,103 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package files
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"golang.org/x/sys/unix"
+)
+
+var randText = rand.Text
+
+// CDITempPrefix starts the name of uid's temporary CDI spec, so that a
+// scan finds the UID of one left by a crash.
+func CDITempPrefix(uid string) string { return "dra.voip-claim-" + uid }
+
+// WriteFile replaces dir/final with data. It writes a temporary file
+// named tmp, a random part and ".tmp" in dir itself, made with O_EXCL and
+// O_NOFOLLOW, syncs it, renames it to final, syncs dir and reads final
+// back. Until the rename, an error removes the temporary file.
+func WriteFile(dir, final, tmp string, data []byte, mode os.FileMode) (err error) {
+	name := filepath.Join(dir, tmp+"."+randText()+".tmp")
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if name != "" {
+			err = errors.Join(err, os.Remove(name))
+		}
+	}()
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode) // not the umask's
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, final)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	name = ""
+	if err := syncDir(dir); err != nil {
+		return err
+	}
+	got, err := readNoFollow(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(got, data) {
+		return fmt.Errorf("%s: read back differs from the bytes written", path)
+	}
+	return nil
+}
+
+// RemoveFile unlinks dir/name, if there, and syncs dir.
+func RemoveFile(dir, name string) error {
+	if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func readNoFollow(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(f)
+	return b, errors.Join(err, f.Close())
+}
