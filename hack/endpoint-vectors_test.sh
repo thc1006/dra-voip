@@ -96,13 +96,16 @@ sed -i '$ s/$/0/' "$d/vectors.golden"
 run -check "$d"
 check "golden edited: check fails" [ "$rc" -eq 1 ]
 
+# The line a row appended to the committed tsv gets.
+appended="line $(($(wc -l <"$testdata/vectors.tsv") + 1))"
+
 d=$tmp/short
 copy "$d"
 printf 'short\tlab\n' >>"$d/vectors.tsv"
 before=$(sums "$d")
 run -check "$d"
 check "short line: check fails" [ "$rc" -eq 1 ]
-check "short line: names the line" has_err "line 16"
+check "short line: names the line" has_err "$appended"
 check "short line: writes nothing" unchanged "$d" "$before"
 run "$d"
 check "short line: generate fails" [ "$rc" -eq 1 ]
@@ -113,14 +116,14 @@ copy "$d"
 printf 'empty\tlab\t10.77.0.11\t\t20000\t20255\t10.77.0.11\t25001\t26001\t1\tdra\n' >>"$d/vectors.tsv"
 run -check "$d"
 check "empty field: check fails" [ "$rc" -eq 1 ]
-check "empty field: names the line" has_err "line 16"
+check "empty field: names the line" has_err "$appended"
 
 d=$tmp/long
 copy "$d"
 printf 'long\tlab\t10.77.0.11\t10.77.0.11\t20000\t20255\t10.77.0.11\t25001\t26001\t1\tdra\tdra\n' >>"$d/vectors.tsv"
 run -check "$d"
 check "extra field: check fails" [ "$rc" -eq 1 ]
-check "extra field: names the line" has_err "line 16"
+check "extra field: names the line" has_err "$appended"
 
 run -check "$tmp/missing"
 check "missing directory: fails" [ "$rc" -ne 0 ]

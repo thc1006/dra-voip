@@ -18,9 +18,11 @@ package endpoint
 
 import (
 	"errors"
+	"math"
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -57,6 +59,19 @@ func TestCanonicalBytesLAB_A1(t *testing.T) {
 		t.Errorf("CanonicalBytes:\n%q\nwant\n%q", got, want)
 	}
 	if got, want := DeviceName(b), "ep-0cb72c033ccec166614dd336"; got != want {
+		t.Errorf("DeviceName = %q, want %q", got, want)
+	}
+}
+
+func TestCanonicalBytesLargestSetID(t *testing.T) {
+	// printf '%s\n' ... kamailioSetID=2147483647 authority=dra | sha256sum
+	// gives 21b2f8eb88af52059ccd5338c39053c64fab330bb046dbaf85f826489439057c.
+	b := labA1()
+	b.KamailioSetID = math.MaxInt32
+	if got := string(CanonicalBytes(b)); !strings.Contains(got, "\nkamailioSetID=2147483647\nauthority=dra\n") {
+		t.Errorf("CanonicalBytes:\n%q", got)
+	}
+	if got, want := DeviceName(b), "ep-21b2f8eb88af52059ccd5338"; got != want {
 		t.Errorf("DeviceName = %q, want %q", got, want)
 	}
 }

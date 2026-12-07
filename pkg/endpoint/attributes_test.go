@@ -100,9 +100,9 @@ func TestAttributesRoundTrip(t *testing.T) {
 	advertised.AdvertisedIP = netip.MustParseAddr("192.0.2.11")
 	top := labA1()
 	top.MediaFirst, top.MediaLast = 65532, 65535
-	// Not valid while the bound of set ids is open, but in the vectors.
+	// The largest set id.
 	bigSet := labA1()
-	bigSet.KamailioSetID = math.MaxUint32
+	bigSet.KamailioSetID = math.MaxInt32
 	for _, b := range []Block{advertised, top, bigSet} {
 		attrs := Attributes(b)
 		str := func(k resourceapi.QualifiedName) string {
@@ -130,7 +130,7 @@ func TestAttributesRoundTrip(t *testing.T) {
 			MediaLast:     uint16(num("mediaLast", math.MaxUint16)),
 			GateIngress:   Listener{Transport: "UDP", BindIP: local, Port: uint16(num("gateIngressPort", math.MaxUint16))},
 			RelayBackend:  Listener{Transport: "TCP", BindIP: loopback, Port: uint16(num("relayBackendPort", math.MaxUint16))},
-			KamailioSetID: uint32(num("kamailioSetID", math.MaxUint32)),
+			KamailioSetID: int32(num("kamailioSetID", math.MaxInt32)),
 			Authority:     Authority(str("authority")),
 		}
 		if got != b {

@@ -40,7 +40,7 @@ func CanonicalBytes(b Block) []byte {
 		"media=udp:" + port(b.MediaFirst) + "-" + port(b.MediaLast),
 		"gateIngress=" + listener(b.GateIngress),
 		"relayBackend=" + listener(b.RelayBackend),
-		"kamailioSetID=" + strconv.FormatUint(uint64(b.KamailioSetID), 10),
+		"kamailioSetID=" + strconv.FormatInt(int64(b.KamailioSetID), 10),
 		"authority=" + string(b.Authority),
 	}
 	return []byte(strings.Join(lines, "\n") + "\n")
