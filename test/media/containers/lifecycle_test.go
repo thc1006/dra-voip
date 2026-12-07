@@ -18,6 +18,7 @@ package containers_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -40,6 +41,19 @@ func TestLifecycle(t *testing.T) {
 		{name: "exec", argv: `exec dravoip-x sh -c printf "q\n" > /run/pjsua/stdin`,
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
 				return nil, rt.Exec(ctx, "dravoip-x", "sh", "-c", `printf "q\n" > /run/pjsua/stdin`)
+			}},
+		{name: "exec output", stdout: "0\n", argv: "exec dravoip-x kamcmd cfg.get tm cancel_b_method", want: "0\n",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				b, err := rt.ExecOutput(ctx, "dravoip-x", "kamcmd", "cfg.get", "tm", "cancel_b_method")
+				return string(b), err
+			}},
+		{name: "exec output exit", err: exit(1), argv: "exec dravoip-x kamcmd", wantErr: true,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				_, err := rt.ExecOutput(ctx, "dravoip-x", "kamcmd")
+				if _, ok := errors.AsType[*containers.ExitError](err); !ok {
+					return nil, fmt.Errorf("not an *ExitError: %w", err)
+				}
+				return nil, err
 			}},
 		{name: "wait", stdout: "137\n", argv: "wait dravoip-x", want: 137,
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Wait(ctx, "dravoip-x") }},

@@ -35,6 +35,15 @@ func (r *Runtime) Exec(ctx context.Context, name string, args ...string) error {
 	return err
 }
 
+// ExecOutput is Exec that returns the command's stdout.
+func (r *Runtime) ExecOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if err := checkName(name); err != nil {
+		return nil, err
+	}
+	out, _, err := r.run(ctx, append([]string{"exec", name}, args...)...)
+	return out, err
+}
+
 // Wait waits for a container to exit and returns its exit code.
 func (r *Runtime) Wait(ctx context.Context, name string) (int, error) {
 	out, _, err := r.run(ctx, "wait", name)

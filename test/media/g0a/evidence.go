@@ -86,6 +86,9 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if c := captureRecord(in); c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
+	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
+		return r, err
+	}
 	r.Build.Images = buildImages(in.Dir, in.Session.Setup.Images, ref)
 	if r.Build.Pjsua, err = pjsuaBuild(filepath.Join(in.Dir, "images/pjsua")); err != nil {
 		return r, err
@@ -95,6 +98,35 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	r.Commits, err = commits()
 	return r, err
+}
+
+// kamailioRecord returns the record of the run's Kamailio, or nil if the
+// run did not read all its settings back.
+func kamailioRecord(in EvidenceInput, files []runjson.File) (*runjson.Kamailio, error) {
+	s := in.Session.Setup
+	if len(s.CfgReads) != 2*len(kamailioCfg) {
+		return nil, nil
+	}
+	k := &runjson.Kamailio{CfgReads: s.CfgReads}
+	for _, c := range s.Containers {
+		if c.Name == containerName(in.Topology, "kamailio") {
+			k.Image = runjson.ImageID(c.Image)
+		}
+	}
+	for _, f := range files {
+		switch f.ID {
+		case "kamailio-cfg":
+			k.CfgSHA256 = f.SHA256
+		case "kamailio-sets":
+			k.SetsSHA256 = f.SHA256
+		}
+	}
+	if k.Image == "" || k.CfgSHA256 == "" || k.SetsSHA256 == "" {
+		return nil, nil
+	}
+	var err error
+	k.Modparams, err = modparams(filepath.Join(in.Dir, "kamailio/g0.cfg"))
+	return k, err
 }
 
 // buildImages records each image of the run with its build inputs: from

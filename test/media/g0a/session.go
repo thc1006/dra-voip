@@ -16,7 +16,11 @@ limitations under the License.
 
 package g0a
 
-import "time"
+import (
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
 
 // Session is what a G0a run did, for its evidence: the setup its calls
 // share and what the call added. Times are in UTC with no monotonic
@@ -39,6 +43,8 @@ type Setup struct {
 	// Containers are the relays and Kamailio, in start order.
 	Containers []Container
 	Capture    CaptureRecord
+	// CfgReads are the Kamailio settings read back.
+	CfgReads []runjson.CfgRead
 }
 
 // CallRecord is what a call added: its UAs and when it ended.

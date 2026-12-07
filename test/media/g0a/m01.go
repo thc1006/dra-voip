@@ -177,6 +177,7 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	if err := r.step(kam.Name+" ready", waitLog(ctx, r.rt, kam.Name, "G0-READY", r.d.logWait)); err != nil {
 		return err
 	}
+	r.readKamailioCfg(ctx, "start")
 	for _, ua := range []struct {
 		name string
 		args []string
@@ -197,6 +198,7 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	if err := r.step("call end", err); err != nil {
 		return err
 	}
+	r.readKamailioCfg(ctx, "end")
 	var errs []error
 	for _, ua := range []string{c.Caller, c.Callee} {
 		n := containerName(t, ua)
