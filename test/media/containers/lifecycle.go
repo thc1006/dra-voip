@@ -54,7 +54,7 @@ func (r *Runtime) Wait(ctx context.Context, name string) (int, error) {
 	}
 	code, err := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil {
-		return 0, fmt.Errorf("podman wait %s: %w", name, err)
+		return 0, fmt.Errorf("%s wait %s: %w", r.Name, name, err)
 	}
 	return code, nil
 }

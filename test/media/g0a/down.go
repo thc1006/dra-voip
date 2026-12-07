@@ -163,7 +163,7 @@ func down(ctx context.Context, s *session) error {
 		}
 		label, err := s.rt.Label(ctx, n, runLabel)
 		if err == nil {
-			err = s.foreign(n, label, "podman rm -f "+n)
+			err = s.foreign(n, label, s.rt.Name+" rm -f "+n)
 		}
 		if err != nil {
 			fail(err)
@@ -187,7 +187,7 @@ func down(ctx context.Context, s *session) error {
 		if err == nil && ok {
 			var label string
 			if label, err = s.rt.NetworkLabel(ctx, s.network, runLabel); err == nil {
-				err = s.foreign(s.network, label, "podman network rm "+s.network)
+				err = s.foreign(s.network, label, s.rt.Name+" network rm "+s.network)
 			}
 			if err == nil {
 				err = s.rt.NetworkRemove(ctx, s.network)

@@ -26,6 +26,8 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const dockerBridge = "br-0123456789ab"
@@ -111,5 +113,38 @@ func TestRunM01Docker(t *testing.T) {
 		} else if m := fi.Mode() & (fs.ModePerm | fs.ModeSticky); m != 0o777|fs.ModeSticky {
 			t.Errorf("%s/out is %v, want 01777", ua, m)
 		}
+	}
+}
+
+func TestDockerHints(t *testing.T) {
+	// The preflight's fixes for leftovers and a missing image.
+	f := cleanHost(t).
+		on("ps -a --filter label=io.dravoip.tool=g0run", fixed("dravoip-g0a-relay-1\n", nil)).
+		on("ps -a --filter name=^", fixed("", nil)).
+		on("network ls --filter name=^dravoip-g0a$", fixed("dravoip-g0a\n", nil)).
+		on("image inspect --format {{.Id}} ", fixed("sha256:1\n", nil)).
+		on("image inspect --format {{.Id}} "+kamailiocfg.Image, fixed("", &containers.ExitError{Code: 1, Stderr: "No such image: x"}))
+	rt := f.runtime()
+	rt.Name = "docker"
+	wantErr(t, CheckClean(t.Context(), rt, topology.G0a(), m01),
+		"\n  docker rm -f dravoip-g0a-relay-1", "\n  docker network rm dravoip-g0a", "run docker pull "+kamailiocfg.Image)
+
+	// The teardown's fixes for another run's container and network.
+	f = downHost(t).
+		on("ps -a --filter name=^", func(args []string) (string, string, error) {
+			return strings.Trim(strings.TrimPrefix(args[3], "name="), "^$") + "\n", "", nil
+		}).
+		on("network ls --filter name=^dravoip-g0a$", fixed("dravoip-g0a\n", nil)).
+		on(`container inspect --format {{index .Config.Labels "io.dravoip.run"}} dravoip-g0a-kamailio`, fixed("r0\n", nil)).
+		on(`network inspect --format {{index .Labels "io.dravoip.run"}} dravoip-g0a`, fixed("r0\n", nil))
+	s := downSession(t, f)
+	s.rt.Name, s.capture = "docker", nil
+	wantErr(t, down(t.Context(), s), "remove it with: docker rm -f dravoip-g0a-kamailio", "remove it with: docker network rm dravoip-g0a")
+
+	f = newFake(t).on("wait dravoip-g0a-ua-a", fixed("x\n", nil))
+	rt = f.runtime()
+	rt.Name = "docker"
+	if _, err := rt.Wait(t.Context(), "dravoip-g0a-ua-a"); err == nil || !strings.HasPrefix(err.Error(), "docker wait ") {
+		t.Errorf("Wait = %v, want a docker wait error", err)
 	}
 }
