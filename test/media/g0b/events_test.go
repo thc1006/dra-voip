@@ -38,6 +38,7 @@ type virshFake struct {
 	lines       int
 	events      []string
 	noTrailer   bool
+	dupStart    bool // each start mark shows twice
 	done        chan struct{}
 	stopped     bool
 }
@@ -80,8 +81,10 @@ func (v *virshFake) answer(_ string, argv []string) (string, error, bool) {
 			v.lines++
 		}
 	}
-	_, _ = fmt.Fprintf(v.out, "%sevent 'metadata-change' for domain '%s': type element, uri %s\n", evTime, argv[slices.Index(argv, "metadata")+1], uri)
-	v.lines++
+	for range 1 + btoi(v.dupStart && !strings.HasSuffix(uri, "/end")) {
+		_, _ = fmt.Fprintf(v.out, "%sevent 'metadata-change' for domain '%s': type element, uri %s\n", evTime, argv[slices.Index(argv, "metadata")+1], uri)
+		v.lines++
+	}
 	return "", nil, true
 }
 
@@ -119,6 +122,7 @@ func TestDomainEventOutcomes(t *testing.T) {
 		{"never subscribed", &virshFake{miss: 100}, false, EndFailedToStart, 0},
 		{"virsh exited by itself", &virshFake{}, true, EndExitedEarly, 0},
 		{"no closing lines", &virshFake{noTrailer: true}, false, EndLost, 0},
+		{"more marks than sent", &virshFake{dupStart: true}, false, EndLost, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, r, err := watchEvents(t, tc.v, tc.early)
@@ -134,4 +138,11 @@ func TestDomainEventOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

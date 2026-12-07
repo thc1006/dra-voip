@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // fakeLab replaces the run: it records the run context and writes the
@@ -140,5 +141,19 @@ func TestLabM01Signals(t *testing.T) {
 	case <-g0b.Abort(ctx):
 	case <-time.After(5 * time.Second):
 		t.Fatal("a second signal did not abort the teardown")
+	}
+}
+
+func TestLabM01LockHeld(t *testing.T) {
+	got := fakeLab(t, "")
+	lock, err := labctl.Lock("up", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	var stderr bytes.Buffer
+	code := run([]string{"lab", "m01", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run")}, &bytes.Buffer{}, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "the lab is locked") || got.RunID != "" {
+		t.Errorf("exit %d, %s; ran %+v", code, stderr.String(), *got)
 	}
 }

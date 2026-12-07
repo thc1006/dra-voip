@@ -111,3 +111,14 @@ func TestOutcomes(t *testing.T) {
 		t.Errorf("outcomes %+v", out[:3])
 	}
 }
+
+func TestHostGatesNoVersions(t *testing.T) {
+	useHost(t, hostFiles())
+	f := newLabFake(t)
+	f.answer = answerTo("virsh -c qemu:///system version", "")
+	d := testDeps(t, f)
+	d.Build.HostStates[0].Libvirt, d.Build.HostStates[0].QEMU = "", ""
+	if _, _, why := hostGates(context.Background(), d); len(why) != 1 || !strings.HasPrefix(why[0], "precondition/libvirt-version: ") {
+		t.Errorf("no versions on either side: %q", why)
+	}
+}

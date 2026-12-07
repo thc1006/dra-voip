@@ -162,3 +162,21 @@ func writeJSONFile(t *testing.T, path string, v any) {
 		t.Fatal(err)
 	}
 }
+
+func TestPreCheckBuildRecordOfCurrent(t *testing.T) {
+	d := testDeps(t, newLabFake(t))
+	newBuild(t, d, true)
+	d.Build.BuildID = "lab-20261207T090000Z-0000"
+	why, err := PreCheck(context.Background(), d, RunContext{})
+	if err != nil || len(why) != 1 || !strings.HasPrefix(why[0], "precondition/lab-build: current is build lab-20261207T100000Z-a1b2") {
+		t.Errorf("a record of another build: %q, %v", why, err)
+	}
+}
+
+func TestPreCheckRanIsACopy(t *testing.T) {
+	_ = append(PreCheckRan(nil), "x")
+	_ = append(PreCheckRan([]string{"precondition/needs-revert: x"}), "x")
+	if GateNames[4] != "monitor-ready" || GateNames[2] != "lab-snapshot-state" {
+		t.Errorf("GateNames changed: %q", GateNames)
+	}
+}
