@@ -36,7 +36,9 @@ func TestSubcommands(t *testing.T) {
 		rc   int
 		want string
 	}{
-		{nil, 2, "usage: voip-relay install DST"},
+		{nil, 2, "usage: voip-relay run"},
+		{[]string{"run", "extra"}, 2, "usage:"},
+		{[]string{"run", "--bogus"}, 2, "usage:"},
 		{[]string{"install"}, 2, "usage:"},
 		{[]string{"probe", "extra"}, 2, "usage:"},
 		{[]string{"probe"}, 1, "voip-relay probe: dial unix"},
