@@ -25,6 +25,7 @@ type Proto int
 
 const (
 	UDP Proto = iota + 1
+	TCP
 )
 
 // Socket is one socket of a dump.

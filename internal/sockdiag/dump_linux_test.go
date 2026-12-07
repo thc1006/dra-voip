@@ -23,8 +23,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -224,4 +226,131 @@ func TestReadCanceled(t *testing.T) {
 	if d, err := Read(ctx, UDP); err == nil || d.Complete {
 		t.Fatalf("complete %t, err %v", d.Complete, err)
 	}
+}
+
+const (
+	stateEstablished = 1
+	stateSynSent     = 2
+	stateTimeWait    = 6
+	stateListen      = 10
+)
+
+// rawTCP4 returns a TCP socket bound to 127.0.0.1 and its inode and port.
+func rawTCP4(t *testing.T) (int, uint64, uint16) {
+	t.Helper()
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	if err := unix.Bind(fd, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		t.Fatal(err)
+	}
+	return fd, st.Ino, uint16(sa.(*unix.SockaddrInet4).Port)
+}
+
+func TestTCPBoundOnlySeen(t *testing.T) {
+	requireModules(t, "inet_diag", "tcp_diag")
+	_, ino, port := rawTCP4(t)
+	s := find(t, TCP, ino)
+	if s.Local != netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port) || s.Proto != TCP {
+		t.Fatalf("got %+v, want 127.0.0.1:%d", s, port)
+	}
+}
+
+func TestTCPListenSeen(t *testing.T) {
+	requireModules(t, "inet_diag", "tcp_diag")
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	s := find(t, TCP, inode(t, l.(*net.TCPListener)))
+	if s.Local != l.Addr().(*net.TCPAddr).AddrPort() || s.State != stateListen || s.Family != unix.AF_INET6 {
+		t.Fatalf("got %+v, want %v listening", s, l.Addr())
+	}
+}
+
+// TestOtherStatesSeen covers the TCP and UDP states a dump with every state
+// bit must list: connected, SYN_SENT and TIME_WAIT, which has no inode.
+func TestOtherStatesSeen(t *testing.T) {
+	requireModules(t, "inet_diag", "tcp_diag", "udp_diag")
+	// A backlog of 0 takes one connection; the next SYN is dropped.
+	lfd, _, port := rawTCP4(t)
+	if err := unix.Listen(lfd, 0); err != nil {
+		t.Fatal(err)
+	}
+	addr := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port).String()
+	first, err := net.Dial("tcp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := find(t, TCP, inode(t, first.(*net.TCPConn))); s.State != stateEstablished {
+		t.Errorf("connected: state %d", s.State)
+	}
+	sfd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(sfd) }()
+	if err := unix.Connect(sfd, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: int(port)}); err != unix.EINPROGRESS {
+		t.Fatalf("connect: %v", err)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(sfd, &st); err != nil {
+		t.Fatal(err)
+	}
+	if s := find(t, TCP, st.Ino); s.State != stateSynSent {
+		t.Errorf("syn sent: state %d", s.State)
+	}
+
+	// The side that closes first goes to TIME_WAIT once the peer closes too.
+	nfd, _, err := unix.Accept(lfd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := first.LocalAddr().(*net.TCPAddr).AddrPort()
+	_ = first.Close()
+	_ = unix.Close(nfd)
+	if !waitFor(t, func(s Socket) bool { return s.Local == local && s.State == stateTimeWait && s.Inode == 0 }) {
+		t.Errorf("no TIME_WAIT socket at %v", local)
+	}
+
+	u, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.MustParseAddrPort("127.0.0.1:0")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = u.Close() }()
+	c, err := net.DialUDP("udp4", nil, u.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if s := find(t, UDP, inode(t, c)); s.State != stateEstablished {
+		t.Errorf("connected UDP: state %d", s.State)
+	}
+}
+
+// waitFor dumps TCP sockets until one matches, for up to 5 s.
+func waitFor(t *testing.T, match func(Socket) bool) bool {
+	t.Helper()
+	for range 50 {
+		d, err := Read(t.Context(), TCP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(d.Sockets, match) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return false
 }
