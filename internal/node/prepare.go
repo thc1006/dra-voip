@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"slices"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -31,11 +30,18 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// ClaimRevoked is why a Prepare refuses a claim that was unprepared.
-const ClaimRevoked = "ClaimRevoked"
+// Why a Prepare refuses a claim (g1.md L465): its UID was unprepared,
+// its block has another holder, or the block is not Available.
+const (
+	ClaimRevoked      = "ClaimRevoked"
+	BlockHeld         = "BlockHeld"
+	BlockNotAvailable = "BlockNotAvailable"
+)
 
 // held are the states in which a block's holder may prepare it again.
 var held = []string{"Prepared", "Starting", "Serving"}
@@ -182,8 +188,8 @@ func (n *Node) checkClaim(ctx context.Context, c *resourceapi.ResourceClaim) (st
 	return string(pod.UID), nil
 }
 
-// recheck fails unless uid is not revoked and block is Available with no
-// holder: items 2 to 4 of Prepare, again in a grant's transaction.
+// recheck fails unless uid is not revoked and block is free: items 2 to
+// 4 of Prepare, again in a grant's transaction.
 func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
 	_, revoked, err := tx.Claim(state.Revoked, uid)
 	if err != nil {
@@ -196,31 +202,50 @@ func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
 	if err != nil {
 		return err
 	}
-	if b.State != "Available" || b.ClaimUID != "" {
-		return fmt.Errorf("block %s is %s, held by %q", block, b.State, b.ClaimUID)
+	return free(block, b)
+}
+
+// free is items 3 and 4 of Prepare (design L245, L246): block b has no
+// holder, which may let it go, and it is Available.
+func free(block string, b state.BlockRecord) error {
+	if b.ClaimUID != "" {
+		return fmt.Errorf("%w: %s: block %s is held by claim %s", reconcile.ErrRetry, BlockHeld, block, b.ClaimUID)
+	}
+	if b.State != "Available" {
+		return fmt.Errorf("%s: block %s is %s", BlockNotAvailable, block, b.State)
 	}
 	return nil
 }
 
-// grant is items 6 and 7 of Prepare (design L248, L249): with the block's
-// localIP on the host, a relaxation grants it to the claim, and its files
-// are written before the grant commits. Relax checks the time left.
+// grant is items 3 to 7 of Prepare (design L245 to L249): with the block
+// free, no socket on its ports and its localIP on the host, a relaxation
+// grants it to the claim, and its files are written before the grant
+// commits. Relax checks the time left.
 func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
-	var local netip.Addr
+	var b endpoint.Block
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		b, err := n.blockOf(tx.tx, body.Block)
-		local = b.LocalIP
+		rec, _, err := tx.tx.Block(n.Record, body.Block)
+		if err != nil {
+			return err
+		}
+		if err := free(body.Block, rec); err != nil {
+			return err
+		}
+		b, err = n.blockOf(tx.tx, body.Block)
 		return err
 	})
 	if err != nil {
+		return err
+	}
+	if err := n.noSockets(ctx, b); err != nil {
 		return err
 	}
 	addrs, err := n.Addresses()
 	if err != nil {
 		return fmt.Errorf("%w: host addresses: %w", reconcile.ErrRetry, err)
 	}
-	if !slices.Contains(addrs, local) {
-		return fmt.Errorf("%w: localIP %v of block %s is on no interface", reconcile.ErrRetry, local, body.Block)
+	if !slices.Contains(addrs, b.LocalIP) {
+		return fmt.Errorf("%w: localIP %v of block %s is on no interface", reconcile.ErrRetry, b.LocalIP, body.Block)
 	}
 	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, reconcile.GrantFiles{})
 	if err != nil {
@@ -231,6 +256,38 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 		err = fmt.Errorf("%w: grant of block %s abandoned", reconcile.ErrRetry, body.Block)
 	}
 	return err
+}
+
+// noSockets is item 5 of Prepare (design L247): no socket in the host's
+// network namespace on b's media range, gateIngress or relayBackend. A
+// scan that is not complete, or finds only sockets without an owner, may
+// come out clear later.
+func (n *Node) noSockets(ctx context.Context, b endpoint.Block) error {
+	udp, err := n.Dump(ctx, sockdiag.UDP)
+	if err != nil {
+		return fmt.Errorf("%w: UDP scan: %w", reconcile.ErrRetry, err)
+	}
+	tcp, err := n.Dump(ctx, sockdiag.TCP)
+	if err != nil {
+		return fmt.Errorf("%w: TCP scan: %w", reconcile.ErrRetry, err)
+	}
+	for _, c := range []struct {
+		what string
+		scan sockdiag.Scan
+	}{
+		{"media", sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast)},
+		{"gateIngress", sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)},
+		{"relayBackend", sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port)},
+	} {
+		ok, retry := c.scan.Grantable()
+		switch {
+		case retry:
+			return fmt.Errorf("%w: %s of %s: scan incomplete or sockets closing", reconcile.ErrRetry, c.what, endpoint.DeviceName(b))
+		case !ok:
+			return fmt.Errorf("%s of %s: socket %v is bound", c.what, endpoint.DeviceName(b), c.scan.Live[0].Local)
+		}
+	}
+	return nil
 }
 
 // heldFiles returns the files stored for uid's grant of block while uid

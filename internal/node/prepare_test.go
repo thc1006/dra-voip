@@ -35,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
@@ -286,8 +287,10 @@ func TestPrepareSameUIDQuarantinedOrEnded(t *testing.T) {
 }
 
 func TestRejectReasonConstants(t *testing.T) {
-	if ClaimRevoked != "ClaimRevoked" {
-		t.Errorf("ClaimRevoked is %q", ClaimRevoked)
+	for got, want := range map[string]string{ClaimRevoked: "ClaimRevoked", BlockHeld: "BlockHeld", BlockNotAvailable: "BlockNotAvailable"} {
+		if got != want {
+			t.Errorf("reason %q, want %q", got, want)
+		}
 	}
 }
 
@@ -455,4 +458,90 @@ func TestGrantRechecksRevocation(t *testing.T) {
 		t.Errorf("Prepare = %v, want %s", err, ClaimRevoked)
 	}
 	tn.noIntent(t, "revoked before the intent")
+}
+
+// Item 3 of Prepare (design L245): a block held by another claim, whether
+// that claim is still on the API or not, may be let go.
+func TestPrepareExclusive(t *testing.T) {
+	tn := newTestNode(t)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.ClaimUID = "Starting", testPod
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockHeld) {
+		t.Errorf("Prepare = %v, want a retryable %s", err, BlockHeld)
+	}
+	if !strings.Contains(tn.log.String(), BlockHeld) {
+		t.Errorf("events %q, want the reason", tn.log.String())
+	}
+}
+
+// Item 4 of Prepare (design L246): only an Available block is granted, so
+// a second Prepare after a forced delete finds the block taken.
+func TestPrepareNotAvailable(t *testing.T) {
+	for _, st := range []string{"Starting", "Cleaning", "Cooling", "Quarantined", "Retired"} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State = st
+				if st == "Retired" {
+					b.RetiredFrom = "Available"
+				}
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockNotAvailable) {
+			t.Errorf("%s: Prepare = %v, want %s", st, err, BlockNotAvailable)
+		}
+		err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			if open, err := tx.Intents(testRecord); err != nil || len(open) != 0 {
+				t.Errorf("%s: intents %+v, %v", st, open, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Item 5 of Prepare (design L247): a socket on the block's ports stops
+// the grant; a scan that says nothing for sure asks to come again.
+func TestPrepareScan(t *testing.T) {
+	sock := func(p sockdiag.Proto, addr string, inode uint64) sockdiag.Dump {
+		return sockdiag.Dump{Complete: true, Sockets: []sockdiag.Socket{{Proto: p, Local: netip.MustParseAddrPort(addr), Inode: inode}}}
+	}
+	for _, c := range []struct {
+		name  string
+		dumps map[sockdiag.Proto]sockdiag.Dump
+		retry bool // false: granted, unless want
+		want  string
+	}{
+		{"media", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "10.77.0.11:20100", 9)}, false, "media"},
+		{"media on 0.0.0.0", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "0.0.0.0:20255", 9)}, false, "media"},
+		{"gateIngress", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "10.77.0.11:25001", 9)}, false, "gateIngress"},
+		{"relayBackend", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "127.0.0.1:26001", 9)}, false, "relayBackend"},
+		{"orphan", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "127.0.0.1:26001", 0)}, true, "relayBackend"},
+		{"incomplete", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}, true, "media"},
+		{"other IP", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "10.77.0.12:20100", 9)}, false, ""},
+		{"TCP on a media port", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "10.77.0.11:20100", 9)}, false, ""},
+	} {
+		tn := newTestNode(t)
+		tn.dumps = c.dumps
+		_, err := tn.prepare(t)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: Prepare = %v, want a grant", c.name, err)
+		case c.want != "" && (err == nil || errors.Is(err, reconcile.ErrRetry) != c.retry || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: Prepare = %v, want %q, retry %v", c.name, err, c.want, c.retry)
+		}
+	}
 }

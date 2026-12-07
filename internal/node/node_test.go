@@ -38,6 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -111,8 +112,9 @@ func (a *fakeAPI) Watch(_ context.Context, _, rv string) (<-chan *v1alpha1.Endpo
 // in log.
 type testNode struct {
 	*Node
-	log bytes.Buffer
-	api fakeAPI
+	log   bytes.Buffer
+	api   fakeAPI
+	dumps map[sockdiag.Proto]sockdiag.Dump // complete and empty if not set
 }
 
 func newTestNode(t *testing.T) *testNode {
@@ -130,6 +132,12 @@ func newTestNode(t *testing.T) *testNode {
 		}
 	}
 	n.Events = events.New(&tn.log, testUID, func() (int64, int64) { return 0, 0 })
+	n.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+		if d, ok := tn.dumps[p]; ok {
+			return d, nil
+		}
+		return sockdiag.Dump{Complete: true}, nil
+	}
 	n.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil }
 	n.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: n.grantFiles}
 	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"

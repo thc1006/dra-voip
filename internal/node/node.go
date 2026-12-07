@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -46,6 +47,8 @@ type Node struct {
 	RelayUID             int
 	Namespaces           []string                     // where relay Pods run
 	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
+	// Dump scans the host's network namespace: sockdiag.Read outside tests.
+	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
 
 	mu   sync.Mutex
 	uids map[string]*locks.Lock
