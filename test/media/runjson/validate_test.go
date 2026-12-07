@@ -301,13 +301,15 @@ func TestOutcome(t *testing.T) {
 	other := Reason("observation-requirement/probe-coverage: probes stopped early")
 	checkChanges(t, "g0b-t3-no-stop", []change{
 		{"declared reason missing", func(r *Run) { r.Outcome.Reasons = []Reason{other} }, "outcome.declaredReasons[0]", "not among"},
-		{"declared reason present", func(r *Run) { r.Outcome.Reasons = []Reason{other, stop} }, "", ""},
+		{"declared reason present", func(r *Run) { r.Outcome.Reasons = append([]Reason{other, stop}, r.Outcome.Reasons...) }, "", ""},
 		{"void without declared reasons", func(r *Run) {
 			*r.Outcome = Outcome{Declared: "void", Reasons: []Reason{stop}, Holds: true}
 		}, "outcome.declaredReasons", "required"},
 		{"notCounted and holds", func(r *Run) { r.Outcome.NotCounted = []Reason{other} }, "outcome.holds", "notCounted"},
 		{"not holding without reasons", func(r *Run) { r.Outcome.Holds, r.Outcome.Reasons = false, nil }, "outcome.reasons", "at least one"},
-		{"not holding", func(r *Run) { r.Outcome.Holds, r.Outcome.Reasons = false, []Reason{other} }, "", ""},
+		{"not holding", func(r *Run) {
+			r.Outcome.Holds, r.Outcome.Reasons = false, append([]Reason{other}, r.Outcome.Reasons...)
+		}, "", ""},
 	})
 	checkChanges(t, "g0a-baseline", []change{
 		{"declared reasons on negative", func(r *Run) { r.Outcome.DeclaredReasons = []Reason{other} }, "outcome.declaredReasons", "only"},

@@ -290,6 +290,13 @@
       "path": "clock/worker-a-tracking.csv",
       "sha256": "f541c958cd4d9ecd3d2438b277d4a1666328a3515fd2aef02efb15d51c848d3c",
       "bytes": 2700
+    },
+    {
+      "id": "analysis",
+      "kind": "analysis",
+      "path": "analysis.json",
+      "sha256": "fa706e1305009a13893de942ebcd9ad1084ab101a0be548d1a26f017d643693e",
+      "bytes": 1300
     }
   ],
   "uas": [

@@ -19,6 +19,7 @@ package runjson
 import (
 	"slices"
 	"strings"
+	"time"
 )
 
 // judgmentKinds are the kinds of judgment; rtcp is M02's,
@@ -118,6 +119,126 @@ func (c *checker) judgments(r *Run) {
 		}
 		if want := sensitive(j); j.MaintenanceSensitive != want {
 			c.add(join(p, "maintenanceSensitive"), "is %v, recomputed %v", j.MaintenanceSensitive, want)
+		}
+	}
+}
+
+// misfiled maps the item of a reason to the category it belongs to, for
+// the items that belong to one category only.
+var misfiled = map[string]string{
+	"declared-limit/coverage":     "observation-requirement/coverage",
+	"observation-requirement/gap": "declared-limit/gap",
+}
+
+// judgmentRules checks what judgments imply for the rest of the run: the
+// analysis file, the reasons of the outcome, the checks an item declares,
+// unobserved injections and the clocks.
+func (c *checker) judgmentRules(r *Run) {
+	if len(r.Judgments) > 0 && !slices.ContainsFunc(r.Files, func(f File) bool { return f.Kind == "analysis" }) {
+		c.add("files", "need one of kind analysis, which holds the details of the judgments")
+	}
+	failed := map[JudgmentKind]bool{}
+	for i, j := range r.Judgments {
+		for k, n := range j.Reasons {
+			if want, ok := misfiled[reasonKey(n)]; ok {
+				c.add(index(join(index("judgments", i), "reasons"), k), "is %s, want %s", reasonKey(n), want)
+			}
+		}
+		if j.Result == "fail" {
+			failed[j.Kind] = true
+		}
+	}
+	if o := r.Outcome; o != nil {
+		// The outcome holds every reason the analyzer found.
+		have := setOf(o.Reasons, func(n Reason) Reason { return n })
+		for _, j := range r.Judgments {
+			for _, n := range j.Reasons {
+				if j.Result != "holds" && !have[n] {
+					c.add("outcome.reasons", "lacks %q of judgment %s", n, j.ID)
+				}
+			}
+		}
+		// A declared failure holds only if each of its checks failed.
+		if o.Declared == "fail" && o.Holds {
+			for _, it := range g0Items {
+				variant := slices.Contains(it.variants, string(r.Variant)) || it.variants == nil && r.Variant == ""
+				if it.purpose != r.Purpose || it.caseID != r.CaseID || !variant {
+					continue
+				}
+				for _, k := range it.checks {
+					if !failed[JudgmentKind(k)] {
+						c.add("outcome.holds", "is true, but no %s judgment failed", k)
+					}
+				}
+			}
+		}
+	}
+	// An injection that did not take effect is invalid.
+	if slices.ContainsFunc(r.Injections, func(in Injection) bool { return !in.Observed }) &&
+		!slices.ContainsFunc(r.Judgments, func(j Judgment) bool { return j.Kind == "injection-preconditions" && j.Result == "injection-invalid" }) {
+		c.add("judgments", "need an injection-preconditions judgment that is injection-invalid, since an injection was not observed")
+	}
+	c.clockVoid(r)
+}
+
+// clockVoid checks that each judgment that uses the probes of a VM whose
+// clock comparison is void is void too, with the reason of each cause.
+// A chronyd journal of the VM or of the lab host that steps,
+// spans a reboot or does not cover the probes, and domain events that do
+// not cover them, count as causes.
+func (c *checker) clockVoid(r *Run) {
+	k := r.Clocks
+	if k == nil {
+		return
+	}
+	var first, last time.Time
+	for i, p := range k.Probes {
+		if i == 0 || p.FirstAt.Before(first) {
+			first = p.FirstAt
+		}
+		if p.LastAt.After(last) {
+			last = p.LastAt
+		}
+	}
+	stepped, unseen := map[Name]bool{}, map[Name]bool{}
+	for _, ch := range k.Chronyd {
+		stepped[ch.Host] = ch.Stepped || ch.BootIDFrom != ch.BootIDTo
+		unseen[ch.Host] = ch.CursorFromAt.After(first) || ch.CursorToAt.Before(last)
+	}
+	ev := k.DomainEvents
+	events := ev != nil && ev.Count > 0
+	unseenEvents := ev != nil && (ev.From.After(first) || ev.To.Before(last))
+	why := map[ID][]string{}
+	for _, p := range k.Probes {
+		var keys []string
+		add := func(cond bool, key string) {
+			if cond && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+		add(p.StepHappened || stepped[p.VM] || stepped["lab-host"], "environment-assumption/clock-step")
+		add(!p.Feasible, "environment-assumption/clock-infeasible")
+		add(p.EmptyIntersections > 0, "environment-assumption/clock-empty")
+		add(events, "environment-assumption/domain-event")
+		add(p.MaxEpsilonMs != nil && *p.MaxEpsilonMs > k.LimitMs, "declared-limit/epsilon-rel")
+		// Probes end at least 100 ms after the last reading, and cover
+		// each reading.
+		short := p.LastReadingAt != nil && (p.LastT2 == nil || p.LastT2.Before(p.LastReadingAt.Add(100*time.Millisecond)))
+		add(short || p.UncoveredReadings > 0 || unseen[p.VM] || unseen["lab-host"] || unseenEvents, "observation-requirement/probe-coverage")
+		why[p.File] = keys
+	}
+	for i, j := range r.Judgments {
+		p := index("judgments", i)
+		have := setOf(j.Reasons, reasonKey)
+		for _, id := range j.Evidence {
+			for _, key := range why[id] {
+				switch {
+				case j.Result != "void":
+					c.add(join(p, "result"), "is %s, but it uses %s, which needs void with %s", j.Result, id, key)
+				case !have[key]:
+					c.add(join(p, "reasons"), "lack %s, which %s needs", key, id)
+				}
+			}
 		}
 	}
 }

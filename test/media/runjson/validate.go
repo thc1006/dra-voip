@@ -177,6 +177,7 @@ func (r Run) Validate() error {
 	c.convergence(&r)
 	c.lab(&r)
 	c.bootBaseline(&r)
+	c.judgmentRules(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -516,6 +517,7 @@ var g0Items = []g0Item{
 	{"baseline", "T9", nil, fail, arriv, g0a},
 	{"calibration", "M01", nil, nil, nil, nil},
 	{"calibration", "M20", m20, nil, nil, nil},
+	{"calibration", "T2", nil, nil, nil, g0a},
 	{"robustness", "M20", list("port-block", "stop-relay"), list("negative", "injection-invalid", "void"), nil, nil},
 	{"smoke", "M01", nil, nil, nil, nil},
 	{"smoke", "M20", list("port-block"), nil, nil, nil},

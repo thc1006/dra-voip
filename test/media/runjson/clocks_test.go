@@ -115,18 +115,22 @@ func TestStepHappenedRecomputed(t *testing.T) {
 		{"final not reported", func(r *Run) { probes(r).FinalReported = false }, path, "recomputed true"},
 		{"identity changed", func(r *Run) { probes(r).IdentityChanged = true }, path, "recomputed true"},
 		{"a gap", func(r *Run) { probes(r).Gaps = 1 }, path, "recomputed true"},
-		{"a gap, recorded", func(r *Run) { probes(r).Gaps, probes(r).StepHappened = 1, true }, "", ""},
+		{"a gap, recorded", func(r *Run) { probes(r).Gaps, probes(r).StepHappened = 1, true; r.Judgments = nil }, "", ""},
 		{"none, recorded", func(r *Run) { probes(r).StepHappened = true }, path, "recomputed false"},
 	})
 }
 
 func TestProbesCoverReadings(t *testing.T) {
-	// Probes that end too soon void the judgments that use the VM (CL 18);
-	// the file itself stays valid, so that the evidence is written.
+	// Probes that end too soon void the judgments that use the VM
+	// (TestClockVoid); the file itself stays valid, so that the evidence is
+	// written.
 	checkChanges(t, "g0b-baseline", []change{
-		{"99 ms", func(r *Run) { probes(r).LastT2 = new(probes(r).LastReadingAt.Add(99 * time.Millisecond)) }, "", ""},
-		{"no answered probe", func(r *Run) { probes(r).LastT2 = nil }, "", ""},
-		{"3 uncovered", func(r *Run) { probes(r).UncoveredReadings = 3 }, "", ""},
+		{"99 ms", func(r *Run) {
+			probes(r).LastT2 = new(probes(r).LastReadingAt.Add(99 * time.Millisecond))
+			r.Judgments = nil
+		}, "", ""},
+		{"no answered probe", func(r *Run) { probes(r).LastT2 = nil; r.Judgments = nil }, "", ""},
+		{"3 uncovered", func(r *Run) { probes(r).UncoveredReadings = 3; r.Judgments = nil }, "", ""},
 		{"-1 uncovered", func(r *Run) { probes(r).UncoveredReadings = -1 }, "clocks.probes[0].uncoveredReadings", "negative"},
 		{"lost over count", func(r *Run) { probes(r).Lost = probes(r).Count + 1 }, "clocks.probes[0].lost", "over count"},
 		{"file kind", func(r *Run) { probes(r).File = r.UAs[0].WAV }, "clocks.probes[0].file", "want clock-probes"},
@@ -154,14 +158,14 @@ func TestChronydCovers(t *testing.T) {
 	first := func(r *Run) time.Time { return r.Clocks.Probes[0].FirstAt }
 	last := func(r *Run) time.Time { return r.Clocks.Probes[0].LastAt }
 	checkChanges(t, "g0b-baseline", []change{
-		{"cursor read after the first probe", func(r *Run) { ch(r).CursorFromAt = first(r).Add(1) }, "", ""},
-		{"cursor read before the last probe", func(r *Run) { ch(r).CursorToAt = last(r).Add(-1) }, "", ""},
-		{"boot ID changed", func(r *Run) { ch(r).BootIDTo = "9d1b" }, "", ""},
+		{"cursor read after the first probe", func(r *Run) { ch(r).CursorFromAt = first(r).Add(1); r.Judgments = nil }, "", ""},
+		{"cursor read before the last probe", func(r *Run) { ch(r).CursorToAt = last(r).Add(-1); r.Judgments = nil }, "", ""},
+		{"boot ID changed", func(r *Run) { ch(r).BootIDTo = "9d1b"; r.Judgments = nil }, "", ""},
 		{"no boot ID", func(r *Run) { ch(r).BootIDFrom, ch(r).BootIDTo = "", "" }, "clocks.chronyd[1].bootIDFrom", "required"},
 		{"no cursor", func(r *Run) { ch(r).CursorTo = "" }, "clocks.chronyd[1].cursorTo", "required"},
 		{"another VM", func(r *Run) { ch(r).Host = "cp" }, "clocks.chronyd", "want lab-host and the set"},
 		{"no lab host", func(r *Run) { r.Clocks.Chronyd = r.Clocks.Chronyd[1:] }, "clocks.chronyd", "want lab-host and the set"},
-		{"stepped", func(r *Run) { ch(r).Stepped = true }, "", ""},
+		{"stepped", func(r *Run) { ch(r).Stepped = true; r.Judgments = nil }, "", ""},
 	})
 }
 
@@ -170,9 +174,9 @@ func TestChronydCovers(t *testing.T) {
 func TestDomainEventsCover(t *testing.T) {
 	ev := func(r *Run) *DomainEvents { return r.Clocks.DomainEvents }
 	checkChanges(t, "g0b-baseline", []change{
-		{"from after the first probe", func(r *Run) { ev(r).From = r.Clocks.Probes[0].FirstAt.Add(1) }, "", ""},
+		{"from after the first probe", func(r *Run) { ev(r).From = r.Clocks.Probes[0].FirstAt.Add(1); r.Judgments = nil }, "", ""},
 		{"count -1", func(r *Run) { ev(r).Count = -1 }, "clocks.domainEvents.count", "negative"},
-		{"one pause", func(r *Run) { ev(r).Count = 1 }, "", ""},
+		{"one pause", func(r *Run) { ev(r).Count = 1; r.Judgments = nil }, "", ""},
 		{"missing", func(r *Run) { r.Clocks.DomainEvents = nil }, "clocks.domainEvents", "required"},
 	})
 }

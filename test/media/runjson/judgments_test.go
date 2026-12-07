@@ -16,15 +16,23 @@ limitations under the License.
 
 package runjson
 
-import "testing"
+import (
+	"slices"
+	"testing"
+	"time"
+)
 
 func jdg(r *Run) *Judgment { return &r.Judgments[0] }
 
-// failing makes the first judgment a failure of kind k.
+// failing makes the first judgment a failure of kind k, and adds its
+// reasons to the outcome.
 func failing(r *Run, k JudgmentKind, reasons ...Reason) {
 	j := jdg(r)
 	j.Kind, j.Result, j.Reasons = k, "fail", reasons
 	j.MaintenanceSensitive = sensitive(*j)
+	if r.Outcome != nil {
+		r.Outcome.Reasons = append(r.Outcome.Reasons, reasons...)
+	}
 }
 
 func TestJudgmentRefs(t *testing.T) {
@@ -74,10 +82,140 @@ func TestMaintenanceSensitive(t *testing.T) {
 		{"rtcp void", func(r *Run) {
 			jdg(r).Kind, jdg(r).Result, jdg(r).Reasons = "rtcp", "void", []Reason{"observation-requirement/rtcp-attr: no a=rtcp"}
 			jdg(r).MaintenanceSensitive = true
+			r.Outcome.Reasons = jdg(r).Reasons
 		}, "", ""},
 		{"clock void", func(r *Run) {
 			jdg(r).Kind, jdg(r).Result, jdg(r).Reasons = "clock", "void", []Reason{"environment-assumption/clock-step: vm steps 3 to 4"}
 			jdg(r).MaintenanceSensitive = false
 		}, p, "recomputed true"},
+	})
+}
+
+func TestAnalysisFile(t *testing.T) {
+	noAnalysis := func(r *Run) {
+		r.Files = slices.DeleteFunc(r.Files, func(f File) bool { return f.Kind == "analysis" })
+	}
+	checkChanges(t, "g0b-baseline", []change{
+		{"judgments without analysis", noAnalysis, "files", "kind analysis"},
+		{"neither", func(r *Run) { noAnalysis(r); r.Judgments = nil }, "", ""},
+	})
+}
+
+func TestOutcomeCarriesReasons(t *testing.T) {
+	const reason = "content/foreign-source: 10.0.0.9:4000"
+	checkChanges(t, "g0b-baseline", []change{
+		{"fail reason missing", func(r *Run) {
+			failing(r, "packets", reason)
+			r.Outcome.Holds, r.Outcome.Reasons = false, []Reason{"content/other: x"}
+		}, "outcome.reasons", "lacks \"content/foreign-source"},
+		{"fail reason carried", func(r *Run) {
+			failing(r, "packets", reason)
+			r.Outcome.Holds, r.Outcome.Reasons = false, []Reason{reason}
+		}, "", ""},
+	})
+}
+
+func TestDeclaredChecks(t *testing.T) {
+	selftest1 := func(r *Run, kinds ...JudgmentKind) {
+		r.CaseID, r.Variant, r.Outcome.Declared = "selftest", "1", "fail"
+		r.Outcome.Reasons = nil
+		for i, k := range kinds {
+			j := &r.Judgments[i]
+			reason := Reason("content/" + string(k) + ": seen")
+			j.Kind, j.Result, j.Reasons = k, "fail", []Reason{reason}
+			j.MaintenanceSensitive = sensitive(*j)
+			r.Outcome.Reasons = append(r.Outcome.Reasons, reason)
+		}
+	}
+	checkChanges(t, "g0a-baseline", []change{
+		{"sdp only", func(r *Run) { selftest1(r, "sdp"); r.Judgments[1].Kind = "packets" }, "outcome.holds", "no packets judgment failed"},
+		{"sdp and packets", func(r *Run) { selftest1(r, "sdp", "packets") }, "", ""},
+	})
+}
+
+func TestNotObservedNeedsInvalid(t *testing.T) {
+	checkChanges(t, "g0b-t3-no-stop", []change{
+		{"no injection-invalid judgment", func(r *Run) { r.Judgments[0].Result = "void" }, "judgments", "injection-preconditions"},
+	})
+}
+
+func TestCoverageReasons(t *testing.T) {
+	void := func(reason Reason) func(r *Run) {
+		return func(r *Run) {
+			j := &r.Judgments[0]
+			j.Result, j.Reasons = "void", []Reason{reason}
+			r.Outcome.Holds, r.Outcome.Reasons = false, []Reason{reason}
+		}
+	}
+	checkChanges(t, "g0b-baseline", []change{
+		{"declared-limit/coverage", void("declared-limit/coverage: 12 cells"), "judgments[0].reasons[0]", "observation-requirement/coverage"},
+		{"observation-requirement/gap", void("observation-requirement/gap: 900 ms"), "judgments[0].reasons[0]", "declared-limit/gap"},
+		{"observation-requirement/coverage", void("observation-requirement/coverage: 12 cells"), "", ""},
+		{"declared-limit/gap", void("declared-limit/gap: 900 ms"), "", ""},
+	})
+}
+
+func TestClockVoid(t *testing.T) {
+	// The first judgment of g0b-baseline uses the probes of ua-1.
+	voided := func(reason Reason) func(r *Run) {
+		return func(r *Run) {
+			j := &r.Judgments[0]
+			j.Result, j.Reasons = "void", []Reason{reason}
+			r.Outcome.Holds, r.Outcome.Reasons = false, []Reason{reason}
+		}
+	}
+	step := func(r *Run) {
+		p := probes(r)
+		p.Steps.VMFirst, p.Steps.VMLast, p.StepHappened = 3, 4, true
+	}
+	const p = "judgments[0]"
+	checkChanges(t, "g0b-baseline", []change{
+		{"step, holds", step, p + ".result", "environment-assumption/clock-step"},
+		{"step, fail", func(r *Run) {
+			step(r)
+			failing(r, "negative-arrival", "content/arrival: 3 packets")
+			r.Outcome.Holds, r.Outcome.Reasons = false, r.Judgments[0].Reasons
+		}, p + ".result", "environment-assumption/clock-step"},
+		{"step, void", func(r *Run) { step(r); voided("environment-assumption/clock-step: vm steps 3 to 4")(r) }, "", ""},
+		{"step, void for another reason", func(r *Run) { step(r); voided("observation-requirement/probe-coverage: x")(r) }, p + ".reasons", "environment-assumption/clock-step"},
+		{"chronyd stepped on the host", func(r *Run) { r.Clocks.Chronyd[0].Stepped = true }, p + ".result", "environment-assumption/clock-step"},
+		{"ua-1 rebooted", func(r *Run) { r.Clocks.Chronyd[1].BootIDTo = "9d1b" }, p + ".result", "environment-assumption/clock-step"},
+		{"the host rebooted", func(r *Run) { r.Clocks.Chronyd[0].BootIDTo = "9d1b" }, p + ".result", "environment-assumption/clock-step"},
+		{"journal read late", func(r *Run) { r.Clocks.Chronyd[1].CursorFromAt = probes(r).FirstAt.Add(1) }, p + ".result", "observation-requirement/probe-coverage"},
+		{"journal read early", func(r *Run) { r.Clocks.Chronyd[1].CursorToAt = probes(r).LastAt.Add(-1) }, p + ".result", "observation-requirement/probe-coverage"},
+		{"journal of another VM read late", func(r *Run) { r.Clocks.Chronyd[2].CursorFromAt = r.Clocks.Probes[1].FirstAt.Add(1) }, "", ""},
+		{"domain events from late", func(r *Run) { r.Clocks.DomainEvents.From = probes(r).FirstAt.Add(1) }, p + ".result", "observation-requirement/probe-coverage"},
+		{"domain events to early", func(r *Run) { r.Clocks.DomainEvents.To = probes(r).LastAt.Add(-1) }, p + ".result", "observation-requirement/probe-coverage"},
+		{"domain event", func(r *Run) { r.Clocks.DomainEvents.Count = 1 }, p + ".result", "environment-assumption/domain-event"},
+		{"infeasible", func(r *Run) { probes(r).Feasible = false }, p + ".result", "environment-assumption/clock-infeasible"},
+		{"empty intersections", func(r *Run) { probes(r).EmptyIntersections = 2 }, p + ".result", "environment-assumption/clock-empty"},
+		{"probes end 99 ms after", func(r *Run) { probes(r).LastT2 = new(probes(r).LastReadingAt.Add(99 * time.Millisecond)) }, p + ".result", "observation-requirement/probe-coverage"},
+		{"probes end 100 ms after", func(r *Run) { probes(r).LastT2 = new(probes(r).LastReadingAt.Add(100 * time.Millisecond)) }, "", ""},
+		{"uncovered readings", func(r *Run) { probes(r).UncoveredReadings = 1 }, p + ".result", "observation-requirement/probe-coverage"},
+		{"uncovered readings, void", func(r *Run) {
+			probes(r).UncoveredReadings = 1
+			voided("observation-requirement/probe-coverage: 1 reading without a probe on one side")(r)
+		}, "", ""},
+		{"epsilon 25 ms", func(r *Run) { *probes(r).MaxEpsilonMs = 25 }, p + ".result", "declared-limit/epsilon-rel"},
+		{"epsilon 25 ms, void", func(r *Run) { *probes(r).MaxEpsilonMs = 25; voided("declared-limit/epsilon-rel: 25 ms")(r) }, "", ""},
+		// The second judgment does not use the probes of ua-1.
+		{"step, packets fails", func(r *Run) {
+			step(r)
+			voided("environment-assumption/clock-step: vm steps 3 to 4")(r)
+			j := &r.Judgments[1]
+			j.Kind, j.Result, j.Reasons = "packets", "fail", []Reason{"content/foreign-source: 10.0.0.9:4000"}
+			r.Outcome.Reasons = append(r.Outcome.Reasons, j.Reasons...)
+		}, "", ""},
+	})
+}
+
+func TestG0aCalibrationT2(t *testing.T) {
+	checkChanges(t, "g0a-calibration", []change{
+		{"T2", func(r *Run) { r.CaseID, r.Variant = "T2", "" }, "", ""},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"T2 in g0b", func(r *Run) {
+			r.Purpose, r.CaseID, r.Variant, r.Outcome, r.OracleSHA256, r.Calibration = "calibration", "T2", "", nil, "", &Calibration{Included: true}
+		}, "environment", "T2 does not run in g0b"},
 	})
 }

@@ -270,6 +270,13 @@
       "path": "clock/ua-2-tracking.csv",
       "sha256": "9acd22e3cf9d2e6e99c077df297cd9b05ca270a7dcff26a02265d4b1f79e9107",
       "bytes": 2300
+    },
+    {
+      "id": "analysis",
+      "kind": "analysis",
+      "path": "analysis.json",
+      "sha256": "fa706e1305009a13893de942ebcd9ad1084ab101a0be548d1a26f017d643693e",
+      "bytes": 1300
     }
   ],
   "uas": [
