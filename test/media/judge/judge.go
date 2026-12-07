@@ -97,4 +97,16 @@ type Judgment struct {
 	// InEventUncertainty is set when a frequency shows up between the
 	// bounds of an event, in no cell for sure.
 	InEventUncertainty bool
+	// Notes say what the result rests on without being reasons.
+	Notes []string
+	// Parse counts what could not be read in the captures used.
+	Parse []Parse
+}
+
+// Parse counts what the analyzer could not read in a capture: SIP
+// datagrams that did not parse, pcapng sections it does not support and
+// fragments of datagrams it could not put together.
+type Parse struct {
+	Path                                            string
+	UnparsedSIP, UnsupportedSections, Unreassembled int
 }
