@@ -104,6 +104,7 @@ verify-hack:
 	hack/fetch-timeouts_test.sh
 	hack/kind/build-node-image_test.sh
 	hack/kind/cluster_test.sh
+	hack/kind/nft_test.sh
 	hack/lab/lab-tools_test.sh
 	hack/lab/lab_test.sh
 
