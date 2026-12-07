@@ -38,9 +38,9 @@ type Reconciler struct {
 func New(c Config) *Reconciler { return &Reconciler{Config: c} }
 
 // begin writes the intent of a relaxation, step 1, under a new txnID and
-// the next generation. It refuses while a tightening waits for its sync
-// or another intent is open.
-func (r *Reconciler) begin(kind RelaxKind, body Body) (Intent, error) {
+// the next generation, with a grant's files. It refuses while a
+// tightening waits for its sync or another intent is open.
+func (r *Reconciler) begin(kind RelaxKind, body Body, files GrantFiles) (Intent, error) {
 	in := Intent{Kind: kind, Init: kind == Init6 || kind == Init7, Body: body}
 	rand.Read(in.TxnID[:])
 	err := r.Ledger.Update(func(tx Tx) error {
@@ -62,7 +62,7 @@ func (r *Reconciler) begin(kind RelaxKind, body Body) (Intent, error) {
 		if err := tx.SetGens(in.TargetGen, acked); err != nil {
 			return err
 		}
-		return tx.WriteIntent(in)
+		return tx.WriteIntent(in, files)
 	})
 	if err != nil {
 		return Intent{}, err

@@ -28,11 +28,11 @@ func TestBeginWritesIntent(t *testing.T) {
 	l := &fakeLedger{rec: fakeRecord{local: 5, acked: 5}}
 	r := New(Config{Ledger: l})
 	body := Body{Block: "b-10-77-0-10-20000-20255", ToState: "Prepared", ClaimUID: "0d8a5f4e-1b2c-4d3e-8f9a-0b1c2d3e4f5a"}
-	in, err := r.begin(AddBlock, body)
+	in, err := r.begin(AddBlock, body, GrantFiles{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.begin(AuthorizeStart, body); err == nil {
+	if _, err := r.begin(AuthorizeStart, body, GrantFiles{}); err == nil {
 		t.Fatal("a second intent while one is open")
 	}
 	rec := l.record()
@@ -43,7 +43,7 @@ func TestBeginWritesIntent(t *testing.T) {
 		t.Errorf("record %+v, want intent %+v", rec, in)
 	}
 	l = &fakeLedger{}
-	if in, err := New(Config{Ledger: l}).begin(Init6, Body{}); err != nil || !in.Init || in.TargetGen != 1 {
+	if in, err := New(Config{Ledger: l}).begin(Init6, Body{}, GrantFiles{}); err != nil || !in.Init || in.TargetGen != 1 {
 		t.Errorf("init6: intent %+v, %v", in, err)
 	}
 }
@@ -58,7 +58,7 @@ func TestBeginRefuses(t *testing.T) {
 		{"open intent", fakeRecord{local: 6, acked: 6, intents: []Intent{open}}},
 	} {
 		l := &fakeLedger{rec: c.rec}
-		_, err := New(Config{Ledger: l}).begin(AddBlock, Body{Block: "b"})
+		_, err := New(Config{Ledger: l}).begin(AddBlock, Body{Block: "b"}, GrantFiles{})
 		if !errors.Is(err, ErrRetry) {
 			t.Errorf("%s: %v, want ErrRetry", c.name, err)
 		}
@@ -69,7 +69,23 @@ func TestBeginRefuses(t *testing.T) {
 	// An abandoned intent no longer stands in the way.
 	open.Abandoned = true
 	l := &fakeLedger{rec: fakeRecord{local: 6, acked: 6, intents: []Intent{open}}}
-	if _, err := New(Config{Ledger: l}).begin(AddBlock, Body{Block: "b"}); err != nil {
+	if _, err := New(Config{Ledger: l}).begin(AddBlock, Body{Block: "b"}, GrantFiles{}); err != nil {
 		t.Errorf("after an abandoned intent: %v", err)
+	}
+}
+
+func TestBeginStoresGrantFiles(t *testing.T) {
+	files := GrantFiles{Endpoint: []byte("{}\n"), CDI: []byte("{}\n")}
+	l := &fakeLedger{}
+	r := New(Config{Ledger: l})
+	if _, err := r.begin(Grant, Body{Block: "b"}, GrantFiles{}); err == nil {
+		t.Error("a grant without its files")
+	}
+	in, err := r.begin(Grant, Body{Block: "b"}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.record().files[in.TxnID]; !reflect.DeepEqual(got, files) {
+		t.Errorf("files %+v, want %+v", got, files)
 	}
 }

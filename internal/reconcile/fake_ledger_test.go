@@ -18,8 +18,11 @@ package reconcile
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"sync"
+
+	"github.com/thc1006/dra-voip/internal/ids"
 )
 
 // fakeLedger is one record in memory. A transaction works on a copy that
@@ -32,6 +35,7 @@ type fakeLedger struct {
 type fakeRecord struct {
 	local, acked uint64
 	intents      []Intent
+	files        map[ids.TxnID]GrantFiles
 }
 
 func (l *fakeLedger) Update(f func(Tx) error) error {
@@ -39,6 +43,7 @@ func (l *fakeLedger) Update(f func(Tx) error) error {
 	defer l.mu.Unlock()
 	tx := &fakeTx{rec: l.rec}
 	tx.rec.intents = slices.Clone(l.rec.intents)
+	tx.rec.files = maps.Clone(l.rec.files)
 	if err := f(tx); err != nil {
 		return err
 	}
@@ -68,9 +73,19 @@ func (t *fakeTx) SetGens(local, acked uint64) error {
 
 func (t *fakeTx) Intents() ([]Intent, error) { return slices.Clone(t.rec.intents), nil }
 
-func (t *fakeTx) WriteIntent(in Intent) error {
+// WriteIntent refuses a grant without its files, as state.db does.
+func (t *fakeTx) WriteIntent(in Intent, f GrantFiles) error {
 	if slices.ContainsFunc(t.rec.intents, func(o Intent) bool { return o.TxnID == in.TxnID }) {
 		return errors.New("txnID in use")
+	}
+	if (in.Kind == Grant) != (len(f.Endpoint) > 0 && len(f.CDI) > 0) {
+		return errors.New("only a grant has files, and it has both")
+	}
+	if in.Kind == Grant {
+		if t.rec.files == nil {
+			t.rec.files = map[ids.TxnID]GrantFiles{}
+		}
+		t.rec.files[in.TxnID] = f
 	}
 	in.Abandoned = false
 	t.rec.intents = append(t.rec.intents, in)

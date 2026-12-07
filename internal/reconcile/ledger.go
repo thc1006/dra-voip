@@ -36,6 +36,12 @@ type Body struct {
 	CallerBootID     string
 }
 
+// GrantFiles are a grant's endpoint.json and CDI spec, stored with its
+// intent.
+type GrantFiles struct {
+	Endpoint, CDI []byte
+}
+
 // IntentState is how far the CAS of an intent got.
 type IntentState int
 
@@ -51,8 +57,8 @@ type Tx interface {
 	SetGens(local, acked uint64) error
 	// Intents returns every intent not yet committed, with its attempts.
 	Intents() ([]Intent, error)
-	// WriteIntent writes a new intent.
-	WriteIntent(in Intent) error
+	// WriteIntent writes a new intent; a grant's files go with it.
+	WriteIntent(in Intent, f GrantFiles) error
 }
 
 // Ledger is the record in state.db.
