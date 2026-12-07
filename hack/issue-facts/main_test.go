@@ -124,6 +124,8 @@ func TestFormalFacts(t *testing.T) {
 	if !strings.HasPrefix(got, "<!-- Facts drafted by hack/issue-facts from run.json. Paste each field into the field of the same name in the failing acceptance case form") || strings.Contains(got, "```") {
 		t.Errorf("not a draft to paste field by field:\n%s", got)
 	}
+	sipp := failing(t, runjson.Verdict{Value: "FAIL", Cause: "upstream", Reasons: reasons}, func(r *runjson.Run) { r.Build.Tools.SIPp = "3.7.3" })
+	wantAll(t, draft(t, sipp), ", pjsua 2.18, SIPp 3.7.3\n")
 	wantAll(t, draft(t, changed(t, "kind-formal.json", third)),
 		"### Verdict\n\nFAIL\n", "### Cause\n\nThis project\n",
 		"- `acceptance-limit/resource-slice: no ResourceSlice within 30 s`\n",
@@ -324,6 +326,9 @@ func TestOutFlag(t *testing.T) {
 	if _, err := run([]string{"-acceptance", acceptance, in}); err == nil || !strings.Contains(err.Error(), "-out") {
 		t.Errorf("no -out: err = %v", err)
 	}
+	if _, err := run([]string{"-out", dir, "-acceptance", acceptance, in, in}); err == nil || !strings.Contains(err.Error(), "usage") {
+		t.Errorf("two runs: err = %v", err)
+	}
 	if _, err := run([]string{"-out", filepath.Join(dir, "missing"), "-acceptance", acceptance, in}); err == nil {
 		t.Error("missing -out directory: no error")
 	}
@@ -378,7 +383,7 @@ func TestNoNetwork(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	if deps := strings.Fields(string(out)); len(deps) < 10 || slices.Contains(deps, "net/http") {
+	if deps := strings.Fields(string(out)); len(deps) < 10 || slices.Contains(deps, "net") || slices.Contains(deps, "net/http") {
 		t.Errorf("deps: %v", deps)
 	}
 }
@@ -426,7 +431,8 @@ func TestFirstFailure(t *testing.T) {
 		earlier(r)
 	})
 	want := "Test commit `" + strings.Repeat("c", 64) + "`, run 20261207T080000Z-0aa1 on 2026-12-07.\n"
-	wantAll(t, draft(t, in, "-first", older), want)
+	// Evidence is still this run.
+	wantAll(t, draft(t, in, "-first", older), want, "TODO: link to the evidence bundle of run 20261210T080000Z-9c0d, attempt 3, started 2026-12-10T08:00:00.1Z.\n")
 	dir := t.TempDir()
 	if _, err := run([]string{"-out", dir, "-acceptance", acceptance, "-first", testdata + "kind-formal.json", in}); err == nil || !strings.Contains(err.Error(), "D01") {
 		t.Errorf("-first of another case: err = %v", err)
