@@ -52,6 +52,20 @@ var kernelClockWords = regexp.MustCompile(`pvclock|clocksource|tsc|kvm-clock`)
 // ipv4 is an address a chronyd message may name its source by.
 var ipv4 = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
 
+// sourceName is how else chronyd names a source: an IPv6 address, a name
+// in parentheses or the word after "source".
+var sourceName = regexp.MustCompile(`[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7}|\([^)]*\)|source \S+`)
+
+// maskSources hides the sources a chronyd message names.
+func maskSources(m string) string {
+	return sourceName.ReplaceAllStringFunc(ipv4.ReplaceAllString(m, "<source>"), func(x string) string {
+		if strings.HasPrefix(x, "source ") {
+			return "source <source>"
+		}
+		return "<source>"
+	})
+}
+
 // journalWatch reads one machine's journal from a saved cursor when the
 // run ends, never by wall clock, which may have jumped: the boots it saw,
 // the kernel's clock messages and chronyd's.
@@ -172,7 +186,7 @@ func (w *journalWatch) stop(ctx context.Context) []MonitorRecord {
 			m := e["__REALTIME_TIMESTAMP"] + " " + e["__MONOTONIC_TIMESTAMP"] + " " + e["_BOOT_ID"] + " " + e["MESSAGE"]
 			if i == 1 {
 				w.chronyd = append(w.chronyd, e["MESSAGE"])
-				lines[2] = append(lines[2], ipv4.ReplaceAllString(m, "<source>"))
+				lines[2] = append(lines[2], maskSources(m))
 			} else if kernelClockWords.MatchString(e["MESSAGE"]) {
 				lines[1] = append(lines[1], m)
 			}

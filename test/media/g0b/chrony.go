@@ -46,7 +46,8 @@ func maskSource(line string) string {
 		f[0], f[1] = "<refid>", "<source>"
 		return strings.Join(f, ",")
 	}
-	return line
+	// A line of another shape may name the server anywhere.
+	return "<unparsed>"
 }
 
 // chronyMonitors sample chrony every second while a run goes on: tracking

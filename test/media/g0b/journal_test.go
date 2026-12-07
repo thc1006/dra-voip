@@ -105,3 +105,18 @@ func TestJournalByCursor(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskSources(t *testing.T) {
+	for in, want := range map[string]string{
+		"Selected source 203.0.113.9 (ntp.example.org)": "Selected source <source> <source>",
+		"Source 2001:db8::1 replaced with 2001:db8::2":  "Source <source> replaced with <source>",
+		"System clock was stepped by 0.5 seconds":       "System clock was stepped by 0.5 seconds",
+	} {
+		if got := maskSources(in); got != want {
+			t.Errorf("maskSources(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := maskSource("D2F3989B,ntp.example.org,2"); got != "<unparsed>" {
+		t.Errorf("a short tracking line: %q", got)
+	}
+}
