@@ -133,6 +133,9 @@ type tools struct {
 	stdin string
 	// lost makes an argv act and then fail, as if its answer were lost.
 	lost map[string]bool
+	// vm answers a command on a VM, by VM name and the command joined by
+	// spaces; nil answers with vmDefault.
+	vm func(vm, cmd string) ([]byte, error)
 }
 
 func newTools(h *fakeHost) *tools {
@@ -141,6 +144,9 @@ func newTools(h *fakeHost) *tools {
 
 // handles reports whether argv is a tool of t rather than of h.
 func handles(argv []string) bool {
+	if argv[0] == "ssh" || argv[0] == "scp" {
+		return true
+	}
 	if k := strings.Join(argv, " "); strings.HasPrefix(k, virshKey("net-define ")) || strings.HasPrefix(k, virshKey("net-start ")) ||
 		strings.HasPrefix(k, virshKey("define ")) || strings.HasPrefix(k, virshKey("start ")) ||
 		strings.HasPrefix(k, virshKey("undefine ")) || strings.HasPrefix(k, virshKey("net-undefine ")) ||
@@ -190,6 +196,14 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 		return t.virsh(strings.Fields(k))
 	}
 	switch a := argv; a[0] {
+	case "ssh":
+		vm, cmd := vmOf(a[len(a)-3]), strings.Join(unquote(t.h.t, a[len(a)-1]), " ")
+		if t.vm != nil {
+			if out, err := t.vm(vm, cmd); out != nil || err != nil {
+				return out, nil, err
+			}
+		}
+		return vmDefault(vm, cmd)
 	case "ip":
 		for _, n := range h.networks {
 			if n.bridge == a[5] && n.active {
@@ -357,4 +371,26 @@ func (t *tools) virsh(a []string) ([]byte, []byte, error) {
 		n.active = true
 	}
 	return nil, nil, nil
+}
+
+// vmOf returns the lab VM of user@<management address>.
+func vmOf(userHost string) string {
+	_, host, _ := strings.Cut(userHost, "@")
+	for _, v := range lab.G0b().VMs {
+		if v.Mgmt.String() == host {
+			return v.Name
+		}
+	}
+	return "unknown " + host
+}
+
+// vmDefault is a lab VM after a good first boot.
+func vmDefault(vm, cmd string) ([]byte, []byte, error) {
+	switch cmd {
+	case "true", "test -f " + installDoneFile:
+		return nil, nil, nil
+	case "cloud-init status --wait --long":
+		return []byte("status: done\nextended_status: done\n"), nil, nil
+	}
+	return []byte(vm + ": " + cmd + "\n"), nil, nil
 }

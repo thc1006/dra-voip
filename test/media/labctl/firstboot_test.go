@@ -1,0 +1,156 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package labctl
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
+)
+
+// sshKeys gives the build an ssh key and known_hosts without the seeds
+// phase.
+var sshKeys = upPhase{"seeds", func(_ context.Context, u *upRun) error {
+	dir := filepath.Join(u.a.dir(), "ssh")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	for _, f := range []string{"id_ed25519", "known_hosts"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("test "+f+"\n"), 0o600); err != nil {
+			return err
+		}
+	}
+	u.e.SSH = lab.SSH{User: "dravoip", Key: filepath.Join(dir, "id_ed25519"), KnownHosts: filepath.Join(dir, "known_hosts")}
+	return nil
+}}
+
+// bootHost is a build host whose phases are the ssh keys and first boot.
+func bootHost(t *testing.T, vm func(t *testing.T, e Env) func(vm, cmd string) ([]byte, error)) (*buildHost, error) {
+	l := newBuildHost(t)
+	l.tl.vm = vm(t, l.e)
+	forUp(t, sshKeys, upPhase{"first-boot", firstBoot})
+	return l, l.up()
+}
+
+func TestUpFirstBoot(t *testing.T) {
+	var tries int
+	l, err := bootHost(t, func(t *testing.T, e Env) func(vm, cmd string) ([]byte, error) {
+		return func(vm, cmd string) ([]byte, error) {
+			if vm == "worker-a" && cmd == "true" {
+				if tries++; tries <= 3 {
+					return nil, &lab.ExitError{Code: 255, Stderr: "Connection refused"}
+				}
+			}
+			return nil, nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tries != 4 || !l.e.Now().Equal(testNow.Add(3*sshRetry)) {
+		t.Errorf("%d tries, clock at %v", tries, l.e.Now())
+	}
+	var cmds []string
+	for _, c := range l.h.calls {
+		if c[0] == "ssh" && vmOf(c[len(c)-3]) == "cp" {
+			cmds = append(cmds, strings.Join(unquote(t, c[len(c)-1]), " "))
+		}
+	}
+	if strings.Join(cmds, ";") != "true;cloud-init status --wait --long;test -f /var/lib/dravoip/install-done" {
+		t.Errorf("on cp: %q", cmds)
+	}
+	for _, c := range l.h.calls {
+		if c[0] == "ssh" && (c[1] != "-F" || c[2] != "none") {
+			t.Errorf("ssh without -F none: %q", c)
+		}
+	}
+}
+
+func TestUpFirstBootFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		vm    func(e Env) func(vm, cmd string) ([]byte, error)
+		stage string
+	}{
+		"no ssh": {func(Env) func(vm, cmd string) ([]byte, error) {
+			return func(vm, cmd string) ([]byte, error) {
+				if vm == "worker-b" && cmd == "true" {
+					return nil, &lab.ExitError{Code: 255}
+				}
+				return nil, nil
+			}
+		}, "first boot of worker-b stopped at ssh"},
+		"cloud-init degraded": {func(Env) func(vm, cmd string) ([]byte, error) {
+			return func(vm, cmd string) ([]byte, error) {
+				if vm == "worker-b" && cmd == "cloud-init status --wait --long" {
+					return []byte("status: done\nextended_status: degraded done\n"), &lab.ExitError{Code: 2}
+				}
+				return nil, nil
+			}
+		}, "first boot of worker-b stopped at cloud-init"},
+		"cloud-init error": {func(Env) func(vm, cmd string) ([]byte, error) {
+			return func(vm, cmd string) ([]byte, error) {
+				if vm == "worker-b" && cmd == "cloud-init status --wait --long" {
+					return nil, &lab.ExitError{Code: 1}
+				}
+				return nil, nil
+			}
+		}, "first boot of worker-b stopped at cloud-init"},
+		"no install-done": {func(Env) func(vm, cmd string) ([]byte, error) {
+			return func(vm, cmd string) ([]byte, error) {
+				if vm == "worker-b" && cmd == "test -f "+installDoneFile {
+					return nil, &lab.ExitError{Code: 1}
+				}
+				return nil, nil
+			}
+		}, "first boot of worker-b stopped at install"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, err := bootHost(t, func(_ *testing.T, e Env) func(vm, cmd string) ([]byte, error) { return tc.vm(e) })
+			if err == nil || !strings.Contains(err.Error(), tc.stage) {
+				t.Fatalf("up: %v, want %s", err, tc.stage)
+			}
+			if name == "no ssh" && !l.e.Now().Equal(testNow.Add(sshWait-sshRetry)) {
+				t.Errorf("gave up at %v", l.e.Now())
+			}
+		})
+	}
+}
+
+func TestUpFirstBootBudget(t *testing.T) {
+	_, err := bootHost(t, func(_ *testing.T, e Env) func(vm, cmd string) ([]byte, error) {
+		return func(vm, cmd string) ([]byte, error) {
+			if vm != "cp" {
+				return nil, nil
+			}
+			switch cmd {
+			case "true":
+				_ = e.Sleep(context.Background(), 9*time.Minute)
+			case "cloud-init status --wait --long":
+				_ = e.Sleep(context.Background(), 21*time.Minute)
+			}
+			return nil, nil
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "first boot of cp stopped at cloud-init: the first boot took more than 30m0s") {
+		t.Errorf("up: %v", err)
+	}
+}
