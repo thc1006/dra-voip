@@ -20,6 +20,8 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -46,6 +48,16 @@ func socketpair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	return conns[0], conns[1]
 }
 
+func selfPidfd(t *testing.T) int {
+	t.Helper()
+	fd, err := PidfdOpen(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	return fd
+}
+
 func TestPeerPidfdSocketpair(t *testing.T) {
 	a, _ := socketpair(t)
 	pidfd, pid, err := PeerPidfd(a)
@@ -58,6 +70,57 @@ func TestPeerPidfdSocketpair(t *testing.T) {
 	}
 	if live, err := pidfdLive(pidfd); err != nil || !live {
 		t.Fatalf("live %t, %v", live, err)
+	}
+}
+
+func TestNetNSModeBothPaths(t *testing.T) {
+	self, err := SelfNetNS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := NetNSRef{Dev: self.Dev, Ino: self.Ino + 1}
+	pidfd, pid := selfPidfd(t), os.Getpid()
+	probed := ProbeNetNSMode()
+	t.Logf("kernel mode: %v", probed)
+	for _, m := range []NetNSMode{NetNSIoctl, NetNSProc} {
+		if m == NetNSIoctl && probed != NetNSIoctl {
+			t.Logf("skipping %v: the kernel has no PIDFD_GET_NET_NAMESPACE", m)
+			continue
+		}
+		if in, err := InHostNetNS(pidfd, pid, m, self); err != nil || !in {
+			t.Errorf("%v, own namespace: %t, %v", m, in, err)
+		}
+		if in, err := InHostNetNS(pidfd, pid, m, other); err != nil || in {
+			t.Errorf("%v, other namespace: %t, %v", m, in, err)
+		}
+	}
+	old := netnsFD
+	t.Cleanup(func() { netnsFD = old })
+	for _, errno := range []error{unix.ENOTTY, unix.EINVAL} {
+		netnsFD = func(int) (int, error) { return -1, errno }
+		if m := ProbeNetNSMode(); m != NetNSProc {
+			t.Errorf("ioctl failing with %v: mode %v", errno, m)
+		}
+	}
+}
+
+func TestInitNetNSFailsClosed(t *testing.T) {
+	if os.Geteuid() != 0 {
+		if _, err := InitNetNS(); err == nil {
+			t.Error("read /proc/1/ns/net without privilege")
+		}
+	}
+	old := initNetNSPath
+	initNetNSPath = filepath.Join(t.TempDir(), "missing")
+	t.Cleanup(func() { initNetNSPath = old })
+	host, err := InitNetNS()
+	if err == nil {
+		t.Fatal("no error for a missing namespace file")
+	}
+	for _, m := range []NetNSMode{NetNSIoctl, NetNSProc} {
+		if in, err := InHostNetNS(selfPidfd(t), os.Getpid(), m, host); err == nil || in {
+			t.Errorf("%v with no host reference: %t, %v", m, in, err)
+		}
 	}
 }
 
@@ -95,5 +158,26 @@ func TestFdinfoPID(t *testing.T) {
 		if err == nil || errors.Is(err, errGone) != tc.gone {
 			t.Errorf("%s: %d, %v", tc.name, pid, err)
 		}
+	}
+}
+
+func TestProcModeChecksPidfdAfterRead(t *testing.T) {
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pidfd, err := PidfdOpen(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	_ = cmd.Wait()
+	self, err := SelfNetNS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A live PID with the pidfd of a process that exited, as after PID reuse.
+	if in, err := InHostNetNS(pidfd, os.Getpid(), NetNSProc, self); err == nil || in {
+		t.Fatalf("in %t, err %v", in, err)
 	}
 }

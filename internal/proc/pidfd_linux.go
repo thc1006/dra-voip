@@ -27,11 +27,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const pidfdGetNetNamespace = 0xff04 // _IO(PIDFS_IOCTL_MAGIC, 4)
+
 var errGone = errors.New("proc: process has exited")
 
-var peerPidfd = func(fd int) (int, error) {
-	return unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
-}
+var (
+	peerPidfd = func(fd int) (int, error) {
+		return unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	}
+	netnsFD       = func(pidfd int) (int, error) { return unix.IoctlRetInt(pidfd, pidfdGetNetNamespace) }
+	initNetNSPath = "/proc/1/ns/net"
+)
 
 // PeerPidfd returns a pidfd for the peer of c and the peer's PID as the
 // pidfd names it. There is no fallback to SO_PEERCRED: a bare PID can be
@@ -114,4 +120,74 @@ func ProbePeerPidfd() error {
 		return fmt.Errorf("proc: SO_PEERPIDFD: %w", err)
 	}
 	return unix.Close(fd)
+}
+
+// ProbeNetNSMode returns NetNSIoctl when PIDFD_GET_NET_NAMESPACE works on
+// the node's own pidfd, and NetNSProc otherwise.
+func ProbeNetNSMode() NetNSMode {
+	pidfd, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		return NetNSProc
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	fd, err := netnsFD(pidfd)
+	if err != nil {
+		return NetNSProc
+	}
+	_ = unix.Close(fd)
+	return NetNSIoctl
+}
+
+// SelfNetNS returns the network namespace of the calling process.
+func SelfNetNS() (NetNSRef, error) {
+	return statNetNS("/proc/self/ns/net")
+}
+
+// InitNetNS returns the network namespace of PID 1, which needs privilege
+// to read.
+func InitNetNS() (NetNSRef, error) {
+	return statNetNS(initNetNSPath)
+}
+
+func statNetNS(path string) (NetNSRef, error) {
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return NetNSRef{}, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	return NetNSRef{Dev: st.Dev, Ino: st.Ino}, nil
+}
+
+// InHostNetNS reports whether the process of pidfd and pid is in the
+// network namespace host. A zero host is an error, never a mismatch.
+func InHostNetNS(pidfd, pid int, m NetNSMode, host NetNSRef) (bool, error) {
+	if host == (NetNSRef{}) {
+		return false, errors.New("proc: no host network namespace to compare with")
+	}
+	var ref NetNSRef
+	switch m {
+	case NetNSIoctl:
+		fd, err := netnsFD(pidfd)
+		if err != nil {
+			return false, fmt.Errorf("proc: PIDFD_GET_NET_NAMESPACE: %w", err)
+		}
+		var st unix.Stat_t
+		err = unix.Fstat(fd, &st)
+		_ = unix.Close(fd)
+		if err != nil {
+			return false, err
+		}
+		ref = NetNSRef{Dev: st.Dev, Ino: st.Ino}
+	case NetNSProc:
+		var err error
+		if ref, err = statNetNS("/proc/" + strconv.Itoa(pid) + "/ns/net"); err != nil {
+			return false, err
+		}
+		// The PID names the pidfd's process only while that one lives.
+		if live, err := pidfdLive(pidfd); err != nil || !live {
+			return false, errors.Join(errGone, err)
+		}
+	default:
+		return false, fmt.Errorf("proc: network namespace mode %d", m)
+	}
+	return ref == host, nil
 }
