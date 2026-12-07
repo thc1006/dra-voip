@@ -487,10 +487,9 @@ s.bind(("media0", 0))
 src = s.getsockname()[4]
 print(s.send(b"\xff" * 6 + src + b"\x88\xb5" + bytes(46)))`
 
-// checkCounter wants the probe counter of the lab table to count the one
-// frame ua-1 sends.
-func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
-	ua1, err := e.Lab.VM("ua-1")
+// SendProbeFrame reads the lab table's probe counter before and after
+// ua-1 sends one probe frame.
+func SendProbeFrame(ctx context.Context, e Env) (before, after uint64, err error) {
 	read := func() (uint64, error) {
 		out, err := e.sudo(ctx, "nft", "-j", "list", "table", "bridge", "dravoip_lab")
 		if err != nil {
@@ -498,7 +497,7 @@ func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 		}
 		return lab.ProbeCounter(out)
 	}
-	var before, after uint64
+	ua1, err := e.Lab.VM("ua-1")
 	if err == nil {
 		before, err = read()
 	}
@@ -512,6 +511,13 @@ func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 	if err == nil {
 		after, err = read()
 	}
+	return before, after, err
+}
+
+// checkCounter wants the probe counter of the lab table to count the one
+// frame ua-1 sends.
+func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
+	before, after, err := SendProbeFrame(ctx, e)
 	if err == nil && after != before+1 {
 		err = fmt.Errorf("the probe counter went from %d to %d, want one more", before, after)
 	}
