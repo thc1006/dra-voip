@@ -105,3 +105,28 @@ func TestLedgerIntents(t *testing.T) {
 		t.Errorf("after DeleteIntent: %+v, %v", open, err)
 	}
 }
+
+func TestLedgerGrantStoresFiles(t *testing.T) {
+	files := reconcile.GrantFiles{Endpoint: []byte("endpoint\n"), CDI: []byte("cdi\n")}
+	db := testDB(t)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now}
+	p := reconcile.Intent{TxnID: ids.TxnID{2}, Kind: reconcile.Grant, TargetGen: 1,
+		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
+	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p, files) }); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(db, func(tx *state.LocalTx) error {
+		in, ok, err := tx.Intent(testRecord, p.TxnID)
+		if err != nil || !ok {
+			t.Fatalf("intent %v, %v", ok, err)
+		}
+		got, err := tx.GrantFilesFor(testRecord, testUID, in.EndpointSHA256, in.CDISHA256)
+		if err != nil || string(got.Endpoint) != "endpoint\n" || string(got.CDI) != "cdi\n" {
+			t.Errorf("stored files %q, %v", got, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

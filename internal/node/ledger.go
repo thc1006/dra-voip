@@ -111,10 +111,13 @@ func set(dst *state.Intent, in reconcile.Intent) {
 		Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID}
 }
 
-func (t *ledgerTx) WriteIntent(in reconcile.Intent, _ reconcile.GrantFiles) error {
+func (t *ledgerTx) WriteIntent(in reconcile.Intent, f reconcile.GrantFiles) error {
 	s := state.Intent{Kind: kinds[in.Kind]}
 	set(&s, in)
-	return t.tx.WriteIntent(t.l.Record, in.TxnID, s)
+	if in.Kind != reconcile.Grant {
+		return t.tx.WriteIntent(t.l.Record, in.TxnID, s)
+	}
+	return t.tx.WriteGrantIntent(t.l.Record, in.TxnID, s, state.GrantFiles{Endpoint: f.Endpoint, CDI: f.CDI})
 }
 
 func (t *ledgerTx) ChangeIntent(in reconcile.Intent) error {
