@@ -46,11 +46,12 @@ func TestSchemaTable(t *testing.T) {
 	if TargetSchema != 1 || !slices.Equal(SupportedSchemas, []uint32{1}) || MaxSupportedSchema() != 1 {
 		t.Errorf("schema 1 only: target %d, supported %v", TargetSchema, SupportedSchemas)
 	}
-	if got := slices.Sorted(maps.Keys(metaKinds)); !slices.Equal(got, schemas[1].metaKeys) {
-		t.Errorf("meta keys %v, schema 1 allows %v", got, schemas[1].metaKeys)
+	want := []string{"counts", "dbID", "productUUID", "schema", "writerMaxSchema"}
+	if got := slices.Sorted(maps.Keys(metaKinds)); !slices.Equal(got, want) {
+		t.Errorf("meta keys %v, schema 1 has %v", got, want)
 	}
 	for k := range kinds {
-		if !versionAllowed(k, 1) || versionAllowed(k, 2) || versionAllowed(k, 0) {
+		if !versionAllowed(1) || versionAllowed(2) || versionAllowed(0) {
 			t.Errorf("kind %#x: schema 1 has payload version 1 only", k)
 		}
 		path, key := bs("meta"), []byte("schema")

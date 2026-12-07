@@ -188,7 +188,7 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	if err := b.Put(key, value); err != nil {
 		return err
 	}
-	inRecord := len(path) == 3 && root == "rec" || len(path) == 4 && root == "archive"
+	inRecord := len(path) == 3 && root == "rec"
 	if inRecord && isNew && (&RecordCounts{}).of(string(path[len(path)-1])) != nil {
 		if err := counted(tx, path, 1); err != nil {
 			return err

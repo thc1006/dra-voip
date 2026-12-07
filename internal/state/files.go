@@ -19,7 +19,6 @@ package state
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -42,9 +41,12 @@ func sha256Hex(b []byte) string {
 // the bytes of its two files, with their SHA-256 in the intent. Stored
 // files of the UID are never written over.
 func (l *LocalTx) WriteGrantIntent(r string, txn ids.TxnID, in Intent, f GrantFiles) error {
+	if in.Kind != IntentGrant {
+		return fmt.Errorf("intent %s is not a grant", in.Kind)
+	}
 	uid, err := UIDKey(in.Body.ClaimUID)
-	if err != nil || in.Kind != IntentGrant {
-		return errors.Join(err, fmt.Errorf("intent %s for %q is not a grant", in.Kind, in.Body.ClaimUID))
+	if err != nil {
+		return err
 	}
 	path := bs("rec", r, "files")
 	for kind, b := range map[byte][]byte{FileEndpoint: f.Endpoint, FileCDI: f.CDI} {

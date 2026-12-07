@@ -66,7 +66,11 @@ type Marker struct {
 }
 
 func (m *Marker) checkFields() error {
-	if m.SHA256 == "unreadable" && m.ReadTo >= m.Size || m.SHA256 != "unreadable" && (m.ReadTo != m.Size || !hex64(m.SHA256)) {
+	if m.SHA256 == "unreadable" {
+		if m.ReadTo >= m.Size {
+			return fmt.Errorf("unreadable after all %d bytes", m.Size)
+		}
+	} else if m.ReadTo != m.Size || !hex64(m.SHA256) {
 		return fmt.Errorf("sha256 %q after %d of %d bytes", m.SHA256, m.ReadTo, m.Size)
 	}
 	if err := lowerUUID("bootID", m.BootID); err != nil {
@@ -110,24 +114,32 @@ func putMeta(tx *bolt.Tx, m Meta) error {
 // readMeta reads the meta bucket's keys besides the counts.
 func readMeta(tx *bolt.Tx) (Meta, error) {
 	var m Meta
-	var pu productUUID
-	fields := []struct {
-		key string
-		dst []byte
-	}{{"schema", make([]byte, 4)}, {"dbID", m.DBID[:]}, {"writerMaxSchema", make([]byte, 4)}}
-	for _, f := range fields {
-		_, payload, err := Open(metaPath, []byte(f.key), getValue(tx, metaPath, []byte(f.key)))
-		if err != nil {
-			return Meta{}, err
-		}
-		copy(f.dst, payload)
+	schema, err := readMetaBinary(tx, "schema")
+	if err != nil {
+		return Meta{}, err
 	}
-	m.Schema = binary.BigEndian.Uint32(fields[0].dst)
-	m.WriterMaxSchema = binary.BigEndian.Uint32(fields[2].dst)
+	m.Schema = binary.BigEndian.Uint32(schema)
+	dbID, err := readMetaBinary(tx, "dbID")
+	if err != nil {
+		return Meta{}, err
+	}
+	m.DBID = ids.DBID(dbID)
+	writerMax, err := readMetaBinary(tx, "writerMaxSchema")
+	if err != nil {
+		return Meta{}, err
+	}
+	m.WriterMaxSchema = binary.BigEndian.Uint32(writerMax)
+	var pu productUUID
 	k := []byte("productUUID")
-	err := openJSON(metaPath, k, getValue(tx, metaPath, k), KindProductUUID, &pu)
+	err = openJSON(metaPath, k, getValue(tx, metaPath, k), KindProductUUID, &pu)
 	m.ProductUUID = pu.ProductUUID
 	return m, err
+}
+
+// readMetaBinary opens a binary meta value; its kind fixes its length.
+func readMetaBinary(tx *bolt.Tx, key string) ([]byte, error) {
+	_, payload, err := Open(metaPath, []byte(key), getValue(tx, metaPath, []byte(key)))
+	return payload, err
 }
 
 // putMarker adds a marker under the next sequence number.

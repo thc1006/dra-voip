@@ -27,22 +27,7 @@ var SupportedSchemas = []uint32{1}
 // MaxSupportedSchema is what this binary writes to meta/writerMaxSchema.
 func MaxSupportedSchema() uint32 { return slices.Max(SupportedSchemas) }
 
-// schemas fixes, for each schema, the keys of meta and the payload
-// versions of each kind.
-var schemas = map[uint32]struct {
-	metaKeys []string
-	versions func(Kind) []uint16
-}{
-	1: {[]string{"counts", "dbID", "productUUID", "schema", "writerMaxSchema"}, func(Kind) []uint16 { return []uint16{1} }},
-}
-
-// versionAllowed reports whether a supported schema allows payload version
-// v of kind k. With one schema that is the database's own.
-func versionAllowed(k Kind, v uint16) bool {
-	for _, s := range SupportedSchemas {
-		if slices.Contains(schemas[s].versions(k), v) {
-			return true
-		}
-	}
-	return false
-}
+// versionAllowed reports whether schema 1, the only supported one, allows
+// payload version v: version 1 for every kind. Its meta keys
+// are those of metaKinds.
+func versionAllowed(v uint16) bool { return v == payloadV1 }

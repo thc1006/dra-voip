@@ -82,8 +82,10 @@ func (in *Intent) checkFields() error {
 		return errors.New("only a grant has its two files' SHA-256")
 	case in.Kind == IntentGrant && b.ClaimUID == "":
 		return errors.New("a grant with no holder")
-	case in.Kind == IntentInit != (b.Block == "" && b.ToState == ""):
-		return errors.New("an init intent names no block; the others do")
+	case in.Kind == IntentInit && (b.Block != "" || b.ToState != ""):
+		return errors.New("an init intent names a block")
+	case in.Kind != IntentInit && (b.Block == "" || b.ToState == ""):
+		return fmt.Errorf("a %s intent names no block or state", in.Kind)
 	case b.Block != "" && !endpoint.IsDeviceName(b.Block), b.ToState != "" && !slices.Contains(BlockStates, b.ToState):
 		return fmt.Errorf("block %q to %q", b.Block, b.ToState)
 	}
