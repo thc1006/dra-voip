@@ -73,25 +73,28 @@ func TestSealGolden(t *testing.T) {
 	}
 }
 
+// Test Plan item 6 (a): every bit of every golden value, of its key and
+// of each bucket name on its path, flipped alone, is corrupt.
 func TestOpenFlippedBitIsCorrupt(t *testing.T) {
-	v := Seal(testPath, testKey, Header{0x11, 1, JSON}, []byte(`{"a":1}`))
-	check := func(what string, bit int, path [][]byte, key, value []byte) {
-		t.Helper()
-		if _, _, err := Open(path, key, value); verdict(err) != Corrupt {
-			t.Errorf("%s bit %d flipped: %v, want corrupt", what, bit, err)
+	for _, g := range goldenValues(t) {
+		check := func(what string, bit int, path [][]byte, key, value []byte) {
+			t.Helper()
+			if _, _, err := OpenAny(path, key, value); verdict(err) != Corrupt {
+				t.Errorf("%s %q: %s bit %d flipped: %v, want corrupt", g.name, g.path, what, bit, err)
+			}
 		}
-	}
-	for i := range len(v) * 8 {
-		check("value", i, testPath, testKey, flip(v, i))
-	}
-	for i := range len(testKey) * 8 {
-		check("key", i, testPath, flip(testKey, i), v)
-	}
-	for j := range testPath {
-		for i := range len(testPath[j]) * 8 {
-			p := slices.Clone(testPath)
-			p[j] = flip(p[j], i)
-			check(string(testPath[j]), i, p, testKey, v)
+		for i := range len(g.value) * 8 {
+			check("value", i, g.path, g.key, flip(g.value, i))
+		}
+		for i := range len(g.key) * 8 {
+			check("key", i, g.path, flip(g.key, i), g.value)
+		}
+		for j := range g.path {
+			for i := range len(g.path[j]) * 8 {
+				p := slices.Clone(g.path)
+				p[j] = flip(p[j], i)
+				check(string(g.path[j]), i, p, g.key, g.value)
+			}
 		}
 	}
 }
