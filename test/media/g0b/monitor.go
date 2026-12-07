@@ -17,6 +17,7 @@ limitations under the License.
 package g0b
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -226,12 +227,65 @@ func (u *vmUnit) stop(ctx context.Context) []MonitorRecord {
 	return u.recs
 }
 
+// collect fetches the monitor files of run rc from vm into the run's lab
+// directory under their record names and counts their samples. A file it
+// cannot fetch or read makes its record lost.
+func collect(ctx context.Context, d Deps, rc RunContext, vm string, recs []MonitorRecord) []MonitorRecord {
+	v, err := d.Lab.VM(vm)
+	tmp := filepath.Join(rc.Dir, "lab", ".mon-"+vm)
+	if err == nil {
+		err = os.MkdirAll(tmp, 0o700)
+	}
+	if err == nil {
+		_, err = lab.PullFiles(ctx, d.Exec, d.SSH, v.Mgmt, path.Join(monRoot, rc.RunID), tmp)
+	}
+	for i, r := range recs {
+		if !r.Ready {
+			continue
+		}
+		name := strings.TrimSuffix(filepath.Base(r.File), "-"+vm+".txt") + ".txt"
+		rerr := err
+		if rerr == nil {
+			rerr = os.Rename(filepath.Join(tmp, name), filepath.Join(rc.Dir, r.File))
+		}
+		if rerr == nil {
+			recs[i].Samples, recs[i].LastSample, rerr = samples(filepath.Join(rc.Dir, r.File))
+		}
+		if rerr != nil {
+			recs[i].End = EndLost
+		}
+	}
+	_ = os.RemoveAll(tmp)
+	return recs
+}
+
+// samples counts a sample file's lines and reads the last one's time.
+func samples(file string) (int, time.Time, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer func() { _ = f.Close() }() // read only
+	n, last := 0, time.Time{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		ns, _, _ := strings.Cut(sc.Text(), " ")
+		t, err := strconv.ParseInt(ns, 10, 64)
+		if err != nil {
+			return n, last, fmt.Errorf("%s line %d: %w", file, n+1, err)
+		}
+		n, last = n+1, time.Unix(0, t)
+	}
+	return n, last, sc.Err()
+}
+
 // stealScript samples the first line of /proc/stat every second.
 const stealScript = `mkdir -p "$1" && cd "$1" && while :; do
   printf '%s %s\n' "$(date +%s%N)" "$(head -n 1 /proc/stat)" >> steal.txt; sleep 1
 done`
 
-// stealMonitors sample steal time on the lab host, in g0run.
+// stealMonitors sample steal time on each machine of rc.Sets.Steal: the
+// lab host in g0run, each VM in a unit.
 func stealMonitors(d Deps, rc RunContext) []watch {
 	var ws []watch
 	for _, m := range rc.Sets.Steal {
@@ -245,6 +299,7 @@ func stealMonitors(d Deps, rc RunContext) []watch {
 				}})
 			continue
 		}
+		ws = append(ws, newVMUnit(d, rc, m, "steal", stealScript, []string{"steal-time"}, []string{"steal.txt"}))
 	}
 	return ws
 }

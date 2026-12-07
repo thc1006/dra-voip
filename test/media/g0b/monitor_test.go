@@ -83,6 +83,56 @@ func TestHostSampler(t *testing.T) {
 	}
 }
 
+// runWatches starts ws, lets the host sampler take samples and stops them,
+// collecting each VM's files.
+func runWatches(t *testing.T, d Deps, rc RunContext, ws []watch) []MonitorRecord {
+	ctx := context.Background()
+	for _, w := range ws {
+		if err := w.start(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	var recs []MonitorRecord
+	for _, w := range ws {
+		r := w.stop(ctx)
+		if u, ok := w.(*vmUnit); ok {
+			r = collect(ctx, d, rc, u.vm, r)
+		}
+		recs = append(recs, r...)
+	}
+	return recs
+}
+
+func TestStealSix(t *testing.T) {
+	useHost(t, hostFiles())
+	f := newLabFake(t)
+	f.fs = newFSVMs(t)
+	d := testDeps(t, f)
+	rc := monRun(t)
+	recs := runWatches(t, d, rc, stealMonitors(d, rc))
+	if len(recs) != 6 {
+		t.Fatalf("%d records, want 6", len(recs))
+	}
+	for i, r := range recs {
+		if r.Source != "steal-time" || r.Host != rc.Sets.Steal[i] || !r.Ready || r.End != EndStopped ||
+			r.Samples < 1 || r.LastSample.IsZero() || r.To.Before(r.From) || r.File != "lab/steal-"+r.Host+".txt" {
+			t.Errorf("record %+v", r)
+		}
+		b, err := os.Open(filepath.Join(rc.Dir, r.File))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err := lab.ParseStealSamples(b); err != nil || len(s) != r.Samples {
+			t.Errorf("%s: %d samples, %v; record has %d", r.File, len(s), err, r.Samples)
+		}
+		_ = b.Close()
+	}
+	if c := f.called("systemd-run --unit dravoip-mon-20261207T120000Z-a1b2-steal --property RuntimeMaxSec=3600"); len(c) != 5 {
+		t.Errorf("units started: %q", c)
+	}
+}
+
 func TestVMUnitEnds(t *testing.T) {
 	for _, tc := range []struct {
 		end    string
