@@ -41,15 +41,8 @@ type goldenValue struct {
 	value []byte
 }
 
-// goldenValues is the fixed set: a stored file, and every value the
-// scenario stores.
-func goldenValues(t testing.TB) []goldenValue {
-	files := bs("rec", "lab.10.77.0.11", "files")
-	fileKey := append(uidKey(t, testUID), FileEndpoint)
-	return append([]goldenValue{
-		{"file", files, fileKey, Seal(files, fileKey, Header{KindFile, 1, Raw}, []byte("{\"schemaVersion\":1}\n"))},
-	}, storedValues(t)...)
-}
+// goldenValues is the fixed set: every value the scenario stores.
+func goldenValues(t testing.TB) []goldenValue { return storedValues(t) }
 
 // scenario stores a fixed set of records. Each kind adds its own here.
 func scenario(tx *bolt.Tx) error {

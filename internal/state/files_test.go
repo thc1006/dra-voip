@@ -1,0 +1,197 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"testing"
+
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+)
+
+var (
+	testFiles = GrantFiles{
+		Endpoint: []byte("{\"schemaVersion\":1}\n"),
+		CDI:      []byte("{\"cdiVersion\":\"1.0.0\",\"kind\":\"dra.voip/endpoint\"}\n"),
+	}
+	grantTxn = ids.TxnID{0x9a}
+	testCDI  = "dra.voip/endpoint=" + testUID
+)
+
+func hexSHA(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+// grantIntent is a grant of the test block to testUID, files not set.
+func grantIntent() Intent {
+	in := testIntent
+	in.EndpointSHA256, in.CDISHA256 = "", ""
+	return in
+}
+
+// filesDB has the test record, its block Available, and a grant intent
+// with its files.
+func filesDB(t *testing.T) *bolt.DB {
+	t.Helper()
+	db := testDB(t)
+	mustUpdate(t, db, func(tx *bolt.Tx) error { return putCounts(tx, Counts{}) })
+	localUpdate(t, db, func(tx *LocalTx) error {
+		b := testBlock
+		b.State, b.ClaimUID, b.PodUID, b.EndpointSHA256, b.CDISHA256, b.CDIID = "Available", "", "", "", "", ""
+		if err := tx.CreateRecord(testRecord, testGen); err != nil {
+			return err
+		}
+		if err := tx.AddBlock(testRecord, b); err != nil {
+			return err
+		}
+		return tx.WriteGrantIntent(testRecord, grantTxn, grantIntent(), testFiles)
+	})
+	return db
+}
+
+func TestGrantFiles(t *testing.T) {
+	db := filesDB(t)
+	localUpdate(t, db, func(tx *LocalTx) error {
+		in, _, err := tx.Intent(testRecord, grantTxn)
+		if in.EndpointSHA256 != hexSHA(testFiles.Endpoint) || in.CDISHA256 != hexSHA(testFiles.CDI) {
+			t.Errorf("the intent records %s and %s", in.EndpointSHA256, in.CDISHA256)
+		}
+		if err != nil {
+			return err
+		}
+		got, err := tx.GrantFilesFor(testRecord, testUID, in.EndpointSHA256, in.CDISHA256)
+		if !bytes.Equal(got.Endpoint, testFiles.Endpoint) || !bytes.Equal(got.CDI, testFiles.CDI) {
+			t.Errorf("GrantFilesFor = %q, %v", got, err)
+		}
+		if err := tx.WriteGrantIntent(testRecord, ids.TxnID{0x9b}, grantIntent(), testFiles); err == nil {
+			t.Error("a second grant intent wrote over stored files")
+		}
+		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI)
+	})
+	localUpdate(t, db, func(tx *LocalTx) error {
+		b, _, err := tx.Block(testRecord, testName())
+		if b.EndpointSHA256 != hexSHA(testFiles.Endpoint) || b.CDISHA256 != hexSHA(testFiles.CDI) || b.CDIID != testCDI {
+			t.Errorf("block after commit: %+v", b)
+		}
+		if err != nil {
+			return err
+		}
+		// After the commit the block is the reference.
+		_, err = tx.GrantFilesFor(testRecord, testUID, b.EndpointSHA256, b.CDISHA256)
+		return err
+	})
+	if err := db.View(verifyCounts); err != nil {
+		t.Error(err)
+	}
+}
+
+// Bytes that no longer have the recorded SHA-256 are neither committed
+// nor written back, and the block keeps no SHA-256 of them.
+func TestGrantFilesMismatch(t *testing.T) {
+	db := filesDB(t)
+	path := bs("rec", testRecord, "files")
+	key := append(uidKey(t, testUID), FileCDI)
+	other := []byte("{}\n")
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		return bucketAt(tx, path).Put(key, Seal(path, key, Header{KindFile, 1, Raw}, other))
+	})
+	err := Update(db, func(tx *LocalTx) error { return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI) })
+	if verdict(err) != Corrupt {
+		t.Errorf("commit over changed bytes: %v, want corrupt", err)
+	}
+	if err := db.View(func(tx *bolt.Tx) error {
+		b, _, err := (&LocalTx{tx}).Block(testRecord, testName())
+		if b.CDISHA256 != "" || b.CDIID != "" {
+			t.Errorf("the failed commit wrote %+v", b)
+		}
+		in, _, _ := (&LocalTx{tx}).Intent(testRecord, grantTxn)
+		if _, err := (&LocalTx{tx}).GrantFilesFor(testRecord, testUID, in.EndpointSHA256, in.CDISHA256); verdict(err) != Corrupt {
+			t.Errorf("write-back of changed bytes: %v, want corrupt", err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// One flipped byte of a stored file fails its crc32c.
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		v := bytes.Clone(getValue(tx, path, key))
+		v[headerLen] ^= 1
+		return bucketAt(tx, path).Put(key, v)
+	})
+	if err := db.View(func(tx *bolt.Tx) error {
+		_, err := (&LocalTx{tx}).GrantFilesFor(testRecord, testUID, hexSHA(other), hexSHA(other))
+		if verdict(err) != Corrupt {
+			t.Errorf("a flipped byte: %v, want corrupt", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stored files go only when the UID has no holder, no authorized epoch
+// that has not ended, and no grant intent that was not abandoned.
+func TestDeleteGrantFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(tx *LocalTx) error
+		gone bool
+	}{
+		{"open intent", func(tx *LocalTx) error { return nil }, false},
+		{"none of the three", func(tx *LocalTx) error { return tx.Abandon(testRecord, grantTxn, 1) }, true},
+		{"holder", func(tx *LocalTx) error {
+			if err := tx.Abandon(testRecord, grantTxn, 1); err != nil {
+				return err
+			}
+			return tx.ChangeBlock(testRecord, testName(), func(b *BlockRecord) error { b.State, b.ClaimUID = "Prepared", testUID; return nil })
+		}, false},
+		{"running epoch", func(tx *LocalTx) error {
+			if err := tx.Abandon(testRecord, grantTxn, 1); err != nil {
+				return err
+			}
+			return tx.AddEpoch(testRecord, testEpochID, testEpoch)
+		}, false},
+		{"ended epoch", func(tx *LocalTx) error {
+			if err := tx.Abandon(testRecord, grantTxn, 1); err != nil {
+				return err
+			}
+			e := testEpoch
+			e.End = "Exited"
+			return tx.AddEpoch(testRecord, testEpochID, e)
+		}, true},
+	} {
+		db := filesDB(t)
+		localUpdate(t, db, tc.set)
+		localUpdate(t, db, func(tx *LocalTx) error {
+			gone, err := tx.DeleteGrantFiles(testRecord, testUID)
+			if gone != tc.gone {
+				t.Errorf("%s: deleted %v", tc.name, gone)
+			}
+			return err
+		})
+		if err := db.View(func(tx *bolt.Tx) error {
+			if n := keys(bucketAt(tx, bs("rec", testRecord, "files"))); (n == 0) != tc.gone {
+				t.Errorf("%s: %d stored files left", tc.name, n)
+			}
+			return verifyCounts(tx)
+		}); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}

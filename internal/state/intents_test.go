@@ -38,7 +38,7 @@ var (
 // putIntents stores a grant intent with two attempts and one abandoned
 // txnID in the test record.
 func putIntents(tx *LocalTx) error {
-	if err := tx.WriteIntent(testRecord, testTxn, testIntent); err != nil {
+	if err := tx.WriteGrantIntent(testRecord, testTxn, grantIntent(), testFiles); err != nil {
 		return err
 	}
 	for _, w := range []ids.WriteID{{0, 0, 0, 0, 0, 0, 0, 1, 0xa1}, {0, 0, 0, 0, 0, 0, 0, 2, 0xa2}} {
@@ -72,13 +72,18 @@ func TestIntentsAndAttempts(t *testing.T) {
 		if ok, err := tx.Abandoned(testRecord, ids.TxnID{0x7b}); !ok || err != nil {
 			t.Errorf("Abandoned = %v, %v", ok, err)
 		}
-		if err := tx.WriteIntent(testRecord, testTxn, testIntent); err == nil {
+		relax := testIntent
+		relax.Kind, relax.EndpointSHA256, relax.CDISHA256 = IntentRelax, "", ""
+		if err := tx.WriteIntent(testRecord, testTxn, relax); err == nil {
 			t.Error("WriteIntent wrote over an intent")
+		}
+		if err := tx.WriteIntent(testRecord, ids.TxnID{0x7c}, testIntent); err == nil {
+			t.Error("WriteIntent wrote a grant without its files")
 		}
 		// Another txnID's attempts sort right after these.
 		next := testTxn
 		next[15] = 1
-		if err := tx.WriteIntent(testRecord, next, testIntent); err != nil {
+		if err := tx.WriteIntent(testRecord, next, relax); err != nil {
 			return err
 		}
 		if _, err := tx.AddAttempt(testRecord, next, ids.WriteID{0x99}); err != nil {
@@ -97,7 +102,7 @@ func TestIntentsAndAttempts(t *testing.T) {
 		if err := del(tx.tx, bs("claims.revoked"), uidKey(t, testUID)); err == nil {
 			t.Error("del removed a claim entry")
 		}
-		if err := tx.WriteIntent(testRecord, ids.TxnID{0x7b}, testIntent); err == nil {
+		if err := tx.WriteIntent(testRecord, ids.TxnID{0x7b}, relax); err == nil {
 			t.Error("WriteIntent reused an abandoned txnID")
 		}
 		return tx.ChangeIntent(testRecord, testTxn, func(in *Intent) error {

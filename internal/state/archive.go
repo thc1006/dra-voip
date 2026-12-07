@@ -19,6 +19,7 @@ package state
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -33,11 +34,12 @@ var (
 	blockQuarantineName = regexp.MustCompile(`^bq-[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
-// Epoch is an authorized relay epoch, kept for good: the caller, the
-// RelayEpoch created for it once there is one, and how it ended once it
-// has.
+// Epoch is an authorized relay epoch, kept for good: the Claim UID and
+// caller it was authorized for, the RelayEpoch created for it once there
+// is one, and how it ended once it has.
 type Epoch struct {
 	Block       string `json:"block" max:"27"`
+	ClaimUID    string `json:"claimUID" max:"36"`
 	CallerPID   uint32 `json:"callerPID"`
 	CallerStart uint64 `json:"callerStart"` // start time in clock ticks after boot
 	BootID      string `json:"bootID" max:"36"`
@@ -49,7 +51,7 @@ func (e *Epoch) checkFields() error {
 	if !deviceName.MatchString(e.Block) || e.RelayEpoch != "" && !relayEpochName.MatchString(e.RelayEpoch) {
 		return fmt.Errorf("epoch of %q as %q", e.Block, e.RelayEpoch)
 	}
-	return lowerUUID("bootID", e.BootID)
+	return errors.Join(lowerUUID("claimUID", e.ClaimUID), lowerUUID("bootID", e.BootID))
 }
 
 // Event is a quarantine event: the block, its BlockQuarantine once

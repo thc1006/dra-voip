@@ -28,7 +28,7 @@ import (
 
 var (
 	testEpochID = ids.EpochID{0xe0}
-	testEpoch   = Epoch{Block: testDevice, CallerPID: 4242, CallerStart: 98765, BootID: testBootID, RelayEpoch: "re-" + strings.Repeat("1", 40)}
+	testEpoch   = Epoch{Block: testDevice, ClaimUID: testUID, CallerPID: 4242, CallerStart: 98765, BootID: testBootID, RelayEpoch: "re-" + strings.Repeat("1", 40)}
 	testEventID = ids.EventID{0xee}
 	testEvent   = Event{Block: testDevice, BlockQuarantine: "bq-" + strings.Repeat("2", 64), Synced: false}
 	testChange  = Change{Block: testDevice, ToState: "Quarantined", ClaimUID: testUID, Reason: "ForeignSocket"}
@@ -85,8 +85,9 @@ func TestEpochsEventsSyncs(t *testing.T) {
 		t.Error(err)
 	}
 	for name, err := range map[string]error{
-		"epoch name":  (&Epoch{Block: testDevice, BootID: testBootID, RelayEpoch: "re-1"}).checkFields(),
-		"epoch boot":  (&Epoch{Block: testDevice, BootID: ""}).checkFields(),
+		"epoch name":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, RelayEpoch: "re-1"}).checkFields(),
+		"epoch boot":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: ""}).checkFields(),
+		"epoch claim": (&Epoch{Block: testDevice, BootID: testBootID}).checkFields(),
 		"event name":  (&Event{Block: testDevice, BlockQuarantine: "re-" + strings.Repeat("2", 64)}).checkFields(),
 		"event block": (&Event{Block: "x"}).checkFields(),
 		"change":      (&Change{Block: testDevice, ToState: "Ready", Reason: "x"}).checkFields(),

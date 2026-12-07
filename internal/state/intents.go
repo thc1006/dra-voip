@@ -106,8 +106,15 @@ type Change struct {
 func intentPath(r string) [][]byte { return bs("rec", r, "intents") }
 
 // WriteIntent stores a new intent under txn, which must be new and not
-// abandoned.
+// abandoned. A grant goes through WriteGrantIntent, with its files.
 func (l *LocalTx) WriteIntent(r string, txn ids.TxnID, in Intent) error {
+	if in.Kind == IntentGrant {
+		return fmt.Errorf("grant intent %v without its files", txn)
+	}
+	return l.writeIntent(r, txn, in)
+}
+
+func (l *LocalTx) writeIntent(r string, txn ids.TxnID, in Intent) error {
 	if getValue(l.tx, intentPath(r), txn[:]) != nil || getValue(l.tx, bs("rec", r, "abandoned"), txn[:]) != nil {
 		return fmt.Errorf("txnID %v is in use", txn)
 	}
