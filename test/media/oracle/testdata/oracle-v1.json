@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "revision": 1,
+  "tone": {
+    "frequencies": [
+      643,
+      1031,
+      1523,
+      1987
+    ],
+    "amplitude": 8192,
+    "phases": 32
+  },
+  "marker": {
+    "generator": "sha256-pcg-mod-v1",
+    "samples": 160,
+    "periodSamples": 8000,
+    "offset": 0,
+    "amplitude": 8192,
+    "seedRule": "first 8 bytes, big-endian, of sha256(\"dra-voip marker v1\\u0000\" + ua + \"\\u0000\" + decimal second)"
+  },
+  "grid": {
+    "window": "hann",
+    "cellMs": 100,
+    "subMs": 40,
+    "normalization": "dB relative to an ideal tone at the tone amplitude, same window and length",
+    "spillMs": 85
+  }
+}
