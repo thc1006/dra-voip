@@ -22,12 +22,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // GateResult is what PreRun found. NotStarted holds the reasons, Ran the
@@ -91,16 +91,17 @@ func converge(ctx context.Context, d Deps, rc RunContext, g *GateResult) []strin
 	var wg sync.WaitGroup
 	var why []string
 	g.ConvergenceSeconds = map[string]float64{}
+	env := d.env()
 	start := d.Mono()
 	for _, name := range rc.Sets.Clock {
 		wg.Go(func() {
 			from := d.Mono()
+			v, verr := d.Lab.VM(name)
 			read := func(ctx context.Context) (clock.Tracking, error) {
-				out, err := d.vm(ctx, name, "chronyc", "-c", "tracking")
-				if err != nil {
-					return clock.Tracking{}, err
+				if verr != nil {
+					return clock.Tracking{}, verr
 				}
-				return clock.ParseTracking(strings.TrimSpace(string(out)))
+				return labctl.ReadTracking(ctx, env, v)
 			}
 			p := clock.DefaultConvergeParams()
 			c, err := clock.WaitConverged(ctx, read, p, d.Now, d.Sleep)
