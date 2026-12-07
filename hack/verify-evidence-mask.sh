@@ -18,16 +18,17 @@
 #
 # Fails if a file under DIR holds a host detail that evidence must not
 # publish: this host's short or full name, $HOME, /home/, a pattern from
-# MASK_PATTERNS (one per line), $USER where it names a user (/home/USER,
-# USER@, USER=USER), an IPv4 address in 100.64.0.0/10 or outside 0.0.0.0/8,
-# 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, the
-# documentation ranges 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24, and
-# 224.0.0.0/3, which holds multicast groups, the broadcast address and masks
-# such as 255.255.255.0, or an IPv6 address in 2000::/3 outside the
-# documentation ranges 2001:db8::/32 and 3fff::/20. Empty values are skipped.
-# Text files are read by line and binary ones, such as pcap and WAV files, as
-# raw bytes; sbom.txt files, lists of packages and versions, get only the
-# string checks.
+# MASK_PATTERNS (one per line), $USER as /home/USER, USER@, USER=USER or,
+# unless it is root or runner, a word in any case with no letter, digit or _
+# next to it, other than in github.com/USER and USER/dra-voip, an IPv4 address
+# in 100.64.0.0/10 or outside 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8,
+# 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, the documentation ranges
+# 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24, and 224.0.0.0/3, which
+# holds multicast groups, the broadcast address and masks such as
+# 255.255.255.0, or an IPv6 address in 2000::/3 outside the documentation
+# ranges 2001:db8::/32 and 3fff::/20. Empty values are skipped. Text files are
+# read by line and binary ones, such as pcap and WAV files, as raw bytes;
+# sbom.txt files, lists of packages and versions, get only the string checks.
 #
 # An IPv4 address counts unless what is next to it makes it part of a word, a
 # longer number or a version: a letter, digit, _, . or - before it, or a
@@ -82,6 +83,27 @@ if [[ -n ${USER:-} ]]; then
   add "$USER@"
   add "USER=$USER"
 fi
+# $USER as a word too, unless it is root or runner, which every host of its
+# kind has.
+user=${USER:-}
+if [[ $user == root || $user == runner ]]; then user=; fi
+
+# Prints the number of each line that holds $MASK_USER as a word, in any case,
+# with no letter, digit or _ next to it, other than in github.com/USER and
+# USER/dra-voip: the repository owner's account is public.
+# shellcheck disable=SC2016 # awk program
+userword='
+BEGIN { u = tolower(ENVIRON["MASK_USER"]); n = length(u) }
+{
+  s = tolower($0)
+  for (o = 0; (i = index(substr(s, o + 1), u)); o += i) {
+    at = o + i
+    if ((at > 1 ? substr(s, at - 1, 1) : "") ~ /[a-z0-9_]/ || substr(s, at + n, 1) ~ /[a-z0-9_]/) continue
+    if ((at > 11 && substr(s, at - 11, 11) == "github.com/") || substr(s, at + n, 9) == "/dra-voip") continue
+    print NR
+    next
+  }
+}'
 
 # Prints the number of each line that holds an address to mask.
 # shellcheck disable=SC2016 # awk program
@@ -180,6 +202,10 @@ while IFS= read -r -d '' f; do
   fi
   if [[ $(file -b --mime-encoding "$f") == binary ]]; then
     n=$(grep -c -a -F "${patterns[@]}" "$f") || true
+    if [[ -n $user ]]; then
+      u=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$f" | MASK_USER=$user awk "$userword" | wc -l)
+      n=$((n + u))
+    fi
     a=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$f" | awk "$addresses" | wc -l)
     if ((n + a)); then
       echo "$f: $n lines with a masked string, $a with an address" >&2
@@ -191,6 +217,12 @@ while IFS= read -r -d '' f; do
     echo "$f:$line: masked string" >&2
     hits=1
   done < <(LC_ALL=C grep -a -n -F "${patterns[@]}" "$f" | cut -d: -f1)
+  if [[ -n $user ]]; then
+    while IFS= read -r line; do
+      echo "$f:$line: user name" >&2
+      hits=1
+    done < <(MASK_USER=$user awk "$userword" "$f")
+  fi
   if [[ ${f##*/} != sbom.txt ]]; then
     while IFS= read -r line; do
       echo "$f:$line: address" >&2

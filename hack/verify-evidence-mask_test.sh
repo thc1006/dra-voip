@@ -111,6 +111,22 @@ scan "user as a word" 0 run.json '"role": "ci-runner"' USER=runner HOME=/home/ru
 scan "user at host" 1 g0run.log 'login runner@host' USER=runner HOME=/home/runner
 scan "user variable" 1 env.txt 'USER=runner' USER=runner HOME=/home/runner
 scan "empty user and hostname" 0 run.json '{"role": "ci-runner"}' USER= FAKE_SHORT= FAKE_FULL=
+scan "user in json" 1 run.json '{"operator": "evuser"}'
+scan "user in id" 1 id.txt 'uid=1000(evuser) gid=1000(evuser)'
+scan "user in sshd log" 1 auth.log 'Accepted publickey for evuser from 10.0.0.5 port 22'
+scan "user upper case" 1 g0run.log 'started by EvUser.'
+scan "user in binary" 1 ua-a/rec.wav 'RIFF\0\0\0\0WAVE\0evuser\0'
+scan "user inside a word" 0 g0run.log 'evuser_1 evuser2 xevuser'
+scan "user after a dash" 1 g0run.log 'role ci-evuser'
+scan "user with a dot" 1 g0run.log 'by ev.user' USER=ev.user HOME=/home/ev.user
+scan "dot in user is not a wildcard" 0 g0run.log 'by evXuser' USER=ev.user HOME=/home/ev.user
+scan "generic user runner" 0 g0run.log 'GitHub Actions runner 2.330.0' USER=runner HOME=/home/runner
+scan "generic user root" 0 id.txt 'uid=0(root) gid=0(root)' USER=root HOME=/root
+# The repository owner's account is public.
+scan "user as github owner" 0 g0run.log 'see https://github.com/EvUser/dra-voip/issues/36 and github.com/evuser/dra-voip/test/media/g0a.(*Run).Start'
+scan "user as repository owner" 0 g0run.log 'gh issue list --repo EvUser/dra-voip'
+scan "user as owner of another repository" 0 g0run.log 'see https://github.com/evuser/other-repo'
+scan "user beside a github url" 1 g0run.log 'https://github.com/evuser/dra-voip/issues/36 by evuser'
 scan "binary" 1 ua-a/rec.wav 'RIFF\0\0\0\0WAVE/home/evuser\0\0'
 scan "binary address" 1 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 8.8.4.4\r\n\0'
 scan "binary clean" 0 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 10.77.10.11\r\n\0'
