@@ -24,13 +24,14 @@ import (
 
 // CheckTone looks at the middle second of a recording for the peer's tone,
 // want, and against the recorder's own, other. want must reach a tenth of
-// the magnitude a tone at ToneAmplitude would have, so silence fails, and
-// other must stay at or under a hundredth of want. These are smoke bounds,
-// not calibrated ones. The peer's time markers alone raise other to as much
-// as 0.0057 of want in a 20 s call and 0.0092 in calls of up to 30 minutes.
-// A jitter buffer adjustment inside the second can fail the check, and in
-// calls longer than M01's 20 s, so can one concealed packet.
-func CheckTone(samples []int16, want, other float64) error {
+// the magnitude a tone at the run's amplitude would have, so silence
+// fails, and other must stay at or under a hundredth of want. These are
+// smoke bounds, not calibrated ones. The peer's time markers alone raise
+// other to as much as 0.0057 of want in a 20 s call and 0.0092 in calls of
+// up to 30 minutes. A jitter buffer adjustment inside the second can fail
+// the check, and in calls longer than M01's 20 s, so can one concealed
+// packet.
+func CheckTone(samples []int16, want, other float64, amplitude int) error {
 	if len(samples) < sampleRate {
 		return fmt.Errorf("%d samples, less than a second", len(samples))
 	}
@@ -41,7 +42,7 @@ func CheckTone(samples []int16, want, other float64) error {
 	}
 	own := tone.Magnitude(x, want, sampleRate, tone.Rect)
 	leak := tone.Magnitude(x, other, sampleRate, tone.Rect)
-	floor := ToneAmplitude * sampleRate / 2 / 10.0
+	floor := float64(amplitude) * sampleRate / 2 / 10
 	// Written so that NaN fails too.
 	if !(own >= floor) {
 		return fmt.Errorf("%g Hz magnitude %.3g, under the floor %.3g", want, own, floor)

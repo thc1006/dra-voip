@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -40,14 +41,32 @@ const sampleRate = 8000
 // RunIDFile holds the ID of the run that claimed a run directory.
 const RunIDFile = "run-id"
 
-// Prepare claims a run directory for run runID and lays it out: the
-// Kamailio config, each UA's play file at the phase seed picks and the
-// empty output directories. The directory must be missing or empty; of
-// runs that find it so at once, only one claims it.
+// Tone is the test tone of a run: its amplitude and how many equally
+// spaced phases a seed picks from.
+type Tone struct{ Amplitude, Phases int }
+
+// DefaultTone is the tone of smoke runs and the starting point of a
+// calibration.
+var DefaultTone = Tone{Amplitude: ToneAmplitude, Phases: 32}
+
+// OracleTone returns the tone of p, which baselines play.
+func OracleTone(p oracle.Params) Tone {
+	return Tone{Amplitude: p.Tone.Amplitude, Phases: p.Tone.Phases}
+}
+
+// Prepare is PrepareTone with DefaultTone.
 func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64) error {
+	return PrepareTone(dir, runID, t, c, seed, DefaultTone)
+}
+
+// PrepareTone claims a run directory for run runID and lays it out: the
+// Kamailio config, each UA's play file of tone tn at the phase seed picks
+// and the empty output directories. The directory must be missing or
+// empty; of runs that find it so at once, only one claims it.
+func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn Tone) error {
 	var specs []playfile.Spec
 	for _, ua := range []string{c.Caller, c.Callee} {
-		s, err := PlaySpec(t, ua, c, seed, ToneAmplitude)
+		s, err := PlaySpec(t, ua, c, seed, tn)
 		if err != nil {
 			return err
 		}
@@ -86,13 +105,9 @@ func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64) error 
 	return nil
 }
 
-// tonePhases is how many equally spaced tone phases a seed picks from,
-// until a settings file gives the count.
-const tonePhases = 32
-
 // PlaySpec returns the play file of ua, the caller or callee of c: ua's
-// tone at amplitude amp and phase 2*pi*(seed mod 32)/32.
-func PlaySpec(t topology.Topology, ua string, c Call, seed uint64, amp int) (playfile.Spec, error) {
+// tone at tn's amplitude and phase 2*pi*(seed mod n)/n, n tn's phases.
+func PlaySpec(t topology.Topology, ua string, c Call, seed uint64, tn Tone) (playfile.Spec, error) {
 	caller, callee, err := c.check(t)
 	if err != nil {
 		return playfile.Spec{}, err
@@ -105,14 +120,18 @@ func PlaySpec(t topology.Topology, ua string, c Call, seed uint64, amp int) (pla
 	default:
 		return playfile.Spec{}, fmt.Errorf("%s is not in the call from %s to %s", ua, c.Caller, c.Callee)
 	}
-	if amp < 1 || amp > math.MaxInt16 {
-		return playfile.Spec{}, fmt.Errorf("tone amplitude %d is not from 1 to 32767", amp)
+	if tn.Amplitude < 1 || tn.Amplitude > math.MaxInt16 {
+		return playfile.Spec{}, fmt.Errorf("tone amplitude %d is not from 1 to 32767", tn.Amplitude)
 	}
+	if tn.Phases < 1 {
+		return playfile.Spec{}, fmt.Errorf("tone phase count %d is under 1", tn.Phases)
+	}
+	n := uint64(tn.Phases)
 	return playfile.Spec{
 		UA:        ua,
 		Freq:      tone.Frequencies[u.Tone],
-		Amplitude: amp,
-		Phase:     2 * math.Pi * float64(seed%tonePhases) / tonePhases,
+		Amplitude: tn.Amplitude,
+		Phase:     2 * math.Pi * float64(seed%n) / float64(n),
 		// Longer than either side of the call, so pjsua never loops it.
 		Seconds: int((c.Duration + calleeExtra + 10*time.Second).Seconds()),
 	}, nil

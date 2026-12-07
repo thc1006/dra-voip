@@ -1,0 +1,681 @@
+{
+  "version": 1,
+  "revision": 1,
+  "previousSHA256": "",
+  "changed": [
+    "top-level",
+    "g0a-podman",
+    "g0b"
+  ],
+  "tone": {
+    "frequencies": [
+      643,
+      1031,
+      1523,
+      1987
+    ],
+    "amplitude": 8192,
+    "phases": 32
+  },
+  "marker": {
+    "generator": "sha256-pcg-mod-v1",
+    "samples": 160,
+    "periodSamples": 8000,
+    "offset": 0,
+    "amplitude": 8192,
+    "seedRule": "first 8 bytes, big-endian, of sha256(\"dra-voip marker v1\\u0000\" + ua + \"\\u0000\" + decimal second)"
+  },
+  "grid": {
+    "window": "hann",
+    "cellMs": 100,
+    "subMs": 40,
+    "normalization": "dB relative to an ideal tone at the tone amplitude, same window and length",
+    "spillMs": 85
+  },
+  "counts": {
+    "n": 10,
+    "k": 20,
+    "minCells": 20
+  },
+  "coverage": {
+    "cMin": 0.5,
+    "gMaxMs": 500,
+    "preInjectionSpanCells": 20
+  },
+  "limits": {
+    "injectionWidthMs": 2,
+    "anchorPriorMs": 300
+  },
+  "pjmedia": {
+    "commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a",
+    "confBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
+    "jbMaxMs": {
+      "value": 500,
+      "source": "pjsua --jb-max-size=500; pjmedia/src/pjmedia/stream.c L2256 to L2267"
+    },
+    "jbInitFrames": {
+      "value": 0,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2290 to L2299"
+    },
+    "jbMinPreFrames": {
+      "value": 1,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2269 to L2278"
+    },
+    "jbMaxPreFrames": {
+      "value": 40,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2280 to L2289"
+    },
+    "jbDiscard": {
+      "value": "PJMEDIA_JB_DISCARD_PROGRESSIVE",
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L461"
+    },
+    "frameMs": {
+      "value": 10,
+      "source": "pjmedia/src/pjmedia-codec/g711.c L42"
+    },
+    "plcMaxMs": {
+      "value": 240,
+      "source": "pjmedia/include/pjmedia/config.h L360"
+    },
+    "wsolaDelayMs": {
+      "value": 5,
+      "source": "pjmedia/include/pjmedia/config.h L328"
+    },
+    "wsolaMaxExpandMs": {
+      "value": 80,
+      "source": "pjmedia/include/pjmedia/config.h L301"
+    },
+    "bridgePtimeMs": {
+      "value": 20,
+      "source": "pjsip/include/pjsua-lib/pjsua.h L8407"
+    }
+  },
+  "assumptions": [
+    "Between a packet's capture and its jitter buffer the recorder takes at most one more callback."
+  ],
+  "method2": {
+    "enabled": false,
+    "correlation": 0,
+    "secondPeakGap": 0,
+    "residualTol": 0,
+    "generator": {
+      "version": "test fixture",
+      "path": [
+        "jbuf",
+        "plc",
+        "wsola"
+      ],
+      "distribution": "test fixture",
+      "seed": 1,
+      "labels": 0
+    }
+  },
+  "batches": [
+    {
+      "name": "g0a-podman",
+      "environments": [
+        "g0a-podman"
+      ],
+      "hostState": {
+        "ctRules": false,
+        "natChain": false
+      },
+      "dDirPriorMs": 20,
+      "derivation": {
+        "jbMaxMs": 500,
+        "wsolaDelayMs": 5,
+        "frameMs": 10,
+        "dDirPriorMs": 20,
+        "plcMs": 240,
+        "bridgeMs": 20,
+        "w0CausalHiMs": 3.5,
+        "epsilonRelMs": 0,
+        "alignErrorMaxMs": 4.5,
+        "totalMs": 799.5
+      },
+      "detection": {
+        "cell": {
+          "presentMin": 0.5,
+          "absentMax": 0.00001,
+          "midpointDb": -26.505149978319906,
+          "marginLowDb": 23.494850021680094,
+          "marginHighDb": 23.494850021680094,
+          "gapDb": 46.98970004336019
+        },
+        "subwindow": {
+          "presentMin": 0.4,
+          "absentMax": 0.00002,
+          "midpointDb": -25.48455006504028,
+          "marginLowDb": 21.505149978319906,
+          "marginHighDb": 21.505149978319906,
+          "gapDb": 43.01029995663981
+        }
+      },
+      "p": 0.97,
+      "q": 0.03,
+      "dDirMs": {
+        "ua-a/relay-1/ua-b": 4.5,
+        "ua-b/relay-1/ua-a": 4.25
+      },
+      "w0CausalMs": {
+        "lo": -0.5,
+        "hi": 3.5
+      },
+      "recordingLengthMs": {
+        "lo": -4.5,
+        "hi": 2.5
+      },
+      "bracketWidthTolMs": 60,
+      "anchorGapMs": {
+        "clean": {
+          "thresholdMs": 30,
+          "maxMs": 25,
+          "cleanOnlyVoids": 0
+        },
+        "port-block": {
+          "thresholdMs": 32,
+          "maxMs": 27,
+          "cleanOnlyVoids": 1
+        },
+        "stop-relay": {
+          "thresholdMs": 45,
+          "maxMs": 40,
+          "cleanOnlyVoids": 2
+        }
+      },
+      "preCutTolMs": {
+        "port-block": 40,
+        "stop-relay": 120
+      },
+      "sendErrorTolMs": 30,
+      "injectionWidthMs": {
+        "n": 5,
+        "minMs": 0.3,
+        "medianMs": 0.5,
+        "maxMs": 0.9
+      },
+      "finishedAtMinusEMaxMs": {
+        "n": 5,
+        "minMs": -8,
+        "medianMs": 20,
+        "maxMs": 60
+      },
+      "finishedAtSemantics": {
+        "result": "test fixture",
+        "source": "test fixture"
+      },
+      "load": {
+        "cpuSomeAvg10": {
+          "lo": 0,
+          "hi": 2.5
+        },
+        "loadAvg1": {
+          "lo": 0.5,
+          "hi": 6
+        },
+        "containers": {
+          "lo": 5,
+          "hi": 8
+        }
+      },
+      "runners": [],
+      "provenance": [
+        {
+          "key": "dDirPriorMs",
+          "class": "declared-limit",
+          "data": "initial value",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "derivation",
+          "class": "derivation",
+          "data": "pinned pjmedia parameters and w0CausalMs.hi",
+          "statistic": "sum",
+          "margin": "none"
+        },
+        {
+          "key": "detection.cell",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "midpoint of the two distributions",
+          "margin": "10 dB each side"
+        },
+        {
+          "key": "detection.subwindow",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "midpoint of the two distributions",
+          "margin": "10 dB each side"
+        },
+        {
+          "key": "p",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "worst clean call",
+          "margin": "2 percentage points"
+        },
+        {
+          "key": "q",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "worst negative window",
+          "margin": "2 percentage points"
+        },
+        {
+          "key": "dDirMs",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "maximum per direction",
+          "margin": "x1.5 plus 0.125 ms"
+        },
+        {
+          "key": "w0CausalMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "extremes",
+          "margin": "half the width each side plus 1 ms"
+        },
+        {
+          "key": "recordingLengthMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "extremes",
+          "margin": "half the width each side plus 0.125 ms"
+        },
+        {
+          "key": "bracketWidthTolMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum",
+          "margin": "x1.5 plus 0.125 ms"
+        },
+        {
+          "key": "anchorGapMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum per variant",
+          "margin": "5 ms"
+        },
+        {
+          "key": "preCutTolMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum per variant",
+          "margin": "x1.5 plus 0.125 ms"
+        },
+        {
+          "key": "sendErrorTolMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum",
+          "margin": "x1.5 plus 1 ms"
+        }
+      ]
+    },
+    {
+      "name": "g0b",
+      "environments": [
+        "g0b",
+        "lab"
+      ],
+      "hostState": {
+        "ctRules": false,
+        "natChain": false
+      },
+      "dDirPriorMs": 100,
+      "derivation": {
+        "jbMaxMs": 500,
+        "wsolaDelayMs": 5,
+        "frameMs": 10,
+        "dDirPriorMs": 100,
+        "plcMs": 240,
+        "bridgeMs": 20,
+        "w0CausalHiMs": 4,
+        "epsilonRelMs": 20,
+        "alignErrorMaxMs": 65,
+        "totalMs": 940
+      },
+      "detection": {
+        "cell": {
+          "presentMin": 0.5,
+          "absentMax": 0.00001,
+          "midpointDb": -26.505149978319906,
+          "marginLowDb": 23.494850021680094,
+          "marginHighDb": 23.494850021680094,
+          "gapDb": 46.98970004336019
+        },
+        "subwindow": {
+          "presentMin": 0.4,
+          "absentMax": 0.00002,
+          "midpointDb": -25.48455006504028,
+          "marginLowDb": 21.505149978319906,
+          "marginHighDb": 21.505149978319906,
+          "gapDb": 43.01029995663981
+        }
+      },
+      "p": 0.97,
+      "q": 0.03,
+      "dDirMs": {
+        "ua-1/relay/ua-2": 30,
+        "ua-2/relay/ua-1": 31.5
+      },
+      "w0CausalMs": {
+        "lo": -0.5,
+        "hi": 4
+      },
+      "recordingLengthMs": {
+        "lo": -4.5,
+        "hi": 2.5
+      },
+      "bracketWidthTolMs": 60,
+      "anchorGapMs": {
+        "clean": {
+          "thresholdMs": 30,
+          "maxMs": 25,
+          "cleanOnlyVoids": 0
+        },
+        "port-block": {
+          "thresholdMs": 32,
+          "maxMs": 27,
+          "cleanOnlyVoids": 1
+        },
+        "stop-relay": {
+          "thresholdMs": 45,
+          "maxMs": 40,
+          "cleanOnlyVoids": 2
+        }
+      },
+      "preCutTolMs": {
+        "port-block": 40,
+        "stop-relay": 120
+      },
+      "sendErrorTolMs": 30,
+      "injectionWidthMs": {
+        "n": 5,
+        "minMs": 0.3,
+        "medianMs": 0.5,
+        "maxMs": 0.9
+      },
+      "finishedAtMinusEMaxMs": {
+        "n": 5,
+        "minMs": -8,
+        "medianMs": 20,
+        "maxMs": 60
+      },
+      "finishedAtSemantics": {
+        "result": "test fixture",
+        "source": "test fixture"
+      },
+      "load": {
+        "cpuSomeAvg10": {
+          "lo": 0,
+          "hi": 2.5
+        },
+        "loadAvg1": {
+          "lo": 0.5,
+          "hi": 6
+        },
+        "containers": {
+          "lo": 5,
+          "hi": 8
+        }
+      },
+      "runners": [
+        {
+          "kernel": "6.12.88+deb13-amd64",
+          "cpu": "test fixture"
+        }
+      ],
+      "provenance": [
+        {
+          "key": "dDirPriorMs",
+          "class": "declared-limit",
+          "data": "initial value",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "derivation",
+          "class": "derivation",
+          "data": "pinned pjmedia parameters and w0CausalMs.hi",
+          "statistic": "sum",
+          "margin": "none"
+        },
+        {
+          "key": "detection.cell",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "midpoint of the two distributions",
+          "margin": "10 dB each side"
+        },
+        {
+          "key": "detection.subwindow",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "midpoint of the two distributions",
+          "margin": "10 dB each side"
+        },
+        {
+          "key": "p",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "worst clean call",
+          "margin": "2 percentage points"
+        },
+        {
+          "key": "q",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "worst negative window",
+          "margin": "2 percentage points"
+        },
+        {
+          "key": "dDirMs",
+          "class": "acceptance-limit",
+          "data": "test fixture",
+          "statistic": "maximum per direction",
+          "margin": "x1.5 plus 0.125 ms"
+        },
+        {
+          "key": "w0CausalMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "extremes",
+          "margin": "half the width each side plus 1 ms"
+        },
+        {
+          "key": "recordingLengthMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "extremes",
+          "margin": "half the width each side plus 0.125 ms"
+        },
+        {
+          "key": "bracketWidthTolMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum",
+          "margin": "x1.5 plus 0.125 ms"
+        },
+        {
+          "key": "anchorGapMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum per variant",
+          "margin": "5 ms"
+        },
+        {
+          "key": "preCutTolMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum per variant",
+          "margin": "x1.5 plus 0.125 ms"
+        },
+        {
+          "key": "sendErrorTolMs",
+          "class": "sample-tolerance",
+          "data": "test fixture",
+          "statistic": "maximum",
+          "margin": "x1.5 plus 1 ms"
+        },
+        {
+          "key": "epsilonRelMs",
+          "class": "declared-limit",
+          "data": "initial value",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "r",
+          "class": "environment-assumption",
+          "data": "rule",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "chrony",
+          "class": "declared-limit",
+          "data": "initial value",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "stealThreshold",
+          "class": "declared-limit",
+          "data": "initial value",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "clockAssumptions",
+          "class": "environment-assumption",
+          "data": "rule",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "kernel",
+          "class": "precondition",
+          "data": "lab build record",
+          "statistic": "none",
+          "margin": "none"
+        }
+      ],
+      "epsilonRelMs": 20,
+      "r": 0.25,
+      "chrony": {
+        "refID": "0A4E0001",
+        "leap": "Normal",
+        "maxSkewPpm": 2,
+        "maxSystemTimeS": 0.001,
+        "intervalS": 10,
+        "maxWaitS": 900
+      },
+      "stealThreshold": 0.1,
+      "clockAssumptions": [
+        "fixture assumption one",
+        "fixture assumption two"
+      ],
+      "kernel": {
+        "expectedTainted": 0,
+        "expectedRelease": {
+          "lab-host": "6.12.88+deb13-amd64"
+        }
+      }
+    }
+  ],
+  "provenance": [
+    {
+      "key": "counts.n",
+      "class": "observation-requirement",
+      "data": "rule",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "counts.k",
+      "class": "observation-requirement",
+      "data": "rule",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "counts.minCells",
+      "class": "observation-requirement",
+      "data": "rule",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "coverage.cMin",
+      "class": "observation-requirement",
+      "data": "owner decision",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "coverage.gMaxMs",
+      "class": "declared-limit",
+      "data": "owner decision",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "coverage.preInjectionSpanCells",
+      "class": "declared-limit",
+      "data": "counts.n over coverage.cMin, rounded up",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "limits.injectionWidthMs",
+      "class": "declared-limit",
+      "data": "initial value",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "limits.anchorPriorMs",
+      "class": "declared-limit",
+      "data": "initial value",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "pjmedia",
+      "class": "derivation",
+      "data": "pjproject 1ddb4e0f",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "assumptions",
+      "class": "environment-assumption",
+      "data": "rule",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "method2.correlation",
+      "class": "sample-tolerance",
+      "data": "test fixture",
+      "statistic": "midpoint",
+      "margin": "none"
+    },
+    {
+      "key": "method2.secondPeakGap",
+      "class": "sample-tolerance",
+      "data": "test fixture",
+      "statistic": "half the smallest gap",
+      "margin": "none"
+    },
+    {
+      "key": "method2.residualTol",
+      "class": "sample-tolerance",
+      "data": "test fixture",
+      "statistic": "maximum",
+      "margin": "x1.5"
+    }
+  ]
+}
