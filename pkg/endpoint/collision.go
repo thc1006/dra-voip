@@ -41,6 +41,14 @@ type HostListener struct {
 	Port                  uint16
 }
 
+// NodeReadyzPort is the TCP port of dra-voip-node's /readyz on 127.0.0.1.
+const NodeReadyzPort = 9440
+
+// NodeHostListeners returns the listeners every node has outside blocks.
+func NodeHostListeners(node string) []HostListener {
+	return []HostListener{{Node: node, Name: "dra-voip-node /readyz", Transport: "TCP", BindIP: loopback, Port: NodeReadyzPort}}
+}
+
 // Collision says that Field of the block Subject overlaps Other.
 type Collision struct {
 	Rule                  Rule
