@@ -21,8 +21,10 @@
 # probe sends a probe every 2 ms for 20 s and then gets SIGTERM, and
 # TestContainerProbes checks its record: both ends read one kernel's clock,
 # so theta is 0. Needs podman and localhost/dra-voip/nft-helper:0.1, so make
-# verify does not run it; run make test-clockprobe by hand after each change
-# to hack/lab/clockprobe.
+# verify does not run it. CI runs make test-clockprobe in its images job
+# whenever it builds nft-helper, which a change to hack/lab/clockprobe,
+# test/media/clock, images/nft-helper, the Makefile, go.mod or go.sum brings
+# about.
 
 set -o errexit -o nounset -o pipefail
 

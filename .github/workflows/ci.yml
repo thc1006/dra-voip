@@ -71,6 +71,9 @@ jobs:
                   ;;
                 # The images job runs it on the pjsua image.
                 hack/test-pjsua-wrapper.sh) name=pjsua ;;
+                # The images job runs make test-clockprobe in nft-helper. The
+                # Makefile builds the probes, and go.mod sets the Go of its test.
+                hack/lab/clockprobe/* | test/media/clock/* | Makefile | go.mod | go.sum) name=nft-helper ;;
                 images/* | hack/build-images.sh | hack/build-inputs_test.sh) images=true all_images=true ;;
               esac
               if [[ -n $name ]]; then
@@ -345,8 +348,9 @@ jobs:
       - run: go test -tags g0a -skip '^TestM01Smoke$' ./test/media/g0a/
 
   # Builds and smoke-tests the changed images, and runs the pjsua wrapper test
-  # when pjsua is one of them. Nothing is pushed or cached; only the text
-  # records of the builds are uploaded, never an image.
+  # when pjsua is one of them and the clock probe test when nft-helper is.
+  # Nothing is pushed or cached; only the text records of the builds are
+  # uploaded, never an image.
   images:
     needs: changes
     if: needs.changes.outputs.images == 'true'
@@ -358,6 +362,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # For the go test in make test-clockprobe.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Build images
         env:
           IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
@@ -373,6 +382,16 @@ jobs:
           case " $IMAGE_NAMES " in
             *" all "* | *" pjsua "*) hack/test-pjsua-wrapper.sh ;;
             *) echo "pjsua was not built" ;;
+          esac
+      # Runs resp and probe in two nft-helper containers for 20 s and checks
+      # the record with TestContainerProbes.
+      - name: Test the clock probes
+        env:
+          IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
+        run: |
+          case " $IMAGE_NAMES " in
+            *" all "* | *" nft-helper "*) make test-clockprobe ;;
+            *) echo "nft-helper was not built" ;;
           esac
       # Build inputs and image IDs, and the logs of the passing builds.
       # Also after a failed step, so the records of the images that passed stay.
