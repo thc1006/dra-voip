@@ -44,6 +44,7 @@ import (
 )
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
+       g0run analyze -out DIR
        g0run ng-sizes -dir DIR
 
 m01 calls ua-b from ua-a through relay-1 for the duration, in whole seconds
@@ -55,6 +56,11 @@ MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH. Exit
 status: 0 when every check is ok, 1 when the run or a check failed or
 run.json could not be written, 2 for a usage error.
+
+analyze runs the smoke checks of m01 but the run itself again on run
+directory DIR, which m01 left, and writes them to stdout. It starts nothing
+and changes nothing in DIR. Exit status: 0 when every check is ok, 1 when a
+check failed or the directory has no call.json, 2 for a usage error.
 
 ng-sizes reads the capture of the finished G0a run in DIR and writes each NG
 request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
@@ -68,6 +74,9 @@ var runM01, analyze, evidence = g0a.RunM01, g0a.Analyze, g0a.Evidence
 func Run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "ng-sizes" {
 		return ngSizes(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "analyze" {
+		return analyzeDir(args[1:], stdout, stderr)
 	}
 	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
 	t := topology.G0a()
@@ -140,6 +149,39 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// analyzeDir is g0run analyze.
+func analyzeDir(args []string, stdout, stderr io.Writer) int {
+	f := flag.NewFlagSet("analyze", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	dir := f.String("out", "", "")
+	err := f.Parse(args)
+	switch {
+	case err != nil:
+	case *dir == "":
+		err = errors.New("no -out")
+	case f.NArg() > 0:
+		err = fmt.Errorf("unexpected %q", f.Args())
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run: %v\n%s\n", err, usage)
+		return 2
+	}
+	c, err := g0a.ReadCall(*dir)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
+		return 1
+	}
+	checks := analyze(*dir, topology.G0a(), c)
+	if err := g0a.WriteReport(stdout, checks); err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
+		return 1
+	}
+	if slices.ContainsFunc(checks, func(c g0a.Check) bool { return c.Err != nil }) {
+		return 1
+	}
+	return 0
+}
+
 func ngSizes(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("ng-sizes", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -177,7 +219,7 @@ type m01Opts struct {
 func parse(args []string, t topology.Topology) (m01Opts, error) {
 	o := m01Opts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b"}}
 	if len(args) == 0 || args[0] != "m01" {
-		return o, errors.New("no m01 or ng-sizes")
+		return o, errors.New("no m01, analyze or ng-sizes")
 	}
 	f := flag.NewFlagSet("m01", flag.ContinueOnError)
 	f.SetOutput(io.Discard)

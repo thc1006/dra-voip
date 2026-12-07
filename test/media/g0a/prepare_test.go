@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -99,6 +100,28 @@ func wantTone(t *testing.T, dir, ua string, own, other float64) []int16 {
 		t.Errorf("%s: %v Hz at %g, %v Hz at %g", ua, own, o, other, x)
 	}
 	return s
+}
+
+func TestCallFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	c := Call{"ua-b", "ua-a", 7 * time.Second}
+	if err := Prepare(dir, "r1", topology.G0a(), c, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadCall(dir); err != nil || got != c {
+		t.Errorf("ReadCall = %+v, %v; want %+v", got, err, c)
+	}
+	for _, bad := range []string{`{"caller": "ua-a", "callee": "ua-b", "duration": "forever"}`, `{"caller": "ua-a"}`, `{"caller": "ua-a", "callee": "ua-b", "duration": "20s", "x": 1}`} {
+		if err := os.WriteFile(filepath.Join(dir, CallFile), []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadCall(dir); err == nil {
+			t.Errorf("ReadCall took %s", bad)
+		}
+	}
+	if _, err := ReadCall(t.TempDir()); err == nil || !strings.Contains(err.Error(), CallFile) {
+		t.Errorf("ReadCall without %s: %v", CallFile, err)
+	}
 }
 
 func TestPrepareToneByUA(t *testing.T) {

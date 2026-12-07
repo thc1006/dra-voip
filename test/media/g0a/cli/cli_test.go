@@ -17,6 +17,7 @@ limitations under the License.
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -427,5 +428,58 @@ func TestMemoryFloor(t *testing.T) {
 	}
 	if _, err := os.Stat(called); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("podman was called: %v", err)
+	}
+}
+
+func TestAnalyzeOffline(t *testing.T) {
+	// A run that got as far as Prepare, then failed: the real Analyze runs.
+	fakeRunErr(t, g0a.Session{}, errors.New("start dravoip-g0a-relay-1: exit status 125"), nil, nil)
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c g0a.Call) (g0a.Session, error) {
+		if err := g0a.Prepare(dir, runID, topology.G0a(), c, 0); err != nil {
+			return g0a.Session{}, err
+		}
+		return g0a.Session{}, errors.New("start dravoip-g0a-relay-1: exit status 125")
+	}
+	analyze = g0a.Analyze
+	out := filepath.Join(t.TempDir(), "run")
+	if code, _, stderr := run2("m01", "-out", out, "-duration", "7s"); code != 1 {
+		t.Fatalf("m01 exit %d, stderr %q", code, stderr)
+	}
+	smoke, err := os.ReadFile(filepath.Join(out, "smoke.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, want, _ := strings.Cut(string(smoke), "\n")
+	code, first, stderr := run2("analyze", "-out", out)
+	_, second, _ := run2("analyze", "-out", out)
+	if code != 1 || first != want || second != first {
+		t.Errorf("analyze exit %d, stderr %q, stdout\n%s\nthen\n%s\nwant smoke.txt without its run line\n%s", code, stderr, first, second, want)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "smoke.txt")); !bytes.Equal(b, smoke) {
+		t.Error("analyze changed smoke.txt")
+	}
+
+	// A recording deleted: its check fails and says which file.
+	if err := os.WriteFile(filepath.Join(out, "ua-b/out/rec.wav"), []byte("RIFF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(out, "ua-b/out/rec.wav")); err != nil {
+		t.Fatal(err)
+	}
+	_, report, _ := run2("analyze", "-out", out)
+	if !strings.Contains(report, "failed ua-b recording: ") || !strings.Contains(report, "ua-b/out/rec.wav") {
+		t.Errorf("report\n%s\nlacks the missing recording", report)
+	}
+
+	if err := os.Remove(filepath.Join(out, g0a.CallFile)); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run2("analyze", "-out", out); code != 1 || !strings.Contains(stderr, g0a.CallFile) {
+		t.Errorf("analyze without %s: exit %d, stderr %q", g0a.CallFile, code, stderr)
+	}
+	for _, args := range [][]string{{"analyze"}, {"analyze", "-out", out, "extra"}, {"analyze", "-dir", out}} {
+		if code, _, stderr := run2(args...); code != 2 || !strings.Contains(stderr, "usage:") {
+			t.Errorf("g0run %q: exit %d, stderr %q", args, code, stderr)
+		}
 	}
 }

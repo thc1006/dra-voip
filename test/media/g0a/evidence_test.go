@@ -52,6 +52,7 @@ func evidenceRunDir(t *testing.T) string {
 		"logs/kamailio-check.log": "config file ok\n", "logs/dravoip-g0a-relay-1.log": "Startup complete\n",
 		promiscFile: "2025-12-04T00:00:00Z on\n",
 		RunIDFile:   "20251203T235959Z-abcd\n",
+		CallFile:    `{"caller":"ua-a","callee":"ua-b","duration":"20s"}` + "\n",
 	} {
 		writeFile(t, dir, name, s)
 	}
@@ -110,11 +111,11 @@ func TestEvidenceFiles(t *testing.T) {
 		"kamailio-cfg": "kamailio/g0.cfg", "kamailio-sets": "kamailio/g0-sets.cfg",
 		"kamailio-check-log": "logs/kamailio-check.log", "dravoip-g0a-relay-1-log": "logs/dravoip-g0a-relay-1.log",
 		"dravoip-g0a-kamailio-log": "logs/dravoip-g0a-kamailio.log", "bridge-promisc": promiscFile,
-		"bridge-link-stats-before": linkStatsFiles[0], "bridge-link-stats-after": linkStatsFiles[1],
+		"bridge-link-stats-before": linkStatsFiles[0], "bridge-link-stats-after": linkStatsFiles[1], "call-params": CallFile,
 	}
 	kinds := map[string]runjson.FileKind{"wav": "wav", "log": "pjsua-log", "stdout": "pjsua-stdout", "poll": "wav-poll",
 		"tone": "tone", "pcap": "pcap", "stderr": "tcpdump-stderr", "cfg": "kamailio-cfg", "sets": "kamailio-cfg",
-		"promisc": "promisc", "before": "link-stats", "after": "link-stats"}
+		"promisc": "promisc", "before": "link-stats", "after": "link-stats", "params": "call-params"}
 	if len(r.Files) != len(want) {
 		t.Errorf("%d files, want %d: %+v", len(r.Files), len(want), r.Files)
 	}
