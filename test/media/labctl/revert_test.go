@@ -17,10 +17,15 @@ limitations under the License.
 package labctl
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 func TestNeedsRevertLifecycle(t *testing.T) {
@@ -64,5 +69,180 @@ func TestNeedsRevertLifecycle(t *testing.T) {
 	}
 	if _, err := ReadNeedsRevert(dir, testBuild); err == nil {
 		t.Error("a broken mark read as none; the caller must take it as a revert to do")
+	}
+}
+
+// baseLab is a running lab of testBuild with its base snapshot complete
+// and a needs-revert mark.
+func baseLab(t *testing.T) (*snapHost, Env) {
+	h, e := runningLab(t)
+	h.snap(testGen)
+	p := &SnapshotProgress{Schema: 1, BuildID: testBuild, Name: lab.SnapshotName, Op: OpCreate, Generation: testGen, State: ProgressComplete}
+	for _, vm := range shutdownOrder(e.Lab) {
+		p.VMs = append(p.VMs, VMStep{vm, VMDone})
+	}
+	if err := writeProgress(e.StateDir, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkNeedsRevert(e.StateDir, testBuild, NeedsRevert{Schema: 1, RunID: "run-1", Reason: "run-in-progress"}); err != nil {
+		t.Fatal(err)
+	}
+	return h, e
+}
+
+func revertKey(d string) string { return virshKey("snapshot-revert", d, lab.SnapshotName) }
+
+func TestRevertOrder(t *testing.T) {
+	h, e := baseLab(t)
+	h.before[virshKey("shutdown", "dravoip-lab-ua-2")] = func() {
+		if p, _ := readProgress(e.StateDir, testBuild, OpRevert); p == nil || p.State != ProgressInProgress {
+			t.Errorf("progress before the first shutdown: %+v", p)
+		}
+	}
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.virshCalls("snapshot-revert"); !slices.Equal(got, labDownOrder) {
+		t.Errorf("reverted %q", got)
+	}
+	first := progress(t, e, OpRevert)
+	if first.State != ProgressComplete || first.Generation != testGen {
+		t.Errorf("progress %+v", first)
+	}
+	for n, d := range h.domains {
+		if d.state != "running" {
+			t.Errorf("%s is %s", n, d.state)
+		}
+	}
+	if n, err := ReadNeedsRevert(e.StateDir, testBuild); n != nil || err != nil {
+		t.Errorf("needs-revert %+v, %v after a clean revert", n, err)
+	}
+	_ = e.Sleep(t.Context(), time.Minute)
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if second := progress(t, e, OpRevert); !second.Started.After(first.Started) {
+		t.Errorf("second revert started %v, first %v", second.Started, first.Started)
+	}
+}
+
+func TestRevertNeedsBase(t *testing.T) {
+	h, e := runningLab(t)
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err == nil || len(h.changing()) != 0 {
+		t.Errorf("revert without a base: err %v, changed %q", err, h.changing())
+	}
+}
+
+func TestRevertFailsAtEachVM(t *testing.T) {
+	for i, d := range labDownOrder {
+		for _, lost := range []bool{false, true} {
+			h, e := baseLab(t)
+			if lost {
+				h.lost[revertKey(d)] = true
+			} else {
+				h.fail[revertKey(d)] = errors.New("no")
+			}
+			if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err == nil {
+				t.Fatalf("%s: Revert succeeded", d)
+			}
+			p := progress(t, e, OpRevert)
+			for j, s := range p.VMs {
+				if want := map[bool]string{true: VMDone, false: VMShutOff}[j < i]; s.Step != want {
+					t.Errorf("%s: %s is %s, want %s", d, s.VM, s.Step, want)
+				}
+			}
+			if s, _ := ReadSnapshotStatus(e.StateDir, testBuild); !s.InProgress || len(h.virshCalls("start")) != 0 {
+				t.Errorf("%s: status %+v, started %q", d, s, h.virshCalls("start"))
+			}
+			if n, _ := ReadNeedsRevert(e.StateDir, testBuild); n == nil {
+				t.Errorf("%s: needs-revert gone after a failed revert", d)
+			}
+			delete(h.fail, revertKey(d))
+			delete(h.lost, revertKey(d))
+			before := len(h.virshCalls("snapshot-revert"))
+			if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+				t.Fatalf("%s: rerun: %v", d, err)
+			}
+			if n := len(h.virshCalls("snapshot-revert")) - before; n != 5-i {
+				t.Errorf("%s: rerun reverted %d, want %d", d, n, 5-i)
+			}
+		}
+	}
+}
+
+func TestRevertStartsOnlySameGeneration(t *testing.T) {
+	h, e := baseLab(t)
+	h.before[revertKey("dravoip-lab-worker-b")] = func() { h.snaps["dravoip-lab-worker-b"][lab.SnapshotName].desc = testBuild + "/9" }
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err == nil || !strings.Contains(err.Error(), "dravoip-lab-worker-b") {
+		t.Errorf("err = %v", err)
+	}
+	if p := progress(t, e, OpRevert); p.State != ProgressInProgress || len(h.virshCalls("start")) != 0 {
+		t.Errorf("progress %+v, started %q", p, h.virshCalls("start"))
+	}
+}
+
+func TestRevertResumeAfterPartialStart(t *testing.T) {
+	h, e := baseLab(t)
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	h.fail[virshKey("start", "dravoip-lab-worker-a")] = errors.New("no")
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err == nil {
+		t.Fatal("Revert succeeded with a failed start")
+	}
+	p := progress(t, e, OpRevert)
+	if s, _ := ReadSnapshotStatus(e.StateDir, testBuild); !s.InProgress {
+		t.Error("the complete revert before hides this one")
+	}
+	// worker-a is recorded before its start, which may have taken effect.
+	if p.State != ProgressInProgress || p.VMs[4].VM != "cp" || p.VMs[4].Step != VMStarted || p.VMs[3].Step != VMStarted || p.VMs[2].Step != VMDone {
+		t.Fatalf("progress %+v", p)
+	}
+	delete(h.fail, virshKey("start", "dravoip-lab-worker-a"))
+	before := len(h.virshCalls("snapshot-revert"))
+	_ = e.Sleep(t.Context(), time.Hour)
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.virshCalls("snapshot-revert")[before:]; !slices.Equal(got, []string{"dravoip-lab-worker-a", "dravoip-lab-cp"}) {
+		t.Errorf("rerun reverted %q, want only the started worker-a and cp", got)
+	}
+	if q := progress(t, e, OpRevert); q.State != ProgressComplete || !q.Started.Equal(p.Started) {
+		t.Errorf("rerun progress %+v, started %v want %v", q, q.Started, p.Started)
+	}
+}
+
+func TestRevertRedoesVMStartedOutside(t *testing.T) {
+	h, e := baseLab(t)
+	h.fail[revertKey("dravoip-lab-worker-a")] = errors.New("no")
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err == nil {
+		t.Fatal("Revert succeeded")
+	}
+	delete(h.fail, revertKey("dravoip-lab-worker-a"))
+	h.domains["dravoip-lab-ua-1"].state = "running" // done, then started by hand
+	before := len(h.virshCalls("snapshot-revert"))
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.virshCalls("snapshot-revert")[before:]; !slices.Equal(got, []string{"dravoip-lab-ua-1", "dravoip-lab-worker-a", "dravoip-lab-cp"}) {
+		t.Errorf("rerun reverted %q", got)
+	}
+}
+
+func TestRevertLeavesGatesToRun(t *testing.T) {
+	_, e := baseLab(t)
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	ents, err := os.ReadDir(buildDir(e.StateDir, testBuild))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, d := range ents {
+		names = append(names, d.Name())
+	}
+	if want := []string{"host", "resources.json", "revert.json", "snapshot.json", "state.json"}; !slices.Equal(names, want) {
+		t.Errorf("build files %q, want %q: a revert marks nothing checked", names, want)
 	}
 }

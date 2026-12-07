@@ -17,13 +17,18 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // NeedsRevert is builds/<buildID>/needs-revert: a run that changed the
@@ -89,6 +94,107 @@ func removeNeedsRevert(stateDir, buildID string) error {
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
+	}
+	return err
+}
+
+// Revert brings every lab VM of build buildID back to the base snapshot:
+// it shuts them down one at a time, reverts each to the base, and only
+// when all five are off on its generation starts the lab and removes any
+// needs-revert mark. A rerun takes up from revert.json: a VM reverted and
+// not started since is not reverted again, while one that was started
+// has a changed disk and is shut down and reverted again. Started is new
+// for each revert begun from scratch, and kept when one is taken up.
+// Nothing marks the lab checked: the run gates still run.
+func Revert(ctx context.Context, e Env, buildID, name string) error {
+	if name != lab.SnapshotName {
+		return fmt.Errorf("snapshot %q is not %s", name, lab.SnapshotName)
+	}
+	base, err := readProgress(e.StateDir, buildID, OpCreate)
+	if err != nil {
+		return err
+	}
+	if base == nil || base.State != ProgressComplete {
+		return fmt.Errorf("lab build %s has no complete base snapshot", buildID)
+	}
+	p, err := readProgress(e.StateDir, buildID, OpRevert)
+	if err != nil {
+		return err
+	}
+	if p == nil || p.State == ProgressComplete {
+		p = &SnapshotProgress{Schema: schema, BuildID: buildID, Name: name, Op: OpRevert, Generation: base.Generation, State: ProgressInProgress, Started: e.Now().UTC()}
+		for _, vm := range shutdownOrder(e.Lab) {
+			p.VMs = append(p.VMs, VMStep{vm, VMPending})
+		}
+	}
+	if p.Generation != base.Generation {
+		return fmt.Errorf("revert.json is of generation %s, the base of %s", p.Generation, base.Generation)
+	}
+	if err := snapshotPreflight(ctx, e, buildID, p.Generation, baseSame); err != nil {
+		return err
+	}
+	if err := p.save(e); err != nil {
+		return err
+	}
+	for i, s := range p.VMs {
+		// A VM booted since its revert, by StartAll or anyone, has a
+		// changed disk.
+		if s.Step == VMDone {
+			out, err := e.virsh(ctx, "domstate", lab.DomainName(s.VM))
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(string(out)) != "shut off" {
+				s.Step = VMStarted
+			}
+		}
+		if s.Step == VMStarted {
+			p.VMs[i].Step = VMPending
+		}
+		if err := shutdown(ctx, e, p, i, "before-revert/"+p.Started.Format("20060102T150405Z")); err != nil {
+			return err
+		}
+	}
+	for i, s := range p.VMs {
+		if s.Step == VMDone {
+			continue
+		}
+		if err := revertVM(ctx, e, s.VM, p.Generation); err != nil {
+			return err
+		}
+		p.VMs[i].Step = VMDone
+		if err := p.save(e); err != nil {
+			return err
+		}
+	}
+	err = startAll(ctx, e, func(vm string) error {
+		p.VMs[slices.IndexFunc(p.VMs, func(s VMStep) bool { return s.VM == vm })].Step = VMStarted
+		return p.save(e)
+	})
+	if err != nil {
+		return err
+	}
+	p.State = ProgressComplete
+	if err := p.save(e); err != nil {
+		return err
+	}
+	return removeNeedsRevert(e.StateDir, buildID)
+}
+
+// revertVM reverts vm to the base snapshot and reads back that it is shut
+// off on it, of generation gen.
+func revertVM(ctx context.Context, e Env, vm, gen string) error {
+	d := lab.DomainName(vm)
+	if _, err := e.virsh(ctx, "snapshot-revert", d, lab.SnapshotName); err != nil {
+		return err
+	}
+	state, err := e.virsh(ctx, "domstate", d)
+	var snap *snapshotXML
+	if err == nil {
+		snap, err = e.baseSnapshot(ctx, d)
+	}
+	if err == nil && (strings.TrimSpace(string(state)) != "shut off" || snap == nil || snap.Description != gen) {
+		err = fmt.Errorf("%s is %q after the revert, not shut off on %s of generation %s", d, strings.TrimSpace(string(state)), lab.SnapshotName, gen)
 	}
 	return err
 }

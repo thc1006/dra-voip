@@ -197,7 +197,8 @@ func (h *snapHost) bootable() {
 			h.run[v.Name+" sudo -n crictl info"] = criInfo
 		}
 	}
-	h.run["cp "+getNodes] = nodesJSON("True", time.Date(2026, 12, 7, 2, 0, 30, 0, time.UTC))
+	// Later than any fake clock of a test: a fresh heartbeat.
+	h.run["cp "+getNodes] = nodesJSON("True", time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC))
 }
 
 func TestStartAll(t *testing.T) {
