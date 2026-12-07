@@ -44,6 +44,8 @@ type Runtime struct {
 	Cmd  func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 	// Host runs args[0] on the host, as the reads of a docker bridge need.
 	Host func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
+	// Attach makes the command of RunAttached; nil runs Name.
+	Attach func(ctx context.Context, args ...string) *exec.Cmd
 }
 
 // ExitError is a container command that exited non-zero.
@@ -53,7 +55,10 @@ type ExitError struct {
 }
 
 func (e *ExitError) Error() string {
-	return fmt.Sprintf("exit status %d: %s", e.Code, strings.TrimSpace(e.Stderr))
+	if s := strings.TrimSpace(e.Stderr); s != "" {
+		return fmt.Sprintf("exit status %d: %s", e.Code, s)
+	}
+	return fmt.Sprintf("exit status %d", e.Code)
 }
 
 // WaitDelay bounds how long a command killed by its context may keep its
@@ -133,11 +138,13 @@ type Spec struct {
 	Name, Image string
 	Labels      map[string]string
 	Network     string // empty for none
+	NetnsOf     string // a container whose network namespace to join
 	IP          netip.Addr
 	KeepID      bool // map the host user to uid and gid 10001
 	Tmpfs       []string
 	Mounts      []Mount
 	Workdir     string
+	CapAdd      []string
 	Args        []string
 }
 
@@ -157,11 +164,11 @@ func (r *Runtime) RunOnce(ctx context.Context, s Spec) ([]byte, error) {
 // does. Unlike with --rm, a container whose podman client was killed stays
 // after a stop, with its log.
 func (r *Runtime) Run(ctx context.Context, s Spec) ([]byte, error) {
-	return r.runSpec(ctx, s, "")
+	return r.runSpec(ctx, s)
 }
 
-func (r *Runtime) runSpec(ctx context.Context, s Spec, mode string) ([]byte, error) {
-	args, err := runArgs(s, mode, r.Name == "docker")
+func (r *Runtime) runSpec(ctx context.Context, s Spec, modes ...string) ([]byte, error) {
+	args, err := runArgs(s, r.Name == "docker", modes...)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +204,12 @@ func checkSpec(s Spec) error {
 	if s.Network != "" && !strings.HasPrefix(s.Network, Prefix) {
 		return fmt.Errorf("%s: network %q does not start with %s", s.Name, s.Network, Prefix)
 	}
+	if s.NetnsOf != "" && (s.Network != "" || checkName(s.NetnsOf) != nil) {
+		return fmt.Errorf("%s: cannot join %q's network namespace on network %q", s.Name, s.NetnsOf, s.Network)
+	}
+	if slices.Contains(s.CapAdd, "") {
+		return fmt.Errorf("%s: empty capability", s.Name)
+	}
 	paths := []string{s.Workdir}
 	for _, m := range s.Mounts {
 		paths = append(paths, m.Host, m.Container)
@@ -209,22 +222,26 @@ func checkSpec(s Spec) error {
 	return nil
 }
 
-func runArgs(s Spec, mode string, docker bool) ([]string, error) {
+func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	if err := checkSpec(s); err != nil {
 		return nil, err
 	}
-	args := []string{"run"}
-	if mode != "" {
-		args = append(args, mode)
-	}
+	args := append([]string{"run"}, modes...)
 	args = append(args, "--pull=never", "--name", s.Name)
 	for _, k := range slices.Sorted(maps.Keys(s.Labels)) {
 		args = append(args, "--label", k+"="+s.Labels[k])
 	}
 	args = append(args, "--memory=16g", "--memory-swap=16g")
-	args = append(args, "--network", cmp.Or(s.Network, "none"))
+	network := cmp.Or(s.Network, "none")
+	if s.NetnsOf != "" {
+		network = "container:" + s.NetnsOf
+	}
+	args = append(args, "--network", network)
 	if s.Network != "" && s.IP.IsValid() {
 		args = append(args, "--ip", s.IP.String())
+	}
+	for _, c := range s.CapAdd {
+		args = append(args, "--cap-add", c)
 	}
 	// docker has no keep-id: the image's user, 10001, runs as itself.
 	if s.KeepID && !docker {
