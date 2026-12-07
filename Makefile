@@ -25,12 +25,14 @@ GOLANGCI_LINT_FLAGS ?=
 
 # Build tags whose files must be vetted and linted too. Keep in sync with
 # run.build-tags in .golangci.yml.
-GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe
+GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe,dravoip_faults
 
 .PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors clockprobe test-clockprobe
 
+# The second run tests the fault points of the dravoip_faults build.
 test:
 	$(GO) test -race ./...
+	$(GO) test -race -tags dravoip_faults ./internal/...
 
 # The M01 call on rootless podman, with the images of hack/build-images.sh.
 # -count=1 because go test cannot see that the images changed. It needs
@@ -42,8 +44,12 @@ SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
 smoke-g0a:
 	DRAVOIP_MIN_AVAILABLE_GIB=$(SMOKE_MIN_AVAILABLE_GIB) $(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
 
+# --build-tags only adds tags, so a config without dravoip_faults lints
+# the files behind !dravoip_faults.
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
+	mkdir -p _output && sed '/- dravoip_faults$$/d' .golangci.yml >_output/golangci-untagged.yml
+	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run -c _output/golangci-untagged.yml $(GOLANGCI_LINT_FLAGS) ./internal/...
 
 verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors
 
