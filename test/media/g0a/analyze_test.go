@@ -318,3 +318,24 @@ func TestAnalyzeToneByUA(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyzePortBlockTone(t *testing.T) {
+	// ua-b recorded ua-a's tone up to the block 8 s in, then silence.
+	dir := goodRunDir(t, plainReply)
+	s := append(tone.Sine(tone.Frequencies[0], ToneAmplitude, 0, 8000, 8*8000), make([]int16, 12*8000)...)
+	if err := wav.Write(filepath.Join(dir, "ua-b/out/rec.wav"), 8000, s); err != nil {
+		t.Fatal(err)
+	}
+	writePoll(t, filepath.Join(dir, "ua-b/out"))
+	wantOnly(t, failed(analyze(dir)), "ua-b tone")
+	checks := AnalyzePortBlock(dir, topology.G0a(), m01)
+	if f := failed(checks); len(checks) != analyzeChecks || len(f) > 0 {
+		t.Errorf("%d checks, want %d; failed: %v", len(checks), analyzeChecks, f)
+	}
+	// Silence before the block still fails.
+	if err := wav.Write(filepath.Join(dir, "ua-b/out/rec.wav"), 8000, make([]int16, 20*8000)); err != nil {
+		t.Fatal(err)
+	}
+	writePoll(t, filepath.Join(dir, "ua-b/out"))
+	wantOnly(t, failed(AnalyzePortBlock(dir, topology.G0a(), m01)), "ua-b tone")
+}

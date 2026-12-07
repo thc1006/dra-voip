@@ -87,7 +87,8 @@ func TestPortblockEvidence(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "run")
 	code, stdout, stderr := run2("portblock", "-out", out, "-nftclock", "nftclock")
-	if code != 0 || !strings.Contains(stdout, "inject block") || !strings.Contains(stdout, "1 injections") {
+	if code != 0 || !strings.Contains(stdout, "inject block") || !strings.Contains(stdout, "1 injections") ||
+		!strings.Contains(stdout, "port block analysis") {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want 0 and the block's check", code, stdout, stderr)
 	}
 	if pcap != filepath.Join(out, "capture/bridge.pcap") {
