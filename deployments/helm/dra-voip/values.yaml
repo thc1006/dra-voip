@@ -6,6 +6,7 @@ witness:
 # Images by digest, NAME@sha256:<64 hex>. Required.
 images:
   node: ""
+  controller: ""
 
 # dra-voip-node, one per node.
 node:
@@ -17,4 +18,14 @@ node:
       memory: 64Mi
     limits:
       cpu: "1"
+      memory: 256Mi
+
+# voip-controller, a single replica.
+controller:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
       memory: 256Mi

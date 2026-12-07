@@ -100,10 +100,59 @@ func TestDaemonSet(t *testing.T) {
 	}
 }
 
+func TestControllerDeployment(t *testing.T) {
+	var d appsv1.Deployment
+	if ns := get(t, mustRender(t, "--set", "witness.source=none"), "Deployment", "voip-controller", &d); ns != namespace {
+		t.Errorf("Deployment in %q, want %s", ns, namespace)
+	}
+	// One controller at a time: Recreate stops the old Pod first.
+	if d.Spec.Replicas == nil || *d.Spec.Replicas != 1 || d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Errorf("replicas %v, strategy %+v, want 1 and Recreate", d.Spec.Replicas, d.Spec.Strategy)
+	}
+	p := d.Spec.Template.Spec
+	if p.ServiceAccountName != "voip-controller" || p.HostNetwork || p.HostPID || len(p.Volumes) != 0 {
+		t.Errorf("serviceAccountName %q, hostNetwork %v, hostPID %v, volumes %v, want voip-controller and none of the others",
+			p.ServiceAccountName, p.HostNetwork, p.HostPID, p.Volumes)
+	}
+	if len(p.Containers) != 1 || len(p.InitContainers) != 0 {
+		t.Fatalf("%d containers and %d init containers, want one container", len(p.Containers), len(p.InitContainers))
+	}
+	c := p.Containers[0]
+	if c.Image != controllerImage || !slices.Equal(c.Args, []string{"--witness-source=none"}) {
+		t.Errorf("image %s, args %q, want %s, [--witness-source=none]", c.Image, c.Args, controllerImage)
+	}
+	env := map[string]string{}
+	for _, e := range c.Env {
+		if e.ValueFrom != nil && e.ValueFrom.FieldRef != nil && e.Value == "" {
+			env[e.Name] = e.ValueFrom.FieldRef.FieldPath
+		}
+	}
+	if want := map[string]string{"POD_NAME": "metadata.name", "POD_NAMESPACE": "metadata.namespace"}; len(c.Env) != 2 || !maps.Equal(env, want) {
+		t.Errorf("env %+v, want POD_NAME and POD_NAMESPACE from the downward API", c.Env)
+	}
+	// runAsUser is explicit and not the relays' 10001 in dra-voip-system.
+	s := c.SecurityContext
+	if s == nil || s.RunAsUser == nil || *s.RunAsUser == 0 || *s.RunAsUser == 10001 || s.RunAsNonRoot == nil || !*s.RunAsNonRoot ||
+		(s.Privileged != nil && *s.Privileged) || s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation ||
+		s.ReadOnlyRootFilesystem == nil || !*s.ReadOnlyRootFilesystem || s.Capabilities == nil ||
+		!slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(s.Capabilities.Add) != 0 {
+		t.Errorf("securityContext %+v, want a non-root user other than 10001, no privileges, read-only root", s)
+	}
+	r := c.Resources
+	if r.Requests.Cpu().IsZero() || r.Requests.Memory().IsZero() || r.Limits.Cpu().IsZero() || r.Limits.Memory().IsZero() {
+		t.Errorf("resources %+v, want CPU and memory requests and limits", r)
+	}
+}
+
 func TestWitnessSourceDefault(t *testing.T) {
+	objs := mustRender(t)
 	var ds appsv1.DaemonSet
-	get(t, mustRender(t), "DaemonSet", "dra-voip-node", &ds)
-	if args := ds.Spec.Template.Spec.Containers[0].Args; !slices.Equal(args, []string{"--witness-source=kamailio"}) {
-		t.Errorf("dra-voip-node args %q, want [--witness-source=kamailio]", args)
+	var d appsv1.Deployment
+	get(t, objs, "DaemonSet", "dra-voip-node", &ds)
+	get(t, objs, "Deployment", "voip-controller", &d)
+	for _, args := range [][]string{ds.Spec.Template.Spec.Containers[0].Args, d.Spec.Template.Spec.Containers[0].Args} {
+		if !slices.Equal(args, []string{"--witness-source=kamailio"}) {
+			t.Errorf("args %q, want [--witness-source=kamailio]", args)
+		}
 	}
 }

@@ -35,8 +35,9 @@ import (
 )
 
 const (
-	namespace = "dra-voip-system"
-	nodeImage = "localhost/dra-voip/dra-voip-node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	namespace       = "dra-voip-system"
+	nodeImage       = "localhost/dra-voip/dra-voip-node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	controllerImage = "localhost/dra-voip/voip-controller@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 )
 
 // object is one rendered object and the helm binary that rendered it.
@@ -94,7 +95,7 @@ func renderWith(t *testing.T, version string, args ...string) ([]object, error) 
 	t.Helper()
 	helm := helmBin(t, version)
 	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3",
-		"--set", "images.node=" + nodeImage}, args...)
+		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), helm, args...)
 	cmd.Stderr = &stderr
