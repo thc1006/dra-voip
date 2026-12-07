@@ -51,31 +51,32 @@ func ruleFailed(errs field.ErrorList, msg string) bool {
 	return false
 }
 
-type ruleCase struct {
+type ruleCase[T any] struct {
 	name string
-	old  func(*EndpointOwnership) // nil: a create
-	obj  func(*EndpointOwnership)
+	old  func(*T) // nil: a create
+	obj  func(*T)
 	msg  string
 	fail bool
 }
 
-// runRules validates lab() changed by obj, as an update from lab() changed
-// by old when old is not nil, and checks whether the rule msg failed.
-func runRules(t *testing.T, cases []ruleCase) {
+// runRules validates base() changed by old and then obj, as an update from
+// base() changed by old when old is not nil, and checks whether the rule
+// with message msg failed.
+func runRules[T any](t *testing.T, file string, base func() T, cases []ruleCase[T]) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var old map[string]any
 			if c.old != nil {
-				o := lab()
+				o := base()
 				c.old(&o)
 				old = toMap(t, &o)
 			}
-			n := lab()
+			n := base()
 			if c.old != nil {
 				c.old(&n)
 			}
 			c.obj(&n)
-			if errs := validate(t, eoCRD, toMap(t, &n), old); ruleFailed(errs, c.msg) != c.fail {
+			if errs := validate(t, file, toMap(t, &n), old); ruleFailed(errs, c.msg) != c.fail {
 				t.Errorf("rule %q failed: want %v, got %v", c.msg, c.fail, errs)
 			}
 		})
@@ -99,7 +100,7 @@ func transfer(incarnation int64, ref string) Owner {
 
 func TestEORootRules(t *testing.T) {
 	none := func(*EndpointOwnership) {}
-	runRules(t, []ruleCase{
+	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
 		{"name of realm and localIP", nil, none, msgName, false},
 		{"other name", nil, func(e *EndpointOwnership) { e.Name = "lab.10.77.0.12" }, msgName, true},
 		{"status kept", none, none, msgKeep, false},
@@ -134,7 +135,7 @@ func TestEORootRules(t *testing.T) {
 
 func TestEOSpecRules(t *testing.T) {
 	none := func(*EndpointOwnership) {}
-	runRules(t, []ruleCase{
+	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
 		{"canonical localIP", nil, none, msgLocalIP, false},
 		{"IPv6 localIP", nil, func(e *EndpointOwnership) { e.Spec.LocalIP = "2001:db8::1" }, msgLocalIP, true},
 		{"localIP not an IP", nil, func(e *EndpointOwnership) { e.Spec.LocalIP = "10.77.0.011" }, msgLocalIP, true},

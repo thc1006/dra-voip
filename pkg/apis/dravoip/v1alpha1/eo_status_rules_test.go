@@ -48,7 +48,7 @@ func cleanFlag(c bool) func(*EndpointOwnership) {
 func TestEOStatusTransitions(t *testing.T) {
 	none := func(*EndpointOwnership) {}
 	owners2 := addOwner(transfer(2, "case-1"))
-	runRules(t, []ruleCase{
+	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
 		{"generation up", gen(5, 1), gen(6, 1), msgGen, false},
 		{"generation down", gen(5, 1), gen(4, 1), msgGen, true},
 		{"generation down after a transfer", then(owners2, gen(5, 1)), gen(1, 2), msgGen, false},
@@ -87,7 +87,7 @@ func TestEOWitnessToken(t *testing.T) {
 	witness := func(source, token string) func(*EndpointOwnership) {
 		return func(e *EndpointOwnership) { e.Status.Witness.Source, e.Status.Witness.KamailioToken = source, token }
 	}
-	runRules(t, []ruleCase{
+	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
 		{"none without token", nil, witness("none", ""), msgToken, false},
 		{"none with token", nil, witness("none", hex32), msgToken, true},
 		{"kamailio with token", nil, witness("kamailio", hex32), msgToken, false},

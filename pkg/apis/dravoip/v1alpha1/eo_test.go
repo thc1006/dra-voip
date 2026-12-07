@@ -33,7 +33,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-const eoCRD = "../../../../deployments/helm/dra-voip/crds/endpointownerships.yaml"
+const (
+	crdDir = "../../../../deployments/helm/dra-voip/crds/"
+	eoCRD  = crdDir + "endpointownerships.yaml"
+)
 
 func lab() EndpointOwnership {
 	return EndpointOwnership{
@@ -135,6 +138,28 @@ func list[T any](t *testing.T, n int, f func(int) T) []any {
 
 var index = regexp.MustCompile(`\.(\d+)`)
 
+type fieldCase struct {
+	name, path string
+	value      any             // nil deletes the field
+	want       field.ErrorType // "": no error at the field
+	at         string          // the field, if not path
+}
+
+// checkFields validates base() with one field changed per case.
+func checkFields[T any](t *testing.T, file string, base func() T, cases []fieldCase) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := base()
+			obj := toMap(t, &b)
+			set(obj, c.path, c.value)
+			at := cmp.Or(c.at, index.ReplaceAllString(c.path, "[$1]"))
+			if errs := validate(t, file, obj, nil); errorAt(errs, c.want, at) != (c.want != "") {
+				t.Errorf("want %q at %s, got %v", c.want, at, errs)
+			}
+		})
+	}
+}
+
 func TestEOStructure(t *testing.T) {
 	long := func(n int) string { return strings.Repeat("a", n) }
 	owners := func(n int) []any {
@@ -148,12 +173,7 @@ func TestEOStructure(t *testing.T) {
 		enum     = field.ErrorTypeNotSupported
 		ok       = field.ErrorType("")
 	)
-	for _, c := range []struct {
-		name, path string
-		value      any
-		want       field.ErrorType // ok: no error at the field
-		at         string          // the field, if not path
-	}{
+	checkFields(t, eoCRD, lab, []fieldCase{
 		{"spec required", "spec", nil, required, ""},
 		{"realm 63", "spec.realm", long(63), ok, ""},
 		{"realm 64", "spec.realm", long(64), tooLong, ""},
@@ -233,17 +253,7 @@ func TestEOStructure(t *testing.T) {
 		{"conflict reason 65", "status.conflicts.0.reason", long(65), tooLong, ""},
 		{"conflict at 36", "status.conflicts.0.at", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
 		{"conflict without reason", "status.conflicts.0.reason", nil, required, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			l := lab()
-			obj := toMap(t, &l)
-			set(obj, c.path, c.value)
-			at := cmp.Or(c.at, index.ReplaceAllString(c.path, "[$1]"))
-			if errs := validate(t, eoCRD, obj, nil); errorAt(errs, c.want, at) != (c.want != ok) {
-				t.Errorf("want %q at %s, got %v", c.want, at, errs)
-			}
-		})
-	}
+	})
 }
 
 func TestEODefaults(t *testing.T) {
@@ -264,15 +274,19 @@ func TestEODefaults(t *testing.T) {
 }
 
 func TestTypesMatchCRD(t *testing.T) {
-	b, err := os.ReadFile(eoCRD)
-	if err != nil {
-		t.Fatal(err)
+	for file, typ := range map[string]reflect.Type{
+		eoCRD: reflect.TypeFor[EndpointOwnership](),
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := parseCRD(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchSchema(t, typ.Name(), typ, c.s)
 	}
-	c, err := parseCRD(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchSchema(t, "", reflect.TypeFor[EndpointOwnership](), c.s)
 }
 
 // matchSchema checks that typ and s have the same fields, recursively, with
