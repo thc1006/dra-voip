@@ -321,6 +321,20 @@ jobs:
       - name: Clear cached test results
         if: github.event_name != 'pull_request'
         run: go clean -testcache
+      # The caller check and nft counter tests create user namespaces. Ubuntu's
+      # AppArmor gives unprivileged processes no capabilities in the ones they
+      # create, and with CI=true those tests fail rather than skip. The runner
+      # is discarded after the job. Kernels without that patch lack the sysctl.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            echo "no AppArmor user namespace restriction on $(uname -r)"
+          fi
+          # The two forms the tests run.
+          unshare --user --pid --fork --mount-proc --kill-child true
+          unshare --user --map-root-user --net true
       # make test runs test/admission against kube-apiserver and etcd, and the
       # chart tests with the pinned Helm releases; with CI=true they fail
       # without them. A stalled download fails its step instead of the job
