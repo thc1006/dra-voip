@@ -68,8 +68,8 @@ func checkPayloadType(t *testing.T, typ reflect.Type) {
 	}
 }
 
-// checkZeroRoundTrip encodes the zero value of a payload type and one with
-// every slice nil, and decodes both strictly.
+// checkZeroRoundTrip encodes the zero value of a payload type, in which
+// every slice and map is nil, and decodes it strictly.
 func checkZeroRoundTrip(t *testing.T, zero any) {
 	t.Helper()
 	checkPayloadType(t, reflect.TypeOf(zero))
@@ -119,7 +119,7 @@ func TestDecodeSteps(t *testing.T) {
 		{"array", "[" + ok + "]", false},
 		{"unknown field", with(`"s":"x"`, `"s":"x","t":1`), false},
 		{"duplicate", with(`"s":"x"`, `"s":"x","s":"y"`), false},
-		{"escaped duplicate", with(`"s":"x"`, `"s":"x","s":"y"`), false},
+		{"escaped duplicate", with(`"s":"x"`, `"s":"x","\u0073":"y"`), false},
 		{"case", with(`"s":"x"`, `"S":"x"`), false},
 		{"missing", with(`"s":"x",`, ``), false},
 		{"null", with(`"x"`, `null`), false},

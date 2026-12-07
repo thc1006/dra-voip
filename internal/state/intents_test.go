@@ -178,6 +178,7 @@ func TestIntentFields(t *testing.T) {
 		"to state":        func(in *Intent) { in.Body.ToState = "Ready" },
 		"caller boot":     func(in *Intent) { in.Body.CallerBootID = "x" },
 		"init with block": func(in *Intent) { in.Kind, in.EndpointSHA256, in.CDISHA256 = IntentInit, "", "" },
+		"relax, no block": func(in *Intent) { in.Kind, in.EndpointSHA256, in.CDISHA256, in.Body.Block = IntentRelax, "", "", "" },
 	} {
 		in := testIntent
 		change(&in)

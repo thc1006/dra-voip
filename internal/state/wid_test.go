@@ -109,6 +109,10 @@ func TestWriteIDLookup(t *testing.T) {
 // chunk, one after the last, and the first one after a transfer.
 func TestWriteIDLookupEdges(t *testing.T) {
 	db := historyDB(t, 10, 3)
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		_, err := tx.Bucket([]byte("rec")).Bucket([]byte(testRecord)).CreateBucket([]byte("wid-empty"))
+		return err
+	})
 	if err := db.View(func(tx *bolt.Tx) error {
 		live := bs("rec", testRecord, "wid")
 		for _, tc := range []struct {
@@ -117,7 +121,8 @@ func TestWriteIDLookupEdges(t *testing.T) {
 			seq   uint64
 			found bool
 		}{
-			{"empty", bs("rec", "lab.10.77.0.12", "wid"), 0, false},
+			{"no bucket", bs("rec", "lab.10.77.0.12", "wid"), 0, false},
+			{"empty bucket", bs("rec", testRecord, "wid-empty"), 0, false},
 			{"before the first chunk", live, 9, false},
 			{"after the last", live, 13, false},
 			{"start after the transfer", live, 10, true},
