@@ -50,11 +50,22 @@ type Client interface {
 	// Watch sends every EndpointOwnership, and each one again when it changes.
 	Watch(ctx context.Context) (<-chan Ownership, error)
 	// Answer replaces the record's status.witness with w if the record is
-	// still at rv.
+	// still at rv, and fails with ErrConflict if not.
 	Answer(ctx context.Context, name, rv string, w Witness) error
 	// Warn records a warning Event about the controller.
 	Warn(ctx context.Context, reason, message string) error
 }
+
+// ErrConflict is the error of an Answer to a record that changed.
+var ErrConflict = errors.New("changed since it was read")
+
+// witnessWait is how long a node waits for a witness. Once it has passed,
+// the node has given up on the request, and a write is of no use.
+const witnessWait = 3 * time.Second
+
+// answerRetry is when a write that failed for a reason other than a
+// changed record is tried again.
+const answerRetry = witnessWait / 3
 
 // Config configures Run.
 type Config struct {
@@ -93,25 +104,57 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	for {
-		var o Ownership
-		var ok bool
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case o, ok = <-updates:
-		}
-		if !ok {
-			return errors.New("the watch of EndpointOwnerships ended")
-		}
+	// Writes that failed for a reason other than a changed record, with the
+	// time of the first failure; a change of the record replaces its entry.
+	type retryable struct {
+		o     Ownership
+		since time.Time
+	}
+	failed := map[string]retryable{}
+	var retry <-chan time.Time
+	answer := func(o Ownership, since time.Time) {
 		if o.RequestNonce == "" || o.RequestNonce == o.WitnessNonce {
-			continue
+			return
 		}
 		// The read time is this process's CLOCK_REALTIME.
 		w := Witness{Nonce: o.RequestNonce, Source: SourceNone, ReadTime: time.Now().UTC().Format(time.RFC3339Nano)}
-		if err := cfg.Client.Answer(ctx, o.Name, o.ResourceVersion, w); err != nil {
+		err := cfg.Client.Answer(ctx, o.Name, o.ResourceVersion, w)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, ErrConflict) {
 			// A record that changed comes again from the watch.
 			log.Warn("witness not written", "record", o.Name, "err", err)
+			return
+		}
+		if since.IsZero() {
+			since = time.Now()
+			log.Warn("witness not written, trying again", "record", o.Name, "err", err)
+		}
+		if time.Since(since)+answerRetry < witnessWait {
+			failed[o.Name] = retryable{o, since}
+			if retry == nil {
+				retry = time.After(answerRetry)
+			}
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-retry:
+			retry = nil
+			again := failed
+			failed = map[string]retryable{}
+			for _, r := range again {
+				answer(r.o, r.since)
+			}
+		case o, ok := <-updates:
+			if !ok {
+				return errors.New("the watch of EndpointOwnerships ended")
+			}
+			delete(failed, o.Name)
+			answer(o, time.Time{})
 		}
 	}
 }

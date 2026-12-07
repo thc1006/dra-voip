@@ -17,12 +17,16 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -32,11 +36,13 @@ type answer struct {
 }
 
 type fakeClient struct {
-	updates chan Ownership
-	watched bool
-	answers []answer
-	fail    int // Answer fails this many times first
-	warns   []string
+	updates  chan Ownership
+	watched  bool
+	answers  []answer
+	failAt   map[int]bool    // these answers, counted from 1, time out
+	conflict map[string]bool // Answer to these records is a conflict
+	answered chan<- answer   // if set, gets each answer
+	warns    []string
 }
 
 func (f *fakeClient) Watch(context.Context) (<-chan Ownership, error) {
@@ -46,8 +52,14 @@ func (f *fakeClient) Watch(context.Context) (<-chan Ownership, error) {
 
 func (f *fakeClient) Answer(_ context.Context, name, rv string, w Witness) error {
 	f.answers = append(f.answers, answer{name, rv, w})
-	if len(f.answers) <= f.fail {
-		return errors.New("conflict")
+	if f.answered != nil {
+		f.answered <- answer{name, rv, w}
+	}
+	if f.conflict[name] {
+		return fmt.Errorf("%s: %w", name, ErrConflict)
+	}
+	if f.failAt[len(f.answers)] {
+		return errors.New("timeout")
 	}
 	return nil
 }
@@ -75,7 +87,7 @@ func localNotUTC(t *testing.T) {
 
 func TestWitnessNoneFields(t *testing.T) {
 	localNotUTC(t)
-	c := &fakeClient{updates: make(chan Ownership, 6), fail: 1}
+	c := &fakeClient{updates: make(chan Ownership, 6), failAt: map[int]bool{1: true}}
 	for _, o := range []Ownership{
 		{Name: "lab.10.77.0.11", ResourceVersion: "7", RequestNonce: nonce1},
 		{Name: "lab.10.77.0.12", ResourceVersion: "8", RequestNonce: nonce2, WitnessNonce: nonce2},
@@ -108,6 +120,70 @@ func TestWitnessNoneFields(t *testing.T) {
 		if a != want[i] {
 			t.Errorf("answer %+v, want %+v", a, want[i])
 		}
+	}
+}
+
+func TestWitnessRetriesFailedWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		answered := make(chan answer, 8)
+		c := &fakeClient{updates: make(chan Ownership, 3), failAt: map[int]bool{1: true, 4: true}, answered: answered,
+			conflict: map[string]bool{"lab.10.77.0.12": true}}
+		c.updates <- Ownership{Name: "lab.10.77.0.11", ResourceVersion: "7", RequestNonce: nonce1}
+		c.updates <- Ownership{Name: "lab.10.77.0.12", ResourceVersion: "8", RequestNonce: nonce2}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- Run(ctx, Config{WitnessSource: "none", Client: c, Log: quiet}) }()
+		var got []string
+		for len(got) < 5 {
+			if len(got) == 3 {
+				c.updates <- Ownership{Name: "lab.10.77.0.13", ResourceVersion: "9", RequestNonce: nonce3}
+			}
+			select {
+			case a := <-answered:
+				got = append(got, a.name+" "+a.w.Nonce)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("answers %q", got)
+			}
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v", err)
+		}
+		want := []string{"lab.10.77.0.11 " + nonce1, "lab.10.77.0.12 " + nonce2, "lab.10.77.0.11 " + nonce1,
+			"lab.10.77.0.13 " + nonce3, "lab.10.77.0.13 " + nonce3}
+		if !slices.Equal(got, want) || len(c.answers) != 5 {
+			t.Errorf("answers %q, %d in all; want each timeout retried once and the conflict not", got, len(c.answers))
+		}
+	})
+}
+
+func TestWitnessRetryLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failAt  map[int]bool
+		answers int
+	}{
+		{"a retry fails, the next works", map[int]bool{1: true, 2: true}, 3},
+		{"every write fails", map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true}, 3},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			var logs bytes.Buffer
+			c := &fakeClient{updates: make(chan Ownership, 1), failAt: tc.failAt}
+			c.updates <- Ownership{Name: "lab.10.77.0.11", ResourceVersion: "7", RequestNonce: nonce1}
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error)
+			go func() {
+				done <- Run(ctx, Config{WitnessSource: "none", Client: c, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+			}()
+			time.Sleep(10 * witnessWait)
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: Run: %v", tc.name, err)
+			}
+			if n := strings.Count(logs.String(), "witness not written"); len(c.answers) != tc.answers || n != 1 {
+				t.Errorf("%s: %d writes in %v, %d warnings", tc.name, len(c.answers), 10*witnessWait, n)
+			}
+		})
 	}
 }
 
