@@ -64,6 +64,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	var b state.BlockRecord
 	var block string
 	var revoked, authorized bool
+	var e state.Epoch
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, ok, err := tx.tx.Claim(state.Granted, uid)
 		if err != nil || !ok {
@@ -76,7 +77,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 		if _, revoked, err = tx.tx.Claim(state.Revoked, uid); err != nil || b.Epoch == (ids.EpochID{}) {
 			return err
 		}
-		e, ok, err := tx.tx.Epoch(n.Record, b.Epoch)
+		e, ok, err = tx.tx.Epoch(n.Record, b.Epoch)
 		authorized = ok && e.ClaimUID == uid
 		return err
 	})
@@ -92,6 +93,9 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 		}
 	}
 	switch {
+	case authorized && held && e.CallerPID == uint32(id.PID) && e.CallerStart == id.StartTicks && e.BootID == id.BootID:
+		// The same process asks again, after a restart of this node, say.
+		return authority.Reply{Result: authority.OK, Epoch: b.Epoch.String()}
 	case authorized:
 		return authority.Reply{Result: authority.AlreadyAuthorized}
 	case revoked:

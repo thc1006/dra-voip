@@ -230,3 +230,24 @@ func TestAuthorizeScanAndRetired(t *testing.T) {
 		}
 	}
 }
+
+// Row 1 of the table: the process that got the epoch gets it again; any
+// other process gets AlreadyAuthorized.
+func TestAuthorizeSameProcessAgain(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	first := tn.authorize(t)
+	if again := tn.authorize(t); again.Result != authority.OK || again.Epoch != first.Epoch {
+		t.Errorf("again: reply %+v, want epoch %s", again, first.Epoch)
+	}
+	tn.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+		return proc.Identity{PID: pid, StartTicks: 8, BootID: testUID, PIDNamespace: 1}, nil
+	}
+	if other := tn.authorize(t); other.Result != authority.AlreadyAuthorized {
+		t.Errorf("other process: reply %+v, want AlreadyAuthorized", other)
+	}
+	if b := tn.block(t); b.Epoch.String() != first.Epoch {
+		t.Errorf("block epoch %v, want %s", b.Epoch, first.Epoch)
+	}
+}
