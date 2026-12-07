@@ -39,13 +39,20 @@ type Policy struct {
 
 // Item is a G0 baseline item and what it declares.
 type Item struct {
+	CaseID  string
+	Variant string
+	// Envs are the environments it runs in; nil is all three.
+	Envs     []runjson.Environment
 	Declared runjson.Declared
 	// DeclaredReasons are what a void or injection-invalid item expects
 	// among the analyzer's reasons.
 	DeclaredReasons []judge.Key
 	// Checks are the kinds that must fail when the item declares fail.
 	Checks []judge.Kind
-	Rerun  Policy
+	// Premises are what a void or injection-invalid item must reach
+	// before its reasons count.
+	Premises []Premise
+	Rerun    Policy
 }
 
 // RunResult is what one run of an item came to.

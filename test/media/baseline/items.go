@@ -1,0 +1,121 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package baseline
+
+import (
+	"slices"
+
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// Premise is a fact a run declared void or injection-invalid must show
+// before the analyzer's reasons are compared with the declared ones.
+type Premise string
+
+const (
+	// PremiseCapture: every capture point is complete where needed.
+	PremiseCapture Premise = "capture-complete"
+	// PremiseCaptureByMarkers: the same, with the markers before and after
+	// in place of control traffic, for a wrong advertised IP.
+	PremiseCaptureByMarkers Premise = "capture-complete-by-markers"
+	// PremisePidwatchRunning: pidwatch saw the relay run all through the call.
+	PremisePidwatchRunning Premise = "pidwatch-running"
+	// PremisePidwatchExit: pidwatch saw the relay exit.
+	PremisePidwatchExit Premise = "pidwatch-exit"
+	// PremiseBothLoads: both rules of T5 port-block loaded.
+	PremiseBothLoads Premise = "both-loads"
+	// PremisePreBlockLoad: the rule at 3 s loaded.
+	PremisePreBlockLoad Premise = "pre-block-load"
+	// PremisePreBlockCounter: the counter of the rule at 3 s went up.
+	PremisePreBlockCounter Premise = "pre-block-counter"
+	// PremiseWrapperKill: the wrapper log has the kill.
+	PremiseWrapperKill Premise = "wrapper-kill"
+	// PremiseNoFrames: the WAV has no frames.
+	PremiseNoFrames Premise = "no-frames"
+	// PremiseStopAndCont: the wrapper log has both STOP and CONT.
+	PremiseStopAndCont Premise = "stop-and-cont"
+	// PremisePauseInCheck: the pause is in the span the anchors check.
+	PremisePauseInCheck Premise = "pause-in-check"
+)
+
+var (
+	declaredFail runjson.Declared = "fail"
+	g0aOnly                       = []runjson.Environment{"g0a-podman", "g0a-docker"}
+	envOnly                       = Policy{EnvOnly: true}
+	negatives                     = []judge.Kind{judge.NegativeArrival, judge.NegativeAudio}
+)
+
+func reasonKeys(k ...judge.Key) []judge.Key { return k }
+
+func withCapture(p ...Premise) []Premise { return append([]Premise{PremiseCapture}, p...) }
+
+// table holds the items of the G0 baseline, one per case and
+// variant. G0b runs neither T2 nor T9.
+var table = []Item{
+	{CaseID: "M01", Declared: "pass"},
+	{CaseID: "crosstalk", Variant: "different-relay", Declared: "pass"},
+	{CaseID: "crosstalk", Variant: "same-relay", Declared: "pass"},
+	{CaseID: "M20", Variant: "port-block", Declared: "negative"},
+	{CaseID: "M20", Variant: "stop-relay", Declared: "negative"},
+	{CaseID: "M20", Variant: "wrong-advertised-ip", Declared: "negative"},
+	{CaseID: "selftest", Variant: "1", Declared: declaredFail, Checks: []judge.Kind{judge.SDP, judge.Packets}},
+	{CaseID: "selftest", Variant: "2", Declared: declaredFail, Checks: []judge.Kind{judge.SDP}},
+	{CaseID: "selftest", Variant: "3", Declared: declaredFail, Checks: []judge.Kind{judge.OwnFrequency}},
+	{CaseID: "selftest", Variant: "4a", Declared: declaredFail, Checks: []judge.Kind{judge.Crosstalk}},
+	{CaseID: "selftest", Variant: "4b", Declared: declaredFail, Checks: []judge.Kind{judge.Packets}},
+	{CaseID: "selftest", Variant: "5", Declared: declaredFail, Checks: []judge.Kind{judge.NoTranscoding}},
+	{CaseID: "T1", Variant: "0ms", Declared: "condition"},
+	{CaseID: "T1", Variant: "200ms", Declared: "condition"},
+	{CaseID: "T1", Variant: "2000ms", Declared: "condition"},
+	{CaseID: "T2", Envs: g0aOnly, Declared: "condition"},
+	{CaseID: "T3", Variant: "no-stop", Declared: "injection-invalid", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ObservationInjectionEvent), Premises: withCapture(PremisePidwatchRunning)},
+	{CaseID: "T3", Variant: "late-stop", Declared: "injection-invalid", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ObservationNegativeWindowCells), Premises: withCapture(PremisePidwatchExit)},
+	{CaseID: "T4", Declared: "injection-invalid", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ObservationNegativeWindowCells), Premises: withCapture(PremisePidwatchExit)},
+	{CaseID: "T5", Variant: "port-block", Declared: "injection-invalid", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ObservationPreInjectionCells, judge.ObservationNFTCounter),
+		Premises:        withCapture(PremiseBothLoads, PremisePreBlockCounter)},
+	{CaseID: "T5", Variant: "stop-relay", Declared: "injection-invalid", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ObservationPreInjectionCells),
+		Premises:        withCapture(PremisePreBlockLoad, PremisePreBlockCounter, PremisePidwatchExit)},
+	{CaseID: "T6", Variant: "kill", Declared: "void", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.DerivationWAVStructure), Premises: withCapture(PremiseWrapperKill)},
+	{CaseID: "T6", Variant: "no-auto-rec", Declared: "void", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ObservationW0Log), Premises: withCapture(PremiseNoFrames)},
+	{CaseID: "T6", Variant: "wrong-ip-no-auto-rec", Declared: "void", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ObservationW0Log), Premises: []Premise{PremiseCaptureByMarkers, PremiseNoFrames}},
+	{CaseID: "T7", Declared: declaredFail, Checks: negatives},
+	{CaseID: "T8", Variant: "1.5s", Declared: "void", Rerun: envOnly,
+		DeclaredReasons: reasonKeys(judge.ToleranceRecordingLength), Premises: withCapture(PremiseStopAndCont)},
+	{CaseID: "T8", Variant: "400ms", Declared: "void", Rerun: Policy{EnvOnly: true, Pauses: 3},
+		DeclaredReasons: reasonKeys(judge.ToleranceAnchorGap), Premises: withCapture(PremiseStopAndCont, PremisePauseInCheck)},
+	{CaseID: "T9", Envs: g0aOnly, Declared: declaredFail, Checks: negatives},
+}
+
+// Items returns the items of the G0 baseline that run in env.
+func Items(env runjson.Environment) []Item {
+	var items []Item
+	for _, it := range table {
+		if it.Envs == nil || slices.Contains(it.Envs, env) {
+			items = append(items, it)
+		}
+	}
+	return items
+}
