@@ -335,7 +335,7 @@ func facts(r, first runjson.Run, stage, verdict, cause string) string {
 	p("\n### Cause\n\n%s\n", cause)
 	p("### Environment and versions\n\n```text")
 	p("Environment: %s", r.Environment)
-	p("Test commit %s, analyzer commit %s", r.Commits.Test, r.Commits.Analyzer)
+	p("Test commit %s%s, analyzer commit %s", r.Commits.Test, dirty(r), r.Commits.Analyzer)
 	if r.Commits.Lab != "" {
 		p("Lab commit %s", r.Commits.Lab)
 	}
@@ -361,11 +361,19 @@ func facts(r, first runjson.Run, stage, verdict, cause string) string {
 	return b.String()
 }
 
+// dirty notes a test commit that does not hold all of what ran.
+func dirty(r runjson.Run) string {
+	if r.Commits.TestDirty {
+		return " (worktree had uncommitted changes)"
+	}
+	return ""
+}
+
 // since gives the first run of the case that did not pass. Without
 // FIRST.json, that is r only if no run of the case came before it, and
 // otherwise the draft says what is missing.
 func since(r, first runjson.Run) string {
-	s := fmt.Sprintf("Test commit `%s`, run %s on %s", first.Commits.Test, first.RunID, first.Start.Format(time.DateOnly))
+	s := fmt.Sprintf("Test commit `%s`%s, run %s on %s", first.Commits.Test, dirty(first), first.RunID, first.Start.Format(time.DateOnly))
 	switch {
 	case first.RunID != r.RunID:
 		return s

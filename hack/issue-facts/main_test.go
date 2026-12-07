@@ -372,8 +372,8 @@ func TestFirstFailure(t *testing.T) {
 	maintenance := func(r *runjson.Run) { r.Attempt, r.Reruns[0].Category = 1, "maintenance" }
 	wantAll(t, draft(t, failing(t, env, maintenance)), "TODO: Not given. Run 20261210T080000Z-9c0d is attempt 1 of the case and replaces run 20261209T080000Z-4b5c. If no earlier run of the case failed or was voided, this run is the first: Test commit `", ", run 20261210T080000Z-9c0d on 2026-12-10. Otherwise draft again with -first.\n")
 	older := failing(t, fail, func(r *runjson.Run) {
-		r.RunID, r.Commits.Test, r.Reruns = "20261207T080000Z-0aa1", runjson.Commit(strings.Repeat("c", 64)), nil
-		shift(reflect.ValueOf(r).Elem(), -72*time.Hour)
+		r.RunID, r.Commits.Test = "20261207T080000Z-0aa1", runjson.Commit(strings.Repeat("c", 64))
+		earlier(r)
 	})
 	want := "Test commit `" + strings.Repeat("c", 64) + "`, run 20261207T080000Z-0aa1 on 2026-12-07.\n"
 	wantAll(t, draft(t, in, "-first", older), want)
@@ -386,6 +386,33 @@ func TestFirstFailure(t *testing.T) {
 	}
 	if names, _ := os.ReadDir(dir); len(names) > 0 {
 		t.Errorf("wrote %v", names)
+	}
+}
+
+// earlier moves lab-formal and the times in it three days back, with no
+// reruns.
+func earlier(r *runjson.Run) {
+	r.Reruns = nil
+	shift(reflect.ValueOf(r).Elem(), -72*time.Hour)
+}
+
+// TestDirty checks that a draft says when a test commit had uncommitted
+// changes and so may not give the same result again.
+func TestDirty(t *testing.T) {
+	fail := runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}
+	dirty := func(r *runjson.Run) { r.Commits.TestDirty = true }
+	env := runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: reasons}
+	got := draft(t, failing(t, env, func(r *runjson.Run) { dirty(r); r.Attempt, r.Reruns = 1, nil }))
+	wantAll(t, got, "` (worktree had uncommitted changes), run 20261210T080000Z-9c0d on 2026-12-10, first seen", " (worktree had uncommitted changes), analyzer commit ")
+	older := failing(t, fail, func(r *runjson.Run) {
+		dirty(r)
+		r.RunID = "20261207T080000Z-0aa1"
+		earlier(r)
+	})
+	got = draft(t, failing(t, fail, nil), "-first", older)
+	wantAll(t, got, "` (worktree had uncommitted changes), run 20261207T080000Z-0aa1 on 2026-12-07.\n")
+	if strings.Count(got, "uncommitted") != 1 {
+		t.Errorf("this run had no uncommitted changes:\n%s", got)
 	}
 }
 
