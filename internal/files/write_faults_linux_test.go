@@ -135,3 +135,15 @@ func TestWriteFileReadBackMismatch(t *testing.T) {
 		t.Error("read back of other bytes passed")
 	}
 }
+
+func TestConfigDirFsyncsClaims(t *testing.T) {
+	claims := t.TempDir()
+	// The point comes after the sync; an error there leaves the directory.
+	faults(t, `[{"point":"`+fault.FilesAfterClaimsDirFsync+`","action":"error","count":1,"errno":5}]`)
+	if _, err := MakeConfigDir(claims, testUID); err == nil {
+		t.Fatal("no error")
+	}
+	if es := entries(t, claims); len(es) != 1 || es[0] != testUID {
+		t.Errorf("claims holds %q", es)
+	}
+}
