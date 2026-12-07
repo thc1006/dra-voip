@@ -3,8 +3,9 @@
 witness:
   source: kamailio
 
-# The namespaces where voip-controller creates relay Pods. They exist
-# before the install; the chart puts a ledger and the RoleBindings in each.
+# The namespaces where voip-controller creates relay Pods and whose relay
+# Pods dra-voip-node gives blocks. They exist before the install; the chart
+# puts a ledger and the RoleBindings in each.
 managedNamespaces: []
 
 # Images by digest, NAME@sha256:<64 hex>. Required.

@@ -31,7 +31,8 @@ import (
 
 func TestDaemonSet(t *testing.T) {
 	var ds appsv1.DaemonSet
-	if ns := get(t, mustRender(t, "--set", "witness.source=none"), "DaemonSet", "dra-voip-node", &ds); ns != namespace {
+	objs := mustRender(t, "--set", "witness.source=none", "--set", "managedNamespaces={relay-a,relay-b}")
+	if ns := get(t, objs, "DaemonSet", "dra-voip-node", &ds); ns != namespace {
 		t.Errorf("DaemonSet in %q, want %s", ns, namespace)
 	}
 	// At most one dra-voip-node per node, also during an upgrade.
@@ -54,8 +55,9 @@ func TestDaemonSet(t *testing.T) {
 	if s := c.SecurityContext; s == nil || s.Privileged == nil || !*s.Privileged || s.RunAsUser == nil || *s.RunAsUser != 0 {
 		t.Errorf("securityContext %+v, want privileged with runAsUser 0", s)
 	}
-	if c.Image != nodeImage || !slices.Equal(c.Args, []string{"--witness-source=none"}) {
-		t.Errorf("image %s, args %q, want %s, [--witness-source=none]", c.Image, c.Args, nodeImage)
+	args := []string{"--witness-source=none", "--managed-namespaces=relay-a,relay-b"}
+	if c.Image != nodeImage || !slices.Equal(c.Args, args) {
+		t.Errorf("image %s, args %q, want %s, %q", c.Image, c.Args, nodeImage, args)
 	}
 	if len(c.Env) != 1 || c.Env[0].Name != "NODE_NAME" || c.Env[0].ValueFrom == nil || c.Env[0].ValueFrom.FieldRef == nil ||
 		c.Env[0].ValueFrom.FieldRef.FieldPath != "spec.nodeName" {
@@ -153,8 +155,8 @@ func TestWitnessSourceDefault(t *testing.T) {
 	get(t, objs, "DaemonSet", "dra-voip-node", &ds)
 	get(t, objs, "Deployment", "voip-controller", &d)
 	for _, args := range [][]string{ds.Spec.Template.Spec.Containers[0].Args, d.Spec.Template.Spec.Containers[0].Args} {
-		if !slices.Equal(args, []string{"--witness-source=kamailio"}) {
-			t.Errorf("args %q, want [--witness-source=kamailio]", args)
+		if !slices.Contains(args, "--witness-source=kamailio") {
+			t.Errorf("args %q, want --witness-source=kamailio among them", args)
 		}
 	}
 }
