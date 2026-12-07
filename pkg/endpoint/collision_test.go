@@ -49,7 +49,8 @@ func baseLab(t *testing.T) ([]Placed, []HostListener) {
 	}
 	host := []HostListener{metrics("TCP", "10.78.0.11", 9400),
 		{Node: "worker-b", Name: "metrics", Transport: "TCP", BindIP: netip.MustParseAddr("10.78.0.12"), Port: 9400}}
-	return blocks, host
+	host = append(host, NodeHostListeners("worker-a")...)
+	return blocks, append(host, NodeHostListeners("worker-b")...)
 }
 
 // metrics is a metrics listener of worker-a.
@@ -150,6 +151,28 @@ func TestWildcardMetrics(t *testing.T) {
 		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestReadyzPortReserved(t *testing.T) {
+	want := []HostListener{{Node: "worker-a", Name: "dra-voip-node /readyz", Transport: "TCP", BindIP: loopback, Port: 9440}}
+	if got := NodeHostListeners("worker-a"); !slices.Equal(got, want) || NodeReadyzPort != 9440 {
+		t.Errorf("NodeHostListeners = %v, want %v", got, want)
+	}
+	readyz := Collision{Rule: RuleBindTuple, Subject: "new", Field: "relayBackend", Other: "dra-voip-node /readyz TCP 127.0.0.1:9440"}
+	for _, tc := range []struct {
+		gate, backend uint16
+		want          []Collision
+	}{
+		{25003, 9440, []Collision{readyz}},
+		{25003, 9441, nil},
+		{9440, 26003, nil},
+	} {
+		blocks, host := baseLab(t)
+		cand := Placed{Node: "worker-a", Name: "new", Block: labBlock("10.77.0.11", "10.77.0.11", 22000, 22003, tc.gate, tc.backend, 25)}
+		if got := Collisions(blocks, host, cand); !slices.Equal(got, tc.want) {
+			t.Errorf("gate %d, backend %d: %v, want %v", tc.gate, tc.backend, got, tc.want)
 		}
 	}
 }
