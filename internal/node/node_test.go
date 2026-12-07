@@ -22,9 +22,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,6 +159,11 @@ func newTestNode(t *testing.T) *testNode {
 	tn.api.eo.Spec.Owners = []v1alpha1.Owner{{MachineUUID: machine, Incarnation: 1}}
 	tn.api.put(v1alpha1.EndpointOwnershipStatus{BootNonce: boot.String(), WriteID: w.String()})
 	tn.Node = n
+	t.Cleanup(func() {
+		for _, uid := range slices.Collect(maps.Keys(n.servers)) {
+			n.stopServing(uid)
+		}
+	})
 	return tn
 }
 

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/locks"
@@ -54,8 +55,9 @@ type Node struct {
 	// proc.CheckCaller outside tests.
 	Caller func(pidfd, pid int, podUID string) (proc.Identity, error)
 
-	mu   sync.Mutex
-	uids map[string]*locks.Lock
+	mu      sync.Mutex
+	uids    map[string]*locks.Lock
+	servers map[string]*authority.Server // by claim UID
 }
 
 // uidLock returns uid's per-UID lock.

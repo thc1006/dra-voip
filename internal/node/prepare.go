@@ -96,6 +96,9 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 			return kubeletplugin.Device{}, err
 		}
 	}
+	if err := n.serve(uid); err != nil {
+		return kubeletplugin.Device{}, fmt.Errorf("%w: socket of %s: %w", reconcile.ErrRetry, uid, err)
+	}
 	return kubeletplugin.Device{Requests: []string{r.Request}, PoolName: r.Pool, DeviceName: r.Device,
 		CDIDeviceIDs: []string{files.CDIID(uid)}}, nil
 }
