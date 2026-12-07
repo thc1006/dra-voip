@@ -135,3 +135,41 @@ func TestWriteFileEvents(t *testing.T) {
 		}
 	}
 }
+
+// A file that holds the stored bytes stays: a relay has it mounted. One
+// that holds other bytes is replaced, and both SHA-256 are recorded.
+func TestWriteFileKeepsSameBytes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, EndpointName)
+	if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := lstatFile(t, path)
+	var log bytes.Buffer
+	rec := events.New(&log, "", func() (int64, int64) { return 0, 0 })
+	if err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, lstatFile(t, path)) || strings.Contains(log.String(), "rename") {
+		t.Errorf("same bytes written again; events\n%s", log.String())
+	}
+	log.Reset()
+	if err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("y\n"), EndpointMode); err != nil {
+		t.Fatal(err)
+	}
+	// sha256 of "x\n" and "y\n"
+	want := `"kind":"differs","data":{"found":"73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac",` +
+		`"path":"` + path + `","stored":"3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877"}`
+	if got, _ := os.ReadFile(path); string(got) != "y\n" || !strings.Contains(log.String(), want) {
+		t.Errorf("file %q; events\n%s\nwant %s", got, log.String(), want)
+	}
+}
+
+func lstatFile(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
