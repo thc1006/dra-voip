@@ -241,3 +241,25 @@ func TestEncodeOnlyJSON(t *testing.T) {
 		t.Errorf("0xff in a string: err = %v", err)
 	}
 }
+
+// A file of another version may have other fields; the error says which
+// version it is.
+func TestOtherVersion(t *testing.T) {
+	data := readFile(t, "testdata/g0a-smoke.json")
+	for _, v2 := range []string{`"schemaVersion": 2, "planHash": "ab",`, `"schemaVersion": 2, "attempt": "1",`} {
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(v2), 1)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || err.Error() != "run.json: schemaVersion is 2; read it with the commit that froze version 2" {
+			t.Errorf("%s: err = %v", v2, err)
+		}
+	}
+	// No version 0 exists, and another spelling of the key is unknown.
+	for old, want := range map[string]string{
+		`"schemaVersion": 0,`:                     "schemaVersion: is 0, want 1",
+		`"schemaVersion": 1, "SCHEMAVERSION": 2,`: "SCHEMAVERSION: unknown field",
+	} {
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(old), 1)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v", old, err)
+		}
+	}
+}

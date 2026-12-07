@@ -701,6 +701,12 @@ func Decode(r io.Reader) (Run, error) {
 	if !utf8.Valid(data) {
 		return Run{}, errors.New("run.json: is not valid UTF-8")
 	}
+	// Other versions may have other fields, so the version comes first.
+	// The key is matched exactly; json.Unmarshal would ignore case.
+	var v int
+	if json.Unmarshal(members("", data, new([]error))["schemaVersion"], &v) == nil && v > SchemaVersion {
+		return Run{}, fmt.Errorf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
+	}
 	strict := json.NewDecoder(bytes.NewReader(data))
 	strict.DisallowUnknownFields()
 	var run Run
