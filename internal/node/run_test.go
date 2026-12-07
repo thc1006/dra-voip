@@ -19,10 +19,149 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"os"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+func init() { period = 50 * time.Millisecond }
+
+// List gives the record once it has a name.
+func (a *fakeAPI) List(context.Context) ([]v1alpha1.EndpointOwnership, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.eo.Name == "" {
+		return nil, nil
+	}
+	return []v1alpha1.EndpointOwnership{*a.eo.DeepCopy()}, nil
+}
+
+// testRun is Run of a testNode in the background, with its fake API
+// server for the kubelet plugin and its /readyz address.
+type testRun struct {
+	*testNode
+	kube   *fake.Clientset
+	readyz string
+	done   chan error
+}
+
+// startRun starts Run; the record is served once tn.api has a name.
+func startRun(t *testing.T, tn *testNode) *testRun {
+	t.Helper()
+	short := func() string {
+		d, err := os.MkdirTemp("", "dv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(d) })
+		return d
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &testRun{testNode: tn, readyz: "http://" + l.Addr().String() + "/readyz", done: make(chan error, 1),
+		kube: fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
+	ctx, cancel := context.WithCancel(t.Context())
+	cfg := Config{StateDir: t.TempDir(), Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
+		Store: &tn.api, Kube: r.kube, PluginDir: short(), RegistrarDir: short(), Readyz: l}
+	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("Run after cancel: %v", err)
+		}
+	})
+	return r
+}
+
+// devices waits until the node's slices hold n devices and returns them.
+func (r *testRun) devices(t *testing.T, n int) []resourceapi.Device {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		list, err := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []resourceapi.Device
+		for _, s := range list.Items {
+			got = append(got, s.Spec.Devices...)
+		}
+		if len(list.Items) > 0 && len(got) == n {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slices %+v, want %d devices", list.Items, n)
+		}
+	}
+}
+
+func readyz(url string) int {
+	resp, err := http.Get(url)
+	if err != nil {
+		return 0
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// The node is ready with an empty pool before it owns a record, then
+// initializes the record and publishes its block.
+func TestRunServesRecordWhenItAppears(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRun(t, tn)
+	r.devices(t, 0)
+	if code := readyz(r.readyz); code != http.StatusOK {
+		t.Errorf("/readyz with the empty pool published: %d, want 200", code)
+	}
+	tn.api.mu.Lock()
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.mu.Unlock()
+	d := r.devices(t, 1)
+	if d[0].Name != testBlock || len(d[0].Taints) != 0 {
+		t.Errorf("device %+v, want %s without taints", d[0], testBlock)
+	}
+	tn.api.mu.Lock()
+	st := tn.api.eo.Status
+	tn.api.mu.Unlock()
+	if st.Generation != 1 {
+		t.Errorf("external generation %d after the start, want 1", st.Generation)
+	}
+}
+
+// A record on a row the node does not handle ends Run before it
+// registers.
+func TestRunRefusesRow(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
+	r := startRun(t, tn)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 9 {
+			t.Fatalf("Run = %v, want row 9", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not end")
+	}
+	if list, _ := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{}); len(list.Items) != 0 {
+		t.Errorf("%d slices published by a refused start", len(list.Items))
+	}
+}
 
 func TestOwnedLastOwner(t *testing.T) {
 	ours := v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 1}

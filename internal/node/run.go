@@ -19,10 +19,142 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/publish"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
+
+// period is reconcile.Period, shorter in tests.
+var period = reconcile.Period
+
+// Store is the API server's EndpointOwnerships: External outside tests.
+type Store interface {
+	reconcile.ExternalStore
+	List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error)
+}
+
+// Config is what Run needs besides the Node's host probes and directories.
+type Config struct {
+	StateDir      string // holds the lock file and state.db
+	Socket        string // the single-instance abstract socket
+	MachineUUID   string // the host's product_uuid
+	WitnessSource string
+	Store         Store
+	Kube          kubernetes.Interface
+	// The kubelet's directories for the plugin's socket and its registration.
+	PluginDir, RegistrarDir string
+	Readyz                  net.Listener // serves /readyz
+}
+
+// Run is dra-voip-node: it takes the node's locks, opens state.db and
+// reconciles the record the node owns, rebuilds its claims' files, then
+// registers with the kubelet and publishes the record's blocks each
+// round, every reconcile.Period, until ctx ends. n carries the host probes and the
+// directories; Run sets its record. A row of the reconcile table the node
+// does not handle ends Run with a RowError.
+func Run(ctx context.Context, n *Node, cfg Config) error {
+	lock, db, err := openState(cfg.StateDir, cfg.Socket, cfg.MachineUUID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
+	var d Driver
+	var nonce ids.Nonce
+	rand.Read(nonce[:])
+	adopt := func(ctx context.Context) error {
+		if d.node.Load() != nil {
+			return nil
+		}
+		all, err := cfg.Store.List(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: list records: %w", reconcile.ErrRetry, err)
+		}
+		eo, err := owned(all, n.NodeName)
+		if eo == nil || err != nil {
+			return err
+		}
+		n.Record = eo.Name
+		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles}
+		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
+			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
+			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger})
+		if err := n.reconcileStart(ctx, eo); err != nil {
+			return err
+		}
+		if err := n.rebuild(ctx); err != nil {
+			return err
+		}
+		d.node.Store(n)
+		return nil
+	}
+	if err := adopt(ctx); err != nil && !errors.Is(err, reconcile.ErrRetry) {
+		return err
+	}
+	_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
+	p := publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+		return kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
+			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
+			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
+			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/readyz", p.Readyz)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(cfg.Readyz) }()
+	defer func() { _ = srv.Shutdown(context.WithoutCancel(ctx)) }()
+	// One loop for the node: before its record is served there is no
+	// Reconciler to run reconcile.Periodic.
+	t := time.NewTicker(period)
+	defer t.Stop()
+	for {
+		err := adopt(ctx)
+		if row, ok := errors.AsType[*RowError](err); ok {
+			return row
+		}
+		if n := d.node.Load(); n != nil {
+			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx))
+		}
+		if err := errors.Join(err, publishRecord(ctx, p, cfg.Kube, d.node.Load(), n.NodeName)); err != nil {
+			slog.Warn("periodic round failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// publishRecord publishes the blocks of n, if any, for the Node node.
+func publishRecord(ctx context.Context, p *publish.Publisher, kube kubernetes.Interface, n *Node, node string) error {
+	nd, err := kube.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	var entries []publish.Entry
+	if n != nil {
+		if entries, err = n.entries(ctx); err != nil {
+			return err
+		}
+	}
+	return p.Publish(ctx, nd.UID, entries)
+}
 
 // owned returns the record of all whose last owner is node, or nil
 // without one. A node with more than one record is not supported yet.
