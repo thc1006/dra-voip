@@ -17,11 +17,17 @@ limitations under the License.
 package g0b
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -40,6 +46,12 @@ type JournalStart struct {
 // clockScript prints CLOCK_MONOTONIC and CLOCK_REALTIME in ns.
 const clockScript = `import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.time_ns())`
 
+// kernelClockWords mark the kernel messages evidence keeps.
+var kernelClockWords = regexp.MustCompile(`pvclock|clocksource|tsc|kvm-clock`)
+
+// ipv4 is an address a chronyd message may name its source by.
+var ipv4 = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
+
 // journalWatch reads one machine's journal from a saved cursor when the
 // run ends, never by wall clock, which may have jumped: the boots it saw,
 // the kernel's clock messages and chronyd's.
@@ -49,6 +61,8 @@ type journalWatch struct {
 	machine string
 	at      JournalStart
 	recs    []MonitorRecord
+	bootIDs []string
+	chronyd []string
 }
 
 func newJournalWatch(d Deps, rc RunContext, machine string) *journalWatch {
@@ -107,3 +121,88 @@ func (w *journalWatch) start(ctx context.Context) error {
 	}
 	return nil
 }
+
+// entries parses journalctl -o json output, one entry a line.
+func entries(out []byte) ([]map[string]string, error) {
+	var es []map[string]string
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var e map[string]string
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			return nil, fmt.Errorf("journal entry %d: %w", len(es)+1, err)
+		}
+		es = append(es, e)
+	}
+	return es, sc.Err()
+}
+
+func (w *journalWatch) stop(ctx context.Context) []MonitorRecord {
+	if !w.recs[0].Ready {
+		return w.recs
+	}
+	ids, err := w.journalctl(ctx, "--cursor", w.at.Cursor, "-o", "json", "--output-fields=_BOOT_ID")
+	var boots []map[string]string
+	if err == nil {
+		boots, err = entries(ids)
+	}
+	// journalctl starts anywhere, exit 0, at a cursor no longer there.
+	if err == nil && (len(boots) == 0 || boots[0]["__CURSOR"] != w.at.Cursor) {
+		err = fmt.Errorf("the journal no longer starts at the saved cursor")
+	}
+	var lines [3][]string
+	for _, b := range boots {
+		if !slices.Contains(w.bootIDs, b["_BOOT_ID"]) {
+			w.bootIDs = append(w.bootIDs, b["_BOOT_ID"])
+		}
+		lines[0] = append(lines[0], b["__REALTIME_TIMESTAMP"]+" "+b["__MONOTONIC_TIMESTAMP"]+" "+b["_BOOT_ID"])
+	}
+	var full []byte
+	for i, args := range [][]string{{"_TRANSPORT=kernel", "--after-cursor"}, {"-u", "chrony", "--after-cursor"}} {
+		var out []byte
+		if err == nil {
+			out, err = w.journalctl(ctx, append(args, w.at.Cursor, "-o", "json", "--output-fields=MESSAGE")...)
+		}
+		var es []map[string]string
+		if err == nil {
+			es, err = entries(out)
+		}
+		for _, e := range es {
+			m := e["__REALTIME_TIMESTAMP"] + " " + e["__MONOTONIC_TIMESTAMP"] + " " + e["_BOOT_ID"] + " " + e["MESSAGE"]
+			if i == 1 {
+				w.chronyd = append(w.chronyd, e["MESSAGE"])
+				lines[2] = append(lines[2], ipv4.ReplaceAllString(m, "<source>"))
+			} else if kernelClockWords.MatchString(e["MESSAGE"]) {
+				lines[1] = append(lines[1], m)
+			}
+		}
+		if i == 0 {
+			full = out
+		}
+	}
+	end, to := EndStopped, w.d.Now()
+	if err != nil {
+		end = EndLost
+	}
+	for i := range w.recs {
+		w.recs[i].End, w.recs[i].To, w.recs[i].Samples = end, to, len(lines[i])
+		if err == nil {
+			err = os.WriteFile(filepath.Join(w.dir, w.recs[i].File), []byte(strings.Join(lines[i], "\n")+"\n"), 0o600)
+		}
+	}
+	if err == nil {
+		// The whole kernel log stays out of the evidence: its line count
+		// and hash only.
+		err = os.WriteFile(filepath.Join(w.dir, "lab", "kernel-"+w.machine+".sum"),
+			[]byte(strconv.Itoa(bytes.Count(full, []byte("\n")))+" "+sha(full)+"\n"), 0o600)
+	}
+	if err != nil {
+		for i := range w.recs {
+			w.recs[i].End = EndLost
+		}
+	}
+	return w.recs
+}
+
+// bootChanged reports a boot during the run.
+func (w *journalWatch) bootChanged() bool { return len(w.bootIDs) > 1 }

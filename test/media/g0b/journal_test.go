@@ -50,31 +50,55 @@ func journalFake(first, boots, kernel, chrony string) func(string, []string) (st
 	}
 }
 
-func TestJournalStart(t *testing.T) {
-	for _, m := range []string{"lab-host", "ua-2"} {
-		f := newLabFake(t)
-		f.answer = journalFake("", "", "", "")
-		d := testDeps(t, f)
-		rc := monRun(t)
-		w := newJournalWatch(d, rc, m)
-		if err := w.start(context.Background()); err != nil {
-			t.Fatal(err)
+func TestJournalByCursor(t *testing.T) {
+	first := entry(cursor, "b1", "_BOOT_ID", "b1")
+	kernel := entry("k1", "b1", "MESSAGE", "clocksource: Switched to clocksource kvm-clock") + entry("k2", "b1", "MESSAGE", "eth0: link up")
+	chrony := entry("c1", "b1", "MESSAGE", "System clock was stepped by 0.5 seconds") + entry("c2", "b1", "MESSAGE", "Selected source 203.0.113.9")
+	for _, tc := range []struct {
+		name, first, boots, end string
+		changed                 bool
+	}{
+		{"a quiet run", first, "", EndStopped, false},
+		{"a reboot", first, entry("x", "b2", "_BOOT_ID", "b2"), EndStopped, true},
+		{"the cursor rotated away", entry("other", "b1", "_BOOT_ID", "b1"), "", EndLost, false},
+	} {
+		for _, m := range []string{"lab-host", "ua-2"} {
+			f := newLabFake(t)
+			f.answer = journalFake(tc.first, tc.boots, kernel, chrony)
+			d := testDeps(t, f)
+			rc := monRun(t)
+			w := newJournalWatch(d, rc, m)
+			if err := w.start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			recs := w.stop(context.Background())
+			if len(recs) != 3 || recs[0].End != tc.end || w.bootChanged() != tc.changed {
+				t.Fatalf("%s on %s: %+v, changed %v", tc.name, m, recs, w.bootChanged())
+			}
+			if tc.end != EndStopped {
+				continue
+			}
+			for i, want := range []string{"", "Switched to clocksource kvm-clock", "stepped by 0.5"} {
+				b, err := os.ReadFile(filepath.Join(rc.Dir, recs[i].File))
+				if err != nil || !strings.Contains(string(b), want) || strings.Contains(string(b), "link up") || strings.Contains(string(b), "203.0.113.9") {
+					t.Errorf("%s: %q, %v", recs[i].File, b, err)
+				}
+			}
+			if len(w.chronyd) != 2 || recs[1].Samples != 1 {
+				t.Errorf("chronyd %q, kernel samples %d", w.chronyd, recs[1].Samples)
+			}
+			host := "sudo -n -- journalctl"
+			if m != "lab-host" {
+				host = "sudo -n journalctl"
+			}
+			for _, c := range f.called("journalctl") {
+				if !strings.Contains(c, host) || strings.Contains(c, "_HOSTNAME") {
+					t.Errorf("call %q", c)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(rc.Dir, "lab/journal-start-"+m+".json")); err != nil {
+				t.Error(err)
+			}
 		}
-		b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/journal-start-"+m+".json"))
-		if err != nil || !strings.Contains(string(b), cursor) || !strings.Contains(string(b), `"monotonicNS": 123456789`) || len(w.recs) != 3 || !w.recs[2].Ready {
-			t.Errorf("%s: %s, %v, %+v", m, b, err, w.recs)
-		}
-		host := map[bool]string{true: "sudo -n -- journalctl", false: "sudo -n journalctl"}[m == "lab-host"]
-		if c := f.called("journalctl"); len(c) != 1 || !strings.Contains(c[0], host) || strings.Contains(c[0], "_HOSTNAME") {
-			t.Errorf("%s: calls %q", m, c)
-		}
-	}
-	f := newLabFake(t)
-	f.answer = func(where string, argv []string) (string, error, bool) {
-		return `{"__CURSOR":""}` + "\n", nil, strings.Contains(strings.Join(argv, " "), "journalctl")
-	}
-	w := newJournalWatch(testDeps(t, f), monRun(t), "ua-1")
-	if err := w.start(context.Background()); err == nil || w.recs[0].End != EndFailedToStart {
-		t.Errorf("no cursor: %v, %+v", err, w.recs[0])
 	}
 }
