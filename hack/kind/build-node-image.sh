@@ -20,8 +20,8 @@
 # v0.33.0 does not publish, from the official server tarball after checking
 # its sha512 and sha256, on the kindest/base image pinned by digest. kind
 # builds a different image every time, so OUTPUT_DIR gets the saved image
-# and node-image.json: inputs, image ID and digest, the archive's sha256 and
-# the build time. CONTAINER_RUNTIME selects podman (default) or docker.
+# and node-image.json: inputs, image ID and digest (podman only), the
+# archive's path and sha256, and the build time. CONTAINER_RUNTIME selects podman (default) or docker.
 # kind's builder runs docker, so with podman kind alone gets a docker shim
 # for podman on its PATH. kind's TMPDIR, where it extracts the tarball and
 # leaves it, is removed on exit. kind builds under a temporary tag, and the
@@ -150,8 +150,10 @@ EOF
   "$rt" tag "$temp" "$image"
   tagged=1
 
+  # IDs without docker's sha256: prefix, as podman prints them.
   image_id=$("$rt" image inspect --format '{{.Id}}' "$image")
   base_id=$("$rt" image inspect --format '{{.Id}}' "$base")
+  image_id=${image_id#sha256:} base_id=${base_id#sha256:}
   # docker has no digest for a local image, and saves only one format.
   if [[ $runtime == podman ]]; then
     digest=$("$rt" image inspect --format '{{.Digest}}' "$image")
@@ -163,8 +165,9 @@ EOF
   jq -n --arg kind "$kind" --arg runtime "$runtime" --arg platform linux/amd64 --arg version "$version" \
     --arg commit "$commit" --arg url "$url" --arg sha256 "$sha256" --arg sha512 "$sha512" \
     --arg base "$base" --arg baseID "$base_id" --arg image "$image" --arg imageID "$image_id" \
-    --arg digest "$digest" --arg archive "$archive" --arg archiveSHA256 "${sum%% *}" \
-    --arg started "$started" --argjson seconds "$seconds" '$ARGS.named' >"$work/node-image.json"
+    --arg digest "$digest" --arg archive "$archive" --arg archivePath "$out/$archive" \
+    --arg archiveSHA256 "${sum%% *}" --arg started "$started" --argjson seconds "$seconds" \
+    '$ARGS.named | if .digest == "" then del(.digest) else . end' >"$work/node-image.json"
   mv "$work/$archive" "$work/node-image.json" "$out/"
   "$rt" rmi "$temp" >/dev/null
   temp=''
