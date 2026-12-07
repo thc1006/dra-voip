@@ -177,3 +177,22 @@ func TestRecordName(t *testing.T) {
 		}
 	}
 }
+
+// OpenAny decodes each kind into its own type, with that type's checks.
+func TestOpenAny(t *testing.T) {
+	for _, v := range goldenValues(t) {
+		if _, _, err := OpenAny(v.path, v.key, v.value); err != nil {
+			t.Errorf("%s: %v", v.name, err)
+		}
+	}
+	for k := range kinds {
+		if (kinds[k].enc == JSON) != (decoders[k] != nil) {
+			t.Errorf("kind %#x: a JSON kind needs a decoder, and only a JSON kind", k)
+		}
+	}
+	path, key := bs("claims.granted"), uidKey(t, testUID)
+	bad := Seal(path, key, Header{KindGranted, 1, JSON}, []byte(`{"record":"","block":"","time":0,"source":"Unprepare"}`))
+	if _, _, err := OpenAny(path, key, bad); verdict(err) != Unreadable {
+		t.Errorf("a grant by Unprepare: %v, want unreadable", err)
+	}
+}

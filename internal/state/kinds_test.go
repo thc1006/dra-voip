@@ -24,7 +24,7 @@ import (
 
 const testUID = "0b6c1b0e-6a39-4f5e-9d6c-2f1e8a7b4c3d"
 
-func uidKey(t *testing.T, uid string) []byte {
+func uidKey(t testing.TB, uid string) []byte {
 	t.Helper()
 	k, err := UIDKey(uid)
 	if err != nil {

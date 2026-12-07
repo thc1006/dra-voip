@@ -25,7 +25,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-func testDB(t *testing.T) *bolt.DB {
+func testDB(t testing.TB) *bolt.DB {
 	t.Helper()
 	db, err := bolt.Open(filepath.Join(t.TempDir(), "state.db"), 0o600, &bolt.Options{PageSize: 4096})
 	if err != nil {
@@ -35,7 +35,7 @@ func testDB(t *testing.T) *bolt.DB {
 	return db
 }
 
-func mustUpdate(t *testing.T, db *bolt.DB, f func(tx *bolt.Tx) error) {
+func mustUpdate(t testing.TB, db *bolt.DB, f func(tx *bolt.Tx) error) {
 	t.Helper()
 	if err := db.Update(f); err != nil {
 		t.Fatal(err)

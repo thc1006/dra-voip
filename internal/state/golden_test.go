@@ -43,7 +43,7 @@ type goldenValue struct {
 
 // goldenValues is the fixed set: a stored file, and every value the
 // scenario stores.
-func goldenValues(t *testing.T) []goldenValue {
+func goldenValues(t testing.TB) []goldenValue {
 	files := bs("rec", "lab.10.77.0.11", "files")
 	fileKey := append(uidKey(t, testUID), FileEndpoint)
 	return append([]goldenValue{
@@ -89,7 +89,7 @@ var kindNames = map[Kind]string{
 
 // storedValues runs the scenario on a new database and returns every
 // value in it, in key order.
-func storedValues(t *testing.T) []goldenValue {
+func storedValues(t testing.TB) []goldenValue {
 	db := testDB(t)
 	mustUpdate(t, db, scenario)
 	var out []goldenValue

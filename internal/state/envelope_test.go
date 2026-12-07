@@ -136,14 +136,22 @@ func TestChecksumInputCountsLevels(t *testing.T) {
 	}
 }
 
+// FuzzDecodeValue opens and decodes a value at a path of '/'-separated
+// bucket names: it either yields a verdict or a value that passes every
+// check and reseals to the same bytes. The seeds are the golden values.
 func FuzzDecodeValue(f *testing.F) {
 	f.Add([]byte("meta"), []byte("schema"), Seal([][]byte{[]byte("meta")}, []byte("schema"), Header{1, 1, Binary}, []byte{0, 0, 0, 1}))
-	f.Fuzz(func(t *testing.T, bucket, key, value []byte) {
-		if len(bucket) > MaxKeySize || len(key) > MaxKeySize {
-			t.Skip()
+	for _, v := range goldenValues(f) {
+		f.Add(bytes.Join(v.path, []byte("/")), v.key, v.value)
+	}
+	f.Fuzz(func(t *testing.T, joined, key, value []byte) {
+		path := bytes.Split(joined, []byte("/"))
+		for _, b := range append(path, key) {
+			if len(b) > MaxKeySize || len(path) > 8 {
+				t.Skip()
+			}
 		}
-		path := [][]byte{bucket}
-		h, payload, err := Open(path, key, value)
+		h, payload, err := OpenAny(path, key, value)
 		if err != nil {
 			if verdict(err) == 0 {
 				t.Fatalf("unclassified error %v", err)
