@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,7 +34,7 @@ func mainRun(args ...string) (int, string, string) {
 
 func TestMainUsage(t *testing.T) {
 	tempHome(t)
-	for _, args := range [][]string{{}, {"nope"}, {"revert", "-x"}, {"revert", "-uri", "qemu+ssh://x/system"}, {"revert", "extra"}, {"up"}} {
+	for _, args := range [][]string{{}, {"nope"}, {"revert", "-x"}, {"revert", "-uri", "qemu+ssh://x/system"}, {"revert", "extra"}} {
 		if code, _, stderr := mainRun(args...); code != 2 || !strings.Contains(stderr, "usage: labctl") {
 			t.Errorf("%q: exit %d, %s", args, code, stderr)
 		}
@@ -104,5 +105,36 @@ func TestMainRelativeState(t *testing.T) {
 	t.Cleanup(func() { newEnv = old })
 	if code, _, stderr := mainRun("revert", "-state", "state"); code != 1 || !strings.Contains(stderr, "no current lab build") || !filepath.IsAbs(state) {
 		t.Errorf("exit %d, %s; state directory %q, want an absolute path", code, stderr, state)
+	}
+}
+
+func TestMainUp(t *testing.T) {
+	// Without -base-image, Up takes the cached one; a relative one is
+	// taken from the working directory.
+	t.Chdir(t.TempDir())
+	cwd, _ := os.Getwd()
+	for _, c := range []struct{ arg, want string }{{"", ""}, {"base.qcow2", filepath.Join(cwd, "base.qcow2")}} {
+		tempHome(t)
+		h := newFakeHost(t)
+		newHostReads(t, h)
+		e := upEnv(h)
+		old := newEnv
+		newEnv = func(flags, io.Writer) Env { return e }
+		t.Cleanup(func() { newEnv = old })
+		var got UpOptions
+		forUp(t, upPhase{"boot-files", func(_ context.Context, u *upRun) error { got = u.o; return nil }})
+		args := []string{"up", "-state", e.StateDir, "-vm-user", "lab"}
+		if c.arg != "" {
+			args = append(args, "-base-image", c.arg)
+		}
+		if code, _, stderr := mainRun(args...); code != 0 {
+			t.Fatalf("%q: exit %d, %s", args, code, stderr)
+		}
+		if want := (UpOptions{BaseImage: c.want, VMUser: "lab"}); got != want {
+			t.Errorf("%q: up options %+v, want %+v", args, got, want)
+		}
+		if s := load(t, e.StateDir); buildOf(s.Current) != testBuild+"/ready" {
+			t.Errorf("%q: current %s", args, buildOf(s.Current))
+		}
 	}
 }

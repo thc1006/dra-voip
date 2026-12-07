@@ -40,19 +40,20 @@ const usage = `usage: labctl SUBCOMMAND [-state DIR] [-evidence DIR] [-uri qemu:
 
 subcommands:
   version   print the commit labctl was built from
+  up        build the lab [-base-image FILE]
   down      tear the lab down [-build ID]
   snapshot  take the base snapshot of the current build
   revert    revert the current build to its base snapshot
   job       start, status, wait or cancel a subcommand or g0run as a job
             that outlives the ssh session: labctl job start -state DIR --
             g0run lab m01 ...
-  up, check and rebuild are not in this version.
+  check and rebuild are not in this version.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
 // flags are the options every subcommand takes.
 type flags struct {
-	state, evidence, uri, vmUser, build string
+	state, evidence, uri, vmUser, build, baseImage string
 }
 
 func parseFlags(name string, args []string) (flags, error) {
@@ -67,6 +68,9 @@ func parseFlags(name string, args []string) (flags, error) {
 	if name == "down" {
 		fs.StringVar(&f.build, "build", "", "")
 	}
+	if name == "up" {
+		fs.StringVar(&f.baseImage, "base-image", "", "")
+	}
 	if err := fs.Parse(args); err != nil {
 		return f, err
 	}
@@ -76,9 +80,12 @@ func parseFlags(name string, args []string) (flags, error) {
 	case f.uri != SystemURI:
 		return f, fmt.Errorf("-uri %q: only %s", f.uri, SystemURI)
 	}
-	// The ssh key under it must be an absolute path.
+	// The ssh key under it must be an absolute path, as must the base
+	// image.
 	var err error
-	f.state, err = filepath.Abs(f.state)
+	if f.state, err = filepath.Abs(f.state); err == nil && f.baseImage != "" {
+		f.baseImage, err = filepath.Abs(f.baseImage)
+	}
 	return f, err
 }
 
@@ -120,7 +127,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "job":
 		return jobMain(args, stdout, stderr)
-	case "down", "snapshot", "revert":
+	case "up", "down", "snapshot", "revert":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -165,7 +172,11 @@ var newEnv = func(f flags, log io.Writer) Env {
 
 // run runs a subcommand that changes the lab, with the lock held.
 func run(ctx context.Context, cmd string, e Env, f flags) error {
-	if cmd == "down" {
+	switch cmd {
+	case "up":
+		_, err := Up(ctx, e, UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser})
+		return err
+	case "down":
 		_, err := Down(ctx, e, DownOptions{Build: f.build})
 		return err
 	}
