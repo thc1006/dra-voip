@@ -63,6 +63,7 @@ var upPhases = []upPhase{
 	{"boot-files", bootFiles},
 	{"disks", disks},
 	{"seeds", seeds},
+	{"networks", networks},
 }
 
 // upRun is one lab build under way.

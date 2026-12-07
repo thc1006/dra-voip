@@ -19,6 +19,8 @@ package labctl
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -125,12 +127,18 @@ type tools struct {
 	skip string
 	// mode, if set, is the mode root install gives a file.
 	mode map[string]fs.FileMode
+	// nfCall is nf_call_iptables of a bridge.
+	nfCall map[string]int
 }
 
 func newTools(h *fakeHost) *tools { return &tools{h: h, sums: map[string]string{}} }
 
 // handles reports whether argv is a tool of t rather than of h.
 func handles(argv []string) bool {
+	if k := strings.Join(argv, " "); strings.HasPrefix(k, virshKey("net-define ")) || strings.HasPrefix(k, virshKey("net-start ")) ||
+		strings.HasPrefix(k, "ip -d -j link show ") {
+		return true
+	}
 	if len(argv) > 3 && argv[0] == "sudo" {
 		a := argv[3:]
 		return a[0] == "install" || a[0] == "sha256sum" && strings.HasPrefix(a[2], lab.ImageDir+"/")
@@ -162,7 +170,18 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 		}
 		return nil, nil, os.WriteFile(p, []byte(data), 0o600)
 	}
+	if k := strings.TrimPrefix(key, virshKey()); k != key {
+		return t.virsh(strings.Fields(k))
+	}
 	switch a := argv; a[0] {
+	case "ip":
+		for _, n := range h.networks {
+			if n.bridge == a[5] && n.active {
+				return fmt.Appendf(nil, `[{"ifname":%q,"linkinfo":{"info_kind":"bridge","info_data":{"nf_call_iptables":%d,"nf_call_ip6tables":0,"nf_call_arptables":0}}}]`,
+					a[5], t.nfCall[a[5]]), nil, nil
+			}
+		}
+		return nil, nil, &lab.ExitError{Code: 1, Stderr: "Device does not exist"}
 	case "qemu-img":
 		if a[1] == "resize" {
 			return nil, nil, nil
@@ -244,4 +263,37 @@ func readJSONLoose(p string, v any) error {
 		return err
 	}
 	return json.Unmarshal(b, v)
+}
+
+// virsh defines and starts networks from the XML up wrote; h answers
+// the rest.
+func (t *tools) virsh(a []string) ([]byte, []byte, error) {
+	h := t.h
+	switch a[0] {
+	case "net-define":
+		b, err := os.ReadFile(a[1])
+		if err != nil {
+			return nil, nil, err
+		}
+		var x networkXML
+		if err := xml.Unmarshal(b, &x); err != nil {
+			return nil, nil, err
+		}
+		m, err := lab.ParseLabMetadata(b)
+		if err != nil {
+			return nil, nil, err
+		}
+		uuid := mgmtUUID
+		if x.Name == lab.MediaNetwork {
+			uuid = mediaUUID
+		}
+		h.networks[x.Name] = &fakeNetwork{uuid: uuid, bridge: x.Bridge.Name, build: m.Build}
+	case "net-start":
+		n, ok := h.networks[a[1]]
+		if !ok || n.active {
+			return nil, nil, &lab.ExitError{Code: 1, Stderr: "error: failed to start network"}
+		}
+		n.active = true
+	}
+	return nil, nil, nil
 }
