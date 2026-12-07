@@ -35,9 +35,9 @@ func superviseScript(t *testing.T, script string, maxSeconds int) (JobDone, stri
 	if err := os.WriteFile(g0run, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := g0runPath
-	g0runPath = func() (string, error) { return g0run, nil }
-	t.Cleanup(func() { g0runPath = old })
+	old := besideLabctl
+	besideLabctl = func(name string) (string, error) { return filepath.Join(state, name), nil }
+	t.Cleanup(func() { besideLabctl = old })
 	dir := jobDir(state, "j1")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestJobHelper(t *testing.T) {
 	if os.Getenv("LABCTL_JOB_HELPER") == "" {
 		t.Skip("run by the job tests")
 	}
-	g0runPath = func() (string, error) { return os.Getenv("LABCTL_JOB_G0RUN"), nil }
+	besideLabctl = func(name string) (string, error) { return filepath.Join(os.Getenv("LABCTL_JOB_BIN"), name), nil }
 	i := 0
 	for i < len(os.Args) && os.Args[i] != "--" {
 		i++
@@ -93,15 +93,15 @@ func jobLab(t *testing.T, script string) string {
 	t.Setenv("LABCTL_JOB_HELPER", "1")
 	home := tempHome(t)
 	g0run := filepath.Join(home, "g0run")
-	t.Setenv("LABCTL_JOB_G0RUN", g0run)
+	t.Setenv("LABCTL_JOB_BIN", home)
 	if err := os.WriteFile(g0run, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oldSelf, oldG0run, oldPoll := selfArgv, g0runPath, jobPoll
+	oldSelf, oldBeside, oldPoll := selfArgv, besideLabctl, jobPoll
 	selfArgv = func() ([]string, error) { return []string{os.Args[0], "-test.run=^TestJobHelper$", "--"}, nil }
-	g0runPath = func() (string, error) { return g0run, nil }
+	besideLabctl = func(name string) (string, error) { return filepath.Join(home, name), nil }
 	jobPoll = 20 * time.Millisecond
-	t.Cleanup(func() { selfArgv, g0runPath, jobPoll = oldSelf, oldG0run, oldPoll })
+	t.Cleanup(func() { selfArgv, besideLabctl, jobPoll = oldSelf, oldBeside, oldPoll })
 	return filepath.Join(home, "state")
 }
 
@@ -143,7 +143,7 @@ func TestJobSuperviseNeedsID(t *testing.T) {
 
 func TestJobStartNeedsG0run(t *testing.T) {
 	state := jobLab(t, "")
-	g0runPath = func() (string, error) { return filepath.Join(state, "none"), nil }
+	besideLabctl = func(name string) (string, error) { return filepath.Join(state, name), nil }
 	if code, out := job(t, "start", "-state", state, "--", "g0run", "lab", "m01"); code != 1 || !strings.Contains(out, "no g0run") {
 		t.Errorf("exit %d, %q", code, out)
 	}

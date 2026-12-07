@@ -50,9 +50,9 @@ func resp(t *testing.T) string {
 	if err := os.WriteFile(p, []byte("resp binary"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	old := respBinary
-	respBinary = func() (string, error) { return p, nil }
-	t.Cleanup(func() { respBinary = old })
+	old := besideLabctl
+	besideLabctl = func(name string) (string, error) { return filepath.Join(filepath.Dir(p), name), nil }
+	t.Cleanup(func() { besideLabctl = old })
 	return p
 }
 

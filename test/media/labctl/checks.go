@@ -594,12 +594,6 @@ func recordEpsilon(r clock.Record) (time.Duration, error) {
 	return time.Duration(eps), err
 }
 
-// probeBinary is probe beside labctl, where lab.sh push puts it.
-var probeBinary = func() (string, error) {
-	exe, err := os.Executable()
-	return filepath.Join(filepath.Dir(exe), "probe"), err
-}
-
 // checkEpsilon probes ua-1's responder from the host for 10 s and wants
 // ε_rel within lab.BuildEpsilonMax.
 func checkEpsilon(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
@@ -609,7 +603,7 @@ func checkEpsilon(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check 
 	var stderr bytes.Buffer
 	var probe string
 	if err == nil {
-		probe, err = probeBinary()
+		probe, err = besideLabctl("probe")
 	}
 	if err == nil {
 		p, err = e.Start(ctx, []string{probe, ua1.Mgmt.String(), "9500", "2000", file}, io.Discard, &stderr)

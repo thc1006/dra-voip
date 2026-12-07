@@ -74,12 +74,6 @@ var selfArgv = func() ([]string, error) {
 	return []string{exe}, err
 }
 
-// g0runPath is the g0run beside labctl; tests replace it.
-var g0runPath = func() (string, error) {
-	exe, err := os.Executable()
-	return filepath.Join(filepath.Dir(exe), "g0run"), err
-}
-
 func jobDir(state, id string) string { return filepath.Join(state, "jobs", id) }
 
 // startTicks reads the start time of pid, field 22 of /proc/<pid>/stat;
@@ -138,7 +132,7 @@ func jobMain(args []string, stdout, stderr io.Writer) int {
 // labctl subcommand or g0run and its arguments, and returns the job ID.
 func startJob(state string, argv []string) (string, error) {
 	if argv[0] == "g0run" {
-		p, err := g0runPath()
+		p, err := besideLabctl("g0run")
 		if err == nil {
 			_, err = exec.LookPath(p)
 		}
@@ -243,7 +237,7 @@ func supervise(state, id string, stderr io.Writer) int {
 // signal to the supervisor's group never reaches it, and passes it one
 // SIGINT on the first cancel.
 func superviseG0run(args []string, forward func(func(bool))) int {
-	p, err := g0runPath()
+	p, err := besideLabctl("g0run")
 	if err != nil {
 		return 1
 	}
