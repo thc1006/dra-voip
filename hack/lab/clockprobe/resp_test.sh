@@ -19,10 +19,12 @@
 # Builds resp, runs it on a UDP port of this host and checks that it drops a
 # datagram one byte short, answers a probe and a final message with its own
 # PID and the host's boot ID and t2 no later than t3, and reports the drop on
-# SIGTERM; and that probe refuses bad arguments. A clock set cannot be tested
-# here, since it needs CAP_SYS_TIME and moves the clock of the whole host, so
-# a build with -DRESP_UNIT calls count_cancel directly, and the programs must
-# arm the timer in one place, timerfd.h.
+# SIGTERM; that it reads its timer when a clock set wakes it and counts the
+# set in its next answer; and that probe refuses bad arguments. A real clock
+# set needs CAP_SYS_TIME and moves the clock of the whole host, so a build
+# linked with fake.c acts as after a set, a build with -DRESP_UNIT calls
+# count_cancel directly, and the programs must arm the timer in one place,
+# timerfd.h.
 
 set -o errexit -o nounset -o pipefail
 
@@ -71,40 +73,61 @@ ask() {
 }
 
 # field TYPE SKIP: the integer at byte SKIP of the answer, as od -t TYPE reads
-# it; TYPE is u4 or d8.
+# it, or nothing if the answer is shorter; TYPE is u4 or d8.
 field() {
-  od -An -v --endian=little -t "$1" -j "$2" -N "${1:1}" "$tmp/answer" | tr -d ' '
+  od -An -v --endian=little -t "$1" -j "$2" -N "${1:1}" "$tmp/answer" 2>/dev/null | tr -d ' ' || true
 }
 
-# Starts resp on a random port, on another one while it exits at once, as
-# on a port in use, and waits until it answers a final message.
+# start_resp BIN starts BIN on a random port, on another one while it exits
+# at once, as on a port in use, and waits until it answers a final message.
 msg "$tmp/ready" 2 0 0 96
-ready=
-for ((try = 0; try < 5 && !ready; try++)); do
-  port=$((20000 + RANDOM % 20000))
-  "$tmp/resp" "$port" 2>"$tmp/stderr" &
-  pid=$!
-  exec 4<>"/dev/udp/127.0.0.1/$port"
-  for ((i = 0; i < 20; i++)); do
-    ask "$tmp/ready"
-    if [[ -s $tmp/answer ]]; then
-      ready=1
-      break
+start_resp() {
+  local try i ready=
+  for ((try = 0; try < 5 && !ready; try++)); do
+    port=$((20000 + RANDOM % 20000))
+    "$1" "$port" 2>"$tmp/stderr" &
+    pid=$!
+    exec 4<>"/dev/udp/127.0.0.1/$port"
+    for ((i = 0; i < 20; i++)); do
+      ask "$tmp/ready"
+      if [[ -s $tmp/answer ]]; then
+        ready=1
+        break
+      fi
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if [[ -z $ready ]]; then
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" || true
+      pid=
     fi
+  done
+  if [[ -z $ready ]]; then
+    cat "$tmp/stderr" >&2
+    echo "FAIL: resp did not answer" >&2
+    exit 1
+  fi
+}
+
+# stop_resp sends resp SIGTERM and gives it 5 s to exit 0, then SIGKILL.
+stop_resp() {
+  local i rc=0
+  kill -TERM "$pid"
+  for ((i = 0; i < 50; i++)); do
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done
-  if [[ -z $ready ]]; then
-    kill -KILL "$pid" 2>/dev/null || true
-    wait "$pid" || true
-    pid=
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid"
+    fail "resp did not exit within 5 s of SIGTERM"
   fi
-done
-if [[ -z $ready ]]; then
-  cat "$tmp/stderr" >&2
-  echo "FAIL: resp did not answer" >&2
-  exit 1
-fi
+  wait "$pid" || rc=$?
+  pid=
+  [[ $rc == 0 ]] || fail "resp exited $rc after SIGTERM"
+}
+
+start_resp "$tmp/resp"
 
 msg "$tmp/short" 1 1 100 95
 ask "$tmp/short"
@@ -133,21 +156,128 @@ for type in 1 2; do
   fi
 done
 
-# resp gets 5 s to exit after SIGTERM, then SIGKILL.
-kill -TERM "$pid"
-for ((i = 0; i < 50; i++)); do
-  kill -0 "$pid" 2>/dev/null || break
+stop_resp
+grep -qxF 'resp: dropped 1 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tmp/stderr")"
+
+# A clock set, through a seam: fake.c wraps the timerfd calls. The first read
+# of the timer after the file $FAKE_CLOCK_SET or $FAKE_CLOCK_WAKE appears
+# fails with ECANCELED, as the kernel's would, if the timer was armed to
+# cancel on a set. $FAKE_CLOCK_WAKE also makes the timer readable in ppoll,
+# as a set does; $FAKE_CLOCK_SET stands for a set after the last ppoll.
+cat >"$tmp/fake.c" <<'FAKE'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
+
+int __real_timerfd_create(int clockid, int flags);
+int __real_timerfd_settime(int fd, int flags, const struct itimerspec *v, struct itimerspec *old);
+ssize_t __real_read(int fd, void *buf, size_t n);
+int __real_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask);
+int __wrap_timerfd_create(int clockid, int flags);
+int __wrap_timerfd_settime(int fd, int flags, const struct itimerspec *v, struct itimerspec *old);
+ssize_t __wrap_read(int fd, void *buf, size_t n);
+int __wrap_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask);
+
+static int tfd = -1, cancels;
+
+static int exists(const char *env)
+{
+    const char *path = getenv(env);
+
+    return cancels && path != NULL && access(path, F_OK) == 0;
+}
+
+int __wrap_timerfd_create(int clockid, int flags)
+{
+    int fd = __real_timerfd_create(clockid, flags);
+
+    if (clockid == CLOCK_REALTIME)
+        tfd = fd;
+    return fd;
+}
+
+int __wrap_timerfd_settime(int fd, int flags, const struct itimerspec *v, struct itimerspec *old)
+{
+    int both = TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET;
+
+    if (fd == tfd)
+        cancels = (flags & both) == both;
+    return __real_timerfd_settime(fd, flags, v, old);
+}
+
+ssize_t __wrap_read(int fd, void *buf, size_t n)
+{
+    if (fd == tfd && cancels &&
+        ((getenv("FAKE_CLOCK_SET") && unlink(getenv("FAKE_CLOCK_SET")) == 0) ||
+         (getenv("FAKE_CLOCK_WAKE") && unlink(getenv("FAKE_CLOCK_WAKE")) == 0))) {
+        errno = ECANCELED;
+        return -1;
+    }
+    return __real_read(fd, buf, n);
+}
+
+/* Without a time limit, waits in 10 ms steps so that a set can end it. */
+int __wrap_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask)
+{
+    struct timespec step = {.tv_nsec = 10000000};
+    nfds_t i;
+    int r;
+
+    for (;;) {
+        for (i = 0; i < n && exists("FAKE_CLOCK_WAKE"); i++)
+            if (fds[i].fd == tfd && (fds[i].events & POLLIN)) {
+                for (nfds_t j = 0; j < n; j++)
+                    fds[j].revents = j == i ? POLLIN : 0;
+                return 1;
+            }
+        if (t != NULL || (r = __real_ppoll(fds, n, &step, mask)) != 0)
+            return t != NULL ? __real_ppoll(fds, n, t, mask) : r;
+    }
+}
+FAKE
+wrap=-Wl,--wrap=timerfd_create,--wrap=timerfd_settime,--wrap=read,--wrap=ppoll
+cc -O2 -static -Wall -Wextra -Werror -o "$tmp/resp-fake" "$dir/resp.c" "$tmp/fake.c" "$wrap"
+export FAKE_CLOCK_SET=$tmp/set FAKE_CLOCK_WAKE=$tmp/wake
+start_resp "$tmp/resp-fake"
+
+# steps SEQ sends a probe with SEQ and prints the STEPS of resp's answer to
+# it, or nothing. Answers to earlier probes are skipped; a probe without an
+# answer within 1 s is sent again, for up to 10 s in all.
+steps() {
+  local i
+  msg "$tmp/q" 1 "$1" 0 96
+  cat "$tmp/q" >&4
+  for ((i = 0; i < 10; i++)); do
+    timeout 1 head -c 96 <&4 >"$tmp/answer" 2>/dev/null || true
+    if [[ $(field d8 16) == "$1" ]]; then
+      field d8 48
+      return
+    fi
+    [[ -s $tmp/answer ]] || cat "$tmp/q" >&4
+  done
+}
+
+# A set after resp's last ppoll counts in its next answer.
+got=()
+for set in 0 1 0; do
+  if ((set)); then : >"$FAKE_CLOCK_SET"; fi
+  got+=("$(steps $((10 + ${#got[@]})))")
+done
+[[ ${got[*]} == "0 1 1" ]] || fail "steps ${got[*]} around a clock set, want 0 1 1"
+# A set while resp waits wakes it, and it reads the timer at once.
+: >"$FAKE_CLOCK_WAKE"
+for ((i = 0; i < 100; i++)); do
+  [[ -e $FAKE_CLOCK_WAKE ]] || break
   sleep 0.1
 done
-if kill -0 "$pid" 2>/dev/null; then
-  kill -KILL "$pid"
-  fail "resp did not exit within 5 s of SIGTERM"
-fi
-rc=0
-wait "$pid" || rc=$?
-pid=
-[[ $rc == 0 ]] || fail "resp exited $rc after SIGTERM"
-grep -qxF 'resp: dropped 1 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tmp/stderr")"
+[[ ! -e $FAKE_CLOCK_WAKE ]] || fail "resp did not read its timer within 10 s of a set"
+second=$(steps 20)
+[[ $second == 2 ]] || fail "steps $second after a second clock set, want 2"
+stop_resp
 
 # probe takes no argument with trailing characters or out of range.
 cc -O2 -static -Wall -Wextra -Werror -o "$tmp/probe" "$dir/probe.c"
