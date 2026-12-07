@@ -16,16 +16,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package g0a
+package cli
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -34,55 +31,49 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
-	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// TestM01Smoke runs the M01 call on rootless podman and checks it. The run
-// directory stays under _output/g0a/ in the repository.
+// smokeBudget is left before go test -timeout fires for g0run to tear the
+// run down and write its report once it is interrupted: about three
+// minutes at worst (TestTeardownBudget in g0a).
+const smokeBudget = 4 * time.Minute
+
+// TestM01Smoke runs the M01 call on rootless podman as g0run m01 does, with
+// its run directory under _output/g0a/ in the repository, and checks it.
 func TestM01Smoke(t *testing.T) {
-	if err := CheckMemory(); err != nil {
-		t.Fatal(err)
+	// go test -timeout ends the binary without g0run's teardown; a SIGINT
+	// before it lets g0run tear down as on a Ctrl-C.
+	if deadline, ok := t.Deadline(); ok {
+		timer := time.AfterFunc(time.Until(deadline)-smokeBudget, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
+		defer timer.Stop()
 	}
-	if _, err := exec.LookPath("podman"); err != nil {
-		t.Fatal(err)
+	var stdout, stderr strings.Builder
+	code := Run([]string{"m01", "-out-root", filepath.Join(repoRoot(t), "_output/g0a")}, &stdout, &stderr)
+	dir, report, _ := strings.Cut(stdout.String(), "\n")
+	t.Logf("run directory %s", dir)
+	if code != 0 {
+		t.Errorf("g0run m01 exit %d\nstderr:\n%s\nsmoke.txt:\n%s", code, stderr.String(), report)
 	}
+	if dir == "" {
+		t.FailNow()
+	}
+	if f, err := os.Open(filepath.Join(dir, "run.json")); err != nil {
+		t.Error(err)
+	} else {
+		_, err := runjson.Decode(f)
+		_ = f.Close()
+		if err != nil {
+			t.Errorf("run.json: %v", err)
+		}
+	}
+
 	rt, err := containers.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID := NewRunID()
-	dir := filepath.Join(repoRoot(t), "_output/g0a", runID)
-	t.Logf("run directory %s", dir)
-	c := Call{"ua-a", "ua-b", 20 * time.Second}
-	// Ctrl-C on make, or the coming go test -timeout, cancels the run,
-	// which still tears down.
-	deadline, ok := t.Deadline()
-	ctx, cancel := runContext(t.Context(), deadline, ok)
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	_, err = RunM01(ctx, rt, DefaultTcpdump(), dir, runID, c)
-	stop()
-	cancel()
-	// As in g0run, only a directory this run claimed is analyzed; a failed
-	// run too, for clues.
-	if !Claimed(dir, runID) {
-		t.Fatal(err)
-	}
-	if err != nil {
-		t.Error(err)
-	}
-
-	checks := Analyze(dir, topology.G0a(), c)
-	var b bytes.Buffer
-	_ = WriteReport(&b, checks) // a bytes.Buffer does not fail
-	if err := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644); err != nil {
-		t.Error(err)
-	}
-	if len(failed(checks)) > 0 {
-		t.Errorf("smoke.txt:\n%s", b.String())
-	}
-
-	ctx, cancel = context.WithTimeout(t.Context(), ownedTimeout)
-	cs, ns, err := rt.Owned(ctx, toolLabel+"="+toolName)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	cs, ns, err := rt.Owned(ctx, "io.dravoip.tool=g0run")
 	cancel()
 	if err != nil || len(cs)+len(ns) > 0 {
 		t.Errorf("left behind: containers %q, networks %q (%v)", cs, ns, err)

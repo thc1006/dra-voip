@@ -34,9 +34,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// The tests see no conmon of the host, even while a smoke run is up.
-func init() { g0a.ProcRoot = filepath.Join("testdata", "no-proc") }
-
 // fakePodman puts a podman that prints out on every call, and leaves a
 // file beside itself, alone on PATH.
 func fakePodman(t *testing.T, out string) (called string) {
