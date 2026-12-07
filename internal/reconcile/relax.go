@@ -22,11 +22,16 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/fault"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // Config is what a Reconciler works on: one record and this boot.
 type Config struct {
-	Ledger Ledger
+	MachineUUID string
+	Incarnation int64
+	BootNonce   ids.Nonce
+	Ledger      Ledger
 }
 
 // Reconciler runs the relaxations of one record.
@@ -74,4 +79,56 @@ func (r *Reconciler) begin(kind RelaxKind, body Body, files GrantFiles) (Intent,
 		err = fault.Point(fault.AuthorizeAfterIntent)
 	}
 	return in, err
+}
+
+// checkBase returns an ErrTable error unless eo, as read for a status
+// write, allows this relaxation. Initializations compare only their own
+// condition: generation 0, or a writerIncarnation below the owner's.
+func (r *Reconciler) checkBase(tx Tx, kind RelaxKind, eo *v1alpha1.EndpointOwnership) error {
+	st := eo.Status
+	switch kind {
+	case Init6:
+		if st.Generation != 0 {
+			return fmt.Errorf("%w: generation %d, not 0", ErrTable, st.Generation)
+		}
+		return nil
+	case Init7:
+		if len(eo.Spec.Owners) == 0 || st.WriterIncarnation >= eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation {
+			return fmt.Errorf("%w: no owner, or written by incarnation %d already", ErrTable, st.WriterIncarnation)
+		}
+		return nil
+	}
+	return r.checkWritten(tx, eo)
+}
+
+// checkWritten is checkBase for a record already written: it must be this
+// machine's and boot's, at ackedGen, last written by this node and
+// without unacked conflicts.
+func (r *Reconciler) checkWritten(tx Tx, eo *v1alpha1.EndpointOwnership) error {
+	st := eo.Status
+	if len(eo.Spec.Owners) == 0 {
+		return fmt.Errorf("%w: no owner", ErrTable)
+	}
+	o := eo.Spec.Owners[len(eo.Spec.Owners)-1]
+	_, acked, err := tx.Gens()
+	if err != nil {
+		return err
+	}
+	w, werr := ids.ParseWriteID(st.WriteID)
+	seen, err := tx.WriteIDSeen(w)
+	switch {
+	case err != nil:
+		return err
+	case o.MachineUUID != r.MachineUUID || o.Incarnation != r.Incarnation:
+		return fmt.Errorf("%w: owner %s incarnation %d", ErrTable, o.MachineUUID, o.Incarnation)
+	case st.BootNonce != r.BootNonce.String():
+		return fmt.Errorf("%w: bootNonce %q is not this boot's", ErrTable, st.BootNonce)
+	case st.Generation < 0 || uint64(st.Generation) != acked:
+		return fmt.Errorf("%w: generation %d, ackedGen %d", ErrTable, st.Generation, acked)
+	case werr != nil || !seen:
+		return fmt.Errorf("%w: writeID %q is not this node's", ErrTable, st.WriteID)
+	case int64(len(st.Conflicts)) > eo.Spec.ConflictAck:
+		return fmt.Errorf("%w: unacked conflicts", ErrTable)
+	}
+	return nil
 }

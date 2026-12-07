@@ -21,8 +21,30 @@ import (
 	"reflect"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+const recordName = "lab.10.77.0.10"
+
+var (
+	thisBoot  = ids.Nonce{0xb0, 1}
+	lastWrite = ids.WriteID{7: 4, 8: 0xaa}
+)
+
+// base is a record this node wrote last: generation 5, after one transfer.
+func base() *v1alpha1.EndpointOwnership {
+	return &v1alpha1.EndpointOwnership{
+		ObjectMeta: metav1.ObjectMeta{Name: recordName, ResourceVersion: "41"},
+		Spec: v1alpha1.EndpointOwnershipSpec{
+			Blocks: []v1alpha1.BlockEntry{{KamailioSetID: 3}, {KamailioSetID: 1}, {KamailioSetID: 3}},
+			Owners: []v1alpha1.Owner{{MachineUUID: otherMachine, Incarnation: 1}, {MachineUUID: thisMachine, Incarnation: 2}},
+		},
+		Status: v1alpha1.EndpointOwnershipStatus{Generation: 5, WriterIncarnation: 2, BootNonce: thisBoot.String(), WriteID: lastWrite.String()},
+	}
+}
 
 func TestBeginWritesIntent(t *testing.T) {
 	l := &fakeLedger{rec: fakeRecord{local: 5, acked: 5}}
@@ -87,5 +109,45 @@ func TestBeginStoresGrantFiles(t *testing.T) {
 	}
 	if got := l.record().files[in.TxnID]; !reflect.DeepEqual(got, files) {
 		t.Errorf("files %+v, want %+v", got, files)
+	}
+}
+
+func TestCheckBase(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		kind RelaxKind
+		edit func(*v1alpha1.EndpointOwnership)
+		ok   bool
+	}{
+		{"as written", Grant, func(*v1alpha1.EndpointOwnership) {}, true},
+		{"other machine", Grant, func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Owners[1].MachineUUID = otherMachine }, false},
+		{"newer incarnation", AddBlock, func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Owners[1].Incarnation = 3 }, false},
+		{"no owner", Grant, func(eo *v1alpha1.EndpointOwnership) { eo.Spec.Owners = nil }, false},
+		{"older boot", AuthorizeStart, func(eo *v1alpha1.EndpointOwnership) { eo.Status.BootNonce = ids.Nonce{1}.String() }, false},
+		{"generation ahead", Grant, func(eo *v1alpha1.EndpointOwnership) { eo.Status.Generation = 6 }, false},
+		{"generation behind", Grant, func(eo *v1alpha1.EndpointOwnership) { eo.Status.Generation = 4 }, false},
+		{"foreign writeID", CoolingToAvailable, func(eo *v1alpha1.EndpointOwnership) { eo.Status.WriteID = ids.WriteID{7: 4, 8: 0xab}.String() }, false},
+		{"no writeID", Grant, func(eo *v1alpha1.EndpointOwnership) { eo.Status.WriteID = "" }, false},
+		{"unacked conflict", Grant, func(eo *v1alpha1.EndpointOwnership) {
+			eo.Status.Conflicts = []v1alpha1.Conflict{{Reason: "Row10"}}
+		}, false},
+		{"acked conflict", Grant, func(eo *v1alpha1.EndpointOwnership) {
+			eo.Status.Conflicts, eo.Spec.ConflictAck = []v1alpha1.Conflict{{Reason: "Row10"}}, 1
+		}, true},
+		{"init6", Init6, func(eo *v1alpha1.EndpointOwnership) { eo.Status = v1alpha1.EndpointOwnershipStatus{} }, true},
+		{"init6 written before", Init6, func(*v1alpha1.EndpointOwnership) {}, false},
+		{"init7", Init7, func(eo *v1alpha1.EndpointOwnership) {
+			eo.Status.WriterIncarnation, eo.Status.BootNonce, eo.Status.WriteID = 1, ids.Nonce{1}.String(), ids.WriteID{3}.String()
+		}, true},
+		{"init7 written before", Init7, func(*v1alpha1.EndpointOwnership) {}, false},
+	} {
+		l := &fakeLedger{rec: fakeRecord{local: 5, acked: 5, writeIDs: []ids.WriteID{{7: 3}, lastWrite}}}
+		r := New(Config{MachineUUID: thisMachine, Incarnation: 2, BootNonce: thisBoot, Ledger: l})
+		eo := base()
+		c.edit(eo)
+		err := l.Update(func(tx Tx) error { return r.checkBase(tx, c.kind, eo) })
+		if (err == nil) != c.ok || err != nil && !errors.Is(err, ErrTable) {
+			t.Errorf("%s: %v, want ok %v", c.name, err, c.ok)
+		}
 	}
 }

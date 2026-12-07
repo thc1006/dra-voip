@@ -36,6 +36,7 @@ type fakeRecord struct {
 	local, acked uint64
 	intents      []Intent
 	files        map[ids.TxnID]GrantFiles
+	writeIDs     []ids.WriteID
 }
 
 func (l *fakeLedger) Update(f func(Tx) error) error {
@@ -44,6 +45,7 @@ func (l *fakeLedger) Update(f func(Tx) error) error {
 	tx := &fakeTx{rec: l.rec}
 	tx.rec.intents = slices.Clone(l.rec.intents)
 	tx.rec.files = maps.Clone(l.rec.files)
+	tx.rec.writeIDs = slices.Clone(l.rec.writeIDs)
 	if err := f(tx); err != nil {
 		return err
 	}
@@ -90,4 +92,8 @@ func (t *fakeTx) WriteIntent(in Intent, f GrantFiles) error {
 	in.Abandoned = false
 	t.rec.intents = append(t.rec.intents, in)
 	return nil
+}
+
+func (t *fakeTx) WriteIDSeen(w ids.WriteID) (bool, error) {
+	return slices.Contains(t.rec.writeIDs, w), nil
 }

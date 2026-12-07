@@ -25,6 +25,9 @@ import (
 // ErrRetry marks an error after which the caller may try again later.
 var ErrRetry = errors.New("try again later")
 
+// ErrTable marks a record the reconcile table must settle first.
+var ErrTable = errors.New("the record needs the reconcile table")
+
 // Body is what a relaxation changes: the block, its next state, holder
 // and epoch, and the caller an authorization is for.
 type Body struct {
@@ -59,6 +62,7 @@ type Tx interface {
 	Intents() ([]Intent, error)
 	// WriteIntent writes a new intent; a grant's files go with it.
 	WriteIntent(in Intent, f GrantFiles) error
+	WriteIDSeen(w ids.WriteID) (bool, error)
 }
 
 // Ledger is the record in state.db.
