@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,6 +131,105 @@ func (s *hostSampler) stop(context.Context) []MonitorRecord {
 	}
 	return []MonitorRecord{s.rec}
 }
+
+// monRoot holds the monitor files of each run on a VM. Monitors start
+// before a run's inputs are pushed to RunsDir/<runID>, which must not be
+// there then, so they keep apart.
+const monRoot = "/var/lib/dravoip/mon"
+
+// monMaxSec bounds the life of a monitor unit, should no run stop it.
+const monMaxSec = 3600
+
+// vmUnit is a sampler on a VM: a transient systemd unit that writes the
+// files in monRoot/<runID>. It has an ID, a state systemctl reports, a
+// stop and a lifetime, and goes on when ssh drops.
+type vmUnit struct {
+	d          Deps
+	vm, unit   string
+	script     string
+	recs       []MonitorRecord
+	remoteFile []string
+}
+
+func newVMUnit(d Deps, rc RunContext, vm, kind, script string, sources, files []string) *vmUnit {
+	u := &vmUnit{d: d, vm: vm, unit: "dravoip-mon-" + rc.RunID + "-" + kind, script: script}
+	for i, f := range files {
+		u.recs = append(u.recs, MonitorRecord{Source: sources[i], Host: vm, File: path.Join("lab", strings.TrimSuffix(f, ".txt")+"-"+vm+".txt")})
+		u.remoteFile = append(u.remoteFile, path.Join(monRoot, rc.RunID, f))
+	}
+	return u
+}
+
+// A unit is ready at its first sample, checked every unitPoll.
+const (
+	unitPoll  = 250 * time.Millisecond
+	unitReady = 10 * time.Second
+)
+
+func (u *vmUnit) start(ctx context.Context) error {
+	_, err := u.d.vm(ctx, u.vm, "sudo", "-n", "systemd-run", "--unit", u.unit, "--property", "RuntimeMaxSec="+strconv.Itoa(monMaxSec),
+		"--quiet", "--", "sh", "-c", u.script, "sh", path.Dir(u.remoteFile[0]))
+	for deadline := u.d.Mono() + unitReady; err == nil; {
+		if _, err = u.d.vm(ctx, u.vm, "test", "-s", u.remoteFile[0]); err == nil {
+			break
+		}
+		if u.d.Mono() >= deadline {
+			err = fmt.Errorf("no sample within %v: %w", unitReady, err)
+			break
+		}
+		err = u.d.Sleep(ctx, unitPoll)
+	}
+	now := u.d.Now()
+	for i := range u.recs {
+		u.recs[i].Ready, u.recs[i].From = err == nil, now
+		if err != nil {
+			u.recs[i].End = EndFailedToStart
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("unit %s on %s: %w", u.unit, u.vm, err)
+	}
+	return nil
+}
+
+// state is what systemctl is-active prints.
+func (u *vmUnit) state(ctx context.Context) (string, error) {
+	out, err := u.d.vm(ctx, u.vm, "sh", "-c", `systemctl is-active "$1" || true`, "sh", u.unit)
+	return strings.TrimSpace(string(out)), err
+}
+
+// stop stops the unit and confirms it stopped. It does not fetch the
+// files; collect does, for every unit of a VM at once.
+func (u *vmUnit) stop(ctx context.Context) []MonitorRecord {
+	if !u.recs[0].Ready {
+		return u.recs
+	}
+	end := EndStopped
+	st, err := u.state(ctx)
+	if err == nil && st != "active" {
+		end = EndExitedEarly
+	}
+	if err == nil {
+		_, err = u.d.vm(ctx, u.vm, "sudo", "-n", "systemctl", "stop", u.unit)
+	}
+	if err == nil {
+		if st, err = u.state(ctx); err == nil && st == "active" {
+			err = errors.New("still active")
+		}
+	}
+	if err != nil {
+		end = EndLost
+	}
+	for i := range u.recs {
+		u.recs[i].End, u.recs[i].To = end, u.d.Now()
+	}
+	return u.recs
+}
+
+// stealScript samples the first line of /proc/stat every second.
+const stealScript = `mkdir -p "$1" && cd "$1" && while :; do
+  printf '%s %s\n' "$(date +%s%N)" "$(head -n 1 /proc/stat)" >> steal.txt; sleep 1
+done`
 
 // stealMonitors sample steal time on the lab host, in g0run.
 func stealMonitors(d Deps, rc RunContext) []watch {

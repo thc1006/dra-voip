@@ -18,7 +18,10 @@ package g0b
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -89,12 +92,17 @@ type labFake struct {
 	calls   []string
 	counter uint64
 	answer  func(where string, argv []string) (out string, err error, ok bool)
+	fs      *fsVMs          // when set, unknown VM commands and scp run on it
+	units   map[string]bool // whether each unit, <vm>/<name>, is active
 }
 
 func newLabFake(t *testing.T) *labFake { return &labFake{t: t} }
 
-func (f *labFake) exec(_ context.Context, argv []string, _ []byte) ([]byte, []byte, error) {
-	where := ""
+func (f *labFake) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+	if argv[0] == "scp" && f.fs != nil {
+		return f.fs.exec(ctx, argv, stdin)
+	}
+	where, orig := "", argv
 	if argv[0] == "ssh" {
 		_, addr, _ := strings.Cut(argv[len(argv)-3], "@")
 		for _, v := range lab.G0b().VMs {
@@ -112,9 +120,61 @@ func (f *labFake) exec(_ context.Context, argv []string, _ []byte) ([]byte, []by
 			return []byte(out), nil, err
 		}
 	}
+	if out, ok := f.unitCommand(where, argv); ok {
+		return []byte(out), nil, nil
+	}
 	out, err := f.healthy(where, argv)
+	if errors.Is(err, errNoAnswer) && where != "" && f.fs != nil {
+		return f.fs.exec(ctx, orig, stdin)
+	}
 	return []byte(out), nil, err
 }
+
+var errNoAnswer = errors.New("the fake lab has no answer")
+
+// unitCommand runs monitor units' systemd commands: a unit is active
+// until stopped; with fs it writes two samples to each of its files.
+func (f *labFake) unitCommand(where string, argv []string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.units == nil {
+		f.units = map[string]bool{}
+	}
+	switch {
+	case where != "" && argv[0] == "test" && f.fs == nil:
+		return "", true
+	case where == "" || len(argv) < 4:
+		return "", false
+	case argv[2] == "systemd-run":
+		f.units[where+"/"+argv[4]] = true
+		if f.fs != nil {
+			v, _ := lab.G0b().VM(where)
+			dir := f.fs.local(v.Mgmt.String(), argv[len(argv)-1])
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+			for _, name := range unitFiles[argv[4][strings.LastIndexByte(argv[4], '-')+1:]] {
+				line := "1765108800000000000 cpu 1 2 3 4 5 6 7 8 0 0\n1765108801000000000 cpu 1 2 3 4 5 6 7 9 0 0\n"
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(line), 0o644); err != nil {
+					f.t.Fatal(err)
+				}
+			}
+		}
+		return "", true
+	case argv[0] == "sh" && argv[2] == `systemctl is-active "$1" || true`:
+		if f.units[where+"/"+argv[4]] {
+			return "active\n", true
+		}
+		return "inactive\n", true
+	case argv[2] == "systemctl" && argv[3] == "stop":
+		f.units[where+"/"+argv[4]] = false
+		return "", true
+	}
+	return "", false
+}
+
+// unitFiles are the files each kind of monitor unit writes.
+var unitFiles = map[string][]string{"steal": {"steal.txt"}}
 
 // called returns the calls that contain s.
 func (f *labFake) called(s string) []string {
@@ -142,7 +202,7 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		return "", nil
 	case where == "cp" && cmd == "sudo -n ls -1A -- /etc/kubernetes/manifests":
 		return "etcd.yaml\nkube-apiserver.yaml\n", nil
-	case where != "" && len(argv) == 5 && argv[0] == "sh" && argv[3] == "sh":
+	case where != "" && len(argv) == 5 && argv[0] == "sh" && argv[3] == "sh" && !strings.HasPrefix(argv[4], "/var/lib/dravoip/"):
 		if v, ok := vmFiles[argv[4]]; ok {
 			return v, nil
 		}
@@ -186,7 +246,7 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 	case cmd == "env LC_ALL=C virsh -c qemu:///system version":
 		return "Compiled against library: libvirt 11.3.0\nUsing library: libvirt 11.3.0\nUsing API: QEMU 11.3.0\nRunning hypervisor: QEMU 10.0.13\n", nil
 	}
-	return "", fmt.Errorf("the fake lab has no answer to %s on %q", cmd, where)
+	return "", fmt.Errorf("%w to %s on %q", errNoAnswer, cmd, where)
 }
 
 // libvirtTable is table ip libvirt_network with the lab's NAT.

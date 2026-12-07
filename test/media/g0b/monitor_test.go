@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,5 +80,34 @@ func TestHostSampler(t *testing.T) {
 	}
 	if r := bad.stop(context.Background())[0]; r.Ready || r.End != EndFailedToStart {
 		t.Errorf("%+v", r)
+	}
+}
+
+func TestVMUnitEnds(t *testing.T) {
+	for _, tc := range []struct {
+		end    string
+		answer func(string, []string) (string, error, bool)
+	}{
+		{EndFailedToStart, func(_ string, argv []string) (string, error, bool) {
+			return "", &lab.ExitError{Code: 1}, argv[0] == "test"
+		}},
+		{EndExitedEarly, func(_ string, argv []string) (string, error, bool) {
+			return "failed\n", nil, strings.Contains(strings.Join(argv, " "), "is-active")
+		}},
+		{EndLost, func(_ string, argv []string) (string, error, bool) {
+			return "", errors.New("ssh: 255"), strings.Contains(strings.Join(argv, " "), "systemctl stop")
+		}},
+		{EndLost, func(_ string, argv []string) (string, error, bool) {
+			return "active\n", nil, strings.Contains(strings.Join(argv, " "), "is-active")
+		}},
+	} {
+		f := newLabFake(t)
+		f.answer = tc.answer
+		d := testDeps(t, f)
+		u := newVMUnit(d, monRun(t), "ua-1", "steal", stealScript, []string{"steal-time"}, []string{"steal.txt"})
+		err := u.start(context.Background())
+		if r := u.stop(context.Background()); r[0].End != tc.end || (err != nil) != (tc.end == EndFailedToStart) {
+			t.Errorf("want %s: %+v, %v", tc.end, r[0], err)
+		}
 	}
 }
