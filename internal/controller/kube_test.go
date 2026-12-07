@@ -181,3 +181,10 @@ func TestWarnEventOnOwnPod(t *testing.T) {
 		t.Errorf("event %+v", e)
 	}
 }
+
+func TestResyncEveryFiveSeconds(t *testing.T) {
+	k, err := NewKube(&fakeRecords{}, fake.NewClientset().CoreV1(), "dra-voip-system", "voip-controller-abc")
+	if err != nil || k.resync != 5*time.Second {
+		t.Errorf("resync %v, %v", k.resync, err)
+	}
+}

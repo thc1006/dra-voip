@@ -42,8 +42,8 @@ type Records interface {
 	UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership) (*v1alpha1.EndpointOwnership, error)
 }
 
-// resync sends every record again this often, so that a pending request
-// whose answer failed gets another one.
+// resync sends every record again this often, a safety net for an event
+// that was missed and for a failed answer whose record then did not change.
 const resync = 5 * time.Second
 
 // Kube is the Client over the API server. Events name the controller's
