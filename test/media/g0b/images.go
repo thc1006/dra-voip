@@ -18,11 +18,14 @@ package g0b
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
 // WantImage is an image the build loaded, with its digests.
@@ -163,4 +166,33 @@ func CRIImageRepoDigests(inspectiJSON []byte, imageID string) ([]string, error) 
 		return nil, fmt.Errorf("crictl inspecti answered for another image, want %s", imageID)
 	}
 	return i.Status.RepoDigests, nil
+}
+
+// CheckUAImage fails unless ref on a ua VM is the image with config digest
+// want; a run checks it before a UA starts.
+func CheckUAImage(ctx context.Context, rt *containers.Runtime, ref, want string) error {
+	id, err := rt.ImageID(ctx, ref)
+	if err != nil {
+		return err
+	}
+	return sameConfig("image "+ref, id, want)
+}
+
+// CheckUAContainer fails unless container name runs the image with config
+// digest want; a run checks it once the UA runs.
+func CheckUAContainer(ctx context.Context, rt *containers.Runtime, name, want string) error {
+	id, err := rt.ContainerImage(ctx, name)
+	if err != nil {
+		return err
+	}
+	return sameConfig("container "+name, id, want)
+}
+
+// sameConfig compares podman's image ID, which has no sha256: prefix, with
+// a config digest.
+func sameConfig(what, id, want string) error {
+	if got := "sha256:" + strings.TrimPrefix(id, "sha256:"); !configDigest.MatchString(want) || got != want {
+		return fmt.Errorf("%s has config digest %q, want %s", what, got, want)
+	}
+	return nil
 }

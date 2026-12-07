@@ -17,11 +17,14 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 )
@@ -166,5 +169,46 @@ func TestCRIImageRepoDigests(t *testing.T) {
 		if got, err := CRIImageRepoDigests([]byte(in), cfgKam); err == nil {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+func TestUAImageID(t *testing.T) {
+	hex := strings.TrimPrefix(cfgRelay, "sha256:")
+	for _, tc := range []struct {
+		name, image, container, want string
+	}{
+		{"same", hex, hex, ""},
+		{"image is another", strings.TrimPrefix(cfgOld, "sha256:"), hex, cfgOld},
+		{"container runs another", hex, strings.TrimPrefix(cfgOld, "sha256:"), cfgOld},
+		{"not a digest", "abc", hex, "abc"},
+	} {
+		var calls []string
+		rt := &containers.Runtime{Name: "podman", Cmd: func(_ context.Context, args ...string) ([]byte, []byte, error) {
+			calls = append(calls, strings.Join(args, " "))
+			if args[0] == "image" {
+				return []byte(tc.image + "\n"), nil, nil
+			}
+			return []byte(tc.container + "\n"), nil, nil
+		}}
+		err := errors.Join(CheckUAImage(t.Context(), rt, g0a.PjsuaImage, cfgRelay), CheckUAContainer(t.Context(), rt, "dravoip-g0b-ua-a", cfgRelay))
+		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want an error naming %q", tc.name, err, tc.want)
+		}
+		want := []string{"image inspect --format {{.Id}} " + g0a.PjsuaImage, "container inspect --format {{.Image}} dravoip-g0b-ua-a"}
+		if !slices.Equal(calls, want) {
+			t.Errorf("%s: podman calls %q, want %q", tc.name, calls, want)
+		}
+	}
+	empty := &containers.Runtime{Name: "podman", Cmd: func(context.Context, ...string) ([]byte, []byte, error) {
+		return []byte("sha256:\n"), nil, nil
+	}}
+	if err := CheckUAImage(t.Context(), empty, g0a.PjsuaImage, "sha256:"); err == nil {
+		t.Error("CheckUAImage matched an empty ID to an empty digest")
+	}
+	failing := &containers.Runtime{Name: "podman", Cmd: func(context.Context, ...string) ([]byte, []byte, error) {
+		return nil, nil, errors.New("ssh: connection lost")
+	}}
+	if err := CheckUAImage(t.Context(), failing, g0a.PjsuaImage, cfgRelay); err == nil {
+		t.Error("CheckUAImage passed when podman failed")
 	}
 }
