@@ -25,7 +25,7 @@ hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
-unset GOLANGCI_LINT_FROM_SOURCE
+unset GOLANGCI_LINT_FROM_SOURCE GOLANGCI_LINT_GOOS GOOS
 
 version=$(sed -n 's/^GOLANGCI_LINT_VERSION := //p' "$hack/../Makefile")
 if [[ -z $version ]]; then
@@ -39,9 +39,11 @@ cp "$hack/golangci-lint.sh" "$tmp/repo/hack/"
 script=$tmp/repo/hack/golangci-lint.sh
 bindir=$tmp/repo/_output/bin
 
+# The stubs also record the GOOS they see, or "unset".
 cat >"$tmp/stub/go" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >"$tmp/go.called"
+printf '%s\n' "\${GOOS-unset}" >"$tmp/go.goos"
 EOF
 
 # A release tarball with a fake binary that records its arguments.
@@ -50,6 +52,7 @@ mkdir -p "$tmp/tgz/$name"
 cat >"$tmp/tgz/$name/golangci-lint" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >"$tmp/lint.called"
+printf '%s\n' "\${GOOS-unset}" >"$tmp/lint.goos"
 EOF
 echo readme >"$tmp/tgz/$name/README.md"
 chmod +x "$tmp/stub/go" "$tmp/tgz/$name/golangci-lint"
@@ -74,7 +77,7 @@ EOF
 run() { # PLATFORM SUM ARGS...: empty PLATFORM is an unsupported host.
   local p=$1 sum=$2
   shift 2
-  rm -rf "$tmp"/{go.called,lint.called,fetch.log,tar.log,tmpdir}
+  rm -rf "$tmp"/{go.called,go.goos,lint.called,lint.goos,fetch.log,tar.log,tmpdir}
   mkdir "$tmp/tmpdir"
   rc=0
   SCRIPT=$script FAKE_PLATFORM=$p FAKE_SUM=$sum FAKE_TGZ=$tmp/fake.tar.gz \
@@ -97,6 +100,7 @@ check() { # NAME COMMAND...
 }
 called() { [[ -f $tmp/$1.called && $(<"$tmp/$1.called") == "$2" ]]; }
 not_called() { [[ ! -e $tmp/$1.called ]]; }
+goos() { [[ -f $tmp/$1.goos && $(<"$tmp/$1.goos") == "$2" ]]; }
 fetches() {
   local n=0
   if [[ -f $tmp/fetch.log ]]; then n=$(wc -l <"$tmp/fetch.log"); fi
@@ -166,6 +170,13 @@ run linux-amd64 "" run ./...
 check "installed binary is reused" test "$rc" -eq 0
 check "reuse does not download" fetches 0
 check "reuse execs the binary" called lint "run ./..."
+check "binary gets no GOOS" goos lint unset
+
+# GOLANGCI_LINT_GOOS is the GOOS of golangci-lint alone.
+GOLANGCI_LINT_GOOS=darwin run linux-amd64 "" run ./...
+check "binary with GOOS succeeds" test "$rc" -eq 0
+check "binary gets GOLANGCI_LINT_GOOS" goos lint darwin
+check "binary with GOOS keeps its arguments" called lint "run ./..."
 
 # A checkout shared with another platform does not run this one's binary.
 run linux-arm64 "" run ./...
@@ -186,6 +197,21 @@ check "from source succeeds" test "$rc" -eq 0
 check "from source uses go run" called go "$from_source"
 check "from source does not download" fetches 0
 check "from source does not exec a binary" not_called lint
+check "from source builds with no GOOS" goos go unset
+
+# go run builds for this host and runs the binary with GOOS: one built with
+# GOOS=darwin would not start here.
+GOLANGCI_LINT_GOOS=darwin GOLANGCI_LINT_FROM_SOURCE=1 run linux-amd64 "" run ./...
+check "from source with GOOS succeeds" test "$rc" -eq 0
+check "from source with GOOS builds with no GOOS" goos go unset
+check "from source with GOOS runs the binary with it" called go \
+  "run -exec env GOOS=darwin github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version run ./..."
+
+GOLANGCI_LINT_GOOS='darwin x' run linux-amd64 "$fakesum" run ./...
+check "GOOS with a blank fails" test "$rc" -ne 0
+check "GOOS with a blank is reported" has "GOLANGCI_LINT_GOOS"
+check "GOOS with a blank does not exec" not_called lint
+check "GOOS with a blank does not run go" not_called go
 
 # A version without checksums is a configuration error, not a fallback.
 V=v0.0.0 run linux-amd64 "" run ./...

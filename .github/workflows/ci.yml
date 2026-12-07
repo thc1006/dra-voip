@@ -71,6 +71,9 @@ jobs:
                   ;;
                 # The images job runs it on the pjsua image.
                 hack/test-pjsua-wrapper.sh) name=pjsua ;;
+                # The images job runs make test-clockprobe in nft-helper. The
+                # Makefile builds the probes, and go.mod sets the Go of its test.
+                hack/lab/clockprobe/* | test/media/clock/* | Makefile | go.mod | go.sum) name=nft-helper ;;
                 images/* | hack/build-images.sh | hack/build-inputs_test.sh) images=true all_images=true ;;
               esac
               if [[ -n $name ]]; then
@@ -220,8 +223,51 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
-      # Not the govulncheck action: it installs govulncheck@latest.
+      # Not the govulncheck action: it installs govulncheck@latest. It checks
+      # the standard library and the modules that non-test code imports. It
+      # misses a module that only an in-package test imports, as runjson's
+      # schema_test.go imports jsonschema, even with -test or -scan module.
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -show verbose ./...
+      # So OSV is asked about every module that a package or a test imports,
+      # without tags and with each tag set of make print-build-tags. This is
+      # stricter than govulncheck: it fails on any advisory for those
+      # versions, in gopacket, x/net and x/sys too, whether or not the code
+      # calls the affected functions. The standard library is left to
+      # govulncheck.
+      - name: Check every module of the build and tests with OSV
+        run: |
+          sets=$(make -s print-build-tags)
+          if [[ -z $sets ]]; then
+            echo "::error::make print-build-tags printed nothing"
+            exit 1
+          fi
+          dir=$RUNNER_TEMP/osv
+          mkdir -p "$dir"
+          list='{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}'
+          go list -deps -test -f "$list" ./... >"$dir/list"
+          for tags in $sets; do
+            go list -deps -test -tags "$tags" -f "$list" ./... >>"$dir/list"
+          done
+          sort -u "$dir/list" >"$dir/modules"
+          cat "$dir/modules"
+          jq -R -s 'split("\n") | map(select(length > 0) | split(" ") |
+            {package: {ecosystem: "Go", name: .[0]}, version: (.[1] | ltrimstr("v"))}) |
+            {queries: .}' "$dir/modules" >"$dir/query.json"
+          curl -fsS --proto '=https' --connect-timeout 10 --max-time 60 --retry 3 \
+            -H 'Content-Type: application/json' --data-binary @"$dir/query.json" \
+            -o "$dir/osv.json" https://api.osv.dev/v1/querybatch
+          jq -r --slurpfile q "$dir/query.json" '$q[0].queries as $qs |
+            if (.results | length) != ($qs | length) then
+              error("OSV answered \(.results | length) of \($qs | length) queries")
+            else . end |
+            .results | to_entries[] | select((.value.vulns // []) | length > 0) |
+            "::error::\($qs[.key].package.name)@v\($qs[.key].version): \([.value.vulns[].id] | join(" "))"' \
+            "$dir/osv.json" >"$dir/advisories"
+          if [[ -s $dir/advisories ]]; then
+            cat "$dir/advisories"
+            exit 1
+          fi
+          echo "OSV lists no advisories for these modules."
 
   unit:
     needs: changes
@@ -293,8 +339,9 @@ jobs:
           advanced-security: false
 
   # Runs the tests behind build tags: the G.711 encoder against pjproject's
-  # tables, which it downloads, and kamailio -c on the G0 config in the
-  # pinned Kamailio image, which it runs with podman.
+  # tables, which it downloads, kamailio -c on the G0 config in the pinned
+  # Kamailio image, which it runs with podman, the check of every pair of
+  # markers, and the g0a unit tests on the real /proc.
   media:
     needs: changes
     if: needs.changes.outputs.media == 'true'
@@ -334,10 +381,19 @@ jobs:
           fi
           podman pull "$image"
       - run: go test -tags g0a ./test/media/kamailiocfg/
+      # TestMarkerDistinctAll compares every pair of 7280 markers. Under the
+      # -race of make test that takes minutes, so it sits behind the
+      # markerfull tag; without -race it takes about 20 s.
+      - run: go test -tags markerfull ./test/media/playfile/
+      # The g0a tests as the smoke run builds them: without conmon_unit_test.go,
+      # so the conmon scan reads the runner's /proc. TestM01Smoke needs the
+      # images.
+      - run: go test -tags g0a -skip '^TestM01Smoke$' ./test/media/g0a/
 
   # Builds and smoke-tests the changed images, and runs the pjsua wrapper test
-  # when pjsua is one of them. Nothing is pushed or cached; only the text
-  # records of the builds are uploaded, never an image.
+  # when pjsua is one of them and the clock probe test when nft-helper is.
+  # Nothing is pushed or cached; only the text records of the builds are
+  # uploaded, never an image.
   images:
     needs: changes
     if: needs.changes.outputs.images == 'true'
@@ -349,6 +405,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # For the go test in make test-clockprobe.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: Build images
         env:
           IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
@@ -364,6 +425,16 @@ jobs:
           case " $IMAGE_NAMES " in
             *" all "* | *" pjsua "*) hack/test-pjsua-wrapper.sh ;;
             *) echo "pjsua was not built" ;;
+          esac
+      # Runs resp and probe in two nft-helper containers for 20 s and checks
+      # the record with TestContainerProbes.
+      - name: Test the clock probes
+        env:
+          IMAGE_NAMES: ${{ needs.changes.outputs.image-names }}
+        run: |
+          case " $IMAGE_NAMES " in
+            *" all "* | *" nft-helper "*) make test-clockprobe ;;
+            *) echo "nft-helper was not built" ;;
           esac
       # Build inputs and image IDs, and the logs of the passing builds.
       # Also after a failed step, so the records of the images that passed stay.
