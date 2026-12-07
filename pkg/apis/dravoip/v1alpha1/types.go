@@ -191,3 +191,36 @@ type RelayEpochList struct {
 
 	Items []RelayEpoch `json:"items"`
 }
+
+// BlockQuarantine records one quarantine of a block. The node creates it
+// and nothing changes it. Its name comes from BlockQuarantineName.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type BlockQuarantine struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec BlockQuarantineSpec `json:"spec"`
+}
+
+// BlockQuarantineSpec is the cause of the quarantine and the block's state.
+type BlockQuarantineSpec struct {
+	Node        string   `json:"node"`
+	Block       string   `json:"block"`
+	EventID     string   `json:"eventID"`
+	Reason      string   `json:"reason"`
+	Epochs      []string `json:"epochs,omitempty"`
+	OpenCallIDs []string `json:"openCallIDs,omitempty"`
+	BlockState  string   `json:"blockState"`
+	ObservedAt  string   `json:"observedAt"`
+}
+
+// BlockQuarantineList is a list of BlockQuarantine.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type BlockQuarantineList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []BlockQuarantine `json:"items"`
+}
