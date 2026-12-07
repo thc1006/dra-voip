@@ -118,8 +118,8 @@ func TestRealm(t *testing.T) {
 		{strings.Repeat("é", 63), "undecided/D-16: realm"},
 		{strings.Repeat("é", 64), "field:realm"},
 	} {
-		if got := kind(parseRealm(tc.in)); got != tc.want {
-			t.Errorf("parseRealm(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := kind(ParseRealm(tc.in)); got != tc.want {
+			t.Errorf("ParseRealm(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
