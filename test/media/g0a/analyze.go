@@ -163,11 +163,12 @@ func ipCounters(file string, snmp []byte) (map[string]string, error) {
 }
 
 // toneCheck checks ua's recording for peer's tone and against own's;
-// callErr, from Call.check, fails it.
+// callErr, from Call.check, fails it. The run directory does not record
+// the tone yet, so the floor is that of ToneAmplitude.
 func toneCheck(dir, ua string, peer, own topology.UA, callErr error) Check {
 	_, s, err := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
 	if err = errors.Join(callErr, err); err == nil {
-		err = CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone])
+		err = CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone], ToneAmplitude)
 	}
 	return Check{Name: ua + " tone", Err: err}
 }

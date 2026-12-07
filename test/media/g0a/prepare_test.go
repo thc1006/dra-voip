@@ -30,6 +30,7 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -162,21 +163,21 @@ func TestPrepareClaim(t *testing.T) {
 }
 
 func TestPlaySpec(t *testing.T) {
-	got, err := PlaySpec(topology.G0a(), "ua-b", m01, 0, 100)
+	got, err := PlaySpec(topology.G0a(), "ua-b", m01, 0, Tone{100, 32})
 	// The callee's 30 s plus 10 s, so pjsua never loops it.
 	want := playfile.Spec{UA: "ua-b", Freq: 1031, Amplitude: 100, Seconds: 40}
 	if err != nil || got != want {
 		t.Errorf("PlaySpec = %+v, %v; want %+v", got, err, want)
 	}
 	for _, c := range []struct {
-		ua  string
-		amp int
-	}{{"ua-c", ToneAmplitude}, {"ua-a", 0}, {"ua-a", 32768}} {
-		if _, err := PlaySpec(topology.G0a(), c.ua, m01, 0, c.amp); err == nil {
-			t.Errorf("PlaySpec accepted %s at amplitude %d in %+v", c.ua, c.amp, m01)
+		ua string
+		tn Tone
+	}{{"ua-c", DefaultTone}, {"ua-a", Tone{0, 32}}, {"ua-a", Tone{32768, 32}}, {"ua-a", Tone{100, 0}}} {
+		if _, err := PlaySpec(topology.G0a(), c.ua, m01, 0, c.tn); err == nil {
+			t.Errorf("PlaySpec accepted %s with tone %+v in %+v", c.ua, c.tn, m01)
 		}
 	}
-	if _, err := PlaySpec(topology.G0a(), "ua-a", Call{"ua-a", "ua-a", 20 * time.Second}, 0, 100); err == nil {
+	if _, err := PlaySpec(topology.G0a(), "ua-a", Call{"ua-a", "ua-a", 20 * time.Second}, 0, Tone{100, 32}); err == nil {
 		t.Error("PlaySpec accepted a call to itself")
 	}
 }
@@ -187,7 +188,7 @@ func TestPlaySpecPhase(t *testing.T) {
 		seed  uint64
 		phase float64
 	}{{0, 0}, {1, math.Pi / 16}, {8, math.Pi / 2}, {31, 31 * math.Pi / 16}, {32, 0}, {33, math.Pi / 16}} {
-		s, err := PlaySpec(topology.G0a(), "ua-b", m01, c.seed, ToneAmplitude)
+		s, err := PlaySpec(topology.G0a(), "ua-b", m01, c.seed, DefaultTone)
 		if err != nil || math.Abs(s.Phase-c.phase) > 1e-12 {
 			t.Errorf("seed %d: phase %v, %v; want %v", c.seed, s.Phase, err, c.phase)
 		}
@@ -215,4 +216,65 @@ func TestPrepareWritesMarkers(t *testing.T) {
 			}
 		}
 	}
+}
+
+// prepared prepares ua-c calling ua-d with seed 13 and tn, and returns
+// both play files.
+func prepared(t *testing.T, tn Tone) map[string][]byte {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := PrepareTone(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 13, tn); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, ua := range []string{"ua-c", "ua-d"} {
+		b, err := os.ReadFile(filepath.Join(dir, ua, "in/tone.wav"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[ua] = b
+	}
+	return out
+}
+
+func TestPrepareReadsOracleTone(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture's 8192 and 32 write what Prepare writes.
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 13); err != nil {
+		t.Fatal(err)
+	}
+	for ua, got := range prepared(t, OracleTone(p)) {
+		if want, err := os.ReadFile(filepath.Join(dir, ua, "in/tone.wav")); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: the fixture's tone differs from the default: %v", ua, err)
+		}
+	}
+	p.Tone.Amplitude, p.Tone.Phases = 4096, 8
+	files := prepared(t, OracleTone(p))
+	for ua, f := range map[string]float64{"ua-c": 1523, "ua-d": 1987} {
+		_, got, err := wav.Read(writeTemp(t, files[ua]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if peak := slices.Max(got); peak > 4096 || peak < 4000 {
+			t.Errorf("%s: peak %d, want just under 4096", ua, peak)
+		}
+		// Seed 13 is phase 2*pi*5/8.
+		want := playfile.Build(playfile.Spec{UA: ua, Freq: f, Amplitude: 4096, Phase: 2 * math.Pi * 5 / 8, Seconds: 40})
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: not the play file at amplitude 4096 and phase 5 of 8", ua)
+		}
+	}
+}
+
+func writeTemp(t *testing.T, b []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tone.wav")
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

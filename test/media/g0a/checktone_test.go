@@ -31,14 +31,14 @@ import (
 func sine(f, amp float64, n int) []int16 { return tone.Sine(f, amp, 0, 8000, n) }
 
 func TestToneOK(t *testing.T) {
-	if err := CheckTone(sine(643, ToneAmplitude, 3*8000), 643, 1031); err != nil {
+	if err := CheckTone(sine(643, ToneAmplitude, 3*8000), 643, 1031, ToneAmplitude); err != nil {
 		t.Error(err)
 	}
 }
 
 func toneFails(t *testing.T, s []int16) {
 	t.Helper()
-	if err := CheckTone(s, 643, 1031); err == nil {
+	if err := CheckTone(s, 643, 1031, ToneAmplitude); err == nil {
 		t.Error("CheckTone passed")
 	}
 }
@@ -63,7 +63,7 @@ func TestToneShort(t *testing.T) { toneFails(t, sine(643, ToneAmplitude, 4000)) 
 func TestToneCheckWithMarkers(t *testing.T) {
 	// What ua-b receives from ua-a: tone A with its markers, after mu-law.
 	s := playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: ToneAmplitude, Seconds: 3}))
-	if err := CheckTone(s, 643, 1031); err != nil {
+	if err := CheckTone(s, 643, 1031, ToneAmplitude); err != nil {
 		t.Error(err)
 	}
 }
@@ -84,7 +84,7 @@ func TestToneMarkerMargin(t *testing.T) {
 		for _, ua := range []string{c.Caller, c.Callee} {
 			t.Run(ua, func(t *testing.T) {
 				t.Parallel()
-				spec, err := PlaySpec(topo, ua, c, 0, ToneAmplitude)
+				spec, err := PlaySpec(topo, ua, c, 0, DefaultTone)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -108,8 +108,8 @@ func TestToneMarkerMargin(t *testing.T) {
 					}
 				}
 				worst := 0.0 // of leak^2/own^2
-				for seed := range uint64(tonePhases) {
-					if spec, err = PlaySpec(topo, ua, c, seed, ToneAmplitude); err != nil {
+				for seed := range uint64(DefaultTone.Phases) {
+					if spec, err = PlaySpec(topo, ua, c, seed, DefaultTone); err != nil {
 						t.Fatal(err)
 					}
 					h := toneHole(spec)
@@ -176,4 +176,15 @@ func windowSums(h [len(tone.Frequencies)]complex128, ms [][len(tone.Frequencies)
 		v[i] = h[i] + ms[s+1][i][p] + ms[s][i][n] - ms[s][i][p]
 	}
 	return v
+}
+
+func TestCheckToneFloorFollowsAmplitude(t *testing.T) {
+	// A tone at 600 is under a tenth of 8192 but over a tenth of 4096.
+	s := sine(643, 600, 3*8000)
+	if err := CheckTone(s, 643, 1031, 8192); err == nil {
+		t.Error("600 passed the floor of amplitude 8192")
+	}
+	if err := CheckTone(s, 643, 1031, 4096); err != nil {
+		t.Errorf("600 failed the floor of amplitude 4096: %v", err)
+	}
 }
