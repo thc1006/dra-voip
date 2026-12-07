@@ -138,6 +138,7 @@ func newTools(h *fakeHost) *tools { return &tools{h: h, sums: map[string]string{
 // handles reports whether argv is a tool of t rather than of h.
 func handles(argv []string) bool {
 	if k := strings.Join(argv, " "); strings.HasPrefix(k, virshKey("net-define ")) || strings.HasPrefix(k, virshKey("net-start ")) ||
+		strings.HasPrefix(k, virshKey("define ")) || strings.HasPrefix(k, virshKey("start ")) ||
 		strings.HasPrefix(k, "ip -d -j link show ") || k == sudoKey("nft", "-f", "-") {
 		return true
 	}
@@ -292,6 +293,34 @@ func (t *tools) virsh(a []string) ([]byte, []byte, error) {
 			uuid = mediaUUID
 		}
 		h.networks[x.Name] = &fakeNetwork{uuid: uuid, bridge: x.Bridge.Name, build: m.Build}
+	case "define":
+		b, err := os.ReadFile(a[1])
+		if err != nil {
+			return nil, nil, err
+		}
+		var x struct {
+			Name string `xml:"name"`
+			UUID string `xml:"uuid"`
+		}
+		if err := xml.Unmarshal(b, &x); err != nil {
+			return nil, nil, err
+		}
+		h.domains[x.Name] = &fakeDomain{uuid: x.UUID, state: "shut off", persistent: true, xml: string(b)}
+		h.qemu[x.Name+".xml"] = "f " + string(b)
+	case "start":
+		d, ok := h.domains[a[1]]
+		if !ok || d.state != "shut off" {
+			return nil, nil, &lab.ExitError{Code: 1, Stderr: "error: failed to start domain"}
+		}
+		d.state = "running"
+		vm := strings.TrimPrefix(a[1], lab.DomainPrefix)
+		h.files[lab.SerialPath(vm)] = fakeFile{mode: 0o600}
+		for _, p := range []string{lab.DiskPath(vm), lab.SeedPath(vm)} {
+			if f, ok := h.files[p]; ok {
+				h.files[p] = fakeFile{mode: f.mode, uid: 64055, gid: 64055}
+			}
+		}
+		h.appArmor["libvirt-"+d.uuid] = "profile of " + d.uuid + "\n"
 	case "net-start":
 		n, ok := h.networks[a[1]]
 		if !ok || n.active {
