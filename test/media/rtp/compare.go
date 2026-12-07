@@ -147,7 +147,10 @@ func (t *tally) conflict(s slot, ref *tally) bool {
 // number and timestamp: which one it is decides the loss. It is unestimable
 // too if the sender's capture has sequence number conflicts: Extend numbered
 // two different packets alike, as after a short restart, and one slot stands
-// for both.
+// for both. Sender duplicates make it unestimable as well: a resend and a
+// restarted source that repeats its packets look alike. The reason then
+// counts them and the distinct sender packets the receiver lacks, a lower
+// bound on the loss.
 func Compare(sender, receiver []Packet, c Clock) Result {
 	r, _, _ := compare(sender, receiver, c)
 	return r
@@ -195,6 +198,10 @@ func compare(sender, receiver []Packet, c Clock) (r Result, mismatched, slots in
 		if s.extra || rcv.conflict(s, snd) {
 			mismatched++
 		}
+	}
+	if sndSide.Duplicates > 0 {
+		return Result{Unestimable: fmt.Sprintf("%v: sender capture has duplicates (%d); receiver lacks %d of the sender's distinct packets",
+			ErrUnestimable, sndSide.Duplicates, r.Lost)}, 0, 0
 	}
 	if len(ext) > 0 {
 		r.Segments = ext[len(ext)-1].Segment + 1
