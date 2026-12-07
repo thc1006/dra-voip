@@ -1,0 +1,128 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package labctl
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// forUp sets the commit and build ID up uses and the phases it runs.
+func forUp(t *testing.T, phases ...upPhase) {
+	t.Helper()
+	oldCommit, oldID, oldPhases := commit, newBuildID, upPhases
+	commit = testCommit
+	newBuildID = func(time.Time) (string, error) { return testBuild, nil }
+	if phases != nil {
+		upPhases = phases
+	}
+	t.Cleanup(func() { commit, newBuildID, upPhases = oldCommit, oldID, oldPhases })
+}
+
+func TestUpOrder(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	var seen []string
+	noBuild := func(step string) func() {
+		return func() {
+			if _, err := os.Stat(filepath.Join(e.StateDir, "builds")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a build exists at %s: %v", step, err)
+			}
+			seen = append(seen, step)
+		}
+	}
+	h.before[virshKey("list", "--all", "--name")] = noBuild("discover")
+	h.before["chronyc -c tracking"] = noBuild("prereq")
+	forUp(t, upPhase{"boot-files", func(_ context.Context, u *upRun) error {
+		for _, p := range []string{"pending", "builds/" + testBuild + "/state.json", "builds/" + testBuild + "/resources.json",
+			"builds/" + testBuild + "/host/etc-baseline.json", "builds/" + testBuild + "/host/tables-before-prereq.txt",
+			"builds/" + testBuild + "/host/tables-before-boot-files.txt"} {
+			if _, err := os.Stat(filepath.Join(e.StateDir, p)); err != nil {
+				t.Errorf("at the first phase: %v", err)
+			}
+		}
+		if s := load(t, e.StateDir); buildOf(s.Pending) != testBuild+"/pending" || s.Current != nil {
+			t.Errorf("at the first phase: pending %s, current %s", buildOf(s.Pending), buildOf(s.Current))
+		}
+		if c := h.changing(); len(c) != 0 {
+			t.Errorf("changed the host before the first phase: %q", c)
+		}
+		seen = append(seen, "boot-files")
+		return nil
+	}})
+	rec, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(slices.Compact(seen), ",") != "discover,prereq,boot-files" {
+		t.Errorf("order %q", seen)
+	}
+	if s := load(t, e.StateDir); buildOf(s.Current) != testBuild+"/ready" || s.Pending != nil {
+		t.Errorf("after up: current %s, pending %s", buildOf(s.Current), buildOf(s.Pending))
+	}
+	var names []string
+	for _, p := range rec.Phases {
+		names = append(names, p.Name)
+	}
+	if rec.BuildID != testBuild || rec.Commit != testCommit || strings.Join(names, ",") != "prereq,boot-files" || !rec.Phases[1].OK {
+		t.Errorf("record %+v", rec)
+	}
+	var states []string
+	for _, s := range rec.HostStates {
+		states = append(states, s.Phase)
+	}
+	if strings.Join(states, ",") != "before:prereq,before:boot-files,after:boot-files" {
+		t.Errorf("host states %q", states)
+	}
+}
+
+func TestUpFailedPhase(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	forUp(t, upPhase{"boot-files", func(context.Context, *upRun) error { return nil }},
+		upPhase{"disks", func(context.Context, *upRun) error { return errors.New("qemu-img failed") }},
+		upPhase{"seeds", func(context.Context, *upRun) error { t.Error("ran after a failure"); return nil }})
+	rec, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"})
+	if err == nil || !strings.Contains(err.Error(), "disks: qemu-img failed") {
+		t.Errorf("up: %v", err)
+	}
+	s := load(t, e.StateDir)
+	if s.Current != nil || buildOf(s.Pending) != testBuild+"/failed" || s.Pending.StateFile.Phase != "disks" {
+		t.Errorf("current %s, pending %s", buildOf(s.Current), buildOf(s.Pending))
+	}
+	if last := rec.Phases[len(rec.Phases)-1]; last.Name != "disks" || last.OK || last.Error != "qemu-img failed" {
+		t.Errorf("last phase %+v", last)
+	}
+}
+
+func TestUpNeedsCommit(t *testing.T) {
+	h := newFakeHost(t)
+	forUp(t)
+	commit = "798016d"
+	if _, err := Up(context.Background(), upEnv(h), UpOptions{}); err == nil || len(h.calls) != 0 {
+		t.Errorf("up with a short commit: %v, %d calls", err, len(h.calls))
+	}
+}
