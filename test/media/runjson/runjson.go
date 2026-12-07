@@ -397,7 +397,9 @@ type PjsuaBuild struct {
 	ConfigSiteSHA256  SHA256      `json:"configSiteSHA256"`
 }
 
-// Capture is one tcpdump capture point. Filter is empty in G0;
+// Capture is one tcpdump capture point. Tcpdump and Libpcap are the
+// versions on the capture's host, which may differ from build.tools on a
+// VM, so Validate does not compare them. Filter is empty in G0;
 // FilterSHA256 is the hash of a filter that is set, and FilterValidation
 // the file showing on labeled samples that it keeps the expected and the
 // unexpected paths. KernelDrops is null when tcpdump printed no

@@ -382,6 +382,7 @@ func (c *checker) results(r *Run) {
 				c.add("verdict.cause", "is %q; a BLOCKED run is blocked by its environment", v.Cause)
 			}
 		}
+		unique(c, "verdict.reasons", v.Reasons)
 		if v.Value != "PASS" && len(v.Reasons) == 0 {
 			c.add("verdict.reasons", "%s needs at least one reason", v.Value)
 		}
@@ -398,6 +399,7 @@ func (c *checker) results(r *Run) {
 		}
 	}
 	if o := r.Outcome; o != nil {
+		unique(c, "outcome.reasons", o.Reasons)
 		voidable := o.Declared == "void" || o.Declared == "injection-invalid"
 		switch {
 		case voidable && len(o.DeclaredReasons) == 0:
@@ -870,6 +872,9 @@ func (c *checker) images(r *Run) {
 	ids, names := map[ImageID]bool{}, map[string]bool{}
 	for i, im := range r.Build.Images {
 		p := index("build.images", i)
+		if im.Name == "" {
+			c.add(join(p, "name"), "is required")
+		}
 		if byID, byName := dup(ids, im.ID), dup(names, im.Name); byID || byName {
 			c.add(p, "%q %s is listed twice", im.Name, im.ID)
 		}
@@ -1378,6 +1383,9 @@ const rounding = time.Microsecond
 // run is voided, and its run.json must still be valid.
 const maxEpsilonRelMs = 1_000_000_000
 
+// clockName matches the name of a clock, such as CLOCK_REALTIME.
+var clockName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
 // ruleKinds are the injections that load or delete an nft rule, and
 // counterKinds those whose rule counts its hits.
 var (
@@ -1407,7 +1415,7 @@ func (c *checker) injections(r *Run) {
 		}
 		name, host, ok := strings.Cut(in.Clock, "@")
 		switch {
-		case !ok || name == "":
+		case !ok || !clockName.MatchString(name):
 			c.add(join(p, "clock"), "%q is not <clock>@<host>", in.Clock)
 		case !hosts[Name(host)]:
 			c.add(join(p, "clock"), "%q is not a host in build.kernels", host)

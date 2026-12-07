@@ -1654,3 +1654,19 @@ func TestFieldsThatDoNotApply(t *testing.T) {
 		{"unblock with a counter", func(r *Run) { r.Injections[0].Kind = "unblock" }, "injections[0].nftCounter", "is only for"},
 	})
 }
+
+func TestNamesAndRepeats(t *testing.T) {
+	checkChanges(t, "lab-formal", []change{
+		{"a verdict reason twice", func(r *Run) {
+			*r.Verdict = Verdict{"FAIL", "unknown", []Reason{"content/x: a", "content/x: a"}}
+		}, "verdict.reasons[1]", "twice"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"clock named newline", func(r *Run) { r.Injections[0].Clock = "\n@ua-1" }, "injections[0].clock", "is not <clock>@<host>"},
+		{"clock with a space", func(r *Run) { r.Injections[0].Clock = "CLOCK REALTIME@worker-a" }, "injections[0].clock", "is not <clock>@<host>"},
+		{"an outcome reason twice", func(r *Run) { r.Outcome.Reasons = []Reason{"content/x: a", "content/x: a"} }, "outcome.reasons[1]", "twice"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"image without a name", func(r *Run) { r.Build.Images[0].Name = "" }, "build.images[0].name", "is required"},
+	})
+}
