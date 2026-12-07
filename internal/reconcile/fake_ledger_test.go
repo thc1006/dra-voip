@@ -1,0 +1,78 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcile
+
+import (
+	"errors"
+	"slices"
+	"sync"
+)
+
+// fakeLedger is one record in memory. A transaction works on a copy that
+// replaces the record only when f returns nil.
+type fakeLedger struct {
+	mu  sync.Mutex
+	rec fakeRecord
+}
+
+type fakeRecord struct {
+	local, acked uint64
+	intents      []Intent
+}
+
+func (l *fakeLedger) Update(f func(Tx) error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	tx := &fakeTx{rec: l.rec}
+	tx.rec.intents = slices.Clone(l.rec.intents)
+	if err := f(tx); err != nil {
+		return err
+	}
+	l.rec = tx.rec
+	return nil
+}
+
+// record returns a copy of the record as committed.
+func (l *fakeLedger) record() fakeRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r := l.rec
+	r.intents = slices.Clone(r.intents)
+	return r
+}
+
+type fakeTx struct {
+	rec fakeRecord
+}
+
+func (t *fakeTx) Gens() (uint64, uint64, error) { return t.rec.local, t.rec.acked, nil }
+
+func (t *fakeTx) SetGens(local, acked uint64) error {
+	t.rec.local, t.rec.acked = local, acked
+	return nil
+}
+
+func (t *fakeTx) Intents() ([]Intent, error) { return slices.Clone(t.rec.intents), nil }
+
+func (t *fakeTx) WriteIntent(in Intent) error {
+	if slices.ContainsFunc(t.rec.intents, func(o Intent) bool { return o.TxnID == in.TxnID }) {
+		return errors.New("txnID in use")
+	}
+	in.Abandoned = false
+	t.rec.intents = append(t.rec.intents, in)
+	return nil
+}

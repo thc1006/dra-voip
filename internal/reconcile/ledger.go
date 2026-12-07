@@ -1,0 +1,62 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcile
+
+import (
+	"errors"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+)
+
+// ErrRetry marks an error after which the caller may try again later.
+var ErrRetry = errors.New("try again later")
+
+// Body is what a relaxation changes: the block, its next state, holder
+// and epoch, and the caller an authorization is for.
+type Body struct {
+	Block, ToState   string
+	ClaimUID, PodUID string
+	Epoch            ids.EpochID
+	CallerPID        uint32
+	CallerStart      uint64 // clock ticks after boot
+	CallerBootID     string
+}
+
+// IntentState is how far the CAS of an intent got.
+type IntentState int
+
+const (
+	Written   IntentState = iota // not sent
+	Sent                         // sent, outcome unknown
+	Confirmed                    // took effect, not committed here yet
+)
+
+// Tx is one local transaction on the record, under the local lock.
+type Tx interface {
+	Gens() (local, acked uint64, err error)
+	SetGens(local, acked uint64) error
+	// Intents returns every intent not yet committed, with its attempts.
+	Intents() ([]Intent, error)
+	// WriteIntent writes a new intent.
+	WriteIntent(in Intent) error
+}
+
+// Ledger is the record in state.db.
+type Ledger interface {
+	// Update runs f in one local transaction, rolled back if f fails.
+	Update(f func(Tx) error) error
+}
