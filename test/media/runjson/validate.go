@@ -89,6 +89,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[Leg]():           legs,
 	reflect.TypeFor[InjectionKind](): injectionKinds,
 	reflect.TypeFor[ConfBackend]():   confBackends,
+	reflect.TypeFor[DeliveryNote]():  {"may-not-be-delivered"},
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment

@@ -899,7 +899,7 @@ func TestCaptureFilter(t *testing.T) {
 
 func TestCaptureDrops(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
-		{"unknown", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
+		{"unknown", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil; settle(r) }, "", ""},
 		{"negative", func(r *Run) { r.Captures[0].KernelDrops = new(-1) }, "captures[0].kernelDrops", "negative"},
 		{"negative interface", func(r *Run) { r.Captures[0].DroppedByInterface = new(-1) }, "captures[0].droppedByInterface", "negative"},
 	})
@@ -951,9 +951,9 @@ func TestCaptureStop(t *testing.T) {
 		{"SIGKILL", func(r *Run) { r.Captures[0].Stop.Signal = "SIGKILL" }, "captures[0].stop.signal", "not one of"},
 		{"SIGINT without time", func(r *Run) { r.Captures[0].Stop.At = nil }, "captures[0].stop.at", "required"},
 		{"none with time", func(r *Run) { r.Captures[0].Stop.Signal = "none" }, "captures[0].stop.at", "none"},
-		{"none", func(r *Run) { r.Captures[0].Stop.Signal, r.Captures[0].Stop.At = "none", nil }, "", ""},
+		{"none", func(r *Run) { r.Captures[0].Stop.Signal, r.Captures[0].Stop.At = "none", nil; settle(r) }, "", ""},
 		{"before start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start.Add(-1)) }, "captures[0].stop.at", "before start"},
-		{"at start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start) }, "", ""},
+		{"at start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start); settle(r) }, "", ""},
 		{"after end", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].End.Add(1)) }, "captures[0].stop.at", "after end"},
 		{"at end", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].End) }, "", ""},
 	})
@@ -968,7 +968,7 @@ func TestCaptureImmediateMode(t *testing.T) {
 func TestCaptureLastPacket(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
 		{"before start", func(r *Run) { r.Captures[0].LastPacketAt = new(r.Captures[0].Start.Add(-time.Millisecond)) }, "captures[0].lastPacketAt", "before"},
-		{"no packets", func(r *Run) { r.Captures[0].LastPacketAt = nil }, "", ""},
+		{"no packets", func(r *Run) { r.Captures[0].LastPacketAt = nil; settle(r) }, "", ""},
 		{"after end", func(r *Run) { r.Captures[0].LastPacketAt = new(r.Captures[0].End.Add(time.Millisecond)) }, "captures[0].lastPacketAt", "after end"},
 	})
 }
@@ -1505,7 +1505,7 @@ func TestWidthOverflow(t *testing.T) {
 
 func TestCaptureStats(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
-		{"none printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
+		{"none printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil; settle(r) }, "", ""},
 		{"drops not printed", func(r *Run) { r.Captures[0].StatsPrinted = false }, "captures[0].kernelDrops", "statsPrinted is false"},
 		{"printed without drops", func(r *Run) { r.Captures[0].KernelDrops = nil }, "captures[0].kernelDrops", "required when statsPrinted"},
 	})
@@ -1723,7 +1723,7 @@ func TestRuleBoundaries(t *testing.T) {
 		{"started as it finished", func(r *Run) { stop(r); r.Injections[0].FinishedAt.StartedAt = r.Injections[0].FinishedAt.Value }, "injections[0].finishedAt.startedAt", "not before value"},
 		{"underscore in a name", func(r *Run) { r.UAs[0].Name = "ua_1" }, "uas[0].name", "match"},
 		{"run check failed without txDropped", func(r *Run) {
-			r.Captures[0].TxDropped = nil
+			r.Captures[0].TxDropped, r.CaptureHealth[0].DeliveryNote = nil, ""
 			r.Purpose, r.Outcome, r.Smoke, r.Seed, r.OracleSHA256 = "smoke", nil, []SmokeCheck{{Name: "run", Error: "exit 1"}}, nil, ""
 		}, "", ""},
 	})

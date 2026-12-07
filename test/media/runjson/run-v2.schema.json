@@ -375,12 +375,13 @@
     "StopSignal": {"enum": ["SIGINT", "SIGTERM", "none"]},
     "CaptureHealth": {
       "type": "object", "additionalProperties": false, "required": ["capture", "ready", "stop", "drops"],
-      "description": "Whether a capture point can back a judgment that it saw no packet.",
+      "description": "Whether a capture point can back a judgment that it saw no packet. Validate recomputes each ok.",
       "properties": {
         "capture": {"$ref": "#/$defs/ID"},
         "ready": {"$ref": "#/$defs/Ready"},
         "stop": {"$ref": "#/$defs/StopHealth"},
-        "drops": {"$ref": "#/$defs/Drops"}
+        "drops": {"$ref": "#/$defs/Drops"},
+        "deliveryNote": {"$ref": "#/$defs/DeliveryNote", "description": "Set on the G0a bridge when tx_dropped grew during the capture."}
       }
     },
     "Ready": {
@@ -404,6 +405,7 @@
       }
     },
     "Drops": {"type": "object", "additionalProperties": false, "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+    "DeliveryNote": {"enum": ["may-not-be-delivered"]},
     "TxDropped": {
       "type": "object", "additionalProperties": false, "required": ["before", "after", "stats"],
       "description": "tx_dropped of the G0a bridge when the capture started and ended.",

@@ -387,7 +387,7 @@
       "stderrFile": "bridge-stderr",
       "txDropped": {
         "before": 12,
-        "after": 12,
+        "after": 15,
         "stats": "bridge-link-stats"
       }
     }
@@ -410,7 +410,8 @@
       },
       "drops": {
         "ok": true
-      }
+      },
+      "deliveryNote": "may-not-be-delivered"
     }
   ],
   "directions": [

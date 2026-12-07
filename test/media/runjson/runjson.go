@@ -478,12 +478,15 @@ type TxDropped struct {
 }
 
 // CaptureHealth says whether a capture point can back a judgment that it
-// saw no packet.
+// saw no packet. Validate recomputes each ok.
 type CaptureHealth struct {
 	Capture ID         `json:"capture"`
 	Ready   Ready      `json:"ready"`
 	Stop    StopHealth `json:"stop"`
 	Drops   Drops      `json:"drops"`
+	// DeliveryNote is set on the G0a bridge when tx_dropped grew during the
+	// capture: what it saw may not have reached the UA.
+	DeliveryNote DeliveryNote `json:"deliveryNote,omitempty"`
 }
 
 // Ready says whether tcpdump listened before the call and holds it.
@@ -511,6 +514,10 @@ type StopHealth struct {
 type Drops struct {
 	OK bool `json:"ok"`
 }
+
+// DeliveryNote notes a capture point's packets that may not have been
+// delivered.
+type DeliveryNote string
 
 // PromiscSample is whether the interface was promiscuous at a time.
 type PromiscSample struct {
