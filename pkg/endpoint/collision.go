@@ -48,7 +48,7 @@ const MaxBlocks = 256
 
 // Placed is a block of an ownership record that Node owns. Clean says
 // whether a retired block retired clean; it is nil until the record's
-// status lists the retirement.
+// status lists the retirement, which counts as not clean.
 type Placed struct {
 	Node, Name string
 	Block      Block
@@ -169,7 +169,7 @@ func Collisions(existing []Placed, host []HostListener, cand Placed) []Collision
 
 // retired returns the rule for an overlap with listener t of p, or "" if
 // p's retirement frees the port. A retired gate stays taken; other ports
-// are free after a clean retirement and held after one that was not, or
+// are free after a clean retirement and held after any other, including one
 // that status does not list yet.
 func retired(p Placed, t span, rule Rule) Rule {
 	switch {
@@ -177,9 +177,7 @@ func retired(p Placed, t span, rule Rule) Rule {
 		return rule
 	case t.field == "gateIngress":
 		return RuleGateReuse
-	case p.Clean == nil:
-		return rule
-	case *p.Clean:
+	case p.Clean != nil && *p.Clean:
 		return ""
 	}
 	return RuleRetiredUnclean

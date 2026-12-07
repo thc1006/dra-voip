@@ -340,3 +340,29 @@ func TestPublicTupleApproved(t *testing.T) {
 		}
 	}
 }
+
+// TestRetiredWithoutStatus: a retirement that the record's status does not
+// list yet counts as not clean.
+func TestRetiredWithoutStatus(t *testing.T) {
+	a := "10.77.0.11"
+	for _, tc := range []struct {
+		name string
+		b    Block
+		want []string
+	}{
+		{"retired-without-status", labBlock(a, a, 20256, 20511, 25003, 26003, 27), []string{"retiredUnclean: media: new with lab-a-2 media"}},
+		{"backend-retired-without-status", labBlock(a, a, 22000, 22003, 25003, 26002, 27), []string{"retiredUnclean: relayBackend: new with lab-a-2 relayBackend"}},
+	} {
+		blocks, host := baseLab(t)
+		retire(blocks, "lab-a-2", nil)
+		cs := Collisions(blocks, host, Placed{Node: "worker-a", Name: "new", Block: tc.b})
+		t.Logf("verdict %s new %s", tc.name, verdict(cs))
+		var got []string
+		for _, c := range cs {
+			got = append(got, c.String())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
