@@ -144,12 +144,11 @@ func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runI
 		if err := readable(vm.Mgmt, uaDir+"/in"); err != nil {
 			return fail(err)
 		}
-		// pjsua reads its input as uid 10001; sudo's own failure is told apart.
-		uid := "#" + strconv.Itoa(runUser)
-		if _, _, err := onVM(ctx, e, s, vm.Mgmt, nil, "sudo", "-n", "-l", "-u", uid, "--", "head"); err != nil {
-			return fail(fmt.Errorf("sudo cannot run head as uid %d: %w", runUser, err))
-		}
-		if _, _, err := onVM(ctx, e, s, vm.Mgmt, nil, "sudo", "-n", "-u", uid, "--", "head", "-c", "1", "--", uaDir+"/in/tone.wav"); err != nil {
+		// pjsua reads its input as uid 10001, which has no user on the
+		// VM, so sudo -u would refuse it.
+		id := strconv.Itoa(runUser)
+		if _, _, err := onVM(ctx, e, s, vm.Mgmt, nil, "sudo", "-n", "--", "setpriv", "--reuid="+id, "--regid="+id, "--clear-groups",
+			"--", "head", "-c", "1", "--", uaDir+"/in/tone.wav"); err != nil {
 			return fail(fmt.Errorf("uid %d cannot read the play file: %w", runUser, err))
 		}
 		for _, f := range m {

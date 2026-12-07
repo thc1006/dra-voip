@@ -175,7 +175,7 @@ func TestUnquote(t *testing.T) {
 // fsVMs runs the ssh and scp commands of lab VMs on local directories: a
 // VM's / is root/<address>, with /var/lib/dravoip/runs and kamailio made
 // as install.sh makes them. sudo runs the command as the test's user, and
-// sudo -u #N reads a file only when others may read it. scp keeps the
+// setpriv --reuid N reads a file only when others may read it. scp keeps the
 // source's mode less the VM's umask 022, as the real one does. The scp
 // numbered failCopy, from 1, fails. With sftpServer, the real scp copies,
 // through that local sftp-server and no network.
@@ -214,8 +214,11 @@ func (f *fsVMs) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 			if end < 0 {
 				f.t.Fatalf("sudo without -- would run on this machine: %q", remote)
 			}
-			other := slices.Contains(remote[:end], "-u") && !slices.Contains(remote[:end], "-l")
 			remote = remote[end+1:]
+			other := remote[0] == "setpriv"
+			if other {
+				remote = remote[slices.Index(remote, "--")+1:]
+			}
 			if other && !f.othersRead(host, remote[len(remote)-1]) {
 				return nil, []byte("Permission denied"), &lab.ExitError{Code: 1, Stderr: "Permission denied"}
 			}

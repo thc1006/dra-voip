@@ -201,7 +201,8 @@ func TestPushRunDir(t *testing.T) {
 		if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o777 {
 			t.Errorf("%s out directory: %v, %v; want mode 0777", ua, fi, err)
 		}
-		read := host + ": sudo -n -u #10001 -- head -c 1 -- " + RunsDir + "/" + testRunID + "/" + ua + "/in/tone.wav"
+		// The VMs have no user 10001, and sudo -u refuses an unknown one.
+		read := host + ": sudo -n -- setpriv --reuid=10001 --regid=10001 --clear-groups -- head -c 1 -- " + RunsDir + "/" + testRunID + "/" + ua + "/in/tone.wav"
 		if !slices.Contains(f.log, read) {
 			t.Errorf("no read of %s's input as uid 10001 in %q", ua, f.log)
 		}
@@ -245,12 +246,6 @@ func TestPushRunDirUmask077(t *testing.T) {
 		if !f.othersRead("10.78.0.21", p) && !f.othersRead("10.78.0.10", p) {
 			t.Errorf("%s is not readable by others on its VM", p)
 		}
-	}
-	probe := "10.78.0.21: sudo -n -l -u #10001 -- head"
-	if i, j := slices.Index(f.log, probe), slices.IndexFunc(f.log, func(l string) bool {
-		return strings.HasPrefix(l, "10.78.0.21: sudo -n -u #10001 -- head")
-	}); i < 0 || j < i {
-		t.Errorf("no sudo probe before the read as uid 10001 in %q", f.log)
 	}
 }
 
