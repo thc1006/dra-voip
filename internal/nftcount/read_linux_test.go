@@ -37,6 +37,9 @@ func nla(typ uint16, data []byte) []byte {
 
 func cstr(s string) []byte { return append([]byte(s), 0) }
 
+func be32(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+func be64(v uint64) []byte { return binary.BigEndian.AppendUint64(nil, v) }
+
 // msg is an nf_tables netlink message of family with attrs.
 func msg(typ uint16, flags uint16, seq uint32, family uint8, attrs ...[]byte) []byte {
 	b := make([]byte, unix.NLMSG_HDRLEN, 64)
@@ -108,5 +111,86 @@ func TestParseReply(t *testing.T) {
 	stop := errors.New("stop")
 	if _, err := parse(reply, 5, unix.NFT_MSG_NEWOBJ, func(uint8, map[uint16][]byte) error { return stop }); !errors.Is(err, stop) {
 		t.Errorf("callback error: %v", err)
+	}
+}
+
+// object is a NEWOBJ message as the kernel dumps a named object.
+type object struct {
+	family         uint8
+	table, name    string
+	typ, use       uint32
+	handle         uint64
+	packets, bytes uint64
+	noPackets      bool
+}
+
+func (o object) msg(seq uint32) []byte {
+	data := nla(unix.NFTA_COUNTER_BYTES, be64(o.bytes))
+	if !o.noPackets {
+		data = append(data, nla(unix.NFTA_COUNTER_PACKETS, be64(o.packets))...)
+	}
+	data = append(data, nla(unix.NFTA_COUNTER_PAD, nil)...)
+	return msg(unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_NEWOBJ, unix.NLM_F_MULTI, seq, o.family,
+		nla(unix.NFTA_OBJ_TABLE, cstr(o.table)),
+		nla(unix.NFTA_OBJ_NAME, cstr(o.name)),
+		nla(6, be64(o.handle)), // NFTA_OBJ_HANDLE
+		nla(unix.NFTA_OBJ_TYPE, be32(o.typ)),
+		nla(unix.NFTA_OBJ_USE, be32(o.use)),
+		nla(unix.NLA_F_NESTED|unix.NFTA_OBJ_DATA, data))
+}
+
+func counter(family uint8, table, name string, packets, bytes uint64) object {
+	return object{family: family, table: table, name: name, typ: unix.NFT_OBJECT_COUNTER, use: 1, handle: 3, packets: packets, bytes: bytes}
+}
+
+func readCounters(t *testing.T, name string, datagrams ...[]byte) (Counter, error) {
+	t.Helper()
+	var found []Counter
+	for _, b := range datagrams {
+		if _, err := parseCounters(b, 5, "dravoip", name, &found); err != nil {
+			return Counter{}, err
+		}
+	}
+	return pick(found)
+}
+
+func TestParseCounterReply(t *testing.T) {
+	req := objRequest(5, "dravoip")
+	if typ, flags := binary.NativeEndian.Uint16(req[4:]), binary.NativeEndian.Uint16(req[6:]); typ != 0x0a13 || flags != unix.NLM_F_REQUEST|unix.NLM_F_DUMP || int(binary.NativeEndian.Uint32(req)) != len(req) {
+		t.Fatalf("request header % x", req[:16])
+	}
+	if req[unix.NLMSG_HDRLEN] != inet {
+		t.Errorf("request family %d, want inet", req[unix.NLMSG_HDRLEN])
+	}
+	a, err := attrs(req[unix.NLMSG_HDRLEN+4:])
+	if err != nil || string(a[unix.NFTA_OBJ_TABLE]) != "dravoip\x00" || binary.BigEndian.Uint32(a[unix.NFTA_OBJ_TYPE]) != unix.NFT_OBJECT_COUNTER {
+		t.Fatalf("request attributes %v, %v", a, err)
+	}
+
+	quota := counter(inet, "dravoip", "media-b", 0, 0)
+	quota.typ = 2 // NFT_OBJECT_QUOTA
+	reply := append(counter(inet, "dravoip", "media-a", 7, 1234).msg(5), counter(inet, "dravoip", "media-c", 1, 2).msg(5)...)
+	reply = append(reply, counter(inet, "other", "media-a", 3, 4).msg(5)...)
+	reply = append(reply, counter(ip, "dravoip", "media-a", 5, 6).msg(5)...)
+	reply = append(reply, quota.msg(5)...)
+	if c, err := readCounters(t, "media-a", reply, done(5, 0)); err != nil || c != (Counter{Packets: 7, Bytes: 1234, Handle: 3, Use: 1}) {
+		t.Errorf("media-a: %+v, %v", c, err)
+	}
+	if c, err := readCounters(t, "media-b", reply); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a quota named media-b: %+v, %v", c, err)
+	}
+	unused := counter(inet, "dravoip", "media-a", 7, 1234)
+	unused.use = 0
+	if c, err := readCounters(t, "media-a", unused.msg(5)); !errors.Is(err, ErrUnreferenced) || c.Packets != 7 {
+		t.Errorf("unused counter: %+v, %v", c, err)
+	}
+	if _, err := pick([]Counter{{Use: 1}, {Use: 1}}); err == nil {
+		t.Error("two counters of one name")
+	}
+
+	noPackets := counter(inet, "dravoip", "media-a", 7, 1234)
+	noPackets.noPackets = true
+	if c, err := readCounters(t, "media-a", noPackets.msg(5)); err == nil {
+		t.Errorf("counter without packets: %+v", c)
 	}
 }
