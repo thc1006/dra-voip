@@ -34,11 +34,13 @@ func TestHostGatesPass(t *testing.T) {
 	if len(why) > 0 {
 		t.Fatalf("a healthy host: %q", why)
 	}
-	want := []string{"bridge-netfilter", "lab-table", "lab-table-counter", "libvirt-tables"}
+	want := []string{"bridge-netfilter", "lab-table", "lab-table-counter", "libvirt-tables", "ip-forward",
+		"kernel-taint", "kernel-release", "libvirt-version", "host-memory"}
 	if !slices.Equal(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
-	if h.ProbeCounterAfter != h.ProbeCounterBefore+1 || len(h.Bridge.Bridges) != 2 {
+	if h.ProbeCounterAfter != h.ProbeCounterBefore+1 || h.Libvirt != "11.3.0" || h.QEMU != "10.0.13" ||
+		h.MemAvailableKiB != 40000000 || h.IPv4Forward != 1 || h.Clocksource != "tsc" {
 		t.Errorf("facts %+v", h)
 	}
 }
@@ -61,6 +63,12 @@ func TestHostGatesDrift(t *testing.T) {
 			answer: answerTo("sudo -n -- nft list tables", "table bridge dravoip_lab\ntable ip6 libvirt_network\n")},
 		{want: "precondition/libvirt-tables: table ip libvirt_network is missing",
 			answer: answerTo("sudo -n -- nft list tables", "table bridge dravoip_lab\n")},
+		{want: "precondition/kernel-taint: lab-host: tainted is 512", files: map[string]string{"proc/sys/kernel/tainted": "512"}},
+		{want: "precondition/kernel-release: lab-host: release is 6.13", files: map[string]string{"proc/sys/kernel/osrelease": "6.13"}},
+		{want: `precondition/libvirt-version: libvirt "11.4.0"`,
+			answer: answerTo("virsh -c qemu:///system version", "Using library: libvirt 11.4.0\nRunning hypervisor: QEMU 10.0.13\n")},
+		{want: "precondition/host-memory: MemAvailable 4194303 KiB", files: map[string]string{"proc/meminfo": "MemAvailable: 4194303 kB"}},
+		{want: "precondition/ip-forward: ip_forward is 0", files: map[string]string{"proc/sys/net/ipv4/ip_forward": "0"}},
 		{want: "precondition/lab-table-counter: ", answer: func(where string, argv []string) (string, error, bool) {
 			return "", errors.New("ssh: lost"), where == "ua-1"
 		}},

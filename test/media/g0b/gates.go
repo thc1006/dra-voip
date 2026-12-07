@@ -22,9 +22,11 @@ import (
 	"io/fs"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -35,6 +37,9 @@ var GateNames = []string{
 	"ip-forward", "kernel-taint", "kernel-release", "libvirt-version", "host-memory",
 	"boot-files", "clocksource", lab.ConvergenceGate, "epsilon-rel", "probe-coverage", "image-id",
 }
+
+// MinMemAvailableKiB is the MemAvailable a run needs on the lab host.
+const MinMemAvailableKiB = 4 << 20
 
 // category is the reason category of gate.
 func category(gate string) string {
@@ -107,6 +112,15 @@ s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
 s.bind(("media0", 0))
 print(s.send(b"\xff" * 6 + s.getsockname()[4] + b"\x88\xb5" + bytes(46)))`
 
+// hostInt reads one integer file of the lab host.
+func hostInt(name string) (int64, error) {
+	b, err := fs.ReadFile(hostRoot, name)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+}
+
 // hostGates reads the lab host and returns its facts, the gates it took
 // and why they keep the run from starting. A read that fails is a reason
 // of its gate, never a pass.
@@ -133,6 +147,35 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 			"the probe counter went from %d to %d, want one more", h.ProbeCounterBefore, h.ProbeCounterAfter))
 	}
 	take("libvirt-tables", terr, when(!has("table ip libvirt_network"), "table ip libvirt_network is missing"))
+	fwd, err := hostInt("proc/sys/net/ipv4/ip_forward")
+	h.IPv4Forward = int(fwd)
+	switch {
+	case err != nil:
+	case len(d.Build.Forwarding) == 0:
+		err = fmt.Errorf("the build record has no ip_forward read")
+	case fwd != 1 || h.IPv4Forward != d.Build.Forwarding[0].Value:
+		err = fmt.Errorf("ip_forward is %d, the build read %d; want 1", fwd, d.Build.Forwarding[0].Value)
+	}
+	take("ip-forward", err, "")
+	base, ok := d.buildHost()
+	h.Kernel, err = lab.ReadKernelState(hostRoot)
+	if err == nil && !ok {
+		err = fmt.Errorf("the build record has no host state")
+	}
+	ran = append(ran, "kernel-taint", "kernel-release")
+	if err != nil {
+		why = append(why, reason("kernel-release", "%s: %v", lab.HostRole, err))
+	} else {
+		why = append(why, labeled(lab.HostRole, lab.CheckKernel(h.Kernel, 0, base.Kernel.Release))...)
+	}
+	h.Clocksource, _ = clock.Clocksource(hostRoot) // recorded only: the host's is not kvm-clock
+	out, err := d.host(ctx, "env", "LC_ALL=C", "virsh", "-c", "qemu:///system", "version")
+	h.Libvirt, h.QEMU = versionOf(out, "Using library: libvirt "), versionOf(out, "Running hypervisor: QEMU ")
+	take("libvirt-version", err, when(h.Libvirt != base.Libvirt || h.QEMU != base.QEMU || h.Libvirt == "",
+		"libvirt %q and QEMU %q, the build had %q and %q", h.Libvirt, h.QEMU, base.Libvirt, base.QEMU))
+	h.MemAvailableKiB, err = memAvailable()
+	take("host-memory", err, when(h.MemAvailableKiB < MinMemAvailableKiB, "MemAvailable %d KiB, under %d",
+		h.MemAvailableKiB, MinMemAvailableKiB))
 	return h, ran, why
 }
 
@@ -142,6 +185,38 @@ func when(c bool, format string, a ...any) string {
 		return fmt.Sprintf(format, a...)
 	}
 	return ""
+}
+
+// labeled puts the machine after the item of each reason.
+func labeled(machine string, why []string) []string {
+	for i, r := range why {
+		head, tail, _ := strings.Cut(r, ": ")
+		why[i] = head + ": " + machine + ": " + tail
+	}
+	return why
+}
+
+// versionOf returns what follows prefix on a line of out.
+func versionOf(out []byte, prefix string) string {
+	for l := range strings.Lines(string(out)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), prefix); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func memAvailable() (int64, error) {
+	b, err := fs.ReadFile(hostRoot, "proc/meminfo")
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "MemAvailable:" && f[2] == "kB" {
+			return strconv.ParseInt(f[1], 10, 64)
+		}
+	}
+	if err == nil {
+		err = fmt.Errorf("/proc/meminfo has no MemAvailable in kB")
+	}
+	return 0, err
 }
 
 // readBridge reads the bridge netfilter state of the lab host.
