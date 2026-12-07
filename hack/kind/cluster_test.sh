@@ -83,6 +83,7 @@ case "$1 $2" in
   'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
   'exec '*)
     [[ $FAKE_FAIL != record ]] || exit 1
+    [[ $3 != install || $FAKE_FAIL != dirs ]] || exit 1
     case $3 in
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
@@ -184,11 +185,19 @@ check "create records the nodes' kubelets and ports" json \
   '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts,
     .ipUnprivilegedPortStart, .kubeletFlags] | join(" ")] | unique | join(", ")' \
   "systemd /kubelet $ports --node-ip=x, systemd /kubelet $ports --node-ip=x --v=4"
+for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
+  check "create makes /var/lib/dra-voip on $node" calls podman \
+    "^exec $node install -d -m 0700 -o root -g root /var/lib/dra-voip\$" 1
+done
 check "create waits for every node to be Ready" calls podman \
   "kubectl --kubeconfig /etc/kubernetes/admin.conf wait --for=condition=Ready node --all --timeout=300s" 1
 check "create records each node's Ready condition" json \
   '[.nodes[] | .ready.status + " " + .ready.lastTransitionTime] | join(", ")' \
   "True t-$name-control-plane, True t-$name-worker, True t-$name-worker2"
+fresh
+FAKE_FAIL=dirs run create "$name" "$tmp/out"
+check "a node without /var/lib/dra-voip fails create" test "$rc" -ne 0
+check "a node without /var/lib/dra-voip deletes the cluster" calls kind "^delete cluster --name $name " 1
 fresh
 FAKE_FAIL=ready run create "$name" "$tmp/out"
 check "nodes not Ready fail create" test "$rc" -ne 0

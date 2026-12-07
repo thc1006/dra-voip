@@ -14,19 +14,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/kind/cluster.sh create|delete|record NAME DIR
+# Usage: hack/kind/cluster.sh create|delete|prepare|record NAME DIR
 #        hack/kind/cluster.sh load NAME IMAGE...
 #
 # Creates or deletes the G1 kind cluster NAME, which must start with
 # dravoip-g1-, on rootless podman from hack/kind/cluster.yaml and the node
 # image that KIND_NODE_IMAGE_RECORD, the node-image.json of
 # hack/kind/build-node-image.sh, describes; create and record refuse an
-# image or a node with another image ID. The cluster has a podman network of its own name, and its
-# kubeconfig is DIR/kubeconfig, not the user's. create then records the
-# cluster in DIR/cluster.json, as record does; a failed create deletes what
-# it left. create needs kind v0.33.0 and refuses a cluster of that name that
-# exists. podman can fail to stop a node, so deleting is retried three times;
-# then any container, network or volume of the cluster left is listed.
+# image or a node with another image ID. The cluster has a podman network
+# of its own name, and its kubeconfig is DIR/kubeconfig, not the user's.
+# create then makes /var/lib/dra-voip (0700, root) on every node, as
+# prepare does, waits for the nodes to be Ready and records the cluster in
+# DIR/cluster.json, as record does; a failed create deletes what it left.
+# create needs kind v0.33.0 and refuses a cluster of that name that exists.
+# podman can fail to stop a node, so deleting is retried three times; then
+# any container, network or volume of the cluster left is listed.
 # load copies podman's images into the nodes without docker.
 
 set -o errexit -o nounset -o pipefail
@@ -97,6 +99,7 @@ create() { # NAME DIR
   trap 'stop_create 143' TERM
   if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" kind create cluster --name "$1" \
     --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
+    ! in_session "${BASH_SOURCE[0]}" prepare "$1" "$2" ||
     ! in_session podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
     ! in_session "${BASH_SOURCE[0]}" record "$1" "$2"; then
@@ -157,6 +160,15 @@ record() {
   rm "$2/nodes.json"
 }
 
+# prepare NAME DIR makes on every node the directory dra-voip-node keeps its
+# state in: the chart mounts it as a Directory that must exist.
+prepare() {
+  local node
+  for node in $(kind get nodes --name "$1"); do
+    podman exec "$node" install -d -m 0700 -o root -g root /var/lib/dra-voip
+  done
+}
+
 # residue NAME prints the containers, network and volumes of cluster NAME.
 # kind labels a node's volume with the node's name.
 residue() {
@@ -202,11 +214,11 @@ load() {
 }
 
 case ${1:-} in
-  create | delete | record) (($# == 3)) ;;
+  create | delete | prepare | record) (($# == 3)) ;;
   load) (($# > 2)) ;;
   *) false ;;
 esac || {
-  echo "usage: $0 create|delete|record NAME DIR, or $0 load NAME IMAGE..." >&2
+  echo "usage: $0 create|delete|prepare|record NAME DIR, or $0 load NAME IMAGE..." >&2
   exit 2
 }
 if [[ ! $2 =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then
