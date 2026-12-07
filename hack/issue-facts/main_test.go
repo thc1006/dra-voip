@@ -320,6 +320,33 @@ func TestRefuses(t *testing.T) {
 	}
 }
 
+// TestRefusesDiagnostic checks that a diagnostic rerun, which sets no
+// verdict, gives no draft, given as the run or with -first.
+func TestRefusesDiagnostic(t *testing.T) {
+	fail := runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: reasons}
+	diagnostic := func(r *runjson.Run) { r.Role, r.Series, r.Diagnoses = "diagnostic", 2, 1 }
+	in := failing(t, fail, diagnostic)
+	var out, errOut bytes.Buffer
+	dir := t.TempDir()
+	if code := cli([]string{"-out", dir, "-acceptance", acceptance, in}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "diagnostic") {
+		t.Errorf("exit %d, stderr %q", code, errOut.String())
+	}
+	older := failing(t, fail, func(r *runjson.Run) {
+		r.RunID = "20261207T080000Z-0aa1"
+		earlier(r)
+		diagnostic(r)
+	})
+	dir2 := t.TempDir()
+	if _, err := run([]string{"-out", dir2, "-acceptance", acceptance, "-first", older, failing(t, fail, nil)}); err == nil || !strings.Contains(err.Error(), "diagnostic") {
+		t.Errorf("-first of a diagnostic run: err = %v", err)
+	}
+	for _, d := range []string{dir, dir2} {
+		if names, _ := os.ReadDir(d); len(names) > 0 {
+			t.Errorf("wrote %v", names)
+		}
+	}
+}
+
 func TestOutFlag(t *testing.T) {
 	dir := t.TempDir()
 	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)

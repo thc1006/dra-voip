@@ -117,6 +117,9 @@ func runTo(args []string, notes io.Writer) (string, error) {
 	if r.Purpose != "formal" {
 		return "", fmt.Errorf("%s is a %s run; only formal runs get an issue, and G0 results go to the umbrella issue #36", fs.Arg(0), r.Purpose)
 	}
+	if r.Role == "diagnostic" {
+		return "", fmt.Errorf("%s is a diagnostic rerun of series %d; it sets no verdict, so it gets no issue", fs.Arg(0), r.Diagnoses)
+	}
 	verdict, cause, err := formFields(*r.Verdict)
 	if err != nil {
 		return "", err
@@ -201,6 +204,8 @@ func checkFirst(r, first runjson.Run) error {
 	switch {
 	case first.Purpose != "formal":
 		return fmt.Errorf("is a %s run, not a formal one", first.Purpose)
+	case first.Role == "diagnostic":
+		return errors.New("is a diagnostic rerun, which sets no verdict")
 	case first.Verdict.Value != "FAIL" && first.Verdict.Value != "INVALID":
 		return fmt.Errorf("has the verdict %s, so the case did not fail in it", first.Verdict.Value)
 	case r.Verdict.Value == "FAIL" && first.Verdict.Cause == "environment":
