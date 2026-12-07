@@ -131,14 +131,19 @@ type tools struct {
 	nfCall map[string]int
 	// stdin is what nft -f - read.
 	stdin string
+	// lost makes an argv act and then fail, as if its answer were lost.
+	lost map[string]bool
 }
 
-func newTools(h *fakeHost) *tools { return &tools{h: h, sums: map[string]string{}} }
+func newTools(h *fakeHost) *tools {
+	return &tools{h: h, sums: map[string]string{}, lost: map[string]bool{}}
+}
 
 // handles reports whether argv is a tool of t rather than of h.
 func handles(argv []string) bool {
 	if k := strings.Join(argv, " "); strings.HasPrefix(k, virshKey("net-define ")) || strings.HasPrefix(k, virshKey("net-start ")) ||
 		strings.HasPrefix(k, virshKey("define ")) || strings.HasPrefix(k, virshKey("start ")) ||
+		strings.HasPrefix(k, virshKey("undefine ")) || strings.HasPrefix(k, virshKey("net-undefine ")) ||
 		strings.HasPrefix(k, "ip -d -j link show ") || k == sudoKey("nft", "-f", "-") {
 		return true
 	}
@@ -153,6 +158,14 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 	if !handles(argv) {
 		return t.h.exec(ctx, argv, stdin)
 	}
+	out, stderr, err := t.act(ctx, argv, stdin)
+	if err == nil && t.lost[strings.Join(argv, " ")] {
+		return nil, nil, &lab.ExitError{Code: 255, Stderr: "connection lost"}
+	}
+	return out, stderr, err
+}
+
+func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
 	h := t.h
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -270,11 +283,25 @@ func readJSONLoose(p string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-// virsh defines and starts networks from the XML up wrote; h answers
-// the rest.
+// virsh defines and starts domains and networks from the XML up wrote,
+// with libvirt's files under /etc/libvirt/qemu; h answers the rest.
 func (t *tools) virsh(a []string) ([]byte, []byte, error) {
 	h := t.h
 	switch a[0] {
+	case "undefine", "net-undefine":
+		name := a[len(a)-1]
+		for n, d := range h.domains {
+			if d.uuid == name {
+				name = n
+			}
+		}
+		for n, nw := range h.networks {
+			if nw.uuid == name {
+				name = "networks/" + n
+			}
+		}
+		delete(h.qemu, name+".xml")
+		return h.virsh(a)
 	case "net-define":
 		b, err := os.ReadFile(a[1])
 		if err != nil {
@@ -293,6 +320,7 @@ func (t *tools) virsh(a []string) ([]byte, []byte, error) {
 			uuid = mediaUUID
 		}
 		h.networks[x.Name] = &fakeNetwork{uuid: uuid, bridge: x.Bridge.Name, build: m.Build}
+		h.qemu["networks/"+x.Name+".xml"] = "f " + string(b)
 	case "define":
 		b, err := os.ReadFile(a[1])
 		if err != nil {
