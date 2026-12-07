@@ -124,7 +124,9 @@ func relayPod(node, relayImage, rtpImage string) *corev1.Pod {
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 		ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: namespace},
 		Spec: corev1.PodSpec{
-			NodeName: node, HostNetwork: true, RestartPolicy: corev1.RestartPolicyNever,
+			// Not nodeName: only the scheduler allocates the claim.
+			NodeSelector: map[string]string{"kubernetes.io/hostname": node},
+			HostNetwork:  true, RestartPolicy: corev1.RestartPolicyNever,
 			SecurityContext: &corev1.PodSecurityContext{RunAsUser: &uid, RunAsGroup: &uid, RunAsNonRoot: new(true),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 			ResourceClaims: []corev1.PodResourceClaim{{Name: request, ResourceClaimTemplateName: new(template)}},

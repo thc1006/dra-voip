@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -73,8 +74,12 @@ func TestManifests(t *testing.T) {
 	s := pod.Spec
 	relay, install := s.Containers[0], s.InitContainers[0]
 	switch {
-	case pod.Namespace != "voip-ns1" || s.NodeName != args[1] || !s.HostNetwork || s.RestartPolicy != corev1.RestartPolicyNever:
+	case pod.Namespace != "voip-ns1" || !s.HostNetwork || s.RestartPolicy != corev1.RestartPolicyNever:
 		t.Errorf("pod %+v", s)
+	// Only the scheduler allocates the claim, so the Pod goes through it.
+	case s.NodeName != "" || s.SchedulerName != "" || !maps.Equal(s.NodeSelector, map[string]string{"kubernetes.io/hostname": args[1]}):
+		t.Errorf("pod placed by nodeName %q, schedulerName %q, nodeSelector %v; want only nodeSelector kubernetes.io/hostname=%s",
+			s.NodeName, s.SchedulerName, s.NodeSelector, args[1])
 	case *s.SecurityContext.RunAsUser != 10001 || *s.SecurityContext.RunAsGroup != 10001:
 		t.Errorf("pod security %+v", s.SecurityContext)
 	case *s.ResourceClaims[0].ResourceClaimTemplateName != "relay-endpoint" || relay.Resources.Claims[0].Name != s.ResourceClaims[0].Name:
