@@ -17,7 +17,8 @@
 # Usage: hack/kind/cluster_test.sh
 #
 # Runs hack/kind/cluster.sh with fake kind, podman, sleep and docker on PATH,
-# so no cluster or container is made. The fake podman keeps a cluster's nodes,
+# so no cluster or container is made; the fake docker is the fake podman,
+# with docker's sha256: before IDs. The fake podman keeps a cluster's nodes,
 # network and volumes in files, and the fake kind deletes them after failing
 # FAKE_DELETE_FAILS times. In a node, the fake podman prints what the record
 # reads, with FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to
@@ -39,7 +40,7 @@ jq -n '{image: "localhost/dra-voip/kind-node:v1.37.3", imageID: "id-1", digest: 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
 #!/usr/bin/env bash
-echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-}" >>"$FAKE_LOG/kind"
+echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-} ${KIND_EXPERIMENTAL_DOCKER_NETWORK:-}" >>"$FAKE_LOG/kind"
 case $1 in
   version) echo "kind $FAKE_KIND go1.26.7 linux/amd64" ;;
   get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
@@ -52,7 +53,7 @@ case $1 in
       { echo 'create failed' >&2 && exit 1; }
     if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec /bin/sleep 30; fi
     ;;
-  load) echo "$(<"$3")" >>"$FAKE_LOG/loaded" ;;
+  load) if [[ $2 == docker-image ]]; then echo "image $3"; else echo "$(<"$3")"; fi >>"$FAKE_LOG/loaded" ;;
   delete)
     echo >>"$FAKE_LOG/deletes"
     if (($(wc -l <"$FAKE_LOG/deletes") <= FAKE_DELETE_FAILS)); then
@@ -66,11 +67,14 @@ esac
 EOF
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
-echo "$*" >>"$FAKE_LOG/podman"
-if [[ -e /proc/$$/fd/7 ]]; then echo "podman $*" >>"$FAKE_LOG/lock"; fi
+rt=${0##*/}
+echo "$*" >>"$FAKE_LOG/$rt"
+if [[ -e /proc/$$/fd/7 ]]; then echo "$rt $*" >>"$FAKE_LOG/lock"; fi
+id=
+[[ $rt != docker ]] || id=sha256:
 case "$1 $2" in
   'ps -a') cat "$FAKE_STATE/containers" 2>/dev/null || true ;;
-  'network exists') [[ -e $FAKE_STATE/network ]] ;;
+  'network inspect') [[ -e $FAKE_STATE/network ]] ;;
   'network rm') [[ -e $FAKE_STATE/containers ]] || rm "$FAKE_STATE/network" ;;
   'volume ls') cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]' ;;
   # Like podman, refuses a volume that a container uses.
@@ -80,8 +84,8 @@ case "$1 $2" in
       mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
     ;;
   'version --format') echo 5.4.2 ;;
-  'inspect --format') echo "$FAKE_NODE_IMAGE_ID" ;;
-  'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
+  'inspect --format') echo "$id$FAKE_NODE_IMAGE_ID" ;;
+  'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$id$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
   'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
   'exec '*)
     [[ $FAKE_FAIL != record ]] || exit 1
@@ -110,14 +114,11 @@ case "$1 $2" in
     ;;
 esac
 EOF
-cat >"$tmp/bin/docker" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" >>"$FAKE_LOG/docker"
-EOF
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/sleep"
 EOF
+cp "$tmp/bin/podman" "$tmp/bin/docker"
 chmod +x "$tmp"/bin/*
 
 # fresh: a host without the cluster, with a volume of another cluster whose
@@ -174,7 +175,7 @@ fresh
 run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
-  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name" \
+  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
   "$tmp/log/kind"
 
 check "create records the versions" json '[.kind, .podman, .image, .server.gitVersion] | join(" ")' \
@@ -344,6 +345,26 @@ check "a node without the digest fails load" has "has no digest for one"
 run load "$name" bad two
 check "failed save fails" test "$rc" -ne 0
 check "failed save loads nothing" test ! -e "$tmp/log/loaded"
+
+export CONTAINER_RUNTIME=docker
+fresh
+run create "$name" "$tmp/out"
+check "create with docker succeeds" test "$rc" -eq 0
+check "create with docker uses kind's docker provider" grep -qF "with docker $name $name" "$tmp/log/kind"
+check "create with docker records docker's version" json '[.docker, .podman] | join(" ")' "5.4.2 "
+check "create with docker records no digest" json .nodeImage.usedDigest null
+check "create with docker runs no podman" test ! -e "$tmp/log/podman"
+run load "$name" one
+check "load with docker loads the image itself" loaded "image one"
+check "load with docker prints the digest" test "$(<"$tmp/stdout")" == one@sha256:d-one
+cluster
+run delete "$name" "$tmp/out"
+check "delete with docker succeeds" test "$rc" -eq 0
+check "delete with docker removes the network" test ! -e "$tmp/state/network"
+check "delete with docker runs no podman" test ! -e "$tmp/log/podman"
+CONTAINER_RUNTIME=crio run delete "$name" "$tmp/out"
+check "other runtimes are refused" has "CONTAINER_RUNTIME must be podman or docker, not crio"
+unset CONTAINER_RUNTIME
 
 run delete kind "$tmp/out"
 check "other cluster name refused" test "$rc" -eq 2

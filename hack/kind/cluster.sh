@@ -18,11 +18,11 @@
 #        hack/kind/cluster.sh load NAME IMAGE...
 #
 # Creates or deletes the G1 kind cluster NAME, which must start with
-# dravoip-g1-, on rootless podman from hack/kind/cluster.yaml and the node
-# image that KIND_NODE_IMAGE_RECORD, the node-image.json of
+# dravoip-g1-, on rootless podman or docker from hack/kind/cluster.yaml and
+# the node image that KIND_NODE_IMAGE_RECORD, the node-image.json of
 # hack/kind/build-node-image.sh, describes; create and record refuse an
-# image or a node with another image ID. The cluster has a podman network
-# of its own name, and its kubeconfig is DIR/kubeconfig, not the user's.
+# image or a node with another image ID. The cluster has a network of its
+# own name, and its kubeconfig is DIR/kubeconfig, not the user's.
 # create then makes /var/lib/dra-voip (0700, root) on every node, as
 # prepare does, waits for the nodes to be Ready and records the cluster in
 # DIR/cluster.json, as record does; a failed create deletes what it left.
@@ -34,7 +34,8 @@
 # podman can fail to stop a node, so deleting is retried three times; then
 # any container, network or volume of the cluster left is listed.
 # load copies podman's images into the nodes without docker and prints the
-# digest each has there.
+# digest each has there. CONTAINER_RUNTIME selects podman (default) or
+# docker, which CI's kind uses.
 
 set -o errexit -o nounset -o pipefail
 
@@ -45,7 +46,8 @@ root=${self%/hack/kind/*}
 if [[ -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
   KIND_NODE_IMAGE_RECORD=$(realpath -e "$KIND_NODE_IMAGE_RECORD")
 fi
-export KIND_EXPERIMENTAL_PROVIDER=podman
+runtime=${CONTAINER_RUNTIME:-podman}
+export KIND_EXPERIMENTAL_PROVIDER=$runtime
 
 # node_image sets image and image_id from KIND_NODE_IMAGE_RECORD and checks
 # that the image of that name is still the one built.
@@ -57,7 +59,7 @@ node_image() {
   fi
   image=$(jq -er .image "$KIND_NODE_IMAGE_RECORD") || return 1
   image_id=$(jq -er .imageID "$KIND_NODE_IMAGE_RECORD") || return 1
-  id=$(podman image inspect --format '{{.Id}}' "$image") || return 1
+  id=$("$runtime" image inspect --format '{{.Id}}' "$image") || return 1
   if [[ ${id#sha256:} != "$image_id" ]]; then
     echo "cluster.sh: $image is ${id#sha256:}, not $image_id of $KIND_NODE_IMAGE_RECORD" >&2
     return 1
@@ -114,10 +116,11 @@ create() { # NAME DIR
   trap 'stop_create 129' HUP
   trap 'stop_create 130' INT
   trap 'stop_create 143' TERM
-  if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" kind create cluster --name "$1" \
+  if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
+    kind create cluster --name "$1" \
     --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
     ! in_session "$self" prepare "$1" "$2" ||
-    ! in_session podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
+    ! in_session "$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
     ! in_session "$self" record "$1" "$2"; then
     echo "cluster.sh: creating $1 failed; deleting it" >&2
@@ -141,12 +144,12 @@ sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/
 # run), the SHA-256 of the config files and, for each node, its image,
 # nodeInfo, Ready condition and what probe prints.
 record() {
-  local node range other used count kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
-  range=$(podman exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
+  local node range other used count id kubectl=("$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  range=$("$runtime" exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
     sed -n 's/^ *- --service-node-port-range=//p')
   for node in $(kind get nodes --name "$1"); do
-    podman exec "$node" sh -c "$probe" | jq -nR --arg name "$node" \
-      --arg imageID "$(podman inspect --format '{{.Image}}' "$node")" \
+    id=$("$runtime" inspect --format '{{.Image}}' "$node")
+    "$runtime" exec "$node" sh -c "$probe" | jq -nR --arg name "$node" --arg imageID "${id#sha256:}" \
       --argjson node "$("${kubectl[@]}" get node "$node" -o json)" \
       '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add +
         {name: $name, imageID: $imageID, nodeInfo: $node.status.nodeInfo,
@@ -164,9 +167,11 @@ record() {
     echo "cluster.sh: $other" >&2
     exit 1
   fi
-  used=$(podman image inspect --format '{{.Digest}}' "$image_id")
+  # docker keeps no digest for an image it built.
+  used=
+  if [[ $runtime == podman ]]; then used=$(podman image inspect --format '{{.Digest}}' "$image_id"); fi
   # Without the flag, the API server's default range applies.
-  jq -n --arg kind "$(kind version)" --arg podman "$(podman version --format '{{.Client.Version}}')" \
+  jq -n --arg kind "$(kind version)" --arg "$runtime" "$("$runtime" version --format '{{.Client.Version}}')" \
     --arg image "$image" --argjson server "$("${kubectl[@]}" version -o json)" \
     --arg serviceNodePortRange "${range:-30000-32767}" \
     --arg serviceNodePortRangeSource "$([[ -n $range ]] && echo flag || echo default)" \
@@ -176,7 +181,7 @@ record() {
     --arg podSecurity "$(sha256sum <"$root/hack/kind/pod-security.yaml")" \
     '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]
       | .nodeImage = ($build[0] | {imageID, digest, archivePath, archiveSHA256})
-        + {record: $record, usedDigest: $used}
+        + {record: $record, usedDigest: (if $used == "" then null else $used end)}
       | .configs = {"hack/kind/cluster.yaml": ($cluster | split(" ")[0]),
           "hack/kind/pod-security.yaml": ($podSecurity | split(" ")[0])}
       | del(.build, .record, .used, .cluster, .podSecurity)' >"$2/cluster.json"
@@ -188,17 +193,20 @@ record() {
 prepare() {
   local node
   for node in $(kind get nodes --name "$1"); do
-    podman exec "$node" install -d -m 0700 -o root -g root /var/lib/dra-voip
+    "$runtime" exec "$node" install -d -m 0700 -o root -g root /var/lib/dra-voip
   done
 }
 
 # residue NAME prints the containers, network and volumes of cluster NAME.
 # kind labels a node's volume with the node's name.
 residue() {
-  podman ps -a --filter "label=io.x-k8s.kind.cluster=$1" --format 'container {{.Names}} {{.Status}}'
-  if podman network exists "$1"; then echo "network $1"; fi
-  podman volume ls --format json | jq -r --arg re "^$1-(control-plane|worker)[0-9]*\$" \
-    '.[] | select(.Labels // {} | keys | any(test($re))) | "volume \(.Name)"'
+  "$runtime" ps -a --filter "label=io.x-k8s.kind.cluster=$1" --format 'container {{.Names}} {{.Status}}'
+  if "$runtime" network inspect "$1" >/dev/null 2>&1; then echo "network $1"; fi
+  # kind names its nodes' volumes on podman only; docker's go with the node.
+  if [[ $runtime == podman ]]; then
+    podman volume ls --format json | jq -r --arg re "^$1-(control-plane|worker)[0-9]*\$" \
+      '.[] | select(.Labels // {} | keys | any(test($re))) | "volume \(.Name)"'
+  fi
 }
 
 delete() { # NAME DIR
@@ -214,7 +222,7 @@ delete() { # NAME DIR
   for vol in $(residue "$1" | sed -n 's/^volume //p'); do
     podman volume rm "$vol" >/dev/null || true
   done
-  if podman network exists "$1"; then podman network rm "$1" >/dev/null || true; fi
+  if "$runtime" network inspect "$1" >/dev/null 2>&1; then "$runtime" network rm "$1" >/dev/null || true; fi
   left=$(residue "$1")
   if [[ -n $left ]]; then
     printf 'cluster.sh: left after deleting %s:\n%s\n' "$1" "$left" >&2
@@ -232,6 +240,10 @@ load() {
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   for img in "${@:2}"; do
+    if [[ $runtime == docker ]]; then
+      kind load docker-image "$img" --name "$1"
+      continue
+    fi
     podman save --format docker-archive --output "$work/image.tar" "$img"
     kind load image-archive "$work/image.tar" --name "$1"
     rm "$work/image.tar"
@@ -239,7 +251,7 @@ load() {
   for img in "${@:2}"; do
     first=
     for node in $(kind get nodes --name "$1"); do
-      digest=$(podman exec "$node" crictl inspecti -o json "$img" |
+      digest=$("$runtime" exec "$node" crictl inspecti -o json "$img" |
         jq -r --arg n "${img%:*}@" 'first(.status.repoDigests[] | select(startswith($n))) // empty')
       if [[ -z $digest || $digest != "${first:-$digest}" ]]; then
         echo "cluster.sh: $node has ${digest:-no digest} for $img${first:+, not $first}" >&2
@@ -259,6 +271,10 @@ esac || {
   echo "usage: $0 create|delete|prepare|record NAME DIR, or $0 load NAME IMAGE..." >&2
   exit 2
 }
+if [[ $runtime != podman && $runtime != docker ]]; then
+  echo "cluster.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
+  exit 2
+fi
 if [[ ! $2 =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then
   echo "cluster.sh: cluster name $2 does not start with dravoip-g1-" >&2
   exit 2
