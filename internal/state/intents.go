@@ -138,6 +138,32 @@ func (l *LocalTx) Intent(r string, txn ids.TxnID) (Intent, bool, error) {
 	return in, ok, err
 }
 
+// TxnIntent is an intent with its txnID.
+type TxnIntent struct {
+	TxnID ids.TxnID
+	Intent
+}
+
+// Intents returns every intent of record r not yet committed, abandoned
+// ones too, in txnID order. A value that does not open or decode fails the
+// whole list.
+func (l *LocalTx) Intents(r string) ([]TxnIntent, error) {
+	b := bucketAt(l.tx, intentPath(r))
+	if b == nil {
+		return nil, nil
+	}
+	var out []TxnIntent
+	c := b.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		var in Intent
+		if err := openJSON(intentPath(r), k, v, KindIntent, &in); err != nil {
+			return nil, err
+		}
+		out = append(out, TxnIntent{ids.TxnID(k), in})
+	}
+	return out, nil
+}
+
 // ChangeIntent reads the intent of txn, lets f change it, and writes it.
 // Its kind, attempt count and files stay.
 func (l *LocalTx) ChangeIntent(r string, txn ids.TxnID, f func(*Intent) error) error {

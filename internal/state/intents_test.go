@@ -18,6 +18,7 @@ package state
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,5 +238,57 @@ func TestTxnIDWithAttemptsStaysUsed(t *testing.T) {
 	})
 	if err := Update(db, func(tx *LocalTx) error { _, err := tx.AddAttempt(testRecord, next, ids.WriteID{2}); return err }); err == nil {
 		t.Error("AddAttempt wrote over a stored attempt")
+	}
+}
+
+// Intents lists every uncommitted intent of a record in txnID order, each
+// opened and decoded; a corrupt one fails the whole list.
+func TestIntentsList(t *testing.T) {
+	db := intentDB(t)
+	relax := testIntent
+	relax.Kind, relax.EndpointSHA256, relax.CDISHA256 = IntentRelax, "", ""
+	if err := db.View(func(tx *bolt.Tx) error {
+		got, err := (&LocalTx{tx}).Intents("lab.10.77.0.12")
+		if len(got) != 0 || err != nil {
+			t.Errorf("no record: %v, %v", got, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		for _, txn := range []ids.TxnID{{0x7f}, {0x01}} {
+			if err := tx.WriteIntent(testRecord, txn, relax); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err := db.View(func(tx *bolt.Tx) error {
+		got, err := (&LocalTx{tx}).Intents(testRecord)
+		if err != nil {
+			return err
+		}
+		var txns []ids.TxnID
+		for _, in := range got {
+			txns = append(txns, in.TxnID)
+		}
+		want := []ids.TxnID{{0x01}, testTxn, {0x7f}}
+		if !slices.Equal(txns, want) || got[1].Kind != IntentGrant || got[0].Kind != IntentRelax {
+			t.Errorf("Intents = %v, want %v", txns, want)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	flipStored(t, db, intentPath(testRecord), []byte{0x7f, 15: 0})
+	if err := db.View(func(tx *bolt.Tx) error {
+		got, err := (&LocalTx{tx}).Intents(testRecord)
+		if verdict(err) != Corrupt || got != nil {
+			t.Errorf("with a corrupt intent: %v, %v, want corrupt", got, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
