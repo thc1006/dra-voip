@@ -80,7 +80,7 @@ func (v *virshFake) answer(_ string, argv []string) (string, error, bool) {
 			v.lines++
 		}
 	}
-	_, _ = fmt.Fprintf(v.out, "%sevent 'metadata-change' for domain 'dravoip-lab-ua-1': type element, uri %s\n", evTime, uri)
+	_, _ = fmt.Fprintf(v.out, "%sevent 'metadata-change' for domain '%s': type element, uri %s\n", evTime, argv[slices.Index(argv, "metadata")+1], uri)
 	v.lines++
 	return "", nil, true
 }
