@@ -187,6 +187,7 @@ func (r Run) Validate() error {
 	c.kernelState(&r)
 	c.g0aBridgeNetfilter(&r)
 	c.judgmentWindows(&r)
+	c.monitorVoid(&r)
 	c.judgmentRules(&r)
 	c.derived(&r)
 	return errors.Join(c.errs...)

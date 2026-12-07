@@ -61,10 +61,11 @@ func TestMonitors(t *testing.T) {
 		{"no provider-notice", func(r *Run) {}, "", ""},
 		{"source twice", func(r *Run) { r.Lab.Monitors = append(r.Lab.Monitors, *mon(r, 0)) }, "lab.monitors[4].source", "twice"},
 		{"stopped before the end", func(r *Run) { mon(r, 0).To = r.End.Add(-1) }, "lab.monitors[0].to", "before the end"},
-		{"lost before the end", func(r *Run) { mon(r, 0).To, mon(r, 0).EndReason = r.End.Add(-time.Minute), "lost" }, "", ""},
+		{"lost before the end", func(r *Run) { mon(r, 0).To, mon(r, 0).EndReason = r.End.Add(-time.Minute), "lost"; r.Judgments = nil }, "", ""},
 		{"never ready", func(r *Run) { mon(r, 0).ReadyAt = nil }, "lab.monitors[0].readyAt", "failed-to-start"},
 		{"failed to start", func(r *Run) {
 			mon(r, 0).ReadyAt, mon(r, 0).LastSampleAt, mon(r, 0).EndReason = nil, nil, "failed-to-start"
+			r.Judgments = nil
 		}, "", ""},
 		{"journal source without journal", func(r *Run) { mon(r, 1).Journal = nil }, "lab.monitors[1].journal", "required for clock-step"},
 		{"journal on steal time", func(r *Run) { mon(r, 2).Journal = mon(r, 1).Journal }, "lab.monitors[2].journal", "only for"},
@@ -159,5 +160,33 @@ func TestMaintenanceWindows(t *testing.T) {
 		{"ends as the window starts", func(r *Run) { spanAt(30*time.Second, 42*time.Second)(r); listed(r) }, "", ""},
 		{"ends before the window", func(r *Run) { spanAt(30*time.Second, 41*time.Second)(r); listed(r) }, p, "recomputed []"},
 		{"no span, listed", listed, p, "recomputed []"},
+	})
+}
+
+func TestMonitorCoverage(t *testing.T) {
+	const key = "observation-requirement/monitor-coverage"
+	// Both judgments of lab-formal are pass, which maintenance could cause.
+	voided := func(r *Run) {
+		for i := range r.Judgments {
+			r.Judgments[i].Result, r.Judgments[i].Reasons = "void", []Reason{key + ": steal-time lost at 08:01:10"}
+		}
+		*r.Verdict = Verdict{Value: "INVALID", Cause: "environment", Reasons: []Reason{key + ": steal-time lost at 08:01:10"}}
+	}
+	lost := func(r *Run) { r.Lab.Monitors[2].EndReason, r.Lab.Monitors[2].To = "lost", r.Start.Add(time.Minute) }
+	checkChanges(t, "lab-formal", []change{
+		{"lost, pass holds", lost, "judgments[0].result", key},
+		{"lost, void", func(r *Run) { lost(r); voided(r) }, "", ""},
+		{"ready late", func(r *Run) { r.Lab.Monitors[0].ReadyAt = new(r.Lab.Measure.From.Add(time.Second)) }, "judgments[0].result", key},
+		{"journal read late", func(r *Run) { r.Lab.Monitors[1].Journal.CursorFromAt = r.Lab.Measure.From.Add(time.Second) }, "judgments[0].result", key},
+		{"stopped late but covering", func(r *Run) { r.Lab.Monitors[0].To = r.Lab.Monitors[0].To.Add(time.Minute) }, "", ""},
+		{"journal read before the end", func(r *Run) { r.Lab.Monitors[1].Journal.CursorToAt = r.Lab.Measure.To.Add(-time.Second) }, "judgments[0].result", key},
+		{"exited early after the end", func(r *Run) { r.Lab.Monitors[0].EndReason = "exited-early" }, "judgments[0].result", key},
+		{"lost, packets fail", func(r *Run) {
+			lost(r)
+			voided(r)
+			j := &r.Judgments[0]
+			j.Kind, j.Result, j.Reasons, j.MaintenanceSensitive = "packets", "fail", []Reason{"content/foreign-source: x"}, false
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: []Reason{"content/foreign-source: x"}}
+		}, "", ""},
 	})
 }

@@ -182,3 +182,35 @@ func (c *checker) judgmentWindows(r *Run) {
 		}
 	}
 }
+
+// covers reports whether m watched all of w: it was ready by the start
+// and stopped normally after the end, or for a journal source, its
+// cursors were read before the start and after the end.
+func covers(m Monitor, w Interval) bool {
+	if j := m.Journal; j != nil {
+		return !j.CursorFromAt.After(w.From) && !j.CursorToAt.Before(w.To)
+	}
+	return m.EndReason == "stopped" && m.ReadyAt != nil && !m.ReadyAt.After(w.From) && !m.To.Before(w.To)
+}
+
+// monitorVoid checks that, when a monitor did not cover the measured
+// period, each judgment that maintenance could cause is void with
+// observation-requirement/monitor-coverage: a window may have gone
+// unseen.
+func (c *checker) monitorVoid(r *Run) {
+	l := r.Lab
+	if l == nil || l.Measure == nil || !slices.ContainsFunc(l.Monitors, func(m Monitor) bool { return !covers(m, *l.Measure) }) {
+		return
+	}
+	const key = "observation-requirement/monitor-coverage"
+	for i, j := range r.Judgments {
+		p := index("judgments", i)
+		switch {
+		case !j.MaintenanceSensitive:
+		case j.Result != "void":
+			c.add(join(p, "result"), "is %s, but a monitor did not cover the run, which needs void with %s", j.Result, key)
+		case !setOf(j.Reasons, reasonKey)[key]:
+			c.add(join(p, "reasons"), "lack %s, but a monitor did not cover the run", key)
+		}
+	}
+}
