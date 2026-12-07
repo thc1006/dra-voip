@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 )
 
 var testNow = time.Date(2026, 12, 7, 8, 42, 1, 0, time.UTC)
@@ -39,15 +41,23 @@ func upEnv(h *fakeHost) Env {
 
 func TestReadHostState(t *testing.T) {
 	h := newFakeHost(t)
-	newHostReads(t, h)
+	_, mounts := newHostReads(t, h)
 	e := upEnv(h)
+	mounts[e.StateDir] = fakeMount{dev: 2, avail: 30 * gib, inodes: 900}
 	s, raw, err := ReadHostState(context.Background(), e, "before:prereq")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s.Phase != "before:prereq" || !s.At.Equal(testNow) || s.Libvirt != "11.3.0" || s.QEMU != "10.0.13" ||
+		s.IPv4Forward != 1 || s.MemAvailableKiB != 41943040 || s.Kernel.Release != "6.12.88+deb13-amd64" ||
 		strings.Join(s.AptHolds, ",") != "kubeadm,kubectl,kubelet" || s.TableCount != 3 {
 		t.Errorf("host state %+v", s)
+	}
+	if !s.Bridge.BrNetfilterLoaded || s.Bridge.Global == nil || *s.Bridge.Global != (bridgenf.Flags{}) || s.Bridge.BridgeCtRules {
+		t.Errorf("bridge state %+v", s.Bridge)
+	}
+	if len(s.Free) != 2 || strings.Join(s.Free[0].Roles, ",") != "image,evidence" || s.Free[1].AvailKiB != 30*gib || s.Free[1].InodesFree != 900 {
+		t.Errorf("free space %+v", s.Free)
 	}
 	for _, sum := range []string{s.TablesSHA256, s.RulesetSHA256, s.IPRuleSHA256, s.Table52SHA256} {
 		if len(sum) != 64 {
@@ -95,6 +105,21 @@ func TestReadHostStateKeepsTableNamesOut(t *testing.T) {
 	list, err := os.ReadFile(filepath.Join(a.dir(), "host", "tables-before-prereq.txt"))
 	if err != nil || !strings.Contains(string(list), "table inet someone_else\n") {
 		t.Errorf("table list %q: %v", list, err)
+	}
+}
+
+func TestReadHostStateLabBridges(t *testing.T) {
+	h := newFakeHost(t)
+	root, _ := newHostReads(t, h)
+	setFile(root, "sys/class/net/lab-mgmt/type", "1\n")
+	h.out["ip -d -j link show lab-mgmt"] = `[{"ifname":"lab-mgmt","linkinfo":{"info_kind":"bridge","info_data":{"nf_call_iptables":1,"nf_call_ip6tables":0,"nf_call_arptables":0}}}]`
+	h.out[sudoKey("nft", "-j", "list", "ruleset")] = bridgeCtJSON
+	s, _, err := ReadHostState(context.Background(), upEnv(h), "after:networks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := s.Bridge.Bridges["lab-mgmt"]; !ok || f.IPTables != 1 || len(s.Bridge.Bridges) != 1 || !s.Bridge.BridgeCtRules {
+		t.Errorf("bridge state %+v", s.Bridge)
 	}
 }
 

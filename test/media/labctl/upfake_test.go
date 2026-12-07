@@ -18,31 +18,75 @@ package labctl
 
 import (
 	"testing"
+	"testing/fstest"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-const virshVersion = "Compiled against library: libvirt 11.3.0\nUsing library: libvirt 11.3.0\n" +
-	"Using API: QEMU 11.3.0\nRunning hypervisor: QEMU 10.0.13\n"
+const (
+	gib = int64(1) << 20 // in KiB
+
+	emptyRuleset = `{"nftables": [{"metainfo": {"version": "1.1.3", "json_schema_version": 1}}]}`
+	bridgeCtJSON = `{"nftables": [{"metainfo": {"version": "1.1.3", "json_schema_version": 1}},` +
+		`{"rule": {"family": "bridge", "table": "filter", "chain": "forward", "handle": 4, "expr": [` +
+		`{"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": "established"}}, {"accept": null}]}}]}`
+	virshVersion = "Compiled against library: libvirt 11.3.0\nUsing library: libvirt 11.3.0\n" +
+		"Using API: QEMU 11.3.0\nRunning hypervisor: QEMU 10.0.13\n"
+)
 
 // errExit is a command that ran and failed.
 var errExit = &lab.ExitError{Code: 1, Stderr: "failed"}
 
+// fakeMount is one file system of the fake host.
+type fakeMount struct {
+	dev           uint64
+	avail, inodes int64
+}
+
 // newHostReads makes h a lab host fit for a build: every read of
-// ReadHostState answers from h.out. Tests change single entries.
-func newHostReads(t *testing.T, h *fakeHost) {
-	t.Helper()
+// ReadHostState and the prereq checks answers, from h.out and a fake root
+// file system, and all three lab directories are on one roomy mount.
+// Tests change single entries.
+func newHostReads(t *testing.T, h *fakeHost) (fstest.MapFS, map[string]fakeMount) {
+	root := fstest.MapFS{
+		"proc/sys/net/ipv4/ip_forward":                 {Data: []byte("1\n")},
+		"proc/meminfo":                                 {Data: []byte("MemTotal:       49283072 kB\nMemAvailable:   41943040 kB\n")},
+		"proc/sys/kernel/tainted":                      {Data: []byte("0\n")},
+		"proc/sys/kernel/osrelease":                    {Data: []byte("6.12.88+deb13-amd64\n")},
+		"proc/sys/kernel/random/boot_id":               {Data: []byte("4f7c0a52-8e0e-4d5b-9a51-0e1f2a3b4c5d\n")},
+		"proc/sys/net/bridge/bridge-nf-call-iptables":  {Data: []byte("0\n")},
+		"proc/sys/net/bridge/bridge-nf-call-ip6tables": {Data: []byte("0\n")},
+		"proc/sys/net/bridge/bridge-nf-call-arptables": {Data: []byte("0\n")},
+		"etc/libvirt/network.conf":                     {Data: []byte("# firewall_backend = \"iptables\"\nfirewall_backend = \"nftables\"\n")},
+	}
+	oldRoot, oldMount := hostRoot, mountOf
+	hostRoot = root
+	mounts := map[string]fakeMount{}
+	mountOf = func(p string) (uint64, int64, int64, error) {
+		if m, ok := mounts[p]; ok {
+			return m.dev, m.avail, m.inodes, nil
+		}
+		return 1, 200 * gib, 16_000_000, nil
+	}
+	t.Cleanup(func() { hostRoot, mountOf = oldRoot, oldMount })
 	h.tables = []string{"table inet host_firewall", "table ip libvirt_network", "table ip6 libvirt_network"}
 	h.out[sudoKey("nft", "-s", "list", "ruleset")] = "table inet host_firewall {\n}\n"
+	h.out[sudoKey("nft", "-j", "list", "ruleset")] = emptyRuleset
 	h.out["ip rule"] = "0:\tfrom all lookup local\n5270:\tfrom all lookup 52\n32766:\tfrom all lookup main\n"
 	h.out["ip -j route show table 52"] = `[{"dst":"100.64.0.0/10","dev":"tailscale0","flags":[]}]`
+	h.out["lsmod"] = "Module                  Size  Used by\nbr_netfilter           36864  0\n"
 	h.out[virshKey("version")] = virshVersion
 	h.out["apt-mark showhold"] = "kubeadm\nkubectl\nkubelet\n"
 	h.appArmor["TEMPLATE.qemu"] = "profile template\n"
 	h.qemu["networks/default.xml"] = "f <network/>"
+	return root, mounts
 }
+
+// setFile replaces one file of the fake root.
+func setFile(root fstest.MapFS, name, data string) { root[name] = &fstest.MapFile{Data: []byte(data)} }
 
 // The host reads of up change nothing.
 func init() {
-	readOnly = append(readOnly, "ip rule", "ip -j route ", virshKey("version"), "apt-mark showhold")
+	readOnly = append(readOnly, "ip rule", "ip -j route ", "ip -d -j link show ", "lsmod", sudoKey("nft -j list ruleset"),
+		virshKey("version"), "apt-mark showhold")
 }
