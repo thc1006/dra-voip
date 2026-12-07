@@ -140,7 +140,7 @@ sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/
 # run), the SHA-256 of the config files and, for each node, its image,
 # nodeInfo, Ready condition and what probe prints.
 record() {
-  local node range other used kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  local node range other used count kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
   range=$(podman exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
     sed -n 's/^ *- --service-node-port-range=//p')
   for node in $(kind get nodes --name "$1"); do
@@ -149,8 +149,14 @@ record() {
       --argjson node "$("${kubectl[@]}" get node "$node" -o json)" \
       '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add +
         {name: $name, imageID: $imageID, nodeInfo: $node.status.nodeInfo,
-         ready: ($node.status.conditions[] | select(.type == "Ready") | {status, lastTransitionTime})}'
+         ready: (first($node.status.conditions[]? | select(.type == "Ready")
+           | {status, lastTransitionTime}) // null)}'
   done | jq -s 'sort_by(.name)' >"$2/nodes.json"
+  count=$(kind get nodes --name "$1" | wc -l)
+  if [[ $(jq length "$2/nodes.json") != "$count" ]]; then
+    echo "cluster.sh: recorded $(jq length "$2/nodes.json") of $count nodes" >&2
+    exit 1
+  fi
   node_image
   other=$(jq -r --arg id "$image_id" '.[] | select(.imageID != $id) | "\(.name) runs image \(.imageID), not \($id)"' "$2/nodes.json")
   if [[ -n $other ]]; then
