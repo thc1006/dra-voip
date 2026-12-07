@@ -19,7 +19,8 @@
 # Runs golangci-lint ARGS with the release binary of GOLANGCI_LINT_VERSION,
 # downloaded once into _output/bin after checking its sha256 below. On other
 # platforms, or with GOLANGCI_LINT_FROM_SOURCE=1, builds it with go run
-# instead. A checksum mismatch always fails.
+# instead. A checksum mismatch always fails. GOLANGCI_LINT_GOOS sets GOOS for
+# golangci-lint alone, so that it lints the files of that system.
 
 set -o errexit -o nounset -o pipefail
 
@@ -97,17 +98,28 @@ main() {
     echo "golangci-lint.sh: no checksums for golangci-lint $version; add them to hack/golangci-lint.sh" >&2
     exit 1
   fi
+  # A GOOS for golangci-lint, not for building it.
+  local goos=${GOLANGCI_LINT_GOOS:-}
+  if [[ -n $goos && ! $goos =~ ^[a-z0-9]+$ ]]; then
+    echo "golangci-lint.sh: GOLANGCI_LINT_GOOS is not a GOOS: $goos" >&2
+    exit 1
+  fi
 
   if [[ ${GOLANGCI_LINT_FROM_SOURCE:-} != 1 ]]; then
     if p=$(host_platform) && [[ -n ${sums[$version/$p]:-} ]]; then
       # Per platform, since a checkout can be shared between hosts.
       local bin=$root/_output/bin/golangci-lint-$version-$p
       if [[ ! -x $bin ]]; then install_release "$version" "$p" "$bin"; fi
+      if [[ -n $goos ]]; then export GOOS=$goos; fi
       exec "$bin" "$@"
     fi
     echo "golangci-lint.sh: no release binary for $(uname -s) $(uname -m); building from source" >&2
   fi
-  exec "${GO:-go}" run "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version" "$@"
+  # go run with GOOS set would build a binary for that system, which does
+  # not start here; -exec passes GOOS to the binary only.
+  local run=(run)
+  if [[ -n $goos ]]; then run+=(-exec "env GOOS=$goos"); fi
+  exec "${GO:-go}" "${run[@]}" "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version" "$@"
 }
 
 # Sourcing defines the functions only, for hack/golangci-lint_test.sh.

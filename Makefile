@@ -42,8 +42,10 @@ SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
 smoke-g0a:
 	DRAVOIP_MIN_AVAILABLE_GIB=$(SMOKE_MIN_AVAILABLE_GIB) $(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
 
+# GOOS=darwin lints the files that build only off Linux.
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
+	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
 verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
 
@@ -54,9 +56,11 @@ verify-gofmt:
 	@out=$$(hack/ls-files.sh '*.go' | xargs -0 -r $(GOFMT) -l); \
 	if [[ -n $$out ]]; then echo "needs gofmt -w:" >&2; echo "$$out" >&2; exit 1; fi
 
+# GOOS=darwin vets the files that build only off Linux.
 verify-govet:
 	$(GO) vet ./...
 	$(GO) vet -tags $(GO_BUILD_TAGS) ./...
+	GOOS=darwin $(GO) vet ./...
 
 verify-gomod:
 	$(GO) mod tidy -diff
