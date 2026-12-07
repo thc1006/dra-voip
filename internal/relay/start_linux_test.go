@@ -21,14 +21,18 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const epoch = "0123456789abcdef0123456789abcdef"
@@ -137,6 +141,56 @@ func TestAuthorizeStopsWithContext(t *testing.T) {
 			t.Errorf("%v after %d dials", err, len(n.dials))
 		}
 	})
+}
+
+func reuseAddr(fd uintptr) (int, error) {
+	return syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR)
+}
+
+func endpointListener(transport string, port uint16) endpoint.Listener {
+	return endpoint.Listener{Transport: transport, BindIP: netip.MustParseAddr("127.0.0.1"), Port: port}
+}
+
+func gate(port uint16) endpoint.Listener { return endpointListener("UDP", port) }
+
+func TestNoReuseAddr(t *testing.T) {
+	g, err := BindGate(gate(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = g.Close() }()
+	rc, err := g.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reuse int
+	if err := rc.Control(func(fd uintptr) { reuse, err = reuseAddr(fd) }); err != nil || reuse != 0 {
+		t.Errorf("SO_REUSEADDR %d, %v", reuse, err)
+	}
+	port := uint16(g.LocalAddr().(*net.UDPAddr).Port)
+	if second, err := BindGate(gate(port)); err == nil {
+		_ = second.Close()
+		t.Error("a second gate bound the same port")
+	}
+	// Nor does SO_REUSEADDR on the socket that is there let it in.
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: int(port) + 1, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Skipf("port %d: %v", port+1, err)
+	}
+	if second, err := BindGate(gate(port + 1)); err == nil {
+		_ = second.Close()
+		t.Error("the gate bound a port held with SO_REUSEADDR")
+	}
+	if _, err := BindGate(endpointListener("TCP", port)); err == nil || !strings.Contains(err.Error(), "not UDP") {
+		t.Errorf("TCP gate: %v", err)
+	}
 }
 
 type grant struct{}

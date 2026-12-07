@@ -22,9 +22,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // AuthorizeStart's retries: the first after 0.5 s, each wait twice the
@@ -92,4 +94,13 @@ func authorizeOnce(ctx context.Context, dial func(context.Context) (net.Conn, er
 		return c, r, fmt.Errorf("reply to op %q", r.Op)
 	}
 	return c, r, c.SetDeadline(time.Time{})
+}
+
+// BindGate binds the gate's UDP socket without SO_REUSEADDR, so that any
+// socket already on the port makes the bind fail.
+func BindGate(l endpoint.Listener) (*net.UDPConn, error) {
+	if l.Transport != "UDP" {
+		return nil, fmt.Errorf("gateIngress transport %s, not UDP", l.Transport)
+	}
+	return net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(l.BindIP, l.Port)))
 }
