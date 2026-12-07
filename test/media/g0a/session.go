@@ -27,10 +27,14 @@ type Session struct {
 	Start, End time.Time
 	Setup      Setup
 	Call       CallRecord
+	// Problems are what went wrong without stopping the run, such as an
+	// image built after its build record.
+	Problems []string
 }
 
-// Setup is the network, relays, Kamailio and capture of a run.
+// Setup is the images, network, relays, Kamailio and capture of a run.
 type Setup struct {
+	Images          []Image
 	Network, Bridge string
 	// Containers are the relays and Kamailio, in start order.
 	Containers []Container
@@ -42,6 +46,13 @@ type CallRecord struct {
 	UAs []Container
 	// End is the capture time of the 200 for the caller's BYE; zero if none.
 	End time.Time
+}
+
+// Image is an image a run used: its ID with the sha256: prefix, and for
+// one we build, its labels.
+type Image struct {
+	Name, Ref, ID string
+	Labels        map[string]string
 }
 
 // Container is a container a run started: its image ID with the sha256:

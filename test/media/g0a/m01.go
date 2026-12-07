@@ -43,6 +43,7 @@ type deps struct {
 	logWait, uaWait time.Duration
 	now             func() time.Time
 	sleep           func(time.Duration)
+	records         string // the directory of the image build records
 }
 
 // RunM01 runs call c on the G0a topology in dir, which must be missing or
@@ -50,7 +51,7 @@ type deps struct {
 // again, whatever failed. It does not judge the call. The session holds
 // what started, also when the run failed.
 func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) (Session, error) {
-	return runSession(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep}, dir, runID, c)
+	return runSession(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep, ImageRecords}, dir, runID, c)
 }
 
 // teardownTimeout bounds the podman calls of a run's teardown.
@@ -115,6 +116,9 @@ func (r *runner) step(name string, err error) error {
 func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
 	t := r.t
 	if err := r.step("record image IDs", r.recordImages(ctx)); err != nil {
+		return err
+	}
+	if err := r.step("record build inputs", r.recordBuildInputs(ctx)); err != nil {
 		return err
 	}
 	// Recorded first: podman may create it and its reply be lost.

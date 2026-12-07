@@ -18,6 +18,7 @@ package containers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -100,6 +101,16 @@ func (r *Runtime) exists(ctx context.Context, args ...string) (bool, error) {
 // ImageLabel returns an image's label, or "" when it is unset.
 func (r *Runtime) ImageLabel(ctx context.Context, ref, key string) (string, error) {
 	return r.inspect(ctx, "image", ref, `{{index .Config.Labels "`+key+`"}}`)
+}
+
+// ImageLabels returns an image's labels.
+func (r *Runtime) ImageLabels(ctx context.Context, ref string) (map[string]string, error) {
+	out, err := r.inspect(ctx, "image", ref, "{{json .Config.Labels}}")
+	var labels map[string]string
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &labels)
+	}
+	return labels, err
 }
 
 // ImageID returns the ID of the local image ref names.

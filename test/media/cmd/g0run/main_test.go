@@ -121,6 +121,8 @@ func TestSignal(t *testing.T) {
 	script := `#!/bin/sh
 case "$*" in
 "container exists"* | "network exists"*) exit 1 ;;
+"image inspect --format {{.Id}}"*) echo 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ;;
+"image inspect --format {{json"*) echo '{}' ;;
 "image inspect"*) echo patch ;;
 "network create"*) : > "$0.create"; exec sleep 30 ;;
 esac
@@ -194,9 +196,11 @@ func TestConmonScan(t *testing.T) {
 	// after the preflight fails.
 	bin := t.TempDir()
 	script := `#!/bin/sh
-case "$1 $2" in
-"container exists"|"network exists"|"network create") exit 1 ;;
-"image inspect") echo patched ;;
+case "$*" in
+"container exists"* | "network exists"* | "network create"*) exit 1 ;;
+"image inspect --format {{.Id}}"*) echo 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ;;
+"image inspect --format {{json"*) echo '{}' ;;
+"image inspect"*) echo patched ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o755); err != nil {
