@@ -218,3 +218,15 @@ func TestWIDChunkFitsTwoPages(t *testing.T) {
 		return nil
 	})
 }
+
+// With no chunk left, a new writeID must be the record's first one.
+func TestAppendWithNoChunks(t *testing.T) {
+	db := historyDB(t, 0, 3)
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		return bucketAt(tx, bs("rec", testRecord)).DeleteBucket([]byte("wid"))
+	})
+	err := Update(db, func(tx *LocalTx) error { return tx.AppendWriteID(testRecord, writeID(3)) })
+	if verdict(err) != Corrupt {
+		t.Errorf("append with no chunks after 3 writeIDs: %v, want corrupt", err)
+	}
+}

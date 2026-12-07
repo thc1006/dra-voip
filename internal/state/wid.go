@@ -47,7 +47,11 @@ func (l *LocalTx) AppendWriteID(r string, w ids.WriteID) error {
 	// Chunk keys only grow, so pages can be full.
 	b.FillPercent = 1.0
 	start, chunk := w.Seq(), []byte(nil)
-	if k, v := b.Cursor().Last(); k != nil {
+	k, v := b.Cursor().Last()
+	if k == nil && w.Seq() != g.FirstSeq {
+		return &ValueError{Corrupt, path, fmt.Sprintf("no chunk, but writeIDs %d to %d", g.FirstSeq, w.Seq())}
+	}
+	if k != nil {
 		_, payload, err := Open(path, k, v)
 		if err != nil {
 			return err
