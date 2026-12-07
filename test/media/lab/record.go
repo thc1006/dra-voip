@@ -19,8 +19,10 @@ package lab
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -38,6 +40,14 @@ type ResidueSummary struct {
 
 // HostRole is the only name a build record gives the lab host.
 const HostRole = "lab-host"
+
+// UpPhases are the phases of labctl up, in order.
+func UpPhases() []string {
+	return []string{"prereq", "boot-files", "disks", "seeds", "networks", "table", "domains", "first-boot", "cluster", "images", "checks", "snapshot"}
+}
+
+// RebuildPhases are the phases rebuild adds to those of up.
+func RebuildPhases() []string { return []string{"down", "residue", "m01"} }
 
 // BuildRecord is builds/<buildID>/build.json, copied byte for byte to the
 // evidence directory, so it names no host, user or home directory. Commit
@@ -169,6 +179,15 @@ type Phase struct {
 	Error   string    `json:"error,omitempty"`
 }
 
+// MarshalJSON refuses a phase name that is not one of up or rebuild.
+func (p Phase) MarshalJSON() ([]byte, error) {
+	if !slices.Contains(UpPhases(), p.Name) && !slices.Contains(RebuildPhases(), p.Name) {
+		return nil, fmt.Errorf("unknown phase %q", p.Name)
+	}
+	type plain Phase
+	return json.Marshal(plain(p))
+}
+
 // Check is one build check.
 type Check struct {
 	Name   string `json:"name"`
@@ -176,12 +195,28 @@ type Check struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+func (r BuildRecord) check() error {
+	switch {
+	case !objectID.MatchString(r.Commit):
+		return fmt.Errorf("commit %q is not 64 lowercase hex digits", r.Commit)
+	case r.ObjectFormat != "sha256":
+		return fmt.Errorf("object format %q is not sha256", r.ObjectFormat)
+	}
+	return nil
+}
+
 // writeRecordData writes a record; tests replace it to fail a write.
 var writeRecordData = (*os.File).Write
 
 // WriteRecord writes v as indented JSON to path through a temporary file
 // in the same directory, so path holds the old record or the new one.
+// A BuildRecord that fails its checks is not written.
 func WriteRecord(path string, v any) error {
+	if c, ok := v.(interface{ check() error }); ok {
+		if err := c.check(); err != nil {
+			return err
+		}
+	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)

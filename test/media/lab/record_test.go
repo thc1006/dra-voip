@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,32 @@ func TestBuildRecordRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPhaseNames(t *testing.T) {
+	up := []string{"prereq", "boot-files", "disks", "seeds", "networks", "table", "domains", "first-boot", "cluster", "images", "checks", "snapshot"}
+	if got := UpPhases(); !slices.Equal(got, up) {
+		t.Errorf("UpPhases() = %q, want %q", got, up)
+	}
+	if got := RebuildPhases(); !slices.Equal(got, []string{"down", "residue", "m01"}) {
+		t.Errorf("RebuildPhases() = %q", got)
+	}
+	for _, name := range append(up, "down", "residue", "m01") {
+		r := sampleRecord()
+		r.Phases = []Phase{{Name: name}}
+		if err := WriteRecord(filepath.Join(t.TempDir(), "b.json"), r); err != nil {
+			t.Errorf("phase %s: %v", name, err)
+		}
+	}
+	r := sampleRecord()
+	r.Phases = append(r.Phases, Phase{Name: "kubeadm"})
+	path := filepath.Join(t.TempDir(), "b.json")
+	if err := WriteRecord(path, r); err == nil || !strings.Contains(err.Error(), "kubeadm") {
+		t.Errorf("unknown phase: err = %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("record written despite the error: %v", err)
+	}
+}
+
 func TestWriteRecordAtomic(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "build.json")
 	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
@@ -102,5 +129,38 @@ func TestWriteRecordAtomic(t *testing.T) {
 	}
 	if m, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".*")); len(m) != 0 {
 		t.Errorf("temporary files left: %q", m)
+	}
+}
+
+func TestBuildRecordCommitFormat(t *testing.T) {
+	for name, mod := range map[string]func(*BuildRecord){
+		"short commit":  func(r *BuildRecord) { r.Commit = "798016d" },
+		"upper commit":  func(r *BuildRecord) { r.Commit = strings.ToUpper(recordCommit) },
+		"sha1 commit":   func(r *BuildRecord) { r.Commit = recordCommit[:40] },
+		"object format": func(r *BuildRecord) { r.ObjectFormat = "sha1" },
+	} {
+		r := sampleRecord()
+		mod(&r)
+		if err := WriteRecord(filepath.Join(t.TempDir(), "b.json"), r); err == nil {
+			t.Errorf("%s: WriteRecord succeeded", name)
+		}
+	}
+	for _, d := range []string{"v0.1.0", "798016d-dirty", ""} {
+		r := sampleRecord()
+		r.Describe = d
+		if err := WriteRecord(filepath.Join(t.TempDir(), "b.json"), &r); err != nil {
+			t.Errorf("describe %q: %v", d, err)
+		}
+	}
+}
+
+func TestPhaseErrorIsTheOnlyErrorField(t *testing.T) {
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[BuildRecord]()) {
+		if strings.Contains(f.Name, "Error") {
+			t.Errorf("BuildRecord has field %s; a failure belongs in its Phase", f.Name)
+		}
+	}
+	if _, ok := reflect.TypeFor[Phase]().FieldByName("Error"); !ok {
+		t.Error("Phase has no Error field")
 	}
 }
