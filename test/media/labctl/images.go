@@ -23,8 +23,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -190,12 +192,151 @@ func inspectImage(ctx context.Context, e Env, vm lab.VM, ref string) (criImage, 
 	return v.Status, nil
 }
 
-// imagesPhase loads the media images of images.json into the VMs.
+// imagesPhase loads the media images of images.json into the VMs, checks
+// the images pulled from registries, and writes the build's images.json
+// with all of them.
 func imagesPhase(ctx context.Context, u *upRun) error {
 	refs, err := ReadImages(filepath.Join(imagesDir(u.e.StateDir), "images.json"))
 	if err != nil {
 		return err
 	}
-	u.rec.Images, err = PushImages(ctx, u.e, refs)
-	return err
+	if u.rec.Images, err = PushImages(ctx, u.e, refs); err != nil {
+		return err
+	}
+	pulled, err := registryImages(ctx, u.e)
+	if err != nil {
+		return err
+	}
+	u.rec.Images = append(u.rec.Images, pulled...)
+	// The checks at run time read this list.
+	return lab.WriteRecord(filepath.Join(u.a.dir(), "images.json"), struct {
+		Schema  int            `json:"schema"`
+		BuildID string         `json:"buildID"`
+		Images  []lab.ImageRef `json:"images"`
+	}{1, u.rec.BuildID, u.rec.Images})
+}
+
+// Media types of an image index and of a single image manifest, OCI and
+// Docker.
+var (
+	indexTypes    = []string{"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
+	manifestTypes = []string{"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
+)
+
+// registryImage reads the three digests of a pulled image on vm, pulling
+// it first if pull is set. ref is pinned by digest, which repoDigests
+// must hold. If that digest is an index, its linux/amd64 manifest is
+// taken; the manifest's config digest must be the CRI image ID. Each
+// digest is of a different object and is never turned into another.
+func registryImage(ctx context.Context, e Env, vm lab.VM, name, ref string, pull bool) (lab.ImageRef, error) {
+	repo, digest, ok := strings.Cut(ref, "@")
+	if !ok || !digestRE.MatchString(digest) {
+		return lab.ImageRef{}, fmt.Errorf("image %s is not pinned by digest", ref)
+	}
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	if pull {
+		if _, err := e.onVM(ctx, vm, "sudo", "crictl", "pull", ref); err != nil {
+			return lab.ImageRef{}, err
+		}
+	}
+	img, err := inspectImage(ctx, e, vm, ref)
+	if err != nil {
+		return lab.ImageRef{}, err
+	}
+	r := lab.ImageRef{Name: name, Ref: ref, Kind: "registry", ConfigDigest: img.ID, RepoDigests: img.RepoDigests}
+	if !slices.Contains(img.RepoDigests, repo+"@"+digest) {
+		return r, fmt.Errorf("%s lists repo digests %q, without %s@%s", ref, img.RepoDigests, repo, digest)
+	}
+	top, err := content(ctx, e, vm, digest)
+	if err != nil {
+		return r, err
+	}
+	manifest := top
+	switch {
+	case slices.Contains(indexTypes, top.MediaType):
+		r.IndexDigest = digest
+		i := slices.IndexFunc(top.Manifests, func(m contentDesc) bool { return m.Platform.OS == "linux" && m.Platform.Architecture == "amd64" })
+		if i < 0 {
+			return r, fmt.Errorf("index %s has no linux/amd64 manifest", digest)
+		}
+		r.ManifestDigest = top.Manifests[i].Digest
+		if manifest, err = content(ctx, e, vm, r.ManifestDigest); err != nil {
+			return r, err
+		}
+	case slices.Contains(manifestTypes, top.MediaType):
+		r.ManifestDigest = digest
+	default:
+		return r, fmt.Errorf("%s is of media type %q", digest, top.MediaType)
+	}
+	if manifest.Config.Digest != img.ID {
+		return r, fmt.Errorf("manifest %s has config %s, but the CRI image ID of %s is %s", r.ManifestDigest, manifest.Config.Digest, ref, img.ID)
+	}
+	return r, nil
+}
+
+type contentDesc struct {
+	MediaType string `json:"mediaType"`
+	Digest    string `json:"digest"`
+	Platform  struct {
+		OS           string `json:"os"`
+		Architecture string `json:"architecture"`
+	} `json:"platform"`
+}
+
+type contentBlob struct {
+	MediaType string        `json:"mediaType"`
+	Manifests []contentDesc `json:"manifests"`
+	Config    contentDesc   `json:"config"`
+}
+
+// content reads an index or manifest from containerd's content store.
+func content(ctx context.Context, e Env, vm lab.VM, digest string) (contentBlob, error) {
+	if !digestRE.MatchString(digest) {
+		return contentBlob{}, fmt.Errorf("digest %q", digest)
+	}
+	b, err := e.onVM(ctx, vm, "sudo", "ctr", "-n", "k8s.io", "content", "get", digest)
+	if err != nil {
+		return contentBlob{}, err
+	}
+	var c contentBlob
+	if err := json.Unmarshal(b, &c); err != nil {
+		return contentBlob{}, fmt.Errorf("content %s: %w", digest, err)
+	}
+	return c, nil
+}
+
+// registryImages pulls Kamailio by digest on cp, so that a run needs no
+// registry, and checks the images kubelet pulled for flannel on every
+// node, which must agree.
+func registryImages(ctx context.Context, e Env) ([]lab.ImageRef, error) {
+	v := versions()
+	var out []lab.ImageRef
+	for _, im := range []struct {
+		name, ref string
+		pull      bool
+	}{{"kamailio", kamailiocfg.Image, true}, {"flannel", v.FlannelImage, false}, {"flannel-cni-plugin", v.FlannelCNIImage, false}} {
+		var first *lab.ImageRef
+		for _, vm := range e.Lab.VMs {
+			if vm.Role == lab.RoleUA || im.pull && vm.Role != lab.RoleControlPlane {
+				continue
+			}
+			r, err := registryImage(ctx, e, vm, im.name, im.ref, im.pull)
+			if err != nil {
+				return nil, fmt.Errorf("image %s on %s: %w", im.name, vm.Name, err)
+			}
+			if first == nil {
+				r.Target = vm.Role
+				if !im.pull {
+					r.Target = "" // every node
+				}
+				first = &r
+			} else if r.ConfigDigest != first.ConfigDigest || r.ManifestDigest != first.ManifestDigest {
+				return nil, fmt.Errorf("image %s on %s is %s, on another node %s", im.name, vm.Name, r.ConfigDigest, first.ConfigDigest)
+			}
+		}
+		out = append(out, *first)
+	}
+	return out, nil
 }

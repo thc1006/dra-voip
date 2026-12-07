@@ -40,6 +40,7 @@ import (
 	"time"
 
 	labfiles "github.com/thc1006/dra-voip/hack/lab"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -151,14 +152,20 @@ type tools struct {
 	// each reference.
 	loaded map[string][]string
 	ids    map[string]string
+	// registry maps a pinned reference to its config digest and repo
+	// digest; content is containerd's content store by digest.
+	registry map[string][2]string
+	content  map[string]string
 }
 
 func newTools(h *fakeHost) *tools {
-	return &tools{h: h, sums: map[string]string{}, lost: map[string]bool{}, vmFS: map[string]map[string]string{},
+	t := &tools{h: h, sums: map[string]string{}, lost: map[string]bool{}, vmFS: map[string]map[string]string{},
 		loaded: map[string][]string{}, ids: map[string]string{
 			"localhost/dra-voip/rtpengine:mr26.0.1.30": "sha256:" + strings.Repeat("1a", 32),
 			"localhost/dra-voip/pjsua:2.18":            "sha256:" + strings.Repeat("2b", 32),
 		}}
+	t.registry, t.content = registryImagesOf(lab.DefaultVersions())
+	return t
 }
 
 // handles reports whether argv is a tool of t rather than of h.
@@ -452,6 +459,21 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 			return exit(1)
 		}
 		t.loaded[vm] = append(t.loaded[vm], path.Base(a[len(a)-1]))
+	case cmd == "sudo crictl pull "+a[len(a)-1]:
+		t.loaded[vm] = append(t.loaded[vm], a[len(a)-1])
+	case len(a) == 7 && strings.Join(a[:6], " ") == "sudo ctr -n k8s.io content get":
+		c, ok := t.content[a[6]]
+		if !ok {
+			return exit(1)
+		}
+		return []byte(c), nil, nil
+	case len(a) == 6 && strings.Join(a[:5], " ") == "sudo crictl inspecti -o json" && strings.Contains(a[5], "@sha256:"):
+		ref := a[5]
+		r, ok := t.registry[ref]
+		if !ok || strings.Contains(ref, "kamailio") && !slices.Contains(t.loaded[vm], ref) {
+			return exit(1)
+		}
+		return fmt.Appendf(nil, `{"status": {"id": %q, "repoDigests": [%q]}}`, r[0], r[1]), nil, nil
 	case len(a) == 6 && strings.Join(a[:5], " ") == "sudo crictl inspecti -o json", len(a) == 7 && a[2] == "image":
 		ref := a[len(a)-1]
 		id, ok := t.ids[ref]
@@ -587,4 +609,28 @@ func pinFlannel(t *testing.T) {
 		return v
 	}
 	t.Cleanup(func() { versions = old })
+}
+
+// registryImagesOf is a content store with the pinned Kamailio and flannel
+// images: Kamailio and the CNI plugin as an index over an amd64 and an
+// arm64 manifest, flannel as a single manifest.
+func registryImagesOf(v lab.Versions) (map[string][2]string, map[string]string) {
+	reg, content := map[string][2]string{}, map[string]string{}
+	for i, ref := range []string{kamailiocfg.Image, v.FlannelImage, v.FlannelCNIImage} {
+		repo, digest, _ := strings.Cut(ref, "@")
+		repo = repo[:strings.LastIndex(repo, ":")]
+		config := "sha256:" + strings.Repeat(fmt.Sprintf("c%d", i), 32)
+		manifest := `{"mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {"digest": "` + config + `"}}`
+		reg[ref] = [2]string{config, repo + "@" + digest}
+		if i == 1 {
+			content[digest] = manifest
+			continue
+		}
+		amd := "sha256:" + strings.Repeat(fmt.Sprintf("a%d", i), 32)
+		content[digest] = `{"mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [` +
+			`{"digest": "sha256:` + strings.Repeat("ee", 32) + `", "platform": {"os": "linux", "architecture": "arm64"}},` +
+			`{"digest": "` + amd + `", "platform": {"os": "linux", "architecture": "amd64"}}]}`
+		content[amd] = manifest
+	}
+	return reg, content
 }

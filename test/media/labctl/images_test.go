@@ -17,12 +17,14 @@ limitations under the License.
 package labctl
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -121,7 +123,7 @@ func TestPushImagesArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for vm, want := range map[string]string{"cp": "", "worker-a": "rtpengine.tar", "worker-b": "rtpengine.tar", "ua-1": "pjsua.tar", "ua-2": "pjsua.tar"} {
+	for vm, want := range map[string]string{"cp": kamailiocfg.Image, "worker-a": "rtpengine.tar", "worker-b": "rtpengine.tar", "ua-1": "pjsua.tar", "ua-2": "pjsua.tar"} {
 		if got := strings.Join(l.tl.loaded[vm], ","); got != want {
 			t.Errorf("%s loaded %q", vm, got)
 		}
@@ -139,7 +141,7 @@ func TestPushImagesArchive(t *testing.T) {
 	if err := readJSONLoose(filepath.Join(l.e.StateDir, "builds", testBuild, "build.json"), &rec); err != nil {
 		t.Fatal(err)
 	}
-	if len(rec.Images) != 2 || rec.Images[0].ConfigDigest != rtpengineID || rec.Images[1].Target != lab.RoleUA {
+	if len(rec.Images) != 5 || rec.Images[0].ConfigDigest != rtpengineID || rec.Images[1].Target != lab.RoleUA {
 		t.Errorf("record %+v", rec.Images)
 	}
 	if left, _ := os.ReadDir(imagesDir(l.e.StateDir)); len(left) != 3 {
@@ -172,4 +174,83 @@ func TestPushImagesRefused(t *testing.T) {
 			t.Error("copied an archive that did not match")
 		}
 	})
+}
+
+func TestRegistryImageLayers(t *testing.T) {
+	l, err := imagesHost(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(vmCmds(l, "cp"), "sudo crictl pull "+kamailiocfg.Image) || slices.ContainsFunc(vmCmds(l, "worker-a"), func(c string) bool {
+		return strings.HasPrefix(c, "sudo crictl pull")
+	}) {
+		t.Errorf("pulls on cp %q", vmCmds(l, "cp"))
+	}
+	b, err := os.ReadFile(filepath.Join(l.e.StateDir, "builds", testBuild, "images.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Schema  int
+		BuildID string
+		Images  []lab.ImageRef
+	}
+	if err := json.Unmarshal(b, &f); err != nil || f.BuildID != testBuild || len(f.Images) != 5 {
+		t.Fatalf("images.json %s: %v", b, err)
+	}
+	k := f.Images[2]
+	_, pinned, _ := strings.Cut(kamailiocfg.Image, "@")
+	if k.Name != "kamailio" || k.IndexDigest != pinned || k.ManifestDigest != "sha256:"+strings.Repeat("a0", 32) ||
+		k.ConfigDigest != "sha256:"+strings.Repeat("c0", 32) || k.Target != lab.RoleControlPlane {
+		t.Errorf("kamailio %+v", k)
+	}
+	if fl := f.Images[3]; fl.IndexDigest != "" || fl.ManifestDigest == "" || fl.Target != "" {
+		t.Errorf("flannel %+v", fl)
+	}
+}
+
+func TestRegistryImageRefused(t *testing.T) {
+	_, pinned, _ := strings.Cut(kamailiocfg.Image, "@")
+	amd := "sha256:" + strings.Repeat("a0", 32)
+	for name, tc := range map[string]struct {
+		change func(*tools)
+		reason string
+	}{
+		"config is not the CRI ID": {func(tl *tools) {
+			tl.content[amd] = `{"mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {"digest": "sha256:` + strings.Repeat("dd", 32) + `"}}`
+		}, "but the CRI image ID"},
+		"no amd64": {func(tl *tools) {
+			tl.content[pinned] = strings.Replace(tl.content[pinned], `"amd64"`, `"s390x"`, 1)
+		}, "no linux/amd64 manifest"},
+		"pinned digest not listed": {func(tl *tools) {
+			r := tl.registry[kamailiocfg.Image]
+			tl.registry[kamailiocfg.Image] = [2]string{r[0], "ghcr.io/kamailio/kamailio-ci@sha256:" + strings.Repeat("ff", 32)}
+		}, "without ghcr.io/kamailio/kamailio-ci@" + pinned},
+		"nodes differ": {func(tl *tools) {
+			tl.vm = func(vm, cmd string) ([]byte, error) {
+				// worker-b holds another image under the same pin.
+				flannel := strings.Split(versions().FlannelImage, "@")[1]
+				switch {
+				case vm == "worker-b" && strings.HasPrefix(cmd, "sudo crictl inspecti -o json ghcr.io/flannel-io/flannel:"):
+					return []byte(`{"status": {"id": "sha256:` + strings.Repeat("99", 32) + `", "repoDigests": ["ghcr.io/flannel-io/flannel@` + flannel + `"]}}`), nil
+				case vm == "worker-b" && cmd == "sudo ctr -n k8s.io content get "+flannel:
+					return []byte(`{"mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {"digest": "sha256:` + strings.Repeat("99", 32) + `"}}`), nil
+				}
+				return nil, nil
+			}
+		}, "on another node"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newBuildHost(t)
+			writeImages(t, l.e.StateDir, "")
+			tc.change(l.tl)
+			forUp(t, sshKeys, upPhase{"images", imagesPhase})
+			if err := l.up(); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("up: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(l.e.StateDir, "builds", testBuild, "images.json")); err == nil {
+				t.Error("images.json written")
+			}
+		})
+	}
 }
