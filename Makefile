@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe print-build-tags nftclock test-nftclock
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -104,6 +104,7 @@ verify-hack:
 	hack/fetch-timeouts_test.sh
 	hack/kind/build-node-image_test.sh
 	hack/kind/cluster_test.sh
+	hack/lab/lab-tools_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
@@ -119,6 +120,23 @@ clockprobe:
 	mkdir -p _output/clockprobe
 	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/resp hack/lab/clockprobe/resp.c
 	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/probe hack/lab/clockprobe/probe.c
+
+# The lab tools for the lab host, static, with the full commit ID: make
+# expands $(shell ...) here, where $(git ...) would be one of its own
+# variables, empty. A short or SHA-1 commit is refused, not padded.
+LAB_COMMIT = $(shell git rev-parse --verify 'HEAD^{commit}')
+LAB_FORMAT = $(shell git rev-parse --show-object-format)
+LAB_DIRTY = $(if $(shell git status --porcelain),true,false)
+LAB_DESCRIBE = $(shell git describe --always --dirty)
+LAB_LDFLAGS = -X github.com/thc1006/dra-voip/test/media/labctl.commit=$(LAB_COMMIT) \
+	-X github.com/thc1006/dra-voip/test/media/labctl.dirty=$(LAB_DIRTY) \
+	-X github.com/thc1006/dra-voip/test/media/labctl.describe=$(LAB_DESCRIBE)
+lab-tools: clockprobe
+	@[[ $(LAB_COMMIT) =~ ^[0-9a-f]{64}$$ && $(LAB_FORMAT) == sha256 ]] || \
+		{ echo "lab-tools: commit '$(LAB_COMMIT)' is not a SHA-256 object ID" >&2; exit 1; }
+	mkdir -p _output/lab/bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LAB_LDFLAGS)' -o _output/lab/bin/ ./test/media/cmd/labctl ./test/media/cmd/g0run
+	cp _output/clockprobe/probe _output/clockprobe/resp _output/lab/bin/
 
 # Needs podman and the nft-helper image, so verify does not run it.
 test-clockprobe:
