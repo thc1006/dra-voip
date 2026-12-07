@@ -39,7 +39,7 @@ func driftRun(t *testing.T, f *labFake) (RunContext, Deps, HostFacts, []string) 
 	}
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: t.TempDir()}
 	var h HostFacts
-	ran, why, err := driftGates(context.Background(), d, rc, &h)
+	ran, why, err := driftGates(context.Background(), d, rc, &h, "before")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestGateRouteDiverted(t *testing.T) {
 
 func TestRouteEvidenceMasked(t *testing.T) {
 	rc, d, _, _ := driftRun(t, newLabFake(t))
-	priv := hostRunDir(d, rc)
+	priv := filepath.Join(hostRunDir(d, rc), "before")
 	for _, name := range []string{"ip-rule.txt", "table52.json", "route-get-10.78.0.21.json", lab.LibvirtRulesFile} {
 		if _, err := os.Stat(filepath.Join(priv, name)); err != nil {
 			t.Errorf("state directory: %v", err)

@@ -47,9 +47,9 @@ func sha(b []byte) string {
 // through lab-mgmt from the host's lab-mgmt address, with no gateway.
 // ip route get looks rules up as a packet would, so a table such as
 // Tailscale's 52 ahead of main shows. The full outputs stay in the state
-// directory; lab/before has only the lab's addresses and hashes.
-func driftGates(ctx context.Context, d Deps, rc RunContext, h *HostFacts) (ran, why []string, err error) {
-	priv, before := hostRunDir(d, rc), filepath.Join(rc.Dir, "lab", "before")
+// directory; lab/<stage> has only the lab's addresses and hashes.
+func driftGates(ctx context.Context, d Deps, rc RunContext, h *HostFacts, stage string) (ran, why []string, err error) {
+	priv, before := filepath.Join(hostRunDir(d, rc), stage), filepath.Join(rc.Dir, "lab", stage)
 	for _, dir := range []string{priv, before} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, nil, err

@@ -53,7 +53,7 @@ func PreRun(ctx context.Context, d Deps, rc RunContext) (GateResult, error) {
 	var g GateResult
 	var why []string
 	g.Host, g.Ran, why = hostGates(ctx, d)
-	ran, w, err := driftGates(ctx, d, rc, &g.Host)
+	ran, w, err := driftGates(ctx, d, rc, &g.Host, "before")
 	if err != nil {
 		return g, err
 	}
