@@ -178,6 +178,7 @@ func (r Run) Validate() error {
 	c.lab(&r)
 	c.bootBaseline(&r)
 	c.judgmentRules(&r)
+	c.derived(&r)
 	return errors.Join(c.errs...)
 }
 

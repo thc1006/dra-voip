@@ -63,7 +63,8 @@
       "properties": {
         "value": {"$ref": "#/$defs/VerdictValue"},
         "cause": {"$ref": "#/$defs/Cause"},
-        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}}
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}},
+        "rerunRequired": {"type": "boolean", "description": "Set on a run blocked by maintenance, which runs again."}
       }
     },
     "VerdictValue": {"enum": ["PASS", "FAIL", "BLOCKED", "INVALID"], "description": "FLAKY and PENDING are verdicts of a case only."},

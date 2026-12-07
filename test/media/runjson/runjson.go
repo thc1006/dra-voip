@@ -99,6 +99,9 @@ type Verdict struct {
 	Value   VerdictValue `json:"value"`
 	Cause   Cause        `json:"cause,omitempty"`
 	Reasons []Reason     `json:"reasons,omitempty"`
+	// RerunRequired is set on a run blocked by maintenance, which runs
+	// again without counting toward the limit on reruns.
+	RerunRequired bool `json:"rerunRequired,omitzero"`
 }
 
 // Outcome compares a baseline or robustness run with what its item

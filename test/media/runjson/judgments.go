@@ -242,3 +242,85 @@ func (c *checker) clockVoid(r *Run) {
 		}
 	}
 }
+
+// derived checks the verdict, outcome or calibration against the
+// judgments of a run that started. A failure that maintenance could have
+// caused is discounted when the lab's bridge netfilter changed during the
+// run, as a maintenance window it overlaps does:
+//  1. a failure that is not discounted makes a formal run FAIL, whose
+//     reasons note a changed bridge netfilter;
+//  2. failures that all are discounted, or none with a changed bridge
+//     netfilter, make it INVALID and caused by the environment, with no
+//     rerun;
+//  3. otherwise a PASS needs every judgment to hold, and a FAIL with
+//     judgments a failed one.
+//
+// Baseline and robustness runs with a changed bridge netfilter do not
+// count; a failure that is not discounted cannot hide in
+// notCounted. A calibration run with such a failure is a leak and is
+// left out for its content.
+func (c *checker) derived(r *Run) {
+	if v := r.Verdict; v != nil && v.RerunRequired && v.Value != "BLOCKED" {
+		c.add("verdict.rerunRequired", "is only for BLOCKED")
+	}
+	if len(r.NotStarted) > 0 {
+		return
+	}
+	changed := r.Lab != nil && r.Lab.BridgeNetfilter.Changed
+	const changeKey = "execution/bridge-netfilter-change"
+	failed, kept := false, false
+	for _, j := range r.Judgments {
+		if j.Result == "fail" {
+			failed = true
+			kept = kept || !changed || !sensitive(j)
+		}
+	}
+	if v := r.Verdict; v != nil {
+		reasons := setOf(v.Reasons, reasonKey)
+		switch {
+		case kept:
+			if v.Value != "FAIL" {
+				c.add("verdict.value", "is %s, want FAIL: a failure is not discounted", v.Value)
+			} else if changed && !reasons[changeKey] {
+				// The facts of the environment go with the FAIL.
+				c.add("verdict.reasons", "lack %s", changeKey)
+			}
+		case failed || changed:
+			switch {
+			case v.Value != "INVALID":
+				c.add("verdict.value", "is %s, want INVALID: the bridge netfilter changed during the run", v.Value)
+			case v.Cause != "environment":
+				c.add("verdict.cause", "is %q, want environment: the bridge netfilter changed during the run", v.Cause)
+			case !reasons[changeKey]:
+				c.add("verdict.reasons", "lack %s", changeKey)
+			}
+		case v.Value == "PASS":
+			for i, j := range r.Judgments {
+				if j.Result != "holds" {
+					c.add("verdict.value", "is PASS, but judgments[%d] is %s", i, j.Result)
+				}
+			}
+		case v.Value == "FAIL" && len(r.Judgments) > 0:
+			c.add("verdict.value", "is FAIL, but no judgment failed")
+		}
+	}
+	if o := r.Outcome; o != nil {
+		switch notCounted := setOf(o.NotCounted, reasonKey); {
+		case changed && (o.Holds || !notCounted[changeKey]):
+			c.add("outcome.notCounted", "lacks %s, and holds must be false", changeKey)
+		case kept && !changed && len(o.NotCounted) > 0:
+			c.add("outcome.notCounted", "must be empty: a failure is not discounted")
+		}
+	}
+	if cal := r.Calibration; cal != nil {
+		category, _, _ := strings.Cut(string(cal.ExcludedReason), "/")
+		switch {
+		case kept && cal.Included:
+			c.add("calibration.included", "is true, but a failure shows a leak")
+		case kept && (category == "maintenance" || category == "execution"):
+			c.add("calibration.excludedReason", "is %s, but a failure shows a leak, which is content", category)
+		case !kept && changed && (cal.Included || reasonKey(cal.ExcludedReason) != changeKey):
+			c.add("calibration.excludedReason", "is not %s, but the bridge netfilter changed", changeKey)
+		}
+	}
+}

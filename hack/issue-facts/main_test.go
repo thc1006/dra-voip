@@ -50,6 +50,11 @@ func failing(t *testing.T, v runjson.Verdict, mod func(r *runjson.Run)) string {
 		t.Fatal(err)
 	}
 	*r.Verdict = v
+	if v.Value == "FAIL" {
+		// A failed run has a failed judgment.
+		j := &r.Judgments[0]
+		j.Kind, j.Result, j.Reasons, j.MaintenanceSensitive = "sdp", "fail", v.Reasons, false
+	}
 	if mod != nil {
 		mod(&r)
 	}

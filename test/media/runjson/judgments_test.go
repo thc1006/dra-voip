@@ -219,3 +219,102 @@ func TestG0aCalibrationT2(t *testing.T) {
 		}, "environment", "T2 does not run in g0b"},
 	})
 }
+
+// netfilterChanged sets nf_call_iptables on a lab bridge during the run.
+func netfilterChanged(r *Run) {
+	after := r.Lab.BridgeNetfilter.After
+	after.Bridges[0].NFCallIptables, after.OK = 1, false
+	r.Lab.BridgeNetfilter.Changed = true
+}
+
+// verdict sets the verdict of a formal run.
+func verdict(v VerdictValue, cause Cause, reasons ...Reason) func(r *Run) {
+	return func(r *Run) { *r.Verdict = Verdict{Value: v, Cause: cause, Reasons: reasons} }
+}
+
+func TestBridgeNetfilterChange(t *testing.T) {
+	const change_ = "execution/bridge-netfilter-change: nf_call_iptables became 1"
+	audio := Reason("content/silence: 400 ms of the tone missing")
+	steps := func(fs ...func(r *Run)) func(r *Run) {
+		return func(r *Run) {
+			for _, f := range fs {
+				f(r)
+			}
+		}
+	}
+	fail := func(k JudgmentKind, n Reason) func(r *Run) { return func(r *Run) { failing(r, k, n) } }
+	checkChanges(t, "lab-formal", []change{
+		{"audio fails, FAIL", steps(netfilterChanged, fail("negative-audio", audio), verdict("FAIL", "unknown", audio)), "verdict.value", "want INVALID"},
+		{"audio fails, INVALID", steps(netfilterChanged, fail("negative-audio", audio), verdict("INVALID", "environment", change_)), "", ""},
+		{"audio fails, INVALID without the reason", steps(netfilterChanged, fail("negative-audio", audio), verdict("INVALID", "environment", audio)), "verdict.reasons", "execution/bridge-netfilter-change"},
+		{"sdp fails, FAIL", steps(netfilterChanged, fail("sdp", "content/sdp: wrong relay"), verdict("FAIL", "unknown", "content/sdp: wrong relay", change_)), "", ""},
+		{"sdp fails, FAIL without the change", steps(netfilterChanged, fail("sdp", "content/sdp: wrong relay"), verdict("FAIL", "unknown", "content/sdp: wrong relay")), "verdict.reasons", "execution/bridge-netfilter-change"},
+		{"audio fails, INVALID by the project", steps(netfilterChanged, fail("negative-audio", audio), verdict("INVALID", "project", change_)), "verdict.cause", "environment"},
+		{"all hold, INVALID by the project", steps(netfilterChanged, verdict("INVALID", "project", change_)), "verdict.cause", "environment"},
+		{"sdp fails, INVALID", steps(netfilterChanged, fail("sdp", "content/sdp: wrong relay"), verdict("INVALID", "environment", change_)), "verdict.value", "want FAIL"},
+		{"all hold, PASS", netfilterChanged, "verdict.value", "want INVALID"},
+		{"all hold, INVALID", steps(netfilterChanged, verdict("INVALID", "environment", change_)), "", ""},
+		{"unchanged, audio fails, FAIL", steps(fail("negative-audio", audio), verdict("FAIL", "unknown", audio)), "", ""},
+	})
+}
+
+func TestPassNeedsAllHold(t *testing.T) {
+	checkChanges(t, "lab-formal", []change{
+		{"void under PASS", func(r *Run) {
+			r.Judgments[1].Result, r.Judgments[1].Reasons = "void", []Reason{"observation-requirement/coverage: 12 cells"}
+		}, "verdict.value", "judgments[1] is void"},
+		{"FAIL without a failure", verdict("FAIL", "unknown", "content/sdp: wrong relay"), "verdict.value", "no judgment failed"},
+	})
+}
+
+func TestRerunRequired(t *testing.T) {
+	checkChanges(t, "lab-formal", []change{
+		{"PASS", func(r *Run) { r.Verdict.RerunRequired = true }, "verdict.rerunRequired", "only for BLOCKED"},
+	})
+}
+
+func TestNotCountedBridge(t *testing.T) {
+	const change_ = "execution/bridge-netfilter-change: nf_call_iptables became 1"
+	content := Reason("content/foreign-source: 10.0.0.9:4000")
+	checkChanges(t, "g0b-baseline", []change{
+		{"changed, counted", netfilterChanged, "outcome.notCounted", "execution/bridge-netfilter-change"},
+		{"changed, not counted", func(r *Run) {
+			netfilterChanged(r)
+			o := r.Outcome
+			o.Holds, o.NotCounted, o.Reasons = false, []Reason{change_}, []Reason{change_}
+		}, "", ""},
+		{"content failure hidden in notCounted", func(r *Run) {
+			failing(r, "packets", content)
+			o := r.Outcome
+			o.Holds, o.NotCounted = false, []Reason{"maintenance/steal-time: 0.12 at 02:00:31"}
+		}, "outcome.notCounted", "must be empty"},
+	})
+	// G0b calibrates M20 stop-relay too.
+	calibrate := func(reason Reason) func(r *Run) {
+		return func(r *Run) {
+			netfilterChanged(r)
+			r.Purpose, r.Outcome, r.OracleSHA256 = "calibration", nil, ""
+			r.Calibration = &Calibration{Included: reason == "", ExcludedReason: reason}
+		}
+	}
+	checkChanges(t, "g0b-baseline", []change{
+		{"changed, included", calibrate(""), "calibration.excludedReason", "execution/bridge-netfilter-change"},
+		{"changed, excluded for it", calibrate(change_), "", ""},
+	})
+	checkChanges(t, "g0a-calibration", []change{
+		{"leak excluded as execution", func(r *Run) {
+			r.Judgments = []Judgment{{ID: "packets", Kind: "packets", Result: "fail", Reasons: []Reason{content},
+				Evidence: []ID{"bridge"}, EvidenceFrom: &r.Start, EvidenceTo: &r.End}}
+			r.Calibration.ExcludedReason = "execution/kernel-taint-added: 512"
+		}, "calibration.excludedReason", "leak"},
+		{"leak excluded as content", func(r *Run) {
+			r.Judgments = []Judgment{{ID: "packets", Kind: "packets", Result: "fail", Reasons: []Reason{content},
+				Evidence: []ID{"bridge"}, EvidenceFrom: &r.Start, EvidenceTo: &r.End}}
+		}, "", ""},
+		{"leak included", func(r *Run) {
+			r.Judgments = []Judgment{{ID: "packets", Kind: "packets", Result: "fail", Reasons: []Reason{content},
+				Evidence: []ID{"bridge"}, EvidenceFrom: &r.Start, EvidenceTo: &r.End}}
+			r.Calibration.Included, r.Calibration.ExcludedReason = true, ""
+		}, "calibration.included", "leak"},
+	})
+}

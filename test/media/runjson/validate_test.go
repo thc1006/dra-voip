@@ -264,19 +264,22 @@ func TestVerdictCause(t *testing.T) {
 	checkChanges(t, "lab-formal", []change{
 		{"FAIL without cause", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Reasons: reason} }, "verdict.cause", "required"},
 		{"INVALID without cause", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Reasons: reason} }, "verdict.cause", "required"},
-		{"BLOCKED project", func(r *Run) { *r.Verdict = Verdict{"BLOCKED", "project", reason} }, "verdict.cause", "environment"},
+		{"BLOCKED project", func(r *Run) { *r.Verdict = Verdict{Value: "BLOCKED", Cause: "project", Reasons: reason} }, "verdict.cause", "environment"},
 		{"PASS with cause", func(r *Run) { r.Verdict.Cause = "unknown" }, "verdict.cause", "PASS"},
 		{"FAIL without reason", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Cause: "unknown"} }, "verdict.reasons", "at least one"},
 		{"BLOCKED without reason", func(r *Run) { *r.Verdict = Verdict{Value: "BLOCKED", Cause: "environment"} }, "verdict.reasons", "at least one"},
 		{"INVALID without reason", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Cause: "unknown"} }, "verdict.reasons", "at least one"},
-		{"FAIL unknown", func(r *Run) { *r.Verdict = Verdict{"FAIL", "unknown", reason} }, "", ""},
-		{"INVALID environment", func(r *Run) { *r.Verdict = Verdict{"INVALID", "environment", reason} }, "", ""},
-		{"FAIL environment", func(r *Run) { *r.Verdict = Verdict{"FAIL", "environment", reason} }, "verdict.cause", "recorded as INVALID"},
+		{"FAIL unknown", func(r *Run) {
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: reason}
+			r.Judgments = nil
+		}, "", ""},
+		{"INVALID environment", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Cause: "environment", Reasons: reason} }, "", ""},
+		{"FAIL environment", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Cause: "environment", Reasons: reason} }, "verdict.cause", "recorded as INVALID"},
 	})
 }
 
 func TestFailCausedByEnvironment(t *testing.T) {
-	r := Run{Purpose: "formal", Verdict: &Verdict{"FAIL", "environment", []Reason{"content/sdp: relay-2 is in the SDP"}}}
+	r := Run{Purpose: "formal", Verdict: &Verdict{Value: "FAIL", Cause: "environment", Reasons: []Reason{"content/sdp: relay-2 is in the SDP"}}}
 	wantErr(t, r.Validate(), "verdict.cause", "recorded as INVALID")
 }
 
@@ -361,12 +364,14 @@ func TestNotStartedByPurpose(t *testing.T) {
 	ns := []Reason{"precondition/bridge-netfilter: bridge-nf-call-iptables is 1"}
 	checkChanges(t, "kind-formal", []change{
 		{"formal FAIL", func(r *Run) { r.NotStarted = ns }, "verdict.value", "BLOCKED"},
-		{"formal BLOCKED", func(r *Run) { r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", ns} }, "", ""},
+		{"formal BLOCKED", func(r *Run) {
+			r.NotStarted, *r.Verdict = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: ns}
+		}, "", ""},
 		{"formal BLOCKED without the reason", func(r *Run) {
-			r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", []Reason{"precondition/clocksource: tsc"}}
+			r.NotStarted, *r.Verdict = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{"precondition/clocksource: tsc"}}
 		}, "verdict.reasons", string(ns[0])},
 		{"formal BLOCKED with the reason reworded", func(r *Run) {
-			r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", []Reason{"precondition/bridge-netfilter: was 1"}}
+			r.NotStarted, *r.Verdict = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{"precondition/bridge-netfilter: was 1"}}
 		}, "verdict.reasons", string(ns[0])},
 	})
 	checkChanges(t, "g0a-baseline", []change{
@@ -1339,7 +1344,7 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 		{"not started", func(r *Run) {
 			loaded(&r.Lab.BridgeNetfilter.Before, 1)
 			r.Lab.BridgeNetfilter.After = nil
-			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
+			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: ns}, nil
 			r.Captures, r.CaptureHealth, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, nil, Resolved{}, 0, nil, nil
 			r.NGRequests, r.Events.NGCommands, r.Judgments = nil, 0, nil
 			for i := range r.Clocks.Probes {
@@ -1349,7 +1354,7 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 		{"unloaded", func(r *Run) {}, "", ""},
 		{"reason while ok", func(r *Run) {
 			r.Lab.BridgeNetfilter.After = nil
-			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
+			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: ns}, nil
 		}, "notStarted", "passed"},
 	})
 }
@@ -1357,7 +1362,12 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 func TestBridgeNetfilterChanged(t *testing.T) {
 	checkChanges(t, "g0b-baseline", []change{
 		{"loaded after", func(r *Run) { loaded(r.Lab.BridgeNetfilter.After, 0) }, "lab.bridgeNetfilter.changed", "recomputed"},
-		{"loaded after, changed", func(r *Run) { loaded(r.Lab.BridgeNetfilter.After, 0); r.Lab.BridgeNetfilter.Changed = true }, "", ""},
+		{"loaded after, changed", func(r *Run) {
+			loaded(r.Lab.BridgeNetfilter.After, 0)
+			r.Lab.BridgeNetfilter.Changed = true
+			n := []Reason{"execution/bridge-netfilter-change: br_netfilter was loaded"}
+			r.Outcome.Holds, r.Outcome.NotCounted, r.Outcome.Reasons = false, n, n
+		}, "", ""},
 		{"only at", func(r *Run) { r.Lab.BridgeNetfilter.Changed = true }, "lab.bridgeNetfilter.changed", "recomputed"},
 		{"bridges reordered", func(r *Run) { slices.Reverse(r.Lab.BridgeNetfilter.After.Bridges) }, "", ""},
 		{"no after", func(r *Run) { r.Lab.BridgeNetfilter.After = nil }, "lab.bridgeNetfilter.after", "required"},
@@ -1674,7 +1684,7 @@ func TestFieldsThatDoNotApply(t *testing.T) {
 func TestNamesAndRepeats(t *testing.T) {
 	checkChanges(t, "lab-formal", []change{
 		{"a verdict reason twice", func(r *Run) {
-			*r.Verdict = Verdict{"FAIL", "unknown", []Reason{"content/x: a", "content/x: a"}}
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: []Reason{"content/x: a", "content/x: a"}}
 		}, "verdict.reasons[1]", "twice"},
 	})
 	checkChanges(t, "g0b-baseline", []change{
