@@ -19,11 +19,12 @@
 # Builds the kind node image localhost/dra-voip/kind-node:v1.37.3, which kind
 # v0.33.0 does not publish, from the official server tarball after checking
 # its sha512 and sha256, on the kindest/base image pinned by digest. kind
-# builds a different image every time, so OUTPUT_DIR gets the image saved by
-# podman and node-image.json: inputs, image ID and digest, the archive's
-# sha256 and the build time. kind's builder runs docker, so kind alone gets a
-# docker shim for podman on its PATH, and its TMPDIR, where it extracts the
-# tarball and leaves it, is removed on exit.
+# builds a different image every time, so OUTPUT_DIR gets the saved image
+# and node-image.json: inputs, image ID and digest, the archive's sha256 and
+# the build time. CONTAINER_RUNTIME selects podman (default) or docker.
+# kind's builder runs docker, so with podman kind alone gets a docker shim
+# for podman on its PATH. kind's TMPDIR, where it extracts the tarball and
+# leaves it, is removed on exit.
 
 set -o errexit -o nounset -o pipefail
 
@@ -37,13 +38,16 @@ url=https://dl.k8s.io/release/$version/kubernetes-server-linux-amd64.tar.gz
 sha256=929d626044d729a248891c3138a6d75246e744be04b526cefa2efb019bdde8db
 sha512=67652f4ad6ea361297dd3dfa1f97da0da43c3f174da7f11e6056338efe931e6884571188a863990de5473c2a02498ccbde64cfd540a5bab3fd1cbb0b0fee09af
 archive=kind-node-$version.tar
+runtime=${CONTAINER_RUNTIME:-podman}
 
 # cleanup removes the containers named in $work/containers, then $work.
 cleanup() {
   local name
   while read -r name; do
-    "$podman" rm --force --ignore --volumes "$name" >/dev/null ||
-      echo "build-node-image.sh: cannot remove container $name" >&2
+    if "$rt" container inspect "$name" >/dev/null 2>&1; then
+      "$rt" rm --force --volumes "$name" >/dev/null ||
+        echo "build-node-image.sh: cannot remove container $name" >&2
+    fi
   done <"$work/containers"
   rm -rf -- "$work"
 }
@@ -53,7 +57,12 @@ main() {
     echo "usage: $0 OUTPUT_DIR" >&2
     exit 2
   fi
-  local kind tarball digests started t0 seconds check image_id digest base_id sum
+  local kind tarball name digests path started t0 seconds check image_id digest='' base_id sum
+  local format=(--format docker-archive)
+  if [[ $runtime != podman && $runtime != docker ]]; then
+    echo "build-node-image.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
+    exit 2
+  fi
   kind=$(kind version)
   if [[ $kind != "kind $kind_version "* || $(uname -sm) != 'Linux x86_64' ]]; then
     echo "build-node-image.sh: needs kind $kind_version on Linux x86_64, not $kind on $(uname -sm)" >&2
@@ -61,7 +70,7 @@ main() {
   fi
   mkdir -p "$1"
   out=$(cd "$1" && pwd)
-  podman=$(command -v podman)
+  rt=$(command -v "$runtime")
   work=$(mktemp -d)
   : >"$work/containers"
   trap cleanup EXIT
@@ -74,16 +83,21 @@ main() {
     echo "build-node-image.sh: checksum mismatch for $url" >&2
     exit 1
   fi
-  "$podman" pull --platform linux/amd64 "$base"
-  digests=$("$podman" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base")
-  if ! grep -qxF "${base%%:*}@${base#*@}" <<<"$digests"; then
+  "$rt" pull --platform linux/amd64 "$base"
+  # docker leaves docker.io/ out of repository digests.
+  name=${base%%:*}@${base#*@}
+  digests=$("$rt" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base")
+  if ! grep -qxF -e "$name" -e "${name#docker.io/}" <<<"$digests"; then
     echo "build-node-image.sh: $base does not have digest ${base#*@}" >&2
     exit 1
   fi
 
   # The shim caps memory as for any container here and names what it runs.
-  mkdir "$work/bin"
-  cat >"$work/bin/docker" <<'EOF'
+  path=$PATH
+  if [[ $runtime == podman ]]; then
+    mkdir "$work/bin"
+    path=$work/bin:$PATH
+    cat >"$work/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 if [[ $1 == run ]]; then
   for a in "$@"; do
@@ -93,15 +107,16 @@ if [[ $1 == run ]]; then
 fi
 exec "$SHIM_PODMAN" "$@"
 EOF
-  chmod +x "$work/bin/docker"
+    chmod +x "$work/bin/docker"
+  fi
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ) t0=$SECONDS
-  SHIM_PODMAN=$podman SHIM_NAMES=$work/containers PATH=$work/bin:$PATH TMPDIR=$work \
+  SHIM_PODMAN=$rt SHIM_NAMES=$work/containers PATH=$path TMPDIR=$work \
     kind build node-image --arch amd64 --type file --image "$image" --base-image "$base" "$tarball"
   seconds=$((SECONDS - t0))
 
   check=dravoip-kind-node-check-$$
   echo "$check" >>"$work/containers"
-  "$podman" run --rm --name "$check" --memory=16g --memory-swap=16g --network none \
+  "$rt" run --rm --name "$check" --memory=16g --memory-swap=16g --network none \
     --entrypoint kubectl "$image" version --client -o json >"$work/client.json"
   if ! jq -e --arg v "$version" --arg c "$commit" \
     '.clientVersion.gitVersion == $v and .clientVersion.gitCommit == $c' "$work/client.json" >/dev/null; then
@@ -109,12 +124,17 @@ EOF
     exit 1
   fi
 
-  image_id=$("$podman" image inspect --format '{{.Id}}' "$image")
-  digest=$("$podman" image inspect --format '{{.Digest}}' "$image")
-  base_id=$("$podman" image inspect --format '{{.Id}}' "$base")
-  "$podman" save --format docker-archive --output "$work/$archive" "$image"
+  image_id=$("$rt" image inspect --format '{{.Id}}' "$image")
+  base_id=$("$rt" image inspect --format '{{.Id}}' "$base")
+  # docker has no digest for a local image, and saves only one format.
+  if [[ $runtime == podman ]]; then
+    digest=$("$rt" image inspect --format '{{.Digest}}' "$image")
+  else
+    format=()
+  fi
+  "$rt" save "${format[@]}" --output "$work/$archive" "$image"
   sum=$(sha256sum "$work/$archive")
-  jq -n --arg kind "$kind" --arg platform linux/amd64 --arg version "$version" \
+  jq -n --arg kind "$kind" --arg runtime "$runtime" --arg platform linux/amd64 --arg version "$version" \
     --arg commit "$commit" --arg url "$url" --arg sha256 "$sha256" --arg sha512 "$sha512" \
     --arg base "$base" --arg baseID "$base_id" --arg image "$image" --arg imageID "$image_id" \
     --arg digest "$digest" --arg archive "$archive" --arg archiveSHA256 "${sum%% *}" \

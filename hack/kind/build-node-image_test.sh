@@ -16,10 +16,12 @@
 
 # Usage: hack/kind/build-node-image_test.sh
 #
-# Runs hack/kind/build-node-image.sh with fake curl, kind, podman and uname
-# on PATH, so it needs no network and no container runtime. The fake kind
-# runs docker as kind's node image builder does and leaves an extraction
-# directory in its TMPDIR. Set VERBOSE=1 to print passing checks too.
+# Runs hack/kind/build-node-image.sh with fake curl, kind, podman, docker and
+# uname on PATH, so it needs no network and no container runtime. The fake
+# kind runs docker as kind's node image builder does and leaves an extraction
+# directory in its TMPDIR. The fake docker differs from the fake podman as
+# docker does: repository digests without docker.io/, no .Digest, and save
+# has no --format. Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -57,23 +59,28 @@ docker run -d --name=kind-build-1 base infinity
 EOF
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
-echo "$*" >>"$FAKE_LOG/podman"
+rt=${0##*/}
+echo "$*" >>"$FAKE_LOG/$rt"
 case $1 in
   run) [[ $* != *'--entrypoint kubectl'* ]] ||
     printf '{"clientVersion":{"gitVersion":"v1.37.3","gitCommit":"%s"}}\n' "$FAKE_COMMIT" ;;
   image)
     case $4 in
       '{{.Id}}') echo "id-$5" ;;
-      '{{.Digest}}') echo "sha256:digest-$5" ;;
-      *RepoDigests*) echo "$FAKE_REPO_DIGEST" ;;
+      '{{.Digest}}')
+        [[ $rt == podman ]] || { echo "can't evaluate field Digest" >&2 && exit 1; }
+        echo "sha256:digest-$5"
+        ;;
+      *RepoDigests*) if [[ $rt == docker ]]; then echo "${FAKE_REPO_DIGEST#docker.io/}"; else echo "$FAKE_REPO_DIGEST"; fi ;;
     esac
     ;;
   save)
     command -v docker >"$FAKE_LOG/save.docker" || true
-    echo "archive of ${*: -1}" >"$5"
+    echo "archive of ${*: -1}" >"${*: -2:1}"
     ;;
 esac
 EOF
+cp "$tmp/bin/podman" "$tmp/bin/docker"
 chmod +x "$tmp"/bin/*
 
 # Sources the script and, with FAKE_SUMS set, pins the fake tarball's sums:
@@ -140,7 +147,7 @@ check "kind runs docker from the shim" test "$(<"$tmp/log/kind.docker")" == "$(k
 check "shim runs podman with memory limits" called podman \
   "run --memory=16g --memory-swap=16g -d --name=kind-build-1 base infinity"
 check "only kind sees the shim" test "$(<"$tmp/log/save.docker")" != "$(kind_tmpdir)/bin/docker"
-check "build container removed" called podman "rm --force --ignore --volumes kind-build-1"
+check "build container removed" called podman "rm --force --volumes kind-build-1"
 check "extraction and temp dirs removed" tmpdir_empty
 check "image saved" test "$(<"$tmp/out/$archive")" == "archive of $image"
 sum=$(sha256sum "$tmp/out/$archive") s512=$(sha512sum <<<tarball)
@@ -151,13 +158,25 @@ check "record names the inputs and outputs" field \
 FAKE_SUMS=1 FAKE_FAIL=build run
 refused "failed build" "kind build failed"
 check "failed build removes the build container" called podman \
-  "rm --force --ignore --volumes kind-build-1"
+  "rm --force --volumes kind-build-1"
 
 FAKE_SUMS=1 FAKE_COMMIT=0000000 run
 refused "other kubectl" "kubectl in $image is not v1.37.3 ($commit)"
 FAKE_SUMS=1 FAKE_REPO_DIGEST=docker.io/kindest/base@sha256:0000 run
 refused "other base digest" "does not have digest ${base#*@}"
 check "other base digest builds nothing" test ! -e "$tmp/log/kind"
+# docker builds without the shim and saves without --format.
+FAKE_SUMS=1 CONTAINER_RUNTIME=docker run
+check "docker build succeeds" test "$rc" -eq 0
+check "docker build runs kind with docker itself" test "$(<"$tmp/log/kind.docker")" == "$tmp/bin/docker"
+check "docker build runs the build container on docker" called docker "run -d --name=kind-build-1 base infinity"
+check "docker build saves with docker" called docker "save --output $(kind_tmpdir)/$archive $image"
+check "docker build uses no podman" test ! -e "$tmp/log/podman"
+check "docker build records the runtime" field '.runtime + " " + .digest' "docker "
+check "docker build removes its temp dirs" tmpdir_empty
+FAKE_SUMS=1 CONTAINER_RUNTIME=crio run
+refused "other runtime" "CONTAINER_RUNTIME must be podman or docker"
+
 FAKE_KIND=v0.32.0 run
 refused "other kind" "needs kind v0.33.0"
 check "other kind downloads nothing" test ! -e "$tmp/log/curl"
