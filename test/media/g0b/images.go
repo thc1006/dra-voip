@@ -145,3 +145,22 @@ func CheckRunningImages(got []RunningImage, want []WantImage, runID string) []st
 	}
 	return p
 }
+
+// CRIImageRepoDigests reads the repo digests of image imageID from crictl
+// inspecti -o json run on that image ID, so that they belong to the image
+// the container runs, not to whatever a tag names now.
+func CRIImageRepoDigests(inspectiJSON []byte, imageID string) ([]string, error) {
+	var i struct {
+		Status *struct {
+			ID          string
+			RepoDigests []string
+		}
+	}
+	if err := json.Unmarshal(inspectiJSON, &i); err != nil {
+		return nil, err
+	}
+	if i.Status == nil || i.Status.ID != imageID {
+		return nil, fmt.Errorf("crictl inspecti answered for another image, want %s", imageID)
+	}
+	return i.Status.RepoDigests, nil
+}

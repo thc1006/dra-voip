@@ -149,3 +149,22 @@ func TestRunningImagesErrors(t *testing.T) {
 		t.Errorf("no containers at all: %q", p)
 	}
 }
+
+func TestCRIImageRepoDigests(t *testing.T) {
+	got, err := CRIImageRepoDigests([]byte(`{"status":{"id":"`+cfgKam+`","repoTags":["ghcr.io/kamailio/kamailio-ci:6.1.6"],"repoDigests":["`+kamIndex+`"]},"info":{}}`), cfgKam)
+	if err != nil || !slices.Equal(got, []string{kamIndex}) {
+		t.Errorf("CRIImageRepoDigests = %q, %v", got, err)
+	}
+	if got, err := CRIImageRepoDigests([]byte(`{"status":{"id":"`+cfgRelay+`"}}`), cfgRelay); err != nil || len(got) != 0 {
+		t.Errorf("an imported image with no repo digest: %q, %v", got, err)
+	}
+	for name, in := range map[string]string{
+		"another image": `{"status":{"id":"` + cfgOld + `","repoDigests":["` + kamIndex + `"]}}`,
+		"no status":     `{"info":{}}`,
+		"not JSON":      `status`,
+	} {
+		if got, err := CRIImageRepoDigests([]byte(in), cfgKam); err == nil {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
