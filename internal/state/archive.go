@@ -27,6 +27,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 var (
@@ -48,7 +49,7 @@ type Epoch struct {
 }
 
 func (e *Epoch) checkFields() error {
-	if !deviceName.MatchString(e.Block) || e.RelayEpoch != "" && !relayEpochName.MatchString(e.RelayEpoch) {
+	if !endpoint.IsDeviceName(e.Block) || e.RelayEpoch != "" && !relayEpochName.MatchString(e.RelayEpoch) {
 		return fmt.Errorf("epoch of %q as %q", e.Block, e.RelayEpoch)
 	}
 	return errors.Join(lowerUUID("claimUID", e.ClaimUID), lowerUUID("bootID", e.BootID))
@@ -63,7 +64,7 @@ type Event struct {
 }
 
 func (e *Event) checkFields() error {
-	if !deviceName.MatchString(e.Block) || e.BlockQuarantine != "" && !blockQuarantineName.MatchString(e.BlockQuarantine) {
+	if !endpoint.IsDeviceName(e.Block) || e.BlockQuarantine != "" && !blockQuarantineName.MatchString(e.BlockQuarantine) {
 		return fmt.Errorf("event of %q as %q", e.Block, e.BlockQuarantine)
 	}
 	return nil
@@ -71,7 +72,7 @@ func (e *Event) checkFields() error {
 
 func (c *Change) checkFields() error {
 	switch {
-	case !deviceName.MatchString(c.Block), !slices.Contains(BlockStates, c.ToState), c.Reason == "":
+	case !endpoint.IsDeviceName(c.Block), !slices.Contains(BlockStates, c.ToState), c.Reason == "":
 		return fmt.Errorf("change of %q to %q for %q", c.Block, c.ToState, c.Reason)
 	case c.ClaimUID != "":
 		return lowerUUID("claimUID", c.ClaimUID)

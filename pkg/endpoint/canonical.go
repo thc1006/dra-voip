@@ -62,9 +62,12 @@ func NameOf(canonical []byte) string {
 	return "ep-" + hex.EncodeToString(sum[:12])
 }
 
+// IsDeviceName reports whether s has the form of a device name.
+func IsDeviceName(s string) bool { return namePattern.MatchString(s) }
+
 // CheckName returns a *FieldError for "name" unless given is b's device name.
 func CheckName(given string, b Block) error {
-	if !namePattern.MatchString(given) {
+	if !IsDeviceName(given) {
 		return &FieldError{Field: "name", Reason: fmt.Sprintf("%q does not match %s", given, namePattern)}
 	}
 	if want := DeviceName(b); given != want {

@@ -23,6 +23,7 @@ import (
 	"slices"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Kinds of relaxation intents.
@@ -82,7 +83,7 @@ func (in *Intent) checkFields() error {
 		return errors.New("a grant with no holder")
 	case in.Kind == IntentInit != (b.Block == "" && b.ToState == ""):
 		return errors.New("an init intent names no block; the others do")
-	case b.Block != "" && !deviceName.MatchString(b.Block), b.ToState != "" && !slices.Contains(BlockStates, b.ToState):
+	case b.Block != "" && !endpoint.IsDeviceName(b.Block), b.ToState != "" && !slices.Contains(BlockStates, b.ToState):
 		return fmt.Errorf("block %q to %q", b.Block, b.ToState)
 	}
 	for field, s := range map[string]string{"claimUID": b.ClaimUID, "podUID": b.PodUID, "callerBootID": b.CallerBootID} {

@@ -29,6 +29,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Boot is the first sighting of one boot of the machine.
@@ -135,7 +136,7 @@ func (e *ClaimEntry) check(bucket ClaimBucket) error {
 		return fmt.Errorf("source %q in %s", e.Source, claimBuckets[bucket].name)
 	case e.Record != "" && !RecordName(e.Record):
 		return fmt.Errorf("record %q", e.Record)
-	case e.Block != "" && (e.Record == "" || !deviceName.MatchString(e.Block)):
+	case e.Block != "" && (e.Record == "" || !endpoint.IsDeviceName(e.Block)):
 		return fmt.Errorf("block %q of record %q", e.Block, e.Record)
 	case bucket == Granted && e.Block == "":
 		return errors.New("a grant with no block")
@@ -143,10 +144,7 @@ func (e *ClaimEntry) check(bucket ClaimBucket) error {
 	return nil
 }
 
-var (
-	deviceName = regexp.MustCompile(`^ep-[0-9a-f]{24}$`)
-	realm      = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
-)
+var realm = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // RecordName reports whether s names an ownership record:
 // <realm>.<localIP>. netip takes IPv4 only in canonical dotted decimal.

@@ -114,3 +114,17 @@ func TestCheckName(t *testing.T) {
 		}
 	}
 }
+
+func TestIsDeviceName(t *testing.T) {
+	for s, want := range map[string]bool{
+		"ep-0123456789abcdef01234567":  true,
+		"ep-0123456789ABCDEF01234567":  false,
+		"ep-0123456789abcdef0123456":   false,
+		"ep-0123456789abcdef012345678": false,
+		"re-0123456789abcdef01234567":  false,
+	} {
+		if IsDeviceName(s) != want {
+			t.Errorf("IsDeviceName(%q) = %v", s, !want)
+		}
+	}
+}
