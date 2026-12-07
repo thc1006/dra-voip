@@ -127,13 +127,15 @@ func (r *Reconciler) unlock() { <-r.ext }
 // cas is step 4. Its writeID is on disk before it goes out.
 func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.EndpointOwnership) (Intent, error) {
 	var w ids.WriteID
+	attempts := 0
 	in.State = Sent
 	err := r.Ledger.Update(func(tx Tx) error {
 		// A tightening may have abandoned it since the base read.
-		if _, ok, err := openIntent(tx, in.TxnID); !ok {
+		stored, ok, err := openIntent(tx, in.TxnID)
+		if !ok {
 			return cmp.Or(err, fmt.Errorf("%w: intent %v was abandoned", ErrRetry, in.TxnID))
 		}
-		var err error
+		attempts = len(stored.Attempts) + 1
 		if w, err = tx.NextWriteID(); err != nil {
 			return err
 		}
@@ -152,32 +154,39 @@ func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.Endpoint
 	cctx, cancel := r.within(context.WithoutCancel(ctx), TAPI)
 	defer cancel()
 	_, err = r.External.UpdateStatus(cctx, eo, in.BaseRV)
-	if apierrors.IsConflict(err) {
-		// The base is gone, so this CAS can never take effect.
+	// The base is gone, so this CAS can never take effect; after a retry,
+	// an earlier attempt may have taken it.
+	if apierrors.IsConflict(err) && attempts == 1 {
 		return in, errors.Join(fmt.Errorf("%w: CAS: %w", ErrRetry, err), r.abandon(in.TxnID))
 	}
 	if err != nil {
 		return in, fmt.Errorf("%w: %w: %w", ErrRetry, ErrUnknown, err)
 	}
-	in.State = Confirmed
-	err = r.Ledger.Update(func(tx Tx) error {
-		if _, ok, err := openIntent(tx, in.TxnID); !ok {
-			// Row 11 of the reconcile table settles a CAS that took effect.
-			return cmp.Or(err, fmt.Errorf("%w: intent %v was abandoned after its CAS took effect", ErrTable, in.TxnID))
-		}
-		return tx.ChangeIntent(in)
-	})
-	if errors.Is(err, ErrTable) {
-		return in, err
-	}
+	in, err = r.confirm(in)
 	if err != nil {
-		return in, fmt.Errorf("%w: %w: confirmed CAS not stored: %w", ErrRetry, ErrUnknown, err)
+		return in, err
 	}
 	switch in.Kind {
 	case Grant:
 		err = fault.Point(fault.PrepareAfterCAS)
 	case AuthorizeStart:
 		err = fault.Point(fault.AuthorizeAfterCAS)
+	}
+	return in, err
+}
+
+// confirm stores that the CAS of in took effect.
+func (r *Reconciler) confirm(in Intent) (Intent, error) {
+	in.State = Confirmed
+	err := r.Ledger.Update(func(tx Tx) error {
+		if _, ok, err := openIntent(tx, in.TxnID); !ok {
+			// Row 11 of the reconcile table settles a CAS that took effect.
+			return cmp.Or(err, fmt.Errorf("%w: intent %v was abandoned after its CAS took effect", ErrTable, in.TxnID))
+		}
+		return tx.ChangeIntent(in)
+	})
+	if err != nil && !errors.Is(err, ErrTable) {
+		err = fmt.Errorf("%w: %w: confirmed CAS not stored: %w", ErrRetry, ErrUnknown, err)
 	}
 	return in, err
 }

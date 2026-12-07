@@ -1,0 +1,182 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// view is what the reconcile table sees of the node and its record.
+func view(t *testing.T, l *fakeLedger, a *fakeAPI) Decision {
+	t.Helper()
+	rec, st := l.record(), a.latest().Status
+	loc := Local{HasRecord: true, MachineUUID: thisMachine, Incarnation: 2, LocalGen: rec.local, AckedGen: rec.acked,
+		OpenIntents: rec.intents,
+		NonceSeen:   func(n ids.Nonce) bool { return n == thisBoot },
+		WriteIDSeen: func(w ids.WriteID) bool { return slices.Contains(rec.writeIDs, w) }}
+	ext := External{Exists: true, Generation: uint64(st.Generation), WriterIncarnation: st.WriterIncarnation}
+	for _, o := range a.latest().Spec.Owners {
+		ext.Owners = append(ext.Owners, Owner{MachineUUID: o.MachineUUID, Incarnation: o.Incarnation})
+	}
+	ext.TxnID, _ = ids.ParseTxnID(st.TxnID)
+	ext.WriteID, _ = ids.ParseWriteID(st.WriteID)
+	ext.BootNonce, _ = ids.ParseNonce(st.BootNonce)
+	return Evaluate(loc, ext)
+}
+
+// failCAS fails every CAS without applying it.
+func failCAS(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+	if isCAS(eo) {
+		return errors.New("timeout")
+	}
+	return nil
+}
+
+func TestWriteAppliedReplyLost(t *testing.T) {
+	// A relaxation falls on row 5, and RetryCAS confirms it without a
+	// second CAS.
+	r, l, a := withAPI()
+	a.loseReply = isCAS
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	if !errors.Is(err, ErrUnknown) {
+		t.Fatalf("relaxation: %v", err)
+	}
+	if d := view(t, l, a); d.Row != 5 {
+		t.Errorf("relaxation: %+v, want row 5", d)
+	}
+	versions := len(a.history)
+	if in, err = r.RetryCAS(t.Context(), in.TxnID); err != nil || in.State != Confirmed || len(a.history) != versions {
+		t.Errorf("retry: intent %+v, %d new versions, %v", in, len(a.history)-versions, err)
+	}
+
+	// A tightening's sync falls on row 12.
+	r, l, a = withAPI()
+	a.loseReply = isCAS
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SyncTightenings(t.Context()); err == nil {
+		t.Fatal("sync: no error")
+	}
+	if d := view(t, l, a); d.Row != 12 {
+		t.Errorf("sync: %+v, want row 12", d)
+	}
+
+	// A relaxation that a tightening abandoned falls on row 11.
+	r, l, a = withAPI()
+	a.loseReply = isCAS
+	if _, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles); !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+		t.Fatal(err)
+	}
+	if d := view(t, l, a); d.Row != 11 || d.Then != 12 {
+		t.Errorf("abandoned relaxation: %+v, want row 11 then 12", d)
+	}
+}
+
+func TestRetryCAS(t *testing.T) {
+	// Not taken: the CAS goes out again on the same base and txnID.
+	r, l, a := withAPI()
+	a.onUpdate = failCAS
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	if !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+	a.onUpdate = nil
+	base := a.latest().ResourceVersion
+	got, err := r.RetryCAS(t.Context(), in.TxnID)
+	w := l.record().intents[0].Attempts
+	if err != nil || got.State != Confirmed || got.BaseRV != base || len(w) != 2 ||
+		a.latest().Status.WriteID != w[1].String() || a.latest().Status.TxnID != in.TxnID.String() {
+		t.Errorf("intent %+v, attempts %v: %v", got, w, err)
+	}
+	if _, err := r.RetryCAS(t.Context(), in.TxnID); err == nil || len(l.record().intents[0].Attempts) != 2 {
+		t.Errorf("retry of a confirmed intent: %v", err)
+	}
+
+	// Past its base under another txnID: it never will be taken.
+	r, l, a = withAPI()
+	a.onUpdate = failCAS
+	if in, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles); !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+	st := a.latest().Status
+	st.Conflicts = []v1alpha1.Conflict{{Reason: "Row3"}}
+	a.put(st)
+	if _, err := r.RetryCAS(t.Context(), in.TxnID); !errors.Is(err, ErrRetry) || !l.record().intents[0].Abandoned ||
+		len(l.record().intents[0].Attempts) != 1 {
+		t.Errorf("past the base: %v", err)
+	}
+
+	// Its txnID under a writeID it never sent is for the table.
+	r, l, a = withAPI()
+	a.onUpdate = failCAS
+	if in, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles); !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+	st = a.latest().Status
+	st.TxnID, st.WriteID = in.TxnID.String(), ids.WriteID{7: 9}.String()
+	a.put(st)
+	if _, err := r.RetryCAS(t.Context(), in.TxnID); !errors.Is(err, ErrTable) || l.record().intents[0].Abandoned {
+		t.Errorf("foreign writeID: %v", err)
+	}
+}
+
+func TestRetryConflictAfterFirstAttemptLands(t *testing.T) {
+	for _, kind := range []RelaxKind{Grant, Init6} {
+		r, l, a := withAPI()
+		files := grantFiles
+		if kind == Init6 {
+			l.rec, files = fakeRecord{}, GrantFiles{}
+			a.history[0].Spec.Owners = a.history[0].Spec.Owners[1:]
+			a.history[0].Status = v1alpha1.EndpointOwnershipStatus{}
+		}
+		// The first CAS times out but is still in the API server.
+		var first v1alpha1.EndpointOwnershipStatus
+		a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+			if eo.Status.TxnID == "" {
+				return nil
+			}
+			first = eo.Status
+			return errors.New("timeout")
+		}
+		in, err := r.Relax(t.Context(), kind, Body{Block: "b"}, files)
+		if !errors.Is(err, ErrUnknown) {
+			t.Fatal(err)
+		}
+		// It takes effect right after the retry has read the base.
+		a.onUpdate = nil
+		a.afterGet = func() {
+			a.afterGet = nil
+			a.put(first)
+		}
+		if _, err := r.RetryCAS(t.Context(), in.TxnID); !errors.Is(err, ErrUnknown) || l.record().intents[0].Abandoned {
+			t.Errorf("kind %d, conflict on the retry: %v, intent %+v", kind, err, l.record().intents[0])
+		}
+		if got, err := r.RetryCAS(t.Context(), in.TxnID); err != nil || got.State != Confirmed {
+			t.Errorf("kind %d, next retry: intent %+v, %v", kind, got, err)
+		}
+	}
+}
