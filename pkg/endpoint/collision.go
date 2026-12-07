@@ -24,9 +24,14 @@ import (
 // Rule names why a block cannot be published where it is placed.
 type Rule string
 
-// RuleBindTuple: two sockets on one node share a transport and a port, on
-// the same address or a wildcard.
-const RuleBindTuple Rule = "bindTuple"
+const (
+	// RulePublicTuple: media of blocks on two nodes share a realm, an
+	// advertisedIP and a UDP port.
+	RulePublicTuple Rule = "publicTuple"
+	// RuleBindTuple: two sockets on one node share a transport and a port,
+	// on the same address or a wildcard.
+	RuleBindTuple Rule = "bindTuple"
+)
 
 // Placed is a block of an ownership record that Node owns.
 type Placed struct {
@@ -105,10 +110,14 @@ func Collisions(existing []Placed, host []HostListener, cand Placed) []Collision
 		}
 	}
 	for _, p := range existing {
+		public := p.Node != cand.Node && p.Block.Realm == cand.Block.Realm && p.Block.AdvertisedIP == cand.Block.AdvertisedIP
 		for _, s := range own {
 			for _, t := range spans(p.Block) {
-				if p.Node == cand.Node && s.binds(t) {
+				switch {
+				case p.Node == cand.Node && s.binds(t):
 					add(RuleBindTuple, s.field, p.Name+" "+t.field)
+				case public && s.field == "media" && t.field == "media" && s.overlaps(t):
+					add(RulePublicTuple, s.field, p.Name+" "+t.field)
 				}
 			}
 		}
