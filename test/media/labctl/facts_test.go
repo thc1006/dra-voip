@@ -262,3 +262,41 @@ func TestNodeProvenanceMissing(t *testing.T) {
 		}
 	}
 }
+
+func TestInstalledAbbrev(t *testing.T) {
+	for _, tc := range []struct {
+		abbrev string
+		want   bool
+	}{
+		{"ii ", true},
+		{"hi ", true},
+		{"rc ", false},
+		{"iU ", false},
+		{"iF ", false},
+		{"hiR", false},
+		{"in ", false},
+		{"ii", false},
+		{"", false},
+	} {
+		if got := installedAbbrev(tc.abbrev); got != tc.want {
+			t.Errorf("installedAbbrev(%q) = %v, want %v", tc.abbrev, got, tc.want)
+		}
+	}
+}
+
+// TestPackageFactsHeld reads dpkg-query output from a lab node where
+// install.sh held the packages.
+func TestPackageFactsHeld(t *testing.T) {
+	h := newVMHost(t)
+	h.labPackages("cp")
+	h.run["cp "+dpkgCmd] = "hi \tcri-tools\t1.37.0-1.1\tamd64\n" +
+		"hi \tkubeadm\t1.37.3-1.1\tamd64\n" +
+		"hi \tkubectl\t1.37.3-1.1\tamd64\n" +
+		"hi \tkubelet\t1.37.3-1.1\tamd64\n" +
+		"hi \tkubernetes-cni\t1.9.1-1.1\tamd64\n"
+	v, _ := h.env().Lab.VM("cp")
+	p, cs := PackageFacts(t.Context(), h.env(), v, lab.DefaultVersions())
+	if f := failed(cs); len(f) != 0 || len(p.Installed) != 5 {
+		t.Errorf("failed %q, installed %d, want none failed and 5 installed", f, len(p.Installed))
+	}
+}
