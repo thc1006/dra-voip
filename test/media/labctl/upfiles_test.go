@@ -96,6 +96,38 @@ func TestUpBootFiles(t *testing.T) {
 	}
 }
 
+// intentFirst wraps e.Exec so that every root install checks that its
+// target is recorded as intent in the build's inventory.
+func intentFirst(t *testing.T, e *Env) {
+	exec := e.Exec
+	dir := e.StateDir
+	e.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if len(argv) > 3 && argv[0] == "sudo" && argv[3] == "install" {
+			s := load(t, dir)
+			target := argv[len(argv)-1]
+			if s.Pending == nil || !slices.ContainsFunc(s.Pending.Inventory.Resources, func(r Resource) bool {
+				return r.Name == target && r.Step == StepIntent
+			}) {
+				t.Errorf("%s is not recorded as intent before install", target)
+			}
+		}
+		return exec(ctx, argv, stdin)
+	}
+}
+
+func TestUpFilesInInventory(t *testing.T) {
+	h := newFakeHost(t)
+	base := baseImage(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	e.Exec = newTools(h).exec
+	intentFirst(t, &e)
+	forUp(t, upPhase{"boot-files", bootFiles})
+	if _, err := Up(context.Background(), e, UpOptions{BaseImage: base, VMUser: "dravoip"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestUpBootFilesRefuses(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*testing.T, *fakeHost, *tools) string
