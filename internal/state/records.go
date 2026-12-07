@@ -173,6 +173,32 @@ func (l *LocalTx) Block(r, name string) (BlockRecord, bool, error) {
 	return b, ok, err
 }
 
+// NamedBlock is a block with its device name.
+type NamedBlock struct {
+	Name string
+	BlockRecord
+}
+
+// Blocks returns every block of record r in name order. A value that does
+// not open or decode fails the whole list.
+func (l *LocalTx) Blocks(r string) ([]NamedBlock, error) {
+	path := bs("rec", r, "blocks")
+	b := bucketAt(l.tx, path)
+	if b == nil {
+		return nil, nil
+	}
+	var out []NamedBlock
+	c := b.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		var blk BlockRecord
+		if err := openJSON(path, k, v, KindBlock, &blk); err != nil {
+			return nil, err
+		}
+		out = append(out, NamedBlock{string(k), blk})
+	}
+	return out, nil
+}
+
 // ChangeBlock reads block name of record r, lets f change it, and writes
 // it. Its def cannot change: the name would no longer match.
 func (l *LocalTx) ChangeBlock(r, name string, f func(*BlockRecord) error) error {

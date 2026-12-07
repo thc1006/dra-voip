@@ -19,6 +19,7 @@ package state
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,58 @@ func TestRecordAndBlock(t *testing.T) {
 	})
 	if err := db.View(verifyCounts); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestBlocksList(t *testing.T) {
+	db := testDB(t)
+	mustUpdate(t, db, func(tx *bolt.Tx) error { return putCounts(tx, Counts{}) })
+	localUpdate(t, db, putRecord)
+	if err := db.View(func(tx *bolt.Tx) error {
+		got, err := (&LocalTx{tx}).Blocks("lab.10.77.0.12")
+		if len(got) != 0 || err != nil {
+			t.Errorf("no record: %v, %v", got, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		for _, set := range []string{"2", "3"} {
+			b := testBlock
+			b.Def = slices.Clone(testDef)
+			b.Def[7] = "kamailioSetID=" + set
+			if err := tx.AddBlock(testRecord, b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	var names []string
+	if err := db.View(func(tx *bolt.Tx) error {
+		got, err := (&LocalTx{tx}).Blocks(testRecord)
+		for _, b := range got {
+			names = append(names, b.Name)
+			if b.Name != endpoint.NameOf(b.def()) || b.ClaimUID != testUID {
+				t.Errorf("block %s: %+v", b.Name, b.BlockRecord)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 3 || !slices.IsSorted(names) || !slices.Contains(names, testName()) {
+		t.Fatalf("Blocks = %q, want three names in order with %s", names, testName())
+	}
+	flipStored(t, db, bs("rec", testRecord, "blocks"), []byte(names[2]))
+	if err := db.View(func(tx *bolt.Tx) error {
+		got, err := (&LocalTx{tx}).Blocks(testRecord)
+		if verdict(err) != Corrupt || got != nil {
+			t.Errorf("with a corrupt block: %v, %v, want corrupt", got, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
