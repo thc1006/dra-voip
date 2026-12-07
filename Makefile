@@ -28,7 +28,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_NO_G0A := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe test-clockprobe print-build-tags
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors clockprobe test-clockprobe print-build-tags
 
 test:
 	$(GO) test -race ./...
@@ -50,7 +50,7 @@ lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_NO_G0A) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
-verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
+verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors
 
 verify-boilerplate:
 	hack/verify-boilerplate.sh
@@ -82,11 +82,16 @@ verify-hack:
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
 	hack/lab/vm/install_test.sh
+	hack/endpoint-vectors_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
 	@echo $(GO_BUILD_TAGS)
 	@echo $(GO_BUILD_TAGS_NO_G0A)
+
+# The endpoint test vectors, recomputed with sha256sum.
+verify-endpoint-vectors:
+	hack/endpoint-vectors.sh -check
 
 # Static builds of the lab's clock probe programs.
 clockprobe:
