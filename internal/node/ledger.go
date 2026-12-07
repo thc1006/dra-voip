@@ -117,6 +117,10 @@ func (t *ledgerTx) WriteIntent(in reconcile.Intent, f reconcile.GrantFiles) erro
 	if in.Kind != reconcile.Grant {
 		return t.tx.WriteIntent(t.l.Record, in.TxnID, s)
 	}
+	// An abandoned grant of the claim left its files.
+	if _, err := t.tx.DeleteGrantFiles(t.l.Record, in.Body.ClaimUID); err != nil {
+		return err
+	}
 	return t.tx.WriteGrantIntent(t.l.Record, in.TxnID, s, state.GrantFiles{Endpoint: f.Endpoint, CDI: f.CDI})
 }
 

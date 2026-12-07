@@ -17,6 +17,7 @@ limitations under the License.
 package node
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -107,6 +108,24 @@ func TestLedgerIntents(t *testing.T) {
 	}
 }
 
+// storedFiles returns the files stored with grant intent txn.
+func storedFiles(t *testing.T, db *bolt.DB, txn ids.TxnID) state.GrantFiles {
+	t.Helper()
+	var got state.GrantFiles
+	err := state.Update(db, func(tx *state.LocalTx) error {
+		in, ok, err := tx.Intent(testRecord, txn)
+		if err != nil || !ok {
+			return fmt.Errorf("intent %v: %v, %w", txn, ok, err)
+		}
+		got, err = tx.GrantFilesFor(testRecord, in.Body.ClaimUID, in.EndpointSHA256, in.CDISHA256)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
 func TestLedgerGrantStoresFiles(t *testing.T) {
 	files := reconcile.GrantFiles{Endpoint: []byte("endpoint\n"), CDI: []byte("cdi\n")}
 	db := testDB(t)
@@ -116,19 +135,36 @@ func TestLedgerGrantStoresFiles(t *testing.T) {
 	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p, files) }); err != nil {
 		t.Fatal(err)
 	}
-	err := state.Update(db, func(tx *state.LocalTx) error {
-		in, ok, err := tx.Intent(testRecord, p.TxnID)
-		if err != nil || !ok {
-			t.Fatalf("intent %v, %v", ok, err)
+	if got := storedFiles(t, db, p.TxnID); string(got.Endpoint) != "endpoint\n" || string(got.CDI) != "cdi\n" {
+		t.Errorf("stored files %q", got)
+	}
+}
+
+// An abandoned grant was never a grant: the claim may ask again.
+func TestLedgerRegrantAfterAbandon(t *testing.T) {
+	db := testDB(t)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now}
+	first := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.Grant, TargetGen: 1,
+		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
+	second := first
+	second.TxnID = ids.TxnID{6}
+	err := l.Update(func(tx reconcile.Tx) error {
+		if err := tx.WriteIntent(first, reconcile.GrantFiles{Endpoint: []byte("old\n"), CDI: []byte("old\n")}); err != nil {
+			return err
 		}
-		got, err := tx.GrantFilesFor(testRecord, testUID, in.EndpointSHA256, in.CDISHA256)
-		if err != nil || string(got.Endpoint) != "endpoint\n" || string(got.CDI) != "cdi\n" {
-			t.Errorf("stored files %q, %v", got, err)
-		}
-		return nil
+		return tx.Abandon(first.TxnID)
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	err = l.Update(func(tx reconcile.Tx) error {
+		return tx.WriteIntent(second, reconcile.GrantFiles{Endpoint: []byte("new\n"), CDI: []byte("new\n")})
+	})
+	if err != nil {
+		t.Fatalf("second grant intent: %v", err)
+	}
+	if got := storedFiles(t, db, second.TxnID); string(got.Endpoint) != "new\n" || string(got.CDI) != "new\n" {
+		t.Errorf("stored files %q, want the new ones", got)
 	}
 }
 
