@@ -176,7 +176,7 @@ func PackageFacts(ctx context.Context, e Env, v lab.VM, ver lab.Versions) (lab.P
 		missing = append(missing, err.Error())
 	} else {
 		for l := range strings.Lines(string(out)) {
-			if f := strings.Split(strings.TrimSuffix(l, "\n"), "\t"); len(f) == 4 && f[0] == "ii " {
+			if f := strings.Split(strings.TrimSuffix(l, "\n"), "\t"); len(f) == 4 && installedAbbrev(f[0]) {
 				p.Installed = append(p.Installed, lab.Deb{Name: f[1], Version: f[2], Arch: f[3]})
 			}
 		}
@@ -191,6 +191,13 @@ func PackageFacts(ctx context.Context, e Env, v lab.VM, ver lab.Versions) (lab.P
 	}
 	cs = append(cs, check("installed", missing, differs))
 	return p, cs
+}
+
+// installedAbbrev reports whether a dpkg status abbreviation shows the
+// package installed: state i and no error flag. The desired action is
+// ignored, since apt-mark hold makes it h.
+func installedAbbrev(s string) bool {
+	return len(s) == 3 && s[1] == 'i' && s[2] == ' '
 }
 
 // aptDeb reads the first stanza apt-cache show prints for name=version.
