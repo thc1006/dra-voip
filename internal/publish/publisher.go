@@ -1,0 +1,61 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package publish
+
+import (
+	"context"
+	"sync"
+
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/dynamic-resource-allocation/resourceslice"
+)
+
+// Plugin is the kubelet plugin helper as far as publishing goes.
+type Plugin interface {
+	PublishResources(ctx context.Context, r resourceslice.DriverResources) error
+	Stop()
+}
+
+// Publisher publishes the node's entries through a Plugin started for the
+// Node's UID. The slice controller looks the UID up only once, so a Node
+// with a new UID gets a new Plugin.
+type Publisher struct {
+	Node  string
+	Start func(ctx context.Context, uid types.UID) (Plugin, error)
+
+	mu     sync.Mutex
+	uid    types.UID
+	plugin Plugin
+}
+
+// Publish publishes entries for the Node with uid.
+func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.plugin != nil && p.uid != uid {
+		p.plugin.Stop()
+		p.plugin = nil
+	}
+	if p.plugin == nil {
+		plugin, err := p.Start(ctx, uid)
+		if err != nil {
+			return err
+		}
+		p.plugin, p.uid = plugin, uid
+	}
+	return p.plugin.PublishResources(ctx, Resources(p.Node, entries))
+}
