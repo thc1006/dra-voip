@@ -91,15 +91,15 @@ func TestNodePools(t *testing.T) {
 		slices := Resources(node, entries).Pools[node].Slices
 		var names []string
 		for i, s := range slices {
-			if len(s.Devices) == 0 || len(s.Devices) > 64 || i < len(slices)-1 && len(s.Devices) != 64 {
+			if len(s.Devices) == 0 && n > 0 || len(s.Devices) > 64 || i < len(slices)-1 && len(s.Devices) != 64 {
 				t.Errorf("%d blocks: slice %d has %d devices", n, i, len(s.Devices))
 			}
 			for _, d := range s.Devices {
 				names = append(names, d.Name)
 			}
 		}
-		if len(slices) != (n+63)/64 || len(names) != n {
-			t.Fatalf("%d blocks: %d slices, %d devices", n, len(slices), len(names))
+		if want := max(1, (n+63)/64); len(slices) != want || len(names) != n {
+			t.Fatalf("%d blocks: %d slices, %d devices; want %d, %d", n, len(slices), len(names), want, n)
 		}
 		for i, name := range names {
 			if name != entries[i].Name {

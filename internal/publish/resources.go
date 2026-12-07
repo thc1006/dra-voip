@@ -34,7 +34,8 @@ type Entry struct {
 }
 
 // Resources returns the node's pool, named after the node: a device per
-// entry in order, 64 to a slice. A device's dra.voip/state taint names
+// entry in order, 64 to a slice, and one empty slice when there are no
+// devices, so the pool stays. A device's dra.voip/state taint names
 // its state, or Frozen for an Available block of a frozen record; only
 // an Available block of a record not frozen has none. Retired blocks are
 // left out.
@@ -55,10 +56,13 @@ func Resources(node string, entries []Entry) resourceslice.DriverResources {
 		devices = append(devices, d)
 	}
 	var pool resourceslice.Pool
-	for len(devices) > 0 {
+	for {
 		n := min(len(devices), endpoint.DevicesPerSlice)
 		pool.Slices = append(pool.Slices, resourceslice.Slice{Devices: devices[:n]})
 		devices = devices[n:]
+		if len(devices) == 0 {
+			break
+		}
 	}
 	return resourceslice.DriverResources{Pools: map[string]resourceslice.Pool{node: pool}}
 }
