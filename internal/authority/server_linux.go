@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"sync"
@@ -129,7 +130,7 @@ func (s *Server) serve(c *net.UnixConn) {
 	}()
 	pidfd, pid, err := proc.PeerPidfd(c)
 	if err != nil {
-		_, _ = c.Write(EncodeReply(Reply{V: 1, Result: CallerRejected, Detail: err.Error()}))
+		_ = reply(c, 0, Reply{V: 1, Result: CallerRejected, Detail: err.Error()})
 		return
 	}
 	defer func() { _ = unix.Close(pidfd) }()
@@ -147,14 +148,24 @@ func (s *Server) serve(c *net.UnixConn) {
 			// Over MaxMessage, or not ended in time: the line's end is
 			// lost, so the connection closes after the reply.
 			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
-			_, _ = c.Write(EncodeReply(Reply{V: 1, Result: BadRequest, Detail: "no complete message: " + err.Error()}))
+			_ = reply(c, pid, Reply{V: 1, Result: BadRequest, Detail: "no complete message: " + err.Error()})
 			return
 		}
 		ctx, cancel := context.WithDeadline(s.ctx, end)
 		rep := answer(ctx, s.h, Caller{Pidfd: pidfd, PID: pid}, line[:len(line)-1])
 		cancel()
-		if _, err := c.Write(EncodeReply(rep)); err != nil || c.SetDeadline(time.Time{}) != nil {
+		if reply(c, pid, rep) != nil || c.SetDeadline(time.Time{}) != nil {
 			return
 		}
 	}
+}
+
+// reply writes rep to the caller pid and logs it unless it is OK: a relay
+// may be gone before it reads the reason.
+func reply(c *net.UnixConn, pid int, rep Reply) error {
+	if rep.Result != OK {
+		slog.Warn("node socket request refused", "pid", pid, "op", rep.Op, "result", rep.Result, "detail", rep.Detail)
+	}
+	_, err := c.Write(EncodeReply(rep))
+	return err
 }
