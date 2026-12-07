@@ -318,3 +318,37 @@ func TestWaitCallEndReadsOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectFromACK(t *testing.T) {
+	sipB := netip.MustParseAddrPort("10.77.10.22:5060")
+	p := newPcapFile(t)
+	p.udp(sipKam, sipB, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "7 INVITE", "c2", "ua-a", "v=0\r\n"))
+	p.udp(sipB, sipKam, sipMsg("SIP/2.0 200 OK", "7 INVITE", "c2", "ua-a", "v=0\r\n"))
+	// An ACK of another call, and one to the caller, do not connect it.
+	p.udp(sipKam, sipB, sipMsg("ACK sip:ua-b@10.77.10.22 SIP/2.0", "7 ACK", "c3", "ua-a", ""))
+	p.udp(sipA, sipKam, sipMsg("ACK sip:ua-b@10.77.10.22 SIP/2.0", "7 ACK", "c2", "ua-a", ""))
+	var want time.Time
+	reads := 0
+	readNext = func(f *capture.Follower) ([]capture.UDP, capture.Stats, error) {
+		udps, st, err := f.Read()
+		if reads++; reads == 1 {
+			p.udp(sipKam, sipB, sipMsg("ACK sip:ua-b@10.77.10.22 SIP/2.0", "7 ACK", "c2", "ua-a", ""))
+			want = p.at
+		}
+		return udps, st, err
+	}
+	t.Cleanup(func() { readNext = (*capture.Follower).Read })
+	got, err := WaitConnect(t.Context(), p.path, sipB, nil, 5*time.Second)
+	if err != nil || !got.Equal(want) || reads < 2 {
+		t.Errorf("WaitConnect = %v, %v after %d reads; want the ACK's time %v from the second read", got, err, reads, want)
+	}
+}
+
+func TestConnectCaptureEnded(t *testing.T) {
+	p := newPcapFile(t)
+	p.call()
+	ended := make(chan struct{})
+	close(ended)
+	_, err := WaitConnect(t.Context(), p.path, netip.MustParseAddrPort("10.77.10.22:5060"), ended, 5*time.Second)
+	wantErr(t, err, "got no ACK", "capture ended")
+}
