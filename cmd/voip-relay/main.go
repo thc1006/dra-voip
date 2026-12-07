@@ -35,7 +35,7 @@ const usage = `usage: voip-relay run [--demo-media] [--demo-authorize-twice]
        voip-relay probe
 
 --demo-media starts RTPengine and the NG gate without ConfirmStart, and
---demo-authorize-twice asks for a second epoch and logs the answer; both
+--demo-authorize-twice asks again for the epoch and logs the answer; both
 are for the demo only.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }

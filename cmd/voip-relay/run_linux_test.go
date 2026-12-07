@@ -53,18 +53,21 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// node answers AuthorizeStart with reply, and AlreadyAuthorized after an OK.
+// node answers AuthorizeStart with reply. After an OK it gives the same
+// reply to the same process and AlreadyAuthorized to another one.
 type node struct {
 	reply authority.Reply
-	given *atomic.Bool
+	given *atomic.Int64
 }
 
-func (n node) AuthorizeStart(context.Context, authority.Caller) authority.Reply {
-	if n.given.Load() {
-		return authority.Reply{Result: authority.AlreadyAuthorized, Detail: "epoch held"}
+func (n node) AuthorizeStart(_ context.Context, c authority.Caller) authority.Reply {
+	if n.reply.Result != authority.OK {
+		return n.reply
 	}
-	n.given.Store(n.reply.Result == authority.OK)
-	return n.reply
+	if n.given.CompareAndSwap(0, int64(c.PID)) || n.given.Load() == int64(c.PID) {
+		return n.reply
+	}
+	return authority.Reply{Result: authority.AlreadyAuthorized, Detail: "epoch held"}
 }
 func (node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
@@ -116,7 +119,7 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
 	if err := os.WriteFile(filepath.Join(dir, files.EndpointName), j, files.EndpointMode); err != nil {
 		t.Fatal(err)
 	}
-	s, err := authority.Listen(dir, node{reply, new(atomic.Bool)}, func(string, int, int) error { return nil })
+	s, err := authority.Listen(dir, node{reply, new(atomic.Int64)}, func(string, int, int) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +162,7 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rc := <-done; rc != 0 || !strings.Contains(stderr.String(), "holding an epoch") ||
-		!strings.Contains(stderr.String(), `msg="second AuthorizeStart" result=AlreadyAuthorized detail="epoch held"`) {
+		!strings.Contains(stderr.String(), `msg="second AuthorizeStart" result=OK epoch=0123456789abcdef0123456789abcdef`) {
 		t.Errorf("exit %d, stderr %q", rc, stderr.String())
 	}
 	if _, err := os.Stat(terminationLog); err == nil {

@@ -62,12 +62,12 @@ func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 	defer func() { _ = conn.Close() }()
 	log.Info("holding an epoch", "claim", e.ClaimUID, "device", e.DeviceName, "epoch", epoch)
 	if twice {
-		// The node must refuse a second epoch while this one is held.
+		// The same process asking again gets its epoch back with OK.
 		c, r, err := relay.AuthorizeOnce(ctx, dial)
 		if c != nil {
 			_ = c.Close()
 		}
-		log.Info("second AuthorizeStart", "result", r.Result, "detail", r.Detail, "err", err)
+		log.Info("second AuthorizeStart", "result", r.Result, "epoch", r.Epoch, "detail", r.Detail, "err", err)
 	}
 	l, err := relay.ServeReady(readySocket)
 	if err != nil {
