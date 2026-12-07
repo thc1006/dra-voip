@@ -33,8 +33,13 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// TAPI is the deadline of one API request; a CAS has its own.
-const TAPI = 1500 * time.Millisecond
+// Time budget of a relaxation.
+const (
+	R     = 20 * time.Second        // up to the CAS, from before the external lock
+	TAPI  = 1500 * time.Millisecond // one API request; the CAS's own deadline
+	Ww    = 3 * time.Second         // the witness, a target
+	TPost = time.Second             // files and commit after the CAS, a target
+)
 
 // ErrUnknown marks a CAS sent without an answer; its intent stays.
 var ErrUnknown = errors.New("CAS outcome unknown")
@@ -54,6 +59,7 @@ type Config struct {
 // Reconciler runs the relaxations of one record.
 type Reconciler struct {
 	Config
+	ext chan struct{} // the external lock
 }
 
 // New returns a Reconciler for c.
@@ -61,8 +67,56 @@ func New(c Config) *Reconciler {
 	if c.Clock == nil {
 		c.Clock = clock.RealClock{}
 	}
-	return &Reconciler{Config: c}
+	return &Reconciler{Config: c, ext: make(chan struct{}, 1)}
 }
+
+// Relax runs a relaxation up to its CAS. ctx only decides whether it may
+// start: the API calls have their own context, bounded by R up to the CAS
+// and by TAPI for the CAS. A Confirmed intent is then committed by the
+// caller with Commit. On error the intent is abandoned, or stays Sent
+// after an ErrUnknown.
+func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files GrantFiles) (Intent, error) {
+	if err := ctx.Err(); err != nil {
+		return Intent{}, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if left := dl.Sub(r.Clock.Now()); left < R+TPost {
+			return Intent{}, fmt.Errorf("%w: %v left, a relaxation needs %v", ErrRetry, left, R+TPost)
+		}
+	}
+	rctx, cancel := r.within(context.WithoutCancel(ctx), R)
+	defer cancel()
+	lctx, lcancel := r.within(rctx, R-8*TAPI-Ww)
+	err := r.lock(lctx)
+	lcancel()
+	if err != nil {
+		return Intent{}, fmt.Errorf("%w: the external lock is busy", ErrRetry)
+	}
+	defer r.unlock()
+	in, base, err := r.toBase(rctx, kind, body, files)
+	if err == nil && rctx.Err() != nil {
+		err = fmt.Errorf("%w: R passed before the CAS", ErrRetry)
+	}
+	if err != nil {
+		if in.TxnID != (ids.TxnID{}) {
+			err = errors.Join(err, r.abandon(in.TxnID))
+		}
+		return in, err
+	}
+	return r.cas(ctx, in, base)
+}
+
+// lock takes the external lock, waiting as long as ctx lets it.
+func (r *Reconciler) lock(ctx context.Context) error {
+	select {
+	case r.ext <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Reconciler) unlock() { <-r.ext }
 
 // cas is step 4. Its writeID is on disk before it goes out.
 func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.EndpointOwnership) (Intent, error) {

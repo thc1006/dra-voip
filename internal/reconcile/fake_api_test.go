@@ -49,6 +49,8 @@ type fakeAPI struct {
 	// onUpdate sees each status write first; an error fails it.
 	onUpdate func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error
 	requests int // witness requests written
+	// afterGet runs after each Get has read the record.
+	afterGet func()
 }
 
 func newFakeAPI(eo *v1alpha1.EndpointOwnership) *fakeAPI {
@@ -60,7 +62,11 @@ func (a *fakeAPI) latest() *v1alpha1.EndpointOwnership { return a.history[len(a.
 func (a *fakeAPI) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.latest().DeepCopy(), a.date, ctx.Err()
+	eo, err := a.latest().DeepCopy(), ctx.Err()
+	if a.afterGet != nil {
+		a.afterGet()
+	}
+	return eo, a.date, err
 }
 
 func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership, rv string) (*v1alpha1.EndpointOwnership, error) {
