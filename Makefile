@@ -95,6 +95,7 @@ verify-hack:
 	hack/fetch-helm_test.sh
 	hack/fetch-timeouts_test.sh
 	hack/kind/build-node-image_test.sh
+	hack/kind/cluster_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
