@@ -222,6 +222,49 @@ scan "utf-16be user" 1 notes.txt '\0b\0y\0 \0e\0v\0u\0s\0e\0r\0\n'
 scan "utf-16le address" 1 notes.txt 'p\0e\0e\0r\0 \x009\0.\x009\0.\x009\0.\x009\0\n\0'
 scan "utf-16le clean" 0 notes.txt 'p\0e\0e\0r\0 \x001\x000\0.\x007\x007\0.\x001\x000\0.\x001\x001\0\n\0'
 
+# packet SRC: prints one UDP packet from SRC, four bytes of hex, to
+# 10.77.10.11, with no text in it to find, as printf %b input.
+packet() {
+  printf '%s' '\x02\x02\x02\x02\x02\x02\x04\x04\x04\x04\x04\x04\x08\0' \
+    "\\x45\\0\\0\\x20\\0\\x01\\0\\0\\x40\\x11\\0\\0$1\\x0a\\x4d\\x0a\\x0b" '\0\x35\x0f\xa0\0\x0c\0\0abcd'
+}
+# capture NAME FORMAT SRC: writes a pcap or pcapng capture of that packet.
+capture() {
+  if [[ $2 == pcap ]]; then
+    printf '%b' '\xd4\xc3\xb2\xa1\x02\0\x04\0\0\0\0\0\0\0\0\0\xff\xff\0\0\x01\0\0\0' \
+      '\x01\0\0\0\0\0\0\0\x2e\0\0\0\x2e\0\0\0' "$(packet "$3")" >"$1"
+  else
+    printf '%b' '\x0a\x0d\x0d\x0a\x1c\0\0\0\x4d\x3c\x2b\x1a\x01\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff\x1c\0\0\0' \
+      '\x01\0\0\0\x14\0\0\0\x01\0\0\0\xff\xff\0\0\x14\0\0\0' \
+      '\x06\0\0\0\x50\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x2e\0\0\0\x2e\0\0\0' "$(packet "$3")" '\0\0\x50\0\0\0' >"$1"
+  fi
+}
+if command -v tcpdump >/dev/null; then
+  for f in pcap pcapng; do
+    d=$(mktemp -d "$tmp/ev.XXXXXX")
+    capture "$d/bridge.$f" "$f" '\x09\x09\x09\x09'
+    check "$f from a public address" "$d" 1 "$d/bridge.$f: 1 packets with an address"
+    d=$(mktemp -d "$tmp/ev.XXXXXX")
+    capture "$d/bridge.$f" "$f" '\x0a\x4d\x0a\x0c'
+    check "$f between private addresses" "$d" 0 ""
+  done
+  d=$(mktemp -d "$tmp/ev.XXXXXX")
+  printf '\xd4\xc3\xb2\xa1\x02\0\x04\0\0\0\0\0\0\0\0\0\xff\xff\0\0\x01\0\0\0\x01\0\0\0' >"$d/cut.pcap"
+  check "truncated pcap" "$d" 1 "$d/cut.pcap"
+  # Without tcpdump, a capture fails whatever it holds.
+  mkdir "$tmp/no-tcpdump"
+  for t in bash awk cut file find grep mktemp rm tr wc; do ln -s "$(command -v "$t")" "$tmp/no-tcpdump/$t"; done
+  ln -s "$tmp/bin/hostname" "$tmp/no-tcpdump/hostname"
+  d=$(mktemp -d "$tmp/ev.XXXXXX")
+  capture "$d/bridge.pcap" pcap '\x0a\x4d\x0a\x0c'
+  check "pcap without tcpdump" "$d" 1 "tcpdump is not found" PATH="$tmp/no-tcpdump"
+elif [[ -n ${CI:-} ]]; then
+  fails=$((fails + 1))
+  echo "FAIL pcap headers: tcpdump not found, and CI must run these checks"
+else
+  echo "SKIP pcap headers: tcpdump not found"
+fi
+
 # name NAME WANT: checks a directory holding only a clean file at NAME. A
 # name that is a hit must be counted, not printed.
 name() {

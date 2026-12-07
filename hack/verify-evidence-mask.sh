@@ -47,9 +47,12 @@
 # end, as in CR LF, counts as the line end.
 #
 # Not seen: addresses inside a word or a longer number, such as "host-8.8.8.8"
-# and "id=8.8.8.8.1", and addresses in the binary headers of a pcap. Seen
-# though harmless: versions with no such word before them, such as
-# "libfoo 1.2.3.4" and "1:2.36.1.2", outside sbom.txt.
+# and "id=8.8.8.8.1". Seen though harmless: versions with no such word before
+# them, such as "libfoo 1.2.3.4" and "1:2.36.1.2", outside sbom.txt.
+#
+# The packet headers in a pcap or pcapng capture are checked for addresses as
+# tcpdump -nn prints them; such a file fails if tcpdump is missing or cannot
+# read all of it.
 #
 # Compressed files, as file(1) names them, and UTF-16 and UTF-32 text that
 # file(1) tells apart fail whatever they hold, since the checks cannot read
@@ -204,7 +207,8 @@ masks() {
 
 list=$(mktemp)
 nonul=$(mktemp)
-trap 'rm -f "$list" "$nonul"' EXIT
+packets=$(mktemp)
+trap 'rm -f "$list" "$nonul" "$packets"' EXIT
 hits=0 names=0
 if ! find "$1" -mindepth 1 -print0 >"$list"; then
   echo "$1: cannot list every file" >&2
@@ -261,6 +265,23 @@ while IFS= read -r -d '' f; do
     if ((n + a)); then
       echo "$f: $n lines with a masked string, $a with an address" >&2
       hits=1
+    fi
+    # The packet headers, as tcpdump prints them. Read from standard input,
+    # which AppArmor's profile for tcpdump allows from any directory.
+    if [[ ${mime%%;*} == application/vnd.tcpdump.pcap || $(file -b "$f") == pcapng* ]]; then
+      if ! command -v tcpdump >/dev/null; then
+        echo "$f: a capture, and tcpdump is not found to read it" >&2
+        hits=1
+      elif ! LC_ALL=C tcpdump -nn -r - <"$f" >"$packets" 2>/dev/null; then
+        echo "$f: tcpdump cannot read all of it" >&2
+        hits=1
+      else
+        a=$(awk "$addresses" "$packets" | wc -l)
+        if ((a)); then
+          echo "$f: $a packets with an address" >&2
+          hits=1
+        fi
+      fi
     fi
     continue
   fi
