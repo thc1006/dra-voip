@@ -36,3 +36,15 @@ func startTicks(stat []byte) (uint64, error) {
 	}
 	return strconv.ParseUint(f[19], 10, 64)
 }
+
+// privateInit reports whether a /proc/<pid>/status file shows PID 1 of a
+// PID namespace exactly one level below the reader's, where it is pid.
+func privateInit(status string, pid int) bool {
+	for line := range strings.Lines(status) {
+		if v, ok := strings.CutPrefix(line, "NSpid:"); ok {
+			f := strings.Fields(v)
+			return len(f) == 2 && f[0] == strconv.Itoa(pid) && f[1] == "1"
+		}
+	}
+	return false
+}

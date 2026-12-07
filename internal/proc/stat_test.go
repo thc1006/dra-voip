@@ -32,3 +32,17 @@ func TestStartTicks(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateInit(t *testing.T) {
+	for status, want := range map[string]bool{
+		"Name:\tsleep\nNSpid:\t117\t1\n": true,
+		"NSpid:\t117\n":                  false,
+		"NSpid:\t117\t201\t1\n":          false,
+		"NSpid:\t118\t1\n":               false,
+		"Name:\tsleep\n":                 false,
+	} {
+		if got := privateInit(status, 117); got != want {
+			t.Errorf("privateInit(%q, 117) = %v, want %v", status, got, want)
+		}
+	}
+}

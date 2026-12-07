@@ -17,14 +17,150 @@ limitations under the License.
 package proc
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func fixedCgroup(line string) CgroupReader {
+	return func(int) (string, error) { return line, nil }
+}
+
+func wantFailure(t *testing.T, err error, want CheckFailure) {
+	t.Helper()
+	var ce *CallerError
+	if !errors.As(err, &ce) || ce.Check != want {
+		t.Errorf("got %v, want check %s", err, want)
+	}
+}
+
+func TestCheckCallerRejects(t *testing.T) {
+	self, err := SelfNetNS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidfd, pid, m := selfPidfd(t), os.Getpid(), ProbeNetNSMode()
+	other := NetNSRef{Dev: self.Dev, Ino: self.Ino + 1}
+	_, err = CheckCaller(pidfd, pid, uidKind, m, other, fixedCgroup(kindCgroup(uidKind)))
+	wantFailure(t, err, FailNetNS)
+	_, err = CheckCaller(pidfd, pid, uidKind, m, self, ReadCgroup)
+	wantFailure(t, err, FailCgroup)
+	nested := "0::/kubepods/pod" + uidOther + "/pod" + uidKind + "/" + cidOther + "\n"
+	for _, uid := range []string{uidKind, uidOther} {
+		_, err = CheckCaller(pidfd, pid, uid, m, self, fixedCgroup(nested))
+		wantFailure(t, err, FailCgroup)
+	}
+	_, err = CheckCaller(pidfd, pid, uidKind, m, self, fixedCgroup(kindCgroup(uidKind)))
+	wantFailure(t, err, FailNSpid)
+}
+
+// newPIDNS starts sleep as PID 1 of a new PID namespace in a new user
+// namespace and returns its PID as the host sees it, and its parent.
+func newPIDNS(t *testing.T, extra ...string) (int, *os.Process) {
+	t.Helper()
+	path, err := exec.LookPath("unshare")
+	if err != nil {
+		skipUnlessCI(t, "no unshare: %v", err)
+	}
+	args := append([]string{"--user", "--pid", "--mount-proc", "--kill-child"}, extra...)
+	cmd := exec.Command(path, append(args, "sleep", "60")...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait := sync.OnceValue(cmd.Wait)
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = wait() })
+	children := "/proc/" + strconv.Itoa(cmd.Process.Pid) + "/task/" + strconv.Itoa(cmd.Process.Pid) + "/children"
+	for range 100 {
+		b, _ := os.ReadFile(children)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			comm, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
+			if string(comm) == "sleep\n" {
+				return pid, cmd.Process
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// stderr is complete only after Wait.
+	_ = cmd.Process.Kill()
+	_ = wait()
+	skipUnlessCI(t, "unshare %q did not start sleep: %s", args, stderr.Bytes())
+	return 0, nil
+}
+
+func skipUnlessCI(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("CI") == "true" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+func TestCheckCallerAllowsPrivatePIDNamespace(t *testing.T) {
+	self, err := SelfNetNS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, parent := newPIDNS(t)
+	pidfd, err := PidfdOpen(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	for _, m := range []NetNSMode{ProbeNetNSMode(), NetNSProc} {
+		id, err := CheckCaller(pidfd, pid, uidKind, m, self, fixedCgroup(kindCgroup(uidKind)))
+		if err != nil || id.PID != pid || id.StartTicks == 0 || id.PIDNamespace == 0 {
+			t.Errorf("%v: %+v, %v", m, id, err)
+		}
+		_, err = CheckCaller(pidfd, pid, uidOther, m, self, fixedCgroup(kindCgroup(uidKind)))
+		wantFailure(t, err, FailCgroup)
+	}
+
+	netPID, _ := newPIDNS(t, "--net")
+	netPidfd, err := PidfdOpen(netPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(netPidfd) }()
+	_, err = CheckCaller(netPidfd, netPID, uidKind, ProbeNetNSMode(), self, fixedCgroup(kindCgroup(uidKind)))
+	wantFailure(t, err, FailNetNS)
+
+	// The caller dies during the checks. With unshare stopped, its zombie
+	// keeps /proc readable, so only the last pidfd check sees it.
+	if err := parent.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	dying := func(int) (string, error) {
+		if err := SendKill(pidfd); err != nil {
+			return "", err
+		}
+		for live := true; live; time.Sleep(10 * time.Millisecond) {
+			live, _ = pidfdLive(pidfd)
+		}
+		return kindCgroup(uidKind), nil
+	}
+	_, err = CheckCaller(pidfd, pid, uidKind, ProbeNetNSMode(), self, dying)
+	wantFailure(t, err, FailGone)
+	if err := parent.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := os.Stat(procPath(pid, "stat")); err == nil; _, err = os.Stat(procPath(pid, "stat")) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, err = CheckCaller(pidfd, pid, uidKind, NetNSProc, self, fixedCgroup(kindCgroup(uidKind)))
+	wantFailure(t, err, FailGone)
+}
 
 func TestSavedProcess(t *testing.T) {
 	cmd := exec.Command("sleep", "20")
