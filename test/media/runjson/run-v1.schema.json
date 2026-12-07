@@ -503,7 +503,7 @@
     "Declared": {"enum": ["pass", "negative", "fail", "void", "injection-invalid", "condition"]},
     "Reason": {
       "type": "string",
-      "pattern": "^(derivation|environment-assumption|sample-tolerance|acceptance-limit|observation-requirement|declared-limit|precondition|execution|maintenance|content)/[a-z0-9][a-z0-9-]*: \\S.*$",
+      "pattern": "^(derivation|environment-assumption|sample-tolerance|acceptance-limit|observation-requirement|declared-limit|precondition|execution|maintenance|content)/[a-z0-9][a-z0-9-]*: [!-~][ -~]*$",
       "description": "<category>/<item>: <text>"
     }
   }

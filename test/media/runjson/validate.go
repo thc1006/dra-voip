@@ -111,7 +111,7 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
 	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
-		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: \S.*$`),
+		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: [!-~][ -~]*$`),
 }
 
 // checker collects the rules a run breaks.

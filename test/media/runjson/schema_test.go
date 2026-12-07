@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"maps"
 	"reflect"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
@@ -45,6 +46,32 @@ func TestSchemaIsJSON(t *testing.T) {
 	}
 	if id, _ := s["$id"].(string); !strings.Contains(id, "run-v1") {
 		t.Errorf("$id = %v", s["$id"])
+	}
+}
+
+// TestPatternsAreASCII keeps each pattern of the schema to ASCII classes
+// and literals. Then it means the same in Go and in ECMA-262, whose \s, \S
+// and . differ from Go's on CR, NBSP, U+2028 and other characters.
+func TestPatternsAreASCII(t *testing.T) {
+	var ascii func(re *syntax.Regexp) bool
+	ascii = func(re *syntax.Regexp) bool {
+		switch re.Op {
+		case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+			return false
+		case syntax.OpLiteral, syntax.OpCharClass:
+			for _, r := range re.Rune {
+				if r < ' ' || r > '~' {
+					return false
+				}
+			}
+		}
+		return !slices.ContainsFunc(re.Sub, func(s *syntax.Regexp) bool { return !ascii(s) })
+	}
+	all := slices.Collect(maps.Values(formats))
+	for _, re := range append(all, timePattern) {
+		if p, err := syntax.Parse(re.String(), syntax.Perl); err != nil || !ascii(p) {
+			t.Errorf("%s: not ASCII only (%v)", re, err)
+		}
 	}
 }
 

@@ -194,6 +194,14 @@ func TestReasonFormat(t *testing.T) {
 		"bridge netfilter: x":          false,
 		"precondition/-netfilter: x":   false,
 		"execution/kernel-taint-added": false,
+		// Go's \s and . differ from ECMA-262's on these.
+		"content/x: \u00a0nbsp first": false,
+		"content/x: \vvt first":       false,
+		"content/x: \ufeffbom first":  false,
+		"content/x: a\rb":             false,
+		"content/x: a\u2028b":         false,
+		"content/x: a\u2029b":         false,
+		"content/x: a\u00a0b":         false,
 	} {
 		if got := formats[reflect.TypeFor[Reason]()].MatchString(s); got != ok {
 			t.Errorf("%q: match %v, want %v", s, got, ok)

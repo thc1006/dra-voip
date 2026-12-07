@@ -68,7 +68,10 @@ type ImageID string
 // ID names a file, capture or injection; the three share one namespace.
 type ID string
 
-// Reason is "<category>/<item>: <text>".
+// Reason is "<category>/<item>: <text>". The text is printable ASCII and
+// starts with other than a space. A writer escapes other text first, for
+// example with strconv.QuoteToASCII, and prints a time.Duration in ms
+// rather than with %v, which writes µs.
 type Reason string
 
 // VerdictValue is the verdict of a run. FLAKY and PENDING are verdicts
