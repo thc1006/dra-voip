@@ -1696,3 +1696,27 @@ func TestLinkType(t *testing.T) {
 		{"empty", func(r *Run) { r.Captures[0].LinkType = "" }, "captures[0].linkType", "required"},
 	})
 }
+
+// Each case below once passed with a rule of Validate changed.
+func TestRuleBoundaries(t *testing.T) {
+	stop := toStopRelay(t)
+	checkChanges(t, "g0b-baseline", []change{
+		{"main time off by 1 us", func(r *Run) { *r.Injections[0].EMinMain = r.Injections[0].EMinMain.Add(time.Microsecond) }, "", ""},
+		{"main time off by 2 us", func(r *Run) { *r.Injections[0].EMinMain = r.Injections[0].EMinMain.Add(2 * time.Microsecond) }, "injections[0].eMinMain", "moved by epsilonRelMs"},
+		{"t8-pause for T8 1.5s", func(r *Run) {
+			r.CaseID, r.Variant, r.Outcome.Declared = "T8", "1.5s", "void"
+			r.Reruns = []Rerun{{"20261205T010000Z-ffff", "t8-pause", []Reason{"declared-limit/x: y"}}}
+		}, "reruns[0].category", "only for T8 400ms"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"started as it finished", func(r *Run) { stop(r); r.Injections[0].FinishedAt.StartedAt = r.Injections[0].FinishedAt.Value }, "injections[0].finishedAt.startedAt", "not before value"},
+		{"underscore in a name", func(r *Run) { r.UAs[0].Name = "ua_1" }, "uas[0].name", "match"},
+		{"run check failed without txDropped", func(r *Run) {
+			r.Captures[0].TxDropped = nil
+			r.Purpose, r.Outcome, r.Smoke, r.Seed, r.OracleSHA256 = "smoke", nil, []SmokeCheck{{Name: "run", Error: "exit 1"}}, nil, ""
+		}, "", ""},
+	})
+	checkChanges(t, "g0a-smoke", []change{
+		{"calibration attempt 4", func(r *Run) { toCalibration(r); r.Attempt = 4 }, "", ""},
+	})
+}
