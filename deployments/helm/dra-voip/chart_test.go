@@ -34,7 +34,10 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const namespace = "dra-voip-system"
+const (
+	namespace = "dra-voip-system"
+	nodeImage = "localhost/dra-voip/dra-voip-node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
 
 // object is one rendered object and the helm binary that rendered it.
 type object struct {
@@ -90,7 +93,8 @@ func render(t *testing.T, args ...string) ([]object, error) {
 func renderWith(t *testing.T, version string, args ...string) ([]object, error) {
 	t.Helper()
 	helm := helmBin(t, version)
-	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3"}, args...)
+	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3",
+		"--set", "images.node=" + nodeImage}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), helm, args...)
 	cmd.Stderr = &stderr
@@ -159,6 +163,8 @@ func TestInstallGuards(t *testing.T) {
 	}{
 		{[]string{"--namespace", "default"}, "install dra-voip into namespace dra-voip-system, not default"},
 		{[]string{"--kube-version", "v1.36.9"}, "chart requires kubeVersion"},
+		{[]string{"--set", "images.node=localhost/dra-voip/dra-voip-node:dev"}, `images.node must be NAME@sha256:<64 hex>, not "localhost/dra-voip/dra-voip-node:dev"`},
+		{[]string{"--set", "witness.source=Kamailio"}, `witness.source must be kamailio or none, not "Kamailio"`},
 	} {
 		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)
