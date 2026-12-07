@@ -37,7 +37,7 @@ func frameAt(t *testing.T, ps []align.Placed, c int64, f int) align.Placed {
 
 func TestExactWhole(t *testing.T) {
 	spec, st, cm, wav := call()
-	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}))
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	if len(ps) != 2*len(st.Pkts) {
 		t.Fatalf("%d frames, want %d", len(ps), 2*len(st.Pkts))
 	}
@@ -54,7 +54,7 @@ func TestExactWhole(t *testing.T) {
 func TestExactHalves(t *testing.T) {
 	spec, st, cm, wav := call()
 	wav = slices.Delete(wav, lead+12000, lead+12080)
-	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}))
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	if p := frameAt(t, ps, 12000, 0); p.Method == align.Exact {
 		t.Errorf("discarded frame = %+v, want it not matched", p)
 	}
@@ -83,7 +83,7 @@ func TestExactAmbiguous(t *testing.T) {
 		far := slices.Clone(wav)
 		clear(far[lead+12000 : lead+12080])
 		copy(far[at:], second)
-		ps := align.Place(far, st, cm, align.LocateMarkers(far, st, cm, spec, align.Method2{}))
+		ps := align.Place(far, st, cm, align.LocateMarkers(far, st, cm, spec, align.Method2{}), spec, align.Method2{})
 		if p := frameAt(t, ps, 12000, 1); p.Method != align.Exact || p.Pos != lead+12080 {
 			t.Errorf("frame with a copy at %d = %+v, want exact at %d", at, p, lead+12080)
 		}
@@ -92,7 +92,7 @@ func TestExactAmbiguous(t *testing.T) {
 	// So does a copy of the whole packet.
 	whole := slices.Clone(wav)
 	copy(whole[lead+10000:], wav[lead+12000:lead+12160])
-	ps := align.Place(whole, st, cm, align.LocateMarkers(whole, st, cm, spec, align.Method2{}))
+	ps := align.Place(whole, st, cm, align.LocateMarkers(whole, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	for f := range 2 {
 		if p := frameAt(t, ps, 12000, f); p.Method != align.Exact || p.Pos != lead+12000+80*int64(f) {
 			t.Errorf("packet with a copy: frame %d = %+v, want exact at %d", f, p, lead+12000+80*f)
@@ -100,7 +100,7 @@ func TestExactAmbiguous(t *testing.T) {
 	}
 
 	copy(wav[lead+12000:], second)
-	ps = align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}))
+	ps = align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	for f := range 2 {
 		if p := frameAt(t, ps, 12000, f); p.Method == align.Exact {
 			t.Errorf("frame %d = %+v, want it not matched", f, p)
@@ -115,7 +115,7 @@ func TestExactWholeInOrder(t *testing.T) {
 	w := slices.Clone(wav)
 	copy(w[lead+10000:], wav[lead+12000:lead+12160])
 	copy(w[lead+12240:], wav[lead+12000:lead+12080])
-	ps := align.Place(w, st, cm, align.LocateMarkers(w, st, cm, spec, align.Method2{}))
+	ps := align.Place(w, st, cm, align.LocateMarkers(w, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	for f := range 2 {
 		if p := frameAt(t, ps, 12000, f); p.Method != align.Exact || p.Pos != lead+12000+80*int64(f) {
 			t.Errorf("frame %d = %+v, want exact at %d", f, p, lead+12000+80*f)
@@ -140,7 +140,7 @@ func TestExactRangeEdges(t *testing.T) {
 	} {
 		w := make([]int16, len(wav))
 		copy(w[c.at:], x)
-		ps := align.Place(w, one, cm, markers)
+		ps := align.Place(w, one, cm, markers, spec, align.Method2{})
 		if len(ps) != 2 {
 			t.Fatalf("%d frames, want 2", len(ps))
 		}

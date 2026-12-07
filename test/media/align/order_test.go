@@ -36,7 +36,7 @@ func TestExactFramesSwapped(t *testing.T) {
 	}
 	copy(wav[lead+12000:], ref[12240:12320])
 	copy(wav[lead+12240:], ref[12080:12160])
-	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}))
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	var placed []align.Placed
 	for _, p := range ps {
 		if p.Pos >= 0 {
@@ -73,7 +73,7 @@ func TestExactFrameOverlapsNext(t *testing.T) {
 	copy(wav[lead+12120:], y[:40])
 	p := &st.Pkts[75]
 	p.Samples = append(slices.Clone(p.Samples[:80]), y...)
-	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}))
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	if f := frameAt(t, ps, 12000, 1); f.Method == align.Exact {
 		t.Errorf("overlapping frame = %+v, want it not exact", f)
 	}
@@ -98,7 +98,7 @@ func TestExactFramesOverlap(t *testing.T) {
 	clear(wav[lead+12000 : lead+12320])
 	copy(wav[lead+12100:], f1)
 	copy(wav[lead+12180:], z)
-	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}))
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	for _, c := range []struct{ pkt, f int64 }{{12000, 1}, {12160, 0}} {
 		if f := frameAt(t, ps, c.pkt, int(c.f)); f.Method == align.Exact {
 			t.Errorf("overlapping frame %d of %d = %+v, want it not exact", c.f, c.pkt, f)
@@ -119,7 +119,7 @@ func TestExactFramesTangled(t *testing.T) {
 	for i, at := range []int64{12480, 12640, 12800, 12000, 12160, 12320} {
 		copy(wav[lead+at:], ref[contents[i]:contents[i]+80])
 	}
-	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}))
+	ps := align.Place(wav, st, cm, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), spec, align.Method2{})
 	for _, c := range contents {
 		if f := frameAt(t, ps, c-80, 1); f.Method == align.Exact {
 			t.Errorf("tangled frame at %d = %+v, want it not exact", c, f)

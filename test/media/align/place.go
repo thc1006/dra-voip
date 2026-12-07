@@ -19,6 +19,8 @@ package align
 import (
 	"cmp"
 	"slices"
+
+	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
 // frameSamples is a pjmedia frame, 10 ms; a packet carries two.
@@ -45,7 +47,13 @@ type Placed struct {
 // between the packets placed whole before and after it, and is placed if
 // one remains. Playout is monotonic, so two placed frames out of content
 // order, or overlapping, are both unplaced, until none are.
-func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit) []Placed {
+//
+// A packet with marker samples that no exact match placed is placed at the
+// correlation peak of its samples in the same search, if m2 accepts the
+// peak and it lies between the frames placed exactly before and after the
+// packet. The check takes the exact frames as they are; frames out of
+// order, correlated ones included, are unplaced after it.
+func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play playfile.Spec, m2 Method2) []Placed {
 	var located []MarkerHit
 	for _, m := range markers {
 		if m.Pos >= 0 {
@@ -62,16 +70,16 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit) []Place
 		lo, hi := searchRange(located, c, int64(len(wav)))
 		whole = append(whole, find(wav, p.Samples, lo, hi))
 		for f := range 2 {
-			out = append(out, Placed{Pkt: i, Frame: f, Content: c + int64(f*frameSamples), Pos: -1})
+			out = append(out, Placed{Pkt: i, Frame: f, Content: c + int64(f*frameSamples), Pos: -1, Lo: -1, Hi: -1})
 		}
 	}
-	set := func(k int, pos int64) {
-		out[k].Method, out[k].Pos, out[k].Lo, out[k].Hi = Exact, pos, pos, pos
+	set := func(k int, pos int64, m Method) {
+		out[k].Method, out[k].Pos, out[k].Lo, out[k].Hi = m, pos, pos, pos
 	}
 	for k, w := range whole {
 		if len(w) == 1 {
-			set(2*k, w[0])
-			set(2*k+1, w[0]+frameSamples)
+			set(2*k, w[0], Exact)
+			set(2*k+1, w[0]+frameSamples, Exact)
 		}
 	}
 	skeleton := placed(out)
@@ -80,8 +88,8 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit) []Place
 			continue
 		}
 		if in := between(skeleton, out[2*k].Content, 2*frameSamples, w); len(in) == 1 {
-			set(2*k, in[0])
-			set(2*k+1, in[0]+frameSamples)
+			set(2*k, in[0], Exact)
+			set(2*k+1, in[0]+frameSamples, Exact)
 		}
 	}
 	skeleton = placed(out)
@@ -93,11 +101,36 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit) []Place
 		x := p.Samples[out[k].Frame*frameSamples : (out[k].Frame+1)*frameSamples]
 		lo, hi := searchRange(located, cm.Content(p.TS), int64(len(wav)))
 		if in := between(skeleton, out[k].Content, frameSamples, find(wav, x, lo, hi)); len(in) == 1 {
-			set(k, in[0])
+			set(k, in[0], Exact)
+		}
+	}
+	exact := placed(out)
+	for k := 0; k < len(out); k += 2 {
+		c := out[k].Content
+		if out[k].Pos >= 0 || out[k+1].Pos >= 0 || !hasMarker(play, c) {
+			continue
+		}
+		lo, hi := searchRange(located, c, int64(len(wav)))
+		pos, best, second, ok := Peak(wav, recv.Pkts[out[k].Pkt].Samples, lo, hi)
+		if ok && m2.Accept(best, second) && len(between(exact, c, 2*frameSamples, []int64{pos})) == 1 {
+			set(k, pos, Correlated)
+			set(k+1, pos+frameSamples, Correlated)
 		}
 	}
 	untangle(out)
 	return out
+}
+
+// hasMarker reports whether the 160 samples from content c overlap a
+// marker of play.
+func hasMarker(play playfile.Spec, c int64) bool {
+	for _, sec := range []int64{c / playfile.PeriodSamples, (c + 2*frameSamples - 1) / playfile.PeriodSamples} {
+		m := playfile.MarkerStart(play, int(sec))
+		if m >= 0 && c < m+playfile.MarkerSamples && m < c+2*frameSamples {
+			return true
+		}
+	}
+	return false
 }
 
 // searchRange returns the first and last start positions to search for a
