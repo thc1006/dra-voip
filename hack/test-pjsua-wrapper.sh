@@ -20,8 +20,8 @@
 # logs, recording and exit status and wavpoll's record out when pjsua quits
 # on "q", is killed with SIGKILL, or the container is stopped, that a failed
 # or stuck wavpoll loses none of pjsua's files, that it refuses a relative
-# OUTDIR, and that a copy that fails part way leaves no exit-status in
-# OUTDIR.
+# OUTDIR and one that holds an exit-status, and that a copy that fails part
+# way leaves no exit-status in OUTDIR.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
 # PJSUA_IMAGE overrides the image.
 
@@ -193,6 +193,22 @@ rt run --rm --name "$name" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
 grep -qF 'absolute' "$work/relative.err" || fail "$name: no usage error: $(<"$work/relative.err")"
 ctr=
 echo "PASS: relative"
+
+# An exit-status already in OUTDIR would vouch for a failed copy, so it is a
+# usage error too.
+name=dravoip-test-pjsua-wrapper-stale
+refuse_leftover "$name"
+mkdir "$work/stale"
+echo 0 >"$work/stale/exit-status"
+ctr=$name
+got=0
+rt run --rm --name "$name" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
+  --memory=16g --memory-swap=16g --network none -v "$work/stale:/out:ro" "$image" \
+  pjsua-wrapper /out --null-audio >/dev/null 2>"$work/stale.err" || got=$?
+[[ $got == 2 ]] || fail "$name: wrapper exited $got, want 2"
+grep -qF 'already has an exit-status' "$work/stale.err" || fail "$name: no usage error: $(<"$work/stale.err")"
+ctr=
+echo "PASS: stale"
 
 start quit
 wait_ready

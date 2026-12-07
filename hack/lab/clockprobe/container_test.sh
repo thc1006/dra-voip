@@ -35,10 +35,15 @@ image=localhost/dra-voip/nft-helper:0.1
 bin=$root/_output/clockprobe
 limits=(--memory=16g --memory-swap=16g --pull=never --label "$label" --network "$net")
 
-# leftovers prints the containers and networks with the label.
+# leftovers prints the containers and networks with the label, or fails the
+# test if podman cannot list them: an empty list must mean none.
 leftovers() {
-  podman ps -aq --filter "label=$label"
-  podman network ls -q --filter "label=$label"
+  local out
+  if ! out=$(podman ps -aq --filter "label=$label" && podman network ls -q --filter "label=$label"); then
+    echo "FAIL: cannot list the containers and networks labeled $label" >&2
+    return 1
+  fi
+  printf '%s' "$out"
 }
 
 # remove removes the containers and network this run created, the ones in
@@ -57,7 +62,8 @@ remove() {
 }
 
 # Ones left by an earlier run are not this run's to remove.
-if [[ -n $(leftovers) ]]; then
+left=$(leftovers)
+if [[ -n $left ]]; then
   echo "FAIL: containers or networks labeled $label exist; remove them with:" >&2
   echo "  podman rm -f dravoip-clockprobe-probe dravoip-clockprobe-resp; podman network rm $net" >&2
   exit 1
@@ -84,7 +90,8 @@ for c in probe resp; do
   [[ $rc == 0 ]] || { echo "FAIL: $c exited $rc" >&2; exit 1; }
 done
 remove
-if [[ -n $(leftovers) ]]; then
+left=$(leftovers)
+if [[ -n $left ]]; then
   echo "FAIL: containers or networks labeled $label are left" >&2
   exit 1
 fi

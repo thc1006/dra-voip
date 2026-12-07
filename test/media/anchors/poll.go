@@ -36,7 +36,8 @@ type Read struct {
 }
 
 // ParsePoll parses the "START END SIZE" lines wavpoll writes. It rejects a
-// last line without its newline, which a stopped writer can leave cut short.
+// last line without its newline, which a stopped writer can leave cut short,
+// and a size below the one before: pjsua only appends to the recording.
 func ParsePoll(r io.Reader) ([]Read, error) {
 	var reads []Read
 	br := bufio.NewReader(r)
@@ -55,8 +56,13 @@ func ParsePoll(r io.Reader) ([]Read, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
-		if k := len(reads); k > 0 && rd.Start < reads[k-1].Start {
-			return nil, fmt.Errorf("line %d: starts before line %d", n, n-1)
+		if k := len(reads); k > 0 {
+			switch prev := reads[k-1]; {
+			case rd.Start < prev.Start:
+				return nil, fmt.Errorf("line %d: starts before line %d", n, n-1)
+			case rd.Size < prev.Size:
+				return nil, fmt.Errorf("line %d: size %d after %d", n, rd.Size, prev.Size)
+			}
 		}
 		reads = append(reads, rd)
 	}

@@ -64,7 +64,9 @@ requests that Kamailio sent to the relays in a run, with the size of each in
 bytes, run `go run ./test/media/cmd/g0run ng-sizes -dir DIR` on that directory.
 It reads only the run's `capture` directory and prints JSON. If tcpdump
 reported dropped packets or the capture is incomplete, it prints an error
-instead.
+instead. With libpcap 1.11.1 or later, tcpdump's count of packets dropped by
+the interface also includes drops for other reasons, so the command can
+refuse a complete capture.
 
 ## Related projects
 

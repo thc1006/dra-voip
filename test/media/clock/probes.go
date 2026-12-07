@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -136,8 +137,12 @@ func (rec *Record) add(n int, f []string, next *int64) error {
 			StepsHost: v[5], StepsVM: v[6], VM: Identity{BootID: f[7], PID: v[8], Start: v[9]}})
 	}
 	seq := v[0]
-	if seq < *next {
+	switch {
+	case seq < *next:
 		return fmt.Errorf("sequence number %d after %d", seq, *next-1)
+	// No number can follow it.
+	case seq == math.MaxInt64:
+		return fmt.Errorf("sequence number %d", seq)
 	}
 	rec.Gaps += int(seq - *next)
 	*next = seq + 1

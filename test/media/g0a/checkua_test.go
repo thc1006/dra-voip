@@ -147,6 +147,7 @@ func TestCheckUAPoll(t *testing.T) {
 		{"long", "100 110 -1\n200 210 16045\n", "last read 16045 bytes, rec.wav has 16044"},
 		{"empty", "", "wavpoll.txt has no reads"},
 		{"cut", "100 110 -1\n200 210 16044", "no newline"},
+		{"shrinks", "100 110 16045\n200 210 16044\n", "size 16044 after 16045"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := failed(CheckUA(uaOut(t, map[string]string{"wavpoll.txt": tc.poll})))

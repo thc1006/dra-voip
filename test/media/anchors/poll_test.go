@@ -68,6 +68,16 @@ func TestParsePollOrder(t *testing.T) {
 	parseErr(t, "5000 5010 -1\n4999 5020 -1\n", "line 2")
 }
 
+func TestParsePollShrinks(t *testing.T) {
+	// pjsua only appends to the recording.
+	for name, in := range map[string]string{
+		"smaller": "1000 1010 3884\n5000 5010 3564\n",
+		"gone":    "1000 1010 44\n5000 5010 -1\n",
+	} {
+		t.Run(name, func(t *testing.T) { parseErr(t, in, "line 2") })
+	}
+}
+
 func TestParsePollEndBeforeStart(t *testing.T) {
 	parseErr(t, "1000 1010 -1\n5000 4999 -1\n", "line 2")
 }

@@ -35,16 +35,20 @@ import (
 )
 
 func TestNGSizesUsage(t *testing.T) {
-	for _, args := range [][]string{
-		{"ng-sizes"},
-		{"ng-sizes", "-dir"},
-		{"ng-sizes", "-dir="},
-		{"ng-sizes", "-dir", "run", "extra"},
-		{"ng-sizes", "-out", "run"},
+	for _, tc := range []struct {
+		args   []string
+		reason string
+	}{
+		{[]string{"ng-sizes"}, "no -dir"},
+		{[]string{"ng-sizes", "-dir"}, "flag needs an argument: -dir"},
+		{[]string{"ng-sizes", "-dir="}, "no -dir"},
+		{[]string{"ng-sizes", "-dir", "run", "extra"}, `unexpected ["extra"]`},
+		{[]string{"ng-sizes", "-out", "run"}, "flag provided but not defined: -out"},
 	} {
-		code, stdout, stderr := run2(args...)
-		if code != 2 || stdout != "" || !strings.Contains(stderr, "g0run ng-sizes -dir DIR") {
-			t.Errorf("g0run %q: exit %d, stdout %q, stderr %q; want 2 and the usage", args, code, stdout, stderr)
+		code, stdout, stderr := run2(tc.args...)
+		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "g0run: "+tc.reason+"\n") ||
+			!strings.Contains(stderr, "g0run ng-sizes -dir DIR") {
+			t.Errorf("g0run %q: exit %d, stdout %q, stderr %q; want 2, %s and the usage", tc.args, code, stdout, stderr, tc.reason)
 		}
 	}
 	// A mistyped command must not read as if m01 were the only one.

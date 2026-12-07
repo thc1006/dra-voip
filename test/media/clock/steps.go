@@ -25,10 +25,13 @@ import (
 
 // StepHappened reports whether rec shows a clock set on either side, or
 // cannot rule one out, and why. The step counts are flags: any change counts,
-// and so does a missing final count, a changed VM program or a gap.
+// and so does a missing final count, a changed VM program or a gap. The
+// host's count starts at 0, since probe arms its timer; the VM's need not,
+// since chronyd can step the VM's clock at boot.
 func StepHappened(rec Record) (bool, string) {
 	var host, vm first[int64]
 	var id first[Identity]
+	host.see(0)
 	for _, p := range rec.Probes {
 		host.see(p.StepsHost)
 		if !p.Lost {
@@ -82,11 +85,20 @@ func (f *first[T]) see(v T) {
 	}
 }
 
-// Stepped reports whether a chronyd log says chronyd stepped the clock.
+// Stepped reports whether a line of a chronyd log says that chronyd stepped
+// the system clock or saw it jump, in the messages of chrony 4.6.
 func Stepped(chronydLog io.Reader) (bool, error) {
 	b, err := io.ReadAll(chronydLog)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(b, []byte("System clock was stepped")), nil
+	for l := range bytes.Lines(b) {
+		has := func(s string) bool { return bytes.Contains(l, []byte(s)) }
+		if has("System clock was stepped") || has("System time set from RTC") || has(" time jump detected!") ||
+			// initstepslew and chronyd -q say step or slew in one message.
+			((has("System's initial offset") || has("System clock wrong by")) && has("(step)")) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

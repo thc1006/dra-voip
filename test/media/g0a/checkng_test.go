@@ -154,6 +154,19 @@ func TestCheckNGParsed(t *testing.T) {
 	}
 }
 
+func TestCheckNGUnparsedElsewhere(t *testing.T) {
+	// Datagrams that do not parse between the injector and a relay's NG
+	// port carry no command or reply of Kamailio's.
+	injector := netip.MustParseAddrPort("10.77.10.30:9999")
+	udps := append(ngFlow(), ng(injector, ngRelay2, "x", "not bencode"), ng(ngRelay1, injector, "x", "not bencode"))
+	if f := checkNG(udps, kamLog); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+	// One from a relay to another port of Kamailio's counts.
+	udps = append(ngFlow(), ng(ngRelay1, netip.MustParseAddrPort("10.77.10.5:40000"), "x", "not bencode"))
+	wantOnly(t, checkNG(udps, kamLog), "ng offer", "ng answer", "ng delete", "ng other relays")
+}
+
 func TestCheckNGReplyOf(t *testing.T) {
 	// The ok reply comes from another relay, goes to another port than the
 	// delete came from, or comes before the delete.
