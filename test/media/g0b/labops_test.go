@@ -18,11 +18,48 @@ package g0b
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestLabOpsWorkload(t *testing.T) {
+	const runID = "20261207T120000Z-a1b2"
+	m, err := KamailioStaticPod(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(m)
+	f := newLabFake(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case strings.Contains(cmd, "apply -f -"), strings.HasPrefix(cmd, "sudo -n sh -c"), strings.HasPrefix(cmd, "sudo -n mv"):
+			return "", nil, true
+		case strings.Contains(cmd, "logs -n dravoip-g0b relay-"):
+			return "Startup complete\n", nil, true
+		case strings.HasPrefix(cmd, "sudo -n sha256sum"):
+			return hex.EncodeToString(sum[:]) + "  x\n", nil, true
+		case strings.Contains(cmd, "get pod kamailio-cp"):
+			return mirrorJSON("api-1", "static-1", runID, "containerd://c1"), nil, true
+		case strings.HasPrefix(cmd, "sudo -n crictl logs c1"):
+			return "G0-READY\n", nil, true
+		}
+		return "", nil, false
+	}
+	d := testDeps(t, f)
+	if err := (labOps{d}).startWorkload(context.Background(), RunContext{RunID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	applied := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "logs -n dravoip-g0b relay-2") })
+	staged := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "dravoip-kamailio.json.new") })
+	if len(f.called("apply -f -")) != 2 || applied < 0 || staged < applied {
+		t.Errorf("relays must be up before Kamailio: %q", f.calls)
+	}
+}
 
 func TestLabOpsTeardown(t *testing.T) {
 	for _, left := range []string{"", "pod/relay-1\n"} {
