@@ -17,7 +17,10 @@ limitations under the License.
 package plan
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -60,5 +63,23 @@ func TestNodeExecOverSSH(t *testing.T) {
 	}
 	if _, err := ex(t.Context(), "n2", nil, "true"); err == nil || !strings.Contains(err.Error(), "ssh n2: exit status 9") {
 		t.Errorf("wrong node: %v", err)
+	}
+}
+
+// TestProbeScript runs the script preflight sends to each node, with a
+// program on stdin that prints its own path and its arguments.
+func TestProbeScript(t *testing.T) {
+	cmd := exec.Command("sh", "-c", probeScript, "sh", "node-facts", "-counters", "a b,c")
+	cmd.Stdin = strings.NewReader("#!/bin/sh\nprintf '%s|' \"$0\" \"$@\"\n")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(out), "|"), "|")
+	if len(got) != 4 || !slices.Equal(got[1:], []string{"node-facts", "-counters", "a b,c"}) {
+		t.Fatalf("ran %q", got)
+	}
+	if _, err := os.Stat(got[0]); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("left the program at %s: %v", got[0], err)
 	}
 }
