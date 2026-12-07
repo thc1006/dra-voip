@@ -204,3 +204,43 @@ func TestRecordCounts(t *testing.T) {
 		t.Errorf("record name: %v, want unreadable", err)
 	}
 }
+
+// A change cannot move what only the store moves: the incarnation, the
+// writeID numbers and the counts of a record, the files of a grant.
+func TestChangesKeepStoreFields(t *testing.T) {
+	db := intentDB(t)
+	localUpdate(t, db, func(tx *LocalTx) error {
+		before, err := tx.Gen(testRecord)
+		if err != nil {
+			return err
+		}
+		if err := tx.ChangeGen(testRecord, func(g *Gen) error {
+			g.Incarnation, g.FirstSeq, g.NextSeq, g.LocalGen = 9, 5, 99, 7
+			return nil
+		}); err != nil {
+			return err
+		}
+		g, err := tx.Gen(testRecord)
+		if g.Incarnation != before.Incarnation || g.FirstSeq != before.FirstSeq || g.NextSeq != before.NextSeq || g.LocalGen != 7 {
+			t.Errorf("gen %+v after a change, from %+v", g, before)
+		}
+		if err != nil {
+			return err
+		}
+		in, _, err := tx.Intent(testRecord, testTxn)
+		if err != nil {
+			return err
+		}
+		if err := tx.ChangeIntent(testRecord, testTxn, func(i *Intent) error {
+			i.CDISHA256 = strings.Repeat("0", 64)
+			return nil
+		}); err != nil {
+			return err
+		}
+		after, _, err := tx.Intent(testRecord, testTxn)
+		if after.CDISHA256 != in.CDISHA256 || after.EndpointSHA256 != in.EndpointSHA256 {
+			t.Errorf("a change moved the files of a grant: %s", after.CDISHA256)
+		}
+		return err
+	})
+}

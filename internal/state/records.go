@@ -141,17 +141,17 @@ func (l *LocalTx) CreateRecord(r string, g Gen) error {
 func (l *LocalTx) Gen(r string) (Gen, error) { return readGen(l.tx, bs("rec", r)) }
 
 // ChangeGen reads the gen of record r, lets f change it, and writes it.
-// The counts stay the store's own.
+// The incarnation, the writeID numbers and the counts stay the store's own.
 func (l *LocalTx) ChangeGen(r string, f func(*Gen) error) error {
 	g, err := l.Gen(r)
 	if err != nil {
 		return err
 	}
-	counts := g.Counts
+	kept := g
 	if err := f(&g); err != nil {
 		return err
 	}
-	g.Counts = counts
+	g.Incarnation, g.FirstSeq, g.NextSeq, g.Counts = kept.Incarnation, kept.FirstSeq, kept.NextSeq, kept.Counts
 	return putJSON(l.tx, bs("rec", r), genKey, KindGen, &g)
 }
 

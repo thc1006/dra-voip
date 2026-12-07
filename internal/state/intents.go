@@ -131,7 +131,7 @@ func (l *LocalTx) Intent(r string, txn ids.TxnID) (Intent, bool, error) {
 }
 
 // ChangeIntent reads the intent of txn, lets f change it, and writes it.
-// Its kind and attempt count stay.
+// Its kind, attempt count and files stay.
 func (l *LocalTx) ChangeIntent(r string, txn ids.TxnID, f func(*Intent) error) error {
 	in, ok, err := l.Intent(r, txn)
 	if err != nil {
@@ -140,11 +140,11 @@ func (l *LocalTx) ChangeIntent(r string, txn ids.TxnID, f func(*Intent) error) e
 	if !ok {
 		return fmt.Errorf("no intent %v in %s", txn, r)
 	}
-	kind, attempts := in.Kind, in.Attempts
+	kept := in
 	if err := f(&in); err != nil {
 		return err
 	}
-	in.Kind, in.Attempts = kind, attempts
+	in.Kind, in.Attempts, in.EndpointSHA256, in.CDISHA256 = kept.Kind, kept.Attempts, kept.EndpointSHA256, kept.CDISHA256
 	return putJSON(l.tx, intentPath(r), txn[:], KindIntent, &in)
 }
 
