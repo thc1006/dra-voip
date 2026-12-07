@@ -99,6 +99,10 @@ func TestRelayEpochPhaseRank(t *testing.T) {
 	if errs := validate(t, reCRD, obj, toMap(t, &r)); !ruleFailed(errs, msgForward) {
 		t.Errorf("node status removed: got %v", errs)
 	}
+	// The first status.node after such a status.
+	if errs := validate(t, reCRD, toMap(t, &r), obj); len(errs) > 0 {
+		t.Errorf("first node status after status {}: %v", errs)
+	}
 }
 
 func TestRelayEpochSpecImmutable(t *testing.T) {
