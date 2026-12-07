@@ -298,8 +298,9 @@ func (p *probeProc) Wait() (int, error) {
 // code after printing msg.
 func probeStarter(t *testing.T, code int, msg string, oneWay int64) lab.Starter {
 	return func(_ context.Context, argv []string, _, stderr io.Writer) (lab.Proc, error) {
-		if len(argv) != 5 || filepath.Base(argv[0]) != "probe" || !slices.Equal(argv[1:4], []string{"10.78.0.21", "9500", "2000"}) {
-			t.Errorf("started %q, want probe 10.78.0.21 9500 2000 FILE", argv)
+		probe, _ := probeBinary()
+		if len(argv) != 5 || argv[0] != probe || !slices.Equal(argv[1:4], []string{"10.78.0.21", "9500", "2000"}) {
+			t.Errorf("started %q, want %s 10.78.0.21 9500 2000 FILE", argv, probe)
 		}
 		return &probeProc{argv: argv, code: code, msg: msg, oneWay: oneWay, stderr: stderr}, nil
 	}
