@@ -19,20 +19,24 @@ package g0b
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // PreCheckGates are the gates PreCheck takes, in order, before any
 // monitor starts.
-var PreCheckGates = GateNames[:3]
+var PreCheckGates = GateNames[:4]
 
 // PreCheck takes the gates that need no monitor, in order, and stops at
 // the first that holds the run back: a current build, which Deps.Build
-// must be the record of; no needs-revert mark; and no snapshot or revert
-// half done. They read only local files, so a lab with every VM shut off
-// for a snapshot is held back for that, not for VMs that do not answer.
+// must be the record of; no needs-revert mark; no snapshot or revert half
+// done; and nothing left of an earlier run on the lab, which it names
+// with how to remove it but does not remove. The first three read only
+// local files, so a lab with every VM shut off for a snapshot is held
+// back for that, not for VMs that do not answer.
 func PreCheck(ctx context.Context, d Deps, rc RunContext) ([]string, error) {
 	id := d.Build.BuildID
 	checks := []func() []string{
@@ -70,6 +74,7 @@ func PreCheck(ctx context.Context, d Deps, rc RunContext) ([]string, error) {
 			}
 			return nil
 		},
+		func() []string { return leftovers(ctx, d) },
 	}
 	for _, c := range checks {
 		if why := c(); len(why) > 0 {
@@ -88,4 +93,48 @@ func PreCheckRan(why []string) []string {
 		}
 	}
 	return PreCheckGates
+}
+
+// leftovers names what an earlier run left on the lab: Pods in the G0b
+// namespace, the Kamailio manifest, G0b UA containers and monitor units.
+// A query that fails is a reason too: the lab is not known to be clean.
+func leftovers(ctx context.Context, d Deps) []string {
+	var why []string
+	bad := func(format string, a ...any) { why = append(why, reason("clean-start", format, a...)) }
+	// lines returns the first word of each line argv prints on vm.
+	lines := func(vm string, argv ...string) []string {
+		out, err := d.vm(ctx, vm, argv...)
+		if err != nil {
+			bad("%s: %v", vm, err)
+			return nil
+		}
+		var first []string
+		for l := range strings.Lines(string(out)) {
+			if f := strings.Fields(l); len(f) > 0 {
+				first = append(first, f[0])
+			}
+		}
+		return first
+	}
+	for _, p := range lines("cp", slices.Concat(kubectl, []string{"get", "pods", "-n", lab.Namespace, "-o", "name"})...) {
+		bad("cp: %s is left; delete it with kubectl delete -n %s %s", p, lab.Namespace, p)
+	}
+	if slices.Contains(lines("cp", "sudo", "-n", "ls", "-1A", "--", "/etc/kubernetes/manifests"), "kamailio.json") {
+		bad("cp: %s is left; remove it with sudo rm %s", KamailioManifest, KamailioManifest)
+	}
+	for _, vm := range d.Lab.Names() {
+		if v, _ := d.Lab.VM(vm); v.Role == lab.RoleUA {
+			for _, c := range lines(vm, "sudo", "-n", "podman", "ps", "-a", "--format", "{{.Names}}") {
+				if strings.HasPrefix(c, d.Topology.Network+"-") {
+					bad("%s: container %s is left; remove it with sudo podman rm -f %s", vm, c, c)
+				}
+			}
+		}
+		for _, u := range lines(vm, "systemctl", "list-units", "--all", "--plain", "--no-legend", "dravoip-mon-*") {
+			if strings.HasPrefix(u, "dravoip-mon-") {
+				bad("%s: unit %s is left; stop it with sudo systemctl stop %s", vm, u, u)
+			}
+		}
+	}
+	return why
 }

@@ -97,6 +97,19 @@ func (f *labFake) exec(_ context.Context, argv []string, _ []byte) ([]byte, []by
 	return []byte(out), nil, err
 }
 
+// called returns the calls that contain s.
+func (f *labFake) called(s string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var c []string
+	for _, x := range f.calls {
+		if strings.Contains(x, s) {
+			c = append(c, x)
+		}
+	}
+	return c
+}
+
 func (f *labFake) healthy(where string, argv []string) (string, error) {
 	cmd := strings.Join(argv, " ")
 	switch {
@@ -105,6 +118,11 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		f.counter++
 		f.mu.Unlock()
 		return "60\n", nil
+	case where != "" && (strings.Contains(cmd, "get pods -n dravoip-g0b") || strings.HasPrefix(cmd, "sudo -n podman ps -a") ||
+		strings.HasPrefix(cmd, "systemctl list-units")):
+		return "", nil
+	case where == "cp" && cmd == "sudo -n ls -1A -- /etc/kubernetes/manifests":
+		return "etcd.yaml\nkube-apiserver.yaml\n", nil
 	case where != "":
 	case cmd == "lsmod":
 		return "Module Size Used by\noverlay 1 0\n", nil

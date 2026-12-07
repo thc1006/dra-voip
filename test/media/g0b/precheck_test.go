@@ -118,6 +118,41 @@ func TestGateStateFiles(t *testing.T) {
 	}
 }
 
+func TestPreCheckLeftovers(t *testing.T) {
+	f := newLabFake(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case strings.Contains(cmd, "get pods -n dravoip-g0b"):
+			return "pod/relay-1\n", nil, true
+		case strings.HasPrefix(cmd, "sudo -n ls -1A -- /etc/kubernetes/manifests"):
+			return "kamailio.json\nkube-apiserver.yaml\n", nil, true
+		case where == "ua-2" && strings.HasPrefix(cmd, "sudo -n podman ps"):
+			return "dravoip-g0b-ua-b\nother\n", nil, true
+		case where == "worker-a" && strings.HasPrefix(cmd, "systemctl list-units"):
+			return "dravoip-mon-20261207T110000Z-c3d4-steal.service loaded active running /bin/sh -c dravoip-mon-x\n", nil, true
+		}
+		return "", nil, false
+	}
+	d := testDeps(t, f)
+	newBuild(t, d, true)
+	why, err := PreCheck(context.Background(), d, RunContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"precondition/clean-start: cp: pod/relay-1 is left; delete it with kubectl delete -n dravoip-g0b pod/relay-1",
+		"precondition/clean-start: cp: /etc/kubernetes/manifests/kamailio.json is left; remove it with sudo rm /etc/kubernetes/manifests/kamailio.json",
+		"precondition/clean-start: worker-a: unit dravoip-mon-20261207T110000Z-c3d4-steal.service is left; stop it with sudo systemctl stop dravoip-mon-20261207T110000Z-c3d4-steal.service",
+		"precondition/clean-start: ua-2: container dravoip-g0b-ua-b is left; remove it with sudo podman rm -f dravoip-g0b-ua-b",
+	}
+	if !slices.Equal(why, want) {
+		t.Errorf("reasons\n%q\nwant\n%q", why, want)
+	}
+	if c := f.called("systemctl stop"); len(c) > 0 {
+		t.Errorf("PreCheck stopped units itself: %q", c)
+	}
+}
+
 func writeJSONFile(t *testing.T, path string, v any) {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
