@@ -17,14 +17,55 @@ limitations under the License.
 package hostcheck
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
+
+func complete(d sockdiag.Dump, err error) error {
+	if err == nil && !d.Complete {
+		err = errors.New("incomplete dump")
+	}
+	return err
+}
+
+// boundTCP binds a TCP socket to 127.0.0.1 without listening. Kernels
+// before 6.8 leave such sockets out of a dump, and the socket scans would
+// pass without seeing them.
+func boundTCP() (uint64, func(), error) {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	var st unix.Stat_t
+	err = unix.Bind(fd, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+	if err == nil {
+		err = unix.Fstat(fd, &st)
+	}
+	if err != nil {
+		_ = unix.Close(fd)
+		return 0, nil, err
+	}
+	return st.Ino, func() { _ = unix.Close(fd) }, nil
+}
+
+func boundSeen(d sockdiag.Dump, err error, ino uint64) error {
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(d.Sockets, func(s sockdiag.Socket) bool { return s.Inode == ino }) {
+		return nil
+	}
+	return fmt.Errorf("the dump lacks a bound TCP socket, inode %d", ino)
+}
 
 var (
 	// startStopped starts this binary as UID 65534, stopped by ptrace at

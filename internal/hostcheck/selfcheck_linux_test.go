@@ -22,6 +22,8 @@ import (
 	"os/exec"
 	"syscall"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 func TestNamespaceAccessNeedsPrivilege(t *testing.T) {
@@ -57,5 +59,40 @@ func TestNamespaceAccessReadsTheChild(t *testing.T) {
 	statPath = func(string) error { return syscall.EACCES }
 	if err := namespaceAccess(); !errors.Is(err, syscall.EACCES) {
 		t.Errorf("unreadable namespace: %v", err)
+	}
+}
+
+func TestBoundTCPSeenOnThisKernel(t *testing.T) {
+	if os.Getenv("CI") != "true" {
+		for _, m := range []string{"inet_diag", "tcp_diag"} {
+			if _, err := os.Stat("/sys/module/" + m); err != nil {
+				t.Skipf("kernel module %s is not loaded: %v", m, err)
+			}
+		}
+	}
+	ino, closeFn, err := boundTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFn()
+	d, err := sockdiag.Read(t.Context(), sockdiag.TCP)
+	if err := boundSeen(d, complete(d, err), ino); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBoundSeenMissing(t *testing.T) {
+	d := sockdiag.Dump{Complete: true, Sockets: []sockdiag.Socket{{Proto: sockdiag.TCP, Inode: 5}}}
+	if err := boundSeen(d, nil, 5); err != nil {
+		t.Errorf("present: %v", err)
+	}
+	if err := boundSeen(d, nil, 6); err == nil {
+		t.Error("an inode missing from the dump")
+	}
+	if err := boundSeen(d, errors.New("EPERM"), 5); err == nil {
+		t.Error("a failed dump")
+	}
+	if err := complete(sockdiag.Dump{}, nil); err == nil {
+		t.Error("an incomplete dump without an error")
 	}
 }
