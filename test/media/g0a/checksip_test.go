@@ -252,12 +252,82 @@ func TestCheckSIPUnparsed(t *testing.T) {
 	busy := sipMsg("SIP/2.0 486 Busy Here", "1 INVITE", "c1", "ua-a", "")
 	busy = append(bytes.TrimSuffix(busy, []byte("Content-Length: 0\r\n\r\n")), "Content-Length: 5\r\n\r\n"...)
 	_, f := checkSIP(t, slices.Insert(sipSteps(), stepOKToA, sipStep{sipKam, sipA, busy}))
-	wantOnly(t, f, "sip no failure response", "sip no early body")
+	wantOnly(t, f, "sip no failure response", "sip no early body", "sip one invite transaction")
 	for _, err := range f {
 		if !strings.Contains(err.Error(), "did not parse: 1") {
 			t.Errorf("%v, want the count of datagrams that did not parse", err)
 		}
 	}
+}
+
+// reinvite is an in-dialog INVITE from the caller, with CSeq number n,
+// answered on both hops.
+func reinvite(n string) []sipStep {
+	msg := func(start, body string) []byte { return sipMsg(start, n+" INVITE", "c1", "ua-a", body) }
+	inv := "INVITE sip:ua-b@10.77.10.22 SIP/2.0"
+	return []sipStep{
+		{sipA, sipKam, msg(inv, sdp("10.77.10.21", 4000))},
+		{sipKam, sipB, msg(inv, sdp("10.77.10.11", 20000))},
+		{sipB, sipKam, msg("SIP/2.0 200 OK", sdp("10.77.10.22", 4000))},
+		{sipKam, sipA, msg("SIP/2.0 200 OK", sdp("10.77.10.11", 20002))},
+	}
+}
+
+func TestCheckSIPAnswerCSeq(t *testing.T) {
+	// A 200 of another INVITE transaction does not stand in for the
+	// original answer on either hop.
+	for _, tc := range []struct {
+		step  int
+		check string
+	}{
+		{stepOKFromB, "sip answer from callee"},
+		{stepOKToA, "sip answer to caller"},
+	} {
+		s := slices.Insert(sipSteps(), stepBye, reinvite("2")...)
+		_, f := checkSIP(t, slices.Delete(s, tc.step, tc.step+1))
+		wantOnly(t, f, tc.check, "sip one invite transaction")
+	}
+	// Nor does a 200 for another method with the INVITE's CSeq number.
+	s := sipSteps()
+	s[stepOKFromB].msg = sipMsg("SIP/2.0 200 OK", "1 UPDATE", "c1", "ua-a", sdp("10.77.10.22", 4000))
+	_, f := checkSIP(t, s)
+	wantFailed(t, f, "sip answer from callee", "no 200 from 10.77.10.22:5060")
+	// The 200 to a CANCEL has the INVITE's CSeq number (RFC 3261 section 9.1).
+	cancelOK := sipStep{sipKam, sipA, sipMsg("SIP/2.0 200 OK", "1 CANCEL", "c1", "ua-a", "")}
+	if _, f := checkSIP(t, slices.Insert(sipSteps(), stepOKToA, cancelOK)); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+	// A provisional response is not the answer.
+	s = sipSteps()
+	s[stepOKFromB].msg = sipMsg("SIP/2.0 183 Session Progress", "1 INVITE", "c1", "ua-a", sdp("10.77.10.22", 4000))
+	_, f = checkSIP(t, s)
+	wantFailed(t, f, "sip answer from callee", "no 200 from 10.77.10.22:5060")
+	// The callee's 200 needs no INVITE to the callee in the capture.
+	_, f = checkSIP(t, slices.Delete(sipSteps(), stepInviteB, stepInviteB+1))
+	wantFailed(t, f, "sip offer to callee", "no INVITE to the callee")
+	// Retransmissions of the answer on both hops.
+	s = slices.Insert(sipSteps(), stepBye, sipSteps()[stepOKFromB], sipSteps()[stepOKToA])
+	if _, f := checkSIP(t, s); len(f) > 0 {
+		t.Errorf("failed: %v", f)
+	}
+}
+
+func TestCheckSIPOneInvite(t *testing.T) {
+	_, f := checkSIP(t, slices.Insert(sipSteps(), stepBye, reinvite("2")...))
+	wantFailed(t, f, "sip one invite transaction", "out of scope", "CSeq 2", "10.77.10.21:5060")
+	// The callee's hop holds only the other transaction.
+	s := slices.Insert(sipSteps(), stepBye, reinvite("2")[1:3]...)
+	_, f = checkSIP(t, slices.Delete(s, stepInviteB, stepOKFromB+1))
+	wantOnly(t, f, "sip offer to callee", "sip answer from callee", "sip one invite transaction")
+	// The callee's own CSeq numbers may repeat the caller's.
+	inv, ok := "INVITE sip:ua-a@10.77.10.21 SIP/2.0", "SIP/2.0 200 OK"
+	s = slices.Insert(sipSteps(), stepBye,
+		sipStep{sipB, sipKam, sipMsg(inv, "1 INVITE", "c1", "ua-a", sdp("10.77.10.22", 4000))},
+		sipStep{sipKam, sipA, sipMsg(inv, "1 INVITE", "c1", "ua-a", sdp("10.77.10.11", 20002))},
+		sipStep{sipA, sipKam, sipMsg(ok, "1 INVITE", "c1", "ua-a", sdp("10.77.10.21", 4000))},
+		sipStep{sipKam, sipB, sipMsg(ok, "1 INVITE", "c1", "ua-a", sdp("10.77.10.11", 20000))})
+	_, f = checkSIP(t, s)
+	wantFailed(t, f, "sip one invite transaction", "10.77.10.22:5060")
 }
 
 func TestCheckSIPEarlySDP(t *testing.T) {
