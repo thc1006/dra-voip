@@ -65,7 +65,9 @@ func StartMonitors(ctx context.Context, d Deps, rc RunContext) (*Monitors, error
 	for i, w := range m.ws {
 		if err := w.start(ctx); err != nil {
 			m.ws = m.ws[:i+1]
-			_, serr := m.Stop(ctx)
+			sctx, cancel := stopContext(ctx)
+			_, serr := m.Stop(sctx)
+			cancel()
 			return m, errors.Join(errors.New(reason("monitor-ready", "%v", err)), serr)
 		}
 	}
@@ -80,11 +82,7 @@ func (m *Monitors) Stop(ctx context.Context) ([]MonitorRecord, error) {
 		return m.recs, nil
 	}
 	m.stopped = true
-	deadline := time.Now().Add(stopTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	ctx, cancel := context.WithTimeout(ctx, stopTimeout)
 	defer cancel()
 	byVM := map[string][]int{}
 	for _, w := range m.ws {

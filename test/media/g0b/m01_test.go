@@ -43,6 +43,7 @@ type fakeOps struct {
 	teardownErr  error
 	teardownLeft time.Duration
 	slowStop     time.Duration // how long the monitors take to stop
+	abort        chan struct{}
 	t0           time.Time
 	n            int
 }
@@ -176,6 +177,9 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"), Sets: Sets{Boot: d.Lab.Names(), Steal: d.Lab.StealHosts(), Clock: []string{"ua-1", "ua-2"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if o.abort != nil {
+		ctx = WithAbort(ctx, o.abort)
+	}
 	if o.ctx != nil {
 		o.ctx = cancel
 	}
@@ -294,5 +298,15 @@ func TestRunM01KamailioLogIsEvidence(t *testing.T) {
 	s, _ := runFake(t, o)
 	if p := s.Verdict.Parts; !p[5].OK || p[6].OK || !strings.Contains(strings.Join(p[6].Reasons, " "), "kamailio-cp") {
 		t.Errorf("verdict %+v", s.Verdict)
+	}
+}
+
+func TestRunM01AbortStopsTeardown(t *testing.T) {
+	// A second signal during the teardown: its context ends.
+	o := &fakeOps{abort: make(chan struct{})}
+	close(o.abort)
+	runFake(t, o)
+	if !errors.Is(o.teardownErr, context.Canceled) {
+		t.Errorf("teardown context: %v", o.teardownErr)
 	}
 }

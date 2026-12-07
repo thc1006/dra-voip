@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -85,6 +86,37 @@ func TestMonitorsStartStop(t *testing.T) {
 	}
 	if n := m.ClockEvents(); n["ua-1"] != 0 || len(n) != 2 || len(m.BootChanged()) != 0 {
 		t.Errorf("clock events %v, boots %v", n, m.BootChanged())
+	}
+}
+
+func TestMonitorsStopAborted(t *testing.T) {
+	// A second signal while the monitors stop: their commands get a
+	// canceled context, not two more minutes.
+	d, _ := monitorLab(t, nil)
+	var mu sync.Mutex
+	var errs []error
+	exec := d.Exec
+	d.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if strings.Contains(argv[len(argv)-1], "'systemctl' 'stop'") {
+			mu.Lock()
+			errs = append(errs, ctx.Err())
+			mu.Unlock()
+		}
+		return exec(ctx, argv, stdin)
+	}
+	m, err := StartMonitors(context.Background(), d, monRun(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	abort := make(chan struct{})
+	close(abort)
+	ctx, cancel := stopContext(WithAbort(context.Background(), abort))
+	defer cancel()
+	_, _ = m.Stop(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) == 0 || slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, context.Canceled) }) {
+		t.Errorf("context errors of systemctl stop: %v, want context.Canceled", errs)
 	}
 }
 

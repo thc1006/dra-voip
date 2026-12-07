@@ -22,7 +22,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
@@ -124,5 +126,19 @@ func TestLabM01Locked(t *testing.T) {
 	if code := run([]string{"lab", "m01", "-state", state, "-out", out, "-lock-fd", "2"}, &bytes.Buffer{}, &stderr); code != 1 ||
 		!strings.Contains(stderr.String(), "not the lab lock") {
 		t.Errorf("exit %d, %s", code, stderr.String())
+	}
+}
+
+func TestLabM01Signals(t *testing.T) {
+	sig := make(chan os.Signal, 2)
+	ctx, stop := cancelOnSignals(context.Background(), sig)
+	defer stop()
+	sig <- syscall.SIGHUP
+	<-ctx.Done()
+	sig <- syscall.SIGINT
+	select {
+	case <-g0b.Abort(ctx):
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second signal did not abort the teardown")
 	}
 }

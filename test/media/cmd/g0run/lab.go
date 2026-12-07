@@ -150,7 +150,10 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sig)
+	ctx, stop := cancelOnSignals(context.Background(), sig)
 	defer stop()
 	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets}, a.call)
 	if err != nil {
@@ -202,4 +205,28 @@ func report(s g0b.Session, dir string, stdout io.Writer) error {
 	err = errors.Join(err, os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o600))
 	_, werr := stdout.Write(b.Bytes())
 	return errors.Join(err, werr)
+}
+
+// cancelOnSignals cancels the run at the first signal and aborts its
+// stops and teardown at the second: SIGHUP counts too, as a lost ssh
+// session must not leave the run's root tcpdump behind.
+func cancelOnSignals(parent context.Context, sig <-chan os.Signal) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	abort := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		for n := 0; n < 2; n++ {
+			select {
+			case <-sig:
+			case <-done:
+				return
+			}
+			if n == 0 {
+				cancel()
+			} else {
+				close(abort)
+			}
+		}
+	}()
+	return g0b.WithAbort(ctx, abort), func() { cancel(); close(done) }
 }

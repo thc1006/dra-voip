@@ -71,6 +71,41 @@ type captureSet interface {
 // teardownTimeout bounds a run's teardown, on a context of its own.
 const teardownTimeout = 2 * time.Minute
 
+type abortKey struct{}
+
+// WithAbort returns ctx with abort, whose close ends the stops and the
+// teardown of a run that ctx's own end does not.
+func WithAbort(ctx context.Context, abort <-chan struct{}) context.Context {
+	return context.WithValue(ctx, abortKey{}, abort)
+}
+
+// Abort returns the abort WithAbort put in ctx, or nil.
+func Abort(ctx context.Context) <-chan struct{} {
+	abort, _ := ctx.Value(abortKey{}).(<-chan struct{})
+	return abort
+}
+
+// stopContext is a context for stopping a run: it outlives ctx for
+// teardownTimeout, unless the abort of WithAbort closes.
+func stopContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	if abort := Abort(ctx); abort != nil {
+		select {
+		case <-abort:
+			cancel()
+		default:
+		}
+		go func() {
+			select {
+			case <-abort:
+				cancel()
+			case <-sctx.Done():
+			}
+		}()
+	}
+	return sctx, cancel
+}
+
 func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Session, error) {
 	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID}
 	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
@@ -183,7 +218,7 @@ func (r *run) steps(ctx context.Context) {
 // so a canceled run is torn down too.
 func (r *run) finish(ctx context.Context) error {
 	o, rc, s := r.o, r.rc, r.s
-	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	tctx, cancel := stopContext(ctx)
 	defer cancel()
 	if r.probes != nil {
 		s.ProbesStopped = o.now()
@@ -224,7 +259,7 @@ func (r *run) finish(ctx context.Context) error {
 	var cleanupErr error
 	if r.started {
 		// Teardown gets its own 2 minutes, whatever the stops before took.
-		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+		dctx, dcancel := stopContext(ctx)
 		var evErr error
 		cleanupErr, evErr = o.teardown(dctx, rc)
 		dcancel()
