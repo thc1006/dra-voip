@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
@@ -71,8 +72,14 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	if err := n.revoke(ctx, uid); err != nil {
 		return err
 	}
+	if err := fault.Point(fault.UnprepareAfterRevoke); err != nil {
+		return err
+	}
 	if err := files.RemoveFile(n.CDI, files.CDIFileName(uid)); err != nil {
 		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	}
+	if err := fault.Point(fault.UnprepareAfterCDIDelete); err != nil {
+		return err
 	}
 	block, relay, err := n.relayAlive(ctx, uid)
 	if err != nil {
@@ -84,6 +91,9 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 		if err := files.RemoveConfigDir(n.Claims, uid); err != nil {
 			return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 		}
+	}
+	if err := fault.Point(fault.UnprepareAfterConfigDelete); err != nil {
+		return err
 	}
 	if block == "" {
 		return nil
@@ -98,6 +108,9 @@ func (n *Node) revoke(ctx context.Context, uid string) error {
 	if _, err := state.UIDKey(uid); err != nil {
 		slog.Warn("Unprepare of a claim UID that cannot be recorded", "uid", uid, "err", err)
 		return nil
+	}
+	if err := fault.Point(fault.UnprepareRevokeWrite); err != nil {
+		return err
 	}
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, _, err := tx.tx.Claim(state.Granted, uid)
