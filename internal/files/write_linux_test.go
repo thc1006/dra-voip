@@ -17,12 +17,20 @@ limitations under the License.
 package files
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/events"
 )
+
+// discard records events nowhere.
+var discard = events.New(io.Discard, "", func() (int64, int64) { return 0, 0 })
 
 // fixedRand makes the temporary file's name known.
 func fixedRand(t *testing.T, s string) {
@@ -52,7 +60,7 @@ func TestWriteFileReplaces(t *testing.T) {
 	dir := t.TempDir()
 	name := CDIFileName(testUID)
 	for _, data := range []string{"first\n", "second\n"} {
-		if err := WriteFile(dir, name, CDITempPrefix(testUID), []byte(data), 0o644); err != nil {
+		if err := WriteFile(discard, dir, name, CDITempPrefix(testUID), []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		fi, err := os.Lstat(filepath.Join(dir, name))
@@ -76,7 +84,7 @@ func TestTempNoFollow(t *testing.T) {
 	if err := os.Symlink(target, temp); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteFile(dir, CDIFileName(testUID), CDITempPrefix(testUID), []byte("x"), 0o644); !errors.Is(err, os.ErrExist) {
+	if err := WriteFile(discard, dir, CDIFileName(testUID), CDITempPrefix(testUID), []byte("x"), 0o644); !errors.Is(err, os.ErrExist) {
 		t.Errorf("WriteFile over a symlink = %v, want ErrExist", err)
 	}
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
@@ -100,5 +108,30 @@ func TestRemoveFile(t *testing.T) {
 	}
 	if es := entries(t, dir); len(es) != 0 {
 		t.Errorf("dir holds %q", es)
+	}
+}
+
+func TestWriteFileEvents(t *testing.T) {
+	dir := t.TempDir()
+	var log bytes.Buffer
+	rec := events.New(&log, "", func() (int64, int64) { return 0, 0 })
+	if err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, EndpointName)
+	want := []string{
+		`"kind":"rename","data":{"path":"` + path + `"}`,
+		`"kind":"dir-fsync","data":{"dir":"` + dir + `"}`,
+		// sha256 of "x\n"
+		`"kind":"read-back","data":{"path":"` + path + `","sha256":"73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"}`,
+	}
+	lines := strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("events\n%s\nwant %d", log.String(), len(want))
+	}
+	for i, w := range want {
+		if !strings.Contains(lines[i], w) {
+			t.Errorf("event %d is %s, want %s", i+1, lines[i], w)
+		}
 	}
 }

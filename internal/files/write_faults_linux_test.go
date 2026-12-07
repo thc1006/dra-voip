@@ -76,7 +76,7 @@ func pauseAt(t *testing.T, point string, write func() error) (release func() err
 func TestTempInSameDirWithUID(t *testing.T) {
 	dir := t.TempDir()
 	release := pauseAt(t, fault.FilesAfterTmpFsync, func() error {
-		return WriteFile(dir, CDIFileName(testUID), CDITempPrefix(testUID), []byte("spec\n"), 0o644)
+		return WriteFile(discard, dir, CDIFileName(testUID), CDITempPrefix(testUID), []byte("spec\n"), 0o644)
 	})
 	es := entries(t, dir)
 	re := regexp.MustCompile(`^dra\.voip-claim-` + testUID + `\.[A-Z2-7]{26}\.tmp$`)
@@ -109,7 +109,7 @@ func TestWriteFileFailsAtEveryBoundary(t *testing.T) {
 				t.Fatal(err)
 			}
 			faults(t, `[{"point":"`+c.point+`","action":"error","count":1,"errno":5}]`)
-			if WriteFile(dir, name, CDITempPrefix(testUID), []byte("new\n"), 0o644) == nil {
+			if WriteFile(discard, dir, name, CDITempPrefix(testUID), []byte("new\n"), 0o644) == nil {
 				t.Fatal("no error")
 			}
 			if es := entries(t, dir); len(es) != 1 || es[0] != name {
@@ -126,7 +126,7 @@ func TestWriteFileReadBackMismatch(t *testing.T) {
 	dir := t.TempDir()
 	name := CDIFileName(testUID)
 	release := pauseAt(t, fault.FilesAfterDirFsync, func() error {
-		return WriteFile(dir, name, CDITempPrefix(testUID), []byte("new\n"), 0o644)
+		return WriteFile(discard, dir, name, CDITempPrefix(testUID), []byte("new\n"), 0o644)
 	})
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("other\n"), 0o644); err != nil {
 		t.Fatal(err)
