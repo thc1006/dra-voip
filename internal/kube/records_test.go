@@ -1,0 +1,126 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kube
+
+import (
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+func methods[T any]() []string {
+	var names []string
+	for m := range reflect.TypeFor[T]().Methods() {
+		names = append(names, m.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func TestRelayEpochAndQuarantinePaths(t *testing.T) {
+	ctx := t.Context()
+	re := &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: "re-1", ResourceVersion: "42"}}
+	bq := &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: "bq-1"}}
+	relay := func(cfg *rest.Config) *RelayEpochs {
+		c, err := NewRelayEpochs(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	quarantine := func(cfg *rest.Config) *BlockQuarantines {
+		c, err := NewBlockQuarantines(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, c := range []struct {
+		name, method, path string
+		call               func(*rest.Config) error
+	}{
+		{"relay create", "POST", base + "relayepochs", func(cfg *rest.Config) error { _, err := relay(cfg).Create(ctx, re); return err }},
+		{"relay get", "GET", base + "relayepochs/re-1", func(cfg *rest.Config) error { _, err := relay(cfg).Get(ctx, "re-1"); return err }},
+		{"relay list", "GET", base + "relayepochs", func(cfg *rest.Config) error {
+			_, err := relay(cfg).List(ctx, metav1.ListOptions{})
+			return err
+		}},
+		{"relay watch", "GET", base + "relayepochs", func(cfg *rest.Config) error {
+			w, err := relay(cfg).Watch(ctx, metav1.ListOptions{})
+			if err == nil {
+				w.Stop()
+			}
+			return err
+		}},
+		{"relay delete", "DELETE", base + "relayepochs/re-1", func(cfg *rest.Config) error {
+			return relay(cfg).Delete(ctx, "re-1", metav1.DeleteOptions{})
+		}},
+		{"relay status", "PUT", base + "relayepochs/re-1/status", func(cfg *rest.Config) error {
+			_, err := relay(cfg).UpdateStatus(ctx, re)
+			return err
+		}},
+		{"quarantine create", "POST", base + "blockquarantines", func(cfg *rest.Config) error {
+			_, err := quarantine(cfg).Create(ctx, bq)
+			return err
+		}},
+		{"quarantine get", "GET", base + "blockquarantines/bq-1", func(cfg *rest.Config) error {
+			_, err := quarantine(cfg).Get(ctx, "bq-1")
+			return err
+		}},
+		{"quarantine list", "GET", base + "blockquarantines", func(cfg *rest.Config) error {
+			_, err := quarantine(cfg).List(ctx, metav1.ListOptions{})
+			return err
+		}},
+	} {
+		kind := "RelayEpoch"
+		if strings.HasPrefix(c.name, "quarantine") {
+			kind = "BlockQuarantine"
+		}
+		if strings.HasSuffix(c.name, "list") {
+			kind += "List"
+		}
+		cfg, got := server(t, http.StatusOK, map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": kind})
+		if err := c.call(cfg); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got.method != c.method || got.path != c.path {
+			t.Errorf("%s: request %s %s, want %s %s", c.name, got.method, got.path, c.method, c.path)
+		}
+		if watch := got.query == "watch=true"; watch != (c.name == "relay watch") {
+			t.Errorf("%s: query %q", c.name, got.query)
+		}
+		if c.name == "relay status" {
+			if meta, _ := got.body["metadata"].(map[string]any); meta["resourceVersion"] != "42" {
+				t.Errorf("relay status: body %v, want resourceVersion 42", got.body)
+			}
+		}
+	}
+	// The node may only use these verbs on the two kinds.
+	if got, want := methods[*RelayEpochs](), []string{"Create", "Delete", "Get", "List", "UpdateStatus", "Watch"}; !slices.Equal(got, want) {
+		t.Errorf("RelayEpochs methods %v, want %v", got, want)
+	}
+	if got, want := methods[*BlockQuarantines](), []string{"Create", "Get", "List"}; !slices.Equal(got, want) {
+		t.Errorf("BlockQuarantines methods %v, want %v", got, want)
+	}
+}

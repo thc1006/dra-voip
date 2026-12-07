@@ -1,0 +1,214 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: endpointownerships.dra.voip
+spec:
+  group: dra.voip
+  names:
+    kind: EndpointOwnership
+    listKind: EndpointOwnershipList
+    plural: endpointownerships
+    singular: endpointownership
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - rule: self.metadata.name == self.spec.realm + '.' + self.spec.localIP
+          message: metadata.name must be <realm>.<localIP>
+        - rule: '!has(oldSelf.status) || has(self.status)'
+          message: status cannot be removed
+        - rule: '!has(self.status) || !has(self.status.retiredBlocks) || self.status.retiredBlocks.all(r, self.spec.blocks.exists(b, b.name == r.name && b.retired))'
+          message: status.retiredBlocks may name only retired blocks of spec.blocks
+        - rule: self.spec.blocks.all(b, b.gateIngress.bindIP == self.spec.localIP)
+          message: gateIngress.bindIP must equal spec.localIP
+        - rule: 'self.spec.conflictAck <= (has(self.status) && has(self.status.conflicts) ? self.status.conflicts.size() : 0)'
+          message: spec.conflictAck cannot exceed the number of conflicts in status
+        - rule: '!has(self.status) || !has(self.status.writerIncarnation) || self.spec.owners.exists(o, o.incarnation == self.status.writerIncarnation)'
+          message: status.writerIncarnation must be the incarnation of an owner
+        properties:
+          spec:
+            type: object
+            required: [realm, localIP, ipFamily, blocks, owners]
+            x-kubernetes-validations:
+            - rule: >-
+                isIP(self.localIP) && ip(self.localIP).family() == 4 && ip.isCanonical(self.localIP) &&
+                !ip(self.localIP).isUnspecified()
+              message: localIP must be a canonical IPv4 address other than 0.0.0.0
+            - rule: >-
+                self.blocks.all(b, isIP(b.advertisedIP) && ip(b.advertisedIP).family() == 4 &&
+                ip.isCanonical(b.advertisedIP) && !ip(b.advertisedIP).isUnspecified())
+              message: advertisedIP must be a canonical IPv4 address other than 0.0.0.0
+            - rule: self.realm == oldSelf.realm && self.localIP == oldSelf.localIP && self.ipFamily == oldSelf.ipFamily
+              message: realm, localIP and ipFamily cannot change
+            - rule: >-
+                self.blocks.size() >= oldSelf.blocks.size() && oldSelf.blocks.all(i, o,
+                self.blocks[i].name == o.name && self.blocks[i].advertisedIP == o.advertisedIP &&
+                self.blocks[i].mediaFirst == o.mediaFirst && self.blocks[i].mediaLast == o.mediaLast &&
+                self.blocks[i].gateIngress == o.gateIngress && self.blocks[i].relayBackend == o.relayBackend &&
+                self.blocks[i].kamailioSetID == o.kamailioSetID && self.blocks[i].authority == o.authority &&
+                (!o.retired || self.blocks[i].retired))
+              message: blocks can only be appended, and a block can only become retired
+            - rule: self.owners.size() >= oldSelf.owners.size() && oldSelf.owners.all(i, o, self.owners[i] == o)
+              message: owners can only be appended
+            - rule: '!oldSelf.retired || self.retired'
+              message: retired cannot be undone
+            - rule: self.conflictAck >= oldSelf.conflictAck
+              message: conflictAck cannot decrease
+            - rule: >-
+                self.owners.all(i, o, (i == 0 ? o.reason != 'transfer' : o.reason != 'enroll') &&
+                (i == 0 || o.incarnation >= self.owners[i-1].incarnation) &&
+                (o.reason != 'transfer' || (i > 0 && o.incarnation == self.owners[i-1].incarnation + 1 && has(o.fencingRef))) &&
+                (o.reason != 'reenroll' || i == 0 || o.incarnation > self.owners[i-1].incarnation ||
+                (o.machineUUID == self.owners[i-1].machineUUID && o.nodeName == self.owners[i-1].nodeName)))
+              message: >-
+                owners must start with enroll or reenroll and never go down in incarnation;
+                a transfer adds 1 to the incarnation and has a fencingRef; a reenroll at the
+                same incarnation keeps the machine and node
+            properties:
+              realm: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+              localIP: {type: string, maxLength: 15, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+              ipFamily: {type: string, enum: [IPv4]}
+              blocks:
+                type: array
+                default: []
+                maxItems: 256
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [name]
+                items:
+                  type: object
+                  required: [name, advertisedIP, mediaFirst, mediaLast, gateIngress, relayBackend, kamailioSetID, authority]
+                  x-kubernetes-validations:
+                  - rule: self.mediaLast > self.mediaFirst && (self.mediaLast - self.mediaFirst + 1) % 4 == 0
+                    message: the media range must end above its start and hold a multiple of 4 ports
+                  properties:
+                    name: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
+                    advertisedIP: {type: string, maxLength: 15, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    mediaFirst: {type: integer, minimum: 1, maximum: 65535, multipleOf: 2}
+                    mediaLast: {type: integer, minimum: 1, maximum: 65535}
+                    gateIngress:
+                      type: object
+                      required: [transport, bindIP, port]
+                      properties:
+                        transport: {type: string, enum: [UDP]}
+                        bindIP: {type: string, maxLength: 15, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                        port: {type: integer, format: int32, minimum: 1, maximum: 65535}
+                    relayBackend:
+                      type: object
+                      required: [transport, bindIP, port]
+                      properties:
+                        transport: {type: string, enum: [TCP]}
+                        bindIP: {type: string, maxLength: 15, enum: [127.0.0.1]}
+                        port: {type: integer, format: int32, minimum: 1, maximum: 65535}
+                    kamailioSetID: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
+                    authority: {type: string, enum: [dra, baseline]}
+                    retired: {type: boolean, default: false}
+              owners:
+                type: array
+                minItems: 1
+                maxItems: 64
+                x-kubernetes-list-type: atomic
+                items:
+                  type: object
+                  required: [machineUUID, nodeName, incarnation, reason, at]
+                  properties:
+                    machineUUID: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    nodeName: {type: string, maxLength: 253, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    incarnation: {type: integer, minimum: 1}
+                    reason: {type: string, enum: [enroll, transfer, reenroll]}
+                    at: {type: string, format: date-time, maxLength: 35}
+                    fencingRef: {type: string, minLength: 1, maxLength: 512, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    retiredClaimUIDs:
+                      type: array
+                      minItems: 1
+                      maxItems: 64
+                      items: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+              retired: {type: boolean, default: false}
+              conflictAck: {type: integer, default: 0}
+          status:
+            type: object
+            x-kubernetes-validations:
+            - rule: >-
+                !has(oldSelf.generation) || (has(self.generation) && (self.generation >= oldSelf.generation ||
+                (has(self.writerIncarnation) ? self.writerIncarnation : 0) >
+                (has(oldSelf.writerIncarnation) ? oldSelf.writerIncarnation : 0)))
+              message: generation cannot go down unless writerIncarnation goes up
+            - rule: '!has(oldSelf.writerIncarnation) || (has(self.writerIncarnation) && self.writerIncarnation >= oldSelf.writerIncarnation)'
+              message: writerIncarnation cannot be removed or go down
+            - rule: has(self.generation) == has(self.writerIncarnation)
+              message: generation and writerIncarnation are set together
+            - rule: >-
+                !has(oldSelf.conflicts) || (has(self.conflicts) && self.conflicts.size() >= oldSelf.conflicts.size() &&
+                oldSelf.conflicts.all(i, c, self.conflicts[i] == c))
+              message: conflicts can only be appended
+            - rule: >-
+                !has(oldSelf.retiredBlocks) || (has(self.retiredBlocks) &&
+                oldSelf.retiredBlocks.all(o, self.retiredBlocks.exists(n, n.name == o.name && (o.clean || !n.clean))))
+              message: a retired block stays in retiredBlocks, and clean only goes from true to false
+            - rule: >-
+                !has(self.witness) ||
+                (self.witness.source == 'none') == (!has(self.witness.kamailioToken) || self.witness.kamailioToken == '')
+              message: kamailioToken must be empty when the witness source is none and set otherwise
+            properties:
+              generation: {type: integer}
+              txnID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              writerIncarnation: {type: integer}
+              bootNonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              writeID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              witnessRequest:
+                type: object
+                required: [nonce]
+                properties:
+                  nonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                  setIDs: {type: array, maxItems: 256, items: {type: integer}}
+              witness:
+                type: object
+                required: [nonce, source, readTime, unattributed]
+                properties:
+                  nonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                  source: {type: string, enum: [kamailio, none]}
+                  kamailioToken: {type: string, maxLength: 32, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                  readTime: {type: string, format: date-time, maxLength: 35}
+                  counts:
+                    type: array
+                    maxItems: 256
+                    items:
+                      type: object
+                      required: [setID, claimUID, epoch, dialogs]
+                      properties:
+                        setID: {type: integer}
+                        claimUID: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                        epoch: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                        dialogs: {type: integer}
+                  unattributed: {type: integer}
+              retiredBlocks:
+                type: array
+                maxItems: 256
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [name]
+                items:
+                  type: object
+                  required: [name, clean]
+                  properties:
+                    name: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
+                    clean: {type: boolean}
+              conflicts:
+                type: array
+                maxItems: 128
+                x-kubernetes-list-type: atomic
+                items:
+                  type: object
+                  required: [nodeName, machineUUID, bootNonce, reason, at]
+                  properties:
+                    nodeName: {type: string, maxLength: 253, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    machineUUID: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    bootNonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                    reason: {type: string, maxLength: 64, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
+                    at: {type: string, format: date-time, maxLength: 35}

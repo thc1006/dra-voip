@@ -27,7 +27,7 @@ GOLANGCI_LINT_FLAGS ?=
 # run.build-tags in .golangci.yml.
 GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors clockprobe test-clockprobe
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -51,7 +51,7 @@ lint:
 	mkdir -p _output && sed '/- dravoip_faults$$/d' .golangci.yml >_output/golangci-untagged.yml
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run -c _output/golangci-untagged.yml $(GOLANGCI_LINT_FLAGS) ./internal/...
 
-verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors
+verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen
 
 verify-boilerplate:
 	hack/verify-boilerplate.sh
@@ -70,6 +70,9 @@ verify-gomod:
 verify-shellcheck:
 	hack/ls-files.sh '*.sh' | xargs -0 -r $(SHELLCHECK)
 
+verify-codegen:
+	GO=$(GO) hack/verify-codegen.sh
+
 # Self-tests of the hack scripts.
 verify-hack:
 	hack/build-images_test.sh
@@ -81,6 +84,7 @@ verify-hack:
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
 	hack/endpoint-vectors_test.sh
+	hack/verify-codegen_test.sh
 
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:
