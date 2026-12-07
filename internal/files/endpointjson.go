@@ -73,10 +73,7 @@ func EndpointJSON(uid string, b endpoint.Block) ([]byte, error) {
 		RelayBackend:  EndpointListener{b.RelayBackend.BindIP.String(), int64(b.RelayBackend.Port), b.RelayBackend.Transport},
 		SchemaVersion: EndpointSchema,
 	}
-	out, err := json.Marshal(e)
-	if err != nil {
-		return nil, err
-	}
+	out, _ := json.Marshal(e)
 	if _, err := DecodeEndpointJSON(out); err != nil {
 		return nil, err
 	}

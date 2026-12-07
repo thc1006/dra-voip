@@ -113,10 +113,7 @@ func CDISpec(uid string) ([]byte, string, error) {
 
 // encode returns s and what the CDI library reads from it.
 func encode(s cdiSpec) ([]byte, *specs.Spec, error) {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return nil, nil, err
-	}
+	b, _ := json.Marshal(s)
 	raw, err := cdi.ParseSpec(b)
 	return b, raw, err
 }

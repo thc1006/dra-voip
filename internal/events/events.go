@@ -56,18 +56,15 @@ func New(w io.Writer, bootID string, clock func() (boottime, realtime int64)) *R
 
 // Record writes an event with data as its JSON content.
 func (r *Recorder) Record(kind string, data any) error {
-	d, derr := json.Marshal(data)
+	d, err := json.Marshal(data)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
-	if derr != nil {
-		return fmt.Errorf("event %d (%s): %w", r.seq, kind, derr)
-	}
-	bt, rt := r.clock()
-	b, err := json.Marshal(Event{Seq: r.seq, BootID: r.bootID, Boottime: bt, Realtime: rt, Kind: kind, Data: d})
 	if err != nil {
 		return fmt.Errorf("event %d (%s): %w", r.seq, kind, err)
 	}
+	bt, rt := r.clock()
+	b, _ := json.Marshal(Event{Seq: r.seq, BootID: r.bootID, Boottime: bt, Realtime: rt, Kind: kind, Data: d})
 	var l []byte
 	if r.cut {
 		l = append(l, '\n')
