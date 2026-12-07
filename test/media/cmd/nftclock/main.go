@@ -22,6 +22,9 @@ limitations under the License.
 //	inject ID CMD   read the clock (E_min), load CMD and read it again on
 //	                nft's "# new generation" (E_max); reply
 //	                "inject ID E_MIN E_MAX" in Unix nanoseconds
+//	list CMD        reply with nft's stdout as it is, then end; nft ends a
+//	                listing with no line of its own, so CMD must list one
+//	                block, as a table or chain, which ends with its brace
 //
 // nft's echo of a load comes first as "echo TAG LINE" and its stderr as
 // "detail TAG LINE"; a failed command ends its reply with "error TAG
@@ -124,7 +127,7 @@ func (s *session) do(c string) {
 		tag, rest, _ = strings.Cut(rest, " ")
 	}
 	switch {
-	case verb != "prep" && verb != "inject":
+	case verb != "prep" && verb != "inject" && verb != "list":
 		s.reply("error", verb, "unknown command")
 		return
 	case tag == "" || rest == "":
@@ -140,12 +143,14 @@ func (s *session) do(c string) {
 		s.reply("error", tag, err.Error())
 		return
 	}
-	eMax, msg := s.await(tag)
+	eMax, msg := s.await(tag, verb == "list")
 	switch {
 	case msg != "":
 		s.reply("error", tag, msg)
 	case verb == "prep":
 		_, _ = fmt.Fprintln(s.out, "ok")
+	case verb == "list":
+		_, _ = fmt.Fprintln(s.out, "end")
 	default:
 		s.reply("inject", tag, fmt.Sprintf("%d %d", eMin.UnixNano(), eMax.UnixNano()))
 	}
@@ -166,12 +171,13 @@ func (s *session) stray() bool {
 	}
 }
 
-// await waits for nft's answer to a load: the time of its generation
-// line, or an error message.
-func (s *session) await(tag string) (time.Time, string) {
+// await waits for nft's answer to a load, the time of its generation
+// line, or with list to the end of a listing; or for an error message.
+func (s *session) await(tag string, list bool) (time.Time, string) {
 	timer := time.NewTimer(s.timeout)
 	defer timer.Stop()
 	var nftErr string
+	depth, opened := 0, false
 	for {
 		select {
 		case <-timer.C:
@@ -196,6 +202,13 @@ func (s *session) await(tag string) (time.Time, string) {
 				}
 				if nftErr != "" && marker.MatchString(l.text) {
 					return time.Time{}, nftErr
+				}
+			case list:
+				_, _ = fmt.Fprintln(s.out, l.text)
+				depth += strings.Count(l.text, "{") - strings.Count(l.text, "}")
+				opened = opened || strings.Contains(l.text, "{")
+				if opened && depth <= 0 {
+					return l.at, ""
 				}
 			case strings.HasPrefix(l.text, "# new generation"):
 				return l.at, ""

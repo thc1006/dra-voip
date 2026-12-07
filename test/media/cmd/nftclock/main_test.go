@@ -40,27 +40,38 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeNFT reads lines until EOF. ok echoes each line and prints a new
-// generation; error prints nft's three error lines to stderr; silent prints
-// nothing; late prints the generation 300 ms after the line; twice prints
-// it twice.
+// fakeNFT reads lines until EOF. ok answers list with a table, and any
+// other line with its echo and a new generation; error prints nft's three
+// error lines to stderr; silent prints nothing; late prints the generation
+// 300 ms after the line; twice prints it twice.
 func fakeNFT(mode string) {
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
-		switch mode {
-		case "ok":
+		switch {
+		case mode == "ok" && strings.HasPrefix(in.Text(), "list "):
+			fmt.Print(listing)
+		case mode == "ok":
 			fmt.Printf("%s\n# new generation 3 by process 1 (nft)\n", in.Text())
-		case "error":
+		case mode == "error":
 			fmt.Fprintf(os.Stderr, "Error: Could not process rule: No such file or directory\n%s\n%s\n",
 				in.Text(), strings.Repeat("^", 6))
-		case "twice":
+		case mode == "twice":
 			fmt.Print("# new generation 3 by process 1 (nft)\n# new generation 4 by process 1 (nft)\n")
-		case "late":
+		case mode == "late":
 			time.Sleep(300 * time.Millisecond)
 			fmt.Println("# new generation 4 by process 1 (nft)")
 		}
 	}
 }
+
+// listing is nft's answer to list, which has no end line.
+const listing = `table inet dravoip {
+	chain in {
+		type filter hook input priority filter; policy accept;
+		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 7 bytes 1400 drop comment "dravoip:block"
+	}
+}
+`
 
 // nftclock runs run against a fake nft in mode with stdin in, and returns
 // its exit status and stdout lines.
@@ -165,5 +176,17 @@ func TestNftclockStray(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], "inject a ") || lines[1] != "error b session broken" {
 		t.Errorf("exit %d, lines %q; want 1, a injected and b refused", code, lines)
+	}
+}
+
+func TestNftclockList(t *testing.T) {
+	// Not on the deadline: the reply ends with the table's last brace.
+	start := time.Now()
+	code, lines := nftclock(t, "ok", "list list chain inet dravoip in\n", "-timeout", "10s")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v, as if it waited for the deadline", d)
+	}
+	if want := listing + "end"; code != 0 || strings.Join(lines, "\n") != want {
+		t.Errorf("exit %d, lines:\n%s\nwant 0 and:\n%s", code, strings.Join(lines, "\n"), want)
 	}
 }
