@@ -47,7 +47,8 @@ type Witness struct {
 
 // Client watches EndpointOwnerships and writes their witnesses.
 type Client interface {
-	// Watch sends every EndpointOwnership, and each one again when it changes.
+	// Watch sends every EndpointOwnership, and each one again when it
+	// changes and at each resync, within seconds.
 	Watch(ctx context.Context) (<-chan Ownership, error)
 	// Answer replaces the record's status.witness with w if the record is
 	// still at rv, and fails with ErrConflict if not.

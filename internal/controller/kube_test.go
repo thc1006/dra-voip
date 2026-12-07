@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -66,7 +67,10 @@ func watching(t *testing.T, resync time.Duration) (*Kube, *fakeRecords, <-chan O
 	t.Helper()
 	f := &fakeRecords{list: &v1alpha1.EndpointOwnershipList{ListMeta: metav1.ListMeta{ResourceVersion: "1"},
 		Items: []v1alpha1.EndpointOwnership{*pending("1")}}, w: watch.NewFake(), put: make(chan *v1alpha1.EndpointOwnership, 4)}
-	k := NewKube(f)
+	k, err := NewKube(f, fake.NewClientset().CoreV1(), "dra-voip-system", "voip-controller-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	k.resync = resync
 	ctx, cancel := context.WithCancel(t.Context())
 	ch, err := k.Watch(ctx)
@@ -152,5 +156,28 @@ func TestResyncResendsPending(t *testing.T) {
 	a, b := next(t, ch), next(t, ch)
 	if a != b || a.ResourceVersion != "1" {
 		t.Errorf("first %+v, then %+v", a, b)
+	}
+}
+
+func TestWarnEventOnOwnPod(t *testing.T) {
+	cs := fake.NewClientset()
+	if _, err := NewKube(&fakeRecords{}, cs.CoreV1(), "", "voip-controller-abc"); err == nil {
+		t.Error("no namespace accepted")
+	}
+	k, err := NewKube(&fakeRecords{}, cs.CoreV1(), "dra-voip-system", "voip-controller-abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Warn(t.Context(), "WitnessSourceNone", "no Kamailio"); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := cs.CoreV1().Events("dra-voip-system").List(t.Context(), metav1.ListOptions{})
+	if err != nil || len(evs.Items) != 1 {
+		t.Fatalf("%v, %v", evs, err)
+	}
+	e := evs.Items[0]
+	if o := e.InvolvedObject; o.Kind != "Pod" || o.Namespace != "dra-voip-system" || o.Name != "voip-controller-abc" ||
+		e.Type != "Warning" || e.Reason != "WitnessSourceNone" || e.Message != "no Kamailio" || e.Source.Component != "voip-controller" {
+		t.Errorf("event %+v", e)
 	}
 }

@@ -18,14 +18,17 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -43,9 +46,12 @@ type Records interface {
 // whose answer failed gets another one.
 const resync = 5 * time.Second
 
-// Kube reads and answers EndpointOwnerships over the API server.
+// Kube is the Client over the API server. Events name the controller's
+// own Pod.
 type Kube struct {
 	records Records
+	events  typedcorev1.EventsGetter
+	pod     corev1.ObjectReference
 	resync  time.Duration
 
 	mu sync.Mutex
@@ -55,9 +61,14 @@ type Kube struct {
 	stopped chan struct{}
 }
 
-// NewKube returns a Kube over records.
-func NewKube(records Records) *Kube {
-	return &Kube{records: records, resync: resync, seen: map[string]*v1alpha1.EndpointOwnership{}}
+// NewKube returns the Client of the controller running in Pod
+// podNamespace/podName.
+func NewKube(records Records, events typedcorev1.EventsGetter, podNamespace, podName string) (*Kube, error) {
+	if podNamespace == "" || podName == "" {
+		return nil, errors.New("POD_NAMESPACE and POD_NAME must name the controller's Pod")
+	}
+	pod := corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: podNamespace, Name: podName}
+	return &Kube{records: records, events: events, pod: pod, resync: resync, seen: map[string]*v1alpha1.EndpointOwnership{}}, nil
 }
 
 // Watch runs an informer of the records until ctx ends.
@@ -115,5 +126,17 @@ func (k *Kube) Answer(ctx context.Context, name, rv string, w Witness) error {
 	if apierrors.IsConflict(err) {
 		return fmt.Errorf("%s: %w: %w", name, ErrConflict, err)
 	}
+	return err
+}
+
+// Warn creates a Warning Event about the controller's Pod.
+func (k *Kube) Warn(ctx context.Context, reason, message string) error {
+	now := metav1.Now()
+	ev := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{GenerateName: k.pod.Name + ".", Namespace: k.pod.Namespace},
+		InvolvedObject: k.pod, Reason: reason, Message: message, Type: corev1.EventTypeWarning,
+		Source: corev1.EventSource{Component: "voip-controller"}, FirstTimestamp: now, LastTimestamp: now, Count: 1,
+	}
+	_, err := k.events.Events(k.pod.Namespace).Create(ctx, ev, metav1.CreateOptions{})
 	return err
 }
