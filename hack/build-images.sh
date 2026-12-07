@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all|voip-controller|voip-relay]...
+# Usage: hack/build-images.sh [pjsua|rtpengine|nft-helper|sipp|all|dra-voip-node|voip-controller|voip-relay]...
 #
 # Builds the images from images/<name>/ one at a time and smoke-tests each
 # in a dravoip-verify-<attempt> container; pjsua, rtpengine and nft-helper
@@ -35,7 +35,7 @@ runtime=${CONTAINER_RUNTIME:-podman}
 out=$root/_output/images
 all=(pjsua rtpengine nft-helper sipp)
 declare -A tags=([pjsua]=2.18-9-g1ddb4e0f [rtpengine]=mr26.0.1.30 [nft-helper]=0.1 [sipp]=v3.8.0)
-go_images=(voip-controller voip-relay)
+go_images=(dra-voip-node voip-controller voip-relay)
 limits=(--memory=16g --memory-swap=16g)
 
 # apt_sources FILE prints the RUN step that writes the apt sources and retry
@@ -90,8 +90,8 @@ verify() {
     # sipp -v exits 99 (EXIT_OTHER), so only grep decides.
     sipp) cmd=(sh -c 'sipp -v | grep -F "SIPp v3.8.0"') ;;
     voip-relay) cmd=(install /tmp/voip-relay) ;;
-    # Without a cluster it can only print its flags, and -h exits 2.
-    voip-controller)
+    # Without a cluster they can only print their flags, and -h exits 2.
+    dra-voip-node | voip-controller)
       out=$("$runtime" run --rm --name "$3" "${limits[@]}" --network none "$2" -h 2>&1) || true
       grep -F -- -witness-source <<<"$out"
       return
@@ -119,6 +119,7 @@ declare -A required=(
   [rtpengine]="$inputs sbom.sha256 upstream.version upstream.commit"
   [nft-helper]="$inputs sbom.sha256"
   [sipp]="$inputs upstream.version upstream.commit"
+  [dra-voip-node]="base sbom.sha256 upstream.version upstream.commit"
   [voip-controller]="base sbom.sha256 upstream.version upstream.commit"
   [voip-relay]="base sbom.sha256 upstream.version upstream.commit"
 )
@@ -411,9 +412,9 @@ names=()
 for arg in "${@:-all}"; do
   case $arg in
     all) names+=("${all[@]}") ;;
-    pjsua | rtpengine | nft-helper | sipp | voip-controller | voip-relay) names+=("$arg") ;;
+    pjsua | rtpengine | nft-helper | sipp | dra-voip-node | voip-controller | voip-relay) names+=("$arg") ;;
     *)
-      echo "usage: $0 [pjsua|rtpengine|nft-helper|sipp|all|voip-controller|voip-relay]..." >&2
+      echo "usage: $0 [pjsua|rtpengine|nft-helper|sipp|all|dra-voip-node|voip-controller|voip-relay]..." >&2
       exit 2
       ;;
   esac

@@ -1037,7 +1037,7 @@ fi
 
 # The Go images build with go.mod's toolchain, from bases pinned by digest.
 toolchain=$(sed -n 's/^toolchain go//p' "$hack/../go.mod")
-for f in "$hack"/../images/voip-*/Containerfile; do
+for f in "$hack"/../images/{dra-voip-node,voip-controller,voip-relay}/Containerfile; do
   name=$(basename "$(dirname "$f")")
   check "$name: golang is go.mod's toolchain $toolchain" \
     grep -qE "^ARG GO_IMAGE=docker.io/library/golang:$toolchain@sha256:[0-9a-f]{64}\$" "$f"
