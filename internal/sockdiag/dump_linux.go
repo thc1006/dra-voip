@@ -17,6 +17,7 @@ limitations under the License.
 package sockdiag
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -31,6 +32,63 @@ const (
 )
 
 var native = binary.NativeEndian
+
+// conn is a sock_diag socket. recv reports the netlink port ID of the
+// sender, which is 0 for the kernel.
+type conn interface {
+	send(b []byte) error
+	recv(b []byte) (n int, trunc bool, sender uint32, err error)
+}
+
+// read dumps the IPv4 and IPv6 sockets of p in every state. The dump is
+// Complete only when both families ended with NLMSG_DONE.
+func read(ctx context.Context, c conn, p Proto) (Dump, error) {
+	var d Dump
+	var proto uint8
+	switch p {
+	case UDP:
+		proto = unix.IPPROTO_UDP
+	default:
+		return d, fmt.Errorf("sockdiag: unsupported protocol %d", p)
+	}
+	buf := make([]byte, 64<<10)
+	for i, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
+		seq := uint32(i + 1)
+		if err := c.send(request(family, proto, seq)); err != nil {
+			return d, err
+		}
+		for end := false; !end; {
+			n, trunc, sender, err := c.recv(buf)
+			switch {
+			case ctx.Err() != nil:
+				return d, ctx.Err()
+			case err != nil:
+				return d, err
+			case trunc:
+				return d, errors.New("sockdiag: truncated datagram")
+			case sender != 0:
+				return d, fmt.Errorf("sockdiag: datagram from port %d, not the kernel", sender)
+			}
+			if end, err = parse(buf[:n], seq, p, &d); err != nil {
+				return d, err
+			}
+		}
+	}
+	d.Complete = true
+	return d, nil
+}
+
+func request(family, proto uint8, seq uint32) []byte {
+	b := make([]byte, unix.NLMSG_HDRLEN+sizeofReq)
+	native.PutUint32(b, uint32(len(b)))
+	native.PutUint16(b[4:], unix.SOCK_DIAG_BY_FAMILY)
+	native.PutUint16(b[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
+	native.PutUint32(b[8:], seq)
+	r := b[unix.NLMSG_HDRLEN:]
+	r[0], r[1] = family, proto
+	native.PutUint32(r[4:], ^uint32(0)) // all states, TCP_BOUND_INACTIVE too
+	return b
+}
 
 // parse appends the sockets of one datagram to d and reports whether the
 // datagram ended the dump.
