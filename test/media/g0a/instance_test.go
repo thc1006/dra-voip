@@ -45,6 +45,7 @@ func inInstance(t *testing.T, rt *containers.Runtime) *containers.Runtime {
 }
 
 func TestCheckCleanInstancePrints(t *testing.T) {
+	useBoot(t, []byte(bootID))
 	f := cleanHost(t).
 		on("ps -a --filter label=io.dravoip.tool=g0run", fixed("dravoip-g0a-relay-1\n", nil)).
 		on("network ls --filter label=io.dravoip.tool=g0run", fixed("dravoip-g0a\n", nil)).
@@ -109,6 +110,7 @@ func TestOrphanConmonsInstance(t *testing.T) {
 }
 
 func TestCheckCleanInstanceConmon(t *testing.T) {
+	useBoot(t, []byte(bootID))
 	home, _ := os.UserHomeDir()
 	other := instanceConmon("abc", "dravoip-g0a-relay-1", home+"/.local/share/containers/storage", fmt.Sprintf("/run/user/%d/containers", os.Getuid()))
 	useProc(t, fakeProc(t, map[int][]string{4242: other}))
@@ -125,6 +127,7 @@ func TestCheckCleanInstanceConmon(t *testing.T) {
 }
 
 func TestTooManyContainersTwoInstances(t *testing.T) {
+	useBoot(t, []byte(bootID))
 	// Two running in each instance: 4 and this run's 5 are over 8.
 	both := func(args []string) (string, string, error) {
 		if args[0] == "--root" {

@@ -59,9 +59,16 @@ func fixedNames(t topology.Topology, c Call) []string {
 }
 
 // CheckClean refuses to start a run that adds containers over leftovers of
-// an earlier one, past the host's container limit, or without the images.
+// an earlier one, past the host's container limit, or without the images,
+// and a run in an instance of its own before podman refreshed since boot.
 // It removes nothing and pulls nothing; the error says what to run.
 func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology, c Call, adds int) error {
+	root, _ := rt.Instance()
+	if root != "" {
+		if err := checkRefreshed(); err != nil {
+			return err
+		}
+	}
 	var errs []error
 	cs, ns, err := rt.Owned(ctx, toolLabel+"="+toolName)
 	if err != nil {
@@ -118,7 +125,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	// default instance's too. A run in the default instance cannot see the
 	// containers of other instances, so runs in two instances must not
 	// overlap.
-	if root, _ := rt.Instance(); root != "" {
+	if root != "" {
 		more, err := rt.Default().Running(ctx)
 		if err != nil {
 			return err
@@ -130,9 +137,18 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 			len(running), adds, maxContainers, strings.Join(running, " ")))
 	}
 
+	// Ours are built in the default instance and copied over; Kamailio is
+	// pulled by its digest.
+	build := func(name, ref string) string {
+		fix := "hack/build-images.sh " + name
+		if root != "" {
+			fix += ", then podman save " + ref + " | " + rt.CommandLine("load")
+		}
+		return fix
+	}
 	for _, img := range []struct{ ref, fix string }{
-		{RTPengineImage, "hack/build-images.sh rtpengine"},
-		{PjsuaImage, "hack/build-images.sh pjsua"},
+		{RTPengineImage, build("rtpengine", RTPengineImage)},
+		{PjsuaImage, build("pjsua", PjsuaImage)},
 		{kamailiocfg.Image, rt.CommandLine("pull", kamailiocfg.Image)},
 	} {
 		ok, err := rt.ImageExists(ctx, img.ref)
