@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -30,6 +31,12 @@ import (
 
 // MaxMessage bounds a message of v 1, not counting its LF.
 const MaxMessage = 4096
+
+// RelayUID is the user and group a relay runs as.
+const RelayUID = 10001
+
+// RequestTimeout bounds a request, not a connection, which the relay holds.
+const RequestTimeout = 25 * time.Second
 
 // Ops of v 1.
 const (

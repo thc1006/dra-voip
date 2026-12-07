@@ -33,12 +33,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc"
 )
 
-// RelayUID is the user and group a relay runs as.
-const RelayUID = 10001
-
-// RequestTimeout bounds a request, not a connection, which the relay holds.
-const RequestTimeout = 25 * time.Second
-
 var requestTimeout = RequestTimeout
 
 // Server serves one claim's socket.
