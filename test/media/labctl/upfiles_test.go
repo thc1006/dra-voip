@@ -29,6 +29,11 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
+const (
+	testKernel = lab.ImageDir + "/boot/vmlinuz-6.12.118+deb13-cloud-amd64"
+	testInitrd = lab.ImageDir + "/boot/initrd.img-6.12.118+deb13-cloud-amd64"
+)
+
 // upWith runs Up on h with the fake tools and the given phases.
 func upWith(t *testing.T, h *fakeHost, o UpOptions, phases ...upPhase) (Env, *tools, error) {
 	t.Helper()
@@ -41,7 +46,57 @@ func upWith(t *testing.T, h *fakeHost, o UpOptions, phases ...upPhase) (Env, *to
 	return e, tl, err
 }
 
-func TestUpBaseImageRefused(t *testing.T) {
+func TestUpBootFiles(t *testing.T) {
+	h := newFakeHost(t)
+	base := baseImage(t)
+	e, tl, err := upWith(t, h, UpOptions{BaseImage: base, VMUser: "dravoip"}, upPhase{"boot-files", bootFiles})
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(e.StateDir, "builds", testBuild, "work")
+	var rec struct {
+		Boot                       lab.Boot
+		KernelSHA256, InitrdSHA256 string
+		BaseImage                  struct{ Name, SHA512 string }
+	}
+	if err := readJSONLoose(filepath.Join(e.StateDir, "builds", testBuild, "build.json"), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Boot.Kernel != testKernel || rec.Boot.Initrd != testInitrd || !strings.HasPrefix(rec.Boot.Cmdline, "root=PARTUUID=1593293c") ||
+		rec.KernelSHA256 != sha256Hex("file /boot/vmlinuz-6.12.118+deb13-cloud-amd64") ||
+		rec.InitrdSHA256 != sha256Hex("file /boot/initrd.img-6.12.118+deb13-cloud-amd64") || rec.BaseImage.Name != lab.BaseImageName {
+		t.Errorf("record %+v", rec)
+	}
+	for p, mode := range map[string]fs.FileMode{lab.ImageDir: fs.ModeDir | 0o711, lab.ImageDir + "/boot": fs.ModeDir | 0o711, testKernel: 0o644, testInitrd: 0o644} {
+		if h.files[p].mode != mode {
+			t.Errorf("%s mode %v", p, h.files[p].mode)
+		}
+	}
+	for _, f := range []string{"base.raw", "p1.img"} {
+		if _, err := os.Stat(filepath.Join(work, f)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is left: %v", f, err)
+		}
+	}
+	want := []string{sudoKey("install", "-d", "-m", "0711", lab.ImageDir), sudoKey("install", "-d", "-m", "0711", lab.ImageDir+"/boot"),
+		sudoKey("install", "-m", "0644", "-o", "root", "-g", "root", filepath.Join(work, "vmlinuz"), testKernel)}
+	for _, w := range want {
+		if !slices.ContainsFunc(h.calls, func(c []string) bool { return strings.Join(c, " ") == w }) {
+			t.Errorf("no %q", w)
+		}
+	}
+	s := load(t, e.StateDir)
+	for _, name := range []string{lab.ImageDir, lab.ImageDir + "/boot", testKernel, testInitrd} {
+		if i := slices.IndexFunc(s.Current.Inventory.Resources, func(r Resource) bool { return r.Name == name }); i < 0 ||
+			s.Current.Inventory.Resources[i].Step != StepCreated {
+			t.Errorf("%s not recorded created", name)
+		}
+	}
+	if len(tl.sums) != 2 {
+		t.Errorf("installed %v", tl.sums)
+	}
+}
+
+func TestUpBootFilesRefuses(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*testing.T, *fakeHost, *tools) string
 		reason string
@@ -54,6 +109,18 @@ func TestUpBaseImageRefused(t *testing.T) {
 		"base image unreadable": {func(t *testing.T, _ *fakeHost, _ *tools) string {
 			return filepath.Join(t.TempDir(), "missing.qcow2")
 		}, "the cached copy in ~/.cache/dra-voip-lab is used"},
+		"debugfs writes nothing": {func(t *testing.T, _ *fakeHost, tl *tools) string {
+			tl.skip = "vmlinuz"
+			return baseImage(t)
+		}, "left no"},
+		"grub.cfg empty": {func(t *testing.T, _ *fakeHost, tl *tools) string {
+			tl.skip = "grub.cfg"
+			return baseImage(t)
+		}, "left no"},
+		"sha256 after install differs": {func(t *testing.T, h *fakeHost, _ *tools) string {
+			h.out[sudoKey("sha256sum", "--", testKernel)] = strings.Repeat("a", 64) + "  x\n"
+			return baseImage(t)
+		}, "after install"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newFakeHost(t)

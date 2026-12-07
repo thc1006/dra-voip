@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -84,12 +85,116 @@ func (u *upRun) download(ctx context.Context, url, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
-// bootFiles checks the base image the boot files come from.
+// runSteps runs extraction steps as the operator: stdout goes to Out,
+// and Check must then be a file that is not empty.
+func (u *upRun) runSteps(ctx context.Context, steps []lab.ExtractStep) error {
+	for _, s := range steps {
+		out, _, err := u.e.Exec(ctx, s.Argv, nil)
+		if err != nil {
+			return fmt.Errorf("%s: %w", strings.Join(s.Argv, " "), err)
+		}
+		if s.Out != "" {
+			if err := os.WriteFile(s.Out, out, 0o600); err != nil {
+				return err
+			}
+		}
+		if fi, err := os.Stat(s.Check); err != nil || fi.Size() == 0 {
+			return fmt.Errorf("%s left no %s: %v", strings.Join(s.Argv, " "), s.Check, err)
+		}
+	}
+	return nil
+}
+
+// make runs a root command that creates r, with r recorded as intent
+// before and as created after.
+func (u *upRun) make(ctx context.Context, r Resource, argv ...string) error {
+	if err := u.a.Intent(Resource{Kind: r.Kind, Name: r.Name}); err != nil {
+		return err
+	}
+	if _, err := u.e.sudo(ctx, argv...); err != nil {
+		return err
+	}
+	return u.a.Created(r)
+}
+
+// bootFiles takes the kernel, initrd and command line of the base image's
+// default GRUB entry, without root, and installs the two files in
+// lab.ImageDir/boot.
 func bootFiles(ctx context.Context, u *upRun) error {
 	base, err := u.baseImage(ctx)
 	if err != nil {
 		return err
 	}
-	_ = base
-	return os.MkdirAll(u.work(), 0o700)
+	work := u.work()
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		return err
+	}
+	steps, err := lab.ImageSteps(base, work)
+	if err == nil {
+		err = u.runSteps(ctx, steps)
+	}
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(filepath.Join(work, "sfdisk.json"))
+	if err != nil {
+		return err
+	}
+	p, err := lab.ParseSfdiskJSON(b, 1)
+	if err == nil {
+		steps, err = lab.PartitionSteps(work, p)
+	}
+	if err == nil {
+		err = u.runSteps(ctx, steps)
+	}
+	if err != nil {
+		return err
+	}
+	if b, err = os.ReadFile(filepath.Join(work, "grub.cfg")); err != nil {
+		return err
+	}
+	g, err := lab.ParseGrubDefault(b)
+	if err == nil {
+		steps, err = lab.DumpSteps(work, g)
+	}
+	if err == nil {
+		err = u.runSteps(ctx, steps)
+	}
+	if err != nil {
+		return err
+	}
+	kernel, initrd := lab.ImageDir+"/boot/"+path.Base(g.Kernel), lab.ImageDir+"/boot/"+path.Base(g.Initrd)
+	for _, d := range []string{lab.ImageDir, lab.ImageDir + "/boot"} {
+		if err := u.make(ctx, Resource{Kind: KindDir, Name: d}, "install", "-d", "-m", "0711", d); err != nil {
+			return err
+		}
+	}
+	sums := map[string]string{}
+	for src, dst := range map[string]string{"vmlinuz": kernel, "initrd.img": initrd} {
+		sum, err := lab.FileSHA256(filepath.Join(work, src))
+		if err != nil {
+			return err
+		}
+		r := Resource{Kind: KindFile, Name: dst, Detail: map[string]string{"sha256": sum}}
+		if err := u.make(ctx, r, "install", "-m", "0644", "-o", "root", "-g", "root", filepath.Join(work, src), dst); err != nil {
+			return err
+		}
+		out, err := u.e.sudo(ctx, "sha256sum", "--", dst)
+		if err != nil {
+			return err
+		}
+		if got, err := sha256Of(out); err != nil || got != sum {
+			return fmt.Errorf("%s has SHA-256 %q after install, not %s: %v", dst, got, sum, err)
+		}
+		sums[src] = sum
+	}
+	u.rec.Grub = g
+	u.rec.Boot = lab.Boot{Kernel: kernel, Initrd: initrd, Cmdline: g.Cmdline}
+	u.rec.KernelSHA256, u.rec.InitrdSHA256 = sums["vmlinuz"], sums["initrd.img"]
+	for _, f := range []string{"base.raw", "p1.img"} {
+		if err := os.Remove(filepath.Join(work, f)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

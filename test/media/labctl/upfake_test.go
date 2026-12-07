@@ -18,9 +18,12 @@ package labctl
 
 import (
 	"context"
+	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -108,17 +111,30 @@ func init() {
 		virshKey("version"), "apt-mark showhold", "chronyc -c ", "systemctl is-active ")
 }
 
-// tools is the fake host with the local tools of up acting on real files
-// under the state directory. Every argv is recorded in h, and h.fail and
-// h.out apply to it.
+const sfdiskJSON = `{"partitiontable": {"label": "gpt", "device": "base.raw", "unit": "sectors", "lastlba": 6291422, "sectorsize": 512,
+ "partitions": [{"node": "base.raw1", "start": 262144, "size": 6027231, "type": "x"}]}}`
+
+// tools is the fake host with the local tools and the root commands of
+// up acting on real files under the state directory and on h's files.
+// Every argv is recorded in h, and h.fail and h.out apply to it.
 type tools struct {
 	h *fakeHost
+	// sums are the SHA-256 of files installed into lab.ImageDir.
+	sums map[string]string
+	// skip names an output a tool leaves out while exiting 0.
+	skip string
 }
 
-func newTools(h *fakeHost) *tools { return &tools{h: h} }
+func newTools(h *fakeHost) *tools { return &tools{h: h, sums: map[string]string{}} }
 
 // handles reports whether argv is a tool of t rather than of h.
-func handles(argv []string) bool { return argv[0] == "curl" }
+func handles(argv []string) bool {
+	if len(argv) > 3 && argv[0] == "sudo" {
+		a := argv[3:]
+		return a[0] == "install" || a[0] == "sha256sum" && strings.HasPrefix(a[2], lab.ImageDir+"/")
+	}
+	return slices.Contains([]string{"qemu-img", "/usr/sbin/sfdisk", "dd", "/usr/sbin/debugfs", "curl"}, argv[0])
+}
 
 func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
 	if !handles(argv) {
@@ -129,11 +145,65 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, slices.Clone(argv))
 	key := strings.Join(argv, " ")
+	if b := h.before[key]; b != nil {
+		b()
+	}
 	if err := h.fail[key]; err != nil {
 		return nil, []byte(err.Error()), err
 	}
-	return nil, nil, os.WriteFile(argv[6], []byte("base image"), 0o600)
+	if out, ok := h.out[key]; ok {
+		return []byte(out), nil, nil
+	}
+	write := func(p, data string) ([]byte, []byte, error) {
+		if filepath.Base(p) == t.skip {
+			return nil, nil, nil
+		}
+		return nil, nil, os.WriteFile(p, []byte(data), 0o600)
+	}
+	switch a := argv; a[0] {
+	case "qemu-img":
+		return write(a[len(a)-1], "raw image")
+	case "/usr/sbin/sfdisk":
+		return []byte(sfdiskJSON), nil, nil
+	case "dd":
+		return write(strings.TrimPrefix(a[2], "of="), "partition")
+	case "/usr/sbin/debugfs":
+		if a[2] == "cat /boot/grub/grub.cfg" {
+			if t.skip == "grub.cfg" {
+				return nil, nil, nil
+			}
+			return []byte(testGrubCfg), nil, nil
+		}
+		f := strings.Fields(a[2])
+		return write(f[2], "file "+f[1])
+	case "curl":
+		return write(a[6], "base image")
+	}
+	a := argv[3:]
+	switch {
+	case a[0] == "install" && a[1] == "-d":
+		h.files[a[4]] = fakeFile{mode: fs.ModeDir | 0o711}
+	case a[0] == "install":
+		b, err := os.ReadFile(a[7])
+		if err != nil {
+			return nil, nil, err
+		}
+		mode, _ := strconv.ParseUint(a[2], 8, 32)
+		h.files[a[8]] = fakeFile{mode: fs.FileMode(mode)}
+		t.sums[a[8]] = sha256Hex(string(b))
+	case a[0] == "sha256sum":
+		return []byte(t.sums[a[2]] + "  " + a[2] + "\n"), nil, nil
+	}
+	return nil, nil, nil
 }
+
+// testGrubCfg is the default entry of the image's grub.cfg.
+const testGrubCfg = `set default="0"
+menuentry 'Debian GNU/Linux' --class debian {
+	linux	/boot/vmlinuz-6.12.118+deb13-cloud-amd64 root=PARTUUID=1593293c-a732-44cd-acdb-651f97532215 ro console=tty0 console=ttyS0,115200 
+	initrd	/boot/initrd.img-6.12.118+deb13-cloud-amd64
+}
+`
 
 // baseImage writes a base image and pins its SHA-512 until the test ends.
 func baseImage(t *testing.T) string {
@@ -150,4 +220,13 @@ func baseImage(t *testing.T) string {
 	baseImageSHA512 = sum
 	t.Cleanup(func() { baseImageSHA512 = old })
 	return p
+}
+
+// readJSONLoose decodes the JSON file at p into v, ignoring other keys.
+func readJSONLoose(p string, v any) error {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
 }
