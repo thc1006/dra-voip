@@ -21,7 +21,11 @@
 # on "q", is killed with SIGKILL, or the container is stopped, that a failed
 # or stuck wavpoll loses none of pjsua's files, that it refuses a relative
 # OUTDIR and one that holds an exit-status, and that a copy that fails part
-# way leaves no exit-status in OUTDIR.
+# way leaves no exit-status in OUTDIR. It also checks the pause and the kill
+# the wrapper sends pjsua on schedule, that a schedule stopped between a
+# kill and its line in wrapper.log still writes the line and is waited
+# for before the copy, and that it refuses a bad schedule. KILL_RACE_RUNS
+# sets how many runs that check makes, 300 by default.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
 # PJSUA_IMAGE overrides the image.
 
@@ -282,3 +286,139 @@ finish wavpoll-stuck 0
 got=$(cat "$work/wavpoll-stuck/wavpoll-status" 2>&1) || true
 [[ $got == 137 ]] || fail "$ctr: wavpoll-status $got, want 137"
 done_case wavpoll-stuck
+
+# signaled CASE SIGNAL prints the two times, in microseconds, that
+# wrapper.log in the outdir has around SIGNAL; the line is
+# "BEFORE AFTER SIGNAL PID", each time as bash's EPOCHREALTIME.
+signaled() {
+  local f=$work/$1/wrapper.log line
+  [[ -f $f ]] || fail "$ctr: no wrapper.log in outdir"
+  line=$(grep -E "^[0-9]+\.[0-9]{6} [0-9]+\.[0-9]{6} $2 [0-9]+$" "$f") ||
+    fail "$ctr: no $2 line in wrapper.log: $(<"$f")"
+  read -r before after _ <<<"$line"
+  echo "${before/./} ${after/./}"
+}
+
+# Paused 400 ms one second after pjsua starts: the STOP goes out no sooner
+# than 1 s after the start, and the CONT no sooner than 400 ms after the
+# STOP. How much later is only recorded; it depends on the host.
+start pause -e PJSUA_PAUSE_AT_MS=1000 -e PJSUA_PAUSE_FOR_MS=400
+wait_ready
+end=$((SECONDS + 30))
+until rt exec "$ctr" grep -q ' CONT ' /run/pjsua/wrapper.log 2>/dev/null; do
+  ((SECONDS < end)) || fail "$ctr: no CONT in wrapper.log within 30 s"
+  sleep 0.2
+done
+rt exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
+  fail "$ctr: could not send q"
+finish pause 0
+read -r _ started <<<"$(signaled pause START)"
+read -r stop stopped <<<"$(signaled pause STOP)"
+read -r cont _ <<<"$(signaled pause CONT)"
+((stop - started >= 1000000)) || fail "$ctr: STOP $((stop - started)) us after the start, want at least 1000000"
+((cont - stopped >= 400000)) || fail "$ctr: CONT $((cont - stopped)) us after STOP, want at least 400000"
+echo "pause: STOP $((stop - started)) us after the start, CONT $((cont - stopped)) us after STOP"
+done_case pause
+
+# Killed 5 s after it starts, without a "q".
+start kill-at -e PJSUA_KILL_AT_MS=5000
+wait_ready
+finish kill-at 137
+read -r _ started <<<"$(signaled kill-at START)"
+read -r kill _ <<<"$(signaled kill-at KILL)"
+((kill - started >= 5000000)) || fail "$ctr: KILL $((kill - started)) us after the start, want at least 5000000"
+echo "kill-at: KILL $((kill - started)) us after the start"
+done_case kill-at
+
+# killed LOG succeeds when LOG has a KILL line for the pjsua of its START
+# line, so that a line a late schedule of an earlier run wrote does not
+# count.
+killed() {
+  awk '$3 == "START" { p = $4 } $3 == "KILL" && $4 == p { f = 1 } END { exit !f }' "$1" 2>/dev/null
+}
+
+# Killed 20 ms after it starts, many times in one container: the kill and
+# its line in wrapper.log are never parted. The wrapper stops a schedule
+# with SIGTERM once pjsua is gone; here the schedule gets that SIGTERM
+# between the kill and the line every time, from PJSUA_SEND_HOOK, which
+# signals its parent. A sleep stands in for pjsua.
+runs=${KILL_RACE_RUNS:-300}
+name=dravoip-test-pjsua-wrapper-kill-race
+refuse_leftover "$name"
+mkdir "$work/kill-race"
+printf '#!/bin/sh\nexec sleep 1000\n' >"$work/sleeping-pjsua"
+# shellcheck disable=SC2016 # expanded by the hook
+printf '#!/bin/sh\nkill -TERM "$PPID"\n' >"$work/stop-schedule"
+chmod 0755 "$work/sleeping-pjsua" "$work/stop-schedule"
+user=()
+case $runtime in
+  podman) user=("--userns=keep-id:uid=10001,gid=10001") ;;
+  *) chmod 0777 "$work/kill-race" ;;
+esac
+ctr=$name
+# shellcheck disable=SC2016 # expanded by the container's shell
+rt_for 900 run --rm --name "$name" "${user[@]}" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
+  --memory=16g --memory-swap=16g --network none -e PJSUA_KILL_AT_MS=20 -e PJSUA_SEND_HOOK=/usr/local/bin/stop-schedule \
+  -v "$work/kill-race:/out" -v "$work/sleeping-pjsua:/usr/local/bin/pjsua:ro" \
+  -v "$work/stop-schedule:/usr/local/bin/stop-schedule:ro" "$image" bash -c '
+    for ((i = 1; i <= $1; i++)); do
+      mkdir "/out/$i"
+      pjsua-wrapper "/out/$i" >/dev/null 2>&1
+      rm -rf /run/pjsua/*
+    done' bash "$runs" || fail "$name: the $runs runs did not finish"
+ctr=
+lost=0
+for ((i = 1; i <= runs; i++)); do
+  killed "$work/kill-race/$i/wrapper.log" || lost=$((lost + 1))
+done
+((lost == 0)) || fail "$name: $lost of $runs runs have no KILL line in wrapper.log"
+echo "PASS: kill-race ($runs runs)"
+
+# The wrapper waits for a stopped schedule before it copies the files out.
+# The hook here stops the schedule and then holds it, between the kill and
+# its line, until the copy is done (OUTDIR has its exit-status) or for 5 s.
+# A wrapper that did not wait would copy wrapper.log without the line.
+name=dravoip-test-pjsua-wrapper-kill-wait
+refuse_leftover "$name"
+mkdir "$work/kill-wait"
+# shellcheck disable=SC2016 # expanded by the hook
+printf '#!/bin/sh\nkill -TERM "$PPID"\ni=0\nwhile [ ! -e "$OUT/exit-status" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i + 1)); done\n' >"$work/hold-schedule"
+chmod 0755 "$work/hold-schedule"
+case $runtime in
+  podman) ;;
+  *) chmod 0777 "$work/kill-wait" ;;
+esac
+ctr=$name
+# shellcheck disable=SC2016 # expanded by the container's shell
+rt_for 300 run --rm --name "$name" "${user[@]}" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
+  --memory=16g --memory-swap=16g --network none -e PJSUA_KILL_AT_MS=20 -e PJSUA_SEND_HOOK=/usr/local/bin/hold-schedule \
+  -v "$work/kill-wait:/out" -v "$work/sleeping-pjsua:/usr/local/bin/pjsua:ro" \
+  -v "$work/hold-schedule:/usr/local/bin/hold-schedule:ro" "$image" bash -c '
+    for ((i = 1; i <= 5; i++)); do
+      mkdir "/out/$i"
+      OUT=/out/$i pjsua-wrapper "/out/$i" >/dev/null 2>&1
+      rm -rf /run/pjsua/*
+    done' || fail "$name: the runs did not finish"
+ctr=
+lost=0
+for ((i = 1; i <= 5; i++)); do
+  killed "$work/kill-wait/$i/wrapper.log" || lost=$((lost + 1))
+done
+((lost == 0)) || fail "$name: $lost of 5 runs copied wrapper.log without the KILL line"
+echo "PASS: kill-wait"
+
+# A pause without its start, or a time that is not a whole number of ms,
+# is a usage error before pjsua starts.
+for env in PJSUA_PAUSE_FOR_MS=400 PJSUA_PAUSE_AT_MS=1000 PJSUA_KILL_AT_MS=1.5; do
+  name=dravoip-test-pjsua-wrapper-bad-schedule
+  refuse_leftover "$name"
+  ctr=$name
+  got=0
+  rt run --rm --name "$name" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
+    --memory=16g --memory-swap=16g --network none -e "$env" "$image" \
+    pjsua-wrapper /out --null-audio >/dev/null 2>"$work/bad-schedule.err" || got=$?
+  [[ $got == 2 ]] || fail "$name: $env: wrapper exited $got, want 2"
+  grep -qF 'PJSUA_' "$work/bad-schedule.err" || fail "$name: $env: no usage error: $(<"$work/bad-schedule.err")"
+  ctr=
+done
+echo "PASS: bad-schedule"

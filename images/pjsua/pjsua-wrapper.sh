@@ -37,8 +37,19 @@
 # it ran or quit on "q". wavpoll-status is wavpoll's exit status when it is
 # not 0.
 #
-# Test switch: WAVPOLL_OUT_DIR_RO=1 points wavpoll's record at a read-only
-# path, so that wavpoll fails.
+# Timing self-tests, in whole milliseconds after pjsua starts:
+# PJSUA_PAUSE_AT_MS with PJSUA_PAUSE_FOR_MS stops pjsua with SIGSTOP and
+# continues it with SIGCONT that much later; PJSUA_KILL_AT_MS kills it with
+# SIGKILL. /run/pjsua/wrapper.log then gets "BEFORE AFTER START PID", the
+# times read right before and after pjsua was started, and for each signal
+# "BEFORE AFTER SIGNAL PID", the times read right before and after the
+# kill, all as bash's EPOCHREALTIME. The signals come from here, not
+# through podman exec.
+#
+# Test switches: WAVPOLL_OUT_DIR_RO=1 points wavpoll's record at a read-only
+# path, so that wavpoll fails. PJSUA_SEND_HOOK names a program that a
+# schedule runs between its kill and the kill's line in wrapper.log, so a
+# test can stop the schedule right there.
 
 set -o errexit -o nounset -o pipefail
 
@@ -68,6 +79,18 @@ if [[ $(stat -f -c %T "$run" 2>/dev/null) != tmpfs ]]; then
   echo "pjsua-wrapper: $run must be a tmpfs" >&2
   exit 2
 fi
+# Checked before anything starts.
+for v in PJSUA_PAUSE_AT_MS PJSUA_PAUSE_FOR_MS PJSUA_KILL_AT_MS; do
+  if [[ -n ${!v:-} && ! ${!v} =~ ^[0-9]+$ ]]; then
+    echo "pjsua-wrapper: $v=${!v} is not a whole number of ms" >&2
+    exit 2
+  fi
+done
+if [[ -n ${PJSUA_PAUSE_AT_MS:-} && -z ${PJSUA_PAUSE_FOR_MS:-} ||
+  -z ${PJSUA_PAUSE_AT_MS:-} && -n ${PJSUA_PAUSE_FOR_MS:-} ]]; then
+  echo "pjsua-wrapper: PJSUA_PAUSE_AT_MS and PJSUA_PAUSE_FOR_MS go together" >&2
+  exit 2
+fi
 cd "$run"
 mkfifo stdin
 # Held open read-write, so the FIFO always has a writer and pjsua never
@@ -82,11 +105,68 @@ fi
 wavpoll "$WAVPOLL_FILE" "$poll_out" 3<&- &
 wpid=$!
 
+launched=$EPOCHREALTIME
 pjsua "$@" <&3 3<&- >stdout.log 2>stderr.log &
 pid=$!
+started=$EPOCHREALTIME
 echo "$pid" >pjsua.pid
 if ((term)); then
   kill -TERM "$pid" 2>/dev/null || true
+fi
+
+# A schedule runs in a subshell that SIGTERM only marks as stopped: it
+# then ends at its next step, never between a kill and its log line.
+# after MS sleeps until MS after pjsua started; ms MS sleeps MS.
+after() {
+  ms $(($1 - (${EPOCHREALTIME/./} - ${started/./}) / 1000))
+}
+ms() {
+  local f s
+  ((!stop)) || exit 0
+  if (($1 > 0)); then
+    printf -v f '%03d' $(($1 % 1000))
+    # In the background, so that SIGTERM ends the wait at once.
+    sleep "$(($1 / 1000)).$f" &
+    s=$!
+    ((!stop)) || { kill "$s" 2>/dev/null || true; exit 0; }
+    wait "$s" || true
+    kill "$s" 2>/dev/null || true
+  fi
+  ((!stop)) || exit 0
+}
+# stoppable starts a schedule: SIGTERM marks it stopped and ends its sleep.
+stoppable() {
+  stop=0
+  trap 'stop=1; kill $(jobs -p) 2>/dev/null || true' TERM
+}
+# send SIGNAL sends it to pjsua and logs the times around the kill.
+send() {
+  ((!stop)) || exit 0
+  local before=$EPOCHREALTIME
+  kill "-$1" "$pid" 2>/dev/null || true
+  if [[ -n ${PJSUA_SEND_HOOK:-} ]]; then
+    "$PJSUA_SEND_HOOK" || true
+  fi
+  echo "$before $EPOCHREALTIME $1 $pid" >>wrapper.log
+}
+# The pause is measured from the STOP, so a late STOP does not shorten it.
+scheds=()
+if [[ -n ${PJSUA_PAUSE_AT_MS:-}${PJSUA_KILL_AT_MS:-} ]]; then
+  echo "$launched $started START $pid" >>wrapper.log
+fi
+if [[ -n ${PJSUA_PAUSE_AT_MS:-} ]]; then
+  (
+    stoppable
+    after "$PJSUA_PAUSE_AT_MS" && send STOP && ms "$PJSUA_PAUSE_FOR_MS" && send CONT
+  ) 3<&- &
+  scheds+=($!)
+fi
+if [[ -n ${PJSUA_KILL_AT_MS:-} ]]; then
+  (
+    stoppable
+    after "$PJSUA_KILL_AT_MS" && send KILL
+  ) 3<&- &
+  scheds+=($!)
 fi
 
 # A trapped signal interrupts wait with a status above 128 while pjsua may
@@ -98,6 +178,15 @@ while true; do
   kill -0 "$pid" 2>/dev/null || break
 done
 trap - TERM
+# Stopped before anything else, so that no late signal reaches a reused
+# pid, and waited for, so that a kill that went out has its line in
+# wrapper.log.
+for s in "${scheds[@]}"; do
+  kill -TERM "$s" 2>/dev/null || true
+done
+for s in "${scheds[@]}"; do
+  wait "$s" || true
+done
 
 # Stopped after pjsua, so wavpoll's read after SIGTERM sees the close's
 # flush, and killed after 5 s, so a stuck wavpoll cannot hold up the copy. A
