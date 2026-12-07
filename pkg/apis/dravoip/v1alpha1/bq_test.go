@@ -60,9 +60,13 @@ func TestBlockQuarantineStructure(t *testing.T) {
 		{"256 epochs", "spec.epochs", list(t, 256, func(int) string { return hex32 }), ok, ""},
 		{"257 epochs", "spec.epochs", list(t, 257, func(int) string { return hex32 }), field.ErrorTypeTooMany, ""},
 		{"epoch 33", "spec.epochs", []any{long(33)}, tooLong, "spec.epochs[0]"},
+		{"256 open calls", "spec.openCallIDs", list(t, 256, func(int) string { return long(256) }), ok, ""},
 		{"257 open calls", "spec.openCallIDs", list(t, 257, func(int) string { return "c" }), field.ErrorTypeTooMany, ""},
 		{"call id 257", "spec.openCallIDs", []any{long(257)}, tooLong, "spec.openCallIDs[0]"},
+		{"block state 64", "spec.blockState", long(64), ok, ""},
 		{"block state 65", "spec.blockState", long(65), tooLong, ""},
+		{"observedAt 35", "spec.observedAt", "2026-12-07T08:00:00.123456789+08:00", ok, ""},
+		{"observedAt 36", "spec.observedAt", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
 		{"observedAt not a time", "spec.observedAt", "now", field.ErrorTypeTypeInvalid, ""},
 		{"no observedAt", "spec.observedAt", nil, field.ErrorTypeRequired, ""},
 	})

@@ -60,6 +60,7 @@ func TestRelayEpochStructure(t *testing.T) {
 		{"256 open calls", "status.node.openCallIDs", list(t, 256, func(int) string { return long(256) }), ok, ""},
 		{"257 open calls", "status.node.openCallIDs", list(t, 257, func(int) string { return "c" }), field.ErrorTypeTooMany, ""},
 		{"call id 257", "status.node.openCallIDs", []any{long(257)}, tooLong, "status.node.openCallIDs[0]"},
+		{"evidence request 32", "status.node.evidenceRequest", hex32, ok, ""},
 		{"evidence request 33", "status.node.evidenceRequest", long(33), tooLong, ""},
 	})
 }
