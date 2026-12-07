@@ -46,6 +46,7 @@ case $1 in
     # The control plane's extraMounts path is relative to the working dir.
     [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create ]] ||
       { echo 'create failed' >&2 && exit 1; }
+    if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec /bin/sleep 30; fi
     ;;
   load) echo "$(<"$3")" >>"$FAKE_LOG/loaded" ;;
   delete)
@@ -150,6 +151,7 @@ has() { grep -qF -- "$1" <<<"$err"; }
 lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
 json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
+not_alive() { ! kill -0 "$1" 2>/dev/null; }
 loaded() { [[ $(cat "$tmp/log/loaded" 2>/dev/null) == "$1" ]]; }
 root=$(cd "$hack/../.." && pwd)
 
@@ -195,6 +197,22 @@ FAKE_FAIL=create run create "$name" "$tmp/out"
 check "failed create fails" test "$rc" -ne 0
 check "failed create deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed create removes the network" test ! -e "$tmp/state/network"
+
+# TERM while kind creates stops kind and deletes the cluster.
+fresh
+rm -rf "$tmp/log" "$tmp/out"
+mkdir "$tmp/log" "$tmp/out"
+(cd / && FAKE_FAIL=hang PATH=$tmp/bin:$PATH exec "$hack/cluster.sh" create "$name" "$tmp/out") \
+  >/dev/null 2>"$tmp/err" &
+pid=$!
+for _ in {1..100}; do [[ -s $tmp/log/kind.pid ]] && break; sleep 0.1; done
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/err")
+check "TERM during create exits 143" test "$rc" -eq 143
+check "TERM during create stops kind" not_alive "$(<"$tmp/log/kind.pid")"
+check "TERM during create deletes the cluster" calls kind "^delete cluster --name $name " 1
 
 cluster
 run create "$name" "$tmp/out"
