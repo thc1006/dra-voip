@@ -69,6 +69,26 @@ func TestClusterWaitsForCRI(t *testing.T) {
 		!l.e.Now().Equal(testNow.Add(2*criRetry)) {
 		t.Errorf("%d tries, at %v, on cp %q", tries, l.e.Now(), got)
 	}
+	for name, info := range map[string]string{"never ready": criInfoJSON(false, true), "cgroupfs": criInfoJSON(true, false)} {
+		t.Run(name, func(t *testing.T) {
+			l, err := clusterHost(t, func(Env) func(vm, cmd string) ([]byte, error) {
+				return func(vm, cmd string) ([]byte, error) {
+					if vm == "cp" && cmd == "sudo crictl info" {
+						return []byte(info), nil
+					}
+					return nil, nil
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "the CRI of cp is not ready in 2m0s") {
+				t.Errorf("up: %v", err)
+			}
+			for _, c := range vmCmds(l, "cp") {
+				if strings.Contains(c, "kubeadm") {
+					t.Errorf("ran %q", c)
+				}
+			}
+		})
+	}
 }
 
 func TestClusterSequence(t *testing.T) {
