@@ -22,9 +22,9 @@
 # dra-voip.upstream.patch.sha256. Each file is read with cat in a container
 # and hashed here, not by the image's own sha256sum. Without arguments it
 # checks the tagged pjsua, rtpengine and nft-helper images. Each read runs
-# in a container named CONTAINER, by default dravoip-verify-inputs-NAME.
-# hack/build-images.sh runs it on each of those it builds, with the name of
-# the attempt's smoke container.
+# in a container named CONTAINER, by default dravoip-verify-inputs-NAME-PID,
+# so that concurrent runs do not collide. hack/build-images.sh runs it on each
+# of those it builds, with the name of the attempt's smoke container.
 # CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
 
 set -o errexit -o nounset -o pipefail
@@ -51,7 +51,7 @@ same() {
 
 # check NAME IMAGE [CONTAINER]
 check() {
-  ctr=${3:-dravoip-verify-inputs-$1}
+  ctr=${3:-dravoip-verify-inputs-$1-$$}
   same "$1" "$2" sbom.txt sbom.sha256
   if [[ $1 == pjsua ]]; then
     same "$1" "$2" flush-patch.txt upstream.patch.sha256
