@@ -1670,3 +1670,20 @@ func TestNamesAndRepeats(t *testing.T) {
 		{"image without a name", func(r *Run) { r.Build.Images[0].Name = "" }, "build.images[0].name", "is required"},
 	})
 }
+
+// A G0a run directory holds these files besides those of the fixtures.
+func TestG0aFileKinds(t *testing.T) {
+	for kind, path := range map[FileKind]RelPath{
+		"ip-counters":    "capture/snmp-before.txt",
+		"tcpdump-exit":   "capture/tcpdump.exit",
+		"harness-log":    "g0run.log",
+		"image-ids":      "images.txt",
+		"exit-status":    "ua-a/out/exit-status",
+		"pjsua-stderr":   "ua-a/out/stderr.log",
+		"kamailio-check": "logs/kamailio-check.log",
+	} {
+		r := fixture(t, "g0a-baseline")
+		r.Files = append(r.Files, File{ID: "new", Kind: kind, Path: path, SHA256: SHA256(strings.Repeat("1", 64)), Bytes: 1})
+		mustValid(t, r)
+	}
+}

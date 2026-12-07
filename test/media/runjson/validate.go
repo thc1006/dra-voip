@@ -54,7 +54,8 @@ var (
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
 		"tcpdump-stderr", "promisc", "link-stats", "filter-validation", "container-log",
 		"container-events", "container-state", "nft-counters", "ng-query", "observer-readings",
-		"kamailio-cfg", "g0a-bridge-netfilter", "call-params",
+		"kamailio-cfg", "g0a-bridge-netfilter", "call-params", "ip-counters", "tcpdump-exit", "harness-log",
+		"image-ids", "exit-status", "pjsua-stderr", "kamailio-check",
 		// Clocks.
 		"clock-probes", "chronyd-log", "chrony-tracking", "chrony-sources", "chrony-sourcestats",
 		"domain-events",
