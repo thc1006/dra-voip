@@ -389,6 +389,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
+    # The download, the build's 30 minute limit and the save.
     timeout-minutes: 45
     permissions:
       contents: read

@@ -59,6 +59,13 @@ cleanup() {
   rm -rf -- "$work"
 }
 
+# stop_kind STATUS stops the kind build and exits with STATUS.
+stop_kind() {
+  kill -TERM "$kind_pid" 2>/dev/null || true
+  wait "$kind_pid" || true
+  exit "$1"
+}
+
 main() {
   if (($# != 1)); then
     echo "usage: $0 OUTPUT_DIR" >&2
@@ -84,6 +91,7 @@ main() {
   trap cleanup EXIT
 
   tarball=$work/${url##*/}
+  # 900 s: the 367 MB tarball at 0.4 MB/s.
   curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
     --connect-timeout 15 --max-time 900 --retry 2 --output "$tarball" "$url"
   if ! sha512sum --check --status <<<"$sha512  $tarball" ||
@@ -117,9 +125,17 @@ exec "$SHIM_PODMAN" "$@"
 EOF
     chmod +x "$work/bin/docker"
   fi
+  # 1800 s: about twice the 866 s a build took on a busy host. kind runs in
+  # the background, so that a signal here stops it before the cleanup.
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ) t0=$SECONDS
   SHIM_PODMAN=$rt SHIM_NAMES=$work/containers PATH=$path TMPDIR=$work \
-    kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball"
+    timeout 1800 kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball" &
+  kind_pid=$!
+  trap 'stop_kind 129' HUP
+  trap 'stop_kind 130' INT
+  trap 'stop_kind 143' TERM
+  wait "$kind_pid"
+  trap - HUP INT TERM
   seconds=$((SECONDS - t0))
 
   check=dravoip-kind-node-check-$$
