@@ -166,7 +166,9 @@ func TestSchemaMismatchDetected(t *testing.T) {
 	}
 }
 
-func TestFixturesMatchSchema(t *testing.T) {
+// compileSchema compiles Schema, asserting formats.
+func compileSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(Schema()))
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +183,11 @@ func TestFixturesMatchSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return sch
+}
+
+func TestFixturesMatchSchema(t *testing.T) {
+	sch := compileSchema(t)
 	validate := func(data []byte) error {
 		v, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 		if err != nil {
