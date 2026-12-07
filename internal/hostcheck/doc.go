@@ -17,3 +17,30 @@ limitations under the License.
 // Package hostcheck reads the host's identity and checks, before the node
 // registers, that it can see and judge the host's processes and sockets.
 package hostcheck
+
+import "github.com/thc1006/dra-voip/internal/proc"
+
+// Check is the outcome of one startup check.
+type Check struct {
+	Name   string
+	OK     bool
+	Detail string
+}
+
+// Report is the outcome of the startup checks; the node registers only
+// when it is OK. Warnings do not count.
+type Report struct {
+	Checks    []Check
+	NetNSMode proc.NetNSMode
+	Warnings  []string
+}
+
+// OK reports whether every check passed.
+func (r Report) OK() bool {
+	for _, c := range r.Checks {
+		if !c.OK {
+			return false
+		}
+	}
+	return true
+}
