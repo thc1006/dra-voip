@@ -114,6 +114,7 @@ func TestBlockFields(t *testing.T) {
 		"pod":          func(b *BlockRecord) { b.PodUID = "x" },
 		"retired from": func(b *BlockRecord) { b.State, b.RetiredFrom = "Retired", "Ready" },
 		"from, live":   func(b *BlockRecord) { b.RetiredFrom = "Cooling" },
+		"from, other":  func(b *BlockRecord) { b.RetiredFrom = "nonsense" },
 		"sha256":       func(b *BlockRecord) { b.CDISHA256 = strings.Repeat("AB", 32) },
 		"boot_id":      func(b *BlockRecord) { b.StateBootID = "" },
 		"def lines":    func(b *BlockRecord) { b.Def = b.Def[1:] },

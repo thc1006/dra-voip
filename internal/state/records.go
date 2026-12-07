@@ -98,8 +98,10 @@ func (b *BlockRecord) checkFields() error {
 		return errors.New("def is not nine lines of " + endpoint.SchemaLine)
 	case !slices.Contains(BlockStates, b.State):
 		return fmt.Errorf("state %q", b.State)
-	case b.State == "Retired" != slices.Contains([]string{"Available", "Cooling", "Quarantined"}, b.RetiredFrom):
-		return fmt.Errorf("%s retired from %q", b.State, b.RetiredFrom)
+	case b.State == "Retired" && !slices.Contains([]string{"Available", "Cooling", "Quarantined"}, b.RetiredFrom):
+		return fmt.Errorf("retired from %q", b.RetiredFrom)
+	case b.State != "Retired" && b.RetiredFrom != "":
+		return fmt.Errorf("%s with retiredFrom %q", b.State, b.RetiredFrom)
 	case b.EndpointSHA256 != "" && !hex64(b.EndpointSHA256), b.CDISHA256 != "" && !hex64(b.CDISHA256):
 		return errors.New("a SHA-256 is not 64 lowercase hex digits")
 	}
