@@ -75,6 +75,7 @@ case $1 in
     esac
     ;;
   save)
+    [[ $FAKE_FAIL != save ]] || exit 1
     command -v docker >"$FAKE_LOG/save.docker" || true
     echo "archive of ${*: -1}" >"${*: -2:1}"
     ;;
@@ -121,6 +122,8 @@ tmpdir_empty() { [[ -z $(ls -A "$tmp/tmpdir") ]]; }
 no_output() { [[ ! -e $tmp/out/node-image.json && ! -e $tmp/out/$archive ]]; }
 field() { [[ $(jq -r "$1" "$tmp/out/node-image.json") == "$2" ]]; }
 kind_tmpdir() { cat "$tmp/log/kind.tmpdir"; }
+built() { sed -n 's/.* --image \([^ ]*\) .*/\1/p' "$tmp/log/kind"; }
+not_called() { ! grep -q -- "$2" "$tmp/log/$1"; }
 # refused NAME MESSAGE: the run failed with MESSAGE and left nothing behind.
 refused() {
   check "$1 fails" test "$rc" -ne 0
@@ -141,7 +144,10 @@ check "tarball fetched over https from dl.k8s.io" grep -qE -- \
   "^--proto =https --proto-redir =https .* https://dl.k8s.io/release/v1.37.3/$tarball\$" "$tmp/log/curl"
 check "base pulled by digest" called podman "pull --platform linux/amd64 $base"
 check "kind builds the tarball on the base" called kind \
-  "build node-image --arch amd64 --type file --image $image --base-image $base $(kind_tmpdir)/$tarball"
+  "build node-image --arch amd64 --type file --image $(built) --base-image $base $(kind_tmpdir)/$tarball"
+check "kind builds under a temporary tag" grep -qxE "$image-build-[0-9]+" <<<"$(built)"
+check "checked image gets the tag" called podman "tag $(built) $image"
+check "temporary tag removed" called podman "rmi $(built)"
 check "kind extracts into the script's temp dir" test "$(kind_tmpdir)" != "$tmp/tmpdir"
 check "kind runs docker from the shim" test "$(<"$tmp/log/kind.docker")" == "$(kind_tmpdir)/bin/docker"
 check "shim runs podman with memory limits" called podman \
@@ -161,7 +167,13 @@ check "failed build removes the build container" called podman \
   "rm --force --volumes kind-build-1"
 
 FAKE_SUMS=1 FAKE_COMMIT=0000000 run
-refused "other kubectl" "kubectl in $image is not v1.37.3 ($commit)"
+refused "other kubectl" "kubectl in $(built) is not v1.37.3 ($commit)"
+check "other kubectl leaves the tag alone" not_called podman "^tag "
+check "other kubectl removes the image" called podman "rmi id-$(built)"
+FAKE_SUMS=1 FAKE_FAIL=save run
+check "failed save fails" test "$rc" -ne 0
+check "failed save takes the tag back" called podman "rmi $image"
+check "failed save removes the image" called podman "rmi id-$(built)"
 FAKE_SUMS=1 FAKE_REPO_DIGEST=docker.io/kindest/base@sha256:0000 run
 refused "other base digest" "does not have digest ${base#*@}"
 check "other base digest builds nothing" test ! -e "$tmp/log/kind"
