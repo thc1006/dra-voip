@@ -1,0 +1,146 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package relay
+
+import (
+	"bufio"
+	"io"
+	"log/slog"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReadNG(t *testing.T) {
+	const pong = "5k2x d6:result4:ponge"
+	nested := "c1 d3:sdp12:v=0\r\ne=x:y\r\n4:tagsl1:ai-12ed1:ki0eeee"
+	for _, ok := range []string{pong, nested} {
+		r := bufio.NewReader(strings.NewReader(ok + pong))
+		for _, want := range []string{ok, pong} {
+			if got, err := readNG(r); err != nil || string(got) != want {
+				t.Errorf("read %q, %v; want %q", got, err, want)
+			}
+		}
+	}
+	for _, bad := range []string{
+		"d6:result4:ponge",                  // no cookie
+		" d6:result4:ponge",                 // empty cookie
+		"c1 x",                              // not bencode
+		"c1 d6:result4:pong",                // cut short
+		"c1 1-:" + strings.Repeat("x", 263), // bad length
+		"c1 i1xe",                           // bad integer
+		"c1 " + strings.Repeat("l", 40) + strings.Repeat("e", 40), // too deep
+		"c1 65537:" + strings.Repeat("x", 65537),                  // too long
+	} {
+		if got, err := readNG(bufio.NewReader(strings.NewReader(bad))); err == nil {
+			t.Errorf("%.30q read as %.40q", bad, got)
+		}
+	}
+}
+
+// pipeBackend is RTPengine's end of the TCP NG connection: it reads each
+// request whole and answers with reply in three pieces.
+func pipeBackend(t *testing.T, backend net.Conn, got chan<- string) {
+	t.Helper()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, err := backend.Read(buf)
+			if err != nil {
+				return
+			}
+			req := string(buf[:n])
+			got <- req
+			cookie, _, _ := strings.Cut(req, " ")
+			reply := cookie + " d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne"
+			for _, part := range []string{reply[:3], reply[3:9], reply[9:]} {
+				if _, err := backend.Write([]byte(part)); err != nil {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func udp(t *testing.T) *net.UDPConn {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func ask(t *testing.T, from, gate *net.UDPConn, msg string) string {
+	t.Helper()
+	if _, err := from.WriteTo([]byte(msg), gate.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := from.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2048)
+	n, err := from.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(buf[:n])
+}
+
+func TestGateForwards(t *testing.T) {
+	g, a, b := udp(t), udp(t), udp(t)
+	relaySide, backend := net.Pipe()
+	got := make(chan string, 4)
+	pipeBackend(t, backend, got)
+	done := make(chan error, 1)
+	go func() { done <- Gate(g, relaySide, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+
+	req := "a1 d7:command4:pinge"
+	if reply := ask(t, a, g, req); reply != "a1 d6:result2:ok3:sdp10:v=0\r\ne=1\r\ne" || <-got != req {
+		t.Errorf("reply %q", reply)
+	}
+	if reply := ask(t, b, g, "b2 d7:command4:pinge"); !strings.HasPrefix(reply, "b2 ") {
+		t.Errorf("reply to b %q", reply)
+	}
+	<-got
+	// Over 1024 bytes is not sent; the next request still is.
+	big := "c3 d3:sdp1013:" + strings.Repeat("x", 1013) + "e"
+	if _, err := a.WriteTo([]byte(big), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if reply := ask(t, a, g, req); !strings.HasPrefix(reply, "a1 ") || <-got != req {
+		t.Errorf("after an oversize request: %q", reply)
+	}
+	_ = backend.Close()
+	if _, err := a.WriteTo([]byte(req), g.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "NG backend") {
+			t.Errorf("Gate ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Gate went on without its backend")
+	}
+	// The oversize request never reached the backend.
+	if len(got) != 0 {
+		t.Errorf("backend got %q", <-got)
+	}
+}
