@@ -28,6 +28,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
 // GateNames are the gates of this version, in the order a run takes them.
@@ -104,14 +105,6 @@ type RouteCheck struct {
 	RawSHA256 string     `json:"rawSHA256"`
 }
 
-// probeFrame sends one broadcast frame of EtherType 0x88b5 from media0
-// with its own source address and prints the bytes sent; the lab table
-// counts it.
-const probeFrame = `import socket
-s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
-s.bind(("media0", 0))
-print(s.send(b"\xff" * 6 + s.getsockname()[4] + b"\x88\xb5" + bytes(46)))`
-
 // hostInt reads one integer file of the lab host.
 func hostInt(name string) (int64, error) {
 	b, err := fs.ReadFile(hostRoot, name)
@@ -142,7 +135,7 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 	labTable := terr == nil && has("table bridge dravoip_lab")
 	take("lab-table", terr, when(!labTable, "table bridge dravoip_lab is missing"))
 	if labTable {
-		h.ProbeCounterBefore, h.ProbeCounterAfter, err = probeCounter(ctx, d)
+		h.ProbeCounterBefore, h.ProbeCounterAfter, err = labctl.SendProbeFrame(ctx, d.env())
 		take("lab-table-counter", err, when(h.ProbeCounterAfter != h.ProbeCounterBefore+1,
 			"the probe counter went from %d to %d, want one more", h.ProbeCounterBefore, h.ProbeCounterAfter))
 	}
@@ -249,28 +242,4 @@ func readBridge(ctx context.Context, d Deps) (bridgenf.State, error) {
 		s.BridgeCtRules, err = bridgenf.BridgeCtRules(ruleset)
 	}
 	return s, err
-}
-
-// probeCounter reads the lab table's probe counter before and after ua-1
-// sends one probe frame.
-func probeCounter(ctx context.Context, d Deps) (before, after uint64, err error) {
-	read := func() (uint64, error) {
-		out, err := d.sudo(ctx, "nft", "-j", "list", "table", "bridge", "dravoip_lab")
-		if err != nil {
-			return 0, err
-		}
-		return lab.ProbeCounter(out)
-	}
-	if before, err = read(); err != nil {
-		return 0, 0, err
-	}
-	sent, err := d.vm(ctx, "ua-1", "sudo", "-n", "python3", "-I", "-c", probeFrame)
-	if err == nil && strings.TrimSpace(string(sent)) != "60" {
-		err = fmt.Errorf("ua-1 sent %q bytes of the probe frame, want 60", sent)
-	}
-	if err != nil {
-		return before, 0, err
-	}
-	after, err = read()
-	return before, after, err
 }
