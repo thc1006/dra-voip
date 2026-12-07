@@ -20,6 +20,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	labfiles "github.com/thc1006/dra-voip/hack/lab"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -79,6 +80,16 @@ func newHostReads(t *testing.T, h *fakeHost) (fstest.MapFS, map[string]fakeMount
 	h.out["apt-mark showhold"] = "kubeadm\nkubectl\nkubelet\n"
 	h.appArmor["TEMPLATE.qemu"] = "profile template\n"
 	h.qemu["networks/default.xml"] = "f <network/>"
+	h.out["chronyc -c sources"] = "^,-,192.0.2.7,2,10,377,220,0.00001,0.00004,0.03\n^,*,198.51.100.4,2,10,377,220,0.00001,0.00004,0.03\n"
+	h.out["chronyc -c tracking"] = "7F7F0101,,10,1765097000.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,Normal\n"
+	h.out["systemctl is-active libvirtd"] = "inactive\n"
+	tmpl, err := labfiles.EmptyLibvirtTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fam := range []string{"ip", "ip6"} {
+		h.libvirt[fam] = emptyLibvirt(string(tmpl), fam)
+	}
 	return root, mounts
 }
 
@@ -88,5 +99,5 @@ func setFile(root fstest.MapFS, name, data string) { root[name] = &fstest.MapFil
 // The host reads of up change nothing.
 func init() {
 	readOnly = append(readOnly, "ip rule", "ip -j route ", "ip -d -j link show ", "lsmod", sudoKey("nft -j list ruleset"),
-		virshKey("version"), "apt-mark showhold")
+		virshKey("version"), "apt-mark showhold", "chronyc -c ", "systemctl is-active ")
 }

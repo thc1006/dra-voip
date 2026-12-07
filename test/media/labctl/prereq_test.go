@@ -21,11 +21,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 var testNow = time.Date(2026, 12, 7, 8, 42, 1, 0, time.UTC)
@@ -137,5 +142,138 @@ func TestReadHostStateFails(t *testing.T) {
 				t.Error("no error")
 			}
 		})
+	}
+}
+
+func TestPrereqPass(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	s, raw, err := prereq(context.Background(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := reflect.ValueOf(s)
+	for i := range v.NumField() {
+		if v.Field(i).IsZero() && v.Type().Field(i).Name != "Kernel" {
+			t.Errorf("HostState.%s is empty", v.Type().Field(i).Name)
+		}
+	}
+	if raw.Phase != prereqPhase || len(raw.EtcBaseline) == 0 {
+		t.Errorf("raw %+v", raw)
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed the host: %q", c)
+	}
+}
+
+// wantRefused runs prereq and wants an error with reason.
+func wantRefused(t *testing.T, h *fakeHost, e Env, reason string) {
+	t.Helper()
+	_, _, err := prereq(context.Background(), e)
+	if err == nil || !strings.Contains(err.Error(), reason) {
+		t.Errorf("prereq: %v, want %s", err, reason)
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed the host: %q", c)
+	}
+}
+
+func TestPrereqRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*fakeHost, fstest.MapFS, Env)
+		reason string
+	}{
+		"lab domain found": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.labDomains(testBuild)
+		}, "precondition/not-clean"},
+		"lab files unknown": {func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.lstatErr[lab.ImageDir] = syscall.EACCES
+		}, "precondition/not-clean"},
+		"current exists": {func(_ *fakeHost, _ fstest.MapFS, e Env) {
+			a, err := NewAttempt(e.StateDir, testBuild, prereqRaw())
+			if err == nil {
+				err = a.Publish()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "holds lab build " + testBuild + " (ready)"},
+		"pending exists": {func(_ *fakeHost, _ fstest.MapFS, e Env) {
+			if _, err := NewAttempt(e.StateDir, testBuild, prereqRaw()); err != nil {
+				t.Fatal(err)
+			}
+		}, "(pending)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFakeHost(t)
+			root, _ := newHostReads(t, h)
+			e := upEnv(h)
+			tc.change(h, root, e)
+			wantRefused(t, h, e, tc.reason)
+		})
+	}
+}
+
+func TestPrereqWaitsForLibvirtdIdle(t *testing.T) {
+	for name, tables := range map[string][]string{
+		"both missing": {"table inet host_firewall"},
+		"ip missing":   {"table inet host_firewall", "table ip6 libvirt_network"},
+		"ip6 missing":  {"table inet host_firewall", "table ip libvirt_network"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFakeHost(t)
+			newHostReads(t, h)
+			h.tables = tables
+			n := 0
+			key := "systemctl is-active libvirtd"
+			h.before[key] = func() {
+				if n++; n < 3 {
+					h.out[key] = "active\n"
+				} else {
+					h.out[key] = "inactive\n"
+				}
+			}
+			e := upEnv(h)
+			if _, _, err := prereq(context.Background(), e); err != nil {
+				t.Fatal(err)
+			}
+			first := slices.IndexFunc(h.calls, func(c []string) bool { return slices.Contains(c, "virsh") })
+			idle := slices.IndexFunc(h.calls, func(c []string) bool { return strings.Join(c, " ") == key })
+			if n != 3 || first < 0 || idle < 0 || idle+2 >= first {
+				t.Errorf("is-active %d times from argv %d, first virsh at %d", n, idle, first)
+			}
+			if !e.Now().Equal(testNow.Add(10 * time.Second)) {
+				t.Errorf("waited until %v", e.Now())
+			}
+		})
+	}
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	h.tables = []string{"table inet host_firewall"}
+	h.out["systemctl is-active libvirtd"] = "active\n"
+	_, _, err := prereq(context.Background(), upEnv(h))
+	if err == nil || !strings.Contains(err.Error(), "precondition/libvirt-tables") || slices.ContainsFunc(h.calls, func(c []string) bool { return slices.Contains(c, "virsh") }) {
+		t.Errorf("libvirtd never idle: %v", err)
+	}
+}
+
+func TestPrereqBaselines(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	h.appArmor["libvirt-0000"] = "someone's profile\n"
+	h.qemu["vm1.xml"] = "f <domain/>"
+	e := upEnv(h)
+	_, raw, err := prereq(context.Background(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var etc etcBaseline
+	if err := decodeStrict(raw.EtcBaseline, &etc); err != nil || len(etc.AppArmor) != 2 || len(etc.Qemu) != 2 ||
+		etc.AppArmor["libvirt-0000"] != sha256Hex("someone's profile\n") || etc.Qemu["vm1.xml"] != sha256Hex("<domain/>") {
+		t.Errorf("etc baseline %s: %v", raw.EtcBaseline, err)
+	}
+	if left, err := os.ReadDir(e.StateDir); err != nil || len(left) != 0 {
+		t.Errorf("state directory holds %v, %v", left, err)
 	}
 }

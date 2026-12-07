@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -229,4 +230,79 @@ func freeSpace(e Env) ([]lab.MountFree, error) {
 		free = append(free, lab.MountFree{Roles: []string{r.role}, AvailKiB: avail, InodesFree: inodes})
 	}
 	return free, nil
+}
+
+// libvirtIdleWait bounds the wait for libvirtd to exit idle.
+const libvirtIdleWait = 10 * time.Minute
+
+// prereq decides, reading only, whether a lab may be built: no build in
+// StateDir and no lab resource on the host. It returns the host state as
+// read before the build.
+func prereq(ctx context.Context, e Env) (lab.HostState, HostRaw, error) {
+	s, err := LoadState(e.StateDir)
+	if err != nil {
+		return lab.HostState{}, HostRaw{}, err
+	}
+	for _, a := range []*Attempt{s.Current, s.Pending} {
+		if a != nil {
+			return lab.HostState{}, HostRaw{}, fmt.Errorf("precondition/not-clean: %s holds lab build %s (%s); run labctl down first",
+				e.StateDir, a.StateFile.BuildID, a.StateFile.State)
+		}
+	}
+	if err := waitLibvirtTables(ctx, e); err != nil {
+		return lab.HostState{}, HostRaw{}, err
+	}
+	f, err := Discover(ctx, e)
+	if err != nil {
+		return lab.HostState{}, HostRaw{}, fmt.Errorf("precondition/not-clean: %w", err)
+	}
+	v, err := Classify(ctx, e, f, s)
+	if err != nil {
+		return lab.HostState{}, HostRaw{}, fmt.Errorf("precondition/not-clean: %w", err)
+	}
+	var why []string
+	if n := len(f.Domains) + len(f.Networks) + len(f.Files); n > 0 || f.Table.Present {
+		why = append(why, fmt.Sprintf("precondition/not-clean: the host holds lab resources (%d, table %t)", n, f.Table.Present))
+	}
+	for _, u := range slices.Concat(v.Unknown, v.Foreign, v.Consumers) {
+		why = append(why, "precondition/not-clean: "+u)
+	}
+	if len(why) > 0 {
+		return lab.HostState{}, HostRaw{}, errors.New(strings.Join(why, "\n"))
+	}
+	return ReadHostState(ctx, e, prereqPhase)
+}
+
+// waitLibvirtTables waits, before any virsh call, until libvirtd exits
+// idle if either libvirt_network table is missing: a new libvirtd makes
+// both, and a build must not start with half of them.
+func waitLibvirtTables(ctx context.Context, e Env) error {
+	out, err := e.sudo(ctx, "nft", "list", "tables")
+	if err != nil {
+		return err
+	}
+	tables, err := tableLines(out)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(tables, "table ip libvirt_network") && slices.Contains(tables, "table ip6 libvirt_network") {
+		return nil
+	}
+	deadline := e.Now().Add(libvirtIdleWait)
+	for {
+		// systemctl is-active exits 3 for inactive.
+		out, _, err := e.Exec(ctx, []string{"systemctl", "is-active", "libvirtd"}, nil)
+		if _, exited := errors.AsType[*lab.ExitError](err); err != nil && !exited {
+			return err
+		}
+		if strings.TrimSpace(string(out)) == "inactive" {
+			return nil
+		}
+		if !e.Now().Before(deadline) {
+			return fmt.Errorf("precondition/libvirt-tables: a libvirt_network table is missing and libvirtd did not exit idle in %v", libvirtIdleWait)
+		}
+		if err := e.Sleep(ctx, 5*time.Second); err != nil {
+			return err
+		}
+	}
 }
