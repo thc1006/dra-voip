@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -132,4 +133,41 @@ func must(b []byte, err error) []byte {
 		panic(err)
 	}
 	return b
+}
+
+func TestKamailioStaticPod(t *testing.T) {
+	doc, err := KamailioStaticPod(testRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata.name": "kamailio", "metadata.namespace": "kube-system", "metadata.labels": nil,
+		"spec.hostNetwork": true, "spec.restartPolicy": "Never", "spec.nodeName": nil,
+		"spec.containers.0.image": kamailiocfg.Image, "spec.containers.0.imagePullPolicy": "Never",
+		"spec.containers.0.workingDir":               "/cfg",
+		"spec.containers.0.command":                  nil,
+		"spec.containers.0.volumeMounts.0.name":      "cfg",
+		"spec.containers.0.volumeMounts.0.mountPath": "/cfg",
+		"spec.containers.0.volumeMounts.0.readOnly":  true,
+		"spec.volumes.0.name":                        "cfg",
+		"spec.volumes.0.hostPath.path":               "/var/lib/dravoip/kamailio/" + testRunID,
+		"spec.volumes.0.hostPath.type":               "Directory",
+	} {
+		if got := field(t, doc, path); got != want {
+			t.Errorf("%s = %v, want %v", path, got, want)
+		}
+	}
+	var p struct {
+		Metadata struct{ Annotations map[string]string }
+	}
+	if err := json.Unmarshal(doc, &p); err != nil || p.Metadata.Annotations[RunKey] != testRunID || len(p.Metadata.Annotations) != 1 {
+		t.Errorf("annotations %v, %v; want only %s=%s", p.Metadata.Annotations, err, RunKey, testRunID)
+	}
+	if got := strs(field(t, doc, "spec.containers.0.args")); !slices.Equal(got, g0a.KamailioArgs(false)) {
+		t.Errorf("args %q, want %q", got, g0a.KamailioArgs(false))
+	}
+	if _, err := KamailioStaticPod("x/../y"); err == nil {
+		t.Error("KamailioStaticPod took a bad run ID")
+	}
 }

@@ -23,16 +23,22 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// RunKey is the label that holds the run ID.
+// RunKey holds the run ID: a label on each relay Pod, an annotation on the
+// Kamailio static Pod.
 const RunKey = "dravoip.io/run"
+
+// KamailioDir holds a directory of Kamailio config for each run on cp.
+const KamailioDir = "/var/lib/dravoip/kamailio"
 
 // runUser is the user of the pjsua and rtpengine images.
 const runUser = 10001
@@ -57,9 +63,10 @@ type pod struct {
 }
 
 type metadata struct {
-	Name      string            `json:"name"`
-	Namespace string            `json:"namespace"`
-	Labels    map[string]string `json:"labels,omitempty"`
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type podSpec struct {
@@ -67,6 +74,7 @@ type podSpec struct {
 	HostNetwork   bool        `json:"hostNetwork"`
 	RestartPolicy string      `json:"restartPolicy"`
 	Containers    []container `json:"containers"`
+	Volumes       []volume    `json:"volumes,omitempty"`
 }
 
 type container struct {
@@ -74,13 +82,32 @@ type container struct {
 	Image           string           `json:"image"`
 	ImagePullPolicy string           `json:"imagePullPolicy"`
 	Command         []string         `json:"command,omitempty"`
+	Args            []string         `json:"args,omitempty"`
+	WorkingDir      string           `json:"workingDir,omitempty"`
 	SecurityContext *securityContext `json:"securityContext,omitempty"`
+	VolumeMounts    []volumeMount    `json:"volumeMounts,omitempty"`
 }
 
 type securityContext struct {
 	RunAsUser                int  `json:"runAsUser"`
 	RunAsGroup               int  `json:"runAsGroup"`
 	AllowPrivilegeEscalation bool `json:"allowPrivilegeEscalation"`
+}
+
+type volumeMount struct {
+	Name      string `json:"name"`
+	MountPath string `json:"mountPath"`
+	ReadOnly  bool   `json:"readOnly"`
+}
+
+type volume struct {
+	Name     string   `json:"name"`
+	HostPath hostPath `json:"hostPath"`
+}
+
+type hostPath struct {
+	Path string `json:"path"`
+	Type string `json:"type"`
 }
 
 // RelayPod returns relay r of t as a bare Pod for run runID, on the node of
@@ -109,6 +136,27 @@ func RelayPod(t topology.Topology, l lab.Lab, r topology.Relay, runID string) ([
 				Name: "rtpengine", Image: g0a.RTPengineImage, ImagePullPolicy: "Never", Command: g0a.RelayArgs(r),
 				SecurityContext: &securityContext{RunAsUser: runUser, RunAsGroup: runUser},
 			}},
+		},
+	})
+}
+
+// KamailioStaticPod returns the Kamailio static Pod of run runID. A new run
+// ID changes the manifest, so kubelet starts a new Kamailio for each run.
+func KamailioStaticPod(runID string) ([]byte, error) {
+	if err := checkRunID(runID); err != nil {
+		return nil, err
+	}
+	return marshal(pod{
+		APIVersion: "v1", Kind: "Pod",
+		Metadata: metadata{Name: "kamailio", Namespace: "kube-system", Annotations: map[string]string{RunKey: runID}},
+		Spec: podSpec{
+			HostNetwork: true, RestartPolicy: "Never",
+			Containers: []container{{
+				Name: "kamailio", Image: kamailiocfg.Image, ImagePullPolicy: "Never",
+				Args: g0a.KamailioArgs(false), WorkingDir: "/cfg",
+				VolumeMounts: []volumeMount{{Name: "cfg", MountPath: "/cfg", ReadOnly: true}},
+			}},
+			Volumes: []volume{{Name: "cfg", HostPath: hostPath{Path: path.Join(KamailioDir, runID), Type: "Directory"}}},
 		},
 	})
 }
