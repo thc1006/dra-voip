@@ -92,6 +92,25 @@ func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 		voids = voids || j.Result == judge.Void || j.Result == judge.InjectionInvalid
 	}
 	switch it.Declared {
+	case "fail":
+		// A FAIL of each declared check is the result; FAILs of other kinds
+		// do no harm then.
+		voided := false
+		for _, k := range it.Checks {
+			switch res, seen := result(r.Judgments, k); {
+			case !seen && !voids:
+				// Nothing was void, so the analyzer left the check out.
+				return a.with(OracleError, fmt.Sprintf("declared check %s has no judgment", k))
+			case res == judge.Holds:
+				return a.with(OracleError, fmt.Sprintf("declared check %s holds", k))
+			case res != judge.Fail:
+				voided = true
+			}
+		}
+		if !voided {
+			return a.with(Keep, "declared checks fail")
+		}
+		return a.once(done, "void-or-invalid", "a declared check is void")
 	case "void", "injection-invalid":
 		if fails {
 			return a.with(Keep, "a definite violation is not run again")
@@ -110,6 +129,25 @@ func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 		return a.once(done, "void-or-invalid", "void without a definite violation")
 	}
 	return a.with(Keep, "every judgment holds")
+}
+
+// result sums up the judgments of kind k: fail if one fails, holds if
+// all hold, and void otherwise. seen is false if there are none.
+func result(js []judge.Judgment, k judge.Kind) (res judge.Result, seen bool) {
+	held := true
+	for _, j := range js {
+		if j.Kind != k {
+			continue
+		}
+		if j.Result == judge.Fail {
+			return judge.Fail, true
+		}
+		seen, held = true, held && j.Result == judge.Holds
+	}
+	if seen && held {
+		return judge.Holds, true
+	}
+	return judge.Void, seen
 }
 
 func (a Action) with(d Decision, why string) Action {

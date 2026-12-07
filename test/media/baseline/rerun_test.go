@@ -30,15 +30,77 @@ func jd(k judge.Kind, r judge.Result, reasons ...string) judge.Judgment {
 }
 
 var (
-	itemM01      = Item{Declared: "pass"}
-	itemT3NoStop = Item{Declared: "injection-invalid", DeclaredReasons: []judge.Key{judge.ObservationInjectionEvent},
+	itemSelftest1 = Item{Declared: "fail", Checks: []judge.Kind{judge.SDP, judge.Packets}}
+	itemM01       = Item{Declared: "pass"}
+	itemT3NoStop  = Item{Declared: "injection-invalid", DeclaredReasons: []judge.Key{judge.ObservationInjectionEvent},
 		Rerun: Policy{EnvOnly: true}}
-	rtcpFail  = jd(judge.RTCP, judge.Fail, "content/rtcp-ssrc: 0x1 is no RTP SSRC of the leg")
-	passHolds = jd(judge.Pass, judge.Holds)
-	passVoid  = jd(judge.Pass, judge.Void, "observation-requirement/coverage: 12 cells")
+	sdpFail     = jd(judge.SDP, judge.Fail, "content/sdp: c= is 10.77.10.21")
+	packetsFail = jd(judge.Packets, judge.Fail, "content/packets: direct between the UAs")
+	packetsVoid = jd(judge.Packets, judge.Void, "observation-requirement/capture-drops: 1 kernel drop")
+	rtcpFail    = jd(judge.RTCP, judge.Fail, "content/rtcp-ssrc: 0x1 is no RTP SSRC of the leg")
+	passHolds   = jd(judge.Pass, judge.Holds)
+	passVoid    = jd(judge.Pass, judge.Void, "observation-requirement/coverage: 12 cells")
+	captureVoid = jd(judge.CaptureCompleteness, judge.Void, "observation-requirement/capture-stop: no SIGINT")
 )
 
+func TestSelftestPassIsOracleError(t *testing.T) {
+	// A declared check that holds is a definite result other than FAIL:
+	// the oracle is wrong, and running again would hide it.
+	for _, js := range [][]judge.Judgment{
+		{jd(judge.SDP, judge.Holds), jd(judge.Packets, judge.Holds)},
+		{sdpFail, jd(judge.Packets, judge.Holds)},
+		{jd(judge.SDP, judge.Holds), packetsVoid},
+	} {
+		if a := Next(itemSelftest1, RunResult{Judgments: js}, nil); a.Decision != OracleError {
+			t.Errorf("%v: %+v, want OracleError", js, a)
+		}
+	}
+	if a := Next(itemSelftest1, RunResult{Judgments: []judge.Judgment{sdpFail, packetsFail, rtcpFail}}, nil); a.Decision != Keep {
+		t.Errorf("declared checks failed: %+v, want Keep", a)
+	}
+}
+
+func TestSelftestOtherFailDeclaredVoid(t *testing.T) {
+	// The declared check is void and another kind fails: run again once,
+	// as for a void without FAIL, and keep the reasons.
+	r := RunResult{Judgments: []judge.Judgment{sdpFail, packetsVoid, rtcpFail}}
+	a := Next(itemSelftest1, r, nil)
+	if a.Decision != Rerun || a.Category != "void-or-invalid" {
+		t.Fatalf("%+v, want a void-or-invalid rerun", a)
+	}
+	for _, want := range []string{packetsVoid.Reasons[0], rtcpFail.Reasons[0]} {
+		if !slices.Contains(a.Reasons, want) {
+			t.Errorf("reasons %q lack %q", a.Reasons, want)
+		}
+	}
+	if a := Next(itemSelftest1, r, []runjson.RerunCategory{"void-or-invalid"}); a.Decision != Uncounted {
+		t.Errorf("again after a rerun: %+v, want Uncounted", a)
+	}
+	// Nor is a declared check that holds in one judgment and is void in
+	// another, one with an ineffective injection, or one without a
+	// judgment beside a void of another kind.
+	t7 := Item{Declared: "fail", Checks: []judge.Kind{judge.NegativeArrival}}
+	for _, c := range []struct {
+		it Item
+		js []judge.Judgment
+	}{
+		{itemSelftest1, []judge.Judgment{sdpFail, jd(judge.Packets, judge.Holds), packetsVoid}},
+		{t7, []judge.Judgment{jd(judge.NegativeArrival, judge.InjectionInvalid, "observation-requirement/injection-event: no exit")}},
+		{itemSelftest1, []judge.Judgment{sdpFail, captureVoid}},
+	} {
+		if a := Next(c.it, RunResult{Judgments: c.js}, nil); a.Decision != Rerun {
+			t.Errorf("%v: %+v, want Rerun", c.js, a)
+		}
+	}
+}
+
 func TestRerunHasReason(t *testing.T) {
+	// A declared check with no judgment and nothing void: the analyzer
+	// left it out, and running again would not tell why.
+	js := []judge.Judgment{sdpFail, passHolds}
+	if a := Next(itemSelftest1, RunResult{Judgments: js}, nil); a.Decision != OracleError {
+		t.Errorf("no packets judgment: %+v, want OracleError", a)
+	}
 	// A void without a reason cannot be recorded as a rerun.
 	if a := Next(itemM01, RunResult{Judgments: []judge.Judgment{jd(judge.Pass, judge.Void)}}, nil); a.Decision != Uncounted {
 		t.Errorf("void without reasons: %+v, want Uncounted", a)
