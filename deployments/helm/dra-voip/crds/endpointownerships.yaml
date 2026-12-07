@@ -105,7 +105,7 @@ spec:
                       required: [transport, bindIP, port]
                       properties:
                         transport: {type: string, enum: [TCP]}
-                        bindIP: {type: string, enum: [127.0.0.1]}
+                        bindIP: {type: string, maxLength: 15, enum: [127.0.0.1]}
                         port: {type: integer, format: int32, minimum: 1, maximum: 65535}
                     kamailioSetID: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
                     authority: {type: string, enum: [dra, baseline]}

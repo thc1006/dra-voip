@@ -221,6 +221,7 @@ func TestEOStructure(t *testing.T) {
 		{"gate bindIP 16", "spec.blocks.0.gateIngress.bindIP", "255.255.255.2550", tooLong, ""},
 		{"gate without port", "spec.blocks.0.gateIngress.port", nil, required, ""},
 		{"backend over UDP", "spec.blocks.0.relayBackend.transport", "UDP", enum, ""},
+		{"backend bindIP 16", "spec.blocks.0.relayBackend.bindIP", "127.000.000.0001", tooLong, ""},
 		{"backend on localIP", "spec.blocks.0.relayBackend.bindIP", "10.77.0.11", enum, ""},
 		{"set id 0", "spec.blocks.0.kamailioSetID", int64(0), invalid, ""},
 		{"authority other", "spec.blocks.0.authority", "other", enum, ""},
