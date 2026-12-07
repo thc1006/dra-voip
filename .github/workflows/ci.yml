@@ -321,6 +321,12 @@ jobs:
       - name: Clear cached test results
         if: github.event_name != 'pull_request'
         run: go clean -testcache
+      # make test runs test/admission against kube-apiserver and etcd; with
+      # CI=true it fails without them. A stalled download fails its step
+      # instead of the job running into its timeout.
+      - name: Fetch kube-apiserver and etcd
+        timeout-minutes: 5
+        run: hack/fetch-control-plane.sh
       - run: make test
 
   workflow-lint:
