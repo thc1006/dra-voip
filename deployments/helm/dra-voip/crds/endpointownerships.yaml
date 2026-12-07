@@ -127,6 +127,28 @@ spec:
               conflictAck: {type: integer, default: 0}
           status:
             type: object
+            x-kubernetes-validations:
+            - rule: >-
+                !has(oldSelf.generation) || (has(self.generation) && (self.generation >= oldSelf.generation ||
+                (has(self.writerIncarnation) ? self.writerIncarnation : 0) >
+                (has(oldSelf.writerIncarnation) ? oldSelf.writerIncarnation : 0)))
+              message: generation cannot go down unless writerIncarnation goes up
+            - rule: '!has(oldSelf.writerIncarnation) || (has(self.writerIncarnation) && self.writerIncarnation >= oldSelf.writerIncarnation)'
+              message: writerIncarnation cannot be removed or go down
+            - rule: has(self.generation) == has(self.writerIncarnation)
+              message: generation and writerIncarnation are set together
+            - rule: >-
+                !has(oldSelf.conflicts) || (has(self.conflicts) && self.conflicts.size() >= oldSelf.conflicts.size() &&
+                oldSelf.conflicts.all(i, c, self.conflicts[i] == c))
+              message: conflicts can only be appended
+            - rule: >-
+                !has(oldSelf.retiredBlocks) || (has(self.retiredBlocks) &&
+                oldSelf.retiredBlocks.all(o, self.retiredBlocks.exists(n, n.name == o.name && (o.clean || !n.clean))))
+              message: a retired block stays in retiredBlocks, and clean only goes from true to false
+            - rule: >-
+                !has(self.witness) ||
+                (self.witness.source == 'none') == (!has(self.witness.kamailioToken) || self.witness.kamailioToken == '')
+              message: kamailioToken must be empty when the witness source is none and set otherwise
             properties:
               generation: {type: integer}
               txnID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
