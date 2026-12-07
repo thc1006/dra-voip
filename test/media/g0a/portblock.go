@@ -131,17 +131,20 @@ func (r *runner) block(ctx context.Context, n *NFT, c Call, rule string) error {
 }
 
 // count reads the counter of the injected rule after the call; the rule
-// did not exist before, so it starts at 0.
+// did not exist before, so it starts at 0. A counter it cannot read is a
+// problem of the run, which keeps the rest of its evidence.
 func (r *runner) count(n *NFT) error {
 	if len(r.rec.Call.Injections) == 0 {
 		return nil
 	}
 	after, err := n.Counter(blockID)
-	if err == nil {
-		r.rec.Call.Injections[0].NFTCounter = &runjson.NFTCounter{After: after}
-		r.logf("counter %s: %d packets", blockID, after)
+	if err != nil {
+		r.problem(fmt.Sprintf("counter of injection %s: %v", blockID, err))
+		return nil
 	}
-	return r.step("read counter "+blockID, err)
+	r.rec.Call.Injections[0].NFTCounter = &runjson.NFTCounter{After: after}
+	r.logf("counter %s: %d packets", blockID, after)
+	return nil
 }
 
 // closeNFT ends nftclock and its container, and saves the container's

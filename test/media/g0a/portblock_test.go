@@ -109,3 +109,26 @@ func TestPortBlockRule(t *testing.T) {
 		t.Error("a call through relay-2: no error")
 	}
 }
+
+func TestRunPortBlockCounterUnread(t *testing.T) {
+	// The listing has no rule dravoip:block: the run goes on, with a problem
+	// of its own, and the injection has no counter.
+	clk := &fakeClock{t: time.Unix(1764806400, 0)}
+	f := m01Host(t)
+	d, _ := portBlockDeps(t, f, clk)
+	t.Setenv("LISTING", "table inet dravoip {\n}")
+	s, err := runPortBlock(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock")
+	if err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	if len(s.Call.Injections) != 1 || s.Call.Injections[0].NFTCounter != nil {
+		t.Errorf("injections %+v, want one without a counter", s.Call.Injections)
+	}
+	if len(s.Problems) != 1 || !strings.Contains(s.Problems[0], "counter of injection block") ||
+		!strings.Contains(s.Problems[0], "no rule dravoip:block") {
+		t.Errorf("problems %q, want the unread counter", s.Problems)
+	}
+	if c := RunCheck(nil, s); c.Err == nil {
+		t.Error("the run check passed a run whose counter was not read")
+	}
+}
