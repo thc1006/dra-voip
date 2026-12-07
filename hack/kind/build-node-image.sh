@@ -24,7 +24,9 @@
 # the build time. CONTAINER_RUNTIME selects podman (default) or docker.
 # kind's builder runs docker, so with podman kind alone gets a docker shim
 # for podman on its PATH. kind's TMPDIR, where it extracts the tarball and
-# leaves it, is removed on exit.
+# leaves it, is removed on exit. kind builds under a temporary tag, and the
+# image gets the tag above only after its checks; a failed build removes it.
+# A rebuild leaves the image the tag pointed to before, untagged.
 
 set -o errexit -o nounset -o pipefail
 
@@ -40,9 +42,14 @@ sha512=67652f4ad6ea361297dd3dfa1f97da0da43c3f174da7f11e6056338efe931e6884571188a
 archive=kind-node-$version.tar
 runtime=${CONTAINER_RUNTIME:-podman}
 
-# cleanup removes the containers named in $work/containers, then $work.
+# cleanup removes the containers named in $work/containers, then $work, and
+# after a failure the image built under $temp.
 cleanup() {
-  local name
+  local name id
+  if [[ -n $temp ]] && id=$("$rt" image inspect --format '{{.Id}}' "$temp" 2>/dev/null); then
+    if [[ $tagged == 1 ]]; then "$rt" rmi "$image" >/dev/null || true; fi
+    "$rt" rmi "$id" >/dev/null || echo "build-node-image.sh: cannot remove image $id" >&2
+  fi
   while read -r name; do
     if "$rt" container inspect "$name" >/dev/null 2>&1; then
       "$rt" rm --force --volumes "$name" >/dev/null ||
@@ -71,6 +78,7 @@ main() {
   mkdir -p "$1"
   out=$(cd "$1" && pwd)
   rt=$(command -v "$runtime")
+  temp=$image-build-$$ tagged=0
   work=$(mktemp -d)
   : >"$work/containers"
   trap cleanup EXIT
@@ -111,18 +119,20 @@ EOF
   fi
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ) t0=$SECONDS
   SHIM_PODMAN=$rt SHIM_NAMES=$work/containers PATH=$path TMPDIR=$work \
-    kind build node-image --arch amd64 --type file --image "$image" --base-image "$base" "$tarball"
+    kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball"
   seconds=$((SECONDS - t0))
 
   check=dravoip-kind-node-check-$$
   echo "$check" >>"$work/containers"
   "$rt" run --rm --name "$check" --memory=16g --memory-swap=16g --network none \
-    --entrypoint kubectl "$image" version --client -o json >"$work/client.json"
+    --entrypoint kubectl "$temp" version --client -o json >"$work/client.json"
   if ! jq -e --arg v "$version" --arg c "$commit" \
     '.clientVersion.gitVersion == $v and .clientVersion.gitCommit == $c' "$work/client.json" >/dev/null; then
-    echo "build-node-image.sh: kubectl in $image is not $version ($commit)" >&2
+    echo "build-node-image.sh: kubectl in $temp is not $version ($commit)" >&2
     exit 1
   fi
+  "$rt" tag "$temp" "$image"
+  tagged=1
 
   image_id=$("$rt" image inspect --format '{{.Id}}' "$image")
   base_id=$("$rt" image inspect --format '{{.Id}}' "$base")
@@ -140,6 +150,8 @@ EOF
     --arg digest "$digest" --arg archive "$archive" --arg archiveSHA256 "${sum%% *}" \
     --arg started "$started" --argjson seconds "$seconds" '$ARGS.named' >"$work/node-image.json"
   mv "$work/$archive" "$work/node-image.json" "$out/"
+  "$rt" rmi "$temp" >/dev/null
+  temp=''
 }
 
 # Sourcing defines the functions only, for build-node-image_test.sh.
