@@ -95,7 +95,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	switch {
 	case authorized && held && e.CallerPID == uint32(id.PID) && e.CallerStart == id.StartTicks && e.BootID == id.BootID:
 		// The same process asks again, after a restart of this node, say.
-		return authority.Reply{Result: authority.OK, Epoch: b.Epoch.String()}
+		return n.started(ctx, b.Epoch)
 	case authorized:
 		return authority.Reply{Result: authority.AlreadyAuthorized}
 	case revoked:
@@ -116,6 +116,15 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	}
 	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	return n.started(ctx, epoch)
+}
+
+// started answers a committed start once its RelayEpoch is there. A relay
+// that gets Unavailable asks again and gets row 1.
+func (n *Node) started(ctx context.Context, epoch ids.EpochID) authority.Reply {
+	if err := n.relayEpoch(ctx, epoch); err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: "RelayEpoch: " + err.Error()}
 	}
 	return authority.Reply{Result: authority.OK, Epoch: epoch.String()}
 }

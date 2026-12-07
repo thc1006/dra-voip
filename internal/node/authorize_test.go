@@ -64,7 +64,8 @@ func TestAuthorizeStartStarts(t *testing.T) {
 	}
 	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 		e, ok, err := tx.Epoch(testRecord, epoch)
-		want := state.Epoch{Block: testBlock, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 7, BootID: testUID}
+		want := state.Epoch{Block: testBlock, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 7, BootID: testUID,
+			RelayEpoch: v1alpha1.RelayEpochName("worker-a", testBlock, r.Epoch, false)}
 		if !ok || e != want {
 			t.Errorf("epoch %+v, want %+v", e, want)
 		}

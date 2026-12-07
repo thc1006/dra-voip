@@ -38,6 +38,7 @@ import (
 
 // Node is dra-voip-node's driver for the blocks of one ownership record.
 type Node struct {
+	NodeName  string
 	Record    string
 	Ledger    *Ledger
 	Reconcile *reconcile.Reconciler
@@ -53,7 +54,8 @@ type Node struct {
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
 	// Caller checks the process on a claim's socket for the Pod podUID:
 	// proc.CheckCaller outside tests.
-	Caller func(pidfd, pid int, podUID string) (proc.Identity, error)
+	Caller      func(pidfd, pid int, podUID string) (proc.Identity, error)
+	RelayEpochs RelayEpochs
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock

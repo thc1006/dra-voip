@@ -1,0 +1,92 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// RelayEpochs creates and reads RelayEpoch objects: *kube.RelayEpochs
+// outside tests.
+type RelayEpochs interface {
+	Create(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error)
+	Get(ctx context.Context, name string) (*v1alpha1.RelayEpoch, error)
+}
+
+// relayEpoch creates the RelayEpoch of a committed epoch unless it did
+// before, and records its name. An object of that name with another spec
+// moves it to the long name; a second collision only warns.
+func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
+	var spec v1alpha1.RelayEpochSpec
+	var created bool
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		e, ok, err := tx.tx.Epoch(n.Record, epoch)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("no epoch %v", epoch)
+		}
+		created = e.RelayEpoch != ""
+		b, _, err := tx.tx.Block(n.Record, e.Block)
+		if err != nil {
+			return err
+		}
+		blk, err := n.blockOf(tx.tx, e.Block)
+		spec = v1alpha1.RelayEpochSpec{Node: n.NodeName, Block: e.Block, ClaimUID: e.ClaimUID, PodUID: b.PodUID,
+			Epoch: epoch.String(), SetID: blk.KamailioSetID, Incarnation: n.Reconcile.Incarnation}
+		return err
+	})
+	if err != nil || created {
+		return err
+	}
+	for _, long := range []bool{false, true} {
+		name := v1alpha1.RelayEpochName(spec.Node, spec.Block, spec.Epoch, long)
+		_, err := n.RelayEpochs.Create(ctx, &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
+		if apierrors.IsAlreadyExists(err) {
+			got, err := n.RelayEpochs.Get(ctx, name)
+			if err != nil {
+				return err
+			}
+			// The controller may have asked for a drain since.
+			if got.Spec.Drain = spec.Drain; got.Spec != spec {
+				continue
+			}
+		} else if err != nil {
+			return err
+		}
+		return n.Ledger.update(ctx, func(tx *ledgerTx) error {
+			return tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
+				e.RelayEpoch = name
+				return nil
+			})
+		})
+	}
+	slog.Warn("RelayEpoch names taken by other epochs", "block", spec.Block, "epoch", spec.Epoch)
+	return nil
+}
