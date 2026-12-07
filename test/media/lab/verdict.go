@@ -17,13 +17,18 @@ limitations under the License.
 package lab
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
 )
 
-// GatesSchema is the schema of gates.json.
-const GatesSchema = 1
+// GatesSchema and VerdictSchema are the schemas of gates.json and
+// verdict.json.
+const (
+	GatesSchema   = 1
+	VerdictSchema = 1
+)
 
 // ConvergenceGate is the gate whose outcome says chrony converged.
 const ConvergenceGate = "chrony-convergence"
@@ -97,6 +102,54 @@ func (g GatesRecord) Validate(buildID, runID string, names, vms []string) error 
 // Passed reports whether every gate ran and is ok.
 func (g GatesRecord) Passed() bool {
 	return len(g.Gates) > 0 && !slices.ContainsFunc(g.Gates, func(o GateOutcome) bool { return !o.Ran || !o.OK })
+}
+
+// VerdictParts are the parts of a FinalVerdict, in order.
+var VerdictParts = []string{"precondition", "smoke", "clock", "monitors", "post-run", "cleanup", "evidence"}
+
+// VerdictPart is one part of a run's verdict with why it does not hold.
+type VerdictPart struct {
+	Name    string   `json:"name"`
+	OK      bool     `json:"ok"`
+	Reasons []string `json:"reasons,omitempty"`
+}
+
+// FinalVerdict is lab/verdict.json, the one verdict of a G0b run: OK only
+// when every part holds. It covers the smoke checks and the lab gates of
+// one call, not a design 8.1 PASS.
+type FinalVerdict struct {
+	Schema  int           `json:"schema"`
+	BuildID string        `json:"buildID"`
+	RunID   string        `json:"runID"`
+	OK      bool          `json:"ok"`
+	Parts   []VerdictPart `json:"parts"`
+}
+
+// Check fails unless v is a whole, consistent verdict of run runID on
+// build buildID; a failed run's verdict passes too.
+func (v FinalVerdict) Check(buildID, runID string) error {
+	switch {
+	case v.Schema != VerdictSchema:
+		return fmt.Errorf("verdict schema %d, want %d", v.Schema, VerdictSchema)
+	case runID == "" || v.RunID != runID || v.BuildID != buildID:
+		return fmt.Errorf("verdict of run %q on build %q, want %q on %q", v.RunID, v.BuildID, runID, buildID)
+	case len(v.Parts) != len(VerdictParts):
+		return fmt.Errorf("verdict has %d parts, want %d", len(v.Parts), len(VerdictParts))
+	}
+	all := true
+	for i, p := range v.Parts {
+		switch {
+		case p.Name != VerdictParts[i]:
+			return fmt.Errorf("verdict part %d is %q, want %q", i, p.Name, VerdictParts[i])
+		case p.OK == (len(p.Reasons) > 0):
+			return fmt.Errorf("verdict part %s: ok %v with %d reasons", p.Name, p.OK, len(p.Reasons))
+		}
+		all = all && p.OK
+	}
+	if v.OK != all {
+		return errors.New("verdict ok does not match its parts")
+	}
+	return nil
 }
 
 // sameSet reports whether a and b hold the same strings, none twice.

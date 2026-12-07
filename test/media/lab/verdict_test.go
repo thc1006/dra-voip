@@ -105,9 +105,46 @@ func TestGatesRecordPassed(t *testing.T) {
 	}
 }
 
+func goodVerdict() FinalVerdict {
+	v := FinalVerdict{Schema: VerdictSchema, BuildID: vBuild, RunID: vRun, OK: true}
+	for _, n := range VerdictParts {
+		v.Parts = append(v.Parts, VerdictPart{Name: n, OK: true})
+	}
+	return v
+}
+
+func TestFinalVerdictCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(v *FinalVerdict)
+		ok   bool
+	}{
+		{"ok", func(*FinalVerdict) {}, true},
+		{"a failed part", func(v *FinalVerdict) {
+			v.OK, v.Parts[2] = false, VerdictPart{Name: "clock", Reasons: []string{"observation-requirement/probe-coverage: ua-2"}}
+		}, true},
+		{"empty", func(v *FinalVerdict) { *v = FinalVerdict{} }, false},
+		{"a part missing", func(v *FinalVerdict) { v.Parts = v.Parts[1:] }, false},
+		{"a part twice", func(v *FinalVerdict) { v.Parts[1] = v.Parts[0] }, false},
+		{"ok over a failed part", func(v *FinalVerdict) { v.Parts[2] = VerdictPart{Name: "clock", Reasons: []string{"x"}} }, false},
+		{"not ok over good parts", func(v *FinalVerdict) { v.OK = false }, false},
+		{"a failed part without reason", func(v *FinalVerdict) { v.OK, v.Parts[2].OK = false, false }, false},
+		{"another run", func(v *FinalVerdict) { v.RunID = "20261207T100000Z-0000" }, false},
+		{"another build", func(v *FinalVerdict) { v.BuildID = "" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := goodVerdict()
+			tc.edit(&v)
+			if err := v.Check(vBuild, vRun); (err == nil) != tc.ok {
+				t.Errorf("Check = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestGateRecordsRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	for _, v := range []any{passedGates()} {
+	for _, v := range []any{passedGates(), goodVerdict()} {
 		path := filepath.Join(dir, "r.json")
 		if err := WriteRecord(path, v); err != nil {
 			t.Fatal(err)
