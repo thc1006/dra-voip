@@ -17,6 +17,7 @@ limitations under the License.
 package plan
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -173,9 +174,9 @@ func collectPorts(ctx context.Context, f *HostFacts) error {
 }
 
 // socketOwners maps the inode of each socket a process holds to the
-// process's command. Processes that end meanwhile are left out.
-func socketOwners() map[uint64]string {
-	owners := map[uint64]string{}
+// process. Processes that end meanwhile are left out.
+func socketOwners() map[uint64]Process {
+	owners := map[uint64]Process{}
 	pids, _ := os.ReadDir(procDir)
 	for _, p := range pids {
 		if _, err := strconv.Atoi(p.Name()); err != nil {
@@ -185,18 +186,31 @@ func socketOwners() map[uint64]string {
 		if err != nil {
 			continue
 		}
+		owner := Process{Comm: strings.TrimSpace(string(comm)), Parent: parentComm(p.Name())}
 		fds := filepath.Join(procDir, p.Name(), "fd")
 		entries, _ := os.ReadDir(fds)
 		for _, e := range entries {
 			l, _ := os.Readlink(filepath.Join(fds, e.Name()))
 			if n, ok := strings.CutPrefix(l, "socket:["); ok {
 				if ino, err := strconv.ParseUint(strings.TrimSuffix(n, "]"), 10, 64); err == nil {
-					owners[ino] = strings.TrimSpace(string(comm))
+					owners[ino] = owner
 				}
 			}
 		}
 	}
 	return owners
+}
+
+// parentComm returns the command of pid's parent, the field after the state
+// in /proc/<pid>/stat, or "" when it cannot be read.
+func parentComm(pid string) string {
+	stat, _ := os.ReadFile(filepath.Join(procDir, pid, "stat"))
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 2 {
+		return ""
+	}
+	comm, _ := os.ReadFile(filepath.Join(procDir, fields[1], "comm"))
+	return strings.TrimSpace(string(comm))
 }
 
 // Seams for tests.

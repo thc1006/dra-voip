@@ -157,7 +157,7 @@ func TestCollectPorts(t *testing.T) {
 	}
 	comm, _ := os.ReadFile("/proc/self/comm")
 	if f.PortRange != "32768\t60999" || f.ReservedPorts != "" || f.UnprivilegedPortStart != "1024" || !f.UDP.Complete || f.TCP.Complete ||
-		f.Owners[st.Ino] != strings.TrimSpace(string(comm)) {
+		f.Owners[st.Ino].Comm != strings.TrimSpace(string(comm)) || f.Owners[st.Ino].Parent == "" {
 		t.Errorf("%+v; socket %d owner %q", f, st.Ino, f.Owners[st.Ino])
 	}
 	if err := os.Remove(filepath.Join(dir, "ip_unprivileged_port_start")); err != nil {

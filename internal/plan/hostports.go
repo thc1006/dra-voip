@@ -158,7 +158,8 @@ func nodeFacts(f HostFacts) (endpoint.NodeFacts, error) {
 
 // checkPorts checks the node's host ranges against its own listeners and
 // its blocks, and who holds TCP 127.0.0.1:9440 and the blocks' ports:
-// ours is dra-voip-node on the one and voip-relay on the others.
+// dra-voip-node, voip-relay on the gate, and on media and the backend the
+// rtpengine a voip-relay started, unlike one left from G0b.
 func checkPorts(r *Report, node string, f HostFacts, nodePort *endpoint.PortRange, blocks []namedBlock) {
 	nf, err := nodeFacts(f)
 	if err == nil {
@@ -175,33 +176,30 @@ func checkPorts(r *Report, node string, f HostFacts, nodePort *endpoint.PortRang
 	}
 	r.add("host-ports", node, err)
 	readyz := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-	r.add("readyz-port", node, held(f, f.TCP, readyz, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort, "dra-voip-node"))
+	r.add("readyz-port", node, held(f, f.TCP, readyz, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort, Process{Comm: "dra-voip-node"}))
+	relay := Process{Comm: "voip-relay"}
+	rtpengine := Process{Comm: "rtpengine", Parent: "voip-relay"}
 	var errs []error
 	for _, b := range blocks {
 		k := b.block
-		errs = append(errs, held(f, f.UDP, k.LocalIP, sockdiag.UDP, k.MediaFirst, k.MediaLast, "voip-relay"))
-		for _, l := range []endpoint.Listener{k.GateIngress, k.RelayBackend} {
-			d, p := f.UDP, sockdiag.UDP
-			if l.Transport == "TCP" {
-				d, p = f.TCP, sockdiag.TCP
-			}
-			errs = append(errs, held(f, d, l.BindIP, p, l.Port, l.Port, "voip-relay"))
-		}
+		errs = append(errs, held(f, f.UDP, k.LocalIP, sockdiag.UDP, k.MediaFirst, k.MediaLast, rtpengine))
+		errs = append(errs, held(f, f.UDP, k.GateIngress.BindIP, sockdiag.UDP, k.GateIngress.Port, k.GateIngress.Port, relay))
+		errs = append(errs, held(f, f.TCP, k.RelayBackend.BindIP, sockdiag.TCP, k.RelayBackend.Port, k.RelayBackend.Port, rtpengine))
 	}
 	r.add("block-sockets", node, errors.Join(errs...))
 }
 
 // held fails for a live socket in the range that a process other than
-// ours holds, and for an incomplete dump.
-func held(f HostFacts, d sockdiag.Dump, bind netip.Addr, p sockdiag.Proto, first, last uint16, ours string) error {
+// ours holds, and for an incomplete dump. ours without a parent takes any.
+func held(f HostFacts, d sockdiag.Dump, bind netip.Addr, p sockdiag.Proto, first, last uint16, ours Process) error {
 	s := sockdiag.Occupied(d, bind, p, first, last)
 	if !s.Complete {
 		return fmt.Errorf("incomplete socket dump for %v %d-%d", bind, first, last)
 	}
 	var errs []error
 	for _, k := range s.Live {
-		if who := f.Owners[k.Inode]; who != ours {
-			errs = append(errs, fmt.Errorf("%v is held by %q", k.Local, who))
+		if o := f.Owners[k.Inode]; o.Comm != ours.Comm || ours.Parent != "" && o.Parent != ours.Parent {
+			errs = append(errs, fmt.Errorf("%v is held by %q under %q", k.Local, o.Comm, o.Parent))
 		}
 	}
 	return errors.Join(errs...)

@@ -101,12 +101,15 @@ func TestPreflightHostPorts(t *testing.T) {
 	good.Addresses = []netip.Addr{netip.MustParseAddr("10.77.0.11")}
 	good.TCP.Sockets = []sockdiag.Socket{socket(sockdiag.TCP, "127.0.0.1:9440", 7), socket(sockdiag.TCP, "127.0.0.1:26001", 9)}
 	good.UDP.Sockets = []sockdiag.Socket{socket(sockdiag.UDP, "10.77.0.11:25001", 8), socket(sockdiag.UDP, "10.77.0.11:20256", 10)}
-	good.Owners = map[uint64]string{7: "dra-voip-node", 8: "voip-relay", 9: "voip-relay", 10: "rtpengine"}
+	good.Owners = map[uint64]Process{7: {"dra-voip-node", "containerd-shim"}, 8: {"voip-relay", "containerd-shim"},
+		9: {"rtpengine", "voip-relay"}, 10: {"rtpengine", ""}}
 	bad := goodHost
 	bad.PortRange, bad.ReservedPorts, bad.UnprivilegedPortStart = "9000 20000", "26001", "25002"
 	bad.TCP.Sockets = []sockdiag.Socket{socket(sockdiag.TCP, "0.0.0.0:9440", 7)}
 	bad.UDP.Sockets = []sockdiag.Socket{socket(sockdiag.UDP, "[::]:20255", 8), socket(sockdiag.UDP, "10.77.0.12:25001", 9)}
-	bad.Owners = map[uint64]string{7: "nginx", 8: "rtpengine"}
+	bad.TCP.Sockets = append(bad.TCP.Sockets, socket(sockdiag.TCP, "127.0.0.1:26001", 10))
+	// 8 is an rtpengine left from G0b; 10 holds the backend but is no relay.
+	bad.Owners = map[uint64]Process{7: {"nginx", "systemd"}, 8: {"rtpengine", "containerd-shim"}, 10: {"voip-relay", "containerd-shim"}}
 	odd := goodHost
 	odd.TCP.Complete = false
 	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", nil), apiserver("kube-apiserver-a"))
@@ -132,8 +135,9 @@ func TestPreflightHostPorts(t *testing.T) {
 			"hostRange: media: ep-10.77.0.12 with ip_unprivileged_port_start 25002; " +
 			"hostRange: gateIngress: ep-10.77.0.12 with ip_unprivileged_port_start 25002; " +
 			"hostRange: relayBackend: ep-10.77.0.12 with ip_local_reserved_ports 26001-26001",
-		`FAIL readyz-port b: 0.0.0.0:9440 is held by "nginx"`,
-		`FAIL block-sockets b: [::]:20255 is held by "rtpengine"; 10.77.0.12:25001 is held by ""`,
+		`FAIL readyz-port b: 0.0.0.0:9440 is held by "nginx" under "systemd"`,
+		`FAIL block-sockets b: [::]:20255 is held by "rtpengine" under "containerd-shim"; ` +
+			`10.77.0.12:25001 is held by "" under ""; 127.0.0.1:26001 is held by "voip-relay" under "containerd-shim"`,
 		"ok   host-ports c",
 		"FAIL readyz-port c: incomplete socket dump for 127.0.0.1 9440-9440",
 		"ok   block-sockets c",

@@ -96,8 +96,8 @@ type HostFacts struct {
 	PortRange, ReservedPorts, UnprivilegedPortStart string
 	Addresses                                       []netip.Addr
 	UDP, TCP                                        sockdiag.Dump
-	// Owners maps a socket's inode to the command of a process holding it.
-	Owners map[uint64]string
+	// Owners maps a socket's inode to a process holding it.
+	Owners map[uint64]Process
 	// OurSpecs are CDI specs of our kind in Containerd's directories other
 	// than /var/run/cdi.
 	Containerd       ContainerdConfig
@@ -106,6 +106,9 @@ type HostFacts struct {
 	// Errs says why a probe failed, by item; nft fails here too.
 	Errs map[string]string
 }
+
+// Process is a process by its command and its parent's.
+type Process struct{ Comm, Parent string }
 
 // probeScript runs the program it reads from stdin with its arguments.
 const probeScript = `f=$(mktemp) && trap 'rm -f "$f"' EXIT && cat >"$f" && chmod 0700 "$f" && "$f" "$@"`
