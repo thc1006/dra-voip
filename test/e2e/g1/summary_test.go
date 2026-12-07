@@ -32,7 +32,7 @@ var testAttempt = Attempt{CaseID: "K04", Series: 1, PlanSHA256: testPlan, Attemp
 // run is a run of testAttempt; at is its time, which orders run IDs.
 func run(variant, at string, v runjson.VerdictValue, reruns ...runjson.Rerun) Run {
 	id := runjson.RunID("20261208T" + at + "Z-0a1b")
-	return Run{Variant: variant, RunID: id, Verdict: &runjson.Verdict{Value: v}, Reruns: reruns}
+	return Run{CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Verdict: &runjson.Verdict{Value: v}, Reruns: reruns}
 }
 
 func replaces(at string, c runjson.RerunCategory) runjson.Rerun {
@@ -51,7 +51,7 @@ func items(rs []runjson.Reason) []string {
 }
 
 func TestComposeAttempt(t *testing.T) {
-	smoke := Run{Variant: "main", RunID: "20261208T100000Z-0a1b"}
+	smoke := Run{CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2}
 	flaky := run("main", "100000", "FLAKY")
 	for _, tc := range []struct {
 		name  string
@@ -136,5 +136,30 @@ func TestComposeListsEveryRun(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Compose lists\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestComposeRefusesOtherAttempts(t *testing.T) {
+	// The other variant fails, so a run of another attempt shows it wins.
+	for _, tc := range []struct {
+		name  string
+		edit  func(*Run)
+		want  runjson.VerdictValue
+		items []string
+	}{
+		{"other case", func(r *Run) { r.CaseID = "K01" }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"other attempt", func(r *Run) { r.Attempt = 1 }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"other series", func(r *Run) { r.Series = 2 }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"other plan", func(r *Run) { r.PlanSHA256 = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752" }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"same series and plan", func(r *Run) { r.Series, r.PlanSHA256 = 1, testPlan }, "FAIL", []string{"variant-fail"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := run("main", "100000", "PASS")
+			tc.edit(&main)
+			s := Compose(testAttempt, []Run{main, run("two-containers", "100100", "FAIL")})
+			if s.Verdict != tc.want || !slices.Equal(items(s.Reasons), tc.items) {
+				t.Errorf("Compose = %s %q, want %s with items %q", s.Verdict, s.Reasons, tc.want, tc.items)
+			}
+		})
 	}
 }

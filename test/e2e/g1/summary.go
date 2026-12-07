@@ -36,12 +36,17 @@ type Attempt struct {
 	Variants   []string
 }
 
-// Run is what a summary reads from one run.json.
+// Run is what a summary reads from one run.json. Series and PlanSHA256
+// are checked only when the run.json has them.
 type Run struct {
-	Variant string           `json:"variant"`
-	RunID   runjson.RunID    `json:"runID"`
-	Verdict *runjson.Verdict `json:"verdict"`
-	Reruns  []runjson.Rerun  `json:"reruns"`
+	CaseID     string           `json:"caseID"`
+	Variant    string           `json:"variant"`
+	RunID      runjson.RunID    `json:"runID"`
+	Attempt    int              `json:"attempt"`
+	Series     int              `json:"series"`
+	PlanSHA256 runjson.SHA256   `json:"planSHA256"`
+	Verdict    *runjson.Verdict `json:"verdict"`
+	Reruns     []runjson.Rerun  `json:"reruns"`
 	// File is the run.json's path in the evidence and SHA256 its hash.
 	File   string         `json:"-"`
 	SHA256 runjson.SHA256 `json:"-"`
@@ -74,6 +79,21 @@ type RunEntry struct {
 	Reruns  []runjson.Rerun      `json:"reruns,omitempty"`
 }
 
+// foreign says why r is a run of another case, attempt, series or plan, or "".
+func (a Attempt) foreign(r Run) string {
+	switch {
+	case r.CaseID != a.CaseID:
+		return "is case " + r.CaseID
+	case r.Attempt != a.Attempt:
+		return fmt.Sprintf("is attempt %d", r.Attempt)
+	case r.Series != 0 && r.Series != a.Series:
+		return fmt.Sprintf("is series %d", r.Series)
+	case r.PlanSHA256 != "" && r.PlanSHA256 != a.PlanSHA256:
+		return "has plan " + string(r.PlanSHA256)
+	}
+	return ""
+}
+
 func reason(item, format string, args ...any) runjson.Reason {
 	return runjson.Reason("execution/" + item + ": " + fmt.Sprintf(format, args...))
 }
@@ -87,6 +107,9 @@ func Compose(a Attempt, runs []Run) Summary {
 	var splice, fail, void, blocked []runjson.Reason
 	groups := map[string][]Run{}
 	for _, r := range runs {
+		if why := a.foreign(r); why != "" {
+			splice = append(splice, reason("spliced-run", "%s %s", r.RunID, why))
+		}
 		if r.Verdict == nil || !slices.Contains([]runjson.VerdictValue{"PASS", "FAIL", "INVALID", "BLOCKED"}, r.Verdict.Value) {
 			splice = append(splice, reason("spliced-run", "%s has no run verdict", r.RunID))
 		}
