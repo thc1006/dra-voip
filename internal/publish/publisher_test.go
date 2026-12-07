@@ -31,6 +31,7 @@ import (
 var _ Plugin = (*kubeletplugin.Helper)(nil)
 
 type fakePlugin struct {
+	ctx       context.Context
 	uid       types.UID
 	published []resourceslice.DriverResources
 	stopped   bool
@@ -46,14 +47,14 @@ func (f *fakePlugin) Stop() { f.stopped = true }
 func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 	var started []*fakePlugin
 	fail := true
-	p := &Publisher{Node: node, Start: func(_ context.Context, uid types.UID) (Plugin, error) {
+	p := NewPublisher(t.Context(), node, func(_ context.Context, uid types.UID) (Plugin, error) {
 		if fail {
 			fail = false
 			return nil, errors.New("kubelet not there")
 		}
 		started = append(started, &fakePlugin{uid: uid})
 		return started[len(started)-1], nil
-	}}
+	})
 	entries := []Entry{entry(t, 0, "Available")}
 	if err := p.Publish(t.Context(), "uid-1", entries); err == nil {
 		t.Fatal("published without a plugin")
@@ -73,32 +74,69 @@ func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 
 func TestReadyzAfterFirstPublish(t *testing.T) {
 	fail := true
-	p := &Publisher{Node: node, Start: func(context.Context, types.UID) (Plugin, error) {
+	p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) {
 		if fail {
 			return nil, errors.New("kubelet not there")
 		}
 		return &fakePlugin{}, nil
-	}}
-	code := func() int {
-		w := httptest.NewRecorder()
-		p.Readyz(w, httptest.NewRequest("GET", "/readyz", nil))
-		return w.Code
-	}
-	if got := code(); got != http.StatusServiceUnavailable {
+	})
+	if got := readyz(p); got != http.StatusServiceUnavailable {
 		t.Errorf("before publishing: %d", got)
 	}
 	_ = p.Publish(t.Context(), "uid-1", nil)
-	if got := code(); got != http.StatusServiceUnavailable {
+	if got := readyz(p); got != http.StatusServiceUnavailable {
 		t.Errorf("after a failed publish: %d", got)
 	}
 	fail = false
 	if err := p.Publish(t.Context(), "uid-1", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := code(); got != http.StatusOK {
+	if got := readyz(p); got != http.StatusOK {
 		t.Errorf("after publishing: %d", got)
 	}
 	if ReadyzAddr != "127.0.0.1:9440" {
 		t.Errorf("ReadyzAddr %s", ReadyzAddr)
 	}
+}
+
+// TestPluginOutlivesPublishCall starts the plugin in a Publish whose ctx
+// then ends, as a gRPC request's does.
+func TestPluginOutlivesPublishCall(t *testing.T) {
+	proc, stop := context.WithCancel(t.Context())
+	var started []*fakePlugin
+	p := NewPublisher(proc, node, func(ctx context.Context, uid types.UID) (Plugin, error) {
+		started = append(started, &fakePlugin{ctx: ctx, uid: uid})
+		return started[len(started)-1], nil
+	})
+	entries := []Entry{entry(t, 0, "Available")}
+	call, end := context.WithCancel(t.Context())
+	if err := p.Publish(call, "uid-1", entries); err != nil {
+		t.Fatal(err)
+	}
+	end()
+	if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 1 || started[0].ctx.Err() != nil {
+		t.Fatalf("%d plugins started, first one's ctx ended: %v; want 1 still running", len(started), started[0].ctx.Err() != nil)
+	}
+	if got := readyz(p); got != http.StatusOK {
+		t.Errorf("after the call's ctx ended: /readyz %d, want 200", got)
+	}
+	stop()
+	if started[0].ctx.Err() == nil {
+		t.Error("plugin still running after the node process's ctx ended")
+	}
+	if got := readyz(p); got != http.StatusServiceUnavailable {
+		t.Errorf("after the node process's ctx ended: /readyz %d, want 503", got)
+	}
+	if err := p.Publish(t.Context(), "uid-1", entries); err == nil || len(started) != 1 {
+		t.Errorf("Publish after the node process's ctx ended: %v and %d plugins started, want an error and 1", err, len(started))
+	}
+}
+
+func readyz(p *Publisher) int {
+	w := httptest.NewRecorder()
+	p.Readyz(w, httptest.NewRequest("GET", "/readyz", nil))
+	return w.Code
 }

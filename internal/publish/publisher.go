@@ -43,8 +43,9 @@ type Plugin interface {
 // Node's UID. The slice controller looks the UID up only once, so a Node
 // with a new UID gets a new Plugin.
 type Publisher struct {
-	Node  string
-	Start func(ctx context.Context, uid types.UID) (Plugin, error)
+	node  string
+	ctx   context.Context
+	start func(ctx context.Context, uid types.UID) (Plugin, error)
 
 	mu        sync.Mutex
 	uid       types.UID
@@ -52,30 +53,44 @@ type Publisher struct {
 	published atomic.Bool
 }
 
+// NewPublisher returns a Publisher for node whose plugins run under ctx,
+// the node process's, rather than a Publish call's.
+func NewPublisher(ctx context.Context, node string, start func(ctx context.Context, uid types.UID) (Plugin, error)) *Publisher {
+	return &Publisher{node: node, ctx: ctx, start: start}
+}
+
 // Publish publishes entries for the Node with uid.
 func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
 	if p.plugin != nil && p.uid != uid {
 		p.plugin.Stop()
 		p.plugin = nil
 	}
 	if p.plugin == nil {
-		plugin, err := p.Start(ctx, uid)
+		plugin, err := p.start(p.ctx, uid)
 		if err != nil {
 			return err
 		}
 		p.plugin, p.uid = plugin, uid
 	}
-	if err := p.plugin.PublishResources(ctx, Resources(p.Node, entries)); err != nil {
+	if err := p.plugin.PublishResources(ctx, Resources(p.node, entries)); err != nil {
 		return err
 	}
 	p.published.Store(true)
 	return nil
 }
 
-// Readyz answers /readyz: 200 once a Publish went through, 503 before.
+// Readyz answers /readyz: 200 once a Publish went through, 503 before
+// and after the node process's ctx ends, which stops the plugin.
 func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
+	if p.ctx.Err() != nil {
+		http.Error(w, "plugin stopped", http.StatusServiceUnavailable)
+		return
+	}
 	if !p.published.Load() {
 		http.Error(w, "nothing published yet", http.StatusServiceUnavailable)
 	}
