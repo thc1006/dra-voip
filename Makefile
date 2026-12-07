@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_NO_G0A := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors clockprobe test-clockprobe print-build-tags
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe print-build-tags
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -54,7 +54,7 @@ lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_NO_G0A) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
-verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors
+verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen
 
 verify-boilerplate:
 	hack/verify-boilerplate.sh
@@ -75,6 +75,9 @@ verify-gomod:
 verify-shellcheck:
 	hack/ls-files.sh '*.sh' | xargs -0 -r $(SHELLCHECK)
 
+verify-codegen:
+	GO=$(GO) hack/verify-codegen.sh
+
 # Self-tests of the hack scripts.
 verify-hack:
 	hack/build-images_test.sh
@@ -87,6 +90,7 @@ verify-hack:
 	hack/verify-evidence-mask_test.sh
 	hack/lab/vm/install_test.sh
 	hack/endpoint-vectors_test.sh
+	hack/verify-codegen_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
