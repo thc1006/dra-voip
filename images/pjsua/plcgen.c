@@ -28,7 +28,12 @@ limitations under the License.
  *   plc  replaces COUNT frames from FRAME on with pjmedia's PLC, as for lost
  *        packets;
  *   ins  adds COUNT frames of pjmedia's PLC before FRAME, as for frames a
- *        jitter buffer finds empty.
+ *        jitter buffer finds empty;
+ *   wsola  cuts COUNT frames and up to one more from FRAME on with
+ *        pjmedia's WSOLA, as a delay buffer shrinks.
+ *
+ * FRAME r stands for a frame drawn from SEED by splitmix64 among those
+ * where the operation fits, one draw per r in order.
  *
  * PLC runs as in a G.711 stream: every frame goes through pjmedia_plc,
  * whose 5 ms delay plcgen takes out, and COUNT is at most the 24 frames
@@ -56,7 +61,7 @@ limitations under the License.
 
 #define FRAME 80 /* 10 ms at 8 kHz */
 #define HEADER 44
-/* The PLC's delay, PJMEDIA_WSOLA_DELAY_MSEC at 8 kHz. */
+/* The PLC's delay and WSOLA's overlap, PJMEDIA_WSOLA_DELAY_MSEC at 8 kHz. */
 #define DELAY (PJMEDIA_WSOLA_DELAY_MSEC * 8)
 #define MAX_PLC (PJMEDIA_MAX_PLC_DURATION_MSEC / 10)
 
@@ -79,6 +84,7 @@ typedef struct {
 
 static pj_int16_t *input;
 static pj_caching_pool cp;
+static uint64_t rng;
 
 /* push appends n samples from s, or zeros if s is NULL, with sources from
  * src, or -1 if src is NULL. */
@@ -233,31 +239,76 @@ static int decimal(const char *s, long *v)
     return 1;
 }
 
+/* discard cuts at least c frames from frame f on with pjmedia's WSOLA, as
+ * a delay buffer shrinks, with the delay buffer's options but 10 ms
+ * frames: pjsua's delay buffers use the bridge's 20 ms frames and search
+ * up to 20 ms past the cut, this up to 10 ms. The 5 ms where the two sides
+ * overlap have no source. */
+static int discard(const track *in, track *out, long f, long c)
+{
+    pj_pool_t *pool = pj_pool_create(&cp.factory, "plcgen", 4096, 4096, NULL);
+    unsigned n = (c + 2) * FRAME, d = c * FRAME;
+    pj_int16_t *r = malloc(n * sizeof *r);
+    pjmedia_wsola *w;
+    long a;
+
+    if (!pool || !r ||
+        pjmedia_wsola_create(pool, 8000, FRAME, 1, PJMEDIA_WSOLA_NO_FADING, &w) != PJ_SUCCESS)
+        return 1;
+    memcpy(r, in->s + f * FRAME, n * sizeof *r);
+    if (pjmedia_wsola_discard(w, r, n, NULL, 0, &d) != PJ_SUCCESS || d < c * FRAME)
+        return 1;
+    a = f * FRAME + n;
+    push(out, in->s, in->src, f * FRAME);
+    push(out, r, NULL, DELAY);
+    push(out, r + DELAY, in->src + f * FRAME + DELAY + d, n - DELAY - d);
+    push(out, in->s + a, in->src + a, in->n - a);
+    free(r);
+    pj_pool_release(pool);
+    return 0;
+}
+
+/* draw returns a number from 0 to max from SEED, by splitmix64. */
+static long draw(long max)
+{
+    uint64_t z = rng += 0x9e3779b97f4a7c15;
+
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb;
+    return (long)((z ^ (z >> 31)) % (uint64_t)(max + 1));
+}
+
 /* apply applies op to in into out. It returns 2 if op is malformed and 1
  * if it does not fit in. */
 static int apply(const char *op, const track *in, track *out)
 {
     char k[8], fs[16], cs[16];
-    long f, c, frames = in->n / FRAME;
+    long f = 0, c, last, frames = in->n / FRAME;
     int end = 0;
 
-    if (sscanf(op, "%7[a-z]:%15[0-9]:%15[0-9]%n", k, fs, cs, &end) != 3 || op[end] ||
-        !decimal(fs, &f) || !decimal(cs, &c) || c < 1)
+    if (sscanf(op, "%7[a-z]:%15[0-9r]:%15[0-9]%n", k, fs, cs, &end) != 3 || op[end] ||
+        (strcmp(fs, "r") && !decimal(fs, &f)) || !decimal(cs, &c) || c < 1)
         return 2;
-    if (!strcmp(k, "del")) {
-        if (f + c > frames)
-            return 1;
-        push(out, in->s, in->src, f * FRAME);
-        push(out, in->s + (f + c) * FRAME, in->src + (f + c) * FRAME,
-             in->n - (f + c) * FRAME);
-        return 0;
-    }
-    if (!strcmp(k, "plc") || !strcmp(k, "ins")) {
-        if (c > MAX_PLC || f + (k[0] == 'p' ? c : 0) > frames)
-            return 1;
+    if (!strcmp(k, "del") || !strcmp(k, "plc"))
+        last = frames - c;
+    else if (!strcmp(k, "ins"))
+        last = frames;
+    else if (!strcmp(k, "wsola"))
+        last = frames - c - 2; /* WSOLA looks up to a frame past the cut */
+    else
+        return 2;
+    if (!strcmp(fs, "r"))
+        f = last < 0 ? 0 : draw(last);
+    if (f > last || ((k[0] == 'p' || k[0] == 'i') && c > MAX_PLC))
+        return 1;
+    if (k[0] == 'w')
+        return discard(in, out, f, c);
+    if (k[0] != 'd')
         return conceal(in, out, f, k[0] == 'p' ? c : 0, c);
-    }
-    return 2;
+    push(out, in->s, in->src, f * FRAME);
+    push(out, in->s + (f + c) * FRAME, in->src + (f + c) * FRAME,
+         in->n - (f + c) * FRAME);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -277,6 +328,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "plcgen: SEED %s is not an unsigned 64-bit decimal\n", argv[4]);
         return 2;
     }
+    rng = strtoull(argv[4], NULL, 10);
     pj_log_set_level(1);
     if (pj_init() != PJ_SUCCESS)
         return 1;

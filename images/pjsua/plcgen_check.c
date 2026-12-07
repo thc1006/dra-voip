@@ -128,8 +128,13 @@ static void pinned(const char *seed, const char *ops, const char *want)
 
 int main(int argc, char **argv)
 {
-    static const char *unfit[] = {"plc:50:25", "ins:0:25", "plc:199:2", "ins:201:1"};
-    static const char *fit[] = {"plc:0:3", "plc:196:4", "ins:0:1", "ins:200:24"};
+    static const char *unfit[] = {"plc:50:25", "ins:0:25", "plc:199:2",
+                                  "ins:201:1", "wsola:197:2", "wsola:r:199"};
+    static const char *fit[] = {"plc:0:3", "plc:196:4", "ins:0:1", "ins:200:24",
+                                "wsola:0:1", "wsola:196:2", "wsola:r:198",
+                                "del:r:1,plc:r:24,ins:r:24,wsola:r:5"};
+    static const char *malformed[] = {"del:1r:1", "del:rr:1", "del:r", "wsola:-1:1",
+                                      "del:r:01"};
     FILE *f;
     long i;
     int rc;
@@ -155,6 +160,32 @@ int main(int argc, char **argv)
      * earlier, after it with concealed samples. */
     pinned("1", "plc:50:3", "0 3960 0 copy\n3960 320 - none\n4280 11720 4280 copy\n");
     pinned("1", "ins:50:2", "0 3960 0 copy\n3960 240 - none\n4200 11960 4040 copy\n");
+
+    /* WSOLA cuts the frames and up to a frame more where the two sides
+     * match best, here 218 and 91 samples, and overlaps 5 ms of each. After
+     * the cut the input is no longer whole frames; PLC keeps the part frame
+     * at the end. */
+    pinned("1", "wsola:50:2", "0 4000 0 copy\n4000 40 - none\n4040 11742 4258 copy\n");
+    pinned("1", "wsola:10:1,plc:150:3",
+           "0 800 0 copy\n800 40 - none\n840 11120 931 copy\n"
+           "11960 320 - none\n12280 3629 12371 copy\n");
+
+    /* Frames given as r come from SEED by splitmix64, drawn in order among
+     * the frames where each operation fits: SEED 7 draws 87 then 4, SEED 8
+     * draws 22 then 17, and SEED 3 draws 1, the last of 0 and 1, for
+     * del:r:199. */
+    pinned("7", "del:r:1,ins:r:1",
+           "0 280 0 copy\n280 160 - none\n440 6600 360 copy\n7040 8960 7040 copy\n");
+    pinned("8", "del:r:1,ins:r:1",
+           "0 1320 0 copy\n1320 160 - none\n1480 360 1400 copy\n1840 14160 1840 copy\n");
+    pinned("3", "del:r:199", "0 80 0 copy\n");
+    if ((rc = run("18446744073709551616", "del:r:1")) != 2)
+        fail("del:r:1", "exit status with seed 2^64", rc);
+    if ((rc = run("18446744073709551615", "del:r:1")) != 0)
+        fail("del:r:1", "exit status with seed 2^64-1", rc);
+    for (i = 0; i < (long)(sizeof malformed / sizeof *malformed); i++)
+        if ((rc = run("1", malformed[i])) != 2)
+            fail(malformed[i], "exit status", rc);
     for (i = 0; i < (long)(sizeof fit / sizeof *fit); i++)
         if ((rc = run("1", fit[i])) != 0)
             fail(fit[i], "exit status", rc);
