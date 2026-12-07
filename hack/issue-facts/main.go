@@ -309,7 +309,9 @@ func tableCells(line string) []string {
 	return cells
 }
 
-// facts renders the fact fields under the headings of the issue form.
+// facts renders the fact fields under the headings of the issue form, to
+// be pasted field by field. The form shows Environment and versions as a
+// code block, so the draft does not fence it.
 // first is the first run of the case that did not pass, r itself if
 // none came before. Text from run.json is code in the Markdown fields,
 // and it fails if a string it prints holds a character that could end a
@@ -325,7 +327,7 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 		}
 		fmt.Fprintf(&b, format+"\n", args...)
 	}
-	p("<!-- Facts drafted by hack/issue-facts from run.json. Write the other fields. -->\n")
+	p("<!-- Facts drafted by hack/issue-facts from run.json. Paste each field into the field of the same name in the failing acceptance case form, and write the others. -->\n")
 	if verdict == "FAIL" {
 		p("<!-- Check before posting: %s. -->\n", failAssumes)
 	}
@@ -335,7 +337,7 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 	p("### Failing since\n")
 	p("%s.\n", since(r, first))
 	p("### Evidence\n")
-	p("Run %s, attempt %d, started %s.\n", r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
+	p("TODO: link to the evidence bundle of run %s, attempt %d, started %s.\n", r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
 	p("### Observed result\n")
 	for _, reason := range r.Verdict.Reasons {
 		p("- %s", code(string(reason)))
@@ -349,7 +351,7 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 		}
 	}
 	p("\n### Cause\n\n%s\n", cause)
-	p("### Environment and versions\n\n```text")
+	p("### Environment and versions\n")
 	p("Environment: %s", r.Environment)
 	p("Test commit %s%s, analyzer commit %s", r.Commits.Test, dirty(r), r.Commits.Analyzer)
 	if r.Commits.Lab != "" {
@@ -373,7 +375,6 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 	if k := r.Build.Kubernetes; k != nil {
 		p("Kubernetes %s, containerd %s, runc %s", k.Version, k.Containerd, k.Runc)
 	}
-	p("```")
 	return b.String(), err
 }
 

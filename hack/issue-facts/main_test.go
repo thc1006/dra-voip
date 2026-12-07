@@ -105,9 +105,9 @@ func TestFormalFacts(t *testing.T) {
 	got := draft(t, failing(t, runjson.Verdict{Value: "FAIL", Cause: "upstream", Reasons: reasons}, nil))
 	wantAll(t, got,
 		"### Case\n\nM01\n", "### Stage\n\nG2\n", "### Verdict\n\nFAIL\n", "### Cause\n\nUpstream\n",
-		"Run 20261210T080000Z-9c0d, attempt 3, started 2026-12-10T08:00:00.1Z",
+		"### Evidence\n\nTODO: link to the evidence bundle of run 20261210T080000Z-9c0d, attempt 3, started 2026-12-10T08:00:00.1Z.\n",
 		"- `content/sdp: relay-2 is in the SDP of ua-b`\n",
-		"Environment: lab\n", "Lab commit ", "Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3\n",
+		"### Environment and versions\n\nEnvironment: lab\n", "Lab commit ", "Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3\n",
 		"Image pjsua sha256:", "Image rtpengine sha256:", "Image kamailio sha256:",
 		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5, pjsua 2.18\n",
 		"Kernel lab-host 6.12.88+deb13-amd64", "Kernel ua-1 6.12.57+deb13-cloud-amd64",
@@ -116,6 +116,10 @@ func TestFormalFacts(t *testing.T) {
 		"ua-b to ua-a relayToReceiver: receiver only, gap 1, receiver conflicts 0\n",
 		"ua-b to ua-a endToEnd: receiver only, gap 1, receiver conflicts 0\n",
 	)
+	// The form puts Environment and versions in a code block itself.
+	if !strings.HasPrefix(got, "<!-- Facts drafted by hack/issue-facts from run.json. Paste each field into the field of the same name in the failing acceptance case form") || strings.Contains(got, "```") {
+		t.Errorf("not a draft to paste field by field:\n%s", got)
+	}
 	wantAll(t, draft(t, changed(t, "kind-formal.json", third)),
 		"### Verdict\n\nFAIL\n", "### Cause\n\nThis project\n",
 		"- `acceptance-limit/resource-slice: no ResourceSlice within 30 s`\n",
