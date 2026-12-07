@@ -19,6 +19,8 @@ package publish
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -66,5 +68,37 @@ func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 	}
 	if !started[0].stopped || started[1].stopped || len(started[0].published) != 2 || len(started[1].published) != 1 {
 		t.Errorf("first plugin %+v, second %+v", started[0], started[1])
+	}
+}
+
+func TestReadyzAfterFirstPublish(t *testing.T) {
+	fail := true
+	p := &Publisher{Node: node, Start: func(context.Context, types.UID) (Plugin, error) {
+		if fail {
+			return nil, errors.New("kubelet not there")
+		}
+		return &fakePlugin{}, nil
+	}}
+	code := func() int {
+		w := httptest.NewRecorder()
+		p.Readyz(w, httptest.NewRequest("GET", "/readyz", nil))
+		return w.Code
+	}
+	if got := code(); got != http.StatusServiceUnavailable {
+		t.Errorf("before publishing: %d", got)
+	}
+	_ = p.Publish(t.Context(), "uid-1", nil)
+	if got := code(); got != http.StatusServiceUnavailable {
+		t.Errorf("after a failed publish: %d", got)
+	}
+	fail = false
+	if err := p.Publish(t.Context(), "uid-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := code(); got != http.StatusOK {
+		t.Errorf("after publishing: %d", got)
+	}
+	if ReadyzAddr != "127.0.0.1:9440" {
+		t.Errorf("ReadyzAddr %s", ReadyzAddr)
 	}
 }

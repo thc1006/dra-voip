@@ -18,11 +18,20 @@ package publish
 
 import (
 	"context"
+	"net"
+	"net/http"
+	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
+
+// ReadyzAddr is the loopback address of /readyz, for the kubelet's probe.
+var ReadyzAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(endpoint.NodeReadyzPort))
 
 // Plugin is the kubelet plugin helper as far as publishing goes.
 type Plugin interface {
@@ -37,9 +46,10 @@ type Publisher struct {
 	Node  string
 	Start func(ctx context.Context, uid types.UID) (Plugin, error)
 
-	mu     sync.Mutex
-	uid    types.UID
-	plugin Plugin
+	mu        sync.Mutex
+	uid       types.UID
+	plugin    Plugin
+	published atomic.Bool
 }
 
 // Publish publishes entries for the Node with uid.
@@ -57,5 +67,16 @@ func (p *Publisher) Publish(ctx context.Context, uid types.UID, entries []Entry)
 		}
 		p.plugin, p.uid = plugin, uid
 	}
-	return p.plugin.PublishResources(ctx, Resources(p.Node, entries))
+	if err := p.plugin.PublishResources(ctx, Resources(p.Node, entries)); err != nil {
+		return err
+	}
+	p.published.Store(true)
+	return nil
+}
+
+// Readyz answers /readyz: 200 once a Publish went through, 503 before.
+func (p *Publisher) Readyz(w http.ResponseWriter, _ *http.Request) {
+	if !p.published.Load() {
+		http.Error(w, "nothing published yet", http.StatusServiceUnavailable)
+	}
 }
