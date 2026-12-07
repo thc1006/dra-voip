@@ -146,19 +146,35 @@ type fieldCase struct {
 	at         string          // the field, if not path
 }
 
-// checkFields validates base() with one field changed per case.
+// checkFields validates base(), which must be valid, and then base() with
+// one field changed per case. A case that wants no error fails on an error
+// at the field or below it.
 func checkFields[T any](t *testing.T, file string, base func() T, cases []fieldCase) {
+	b := base()
+	if errs := validate(t, file, toMap(t, &b), nil); len(errs) > 0 {
+		t.Fatalf("valid %T: %v", b, errs)
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			b := base()
 			obj := toMap(t, &b)
 			set(obj, c.path, c.value)
 			at := cmp.Or(c.at, index.ReplaceAllString(c.path, "[$1]"))
-			if errs := validate(t, file, obj, nil); errorAt(errs, c.want, at) != (c.want != "") {
+			errs := validate(t, file, obj, nil)
+			if c.want != "" && !errorAt(errs, c.want, at) || c.want == "" && errorBelow(errs, at) {
 				t.Errorf("want %q at %s, got %v", c.want, at, errs)
 			}
 		})
 	}
+}
+
+func errorBelow(errs field.ErrorList, path string) bool {
+	for _, e := range errs {
+		if e.Field == path || strings.HasPrefix(e.Field, path+".") || strings.HasPrefix(e.Field, path+"[") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestEOStructure(t *testing.T) {
@@ -235,6 +251,7 @@ func TestEOStructure(t *testing.T) {
 		{"witness source other", "status.witness.source", "other", enum, ""},
 		{"token 32", "status.witness.kamailioToken", long(32), ok, ""},
 		{"token 33", "status.witness.kamailioToken", long(33), tooLong, ""},
+		{"readTime 35", "status.witness.readTime", "2026-12-07T08:00:00.123456789+08:00", ok, ""},
 		{"readTime 36", "status.witness.readTime", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
 		{"witness without readTime", "status.witness.readTime", nil, required, ""},
 		{"witness without unattributed", "status.witness.unattributed", nil, required, ""},
@@ -244,14 +261,17 @@ func TestEOStructure(t *testing.T) {
 		{"256 retired blocks", "status.retiredBlocks", list(t, 256, retired), ok, ""},
 		{"257 retired blocks", "status.retiredBlocks", list(t, 257, retired), tooMany, ""},
 		{"retired block twice", "status.retiredBlocks", list(t, 2, func(int) RetiredBlock { return retired(0) }), field.ErrorTypeDuplicate, "status.retiredBlocks[1]"},
+		{"retired block name 28", "status.retiredBlocks", []any{map[string]any{"name": labBlock(0).Name + "0", "clean": true}}, tooLong, "status.retiredBlocks[0].name"},
 		{"retired block without clean", "status.retiredBlocks", []any{map[string]any{"name": hex32}}, required, "status.retiredBlocks[0].clean"},
 		{"1024 conflicts", "status.conflicts", list(t, 1024, conflict), ok, ""},
 		{"1025 conflicts", "status.conflicts", list(t, 1025, conflict), tooMany, ""},
+		{"conflict node 253", "status.conflicts.0.nodeName", long(253), ok, ""},
 		{"conflict node 254", "status.conflicts.0.nodeName", long(254), tooLong, ""},
 		{"conflict machine 37", "status.conflicts.0.machineUUID", long(37), tooLong, ""},
 		{"conflict bootNonce 33", "status.conflicts.0.bootNonce", long(33), tooLong, ""},
 		{"conflict reason 64", "status.conflicts.0.reason", long(64), ok, ""},
 		{"conflict reason 65", "status.conflicts.0.reason", long(65), tooLong, ""},
+		{"conflict at 35", "status.conflicts.0.at", "2026-12-07T08:00:00.123456789+08:00", ok, ""},
 		{"conflict at 36", "status.conflicts.0.at", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
 		{"conflict without reason", "status.conflicts.0.reason", nil, required, ""},
 	})
