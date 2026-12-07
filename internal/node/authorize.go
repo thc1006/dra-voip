@@ -95,6 +95,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	switch {
 	case authorized && held && e.CallerPID == uint32(id.PID) && e.CallerStart == id.StartTicks && e.BootID == id.BootID:
 		// The same process asks again, after a restart of this node, say.
+		n.watch(b.Epoch, id)
 		return n.started(ctx, b.Epoch)
 	case authorized:
 		return authority.Reply{Result: authority.AlreadyAuthorized}
@@ -117,6 +118,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
+	n.watch(epoch, id)
 	return n.started(ctx, epoch)
 }
 

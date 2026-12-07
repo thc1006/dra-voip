@@ -28,6 +28,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -56,10 +57,14 @@ type Node struct {
 	// proc.CheckCaller outside tests.
 	Caller      func(pidfd, pid int, podUID string) (proc.Identity, error)
 	RelayEpochs RelayEpochs
+	// Alive tells whether a relay still runs: proc.Identity.Alive outside
+	// tests.
+	Alive func(proc.Identity) (bool, error)
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock
-	servers map[string]*authority.Server // by claim UID
+	servers map[string]*authority.Server  // by claim UID
+	relays  map[ids.EpochID]proc.Identity // authorized by this process
 }
 
 // uidLock returns uid's per-UID lock.
