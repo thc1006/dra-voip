@@ -481,6 +481,39 @@ func TestPrepareExclusive(t *testing.T) {
 	}
 }
 
+// The rest of item 3 (design L245): another block of the record whose
+// ports overlap holds them unless it is Available or retired clean; a
+// retired gateIngress stays taken.
+func TestPrepareOverlap(t *testing.T) {
+	const media = "media=udp:20100-20199,gateIngress=udp:10.77.0.11:25003"
+	for _, c := range []struct {
+		name, ports, state string
+		clean, refused     bool
+	}{
+		{"Cooling", media, "Cooling", false, true},
+		{"Available", media, "Available", false, false},
+		{"retired clean", media, "Retired", true, false},
+		{"retired from Quarantined", media, "Retired", false, true},
+		{"retired clean, same gateIngress", "media=udp:30000-30099,gateIngress=udp:10.77.0.11:25001", "Retired", true, true},
+		{"Cooling, other ports", "media=udp:30000-30099,gateIngress=udp:10.77.0.11:25003", "Cooling", false, false},
+	} {
+		tn := newTestNode(t)
+		def := strings.Split("dra-voip-block-v2,realm=lab,localIP=10.77.0.11,advertisedIP=10.77.0.11,"+
+			c.ports+",relayBackend=tcp:127.0.0.1:26003,kamailioSetID=2,authority=dra", ",")
+		b := state.BlockRecord{Def: def, State: c.state, StateBootID: testUID, RetiredClean: c.clean}
+		if c.state == "Retired" {
+			b.RetiredFrom = map[bool]string{true: "Cooling", false: "Quarantined"}[c.clean]
+		}
+		if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBlock(testRecord, b) }); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tn.prepare(t)
+		if refused := errors.Is(err, reconcile.ErrRetry) && strings.Contains(err.Error(), "overlaps"); refused != c.refused || !refused && err != nil {
+			t.Errorf("%s: Prepare = %v, want refused %v", c.name, err, c.refused)
+		}
+	}
+}
+
 // Item 4 of Prepare (design L246): only an Available block is granted, so
 // a second Prepare after a forced delete finds the block taken.
 func TestPrepareNotAvailable(t *testing.T) {

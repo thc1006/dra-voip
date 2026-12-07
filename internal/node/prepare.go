@@ -202,7 +202,41 @@ func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
 	if err != nil {
 		return err
 	}
-	return free(block, b)
+	if err := free(block, b); err != nil {
+		return err
+	}
+	return n.overlap(tx, block)
+}
+
+// overlap is the rest of item 3 of Prepare (design L245): no other block
+// of the record that is not Available binds a port of block, unless it
+// retired clean; a retired gateIngress stays taken.
+func (n *Node) overlap(tx *state.LocalTx, block string) error {
+	all, err := tx.Blocks(n.Record)
+	if err != nil {
+		return err
+	}
+	var cand endpoint.Placed
+	var others []endpoint.Placed
+	for _, b := range all {
+		blk, err := n.blockOf(tx, b.Name)
+		if err != nil {
+			return err
+		}
+		p := endpoint.Placed{Name: b.Name, Block: blk, Retired: b.State == "Retired", Clean: &b.RetiredClean}
+		switch {
+		case b.Name == block:
+			cand = p
+		case b.State != "Available":
+			others = append(others, p)
+		}
+	}
+	for _, c := range endpoint.Collisions(others, nil, cand) {
+		if c.Rule == endpoint.RuleBindTuple || c.Rule == endpoint.RuleGateReuse || c.Rule == endpoint.RuleRetiredUnclean {
+			return fmt.Errorf("%w: block %s overlaps: %v", reconcile.ErrRetry, block, c)
+		}
+	}
+	return nil
 }
 
 // free is items 3 and 4 of Prepare (design L245, L246): block b has no
@@ -229,6 +263,9 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 			return err
 		}
 		if err := free(body.Block, rec); err != nil {
+			return err
+		}
+		if err := n.overlap(tx.tx, body.Block); err != nil {
 			return err
 		}
 		b, err = n.blockOf(tx.tx, body.Block)
