@@ -153,3 +153,24 @@ func TestUpSeedReadableByOthers(t *testing.T) {
 		t.Error("installed a seed others can read")
 	}
 }
+
+func TestUpSeedMissing(t *testing.T) {
+	needKeygen(t)
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	tl := newTools(h)
+	tl.skip = "seed.iso"
+	e.Exec = tl.exec
+	forUp(t, upPhase{"seeds", seeds})
+	_, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"})
+	if err == nil || !strings.Contains(err.Error(), "cloud-localds left no") {
+		t.Errorf("up: %v", err)
+	}
+	if s := load(t, e.StateDir); buildOf(s.Pending) != testBuild+"/failed" || s.Pending.StateFile.Phase != "seeds" {
+		t.Errorf("pending %s", buildOf(s.Pending))
+	}
+	if slices.ContainsFunc(h.calls, func(c []string) bool { return c[0] == "sudo" && c[3] == "install" }) {
+		t.Error("installed a seed that is not there")
+	}
+}

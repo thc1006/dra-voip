@@ -114,8 +114,12 @@ func (u *upRun) seed(ctx context.Context, in lab.SeedInput, files labfiles.VMFil
 		return fmt.Errorf("cloud-localds: %w", err)
 	}
 	// cloud-localds makes it 0644 but for the umask; it holds a host key.
-	if fi, err := os.Lstat(iso); err != nil || fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s holds a private host key and is %v (%v): run labctl with umask 077", iso, fi.Mode(), err)
+	fi, err := os.Lstat(iso)
+	if err != nil {
+		return fmt.Errorf("cloud-localds left no %s: %w", iso, err)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s holds a private host key and is %v: run labctl with umask 077", iso, fi.Mode())
 	}
 	dst := lab.SeedPath(in.VM.Name)
 	if err := u.make(ctx, Resource{Kind: KindFile, Name: dst}, "install", "-m", "0600", "-o", "root", "-g", "root", iso, dst); err != nil {
