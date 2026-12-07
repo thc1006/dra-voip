@@ -19,9 +19,12 @@ limitations under the License.
 package files
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"syscall"
 	"testing"
 	"time"
 
@@ -145,5 +148,29 @@ func TestConfigDirFsyncsClaims(t *testing.T) {
 	}
 	if es := entries(t, claims); len(es) != 1 || es[0] != testUID {
 		t.Errorf("claims holds %q", es)
+	}
+}
+
+func TestClaimsFsyncFailureKeepsIntent(t *testing.T) {
+	f := newFillTest(t)
+	faults(t, `[{"point":"`+fault.FilesAfterClaimsDirFsync+`","action":"error","count":1,"errno":5}]`)
+	if _, err := Fill(context.Background(), testUID, f.deps); err == nil || f.commits != 0 {
+		t.Fatalf("Fill = %v after %d commits; want an error and no commit", err, f.commits)
+	}
+	// The intent stays for the next try, which writes the files.
+	if ok, err := Fill(context.Background(), testUID, f.deps); !ok || err != nil {
+		t.Errorf("retry = %v, %v", ok, err)
+	}
+}
+
+func TestAbandonDeleteEIOLeavesFileForUnprepare(t *testing.T) {
+	f := newFillTest(t)
+	f.abandoned = true
+	faults(t, `[{"point":"`+fault.FilesDeleteOwnAfterAbandon+`","action":"error","count":1,"errno":5}]`)
+	if _, err := Fill(context.Background(), testUID, f.deps); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Fill = %v, want EIO", err)
+	}
+	if _, err := os.Lstat(f.cdiPath()); err != nil {
+		t.Errorf("the CDI spec is gone: %v", err)
 	}
 }
