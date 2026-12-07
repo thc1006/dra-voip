@@ -14,13 +14,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/kind/cluster.sh create|delete NAME DIR
+# Usage: hack/kind/cluster.sh create|delete|record NAME DIR
 #
 # Creates or deletes the G1 kind cluster NAME, which must start with
 # dravoip-g1-, on rootless podman from hack/kind/cluster.yaml and the node
 # image KIND_NODE_IMAGE, by default the one hack/kind/build-node-image.sh
 # builds. The cluster has a podman network of its own name, and its
-# kubeconfig is DIR/kubeconfig, not the user's. A failed create deletes what
+# kubeconfig is DIR/kubeconfig, not the user's. create then records the
+# cluster in DIR/cluster.json, as record does; a failed create deletes what
 # it left. podman can fail to stop a node, so deleting is retried three times;
 # then any container, network or volume of the cluster left is listed.
 
@@ -31,12 +32,46 @@ image=${KIND_NODE_IMAGE:-localhost/dra-voip/kind-node:v1.37.3}
 export KIND_EXPERIMENTAL_PROVIDER=podman
 
 create() { # NAME DIR
+  # record runs in a process of its own, so that errexit holds in it.
   if ! (cd "$root" && KIND_EXPERIMENTAL_PODMAN_NETWORK=$1 kind create cluster --name "$1" \
-    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s); then
+    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s) ||
+    ! "${BASH_SOURCE[0]}" record "$1" "$2"; then
     echo "cluster.sh: creating $1 failed; deleting it" >&2
     delete "$1" "$2" || true
     return 1
   fi
+}
+
+# probe prints the local port sysctls and the kubelet's cgroup settings and
+# flags of the node it runs in. Not read: dash reads one byte at a time, and
+# a sysctl file reads empty after its first byte.
+# shellcheck disable=SC2016 # expanded in the node
+probe='echo "ipLocalPortRange=$(tr "\t" - </proc/sys/net/ipv4/ip_local_port_range)"
+echo "ipLocalReservedPorts=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
+sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
+sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env'
+
+# record NAME DIR writes DIR/cluster.json: the versions, the NodePort range
+# and, for each node, its image, nodeInfo and what probe prints.
+record() {
+  local node range kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  range=$(podman exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
+    sed -n 's/^ *- --service-node-port-range=//p')
+  for node in $(kind get nodes --name "$1"); do
+    podman exec "$node" sh -c "$probe" | jq -nR --arg name "$node" \
+      --arg imageID "$(podman inspect --format '{{.Image}}' "$node")" \
+      --argjson node "$("${kubectl[@]}" get node "$node" -o json)" \
+      '[inputs | capture("^(?<k>[^=]+)=(?<v>.*)") | {(.k): .v}] | add +
+        {name: $name, imageID: $imageID, nodeInfo: $node.status.nodeInfo}'
+  done | jq -s 'sort_by(.name)' >"$2/nodes.json"
+  # Without the flag, the API server's default range applies.
+  jq -n --arg kind "$(kind version)" --arg podman "$(podman version --format '{{.Client.Version}}')" \
+    --arg image "$image" --argjson server "$("${kubectl[@]}" version -o json)" \
+    --arg serviceNodePortRange "${range:-30000-32767}" \
+    --arg serviceNodePortRangeSource "$([[ -n $range ]] && echo flag || echo default)" \
+    --slurpfile nodes "$2/nodes.json" \
+    '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]' >"$2/cluster.json"
+  rm "$2/nodes.json"
 }
 
 # residue NAME prints the containers, network and volumes of cluster NAME.
@@ -69,8 +104,8 @@ delete() { # NAME DIR
   rm -f "$2/kubeconfig"
 }
 
-if (($# != 3)) || [[ $1 != create && $1 != delete ]]; then
-  echo "usage: $0 create|delete NAME DIR" >&2
+if (($# != 3)) || [[ $1 != create && $1 != delete && $1 != record ]]; then
+  echo "usage: $0 create|delete|record NAME DIR" >&2
   exit 2
 fi
 if [[ ! $2 =~ ^dravoip-g1-[a-z0-9-]+$ ]]; then

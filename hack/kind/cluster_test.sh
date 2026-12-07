@@ -19,7 +19,9 @@
 # Runs hack/kind/cluster.sh with fake kind, podman and sleep on PATH, so no
 # cluster or container is made. The fake podman keeps a cluster's nodes,
 # network and volumes in files, and the fake kind deletes them after failing
-# FAKE_DELETE_FAILS times. Set VERBOSE=1 to print passing checks too.
+# FAKE_DELETE_FAILS times. In a node, the fake podman prints what the record
+# reads, with FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to
+# print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -28,13 +30,15 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 name=dravoip-g1-t
-export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0
+export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
 #!/usr/bin/env bash
 echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-}" >>"$FAKE_LOG/kind"
 case $1 in
+  version) echo 'kind v0.33.0 go1.26.7 linux/amd64' ;;
+  get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
   create)
     : >"$FAKE_STATE/network"
     # The control plane's extraMounts path is relative to the working dir.
@@ -66,6 +70,18 @@ case "$1 $2" in
       jq --arg v "$3" 'map(select(.Name != $v))' "$FAKE_STATE/volumes" >"$FAKE_STATE/v" &&
       mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
     ;;
+  'version --format') echo 5.4.2 ;;
+  'inspect --format') echo "image-of-$4" ;;
+  'exec '*)
+    [[ $FAKE_FAIL != record ]] || exit 1
+    case $3 in
+      # The probe itself, on this host's sysctls and the node's fake kubelet files.
+      sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
+      cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
+      kubectl) if [[ $6 == version ]]; then echo '{"serverVersion": {"gitVersion": "v1.37.3"}}'; else
+        echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"}}}"; fi ;;
+    esac
+    ;;
 esac
 EOF
 cat >"$tmp/bin/sleep" <<'EOF'
@@ -81,6 +97,12 @@ cluster() {
   mkdir "$tmp/state"
   printf 'container %s Exited (137)\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
   : >"$tmp/state/network"
+  for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
+    mkdir "$tmp/state/kubelet-$node"
+    printf '%s\n' 'cgroupDriver: systemd' 'cgroupRoot: /kubelet' >"$tmp/state/kubelet-$node/config.yaml"
+    echo "KUBELET_KUBEADM_ARGS=\"--node-ip=x$([[ $node != *worker* ]] || echo ' --v=4')\"" \
+      >"$tmp/state/kubelet-$node/kubeadm-flags.env"
+  done
   cat >"$tmp/state/volumes" <<EOF
 [{"Name": "v1", "Labels": {"$name-worker": "true"}}, {"Name": "v2", "Labels": {}},
  {"Name": "v3", "Labels": {"$name-x-worker": "true"}}, {"Name": "v4", "Labels": null}]
@@ -109,6 +131,7 @@ check() { # NAME COMMAND...
 has() { grep -qF -- "$1" <<<"$err"; }
 lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
+json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
 root=$(cd "$hack/../.." && pwd)
 
 cluster
@@ -117,6 +140,26 @@ check "create succeeds" test "$rc" -eq 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
   "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name" \
   "$tmp/log/kind"
+
+check "create records the versions" json '[.kind, .podman, .image, .server.gitVersion] | join(" ")' \
+  "kind v0.33.0 go1.26.7 linux/amd64 5.4.2 localhost/dra-voip/kind-node:v1.37.3 v1.37.3"
+check "create records the default NodePort range" json \
+  '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "30000-32767 default"
+check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
+  "$name-control-plane image-of-$name-control-plane v1.37.3 on $name-control-plane, $name-worker image-of-$name-worker v1.37.3 on $name-worker, $name-worker2 image-of-$name-worker2 v1.37.3 on $name-worker2"
+ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv4/ip_local_reserved_ports)"
+check "create records the nodes' kubelets and ports" json \
+  '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts, .kubeletFlags] | join(" ")] | unique | join(", ")' \
+  "systemd /kubelet $ports --node-ip=x, systemd /kubelet $ports --node-ip=x --v=4"
+cluster
+FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
+check "create records the NodePort range flag" json \
+  '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "31000-31999 flag"
+cluster
+FAKE_FAIL=record run create "$name" "$tmp/out"
+check "failed record fails" test "$rc" -ne 0
+check "failed record deletes the cluster" calls kind "^delete cluster --name $name " 1
+check "failed record writes no record" test ! -e "$tmp/out/cluster.json"
 
 cluster
 FAKE_FAIL=create run create "$name" "$tmp/out"
