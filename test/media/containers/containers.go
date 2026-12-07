@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package containers runs the G0 lab containers with podman.
+// Package containers runs the G0 lab containers with podman or docker.
 package containers
 
 import (
@@ -74,16 +74,13 @@ func waitDelay(args []string) time.Duration {
 	return WaitDelay
 }
 
-// New returns the runtime CONTAINER_RUNTIME names; only podman is supported.
+// New returns the runtime CONTAINER_RUNTIME names, podman or docker.
 func New() (*Runtime, error) {
-	switch name := os.Getenv("CONTAINER_RUNTIME"); name {
-	case "", "podman":
-	case "docker":
-		return nil, errors.New("CONTAINER_RUNTIME=docker is not supported yet")
-	default:
+	name := cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman")
+	if name != "podman" && name != "docker" {
 		return nil, fmt.Errorf("unknown CONTAINER_RUNTIME %q", name)
 	}
-	rt := &Runtime{Name: "podman"}
+	rt := &Runtime{Name: name}
 	rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		return command(ctx, rt.Name, args)
 	}
@@ -164,7 +161,7 @@ func (r *Runtime) Run(ctx context.Context, s Spec) ([]byte, error) {
 }
 
 func (r *Runtime) runSpec(ctx context.Context, s Spec, mode string) ([]byte, error) {
-	args, err := runArgs(s, mode)
+	args, err := runArgs(s, mode, r.Name == "docker")
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +209,7 @@ func checkSpec(s Spec) error {
 	return nil
 }
 
-func runArgs(s Spec, mode string) ([]string, error) {
+func runArgs(s Spec, mode string, docker bool) ([]string, error) {
 	if err := checkSpec(s); err != nil {
 		return nil, err
 	}
@@ -229,7 +226,8 @@ func runArgs(s Spec, mode string) ([]string, error) {
 	if s.Network != "" && s.IP.IsValid() {
 		args = append(args, "--ip", s.IP.String())
 	}
-	if s.KeepID {
+	// docker has no keep-id: the image's user, 10001, runs as itself.
+	if s.KeepID && !docker {
 		args = append(args, "--userns=keep-id:uid=10001,gid=10001")
 	}
 	for _, t := range s.Tmpfs {

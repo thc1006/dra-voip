@@ -44,14 +44,14 @@ func fakeRuntime(stdout, stderr string, err error) (*containers.Runtime, *[][]st
 }
 
 func TestNew(t *testing.T) {
-	for _, tc := range []struct{ env, wantErr string }{
-		{"", ""}, {"podman", ""}, {"docker", "not supported yet"}, {"nerdctl", "nerdctl"},
+	for _, tc := range []struct{ env, want, wantErr string }{
+		{"", "podman", ""}, {"podman", "podman", ""}, {"docker", "docker", ""}, {"nerdctl", "", "nerdctl"},
 	} {
 		t.Run(tc.env, func(t *testing.T) {
 			t.Setenv("CONTAINER_RUNTIME", tc.env)
 			rt, err := containers.New()
-			if tc.wantErr == "" && (err != nil || rt.Name != "podman" || rt.Cmd == nil) {
-				t.Errorf("New() = %+v, %v", rt, err)
+			if tc.wantErr == "" && (err != nil || rt.Name != tc.want || rt.Cmd == nil || rt.Host == nil) {
+				t.Errorf("New() = %+v, %v; want %s", rt, err, tc.want)
 			}
 			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Errorf("New() error = %v, want one containing %q", err, tc.wantErr)
@@ -101,6 +101,24 @@ func TestStartArgs(t *testing.T) {
 				t.Errorf("argv\n got %s\nwant %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStartArgsDocker(t *testing.T) {
+	rt, calls := fakeRuntime("", "", nil)
+	rt.Name = "docker"
+	err := rt.Start(t.Context(), containers.Spec{
+		Name: "dravoip-g0a-ua-a", Image: "img", Network: "dravoip-g0a", IP: netip.MustParseAddr("10.77.10.21"), KeepID: true,
+		Mounts: []containers.Mount{{Host: "/x/ua-a/out", Container: "/out"}}, Args: []string{"pjsua-wrapper"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// docker has no keep-id; the image's user 10001 writes to /out as it is.
+	want := "run -d --pull=never --name dravoip-g0a-ua-a --memory=16g --memory-swap=16g" +
+		" --network dravoip-g0a --ip 10.77.10.21 -v /x/ua-a/out:/out img pjsua-wrapper"
+	if got := strings.Join(slices.Concat(*calls...), " "); got != want {
+		t.Errorf("argv\n got %s\nwant %s", got, want)
 	}
 }
 

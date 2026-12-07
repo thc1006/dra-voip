@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -39,10 +40,28 @@ func (r *Runtime) NetworkCreate(ctx context.Context, name string, subnet netip.P
 	return err
 }
 
+// dockerNetworkID is what docker's bridge name is cut from.
+var dockerNetworkID = regexp.MustCompile(`^[0-9a-f]{12}`)
+
 // NetworkInterface returns the name of a network's bridge. Rootless podman
 // creates it in its rootless network namespace when the first container
-// joins.
+// joins. docker names it on the host after the network's ID.
 func (r *Runtime) NetworkInterface(ctx context.Context, name string) (string, error) {
+	if r.Name == "docker" {
+		id, err := r.inspect(ctx, "network", name, "{{.Id}}")
+		if err == nil && !dockerNetworkID.MatchString(id) {
+			err = fmt.Errorf("network %s has ID %q, want 12 or more lowercase hex digits", name, id)
+		}
+		if err != nil {
+			return "", err
+		}
+		br := "br-" + id[:12]
+		// Rootless or remote docker keeps it where host commands do not reach.
+		if _, err := r.InNetns(ctx, "ip", "-o", "link", "show", br); err != nil {
+			return "", fmt.Errorf("bridge %s of network %s is not in this host's network namespace; is docker rootless or remote? %w", br, name, err)
+		}
+		return br, nil
+	}
 	br, err := r.inspect(ctx, "network", name, "{{.NetworkInterface}}")
 	if err == nil && br == "" {
 		err = fmt.Errorf("network %s has no bridge interface", name)

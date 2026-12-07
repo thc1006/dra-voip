@@ -18,6 +18,7 @@ package containers_test
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -70,6 +71,38 @@ func TestNetworkInterfaceEmpty(t *testing.T) {
 	rt, _ := seqRuntime("\n")
 	if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err == nil {
 		t.Errorf("NetworkInterface = %q, want an error", br)
+	}
+}
+
+func TestNetworkInterfaceDocker(t *testing.T) {
+	// moby v28.5.2 libnetwork/drivers/bridge/bridge_linux.go L662 to L663.
+	id := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+	rt, calls := seqRuntime(id, "0123456789a\n", "0123456789aBcdef\n", id)
+	rt.Name = "docker"
+	var host []string
+	hostErr := error(nil)
+	rt.Host = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		host = append(host, strings.Join(args, " "))
+		return nil, nil, hostErr
+	}
+	if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err != nil || br != "br-0123456789ab" {
+		t.Errorf("NetworkInterface = %q, %v; want br-0123456789ab", br, err)
+	}
+	if want := []string{"network inspect --format {{.Id}} dravoip-g0a"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+	// The bridge must be where the host commands run.
+	if want := []string{"ip -o link show br-0123456789ab"}; !slices.Equal(host, want) {
+		t.Errorf("host calls %q, want %q", host, want)
+	}
+	for _, id := range []string{"short", "not hex"} {
+		if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err == nil {
+			t.Errorf("%s ID: NetworkInterface = %q, want an error", id, br)
+		}
+	}
+	hostErr = errors.New(`Device "br-0123456789ab" does not exist.`)
+	if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err == nil || !strings.Contains(err.Error(), "not in this host's network namespace") {
+		t.Errorf("bridge elsewhere: NetworkInterface = %q, %v", br, err)
 	}
 }
 

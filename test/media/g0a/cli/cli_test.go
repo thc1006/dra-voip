@@ -94,11 +94,15 @@ func TestDocker(t *testing.T) {
 	}
 	t.Setenv("CONTAINER_RUNTIME", "docker")
 	out := filepath.Join(t.TempDir(), "run")
-	code, _, stderr := run2("m01", "-out", out)
-	if code != 1 || !strings.Contains(stderr, "not supported yet") {
-		t.Errorf("exit %d, stderr %q; want 1 and not supported yet", code, stderr)
+	// The fake docker answers every check with success, so the preflight
+	// stops the run before it claims out.
+	if code, _, stderr := run2("m01", "-out", out); code != 1 {
+		t.Errorf("exit %d, stderr %q; want 1", code, stderr)
 	}
-	for _, f := range []string{called, docker + ".called", out} {
+	if _, err := os.Stat(docker + ".called"); err != nil {
+		t.Errorf("docker was not called: %v", err)
+	}
+	for _, f := range []string{called, out} {
 		if _, err := os.Stat(f); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: %v, want it missing", f, err)
 		}
