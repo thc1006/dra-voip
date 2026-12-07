@@ -34,9 +34,9 @@
 # reach: after a KILL, or any other failed exit, run delete NAME DIR.
 # podman can fail to stop a node, so deleting is retried three times; then
 # any container, network or volume of the cluster left is listed.
-# load copies podman's images into the nodes without docker and prints the
-# digest each has there. CONTAINER_RUNTIME selects podman (default) or
-# docker, which CI's kind uses.
+# load pushes images to the registry and prints the digests the chart
+# takes. CONTAINER_RUNTIME selects podman (default) or docker, which CI's
+# kind uses.
 
 set -o errexit -o nounset -o pipefail
 
@@ -50,6 +50,8 @@ fi
 runtime=${CONTAINER_RUNTIME:-podman}
 export KIND_EXPERIMENTAL_PROVIDER=$runtime
 registry_image=docker.io/library/registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+manifests=application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json
+manifests+=,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json
 
 # node_image sets image and image_id from KIND_NODE_IMAGE_RECORD and checks
 # that the image of that name is still the one built.
@@ -259,35 +261,38 @@ delete() { # NAME DIR
   rm -f "$2/kubeconfig"
 }
 
-# load NAME IMAGE... loads each image through an archive podman saves, as
-# kind load docker-image runs docker. Then it prints each image's
-# NAME@DIGEST in the nodes' containerd, which must agree: the chart takes
-# digests, and an imported archive's need not be podman's.
+# load NAME IMAGE... pushes each image, named localhost/REPO:TAG, to the
+# cluster's registry and prints localhost:PORT/REPO@DIGEST with the digest
+# of the manifest the registry holds, which the chart takes. Every node
+# pulls it, so a node that cannot reach the registry fails here.
 load() {
-  local img node digest first
-  work=$(mktemp -d)
-  trap 'rm -rf -- "$work"' EXIT
+  local img ref name digest node port
+  port=$(port "$1")
   for img in "${@:2}"; do
-    if [[ $runtime == docker ]]; then
-      kind load docker-image "$img" --name "$1"
-      continue
+    if [[ ! $img =~ ^localhost/([^:@]+):([^:@/]+)$ ]]; then
+      echo "cluster.sh: $img is not named localhost/REPO:TAG" >&2
+      exit 1
     fi
-    podman save --format docker-archive --output "$work/image.tar" "$img"
-    kind load image-archive "$work/image.tar" --name "$1"
-    rm "$work/image.tar"
-  done
-  for img in "${@:2}"; do
-    first=
+    ref=${img#localhost/} name=${BASH_REMATCH[1]}
+    if [[ $runtime == docker ]]; then
+      docker tag "$img" "localhost:$port/$ref"
+      docker push "localhost:$port/$ref" >&2
+      docker image rm "localhost:$port/$ref" >/dev/null
+    else
+      podman push --tls-verify=false "$img" "localhost:$port/$ref" >&2
+    fi
+    if ! digest=$(curl -fsS --head -H "Accept: $manifests" "http://127.0.0.1:$port/v2/$name/manifests/${BASH_REMATCH[2]}" |
+      tr -d '\r' | sed -n 's/^docker-content-digest: //Ip') || [[ -z $digest ]]; then
+      echo "cluster.sh: the registry has no digest for $img" >&2
+      exit 1
+    fi
     for node in $(kind get nodes --name "$1"); do
-      digest=$("$runtime" exec "$node" crictl inspecti -o json "$img" |
-        jq -r --arg n "${img%:*}@" 'first(.status.repoDigests[] | select(startswith($n))) // empty')
-      if [[ -z $digest || $digest != "${first:-$digest}" ]]; then
-        echo "cluster.sh: $node has ${digest:-no digest} for $img${first:+, not $first}" >&2
+      if ! "$runtime" exec "$node" crictl pull "localhost:$port/$name@$digest" >/dev/null; then
+        echo "cluster.sh: $node cannot pull localhost:$port/$name@$digest" >&2
         exit 1
       fi
-      first=$digest
     done
-    echo "$first"
+    echo "localhost:$port/$name@$digest"
   done
 }
 

@@ -16,9 +16,9 @@
 
 # Usage: hack/kind/cluster_test.sh
 #
-# Runs hack/kind/cluster.sh with fake kind, podman, sleep and docker on PATH,
-# so no cluster or container is made; the fake docker is the fake podman,
-# with docker's sha256: before IDs. The fake podman keeps a cluster's nodes,
+# Runs hack/kind/cluster.sh with fake kind, podman, sleep, docker and curl on
+# PATH, so no cluster, container or registry is made; the fake docker is the
+# fake podman, with docker's sha256: before IDs. The fake podman keeps a cluster's nodes,
 # network and volumes in files, and the fake kind deletes them after failing
 # FAKE_DELETE_FAILS times. In a node, the fake podman prints what the record
 # reads, with FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to
@@ -55,7 +55,6 @@ case $1 in
       { echo 'create failed' >&2 && exit 1; }
     if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec /bin/sleep 30; fi
     ;;
-  load) if [[ $2 == docker-image ]]; then echo "image $3"; else echo "$(<"$3")"; fi >>"$FAKE_LOG/loaded" ;;
   delete)
     echo >>"$FAKE_LOG/deletes"
     if (($(wc -l <"$FAKE_LOG/deletes") <= FAKE_DELETE_FAILS)); then
@@ -99,7 +98,8 @@ case "$1 $2" in
   'version --format') echo 5.4.2 ;;
   'inspect --format') echo "$id$FAKE_NODE_IMAGE_ID" ;;
   'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$id$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
-  'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
+  'push --tls-verify=false') [[ $3 != *:bad ]] ;;
+  'push '*) [[ $2 != *:bad ]] && echo "pushed $2" ;;
   'exec '*)
     [[ $FAKE_FAIL != record ]] || exit 1
     [[ $3 != install || $FAKE_FAIL != dirs ]] || exit 1
@@ -107,13 +107,7 @@ case "$1 $2" in
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
       cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
-      # The digest an imported archive gets, which worker2 does not share
-      # under FAKE_FAIL=digest.
-      crictl)
-        d="\"$7@sha256:d-$7\""
-        [[ $FAKE_FAIL != digest || $2 != *worker2 ]] || d="\"$7@sha256:other\""
-        [[ $FAKE_FAIL != nodigest ]] || d=
-        echo "{\"status\": {\"repoDigests\": [\"x/$7@sha256:x\"${d:+, $d}]}}" ;;
+      crictl) [[ $FAKE_FAIL != pull || $2 != *worker2 ]] ;;
       kubectl)
         case $6 in
           version) echo '{"serverVersion": {"gitVersion": "v1.37.3"}}' ;;
@@ -130,6 +124,15 @@ EOF
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/sleep"
+EOF
+# The registry answers a HEAD for a manifest with a digest named after its tag.
+cat >"$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG/curl"
+[[ $FAKE_FAIL != nodigest ]] || exit 22
+[[ $FAKE_FAIL != noheader ]] || exit 0
+u=${*: -1}
+printf 'HTTP/1.1 200 OK\r\nDocker-Content-Digest: sha256:d-%s\r\n\r\n' "${u##*/}"
 EOF
 cp "$tmp/bin/podman" "$tmp/bin/docker"
 chmod +x "$tmp"/bin/*
@@ -182,7 +185,6 @@ lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
 json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
 not_alive() { ! kill -0 "$1" 2>/dev/null; }
-loaded() { [[ $(cat "$tmp/log/loaded" 2>/dev/null) == "$1" ]]; }
 root=$(cd "$hack/../.." && pwd)
 
 fresh
@@ -360,24 +362,37 @@ check "failed delete reports the cluster's volume" has "volume v1"
 check "failed delete reports no other volume" lacks "volume v3"
 check "failed delete keeps the kubeconfig" test -e "$tmp/out/kubeconfig"
 
-run load "$name" one two
+one=localhost/dra-voip/one:1.0-2-gabc two=localhost/dra-voip/two:v2
+run load "$name" "$one" "$two"
 check "load succeeds" test "$rc" -eq 0
-check "load saves each image" loaded "archive of one"$'\n'"archive of two"
-check "load uses kind's image-archive" calls kind "^load image-archive /.*/image.tar --name $name in " 2
+check "load pushes each image to the registry" calls podman \
+  "^push --tls-verify=false $one localhost:41234/dra-voip/one:1.0-2-gabc\$" 1
+check "load asks the registry for each manifest by its tag" calls curl \
+  " http://127.0.0.1:41234/v2/dra-voip/two/manifests/v2\$" 1
+check "load accepts OCI and docker manifests" calls curl \
+  "Accept: application/vnd.oci.image.index.v1+json,.*,application/vnd.docker.distribution.manifest.v2+json " 2
+check "load prints each image by the registry's digest" \
+  test "$(<"$tmp/stdout")" == $'localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc\nlocalhost:41234/dra-voip/two@sha256:d-v2'
+check "load has every node pull each image" calls podman \
+  "^exec .* crictl pull localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc\$" 3
+check "load runs no kind load" calls kind '^load' 0
 check "load runs no docker" test ! -e "$tmp/log/docker"
-archive=$(sed -n 's/^load image-archive \([^ ]*\) .*/\1/p' "$tmp/log/kind" 2>/dev/null | head -1) || true
-check "load removes the archives" test -n "$archive" -a ! -e "${archive%/*}"
-check "load prints each image's digest in the nodes" \
-  test "$(<"$tmp/stdout")" == $'one@sha256:d-one\ntwo@sha256:d-two'
-check "load reads the digest in every node" calls podman "^exec .* crictl inspecti -o json one$" 3
-FAKE_FAIL=digest run load "$name" one
-check "nodes with other digests fail load" test "$rc" -ne 0
-check "nodes with other digests are reported" has "$name-control-plane has one@sha256:d-one for one, not one@sha256:other"
-FAKE_FAIL=nodigest run load "$name" one
-check "a node without the digest fails load" has "has no digest for one"
-run load "$name" bad two
-check "failed save fails" test "$rc" -ne 0
-check "failed save loads nothing" test ! -e "$tmp/log/loaded"
+FAKE_FAIL=pull run load "$name" "$one"
+check "a node that cannot pull fails load" test "$rc" -ne 0
+check "a node that cannot pull is reported" has "$name-worker2 cannot pull localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc"
+for FAKE_FAIL in nodigest noheader; do
+  run load "$name" "$one"
+  check "a registry with $FAKE_FAIL fails load" has "the registry has no digest for $one"
+done
+FAKE_FAIL=''
+for img in localhost/dra-voip/one docker.io/library/one:1 localhost/one@sha256:d; do
+  run load "$name" "$img"
+  check "$img fails load" has "$img is not named localhost/REPO:TAG"
+  check "$img is not pushed" calls podman '^push' 0
+done
+run load "$name" localhost/x:bad "$two"
+check "failed push fails" test "$rc" -ne 0
+check "failed push pushes no later image" calls podman '^push' 1
 
 export CONTAINER_RUNTIME=docker
 fresh
@@ -387,9 +402,10 @@ check "create with docker uses kind's docker provider" grep -qF "with docker $na
 check "create with docker records docker's version" json '[.docker, .podman] | join(" ")' "5.4.2 "
 check "create with docker records no digest" json .nodeImage.usedDigest null
 check "create with docker runs no podman" test ! -e "$tmp/log/podman"
-run load "$name" one
-check "load with docker loads the image itself" loaded "image one"
-check "load with docker prints the digest" test "$(<"$tmp/stdout")" == one@sha256:d-one
+run load "$name" "$one"
+check "load with docker tags, pushes and untags the image" calls docker \
+  "^\\(tag $one \\|push \\|image rm \\)localhost:41234/dra-voip/one:1.0-2-gabc\$" 3
+check "load with docker prints the digest" test "$(<"$tmp/stdout")" == localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc
 cluster
 run delete "$name" "$tmp/out"
 check "delete with docker succeeds" test "$rc" -eq 0
