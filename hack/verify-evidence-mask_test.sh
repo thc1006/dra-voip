@@ -94,6 +94,13 @@ scan "public in sdp with crlf" 1 ua-b/pjsua.log 'c=IN IP4 9.9.9.9\r'
 scan "test net" 0 kamailio.log 'c=IN IP4 192.0.2.1'
 scan "zero address" 0 kamailio.log 'bind=0.0.0.0:5060'
 scan "loopback" 0 kamailio.log 'listen=127.0.0.1:5060'
+# The edges of each range that passes.
+scan "private edges" 0 peers.txt 'p=10.0.0.0,10.255.255.255,172.16.0.0,172.31.255.255,192.168.0.0,192.168.255.255,127.255.255.255'
+scan "test net edges" 0 peers.txt 'p=192.0.2.0,192.0.2.255'
+for a in 9.255.255.255 11.0.0.0 172.15.255.255 172.32.0.0 192.167.255.255 192.169.0.0 192.0.1.255 192.0.3.0 126.255.255.255 128.0.0.0; do
+  scan "just outside at $a" 1 peers.txt "p=$a"
+done
+scan "home outside /home" 1 g0run.log 'cwd /var/lib/lab/dra-voip' HOME=/var/lib/lab
 scan "other test nets" 0 peers.txt 'p=198.51.100.0,198.51.100.255,203.0.113.0,203.0.113.255'
 scan "link local and this network" 0 peers.txt 'p=169.254.0.0,169.254.255.255,0.1.2.3'
 scan "multicast and masks" 0 peers.txt 'p=224.0.0.251,239.255.255.250,255.255.255.0,255.255.255.255'
