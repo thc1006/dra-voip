@@ -116,3 +116,19 @@ func TestSyncChecksBase(t *testing.T) {
 		t.Errorf("%d versions, %v", len(a.history), err)
 	}
 }
+
+func TestRelaxSyncsTighteningFirst(t *testing.T) {
+	r, l, a := withAPI()
+	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
+		t.Fatal(err)
+	}
+	var gens []int64
+	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+		gens = append(gens, eo.Status.Generation)
+		return nil
+	}
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "c"}, grantFiles)
+	if err != nil || in.TargetGen != 7 || len(gens) != 3 || gens[0] != 6 || gens[1] != 6 || gens[2] != 7 {
+		t.Errorf("intent %+v, writes at generations %v: %v", in, gens, err)
+	}
+}

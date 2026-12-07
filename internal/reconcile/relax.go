@@ -93,6 +93,9 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files
 		return Intent{}, fmt.Errorf("%w: the external lock is busy", ErrRetry)
 	}
 	defer r.unlock()
+	if err := r.sync(rctx); err != nil {
+		return Intent{}, err
+	}
 	in, base, err := r.toBase(rctx, kind, body, files)
 	if err == nil && rctx.Err() != nil {
 		err = fmt.Errorf("%w: R passed before the CAS", ErrRetry)
