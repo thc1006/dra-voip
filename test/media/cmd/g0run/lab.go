@@ -1,0 +1,162 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"syscall"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+
+lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
+state directory DIR and writes its gates and verdict under DIR/lab. It
+is a smoke check with the lab's gates, not a design 8.1 verdict. It takes the
+lab lock, or with -lock-fd the one its parent holds on fd N. Exit
+status: 0 when the verdict holds, 1 when the run or any part failed, 2
+for a usage error.`
+
+// vmUser is the login on the lab VMs.
+const vmUser = "dravoip"
+
+var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
+
+// runLab and newRunID are seams for tests.
+var (
+	runLab   = g0b.RunM01
+	newRunID = g0a.NewRunID
+	labDeps  = defaultDeps
+)
+
+type labArgs struct {
+	state, out, runID string
+	lockFD            int
+	call              g0a.Call
+}
+
+func parseLab(args []string) (labArgs, error) {
+	a := labArgs{call: g0a.Call{Caller: "ua-a", Callee: "ua-b"}, lockFD: -1}
+	if len(args) == 0 || args[0] != "m01" {
+		return a, errors.New("no m01")
+	}
+	f := flag.NewFlagSet("lab m01", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	f.StringVar(&a.state, "state", "", "")
+	f.StringVar(&a.out, "out", "", "")
+	f.StringVar(&a.runID, "run-id", "", "")
+	f.IntVar(&a.lockFD, "lock-fd", -1, "")
+	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
+	if err := f.Parse(args[1:]); err != nil {
+		return a, err
+	}
+	switch {
+	case a.state == "" || a.out == "":
+		return a, errors.New("lab m01 needs -state and -out")
+	case f.NArg() > 0:
+		return a, fmt.Errorf("unexpected %q", f.Args())
+	case a.runID != "" && !runIDForm.MatchString(a.runID):
+		return a, fmt.Errorf("run ID %q is not of the form 20060102T150405Z-abcd", a.runID)
+	}
+	_, err := g0a.CallerArgs(topology.G0b(), a.call)
+	return a, err
+}
+
+// defaultDeps are the lab of the current build in stateDir: its record,
+// when there is one, and its ssh key. Without a current build the record
+// stays empty, and the lab-build gate holds the run back.
+func defaultDeps(stateDir string) g0b.Deps {
+	t0 := time.Now()
+	d := g0b.Deps{Exec: lab.LocalExec(), Start: lab.LocalStarter(), Lab: lab.G0b(), Topology: topology.G0b(),
+		StateDir: stateDir, Now: time.Now, Mono: func() time.Duration { return time.Since(t0) },
+		Sleep: func(ctx context.Context, dt time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(dt):
+				return nil
+			}
+		}}
+	if s, err := labctl.LoadState(stateDir); err == nil && s.Current != nil {
+		dir := filepath.Join(stateDir, "builds", s.Current.StateFile.BuildID)
+		if b, err := os.ReadFile(filepath.Join(dir, "build.json")); err == nil && json.Unmarshal(b, &d.Build) == nil {
+			d.SSH = lab.SSH{User: vmUser, Key: filepath.Join(dir, "ssh", "id_ed25519"), KnownHosts: filepath.Join(dir, "ssh", "known_hosts")}
+		}
+	}
+	return d
+}
+
+func labMain(args []string, stdout, stderr io.Writer) int {
+	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
+	a, err := parseLab(args)
+	if err != nil {
+		warn(fmt.Errorf("%w\n%s", err, labUsage))
+		return 2
+	}
+	syscall.Umask(0o077)
+	var lock *os.File
+	if a.lockFD >= 0 {
+		lock, err = labctl.InheritedLock(a.lockFD)
+	} else {
+		lock, err = labctl.Lock("g0run lab m01", a.state)
+	}
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	defer func() { _ = lock.Close() }() // never unlocked: an inherited lock is the parent's too
+	if a.runID == "" {
+		a.runID = newRunID()
+	}
+	dir, err := filepath.Abs(a.out)
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	d := labDeps(a.state)
+	sets, err := g0b.MachineSets(d.Lab, d.Topology, a.call)
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets}, a.call)
+	if err != nil {
+		warn(fmt.Errorf("lab m01: %w", err))
+		return 1
+	}
+	if !s.Verdict.OK {
+		return 1
+	}
+	return 0
+}
