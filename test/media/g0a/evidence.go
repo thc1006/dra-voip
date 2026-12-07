@@ -86,6 +86,13 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if c := captureRecord(in); c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
+	if udps, _, err := capture.ReadUDP(filepath.Join(in.Dir, "capture/bridge.pcap")); err == nil {
+		if callID, legs, ok := sipCall(udps, in.Topology, in.Call); ok {
+			if r.Directions, err = directionLoss(udps, legs, callID, in.Call); err != nil {
+				return r, err
+			}
+		}
+	}
 	// Only a capture measured whole: a request it lacks would go uncounted.
 	if m, err := MeasureNGSizes(in.Dir, in.Topology); err == nil {
 		r.Events.NGCommands = m.NGCommands
