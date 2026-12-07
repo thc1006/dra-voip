@@ -85,6 +85,52 @@ rc=0
 LAB_HOST='' "$dir/lab.sh" run check 2>/dev/null || rc=$?
 [[ $rc == 2 ]] || fail "no LAB_HOST: exit $rc"
 
+# push: a fake make in a SHA-256 repository of its own, a fake scp that
+# copies into the remote directory and fails at SCP_FAIL.
+repo=$tmp/repo
+git init -q --object-format=sha256 "$repo"
+cat >"$tmp/bin/fakemake" <<'FAKE'
+#!/bin/sh
+mkdir -p _output/lab/bin
+for f in labctl g0run probe resp; do printf '%s\n' "$f $(date +%N)" >"_output/lab/bin/$f"; chmod +x "_output/lab/bin/$f"; done
+FAKE
+cat >"$tmp/bin/scp" <<'FAKE'
+#!/bin/sh
+for a; do src=$dst; dst=$a; done
+case $src in *"${SCP_FAIL:-none}") exit 1 ;; esac
+cp "$src" "$REMOTE/${dst#*:}"
+FAKE
+chmod +x "$tmp/bin/fakemake" "$tmp/bin/scp"
+echo _output/ >"$repo/.gitignore"
+git -C "$repo" add .gitignore
+git -C "$repo" -c user.name=t -c user.email=t@example.org commit -q -m one
+head=$(git -C "$repo" rev-parse HEAD)
+export LAB_ROOT=$repo MAKE=fakemake
+rc=0
+"$dir/lab.sh" push 2>"$tmp/err" || rc=$?
+[[ $rc == 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$head" ]] || fail "push: exit $rc, $(<"$tmp/err")"
+got=$(cd "$REMOTE/dra-voip-lab/bin/$head" && ls)
+[[ $got == $'g0run\nlabctl\nprobe\nresp' ]] || fail "pushed $got"
+cmp -s "$repo/_output/lab/bin/g0run" "$REMOTE/dra-voip-lab/bin/$head/g0run" || fail "g0run differs"
+touch "$repo/new"
+rc=0
+"$dir/lab.sh" push 2>/dev/null || rc=$?
+[[ $rc == 1 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$head" ]] || fail "a dirty tree: exit $rc"
+rc=0
+LAB_ALLOW_DIRTY=1 SCP_FAIL=probe "$dir/lab.sh" push 2>/dev/null || rc=$?
+[[ $rc != 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$head" ]] || fail "a failed copy moved current: exit $rc"
+LAB_ALLOW_DIRTY=1 "$dir/lab.sh" push 2>/dev/null || fail "LAB_ALLOW_DIRTY=1"
+first=$(readlink "$REMOTE/dra-voip-lab/bin/current")
+[[ $first == "$head"-dirty.* ]] || fail "dirty push is $first, not $head-dirty.*"
+cp -R "$repo/_output/lab/bin" "$tmp/first"
+# A second dirty push that fails leaves current's files as the first made them.
+rc=0
+LAB_ALLOW_DIRTY=1 SCP_FAIL=probe "$dir/lab.sh" push 2>/dev/null || rc=$?
+[[ $rc != 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$first" ]] || fail "a failed second dirty push: exit $rc"
+for f in labctl g0run probe resp; do
+  cmp -s "$tmp/first/$f" "$REMOTE/dra-voip-lab/bin/current/$f" || fail "a failed second dirty push changed $f"
+done
+
 if ((fails)); then
   exit 1
 fi
