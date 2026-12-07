@@ -20,9 +20,9 @@ limitations under the License.
  * Every 5 ms of CLOCK_MONOTONIC, stats WAV and writes "START END SIZE" to
  * OUT: the CLOCK_REALTIME ns before and after the stat and the size in
  * bytes, -1 while WAV does not exist. A late read does not shift or add
- * reads. Runs until SIGTERM or SIGINT, then exits 0 after the line in
- * progress. Exits 1 when OUT cannot be written or stat fails otherwise,
- * and 2 on a usage error.
+ * reads. Runs until SIGTERM or SIGINT, then finishes the line in progress,
+ * reads once more and exits 0. Exits 1 when OUT cannot be written or stat
+ * fails otherwise, and 2 on a usage error.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -69,12 +69,30 @@ static int before(const struct timespec *a, const struct timespec *b)
            (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
 }
 
+/* Stats wav and writes one line to out; returns -1 when stat fails. */
+static int poll_once(const char *wav, FILE *out)
+{
+    struct stat st;
+    int64_t start, end, size;
+
+    start = ns(CLOCK_REALTIME);
+    if (stat(wav, &st) == 0) {
+        size = st.st_size;
+    } else if (errno == ENOENT) {
+        size = -1;
+    } else {
+        fprintf(stderr, "wavpoll: %s: %s\n", wav, strerror(errno));
+        return -1;
+    }
+    end = ns(CLOCK_REALTIME);
+    fprintf(out, "%" PRId64 " %" PRId64 " %" PRId64 "\n", start, end, size);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct sigaction sa;
     struct timespec next, now;
-    struct stat st;
-    int64_t start, end, size;
     FILE *out;
     int err;
 
@@ -99,17 +117,8 @@ int main(int argc, char **argv)
 
     clock_gettime(CLOCK_MONOTONIC, &next);
     while (!stop) {
-        start = ns(CLOCK_REALTIME);
-        if (stat(argv[1], &st) == 0) {
-            size = st.st_size;
-        } else if (errno == ENOENT) {
-            size = -1;
-        } else {
-            fprintf(stderr, "wavpoll: %s: %s\n", argv[1], strerror(errno));
+        if (poll_once(argv[1], out) != 0)
             return 1;
-        }
-        end = ns(CLOCK_REALTIME);
-        fprintf(out, "%" PRId64 " %" PRId64 " %" PRId64 "\n", start, end, size);
 
         /* Skip the ticks already missed instead of reading them late. */
         add_period(&next);
@@ -120,6 +129,10 @@ int main(int argc, char **argv)
                                         NULL) == EINTR)
             ;
     }
+
+    /* The signal can come between ticks, after the file last grew. */
+    if (poll_once(argv[1], out) != 0)
+        return 1;
 
     /* A failed buffered write sets the error flag but may not fail fclose. */
     err = ferror(out);

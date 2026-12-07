@@ -203,6 +203,10 @@ grep -qF '>>> ' "$work/quit/stdout.log" || fail "$ctr: no menu prompt in copied 
 grep -qF 'PJSUA destroyed' "$work/quit/pjsua.log" || fail "$ctr: pjsua.log does not show a clean shutdown"
 # No call: 0 until the close writes the header.
 polled quit 100 -1 0 44
+# wavpoll reads once more after SIGTERM, so the record ends at the closed
+# header even when no tick came after the close.
+got=$(tail -n 1 "$work/quit/wavpoll.txt" | cut -d ' ' -f 3)
+[[ $got == 44 ]] || fail "$ctr: last wavpoll.txt size $got, want 44"
 [[ ! -e $work/quit/wavpoll-status ]] || fail "$ctr: wavpoll-status $(<"$work/quit/wavpoll-status") after a clean stop"
 done_case quit
 

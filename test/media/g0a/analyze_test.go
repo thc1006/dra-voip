@@ -71,6 +71,7 @@ func goodRunDir(t *testing.T, reply func(p *pcapFile)) string {
 		if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tone.Sine(f, ToneAmplitude, 0, 8000, 3*8000)); err != nil {
 			t.Fatal(err)
 		}
+		writePoll(t, out)
 	}
 	return dir
 }
@@ -91,7 +92,7 @@ func plainReply(p *pcapFile) {
 func analyze(dir string) []Check { return Analyze(dir, topology.G0a(), m01) }
 
 // analyzeChecks is the number of checks Analyze makes.
-const analyzeChecks = 37
+const analyzeChecks = 39
 
 // wantOnly fails unless exactly the named checks failed.
 func wantOnly(t *testing.T, f map[string]error, names ...string) {
@@ -294,6 +295,7 @@ func TestAnalyzeToneByUA(t *testing.T) {
 		if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tone.Sine(f, ToneAmplitude, 0, 8000, 3*8000)); err != nil {
 			t.Fatal(err)
 		}
+		writePoll(t, out)
 	}
 	call := Call{"ua-c", "ua-d", 20 * time.Second}
 	checks := Analyze(dir, topology.G0a(), call)

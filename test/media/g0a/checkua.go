@@ -17,12 +17,14 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
@@ -64,7 +66,38 @@ func CheckUA(dir string) []Check {
 	} else {
 		checks = append(checks, Check{Name: "call confirmed", Err: quitErr}, Check{Name: "pjsua destroyed", Err: quitErr})
 	}
-	return append(checks, checkRecording(filepath.Join(dir, "rec.wav")))
+	return append(checks, checkRecording(filepath.Join(dir, "rec.wav")), checkPoll(dir))
+}
+
+// checkPoll requires wavpoll's last read to match the size of rec.wav: the
+// wrapper stops wavpoll only after pjsua has exited.
+func checkPoll(dir string) Check {
+	c := Check{Name: "last poll"}
+	b, err := os.ReadFile(filepath.Join(dir, "wavpoll.txt"))
+	if err != nil {
+		c.Err = err
+		return c
+	}
+	reads, err := anchors.ParsePoll(bytes.NewReader(b))
+	if err != nil {
+		c.Err = fmt.Errorf("wavpoll.txt: %w", err)
+		return c
+	}
+	if len(reads) == 0 {
+		c.Err = errors.New("wavpoll.txt has no reads")
+		return c
+	}
+	info, err := os.Stat(filepath.Join(dir, "rec.wav"))
+	if err != nil {
+		c.Err = err
+		return c
+	}
+	last := reads[len(reads)-1].Size
+	if last != info.Size() {
+		c.Err = fmt.Errorf("last read %d bytes, rec.wav has %d", last, info.Size())
+	}
+	c.Detail = fmt.Sprintf("%d reads, last %d bytes", len(reads), last)
+	return c
 }
 
 func checkRecording(path string) Check {
