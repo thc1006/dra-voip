@@ -21,7 +21,12 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+
+	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -30,6 +35,86 @@ import (
 
 // errAbandoned stops a grant's commit when its intent was abandoned.
 var errAbandoned = errors.New("grant intent abandoned")
+
+// PrepareResourceClaims prepares each claim on its own: a claim that
+// fails has the error in its result.
+func (n *Node) PrepareResourceClaims(ctx context.Context, claims []*resourceapi.ResourceClaim) (map[types.UID]kubeletplugin.PrepareResult, error) {
+	uids := make([]types.UID, len(claims))
+	for i, c := range claims {
+		uids[i] = c.UID
+	}
+	_ = n.Events.Record("prepare", map[string]any{"claims": uids})
+	out := make(map[types.UID]kubeletplugin.PrepareResult, len(claims))
+	for _, c := range claims {
+		dev, err := n.prepare(ctx, c)
+		result := map[string]any{"claim": c.UID}
+		if err != nil {
+			result["error"], result["retry"] = err.Error(), errors.Is(err, reconcile.ErrRetry)
+			out[c.UID] = kubeletplugin.PrepareResult{Err: err}
+		} else {
+			result["cdiID"] = dev.CDIDeviceIDs[0]
+			out[c.UID] = kubeletplugin.PrepareResult{Devices: []kubeletplugin.Device{dev}}
+		}
+		_ = n.Events.Record("prepare-result", result)
+	}
+	return out, nil
+}
+
+func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubeletplugin.Device, error) {
+	uid := string(c.UID)
+	if c.Status.Allocation == nil || len(c.Status.Allocation.Devices.Results) != 1 {
+		return kubeletplugin.Device{}, fmt.Errorf("claim %s: not one allocated device", uid)
+	}
+	r := c.Status.Allocation.Devices.Results[0]
+	done, err := n.replay(ctx, uid, r.Device)
+	if err != nil {
+		return kubeletplugin.Device{}, err
+	}
+	if !done {
+		return kubeletplugin.Device{}, fmt.Errorf("%w: claim %s holds no block", reconcile.ErrRetry, uid)
+	}
+	return kubeletplugin.Device{Requests: []string{r.Request}, PoolName: r.Pool, DeviceName: r.Device,
+		CDIDeviceIDs: []string{files.CDIID(uid)}}, nil
+}
+
+// replay is item 1 of Prepare (design L238): a claim with a grant intent
+// open on block has it settled. It reports whether the claim holds block.
+func (n *Node) replay(ctx context.Context, uid, block string) (bool, error) {
+	var open *reconcile.Intent
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		all, err := tx.Intents()
+		if i := slices.IndexFunc(all, func(in reconcile.Intent) bool {
+			return in.Kind == reconcile.Grant && !in.Abandoned && in.Body.ClaimUID == uid && in.Body.Block == block
+		}); i >= 0 {
+			open = &all[i]
+		}
+		return err
+	})
+	if err != nil || open == nil {
+		return false, err
+	}
+	if done, err := n.settle(ctx, *open); err != nil || done {
+		return done, err
+	}
+	return n.replay(ctx, uid, block)
+}
+
+// settle finishes a claim's open grant intent: one whose CAS took effect
+// gets its files and commits, and one whose CAS never went out is
+// abandoned. It reports whether the grant committed.
+func (n *Node) settle(ctx context.Context, in reconcile.Intent) (bool, error) {
+	var err error
+	switch in.State {
+	case reconcile.Written:
+		// The Prepare that wrote it ended before its CAS.
+		return false, n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
+	case reconcile.Sent:
+		if in, err = n.Reconcile.RetryCAS(ctx, in.TxnID); err != nil {
+			return false, err
+		}
+	}
+	return n.fillGrant(ctx, in)
+}
 
 // fillGrant writes the files of grant intent in, whose CAS took effect,
 // and commits it. It reports false when the intent was abandoned first.

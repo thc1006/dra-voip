@@ -20,9 +20,16 @@ package node
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -32,7 +39,35 @@ import (
 
 const testPod = "5d0e8a1c-2b3f-4c6d-9e7f-8a9b0c1d2e3f"
 
+// testClaim is claim uid with testBlock allocated.
+func testClaim(uid string) *resourceapi.ResourceClaim {
+	c := &resourceapi.ResourceClaim{}
+	c.UID = types.UID(uid)
+	c.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+		Results: []resourceapi.DeviceRequestAllocationResult{{Request: "endpoint", Driver: "dra.voip", Pool: "worker-a", Device: testBlock}},
+	}}
+	return c
+}
+
+// prepare prepares testUID's claim and returns its CDI device IDs.
+func (tn *testNode) prepare(t *testing.T) ([]string, error) {
+	t.Helper()
+	res, err := tn.PrepareResourceClaims(context.Background(), []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := res[types.UID(testUID)]
+	if r.Err != nil {
+		return nil, r.Err
+	}
+	if len(r.Devices) != 1 || r.Devices[0].DeviceName != testBlock || r.Devices[0].PoolName != "worker-a" {
+		t.Fatalf("devices %+v", r.Devices)
+	}
+	return r.Devices[0].CDIDeviceIDs, nil
+}
+
 // openGrant writes a grant intent of testUID on testBlock that got to st.
+// A Sent one has an attempt, which the API shows.
 func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.Intent {
 	t.Helper()
 	in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.Grant, TargetGen: 1,
@@ -43,6 +78,16 @@ func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.
 		}
 		if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil {
 			return err
+		}
+		if st == reconcile.Sent {
+			w, err := tx.NextWriteID()
+			if err != nil {
+				return err
+			}
+			if err := tx.AddAttempt(in.TxnID, w); err != nil {
+				return err
+			}
+			tn.api.eo.Status.TxnID, tn.api.eo.Status.WriteID = in.TxnID.String(), w.String()
 		}
 		in.State = st
 		return tx.ChangeIntent(in)
@@ -109,5 +154,47 @@ func TestCommitGrantAbandoned(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" || tn.log.Len() != 0 {
 		t.Errorf("block %+v, events %q", b, tn.log.String())
+	}
+}
+
+// The CAS of a grant took effect, or is found to have: the files are
+// written and the grant commits (design L238).
+func TestPrepareSameUIDOpenIntent(t *testing.T) {
+	for _, st := range []reconcile.IntentState{reconcile.Confirmed, reconcile.Sent} {
+		tn := newTestNode(t)
+		tn.openGrant(t, st)
+		name := fmt.Sprintf("intent state %d", st)
+		if ids, err := tn.prepare(t); err != nil || !slices.Equal(ids, []string{files.CDIID(testUID)}) {
+			t.Fatalf("%s: CDI IDs %v, %v", name, ids, err)
+		}
+		tn.checkGranted(t, name)
+	}
+}
+
+// A grant intent whose CAS never went out is abandoned; with no grant
+// path yet, the claim is asked to come again.
+func TestPrepareAbandonsUnsentIntent(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Written)
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("Prepare = %v, want ErrRetry", err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if abandoned, err := tx.Abandoned(testRecord, in.TxnID); err != nil || !abandoned {
+			t.Errorf("intent abandoned %v, %v", abandoned, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
+		t.Errorf("block %+v", b)
+	}
+	if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("files on disk: %v", err)
+	}
+	if !strings.Contains(tn.log.String(), `"kind":"prepare-result","data":{"claim":"`+testUID+`","error":`) {
+		t.Errorf("events %q", tn.log.String())
 	}
 }
