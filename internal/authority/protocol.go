@@ -18,6 +18,7 @@ limitations under the License.
 package authority
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -126,13 +127,14 @@ func decode(b []byte, v any) error {
 // is known, the returned Request has the op, for the reply.
 func DecodeRequest(b []byte) (Request, error) {
 	var r Request
-	if err := decode(b, &r); err != nil {
-		return Request{}, err
-	}
+	err := decode(b, &r)
 	if r.Op != OpAuthorizeStart && r.Op != OpConfirmStart && r.Op != OpRetireEpoch {
-		return Request{}, fmt.Errorf("unknown op %.40q", r.Op)
+		return Request{}, cmp.Or(err, fmt.Errorf("unknown op %.40q", r.Op))
 	}
 	op := Request{Op: r.Op}
+	if err != nil {
+		return op, err
+	}
 	if r.V != 1 {
 		return op, fmt.Errorf("unknown v %d", r.V)
 	}

@@ -120,6 +120,8 @@ func TestUnknownVersionOrOpBadRequest(t *testing.T) {
 	for _, c := range []struct{ in, op string }{
 		{`{"v":2,"op":"AuthorizeStart"}`, OpAuthorizeStart},
 		{`{"op":"ConfirmStart","epoch":"` + testEpoch + `"}`, OpConfirmStart},
+		{`{"v":1,"op":"ConfirmStart","epoch":"` + testEpoch + `","x":1}`, OpConfirmStart},
+		{`{"v":1,"op":"AuthorizeStart","op":"AuthorizeStart"}`, OpAuthorizeStart},
 		{`{"v":1,"op":"ReportDraining"}`, ""},
 		{`{"v":1}`, ""},
 		{`not json`, ""},
