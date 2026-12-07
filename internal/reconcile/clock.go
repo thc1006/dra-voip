@@ -26,10 +26,11 @@ const (
 )
 
 // Sample is CLOCK_REALTIME minus CLOCK_BOOTTIME in ns, with REALTIME read
-// between two BOOTTIME reads. Real is the REALTIME reading. Delta is
-// taken at the BOOTTIME midpoint and is off by at most HalfWidth.
+// between two BOOTTIME reads. Real is the REALTIME reading and Boot the
+// BOOTTIME midpoint. Delta is taken at Boot and is off by at most
+// HalfWidth.
 type Sample struct {
-	Real, Delta, HalfWidth int64
+	Real, Boot, Delta, HalfWidth int64
 }
 
 // ClockCheck returns the first of up to five brackets no wider than
@@ -44,7 +45,7 @@ func clockCheck(read func() (boot1, real, boot2 int64), maxWidth time.Duration) 
 	for range clockReads {
 		b1, r, b2 := read()
 		if w := b2 - b1; w >= 0 && w <= maxWidth.Nanoseconds() {
-			return Sample{Real: r, Delta: r - (b1 + w/2), HalfWidth: (w + 1) / 2}, dropped, true
+			return Sample{Real: r, Boot: b1 + w/2, Delta: r - (b1 + w/2), HalfWidth: (w + 1) / 2}, dropped, true
 		}
 		dropped++
 	}
@@ -54,18 +55,36 @@ func clockCheck(read func() (boot1, real, boot2 int64), maxWidth time.Duration) 
 // Stepped reports whether the delta changed by more than threshold even
 // when each sample is off by its half-width toward the other.
 func Stepped(prev, cur Sample, threshold time.Duration) bool {
-	d := cur.Delta - prev.Delta
-	if d < 0 {
-		d = -d
+	return abs(cur.Delta-prev.Delta)-(prev.HalfWidth+cur.HalfWidth) > threshold.Nanoseconds()
+}
+
+// LeapSecond reports whether the change from prev to cur may be a leap second:
+// it may be one second either way, and a UTC midnight lies between the
+// two samples. An inserted second sets REALTIME back from 00:00:00 to
+// 23:59:59, so a sample in the repeated second still reads the old day;
+// the midnight is then found from prev.Real plus the BOOTTIME elapsed.
+func LeapSecond(prev, cur Sample) bool {
+	const sec, day = int64(time.Second), 24 * int64(time.Hour)
+	d, hw := cur.Delta-prev.Delta, prev.HalfWidth+cur.HalfWidth
+	if abs(d-sec) > hw && abs(d+sec) > hw {
+		return false
 	}
-	return d-(prev.HalfWidth+cur.HalfWidth) > threshold.Nanoseconds()
+	end := max(cur.Real, prev.Real+cur.Boot-prev.Boot)
+	next := (prev.Real/day + 1) * day
+	return next <= end
+}
+
+func abs(x int64) int64 {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
 // ClockCounts counts apart the brackets dropped as too wide or backwards,
-// the rounds left without a sample, and the steps. Steps still include
-// leap seconds, which are to be counted apart.
+// the rounds left without a sample, the steps, and the leap seconds.
 type ClockCounts struct {
-	Wide, Missing, Steps uint64
+	Wide, Missing, Steps, Leaps uint64
 }
 
 // Read is ClockCheck, counted.
@@ -78,11 +97,15 @@ func (c *ClockCounts) Read(read func() (boot1, real, boot2 int64), maxWidth time
 	return s, ok
 }
 
-// Stepped is Stepped, counted.
+// Stepped is Stepped, counting a leap second apart from other steps.
 func (c *ClockCounts) Stepped(prev, cur Sample, threshold time.Duration) bool {
 	if !Stepped(prev, cur, threshold) {
 		return false
 	}
-	c.Steps++
+	if LeapSecond(prev, cur) {
+		c.Leaps++
+	} else {
+		c.Steps++
+	}
 	return true
 }
