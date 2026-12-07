@@ -76,7 +76,10 @@ func parseFlags(name string, args []string) (flags, error) {
 	case f.uri != SystemURI:
 		return f, fmt.Errorf("-uri %q: only %s", f.uri, SystemURI)
 	}
-	return f, nil
+	// The ssh key under it must be an absolute path.
+	var err error
+	f.state, err = filepath.Abs(f.state)
+	return f, err
 }
 
 // stateDir makes the state directory 0700 if it is missing and refuses

@@ -91,3 +91,18 @@ func TestMainRevert(t *testing.T) {
 		t.Errorf("needs-revert %+v, %v", n, err)
 	}
 }
+
+func TestMainRelativeState(t *testing.T) {
+	tempHome(t)
+	t.Chdir(t.TempDir())
+	var state string
+	old := newEnv
+	newEnv = func(f flags, log io.Writer) Env {
+		state = f.state
+		return old(f, log)
+	}
+	t.Cleanup(func() { newEnv = old })
+	if code, _, stderr := mainRun("revert", "-state", "state"); code != 1 || !strings.Contains(stderr, "no current lab build") || !filepath.IsAbs(state) {
+		t.Errorf("exit %d, %s; state directory %q, want an absolute path", code, stderr, state)
+	}
+}
