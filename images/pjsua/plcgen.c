@@ -1,0 +1,243 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+/*
+ * Usage: plcgen IN.wav OUT.wav LABELS.tsv SEED [OPS]
+ *
+ * Writes to OUT.wav the samples of IN.wav after the comma-separated
+ * operations in OPS, each applied to the result of the one before, and to
+ * LABELS.tsv the input sample each output sample comes from. Both WAV files
+ * are 8 kHz mono 16-bit PCM with the 44-byte header pjmedia writes. An
+ * operation is KIND:FRAME:COUNT, FRAME and COUNT decimals without sign or
+ * leading zero, in 80-sample frames, the 10 ms G.711 frame:
+ *
+ *   del  drops COUNT frames from FRAME on, as a jitter buffer discards them.
+ *
+ * LABELS.tsv has a comment line, a header line and rows OUT LEN SRC KIND:
+ * output samples OUT to OUT+LEN-1 are copies of input samples SRC to
+ * SRC+LEN-1 if KIND is copy; if it is none, SRC is - and they have no
+ * single source. plcgen fails rather than label a sample that differs from
+ * its source. The comment line names the sha256 of plcgen.c, the pjproject
+ * commit, SEED (an unsigned 64-bit decimal without leading zero) and OPS.
+ *
+ * Exits 2 on a usage error and 1 on any other error, such as operations
+ * that do not fit the samples or leave none.
+ */
+
+#include <pjlib.h>
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FRAME 80 /* 10 ms at 8 kHz */
+#define HEADER 44
+
+/* The pjproject commit plcgen is built from, the image's
+ * dra-voip.upstream.commit, and the sha256 of this file. */
+#if !defined(PLCGEN_PJ_COMMIT) || !defined(PLCGEN_SOURCE_SHA256)
+#error "build with -DPLCGEN_PJ_COMMIT=\"<commit>\" -DPLCGEN_SOURCE_SHA256=\"<sum>\""
+#endif
+
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "WAV samples are read and written in host byte order"
+#endif
+
+/* A track is samples, each with the input sample it comes from, or -1. */
+typedef struct {
+    pj_int16_t *s;
+    int32_t *src;
+    long n, cap;
+} track;
+
+static pj_int16_t *input;
+
+/* push appends n samples from s, or zeros if s is NULL, with sources from
+ * src, or -1 if src is NULL. */
+static void push(track *t, const pj_int16_t *s, const int32_t *src, long n)
+{
+    long i;
+
+    if (t->n + n > t->cap) {
+        t->cap = 2 * (t->n + n);
+        t->s = realloc(t->s, t->cap * sizeof *t->s);
+        t->src = realloc(t->src, t->cap * sizeof *t->src);
+        if (!t->s || !t->src) {
+            perror("plcgen");
+            exit(1);
+        }
+    }
+    for (i = 0; i < n; i++) {
+        t->s[t->n + i] = s ? s[i] : 0;
+        t->src[t->n + i] = src ? src[i] : -1;
+    }
+    t->n += n;
+}
+
+static void header(unsigned char *h, long samples)
+{
+    static const unsigned char fmt[] = {16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1f,
+                                        0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0};
+    uint32_t data = 2 * samples, riff = 36 + data;
+
+    memcpy(h, "RIFF", 4);
+    memcpy(h + 4, &riff, 4);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    memcpy(h + 16, fmt, sizeof fmt);
+    memcpy(h + 36, "data", 4);
+    memcpy(h + 40, &data, 4);
+}
+
+/* read_wav reads path into t, refusing any header but pjmedia's and a
+ * length that is not whole frames. */
+static int read_wav(const char *path, track *t)
+{
+    unsigned char h[HEADER], want[HEADER];
+    FILE *f = fopen(path, "rb");
+    long size, n, i;
+
+    if (!f || fseek(f, 0, SEEK_END) || (size = ftell(f)) < HEADER ||
+        fseek(f, 0, SEEK_SET) || fread(h, 1, HEADER, f) != HEADER)
+        return 1;
+    n = (size - HEADER) / 2;
+    header(want, n);
+    if (size % 2 || n == 0 || n % FRAME || n > INT32_MAX || memcmp(h, want, HEADER))
+        return 1;
+    input = malloc(n * sizeof *input);
+    if (!input || fread(input, 2, n, f) != (size_t)n)
+        return 1;
+    fclose(f);
+    for (i = 0; i < n; i++)
+        push(t, &input[i], &(int32_t){i}, 1);
+    return 0;
+}
+
+static int write_wav(const char *path, const track *t)
+{
+    unsigned char h[HEADER];
+    FILE *f = fopen(path, "wb");
+
+    header(h, t->n);
+    return !f || fwrite(h, 1, HEADER, f) != HEADER ||
+           fwrite(t->s, 2, t->n, f) != (size_t)t->n || fclose(f);
+}
+
+static int write_labels(const char *path, const track *t, const char *seed,
+                        const char *ops)
+{
+    FILE *f = fopen(path, "w");
+    long i, j;
+
+    if (!f)
+        return 1;
+    fprintf(f, "# plcgen %s pjproject %s %s seed %s ops %s\nout\tlen\tsrc\tkind\n",
+            PLCGEN_SOURCE_SHA256, pj_get_version(), PLCGEN_PJ_COMMIT, seed, ops);
+    for (i = 0; i < t->n; i = j) {
+        for (j = i + 1; j < t->n && (t->src[i] < 0 ? t->src[j] < 0
+                                     : t->src[j] == t->src[i] + (j - i)); j++)
+            ;
+        if (t->src[i] < 0)
+            fprintf(f, "%ld\t%ld\t-\tnone\n", i, j - i);
+        else
+            fprintf(f, "%ld\t%ld\t%ld\tcopy\n", i, j - i, (long)t->src[i]);
+    }
+    return fclose(f);
+}
+
+/* decimal parses s, a decimal of at most 9 digits without sign or
+ * leading zero, into v. */
+static int decimal(const char *s, long *v)
+{
+    size_t n = strlen(s);
+
+    if (n == 0 || n > 9 || strspn(s, "0123456789") != n || (s[0] == '0' && n > 1))
+        return 0;
+    *v = atol(s);
+    return 1;
+}
+
+/* apply applies op to in into out. It returns 2 if op is malformed and 1
+ * if it does not fit in. */
+static int apply(const char *op, const track *in, track *out)
+{
+    char k[8], fs[16], cs[16];
+    long f, c, frames = in->n / FRAME;
+    int end = 0;
+
+    if (sscanf(op, "%7[a-z]:%15[0-9]:%15[0-9]%n", k, fs, cs, &end) != 3 || op[end] ||
+        !decimal(fs, &f) || !decimal(cs, &c) || c < 1)
+        return 2;
+    if (!strcmp(k, "del")) {
+        if (f + c > frames)
+            return 1;
+        push(out, in->s, in->src, f * FRAME);
+        push(out, in->s + (f + c) * FRAME, in->src + (f + c) * FRAME,
+             in->n - (f + c) * FRAME);
+        return 0;
+    }
+    return 2;
+}
+
+int main(int argc, char **argv)
+{
+    char *ops, *op, *rest;
+    track cur = {0}, next;
+    long i;
+    int rc;
+
+    if (argc != 5 && argc != 6) {
+        fprintf(stderr, "usage: plcgen IN.wav OUT.wav LABELS.tsv SEED [OPS]\n");
+        return 2;
+    }
+    errno = 0;
+    if (!*argv[4] || strspn(argv[4], "0123456789") != strlen(argv[4]) ||
+        (argv[4][0] == '0' && argv[4][1]) || (strtoull(argv[4], NULL, 10) && errno)) {
+        fprintf(stderr, "plcgen: SEED %s is not an unsigned 64-bit decimal\n", argv[4]);
+        return 2;
+    }
+    if (read_wav(argv[1], &cur)) {
+        fprintf(stderr, "plcgen: %s is not whole 10 ms frames of 8 kHz mono "
+                "16-bit PCM with pjmedia's header\n", argv[1]);
+        return 1;
+    }
+    ops = argc == 6 ? argv[5] : "";
+    for (rest = *ops ? strdup(ops) : NULL; (op = strsep(&rest, ","));) {
+        next = (track){0};
+        if ((rc = apply(op, &cur, &next)) != 0 || next.n == 0) {
+            fprintf(stderr, "plcgen: operation %s %s\n", op,
+                    rc == 2 ? "is malformed" : rc ? "does not fit the samples"
+                                             : "leaves no samples");
+            return rc ? rc : 1;
+        }
+        free(cur.s);
+        free(cur.src);
+        cur = next;
+    }
+    for (i = 0; i < cur.n; i++)
+        if (cur.src[i] >= 0 && cur.s[i] != input[cur.src[i]]) {
+            fprintf(stderr, "plcgen: output sample %ld differs from its source %ld\n",
+                    i, (long)cur.src[i]);
+            return 1;
+        }
+    if (write_wav(argv[2], &cur) ||
+        write_labels(argv[3], &cur, argv[4], ops)) {
+        fprintf(stderr, "plcgen: cannot write %s or %s\n", argv[2], argv[3]);
+        return 1;
+    }
+    return 0;
+}
