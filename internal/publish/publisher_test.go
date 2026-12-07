@@ -35,9 +35,13 @@ type fakePlugin struct {
 	uid       types.UID
 	published []resourceslice.DriverResources
 	stopped   bool
+	err       error // returned by PublishResources
 }
 
 func (f *fakePlugin) PublishResources(_ context.Context, r resourceslice.DriverResources) error {
+	if f.err != nil {
+		return f.err
+	}
 	f.published = append(f.published, r)
 	return nil
 }
@@ -74,11 +78,12 @@ func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 
 func TestReadyzAfterFirstPublish(t *testing.T) {
 	fail := true
+	plugin := &fakePlugin{err: errors.New("no NodeName was set to publish resources")}
 	p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) {
 		if fail {
 			return nil, errors.New("kubelet not there")
 		}
-		return &fakePlugin{}, nil
+		return plugin, nil
 	})
 	if got := readyz(p); got != http.StatusServiceUnavailable {
 		t.Errorf("before publishing: %d", got)
@@ -88,6 +93,13 @@ func TestReadyzAfterFirstPublish(t *testing.T) {
 		t.Errorf("after a failed publish: %d", got)
 	}
 	fail = false
+	if err := p.Publish(t.Context(), "uid-1", nil); err == nil {
+		t.Fatal("PublishResources failed, Publish did not")
+	}
+	if got := readyz(p); got != http.StatusServiceUnavailable {
+		t.Errorf("after a failed PublishResources: /readyz %d, want 503", got)
+	}
+	plugin.err = nil
 	if err := p.Publish(t.Context(), "uid-1", nil); err != nil {
 		t.Fatal(err)
 	}
