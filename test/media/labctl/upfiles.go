@@ -64,6 +64,12 @@ func (u *upRun) baseImage(ctx context.Context) (string, error) {
 	return p, nil
 }
 
+// curl downloads url to out. A connection that stalls fails: below 1 KiB/s
+// for two minutes, or no connection in 30 seconds.
+func curl(out, url string) []string {
+	return []string{"curl", "-fL", "--retry", "3", "-sS", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "120", "-o", out, url}
+}
+
 // download fetches url to dst through a temporary file, which becomes dst
 // only if its SHA-512 is the pinned one.
 func (u *upRun) download(ctx context.Context, url, dst string) error {
@@ -71,7 +77,7 @@ func (u *upRun) download(ctx context.Context, url, dst string) error {
 		return err
 	}
 	tmp := dst + ".download"
-	if _, _, err := u.e.Exec(ctx, []string{"curl", "-fL", "--retry", "3", "-sS", "-o", tmp, url}, nil); err != nil {
+	if _, _, err := u.e.Exec(ctx, curl(tmp, url), nil); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("downloading %s: %w", url, err)
 	}

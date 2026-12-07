@@ -75,7 +75,7 @@ func TestClusterWaitsForCRI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := vmCmds(l, "cp"); tries != 3 || got[3] != "sudo timeout 900 kubeadm init --config /var/lib/dravoip/kubeadm/config/init.json" ||
+	if got := vmCmds(l, "cp"); tries != 3 || got[3] != "sudo timeout 900 kubeadm init --config /var/lib/dravoip/kubeadm/config/init.json" || kubeadmTimeout != "900" ||
 		!l.e.Now().Equal(testNow.Add(2*criRetry)) {
 		t.Errorf("%d tries, at %v, on cp %q", tries, l.e.Now(), got)
 	}
@@ -129,13 +129,13 @@ func TestClusterSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"cp": {"sudo crictl info", "sudo timeout 900 kubeadm init --config " + kubeadmDir + "/init.json", "sudo cat -- /etc/kubernetes/pki/ca.crt",
+		"cp": {"sudo crictl info", "sudo timeout " + kubeadmTimeout + " kubeadm init --config " + kubeadmDir + "/init.json", "sudo cat -- /etc/kubernetes/pki/ca.crt",
 			kubectl + "apply -f " + flannelDir + "/flannel.yml", kubectl + "get daemonset kube-flannel-ds -n kube-flannel -o json",
 			kubectl + `patch deployment coredns -n kube-system --type=json -p [{"op":"add","path":"/spec/template/spec/nodeSelector/node-role.kubernetes.io~1control-plane","value":""}]`,
 			kubectl + "create namespace dravoip-g0b", kubectl + "wait --for=condition=Ready node --all --timeout=600s",
 			kubectl + "rollout status deployment/coredns -n kube-system --timeout=300s", "sudo cat -- /etc/kubernetes/admin.conf",
 			"sudo kubeadm token delete " + tokenID(l), "rm -r -- " + kubeadmDir + " " + flannelDir},
-		"worker-a": {"sudo crictl info", "sudo timeout 900 kubeadm join --config " + kubeadmDir + "/join.json", "rm -r -- " + kubeadmDir},
+		"worker-a": {"sudo crictl info", "sudo timeout " + kubeadmTimeout + " kubeadm join --config " + kubeadmDir + "/join.json", "rm -r -- " + kubeadmDir},
 		"ua-1":     nil,
 	}
 	for vm, w := range want {

@@ -274,10 +274,11 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 		f := strings.Fields(a[2])
 		return write(f[2], "file "+f[1])
 	case "curl":
-		if a[7] == versions().FlannelManifestURL {
-			return write(a[6], testFlannel)
+		out := a[slices.Index(a, "-o")+1]
+		if a[len(a)-1] == versions().FlannelManifestURL {
+			return write(out, testFlannel)
 		}
-		return write(a[6], "base image")
+		return write(out, "base image")
 	case "ssh-keygen":
 		// The real one, as each build must get new keys without a prompt.
 		h.mu.Unlock()

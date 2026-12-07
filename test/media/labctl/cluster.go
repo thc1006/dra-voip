@@ -47,8 +47,11 @@ const (
 	// flannelDir is where the patched flannel manifest goes on cp.
 	flannelDir = "/var/lib/dravoip/kubeadm/flannel"
 	adminConf  = "/etc/kubernetes/admin.conf"
-	criWait    = 120 * time.Second
-	criRetry   = 2 * time.Second
+	// kubeadmTimeout bounds kubeadm init and join in the VM, in seconds,
+	// as in the 2026-12-07 bring-up, where each took under a minute.
+	kubeadmTimeout = "900"
+	criWait        = 120 * time.Second
+	criRetry       = 2 * time.Second
 )
 
 // cluster is a kubeadm bootstrap of the lab: e reaches the VMs, dir is
@@ -104,7 +107,7 @@ func (c *cluster) bootstrap(ctx context.Context) error {
 	if err := c.push(ctx, c.cp, "init.json", init); err != nil {
 		return err
 	}
-	if _, err := c.on(ctx, c.cp, "sudo", "timeout", "900", "kubeadm", "init", "--config", kubeadmDir+"/init.json"); err != nil {
+	if _, err := c.on(ctx, c.cp, "sudo", "timeout", kubeadmTimeout, "kubeadm", "init", "--config", kubeadmDir+"/init.json"); err != nil {
 		return err
 	}
 	ca, err := c.on(ctx, c.cp, "sudo", "cat", "--", "/etc/kubernetes/pki/ca.crt")
@@ -126,7 +129,7 @@ func (c *cluster) bootstrap(ctx context.Context) error {
 		if err := c.push(ctx, vm, "join.json", join); err != nil {
 			return err
 		}
-		if _, err := c.on(ctx, vm, "sudo", "timeout", "900", "kubeadm", "join", "--config", kubeadmDir+"/join.json"); err != nil {
+		if _, err := c.on(ctx, vm, "sudo", "timeout", kubeadmTimeout, "kubeadm", "join", "--config", kubeadmDir+"/join.json"); err != nil {
 			return err
 		}
 	}
@@ -234,7 +237,7 @@ func flannelManifest(ctx context.Context, e Env, v lab.Versions) ([]byte, error)
 			return nil, err
 		}
 		tmp := p + ".download"
-		_, _, err := e.Exec(ctx, []string{"curl", "-fL", "--retry", "3", "-sS", "-o", tmp, v.FlannelManifestURL}, nil)
+		_, _, err := e.Exec(ctx, curl(tmp, v.FlannelManifestURL), nil)
 		if err == nil {
 			err = checkSHA256(tmp, v.FlannelManifestSHA256)
 		}
