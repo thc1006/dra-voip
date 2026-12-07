@@ -1,0 +1,132 @@
+{{- $ns := include "dra-voip.namespace" . -}}
+# dra-voip-node. The admission policies limit its slice writes to its own
+# node's slices; it reads the CRD schemas through system:discovery.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-voip-node
+rules:
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceslices]
+    verbs: [list, watch, create, update, delete]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  # Events about Nodes go to namespace default.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships]
+    verbs: [get, list, watch]
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships/status, relayepochs/status]
+    verbs: [update]
+  - apiGroups: [dra.voip]
+    resources: [relayepochs]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [dra.voip]
+    resources: [blockquarantines]
+    verbs: [create, get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dra-voip-node
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dra-voip-node
+subjects:
+  - kind: ServiceAccount
+    name: dra-voip-node
+    namespace: {{ $ns }}
+---
+# Bound in each managed namespace only: the claims dra-voip-node prepares.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dra-voip-node-claims
+rules:
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaims]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: voip-controller
+rules:
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships, relayepochs]
+    verbs: [get, list, watch]
+  - apiGroups: [dra.voip]
+    resources: [endpointownerships/status]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: voip-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: voip-controller
+subjects:
+  - kind: ServiceAccount
+    name: voip-controller
+    namespace: {{ $ns }}
+---
+# Bound in each managed namespace only. The ledger is created by the chart:
+# create cannot be limited by resourceNames.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: voip-controller-relays
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch]
+  - apiGroups: [resource.k8s.io]
+    resources: [resourceclaimtemplates]
+    verbs: [create, get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [voip-relays-ledger]
+    verbs: [update]
+{{- range .Values.managedNamespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dra-voip-node-claims
+  namespace: {{ . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dra-voip-node-claims
+subjects:
+  - kind: ServiceAccount
+    name: dra-voip-node
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: voip-controller-relays
+  namespace: {{ . }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: voip-controller-relays
+subjects:
+  - kind: ServiceAccount
+    name: voip-controller
+    namespace: {{ $ns }}
+{{- end }}

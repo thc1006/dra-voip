@@ -128,8 +128,8 @@ func mustRender(t *testing.T, args ...string) []object {
 	return objs
 }
 
-// get decodes the one object of kind and name into out, rejecting unknown
-// fields, and returns its namespace.
+// get decodes the one object of kind and name into out and returns its
+// namespace.
 func get(t *testing.T, objs []object, kind, name string, out any) string {
 	t.Helper()
 	var found []object
@@ -141,10 +141,16 @@ func get(t *testing.T, objs []object, kind, name string, out any) string {
 	if len(found) != 1 {
 		t.Fatalf("%d of %s %s rendered, want 1", len(found), kind, name)
 	}
-	if err := yaml.UnmarshalStrict(found[0].raw, out); err != nil {
-		t.Fatalf("%s %s: %v", kind, name, err)
-	}
+	decode(t, found[0], out)
 	return found[0].namespace
+}
+
+// decode decodes o into out, rejecting unknown fields.
+func decode(t *testing.T, o object, out any) {
+	t.Helper()
+	if err := yaml.UnmarshalStrict(o.raw, out); err != nil {
+		t.Fatalf("%s %s/%s: %v", o.kind, o.namespace, o.name, err)
+	}
 }
 
 func TestServiceAccounts(t *testing.T) {
