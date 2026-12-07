@@ -531,7 +531,7 @@
       "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}}
     },
     "Clocks": {
-      "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource", "domainEvents"],
+      "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource", "domainEvents", "convergence"],
       "description": "Clock evidence. r and limitMs are copied from the oracle settings; set is the VMs whose readings the run maps to the host's timeline.",
       "properties": {
         "r": {"type": "number"},
@@ -541,8 +541,36 @@
         "probes": {"type": "array", "items": {"$ref": "#/$defs/Probes"}},
         "chronyd": {"type": "array", "items": {"$ref": "#/$defs/Chronyd"}},
         "domainEvents": {"anyOf": [{"$ref": "#/$defs/DomainEvents"}, {"type": "null"}], "description": "Null for a run that did not start."},
-        "tracking": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "description": "chronyc tracking files, for diagnosis only."}
+        "tracking": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "description": "chronyc tracking files, for diagnosis only."},
+        "convergence": {"anyOf": [{"$ref": "#/$defs/Convergence"}, {"type": "null"}], "description": "The wait for chrony before the probes; null for a run stopped before it."}
       }
+    },
+    "Convergence": {
+      "type": "object", "additionalProperties": false, "required": ["params"],
+      "properties": {"params": {"$ref": "#/$defs/ConvergeParams"}, "vms": {"type": "array", "items": {"$ref": "#/$defs/VMConvergence"}}}
+    },
+    "ConvergeParams": {
+      "type": "object", "additionalProperties": false, "required": ["refID", "leap", "maxSkewPpm", "maxSystemTimeS", "intervalS", "maxWaitS"],
+      "description": "Copied from the oracle settings.",
+      "properties": {
+        "refID": {"type": "string"}, "leap": {"type": "string"}, "maxSkewPpm": {"type": "number"},
+        "maxSystemTimeS": {"type": "number"}, "intervalS": {"type": "number"}, "maxWaitS": {"type": "number"}
+      }
+    },
+    "VMConvergence": {
+      "type": "object", "additionalProperties": false, "required": ["vm", "waitFrom", "waitTo", "samples", "last", "converged"],
+      "properties": {
+        "vm": {"$ref": "#/$defs/Name"},
+        "waitFrom": {"$ref": "#/$defs/Time"},
+        "waitTo": {"$ref": "#/$defs/Time"},
+        "samples": {"$ref": "#/$defs/ID"},
+        "last": {"$ref": "#/$defs/TrackingSample"},
+        "converged": {"type": "boolean"}
+      }
+    },
+    "TrackingSample": {
+      "type": "object", "additionalProperties": false, "required": ["refID", "leap", "skewPpm", "systemTimeS"],
+      "properties": {"refID": {"type": "string"}, "leap": {"type": "string"}, "skewPpm": {"type": "number"}, "systemTimeS": {"type": "number"}}
     },
     "Chronyd": {
       "type": "object", "additionalProperties": false,

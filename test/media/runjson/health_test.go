@@ -51,6 +51,9 @@ func toG0bSmoke(r *Run) {
 		c.Clocksource = slices.DeleteFunc(c.Clocksource, func(s Clocksource) bool { return s.Host == "worker-a" })
 		c.Probes = slices.DeleteFunc(c.Probes, func(p Probes) bool { return p.VM == "worker-a" })
 		c.Chronyd = slices.DeleteFunc(c.Chronyd, func(ch Chronyd) bool { return ch.Host == "worker-a" })
+		if c.Convergence != nil {
+			c.Convergence.VMs = slices.DeleteFunc(c.Convergence.VMs, func(v VMConvergence) bool { return v.VM == "worker-a" })
+		}
 	}
 }
 

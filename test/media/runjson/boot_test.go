@@ -16,7 +16,10 @@ limitations under the License.
 
 package runjson
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestBootBaseline(t *testing.T) {
 	const reason = "precondition/boot-files: ua-1 differs from the baseline"
@@ -53,4 +56,49 @@ func TestBootBaseline(t *testing.T) {
 		change{"no cmdline", func(r *Run) { r.Lab.Boot[0].Cmdline = "" }, "lab.boot[0].cmdline", "required"},
 	)
 	checkChanges(t, "g0b-baseline", changes)
+}
+
+func vmConv(r *Run) *VMConvergence { return &r.Clocks.Convergence.VMs[0] }
+
+func TestConvergedRecomputed(t *testing.T) {
+	const path = "clocks.convergence.vms[0].converged"
+	checkChanges(t, "g0b-baseline", []change{
+		{"skew 2.0", func(r *Run) { vmConv(r).Last.SkewPpm = 2.0 }, "", ""},
+		{"skew 2.01", func(r *Run) { vmConv(r).Last.SkewPpm = 2.01 }, path, "recomputed false"},
+		{"system time -0.0011", func(r *Run) { vmConv(r).Last.SystemTimeS = -0.0011 }, path, "recomputed false"},
+		{"system time -0.001", func(r *Run) { vmConv(r).Last.SystemTimeS = -0.001 }, "", ""},
+		{"loopback reference", func(r *Run) { vmConv(r).Last.RefID = "7F7F0101" }, path, "recomputed false"},
+		{"leap second pending", func(r *Run) { vmConv(r).Last.Leap = "Insert second" }, path, "recomputed false"},
+		{"converged recorded false", func(r *Run) { vmConv(r).Converged = false }, path, "recomputed true"},
+	})
+}
+
+func TestConvergenceGate(t *testing.T) {
+	const reason = "declared-limit/chrony-convergence: ua-1 did not converge in 900 s"
+	gaveUp := func(r *Run, wait time.Duration) {
+		v := vmConv(r)
+		v.Last.SkewPpm, v.Converged = 3, false
+		v.WaitTo = v.WaitFrom.Add(wait)
+		r.Clocks.Probes = nil // they start after the wait
+	}
+	checkChanges(t, "g0b-baseline", []change{
+		{"not converged", func(r *Run) { gaveUp(r, 890*time.Second) }, "notStarted", "declared-limit/chrony-convergence"},
+		{"not converged after 300 s", func(r *Run) { gaveUp(r, 300*time.Second); notStartedG0b(r, reason) }, "clocks.convergence.vms[0].waitTo", "gave up after 5m0s"},
+		{"not converged after 890 s", func(r *Run) { gaveUp(r, 890*time.Second); notStartedG0b(r, reason) }, "", ""},
+		{"converged after 960 s", func(r *Run) { vmConv(r).WaitTo = vmConv(r).WaitFrom.Add(960 * time.Second) }, "clocks.convergence.vms[0].waitTo", "over maxWaitS"},
+		{"waited backwards", func(r *Run) { vmConv(r).WaitTo = vmConv(r).WaitFrom.Add(-time.Second) }, "clocks.convergence.vms[0].waitTo", "before waitFrom"},
+		{"another VM", func(r *Run) { vmConv(r).VM = "cp" }, "clocks.convergence.vms", "want the set"},
+		{"samples kind", func(r *Run) { vmConv(r).Samples = r.Captures[0].PCAP }, "clocks.convergence.vms[0].samples", "want chrony-tracking"},
+		{"missing", func(r *Run) { r.Clocks.Convergence = nil }, "clocks.convergence", "required"},
+		{"interval 0", func(r *Run) { r.Clocks.Convergence.Params.IntervalS = 0 }, "clocks.convergence.params.intervalS", "positive"},
+		{"no leap", func(r *Run) { r.Clocks.Convergence.Params.Leap = "" }, "clocks.convergence.params.leap", "required"},
+		{"lower-case refID", func(r *Run) { r.Clocks.Convergence.Params.RefID = "0a4e0001" }, "clocks.convergence.params.refID", "eight"},
+	})
+}
+
+func TestProbesAfterConvergence(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"wait ended after the first probe", func(r *Run) { vmConv(r).WaitTo = probes(r).FirstAt.Add(1) }, "clocks.probes[0].firstAt", "before chrony converged"},
+		{"wait ended at the first probe", func(r *Run) { vmConv(r).WaitTo = probes(r).FirstAt }, "", ""},
+	})
 }

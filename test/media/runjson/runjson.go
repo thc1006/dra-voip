@@ -756,6 +756,45 @@ type Clocks struct {
 	DomainEvents *DomainEvents `json:"domainEvents"`
 	// Tracking are chronyc tracking files, kept for diagnosis only.
 	Tracking []ID `json:"tracking,omitempty"`
+	// Convergence is the wait for chrony before the probes; null for a run
+	// stopped before it.
+	Convergence *Convergence `json:"convergence"`
+}
+
+// Convergence is the wait of each VM of the clock set for its chrony to
+// converge. Params are copied from the oracle settings.
+type Convergence struct {
+	Params ConvergeParams  `json:"params"`
+	VMs    []VMConvergence `json:"vms,omitempty"`
+}
+
+// ConvergeParams says when chrony has converged and how long to wait.
+type ConvergeParams struct {
+	RefID          string  `json:"refID"`
+	Leap           string  `json:"leap"`
+	MaxSkewPpm     float64 `json:"maxSkewPpm"`
+	MaxSystemTimeS float64 `json:"maxSystemTimeS"`
+	IntervalS      float64 `json:"intervalS"`
+	MaxWaitS       float64 `json:"maxWaitS"`
+}
+
+// VMConvergence is the wait of one VM, on the host's clock. Samples is
+// the chronyc tracking file of the wait and Last its last sample.
+type VMConvergence struct {
+	VM        Name           `json:"vm"`
+	WaitFrom  time.Time      `json:"waitFrom"`
+	WaitTo    time.Time      `json:"waitTo"`
+	Samples   ID             `json:"samples"`
+	Last      TrackingSample `json:"last"`
+	Converged bool           `json:"converged"`
+}
+
+// TrackingSample is the part of chronyc tracking that convergence needs.
+type TrackingSample struct {
+	RefID       string  `json:"refID"`
+	Leap        string  `json:"leap"`
+	SkewPpm     float64 `json:"skewPpm"`
+	SystemTimeS float64 `json:"systemTimeS"`
 }
 
 // Chronyd is the chronyd journal of the lab host or a VM over the probes.

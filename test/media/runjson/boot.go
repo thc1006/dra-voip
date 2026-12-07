@@ -17,8 +17,11 @@ limitations under the License.
 package runjson
 
 import (
+	"math"
 	"path"
+	"regexp"
 	"slices"
+	"time"
 )
 
 // bootBaseline checks the boot baseline of the lab VMs and that a VM that
@@ -76,5 +79,78 @@ func (c *checker) bootBaseline(r *Run) {
 		c.add("notStarted", "lacks precondition/boot-files, but a VM booted otherwise than its baseline")
 	case !differs && reason:
 		c.add("notStarted", "has precondition/boot-files, but the boot files equal the baseline")
+	}
+}
+
+// refID is a chrony reference ID as chronyc -c prints it.
+var refID = regexp.MustCompile(`^[0-9A-F]{8}$`)
+
+// convergence checks the wait for chrony on each VM of the clock set and
+// recomputes whether it converged. A VM that did not
+// converge waited to the limit and kept the run from starting; the probes
+// start only after the wait.
+func (c *checker) convergence(r *Run) {
+	k := r.Clocks
+	if k == nil {
+		return
+	}
+	cv := k.Convergence
+	if cv == nil {
+		if len(r.NotStarted) == 0 {
+			c.add("clocks.convergence", "is required for a run that started")
+		}
+		return
+	}
+	pr := cv.Params
+	if !refID.MatchString(pr.RefID) {
+		c.add("clocks.convergence.params.refID", "%q is not eight upper-case hex digits", pr.RefID)
+	}
+	if pr.Leap == "" {
+		c.add("clocks.convergence.params.leap", "is required")
+	}
+	for _, f := range []struct {
+		name string
+		v    float64
+	}{{"maxSkewPpm", pr.MaxSkewPpm}, {"maxSystemTimeS", pr.MaxSystemTimeS}, {"intervalS", pr.IntervalS}, {"maxWaitS", pr.MaxWaitS}} {
+		if !(f.v > 0) {
+			c.add(join("clocks.convergence.params", f.name), "is %v, want a positive value", f.v)
+		}
+	}
+	maxWait := time.Duration(pr.MaxWaitS * float64(time.Second))
+	minWait := maxWait - time.Duration(pr.IntervalS*float64(time.Second))
+	waitTo := map[Name]time.Time{}
+	var vms []Name
+	for i, v := range cv.VMs {
+		p := index("clocks.convergence.vms", i)
+		vms = append(vms, v.VM)
+		waitTo[v.VM] = v.WaitTo
+		c.fileRef(r, join(p, "samples"), v.Samples, "chrony-tracking")
+		l := v.Last
+		// As in clock.Converged, NaN does not converge.
+		ok := l.RefID == pr.RefID && l.Leap == pr.Leap && l.SkewPpm <= pr.MaxSkewPpm && math.Abs(l.SystemTimeS) <= pr.MaxSystemTimeS
+		if v.Converged != ok {
+			c.add(join(p, "converged"), "is %v, recomputed %v", v.Converged, ok)
+		}
+		switch wait := v.WaitTo.Sub(v.WaitFrom); {
+		case wait < 0:
+			c.add(join(p, "waitTo"), "is before waitFrom")
+		case v.Converged && wait > maxWait:
+			c.add(join(p, "waitTo"), "is %v after waitFrom, over maxWaitS", wait)
+		case !v.Converged && wait < minWait:
+			c.add(join(p, "waitTo"), "gave up after %v, before %v", wait, minWait)
+		}
+		if !v.Converged && !setOf(r.NotStarted, reasonKey)["declared-limit/chrony-convergence"] {
+			c.add("notStarted", "lacks declared-limit/chrony-convergence, but %s did not converge", v.VM)
+		}
+	}
+	if len(cv.VMs) > 0 || len(r.NotStarted) == 0 {
+		if want := slices.Sorted(slices.Values(k.Set)); !slices.Equal(slices.Sorted(slices.Values(vms)), want) {
+			c.add("clocks.convergence.vms", "are for %v, want the set, %v", vms, want)
+		}
+	}
+	for i, p := range k.Probes {
+		if to, ok := waitTo[p.VM]; ok && p.FirstAt.Before(to) {
+			c.add(join(index("clocks.probes", i), "firstAt"), "is before chrony converged on %s", p.VM)
+		}
 	}
 }
