@@ -174,7 +174,8 @@ func (f *labFake) unitCommand(where string, argv []string) (string, bool) {
 }
 
 // unitFiles are the files each kind of monitor unit writes.
-var unitFiles = map[string][]string{"steal": {"steal.txt"}}
+var unitFiles = map[string][]string{"steal": {"steal.txt"},
+	"chrony": {"chrony-tracking.txt", "chrony-sources.txt", "chrony-sourcestats.txt"}}
 
 // called returns the calls that contain s.
 func (f *labFake) called(s string) []string {
@@ -223,6 +224,8 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 			"</initrd><cmdline>" + testCmdline + "</cmdline></os></domain>", nil
 	case strings.HasPrefix(cmd, "sudo -n -- sha256sum -- "+lab.ImageDir+"/boot/"):
 		return strings.Repeat("a", 64) + "  " + argv[len(argv)-1] + "\n", nil
+	case cmd == "chronyc -c tracking":
+		return testTracking + "\n", nil
 	case cmd == "lsmod":
 		return "Module Size Used by\noverlay 1 0\n", nil
 	case strings.HasPrefix(cmd, "ip -d -j link show "):

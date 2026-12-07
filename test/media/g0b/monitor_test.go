@@ -161,3 +161,33 @@ func TestVMUnitEnds(t *testing.T) {
 		}
 	}
 }
+
+func TestChronySamples(t *testing.T) {
+	useHost(t, hostFiles())
+	f := newLabFake(t)
+	f.fs = newFSVMs(t)
+	d := testDeps(t, f)
+	rc := monRun(t)
+	recs := runWatches(t, d, rc, chronyMonitors(d, rc))
+	var files []string
+	for _, r := range recs {
+		if r.Source != ChronySource || r.End != EndStopped || r.Samples < 1 {
+			t.Errorf("record %+v", r)
+		}
+		files = append(files, r.File)
+	}
+	want := []string{"lab/chrony-tracking-lab-host.txt",
+		"lab/chrony-tracking-ua-1.txt", "lab/chrony-sources-ua-1.txt", "lab/chrony-sourcestats-ua-1.txt",
+		"lab/chrony-tracking-ua-2.txt", "lab/chrony-sources-ua-2.txt", "lab/chrony-sourcestats-ua-2.txt"}
+	if strings.Join(files, " ") != strings.Join(want, " ") {
+		t.Errorf("files %q", files)
+	}
+	b, err := os.ReadFile(filepath.Join(rc.Dir, want[0]))
+	masked := "<refid>,<source>," + strings.SplitN(testTracking, ",", 3)[2]
+	if line, _, _ := strings.Cut(string(b), "\n"); err != nil || !strings.HasSuffix(line, " "+masked) || strings.Contains(string(b), "10.78.0.1") {
+		t.Errorf("host tracking %q, %v", b, err)
+	}
+	if c := f.called("dravoip-mon-20261207T120000Z-a1b2-chrony"); len(c) < 2 {
+		t.Errorf("chrony units: %q", c)
+	}
+}
