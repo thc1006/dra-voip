@@ -131,6 +131,15 @@ func TestUpFirstBootFails(t *testing.T) {
 			if name == "no ssh" && !l.e.Now().Equal(testNow.Add(sshWait-sshRetry)) {
 				t.Errorf("gave up at %v", l.e.Now())
 			}
+			dir := filepath.Join(l.e.EvidenceDir, "lab-build", testBuild, "failure", "worker-b")
+			for _, f := range []string{"install-failed.txt", "cloud-init-status.txt", "cloud-init-output.log", "apt-term.log", "install-running.txt"} {
+				if b, err := os.ReadFile(filepath.Join(dir, f)); err != nil || len(b) == 0 {
+					t.Errorf("%s: %q %v", f, b, err)
+				}
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, "cloud-init-output.log")); !strings.Contains(string(b), "sudo tail -n 200 -- /var/log/cloud-init-output.log") {
+				t.Errorf("cloud-init output %q", b)
+			}
 		})
 	}
 }

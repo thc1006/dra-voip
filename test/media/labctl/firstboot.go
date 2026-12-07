@@ -18,7 +18,10 @@ package labctl
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -40,11 +43,13 @@ func (u *upRun) onVM(ctx context.Context, vm lab.VM, remote ...string) ([]byte, 
 }
 
 // firstBoot waits, VM by VM, for ssh, for cloud-init to finish without
-// errors, and for the install to have written install-done.
+// errors, and for the install to have written install-done. On failure
+// it keeps what tells why in the evidence directory.
 func firstBoot(ctx context.Context, u *upRun) error {
 	for _, vm := range u.e.Lab.VMs {
 		if stage, err := u.waitVM(ctx, vm); err != nil {
-			return fmt.Errorf("first boot of %s stopped at %s: %w", vm.Name, stage, err)
+			err = fmt.Errorf("first boot of %s stopped at %s: %w", vm.Name, stage, err)
+			return errors.Join(err, u.collect(ctx, vm))
 		}
 	}
 	return nil
@@ -90,4 +95,31 @@ func (u *upRun) waitVM(ctx context.Context, vm lab.VM) (string, error) {
 		return "install", fmt.Errorf("no %s: %w", installDoneFile, err)
 	}
 	return "install", left()
+}
+
+// collect saves, for a VM whose first boot failed, the install's own
+// failure note, cloud-init's status, the ends of its output and of apt's
+// log, and whether the install script still runs. Each read that fails
+// is noted in its file instead.
+func (u *upRun) collect(ctx context.Context, vm lab.VM) error {
+	dir := filepath.Join(u.e.EvidenceDir, "lab-build", u.rec.BuildID, "failure", vm.Name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for name, remote := range map[string][]string{
+		"install-failed.txt":    {"sudo", "cat", "--", "/var/lib/dravoip/install-failed"},
+		"cloud-init-status.txt": {"cloud-init", "status", "--long"},
+		"cloud-init-output.log": {"sudo", "tail", "-n", "200", "--", "/var/log/cloud-init-output.log"},
+		"apt-term.log":          {"sudo", "tail", "-n", "200", "--", "/var/log/apt/term.log"},
+		"install-running.txt":   {"pgrep", "-a", "-f", "[/]usr/local/sbin/dravoip-install"},
+	} {
+		out, err := u.onVM(ctx, vm, remote...)
+		if err != nil {
+			out = fmt.Appendf(out, "\n# %v\n", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), out, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
