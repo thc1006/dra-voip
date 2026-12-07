@@ -32,12 +32,13 @@ type DirectionLoss struct {
 // from the relay to the receiver, and end to end across the relay, which
 // must forward SSRC and sequence numbers unchanged.
 //
-// End to end is unestimable with reason "relay rewrites RTP" when more than
-// half the receiver's slots conflict with or are missing from the sender's
-// capture. A slot is one per extended number matched, or one per sequence
-// number and timestamp that matched nothing; it counts once, and as a
-// conflict if any copy is unlike the sender's packet. A sender capture that
-// missed that many packets triggers it too.
+// End to end is unestimable with reason "most receiver packets conflict with
+// or are missing from the sender" when more than half the receiver's slots
+// conflict with or are missing from the sender's capture. A slot is one
+// per extended number matched, or one per sequence number and timestamp
+// that matched nothing; it counts once, and as a conflict if any copy is
+// unlike the sender's packet. A sender capture that missed that many
+// packets triggers it too.
 func Direction(up, down Hop, c Clock) DirectionLoss {
 	return DirectionLoss{hopLoss(up, c), hopLoss(down, c), endToEnd(up.Near, down.Far, c)}
 }
@@ -68,10 +69,11 @@ func endToEnd(near, far *Leg, c Clock) Result {
 		return Result{Unestimable: "SSRC changes at the relay"}
 	}
 	r, mismatched, slots := compare(near.Packets, far.Packets, c)
-	// A relay that rewrites timestamps, as a transcoding relay may, turns
-	// most packets into conflicts or, past half a cycle, extras.
+	// Rewritten timestamps, as from a transcoding relay, turn most packets
+	// into conflicts or, past half a cycle, extras. A short sender capture
+	// looks the same, so the reason states only what was seen.
 	if r.Unestimable == "" && 2*mismatched > slots {
-		return Result{Unestimable: "relay rewrites RTP"}
+		return Result{Unestimable: "most receiver packets conflict with or are missing from the sender"}
 	}
 	return r
 }

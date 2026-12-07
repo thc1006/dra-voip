@@ -149,7 +149,7 @@ func TestDirectionRewriteCounts(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := Direction(Hop{Near: leg("a", ua, relayA, 7, c.sender)}, Hop{Far: leg("b", relayB, ub, 7, c.receiver)}, G0)
-			if got := d.EndToEnd.Unestimable == "relay rewrites RTP"; got != c.rewrites {
+			if got := d.EndToEnd.Unestimable == "most receiver packets conflict with or are missing from the sender"; got != c.rewrites {
 				t.Errorf("EndToEnd %+v, want rewrites %v", d.EndToEnd, c.rewrites)
 			}
 		})
@@ -189,7 +189,7 @@ func TestDirectionRelayRewrites(t *testing.T) {
 			}
 			down := leg("bridge", relayB, ub, 7, rewritten)
 			d := Direction(Hop{up, up}, Hop{down, down}, G0)
-			checkUnestimable(t, fmt.Sprintf("offset %d: EndToEnd", c.off), d.EndToEnd, "relay rewrites RTP")
+			checkUnestimable(t, fmt.Sprintf("offset %d: EndToEnd", c.off), d.EndToEnd, "most receiver packets conflict with or are missing from the sender")
 			checkUnestimable(t, fmt.Sprintf("offset %d: SenderToRelay", c.off), d.SenderToRelay, "one capture point")
 			checkUnestimable(t, fmt.Sprintf("offset %d: RelayToReceiver", c.off), d.RelayToReceiver, "one capture point")
 
