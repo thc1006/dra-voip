@@ -35,3 +35,8 @@ func hashedName(prefix, node, block, id string, long bool) string {
 	}
 	return prefix + h
 }
+
+// BlockQuarantineName is RelayEpochName with bq- and an event ID.
+func BlockQuarantineName(node, block, eventID string, long bool) string {
+	return hashedName("bq-", node, block, eventID, long)
+}
