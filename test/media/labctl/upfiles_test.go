@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -194,5 +195,82 @@ func TestUpBaseImageDownload(t *testing.T) {
 				t.Error("no download")
 			}
 		})
+	}
+}
+
+var bootAndDisks = []upPhase{{"boot-files", bootFiles}, {"disks", disks}}
+
+func TestUpDisks(t *testing.T) {
+	h := newFakeHost(t)
+	base := baseImage(t)
+	e, _, err := upWith(t, h, UpOptions{BaseImage: base, VMUser: "dravoip"}, bootAndDisks...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(e.StateDir, "builds", testBuild, "work")
+	for _, vm := range lab.G0b().VMs {
+		w := filepath.Join(work, vm.Name+".qcow2")
+		want := []string{
+			"qemu-img convert -f qcow2 -O qcow2 " + base + " " + w,
+			"qemu-img resize " + w + " " + strconv.Itoa(vm.DiskGiB) + "G",
+			sudoKey("install", "-m", "0600", "-o", "root", "-g", "root", w, lab.DiskPath(vm.Name)),
+		}
+		var got []string
+		for _, c := range h.calls {
+			if k := strings.Join(c, " "); slices.Contains(want, k) {
+				got = append(got, k)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q", vm.Name, got)
+		}
+		if _, err := os.Stat(w); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is left in work: %v", w, err)
+		}
+		if h.files[lab.DiskPath(vm.Name)].mode != 0o600 {
+			t.Errorf("%s mode %v", vm.Name, h.files[lab.DiskPath(vm.Name)].mode)
+		}
+	}
+	for _, c := range h.calls {
+		if c[0] == "sudo" && slices.Contains(c, "qemu-img") {
+			t.Errorf("qemu-img as root: %q", c)
+		}
+	}
+}
+
+func TestUpDiskMode(t *testing.T) {
+	h := newFakeHost(t)
+	base := baseImage(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	tl := newTools(h)
+	tl.mode = map[string]fs.FileMode{lab.DiskPath("worker-a"): 0o604}
+	e.Exec = tl.exec
+	forUp(t, bootAndDisks...)
+	_, err := Up(context.Background(), e, UpOptions{BaseImage: base, VMUser: "dravoip"})
+	if err == nil || !strings.Contains(err.Error(), "worker-a.qcow2 is -rw----r-- after install") {
+		t.Errorf("up: %v", err)
+	}
+	if slices.ContainsFunc(h.calls, func(c []string) bool { return slices.Contains(c, lab.DiskPath("worker-b")) }) {
+		t.Error("went on after a disk others can read")
+	}
+}
+
+func TestUpChecksWorkSpace(t *testing.T) {
+	h := newFakeHost(t)
+	base := baseImage(t)
+	_, mounts := newHostReads(t, h)
+	e := upEnv(h)
+	e.Exec = newTools(h).exec
+	forUp(t, upPhase{"boot-files", func(ctx context.Context, u *upRun) error {
+		mounts[e.StateDir] = fakeMount{dev: 9, avail: 19 * gib, inodes: 1e6}
+		return bootFiles(ctx, u)
+	}}, upPhase{"disks", disks})
+	_, err := Up(context.Background(), e, UpOptions{BaseImage: base, VMUser: "dravoip"})
+	if err == nil || !strings.Contains(err.Error(), "precondition/disk-space") {
+		t.Errorf("up: %v", err)
+	}
+	if slices.ContainsFunc(h.calls, func(c []string) bool { return c[0] == "qemu-img" && c[1] == "resize" }) {
+		t.Error("made disks without the space")
 	}
 }

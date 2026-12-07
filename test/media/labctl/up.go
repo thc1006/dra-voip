@@ -61,6 +61,7 @@ type upPhase struct {
 // upPhases are the phases of up in order.
 var upPhases = []upPhase{
 	{"boot-files", bootFiles},
+	{"disks", disks},
 }
 
 // upRun is one lab build under way.
@@ -69,6 +70,8 @@ type upRun struct {
 	o   UpOptions
 	a   *Attempt
 	rec lab.BuildRecord
+	// base is the checked base image.
+	base string
 }
 
 // Up builds the lab: prereq reads the host; only if the lab may be built

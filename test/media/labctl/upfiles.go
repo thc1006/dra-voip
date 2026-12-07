@@ -125,6 +125,7 @@ func bootFiles(ctx context.Context, u *upRun) error {
 	if err != nil {
 		return err
 	}
+	u.base = base
 	work := u.work()
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return err
@@ -193,6 +194,49 @@ func bootFiles(ctx context.Context, u *upRun) error {
 	u.rec.KernelSHA256, u.rec.InitrdSHA256 = sums["vmlinuz"], sums["initrd.img"]
 	for _, f := range []string{"base.raw", "p1.img"} {
 		if err := os.Remove(filepath.Join(work, f)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkSecret makes sure a root file that holds keys or certificates is
+// 0600 as the operator sees it with Lstat.
+func checkSecret(p string) error {
+	fi, err := lstat(p)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+		return fmt.Errorf("%s is %v after install, not a 0600 file", p, fi.Mode())
+	}
+	return nil
+}
+
+// disks makes each VM's disk from the base image as the operator, in the
+// work directory, and installs it 0600 as root; qemu-img never runs as
+// root.
+func disks(ctx context.Context, u *upRun) error {
+	if _, avail, _, err := mountOf(u.e.StateDir); err != nil || avail < minFreeKiB["state"] {
+		return fmt.Errorf("precondition/disk-space: the state directory has %d KiB free for disk images, needs %d (%v)", avail, minFreeKiB["state"], err)
+	}
+	for _, vm := range u.e.Lab.VMs {
+		w, dst := filepath.Join(u.work(), vm.Name+".qcow2"), lab.DiskPath(vm.Name)
+		for _, argv := range [][]string{
+			{"qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", u.base, w},
+			{"qemu-img", "resize", w, fmt.Sprintf("%dG", vm.DiskGiB)},
+		} {
+			if _, _, err := u.e.Exec(ctx, argv, nil); err != nil {
+				return fmt.Errorf("%s: %w", strings.Join(argv, " "), err)
+			}
+		}
+		if err := u.make(ctx, Resource{Kind: KindFile, Name: dst}, "install", "-m", "0600", "-o", "root", "-g", "root", w, dst); err != nil {
+			return err
+		}
+		if err := os.Remove(w); err != nil {
+			return err
+		}
+		if err := checkSecret(dst); err != nil {
 			return err
 		}
 	}

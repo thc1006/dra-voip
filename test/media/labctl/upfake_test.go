@@ -123,6 +123,8 @@ type tools struct {
 	sums map[string]string
 	// skip names an output a tool leaves out while exiting 0.
 	skip string
+	// mode, if set, is the mode root install gives a file.
+	mode map[string]fs.FileMode
 }
 
 func newTools(h *fakeHost) *tools { return &tools{h: h, sums: map[string]string{}} }
@@ -162,7 +164,10 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 	}
 	switch a := argv; a[0] {
 	case "qemu-img":
-		return write(a[len(a)-1], "raw image")
+		if a[1] == "resize" {
+			return nil, nil, nil
+		}
+		return write(a[len(a)-1], "image of "+a[len(a)-2])
 	case "/usr/sbin/sfdisk":
 		return []byte(sfdiskJSON), nil, nil
 	case "dd":
@@ -190,6 +195,9 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 		}
 		mode, _ := strconv.ParseUint(a[2], 8, 32)
 		h.files[a[8]] = fakeFile{mode: fs.FileMode(mode)}
+		if m, ok := t.mode[a[8]]; ok {
+			h.files[a[8]] = fakeFile{mode: m}
+		}
 		t.sums[a[8]] = sha256Hex(string(b))
 	case a[0] == "sha256sum":
 		return []byte(t.sums[a[2]] + "  " + a[2] + "\n"), nil, nil
