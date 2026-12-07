@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -53,7 +54,8 @@ type Config struct {
 	WitnessSource string
 	External      ExternalStore
 	Ledger        Ledger
-	Clock         clock.WithDelayedExecution // the real clock if nil
+	Clock         clock.WithTickerAndDelayedExecution // the real clock if nil
+	Log           *slog.Logger                        // slog.Default() if nil
 }
 
 // Reconciler runs the relaxations of one record.
@@ -67,6 +69,7 @@ func New(c Config) *Reconciler {
 	if c.Clock == nil {
 		c.Clock = clock.RealClock{}
 	}
+	c.Log = cmp.Or(c.Log, slog.Default())
 	return &Reconciler{Config: c, ext: make(chan struct{}, 1)}
 }
 
