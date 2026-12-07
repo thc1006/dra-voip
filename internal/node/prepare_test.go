@@ -198,3 +198,93 @@ func TestPrepareAbandonsUnsentIntent(t *testing.T) {
 		t.Errorf("events %q", tn.log.String())
 	}
 }
+
+// prepared grants testBlock to testUID through a confirmed intent.
+func (tn *testNode) prepared(t *testing.T) {
+	t.Helper()
+	tn.openGrant(t, reconcile.Confirmed)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setBlock changes testBlock's state, and revokes testUID if asked.
+func (tn *testNode) setBlock(t *testing.T, st string, revoke bool) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if revoke {
+			e := state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourceUnprepare}
+			if _, err := tx.AddClaim(state.Revoked, testUID, e); err != nil {
+				return err
+			}
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State = st
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A held claim gets the same CDI device again, its missing files written
+// back from the stored bytes (design L237).
+func TestPrepareReplaySameCDI(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	ep, cdi, err := tn.grantFilesOnDisk()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{"Prepared", "Starting", "Serving"} {
+		tn.setBlock(t, st, false)
+		if err := os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID))); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(tn.Claims, testUID, files.EndpointName)); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := tn.prepare(t)
+		if err != nil || !slices.Equal(ids, []string{files.CDIID(testUID)}) {
+			t.Fatalf("%s: CDI IDs %v, %v", st, ids, err)
+		}
+		if ep2, cdi2, err := tn.grantFilesOnDisk(); err != nil || string(ep2) != string(ep) || string(cdi2) != string(cdi) {
+			t.Errorf("%s: files back %v, same bytes %v", st, err, string(ep2) == string(ep) && string(cdi2) == string(cdi))
+		}
+	}
+}
+
+// A held claim whose block went on, or that was unprepared, is refused
+// and its files are not written back (design L237, L239).
+func TestPrepareSameUIDQuarantinedOrEnded(t *testing.T) {
+	for _, c := range []struct {
+		state  string
+		revoke bool
+		reason string
+	}{
+		{"Quarantined", false, "is Quarantined"},
+		{"Cleaning", false, "is Cleaning"},
+		{"Cooling", false, "is Cooling"},
+		{"Prepared", true, ClaimRevoked},
+	} {
+		tn := newTestNode(t)
+		tn.prepared(t)
+		tn.setBlock(t, c.state, c.revoke)
+		if err := os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("%s, revoked %v: Prepare = %v, want %q", c.state, c.revoke, err, c.reason)
+		}
+		if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s, revoked %v: CDI spec written back: %v", c.state, c.revoke, err)
+		}
+	}
+}
+
+func TestRejectReasonConstants(t *testing.T) {
+	if ClaimRevoked != "ClaimRevoked" {
+		t.Errorf("ClaimRevoked is %q", ClaimRevoked)
+	}
+}

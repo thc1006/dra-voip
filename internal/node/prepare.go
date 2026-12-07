@@ -33,6 +33,12 @@ import (
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
+// ClaimRevoked is why a Prepare refuses a claim that was unprepared.
+const ClaimRevoked = "ClaimRevoked"
+
+// held are the states in which a block's holder may prepare it again.
+var held = []string{"Prepared", "Starting", "Serving"}
+
 // errAbandoned stops a grant's commit when its intent was abandoned.
 var errAbandoned = errors.New("grant intent abandoned")
 
@@ -77,11 +83,21 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 		CDIDeviceIDs: []string{files.CDIID(uid)}}, nil
 }
 
-// replay is item 1 of Prepare (design L238): a claim with a grant intent
-// open on block has it settled. It reports whether the claim holds block.
+// replay is item 1 of Prepare (design L237 to L239): a claim that holds
+// block already gets its files again, and one with a grant intent open
+// has it settled. It reports whether the claim holds block.
 func (n *Node) replay(ctx context.Context, uid, block string) (bool, error) {
+	var b state.BlockRecord
+	var revoked bool
 	var open *reconcile.Intent
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		var err error
+		if b, _, err = tx.tx.Block(n.Record, block); err != nil {
+			return err
+		}
+		if _, revoked, err = tx.tx.Claim(state.Revoked, uid); err != nil {
+			return err
+		}
 		all, err := tx.Intents()
 		if i := slices.IndexFunc(all, func(in reconcile.Intent) bool {
 			return in.Kind == reconcile.Grant && !in.Abandoned && in.Body.ClaimUID == uid && in.Body.Block == block
@@ -90,13 +106,44 @@ func (n *Node) replay(ctx context.Context, uid, block string) (bool, error) {
 		}
 		return err
 	})
-	if err != nil || open == nil {
+	switch {
+	case err != nil:
 		return false, err
+	case open != nil:
+		if done, err := n.settle(ctx, *open); err != nil || done {
+			return done, err
+		}
+		return n.replay(ctx, uid, block)
+	case b.ClaimUID != uid:
+		return false, nil
+	case revoked:
+		return false, fmt.Errorf("%s: claim %s was unprepared", ClaimRevoked, uid)
+	case !slices.Contains(held, b.State):
+		return false, fmt.Errorf("claim %s: block %s is %s", uid, block, b.State)
 	}
-	if done, err := n.settle(ctx, *open); err != nil || done {
-		return done, err
-	}
-	return n.replay(ctx, uid, block)
+	return n.fill(ctx, uid, func(ctx context.Context) (state.GrantFiles, bool, error) {
+		return n.heldFiles(ctx, uid, block)
+	}, func(context.Context, state.GrantFiles) (bool, error) { return true, nil })
+}
+
+// heldFiles returns the files stored for uid's grant of block while uid
+// holds it and is not revoked.
+func (n *Node) heldFiles(ctx context.Context, uid, block string) (state.GrantFiles, bool, error) {
+	var f state.GrantFiles
+	ok := false
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		b, _, err := tx.tx.Block(n.Record, block)
+		if err != nil || b.ClaimUID != uid {
+			return err
+		}
+		if _, revoked, err := tx.tx.Claim(state.Revoked, uid); err != nil || revoked {
+			return err
+		}
+		f, err = tx.tx.GrantFilesFor(n.Record, uid, b.EndpointSHA256, b.CDISHA256)
+		ok = err == nil
+		return err
+	})
+	return f, ok, err
 }
 
 // settle finishes a claim's open grant intent: one whose CAS took effect
