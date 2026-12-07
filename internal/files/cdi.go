@@ -37,6 +37,7 @@ const (
 	ClaimsDir  = "/var/lib/dra-voip/claims"
 	JournalDir = "/var/lib/dra-voip/journal"
 	MountDir   = "/etc/dra-voip"
+	SocketName = "node.sock" // dra-voip-node's socket in a config directory
 )
 
 // CDIKind is the kind of every spec the node writes.

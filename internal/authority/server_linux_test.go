@@ -1,0 +1,150 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package authority
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/files"
+)
+
+const authorize = `{"v":1,"op":"AuthorizeStart"}` + "\n"
+
+// callerHandler is fakeHandler that passes on its callers.
+type callerHandler struct {
+	fakeHandler
+	caller chan Caller
+}
+
+func (h *callerHandler) AuthorizeStart(ctx context.Context, c Caller) Reply {
+	h.caller <- c
+	return h.fakeHandler.AuthorizeStart(ctx, c)
+}
+
+func noChown(string, int, int) error { return nil }
+
+func listen(t *testing.T, dir string, h Handler) *Server {
+	t.Helper()
+	s, err := Listen(dir, h, noChown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// conn is a relay's end. It dials through a descriptor of dir, as Listen
+// binds: a test directory's path may be too long for a socket address.
+type conn struct {
+	t *testing.T
+	c net.Conn
+	r *bufio.Reader
+}
+
+func dial(t *testing.T, dir string) conn {
+	t.Helper()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	c, err := net.Dial("unix", fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), files.SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return conn{t, c, bufio.NewReader(c)}
+}
+
+// call writes s and returns the reply.
+func (c conn) call(s string) Reply {
+	c.t.Helper()
+	if _, err := io.WriteString(c.c, s); err != nil {
+		c.t.Fatal(err)
+	}
+	_ = c.c.SetReadDeadline(time.Now().Add(10 * time.Second)) // fail, not hang
+	b, err := c.r.ReadBytes('\n')
+	if err != nil {
+		c.t.Fatalf("reply to %.40q: %v", s, err)
+	}
+	rep, err := DecodeReply(b[:len(b)-1])
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return rep
+}
+
+func lstat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
+func TestServeCallerIsPeer(t *testing.T) {
+	dir := t.TempDir()
+	h := &callerHandler{caller: make(chan Caller, 1)}
+	listen(t, dir, h)
+	c := dial(t, dir)
+	if rep := c.call(authorize); rep != (Reply{V: 1, Op: OpAuthorizeStart, Result: OK, Epoch: testEpoch}) {
+		t.Errorf("reply %+v", rep)
+	}
+	if got := <-h.caller; got.PID != os.Getpid() || got.Pidfd < 0 {
+		t.Errorf("caller %+v, want PID %d with a pidfd", got, os.Getpid())
+	}
+	// The connection stays for the next request.
+	if rep := c.call(`{"v":1,"op":"RetireEpoch","epoch":"` + testEpoch + `"}` + "\n"); rep.Op != OpRetireEpoch || rep.Result != OK {
+		t.Errorf("second reply %+v", rep)
+	}
+}
+
+func TestSocketModeAndOwner(t *testing.T) {
+	dir := t.TempDir()
+	var name string
+	var ino uint64
+	s, err := Listen(dir, &fakeHandler{}, func(path string, uid, gid int) error {
+		name, ino = filepath.Base(path), lstat(t, path).Sys().(*syscall.Stat_t).Ino
+		if uid != RelayUID || gid != RelayUID {
+			t.Errorf("chown to %d:%d, want %d:%d", uid, gid, RelayUID, RelayUID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	// The socket got its owner before it took the name.
+	fi := lstat(t, filepath.Join(dir, files.SocketName))
+	if !strings.HasPrefix(name, files.SocketName+".") || ino != fi.Sys().(*syscall.Stat_t).Ino {
+		t.Errorf("chown on %q", name)
+	}
+	if fi.Mode() != os.ModeSocket|0o600 {
+		t.Errorf("mode %v, want socket 0600", fi.Mode())
+	}
+}
