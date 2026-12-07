@@ -41,6 +41,7 @@
     "captureHealth": {"type": "array", "items": {"$ref": "#/$defs/CaptureHealth"}, "description": "One entry per capture."},
     "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}},
     "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}},
+    "clocks": {"anyOf": [{"$ref": "#/$defs/Clocks"}, {"type": "null"}], "description": "Only for g0b and lab runs."},
     "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."}
   },
   "$defs": {
@@ -528,6 +529,60 @@
     "NFTCounter": {
       "type": "object", "additionalProperties": false, "required": ["before", "after"],
       "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}}
+    },
+    "Clocks": {
+      "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource"],
+      "description": "Clock evidence. r and limitMs are copied from the oracle settings; set is the VMs whose readings the run maps to the host's timeline.",
+      "properties": {
+        "r": {"type": "number"},
+        "limitMs": {"type": "number"},
+        "set": {"type": "array", "items": {"$ref": "#/$defs/Name"}},
+        "clocksource": {"type": "array", "items": {"$ref": "#/$defs/Clocksource"}},
+        "probes": {"type": "array", "items": {"$ref": "#/$defs/Probes"}}
+      }
+    },
+    "Clocksource": {
+      "type": "object", "additionalProperties": false, "required": ["host", "role", "value"],
+      "properties": {"host": {"$ref": "#/$defs/Name"}, "role": {"$ref": "#/$defs/KernelRole"}, "value": {"type": "string"}}
+    },
+    "Probes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["vm", "file", "count", "lost", "gaps", "firstAt", "lastAt", "preRun", "lastT2", "lastReadingAt", "maxEpsilonMs",
+        "emptyIntersections", "uncoveredReadings", "feasible", "steps", "finalReported", "identityChanged", "stepHappened"],
+      "description": "The clock probes of one VM. firstAt, lastAt and preRun are of the host's clock, lastT2 and lastReadingAt of the VM's.",
+      "properties": {
+        "vm": {"$ref": "#/$defs/Name"},
+        "file": {"$ref": "#/$defs/ID"},
+        "count": {"type": "integer"},
+        "lost": {"type": "integer"},
+        "gaps": {"type": "integer"},
+        "firstAt": {"$ref": "#/$defs/Time"},
+        "lastAt": {"$ref": "#/$defs/Time"},
+        "preRun": {"$ref": "#/$defs/PreRun"},
+        "lastT2": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "lastReadingAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "Null for a run that did not start."},
+        "maxEpsilonMs": {"anyOf": [{"type": "number"}, {"type": "null"}], "description": "Null for a run that did not start."},
+        "emptyIntersections": {"type": "integer"},
+        "uncoveredReadings": {"type": "integer"},
+        "feasible": {"type": "boolean"},
+        "steps": {"$ref": "#/$defs/StepCounts"},
+        "finalReported": {"type": "boolean"},
+        "identityChanged": {"type": "boolean"},
+        "stepHappened": {"type": "boolean"}
+      }
+    },
+    "PreRun": {
+      "type": "object", "additionalProperties": false, "required": ["from", "to", "warmupT1", "epsilonMs"],
+      "properties": {
+        "from": {"$ref": "#/$defs/Time"},
+        "to": {"$ref": "#/$defs/Time"},
+        "warmupT1": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "The last answered probe sent before the window."},
+        "epsilonMs": {"type": "number"}
+      }
+    },
+    "StepCounts": {
+      "type": "object", "additionalProperties": false, "required": ["hostFirst", "hostLast", "vmFirst", "vmLast"],
+      "properties": {"hostFirst": {"type": "integer"}, "hostLast": {"type": "integer"}, "vmFirst": {"type": "integer"}, "vmLast": {"type": "integer"}}
     },
     "Lab": {
       "type": "object", "additionalProperties": false,

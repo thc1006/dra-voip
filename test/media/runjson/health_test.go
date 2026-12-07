@@ -18,6 +18,7 @@ package runjson
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,12 @@ func toG0bSmoke(r *Run) {
 	r.Purpose, r.CaseID, r.Variant, r.Outcome, r.OracleSHA256 = "smoke", "M01", "", nil, ""
 	r.Smoke = []SmokeCheck{{Name: "run", OK: true, Detail: "1 call"}}
 	r.Injections, r.Events.FaultInjections = nil, 0
+	// No relay is stopped, so worker-a leaves the clock set.
+	if c := r.Clocks; c != nil {
+		c.Set = slices.DeleteFunc(c.Set, func(n Name) bool { return n == "worker-a" })
+		c.Clocksource = slices.DeleteFunc(c.Clocksource, func(s Clocksource) bool { return s.Host == "worker-a" })
+		c.Probes = slices.DeleteFunc(c.Probes, func(p Probes) bool { return p.VM == "worker-a" })
+	}
 }
 
 func TestSmokeRunFailedHealth(t *testing.T) {

@@ -168,6 +168,7 @@ func (r Run) Validate() error {
 	c.directions(&r)
 	c.captureIncomplete(&r)
 	c.injections(&r)
+	c.clocks(&r)
 	c.lab(&r)
 	return errors.Join(c.errs...)
 }

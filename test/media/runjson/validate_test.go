@@ -1340,6 +1340,9 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
 			r.Captures, r.CaptureHealth, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, nil, Resolved{}, 0, nil, nil
 			r.NGRequests, r.Events.NGCommands = nil, 0
+			for i := range r.Clocks.Probes {
+				r.Clocks.Probes[i].LastReadingAt, r.Clocks.Probes[i].MaxEpsilonMs = nil, nil
+			}
 		}, "", ""},
 		{"unloaded", func(r *Run) {}, "", ""},
 		{"reason while ok", func(r *Run) {

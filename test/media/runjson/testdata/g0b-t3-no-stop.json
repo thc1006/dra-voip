@@ -210,6 +210,27 @@
       "path": "lab/bridge-netfilter-after.txt",
       "sha256": "1a9b3941504a870455d1a8fca5c64c81ab30e57bc802c3adddcd6edea2a12715",
       "bytes": 640
+    },
+    {
+      "id": "clock-ua-1",
+      "kind": "clock-probes",
+      "path": "clock/ua-1-probes.txt",
+      "sha256": "1a5a5000b2dd60162ddc92fa2a59e055bcb75b61c173d899347c085a6b7f2023",
+      "bytes": 2100
+    },
+    {
+      "id": "clock-ua-2",
+      "kind": "clock-probes",
+      "path": "clock/ua-2-probes.txt",
+      "sha256": "c5e9ab2e8a563e2a4e82d46f5a2edc6239699f21d0cd8951456e2233285d788f",
+      "bytes": 2100
+    },
+    {
+      "id": "clock-worker-a",
+      "kind": "clock-probes",
+      "path": "clock/worker-a-probes.txt",
+      "sha256": "8743fa7992ee67e3ced672880d3bdb127a2ddc322cd370b494e9585a2d4c6d2d",
+      "bytes": 2500
     }
   ],
   "uas": [
@@ -575,6 +596,129 @@
       "widthMs": null
     }
   ],
+  "clocks": {
+    "r": 0.25,
+    "limitMs": 20,
+    "set": [
+      "ua-1",
+      "ua-2",
+      "worker-a"
+    ],
+    "clocksource": [
+      {
+        "host": "lab-host",
+        "role": "lab-host",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "ua-1",
+        "role": "vm",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "ua-2",
+        "role": "vm",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "worker-a",
+        "role": "vm",
+        "value": "kvm-clock"
+      }
+    ],
+    "probes": [
+      {
+        "vm": "ua-1",
+        "file": "clock-ua-1",
+        "count": 9000,
+        "lost": 0,
+        "gaps": 0,
+        "firstAt": "2026-12-05T02:59:40.5Z",
+        "lastAt": "2026-12-05T03:01:29.75Z",
+        "preRun": {
+          "from": "2026-12-05T02:59:45.5Z",
+          "to": "2026-12-05T02:59:55.5Z",
+          "warmupT1": "2026-12-05T02:59:45.48Z",
+          "epsilonMs": 0.75
+        },
+        "lastT2": "2026-12-05T03:01:29.5Z",
+        "lastReadingAt": "2026-12-05T03:01:25Z",
+        "maxEpsilonMs": 1.25,
+        "emptyIntersections": 0,
+        "uncoveredReadings": 0,
+        "feasible": true,
+        "steps": {
+          "hostFirst": 0,
+          "hostLast": 0,
+          "vmFirst": 2,
+          "vmLast": 2
+        },
+        "finalReported": true,
+        "identityChanged": false,
+        "stepHappened": false
+      },
+      {
+        "vm": "ua-2",
+        "file": "clock-ua-2",
+        "count": 9001,
+        "lost": 0,
+        "gaps": 0,
+        "firstAt": "2026-12-05T02:59:40.5Z",
+        "lastAt": "2026-12-05T03:01:29.75Z",
+        "preRun": {
+          "from": "2026-12-05T02:59:45.5Z",
+          "to": "2026-12-05T02:59:55.5Z",
+          "warmupT1": "2026-12-05T02:59:45.48Z",
+          "epsilonMs": 0.75
+        },
+        "lastT2": "2026-12-05T03:01:29.5Z",
+        "lastReadingAt": "2026-12-05T03:01:25Z",
+        "maxEpsilonMs": 1.5,
+        "emptyIntersections": 0,
+        "uncoveredReadings": 0,
+        "feasible": true,
+        "steps": {
+          "hostFirst": 0,
+          "hostLast": 0,
+          "vmFirst": 2,
+          "vmLast": 2
+        },
+        "finalReported": true,
+        "identityChanged": false,
+        "stepHappened": false
+      },
+      {
+        "vm": "worker-a",
+        "file": "clock-worker-a",
+        "count": 9002,
+        "lost": 0,
+        "gaps": 0,
+        "firstAt": "2026-12-05T02:59:40.5Z",
+        "lastAt": "2026-12-05T03:01:29.75Z",
+        "preRun": {
+          "from": "2026-12-05T02:59:45.5Z",
+          "to": "2026-12-05T02:59:55.5Z",
+          "warmupT1": "2026-12-05T02:59:45.48Z",
+          "epsilonMs": 0.75
+        },
+        "lastT2": "2026-12-05T03:01:29.5Z",
+        "lastReadingAt": "2026-12-05T03:01:25Z",
+        "maxEpsilonMs": 1.75,
+        "emptyIntersections": 0,
+        "uncoveredReadings": 0,
+        "feasible": true,
+        "steps": {
+          "hostFirst": 0,
+          "hostLast": 0,
+          "vmFirst": 2,
+          "vmLast": 2
+        },
+        "finalReported": true,
+        "identityChanged": false,
+        "stepHappened": false
+      }
+    ]
+  },
   "lab": {
     "netemCalibration": "netem-calibration",
     "tcQdisc": "tc-qdisc",

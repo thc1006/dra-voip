@@ -722,6 +722,67 @@ type BridgeFlags struct {
 	NFCallArptables int    `json:"nfCallArptables"`
 }
 
+// Clocks is the clock evidence of a G0b or lab run. R and LimitMs are
+// copied from the oracle settings, so that run.json alone recomputes the
+// gates. Set is the clock set: the VMs whose readings the run maps to the
+// host's timeline.
+type Clocks struct {
+	R           float64       `json:"r"`
+	LimitMs     float64       `json:"limitMs"`
+	Set         []Name        `json:"set"`
+	Clocksource []Clocksource `json:"clocksource"`
+	Probes      []Probes      `json:"probes,omitempty"`
+}
+
+// Clocksource is the clocksource of the lab host or a VM of the set.
+type Clocksource struct {
+	Host  Name       `json:"host"`
+	Role  KernelRole `json:"role"`
+	Value string     `json:"value"`
+}
+
+// Probes sums up the clock probes of one VM. FirstAt, LastAt and the
+// pre-run window are times of the host's clock; LastT2 and LastReadingAt
+// are of the VM's. LastReadingAt and MaxEpsilonMs are null for a run that
+// did not start.
+type Probes struct {
+	VM                 Name       `json:"vm"`
+	File               ID         `json:"file"`
+	Count              int        `json:"count"`
+	Lost               int        `json:"lost"`
+	Gaps               int        `json:"gaps"`
+	FirstAt            time.Time  `json:"firstAt"`
+	LastAt             time.Time  `json:"lastAt"`
+	PreRun             PreRun     `json:"preRun"`
+	LastT2             *time.Time `json:"lastT2"`
+	LastReadingAt      *time.Time `json:"lastReadingAt"`
+	MaxEpsilonMs       *float64   `json:"maxEpsilonMs"`
+	EmptyIntersections int        `json:"emptyIntersections"`
+	UncoveredReadings  int        `json:"uncoveredReadings"`
+	Feasible           bool       `json:"feasible"`
+	Steps              StepCounts `json:"steps"`
+	FinalReported      bool       `json:"finalReported"`
+	IdentityChanged    bool       `json:"identityChanged"`
+	StepHappened       bool       `json:"stepHappened"`
+}
+
+// PreRun is the window probed before the run. WarmupT1 is the last
+// answered probe sent before it, null if none.
+type PreRun struct {
+	From      time.Time  `json:"from"`
+	To        time.Time  `json:"to"`
+	WarmupT1  *time.Time `json:"warmupT1"`
+	EpsilonMs float64    `json:"epsilonMs"`
+}
+
+// StepCounts are the first and last step counts of each side.
+type StepCounts struct {
+	HostFirst int64 `json:"hostFirst"`
+	HostLast  int64 `json:"hostLast"`
+	VMFirst   int64 `json:"vmFirst"`
+	VMLast    int64 `json:"vmLast"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int     `json:"schemaVersion"`
@@ -781,8 +842,9 @@ type Run struct {
 	Directions []Direction `json:"directions,omitempty"`
 	Injections []Injection `json:"injections,omitempty"`
 
-	// Lab is set for G0b and lab runs.
-	Lab *Lab `json:"lab,omitempty"`
+	// Clocks and Lab are set for G0b and lab runs.
+	Clocks *Clocks `json:"clocks,omitempty"`
+	Lab    *Lab    `json:"lab,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.
