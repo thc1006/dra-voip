@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,30 +127,81 @@ func storedFiles(t *testing.T, db *bolt.DB, txn ids.TxnID) state.GrantFiles {
 	return got
 }
 
-func TestLedgerGrantStoresFiles(t *testing.T) {
-	files := reconcile.GrantFiles{Endpoint: []byte("endpoint\n"), CDI: []byte("cdi\n")}
-	db := testDB(t)
-	l := &Ledger{DB: db, Record: testRecord, Now: time.Now}
-	p := reconcile.Intent{TxnID: ids.TxnID{2}, Kind: reconcile.Grant, TargetGen: 1,
-		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
-	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p, files) }); err != nil {
+// grantFiles is a Ledger's GrantFiles that needs the block: the files
+// are its def and a number that counts the calls.
+func grantFiles() func(*state.LocalTx, reconcile.Body) (state.GrantFiles, error) {
+	n := 0
+	return func(tx *state.LocalTx, b reconcile.Body) (state.GrantFiles, error) {
+		blk, ok, err := tx.Block(testRecord, b.Block)
+		if err != nil || !ok {
+			return state.GrantFiles{}, fmt.Errorf("block %s: %v, %w", b.Block, ok, err)
+		}
+		n++
+		f := fmt.Appendf(nil, "%s %d\n", strings.Join(blk.Def, ","), n)
+		return state.GrantFiles{Endpoint: f, CDI: f}, nil
+	}
+}
+
+// addBlock stores testBlock, block 1 of worker-a, as Available.
+func addBlock(t *testing.T, db *bolt.DB) {
+	t.Helper()
+	def := strings.Split("dra-voip-block-v2,realm=lab,localIP=10.77.0.11,advertisedIP=10.77.0.11,"+
+		"media=udp:20000-20255,gateIngress=udp:10.77.0.11:25001,relayBackend=tcp:127.0.0.1:26001,"+
+		"kamailioSetID=1,authority=dra", ",")
+	err := state.Update(db, func(tx *state.LocalTx) error {
+		return tx.AddBlock(testRecord, state.BlockRecord{Def: def, State: "Available", StateBootID: testUID})
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := storedFiles(t, db, p.TxnID); string(got.Endpoint) != "endpoint\n" || string(got.CDI) != "cdi\n" {
-		t.Errorf("stored files %q", got)
+}
+
+func TestLedgerGrantStoresFiles(t *testing.T) {
+	db := testDB(t)
+	addBlock(t, db)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles()}
+	p := reconcile.Intent{TxnID: ids.TxnID{2}, Kind: reconcile.Grant, TargetGen: 1,
+		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
+	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p, reconcile.GrantFiles{}) }); err != nil {
+		t.Fatal(err)
+	}
+	want := "dra-voip-block-v2,realm=lab,"
+	if got := storedFiles(t, db, p.TxnID); !strings.HasPrefix(string(got.Endpoint), want) || !strings.HasPrefix(string(got.CDI), want) {
+		t.Errorf("stored files %q, want the block's", got)
+	}
+}
+
+func TestLedgerGrantNeedsBlock(t *testing.T) {
+	db := testDB(t)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles()}
+	p := reconcile.Intent{TxnID: ids.TxnID{3}, Kind: reconcile.Grant, TargetGen: 1,
+		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
+	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p, reconcile.GrantFiles{}) }); err == nil {
+		t.Error("grant intent written without its block")
+	}
+	err := l.Update(func(tx reconcile.Tx) error {
+		open, err := tx.Intents()
+		if len(open) != 0 {
+			t.Errorf("intents %+v, want none", open)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
 // An abandoned grant was never a grant: the claim may ask again.
 func TestLedgerRegrantAfterAbandon(t *testing.T) {
 	db := testDB(t)
-	l := &Ledger{DB: db, Record: testRecord, Now: time.Now}
+	addBlock(t, db)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles()}
 	first := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.Grant, TargetGen: 1,
 		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
 	second := first
 	second.TxnID = ids.TxnID{6}
 	err := l.Update(func(tx reconcile.Tx) error {
-		if err := tx.WriteIntent(first, reconcile.GrantFiles{Endpoint: []byte("old\n"), CDI: []byte("old\n")}); err != nil {
+		if err := tx.WriteIntent(first, reconcile.GrantFiles{}); err != nil {
 			return err
 		}
 		return tx.Abandon(first.TxnID)
@@ -157,14 +209,12 @@ func TestLedgerRegrantAfterAbandon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = l.Update(func(tx reconcile.Tx) error {
-		return tx.WriteIntent(second, reconcile.GrantFiles{Endpoint: []byte("new\n"), CDI: []byte("new\n")})
-	})
+	err = l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(second, reconcile.GrantFiles{}) })
 	if err != nil {
 		t.Fatalf("second grant intent: %v", err)
 	}
-	if got := storedFiles(t, db, second.TxnID); string(got.Endpoint) != "new\n" || string(got.CDI) != "new\n" {
-		t.Errorf("stored files %q, want the new ones", got)
+	if got := storedFiles(t, db, second.TxnID); !strings.HasSuffix(string(got.CDI), " 2\n") {
+		t.Errorf("stored files %q, want the second ones", got)
 	}
 }
 

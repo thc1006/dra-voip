@@ -20,6 +20,7 @@ package node
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"fmt"
 	"slices"
 	"time"
 
@@ -35,6 +36,9 @@ type Ledger struct {
 	DB     *bolt.DB
 	Record string
 	Now    func() time.Time
+	// GrantFiles makes a grant's files from its block as tx reads it, in
+	// the transaction that writes the grant intent.
+	GrantFiles func(tx *state.LocalTx, b reconcile.Body) (state.GrantFiles, error)
 }
 
 // Update runs f in one state.db transaction.
@@ -111,17 +115,22 @@ func set(dst *state.Intent, in reconcile.Intent) {
 		Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID}
 }
 
-func (t *ledgerTx) WriteIntent(in reconcile.Intent, f reconcile.GrantFiles) error {
+// WriteIntent stores a grant with the files of GrantFiles, not f.
+func (t *ledgerTx) WriteIntent(in reconcile.Intent, _ reconcile.GrantFiles) error {
 	s := state.Intent{Kind: kinds[in.Kind]}
 	set(&s, in)
 	if in.Kind != reconcile.Grant {
 		return t.tx.WriteIntent(t.l.Record, in.TxnID, s)
 	}
+	files, err := t.l.GrantFiles(t.tx, in.Body)
+	if err != nil {
+		return fmt.Errorf("files of grant %v: %w", in.TxnID, err)
+	}
 	// An abandoned grant of the claim left its files.
 	if _, err := t.tx.DeleteGrantFiles(t.l.Record, in.Body.ClaimUID); err != nil {
 		return err
 	}
-	return t.tx.WriteGrantIntent(t.l.Record, in.TxnID, s, state.GrantFiles{Endpoint: f.Endpoint, CDI: f.CDI})
+	return t.tx.WriteGrantIntent(t.l.Record, in.TxnID, s, files)
 }
 
 func (t *ledgerTx) ChangeIntent(in reconcile.Intent) error {
