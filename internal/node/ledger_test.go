@@ -311,3 +311,57 @@ func TestLedgerTakesLocalLock(t *testing.T) {
 	}()
 	_ = l.update(local, func(*ledgerTx) error { return nil })
 }
+
+// The stored kind and state are state.db's strings; reading back,
+// state's one init and one relax kind stand for two kinds each.
+func TestLedgerKindsAndStates(t *testing.T) {
+	for i, c := range []struct {
+		kind, back reconcile.RelaxKind
+		stored     string
+	}{
+		{reconcile.Grant, reconcile.Grant, state.IntentGrant},
+		{reconcile.AuthorizeStart, reconcile.AuthorizeStart, state.IntentAuthorize},
+		{reconcile.AddBlock, reconcile.AddBlock, state.IntentRelax},
+		{reconcile.CoolingToAvailable, reconcile.AddBlock, state.IntentRelax},
+		{reconcile.Init6, reconcile.Init6, state.IntentInit},
+		{reconcile.Init7, reconcile.Init6, state.IntentInit},
+	} {
+		db := testDB(t)
+		addBlock(t, db)
+		l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles()}
+		in := reconcile.Intent{TxnID: ids.TxnID{byte(i + 1)}, Kind: c.kind, TargetGen: 1,
+			Body: reconcile.Body{Block: testBlock, ToState: "Starting", ClaimUID: testUID}}
+		if c.stored == state.IntentInit {
+			in.Body = reconcile.Body{}
+		}
+		for _, st := range []struct {
+			state  reconcile.IntentState
+			stored string
+		}{{reconcile.Written, state.IntentWritten}, {reconcile.Sent, state.IntentSent}, {reconcile.Confirmed, state.IntentConfirmed}} {
+			in.State = st.state
+			err := l.Update(func(tx reconcile.Tx) error {
+				if st.state == reconcile.Written {
+					return tx.WriteIntent(in, reconcile.GrantFiles{})
+				}
+				return tx.ChangeIntent(in)
+			})
+			if err != nil {
+				t.Fatalf("kind %d, state %d: %v", c.kind, st.state, err)
+			}
+			_ = state.Update(db, func(tx *state.LocalTx) error {
+				s, _, err := tx.Intent(testRecord, in.TxnID)
+				if err != nil || s.Kind != c.stored || s.State != st.stored {
+					t.Errorf("kind %d, state %d: stored %q, %q, %v; want %q, %q", c.kind, st.state, s.Kind, s.State, err, c.stored, st.stored)
+				}
+				return nil
+			})
+			_ = l.Update(func(tx reconcile.Tx) error {
+				open, err := tx.Intents()
+				if err != nil || len(open) != 1 || open[0].Kind != c.back || open[0].State != st.state || open[0].Init != (c.stored == state.IntentInit) {
+					t.Errorf("kind %d, state %d: read back %+v, %v; want kind %d", c.kind, st.state, open, err, c.back)
+				}
+				return nil
+			})
+		}
+	}
+}
