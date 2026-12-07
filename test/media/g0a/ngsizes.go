@@ -115,7 +115,10 @@ var (
 // tcpdumpFrames checks how the tcpdump of a capture directory ended and
 // returns the frames it captured. It needs exit status 0, one listening
 // line, a kernel drop count of 0, no interface drops, and every packet the
-// filter received captured.
+// filter received captured. From libpcap 1.11.1 on, the interface count of
+// a promiscuous capture, as this one is, includes the interface's
+// rx_dropped, which also counts packets dropped for other reasons, so a
+// capture that lost nothing can fail there.
 func tcpdumpFrames(dir string) (int, error) {
 	code, err := os.ReadFile(filepath.Join(dir, "tcpdump.exit"))
 	if err != nil {
