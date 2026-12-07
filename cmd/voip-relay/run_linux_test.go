@@ -36,6 +36,23 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
+// With FAKE_RTPENGINE set, the test binary is RTPengine: it listens on
+// --listen-tcp-ng, creates that file once connected and waits.
+func TestMain(m *testing.M) {
+	if connected := os.Getenv("FAKE_RTPENGINE"); connected != "" {
+		l, err := net.Listen("tcp4", strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng="))
+		if err != nil {
+			os.Exit(4)
+		}
+		if _, err := l.Accept(); err != nil {
+			os.Exit(5)
+		}
+		_ = os.WriteFile(connected, nil, 0o600)
+		select {}
+	}
+	os.Exit(m.Run())
+}
+
 // node answers AuthorizeStart with reply, and AlreadyAuthorized after an OK.
 type node struct {
 	reply authority.Reply
@@ -179,4 +196,35 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+func TestDemoModeInTerminationMessage(t *testing.T) {
+	fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
+	bin := t.TempDir()
+	if err := os.Symlink(os.Args[0], filepath.Join(bin, "rtpengine")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	connected := filepath.Join(t.TempDir(), "connected")
+	t.Setenv("FAKE_RTPENGINE", connected)
+	var stderr syncBuffer
+	done := make(chan int, 1)
+	go func() { done <- run([]string{"run", "--demo-media"}, &stderr) }()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(connected); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("RTPengine not connected: %s", stderr.String())
+		}
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if rc := <-done; rc != 0 {
+		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+	if msg, err := os.ReadFile(terminationLog); err != nil || string(msg) != "demo media mode, without ConfirmStart" {
+		t.Errorf("termination message %q, %v", msg, err)
+	}
 }

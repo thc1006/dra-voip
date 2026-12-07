@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/relay"
 )
@@ -60,9 +61,16 @@ func run(args []string, stderr io.Writer) int {
 			return 2
 		}
 		err = runRelay(*demoMedia, *twice, slog.New(slog.NewTextHandler(stderr, nil)))
+		// Kubernetes shows the termination message in the Pod's status.
+		var msg []string
+		if *demoMedia {
+			msg = append(msg, "demo media mode, without ConfirmStart")
+		}
 		if err != nil {
-			// Kubernetes shows it in the Pod's status.
-			_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)
+			msg = append(msg, err.Error())
+		}
+		if len(msg) > 0 {
+			_ = os.WriteFile(terminationLog, []byte(strings.Join(msg, ": ")), 0o644)
 		}
 	case len(args) == 2 && args[0] == "install":
 		err = relay.Install(args[1])

@@ -76,10 +76,7 @@ func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 	defer func() { _ = l.Close() }()
 	if demoMedia {
 		log.Warn("demo media: RTPengine runs without ConfirmStart, for the demo only")
-		if err := relay.DemoMedia(ctx, e, gate, log); err != nil {
-			return fmt.Errorf("demo media: %w", err)
-		}
-		return nil
+		return relay.DemoMedia(ctx, e, gate, log)
 	}
 	<-ctx.Done()
 	return nil
