@@ -76,7 +76,7 @@ func (s *session) logf(format string, args ...any) {
 var snmpFiles = [2]string{"capture/snmp-before.txt", "capture/snmp-after.txt"}
 
 func (s *session) recordSNMP(ctx context.Context, file string) error {
-	b, err := s.rt.RootlessNetnsSNMP(ctx)
+	b, err := s.rt.NetnsSNMP(ctx)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(s.dir, file), b, 0o644)
 	}

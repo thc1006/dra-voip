@@ -111,11 +111,10 @@ func (r *Runtime) Running(ctx context.Context) ([]string, error) {
 	return r.names(ctx, "ps", "--filter", "name=^"+Prefix, "--format", "{{.Names}}")
 }
 
-// RootlessNetnsSNMP returns /proc/net/snmp of the network namespace that
-// holds the bridges of rootless podman's networks.
-func (r *Runtime) RootlessNetnsSNMP(ctx context.Context) ([]byte, error) {
-	out, _, err := r.run(ctx, "unshare", "--rootless-netns", "cat", "/proc/net/snmp")
-	return out, err
+// NetnsSNMP returns /proc/net/snmp of the network namespace that holds the
+// bridges of the runtime's networks.
+func (r *Runtime) NetnsSNMP(ctx context.Context) ([]byte, error) {
+	return r.InNetns(ctx, "cat", "/proc/net/snmp")
 }
 
 // InNetns runs a command where the bridges of the runtime's networks are:

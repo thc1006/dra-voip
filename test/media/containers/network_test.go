@@ -152,14 +152,27 @@ func TestOwned(t *testing.T) {
 	}
 }
 
-func TestRootlessNetnsSNMP(t *testing.T) {
+func TestNetnsSNMP(t *testing.T) {
 	const snmp = "Ip: Forwarding ReasmReqds\nIp: 1 0\n"
 	rt, calls := seqRuntime(snmp)
-	if b, err := rt.RootlessNetnsSNMP(t.Context()); err != nil || string(b) != snmp {
-		t.Errorf("RootlessNetnsSNMP = %q, %v; want %q", b, err, snmp)
+	if b, err := rt.NetnsSNMP(t.Context()); err != nil || string(b) != snmp {
+		t.Errorf("NetnsSNMP = %q, %v; want %q", b, err, snmp)
 	}
 	if want := []string{"unshare --rootless-netns cat /proc/net/snmp"}; !slices.Equal(*calls, want) {
 		t.Errorf("calls %q, want %q", *calls, want)
+	}
+
+	// docker's bridges are in the host's namespace.
+	rt, calls = seqRuntime()
+	rt.Name = "docker"
+	var host []string
+	rt.Host = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		host = args
+		return []byte(snmp), nil, nil
+	}
+	if b, err := rt.NetnsSNMP(t.Context()); err != nil || string(b) != snmp ||
+		strings.Join(host, " ") != "cat /proc/net/snmp" || len(*calls) > 0 {
+		t.Errorf("docker NetnsSNMP = %q, %v; host argv %q, runtime calls %q", b, err, host, *calls)
 	}
 }
 
