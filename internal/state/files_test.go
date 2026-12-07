@@ -227,22 +227,31 @@ func TestDeleteGrantFiles(t *testing.T) {
 
 // The files read back from disk must be the stored ones too.
 func TestCommitGrantFilesChecksReadBack(t *testing.T) {
-	db := filesDB(t)
-	readBack := GrantFiles{Endpoint: testFiles.Endpoint, CDI: []byte("{}\n")}
-	err := Update(db, func(tx *LocalTx) error {
-		return tx.CommitGrantFiles(testRecord, grantTxn, testCDI, readBack)
-	})
-	if err == nil {
-		t.Fatal("committed a grant whose CDI spec read back differently")
-	}
-	if err := db.View(func(tx *bolt.Tx) error {
-		b, _, err := (&LocalTx{tx}).Block(testRecord, testName())
-		if b.CDISHA256 != "" {
-			t.Errorf("the refused commit wrote %+v", b)
+	other := []byte("{}\n")
+	for _, tc := range []struct {
+		name     string
+		readBack GrantFiles
+	}{
+		{"endpoint.json", GrantFiles{Endpoint: other, CDI: testFiles.CDI}},
+		{"CDI spec", GrantFiles{Endpoint: testFiles.Endpoint, CDI: other}},
+		{"both", GrantFiles{Endpoint: other, CDI: other}},
+	} {
+		db := filesDB(t)
+		err := Update(db, func(tx *LocalTx) error {
+			return tx.CommitGrantFiles(testRecord, grantTxn, testCDI, tc.readBack)
+		})
+		if err == nil {
+			t.Errorf("%s read back differently: committed", tc.name)
 		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
+		if err := db.View(func(tx *bolt.Tx) error {
+			b, _, err := (&LocalTx{tx}).Block(testRecord, testName())
+			if b.CDISHA256 != "" {
+				t.Errorf("%s: the refused commit wrote %+v", tc.name, b)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
