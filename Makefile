@@ -105,6 +105,7 @@ verify-hack:
 	hack/kind/build-node-image_test.sh
 	hack/kind/cluster_test.sh
 	hack/lab/lab-tools_test.sh
+	hack/lab/lab_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
