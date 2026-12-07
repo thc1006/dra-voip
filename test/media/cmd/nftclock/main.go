@@ -14,26 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command nftclock times nft rule loads where the rules go: it runs in the
-// nft-helper container, keeps nft -e -i as its child and reads the clock
-// next to nft's pipes. It reads commands from stdin, one per line:
-//
-//	prep CMD        load CMD; reply ok
-//	inject ID CMD   read the clock (E_min), load CMD and read it again on
-//	                nft's "# new generation" (E_max); reply
-//	                "inject ID E_MIN E_MAX" in Unix nanoseconds
-//	list CMD        reply with nft's stdout as it is, then end; nft ends a
-//	                listing with no line of its own, so CMD must list one
-//	                block, as a table or chain, which ends with its brace
-//
-// nft's echo of a load comes first as "echo TAG LINE", with the object's
-// handle under -a, which nft -e -i leaves out otherwise, and its stderr as
-// "detail TAG LINE"; a failed command ends its reply with "error TAG
-// MESSAGE". TAG is the inject's ID, or the command's name. A command that
-// timed out may still complete, and its late generation line could not be
-// told from the next one's, so every later command fails with "session
-// broken". At EOF nftclock closes nft's stdin, waits for it and exits 0,
-// or 1 if the session broke.
+// Command nftclock times nft rule loads next to nft; see usage.
 package main
 
 import (
@@ -47,6 +28,25 @@ import (
 	"strings"
 	"time"
 )
+
+const usage = `usage: nftclock [-timeout D] [-nft PATH] [-a] < COMMANDS
+
+nftclock runs nft -e -i as its child and reads commands, one per line:
+
+  prep CMD        load CMD; reply ok
+  inject ID CMD   read the clock (E_min), load CMD and read it again on
+                  nft's "# new generation" (E_max); reply
+                  "inject ID E_MIN E_MAX" in Unix nanoseconds
+  list CMD        reply with nft's stdout as it is, then end; CMD must list
+                  one block, as a table or chain, which ends with its brace
+
+A load must change the ruleset: nft prints no generation line otherwise.
+nft's echo of a load comes first as "echo TAG LINE", with the handle
+under -a, and its stderr as "detail TAG LINE"; a failed command ends its
+reply with "error TAG MESSAGE". TAG is the inject's ID, or the command's
+name. After a timeout every command fails with "session broken", as a
+late generation line could answer the next one. At EOF nftclock closes
+nft's stdin, waits for it and exits 0, or 1 if the session broke.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
@@ -77,7 +77,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	nftPath := f.String("nft", "nft", "the nft binary")
 	handles := f.Bool("a", false, "have nft echo each object's handle, as nft -a does")
 	if err := f.Parse(args); err != nil || f.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: nftclock [-timeout D] [-nft PATH] [-a] < COMMANDS")
+		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	nftArgs := []string{"-e", "-i"}

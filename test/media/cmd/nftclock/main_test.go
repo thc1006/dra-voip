@@ -205,3 +205,10 @@ func TestNftclockHandle(t *testing.T) {
 		}
 	}
 }
+
+func TestNftclockUsage(t *testing.T) {
+	var stderr bytes.Buffer
+	if code := run([]string{"extra"}, strings.NewReader(""), io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "inject ID CMD") {
+		t.Errorf("exit %d, stderr %q; want 2 and the commands", code, stderr.String())
+	}
+}
