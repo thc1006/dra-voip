@@ -60,7 +60,7 @@ func TestWriteFileReplaces(t *testing.T) {
 	dir := t.TempDir()
 	name := CDIFileName(testUID)
 	for _, data := range []string{"first\n", "second\n"} {
-		if err := WriteFile(discard, dir, name, CDITempPrefix(testUID), []byte(data), 0o644); err != nil {
+		if _, err := WriteFile(discard, dir, name, CDITempPrefix(testUID), []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		fi, err := os.Lstat(filepath.Join(dir, name))
@@ -84,7 +84,7 @@ func TestTempNoFollow(t *testing.T) {
 	if err := os.Symlink(target, temp); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteFile(discard, dir, CDIFileName(testUID), CDITempPrefix(testUID), []byte("x"), 0o644); !errors.Is(err, os.ErrExist) {
+	if _, err := WriteFile(discard, dir, CDIFileName(testUID), CDITempPrefix(testUID), []byte("x"), 0o644); !errors.Is(err, os.ErrExist) {
 		t.Errorf("WriteFile over a symlink = %v, want ErrExist", err)
 	}
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
@@ -115,7 +115,7 @@ func TestWriteFileEvents(t *testing.T) {
 	dir := t.TempDir()
 	var log bytes.Buffer
 	rec := events.New(&log, "", func() (int64, int64) { return 0, 0 })
-	if err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
+	if _, err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, EndpointName)
@@ -147,14 +147,14 @@ func TestWriteFileKeepsSameBytes(t *testing.T) {
 	before := lstatFile(t, path)
 	var log bytes.Buffer
 	rec := events.New(&log, "", func() (int64, int64) { return 0, 0 })
-	if err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
+	if _, err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil {
 		t.Fatal(err)
 	}
 	if !os.SameFile(before, lstatFile(t, path)) || strings.Contains(log.String(), "rename") {
 		t.Errorf("same bytes written again; events\n%s", log.String())
 	}
 	log.Reset()
-	if err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("y\n"), EndpointMode); err != nil {
+	if _, err := WriteFile(rec, dir, EndpointName, EndpointName, []byte("y\n"), EndpointMode); err != nil {
 		t.Fatal(err)
 	}
 	// sha256 of "x\n" and "y\n"

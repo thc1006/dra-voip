@@ -119,17 +119,17 @@ func encode(s cdiSpec) ([]byte, *specs.Spec, error) {
 }
 
 // ReadBackCDI checks that the CDI library reads the spec at path and that
-// the file's SHA-256 is want's.
-func ReadBackCDI(path string, want []byte) error {
+// the file's SHA-256 is want's. It returns what it read.
+func ReadBackCDI(path string, want []byte) ([]byte, error) {
 	if _, err := cdi.ReadSpec(path, 0); err != nil {
-		return err
+		return nil, err
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if g, w := sha256.Sum256(got), sha256.Sum256(want); g != w {
-		return fmt.Errorf("%s: read back SHA-256 %x, want %x", path, g, w)
+		return nil, fmt.Errorf("%s: read back SHA-256 %x, want %x", path, g, w)
 	}
-	return nil
+	return got, nil
 }

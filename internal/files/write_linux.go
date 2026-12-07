@@ -44,25 +44,25 @@ func CDITempPrefix(uid string) string { return "dra.voip-claim-" + uid }
 // a random part and ".tmp" in dir itself, made with O_EXCL and
 // O_NOFOLLOW, syncs it, renames it to final, syncs dir and reads final
 // back, recording the last three steps in rec. Until the rename, an error
-// removes the temporary file.
-func WriteFile(rec *events.Recorder, dir, final, tmp string, data []byte, mode os.FileMode) (err error) {
+// removes the temporary file. It returns what it read of final.
+func WriteFile(rec *events.Recorder, dir, final, tmp string, data []byte, mode os.FileMode) (got []byte, err error) {
 	path := filepath.Join(dir, final)
 	found, err := readNoFollow(path)
 	switch {
 	case err == nil && bytes.Equal(found, data):
 		_ = rec.Record("read-back", map[string]string{"path": path, "sha256": fmt.Sprintf("%x", sha256.Sum256(found))})
-		return nil
+		return found, nil
 	case err == nil:
 		f, d := fmt.Sprintf("%x", sha256.Sum256(found)), fmt.Sprintf("%x", sha256.Sum256(data))
 		_ = rec.Record("differs", map[string]string{"path": path, "found": f, "stored": d})
 		slog.Warn("file differs from the stored bytes, writing them back", "path", path, "found", f, "stored", d)
 	case !errors.Is(err, os.ErrNotExist):
-		return err
+		return nil, err
 	}
 	name := filepath.Join(dir, tmp+"."+randText()+".tmp")
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		if name != "" {
@@ -77,35 +77,35 @@ func WriteFile(rec *events.Recorder, dir, final, tmp string, data []byte, mode o
 		err = f.Sync()
 	}
 	if err := errors.Join(err, f.Close()); err != nil {
-		return err
+		return nil, err
 	}
 	if err := fault.Point(fault.FilesAfterTmpFsync); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.Rename(name, path); err != nil {
-		return err
+		return nil, err
 	}
 	name = ""
 	_ = rec.Record("rename", map[string]string{"path": path})
 	if err := fault.Point(fault.FilesAfterRename); err != nil {
-		return err
+		return nil, err
 	}
 	if err := syncDir(dir); err != nil {
-		return err
+		return nil, err
 	}
 	_ = rec.Record("dir-fsync", map[string]string{"dir": dir})
 	if err := fault.Point(fault.FilesAfterDirFsync); err != nil {
-		return err
+		return nil, err
 	}
-	got, err := readNoFollow(path)
+	got, err = readNoFollow(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !bytes.Equal(got, data) {
-		return fmt.Errorf("%s: read back differs from the bytes written", path)
+		return nil, fmt.Errorf("%s: read back differs from the bytes written", path)
 	}
 	_ = rec.Record("read-back", map[string]string{"path": path, "sha256": fmt.Sprintf("%x", sha256.Sum256(got))})
-	return nil
+	return got, nil
 }
 
 // RemoveFile unlinks dir/name, if there, and syncs dir.

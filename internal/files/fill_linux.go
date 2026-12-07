@@ -38,9 +38,9 @@ type FillDeps struct {
 	// Files returns the stored bytes, or false once the grant intent is
 	// committed or abandoned or the UID is revoked.
 	Files func(ctx context.Context) (state.GrantFiles, bool, error)
-	// Commit commits the grant, or returns false if its intent was
-	// abandoned since Files.
-	Commit func(ctx context.Context) (bool, error)
+	// Commit commits the grant with the files read back, or returns
+	// false if its intent was abandoned since Files.
+	Commit func(ctx context.Context, readBack state.GrantFiles) (bool, error)
 }
 
 // Fill writes uid's directories and grant files from the stored bytes
@@ -64,16 +64,17 @@ func Fill(ctx context.Context, uid string, d FillDeps) (bool, error) {
 	if _, err := MakeJournalDir(d.Journal, uid, d.RelayUID); err != nil {
 		return false, err
 	}
-	if err := WriteFile(d.Events, config, EndpointName, EndpointName, stored.Endpoint, EndpointMode); err != nil {
+	var back state.GrantFiles
+	if back.Endpoint, err = WriteFile(d.Events, config, EndpointName, EndpointName, stored.Endpoint, EndpointMode); err != nil {
 		return false, err
 	}
-	if err := WriteFile(d.Events, d.CDI, CDIFileName(uid), CDITempPrefix(uid), stored.CDI, CDIMode); err != nil {
+	if _, err := WriteFile(d.Events, d.CDI, CDIFileName(uid), CDITempPrefix(uid), stored.CDI, CDIMode); err != nil {
 		return false, err
 	}
-	if err := ReadBackCDI(filepath.Join(d.CDI, CDIFileName(uid)), stored.CDI); err != nil {
+	if back.CDI, err = ReadBackCDI(filepath.Join(d.CDI, CDIFileName(uid)), stored.CDI); err != nil {
 		return false, err
 	}
-	committed, err := d.Commit(ctx)
+	committed, err := d.Commit(ctx, back)
 	if err != nil || committed {
 		return committed, err
 	}

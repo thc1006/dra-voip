@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,8 +53,11 @@ func newFillTest(t *testing.T) *fillTest {
 		UIDLock: locks.NewLock(), Claims: t.TempDir(), Journal: t.TempDir(), CDI: t.TempDir(),
 		RelayUID: os.Getuid(), Events: discard,
 		Files: func(context.Context) (state.GrantFiles, bool, error) { return f.stored, f.open, nil },
-		Commit: func(context.Context) (bool, error) {
+		Commit: func(_ context.Context, back state.GrantFiles) (bool, error) {
 			f.commits++
+			if !bytes.Equal(back.Endpoint, f.stored.Endpoint) || !bytes.Equal(back.CDI, f.stored.CDI) {
+				return false, fmt.Errorf("read back %q, stored %q", back, f.stored)
+			}
 			return !f.abandoned, nil
 		},
 	}

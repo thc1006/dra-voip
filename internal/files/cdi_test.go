@@ -125,24 +125,24 @@ func TestReadBackMismatchNoCommit(t *testing.T) {
 		}
 	}
 	write(b)
-	if err := ReadBackCDI(path, b); err != nil {
+	if _, err := ReadBackCDI(path, b); err != nil {
 		t.Fatalf("same bytes: %v", err)
 	}
 	// Still a valid spec, one byte off.
 	write([]byte(strings.Replace(string(b), "/etc/dra-voip", "/etc/dra-voiq", 1)))
-	if ReadBackCDI(path, b) == nil {
+	if _, err := ReadBackCDI(path, b); err == nil {
 		t.Error("changed byte passed")
 	}
 	// The same bytes as want, but not a spec the library accepts.
 	bad := []byte(`{"cdiVersion":"0.3.0","kind":"dra.voip/endpoint","devices":[]}`)
 	write(bad)
-	if ReadBackCDI(path, bad) == nil {
+	if _, err := ReadBackCDI(path, bad); err == nil {
 		t.Error("spec without devices passed")
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if ReadBackCDI(path, b) == nil {
+	if _, err := ReadBackCDI(path, b); err == nil {
 		t.Error("missing file passed")
 	}
 }
