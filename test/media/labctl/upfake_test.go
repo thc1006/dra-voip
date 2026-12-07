@@ -421,9 +421,15 @@ func (t *tools) virsh(a []string) ([]byte, []byte, error) {
 			return nil, nil, &lab.ExitError{Code: 1, Stderr: "error: failed to start network"}
 		}
 		n.active = true
+		if a[1] == lab.MgmtNetwork {
+			h.libvirt["ip"] += mgmtNAT
+		}
 	}
 	return nil, nil, nil
 }
+
+// mgmtNAT is the rule libvirt adds for lab-mgmt when it starts.
+const mgmtNAT = "\t\tip saddr 10.78.0.0/24 ip daddr != 10.78.0.0/24 masquerade\n"
 
 // vmOf returns the lab VM of user@<management address>.
 func vmOf(userHost string) string {

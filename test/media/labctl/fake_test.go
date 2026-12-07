@@ -366,6 +366,9 @@ func (h *fakeHost) virsh(a []string) ([]byte, []byte, error) {
 			return []byte(n.xml(a[1])), nil, nil
 		case "net-destroy":
 			n.active = false
+			if n.bridge == lab.MgmtBridge {
+				h.libvirt["ip"] = strings.Replace(h.libvirt["ip"], mgmtNAT, "", 1)
+			}
 			return nil, nil, nil
 		case "net-undefine":
 			if n.active {
