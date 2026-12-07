@@ -26,6 +26,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 func TestLabOpsWorkload(t *testing.T) {
@@ -93,5 +97,14 @@ func TestLabOpsTeardown(t *testing.T) {
 		if n := len(f.called("rm -f dravoip-g0b-ua-")); n != 4 {
 			t.Errorf("%d UA containers removed, want 4: %q", n, f.calls)
 		}
+	}
+}
+
+func TestLabOpsWantImages(t *testing.T) {
+	var d Deps
+	d.Build.Images = []lab.ImageRef{{Ref: g0a.RTPengineImage, ConfigDigest: cfgRelay}, {Ref: kamailiocfg.Image, ConfigDigest: cfgKam}}
+	// A repo digest never carries the tag the pin has.
+	if got := (labOps{d}).wantImages(); !slices.Equal(got, wantImages) {
+		t.Errorf("wantImages() = %+v, want %+v", got, wantImages)
 	}
 }

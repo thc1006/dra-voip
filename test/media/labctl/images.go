@@ -237,19 +237,30 @@ var (
 	manifestTypes = []string{"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
 )
 
+// RepoDigest is the repo digest ref, an image pinned by digest, has
+// once pulled: its name without the tag, then the digest.
+func RepoDigest(ref string) (string, error) {
+	repo, digest, ok := strings.Cut(ref, "@")
+	if !ok || !digestRE.MatchString(digest) {
+		return "", fmt.Errorf("image %s is not pinned by digest", ref)
+	}
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return repo + "@" + digest, nil
+}
+
 // registryImage reads the three digests of a pulled image on vm, pulling
 // it first if pull is set. ref is pinned by digest, which repoDigests
 // must hold. If that digest is an index, its linux/amd64 manifest is
 // taken; the manifest's config digest must be the CRI image ID. Each
 // digest is of a different object and is never turned into another.
 func registryImage(ctx context.Context, e Env, vm lab.VM, name, ref string, pull bool) (lab.ImageRef, error) {
-	repo, digest, ok := strings.Cut(ref, "@")
-	if !ok || !digestRE.MatchString(digest) {
-		return lab.ImageRef{}, fmt.Errorf("image %s is not pinned by digest", ref)
+	repoDigest, err := RepoDigest(ref)
+	if err != nil {
+		return lab.ImageRef{}, err
 	}
-	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
-		repo = repo[:i]
-	}
+	_, digest, _ := strings.Cut(ref, "@")
 	if pull {
 		if _, err := e.onVM(ctx, vm, "sudo", "crictl", "pull", ref); err != nil {
 			return lab.ImageRef{}, err
@@ -260,8 +271,8 @@ func registryImage(ctx context.Context, e Env, vm lab.VM, name, ref string, pull
 		return lab.ImageRef{}, err
 	}
 	r := lab.ImageRef{Name: name, Ref: ref, Kind: "registry", ConfigDigest: img.ID, RepoDigests: img.RepoDigests}
-	if !slices.Contains(img.RepoDigests, repo+"@"+digest) {
-		return r, fmt.Errorf("%s lists repo digests %q, without %s@%s", ref, img.RepoDigests, repo, digest)
+	if !slices.Contains(img.RepoDigests, repoDigest) {
+		return r, fmt.Errorf("%s lists repo digests %q, without %s", ref, img.RepoDigests, repoDigest)
 	}
 	top, err := content(ctx, e, vm, digest)
 	if err != nil {

@@ -178,7 +178,11 @@ func (o labOps) wantImages() []WantImage {
 	for _, im := range o.d.Build.Images {
 		wi := WantImage{Ref: im.Ref, ConfigDigest: im.ConfigDigest}
 		if im.Ref == kamailiocfg.Image {
-			wi.RepoDigest = kamailiocfg.Image
+			// A pin without a digest stays whole and matches no repo digest.
+			wi.RepoDigest = im.Ref
+			if d, err := labctl.RepoDigest(im.Ref); err == nil {
+				wi.RepoDigest = d
+			}
 		}
 		w = append(w, wi)
 	}
