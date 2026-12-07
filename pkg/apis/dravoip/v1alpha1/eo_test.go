@@ -19,12 +19,15 @@ package v1alpha1
 import (
 	"cmp"
 	"fmt"
+	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -257,5 +260,65 @@ func TestEODefaults(t *testing.T) {
 		noBlocks["spec"].(map[string]any)["blocks"]}
 	if want := []any{false, int64(0), false, []any{}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("spec.retired, spec.conflictAck, blocks[0].retired, omitted blocks = %#v, want %#v", got, want)
+	}
+}
+
+func TestTypesMatchCRD(t *testing.T) {
+	b, err := os.ReadFile(eoCRD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := parseCRD(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchSchema(t, "", reflect.TypeFor[EndpointOwnership](), c.s)
+}
+
+// matchSchema checks that typ and s have the same fields, recursively, with
+// the same types, and that a field is required exactly when Go always
+// writes it.
+func matchSchema(t *testing.T, path string, typ reflect.Type, s *structuralschema.Structural) {
+	want := map[reflect.Kind]string{reflect.Struct: "object", reflect.Slice: "array",
+		reflect.String: "string", reflect.Int64: "integer", reflect.Bool: "boolean"}[typ.Kind()]
+	if s == nil {
+		t.Errorf("%s: no schema for Go %s", path, typ)
+		return
+	}
+	if s.Type != want {
+		t.Errorf("%s: Go %s, schema type %q", path, typ, s.Type)
+		return
+	}
+	switch typ.Kind() {
+	case reflect.Slice:
+		matchSchema(t, path+"[]", typ.Elem(), s.Items)
+	case reflect.Struct:
+		var required []string
+		if s.ValueValidation != nil {
+			required = s.ValueValidation.Required
+		}
+		seen := map[string]bool{}
+		for f := range typ.Fields() {
+			if f.Anonymous {
+				continue
+			}
+			name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+			seen[name] = true
+			field := strings.TrimPrefix(path+"."+name, ".")
+			p, ok := s.Properties[name]
+			if !ok {
+				t.Errorf("%s: not in the schema", field)
+				continue
+			}
+			if req := slices.Contains(required, name); req == strings.Contains(opts, "omit") {
+				t.Errorf("%s: required %v, json options %q", field, req, opts)
+			}
+			matchSchema(t, field, f.Type, &p)
+		}
+		for name := range s.Properties {
+			if !seen[name] {
+				t.Errorf("%s.%s: no Go field", path, name)
+			}
+		}
 	}
 }
