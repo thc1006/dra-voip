@@ -35,7 +35,8 @@ const (
 	runLabel  = "io.dravoip.run"
 	toolName  = "g0run"
 	// maxContainers caps the running dravoip- containers of this user's
-	// podman, whatever started them.
+	// podman, whatever started them: those of the default instance, and of
+	// the run's own instance when it has one.
 	maxContainers = 8
 	// runContainers is how many a G0a call keeps running at once.
 	runContainers = 5
@@ -112,6 +113,17 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	running, err := rt.Running(ctx)
 	if err != nil {
 		return err
+	}
+	// The limit is the host's, so a run in an instance of its own counts the
+	// default instance's too. A run in the default instance cannot see the
+	// containers of other instances, so runs in two instances must not
+	// overlap.
+	if root, _ := rt.Instance(); root != "" {
+		more, err := rt.Default().Running(ctx)
+		if err != nil {
+			return err
+		}
+		running = append(running, more...)
 	}
 	if len(running)+adds > maxContainers {
 		errs = append(errs, fmt.Errorf("%d dravoip- containers are running and this run adds %d, over the limit of %d: %s",

@@ -52,8 +52,9 @@ func TestCheckCleanInstancePrints(t *testing.T) {
 	err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers)
 	wantErr(t, err, g0aPodman+"rm -f dravoip-g0a-relay-1", g0aPodman+"network rm dravoip-g0a", g0aPodman+"pull "+kamailiocfg.Image)
 	noRemovals(t, f)
+	// Only the count of running containers reads the default instance.
 	for _, c := range f.calls() {
-		if !strings.HasPrefix(c, "--root "+g0aRoot+" --runroot "+g0aRunRoot+" ") {
+		if !strings.HasPrefix(c, "--root "+g0aRoot+" --runroot "+g0aRunRoot+" ") && c != "ps --filter name=^dravoip- --format {{.Names}}" {
 			t.Errorf("podman %s: not in the G0a instance", c)
 		}
 	}
@@ -120,5 +121,29 @@ func TestCheckCleanInstanceConmon(t *testing.T) {
 	wantErr(t, err, "conmon pid 4343 of dravoip-g0a-relay-1")
 	if strings.Contains(err.Error(), "4242") {
 		t.Errorf("a conmon of the default instance counted: %v", err)
+	}
+}
+
+func TestTooManyContainersTwoInstances(t *testing.T) {
+	// Two running in each instance: 4 and this run's 5 are over 8.
+	both := func(args []string) (string, string, error) {
+		if args[0] == "--root" {
+			return "dravoip-g0a-x\ndravoip-g0a-y\n", "", nil
+		}
+		return "dravoip-b2-w\ndravoip-b2-x\n", "", nil
+	}
+	f := cleanHost(t).on("ps --filter name=^dravoip-", both)
+	wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers),
+		"4 dravoip- containers", "dravoip-g0a-x", "dravoip-b2-w")
+	// Two in the G0a instance alone fit.
+	g0aOnly := func(args []string) (string, string, error) {
+		if args[0] == "--root" {
+			return "dravoip-g0a-x\ndravoip-g0a-y\n", "", nil
+		}
+		return "", "", nil
+	}
+	f = cleanHost(t).on("ps --filter name=^dravoip-", g0aOnly)
+	if err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers); err != nil {
+		t.Errorf("2 running: %v", err)
 	}
 }

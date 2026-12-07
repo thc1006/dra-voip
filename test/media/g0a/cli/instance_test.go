@@ -63,8 +63,9 @@ esac
 	if !slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "network create") }) {
 		t.Fatalf("no network create among the calls %q", calls)
 	}
+	// Only the count of running containers reads the default instance too.
 	for _, c := range calls {
-		if !strings.HasPrefix(c, "--root "+root+" --runroot "+runRoot+" ") {
+		if !strings.HasPrefix(c, "--root "+root+" --runroot "+runRoot+" ") && c != "ps --filter name=^dravoip- --format {{.Names}}" {
 			t.Errorf("podman %s: want the instance's --root and --runroot first", c)
 		}
 	}

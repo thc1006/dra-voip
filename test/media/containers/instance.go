@@ -66,6 +66,13 @@ func (r *Runtime) Argv(args ...string) []string {
 // instance, or empty strings for the default one.
 func (r *Runtime) Instance() (root, runRoot string) { return r.root, r.runRoot }
 
+// Default returns a copy of r that uses the default libpod instance.
+func (r *Runtime) Default() *Runtime {
+	d := *r
+	d.root, d.runRoot = "", ""
+	return &d
+}
+
 // CommandLine returns the command a person runs for podman args in r's
 // instance.
 func (r *Runtime) CommandLine(args ...string) string {
