@@ -39,13 +39,14 @@ type sipPacket struct {
 }
 
 var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip offer to callee", "sip answer from callee",
-	"sip answer to caller", "sip bye answered", "sip no failure response", "sip no early body"}
+	"sip answer to caller", "sip bye answered", "sip no failure response", "sip no early body", "sip one invite transaction"}
 
 // CheckSIP finds call c by the Call-ID of the caller's first INVITE to
 // Kamailio. It checks that each UA sent an audio SDP with its own address
 // and RTP port, and that the SDP both UAs got points at the relay of the
 // caller's set. A datagram to or from the SIP port that does not parse,
 // keep-alives aside, fails the checks that need a message to be absent.
+// Only one INVITE transaction per call is in scope.
 func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var legs Legs
 	caller, callee, err := c.check(t)
@@ -89,18 +90,22 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 
 	var offer, calleeAnswer, answer, byeOK, failure, early *sipPacket
 	byes := map[uint32]bool{} // CSeq numbers of the caller's BYEs
+	// Both hops carry the INVITE's CSeq: a proxy does not change it (RFC
+	// 3261 table 2), while the Via branch differs between hops.
+	cseq := invite.m.CSeqNum
 	for i := range call {
 		p := &call[i]
 		m, toCaller := p.m, p.dst == callerSIP
 		switch {
 		case m.IsRequest && m.Method == "BYE" && p.src == callerSIP:
 			byes[m.CSeqNum] = true
-		case m.IsRequest && m.Method == "INVITE" && p.dst.Addr() == callee.IP && offer == nil:
+		case m.IsRequest && m.Method == "INVITE" && m.CSeqNum == cseq && p.dst.Addr() == callee.IP && offer == nil:
 			offer = p
-		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status/100 == 2 && p.src.Addr() == callee.IP && calleeAnswer == nil:
+		case !m.IsRequest && m.CSeqMethod == "INVITE" && m.CSeqNum == cseq && m.Status/100 == 2 &&
+			p.src.Addr() == callee.IP && calleeAnswer == nil:
 			calleeAnswer = p
 		case !toCaller || m.IsRequest:
-		case m.CSeqMethod == "INVITE" && m.Status == 200 && answer == nil:
+		case m.CSeqMethod == "INVITE" && m.CSeqNum == cseq && m.Status == 200 && answer == nil:
 			answer = p
 		case m.CSeqMethod == "BYE" && m.Status == 200 && byes[m.CSeqNum]:
 			byeOK = p
@@ -137,7 +142,24 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		{Name: sipCheckNames[5], Err: present(byeOK, byeMsg)},
 		{Name: sipCheckNames[6], Err: errors.Join(absent(failure, "the caller got %d to its INVITE"), unparsedErr)},
 		{Name: sipCheckNames[7], Err: errors.Join(absent(early, "the caller got a %d with a body"), unparsedErr)},
+		{Name: sipCheckNames[8], Err: errors.Join(otherInvite(call, invite, callee.IP), unparsedErr)},
 	}
+}
+
+// otherInvite reports a message of an INVITE transaction other than the
+// caller's INVITE and its copy to the callee. The direction matters: the
+// callee numbers its own requests (RFC 3261 section 12.2.1.1).
+func otherInvite(call []sipPacket, invite *sipPacket, callee netip.Addr) error {
+	for _, p := range call {
+		m := p.m
+		ours := m.IsRequest && (p.src == invite.src || p.dst.Addr() == callee) ||
+			!m.IsRequest && (p.dst == invite.src || p.src.Addr() == callee)
+		if m.CSeqMethod != "INVITE" || ours && m.CSeqNum == invite.m.CSeqNum {
+			continue
+		}
+		return fmt.Errorf("out of scope: another INVITE transaction, CSeq %d, from %s to %s", m.CSeqNum, p.src, p.dst)
+	}
+	return nil
 }
 
 // callerInvite returns the caller's first INVITE to Kamailio, whose Call-ID
