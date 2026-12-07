@@ -46,3 +46,46 @@ func TestVariantSets(t *testing.T) {
 		t.Errorf("g0-sets.cfg has no %s:\n%s", want, b.String())
 	}
 }
+
+func TestWriteVariant(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v    kamailiocfg.Variant
+		want string
+	}{{
+		name: "M01",
+		want: "# Generated for the call's variant; do not edit.\n" +
+			"#!define G0_OFFER_FLAGS \"replace-origin\"\n" +
+			"#!define G0_ANSWER_FLAGS \"replace-origin\"\n",
+	}, {
+		name: "echo",
+		v:    kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.EchoBackwards}},
+		want: "# Generated for the call's variant; do not edit.\n" +
+			"#!define G0_OFFER_FLAGS \"replace-origin media-echo=backwards\"\n" +
+			"#!define G0_ANSWER_FLAGS \"replace-origin\"\n",
+	}, {
+		name: "transcoding",
+		v:    kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.ForceTranscoding}},
+		want: "# Generated for the call's variant; do not edit.\n" +
+			"#!define G0_OFFER_FLAGS \"replace-origin force-transcoding\"\n" +
+			"#!define G0_ANSWER_FLAGS \"replace-origin\"\n",
+	}} {
+		var b bytes.Buffer
+		if err := kamailiocfg.WriteVariant(&b, tc.v); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if b.String() != tc.want {
+			t.Errorf("%s: got\n%s\nwant\n%s", tc.name, b.String(), tc.want)
+		}
+	}
+}
+
+func TestWriteVariantRefuses(t *testing.T) {
+	// Each would change the cfg's syntax or split into two flags.
+	for _, flag := range []string{"", "a b", `a"b`, "a\nb", "-x", "a\\b"} {
+		var b bytes.Buffer
+		if err := kamailiocfg.WriteVariant(&b, kamailiocfg.Variant{OfferFlags: []string{flag}}); err == nil {
+			t.Errorf("flag %q accepted; wrote\n%s", flag, b.String())
+		}
+	}
+}

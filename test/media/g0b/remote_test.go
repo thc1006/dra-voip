@@ -187,6 +187,7 @@ func TestPushRunDir(t *testing.T) {
 	for _, tc := range []struct{ host, local, remote string }{
 		{"10.78.0.10", "kamailio/g0.cfg", KamailioDir + "/" + testRunID + "/g0.cfg"},
 		{"10.78.0.10", "kamailio/g0-sets.cfg", KamailioDir + "/" + testRunID + "/g0-sets.cfg"},
+		{"10.78.0.10", "kamailio/g0-variant.cfg", KamailioDir + "/" + testRunID + "/g0-variant.cfg"},
 		{"10.78.0.21", "ua-a/in/tone.wav", RunsDir + "/" + testRunID + "/ua-a/in/tone.wav"},
 		{"10.78.0.22", "ua-b/in/tone.wav", RunsDir + "/" + testRunID + "/ua-b/in/tone.wav"},
 	} {
@@ -207,7 +208,7 @@ func TestPushRunDir(t *testing.T) {
 			t.Errorf("no read of %s's input as uid 10001 in %q", ua, f.log)
 		}
 	}
-	if len(got) != 3 || len(got["cp"]) != 2 || len(got["ua-1"]) != 1 || got["ua-1"][0].Rel != "ua-a/in/tone.wav" ||
+	if len(got) != 3 || len(got["cp"]) != 3 || len(got["ua-1"]) != 1 || got["ua-1"][0].Rel != "ua-a/in/tone.wav" ||
 		len(got["ua-2"]) != 1 || got["ua-2"][0].Rel != "ua-b/in/tone.wav" {
 		t.Errorf("manifests %+v", got)
 	}

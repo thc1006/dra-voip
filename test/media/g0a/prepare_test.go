@@ -72,6 +72,13 @@ func TestPrepareLayout(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-sets.cfg")); err != nil || !bytes.Equal(b, sets.Bytes()) {
 		t.Errorf("kamailio/g0-sets.cfg differs from WriteSets: %v", err)
 	}
+	var variant bytes.Buffer
+	if err := kamailiocfg.WriteVariant(&variant, kamailiocfg.Variant{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !bytes.Equal(b, variant.Bytes()) {
+		t.Errorf("kamailio/g0-variant.cfg differs from M01's WriteVariant: %v", err)
+	}
 	for _, tc := range []struct {
 		ua         string
 		own, other float64

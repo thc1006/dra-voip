@@ -145,6 +145,13 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-sets.cfg"), sets.Bytes(), 0o644); err != nil {
 		return err
 	}
+	var variant bytes.Buffer
+	if err := kamailiocfg.WriteVariant(&variant, kamailiocfg.Variant{}); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-variant.cfg"), variant.Bytes(), 0o644); err != nil {
+		return err
+	}
 	for _, s := range specs {
 		if err := wav.Write(filepath.Join(dir, s.UA, "in/tone.wav"), sampleRate, playfile.Build(s)); err != nil {
 			return err

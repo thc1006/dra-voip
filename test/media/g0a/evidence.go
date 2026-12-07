@@ -362,6 +362,7 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", LinkStatsFiles[0]},
 		entry{"bridge-link-stats-after", "link-stats", LinkStatsFiles[1]},
 		entry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"}, entry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"},
+		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
 		entry{"call-params", "call-params", CallFile})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {

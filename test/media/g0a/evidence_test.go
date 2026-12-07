@@ -46,13 +46,16 @@ func evidenceRunDir(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	var sets strings.Builder
+	var sets, variant strings.Builder
 	if err := kamailiocfg.WriteSets(&sets, topology.G0a()); err != nil {
+		t.Fatal(err)
+	}
+	if err := kamailiocfg.WriteVariant(&variant, kamailiocfg.Variant{}); err != nil {
 		t.Fatal(err)
 	}
 	for name, s := range map[string]string{
 		"ua-a/in/tone.wav": "tone a", "ua-b/in/tone.wav": "tone b",
-		"kamailio/g0.cfg": string(kamailio.G0), "kamailio/g0-sets.cfg": sets.String(),
+		"kamailio/g0.cfg": string(kamailio.G0), "kamailio/g0-sets.cfg": sets.String(), "kamailio/g0-variant.cfg": variant.String(),
 		"logs/kamailio-check.log": "config file ok\n", "logs/dravoip-g0a-relay-1.log": "Startup complete\n",
 		promiscFile: "2025-12-04T00:00:00Z on\n",
 		RunIDFile:   "20251203T235959Z-abcd\n",
@@ -121,14 +124,14 @@ func TestEvidenceFiles(t *testing.T) {
 		"ua-b-wav": "ua-b/out/rec.wav", "ua-b-log": "ua-b/out/pjsua.log", "ua-b-stdout": "ua-b/out/stdout.log",
 		"ua-b-wav-poll": "ua-b/out/wavpoll.txt", "ua-b-tone": "ua-b/in/tone.wav",
 		"bridge-pcap": "capture/bridge.pcap", "bridge-stderr": "capture/tcpdump.stderr",
-		"kamailio-cfg": "kamailio/g0.cfg", "kamailio-sets": "kamailio/g0-sets.cfg",
+		"kamailio-cfg": "kamailio/g0.cfg", "kamailio-sets": "kamailio/g0-sets.cfg", "kamailio-variant": "kamailio/g0-variant.cfg",
 		"kamailio-check-log": "logs/kamailio-check.log", "dravoip-g0a-relay-1-log": "logs/dravoip-g0a-relay-1.log",
 		"dravoip-g0a-kamailio-log": "logs/dravoip-g0a-kamailio.log", "bridge-promisc": promiscFile,
 		"bridge-link-stats-before": LinkStatsFiles[0], "bridge-link-stats-after": LinkStatsFiles[1], "call-params": CallFile,
 	}
 	kinds := map[string]runjson.FileKind{"wav": "wav", "log": "pjsua-log", "stdout": "pjsua-stdout", "poll": "wav-poll",
 		"tone": "tone", "pcap": "pcap", "stderr": "tcpdump-stderr", "cfg": "kamailio-cfg", "sets": "kamailio-cfg",
-		"promisc": "promisc", "before": "link-stats", "after": "link-stats", "params": "call-params"}
+		"variant": "kamailio-cfg", "promisc": "promisc", "before": "link-stats", "after": "link-stats", "params": "call-params"}
 	if len(r.Files) != len(want) {
 		t.Errorf("%d files, want %d: %+v", len(r.Files), len(want), r.Files)
 	}

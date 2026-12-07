@@ -82,6 +82,14 @@ func TestG0ConfigRules(t *testing.T) {
 	if strings.Index(cfg, inc) < strings.LastIndex(cfg, "loadmodule") {
 		t.Errorf("%s comes before the last loadmodule", inc)
 	}
+	// The variant's defines come before anything that can use them.
+	variant := `include_file "g0-variant.cfg"`
+	if n := strings.Count(cfg, variant); n != 1 {
+		t.Errorf("%s occurs %d times, want 1", variant, n)
+	}
+	if strings.Index(cfg, variant) > strings.Index(cfg, "loadmodule") {
+		t.Errorf("%s comes after the first loadmodule", variant)
+	}
 
 	req := block(t, cfg, "request_route")
 	if !strings.HasPrefix(strings.TrimSpace(req), `if (is_method("CANCEL"))`) {
@@ -189,6 +197,15 @@ func TestG0ConfigMedia(t *testing.T) {
 	noSDP := block(t, reply, `!has_body("application/sdp")`)
 	if !strings.Contains(noSDP, "G0-FAIL") || strings.Contains(noSDP, "drop") {
 		t.Errorf("the block for a 2xx without SDP must log G0-FAIL and not drop:\n%s", noSDP)
+	}
+	// The flags come from g0-variant.cfg alone.
+	for call, flags := range map[string]string{"rtpengine_offer(": "rtpengine_offer(G0_OFFER_FLAGS)", "rtpengine_answer(": "rtpengine_answer(G0_ANSWER_FLAGS)"} {
+		if strings.Count(cfg, call) != strings.Count(cfg, flags) {
+			t.Errorf("a %s call in g0.cfg does not take its flags from %s", call, flags)
+		}
+	}
+	if strings.Contains(cfg, "replace-origin") {
+		t.Error("g0.cfg names replace-origin itself; it comes from g0-variant.cfg")
 	}
 	if strings.Contains(cfg, "replace-session-connection") {
 		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")

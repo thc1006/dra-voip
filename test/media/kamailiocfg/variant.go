@@ -17,16 +17,36 @@ limitations under the License.
 package kamailiocfg
 
 import (
+	"fmt"
+	"io"
 	"maps"
+	"regexp"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// RTPengine offer flags of the self-tests (mr26.0.1.30
+// docs/ng_control_protocol.md; a hyphen may stand for a space, L975).
+const (
+	// EchoBackwards sends the caller's media back to the caller and drops
+	// the callee's (L518 to L522): self-test 3.
+	EchoBackwards = "media-echo=backwards"
+	// ForceTranscoding transcodes even PCMU to PCMU (L1020 to L1024):
+	// self-test 5.
+	ForceTranscoding = "force-transcoding"
+)
+
+// flag keeps a flag one word of the define's string.
+var flag = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9=._-]*$`)
 
 // Variant is how the Kamailio config of a G0 call differs from M01's.
 type Variant struct {
 	// SameRelay puts every caller in relay-1's set, so that both calls of
 	// the crosstalk variant share one relay.
 	SameRelay bool
+	// OfferFlags are added to M01's for rtpengine_offer.
+	OfferFlags []string
 }
 
 // Topology returns t with the relay sets of the variant.
@@ -38,4 +58,21 @@ func (v Variant) Topology(t topology.Topology) topology.Topology {
 		}
 	}
 	return t
+}
+
+// WriteVariant writes g0-variant.cfg, which g0.cfg includes first: the
+// defines that set the variant's rtpengine flags.
+func WriteVariant(w io.Writer, v Variant) error {
+	offer := append([]string{"replace-origin"}, v.OfferFlags...)
+	for _, f := range v.OfferFlags {
+		if !flag.MatchString(f) {
+			return fmt.Errorf("offer flag %q is not allowed in the cfg", f)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("# Generated for the call's variant; do not edit.\n")
+	fmt.Fprintf(&b, "#!define G0_OFFER_FLAGS \"%s\"\n", strings.Join(offer, " "))
+	b.WriteString("#!define G0_ANSWER_FLAGS \"replace-origin\"\n")
+	_, err := io.WriteString(w, b.String())
+	return err
 }
