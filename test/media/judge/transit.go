@@ -54,14 +54,14 @@ type packetID struct {
 func DirTransit(key string, legs []rtp.Leg, up, down netip.AddrPort) Transit {
 	sent := firstSeen(legs, up)
 	received := firstSeen(legs, down)
-	tr := Transit{Key: key, ReceivedOnly: len(received.at)}
+	tr := Transit{Key: key, ReceivedOnly: len(received.first)}
 	for _, id := range sent.order {
-		at, ok := received.at[id]
+		r, ok := received.first[id]
 		if !ok {
 			tr.SentOnly++
 			continue
 		}
-		d := at.Sub(sent.at[id])
+		d := r.At.Sub(sent.first[id].At)
 		tr.Times = append(tr.Times, d)
 		tr.ReceivedOnly--
 		if len(tr.Times) == 1 || d > tr.Max {
@@ -72,25 +72,25 @@ func DirTransit(key string, legs []rtp.Leg, up, down netip.AddrPort) Transit {
 }
 
 type seen struct {
-	at    map[packetID]time.Time
+	first map[packetID]rtp.Packet
 	order []packetID
 }
 
-// firstSeen returns when each packet to dst was first captured.
+// firstSeen returns the first copy captured of each packet to dst.
 func firstSeen(legs []rtp.Leg, dst netip.AddrPort) seen {
-	s := seen{at: map[packetID]time.Time{}}
+	s := seen{first: map[packetID]rtp.Packet{}}
 	for _, l := range legs {
 		if l.Key.Dst != dst {
 			continue
 		}
 		for _, p := range l.Packets {
 			id := packetID{l.Key.SSRC, p.Seq, p.Timestamp}
-			first, ok := s.at[id]
+			first, ok := s.first[id]
 			if !ok {
 				s.order = append(s.order, id)
-				s.at[id] = p.At
-			} else if p.At.Before(first) {
-				s.at[id] = p.At
+				s.first[id] = p
+			} else if p.At.Before(first.At) {
+				s.first[id] = p
 			}
 		}
 	}
