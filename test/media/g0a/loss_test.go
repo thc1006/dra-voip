@@ -65,7 +65,7 @@ var onePoint = runjson.LossResult{Unestimable: "one capture point"}
 
 func TestLossFromLegs(t *testing.T) {
 	d := loss(t, slices.Concat(atoB(60, 10, 11, 12), btoA(60)))
-	if l := d[0].Loss; l.SenderToRelay != onePoint || l.RelayToReceiver != onePoint {
+	if l := d[0].Loss; !reflect.DeepEqual(l.SenderToRelay, onePoint) || !reflect.DeepEqual(l.RelayToReceiver, onePoint) {
 		t.Errorf("hops %+v, %+v; want %+v", l.SenderToRelay, l.RelayToReceiver, onePoint)
 	}
 	e := d[0].Loss.EndToEnd
@@ -80,7 +80,7 @@ func TestLossFromLegs(t *testing.T) {
 func TestLossEmptyDirection(t *testing.T) {
 	d := loss(t, atoB(60))
 	l := d[1].Loss
-	if l.SenderToRelay != onePoint || l.RelayToReceiver != onePoint {
+	if !reflect.DeepEqual(l.SenderToRelay, onePoint) || !reflect.DeepEqual(l.RelayToReceiver, onePoint) {
 		t.Errorf("hops %+v, %+v; want %+v", l.SenderToRelay, l.RelayToReceiver, onePoint)
 	}
 	e := l.EndToEnd

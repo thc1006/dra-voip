@@ -382,6 +382,29 @@
         "rtpBothWays": true,
         "ok": true
       },
+      "continuity": {
+        "control": "ua-b rtp",
+        "markers": [
+          {
+            "id": "mark-before",
+            "side": "before",
+            "sentAt": "2026-12-04T15:00:03.75Z",
+            "seenAt": "2026-12-04T15:00:03.75025Z"
+          },
+          {
+            "id": "mark-after",
+            "side": "after",
+            "sentAt": "2026-12-04T15:00:32.75Z",
+            "seenAt": null
+          }
+        ],
+        "gaps": [
+          {
+            "from": "2026-12-04T15:00:12.75Z",
+            "to": "2026-12-04T15:00:12.89Z"
+          }
+        ]
+      },
       "stop": {
         "intervalEnd": "2026-12-04T15:01:09Z",
         "ok": true
@@ -405,7 +428,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "relayToReceiver": {
           "unestimable": "one capture point",
@@ -414,7 +440,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "endToEnd": {
           "lost": 2,
@@ -434,7 +463,10 @@
             "duplicates": 1,
             "reordered": 0,
             "conflicts": 0
-          }
+          },
+          "captureIncomplete": [
+            "bridge"
+          ]
         }
       },
       "otherSSRCs": [
@@ -460,7 +492,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "relayToReceiver": {
           "unestimable": "one capture point",
@@ -469,7 +504,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "endToEnd": {
           "lost": 0,
@@ -489,7 +527,10 @@
             "duplicates": 0,
             "reordered": 0,
             "conflicts": 0
-          }
+          },
+          "captureIncomplete": [
+            "bridge"
+          ]
         }
       }
     }

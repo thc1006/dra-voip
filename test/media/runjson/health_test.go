@@ -86,7 +86,7 @@ func TestReadyOK(t *testing.T) {
 		{"SIP without INVITE and OK", func(r *Run) { ready(r).InviteAndOK = false }, path, want},
 		{"no SIP, RTP one way", func(r *Run) { ready(r).CarriesSIP, ready(r).RTPBothWays = false, false }, path, want},
 		{"no SIP, RTP both ways", func(r *Run) { ready(r).CarriesSIP, ready(r).InviteAndOK = false, false }, "", ""},
-		{"recomputed false", func(r *Run) { ready(r).InviteAndOK, ready(r).OK = false, false }, "", ""},
+		{"recomputed false", func(r *Run) { ready(r).InviteAndOK = false; settle(r) }, "", ""},
 		{"false recorded true", func(r *Run) { ready(r).OK = false }, path, "recomputed true"},
 	})
 }
@@ -117,7 +117,7 @@ func TestDropsUnknown(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
 		{"null", func(r *Run) { r.Captures[0].KernelDrops = nil }, path, "recomputed false"},
 		{"3", func(r *Run) { *r.Captures[0].KernelDrops = 3 }, path, "recomputed false"},
-		{"3, not ok", func(r *Run) { *r.Captures[0].KernelDrops, r.CaptureHealth[0].Drops.OK = 3, false }, "", ""},
+		{"3, not ok", func(r *Run) { *r.Captures[0].KernelDrops = 3; settle(r) }, "", ""},
 	})
 }
 
@@ -154,7 +154,8 @@ func healthOf(cp Capture) CaptureHealth {
 }
 
 // settle sets what Validate recomputes from the captures, for changes
-// that test other rules.
+// that test other rules: the oks, then the incomplete captures of each
+// loss count.
 func settle(r *Run) {
 	for i := range r.CaptureHealth {
 		h := &r.CaptureHealth[i]
@@ -165,4 +166,109 @@ func settle(r *Run) {
 			}
 		}
 	}
+	for i := range r.Directions {
+		l := &r.Directions[i].Loss
+		for _, res := range []*LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
+			res.CaptureIncomplete = nil
+		}
+	}
+	for _, h := range r.CaptureHealth {
+		if !whole(h) {
+			incomplete(r, h.Capture)
+		}
+	}
+}
+
+// incomplete lists capture id as incomplete in every loss count.
+func incomplete(r *Run, id ID) {
+	for i := range r.Directions {
+		l := &r.Directions[i].Loss
+		for _, res := range []*LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
+			res.CaptureIncomplete = append(res.CaptureIncomplete, id)
+		}
+	}
+}
+
+// gap adds a pause of the control traffic from a to b after connectAt.
+func gap(r *Run, a, b time.Duration) {
+	h := &r.CaptureHealth[0]
+	at := *h.Ready.ConnectAt
+	h.Continuity.Gaps = append(h.Continuity.Gaps, Gap{at.Add(a), at.Add(b)})
+}
+
+func TestCaptureIncompleteFromConnect(t *testing.T) {
+	const path = "directions[0].loss.senderToRelay.captureIncomplete"
+	checkChanges(t, "g0a-baseline", []change{
+		{"2 s before the connect", func(r *Run) { gap(r, -2*time.Second, 0) }, "", ""},
+		{"2 s before the connect, listed", func(r *Run) { gap(r, -2*time.Second, 0); incomplete(r, "bridge") }, path + "[0]", "bridge is complete"},
+		{"3 s after the connect", func(r *Run) { gap(r, time.Second, 4*time.Second) }, path, "lacks bridge"},
+		{"3 s after the connect, listed", func(r *Run) { gap(r, time.Second, 4*time.Second); incomplete(r, "bridge") }, "", ""},
+	})
+}
+
+func TestCaptureIncomplete(t *testing.T) {
+	const path = "directions[1].loss.endToEnd.captureIncomplete"
+	end := func(r *Run) time.Duration {
+		return r.CaptureHealth[0].Stop.IntervalEnd.Sub(*r.CaptureHealth[0].Ready.ConnectAt)
+	}
+	checkChanges(t, "g0a-baseline", []change{
+		{"stopped abnormally", func(r *Run) { r.Captures[0].Stop.ExitCode, r.CaptureHealth[0].Stop.OK = 1, false }, path, "lacks bridge"},
+		{"stopped abnormally, listed", func(r *Run) { r.Captures[0].Stop.ExitCode = 1; settle(r) }, "", ""},
+		{"not ready, listed", func(r *Run) { r.CaptureHealth[0].Ready.InviteAndOK = false; settle(r) }, "", ""},
+		{"drops unknown, listed", func(r *Run) { r.Captures[0].KernelDrops = new(2); settle(r) }, "", ""},
+		{"listed in one count only", func(r *Run) {
+			r.Captures[0].Stop.ExitCode = 1
+			settle(r)
+			r.Directions[1].Loss.EndToEnd.CaptureIncomplete = nil
+		}, path, "lacks bridge"},
+		{"gap after the BYE", func(r *Run) { gap(r, end(r), end(r)+time.Second) }, "", ""},
+		// Only the part of a gap inside [connectAt, intervalEnd] counts.
+		{"20 ms before the BYE", func(r *Run) { gap(r, end(r)-20*time.Millisecond, end(r)+time.Second) }, "", ""},
+		{"120 ms before the BYE", func(r *Run) { gap(r, end(r)-120*time.Millisecond, end(r)+time.Second) }, path, "lacks bridge"},
+		{"20 ms after the connect", func(r *Run) { gap(r, -time.Second, 20*time.Millisecond) }, "", ""},
+		{"120 ms after the connect", func(r *Run) { gap(r, -time.Second, 120*time.Millisecond) }, path, "lacks bridge"},
+		{"not connected", func(r *Run) { r.CaptureHealth[0].Ready.ConnectAt = nil }, "", ""},
+		{"unknown capture", func(r *Run) { incomplete(r, "tap") }, "directions[0].loss.senderToRelay.captureIncomplete[0]", "tap is not in captures"},
+		{"twice", func(r *Run) {
+			r.Captures[0].Stop.ExitCode = 1
+			settle(r)
+			incomplete(r, "bridge")
+		}, "directions[0].loss.senderToRelay.captureIncomplete[1]", "twice"},
+	})
+}
+
+func TestContinuityGap(t *testing.T) {
+	const path = "captureHealth[0].continuity.gaps[0]"
+	checkChanges(t, "g0a-baseline", []change{
+		{"100 ms", func(r *Run) { gap(r, time.Second, time.Second+100*time.Millisecond) }, path, "not over 100 ms"},
+		{"backwards", func(r *Run) { gap(r, 2*time.Second, time.Second) }, path, "not over 100 ms"},
+		{"before the capture", func(r *Run) { gap(r, -time.Hour, 0) }, join(path, "from"), "before the capture"},
+		{"after the capture", func(r *Run) { gap(r, time.Second, time.Hour) }, join(path, "to"), "after the capture"},
+		{"not connected", func(r *Run) { gap(r, time.Second, 2*time.Second); r.CaptureHealth[0].Ready.ConnectAt = nil }, "captureHealth[0].continuity.gaps", "did not connect"},
+		{"overlapping", func(r *Run) {
+			gap(r, time.Second, 3*time.Second)
+			gap(r, 2*time.Second, 4*time.Second)
+			incomplete(r, "bridge")
+		}, "captureHealth[0].continuity.gaps[1]", "earlier"},
+	})
+}
+
+func TestContinuityMarkers(t *testing.T) {
+	mark := func(r *Run, side MarkerSide) {
+		c := &r.CaptureHealth[0].Continuity
+		at := r.CaptureHealth[0].Ready.CallStartAt
+		c.Markers = append(c.Markers, Marker{ID: "m-" + string(side), Side: side, SentAt: at, SeenAt: &at})
+	}
+	checkChanges(t, "g0a-baseline", []change{
+		{"both", func(r *Run) { mark(r, "before"); mark(r, "after") }, "", ""},
+		{"after only, no control", func(r *Run) { mark(r, "after"); r.CaptureHealth[0].Continuity.Control = "" }, "", ""},
+		{"before twice", func(r *Run) { mark(r, "before"); mark(r, "before") }, "captureHealth[0].continuity.markers[1].side", "twice"},
+		{"no id", func(r *Run) { mark(r, "before"); r.CaptureHealth[0].Continuity.Markers[0].ID = "" }, "captureHealth[0].continuity.markers[0].id", "required"},
+		{"side", func(r *Run) { mark(r, "middle") }, "captureHealth[0].continuity.markers[0].side", "not one of"},
+		{"gaps without control", func(r *Run) {
+			gap(r, time.Second, 2*time.Second)
+			incomplete(r, "bridge")
+			r.CaptureHealth[0].Continuity.Control = ""
+		}, "captureHealth[0].continuity.gaps", "no control traffic"},
+	})
 }

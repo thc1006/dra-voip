@@ -480,10 +480,11 @@ type TxDropped struct {
 // CaptureHealth says whether a capture point can back a judgment that it
 // saw no packet. Validate recomputes each ok.
 type CaptureHealth struct {
-	Capture ID         `json:"capture"`
-	Ready   Ready      `json:"ready"`
-	Stop    StopHealth `json:"stop"`
-	Drops   Drops      `json:"drops"`
+	Capture    ID         `json:"capture"`
+	Ready      Ready      `json:"ready"`
+	Continuity Continuity `json:"continuity"`
+	Stop       StopHealth `json:"stop"`
+	Drops      Drops      `json:"drops"`
 	// DeliveryNote is set on the G0a bridge when tx_dropped grew during the
 	// capture: what it saw may not have reached the UA.
 	DeliveryNote DeliveryNote `json:"deliveryNote,omitempty"`
@@ -501,6 +502,35 @@ type Ready struct {
 	InviteAndOK bool       `json:"inviteAndOK"`
 	RTPBothWays bool       `json:"rtpBothWays"`
 	OK          bool       `json:"ok"`
+}
+
+// Continuity is the control traffic a capture point saw.
+// Control names it, such as "ua-b rtp", and is empty for a variant without
+// any, such as a wrong advertised IP; its markers then stand in for it.
+// Gaps are its pauses of over 100 ms; only the part after ConnectAt
+// counts, and there are none if the call did not connect.
+type Continuity struct {
+	Control string   `json:"control"`
+	Markers []Marker `json:"markers,omitempty"`
+	Gaps    []Gap    `json:"gaps,omitempty"`
+}
+
+// Marker is a packet sent before or after the interval a judgment needs.
+// SeenAt is null if the capture point did not see it.
+type Marker struct {
+	ID     string     `json:"id"`
+	Side   MarkerSide `json:"side"`
+	SentAt time.Time  `json:"sentAt"`
+	SeenAt *time.Time `json:"seenAt"`
+}
+
+// MarkerSide says whether a marker precedes or follows the interval.
+type MarkerSide string
+
+// Gap is a pause in the control traffic.
+type Gap struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
 }
 
 // StopHealth says whether tcpdump stopped normally. IntervalEnd is the
@@ -567,6 +597,9 @@ type LossResult struct {
 	Gap          int    `json:"gap"`
 	Sender       *Side  `json:"sender,omitempty"`
 	Receiver     *Side  `json:"receiver,omitempty"`
+	// CaptureIncomplete lists the captures that were not whole from the
+	// connect to the first BYE; the counts stand.
+	CaptureIncomplete []ID `json:"captureIncomplete,omitempty"`
 }
 
 // Side is rtp.Side: one capture's packets of a leg.

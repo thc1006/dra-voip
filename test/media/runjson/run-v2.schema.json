@@ -374,11 +374,12 @@
     },
     "StopSignal": {"enum": ["SIGINT", "SIGTERM", "none"]},
     "CaptureHealth": {
-      "type": "object", "additionalProperties": false, "required": ["capture", "ready", "stop", "drops"],
+      "type": "object", "additionalProperties": false, "required": ["capture", "ready", "continuity", "stop", "drops"],
       "description": "Whether a capture point can back a judgment that it saw no packet. Validate recomputes each ok.",
       "properties": {
         "capture": {"$ref": "#/$defs/ID"},
         "ready": {"$ref": "#/$defs/Ready"},
+        "continuity": {"$ref": "#/$defs/Continuity"},
         "stop": {"$ref": "#/$defs/StopHealth"},
         "drops": {"$ref": "#/$defs/Drops"},
         "deliveryNote": {"$ref": "#/$defs/DeliveryNote", "description": "Set on the G0a bridge when tx_dropped grew during the capture."}
@@ -396,6 +397,28 @@
         "rtpBothWays": {"type": "boolean"},
         "ok": {"type": "boolean"}
       }
+    },
+    "Continuity": {
+      "type": "object", "additionalProperties": false, "required": ["control"],
+      "properties": {
+        "control": {"type": "string", "description": "The control traffic, such as ua-b rtp; empty for a variant without any."},
+        "markers": {"type": "array", "items": {"$ref": "#/$defs/Marker"}},
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/Gap"}, "description": "Pauses of over 100 ms in the control traffic; only the part after connectAt counts."}
+      }
+    },
+    "Marker": {
+      "type": "object", "additionalProperties": false, "required": ["id", "side", "sentAt", "seenAt"],
+      "properties": {
+        "id": {"type": "string"},
+        "side": {"$ref": "#/$defs/MarkerSide"},
+        "sentAt": {"$ref": "#/$defs/Time"},
+        "seenAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "Null if the capture point did not see it."}
+      }
+    },
+    "MarkerSide": {"enum": ["before", "after"]},
+    "Gap": {
+      "type": "object", "additionalProperties": false, "required": ["from", "to"],
+      "properties": {"from": {"$ref": "#/$defs/Time"}, "to": {"$ref": "#/$defs/Time"}}
     },
     "StopHealth": {
       "type": "object", "additionalProperties": false, "required": ["intervalEnd", "ok"],
@@ -456,7 +479,8 @@
         "receiverOnly": {"type": "boolean"},
         "gap": {"type": "integer"},
         "sender": {"anyOf": [{"$ref": "#/$defs/Side"}, {"type": "null"}]},
-        "receiver": {"anyOf": [{"$ref": "#/$defs/Side"}, {"type": "null"}]}
+        "receiver": {"anyOf": [{"$ref": "#/$defs/Side"}, {"type": "null"}]},
+        "captureIncomplete": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "description": "The captures that were not whole from the connect to the first BYE."}
       }
     },
     "Side": {

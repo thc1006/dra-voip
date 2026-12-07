@@ -404,6 +404,9 @@
         "rtpBothWays": true,
         "ok": true
       },
+      "continuity": {
+        "control": "ua-b rtp"
+      },
       "stop": {
         "intervalEnd": "2026-12-04T15:01:09Z",
         "ok": true
