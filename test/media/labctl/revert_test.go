@@ -246,3 +246,33 @@ func TestRevertLeavesGatesToRun(t *testing.T) {
 		t.Errorf("build files %q, want %q: a revert marks nothing checked", names, want)
 	}
 }
+
+func TestRevertRefusesBeforeAnyChange(t *testing.T) {
+	for name, mod := range map[string]func(h *snapHost, e Env){
+		"base in progress": func(h *snapHost, e Env) {
+			p := progress(t, e, OpCreate)
+			p.State = ProgressInProgress
+			if err := writeProgress(e.StateDir, p); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"VM without base": func(h *snapHost, e Env) { delete(h.snaps, "dravoip-lab-cp") },
+	} {
+		h, e := baseLab(t)
+		mod(h, e)
+		if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err == nil || len(h.changing()) != 0 {
+			t.Errorf("%s: err %v, changed %q", name, err, h.changing())
+		}
+	}
+}
+
+func TestRevertReadsBackCurrent(t *testing.T) {
+	h, e := baseLab(t)
+	h.before[virshKey("snapshot-current", "dravoip-lab-worker-b", "--name")] = func() { h.current["dravoip-lab-worker-b"] = "other" }
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err == nil || !strings.Contains(err.Error(), "dravoip-lab-worker-b") {
+		t.Errorf("err = %v", err)
+	}
+	if len(h.virshCalls("start")) != 0 {
+		t.Errorf("started %q", h.virshCalls("start"))
+	}
+}

@@ -130,7 +130,7 @@ func Revert(ctx context.Context, e Env, buildID, name string) error {
 	if p.Generation != base.Generation {
 		return fmt.Errorf("revert.json is of generation %s, the base of %s", p.Generation, base.Generation)
 	}
-	if err := snapshotPreflight(ctx, e, buildID, p.Generation, baseSame); err != nil {
+	if err := snapshotPreflight(ctx, e, buildID, p.Generation, baseAll); err != nil {
 		return err
 	}
 	if err := p.save(e); err != nil {
@@ -189,12 +189,16 @@ func revertVM(ctx context.Context, e Env, vm, gen string) error {
 		return err
 	}
 	state, err := e.virsh(ctx, "domstate", d)
+	var cur []string
+	if err == nil {
+		cur, err = e.virshList(ctx, "snapshot-current", d, "--name")
+	}
 	var snap *snapshotXML
 	if err == nil {
 		snap, err = e.baseSnapshot(ctx, d)
 	}
-	if err == nil && (strings.TrimSpace(string(state)) != "shut off" || snap == nil || snap.Description != gen) {
-		err = fmt.Errorf("%s is %q after the revert, not shut off on %s of generation %s", d, strings.TrimSpace(string(state)), lab.SnapshotName, gen)
+	if err == nil && (strings.TrimSpace(string(state)) != "shut off" || !slices.Equal(cur, []string{lab.SnapshotName}) || snap == nil || snap.Description != gen) {
+		err = fmt.Errorf("%s is %q on snapshot %q after the revert, not shut off on %s of generation %s", d, strings.TrimSpace(string(state)), cur, lab.SnapshotName, gen)
 	}
 	return err
 }
