@@ -888,6 +888,63 @@
         "ok": true
       },
       "changed": false
-    }
+    },
+    "boot": [
+      {
+        "vm": "cp",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "worker-a",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "worker-b",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "ua-1",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "ua-2",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      }
+    ]
   }
 }

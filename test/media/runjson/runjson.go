@@ -681,6 +681,25 @@ type Lab struct {
 	NFTRuleset       ID                   `json:"nftRuleset"`
 	HostStateSHA256  SHA256               `json:"hostStateSHA256"`
 	BridgeNetfilter  BridgeNetfilterState `json:"bridgeNetfilter"`
+	// Boot is the boot baseline of the five lab VMs, taken when the lab
+	// was built.
+	Boot []BootBaseline `json:"boot,omitempty"`
+}
+
+// BootBaseline is how a lab VM booted when the lab was built: the kernel
+// and initrd libvirt gives it, their hashes and the command line, and
+// uname -r and /proc/cmdline in the VM. BuildRecordSHA256 is the hash of
+// the build record on the lab host.
+type BootBaseline struct {
+	VM                Name   `json:"vm"`
+	KernelPath        string `json:"kernelPath"`
+	InitrdPath        string `json:"initrdPath"`
+	Cmdline           string `json:"cmdline"`
+	KernelSHA256      SHA256 `json:"kernelSHA256"`
+	InitrdSHA256      SHA256 `json:"initrdSHA256"`
+	Release           string `json:"release"`
+	ProcCmdline       string `json:"procCmdline"`
+	BuildRecordSHA256 SHA256 `json:"buildRecordSHA256"`
 }
 
 // BridgeNetfilterState is the bridge netfilter check before and after a

@@ -170,6 +170,7 @@ func (r Run) Validate() error {
 	c.injections(&r)
 	c.clocks(&r)
 	c.lab(&r)
+	c.bootBaseline(&r)
 	return errors.Join(c.errs...)
 }
 

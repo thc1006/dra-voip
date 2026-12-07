@@ -618,7 +618,24 @@
         "tcQdisc": {"$ref": "#/$defs/ID"},
         "nftRuleset": {"$ref": "#/$defs/ID"},
         "hostStateSHA256": {"$ref": "#/$defs/SHA256", "description": "Of the host's nftables ruleset, its ip rules and one extra routing table those rules select."},
-        "bridgeNetfilter": {"$ref": "#/$defs/BridgeNetfilterState"}
+        "bridgeNetfilter": {"$ref": "#/$defs/BridgeNetfilterState"},
+        "boot": {"type": "array", "items": {"$ref": "#/$defs/BootBaseline"}, "description": "The boot baseline of the five lab VMs."}
+      }
+    },
+    "BootBaseline": {
+      "type": "object", "additionalProperties": false,
+      "required": ["vm", "kernelPath", "initrdPath", "cmdline", "kernelSHA256", "initrdSHA256", "release", "procCmdline", "buildRecordSHA256"],
+      "description": "How a lab VM booted when the lab was built.",
+      "properties": {
+        "vm": {"$ref": "#/$defs/Name"},
+        "kernelPath": {"type": "string"},
+        "initrdPath": {"type": "string"},
+        "cmdline": {"type": "string"},
+        "kernelSHA256": {"$ref": "#/$defs/SHA256"},
+        "initrdSHA256": {"$ref": "#/$defs/SHA256"},
+        "release": {"type": "string"},
+        "procCmdline": {"type": "string"},
+        "buildRecordSHA256": {"$ref": "#/$defs/SHA256"}
       }
     },
     "BridgeNetfilterState": {
