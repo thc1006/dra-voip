@@ -17,8 +17,10 @@ limitations under the License.
 package labctl
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,63 @@ import (
 )
 
 const testGen = testBuild + "/1"
+
+// snapEnv is h's Env with build testBuild pending.
+func snapEnv(t *testing.T, h *snapHost) Env {
+	e := h.env()
+	if _, err := NewAttempt(e.StateDir, testBuild, prereqRaw()); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestSnapshotPreflight(t *testing.T) {
+	h := newSnapHost(t)
+	e := snapEnv(t, h)
+	for _, mode := range []int{baseNone, baseSame} {
+		if err := snapshotPreflight(t.Context(), e, testBuild, testGen, mode); err != nil {
+			t.Fatalf("clean lab, mode %d: %v", mode, err)
+		}
+	}
+	if err := snapshotPreflight(t.Context(), e, testBuild, testGen, baseAll); err == nil {
+		t.Error("a revert passed without any base snapshot")
+	}
+	h.snap(testGen)
+	for _, mode := range []int{baseSame, baseAll} {
+		if err := snapshotPreflight(t.Context(), e, testBuild, testGen, mode); err != nil {
+			t.Errorf("same generation, mode %d: %v", mode, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		build string
+		mode  int
+		mod   func(h *snapHost)
+		want  string
+	}{
+		"not the build":       {"lab-20261207T000000Z-ffff", baseSame, nil, "neither current nor pending"},
+		"foreign domain":      {testBuild, baseSame, func(h *snapHost) { h.domains["dravoip-lab-worker-b"].xml = domainXML("worker-b", "lab-other", "") }, "dravoip-lab-worker-b"},
+		"state unknown":       {testBuild, baseSame, func(h *snapHost) { h.fail[virshKey("domstate", "dravoip-lab-ua-1")] = errors.New("x") }, "domstate"},
+		"list fails":          {testBuild, baseSame, func(h *snapHost) { h.fail[virshKey("snapshot-list", "dravoip-lab-cp", "--name")] = errors.New("x") }, "snapshot-list"},
+		"other generation":    {testBuild, baseSame, func(h *snapHost) { h.snaps["dravoip-lab-ua-2"][lab.SnapshotName].desc = testBuild + "/0" }, "dravoip-lab-ua-2"},
+		"base from scratch":   {testBuild, baseNone, func(h *snapHost) { delete(h.snaps, "dravoip-lab-cp") }, "dravoip-lab-ua-1"},
+		"revert lacks a base": {testBuild, baseAll, func(h *snapHost) { delete(h.snaps, "dravoip-lab-cp") }, "dravoip-lab-cp has no"},
+		"revert base running": {testBuild, baseAll, func(h *snapHost) { h.snaps["dravoip-lab-worker-a"][lab.SnapshotName].state = "running" }, "dravoip-lab-worker-a"},
+	} {
+		h := newSnapHost(t)
+		e := snapEnv(t, h)
+		h.snap(testGen)
+		if c.mod != nil {
+			c.mod(h)
+		}
+		err := snapshotPreflight(t.Context(), e, c.build, testGen, c.mode)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+		if ch := h.changing(); len(ch) != 0 {
+			t.Errorf("%s: changed %q", name, ch)
+		}
+	}
+}
 
 func TestReadSnapshotStatus(t *testing.T) {
 	dir := t.TempDir()

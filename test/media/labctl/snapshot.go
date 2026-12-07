@@ -17,7 +17,9 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -147,4 +149,81 @@ func ReadSnapshotStatus(stateDir, buildID string) (SnapshotStatus, error) {
 		}
 	}
 	return s, nil
+}
+
+type snapshotXML struct {
+	Name        string `xml:"name"`
+	Description string `xml:"description"`
+	State       string `xml:"state"`
+	UUID        string `xml:"domain>uuid"`
+}
+
+// baseSnapshot reads the base snapshot of domain d; nil if it has none.
+func (e Env) baseSnapshot(ctx context.Context, d string) (*snapshotXML, error) {
+	names, err := e.virshList(ctx, "snapshot-list", d, "--name")
+	if err != nil || !slices.Contains(names, lab.SnapshotName) {
+		return nil, err
+	}
+	out, err := e.virsh(ctx, "snapshot-dumpxml", d, lab.SnapshotName)
+	if err != nil {
+		return nil, err
+	}
+	var s snapshotXML
+	if err := xml.Unmarshal(out, &s); err != nil {
+		return nil, fmt.Errorf("%s: snapshot XML: %w", d, err)
+	}
+	return &s, nil
+}
+
+// What snapshotPreflight wants of each VM's base snapshot: none, as for a
+// snapshot begun from scratch; none or one of the generation, as for one
+// taken up; or one of the generation taken shut off, as for a revert.
+const (
+	baseNone = iota
+	baseSame
+	baseAll
+)
+
+// snapshotPreflight changes nothing. It wants buildID to be current or
+// pending, each lab domain to carry it, its state and snapshots to be
+// readable, and each base snapshot to be as mode says.
+func snapshotPreflight(ctx context.Context, e Env, buildID, gen string, mode int) error {
+	s, err := LoadState(e.StateDir)
+	if err != nil {
+		return err
+	}
+	if (s.Current == nil || s.Current.StateFile.BuildID != buildID) && (s.Pending == nil || s.Pending.StateFile.BuildID != buildID) {
+		return fmt.Errorf("lab build %s is neither current nor pending", buildID)
+	}
+	var errs []error
+	for _, vm := range e.Lab.Names() {
+		d := lab.DomainName(vm)
+		x, err := e.virsh(ctx, "dumpxml", d)
+		var m lab.LabMeta
+		if err == nil {
+			m, err = lab.ParseLabMetadata(x)
+		}
+		if err == nil && m.Build != buildID {
+			err = fmt.Errorf("%s is of lab build %q, not %s", d, m.Build, buildID)
+		}
+		if err == nil {
+			_, err = e.virsh(ctx, "domstate", d)
+		}
+		var snap *snapshotXML
+		if err == nil {
+			snap, err = e.baseSnapshot(ctx, d)
+		}
+		switch {
+		case err != nil:
+		case snap == nil && mode == baseAll:
+			err = fmt.Errorf("%s has no %s", d, lab.SnapshotName)
+		case snap == nil:
+		case mode == baseNone || snap.Description != gen:
+			err = fmt.Errorf("%s has %s of generation %q, and this one is %s; delete it with virsh snapshot-delete first", d, lab.SnapshotName, snap.Description, gen)
+		case mode == baseAll && snap.State != "shutoff":
+			err = fmt.Errorf("%s has %s taken %s, not shut off", d, lab.SnapshotName, snap.State)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
