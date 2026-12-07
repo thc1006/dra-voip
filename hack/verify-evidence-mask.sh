@@ -19,13 +19,15 @@
 # Fails if a file under DIR holds a host detail that evidence must not
 # publish: this host's short or full name, $HOME, /home/, a pattern from
 # MASK_PATTERNS (one per line), $USER where it names a user (/home/USER,
-# USER@, USER=USER), or an IPv4 address in 100.64.0.0/10 or outside 0.0.0.0/8,
+# USER@, USER=USER), an IPv4 address in 100.64.0.0/10 or outside 0.0.0.0/8,
 # 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, the
 # documentation ranges 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24, and
 # 224.0.0.0/3, which holds multicast groups, the broadcast address and masks
-# such as 255.255.255.0. Empty values are skipped. Text files are read by line
-# and binary ones, such as pcap and WAV files, as raw bytes; sbom.txt files,
-# lists of packages and versions, get only the string checks.
+# such as 255.255.255.0, or an IPv6 address in 2000::/3 outside the
+# documentation ranges 2001:db8::/32 and 3fff::/20. Empty values are skipped.
+# Text files are read by line and binary ones, such as pcap and WAV files, as
+# raw bytes; sbom.txt files, lists of packages and versions, get only the
+# string checks.
 #
 # An IPv4 address counts unless what is next to it makes it part of a word, a
 # longer number or a version: a letter, digit, _, . or - before it, or a
@@ -33,8 +35,14 @@
 # than tcpdump's port in "A.53 >" or "A.53:". A - counts as a blank when an
 # address stands on its other side, as in the range "A-B". It also passes
 # after "version", "section", "upgrade from" or "upgraded from", in any case
-# and with blanks, : or = between. A CR before the line end, as in CR LF,
-# counts as the line end.
+# and with blanks, : or = between. An IPv6 address, with :: or eight groups,
+# counts by the same rules, from each run of hex digits and colons that starts
+# with a group in 2000::/3 and is not inside a longer run. A colon before the
+# run is the delimiter before it when the key before the colon ends in a
+# character other than a hex digit or a colon, or in a letter past f or a _
+# and at most two hex digits, as in "addr:A", "ipv6:A" and "via:A". An address
+# that ends in an IPv4 address is left to the IPv4 check. A CR before the line
+# end, as in CR LF, counts as the line end.
 #
 # Not seen: addresses inside a word or a longer number, such as "host-8.8.8.8"
 # and "id=8.8.8.8.1", addresses in the binary headers of a pcap, and file and
@@ -110,6 +118,19 @@ function alone(s, e,  w, b, a) {
   w = tolower(substr($0, s > 16 ? s - 16 : 1, s > 16 ? 16 : s - 1))
   return w !~ /(^|[^a-z])(version|section|upgrade from|upgraded from)[ \t:=]*$/
 }
+# 1 for an IPv6 address in 2000::/3 outside the documentation ranges
+# 2001:db8::/32 and 3fff::/20.
+function global6(a,  g, n, i, e) {
+  a = tolower(a)
+  if (a ~ /[^:]:$/) a = substr(a, 1, length(a) - 1)
+  if (a !~ /^[23][0-9a-f][0-9a-f][0-9a-f]:/ || a ~ /^2001:0*db8:/) return 0
+  if (a ~ /^3fff:([0-9a-f]?[0-9a-f]?[0-9a-f]?|0[0-9a-f]*):/) return 0
+  e = gsub(/::/, "::", a)
+  if (e > 1 || a ~ /:::/) return 0
+  n = split(a, g, ":")
+  for (i = 1; i <= n; i++) if (length(g[i]) > 4) return 0
+  return e ? n <= 9 : n == 8
+}
 {
   # Drops the CR of a CR LF line end.
   sub(/\r$/, "")
@@ -117,6 +138,23 @@ function alone(s, e,  w, b, a) {
   while (match(rest, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)) {
     at = off + RSTART
     if (masked(substr(rest, RSTART, RLENGTH)) && alone(at, at + RLENGTH)) { print NR; next }
+    off += RSTART + RLENGTH - 1
+    rest = substr(rest, RSTART + RLENGTH)
+  }
+  rest = $0; off = 0
+  # Runs of hex digits and colons that start with a group in 2000::/3 and
+  # not inside a longer run. A colon after a key, as in "addr:A", "ipv6:A"
+  # or "via:A", is the delimiter before the run: the key ends in a character
+  # other than a hex digit or a colon, or in a letter past f or _ and at
+  # most two hex digits. A leading :? would make mawk quadratic here.
+  while (match(rest, /[23][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f:]*/)) {
+    at = off + RSTART
+    p = at > 1 ? substr($0, at - 1, 1) : ""
+    if (p == ":") {
+      k = substr($0, at > 5 ? at - 5 : 1, at > 5 ? 4 : at - 2)
+      p = k == "" || k ~ /([G-Zg-z_][0-9A-Fa-f]?[0-9A-Fa-f]?|[^0-9A-Fa-f:])$/ ? "" : ":"
+    }
+    if (p !~ /[0-9A-Fa-f:]/ && global6(substr(rest, RSTART, RLENGTH)) && alone(at, at + RLENGTH)) { print NR; next }
     off += RSTART + RLENGTH - 1
     rest = substr(rest, RSTART + RLENGTH)
   }
