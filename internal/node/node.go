@@ -1,3 +1,5 @@
+//go:build linux
+
 /*
 Copyright The DRA VoIP Authors.
 
@@ -20,9 +22,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
@@ -39,6 +43,35 @@ type Node struct {
 
 	Claims, Journal, CDI string // files.ClaimsDir, JournalDir and CDIDir outside tests
 	RelayUID             int
+
+	mu   sync.Mutex
+	uids map[string]*locks.Lock
+}
+
+// uidLock returns uid's per-UID lock.
+func (n *Node) uidLock(uid string) *locks.Lock {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.uids == nil {
+		n.uids = map[string]*locks.Lock{}
+	}
+	l, ok := n.uids[uid]
+	if !ok {
+		l = locks.NewLock()
+		n.uids[uid] = l
+	}
+	return l
+}
+
+// fill writes uid's files with Fill. A kubelet that gives up does not
+// stop it (decision 8, T_post).
+func (n *Node) fill(ctx context.Context, uid string,
+	stored func(context.Context) (state.GrantFiles, bool, error),
+	commit func(context.Context, state.GrantFiles) (bool, error)) (bool, error) {
+	return files.Fill(context.WithoutCancel(ctx), uid, files.FillDeps{
+		UIDLock: n.uidLock(uid), Claims: n.Claims, Journal: n.Journal, CDI: n.CDI,
+		RelayUID: n.RelayUID, Events: n.Events, Files: stored, Commit: commit,
+	})
 }
 
 // commitBlockState moves block to state to in one local transaction with

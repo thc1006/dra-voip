@@ -1,0 +1,100 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+)
+
+// errAbandoned stops a grant's commit when its intent was abandoned.
+var errAbandoned = errors.New("grant intent abandoned")
+
+// fillGrant writes the files of grant intent in, whose CAS took effect,
+// and commits it. It reports false when the intent was abandoned first.
+func (n *Node) fillGrant(ctx context.Context, in reconcile.Intent) (bool, error) {
+	return n.fill(ctx, in.Body.ClaimUID, func(ctx context.Context) (state.GrantFiles, bool, error) {
+		return n.intentFiles(ctx, in)
+	}, func(ctx context.Context, back state.GrantFiles) (bool, error) {
+		return n.commitGrant(ctx, in, back)
+	})
+}
+
+// intentFiles returns the files stored with grant intent in while it is
+// open and its claim not revoked.
+func (n *Node) intentFiles(ctx context.Context, in reconcile.Intent) (state.GrantFiles, bool, error) {
+	var f state.GrantFiles
+	ok := false
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		stored, found, err := tx.tx.Intent(n.Record, in.TxnID)
+		if err != nil || !found {
+			return err
+		}
+		abandoned, err := tx.tx.Abandoned(n.Record, in.TxnID)
+		if err != nil || abandoned {
+			return err
+		}
+		if _, revoked, err := tx.tx.Claim(state.Revoked, in.Body.ClaimUID); err != nil || revoked {
+			return err
+		}
+		f, err = tx.tx.GrantFilesFor(n.Record, in.Body.ClaimUID, stored.EndpointSHA256, stored.CDISHA256)
+		ok = err == nil
+		return err
+	})
+	return f, ok, err
+}
+
+// commitGrant commits grant intent in to Prepared with the files read
+// back, or reports false when the intent was abandoned meanwhile.
+func (n *Node) commitGrant(ctx context.Context, in reconcile.Intent, back state.GrantFiles) (bool, error) {
+	uid, block := in.Body.ClaimUID, in.Body.Block
+	err := n.commitBlockState(ctx, block, "Prepared", func(tx *ledgerTx) error {
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(open, func(o reconcile.Intent) bool { return o.TxnID == in.TxnID }); i < 0 || open[i].Abandoned {
+			return errAbandoned
+		}
+		if err := tx.tx.CommitGrantFiles(n.Record, in.TxnID, files.CDIID(uid), back); err != nil {
+			return err
+		}
+		err = tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
+			b.ClaimUID, b.PodUID = uid, in.Body.PodUID
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		e := state.ClaimEntry{Record: n.Record, Block: block, Time: n.Ledger.Now().UnixNano(), Source: state.SourcePrepare}
+		if _, err := tx.tx.AddClaim(state.Granted, uid, e); err != nil {
+			return err
+		}
+		return n.Reconcile.Commit(tx, in.TxnID)
+	})
+	if errors.Is(err, errAbandoned) {
+		return false, nil
+	}
+	return err == nil, err
+}
