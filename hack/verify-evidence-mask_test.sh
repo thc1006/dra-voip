@@ -124,6 +124,8 @@ d=$(mktemp -d "$tmp/ev.XXXXXX")
   printf '\nopened /home/evuser/x\n\0\n'
 } >"$d/big.log"
 check "NUL after the first MiB" "$d" 1 "$d/big.log"
+# Every G0a run directory holds a copy of g0.cfg.
+check "kamailio config" "$hack/../config/kamailio" 0 ""
 
 if [[ $(id -u) == 0 ]]; then
   echo "SKIP unreadable directory and file: chmod 000 does not stop root"
