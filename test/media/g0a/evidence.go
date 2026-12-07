@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -38,18 +39,30 @@ import (
 )
 
 // EvidenceInput is what Evidence reads: the run directory Dir of call c on
-// Topology, the Session of its run and the Runtime it ran on.
+// Topology, the Session of its run and the Runtime it ran on. CaseID and
+// Variant name what the run was of, such as M01.
 type EvidenceInput struct {
-	Dir      string
-	Topology topology.Topology
-	Call     Call
-	Session  Session
-	Runtime  *containers.Runtime
+	Dir             string
+	CaseID, Variant string
+	Topology        topology.Topology
+	Call            Call
+	Session         Session
+	Runtime         *containers.Runtime
 }
 
-// Evidence returns the run.json record of a G0a run.
+// Evidence returns the run.json record of a G0a smoke run, all but its
+// checks, which SmokeChecks gives.
 func Evidence(in EvidenceInput) (runjson.Run, error) {
-	var r runjson.Run
+	r := runjson.Run{SchemaVersion: runjson.SchemaVersion, CaseID: in.CaseID, Variant: runjson.Variant(in.Variant), Attempt: 1,
+		Purpose: "smoke", Environment: "g0a-podman", Start: in.Session.Start, End: in.Session.End}
+	if in.Runtime != nil && in.Runtime.Name == "docker" {
+		r.Environment = "g0a-docker"
+	}
+	id, err := os.ReadFile(filepath.Join(in.Dir, RunIDFile))
+	if err != nil {
+		return r, err
+	}
+	r.RunID = runjson.RunID(strings.TrimSpace(string(id)))
 	files, err := evidenceFiles(in.Dir, in.Call)
 	if err != nil {
 		return r, err
@@ -88,7 +101,12 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	if udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, "capture/bridge.pcap")); err == nil {
 		// Only smoke runs may lack the loss; the rtp link type check tells why.
-		if callID, legs, ok := sipCall(udps, in.Topology, in.Call); ok {
+		callID, legs, ok := sipCall(udps, in.Topology, in.Call)
+		if callID != "" {
+			r.Resolved.CallIDs, r.Events.Calls = []string{callID}, 1
+			r.Resolved.RelayPorts = relayPorts(in.Topology, in.Call, callID, legs)
+		}
+		if ok {
 			r.Directions, _ = directionLoss(udps, st, legs, callID, in.Call)
 		}
 	}
@@ -111,6 +129,25 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	r.Commits, err = commits()
 	return r, err
+}
+
+// relayPorts are the RTP ports the relay of call callID, c, gave each UA in
+// the SDP, as far as legs has them.
+func relayPorts(t topology.Topology, c Call, callID string, legs Legs) []runjson.RelayPort {
+	relay, err := t.Relay(t.Sets[c.Caller])
+	if err != nil {
+		return nil
+	}
+	var out []runjson.RelayPort
+	for _, p := range []struct {
+		ua   string
+		port netip.AddrPort
+	}{{c.Caller, legs.RelayForCaller}, {c.Callee, legs.RelayForCallee}} {
+		if p.port.IsValid() {
+			out = append(out, runjson.RelayPort{Relay: relay.Name, CallID: callID, UA: p.ua, Component: "rtp", Port: int(p.port.Port())})
+		}
+	}
+	return out
 }
 
 // kamailioRecord returns the record of the run's Kamailio, or nil if the

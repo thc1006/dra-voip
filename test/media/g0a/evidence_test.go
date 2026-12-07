@@ -51,6 +51,7 @@ func evidenceRunDir(t *testing.T) string {
 		"kamailio/g0.cfg": string(kamailio.G0), "kamailio/g0-sets.cfg": "sets\n",
 		"logs/kamailio-check.log": "config file ok\n", "logs/dravoip-g0a-relay-1.log": "Startup complete\n",
 		promiscFile: "2025-12-04T00:00:00Z on\n",
+		RunIDFile:   "20251203T235959Z-abcd\n",
 	} {
 		writeFile(t, dir, name, s)
 	}
