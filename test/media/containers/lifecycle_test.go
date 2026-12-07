@@ -75,6 +75,8 @@ func TestLifecycle(t *testing.T) {
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabels(ctx, "img") }},
 		{name: "image labels bad", stdout: "a=1\n", argv: "image inspect --format {{json .Config.Labels}} img", wantErr: true,
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabels(ctx, "img") }},
+		{name: "version", stdout: "5.4.2\n", argv: "version --format {{.Client.Version}}", want: "5.4.2",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Version(ctx) }},
 		{name: "image ID", stdout: "e0790a08\n", argv: "image inspect --format {{.Id}} img", want: "e0790a08",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageID(ctx, "img") }},
 		{name: "image ID empty", stdout: "\n", argv: "image inspect --format {{.Id}} img", wantErr: true,

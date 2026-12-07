@@ -103,6 +103,12 @@ func (r *Runtime) ImageLabel(ctx context.Context, ref, key string) (string, erro
 	return r.inspect(ctx, "image", ref, `{{index .Config.Labels "`+key+`"}}`)
 }
 
+// Version returns the version of the runtime's client.
+func (r *Runtime) Version(ctx context.Context) (string, error) {
+	out, _, err := r.run(ctx, "version", "--format", "{{.Client.Version}}")
+	return strings.TrimSpace(string(out)), err
+}
+
 // ImageLabels returns an image's labels.
 func (r *Runtime) ImageLabels(ctx context.Context, ref string) (map[string]string, error) {
 	out, err := r.inspect(ctx, "image", ref, "{{json .Config.Labels}}")

@@ -34,14 +34,15 @@ const (
 	linkPlain   = "5: podman4: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT\n"
 )
 
-// dockerHost is a docker runtime whose host commands reply and are logged.
+// dockerHost is a docker runtime whose host commands reply and are logged,
+// and whose docker commands answer the version.
 func dockerHost(reply func(args []string) (string, error)) (*containers.Runtime, *[]string) {
 	var log []string
 	return &containers.Runtime{Name: "docker", Host: func(_ context.Context, args ...string) ([]byte, []byte, error) {
 		log = append(log, strings.Join(args, " "))
 		out, err := reply(args)
 		return []byte(out), nil, err
-	}}, &log
+	}, Cmd: func(context.Context, ...string) ([]byte, []byte, error) { return []byte("28.0.4\n"), nil, nil }}, &log
 }
 
 func TestPromiscSampler(t *testing.T) {

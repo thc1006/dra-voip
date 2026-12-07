@@ -87,7 +87,13 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		r.Captures = []runjson.Capture{*c}
 	}
 	r.Build.Images = buildImages(in.Dir, in.Session.Setup.Images, ref)
-	r.Build.Pjsua, err = pjsuaBuild(filepath.Join(in.Dir, "images/pjsua"))
+	if r.Build.Pjsua, err = pjsuaBuild(filepath.Join(in.Dir, "images/pjsua")); err != nil {
+		return r, err
+	}
+	if r.Build.Tools, r.Build.Kernels, err = buildHost(in); err != nil {
+		return r, err
+	}
+	r.Commits, err = commits()
 	return r, err
 }
 
