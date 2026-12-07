@@ -17,6 +17,7 @@ limitations under the License.
 package endpoint
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
@@ -59,11 +60,11 @@ func metrics(transport, ip string, port uint16) HostListener {
 }
 
 // check returns the collisions of the block named subject, or of every
-// block for "all", with the others.
+// block in use for "all", with the others.
 func check(blocks []Placed, host []HostListener, subject string) []Collision {
 	var cs []Collision
 	for i, p := range blocks {
-		if subject == "all" || p.Name == subject {
+		if subject == "all" && !p.Retired || p.Name == subject {
 			cs = append(cs, Collisions(slices.Delete(slices.Clone(blocks), i, i+1), host, p)...)
 		}
 	}
@@ -200,5 +201,107 @@ func TestBackendNotPublic(t *testing.T) {
 	cand := Placed{Node: "worker-b", Name: "new", Block: labBlock("10.77.0.32", "10.77.0.11", 22000, 22003, 25003, 20001, 35)}
 	if got := Collisions(blocks, host, cand); len(got) > 0 {
 		t.Errorf("%v, want none", got)
+	}
+}
+
+// retire marks the block named name as retired with the given clean.
+func retire(blocks []Placed, name string, clean *bool) {
+	i := slices.IndexFunc(blocks, func(p Placed) bool { return p.Name == name })
+	blocks[i].Retired, blocks[i].Clean = true, clean
+}
+
+// TestRetirementAgreed retires lab-a-2 if clean is set, adds a block, then
+// adds many blocks to the record of lab and 10.77.0.31.
+func TestRetirementAgreed(t *testing.T) {
+	a, b := "10.77.0.11", "10.77.0.12"
+	add := func(node, ip string, first, last, gate, backend uint16, set int32) *Placed {
+		return &Placed{Node: node, Name: "new", Block: labBlock(ip, ip, first, last, gate, backend, set)}
+	}
+	otherRealm := add("worker-a", "10.77.0.31", 6000, 6003, 6004, 6500, 99)
+	otherRealm.Block.Realm = "other"
+	for _, tc := range []struct {
+		name, subject string
+		clean         *bool
+		add           *Placed
+		many          int
+		want          Rule
+	}{
+		{"set-id-same-node", "new", nil, add("worker-a", a, 22000, 22003, 25003, 26003, 1), 0, RuleSetIDReuse},
+		{"set-id-other-node", "new", nil, add("worker-b", b, 22000, 22003, 25003, 26003, 1), 0, RuleSetIDReuse},
+		{"record-of-257", "new", nil, nil, 257, RuleMaxBlocks},
+		{"record-of-256", "new", nil, nil, 256, ""},
+		{"record-of-256-beside-other-realm", "new", nil, otherRealm, 256, ""},
+		{"retired-gate", "new", new(true), add("worker-a", a, 22000, 22003, 25002, 26003, 26), 0, RuleGateReuse},
+		{"retired-set-id", "new", new(true), add("worker-a", a, 22000, 22003, 25003, 26003, 2), 0, RuleSetIDReuse},
+		{"retired-clean-media", "new", new(true), add("worker-a", a, 20256, 20511, 25003, 26003, 27), 0, ""},
+		{"retired-unclean-media", "new", new(false), add("worker-a", a, 20256, 20511, 25003, 26003, 27), 0, RuleRetiredUnclean},
+		{"retired-clean-backend", "new", new(true), add("worker-a", a, 22000, 22003, 25003, 26002, 28), 0, ""},
+		{"retired-clean-media-part", "new", new(true), add("worker-a", a, 20500, 20515, 25003, 26003, 29), 0, ""},
+		{"retire", "all", new(true), nil, 0, ""},
+		{"retire", "lab-a-1", new(true), nil, 0, ""},
+	} {
+		blocks, host := baseLab(t)
+		if tc.clean != nil {
+			retire(blocks, "lab-a-2", tc.clean)
+		}
+		if tc.add != nil {
+			blocks = append(blocks, *tc.add)
+		}
+		var got []Collision
+		for i := range tc.many {
+			p := add("worker-a", "10.77.0.31", uint16(2000+4*i), uint16(2003+4*i), uint16(4000+i), uint16(5000+i), int32(100+i))
+			got = append(got, Collisions(blocks, host, *p)...)
+			blocks = append(blocks, *p)
+		}
+		if tc.many == 0 {
+			got = check(blocks, host, tc.subject)
+		}
+		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
+		if tc.want == "" && len(got) > 0 || tc.want != "" && !slices.ContainsFunc(got, func(c Collision) bool { return c.Rule == tc.want }) {
+			t.Errorf("%s: %s: %v, want rule %q", tc.name, tc.subject, got, tc.want)
+		}
+		if tc.want == RuleMaxBlocks && fmt.Sprint(got) != "[maxBlocks: new with lab.10.77.0.31]" {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+// TestMaxBlocksCountsRetired: retired entries stay in the record and count.
+func TestMaxBlocksCountsRetired(t *testing.T) {
+	blocks, host := baseLab(t)
+	for i := range MaxBlocks {
+		b := labBlock("10.77.0.31", "10.77.0.31", uint16(2000+4*i), uint16(2003+4*i), uint16(4000+i), uint16(5000+i), int32(100+i))
+		blocks = append(blocks, Placed{Node: "worker-a", Name: fmt.Sprint("b", i), Block: b})
+	}
+	retire(blocks, "b0", new(true))
+	cand := Placed{Node: "worker-a", Name: "new", Block: labBlock("10.77.0.31", "10.77.0.31", 6000, 6003, 6004, 6500, 99)}
+	if got := fmt.Sprint(Collisions(blocks, host, cand)); got != "[maxBlocks: new with lab.10.77.0.31]" {
+		t.Errorf("%s, want maxBlocks", got)
+	}
+}
+
+// TestGateStaysTaken: a clean retirement of lab-a-2 frees its media but not
+// its gate, and no node takes a gate URL in use.
+func TestGateStaysTaken(t *testing.T) {
+	for _, tc := range []struct {
+		node              string
+		first, last, gate uint16
+		want              []string
+	}{
+		{"worker-a", 25000, 25003, 25005, []string{"bindTuple: media: new with lab-a-1 gateIngress", "gateReuse: media: new with lab-a-2 gateIngress"}},
+		{"worker-a", 22000, 22003, 25002, []string{"gateReuse: gateIngress: new with lab-a-2 gateIngress"}},
+		{"worker-b", 22000, 22003, 25001, []string{"gateReuse: gateIngress: new with lab-a-1 gateIngress"}},
+		{"worker-b", 22000, 22003, 25002, []string{"gateReuse: gateIngress: new with lab-a-2 gateIngress"}},
+	} {
+		blocks, host := baseLab(t)
+		retire(blocks, "lab-a-2", new(true))
+		cand := Placed{Node: tc.node, Name: "new", Block: labBlock("10.77.0.11", "10.77.0.11", tc.first, tc.last, tc.gate, 26003, 30)}
+		var got []string
+		for _, c := range Collisions(blocks, host, cand) {
+			got = append(got, c.String())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s, media %d to %d, gate %d: %q, want %q", tc.node, tc.first, tc.last, tc.gate, got, tc.want)
+		}
 	}
 }

@@ -19,6 +19,7 @@ package endpoint
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 )
 
 // Rule names why a block cannot be published where it is placed.
@@ -31,12 +32,28 @@ const (
 	// RuleBindTuple: two sockets on one node share a transport and a port,
 	// on the same address or a wildcard.
 	RuleBindTuple Rule = "bindTuple"
+	// RuleSetIDReuse: the set id belongs to another block, retired or not.
+	RuleSetIDReuse Rule = "setIDReuse"
+	// RuleGateReuse: another block, retired or not, has the same gate URL
+	// (transport, bindIP and port), or a retired gate holds the port.
+	RuleGateReuse Rule = "gateReuse"
+	// RuleRetiredUnclean: the ports of a block that did not retire clean.
+	RuleRetiredUnclean Rule = "retiredUnclean"
+	// RuleMaxBlocks: the ownership record would hold more than MaxBlocks.
+	RuleMaxBlocks Rule = "maxBlocks"
 )
 
-// Placed is a block of an ownership record that Node owns.
+// MaxBlocks is the most blocks one ownership record holds.
+const MaxBlocks = 256
+
+// Placed is a block of an ownership record that Node owns. Clean says
+// whether a retired block retired clean; it is nil until the record's
+// status lists the retirement.
 type Placed struct {
 	Node, Name string
 	Block      Block
+	Retired    bool
+	Clean      *bool
 }
 
 // HostListener is a socket on Node outside any block; Name says whose.
@@ -61,7 +78,11 @@ type Collision struct {
 }
 
 func (c Collision) String() string {
-	return string(c.Rule) + ": " + c.Field + ": " + c.Subject + " with " + c.Other
+	head := string(c.Rule)
+	if c.Field != "" {
+		head += ": " + c.Field
+	}
+	return head + ": " + c.Subject + " with " + c.Other
 }
 
 // span is the ports one listener of a block binds.
@@ -93,7 +114,9 @@ func (s span) binds(t span) bool {
 func Collisions(existing []Placed, host []HostListener, cand Placed) []Collision {
 	var cs []Collision
 	add := func(rule Rule, field, other string) {
-		cs = append(cs, Collision{Rule: rule, Subject: cand.Name, Field: field, Other: other})
+		if c := (Collision{Rule: rule, Subject: cand.Name, Field: field, Other: other}); !slices.Contains(cs, c) {
+			cs = append(cs, c)
+		}
 	}
 	own := spans(cand.Block)
 	for i, s := range own {
@@ -109,18 +132,55 @@ func Collisions(existing []Placed, host []HostListener, cand Placed) []Collision
 			}
 		}
 	}
+	n := 1 // blocks in cand's record
 	for _, p := range existing {
+		if p.Block.Realm == cand.Block.Realm && p.Block.LocalIP == cand.Block.LocalIP {
+			n++
+		}
+		if p.Block.KamailioSetID == cand.Block.KamailioSetID {
+			add(RuleSetIDReuse, "kamailioSetID", p.Name)
+		}
+		if p.Block.GateIngress == cand.Block.GateIngress {
+			add(RuleGateReuse, "gateIngress", p.Name+" gateIngress")
+		}
 		public := p.Node != cand.Node && p.Block.Realm == cand.Block.Realm && p.Block.AdvertisedIP == cand.Block.AdvertisedIP
 		for _, s := range own {
 			for _, t := range spans(p.Block) {
+				var rule Rule
 				switch {
 				case p.Node == cand.Node && s.binds(t):
-					add(RuleBindTuple, s.field, p.Name+" "+t.field)
+					rule = RuleBindTuple
 				case public && s.field == "media" && t.field == "media" && s.overlaps(t):
-					add(RulePublicTuple, s.field, p.Name+" "+t.field)
+					rule = RulePublicTuple
+				default:
+					continue
+				}
+				if rule = retired(p, t, rule); rule != "" {
+					add(rule, s.field, p.Name+" "+t.field)
 				}
 			}
 		}
 	}
+	if n > MaxBlocks {
+		add(RuleMaxBlocks, "", cand.Block.Realm+"."+cand.Block.LocalIP.String())
+	}
 	return cs
+}
+
+// retired returns the rule for an overlap with listener t of p, or "" if
+// p's retirement frees the port. A retired gate stays taken; other ports
+// are free after a clean retirement and held after one that was not, or
+// that status does not list yet.
+func retired(p Placed, t span, rule Rule) Rule {
+	switch {
+	case !p.Retired:
+		return rule
+	case t.field == "gateIngress":
+		return RuleGateReuse
+	case p.Clean == nil:
+		return rule
+	case *p.Clean:
+		return ""
+	}
+	return RuleRetiredUnclean
 }
