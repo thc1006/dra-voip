@@ -94,8 +94,9 @@ case "$1 $2" in
         case $6 in
           version) echo '{"serverVersion": {"gitVersion": "v1.37.3"}}' ;;
           wait) [[ $FAKE_FAIL != ready ]] ;;
-          *) echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"},
-            \"conditions\": [{\"type\": \"Ready\", \"status\": \"True\", \"lastTransitionTime\": \"t-$8\"}]}}" ;;
+          *) c="{\"type\": \"Ready\", \"status\": \"True\", \"lastTransitionTime\": \"t-$8\"}"
+            if [[ $FAKE_FAIL == noready && $8 == *worker2 ]]; then c='{"type": "MemoryPressure"}'; fi
+            echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"}, \"conditions\": [$c]}}" ;;
         esac
         ;;
     esac
@@ -196,6 +197,11 @@ check "create waits for every node to be Ready" calls podman \
 check "create records each node's Ready condition" json \
   '[.nodes[] | .ready.status + " " + .ready.lastTransitionTime] | join(", ")' \
   "True t-$name-control-plane, True t-$name-worker, True t-$name-worker2"
+fresh
+FAKE_FAIL=noready run create "$name" "$tmp/out"
+check "a node without a Ready condition is recorded" json \
+  '[.nodes[] | .name + " " + (.ready | tostring)] | join(", ")' \
+  "$name-control-plane {\"status\":\"True\",\"lastTransitionTime\":\"t-$name-control-plane\"}, $name-worker {\"status\":\"True\",\"lastTransitionTime\":\"t-$name-worker\"}, $name-worker2 null"
 fresh
 FAKE_FAIL=dirs run create "$name" "$tmp/out"
 check "a node without /var/lib/dra-voip fails create" test "$rc" -ne 0
