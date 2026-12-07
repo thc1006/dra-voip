@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Usage: hack/kind/cluster.sh create|delete|prepare|record NAME DIR
+# Usage: hack/kind/cluster.sh create|delete|prepare|record|registry NAME DIR
 #        hack/kind/cluster.sh load NAME IMAGE...
 #
 # Creates or deletes the G1 kind cluster NAME, which must start with
@@ -23,9 +23,10 @@
 # hack/kind/build-node-image.sh, describes; create and record refuse an
 # image or a node with another image ID. The cluster has a network of its
 # own name, and its kubeconfig is DIR/kubeconfig, not the user's.
-# create then makes /var/lib/dra-voip (0700, root) on every node, as
-# prepare does, waits for the nodes to be Ready and records the cluster in
-# DIR/cluster.json, as record does; a failed create deletes what it left.
+# create then starts the registry NAME-registry, as registry does, makes
+# /var/lib/dra-voip (0700, root) on every node, as prepare does, waits for
+# the nodes to be Ready and records the cluster in DIR/cluster.json, as
+# record does; a failed create deletes what it left.
 # create needs kind v0.33.0 and refuses a cluster of that name that exists
 # or that another create is making. Stop create with TERM or INT, which
 # stop the running step and delete the cluster. Each step runs in a session
@@ -48,6 +49,7 @@ if [[ -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
 fi
 runtime=${CONTAINER_RUNTIME:-podman}
 export KIND_EXPERIMENTAL_PROVIDER=$runtime
+registry_image=docker.io/library/registry:3.1.3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
 
 # node_image sets image and image_id from KIND_NODE_IMAGE_RECORD and checks
 # that the image of that name is still the one built.
@@ -119,6 +121,7 @@ create() { # NAME DIR
   if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" KIND_EXPERIMENTAL_DOCKER_NETWORK="$1" \
     kind create cluster --name "$1" \
     --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
+    ! in_session "$self" registry "$1" "$2" ||
     ! in_session "$self" prepare "$1" "$2" ||
     ! in_session "$runtime" exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
@@ -197,10 +200,32 @@ prepare() {
   done
 }
 
+# registry NAME DIR starts NAME-registry on the cluster's network, on a free
+# port of 127.0.0.1, and has every node's containerd pull localhost:PORT
+# from it, as kind's Local Registry guide does.
+registry() {
+  local node dir
+  "$runtime" run -d --name "$1-registry" --label "dra-voip.kind-registry=$1" --network "$1" \
+    -p 127.0.0.1::5000 "$registry_image" >/dev/null
+  dir=/etc/containerd/certs.d/localhost:$(port "$1")
+  for node in $(kind get nodes --name "$1"); do
+    "$runtime" exec "$node" mkdir -p "$dir"
+    printf '[host."http://%s:5000"]\n' "$1-registry" | "$runtime" exec -i "$node" cp /dev/stdin "$dir/hosts.toml"
+  done
+}
+
+# port NAME prints the host port of NAME's registry.
+port() {
+  local addr
+  addr=$("$runtime" port "$1-registry" 5000/tcp)
+  echo "${addr##*:}"
+}
+
 # residue NAME prints the containers, network and volumes of cluster NAME.
 # kind labels a node's volume with the node's name.
 residue() {
   "$runtime" ps -a --filter "label=io.x-k8s.kind.cluster=$1" --format 'container {{.Names}} {{.Status}}'
+  "$runtime" ps -a --filter "label=dra-voip.kind-registry=$1" --format 'container {{.Names}} {{.Status}}'
   if "$runtime" network inspect "$1" >/dev/null 2>&1; then echo "network $1"; fi
   # kind names its nodes' volumes on podman only; docker's go with the node.
   if [[ $runtime == podman ]]; then
@@ -219,6 +244,9 @@ delete() { # NAME DIR
   done
   # kind removes a node's volume after the node, so a create that failed
   # after removing some nodes leaves their volumes.
+  if "$runtime" container inspect "$1-registry" >/dev/null 2>&1; then
+    "$runtime" rm -f -v "$1-registry" >/dev/null || true
+  fi
   for vol in $(residue "$1" | sed -n 's/^volume //p'); do
     podman volume rm "$vol" >/dev/null || true
   done
@@ -264,11 +292,11 @@ load() {
 }
 
 case ${1:-} in
-  create | delete | prepare | record) (($# == 3)) ;;
+  create | delete | prepare | record | registry) (($# == 3)) ;;
   load) (($# > 2)) ;;
   *) false ;;
 esac || {
-  echo "usage: $0 create|delete|prepare|record NAME DIR, or $0 load NAME IMAGE..." >&2
+  echo "usage: $0 create|delete|prepare|record|registry NAME DIR, or $0 load NAME IMAGE..." >&2
   exit 2
 }
 if [[ $runtime != podman && $runtime != docker ]]; then
