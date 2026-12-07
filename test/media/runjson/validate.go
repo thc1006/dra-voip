@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"reflect"
 	"regexp"
@@ -1355,7 +1356,10 @@ func (c *checker) interval(p string, in Injection, onVM bool) {
 		}
 	}
 	if in.WidthMs != nil && in.EMinMain != nil && in.EMaxMain != nil {
-		if d := time.Duration(*in.WidthMs * float64(time.Millisecond)); (d - in.EMaxMain.Sub(*in.EMinMain)).Abs() > rounding {
+		// In float64: converting a widthMs too large for a time.Duration
+		// gives a value that depends on the machine.
+		main := float64(in.EMaxMain.Sub(*in.EMinMain)) / float64(time.Millisecond)
+		if math.Abs(*in.WidthMs-main) > float64(rounding)/float64(time.Millisecond) {
 			c.add(join(p, "widthMs"), "is not eMaxMain minus eMinMain")
 		}
 	}

@@ -1465,3 +1465,18 @@ func TestTimesDuringRun(t *testing.T) {
 		}, "injections[0].eMin", "not within 3m0s"},
 	})
 }
+
+func TestWidthOverflow(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		// Over 292 years, a time.Duration saturates; 1e300 ms does not fit.
+		{"1e300 over 400 years", func(r *Run) {
+			in := &r.Injections[0]
+			eps := time.Duration(*in.EpsilonRelMs * float64(time.Millisecond))
+			lo, hi := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)
+			*in.EMin, *in.EMinMain = lo.Add(eps), lo
+			*in.EMax, *in.EMaxMain = hi, hi.Add(eps)
+			*in.WidthMs = 1e300
+		}, "injections[0].widthMs", "is not eMaxMain minus eMinMain"},
+		{"1e300", func(r *Run) { *r.Injections[0].WidthMs = 1e300 }, "injections[0].widthMs", "is not eMaxMain minus eMinMain"},
+	})
+}
