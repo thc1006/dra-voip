@@ -39,7 +39,7 @@ func fakeLab(t *testing.T, failPart string) *g0b.RunContext {
 	labDeps = defaultDeps
 	runLab = func(_ context.Context, d g0b.Deps, rc g0b.RunContext, _ g0a.Call) (g0b.Session, error) {
 		got = rc
-		s := g0b.Session{RunID: rc.RunID, Dir: rc.Dir}
+		s := g0b.Session{RunID: rc.RunID, Dir: rc.Dir, Smoke: []g0a.Check{{Name: "call confirmed"}}}
 		s.Verdict = lab.FinalVerdict{Schema: lab.VerdictSchema, RunID: rc.RunID, OK: failPart == ""}
 		for _, p := range lab.VerdictParts {
 			vp := lab.VerdictPart{Name: p, OK: p != failPart}
@@ -88,6 +88,27 @@ func TestLabM01RunID(t *testing.T) {
 	run([]string{"lab", "m01", "-state", t.TempDir(), "-out", out, "-run-id", "20261207T130000Z-abcd"}, &bytes.Buffer{}, &bytes.Buffer{})
 	if calls != 1 || got.RunID != "20261207T130000Z-abcd" {
 		t.Errorf("-run-id: %d IDs made, run %s", calls, got.RunID)
+	}
+}
+
+func TestLabM01ExitCodes(t *testing.T) {
+	for _, part := range append([]string{""}, lab.VerdictParts...) {
+		fakeLab(t, part)
+		var stdout bytes.Buffer
+		out := filepath.Join(t.TempDir(), "run")
+		code := run([]string{"lab", "m01", "-state", t.TempDir(), "-out", out}, &stdout, &bytes.Buffer{})
+		if want := map[bool]int{true: 0, false: 1}[part == ""]; code != want {
+			t.Errorf("part %q failed: exit %d, want %d", part, code, want)
+		}
+		b, err := os.ReadFile(filepath.Join(out, "smoke.txt"))
+		if err != nil || !bytes.Equal(b, stdout.Bytes()) || !strings.HasPrefix(string(b), "G0b M01 run ") ||
+			!strings.Contains(string(b), "not a design 8.1 verdict") || !strings.Contains(string(b), "ok gate lab-build") ||
+			!strings.Contains(string(b), "ok call confirmed") {
+			t.Errorf("smoke.txt %q, %v", b, err)
+		}
+		if part != "" && !strings.Contains(string(b), "failed part "+part+": [environment-assumption/kernel-taint") {
+			t.Errorf("smoke.txt lacks the failed part %s: %s", part, b)
+		}
 	}
 }
 

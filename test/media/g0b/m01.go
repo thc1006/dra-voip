@@ -226,6 +226,7 @@ func (r *run) finish(ctx context.Context) error {
 	}
 	if s.Measured {
 		r.smoke = o.analyze(rc, r.c)
+		s.Smoke = r.smoke
 		s.Summaries = summaries(rc, s)
 	}
 	return r.record(cleanupErr)

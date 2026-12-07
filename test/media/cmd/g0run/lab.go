@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,8 +41,9 @@ import (
 const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
-state directory DIR and writes its gates and verdict under DIR/lab. It
-is a smoke check with the lab's gates, not a design 8.1 verdict. It takes the
+state directory DIR, then writes the smoke checks, each gate and the
+seven parts of the run's verdict to DIR/smoke.txt and stdout. It is a
+smoke check with the lab's gates, not a design 8.1 verdict. It takes the
 lab lock, or with -lock-fd the one its parent holds on fd N. Exit
 status: 0 when the verdict holds, 1 when the run or any part failed, 2
 for a usage error.`
@@ -155,8 +157,49 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 		warn(fmt.Errorf("lab m01: %w", err))
 		return 1
 	}
+	if err := report(s, dir, stdout); err != nil {
+		warn(err)
+		return 1
+	}
 	if !s.Verdict.OK {
 		return 1
 	}
 	return 0
+}
+
+// report writes smoke.txt, then stdout: what the run is, its smoke
+// checks, each gate and the verdict's parts, all from the one verdict.
+func report(s g0b.Session, dir string, stdout io.Writer) error {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "G0b M01 run %s on build %s: smoke checks and lab gates of one call, not a design 8.1 verdict\n", s.RunID, s.BuildID)
+	_ = g0a.WriteReport(&b, s.Smoke) // a bytes.Buffer does not fail
+	var g lab.GatesRecord
+	raw, err := os.ReadFile(filepath.Join(dir, "lab", "gates.json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &g)
+	}
+	var gates bytes.Buffer
+	for _, o := range g.Gates {
+		switch {
+		case !o.Ran:
+			fmt.Fprintf(&gates, "not run gate %s\n", o.Name)
+		case o.OK:
+			fmt.Fprintf(&gates, "ok gate %s\n", o.Name)
+		default:
+			fmt.Fprintf(&gates, "failed gate %s: %s\n", o.Name, o.Reason)
+		}
+	}
+	b.Write(gates.Bytes())
+	for _, p := range s.Verdict.Parts {
+		if p.OK {
+			fmt.Fprintf(&b, "ok part %s\n", p.Name)
+		} else {
+			fmt.Fprintf(&b, "failed part %s: %v\n", p.Name, p.Reasons)
+		}
+	}
+	fmt.Fprintf(&b, "verdict ok %v\n", s.Verdict.OK)
+	err = errors.Join(err, os.WriteFile(filepath.Join(dir, "lab", "gates.txt"), gates.Bytes(), 0o600))
+	err = errors.Join(err, os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o600))
+	_, werr := stdout.Write(b.Bytes())
+	return errors.Join(err, werr)
 }

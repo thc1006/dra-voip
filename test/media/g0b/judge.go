@@ -29,7 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-// Session is one G0b M01 run as RunM01 saw it. Start is when every
+// Session is one G0b M01 run as RunM01 saw it, Smoke its smoke checks. Start is when every
 // monitor was ready and End is taken before they stop. Execution holds
 // why the run itself failed; Measured is set once the needs-revert mark
 // is down, when the measurement starts. Summaries, ClockEvents,
@@ -52,6 +52,7 @@ type Session struct {
 	ClockEvents map[string]int
 	BootChanged []string
 	Stepped     []string
+	Smoke       []g0a.Check
 }
 
 // judgedSources are the monitors the verdict needs; chrony's samples are
