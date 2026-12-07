@@ -75,6 +75,7 @@ func TestParseProbesErrors(t *testing.T) {
 		"empty boot ID":        host + "0 1000 1300 1400 1700 0 2  97 1530\n",
 		"sequence goes back":   host + p0 + "lost 2 3000 0\nlost 1 5000 0\n",
 		"sequence repeats":     host + p0 + "lost 0 3000 0\n",
+		"sequence wraps":       host + "lost 9223372036854775807 1000 0\nlost 0 3000 0\n",
 		"line after final":     host + p0 + "final-missing 0\nlost 1 3000 0\n",
 		"no newline":           host + strings.TrimSuffix(p0, "\n"),
 	} {
