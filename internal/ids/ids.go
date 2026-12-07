@@ -43,6 +43,20 @@ func (id Nonce) String() string   { return hex.EncodeToString(id[:]) }
 func (id EpochID) String() string { return hex.EncodeToString(id[:]) }
 func (id EventID) String() string { return hex.EncodeToString(id[:]) }
 
+// MarshalText and UnmarshalText use the String form, so an ID is a JSON
+// string of 32 lowercase hex digits.
+func (id TxnID) MarshalText() ([]byte, error)   { return []byte(id.String()), nil }
+func (id WriteID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id Nonce) MarshalText() ([]byte, error)   { return []byte(id.String()), nil }
+func (id EpochID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id EventID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+
+func (id *TxnID) UnmarshalText(b []byte) (err error)   { *id, err = ParseTxnID(string(b)); return }
+func (id *WriteID) UnmarshalText(b []byte) (err error) { *id, err = ParseWriteID(string(b)); return }
+func (id *Nonce) UnmarshalText(b []byte) (err error)   { *id, err = ParseNonce(string(b)); return }
+func (id *EpochID) UnmarshalText(b []byte) (err error) { *id, err = ParseEpochID(string(b)); return }
+func (id *EventID) UnmarshalText(b []byte) (err error) { *id, err = ParseEventID(string(b)); return }
+
 // Seq is the sequence number of the write.
 func (id WriteID) Seq() uint64 { return binary.BigEndian.Uint64(id[:8]) }
 

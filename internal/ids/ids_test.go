@@ -17,6 +17,7 @@ limitations under the License.
 package ids
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -57,5 +58,32 @@ func TestWriteIDSeq(t *testing.T) {
 	w := WriteID{0, 0, 0, 0, 0, 0, 1, 2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 	if got := w.Seq(); got != 0x0102 {
 		t.Errorf("Seq() = %#x, want 0x102", got)
+	}
+}
+
+func TestIDsAsJSON(t *testing.T) {
+	type all struct {
+		T TxnID
+		W WriteID
+		N Nonce
+		P EpochID
+		E EventID
+	}
+	in := all{TxnID{1}, WriteID{2}, Nonce{3}, EpochID{4}, EventID{0x0f}}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"E":"0f000000000000000000000000000000"`) {
+		t.Errorf("Marshal = %s", b)
+	}
+	var out all
+	if err := json.Unmarshal(b, &out); err != nil || out != in {
+		t.Errorf("Unmarshal = %+v, %v", out, err)
+	}
+	for _, bad := range []string{`{"T":"0F000000000000000000000000000000"}`, `{"W":"00"}`, `{"N":1}`} {
+		if err := json.Unmarshal([]byte(bad), &out); err == nil {
+			t.Errorf("Unmarshal(%s) succeeded", bad)
+		}
 	}
 }

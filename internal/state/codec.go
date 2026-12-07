@@ -41,18 +41,39 @@ func sealJSON(path [][]byte, key []byte, kind Kind, v any) ([]byte, error) {
 	return Seal(path, key, Header{kind, payloadV1, JSON}, b), nil
 }
 
+// A payload type may add its own field rules to read step 6 and check
+// that it agrees with its key, read step 7.
+type (
+	fieldChecker interface{ checkFields() error }
+	keyChecker   interface{ checkKey(key []byte) error }
+)
+
 // openJSON opens the value at key in the buckets of path as kind and
-// decodes it into v. A payload that does not decode is unreadable.
+// decodes it into v. A payload that does not decode is unreadable; one
+// that disagrees with its key is corrupt.
 func openJSON(path [][]byte, key, value []byte, kind Kind, v any) error {
-	h, payload, err := Open(path, key, value)
-	if err == nil && h.Kind != kind {
-		err = &ValueError{Unreadable, append(path[:len(path):len(path)], key), fmt.Sprintf("kind %#x, want %#x", h.Kind, kind)}
+	bad := func(verdict Verdict, err error) error {
+		return &ValueError{verdict, append(path[:len(path):len(path)], key), err.Error()}
 	}
-	if err != nil {
+	h, payload, err := Open(path, key, value)
+	switch {
+	case err != nil:
 		return err
+	case h.Kind != kind:
+		return bad(Unreadable, fmt.Errorf("kind %#x, want %#x", h.Kind, kind))
 	}
 	if err := decodeJSON(payload, v); err != nil {
-		return &ValueError{Unreadable, append(path[:len(path):len(path)], key), err.Error()}
+		return bad(Unreadable, err)
+	}
+	if c, ok := v.(fieldChecker); ok {
+		if err := c.checkFields(); err != nil {
+			return bad(Unreadable, err)
+		}
+	}
+	if c, ok := v.(keyChecker); ok {
+		if err := c.checkKey(key); err != nil {
+			return bad(Corrupt, err)
+		}
 	}
 	return nil
 }
@@ -107,7 +128,10 @@ func decodeJSON(payload []byte, v any) error {
 	if len(strict) > 0 {
 		return errors.Join(strict...)
 	}
-	return present(payload, reflect.TypeOf(v).Elem())
+	if err := present(payload, reflect.TypeOf(v).Elem()); err != nil {
+		return err
+	}
+	return checkStrings(reflect.ValueOf(v).Elem(), 16<<10)
 }
 
 // pairedSurrogates checks that every \uD800 to \uDBFF escape is followed
@@ -157,6 +181,12 @@ func present(raw []byte, t reflect.Type) error {
 		return nil
 	}
 	switch t.Kind() {
+	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return integer(raw, true)
+	case reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return integer(raw, false)
+	case reflect.Int, reflect.Uint, reflect.Uintptr, reflect.Float32, reflect.Float64:
+		return fmt.Errorf("%v is not a fixed-width integer", t)
 	case reflect.Struct:
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil {
@@ -190,6 +220,69 @@ func present(raw []byte, t reflect.Type) error {
 		for k, e := range elems {
 			if err := present(e, t.Elem()); err != nil {
 				return fmt.Errorf("[%q]: %w", k, err)
+			}
+		}
+	}
+	return nil
+}
+
+// integer checks a number's spelling: decimal digits with no leading zero,
+// and a minus sign only on a nonzero signed value. The decoder takes -0.
+func integer(raw []byte, signed bool) error {
+	digits := raw
+	if signed && len(raw) > 1 && raw[0] == '-' && raw[1] != '0' {
+		digits = raw[1:]
+	}
+	for i, c := range digits {
+		if c < '0' || c > '9' || c == '0' && i == 0 && len(digits) > 1 {
+			return fmt.Errorf("number %s", raw)
+		}
+	}
+	if len(digits) == 0 {
+		return errors.New("empty number")
+	}
+	return nil
+}
+
+// checkStrings applies read step 6 to every string in v, map keys too: at
+// most max bytes, from the field's max tag, and no U+FFFD or C0 control.
+// Read step 1 already found the payload to be valid UTF-8.
+func checkStrings(v reflect.Value, max int) error {
+	switch v.Kind() {
+	case reflect.String:
+		s := v.String()
+		if len(s) > max {
+			return fmt.Errorf("%d-byte string over %d", len(s), max)
+		}
+		for _, r := range s {
+			if r < 0x20 || r == utf8.RuneError {
+				return fmt.Errorf("string holds %U", r)
+			}
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			f := v.Type().Field(i)
+			limit, err := strconv.Atoi(f.Tag.Get("max"))
+			if err != nil {
+				limit = 16 << 10
+			}
+			if err := checkStrings(v.Field(i), limit); err != nil {
+				return fmt.Errorf("%s: %w", f.Tag.Get("json"), err)
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			if err := checkStrings(v.Index(i), max); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if err := checkStrings(it.Key(), max); err != nil {
+				return err
+			}
+			if err := checkStrings(it.Value(), max); err != nil {
+				return err
 			}
 		}
 	}

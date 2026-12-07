@@ -29,23 +29,25 @@ type sampleInner struct {
 }
 
 type sample struct {
-	S  string            `json:"s"`
+	S  string            `json:"s" max:"16"`
 	N  uint64            `json:"n"`
 	I  int64             `json:"i"`
-	L  []string          `json:"l"`
-	M  map[string]uint32 `json:"m"`
+	L  []string          `json:"l" max:"16"`
+	M  map[string]uint32 `json:"m" max:"16"`
 	In []sampleInner     `json:"in"`
 }
 
 // checkPayloadType walks a payload type: exported fields only, no
-// omitempty, no pointers or interfaces, nothing from k8s.io.
+// omitempty, no pointers or interfaces, nothing from k8s.io, fixed-width
+// integers, and a max tag wherever a string is.
 func checkPayloadType(t *testing.T, typ reflect.Type) {
 	t.Helper()
 	if strings.HasPrefix(typ.PkgPath(), "k8s.io/") {
 		t.Errorf("%v is a k8s.io type", typ)
 	}
 	switch typ.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Func, reflect.Chan:
+	case reflect.Pointer, reflect.Interface, reflect.Func, reflect.Chan,
+		reflect.Int, reflect.Uint, reflect.Uintptr, reflect.Float32, reflect.Float64:
 		t.Errorf("%v in a payload", typ)
 	case reflect.Slice, reflect.Array:
 		checkPayloadType(t, typ.Elem())
@@ -57,6 +59,9 @@ func checkPayloadType(t *testing.T, typ reflect.Type) {
 			f := typ.Field(i)
 			if !f.IsExported() || f.Anonymous || strings.Contains(f.Tag.Get("json"), ",") {
 				t.Errorf("%v.%s: tag %q", typ, f.Name, f.Tag.Get("json"))
+			}
+			if strings.Contains(f.Type.String(), "string") && f.Tag.Get("max") == "" {
+				t.Errorf("%v.%s: a string with no max tag", typ, f.Name)
 			}
 			checkPayloadType(t, f.Type)
 		}
