@@ -338,7 +338,12 @@ func fakeRunErr(t *testing.T, s g0a.Session, err error, checks []g0a.Check, duri
 		defer func() { _ = f.Close() }()
 		return runjson.Decode(f)
 	}
-	t.Cleanup(func() { runM01, analyze, evidence = g0a.RunM01, g0a.Analyze, g0a.Evidence })
+	blockChecks = func(string, topology.Topology, g0a.Call, []runjson.Injection) []g0a.Check {
+		return []g0a.Check{{Name: "inject block"}}
+	}
+	t.Cleanup(func() {
+		runM01, analyze, blockChecks, evidence = g0a.RunM01, g0a.Analyze, g0a.PortBlockChecks, g0a.Evidence
+	})
 }
 
 func TestRunFromSession(t *testing.T) {

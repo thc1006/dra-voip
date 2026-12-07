@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 func TestPortblockUsage(t *testing.T) {
@@ -79,8 +80,18 @@ func TestPortblockEvidence(t *testing.T) {
 	}
 	t.Cleanup(func() { runPortBlock = g0a.RunPortBlock })
 	t.Chdir(filepath.Dir(bin))
-	if code, _, stderr := run2("portblock", "-out", filepath.Join(t.TempDir(), "run"), "-nftclock", "nftclock"); code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr)
+	var pcap string
+	blockChecks = func(p string, _ topology.Topology, _ g0a.Call, injs []runjson.Injection) []g0a.Check {
+		pcap = p
+		return []g0a.Check{{Name: "inject block", Detail: fmt.Sprintf("%d injections", len(injs))}}
+	}
+	out := filepath.Join(t.TempDir(), "run")
+	code, stdout, stderr := run2("portblock", "-out", out, "-nftclock", "nftclock")
+	if code != 0 || !strings.Contains(stdout, "inject block") || !strings.Contains(stdout, "1 injections") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 0 and the block's check", code, stdout, stderr)
+	}
+	if pcap != filepath.Join(out, "capture/bridge.pcap") {
+		t.Errorf("checked capture %q", pcap)
 	}
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("static binary")))
 	if !filepath.IsAbs(gotBin) || filepath.Base(gotBin) != "nftclock" || c != (g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}) {

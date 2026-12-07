@@ -76,8 +76,9 @@ request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
 nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
 the output fails, 2 for a usage error.`
 
-// runM01, runPortBlock, analyze and evidence are seams for tests.
-var runM01, runPortBlock, analyze, evidence = g0a.RunM01, g0a.RunPortBlock, g0a.Analyze, g0a.Evidence
+// runM01, runPortBlock, analyze, blockChecks and evidence are seams for
+// tests.
+var runM01, runPortBlock, analyze, blockChecks, evidence = g0a.RunM01, g0a.RunPortBlock, g0a.Analyze, g0a.PortBlockChecks, g0a.Evidence
 
 // Run runs g0run with args and returns its exit status.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -152,7 +153,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if recErr == nil {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
 	}
-	checks := g0a.MaskPaths(dir, append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...))
+	checks := append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...)
+	if o.kind == "portblock" {
+		checks = append(checks, blockChecks(filepath.Join(dir, "capture/bridge.pcap"), t, c, s.Call.Injections)...)
+	}
+	checks = g0a.MaskPaths(dir, checks)
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
 	// smoke.txt first: a closed pipe on stdout kills g0run with SIGPIPE.

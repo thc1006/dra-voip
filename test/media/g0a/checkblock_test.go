@@ -77,8 +77,8 @@ func blockChecks(udps []capture.UDP, injs []runjson.Injection) map[string]error 
 
 func TestPortBlockChecksClean(t *testing.T) {
 	checks := portBlockChecks(blockFlow(nil), topology.G0a(), m01, blockInjections())
-	if f := failed(checks); len(checks) != 2 || len(f) > 0 {
-		t.Errorf("%d checks %+v, want 2 ok", len(checks), checks)
+	if f := failed(checks); len(checks) != 3 || len(f) > 0 {
+		t.Errorf("%d checks %+v, want 3 ok", len(checks), checks)
 	}
 }
 
@@ -98,6 +98,22 @@ func TestPortBlockChecksNoMatch(t *testing.T) {
 	wantFailed(t, blockChecks(udps, blockInjections()), "no leak to ua-b", "matched")
 }
 
+func TestPortBlockChecksCalleeGap(t *testing.T) {
+	// relay-1 stops ua-b's media to ua-a for 300 ms, 2 s after the block.
+	gapFrom, gapTo := blockT0.Add(12*time.Second), blockT0.Add(12300*time.Millisecond)
+	udps := blockFlow(func(u capture.UDP) bool {
+		return u.Src == rtpLegs.RelayForCaller && !u.At.Before(gapFrom) && u.At.Before(gapTo)
+	})
+	wantFailed(t, blockChecks(udps, blockInjections()), "ua-b to ua-a after the block", "ms with no packet")
+	// The same gap before E_max + 1 s is not checked.
+	gapFrom, gapTo = blockT0.Add(10200*time.Millisecond), blockT0.Add(10500*time.Millisecond)
+	if f := blockChecks(blockFlow(func(u capture.UDP) bool {
+		return u.Src == rtpLegs.RelayForCaller && !u.At.Before(gapFrom) && u.At.Before(gapTo)
+	}), blockInjections()); len(f) > 0 {
+		t.Errorf("a gap within a second of the block failed %v", f)
+	}
+}
+
 func TestPortBlockChecksInjection(t *testing.T) {
 	injs := blockInjections()
 	injs[0].NFTCounter.After = 0
@@ -105,8 +121,8 @@ func TestPortBlockChecksInjection(t *testing.T) {
 	injs = blockInjections()
 	injs[0].Observed, injs[0].EMax, injs[0].NotObservedReason = false, nil, "Error: Could not process rule"
 	f := blockChecks(blockFlow(nil), injs)
-	if len(f) != 2 || f["inject block"] == nil {
-		t.Errorf("failed %v, want both for an injection without E_max", f)
+	if len(f) != 3 || f["inject block"] == nil {
+		t.Errorf("failed %v, want all three for an injection without E_max", f)
 	}
 }
 

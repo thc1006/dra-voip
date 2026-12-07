@@ -26,39 +26,47 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
+// maxFlowGap is the longest pause of the callee's media after the block.
+const maxFlowGap = 100 * time.Millisecond
+
 // PortBlockChecks are the smoke checks of a port-block run, from its bridge
 // capture pcap and its injections; none of them is a judgment of 8.1.
-// The block must have been observed and have dropped packets, and no
-// packet the caller sent relay-1 after E_max may reach the callee, which
-// only the capture time on the bridge, before relay-1's netns, can tell
-// for sure.
+// The block must have been observed and have dropped packets; no packet
+// the caller sent relay-1 after E_max may reach the callee, which only the
+// capture time on the bridge, before relay-1's netns, can tell for sure;
+// and the callee's media must reach the caller from E_max + 1 s to the
+// BYE at least every 100 ms.
 func PortBlockChecks(pcap string, t topology.Topology, c Call, injs []runjson.Injection) []Check {
 	udps, _, err := capture.ReadUDP(pcap)
 	if err != nil {
 		_, inj := blockInjection(injs)
-		return []Check{inj, {Name: leakName(c), Err: err}}
+		return []Check{inj, {Name: leakName(c), Err: err}, {Name: flowName(c), Err: err}}
 	}
 	return portBlockChecks(udps, t, c, injs)
 }
 
 func leakName(c Call) string { return "no leak to " + c.Callee }
 
+func flowName(c Call) string { return c.Callee + " to " + c.Caller + " after the block" }
+
 func portBlockChecks(udps []capture.UDP, t topology.Topology, c Call, injs []runjson.Injection) []Check {
 	in, inj := blockInjection(injs)
-	leak := Check{Name: leakName(c)}
-	_, legs, ok := sipCall(udps, t, c)
+	leak, flow := Check{Name: leakName(c)}, Check{Name: flowName(c)}
+	callID, legs, ok := sipCall(udps, t, c)
 	switch {
 	case in == nil || in.EMax == nil:
-		leak.Err = errors.New("no E_max")
+		leak.Err, flow.Err = errors.New("no E_max"), errors.New("no E_max")
 	case !ok:
-		leak.Err = errors.New("no RTP addresses in the SDP")
+		leak.Err, flow.Err = errors.New("no RTP addresses in the SDP"), errors.New("no RTP addresses in the SDP")
 	default:
 		leak.Detail, leak.Err = checkLeak(udps, legs, *in.EMax)
+		flow.Detail, flow.Err = checkFlow(udps, legs, in.EMax.Add(time.Second), byeAt(udps, callID))
 	}
-	return []Check{inj, leak}
+	return []Check{inj, leak, flow}
 }
 
 // blockInjection checks the block's injection and returns it, if any.
@@ -134,4 +142,45 @@ func checkLeak(udps []capture.UDP, l Legs, eMax time.Time) (string, error) {
 		return detail, errors.New("no packet to the callee matched one from the caller by SSRC and sequence number")
 	}
 	return detail, nil
+}
+
+// checkFlow checks that relay-1 sent the caller RTP at least every
+// maxFlowGap from from to to.
+func checkFlow(udps []capture.UDP, l Legs, from, to time.Time) (string, error) {
+	if !to.After(from) {
+		return "", fmt.Errorf("no BYE after %s", from.Format(time.RFC3339Nano))
+	}
+	n, prev := 0, from
+	var gaps []string
+	gap := func(at time.Time) {
+		if d := at.Sub(prev); d > maxFlowGap {
+			gaps = append(gaps, fmt.Sprintf("%v ms with no packet from %s", d.Milliseconds(), prev.Format(time.RFC3339Nano)))
+		}
+		prev = at
+	}
+	for _, u := range udps {
+		if u.Src != l.RelayForCaller || u.Dst != l.Caller || u.At.Before(from) || u.At.After(to) {
+			continue
+		}
+		if _, _, err := rtp.Parse(u.Payload); err == nil {
+			n++
+			gap(u.At)
+		}
+	}
+	gap(to)
+	detail := fmt.Sprintf("%d packets in %v", n, to.Sub(from).Round(time.Millisecond))
+	if len(gaps) > 0 {
+		return detail, errors.New(strings.Join(gaps, "; "))
+	}
+	return detail, nil
+}
+
+// byeAt is the capture time of the first BYE of call callID, or zero.
+func byeAt(udps []capture.UDP, callID string) time.Time {
+	for _, u := range udps {
+		if m, err := sipmsg.Parse(u.Payload); err == nil && m.IsRequest && m.Method == "BYE" && m.CallID == callID {
+			return u.At
+		}
+	}
+	return time.Time{}
 }
