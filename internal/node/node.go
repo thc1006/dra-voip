@@ -28,6 +28,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -49,6 +50,9 @@ type Node struct {
 	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
 	// Dump scans the host's network namespace: sockdiag.Read outside tests.
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
+	// Caller checks the process on a claim's socket for the Pod podUID:
+	// proc.CheckCaller outside tests.
+	Caller func(pidfd, pid int, podUID string) (proc.Identity, error)
 
 	mu   sync.Mutex
 	uids map[string]*locks.Lock

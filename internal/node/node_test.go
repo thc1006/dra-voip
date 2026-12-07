@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -139,6 +140,9 @@ func newTestNode(t *testing.T) *testNode {
 		return sockdiag.Dump{Complete: true}, nil
 	}
 	n.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil }
+	n.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: 1}, nil
+	}
 	n.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: n.grantFiles}
 	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 	boot := ids.Nonce{9}
