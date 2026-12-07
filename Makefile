@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe print-build-tags
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe print-build-tags nftclock test-nftclock
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -122,3 +122,11 @@ test-clockprobe:
 KUBECTL ?= kubectl
 apply-crds:
 	$(KUBECTL) apply --server-side --field-manager=dra-voip-crds -f deployments/helm/dra-voip/crds/
+
+# nftclock, static, for nft-helper containers to mount read-only.
+nftclock:
+	CGO_ENABLED=0 $(GO) build -o _output/bin/nftclock ./test/media/cmd/nftclock
+
+# Needs podman and the nft-helper image, so verify does not run it.
+test-nftclock:
+	hack/nftclock_container_test.sh
