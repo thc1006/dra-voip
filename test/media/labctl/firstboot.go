@@ -58,6 +58,13 @@ func firstBoot(ctx context.Context, u *upRun) error {
 	if err := u.saveSerial(ctx, "first-boot"); err != nil {
 		return err
 	}
+	for _, vm := range u.e.Lab.VMs {
+		if vm.Probed {
+			if err := u.installResp(ctx, vm); err != nil {
+				return fmt.Errorf("probe responder on %s: %w", vm.Name, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -86,6 +93,70 @@ func (u *upRun) saveSerial(ctx context.Context, when string) error {
 		if err := os.WriteFile(filepath.Join(dir, vm+".log"+strings.TrimPrefix(p, rec)), log, 0o600); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// respBinary is resp in the directory of the labctl binary; tests
+// replace it.
+var respBinary = func() (string, error) {
+	exe, err := os.Executable()
+	return filepath.Join(filepath.Dir(exe), "resp"), err
+}
+
+const respUnit = `[Unit]
+Description=DRA VoIP clock probe responder
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/dravoip-resp 9500
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+`
+
+// installResp copies resp and its unit to the VM file by file, installs
+// them as root and starts the responder on port 9500.
+func (u *upRun) installResp(ctx context.Context, vm lab.VM) error {
+	src, err := respBinary()
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	local := filepath.Join(u.a.dir(), "push", "resp-"+vm.Name)
+	if err := os.MkdirAll(local, 0o700); err != nil {
+		return err
+	}
+	for name, data := range map[string][]byte{"resp": b, "dravoip-resp.service": []byte(respUnit)} {
+		if err := os.WriteFile(filepath.Join(local, name), data, 0o600); err != nil {
+			return err
+		}
+	}
+	const remote = "/var/lib/dravoip/runs/resp-install"
+	if _, err := lab.PushFiles(ctx, u.e.Exec, u.e.SSH, vm.Mgmt, local, remote); err != nil {
+		return err
+	}
+	for _, cmd := range [][]string{
+		{"sudo", "install", "-m", "0755", "-o", "root", "-g", "root", remote + "/resp", "/usr/local/bin/dravoip-resp"},
+		{"sudo", "install", "-m", "0644", "-o", "root", "-g", "root", remote + "/dravoip-resp.service", "/etc/systemd/system/dravoip-resp.service"},
+		{"sudo", "systemctl", "daemon-reload"},
+		{"sudo", "systemctl", "enable", "--now", "dravoip-resp.service"},
+		{"rm", "-r", "--", remote},
+	} {
+		if _, err := u.onVM(ctx, vm, cmd...); err != nil {
+			return fmt.Errorf("%s: %w", strings.Join(cmd, " "), err)
+		}
+	}
+	out, err := u.onVM(ctx, vm, "sha256sum", "--", "/usr/local/bin/dravoip-resp")
+	if err != nil {
+		return err
+	}
+	if got, err := sha256Of(out); err != nil || got != hexSHA256(b) {
+		return fmt.Errorf("dravoip-resp on the VM has SHA-256 %q, not %s: %v", got, hexSHA256(b), err)
 	}
 	return nil
 }

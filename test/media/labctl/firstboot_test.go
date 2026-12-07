@@ -44,10 +44,23 @@ var sshKeys = upPhase{"seeds", func(_ context.Context, u *upRun) error {
 	return nil
 }}
 
+// resp makes a resp binary for up to copy until the test ends.
+func resp(t *testing.T) string {
+	p := filepath.Join(t.TempDir(), "resp")
+	if err := os.WriteFile(p, []byte("resp binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := respBinary
+	respBinary = func() (string, error) { return p, nil }
+	t.Cleanup(func() { respBinary = old })
+	return p
+}
+
 // bootHost is a build host whose phases are the ssh keys and first boot.
 func bootHost(t *testing.T, vm func(t *testing.T, e Env) func(vm, cmd string) ([]byte, error)) (*buildHost, error) {
 	l := newBuildHost(t)
 	l.tl.vm = vm(t, l.e)
+	resp(t)
 	// The domains phase leaves the serial logs, one rotated.
 	logs := upPhase{"domains", func(context.Context, *upRun) error {
 		l.h.mu.Lock()
@@ -186,5 +199,41 @@ func TestUpSavesFirstBootSerial(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != "serial of "+want+"\n" {
 			t.Errorf("%s: %q %v", name, b, err)
 		}
+	}
+}
+
+func TestUpResp(t *testing.T) {
+	l, err := bootHost(t, func(*testing.T, Env) func(vm, cmd string) ([]byte, error) { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, vm := range lab.G0b().VMs {
+		fsys := l.tl.vmFS[vm.Name]
+		if !vm.Probed {
+			if len(fsys) != 0 {
+				t.Errorf("cp got %v", fsys)
+			}
+			continue
+		}
+		if fsys["/usr/local/bin/dravoip-resp"] != "resp binary" || fsys["/etc/systemd/system/dravoip-resp.service"] != respUnit {
+			t.Errorf("%s files %v", vm.Name, fsys)
+		}
+		if _, ok := fsys["/var/lib/dravoip/runs/resp-install"]; ok {
+			t.Errorf("%s keeps the push directory", vm.Name)
+		}
+	}
+	var cmds []string
+	for _, c := range l.h.calls {
+		if c[0] == "ssh" && vmOf(c[len(c)-3]) == "ua-1" {
+			if k := strings.Join(unquote(t, c[len(c)-1]), " "); strings.HasPrefix(k, "sudo systemctl") {
+				cmds = append(cmds, k)
+			}
+		}
+	}
+	if strings.Join(cmds, ";") != "sudo systemctl daemon-reload;sudo systemctl enable --now dravoip-resp.service" {
+		t.Errorf("on ua-1: %q", cmds)
+	}
+	if !strings.Contains(respUnit, "ExecStart=/usr/local/bin/dravoip-resp 9500\nRestart=no\n") {
+		t.Error(respUnit)
 	}
 }
