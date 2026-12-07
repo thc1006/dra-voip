@@ -49,7 +49,8 @@ type Server struct {
 
 // Listen serves h on dir's node.sock. It binds the socket under a
 // temporary name, gives it to RelayUID through chown with mode 0600 and
-// renames it over node.sock.
+// renames it over node.sock, which must be a socket if there. A restart
+// replaces only the socket file: a running relay has dir itself mounted.
 func Listen(dir string, h Handler, chown func(path string, uid, gid int) error) (*Server, error) {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -59,6 +60,9 @@ func Listen(dir string, h Handler, chown func(path string, uid, gid int) error) 
 	// Through the descriptor, the socket address stays short.
 	fd := int(d.Fd())
 	at := fmt.Sprintf("/proc/self/fd/%d/", fd)
+	if fi, err := os.Lstat(at + files.SocketName); err == nil && fi.Mode().Type() != os.ModeSocket {
+		return nil, fmt.Errorf("%s/%s is not a socket", dir, files.SocketName)
+	}
 	tmp := files.SocketName + "." + rand.Text() + ".tmp"
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: at + tmp, Net: "unix"})
 	if err != nil {

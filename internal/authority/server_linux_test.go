@@ -124,6 +124,37 @@ func TestServeCallerIsPeer(t *testing.T) {
 	}
 }
 
+func TestRebindReplacesSocketOnly(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, files.SocketName)
+	before := lstat(t, dir)
+	s := listen(t, dir, &fakeHandler{})
+	old := lstat(t, sock)
+	// A restart: the old socket file stays behind.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listen(t, dir, &fakeHandler{})
+	if !os.SameFile(before, lstat(t, dir)) || os.SameFile(old, lstat(t, sock)) {
+		t.Error("want the same directory with a new socket file")
+	}
+	if names, _ := os.ReadDir(dir); len(names) != 1 {
+		t.Errorf("dir holds %v", names)
+	}
+	if rep := dial(t, dir).call(authorize); rep.Result != OK {
+		t.Errorf("reply %+v", rep)
+	}
+	// Anything else at the name stays.
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, files.SocketName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Listen(other, &fakeHandler{}, noChown); err == nil {
+		_ = s.Close()
+		t.Error("Listen replaced a regular file")
+	}
+}
+
 func TestSocketModeAndOwner(t *testing.T) {
 	dir := t.TempDir()
 	var name string
