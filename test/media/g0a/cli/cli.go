@@ -119,8 +119,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if !g0a.Claimed(dir, runID) {
 		return 1
 	}
-	checks := g0a.MaskPaths(dir, append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...))
 	r, recErr := evidence(g0a.EvidenceInput{Dir: dir, CaseID: "M01", Topology: t, Call: c, Session: s, Runtime: rt})
+	if recErr == nil {
+		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
+	}
+	checks := g0a.MaskPaths(dir, append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...))
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
 	// smoke.txt first: a closed pipe on stdout kills g0run with SIGPIPE.

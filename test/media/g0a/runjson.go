@@ -37,6 +37,23 @@ func RunCheck(runErr error, s Session) Check {
 	return Check{Name: "run", Err: errors.Join(errs...)}
 }
 
+// EvidenceProblems says what the record of a G0a run lacks that run.json
+// requires of a run whose run check is ok; Evidence leaves out a record it
+// could not fill. They are problems of the run.
+func EvidenceProblems(r runjson.Run) []string {
+	var p []string
+	if len(r.UAs) == 0 {
+		p = append(p, "evidence: no UA record: a UA left no recording, stdout or polls")
+	}
+	if len(r.Captures) == 0 {
+		p = append(p, "evidence: no capture record: the capture, its stderr or a promisc reading is missing")
+	}
+	if r.Kamailio == nil {
+		p = append(p, "evidence: no Kamailio record: a setting was not read, or a config file is missing")
+	}
+	return p
+}
+
 // SmokeChecks are checks as run.json records them, one line each, as
 // WriteReport writes them.
 func SmokeChecks(checks []Check) []runjson.SmokeCheck {

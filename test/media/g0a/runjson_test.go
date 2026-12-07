@@ -117,3 +117,25 @@ func TestRunCheck(t *testing.T) {
 		t.Errorf("SmokeChecks = %+v", s)
 	}
 }
+
+func TestEvidenceProblems(t *testing.T) {
+	r, _ := smokeRun(t)
+	if p := EvidenceProblems(r); len(p) > 0 {
+		t.Errorf("problems %q of a whole record", p)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(r *runjson.Run)
+		want   string
+	}{
+		{"uas", func(r *runjson.Run) { r.UAs = nil }, "no UA record"},
+		{"captures", func(r *runjson.Run) { r.Captures = nil }, "no capture record"},
+		{"kamailio", func(r *runjson.Run) { r.Kamailio = nil }, "no Kamailio record"},
+	} {
+		c := r
+		tc.change(&c)
+		if p := EvidenceProblems(c); len(p) != 1 || !strings.Contains(p[0], tc.want) {
+			t.Errorf("without %s: problems %q, want one naming %q", tc.name, p, tc.want)
+		}
+	}
+}

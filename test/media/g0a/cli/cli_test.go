@@ -393,6 +393,32 @@ func TestStdoutWriteFails(t *testing.T) {
 	}
 }
 
+func TestMissingEvidence(t *testing.T) {
+	// The run went well, but its record has no capture point: the run
+	// check fails and says so, and run.json is still valid.
+	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
+	fixture := evidence
+	evidence = func(in g0a.EvidenceInput) (runjson.Run, error) {
+		r, err := fixture(in)
+		r.Captures = nil
+		return r, err
+	}
+	out := filepath.Join(t.TempDir(), "run")
+	code, stdout, stderr := run2("m01", "-out", out)
+	first, _, _ := strings.Cut(stdout, "\n")
+	if code != 1 || !strings.HasPrefix(first, "failed run: ") || !strings.Contains(first, "no capture record") {
+		t.Errorf("exit %d, first line %q, stderr %q; want 1 and the missing capture record", code, first, stderr)
+	}
+	f, err := os.Open(filepath.Join(out, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if r, err := runjson.Decode(f); err != nil || r.Smoke[0].OK {
+		t.Errorf("run.json: %v, run check %+v", err, r.Smoke)
+	}
+}
+
 func TestRunJSONWriteFails(t *testing.T) {
 	// An I/O error while the record is written: smoke.txt and the rest of
 	// the run directory stay, and the failure is reported.
