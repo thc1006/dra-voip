@@ -85,32 +85,53 @@ func (v *virshFake) answer(_ string, argv []string) (string, error, bool) {
 	return "", nil, true
 }
 
-func TestDomainEventSubscription(t *testing.T) {
-	want := []string{"env", "LC_ALL=C", "virsh", "-c", "qemu:///system", "event", "--domain", "dravoip-lab-ua-1", "--all", "--loop", "--timestamp"}
+func watchEvents(t *testing.T, v *virshFake, early bool) (*eventWatch, MonitorRecord, error) {
+	f := newLabFake(t)
+	f.answer = v.answer
+	d := testDeps(t, f)
+	d.Start = v.start
+	w := newEventWatch(d, monRun(t), "ua-1")
+	err := w.start(context.Background())
+	if early && err == nil {
+		v.mu.Lock()
+		v.stopped = true
+		close(v.done)
+		v.mu.Unlock()
+		<-w.exited
+	}
+	return w, w.stop(context.Background())[0], err
+}
+
+func TestDomainEventOutcomes(t *testing.T) {
 	for _, tc := range []struct {
-		v    *virshFake
-		ok   bool
-		sent int
+		name   string
+		v      *virshFake
+		early  bool
+		end    string
+		events int
 	}{
-		// Three marks missed, the fourth shown.
-		{&virshFake{miss: 3}, true, 4},
-		{&virshFake{}, true, 1},
-		{&virshFake{miss: 100}, false, markTries},
+		// Three marks missed, the fourth shown, then the end mark.
+		{"subscribed late", &virshFake{miss: 3}, false, EndStopped, 0},
+		{"a quiet run", &virshFake{}, false, EndStopped, 0},
+		{"a pause and resume", &virshFake{events: []string{
+			"'lifecycle' for domain 'dravoip-lab-ua-1': Suspended Paused",
+			"'lifecycle' for domain 'dravoip-lab-ua-1': Resumed Unpaused"}}, false, EndStopped, 2},
+		{"never subscribed", &virshFake{miss: 100}, false, EndFailedToStart, 0},
+		{"virsh exited by itself", &virshFake{}, true, EndExitedEarly, 0},
+		{"no closing lines", &virshFake{noTrailer: true}, false, EndLost, 0},
 	} {
-		f := newLabFake(t)
-		f.answer = tc.v.answer
-		d := testDeps(t, f)
-		d.Start = tc.v.start
-		w := newEventWatch(d, monRun(t), "ua-1")
-		err := w.start(context.Background())
-		if (err == nil) != tc.ok || w.rec.Ready != tc.ok || w.sent != tc.sent || !slices.Equal(tc.v.argv, want) {
-			t.Errorf("miss %d: %v, ready %v, sent %d, argv %q", tc.v.miss, err, w.rec.Ready, w.sent, tc.v.argv)
-		}
-		if !tc.ok && (!tc.v.stopped || w.rec.End != EndFailedToStart) {
-			t.Errorf("a failed subscription left virsh running: %+v", w.rec)
-		}
-		if err := w.halt(); err != nil {
-			t.Error(err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			w, r, err := watchEvents(t, tc.v, tc.early)
+			if r.End != tc.end || (err != nil) != (tc.end == EndFailedToStart) || w.clockEvents() != tc.events {
+				t.Errorf("record %+v, %v, %d clock events", r, err, w.clockEvents())
+			}
+			want := []string{"env", "LC_ALL=C", "virsh", "-c", "qemu:///system", "event", "--domain", "dravoip-lab-ua-1", "--all", "--loop", "--timestamp"}
+			if !slices.Equal(tc.v.argv, want) || tc.v.miss == 3 && (w.sent != 5 || r.Samples != 2) {
+				t.Errorf("argv %q, sent %d, samples %d", tc.v.argv, w.sent, r.Samples)
+			}
+			if tc.end == EndFailedToStart && (!tc.v.stopped || w.sent != markTries) {
+				t.Errorf("sent %d marks; virsh stopped %v", w.sent, tc.v.stopped)
+			}
+		})
 	}
 }

@@ -49,6 +49,7 @@ type eventWatch struct {
 	exited        chan struct{}
 	waitErr       error
 	sent          int
+	log           EventLog
 }
 
 func newEventWatch(d Deps, rc RunContext, vm string) *eventWatch {
@@ -128,3 +129,40 @@ func (w *eventWatch) halt() error {
 	}
 	return err
 }
+
+// stop sets the end mark, interrupts virsh once it shows and reads the
+// record: closed by an interrupt, a start mark first, the end mark last
+// and between 2 and sent marks in all, or the watch did not hold.
+func (w *eventWatch) stop(ctx context.Context) []MonitorRecord {
+	if !w.rec.Ready {
+		return []MonitorRecord{w.rec}
+	}
+	select {
+	case <-w.exited:
+		w.rec.End = EndExitedEarly
+	default:
+	}
+	markErr := w.await(ctx, MonitorURI+"/end", "monend", false)
+	err := w.halt()
+	w.rec.To = w.d.Now()
+	b, rerr := os.ReadFile(w.file)
+	if rerr == nil {
+		w.log, rerr = ParseDomainEvents(bytes.NewReader(b), w.domain, MonitorURI)
+	}
+	if w.rec.Samples = w.log.Markers + len(w.log.Events); len(w.log.Events) > 0 {
+		w.rec.LastSample = w.log.Events[len(w.log.Events)-1].At
+	}
+	switch {
+	case w.rec.End != "":
+	case markErr != nil || err != nil || rerr != nil || w.waitErr != nil:
+		w.rec.End = EndLost
+	case w.log.Covered() != nil || w.log.Markers < 2 || w.log.Markers > w.sent:
+		w.rec.End = EndLost
+	default:
+		w.rec.End = EndStopped
+	}
+	return []MonitorRecord{w.rec}
+}
+
+// clockEvents counts the events that void the domain's clock.
+func (w *eventWatch) clockEvents() int { return ClockRelevant(w.log.Events) }
