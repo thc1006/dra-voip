@@ -92,11 +92,15 @@ type External struct {
 // local record or archive marker, rows 6 and 9 wait for a complete scan.
 const NoConclusion = 0
 
-// Decision is the row of the table that applies.
+// Decision is the row of the table that applies. Below row 4, Under4 has
+// the one of rows 5, 10, 11 and 13 that also applies. KeepInit says the
+// intent of row 5 is an initialization; below row 4 it is the only kind
+// completed, not abandoned. Row 11 goes on down the table to row Then.
 type Decision struct {
 	Row      int
 	Under4   []int
 	KeepInit bool
+	Then     int
 }
 
 // Evaluate returns the first row of the reconcile table that matches.
@@ -112,10 +116,10 @@ func Evaluate(l Local, e External) Decision {
 	case o.MachineUUID != l.MachineUUID:
 		return Decision{Row: 3}
 	case e.UnackedConflicts > 0:
-		return Decision{Row: 4}
+		return under4(l, e)
 	}
-	if _, ok := written(l, e); ok {
-		return Decision{Row: 5}
+	if in, ok := written(l, e); ok {
+		return Decision{Row: 5, KeepInit: in.Init}
 	}
 	older := !l.HasRecord || l.Incarnation < o.Incarnation
 	switch {
@@ -129,13 +133,49 @@ func Evaluate(l Local, e External) Decision {
 		return Decision{Row: 9}
 	case !l.HasRecord && !l.ArchiveMarker && l.Scan == ScanUnknown:
 		return Decision{Row: NoConclusion}
-	case e.BootNonce != (ids.Nonce{}) && !seen(l.NonceSeen, e.BootNonce),
-		e.WriteID != (ids.WriteID{}) && !seen(l.WriteIDSeen, e.WriteID):
+	case foreign(l, e):
 		return Decision{Row: 10}
 	case abandoned(l, e.TxnID):
-		return Decision{Row: 11}
+		local, acked := max(l.LocalGen, e.Generation), max(l.AckedGen, e.Generation)
+		return Decision{Row: 11, Then: generations(local, acked, e.Generation)}
 	}
-	return Decision{}
+	return Decision{Row: generations(l.LocalGen, l.AckedGen, e.Generation)}
+}
+
+// under4 checks only rows 5, 10, 11 and 13.
+func under4(l Local, e External) Decision {
+	d := Decision{Row: 4}
+	if in, ok := written(l, e); ok {
+		d.Under4, d.KeepInit = []int{5}, in.Init
+		return d
+	}
+	switch {
+	case foreign(l, e):
+		d.Under4 = []int{10}
+	case abandoned(l, e.TxnID):
+		// Raising localGen to the external generation rules out row 13.
+		d.Under4 = []int{11}
+	case e.Generation > l.LocalGen:
+		d.Under4 = []int{13}
+	}
+	return d
+}
+
+// generations is row 12, 13 or 14.
+func generations(local, acked, ext uint64) int {
+	switch {
+	case acked <= ext && ext <= local:
+		return 12
+	case ext > local:
+		return 13
+	}
+	return 14
+}
+
+// foreign is row 10: a bootNonce or writeID the node did not write.
+func foreign(l Local, e External) bool {
+	return e.BootNonce != (ids.Nonce{}) && !seen(l.NonceSeen, e.BootNonce) ||
+		e.WriteID != (ids.WriteID{}) && !seen(l.WriteIDSeen, e.WriteID)
 }
 
 // seen treats a missing history as empty.
