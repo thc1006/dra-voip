@@ -732,6 +732,39 @@ type Clocks struct {
 	Set         []Name        `json:"set"`
 	Clocksource []Clocksource `json:"clocksource"`
 	Probes      []Probes      `json:"probes,omitempty"`
+	Chronyd     []Chronyd     `json:"chronyd,omitempty"`
+	// DomainEvents is null for a run that did not start.
+	DomainEvents *DomainEvents `json:"domainEvents"`
+	// Tracking are chronyc tracking files, kept for diagnosis only.
+	Tracking []ID `json:"tracking,omitempty"`
+}
+
+// Chronyd is the chronyd journal of the lab host or a VM over the probes.
+// A cursor is opaque, so CursorFromAt and CursorToAt record when each was
+// read, on the host's clock; From and To are the journal's own times,
+// which may be off or step. Stepped is set if the log says chronyd
+// stepped the clock.
+type Chronyd struct {
+	Host         Name      `json:"host"`
+	Log          ID        `json:"log"`
+	CursorFrom   string    `json:"cursorFrom"`
+	CursorTo     string    `json:"cursorTo"`
+	CursorFromAt time.Time `json:"cursorFromAt"`
+	CursorToAt   time.Time `json:"cursorToAt"`
+	BootIDFrom   string    `json:"bootIDFrom"`
+	BootIDTo     string    `json:"bootIDTo"`
+	From         time.Time `json:"from"`
+	To           time.Time `json:"to"`
+	Stepped      bool      `json:"stepped"`
+}
+
+// DomainEvents counts the pauses, resumes and migrations libvirt reported
+// for the five lab VMs from From to To, on the host's clock.
+type DomainEvents struct {
+	File  ID        `json:"file"`
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to"`
+	Count int       `json:"count"`
 }
 
 // Clocksource is the clocksource of the lab host or a VM of the set.

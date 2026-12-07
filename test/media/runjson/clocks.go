@@ -112,6 +112,46 @@ func (c *checker) clocks(r *Run) {
 	if len(k.Probes) > 0 || len(r.NotStarted) == 0 {
 		hosts("clocks.probes", names, set, "the set")
 	}
+	c.coverage(r, slices.Sorted(slices.Values(append([]Name{"lab-host"}, set...))))
+}
+
+// coverage checks the chronyd journals and the domain events. A journal
+// or the events that do not cover the probes, or a machine that rebooted,
+// void the judgments that compare its clock; they leave the file valid, so
+// that the evidence of such a run is written.
+func (c *checker) coverage(r *Run, machines []Name) {
+	k := r.Clocks
+	var names []Name
+	for i, ch := range k.Chronyd {
+		p := index("clocks.chronyd", i)
+		names = append(names, ch.Host)
+		c.fileRef(r, join(p, "log"), ch.Log, "chronyd-log")
+		for _, f := range []struct{ name, v string }{
+			{"cursorFrom", ch.CursorFrom}, {"cursorTo", ch.CursorTo}, {"bootIDFrom", ch.BootIDFrom}, {"bootIDTo", ch.BootIDTo},
+		} {
+			if f.v == "" {
+				c.add(join(p, f.name), "is required")
+			}
+		}
+	}
+	if len(k.Chronyd) > 0 || len(r.NotStarted) == 0 {
+		if !slices.Equal(slices.Sorted(slices.Values(names)), machines) {
+			c.add("clocks.chronyd", "are for %v, want lab-host and the set, %v", names, machines)
+		}
+	}
+	if ev := k.DomainEvents; ev == nil {
+		if len(r.NotStarted) == 0 {
+			c.add("clocks.domainEvents", "is required for a run that started")
+		}
+	} else {
+		c.fileRef(r, "clocks.domainEvents.file", ev.File, "domain-events")
+		if ev.Count < 0 {
+			c.add("clocks.domainEvents.count", "is negative")
+		}
+	}
+	for i, id := range k.Tracking {
+		c.fileRef(r, index("clocks.tracking", i), id, "chrony-tracking")
+	}
 }
 
 // probes checks the probes of one VM.

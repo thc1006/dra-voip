@@ -228,6 +228,41 @@
       "path": "clock/ua-2-probes.txt",
       "sha256": "c5e9ab2e8a563e2a4e82d46f5a2edc6239699f21d0cd8951456e2233285d788f",
       "bytes": 2100
+    },
+    {
+      "id": "chronyd-lab-host",
+      "kind": "chronyd-log",
+      "path": "clock/lab-host-chronyd.log",
+      "sha256": "c72e5db92083bb89a9558c0471f1555a3ee5a53c37f427bd4151853fb6b59f57",
+      "bytes": 2600
+    },
+    {
+      "id": "chronyd-ua-1",
+      "kind": "chronyd-log",
+      "path": "clock/ua-1-chronyd.log",
+      "sha256": "21e7e1c3a19e9fcf942b2a4e59551e6a869b8a9a2d8f0ea47acc0ab3cd49f85f",
+      "bytes": 2200
+    },
+    {
+      "id": "chronyd-ua-2",
+      "kind": "chronyd-log",
+      "path": "clock/ua-2-chronyd.log",
+      "sha256": "5ab96786dd157a0fa404b906dccdcd73f31ec4c399d50c2df4481add843330bb",
+      "bytes": 2200
+    },
+    {
+      "id": "domain-events",
+      "kind": "domain-events",
+      "path": "clock/domain-events.txt",
+      "sha256": "3b02d1e81469a9934b4d8c860e12a5cf548a5c175c5cd1ff12ba0b48193ef65c",
+      "bytes": 2300
+    },
+    {
+      "id": "tracking-ua-1",
+      "kind": "chrony-tracking",
+      "path": "clock/ua-1-tracking.csv",
+      "sha256": "d573a2e517cca07614b943e297be00561f8b993ebf6c38e5ae076f1abfddfb85",
+      "bytes": 2300
     }
   ],
   "uas": [
@@ -660,6 +695,56 @@
         "identityChanged": false,
         "stepHappened": false
       }
+    ],
+    "chronyd": [
+      {
+        "host": "lab-host",
+        "log": "chronyd-lab-host",
+        "cursorFrom": "s=4f1c;i=1a0",
+        "cursorTo": "s=4f1c;i=2b0",
+        "cursorFromAt": "2026-12-10T07:59:39.1Z",
+        "cursorToAt": "2026-12-10T08:02:01.65Z",
+        "bootIDFrom": "6c0e2f41-91d3-4b7a-8f20-5d9e3a7c1b00",
+        "bootIDTo": "6c0e2f41-91d3-4b7a-8f20-5d9e3a7c1b00",
+        "from": "2026-12-10T07:59:39.1Z",
+        "to": "2026-12-10T08:02:01.65Z",
+        "stepped": false
+      },
+      {
+        "host": "ua-1",
+        "log": "chronyd-ua-1",
+        "cursorFrom": "s=4f1c;i=1a1",
+        "cursorTo": "s=4f1c;i=2b1",
+        "cursorFromAt": "2026-12-10T07:59:39.1Z",
+        "cursorToAt": "2026-12-10T08:02:01.65Z",
+        "bootIDFrom": "6c0e2f41-91d3-4b7a-8f20-5d9e3a7c1b01",
+        "bootIDTo": "6c0e2f41-91d3-4b7a-8f20-5d9e3a7c1b01",
+        "from": "2026-12-10T07:59:39.1Z",
+        "to": "2026-12-10T08:02:01.65Z",
+        "stepped": false
+      },
+      {
+        "host": "ua-2",
+        "log": "chronyd-ua-2",
+        "cursorFrom": "s=4f1c;i=1a2",
+        "cursorTo": "s=4f1c;i=2b2",
+        "cursorFromAt": "2026-12-10T07:59:39.1Z",
+        "cursorToAt": "2026-12-10T08:02:01.65Z",
+        "bootIDFrom": "6c0e2f41-91d3-4b7a-8f20-5d9e3a7c1b02",
+        "bootIDTo": "6c0e2f41-91d3-4b7a-8f20-5d9e3a7c1b02",
+        "from": "2026-12-10T07:59:39.1Z",
+        "to": "2026-12-10T08:02:01.65Z",
+        "stepped": false
+      }
+    ],
+    "domainEvents": {
+      "file": "domain-events",
+      "from": "2026-12-10T07:59:39.1Z",
+      "to": "2026-12-10T08:02:01.65Z",
+      "count": 0
+    },
+    "tracking": [
+      "tracking-ua-1"
     ]
   },
   "lab": {

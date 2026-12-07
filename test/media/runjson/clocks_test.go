@@ -143,4 +143,45 @@ func notStartedG0b(r *Run, reasons ...Reason) {
 	for i := range r.Clocks.Probes {
 		r.Clocks.Probes[i].LastReadingAt, r.Clocks.Probes[i].MaxEpsilonMs = nil, nil
 	}
+	r.Clocks.DomainEvents = nil
+}
+
+// TestChronydCovers checks the journals. One that does not cover the
+// probes, or a reboot, leaves the file valid: it voids the judgments that
+// use the machine's clock, which TestClockVoid checks.
+func TestChronydCovers(t *testing.T) {
+	ch := func(r *Run) *Chronyd { return &r.Clocks.Chronyd[1] }
+	first := func(r *Run) time.Time { return r.Clocks.Probes[0].FirstAt }
+	last := func(r *Run) time.Time { return r.Clocks.Probes[0].LastAt }
+	checkChanges(t, "g0b-baseline", []change{
+		{"cursor read after the first probe", func(r *Run) { ch(r).CursorFromAt = first(r).Add(1) }, "", ""},
+		{"cursor read before the last probe", func(r *Run) { ch(r).CursorToAt = last(r).Add(-1) }, "", ""},
+		{"boot ID changed", func(r *Run) { ch(r).BootIDTo = "9d1b" }, "", ""},
+		{"no boot ID", func(r *Run) { ch(r).BootIDFrom, ch(r).BootIDTo = "", "" }, "clocks.chronyd[1].bootIDFrom", "required"},
+		{"no cursor", func(r *Run) { ch(r).CursorTo = "" }, "clocks.chronyd[1].cursorTo", "required"},
+		{"another VM", func(r *Run) { ch(r).Host = "cp" }, "clocks.chronyd", "want lab-host and the set"},
+		{"no lab host", func(r *Run) { r.Clocks.Chronyd = r.Clocks.Chronyd[1:] }, "clocks.chronyd", "want lab-host and the set"},
+		{"stepped", func(r *Run) { ch(r).Stepped = true }, "", ""},
+	})
+}
+
+// TestDomainEventsCover checks the domain events; events that do not cover
+// the probes void the judgments that compare clocks (TestClockVoid).
+func TestDomainEventsCover(t *testing.T) {
+	ev := func(r *Run) *DomainEvents { return r.Clocks.DomainEvents }
+	checkChanges(t, "g0b-baseline", []change{
+		{"from after the first probe", func(r *Run) { ev(r).From = r.Clocks.Probes[0].FirstAt.Add(1) }, "", ""},
+		{"count -1", func(r *Run) { ev(r).Count = -1 }, "clocks.domainEvents.count", "negative"},
+		{"one pause", func(r *Run) { ev(r).Count = 1 }, "", ""},
+		{"missing", func(r *Run) { r.Clocks.DomainEvents = nil }, "clocks.domainEvents", "required"},
+	})
+}
+
+func TestClockFileKinds(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"probes", func(r *Run) { probes(r).File = r.Captures[0].PCAP }, "clocks.probes[0].file", "want clock-probes"},
+		{"tracking", func(r *Run) { r.Clocks.Tracking[0] = r.Captures[0].PCAP }, "clocks.tracking[0]", "want chrony-tracking"},
+		{"domain events", func(r *Run) { r.Clocks.DomainEvents.File = r.Clocks.Tracking[0] }, "clocks.domainEvents.file", "want domain-events"},
+		{"chronyd", func(r *Run) { r.Clocks.Chronyd[0].Log = r.Clocks.Tracking[0] }, "clocks.chronyd[0].log", "want chronyd-log"},
+	})
 }

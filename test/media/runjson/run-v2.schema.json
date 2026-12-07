@@ -531,15 +531,41 @@
       "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}}
     },
     "Clocks": {
-      "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource"],
+      "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource", "domainEvents"],
       "description": "Clock evidence. r and limitMs are copied from the oracle settings; set is the VMs whose readings the run maps to the host's timeline.",
       "properties": {
         "r": {"type": "number"},
         "limitMs": {"type": "number"},
         "set": {"type": "array", "items": {"$ref": "#/$defs/Name"}},
         "clocksource": {"type": "array", "items": {"$ref": "#/$defs/Clocksource"}},
-        "probes": {"type": "array", "items": {"$ref": "#/$defs/Probes"}}
+        "probes": {"type": "array", "items": {"$ref": "#/$defs/Probes"}},
+        "chronyd": {"type": "array", "items": {"$ref": "#/$defs/Chronyd"}},
+        "domainEvents": {"anyOf": [{"$ref": "#/$defs/DomainEvents"}, {"type": "null"}], "description": "Null for a run that did not start."},
+        "tracking": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "description": "chronyc tracking files, for diagnosis only."}
       }
+    },
+    "Chronyd": {
+      "type": "object", "additionalProperties": false,
+      "required": ["host", "log", "cursorFrom", "cursorTo", "cursorFromAt", "cursorToAt", "bootIDFrom", "bootIDTo", "from", "to", "stepped"],
+      "description": "The chronyd journal of a machine over the probes. cursorFromAt and cursorToAt are when each cursor was read, on the host's clock; from and to are the journal's own times.",
+      "properties": {
+        "host": {"$ref": "#/$defs/Name"},
+        "log": {"$ref": "#/$defs/ID"},
+        "cursorFrom": {"type": "string"},
+        "cursorTo": {"type": "string"},
+        "cursorFromAt": {"$ref": "#/$defs/Time"},
+        "cursorToAt": {"$ref": "#/$defs/Time"},
+        "bootIDFrom": {"type": "string"},
+        "bootIDTo": {"type": "string"},
+        "from": {"$ref": "#/$defs/Time"},
+        "to": {"$ref": "#/$defs/Time"},
+        "stepped": {"type": "boolean"}
+      }
+    },
+    "DomainEvents": {
+      "type": "object", "additionalProperties": false, "required": ["file", "from", "to", "count"],
+      "description": "Pauses, resumes and migrations of the five lab VMs.",
+      "properties": {"file": {"$ref": "#/$defs/ID"}, "from": {"$ref": "#/$defs/Time"}, "to": {"$ref": "#/$defs/Time"}, "count": {"type": "integer"}}
     },
     "Clocksource": {
       "type": "object", "additionalProperties": false, "required": ["host", "role", "value"],
