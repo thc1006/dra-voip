@@ -22,14 +22,6 @@ import (
 	"testing"
 )
 
-func bs(s ...string) [][]byte {
-	p := make([][]byte, len(s))
-	for i, e := range s {
-		p[i] = []byte(e)
-	}
-	return p
-}
-
 const testUID = "0b6c1b0e-6a39-4f5e-9d6c-2f1e8a7b4c3d"
 
 func uidKey(t *testing.T, uid string) []byte {

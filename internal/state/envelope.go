@@ -137,6 +137,9 @@ func Open(path [][]byte, key, value []byte) (Header, []byte, error) {
 	if err := checkKind(path, key, h, n); err != nil {
 		return bad(Unreadable, "%v", err)
 	}
+	if !versionAllowed(h.Kind, h.Version) {
+		return bad(Unreadable, "payload version %d of kind %#x", h.Version, h.Kind)
+	}
 	return h, value[headerLen:][:n], nil
 }
 

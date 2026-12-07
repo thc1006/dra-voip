@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"bytes"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -24,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/state/HEAD/values.golden")
@@ -38,13 +41,51 @@ type goldenValue struct {
 	value []byte
 }
 
-// goldenValues is the fixed set. Each kind adds its values here.
+// goldenValues is the fixed set: a stored file, and every value the
+// scenario stores.
 func goldenValues(t *testing.T) []goldenValue {
 	files := bs("rec", "lab.10.77.0.11", "files")
 	fileKey := append(uidKey(t, testUID), FileEndpoint)
-	return []goldenValue{
+	return append([]goldenValue{
 		{"file", files, fileKey, Seal(files, fileKey, Header{KindFile, 1, Raw}, []byte("{\"schemaVersion\":1}\n"))},
+	}, storedValues(t)...)
+}
+
+// scenario stores a fixed set of records. Each kind adds its own here.
+func scenario(tx *bolt.Tx) error {
+	return putCounts(tx, Counts{})
+}
+
+var kindNames = map[Kind]string{
+	KindSchema: "schema", KindProductUUID: "productUUID", KindMarker: "marker", KindCounts: "counts",
+	KindBoot: "boot", KindGranted: "granted", KindRevoked: "revoked", KindRetired: "retired",
+	KindDBID: "dbID", KindWriterMaxSchema: "writerMaxSchema", KindGen: "gen", KindBlock: "block",
+	KindIntent: "intent", KindAbandoned: "abandoned", KindWID: "wid", KindEpoch: "epoch",
+	KindEvent: "event", KindSync: "sync", KindFile: "file", KindAttempt: "attempt",
+}
+
+// storedValues runs the scenario on a new database and returns every
+// value in it, in key order.
+func storedValues(t *testing.T) []goldenValue {
+	db := testDB(t)
+	mustUpdate(t, db, scenario)
+	var out []goldenValue
+	var walk func(b *bolt.Bucket, path [][]byte) error
+	walk = func(b *bolt.Bucket, path [][]byte) error {
+		return b.ForEach(func(k, v []byte) error {
+			if v == nil {
+				return walk(b.Bucket(k), append(path[:len(path):len(path)], bytes.Clone(k)))
+			}
+			out = append(out, goldenValue{kindNames[Kind(v[3])], path, bytes.Clone(k), bytes.Clone(v)})
+			return nil
+		})
 	}
+	if err := db.View(func(tx *bolt.Tx) error {
+		return tx.ForEach(func(name []byte, b *bolt.Bucket) error { return walk(b, [][]byte{bytes.Clone(name)}) })
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // TestValuesGolden pins the bytes the HEAD encoder writes. A change to the

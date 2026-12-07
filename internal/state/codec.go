@@ -104,6 +104,8 @@ func filled(v reflect.Value) reflect.Value {
 			s.Field(i).Set(filled(v.Field(i)))
 		}
 		return s
+	case reflect.Pointer:
+		return filled(v.Elem())
 	}
 	return v
 }
