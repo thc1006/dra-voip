@@ -191,3 +191,88 @@ func TestRows5To7(t *testing.T) {
 		}, 7},
 	})
 }
+
+func TestRows8To11(t *testing.T) {
+	// A writeID is in the history when both its sequence number and its
+	// random half are. normal writes sequence 9.
+	history := func(l *Local, _ *External) {
+		h := map[uint64][8]byte{8: {7}, 9: {1}}
+		l.WriteIDSeen = func(w ids.WriteID) bool {
+			r, ok := h[w.Seq()]
+			return ok && r == [8]byte(w[8:])
+		}
+	}
+	checkRows(t, []rowCase{
+		{"external not initialized by the owner", func(l *Local, e *External) { e.WriterIncarnation = 1 }, 8},
+		{"no local record, owner initialized", func(l *Local, e *External) { l.HasRecord = false }, 9},
+		{"older local record, owner initialized", func(l *Local, e *External) { l.Incarnation = 1 }, 9},
+		{"no local record, sockets found", func(l *Local, e *External) {
+			fresh(l, e)
+			l.Scan = ScanFound
+		}, 9},
+		{"no local record, archive marker", func(l *Local, e *External) {
+			fresh(l, e)
+			l.ArchiveMarker = true
+		}, 9},
+		{"no local record, archive marker, scan incomplete", func(l *Local, e *External) {
+			fresh(l, e)
+			l.ArchiveMarker, l.Scan = true, ScanUnknown
+		}, 9},
+		{"no local record, scan incomplete", func(l *Local, e *External) {
+			fresh(l, e)
+			l.Scan = ScanUnknown
+		}, NoConclusion},
+		{"no local record, scan incomplete, bootNonce not ours", func(l *Local, e *External) {
+			fresh(l, e)
+			l.Scan = ScanUnknown
+			e.BootNonce = ids.Nonce{9}
+			l.NonceSeen = func(ids.Nonce) bool { return false }
+		}, NoConclusion},
+		{"bootNonce not ours", func(l *Local, e *External) { l.NonceSeen = func(ids.Nonce) bool { return false } }, 10},
+		{"no bootNonce history", func(l *Local, e *External) { l.NonceSeen = nil }, 10},
+		{"writeID sequence known, random half not", func(l *Local, e *External) {
+			history(l, e)
+			e.WriteID[8] = 2
+		}, 10},
+		{"writeID sequence beyond the history", func(l *Local, e *External) {
+			history(l, e)
+			e.WriteID[7] = 10
+		}, 10},
+		{"late CAS of an abandoned intent", func(l *Local, e *External) { l.Abandoned[e.TxnID] = true }, 11},
+		{"late CAS of an intent marked abandoned", func(l *Local, e *External) {
+			l.OpenIntents = []Intent{{TxnID: e.TxnID, Kind: Grant, Attempts: []ids.WriteID{e.WriteID}, Abandoned: true}}
+		}, 11},
+
+		{"rows 8 and 10", func(l *Local, e *External) {
+			e.WriterIncarnation = 1
+			l.NonceSeen = func(ids.Nonce) bool { return false }
+		}, 8},
+		{"rows 9 and 10", func(l *Local, e *External) {
+			l.HasRecord = false
+			l.NonceSeen = func(ids.Nonce) bool { return false }
+		}, 9},
+		{"rows 10 and 11", func(l *Local, e *External) {
+			l.Abandoned[e.TxnID] = true
+			l.WriteIDSeen = func(ids.WriteID) bool { return false }
+		}, 10},
+	})
+
+	checkNotRows(t, []rowCase{
+		// Writing back would hand an older incarnation's generations to
+		// the newer owner.
+		{"one owner newer than the local record, status never written", func(l *Local, e *External) {
+			e.Owners = []Owner{{MachineUUID: thisMachine, Incarnation: 3}}
+			e.Generation, e.WriterIncarnation = 0, 0
+			e.TxnID, e.WriteID, e.BootNonce = ids.TxnID{}, ids.WriteID{}, ids.Nonce{}
+		}, 8},
+		{"writeID in the history", history, 10},
+		{"no bootNonce written", func(l *Local, e *External) {
+			e.BootNonce = ids.Nonce{}
+			l.NonceSeen = func(ids.Nonce) bool { return false }
+		}, 10},
+		{"no writeID written", func(l *Local, e *External) {
+			e.WriteID = ids.WriteID{}
+			l.WriteIDSeen = func(ids.WriteID) bool { return false }
+		}, 10},
+	})
+}

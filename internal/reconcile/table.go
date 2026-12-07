@@ -88,7 +88,11 @@ type External struct {
 	UnackedConflicts  int
 }
 
-// Decision is the row of the table that applies; 0 is none.
+// NoConclusion is the Row of a round that decides nothing: without a
+// local record or archive marker, rows 6 and 9 wait for a complete scan.
+const NoConclusion = 0
+
+// Decision is the row of the table that applies.
 type Decision struct {
 	Row      int
 	Under4   []int
@@ -119,8 +123,30 @@ func Evaluate(l Local, e External) Decision {
 		return Decision{Row: 6}
 	case len(e.Owners) > 1 && e.WriterIncarnation < o.Incarnation && older:
 		return Decision{Row: 7}
+	case l.HasRecord && l.Incarnation == o.Incarnation && e.WriterIncarnation < o.Incarnation:
+		return Decision{Row: 8}
+	case older && e.WriterIncarnation >= o.Incarnation, !l.HasRecord && (l.ArchiveMarker || l.Scan == ScanFound):
+		return Decision{Row: 9}
+	case !l.HasRecord && !l.ArchiveMarker && l.Scan == ScanUnknown:
+		return Decision{Row: NoConclusion}
+	case e.BootNonce != (ids.Nonce{}) && !seen(l.NonceSeen, e.BootNonce),
+		e.WriteID != (ids.WriteID{}) && !seen(l.WriteIDSeen, e.WriteID):
+		return Decision{Row: 10}
+	case abandoned(l, e.TxnID):
+		return Decision{Row: 11}
 	}
 	return Decision{}
+}
+
+// seen treats a missing history as empty.
+func seen[T any](inHistory func(T) bool, v T) bool {
+	return inHistory != nil && inHistory(v)
+}
+
+func abandoned(l Local, txn ids.TxnID) bool {
+	return l.Abandoned[txn] || slices.ContainsFunc(l.OpenIntents, func(in Intent) bool {
+		return in.TxnID == txn && in.Abandoned
+	})
 }
 
 // written returns the open intent whose CAS the external record shows.
