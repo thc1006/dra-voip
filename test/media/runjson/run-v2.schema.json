@@ -534,7 +534,7 @@
     "Judgment": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "direction", "kind", "result", "evidenceFrom", "evidenceTo", "inEventUncertainty", "maintenanceSensitive"],
-      "description": "A conclusion of the analyzer and the evidence it rests on.",
+      "description": "A conclusion of the analyzer and the evidence it rests on. Validate recomputes maintenanceSensitive.",
       "properties": {
         "id": {"$ref": "#/$defs/ID"},
         "direction": {"anyOf": [{"$ref": "#/$defs/DirectionKey"}, {"type": "null"}], "description": "Null for a judgment about the run as a whole."},

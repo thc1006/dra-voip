@@ -886,7 +886,7 @@ type JudgmentResult string
 // about the run as a whole. InEventUncertainty is set for a frequency
 // found within an event's bounds, where no cell can be told.
 // MaintenanceSensitive says whether maintenance could have
-// caused the result.
+// caused the result; Validate recomputes it.
 type Judgment struct {
 	ID                   ID             `json:"id"`
 	Direction            *DirectionKey  `json:"direction"`

@@ -24,6 +24,7 @@ func jdg(r *Run) *Judgment { return &r.Judgments[0] }
 func failing(r *Run, k JudgmentKind, reasons ...Reason) {
 	j := jdg(r)
 	j.Kind, j.Result, j.Reasons = k, "fail", reasons
+	j.MaintenanceSensitive = sensitive(*j)
 }
 
 func TestJudgmentRefs(t *testing.T) {
@@ -48,5 +49,35 @@ func TestJudgmentRefs(t *testing.T) {
 		{"span backwards", func(r *Run) { jdg(r).EvidenceFrom, jdg(r).EvidenceTo = jdg(r).EvidenceTo, jdg(r).EvidenceFrom }, p + ".evidenceTo", "before evidenceFrom"},
 		{"id twice", func(r *Run) { r.Judgments[1].ID = r.Judgments[0].ID }, "judgments[1].id", "twice"},
 		{"not started", func(r *Run) { j := r.Judgments; notStartedG0b(r, "precondition/clocksource: tsc"); r.Judgments = j }, "judgments", "did not start"},
+	})
+}
+
+func TestMaintenanceSensitive(t *testing.T) {
+	const p = "judgments[0].maintenanceSensitive"
+	freq := func(k JudgmentKind, in bool) func(r *Run) {
+		return func(r *Run) {
+			failing(r, k, "content/third-tone: 1400 Hz")
+			jdg(r).InEventUncertainty = in
+		}
+	}
+	checkChanges(t, "g0b-baseline", []change{
+		{"crosstalk outside events, recorded true", func(r *Run) { freq("crosstalk", false)(r); jdg(r).MaintenanceSensitive = true }, p, "recomputed false"},
+		{"crosstalk in an event, recorded false", func(r *Run) { freq("crosstalk", true)(r); jdg(r).MaintenanceSensitive = false }, p, "recomputed true"},
+		{"own frequency in an event", func(r *Run) { freq("own-frequency", true)(r); jdg(r).MaintenanceSensitive = true }, "", ""},
+		{"packets, recorded true", func(r *Run) { failing(r, "packets", "content/foreign-source: x"); jdg(r).MaintenanceSensitive = true }, p, "recomputed false"},
+		{"negative-delivery, recorded false", func(r *Run) { jdg(r).Kind, jdg(r).MaintenanceSensitive = "negative-delivery", false }, p, "recomputed true"},
+		{"rtcp ssrc, recorded true", func(r *Run) { failing(r, "rtcp", "content/rtcp-ssrc: 0x1234"); jdg(r).MaintenanceSensitive = true }, p, "recomputed false"},
+		{"rtcp missing, recorded false", func(r *Run) {
+			failing(r, "rtcp", "content/rtcp-missing: ua-b to relay")
+			jdg(r).MaintenanceSensitive = false
+		}, p, "recomputed true"},
+		{"rtcp void", func(r *Run) {
+			jdg(r).Kind, jdg(r).Result, jdg(r).Reasons = "rtcp", "void", []Reason{"observation-requirement/rtcp-attr: no a=rtcp"}
+			jdg(r).MaintenanceSensitive = true
+		}, "", ""},
+		{"clock void", func(r *Run) {
+			jdg(r).Kind, jdg(r).Result, jdg(r).Reasons = "clock", "void", []Reason{"environment-assumption/clock-step: vm steps 3 to 4"}
+			jdg(r).MaintenanceSensitive = false
+		}, p, "recomputed true"},
 	})
 }

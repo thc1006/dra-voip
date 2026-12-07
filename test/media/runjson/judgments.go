@@ -36,6 +36,24 @@ var voidOnly = []JudgmentKind{
 	"injection-preconditions", "sender-evidence", "timing",
 }
 
+// sensitive is whether maintenance could have caused j: a
+// shortfall could, a packet or path seen could not. A frequency found is
+// content, unless it lies within an event's bounds.
+func sensitive(j Judgment) bool {
+	switch j.Kind {
+	case "sdp", "packets", "no-transcoding":
+		return false
+	case "own-frequency", "crosstalk":
+		return j.InEventUncertainty
+	case "rtcp":
+		// A missing RTCP stream is a shortfall; a bad packet is content.
+		return j.Result != "fail" || slices.ContainsFunc(j.Reasons, func(r Reason) bool {
+			return reasonKey(r) == "content/rtcp-missing"
+		})
+	}
+	return true
+}
+
 // judgments checks the references, results and reasons of each judgment.
 func (c *checker) judgments(r *Run) {
 	if len(r.NotStarted) > 0 && len(r.Judgments) > 0 {
@@ -97,6 +115,9 @@ func (c *checker) judgments(r *Run) {
 		}
 		if j.InEventUncertainty && j.Kind != "own-frequency" && j.Kind != "crosstalk" {
 			c.add(join(p, "inEventUncertainty"), "is only for own-frequency and crosstalk")
+		}
+		if want := sensitive(j); j.MaintenanceSensitive != want {
+			c.add(join(p, "maintenanceSensitive"), "is %v, recomputed %v", j.MaintenanceSensitive, want)
 		}
 	}
 }
