@@ -21,7 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,16 +90,22 @@ func TestMainPreflight(t *testing.T) {
 }
 
 func TestMainNodeFacts(t *testing.T) {
+	old := collectHost
+	t.Cleanup(func() { collectHost = old })
+	var counters []string
+	collectHost = func(_ context.Context, c []string) (plan.HostFacts, error) {
+		counters = c
+		return plan.HostFacts{NetNSMode: "ioctl", KubeletVerbosity: "4"}, nil
+	}
 	var stdout, stderr bytes.Buffer
-	rc := Main([]string{"node-facts"}, &stdout, &stderr)
-	if runtime.GOOS != "linux" {
-		if rc != 1 {
-			t.Errorf("exit %d on %s", rc, runtime.GOOS)
-		}
-		return
+	if rc := Main([]string{"node-facts", "-counters", "media-ep-1,media-ep-2"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("exit %d, stderr %q", rc, stderr.String())
 	}
 	var f plan.HostFacts
-	if err := json.Unmarshal(stdout.Bytes(), &f); rc != 0 || err != nil || f.NetNSMode == "" {
-		t.Errorf("exit %d, %v, stdout %q, stderr %q", rc, err, stdout.String(), stderr.String())
+	if err := json.Unmarshal(stdout.Bytes(), &f); err != nil || f.NetNSMode != "ioctl" || f.KubeletVerbosity != "4" {
+		t.Errorf("%+v, %v, stdout %q", f, err, stdout.String())
+	}
+	if !slices.Equal(counters, []string{"media-ep-1", "media-ep-2"}) {
+		t.Errorf("counters %q", counters)
 	}
 }

@@ -82,8 +82,12 @@ var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Records, error
 	return kc, eo, err
 }
 
-// nodeExec reaches the nodes; a seam for tests.
-var nodeExec = plan.NodeExec
+// nodeExec reaches the nodes and collectHost probes the node it runs on;
+// seams for tests.
+var (
+	nodeExec    = plan.NodeExec
+	collectHost = plan.CollectHost
+)
 
 // self returns the binary that preflight runs on the nodes; a seam for tests.
 var self = func() ([]byte, error) {
@@ -268,7 +272,7 @@ func nodeFacts(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	h, err := plan.CollectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }))
+	h, err := collectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }))
 	if err != nil {
 		return err
 	}
