@@ -36,7 +36,18 @@ type ops interface {
 	startMonitors(ctx context.Context, rc RunContext) (monitorSet, error)
 	preRun(ctx context.Context, rc RunContext) (GateResult, error)
 	startProbes(ctx context.Context, rc RunContext) (probeSet, error)
+	markNeedsRevert(runID string) error
+	bumpRunCount() error
+	push(ctx context.Context, rc RunContext, c g0a.Call) error
+	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
+	startWorkload(ctx context.Context, rc RunContext) error
+	checkImages(ctx context.Context, rc RunContext) []string
+	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error)
+	pull(ctx context.Context, rc RunContext, c g0a.Call) error
+	postRun(ctx context.Context, rc RunContext, before GateResult) (After, error)
+	teardown(ctx context.Context, rc RunContext) error
 	clearNeedsRevert(runID string) error
+	analyze(rc RunContext, c g0a.Call) []g0a.Check
 	now() time.Time
 }
 
@@ -50,6 +61,11 @@ type monitorSet interface {
 type probeSet interface {
 	PreRun(ctx context.Context) ([]PreRunResult, error)
 	Stop(ctx context.Context, readings []Reading) (map[string]TailCoverage, error)
+}
+
+type captureSet interface {
+	Stop() (map[string]g0a.StopResult, error)
+	BridgeDone() <-chan struct{}
 }
 
 // teardownTimeout bounds a run's teardown, on a context of its own.
@@ -68,15 +84,18 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 // run is a run in progress: what it started, to stop, and what its gates
 // found.
 type run struct {
-	o      ops
-	d      Deps
-	rc     RunContext
-	c      g0a.Call
-	s      *Session
-	ran    []string
-	mons   monitorSet
-	probes probeSet
-	errs   []error
+	o       ops
+	d       Deps
+	rc      RunContext
+	c       g0a.Call
+	s       *Session
+	ran     []string
+	mons    monitorSet
+	probes  probeSet
+	caps    captureSet
+	started bool // workload or inputs on the VMs: tear down
+	smoke   []g0a.Check
+	errs    []error
 }
 
 func (r *run) exec(item string, err error) {
@@ -112,11 +131,56 @@ func (r *run) steps(ctx context.Context) {
 	if err != nil {
 		s.Gates.NotStarted = append(s.Gates.NotStarted, reason("probe-coverage", "%v", err))
 	}
+	if err != nil || slices.ContainsFunc(s.PreRun, func(p PreRunResult) bool { return p.Reason != "" }) {
+		return
+	}
+	// The mark first: a run cut between the two then must revert, which
+	// resets the count.
+	if err := o.markNeedsRevert(rc.RunID); err != nil {
+		r.exec("needs-revert", err)
+		return
+	}
+	if err := o.bumpRunCount(); err != nil {
+		r.exec("run-count", err)
+		return
+	}
+	s.Measured = true
+	r.started = true
+	if err := o.push(ctx, rc, r.c); err != nil {
+		r.exec("push-inputs", err)
+		return
+	}
+	if r.caps, err = o.startCaptures(ctx, rc); err != nil {
+		r.exec("capture", err)
+		return
+	}
+	if err := o.startWorkload(ctx, rc); err != nil {
+		r.exec("workload", err)
+		return
+	}
+	r.ran = append(r.ran, "image-id")
+	if bad := o.checkImages(ctx, rc); len(bad) > 0 {
+		for _, b := range bad {
+			s.Gates.NotStarted = append(s.Gates.NotStarted, reason("image-id", "%s", b))
+		}
+		return
+	}
+	if s.CallEnd, err = o.call(ctx, rc, r.c, r.caps.BridgeDone()); err != nil {
+		r.exec("call", err)
+	}
+	if err := o.pull(ctx, rc, r.c); err != nil {
+		r.exec("pull-outputs", err)
+		return
+	}
+	if s.Readings, err = readings(rc, r.d.Lab, r.c); err != nil {
+		r.exec("readings", err)
+	}
 }
 
-// finish stops what the run started, in reverse, takes End, stops the
-// monitors, judges and writes gates.json and verdict.json, on a context
-// of its own, so a canceled run is stopped too.
+// finish stops what the run started, in reverse, takes the lab after the
+// run and End, stops the monitors, tears the workload down, judges and
+// writes gates.json and verdict.json. Teardown has a context of its own,
+// so a canceled run is torn down too.
 func (r *run) finish(ctx context.Context) error {
 	o, rc, s := r.o, r.rc, r.s
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
@@ -126,6 +190,21 @@ func (r *run) finish(ctx context.Context) error {
 		s.Tail = tail
 		if err != nil && s.Measured {
 			r.exec("probes", err)
+		}
+	}
+	if r.caps != nil {
+		// The call's end shows in the capture; a second more holds its tail.
+		if !s.CallEnd.IsZero() {
+			_ = r.d.Sleep(tctx, time.Second)
+		}
+		if _, err := r.caps.Stop(); err != nil {
+			r.exec("capture", err)
+		}
+	}
+	if s.Measured {
+		a, err := o.postRun(tctx, rc, s.Gates)
+		if s.After = a; err != nil {
+			r.exec("post-run", err)
 		}
 	}
 	s.End = o.now()
@@ -141,13 +220,21 @@ func (r *run) finish(ctx context.Context) error {
 			}
 		}
 	}
-	return r.record()
+	var cleanupErr error
+	if r.started {
+		cleanupErr = o.teardown(tctx, rc)
+	}
+	if s.Measured {
+		r.smoke = o.analyze(rc, r.c)
+		s.Summaries = summaries(rc, s)
+	}
+	return r.record(cleanupErr)
 }
 
 // record judges the run and writes its gates and verdict; the verdict
 // says when a record could not be written, and the mark stays unless the
 // run held.
-func (r *run) record() error {
+func (r *run) record(cleanupErr error) error {
 	s, rc := r.s, r.rc
 	reasons := slices.Clone(s.Gates.NotStarted)
 	for _, p := range s.PreRun {
@@ -162,7 +249,7 @@ func (r *run) record() error {
 		return err
 	}
 	gerr := lab.WriteRecord(filepath.Join(rc.Dir, "lab", "gates.json"), g)
-	s.Verdict = Judge(*s, nil, nil, errors.Join(append(r.errs, gerr)...))
+	s.Verdict = Judge(*s, r.smoke, cleanupErr, errors.Join(append(r.errs, gerr)...))
 	if err := lab.WriteRecord(filepath.Join(rc.Dir, "lab", "verdict.json"), s.Verdict); err != nil {
 		return err
 	}

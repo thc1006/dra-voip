@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ type fakeOps struct {
 	steps []string
 	fail  map[string]error
 	why   map[string][]string
+	ctx   func() // called in the call, as a cancel
 	t0    time.Time
 	n     int
 }
@@ -73,7 +75,48 @@ func (o *fakeOps) startProbes(_ context.Context, rc RunContext) (probeSet, error
 	return fakeProbes{o}, o.step("startProbes")
 }
 
-func (o *fakeOps) clearNeedsRevert(string) error { return o.step("clearNeedsRevert") }
+func (o *fakeOps) markNeedsRevert(string) error { return o.step("markNeedsRevert") }
+func (o *fakeOps) bumpRunCount() error          { return o.step("bumpRunCount") }
+func (o *fakeOps) push(context.Context, RunContext, g0a.Call) error {
+	return o.step("push")
+}
+
+func (o *fakeOps) startCaptures(context.Context, RunContext) (captureSet, error) {
+	return fakeCaps{o}, o.step("startCaptures")
+}
+func (o *fakeOps) startWorkload(context.Context, RunContext) error { return o.step("startWorkload") }
+func (o *fakeOps) checkImages(context.Context, RunContext) []string {
+	_ = o.step("checkImages")
+	return o.why["checkImages"]
+}
+
+func (o *fakeOps) call(_ context.Context, rc RunContext, c g0a.Call, _ <-chan struct{}) (time.Time, error) {
+	if o.ctx != nil {
+		o.ctx()
+	}
+	return o.t0.Add(30 * time.Second), o.step("call")
+}
+
+func (o *fakeOps) pull(_ context.Context, rc RunContext, c g0a.Call) error {
+	for _, ua := range []string{c.Caller, c.Callee} {
+		// Polls on the VM's clock at 10000 and 10180 ms; the probes go
+		// to 10300 ms.
+		if err := os.WriteFile(filepath.Join(rc.Dir, ua, "out", "wavpoll.txt"), []byte("10000000000 10010000000 0\n10170000000 10180000000 44\n"), 0o644); err != nil {
+			o.t.Fatal(err)
+		}
+	}
+	return o.step("pull")
+}
+
+func (o *fakeOps) postRun(context.Context, RunContext, GateResult) (After, error) {
+	return After{Changed: o.why["postRun"]}, o.step("postRun")
+}
+func (o *fakeOps) teardown(context.Context, RunContext) error { return o.step("teardown") }
+func (o *fakeOps) clearNeedsRevert(string) error              { return o.step("clearNeedsRevert") }
+func (o *fakeOps) analyze(RunContext, g0a.Call) []g0a.Check {
+	_ = o.step("analyze")
+	return []g0a.Check{{Name: "call confirmed", Err: o.fail["smoke"]}}
+}
 
 type fakeMons struct{ o *fakeOps }
 
@@ -103,6 +146,11 @@ func (p fakeProbes) Stop(_ context.Context, rs []Reading) (map[string]TailCovera
 	}
 	return map[string]TailCoverage{"ua-1": {Covered: true}, "ua-2": {Covered: true}}, nil
 }
+
+type fakeCaps struct{ o *fakeOps }
+
+func (c fakeCaps) Stop() (map[string]g0a.StopResult, error) { return nil, c.o.step("stopCaptures") }
+func (fakeCaps) BridgeDone() <-chan struct{}                { return nil }
 
 // runFake runs M01 on o and reads back its gates and verdict, which must
 // pass their checks.
@@ -134,30 +182,79 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 	return s, g
 }
 
-func TestRunM01Gates(t *testing.T) {
+func TestRunM01Order(t *testing.T) {
+	o := &fakeOps{}
+	s, g := runFake(t, o)
+	want := []string{"preCheck", "startMonitors", "preRun", "startProbes", "probePreRun", "markNeedsRevert", "bumpRunCount",
+		"push", "startCaptures", "startWorkload", "checkImages", "call", "pull", "stopProbes", "stopCaptures", "postRun",
+		"stopMonitors", "teardown", "analyze", "clearNeedsRevert"}
+	if !slices.Equal(o.steps, want) {
+		t.Errorf("steps\n%q\nwant\n%q", o.steps, want)
+	}
+	if !s.Verdict.OK || !g.Passed() || len(s.Readings) != 8 || !s.End.After(s.Start) {
+		t.Errorf("verdict %+v, gates passed %v, %d readings", s.Verdict, g.Passed(), len(s.Readings))
+	}
+}
+
+func TestRunM01NotStarted(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		o     *fakeOps
-		steps []string
+		name string
+		o    *fakeOps
+		last string
+		part string
 	}{
-		{"precheck", &fakeOps{why: map[string][]string{"preCheck": {"precondition/lab-snapshot-state: half done"}}}, []string{"preCheck"}},
-		{"monitor", &fakeOps{fail: map[string]error{"startMonitors": errors.New("observation-requirement/monitor-ready: x")}},
-			[]string{"preCheck", "startMonitors", "stopMonitors"}},
-		{"gate", &fakeOps{why: map[string][]string{"preRun": {"precondition/lab-table: missing"}}},
-			[]string{"preCheck", "startMonitors", "preRun", "stopMonitors"}},
+		{"precheck", &fakeOps{why: map[string][]string{"preCheck": {"precondition/lab-snapshot-state: half done"}}}, "preCheck", "precondition"},
+		{"monitor", &fakeOps{fail: map[string]error{"startMonitors": errors.New("observation-requirement/monitor-ready: x")}}, "stopMonitors", "precondition"},
+		{"gate", &fakeOps{why: map[string][]string{"preRun": {"precondition/lab-table: missing"}}}, "stopMonitors", "precondition"},
+		{"mark", &fakeOps{fail: map[string]error{"markNeedsRevert": errors.New("disk")}}, "stopMonitors", "smoke"},
+		{"count", &fakeOps{fail: map[string]error{"bumpRunCount": errors.New("disk")}}, "stopMonitors", "smoke"},
+		{"push", &fakeOps{fail: map[string]error{"push": errors.New("scp")}}, "analyze", "smoke"},
+		{"images", &fakeOps{why: map[string][]string{"checkImages": {"relay-1 runs another image"}}}, "analyze", "precondition"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, g := runFake(t, tc.o)
-			if s.Verdict.OK || g.Passed() || s.Verdict.Parts[0].OK || !slices.Equal(tc.o.steps, tc.steps) {
-				t.Errorf("steps %q, verdict %+v", tc.o.steps, s.Verdict)
+			if s.Verdict.OK || g.Passed() || tc.o.steps[len(tc.o.steps)-1] != tc.last {
+				t.Errorf("steps %q", tc.o.steps)
+			}
+			for _, p := range s.Verdict.Parts {
+				if p.Name == tc.part && p.OK {
+					t.Errorf("part %s holds: %+v", p.Name, s.Verdict)
+				}
+			}
+			counted := slices.Contains(tc.o.steps, "bumpRunCount")
+			if workload := slices.ContainsFunc(tc.o.steps, func(x string) bool { return x == "startWorkload" || x == "call" }); workload && tc.name != "images" {
+				t.Errorf("the workload started: %q", tc.o.steps)
+			}
+			if counted != slices.Contains([]string{"count", "push", "images"}, tc.name) || slices.Contains(tc.o.steps, "postRun") != (tc.name == "push" || tc.name == "images") {
+				t.Errorf("run counted %v", counted)
+			}
+			if slices.Contains(tc.o.steps, "clearNeedsRevert") {
+				t.Error("cleared needs-revert of a failed run")
 			}
 		})
 	}
-	o := &fakeOps{}
-	s, g := runFake(t, o)
-	// The measurement is not part of this version: image-id never runs.
-	want := []string{"preCheck", "startMonitors", "preRun", "startProbes", "probePreRun", "stopProbes", "stopMonitors", "clearNeedsRevert"}
-	if !slices.Equal(o.steps, want) || g.Passed() || len(s.PreRun) != 2 || !s.End.After(s.Start) {
-		t.Errorf("steps %q, gates passed %v", o.steps, g.Passed())
+}
+
+func TestRunM01TeardownOnCancel(t *testing.T) {
+	o := &fakeOps{fail: map[string]error{"call": context.Canceled, "teardown": errors.New("relay-1 still there")}}
+	s, _ := runFake(t, o)
+	for _, st := range []string{"teardown", "stopMonitors", "stopProbes", "stopCaptures"} {
+		if !slices.Contains(o.steps, st) {
+			t.Errorf("no %s after a canceled call: %q", st, o.steps)
+		}
+	}
+	if s.Verdict.OK || !strings.Contains(strings.Join(s.Verdict.Parts[5].Reasons, " "), "relay-1 still there") {
+		t.Errorf("verdict %+v", s.Verdict)
+	}
+}
+
+func TestRunM01ClearsNeedsRevertOnlyWhenValid(t *testing.T) {
+	o := &fakeOps{fail: map[string]error{"smoke": errors.New("no CONFIRMED")}}
+	if s, _ := runFake(t, o); s.Verdict.OK || slices.Contains(o.steps, "clearNeedsRevert") {
+		t.Errorf("a failed smoke check: %q", o.steps)
+	}
+	o = &fakeOps{why: map[string][]string{"postRun": {"precondition/lab-table: gone"}}}
+	if s, _ := runFake(t, o); s.Verdict.OK || slices.Contains(o.steps, "clearNeedsRevert") {
+		t.Errorf("drift after the run: %q", o.steps)
 	}
 }
