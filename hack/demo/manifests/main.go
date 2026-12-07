@@ -43,7 +43,7 @@ import (
 
 // The demo's names and its one block, the ports of the G0a relay.
 const (
-	namespace = "voip-demo"
+	namespace = "voip-ns1"
 	realm     = "demo"
 	template  = "relay-endpoint"
 	request   = "endpoint"

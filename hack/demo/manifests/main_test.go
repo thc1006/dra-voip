@@ -65,7 +65,7 @@ func TestManifests(t *testing.T) {
 		t.Errorf("owners %+v", o)
 	}
 
-	if r := tmpl.Spec.Spec.Devices.Requests; tmpl.Name != "relay-endpoint" || tmpl.Namespace != "voip-demo" || len(r) != 1 ||
+	if r := tmpl.Spec.Spec.Devices.Requests; tmpl.Name != "relay-endpoint" || tmpl.Namespace != "voip-ns1" || len(r) != 1 ||
 		r[0].Exactly == nil || r[0].Exactly.DeviceClassName != "dra.voip" || r[0].Name != pod.Spec.ResourceClaims[0].Name {
 		t.Errorf("template %+v", tmpl)
 	}
@@ -73,7 +73,7 @@ func TestManifests(t *testing.T) {
 	s := pod.Spec
 	relay, install := s.Containers[0], s.InitContainers[0]
 	switch {
-	case pod.Namespace != "voip-demo" || s.NodeName != args[1] || !s.HostNetwork || s.RestartPolicy != corev1.RestartPolicyNever:
+	case pod.Namespace != "voip-ns1" || s.NodeName != args[1] || !s.HostNetwork || s.RestartPolicy != corev1.RestartPolicyNever:
 		t.Errorf("pod %+v", s)
 	case *s.SecurityContext.RunAsUser != 10001 || *s.SecurityContext.RunAsGroup != 10001:
 		t.Errorf("pod security %+v", s.SecurityContext)
