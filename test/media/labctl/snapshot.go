@@ -227,3 +227,139 @@ func snapshotPreflight(ctx context.Context, e Env, buildID, gen string, mode int
 	}
 	return errors.Join(errs...)
 }
+
+// Waits of StartAll.
+const (
+	bootPoll  = 5 * time.Second
+	bootLimit = 10 * time.Minute
+)
+
+// poll calls f every bootPoll until it succeeds or bootLimit has passed,
+// and then returns its last error.
+func poll(ctx context.Context, e Env, f func() error) error {
+	deadline := e.Now().Add(bootLimit)
+	for {
+		err := f()
+		if err == nil || !e.Now().Before(deadline) {
+			return err
+		}
+		if err := e.Sleep(ctx, bootPoll); err != nil {
+			return err
+		}
+	}
+}
+
+// StartAll starts the lab VMs that are not running, control plane first,
+// and waits for each to answer ssh, for every node to be Ready on a
+// heartbeat newer than the start, and for each node's container runtime,
+// which comes up by itself after a cold boot. Each wait tries every
+// bootPoll for at most bootLimit, the 10 minutes and 600 s of the plan's
+// TestStartAllTimeouts (Task 11): after a cold boot the API server is not
+// up when ssh is, and kubectl wait does not wait for it.
+func StartAll(ctx context.Context, e Env) error { return startAll(ctx, e, nil) }
+
+// startAll is StartAll, calling starting before each domain it starts, so
+// that a lost reply to virsh start cannot hide a boot.
+func startAll(ctx context.Context, e Env, starting func(vm string) error) error {
+	begun := e.Now()
+	for _, vm := range e.Lab.Names() {
+		d := lab.DomainName(vm)
+		out, err := e.virsh(ctx, "domstate", d)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(out)) == "running" {
+			continue
+		}
+		if starting != nil {
+			if err := starting(vm); err != nil {
+				return err
+			}
+		}
+		if _, err := e.virsh(ctx, "start", d); err != nil {
+			return err
+		}
+	}
+	for _, v := range e.Lab.VMs {
+		if err := poll(ctx, e, func() error { _, err := e.onVM(ctx, v, "true"); return err }); err != nil {
+			return fmt.Errorf("%s does not answer ssh: %w", v.Name, err)
+		}
+	}
+	cp, err := e.Lab.VM("cp")
+	if err != nil {
+		return err
+	}
+	err = poll(ctx, e, func() error {
+		out, err := e.onVM(ctx, cp, "sudo", "-n", "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "nodes", "-o", "json")
+		if err != nil {
+			return err
+		}
+		return nodesReady(e.Lab, out, begun)
+	})
+	if err != nil {
+		return fmt.Errorf("the lab nodes are not Ready within %v: %w", bootLimit, err)
+	}
+	for _, v := range e.Lab.VMs {
+		if v.Role == lab.RoleUA {
+			continue
+		}
+		err := poll(ctx, e, func() error {
+			var info struct {
+				Status struct{ Conditions []criCondition }
+			}
+			out, err := e.onVM(ctx, v, "sudo", "-n", "crictl", "info")
+			if err == nil {
+				err = json.Unmarshal(out, &info)
+			}
+			if err == nil && !slices.Contains(info.Status.Conditions, criCondition{"RuntimeReady", true}) {
+				err = errors.New("RuntimeReady is not true")
+			}
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("the container runtime of %s is not ready: %w", v.Name, err)
+		}
+	}
+	return nil
+}
+
+// nodesReady wants each lab node in kubectl get nodes -o json Ready, on a
+// heartbeat after since: a Ready condition from before the shutdown is
+// stale until the kubelet reports again.
+func nodesReady(l lab.Lab, js []byte, since time.Time) error {
+	var list struct {
+		Items []struct {
+			Metadata struct{ Name string }
+			Status   struct {
+				Conditions []struct {
+					Type, Status      string
+					LastHeartbeatTime time.Time
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(js, &list); err != nil {
+		return fmt.Errorf("kubectl get nodes: %w", err)
+	}
+	var why []string
+	for _, v := range l.VMs {
+		if v.Role == lab.RoleUA {
+			continue
+		}
+		ready := false
+		for _, n := range list.Items {
+			for _, c := range n.Status.Conditions {
+				if n.Metadata.Name == v.Name && c.Type == "Ready" && c.Status == "True" && c.LastHeartbeatTime.After(since) {
+					ready = true
+				}
+			}
+		}
+		if !ready {
+			why = append(why, v.Name)
+		}
+	}
+	if len(why) > 0 {
+		return fmt.Errorf("node %s not Ready since %s", strings.Join(why, ", "), since.Format(time.RFC3339))
+	}
+	return nil
+}

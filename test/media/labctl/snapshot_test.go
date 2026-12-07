@@ -17,9 +17,12 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +165,127 @@ func TestReadProgressRefusesVMs(t *testing.T) {
 		}
 		if err := os.Remove(filepath.Join(dir, "builds", testBuild, progressFile(c.op))); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+const getNodes = "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o json"
+
+// nodesJSON is kubectl get nodes -o json of the three lab nodes, Ready as
+// status says on a heartbeat at beat.
+func nodesJSON(status string, beat time.Time) string {
+	var items []string
+	for _, n := range []string{"cp", "worker-a", "worker-b"} {
+		items = append(items, fmt.Sprintf(`{"metadata":{"name":%q},"status":{"conditions":[{"type":"Ready","status":%q,"lastHeartbeatTime":%q}]}}`, n, status, beat.Format(time.RFC3339)))
+	}
+	return `{"apiVersion":"v1","kind":"List","items":[` + strings.Join(items, ",") + `]}`
+}
+
+// fakeClock makes e's Sleep advance its Now.
+func fakeClock(e *Env) *time.Time {
+	now := time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return now }
+	e.Sleep = func(_ context.Context, d time.Duration) error { now = now.Add(d); return nil }
+	return &now
+}
+
+// bootable makes every VM answer ssh, kubectl and crictl once started.
+func (h *snapHost) bootable() {
+	for _, v := range lab.G0b().VMs {
+		h.run[v.Name+" true"] = ""
+		if v.Role != lab.RoleUA {
+			h.run[v.Name+" sudo -n crictl info"] = criInfo
+		}
+	}
+	h.run["cp "+getNodes] = nodesJSON("True", time.Date(2026, 12, 7, 2, 0, 30, 0, time.UTC))
+}
+
+func TestStartAll(t *testing.T) {
+	h := newSnapHost(t)
+	h.bootable()
+	for _, d := range h.domains {
+		d.state = "shut off"
+	}
+	h.domains["dravoip-lab-ua-1"].state = "running"
+	e := h.env()
+	fakeClock(&e)
+	var started []string
+	starting := func(vm string) error {
+		if s := h.domains[lab.DomainName(vm)].state; s != "shut off" {
+			t.Errorf("%s recorded as starting when %s: a lost reply to virsh start would hide the boot", vm, s)
+		}
+		started = append(started, vm)
+		return nil
+	}
+	if err := startAll(t.Context(), e, starting); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"cp", "worker-a", "worker-b", "ua-2"}; !slices.Equal(started, want) {
+		t.Errorf("started %q, want %q", started, want)
+	}
+	for n, d := range h.domains {
+		if d.state != "running" {
+			t.Errorf("%s is %s", n, d.state)
+		}
+	}
+	if slices.Contains(h.changing(), virshKey("start", "dravoip-lab-ua-1")) {
+		t.Error("started a running domain")
+	}
+}
+
+func TestStartAllWaitsForAPIServer(t *testing.T) {
+	h := newSnapHost(t)
+	h.bootable()
+	h.vmFail["cp "+getNodes] = &lab.ExitError{Code: 1, Stderr: "The connection to the server 10.78.0.10:6443 was refused"}
+	tries := 0
+	h.hook["cp "+getNodes] = func() {
+		if tries++; tries == 4 {
+			delete(h.vmFail, "cp "+getNodes)
+		}
+	}
+	e := h.env()
+	now := fakeClock(&e)
+	start := *now
+	if err := StartAll(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+	if tries != 4 || now.Sub(start) != 15*time.Second {
+		t.Errorf("%d reads over %v, want 4 over 15s", tries, now.Sub(start))
+	}
+}
+
+func TestStartAllTimeouts(t *testing.T) {
+	for name, c := range map[string]struct {
+		mod  func(h *snapHost)
+		want string
+		wait time.Duration
+	}{
+		"ssh": {func(h *snapHost) { h.vmFail["worker-b true"] = &lab.ExitError{Code: 255} }, "worker-b", 10 * time.Minute},
+		"API server never up": {func(h *snapHost) {
+			h.vmFail["cp "+getNodes] = &lab.ExitError{Code: 1, Stderr: "The connection to the server 10.78.0.10:6443 was refused"}
+		}, "not Ready within 10m0s", 10 * time.Minute},
+		"stale Ready": {func(h *snapHost) {
+			h.run["cp "+getNodes] = nodesJSON("True", time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC))
+		}, "node cp, worker-a, worker-b not Ready", 10 * time.Minute},
+		"one node not Ready": {func(h *snapHost) {
+			h.run["cp "+getNodes] = strings.Replace(nodesJSON("True", time.Date(2026, 12, 7, 2, 0, 30, 0, time.UTC)), `"worker-b"},"status":{"conditions":[{"type":"Ready","status":"True"`, `"worker-b"},"status":{"conditions":[{"type":"Ready","status":"False"`, 1)
+		}, "node worker-b not Ready", 10 * time.Minute},
+		"runtime": {func(h *snapHost) {
+			h.run["worker-a sudo -n crictl info"] = strings.Replace(criInfo, "true", "false", 1)
+		}, "worker-a", 10 * time.Minute},
+	} {
+		h := newSnapHost(t)
+		h.bootable()
+		c.mod(h)
+		e := h.env()
+		now := fakeClock(&e)
+		start := *now
+		err := StartAll(t.Context(), e)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, c.want)
+		}
+		if waited := now.Sub(start); waited < c.wait || waited > c.wait+5*time.Second {
+			t.Errorf("%s: gave up after %v, want %v", name, waited, c.wait)
 		}
 	}
 }
