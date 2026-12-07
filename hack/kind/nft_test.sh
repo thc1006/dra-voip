@@ -71,7 +71,7 @@ check() { # NAME COMMAND...
 run "$tmp/eo.yaml"
 check "install: exit 0" test "$rc" = 0
 check "install: one batch with the counter" \
-  grep -qxF 'add counter inet dravoip "media-ep-0123456789abcdef01234567"' "$FAKE_LOG/batch"
+  grep -qxF 'add counter inet dravoip media-ep-0123456789abcdef01234567' "$FAKE_LOG/batch"
 check "install: then lists the table" \
   grep -qxF 'exec dravoip-g1-demo-worker nft list table inet dravoip' "$FAKE_LOG/calls"
 

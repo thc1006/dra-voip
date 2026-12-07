@@ -70,7 +70,8 @@ func rules(w io.Writer, r io.Reader) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", eo.Name, err)
 			}
-			counters = append(counters, fmt.Sprintf("add counter inet dravoip %q\n", "media-"+b.Name))
+			// nft takes no quoted name here; IsDeviceName keeps it plain.
+			counters = append(counters, "add counter inet dravoip media-"+b.Name+"\n")
 			lines = append(lines, line)
 		}
 	}

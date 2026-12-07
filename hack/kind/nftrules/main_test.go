@@ -53,8 +53,8 @@ func TestRules(t *testing.T) {
 	}
 	want := `add table inet dravoip
 add chain inet dravoip input { type filter hook input priority 0; policy accept; }
-add counter inet dravoip "media-ep-0123456789abcdef01234567"
-add counter inet dravoip "media-ep-ffffffffffffffffffffffff"
+add counter inet dravoip media-ep-0123456789abcdef01234567
+add counter inet dravoip media-ep-ffffffffffffffffffffffff
 flush chain inet dravoip input
 add rule inet dravoip input ip daddr 10.89.0.3 udp dport 20000-20255 counter name "media-ep-0123456789abcdef01234567"
 add rule inet dravoip input ip daddr { 10.89.0.3, 192.0.2.7 } udp dport 30000-30001 counter name "media-ep-ffffffffffffffffffffffff"
