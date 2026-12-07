@@ -20,11 +20,14 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -95,6 +98,52 @@ func TestUpOrder(t *testing.T) {
 	}
 	if strings.Join(states, ",") != "before:prereq,before:boot-files,after:boot-files" {
 		t.Errorf("host states %q", states)
+	}
+}
+
+func TestUpRefusedLeavesEverything(t *testing.T) {
+	for name, change := range map[string]func(*fakeHost, fstest.MapFS, Env){
+		"current exists": func(_ *fakeHost, _ fstest.MapFS, e Env) {
+			a, err := NewAttempt(e.StateDir, otherBuild, prereqRaw())
+			if err == nil {
+				err = a.Publish()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+		"pending exists": func(_ *fakeHost, _ fstest.MapFS, e Env) {
+			if _, err := NewAttempt(e.StateDir, otherBuild, prereqRaw()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"lab resources found": func(h *fakeHost, _ fstest.MapFS, _ Env) { h.labNetworks("") },
+		"unknown": func(h *fakeHost, _ fstest.MapFS, _ Env) {
+			h.lstatErr["/var/lib/libvirt/images/dravoip-lab"] = syscall.EIO
+		},
+		"foreign": func(h *fakeHost, _ fstest.MapFS, _ Env) { h.labDomains(otherBuild) },
+		"prereq item": func(_ *fakeHost, r fstest.MapFS, _ Env) {
+			setFile(r, "proc/sys/net/ipv4/ip_forward", "0\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFakeHost(t)
+			root, _ := newHostReads(t, h)
+			e := upEnv(h)
+			change(h, root, e)
+			before := tree(t, e.StateDir)
+			ran := false
+			forUp(t, upPhase{"boot-files", func(context.Context, *upRun) error { ran = true; return nil }})
+			if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil {
+				t.Error("up did not refuse")
+			}
+			if after := tree(t, e.StateDir); !maps.Equal(before, after) || ran {
+				t.Errorf("state directory changed: %v to %v, phases ran %t", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)), ran)
+			}
+			if c := h.changing(); len(c) != 0 {
+				t.Errorf("changed the host: %q", c)
+			}
+		})
 	}
 }
 
