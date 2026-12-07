@@ -29,13 +29,12 @@ import (
 type Rank int
 
 const (
-	GRPC     Rank = iota + 1 // the helper's gRPC mutex
-	External                 // the external lock of an ownership record
+	External Rank = iota + 1 // the external lock of an ownership record
 	PerUID                   // a claim UID's files
 	Local                    // one state.db transaction
 )
 
-var rankNames = [...]string{"", "GRPC", "External", "PerUID", "Local"}
+var rankNames = [...]string{"", "External", "PerUID", "Local"}
 
 func (r Rank) String() string { return rankNames[r] }
 
