@@ -248,6 +248,10 @@ func TestBridgeNetfilterChange(t *testing.T) {
 		{"audio fails, INVALID", steps(netfilterChanged, fail("negative-audio", audio), verdict("INVALID", "environment", change_)), "", ""},
 		{"audio fails, INVALID without the reason", steps(netfilterChanged, fail("negative-audio", audio), verdict("INVALID", "environment", audio)), "verdict.reasons", "execution/bridge-netfilter-change"},
 		{"sdp fails, FAIL", steps(netfilterChanged, fail("sdp", "content/sdp: wrong relay"), verdict("FAIL", "unknown", "content/sdp: wrong relay", change_)), "", ""},
+		{"audio fails in a window, INVALID", steps(netfilterChanged, fail("negative-audio", audio), addWindow, verdict("INVALID", "environment", change_)), "", ""},
+		{"audio fails in a window, BLOCKED", steps(netfilterChanged, fail("negative-audio", audio), addWindow, func(r *Run) {
+			*r.Verdict = Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{stealKey}, RerunRequired: true}
+		}), "verdict.value", "want INVALID"},
 		{"sdp fails, FAIL without the change", steps(netfilterChanged, fail("sdp", "content/sdp: wrong relay"), verdict("FAIL", "unknown", "content/sdp: wrong relay")), "verdict.reasons", "execution/bridge-netfilter-change"},
 		{"audio fails, INVALID by the project", steps(netfilterChanged, fail("negative-audio", audio), verdict("INVALID", "project", change_)), "verdict.cause", "environment"},
 		{"all hold, INVALID by the project", steps(netfilterChanged, verdict("INVALID", "project", change_)), "verdict.cause", "environment"},
@@ -452,5 +456,50 @@ func TestNotCountedHostState(t *testing.T) {
 				Evidence: []ID{"bridge"}, EvidenceFrom: &r.Start, EvidenceTo: &r.End}}
 			r.Calibration.ExcludedReason = change_
 		}, "calibration.excludedReason", "leak"},
+	})
+}
+
+func TestNotCountedG0b(t *testing.T) {
+	arrival := Reason("content/arrival: 3 packets after the stop")
+	third := Reason("content/third-tone: 1400 Hz")
+	notCounted := func(n ...Reason) func(r *Run) {
+		return func(r *Run) { r.Outcome.Holds, r.Outcome.NotCounted = false, n }
+	}
+	all := func(fs ...func(r *Run)) func(r *Run) {
+		return func(r *Run) {
+			for _, f := range fs {
+				f(r)
+			}
+		}
+	}
+	arrivalFails := func(r *Run) { failing(r, "negative-arrival", arrival) }
+	crosstalk := func(r *Run) { failing(r, "crosstalk", third) }
+	selftest := func(variant Variant) func(r *Run) {
+		return func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "selftest", variant, "fail" }
+	}
+	sdpAndPackets := func(r *Run) {
+		failing(r, "sdp", "content/sdp: relay-2 in the offer")
+		j := &r.Judgments[1]
+		j.Kind, j.Result, j.Reasons, j.MaintenanceSensitive = "packets", "fail", []Reason{"content/foreign-source: x"}, false
+		r.Outcome.Reasons = append(r.Outcome.Reasons, j.Reasons...)
+	}
+	checkChanges(t, "g0b-baseline", []change{
+		{"arrival in a window, counted", all(arrivalFails, addWindow), "outcome.notCounted", "maintenance/steal-time"},
+		{"arrival in a window, not counted", all(arrivalFails, addWindow, notCounted(stealKey)), "", ""},
+		{"crosstalk in a window, not counted", all(crosstalk, addWindow, notCounted(stealKey)), "outcome.notCounted", "must be empty"},
+		{"selftest 4a, crosstalk in a window", all(selftest("4a"), crosstalk, addWindow), "", ""},
+		{"selftest 1 with a taint, holds", all(selftest("1"), sdpAndPackets, tainted), "outcome.notCounted", "execution/kernel-taint-added"},
+		{"selftest 1 with a taint, not counted", all(selftest("1"), sdpAndPackets, tainted, notCounted(taintKey)), "", ""},
+		{"calibration left out for maintenance with a leak", all(sdpAndPackets, addWindow, func(r *Run) {
+			r.Purpose, r.Outcome, r.OracleSHA256 = "calibration", nil, ""
+			r.Calibration = &Calibration{ExcludedReason: stealKey}
+		}), "calibration.excludedReason", "leak"},
+	})
+	// A run that did not start has no judgments for a window to discount.
+	checkChanges(t, "g0b-not-started", []change{
+		{"window, not started", func(r *Run) {
+			r.Lab.Maintenance = []Maintenance{{ID: "boot-1", From: r.Start, To: r.End, Source: "boot-id-change",
+				Record: "kernel-before", Detail: "boot ID of ua-1 changed"}}
+		}, "", ""},
 	})
 }
