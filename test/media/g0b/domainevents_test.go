@@ -76,6 +76,22 @@ func TestClockRelevant(t *testing.T) {
 		// made one yet, so its form is still to be checked on the lab.
 		{"migrated", []DomainEvent{lc("Started", "Migrated"), lc("Stopped", "Migrated"), lc("Suspended", "Migrated")}, 3},
 		{"not lifecycle", []DomainEvent{{Domain: ua2, Kind: "job-completed", Detail: "Migrated"}}, 0},
+		// Back from saved memory or a snapshot: the guest clock goes back,
+		// the boot ID stays.
+		{"started restored", []DomainEvent{lc("Started", "Restored")}, 1},
+		{"started from snapshot", []DomainEvent{lc("Started", "Snapshot")}, 1},
+		{"started on wakeup", []DomainEvent{lc("Started", "Event wakeup")}, 1},
+		{"stopped saved", []DomainEvent{lc("Stopped", "Saved")}, 1},
+		{"stopped for snapshot", []DomainEvent{lc("Stopped", "Snapshot")}, 1},
+		{"resumed from snapshot", []DomainEvent{lc("Resumed", "Snapshot")}, 1},
+		{"defined from snapshot", []DomainEvent{lc("Defined", "Snapshot")}, 0},
+		// What the parser does not know cannot be ruled out.
+		{"unknown lifecycle type", []DomainEvent{lc("Frozen", "Booted")}, 1},
+		{"unknown detail", []DomainEvent{lc("Started", "Teleported")}, 1},
+		{"detail virsh calls unknown", []DomainEvent{lc("Stopped", "unknown")}, 1},
+		{"unknown kind", []DomainEvent{{Domain: ua2, Kind: "time-warp"}}, 1},
+		{"PM wakeup", []DomainEvent{{Domain: ua2, Kind: "pm-wakeup"}}, 1},
+		{"known kinds", []DomainEvent{{Domain: ua2, Kind: "reboot"}, {Domain: ua2, Kind: "balloon-change", Detail: "1024KiB"}}, 0},
 		{"none", nil, 0},
 	} {
 		if got := ClockRelevant(tc.ev); got != tc.want {

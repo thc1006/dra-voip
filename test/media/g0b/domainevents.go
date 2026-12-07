@@ -129,19 +129,54 @@ func parseEvent(line, domain string) (DomainEvent, error) {
 	return e, nil
 }
 
+// lifecycleDetails are the lifecycle types and details virsh of libvirt
+// v11.3.0 prints (tools/virsh-domain-event.c L35 to L125).
+var lifecycleDetails = map[string][]string{
+	"Defined":     {"Added", "Updated", "Renamed", "Snapshot"},
+	"Undefined":   {"Removed", "Renamed"},
+	"Started":     {"Booted", "Migrated", "Restored", "Snapshot", "Event wakeup"},
+	"Suspended":   {"Paused", "Migrated", "I/O Error", "Watchdog", "Restored", "Snapshot", "API error", "Post-copy", "Post-copy Error"},
+	"Resumed":     {"Unpaused", "Migrated", "Snapshot", "Post-copy", "Post-copy Error"},
+	"Stopped":     {"Shutdown", "Destroyed", "Crashed", "Migrated", "Saved", "Failed", "Snapshot"},
+	"Shutdown":    {"Finished", "Finished after guest request", "Finished after host request"},
+	"PMSuspended": {"Memory", "Disk"},
+	"Crashed":     {"Panicked", "Crashloaded"},
+}
+
+// restoredDetails bring a guest back from saved memory or a snapshot, its
+// clock behind and its boot ID the same.
+var restoredDetails = map[string][]string{
+	"Started": {"Restored", "Snapshot", "Event wakeup"},
+	"Stopped": {"Saved", "Snapshot"},
+}
+
+// eventKinds are the events virsh of libvirt v11.3.0 knows
+// (tools/virsh-domain-event.c L805 to L857).
+var eventKinds = []string{"lifecycle", "reboot", "rtc-change", "watchdog", "io-error", "graphics",
+	"io-error-reason", "control-error", "block-job", "disk-change", "tray-change", "pm-wakeup",
+	"pm-suspend", "balloon-change", "pm-suspend-disk", "device-removed", "block-job-2", "tunable",
+	"agent-lifecycle", "device-added", "migration-iteration", "job-completed", "device-removal-failed",
+	"metadata-change", "block-threshold", "memory-failure", "memory-device-size-change", "nic-mac-change"}
+
 // ClockRelevant counts the events after which the run's clock assumptions
 // fail: a lifecycle event that suspends, resumes or PM-suspends the domain,
-// and any lifecycle event whose detail is Migrated. Migration is counted
-// from libvirt's source alone; no lab run has made one. rtc-change and the
-// run's own metadata marks do not count.
+// one whose detail is Migrated, one that brings it back from saved memory
+// or a snapshot, and the PM suspend and wakeup events. An event kind,
+// lifecycle type or detail it does not know counts too, as it cannot be
+// ruled out. Migration is counted from libvirt's source alone; no lab run
+// has made one. rtc-change and the run's own metadata marks do not count.
 func ClockRelevant(ev []DomainEvent) int {
 	n := 0
 	for _, e := range ev {
-		if e.Kind != "lifecycle" {
-			continue
-		}
+		details, known := lifecycleDetails[e.Event]
 		switch {
-		case e.Event == "Suspended", e.Event == "Resumed", e.Event == "PMSuspended", e.Detail == "Migrated":
+		case !slices.Contains(eventKinds, e.Kind),
+			e.Kind == "pm-wakeup", e.Kind == "pm-suspend", e.Kind == "pm-suspend-disk":
+			n++
+		case e.Kind != "lifecycle":
+		case !known, !slices.Contains(details, e.Detail),
+			e.Event == "Suspended", e.Event == "Resumed", e.Event == "PMSuspended",
+			e.Detail == "Migrated", slices.Contains(restoredDetails[e.Event], e.Detail):
 			n++
 		}
 	}
