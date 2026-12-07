@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	bolt "go.etcd.io/bbolt"
@@ -212,4 +213,44 @@ func external(eo *v1alpha1.EndpointOwnership) (reconcile.External, error) {
 		}
 	}
 	return e, nil
+}
+
+// rebuild writes the files of each claim that holds a block of n's record
+// and is not revoked again, from the bytes state.db stored, and serves its
+// socket, before the node registers with the kubelet.
+func (n *Node) rebuild(ctx context.Context) error {
+	var holders []state.NamedBlock
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		for _, b := range blocks {
+			if b.ClaimUID == "" || !slices.Contains(held, b.State) {
+				continue
+			}
+			_, revoked, err := tx.tx.Claim(state.Revoked, b.ClaimUID)
+			if err != nil {
+				return err
+			}
+			if !revoked {
+				holders = append(holders, b)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, b := range holders {
+		done, err := n.replay(ctx, b.ClaimUID, b.Name)
+		if err == nil && !done {
+			err = errors.New("no longer held")
+		}
+		if err == nil {
+			err = n.serve(b.ClaimUID)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("claim %s of block %s: %w", b.ClaimUID, b.Name, err))
+		}
+	}
+	return errors.Join(errs...)
 }

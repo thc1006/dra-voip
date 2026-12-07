@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -198,5 +200,37 @@ func TestReconcileStartWaitsForScan(t *testing.T) {
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: {}}
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
 		t.Errorf("with an incomplete scan: %v, want a retry", err)
+	}
+}
+
+// A restart writes a held claim's files back from state.db and serves its
+// socket; a revoked holder gets neither.
+func TestRebuildHeldClaims(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		ep, cdi, err := tn.grantFilesOnDisk()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.stopServing(testUID)
+		if err := errors.Join(os.RemoveAll(filepath.Join(tn.Claims, testUID)), os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID)))); err != nil {
+			t.Fatal(err)
+		}
+		if revoke {
+			tn.setBlock(t, "Prepared", true)
+		}
+		if err := tn.rebuild(t.Context()); err != nil {
+			t.Fatalf("revoked %v: %v", revoke, err)
+		}
+		ep2, cdi2, err := tn.grantFilesOnDisk()
+		_, askErr := tn.ask(testUID)
+		switch {
+		case revoke && (err == nil || askErr == nil):
+			t.Errorf("revoked holder: files %v, socket %v; want neither", err, askErr)
+		case !revoke && (err != nil || !bytes.Equal(ep, ep2) || !bytes.Equal(cdi, cdi2) || askErr != nil):
+			t.Errorf("held claim: files %v (same %v %v), socket %v; want the stored bytes and the socket",
+				err, bytes.Equal(ep, ep2), bytes.Equal(cdi, cdi2), askErr)
+		}
 	}
 }
