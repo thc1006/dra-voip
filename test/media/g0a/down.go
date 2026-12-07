@@ -179,7 +179,7 @@ func down(ctx context.Context, s *session) error {
 			fail(err)
 			continue
 		}
-		fail(conmonGone(ctx, n))
+		fail(conmonGone(ctx, s.rt, n))
 	}
 	if s.network != "" {
 		// A create that failed may have left it, or found someone else's.
@@ -205,13 +205,13 @@ func down(ctx context.Context, s *session) error {
 
 // conmonGone waits up to conmonWait, within ctx, for the conmon of removed
 // container n to exit, and reports one that has not.
-func conmonGone(ctx context.Context, n string) error {
+func conmonGone(ctx context.Context, rt *containers.Runtime, n string) error {
 	ctx, cancel := context.WithTimeout(ctx, conmonWait)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		left := orphanConmons([]string{n})
+		left := orphanConmons(rt, []string{n})
 		if len(left) == 0 {
 			return nil
 		}

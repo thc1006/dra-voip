@@ -62,6 +62,10 @@ func (r *Runtime) Argv(args ...string) []string {
 	return slices.Concat([]string{r.Name}, r.Global(), args)
 }
 
+// Instance returns the storage and state directories of r's libpod
+// instance, or empty strings for the default one.
+func (r *Runtime) Instance() (root, runRoot string) { return r.root, r.runRoot }
+
 // CommandLine returns the command a person runs for podman args in r's
 // instance.
 func (r *Runtime) CommandLine(args ...string) string {

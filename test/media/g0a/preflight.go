@@ -89,7 +89,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	}
 	// A conmon whose container podman no longer lists.
 	var orphans []conmonProc
-	for _, o := range orphanConmons(fixedNames(t, c)) {
+	for _, o := range orphanConmons(rt, fixedNames(t, c)) {
 		if !slices.Contains(cs, o.name) {
 			orphans = append(orphans, o)
 		}

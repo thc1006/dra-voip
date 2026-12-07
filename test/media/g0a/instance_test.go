@@ -19,6 +19,7 @@ package g0a
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,5 +76,49 @@ func TestDownInstancePrints(t *testing.T) {
 			s.rt = inInstance(t, s.rt)
 			wantErr(t, down(t.Context(), s), tc.want)
 		})
+	}
+}
+
+// instanceConmon is the argv of a conmon of container id in the instance
+// with storage root and state runRoot.
+func instanceConmon(id, name, root, runRoot string) []string {
+	return append(conmonArgv(id, name), "-b", root+"/overlay-containers/"+id+"/userdata",
+		"-p", runRoot+"/overlay-containers/"+id+"/userdata/pidfile")
+}
+
+func TestOrphanConmonsInstance(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	useProc(t, fakeProc(t, map[int][]string{
+		100: instanceConmon("abc", "dravoip-g0a-relay-1", home+"/.local/share/containers/storage", fmt.Sprintf("/run/user/%d/containers", os.Getuid())),
+		101: instanceConmon("bcd", "dravoip-g0a-ua-a", g0aRoot, g0aRunRoot),
+		102: instanceConmon("cde", "dravoip-g0a-ua-b", g0aRoot, "/run/user/0/other"),
+		103: instanceConmon("def", "dravoip-g0a-relay-2", g0aRoot+"x", g0aRunRoot),
+		104: conmonArgv("efg", "dravoip-g0a-kamailio"),
+		105: instanceConmon("fgh", "dravoip-g0a-kamailio-check", g0aRoot, g0aRunRoot+"x"),
+	}))
+	names := []string{"dravoip-g0a-relay-1", "dravoip-g0a-relay-2", "dravoip-g0a-ua-a", "dravoip-g0a-ua-b", "dravoip-g0a-kamailio", "dravoip-g0a-kamailio-check"}
+	got := orphanConmons(inInstance(t, &containers.Runtime{Name: "podman"}), names)
+	if want := []conmonProc{{101, "dravoip-g0a-ua-a", "bcd", "/usr/bin/crun"}}; !slices.Equal(got, want) {
+		t.Errorf("orphanConmons in the G0a instance = %v, want %v", got, want)
+	}
+	// The default instance's scan is as before: by name only.
+	if got := orphanConmons(&containers.Runtime{Name: "podman"}, names); len(got) != 6 {
+		t.Errorf("orphanConmons in the default instance = %v, want all 6", got)
+	}
+}
+
+func TestCheckCleanInstanceConmon(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	other := instanceConmon("abc", "dravoip-g0a-relay-1", home+"/.local/share/containers/storage", fmt.Sprintf("/run/user/%d/containers", os.Getuid()))
+	useProc(t, fakeProc(t, map[int][]string{4242: other}))
+	f := cleanHost(t)
+	if err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers); err != nil {
+		t.Errorf("a conmon of the default instance counted: %v", err)
+	}
+	useProc(t, fakeProc(t, map[int][]string{4242: other, 4343: instanceConmon("bcd", "dravoip-g0a-relay-1", g0aRoot, g0aRunRoot)}))
+	err := CheckClean(t.Context(), inInstance(t, cleanHost(t).runtime()), topology.G0a(), m01, runContainers)
+	wantErr(t, err, "conmon pid 4343 of dravoip-g0a-relay-1")
+	if strings.Contains(err.Error(), "4242") {
+		t.Errorf("a conmon of the default instance counted: %v", err)
 	}
 }

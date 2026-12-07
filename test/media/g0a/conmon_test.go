@@ -27,6 +27,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
 // fakeProc is a /proc with a process for each cmdline, by pid.
@@ -72,7 +74,7 @@ func TestOrphanConmons(t *testing.T) {
 		// podman puts --log-tag after -n, -c and -r; its value may be -n.
 		105: append(conmonArgv("fgh", "dravoip-g0a-ua-b"), "--log-tag", "-n", "-c", "-r", "--syslog"),
 	}))
-	got := orphanConmons([]string{"dravoip-g0a-relay-1", "dravoip-g0a-relay-2", "dravoip-g0a-ua-a", "dravoip-g0a-ua-b"})
+	got := orphanConmons(&containers.Runtime{Name: "podman"}, []string{"dravoip-g0a-relay-1", "dravoip-g0a-relay-2", "dravoip-g0a-ua-a", "dravoip-g0a-ua-b"})
 	want := []conmonProc{{100, "dravoip-g0a-relay-1", "abc", "/usr/bin/crun"}, {102, "dravoip-g0a-ua-a", "def", "/usr/bin/crun"},
 		{105, "dravoip-g0a-ua-b", "fgh", "/usr/bin/crun"}}
 	slices.SortFunc(got, func(a, b conmonProc) int { return a.pid - b.pid })
@@ -81,7 +83,7 @@ func TestOrphanConmons(t *testing.T) {
 	}
 	// Another uid's conmon does not count.
 	ownUID++
-	got = orphanConmons([]string{"dravoip-g0a-relay-1"})
+	got = orphanConmons(&containers.Runtime{Name: "podman"}, []string{"dravoip-g0a-relay-1"})
 	ownUID--
 	if len(got) != 0 {
 		t.Errorf("orphanConmons of another uid = %v", got)
@@ -98,7 +100,7 @@ func TestOrphanConmons(t *testing.T) {
 	}
 	// Where the root cannot be read there is nothing to find.
 	useProc(t, filepath.Join(t.TempDir(), "missing"))
-	if got := orphanConmons([]string{"dravoip-g0a-relay-1"}); len(got) != 0 {
+	if got := orphanConmons(&containers.Runtime{Name: "podman"}, []string{"dravoip-g0a-relay-1"}); len(got) != 0 {
 		t.Errorf("orphanConmons without a proc root = %v", got)
 	}
 }
@@ -144,7 +146,7 @@ func TestDownConmon(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	start := time.Now()
-	if got := conmonGone(ctx, "dravoip-g0a-kamailio"); got == nil || time.Since(start) > 50*time.Millisecond {
+	if got := conmonGone(ctx, &containers.Runtime{Name: "podman"}, "dravoip-g0a-kamailio"); got == nil || time.Since(start) > 50*time.Millisecond {
 		t.Errorf("conmonGone on a done context = %v after %v", got, time.Since(start))
 	}
 
