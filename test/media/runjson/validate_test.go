@@ -879,7 +879,7 @@ func TestCaptureFilter(t *testing.T) {
 
 func TestCaptureDrops(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
-		{"unknown", func(r *Run) { r.Captures[0].KernelDrops = nil }, "", ""},
+		{"unknown", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
 		{"negative", func(r *Run) { r.Captures[0].KernelDrops = new(-1) }, "captures[0].kernelDrops", "negative"},
 		{"negative interface", func(r *Run) { r.Captures[0].DroppedByInterface = new(-1) }, "captures[0].droppedByInterface", "negative"},
 	})
@@ -1478,5 +1478,16 @@ func TestWidthOverflow(t *testing.T) {
 			*in.WidthMs = 1e300
 		}, "injections[0].widthMs", "is not eMaxMain minus eMinMain"},
 		{"1e300", func(r *Run) { *r.Injections[0].WidthMs = 1e300 }, "injections[0].widthMs", "is not eMaxMain minus eMinMain"},
+	})
+}
+
+func TestCaptureStats(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"none printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
+		{"drops not printed", func(r *Run) { r.Captures[0].StatsPrinted = false }, "captures[0].kernelDrops", "statsPrinted is false"},
+		{"printed without drops", func(r *Run) { r.Captures[0].KernelDrops = nil }, "captures[0].kernelDrops", "required when statsPrinted"},
+	})
+	checkChanges(t, "lab-formal", []change{
+		{"interface drops not printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "captures[0].droppedByInterface", "statsPrinted is false"},
 	})
 }

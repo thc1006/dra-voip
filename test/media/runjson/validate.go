@@ -968,9 +968,16 @@ func (c *checker) captures(r *Run) {
 			name string
 			n    *int
 		}{{"kernelDrops", cp.KernelDrops}, {"droppedByInterface", cp.DroppedByInterface}} {
-			if f.n != nil && *f.n < 0 {
+			switch {
+			case f.n != nil && *f.n < 0:
 				c.add(join(p, f.name), "is negative")
+			case f.n != nil && !cp.StatsPrinted:
+				c.add(join(p, f.name), "is set, but statsPrinted is false")
 			}
+		}
+		// tcpdump prints the kernel drops whenever it prints statistics.
+		if cp.StatsPrinted && cp.KernelDrops == nil {
+			c.add(join(p, "kernelDrops"), "is required when statsPrinted is true")
 		}
 		// Unicast between bridge ports is seen only in promiscuous mode.
 		if r.g0a() && len(cp.Promisc) == 0 {
