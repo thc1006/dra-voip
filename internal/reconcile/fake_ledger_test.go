@@ -97,3 +97,13 @@ func (t *fakeTx) WriteIntent(in Intent, f GrantFiles) error {
 func (t *fakeTx) WriteIDSeen(w ids.WriteID) (bool, error) {
 	return slices.Contains(t.rec.writeIDs, w), nil
 }
+
+func (t *fakeTx) ChangeIntent(in Intent) error {
+	i := slices.IndexFunc(t.rec.intents, func(o Intent) bool { return o.TxnID == in.TxnID })
+	if i < 0 {
+		return errors.New("no such intent")
+	}
+	in.Attempts, in.Abandoned = t.rec.intents[i].Attempts, t.rec.intents[i].Abandoned
+	t.rec.intents[i] = in
+	return nil
+}

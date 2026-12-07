@@ -65,6 +65,9 @@ type Tx interface {
 	Intents() ([]Intent, error)
 	// WriteIntent writes a new intent; a grant's files go with it.
 	WriteIntent(in Intent, f GrantFiles) error
+	// ChangeIntent writes in over the intent of the same TxnID; its
+	// attempts stay.
+	ChangeIntent(in Intent) error
 	WriteIDSeen(w ids.WriteID) (bool, error)
 }
 

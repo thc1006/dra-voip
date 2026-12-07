@@ -96,19 +96,20 @@ func TestBeginRefuses(t *testing.T) {
 	}
 }
 
+var grantFiles = GrantFiles{Endpoint: []byte("{}\n"), CDI: []byte("{}\n")}
+
 func TestBeginStoresGrantFiles(t *testing.T) {
-	files := GrantFiles{Endpoint: []byte("{}\n"), CDI: []byte("{}\n")}
 	l := &fakeLedger{}
 	r := New(Config{Ledger: l})
 	if _, err := r.begin(Grant, Body{Block: "b"}, GrantFiles{}); err == nil {
 		t.Error("a grant without its files")
 	}
-	in, err := r.begin(Grant, Body{Block: "b"}, files)
+	in, err := r.begin(Grant, Body{Block: "b"}, grantFiles)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := l.record().files[in.TxnID]; !reflect.DeepEqual(got, files) {
-		t.Errorf("files %+v, want %+v", got, files)
+	if got := l.record().files[in.TxnID]; !reflect.DeepEqual(got, grantFiles) {
+		t.Errorf("files %+v, want %+v", got, grantFiles)
 	}
 }
 

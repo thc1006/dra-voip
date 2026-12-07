@@ -135,3 +135,17 @@ func (r *Reconciler) checkWritten(tx Tx, eo *v1alpha1.EndpointOwnership) error {
 	}
 	return nil
 }
+
+// openIntent returns the intent of txn; ok is false once it is gone or
+// abandoned.
+func openIntent(tx Tx, txn ids.TxnID) (in Intent, ok bool, err error) {
+	open, err := tx.Intents()
+	if err != nil {
+		return Intent{}, false, err
+	}
+	i := slices.IndexFunc(open, func(in Intent) bool { return in.TxnID == txn })
+	if i < 0 || open[i].Abandoned {
+		return Intent{}, false, nil
+	}
+	return open[i], true, nil
+}
