@@ -134,12 +134,14 @@ type tools struct {
 	// lost makes an argv act and then fail, as if its answer were lost.
 	lost map[string]bool
 	// vm answers a command on a VM, by VM name and the command joined by
-	// spaces; nil answers with vmDefault.
+	// spaces; nil answers with vmRun.
 	vm func(vm, cmd string) ([]byte, error)
+	// vmFS are the files of each VM.
+	vmFS map[string]map[string]string
 }
 
 func newTools(h *fakeHost) *tools {
-	return &tools{h: h, sums: map[string]string{}, lost: map[string]bool{}}
+	return &tools{h: h, sums: map[string]string{}, lost: map[string]bool{}, vmFS: map[string]map[string]string{}}
 }
 
 // handles reports whether argv is a tool of t rather than of h.
@@ -203,7 +205,19 @@ func (t *tools) act(ctx context.Context, argv []string, stdin []byte) ([]byte, [
 				return out, nil, err
 			}
 		}
-		return vmDefault(vm, cmd)
+		return t.vmRun(vm, unquote(t.h.t, a[len(a)-1]))
+	case "scp":
+		_, dst, _ := strings.Cut(a[len(a)-1], ":")
+		b, err := os.ReadFile(a[len(a)-2])
+		if err != nil {
+			return nil, nil, err
+		}
+		vm := vmOf(strings.Split(a[len(a)-1], ":")[0])
+		if t.vmFS[vm] == nil {
+			t.vmFS[vm] = map[string]string{}
+		}
+		t.vmFS[vm][dst] = string(b)
+		return nil, nil, nil
 	case "ip":
 		for _, n := range h.networks {
 			if n.bridge == a[5] && n.active {
@@ -384,13 +398,83 @@ func vmOf(userHost string) string {
 	return "unknown " + host
 }
 
-// vmDefault is a lab VM after a good first boot.
-func vmDefault(vm, cmd string) ([]byte, []byte, error) {
-	switch cmd {
-	case "true", "test -f " + installDoneFile:
-		return nil, nil, nil
-	case "cloud-init status --wait --long":
-		return []byte("status: done\nextended_status: done\n"), nil, nil
+// isDir marks a directory in a fake VM file system.
+const isDir = "\x00dir"
+
+// vmRun is a lab VM after a good first boot, with a file system that
+// lab.PushFiles and the root installs act on.
+func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
+	fsys := t.vmFS[vm]
+	if fsys == nil {
+		fsys = map[string]string{}
+		t.vmFS[vm] = fsys
 	}
-	return []byte(vm + ": " + cmd + "\n"), nil, nil
+	exit := func(code int) ([]byte, []byte, error) { return nil, nil, &lab.ExitError{Code: code} }
+	under := func(dir string) []string {
+		var ps []string
+		for p := range fsys {
+			if strings.HasPrefix(p, dir+"/") {
+				ps = append(ps, p)
+			}
+		}
+		slices.Sort(ps)
+		return ps
+	}
+	switch cmd := strings.Join(a, " "); {
+	case cmd == "true", cmd == "test -f "+installDoneFile:
+		return nil, nil, nil
+	case cmd == "cloud-init status --wait --long":
+		return []byte("status: done\nextended_status: done\n"), nil, nil
+	case a[0] == "sh" && strings.Contains(a[2], `mkdir -- "$1"`):
+		if _, ok := fsys[a[5]]; ok {
+			return exit(3)
+		}
+		fsys[a[4]] = isDir
+	case a[0] == "sh" && strings.Contains(a[2], "mv -T"):
+		if _, ok := fsys[a[5]]; ok {
+			return exit(3)
+		}
+		for _, p := range append(under(a[4]), a[4]) {
+			fsys[a[5]+strings.TrimPrefix(p, a[4])] = fsys[p]
+			delete(fsys, p)
+		}
+	case a[0] == "sh" && strings.Contains(a[2], "find . -mindepth 1"):
+		if fsys[a[4]] != isDir {
+			return exit(3)
+		}
+		var list, sums strings.Builder
+		for _, p := range under(a[4]) {
+			rel := strings.TrimPrefix(p, a[4]+"/")
+			if fsys[p] == isDir {
+				fmt.Fprintf(&list, "d 4096 %s\n", rel)
+				continue
+			}
+			fmt.Fprintf(&list, "f %d %s\n", len(fsys[p]), rel)
+			fmt.Fprintf(&sums, "%s  ./%s\n", sha256Hex(fsys[p]), rel)
+		}
+		return []byte(list.String() + sums.String()), nil, nil
+	case a[0] == "mkdir":
+		for _, d := range a[2:] {
+			fsys[d] = isDir
+		}
+	case a[0] == "rm":
+		for _, p := range append(under(a[3]), a[3]) {
+			delete(fsys, p)
+		}
+	case a[0] == "sha256sum":
+		data, ok := fsys[a[2]]
+		if !ok {
+			return exit(1)
+		}
+		return []byte(sha256Hex(data) + "  " + a[2] + "\n"), nil, nil
+	case a[0] == "sudo" && a[1] == "install":
+		data, ok := fsys[a[len(a)-2]]
+		if !ok {
+			return exit(1)
+		}
+		fsys[a[len(a)-1]] = data
+	default:
+		return []byte(vm + ": " + cmd + "\n"), nil, nil
+	}
+	return nil, nil, nil
 }

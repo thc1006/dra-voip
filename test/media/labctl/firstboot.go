@@ -21,7 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -50,6 +52,39 @@ func firstBoot(ctx context.Context, u *upRun) error {
 		if stage, err := u.waitVM(ctx, vm); err != nil {
 			err = fmt.Errorf("first boot of %s stopped at %s: %w", vm.Name, stage, err)
 			return errors.Join(err, u.collect(ctx, vm))
+		}
+	}
+	// The next start of a domain overwrites its serial log.
+	if err := u.saveSerial(ctx, "first-boot"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// saveSerial copies each VM's serial log, and those virtlogd rotated, to
+// serial/<when>/<vm>.log[.<n>] in the build's evidence.
+func (u *upRun) saveSerial(ctx context.Context, when string) error {
+	dir := filepath.Join(u.e.EvidenceDir, "lab-build", u.rec.BuildID, "serial", when)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	out, err := u.e.sudo(ctx, "ls", "-1A", "--", lab.ImageDir)
+	if err != nil {
+		return err
+	}
+	for name := range strings.Lines(string(out)) {
+		p := lab.ImageDir + "/" + strings.TrimSuffix(name, "\n")
+		class, rec := imageFile(u.e.Lab, p)
+		if class != "serial-log" {
+			continue
+		}
+		log, err := u.e.sudo(ctx, "cat", "--", p)
+		if err != nil {
+			return err
+		}
+		vm := strings.TrimSuffix(path.Base(rec), "-serial.log")
+		if err := os.WriteFile(filepath.Join(dir, vm+".log"+strings.TrimPrefix(p, rec)), log, 0o600); err != nil {
+			return err
 		}
 	}
 	return nil

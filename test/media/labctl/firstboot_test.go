@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,18 @@ var sshKeys = upPhase{"seeds", func(_ context.Context, u *upRun) error {
 func bootHost(t *testing.T, vm func(t *testing.T, e Env) func(vm, cmd string) ([]byte, error)) (*buildHost, error) {
 	l := newBuildHost(t)
 	l.tl.vm = vm(t, l.e)
-	forUp(t, sshKeys, upPhase{"first-boot", firstBoot})
+	// The domains phase leaves the serial logs, one rotated.
+	logs := upPhase{"domains", func(context.Context, *upRun) error {
+		l.h.mu.Lock()
+		defer l.h.mu.Unlock()
+		l.h.files[lab.ImageDir] = fakeFile{mode: fs.ModeDir | 0o711}
+		for _, vm := range lab.G0b().Names() {
+			l.h.files[lab.SerialPath(vm)] = fakeFile{mode: 0o600}
+		}
+		l.h.files[lab.SerialPath("cp")+".0"] = fakeFile{mode: 0o600}
+		return nil
+	}}
+	forUp(t, sshKeys, logs, upPhase{"first-boot", firstBoot})
 	return l, l.up()
 }
 
@@ -161,5 +173,18 @@ func TestUpFirstBootBudget(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "first boot of cp stopped at cloud-init: the first boot took more than 30m0s") {
 		t.Errorf("up: %v", err)
+	}
+}
+
+func TestUpSavesFirstBootSerial(t *testing.T) {
+	l, err := bootHost(t, func(*testing.T, Env) func(vm, cmd string) ([]byte, error) { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(l.e.EvidenceDir, "lab-build", testBuild, "serial", "first-boot")
+	for name, want := range map[string]string{"cp.log": "cp-serial.log", "cp.log.0": "cp-serial.log.0", "ua-2.log": "ua-2-serial.log"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != "serial of "+want+"\n" {
+			t.Errorf("%s: %q %v", name, b, err)
+		}
 	}
 }
