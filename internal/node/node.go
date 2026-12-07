@@ -1,0 +1,86 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// Node is dra-voip-node's driver for the blocks of one ownership record.
+type Node struct {
+	Record    string
+	Ledger    *Ledger
+	Reconcile *reconcile.Reconciler
+	Events    *events.Recorder
+	BootID    string
+	Boottime  func() int64 // CLOCK_BOOTTIME, ns
+
+	Claims, Journal, CDI string // files.ClaimsDir, JournalDir and CDIDir outside tests
+	RelayUID             int
+}
+
+// commitBlockState moves block to state to in one local transaction with
+// f's changes, and records the move once it has committed. Every change
+// of a block's state goes through it.
+func (n *Node) commitBlockState(ctx context.Context, block, to string, f func(*ledgerTx) error) error {
+	var from string
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		if err := f(tx); err != nil {
+			return err
+		}
+		return tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
+			from = b.State
+			b.State, b.StateBootID, b.StateBoottime = to, n.BootID, n.Boottime()
+			return nil
+		})
+	})
+	if err != nil {
+		return err
+	}
+	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})
+	return nil
+}
+
+// grantFiles is Ledger.GrantFiles: a grant's endpoint.json and CDI spec,
+// made from its block's canonical lines.
+func (n *Node) grantFiles(tx *state.LocalTx, body reconcile.Body) (state.GrantFiles, error) {
+	b, ok, err := tx.Block(n.Record, body.Block)
+	if err != nil {
+		return state.GrantFiles{}, err
+	}
+	if !ok {
+		return state.GrantFiles{}, fmt.Errorf("no block %s in %s", body.Block, n.Record)
+	}
+	blk, err := endpoint.ParseCanonical([]byte(strings.Join(b.Def, "\n") + "\n"))
+	if err != nil {
+		return state.GrantFiles{}, err
+	}
+	ep, err := files.EndpointJSON(body.ClaimUID, blk)
+	if err != nil {
+		return state.GrantFiles{}, err
+	}
+	cdi, _, err := files.CDISpec(body.ClaimUID)
+	return state.GrantFiles{Endpoint: ep, CDI: cdi}, err
+}
