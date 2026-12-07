@@ -69,6 +69,20 @@ func TestWriteVariant(t *testing.T) {
 		want: "# Generated for the call's variant; do not edit.\n" +
 			"#!define G0_OFFER_FLAGS \"replace-origin force-transcoding\"\n" +
 			"#!define G0_ANSWER_FLAGS \"replace-origin\"\n",
+	}, {
+		name: "no relay",
+		v:    kamailiocfg.Variant{NoRelay: true},
+		want: "# Generated for the call's variant; do not edit.\n" +
+			"#!define G0_OFFER_FLAGS \"replace-origin\"\n" +
+			"#!define G0_ANSWER_FLAGS \"replace-origin\"\n" +
+			"#!define G0_NO_RELAY\n",
+	}, {
+		name: "answer only",
+		v:    kamailiocfg.Variant{AnswerOnly: true},
+		want: "# Generated for the call's variant; do not edit.\n" +
+			"#!define G0_OFFER_FLAGS \"replace-origin\"\n" +
+			"#!define G0_ANSWER_FLAGS \"replace-origin\"\n" +
+			"#!define G0_ANSWER_ONLY\n",
 	}} {
 		var b bytes.Buffer
 		if err := kamailiocfg.WriteVariant(&b, tc.v); err != nil {
@@ -82,6 +96,16 @@ func TestWriteVariant(t *testing.T) {
 
 func TestWriteVariantRefuses(t *testing.T) {
 	// Each would change the cfg's syntax or split into two flags.
+	// A call without the relay has no flags or answer to change.
+	for name, v := range map[string]kamailiocfg.Variant{
+		"no relay and answer only": {NoRelay: true, AnswerOnly: true},
+		"no relay with flags":      {NoRelay: true, OfferFlags: []string{kamailiocfg.EchoBackwards}},
+	} {
+		var b bytes.Buffer
+		if err := kamailiocfg.WriteVariant(&b, v); err == nil {
+			t.Errorf("%s accepted; wrote\n%s", name, b.String())
+		}
+	}
 	for _, flag := range []string{"", "a b", `a"b`, "a\nb", "-x", "a\\b"} {
 		var b bytes.Buffer
 		if err := kamailiocfg.WriteVariant(&b, kamailiocfg.Variant{OfferFlags: []string{flag}}); err == nil {

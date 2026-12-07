@@ -69,6 +69,8 @@ func TestKamailioCheck(t *testing.T) {
 		"same relay":  {SameRelay: true},
 		"echo":        {OfferFlags: []string{kamailiocfg.EchoBackwards}},
 		"transcoding": {OfferFlags: []string{kamailiocfg.ForceTranscoding}},
+		"no relay":    {NoRelay: true},
+		"answer only": {AnswerOnly: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sets, variant bytes.Buffer

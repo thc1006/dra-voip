@@ -47,6 +47,12 @@ type Variant struct {
 	SameRelay bool
 	// OfferFlags are added to M01's for rtpengine_offer.
 	OfferFlags []string
+	// NoRelay calls no rtpengine function, so the media goes from UA to
+	// UA: self-test 1.
+	NoRelay bool
+	// AnswerOnly has rtpengine write its SDP to a variable and leave the
+	// body, and puts only the answer back: self-test 2.
+	AnswerOnly bool
 }
 
 // Topology returns t with the relay sets of the variant.
@@ -63,6 +69,9 @@ func (v Variant) Topology(t topology.Topology) topology.Topology {
 // WriteVariant writes g0-variant.cfg, which g0.cfg includes first: the
 // defines that set the variant's rtpengine flags.
 func WriteVariant(w io.Writer, v Variant) error {
+	if v.NoRelay && (v.AnswerOnly || len(v.OfferFlags) > 0) {
+		return fmt.Errorf("a variant without the relay has no flags or answer to change: %+v", v)
+	}
 	offer := append([]string{"replace-origin"}, v.OfferFlags...)
 	for _, f := range v.OfferFlags {
 		if !flag.MatchString(f) {
@@ -73,6 +82,12 @@ func WriteVariant(w io.Writer, v Variant) error {
 	b.WriteString("# Generated for the call's variant; do not edit.\n")
 	fmt.Fprintf(&b, "#!define G0_OFFER_FLAGS \"%s\"\n", strings.Join(offer, " "))
 	b.WriteString("#!define G0_ANSWER_FLAGS \"replace-origin\"\n")
+	if v.NoRelay {
+		b.WriteString("#!define G0_NO_RELAY\n")
+	}
+	if v.AnswerOnly {
+		b.WriteString("#!define G0_ANSWER_ONLY\n")
+	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
