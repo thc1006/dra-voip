@@ -18,11 +18,14 @@ package labctl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -213,4 +216,102 @@ func (e Env) aptDeb(ctx context.Context, v lab.VM, name, version string) (lab.De
 		return lab.Deb{}, fmt.Errorf("%s: apt-cache show %s=%s has no SHA256 of that version", v.Name, name, version)
 	}
 	return d, nil
+}
+
+// keyScript prints the SHA-256 of the key file "$1", then gpg's listing of
+// it from a home directory made for the read: without one gpg writes to
+// /root/.gnupg.
+const keyScript = `set -e
+h=$(mktemp -d)
+trap 'rm -rf "$h"' EXIT
+sha256sum -- "$1" | cut -d' ' -f1
+gpg --homedir "$h" --show-keys --with-colons "$1"`
+
+// NodeProvenance records into p the pkgs.k8s.io key node v trusts and the
+// images kubeadm pulled by tag, with the digests the node has: they are
+// not pinned, so each rebuild records them to compare. The key passes on
+// the pinned fingerprint; its file and expiry change when it is renewed.
+// The control plane must have every kubeadm image, a worker kube-proxy
+// and pause.
+func NodeProvenance(ctx context.Context, e Env, v lab.VM, ver lab.Versions, p *lab.PackageRecord) []lab.Check {
+	key := lab.Check{Name: "packages/key/" + v.Name, OK: true}
+	if out, err := e.onVM(ctx, v, "sh", "-c", keyScript, "sh", "/etc/apt/keyrings/kubernetes.asc"); err != nil {
+		key.OK, key.Detail = false, "missing: "+err.Error()
+	} else if err := readKey(string(out), p); err != nil {
+		key.OK, key.Detail = false, "missing: "+err.Error()
+	} else if p.KeyFingerprint != ver.K8sKeyFingerprint {
+		key.OK, key.Detail = false, fmt.Sprintf("differs: fingerprint %s, pinned %s", p.KeyFingerprint, ver.K8sKeyFingerprint)
+	}
+	images := lab.Check{Name: "packages/kubeadm-images/" + v.Name, OK: true}
+	if err := e.kubeadmImages(ctx, v, ver, p); err != nil {
+		images.OK, images.Detail = false, "missing: "+err.Error()
+	}
+	return []lab.Check{key, images}
+}
+
+// readKey reads keyScript's output: the file hash, then exactly one pub
+// line, whose expiry is field 7, and the first fpr after it.
+func readKey(out string, p *lab.PackageRecord) error {
+	sum, colons, _ := strings.Cut(out, "\n")
+	if _, err := sha256Of([]byte(sum)); err != nil {
+		return err
+	}
+	var fpr string
+	var expires int64 = -1
+	pubs := 0
+	for l := range strings.Lines(colons) {
+		f := strings.Split(l, ":")
+		switch {
+		case f[0] == "pub" && len(f) > 6:
+			pubs++
+			if n, err := strconv.ParseInt(f[6], 10, 64); err == nil {
+				expires = n
+			}
+		case f[0] == "fpr" && len(f) > 9 && pubs == 1 && fpr == "":
+			fpr = f[9]
+		}
+	}
+	if pubs != 1 || fpr == "" || expires < 0 {
+		return fmt.Errorf("key has %d pub lines, fingerprint %q and expiry %d", pubs, fpr, expires)
+	}
+	p.KeyBytesSHA256, p.KeyFingerprint, p.KeyExpiry = sum, fpr, time.Unix(expires, 0).UTC()
+	return nil
+}
+
+// criImage is an image as crictl images -o json lists it. ID is the
+// config digest.
+type criImage struct {
+	ID                    string
+	RepoTags, RepoDigests []string
+}
+
+func (e Env) kubeadmImages(ctx context.Context, v lab.VM, ver lab.Versions, p *lab.PackageRecord) error {
+	out, err := e.onVM(ctx, v, "kubeadm", "config", "images", "list", "--kubernetes-version", ver.Kubernetes)
+	if err != nil {
+		return err
+	}
+	js, err := e.onVM(ctx, v, "sudo", "-n", "crictl", "images", "-o", "json")
+	if err != nil {
+		return err
+	}
+	var have struct{ Images []criImage }
+	if err := json.Unmarshal(js, &have); err != nil {
+		return fmt.Errorf("%s: crictl images: %w", v.Name, err)
+	}
+	var lacking []string
+	for ref := range strings.Lines(string(out)) {
+		ref = strings.TrimSpace(ref)
+		i := slices.IndexFunc(have.Images, func(m criImage) bool { return slices.Contains(m.RepoTags, ref) })
+		if i >= 0 {
+			name, _, _ := strings.Cut(ref[strings.LastIndexByte(ref, '/')+1:], ":")
+			m := have.Images[i]
+			p.KubeadmImages = append(p.KubeadmImages, lab.ImageRef{Name: name, Ref: ref, Kind: "registry", ConfigDigest: m.ID, RepoDigests: m.RepoDigests, Target: v.Role})
+		} else if ref != "" && (v.Role == lab.RoleControlPlane || strings.Contains(ref, "/kube-proxy:") || strings.Contains(ref, "/pause:")) {
+			lacking = append(lacking, ref)
+		}
+	}
+	if len(lacking) > 0 {
+		return fmt.Errorf("%s has no image %s", v.Name, strings.Join(lacking, ", "))
+	}
+	return nil
 }

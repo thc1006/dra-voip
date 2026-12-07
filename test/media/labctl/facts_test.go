@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -166,6 +167,98 @@ func TestProvenanceMissingLayer(t *testing.T) {
 		_, cs := PackageFacts(t.Context(), h.env(), v, lab.DefaultVersions())
 		if f := failed(cs); len(f) != 1 || !strings.Contains(f[0], "missing") || cs[i].OK {
 			t.Errorf("%s fails: failed %q", key, f)
+		}
+	}
+}
+
+const (
+	keyCmd    = "sh -c " + keyScript + " sh /etc/apt/keyrings/kubernetes.asc"
+	imagesCmd = "kubeadm config images list --kubernetes-version v1.37.3"
+	crictlCmd = "sudo -n crictl images -o json"
+	keySum    = "8888888888888888888888888888888888888888888888888888888888888888"
+)
+
+// keyColons is gpg --show-keys --with-colons output of the pinned key
+// expiring at expires (epoch seconds).
+func keyColons(fpr string, expires int64) string {
+	return fmt.Sprintf("pub:-:2048:1:234654DA9A296436:1661477624:%d::-:::scESC::::::23::0:\nfpr:::::::::%s:\nuid:-::::1661477624::A::isv:kubernetes <...>::::::::::0:\n", expires, fpr)
+}
+
+// labNodeImages makes node vm answer the key and image reads; a worker
+// has only kube-proxy and pause.
+func (h *vmHost) labNodeImages(vm string) {
+	h.run[vm+" "+keyCmd] = keySum + "\n" + keyColons(lab.DefaultVersions().K8sKeyFingerprint, 1798507224)
+	h.run[vm+" "+imagesCmd] = "registry.k8s.io/kube-apiserver:v1.37.3\nregistry.k8s.io/kube-proxy:v1.37.3\nregistry.k8s.io/pause:3.10.1\n"
+	img := func(ref, d string) string {
+		repo, _, _ := strings.Cut(ref, ":")
+		return fmt.Sprintf(`{"id":"sha256:%s","repoTags":[%q],"repoDigests":["%s@sha256:%s"],"size":"1"}`, strings.Repeat(d, 64), ref, repo, strings.Repeat(d+"0", 32))
+	}
+	list := []string{img("registry.k8s.io/kube-proxy:v1.37.3", "b"), img("registry.k8s.io/pause:3.10.1", "c"), img("docker.io/library/relay:g0", "e")}
+	if vm == "cp" {
+		list = append(list, img("registry.k8s.io/kube-apiserver:v1.37.3", "a"))
+	}
+	h.run[vm+" "+crictlCmd] = `{"images":[` + strings.Join(list, ",") + `]}`
+}
+
+func TestNodeProvenance(t *testing.T) {
+	for _, vm := range []string{"cp", "worker-b"} {
+		h := newVMHost(t)
+		h.labNodeImages(vm)
+		v, _ := h.env().Lab.VM(vm)
+		var p lab.PackageRecord
+		if f := failed(NodeProvenance(t.Context(), h.env(), v, lab.DefaultVersions(), &p)); len(f) != 0 {
+			t.Errorf("%s: failed %q", vm, f)
+		}
+		want := map[string]int{"cp": 3, "worker-b": 2}[vm]
+		if p.KeyFingerprint != lab.DefaultVersions().K8sKeyFingerprint || p.KeyBytesSHA256 != keySum || p.KeyExpiry.Unix() != 1798507224 ||
+			len(p.KubeadmImages) != want || p.KubeadmImages[len(p.KubeadmImages)-1].ConfigDigest != "sha256:"+strings.Repeat("c", 64) {
+			t.Errorf("%s: record %+v", vm, p)
+		}
+	}
+}
+
+func TestKeyRenewalSameFingerprint(t *testing.T) {
+	h := newVMHost(t)
+	h.labNodeImages("cp")
+	h.run["cp "+keyCmd] = strings.Repeat("9", 64) + "\n" + keyColons(lab.DefaultVersions().K8sKeyFingerprint, 1830000000)
+	v, _ := h.env().Lab.VM("cp")
+	var p lab.PackageRecord
+	if f := failed(NodeProvenance(t.Context(), h.env(), v, lab.DefaultVersions(), &p)); len(f) != 0 {
+		t.Errorf("failed %q", f)
+	}
+	if p.KeyBytesSHA256 != strings.Repeat("9", 64) || p.KeyExpiry.Unix() != 1830000000 {
+		t.Errorf("record %+v, want the renewed key", p)
+	}
+}
+
+func TestKeyDifferentFingerprint(t *testing.T) {
+	h := newVMHost(t)
+	h.labNodeImages("cp")
+	h.run["cp "+keyCmd] = keySum + "\n" + keyColons("0000000000000000000000000000000000000000", 1830000000)
+	v, _ := h.env().Lab.VM("cp")
+	var p lab.PackageRecord
+	if f := failed(NodeProvenance(t.Context(), h.env(), v, lab.DefaultVersions(), &p)); len(f) != 1 || !strings.Contains(f[0], "differs") {
+		t.Errorf("failed %q, want the key to differ", f)
+	}
+}
+
+func TestNodeProvenanceMissing(t *testing.T) {
+	for name, mod := range map[string]func(h *vmHost){
+		"key read":   func(h *vmHost) { h.vmFail["cp "+keyCmd] = &lab.ExitError{Code: 255} },
+		"two pub":    func(h *vmHost) { h.run["cp "+keyCmd] += "pub:-:2048:1:X:1:2::-:::scESC::::::23::0:\n" },
+		"image list": func(h *vmHost) { h.vmFail["cp "+imagesCmd] = &lab.ExitError{Code: 1} },
+		"crictl":     func(h *vmHost) { h.vmFail["cp "+crictlCmd] = &lab.ExitError{Code: 1} },
+		"cp lacks an image": func(h *vmHost) {
+			h.run["cp "+crictlCmd] = strings.Replace(h.run["cp "+crictlCmd], "kube-apiserver:", "kube-apiserver-x:", 1)
+		},
+	} {
+		h := newVMHost(t)
+		h.labNodeImages("cp")
+		mod(h)
+		v, _ := h.env().Lab.VM("cp")
+		var p lab.PackageRecord
+		if f := failed(NodeProvenance(t.Context(), h.env(), v, lab.DefaultVersions(), &p)); len(f) != 1 || !strings.Contains(f[0], "missing") {
+			t.Errorf("%s: failed %q, want one missing", name, f)
 		}
 	}
 }

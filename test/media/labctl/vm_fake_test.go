@@ -68,7 +68,7 @@ func (h *vmHost) exec(ctx context.Context, argv []string, stdin []byte) ([]byte,
 	defer h.mu.Unlock()
 	key := vm + " " + strings.Join(remote, " ")
 	h.ssh = append(h.ssh, key)
-	if n := len(remote); n > 3 && remote[0] == "sh" && remote[1] == "-c" && remote[n-2] == "sh" {
+	if n := len(remote); n > 3 && remote[0] == "sh" && strings.HasPrefix(remote[2], "if [ ! -e") && remote[n-2] == "sh" {
 		text, ok := h.vmFiles[vm+" "+remote[n-1]]
 		if !ok {
 			return nil, nil, &lab.ExitError{Code: 3}
@@ -86,13 +86,27 @@ func (h *vmHost) exec(ctx context.Context, argv []string, stdin []byte) ([]byte,
 	return []byte(out), nil, nil
 }
 
-// unquote reverses lab.ShellQuote.
+// unquote reverses lab.ShellQuote: words split at spaces outside single
+// quotes, with \' as a quote.
 func unquote(t *testing.T, s string) []string {
 	var out []string
-	for _, w := range strings.Split(s, "' '") {
-		w = strings.TrimSuffix(strings.TrimPrefix(w, "'"), "'")
-		out = append(out, strings.ReplaceAll(w, `'\''`, "'"))
+	var w strings.Builder
+	quoted := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\'':
+			quoted = !quoted
+		case !quoted && c == '\\' && i+1 < len(s):
+			i++
+			w.WriteByte(s[i])
+		case !quoted && c == ' ':
+			out = append(out, w.String())
+			w.Reset()
+		default:
+			w.WriteByte(c)
+		}
 	}
+	out = append(out, w.String())
 	if q, err := lab.ShellQuote(out); err != nil || q != s {
 		t.Fatalf("cannot unquote %q", s)
 	}
