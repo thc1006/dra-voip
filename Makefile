@@ -26,8 +26,8 @@ GOLANGCI_LINT_FLAGS ?=
 # Build tags whose files must be vetted and linted too. lint runs a second
 # time without g0a and dravoip_faults, for the files that build only without
 # them.
-GO_BUILD_TAGS_NO_G0A := upstream,markerfull,clockprobe
-GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a,dravoip_faults
+GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe
+GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
 .PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe print-build-tags
 
@@ -51,7 +51,7 @@ smoke-g0a:
 # build only off Linux.
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS) $(GOLANGCI_LINT_FLAGS) ./...
-	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_NO_G0A) $(GOLANGCI_LINT_FLAGS) ./...
+	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_BASE) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
 verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen
@@ -100,7 +100,7 @@ verify-hack:
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
 	@echo $(GO_BUILD_TAGS)
-	@echo $(GO_BUILD_TAGS_NO_G0A)
+	@echo $(GO_BUILD_TAGS_BASE)
 
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:
