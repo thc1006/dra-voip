@@ -382,7 +382,7 @@ func TestG0Items(t *testing.T) {
 						base = "g0b-baseline"
 					}
 					r := fixture(t, base)
-					r.Purpose, r.CaseID, r.Variant, r.Environment = it.purpose, it.caseID, v, env
+					r.Purpose, r.CaseID, r.Variant, r.Environment = it.purpose, it.caseID, Variant(v), env
 					switch it.purpose {
 					case "calibration":
 						r.Outcome, r.Calibration = nil, &Calibration{Included: true}
@@ -442,6 +442,7 @@ func TestSmokeItems(t *testing.T) {
 // toSmoke turns the kind fixture into a smoke run.
 func toSmoke(r *Run) {
 	r.Purpose, r.Verdict, r.Smoke = "smoke", nil, []SmokeCheck{{Name: "run", OK: true}}
+	r.Series, r.PlanSHA256, r.Role = 0, "", ""
 }
 
 func TestFormalCaseID(t *testing.T) {
@@ -451,7 +452,7 @@ func TestFormalCaseID(t *testing.T) {
 		{"M09-MVP", func(r *Run) { r.CaseID = "M09-MVP" }, "", ""},
 		{"D11-G1", func(r *Run) { r.CaseID = "D11-G1" }, "", ""},
 		{"NG15", func(r *Run) { r.CaseID = "NG15" }, "", ""},
-		{"variant", func(r *Run) { r.Variant = "port-block" }, "variant", "formal"},
+		{"variant", func(r *Run) { r.Variant = "port-block" }, "", ""},
 		{"smoke without case", func(r *Run) { toSmoke(r); r.CaseID = "" }, "caseID", "match"},
 		{"smoke of no case", func(r *Run) { toSmoke(r); r.CaseID = "anything at all" }, "caseID", "match"},
 		{"smoke", toSmoke, "", ""},
@@ -468,6 +469,28 @@ func TestFormalCaseID(t *testing.T) {
 	if n < 50 {
 		t.Errorf("read %d cases from docs/acceptance.md", n)
 	}
+}
+
+func TestPlanAndSeries(t *testing.T) {
+	plan := SHA256(strings.Repeat("ab", 32))
+	checkChanges(t, "lab-formal", []change{
+		{"no plan", func(r *Run) { r.PlanSHA256 = "" }, "planSHA256", "is required for a formal run"},
+		{"no series", func(r *Run) { r.Series = 0 }, "series", "is 0, want at least 1"},
+		{"series 2", func(r *Run) { r.Series = 2 }, "", ""},
+		{"no role", func(r *Run) { r.Role = "" }, "role", "is required for a formal run"},
+		{"diagnostic", func(r *Run) { r.Role, r.Series, r.Diagnoses = "diagnostic", 2, 1 }, "", ""},
+		{"diagnostic of nothing", func(r *Run) { r.Role, r.Series = "diagnostic", 2 }, "diagnoses", "is 0, want an earlier series, 1 to 1"},
+		{"diagnostic of itself", func(r *Run) { r.Role, r.Series, r.Diagnoses = "diagnostic", 2, 2 }, "diagnoses", "is 2, want an earlier series, 1 to 1"},
+		{"formal that diagnoses", func(r *Run) { r.Series, r.Diagnoses = 2, 1 }, "diagnoses", "is only for a diagnostic series"},
+		{"variant", func(r *Run) { r.Variant = "reply-timeout" }, "", ""},
+		{"variant forged", func(r *Run) { r.Variant = "Reply Timeout\nverdict.value: forged" }, "variant", "match"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"plan", func(r *Run) { r.PlanSHA256 = plan }, "planSHA256", "is only for formal runs"},
+		{"series", func(r *Run) { r.Series = 1 }, "series", "is only for formal runs"},
+		{"role", func(r *Run) { r.Role = "formal" }, "role", "is only for formal runs"},
+		{"diagnoses", func(r *Run) { r.Diagnoses = 1 }, "diagnoses", "is only for formal runs"},
+	})
 }
 
 func TestReruns(t *testing.T) {

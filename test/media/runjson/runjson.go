@@ -47,6 +47,13 @@ const SchemaVersion = 1
 // hex digits. That time is not later than Start.
 type RunID string
 
+// Variant names a variant of a case, such as port-block or 1.5s.
+type Variant string
+
+// Role says whether a series of a formal case is one of its formal rounds
+// or a diagnostic rerun of an earlier one.
+type Role string
+
 // Purpose says why a run was made.
 type Purpose string
 
@@ -595,12 +602,21 @@ type BridgeFlags struct {
 
 // Run is the content of run.json.
 type Run struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	CaseID        string `json:"caseID"`
-	Variant       string `json:"variant,omitempty"`
-	RunID         RunID  `json:"runID"`
+	SchemaVersion int     `json:"schemaVersion"`
+	CaseID        string  `json:"caseID"`
+	Variant       Variant `json:"variant,omitempty"`
+	RunID         RunID   `json:"runID"`
 	// Attempt counts the runs of the case, from 1.
-	Attempt     int         `json:"attempt"`
+	Attempt int `json:"attempt"`
+	// Series numbers the rounds of three attempts of a formal case, from 1;
+	// PlanSHA256 is the SHA-256 of the case's run plan. Role says whether
+	// the series is a formal round or a diagnostic rerun, and Diagnoses is
+	// the earlier series a diagnostic one looks into. All four are set for
+	// formal runs only.
+	Series      int         `json:"series,omitempty"`
+	PlanSHA256  SHA256      `json:"planSHA256,omitempty"`
+	Role        Role        `json:"role,omitempty"`
+	Diagnoses   int         `json:"diagnoses,omitempty"`
 	Purpose     Purpose     `json:"purpose"`
 	Environment Environment `json:"environment"`
 	// Start is when the run began. The run ID is made before that.

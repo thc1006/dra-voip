@@ -30,6 +30,7 @@ import (
 
 var (
 	purposes      = []string{"smoke", "calibration", "baseline", "robustness", "formal"}
+	roles         = []string{"formal", "diagnostic"}
 	environments  = []string{"g0a-podman", "g0a-docker", "g0b", "lab", "kind"}
 	verdictValues = []string{"PASS", "FAIL", "BLOCKED", "INVALID"}
 	causes        = []string{"unknown", "project", "upstream", "environment"}
@@ -67,6 +68,7 @@ var (
 // enums maps each enum type to its values.
 var enums = map[reflect.Type][]string{
 	reflect.TypeFor[Purpose]():       purposes,
+	reflect.TypeFor[Role]():          roles,
 	reflect.TypeFor[Environment]():   environments,
 	reflect.TypeFor[VerdictValue]():  verdictValues,
 	reflect.TypeFor[Cause]():         causes,
@@ -108,6 +110,7 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[ImageID]():        regexp.MustCompile(`^sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[ID]():             regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`),
 	reflect.TypeFor[RelPath]():        regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$`),
+	reflect.TypeFor[Variant]():        regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`),
 	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
 	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
@@ -216,6 +219,31 @@ func (c *checker) identity(r *Run) {
 		}
 	} else if r.Attempt < 1 || r.Attempt > 3 {
 		c.add("attempt", "is %d, want 1 to 3", r.Attempt)
+	}
+	if r.Purpose == "formal" {
+		if r.PlanSHA256 == "" {
+			c.add("planSHA256", "is required for a formal run")
+		}
+		if r.Series < 1 {
+			c.add("series", "is %d, want at least 1", r.Series)
+		}
+		switch {
+		case r.Role == "":
+			c.add("role", "is required for a formal run")
+		case r.Role == "diagnostic" && (r.Diagnoses < 1 || r.Diagnoses >= r.Series):
+			c.add("diagnoses", "is %d, want an earlier series, 1 to %d", r.Diagnoses, r.Series-1)
+		case r.Role != "diagnostic" && r.Diagnoses != 0:
+			c.add("diagnoses", "is only for a diagnostic series")
+		}
+	} else {
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{{"planSHA256", r.PlanSHA256 != ""}, {"series", r.Series != 0}, {"role", r.Role != ""}, {"diagnoses", r.Diagnoses != 0}} {
+			if f.set {
+				c.add(f.name, "is only for formal runs")
+			}
+		}
 	}
 	if r.End.Before(r.Start) {
 		c.add("end", "is before start")
@@ -456,9 +484,6 @@ func (c *checker) item(r *Run) {
 		if !formalCaseID.MatchString(r.CaseID) {
 			c.add("caseID", "%q does not match %s", r.CaseID, formalCaseID)
 		}
-		if r.Purpose == "formal" && r.Variant != "" {
-			c.add("variant", "is set, but formal cases have no variants")
-		}
 		return
 	}
 	var rows []g0Item
@@ -472,7 +497,7 @@ func (c *checker) item(r *Run) {
 		return
 	}
 	i := slices.IndexFunc(rows, func(it g0Item) bool {
-		return slices.Contains(it.variants, r.Variant) || it.variants == nil && r.Variant == ""
+		return slices.Contains(it.variants, string(r.Variant)) || it.variants == nil && r.Variant == ""
 	})
 	if i < 0 {
 		var all []string
