@@ -405,14 +405,6 @@ jobs:
         timeout-minutes: 5
         run: hack/fetch-helm.sh
       - run: make test
-      # Linux-only code is in _linux.go files and every package keeps a file
-      # without a build constraint, so the module also vets for macOS. ./...
-      # skips a package whose files all need Linux, so the two package lists
-      # must match too.
-      - name: Vet for macOS
-        run: |
-          GOOS=darwin go vet ./...
-          diff <(go list ./...) <(GOOS=darwin go list ./...)
 
   workflow-lint:
     needs: changes

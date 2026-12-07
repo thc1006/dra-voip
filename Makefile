@@ -63,11 +63,13 @@ verify-gofmt:
 	@out=$$(hack/ls-files.sh '*.go' | xargs -0 -r $(GOFMT) -l); \
 	if [[ -n $$out ]]; then echo "needs gofmt -w:" >&2; echo "$$out" >&2; exit 1; fi
 
-# GOOS=darwin vets the files that build only off Linux.
+# GOOS=darwin vets the files that build only off Linux. ./... leaves out a
+# package whose files all need Linux, so the two package lists must match.
 verify-govet:
 	$(GO) vet ./...
 	$(GO) vet -tags $(GO_BUILD_TAGS) ./...
 	GOOS=darwin $(GO) vet ./...
+	diff <($(GO) list ./...) <(GOOS=darwin $(GO) list ./...)
 
 verify-gomod:
 	$(GO) mod tidy -diff
