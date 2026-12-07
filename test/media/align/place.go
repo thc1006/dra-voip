@@ -53,6 +53,9 @@ type Placed struct {
 // peak and it lies between the frames placed exactly before and after the
 // packet. The check takes the exact frames as they are; frames out of
 // order, correlated ones included, are unplaced after it.
+//
+// Any other frame is bracketed between the nearest frames placed before
+// and after it, or left unplaced without one on each side.
 func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play playfile.Spec, m2 Method2) []Placed {
 	var located []MarkerHit
 	for _, m := range markers {
@@ -118,6 +121,16 @@ func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit, play pl
 		}
 	}
 	untangle(out)
+	sk := placed(out)
+	for k := range out {
+		c := out[k].Content
+		i, _ := slices.BinarySearchFunc(sk, c, func(p Placed, c int64) int { return cmp.Compare(p.Content, c) })
+		if out[k].Pos >= 0 || i == 0 || i == len(sk) || sk[i].Content == c {
+			continue
+		}
+		est, lo, hi := bracket(sk[i-1], sk[i], c)
+		out[k].Method, out[k].Pos, out[k].Lo, out[k].Hi = Bracketed, est, lo, hi
+	}
 	return out
 }
 
@@ -209,4 +222,13 @@ func between(sk []Placed, c, n int64, cands []int64) []int64 {
 		}
 	}
 	return out
+}
+
+// bracket returns where a frame at content c, after prev's, lies between
+// the placed frames prev and next: estimated from prev by content
+// distance, clamped to next, so within the closed interval of their
+// positions, which bounds the error. It relies only on playout being
+// monotonic.
+func bracket(prev, next Placed, c int64) (est, lo, hi int64) {
+	return min(prev.Pos+c-prev.Content, next.Pos), prev.Pos, next.Pos
 }
