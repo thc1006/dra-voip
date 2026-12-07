@@ -31,7 +31,10 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 name=dravoip-g1-t
 export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
-export FAKE_KIND=v0.33.0
+export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
+export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json
+jq -n '{image: "localhost/dra-voip/kind-node:v1.37.3", imageID: "id-1", digest: "sha256:built",
+  archivePath: "/a/kind-node-v1.37.3.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
@@ -75,7 +78,8 @@ case "$1 $2" in
       mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
     ;;
   'version --format') echo 5.4.2 ;;
-  'inspect --format') echo "image-of-$4" ;;
+  'inspect --format') echo "$FAKE_NODE_IMAGE_ID" ;;
+  'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
   'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
   'exec '*)
     [[ $FAKE_FAIL != record ]] || exit 1
@@ -167,7 +171,13 @@ check "create records the versions" json '[.kind, .podman, .image, .server.gitVe
 check "create records the default NodePort range" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "30000-32767 default"
 check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
-  "$name-control-plane image-of-$name-control-plane v1.37.3 on $name-control-plane, $name-worker image-of-$name-worker v1.37.3 on $name-worker, $name-worker2 image-of-$name-worker2 v1.37.3 on $name-worker2"
+  "$name-control-plane id-1 v1.37.3 on $name-control-plane, $name-worker id-1 v1.37.3 on $name-worker, $name-worker2 id-1 v1.37.3 on $name-worker2"
+check "create records the node image it used" json \
+  '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
+  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built /a/kind-node-v1.37.3.tar a256 sha256:used"
+configs=$(cd "$root" && sha256sum hack/kind/cluster.yaml hack/kind/pod-security.yaml | awk '{print $1}' | tr '\n' ' ')
+check "create records its config files" json \
+  '[.configs["hack/kind/cluster.yaml"], .configs["hack/kind/pod-security.yaml"]] | join(" ") + " "' "$configs"
 ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv4/ip_local_reserved_ports)"
 ports+=" $(</proc/sys/net/ipv4/ip_unprivileged_port_start)"
 check "create records the nodes' kubelets and ports" json \
@@ -222,6 +232,19 @@ check "create over an existing cluster fails" test "$rc" -ne 0
 check "create over an existing cluster says so" has "$name exists; not creating it"
 check "create over an existing cluster deletes nothing" calls kind '^delete' 0
 check "create over an existing cluster leaves it" test -e "$tmp/state/containers"
+fresh
+KIND_NODE_IMAGE_RECORD='' run create "$name" "$tmp/out"
+check "create without a node image record fails" has "needs KIND_NODE_IMAGE_RECORD"
+check "create without a node image record creates nothing" calls kind '^create' 0
+fresh
+FAKE_IMAGE_ID=id-2 run create "$name" "$tmp/out"
+check "another image under the tag fails" has "is id-2, not id-1 of $KIND_NODE_IMAGE_RECORD"
+check "another image under the tag creates nothing" calls kind '^create' 0
+fresh
+FAKE_NODE_IMAGE_ID=id-2 run create "$name" "$tmp/out"
+check "a node on another image fails create" test "$rc" -ne 0
+check "a node on another image is reported" has "runs image id-2, not id-1"
+check "a node on another image deletes the cluster" calls kind "^delete cluster --name $name " 1
 fresh
 FAKE_KIND=v0.32.0 run create "$name" "$tmp/out"
 check "other kind fails" test "$rc" -ne 0
