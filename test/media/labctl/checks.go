@@ -24,9 +24,12 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"os/user"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
@@ -61,7 +64,7 @@ func Checks(ctx context.Context, e Env, rec *lab.BuildRecord) error {
 		rec.VMs = append(rec.VMs, r)
 	}
 	for _, check := range []func(context.Context, Env, *lab.BuildRecord) []lab.Check{
-		checkClocksource, checkBoot, checkRuntime, checkAddresses, checkBridge, checkTimesync, checkKey,
+		checkClocksource, checkBoot, checkRuntime, checkAddresses, checkBridge, checkTimesync, checkKey, checkKubelet, checkFiles, checkForwarding,
 	} {
 		add(check(ctx, e, rec)...)
 	}
@@ -341,4 +344,133 @@ func checkBridge(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
 	}
 	_, why := rec.HostStates[len(rec.HostStates)-1].Bridge.LabOK([]string{lab.MgmtBridge, lab.MediaBridge})
 	return []lab.Check{result("bridge/"+lab.HostRole, joinWhy(why))}
+}
+
+// checkKubelet reads from the API server the configuration each node's
+// kubelet runs with, which must log at verbosity 4 with the systemd cgroup
+// driver, and wants no -v flag on its command line: a flag overrides the
+// file, and the file's hash would not show it. A refusal, an unreachable
+// kubelet and wrong values are told apart.
+func checkKubelet(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
+	cp, err := e.Lab.VM("cp")
+	if err != nil {
+		return []lab.Check{result("kubelet/cp", err)}
+	}
+	var cs []lab.Check
+	for _, v := range e.Lab.VMs {
+		if v.Role == lab.RoleUA {
+			continue
+		}
+		var why []string
+		out, err := e.onVM(ctx, cp, "sudo", "-n", "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "--raw", "/api/v1/nodes/"+v.Name+"/proxy/configz")
+		var z struct {
+			Kubeletconfig struct {
+				CgroupDriver string
+				Logging      struct{ Verbosity *int }
+			}
+		}
+		switch {
+		case err != nil && strings.Contains(err.Error(), "(Forbidden)"):
+			why = append(why, "forbidden: "+err.Error())
+		case err != nil:
+			why = append(why, "unreachable: "+err.Error())
+		case json.Unmarshal(out, &z) != nil:
+			why = append(why, fmt.Sprintf("unreadable: configz %q", out))
+		case z.Kubeletconfig.Logging.Verbosity == nil || *z.Kubeletconfig.Logging.Verbosity != 4 || z.Kubeletconfig.CgroupDriver != "systemd":
+			why = append(why, fmt.Sprintf("differs: configz %s, want verbosity 4 and cgroupDriver systemd", out))
+		}
+		pid, err := e.onVM(ctx, v, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
+		if err == nil {
+			out, err = e.onVM(ctx, v, "cat", "/proc/"+strings.TrimSpace(string(pid))+"/cmdline")
+		}
+		if err != nil {
+			why = append(why, err.Error())
+		}
+		for a := range strings.SplitSeq(string(out), "\x00") {
+			if a == "--v" || strings.HasPrefix(a, "--v=") || strings.HasPrefix(a, "-v") {
+				why = append(why, fmt.Sprintf("kubelet runs with %q", a))
+			}
+		}
+		cs = append(cs, result("kubelet/"+v.Name, joinWhy(why)))
+	}
+	return cs
+}
+
+// Tests replace these: qemuUID is the user QEMU runs as, and openFile
+// opens a file as the operator.
+var (
+	qemuUID = func() (uint32, error) {
+		u, err := user.Lookup("libvirt-qemu")
+		if err != nil {
+			return 0, err
+		}
+		id, err := strconv.ParseUint(u.Uid, 10, 32)
+		return uint32(id), err
+	}
+	openFile = func(p string) error {
+		f, err := os.Open(p)
+		if err == nil {
+			_ = f.Close() // read-only
+		}
+		return err
+	}
+)
+
+// checkFiles wants each VM's disk and seed, which hold keys and tokens,
+// at mode 0600, owned by root or QEMU, and closed to the operator, who
+// stands for any local account that is not QEMU. It records each file's
+// owner.
+func checkFiles(_ context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
+	quid, qerr := qemuUID()
+	var cs []lab.Check
+	for i, r := range rec.VMs {
+		var why []string
+		if qerr != nil {
+			why = append(why, "QEMU user: "+qerr.Error())
+		}
+		for _, p := range []string{lab.DiskPath(r.Name), lab.SeedPath(r.Name)} {
+			fi, err := lstat(p)
+			if err != nil {
+				why = append(why, err.Error())
+				continue
+			}
+			st, _ := fi.Sys().(*syscall.Stat_t)
+			if st == nil {
+				why = append(why, p+": no owner")
+				continue
+			}
+			rec.VMs[i].Secrets = append(rec.VMs[i].Secrets, lab.SecretFile{Name: path.Base(p), Mode: uint32(fi.Mode()), UID: st.Uid, GID: st.Gid, When: "checks"})
+			if fi.Mode() != 0o600 {
+				why = append(why, fmt.Sprintf("%s has mode %v, want 0600", p, fi.Mode()))
+			}
+			if st.Uid != 0 && (qerr != nil || st.Uid != quid) {
+				why = append(why, fmt.Sprintf("%s is owned by uid %d, not root or QEMU", p, st.Uid))
+			}
+			if err := openFile(p); !errors.Is(err, fs.ErrPermission) {
+				why = append(why, fmt.Sprintf("%s: the operator's open gave %v, want permission denied", p, err))
+			}
+		}
+		cs = append(cs, result("files/"+r.Name, joinWhy(why)))
+	}
+	return cs
+}
+
+// checkForwarding wants net.ipv4.ip_forward on the host still 1 and equal
+// to the first read of the build, and records the read.
+func checkForwarding(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
+	b, err := fs.ReadFile(hostRoot, "proc/sys/net/ipv4/ip_forward")
+	v, perr := strconv.Atoi(strings.TrimSpace(string(b)))
+	switch {
+	case err != nil:
+	case perr != nil:
+		err = fmt.Errorf("ip_forward reads %q", b)
+	case len(rec.Forwarding) == 0:
+		err = errors.New("missing: no ip_forward read before the build")
+	case v != 1 || v != rec.Forwarding[0].Value:
+		err = fmt.Errorf("ip_forward is %d, was %d at %s; want 1", v, rec.Forwarding[0].Value, rec.Forwarding[0].Phase)
+	}
+	if perr == nil {
+		rec.Forwarding = append(rec.Forwarding, lab.ForwardRead{Phase: "after:checks", Value: v})
+	}
+	return []lab.Check{result("forwarding/"+lab.HostRole, err)}
 }

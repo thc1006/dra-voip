@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -85,16 +86,36 @@ func (h *vmHost) builtLab() *lab.BuildRecord {
 		h.run[v.Name+" lsmod"] = "Module Size Used by\nvxlan 1 0\nbr_netfilter 1 0\noverlay 1 0\n"
 		h.run[v.Name+" sudo -n crictl info"] = criInfo
 		h.run[v.Name+" sudo -n containerd config dump"] = containerdConfig
+		h.run["cp "+configzCmd(v.Name)] = `{"kubeletconfig":{"cgroupDriver":"systemd","logging":{"format":"text","verbosity":4}}}`
+		h.run[v.Name+" systemctl show -p MainPID --value kubelet"] = "4242\n"
+		h.run[v.Name+" cat /proc/4242/cmdline"] = "/usr/bin/kubelet\x00--config=/var/lib/kubelet/config.yaml\x00--volume-plugin-dir=/x\x00"
 	}
-	rec := &lab.BuildRecord{HostStates: []lab.HostState{{Phase: "before:checks", Bridge: bridgenf.State{
+	h.labFiles()
+	old := qemuUID
+	qemuUID = func() (uint32, error) { return 64055, nil }
+	openable = map[string]bool{}
+	oldOpen := openFile
+	openFile = func(p string) error {
+		if openable[p] {
+			return nil
+		}
+		return fs.ErrPermission
+	}
+	h.t.Cleanup(func() { qemuUID, openFile = old, oldOpen })
+	rec := &lab.BuildRecord{Forwarding: []lab.ForwardRead{{Phase: "before:prereq", Value: 1}}, HostStates: []lab.HostState{{Phase: "before:checks", Bridge: bridgenf.State{
 		Bridges: map[string]bridgenf.Flags{lab.MgmtBridge: {}, lab.MediaBridge: {}}}}}, Versions: lab.DefaultVersions(), Boot: testBoot, KernelSHA256: kernelSum, InitrdSHA256: initrdSum,
 		Grub: lab.GrubEntry{Kernel: "/boot/vmlinuz-" + bootVersion, Initrd: "/boot/initrd.img-" + bootVersion, Cmdline: testCmdline + " "}}
 	return rec
 }
 
+func configzCmd(node string) string {
+	return "sudo -n kubectl --kubeconfig /etc/kubernetes/admin.conf get --raw /api/v1/nodes/" + node + "/proxy/configz"
+}
+
+// setHostRoot gives the host clocksource and ip_forward.
 func setHostRoot(t *testing.T, clocksource string) {
 	old := hostRoot
-	hostRoot = fstest.MapFS{clocksourcePath[1:]: {Data: []byte(clocksource)}}
+	hostRoot = fstest.MapFS{clocksourcePath[1:]: {Data: []byte(clocksource)}, "proc/sys/net/ipv4/ip_forward": {Data: []byte("1\n")}}
 	t.Cleanup(func() { hostRoot = old })
 }
 
@@ -164,6 +185,23 @@ func TestChecksFail(t *testing.T) {
 			h.run["cp ip -j addr show mgmt0"] = strings.Replace(h.run["cp ip -j addr show mgmt0"], `{"family":"inet6"`, `{"family":"inet","local":"10.78.0.99","prefixlen":24},{"family":"inet6"`, 1)
 		}},
 		{"blackhole", "addresses/ua-1", func(h *vmHost) { h.run["ua-1 ip -j route show type blackhole"] = "[]" }},
+		{"kubelet forbidden", "kubelet/worker-a", func(h *vmHost) {
+			h.vmFail["cp "+configzCmd("worker-a")] = &lab.ExitError{Code: 1, Stderr: "Error from server (Forbidden): nodes \"worker-a\" is forbidden"}
+		}},
+		{"kubelet verbosity", "kubelet/cp", func(h *vmHost) {
+			h.run["cp "+configzCmd("cp")] = strings.Replace(h.run["cp "+configzCmd("cp")], `"verbosity":4`, `"verbosity":2`, 1)
+		}},
+		{"kubelet cgroupfs", "kubelet/worker-b", func(h *vmHost) {
+			h.run["cp "+configzCmd("worker-b")] = strings.Replace(h.run["cp "+configzCmd("worker-b")], "systemd", "cgroupfs", 1)
+		}},
+		{"kubelet --v flag", "kubelet/cp", func(h *vmHost) { h.run["cp cat /proc/4242/cmdline"] += "--v=2\x00" }},
+		{"kubelet -v flag", "kubelet/worker-a", func(h *vmHost) { h.run["worker-a cat /proc/4242/cmdline"] += "-v\x002\x00" }},
+		{"disk mode", "files/worker-b", func(h *vmHost) { h.files[lab.DiskPath("worker-b")] = fakeFile{mode: 0o640, uid: 64055} }},
+		{"seed owner", "files/ua-1", func(h *vmHost) { h.files[lab.SeedPath("ua-1")] = fakeFile{mode: 0o600, uid: 1000} }},
+		{"operator reads", "files/cp", func(h *vmHost) { openable[lab.DiskPath("cp")] = true }},
+		{"ip_forward", "forwarding/lab-host", func(h *vmHost) {
+			hostRoot.(fstest.MapFS)["proc/sys/net/ipv4/ip_forward"] = &fstest.MapFile{Data: []byte("0\n")}
+		}},
 		{"deb layer", "packages/deb/worker-a", func(h *vmHost) { h.vmFail["worker-a apt-cache show kubectl=1.37.3-1.1"] = &lab.ExitError{Code: 100} }},
 	} {
 		h := newVMHost(t)
@@ -175,6 +213,9 @@ func TestChecksFail(t *testing.T) {
 		}
 	}
 }
+
+// openable are the files the fake operator can open.
+var openable map[string]bool
 
 func TestChecksBridge(t *testing.T) {
 	for name, hs := range map[string][]lab.HostState{
