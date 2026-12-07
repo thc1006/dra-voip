@@ -1,0 +1,149 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package align
+
+import (
+	"cmp"
+	"slices"
+)
+
+// frameSamples is a pjmedia frame, 10 ms; a packet carries two.
+const frameSamples = 80
+
+// Placed is one frame of a received packet in the recording.
+type Placed struct {
+	// Pkt indexes the stream's packets; Frame is 0 or 1, the packet's
+	// first or second 80 samples.
+	Pkt, Frame int
+	// Content is the play file position of the frame's first sample.
+	Content int64
+	Method  Method
+	// Pos is the recording position of the frame's first sample, -1 if
+	// unplaced. Lo and Hi bound it; they equal Pos unless it is bracketed.
+	Pos, Lo, Hi int64
+}
+
+// Place places each frame of recv's 160-sample packets in wav by exact
+// match: the packet where wav holds its 160 samples in one place,
+// otherwise each frame where wav holds its 80. The search runs from the
+// located marker before the packet to the one after, or to an end of wav.
+// A packet or frame found in more than one place keeps only the places
+// between the packets placed whole before and after it, and is placed if
+// one remains.
+func Place(wav []int16, recv Stream, cm ContentMap, markers []MarkerHit) []Placed {
+	var located []MarkerHit
+	for _, m := range markers {
+		if m.Pos >= 0 {
+			located = append(located, m)
+		}
+	}
+	var out []Placed
+	var whole [][]int64
+	for i, p := range recv.Pkts {
+		if len(p.Samples) != 2*frameSamples {
+			continue
+		}
+		c := cm.Content(p.TS)
+		lo, hi := searchRange(located, c, int64(len(wav)))
+		whole = append(whole, find(wav, p.Samples, lo, hi))
+		for f := range 2 {
+			out = append(out, Placed{Pkt: i, Frame: f, Content: c + int64(f*frameSamples), Pos: -1})
+		}
+	}
+	set := func(k int, pos int64) {
+		out[k].Method, out[k].Pos, out[k].Lo, out[k].Hi = Exact, pos, pos, pos
+	}
+	for k, w := range whole {
+		if len(w) == 1 {
+			set(2*k, w[0])
+			set(2*k+1, w[0]+frameSamples)
+		}
+	}
+	skeleton := placed(out)
+	for k, w := range whole {
+		if len(w) < 2 {
+			continue
+		}
+		if in := between(skeleton, out[2*k].Content, 2*frameSamples, w); len(in) == 1 {
+			set(2*k, in[0])
+			set(2*k+1, in[0]+frameSamples)
+		}
+	}
+	skeleton = placed(out)
+	for k := range out {
+		if out[k].Pos >= 0 {
+			continue
+		}
+		p := recv.Pkts[out[k].Pkt]
+		x := p.Samples[out[k].Frame*frameSamples : (out[k].Frame+1)*frameSamples]
+		lo, hi := searchRange(located, cm.Content(p.TS), int64(len(wav)))
+		if in := between(skeleton, out[k].Content, frameSamples, find(wav, x, lo, hi)); len(in) == 1 {
+			set(k, in[0])
+		}
+	}
+	return out
+}
+
+// searchRange returns the first and last start positions to search for a
+// packet at content c: the located markers at or before c and after it.
+func searchRange(located []MarkerHit, c, n int64) (lo, hi int64) {
+	lo, hi = 0, n-1
+	for _, m := range located {
+		if m.Content <= c {
+			lo = m.Pos
+		} else {
+			hi = m.Pos
+			break
+		}
+	}
+	return lo, hi
+}
+
+// placed returns the placed frames in content order.
+func placed(ps []Placed) []Placed {
+	var out []Placed
+	for _, p := range ps {
+		if p.Pos >= 0 {
+			out = append(out, p)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Placed) int { return cmp.Compare(a.Content, b.Content) })
+	return out
+}
+
+// between returns the positions of cands at which n samples from content
+// c fit after the frame of sk before c and before the one after.
+func between(sk []Placed, c, n int64, cands []int64) []int64 {
+	lo, hi := int64(-1<<62), int64(1<<62)
+	i, _ := slices.BinarySearchFunc(sk, c, func(p Placed, c int64) int { return cmp.Compare(p.Content, c) })
+	if i > 0 {
+		lo = sk[i-1].Pos + frameSamples
+	}
+	for j := i; j < len(sk); j++ {
+		if sk[j].Content >= c+n {
+			hi = sk[j].Pos
+			break
+		}
+	}
+	var out []int64
+	for _, p := range cands {
+		if p >= lo && p+n <= hi {
+			out = append(out, p)
+		}
+	}
+	return out
+}
