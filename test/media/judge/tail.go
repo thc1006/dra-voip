@@ -113,3 +113,43 @@ func NegativeStart(r anchors.Result, p LastPacket, eMax, dDir, frameCount, brack
 	}
 	return Tail{Frame: MeasuredTail(p, eMax, dDir, m, c)}
 }
+
+// Delay bounds a measured jitter buffer delay, in frames, against the
+// derived one: the jitter buffer's most, WSOLA's delay and a frame.
+type Delay struct {
+	Least, Most int64
+	// Exceeds is set when even Least is over the derived delay: the
+	// derivation, or its assumption on the receiving host, does not hold.
+	Exceeds bool
+	// Maybe is set when Most is over it. It is only recorded.
+	Maybe bool
+}
+
+// CheckDelay bounds the delay of p, a placed packet, by the anchors around
+// its arrival. Least is p's earlier frame less the first anchor written
+// after the arrival, plus 160, and less that anchor's lag in callbacks: the
+// anchor holds no fewer frames than the recorder had taken in, and the lag
+// takes out callbacks run late to catch up. Most is p's later frame less
+// the frames at the last anchor read before the arrival, which holds no
+// more. With no anchor after the arrival, Least is taken against the
+// frame count and never exceeds. Callers check r.Void first.
+func CheckDelay(r anchors.Result, p LastPacket, frameCount int64, m Media, c Clocks) Delay {
+	lo, hi := anchors.EventBounds(r, p.Arrival, p.Arrival, c.epsilon(), frameCount)
+	var lag int64
+	if hi.Anchor != nil {
+		lag = anchors.Lag(r, *hi.Anchor)
+	}
+	derived := framesUp(int64(m.JBMaxMs+m.WSOLADelayMs+m.FrameMs) * msNs)
+	d := Delay{Least: p.Lo - hi.Frames - lag*callbackFrames, Most: p.Hi - lo.Frames}
+	d.Exceeds, d.Maybe = d.Least > derived, d.Most > derived
+	return d
+}
+
+// Void returns why the timing of a direction is void: its tail is derived
+// while a measured delay in the same environment exceeded the derived one.
+func (t Tail) Void(exceeded bool) []string {
+	if t.Derived && exceeded {
+		return []string{DerivationTailBoundExceeded.Reason("a measured jitter buffer delay in this environment exceeded the derived bound")}
+	}
+	return nil
+}
