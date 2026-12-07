@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,5 +102,58 @@ func TestUpNetworksForwarding(t *testing.T) {
 	forUp(t, upPhase{"networks", networks})
 	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil || !strings.Contains(err.Error(), "ip_forward is 0 after net-start") {
 		t.Errorf("up: %v", err)
+	}
+}
+
+func TestUpTable(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	tl := newTools(h)
+	e.Exec = tl.exec
+	intent := false
+	h.before[sudoKey("nft", "-f", "-")] = func() {
+		b, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "resources.json"))
+		intent = err == nil && strings.Contains(string(b), `"name": "bridge dravoip_lab",`+"\n      \"step\": \"intent\"")
+	}
+	forUp(t, upPhase{"table", table})
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err != nil {
+		t.Fatal(err)
+	}
+	want := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1"})
+	saved, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "table.nft"))
+	if err != nil || string(saved) != want || tl.stdin != want || !intent {
+		t.Errorf("table.nft %q, stdin %q, intent first %t: %v", saved, tl.stdin, intent, err)
+	}
+	for _, c := range h.calls {
+		if slices.Contains(c, "nft") && slices.Contains(c, "-f") && !slices.Equal(c, []string{"sudo", "-n", "--", "nft", "-f", "-"}) {
+			t.Errorf("nft -f with a path: %q", c)
+		}
+	}
+	r, ok := recordOf(load(t, e.StateDir).Current, KindTable, tableName)
+	if !ok || r.Step != StepCreated || r.Detail["sha256"] != sha256Hex(labListing) {
+		t.Errorf("table recorded %+v", r)
+	}
+	f, err := Discover(context.Background(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := Classify(context.Background(), e, f, load(t, e.StateDir)); err != nil || len(v.Owned) != 1 || len(v.Foreign) != 0 {
+		t.Errorf("classify %+v %v", v, err)
+	}
+}
+
+func TestUpTableListedOtherwise(t *testing.T) {
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	e.Exec = newTools(h).exec
+	h.out[sudoKey("nft", "-s", "list", "table", "bridge", "dravoip_lab")] = "table bridge dravoip_lab {\n}\n"
+	forUp(t, upPhase{"table", table})
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil || !strings.Contains(err.Error(), "lists as no lab table") {
+		t.Errorf("up: %v", err)
+	}
+	if r, _ := recordOf(load(t, e.StateDir).Pending, KindTable, tableName); r.Step != StepIntent {
+		t.Errorf("table recorded %+v", r)
 	}
 }

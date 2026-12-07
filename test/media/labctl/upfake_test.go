@@ -129,6 +129,8 @@ type tools struct {
 	mode map[string]fs.FileMode
 	// nfCall is nf_call_iptables of a bridge.
 	nfCall map[string]int
+	// stdin is what nft -f - read.
+	stdin string
 }
 
 func newTools(h *fakeHost) *tools { return &tools{h: h, sums: map[string]string{}} }
@@ -136,7 +138,7 @@ func newTools(h *fakeHost) *tools { return &tools{h: h, sums: map[string]string{
 // handles reports whether argv is a tool of t rather than of h.
 func handles(argv []string) bool {
 	if k := strings.Join(argv, " "); strings.HasPrefix(k, virshKey("net-define ")) || strings.HasPrefix(k, virshKey("net-start ")) ||
-		strings.HasPrefix(k, "ip -d -j link show ") {
+		strings.HasPrefix(k, "ip -d -j link show ") || k == sudoKey("nft", "-f", "-") {
 		return true
 	}
 	if len(argv) > 3 && argv[0] == "sudo" {
@@ -212,6 +214,8 @@ func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, 
 	}
 	a := argv[3:]
 	switch {
+	case a[0] == "nft":
+		t.stdin, h.labTable = string(stdin), labListing
 	case a[0] == "install" && a[1] == "-d":
 		h.files[a[4]] = fakeFile{mode: fs.ModeDir | 0o711}
 	case a[0] == "install":

@@ -116,3 +116,35 @@ func networks(ctx context.Context, u *upRun) error {
 	}
 	return nil
 }
+
+// table loads the lab's bridge table from stdin, never from a file path
+// root would read, and records the listing as loaded so that down can
+// tell it is still this table. G0b has no UA taps: no anti-spoofing.
+func table(ctx context.Context, u *upRun) error {
+	cfg := lab.TableConfig{ProbeTap: lab.MediaTap("ua-1")}
+	text := lab.LabTable(cfg)
+	if err := os.WriteFile(filepath.Join(u.a.dir(), "table.nft"), []byte(text), 0o600); err != nil {
+		return err
+	}
+	if err := lab.LintTable(text, cfg.Taps()); err != nil {
+		return err
+	}
+	if err := u.a.Intent(Resource{Kind: KindTable, Name: tableName}); err != nil {
+		return err
+	}
+	c, err := lab.Sudo(lab.SudoCall{Argv: []string{"nft", "-f", "-"}, Stdin: []byte(text)}, u.e.StateDir)
+	if err != nil {
+		return err
+	}
+	if _, _, err := u.e.Exec(ctx, c.Argv, c.Stdin); err != nil {
+		return fmt.Errorf("sudo nft -f -: %w", err)
+	}
+	listing, err := u.e.sudo(ctx, "nft", "-s", "list", "table", "bridge", "dravoip_lab")
+	if err != nil {
+		return err
+	}
+	if err := checkTableListing(string(listing), labTaps(u.e.Lab)); err != nil {
+		return fmt.Errorf("the loaded lab table lists as no lab table: %w", err)
+	}
+	return u.a.Created(Resource{Kind: KindTable, Name: tableName, Detail: map[string]string{"sha256": hexSHA256(listing)}})
+}
