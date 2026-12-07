@@ -182,7 +182,7 @@ func TestCollectRuntime(t *testing.T) {
 	runCmd = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		ran = append(ran, append([]string{name}, args...))
 		if name == "containerd" {
-			return []byte("enable_cdi = true\ncdi_spec_dirs = ['" + etc + "', '" + run + "', '/nonexistent', '/var/run/cdi']\n"), nil
+			return []byte("enable_cdi = true\ncdi_spec_dirs = ['" + etc + "', '" + run + "', '" + filepath.Join(run, "none") + "']\n"), nil
 		}
 		return []byte(`"Effective KubeletConfiguration" config=<` + "\n  verbosity: 4\n >\n"), nil
 	}
@@ -212,5 +212,18 @@ func TestCollectRuntime(t *testing.T) {
 		if f.Errs[item] == "" {
 			t.Errorf("%s: no error in %v", item, f.Errs)
 		}
+	}
+}
+
+func TestOurSpecsSkipsOurDirectory(t *testing.T) {
+	ours, other := t.TempDir(), t.TempDir()
+	for _, d := range []string{ours, other} {
+		if err := os.WriteFile(filepath.Join(d, "claim.json"), []byte(`{"kind":"dra.voip/endpoint"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ourSpecs([]string{ours + "/", other}, ours)
+	if err != nil || len(got) != 1 || got[0] != filepath.Join(other, "claim.json") {
+		t.Errorf("%q, %v", got, err)
 	}
 }

@@ -236,7 +236,7 @@ func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 		fail(fmt.Errorf("containerd config dump: %w", err), "containerd-cdi", "systemd-cgroup", "cdi-other-dirs")
 	} else {
 		f.Containerd = parseContainerd(string(out))
-		if f.OurSpecs, err = ourSpecs(f.Containerd.CDISpecDirs); err != nil {
+		if f.OurSpecs, err = ourSpecs(f.Containerd.CDISpecDirs, files.CDIDir); err != nil {
 			fail(err, "cdi-other-dirs")
 		}
 	}
@@ -257,12 +257,12 @@ func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 	}
 }
 
-// ourSpecs returns the CDI spec files of our kind outside files.CDIDir.
+// ourSpecs returns the CDI spec files of our kind in dirs other than ours.
 // Files that do not parse are left out, as CDI leaves them out.
-func ourSpecs(dirs []string) ([]string, error) {
+func ourSpecs(dirs []string, ours string) ([]string, error) {
 	var found []string
 	for _, d := range dirs {
-		if filepath.Clean(d) == files.CDIDir {
+		if filepath.Clean(d) == ours {
 			continue
 		}
 		entries, err := os.ReadDir(d)
