@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -185,8 +186,26 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 			name, opt := jsonField(f)
 			c.value(join(path, name), v.FieldByIndex(f.Index), opt)
 		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
+		for _, k := range keys {
+			if !utf8.ValidString(k.String()) {
+				c.add(path, "has a key that is not valid UTF-8")
+				continue
+			}
+			c.value(join(path, k.String()), v.MapIndex(k), false)
+		}
+	case reflect.Float64:
+		if f := v.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+			c.add(path, "is %v, which JSON cannot hold", f)
+		}
 	case reflect.String:
 		s := v.String()
+		if !utf8.ValidString(s) {
+			c.add(path, "is not valid UTF-8")
+			return
+		}
 		re, isFormat := formats[v.Type()]
 		values, isEnum := enums[v.Type()]
 		switch {

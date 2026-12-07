@@ -38,6 +38,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // SchemaVersion is the only version Decode accepts and Encode writes.
@@ -695,6 +696,10 @@ func Decode(r io.Reader) (Run, error) {
 	}
 	if dec.Decode(new(json.RawMessage)) != io.EOF {
 		return Run{}, errors.New("run.json: data after the object")
+	}
+	// The decoder would take each invalid byte for U+FFFD.
+	if !utf8.Valid(data) {
+		return Run{}, errors.New("run.json: is not valid UTF-8")
 	}
 	strict := json.NewDecoder(bytes.NewReader(data))
 	strict.DisallowUnknownFields()

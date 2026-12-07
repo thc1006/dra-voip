@@ -18,7 +18,10 @@ package runjson
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -208,5 +211,33 @@ func TestConferenceBackend(t *testing.T) {
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: err = %v", value, err)
 		}
+	}
+}
+
+// Encode must write only what Decode reads back as it was.
+func TestEncodeOnlyJSON(t *testing.T) {
+	for name, mod := range map[string]func(r *Run){
+		"patch not UTF-8": func(r *Run) {
+			pt := r.Build.Images[0].Upstream.Patch
+			pt.Content = "flush \xff"
+			pt.SHA256 = SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))))
+		},
+		"keys not UTF-8": func(r *Run) { r.Kamailio.Modparams["x\xff"], r.Kamailio.Modparams["x\xfe"] = "1", "2" },
+		"NaN":            func(r *Run) { r.Directions[0].FirstRTPOffsetMs = new(math.NaN()) },
+		"Inf":            func(r *Run) { r.Directions[0].FirstRTPOffsetMs = new(math.Inf(1)) },
+	} {
+		r := fixture(t, "g0a-baseline")
+		mod(&r)
+		var out bytes.Buffer
+		if err := r.Validate(); err == nil {
+			t.Errorf("%s: valid", name)
+		}
+		if err := r.Encode(&out); err == nil || out.Len() > 0 {
+			t.Errorf("%s: Encode wrote %d bytes, err = %v", name, out.Len(), err)
+		}
+	}
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte(`"detail": "`), []byte("\"detail\": \"\xff"), 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Errorf("0xff in a string: err = %v", err)
 	}
 }
