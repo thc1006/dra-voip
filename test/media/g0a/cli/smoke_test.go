@@ -76,6 +76,9 @@ func TestM01Smoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := rt.UseInstance(os.Getenv("DRAVOIP_PODMAN_ROOT"), os.Getenv("DRAVOIP_PODMAN_RUNROOT")); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	cs, ns, err := rt.Owned(ctx, "io.dravoip.tool=g0run")
 	cancel()

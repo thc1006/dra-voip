@@ -19,11 +19,17 @@ limitations under the License.
 package cli
 
 import (
+	"os"
 	"path/filepath"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
-// The unit tests see no conmon of the host, even while a smoke run is up;
-// the smoke test, built with the g0a tag, scans the real /proc.
-func init() { g0a.ProcRoot = filepath.Join("testdata", "no-proc") }
+// The unit tests see no conmon of the host, even while a smoke run is up,
+// and run in the default instance whatever the shell exports; the smoke
+// test, built with the g0a tag, scans the real /proc.
+func init() {
+	g0a.ProcRoot = filepath.Join("testdata", "no-proc")
+	_ = os.Unsetenv("DRAVOIP_PODMAN_ROOT")
+	_ = os.Unsetenv("DRAVOIP_PODMAN_RUNROOT")
+}

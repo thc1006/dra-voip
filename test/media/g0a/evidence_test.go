@@ -31,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -210,7 +211,7 @@ func captureSession() Session {
 	t0 := time.Unix(1764806400, 0).UTC() // newPcapFileAt's first packet is 20 ms later
 	s.Setup.Capture = CaptureRecord{Start: t0, SignalAt: t0.Add(30 * time.Second), End: t0.Add(31 * time.Second),
 		Stop: StopResult{DropsKnown: true, Signaled: true}, Tcpdump: "4.99.5", Libpcap: "1.10.5",
-		Argv: DefaultTcpdump().Command("podman4").Args}
+		Argv: DefaultTcpdump(&containers.Runtime{Name: "podman"}).Command("podman4").Args}
 	return s
 }
 

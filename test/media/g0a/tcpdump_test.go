@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,10 +40,39 @@ import (
 const listening = `echo "tcpdump: listening on fake0, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;`
 
 func TestTcpdumpImmediateMode(t *testing.T) {
-	args := DefaultTcpdump().Command("podman4").Args
+	args := DefaultTcpdump(&containers.Runtime{Name: "podman"}).Command("podman4").Args
 	script := args[slices.Index(args, "-c")+1]
 	if i := strings.Index(script, " --immediate-mode "); i < 0 || i > strings.Index(script, " -w -") {
 		t.Errorf("tcpdump command %q, want --immediate-mode before -w -", script)
+	}
+	if !slices.Equal(args[:3], []string{"podman", "unshare", "--rootless-netns"}) {
+		t.Errorf("capture command %q, want podman unshare --rootless-netns first", args)
+	}
+}
+
+func TestTcpdumpInstance(t *testing.T) {
+	rt := &containers.Runtime{Name: "podman"}
+	runRoot := fmt.Sprintf("/run/user/%d/g0a", os.Getuid())
+	if err := rt.UseInstance("/r", runRoot); err != nil {
+		t.Fatal(err)
+	}
+	global := []string{"--root", "/r", "--runroot", runRoot}
+	args := DefaultTcpdump(rt).Command("podman4").Args
+	if want := slices.Concat([]string{"podman"}, global, []string{"unshare", "--rootless-netns"}); !slices.Equal(args[:len(want)], want) {
+		t.Errorf("capture command %q, want it to start with %q", args, want)
+	}
+	// A podman that writes its arguments.
+	dir := t.TempDir()
+	rt.Name = filepath.Join(dir, "podman")
+	if err := os.WriteFile(rt.Name, []byte("#!/bin/sh\necho \"$*\" > \"$0.args\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := DefaultTcpdump(rt).Interrupt(1234); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(rt.Name + ".args")
+	if want := strings.Join(global, " ") + " unshare kill -INT -- 1234\n"; err != nil || string(b) != want {
+		t.Errorf("kill ran podman %q (%v), want %q", b, err, want)
 	}
 }
 
