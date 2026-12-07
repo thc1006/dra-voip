@@ -32,8 +32,27 @@
 set -o errexit -o nounset -o pipefail
 
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-tmp=$(mktemp -d)
+# tmp_in ROOT prints a new directory under ROOT in which a script runs, as
+# the copies of the script and the fakes must; it fails where ROOT is noexec.
+tmp_in() {
+  local d
+  d=$(mktemp -d -p "$1" 2>/dev/null) || return 1
+  if printf '#!/bin/sh\n' >"$d/run" && chmod +x "$d/run" && "$d/run" 2>/dev/null; then
+    rm "$d/run" && echo "$d" && return
+  fi
+  rm -rf "$d"
+  return 1
+}
+# On tmpfs if scripts run there, so that neither the script nor a fake it
+# waits for waits for the disk; /dev/shm is noexec in most containers.
+# BUILD_IMAGES_TEST_SHM names another root, and BUILD_IMAGES_TEST_TMP=print
+# prints the directory chosen and stops, for the check at the end.
+tmp=$(tmp_in "${BUILD_IMAGES_TEST_SHM:-/dev/shm}") || tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+if [[ ${BUILD_IMAGES_TEST_TMP:-} == print ]]; then
+  echo "$tmp"
+  exit
+fi
 fails=0 passes=0 rc=0 err=
 
 # copy DIR: a copy of the script and the Containerfiles under DIR, so the
@@ -167,14 +186,13 @@ case $1 in
       hold
       echo "built after the signal" >"$FAKE_STORE"
     fi
-    # Ignores TERM and counts in FAKE_MARKER for at most 60 s.
+    # Ignores TERM, for at most 300 s.
     if [[ $FAKE_FAIL == stubborn ]]; then
+      sink
       trap '' TERM
       echo $$ >"$FAKE_PIDFILE"
-      for ((n = 1; n <= 600; n++)); do
-        echo "$n" >"$FAKE_MARKER"
-        sleep 0.1
-      done
+      note step - ready
+      read -r -t 300 -u 9
     fi
     while (($#)); do
       if [[ $1 == --iidfile ]]; then echo "sha256:$FAKE_ATTEMPT" >"$2"; fi
@@ -681,88 +699,75 @@ rm -rf "${FAKE_NAMES:?}"/*
 FAKE_RM_HANG=25 FAKE_RM_DEAF=1 signal signalrun twentythree "smoke twentythree on twentythree" "kill and removal ignore TERM"
 rm -rf "${FAKE_NAMES:?}"/*
 
-# stubborn ATTEMPT NAME LIMIT [SIG]: a build step that ignores TERM is killed
-# within LIMIT seconds of a TERM, or, on a second signal SIG sent once the
-# script says it is stopping, killed without waiting out the grace period.
-# The test gives the script 30 s, then kills it and the step itself.
+# stubborn ATTEMPT NAME [SIG]: a build step that ignores TERM is killed after
+# the script's grace period, or, on a second signal SIG sent once the script
+# says it is stopping, killed without waiting it out. As in the signal cases
+# the script lists its processes once before the TERM and stops polling once
+# they are gone.
 stubborn() {
-  local attempt=$1 name=$2 limit=$3 second=${4:-} pid i start
-  rm -f "$FAKE_PIDFILE" "$FAKE_MARKER"
-  set -m
-  FAKE_ATTEMPT=$attempt FAKE_FAIL=stubborn CONTAINER_RUNTIME=$tmp/runtime \
-    "$root/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
-  pid=$!
-  set +m
-  for ((i = 0; i < 100; i++)); do
-    [[ -s $FAKE_PIDFILE && -s $FAKE_MARKER ]] && grep -qsxF "build $attempt" "$out"/nft-helper.* && break
-    sleep 0.1
-  done
-  step=$(<"$FAKE_PIDFILE")
-  start=$SECONDS
-  kill -TERM "$pid"
+  local attempt=$1 name=$2 second=${3:-} pid i step=
+  start stubborn "$attempt"
+  wait_ready "$root" "build $attempt" "$pid"
+  { read -r step <"$FAKE_PIDFILE"; } 2>/dev/null || true
+  note test - signal
+  kill -TERM "$pid" 2>/dev/null || true
   if [[ -n $second ]]; then
-    for ((i = 0; i < 300; i++)); do
+    for ((i = 0; i < guard * 10; i++)); do
       grep -qF 'stopping the attempt' "$tmp/out" && break
       sleep 0.1
     done
     kill -"$second" "$pid" 2>/dev/null || true
   fi
-  for ((i = 0; i < 300; i++)); do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.1
-  done
-  elapsed=$((SECONDS - start))
-  if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; fi
-  rc=0
-  wait "$pid" || rc=$?
+  wait_script "$pid" "$name"
   err=$(<"$tmp/out")
   check "$name: exit 143" rc_is 143
+  check "$name: one listing before the TERM" one_listing
+  check "$name: step killed" killed "$step"
   if [[ -n $second ]]; then
     check "$name: KILL sent at the second signal" says 'signaled again; sending KILL now'
   else
-    check "$name: exits within $limit s" test "$elapsed" -lt "$limit"
+    check "$name: KILL 5 s or more after the TERM" waited 500
+    check "$name: no poll past the 10 s grace" grace_kept
   fi
-  check "$name: step killed" step_killed
-  kill -KILL "$step" 2>/dev/null || true
+  check "$name: no poll after nothing was left" polls_stop
+  check "$name: no 10 s gap from the signal to the exit" prompt 10
+  reap_step
   check "$name: record unchanged" unchanged
   check "$name: tag unchanged" tagged one
   check "$name: failed log has the build" failed_log "$attempt" "build $attempt"
   check "$name: tidy" tidy
 }
-# step_killed: the step is gone within 5 s and its counter stops.
-step_killed() {
-  local i marker
-  for ((i = 0; i < 50; i++)); do
-    kill -0 "$step" 2>/dev/null || break
-    sleep 0.1
-  done
-  ! kill -0 "$step" 2>/dev/null || return 1
-  marker=$(<"$FAKE_MARKER")
-  sleep 0.5
-  [[ $(<"$FAKE_MARKER") == "$marker" ]]
+# killed PID: PID has been sent KILL or is gone.
+killed() { [[ -n $1 ]] && sent "$1" $((1 << 8)); }
+# waited CS: the script sent KILL CS centiseconds or more after its TERM:
+# its last event before the TERM and its last before the KILL, which it waits
+# for, are that far apart. Its grace keeps them 9 s apart or more.
+waited() {
+  local t who ph first='' last=''
+  while read -r t who ph _; do
+    case $who:$ph in
+      pgrep:pre | sleep:pre | runtime:pre) first=$t ;;
+      *:term) last=$t ;;
+    esac
+  done < <(since_signal)
+  [[ -n $first && -n $last ]] && ((last - first >= $1))
 }
-stubborn thirteen "TERM ignored" 25
-stubborn twenty "second TERM" '' TERM
-
-# wait_step DIR ATTEMPT: waits until the fake step runs and its first line
-# has reached the attempt's log in the tree DIR.
-wait_step() {
-  local i
-  for ((i = 0; i < 100; i++)); do
-    [[ -s $FAKE_PIDFILE ]] && grep -qsxF "build $2" "$1"/_output/images/nft-helper.* && break
-    sleep 0.1
-  done
+# grace_kept: the script counts its 10 s grace by its own clock, which it
+# reads after each poll, from before its first listing after the TERM. So no
+# poll of the grace starts after one that ended 11 s or more after that
+# listing: at most one of them ends that late.
+grace_kept() {
+  local t who ph x='' late=0
+  while read -r t who ph _; do
+    case $who:$ph in
+      pgrep:term) x=${x:-$t} ;;
+      sleep:term) if [[ -n $x ]] && ((t - x >= 1100)); then late=$((late + 1)); fi ;;
+    esac
+  done < <(since_signal)
+  [[ -n $x ]] && ((late < 2))
 }
-
-# wait_gone PID: waits up to 30 s for PID to end, then kills it.
-wait_gone() {
-  local i
-  for ((i = 0; i < 300; i++)); do
-    kill -0 "$1" 2>/dev/null || return 0
-    sleep 0.1
-  done
-  kill -KILL "$1" 2>/dev/null || true
-}
+stubborn thirteen "TERM ignored"
+stubborn twenty "second TERM" TERM
 
 # stderr_gone FAIL ATTEMPT NAME: the script's stderr is a fifo whose reader
 # stops after two lines; TERM during the step FAIL names still stops the
@@ -770,7 +775,7 @@ wait_gone() {
 stderr_gone() {
   local fail=$1 attempt=$2 name=$3 dir=$tmp/$2 reader pid
   copy "$dir"
-  rm -f "$FAKE_PIDFILE" "$tmp/fifo"
+  rm -f "$FAKE_PIDFILE" "$FAKE_PIDFILE".* "$FAKE_EVENTS" "$tmp/fifo"
   mkfifo "$tmp/fifo"
   head -n 2 <"$tmp/fifo" >/dev/null &
   reader=$!
@@ -779,15 +784,14 @@ stderr_gone() {
     "$dir/hack/build-images.sh" nft-helper >/dev/null 2>"$tmp/fifo" &
   pid=$!
   set +m
-  wait_step "$dir" "$attempt"
+  wait_ready "$dir" "build $attempt" "$pid"
   wait "$reader"
-  kill -TERM "$pid"
-  wait_gone "$pid"
-  rc=0
-  wait "$pid" || rc=$?
+  kill -TERM "$pid" 2>/dev/null || true
+  wait_script "$pid" "$name"
   err=
   check "$name: exit 143" rc_is 143
   check "$name: step stopped" sleeper_gone
+  reap_step
   check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
   check "$name: no container left" no_container
 }
@@ -798,7 +802,7 @@ stderr_gone() {
 tee_group() {
   local fail=$1 attempt=$2 name=$3 dir=$tmp/$2 pid
   copy "$dir"
-  rm -f "$FAKE_PIDFILE" "$tmp/teerc"
+  rm -f "$FAKE_PIDFILE" "$FAKE_PIDFILE".* "$FAKE_EVENTS" "$tmp/teerc"
   cat >"$tmp/tee.sh" <<EOF
 #!/usr/bin/env bash
 set -o pipefail
@@ -811,14 +815,14 @@ EOF
   FAKE_ATTEMPT=$attempt FAKE_FAIL=$fail CONTAINER_RUNTIME=$tmp/runtime "$tmp/tee.sh" &
   pid=$!
   set +m
-  wait_step "$dir" "$attempt"
-  kill -INT -- "-$pid"
-  wait_gone "$pid"
-  wait "$pid" || true
+  wait_ready "$dir" "build $attempt" "$pid"
+  kill -INT -- "-$pid" 2>/dev/null || true
+  wait_script "$pid" "$name"
   rc=$(cat "$tmp/teerc" 2>/dev/null) || rc=none
   err=$(cat "$tmp/tee.log" 2>/dev/null) || err=
   check "$name: exit 130" rc_is 130
   check "$name: step stopped" sleeper_gone
+  reap_step
   check "$name: log marked failed" test -n "$(find "$dir/_output/images" -name 'nft-helper.*.failed.log')"
   check "$name: no container left" no_container
 }
@@ -974,14 +978,12 @@ FAKE_ATTEMPT=twentyeight FAKE_FAIL=taghang CONTAINER_RUNTIME=$tmp/runtime \
   "$tmp/trapint/hack/build-images.sh" nft-helper >"$tmp/out" 2>&1 &
 pid=$!
 set +m
-for ((i = 0; i < 300; i++)); do
+for ((i = 0; i < guard * 10; i++)); do
   [[ -e $FAKE_MARKER ]] && break
   sleep 0.1
 done
 kill -INT -- "-$pid" 2>/dev/null || true
-wait_gone "$pid"
-rc=0
-wait "$pid" || rc=$?
+wait_script "$pid" "INT in the exit trap"
 err=$(<"$tmp/out")
 trapint_out=$tmp/trapint/_output/images
 check "INT in the exit trap: exit 46" rc_is 46
@@ -1012,6 +1014,23 @@ copy "$tmp/badutf8high"
 run badutf8high badutf8high "$tmp/badutf8high"
 check "label above U+10FFFF: exit 1" rc_is 1
 check "label above U+10FFFF: no record" test ! -e "$tmp/badutf8high/_output/images/nft-helper.json"
+
+# The temp root is not one where scripts cannot run, as on a noexec
+# /dev/shm. unshare mounts one for this check alone; without user namespaces
+# the check is skipped.
+noexec_root() {
+  local d=$tmp/noexec got
+  mkdir "$d"
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  got=$(BUILD_IMAGES_TEST_SHM=$d BUILD_IMAGES_TEST_TMP=print unshare -rm bash -c \
+    'mount -t tmpfs -o noexec tmpfs "$1" && "$2"' _ "$d" "$hack/build-images_test.sh")
+  [[ -n $got && $got != "$d"/* ]]
+}
+if unshare -rm true 2>/dev/null; then
+  check "temp root: noexec tmpfs not used" noexec_root
+else
+  echo "SKIP temp root: no user namespace for a noexec mount"
+fi
 
 if ((fails)); then
   echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2
