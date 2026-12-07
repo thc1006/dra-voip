@@ -196,3 +196,27 @@ func TestOpenAny(t *testing.T) {
 		t.Errorf("a grant by Unprepare: %v, want unreadable", err)
 	}
 }
+
+// A local transaction records and reads the claim history, as Prepare
+// and Unprepare do.
+func TestClaimsInLocalTx(t *testing.T) {
+	db := testDB(t)
+	mustUpdate(t, db, func(tx *bolt.Tx) error { return putCounts(tx, Counts{}) })
+	localUpdate(t, db, func(tx *LocalTx) error {
+		added, err := tx.AddClaim(Revoked, testUID, ClaimEntry{Time: 1, Source: SourceUnprepare})
+		if !added {
+			t.Error("the revocation was not added")
+		}
+		return err
+	})
+	localUpdate(t, db, func(tx *LocalTx) error {
+		e, ok, err := tx.Claim(Revoked, testUID)
+		if !ok || e.Source != SourceUnprepare {
+			t.Errorf("Claim = %+v, %v", e, ok)
+		}
+		if _, ok, _ := tx.Claim(Granted, testUID); ok {
+			t.Error("a revoked UID reads as granted")
+		}
+		return err
+	})
+}

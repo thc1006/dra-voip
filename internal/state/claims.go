@@ -189,3 +189,14 @@ func readClaim(tx *bolt.Tx, bucket ClaimBucket, uid string) (ClaimEntry, bool, e
 	err = openJSON(path, key, v, claimBuckets[bucket].kind, e.in(bucket))
 	return e, err == nil, err
 }
+
+// AddClaim stores e for uid in bucket unless the UID is there already,
+// and reports whether it did.
+func (l *LocalTx) AddClaim(bucket ClaimBucket, uid string, e ClaimEntry) (bool, error) {
+	return addClaim(l.tx, bucket, uid, e)
+}
+
+// Claim returns the entry of uid in bucket.
+func (l *LocalTx) Claim(bucket ClaimBucket, uid string) (ClaimEntry, bool, error) {
+	return readClaim(l.tx, bucket, uid)
+}
