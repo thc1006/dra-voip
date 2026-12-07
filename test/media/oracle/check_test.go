@@ -119,3 +119,43 @@ func TestCheckToneMarker(t *testing.T) {
 	}
 	checkCase(t, "marker amplitude", "marker.amplitude 4096, want tone.amplitude 8192", func(p *Params) { p.Marker.Amplitude = 4096 })
 }
+
+// widthLimit gives the first batch, g0a-podman, a calibrated injection
+// width limit over n injections of at most max ms, and its provenance if
+// prov.
+func widthLimit(p *Params, limit float64, n int, max float64, prov bool) {
+	b := &p.Batches[0]
+	b.InjectionWidthLimitMs, b.InjectionWidthMs.N, b.InjectionWidthMs.MaxMs = &limit, n, max
+	if prov {
+		b.Provenance = append(b.Provenance, Provenance{Key: "injectionWidthLimitMs", Class: "sample-tolerance",
+			Data: "port-block runs", Statistic: "maximum", Margin: "x1.5, rounded up to 0.5 ms"})
+	}
+}
+
+func TestCheckInjectionWidthLimit(t *testing.T) {
+	checkCase(t, "calibrated", "", func(p *Params) { widthLimit(p, 5, 100, 3.137, true) })
+	checkCase(t, "exact half", "", func(p *Params) { widthLimit(p, 4.5, 100, 3, true) })
+	checkCase(t, "not max and half", "injectionWidthLimitMs 4.5 ms, want 5 ms", func(p *Params) { widthLimit(p, 4.5, 100, 3.137, true) })
+	checkCase(t, "few", "injectionWidthMs.n 99 is under 100", func(p *Params) { widthLimit(p, 5, 99, 3.137, true) })
+	checkCase(t, "no provenance", "(g0a-podman): provenance: injectionWidthLimitMs has 0 entries", func(p *Params) { widthLimit(p, 5, 100, 3.137, false) })
+	checkCase(t, "provenance alone", "(g0a-podman): provenance: injectionWidthLimitMs needs none", func(p *Params) {
+		widthLimit(p, 5, 100, 3.137, true)
+		p.Batches[0].InjectionWidthLimitMs = nil
+	})
+}
+
+func TestInjectionWidthLimit(t *testing.T) {
+	p, _, err := Load(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	widthLimit(&p, 5, 100, 3.137, true)
+	for env, want := range map[string]float64{"g0a-podman": 5, "g0b": p.Limits.InjectionWidthMs, "lab": p.Limits.InjectionWidthMs} {
+		if got, err := p.InjectionWidthLimit(env); err != nil || got != want {
+			t.Errorf("InjectionWidthLimit(%s) = %g, %v; want %g", env, got, err, want)
+		}
+	}
+	if _, err := p.InjectionWidthLimit("laptop"); err == nil {
+		t.Error("InjectionWidthLimit(laptop): no error")
+	}
+}

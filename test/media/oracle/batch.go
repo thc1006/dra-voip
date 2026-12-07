@@ -44,15 +44,17 @@ type Batch struct {
 	P          float64    `json:"p"`
 	Q          float64    `json:"q"`
 	// DDirMs is the network delay bound of each sender/relay/receiver.
-	DDirMs                map[string]float64 `json:"dDirMs"`
-	W0CausalMs            Interval           `json:"w0CausalMs"`
-	RecordingLengthMs     Interval           `json:"recordingLengthMs"`
-	BracketWidthTolMs     float64            `json:"bracketWidthTolMs"`
-	AnchorGapMs           AnchorGaps         `json:"anchorGapMs"`
-	PreCutTolMs           PerInjection       `json:"preCutTolMs"`
-	SendErrorTolMs        float64            `json:"sendErrorTolMs"`
-	InjectionWidthMs      Distribution       `json:"injectionWidthMs"`
-	FinishedAtMinusEMaxMs Distribution       `json:"finishedAtMinusEMaxMs"`
+	DDirMs            map[string]float64 `json:"dDirMs"`
+	W0CausalMs        Interval           `json:"w0CausalMs"`
+	RecordingLengthMs Interval           `json:"recordingLengthMs"`
+	BracketWidthTolMs float64            `json:"bracketWidthTolMs"`
+	AnchorGapMs       AnchorGaps         `json:"anchorGapMs"`
+	PreCutTolMs       PerInjection       `json:"preCutTolMs"`
+	SendErrorTolMs    float64            `json:"sendErrorTolMs"`
+	InjectionWidthMs  Distribution       `json:"injectionWidthMs"`
+	// InjectionWidthLimitMs, if set, replaces limits.injectionWidthMs here.
+	InjectionWidthLimitMs *float64     `json:"injectionWidthLimitMs,omitempty"`
+	FinishedAtMinusEMaxMs Distribution `json:"finishedAtMinusEMaxMs"`
 	// FinishedAtSemantics is what the runtime's FinishedAt was found to mean.
 	FinishedAtSemantics Note         `json:"finishedAtSemantics"`
 	Load                HostLoad     `json:"load"`
@@ -196,6 +198,19 @@ func (p Params) Batch(env string) (Batch, error) {
 		}
 	}
 	return Batch{}, fmt.Errorf("oracle: no batch for environment %q", env)
+}
+
+// InjectionWidthLimit is the limit on injection width in env: its batch's
+// own, or limits.injectionWidthMs.
+func (p Params) InjectionWidthLimit(env string) (float64, error) {
+	b, err := p.Batch(env)
+	if err != nil {
+		return 0, err
+	}
+	if b.InjectionWidthLimitMs != nil {
+		return *b.InjectionWidthLimitMs, nil
+	}
+	return p.Limits.InjectionWidthMs, nil
 }
 
 // checkBatches reports batches that are unknown, repeated, serve other
