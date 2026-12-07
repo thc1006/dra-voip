@@ -26,7 +26,10 @@ import (
 // want, and against the recorder's own, other. want must reach a tenth of
 // the magnitude a tone at ToneAmplitude would have, so silence fails, and
 // other must stay at or under a hundredth of want. These are smoke bounds,
-// not calibrated ones.
+// not calibrated ones. The peer's time markers alone raise other to as much
+// as 0.0057 of want in a 20 s call and 0.0092 in calls of up to 30 minutes.
+// A jitter buffer adjustment inside the second can fail the check, and in
+// calls longer than M01's 20 s, so can one concealed packet.
 func CheckTone(samples []int16, want, other float64) error {
 	if len(samples) < sampleRate {
 		return fmt.Errorf("%d samples, less than a second", len(samples))
