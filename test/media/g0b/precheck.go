@@ -89,10 +89,10 @@ func PreCheck(ctx context.Context, d Deps, rc RunContext) ([]string, error) {
 func PreCheckRan(why []string) []string {
 	for i, g := range PreCheckGates {
 		if slices.ContainsFunc(why, func(r string) bool { return gateOf(r) == g }) {
-			return PreCheckGates[:i+1]
+			return slices.Clone(PreCheckGates[:i+1])
 		}
 	}
-	return PreCheckGates
+	return slices.Clone(PreCheckGates)
 }
 
 // leftovers names what an earlier run left on the lab: Pods in the G0b
