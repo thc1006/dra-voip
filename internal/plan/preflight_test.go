@@ -140,3 +140,15 @@ func TestPreflightNodeFactsFail(t *testing.T) {
 		t.Errorf("report:\n%s", strings.Join(got, "\n"))
 	}
 }
+
+func TestPreflightSaysWhatItDoesNotCheck(t *testing.T) {
+	kc := fake.NewClientset(node("a", nil), apiserver("kube-apiserver-a"))
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := lines(t, r)[len(r)-1]
+	if r.OK() || last != "FAIL not-checked cluster: "+notChecked || !r[:len(r)-1].OK() {
+		t.Errorf("OK %v, last line %q", r.OK(), last)
+	}
+}

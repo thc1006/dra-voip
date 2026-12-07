@@ -151,7 +151,7 @@ func TestPreflightRecords(t *testing.T) {
 	kc := fake.NewClientset(node("a", nil), apiserver("kube-apiserver-a"))
 	ex := fakeNodes(t, nil, map[string]any{"a": goodHost})
 	noCRD := apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "endpointownerships"}, "")
-	if r, err := Preflight(t.Context(), kc, fakeRecords{err: noCRD}, ex, nil); err != nil || !r.OK() {
+	if r, err := Preflight(t.Context(), kc, fakeRecords{err: noCRD}, ex, nil); err != nil || !r[:len(r)-1].OK() {
 		t.Errorf("before the CRDs: %v, %v", r, err)
 	}
 	if _, err := Preflight(t.Context(), kc, fakeRecords{err: errors.New("boom")}, ex, nil); err == nil {

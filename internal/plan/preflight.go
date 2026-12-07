@@ -157,6 +157,11 @@ func errOf(s string) error {
 	return errors.New(s)
 }
 
+// notChecked are the preflight items of the G1 design not written yet;
+// until they are, preflight fails.
+const notChecked = "device classes, G0b relay Pods, PSA admission configuration, rendered ledgers, " +
+	"cdiSpecDirs, ip_unprivileged_port_start against the inventory, runc SystemdCgroup, nft rules"
+
 // Preflight runs the checks of a cluster before dra-voip is installed or
 // upgraded. probe is the dra-voip-plan binary that ex runs on each node.
 func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte) (Report, error) {
@@ -182,5 +187,6 @@ func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec
 		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
 		checkRuntime(&r, n.Name, f, !cp)
 	}
+	r.add("not-checked", "cluster", errors.New(notChecked))
 	return r, nil
 }

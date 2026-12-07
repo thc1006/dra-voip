@@ -68,7 +68,7 @@ func TestMainPreflight(t *testing.T) {
 		facts, line string
 		rc          int
 	}{
-		{good, "ok   state-dir n1\n", 0},
+		{good, "ok   state-dir n1\n", 1},
 		{strings.Replace(good, "{", `{"Errs":{"state-dir":"/var/lib/dra-voip is on tmpfs"},`, 1), "FAIL state-dir n1: /var/lib/dra-voip is on tmpfs\n", 1},
 	} {
 		fakeCluster(t, tc.facts)
@@ -77,8 +77,8 @@ func TestMainPreflight(t *testing.T) {
 		if rc != tc.rc || !strings.Contains(stdout.String(), tc.line) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.facts, rc, stdout.String(), stderr.String())
 		}
-		if failed := strings.Contains(stderr.String(), "must not be installed"); failed != (tc.rc == 1) {
-			t.Errorf("%s: stderr %q", tc.facts, stderr.String())
+		if !strings.Contains(stderr.String(), "must not be installed") || !strings.Contains(stdout.String(), "\nFAIL not-checked cluster: ") {
+			t.Errorf("%s: stdout %q, stderr %q", tc.facts, stdout.String(), stderr.String())
 		}
 	}
 	for _, args := range [][]string{{"preflight"}, {"preflight", "-exec", "docker"}} {

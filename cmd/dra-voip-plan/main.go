@@ -57,7 +57,8 @@ conflicts; run again, it appends nothing.
 
 preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
-or with ssh and sudo on the host, of the node's name.
+or with ssh and sudo on the host, of the node's name. It is partial: its
+last line lists the items it does not check yet, and it fails.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
