@@ -19,6 +19,7 @@ package g0b
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,9 +33,27 @@ import (
 // Deps and tests fake them.
 type ops interface {
 	preCheck(ctx context.Context, rc RunContext) ([]string, error)
+	startMonitors(ctx context.Context, rc RunContext) (monitorSet, error)
+	preRun(ctx context.Context, rc RunContext) (GateResult, error)
+	startProbes(ctx context.Context, rc RunContext) (probeSet, error)
 	clearNeedsRevert(runID string) error
 	now() time.Time
 }
+
+type monitorSet interface {
+	Stop(ctx context.Context) ([]MonitorRecord, error)
+	ClockEvents() map[string]int
+	BootChanged() []string
+	Chronyd(machine string) []string
+}
+
+type probeSet interface {
+	PreRun(ctx context.Context) ([]PreRunResult, error)
+	Stop(ctx context.Context, readings []Reading) (map[string]TailCoverage, error)
+}
+
+// teardownTimeout bounds a run's teardown, on a context of its own.
+const teardownTimeout = 2 * time.Minute
 
 func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Session, error) {
 	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID}
@@ -43,19 +62,25 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	}
 	r := &run{o: o, d: d, rc: rc, c: c, s: &s}
 	r.steps(ctx)
-	return s, r.finish()
+	return s, r.finish(ctx)
 }
 
 // run is a run in progress: what it started, to stop, and what its gates
 // found.
 type run struct {
-	o    ops
-	d    Deps
-	rc   RunContext
-	c    g0a.Call
-	s    *Session
-	ran  []string
-	errs []error
+	o      ops
+	d      Deps
+	rc     RunContext
+	c      g0a.Call
+	s      *Session
+	ran    []string
+	mons   monitorSet
+	probes probeSet
+	errs   []error
+}
+
+func (r *run) exec(item string, err error) {
+	r.s.Execution = append(r.s.Execution, fmt.Sprintf("execution/%s: %v", item, err))
 }
 
 func (r *run) steps(ctx context.Context) {
@@ -64,12 +89,58 @@ func (r *run) steps(ctx context.Context) {
 	if r.ran = PreCheckRan(why); err != nil {
 		why = append(why, reason("lab-build", "%v", err))
 	}
-	s.Gates.NotStarted = why
+	if s.Gates.NotStarted = why; len(why) > 0 {
+		return
+	}
+	r.ran = append(r.ran, "monitor-ready")
+	if r.mons, err = o.startMonitors(ctx, rc); err != nil {
+		s.Gates.NotStarted = []string{err.Error()}
+		return
+	}
+	s.Start = o.now()
+	g, err := o.preRun(ctx, rc)
+	if s.Gates = g; err != nil {
+		r.exec("gates", err)
+	}
+	if err != nil || len(g.NotStarted) > 0 {
+		return
+	}
+	r.ran = append(r.ran, "epsilon-rel", "probe-coverage")
+	if r.probes, err = o.startProbes(ctx, rc); err == nil {
+		s.PreRun, err = r.probes.PreRun(ctx)
+	}
+	if err != nil {
+		s.Gates.NotStarted = append(s.Gates.NotStarted, reason("probe-coverage", "%v", err))
+	}
 }
 
-// finish takes End, judges and writes gates.json and verdict.json.
-func (r *run) finish() error {
-	r.s.End = r.o.now()
+// finish stops what the run started, in reverse, takes End, stops the
+// monitors, judges and writes gates.json and verdict.json, on a context
+// of its own, so a canceled run is stopped too.
+func (r *run) finish(ctx context.Context) error {
+	o, rc, s := r.o, r.rc, r.s
+	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	defer cancel()
+	if r.probes != nil {
+		tail, err := r.probes.Stop(tctx, s.Readings)
+		s.Tail = tail
+		if err != nil && s.Measured {
+			r.exec("probes", err)
+		}
+	}
+	s.End = o.now()
+	if r.mons != nil {
+		recs, err := r.mons.Stop(tctx)
+		s.Monitors, s.ClockEvents, s.BootChanged = recs, r.mons.ClockEvents(), r.mons.BootChanged()
+		if err != nil {
+			r.errs = append(r.errs, err)
+		}
+		for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+			if stepped(r.mons.Chronyd(m)) {
+				s.Stepped = append(s.Stepped, m)
+			}
+		}
+	}
 	return r.record()
 }
 

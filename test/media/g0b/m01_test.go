@@ -19,6 +19,7 @@ package g0b
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,7 +48,61 @@ func (o *fakeOps) preCheck(context.Context, RunContext) ([]string, error) {
 	return o.why["preCheck"], o.step("preCheck")
 }
 
+func (o *fakeOps) startMonitors(context.Context, RunContext) (monitorSet, error) {
+	return fakeMons{o}, o.step("startMonitors")
+}
+
+func (o *fakeOps) preRun(context.Context, RunContext) (GateResult, error) {
+	g := GateResult{NotStarted: o.why["preRun"], Ran: slices.Clone(GateNames[5:18]),
+		ConvergenceSeconds: map[string]float64{"ua-1": 1, "ua-2": 2}}
+	if len(g.NotStarted) == 0 {
+		g.Ran = append(g.Ran, lab.ConvergenceGate)
+	}
+	return g, o.step("preRun")
+}
+
+func (o *fakeOps) startProbes(_ context.Context, rc RunContext) (probeSet, error) {
+	for _, vm := range rc.Sets.Clock {
+		if err := os.MkdirAll(filepath.Dir(probeFile(rc, vm)), 0o700); err != nil {
+			o.t.Fatal(err)
+		}
+		if err := os.WriteFile(probeFile(rc, vm), []byte(probeLines(9800, 300, 0, 0)+"final 0 0 vmboot 200 7\n"), 0o600); err != nil {
+			o.t.Fatal(err)
+		}
+	}
+	return fakeProbes{o}, o.step("startProbes")
+}
+
 func (o *fakeOps) clearNeedsRevert(string) error { return o.step("clearNeedsRevert") }
+
+type fakeMons struct{ o *fakeOps }
+
+func (m fakeMons) Stop(context.Context) ([]MonitorRecord, error) {
+	_ = m.o.step("stopMonitors")
+	var recs []MonitorRecord
+	for _, src := range judgedSources {
+		recs = append(recs, MonitorRecord{Source: src, Host: "ua-1", Ready: true, End: EndStopped, From: m.o.t0, To: m.o.t0.Add(time.Hour)})
+	}
+	return recs, nil
+}
+func (fakeMons) ClockEvents() map[string]int { return map[string]int{} }
+func (fakeMons) BootChanged() []string       { return nil }
+func (fakeMons) Chronyd(string) []string     { return nil }
+
+type fakeProbes struct{ o *fakeOps }
+
+func (p fakeProbes) PreRun(context.Context) ([]PreRunResult, error) {
+	_ = p.o.step("probePreRun")
+	return []PreRunResult{{VM: "ua-1", From: HostNS(9e9), To: HostNS(10e9)}, {VM: "ua-2", From: HostNS(9e9), To: HostNS(10e9)}}, nil
+}
+
+func (p fakeProbes) Stop(_ context.Context, rs []Reading) (map[string]TailCoverage, error) {
+	_ = p.o.step("stopProbes")
+	if len(rs) == 0 {
+		return nil, errors.New("no readings")
+	}
+	return map[string]TailCoverage{"ua-1": {Covered: true}, "ua-2": {Covered: true}}, nil
+}
 
 // runFake runs M01 on o and reads back its gates and verdict, which must
 // pass their checks.
@@ -80,15 +135,29 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 }
 
 func TestRunM01Gates(t *testing.T) {
-	o := &fakeOps{why: map[string][]string{"preCheck": {"precondition/lab-snapshot-state: half done"}}}
-	s, g := runFake(t, o)
-	if s.Verdict.OK || g.Passed() || s.Verdict.Parts[0].OK || !slices.Equal(o.steps, []string{"preCheck"}) {
-		t.Errorf("steps %q, verdict %+v", o.steps, s.Verdict)
+	for _, tc := range []struct {
+		name  string
+		o     *fakeOps
+		steps []string
+	}{
+		{"precheck", &fakeOps{why: map[string][]string{"preCheck": {"precondition/lab-snapshot-state: half done"}}}, []string{"preCheck"}},
+		{"monitor", &fakeOps{fail: map[string]error{"startMonitors": errors.New("observation-requirement/monitor-ready: x")}},
+			[]string{"preCheck", "startMonitors", "stopMonitors"}},
+		{"gate", &fakeOps{why: map[string][]string{"preRun": {"precondition/lab-table: missing"}}},
+			[]string{"preCheck", "startMonitors", "preRun", "stopMonitors"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, g := runFake(t, tc.o)
+			if s.Verdict.OK || g.Passed() || s.Verdict.Parts[0].OK || !slices.Equal(tc.o.steps, tc.steps) {
+				t.Errorf("steps %q, verdict %+v", tc.o.steps, s.Verdict)
+			}
+		})
 	}
-	// The other gates are not part of this version: they never run.
-	o = &fakeOps{}
-	s, g = runFake(t, o)
-	if !slices.Equal(o.steps, []string{"preCheck", "clearNeedsRevert"}) || g.Passed() || !s.End.After(s.Start) {
+	o := &fakeOps{}
+	s, g := runFake(t, o)
+	// The measurement is not part of this version: image-id never runs.
+	want := []string{"preCheck", "startMonitors", "preRun", "startProbes", "probePreRun", "stopProbes", "stopMonitors", "clearNeedsRevert"}
+	if !slices.Equal(o.steps, want) || g.Passed() || len(s.PreRun) != 2 || !s.End.After(s.Start) {
 		t.Errorf("steps %q, gates passed %v", o.steps, g.Passed())
 	}
 }
