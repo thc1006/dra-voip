@@ -1,0 +1,110 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kube
+
+import (
+	"context"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/rest"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+const (
+	reResource = "relayepochs"
+	bqResource = "blockquarantines"
+)
+
+// RelayEpochs has the verbs the node is granted on RelayEpoch: no update
+// of the spec and no patch.
+type RelayEpochs struct {
+	c  rest.Interface
+	pc runtime.ParameterCodec
+}
+
+// NewRelayEpochs returns a client of RelayEpoch objects.
+func NewRelayEpochs(cfg *rest.Config) (*RelayEpochs, error) {
+	c, pc, err := newClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &RelayEpochs{c, pc}, nil
+}
+
+// Create creates re.
+func (r *RelayEpochs) Create(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	return do(ctx, r.c.Post().Resource(reResource).Body(re), &v1alpha1.RelayEpoch{})
+}
+
+// Get reads the RelayEpoch name.
+func (r *RelayEpochs) Get(ctx context.Context, name string) (*v1alpha1.RelayEpoch, error) {
+	return do(ctx, r.c.Get().Resource(reResource).Name(name), &v1alpha1.RelayEpoch{})
+}
+
+// List lists RelayEpoch objects.
+func (r *RelayEpochs) List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	return do(ctx, r.c.Get().Resource(reResource).VersionedParams(&opts, r.pc), &v1alpha1.RelayEpochList{})
+}
+
+// Watch watches RelayEpoch objects.
+func (r *RelayEpochs) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+	opts.Watch = true
+	return r.c.Get().Resource(reResource).VersionedParams(&opts, r.pc).Watch(ctx)
+}
+
+// Delete deletes the RelayEpoch name.
+func (r *RelayEpochs) Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error {
+	return r.c.Delete().Resource(reResource).Name(name).Body(&opts).Do(ctx).Error()
+}
+
+// UpdateStatus puts the status of re, conditional on its resourceVersion.
+func (r *RelayEpochs) UpdateStatus(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
+	return do(ctx, r.c.Put().Resource(reResource).Name(re.Name).SubResource("status").Body(re), &v1alpha1.RelayEpoch{})
+}
+
+// BlockQuarantines has the verbs the node is granted on BlockQuarantine.
+type BlockQuarantines struct {
+	c  rest.Interface
+	pc runtime.ParameterCodec
+}
+
+// NewBlockQuarantines returns a client of BlockQuarantine objects.
+func NewBlockQuarantines(cfg *rest.Config) (*BlockQuarantines, error) {
+	c, pc, err := newClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &BlockQuarantines{c, pc}, nil
+}
+
+// Create creates bq.
+func (b *BlockQuarantines) Create(ctx context.Context, bq *v1alpha1.BlockQuarantine) (*v1alpha1.BlockQuarantine, error) {
+	return do(ctx, b.c.Post().Resource(bqResource).Body(bq), &v1alpha1.BlockQuarantine{})
+}
+
+// Get reads the BlockQuarantine name.
+func (b *BlockQuarantines) Get(ctx context.Context, name string) (*v1alpha1.BlockQuarantine, error) {
+	return do(ctx, b.c.Get().Resource(bqResource).Name(name), &v1alpha1.BlockQuarantine{})
+}
+
+// List lists BlockQuarantine objects.
+func (b *BlockQuarantines) List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.BlockQuarantineList, error) {
+	return do(ctx, b.c.Get().Resource(bqResource).VersionedParams(&opts, b.pc), &v1alpha1.BlockQuarantineList{})
+}
