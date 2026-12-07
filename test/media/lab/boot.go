@@ -30,7 +30,9 @@ import (
 // not through the GRUB in their image, so files on the lab host decide the
 // kernel.
 type Boot struct {
-	Kernel, Initrd, Cmdline string
+	Kernel  string `json:"kernel"`
+	Initrd  string `json:"initrd"`
+	Cmdline string `json:"cmdline"`
 }
 
 // ParseDomainBoot reads the <os> boot elements of virsh dumpxml output. A
@@ -76,9 +78,12 @@ func ParseDomainBoot(data []byte) (Boot, error) {
 // changes between QEMU's read and the hash, the check can pass although
 // QEMU read other bytes.
 type BootRecord struct {
-	VM string
+	VM string `json:"vm"`
 	Boot
-	KernelSHA256, InitrdSHA256, Release, ProcCmdline string
+	KernelSHA256 string `json:"kernelSHA256"`
+	InitrdSHA256 string `json:"initrdSHA256"`
+	Release      string `json:"release"`
+	ProcCmdline  string `json:"procCmdline"`
 }
 
 // CheckBoot returns one line per field that differs between the baseline

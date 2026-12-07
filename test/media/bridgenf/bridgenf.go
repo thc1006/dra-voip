@@ -31,7 +31,9 @@ import (
 
 // Flags are the three bridge-nf-call settings, global or of one bridge.
 type Flags struct {
-	IPTables, IP6Tables, ARPTables int
+	IPTables  int `json:"ipTables"`
+	IP6Tables int `json:"ip6Tables"`
+	ARPTables int `json:"arpTables"`
 }
 
 // ParseLsmod reports whether br_netfilter and nf_conntrack_bridge are

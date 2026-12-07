@@ -19,6 +19,7 @@ package lab
 import (
 	"bytes"
 	"fmt"
+	"time"
 )
 
 // Versions are the pinned versions and hashes of what a lab is built from.
@@ -26,14 +27,29 @@ import (
 // K8sKeySHA256Seen is the hash of Release.key as first read, kept only as a
 // record: the key is checked by fingerprint and expiry.
 type Versions struct {
-	BaseImageName, BaseImageURL, BaseImageSHA512            string
-	DebianSnapshot                                          string
-	Containerd, ContainerdSHA256, Runc, RuncSHA256          string
-	K8sRepo, K8sKeyFingerprint, K8sKeySHA256Seen            string
-	Kubernetes, KubeDeb, KubeadmDebSHA256, KubeletDebSHA256 string
-	KubectlDebSHA256, CRIToolsDeb, KubernetesCNIDeb         string
-	Flannel, FlannelManifestURL, FlannelManifestSHA256      string
-	FlannelImage, FlannelCNIImage                           string
+	BaseImageName         string `json:"baseImageName"`
+	BaseImageURL          string `json:"baseImageURL"`
+	BaseImageSHA512       string `json:"baseImageSHA512"`
+	DebianSnapshot        string `json:"debianSnapshot"`
+	Containerd            string `json:"containerd"`
+	ContainerdSHA256      string `json:"containerdSHA256"`
+	Runc                  string `json:"runc"`
+	RuncSHA256            string `json:"runcSHA256"`
+	K8sRepo               string `json:"k8sRepo"`
+	K8sKeyFingerprint     string `json:"k8sKeyFingerprint"`
+	K8sKeySHA256Seen      string `json:"k8sKeySHA256Seen"`
+	Kubernetes            string `json:"kubernetes"`
+	KubeDeb               string `json:"kubeDeb"`
+	KubeadmDebSHA256      string `json:"kubeadmDebSHA256"`
+	KubeletDebSHA256      string `json:"kubeletDebSHA256"`
+	KubectlDebSHA256      string `json:"kubectlDebSHA256"`
+	CRIToolsDeb           string `json:"criToolsDeb"`
+	KubernetesCNIDeb      string `json:"kubernetesCNIDeb"`
+	Flannel               string `json:"flannel"`
+	FlannelManifestURL    string `json:"flannelManifestURL"`
+	FlannelManifestSHA256 string `json:"flannelManifestSHA256"`
+	FlannelImage          string `json:"flannelImage"`
+	FlannelCNIImage       string `json:"flannelCNIImage"`
 }
 
 // DefaultVersions returns the versions this lab is pinned to.
@@ -85,3 +101,13 @@ func (v Versions) Env() []byte {
 	}
 	return b.Bytes()
 }
+
+// BuildEpsilonMax is the largest ε_rel the build check allows over 10 s of
+// probes to a VM: the initial value of design section 8.1, until
+// oracle-v1.json fixes it.
+const BuildEpsilonMax = 20 * time.Millisecond
+
+// BuildRateBound is R, the bound on the rate between a VM's clock and the
+// host's that ε_rel assumes: 0.25, the initial value of design section 8.1
+// the owner approved on 2026-12-04.
+const BuildRateBound = 0.25

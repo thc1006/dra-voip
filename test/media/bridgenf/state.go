@@ -24,14 +24,15 @@ import (
 
 // State is one bridge netfilter reading of a host.
 type State struct {
-	BrNetfilterLoaded, NFConntrackBridgeLoaded bool
+	BrNetfilterLoaded       bool `json:"brNetfilterLoaded"`
+	NFConntrackBridgeLoaded bool `json:"nfConntrackBridgeLoaded"`
 	// Global is nil when br_netfilter is not loaded.
-	Global *Flags
+	Global *Flags `json:"global"`
 	// Bridges maps a bridge name to its flags.
-	Bridges map[string]Flags
+	Bridges map[string]Flags `json:"bridges"`
 	// BridgeCtRules is what BridgeCtRules reports: conntrack hooked into
 	// the bridge by a rule or an object, whatever the flags say.
-	BridgeCtRules bool
+	BridgeCtRules bool `json:"bridgeCtRules"`
 }
 
 func (f Flags) nonZero(prefix string, names [3]string) []string {
