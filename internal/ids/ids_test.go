@@ -34,6 +34,7 @@ func TestIDsRoundTrip(t *testing.T) {
 		{"Nonce", func(s string) ([16]byte, string, error) { id, err := ParseNonce(s); return id, id.String(), err }},
 		{"EpochID", func(s string) ([16]byte, string, error) { id, err := ParseEpochID(s); return id, id.String(), err }},
 		{"EventID", func(s string) ([16]byte, string, error) { id, err := ParseEventID(s); return id, id.String(), err }},
+		{"DBID", func(s string) ([16]byte, string, error) { id, err := ParseDBID(s); return id, id.String(), err }},
 	} {
 		got, str, err := c.parse(s)
 		if err != nil || got != want || str != s {
@@ -68,8 +69,9 @@ func TestIDsAsJSON(t *testing.T) {
 		N Nonce
 		P EpochID
 		E EventID
+		D DBID
 	}
-	in := all{TxnID{1}, WriteID{2}, Nonce{3}, EpochID{4}, EventID{0x0f}}
+	in := all{TxnID{1}, WriteID{2}, Nonce{3}, EpochID{4}, EventID{0x0f}, DBID{5}}
 	b, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)

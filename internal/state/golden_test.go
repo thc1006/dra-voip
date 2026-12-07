@@ -53,7 +53,11 @@ func goldenValues(t *testing.T) []goldenValue {
 
 // scenario stores a fixed set of records. Each kind adds its own here.
 func scenario(tx *bolt.Tx) error {
-	return putCounts(tx, Counts{})
+	if err := putMeta(tx, testMeta); err != nil {
+		return err
+	}
+	_, err := putMarker(tx, testMarker)
+	return err
 }
 
 var kindNames = map[Kind]string{

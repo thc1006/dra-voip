@@ -204,10 +204,13 @@ func present(raw []byte, t reflect.Type) error {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
-	case reflect.Slice:
+	case reflect.Slice, reflect.Array:
 		var elems []json.RawMessage
 		if err := json.Unmarshal(raw, &elems); err != nil {
 			return err
+		}
+		if t.Kind() == reflect.Array && len(elems) != t.Len() {
+			return fmt.Errorf("%d elements for %v", len(elems), t)
 		}
 		for i, e := range elems {
 			if err := present(e, t.Elem()); err != nil {

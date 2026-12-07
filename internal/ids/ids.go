@@ -35,6 +35,8 @@ type (
 	EpochID [16]byte
 	// EventID names a quarantine event.
 	EventID [16]byte
+	// DBID names one state database, from its creation on.
+	DBID [16]byte
 )
 
 func (id TxnID) String() string   { return hex.EncodeToString(id[:]) }
@@ -42,6 +44,7 @@ func (id WriteID) String() string { return hex.EncodeToString(id[:]) }
 func (id Nonce) String() string   { return hex.EncodeToString(id[:]) }
 func (id EpochID) String() string { return hex.EncodeToString(id[:]) }
 func (id EventID) String() string { return hex.EncodeToString(id[:]) }
+func (id DBID) String() string    { return hex.EncodeToString(id[:]) }
 
 // MarshalText and UnmarshalText use the String form, so an ID is a JSON
 // string of 32 lowercase hex digits.
@@ -50,12 +53,14 @@ func (id WriteID) MarshalText() ([]byte, error) { return []byte(id.String()), ni
 func (id Nonce) MarshalText() ([]byte, error)   { return []byte(id.String()), nil }
 func (id EpochID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
 func (id EventID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+func (id DBID) MarshalText() ([]byte, error)    { return []byte(id.String()), nil }
 
 func (id *TxnID) UnmarshalText(b []byte) (err error)   { *id, err = ParseTxnID(string(b)); return }
 func (id *WriteID) UnmarshalText(b []byte) (err error) { *id, err = ParseWriteID(string(b)); return }
 func (id *Nonce) UnmarshalText(b []byte) (err error)   { *id, err = ParseNonce(string(b)); return }
 func (id *EpochID) UnmarshalText(b []byte) (err error) { *id, err = ParseEpochID(string(b)); return }
 func (id *EventID) UnmarshalText(b []byte) (err error) { *id, err = ParseEventID(string(b)); return }
+func (id *DBID) UnmarshalText(b []byte) (err error)    { *id, err = ParseDBID(string(b)); return }
 
 // Seq is the sequence number of the write.
 func (id WriteID) Seq() uint64 { return binary.BigEndian.Uint64(id[:8]) }
@@ -66,6 +71,7 @@ func ParseWriteID(s string) (WriteID, error) { return parse("WriteID", s) }
 func ParseNonce(s string) (Nonce, error)     { return parse("Nonce", s) }
 func ParseEpochID(s string) (EpochID, error) { return parse("EpochID", s) }
 func ParseEventID(s string) (EventID, error) { return parse("EventID", s) }
+func ParseDBID(s string) (DBID, error)       { return parse("DBID", s) }
 
 func parse(kind, s string) ([16]byte, error) {
 	var id [16]byte
