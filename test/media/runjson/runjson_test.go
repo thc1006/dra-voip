@@ -278,3 +278,18 @@ func TestErrorOrder(t *testing.T) {
 		t.Errorf("%d texts for the same errors", len(seen))
 	}
 }
+
+// Each error is one line that starts with its path, whatever the data hold.
+func TestErrorLines(t *testing.T) {
+	r := fixture(t, "g0a-baseline")
+	r.Resolved.RelayPorts[0].Relay = "relay-9\nverdict.value: forged"
+	err := r.Validate()
+	if err == nil || strings.Contains(err.Error(), "\nverdict.value") {
+		t.Errorf("err = %v", err)
+	}
+	data := bytes.Replace(readFile(t, "testdata/g0a-baseline.json"), []byte(`"modparams": {`), []byte(`"modparams": {"a\u001b[31m\nlab: is required": null,`), 1)
+	_, err = Decode(bytes.NewReader(data))
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b") || strings.Contains(err.Error(), "\nlab") {
+		t.Errorf("err = %q", err)
+	}
+}

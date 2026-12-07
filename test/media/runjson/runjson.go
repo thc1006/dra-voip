@@ -36,8 +36,10 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -674,7 +676,26 @@ type Run struct {
 // fieldError is a problem with the value at a JSON path.
 type fieldError struct{ path, msg string }
 
-func (e *fieldError) Error() string { return strings.TrimPrefix(e.path+": "+e.msg, ": ") }
+// Error escapes what is not printable, so that data cannot add a line or
+// a terminal control sequence.
+func (e *fieldError) Error() string {
+	s := strings.TrimPrefix(e.path+": "+e.msg, ": ")
+	if !strings.ContainsFunc(s, notPrintable) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if notPrintable(r) {
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func notPrintable(r rune) bool { return !unicode.IsPrint(r) || r == utf8.RuneError }
 
 func join(path, name string) string { return strings.TrimPrefix(path+"."+name, ".") }
 

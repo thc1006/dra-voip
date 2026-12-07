@@ -401,7 +401,7 @@ func (c *checker) results(r *Run) {
 	names := map[string]bool{}
 	for i, s := range r.Smoke {
 		if dup(names, s.Name) {
-			c.add(join(index("smoke", i), "name"), "%s is listed twice", s.Name)
+			c.add(join(index("smoke", i), "name"), "%q is listed twice", s.Name)
 		}
 		if !s.OK && s.Error == "" {
 			c.add(join(index("smoke", i), "error"), "is required when ok is false")
@@ -629,7 +629,7 @@ func (c *checker) inputs(r *Run) {
 		}
 		// Not by port: a relay may give a later call a port it released.
 		if dup(ports, [4]string{p.Relay, p.CallID, p.UA, string(p.Component)}) {
-			c.add(index("resolved.relayPorts", i), "the %s port of %s towards %s for %q is listed twice", p.Component, p.Relay, p.UA, p.CallID)
+			c.add(index("resolved.relayPorts", i), "the %s port of %q towards %q for %q is listed twice", p.Component, p.Relay, p.UA, p.CallID)
 		}
 	}
 	if r.Events.Calls != len(r.Resolved.CallIDs) {
@@ -727,7 +727,7 @@ func (c *checker) processes(r *Run) {
 	}
 	for i, p := range r.Resolved.RelayPorts {
 		if !relays[Name(p.Relay)] {
-			c.add(join(index("resolved.relayPorts", i), "relay"), "%s is not in relays", p.Relay)
+			c.add(join(index("resolved.relayPorts", i), "relay"), "%q is not in relays", p.Relay)
 		}
 		if !names[Name(p.UA)] {
 			c.add(join(index("resolved.relayPorts", i), "ua"), "%q is not in uas", p.UA)
@@ -735,7 +735,7 @@ func (c *checker) processes(r *Run) {
 	}
 	for i, q := range r.NGRequests {
 		if !relays[Name(q.Relay)] {
-			c.add(join(index("ngRequests", i), "relay"), "%s is not in relays", q.Relay)
+			c.add(join(index("ngRequests", i), "relay"), "%q is not in relays", q.Relay)
 		}
 	}
 }
@@ -750,7 +750,7 @@ func (c *checker) images(r *Run) {
 	for i, im := range r.Build.Images {
 		p := index("build.images", i)
 		if byID, byName := dup(ids, im.ID), dup(names, im.Name); byID || byName {
-			c.add(p, "%s %s is listed twice", im.Name, im.ID)
+			c.add(p, "%q %s is listed twice", im.Name, im.ID)
 		}
 		if strings.HasPrefix(im.Ref, OurImages) {
 			for _, f := range []struct {
@@ -1077,7 +1077,7 @@ func (c *checker) directions(r *Run) {
 	for i, d := range r.Directions {
 		p := index("directions", i)
 		if dup(seen, key{d.CallID, d.From, d.To}) {
-			c.add(p, "%s from %s to %s is listed twice", d.CallID, d.From, d.To)
+			c.add(p, "%q from %s to %s is listed twice", d.CallID, d.From, d.To)
 		}
 		if !calls[d.CallID] {
 			c.add(join(p, "callID"), "%q is not in resolved.callIDs", d.CallID)
@@ -1270,7 +1270,7 @@ func (c *checker) injections(r *Run) {
 		case !ok || name == "":
 			c.add(join(p, "clock"), "%q is not <clock>@<host>", in.Clock)
 		case !hosts[Name(host)]:
-			c.add(join(p, "clock"), "%s is not a host in build.kernels", host)
+			c.add(join(p, "clock"), "%q is not a host in build.kernels", host)
 		}
 		if in.Observer == "nftclock" && r.Build.Tools.Nftclock == "" {
 			c.add("build.tools.nftclock", "is required, as %s uses nftclock", p)
