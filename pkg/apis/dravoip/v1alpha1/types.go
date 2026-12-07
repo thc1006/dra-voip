@@ -50,7 +50,7 @@ type BlockEntry struct {
 	MediaLast     int64        `json:"mediaLast"`
 	GateIngress   ListenerSpec `json:"gateIngress"`
 	RelayBackend  ListenerSpec `json:"relayBackend"`
-	KamailioSetID int64        `json:"kamailioSetID"`
+	KamailioSetID int32        `json:"kamailioSetID"`
 	Authority     string       `json:"authority"`
 	Retired       bool         `json:"retired,omitzero"`
 }
@@ -59,7 +59,7 @@ type BlockEntry struct {
 type ListenerSpec struct {
 	Transport string `json:"transport"`
 	BindIP    string `json:"bindIP"`
-	Port      int64  `json:"port"`
+	Port      int32  `json:"port"`
 }
 
 // Owner is one entry of the ownership history; the last one is current.
@@ -157,7 +157,7 @@ type RelayEpochSpec struct {
 	ClaimUID    string `json:"claimUID"`
 	PodUID      string `json:"podUID"`
 	Epoch       string `json:"epoch"`
-	SetID       int64  `json:"setID"`
+	SetID       int32  `json:"setID"`
 	Incarnation int64  `json:"incarnation"`
 	Drain       Drain  `json:"drain,omitzero"`
 }

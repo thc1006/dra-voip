@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -69,9 +70,9 @@ func labBlock(i int) BlockEntry {
 	b := BlockEntry{
 		Name: "ep-0cb72c033ccec166614dd336", AdvertisedIP: "10.77.0.11",
 		MediaFirst: 20000, MediaLast: 20255,
-		GateIngress:   ListenerSpec{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001 + int64(i)},
-		RelayBackend:  ListenerSpec{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001 + int64(i)},
-		KamailioSetID: 1 + int64(i), Authority: "dra",
+		GateIngress:   ListenerSpec{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001 + int32(i)},
+		RelayBackend:  ListenerSpec{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001 + int32(i)},
+		KamailioSetID: 1 + int32(i), Authority: "dra",
 	}
 	if i > 0 {
 		b.Name = fmt.Sprintf("ep-%024x", i)
@@ -316,8 +317,8 @@ func TestTypesMatchCRD(t *testing.T) {
 // the same types, and that a field is required exactly when Go always
 // writes it.
 func matchSchema(t *testing.T, path string, typ reflect.Type, s *structuralschema.Structural) {
-	want := map[reflect.Kind]string{reflect.Struct: "object", reflect.Slice: "array",
-		reflect.String: "string", reflect.Int64: "integer", reflect.Bool: "boolean"}[typ.Kind()]
+	want := map[reflect.Kind]string{reflect.Struct: "object", reflect.Slice: "array", reflect.String: "string",
+		reflect.Int32: "integer", reflect.Int64: "integer", reflect.Bool: "boolean"}[typ.Kind()]
 	if s == nil {
 		t.Errorf("%s: no schema for Go %s", path, typ)
 		return
@@ -325,6 +326,15 @@ func matchSchema(t *testing.T, path string, typ reflect.Type, s *structuralschem
 	if s.Type != want {
 		t.Errorf("%s: Go %s, schema type %q", path, typ, s.Type)
 		return
+	}
+	// A Go int32 is format int32 in the schema and the other way round, with
+	// bounds that keep a value from overflowing it.
+	if v := s.ValueValidation; (v != nil && v.Format == "int32") != (typ.Kind() == reflect.Int32) {
+		t.Errorf("%s: Go %s, schema format int32 %v", path, typ, v != nil && v.Format == "int32")
+	}
+	if v := s.ValueValidation; typ.Kind() == reflect.Int32 &&
+		(v == nil || v.Minimum == nil || v.Maximum == nil || *v.Minimum < math.MinInt32 || *v.Maximum > math.MaxInt32) {
+		t.Errorf("%s: Go int32 without int32 bounds in the schema", path)
 	}
 	switch typ.Kind() {
 	case reflect.Slice:
