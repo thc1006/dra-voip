@@ -26,7 +26,8 @@ limitations under the License.
 //	                listing with no line of its own, so CMD must list one
 //	                block, as a table or chain, which ends with its brace
 //
-// nft's echo of a load comes first as "echo TAG LINE" and its stderr as
+// nft's echo of a load comes first as "echo TAG LINE", with the object's
+// handle under -a, which nft -e -i leaves out otherwise, and its stderr as
 // "detail TAG LINE"; a failed command ends its reply with "error TAG
 // MESSAGE". TAG is the inject's ID, or the command's name. A command that
 // timed out may still complete, and its late generation line could not be
@@ -74,11 +75,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	f.SetOutput(stderr)
 	timeout := f.Duration("timeout", time.Second, "how long nft gets for a command")
 	nftPath := f.String("nft", "nft", "the nft binary")
+	handles := f.Bool("a", false, "have nft echo each object's handle, as nft -a does")
 	if err := f.Parse(args); err != nil || f.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: nftclock [-timeout D] [-nft PATH] < COMMANDS")
+		_, _ = fmt.Fprintln(stderr, "usage: nftclock [-timeout D] [-nft PATH] [-a] < COMMANDS")
 		return 2
 	}
-	cmd := exec.Command(*nftPath, "-e", "-i")
+	nftArgs := []string{"-e", "-i"}
+	if *handles {
+		nftArgs = append([]string{"-a"}, nftArgs...)
+	}
+	cmd := exec.Command(*nftPath, nftArgs...)
 	in, err := cmd.StdinPipe()
 	var outPipe, errPipe io.ReadCloser
 	if err == nil {

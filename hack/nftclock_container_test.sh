@@ -19,10 +19,11 @@
 # Runs nftclock against the real nft in a container of the nft-helper image,
 # which only hosts the static binary mounted read-only, in a network
 # namespace of its own: two preps, an inject, a list of the injected rule and
-# an inject nft rejects. The rules need only nf_tables, which must be loaded
-# already; the run fails if the host's module list changes. Needs podman and
-# localhost/dra-voip/nft-helper:0.1, so make verify does not run it; run make
-# test-nftclock by hand after each change to test/media/cmd/nftclock.
+# an inject nft rejects, then a prep with -a for its handle. The rules need
+# only nf_tables, which must be loaded already; the run fails if the host's
+# module list changes. Needs podman and localhost/dra-voip/nft-helper:0.1, so
+# make verify does not run it; run make test-nftclock by hand after each
+# change to test/media/cmd/nftclock.
 
 set -o errexit -o nounset -o pipefail
 
@@ -46,17 +47,24 @@ before=$(modules)
 grep -qx nf_tables <<<"$before" || fail "nf_tables is not loaded; this test does not load modules"
 make -s -C "$root" nftclock
 
+# nftclock runs nftclock with args on the commands of stdin.
+nftclock() {
+  timeout 60 podman run -i --rm --name "$name" --label "$label" --network none \
+    --cap-add NET_ADMIN --memory=16g --memory-swap=16g --pull=never \
+    -v "$bin:/usr/local/bin/nftclock:ro" "$image" nftclock "$@"
+}
+
 rule='ip saddr 10.77.10.21 udp dport 20000-20255 counter drop comment "dravoip:block"'
 out=$(printf '%s\n' \
   'prep add table inet dravoip' \
   'prep add chain inet dravoip in { type filter hook input priority 0; }' \
   "inject block add rule inet dravoip in $rule" \
   'list list chain inet dravoip in' \
-  'inject bad add rule inet dravoip nosuch ip saddr 10.77.10.21 drop' |
-  timeout 60 podman run -i --rm --name "$name" --label "$label" --network none \
-    --cap-add NET_ADMIN --memory=16g --memory-swap=16g --pull=never \
-    -v "$bin:/usr/local/bin/nftclock:ro" "$image" nftclock) || fail "nftclock exited $?: $out"
+  'inject bad add rule inet dravoip nosuch ip saddr 10.77.10.21 drop' | nftclock) || fail "nftclock exited $?: $out"
 echo "$out"
+# With -a, nft echoes the handle a later delete names.
+handles=$(echo 'prep add table inet dravoip' | nftclock -a) || fail "nftclock -a exited $?: $handles"
+echo "$handles"
 
 after=$(modules)
 [[ $before == "$after" ]] || fail "the module list changed: $(diff <(echo "$before") <(echo "$after") || true)"
@@ -70,6 +78,6 @@ grep -qx end <<<"$out" || fail "the listing did not end"
 grep -q '^detail bad ' <<<"$out" || fail "no detail of the rejected rule"
 grep -q '^error bad Error: ' <<<"$out" || fail "the rejected rule got no error"
 if grep -Eq 'timeout|session broken' <<<"$out"; then fail "a command timed out"; fi
-# Whether nft's echo carries the rule's handle; nftclock does not need it.
-if grep -q '^echo block .*# handle [0-9]' <<<"$out"; then handle=yes; else handle=no; fi
-echo "ok: width $(((emax - emin) / 1000)) us, handle in echo: $handle, modules unchanged ($(wc -l <<<"$after"))"
+if grep -q '# handle' <<<"$out"; then fail "a handle without -a"; fi
+grep -q '^echo prep add table inet dravoip # handle [0-9]' <<<"$handles" || fail "-a: no handle in the echo"
+echo "ok: width $(((emax - emin) / 1000)) us, modules unchanged ($(wc -l <<<"$after"))"

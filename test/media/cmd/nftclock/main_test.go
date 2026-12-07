@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestMain(m *testing.M) {
 }
 
 // fakeNFT reads lines until EOF. ok answers list with a table, and any
-// other line with its echo and a new generation; error prints nft's three
+// other line with its echo, with a handle under -a, and a new generation; error prints nft's three
 // error lines to stderr; silent prints nothing; late prints the generation
 // 300 ms after the line; twice prints it twice.
 func fakeNFT(mode string) {
@@ -50,6 +51,8 @@ func fakeNFT(mode string) {
 		switch {
 		case mode == "ok" && strings.HasPrefix(in.Text(), "list "):
 			fmt.Print(listing)
+		case mode == "ok" && slices.Contains(os.Args[1:], "-a"):
+			fmt.Printf("%s # handle 7\n# new generation 3 by process 1 (nft)\n", in.Text())
 		case mode == "ok":
 			fmt.Printf("%s\n# new generation 3 by process 1 (nft)\n", in.Text())
 		case mode == "error":
@@ -188,5 +191,17 @@ func TestNftclockList(t *testing.T) {
 	}
 	if want := listing + "end"; code != 0 || strings.Join(lines, "\n") != want {
 		t.Errorf("exit %d, lines:\n%s\nwant 0 and:\n%s", code, strings.Join(lines, "\n"), want)
+	}
+}
+
+func TestNftclockHandle(t *testing.T) {
+	// nft -e -i echoes a rule's handle only with -a (nftables 1.1.3).
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{{nil, "echo prep add table inet dravoip"}, {[]string{"-a"}, "echo prep add table inet dravoip # handle 7"}} {
+		if code, lines := nftclock(t, "ok", "prep add table inet dravoip\n", tc.args...); code != 0 || lines[0] != tc.want {
+			t.Errorf("args %q: exit %d, lines %q; want %q first", tc.args, code, lines, tc.want)
+		}
 	}
 }
