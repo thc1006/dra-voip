@@ -258,14 +258,18 @@ func TestRows8To11(t *testing.T) {
 		}, 10},
 	})
 
-	checkNotRows(t, []rowCase{
-		// Writing back would hand an older incarnation's generations to
-		// the newer owner.
+	// Only a transfer adds an owner with a newer incarnation, so one owner
+	// newer than the local record means the local state went back; relays
+	// of the older incarnation may still run.
+	checkRows(t, []rowCase{
 		{"one owner newer than the local record, status never written", func(l *Local, e *External) {
 			e.Owners = []Owner{{MachineUUID: thisMachine, Incarnation: 3}}
 			e.Generation, e.WriterIncarnation = 0, 0
 			e.TxnID, e.WriteID, e.BootNonce = ids.TxnID{}, ids.WriteID{}, ids.Nonce{}
-		}, 8},
+		}, 9},
+	})
+
+	checkNotRows(t, []rowCase{
 		{"writeID in the history", history, 10},
 		{"no bootNonce written", func(l *Local, e *External) {
 			e.BootNonce = ids.Nonce{}
@@ -359,6 +363,55 @@ func TestRow5KeepInit(t *testing.T) {
 		l.OpenIntents = []Intent{{TxnID: e.TxnID, Kind: Grant, Init: init, Attempts: []ids.WriteID{e.WriteID}}}
 		if got := Evaluate(l, e); got.Row != 5 || got.KeepInit != init {
 			t.Errorf("initialization %v: %+v", init, got)
+		}
+	}
+}
+
+// TestRowsByOwnership checks a row for every mix of local record, owner
+// count, external writerIncarnation and generation. Everything else is
+// fixed: this machine, no conflict, no intent of ours, no archive marker,
+// an empty scan, local generations 5, and a bootNonce and writeID that are
+// set, and not ours, only when the generation is above 0.
+func TestRowsByOwnership(t *testing.T) {
+	const owner = 3
+	// Per local record: one owner, then two; writerIncarnation below,
+	// equal to and above the owner's; generation 0, then 5.
+	want := map[string][12]int{
+		"none":  {6, 10, 6, 9, 6, 10, 7, 7, 9, 9, 12, 10},
+		"equal": {8, 8, 14, 10, 14, 10, 8, 8, 14, 10, 14, 10},
+		"older": {9, 9, 9, 9, 9, 9, 7, 7, 9, 9, 14, 10},
+		"newer": {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
+	}
+	incarnation := map[string]int64{"none": 0, "equal": owner, "older": owner - 1, "newer": owner + 1}
+	for local, rows := range want {
+		i := 0
+		for _, owners := range [][]Owner{
+			{{MachineUUID: thisMachine, Incarnation: owner}},
+			{{MachineUUID: thisMachine, Incarnation: owner - 1}, {MachineUUID: thisMachine, Incarnation: owner}},
+		} {
+			for _, writer := range []int64{owner - 1, owner, owner + 1} {
+				for _, gen := range []uint64{0, 5} {
+					l := Local{
+						HasRecord:   local != "none",
+						Scan:        ScanEmpty,
+						MachineUUID: thisMachine,
+						Incarnation: incarnation[local],
+						NonceSeen:   func(ids.Nonce) bool { return false },
+						WriteIDSeen: func(ids.WriteID) bool { return false },
+					}
+					if l.HasRecord {
+						l.LocalGen, l.AckedGen = 5, 5
+					}
+					e := External{Exists: true, Owners: owners, Generation: gen, WriterIncarnation: writer}
+					if gen > 0 {
+						e.BootNonce, e.WriteID = ids.Nonce{1}, ids.WriteID{8: 1}
+					}
+					if got := Evaluate(l, e); got.Row != rows[i] {
+						t.Errorf("local %s, %d owners, writer %d, generation %d: row %d, want %d", local, len(owners), writer, gen, got.Row, rows[i])
+					}
+					i++
+				}
+			}
 		}
 	}
 }
