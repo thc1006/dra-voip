@@ -17,6 +17,11 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -101,4 +106,48 @@ func setFile(root fstest.MapFS, name, data string) { root[name] = &fstest.MapFil
 func init() {
 	readOnly = append(readOnly, "ip rule", "ip -j route ", "ip -d -j link show ", "lsmod", sudoKey("nft -j list ruleset"),
 		virshKey("version"), "apt-mark showhold", "chronyc -c ", "systemctl is-active ")
+}
+
+// tools is the fake host with the local tools of up acting on real files
+// under the state directory. Every argv is recorded in h, and h.fail and
+// h.out apply to it.
+type tools struct {
+	h *fakeHost
+}
+
+func newTools(h *fakeHost) *tools { return &tools{h: h} }
+
+// handles reports whether argv is a tool of t rather than of h.
+func handles(argv []string) bool { return argv[0] == "curl" }
+
+func (t *tools) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+	if !handles(argv) {
+		return t.h.exec(ctx, argv, stdin)
+	}
+	h := t.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, slices.Clone(argv))
+	key := strings.Join(argv, " ")
+	if err := h.fail[key]; err != nil {
+		return nil, []byte(err.Error()), err
+	}
+	return nil, nil, os.WriteFile(argv[6], []byte("base image"), 0o600)
+}
+
+// baseImage writes a base image and pins its SHA-512 until the test ends.
+func baseImage(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), lab.BaseImageName)
+	if err := os.WriteFile(p, []byte("base image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := lab.FileSHA512(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := baseImageSHA512
+	baseImageSHA512 = sum
+	t.Cleanup(func() { baseImageSHA512 = old })
+	return p
 }

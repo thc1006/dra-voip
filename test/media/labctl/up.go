@@ -59,7 +59,9 @@ type upPhase struct {
 }
 
 // upPhases are the phases of up in order.
-var upPhases = []upPhase{}
+var upPhases = []upPhase{
+	{"boot-files", bootFiles},
+}
 
 // upRun is one lab build under way.
 type upRun struct {
