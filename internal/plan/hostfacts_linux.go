@@ -43,22 +43,22 @@ import (
 // CollectHost runs the probes of node-facts on this host. counters are
 // the nft counters the node's blocks need.
 func CollectHost(ctx context.Context, counters []string) (HostFacts, error) {
-	f := HostFacts{NetNSMode: proc.ProbeNetNSMode().String()}
+	f := HostFacts{NetNSMode: proc.ProbeNetNSMode().String(), Errs: map[string]string{}}
 	if err := collectPorts(ctx, &f); err != nil {
 		return f, err
 	}
 	collectRuntime(ctx, &f, counters)
 	if err := checkStateDir(StateDir, 0); err != nil {
-		f.StateDir = err.Error()
+		f.Errs["state-dir"] = err.Error()
 	}
 	if err := proc.ProbePeerPidfd(); err != nil {
-		f.PeerPidfd = err.Error()
+		f.Errs["peer-pidfd"] = err.Error()
 	}
 	switch vm, bound, err := hostcheck.VMGenID(); {
 	case err != nil:
-		f.VMGenID = err.Error()
+		f.Errs["vmgenid"] = err.Error()
 	case vm && !bound:
-		f.VMGenID = "a VM with no device bound to the vmgenid driver"
+		f.Errs["vmgenid"] = "a VM with no device bound to the vmgenid driver"
 	}
 	return f, nil
 }
@@ -226,7 +226,6 @@ var (
 // outside /var/run/cdi, the kubelet's log verbosity and the nft table inet
 // dravoip with the counters.
 func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
-	f.Errs = map[string]string{}
 	fail := func(err error, items ...string) {
 		for _, i := range items {
 			f.Errs[i] = err.Error()

@@ -85,13 +85,9 @@ func (r Report) Write(w io.Writer) error {
 // returns its standard output.
 type Exec func(ctx context.Context, node string, stdin io.Reader, argv ...string) ([]byte, error)
 
-// HostFacts is what "dra-voip-plan node-facts" reads on a node. A string
-// says why a probe failed and is empty when it passed.
+// HostFacts is what "dra-voip-plan node-facts" reads on a node.
 type HostFacts struct {
-	StateDir  string `json:"stateDir,omitempty"`
-	PeerPidfd string `json:"peerPidfd,omitempty"`
-	NetNSMode string `json:"netnsMode"`
-	VMGenID   string `json:"vmgenid,omitempty"`
+	NetNSMode string
 	// The sysctls of the host's port ranges, as read.
 	PortRange, ReservedPorts, UnprivilegedPortStart string
 	Addresses                                       []netip.Addr
@@ -103,7 +99,8 @@ type HostFacts struct {
 	Containerd       ContainerdConfig
 	OurSpecs         []string
 	KubeletVerbosity string
-	// Errs says why a probe failed, by item; nft fails here too.
+	// Errs says why a probe failed, by item; state-dir, peer-pidfd,
+	// vmgenid and nft have no other result.
 	Errs map[string]string
 }
 
@@ -139,15 +136,15 @@ func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []
 
 // checkHost adds the results of the node's host probes.
 func checkHost(r *Report, node string, f HostFacts) {
-	r.add("state-dir", node, errOf(f.StateDir))
-	r.add("peer-pidfd", node, errOf(f.PeerPidfd))
+	r.add("state-dir", node, errOf(f.Errs["state-dir"]))
+	r.add("peer-pidfd", node, errOf(f.Errs["peer-pidfd"]))
 	if f.NetNSMode == "ioctl" {
 		r.add("netns-ioctl", node, nil)
 	} else {
 		r.warn("netns-ioctl", node, fmt.Errorf("mode %q: callers' network namespaces are read from /proc", f.NetNSMode))
 	}
-	if f.VMGenID != "" {
-		r.warn("vmgenid", node, errors.New(f.VMGenID))
+	if e := f.Errs["vmgenid"]; e != "" {
+		r.warn("vmgenid", node, errors.New(e))
 	} else {
 		r.add("vmgenid", node, nil)
 	}

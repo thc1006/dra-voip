@@ -96,8 +96,8 @@ func only(lines []string, items ...string) []string {
 }
 
 func TestPreflightHostItems(t *testing.T) {
-	bad := HostFacts{StateDir: "/var/lib/dra-voip has mode 0755, not 0700", PeerPidfd: "proc: SO_PEERPIDFD: protocol not available",
-		NetNSMode: "proc", VMGenID: "a VM with no device bound to the vmgenid driver"}
+	bad := HostFacts{NetNSMode: "proc", Errs: map[string]string{"state-dir": "/var/lib/dra-voip has mode 0755, not 0700",
+		"peer-pidfd": "proc: SO_PEERPIDFD: protocol not available", "vmgenid": "a VM with no device bound to the vmgenid driver"}}
 	bad.PortRange, bad.UnprivilegedPortStart, bad.UDP, bad.TCP = goodHost.PortRange, "1024", goodHost.UDP, goodHost.TCP
 	bad.Containerd, bad.KubeletVerbosity = goodHost.Containerd, "4"
 	kc := fake.NewClientset(node("a", nil), node("b", nil), apiserver("kube-apiserver-a"))
@@ -129,7 +129,7 @@ func TestPreflightHostItems(t *testing.T) {
 
 func TestPreflightNodeFactsFail(t *testing.T) {
 	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", nil))
-	facts := map[string]any{"a": errors.New("podman a: exit status 125"), "b": `{"netnsMode":"ioctl","extra":1}`, "c": goodHost}
+	facts := map[string]any{"a": errors.New("podman a: exit status 125"), "b": `{"NetNSMode":"ioctl","extra":1}`, "c": goodHost}
 	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, facts), nil)
 	if err != nil {
 		t.Fatal(err)

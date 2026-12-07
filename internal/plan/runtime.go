@@ -76,8 +76,8 @@ func kubeletVerbosity(log string) string {
 // nft table. A probe that could not run fails its item.
 func checkRuntime(r *Report, node string, f HostFacts, worker bool) {
 	check := func(item string, err error) {
-		if e := f.Errs[item]; e != "" {
-			err = errors.New(e)
+		if e := errOf(f.Errs[item]); e != nil {
+			err = e
 		}
 		r.add(item, node, err)
 	}

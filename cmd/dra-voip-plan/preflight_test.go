@@ -53,7 +53,7 @@ func fakeCluster(t *testing.T, facts string) {
 	}
 }
 
-const good = `{"netnsMode":"ioctl","PortRange":"32768 60999","UnprivilegedPortStart":"1024",
+const good = `{"NetNSMode":"ioctl","PortRange":"32768 60999","UnprivilegedPortStart":"1024",
 	"UDP":{"Complete":true},"TCP":{"Complete":true},"KubeletVerbosity":"4",
 	"Containerd":{"EnableCDI":true,"CDISpecDirs":["/var/run/cdi"]}}`
 
@@ -69,7 +69,7 @@ func TestMainPreflight(t *testing.T) {
 		rc          int
 	}{
 		{good, "ok   state-dir n1\n", 0},
-		{strings.Replace(good, "{", `{"stateDir":"/var/lib/dra-voip is on tmpfs",`, 1), "FAIL state-dir n1: /var/lib/dra-voip is on tmpfs\n", 1},
+		{strings.Replace(good, "{", `{"Errs":{"state-dir":"/var/lib/dra-voip is on tmpfs"},`, 1), "FAIL state-dir n1: /var/lib/dra-voip is on tmpfs\n", 1},
 	} {
 		fakeCluster(t, tc.facts)
 		var stdout, stderr bytes.Buffer

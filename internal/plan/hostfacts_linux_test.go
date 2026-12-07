@@ -195,7 +195,7 @@ func TestCollectRuntime(t *testing.T) {
 		}
 		return nftcount.Counter{}, nil
 	}
-	var f HostFacts
+	f := HostFacts{Errs: map[string]string{}}
 	collectRuntime(t.Context(), &f, []string{"media-ep-1", "media-ep-2"})
 	if !f.Containerd.EnableCDI || len(f.OurSpecs) != 1 || f.OurSpecs[0] != filepath.Join(etc, "ours.yaml") || f.KubeletVerbosity != "4" ||
 		f.Errs["nft"] != "counter media-ep-2: nftcount: counter not used by any rule" || len(f.Errs) != 1 {
@@ -206,7 +206,7 @@ func TestCollectRuntime(t *testing.T) {
 	}
 	runCmd = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("exit status 1") }
 	nftTable = func(context.Context, string) (uint64, error) { return 0, nftcount.ErrNotFound }
-	f = HostFacts{}
+	f = HostFacts{Errs: map[string]string{}}
 	collectRuntime(t.Context(), &f, nil)
 	for _, item := range []string{"containerd-cdi", "cdi-other-dirs", "kubelet-verbosity", "nft"} {
 		if f.Errs[item] == "" {
