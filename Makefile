@@ -92,6 +92,7 @@ verify-hack:
 	hack/endpoint-vectors_test.sh
 	hack/verify-codegen_test.sh
 	hack/fetch-control-plane_test.sh
+	hack/fetch-helm_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:
