@@ -93,12 +93,6 @@ type BlockRecord struct {
 func (b *BlockRecord) def() []byte { return []byte(strings.Join(b.Def, "\n") + "\n") }
 
 func (b *BlockRecord) checkFields() error {
-	optional := func(field, s string) error {
-		if s == "" {
-			return nil
-		}
-		return lowerUUID(field, s)
-	}
 	switch {
 	case len(b.Def) != 9 || b.Def[0] != endpoint.SchemaLine:
 		return errors.New("def is not nine lines of " + endpoint.SchemaLine)
@@ -109,20 +103,14 @@ func (b *BlockRecord) checkFields() error {
 	case b.EndpointSHA256 != "" && !hex64(b.EndpointSHA256), b.CDISHA256 != "" && !hex64(b.CDISHA256):
 		return errors.New("a SHA-256 is not 64 lowercase hex digits")
 	}
-	for _, err := range []error{optional("claimUID", b.ClaimUID), optional("podUID", b.PodUID), lowerUUID("stateBootID", b.StateBootID)} {
-		if err != nil {
-			return err
+	for field, s := range map[string]string{"claimUID": b.ClaimUID, "podUID": b.PodUID} {
+		if s != "" {
+			if err := lowerUUID(field, s); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
-}
-
-// checkKey recomputes the device name from def.
-func (b *BlockRecord) checkKey(key []byte) error {
-	if name := endpoint.NameOf(b.def()); name != string(key) {
-		return fmt.Errorf("def names %s", name)
-	}
-	return nil
+	return lowerUUID("stateBootID", b.StateBootID)
 }
 
 // LocalTx is one local transaction. A write goes only through a method

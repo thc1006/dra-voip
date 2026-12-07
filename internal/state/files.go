@@ -119,41 +119,7 @@ func (l *LocalTx) DeleteGrantFiles(r, uid string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	inUse := false
-	check := func(bucket string, f func(k, v []byte) (bool, error)) error {
-		path := bs("rec", r, bucket)
-		b := bucketAt(l.tx, path)
-		if b == nil || inUse {
-			return nil
-		}
-		return b.ForEach(func(k, v []byte) (err error) {
-			if !inUse {
-				inUse, err = f(k, v)
-			}
-			return err
-		})
-	}
-	err = errors.Join(
-		check("blocks", func(k, v []byte) (bool, error) {
-			var b BlockRecord
-			err := openJSON(bs("rec", r, "blocks"), k, v, KindBlock, &b)
-			return b.ClaimUID == uid, err
-		}),
-		check("epochs", func(k, v []byte) (bool, error) {
-			var e Epoch
-			err := openJSON(bs("rec", r, "epochs"), k, v, KindEpoch, &e)
-			return e.ClaimUID == uid && e.End == "", err
-		}),
-		check("intents", func(k, v []byte) (bool, error) {
-			var in Intent
-			err := openJSON(bs("rec", r, "intents"), k, v, KindIntent, &in)
-			if err != nil || in.Kind != IntentGrant || in.Body.ClaimUID != uid {
-				return false, err
-			}
-			abandoned, err := l.Abandoned(r, ids.TxnID(k))
-			return !abandoned, err
-		}),
-	)
+	inUse, err := l.uidInUse(r, uid)
 	if err != nil || inUse {
 		return false, err
 	}
@@ -164,4 +130,43 @@ func (l *LocalTx) DeleteGrantFiles(r, uid string) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// uidInUse reports whether uid holds a block of record r, or has an
+// epoch that has not ended or a grant intent that was not abandoned.
+func (l *LocalTx) uidInUse(r, uid string) (bool, error) {
+	if b := bucketAt(l.tx, bs("rec", r, "blocks")); b != nil {
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var blk BlockRecord
+			if err := openJSON(bs("rec", r, "blocks"), k, v, KindBlock, &blk); err != nil || blk.ClaimUID == uid {
+				return err == nil, err
+			}
+		}
+	}
+	if b := bucketAt(l.tx, bs("rec", r, "epochs")); b != nil {
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var e Epoch
+			if err := openJSON(bs("rec", r, "epochs"), k, v, KindEpoch, &e); err != nil || e.ClaimUID == uid && e.End == "" {
+				return err == nil, err
+			}
+		}
+	}
+	if b := bucketAt(l.tx, bs("rec", r, "intents")); b != nil {
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var in Intent
+			if err := openJSON(bs("rec", r, "intents"), k, v, KindIntent, &in); err != nil {
+				return false, err
+			}
+			if in.Kind != IntentGrant || in.Body.ClaimUID != uid {
+				continue
+			}
+			if abandoned, err := l.Abandoned(r, ids.TxnID(k)); err != nil || !abandoned {
+				return err == nil, err
+			}
+		}
+	}
+	return false, nil
 }

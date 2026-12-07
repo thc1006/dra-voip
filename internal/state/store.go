@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -156,17 +157,11 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	if _, _, err := Open(path, key, value); err != nil {
 		return fmt.Errorf("refusing to write: %w", err)
 	}
-	var c *Counts
-	add := func(root string, inc []byte, depth int) error {
-		if c == nil {
-			read, err := readCounts(tx)
-			if err != nil {
-				return err
-			}
-			c = &read
-		}
-		return c.added(root, inc, depth)
+	c, err := readCounts(tx)
+	if err != nil {
+		return err
 	}
+	changed := false
 	root := string(path[0])
 	b, err := tx.CreateBucketIfNotExists(path[0])
 	if err != nil {
@@ -174,9 +169,10 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	}
 	for i, name := range path[1:] {
 		if b.Bucket(name) == nil {
-			if err := add(root, path[1], i+1); err != nil {
+			if err := c.added(root, path[1], i+1); err != nil {
 				return err
 			}
+			changed = true
 		}
 		if b, err = b.CreateBucketIfNotExists(name); err != nil {
 			return err
@@ -184,9 +180,10 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	}
 	isNew := b.Get(key) == nil
 	if len(path) == 1 && isNew {
-		if err := add(root, nil, 0); err != nil {
+		if err := c.added(root, nil, 0); err != nil {
 			return err
 		}
+		changed = true
 	}
 	if err := b.Put(key, value); err != nil {
 		return err
@@ -197,10 +194,10 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 			return err
 		}
 	}
-	if c == nil {
+	if !changed {
 		return nil
 	}
-	return putCounts(tx, *c)
+	return putCounts(tx, c)
 }
 
 // del removes key from a record's bucket at path and from its gen count.
@@ -235,7 +232,7 @@ func (c *Counts) added(root string, inc []byte, depth int) error {
 		return fmt.Errorf("%d-byte incarnation", len(inc))
 	}
 	i, found := slices.BinarySearchFunc(c.Archived, binary.BigEndian.Uint64(inc), func(a ArchiveCount, t uint64) int {
-		return cmpUint64(a.Incarnation, t)
+		return cmp.Compare(a.Incarnation, t)
 	})
 	if depth == 1 && !found {
 		c.Archived = slices.Insert(c.Archived, i, ArchiveCount{Incarnation: binary.BigEndian.Uint64(inc)})
@@ -244,16 +241,6 @@ func (c *Counts) added(root string, inc []byte, depth int) error {
 		c.Archived[i].Records++
 	}
 	return nil
-}
-
-func cmpUint64(a, b uint64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
 }
 
 var countedRoots = []string{"markers", "boots", "claims.granted", "claims.revoked", "claims.retired", "rec", "archive"}

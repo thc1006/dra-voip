@@ -97,8 +97,8 @@ func TestEpochsEventsSyncs(t *testing.T) {
 			t.Errorf("%s passed", name)
 		}
 	}
-	checkZeroRoundTrip[Epoch](t)
-	checkZeroRoundTrip[Event](t)
+	checkZeroRoundTrip(t, Epoch{})
+	checkZeroRoundTrip(t, Event{})
 }
 
 // A transfer moves the record whole; every value is resealed for its new

@@ -159,12 +159,12 @@ func TestHistoryCounts(t *testing.T) {
 // The payload types so far, each from its zero value through the writer
 // and back through the strict reader.
 func TestPayloadTypesZeroRoundTrip(t *testing.T) {
-	checkZeroRoundTrip[productUUID](t)
-	checkZeroRoundTrip[Counts](t)
-	checkZeroRoundTrip[Marker](t)
-	checkZeroRoundTrip[grantedEntry](t)
-	checkZeroRoundTrip[revokedEntry](t)
-	checkZeroRoundTrip[retiredEntry](t)
+	checkZeroRoundTrip(t, productUUID{})
+	checkZeroRoundTrip(t, Counts{})
+	checkZeroRoundTrip(t, Marker{})
+	checkZeroRoundTrip(t, grantedEntry{})
+	checkZeroRoundTrip(t, revokedEntry{})
+	checkZeroRoundTrip(t, retiredEntry{})
 }
 
 func TestRecordName(t *testing.T) {

@@ -26,6 +26,8 @@ import (
 	"unicode/utf8"
 
 	kjson "sigs.k8s.io/json"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // payloadV1 is the payload version of every kind in schema 1.
@@ -41,16 +43,12 @@ func sealJSON(path [][]byte, key []byte, kind Kind, v any) ([]byte, error) {
 	return Seal(path, key, Header{kind, payloadV1, JSON}, b), nil
 }
 
-// A payload type may add its own field rules to read step 6 and check
-// that it agrees with its key, read step 7.
-type (
-	fieldChecker interface{ checkFields() error }
-	keyChecker   interface{ checkKey(key []byte) error }
-)
+// fieldChecker is a payload type's own field rules, read step 6.
+type fieldChecker interface{ checkFields() error }
 
 // openJSON opens the value at key in the buckets of path as kind and
-// decodes it into v. A payload that does not decode is unreadable; one
-// that disagrees with its key is corrupt.
+// decodes it into v. A payload that does not decode is unreadable; a
+// block whose def does not give its key is corrupt.
 func openJSON(path [][]byte, key, value []byte, kind Kind, v any) error {
 	bad := func(verdict Verdict, err error) error {
 		return &ValueError{verdict, append(path[:len(path):len(path)], key), err.Error()}
@@ -70,9 +68,9 @@ func openJSON(path [][]byte, key, value []byte, kind Kind, v any) error {
 			return bad(Unreadable, err)
 		}
 	}
-	if c, ok := v.(keyChecker); ok {
-		if err := c.checkKey(key); err != nil {
-			return bad(Corrupt, err)
+	if b, ok := v.(*BlockRecord); ok {
+		if name := endpoint.NameOf(b.def()); name != string(key) {
+			return bad(Corrupt, fmt.Errorf("def names %s", name))
 		}
 	}
 	return nil

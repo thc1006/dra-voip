@@ -24,11 +24,9 @@ import (
 	"strings"
 )
 
-// Every value is an envelope: format id "DV", envelope version, kind,
-// payload version (2 bytes), encoding, a reserved zero byte, payload
-// length L (4 bytes), the payload, and a crc32c (4 bytes). Bytes 0 to 2
-// and 8 to 11, the trailing crc32c and its input never change in any
-// envelope version, so any value can be checked before it is understood.
+// An envelope is "DV", version, kind, payload version (2), encoding, 0,
+// payload length (4), payload, crc32c (4). Bytes 0 to 2, 8 to 11 and the
+// crc32c never move, so any version can be checked before it is read.
 const (
 	EnvelopeVersion = 1
 	EnvelopeLen     = headerLen + 4

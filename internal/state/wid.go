@@ -27,11 +27,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 )
 
-// The writeID history of a record is in chunks: each key is the sequence
-// number its chunk starts at, each value up to WIDChunk random halves in
-// order. A chunk starts at any number, as after a transfer the numbers go
-// on, so a chunk is found by its start, never by dividing by N.
-
 // AppendWriteID adds w, whose sequence number must be the record's next,
 // to the history of record r. The last chunk is checked before it is
 // extended and resealed; a full one starts a new chunk.
@@ -96,9 +91,10 @@ func (l *LocalTx) InHistory(r string, w ids.WriteID) (bool, error) {
 	return false, nil
 }
 
-// lookup returns the random half of seq in the history at path. Seek
-// gives the first chunk starting at or after seq, or nil past the last,
-// so unless it starts at seq the chunk to search is the one before.
+// lookup returns the random half of seq in the history at path. A chunk
+// can start anywhere, so it is found by its start: Seek gives the first
+// at or after seq, or nil past the last, and unless it starts at seq the
+// chunk to search is the one before.
 func lookup(tx *bolt.Tx, path [][]byte, seq uint64) ([8]byte, bool, error) {
 	var random [8]byte
 	b := bucketAt(tx, path)

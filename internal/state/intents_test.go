@@ -185,8 +185,8 @@ func TestIntentFields(t *testing.T) {
 			t.Errorf("%s: %+v passed", name, in)
 		}
 	}
-	checkZeroRoundTrip[Intent](t)
-	checkZeroRoundTrip[Change](t)
+	checkZeroRoundTrip(t, Intent{})
+	checkZeroRoundTrip(t, Change{})
 }
 
 // One key less or more in intents, attempts and abandoned is corrupt.

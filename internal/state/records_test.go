@@ -131,8 +131,8 @@ func TestBlockFields(t *testing.T) {
 			t.Errorf("gen %+v passed", g)
 		}
 	}
-	checkZeroRoundTrip[Gen](t)
-	checkZeroRoundTrip[BlockRecord](t)
+	checkZeroRoundTrip(t, Gen{})
+	checkZeroRoundTrip(t, BlockRecord{})
 }
 
 // A second transaction cannot run between the read and the write of a

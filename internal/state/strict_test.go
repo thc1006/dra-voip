@@ -42,13 +42,6 @@ func (s *strictSample) checkFields() error {
 	return nil
 }
 
-func (s *strictSample) checkKey(key []byte) error {
-	if string(key) != s.Name {
-		return errors.New("key is not the name")
-	}
-	return nil
-}
-
 func TestDecodeStrictTable(t *testing.T) {
 	ok := `{"name":"ab","state":"Cooling","tags":["t"],"seen":{"k":1},"txn":"000102030405060708090a0b0c0d0e0f","u8":255,"i64":-5,"u64":18446744073709551615}`
 	with := func(old, new string) string { return strings.Replace(ok, old, new, 1) }
@@ -79,29 +72,13 @@ func TestDecodeStrictTable(t *testing.T) {
 		{"ID number", with(`"000102030405060708090a0b0c0d0e0f"`, `1`), false},
 		{"enum", with(`"Cooling"`, `"cooling"`), false},
 	} {
-		key := []byte("ab")
-		if tc.ok {
-			key = []byte(tc.payload[9 : strings.IndexByte(tc.payload[9:], '"')+9])
-		}
-		v := Seal(testPath, key, Header{KindBlock, 1, JSON}, []byte(tc.payload))
-		err := openJSON(testPath, key, v, KindBlock, new(strictSample))
+		v := Seal(testPath, testKey, Header{KindBlock, 1, JSON}, []byte(tc.payload))
+		err := openJSON(testPath, testKey, v, KindBlock, new(strictSample))
 		if tc.ok && err != nil || !tc.ok && verdict(err) != Unreadable {
 			t.Errorf("%s: %s: %v, want ok %v or unreadable", tc.name, tc.payload, err, tc.ok)
 		}
 	}
-}
-
-// A payload that decodes but disagrees with its key is corrupt: the
-// node's own records no longer agree.
-func TestOpenJSONKeyMismatchIsCorrupt(t *testing.T) {
-	v, err := sealJSON(testPath, []byte("cd"), KindBlock, strictSample{Name: "ab", State: "Available"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := openJSON(testPath, []byte("cd"), v, KindBlock, new(strictSample)); verdict(err) != Corrupt {
-		t.Errorf("openJSON = %v, want corrupt", err)
-	}
-	checkZeroRoundTrip[strictSample](t)
+	checkZeroRoundTrip(t, strictSample{})
 }
 
 func TestDecodeRefusesWidthlessNumbers(t *testing.T) {

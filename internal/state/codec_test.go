@@ -70,16 +70,14 @@ func checkPayloadType(t *testing.T, typ reflect.Type) {
 
 // checkZeroRoundTrip encodes the zero value of a payload type and one with
 // every slice nil, and decodes both strictly.
-func checkZeroRoundTrip[T any](t *testing.T) {
+func checkZeroRoundTrip(t *testing.T, zero any) {
 	t.Helper()
-	var zero T
 	checkPayloadType(t, reflect.TypeOf(zero))
 	b, err := encodeJSON(zero)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got T
-	if err := decodeJSON(b, &got); err != nil {
+	if err := decodeJSON(b, reflect.New(reflect.TypeOf(zero)).Interface()); err != nil {
 		t.Errorf("%T: %s does not decode: %v", zero, b, err)
 	}
 }
@@ -97,7 +95,7 @@ func TestEncodeFillsNil(t *testing.T) {
 	if v.L != nil || v.In[0].L != nil {
 		t.Error("encodeJSON changed its argument")
 	}
-	checkZeroRoundTrip[sample](t)
+	checkZeroRoundTrip(t, sample{})
 }
 
 func TestDecodeSteps(t *testing.T) {
