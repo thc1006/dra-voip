@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1290,7 +1291,9 @@ func TestBridgeNetfilterChanged(t *testing.T) {
 // TestValidateScales grows a list to tens of thousands of entries, which a
 // run.json of a few MiB can hold, and fails if Validate scans the list once
 // per entry: that takes seconds to minutes where one pass takes a fraction
-// of a second.
+// of a second. It counts the CPU time of the thread that runs Validate:
+// on a loaded host, wall time also counts waits for a CPU, which differ
+// from run to run by more than the factor of two the check allows.
 func TestValidateScales(t *testing.T) {
 	call := func(r *Run, i int) string {
 		id := fmt.Sprintf("call-%d@ua-a", i)
@@ -1336,9 +1339,11 @@ func TestValidateScales(t *testing.T) {
 				for i := range n {
 					tc.grow(&r, i)
 				}
-				start := time.Now()
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				start := threadCPU(t)
 				err := r.Validate()
-				d := time.Since(start)
+				d := threadCPU(t) - start
 				if err != nil {
 					t.Fatalf("%d entries: %.300s", n, err.Error())
 				}
@@ -1358,7 +1363,7 @@ func TestValidateScales(t *testing.T) {
 					return
 				}
 			}
-			t.Errorf("%d entries took %v, but %d took %v", tc.n, big, tc.n/10, small)
+			t.Errorf("%d entries took %v of CPU time, but %d took %v", tc.n, big, tc.n/10, small)
 		})
 	}
 }
