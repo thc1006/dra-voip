@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -113,5 +114,77 @@ func TestRelayEndAfterUnprepare(t *testing.T) {
 	}
 	if len(tn.relays) != 0 {
 		t.Errorf("relays %v still watched", tn.relays)
+	}
+}
+
+// unprepared leaves testBlock in Cleaning, never authorized.
+func (tn *testNode) unprepared(t *testing.T) {
+	t.Helper()
+	tn.prepared(t)
+	if err := tn.unprepare(t, testUID); err != nil || tn.block(t).State != "Cleaning" {
+		t.Fatalf("Unprepare: %v, block %s", err, tn.block(t).State)
+	}
+}
+
+// Cleaning waits for a scan clear of the block's ports and for the media
+// counter, and then records the counter as Cooling's base.
+func TestCleaningToCooling(t *testing.T) {
+	tn := newTestNode(t)
+	tn.unprepared(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 9)}
+	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cleaning" {
+		t.Fatalf("socket on gateIngress: %v, block %s", err, tn.block(t).State)
+	}
+	tn.dumps = nil
+	tn.Packets = func(context.Context, string) (uint64, error) { return 0, errors.New("no table") }
+	if err := tn.Clean(context.Background()); err == nil || tn.block(t).State != "Cleaning" {
+		t.Fatalf("no counter: %v, block %s", err, tn.block(t).State)
+	}
+	tn.Packets = func(_ context.Context, block string) (uint64, error) {
+		if block != testBlock {
+			t.Errorf("counter of %s", block)
+		}
+		return 5, nil
+	}
+	if err := tn.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Cooling" || b.CoolingBase != 5 {
+		t.Errorf("block %s with base %d, want Cooling with 5", b.State, b.CoolingBase)
+	}
+}
+
+// A block whose relay has not ended stays in Cleaning.
+func TestCleaningNeedsEpochRetired(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	tn.started(t, &alive)
+	tn.setBlock(t, "Cleaning", false)
+	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cleaning" {
+		t.Fatalf("relay alive: %v, block %s", err, tn.block(t).State)
+	}
+	alive, tn.dumps = false, nil
+	if err := tn.WatchEpochs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != "Cooling" {
+		t.Errorf("relay ended: %v, block %s, want Cooling", err, tn.block(t).State)
+	}
+}
+
+// Past 120 s in one boot, Cleaning ends in Quarantined.
+func TestCleaningDeadline120s(t *testing.T) {
+	tn := newTestNode(t)
+	tn.unprepared(t)
+	// A socket keeps the block in Cleaning.
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:20000", 9)}
+	for _, c := range []struct {
+		after time.Duration
+		want  string
+	}{{CleaningDeadline, "Cleaning"}, {CleaningDeadline + time.Nanosecond, "Quarantined"}} {
+		tn.Boottime = func() int64 { return 42 + int64(c.after) }
+		if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != c.want {
+			t.Errorf("after %v: %v, block %s, want %s", c.after, err, tn.block(t).State, c.want)
+		}
 	}
 }

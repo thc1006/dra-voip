@@ -60,6 +60,9 @@ type Node struct {
 	// Alive tells whether a relay still runs: proc.Identity.Alive outside
 	// tests.
 	Alive func(proc.Identity) (bool, error)
+	// Packets returns the inbound media packets of block: its nftcount
+	// counter media-<block> outside tests.
+	Packets func(ctx context.Context, block string) (uint64, error)
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock

@@ -147,6 +147,7 @@ func newTestNode(t *testing.T) *testNode {
 		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: 1}, nil
 	}
 	n.RelayEpochs = &tn.res
+	n.Packets = func(context.Context, string) (uint64, error) { return 0, nil }
 	n.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: n.grantFiles}
 	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 	boot := ids.Nonce{9}

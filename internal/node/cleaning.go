@@ -23,13 +23,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // watch keeps the relay of epoch for WatchEpochs.
@@ -103,4 +106,88 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	delete(n.relays, epoch)
 	n.mu.Unlock()
 	return nil
+}
+
+// CleaningDeadline bounds Cleaning in one boot (design L711).
+const CleaningDeadline = 120 * time.Second
+
+// Clean moves each Cleaning block on: to Quarantined past its deadline,
+// or to Cooling once its relay's epoch has ended and no socket holds its
+// ports, with the inbound packets of its media range as the base.
+func (n *Node) Clean(ctx context.Context) error {
+	var ready, late []string
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		all, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		for _, b := range all {
+			switch {
+			case b.State != "Cleaning":
+			case b.StateBootID == n.BootID && time.Duration(n.Boottime()-b.StateBoottime) > CleaningDeadline:
+				late = append(late, b.Name)
+			case b.Epoch == (ids.EpochID{}):
+				ready = append(ready, b.Name)
+			default:
+				e, _, err := tx.tx.Epoch(n.Record, b.Epoch)
+				if err != nil {
+					return err
+				}
+				if e.End != "" {
+					ready = append(ready, b.Name)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, block := range late {
+		errs = append(errs, n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+			if b.State != "Cleaning" {
+				return b.State, nil
+			}
+			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: "CleaningDeadline"})
+		}))
+	}
+	for _, block := range ready {
+		errs = append(errs, n.cool(ctx, block))
+	}
+	return errors.Join(errs...)
+}
+
+// cool moves Cleaning block to Cooling once no socket holds its ports.
+func (n *Node) cool(ctx context.Context, block string) error {
+	var b endpoint.Block
+	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, err = n.blockOf(tx.tx, block); return err }); err != nil {
+		return err
+	}
+	udp, tcp, err := n.dumps(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range []sockdiag.Scan{
+		sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast),
+		sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port),
+		sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port),
+	} {
+		if !s.Clear() {
+			return nil
+		}
+	}
+	base, err := n.Packets(ctx, block)
+	if err != nil {
+		return fmt.Errorf("media counter of %s: %w", block, err)
+	}
+	return n.commitBlockState(ctx, block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+		if r.State != "Cleaning" {
+			return r.State, nil
+		}
+		return "Cooling", tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
+			r.CoolingBase = base
+			return nil
+		})
+	})
 }
