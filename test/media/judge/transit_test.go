@@ -54,7 +54,7 @@ func TestTransitPairs(t *testing.T) {
 	sent := leg("10.77.10.21:4000", "10.77.10.11:20144", 7, 100, 4, 0, none)
 	delays := []time.Duration{1000000, 3000000, 2000000, 1000000}
 	recv := leg("10.77.10.11:20170", "10.77.10.22:4000", 7, 100, 4, 0, func(k int) time.Duration { return delays[k] })
-	got := judge.DirTransit("ua-a/relay-1/ua-b", []rtp.Leg{recv, sent}, relayA, bRTP)
+	got := judge.DirTransit("ua-a/relay-1/ua-b", []rtp.Leg{recv, sent}, "bridge", relayA, "bridge", bRTP)
 	if !slices.Equal(got.Times, delays) || got.Max != 3*time.Millisecond {
 		t.Errorf("times %v max %v, want %v max 3ms", got.Times, got.Max, delays)
 	}
@@ -70,15 +70,15 @@ func TestTransitUnpaired(t *testing.T) {
 	recv := leg("10.77.10.11:20170", "10.77.10.22:4000", 7, 100, 3, 0, none)
 	other := leg("10.77.10.30:4000", "10.77.10.22:4000", 9, 103, 1, 0, none)
 	other.Packets[0].Timestamp = sent.Packets[3].Timestamp
-	got := judge.DirTransit("k", []rtp.Leg{sent, recv, other}, relayA, bRTP)
+	got := judge.DirTransit("k", []rtp.Leg{sent, recv, other}, "bridge", relayA, "bridge", bRTP)
 	if len(got.Times) != 3 || got.SentOnly != 1 || got.ReceivedOnly != 1 {
 		t.Errorf("transit %+v, want 3 paired, one sent only, one received only", got)
 	}
 	early := leg("10.77.10.11:20170", "10.77.10.22:4000", 7, 100, 3, -2*time.Millisecond, none)
-	if got := judge.DirTransit("k", []rtp.Leg{sent, early}, relayA, bRTP); got.Max != -2*time.Millisecond {
+	if got := judge.DirTransit("k", []rtp.Leg{sent, early}, "bridge", relayA, "bridge", bRTP); got.Max != -2*time.Millisecond {
 		t.Errorf("max %v of packets captured 2ms early, want -2ms", got.Max)
 	}
-	if got := judge.DirTransit("k", []rtp.Leg{recv}, relayA, bRTP); got.Times != nil || got.Max != 0 || got.ReceivedOnly != 3 {
+	if got := judge.DirTransit("k", []rtp.Leg{recv}, "bridge", relayA, "bridge", bRTP); got.Times != nil || got.Max != 0 || got.ReceivedOnly != 3 {
 		t.Errorf("without the sender: %+v, want no times, max 0 and 3 received only", got)
 	}
 }
@@ -92,10 +92,10 @@ func TestTransitReverseLarger(t *testing.T) {
 		leg("10.77.10.22:4000", "10.77.10.11:20170", 7, 100, 3, 0, none),
 		leg("10.77.10.11:20144", "10.77.10.21:4000", 7, 100, 3, 15*time.Millisecond, none),
 	}
-	if ab := judge.DirTransit("ab", legs, relayA, bRTP); ab.Max != 2*time.Millisecond || len(ab.Times) != 3 {
+	if ab := judge.DirTransit("ab", legs, "bridge", relayA, "bridge", bRTP); ab.Max != 2*time.Millisecond || len(ab.Times) != 3 {
 		t.Errorf("a to b: %+v, want 3 packets, max 2ms", ab)
 	}
-	if ba := judge.DirTransit("ba", legs, relayB, aRTP); ba.Max != 15*time.Millisecond || len(ba.Times) != 3 {
+	if ba := judge.DirTransit("ba", legs, "bridge", relayB, "bridge", aRTP); ba.Max != 15*time.Millisecond || len(ba.Times) != 3 {
 		t.Errorf("b to a: %+v, want 3 packets, max 15ms", ba)
 	}
 }
@@ -108,7 +108,7 @@ func TestTransitDuplicate(t *testing.T) {
 	recv.Packets[2].At = recv.Packets[2].At.Add(50 * time.Millisecond)
 	sent.Packets = append(sent.Packets, sent.Packets[0])
 	sent.Packets[2].At = sent.Packets[2].At.Add(30 * time.Millisecond)
-	got := judge.DirTransit("k", []rtp.Leg{sent, recv}, relayA, bRTP)
+	got := judge.DirTransit("k", []rtp.Leg{sent, recv}, "bridge", relayA, "bridge", bRTP)
 	if want := []time.Duration{time.Millisecond, time.Millisecond}; !slices.Equal(got.Times, want) || got.SentOnly != 0 || got.ReceivedOnly != 0 {
 		t.Errorf("transit %+v, want %v", got, want)
 	}
@@ -125,8 +125,25 @@ func TestTransitWrap(t *testing.T) {
 	recv.Packets = []rtp.Packet{sent.Packets[0], again}
 	recv.Packets[0].At = recv.Packets[0].At.Add(time.Millisecond)
 	recv.Packets[1].At = recv.Packets[1].At.Add(4 * time.Millisecond)
-	got := judge.DirTransit("k", []rtp.Leg{sent, recv}, relayA, bRTP)
+	got := judge.DirTransit("k", []rtp.Leg{sent, recv}, "bridge", relayA, "bridge", bRTP)
 	if want := []time.Duration{time.Millisecond, 4 * time.Millisecond}; !slices.Equal(got.Times, want) {
+		t.Errorf("times %v, want %v", got.Times, want)
+	}
+}
+
+// G0b sees the leg to B at the worker's tap and later at B's: the transit
+// is to B's. A copy captured earlier counts even if its leg comes later.
+func TestTransitCapturePoints(t *testing.T) {
+	sent := leg("10.77.10.21:4000", "10.77.10.11:20144", 7, 100, 3, 0, none)
+	sent.Key.CapturePoint = "ua-a"
+	worker := leg("10.77.10.11:20170", "10.77.10.22:4000", 7, 100, 3, time.Millisecond, none)
+	worker.Key.CapturePoint = "worker"
+	tapB := leg("10.77.10.11:20170", "10.77.10.22:4000", 7, 100, 3, 5*time.Millisecond, none)
+	tapB.Key.CapturePoint = "ua-b"
+	early := leg("10.77.10.11:20170", "10.77.10.22:4000", 7, 100, 1, 4*time.Millisecond, none)
+	early.Key.CapturePoint = "ua-b"
+	got := judge.DirTransit("k", []rtp.Leg{sent, worker, tapB, early}, "ua-a", relayA, "ua-b", bRTP)
+	if want := []time.Duration{4 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond}; !slices.Equal(got.Times, want) {
 		t.Errorf("times %v, want %v", got.Times, want)
 	}
 }

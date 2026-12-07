@@ -49,11 +49,12 @@ type packetID struct {
 }
 
 // DirTransit pairs the packets sent to up, the relay's address for the
-// sender, with those sent to down, the receiver's address, by SSRC and
-// sequence number. Copies count from the first.
-func DirTransit(key string, legs []rtp.Leg, up, down netip.AddrPort) Transit {
-	sent := firstSeen(legs, up)
-	received := firstSeen(legs, down)
+// sender, as capture point from saw them, with those sent to down, the
+// receiver's address, as capture point to saw them, by SSRC and sequence
+// number. Copies count from the first at each point.
+func DirTransit(key string, legs []rtp.Leg, from string, up netip.AddrPort, to string, down netip.AddrPort) Transit {
+	sent := firstSeen(legs, from, up)
+	received := firstSeen(legs, to, down)
 	tr := Transit{Key: key, ReceivedOnly: len(received.first)}
 	for _, id := range sent.order {
 		r, ok := received.first[id]
@@ -76,11 +77,12 @@ type seen struct {
 	order []packetID
 }
 
-// firstSeen returns the first copy captured of each packet to dst.
-func firstSeen(legs []rtp.Leg, dst netip.AddrPort) seen {
+// firstSeen returns the first copy that point captured of each packet to
+// dst.
+func firstSeen(legs []rtp.Leg, point string, dst netip.AddrPort) seen {
 	s := seen{first: map[packetID]rtp.Packet{}}
 	for _, l := range legs {
-		if l.Key.Dst != dst {
+		if l.Key.CapturePoint != point || l.Key.Dst != dst {
 			continue
 		}
 		for _, p := range l.Packets {

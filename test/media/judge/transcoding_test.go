@@ -76,7 +76,7 @@ func TestTranscoding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			legs, q := relayed(), pcmu()
 			tc.edit(legs, &q)
-			j := judge.Transcoding(call, legs, relayA, bRTP, q, "capture/bridge.pcap", "ng/query.json")
+			j := judge.Transcoding(call, legs, "bridge", relayA, bRTP, q, "capture/bridge.pcap", "ng/query.json")
 			if j.Kind != judge.NoTranscoding || j.Result != tc.result || len(j.Reasons) != len(tc.why) {
 				t.Fatalf("judgment %+v, want %s for %v", j, tc.result, tc.why)
 			}

@@ -44,16 +44,16 @@ type QueryMedia struct {
 
 // Transcoding judges that the relay did not transcode direction d. The
 // packets sent to up, the relay's address for the sender, and those sent
-// to down, the receiver's address, must carry the same payload when they
-// pair as DirTransit pairs them; and each media of the query must have
+// to down, the receiver's address, as capture point point saw both, must
+// carry the same payload when they pair as DirTransit pairs them; and each media of the query must have
 // codec PCMU/8000 and no transcoding flag. Equal bytes alone do not show
 // that no transcoding took place, so all three are checked and each that
 // fails is a reason. Without media in the query the judgment is void,
 // unless a payload already differs.
-func Transcoding(d Direction, legs []rtp.Leg, up, down netip.AddrPort, q Query, capture, query string) Judgment {
+func Transcoding(d Direction, legs []rtp.Leg, point string, up, down netip.AddrPort, q Query, capture, query string) Judgment {
 	j := Judgment{Direction: d, Kind: NoTranscoding, Result: Holds, Evidence: []string{capture, query},
 		EvidenceFrom: q.At, EvidenceTo: q.At}
-	sent, received := firstSeen(legs, up), firstSeen(legs, down)
+	sent, received := firstSeen(legs, point, up), firstSeen(legs, point, down)
 	for _, id := range sent.order {
 		r, ok := received.first[id]
 		if !ok {
