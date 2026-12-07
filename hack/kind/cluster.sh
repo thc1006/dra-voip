@@ -23,7 +23,8 @@
 # builds. The cluster has a podman network of its own name, and its
 # kubeconfig is DIR/kubeconfig, not the user's. create then records the
 # cluster in DIR/cluster.json, as record does; a failed create deletes what
-# it left. podman can fail to stop a node, so deleting is retried three times;
+# it left. create needs kind v0.33.0 and refuses a cluster of that name that
+# exists. podman can fail to stop a node, so deleting is retried three times;
 # then any container, network or volume of the cluster left is listed.
 # load copies podman's images into the nodes without docker.
 
@@ -34,6 +35,21 @@ image=${KIND_NODE_IMAGE:-localhost/dra-voip/kind-node:v1.37.3}
 export KIND_EXPERIMENTAL_PROVIDER=podman
 
 create() { # NAME DIR
+  local kind left
+  # cluster.yaml relies on how kind v0.33.0 resolves hostPath and merges
+  # node patches.
+  kind=$(kind version)
+  if [[ $kind != "kind v0.33.0 "* ]]; then
+    echo "cluster.sh: needs kind v0.33.0, not $kind" >&2
+    return 1
+  fi
+  # A failed create deletes the cluster, so never start over one that is
+  # there: it may be another run's.
+  left=$(residue "$1")
+  if [[ -n $left ]]; then
+    printf 'cluster.sh: %s exists; not creating it:\n%s\n' "$1" "$left" >&2
+    return 1
+  fi
   # record runs in a process of its own, so that errexit holds in it.
   if ! (cd "$root" && KIND_EXPERIMENTAL_PODMAN_NETWORK=$1 kind create cluster --name "$1" \
     --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s) ||

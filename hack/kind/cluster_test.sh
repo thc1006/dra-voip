@@ -31,16 +31,18 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 name=dravoip-g1-t
 export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
+export FAKE_KIND=v0.33.0
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
 #!/usr/bin/env bash
 echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-}" >>"$FAKE_LOG/kind"
 case $1 in
-  version) echo 'kind v0.33.0 go1.26.7 linux/amd64' ;;
+  version) echo "kind $FAKE_KIND go1.26.7 linux/amd64" ;;
   get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
   create)
     : >"$FAKE_STATE/network"
+    printf 'container %s Up\n' "$4-control-plane" "$4-worker" >"$FAKE_STATE/containers"
     # The control plane's extraMounts path is relative to the working dir.
     [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create ]] ||
       { echo 'create failed' >&2 && exit 1; }
@@ -96,19 +98,23 @@ echo "$*" >>"$FAKE_LOG/sleep"
 EOF
 chmod +x "$tmp"/bin/*
 
-# cluster: the state of a cluster left on the host, with an anonymous volume
-# of another cluster whose name starts the same.
-cluster() {
+# fresh: a host without the cluster, with a volume of another cluster whose
+# name starts the same. cluster: the state of a cluster left on the host.
+fresh() {
   rm -rf "$tmp/state"
   mkdir "$tmp/state"
-  printf 'container %s Exited (137)\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
-  : >"$tmp/state/network"
+  echo "[{\"Name\": \"v3\", \"Labels\": {\"$name-x-worker\": \"true\"}}]" >"$tmp/state/volumes"
   for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
     mkdir "$tmp/state/kubelet-$node"
     printf '%s\n' 'cgroupDriver: systemd' 'cgroupRoot: /kubelet' >"$tmp/state/kubelet-$node/config.yaml"
     echo "KUBELET_KUBEADM_ARGS=\"--node-ip=x$([[ $node != *worker* ]] || echo ' --v=4')\"" \
       >"$tmp/state/kubelet-$node/kubeadm-flags.env"
   done
+}
+cluster() {
+  fresh
+  printf 'container %s Exited (137)\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
+  : >"$tmp/state/network"
   cat >"$tmp/state/volumes" <<EOF
 [{"Name": "v1", "Labels": {"$name-worker": "true"}}, {"Name": "v2", "Labels": {}},
  {"Name": "v3", "Labels": {"$name-x-worker": "true"}}, {"Name": "v4", "Labels": null}]
@@ -141,7 +147,7 @@ json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
 loaded() { [[ $(cat "$tmp/log/loaded" 2>/dev/null) == "$1" ]]; }
 root=$(cd "$hack/../.." && pwd)
 
-cluster
+fresh
 run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
@@ -158,21 +164,33 @@ ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv
 check "create records the nodes' kubelets and ports" json \
   '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts, .kubeletFlags] | join(" ")] | unique | join(", ")' \
   "systemd /kubelet $ports --node-ip=x, systemd /kubelet $ports --node-ip=x --v=4"
-cluster
+fresh
 FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
 check "create records the NodePort range flag" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "31000-31999 flag"
-cluster
+fresh
 FAKE_FAIL=record run create "$name" "$tmp/out"
 check "failed record fails" test "$rc" -ne 0
 check "failed record deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed record writes no record" test ! -e "$tmp/out/cluster.json"
 
-cluster
+fresh
 FAKE_FAIL=create run create "$name" "$tmp/out"
 check "failed create fails" test "$rc" -ne 0
 check "failed create deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed create removes the network" test ! -e "$tmp/state/network"
+
+cluster
+run create "$name" "$tmp/out"
+check "create over an existing cluster fails" test "$rc" -ne 0
+check "create over an existing cluster says so" has "$name exists; not creating it"
+check "create over an existing cluster deletes nothing" calls kind '^delete' 0
+check "create over an existing cluster leaves it" test -e "$tmp/state/containers"
+fresh
+FAKE_KIND=v0.32.0 run create "$name" "$tmp/out"
+check "other kind fails" test "$rc" -ne 0
+check "other kind is reported" has "needs kind v0.33.0"
+check "other kind creates nothing" calls kind '^create' 0
 
 # Delete retries and reports residue.
 cluster
