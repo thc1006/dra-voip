@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -71,18 +72,25 @@ func TestNodeUIDChangeRestartsPublisher(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(started) != 2 || started[0].uid != "uid-1" || started[1].uid != "uid-2" {
-		t.Fatalf("started %+v", started)
+	var uids []types.UID
+	for _, f := range started {
+		uids = append(uids, f.uid)
 	}
-	if !started[0].stopped || started[1].stopped || len(started[0].published) != 2 || len(started[1].published) != 1 {
-		t.Errorf("first plugin %+v, second %+v", started[0], started[1])
+	if want := []types.UID{"uid-1", "uid-2"}; !slices.Equal(uids, want) {
+		t.Fatalf("started plugins for %q, want %q", uids, want)
+	}
+	if f := started[0]; !f.stopped || len(f.published) != 2 {
+		t.Errorf("plugin for uid-1: stopped %v, published %d times; want true, 2", f.stopped, len(f.published))
+	}
+	if f := started[1]; f.stopped || len(f.published) != 1 {
+		t.Errorf("plugin for uid-2: stopped %v, published %d times; want false, 1", f.stopped, len(f.published))
 	}
 	fail = true
 	if err := p.Publish(t.Context(), "uid-3", entries); err == nil {
 		t.Fatal("published for uid-3 without a plugin")
 	}
 	if got := readyz(p); !started[1].stopped || got != http.StatusServiceUnavailable {
-		t.Errorf("uid-2's plugin stopped %v, uid-3's failed to start: /readyz %d, want 503", started[1].stopped, got)
+		t.Errorf("uid-3's plugin failed to start: uid-2's stopped %v, /readyz %d; want true, 503", started[1].stopped, got)
 	}
 }
 
@@ -96,11 +104,11 @@ func TestReadyzAfterFirstPublish(t *testing.T) {
 		return plugin, nil
 	})
 	if got := readyz(p); got != http.StatusServiceUnavailable {
-		t.Errorf("before publishing: %d", got)
+		t.Errorf("before publishing: /readyz %d, want 503", got)
 	}
 	_ = p.Publish(t.Context(), "uid-1", nil)
 	if got := readyz(p); got != http.StatusServiceUnavailable {
-		t.Errorf("after a failed publish: %d", got)
+		t.Errorf("after a failed start: /readyz %d, want 503", got)
 	}
 	fail = false
 	if err := p.Publish(t.Context(), "uid-1", nil); err == nil {
@@ -114,7 +122,7 @@ func TestReadyzAfterFirstPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := readyz(p); got != http.StatusOK {
-		t.Errorf("after publishing: %d", got)
+		t.Errorf("after publishing: /readyz %d, want 200", got)
 	}
 }
 
@@ -145,8 +153,11 @@ func TestPluginOutlivesPublishCall(t *testing.T) {
 	if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
 		t.Fatal(err)
 	}
-	if len(started) != 1 || started[0].ctx.Err() != nil {
-		t.Fatalf("%d plugins started, first one's ctx ended: %v; want 1 still running", len(started), started[0].ctx.Err() != nil)
+	if len(started) != 1 {
+		t.Fatalf("%d plugins started, want 1", len(started))
+	}
+	if started[0].ctx.Err() != nil {
+		t.Error("plugin stopped with the ctx of the Publish that started it")
 	}
 	if got := readyz(p); got != http.StatusOK {
 		t.Errorf("after the call's ctx ended: /readyz %d, want 200", got)

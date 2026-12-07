@@ -77,8 +77,16 @@ func TestPublishTaints(t *testing.T) {
 
 func TestRetiredNotPublished(t *testing.T) {
 	r := Resources(node, []Entry{entry(t, 0, "Retired"), entry(t, 1, "Available")})
-	if s := r.Pools[node].Slices; len(s) != 1 || len(s[0].Devices) != 1 || s[0].Devices[0].Name != entry(t, 1, "").Name {
-		t.Errorf("slices %+v", s)
+	var got [][]string
+	for _, s := range r.Pools[node].Slices {
+		var names []string
+		for _, d := range s.Devices {
+			names = append(names, d.Name)
+		}
+		got = append(got, names)
+	}
+	if want := [][]string{{entry(t, 1, "").Name}}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("block 0 Retired, block 1 Available: slices %v, want %v", got, want)
 	}
 }
 
@@ -92,7 +100,7 @@ func TestNodePools(t *testing.T) {
 		var names []string
 		for i, s := range slices {
 			if len(s.Devices) == 0 && n > 0 || len(s.Devices) > 64 || i < len(slices)-1 && len(s.Devices) != 64 {
-				t.Errorf("%d blocks: slice %d has %d devices", n, i, len(s.Devices))
+				t.Errorf("%d blocks: slice %d of %d has %d devices, want 64, or 1 to 64 in the last", n, i, len(slices), len(s.Devices))
 			}
 			for _, d := range s.Devices {
 				names = append(names, d.Name)
@@ -133,22 +141,30 @@ func TestPublishedSliceRebuildsEndpointAndOwner(t *testing.T) {
 		}
 	}
 	if len(list.Items) != 1 {
-		t.Fatalf("%d slices", len(list.Items))
+		t.Fatalf("%d slices in the API, want 1", len(list.Items))
 	}
 	s := list.Items[0]
-	if s.Spec.Driver != endpoint.DriverName || s.Spec.Pool.Name != node || s.Spec.NodeName == nil || *s.Spec.NodeName != node {
-		t.Errorf("slice spec %+v", s.Spec)
+	var nodeName string
+	if s.Spec.NodeName != nil {
+		nodeName = *s.Spec.NodeName
+	}
+	if s.Spec.Driver != endpoint.DriverName || s.Spec.Pool.Name != node || nodeName != node {
+		t.Errorf("slice of driver %q, pool %q, node %q; want %q, %q, %q", s.Spec.Driver, s.Spec.Pool.Name, nodeName, endpoint.DriverName, node, node)
 	}
 	if len(s.Spec.Devices) != len(entries) {
-		t.Fatalf("%d devices", len(s.Spec.Devices))
+		t.Fatalf("%d devices in the slice, want %d", len(s.Spec.Devices), len(entries))
 	}
 	for i, d := range s.Spec.Devices {
 		b, err := rebuild(d.Attributes)
 		if err != nil || b != entries[i].Block || d.Name != endpoint.DeviceName(b) {
 			t.Errorf("device %s rebuilds to %+v, %v; want %+v", d.Name, b, err, entries[i].Block)
 		}
-		if (len(d.Taints) > 0) != (entries[i].State != "Available") {
-			t.Errorf("device %s in %s: taints %v", d.Name, entries[i].State, d.Taints)
+		want := 1
+		if entries[i].State == "Available" {
+			want = 0
+		}
+		if len(d.Taints) != want {
+			t.Errorf("device %s in %s: %d taints %v, want %d", d.Name, entries[i].State, len(d.Taints), d.Taints, want)
 		}
 	}
 }
