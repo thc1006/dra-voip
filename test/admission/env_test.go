@@ -23,11 +23,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -164,6 +167,21 @@ func (e *env) Admin() *client { return &client{url: e.url, http: e.admin} }
 // Anonymous returns a client without credentials.
 func (e *env) Anonymous() *client { return &client{url: e.url, http: e.anon} }
 
+// As returns a client that the admin uses to impersonate user with groups
+// and extra. Extra keys are percent-encoded, as kube-apiserver expects.
+func (e *env) As(user string, groups []string, extra map[string][]string) *client {
+	h := http.Header{"Impersonate-User": {user}}
+	for _, g := range groups {
+		h.Add("Impersonate-Group", g)
+	}
+	for k, vs := range extra {
+		for _, v := range vs {
+			h.Add("Impersonate-Extra-"+url.PathEscape(k), v)
+		}
+	}
+	return &client{url: e.url, http: e.admin, header: h}
+}
+
 // Do sends body, if not nil, as JSON and returns the status code and the
 // response body; a transport error counts as code 0.
 func (c *client) Do(t *testing.T, method, path string, body any) (int, []byte) {
@@ -224,5 +242,81 @@ func TestEnvStarts(t *testing.T) {
 	// Anonymous requests reach RBAC, which allows them nothing here.
 	if code, body := e.Anonymous().Do(t, http.MethodGet, "/api/v1/namespaces", nil); code != http.StatusForbidden {
 		t.Errorf("anonymous lists namespaces: %d %s, want 403", code, body)
+	}
+}
+
+func TestAsImpersonates(t *testing.T) {
+	e := startEnv(t)
+	user := "system:serviceaccount:dra-voip-system:dra-voip-node"
+	extra := map[string][]string{"authentication.kubernetes.io/node-name": {"worker-a"}}
+	code, body := e.As(user, []string{"system:serviceaccounts"}, extra).Do(t, http.MethodPost,
+		"/apis/authentication.k8s.io/v1/selfsubjectreviews",
+		map[string]any{"apiVersion": "authentication.k8s.io/v1", "kind": "SelfSubjectReview"})
+	var r struct {
+		Status struct {
+			UserInfo struct {
+				Username string              `json:"username"`
+				Groups   []string            `json:"groups"`
+				Extra    map[string][]string `json:"extra"`
+			} `json:"userInfo"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(body, &r); code != http.StatusCreated || err != nil {
+		t.Fatalf("SelfSubjectReview: %d %s", code, body)
+	}
+	u := r.Status.UserInfo
+	groups := []string{"system:serviceaccounts", "system:authenticated"}
+	if u.Username != user || !slices.Equal(u.Groups, groups) || !maps.EqualFunc(u.Extra, extra, slices.Equal) {
+		t.Errorf("userInfo %+v, want %s %q %v", u, user, groups, extra)
+	}
+	// The admin's own groups do not carry over: RBAC grants alice nothing.
+	if code, body := e.As("alice", nil, nil).Do(t, http.MethodGet, "/api/v1/namespaces", nil); code != http.StatusForbidden {
+		t.Errorf("alice lists namespaces: %d %s, want 403", code, body)
+	}
+}
+
+func TestPolicyDenies(t *testing.T) {
+	e := startEnv(t)
+	create := func(path string, obj map[string]any) {
+		t.Helper()
+		if code, body := e.Admin().Do(t, http.MethodPost, path, obj); code != http.StatusCreated {
+			t.Fatalf("POST %s: %d %s", path, code, body)
+		}
+	}
+	api := "/apis/admissionregistration.k8s.io/v1/"
+	create("/api/v1/namespaces", map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "h0"}})
+	create(api+"validatingadmissionpolicies", map[string]any{
+		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+		"metadata": map[string]any{"name": "h0.dra.voip"},
+		"spec": map[string]any{
+			"failurePolicy": "Fail",
+			"matchConstraints": map[string]any{"resourceRules": []any{map[string]any{
+				"apiGroups": []any{""}, "apiVersions": []any{"v1"}, "operations": []any{"CREATE"}, "resources": []any{"configmaps"},
+			}}},
+			"validations": []any{map[string]any{"expression": "object.metadata.name != 'denied'", "message": "h0 denies this name"}},
+		},
+	})
+	create(api+"validatingadmissionpolicybindings", map[string]any{
+		"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+		"metadata": map[string]any{"name": "h0.dra.voip"},
+		"spec":     map[string]any{"policyName": "h0.dra.voip", "validationActions": []any{"Deny"}},
+	})
+	bob := e.As("bob", []string{"system:masters"}, nil)
+	configMap := func(name string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": name}}
+	}
+	path := "/api/v1/namespaces/h0/configmaps?dryRun=All"
+	// The policy applies once the apiserver has loaded it.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		code, body := bob.Do(t, http.MethodPost, path, configMap("denied"))
+		if code == http.StatusUnprocessableEntity && bytes.Contains(body, []byte("h0 denies this name")) {
+			break
+		}
+		if code != http.StatusCreated || time.Now().After(deadline) {
+			t.Fatalf("create denied: %d %s, want 422 from h0.dra.voip", code, body)
+		}
+	}
+	if code, body := bob.Do(t, http.MethodPost, path, configMap("allowed")); code != http.StatusCreated {
+		t.Errorf("create allowed: %d %s", code, body)
 	}
 }
