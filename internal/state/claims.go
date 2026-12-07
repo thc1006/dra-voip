@@ -56,17 +56,52 @@ func readBoot(tx *bolt.Tx, bootID string) (Boot, bool, error) {
 	if err != nil {
 		return Boot{}, false, err
 	}
-	path := bs("boots")
-	v := getValue(tx, path, u[:])
+	v := getValue(tx, bs("boots"), u[:])
 	if v == nil {
 		return Boot{}, false, nil
 	}
-	_, payload, err := Open(path, u[:], v)
+	b, err := openBoot(u[:], v)
+	return b, err == nil, err
+}
+
+func openBoot(key, v []byte) (Boot, error) {
+	_, payload, err := Open(bs("boots"), key, v)
 	if err != nil {
-		return Boot{}, false, err
+		return Boot{}, err
 	}
-	b := Boot{Nonce: ids.Nonce(payload[:16]), FirstSeen: int64(binary.BigEndian.Uint64(payload[16:]))}
-	return b, true, nil
+	return Boot{Nonce: ids.Nonce(payload[:16]), FirstSeen: int64(binary.BigEndian.Uint64(payload[16:]))}, nil
+}
+
+// AddBoot stores the first sighting of bootID, a lowercase UUID, unless
+// the boot is there already.
+func (l *LocalTx) AddBoot(bootID string, b Boot) error { return putBoot(l.tx, bootID, b) }
+
+// Boot returns the first sighting of bootID.
+func (l *LocalTx) Boot(bootID string) (Boot, bool, error) { return readBoot(l.tx, bootID) }
+
+// BootEntry is a boot with its boot_id.
+type BootEntry struct {
+	BootID string
+	Boot
+}
+
+// Boots returns every boot stored, in boot_id byte order. A value that
+// does not open fails the whole list.
+func (l *LocalTx) Boots() ([]BootEntry, error) {
+	b := bucketAt(l.tx, bs("boots"))
+	if b == nil {
+		return nil, nil
+	}
+	var out []BootEntry
+	c := b.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		boot, err := openBoot(k, v)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, BootEntry{uuid.UUID(k).String(), boot})
+	}
+	return out, nil
 }
 
 // ClaimBucket is one of the permanent records of Claim UIDs.

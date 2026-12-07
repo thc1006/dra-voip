@@ -17,8 +17,10 @@ limitations under the License.
 package state
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -96,6 +98,49 @@ func TestBootsAndClaims(t *testing.T) {
 		return verifyCounts(tx)
 	}); err != nil {
 		t.Error(err)
+	}
+}
+
+// The node reads the boots in its own transactions: the nonce of this boot
+// and the nonces of earlier ones.
+func TestBootsList(t *testing.T) {
+	db := testDB(t)
+	mustUpdate(t, db, func(tx *bolt.Tx) error { return putCounts(tx, Counts{}) })
+	earlier := "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	list := func() ([]BootEntry, error) {
+		var got []BootEntry
+		err := db.View(func(tx *bolt.Tx) (err error) { got, err = (&LocalTx{tx}).Boots(); return err })
+		return got, err
+	}
+	if got, err := list(); len(got) != 0 || err != nil {
+		t.Errorf("no boots: %v, %v", got, err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		if err := tx.AddBoot(testBootID, Boot{ids.Nonce{0xb0}, 2}); err != nil {
+			return err
+		}
+		if err := tx.AddBoot(earlier, Boot{ids.Nonce{0xa0}, 1}); err != nil {
+			return err
+		}
+		return tx.AddBoot(testBootID, Boot{ids.Nonce{0xb1}, 3})
+	})
+	want := []BootEntry{{earlier, Boot{ids.Nonce{0xa0}, 1}}, {testBootID, Boot{ids.Nonce{0xb0}, 2}}}
+	if got, err := list(); !slices.Equal(got, want) || err != nil {
+		t.Errorf("Boots = %v, %v; want %v", got, err, want)
+	}
+	if err := db.View(func(tx *bolt.Tx) error {
+		b, ok, err := (&LocalTx{tx}).Boot(testBootID)
+		if !ok || b != want[1].Boot {
+			t.Errorf("Boot = %+v, %v, %v", b, ok, err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u := uuid.MustParse(testBootID)
+	flipStored(t, db, bs("boots"), u[:])
+	if got, err := list(); verdict(err) != Corrupt || got != nil {
+		t.Errorf("with a corrupt boot: %v, %v, want corrupt", got, err)
 	}
 }
 
