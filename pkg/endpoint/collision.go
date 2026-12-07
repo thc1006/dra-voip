@@ -63,6 +63,14 @@ type HostListener struct {
 	Port                  uint16
 }
 
+func (h HostListener) String() string {
+	return fmt.Sprintf("%s %s %s", h.Name, h.Transport, netip.AddrPortFrom(h.BindIP, h.Port))
+}
+
+func (h HostListener) span() span {
+	return span{transport: h.Transport, ip: h.BindIP, first: h.Port, last: h.Port}
+}
+
 // NodeReadyzPort is the TCP port of dra-voip-node's /readyz on 127.0.0.1.
 const NodeReadyzPort = 9440
 
@@ -126,9 +134,8 @@ func Collisions(existing []Placed, host []HostListener, cand Placed) []Collision
 			}
 		}
 		for _, h := range host {
-			t := span{transport: h.Transport, ip: h.BindIP, first: h.Port, last: h.Port}
-			if h.Node == cand.Node && s.binds(t) {
-				add(RuleBindTuple, s.field, fmt.Sprintf("%s %s %s", h.Name, h.Transport, netip.AddrPortFrom(h.BindIP, h.Port)))
+			if h.Node == cand.Node && s.binds(h.span()) {
+				add(RuleBindTuple, s.field, h.String())
 			}
 		}
 	}

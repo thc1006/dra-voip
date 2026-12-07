@@ -17,6 +17,7 @@ limitations under the License.
 package endpoint
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
@@ -28,20 +29,30 @@ func labFacts() map[string]NodeFacts {
 	for node, n := range map[string]string{"worker-a": "1", "worker-b": "2"} {
 		nodePort := DefaultNodePortRange
 		facts[node] = NodeFacts{
-			NodePort:  &nodePort,
-			Ephemeral: PortRange{32768, 60999},
-			Addresses: []netip.Addr{netip.MustParseAddr("10.77.0.1" + n), netip.MustParseAddr("10.77.0.3" + n), netip.MustParseAddr("10.78.0.1" + n)},
+			NodePort:              &nodePort,
+			Ephemeral:             PortRange{32768, 60999},
+			UnprivilegedPortStart: 1024,
+			Addresses:             []netip.Addr{netip.MustParseAddr("10.77.0.1" + n), netip.MustParseAddr("10.77.0.3" + n), netip.MustParseAddr("10.78.0.1" + n)},
 		}
 	}
 	return facts
 }
 
-// planCheck returns what check does and the host collisions of subject.
+// planCheck returns what check does, the host collisions of the same
+// blocks and the node collisions of their nodes, whose metrics come from
+// host.
 func planCheck(blocks []Placed, host []HostListener, facts map[string]NodeFacts, subject string) []Collision {
 	cs := check(blocks, host, subject)
+	seen := map[string]bool{}
 	for _, p := range blocks {
-		if p.Name == subject {
-			cs = append(cs, HostCollisions(p.Name, p.Block, facts[p.Node])...)
+		if subject == "all" && !p.Retired || p.Name == subject {
+			f := facts[p.Node]
+			f.Metrics = slices.DeleteFunc(slices.Clone(host), func(h HostListener) bool { return h.Node != p.Node || h.Name != "metrics" })
+			cs = append(cs, HostCollisions(p.Name, p.Block, f)...)
+			if !seen[p.Node] {
+				seen[p.Node] = true
+				cs = append(cs, NodeCollisions(p.Node, f)...)
+			}
 		}
 	}
 	return cs
@@ -139,5 +150,90 @@ func TestLocalIPAbsent(t *testing.T) {
 	b := labBlock("10.77.0.11", "192.0.2.11", 20000, 20255, 25001, 26001, 1)
 	if got := HostCollisions("lab-a-1", b, labFacts()["worker-a"]); len(got) > 0 {
 		t.Errorf("advertisedIP 192.0.2.11: %v, want none", got)
+	}
+}
+
+// TestHostRangeApproved: no NodePort range given, a node's own listener in a
+// host range or on another one, and a block port below
+// ip_unprivileged_port_start all fail.
+func TestHostRangeApproved(t *testing.T) {
+	a := "10.77.0.11"
+	add := func(first, last, gate, backend uint16, set int32) *Placed {
+		return &Placed{Node: "worker-a", Name: "new", Block: labBlock(a, a, first, last, gate, backend, set)}
+	}
+	nodePort := func(r *PortRange) func(*NodeFacts) { return func(f *NodeFacts) { f.NodePort = r } }
+	for _, tc := range []struct {
+		name, subject string
+		set           func(*NodeFacts)
+		metrics       *HostListener
+		add           *Placed
+		want          string
+	}{
+		{"node-ports-not-given", "new", nodePort(nil), nil, add(30200, 30203, 25003, 26003, 32), "hostRange: worker-a with service-node-port-range not given"},
+		{"node-ports-not-given-far", "new", nodePort(nil), nil, add(22000, 22003, 25003, 26003, 40), "hostRange: worker-a with service-node-port-range not given"},
+		{"node-ports-given", "new", nil, nil, add(22000, 22003, 25003, 26003, 40), ""},
+		{"metrics-in-node-ports", "all", nil, new(metrics("TCP", "10.78.0.11", 30080)), nil, "hostRange: worker-a with metrics TCP 10.78.0.11:30080 in service-node-port-range 30000-32767"},
+		{"metrics-in-ephemeral", "all", nil, new(metrics("TCP", "10.78.0.11", 40000)), nil, "hostRange: worker-a with metrics TCP 10.78.0.11:40000 in ip_local_port_range 32768-60999"},
+		{"metrics-outside-host-ranges", "all", nil, new(metrics("TCP", "10.78.0.11", 9401)), nil, ""},
+		{"metrics-below-unprivileged", "all", nil, new(metrics("TCP", "10.78.0.11", 443)), nil, ""},
+		{"metrics-on-readyz", "all", nil, new(metrics("TCP", "0.0.0.0", 9440)), nil, "bindTuple: worker-a with dra-voip-node /readyz TCP 127.0.0.1:9440 and metrics TCP 0.0.0.0:9440"},
+		{"metrics-on-readyz-port-udp", "all", nil, new(metrics("UDP", "0.0.0.0", 9440)), nil, ""},
+		{"readyz-in-node-ports", "all", nodePort(&PortRange{9000, 9999}), nil, nil, "hostRange: worker-a with dra-voip-node /readyz TCP 127.0.0.1:9440 in service-node-port-range 9000-9999"},
+		{"readyz-in-reserved", "all", func(f *NodeFacts) { f.Reserved = []PortRange{{9440, 9440}} }, nil, nil, "hostRange: worker-a with dra-voip-node /readyz TCP 127.0.0.1:9440 in ip_local_reserved_ports 9440-9440"},
+		{"media-below-unprivileged", "new", nil, nil, add(1020, 1023, 25003, 26003, 40), "hostRange: media: new with ip_unprivileged_port_start 1024"},
+		{"media-across-unprivileged", "new", nil, nil, add(1022, 1025, 25003, 26003, 40), "hostRange: media: new with ip_unprivileged_port_start 1024"},
+		{"media-at-unprivileged", "new", nil, nil, add(1024, 1027, 25003, 26003, 40), ""},
+		{"gate-below-unprivileged", "new", nil, nil, add(22000, 22003, 1023, 26003, 40), "hostRange: gateIngress: new with ip_unprivileged_port_start 1024"},
+		{"backend-below-unprivileged", "new", nil, nil, add(22000, 22003, 25003, 1023, 40), "hostRange: relayBackend: new with ip_unprivileged_port_start 1024"},
+		{"backend-at-unprivileged", "new", nil, nil, add(22000, 22003, 25003, 1024, 40), ""},
+	} {
+		blocks, host := baseLab(t)
+		facts := labFacts()
+		f := facts["worker-a"]
+		if tc.set != nil {
+			tc.set(&f)
+		}
+		if tc.metrics != nil {
+			host[0] = *tc.metrics
+		}
+		facts["worker-a"] = f
+		if tc.add != nil {
+			blocks = append(blocks, *tc.add)
+		}
+		got := planCheck(blocks, host, facts, tc.subject)
+		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
+		if tc.want == "" && len(got) > 0 || tc.want != "" && !slices.ContainsFunc(got, func(c Collision) bool { return c.String() == tc.want }) {
+			t.Errorf("%s: %v, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestNodeCollisionsWithoutBlocks: a node fails its checks with no block.
+func TestNodeCollisionsWithoutBlocks(t *testing.T) {
+	f := NodeFacts{Ephemeral: PortRange{32768, 60999}}
+	if got := fmt.Sprint(NodeCollisions("worker-c", f)); got != "[hostRange: worker-c with service-node-port-range not given]" {
+		t.Errorf("no NodePort range: %s", got)
+	}
+	f.NodePort = &PortRange{9000, 9999}
+	if got := fmt.Sprint(NodeCollisions("worker-c", f)); got != "[hostRange: worker-c with dra-voip-node /readyz TCP 127.0.0.1:9440 in service-node-port-range 9000-9999]" {
+		t.Errorf("readyz in NodePort range: %s", got)
+	}
+	f.NodePort = &DefaultNodePortRange
+	if got := NodeCollisions("worker-c", f); len(got) > 0 {
+		t.Errorf("lab ranges: %v, want none", got)
+	}
+}
+
+// TestNodeMetricsPairs: two metrics listeners of a node may not share a port.
+func TestNodeMetricsPairs(t *testing.T) {
+	f := labFacts()["worker-a"]
+	f.Metrics = []HostListener{metrics("TCP", "10.78.0.11", 9400), metrics("TCP", "0.0.0.0", 9400)}
+	want := "[bindTuple: worker-a with metrics TCP 10.78.0.11:9400 and metrics TCP 0.0.0.0:9400]"
+	if got := fmt.Sprint(NodeCollisions("worker-a", f)); got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+	f.Metrics[1].Port = 9401
+	if got := NodeCollisions("worker-a", f); len(got) > 0 {
+		t.Errorf("ports 9400 and 9401: %v, want none", got)
 	}
 }

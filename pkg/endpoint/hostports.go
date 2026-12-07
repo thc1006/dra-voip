@@ -37,37 +37,77 @@ type PortRange struct{ First, Last uint16 }
 var DefaultNodePortRange = PortRange{30000, 32767}
 
 // NodeFacts is what the planner knows of a node's host. NodePort is the
-// cluster's NodePort range, nil if it was not given.
+// cluster's NodePort range, nil if it was not given. Metrics are the node's
+// metrics listeners, if any.
 type NodeFacts struct {
-	NodePort  *PortRange
-	Ephemeral PortRange   // net.ipv4.ip_local_port_range
-	Reserved  []PortRange // net.ipv4.ip_local_reserved_ports
-	Addresses []netip.Addr
+	NodePort              *PortRange
+	Ephemeral             PortRange   // net.ipv4.ip_local_port_range
+	Reserved              []PortRange // net.ipv4.ip_local_reserved_ports
+	UnprivilegedPortStart uint16      // net.ipv4.ip_unprivileged_port_start
+	Addresses             []netip.Addr
+	Metrics               []HostListener
+}
+
+// hostRange is one of the port ranges a host keeps for itself.
+type hostRange struct {
+	name string
+	PortRange
+}
+
+// ranges returns the host ranges in f; NodePort only if it was given.
+func (f NodeFacts) ranges() []hostRange {
+	rs := []hostRange{{"ip_local_port_range", f.Ephemeral}}
+	for _, r := range f.Reserved {
+		rs = append(rs, hostRange{"ip_local_reserved_ports", r})
+	}
+	if f.NodePort != nil {
+		rs = append(rs, hostRange{"service-node-port-range", *f.NodePort})
+	}
+	return rs
 }
 
 // HostCollisions returns why block name, b, cannot be published on a node
-// with the facts f: a port of b in one of the host's ranges, or a localIP
-// that is not among the node's addresses.
+// with the facts f: a port of b in one of the host's ranges or below
+// UnprivilegedPortStart, where the relay cannot bind, or a localIP that is
+// not among the node's addresses.
 func HostCollisions(name string, b Block, f NodeFacts) []Collision {
 	var cs []Collision
 	if !slices.Contains(f.Addresses, b.LocalIP) {
 		cs = append(cs, Collision{Rule: RuleLocalIPAbsent, Subject: name, Field: "localIP", Other: "node addresses"})
 	}
-	type named struct {
-		name string
-		PortRange
-	}
-	ranges := []named{{"ip_local_port_range", f.Ephemeral}}
-	for _, r := range f.Reserved {
-		ranges = append(ranges, named{"ip_local_reserved_ports", r})
-	}
-	if f.NodePort != nil {
-		ranges = append(ranges, named{"service-node-port-range", *f.NodePort})
-	}
 	for _, s := range spans(b) {
-		for _, r := range ranges {
+		for _, r := range f.ranges() {
 			if s.overlaps(span{first: r.First, last: r.Last}) {
 				cs = append(cs, Collision{Rule: RuleHostRange, Subject: name, Field: s.field, Other: fmt.Sprintf("%s %d-%d", r.name, r.First, r.Last)})
+			}
+		}
+		if s.first < f.UnprivilegedPortStart {
+			cs = append(cs, Collision{Rule: RuleHostRange, Subject: name, Field: s.field, Other: fmt.Sprintf("ip_unprivileged_port_start %d", f.UnprivilegedPortStart)})
+		}
+	}
+	return cs
+}
+
+// NodeCollisions returns why no block can be published on node, whether it
+// has blocks or not: no NodePort range given, one of the node's own
+// listeners (/readyz and f.Metrics) in a host range, or two of them that
+// cannot both be bound.
+func NodeCollisions(node string, f NodeFacts) []Collision {
+	var cs []Collision
+	add := func(rule Rule, other string) { cs = append(cs, Collision{Rule: rule, Subject: node, Other: other}) }
+	if f.NodePort == nil {
+		add(RuleHostRange, "service-node-port-range not given")
+	}
+	ls := append(NodeHostListeners(node), f.Metrics...)
+	for i, h := range ls {
+		for _, r := range f.ranges() {
+			if r.First <= h.Port && h.Port <= r.Last {
+				add(RuleHostRange, fmt.Sprintf("%s in %s %d-%d", h, r.name, r.First, r.Last))
+			}
+		}
+		for _, k := range ls[i+1:] {
+			if h.span().binds(k.span()) {
+				add(RuleBindTuple, fmt.Sprintf("%s and %s", h, k))
 			}
 		}
 	}
