@@ -18,6 +18,7 @@ package relay
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +50,12 @@ func Gate(udp *net.UDPConn, backend net.Conn, log *slog.Logger) error {
 		}
 		if n > maxRequest {
 			log.Warn("NG request over 1024 bytes not sent", "from", from)
+			continue
+		}
+		// The TCP stream has no framing but the messages: send exactly one.
+		req := bufio.NewReader(bytes.NewReader(buf[:n]))
+		if _, err := readNG(req); err != nil || req.Buffered() > 0 {
+			log.Warn("datagram is not one NG message, not sent", "from", from, "err", err)
 			continue
 		}
 		if _, err := backend.Write(buf[:n]); err != nil {

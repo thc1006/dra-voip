@@ -119,13 +119,15 @@ func TestGateForwards(t *testing.T) {
 		t.Errorf("reply to b %q", reply)
 	}
 	<-got
-	// Over 1024 bytes is not sent; the next request still is.
-	big := "c3 d3:sdp1013:" + strings.Repeat("x", 1013) + "e"
-	if _, err := a.WriteTo([]byte(big), g.LocalAddr()); err != nil {
-		t.Fatal(err)
-	}
-	if reply := ask(t, a, g, req); !strings.HasPrefix(reply, "a1 ") || <-got != req {
-		t.Errorf("after an oversize request: %q", reply)
+	// Over 1024 bytes, two messages in one and a cut message are not sent;
+	// the next request still is, and gets its own reply.
+	for _, bad := range []string{"c3 d3:sdp1013:" + strings.Repeat("x", 1013) + "e", req + "a2 d7:command4:pinge", "x1 d7:command"} {
+		if _, err := a.WriteTo([]byte(bad), g.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		if reply := ask(t, b, g, "b3 d7:command4:pinge"); !strings.HasPrefix(reply, "b3 ") || <-got != "b3 d7:command4:pinge" {
+			t.Errorf("after %.20q: %q", bad, reply)
+		}
 	}
 	_ = backend.Close()
 	if _, err := a.WriteTo([]byte(req), g.LocalAddr()); err != nil {
