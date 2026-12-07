@@ -17,6 +17,8 @@ limitations under the License.
 // Package state keeps the node's state database.
 package state
 
+import "time"
+
 // SocketName is the abstract socket a dra-voip-node binds in the host
 // network namespace, whatever paths it mounts.
 const SocketName = "@dra-voip-node"
@@ -24,3 +26,7 @@ const SocketName = "@dra-voip-node"
 // LockPath is the lock file. It is never renamed or removed, so its flock
 // stays on the path while state.db is swapped for another file.
 const LockPath = "/var/lib/dra-voip/lock"
+
+// OpenTimeout bounds the wait for bbolt's flock on state.db. bbolt waits
+// forever when it is 0.
+const OpenTimeout = time.Second
