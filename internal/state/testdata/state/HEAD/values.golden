@@ -1,7 +1,12 @@
 # name, path, key, header, payload (JSON as is, others in hex), crc32c
 file	"rec"/"lab.10.77.0.11"/"files"	010b6c1b0e6a394f5e9d6c2f1e8a7b4c3d01	445601180001030000000014	7b22736368656d6156657273696f6e223a317d0a	a71c55b4
+boot	"boots"	3f1d2c4b5a694e7f8a9b0c1d2e3f4a5b	445601050001020000000018	b0000000000000000000000000000000187ec5cfbd430001	2c0f3368
+granted	"claims.granted"	010b6c1b0e6a394f5e9d6c2f1e8a7b4c3d	44560106000101000000006f	{"record":"lab.10.77.0.11","block":"ep-0123456789abcdef01234567","time":1765065600000000000,"source":"Prepare"}	8c68b158
+retired	"claims.retired"	010b6c1b0e6a394f5e9d6c2f1e8a7b4c3e	445601080001010000000053	{"record":"lab.10.77.0.11","block":"","time":1765065600000000004,"source":"owners"}	1320ce77
+revoked	"claims.revoked"	010b6c1b0e6a394f5e9d6c2f1e8a7b4c3d	445601070001010000000071	{"record":"lab.10.77.0.11","block":"ep-0123456789abcdef01234567","time":1765065600000000002,"source":"Unprepare"}	dee95284
+revoked	"claims.revoked"	026f646420756964	445601070001010000000048	{"record":"","block":"","time":1765065600000000003,"source":"Unprepare"}	fa817172
 marker	"markers"	0000000000000001	44560103000101000000011e	{"path":"/var/lib/dra-voip/archive/20261207T000000Z-1/state.db","sha256":"unreadable","readTo":8192,"size":16384,"reason":"crc32c mismatch","bootID":"3f1d2c4b-5a69-4e7f-8a9b-0c1d2e3f4a5b","time":1765065600000000000,"dbID":"db020000000000000000000000000000","inode":131075,"fsid":[-1,7]}	ff73725e
-counts	"meta"	636f756e7473	445601040001010000000072	{"markers":1,"boots":0,"claims.granted":0,"claims.revoked":0,"claims.retired":0,"rec":0,"archive":0,"archived":[]}	792aefac
+counts	"meta"	636f756e7473	445601040001010000000072	{"markers":1,"boots":1,"claims.granted":1,"claims.revoked":2,"claims.retired":1,"rec":0,"archive":0,"archived":[]}	0e1d9a90
 dbID	"meta"	64624944	445601090001020000000010	db010000000000000000000000000000	0badde86
 productUUID	"meta"	70726f6475637455554944	445601020001010000000036	{"productUUID":"4c4c4544-0035-4810-8031-b4c04f4e3432"}	3d818bee
 schema	"meta"	736368656d61	445601010001020000000004	00000001	92ef9f5f

@@ -56,8 +56,10 @@ func scenario(tx *bolt.Tx) error {
 	if err := putMeta(tx, testMeta); err != nil {
 		return err
 	}
-	_, err := putMarker(tx, testMarker)
-	return err
+	if _, err := putMarker(tx, testMarker); err != nil {
+		return err
+	}
+	return putHistory(tx)
 }
 
 var kindNames = map[Kind]string{
