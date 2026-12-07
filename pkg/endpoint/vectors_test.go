@@ -59,6 +59,21 @@ func parseUint(t *testing.T, s string, bits int) uint64 {
 	return n
 }
 
+// vectorBlock builds the Block of a vectors.tsv row without validating it.
+func vectorBlock(t *testing.T, in []string) Block {
+	return Block{
+		Realm:         in[1],
+		LocalIP:       netip.MustParseAddr(in[2]),
+		AdvertisedIP:  netip.MustParseAddr(in[3]),
+		MediaFirst:    uint16(parseUint(t, in[4], 16)),
+		MediaLast:     uint16(parseUint(t, in[5], 16)),
+		GateIngress:   Listener{Transport: "UDP", BindIP: netip.MustParseAddr(in[6]), Port: uint16(parseUint(t, in[7], 16))},
+		RelayBackend:  Listener{Transport: "TCP", BindIP: netip.MustParseAddr("127.0.0.1"), Port: uint16(parseUint(t, in[8], 16))},
+		KamailioSetID: uint32(parseUint(t, in[9], 32)),
+		Authority:     Authority(in[10]),
+	}
+}
+
 // TestVectorsGolden checks the Go encoding against vectors.golden, which
 // hack/endpoint-vectors.sh computes from vectors.tsv with printf and sha256sum.
 func TestVectorsGolden(t *testing.T) {
@@ -73,22 +88,39 @@ func TestVectorsGolden(t *testing.T) {
 			t.Errorf("%s: no golden row", id)
 			continue
 		}
-		b := Block{
-			Realm:         in[1],
-			LocalIP:       netip.MustParseAddr(in[2]),
-			AdvertisedIP:  netip.MustParseAddr(in[3]),
-			MediaFirst:    uint16(parseUint(t, in[4], 16)),
-			MediaLast:     uint16(parseUint(t, in[5], 16)),
-			GateIngress:   Listener{Transport: "UDP", BindIP: netip.MustParseAddr(in[6]), Port: uint16(parseUint(t, in[7], 16))},
-			RelayBackend:  Listener{Transport: "TCP", BindIP: netip.MustParseAddr("127.0.0.1"), Port: uint16(parseUint(t, in[8], 16))},
-			KamailioSetID: uint32(parseUint(t, in[9], 32)),
-			Authority:     Authority(in[10]),
-		}
+		b := vectorBlock(t, in)
 		if got := hex.EncodeToString(CanonicalBytes(b)); got != g[1] {
 			t.Errorf("%s: CanonicalBytes = %s, want %s", id, got, g[1])
 		}
 		if got := DeviceName(b); got != g[3] {
 			t.Errorf("%s: DeviceName = %s, want %s", id, got, g[3])
+		}
+	}
+}
+
+// TestParseBlockVectors requires ParseBlock to return the same blocks.
+func TestParseBlockVectors(t *testing.T) {
+	for id, in := range readTable(t, "vectors.tsv", 11) {
+		n := func(i int) int64 { return int64(parseUint(t, in[i], 64)) }
+		got, err := ParseBlock(RawBlock{
+			Realm:         in[1],
+			LocalIP:       in[2],
+			AdvertisedIP:  in[3],
+			MediaFirst:    n(4),
+			MediaLast:     n(5),
+			GateIngress:   RawListener{Transport: "UDP", BindIP: in[6], Port: n(7)},
+			RelayBackend:  RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: n(8)},
+			KamailioSetID: n(9),
+			Authority:     in[10],
+		})
+		if id == "set-id-4294967295" {
+			if kind(err) != "undecided/D-17: kamailioSetID" {
+				t.Errorf("%s: ParseBlock = %v, want undecided/D-17: kamailioSetID", id, err)
+			}
+			continue
+		}
+		if want := vectorBlock(t, in); err != nil || got != want {
+			t.Errorf("%s: ParseBlock = %+v, %v; want %+v", id, got, err, want)
 		}
 	}
 }

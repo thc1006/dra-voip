@@ -159,3 +159,156 @@ func TestAuthority(t *testing.T) {
 		}
 	}
 }
+
+// rawLabA1 is labA1 as input.
+func rawLabA1() RawBlock {
+	return RawBlock{
+		Realm:         "lab",
+		LocalIP:       "10.77.0.11",
+		AdvertisedIP:  "10.77.0.11",
+		MediaFirst:    20000,
+		MediaLast:     20255,
+		GateIngress:   RawListener{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001},
+		RelayBackend:  RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001},
+		KamailioSetID: 1,
+		Authority:     "dra",
+	}
+}
+
+func TestParseBlockRejectVectors(t *testing.T) {
+	if b, err := ParseBlock(rawLabA1()); err != nil || b != labA1() {
+		t.Fatalf("ParseBlock(lab-a-1) = %+v, %v", b, err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*RawBlock)
+		// given, if set, is a name to check against the valid block.
+		given, want string
+	}{
+		{"localIP not canonical", func(r *RawBlock) { r.LocalIP, r.GateIngress.BindIP = "10.77.0.011", "10.77.0.011" }, "", "field:localIP"},
+		{"advertisedIP not canonical", func(r *RawBlock) { r.AdvertisedIP = "10.077.0.11" }, "", "undecided/D-15: advertisedIP"},
+		{"localIP wildcard", func(r *RawBlock) { r.LocalIP, r.GateIngress.BindIP = "0.0.0.0", "0.0.0.0" }, "", "field:localIP"},
+		{"advertisedIP wildcard", func(r *RawBlock) { r.AdvertisedIP = "0.0.0.0" }, "", "field:advertisedIP"},
+		{"IPv6", func(r *RawBlock) {
+			r.LocalIP, r.AdvertisedIP, r.GateIngress.BindIP = "2001:db8::11", "2001:db8::11", "2001:db8::11"
+		}, "", "field:localIP"},
+		{"no realm", func(r *RawBlock) { r.Realm = "" }, "", "field:realm"},
+		{"realm of 64", func(r *RawBlock) { r.Realm = strings.Repeat("a", 64) }, "", "field:realm"},
+		{"blank in realm", func(r *RawBlock) { r.Realm = "lab a" }, "", "undecided/D-16: realm"},
+		{"odd first, even last", func(r *RawBlock) { r.MediaFirst, r.MediaLast = 20001, 20004 }, "", "field:mediaFirst"},
+		{"even last", func(r *RawBlock) { r.MediaLast = 20254 }, "", "field:mediaLast"},
+		{"width 2", func(r *RawBlock) { r.MediaLast = 20001 }, "", "field:mediaLast"},
+		{"width 6", func(r *RawBlock) { r.MediaLast = 20005 }, "", "field:mediaLast"},
+		{"last over 65535", func(r *RawBlock) { r.MediaFirst, r.MediaLast = 65534, 65537 }, "", "field:mediaLast"},
+		{"first 0", func(r *RawBlock) { r.MediaFirst, r.MediaLast = 0, 3 }, "", "field:mediaFirst"},
+		{"last below first", func(r *RawBlock) { r.MediaFirst, r.MediaLast = 20004, 20003 }, "", "field:mediaLast"},
+		{"gate over TCP", func(r *RawBlock) { r.GateIngress.Transport = "TCP" }, "", "field:gateIngress.transport"},
+		{"gate over lower case udp", func(r *RawBlock) { r.GateIngress.Transport = "udp" }, "", "field:gateIngress.transport"},
+		{"gate on another IP", func(r *RawBlock) { r.GateIngress.BindIP = "10.77.0.12" }, "", "field:gateIngress.bindIP"},
+		{"backend off loopback", func(r *RawBlock) { r.RelayBackend.BindIP = "10.77.0.11" }, "", "field:relayBackend.bindIP"},
+		{"backend over UDP", func(r *RawBlock) { r.RelayBackend.Transport = "UDP" }, "", "field:relayBackend.transport"},
+		{"set id 0", func(r *RawBlock) { r.KamailioSetID = 0 }, "", "field:kamailioSetID"},
+		{"other authority", func(r *RawBlock) { r.Authority = "other" }, "", "field:authority"},
+		{"name in upper case", nil, "ep-0CB72C033CCEC166614DD336", "field:name"},
+		{"another block's name", nil, "ep-0cb72c033ccec166614dd337", "field:name"},
+	} {
+		r := rawLabA1()
+		if tc.edit != nil {
+			tc.edit(&r)
+		}
+		b, err := ParseBlock(r)
+		if tc.given != "" && err == nil {
+			err = CheckName(tc.given, b)
+		}
+		if got := kind(err); got != tc.want {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestMediaWidth(t *testing.T) {
+	for _, tc := range []struct {
+		first, last int64
+		want        string
+	}{
+		{20000, 20003, ""}, {20000, 20007, ""}, {2, 5, ""}, {65532, 65535, ""},
+		{20000, 20001, "field:mediaLast"},
+		{20000, 20005, "field:mediaLast"},
+		{65534, 65535, "field:mediaLast"},
+		{20001, 20004, "field:mediaFirst"},
+		{20000, 20000, "field:mediaLast"},
+		{20004, 20003, "field:mediaLast"},
+		{-2, 1, "field:mediaFirst"},
+		{65536, 65539, "field:mediaFirst"},
+		{65532, 65539, "field:mediaLast"},
+	} {
+		r := rawLabA1()
+		r.MediaFirst, r.MediaLast = tc.first, tc.last
+		b, err := ParseBlock(r)
+		if got := kind(err); got != tc.want {
+			t.Errorf("media %d to %d: %v, want %q", tc.first, tc.last, err, tc.want)
+		}
+		if err == nil && (int64(b.MediaFirst) != tc.first || int64(b.MediaLast) != tc.last) {
+			t.Errorf("media %d to %d: got %d to %d", tc.first, tc.last, b.MediaFirst, b.MediaLast)
+		}
+	}
+}
+
+func TestListenerPortBoundsUndecided(t *testing.T) {
+	// Listener ports have no settled range; 0 and 65536 must not pass, nor
+	// wrap around in a uint16.
+	for _, tc := range []struct {
+		port      int64
+		undecided bool
+	}{{1, false}, {65535, false}, {0, true}, {65536, true}, {-1, true}, {65537, true}} {
+		for _, name := range []string{"gateIngress", "relayBackend"} {
+			r := rawLabA1()
+			l := map[string]*RawListener{"gateIngress": &r.GateIngress, "relayBackend": &r.RelayBackend}[name]
+			l.Port = tc.port
+			want := ""
+			if tc.undecided {
+				want = "undecided/D-18: " + name + ".port"
+			}
+			b, err := ParseBlock(r)
+			port := map[string]uint16{"gateIngress": b.GateIngress.Port, "relayBackend": b.RelayBackend.Port}[name]
+			if got := kind(err); got != want || err == nil && int64(port) != tc.port {
+				t.Errorf("%s port %d: %d, %v; want %q", name, tc.port, port, err, want)
+			}
+		}
+	}
+}
+
+func TestParseBlockPrefersFieldErrors(t *testing.T) {
+	// A block that breaks a settled rule is rejected however the open
+	// questions are answered.
+	for _, tc := range []struct {
+		name string
+		edit func(*RawBlock)
+		want string
+	}{
+		{"undecided only", func(r *RawBlock) { r.Realm, r.GateIngress.Port = "Lab", 0 }, "undecided/D-16: realm"},
+		{"undecided address, bad media", func(r *RawBlock) { r.AdvertisedIP, r.MediaLast = "10.077.0.11", 20001 }, "field:mediaLast"},
+		{"undecided realm, bad set id", func(r *RawBlock) { r.Realm, r.KamailioSetID = "Lab", 0 }, "field:kamailioSetID"},
+		{"undecided localIP, gate on it", func(r *RawBlock) { r.LocalIP, r.GateIngress.BindIP = "224.0.0.1", "224.0.0.1" }, "undecided/P-5: localIP"},
+	} {
+		r := rawLabA1()
+		tc.edit(&r)
+		if _, err := ParseBlock(r); kind(err) != tc.want {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestParseBlockUndecidedAddresses(t *testing.T) {
+	for _, ip := range []string{"0.1.2.3", "127.0.0.1", "169.254.1.1", "224.0.0.1"} {
+		local, advertised := rawLabA1(), rawLabA1()
+		local.LocalIP, local.GateIngress.BindIP = ip, ip
+		advertised.AdvertisedIP = ip
+		if _, err := ParseBlock(local); kind(err) != "undecided/P-5: localIP" {
+			t.Errorf("localIP %s: %v", ip, err)
+		}
+		if _, err := ParseBlock(advertised); kind(err) != "undecided/P-5: advertisedIP" {
+			t.Errorf("advertisedIP %s: %v", ip, err)
+		}
+	}
+}
