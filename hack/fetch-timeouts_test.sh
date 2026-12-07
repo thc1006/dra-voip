@@ -102,16 +102,19 @@ while True:
 tls_port=$port
 
 # stall SCRIPT NAME PORT SETTINGS RC ERROR: fetch from the server on PORT
-# with SETTINGS fails with RC and ERROR on stderr within 10 s.
+# with SETTINGS fails with RC and ERROR on stderr within 10 s. stderr goes
+# through a pipe: on a busy disk, writing it to a file can take seconds.
 stall() {
-  local s=$1 name=$2 rc=0 start=$SECONDS
+  local s=$1 name=$2 rc=0 start=$SECONDS err took
   # shellcheck disable=SC2016 # expanded by the inner bash.
-  CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && eval "$3" && fetch "https://127.0.0.1:$2/f" "$4"' \
-    _ "$hack/$s" "$3" "$4" "$tmp/stalled" 2>"$tmp/err" || rc=$?
+  err=$(CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && eval "$3" && fetch "https://127.0.0.1:$2/f" "$4"' \
+    _ "$hack/$s" "$3" "$4" "$tmp/stalled" 2>&1 >/dev/null) || rc=$?
+  took=$((SECONDS - start))
+  printf '%s\n' "$err" >"$tmp/err"
   check "$s $name: rc $rc, want $5" test "$rc" -eq "$5"
   check "$s $name: says $6" grep -qF -- "$6" "$tmp/err"
   if [[ ${VERBOSE:-} == 1 ]]; then sed "s/^/    /" "$tmp/err"; fi
-  check "$s $name: gives up within 10 s ($((SECONDS - start)) s)" test $((SECONDS - start)) -le 10
+  check "$s $name: gives up within 10 s ($took s)" test "$took" -le 10
 }
 
 for s in fetch-control-plane.sh fetch-helm.sh; do

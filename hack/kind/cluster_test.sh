@@ -31,19 +31,26 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 name=dravoip-g1-t
 export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
+export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
+export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
+jq -n '{image: "localhost/dra-voip/kind-node:v1.37.3", imageID: "id-1", digest: "sha256:built",
+  archivePath: "/a/kind-node-v1.37.3.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
 #!/usr/bin/env bash
 echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-}" >>"$FAKE_LOG/kind"
 case $1 in
-  version) echo 'kind v0.33.0 go1.26.7 linux/amd64' ;;
+  version) echo "kind $FAKE_KIND go1.26.7 linux/amd64" ;;
   get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
   create)
+    if [[ -e /proc/$$/fd/7 ]]; then echo held >"$FAKE_LOG/lock"; fi
     : >"$FAKE_STATE/network"
+    printf 'container %s Up\n' "$4-control-plane" "$4-worker" >"$FAKE_STATE/containers"
     # The control plane's extraMounts path is relative to the working dir.
     [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create ]] ||
       { echo 'create failed' >&2 && exit 1; }
+    if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec /bin/sleep 30; fi
     ;;
   load) echo "$(<"$3")" >>"$FAKE_LOG/loaded" ;;
   delete)
@@ -60,6 +67,7 @@ EOF
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/podman"
+if [[ -e /proc/$$/fd/7 ]]; then echo "podman $*" >>"$FAKE_LOG/lock"; fi
 case "$1 $2" in
   'ps -a') cat "$FAKE_STATE/containers" 2>/dev/null || true ;;
   'network exists') [[ -e $FAKE_STATE/network ]] ;;
@@ -72,16 +80,25 @@ case "$1 $2" in
       mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
     ;;
   'version --format') echo 5.4.2 ;;
-  'inspect --format') echo "image-of-$4" ;;
+  'inspect --format') echo "$FAKE_NODE_IMAGE_ID" ;;
+  'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
   'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
   'exec '*)
     [[ $FAKE_FAIL != record ]] || exit 1
+    [[ $3 != install || $FAKE_FAIL != dirs ]] || exit 1
     case $3 in
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
       cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
-      kubectl) if [[ $6 == version ]]; then echo '{"serverVersion": {"gitVersion": "v1.37.3"}}'; else
-        echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"}}}"; fi ;;
+      kubectl)
+        case $6 in
+          version) echo '{"serverVersion": {"gitVersion": "v1.37.3"}}' ;;
+          wait) [[ $FAKE_FAIL != ready ]] ;;
+          *) c="{\"type\": \"Ready\", \"status\": \"True\", \"lastTransitionTime\": \"t-$8\"}"
+            if [[ $FAKE_FAIL == noready && $8 == *worker2 ]]; then c='{"type": "MemoryPressure"}'; fi
+            echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"}, \"conditions\": [$c]}}" ;;
+        esac
+        ;;
     esac
     ;;
 esac
@@ -96,19 +113,23 @@ echo "$*" >>"$FAKE_LOG/sleep"
 EOF
 chmod +x "$tmp"/bin/*
 
-# cluster: the state of a cluster left on the host, with an anonymous volume
-# of another cluster whose name starts the same.
-cluster() {
+# fresh: a host without the cluster, with a volume of another cluster whose
+# name starts the same. cluster: the state of a cluster left on the host.
+fresh() {
   rm -rf "$tmp/state"
   mkdir "$tmp/state"
-  printf 'container %s Exited (137)\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
-  : >"$tmp/state/network"
+  echo "[{\"Name\": \"v3\", \"Labels\": {\"$name-x-worker\": \"true\"}}]" >"$tmp/state/volumes"
   for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
     mkdir "$tmp/state/kubelet-$node"
     printf '%s\n' 'cgroupDriver: systemd' 'cgroupRoot: /kubelet' >"$tmp/state/kubelet-$node/config.yaml"
     echo "KUBELET_KUBEADM_ARGS=\"--node-ip=x$([[ $node != *worker* ]] || echo ' --v=4')\"" \
       >"$tmp/state/kubelet-$node/kubeadm-flags.env"
   done
+}
+cluster() {
+  fresh
+  printf 'container %s Exited (137)\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
+  : >"$tmp/state/network"
   cat >"$tmp/state/volumes" <<EOF
 [{"Name": "v1", "Labels": {"$name-worker": "true"}}, {"Name": "v2", "Labels": {}},
  {"Name": "v3", "Labels": {"$name-x-worker": "true"}}, {"Name": "v4", "Labels": null}]
@@ -138,10 +159,11 @@ has() { grep -qF -- "$1" <<<"$err"; }
 lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
 json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
+not_alive() { ! kill -0 "$1" 2>/dev/null; }
 loaded() { [[ $(cat "$tmp/log/loaded" 2>/dev/null) == "$1" ]]; }
 root=$(cd "$hack/../.." && pwd)
 
-cluster
+fresh
 run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
@@ -153,26 +175,122 @@ check "create records the versions" json '[.kind, .podman, .image, .server.gitVe
 check "create records the default NodePort range" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "30000-32767 default"
 check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
-  "$name-control-plane image-of-$name-control-plane v1.37.3 on $name-control-plane, $name-worker image-of-$name-worker v1.37.3 on $name-worker, $name-worker2 image-of-$name-worker2 v1.37.3 on $name-worker2"
+  "$name-control-plane id-1 v1.37.3 on $name-control-plane, $name-worker id-1 v1.37.3 on $name-worker, $name-worker2 id-1 v1.37.3 on $name-worker2"
+check "create records the node image it used" json \
+  '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
+  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built /a/kind-node-v1.37.3.tar a256 sha256:used"
+configs=$(cd "$root" && sha256sum hack/kind/cluster.yaml hack/kind/pod-security.yaml | awk '{print $1}' | tr '\n' ' ')
+check "create records its config files" json \
+  '[.configs["hack/kind/cluster.yaml"], .configs["hack/kind/pod-security.yaml"]] | join(" ") + " "' "$configs"
 ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv4/ip_local_reserved_ports)"
+ports+=" $(</proc/sys/net/ipv4/ip_unprivileged_port_start)"
 check "create records the nodes' kubelets and ports" json \
-  '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts, .kubeletFlags] | join(" ")] | unique | join(", ")' \
+  '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts,
+    .ipUnprivilegedPortStart, .kubeletFlags] | join(" ")] | unique | join(", ")' \
   "systemd /kubelet $ports --node-ip=x, systemd /kubelet $ports --node-ip=x --v=4"
-cluster
+for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
+  check "create makes /var/lib/dra-voip on $node" calls podman \
+    "^exec $node install -d -m 0700 -o root -g root /var/lib/dra-voip\$" 1
+done
+check "create waits for every node to be Ready" calls podman \
+  "kubectl --kubeconfig /etc/kubernetes/admin.conf wait --for=condition=Ready node --all --timeout=300s" 1
+check "create records each node's Ready condition" json \
+  '[.nodes[] | .ready.status + " " + .ready.lastTransitionTime] | join(", ")' \
+  "True t-$name-control-plane, True t-$name-worker, True t-$name-worker2"
+fresh
+FAKE_FAIL=noready run create "$name" "$tmp/out"
+check "a node without a Ready condition is recorded" json \
+  '[.nodes[] | .name + " " + (.ready | tostring)] | join(", ")' \
+  "$name-control-plane {\"status\":\"True\",\"lastTransitionTime\":\"t-$name-control-plane\"}, $name-worker {\"status\":\"True\",\"lastTransitionTime\":\"t-$name-worker\"}, $name-worker2 null"
+fresh
+FAKE_FAIL=dirs run create "$name" "$tmp/out"
+check "a node without /var/lib/dra-voip fails create" test "$rc" -ne 0
+check "a node without /var/lib/dra-voip deletes the cluster" calls kind "^delete cluster --name $name " 1
+fresh
+FAKE_FAIL=ready run create "$name" "$tmp/out"
+check "nodes not Ready fail create" test "$rc" -ne 0
+check "nodes not Ready delete the cluster" calls kind "^delete cluster --name $name " 1
+check "nodes not Ready write no record" test ! -e "$tmp/out/cluster.json"
+# Relative paths to the script and the record work from another directory.
+fresh
+rm -rf "$tmp/log" "$tmp/out"
+mkdir "$tmp/log" "$tmp/out"
+rc=0
+(cd "$tmp" && KIND_NODE_IMAGE_RECORD=node-image.json PATH=$tmp/bin:$PATH \
+  "$(realpath --relative-to="$tmp" "$hack")/cluster.sh" create "$name" out) >/dev/null 2>"$tmp/err" || rc=$?
+err=$(<"$tmp/err")
+check "create by relative paths succeeds" test "$rc" -eq 0
+check "create by relative paths records the record's full path" json .nodeImage.record "$KIND_NODE_IMAGE_RECORD"
+fresh
 FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
 check "create records the NodePort range flag" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "31000-31999 flag"
-cluster
+fresh
 FAKE_FAIL=record run create "$name" "$tmp/out"
 check "failed record fails" test "$rc" -ne 0
 check "failed record deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed record writes no record" test ! -e "$tmp/out/cluster.json"
 
-cluster
+fresh
 FAKE_FAIL=create run create "$name" "$tmp/out"
 check "failed create fails" test "$rc" -ne 0
 check "failed create deletes the cluster" calls kind "^delete cluster --name $name " 1
 check "failed create removes the network" test ! -e "$tmp/state/network"
+check "failed create runs nothing that holds the lock" test ! -e "$tmp/log/lock"
+
+# TERM while kind creates stops kind and deletes the cluster.
+fresh
+rm -rf "$tmp/log" "$tmp/out"
+mkdir "$tmp/log" "$tmp/out"
+(cd / && FAKE_FAIL=hang PATH=$tmp/bin:$PATH exec "$hack/cluster.sh" create "$name" "$tmp/out") \
+  >/dev/null 2>"$tmp/err" &
+pid=$!
+for _ in {1..100}; do [[ -s $tmp/log/kind.pid ]] && break; sleep 0.1; done
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+err=$(<"$tmp/err")
+check "TERM during create exits 143" test "$rc" -eq 143
+check "TERM during create stops kind" not_alive "$(<"$tmp/log/kind.pid")"
+check "TERM during create deletes the cluster" calls kind "^delete cluster --name $name " 1
+
+# A second create of the name while one runs stops at the lock.
+fresh
+exec 9>"$tmp/dravoip-kind-$name.lock"
+flock 9
+run create "$name" "$tmp/out"
+exec 9>&-
+check "a second create fails" test "$rc" -ne 0
+check "a second create says so" has "another create of $name runs"
+check "a second create creates and deletes nothing" calls kind '^\(create\|delete\)' 0
+fresh
+run create "$name" "$tmp/out"
+check "kind and podman do not hold the lock" test ! -e "$tmp/log/lock"
+
+cluster
+run create "$name" "$tmp/out"
+check "create over an existing cluster fails" test "$rc" -ne 0
+check "create over an existing cluster says so" has "$name exists; not creating it"
+check "create over an existing cluster deletes nothing" calls kind '^delete' 0
+check "create over an existing cluster leaves it" test -e "$tmp/state/containers"
+fresh
+KIND_NODE_IMAGE_RECORD='' run create "$name" "$tmp/out"
+check "create without a node image record fails" has "needs KIND_NODE_IMAGE_RECORD"
+check "create without a node image record creates nothing" calls kind '^create' 0
+fresh
+FAKE_IMAGE_ID=id-2 run create "$name" "$tmp/out"
+check "another image under the tag fails" has "is id-2, not id-1 of $KIND_NODE_IMAGE_RECORD"
+check "another image under the tag creates nothing" calls kind '^create' 0
+fresh
+FAKE_NODE_IMAGE_ID=id-2 run create "$name" "$tmp/out"
+check "a node on another image fails create" test "$rc" -ne 0
+check "a node on another image is reported" has "runs image id-2, not id-1"
+check "a node on another image deletes the cluster" calls kind "^delete cluster --name $name " 1
+fresh
+FAKE_KIND=v0.32.0 run create "$name" "$tmp/out"
+check "other kind fails" test "$rc" -ne 0
+check "other kind is reported" has "needs kind v0.33.0"
+check "other kind creates nothing" calls kind '^create' 0
 
 # Delete retries and reports residue.
 cluster

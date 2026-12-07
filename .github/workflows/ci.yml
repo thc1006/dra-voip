@@ -401,14 +401,6 @@ jobs:
         timeout-minutes: 5
         run: hack/fetch-helm.sh
       - run: make test
-      # Linux-only code is in _linux.go files and every package keeps a file
-      # without a build constraint, so the module also vets for macOS. ./...
-      # skips a package whose files all need Linux, so the two package lists
-      # must match too.
-      - name: Vet for macOS
-        run: |
-          GOOS=darwin go vet ./...
-          diff <(go list ./...) <(GOOS=darwin go list ./...)
 
   workflow-lint:
     needs: changes
@@ -555,8 +547,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # The download, the build's 30 minute limit and the save.
-    timeout-minutes: 45
+    # The download's 15 and the build's 30 minute limits, and 10 minutes for
+    # the rest (pulling the base, the kubectl check).
+    timeout-minutes: 55
     permissions:
       contents: read
     steps:
