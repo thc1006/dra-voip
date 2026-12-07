@@ -676,8 +676,35 @@
         "boot": {"type": "array", "items": {"$ref": "#/$defs/BootBaseline"}, "description": "The boot baseline of the five lab VMs."},
         "maintenance": {"type": "array", "items": {"$ref": "#/$defs/Maintenance"}, "description": "The maintenance windows a tool worked out from the records of the run."},
         "stealThreshold": {"type": "number", "description": "The share of steal time over which a second of the lab host opens a window."},
-        "stealTime": {"type": "array", "items": {"$ref": "#/$defs/StealTime"}}
+        "stealTime": {"type": "array", "items": {"$ref": "#/$defs/StealTime"}},
+        "monitors": {"type": "array", "items": {"$ref": "#/$defs/Monitor"}, "description": "The watches on the sources of maintenance windows."},
+        "measure": {"anyOf": [{"$ref": "#/$defs/Interval"}, {"type": "null"}], "description": "The period the monitors must cover: the probes from the first to the last."}
       }
+    },
+    "MonitorEnd": {"enum": ["stopped", "failed-to-start", "exited-early", "lost"]},
+    "Monitor": {
+      "type": "object", "additionalProperties": false, "required": ["source", "file", "readyAt", "from", "to", "lastSampleAt", "endReason"],
+      "properties": {
+        "source": {"$ref": "#/$defs/MaintenanceSource"},
+        "file": {"$ref": "#/$defs/ID"},
+        "readyAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "from": {"$ref": "#/$defs/Time"},
+        "to": {"$ref": "#/$defs/Time"},
+        "lastSampleAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "endReason": {"$ref": "#/$defs/MonitorEnd"},
+        "journal": {"anyOf": [{"$ref": "#/$defs/Journal"}, {"type": "null"}], "description": "For a journal source, which covers by its cursors."}
+      }
+    },
+    "Journal": {
+      "type": "object", "additionalProperties": false, "required": ["cursorFrom", "cursorTo", "bootID", "cursorFromAt", "cursorToAt"],
+      "properties": {
+        "cursorFrom": {"type": "string"}, "cursorTo": {"type": "string"}, "bootID": {"type": "string"},
+        "cursorFromAt": {"$ref": "#/$defs/Time"}, "cursorToAt": {"$ref": "#/$defs/Time"}
+      }
+    },
+    "Interval": {
+      "type": "object", "additionalProperties": false, "required": ["from", "to"],
+      "properties": {"from": {"$ref": "#/$defs/Time"}, "to": {"$ref": "#/$defs/Time"}}
     },
     "MaintenanceSource": {"enum": ["provider-notice", "boot-id-change", "clock-step", "steal-time", "kernel-clock-message"]},
     "Maintenance": {

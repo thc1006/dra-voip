@@ -191,15 +191,7 @@ func (c *checker) clockVoid(r *Run) {
 	if k == nil {
 		return
 	}
-	var first, last time.Time
-	for i, p := range k.Probes {
-		if i == 0 || p.FirstAt.Before(first) {
-			first = p.FirstAt
-		}
-		if p.LastAt.After(last) {
-			last = p.LastAt
-		}
-	}
+	first, last := span(k.Probes)
 	stepped, unseen := map[Name]bool{}, map[Name]bool{}
 	for _, ch := range k.Chronyd {
 		stepped[ch.Host] = ch.Stepped || ch.BootIDFrom != ch.BootIDTo

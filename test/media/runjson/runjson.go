@@ -695,6 +695,44 @@ type Lab struct {
 	Maintenance    []Maintenance `json:"maintenance,omitempty"`
 	StealThreshold float64       `json:"stealThreshold"`
 	StealTime      []StealTime   `json:"stealTime,omitempty"`
+	// Monitors are the watches on the sources of maintenance windows, and
+	// Measure the period they must cover: the probes from the first to
+	// the last, on the host's clock.
+	Monitors []Monitor `json:"monitors,omitempty"`
+	Measure  *Interval `json:"measure,omitempty"`
+}
+
+// MonitorEnd says how a monitor ended.
+type MonitorEnd string
+
+// Monitor is the watch on one source of maintenance windows: when it was
+// ready, when it ran and its last good sample, on the host's clock, and
+// how it ended. A journal source covers by its cursors instead.
+type Monitor struct {
+	Source       MaintenanceSource `json:"source"`
+	File         ID                `json:"file"`
+	ReadyAt      *time.Time        `json:"readyAt"`
+	From         time.Time         `json:"from"`
+	To           time.Time         `json:"to"`
+	LastSampleAt *time.Time        `json:"lastSampleAt"`
+	EndReason    MonitorEnd        `json:"endReason"`
+	Journal      *Journal          `json:"journal,omitempty"`
+}
+
+// Journal is the span of a journal a monitor read. Cursors are opaque, so
+// CursorFromAt and CursorToAt record when each was read.
+type Journal struct {
+	CursorFrom   string    `json:"cursorFrom"`
+	CursorTo     string    `json:"cursorTo"`
+	BootID       string    `json:"bootID"`
+	CursorFromAt time.Time `json:"cursorFromAt"`
+	CursorToAt   time.Time `json:"cursorToAt"`
+}
+
+// Interval is a period of time.
+type Interval struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
 }
 
 // MaintenanceSource is where a maintenance window comes from.

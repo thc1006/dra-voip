@@ -53,3 +53,35 @@ func TestStealThreshold(t *testing.T) {
 		{"none before the monitors", func(r *Run) { r.Lab.StealTime = nil }, "", ""},
 	})
 }
+
+func TestMonitors(t *testing.T) {
+	mon := func(r *Run, i int) *Monitor { return &r.Lab.Monitors[i] }
+	checkChanges(t, "g0b-baseline", []change{
+		{"no kernel-clock-message", func(r *Run) { r.Lab.Monitors = r.Lab.Monitors[:3] }, "lab.monitors", "lacks kernel-clock-message"},
+		{"no provider-notice", func(r *Run) {}, "", ""},
+		{"source twice", func(r *Run) { r.Lab.Monitors = append(r.Lab.Monitors, *mon(r, 0)) }, "lab.monitors[4].source", "twice"},
+		{"stopped before the end", func(r *Run) { mon(r, 0).To = r.End.Add(-1) }, "lab.monitors[0].to", "before the end"},
+		{"lost before the end", func(r *Run) { mon(r, 0).To, mon(r, 0).EndReason = r.End.Add(-time.Minute), "lost" }, "", ""},
+		{"never ready", func(r *Run) { mon(r, 0).ReadyAt = nil }, "lab.monitors[0].readyAt", "failed-to-start"},
+		{"failed to start", func(r *Run) {
+			mon(r, 0).ReadyAt, mon(r, 0).LastSampleAt, mon(r, 0).EndReason = nil, nil, "failed-to-start"
+		}, "", ""},
+		{"journal source without journal", func(r *Run) { mon(r, 1).Journal = nil }, "lab.monitors[1].journal", "required for clock-step"},
+		{"journal on steal time", func(r *Run) { mon(r, 2).Journal = mon(r, 1).Journal }, "lab.monitors[2].journal", "only for"},
+		{"journal without boot ID", func(r *Run) { mon(r, 1).Journal.BootID = "" }, "lab.monitors[1].journal.bootID", "required"},
+		{"file kind", func(r *Run) { mon(r, 0).File = r.Captures[0].PCAP }, "lab.monitors[0].file", "want maintenance-monitor"},
+	})
+	checkChanges(t, "g0b-not-started", []change{
+		{"no monitors", func(r *Run) {}, "", ""},
+	})
+}
+
+func TestMeasure(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"missing", func(r *Run) { r.Lab.Measure = nil }, "lab.measure", "required"},
+		{"not the probes", func(r *Run) { r.Lab.Measure.From = r.Lab.Measure.From.Add(time.Second) }, "lab.measure", "want the probes"},
+	})
+	checkChanges(t, "g0b-not-started", []change{
+		{"without probes", func(r *Run) { r.Lab.Measure = &Interval{r.Start, r.End} }, "lab.measure", "no probes"},
+	})
+}

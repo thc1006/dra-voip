@@ -79,7 +79,7 @@ func TestConvergenceGate(t *testing.T) {
 		v := vmConv(r)
 		v.Last.SkewPpm, v.Converged = 3, false
 		v.WaitTo = v.WaitFrom.Add(wait)
-		r.Clocks.Probes = nil // they start after the wait
+		r.Clocks.Probes, r.Lab.Measure = nil, nil // they start after the wait
 	}
 	checkChanges(t, "g0b-baseline", []change{
 		{"not converged", func(r *Run) { gaveUp(r, 890*time.Second) }, "notStarted", "declared-limit/chrony-convergence"},

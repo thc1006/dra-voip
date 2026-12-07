@@ -16,7 +16,10 @@ limitations under the License.
 
 package runjson
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // maintenanceSources are the sources of maintenance windows.
 var maintenanceSources = []string{"provider-notice", "boot-id-change", "clock-step", "steal-time", "kernel-clock-message"}
@@ -77,4 +80,82 @@ func (c *checker) machines(path string, hosts []Name) {
 	if !slices.Equal(slices.Sorted(slices.Values(hosts)), labMachines) {
 		c.add(path, "are for %v, want lab-host and the five lab VMs, %v", hosts, labMachines)
 	}
+}
+
+// monitored are the sources each lab run watches.
+var monitored = []MaintenanceSource{"boot-id-change", "clock-step", "steal-time", "kernel-clock-message"}
+
+// journalSources are the sources read from a journal.
+var journalSources = []MaintenanceSource{"clock-step", "kernel-clock-message"}
+
+// monitors checks the monitors of the sources of maintenance windows and
+// the period they must cover. Without one, "no window" and "not watched"
+// look the same, so each source is required. A monitor that did not cover the
+// period leaves the file valid; it voids the judgments maintenance could
+// cause.
+func (c *checker) monitors(r *Run) {
+	l := r.Lab
+	if l == nil {
+		return
+	}
+	seen := map[MaintenanceSource]bool{}
+	for i, m := range l.Monitors {
+		p := index("lab.monitors", i)
+		if dup(seen, m.Source) {
+			c.add(join(p, "source"), "%s is listed twice", m.Source)
+		}
+		c.fileRef(r, join(p, "file"), m.File, "maintenance-monitor")
+		if m.ReadyAt == nil && m.EndReason != "failed-to-start" {
+			c.add(join(p, "readyAt"), "is required unless the monitor failed-to-start")
+		}
+		if m.EndReason == "stopped" && m.To.Before(r.End) {
+			c.add(join(p, "to"), "is before the end of the run, but the monitor was stopped")
+		}
+		switch j := m.Journal; {
+		case j == nil && slices.Contains(journalSources, m.Source):
+			c.add(join(p, "journal"), "is required for %s", m.Source)
+		case j != nil && !slices.Contains(journalSources, m.Source):
+			c.add(join(p, "journal"), "is only for %v", journalSources)
+		case j != nil:
+			for _, f := range []struct{ name, v string }{{"cursorFrom", j.CursorFrom}, {"cursorTo", j.CursorTo}, {"bootID", j.BootID}} {
+				if f.v == "" {
+					c.add(join(p, "journal."+f.name), "is required")
+				}
+			}
+		}
+	}
+	// A gate may stop the run before the monitors start.
+	if len(l.Monitors) > 0 || len(r.NotStarted) == 0 {
+		for _, s := range monitored {
+			if !seen[s] {
+				c.add("lab.monitors", "lacks %s", s)
+			}
+		}
+	}
+	var probes []Probes
+	if r.Clocks != nil {
+		probes = r.Clocks.Probes
+	}
+	switch first, last := span(probes); {
+	case len(probes) == 0 && l.Measure != nil:
+		c.add("lab.measure", "is set, but there are no probes")
+	case len(probes) > 0 && l.Measure == nil:
+		c.add("lab.measure", "is required with probes")
+	case l.Measure != nil && (!l.Measure.From.Equal(first) || !l.Measure.To.Equal(last)):
+		c.add("lab.measure", "is %s to %s, want the probes, %s to %s", l.Measure.From.Format(time.RFC3339Nano),
+			l.Measure.To.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano), last.Format(time.RFC3339Nano))
+	}
+}
+
+// span returns the first and the last probe time of the probes.
+func span(probes []Probes) (first, last time.Time) {
+	for i, p := range probes {
+		if i == 0 || p.FirstAt.Before(first) {
+			first = p.FirstAt
+		}
+		if p.LastAt.After(last) {
+			last = p.LastAt
+		}
+	}
+	return first, last
 }

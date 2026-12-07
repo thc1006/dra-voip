@@ -98,6 +98,7 @@ var enums = map[reflect.Type][]string{
 
 	// Lab state.
 	reflect.TypeFor[MaintenanceSource](): maintenanceSources,
+	reflect.TypeFor[MonitorEnd]():        {"stopped", "failed-to-start", "exited-early", "lost"},
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -181,6 +182,7 @@ func (r Run) Validate() error {
 	c.lab(&r)
 	c.bootBaseline(&r)
 	c.maintenance(&r)
+	c.monitors(&r)
 	c.judgmentRules(&r)
 	c.derived(&r)
 	return errors.Join(c.errs...)

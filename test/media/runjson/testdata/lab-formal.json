@@ -319,6 +319,34 @@
       "path": "lab/ua-2-steal.txt",
       "sha256": "413a69983ae9f2196d4b57ae0035543b11eb07617b3b341ca45b010f7ba0c5e3",
       "bytes": 1800
+    },
+    {
+      "id": "monitor-boot-id-change",
+      "kind": "maintenance-monitor",
+      "path": "lab/monitor-boot-id-change.txt",
+      "sha256": "835f0991036ed8e10d52c35f8b3c57061cf0a4a7c552a2aad1d6f3500d72c18a",
+      "bytes": 3000
+    },
+    {
+      "id": "monitor-clock-step",
+      "kind": "maintenance-monitor",
+      "path": "lab/monitor-clock-step.txt",
+      "sha256": "6ff5b0674a7d12934017ac0b35964c55b113edf6f3dff74e3be823d7f6cff549",
+      "bytes": 2600
+    },
+    {
+      "id": "monitor-steal-time",
+      "kind": "maintenance-monitor",
+      "path": "lab/monitor-steal-time.txt",
+      "sha256": "eeaa65a277803a453c049c21b96cf5342d75044d33084c81f4c72aaf1da16352",
+      "bytes": 2600
+    },
+    {
+      "id": "monitor-kernel-clock-message",
+      "kind": "maintenance-monitor",
+      "path": "lab/monitor-kernel-clock-message.txt",
+      "sha256": "b2cf44eaa129acb2f317fc8f98fc0ef0d9afbeb4cfd81d2b38fae92de633ef24",
+      "bytes": 3600
     }
   ],
   "uas": [
@@ -1024,6 +1052,62 @@
         "host": "ua-2",
         "file": "steal-ua-2"
       }
-    ]
+    ],
+    "monitors": [
+      {
+        "source": "boot-id-change",
+        "file": "monitor-boot-id-change",
+        "readyAt": "2026-12-10T07:59:38.1Z",
+        "from": "2026-12-10T07:59:37.1Z",
+        "to": "2026-12-10T08:02:01.9Z",
+        "lastSampleAt": "2026-12-10T08:02:00.9Z",
+        "endReason": "stopped"
+      },
+      {
+        "source": "clock-step",
+        "file": "monitor-clock-step",
+        "readyAt": "2026-12-10T07:59:38.1Z",
+        "from": "2026-12-10T07:59:37.1Z",
+        "to": "2026-12-10T08:02:01.9Z",
+        "lastSampleAt": "2026-12-10T08:02:00.9Z",
+        "endReason": "stopped",
+        "journal": {
+          "cursorFrom": "s=7a2e;i=b10",
+          "cursorTo": "s=7a2e;i=bf0",
+          "bootID": "2b4f6d80-13a5-4c7e-9f01-6e8d2c4b1a97",
+          "cursorFromAt": "2026-12-10T07:59:37.1Z",
+          "cursorToAt": "2026-12-10T08:02:01.9Z"
+        }
+      },
+      {
+        "source": "steal-time",
+        "file": "monitor-steal-time",
+        "readyAt": "2026-12-10T07:59:38.1Z",
+        "from": "2026-12-10T07:59:37.1Z",
+        "to": "2026-12-10T08:02:01.9Z",
+        "lastSampleAt": "2026-12-10T08:02:00.9Z",
+        "endReason": "stopped"
+      },
+      {
+        "source": "kernel-clock-message",
+        "file": "monitor-kernel-clock-message",
+        "readyAt": "2026-12-10T07:59:38.1Z",
+        "from": "2026-12-10T07:59:37.1Z",
+        "to": "2026-12-10T08:02:01.9Z",
+        "lastSampleAt": "2026-12-10T08:02:00.9Z",
+        "endReason": "stopped",
+        "journal": {
+          "cursorFrom": "s=7a2e;i=d10",
+          "cursorTo": "s=7a2e;i=df0",
+          "bootID": "2b4f6d80-13a5-4c7e-9f01-6e8d2c4b1a97",
+          "cursorFromAt": "2026-12-10T07:59:37.1Z",
+          "cursorToAt": "2026-12-10T08:02:01.9Z"
+        }
+      }
+    ],
+    "measure": {
+      "from": "2026-12-10T07:59:40.1Z",
+      "to": "2026-12-10T08:02:00.65Z"
+    }
   }
 }
