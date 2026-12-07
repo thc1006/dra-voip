@@ -17,24 +17,116 @@ limitations under the License.
 package hostcheck
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
+
+const (
+	kubeletPort = 10250
+	tcpListen   = 10
+)
+
+type probes struct {
+	dump      func(context.Context, sockdiag.Proto) (sockdiag.Dump, error)
+	boundTCP  func() (inode uint64, closeFn func(), err error)
+	procRoot  string
+	nsAccess  func() error
+	peerPidfd func() error
+	netnsMode func() proc.NetNSMode
+	vmgenid   func() (vm, bound bool, err error)
+}
+
+var host = probes{
+	dump:      sockdiag.Read,
+	boundTCP:  boundTCP,
+	procRoot:  "/proc",
+	nsAccess:  namespaceAccess,
+	peerPidfd: proc.ProbePeerPidfd,
+	netnsMode: proc.ProbeNetNSMode,
+	vmgenid:   VMGenID,
+}
+
+// SelfCheck runs the checks the node must pass before it registers: the
+// kubelet's listener and process are visible, the node can read another
+// user's namespaces, a sock_diag dump of the host completes and shows a
+// TCP socket that is only bound, and SO_PEERPIDFD works. It records how
+// network namespaces will be read and warns about a VM without vmgenid.
+func SelfCheck(ctx context.Context) Report {
+	return host.run(ctx)
+}
+
+func (p probes) run(ctx context.Context) Report {
+	r := Report{NetNSMode: p.netnsMode()}
+	add := func(name string, err error) {
+		c := Check{Name: name, OK: err == nil}
+		if err != nil {
+			c.Detail = err.Error()
+		}
+		r.Checks = append(r.Checks, c)
+	}
+	ino, closeBound, boundErr := p.boundTCP()
+	if boundErr == nil {
+		defer closeBound()
+	}
+	tcp, err := p.dump(ctx, sockdiag.TCP)
+	tcpErr := complete(tcp, err)
+	add("kubelet-listener", kubeletListening(tcp, tcpErr))
+	add("kubelet-process", kubeletRunning(p.procRoot))
+	add("namespace-access", p.nsAccess())
+	udp, err := p.dump(ctx, sockdiag.UDP)
+	add("sock-diag", errors.Join(tcpErr, complete(udp, err)))
+	add("tcp-bound-only", boundSeen(tcp, errors.Join(boundErr, tcpErr), ino))
+	add("peer-pidfd", p.peerPidfd())
+	if vm, bound, err := p.vmgenid(); err != nil {
+		r.Warnings = append(r.Warnings, "vmgenid: "+err.Error())
+	} else if vm && !bound {
+		r.Warnings = append(r.Warnings, "vmgenid: a VM without a bound vmgenid device")
+	}
+	return r
+}
 
 func complete(d sockdiag.Dump, err error) error {
 	if err == nil && !d.Complete {
 		err = errors.New("incomplete dump")
 	}
 	return err
+}
+
+func kubeletListening(d sockdiag.Dump, err error) error {
+	if err != nil {
+		return fmt.Errorf("TCP dump: %w", err)
+	}
+	if slices.ContainsFunc(d.Sockets, func(s sockdiag.Socket) bool {
+		return s.State == tcpListen && s.Local.Port() == kubeletPort
+	}) {
+		return nil
+	}
+	return fmt.Errorf("no TCP listener on port %d", kubeletPort)
+}
+
+func kubeletRunning(root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if comm, err := os.ReadFile(filepath.Join(root, e.Name(), "comm")); err == nil && string(comm) == "kubelet\n" {
+			return nil
+		}
+	}
+	return fmt.Errorf("no kubelet process in %s", root)
 }
 
 // boundTCP binds a TCP socket to 127.0.0.1 without listening. Kernels
