@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package anchors reads the WAV size polls pjsua-wrapper records.
+// Package anchors reads the WAV size polls pjsua-wrapper records and finds
+// in them the anchors that tie the recording to the polls' clock.
 package anchors
 
 import (
