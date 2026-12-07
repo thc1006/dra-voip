@@ -1,0 +1,93 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package labctl
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func mainRun(args ...string) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	code := Main(args, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestMainUsage(t *testing.T) {
+	tempHome(t)
+	for _, args := range [][]string{{}, {"nope"}, {"revert", "-x"}, {"revert", "-uri", "qemu+ssh://x/system"}, {"revert", "extra"}, {"up"}} {
+		if code, _, stderr := mainRun(args...); code != 2 || !strings.Contains(stderr, "usage: labctl") {
+			t.Errorf("%q: exit %d, %s", args, code, stderr)
+		}
+	}
+}
+
+func TestMainVersion(t *testing.T) {
+	code, out, _ := mainRun("version")
+	if code != 0 || out != "commit unknown\ndirty unknown\ndescribe unknown\n" {
+		t.Errorf("exit %d, %q", code, out)
+	}
+}
+
+func TestMainStateDir(t *testing.T) {
+	home := tempHome(t)
+	state := filepath.Join(home, "state")
+	if code, _, stderr := mainRun("revert", "-state", state); code != 1 || !strings.Contains(stderr, "no current lab build") {
+		t.Errorf("exit %d, %s", code, stderr)
+	}
+	if fi, err := os.Stat(state); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("state directory %v, %v", fi.Mode(), err)
+	}
+	if err := os.Chmod(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := mainRun("revert", "-state", state); code != 1 || !strings.Contains(stderr, "wider than 0700") {
+		t.Errorf("exit %d, %s", code, stderr)
+	}
+}
+
+func TestMainRevert(t *testing.T) {
+	tempHome(t)
+	h, e := baseLab(t)
+	if s, err := LoadState(e.StateDir); err != nil || s.Pending.Publish() != nil {
+		t.Fatal(err)
+	}
+	old := newEnv
+	newEnv = func(flags, io.Writer) Env { return e }
+	t.Cleanup(func() { newEnv = old })
+	lock, err := Lock("up", e.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := mainRun("revert", "-state", e.StateDir); code != 1 || !strings.Contains(stderr, "locked") {
+		t.Errorf("revert while locked: exit %d, %s", code, stderr)
+	}
+	_ = lock.Close()
+	if code, _, stderr := mainRun("revert", "-state", e.StateDir); code != 0 {
+		t.Fatalf("exit %d, %s", code, stderr)
+	}
+	if got := h.virshCalls("snapshot-revert"); len(got) != 5 {
+		t.Errorf("reverted %q", got)
+	}
+	if n, err := ReadNeedsRevert(e.StateDir, testBuild); n != nil || err != nil {
+		t.Errorf("needs-revert %+v, %v", n, err)
+	}
+}
