@@ -69,3 +69,15 @@ func makeDir(parent, uid string, mode os.FileMode) (string, error) {
 	}
 	return dir, syncDir(parent)
 }
+
+// RemoveConfigDir removes uid's config directory in claims, if there, and
+// syncs claims.
+func RemoveConfigDir(claims, uid string) error {
+	if err := ValidUID(uid); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(claims, uid)); err != nil {
+		return err
+	}
+	return syncDir(claims)
+}

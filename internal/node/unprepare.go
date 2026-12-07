@@ -1,0 +1,162 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+)
+
+// UnprepareResourceClaims releases each claim on its own: a claim that
+// fails has the error in its result, and kubelet calls again.
+func (n *Node) UnprepareResourceClaims(ctx context.Context, claims []kubeletplugin.NamespacedObject) (map[types.UID]error, error) {
+	uids := make([]types.UID, len(claims))
+	for i, c := range claims {
+		uids[i] = c.UID
+	}
+	_ = n.Events.Record("unprepare", map[string]any{"claims": uids})
+	out := make(map[types.UID]error, len(claims))
+	for _, c := range claims {
+		err := n.unprepare(ctx, string(c.UID))
+		result := map[string]any{"claim": c.UID}
+		if err != nil {
+			result["error"] = err.Error()
+		}
+		_ = n.Events.Record("unprepare-result", result)
+		out[c.UID] = err
+	}
+	return out, nil
+}
+
+// unprepare releases uid (design L298 to L303), only in state.db and the
+// node's own files, under uid's per-UID lock. The revocation comes first
+// and stays when a later step fails, so the claim keeps its block until
+// kubelet calls again.
+func (n *Node) unprepare(ctx context.Context, uid string) error {
+	if err := files.ValidUID(uid); err != nil {
+		return err
+	}
+	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(uid), locks.PerUIDWait)
+	if err != nil {
+		return fmt.Errorf("%w: per-UID lock of %s: %w", reconcile.ErrRetry, uid, err)
+	}
+	defer release()
+	if err := n.revoke(ctx, uid); err != nil {
+		return err
+	}
+	if err := files.RemoveFile(n.CDI, files.CDIFileName(uid)); err != nil {
+		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	}
+	block, err := n.held(ctx, uid)
+	if err != nil {
+		return err
+	}
+	if err := files.RemoveConfigDir(n.Claims, uid); err != nil {
+		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	}
+	if block == "" {
+		return nil
+	}
+	return n.release(ctx, uid, block)
+}
+
+// revoke records that uid was unprepared and abandons its open grant
+// intents in the same transaction.
+func (n *Node) revoke(ctx context.Context, uid string) error {
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		g, _, err := tx.tx.Claim(state.Granted, uid)
+		if err != nil {
+			return err
+		}
+		e := state.ClaimEntry{Record: g.Record, Block: g.Block, Time: n.Ledger.Now().UnixNano(), Source: state.SourceUnprepare}
+		if _, err := tx.tx.AddClaim(state.Revoked, uid, e); err != nil {
+			return err
+		}
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
+		for _, in := range open {
+			if in.Kind == reconcile.Grant && in.Body.ClaimUID == uid && !in.Abandoned {
+				if err := tx.Abandon(in.TxnID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%w: revocation of %s: %w", reconcile.ErrRetry, uid, err)
+	}
+	return nil
+}
+
+// held returns the block uid holds, if any.
+func (n *Node) held(ctx context.Context, uid string) (block string, err error) {
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		g, ok, err := tx.tx.Claim(state.Granted, uid)
+		if err != nil || !ok {
+			return err
+		}
+		b, _, err := tx.tx.Block(n.Record, g.Block)
+		if err == nil && b.ClaimUID == uid {
+			block = g.Block
+		}
+		return err
+	})
+	return block, err
+}
+
+// release clears uid's hold on block and removes its stored files once
+// nothing uses them. A Prepared block that was never authorized goes to
+// Cleaning; any other state moves on when its relay ends.
+func (n *Node) release(ctx context.Context, uid, block string) error {
+	err := n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if b.ClaimUID != uid {
+			return b.State, nil
+		}
+		err := tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
+			b.ClaimUID, b.PodUID = "", ""
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		if _, err := tx.tx.DeleteGrantFiles(n.Record, uid); err != nil {
+			return "", err
+		}
+		if b.State != "Prepared" || b.Epoch != (ids.EpochID{}) {
+			return b.State, nil
+		}
+		return "Cleaning", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Cleaning", ClaimUID: uid, Reason: "Unprepare"})
+	})
+	if err != nil {
+		return fmt.Errorf("%w: release of %s: %w", reconcile.ErrRetry, uid, err)
+	}
+	return nil
+}
