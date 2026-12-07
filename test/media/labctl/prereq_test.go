@@ -380,3 +380,24 @@ func TestPrereqSpace(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestPrereqTable52(t *testing.T) {
+	// iproute2 prints [] and exits 2 when table 52 does not exist.
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	e.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		if strings.Join(argv, " ") == "ip -j route show table 52" {
+			msg := "Error: ipv4: FIB table does not exist.\n"
+			return []byte("[]\n"), []byte(msg), &lab.ExitError{Code: 2, Stderr: msg}
+		}
+		return h.exec(ctx, argv, stdin)
+	}
+	if _, raw, err := prereq(context.Background(), e); err != nil || string(raw.Table52) != "[]\n" {
+		t.Errorf("no table 52: %q %v", raw.Table52, err)
+	}
+	h = newFakeHost(t)
+	newHostReads(t, h)
+	h.out["ip -j route show table 52"] = "not json\n"
+	wantRefused(t, h, upEnv(h), "precondition/table52")
+}
