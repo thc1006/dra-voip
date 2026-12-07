@@ -46,6 +46,8 @@ type Runtime struct {
 	Host func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 	// Attach makes the command of RunAttached; nil runs Name.
 	Attach func(ctx context.Context, args ...string) *exec.Cmd
+
+	root, runRoot string // the libpod instance, set by UseInstance
 }
 
 // ExitError is a container command that exited non-zero.
@@ -73,6 +75,10 @@ const WaitDelay = 2 * time.Second
 const RunWaitDelay = 30 * time.Second
 
 func waitDelay(args []string) time.Duration {
+	// Past the flags that select an instance.
+	for len(args) >= 2 && (args[0] == "--root" || args[0] == "--runroot") {
+		args = args[2:]
+	}
 	if len(args) > 0 && args[0] == "run" {
 		return RunWaitDelay
 	}
@@ -178,6 +184,7 @@ func (r *Runtime) runSpec(ctx context.Context, s Spec, modes ...string) ([]byte,
 }
 
 func (r *Runtime) run(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	args = append(r.Global(), args...)
 	stdout, stderr, err := r.Cmd(ctx, args...)
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w", r.Name, strings.Join(args, " "), err)

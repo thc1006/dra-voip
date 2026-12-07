@@ -36,6 +36,7 @@ func (r *Runtime) RunAttached(ctx context.Context, s Spec, stderr io.Writer) (st
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	args = append(r.Global(), args...)
 	attach := r.Attach
 	if attach == nil {
 		attach = r.attach
