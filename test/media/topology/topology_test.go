@@ -219,7 +219,8 @@ func TestKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	if k.Network != "dravoip-g1-demo" || k.Subnet != netip.MustParsePrefix("10.89.1.0/24") || k.SIPPort != 5060 || !k.RelaysOutside {
-		t.Errorf("network %q %v SIP port %d relays outside %v", k.Network, k.Subnet, k.SIPPort, k.RelaysOutside)
+		t.Errorf("network %q %v SIP port %d relays outside %v, want dravoip-g1-demo 10.89.1.0/24 5060 true",
+			k.Network, k.Subnet, k.SIPPort, k.RelaysOutside)
 	}
 	var got []string
 	for _, h := range []topology.Host{k.Kamailio, k.UAs[0].Host, k.UAs[1].Host} {
@@ -240,7 +241,7 @@ func TestKind(t *testing.T) {
 	}
 	var b bytes.Buffer
 	if err := kamailiocfg.WriteSets(&b, k); err != nil || !strings.Contains(b.String(), `"1 == udp:10.89.1.3:25001"`) {
-		t.Errorf("WriteSets = %v:\n%s", err, b.String())
+		t.Errorf("WriteSets = %v:\n%s\nwant a line \"1 == udp:10.89.1.3:25001\"", err, b.String())
 	}
 }
 
@@ -263,6 +264,6 @@ func TestKindRefuses(t *testing.T) {
 	}
 	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.0.0/16"), netip.MustParseAddr("10.89.0.2"))
 	if err != nil || k.Kamailio.IP != netip.MustParseAddr("10.89.0.205") {
-		t.Errorf("Kind on a /16: Kamailio %v, %v", k.Kamailio.IP, err)
+		t.Errorf("Kind on a /16: Kamailio %v, %v, want 10.89.0.205", k.Kamailio.IP, err)
 	}
 }
