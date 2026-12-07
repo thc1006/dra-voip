@@ -959,6 +959,10 @@ func TestLossConflicts(t *testing.T) {
 		{"sender conflicts", func(r *Run) { endToEnd(r).Sender.Conflicts = 50 }, "directions[0].loss.endToEnd.sender.conflicts", "unestimable"},
 		{"one sender conflict", func(r *Run) { endToEnd(r).Sender.Conflicts = 1 }, "directions[0].loss.endToEnd.sender.conflicts", "unestimable"},
 		{"receiver conflicts", func(r *Run) { endToEnd(r).Receiver.Conflicts = 100 }, "", ""},
+		{"sender duplicates", func(r *Run) { endToEnd(r).Sender.Packets, endToEnd(r).Sender.Duplicates = 3004, 4 }, "directions[0].loss.endToEnd.sender.duplicates", "unestimable"},
+		{"one sender duplicate", func(r *Run) { endToEnd(r).Sender.Packets, endToEnd(r).Sender.Duplicates = 3001, 1 }, "directions[0].loss.endToEnd.sender.duplicates", "unestimable"},
+		// The fixture's receiver already has one.
+		{"receiver duplicates", func(r *Run) { endToEnd(r).Receiver.Packets, endToEnd(r).Receiver.Duplicates = 3003, 5 }, "", ""},
 	})
 	checkChanges(t, "g0b-baseline", []change{
 		{"receiver-only conflicts", func(r *Run) { endToEnd(r).Receiver.Conflicts = 1 }, "directions[0].loss.endToEnd.receiver.conflicts", "unestimable"},
@@ -972,7 +976,6 @@ func TestLossCounts(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
 		{"denominator over the sender", func(r *Run) { endToEnd(r).Sender.Packets = 2990 }, e + ".denominator", "2990 distinct"},
 		{"denominator under the sender", func(r *Run) { endToEnd(r).Sender.Packets = 3010 }, e + ".denominator", "3010 distinct"},
-		{"sender duplicates", func(r *Run) { endToEnd(r).Sender.Packets, endToEnd(r).Sender.Duplicates = 3004, 4 }, "", ""},
 		{"sender duplicates over packets", func(r *Run) { endToEnd(r).Sender.Duplicates = 3001 }, e + ".sender.duplicates", "over the 3000"},
 		{"sender reordered", func(r *Run) { endToEnd(r).Sender.Reordered = 3001 }, e + ".sender.reordered", "over the 3000"},
 		{"sender all reordered", func(r *Run) { endToEnd(r).Sender.Reordered = 3000 }, "", ""},

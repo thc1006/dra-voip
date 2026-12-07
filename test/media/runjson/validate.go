@@ -1095,10 +1095,13 @@ func (c *checker) loss(p string, l LossResult) {
 			c.add(join(p, "lost"), "is %d, over the denominator %d", l.Lost, l.Denominator)
 		}
 	}
-	// rtp.Compare gives up on any conflicts at the sender, and
-	// rtp.ReceiverOnly on any at the receiver.
+	// rtp.Compare gives up on any conflicts or duplicates at the sender, and
+	// rtp.ReceiverOnly on any conflicts at the receiver.
 	if l.Sender != nil && l.Sender.Conflicts > 0 {
 		c.add(join(p, "sender.conflicts"), "is %d, but sender conflicts make the loss unestimable", l.Sender.Conflicts)
+	}
+	if l.Sender != nil && l.Sender.Duplicates > 0 {
+		c.add(join(p, "sender.duplicates"), "is %d, but sender duplicates make the loss unestimable", l.Sender.Duplicates)
 	}
 	if l.ReceiverOnly && l.Receiver != nil && l.Receiver.Conflicts > 0 {
 		c.add(join(p, "receiver.conflicts"), "is %d, but receiver conflicts make a receiver-only count unestimable", l.Receiver.Conflicts)
