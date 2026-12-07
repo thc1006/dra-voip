@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
@@ -58,8 +59,9 @@ func (n *Node) UnprepareResourceClaims(ctx context.Context, claims []kubeletplug
 // and stays when a later step fails, so the claim keeps its block until
 // kubelet calls again.
 func (n *Node) unprepare(ctx context.Context, uid string) error {
-	if err := files.ValidUID(uid); err != nil {
-		return err
+	if files.ValidUID(uid) != nil {
+		// Never granted, so no files; no path is made from it.
+		return n.revoke(ctx, uid)
 	}
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(uid), locks.PerUIDWait)
 	if err != nil {
@@ -86,8 +88,13 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 }
 
 // revoke records that uid was unprepared and abandons its open grant
-// intents in the same transaction.
+// intents in the same transaction. A UID state.db cannot key is only
+// logged.
 func (n *Node) revoke(ctx context.Context, uid string) error {
+	if _, err := state.UIDKey(uid); err != nil {
+		slog.Warn("Unprepare of a claim UID that cannot be recorded", "uid", uid, "err", err)
+		return nil
+	}
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, _, err := tx.tx.Claim(state.Granted, uid)
 		if err != nil {

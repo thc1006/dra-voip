@@ -91,6 +91,38 @@ func TestUnprepareReleasesPrepared(t *testing.T) {
 	}
 }
 
+// A UID the node never granted only gets its revocation; one that is not
+// a canonical UUID makes no path, and one state.db cannot key gets
+// nothing (design L298).
+func TestUnprepareUnknownUID(t *testing.T) {
+	tn := newTestNode(t)
+	other := filepath.Join(tn.Claims, "..", "keep")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		uid     string
+		revoked bool
+	}{
+		{"0b5c2f9e-4d1a-4c3b-9e8f-7a6b5c4d3e2f", true},
+		{"../keep", true},
+		{"bad\x01uid", false},
+	} {
+		if err := tn.unprepare(t, c.uid); err != nil {
+			t.Errorf("%q: %v", c.uid, err)
+		}
+		if got := c.revoked && tn.revoked(t, c.uid); got != c.revoked {
+			t.Errorf("%q: revoked %v, want %v", c.uid, got, c.revoked)
+		}
+	}
+	if _, err := os.Lstat(other); err != nil {
+		t.Errorf("a path outside the claims was touched: %v", err)
+	}
+	if b := tn.block(t); b.State != "Available" {
+		t.Errorf("block %s", b.State)
+	}
+}
+
 // The revocation abandons an open grant intent of the claim, in the same
 // transaction (design L300).
 func TestUnprepareAbandonsGrantIntent(t *testing.T) {
