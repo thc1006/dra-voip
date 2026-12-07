@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +27,20 @@ import (
 	"github.com/thc1006/dra-voip/internal/relay"
 )
 
+// fdDir returns a new temporary directory as /proc/self/fd/<n>, short
+// enough for a unix socket address however long TMPDIR is.
+func fdDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return fmt.Sprintf("/proc/self/fd/%d", d.Fd())
+}
+
 func TestSubcommands(t *testing.T) {
-	dir := t.TempDir()
+	dir := fdDir(t)
 	old := readySocket
 	t.Cleanup(func() { readySocket = old })
 	readySocket = filepath.Join(dir, "ready.sock")

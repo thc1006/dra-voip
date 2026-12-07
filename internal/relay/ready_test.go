@@ -18,14 +18,27 @@ package relay
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
+// fdDir returns a new temporary directory as /proc/self/fd/<n>, short
+// enough for a unix socket address however long TMPDIR is.
+func fdDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return fmt.Sprintf("/proc/self/fd/%d", d.Fd())
+}
+
 func TestProbeOverPrivateSocket(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "ready.sock")
+	path := filepath.Join(fdDir(t), "ready.sock")
 	if err := Probe(path); err == nil {
 		t.Error("ready before the relay listens")
 	}
@@ -43,7 +56,7 @@ func TestProbeOverPrivateSocket(t *testing.T) {
 		t.Error("ready after the listener closed")
 	}
 
-	other := filepath.Join(t.TempDir(), "other.sock")
+	other := filepath.Join(fdDir(t), "other.sock")
 	ol, err := net.Listen("unix", other)
 	if err != nil {
 		t.Fatal(err)

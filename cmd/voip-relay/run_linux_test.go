@@ -91,7 +91,7 @@ func hostBlock(t *testing.T) endpoint.Block {
 // fakeNode serves reply on a config directory with endpoint.json for b.
 func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := fdDir(t)
 	j, err := files.EndpointJSON("4f9b2c1e-7a3d-4e5f-9b8c-1d2e3f4a5b6c", b)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
 	oldMount, oldReady, oldTerm := mountDir, readySocket, terminationLog
 	t.Cleanup(func() { mountDir, readySocket, terminationLog = oldMount, oldReady, oldTerm })
 	mountDir = dir
-	readySocket = filepath.Join(t.TempDir(), "ready.sock")
+	readySocket = filepath.Join(fdDir(t), "ready.sock")
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
 }
 

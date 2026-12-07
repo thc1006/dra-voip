@@ -204,7 +204,7 @@ func (grant) RetireEpoch(context.Context, authority.Caller, string) authority.Re
 }
 
 func TestAuthorizeWithNodeServer(t *testing.T) {
-	dir := t.TempDir()
+	dir := fdDir(t)
 	s, err := authority.Listen(dir, grant{}, func(string, int, int) error { return nil })
 	if err != nil {
 		t.Fatal(err)
