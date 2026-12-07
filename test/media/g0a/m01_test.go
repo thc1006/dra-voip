@@ -18,14 +18,15 @@ package g0a
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,7 +60,7 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		return "log\n", "", nil
 	}
 	f := cleanHost(t).
-		on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) { return "id of " + args[4] + "\n", "", nil }).
+		on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) { return fakeID(args[4]) + "\n", "", nil }).
 		on("network create", func([]string) (string, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -118,7 +119,7 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 			case strings.HasPrefix(n, "dravoip-g0a-kamailio"):
 				ref = kamailiocfg.Image
 			}
-			return "id of " + ref + "\n", "", nil
+			return fakeID(ref) + "\n", "", nil
 		}).
 		on("stop -t 10 ", func(args []string) (string, string, error) {
 			mu.Lock()
@@ -175,6 +176,9 @@ func m01Deps(t *testing.T, f *fake) deps {
 
 func runDir(t *testing.T) string { return filepath.Join(t.TempDir(), "run") }
 
+// fakeID is the image ID, as podman prints it, that the fake gives s.
+func fakeID(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
 // callsInOrder fails unless the first call starting with each prefix comes after
 // the previous one's.
 func callsInOrder(t *testing.T, calls []string, prefixes ...string) {
@@ -216,9 +220,9 @@ func TestRunM01Order(t *testing.T) {
 		}
 	}
 	_, digest, _ := strings.Cut(kamailiocfg.Image, "@")
-	wantImages := RTPengineImage + " id of " + RTPengineImage + "\n" +
-		kamailiocfg.Image + " id of " + kamailiocfg.Image + " " + digest + "\n" +
-		PjsuaImage + " id of " + PjsuaImage + "\n"
+	wantImages := RTPengineImage + " " + fakeID(RTPengineImage) + "\n" +
+		kamailiocfg.Image + " " + fakeID(kamailiocfg.Image) + " " + digest + "\n" +
+		PjsuaImage + " " + fakeID(PjsuaImage) + "\n"
 	if b, err := os.ReadFile(filepath.Join(dir, "images.txt")); err != nil || string(b) != wantImages {
 		t.Errorf("images.txt = %q, %v; want %q", b, err, wantImages)
 	}
@@ -370,9 +374,9 @@ func TestRunM01ByImageID(t *testing.T) {
 	var resolved bool
 	f := m01Host(t).on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) {
 		if resolved {
-			return "new id of " + args[4] + "\n", "", nil
+			return fakeID("new "+args[4]) + "\n", "", nil
 		}
-		return "id" + strconv.Itoa(len(args[4])) + "\n", "", nil
+		return fakeID("old "+args[4]) + "\n", "", nil
 	})
 	f.on("network create", func([]string) (string, string, error) { resolved = true; return "", "", nil })
 	f.on("container inspect --format {{.Image}} ", func(args []string) (string, string, error) {
@@ -383,13 +387,13 @@ func TestRunM01ByImageID(t *testing.T) {
 		case strings.HasPrefix(n, "dravoip-g0a-kamailio"):
 			ref = kamailiocfg.Image
 		}
-		return "id" + strconv.Itoa(len(ref)) + "\n", "", nil
+		return fakeID("old "+ref) + "\n", "", nil
 	})
 	if err := runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01); err != nil {
 		t.Fatal(err)
 	}
-	ids := map[string]string{RTPengineImage: "id" + strconv.Itoa(len(RTPengineImage)), PjsuaImage: "id" + strconv.Itoa(len(PjsuaImage)),
-		kamailiocfg.Image: "id" + strconv.Itoa(len(kamailiocfg.Image))}
+	ids := map[string]string{RTPengineImage: fakeID("old " + RTPengineImage), PjsuaImage: fakeID("old " + PjsuaImage),
+		kamailiocfg.Image: fakeID("old " + kamailiocfg.Image)}
 	for _, c := range f.calls() {
 		if !strings.HasPrefix(c, "run ") {
 			continue
@@ -409,7 +413,7 @@ func TestRunM01ByImageID(t *testing.T) {
 
 func TestRunM01ImageMismatch(t *testing.T) {
 	f := m01Host(t).on("container inspect --format {{.Image}} dravoip-g0a-relay-2", fixed("other id\n", nil))
-	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-relay-2", "other id", "id of "+RTPengineImage)
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-relay-2", "other id", fakeID(RTPengineImage))
 	// The kamailio -c container is checked too.
 	f = m01Host(t).on("container inspect --format {{.Image}} dravoip-g0a-kamailio-check", fixed("other id\n", nil))
 	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-kamailio-check", "other id")
