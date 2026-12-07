@@ -48,7 +48,7 @@ var abortWait = captureWait
 // Tcpdump starts and interrupts the capture. Tests replace both.
 type Tcpdump struct {
 	// Command must print "pid <tcpdump's pid>" as the first stderr line.
-	Command func(bridge string) *exec.Cmd
+	Command func(iface string) *exec.Cmd
 	// Interrupt sends SIGINT to pid, or to process group -pid when pid is
 	// negative.
 	Interrupt func(pid int) error
@@ -126,6 +126,7 @@ func signalable(pid int) error {
 type Capture struct {
 	interrupt func(int) error
 	cmd       *exec.Cmd
+	pcapPath  string
 	done      chan struct{} // closed once the command is reaped
 	writeErr  error         // set before done is closed
 	mu        sync.Mutex
@@ -156,20 +157,27 @@ func (w *pcapWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Start captures bridge into dir/capture/bridge.pcap, which readers can follow
-// as it grows, and returns once tcpdump is listening. When tcpdump does not
-// get there, Start ends it again before it returns.
+// Start captures bridge into dir/capture/bridge.pcap, with its stderr in
+// dir/capture/tcpdump.stderr.
 func (td Tcpdump) Start(ctx context.Context, bridge, dir string) (*Capture, error) {
-	pcap, err := os.Create(filepath.Join(dir, "capture/bridge.pcap"))
+	return td.StartFiles(ctx, bridge, filepath.Join(dir, "capture/bridge.pcap"), filepath.Join(dir, "capture/tcpdump.stderr"))
+}
+
+// StartFiles captures iface into pcapPath, which readers can follow as it
+// grows, keeps tcpdump's stderr in stderrPath, and returns once tcpdump is
+// listening. When tcpdump does not get there, StartFiles ends it again
+// before it returns.
+func (td Tcpdump) StartFiles(ctx context.Context, iface, pcapPath, stderrPath string) (*Capture, error) {
+	pcap, err := os.Create(pcapPath)
 	if err != nil {
 		return nil, err
 	}
-	errFile, err := os.Create(filepath.Join(dir, "capture/tcpdump.stderr"))
+	errFile, err := os.Create(stderrPath)
 	if err != nil {
 		_ = pcap.Close()
 		return nil, err
 	}
-	c := &Capture{interrupt: td.Interrupt, cmd: td.Command(bridge), done: make(chan struct{})}
+	c := &Capture{interrupt: td.Interrupt, cmd: td.Command(iface), done: make(chan struct{}), pcapPath: pcapPath}
 	// A group of its own: a Ctrl-C at the terminal does not reach tcpdump
 	// before down stops it, and a failed start can end the wrapper's child.
 	if c.cmd.SysProcAttr == nil {
@@ -333,7 +341,7 @@ func (c *Capture) Stop() (StopResult, error) {
 		errs = append(errs, fmt.Errorf("tcpdump (pid %d) still exists after its wrapper exited: %v", pid, err))
 	}
 	if c.writeErr != nil {
-		errs = append(errs, fmt.Errorf("writing bridge.pcap: %w", c.writeErr))
+		errs = append(errs, fmt.Errorf("writing %s: %w", c.pcapPath, c.writeErr))
 	}
 	if res.ExitCode != 0 {
 		errs = append(errs, fmt.Errorf("tcpdump exited with %d:\n%s", res.ExitCode, res.Stderr))

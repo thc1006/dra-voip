@@ -191,6 +191,39 @@ func TestCaptureStop(t *testing.T) {
 	gone(t, c.PID())
 }
 
+func TestStartFilesNames(t *testing.T) {
+	td := fakeTcpdump(`trap 'echo "0 packets dropped by kernel" >&2; exit 0' INT
+		echo "pid $$" >&2; printf "$1";` + listening + `while :; do sleep 0.01; done`)
+	dir := t.TempDir()
+	pcap, stderr := filepath.Join(dir, "tap-lm-ua-1.pcap"), filepath.Join(dir, "tap-lm-ua-1.stderr")
+	c, err := td.StartFiles(t.Context(), "lm-ua-1", pcap, stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(pcap); string(b) != "lm-ua-1" {
+		t.Errorf("%s = %q, %v; want the interface's capture", pcap, b, err)
+	}
+	if b, err := os.ReadFile(stderr); !strings.Contains(string(b), "0 packets dropped by kernel") {
+		t.Errorf("%s = %q, %v", stderr, b, err)
+	}
+
+	dir = captureDir(t)
+	if c, err = td.Start(t.Context(), "fake0", dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"capture/bridge.pcap", "capture/tcpdump.stderr"} {
+		if fi, err := os.Stat(filepath.Join(dir, f)); err != nil || fi.Size() == 0 {
+			t.Errorf("Start did not write %s: %v", f, err)
+		}
+	}
+}
+
 func TestCaptureDropsUnknown(t *testing.T) {
 	td := fakeTcpdump(`trap 'exit 0' INT; echo "pid $$" >&2;` + listening + `while :; do sleep 0.01; done`)
 	c, err := td.Start(t.Context(), "fake0", captureDir(t))
