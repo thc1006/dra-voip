@@ -342,6 +342,41 @@ jobs:
           # The two forms the tests run.
           unshare --user --pid --fork --mount-proc --kill-child true
           unshare --user --map-root-user --net true
+      # The runner's kernel changes, so every run records the node's startup
+      # probes as the tests run them: SO_PEERPIDFD, without which the node
+      # does not register, and whether a pidfd gives its process's network
+      # namespace through PIDFD_GET_NET_NAMESPACE (ioctl) or /proc (proc).
+      - name: Probe pidfd support
+        run: |
+          rc=0
+          out=$(go test -race -count=1 -v -run '^(TestNoPeerPidfdRefusesRegistration|TestNetNSModeBothPaths)$' ./internal/proc/ 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          peer=$(sed -n 's/^.*: probe on this kernel: /no: /p' <<<"$out")
+          if [[ -z $peer ]] && grep -q '^--- PASS: TestNoPeerPidfdRefusesRegistration ' <<<"$out"; then
+            peer=yes
+          fi
+          # The mode counts only when its test passed.
+          mode=
+          if grep -q '^--- PASS: TestNetNSModeBothPaths ' <<<"$out"; then
+            mode=$(sed -n 's/^.*: kernel mode: //p' <<<"$out")
+          fi
+          mkdir -p _output
+          {
+            echo '### pidfd probe'
+            echo
+            echo '| Kernel | SO_PEERPIDFD | Network namespace of a pidfd |'
+            echo '|---|---|---|'
+            echo "| $(uname -r) | ${peer:-unknown} | ${mode:-unknown} |"
+          } | tee _output/pidfd-probe.md >>"$GITHUB_STEP_SUMMARY"
+          ((rc == 0)) && [[ $peer == yes && -n $mode ]]
+      - name: Upload the pidfd probe
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pidfd-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _output/pidfd-probe.md
+          if-no-files-found: warn
+          retention-days: 14
       # The allowed path of the caller check: PID 1 of a private PID namespace
       # under unshare --user --pid, in the host network namespace. It must run
       # on this runner and pass, so a name that matches no test fails too.
