@@ -20,7 +20,9 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,15 +61,35 @@ func next(t *testing.T, lines <-chan string) string {
 	}
 }
 
-func TestRunExited(t *testing.T) {
+// sleeper starts sleep 30 and returns once its command line is in /proc:
+// Start returns when the exec has begun, before the new program's
+// arguments are there.
+func sleeper(t *testing.T) *exec.Cmd {
+	t.Helper()
 	c := exec.Command("sleep", "30")
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.Wait() }()
-	lines, code := runAsync(t.Context(), "-pid", strconv.Itoa(c.Process.Pid))
-	if l := next(t, lines); l != "watching "+strconv.Itoa(c.Process.Pid) {
+	t.Cleanup(func() {
 		_ = c.Process.Kill()
+		_ = c.Wait()
+	})
+	cmdline := filepath.Join("/proc", strconv.Itoa(c.Process.Pid), "cmdline")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if b, err := os.ReadFile(cmdline); err == nil && string(b) == "sleep\x0030\x00" {
+			return c
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s is not sleep 30 within 10s", cmdline)
+		}
+	}
+}
+
+func TestRunExited(t *testing.T) {
+	c := sleeper(t)
+	pid := strconv.Itoa(c.Process.Pid)
+	lines, code := runAsync(t.Context(), "-pid", pid, "--", "sleep", "30")
+	if l := next(t, lines); l != "watching "+pid {
 		t.Fatalf("first line %q, want watching and the pid", l)
 	}
 	killed := pidfd.Realtime().UnixNano()
@@ -89,15 +111,8 @@ func TestRunExited(t *testing.T) {
 }
 
 func TestRunTimeout(t *testing.T) {
-	c := exec.Command("sleep", "30")
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = c.Process.Kill()
-		_ = c.Wait()
-	}()
-	lines, code := runAsync(t.Context(), "-pid", strconv.Itoa(c.Process.Pid), "-timeout", "50ms")
+	c := sleeper(t)
+	lines, code := runAsync(t.Context(), "-pid", strconv.Itoa(c.Process.Pid), "-timeout", "50ms", "--", "sleep", "30")
 	next(t, lines)
 	if f := strings.Fields(next(t, lines)); len(f) != 2 || f[0] != "running" {
 		t.Errorf("got %q, want running BEFORE", f)
@@ -108,13 +123,66 @@ func TestRunTimeout(t *testing.T) {
 }
 
 func TestRunUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"-pid", "x"}, {"-pid", "0"}, {"-pid", "1", "extra"}, {"-pid", "1", "-timeout", "-1s"}} {
+	// A live pid, so only the usage can refuse these.
+	pid := strconv.Itoa(sleeper(t).Process.Pid)
+	for _, args := range [][]string{nil, {"-pid", "x", "--", "sleep"}, {"-pid", "0", "--", "sleep"}, {"-pid", pid},
+		{"-pid", pid, "sleep", "30"}, {"-pid", pid, "-timeout", "-1s", "--", "sleep", "30"}} {
 		if c := run(t.Context(), args, io.Discard, io.Discard); c != 2 {
 			t.Errorf("pidwatch %q: exit status %d, want 2", args, c)
 		}
 	}
 	// No such process.
-	if c := run(t.Context(), []string{"-pid", "2147483647"}, io.Discard, io.Discard); c != 1 {
+	if c := run(t.Context(), []string{"-pid", "2147483647", "--", "sleep"}, io.Discard, io.Discard); c != 1 {
 		t.Errorf("pidwatch of a missing pid: exit status %d, want 1", c)
+	}
+}
+
+func TestRunChecksCommandLine(t *testing.T) {
+	pid := strconv.Itoa(sleeper(t).Process.Pid)
+	var stderr strings.Builder
+	if code := run(t.Context(), []string{"-pid", pid, "--", "sleep", "31"}, io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), `"sleep" "30"`) {
+		t.Errorf("another command line: exit status %d, stderr %q; want 1 and the command line found", code, stderr.String())
+	}
+	lines, code := runAsync(t.Context(), "-pid", pid, "-timeout", "50ms", "--", "sleep", "30")
+	if l := next(t, lines); l != "watching "+pid {
+		t.Errorf("first line %q, want watching", l)
+	}
+	if c := <-code; c != 0 {
+		t.Errorf("the same command line: exit status %d, want 0", c)
+	}
+}
+
+func TestRunChecksStartTime(t *testing.T) {
+	c := sleeper(t)
+	// The pid names another process by the time the pidfd is open.
+	old := readStart
+	t.Cleanup(func() { readStart = old })
+	calls := 0
+	readStart = func(pid int) (uint64, error) {
+		calls++
+		s, err := old(pid)
+		return s + uint64(calls), err
+	}
+	var stderr strings.Builder
+	if code := run(t.Context(), []string{"-pid", strconv.Itoa(c.Process.Pid), "-timeout", "50ms", "--", "sleep", "30"}, io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), "start time") {
+		t.Errorf("exit status %d, stderr %q; want 1 and the start time", code, stderr.String())
+	}
+}
+
+func TestStartTime(t *testing.T) {
+	// Field 22, counted after the last ")", since the name may hold one.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "42"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stat := "42 (a) b) S 1 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 10000 100\n"
+	if err := os.WriteFile(filepath.Join(dir, "42", "stat"), []byte(stat), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := procRoot
+	procRoot = dir
+	t.Cleanup(func() { procRoot = old })
+	if got, err := readStart(42); err != nil || got != 987654 {
+		t.Errorf("start time = %d, %v; want 987654", got, err)
 	}
 }

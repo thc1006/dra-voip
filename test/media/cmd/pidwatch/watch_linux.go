@@ -21,6 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -29,12 +34,19 @@ import (
 	"github.com/thc1006/dra-voip/test/media/pidfd"
 )
 
-func watchPID(ctx context.Context, pid int, timeout time.Duration, stdout io.Writer) error {
+func watchPID(ctx context.Context, pid int, argv []string, timeout time.Duration, stdout io.Writer) error {
+	start, err := readStart(pid)
+	if err != nil {
+		return err
+	}
 	fd, err := proc.PidfdOpen(pid)
 	if err != nil {
 		return fmt.Errorf("pidfd_open %d: %w", pid, err)
 	}
 	defer func() { _ = unix.Close(fd) }()
+	if err := check(pid, start, argv); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// Only after a poll found it running, so that a stop sent on this line
@@ -56,4 +68,37 @@ func watchPID(ctx context.Context, pid int, timeout time.Duration, stdout io.Wri
 		_, err = fmt.Fprintf(stdout, "running %d\n", iv.Before.UnixNano())
 	}
 	return err
+}
+
+// procRoot is where the checks read /proc; a variable for tests.
+var procRoot = "/proc"
+
+// readStart returns the process's start time from its stat; a variable for
+// tests.
+var readStart = func(pid int) (uint64, error) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, err
+	}
+	return proc.StartTicks(b)
+}
+
+// check fails unless pid still has the start time read before its pidfd
+// was opened, and the command line argv.
+func check(pid int, start uint64, argv []string) error {
+	now, err := readStart(pid)
+	if err != nil {
+		return err
+	}
+	if now != start {
+		return fmt.Errorf("pid %d: start time %d, then %d after pidfd_open: another process", pid, start, now)
+	}
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
+	if err != nil {
+		return err
+	}
+	if got := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"); !slices.Equal(got, argv) {
+		return fmt.Errorf("pid %d runs %q, want %q", pid, got, argv)
+	}
+	return nil
 }

@@ -25,6 +25,6 @@ import (
 	"time"
 )
 
-func watchPID(context.Context, int, time.Duration, io.Writer) error {
+func watchPID(context.Context, int, []string, time.Duration, io.Writer) error {
 	return errors.New("pidwatch needs Linux")
 }

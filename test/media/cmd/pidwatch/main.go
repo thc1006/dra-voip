@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const usage = `usage: pidwatch -pid PID [-timeout 10m]
+const usage = `usage: pidwatch -pid PID [-timeout 10m] -- ARGV...
 
 pidwatch opens a pidfd for PID and polls it every millisecond, reading
 CLOCK_REALTIME right before and right after each poll. Once a poll found
@@ -37,8 +37,11 @@ the process running it prints "watching PID". When the process exits it prints
 "exited BEFORE AFTER", in nanoseconds since the epoch: the read before the
 last poll that found the process running and the read after the poll that
 found it gone. At the timeout, or on SIGINT or SIGTERM, it prints
-"running BEFORE" instead. Exit status: 0 after either line, 1 when the
-watch fails, 2 for a usage error.`
+"running BEFORE" instead. The process's command line must be ARGV, and
+its start time in /proc must be the same before and after the pidfd is
+opened, so that the pidfd is that process's and not one that got the pid
+later. Exit status: 0 after either line, 1 when the check or
+the watch fails, 2 for a usage error.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,14 +62,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = fmt.Errorf("pid %d", *pid)
 	case *timeout <= 0:
 		err = fmt.Errorf("timeout %v", *timeout)
-	case f.NArg() > 0:
-		err = fmt.Errorf("unexpected %q", f.Args())
+	case f.NArg() == 0 || args[len(args)-f.NArg()-1] != "--":
+		err = fmt.Errorf("want -- and the command line of the process, got %q", f.Args())
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pidwatch: %v\n%s\n", err, usage)
 		return 2
 	}
-	if err := watchPID(ctx, *pid, *timeout, stdout); err != nil {
+	if err := watchPID(ctx, *pid, f.Args(), *timeout, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "pidwatch: %v\n", err)
 		return 1
 	}
