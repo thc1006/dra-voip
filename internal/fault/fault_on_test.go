@@ -20,7 +20,9 @@ package fault
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,6 +30,22 @@ import (
 	"testing"
 	"time"
 )
+
+// killDirEnv makes the test binary run PrepareAfterCAS in that directory
+// and exit, for the kill action.
+const killDirEnv = "DRAVOIP_FAULT_KILL_DIR"
+
+func TestMain(m *testing.M) {
+	if dir := os.Getenv(killDirEnv); dir != "" {
+		Dir = dir
+		if err := Point(PrepareAfterCAS); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(3)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // faults points Dir at a new directory with faults.json, if not empty.
 func faults(t *testing.T, json string) string {
@@ -123,6 +141,10 @@ func TestPointRefusesBadFaults(t *testing.T) {
 		`[{"point": "prepare/after-cas", "action": "delay", "delay": "1ms", "errno": 5, "count": 1}]`,
 		`[{"point": "prepare/after-cas", "action": "error", "count": 1}]`,
 		`[{"point": "prepare/after-cas", "action": "error", "errno": 5, "delay": "1ms", "count": 1}]`,
+		`[{"point": "prepare/after-cas", "action": "kill", "errno": 5, "count": 1}]`,
+		`[{"point": "prepare/after-cas", "action": "pause", "count": 1}]`,
+		`[{"point": "prepare/after-cas", "action": "pause", "file": "/x", "delay": "1ms", "count": 1}]`,
+		`[{"point": "prepare/after-cas", "action": "corrupt", "file": "/x", "count": 1}]`,
 		`[{"point": "prepare/after_cas", "action": "delay", "delay": "1ms", "count": 1}]`,
 		"[" + ok + ", " + ok + "]",
 		ok,
@@ -136,4 +158,73 @@ func TestPointRefusesBadFaults(t *testing.T) {
 		}
 		checkHits(t, dir)
 	}
+}
+
+func TestPointProcessActions(t *testing.T) {
+	t.Run("corrupt", func(t *testing.T) {
+		dir := faults(t, `[{"point": "prepare/readback", "action": "corrupt", "count": 2}]`)
+		data := []byte("{}")
+		if err := PointData(PrepareReadback, data); err != nil || string(data) == "{}" || data[1] != '}' {
+			t.Errorf("data %q, error %v", data, err)
+		}
+		if err := Point(PrepareReadback); err == nil {
+			t.Error("corrupt without data succeeded")
+		}
+		if err := PointData(PrepareAfterCAS, data); err != nil {
+			t.Errorf("point without a fault: %v", err)
+		}
+		checkHits(t, dir, "prepare/readback corrupt")
+	})
+
+	t.Run("pause", func(t *testing.T) {
+		dir := faults(t, "")
+		resume := filepath.Join(dir, "resume")
+		if err := os.WriteFile(filepath.Join(dir, "faults.json"),
+			[]byte(`[{"point": "unprepare/after-revoke", "action": "pause", "file": "`+resume+`", "count": 1}]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- Point(UnprepareAfterRevoke) }()
+		for deadline := time.Now().Add(10 * time.Second); len(hits(t, dir)) == 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("no hit logged")
+			}
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("returned %v before the file appeared", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		checkHits(t, dir, "unprepare/after-revoke pause")
+		if err := os.WriteFile(resume, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("still paused after the file appeared")
+		}
+	})
+
+	t.Run("kill, once", func(t *testing.T) {
+		dir := faults(t, `[{"point": "prepare/after-cas", "action": "kill", "count": 1}]`)
+		run := func() error {
+			cmd := exec.Command(os.Args[0], "-test.run=^$")
+			cmd.Env = append(os.Environ(), killDirEnv+"="+dir)
+			return cmd.Run()
+		}
+		var exit *exec.ExitError
+		if err := run(); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+			t.Fatalf("first run: %v", err)
+		}
+		checkHits(t, dir, "prepare/after-cas kill")
+		// The hit log keeps the count across restarts.
+		if err := run(); err != nil {
+			t.Fatalf("second run: %v", err)
+		}
+		checkHits(t, dir, "prepare/after-cas kill")
+	})
 }
