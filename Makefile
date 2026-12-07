@@ -28,7 +28,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_NO_G0A := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a
 
-.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe test-clockprobe
+.PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe test-clockprobe print-build-tags
 
 test:
 	$(GO) test -race ./...
@@ -81,6 +81,11 @@ verify-hack:
 	hack/git-env_test.sh
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
+
+# The tag sets above, one per line; CI lists the modules of each.
+print-build-tags:
+	@echo $(GO_BUILD_TAGS)
+	@echo $(GO_BUILD_TAGS_NO_G0A)
 
 # Static builds of the lab's clock probe programs.
 clockprobe:

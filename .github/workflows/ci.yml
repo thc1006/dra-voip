@@ -223,8 +223,51 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
-      # Not the govulncheck action: it installs govulncheck@latest.
+      # Not the govulncheck action: it installs govulncheck@latest. It checks
+      # the standard library and the modules that non-test code imports. It
+      # misses a module that only an in-package test imports, as runjson's
+      # schema_test.go imports jsonschema, even with -test or -scan module.
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -show verbose ./...
+      # So OSV is asked about every module that a package or a test imports,
+      # without tags and with each tag set of make print-build-tags. This is
+      # stricter than govulncheck: it fails on any advisory for those
+      # versions, in gopacket, x/net and x/sys too, whether or not the code
+      # calls the affected functions. The standard library is left to
+      # govulncheck.
+      - name: Check every module of the build and tests with OSV
+        run: |
+          sets=$(make -s print-build-tags)
+          if [[ -z $sets ]]; then
+            echo "::error::make print-build-tags printed nothing"
+            exit 1
+          fi
+          dir=$RUNNER_TEMP/osv
+          mkdir -p "$dir"
+          list='{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}'
+          go list -deps -test -f "$list" ./... >"$dir/list"
+          for tags in $sets; do
+            go list -deps -test -tags "$tags" -f "$list" ./... >>"$dir/list"
+          done
+          sort -u "$dir/list" >"$dir/modules"
+          cat "$dir/modules"
+          jq -R -s 'split("\n") | map(select(length > 0) | split(" ") |
+            {package: {ecosystem: "Go", name: .[0]}, version: (.[1] | ltrimstr("v"))}) |
+            {queries: .}' "$dir/modules" >"$dir/query.json"
+          curl -fsS --proto '=https' --connect-timeout 10 --max-time 60 --retry 3 \
+            -H 'Content-Type: application/json' --data-binary @"$dir/query.json" \
+            -o "$dir/osv.json" https://api.osv.dev/v1/querybatch
+          jq -r --slurpfile q "$dir/query.json" '$q[0].queries as $qs |
+            if (.results | length) != ($qs | length) then
+              error("OSV answered \(.results | length) of \($qs | length) queries")
+            else . end |
+            .results | to_entries[] | select((.value.vulns // []) | length > 0) |
+            "::error::\($qs[.key].package.name)@v\($qs[.key].version): \([.value.vulns[].id] | join(" "))"' \
+            "$dir/osv.json" >"$dir/advisories"
+          if [[ -s $dir/advisories ]]; then
+            cat "$dir/advisories"
+            exit 1
+          fi
+          echo "OSV lists no advisories for these modules."
 
   unit:
     needs: changes
