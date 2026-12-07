@@ -75,6 +75,45 @@ func TestPreRunVector69600(t *testing.T) {
 	}
 }
 
+func TestPreRunRecordNotYetCreated(t *testing.T) {
+	// The probe creates its record once it has started; the check can
+	// look before that.
+	d := testDeps(t, newLabFake(t))
+	p := probesOn(t, d, map[string]string{"ua-1": probeLines(99900, 6051, 0, 0)})
+	if err := os.Rename(p.files[0], p.files[0]+".later"); err != nil {
+		t.Fatal(err)
+	}
+	sleep := p.d.Sleep
+	p.d.Sleep = func(ctx context.Context, dur time.Duration) error {
+		_ = os.Rename(p.files[0]+".later", p.files[0])
+		return sleep(ctx, dur)
+	}
+	r, err := p.PreRun(t.Context())
+	if err != nil || len(r) != 1 || r[0].Reason != "" || r[0].Evaluated != 5001 {
+		t.Errorf("pre-run %+v, %v", r, err)
+	}
+}
+
+func TestPreRunRecordNeverCreated(t *testing.T) {
+	d := testDeps(t, newLabFake(t))
+	p := probesOn(t, d, map[string]string{"ua-1": probeLines(99900, 6051, 0, 0)})
+	if err := os.Remove(p.files[0]); err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.PreRun(t.Context())
+	if err != nil || len(r) != 1 || !strings.Contains(r[0].Reason, "the probe never created its record; see clock/probe-ua-1.stderr") {
+		t.Errorf("pre-run %+v, %v", r, err)
+	}
+}
+
+func TestPreRunRecordBroken(t *testing.T) {
+	d := testDeps(t, newLabFake(t))
+	p := probesOn(t, d, map[string]string{"ua-1": "not a probe record\n"})
+	if r, err := p.PreRun(t.Context()); err == nil {
+		t.Errorf("pre-run %+v of a broken record, want an error", r)
+	}
+}
+
 // TestPreRunBounds covers the worked vector's offsets on either side, the 20 ms
 // limit and a VM back from a memory snapshot 69.6 s behind while its
 // chrony looks converged: only the probes show it.

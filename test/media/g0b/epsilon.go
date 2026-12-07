@@ -19,6 +19,7 @@ package g0b
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"time"
@@ -71,6 +72,10 @@ func (p *Probes) preRun(ctx context.Context, vm, file string) (PreRunResult, err
 				size = fi.Size()
 				rec, err = readRecord(file)
 			}
+			// The probe may not have created it yet.
+			if errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
 			if err != nil {
 				return false, err
 			}
@@ -95,6 +100,8 @@ func (p *Probes) preRun(ctx context.Context, vm, file string) (PreRunResult, err
 	switch {
 	case err != nil:
 		return r, err
+	case size < 0:
+		return cover("the probe never created its record; see clock/probe-%s.stderr", vm)
 	case last < 0:
 		return cover("no probe after the warm-up of %d follows an answered one", warmupProbes)
 	case !filled:
