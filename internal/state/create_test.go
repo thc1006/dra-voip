@@ -18,9 +18,12 @@ package state
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 
 	bolt "go.etcd.io/bbolt"
@@ -79,6 +82,25 @@ func TestCreateDB(t *testing.T) {
 	}
 	if m2, _ := readCreated(t, other); m2.DBID == m.DBID {
 		t.Error("two databases got the same dbID")
+	}
+}
+
+// The directory is synced once, after the rename, and its error returned.
+// That the entry reaches the disk needs a sync point tool.
+func TestCreateDBSyncsDirAfterRename(t *testing.T) {
+	dir := t.TempDir()
+	var calls []string
+	defer func(f func(*os.File) error) { fsync = f }(fsync)
+	fsync = func(f *os.File) error {
+		_, err := os.Lstat(filepath.Join(dir, DBName))
+		calls = append(calls, fmt.Sprintf("%s renamed=%t", f.Name(), err == nil))
+		return syscall.EIO
+	}
+	if err := CreateDB(dir, testMeta.ProductUUID); !errors.Is(err, syscall.EIO) {
+		t.Errorf("CreateDB = %v, want the fsync error", err)
+	}
+	if want := []string{dir + " renamed=true"}; !slices.Equal(calls, want) {
+		t.Errorf("fsync calls %q, want %q", calls, want)
 	}
 }
 

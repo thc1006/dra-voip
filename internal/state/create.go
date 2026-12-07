@@ -37,6 +37,9 @@ const (
 	NewDBName = "state.db.new"
 )
 
+// fsync is swapped in tests to see when dir is synced.
+var fsync = (*os.File).Sync
+
 var rootBuckets = []string{"meta", "markers", "boots", "claims.granted", "claims.revoked", "claims.retired", "rec", "archive"}
 
 // CreateDB makes the first state database in dir, when neither DBName nor
@@ -86,7 +89,7 @@ func CreateDB(dir, productUUID string) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(d.Sync(), d.Close())
+	return errors.Join(fsync(d), d.Close())
 }
 
 // exclusive is bbolt's open of a file that must not exist yet.
