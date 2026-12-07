@@ -1,6 +1,10 @@
 {
   "version": 1,
   "revision": 1,
+  "previousSHA256": "",
+  "changed": [
+    "top-level"
+  ],
   "tone": {
     "frequencies": [
       643,
@@ -25,5 +29,83 @@
     "subMs": 40,
     "normalization": "dB relative to an ideal tone at the tone amplitude, same window and length",
     "spillMs": 85
+  },
+  "counts": {
+    "n": 10,
+    "k": 20,
+    "minCells": 20
+  },
+  "coverage": {
+    "cMin": 0.5,
+    "gMaxMs": 500,
+    "preInjectionSpanCells": 20
+  },
+  "limits": {
+    "injectionWidthMs": 2,
+    "anchorPriorMs": 300
+  },
+  "pjmedia": {
+    "commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a",
+    "confBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
+    "jbMaxMs": {
+      "value": 500,
+      "source": "pjsua --jb-max-size=500; pjmedia/src/pjmedia/stream.c L2256 to L2267"
+    },
+    "jbInitFrames": {
+      "value": 0,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2290 to L2299"
+    },
+    "jbMinPreFrames": {
+      "value": 1,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2269 to L2278"
+    },
+    "jbMaxPreFrames": {
+      "value": 40,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2280 to L2289"
+    },
+    "jbDiscard": {
+      "value": "PJMEDIA_JB_DISCARD_PROGRESSIVE",
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L461"
+    },
+    "frameMs": {
+      "value": 10,
+      "source": "pjmedia/src/pjmedia-codec/g711.c L42"
+    },
+    "plcMaxMs": {
+      "value": 240,
+      "source": "pjmedia/include/pjmedia/config.h L360"
+    },
+    "wsolaDelayMs": {
+      "value": 5,
+      "source": "pjmedia/include/pjmedia/config.h L328"
+    },
+    "wsolaMaxExpandMs": {
+      "value": 80,
+      "source": "pjmedia/include/pjmedia/config.h L301"
+    },
+    "bridgePtimeMs": {
+      "value": 20,
+      "source": "pjsip/include/pjsua-lib/pjsua.h L8407"
+    }
+  },
+  "assumptions": [
+    "Between a packet's capture and its jitter buffer the recorder takes at most one more callback."
+  ],
+  "method2": {
+    "enabled": false,
+    "correlation": 0,
+    "secondPeakGap": 0,
+    "residualTol": 0,
+    "generator": {
+      "version": "test fixture",
+      "path": [
+        "jbuf",
+        "plc",
+        "wsola"
+      ],
+      "distribution": "test fixture",
+      "seed": 1,
+      "labels": 0
+    }
   }
 }

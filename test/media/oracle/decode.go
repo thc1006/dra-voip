@@ -18,11 +18,14 @@ package oracle
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -53,6 +56,20 @@ func Decode(r io.Reader) (Params, error) {
 		return Params{}, fmt.Errorf("oracle: version %d, want %d", p.Version, Version)
 	}
 	return p, nil
+}
+
+// Load decodes the file at path and returns its SHA-256 in lowercase hex.
+func Load(path string) (Params, string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Params{}, "", err
+	}
+	p, err := Decode(bytes.NewReader(b))
+	if err != nil {
+		return Params{}, "", fmt.Errorf("%s: %w", path, err)
+	}
+	sum := sha256.Sum256(b)
+	return p, hex.EncodeToString(sum[:]), nil
 }
 
 // checkKeys reports keys of data, the JSON of a t, that are missing,

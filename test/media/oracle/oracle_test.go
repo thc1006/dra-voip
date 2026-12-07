@@ -18,8 +18,11 @@ package oracle
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -81,6 +84,12 @@ func TestDecodeRejects(t *testing.T) {
 		{"version", "version 2", func(m map[string]any) { m["version"] = 2 }},
 		{"wrong type", "tone.amplitude", func(m map[string]any) { obj(m, "tone")["amplitude"] = "8192" }},
 		{"short array", "tone.frequencies: 3 elements, want 4", func(m map[string]any) { obj(m, "tone")["frequencies"] = []int{1, 2, 3} }},
+		{"missing previous", "previousSHA256: missing", func(m map[string]any) { delete(m, "previousSHA256") }},
+		{"missing setting", "method2: missing", func(m map[string]any) { delete(m, "method2") }},
+		{"missing source", "pjmedia.plcMaxMs.source: missing", func(m map[string]any) { delete(obj(obj(m, "pjmedia"), "plcMaxMs"), "source") }},
+		{"unknown source", "pjmedia.plcMaxMs.line: unknown field", func(m map[string]any) { obj(obj(m, "pjmedia"), "plcMaxMs")["line"] = 1 }},
+		{"missing seed", "method2.generator.seed: missing", func(m map[string]any) { delete(obj(obj(m, "method2"), "generator"), "seed") }},
+		{"null list", "assumptions: must not be null", func(m map[string]any) { m["assumptions"] = nil }},
 		{"long array", "tone.frequencies: 5 elements, want 4", func(m map[string]any) { obj(m, "tone")["frequencies"] = []int{1, 2, 3, 4, 5} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -101,5 +110,22 @@ func TestDecodeMalformed(t *testing.T) {
 		if _, err := Decode(bytes.NewReader(in)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("err %v, want it to contain %q", err, want)
 		}
+	}
+}
+
+func TestLoadHash(t *testing.T) {
+	_, sum, err := Load(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := sha256.Sum256(readFixture(t)); sum != hex.EncodeToString(h[:]) {
+		t.Errorf("sum %s, want %x", sum, h)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(bad); err == nil || !strings.Contains(err.Error(), bad) {
+		t.Errorf("err %v, want the path in it", err)
 	}
 }
