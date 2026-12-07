@@ -25,14 +25,30 @@ import (
 )
 
 const (
-	sizeofGenMsg = 4 // struct nfgenmsg
-	nlaTypeMask  = 0x3fff
-	nfprotoInet  = 1 // NFPROTO_INET
+	sizeofGenMsg  = 4 // struct nfgenmsg
+	nlaTypeMask   = 0x3fff
+	nfprotoInet   = 1 // NFPROTO_INET
+	nftaObjHandle = 6 // NFTA_OBJ_HANDLE
 )
 
 var native = binary.NativeEndian
 
-var errInterrupted = errors.New("nftcount: dump interrupted by a ruleset change")
+var (
+	// ErrNotFound means the table, or the counter in it, does not exist.
+	ErrNotFound = errors.New("nftcount: not found")
+	// ErrUnreferenced means no rule uses the counter, so it counts nothing.
+	ErrUnreferenced = errors.New("nftcount: counter not used by any rule")
+	errInterrupted  = errors.New("nftcount: dump interrupted by a ruleset change")
+)
+
+// Counter is a named counter object.
+type Counter struct {
+	Packets, Bytes uint64
+	// Handle changes when the counter is deleted and added again.
+	Handle uint64
+	// Use is the number of rules that reference the counter.
+	Use uint32
+}
 
 // request is a dump request of the inet family for an nf_tables message type.
 func request(typ uint16, seq uint32, attrs ...[]byte) []byte {
@@ -54,6 +70,13 @@ func attr(typ uint16, data []byte) []byte {
 	b = native.AppendUint16(b, typ)
 	b = append(b, data...)
 	return append(b, make([]byte, (4-len(b)%4)%4)...)
+}
+
+// objRequest dumps the counter objects of the inet table named table.
+func objRequest(seq uint32, table string) []byte {
+	return request(unix.NFT_MSG_GETOBJ, seq,
+		attr(unix.NFTA_OBJ_TABLE, append([]byte(table), 0)),
+		attr(unix.NFTA_OBJ_TYPE, binary.BigEndian.AppendUint32(nil, unix.NFT_OBJECT_COUNTER)))
 }
 
 // attrs indexes netlink attributes by type.
@@ -119,4 +142,44 @@ func parse(b []byte, seq uint32, typ uint16, each func(family uint8, a map[uint1
 		b = b[min((l+3)&^3, len(b)):]
 	}
 	return false, nil
+}
+
+// parseCounters adds the counters named name in the inet table named table.
+func parseCounters(b []byte, seq uint32, table, name string, found *[]Counter) (bool, error) {
+	return parse(b, seq, unix.NFT_MSG_NEWOBJ, func(family uint8, a map[uint16][]byte) error {
+		typ := a[unix.NFTA_OBJ_TYPE]
+		if family != nfprotoInet || str(a[unix.NFTA_OBJ_TABLE]) != table || str(a[unix.NFTA_OBJ_NAME]) != name ||
+			len(typ) != 4 || binary.BigEndian.Uint32(typ) != unix.NFT_OBJECT_COUNTER {
+			return nil
+		}
+		d, err := attrs(a[unix.NFTA_OBJ_DATA])
+		if err != nil {
+			return err
+		}
+		p, b, h, u := d[unix.NFTA_COUNTER_PACKETS], d[unix.NFTA_COUNTER_BYTES], a[nftaObjHandle], a[unix.NFTA_OBJ_USE]
+		if len(p) != 8 || len(b) != 8 || len(h) != 8 || len(u) != 4 {
+			return fmt.Errorf("nftcount: counter %s %s without packets, bytes, handle or use", table, name)
+		}
+		*found = append(*found, Counter{
+			Packets: binary.BigEndian.Uint64(p),
+			Bytes:   binary.BigEndian.Uint64(b),
+			Handle:  binary.BigEndian.Uint64(h),
+			Use:     binary.BigEndian.Uint32(u),
+		})
+		return nil
+	})
+}
+
+// pick returns the one counter found. A counter that no rule uses is
+// returned with ErrUnreferenced: its zero is not evidence of silence.
+func pick(found []Counter) (Counter, error) {
+	switch {
+	case len(found) == 0:
+		return Counter{}, ErrNotFound
+	case len(found) > 1:
+		return Counter{}, fmt.Errorf("nftcount: counter listed %d times", len(found))
+	case found[0].Use == 0:
+		return found[0], ErrUnreferenced
+	}
+	return found[0], nil
 }
