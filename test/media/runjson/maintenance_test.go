@@ -85,3 +85,57 @@ func TestMeasure(t *testing.T) {
 		{"without probes", func(r *Run) { r.Lab.Measure = &Interval{r.Start, r.End} }, "lab.measure", "no probes"},
 	})
 }
+
+func TestKernelState(t *testing.T) {
+	k := func(r *Run) *KernelState { return &r.Lab.KernelState }
+	rebooted := func(r *Run) { k(r).After[4].BootID = "0b1d" } // ua-1
+	cleared := func(r *Run) {
+		k(r).Declared.Tainted = 512
+		for i := range k(r).Before {
+			k(r).Before[i].Tainted = 512
+		}
+	}
+	checkChanges(t, "g0b-baseline", []change{
+		{"rebooted without a window", rebooted, "lab.maintenance", "boot-id-change"},
+		{"rebooted with a window", func(r *Run) {
+			rebooted(r)
+			r.Lab.Maintenance = []Maintenance{{ID: "boot-ua-1", From: r.Start, To: r.End, Source: "boot-id-change",
+				Record: "kernel-after", Detail: "boot ID of ua-1 changed"}}
+		}, "", ""},
+		{"rebooted with a short window", func(r *Run) {
+			rebooted(r)
+			r.Lab.Maintenance = []Maintenance{{ID: "boot-ua-1", From: r.Start.Add(time.Second), To: r.End, Source: "boot-id-change",
+				Record: "kernel-after", Detail: "boot ID of ua-1 changed"}}
+		}, "lab.maintenance", "boot-id-change"},
+		{"other release before", func(r *Run) { k(r).Before[0].Release = "6.12.118+deb13-amd64" }, "notStarted", "precondition/kernel-release"},
+		{"release after differs from build.kernels", func(r *Run) { k(r).After[0].Release = "6.12.118+deb13-amd64" }, "lab.kernelState.after[0].release", "but build.kernels has 6.12.88+deb13-amd64"},
+		{"tainted before", func(r *Run) { k(r).Before[0].Tainted = 512 }, "notStarted", "precondition/kernel-taint"},
+		{"taint added", func(r *Run) { k(r).After[2].Tainted = 512 }, "lab.kernelState.taintAdded", "recomputed true"},
+		{"taint added, recorded", func(r *Run) { k(r).After[2].Tainted, k(r).TaintAdded = 512, true }, "", ""},
+		// A taint bit that goes away during the run is not added.
+		{"taint cleared", cleared, "", ""},
+		{"taint cleared, recorded added", func(r *Run) { cleared(r); k(r).TaintAdded = true }, "lab.kernelState.taintAdded", "recomputed false"},
+		{"rebooted with a window ending early", func(r *Run) {
+			rebooted(r)
+			r.Lab.Maintenance = []Maintenance{{ID: "boot-ua-1", From: r.Start, To: r.End.Add(-time.Second), Source: "boot-id-change",
+				Record: "kernel-after", Detail: "boot ID of ua-1 changed"}}
+		}, "lab.maintenance", "boot-id-change"},
+		{"taint kept", func(r *Run) {
+			k(r).Declared.Tainted, k(r).Before[2].Tainted, k(r).After[2].Tainted = 512, 512, 512
+			for i := range k(r).Before {
+				k(r).Before[i].Tainted, k(r).After[i].Tainted = 512, 512
+			}
+		}, "", ""},
+		{"no after", func(r *Run) { k(r).After = nil }, "lab.kernelState.after", "want lab-host and the five lab VMs"},
+		{"no lab host before", func(r *Run) { k(r).Before = k(r).Before[1:] }, "lab.kernelState.before", "want lab-host and the five lab VMs"},
+		{"record kind", func(r *Run) { k(r).Before[0].Record = r.Captures[0].PCAP }, "lab.kernelState.before[0].record", "want kernel-state"},
+	})
+	checkChanges(t, "g0b-not-started", []change{
+		{"taint added without readings after", func(r *Run) { k(r).TaintAdded = true }, "lab.kernelState.taintAdded", "no readings after"},
+		{"tainted, not started", func(r *Run) {
+			k(r).Before[0].Tainted = 512
+			r.NotStarted = append(r.NotStarted, "precondition/kernel-taint: 512 on the lab host")
+			r.Outcome.NotCounted, r.Outcome.Reasons = r.NotStarted, r.NotStarted
+		}, "", ""},
+	})
+}

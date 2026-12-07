@@ -183,6 +183,7 @@ func (r Run) Validate() error {
 	c.bootBaseline(&r)
 	c.maintenance(&r)
 	c.monitors(&r)
+	c.kernelState(&r)
 	c.judgmentRules(&r)
 	c.derived(&r)
 	return errors.Join(c.errs...)

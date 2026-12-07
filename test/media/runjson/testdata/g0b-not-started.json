@@ -122,6 +122,13 @@
       "path": "clock/worker-a-tracking.csv",
       "sha256": "f541c958cd4d9ecd3d2438b277d4a1666328a3515fd2aef02efb15d51c848d3c",
       "bytes": 2700
+    },
+    {
+      "id": "kernel-before",
+      "kind": "kernel-state",
+      "path": "lab/kernel-before.txt",
+      "sha256": "166d50ae55353611e43c616e5ba3bcef347b0ff82a9d4af92e28e9da433e4a71",
+      "bytes": 2100
     }
   ],
   "build": {
@@ -418,6 +425,82 @@
         "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
       }
     ],
-    "stealThreshold": 0.1
+    "stealThreshold": 0.1,
+    "kernelState": {
+      "declared": {
+        "tainted": 0,
+        "releases": [
+          {
+            "host": "lab-host",
+            "release": "6.12.88+deb13-amd64"
+          },
+          {
+            "host": "cp",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "worker-a",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "worker-b",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "ua-1",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "ua-2",
+            "release": "6.12.57+deb13-cloud-amd64"
+          }
+        ]
+      },
+      "before": [
+        {
+          "host": "lab-host",
+          "tainted": 0,
+          "release": "6.12.88+deb13-amd64",
+          "bootID": "8e004c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "cp",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e014c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "worker-a",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e024c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "worker-b",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e034c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "ua-1",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e044c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "ua-2",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e054c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        }
+      ],
+      "taintAdded": false
+    }
   }
 }

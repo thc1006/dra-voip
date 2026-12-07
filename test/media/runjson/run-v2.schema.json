@@ -666,7 +666,7 @@
     },
     "Lab": {
       "type": "object", "additionalProperties": false,
-      "required": ["netemCalibration", "tcQdisc", "nftRuleset", "hostStateSHA256", "bridgeNetfilter", "stealThreshold"],
+      "required": ["netemCalibration", "tcQdisc", "nftRuleset", "hostStateSHA256", "bridgeNetfilter", "stealThreshold", "kernelState"],
       "properties": {
         "netemCalibration": {"$ref": "#/$defs/ID"},
         "tcQdisc": {"$ref": "#/$defs/ID"},
@@ -678,7 +678,36 @@
         "stealThreshold": {"type": "number", "description": "The share of steal time over which a second of the lab host opens a window."},
         "stealTime": {"type": "array", "items": {"$ref": "#/$defs/StealTime"}},
         "monitors": {"type": "array", "items": {"$ref": "#/$defs/Monitor"}, "description": "The watches on the sources of maintenance windows."},
-        "measure": {"anyOf": [{"$ref": "#/$defs/Interval"}, {"type": "null"}], "description": "The period the monitors must cover: the probes from the first to the last."}
+        "measure": {"anyOf": [{"$ref": "#/$defs/Interval"}, {"type": "null"}], "description": "The period the monitors must cover: the probes from the first to the last."},
+        "kernelState": {"$ref": "#/$defs/KernelState"}
+      }
+    },
+    "KernelState": {
+      "type": "object", "additionalProperties": false, "required": ["declared", "taintAdded"],
+      "description": "The kernels of the lab host and the five VMs before and after the run.",
+      "properties": {
+        "declared": {"$ref": "#/$defs/KernelDeclared"},
+        "before": {"type": "array", "items": {"$ref": "#/$defs/KernelReading"}},
+        "after": {"type": "array", "items": {"$ref": "#/$defs/KernelReading"}},
+        "taintAdded": {"type": "boolean"}
+      }
+    },
+    "KernelDeclared": {
+      "type": "object", "additionalProperties": false, "required": ["tainted"],
+      "properties": {"tainted": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "releases": {"type": "array", "items": {"$ref": "#/$defs/HostRelease"}}}
+    },
+    "HostRelease": {
+      "type": "object", "additionalProperties": false, "required": ["host", "release"],
+      "properties": {"host": {"$ref": "#/$defs/Name"}, "release": {"type": "string"}}
+    },
+    "KernelReading": {
+      "type": "object", "additionalProperties": false, "required": ["host", "tainted", "release", "bootID", "record"],
+      "properties": {
+        "host": {"$ref": "#/$defs/Name"},
+        "tainted": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "release": {"type": "string"},
+        "bootID": {"type": "string"},
+        "record": {"$ref": "#/$defs/ID"}
       }
     },
     "MonitorEnd": {"enum": ["stopped", "failed-to-start", "exited-early", "lost"]},

@@ -33,7 +33,24 @@ func TestBootBaseline(t *testing.T) {
 		{"kernel path", func(r *Run) { boot(r).KernelPath += ".old" }},
 		{"cmdline with a space", func(r *Run) { boot(r).Cmdline += " " }},
 		{"/proc/cmdline", func(r *Run) { boot(r).ProcCmdline += " quiet" }},
-		{"release", func(r *Run) { r.Build.Kernels[1].Release = "6.12.58+deb13-cloud-amd64" }},
+		{"release", func(r *Run) {
+			// ua-1 runs another release, as its kernel state and the batch say.
+			const rel = "6.12.58+deb13-cloud-amd64"
+			r.Build.Kernels[1].Release = rel
+			ks := &r.Lab.KernelState
+			for _, list := range [][]KernelReading{ks.Before, ks.After} {
+				for i := range list {
+					if list[i].Host == "ua-1" {
+						list[i].Release = rel
+					}
+				}
+			}
+			for i := range ks.Declared.Releases {
+				if ks.Declared.Releases[i].Host == "ua-1" {
+					ks.Declared.Releases[i].Release = rel
+				}
+			}
+		}},
 		{"initrd path", func(r *Run) { boot(r).InitrdPath += ".old" }},
 	}
 	var changes []change

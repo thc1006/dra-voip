@@ -700,6 +700,42 @@ type Lab struct {
 	// the last, on the host's clock.
 	Monitors []Monitor `json:"monitors,omitempty"`
 	Measure  *Interval `json:"measure,omitempty"`
+	// KernelState is the kernel of the lab host and the five VMs before
+	// and after the run.
+	KernelState KernelState `json:"kernelState"`
+}
+
+// KernelState holds what the kernels declared and read before and after
+// a run; After is empty for a run that did not start. TaintAdded is set
+// if a machine gained a taint bit during the run.
+type KernelState struct {
+	Declared   KernelDeclared  `json:"declared"`
+	Before     []KernelReading `json:"before,omitempty"`
+	After      []KernelReading `json:"after,omitempty"`
+	TaintAdded bool            `json:"taintAdded"`
+}
+
+// KernelDeclared is the taint and the releases a batch of baselines
+// declares, copied from the oracle settings.
+type KernelDeclared struct {
+	Tainted  uint64        `json:"tainted"`
+	Releases []HostRelease `json:"releases,omitempty"`
+}
+
+// HostRelease is the kernel release of a machine.
+type HostRelease struct {
+	Host    Name   `json:"host"`
+	Release string `json:"release"`
+}
+
+// KernelReading is /proc/sys/kernel/tainted, uname -r and the boot ID of a
+// machine, and the file they were read into.
+type KernelReading struct {
+	Host    Name   `json:"host"`
+	Tainted uint64 `json:"tainted"`
+	Release string `json:"release"`
+	BootID  string `json:"bootID"`
+	Record  ID     `json:"record"`
 }
 
 // MonitorEnd says how a monitor ended.
