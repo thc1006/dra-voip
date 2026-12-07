@@ -18,6 +18,7 @@ package node
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -123,6 +124,75 @@ func TestLedgerGrantStoresFiles(t *testing.T) {
 		got, err := tx.GrantFilesFor(testRecord, testUID, in.EndpointSHA256, in.CDISHA256)
 		if err != nil || string(got.Endpoint) != "endpoint\n" || string(got.CDI) != "cdi\n" {
 			t.Errorf("stored files %q, %v", got, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLedgerWriteIDs(t *testing.T) {
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now}
+	txn := ids.TxnID{3}
+	err := l.Update(func(tx reconcile.Tx) error {
+		if err := tx.WriteIntent(reconcile.Intent{TxnID: txn, Kind: reconcile.AddBlock, TargetGen: 1,
+			Body: reconcile.Body{Block: testBlock, ToState: "Available"}}, reconcile.GrantFiles{}); err != nil {
+			return err
+		}
+		var got []ids.WriteID
+		for want := uint64(1); want <= 2; want++ {
+			w, err := tx.NextWriteID()
+			if err != nil {
+				return err
+			}
+			if w.Seq() != want {
+				t.Errorf("writeID seq %d, want %d", w.Seq(), want)
+			}
+			if err := tx.AddAttempt(txn, w); err != nil {
+				return err
+			}
+			got = append(got, w)
+		}
+		open, err := tx.Intents()
+		if err != nil || len(open) != 1 || !slices.Equal(open[0].Attempts, got) {
+			t.Errorf("intents %+v, %v; want attempts %v", open, err, got)
+		}
+		if seen, err := tx.WriteIDSeen(got[1]); err != nil || !seen {
+			t.Errorf("WriteIDSeen(%v) = %v, %v", got[1], seen, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLedgerUnderTighten(t *testing.T) {
+	db := testDB(t)
+	l := &Ledger{DB: db, Record: testRecord, Now: time.Now}
+	r := reconcile.New(reconcile.Config{Name: testRecord, Ledger: l})
+	open := reconcile.Intent{TxnID: ids.TxnID{4}, Kind: reconcile.AddBlock, TargetGen: 1,
+		Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+	err := l.Update(func(tx reconcile.Tx) error {
+		if err := tx.WriteIntent(open, reconcile.GrantFiles{}); err != nil {
+			return err
+		}
+		return r.Tighten(tx, reconcile.Change{Block: testBlock, ToState: "Quarantined", Reason: "ForeignSocket"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		g, err := tx.Gen(testRecord)
+		if err != nil || g.LocalGen != 1 || g.AckedGen != 0 {
+			t.Errorf("gen %+v, %v; want localGen 1, ackedGen 0", g, err)
+		}
+		if c, ok, err := tx.Sync(testRecord, 1); err != nil || !ok || c.ToState != "Quarantined" {
+			t.Errorf("sync 1 = %+v, %v, %v", c, ok, err)
+		}
+		if abandoned, err := tx.Abandoned(testRecord, open.TxnID); err != nil || !abandoned {
+			t.Errorf("open relaxation of the block not abandoned: %v", err)
 		}
 		return nil
 	})
