@@ -21,8 +21,9 @@ limitations under the License.
 // Usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON
 //
 // It writes DIR/<caseID>-<runID>.md and never overwrites one. The stage
-// comes from the table in docs/acceptance.md. FIRST.json is the first run
-// of the case that did not pass, if it was not this one.
+// comes from the case table of docs/acceptance.md, the one with the
+// columns Case and Stage. FIRST.json is the first run of the case that
+// did not pass, if it was not this one.
 package main
 
 import (
@@ -33,6 +34,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,9 +107,13 @@ func run(args []string) (string, error) {
 			return "", fmt.Errorf("%s: %w", *firstPath, err)
 		}
 	}
-	stage, err := stageOf(*table, r.CaseID)
+	row, err := caseRow(*table, r.CaseID)
 	if err != nil {
 		return "", err
+	}
+	stage := row["Stage"]
+	if !slices.Contains([]string{"G1", "G2", "G3", "G4"}, stage) {
+		return "", fmt.Errorf("%s gives %s the stage %q; the form has G1 to G4", *table, r.CaseID, stage)
 	}
 	path := filepath.Join(*out, fmt.Sprintf("%s-%s.md", r.CaseID, r.RunID))
 	draft, err := openDraft(path)
@@ -193,18 +199,74 @@ func formFields(v runjson.Verdict) (verdict, cause string, err error) {
 	return "", "", fmt.Errorf("the verdict is %s with cause %s, which docs/acceptance.md does not have", v.Value, v.Cause)
 }
 
-// stageOf returns the stage of the case from the table in path.
-func stageOf(path, caseID string) (string, error) {
+// columns are the columns of the case table that issue-facts reads.
+var columns = []string{"Case", "Stage"}
+
+// caseRow returns the cells of the row of caseID in the case table of
+// path, by column name.
+func caseRow(path, caseID string) (map[string]string, error) {
 	b, err := readFile(path, maxTable, "docs/acceptance.md")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	var header []string // of the table the line is in
+	var row map[string]string
+	tables := 0
 	for line := range strings.Lines(string(b)) {
-		if f := strings.Split(line, "|"); len(f) > 3 && strings.TrimSpace(f[1]) == caseID {
-			return strings.TrimSpace(f[2]), nil
+		cells := tableCells(line)
+		switch {
+		case cells == nil:
+			header = nil
+			continue
+		case header == nil:
+			header = cells
+			if caseTable(header) {
+				tables++
+			}
+			continue
+		case !caseTable(header):
+			continue
+		case len(cells) != len(header):
+			return nil, fmt.Errorf("%s: a row of the case table has %d cells, not %d", path, len(cells), len(header))
+		}
+		// The delimiter row never matches.
+		if cells[slices.Index(header, "Case")] != caseID {
+			continue
+		}
+		if row != nil {
+			return nil, fmt.Errorf("%s has two rows for %s", path, caseID)
+		}
+		row = map[string]string{}
+		for i, h := range header {
+			row[h] = cells[i]
 		}
 	}
-	return "", fmt.Errorf("%s has no row for %s", path, caseID)
+	switch {
+	case tables == 0:
+		return nil, fmt.Errorf("%s has no table with the columns %s", path, strings.Join(columns, " and "))
+	case row == nil:
+		return nil, fmt.Errorf("%s has no row for %s", path, caseID)
+	}
+	return row, nil
+}
+
+// caseTable reports whether a table with header is the case table.
+func caseTable(header []string) bool {
+	return !slices.ContainsFunc(columns, func(c string) bool { return !slices.Contains(header, c) })
+}
+
+// tableCells returns the trimmed cells of a Markdown table row, or nil if
+// line is not one.
+func tableCells(line string) []string {
+	line = strings.TrimSpace(line)
+	if len(line) < 2 || line[0] != '|' || line[len(line)-1] != '|' {
+		return nil
+	}
+	cells := strings.Split(line[1:len(line)-1], "|")
+	for i, c := range cells {
+		cells[i] = strings.TrimSpace(c)
+	}
+	return cells
 }
 
 // facts renders the fact fields under the headings of the issue form.

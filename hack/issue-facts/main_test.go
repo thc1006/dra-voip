@@ -334,22 +334,48 @@ func TestCheckFirst(t *testing.T) {
 
 func TestStage(t *testing.T) {
 	wantAll(t, draft(t, testdata+"kind-formal.json"), "### Stage\n\nG1\n")
-	for id, want := range map[string]string{"D11-G1": "G1", "D11": "G2", "M09-P2": "G4"} {
-		if got, err := stageOf(acceptance, id); got != want || err != nil {
-			t.Errorf("stage of %s: %q, %v; want %s", id, got, err, want)
+	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)
+	head := "| Case | Stage | Core | Formal environment |\n|---|---|---|---|\n"
+	for name, tc := range map[string]struct{ table, want string }{
+		"real":          {"", "### Stage\n\nG2\n"},
+		"reordered":     {"| Formal environment | Core | Stage | Case |\n|:--|---|--:|---|\n| lab | Yes | G3 | M01 |\n", "### Stage\n\nG3\n"},
+		"prose":         {"Note: | M01 | was moved, see below |\n" + head + "| D01 | G1 | Yes | kind |\n", "no row for M01"},
+		"other table":   {"| Case | Meaning |\n|---|---|\n| M01 | G2 |\n\n" + head + "| D01 | G1 | Yes | kind |\n", "no row for M01"},
+		"no case table": {"| Case | Core |\n|---|---|\n| M01 | Yes |\n", "no table with the columns Case and Stage"},
+		"unknown case":  {head + "| D01 | G1 | Yes | kind |\n", "no row for M01"},
+		"stage G9":      {head + "| M01 | G9 | Yes | lab |\n", `stage "G9"`},
+		"two rows":      {head + "| M01 | G2 | Yes | lab |\n| M01 | G3 | Yes | lab |\n", "two rows for M01"},
+		"short row":     {head + "| D01 | G1 |\n| M01 | G2 | Yes | lab |\n", "has 2 cells, not 4"},
+		"long row":      {head + "| M01 | G2 | Yes | lab | x |\n", "has 5 cells, not 4"},
+	} {
+		t.Run(name, func(t *testing.T) { stage(t, in, tc.table, tc.want) })
+	}
+	if _, err := run([]string{"-out", t.TempDir(), in}); err == nil || !strings.Contains(err.Error(), "-acceptance") {
+		t.Errorf("no -acceptance: err = %v", err)
+	}
+}
+
+// stage drafts in with the case table table, docs/acceptance.md if
+// empty, and checks the draft or the error for want.
+func stage(t *testing.T, in, table, want string) {
+	t.Helper()
+	path := acceptance
+	if table != "" {
+		path = filepath.Join(t.TempDir(), "acceptance.md")
+		if err := os.WriteFile(path, []byte(table), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	table := filepath.Join(t.TempDir(), "acceptance.md")
-	if err := os.WriteFile(table, []byte("| Case | Stage |\n|---|---|\n| D01 | G1 |\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)
 	dir := t.TempDir()
-	if _, err := run([]string{"-out", dir, "-acceptance", table, in}); err == nil || !strings.Contains(err.Error(), "M01") {
-		t.Errorf("unknown case: err = %v", err)
+	out, err := run([]string{"-out", dir, "-acceptance", path, in})
+	if strings.HasPrefix(want, "###") {
+		if b, _ := os.ReadFile(out); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("err = %v, draft\n%s", err, b)
+		}
+		return
 	}
-	if _, err := run([]string{"-out", dir, in}); err == nil || !strings.Contains(err.Error(), "-acceptance") {
-		t.Errorf("no -acceptance: err = %v", err)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want %q", err, want)
 	}
 	if names, _ := os.ReadDir(dir); len(names) > 0 {
 		t.Errorf("wrote %v", names)
