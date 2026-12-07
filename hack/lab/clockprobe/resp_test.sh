@@ -21,11 +21,13 @@
 # its own PID and the host's boot ID and t2 no later than t3, and reports the
 # drops on SIGTERM; that it reads its timer when a clock set wakes it and
 # counts the set in its next answer; that probe counts a set in its next line
-# and in its final one; and that resp and probe refuse bad arguments. A real
-# clock set needs CAP_SYS_TIME and moves the clock of the whole host, so
-# builds linked with fake.c act as after a set, a build with -DRESP_UNIT
-# calls count_cancel directly, and the programs must arm the timer in one
-# place, timerfd.h.
+# and in its final one, drops a late answer and skips the ticks a stall made
+# it miss; and that resp and probe refuse bad arguments. A real clock set
+# needs CAP_SYS_TIME and moves the clock of the whole host, so builds linked
+# with fake.c act as after a set, a build with -DRESP_UNIT calls count_cancel
+# directly, and the programs must arm the timer in one place, timerfd.h. A
+# run that load leaves without a result is repeated, up to 3 times; a wrong
+# count or order fails, and so do 3 runs without a result.
 
 set -o errexit -o nounset -o pipefail
 
@@ -420,6 +422,54 @@ for ((try = 0; try < 3; try++)); do
   echo "resp_test: late answers: run $((try + 1)) shows nothing" >&2
 done
 [[ -n $shown ]] || fail "no run of 3 had a lost probe and a dropped answer"
+
+# After a stall, probe skips the ticks it missed instead of sending them
+# back to back: stopped for 0.3 s with a probe every 20 ms, it would send
+# about 15 at once. A run shows something only if probe sent at least 5
+# probes after the stall; load can bunch a few, so a run with more than 5
+# sent within half a period of the one before is repeated too. The test
+# fails if no run of 3 shows 5 probes after the stall with at most 5 so
+# close.
+shown='' close=''
+for ((try = 0; try < 3; try++)); do
+  : >"$tmp/reads"
+  FAKE_CLOCK_SET='' FAKE_CLOCK_WAKE='' FAKE_READS=$tmp/reads \
+    "$tmp/probe-fake" 127.0.0.1 "$port" 20000 "$tmp/stall" 2>/dev/null &
+  probe=$!
+  grows "$tmp/reads" 1 "timer read by probe"
+  kill -STOP "$probe"
+  sleep 0.3
+  cont=$(date +%s%N)
+  kill -CONT "$probe"
+  sleep 0.2
+  stop probe "$probe"
+  probe=
+  after=0 near=0 prev=
+  while read -r a b c _; do
+    case $a in
+      host | final | final-missing) continue ;;
+      lost) t1=$c ;;
+      *) t1=$b ;;
+    esac
+    if ((t1 >= cont)); then after=$((after + 1)); fi
+    if [[ -n $prev ]] && ((t1 - prev < 10000000)); then near=$((near + 1)); fi
+    prev=$t1
+  done <"$tmp/stall"
+  if ((after < 5)); then
+    echo "resp_test: stall: run $((try + 1)) shows nothing" >&2
+    continue
+  fi
+  close=$near
+  if ((close <= 5)); then
+    shown=1
+    break
+  fi
+done
+if [[ -z $close ]]; then
+  fail "no run of 3 had 5 probes after a stall"
+elif [[ -z $shown ]]; then
+  fail "$close probes sent within 10 ms of the one before after a stall"
+fi
 stop_resp
 
 # resp and probe take no argument with trailing characters or out of range.
