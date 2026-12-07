@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -294,4 +295,62 @@ func PatchFlannel(manifest []byte, iface string, digests map[string]string) ([]b
 		}
 	}
 	return []byte(strings.Join(lines, "")), nil
+}
+
+// PatchFlannelPinned checks that manifest is the pinned release manifest and
+// patches it with the pinned images and the lab-mgmt interface, mgmt0.
+func PatchFlannelPinned(manifest []byte, v Versions) ([]byte, error) {
+	if sum := sha256.Sum256(manifest); hex.EncodeToString(sum[:]) != v.FlannelManifestSHA256 {
+		return nil, fmt.Errorf("flannel manifest has sha256 %x, want %s", sum, v.FlannelManifestSHA256)
+	}
+	return PatchFlannel(manifest, "mgmt0", map[string]string{
+		"kube-flannel":       v.FlannelImage,
+		"install-cni":        v.FlannelImage,
+		"install-cni-plugin": v.FlannelCNIImage,
+	})
+}
+
+// CheckFlannelDaemonSet checks the flannel DaemonSet as the API returns it,
+// after the patched manifest was applied: the three containers by name,
+// each with its pinned image, and kube-flannel with exactly one --iface,
+// the given one.
+func CheckFlannelDaemonSet(dsJSON []byte, v Versions, iface string) error {
+	type container struct {
+		Name, Image string
+		Args        []string
+	}
+	var ds struct {
+		Spec struct {
+			Template struct {
+				Spec struct{ InitContainers, Containers []container }
+			}
+		}
+	}
+	if err := json.Unmarshal(dsJSON, &ds); err != nil {
+		return fmt.Errorf("flannel DaemonSet: %w", err)
+	}
+	want := map[string]string{"kube-flannel": v.FlannelImage, "install-cni": v.FlannelImage, "install-cni-plugin": v.FlannelCNIImage}
+	pod := ds.Spec.Template.Spec
+	for list, cs := range map[string][]container{"initContainers": pod.InitContainers, "containers": pod.Containers} {
+		var names []string
+		for _, c := range cs {
+			names = append(names, c.Name)
+			if c.Image != want[c.Name] {
+				return fmt.Errorf("flannel container %s runs %s, want %s", c.Name, c.Image, want[c.Name])
+			}
+			var ifaces []string
+			for _, a := range c.Args {
+				if strings.HasPrefix(a, "--iface") {
+					ifaces = append(ifaces, a)
+				}
+			}
+			if c.Name == "kube-flannel" && !slices.Equal(ifaces, []string{"--iface=" + iface}) {
+				return fmt.Errorf("kube-flannel has interface arguments %q, want only --iface=%s", ifaces, iface)
+			}
+		}
+		if !slices.Equal(names, flannelContainers[list]) {
+			return fmt.Errorf("flannel %s are %q, want %q", list, names, flannelContainers[list])
+		}
+	}
+	return nil
 }
