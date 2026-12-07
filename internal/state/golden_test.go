@@ -62,10 +62,16 @@ func scenario(tx *bolt.Tx) error {
 	if err := putHistory(tx); err != nil {
 		return err
 	}
-	if err := putRecord(&LocalTx{tx}); err != nil {
+	l := &LocalTx{tx}
+	for _, f := range []func(*LocalTx) error{putRecord, putIntents, putHistoryOfRecord} {
+		if err := f(l); err != nil {
+			return err
+		}
+	}
+	if err := l.CreateRecord("lab.10.77.0.12", Gen{Incarnation: 2, LocalGen: 1}); err != nil {
 		return err
 	}
-	return putIntents(&LocalTx{tx})
+	return l.ArchiveRecord("lab.10.77.0.12")
 }
 
 var kindNames = map[Kind]string{
