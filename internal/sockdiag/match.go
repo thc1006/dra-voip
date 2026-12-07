@@ -19,8 +19,19 @@ package sockdiag
 import "net/netip"
 
 // Scan is what a dump says about the sockets that collide with one
-// listener: live sockets, whose owners can be looked up, orphans, and
-// whether the dump was complete.
+// listener. Each use reads it by its own rule:
+//
+//   - cleaning evidence and clear-holder: Clear, where orphans count as gone;
+//   - Prepare for all three ranges, and AuthorizeStart for media and
+//     relayBackend: Grantable, where orphans mean retry, as a TIME_WAIT left
+//     by a listener without SO_REUSEADDR can fail the bind;
+//   - AuthorizeStart for gateIngress, which the relay has bound before it
+//     asks: Live must hold exactly one socket, found among the caller's
+//     fds, and an orphan or an incomplete scan means retry;
+//   - the periodic scan: Periodic, where only live sockets have owners to
+//     check.
+//
+// An incomplete scan decides nothing in any use.
 type Scan struct {
 	Live     []Socket // inode is not 0, so the owner can be looked up
 	Orphan   []Socket // inode 0: TIME_WAIT or a closing orphan, no owner
@@ -56,4 +67,33 @@ func collides(s Socket, bind netip.Addr) bool {
 	}
 	a = a.Unmap()
 	return a == bind || a.IsUnspecified() || bind.IsUnspecified()
+}
+
+// Clear reports whether no live socket holds the range in a complete scan.
+func (s Scan) Clear() bool {
+	return s.Complete && len(s.Live) == 0
+}
+
+// Grantable reports whether the range is free (ok), or may become free
+// soon (retry): the scan was incomplete or only orphans hold the range.
+// Neither means a live socket holds it.
+func (s Scan) Grantable() (ok, retry bool) {
+	switch {
+	case !s.Complete:
+		return false, true
+	case len(s.Live) > 0:
+		return false, false
+	case len(s.Orphan) > 0:
+		return false, true
+	}
+	return true, false
+}
+
+// Periodic returns the live sockets whose owners the periodic scan checks.
+// ok is false for an incomplete scan, which leaves the round undecided.
+func (s Scan) Periodic() (live []Socket, ok bool) {
+	if !s.Complete {
+		return nil, false
+	}
+	return s.Live, true
 }

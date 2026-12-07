@@ -145,6 +145,55 @@ func TestOccupiedSortsSockets(t *testing.T) {
 	}
 }
 
+// The three uses of a scan, each with a complete dump that holds an orphan
+// and, where it matters, a live socket too.
+var (
+	orphan = sock(TCP, "127.0.0.1:30000", 0)
+	live   = sock(TCP, "127.0.0.1:30001", 5)
+)
+
+func TestCleaningIgnoresOrphans(t *testing.T) {
+	for _, tc := range []struct {
+		d    Dump
+		want bool
+	}{
+		{Dump{Complete: true, Sockets: []Socket{orphan}}, true},
+		{Dump{Complete: true, Sockets: []Socket{orphan, live}}, false},
+		{Dump{Complete: false}, false},
+	} {
+		if got := Occupied(tc.d, loopback, TCP, 30000, 30001).Clear(); got != tc.want {
+			t.Errorf("%+v: Clear %t", tc.d, got)
+		}
+	}
+}
+
+func TestGrantRetriesOnOrphans(t *testing.T) {
+	for _, tc := range []struct {
+		d         Dump
+		ok, retry bool
+	}{
+		{Dump{Complete: true}, true, false},
+		{Dump{Complete: true, Sockets: []Socket{orphan}}, false, true},
+		{Dump{Complete: true, Sockets: []Socket{orphan, live}}, false, false},
+		{Dump{Complete: false}, false, true},
+	} {
+		if ok, retry := Occupied(tc.d, loopback, TCP, 30000, 30001).Grantable(); ok != tc.ok || retry != tc.retry {
+			t.Errorf("%+v: ok %t retry %t", tc.d, ok, retry)
+		}
+	}
+}
+
+func TestPeriodicScanSkipsOrphans(t *testing.T) {
+	d := Dump{Complete: true, Sockets: []Socket{orphan, live}}
+	if got, ok := Occupied(d, loopback, TCP, 30000, 30001).Periodic(); !ok || len(got) != 1 || got[0] != live {
+		t.Errorf("got %+v, %t; want the live socket", got, ok)
+	}
+	d.Complete = false
+	if got, ok := Occupied(d, loopback, TCP, 30000, 30001).Periodic(); ok || got != nil {
+		t.Errorf("incomplete: %+v, %t", got, ok)
+	}
+}
+
 func TestNetlinkErrorIsUnknown(t *testing.T) {
 	a := netip.MustParseAddrPort("10.77.0.5:30000")
 	eperm := int32(unix.EPERM)
@@ -163,7 +212,8 @@ func TestNetlinkErrorIsUnknown(t *testing.T) {
 			if err == nil || d.Complete {
 				t.Fatalf("complete %t, err %v", d.Complete, err)
 			}
-			if s := Occupied(d, localIP, UDP, 30000, 30000); s.Complete {
+			s := Occupied(d, localIP, UDP, 30000, 30000)
+			if ok, retry := s.Grantable(); s.Clear() || ok || !retry {
 				t.Fatalf("scan of a failed dump: %+v", s)
 			}
 		})
