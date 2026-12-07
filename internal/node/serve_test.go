@@ -20,7 +20,9 @@ package node
 
 import (
 	"bufio"
+	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -33,7 +35,14 @@ func init() { chownSocket = func(string, int, int) error { return nil } }
 
 // ask sends AuthorizeStart on uid's socket and returns the reply.
 func (tn *testNode) ask(uid string) (authority.Reply, error) {
-	c, err := net.Dial("unix", filepath.Join(tn.Claims, uid, files.SocketName))
+	// Through the directory's fd, so that a long temp directory does not
+	// push the address past 108 bytes.
+	d, err := os.Open(filepath.Join(tn.Claims, uid))
+	if err != nil {
+		return authority.Reply{}, err
+	}
+	defer func() { _ = d.Close() }()
+	c, err := net.Dial("unix", fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), files.SocketName))
 	if err != nil {
 		return authority.Reply{}, err
 	}
