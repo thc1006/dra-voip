@@ -20,23 +20,25 @@
 # datagram one byte short, answers a probe and a final message with its own
 # PID and the host's boot ID and t2 no later than t3, and reports the drop on
 # SIGTERM; that it reads its timer when a clock set wakes it and counts the
-# set in its next answer; and that probe refuses bad arguments. A real clock
-# set needs CAP_SYS_TIME and moves the clock of the whole host, so a build
-# linked with fake.c acts as after a set, a build with -DRESP_UNIT calls
-# count_cancel directly, and the programs must arm the timer in one place,
-# timerfd.h.
+# set in its next answer; that probe counts a set in its next line and in its
+# final one; and that probe refuses bad arguments. A real clock set needs
+# CAP_SYS_TIME and moves the clock of the whole host, so builds linked with
+# fake.c act as after a set, a build with -DRESP_UNIT calls count_cancel
+# directly, and the programs must arm the timer in one place, timerfd.h.
 
 set -o errexit -o nounset -o pipefail
 
 dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 pid=
-# A resp that ignores SIGTERM must not outlive the test.
+probe=
+# A resp or probe that ignores SIGTERM must not outlive the test.
 cleanup() {
-  if [[ -n $pid ]]; then
-    kill -KILL "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  fi
+  local p
+  for p in $pid $probe; do
+    kill -KILL "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+  done
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -110,21 +112,35 @@ start_resp() {
   fi
 }
 
-# stop_resp sends resp SIGTERM and gives it 5 s to exit 0, then SIGKILL.
-stop_resp() {
+# stop NAME PID sends PID SIGTERM and gives it 5 s to exit 0, then SIGKILL.
+stop() {
   local i rc=0
-  kill -TERM "$pid"
+  kill -TERM "$2"
   for ((i = 0; i < 50; i++)); do
-    kill -0 "$pid" 2>/dev/null || break
+    kill -0 "$2" 2>/dev/null || break
     sleep 0.1
   done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -KILL "$pid"
-    fail "resp did not exit within 5 s of SIGTERM"
+  if kill -0 "$2" 2>/dev/null; then
+    kill -KILL "$2"
+    fail "$1 did not exit within 5 s of SIGTERM"
   fi
-  wait "$pid" || rc=$?
+  wait "$2" || rc=$?
+  [[ $rc == 0 ]] || fail "$1 exited $rc after SIGTERM"
+}
+
+stop_resp() {
+  stop resp "$pid"
   pid=
-  [[ $rc == 0 ]] || fail "resp exited $rc after SIGTERM"
+}
+
+# grows FILE N WHAT waits up to 30 s for FILE to hold N bytes, one per WHAT.
+grows() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    if (($(stat -c %s "$1") >= $2)); then return; fi
+    sleep 0.1
+  done
+  fail "no $3 $2 within 30 s"
 }
 
 start_resp "$tmp/resp"
@@ -163,10 +179,13 @@ grep -qxF 'resp: dropped 1 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tm
 # of the timer after the file $FAKE_CLOCK_SET or $FAKE_CLOCK_WAKE appears
 # fails with ECANCELED, as the kernel's would, if the timer was armed to
 # cancel on a set. $FAKE_CLOCK_WAKE also makes the timer readable in ppoll,
-# as a set does; $FAKE_CLOCK_SET stands for a set after the last ppoll.
+# as a set does; $FAKE_CLOCK_SET stands for a set after the last ppoll. Each
+# read of the timer adds a byte to $FAKE_READS after it, and the reads
+# $FAKE_SET_READS numbers, from 1, fail as after a set too.
 cat >"$tmp/fake.c" <<'FAKE'
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -209,15 +228,54 @@ int __wrap_timerfd_settime(int fd, int flags, const struct itimerspec *v, struct
     return __real_timerfd_settime(fd, flags, v, old);
 }
 
+/* tally adds a byte to the file named by env, if any, and keeps errno. */
+static void tally(const char *env)
+{
+    const char *path = getenv(env);
+    int err = errno, f;
+
+    if (path != NULL && *path != '\0' && (f = open(path, O_WRONLY | O_APPEND)) >= 0) {
+        if (write(f, "a", 1) != 1)
+            abort();
+        close(f);
+    }
+    errno = err;
+}
+
+/* setread reports whether $FAKE_SET_READS lists the nth read of the timer. */
+static int setread(long nth)
+{
+    const char *p = getenv("FAKE_SET_READS");
+    char *end;
+
+    for (; p != NULL && *p != '\0'; p = end) {
+        long v = strtol(p, &end, 10);
+
+        if (end == p)
+            break;
+        if (v == nth)
+            return 1;
+    }
+    return 0;
+}
+
 ssize_t __wrap_read(int fd, void *buf, size_t n)
 {
-    if (fd == tfd && cancels &&
-        ((getenv("FAKE_CLOCK_SET") && unlink(getenv("FAKE_CLOCK_SET")) == 0) ||
-         (getenv("FAKE_CLOCK_WAKE") && unlink(getenv("FAKE_CLOCK_WAKE")) == 0))) {
+    static long reads;
+    ssize_t r;
+
+    if (fd != tfd)
+        return __real_read(fd, buf, n);
+    if (cancels && (setread(++reads) ||
+                    (getenv("FAKE_CLOCK_SET") && unlink(getenv("FAKE_CLOCK_SET")) == 0) ||
+                    (getenv("FAKE_CLOCK_WAKE") && unlink(getenv("FAKE_CLOCK_WAKE")) == 0))) {
         errno = ECANCELED;
-        return -1;
+        r = -1;
+    } else {
+        r = __real_read(fd, buf, n);
     }
-    return __real_read(fd, buf, n);
+    tally("FAKE_READS");
+    return r;
 }
 
 /* Without a time limit, waits in 10 ms steps so that a set can end it. */
@@ -277,6 +335,43 @@ done
 [[ ! -e $FAKE_CLOCK_WAKE ]] || fail "resp did not read its timer within 10 s of a set"
 second=$(steps 20)
 [[ $second == 2 ]] || fail "steps $second after a second clock set, want 2"
+
+# probe reads its timer after each probe and before its final line. With a
+# probe every second, fake.c sets its host's clock at its second and third
+# reads, and the test sets resp's after probe's second read and stops probe.
+# A run in which resp does not answer the test, probe gets to a third probe
+# first or gets no answer to its final message shows nothing and is
+# repeated, up to 3 times; if none shows the counts, the test fails.
+cc -O2 -static -Wall -Wextra -Werror -o "$tmp/probe-fake" "$dir/probe.c" "$tmp/fake.c" "$wrap"
+shown=
+for ((try = 0; try < 3; try++)); do
+  vm=$(steps $((30 + try)))
+  if [[ -z $vm ]]; then
+    echo "resp_test: probe's clock set counts: run $((try + 1)) shows nothing" >&2
+    continue
+  fi
+  vm=$((vm + 1))
+  : >"$tmp/reads"
+  FAKE_CLOCK_SET='' FAKE_CLOCK_WAKE='' FAKE_READS=$tmp/reads FAKE_SET_READS="2 3" \
+    "$tmp/probe-fake" 127.0.0.1 "$port" 1000000 "$tmp/probes" 2>/dev/null &
+  probe=$!
+  grows "$tmp/reads" 2 "timer read by probe"
+  : >"$FAKE_CLOCK_SET"
+  stop probe "$probe"
+  probe=
+  # A lost probe has its host count in field 4.
+  host=$(awk '$1 ~ /^[0-9]+$/ { printf "%s ", $6 } $1 == "lost" { printf "%s ", $4 }' "$tmp/probes")
+  final=$(tail -n 1 "$tmp/probes" | cut -d ' ' -f 1-3)
+  if [[ $host == "0 1 2 "* || $final == final-missing* ]]; then
+    echo "resp_test: probe's clock set counts: run $((try + 1)) shows nothing" >&2
+    continue
+  fi
+  shown=1
+  [[ $host == "0 1 " ]] || fail "probe lines count host sets ${host}want 0 1"
+  [[ $final == "final 2 $vm" ]] || fail "probe's last line starts \"$final\", want \"final 2 $vm\""
+  break
+done
+[[ -n $shown ]] || fail "no run of 3 showed probe's clock set counts"
 stop_resp
 
 # probe takes no argument with trailing characters or out of range.
