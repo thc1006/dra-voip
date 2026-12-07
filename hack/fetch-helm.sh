@@ -41,8 +41,23 @@ declare -A bin_sums=(
 
 host() { echo "$(uname -s)/$(uname -m)"; }
 
+# Each try gets connect_timeout seconds to connect and max_time in all, and
+# one run downloads for at most budget seconds, so a stalled server fails
+# the run before a CI step's timeout. Each Helm tarball is about 20 MB.
+connect_timeout=20 max_time=120 retries=3 budget=240
+
 fetch() { # URL FILE
-  curl -fsSL --proto '=https' --retry 3 -o "$2" "$1"
+  local left=$((budget - SECONDS)) rc=0
+  if ((left <= 0)); then
+    echo "fetch-helm.sh: the ${budget}s download budget is used up before $1" >&2
+    return 1
+  fi
+  timeout "$left" curl --fail --silent --show-error --location --proto '=https' --retry "$retries" \
+    --connect-timeout "$connect_timeout" --max-time "$max_time" -o "$2" "$1" || rc=$?
+  if ((rc == 124)); then
+    echo "fetch-helm.sh: the ${budget}s download budget ran out during $1" >&2
+  fi
+  return "$rc"
 }
 
 sha256() { # FILE
