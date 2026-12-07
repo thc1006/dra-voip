@@ -17,6 +17,7 @@ limitations under the License.
 package runjson
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -235,22 +236,30 @@ func (c *checker) clockVoid(r *Run) {
 	}
 }
 
-// derived checks the verdict, outcome or calibration against the
-// judgments of a run that started. A failure that maintenance could have
-// caused is discounted when the lab's bridge netfilter changed during the
-// run, as a maintenance window it overlaps does:
-//  1. a failure that is not discounted makes a formal run FAIL, whose
-//     reasons note a changed bridge netfilter;
-//  2. failures that all are discounted, or none with a changed bridge
-//     netfilter, make it INVALID and caused by the environment, with no
-//     rerun;
-//  3. otherwise a PASS needs every judgment to hold, and a FAIL with
+// derived checks the verdict, outcome or calibration of a run that
+// started against its judgments. A failure that maintenance could cause is
+// discounted by a maintenance window it overlaps or by a change of the
+// lab's bridge netfilter. A taint bit added during the run discounts no
+// failure, but makes a run whose failures are all discounted INVALID.
+// For formal runs, the first rule that applies decides:
+//  1. a failure that is not discounted: FAIL, whose reasons note a
+//     changed bridge netfilter, an added taint and a window of each
+//     failure it discounts;
+//  2. failures that are all discounted: INVALID, caused by the
+//     environment, if one is discounted by the bridge netfilter or a
+//     taint was added; otherwise BLOCKED, with the source of a window
+//     among the reasons and a rerun required;
+//  3. no failure, with a changed bridge netfilter or an added taint:
+//     INVALID, caused by the environment, with no rerun;
+//  4. otherwise a PASS needs every judgment to hold, and a FAIL with
 //     judgments a failed one.
 //
-// Baseline and robustness runs with a changed bridge netfilter do not
-// count; a failure that is not discounted cannot hide in
-// notCounted. A calibration run with such a failure is a leak and is
-// left out for its content.
+// Baseline and robustness runs do not count under rules 2 and 3, under
+// rule 1 when the bridge netfilter changed or a taint was added, nor when
+// the G0a netns changed during the capture; a failure that is not
+// discounted cannot hide in notCounted otherwise. Calibration runs are
+// left out for the same reasons; one with such a failure shows a leak and
+// is left out for its content.
 func (c *checker) derived(r *Run) {
 	if v := r.Verdict; v != nil && v.RerunRequired && v.Value != "BLOCKED" {
 		c.add("verdict.rerunRequired", "is only for BLOCKED")
@@ -258,34 +267,99 @@ func (c *checker) derived(r *Run) {
 	if len(r.NotStarted) > 0 {
 		return
 	}
+	const (
+		netfilterKey = "execution/bridge-netfilter-change"
+		taintKey     = "execution/kernel-taint-added"
+		hostKey      = "execution/host-state-change"
+	)
 	changed := r.Lab != nil && r.Lab.BridgeNetfilter.Changed
-	const changeKey = "execution/bridge-netfilter-change"
-	failed, kept := false, false
-	for _, j := range r.Judgments {
-		if j.Result == "fail" {
-			failed = true
-			kept = kept || !changed || !sensitive(j)
+	taint := r.Lab != nil && r.Lab.KernelState.TaintAdded
+	host := false
+	if g := r.G0aBridgeNetfilter; g != nil && g.Ruleset.After != nil {
+		b, a := g.Ruleset.Before, *g.Ruleset.After
+		host = b.CtRules != a.CtRules || b.NatChain != a.NatChain
+	}
+	sources := map[ID]MaintenanceSource{}
+	if r.Lab != nil {
+		for _, m := range r.Lab.Maintenance {
+			sources[m.ID] = m.Source
 		}
+	}
+	failed, kept := false, false
+	maint := map[string]bool{} // keys of the windows that discount a failure
+	var discounted [][]string  // those keys for each failure in a window
+	for _, j := range r.Judgments {
+		if j.Result != "fail" {
+			continue
+		}
+		failed = true
+		inWindow := sensitive(j) && len(j.MaintenanceWindows) > 0
+		kept = kept || !inWindow && (!sensitive(j) || !changed)
+		if !inWindow {
+			continue
+		}
+		var keys []string
+		for _, id := range j.MaintenanceWindows {
+			key := "maintenance/" + string(sources[id])
+			maint[key] = true
+			keys = append(keys, key)
+		}
+		discounted = append(discounted, keys)
+	}
+	// When no failure is kept, every failure is sensitive, so the bridge
+	// netfilter discounts them all if it changed.
+	var facts []string
+	if changed {
+		facts = append(facts, netfilterKey)
+	}
+	if taint {
+		facts = append(facts, taintKey)
 	}
 	if v := r.Verdict; v != nil {
 		reasons := setOf(v.Reasons, reasonKey)
+		lacks := func(keys ...string) {
+			for _, k := range keys {
+				if !reasons[k] {
+					c.add("verdict.reasons", "lack %s", k)
+				}
+			}
+		}
+		invalid := func(why string, keys ...string) {
+			switch {
+			case v.Value != "INVALID":
+				c.add("verdict.value", "is %s, want INVALID: %s", v.Value, why)
+			case v.Cause != "environment":
+				c.add("verdict.cause", "is %q, want environment: %s", v.Cause, why)
+			default:
+				lacks(keys...)
+			}
+		}
 		switch {
 		case kept:
 			if v.Value != "FAIL" {
 				c.add("verdict.value", "is %s, want FAIL: a failure is not discounted", v.Value)
-			} else if changed && !reasons[changeKey] {
+			} else {
 				// The facts of the environment go with the FAIL.
-				c.add("verdict.reasons", "lack %s", changeKey)
+				lacks(facts...)
+				for _, keys := range discounted {
+					if !slices.ContainsFunc(keys, func(k string) bool { return reasons[k] }) {
+						c.add("verdict.reasons", "lack the source of a window that discounts a failure, one of %v", keys)
+					}
+				}
 			}
-		case failed || changed:
+		case failed && len(facts) > 0:
+			invalid("every failure is discounted and the environment changed", facts...)
+		case failed:
 			switch {
-			case v.Value != "INVALID":
-				c.add("verdict.value", "is %s, want INVALID: the bridge netfilter changed during the run", v.Value)
-			case v.Cause != "environment":
-				c.add("verdict.cause", "is %q, want environment: the bridge netfilter changed during the run", v.Cause)
-			case !reasons[changeKey]:
-				c.add("verdict.reasons", "lack %s", changeKey)
+			case v.Value != "BLOCKED":
+				c.add("verdict.value", "is %s, want BLOCKED: every failure lies in a maintenance window", v.Value)
+			case !v.RerunRequired:
+				c.add("verdict.rerunRequired", "is false, but a run blocked by maintenance must be run again; want true")
+			case !slices.ContainsFunc(v.Reasons, func(n Reason) bool { return maint[reasonKey(n)] }):
+				c.add("verdict.reasons", "lack the source of a window, one of %v", slices.Sorted(maps.Keys(maint)))
 			}
+		case changed || taint:
+			invalid("the environment changed during the run", facts...)
 		case v.Value == "PASS":
 			for i, j := range r.Judgments {
 				if j.Result != "holds" {
@@ -294,13 +368,27 @@ func (c *checker) derived(r *Run) {
 			}
 		case v.Value == "FAIL" && len(r.Judgments) > 0:
 			c.add("verdict.value", "is FAIL, but no judgment failed")
+		case v.Value == "BLOCKED":
+			c.add("verdict.value", "is BLOCKED, want PASS or another verdict the judgments allow: nothing blocked the run")
 		}
 	}
+	// What keeps a baseline or calibration run from counting.
+	var notCount []string
+	switch {
+	case failed && !kept && len(facts) == 0:
+		notCount = slices.Sorted(maps.Keys(maint))
+	default:
+		notCount = facts
+	}
+	if host {
+		notCount = append(notCount, hostKey)
+	}
 	if o := r.Outcome; o != nil {
-		switch notCounted := setOf(o.NotCounted, reasonKey); {
-		case changed && (o.Holds || !notCounted[changeKey]):
-			c.add("outcome.notCounted", "lacks %s, and holds must be false", changeKey)
-		case kept && !changed && len(o.NotCounted) > 0:
+		have := setOf(o.NotCounted, reasonKey)
+		switch {
+		case len(notCount) > 0 && (o.Holds || !slices.ContainsFunc(notCount, func(k string) bool { return have[k] })):
+			c.add("outcome.notCounted", "lacks one of %v, and holds must be false", notCount)
+		case kept && len(notCount) == 0 && len(o.NotCounted) > 0:
 			c.add("outcome.notCounted", "must be empty: a failure is not discounted")
 		}
 	}
@@ -311,8 +399,8 @@ func (c *checker) derived(r *Run) {
 			c.add("calibration.included", "is true, but a failure shows a leak")
 		case kept && (category == "maintenance" || category == "execution"):
 			c.add("calibration.excludedReason", "is %s, but a failure shows a leak, which is content", category)
-		case !kept && changed && (cal.Included || reasonKey(cal.ExcludedReason) != changeKey):
-			c.add("calibration.excludedReason", "is not %s, but the bridge netfilter changed", changeKey)
+		case !kept && len(notCount) > 0 && (cal.Included || !slices.Contains(notCount, reasonKey(cal.ExcludedReason))):
+			c.add("calibration.excludedReason", "is not one of %v, which leave the run out", notCount)
 		}
 	}
 }

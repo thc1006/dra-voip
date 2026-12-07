@@ -318,3 +318,139 @@ func TestNotCountedBridge(t *testing.T) {
 		}, "calibration.included", "leak"},
 	})
 }
+
+// addWindow adds a steal-time window that overlaps every judgment with a
+// span.
+func addWindow(r *Run) {
+	from := r.Start.Add(30 * time.Second)
+	r.Lab.Maintenance = append(r.Lab.Maintenance, Maintenance{ID: "steal-9", From: from, To: from.Add(time.Second),
+		Source: "steal-time", Record: "steal-lab-host", Detail: "steal 0.2 of the lab host"})
+	for i := range r.Judgments {
+		if r.Judgments[i].EvidenceFrom != nil {
+			r.Judgments[i].MaintenanceWindows = append(r.Judgments[i].MaintenanceWindows, "steal-9")
+		}
+	}
+}
+
+// tainted adds a taint bit on worker-a during the run.
+func tainted(r *Run) {
+	r.Lab.KernelState.After[2].Tainted, r.Lab.KernelState.TaintAdded = 512, true
+}
+
+const (
+	stealKey = Reason("maintenance/steal-time: steal 0.2 of the lab host")
+	taintKey = Reason("execution/kernel-taint-added: 512 on worker-a")
+)
+
+func TestFailWithMaintenance(t *testing.T) {
+	arrival := Reason("content/arrival: 3 packets after the block")
+	all := func(fs ...func(r *Run)) func(r *Run) {
+		return func(r *Run) {
+			for _, f := range fs {
+				f(r)
+			}
+		}
+	}
+	fail := func(k JudgmentKind, n Reason) func(r *Run) { return func(r *Run) { failing(r, k, n) } }
+	packetsFail := func(r *Run) {
+		j := &r.Judgments[1]
+		j.Kind, j.Result, j.Reasons, j.MaintenanceSensitive = "packets", "fail", []Reason{"content/foreign-source: x"}, false
+	}
+	blocked := func(r *Run) {
+		*r.Verdict = Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{stealKey}, RerunRequired: true}
+	}
+	freq := func(in bool) func(r *Run) {
+		return func(r *Run) {
+			failing(r, "crosstalk", "content/third-tone: 1400 Hz")
+			jdg(r).InEventUncertainty = in
+			jdg(r).MaintenanceSensitive = in
+		}
+	}
+	checkChanges(t, "lab-formal", []change{
+		{"in a window, FAIL", all(fail("negative-arrival", arrival), addWindow, verdict("FAIL", "unknown", arrival)), "verdict.value", "want BLOCKED"},
+		{"in a window, BLOCKED", all(fail("negative-arrival", arrival), addWindow, blocked), "", ""},
+		{"in a window, BLOCKED without rerun", all(fail("negative-arrival", arrival), addWindow, blocked, func(r *Run) { r.Verdict.RerunRequired = false }), "verdict.rerunRequired", "true"},
+		{"in a window, BLOCKED without the source", all(fail("negative-arrival", arrival), addWindow, blocked, func(r *Run) { r.Verdict.Reasons = []Reason{"maintenance/clock-step: x"} }), "verdict.reasons", "maintenance/steal-time"},
+		{"outside windows, BLOCKED", all(fail("negative-arrival", arrival), blocked), "verdict.value", "want FAIL"},
+		{"outside windows, FAIL", all(fail("negative-arrival", arrival), verdict("FAIL", "unknown", arrival)), "", ""},
+		{"crosstalk outside events, FAIL", all(freq(false), addWindow, verdict("FAIL", "unknown", "content/third-tone: 1400 Hz")), "", ""},
+		{"crosstalk in an event, BLOCKED", all(freq(true), addWindow, blocked), "", ""},
+		{"and packets, FAIL", all(fail("negative-arrival", arrival), packetsFail, addWindow, verdict("FAIL", "unknown", arrival, stealKey)), "", ""},
+		{"and packets, FAIL without the window", all(fail("negative-arrival", arrival), packetsFail, addWindow, verdict("FAIL", "unknown", arrival)), "verdict.reasons", "maintenance/steal-time"},
+		{"BLOCKED with rerun, all hold", all(addWindow, blocked), "verdict.value", "want PASS"},
+	})
+}
+
+func TestTaintKeepsFail(t *testing.T) {
+	arrival := Reason("content/arrival: 3 packets after the block")
+	checkChanges(t, "lab-formal", []change{
+		{"packets fail", func(r *Run) {
+			tainted(r)
+			failing(r, "packets", "content/foreign-source: x")
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: []Reason{"content/foreign-source: x", taintKey}}
+		}, "", ""},
+		{"packets fail without the taint", func(r *Run) {
+			tainted(r)
+			failing(r, "packets", "content/foreign-source: x")
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: []Reason{"content/foreign-source: x"}}
+		}, "verdict.reasons", "execution/kernel-taint-added"},
+		{"arrival outside windows", func(r *Run) {
+			tainted(r)
+			failing(r, "negative-arrival", arrival)
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: []Reason{arrival, taintKey}}
+		}, "", ""},
+		{"arrival in a window, BLOCKED", func(r *Run) {
+			tainted(r)
+			failing(r, "negative-arrival", arrival)
+			addWindow(r)
+			*r.Verdict = Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{stealKey}, RerunRequired: true}
+		}, "verdict.value", "want INVALID"},
+		{"arrival in a window, INVALID", func(r *Run) {
+			tainted(r)
+			failing(r, "negative-arrival", arrival)
+			addWindow(r)
+			*r.Verdict = Verdict{Value: "INVALID", Cause: "environment", Reasons: []Reason{taintKey}}
+		}, "", ""},
+		{"all hold, PASS", tainted, "verdict.value", "want INVALID"},
+		{"all hold, INVALID", func(r *Run) {
+			tainted(r)
+			*r.Verdict = Verdict{Value: "INVALID", Cause: "environment", Reasons: []Reason{taintKey}}
+		}, "", ""},
+	})
+}
+
+func TestNotCountedHostState(t *testing.T) {
+	const change_ = Reason("execution/host-state-change: a nat chain appeared")
+	nat := func(r *Run) { r.G0aBridgeNetfilter.Ruleset.After.NatChain = true }
+	ct := func(r *Run) { r.G0aBridgeNetfilter.Ruleset.After.CtRules = true }
+	content := Reason("content/foreign-source: 10.0.0.9:4000")
+	packets := func(r *Run) {
+		failing(r, "packets", content)
+	}
+	checkChanges(t, "g0a-baseline", []change{
+		{"changed, counted", nat, "outcome.notCounted", "execution/host-state-change"},
+		{"ct rules changed, counted", ct, "outcome.notCounted", "execution/host-state-change"},
+		{"changed, not counted", func(r *Run) {
+			nat(r)
+			r.Outcome.Holds, r.Outcome.NotCounted, r.Outcome.Reasons = false, []Reason{change_}, []Reason{change_}
+		}, "", ""},
+		{"changed and packets fail, not counted", func(r *Run) {
+			nat(r)
+			packets(r)
+			r.Outcome.Holds, r.Outcome.NotCounted = false, []Reason{change_}
+		}, "", ""},
+	})
+	checkChanges(t, "g0a-calibration", []change{
+		{"changed, included", func(r *Run) {
+			nat(r)
+			r.Calibration.Included, r.Calibration.ExcludedReason = true, ""
+		}, "calibration.excludedReason", "execution/host-state-change"},
+		{"changed, excluded for it", func(r *Run) { nat(r); r.Calibration.ExcludedReason = change_ }, "", ""},
+		{"changed and a leak, excluded for the change", func(r *Run) {
+			nat(r)
+			r.Judgments = []Judgment{{ID: "packets", Kind: "packets", Result: "fail", Reasons: []Reason{content},
+				Evidence: []ID{"bridge"}, EvidenceFrom: &r.Start, EvidenceTo: &r.End}}
+			r.Calibration.ExcludedReason = change_
+		}, "calibration.excludedReason", "leak"},
+	})
+}

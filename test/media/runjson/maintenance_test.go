@@ -115,7 +115,11 @@ func TestKernelState(t *testing.T) {
 		{"release after differs from build.kernels", func(r *Run) { k(r).After[0].Release = "6.12.118+deb13-amd64" }, "lab.kernelState.after[0].release", "but build.kernels has 6.12.88+deb13-amd64"},
 		{"tainted before", func(r *Run) { k(r).Before[0].Tainted = 512 }, "notStarted", "precondition/kernel-taint"},
 		{"taint added", func(r *Run) { k(r).After[2].Tainted = 512 }, "lab.kernelState.taintAdded", "recomputed true"},
-		{"taint added, recorded", func(r *Run) { k(r).After[2].Tainted, k(r).TaintAdded = 512, true }, "", ""},
+		{"taint added, recorded", func(r *Run) {
+			k(r).After[2].Tainted, k(r).TaintAdded = 512, true
+			n := []Reason{"execution/kernel-taint-added: 512 on worker-a"}
+			r.Outcome.Holds, r.Outcome.NotCounted, r.Outcome.Reasons = false, n, n
+		}, "", ""},
 		// A taint bit that goes away during the run is not added.
 		{"taint cleared", cleared, "", ""},
 		{"taint cleared, recorded added", func(r *Run) { cleared(r); k(r).TaintAdded = true }, "lab.kernelState.taintAdded", "recomputed false"},
