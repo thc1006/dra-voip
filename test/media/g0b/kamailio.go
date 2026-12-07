@@ -99,7 +99,7 @@ func parseMirrorPod(b []byte) (mirrorPod, error) {
 	if err := json.Unmarshal(b, &p); err != nil {
 		return mirrorPod{}, err
 	}
-	m := mirrorPod{StaticUID: p.Metadata.Annotations["kubernetes.io/config.mirror"], RunID: p.Metadata.Annotations[RunKey]}
+	m := mirrorPod{StaticUID: p.Metadata.Annotations[mirrorKey], RunID: p.Metadata.Annotations[RunKey]}
 	if m.StaticUID == "" {
 		return m, errors.New("kamailio-cp has no config.mirror annotation")
 	}

@@ -1,0 +1,147 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// WantImage is an image the build loaded, with its digests.
+type WantImage struct {
+	Ref, ConfigDigest, RepoDigest string
+}
+
+// RunningImage is one container of a G0b Pod as it runs. PodImageID is the
+// imageID the Pod publishes, kept to trace only: kubelet fills it from the
+// CRI's image ref, a repo digest when the image has one. ImageID is the
+// CRI's image_id, the config digest on the node.
+type RunningImage struct {
+	Pod, UID, RunID, Container, ContainerID, PodImageID, ImageID, ImageRef string
+	RepoDigests                                                            []string
+}
+
+// mirrorKey holds the static Pod's UID on a mirror Pod.
+const mirrorKey = "kubernetes.io/config.mirror"
+
+var configDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// PodContainers reads each container of a Pod from kubectl's JSON. UID is
+// the UID the containers are labeled with: for a mirror Pod the static
+// Pod's, otherwise the Pod's own.
+func PodContainers(podJSON []byte) ([]RunningImage, error) {
+	var p struct {
+		Metadata struct {
+			Name, UID           string
+			Labels, Annotations map[string]string
+		}
+		Spec struct {
+			Containers []struct{ Name, Image string }
+		}
+		Status struct {
+			ContainerStatuses []struct{ Name, ContainerID, ImageID string }
+		}
+	}
+	if err := json.Unmarshal(podJSON, &p); err != nil {
+		return nil, err
+	}
+	m := p.Metadata
+	uid := cmp.Or(m.Annotations[mirrorKey], m.UID)
+	if uid == "" {
+		return nil, fmt.Errorf("pod %s has no UID", m.Name)
+	}
+	var out []RunningImage
+	for _, c := range p.Spec.Containers {
+		r := RunningImage{Pod: m.Name, UID: uid, RunID: cmp.Or(m.Labels[RunKey], m.Annotations[RunKey]), Container: c.Name, ImageRef: c.Image}
+		for _, s := range p.Status.ContainerStatuses {
+			if s.Name == c.Name {
+				r.ContainerID, _ = strings.CutPrefix(s.ContainerID, "containerd://")
+				r.PodImageID = s.ImageID
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// CRIContainer reads crictl inspect -o json: the container's ID, the Pod UID
+// and container name it is labeled with, and its image_id.
+func CRIContainer(inspectJSON []byte) (RunningImage, error) {
+	var c struct {
+		Status struct {
+			ID      string
+			Labels  map[string]string
+			ImageID string `json:"imageId"`
+		}
+	}
+	if err := json.Unmarshal(inspectJSON, &c); err != nil {
+		return RunningImage{}, err
+	}
+	l := c.Status.Labels
+	return RunningImage{ContainerID: c.Status.ID, UID: l["io.kubernetes.pod.uid"], Container: l["io.kubernetes.container.name"],
+		ImageID: c.Status.ImageID}, nil
+}
+
+// JoinCRI adds what the CRI says of pod's container, once the CRI's
+// container is that one: same ID, labeled with the same Pod UID and name.
+func JoinCRI(pod, cri RunningImage) (RunningImage, error) {
+	name := pod.Pod + "/" + pod.Container
+	switch {
+	case pod.ContainerID == "":
+		return pod, fmt.Errorf("%s has no container ID yet", name)
+	case cri.ContainerID != pod.ContainerID:
+		return pod, fmt.Errorf("%s: the CRI answered for container %s, want %s", name, cri.ContainerID, pod.ContainerID)
+	case cri.UID != pod.UID || cri.Container != pod.Container:
+		return pod, fmt.Errorf("%s: container %s is labeled Pod UID %s, container %s", name, cri.ContainerID, cri.UID, cri.Container)
+	case !configDigest.MatchString(cri.ImageID):
+		return pod, fmt.Errorf("%s: container %s has image_id %q, not a config digest", name, cri.ContainerID, cri.ImageID)
+	}
+	pod.ImageID = cri.ImageID
+	return pod, nil
+}
+
+// CheckRunningImages returns a problem for each container that is not of
+// run runID or does not run the config digest the build recorded for its
+// reference, with the repo digest the build pulled it by. It judges the
+// running containers, not what a tag names now.
+func CheckRunningImages(got []RunningImage, want []WantImage, runID string) []string {
+	if len(got) == 0 {
+		return []string{"no running containers to check"}
+	}
+	var p []string
+	for _, r := range got {
+		name := r.Pod + "/" + r.Container
+		i := slices.IndexFunc(want, func(w WantImage) bool { return w.Ref == r.ImageRef })
+		switch {
+		case r.RunID != runID:
+			p = append(p, fmt.Sprintf("%s is of run %q, want %s", name, r.RunID, runID))
+		case i < 0:
+			p = append(p, fmt.Sprintf("%s runs %s, which the build did not record", name, r.ImageRef))
+		case !configDigest.MatchString(r.ImageID) || !configDigest.MatchString(want[i].ConfigDigest):
+			p = append(p, fmt.Sprintf("%s: running %q and wanted %q are not both config digests", name, r.ImageID, want[i].ConfigDigest))
+		case r.ImageID != want[i].ConfigDigest:
+			p = append(p, fmt.Sprintf("%s runs config digest %s (CRI image_id), want %s (the build's config digest)", name, r.ImageID, want[i].ConfigDigest))
+		case want[i].RepoDigest != "" && !slices.Contains(r.RepoDigests, want[i].RepoDigest):
+			p = append(p, fmt.Sprintf("%s image has repo digests %q, want %s (pinned)", name, r.RepoDigests, want[i].RepoDigest))
+		}
+	}
+	return p
+}
