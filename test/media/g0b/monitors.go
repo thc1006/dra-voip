@@ -80,7 +80,11 @@ func (m *Monitors) Stop(ctx context.Context) ([]MonitorRecord, error) {
 		return m.recs, nil
 	}
 	m.stopped = true
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+	deadline := time.Now().Add(stopTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
 	byVM := map[string][]int{}
 	for _, w := range m.ws {

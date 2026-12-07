@@ -223,8 +223,11 @@ func (r *run) finish(ctx context.Context) error {
 	}
 	var cleanupErr error
 	if r.started {
+		// Teardown gets its own 2 minutes, whatever the stops before took.
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
 		var evErr error
-		cleanupErr, evErr = o.teardown(tctx, rc)
+		cleanupErr, evErr = o.teardown(dctx, rc)
+		dcancel()
 		if evErr != nil {
 			r.errs = append(r.errs, evErr)
 		}

@@ -38,10 +38,13 @@ type fakeOps struct {
 	fail  map[string]error
 	why   map[string][]string
 	ctx   func() // called in the call, as a cancel
-	// teardownErr is the error of the context teardown got.
-	teardownErr error
-	t0          time.Time
-	n           int
+	// teardownErr is the error of the context teardown got, teardownLeft
+	// the time left on it.
+	teardownErr  error
+	teardownLeft time.Duration
+	slowStop     time.Duration // how long the monitors take to stop
+	t0           time.Time
+	n            int
 }
 
 func (o *fakeOps) step(name string) error { o.steps = append(o.steps, name); return o.fail[name] }
@@ -115,6 +118,9 @@ func (o *fakeOps) postRun(context.Context, RunContext, GateResult) (After, error
 }
 func (o *fakeOps) teardown(ctx context.Context, _ RunContext) (error, error) {
 	o.teardownErr = ctx.Err()
+	if d, ok := ctx.Deadline(); ok {
+		o.teardownLeft = time.Until(d)
+	}
 	return o.step("teardown"), o.fail["kamailio-log"]
 }
 func (o *fakeOps) clearNeedsRevert(string) error { return o.step("clearNeedsRevert") }
@@ -127,6 +133,7 @@ type fakeMons struct{ o *fakeOps }
 
 func (m fakeMons) Stop(context.Context) ([]MonitorRecord, error) {
 	_ = m.o.step("stopMonitors")
+	time.Sleep(m.o.slowStop)
 	var recs []MonitorRecord
 	for _, src := range judgedSources {
 		recs = append(recs, MonitorRecord{Source: src, Host: "ua-1", Ready: true, End: EndStopped, From: m.o.t0, To: m.o.t0.Add(time.Hour)})
@@ -255,10 +262,11 @@ func TestRunM01NotStarted(t *testing.T) {
 
 func TestRunM01TeardownOnCancel(t *testing.T) {
 	// The call cancels the run's context, as a signal would.
-	o := &fakeOps{fail: map[string]error{"call": context.Canceled, "teardown": errors.New("relay-1 still there")}, ctx: func() {}}
+	o := &fakeOps{fail: map[string]error{"call": context.Canceled, "teardown": errors.New("relay-1 still there")}, ctx: func() {},
+		slowStop: 1500 * time.Millisecond}
 	s, _ := runFake(t, o)
-	if o.teardownErr != nil {
-		t.Errorf("teardown got a done context: %v", o.teardownErr)
+	if o.teardownErr != nil || o.teardownLeft < teardownTimeout-time.Second {
+		t.Errorf("teardown got a context done or short: %v, %v left", o.teardownErr, o.teardownLeft)
 	}
 	for _, st := range []string{"teardown", "stopMonitors", "stopProbes", "stopCaptures"} {
 		if !slices.Contains(o.steps, st) {
