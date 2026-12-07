@@ -19,9 +19,13 @@ package evidence
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
+
+// maxGap is the longest the control traffic may pause at a capture point.
+const maxGap = 100 * time.Millisecond
 
 // CaptureFacts is what a run knows about one capture point's tcpdump.
 type CaptureFacts struct {
@@ -46,13 +50,23 @@ type CaptureFacts struct {
 	CarriesSIP, InviteAndOK, RTPBothWays bool
 	// KernelDrops is nil if tcpdump did not print it.
 	KernelDrops *int
+	// Control holds the capture time of each packet of the control traffic.
+	Control []time.Time
+}
+
+// Gap is a pause in the control traffic.
+type Gap struct {
+	From, To time.Time
 }
 
 // Health is whether a capture point meets the conditions for evidence from
 // packets it did not see.
 type Health struct {
 	ReadyOK, StopOK, DropsOK bool
-	Reasons                  []string
+	// Gaps are the control traffic's pauses from the connect to the first
+	// BYE, where the intervals judgments need end.
+	Gaps    []Gap
+	Reasons []string
 }
 
 // Assess checks a capture point. It is ready if tcpdump listened before the
@@ -106,5 +120,63 @@ func Assess(f CaptureFacts) Health {
 	case *f.KernelDrops != 0:
 		h.Reasons = append(h.Reasons, fmt.Sprintf("observation-requirement/capture-drops: %d dropped by the kernel", *f.KernelDrops))
 	}
+	if !f.ConnectAt.IsZero() && f.IntervalEnd.After(f.ConnectAt) {
+		h.Gaps = ControlGaps(f.Control, f.ConnectAt, f.IntervalEnd)
+	}
 	return h
+}
+
+// ControlGaps returns the pauses of over 100 ms in times between from and to,
+// counting the stretches from from to the first time and from the last to
+// to. Times outside [from, to] do not count.
+func ControlGaps(times []time.Time, from, to time.Time) []Gap {
+	sorted := slices.Clone(times)
+	slices.SortFunc(sorted, time.Time.Compare)
+	var gaps []Gap
+	prev := from
+	for _, t := range sorted {
+		if t.Before(from) || t.After(to) {
+			continue
+		}
+		if t.Sub(prev) > maxGap {
+			gaps = append(gaps, Gap{From: prev, To: t})
+		}
+		prev = t
+	}
+	if to.Sub(prev) > maxGap {
+		gaps = append(gaps, Gap{From: prev, To: to})
+	}
+	return gaps
+}
+
+// Complete reports whether the capture point is whole over [from, to], the
+// interval a judgment that it saw no packet needs: it is ready, stopped
+// normally and knows its drops, and the control traffic does not pause for
+// over 100 ms within the interval. Only the part of a pause inside the
+// interval counts. If not, it says why.
+func (h Health) Complete(from, to time.Time) (bool, []string) {
+	ok, why := h.ReadyOK && h.StopOK && h.DropsOK, slices.Clone(h.Reasons)
+	for _, g := range h.Gaps {
+		start, end := latest(g.From, from), earliest(g.To, to)
+		if end.Sub(start) > maxGap {
+			ok = false
+			why = append(why, fmt.Sprintf("observation-requirement/capture-continuity: no control packet from %s to %s",
+				start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)))
+		}
+	}
+	return ok, why
+}
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func earliest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
