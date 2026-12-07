@@ -24,14 +24,17 @@ GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT_FLAGS ?=
 
 # Build tags whose files must be vetted and linted too. lint runs a second
-# time without g0a, for the files that build only without it.
+# time without g0a and dravoip_faults, for the files that build only without
+# them.
 GO_BUILD_TAGS_NO_G0A := upstream,markerfull,clockprobe
-GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a
+GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a,dravoip_faults
 
 .PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors clockprobe test-clockprobe print-build-tags
 
+# The second run tests the fault points of the dravoip_faults build.
 test:
 	$(GO) test -race ./...
+	$(GO) test -race -tags dravoip_faults ./internal/...
 
 # The M01 call on rootless podman, with the images of hack/build-images.sh.
 # -count=1 because go test cannot see that the images changed. It needs
@@ -43,8 +46,9 @@ SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
 smoke-g0a:
 	DRAVOIP_MIN_AVAILABLE_GIB=$(SMOKE_MIN_AVAILABLE_GIB) $(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
 
-# Once with GO_BUILD_TAGS, once without g0a for the files that build only
-# without it, and once with GOOS=darwin for those that build only off Linux.
+# Once with GO_BUILD_TAGS, once without g0a and dravoip_faults for the files
+# that build only without them, and once with GOOS=darwin for those that
+# build only off Linux.
 lint:
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS) $(GOLANGCI_LINT_FLAGS) ./...
 	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_NO_G0A) $(GOLANGCI_LINT_FLAGS) ./...

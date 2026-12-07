@@ -1,8 +1,8 @@
 version: "2"
 
-# make lint sets the build tags, and one of its runs leaves out g0a. They
-# are not listed here, since --build-tags adds to this list and cannot take
-# a tag away.
+# make lint sets the build tags, and one of its runs leaves out g0a and
+# dravoip_faults. They are not listed here, since --build-tags adds to this
+# list and cannot take a tag away.
 linters:
   default: none
   enable:
