@@ -56,9 +56,11 @@ type MarkerHit struct {
 // recv placed in play by cm. A marker is located where wav holds its
 // reference samples (playfile.Reference). Where it does in more than one
 // place, only the places between the markers before and after it that
-// match once are kept, and it is located if one remains. Two markers that
-// match out of play order are both dropped, until all are in order.
-func LocateMarkers(wav []int16, recv Stream, cm ContentMap, play playfile.Spec) []MarkerHit {
+// match once are kept, and it is located if one remains. A marker not
+// located so is located at the correlation peak between the exactly
+// located markers around it, if m2 accepts the peak. Two markers located
+// out of play order are both dropped, until all are in order.
+func LocateMarkers(wav []int16, recv Stream, cm ContentMap, play playfile.Spec, m2 Method2) []MarkerHit {
 	ref := playfile.Reference(playfile.Build(play))
 	var hits []MarkerHit
 	var cands [][]int64
@@ -95,6 +97,21 @@ func LocateMarkers(wav []int16, recv Stream, cm ContentMap, play playfile.Spec) 
 		if hits[i].Pos >= 0 {
 			hits[i].Method = Exact
 		}
+	}
+	var corr []MarkerHit
+	for i, h := range hits {
+		if h.Pos >= 0 {
+			continue
+		}
+		lo, hi := neighbors(hits, i)
+		x := ref[h.Content : h.Content+playfile.MarkerSamples]
+		if p, best, second, ok := Peak(wav, x, lo+1, hi-1); ok && m2.Accept(best, second) {
+			h.Pos, h.Method, h.Residual = p, Correlated, 1-best
+			corr = append(corr, h)
+		}
+	}
+	for _, h := range corr {
+		hits[slices.IndexFunc(hits, func(x MarkerHit) bool { return x.Second == h.Second })] = h
 	}
 	// Positions rise with content: drop both of each pair that does not,
 	// until none is left.

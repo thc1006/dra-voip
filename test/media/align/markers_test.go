@@ -62,7 +62,7 @@ func exact(t *testing.T, hits []align.MarkerHit, seconds ...int) {
 
 func TestMarkersClean(t *testing.T) {
 	spec, st, cm, wav := call()
-	exact(t, align.LocateMarkers(wav, st, cm, spec), 0, 1, 2, 3, 4, 5)
+	exact(t, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), 0, 1, 2, 3, 4, 5)
 }
 
 func TestMarkerNotReceived(t *testing.T) {
@@ -70,7 +70,7 @@ func TestMarkerNotReceived(t *testing.T) {
 	// Lose the packet with marker 3 and the second half of marker 5's.
 	st.Pkts = slices.Delete(st.Pkts, 150, 151)
 	st.Pkts[249].Samples = st.Pkts[249].Samples[:80]
-	exact(t, align.LocateMarkers(wav, st, cm, spec), 0, 1, 2, 4)
+	exact(t, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), 0, 1, 2, 4)
 }
 
 func TestMarkerTwoPlaces(t *testing.T) {
@@ -78,11 +78,11 @@ func TestMarkerTwoPlaces(t *testing.T) {
 	m2 := wav[lead+2*8000 : lead+2*8000+160]
 	// A copy past marker 3 is out of order; the one between 1 and 3 stays.
 	copy(wav[lead+4*8000+1000:], m2)
-	exact(t, align.LocateMarkers(wav, st, cm, spec), 0, 1, 2, 3, 4, 5)
+	exact(t, align.LocateMarkers(wav, st, cm, spec, align.Method2{}), 0, 1, 2, 3, 4, 5)
 
 	// A second copy between markers 1 and 3 leaves two in order.
 	copy(wav[lead+8000+1000:], m2)
-	hits := align.LocateMarkers(wav, st, cm, spec)
+	hits := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
 	if len(hits) != 6 {
 		t.Fatalf("%d markers, want 6", len(hits))
 	}
@@ -99,7 +99,7 @@ func TestMarkersOutOfOrder(t *testing.T) {
 	m3 := slices.Clone(at(3))
 	copy(at(3), at(2))
 	copy(at(2), m3)
-	hits := align.LocateMarkers(wav, st, cm, spec)
+	hits := align.LocateMarkers(wav, st, cm, spec, align.Method2{})
 	if len(hits) != 6 {
 		t.Fatalf("%d markers, want 6", len(hits))
 	}
@@ -122,10 +122,43 @@ func TestMarkersOutOfOrderTwice(t *testing.T) {
 		copy(wav[lead+at:], ref[m:m+160])
 	}
 	last := int64(-1)
-	for _, h := range align.LocateMarkers(wav, st, cm, spec) {
+	for _, h := range align.LocateMarkers(wav, st, cm, spec, align.Method2{}) {
 		if h.Pos >= 0 && h.Pos <= last {
 			t.Errorf("marker %d at %d, not after %d", h.Second, h.Pos, last)
 		}
 		last = max(last, h.Pos)
+	}
+}
+
+// A marker that the receiver changed is located by correlation, if the
+// thresholds accept its peak.
+func TestMarkerCorrelated(t *testing.T) {
+	spec, st, cm, wav := call()
+	x := uint32(1)
+	for k := lead + 4*8000; k < lead+4*8000+160; k++ {
+		x = x*1664525 + 1013904223
+		wav[k] = int16(0.8*float64(wav[k])) + int16(int(x>>16)%601-300)
+	}
+	m2 := align.Method2{Enabled: true, MinCorr: 0.9, MinGap: 0.3, MaxResidual: 0.05}
+	hits := align.LocateMarkers(wav, st, cm, spec, m2)
+	if len(hits) != 6 {
+		t.Fatalf("%d markers, want 6", len(hits))
+	}
+	if h := hits[4]; h.Method != align.Correlated || h.Pos != lead+4*8000 || h.Residual <= 0 || h.Residual > 0.05 {
+		t.Errorf("marker 4 = %+v, want correlated at %d", h, lead+4*8000)
+	}
+	exact(t, slices.Delete(hits, 4, 5), 0, 1, 2, 3, 5)
+
+	for name, f := range map[string]func(*align.Method2){
+		"disabled":         func(m *align.Method2) { m.Enabled = false },
+		"peak too low":     func(m *align.Method2) { m.MinCorr = 0.99999 },
+		"gap too small":    func(m *align.Method2) { m.MinGap = 0.999 },
+		"residual too big": func(m *align.Method2) { m.MaxResidual = 1e-6 },
+	} {
+		m := m2
+		f(&m)
+		if h := align.LocateMarkers(wav, st, cm, spec, m)[4]; h.Method != align.Unplaced || h.Pos != -1 {
+			t.Errorf("%s: marker 4 = %+v, want not located", name, h)
+		}
 	}
 }
