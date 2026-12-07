@@ -328,8 +328,10 @@ func fakeRunErr(t *testing.T, s g0a.Session, err error, checks []g0a.Check, duri
 		during()
 		return checks
 	}
+	// Absolute, for a test that changes the working directory.
+	fixture, _ := filepath.Abs("../../runjson/testdata/g0a-smoke.json")
 	evidence = func(g0a.EvidenceInput) (runjson.Run, error) {
-		f, err := os.Open("../../runjson/testdata/g0a-smoke.json")
+		f, err := os.Open(fixture)
 		if err != nil {
 			return runjson.Run{}, err
 		}

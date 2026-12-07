@@ -40,7 +40,8 @@ import (
 
 // EvidenceInput is what Evidence reads: the run directory Dir of call c on
 // Topology, the Session of its run and the Runtime it ran on. CaseID and
-// Variant name what the run was of, such as M01.
+// Variant name what the run was of, such as M01. Injections are its
+// injected faults; Tools, the SHA-256 of the tools it mounted, by name.
 type EvidenceInput struct {
 	Dir             string
 	CaseID, Variant string
@@ -48,6 +49,8 @@ type EvidenceInput struct {
 	Call            Call
 	Session         Session
 	Runtime         *containers.Runtime
+	Injections      []runjson.Injection
+	Tools           map[string]string
 }
 
 // Evidence returns the run.json record of a G0a smoke run, all but its
@@ -126,6 +129,13 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	if r.Build.Tools, r.Build.Kernels, err = buildHost(in); err != nil {
 		return r, err
+	}
+	r.Build.Tools.Nftclock = runjson.SHA256(in.Tools["nftclock"])
+	r.Injections = in.Injections
+	for _, inj := range in.Injections {
+		if inj.Kind != "pre-block" {
+			r.Events.FaultInjections++
+		}
 	}
 	r.Commits, err = commits()
 	return r, err

@@ -36,15 +36,21 @@ test:
 	$(GO) test -race ./...
 	$(GO) test -race -tags dravoip_faults ./internal/...
 
-# The M01 call on rootless podman, with the images of hack/build-images.sh,
-# through g0run, the way CI is to run it; the run directory is printed
-# first. It needs MemAvailable over SMOKE_MIN_AVAILABLE_GIB, 4 by default
-# or the caller's DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for
-# other work, as with SMOKE_MIN_AVAILABLE_GIB=64.
+# The M01 call and the port-block call on rootless podman, with the images
+# of hack/build-images.sh, through g0run, the way CI is to run them; each
+# run directory is printed first. The port block runs when M01 fails too,
+# and either failing fails the target. Each run needs MemAvailable over
+# SMOKE_MIN_AVAILABLE_GIB, 4 by default or the caller's
+# DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for other work, as
+# with SMOKE_MIN_AVAILABLE_GIB=64.
 SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
-smoke-g0a:
+smoke-g0a: nftclock
 	$(GO) build -o _output/bin/ ./test/media/cmd/g0run
-	_output/bin/g0run m01 -out-root _output/g0a -min-available $(SMOKE_MIN_AVAILABLE_GIB)
+	m01=0; portblock=0; \
+	_output/bin/g0run m01 -out-root _output/g0a -min-available $(SMOKE_MIN_AVAILABLE_GIB) || m01=$$?; \
+	_output/bin/g0run portblock -out-root _output/g0a -min-available $(SMOKE_MIN_AVAILABLE_GIB) || portblock=$$?; \
+	echo "g0run m01: exit $$m01; g0run portblock: exit $$portblock"; \
+	[[ $$m01 == 0 && $$portblock == 0 ]]
 
 # Once with GO_BUILD_TAGS, once without g0a and dravoip_faults for the files
 # that build only without them, and once with GOOS=darwin for those that

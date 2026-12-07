@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,13 @@ import (
 // and the directory.
 func smokeRun(t *testing.T) (runjson.Run, string) {
 	t.Helper()
+	return smokeRunIn(t, nil)
+}
+
+// smokeRunIn is smokeRun with edit, if any, applied to the directory and
+// the evidence input first.
+func smokeRunIn(t *testing.T, edit func(dir string, in *EvidenceInput)) (runjson.Run, string) {
+	t.Helper()
 	dir := evidenceRunDir(t)
 	s := withImages(t, dir, captureSession())
 	t0 := time.Unix(1764806400, 0).UTC()
@@ -44,7 +52,11 @@ func smokeRun(t *testing.T) (runjson.Run, string) {
 			runjson.CfgRead{At: at, Group: "tm", Name: "cancel_b_method", Value: "1"})
 	}
 	rt := &containers.Runtime{Name: "podman", Cmd: func(context.Context, ...string) ([]byte, []byte, error) { return []byte("5.4.2\n"), nil, nil }}
-	r, err := Evidence(EvidenceInput{Dir: dir, CaseID: "M01", Topology: topology.G0a(), Call: m01, Session: s, Runtime: rt})
+	in := EvidenceInput{Dir: dir, CaseID: "M01", Topology: topology.G0a(), Call: m01, Session: s, Runtime: rt}
+	if edit != nil {
+		edit(dir, &in)
+	}
+	r, err := Evidence(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,5 +149,46 @@ func TestEvidenceProblems(t *testing.T) {
 		if p := EvidenceProblems(c); len(p) != 1 || !strings.Contains(p[0], tc.want) {
 			t.Errorf("without %s: problems %q, want one naming %q", tc.name, p, tc.want)
 		}
+	}
+}
+
+func TestPortblockRunJSON(t *testing.T) {
+	eMin := time.Unix(1764806410, 0).UTC()
+	eMax := eMin.Add(500 * time.Microsecond)
+	sum := strings.Repeat("ab", 32)
+	r, dir := smokeRunIn(t, func(dir string, in *EvidenceInput) {
+		if err := os.MkdirAll(filepath.Join(dir, "injections"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "injections/block.readings.txt"), []byte("inject block 1 2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		in.CaseID, in.Variant, in.Tools = "M20", "port-block", map[string]string{"nftclock": sum}
+		role := hostRole()
+		in.Injections = []runjson.Injection{{ID: "block", Kind: "port-block", Observer: "nftclock", Host: runjson.Name(role),
+			Clock: "CLOCK_REALTIME@" + role, Rule: "add rule inet dravoip in drop", Observed: true, EMin: &eMin, EMax: &eMax,
+			EMinMain: &eMin, EMaxMain: &eMax, WidthMs: new(0.5), Readings: "block-readings", NFTCounter: &runjson.NFTCounter{After: 7}}}
+	})
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	got, err := runjson.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CaseID != "M20" || got.Variant != "port-block" || len(got.Injections) != 1 || got.Events.FaultInjections != 1 ||
+		string(got.Build.Tools.Nftclock) != sum {
+		t.Errorf("run.json case %s %s, injections %+v, %d fault injections, nftclock %q", got.CaseID, got.Variant,
+			got.Injections, got.Events.FaultInjections, got.Build.Tools.Nftclock)
+	}
+	if !slices.ContainsFunc(got.Files, func(f runjson.File) bool {
+		return f.ID == "block-readings" && f.Kind == "observer-readings" && f.Path == "injections/block.readings.txt"
+	}) {
+		t.Errorf("files %+v lack the readings", got.Files)
 	}
 }
