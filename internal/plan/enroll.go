@@ -108,7 +108,32 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	}
 	r := &Record{Name: o.Realm + "." + o.LocalIP, Finalizers: []string{Finalizer},
 		Realm: o.Realm, LocalIP: o.LocalIP, IPFamily: "IPv4", Owners: []Owner{owner}}
-	return c.Create(ctx, r)
+	err := c.Create(ctx, r)
+	if !errors.Is(err, ErrExists) {
+		return err
+	}
+	// The create of an earlier run may have succeeded unseen.
+	got, gerr := c.Get(ctx, r.Name)
+	if gerr != nil {
+		return errors.Join(err, gerr)
+	}
+	if len(got.Owners) == 1 && sameOwner(got.Owners[0], owner) {
+		return nil
+	}
+	return fmt.Errorf("%s %w, %s", r.Name, ErrExists, describe(got.Owners))
+}
+
+func sameOwner(a, b Owner) bool {
+	return a.MachineUUID == b.MachineUUID && a.NodeName == b.NodeName &&
+		a.Incarnation == b.Incarnation && a.Reason == b.Reason
+}
+
+func describe(owners []Owner) string {
+	if len(owners) == 0 {
+		return "with no owner"
+	}
+	o := owners[len(owners)-1]
+	return fmt.Sprintf("owned by node %s (machine %s, incarnation %d)", o.NodeName, o.MachineUUID, o.Incarnation)
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }

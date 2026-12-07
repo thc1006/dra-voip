@@ -167,3 +167,47 @@ func TestEnrollRecord(t *testing.T) {
 		t.Error("incarnation -1 accepted")
 	}
 }
+
+func TestEnrollRVChanged(t *testing.T) {
+	mine := Owner{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll", At: "2026-12-07T00:00:00Z"}
+	for _, tc := range []struct {
+		name   string
+		change func(*Owner)
+		owners int
+		ok     bool
+	}{
+		{"created by the same enroll", func(*Owner) {}, 1, true},
+		{"created for another machine", func(o *Owner) { o.MachineUUID = uuidB }, 1, false},
+		{"created for another node", func(o *Owner) { o.NodeName = "w2" }, 1, false},
+		{"created with another incarnation", func(o *Owner) { o.Incarnation = 2 }, 1, false},
+		{"created by a reenroll", func(o *Owner) { o.Reason = "reenroll" }, 1, false},
+		{"created and transferred", func(*Owner) {}, 2, false},
+		{"created with no owner", func(*Owner) {}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := mine
+			tc.change(&o)
+			owners := slices.Repeat([]Owner{o}, min(tc.owners, 1))
+			if tc.owners == 2 {
+				owners = append(owners, Owner{MachineUUID: uuidB, NodeName: "w3", Incarnation: 2, Reason: "transfer", FencingRef: "t-1"})
+			}
+			meantime := &Record{Name: "lab.10.77.0.11", Owners: owners}
+			c := newFake()
+			c.meddle = func(f *fakeClient) {
+				if f.records[meantime.Name] == nil {
+					f.put(clone(meantime))
+				}
+			}
+			err := Enroll(t.Context(), c, opts(uuidA))
+			if (err == nil) != tc.ok || c.creates != 1 || c.updates != 0 {
+				t.Fatalf("err %v, %d creates, %d updates", err, c.creates, c.updates)
+			}
+			if tc.owners > 0 && !tc.ok && !strings.Contains(err.Error(), "node "+owners[len(owners)-1].NodeName) {
+				t.Errorf("error %q does not name the owner found", err)
+			}
+			if got := c.records[meantime.Name].Owners; !reflect.DeepEqual(got, meantime.Owners) {
+				t.Errorf("record changed to %+v", got)
+			}
+		})
+	}
+}
