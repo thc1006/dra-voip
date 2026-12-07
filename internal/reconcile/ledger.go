@@ -48,6 +48,11 @@ type GrantFiles struct {
 	Endpoint, CDI []byte
 }
 
+// Change is one tightening of a block, kept until it is synced.
+type Change struct {
+	Block, ToState, ClaimUID, Reason string
+}
+
 // IntentState is how far the CAS of an intent got.
 type IntentState int
 
@@ -73,6 +78,8 @@ type Tx interface {
 	// NextWriteID takes the next writeID into the history.
 	NextWriteID() (ids.WriteID, error)
 	AddAttempt(txn ids.TxnID, w ids.WriteID) error
+	AddSync(gen uint64, c Change) error
+	DeleteSync(gen uint64) error
 	WriteIDSeen(w ids.WriteID) (bool, error)
 }
 

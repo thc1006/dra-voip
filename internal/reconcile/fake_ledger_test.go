@@ -41,6 +41,7 @@ type fakeRecord struct {
 	intents      []Intent
 	files        map[ids.TxnID]GrantFiles
 	writeIDs     []ids.WriteID
+	syncs        map[uint64]Change
 }
 
 func (l *fakeLedger) Update(f func(Tx) error) error {
@@ -50,6 +51,7 @@ func (l *fakeLedger) Update(f func(Tx) error) error {
 	tx.rec.intents = slices.Clone(l.rec.intents)
 	tx.rec.files = maps.Clone(l.rec.files)
 	tx.rec.writeIDs = slices.Clone(l.rec.writeIDs)
+	tx.rec.syncs = maps.Clone(l.rec.syncs)
 	if err := f(tx); err != nil {
 		return err
 	}
@@ -144,5 +146,18 @@ func (t *fakeTx) AddAttempt(txn ids.TxnID, w ids.WriteID) error {
 		return errors.New("no such intent")
 	}
 	t.rec.intents[i].Attempts = append(slices.Clip(t.rec.intents[i].Attempts), w)
+	return nil
+}
+
+func (t *fakeTx) AddSync(gen uint64, c Change) error {
+	if t.rec.syncs == nil {
+		t.rec.syncs = map[uint64]Change{}
+	}
+	t.rec.syncs[gen] = c
+	return nil
+}
+
+func (t *fakeTx) DeleteSync(gen uint64) error {
+	delete(t.rec.syncs, gen)
 	return nil
 }
