@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/fetch-timeouts_test.sh
+#
+# Checks that the downloads of hack/fetch-control-plane.sh and
+# hack/fetch-helm.sh are bounded: their curl gets --fail, --retry,
+# --connect-timeout and --max-time, and local servers that stall before or
+# after the TLS handshake make a download fail within seconds through the
+# connect timeout, the per-try time limit and the whole run's budget.
+# Needs python3 and openssl, and no network.
+
+set -o errexit -o nounset -o pipefail
+
+hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+pids=()
+cleanup() {
+  if ((${#pids[@]})); then kill "${pids[@]}" 2>/dev/null || true; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+fails=0 passes=0
+
+check() { # NAME COMMAND...
+  local name=$1
+  shift
+  if "$@"; then
+    passes=$((passes + 1))
+    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
+  else
+    fails=$((fails + 1))
+    echo "FAIL $name"
+  fi
+}
+
+# A fake curl that records its arguments, one per line.
+mkdir "$tmp/bin"
+cat >"$tmp/bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$CURL_ARGS"
+FAKE
+chmod +x "$tmp/bin/curl"
+
+# serve SCRIPT: runs python3 SCRIPT with the certificate and key, which
+# prints the port it listens on, and sets port.
+serve() {
+  python3 -I -c "$1" "$tmp/cert.pem" "$tmp/key.pem" >"$tmp/port" &
+  pids+=($!)
+  for _ in $(seq 50); do [[ -s $tmp/port ]] && break; sleep 0.1; done
+  port=$(<"$tmp/port")
+  rm "$tmp/port"
+}
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=127.0.0.1 \
+  -addext subjectAltName=IP:127.0.0.1 -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
+# Never accepts: the kernel completes the TCP handshake, nothing answers
+# the TLS hello, so only the connect timeout ends a try.
+serve '
+import socket, time
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(8)
+print(s.getsockname()[1], flush=True)
+time.sleep(120)
+'
+tcp_port=$port
+# Completes the TLS handshake and then never answers the request, so only
+# --max-time or the budget ends a try.
+serve '
+import socket, ssl, sys
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(sys.argv[1], sys.argv[2])
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(8)
+s.settimeout(120)
+print(s.getsockname()[1], flush=True)
+held = []
+while True:
+    try:
+        c, _ = s.accept()
+    except OSError:
+        break
+    try:
+        held.append(ctx.wrap_socket(c, server_side=True))
+    except OSError:
+        c.close()
+'
+tls_port=$port
+
+# stall SCRIPT NAME PORT SETTINGS RC ERROR: fetch from the server on PORT
+# with SETTINGS fails with RC and ERROR on stderr within 10 s.
+stall() {
+  local s=$1 name=$2 rc=0 start=$SECONDS
+  # shellcheck disable=SC2016 # expanded by the inner bash.
+  CURL_CA_BUNDLE="$tmp/cert.pem" bash -c 'source "$1" && eval "$3" && fetch "https://127.0.0.1:$2/f" "$4"' \
+    _ "$hack/$s" "$3" "$4" "$tmp/stalled" 2>"$tmp/err" || rc=$?
+  check "$s $name: rc $rc, want $5" test "$rc" -eq "$5"
+  check "$s $name: says $6" grep -qF -- "$6" "$tmp/err"
+  if [[ ${VERBOSE:-} == 1 ]]; then sed "s/^/    /" "$tmp/err"; fi
+  check "$s $name: gives up within 10 s ($((SECONDS - start)) s)" test $((SECONDS - start)) -le 10
+}
+
+for s in fetch-control-plane.sh fetch-helm.sh; do
+  # shellcheck disable=SC2016 # expanded by the inner bash.
+  PATH="$tmp/bin:$PATH" CURL_ARGS="$tmp/args" bash -c 'source "$1" && fetch https://example.invalid/f "$2"' _ "$hack/$s" "$tmp/out"
+  args=$(tr '\n' ' ' <"$tmp/args")
+  for want in "--fail " "--proto =https " "--retry 3 " "--connect-timeout 20 " "--max-time 120 " "-o $tmp/out https://example.invalid/f "; do
+    check "$s passes $want" grep -qF -- "$want" <<<"$args"
+  done
+
+  stall "$s" "stalled handshake" "$tcp_port" "connect_timeout=1 max_time=60 budget=60 retries=0" 28 "Connection timed out after"
+  stall "$s" "stalled response" "$tls_port" "connect_timeout=10 max_time=2 budget=60 retries=0" 28 "Operation timed out after"
+  stall "$s" "budget" "$tls_port" "connect_timeout=10 max_time=60 budget=2 retries=3" 124 "download budget ran out during https://127.0.0.1:$tls_port/f"
+  stall "$s" "budget used up" "$tls_port" "budget=0" 1 "download budget is used up before"
+done
+
+if ((fails)); then
+  echo "fetch-timeouts_test.sh: $fails failed, $passes passed" >&2
+  exit 1
+fi
+echo "fetch-timeouts_test.sh: $passes passed"
