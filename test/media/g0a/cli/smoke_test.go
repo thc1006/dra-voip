@@ -48,8 +48,12 @@ func TestM01Smoke(t *testing.T) {
 		timer := time.AfterFunc(time.Until(deadline)-smokeBudget, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
 		defer timer.Stop()
 	}
+	// From the repository root, as make smoke-g0a runs g0run: it reads the
+	// build records under _output/images there.
+	root := repoRoot(t)
+	t.Chdir(root)
 	var stdout, stderr strings.Builder
-	code := Run([]string{"m01", "-out-root", filepath.Join(repoRoot(t), "_output/g0a")}, &stdout, &stderr)
+	code := Run([]string{"m01", "-out-root", filepath.Join(root, "_output/g0a")}, &stdout, &stderr)
 	dir, report, _ := strings.Cut(stdout.String(), "\n")
 	t.Logf("run directory %s", dir)
 	if code != 0 {
