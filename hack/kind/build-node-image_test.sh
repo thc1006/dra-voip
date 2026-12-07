@@ -68,7 +68,8 @@ case $1 in
     printf '{"clientVersion":{"gitVersion":"v1.37.3","gitCommit":"%s"}}\n' "$FAKE_COMMIT" ;;
   image)
     case $4 in
-      '{{.Id}}') echo "id-$5" ;;
+      # docker prefixes IDs with sha256:.
+      '{{.Id}}') if [[ $rt == docker ]]; then echo "sha256:id-$5"; else echo "id-$5"; fi ;;
       '{{.Digest}}')
         [[ $rt == podman ]] || { echo "can't evaluate field Digest" >&2 && exit 1; }
         echo "sha256:digest-$5"
@@ -163,6 +164,7 @@ sum=$(sha256sum "$tmp/out/$archive") s512=$(sha512sum <<<tarball)
 check "record names the inputs and outputs" field \
   '[.archive, .archiveSHA256, .imageID, .digest, .base, .baseID, .sha512, .commit, (.seconds | type)] | join(" ")' \
   "$archive ${sum%% *} id-$image sha256:digest-$image $base id-$base ${s512%% *} $commit number"
+check "record has the archive's path" field .archivePath "$tmp/out/$archive"
 
 check "kind build has a time limit" grep -q '^timeout 1800 kind build' "$tmp/log/kind.parent"
 
@@ -205,7 +207,9 @@ check "docker build runs kind with docker itself" test "$(<"$tmp/log/kind.docker
 check "docker build runs the build container on docker" called docker "run -d --name=kind-build-1 base infinity"
 check "docker build saves with docker" called docker "save --output $(kind_tmpdir)/$archive $image"
 check "docker build uses no podman" test ! -e "$tmp/log/podman"
-check "docker build records the runtime" field '.runtime + " " + .digest' "docker "
+check "docker build records the runtime" field .runtime docker
+check "docker build records plain IDs" field '.imageID + " " + .baseID' "id-$image id-$base"
+check "docker build records no digest" field 'has("digest")' false
 check "docker build removes its temp dirs" tmpdir_empty
 FAKE_SUMS=1 CONTAINER_RUNTIME=crio run
 refused "other runtime" "CONTAINER_RUNTIME must be podman or docker"
