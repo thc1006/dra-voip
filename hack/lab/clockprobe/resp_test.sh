@@ -29,8 +29,12 @@ set -o errexit -o nounset -o pipefail
 dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 pid=
+# A resp that ignores SIGTERM must not outlive the test.
 cleanup() {
-  if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
+  if [[ -n $pid ]]; then
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -91,7 +95,7 @@ for ((try = 0; try < 5 && !ready; try++)); do
     sleep 0.1
   done
   if [[ -z $ready ]]; then
-    kill "$pid" 2>/dev/null || true
+    kill -KILL "$pid" 2>/dev/null || true
     wait "$pid" || true
     pid=
   fi
@@ -129,7 +133,16 @@ for type in 1 2; do
   fi
 done
 
+# resp gets 5 s to exit after SIGTERM, then SIGKILL.
 kill -TERM "$pid"
+for ((i = 0; i < 50; i++)); do
+  kill -0 "$pid" 2>/dev/null || break
+  sleep 0.1
+done
+if kill -0 "$pid" 2>/dev/null; then
+  kill -KILL "$pid"
+  fail "resp did not exit within 5 s of SIGTERM"
+fi
 rc=0
 wait "$pid" || rc=$?
 pid=
