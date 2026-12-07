@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -38,14 +39,36 @@ func testBuild() lab.BuildRecord {
 	return r
 }
 
+// hostFiles is the / of a healthy lab host.
+func hostFiles() fstest.MapFS {
+	f := fstest.MapFS{}
+	for name, v := range map[string]string{
+		"proc/sys/kernel/tainted": "0", "proc/sys/kernel/osrelease": testRelease,
+		"proc/sys/kernel/random/boot_id": "host-boot", "proc/sys/net/ipv4/ip_forward": "1",
+		"proc/meminfo": "MemTotal: 49000000 kB\nMemAvailable: 40000000 kB\n",
+		"sys/devices/system/clocksource/clocksource0/current_clocksource": "tsc",
+	} {
+		f[name] = &fstest.MapFile{Data: []byte(v + "\n")}
+	}
+	return f
+}
+
+// useHost makes f the lab host's / for the test.
+func useHost(t *testing.T, f fstest.MapFS) {
+	old := hostRoot
+	hostRoot = f
+	t.Cleanup(func() { hostRoot = old })
+}
+
 // labFake runs a G0b run's commands: on the lab host, where is "", or
 // over ssh on the VM it names. answer may take a command; the healthy lab
 // answers the rest.
 type labFake struct {
-	t      *testing.T
-	mu     sync.Mutex
-	calls  []string
-	answer func(where string, argv []string) (out string, err error, ok bool)
+	t       *testing.T
+	mu      sync.Mutex
+	calls   []string
+	counter uint64
+	answer  func(where string, argv []string) (out string, err error, ok bool)
 }
 
 func newLabFake(t *testing.T) *labFake { return &labFake{t: t} }
@@ -75,7 +98,38 @@ func (f *labFake) exec(_ context.Context, argv []string, _ []byte) ([]byte, []by
 
 func (f *labFake) healthy(where string, argv []string) (string, error) {
 	cmd := strings.Join(argv, " ")
+	switch {
+	case where == "ua-1" && strings.HasPrefix(cmd, "sudo -n python3 -I -c "):
+		f.mu.Lock()
+		f.counter++
+		f.mu.Unlock()
+		return "60\n", nil
+	case where != "":
+	case cmd == "lsmod":
+		return "Module Size Used by\noverlay 1 0\n", nil
+	case strings.HasPrefix(cmd, "ip -d -j link show "):
+		return fmt.Sprintf(`[{"ifname":%q,"linkinfo":{"info_kind":"bridge","info_data":{"nf_call_iptables":0,"nf_call_ip6tables":0,"nf_call_arptables":0}}}]`, argv[len(argv)-1]), nil
+	case cmd == "sudo -n -- nft -j list ruleset":
+		return `{"nftables":[]}`, nil
+	case cmd == "sudo -n -- nft list tables":
+		return "table inet host_firewall\ntable bridge dravoip_lab\ntable ip libvirt_network\ntable ip6 libvirt_network\n", nil
+	case cmd == "sudo -n -- nft -j list table bridge dravoip_lab":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return counterJSON(f.counter), nil
+	case cmd == "env LC_ALL=C virsh -c qemu:///system version":
+		return "Compiled against library: libvirt 11.3.0\nUsing library: libvirt 11.3.0\nUsing API: QEMU 11.3.0\nRunning hypervisor: QEMU 10.0.13\n", nil
+	}
 	return "", fmt.Errorf("the fake lab has no answer to %s on %q", cmd, where)
+}
+
+// counterJSON is nft -j list table bridge dravoip_lab with the probe
+// counter at n.
+func counterJSON(n uint64) string {
+	return fmt.Sprintf(`{"nftables":[
+{"chain":{"family":"bridge","table":"dravoip_lab","name":"pre","type":"filter","hook":"prerouting"}},
+{"chain":{"family":"bridge","table":"dravoip_lab","name":"post","type":"filter","hook":"postrouting"}},
+{"rule":{"family":"bridge","table":"dravoip_lab","chain":"pre","comment":"dravoip:probe","expr":[{"counter":{"packets":%d,"bytes":0}}]}}]}`, n)
 }
 
 // testDeps runs on f with a healthy build and a clock that moves only

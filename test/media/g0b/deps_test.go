@@ -50,7 +50,7 @@ func TestDepsCommands(t *testing.T) {
 		t.Error("ran on a VM the lab does not have")
 	}
 	f.answer = nil
-	if _, err := d.host(ctx, "lsmod"); err == nil || !strings.Contains(err.Error(), "lsmod") {
+	if _, err := d.host(ctx, "uptime"); err == nil || !strings.Contains(err.Error(), "uptime") {
 		t.Errorf("a failed command: %v", err)
 	}
 }

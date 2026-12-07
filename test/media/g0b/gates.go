@@ -17,9 +17,14 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
+	"fmt"
+	"io/fs"
+	"net/netip"
 	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -29,6 +34,22 @@ var GateNames = []string{
 	"bridge-netfilter", "lab-table", "lab-table-counter", "libvirt-tables", "libvirt-rules", "mgmt-route",
 	"ip-forward", "kernel-taint", "kernel-release", "libvirt-version", "host-memory",
 	"boot-files", "clocksource", lab.ConvergenceGate, "epsilon-rel", "probe-coverage", "image-id",
+}
+
+// category is the reason category of gate.
+func category(gate string) string {
+	switch gate {
+	case lab.ConvergenceGate, "epsilon-rel":
+		return "declared-limit"
+	case "monitor-ready", "probe-coverage":
+		return "observation-requirement"
+	}
+	return "precondition"
+}
+
+// reason is why gate keeps a run from starting, as <category>/<gate>: why.
+func reason(gate, format string, a ...any) string {
+	return category(gate) + "/" + gate + ": " + fmt.Sprintf(format, a...)
 }
 
 // gateOf is the gate a reason names.
@@ -57,4 +78,124 @@ func Outcomes(ran, reasons []string) []lab.GateOutcome {
 		out = append(out, o)
 	}
 	return out
+}
+
+// HostFacts are the lab host readings a run's gates take.
+type HostFacts struct {
+	Kernel                                lab.KernelState
+	Bridge                                bridgenf.State
+	Clocksource, Libvirt, QEMU            string
+	IPv4Forward                           int
+	MemAvailableKiB                       int64
+	ProbeCounterBefore, ProbeCounterAfter uint64
+	LibvirtRulesSHA256                    string
+	Routes                                []RouteCheck
+}
+
+// RouteCheck is the route to one lab VM's management address.
+type RouteCheck struct {
+	Addr      netip.Addr
+	OK        bool
+	RawSHA256 string
+}
+
+// probeFrame sends one broadcast frame of EtherType 0x88b5 from media0
+// with its own source address and prints the bytes sent; the lab table
+// counts it.
+const probeFrame = `import socket
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind(("media0", 0))
+print(s.send(b"\xff" * 6 + s.getsockname()[4] + b"\x88\xb5" + bytes(46)))`
+
+// hostGates reads the lab host and returns its facts, the gates it took
+// and why they keep the run from starting. A read that fails is a reason
+// of its gate, never a pass.
+func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
+	take := func(gate string, err error, detail string) {
+		ran = append(ran, gate)
+		if err != nil {
+			why = append(why, reason(gate, "%v", err))
+		} else if detail != "" {
+			why = append(why, reason(gate, "%s", detail))
+		}
+	}
+	var err error
+	h.Bridge, err = readBridge(ctx, d)
+	_, bad := h.Bridge.LabOK([]string{lab.MgmtBridge, lab.MediaBridge})
+	take("bridge-netfilter", err, strings.Join(bad, "; "))
+	tables, terr := d.sudo(ctx, "nft", "list", "tables")
+	has := func(t string) bool { return slices.Contains(strings.Split(string(tables), "\n"), t) }
+	labTable := terr == nil && has("table bridge dravoip_lab")
+	take("lab-table", terr, when(!labTable, "table bridge dravoip_lab is missing"))
+	if labTable {
+		h.ProbeCounterBefore, h.ProbeCounterAfter, err = probeCounter(ctx, d)
+		take("lab-table-counter", err, when(h.ProbeCounterAfter != h.ProbeCounterBefore+1,
+			"the probe counter went from %d to %d, want one more", h.ProbeCounterBefore, h.ProbeCounterAfter))
+	}
+	take("libvirt-tables", terr, when(!has("table ip libvirt_network"), "table ip libvirt_network is missing"))
+	return h, ran, why
+}
+
+// when is the detail of a reason if c holds, otherwise none.
+func when(c bool, format string, a ...any) string {
+	if c {
+		return fmt.Sprintf(format, a...)
+	}
+	return ""
+}
+
+// readBridge reads the bridge netfilter state of the lab host.
+func readBridge(ctx context.Context, d Deps) (bridgenf.State, error) {
+	var s bridgenf.State
+	lsmod, err := d.host(ctx, "lsmod")
+	if err != nil {
+		return s, err
+	}
+	s.BrNetfilterLoaded, s.NFConntrackBridgeLoaded = bridgenf.ParseLsmod(string(lsmod))
+	if s.Global, err = bridgenf.ReadGlobal(func(name string) ([]byte, error) {
+		return fs.ReadFile(hostRoot, "proc/sys/net/bridge/"+name)
+	}); err != nil {
+		return s, err
+	}
+	s.Bridges = map[string]bridgenf.Flags{}
+	for _, br := range []string{lab.MgmtBridge, lab.MediaBridge} {
+		out, err := d.host(ctx, "ip", "-d", "-j", "link", "show", br)
+		if err != nil {
+			return s, err
+		}
+		name, f, err := bridgenf.ParseLink(out)
+		if err != nil {
+			return s, err
+		}
+		s.Bridges[name] = f
+	}
+	ruleset, err := d.sudo(ctx, "nft", "-j", "list", "ruleset")
+	if err == nil {
+		s.BridgeCtRules, err = bridgenf.BridgeCtRules(ruleset)
+	}
+	return s, err
+}
+
+// probeCounter reads the lab table's probe counter before and after ua-1
+// sends one probe frame.
+func probeCounter(ctx context.Context, d Deps) (before, after uint64, err error) {
+	read := func() (uint64, error) {
+		out, err := d.sudo(ctx, "nft", "-j", "list", "table", "bridge", "dravoip_lab")
+		if err != nil {
+			return 0, err
+		}
+		return lab.ProbeCounter(out)
+	}
+	if before, err = read(); err != nil {
+		return 0, 0, err
+	}
+	sent, err := d.vm(ctx, "ua-1", "sudo", "-n", "python3", "-I", "-c", probeFrame)
+	if err == nil && strings.TrimSpace(string(sent)) != "60" {
+		err = fmt.Errorf("ua-1 sent %q bytes of the probe frame, want 60", sent)
+	}
+	if err != nil {
+		return before, 0, err
+	}
+	after, err = read()
+	return before, after, err
 }

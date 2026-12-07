@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"strings"
 	"time"
 
@@ -42,6 +44,9 @@ type Deps struct {
 	Mono     func() time.Duration
 	Sleep    func(context.Context, time.Duration) error
 }
+
+// hostRoot is the lab host's /; tests replace it.
+var hostRoot fs.FS = os.DirFS("/")
 
 // env is d as labctl's Env, for the reads a run shares with the build
 // checks.

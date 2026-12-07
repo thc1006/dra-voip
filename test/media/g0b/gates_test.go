@@ -17,10 +17,76 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
+
+func TestHostGatesPass(t *testing.T) {
+	useHost(t, hostFiles())
+	f := newLabFake(t)
+	h, ran, why := hostGates(context.Background(), testDeps(t, f))
+	if len(why) > 0 {
+		t.Fatalf("a healthy host: %q", why)
+	}
+	want := []string{"bridge-netfilter", "lab-table", "lab-table-counter", "libvirt-tables"}
+	if !slices.Equal(ran, want) {
+		t.Errorf("ran %q, want %q", ran, want)
+	}
+	if h.ProbeCounterAfter != h.ProbeCounterBefore+1 || len(h.Bridge.Bridges) != 2 {
+		t.Errorf("facts %+v", h)
+	}
+}
+
+func TestHostGatesDrift(t *testing.T) {
+	for _, tc := range []struct {
+		want   string
+		files  map[string]string
+		answer func(where string, argv []string) (string, error, bool)
+	}{
+		{want: "precondition/bridge-netfilter: bridge-nf-call-iptables is 1",
+			files: map[string]string{"proc/sys/net/bridge/bridge-nf-call-iptables": "1",
+				"proc/sys/net/bridge/bridge-nf-call-ip6tables": "0", "proc/sys/net/bridge/bridge-nf-call-arptables": "0"},
+			answer: answerTo("lsmod", "Module Size Used by\nbr_netfilter 1 0\n")},
+		{want: "precondition/lab-table: table bridge dravoip_lab is missing",
+			answer: answerTo("sudo -n -- nft list tables", "table ip libvirt_network\ntable ip6 libvirt_network\n")},
+		{want: "precondition/lab-table-counter: the probe counter went from 0 to 0",
+			answer: answerTo("sudo -n python3 -I -c", "60\n")},
+		{want: "precondition/libvirt-tables: table ip libvirt_network is missing",
+			answer: answerTo("sudo -n -- nft list tables", "table bridge dravoip_lab\ntable ip6 libvirt_network\n")},
+		{want: "precondition/libvirt-tables: table ip libvirt_network is missing",
+			answer: answerTo("sudo -n -- nft list tables", "table bridge dravoip_lab\n")},
+		{want: "precondition/lab-table-counter: ", answer: func(where string, argv []string) (string, error, bool) {
+			return "", errors.New("ssh: lost"), where == "ua-1"
+		}},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			files := hostFiles()
+			for k, v := range tc.files {
+				files[k] = &fstest.MapFile{Data: []byte(v + "\n")}
+			}
+			useHost(t, files)
+			f := newLabFake(t)
+			f.answer = tc.answer
+			_, _, why := hostGates(context.Background(), testDeps(t, f))
+			if len(why) != 1 || !strings.HasPrefix(why[0], tc.want) {
+				t.Errorf("reasons %q, want one starting %q", why, tc.want)
+			}
+		})
+	}
+}
+
+// answerTo answers out to each command that contains cmd.
+func answerTo(cmd, out string) func(string, []string) (string, error, bool) {
+	return func(_ string, argv []string) (string, error, bool) {
+		return out, nil, strings.Contains(strings.Join(argv, " "), cmd)
+	}
+}
 
 func TestOutcomes(t *testing.T) {
 	out := Outcomes([]string{"lab-build", "needs-revert"}, []string{"precondition/needs-revert: run x", "precondition/needs-revert: y"})
