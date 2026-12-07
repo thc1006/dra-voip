@@ -139,6 +139,13 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      # verify-hack tests the fetch scripts with python3, openssl and
+      # timeout(1). Fails early when one is missing.
+      - name: Check the tools the fetch scripts use
+        run: |
+          for t in python3 openssl timeout; do
+            command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
+          done
       - run: make verify
 
   # A separate job so it runs in parallel with verify; no path condition either.
@@ -281,6 +288,33 @@ jobs:
           # The two forms the tests run.
           unshare --user --pid --fork --mount-proc --kill-child true
           unshare --user --map-root-user --net true
+      # The allowed path of the caller check: PID 1 of a private PID namespace
+      # under unshare --user --pid, in the host network namespace. It must run
+      # on this runner and pass, so a name that matches no test fails too.
+      - name: Check an allowed caller
+        run: |
+          rc=0
+          out=$(go test -race -count=1 -v -run '^TestCheckCallerAllowsPrivatePIDNamespace$' ./internal/proc/ 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          ((rc == 0)) && grep -q '^--- PASS: TestCheckCallerAllowsPrivatePIDNamespace ' <<<"$out"
+      # The fetch scripts bound each download with timeout(1), and their test
+      # in make verify also needs python3 and openssl; the same check as in the
+      # verify job, so a missing tool fails here first with its name.
+      - name: Check the tools the fetch scripts use
+        run: |
+          for t in python3 openssl timeout; do
+            command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
+          done
+      # make test runs test/admission against kube-apiserver and etcd, and the
+      # chart tests with the pinned Helm releases; with CI=true they fail
+      # without them. A stalled download fails its step instead of the job
+      # running into its timeout.
+      - name: Fetch kube-apiserver and etcd
+        timeout-minutes: 5
+        run: hack/fetch-control-plane.sh
+      - name: Fetch Helm
+        timeout-minutes: 5
+        run: hack/fetch-helm.sh
       - run: make test
 
   workflow-lint:
