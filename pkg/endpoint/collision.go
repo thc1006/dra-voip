@@ -26,8 +26,8 @@ import (
 type Rule string
 
 const (
-	// RulePublicTuple: media of blocks on two nodes share a realm, an
-	// advertisedIP and a UDP port.
+	// RulePublicTuple: media of two blocks share a realm, an advertisedIP and
+	// a UDP port, on one node or two.
 	RulePublicTuple Rule = "publicTuple"
 	// RuleBindTuple: two sockets on one node share a transport and a port,
 	// on the same address or a wildcard.
@@ -143,7 +143,7 @@ func Collisions(existing []Placed, host []HostListener, cand Placed) []Collision
 		if p.Block.GateIngress == cand.Block.GateIngress {
 			add(RuleGateReuse, "gateIngress", p.Name+" gateIngress")
 		}
-		public := p.Node != cand.Node && p.Block.Realm == cand.Block.Realm && p.Block.AdvertisedIP == cand.Block.AdvertisedIP
+		public := p.Block.Realm == cand.Block.Realm && p.Block.AdvertisedIP == cand.Block.AdvertisedIP
 		for _, s := range own {
 			for _, t := range spans(p.Block) {
 				var rule Rule
