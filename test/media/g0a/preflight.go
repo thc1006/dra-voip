@@ -98,10 +98,10 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		var b strings.Builder
 		b.WriteString("leftovers of an earlier run; check them, then remove them with:")
 		for _, n := range cs {
-			fmt.Fprintf(&b, "\n  %s rm -f %s", rt.Name, n)
+			fmt.Fprintf(&b, "\n  %s", rt.CommandLine("rm", "-f", n))
 		}
 		for _, n := range ns {
-			fmt.Fprintf(&b, "\n  %s network rm %s", rt.Name, n)
+			fmt.Fprintf(&b, "\n  %s", rt.CommandLine("network", "rm", n))
 		}
 		for _, o := range orphans {
 			fmt.Fprintf(&b, "\n  %s  # conmon pid %d of %s, which podman no longer lists", o.cleanup(), o.pid, o.name)
@@ -121,7 +121,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	for _, img := range []struct{ ref, fix string }{
 		{RTPengineImage, "hack/build-images.sh rtpengine"},
 		{PjsuaImage, "hack/build-images.sh pjsua"},
-		{kamailiocfg.Image, rt.Name + " pull " + kamailiocfg.Image},
+		{kamailiocfg.Image, rt.CommandLine("pull", kamailiocfg.Image)},
 	} {
 		ok, err := rt.ImageExists(ctx, img.ref)
 		if err != nil {

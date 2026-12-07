@@ -61,3 +61,9 @@ func (r *Runtime) Global() []string {
 func (r *Runtime) Argv(args ...string) []string {
 	return slices.Concat([]string{r.Name}, r.Global(), args)
 }
+
+// CommandLine returns the command a person runs for podman args in r's
+// instance.
+func (r *Runtime) CommandLine(args ...string) string {
+	return strings.Join(r.Argv(args...), " ")
+}
