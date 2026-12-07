@@ -87,6 +87,15 @@ func TestCheckDDirPrior(t *testing.T) {
 	checkCase(t, "derivation", "derivation.dDirPriorMs 20, want dDirPriorMs 100", func(p *Params) { p.Batches[1].Derivation.DDirPriorMs = 20 })
 }
 
+func TestCheckProvenance(t *testing.T) {
+	checkCase(t, "class", "(g0a-podman): provenance: q is sample-tolerance, want acceptance-limit", func(p *Params) { p.Batches[0].Provenance[5].Class = "sample-tolerance" })
+	checkCase(t, "missing", "(g0b): provenance: kernel has 0 entries", func(p *Params) { p.Batches[1].Provenance = p.Batches[1].Provenance[:len(p.Batches[1].Provenance)-1] })
+	checkCase(t, "g0b key in g0a", "(g0a-podman): provenance: kernel needs none", func(p *Params) {
+		p.Batches[0].Provenance = append(p.Batches[0].Provenance, Provenance{Key: "kernel", Class: "precondition"})
+	})
+	checkCase(t, "twice", "provenance: counts.n has 2 entries", func(p *Params) { p.Provenance = append(p.Provenance, p.Provenance[0]) })
+}
+
 func TestCheckGridConstants(t *testing.T) {
 	checkCase(t, "cell", "grid hann 50 ms cells", func(p *Params) { p.Grid.CellMs = 50 })
 	checkCase(t, "subwindow", "and 20 ms subwindows", func(p *Params) { p.Grid.SubMs = 20 })

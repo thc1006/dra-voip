@@ -61,6 +61,7 @@ func (p Params) Check() []string {
 	if c := p.Coverage; c.CMin <= 0 || c.CMin > 1 || c.PreInjectionSpanCells != int(math.Ceil(float64(p.Counts.N)/c.CMin)) {
 		add("coverage.preInjectionSpanCells %d is not counts.n %d over cMin %g, rounded up", c.PreInjectionSpanCells, p.Counts.N, c.CMin)
 	}
+	out = append(out, checkProvenance(p.Provenance, topProvenance)...)
 	for i, b := range p.Batches {
 		for _, s := range b.check(p.Limits) {
 			add("batches[%d] (%s): %s", i, b.Name, s)
@@ -96,6 +97,11 @@ func (b Batch) check(l Limits) []string {
 	if b.Derivation.DDirPriorMs != b.DDirPriorMs {
 		add("derivation.dDirPriorMs %g, want dDirPriorMs %g", b.Derivation.DDirPriorMs, b.DDirPriorMs)
 	}
+	keys := batchProvenance
+	if b.Name == "g0b" {
+		keys = g0bProvenance
+	}
+	out = append(out, checkProvenance(b.Provenance, keys)...)
 	slices.Sort(out)
 	return out
 }
