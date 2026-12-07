@@ -165,3 +165,24 @@ func TestCheckUAPoll(t *testing.T) {
 		t.Errorf("no wavpoll.txt: failed %v, want only last poll with ErrNotExist", f)
 	}
 }
+
+func TestCheckPolls(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "wavpoll.txt", "100 200 -1\n5100 5200 44\n10100 10200 3884\n")
+	if c := CheckPolls(dir); c.Name != "wav polls" || c.Err != nil || c.Detail != "3 polls" {
+		t.Errorf("CheckPolls = %+v", c)
+	}
+	// Cut short, as a killed wavpoll may leave it.
+	writeFile(t, dir, "wavpoll.txt", "100 200 -1\n5100 52")
+	if c := CheckPolls(dir); c.Err == nil || !strings.Contains(c.Err.Error(), "line 2") {
+		t.Errorf("CheckPolls on a cut file = %+v", c)
+	}
+	writeFile(t, dir, "wavpoll.txt", "100 200 -1\n")
+	writeFile(t, dir, "wavpoll-status", "1\n")
+	if c := CheckPolls(dir); c.Err == nil || !strings.Contains(c.Err.Error(), "wavpoll exited with 1") {
+		t.Errorf("CheckPolls with wavpoll-status = %+v", c)
+	}
+	if c := CheckPolls(t.TempDir()); c.Err == nil {
+		t.Error("CheckPolls passed without wavpoll.txt")
+	}
+}

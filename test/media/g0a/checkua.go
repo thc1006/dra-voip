@@ -100,6 +100,30 @@ func checkPoll(dir string) Check {
 	return c
 }
 
+// CheckPolls checks the WAV size polls the pjsua wrapper left in a UA's
+// out directory: wavpoll exited 0 and its last line is whole. The
+// recording anchors need every poll.
+func CheckPolls(dir string) Check {
+	c := Check{Name: "wav polls"}
+	if b, err := os.ReadFile(filepath.Join(dir, "wavpoll-status")); err == nil {
+		c.Err = fmt.Errorf("wavpoll exited with %s", strings.TrimSpace(string(b)))
+		return c
+	}
+	f, err := os.Open(filepath.Join(dir, "wavpoll.txt"))
+	if err != nil {
+		c.Err = err
+		return c
+	}
+	defer func() { _ = f.Close() }()
+	reads, err := anchors.ParsePoll(f)
+	if err != nil {
+		c.Err = fmt.Errorf("wavpoll.txt: %w", err)
+		return c
+	}
+	c.Detail = fmt.Sprintf("%d polls", len(reads))
+	return c
+}
+
 func checkRecording(path string) Check {
 	c := Check{Name: "recording"}
 	info, s, err := wav.Read(path)
