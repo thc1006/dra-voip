@@ -1,0 +1,110 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package reconcile compares the node's records with their
+// EndpointOwnership objects and decides what to do about the difference.
+package reconcile
+
+import "github.com/thc1006/dra-voip/internal/ids"
+
+// RelaxKind is the kind of a relaxation.
+type RelaxKind int
+
+const (
+	Grant RelaxKind = iota + 1
+	AuthorizeStart
+	AddBlock
+	CoolingToAvailable
+	Init6 // first initialization, row 6
+	Init7 // initialization after a transfer, row 7
+)
+
+// Intent is a relaxation intent that has not committed.
+type Intent struct {
+	TxnID     ids.TxnID
+	Kind      RelaxKind
+	Init      bool
+	Attempts  []ids.WriteID
+	Abandoned bool
+}
+
+// Owner is the part of a spec.owners entry the table reads.
+type Owner struct {
+	MachineUUID string
+	Incarnation int64
+}
+
+// Scan is what the socket scan found on a record's ports. An incomplete
+// scan is unknown, not empty.
+type Scan int
+
+const (
+	ScanUnknown Scan = iota
+	ScanEmpty
+	ScanFound
+)
+
+// Local is the node's side of one record. HasRecord is false also when
+// the only thing stored is an unfinished initialization intent.
+// MachineUUID is this machine's, set with or without a record.
+type Local struct {
+	HasRecord, ArchiveMarker bool
+	Scan                     Scan
+	MachineUUID              string
+	Incarnation              int64
+	LocalGen, AckedGen       uint64
+	OpenIntents              []Intent
+	Abandoned                map[ids.TxnID]bool
+	NonceSeen                func(ids.Nonce) bool
+	WriteIDSeen              func(ids.WriteID) bool
+}
+
+// External is the EndpointOwnership as read. A zero ID was never written.
+type External struct {
+	Exists, RetiredIP bool
+	Owners            []Owner
+	Generation        uint64
+	WriterIncarnation int64
+	TxnID             ids.TxnID
+	WriteID           ids.WriteID
+	BootNonce         ids.Nonce
+	UnackedConflicts  int
+}
+
+// Decision is the row of the table that applies; 0 is none.
+type Decision struct {
+	Row      int
+	Under4   []int
+	KeepInit bool
+}
+
+// Evaluate returns the first row of the reconcile table that matches.
+func Evaluate(l Local, e External) Decision {
+	// The CRD requires an owner; without one there is no O to compare.
+	if !e.Exists || e.RetiredIP || len(e.Owners) == 0 {
+		return Decision{Row: 1}
+	}
+	o := e.Owners[len(e.Owners)-1]
+	switch {
+	case l.HasRecord && o.Incarnation < l.Incarnation:
+		return Decision{Row: 2}
+	case o.MachineUUID != l.MachineUUID:
+		return Decision{Row: 3}
+	case e.UnackedConflicts > 0:
+		return Decision{Row: 4}
+	}
+	return Decision{}
+}
