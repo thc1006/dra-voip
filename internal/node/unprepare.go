@@ -74,12 +74,16 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	if err := files.RemoveFile(n.CDI, files.CDIFileName(uid)); err != nil {
 		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 	}
-	block, err := n.held(ctx, uid)
+	block, relay, err := n.relayAlive(ctx, uid)
 	if err != nil {
 		return err
 	}
-	if err := files.RemoveConfigDir(n.Claims, uid); err != nil {
-		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	// A relay that was authorized and has not ended keeps its socket and
+	// may still report; its config directory goes once it ends.
+	if !relay {
+		if err := files.RemoveConfigDir(n.Claims, uid); err != nil {
+			return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+		}
 	}
 	if block == "" {
 		return nil
@@ -123,20 +127,29 @@ func (n *Node) revoke(ctx context.Context, uid string) error {
 	return nil
 }
 
-// held returns the block uid holds, if any.
-func (n *Node) held(ctx context.Context, uid string) (block string, err error) {
+// relayAlive returns the block uid holds, if any, and whether a relay
+// authorized for uid has not ended, which outlives the hold.
+func (n *Node) relayAlive(ctx context.Context, uid string) (block string, alive bool, err error) {
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, ok, err := tx.tx.Claim(state.Granted, uid)
 		if err != nil || !ok {
 			return err
 		}
 		b, _, err := tx.tx.Block(n.Record, g.Block)
-		if err == nil && b.ClaimUID == uid {
+		if err != nil {
+			return err
+		}
+		if b.ClaimUID == uid {
 			block = g.Block
 		}
+		if b.Epoch == (ids.EpochID{}) {
+			return nil
+		}
+		e, ok, err := tx.tx.Epoch(n.Record, b.Epoch)
+		alive = ok && e.ClaimUID == uid && e.End == ""
 		return err
 	})
-	return block, err
+	return block, alive, err
 }
 
 // release clears uid's hold on block and removes its stored files once

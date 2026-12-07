@@ -29,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -88,6 +90,41 @@ func TestUnprepareReleasesPrepared(t *testing.T) {
 	// kubelet may call again.
 	if err := tn.unprepare(t, testUID); err != nil {
 		t.Errorf("second Unprepare: %v", err)
+	}
+}
+
+// An authorized relay that has not ended keeps its config directory and
+// socket; its block moves on when the relay ends (design L301).
+func TestUnprepareKeepsConfigWhileRelayAlive(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	epoch := ids.EpochID{3}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e := state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: testUID}
+		if err := tx.AddEpoch(testRecord, epoch, e); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.Epoch = "Starting", epoch
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(tn.Claims, testUID, files.EndpointName)); err != nil {
+			t.Errorf("config directory: %v", err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(testUID))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("CDI spec: %v", err)
+	}
+	if b := tn.block(t); b.State != "Starting" || b.ClaimUID != "" {
+		t.Errorf("block %s held by %q, want Starting with no holder", b.State, b.ClaimUID)
 	}
 }
 
