@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -362,4 +363,86 @@ func nodesReady(l lab.Lab, js []byte, since time.Time) error {
 		return fmt.Errorf("node %s not Ready since %s", strings.Join(why, ", "), since.Format(time.RFC3339))
 	}
 	return nil
+}
+
+// shutdownLimit is how long a VM may take to shut off.
+const shutdownLimit = 300 * time.Second
+
+func (p *SnapshotProgress) save(e Env) error {
+	p.Updated = e.Now().UTC()
+	return writeProgress(e.StateDir, p)
+}
+
+// shutdown shuts VM i of p down unless it is off, saving its serial logs
+// to serial/<sub>/ first, and waits for it, then records it shut off.
+func shutdown(ctx context.Context, e Env, p *SnapshotProgress, i int, sub string) error {
+	vm, d := p.VMs[i].VM, lab.DomainName(p.VMs[i].VM)
+	state := func() (string, error) {
+		out, err := e.virsh(ctx, "domstate", d)
+		return strings.TrimSpace(string(out)), err
+	}
+	s, err := state()
+	if err == nil && s != "shut off" {
+		err = saveSerial(ctx, e, p.BuildID, vm, sub)
+		if err == nil {
+			_, err = e.virsh(ctx, "shutdown", d)
+		}
+		deadline := e.Now().Add(shutdownLimit)
+		for err == nil && s != "shut off" {
+			if !e.Now().Before(deadline) {
+				return fmt.Errorf("%s did not shut off within %v; it is not forced off", d, shutdownLimit)
+			}
+			if err = e.Sleep(ctx, 2*time.Second); err == nil {
+				s, err = state()
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if p.VMs[i].Step == VMPending {
+		p.VMs[i].Step = VMShutOff
+		return p.save(e)
+	}
+	return nil
+}
+
+// saveSerial copies vm's serial logs, the rotated ones too, to
+// serial/<sub>/ in the build's evidence: the next boot overwrites them.
+func saveSerial(ctx context.Context, e Env, buildID, vm, sub string) error {
+	out, err := e.sudo(ctx, "ls", "-1A", "--", lab.ImageDir)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(e.EvidenceDir, "lab-build", buildID, "serial", sub)
+	for l := range strings.Lines(string(out)) {
+		p := lab.ImageDir + "/" + strings.TrimSuffix(l, "\n")
+		if class, rec := imageFile(e.Lab, p); class != "serial-log" || rec != lab.SerialPath(vm) {
+			continue
+		}
+		text, err := e.sudo(ctx, "cat", "--", p)
+		if err == nil {
+			err = os.MkdirAll(dir, 0o700)
+		}
+		if err == nil {
+			err = keepNew(filepath.Join(dir, vm+".log"+strings.TrimPrefix(p, lab.SerialPath(vm))), text)
+		}
+		if err != nil {
+			return fmt.Errorf("saving the serial log of %s: %w", vm, err)
+		}
+	}
+	return nil
+}
+
+// keepNew writes data to path, or to path.again-<n> with the first free
+// n: a taken-up revert keeps the logs of its earlier boots.
+func keepNew(path string, data []byte) error {
+	p := path
+	for n := 1; ; n++ {
+		err := createFile(p, data)
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		p = fmt.Sprintf("%s.again-%d", path, n)
+	}
 }

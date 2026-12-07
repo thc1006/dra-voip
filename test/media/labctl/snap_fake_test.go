@@ -63,6 +63,9 @@ func (h *snapHost) exec(ctx context.Context, argv []string, stdin []byte) ([]byt
 	defer h.mu.Unlock()
 	h.calls = append(h.calls, slices.Clone(argv))
 	key := strings.Join(argv, " ")
+	if b := h.before[key]; b != nil {
+		b()
+	}
 	if err := h.fail[key]; err != nil {
 		return nil, []byte(err.Error()), err
 	}

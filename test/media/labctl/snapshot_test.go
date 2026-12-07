@@ -289,3 +289,90 @@ func TestStartAllTimeouts(t *testing.T) {
 		}
 	}
 }
+
+// runningLab is a built lab of testBuild, all VMs running, with build
+// testBuild pending.
+func runningLab(t *testing.T) (*snapHost, Env) {
+	h := newSnapHost(t)
+	h.bootable()
+	h.labFiles()
+	h.files[lab.SerialPath("cp")+".0"] = fakeFile{mode: 0o600}
+	e := snapEnv(t, h)
+	fakeClock(&e)
+	return h, e
+}
+
+// virshCalls returns the domain of each virsh verb call of h.
+func (h *snapHost) virshCalls(verb string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, c := range h.calls {
+		switch {
+		case len(c) > 7 && c[5] == verb && c[6] == "--domain":
+			out = append(out, c[7])
+		case len(c) > 6 && c[5] == verb:
+			out = append(out, c[6])
+		}
+	}
+	return out
+}
+
+func progress(t *testing.T, e Env, op string) *SnapshotProgress {
+	p, err := readProgress(e.StateDir, testBuild, op)
+	if err != nil || p == nil {
+		t.Fatalf("%s progress %v, %v", op, p, err)
+	}
+	return p
+}
+
+func TestShutdown(t *testing.T) {
+	h, e := runningLab(t)
+	h.domains["dravoip-lab-worker-b"].state = "shut off"
+	p := &SnapshotProgress{Schema: 1, BuildID: testBuild, Name: lab.SnapshotName, Op: OpCreate, Generation: testGen, State: ProgressInProgress}
+	for _, vm := range shutdownOrder(e.Lab) {
+		p.VMs = append(p.VMs, VMStep{vm, VMPending})
+	}
+	h.stuck["dravoip-lab-worker-a"] = true
+	for i := range 3 {
+		if err := shutdown(t.Context(), e, p, i, "before-snapshot"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := e.Now()
+	err := shutdown(t.Context(), e, p, 3, "before-snapshot")
+	if err == nil || !strings.Contains(err.Error(), "dravoip-lab-worker-a") || e.Now().Sub(now) < 300*time.Second {
+		t.Errorf("stuck VM: err %v after %v", err, e.Now().Sub(now))
+	}
+	if got, want := h.virshCalls("shutdown"), []string{"dravoip-lab-ua-2", "dravoip-lab-ua-1", "dravoip-lab-worker-a"}; !slices.Equal(got, want) {
+		t.Errorf("shut down %q, want %q", got, want)
+	}
+	if slices.ContainsFunc(h.changing(), func(k string) bool { return strings.Contains(k, " destroy ") }) {
+		t.Error("forced a VM off")
+	}
+	if got := progress(t, e, OpCreate).VMs; got[2].Step != VMShutOff || got[3].Step != VMPending {
+		t.Errorf("steps %+v", got)
+	}
+	for vm, want := range map[string]bool{"ua-2.log": true, "ua-1.log": true, "worker-b.log": false} {
+		if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial/before-snapshot", vm)); (err == nil) != want {
+			t.Errorf("serial log %s saved: %v", vm, err)
+		}
+	}
+}
+
+func TestSaveSerialKeepsEarlierLogs(t *testing.T) {
+	h, e := runningLab(t)
+	cat := sudoKey("cat", "--", lab.SerialPath("cp"))
+	for _, text := range []string{"first boot\n", "second boot\n"} {
+		h.out[cat] = text
+		if err := saveSerial(t.Context(), e, testBuild, "cp", "before-revert/x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial", "before-revert", "x")
+	for name, want := range map[string]string{"cp.log": "first boot\n", "cp.log.again-1": "second boot\n"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v; want %q", name, b, err, want)
+		}
+	}
+}
