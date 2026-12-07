@@ -39,15 +39,20 @@ type fakeAPI struct {
 	// controller is the source of the witnesses it writes; "" writes none.
 	controller string
 	readTime   time.Time
+	counts     []v1alpha1.WitnessCount
+	// unattributed is the dialogs the witnesses cannot attribute.
+	unattributed int64
 	// replace is how many witness requests a restore replaces unanswered.
 	replace int
+	// replaceAnswered replaces each witness request after its answer.
+	replaceAnswered bool
 	// onUpdate sees each status write first; an error fails it.
 	onUpdate func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error
 	requests int // witness requests written
 }
 
 func newFakeAPI(eo *v1alpha1.EndpointOwnership) *fakeAPI {
-	return &fakeAPI{history: []*v1alpha1.EndpointOwnership{eo.DeepCopy()}, controller: "none"}
+	return &fakeAPI{history: []*v1alpha1.EndpointOwnership{eo.DeepCopy()}, controller: SourceNone}
 }
 
 func (a *fakeAPI) latest() *v1alpha1.EndpointOwnership { return a.history[len(a.history)-1] }
@@ -87,8 +92,16 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 		st.WitnessRequest.Nonce = "0123456789abcdef0123456789abcdef"
 		a.put(st)
 	case a.controller != "":
-		st.Witness = v1alpha1.Witness{Nonce: req, Source: a.controller, ReadTime: a.readTime.Format(time.RFC3339Nano)}
+		st.Witness = v1alpha1.Witness{Nonce: req, Source: a.controller, ReadTime: a.readTime.Format(time.RFC3339Nano),
+			Counts: a.counts, Unattributed: a.unattributed}
+		if a.controller == SourceKamailio {
+			st.Witness.KamailioToken = "kt"
+		}
 		a.put(st)
+		if a.replaceAnswered {
+			st.WitnessRequest.Nonce = "0123456789abcdef0123456789abcdef"
+			a.put(st)
+		}
 	}
 	return out, nil
 }

@@ -28,6 +28,12 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
+// Witness sources, the values of --witness-source.
+const (
+	SourceKamailio = "kamailio"
+	SourceNone     = "none"
+)
+
 var errReplaced = errors.New("witness request replaced")
 
 // witness writes a witness request with nonce n and waits for the answer,
@@ -58,7 +64,8 @@ func (r *Reconciler) witness(ctx context.Context, kind RelaxKind, n ids.Nonce) (
 	return v1alpha1.Witness{}, fmt.Errorf("%w: witness request replaced twice", ErrRetry)
 }
 
-// await watches the record from rv until it carries a witness for n.
+// await watches the record from rv until it carries a witness for n of
+// this node's source.
 func (r *Reconciler) await(ctx context.Context, n ids.Nonce, rv string) (v1alpha1.Witness, error) {
 	ch, err := r.External.Watch(ctx, r.Name, rv)
 	if err != nil {
@@ -78,9 +85,15 @@ func (r *Reconciler) await(ctx context.Context, n ids.Nonce, rv string) (v1alpha
 		if eo.Status.WitnessRequest.Nonce != n.String() {
 			return v1alpha1.Witness{}, errReplaced
 		}
-		if w := eo.Status.Witness; w.Nonce == n.String() {
-			return w, nil
+		// A witness of another source is no witness.
+		w := eo.Status.Witness
+		if w.Nonce != n.String() || w.Source != r.WitnessSource {
+			continue
 		}
+		if len(w.Counts) > 0 || w.Unattributed > 0 {
+			return w, fmt.Errorf("%w: the witness shows dialogs", ErrRetry)
+		}
+		return w, nil
 	}
 }
 

@@ -28,12 +28,13 @@ import (
 
 // Config is what a Reconciler works on: one record and this boot.
 type Config struct {
-	Name        string // of the EndpointOwnership
-	MachineUUID string
-	Incarnation int64
-	BootNonce   ids.Nonce
-	External    ExternalStore
-	Ledger      Ledger
+	Name          string // of the EndpointOwnership
+	MachineUUID   string
+	Incarnation   int64
+	BootNonce     ids.Nonce
+	WitnessSource string
+	External      ExternalStore
+	Ledger        Ledger
 }
 
 // Reconciler runs the relaxations of one record.
