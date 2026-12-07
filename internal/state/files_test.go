@@ -82,7 +82,7 @@ func TestGrantFiles(t *testing.T) {
 		if err := tx.WriteGrantIntent(testRecord, ids.TxnID{0x9b}, grantIntent(), testFiles); err == nil {
 			t.Error("a second grant intent wrote over stored files")
 		}
-		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI)
+		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI, testFiles)
 	})
 	localUpdate(t, db, func(tx *LocalTx) error {
 		b, _, err := tx.Block(testRecord, testName())
@@ -111,7 +111,9 @@ func TestGrantFilesMismatch(t *testing.T) {
 	mustUpdate(t, db, func(tx *bolt.Tx) error {
 		return bucketAt(tx, path).Put(key, Seal(path, key, Header{KindFile, 1, Raw}, other))
 	})
-	err := Update(db, func(tx *LocalTx) error { return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI) })
+	err := Update(db, func(tx *LocalTx) error {
+		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI, testFiles)
+	})
 	if verdict(err) != Corrupt {
 		t.Errorf("commit over changed bytes: %v, want corrupt", err)
 	}
@@ -193,5 +195,26 @@ func TestDeleteGrantFiles(t *testing.T) {
 		}); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}
+	}
+}
+
+// The files read back from disk must be the stored ones too.
+func TestCommitGrantFilesChecksReadBack(t *testing.T) {
+	db := filesDB(t)
+	readBack := GrantFiles{Endpoint: testFiles.Endpoint, CDI: []byte("{}\n")}
+	err := Update(db, func(tx *LocalTx) error {
+		return tx.CommitGrantFiles(testRecord, grantTxn, testName(), testCDI, readBack)
+	})
+	if err == nil {
+		t.Fatal("committed a grant whose CDI spec read back differently")
+	}
+	if err := db.View(func(tx *bolt.Tx) error {
+		b, _, err := (&LocalTx{tx}).Block(testRecord, testName())
+		if b.CDISHA256 != "" {
+			t.Errorf("the refused commit wrote %+v", b)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
