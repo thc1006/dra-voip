@@ -79,9 +79,12 @@ func verdict(cs []Collision) string {
 
 // TestCollisionsAgreed adds a block to the lab and checks subject.
 func TestCollisionsAgreed(t *testing.T) {
-	a, a31 := "10.77.0.11", "10.77.0.31"
+	a, a31, b32 := "10.77.0.11", "10.77.0.31", "10.77.0.32"
 	add := func(b Block) *Placed { return &Placed{Node: "worker-a", Name: "new", Block: b} }
+	addB := func(b Block) *Placed { return &Placed{Node: "worker-b", Name: "new", Block: b} }
 	adjacent := add(labBlock(a, a, 20512, 20515, 25003, 26003, 23))
+	otherRealm := labBlock(b32, a, 20000, 20003, 25003, 26003, 22)
+	otherRealm.Realm = "other"
 	baseline := labBlock(a, a, 20000, 20255, 25103, 26103, 15)
 	baseline.Authority = AuthorityBaseline
 	golden := readTable(t, "vectors.golden", 4)
@@ -91,6 +94,9 @@ func TestCollisionsAgreed(t *testing.T) {
 		want          Rule
 	}{
 		{"lab", "all", nil, ""},
+		{"other-node-media-overlap", "new", addB(labBlock(b32, a, 20510, 20513, 25003, 26003, 21)), RulePublicTuple},
+		{"other-node-media-adjacent", "new", addB(labBlock(b32, a, 20512, 20515, 25003, 26003, 21)), ""},
+		{"other-realm-media-overlap", "new", addB(otherRealm), ""},
 		{"same-ip-media-overlap", "new", add(labBlock(a, a, 20510, 20513, 25003, 26003, 23)), RuleBindTuple},
 		{"same-ip-media-adjacent", "new", adjacent, ""},
 		{"same-ip-media-adjacent", "lab-a-1", adjacent, ""},
@@ -184,5 +190,15 @@ func TestMediaBindsLocalIP(t *testing.T) {
 	want := []Collision{{Rule: RuleBindTuple, Subject: "new", Field: "media", Other: "lab-a-1 media"}}
 	if got := Collisions(blocks, host, cand); !slices.Equal(got, want) {
 		t.Errorf("%v, want %v", got, want)
+	}
+}
+
+// TestBackendNotPublic: the relay backend, TCP on 127.0.0.1, is never part
+// of a public tuple, even on a port in another node's media range.
+func TestBackendNotPublic(t *testing.T) {
+	blocks, host := baseLab(t)
+	cand := Placed{Node: "worker-b", Name: "new", Block: labBlock("10.77.0.32", "10.77.0.11", 22000, 22003, 25003, 20001, 35)}
+	if got := Collisions(blocks, host, cand); len(got) > 0 {
+		t.Errorf("%v, want none", got)
 	}
 }
