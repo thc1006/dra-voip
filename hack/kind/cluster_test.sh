@@ -203,6 +203,16 @@ FAKE_FAIL=ready run create "$name" "$tmp/out"
 check "nodes not Ready fail create" test "$rc" -ne 0
 check "nodes not Ready delete the cluster" calls kind "^delete cluster --name $name " 1
 check "nodes not Ready write no record" test ! -e "$tmp/out/cluster.json"
+# Relative paths to the script and the record work from another directory.
+fresh
+rm -rf "$tmp/log" "$tmp/out"
+mkdir "$tmp/log" "$tmp/out"
+rc=0
+(cd "$tmp" && KIND_NODE_IMAGE_RECORD=node-image.json PATH=$tmp/bin:$PATH \
+  "$(realpath --relative-to="$tmp" "$hack")/cluster.sh" create "$name" out) >/dev/null 2>"$tmp/err" || rc=$?
+err=$(<"$tmp/err")
+check "create by relative paths succeeds" test "$rc" -eq 0
+check "create by relative paths records the record's full path" json .nodeImage.record "$KIND_NODE_IMAGE_RECORD"
 fresh
 FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
 check "create records the NodePort range flag" json \
