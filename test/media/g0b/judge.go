@@ -59,6 +59,10 @@ type Session struct {
 // diagnostics only.
 var judgedSources = []string{"steal-time", "domain-events", "boot-id-change", "kernel-clock-message", "clock-step"}
 
+// executionPart is the part of the verdict a failed step of a run would
+// have judged; any other step is smoke's.
+var executionPart = map[string]string{"gates": "precondition", "probes": "clock", "readings": "clock", "post-run": "post-run"}
+
 var slug = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Judge gives the one verdict of a run: stdout, smoke.txt, gates.json,
@@ -76,7 +80,13 @@ func Judge(s Session, smoke []g0a.Check, cleanupErr, evidenceErr error) lab.Fina
 		}
 	}
 	add("precondition", pre...)
-	add("smoke", s.Execution...)
+	for _, e := range s.Execution {
+		part, ok := executionPart[gateOf(e)]
+		if !ok {
+			part = "smoke"
+		}
+		add(part, e)
+	}
 	if s.Measured && len(smoke) == 0 && len(s.Execution) == 0 {
 		add("smoke", "execution/smoke: no smoke checks ran")
 	}

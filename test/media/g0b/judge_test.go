@@ -80,6 +80,15 @@ func TestJudge(t *testing.T) {
 		{"smoke", "execution/push-inputs: ", func(s *Session, _ *[]g0a.Check, _, _ *error) {
 			s.Execution = []string{"execution/push-inputs: scp failed"}
 		}},
+		{"precondition", "execution/gates: ip rule", func(s *Session, _ *[]g0a.Check, _, _ *error) {
+			s.Execution = []string{"execution/gates: ip rule failed"}
+		}},
+		{"post-run", "execution/post-run: ", func(s *Session, _ *[]g0a.Check, _, _ *error) {
+			s.Execution = []string{"execution/post-run: no lab/before"}
+		}},
+		{"clock", "execution/probes: ", func(s *Session, _ *[]g0a.Check, _, _ *error) {
+			s.Execution = []string{"execution/probes: no final line"}
+		}},
 		{"precondition", "precondition/lab-table: ", func(s *Session, _ *[]g0a.Check, _, _ *error) {
 			s.Gates.NotStarted = []string{"precondition/lab-table: table bridge dravoip_lab is missing"}
 		}},
