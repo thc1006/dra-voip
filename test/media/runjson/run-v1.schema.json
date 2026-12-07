@@ -299,6 +299,7 @@
       "type": "object", "additionalProperties": false, "required": ["debian", "debianSecurity"],
       "properties": {"debian": {"$ref": "#/$defs/SnapshotTime"}, "debianSecurity": {"$ref": "#/$defs/SnapshotTime"}}
     },
+    "LinkType": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "libpcap's name of a link type, as tcpdump prints it, such as EN10MB."},
     "PinnedRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$", "description": "An image reference pinned by digest: a name, an optional tag in lower case, @sha256: and the digest."},
     "SnapshotTime": {"type": "string", "pattern": "^[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z$"},
     "Upstream": {
@@ -336,7 +337,7 @@
         "host": {"$ref": "#/$defs/Name"},
         "netns": {"type": "string"},
         "interface": {"type": "string"},
-        "linkType": {"type": "string"},
+        "linkType": {"$ref": "#/$defs/LinkType"},
         "tcpdump": {"type": "string"},
         "libpcap": {"type": "string"},
         "filter": {"type": "string", "description": "Empty in G0."},

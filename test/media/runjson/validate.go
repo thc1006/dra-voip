@@ -122,6 +122,7 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[Variant]():        regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`),
 	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
 	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^` + compactTime + `$`),
+	reflect.TypeFor[LinkType]():       regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`),
 	reflect.TypeFor[PinnedRef]():      regexp.MustCompile(`^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
 		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: [!-~][ -~]*$`),
@@ -1101,7 +1102,7 @@ func (c *checker) captures(r *Run) {
 			c.add(join(p, "filterSHA256"), "is not the SHA-256 of filter")
 		}
 		for _, f := range []struct{ name, v string }{
-			{"netns", cp.Netns}, {"interface", cp.Interface}, {"linkType", cp.LinkType}, {"tcpdump", cp.Tcpdump}, {"libpcap", cp.Libpcap},
+			{"netns", cp.Netns}, {"interface", cp.Interface}, {"tcpdump", cp.Tcpdump}, {"libpcap", cp.Libpcap},
 		} {
 			if f.v == "" {
 				c.add(join(p, f.name), "is required")

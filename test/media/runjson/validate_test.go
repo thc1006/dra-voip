@@ -1687,3 +1687,12 @@ func TestG0aFileKinds(t *testing.T) {
 		mustValid(t, r)
 	}
 }
+
+// tcpdump prints "link-type EN10MB (Ethernet)"; gopacket calls it Ethernet.
+func TestLinkType(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"gopacket's name", func(r *Run) { r.Captures[0].LinkType = "Ethernet" }, "captures[0].linkType", "match"},
+		{"any", func(r *Run) { r.Captures[0].LinkType = "LINUX_SLL2" }, "", ""},
+		{"empty", func(r *Run) { r.Captures[0].LinkType = "" }, "captures[0].linkType", "required"},
+	})
+}

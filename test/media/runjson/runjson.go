@@ -411,7 +411,7 @@ type Capture struct {
 	Host               Name            `json:"host"`
 	Netns              string          `json:"netns"`
 	Interface          string          `json:"interface"`
-	LinkType           string          `json:"linkType"`
+	LinkType           LinkType        `json:"linkType"`
 	Tcpdump            string          `json:"tcpdump"`
 	Libpcap            string          `json:"libpcap"`
 	Filter             string          `json:"filter"`
@@ -433,6 +433,12 @@ type Capture struct {
 	TxDropped          *TxDropped      `json:"txDropped,omitempty"`
 	FilterValidation   ID              `json:"filterValidation,omitempty"`
 }
+
+// LinkType is libpcap's name of a link type, as tcpdump prints it, such
+// as EN10MB or LINUX_SLL2. capture.Stats.LinkType is gopacket's name,
+// such as Ethernet for EN10MB, so a writer takes the name from tcpdump's
+// stderr instead.
+type LinkType string
 
 // StopSignal is how a capture was stopped.
 type StopSignal string
