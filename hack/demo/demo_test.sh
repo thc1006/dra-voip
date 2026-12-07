@@ -59,7 +59,10 @@ echo "{\"image\": \"localhost/dra-voip/$1:t\"}" >"${0%/hack/*}/_output/images/$1
 }
 
 mkdir -p "$tmp/bin"
-fake "$tmp/bin" podman '[[ $1 != inspect ]] || echo 10.89.1.3'
+fake "$tmp/bin" podman 'case "$1 $2" in
+  "network inspect") echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]" ;;
+  inspect*) echo 10.89.1.3 ;;
+esac'
 fake "$tmp/bin" go 'echo "manifests of $*"'
 fake "$tmp/bin" sleep ''
 # The second lsmod finds nf_conntrack under FAKE_FAIL=modules.
@@ -116,7 +119,7 @@ check "demo manages the namespace its Pod Security exempts" logged helm "--set m
 check "demo applies the manifests" logged kubectl "apply -f $tmp/out/manifests.yaml"
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
-  "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -relay 10.89.1.3"
+  "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"
 check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --wait=false"
 check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
 check "demo keeps the relay's log" test -e "$tmp/out/relay.log"

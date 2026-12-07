@@ -135,6 +135,8 @@ mapfile -t digests <"$out/digests.txt"
 step "the demo's manifests"
 need hack/demo/manifests/main.go "N6"
 ip=$(podman inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$worker")
+# kind's network has an IPv6 subnet too.
+subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | select(contains(":") | not))')
 uuid=$("${kubectl[@]}" get node "$worker" -o jsonpath='{.status.nodeInfo.systemUUID}')
 (cd "$root" && go run ./hack/demo/manifests -node "$worker" -ip "$ip" -machine-uuid "$uuid" \
   -relay-image "${digests[2]}" -rtpengine-image "${digests[3]}") >"$out/manifests.yaml"
@@ -163,7 +165,7 @@ fi
 wait_for 60 RelayEpoch epoch
 
 step "the call"
-(cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -relay "$ip")
+(cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip")
 
 step "the relay's end"
 "${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay.log"
