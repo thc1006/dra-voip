@@ -243,8 +243,11 @@ func TestHelpAndSize(t *testing.T) {
 }
 
 func TestNoNetwork(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", ".").Output()
-	if err != nil {
+	// -buildvcs=false: go list fails where git cannot read the tree's .git.
+	out, err := exec.Command("go", "list", "-buildvcs=false", "-deps", ".").Output()
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+		t.Fatalf("%v: %s", err, ee.Stderr)
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	if deps := strings.Fields(string(out)); len(deps) < 10 || slices.Contains(deps, "net/http") {

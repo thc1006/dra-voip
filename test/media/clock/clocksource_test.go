@@ -43,6 +43,10 @@ func TestClocksource(t *testing.T) {
 
 func TestLocalClocksource(t *testing.T) {
 	got, err := clock.Clocksource(os.DirFS("/"))
+	// A container may not show the clocksource. Tests never skip in CI, which sets CI to "true".
+	if errors.Is(err, fs.ErrNotExist) && os.Getenv("CI") != "true" {
+		t.Skipf("no clocksource in this environment: %v", err)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
