@@ -73,7 +73,7 @@ spec:
         - name: state
           hostPath:
             path: /var/lib/dra-voip
-            type: DirectoryOrCreate
+            type: Directory
         - name: run
           hostPath:
             path: /run/dra-voip

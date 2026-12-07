@@ -88,14 +88,16 @@ func TestDaemonSet(t *testing.T) {
 	if got := slices.Sorted(maps.Keys(mounts)); !slices.Equal(got, want) || len(p.Volumes) != len(want) {
 		t.Errorf("mounts %v of %d volumes, want %v", got, len(p.Volumes), want)
 	}
-	// Only the kubelet's registration directory must exist already.
+	// The kubelet's registration directory and the state directory must
+	// exist already: the install creates /var/lib/dra-voip with mode 0700,
+	// and a kubelet-created one would be 0755.
 	for mount, host := range mounts {
 		typ := corev1.HostPathDirectoryOrCreate
-		if mount == "/var/lib/kubelet/plugins_registry" {
+		if mount == "/var/lib/kubelet/plugins_registry" || mount == "/var/lib/dra-voip" {
 			typ = corev1.HostPathDirectory
 		}
-		if host.Path != mount || strings.HasPrefix(host.Path, "/sys") || host.Type == nil || *host.Type != typ {
-			t.Errorf("%s mounts host path %q of type %v, want the same path of type %s", mount, host.Path, host.Type, typ)
+		if got := cmp.Or(host.Type, new(corev1.HostPathType)); host.Path != mount || strings.HasPrefix(host.Path, "/sys") || *got != typ {
+			t.Errorf("%s mounts host path %q of type %q, want the same path of type %q", mount, host.Path, *got, typ)
 		}
 	}
 }
