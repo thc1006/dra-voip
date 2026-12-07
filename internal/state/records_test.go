@@ -18,6 +18,7 @@ package state
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -62,15 +63,6 @@ func TestRecordAndBlock(t *testing.T) {
 	db := testDB(t)
 	mustUpdate(t, db, func(tx *bolt.Tx) error { return putCounts(tx, Counts{}) })
 	localUpdate(t, db, putRecord)
-	blk, err := endpoint.ParseBlock(endpoint.RawBlock{
-		Realm: "lab", LocalIP: "10.77.0.11", AdvertisedIP: "192.0.2.11", MediaFirst: 40000, MediaLast: 40099,
-		GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: "10.77.0.11", Port: 5070},
-		RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 2223},
-		KamailioSetID: 1, Authority: "dra",
-	})
-	if err != nil || testName() != endpoint.DeviceName(blk) {
-		t.Fatalf("testDef is not the canonical bytes of its block: %v", err)
-	}
 	localUpdate(t, db, func(tx *LocalTx) error {
 		g, err := tx.Gen(testRecord)
 		if g.Counts.Blocks != 1 || g.LocalGen != 3 {
@@ -91,6 +83,43 @@ func TestRecordAndBlock(t *testing.T) {
 	})
 	if err := db.View(verifyCounts); err != nil {
 		t.Error(err)
+	}
+}
+
+// The nine lines values.golden holds for the test block's def rebuild the
+// canonical bytes of the block, which parse back to the same block.
+func TestBlockDefRoundTrip(t *testing.T) {
+	want, err := endpoint.ParseBlock(endpoint.RawBlock{
+		Realm: "lab", LocalIP: "10.77.0.11", AdvertisedIP: "192.0.2.11", MediaFirst: 40000, MediaLast: 40099,
+		GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: "10.77.0.11", Port: 5070},
+		RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 2223},
+		KamailioSetID: 1, Authority: "dra",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden, err := os.ReadFile(goldenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for l := range strings.Lines(string(golden)) {
+		if strings.HasPrefix(l, "block\t") {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("%s has %d block lines, want 1", goldenFile, len(lines))
+	}
+	var b BlockRecord
+	if err := decodeJSON([]byte(strings.Split(lines[0], "\t")[4]), &b); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.def(); !bytes.Equal(got, endpoint.CanonicalBytes(want)) {
+		t.Errorf("stored def rebuilds %q, want %q", got, endpoint.CanonicalBytes(want))
+	}
+	if got, err := endpoint.ParseCanonical(b.def()); err != nil || got != want {
+		t.Errorf("ParseCanonical = %+v, %v; want %+v", got, err, want)
 	}
 }
 
