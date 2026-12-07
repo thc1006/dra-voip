@@ -17,6 +17,7 @@ limitations under the License.
 package endpoint
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -57,6 +58,97 @@ type Block struct {
 	RelayBackend  Listener
 	KamailioSetID uint32
 	Authority     Authority
+}
+
+// RawListener is a Listener as written in an inventory or ownership record.
+type RawListener struct {
+	Transport, BindIP string
+	Port              int64
+}
+
+// RawBlock is a Block as written in an inventory or ownership record.
+type RawBlock struct {
+	Realm, LocalIP, AdvertisedIP string
+	MediaFirst, MediaLast        int64
+	GateIngress, RelayBackend    RawListener
+	KamailioSetID                int64
+	Authority                    string
+}
+
+var loopback = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+
+// ParseBlock validates r. Its error is the first *FieldError in field order
+// or, without one, the first *UndecidedError: whatever the open questions
+// decide, a block that breaks a settled rule stays invalid.
+func ParseBlock(r RawBlock) (Block, error) {
+	var field, undecided error
+	check := func(err error) {
+		if _, ok := errors.AsType[*UndecidedError](err); ok {
+			undecided = cmp.Or(undecided, err)
+		} else {
+			field = cmp.Or(field, err)
+		}
+	}
+	var err error
+	b := Block{Realm: r.Realm}
+	check(parseRealm(r.Realm))
+	b.LocalIP, err = parseIP("localIP", r.LocalIP)
+	check(err)
+	b.AdvertisedIP, err = parseIP("advertisedIP", r.AdvertisedIP)
+	check(err)
+	b.MediaFirst, b.MediaLast, err = parseMedia(r.MediaFirst, r.MediaLast)
+	check(err)
+	// The gate binds localIP; if that is invalid, the error is already there.
+	b.GateIngress, err = parseListener("gateIngress", r.GateIngress, "UDP", r.LocalIP, b.LocalIP)
+	check(err)
+	b.RelayBackend, err = parseListener("relayBackend", r.RelayBackend, "TCP", "127.0.0.1", loopback)
+	check(err)
+	b.KamailioSetID, err = parseSetID(r.KamailioSetID)
+	check(err)
+	b.Authority, err = parseAuthority(r.Authority)
+	check(err)
+	if err := cmp.Or(field, undecided); err != nil {
+		return Block{}, err
+	}
+	return b, nil
+}
+
+// parseMedia requires an even first and an odd last port in 1 to 65535,
+// spanning a multiple of 4 ports.
+func parseMedia(first, last int64) (uint16, uint16, error) {
+	for _, f := range []struct {
+		name string
+		port int64
+	}{{"mediaFirst", first}, {"mediaLast", last}} {
+		if f.port < 1 || f.port > math.MaxUint16 {
+			return 0, 0, &FieldError{Field: f.name, Reason: fmt.Sprintf("%d is outside 1 to 65535", f.port)}
+		}
+	}
+	switch {
+	case first%2 != 0:
+		return 0, 0, &FieldError{Field: "mediaFirst", Reason: fmt.Sprintf("%d is odd", first)}
+	case last%2 != 1:
+		return 0, 0, &FieldError{Field: "mediaLast", Reason: fmt.Sprintf("%d is even", last)}
+	case last <= first:
+		return 0, 0, &FieldError{Field: "mediaLast", Reason: fmt.Sprintf("%d is not above mediaFirst %d", last, first)}
+	case (last-first+1)%4 != 0:
+		return 0, 0, &FieldError{Field: "mediaLast", Reason: fmt.Sprintf("%d ports, not a multiple of 4", last-first+1)}
+	}
+	return uint16(first), uint16(last), nil
+}
+
+// parseListener requires the transport and bind address of the listener's
+// role. Ports outside 1 to 65535 are undecided/D-18.
+func parseListener(field string, l RawListener, transport, bindIP string, bind netip.Addr) (Listener, error) {
+	switch {
+	case l.Transport != transport:
+		return Listener{}, &FieldError{Field: field + ".transport", Reason: fmt.Sprintf("%q, want %s", l.Transport, transport)}
+	case l.BindIP != bindIP:
+		return Listener{}, &FieldError{Field: field + ".bindIP", Reason: fmt.Sprintf("%q, want %s", l.BindIP, bindIP)}
+	case l.Port < 1 || l.Port > math.MaxUint16:
+		return Listener{}, &UndecidedError{ID: "D-18", Field: field + ".port"}
+	}
+	return Listener{Transport: transport, BindIP: bind, Port: uint16(l.Port)}, nil
 }
 
 // FieldError reports a field that breaks a rule of the block schema.
