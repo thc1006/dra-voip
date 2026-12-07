@@ -38,8 +38,10 @@ type fakeOps struct {
 	fail  map[string]error
 	why   map[string][]string
 	ctx   func() // called in the call, as a cancel
-	t0    time.Time
-	n     int
+	// teardownErr is the error of the context teardown got.
+	teardownErr error
+	t0          time.Time
+	n           int
 }
 
 func (o *fakeOps) step(name string) error { o.steps = append(o.steps, name); return o.fail[name] }
@@ -111,7 +113,8 @@ func (o *fakeOps) pull(_ context.Context, rc RunContext, c g0a.Call) error {
 func (o *fakeOps) postRun(context.Context, RunContext, GateResult) (After, error) {
 	return After{Changed: o.why["postRun"]}, o.step("postRun")
 }
-func (o *fakeOps) teardown(context.Context, RunContext) (error, error) {
+func (o *fakeOps) teardown(ctx context.Context, _ RunContext) (error, error) {
+	o.teardownErr = ctx.Err()
 	return o.step("teardown"), o.fail["kamailio-log"]
 }
 func (o *fakeOps) clearNeedsRevert(string) error { return o.step("clearNeedsRevert") }
@@ -138,7 +141,11 @@ type fakeProbes struct{ o *fakeOps }
 
 func (p fakeProbes) PreRun(context.Context) ([]PreRunResult, error) {
 	_ = p.o.step("probePreRun")
-	return []PreRunResult{{VM: "ua-1", From: HostNS(9e9), To: HostNS(10e9)}, {VM: "ua-2", From: HostNS(9e9), To: HostNS(10e9)}}, nil
+	r := []PreRunResult{{VM: "ua-1", From: HostNS(9e9), To: HostNS(10e9)}, {VM: "ua-2", From: HostNS(9e9), To: HostNS(10e9)}}
+	if why := p.o.why["probePreRun"]; len(why) > 0 {
+		r[1].Reason = why[0]
+	}
+	return r, nil
 }
 
 func (p fakeProbes) Stop(_ context.Context, rs []Reading) (map[string]TailCoverage, error) {
@@ -160,7 +167,12 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 	o.t, o.t0 = t, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	d := testDeps(t, newLabFake(t))
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"), Sets: Sets{Boot: d.Lab.Names(), Steal: d.Lab.StealHosts(), Clock: []string{"ua-1", "ua-2"}}}
-	s, err := runM01(context.Background(), o, d, rc, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if o.ctx != nil {
+		o.ctx = cancel
+	}
+	s, err := runM01(ctx, o, d, rc, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +224,7 @@ func TestRunM01NotStarted(t *testing.T) {
 		{"count", &fakeOps{fail: map[string]error{"bumpRunCount": errors.New("disk")}}, "stopMonitors", "smoke"},
 		{"push", &fakeOps{fail: map[string]error{"push": errors.New("scp")}}, "analyze", "smoke"},
 		{"images", &fakeOps{why: map[string][]string{"checkImages": {"relay-1 runs another image"}}}, "analyze", "precondition"},
+		{"epsilon", &fakeOps{why: map[string][]string{"probePreRun": {"declared-limit/epsilon-rel: ua-2: 69600.000 ms before the run, over 20 ms"}}}, "stopMonitors", "clock"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, g := runFake(t, tc.o)
@@ -227,6 +240,9 @@ func TestRunM01NotStarted(t *testing.T) {
 			if workload := slices.ContainsFunc(tc.o.steps, func(x string) bool { return x == "startWorkload" || x == "call" }); workload && tc.name != "images" {
 				t.Errorf("the workload started: %q", tc.o.steps)
 			}
+			if slices.Contains(tc.o.steps, "call") || tc.name == "epsilon" && slices.Contains(tc.o.steps, "markNeedsRevert") {
+				t.Errorf("the run went on past a gate: %q", tc.o.steps)
+			}
 			if counted != slices.Contains([]string{"count", "push", "images"}, tc.name) || slices.Contains(tc.o.steps, "postRun") != (tc.name == "push" || tc.name == "images") {
 				t.Errorf("run counted %v", counted)
 			}
@@ -238,8 +254,12 @@ func TestRunM01NotStarted(t *testing.T) {
 }
 
 func TestRunM01TeardownOnCancel(t *testing.T) {
-	o := &fakeOps{fail: map[string]error{"call": context.Canceled, "teardown": errors.New("relay-1 still there")}}
+	// The call cancels the run's context, as a signal would.
+	o := &fakeOps{fail: map[string]error{"call": context.Canceled, "teardown": errors.New("relay-1 still there")}, ctx: func() {}}
 	s, _ := runFake(t, o)
+	if o.teardownErr != nil {
+		t.Errorf("teardown got a done context: %v", o.teardownErr)
+	}
 	for _, st := range []string{"teardown", "stopMonitors", "stopProbes", "stopCaptures"} {
 		if !slices.Contains(o.steps, st) {
 			t.Errorf("no %s after a canceled call: %q", st, o.steps)
