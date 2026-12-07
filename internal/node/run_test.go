@@ -51,9 +51,10 @@ func (a *fakeAPI) List(context.Context) ([]v1alpha1.EndpointOwnership, error) {
 // server for the kubelet plugin and its /readyz address.
 type testRun struct {
 	*testNode
-	kube   *fake.Clientset
-	readyz string
-	done   chan error
+	kube      *fake.Clientset
+	readyz    string
+	pluginDir string
+	done      chan error
 }
 
 // startRun starts Run; the record is served once tn.api has a name.
@@ -74,8 +75,9 @@ func startRun(t *testing.T, tn *testNode) *testRun {
 	r := &testRun{testNode: tn, readyz: "http://" + l.Addr().String() + "/readyz", done: make(chan error, 1),
 		kube: fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
 	ctx, cancel := context.WithCancel(t.Context())
+	r.pluginDir = short()
 	cfg := Config{StateDir: t.TempDir(), Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
-		Store: &tn.api, Kube: r.kube, PluginDir: short(), RegistrarDir: short(), Readyz: l}
+		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: short(), Readyz: l}
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
 	t.Cleanup(func() {
 		cancel()
