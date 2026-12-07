@@ -111,8 +111,10 @@ func (o *fakeOps) pull(_ context.Context, rc RunContext, c g0a.Call) error {
 func (o *fakeOps) postRun(context.Context, RunContext, GateResult) (After, error) {
 	return After{Changed: o.why["postRun"]}, o.step("postRun")
 }
-func (o *fakeOps) teardown(context.Context, RunContext) error { return o.step("teardown") }
-func (o *fakeOps) clearNeedsRevert(string) error              { return o.step("clearNeedsRevert") }
+func (o *fakeOps) teardown(context.Context, RunContext) (error, error) {
+	return o.step("teardown"), o.fail["kamailio-log"]
+}
+func (o *fakeOps) clearNeedsRevert(string) error { return o.step("clearNeedsRevert") }
 func (o *fakeOps) analyze(RunContext, g0a.Call) []g0a.Check {
 	_ = o.step("analyze")
 	return []g0a.Check{{Name: "call confirmed", Err: o.fail["smoke"]}}
@@ -256,5 +258,13 @@ func TestRunM01ClearsNeedsRevertOnlyWhenValid(t *testing.T) {
 	o = &fakeOps{why: map[string][]string{"postRun": {"precondition/lab-table: gone"}}}
 	if s, _ := runFake(t, o); s.Verdict.OK || slices.Contains(o.steps, "clearNeedsRevert") {
 		t.Errorf("drift after the run: %q", o.steps)
+	}
+}
+
+func TestRunM01KamailioLogIsEvidence(t *testing.T) {
+	o := &fakeOps{fail: map[string]error{"kamailio-log": errors.New(`pods "kamailio-cp" not found`)}}
+	s, _ := runFake(t, o)
+	if p := s.Verdict.Parts; !p[5].OK || p[6].OK || !strings.Contains(strings.Join(p[6].Reasons, " "), "kamailio-cp") {
+		t.Errorf("verdict %+v", s.Verdict)
 	}
 }

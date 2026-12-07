@@ -45,7 +45,7 @@ type ops interface {
 	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error)
 	pull(ctx context.Context, rc RunContext, c g0a.Call) error
 	postRun(ctx context.Context, rc RunContext, before GateResult) (After, error)
-	teardown(ctx context.Context, rc RunContext) error
+	teardown(ctx context.Context, rc RunContext) (cleanup, evidence error)
 	clearNeedsRevert(runID string) error
 	analyze(rc RunContext, c g0a.Call) []g0a.Check
 	now() time.Time
@@ -222,7 +222,11 @@ func (r *run) finish(ctx context.Context) error {
 	}
 	var cleanupErr error
 	if r.started {
-		cleanupErr = o.teardown(tctx, rc)
+		var evErr error
+		cleanupErr, evErr = o.teardown(tctx, rc)
+		if evErr != nil {
+			r.errs = append(r.errs, evErr)
+		}
 	}
 	if s.Measured {
 		r.smoke = o.analyze(rc, r.c)

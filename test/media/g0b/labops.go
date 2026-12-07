@@ -304,14 +304,15 @@ func (o labOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
 // teardown keeps Kamailio's log where Analyze reads it, deletes the relay
 // Pods and waits for them to go, removes the manifest and the UA
 // containers, and confirms none is left.
-func (o labOps) teardown(ctx context.Context, rc RunContext) error {
+func (o labOps) teardown(ctx context.Context, rc RunContext) (cleanup, evidence error) {
 	var errs []error
-	out, err := o.kubectl(ctx, nil, "logs", "-n", "kube-system", "kamailio-cp")
-	if err == nil {
-		err = os.WriteFile(filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), out, 0o644)
+	// Without the log Analyze lacks evidence; nothing is left on the lab
+	// for it, when Kamailio never started.
+	out, evidence := o.kubectl(ctx, nil, "logs", "-n", "kube-system", "kamailio-cp")
+	if evidence == nil {
+		evidence = os.WriteFile(filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), out, 0o644)
 	}
-	errs = append(errs, err)
-	_, err = o.kubectl(ctx, nil, "delete", "pods", "-n", lab.Namespace, "--all", "--wait=true", "--timeout=60s")
+	_, err := o.kubectl(ctx, nil, "delete", "pods", "-n", lab.Namespace, "--all", "--wait=true", "--timeout=60s")
 	errs = append(errs, err)
 	if _, err = o.d.vm(ctx, "cp", "sudo", "-n", "rm", "-f", "--", KamailioManifest); err != nil {
 		errs = append(errs, err)
@@ -332,5 +333,5 @@ func (o labOps) teardown(ctx context.Context, rc RunContext) error {
 			errs = append(errs, errors.New(left))
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(errs...), evidence
 }

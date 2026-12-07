@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,13 +63,15 @@ func TestLabOpsWorkload(t *testing.T) {
 }
 
 func TestLabOpsTeardown(t *testing.T) {
-	for _, left := range []string{"", "pod/relay-1\n"} {
+	for _, left := range []string{"", "pod/relay-1\n", "no log"} {
 		f := newLabFake(t)
 		f.answer = func(_ string, argv []string) (string, error, bool) {
 			switch cmd := strings.Join(argv, " "); {
+			case strings.Contains(cmd, "logs -n kube-system kamailio-cp") && left == "no log":
+				return "", errors.New(`pods "kamailio-cp" not found`), true
 			case strings.Contains(cmd, "logs -n kube-system kamailio-cp"):
 				return "kamailio log\n", nil, true
-			case strings.Contains(cmd, "get pods -n dravoip-g0b"):
+			case strings.Contains(cmd, "get pods -n dravoip-g0b") && left != "no log":
 				return left, nil, true
 			case strings.Contains(cmd, "delete pods"), strings.HasPrefix(cmd, "sudo -n rm -f"), argv[0] == "sh" && strings.Contains(cmd, "podman"):
 				return "", nil, true
@@ -80,11 +83,11 @@ func TestLabOpsTeardown(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(rc.Dir, "logs"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		err := labOps{d}.teardown(context.Background(), rc)
-		if (err != nil) != (left != "") {
-			t.Errorf("left %q: %v", left, err)
+		cleanup, evidence := labOps{d}.teardown(context.Background(), rc)
+		if (cleanup != nil) != (left == "pod/relay-1\n") || (evidence != nil) != (left == "no log") {
+			t.Errorf("left %q: cleanup %v, evidence %v", left, cleanup, evidence)
 		}
-		if b, _ := os.ReadFile(filepath.Join(rc.Dir, "logs/dravoip-g0b-kamailio.log")); string(b) != "kamailio log\n" {
+		if b, _ := os.ReadFile(filepath.Join(rc.Dir, "logs/dravoip-g0b-kamailio.log")); (string(b) == "kamailio log\n") == (left == "no log") {
 			t.Errorf("Kamailio log %q", b)
 		}
 		if n := len(f.called("rm -f dravoip-g0b-ua-")); n != 4 {
