@@ -61,6 +61,8 @@ func read(ctx context.Context, c conn, p Proto) (Dump, error) {
 	switch p {
 	case UDP:
 		proto = unix.IPPROTO_UDP
+	case TCP:
+		proto = unix.IPPROTO_TCP
 	default:
 		return d, fmt.Errorf("sockdiag: unsupported protocol %d", p)
 	}
