@@ -18,6 +18,7 @@ package containers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -92,6 +93,24 @@ func (r *Runtime) Running(ctx context.Context) ([]string, error) {
 // holds the bridges of rootless podman's networks.
 func (r *Runtime) RootlessNetnsSNMP(ctx context.Context) ([]byte, error) {
 	out, _, err := r.run(ctx, "unshare", "--rootless-netns", "cat", "/proc/net/snmp")
+	return out, err
+}
+
+// InNetns runs a command where the bridges of the runtime's networks are:
+// in rootless podman's network namespace, or on the host for docker. It
+// returns the command's stdout.
+func (r *Runtime) InNetns(ctx context.Context, args ...string) ([]byte, error) {
+	if r.Name != "docker" {
+		out, _, err := r.run(ctx, append([]string{"unshare", "--rootless-netns"}, args...)...)
+		return out, err
+	}
+	if r.Host == nil {
+		return nil, errors.New("no host command for docker")
+	}
+	out, _, err := r.Host(ctx, args...)
+	if err != nil {
+		err = fmt.Errorf("%s: %w", strings.Join(args, " "), err)
+	}
 	return out, err
 }
 

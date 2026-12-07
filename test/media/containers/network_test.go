@@ -129,3 +129,30 @@ func TestRootlessNetnsSNMP(t *testing.T) {
 		t.Errorf("calls %q, want %q", *calls, want)
 	}
 }
+
+func TestInNetns(t *testing.T) {
+	rt, calls := seqRuntime("5: podman4: <UP>\n")
+	if b, err := rt.InNetns(t.Context(), "ip", "-o", "link", "show", "podman4"); err != nil || string(b) != "5: podman4: <UP>\n" {
+		t.Errorf("InNetns = %q, %v", b, err)
+	}
+	if want := []string{"unshare --rootless-netns ip -o link show podman4"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+
+	// docker's bridges are in the host's namespace.
+	rt, calls = seqRuntime("")
+	rt.Name = "docker"
+	var host []string
+	rt.Host = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		host = args
+		return []byte("7: br-1: <UP>\n"), nil, nil
+	}
+	if b, err := rt.InNetns(t.Context(), "ip", "-o", "link", "show", "br-1"); err != nil || string(b) != "7: br-1: <UP>\n" ||
+		strings.Join(host, " ") != "ip -o link show br-1" || len(*calls) > 0 {
+		t.Errorf("docker InNetns = %q, %v; host argv %q, runtime calls %q", b, err, host, *calls)
+	}
+	rt.Host = nil
+	if _, err := rt.InNetns(t.Context(), "ip"); err == nil {
+		t.Error("docker InNetns without a host command did not fail")
+	}
+}
