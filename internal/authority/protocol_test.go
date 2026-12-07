@@ -17,11 +17,31 @@ limitations under the License.
 package authority
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
 
 const testEpoch = "00112233445566778899aabbccddeeff"
+
+// fakeHandler answers every request with OK and the epoch it was given,
+// or testEpoch for AuthorizeStart.
+type fakeHandler struct{ ops []string }
+
+func (h *fakeHandler) AuthorizeStart(_ context.Context, _ Caller) Reply {
+	h.ops = append(h.ops, OpAuthorizeStart)
+	return Reply{Result: OK, Epoch: testEpoch}
+}
+
+func (h *fakeHandler) ConfirmStart(_ context.Context, _ Caller, epoch string) Reply {
+	h.ops = append(h.ops, OpConfirmStart)
+	return Reply{Result: OK, Epoch: epoch}
+}
+
+func (h *fakeHandler) RetireEpoch(_ context.Context, _ Caller, epoch string) Reply {
+	h.ops = append(h.ops, OpRetireEpoch)
+	return Reply{Result: OK, Epoch: epoch}
+}
 
 func TestProtocolRoundTrip(t *testing.T) {
 	for _, req := range []Request{
@@ -93,6 +113,41 @@ func TestDecodeReplyStrict(t *testing.T) {
 	} {
 		if _, err := DecodeReply([]byte(in)); err == nil {
 			t.Errorf("DecodeReply(%q) = nil error", in)
+		}
+	}
+}
+
+func TestUnknownVersionOrOpBadRequest(t *testing.T) {
+	for _, c := range []struct{ in, op string }{
+		{`{"v":2,"op":"AuthorizeStart"}`, OpAuthorizeStart},
+		{`{"op":"ConfirmStart","epoch":"` + testEpoch + `"}`, OpConfirmStart},
+		{`{"v":1,"op":"ReportDraining"}`, ""},
+		{`{"v":1}`, ""},
+		{`not json`, ""},
+		{strings.Repeat("x", MaxMessage+1), ""},
+	} {
+		h := &fakeHandler{}
+		got := answer(context.Background(), h, Caller{}, []byte(c.in))
+		if got.V != 1 || got.Op != c.op || got.Result != BadRequest || got.Detail == "" {
+			t.Errorf("answer(%.40q) = %+v, want BadRequest for op %q with a detail", c.in, got, c.op)
+		}
+		if len(h.ops) != 0 {
+			t.Errorf("answer(%.40q) called the handler: %v", c.in, h.ops)
+		}
+	}
+}
+
+func TestReplyEchoesOp(t *testing.T) {
+	for _, req := range []Request{
+		{V: 1, Op: OpAuthorizeStart},
+		{V: 1, Op: OpConfirmStart, Epoch: testEpoch},
+		{V: 1, Op: OpRetireEpoch, Epoch: testEpoch},
+	} {
+		h := &fakeHandler{}
+		b := EncodeRequest(req)
+		got := answer(context.Background(), h, Caller{}, b[:len(b)-1])
+		if got.V != 1 || got.Op != req.Op || got.Result != OK || len(h.ops) != 1 || h.ops[0] != req.Op {
+			t.Errorf("answer(%+v) = %+v, handler saw %v", req, got, h.ops)
 		}
 	}
 }

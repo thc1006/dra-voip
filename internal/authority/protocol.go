@@ -18,6 +18,7 @@ limitations under the License.
 package authority
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +73,19 @@ type Reply struct {
 	Result string `json:"result"`
 	Epoch  string `json:"epoch,omitempty"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// Caller is the process at the other end of a connection.
+type Caller struct {
+	Pidfd int // valid while the connection is open
+	PID   int
+}
+
+// Handler answers the requests that come to one claim's socket.
+type Handler interface {
+	AuthorizeStart(ctx context.Context, c Caller) Reply
+	ConfirmStart(ctx context.Context, c Caller, epoch string) Reply
+	RetireEpoch(ctx context.Context, c Caller, epoch string) Reply
 }
 
 // EncodeRequest returns r as one line.
@@ -151,4 +165,23 @@ func DecodeReply(b []byte) (Reply, error) {
 		}
 	}
 	return r, nil
+}
+
+// answer returns the reply to the line b: h's for a request, BadRequest
+// for anything else. The reply has v 1 and the request's op, if known.
+func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
+	req, err := DecodeRequest(b)
+	var r Reply
+	switch {
+	case err != nil:
+		r = Reply{Result: BadRequest, Detail: err.Error()}
+	case req.Op == OpAuthorizeStart:
+		r = h.AuthorizeStart(ctx, c)
+	case req.Op == OpConfirmStart:
+		r = h.ConfirmStart(ctx, c, req.Epoch)
+	default:
+		r = h.RetireEpoch(ctx, c, req.Epoch)
+	}
+	r.V, r.Op = 1, req.Op
+	return r
 }
