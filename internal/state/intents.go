@@ -1,0 +1,217 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+)
+
+// Kinds of relaxation intents.
+const (
+	IntentInit      = "init"      // reconcile rows 6 and 7
+	IntentGrant     = "grant"     // Prepare
+	IntentAuthorize = "authorize" // AuthorizeStart
+	IntentRelax     = "relax"     // any other relaxation
+)
+
+// How far an intent's CAS got.
+const (
+	IntentWritten   = "Written"   // not sent
+	IntentSent      = "Sent"      // sent, outcome unknown
+	IntentConfirmed = "Confirmed" // took effect, not yet committed here
+)
+
+// IntentBody is what a relaxation changes: the block, its next state,
+// holder and epoch, and the caller an authorization is for.
+type IntentBody struct {
+	Block        string      `json:"block" max:"27"`
+	ToState      string      `json:"toState" max:"16"`
+	ClaimUID     string      `json:"claimUID" max:"36"`
+	PodUID       string      `json:"podUID" max:"36"`
+	Epoch        ids.EpochID `json:"epoch"`
+	CallerPID    uint32      `json:"callerPID"`
+	CallerStart  uint64      `json:"callerStart"` // start time in clock ticks after boot
+	CallerBootID string      `json:"callerBootID" max:"36"`
+}
+
+// Intent is a relaxation written before its CAS. Its attempts are counted
+// here; their writeIDs are in attempts. A grant keeps the SHA-256 of the
+// two files stored for it.
+type Intent struct {
+	Kind           string     `json:"kind" max:"16"`
+	TargetGen      uint64     `json:"targetGen"`
+	Body           IntentBody `json:"body"`
+	BaseRV         string     `json:"baseRV" max:"64"`
+	Witness        ids.Nonce  `json:"witness"`
+	Attempts       uint32     `json:"attempts"`
+	State          string     `json:"state" max:"16"`
+	EndpointSHA256 string     `json:"endpointSHA256" max:"64"`
+	CDISHA256      string     `json:"cdiSHA256" max:"64"`
+}
+
+func (in *Intent) checkFields() error {
+	b := in.Body
+	switch {
+	case !slices.Contains([]string{IntentInit, IntentGrant, IntentAuthorize, IntentRelax}, in.Kind):
+		return fmt.Errorf("intent kind %q", in.Kind)
+	case !slices.Contains([]string{IntentWritten, IntentSent, IntentConfirmed}, in.State):
+		return fmt.Errorf("intent state %q", in.State)
+	case in.Kind == IntentGrant && (!hex64(in.EndpointSHA256) || !hex64(in.CDISHA256)),
+		in.Kind != IntentGrant && (in.EndpointSHA256 != "" || in.CDISHA256 != ""):
+		return errors.New("only a grant has its two files' SHA-256")
+	case in.Kind == IntentGrant && b.ClaimUID == "":
+		return errors.New("a grant with no holder")
+	case in.Kind == IntentInit != (b.Block == "" && b.ToState == ""):
+		return errors.New("an init intent names no block; the others do")
+	case b.Block != "" && !deviceName.MatchString(b.Block), b.ToState != "" && !slices.Contains(BlockStates, b.ToState):
+		return fmt.Errorf("block %q to %q", b.Block, b.ToState)
+	}
+	for field, s := range map[string]string{"claimUID": b.ClaimUID, "podUID": b.PodUID, "callerBootID": b.CallerBootID} {
+		if s != "" {
+			if err := lowerUUID(field, s); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Change is one tightening of a block, written here before it is synced.
+type Change struct {
+	Block    string `json:"block" max:"27"`
+	ToState  string `json:"toState" max:"16"`
+	ClaimUID string `json:"claimUID" max:"36"`
+	Reason   string `json:"reason" max:"64"`
+}
+
+func intentPath(r string) [][]byte { return bs("rec", r, "intents") }
+
+// WriteIntent stores a new intent under txn, which must be new and not
+// abandoned.
+func (l *LocalTx) WriteIntent(r string, txn ids.TxnID, in Intent) error {
+	if getValue(l.tx, intentPath(r), txn[:]) != nil || getValue(l.tx, bs("rec", r, "abandoned"), txn[:]) != nil {
+		return fmt.Errorf("txnID %v is in use", txn)
+	}
+	in.Attempts = 0
+	return l.putIntent(r, txn, in)
+}
+
+// Intent reads the intent of txn.
+func (l *LocalTx) Intent(r string, txn ids.TxnID) (Intent, bool, error) {
+	var in Intent
+	v := getValue(l.tx, intentPath(r), txn[:])
+	if v == nil {
+		return in, false, nil
+	}
+	err := openJSON(intentPath(r), txn[:], v, KindIntent, &in)
+	return in, err == nil, err
+}
+
+// ChangeIntent reads the intent of txn, lets f change it, and writes it.
+// Its kind and attempt count stay.
+func (l *LocalTx) ChangeIntent(r string, txn ids.TxnID, f func(*Intent) error) error {
+	in, ok, err := l.Intent(r, txn)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no intent %v in %s", txn, r)
+	}
+	kind, attempts := in.Kind, in.Attempts
+	if err := f(&in); err != nil {
+		return err
+	}
+	in.Kind, in.Attempts = kind, attempts
+	return l.putIntent(r, txn, in)
+}
+
+// AddAttempt records the writeID of the next attempt of txn and counts it
+// in the intent. It returns the attempt's number, from 1.
+func (l *LocalTx) AddAttempt(r string, txn ids.TxnID, w ids.WriteID) (uint32, error) {
+	in, ok, err := l.Intent(r, txn)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, fmt.Errorf("no intent %v in %s", txn, r)
+	}
+	in.Attempts++
+	path, key := bs("rec", r, "attempts"), binary.BigEndian.AppendUint32(txn[:], in.Attempts)
+	if err := put(l.tx, path, key, Seal(path, key, Header{KindAttempt, payloadV1, Binary}, w[:])); err != nil {
+		return 0, err
+	}
+	return in.Attempts, l.putIntent(r, txn, in)
+}
+
+// Attempts returns the writeIDs of the attempts of txn, in order.
+func (l *LocalTx) Attempts(r string, txn ids.TxnID) ([]ids.WriteID, error) {
+	var ws []ids.WriteID
+	path := bs("rec", r, "attempts")
+	b := bucketAt(l.tx, path)
+	if b == nil {
+		return nil, nil
+	}
+	c := b.Cursor()
+	for k, v := c.Seek(txn[:]); len(k) == 20 && ids.TxnID(k[:16]) == txn; k, v = c.Next() {
+		_, payload, err := Open(path, k, v)
+		if err != nil {
+			return nil, err
+		}
+		ws = append(ws, ids.WriteID(payload))
+	}
+	return ws, nil
+}
+
+// Abandon records txn as abandoned at Unix ns at. The intent itself stays
+// until it is deleted.
+func (l *LocalTx) Abandon(r string, txn ids.TxnID, at int64) error {
+	path := bs("rec", r, "abandoned")
+	if getValue(l.tx, path, txn[:]) != nil {
+		return nil
+	}
+	return put(l.tx, path, txn[:], Seal(path, txn[:], Header{KindAbandoned, payloadV1, Binary}, binary.BigEndian.AppendUint64(nil, uint64(at))))
+}
+
+// Abandoned reports whether txn was abandoned.
+func (l *LocalTx) Abandoned(r string, txn ids.TxnID) (bool, error) {
+	path := bs("rec", r, "abandoned")
+	v := getValue(l.tx, path, txn[:])
+	if v == nil {
+		return false, nil
+	}
+	_, _, err := Open(path, txn[:], v)
+	return err == nil, err
+}
+
+// DeleteIntent removes the intent of txn once it is committed. Its
+// attempts and any abandonment stay.
+func (l *LocalTx) DeleteIntent(r string, txn ids.TxnID) error {
+	return del(l.tx, intentPath(r), txn[:])
+}
+
+func (l *LocalTx) putIntent(r string, txn ids.TxnID, in Intent) error {
+	v, err := sealChecked(intentPath(r), txn[:], KindIntent, &in)
+	if err != nil {
+		return err
+	}
+	return put(l.tx, intentPath(r), txn[:], v)
+}

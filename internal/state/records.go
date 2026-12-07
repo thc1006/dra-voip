@@ -229,15 +229,15 @@ func putGen(tx *bolt.Tx, rec [][]byte, g Gen, write func(*bolt.Tx, [][]byte, []b
 	return write(tx, rec, genKey, v)
 }
 
-// counted adds one to the gen count of a new key in a record's bucket.
-// The gen key itself exists, so writing it changes no count.
-func counted(tx *bolt.Tx, path [][]byte) error {
+// counted adds delta to the gen count of a record's bucket at path. The
+// gen key itself exists, so writing it changes no count.
+func counted(tx *bolt.Tx, path [][]byte, delta int) error {
 	rec, bucket := path[:len(path)-1], string(path[len(path)-1])
 	g, err := readGen(tx, rec)
 	if err != nil {
 		return err
 	}
-	*g.Counts.of(bucket)++
+	*g.Counts.of(bucket) += uint64(delta)
 	return putGen(tx, rec, g, func(tx *bolt.Tx, p [][]byte, k, v []byte) error { return bucketAt(tx, p).Put(k, v) })
 }
 

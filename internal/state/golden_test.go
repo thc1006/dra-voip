@@ -62,7 +62,10 @@ func scenario(tx *bolt.Tx) error {
 	if err := putHistory(tx); err != nil {
 		return err
 	}
-	return putRecord(&LocalTx{tx})
+	if err := putRecord(&LocalTx{tx}); err != nil {
+		return err
+	}
+	return putIntents(&LocalTx{tx})
 }
 
 var kindNames = map[Kind]string{

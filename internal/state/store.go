@@ -138,9 +138,16 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	if _, _, err := Open(path, key, value); err != nil {
 		return fmt.Errorf("refusing to write: %w", err)
 	}
-	c, err := readCounts(tx)
-	if err != nil {
-		return err
+	var c *Counts
+	add := func(root string, inc []byte, depth int) error {
+		if c == nil {
+			read, err := readCounts(tx)
+			if err != nil {
+				return err
+			}
+			c = &read
+		}
+		return c.added(root, inc, depth)
 	}
 	root := string(path[0])
 	b, err := tx.CreateBucketIfNotExists(path[0])
@@ -149,7 +156,7 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	}
 	for i, name := range path[1:] {
 		if b.Bucket(name) == nil {
-			if err := c.added(root, path[1], i+1); err != nil {
+			if err := add(root, path[1], i+1); err != nil {
 				return err
 			}
 		}
@@ -159,7 +166,7 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	}
 	isNew := b.Get(key) == nil
 	if len(path) == 1 && isNew {
-		if err := c.added(root, nil, 0); err != nil {
+		if err := add(root, nil, 0); err != nil {
 			return err
 		}
 	}
@@ -168,11 +175,30 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	}
 	inRecord := len(path) == 3 && root == "rec" || len(path) == 4 && root == "archive"
 	if inRecord && isNew && (&RecordCounts{}).of(string(path[len(path)-1])) != nil {
-		if err := counted(tx, path); err != nil {
+		if err := counted(tx, path, 1); err != nil {
 			return err
 		}
 	}
-	return putCounts(tx, c)
+	if c == nil {
+		return nil
+	}
+	return putCounts(tx, *c)
+}
+
+// del removes key from a record's bucket at path and from its gen count.
+// Nothing else in the database is ever removed this way.
+func del(tx *bolt.Tx, path [][]byte, key []byte) error {
+	if len(path) != 3 || string(path[0]) != "rec" || (&RecordCounts{}).of(string(path[2])) == nil {
+		return fmt.Errorf("no deletes in %q", path)
+	}
+	b := bucketAt(tx, path)
+	if b == nil || b.Get(key) == nil {
+		return nil
+	}
+	if err := b.Delete(key); err != nil {
+		return err
+	}
+	return counted(tx, path, -1)
 }
 
 // added counts a new key at depth under root: depth 0 is a key of the
