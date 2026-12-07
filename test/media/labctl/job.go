@@ -100,14 +100,6 @@ func startTicks(pid int) (uint64, error) {
 	return strconv.ParseUint(f[19], 10, 64)
 }
 
-func readJSONFile(path string, v any) error {
-	b, err := os.ReadFile(path)
-	if err == nil {
-		err = json.Unmarshal(b, v)
-	}
-	return err
-}
-
 func jobMain(args []string, stdout, stderr io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
 		_, _ = fmt.Fprintf(stderr, "labctl job: "+format+"\n", a...)
@@ -202,7 +194,7 @@ func mustJSON(v any) []byte {
 func supervise(state, id string, stderr io.Writer) int {
 	var rec JobRecord
 	dir := jobDir(state, id)
-	if err := readJSONFile(filepath.Join(dir, "job.json"), &rec); err != nil {
+	if err := readJSON(filepath.Join(dir, "job.json"), &rec); err != nil {
 		_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
 		return 1
 	}
@@ -283,11 +275,11 @@ func superviseG0run(args []string, forward func(func(bool))) int {
 func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 	var rec JobRecord
 	dir := jobDir(state, id)
-	if err := readJSONFile(filepath.Join(dir, "job.json"), &rec); err != nil {
+	if err := readJSON(filepath.Join(dir, "job.json"), &rec); err != nil {
 		return rec, nil, "", err
 	}
 	var d JobDone
-	switch err := readJSONFile(filepath.Join(dir, "done.json"), &d); {
+	switch err := readJSON(filepath.Join(dir, "done.json"), &d); {
 	case err == nil:
 		return rec, &d, "done", nil
 	case !errors.Is(err, fs.ErrNotExist):

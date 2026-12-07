@@ -49,7 +49,7 @@ func superviseScript(t *testing.T, script string, maxSeconds int) (JobDone, stri
 	var stderr bytes.Buffer
 	code := supervise(state, "j1", &stderr)
 	var d JobDone
-	if err := readJSONFile(filepath.Join(dir, "done.json"), &d); err != nil || code != d.ExitCode {
+	if err := readJSON(filepath.Join(dir, "done.json"), &d); err != nil || code != d.ExitCode {
 		t.Fatalf("done.json %+v, %v; supervise %d, %s", d, err, code, stderr.String())
 	}
 	return d, state
@@ -166,7 +166,7 @@ func TestJobKilledIsUnknown(t *testing.T) {
 	}
 	id := startG0run(t, state)
 	var rec JobRecord
-	if err := readJSONFile(filepath.Join(jobDir(state, id), "job.json"), &rec); err != nil || rec.PID == 0 {
+	if err := readJSON(filepath.Join(jobDir(state, id), "job.json"), &rec); err != nil || rec.PID == 0 {
 		t.Fatalf("%+v, %v", rec, err)
 	}
 	if code, out := job(t, "status", "-state", state, id); code != exitRunning || out != "running\n" {
