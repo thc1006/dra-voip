@@ -687,6 +687,34 @@ type Lab struct {
 	// Boot is the boot baseline of the five lab VMs, taken when the lab
 	// was built.
 	Boot []BootBaseline `json:"boot,omitempty"`
+	// Maintenance are the maintenance windows a tool worked out from the
+	// records of the run. StealThreshold is the share of steal
+	// time over which a second of the lab host opens one, copied from the
+	// oracle settings; StealTime are the samples of the lab host and the
+	// five VMs, of which only the host's open windows.
+	Maintenance    []Maintenance `json:"maintenance,omitempty"`
+	StealThreshold float64       `json:"stealThreshold"`
+	StealTime      []StealTime   `json:"stealTime,omitempty"`
+}
+
+// MaintenanceSource is where a maintenance window comes from.
+type MaintenanceSource string
+
+// Maintenance is a maintenance window. Record is the file it was worked
+// out from, and Detail the thresholds and sampling it used.
+type Maintenance struct {
+	ID     ID                `json:"id"`
+	From   time.Time         `json:"from"`
+	To     time.Time         `json:"to"`
+	Source MaintenanceSource `json:"source"`
+	Record ID                `json:"record"`
+	Detail string            `json:"detail"`
+}
+
+// StealTime is the file of /proc/stat samples of one machine.
+type StealTime struct {
+	Host Name `json:"host"`
+	File ID   `json:"file"`
 }
 
 // BootBaseline is how a lab VM booted when the lab was built: the kernel

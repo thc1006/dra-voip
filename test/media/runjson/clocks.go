@@ -26,6 +26,9 @@ import (
 // labVMs are the five lab VMs.
 var labVMs = []Name{"cp", "worker-a", "worker-b", "ua-1", "ua-2"}
 
+// labMachines are the lab host and the five lab VMs, sorted.
+var labMachines = []Name{"cp", "lab-host", "ua-1", "ua-2", "worker-a", "worker-b"}
+
 // clocks checks the clock evidence of a G0b or lab run
 // and that each pre-run gate that failed kept the run from starting.
 func (c *checker) clocks(r *Run) {

@@ -666,15 +666,34 @@
     },
     "Lab": {
       "type": "object", "additionalProperties": false,
-      "required": ["netemCalibration", "tcQdisc", "nftRuleset", "hostStateSHA256", "bridgeNetfilter"],
+      "required": ["netemCalibration", "tcQdisc", "nftRuleset", "hostStateSHA256", "bridgeNetfilter", "stealThreshold"],
       "properties": {
         "netemCalibration": {"$ref": "#/$defs/ID"},
         "tcQdisc": {"$ref": "#/$defs/ID"},
         "nftRuleset": {"$ref": "#/$defs/ID"},
         "hostStateSHA256": {"$ref": "#/$defs/SHA256", "description": "Of the host's nftables ruleset, its ip rules and one extra routing table those rules select."},
         "bridgeNetfilter": {"$ref": "#/$defs/BridgeNetfilterState"},
-        "boot": {"type": "array", "items": {"$ref": "#/$defs/BootBaseline"}, "description": "The boot baseline of the five lab VMs."}
+        "boot": {"type": "array", "items": {"$ref": "#/$defs/BootBaseline"}, "description": "The boot baseline of the five lab VMs."},
+        "maintenance": {"type": "array", "items": {"$ref": "#/$defs/Maintenance"}, "description": "The maintenance windows a tool worked out from the records of the run."},
+        "stealThreshold": {"type": "number", "description": "The share of steal time over which a second of the lab host opens a window."},
+        "stealTime": {"type": "array", "items": {"$ref": "#/$defs/StealTime"}}
       }
+    },
+    "MaintenanceSource": {"enum": ["provider-notice", "boot-id-change", "clock-step", "steal-time", "kernel-clock-message"]},
+    "Maintenance": {
+      "type": "object", "additionalProperties": false, "required": ["id", "from", "to", "source", "record", "detail"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "from": {"$ref": "#/$defs/Time"},
+        "to": {"$ref": "#/$defs/Time"},
+        "source": {"$ref": "#/$defs/MaintenanceSource"},
+        "record": {"$ref": "#/$defs/ID", "description": "The file the window was worked out from."},
+        "detail": {"type": "string", "description": "The thresholds and sampling used."}
+      }
+    },
+    "StealTime": {
+      "type": "object", "additionalProperties": false, "required": ["host", "file"],
+      "properties": {"host": {"$ref": "#/$defs/Name"}, "file": {"$ref": "#/$defs/ID"}}
     },
     "BootBaseline": {
       "type": "object", "additionalProperties": false,

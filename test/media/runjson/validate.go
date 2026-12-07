@@ -95,6 +95,9 @@ var enums = map[reflect.Type][]string{
 	// Judgments.
 	reflect.TypeFor[JudgmentKind]():   judgmentKinds,
 	reflect.TypeFor[JudgmentResult](): {"holds", "fail", "void", "injection-invalid"},
+
+	// Lab state.
+	reflect.TypeFor[MaintenanceSource](): maintenanceSources,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -177,6 +180,7 @@ func (r Run) Validate() error {
 	c.convergence(&r)
 	c.lab(&r)
 	c.bootBaseline(&r)
+	c.maintenance(&r)
 	c.judgmentRules(&r)
 	c.derived(&r)
 	return errors.Join(c.errs...)
@@ -792,8 +796,8 @@ func cutLast(s string) (before, after string, found bool) {
 	return s, "", false
 }
 
-// fileRef checks that id, if set, names a file of the kind.
-func (c *checker) fileRef(r *Run, path string, id ID, kind FileKind) {
+// fileRef checks that id, if set, names a file of one of the kinds.
+func (c *checker) fileRef(r *Run, path string, id ID, kinds ...FileKind) {
 	if c.kinds == nil {
 		c.kinds = map[ID]FileKind{}
 		for _, f := range slices.Backward(r.Files) {
@@ -804,8 +808,12 @@ func (c *checker) fileRef(r *Run, path string, id ID, kind FileKind) {
 	case id == "":
 	case !ok:
 		c.add(path, "%s is not in files", id)
-	case got != kind:
-		c.add(path, "%s is a %s file, want %s", id, got, kind)
+	case !slices.Contains(kinds, got):
+		var want []string
+		for _, k := range kinds {
+			want = append(want, string(k))
+		}
+		c.add(path, "%s is a %s file, want %s", id, got, strings.Join(want, " or "))
 	}
 }
 

@@ -294,6 +294,48 @@
       "path": "analysis.json",
       "sha256": "fa706e1305009a13893de942ebcd9ad1084ab101a0be548d1a26f017d643693e",
       "bytes": 1300
+    },
+    {
+      "id": "steal-lab-host",
+      "kind": "steal-time",
+      "path": "lab/lab-host-steal.txt",
+      "sha256": "8fffa4ed4e8d02e9f532f5693e42f9371c808333fae748be8161355c4894fa40",
+      "bytes": 2200
+    },
+    {
+      "id": "steal-cp",
+      "kind": "steal-time",
+      "path": "lab/cp-steal.txt",
+      "sha256": "ed550c14561cf34b2cea7b6dea14e74e3e21730cb504eebaf3c0d64a360e0286",
+      "bytes": 1600
+    },
+    {
+      "id": "steal-worker-a",
+      "kind": "steal-time",
+      "path": "lab/worker-a-steal.txt",
+      "sha256": "a676d0fc3e9b7bf711543a68519a5a32fd77e9b923c208175f01513de5c83839",
+      "bytes": 2200
+    },
+    {
+      "id": "steal-worker-b",
+      "kind": "steal-time",
+      "path": "lab/worker-b-steal.txt",
+      "sha256": "27425a1b8da05ea0c43e134dff272603c7a582b4fbd60546d4b3f98267ded50b",
+      "bytes": 2200
+    },
+    {
+      "id": "steal-ua-1",
+      "kind": "steal-time",
+      "path": "lab/ua-1-steal.txt",
+      "sha256": "2b83bb184c20c555498accb3ae0fb9146caaa85e0728f021d12d6b907e1296b8",
+      "bytes": 1800
+    },
+    {
+      "id": "steal-ua-2",
+      "kind": "steal-time",
+      "path": "lab/ua-2-steal.txt",
+      "sha256": "413a69983ae9f2196d4b57ae0035543b11eb07617b3b341ca45b010f7ba0c5e3",
+      "bytes": 1800
     }
   ],
   "uas": [
@@ -1024,6 +1066,43 @@
         "release": "6.12.57+deb13-cloud-amd64",
         "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
         "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      }
+    ],
+    "maintenance": [
+      {
+        "id": "steal-1",
+        "from": "2026-12-05T03:00:42.5Z",
+        "to": "2026-12-05T03:00:43.5Z",
+        "source": "steal-time",
+        "record": "steal-lab-host",
+        "detail": "steal 0.14 of the lab host over 1 s samples, threshold 0.1"
+      }
+    ],
+    "stealThreshold": 0.1,
+    "stealTime": [
+      {
+        "host": "lab-host",
+        "file": "steal-lab-host"
+      },
+      {
+        "host": "cp",
+        "file": "steal-cp"
+      },
+      {
+        "host": "worker-a",
+        "file": "steal-worker-a"
+      },
+      {
+        "host": "worker-b",
+        "file": "steal-worker-b"
+      },
+      {
+        "host": "ua-1",
+        "file": "steal-ua-1"
+      },
+      {
+        "host": "ua-2",
+        "file": "steal-ua-2"
       }
     ]
   }
