@@ -518,11 +518,22 @@ func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 	return []lab.Check{result("counter/ua-1", err)}
 }
 
-// waitConverged waits for chrony in v to converge. It needs
-// clock.WaitConverged, which this branch's base lacks; until it is wired
-// the check fails.
-var waitConverged = func(context.Context, Env, lab.VM) error {
-	return errors.New("missing: the convergence wait (clock.WaitConverged) is not wired in")
+// waitConverged waits, as a run does, for chrony in v to converge on the
+// lab host.
+func waitConverged(ctx context.Context, e Env, v lab.VM) error {
+	read := func(ctx context.Context) (clock.Tracking, error) {
+		out, err := e.onVM(ctx, v, "chronyc", "-c", "tracking")
+		if err != nil {
+			return clock.Tracking{}, err
+		}
+		return clock.ParseTracking(strings.TrimSpace(string(out)))
+	}
+	p := clock.DefaultConvergeParams()
+	c, err := clock.WaitConverged(ctx, read, p, e.Now, e.Sleep)
+	if err == nil && !c.Converged {
+		err = fmt.Errorf("chrony in %s did not converge in %v; last tracking %q", v.Name, p.MaxWait, c.Last.Line)
+	}
+	return err
 }
 
 // checkNTP wants ua-1, once its chrony has converged, to see the lab
@@ -553,11 +564,25 @@ func checkNTP(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 	return []lab.Check{result("ntp/ua-1", err)}
 }
 
-// probeEpsilon returns the largest ε_rel of a probe record. It needs
-// clock.PreRun, which this branch's base lacks; until it is wired the
-// check fails.
-var probeEpsilon = func(clock.Record) (time.Duration, error) {
-	return 0, errors.New("missing: ε_rel (clock.PreRun) is not wired in")
+// recordEpsilon returns the largest ε_rel of a probe record at rate bound
+// lab.BuildRateBound. The window starts 50 ms after the first answered
+// probe, so that each reading has probes on both sides.
+func recordEpsilon(r clock.Record) (time.Duration, error) {
+	first, last := int64(-1), int64(-1)
+	for _, p := range r.Probes {
+		if p.Lost {
+			continue
+		}
+		if first < 0 {
+			first = p.T1
+		}
+		last = p.T1
+	}
+	if first < 0 {
+		return 0, errors.New("no probe was answered")
+	}
+	eps, err := clock.PreRun(r.Probes, first+50_000_000, last, lab.BuildRateBound)
+	return time.Duration(eps), err
 }
 
 // checkEpsilon probes ua-1's responder from the host for 10 s and wants
@@ -589,7 +614,7 @@ func checkEpsilon(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check 
 	}
 	var eps time.Duration
 	if err == nil {
-		eps, err = probeEpsilon(r)
+		eps, err = recordEpsilon(r)
 	}
 	if err == nil && eps > lab.BuildEpsilonMax {
 		err = fmt.Errorf("ε_rel reached %v, over %v", eps, lab.BuildEpsilonMax)

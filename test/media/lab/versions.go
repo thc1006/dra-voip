@@ -91,3 +91,8 @@ func (v Versions) Env() []byte {
 // probes to a VM: the initial value of design section 8.1, until
 // oracle-v1.json fixes it.
 const BuildEpsilonMax = 20 * time.Millisecond
+
+// BuildRateBound is R, the bound on the rate between a VM's clock and the
+// host's that ε_rel assumes: 0.25, the initial value of design section 8.1
+// the owner approved on 2026-12-04.
+const BuildRateBound = 0.25

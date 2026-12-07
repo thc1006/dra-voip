@@ -18,7 +18,6 @@ package labctl
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -33,7 +32,6 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
-	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -106,13 +104,8 @@ func (h *vmHost) builtLab() *lab.BuildRecord {
 	h.run["ua-1 sudo -n python3 -I -c "+probeFrame] = "60\n"
 	h.run["ua-1 sudo -n chronyc ntpdata 10.78.0.1"] = ntpdataText
 	h.out["chronyc -c sources"] = "^,*,192.0.2.123,2,6,377,12,0.000012,0.000012,0.000300\n"
-	h.start = probeStarter(h.t, 0, "")
-	oldWait, oldEps := waitConverged, probeEpsilon
-	waitConverged = func(context.Context, Env, lab.VM) error { return nil }
-	probeEpsilon = func(r clock.Record) (time.Duration, error) {
-		return time.Duration(len(r.Probes)) * time.Millisecond, nil
-	}
-	h.t.Cleanup(func() { waitConverged, probeEpsilon = oldWait, oldEps })
+	h.start = probeStarter(h.t, 0, "", 100_000)
+	h.run["ua-1 chronyc -c tracking"] = tracking + "\n"
 	old := qemuUID
 	qemuUID = func() (uint32, error) { return 64055, nil }
 	openable = map[string]bool{}
@@ -144,20 +137,14 @@ func setHostRoot(t *testing.T, clocksource string) {
 func (h *vmHost) checksEnv() Env {
 	e := h.env()
 	e.Start = h.start
-	e.Sleep = func(ctx context.Context, d time.Duration) error {
-		if d != 10*time.Second {
-			h.t.Errorf("sleep %v, want 10s of probing", d)
-		}
-		return nil
-	}
-	e.Now = func() time.Time { return checksNow }
+	now := checksNow
+	e.Sleep = func(_ context.Context, d time.Duration) error { now = now.Add(d); return nil }
+	e.Now = func() time.Time { return now }
 	if err := os.MkdirAll(filepath.Join(e.StateDir, "builds", "b1"), 0o700); err != nil {
 		h.t.Fatal(err)
 	}
 	return e
 }
-
-var defaultWaitConverged, defaultProbeEpsilon = waitConverged, probeEpsilon
 
 func TestChecksPass(t *testing.T) {
 	h := newVMHost(t)
@@ -239,7 +226,7 @@ func TestChecksFail(t *testing.T) {
 		{"counter still", "counter/ua-1", func(h *vmHost) { h.hook["ua-1 sudo -n python3 -I -c "+probeFrame] = nil }},
 		{"frame not sent", "counter/ua-1", func(h *vmHost) { h.run["ua-1 sudo -n python3 -I -c "+probeFrame] = "0\n" }},
 		{"not converged", "ntp/ua-1", func(h *vmHost) {
-			waitConverged = func(context.Context, Env, lab.VM) error { return errors.New("not converged in 600s") }
+			h.run["ua-1 chronyc -c tracking"] = strings.Replace(tracking, "0A4E0001", "C0000201", 1) + "\n"
 		}},
 		{"stratum", "ntp/ua-1", func(h *vmHost) {
 			h.run["ua-1 sudo -n chronyc ntpdata 10.78.0.1"] = strings.Replace(ntpdataText, "Stratum         : 10", "Stratum         : 3", 1)
@@ -248,10 +235,8 @@ func TestChecksFail(t *testing.T) {
 			h.run["ua-1 sudo -n chronyc ntpdata 10.78.0.1"] = strings.Replace(ntpdataText, "Root delay      : 0.000000", "Root delay      : 0.000100", 1)
 		}},
 		{"host unsynced", "ntp/ua-1", func(h *vmHost) { h.out["chronyc -c sources"] = "^,+,192.0.2.123,2,6,377,12,0,0,0\n" }},
-		{"epsilon", "epsilon/ua-1", func(h *vmHost) {
-			probeEpsilon = func(clock.Record) (time.Duration, error) { return 21 * time.Millisecond, nil }
-		}},
-		{"probe fails", "epsilon/ua-1", func(h *vmHost) { h.start = probeStarter(h.t, 1, "probe: OUT: No space left on device") }},
+		{"epsilon", "epsilon/ua-1", func(h *vmHost) { h.start = probeStarter(h.t, 0, "", 21_000_000) }},
+		{"probe fails", "epsilon/ua-1", func(h *vmHost) { h.start = probeStarter(h.t, 1, "probe: OUT: No space left on device", 100_000) }},
 		{"counter jumps", "counter/ua-1", func(h *vmHost) {
 			h.hook["ua-1 sudo -n python3 -I -c "+probeFrame] = func() {
 				h.out[sudoKey("nft", "-j", "list", "table", "bridge", "dravoip_lab")] = probeCounterJSON(9)
@@ -269,6 +254,9 @@ func TestChecksFail(t *testing.T) {
 	}
 }
 
+// tracking is chronyc -c tracking of a VM converged on the lab host.
+const tracking = "0A4E0001,10.78.0.1,11,1796400000.000000000,-0.000040000,0.000050000,0.000045000,6.500,0.100,1.500,0.000300000,0.000090000,64.0,Normal"
+
 // ntpdataText is chronyc ntpdata of the lab host as a VM sees it.
 const ntpdataText = "Remote address  : 10.78.0.1 (0A4E0001)\nStratum         : 10\nRoot delay      : 0.000000 seconds\nRoot dispersion : 0.000000 seconds\nReference ID    : 7F7F0101 ()\n"
 
@@ -285,29 +273,35 @@ type probeProc struct {
 	argv   []string
 	code   int
 	msg    string
+	oneWay int64
 	stderr io.Writer
 }
 
 func (p *probeProc) Interrupt() error { return nil }
 
-// Wait writes a record of two probes to the file probe was given and msg
-// to stderr, and exits with code.
+// Wait writes a record of 100 probes 2 ms apart, theta 0 and oneWay ns
+// each way, to the file probe was given and msg to stderr, and exits with
+// code.
 func (p *probeProc) Wait() (int, error) {
-	rec := "host 6b2f0c1e-3c55-4c1e-9a43-57c0de6a1f00 812 4410\n" +
-		"0 1000 1300 1400 1700 0 2 1d3e5c7a-9b2f-4e61-8c0d-2a4b6c8e0f12 97 1530\n" +
-		"1 3000 3300 3400 3700 0 2 1d3e5c7a-9b2f-4e61-8c0d-2a4b6c8e0f12 97 1530\nfinal-missing 0\n"
+	var b strings.Builder
+	b.WriteString("host 6b2f0c1e-3c55-4c1e-9a43-57c0de6a1f00 812 4410\n")
+	for i := range int64(100) {
+		t1 := 1_000_000_000 + i*2_000_000
+		fmt.Fprintf(&b, "%d %d %d %d %d 0 2 1d3e5c7a-9b2f-4e61-8c0d-2a4b6c8e0f12 97 1530\n", i, t1, t1+p.oneWay, t1+p.oneWay+10_000, t1+2*p.oneWay+10_000)
+	}
+	b.WriteString("final-missing 0\n")
 	_, _ = io.WriteString(p.stderr, p.msg)
-	return p.code, os.WriteFile(p.argv[4], []byte(rec), 0o600)
+	return p.code, os.WriteFile(p.argv[4], []byte(b.String()), 0o600)
 }
 
 // probeStarter starts a fake probe at ua-1's responder that exits with
 // code after printing msg.
-func probeStarter(t *testing.T, code int, msg string) lab.Starter {
+func probeStarter(t *testing.T, code int, msg string, oneWay int64) lab.Starter {
 	return func(_ context.Context, argv []string, _, stderr io.Writer) (lab.Proc, error) {
 		if len(argv) != 5 || filepath.Base(argv[0]) != "probe" || !slices.Equal(argv[1:4], []string{"10.78.0.21", "9500", "2000"}) {
 			t.Errorf("started %q, want probe 10.78.0.21 9500 2000 FILE", argv)
 		}
-		return &probeProc{argv: argv, code: code, msg: msg, stderr: stderr}, nil
+		return &probeProc{argv: argv, code: code, msg: msg, oneWay: oneWay, stderr: stderr}, nil
 	}
 }
 
@@ -346,15 +340,5 @@ func TestChecksKeyExpiryWarns(t *testing.T) {
 	}
 	if rec.KeyExpiry.Unix() != soon {
 		t.Errorf("key expiry %v", rec.KeyExpiry)
-	}
-}
-
-func TestChecksFailClosedUnwired(t *testing.T) {
-	h := newVMHost(t)
-	rec := h.builtLab()
-	waitConverged, probeEpsilon = defaultWaitConverged, defaultProbeEpsilon
-	err := Checks(t.Context(), h.checksEnv(), rec)
-	if f := failed(rec.Checks); err == nil || len(f) != 2 || !strings.Contains(f[0], "ntp/ua-1: missing") || !strings.Contains(f[1], "epsilon/ua-1: missing") {
-		t.Errorf("err %v, failed %q; want ntp and epsilon missing", err, f)
 	}
 }
