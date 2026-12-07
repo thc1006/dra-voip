@@ -22,6 +22,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,10 +31,20 @@ import (
 
 const machine = "6f1c2a4e-9b3d-4e8a-a1f0-2c5d7e9b0a13"
 
-type fakeClient struct{ created []*plan.Record }
+type fakeClient struct{ created, updated []*plan.Record }
 
-func (f *fakeClient) Get(context.Context, string) (*plan.Record, error) { return nil, plan.ErrNotFound }
-func (f *fakeClient) Update(context.Context, *plan.Record) error        { return plan.ErrConflict }
+func (f *fakeClient) Get(_ context.Context, name string) (*plan.Record, error) {
+	if len(f.created) == 0 {
+		return nil, plan.ErrNotFound
+	}
+	r := *f.created[0]
+	r.Owners, r.Conflicts = slices.Clone(r.Owners), 2
+	return &r, nil
+}
+func (f *fakeClient) Update(_ context.Context, r *plan.Record) error {
+	f.updated = append(f.updated, r)
+	return nil
+}
 func (f *fakeClient) Create(_ context.Context, r *plan.Record) error {
 	f.created = append(f.created, r)
 	return nil
@@ -85,6 +96,9 @@ func TestMainUnknownSubcommand(t *testing.T) {
 		{append(enroll, "-incarnation", "-1"), "-incarnation -1 is negative"},
 		{with(enroll, 4, "127.0.0.1"), `-ip "127.0.0.1": undecided/P-5`},
 		{with(enroll, 4, "010.77.0.11"), `-ip "010.77.0.11"`},
+		{[]string{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-incarnation", "2"}, "-machine-uuid is required"},
+		{[]string{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine}, "-incarnation 0 is below 1"},
+		{[]string{"reenroll", "-realm", "lab", "-ip", "127.0.0.1", "-node", "w1", "-machine-uuid", machine, "-incarnation", "2"}, `-ip "127.0.0.1": undecided/P-5`},
 	} {
 		var stdout, stderr bytes.Buffer
 		rc := Main(tc.args, &stdout, &stderr)
@@ -120,5 +134,29 @@ func TestMainEnroll(t *testing.T) {
 	}
 	if len(c.created) != 1 {
 		t.Errorf("%d records created", len(c.created))
+	}
+}
+
+func TestMainReenroll(t *testing.T) {
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", ConflictAck: 1,
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}}}}
+	connect(t, c)
+	var stdout, stderr bytes.Buffer
+	args := []string{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-incarnation", "3"}
+	want := "reenrolled lab.10.77.0.11: appended node w1 at incarnation 3; conflictAck 1 to 2 (1 conflicts acknowledged)\n"
+	if rc := Main(args, &stdout, &stderr); rc != 0 || stdout.String() != want || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+	if len(c.updated) != 1 || len(c.updated[0].Owners) != 2 || c.updated[0].ConflictAck != 2 {
+		t.Fatalf("updates %+v", c.updated)
+	}
+	if o := c.updated[0].Owners[1]; o.MachineUUID != machine || o.NodeName != "w1" || o.Incarnation != 3 || o.Reason != "reenroll" {
+		t.Errorf("owner %+v", o)
+	}
+
+	args[len(args)-1] = "1"
+	stdout.Reset()
+	if rc := Main(args, &stdout, &stderr); rc != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "later incarnation") {
+		t.Errorf("incarnation 1: exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
 	}
 }

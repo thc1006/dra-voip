@@ -34,12 +34,20 @@ import (
 
 const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            -machine-uuid-from virsh|file -source DOMAIN|FILE [-incarnation N]
+       dra-voip-plan reenroll -realm REALM -ip IP -node NODE
+           -machine-uuid UUID -incarnation N
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
 copy of a kind node container's /kind/product_uuid, and must be the Node's
 systemUUID. To create a record that disappeared again, give the incarnation
 its node reports with -incarnation.
+
+reenroll appends an owner to the record REALM.IP: NODE, with the machine UUID
+and incarnation that the node reports in its log or Events; copy them from
+there, since reenroll checks only that the UUID is the Node's systemUUID, not
+that the node reported these values. The same write acknowledges the record's
+conflicts; run again, it appends nothing.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
@@ -51,7 +59,8 @@ var newClient = func() (plan.Client, error) {
 }
 
 var subcommands = map[string]func(context.Context, []string, io.Writer) error{
-	"enroll": enroll,
+	"enroll":   enroll,
+	"reenroll": reenroll,
 }
 
 type usageError struct{ error }
@@ -142,5 +151,39 @@ func enroll(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "enrolled %s.%s\n", o.Realm, o.LocalIP)
+	return err
+}
+
+func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
+	var o plan.ReenrollOptions
+	f := flag.NewFlagSet("reenroll", flag.ContinueOnError)
+	f.StringVar(&o.Realm, "realm", "", "")
+	f.StringVar(&o.LocalIP, "ip", "", "")
+	f.StringVar(&o.Node, "node", "", "")
+	f.StringVar(&o.MachineUUID, "machine-uuid", "", "")
+	f.Int64Var(&o.Incarnation, "incarnation", 0, "")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if o.Incarnation < 1 {
+		return usageError{fmt.Errorf("-incarnation %d is below 1", o.Incarnation)}
+	}
+	if err := checkIP(o.LocalIP); err != nil {
+		return err
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	a, err := plan.Reenroll(ctx, c, o)
+	if err != nil {
+		return err
+	}
+	did := "appended"
+	if !a.Appended {
+		did = "already the last owner:"
+	}
+	_, err = fmt.Fprintf(stdout, "reenrolled %s.%s: %s node %s at incarnation %d; conflictAck %d to %d (%d conflicts acknowledged)\n",
+		o.Realm, o.LocalIP, did, o.Node, o.Incarnation, a.From, a.To, a.To-a.From)
 	return err
 }

@@ -18,6 +18,7 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -40,6 +41,7 @@ type fakeClient struct {
 	creates int
 	updates int
 	meddle  func(*fakeClient)
+	lost    int // this many updates take effect but fail
 }
 
 func newFake() *fakeClient {
@@ -91,6 +93,10 @@ func (f *fakeClient) Update(_ context.Context, r *Record) error {
 	n := clone(old)
 	n.Owners, n.ConflictAck = slices.Clone(r.Owners), r.ConflictAck
 	f.put(n)
+	if f.lost > 0 {
+		f.lost--
+		return errors.New("reply lost")
+	}
 	return nil
 }
 
@@ -209,5 +215,147 @@ func TestEnrollRVChanged(t *testing.T) {
 				t.Errorf("record changed to %+v", got)
 			}
 		})
+	}
+}
+
+const eo = "lab.10.77.0.11"
+
+// enrolled stores a record whose owners are A on w1, then B on w2 by
+// transfer.
+func enrolled(c *fakeClient, conflicts int64) {
+	c.put(&Record{Name: eo, ConflictAck: 1, Conflicts: conflicts, Owners: []Owner{
+		{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"},
+		{MachineUUID: uuidB, NodeName: "w2", Incarnation: 2, Reason: "transfer", FencingRef: "t-1"},
+	}})
+}
+
+func reported(uuid, node string, inc int64) ReenrollOptions {
+	return ReenrollOptions{Realm: "lab", LocalIP: "10.77.0.11", Node: node, MachineUUID: uuid, Incarnation: inc}
+}
+
+func TestReenrollWritesConflictAck(t *testing.T) {
+	localNotUTC(t)
+	for _, tc := range []struct {
+		name string
+		o    ReenrollOptions
+		ok   bool
+	}{
+		{"a later incarnation", reported(uuidA, "w1", 5), true},
+		{"the last owner, a transfer, again", reported(uuidB, "w2", 2), false},
+		{"an earlier incarnation", reported(uuidA, "w1", 1), false},
+		{"the same incarnation on another node", reported(uuidB, "w1", 2), false},
+		{"the same incarnation of another machine", reported(uuidA, "w2", 2), false},
+		{"incarnation 0", reported(uuidB, "w2", 0), false},
+	} {
+		c := newFake()
+		c.system = map[string]string{tc.o.Node: tc.o.MachineUUID}
+		enrolled(c, 3)
+		before := time.Now()
+		a, err := Reenroll(t.Context(), c, tc.o)
+		r := c.records[eo]
+		if (err == nil) != tc.ok || c.updates != len(r.Owners)-2 || (len(r.Owners) == 3) != tc.ok ||
+			tc.ok && a != (Ack{Appended: true, From: 1, To: 3}) {
+			t.Fatalf("%s: err %v, ack %+v, %d updates, owners %+v", tc.name, err, a, c.updates, r.Owners)
+		}
+		if !tc.ok {
+			continue
+		}
+		got := r.Owners[2]
+		at, err := time.Parse(time.RFC3339Nano, got.At)
+		if err != nil || at.Before(before) || !strings.HasSuffix(got.At, "Z") {
+			t.Errorf("%s: at %q", tc.name, got.At)
+		}
+		got.At = ""
+		want := Owner{MachineUUID: tc.o.MachineUUID, NodeName: tc.o.Node, Incarnation: tc.o.Incarnation, Reason: "reenroll"}
+		if !reflect.DeepEqual(got, want) || r.ConflictAck != 3 || r.Conflicts != 3 {
+			t.Errorf("%s: owner %+v, conflictAck %d of %d", tc.name, got, r.ConflictAck, r.Conflicts)
+		}
+	}
+}
+
+func TestReenrollRefusesBeforeWriting(t *testing.T) {
+	c := newFake()
+	c.system["w2"] = uuidA
+	enrolled(c, 3)
+	c.put(&Record{Name: "lab.10.77.0.13"})
+	for _, o := range []ReenrollOptions{
+		reported(uuidB, "w2", 3),
+		reported("lab-w1", "w1", 3),
+		{Realm: "lab", LocalIP: "10.77.0.12", Node: "w1", MachineUUID: uuidA, Incarnation: 3},
+		{Realm: "lab", LocalIP: "10.77.0.13", Node: "w1", MachineUUID: uuidA, Incarnation: 0},
+	} {
+		if _, err := Reenroll(t.Context(), c, o); err == nil || c.updates != 0 {
+			t.Errorf("%+v: err %v, %d updates", o, err, c.updates)
+		}
+	}
+}
+
+func TestReenrollRVChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		meddle  func(*Record)
+		ok      bool
+		owners  int
+		ack     int64
+		updates int
+	}{
+		{"status written", func(*Record) {}, true, 3, 3, 2},
+		{"conflict added", func(r *Record) { r.Conflicts++ }, false, 2, 1, 1},
+		{"transferred", func(r *Record) {
+			r.Owners = append(r.Owners, Owner{MachineUUID: uuidB, NodeName: "w2", Incarnation: 6, Reason: "transfer", FencingRef: "t-2"})
+		}, false, 3, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newFake()
+			enrolled(c, 3)
+			c.meddle = func(f *fakeClient) {
+				if f.updates == 1 {
+					r := clone(f.records[eo])
+					tc.meddle(r)
+					f.put(r)
+				}
+			}
+			_, err := Reenroll(t.Context(), c, reported(uuidA, "w1", 5))
+			r := c.records[eo]
+			if (err == nil) != tc.ok || c.updates != tc.updates || len(r.Owners) != tc.owners || r.ConflictAck != tc.ack {
+				t.Fatalf("err %v, %d updates, conflictAck %d, owners %+v", err, c.updates, r.ConflictAck, r.Owners)
+			}
+			if last := r.Owners[len(r.Owners)-1]; tc.ok && (last.Incarnation != 5 || last.Reason != "reenroll") {
+				t.Errorf("last owner %+v", last)
+			}
+		})
+	}
+}
+
+func TestReenrollAgainAppendsNothing(t *testing.T) {
+	for _, lost := range []int{0, 1} {
+		c := newFake()
+		enrolled(c, 3)
+		c.lost = lost
+		_, err1 := Reenroll(t.Context(), c, reported(uuidA, "w1", 5))
+		a, err2 := Reenroll(t.Context(), c, reported(uuidA, "w1", 5))
+		r := c.records[eo]
+		if (err1 == nil) != (lost == 0) || err2 != nil || a != (Ack{From: 3, To: 3}) || c.updates != 1 ||
+			len(r.Owners) != 3 || r.ConflictAck != 3 {
+			t.Errorf("lost %d: errors %v, %v, second ack %+v, %d updates, owners %+v", lost, err1, err2, a, c.updates, r.Owners)
+		}
+	}
+	// A conflict that came after the first run is acknowledged by itself.
+	c := newFake()
+	c.put(&Record{Name: eo, ConflictAck: 1, Conflicts: 4, Owners: []Owner{
+		{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"},
+		{MachineUUID: uuidA, NodeName: "w1", Incarnation: 5, Reason: "reenroll"},
+	}})
+	a, err := Reenroll(t.Context(), c, reported(uuidA, "w1", 5))
+	if r := c.records[eo]; err != nil || a != (Ack{From: 1, To: 4}) || len(r.Owners) != 2 || r.ConflictAck != 4 {
+		t.Errorf("ack only: err %v, ack %+v, owners %+v, conflictAck %d", err, a, r.Owners, r.ConflictAck)
+	}
+}
+
+func TestReenrollRefusesFreshEnroll(t *testing.T) {
+	c := newFake()
+	c.put(&Record{Name: eo, Owners: []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}})
+	if _, err := Reenroll(t.Context(), c, reported(uuidA, "w1", 1)); err == nil || c.updates != 0 || len(c.records[eo].Owners) != 1 {
+		t.Errorf("err %v, %d updates, owners %+v", err, c.updates, c.records[eo].Owners)
 	}
 }

@@ -123,6 +123,66 @@ func Enroll(ctx context.Context, c Client, o EnrollOptions) error {
 	return fmt.Errorf("%s %w, %s", r.Name, ErrExists, describe(got.Owners))
 }
 
+// ReenrollOptions are the machine UUID and incarnation a node reports.
+type ReenrollOptions struct {
+	Realm, LocalIP, Node, MachineUUID string
+	Incarnation                       int64
+}
+
+// Ack is what a reenroll wrote: whether it appended the owner, and
+// conflictAck before and after.
+type Ack struct {
+	Appended bool
+	From, To int64
+}
+
+// Reenroll appends the owner a node reports, with reason reenroll, to the
+// record of o.LocalIP and acknowledges the record's conflicts in the same
+// write. Run again, it appends nothing.
+func Reenroll(ctx context.Context, c Client, o ReenrollOptions) (Ack, error) {
+	if o.Incarnation < 1 {
+		return Ack{}, fmt.Errorf("incarnation %d is below 1", o.Incarnation)
+	}
+	if err := checkMachine(ctx, c, o.Node, o.MachineUUID); err != nil {
+		return Ack{}, err
+	}
+	name := o.Realm + "." + o.LocalIP
+	mine := Owner{MachineUUID: o.MachineUUID, NodeName: o.Node, Incarnation: o.Incarnation, Reason: "reenroll"}
+	seen := int64(-1)
+	for {
+		r, err := c.Get(ctx, name)
+		if err != nil {
+			return Ack{}, fmt.Errorf("%s: %w", name, err)
+		}
+		// Only the conflicts there at the first read were shown to be acknowledged.
+		if seen >= 0 && r.Conflicts > seen {
+			return Ack{}, fmt.Errorf("%s got %d more conflicts while it was being written; look at them and run reenroll again",
+				name, r.Conflicts-seen)
+		}
+		seen = r.Conflicts
+		a := Ack{From: r.ConflictAck, To: r.Conflicts}
+		n := len(r.Owners)
+		switch {
+		case n > 0 && sameOwner(r.Owners[n-1], mine):
+			// An earlier run appended it; it may have lost the reply.
+			if r.ConflictAck == r.Conflicts {
+				return a, nil
+			}
+		case n > 0 && o.Incarnation <= r.Owners[n-1].Incarnation:
+			return Ack{}, fmt.Errorf("%s is %s; a reenroll needs a later incarnation", name, describe(r.Owners))
+		default:
+			mine.At = now()
+			r.Owners = append(r.Owners, mine)
+			a.Appended = true
+		}
+		r.ConflictAck = r.Conflicts
+		// On a conflict, judge the record again as it is now.
+		if err := c.Update(ctx, r); !errors.Is(err, ErrConflict) {
+			return a, err
+		}
+	}
+}
+
 func sameOwner(a, b Owner) bool {
 	return a.MachineUUID == b.MachineUUID && a.NodeName == b.NodeName &&
 		a.Incarnation == b.Incarnation && a.Reason == b.Reason
