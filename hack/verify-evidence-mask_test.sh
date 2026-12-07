@@ -206,6 +206,28 @@ d=$(mktemp -d "$tmp/ev.XXXXXX")
   printf '\nopened /home/evuser/x\n\0\n'
 } >"$d/big.log"
 check "NUL after the first MiB" "$d" 1 "$d/big.log"
+# name NAME WANT: checks a directory holding only a clean file at NAME. A
+# name that is a hit must be counted, not printed.
+name() {
+  local d
+  d=$(mktemp -d "$tmp/ev.XXXXXX")
+  mkdir -p "$(dirname "$d/$1")"
+  printf 'clean\n' >"$d/$1"
+  check "name $1" "$d" "$2" "$([[ $2 == 0 ]] || echo "$d: ")"
+  if grep -qF "${1##*/}" <<<"$err"; then
+    fails=$((fails + 1))
+    echo "FAIL name $1: printed the name"
+  fi
+}
+name lab/journal-start-evhost.json 1
+name EVHOST/a.log 1
+name evuser.log 1
+name peers/8.8.8.8/a.log 1
+name peers/2606:4700::1/a.log 1
+name 8.8.4.4 1
+name lab/journal-start-lab-host.json 0
+name peers/10.77.10.11/a.log 0
+
 # Every G0a run directory holds a copy of g0.cfg.
 check "kamailio config" "$hack/../config/kamailio" 0 ""
 

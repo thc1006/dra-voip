@@ -47,14 +47,18 @@
 # end, as in CR LF, counts as the line end.
 #
 # Not seen: addresses inside a word or a longer number, such as "host-8.8.8.8"
-# and "id=8.8.8.8.1", addresses in the binary headers of a pcap, and file and
-# directory names. Seen though harmless: versions with no such word before
-# them, such as "libfoo 1.2.3.4" and "1:2.36.1.2", outside sbom.txt.
+# and "id=8.8.8.8.1", and addresses in the binary headers of a pcap. Seen
+# though harmless: versions with no such word before them, such as
+# "libfoo 1.2.3.4" and "1:2.36.1.2", outside sbom.txt.
 #
-# Prints the file and line of each hit, or the number of hits in a binary
-# file, never the text, and exits 1 if there is one, or if a file is a
-# symlink, is unreadable or cannot be listed. Exits 2 when a tool it needs
-# is missing.
+# File and directory names below DIR get the same checks. Each path that is a
+# hit, through its own name or a directory's, is counted and never printed,
+# and a file there is not read.
+#
+# Prints the file and line of each hit, the number of hits in a binary file or
+# the number of names that are hits, never the text, and exits 1 if there is
+# one, or if a file is a symlink, is unreadable or cannot be listed. Exits 2
+# when a tool it needs is missing.
 
 set -o errexit -o nounset -o pipefail
 
@@ -185,14 +189,27 @@ function global6(a,  g, n, i, e) {
   }
 }'
 
+# Succeeds if the string $1 holds something to mask.
+masks() {
+  LC_ALL=C grep -q -a -i -F "${patterns[@]}" <<<"$1" ||
+    { [[ -n $user ]] && [[ -n $(MASK_USER=$user awk "$userword" <<<"$1") ]]; } ||
+    [[ -n $(awk "$addresses" <<<"$1") ]]
+}
+
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
-hits=0
-if ! find "$1" ! -type d -print0 >"$list"; then
+hits=0 names=0
+if ! find "$1" -mindepth 1 -print0 >"$list"; then
   echo "$1: cannot list every file" >&2
   hits=1
 fi
 while IFS= read -r -d '' f; do
+  # The path below DIR, so that DIR's own path does not count.
+  if masks "${f#"$1"}"; then
+    names=$((names + 1))
+    continue
+  fi
+  if [[ -d $f && ! -L $f ]]; then continue; fi
   if [[ -L $f || ! -f $f ]]; then
     echo "$f: not a regular file" >&2
     hits=1
@@ -233,4 +250,8 @@ while IFS= read -r -d '' f; do
     done < <(awk "$addresses" "$f")
   fi
 done <"$list"
+if ((names)); then
+  echo "$1: file or directory names to mask: $names" >&2
+  hits=1
+fi
 exit "$hits"
