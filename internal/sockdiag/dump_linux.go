@@ -32,6 +32,9 @@ import (
 const (
 	sizeofReq     = 56 // struct inet_diag_req_v2
 	sizeofDiagMsg = 72 // struct inet_diag_msg
+
+	inetDiagSKV6Only = 11 // INET_DIAG_SKV6ONLY
+	nlaTypeMask      = 0x3fff
 )
 
 var native = binary.NativeEndian
@@ -162,6 +165,18 @@ func socket(b []byte, p Proto) (Socket, error) {
 		return Socket{}, fmt.Errorf("sockdiag: address family %d", s.Family)
 	}
 	s.Local = netip.AddrPortFrom(a, binary.BigEndian.Uint16(b[4:]))
+	// The kernel sends INET_DIAG_SKV6ONLY only for IPv6 sockets in LISTEN
+	// or CLOSE; without it V6Only stays false, the conservative side.
+	for b = b[sizeofDiagMsg:]; len(b) >= 4; {
+		l := int(native.Uint16(b))
+		if l < 4 || l > len(b) {
+			return Socket{}, fmt.Errorf("sockdiag: attribute length %d of %d", l, len(b))
+		}
+		if native.Uint16(b[2:])&nlaTypeMask == inetDiagSKV6Only && l > 4 {
+			s.V6Only = b[4] != 0
+		}
+		b = b[min((l+3)&^3, len(b)):]
+	}
 	return s, nil
 }
 
