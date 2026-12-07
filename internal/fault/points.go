@@ -18,9 +18,12 @@ limitations under the License.
 // with the dravoip_faults tag. In other builds the points do nothing.
 package fault
 
+import "errors"
+
 // Points of the crash tests. Those named before-something, and
 // unprepare/revoke-write, come before their step writes anything; every
-// other point comes after its step's write is on disk.
+// other point comes after its step's write is on disk, unless its comment
+// says otherwise.
 const (
 	PrepareAfterIntent         = "prepare/after-intent"
 	PrepareAfterWitness        = "prepare/after-witness"
@@ -44,7 +47,20 @@ const (
 	WIDAfterChunkReseal        = "wid/after-chunk-reseal"
 	CreateAfterOpen            = "create/after-open"
 	CreateBeforeRename         = "create/before-rename"
+	// Before the node registers with the kubelet.
+	StartRegisterEarly = "start/register-early"
+	// After the fsync of the claims directory that made the creation or
+	// removal of a config directory durable.
+	FilesAfterClaimsDirFsync = "files/after-claims-dir-fsync"
+	// At the removal of the files a writer wrote for an intent that was
+	// abandoned meanwhile; an error there stands for a failed removal.
+	FilesDeleteOwnAfterAbandon = "files/delete-own-after-abandon"
 )
+
+// ErrReorder is what StartRegisterEarly returns when faults.json reorders
+// the start: the caller then registers before it rebuilds the CDI specs.
+// No other point can return it.
+var ErrReorder = errors.New("fault: register before the CDI specs are rebuilt")
 
 // all lists every point, so that faults.json cannot name one that is not
 // in the code.
@@ -71,4 +87,7 @@ var all = []string{
 	WIDAfterChunkReseal,
 	CreateAfterOpen,
 	CreateBeforeRename,
+	StartRegisterEarly,
+	FilesAfterClaimsDirFsync,
+	FilesDeleteOwnAfterAbandon,
 }

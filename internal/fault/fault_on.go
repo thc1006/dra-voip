@@ -82,6 +82,8 @@ func PointData(name string, data []byte) error {
 		time.Sleep(d)
 	case "error":
 		return fmt.Errorf("fault at %s: %w", name, syscall.Errno(e.Errno))
+	case "reorder":
+		return ErrReorder
 	}
 	return nil
 }
@@ -161,6 +163,8 @@ func (e entry) valid() bool {
 	switch e.Action {
 	case "kill", "corrupt":
 		return !file && !delay && !errno
+	case "reorder":
+		return e.Point == StartRegisterEarly && !file && !delay && !errno
 	case "pause":
 		return file && !delay && !errno
 	case "delay":

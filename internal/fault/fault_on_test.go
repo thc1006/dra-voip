@@ -228,3 +228,26 @@ func TestPointProcessActions(t *testing.T) {
 		checkHits(t, dir, "prepare/after-cas kill")
 	})
 }
+
+func TestReorderOnlyAtRegisterEarly(t *testing.T) {
+	dir := faults(t, `[{"point": "start/register-early", "action": "reorder", "count": 1}]`)
+	if err := Point(StartRegisterEarly); !errors.Is(err, ErrReorder) {
+		t.Errorf("first hit: %v", err)
+	}
+	if err := Point(StartRegisterEarly); err != nil {
+		t.Errorf("used up: %v", err)
+	}
+	checkHits(t, dir, "start/register-early reorder")
+
+	for _, bad := range []string{
+		`[{"point": "prepare/after-cas", "action": "reorder", "count": 1}]`,
+		`[{"point": "files/after-claims-dir-fsync", "action": "reorder", "count": 1}]`,
+		`[{"point": "start/register-early", "action": "reorder", "delay": "1ms", "count": 1}]`,
+	} {
+		dir := faults(t, bad)
+		if err := Point(StartRegisterEarly); err == nil || errors.Is(err, ErrReorder) {
+			t.Errorf("%s: %v", bad, err)
+		}
+		checkHits(t, dir)
+	}
+}
