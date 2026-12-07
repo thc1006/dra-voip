@@ -17,7 +17,13 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -47,4 +53,64 @@ func HostTcpdump(stateDir string) g0a.Tcpdump {
 		}
 		return exec.Command(c.Argv[0], c.Argv[1:]...)
 	}}
+}
+
+// captureFiles are the pcap, stderr and exit files of iface's capture under
+// dir/capture. The bridge's keep the G0a names, which g0a.Analyze reads.
+func captureFiles(dir, iface string) (pcap, stderr, exit string) {
+	if iface == lab.MediaBridge {
+		d := filepath.Join(dir, "capture")
+		return filepath.Join(d, "bridge.pcap"), filepath.Join(d, "tcpdump.stderr"), filepath.Join(d, "tcpdump.exit")
+	}
+	base := filepath.Join(dir, "capture", "tap-"+iface)
+	return base + ".pcap", base + ".stderr", base + ".exit"
+}
+
+// Captures are the host captures of one run.
+type Captures struct {
+	dir    string
+	ifaces []string
+	caps   []*g0a.Capture
+}
+
+// StartCaptures starts a capture on each of CaptureIfaces(l) into
+// dir/capture, each listening before the next starts. When one fails to
+// start, it stops those already started before it returns the error.
+func StartCaptures(ctx context.Context, td g0a.Tcpdump, l lab.Lab, dir string) (*Captures, error) {
+	cs := &Captures{dir: dir}
+	for _, iface := range CaptureIfaces(l) {
+		pcap, stderr, _ := captureFiles(dir, iface)
+		c, err := td.StartFiles(ctx, iface, pcap, stderr)
+		if err != nil {
+			_, serr := cs.Stop()
+			return nil, errors.Join(fmt.Errorf("capture on %s: %w", iface, err), serr)
+		}
+		cs.ifaces, cs.caps = append(cs.ifaces, iface), append(cs.caps, c)
+	}
+	return cs, nil
+}
+
+// Stop stops every capture and returns each result by interface. Each
+// capture that exited gets its exit code, in decimal and a newline, in its
+// exit file; a G0b run has no G0a down to write the bridge's.
+func (cs *Captures) Stop() (map[string]g0a.StopResult, error) {
+	res := map[string]g0a.StopResult{}
+	var errs []error
+	for i, c := range cs.caps {
+		iface := cs.ifaces[i]
+		r, err := c.Stop()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("capture on %s: %w", iface, err))
+		}
+		select {
+		case <-c.Done():
+			res[iface] = r
+			_, _, exit := captureFiles(cs.dir, iface)
+			if err := os.WriteFile(exit, []byte(strconv.Itoa(r.ExitCode)+"\n"), 0o644); err != nil {
+				errs = append(errs, err)
+			}
+		default: // still running: no exit code to write
+		}
+	}
+	return res, errors.Join(errs...)
 }
