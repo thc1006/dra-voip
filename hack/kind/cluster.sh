@@ -33,7 +33,13 @@
 
 set -o errexit -o nounset -o pipefail
 
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# create runs from the repository root, so the script and the record are
+# named by absolute paths.
+self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${BASH_SOURCE[0]##*/}
+root=${self%/hack/kind/*}
+if [[ -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
+  KIND_NODE_IMAGE_RECORD=$(realpath -e "$KIND_NODE_IMAGE_RECORD")
+fi
 export KIND_EXPERIMENTAL_PROVIDER=podman
 
 # node_image sets image and image_id from KIND_NODE_IMAGE_RECORD and checks
@@ -99,10 +105,10 @@ create() { # NAME DIR
   trap 'stop_create 143' TERM
   if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" kind create cluster --name "$1" \
     --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
-    ! in_session "${BASH_SOURCE[0]}" prepare "$1" "$2" ||
+    ! in_session "$self" prepare "$1" "$2" ||
     ! in_session podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
-    ! in_session "${BASH_SOURCE[0]}" record "$1" "$2"; then
+    ! in_session "$self" record "$1" "$2"; then
     echo "cluster.sh: creating $1 failed; deleting it" >&2
     delete "$1" "$2" || true
     return 1
