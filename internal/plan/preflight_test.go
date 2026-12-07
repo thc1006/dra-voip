@@ -29,6 +29,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func node(name string, labels map[string]string) *corev1.Node {
@@ -65,14 +68,38 @@ func lines(t *testing.T, r Report) []string {
 	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 }
 
-var goodHost = HostFacts{NetNSMode: "ioctl"}
+var goodHost = HostFacts{NetNSMode: "ioctl", PortRange: "32768\t60999", UnprivilegedPortStart: "1024",
+	UDP: sockdiag.Dump{Complete: true}, TCP: sockdiag.Dump{Complete: true}}
+
+// apiserver is a kube-apiserver Pod with args.
+func apiserver(name string, args ...string) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kube-system", Labels: map[string]string{"component": "kube-apiserver"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Command: append([]string{"kube-apiserver"}, args...)}}}}
+}
+
+type fakeRecords struct {
+	items []v1alpha1.EndpointOwnership
+	err   error
+}
+
+func (f fakeRecords) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	return &v1alpha1.EndpointOwnershipList{Items: f.items}, f.err
+}
+
+// only returns the lines of the items named.
+func only(lines []string, items ...string) []string {
+	return slices.DeleteFunc(lines, func(l string) bool {
+		return !slices.Contains(items, strings.Fields(l)[1])
+	})
+}
 
 func TestPreflightHostItems(t *testing.T) {
 	bad := HostFacts{StateDir: "/var/lib/dra-voip has mode 0755, not 0700", PeerPidfd: "proc: SO_PEERPIDFD: protocol not available",
 		NetNSMode: "proc", VMGenID: "a VM with no device bound to the vmgenid driver"}
-	kc := fake.NewClientset(node("a", nil), node("b", nil))
+	bad.PortRange, bad.UnprivilegedPortStart, bad.UDP, bad.TCP = goodHost.PortRange, "1024", goodHost.UDP, goodHost.TCP
+	kc := fake.NewClientset(node("a", nil), node("b", nil), apiserver("kube-apiserver-a"))
 	probe := []byte("probe binary")
-	r, err := Preflight(t.Context(), kc, fakeNodes(t, probe, map[string]any{"a": goodHost, "b": bad}), probe)
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, probe, map[string]any{"a": goodHost, "b": bad}), probe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,13 +110,16 @@ func TestPreflightHostItems(t *testing.T) {
 		`warn netns-ioctl b: mode "proc": callers' network namespaces are read from /proc`,
 		"warn vmgenid b: a VM with no device bound to the vmgenid driver",
 	}
-	if got := lines(t, r); !slices.Equal(got, want) {
+	if got := only(lines(t, r), "state-dir", "peer-pidfd", "netns-ioctl", "vmgenid"); !slices.Equal(got, want) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if r.OK() {
 		t.Error("OK with failed items")
 	}
-	if !r[:4].OK() || !append(r[:4:4], r[6:]...).OK() {
+	if slices.ContainsFunc(r, func(x Result) bool { return x.Subject == "a" && x.Err != nil }) {
+		t.Errorf("node a failed: %v", r)
+	}
+	if !slices.DeleteFunc(r, func(x Result) bool { return x.Err != nil && !x.Warning }).OK() {
 		t.Error("not OK with only passes and warnings")
 	}
 }
@@ -97,11 +127,11 @@ func TestPreflightHostItems(t *testing.T) {
 func TestPreflightNodeFactsFail(t *testing.T) {
 	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", nil))
 	facts := map[string]any{"a": errors.New("podman a: exit status 125"), "b": `{"netnsMode":"ioctl","extra":1}`, "c": goodHost}
-	r, err := Preflight(t.Context(), kc, fakeNodes(t, nil, facts), nil)
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, facts), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := lines(t, r)
+	got := lines(t, r)[1:]
 	if got[0] != "FAIL node-facts a: podman a: exit status 125" || !strings.HasPrefix(got[1], "FAIL node-facts b: node-facts: json: unknown field") ||
 		got[2] != "ok   state-dir c" {
 		t.Errorf("report:\n%s", strings.Join(got, "\n"))

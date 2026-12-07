@@ -31,6 +31,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // fakeCluster has one node, n1, whose node-facts prints facts.
@@ -38,8 +39,10 @@ func fakeCluster(t *testing.T, facts string) {
 	t.Helper()
 	oldKube, oldExec, oldSelf := newKube, nodeExec, self
 	t.Cleanup(func() { newKube, nodeExec, self = oldKube, oldExec, oldSelf })
-	newKube = func(string) (kubernetes.Interface, error) {
-		return fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}), nil
+	newKube = func(string) (kubernetes.Interface, plan.Records, error) {
+		apiserver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "kube-apiserver-n1", Namespace: "kube-system",
+			Labels: map[string]string{"component": "kube-apiserver"}}}
+		return fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}, apiserver), noRecords{}, nil
 	}
 	self = func() ([]byte, error) { return []byte("probe"), nil }
 	nodeExec = func(via string) (plan.Exec, error) {
@@ -50,18 +53,27 @@ func fakeCluster(t *testing.T, facts string) {
 	}
 }
 
+const good = `{"netnsMode":"ioctl","PortRange":"32768 60999","UnprivilegedPortStart":"1024",
+	"UDP":{"Complete":true},"TCP":{"Complete":true}}`
+
+type noRecords struct{}
+
+func (noRecords) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	return &v1alpha1.EndpointOwnershipList{}, nil
+}
+
 func TestMainPreflight(t *testing.T) {
 	for _, tc := range []struct {
 		facts, line string
 		rc          int
 	}{
-		{`{"netnsMode":"ioctl"}`, "ok   state-dir n1\n", 0},
-		{`{"netnsMode":"ioctl","stateDir":"/var/lib/dra-voip is on tmpfs"}`, "FAIL state-dir n1: /var/lib/dra-voip is on tmpfs\n", 1},
+		{good, "ok   state-dir n1\n", 0},
+		{strings.Replace(good, "{", `{"stateDir":"/var/lib/dra-voip is on tmpfs",`, 1), "FAIL state-dir n1: /var/lib/dra-voip is on tmpfs\n", 1},
 	} {
 		fakeCluster(t, tc.facts)
 		var stdout, stderr bytes.Buffer
 		rc := Main([]string{"preflight", "-exec", "podman"}, &stdout, &stderr)
-		if rc != tc.rc || !strings.HasPrefix(stdout.String(), tc.line) {
+		if rc != tc.rc || !strings.Contains(stdout.String(), tc.line) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.facts, rc, stdout.String(), stderr.String())
 		}
 		if failed := strings.Contains(stderr.String(), "must not be installed"); failed != (tc.rc == 1) {

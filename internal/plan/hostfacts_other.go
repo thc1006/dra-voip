@@ -18,9 +18,12 @@ limitations under the License.
 
 package plan
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // CollectHost runs the probes of node-facts on this host.
-func CollectHost() (HostFacts, error) {
+func CollectHost(context.Context) (HostFacts, error) {
 	return HostFacts{}, errors.New("node-facts runs only on Linux")
 }

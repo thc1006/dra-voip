@@ -17,12 +17,17 @@ limitations under the License.
 package plan
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 // diskTemp returns a temporary directory that is not on tmpfs.
@@ -115,5 +120,48 @@ func TestStateDirTrials(t *testing.T) {
 	openDirect = func(string) (int, error) { return -1, unix.EINVAL }
 	if err := checkStateDir(stateDir(t, diskTemp(t), 0o700), os.Getuid()); err == nil || !strings.Contains(err.Error(), "O_DIRECT read: invalid argument") {
 		t.Errorf("O_DIRECT: %v", err)
+	}
+}
+
+func TestCollectPorts(t *testing.T) {
+	dir := t.TempDir()
+	for name, v := range map[string]string{"ip_local_port_range": "32768\t60999\n", "ip_local_reserved_ports": "\n", "ip_unprivileged_port_start": "1024\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldDir, oldRead := sysctlDir, readSocket
+	t.Cleanup(func() { sysctlDir, readSocket = oldDir, oldRead })
+	sysctlDir = dir
+	readSocket = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+		return sockdiag.Dump{Complete: p == sockdiag.UDP}, nil
+	}
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	var st syscall.Stat_t
+	rc, err := c.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.Control(func(fd uintptr) { err = syscall.Fstat(int(fd), &st) }); err != nil {
+		t.Fatal(err)
+	}
+	var f HostFacts
+	if err := collectPorts(t.Context(), &f); err != nil {
+		t.Fatal(err)
+	}
+	comm, _ := os.ReadFile("/proc/self/comm")
+	if f.PortRange != "32768\t60999" || f.ReservedPorts != "" || f.UnprivilegedPortStart != "1024" || !f.UDP.Complete || f.TCP.Complete ||
+		f.Owners[st.Ino] != strings.TrimSpace(string(comm)) {
+		t.Errorf("%+v; socket %d owner %q", f, st.Ino, f.Owners[st.Ino])
+	}
+	if err := os.Remove(filepath.Join(dir, "ip_unprivileged_port_start")); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectPorts(t.Context(), &HostFacts{}); err == nil {
+		t.Error("missing sysctl ignored")
 	}
 }

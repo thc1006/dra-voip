@@ -23,11 +23,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 // StateDir is dra-voip-node's state directory on a node.
@@ -62,6 +65,9 @@ func (r Report) OK() bool {
 func (r Report) Write(w io.Writer) error {
 	var b strings.Builder
 	for _, x := range r {
+		if x.Err != nil {
+			x.Err = errors.New(strings.ReplaceAll(x.Err.Error(), "\n", "; "))
+		}
 		switch {
 		case x.Err == nil:
 			fmt.Fprintf(&b, "ok   %s %s\n", x.Item, x.Subject)
@@ -86,6 +92,12 @@ type HostFacts struct {
 	PeerPidfd string `json:"peerPidfd,omitempty"`
 	NetNSMode string `json:"netnsMode"`
 	VMGenID   string `json:"vmgenid,omitempty"`
+	// The sysctls of the host's port ranges, as read.
+	PortRange, ReservedPorts, UnprivilegedPortStart string
+	Addresses                                       []netip.Addr
+	UDP, TCP                                        sockdiag.Dump
+	// Owners maps a socket's inode to the command of a process holding it.
+	Owners map[uint64]string
 }
 
 // probeScript runs the program it reads from stdin with its arguments.
@@ -132,12 +144,18 @@ func errOf(s string) error {
 
 // Preflight runs the checks of a cluster before dra-voip is installed or
 // upgraded. probe is the dra-voip-plan binary that ex runs on each node.
-func Preflight(ctx context.Context, kc kubernetes.Interface, ex Exec, probe []byte) (Report, error) {
+func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte) (Report, error) {
 	nodes, err := kc.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
+	blocks, err := nodeBlocks(ctx, rs)
+	if err != nil {
+		return nil, err
+	}
 	var r Report
+	nodePort, err := nodePortRange(ctx, kc)
+	r.add("node-port-range", "cluster", err)
 	for _, n := range nodes.Items {
 		f, err := readHost(ctx, ex, n.Name, probe)
 		if err != nil {
@@ -145,6 +163,7 @@ func Preflight(ctx context.Context, kc kubernetes.Interface, ex Exec, probe []by
 			continue
 		}
 		checkHost(&r, n.Name, f)
+		checkPorts(&r, n.Name, f, nodePort, blocks[n.Name])
 	}
 	return r, nil
 }

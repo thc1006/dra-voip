@@ -67,13 +67,18 @@ var newClient = func() (plan.Client, error) {
 	return nil, errors.New("this build has no cluster client")
 }
 
-// newKube connects to the cluster's core API; a seam for tests.
-var newKube = func(kubeconfig string) (kubernetes.Interface, error) {
+// newKube connects to the cluster; a seam for tests.
+var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Records, error) {
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return kubernetes.NewForConfig(cfg)
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	eo, err := kube.NewEO(cfg)
+	return kc, eo, err
 }
 
 // nodeExec reaches the nodes; a seam for tests.
@@ -238,11 +243,11 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	kc, err := newKube(*kubeconfig)
+	kc, rs, err := newKube(*kubeconfig)
 	if err != nil {
 		return err
 	}
-	r, err := plan.Preflight(ctx, kc, ex, probe)
+	r, err := plan.Preflight(ctx, kc, rs, ex, probe)
 	if err != nil {
 		return err
 	}
@@ -256,11 +261,11 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 }
 
 // nodeFacts is what preflight runs on each node; it prints JSON.
-func nodeFacts(_ context.Context, args []string, stdout io.Writer) error {
+func nodeFacts(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := parse(flag.NewFlagSet("node-facts", flag.ContinueOnError), args); err != nil {
 		return err
 	}
-	h, err := plan.CollectHost()
+	h, err := plan.CollectHost(ctx)
 	if err != nil {
 		return err
 	}

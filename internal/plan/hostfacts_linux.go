@@ -17,20 +17,29 @@ limitations under the License.
 package plan
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 // CollectHost runs the probes of node-facts on this host.
-func CollectHost() (HostFacts, error) {
+func CollectHost(ctx context.Context) (HostFacts, error) {
 	f := HostFacts{NetNSMode: proc.ProbeNetNSMode().String()}
+	if err := collectPorts(ctx, &f); err != nil {
+		return f, err
+	}
 	if err := checkStateDir(StateDir, 0); err != nil {
 		f.StateDir = err.Error()
 	}
@@ -117,4 +126,68 @@ func directRead(path string) error {
 		err = fmt.Errorf("read %d of %d bytes", n, len(buf))
 	}
 	return err
+}
+
+// Seams for tests.
+var (
+	sysctlDir  = "/proc/sys/net/ipv4"
+	procDir    = "/proc"
+	readSocket = sockdiag.Read
+)
+
+// collectPorts reads the port sysctls, the IPv4 addresses, the UDP and TCP
+// sockets and the commands of the processes that hold them.
+func collectPorts(ctx context.Context, f *HostFacts) error {
+	for name, dst := range map[string]*string{"ip_local_port_range": &f.PortRange,
+		"ip_local_reserved_ports": &f.ReservedPorts, "ip_unprivileged_port_start": &f.UnprivilegedPortStart} {
+		b, err := os.ReadFile(filepath.Join(sysctlDir, name))
+		if err != nil {
+			return err
+		}
+		*dst = strings.TrimSpace(string(b))
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return err
+	}
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
+			f.Addresses = append(f.Addresses, p.Addr())
+		}
+	}
+	if f.UDP, err = readSocket(ctx, sockdiag.UDP); err != nil {
+		return err
+	}
+	if f.TCP, err = readSocket(ctx, sockdiag.TCP); err != nil {
+		return err
+	}
+	f.Owners = socketOwners()
+	return nil
+}
+
+// socketOwners maps the inode of each socket a process holds to the
+// process's command. Processes that end meanwhile are left out.
+func socketOwners() map[uint64]string {
+	owners := map[uint64]string{}
+	pids, _ := os.ReadDir(procDir)
+	for _, p := range pids {
+		if _, err := strconv.Atoi(p.Name()); err != nil {
+			continue
+		}
+		comm, err := os.ReadFile(filepath.Join(procDir, p.Name(), "comm"))
+		if err != nil {
+			continue
+		}
+		fds := filepath.Join(procDir, p.Name(), "fd")
+		entries, _ := os.ReadDir(fds)
+		for _, e := range entries {
+			l, _ := os.Readlink(filepath.Join(fds, e.Name()))
+			if n, ok := strings.CutPrefix(l, "socket:["); ok {
+				if ino, err := strconv.ParseUint(strings.TrimSuffix(n, "]"), 10, 64); err == nil {
+					owners[ino] = strings.TrimSpace(string(comm))
+				}
+			}
+		}
+	}
+	return owners
 }
