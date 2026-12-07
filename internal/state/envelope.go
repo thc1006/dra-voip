@@ -1,0 +1,159 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"strconv"
+	"strings"
+)
+
+// Every value is an envelope: format id "DV", envelope version, kind,
+// payload version (2 bytes), encoding, a reserved zero byte, payload
+// length L (4 bytes), the payload, and a crc32c (4 bytes). Bytes 0 to 2
+// and 8 to 11, the trailing crc32c and its input never change in any
+// envelope version, so any value can be checked before it is understood.
+const (
+	EnvelopeVersion = 1
+	EnvelopeLen     = headerLen + 4
+	headerLen       = 12
+)
+
+// MaxKeySize is bbolt's limit on keys and bucket names.
+const MaxKeySize = 32768
+
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+// Kind is the record kind of a value.
+type Kind uint8
+
+// Encoding is how a payload is encoded.
+type Encoding uint8
+
+const (
+	JSON   Encoding = 0x01
+	Binary Encoding = 0x02 // fixed layout
+	Raw    Encoding = 0x03 // the bytes of an outside file
+)
+
+// Header is what a writer chooses in an envelope.
+type Header struct {
+	Kind     Kind
+	Version  uint16 // payload version
+	Encoding Encoding
+}
+
+// Verdict says why something stored cannot be used.
+type Verdict int
+
+const (
+	// Corrupt is positive evidence that the bytes are not those written.
+	Corrupt Verdict = iota + 1
+	// Unreadable bytes are intact, but this binary does not understand them.
+	Unreadable
+)
+
+func (v Verdict) String() string {
+	switch v {
+	case Corrupt:
+		return "corrupt"
+	case Unreadable:
+		return "unreadable"
+	}
+	return "verdict " + strconv.Itoa(int(v))
+}
+
+// ValueError is a stored value that cannot be used.
+type ValueError struct {
+	Verdict Verdict
+	Path    [][]byte // bucket names from the root, then the key
+	Reason  string
+}
+
+func (e *ValueError) Error() string {
+	where := make([]string, len(e.Path))
+	for i, b := range e.Path {
+		where[i] = strconv.Quote(string(b))
+	}
+	return fmt.Sprintf("%v value at %s: %s", e.Verdict, strings.Join(where, "/"), e.Reason)
+}
+
+// Seal wraps payload in the envelope of the value at key in the buckets of
+// path.
+func Seal(path [][]byte, key []byte, h Header, payload []byte) []byte {
+	v := make([]byte, headerLen, EnvelopeLen+len(payload))
+	v[0], v[1], v[2], v[3] = 'D', 'V', EnvelopeVersion, byte(h.Kind)
+	binary.BigEndian.PutUint16(v[4:], h.Version)
+	v[6] = byte(h.Encoding)
+	binary.BigEndian.PutUint32(v[8:], uint32(len(payload)))
+	v = append(v, payload...)
+	return binary.BigEndian.AppendUint32(v, checksum(path, key, v))
+}
+
+// Open checks the value at key in the buckets of path in the order the
+// format fixes, and returns its header and payload, which aliases value.
+// A crc32c mismatch is corrupt whatever the envelope version reads.
+func Open(path [][]byte, key, value []byte) (Header, []byte, error) {
+	bad := func(v Verdict, format string, a ...any) (Header, []byte, error) {
+		where := append(path[:len(path):len(path)], key)
+		return Header{}, nil, &ValueError{v, where, fmt.Sprintf(format, a...)}
+	}
+	n := len(value) - EnvelopeLen
+	switch {
+	case n < 0:
+		return bad(Corrupt, "%d bytes, shorter than an envelope", len(value))
+	case value[0] != 'D' || value[1] != 'V':
+		return bad(Corrupt, "format id %x", value[:2])
+	case uint64(binary.BigEndian.Uint32(value[8:])) != uint64(n):
+		return bad(Corrupt, "payload length %d in %d bytes", binary.BigEndian.Uint32(value[8:]), len(value))
+	}
+	body := value[:headerLen+n]
+	if stored, sum := binary.BigEndian.Uint32(value[headerLen+n:]), checksum(path, key, body); stored != sum {
+		return bad(Corrupt, "crc32c %08x, computed %08x", stored, sum)
+	}
+	if value[2] != EnvelopeVersion {
+		return bad(Unreadable, "envelope version %d", value[2])
+	}
+	if value[7] != 0 {
+		return bad(Unreadable, "reserved byte %#x", value[7])
+	}
+	h := Header{Kind(value[3]), binary.BigEndian.Uint16(value[4:]), Encoding(value[6])}
+	return h, value[headerLen:][:n], nil
+}
+
+// checksum is the crc32c of prefix(path, key) and then body, the header
+// and payload.
+func checksum(path [][]byte, key, body []byte) uint32 {
+	return crc32.Update(crc32.Checksum(prefix(path, key), castagnoli), castagnoli, body)
+}
+
+// prefix is the depth, the bucket path plus the key, and then each bucket
+// name and the key with a 2-byte length. The depth keeps inputs of
+// different depths from chaining into the same bytes.
+func prefix(path [][]byte, key []byte) []byte {
+	p := []byte{byte(len(path) + 1)}
+	for _, b := range append(path[:len(path):len(path)], key) {
+		if len(b) > MaxKeySize {
+			panic(fmt.Sprintf("state: %d-byte bucket name or key", len(b)))
+		}
+		p = binary.BigEndian.AppendUint16(p, uint16(len(b)))
+		p = append(p, b...)
+	}
+	return p
+}
