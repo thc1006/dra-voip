@@ -60,6 +60,8 @@ type Topology struct {
 	Injector Host
 	// Sets maps a caller's SIP user name to the relay set of its calls.
 	Sets map[string]int
+	// RelaysOutside says the network and relays outlive a run, as on kind.
+	RelaysOutside bool
 }
 
 // G0a is the single-host podman network of stage G0a.
@@ -109,6 +111,44 @@ func G0b() Topology {
 		Injector: Host{"injector", ip(25)},
 		Sets:     G0a().Sets,
 	}
+}
+
+// Kind is the podman network of a G1 kind cluster for the demo call:
+// Kamailio, ua-a and ua-b at .205, .221 and .222, above the addresses
+// podman hands the nodes from .2, and the relay of set 1 is the node at
+// relayIP, with G0a's ports.
+func Kind(network string, subnet netip.Prefix, relayIP netip.Addr) (Topology, error) {
+	subnet = subnet.Masked()
+	if !subnet.Addr().Is4() || subnet.Bits() > 24 {
+		return Topology{}, fmt.Errorf("subnet %v is not IPv4 of /24 or wider", subnet)
+	}
+	ip := func(last byte) netip.Addr {
+		a := subnet.Addr().As4()
+		a[3] = last
+		return netip.AddrFrom4(a)
+	}
+	switch {
+	case !subnet.Contains(relayIP), relayIP == subnet.Addr(), !subnet.Contains(relayIP.Next()):
+		return Topology{}, fmt.Errorf("relay %v is not a host of %v", relayIP, subnet)
+	case relayIP == ip(205), relayIP == ip(221), relayIP == ip(222):
+		return Topology{}, fmt.Errorf("relay %v is the address of Kamailio or a UA", relayIP)
+	}
+	g := G0a()
+	ua := func(name string, last byte) UA {
+		u, _ := g.UA(name)
+		u.IP = ip(last)
+		return u
+	}
+	return Topology{
+		Network:       network,
+		Subnet:        subnet,
+		SIPPort:       g.SIPPort,
+		Kamailio:      Host{"kamailio", ip(205)},
+		Relays:        []Relay{{Host: Host{"relay-1", relayIP}, SetID: 1, NGPort: 25001, MediaMin: 20000, MediaMax: 20255}},
+		UAs:           []UA{ua("ua-a", 221), ua("ua-b", 222)},
+		Sets:          map[string]int{"ua-a": 1, "ua-b": 1},
+		RelaysOutside: true,
+	}, nil
 }
 
 // UA returns the UA with the given name.
