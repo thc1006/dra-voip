@@ -29,7 +29,8 @@ import (
 
 // vmHost is a fakeHost with the five lab VMs behind ssh. run maps
 // "<vm> <remote argv joined by spaces>" to its output and vmFail to its
-// error; vmFiles maps "<vm> <path>" to what the remote file reader prints.
+// error, which comes with any output run has for it; vmFiles maps
+// "<vm> <path>" to what the remote file reader prints.
 type vmHost struct {
 	*fakeHost
 	run     map[string]string
@@ -76,7 +77,7 @@ func (h *vmHost) exec(ctx context.Context, argv []string, stdin []byte) ([]byte,
 		return []byte(text), nil, nil
 	}
 	if err := h.vmFail[key]; err != nil {
-		return nil, []byte(err.Error()), err
+		return []byte(h.run[key]), []byte(err.Error()), err
 	}
 	out, ok := h.run[key]
 	if !ok {

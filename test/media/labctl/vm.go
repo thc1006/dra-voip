@@ -24,7 +24,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-// onVM runs argv on lab VM v over ssh.
+// onVM runs argv on lab VM v over ssh. Its output comes with any error.
 func (e Env) onVM(ctx context.Context, v lab.VM, argv ...string) ([]byte, error) {
 	s, err := e.SSH.Argv(v.Mgmt, argv)
 	if err != nil {
@@ -32,7 +32,7 @@ func (e Env) onVM(ctx context.Context, v lab.VM, argv ...string) ([]byte, error)
 	}
 	out, _, err := e.Exec(ctx, s, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s: %w", v.Name, strings.Join(argv, " "), err)
+		return out, fmt.Errorf("%s: %s: %w", v.Name, strings.Join(argv, " "), err)
 	}
 	return out, nil
 }

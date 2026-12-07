@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -31,6 +33,10 @@ import (
 // hostRoot is the lab host's root for reads that need no command; tests
 // replace it.
 var hostRoot fs.FS = os.DirFS("/")
+
+// keyWarning is how close to its expiry the pkgs.k8s.io key gets a
+// warning in the build checks.
+const keyWarning = 14 * 24 * time.Hour
 
 // Checks reads the facts of every lab VM into rec and checks the built
 // lab against what it was built from, adding one lab.Check per item to
@@ -52,7 +58,7 @@ func Checks(ctx context.Context, e Env, rec *lab.BuildRecord) error {
 		rec.VMs = append(rec.VMs, r)
 	}
 	for _, check := range []func(context.Context, Env, *lab.BuildRecord) []lab.Check{
-		checkClocksource, checkBoot,
+		checkClocksource, checkBoot, checkTimesync, checkKey,
 	} {
 		add(check(ctx, e, rec)...)
 	}
@@ -111,6 +117,78 @@ func checkBoot(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
 			err = errors.New(strings.Join(d, "; "))
 		}
 		cs = append(cs, result("boot/"+v.Name, err))
+	}
+	return cs
+}
+
+// checkTimesync wants chronyd alone to set the clock of each VM:
+// systemd-timesyncd neither installed nor active, chrony active. A query
+// that fails otherwise than as documented is unknown, so a failure.
+func checkTimesync(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
+	var cs []lab.Check
+	for _, v := range e.Lab.VMs {
+		out, err := e.onVM(ctx, v, "dpkg-query", "-W", "-f=${db:Status-Abbrev}", "systemd-timesyncd")
+		exit, isExit := errors.AsType[*lab.ExitError](err)
+		switch {
+		case err == nil && len(out) >= 2 && out[1] == 'i':
+			err = fmt.Errorf("systemd-timesyncd is installed (%q)", out)
+		case err == nil && len(out) >= 2:
+		case isExit && exit.Code == 1 && len(out) == 0:
+			err = nil // dpkg has no record of it
+		case err == nil:
+			err = fmt.Errorf("dpkg-query printed %q", out)
+		}
+		if err == nil {
+			_, err = e.onVM(ctx, v, "systemctl", "is-active", "systemd-timesyncd")
+			if exit, ok := errors.AsType[*lab.ExitError](err); ok && exit.Code != 255 {
+				err = nil
+			} else if err == nil {
+				err = errors.New("systemd-timesyncd is active")
+			}
+		}
+		if err == nil {
+			_, err = e.onVM(ctx, v, "systemctl", "is-active", "chrony")
+		}
+		cs = append(cs, result("timesync/"+v.Name, err))
+	}
+	return cs
+}
+
+// checkKey wants the pinned key fingerprint in each node's install-done
+// and records the key's hash and earliest expiry; one closer than
+// keyWarning is a warning, not a failure.
+func checkKey(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
+	var cs []lab.Check
+	for _, v := range e.Lab.VMs {
+		if v.Role == lab.RoleUA {
+			continue
+		}
+		out, err := e.onVM(ctx, v, "cat", "/var/lib/dravoip/install-done")
+		var fpr, sum string
+		expires := int64(-1)
+		for l := range strings.Lines(string(out)) {
+			for _, f := range strings.Fields(l) {
+				k, val, _ := strings.Cut(f, "=")
+				switch k {
+				case "DRAVOIP_K8S_KEY_FINGERPRINT":
+					fpr = val
+				case "k8s_key_sha256":
+					sum = val
+				case "k8s_key_expires":
+					expires, _ = strconv.ParseInt(val, 10, 64)
+				}
+			}
+		}
+		if err == nil && (fpr != rec.Versions.K8sKeyFingerprint || expires <= 0 || sum == "") {
+			err = fmt.Errorf("install-done has key %q, SHA-256 %q, expiry %d; want %s", fpr, sum, expires, rec.Versions.K8sKeyFingerprint)
+		}
+		if err == nil && (rec.KeyExpiry.IsZero() || time.Unix(expires, 0).Before(rec.KeyExpiry)) {
+			rec.KeyExpiry, rec.KeySHA256 = time.Unix(expires, 0).UTC(), sum
+		}
+		cs = append(cs, result("key/"+v.Name, err))
+	}
+	if left := rec.KeyExpiry.Sub(e.Now()); !rec.KeyExpiry.IsZero() && left < keyWarning {
+		cs = append(cs, lab.Check{Name: "key/expiry", OK: true, Detail: fmt.Sprintf("warning: the pkgs.k8s.io key expires on %s", rec.KeyExpiry.Format(time.RFC3339))})
 	}
 	return cs
 }
