@@ -134,14 +134,20 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	if err := r.step("record "+snmpFiles[0], r.recordSNMP(ctx, snmpFiles[0])); err != nil {
 		return err
 	}
+	cr := &r.rec.Setup.Capture
+	cr.Tcpdump, cr.Libpcap, err = tcpdumpVersions(ctx, r.rt)
+	if err := r.step("tcpdump version", err); err != nil {
+		return err
+	}
 	capture, err := r.d.td.Start(ctx, bridge, r.dir)
 	if capture != nil {
 		// Start returns as tcpdump says it is listening.
-		r.capture, r.rec.Setup.Capture.Start = capture, r.d.now()
+		r.capture, cr.Start = capture, r.d.now()
 	}
 	if err := r.step("start capture", err); err != nil {
 		return err
 	}
+	r.promisc = r.samplePromisc(ctx, bridge, promiscEvery)
 	for _, relay := range t.Relays[1:] {
 		if err := r.start(ctx, relaySpec(t, r.labels, relay), nil); err != nil {
 			return err

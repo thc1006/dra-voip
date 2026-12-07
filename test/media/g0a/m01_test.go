@@ -100,7 +100,9 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		on("logs dravoip-g0a-kamailio-check", logs).
 		on("exec ", fixed("", nil)).
 		on("wait ", fixed("0\n", nil)).
-		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil))
+		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil)).
+		on("unshare --rootless-netns tcpdump --version", fixed("tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil)).
+		on("unshare --rootless-netns ip -o link show podman9", fixed(strings.ReplaceAll(linkPromisc, "podman4", "podman9"), nil))
 	// Teardown.
 	return f.on("container exists", func(args []string) (string, string, error) {
 		mu.Lock()
@@ -273,7 +275,8 @@ func TestRunM01Session(t *testing.T) {
 	d.waitCallEnd = func(context.Context, string, netip.AddrPort, <-chan struct{}, time.Duration) (time.Time, error) {
 		return clk.now(), nil
 	}
-	s, err := runSession(t.Context(), d, runDir(t), "r1", m01)
+	dir := runDir(t)
+	s, err := runSession(t.Context(), d, dir, "r1", m01)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,8 +310,12 @@ func TestRunM01Session(t *testing.T) {
 	if cp.SignalAt.Before(s.Call.End.Add(time.Second)) {
 		t.Errorf("capture signaled at %v, before a second after the call ended at %v", cp.SignalAt, s.Call.End)
 	}
-	if cp.Stop.ExitCode != 0 || !cp.Stop.DropsKnown || !cp.Stop.Signaled {
-		t.Errorf("capture stop %+v", cp.Stop)
+	if cp.Stop.ExitCode != 0 || !cp.Stop.DropsKnown || !cp.Stop.Signaled || cp.Tcpdump != "4.99.5" || cp.Libpcap != "1.10.5" {
+		t.Errorf("capture %+v", cp)
+	}
+	// Read when the capture starts and once more before it stops.
+	if b, err := os.ReadFile(filepath.Join(dir, promiscFile)); err != nil || strings.Count(string(b), " on\n") < 2 {
+		t.Errorf("%s = %q, %v", promiscFile, b, err)
 	}
 
 	// Cut short, the session still lists what started.
