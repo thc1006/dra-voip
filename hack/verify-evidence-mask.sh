@@ -19,11 +19,13 @@
 # Fails if a file under DIR holds a host detail that evidence must not
 # publish: this host's short or full name, $HOME, /home/, a pattern from
 # MASK_PATTERNS (one per line), $USER where it names a user (/home/USER,
-# USER@, USER=USER), or an IPv4 address in 100.64.0.0/10 or outside
-# 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 192.0.2.0/24 and
-# 0.0.0.0. Empty values are skipped. Text files are read by line and binary
-# ones, such as pcap and WAV files, as raw bytes; sbom.txt files, lists of
-# packages and versions, get only the string checks.
+# USER@, USER=USER), or an IPv4 address in 100.64.0.0/10 or outside 0.0.0.0/8,
+# 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, the
+# documentation ranges 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24, and
+# 224.0.0.0/3, which holds multicast groups, the broadcast address and masks
+# such as 255.255.255.0. Empty values are skipped. Text files are read by line
+# and binary ones, such as pcap and WAV files, as raw bytes; sbom.txt files,
+# lists of packages and versions, get only the string checks.
 #
 # An address counts only next to one of = @ / ( [ : , ; " ' < "IN IP4 " or a
 # line start before it and one of : / ) ] , ; " ' > or a line end after it, or
@@ -31,11 +33,11 @@
 # the line end. An address with a blank before it and a blank or the line end
 # after it, as in "libfoo 1.2.3.4", reads as a version.
 #
-# Not seen: addresses between blanks ("from 203.0.113.5 port") or next to
-# any other character, such as the dot in tcpdump's "8.8.8.8.53", addresses
-# in the binary headers of a pcap, and file and directory names. Seen though
-# harmless: masks and multicast groups such as "mask=255.255.255.0", and
-# four-part versions after an epoch, such as "1:2.36.1.2", outside sbom.txt.
+# Not seen: addresses between blanks ("from 8.8.8.8 port") or next to any
+# other character, such as the dot in tcpdump's "8.8.8.8.53", addresses in the
+# binary headers of a pcap, and file and directory names. Seen though
+# harmless: four-part versions after an epoch, such as "1:2.36.1.2", outside
+# sbom.txt.
 #
 # Prints the file and line of each hit, or the number of hits in a binary
 # file, never the text, and exits 1 if there is one, or if a file is a
@@ -78,9 +80,10 @@ function masked(a,  o) {
   split(a, o, ".")
   if (o[1] > 255 || o[2] > 255 || o[3] > 255 || o[4] > 255) return 0
   if (o[1] == 100 && o[2] >= 64 && o[2] <= 127) return 1
-  if (o[1] == 10 || o[1] == 127 || (o[1] == 172 && o[2] >= 16 && o[2] <= 31)) return 0
+  if (o[1] == 0 || o[1] == 10 || o[1] == 127 || o[1] >= 224) return 0
+  if ((o[1] == 172 && o[2] >= 16 && o[2] <= 31) || (o[1] == 169 && o[2] == 254)) return 0
   if (o[1] == 192 && (o[2] == 168 || (o[2] == 0 && o[3] == 2))) return 0
-  return o[1] + o[2] + o[3] + o[4] > 0
+  return !((o[1] == 198 && o[2] == 51 && o[3] == 100) || (o[1] == 203 && o[2] == 0 && o[3] == 113))
 }
 {
   # Drops the CR of a CR LF line end.

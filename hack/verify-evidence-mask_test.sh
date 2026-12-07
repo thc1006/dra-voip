@@ -82,11 +82,17 @@ scan "mask pattern" 1 g0run.log 'route via tailnet-gw' MASK_PATTERNS=$'other\nta
 scan cgnat 1 kamailio.log 'peer=100.100.1.1'
 scan "cgnat alone" 1 peers.txt '100.100.1.1'
 scan public 1 capture.log 'src 8.8.8.8:5060'
-scan "public in sdp" 1 ua-b/pjsua.log 'c=IN IP4 203.0.113.7'
-scan "public in sdp with crlf" 1 ua-b/pjsua.log 'c=IN IP4 203.0.113.7\r'
+scan "public in sdp" 1 ua-b/pjsua.log 'c=IN IP4 9.9.9.9'
+scan "public in sdp with crlf" 1 ua-b/pjsua.log 'c=IN IP4 9.9.9.9\r'
 scan "test net" 0 kamailio.log 'c=IN IP4 192.0.2.1'
 scan "zero address" 0 kamailio.log 'bind=0.0.0.0:5060'
 scan "loopback" 0 kamailio.log 'listen=127.0.0.1:5060'
+scan "other test nets" 0 peers.txt 'p=198.51.100.0,198.51.100.255,203.0.113.0,203.0.113.255'
+scan "link local and this network" 0 peers.txt 'p=169.254.0.0,169.254.255.255,0.1.2.3'
+scan "multicast and masks" 0 peers.txt 'p=224.0.0.251,239.255.255.250,255.255.255.0,255.255.255.255'
+for a in 198.51.99.255 198.51.101.0 203.0.112.255 203.0.114.0 169.253.255.255 169.255.0.0 1.0.0.0 223.255.255.255; do
+  scan "next to a range at $a" 1 peers.txt "p=$a"
+done
 scan "version" 0 versions.txt 'libfoo 1.2.3.4'
 scan "version with crlf" 0 versions.txt 'libfoo 1.2.3.4\r'
 scan "kernel version" 0 versions.txt 'version 6.12.107.1'
@@ -102,7 +108,7 @@ scan "empty user and hostname" 0 run.json '{"role": "ci-runner"}' USER= FAKE_SHO
 scan "binary" 1 ua-a/rec.wav 'RIFF\0\0\0\0WAVE/home/evuser\0\0'
 scan "binary address" 1 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 8.8.4.4\r\n\0'
 scan "binary clean" 0 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 10.77.10.11\r\n\0'
-scan "json string" 1 run.json '{"advertisedIP": "203.0.113.9"}'
+scan "json string" 1 run.json '{"advertisedIP": "1.1.1.1"}'
 scan "json string cgnat" 1 run.json '{"host": "100.100.1.1"}'
 scan "single quotes" 1 g0run.log "peer '100.100.1.1'"
 scan "sip uri" 1 g0run.log 'Contact: <sip:a@8.8.8.8>'
