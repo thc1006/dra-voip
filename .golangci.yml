@@ -1,13 +1,8 @@
 version: "2"
 
-run:
-  # Keep in sync with GO_BUILD_TAGS in the Makefile.
-  build-tags:
-    - upstream
-    - g0a
-    - markerfull
-    - clockprobe
-
+# make lint sets the build tags, and one of its runs leaves out g0a. They
+# are not listed here, since --build-tags adds to this list and cannot take
+# a tag away.
 linters:
   default: none
   enable:

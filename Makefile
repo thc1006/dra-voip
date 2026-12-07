@@ -23,9 +23,10 @@ SHELLCHECK ?= shellcheck
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT_FLAGS ?=
 
-# Build tags whose files must be vetted and linted too. Keep in sync with
-# run.build-tags in .golangci.yml.
-GO_BUILD_TAGS := upstream,g0a,markerfull,clockprobe
+# Build tags whose files must be vetted and linted too. lint runs a second
+# time without g0a, for the files that build only without it.
+GO_BUILD_TAGS_NO_G0A := upstream,markerfull,clockprobe
+GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a
 
 .PHONY: test smoke-g0a lint verify verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack clockprobe test-clockprobe
 
@@ -42,9 +43,11 @@ SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
 smoke-g0a:
 	DRAVOIP_MIN_AVAILABLE_GIB=$(SMOKE_MIN_AVAILABLE_GIB) $(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
 
-# GOOS=darwin lints the files that build only off Linux.
+# Once with GO_BUILD_TAGS, once without g0a for the files that build only
+# without it, and once with GOOS=darwin for those that build only off Linux.
 lint:
-	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
+	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS) $(GOLANGCI_LINT_FLAGS) ./...
+	GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run --build-tags $(GO_BUILD_TAGS_NO_G0A) $(GOLANGCI_LINT_FLAGS) ./...
 	GOLANGCI_LINT_GOOS=darwin GO=$(GO) GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION) hack/golangci-lint.sh run $(GOLANGCI_LINT_FLAGS) ./...
 
 verify: verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack
