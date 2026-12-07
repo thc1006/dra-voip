@@ -41,7 +41,23 @@ const (
 // failing writes lab-formal with verdict v, changed by mod if not nil, and returns its path.
 func failing(t *testing.T, v runjson.Verdict, mod func(r *runjson.Run)) string {
 	t.Helper()
-	data, err := os.ReadFile(testdata + "lab-formal.json")
+	return changed(t, "lab-formal.json", func(r *runjson.Run) {
+		*r.Verdict = v
+		if v.Value == "FAIL" {
+			// A failed run has a failed judgment.
+			j := &r.Judgments[0]
+			j.Kind, j.Result, j.Reasons, j.MaintenanceSensitive = "sdp", "fail", v.Reasons, false
+		}
+		if mod != nil {
+			mod(r)
+		}
+	})
+}
+
+// changed writes the fixture name changed by mod and returns its path.
+func changed(t *testing.T, name string, mod func(r *runjson.Run)) string {
+	t.Helper()
+	data, err := os.ReadFile(testdata + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,15 +65,7 @@ func failing(t *testing.T, v runjson.Verdict, mod func(r *runjson.Run)) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	*r.Verdict = v
-	if v.Value == "FAIL" {
-		// A failed run has a failed judgment.
-		j := &r.Judgments[0]
-		j.Kind, j.Result, j.Reasons, j.MaintenanceSensitive = "sdp", "fail", v.Reasons, false
-	}
-	if mod != nil {
-		mod(&r)
-	}
+	mod(&r)
 	var b bytes.Buffer
 	path := filepath.Join(t.TempDir(), "run.json")
 	if err := errors.Join(r.Encode(&b), os.WriteFile(path, b.Bytes(), 0o644)); err != nil {
@@ -341,7 +349,7 @@ func TestStage(t *testing.T) {
 		"reordered":     {"| Formal environment | Core | Stage | Case |\n|:--|---|--:|---|\n| lab | Yes | G3 | M01 |\n", "### Stage\n\nG3\n"},
 		"prose":         {"Note: | M01 | was moved, see below |\n" + head + "| D01 | G1 | Yes | kind |\n", "no row for M01"},
 		"other table":   {"| Case | Meaning |\n|---|---|\n| M01 | G2 |\n\n" + head + "| D01 | G1 | Yes | kind |\n", "no row for M01"},
-		"no case table": {"| Case | Core |\n|---|---|\n| M01 | Yes |\n", "no table with the columns Case and Stage"},
+		"no case table": {"| Case | Stage | Core |\n|---|---|---|\n| M01 | G2 | Yes |\n", "no table with the columns Case, Stage and Formal environment"},
 		"unknown case":  {head + "| D01 | G1 | Yes | kind |\n", "no row for M01"},
 		"stage G9":      {head + "| M01 | G9 | Yes | lab |\n", `stage "G9"`},
 		"two rows":      {head + "| M01 | G2 | Yes | lab |\n| M01 | G3 | Yes | lab |\n", "two rows for M01"},
@@ -352,6 +360,21 @@ func TestStage(t *testing.T) {
 	}
 	if _, err := run([]string{"-out", t.TempDir(), in}); err == nil || !strings.Contains(err.Error(), "-acceptance") {
 		t.Errorf("no -acceptance: err = %v", err)
+	}
+}
+
+func TestFormalEnvironment(t *testing.T) {
+	fail := runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}
+	for _, tc := range []struct {
+		in, table, want string
+	}{
+		{changed(t, "kind-formal.json", func(r *runjson.Run) { r.CaseID = "M01" }), "", "ran in kind, but the formal environment of M01 is lab"},
+		{failing(t, fail, func(r *runjson.Run) { r.CaseID = "K01" }), "", "ran in lab, but the formal environment of K01 is kind"},
+		{failing(t, fail, func(r *runjson.Run) { r.CaseID = "M09-P2" }), "", "### Stage\n\nG4\n"},
+		{failing(t, fail, nil), "| Case | Stage | Formal environment |\n|---|---|---|\n| M01 | G2 | kind and lab |\n", "### Stage\n\nG2\n"},
+		{failing(t, fail, nil), "| Case | Stage | Formal environment |\n|---|---|---|\n| M01 | G2 | laboratory |\n", "formal environment of M01 is laboratory"},
+	} {
+		stage(t, tc.in, tc.table, tc.want)
 	}
 }
 

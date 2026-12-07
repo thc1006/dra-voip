@@ -22,8 +22,9 @@ limitations under the License.
 //
 // It writes DIR/<caseID>-<runID>.md and never overwrites one. The stage
 // comes from the case table of docs/acceptance.md, the one with the
-// columns Case and Stage. FIRST.json is the first run of the case that
-// did not pass, if it was not this one.
+// columns Case, Stage and Formal environment, and the run must be in the
+// formal environment of the case. FIRST.json is the first run of the case
+// that did not pass, if it was not this one.
 package main
 
 import (
@@ -115,6 +116,11 @@ func run(args []string) (string, error) {
 	if !slices.Contains([]string{"G1", "G2", "G3", "G4"}, stage) {
 		return "", fmt.Errorf("%s gives %s the stage %q; the form has G1 to G4", *table, r.CaseID, stage)
 	}
+	// Results from other environments do not set a verdict. G4 runs in
+	// "lab and external hosts".
+	if env := row["Formal environment"]; !slices.Contains(strings.Split(env, " and "), string(r.Environment)) {
+		return "", fmt.Errorf("%s ran in %s, but the formal environment of %s is %s, so it sets no verdict", fs.Arg(0), r.Environment, r.CaseID, env)
+	}
 	path := filepath.Join(*out, fmt.Sprintf("%s-%s.md", r.CaseID, r.RunID))
 	draft, err := openDraft(path)
 	if err != nil {
@@ -200,7 +206,7 @@ func formFields(v runjson.Verdict) (verdict, cause string, err error) {
 }
 
 // columns are the columns of the case table that issue-facts reads.
-var columns = []string{"Case", "Stage"}
+var columns = []string{"Case", "Stage", "Formal environment"}
 
 // caseRow returns the cells of the row of caseID in the case table of
 // path, by column name.
@@ -243,7 +249,7 @@ func caseRow(path, caseID string) (map[string]string, error) {
 	}
 	switch {
 	case tables == 0:
-		return nil, fmt.Errorf("%s has no table with the columns %s", path, strings.Join(columns, " and "))
+		return nil, fmt.Errorf("%s has no table with the columns Case, Stage and Formal environment", path)
 	case row == nil:
 		return nil, fmt.Errorf("%s has no row for %s", path, caseID)
 	}
