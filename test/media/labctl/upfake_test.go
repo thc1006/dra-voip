@@ -30,6 +30,7 @@ import (
 	"io/fs"
 	"math/big"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -146,10 +147,18 @@ type tools struct {
 	vm func(vm, cmd string) ([]byte, error)
 	// vmFS are the files of each VM.
 	vmFS map[string]map[string]string
+	// loaded are the archives loaded on each VM; ids the image ID of
+	// each reference.
+	loaded map[string][]string
+	ids    map[string]string
 }
 
 func newTools(h *fakeHost) *tools {
-	return &tools{h: h, sums: map[string]string{}, lost: map[string]bool{}, vmFS: map[string]map[string]string{}}
+	return &tools{h: h, sums: map[string]string{}, lost: map[string]bool{}, vmFS: map[string]map[string]string{},
+		loaded: map[string][]string{}, ids: map[string]string{
+			"localhost/dra-voip/rtpengine:mr26.0.1.30": "sha256:" + strings.Repeat("1a", 32),
+			"localhost/dra-voip/pjsua:2.18":            "sha256:" + strings.Repeat("2b", 32),
+		}}
 }
 
 // handles reports whether argv is a tool of t rather than of h.
@@ -438,6 +447,21 @@ func (t *tools) vmRun(vm string, a []string) ([]byte, []byte, error) {
 		return []byte("status: done\nextended_status: done\n"), nil, nil
 	case cmd == "sudo kubectl --kubeconfig /etc/kubernetes/admin.conf get daemonset kube-flannel-ds -n kube-flannel -o json":
 		return []byte(flannelDS(versions().FlannelImage, versions().FlannelCNIImage)), nil, nil
+	case len(a) == 7 && strings.Join(a[:6], " ") == "sudo ctr -n k8s.io images import", len(a) == 5 && strings.Join(a[:4], " ") == "sudo podman load -i":
+		if _, ok := fsys[a[len(a)-1]]; !ok {
+			return exit(1)
+		}
+		t.loaded[vm] = append(t.loaded[vm], path.Base(a[len(a)-1]))
+	case len(a) == 6 && strings.Join(a[:5], " ") == "sudo crictl inspecti -o json", len(a) == 7 && a[2] == "image":
+		ref := a[len(a)-1]
+		id, ok := t.ids[ref]
+		if !ok || !slices.ContainsFunc(t.loaded[vm], func(tar string) bool { return strings.Contains(ref, "/"+strings.TrimSuffix(tar, ".tar")+":") }) {
+			return exit(1)
+		}
+		if a[1] == "podman" {
+			return []byte(strings.TrimPrefix(id, "sha256:") + "\n"), nil, nil
+		}
+		return fmt.Appendf(nil, `{"status": {"id": %q, "repoDigests": []}}`, id), nil, nil
 	case cmd == "sudo crictl info":
 		return []byte(criInfoJSON(true, true)), nil, nil
 	case cmd == "sudo cat -- /etc/kubernetes/pki/ca.crt":

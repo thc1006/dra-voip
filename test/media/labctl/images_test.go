@@ -19,6 +19,7 @@ package labctl
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,4 +106,70 @@ func TestCheckArchive(t *testing.T) {
 	if _, err := checkArchive(dir, refs[1]); err == nil || !strings.Contains(err.Error(), "not the pinned") {
 		t.Errorf("changed archive: %v", err)
 	}
+}
+
+// imagesHost is a build host whose phases are the ssh keys and images.
+func imagesHost(t *testing.T, edit string) (*buildHost, error) {
+	l := newBuildHost(t)
+	writeImages(t, l.e.StateDir, edit)
+	forUp(t, sshKeys, upPhase{"images", imagesPhase})
+	return l, l.up()
+}
+
+func TestPushImagesArchive(t *testing.T) {
+	l, err := imagesHost(t, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for vm, want := range map[string]string{"cp": "", "worker-a": "rtpengine.tar", "worker-b": "rtpengine.tar", "ua-1": "pjsua.tar", "ua-2": "pjsua.tar"} {
+		if got := strings.Join(l.tl.loaded[vm], ","); got != want {
+			t.Errorf("%s loaded %q", vm, got)
+		}
+		for p := range l.tl.vmFS[vm] {
+			if strings.HasPrefix(p, "/var/lib/dravoip/runs/image-") {
+				t.Errorf("%s keeps %s", vm, p)
+			}
+		}
+	}
+	if !slices.Contains(vmCmds(l, "worker-a"), "sudo ctr -n k8s.io images import /var/lib/dravoip/runs/image-rtpengine/rtpengine.tar") ||
+		!slices.Contains(vmCmds(l, "ua-2"), "sudo podman image inspect --format {{.Id}} localhost/dra-voip/pjsua:2.18") {
+		t.Errorf("worker-a %q, ua-2 %q", vmCmds(l, "worker-a"), vmCmds(l, "ua-2"))
+	}
+	var rec struct{ Images []lab.ImageRef }
+	if err := readJSONLoose(filepath.Join(l.e.StateDir, "builds", testBuild, "build.json"), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Images) != 2 || rec.Images[0].ConfigDigest != rtpengineID || rec.Images[1].Target != lab.RoleUA {
+		t.Errorf("record %+v", rec.Images)
+	}
+	if left, _ := os.ReadDir(imagesDir(l.e.StateDir)); len(left) != 3 {
+		t.Errorf("images directory holds %v", left)
+	}
+}
+
+func TestPushImagesRefused(t *testing.T) {
+	t.Run("other ID", func(t *testing.T) {
+		l := newBuildHost(t)
+		writeImages(t, l.e.StateDir, "")
+		l.tl.ids["localhost/dra-voip/pjsua:2.18"] = "sha256:" + strings.Repeat("3c", 32)
+		forUp(t, sshKeys, upPhase{"images", imagesPhase})
+		err := l.up()
+		if err == nil || !strings.Contains(err.Error(), "loaded with ID sha256:3c3c") || !strings.Contains(err.Error(), "not the config digest "+pjsuaID) {
+			t.Errorf("up: %v", err)
+		}
+	})
+	t.Run("archive changed", func(t *testing.T) {
+		l := newBuildHost(t)
+		writeImages(t, l.e.StateDir, "")
+		if err := os.WriteFile(filepath.Join(imagesDir(l.e.StateDir), "rtpengine.tar"), []byte("other"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		forUp(t, sshKeys, upPhase{"images", imagesPhase})
+		if err := l.up(); err == nil || !strings.Contains(err.Error(), "not the pinned") {
+			t.Errorf("up: %v", err)
+		}
+		if slices.ContainsFunc(l.h.calls, func(c []string) bool { return c[0] == "scp" }) {
+			t.Error("copied an archive that did not match")
+		}
+	})
 }
