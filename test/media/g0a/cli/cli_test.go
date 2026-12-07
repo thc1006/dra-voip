@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package cli
 
 import (
 	"context"
@@ -52,7 +52,7 @@ func fakePodman(t *testing.T, out string) (called string) {
 
 func run2(args ...string) (code int, stdout, stderr string) {
 	var o, e strings.Builder
-	code = run(args, &o, &e)
+	code = Run(args, &o, &e)
 	return code, o.String(), e.String()
 }
 
@@ -137,7 +137,7 @@ esac
 	// the marker must not leave the test waiting forever.
 	done := make(chan int, 1)
 	var stderr strings.Builder
-	go func() { done <- run([]string{"m01", "-out", out}, io.Discard, &stderr) }()
+	go func() { done <- Run([]string{"m01", "-out", out}, io.Discard, &stderr) }()
 	deadline := time.After(20 * time.Second)
 	for _, err := os.Stat(filepath.Join(bin, "podman.create")); err != nil; _, err = os.Stat(filepath.Join(bin, "podman.create")) {
 		select {
@@ -334,7 +334,7 @@ func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pi
 func TestStdoutWriteFails(t *testing.T) {
 	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
 	var stderr strings.Builder
-	if code := run([]string{"m01", "-out", filepath.Join(t.TempDir(), "run")}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
+	if code := Run([]string{"m01", "-out", filepath.Join(t.TempDir(), "run")}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
 		t.Errorf("exit %d, stderr %q; want 1 and the write error", code, stderr.String())
 	}
 }
@@ -358,7 +358,7 @@ func TestSmokeBeforeStdout(t *testing.T) {
 	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
 	out := filepath.Join(t.TempDir(), "run")
 	w := &orderWriter{smoke: filepath.Join(out, "smoke.txt")}
-	if code := run([]string{"m01", "-out", out}, w, io.Discard); code != 0 || !w.there {
+	if code := Run([]string{"m01", "-out", out}, w, io.Discard); code != 0 || !w.there {
 		t.Errorf("exit %d; smoke.txt there at the stdout write: %v", code, w.there)
 	}
 }

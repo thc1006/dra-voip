@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package cli
 
 import (
 	"bytes"
@@ -117,7 +117,7 @@ func TestNGSizes(t *testing.T) {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 0 and %q", code, stdout, stderr, want)
 	}
 	var stderr strings.Builder
-	if code := run([]string{"ng-sizes", "-dir", dir}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
+	if code := Run([]string{"ng-sizes", "-dir", dir}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
 		t.Errorf("exit %d, stderr %q; want 1 and the write error", code, stderr.String())
 	}
 
