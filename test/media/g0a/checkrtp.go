@@ -97,7 +97,7 @@ func CheckRTP(udps []capture.UDP, st capture.Stats, t topology.Topology, c Call,
 			continue
 		}
 		for _, r := range t.Relays {
-			if r.SetID != relay.SetID && (inMedia(r, u.Src) || inMedia(r, u.Dst)) {
+			if r.SetID != relay.SetID && (r.InMedia(u.Src) || r.InMedia(u.Dst)) {
 				other++
 				others[r.Name] = true
 			}
@@ -111,10 +111,6 @@ func CheckRTP(udps []capture.UDP, st capture.Stats, t topology.Topology, c Call,
 		checks[6].Err = fmt.Errorf("%d datagrams to or from the media ports of %s", other, strings.Join(slices.Sorted(maps.Keys(others)), ", "))
 	}
 	return checks
-}
-
-func inMedia(r topology.Relay, a netip.AddrPort) bool {
-	return a.Addr() == r.IP && a.Port() >= r.MediaMin && a.Port() <= r.MediaMax
 }
 
 // slots counts the 20 ms slots that relative timestamps fill: in order, a
@@ -139,7 +135,7 @@ func legCheck(name string, groups []rtp.Leg, udps []capture.UDP, relay topology.
 		c.Err = errors.New("no RTP addresses from the SDP")
 		return c
 	}
-	if !inMedia(relay, end) {
+	if !relay.InMedia(end) {
 		c.Err = fmt.Errorf("the SDP named %s, not a media port of %s", end, relay.Name)
 		return c
 	}
