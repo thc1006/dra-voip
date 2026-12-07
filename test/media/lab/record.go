@@ -23,7 +23,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 )
 
 // ResidueSummary is the public record of a residue check. Violations are
@@ -79,6 +82,7 @@ type BuildRecord struct {
 	InitrdSHA256   string            `json:"initrdSHA256"`
 	VMs            []VMRecord        `json:"vms"`
 	Versions       Versions          `json:"versions"`
+	HostStates     []HostState       `json:"hostStates"`
 	Checks         []Check           `json:"checks"`
 	AppArmorFirst  map[string]string `json:"appArmorFirst"`
 	Networks       []NetRecord       `json:"networks"`
@@ -89,6 +93,36 @@ type BuildRecord struct {
 	AptHoldSet     []Deb             `json:"aptHoldSet"`
 	Phases         []Phase           `json:"phases"`
 	Snapshot       string            `json:"snapshot"`
+}
+
+// HostState is one read of the lab host. The host's nft tables are
+// someone else's settings, so only their count and the SHA-256 of their
+// list are here; the list stays in builds/<buildID>/host/. Phase is
+// before:<phase> or after:<phase>.
+type HostState struct {
+	At              time.Time      `json:"at"`
+	Phase           string         `json:"phase"`
+	TableCount      int            `json:"tableCount"`
+	TablesSHA256    string         `json:"tablesSHA256"`
+	RulesetSHA256   string         `json:"rulesetSHA256"`
+	IPRuleSHA256    string         `json:"ipRuleSHA256"`
+	Table52SHA256   string         `json:"table52SHA256"`
+	Bridge          bridgenf.State `json:"bridge"`
+	Kernel          KernelState    `json:"kernel"`
+	Libvirt         string         `json:"libvirt"`
+	QEMU            string         `json:"qemu"`
+	AptHolds        []string       `json:"aptHolds"`
+	IPv4Forward     int            `json:"ipv4Forward"`
+	MemAvailableKiB int64          `json:"memAvailableKiB"`
+	Free            []MountFree    `json:"free"`
+}
+
+// MountFree is the free space of one mount. Roles are which of image,
+// state and evidence are on it; its path is not recorded.
+type MountFree struct {
+	Roles      []string `json:"roles"`
+	AvailKiB   int64    `json:"availKiB"`
+	InodesFree int64    `json:"inodesFree"`
 }
 
 // VMRecord is what a build found in one VM.
@@ -201,6 +235,16 @@ func (r BuildRecord) check() error {
 		return fmt.Errorf("commit %q is not 64 lowercase hex digits", r.Commit)
 	case r.ObjectFormat != "sha256":
 		return fmt.Errorf("object format %q is not sha256", r.ObjectFormat)
+	case r.HostRole != HostRole:
+		return fmt.Errorf("host role %q is not %s", r.HostRole, HostRole)
+	case strings.Contains(r.BaseImage.Name, "/"):
+		return fmt.Errorf("base image name %q is a path", r.BaseImage.Name)
+	}
+	for _, h := range r.HostStates {
+		when, phase, _ := strings.Cut(h.Phase, ":")
+		if (when != "before" && when != "after") || !slices.Contains(append(UpPhases(), RebuildPhases()...), phase) {
+			return fmt.Errorf("host state phase %q is not before: or after: a phase", h.Phase)
+		}
 	}
 	return nil
 }

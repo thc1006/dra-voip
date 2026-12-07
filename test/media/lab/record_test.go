@@ -27,6 +27,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 )
 
 const recordCommit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -162,5 +164,76 @@ func TestPhaseErrorIsTheOnlyErrorField(t *testing.T) {
 	}
 	if _, ok := reflect.TypeFor[Phase]().FieldByName("Error"); !ok {
 		t.Error("Phase has no Error field")
+	}
+}
+
+func sampleHostState() HostState {
+	g := &bridgenf.Flags{}
+	return HostState{
+		At: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC), Phase: "before:prereq", TableCount: 9,
+		TablesSHA256: strings.Repeat("5", 64), RulesetSHA256: strings.Repeat("6", 64),
+		IPRuleSHA256: strings.Repeat("7", 64), Table52SHA256: strings.Repeat("8", 64),
+		Bridge: bridgenf.State{BrNetfilterLoaded: true, Global: g, Bridges: map[string]bridgenf.Flags{MgmtBridge: {}}},
+		Kernel: KernelState{Release: "6.12.0", BootID: "b"}, Libvirt: "11.3.0", QEMU: "10.0.13",
+		AptHolds: []string{"libvirt-daemon"}, IPv4Forward: 1, MemAvailableKiB: 40 << 20,
+		Free: []MountFree{{Roles: []string{"image", "state"}, AvailKiB: 100 << 20, InodesFree: 1 << 20}},
+	}
+}
+
+func TestHostStateRoundTrip(t *testing.T) {
+	want := sampleHostState()
+	path := filepath.Join(t.TempDir(), "host.json")
+	if err := WriteRecord(path, want); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var got HostState
+	if err := dec.Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("read back %+v, want %+v", got, want)
+	}
+}
+
+func TestRecordHasNoHostIdentity(t *testing.T) {
+	var names []string
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[HostState]()) {
+		names = append(names, f.Name)
+	}
+	want := []string{"At", "Phase", "TableCount", "TablesSHA256", "RulesetSHA256", "IPRuleSHA256", "Table52SHA256",
+		"Bridge", "Kernel", "Libvirt", "QEMU", "AptHolds", "IPv4Forward", "MemAvailableKiB", "Free"}
+	if !slices.Equal(names, want) {
+		t.Errorf("HostState fields %q, want %q: table names stay in host/", names, want)
+	}
+	r := sampleRecord()
+	r.HostStates = []HostState{sampleHostState()}
+	path := filepath.Join(t.TempDir(), "build.json")
+	if err := WriteRecord(path, r); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil || m["hostRole"] != HostRole {
+		t.Errorf("hostRole %v, %v", m["hostRole"], err)
+	}
+	for _, bad := range []string{"/home/", `"table `} {
+		if bytes.Contains(b, []byte(bad)) {
+			t.Errorf("record holds %q", bad)
+		}
+	}
+	for name, mod := range map[string]func(*BuildRecord){
+		"host name":       func(r *BuildRecord) { r.HostRole = "build-host-1" },
+		"image path":      func(r *BuildRecord) { r.BaseImage.Name = "/var/lib/libvirt/images/base/" + BaseImageName },
+		"host state when": func(r *BuildRecord) { r.HostStates[0].Phase = "prereq" },
+	} {
+		r := sampleRecord()
+		r.HostStates = []HostState{sampleHostState()}
+		mod(&r)
+		if err := WriteRecord(filepath.Join(t.TempDir(), "b.json"), r); err == nil {
+			t.Errorf("%s: WriteRecord succeeded", name)
+		}
 	}
 }
