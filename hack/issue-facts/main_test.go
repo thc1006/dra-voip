@@ -356,6 +356,17 @@ func TestStage(t *testing.T) {
 	}
 }
 
+func TestTableSize(t *testing.T) {
+	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)
+	dir := t.TempDir()
+	if _, err := run([]string{"-out", dir, "-acceptance", "/dev/zero", in}); err == nil || !strings.Contains(err.Error(), "too large for docs/acceptance.md") {
+		t.Errorf("err = %v", err)
+	}
+	if names, _ := os.ReadDir(dir); len(names) > 0 {
+		t.Errorf("wrote %v", names)
+	}
+}
+
 // faulty is a draft whose write stops halfway with an error, or whose
 // close reports one after all was written.
 type faulty struct {

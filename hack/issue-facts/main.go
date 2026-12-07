@@ -46,6 +46,9 @@ const usage = "usage: issue-facts -out DIR -acceptance docs/acceptance.md [-firs
 // under 18 KB. A file over maxSize is likely the wrong one, such as a pcap.
 const maxSize = 4 << 20
 
+// maxTable bounds docs/acceptance.md, which is under 8 KB.
+const maxTable = 1 << 20
+
 // openDraft creates the draft and never overwrites one. A test replaces it
 // to make the write or the close fail.
 var openDraft = func(path string) (io.WriteCloser, error) {
@@ -119,18 +122,28 @@ func run(args []string) (string, error) {
 	return path, nil
 }
 
-func read(path string) (runjson.Run, error) {
+// readFile reads path, which must be at most limit bytes, the most a
+// file of the kind what can be.
+func readFile(path string, limit int, what string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return runjson.Run{}, err
+		return nil, err
 	}
 	defer func() { _ = f.Close() }() // read only
-	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s is over %d bytes, too large for %s", path, limit, what)
+	}
+	return data, nil
+}
+
+func read(path string) (runjson.Run, error) {
+	data, err := readFile(path, maxSize, "a run.json")
 	if err != nil {
 		return runjson.Run{}, err
-	}
-	if len(data) > maxSize {
-		return runjson.Run{}, fmt.Errorf("%s is over %d bytes, too large for a run.json", path, maxSize)
 	}
 	r, err := runjson.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -182,7 +195,7 @@ func formFields(v runjson.Verdict) (verdict, cause string, err error) {
 
 // stageOf returns the stage of the case from the table in path.
 func stageOf(path, caseID string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := readFile(path, maxTable, "docs/acceptance.md")
 	if err != nil {
 		return "", err
 	}
