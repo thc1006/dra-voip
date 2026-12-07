@@ -163,15 +163,11 @@ func addClaim(tx *bolt.Tx, bucket ClaimBucket, uid string, e ClaimEntry) (bool, 
 	if err != nil {
 		return false, err
 	}
-	path, b := bs(claimBuckets[bucket].name), claimBuckets[bucket]
+	path := bs(claimBuckets[bucket].name)
 	if getValue(tx, path, key) != nil {
 		return false, nil
 	}
-	v, err := sealChecked(path, key, b.kind, e.in(bucket))
-	if err != nil {
-		return false, err
-	}
-	return true, put(tx, path, key, v)
+	return true, putJSON(tx, path, key, claimBuckets[bucket].kind, e.in(bucket))
 }
 
 // readClaim returns the entry of uid in bucket.
@@ -180,14 +176,9 @@ func readClaim(tx *bolt.Tx, bucket ClaimBucket, uid string) (ClaimEntry, bool, e
 	if err != nil {
 		return ClaimEntry{}, false, err
 	}
-	path := bs(claimBuckets[bucket].name)
-	v := getValue(tx, path, key)
-	if v == nil {
-		return ClaimEntry{}, false, nil
-	}
 	var e ClaimEntry
-	err = openJSON(path, key, v, claimBuckets[bucket].kind, e.in(bucket))
-	return e, err == nil, err
+	ok, err := getJSON(tx, bs(claimBuckets[bucket].name), key, claimBuckets[bucket].kind, e.in(bucket))
+	return e, ok, err
 }
 
 // AddClaim stores e for uid in bucket unless the UID is there already,

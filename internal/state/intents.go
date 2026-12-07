@@ -119,18 +119,14 @@ func (l *LocalTx) writeIntent(r string, txn ids.TxnID, in Intent) error {
 		return fmt.Errorf("txnID %v is in use", txn)
 	}
 	in.Attempts = 0
-	return l.putIntent(r, txn, in)
+	return putJSON(l.tx, intentPath(r), txn[:], KindIntent, &in)
 }
 
 // Intent reads the intent of txn.
 func (l *LocalTx) Intent(r string, txn ids.TxnID) (Intent, bool, error) {
 	var in Intent
-	v := getValue(l.tx, intentPath(r), txn[:])
-	if v == nil {
-		return in, false, nil
-	}
-	err := openJSON(intentPath(r), txn[:], v, KindIntent, &in)
-	return in, err == nil, err
+	ok, err := getJSON(l.tx, intentPath(r), txn[:], KindIntent, &in)
+	return in, ok, err
 }
 
 // ChangeIntent reads the intent of txn, lets f change it, and writes it.
@@ -148,7 +144,7 @@ func (l *LocalTx) ChangeIntent(r string, txn ids.TxnID, f func(*Intent) error) e
 		return err
 	}
 	in.Kind, in.Attempts = kind, attempts
-	return l.putIntent(r, txn, in)
+	return putJSON(l.tx, intentPath(r), txn[:], KindIntent, &in)
 }
 
 // AddAttempt records the writeID of the next attempt of txn and counts it
@@ -166,7 +162,7 @@ func (l *LocalTx) AddAttempt(r string, txn ids.TxnID, w ids.WriteID) (uint32, er
 	if err := put(l.tx, path, key, Seal(path, key, Header{KindAttempt, payloadV1, Binary}, w[:])); err != nil {
 		return 0, err
 	}
-	return in.Attempts, l.putIntent(r, txn, in)
+	return in.Attempts, putJSON(l.tx, intentPath(r), txn[:], KindIntent, &in)
 }
 
 // Attempts returns the writeIDs of the attempts of txn, in order.
@@ -213,12 +209,4 @@ func (l *LocalTx) Abandoned(r string, txn ids.TxnID) (bool, error) {
 // attempts and any abandonment stay.
 func (l *LocalTx) DeleteIntent(r string, txn ids.TxnID) error {
 	return del(l.tx, intentPath(r), txn[:])
-}
-
-func (l *LocalTx) putIntent(r string, txn ids.TxnID, in Intent) error {
-	v, err := sealChecked(intentPath(r), txn[:], KindIntent, &in)
-	if err != nil {
-		return err
-	}
-	return put(l.tx, intentPath(r), txn[:], v)
 }

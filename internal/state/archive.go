@@ -86,11 +86,23 @@ func (l *LocalTx) AddEpoch(r string, id ids.EpochID, e Epoch) error {
 }
 
 func (l *LocalTx) Epoch(r string, id ids.EpochID) (Epoch, bool, error) {
-	return read[Epoch](l.tx, bs("rec", r, "epochs"), id[:], KindEpoch)
+	var e Epoch
+	ok, err := getJSON(l.tx, bs("rec", r, "epochs"), id[:], KindEpoch, &e)
+	return e, ok, err
 }
 
 func (l *LocalTx) ChangeEpoch(r string, id ids.EpochID, f func(*Epoch) error) error {
-	return change(l.tx, bs("rec", r, "epochs"), id[:], KindEpoch, f)
+	e, ok, err := l.Epoch(r, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no epoch %v in %s", id, r)
+	}
+	if err := f(&e); err != nil {
+		return err
+	}
+	return putJSON(l.tx, bs("rec", r, "epochs"), id[:], KindEpoch, &e)
 }
 
 func (l *LocalTx) AddEvent(r string, id ids.EventID, e Event) error {
@@ -98,11 +110,23 @@ func (l *LocalTx) AddEvent(r string, id ids.EventID, e Event) error {
 }
 
 func (l *LocalTx) Event(r string, id ids.EventID) (Event, bool, error) {
-	return read[Event](l.tx, bs("rec", r, "events"), id[:], KindEvent)
+	var e Event
+	ok, err := getJSON(l.tx, bs("rec", r, "events"), id[:], KindEvent, &e)
+	return e, ok, err
 }
 
 func (l *LocalTx) ChangeEvent(r string, id ids.EventID, f func(*Event) error) error {
-	return change(l.tx, bs("rec", r, "events"), id[:], KindEvent, f)
+	e, ok, err := l.Event(r, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no event %v in %s", id, r)
+	}
+	if err := f(&e); err != nil {
+		return err
+	}
+	return putJSON(l.tx, bs("rec", r, "events"), id[:], KindEvent, &e)
 }
 
 // AddSync stores a tightening to sync under its target generation.
@@ -111,7 +135,9 @@ func (l *LocalTx) AddSync(r string, gen uint64, c Change) error {
 }
 
 func (l *LocalTx) Sync(r string, gen uint64) (Change, bool, error) {
-	return read[Change](l.tx, bs("rec", r, "sync"), binary.BigEndian.AppendUint64(nil, gen), KindSync)
+	var c Change
+	ok, err := getJSON(l.tx, bs("rec", r, "sync"), binary.BigEndian.AppendUint64(nil, gen), KindSync, &c)
+	return c, ok, err
 }
 
 // DeleteSync removes a tightening once it is synced.
@@ -119,43 +145,12 @@ func (l *LocalTx) DeleteSync(r string, gen uint64) error {
 	return del(l.tx, bs("rec", r, "sync"), binary.BigEndian.AppendUint64(nil, gen))
 }
 
+// add writes v at key, which must be new.
 func add(tx *bolt.Tx, path [][]byte, key []byte, kind Kind, v any) error {
 	if getValue(tx, path, key) != nil {
 		return fmt.Errorf("%q/%x exists", path, key)
 	}
-	value, err := sealChecked(path, key, kind, v)
-	if err != nil {
-		return err
-	}
-	return put(tx, path, key, value)
-}
-
-func read[T any](tx *bolt.Tx, path [][]byte, key []byte, kind Kind) (T, bool, error) {
-	var v T
-	value := getValue(tx, path, key)
-	if value == nil {
-		return v, false, nil
-	}
-	err := openJSON(path, key, value, kind, &v)
-	return v, err == nil, err
-}
-
-func change[T any](tx *bolt.Tx, path [][]byte, key []byte, kind Kind, f func(*T) error) error {
-	v, ok, err := read[T](tx, path, key, kind)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("no %q/%x", path, key)
-	}
-	if err := f(&v); err != nil {
-		return err
-	}
-	value, err := sealChecked(path, key, kind, &v)
-	if err != nil {
-		return err
-	}
-	return put(tx, path, key, value)
+	return putJSON(tx, path, key, kind, v)
 }
 
 // ArchiveRecord moves record r whole to archive/<incarnation>/r in this

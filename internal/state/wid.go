@@ -73,7 +73,7 @@ func (l *LocalTx) AppendWriteID(r string, w ids.WriteID) error {
 		return err
 	}
 	g.NextSeq++
-	return putGen(l.tx, rec, g, put)
+	return putJSON(l.tx, rec, genKey, KindGen, &g)
 }
 
 // InHistory reports whether w is in the writeID history of record r, or

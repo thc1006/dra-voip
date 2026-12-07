@@ -129,6 +129,24 @@ func sealChecked(path [][]byte, key []byte, kind Kind, v any) ([]byte, error) {
 	return value, nil
 }
 
+// getJSON decodes the value at key into v and reports whether there is one.
+func getJSON(tx *bolt.Tx, path [][]byte, key []byte, kind Kind, v any) (bool, error) {
+	value := getValue(tx, path, key)
+	if value == nil {
+		return false, nil
+	}
+	return true, openJSON(path, key, value, kind, v)
+}
+
+// putJSON writes v, a pointer to a payload, at key.
+func putJSON(tx *bolt.Tx, path [][]byte, key []byte, kind Kind, v any) error {
+	value, err := sealChecked(path, key, kind, v)
+	if err != nil {
+		return err
+	}
+	return put(tx, path, key, value)
+}
+
 // put writes value at key in the buckets of path, creating the buckets.
 // meta/counts follows in the same transaction: one for a new key of a
 // counted root bucket, a new record, a new archived incarnation, and a

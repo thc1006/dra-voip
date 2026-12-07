@@ -146,7 +146,7 @@ func (l *LocalTx) CreateRecord(r string, g Gen) error {
 		return fmt.Errorf("record %s exists", r)
 	}
 	g.Counts = RecordCounts{}
-	return putGen(l.tx, bs("rec", r), g, put)
+	return putJSON(l.tx, bs("rec", r), genKey, KindGen, &g)
 }
 
 // Gen reads the gen of record r.
@@ -164,7 +164,7 @@ func (l *LocalTx) ChangeGen(r string, f func(*Gen) error) error {
 		return err
 	}
 	g.Counts = counts
-	return putGen(l.tx, bs("rec", r), g, put)
+	return putJSON(l.tx, bs("rec", r), genKey, KindGen, &g)
 }
 
 // AddBlock stores a new block of record r under the name its def gives.
@@ -173,19 +173,14 @@ func (l *LocalTx) AddBlock(r string, b BlockRecord) error {
 	if getValue(l.tx, path, key) != nil {
 		return fmt.Errorf("block %s exists", key)
 	}
-	return putBlock(l.tx, path, key, b)
+	return putJSON(l.tx, path, key, KindBlock, &b)
 }
 
 // Block reads block name of record r.
 func (l *LocalTx) Block(r, name string) (BlockRecord, bool, error) {
 	var b BlockRecord
-	path := bs("rec", r, "blocks")
-	v := getValue(l.tx, path, []byte(name))
-	if v == nil {
-		return b, false, nil
-	}
-	err := openJSON(path, []byte(name), v, KindBlock, &b)
-	return b, err == nil, err
+	ok, err := getJSON(l.tx, bs("rec", r, "blocks"), []byte(name), KindBlock, &b)
+	return b, ok, err
 }
 
 // ChangeBlock reads block name of record r, lets f change it, and writes
@@ -201,36 +196,19 @@ func (l *LocalTx) ChangeBlock(r, name string, f func(*BlockRecord) error) error 
 	if err := f(&b); err != nil {
 		return err
 	}
-	return putBlock(l.tx, bs("rec", r, "blocks"), []byte(name), b)
-}
-
-func putBlock(tx *bolt.Tx, path [][]byte, key []byte, b BlockRecord) error {
-	v, err := sealChecked(path, key, KindBlock, &b)
-	if err != nil {
-		return err
-	}
-	return put(tx, path, key, v)
+	return putJSON(l.tx, bs("rec", r, "blocks"), []byte(name), KindBlock, &b)
 }
 
 func readGen(tx *bolt.Tx, rec [][]byte) (Gen, error) {
 	var g Gen
-	v := getValue(tx, rec, genKey)
-	if v == nil {
-		return g, fmt.Errorf("no record at %q", rec)
+	ok, err := getJSON(tx, rec, genKey, KindGen, &g)
+	if err == nil && !ok {
+		err = fmt.Errorf("no record at %q", rec)
 	}
-	return g, openJSON(rec, genKey, v, KindGen, &g)
+	return g, err
 }
 
-func putGen(tx *bolt.Tx, rec [][]byte, g Gen, write func(*bolt.Tx, [][]byte, []byte, []byte) error) error {
-	v, err := sealChecked(rec, genKey, KindGen, &g)
-	if err != nil {
-		return err
-	}
-	return write(tx, rec, genKey, v)
-}
-
-// counted adds delta to the gen count of a record's bucket at path. The
-// gen key itself exists, so writing it changes no count.
+// counted adds delta to the gen count of a record's bucket at path.
 func counted(tx *bolt.Tx, path [][]byte, delta int) error {
 	rec, bucket := path[:len(path)-1], string(path[len(path)-1])
 	g, err := readGen(tx, rec)
@@ -238,7 +216,7 @@ func counted(tx *bolt.Tx, path [][]byte, delta int) error {
 		return err
 	}
 	*g.Counts.of(bucket) += uint64(delta)
-	return putGen(tx, rec, g, func(tx *bolt.Tx, p [][]byte, k, v []byte) error { return bucketAt(tx, p).Put(k, v) })
+	return putJSON(tx, rec, genKey, KindGen, &g)
 }
 
 // verifyRecord compares the gen counts of the record at rec with its

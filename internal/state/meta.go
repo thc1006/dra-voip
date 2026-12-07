@@ -138,10 +138,5 @@ func putMarker(tx *bolt.Tx, m Marker) (uint64, error) {
 			seq = binary.BigEndian.Uint64(k) + 1
 		}
 	}
-	path, key := bs("markers"), binary.BigEndian.AppendUint64(nil, seq)
-	v, err := sealChecked(path, key, KindMarker, &m)
-	if err != nil {
-		return 0, err
-	}
-	return seq, put(tx, path, key, v)
+	return seq, putJSON(tx, bs("markers"), binary.BigEndian.AppendUint64(nil, seq), KindMarker, &m)
 }
