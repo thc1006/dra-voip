@@ -19,6 +19,7 @@ package labctl
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -104,11 +105,24 @@ func checkArchive(stateDir string, r lab.ImageRef) (string, error) {
 // every VM of its target and loads it: ctr into containerd's k8s.io
 // namespace on the workers, rootful podman on the UA VMs. The loaded
 // image's ID must be the config digest. Each ref comes back with the
-// repo digests the node lists, none for an archive.
+// repo digests the node lists, none for an archive. Archives are staged
+// in the pending build, which down cleans up.
 func PushImages(ctx context.Context, e Env, refs []lab.ImageRef) ([]lab.ImageRef, error) {
+	s, err := LoadState(e.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	if s.Pending == nil {
+		return nil, errors.New("no pending lab build to load images for")
+	}
+	// Staging goes in the build, which down cleans up.
+	stage := filepath.Join(s.Pending.dir(), "push")
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		return nil, err
+	}
 	var out []lab.ImageRef
 	for _, r := range refs {
-		r, err := pushImage(ctx, e, r)
+		r, err := pushImage(ctx, e, r, stage)
 		if err != nil {
 			return nil, err
 		}
@@ -117,12 +131,12 @@ func PushImages(ctx context.Context, e Env, refs []lab.ImageRef) ([]lab.ImageRef
 	return out, nil
 }
 
-func pushImage(ctx context.Context, e Env, r lab.ImageRef) (lab.ImageRef, error) {
+func pushImage(ctx context.Context, e Env, r lab.ImageRef, root string) (lab.ImageRef, error) {
 	src, err := checkArchive(e.StateDir, r)
 	if err != nil {
 		return r, err
 	}
-	stage, err := os.MkdirTemp(imagesDir(e.StateDir), ".push-")
+	stage, err := os.MkdirTemp(root, "image-")
 	if err != nil {
 		return r, err
 	}

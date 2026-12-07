@@ -648,8 +648,11 @@ func registryImagesOf(v lab.Versions) (map[string][2]string, map[string]string) 
 	return reg, content
 }
 
-var randomName = regexp.MustCompile(`\.(partial|push)-[0-9a-f]+`)
+// randomName is the random part of a transfer directory, hex, or of a
+// staging directory that os.MkdirTemp made under push/, decimal. A VM's
+// image-<name> directory is not random and is kept.
+var randomName = regexp.MustCompile(`(\.partial-|\.push-)[0-9a-f]+|(/push/image-)[0-9]+`)
 
 // stableKey is an argv joined by spaces with the random part of transfer
 // and staging directory names left out, the same in every run.
-func stableKey(key string) string { return randomName.ReplaceAllString(key, ".$1-X") }
+func stableKey(key string) string { return randomName.ReplaceAllString(key, "${1}${2}X") }

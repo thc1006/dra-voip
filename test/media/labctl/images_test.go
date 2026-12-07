@@ -147,6 +147,12 @@ func TestPushImagesArchive(t *testing.T) {
 	if left, _ := os.ReadDir(imagesDir(l.e.StateDir)); len(left) != 3 {
 		t.Errorf("images directory holds %v", left)
 	}
+	push := filepath.Join(l.e.StateDir, "builds", testBuild, "push")
+	for _, c := range l.h.calls {
+		if c[0] == "scp" && strings.HasSuffix(c[len(c)-2], ".tar") && !strings.HasPrefix(c[len(c)-2], push+"/") {
+			t.Errorf("staged outside the build: %q", c[len(c)-2])
+		}
+	}
 }
 
 func TestPushImagesRefused(t *testing.T) {

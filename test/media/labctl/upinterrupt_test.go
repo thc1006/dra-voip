@@ -98,7 +98,7 @@ func downAll(t *testing.T, l *buildHost) {
 	if err != nil || len(f.Domains)+len(f.Networks)+len(f.Files)+len(f.Unknown) != 0 || f.Table.Present {
 		t.Errorf("after down: %+v %v", f, err)
 	}
-	for _, p := range []string{"ssh", "seed", "kubeadm", "kubeconfig", "work"} {
+	for _, p := range []string{"ssh", "seed", "kubeadm", "kubeconfig", "work", "push"} {
 		if _, err := os.Stat(filepath.Join(l.e.StateDir, "builds", testBuild, p)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s is left: %v", p, err)
 		}
@@ -254,4 +254,17 @@ func TestUpFailsBeforeAnyVMStarts(t *testing.T) {
 		t.Errorf("profiles %v", l.h.appArmor)
 	}
 	downAll(t, l)
+}
+
+func TestStableKey(t *testing.T) {
+	for _, c := range [][2]string{
+		{"scp /s/push/image-4107798426/bcf.tar u@h:/var/lib/dravoip/runs/image-bcf.partial-0a1b/bcf.tar",
+			"scp /s/push/image-X/bcf.tar u@h:/var/lib/dravoip/runs/image-bcf.partial-X/bcf.tar"},
+		{"rm -r -- /var/lib/dravoip/runs/image-dead", "rm -r -- /var/lib/dravoip/runs/image-dead"},
+		{"ls /s/images/.push-12ab", "ls /s/images/.push-X"},
+	} {
+		if got := stableKey(c[0]); got != c[1] {
+			t.Errorf("stableKey(%q) = %q", c[0], got)
+		}
+	}
 }

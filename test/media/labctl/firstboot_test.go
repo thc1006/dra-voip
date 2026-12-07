@@ -233,6 +233,9 @@ func TestUpResp(t *testing.T) {
 	if strings.Join(cmds, ";") != "sudo systemctl daemon-reload;sudo systemctl enable --now dravoip-resp.service" {
 		t.Errorf("on ua-1: %q", cmds)
 	}
+	if d, err := os.ReadDir(filepath.Join(l.e.StateDir, "builds", testBuild, "push")); err != nil || len(d) != 1 || d[0].Name() != "resp" {
+		t.Errorf("push holds %v: %v", d, err)
+	}
 	if !strings.Contains(respUnit, "ExecStart=/usr/local/bin/dravoip-resp 9500\nRestart=no\n") {
 		t.Error(respUnit)
 	}

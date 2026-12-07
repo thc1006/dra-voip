@@ -127,7 +127,7 @@ func (u *upRun) installResp(ctx context.Context, vm lab.VM) error {
 	if err != nil {
 		return err
 	}
-	local := filepath.Join(u.a.dir(), "push", "resp-"+vm.Name)
+	local := filepath.Join(u.a.dir(), "push", "resp")
 	if err := os.MkdirAll(local, 0o700); err != nil {
 		return err
 	}

@@ -383,7 +383,7 @@ func (t *teardown) finish(ctx context.Context) (lab.ResidueSummary, error) {
 			filepath.Join(t.e.EvidenceDir, "lab-build", id, "residue.json"))
 	}
 	dir := t.a.dir()
-	for _, p := range []string{"ssh", "seed", "kubeadm", "kubeconfig", "work"} {
+	for _, p := range []string{"ssh", "seed", "kubeadm", "kubeconfig", "work", "push"} {
 		if err := os.RemoveAll(filepath.Join(dir, p)); err != nil {
 			return sum, err
 		}
