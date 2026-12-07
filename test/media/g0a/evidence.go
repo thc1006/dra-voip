@@ -204,6 +204,10 @@ func kamailioRecord(in EvidenceInput, files []runjson.File) (*runjson.Kamailio, 
 func buildImages(dir string, images []Image, ref func(string) runjson.ID) []runjson.Image {
 	var out []runjson.Image
 	for _, im := range images {
+		// run.json 1 wants an upstream commit, which Debian packages lack.
+		if im.Name == nftHelperImage.name {
+			continue
+		}
 		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ID)}
 		if !strings.HasPrefix(im.Ref, runjson.OurImages) {
 			// name:tag@digest, pulled by repo@digest.
@@ -347,7 +351,7 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 			entry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, entry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			entry{ua + "-tone", "tone", ua + "/in/tone.wav"})
 	}
-	for _, im := range runImages {
+	for _, im := range append(slices.Clone(runImages), nftHelperImage) {
 		if im.ours {
 			list = append(list, entry{im.name + "-sbom", "sbom", "images/" + im.name + "/sbom.txt"})
 		}

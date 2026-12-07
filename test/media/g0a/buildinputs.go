@@ -39,12 +39,25 @@ import (
 // each image, relative to the working directory.
 var ImageRecords = "_output/images"
 
-// runImages are the images of a run in the order it resolves them; we
-// build the ours.
-var runImages = []struct {
+// runImage is an image a run uses; we build the ours.
+type runImage struct {
 	name, ref string
 	ours      bool
-}{{"rtpengine", RTPengineImage, true}, {"kamailio", kamailiocfg.Image, false}, {"pjsua", PjsuaImage, true}}
+}
+
+// runImages are the images of a run in the order it resolves them.
+var runImages = []runImage{{"rtpengine", RTPengineImage, true}, {"kamailio", kamailiocfg.Image, false}, {"pjsua", PjsuaImage, true}}
+
+// nftHelperImage is the image a port-block run adds.
+var nftHelperImage = runImage{"nft-helper", NftHelperImage, true}
+
+// runImages are the images of this run.
+func (r *runner) runImages() []runImage {
+	if r.d.nft {
+		return append(slices.Clone(runImages), nftHelperImage)
+	}
+	return runImages
+}
 
 // inputsDir is where our images keep what they were built from.
 const inputsDir = "/usr/share/dra-voip/build-inputs"
@@ -54,7 +67,7 @@ const inputsDir = "/usr/share/dra-voip/build-inputs"
 // A build record that is not of the image the run uses is a problem of
 // the run, which goes on.
 func (r *runner) recordBuildInputs(ctx context.Context) error {
-	for _, im := range runImages {
+	for _, im := range r.runImages() {
 		id, err := containers.NormalizeImageID(r.images[im.ref])
 		if err != nil {
 			return err

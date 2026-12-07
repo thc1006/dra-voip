@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -164,6 +165,15 @@ func TestPortblockRunJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 		in.CaseID, in.Variant, in.Tools = "M20", "port-block", map[string]string{"nftclock": sum}
+		if err := os.MkdirAll(filepath.Join(dir, "images/nft-helper"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, "images/nft-helper/sbom.txt", nftHelperSBOM)
+		img := Image{Name: "nft-helper", Ref: NftHelperImage, ID: "sha256:" + fakeID(NftHelperImage)}
+		if err := json.Unmarshal([]byte(imageLabels(NftHelperImage)), &img.Labels); err != nil {
+			t.Fatal(err)
+		}
+		in.Session.Setup.Images = append(in.Session.Setup.Images, img)
 		role := hostRole()
 		in.Injections = []runjson.Injection{{ID: "block", Kind: "port-block", Observer: "nftclock", Host: runjson.Name(role),
 			Clock: "CLOCK_REALTIME@" + role, Rule: "add rule inet dravoip in drop", Observed: true, EMin: &eMin, EMax: &eMax,
@@ -190,5 +200,11 @@ func TestPortblockRunJSON(t *testing.T) {
 		return f.ID == "block-readings" && f.Kind == "observer-readings" && f.Path == "injections/block.readings.txt"
 	}) {
 		t.Errorf("files %+v lack the readings", got.Files)
+	}
+	// Version 1 of run.json cannot record an image without an upstream
+	// commit; the image's SBOM is among the files.
+	if slices.ContainsFunc(got.Build.Images, func(im runjson.Image) bool { return im.Name == "nft-helper" }) ||
+		!slices.ContainsFunc(got.Files, func(f runjson.File) bool { return f.ID == "nft-helper-sbom" && f.Kind == "sbom" }) {
+		t.Errorf("build.images %+v, files %+v; want no nft-helper image and its sbom file", got.Build.Images, got.Files)
 	}
 }

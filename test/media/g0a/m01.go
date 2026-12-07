@@ -39,8 +39,10 @@ type deps struct {
 	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	waitConnect   func(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	maxContainers int
-	// extra is how many containers the run adds to a call's.
+	// extra is how many containers the run adds to a call's; nft, whether
+	// one of them is the nft-helper.
 	extra int
+	nft   bool
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -257,7 +259,8 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 func (r *runner) recordImages(ctx context.Context) error {
 	var b strings.Builder
 	r.images = map[string]string{}
-	for _, ref := range []string{RTPengineImage, kamailiocfg.Image, PjsuaImage} {
+	for _, im := range r.runImages() {
+		ref := im.ref
 		id, err := r.rt.ImageID(ctx, ref)
 		if err != nil {
 			return err

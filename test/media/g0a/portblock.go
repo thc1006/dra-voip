@@ -66,7 +66,7 @@ func runPortBlock(ctx context.Context, d deps, dir, runID string, c Call, nftclo
 	}
 	calleeArgs, _ := CalleeArgs(t, c) // same checks as above
 	callerArgs, _ := CallerArgs(t, c)
-	d.extra = 1 // the nft-helper
+	d.extra, d.nft = 1, true
 	return runWith(ctx, d, dir, runID, c, func(ctx context.Context, r *runner) error {
 		n, err := r.startNFT(ctx, nftclock)
 		if n == nil {
@@ -80,17 +80,14 @@ func runPortBlock(ctx context.Context, d deps, dir, runID string, c Call, nftclo
 	})
 }
 
-// startNFT starts nftclock in the nft-helper, by the ID its image resolves
-// to, as the run's other containers.
+// startNFT starts nftclock in the nft-helper, by the ID its image resolved
+// to at the start, as the run's other containers.
 func (r *runner) startNFT(ctx context.Context, bin string) (*NFT, error) {
 	s := nftSpec(r.t, r.labels, bin)
 	if err := r.room(); err != nil {
 		return nil, r.step("start "+s.Name, err)
 	}
-	id, err := r.rt.ImageID(ctx, s.Image)
-	if err != nil {
-		return nil, r.step("start "+s.Name, err)
-	}
+	id := r.images[s.Image]
 	s.Image = id
 	r.containers = append(r.containers, s.Name)
 	r.live++

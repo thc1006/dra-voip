@@ -71,16 +71,27 @@ func imageLabels(ref string) string {
 		l["dra-voip.upstream.patch"] = "wav_writer.c: pj_file_flush after each batch"
 		l["dra-voip.upstream.patch.sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(flushPatch)))
 	}
+	if slices.Contains([]string{NftHelperImage, fakeID(NftHelperImage)}, ref) {
+		// Debian packages only: no upstream source.
+		for k := range l {
+			if strings.HasPrefix(k, "dra-voip.upstream.") {
+				delete(l, k)
+			}
+		}
+	}
 	b, _ := json.Marshal(l)
 	return string(b) + "\n"
 }
+
+// nftHelperSBOM is the fake nft-helper image's sbom.txt.
+const nftHelperSBOM = "iproute2\t6.15.0-1\tamd64\nnftables\t1.1.3-1\tamd64\n"
 
 // writeImageRecords writes the build records hack/build-images.sh would
 // leave for the fake images.
 func writeImageRecords(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, ref := range map[string]string{"pjsua": PjsuaImage, "rtpengine": RTPengineImage} {
+	for name, ref := range map[string]string{"pjsua": PjsuaImage, "rtpengine": RTPengineImage, "nft-helper": NftHelperImage} {
 		writeFile(t, dir, name+".json", fmt.Sprintf(`{"image": %q, "imageID": %q, "buildLog": "x.log"}`, ref, fakeID(ref)))
 	}
 	return dir
