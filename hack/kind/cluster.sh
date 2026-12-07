@@ -34,6 +34,24 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 image=${KIND_NODE_IMAGE:-localhost/dra-voip/kind-node:v1.37.3}
 export KIND_EXPERIMENTAL_PROVIDER=podman
 
+# in_session CMD... runs CMD in a session of its own and waits for it, so
+# that stop_create can stop it with everything it started.
+in_session() {
+  setsid "$@" &
+  child=$!
+  wait "$child"
+}
+
+# stop_create STATUS stops the running step, deletes the cluster create was
+# making and exits with STATUS.
+stop_create() {
+  kill -TERM -- "-$child" 2>/dev/null || kill -TERM "$child" 2>/dev/null || true
+  wait "$child" || true
+  echo "cluster.sh: creating $cname stopped; deleting it" >&2
+  delete "$cname" "$cdir" || true
+  exit "$1"
+}
+
 create() { # NAME DIR
   local kind left
   # cluster.yaml relies on how kind v0.33.0 resolves hostPath and merges
@@ -53,12 +71,17 @@ create() { # NAME DIR
   # kind waits only for the control plane and returns 0 when the wait runs
   # out, so every node's Ready condition is waited for here; 300 s is what
   # K01 on kind used. record runs in a process of its own, so that errexit
-  # holds in it.
-  if ! (cd "$root" && KIND_EXPERIMENTAL_PODMAN_NETWORK=$1 kind create cluster --name "$1" \
-    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s) ||
-    ! podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
+  # holds in it. A signal stops the step that runs and deletes the cluster.
+  cd "$root"
+  cname=$1 cdir=$2
+  trap 'stop_create 129' HUP
+  trap 'stop_create 130' INT
+  trap 'stop_create 143' TERM
+  if ! in_session env KIND_EXPERIMENTAL_PODMAN_NETWORK="$1" kind create cluster --name "$1" \
+    --config hack/kind/cluster.yaml --image "$image" --kubeconfig "$2/kubeconfig" --wait 300s ||
+    ! in_session podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf \
       wait --for=condition=Ready node --all --timeout=300s ||
-    ! "${BASH_SOURCE[0]}" record "$1" "$2"; then
+    ! in_session "${BASH_SOURCE[0]}" record "$1" "$2"; then
     echo "cluster.sh: creating $1 failed; deleting it" >&2
     delete "$1" "$2" || true
     return 1
