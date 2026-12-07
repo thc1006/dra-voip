@@ -94,12 +94,25 @@ func TestStepHappenedHostFromZero(t *testing.T) {
 func TestStepped(t *testing.T) {
 	const quiet = "2026-12-05T10:00:00.000000+00:00 lab chronyd[611]: Selected source 10.78.0.1\n"
 	const step = "2026-12-05T10:00:03.000000+00:00 lab chronyd[611]: System clock was stepped by -0.512000 seconds\n"
+	const at = "2026-12-05T10:00:03.000000+00:00 lab chronyd[611]: "
 	for _, tc := range []struct {
 		log  string
 		want bool
 	}{
 		{quiet, false},
 		{quiet + step + quiet, true},
+		{at + "System clock was stepped for leap second\n", true},
+		{at + "System's initial offset : 2.000000 seconds slow of true (step)\n", true},
+		{at + "System clock wrong by 2.000000 seconds (step)\n", true},
+		{at + "System time set from RTC\n", true},
+		{at + "Forward time jump detected!\n", true},
+		{at + "Backward time jump detected!\n", true},
+		{`{"MESSAGE":"System clock wrong by -2.000000 seconds (step)"}` + "\n", true},
+		// Slews, a large offset only logged, and a step of the RTC.
+		{at + "System's initial offset : 0.010000 seconds fast of true (slew)\n", false},
+		{at + "System clock wrong by 0.200000 seconds (ignored)\n", false},
+		{at + "System clock wrong by 2.000000 seconds\n", false},
+		{at + "RTC wrong by 2.000 seconds (step)\n", false},
 	} {
 		got, err := clock.Stepped(strings.NewReader(tc.log))
 		if err != nil || got != tc.want {

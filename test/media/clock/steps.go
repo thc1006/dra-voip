@@ -85,11 +85,20 @@ func (f *first[T]) see(v T) {
 	}
 }
 
-// Stepped reports whether a chronyd log says chronyd stepped the clock.
+// Stepped reports whether a line of a chronyd log says that chronyd stepped
+// the system clock or saw it jump, in the messages of chrony 4.6.
 func Stepped(chronydLog io.Reader) (bool, error) {
 	b, err := io.ReadAll(chronydLog)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Contains(b, []byte("System clock was stepped")), nil
+	for l := range bytes.Lines(b) {
+		has := func(s string) bool { return bytes.Contains(l, []byte(s)) }
+		if has("System clock was stepped") || has("System time set from RTC") || has(" time jump detected!") ||
+			// initstepslew and chronyd -q say step or slew in one message.
+			((has("System's initial offset") || has("System clock wrong by")) && has("(step)")) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
