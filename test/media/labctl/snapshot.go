@@ -368,6 +368,74 @@ func nodesReady(l lab.Lab, js []byte, since time.Time) error {
 // shutdownLimit is how long a VM may take to shut off.
 const shutdownLimit = 300 * time.Second
 
+// Snapshot takes the base snapshot of build buildID: it shuts down the VMs
+// one at a time, never forcing one, and only once all are off snapshots
+// each, then starts the lab. A rerun after a failure takes up where it
+// stopped, keeping a VM's snapshot of this generation even if the reply
+// to its creation was lost. A complete base snapshot is never replaced.
+func Snapshot(ctx context.Context, e Env, buildID, name string) error {
+	if name != lab.SnapshotName {
+		return fmt.Errorf("snapshot %q is not %s", name, lab.SnapshotName)
+	}
+	p, err := readProgress(e.StateDir, buildID, OpCreate)
+	mode := baseSame
+	switch {
+	case err != nil:
+		return err
+	case p != nil && p.State == ProgressComplete:
+		return fmt.Errorf("the base snapshot of generation %s is complete; delete it with virsh snapshot-delete and remove snapshot.json first", p.Generation)
+	case p == nil:
+		// From scratch, any base snapshot is an old one left behind.
+		mode = baseNone
+		p = &SnapshotProgress{Schema: schema, BuildID: buildID, Name: name, Op: OpCreate, Generation: buildID + "/1", State: ProgressInProgress, Started: e.Now().UTC()}
+		for _, vm := range shutdownOrder(e.Lab) {
+			p.VMs = append(p.VMs, VMStep{vm, VMPending})
+		}
+	}
+	if err := snapshotPreflight(ctx, e, buildID, p.Generation, mode); err != nil {
+		return err
+	}
+	if err := p.save(e); err != nil {
+		return err
+	}
+	for i := range p.VMs {
+		if err := shutdown(ctx, e, p, i, "before-snapshot"); err != nil {
+			return err
+		}
+	}
+	for i, s := range p.VMs {
+		if s.Step == VMDone {
+			continue
+		}
+		d := lab.DomainName(s.VM)
+		snap, err := e.baseSnapshot(ctx, d)
+		if err == nil && snap == nil {
+			_, err = e.virsh(ctx, "snapshot-create-as", "--domain", d, "--name", name, "--description", p.Generation, "--atomic")
+		}
+		if err == nil {
+			err = keepSnapshot(ctx, e, p, s.VM)
+		}
+		if err != nil {
+			return err
+		}
+		p.VMs[i].Step = VMDone
+		if err := p.save(e); err != nil {
+			return err
+		}
+	}
+	// A VM done in an earlier run may have lost its snapshot since.
+	for _, s := range p.VMs {
+		if err := keepSnapshot(ctx, e, p, s.VM); err != nil {
+			return err
+		}
+	}
+	p.State = ProgressComplete
+	if err := p.save(e); err != nil {
+		return err
+	}
+	return StartAll(ctx, e)
+}
+
 func (p *SnapshotProgress) save(e Env) error {
 	p.Updated = e.Now().UTC()
 	return writeProgress(e.StateDir, p)
@@ -445,4 +513,27 @@ func keepNew(path string, data []byte) error {
 		}
 		p = fmt.Sprintf("%s.again-%d", path, n)
 	}
+}
+
+// keepSnapshot reads vm's base snapshot back, wants it of p's generation,
+// taken shut off and of the lab UUID, and keeps its XML in the evidence.
+func keepSnapshot(ctx context.Context, e Env, p *SnapshotProgress, vm string) error {
+	d := lab.DomainName(vm)
+	out, err := e.virsh(ctx, "snapshot-dumpxml", d, lab.SnapshotName)
+	var s snapshotXML
+	if err == nil {
+		err = xml.Unmarshal(out, &s)
+	}
+	u, _ := lab.VMUUID(vm)
+	if err == nil && (s.Description != p.Generation || s.State != "shutoff" || s.UUID != u) {
+		err = fmt.Errorf("%s has %s of generation %q, state %q, UUID %q; want %s, shutoff, %s", d, lab.SnapshotName, s.Description, s.State, s.UUID, p.Generation, u)
+	}
+	dir := filepath.Join(e.EvidenceDir, "lab-build", p.BuildID, "snapshot")
+	if err == nil {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err == nil {
+		err = writeFile(filepath.Join(dir, vm+".xml"), out)
+	}
+	return err
 }

@@ -326,6 +326,137 @@ func progress(t *testing.T, e Env, op string) *SnapshotProgress {
 	return p
 }
 
+var labDownOrder = []string{"dravoip-lab-ua-2", "dravoip-lab-ua-1", "dravoip-lab-worker-b", "dravoip-lab-worker-a", "dravoip-lab-cp"}
+
+func TestSnapshotOrder(t *testing.T) {
+	h, e := runningLab(t)
+	h.before[virshKey("shutdown", "dravoip-lab-ua-2")] = func() {
+		if p, _ := readProgress(e.StateDir, testBuild, OpCreate); p == nil || p.State != ProgressInProgress {
+			t.Errorf("progress before the first shutdown: %+v", p)
+		}
+	}
+	if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.virshCalls("shutdown"); !slices.Equal(got, labDownOrder) {
+		t.Errorf("shut down %q, want %q", got, labDownOrder)
+	}
+	if got := h.virshCalls("snapshot-create-as"); !slices.Equal(got, labDownOrder) {
+		t.Errorf("created %q", got)
+	}
+	p := progress(t, e, OpCreate)
+	if p.State != ProgressComplete || p.Generation != testGen || slices.ContainsFunc(p.VMs, func(s VMStep) bool { return s.Step != VMDone }) {
+		t.Errorf("progress %+v", p)
+	}
+	for _, vm := range lab.G0b().Names() {
+		if s := h.snaps[lab.DomainName(vm)][lab.SnapshotName]; s == nil || s.desc != testGen || s.state != "shutoff" {
+			t.Errorf("%s snapshot %+v", vm, s)
+		}
+		if h.domains[lab.DomainName(vm)].state != "running" {
+			t.Errorf("%s is not started again", vm)
+		}
+		for _, f := range []string{"serial/before-snapshot/" + vm + ".log", "snapshot/" + vm + ".xml"} {
+			if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, f)); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.EvidenceDir, "lab-build", testBuild, "serial/before-snapshot/cp.log.0")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestSnapshotFailsAtEachVM(t *testing.T) {
+	for i, d := range labDownOrder {
+		h, e := runningLab(t)
+		create := virshKey("snapshot-create-as", "--domain", d, "--name", lab.SnapshotName, "--description", testGen, "--atomic")
+		h.fail[create] = errors.New("disk full")
+		if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err == nil {
+			t.Fatalf("%s: Snapshot succeeded", d)
+		}
+		p := progress(t, e, OpCreate)
+		for j, s := range p.VMs {
+			if want := map[bool]string{true: VMDone, false: VMShutOff}[j < i]; s.Step != want {
+				t.Errorf("%s: %s is %s, want %s", d, s.VM, s.Step, want)
+			}
+		}
+		for n, dom := range h.domains {
+			if dom.state != "shut off" {
+				t.Errorf("%s: %s is %s", d, n, dom.state)
+			}
+		}
+		delete(h.fail, create)
+		before := len(h.virshCalls("snapshot-create-as"))
+		e2 := e // a new process: state only from disk
+		if err := Snapshot(t.Context(), e2, testBuild, lab.SnapshotName); err != nil {
+			t.Fatalf("%s: rerun: %v", d, err)
+		}
+		if n := len(h.virshCalls("snapshot-create-as")) - before; n != 5-i {
+			t.Errorf("%s: rerun created %d snapshots, want %d", d, n, 5-i)
+		}
+		if p := progress(t, e, OpCreate); p.State != ProgressComplete {
+			t.Errorf("%s: rerun left %s", d, p.State)
+		}
+	}
+}
+
+func TestSnapshotAppliedButReplyLost(t *testing.T) {
+	h, e := runningLab(t)
+	create := virshKey("snapshot-create-as", "--domain", labDownOrder[2], "--name", lab.SnapshotName, "--description", testGen, "--atomic")
+	h.lost[create] = true
+	if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err == nil {
+		t.Fatal("Snapshot succeeded with a lost reply")
+	}
+	delete(h.lost, create)
+	if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(h.virshCalls("snapshot-create-as")); n != 5 {
+		t.Errorf("%d snapshot-create-as calls, want 5", n)
+	}
+}
+
+func TestSnapshotRefusesExisting(t *testing.T) {
+	h, e := runningLab(t)
+	if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	n := len(h.changing())
+	if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err == nil || !strings.Contains(err.Error(), "complete") {
+		t.Errorf("second snapshot: %v", err)
+	}
+	h2, e2 := runningLab(t)
+	h2.snaps["dravoip-lab-worker-a"] = map[string]*fakeSnap{lab.SnapshotName: {desc: "old", state: "shutoff"}}
+	if err := Snapshot(t.Context(), e2, testBuild, lab.SnapshotName); err == nil || len(h2.changing()) != 0 {
+		t.Errorf("other generation: err %v, changed %q", err, h2.changing())
+	}
+	if len(h.changing()) != n {
+		t.Errorf("refused snapshot changed %q", h.changing()[n:])
+	}
+}
+
+func TestSnapshotShutdownTimeout(t *testing.T) {
+	h, e := runningLab(t)
+	h.stuck["dravoip-lab-ua-1"] = true
+	now := e.Now()
+	err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName)
+	if err == nil || !strings.Contains(err.Error(), "dravoip-lab-ua-1") {
+		t.Fatalf("err = %v", err)
+	}
+	if waited := e.Now().Sub(now); waited < 300*time.Second {
+		t.Errorf("gave up after %v", waited)
+	}
+	if got := h.virshCalls("shutdown"); !slices.Equal(got, labDownOrder[:2]) {
+		t.Errorf("shut down %q", got)
+	}
+	if c := h.virshCalls("snapshot-create-as"); len(c) != 0 || slices.ContainsFunc(h.changing(), func(k string) bool { return strings.Contains(k, " destroy ") }) {
+		t.Errorf("snapshotted or destroyed after a timeout: %q", h.changing())
+	}
+	if p := progress(t, e, OpCreate); p.State != ProgressInProgress || p.VMs[0].Step != VMShutOff || p.VMs[1].Step != VMPending {
+		t.Errorf("progress %+v", p)
+	}
+}
+
 func TestShutdown(t *testing.T) {
 	h, e := runningLab(t)
 	h.domains["dravoip-lab-worker-b"].state = "shut off"
@@ -373,6 +504,48 @@ func TestSaveSerialKeepsEarlierLogs(t *testing.T) {
 	for name, want := range map[string]string{"cp.log": "first boot\n", "cp.log.again-1": "second boot\n"} {
 		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
 			t.Errorf("%s: %q, %v; want %q", name, b, err, want)
+		}
+	}
+}
+
+func TestSnapshotRefusesLeftover(t *testing.T) {
+	h, e := runningLab(t)
+	h.snaps["dravoip-lab-worker-a"] = map[string]*fakeSnap{lab.SnapshotName: {desc: testGen, state: "shutoff"}}
+	if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err == nil || len(h.changing()) != 0 {
+		t.Errorf("a base left from an earlier generation of the same name: err %v, changed %q", err, h.changing())
+	}
+}
+
+func TestSnapshotCompleteBeforeStart(t *testing.T) {
+	h, e := runningLab(t)
+	h.fail[virshKey("start", "dravoip-lab-cp")] = errors.New("no")
+	if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err == nil {
+		t.Fatal("Snapshot succeeded with a failed start")
+	}
+	if p := progress(t, e, OpCreate); p.State != ProgressComplete {
+		t.Errorf("progress %s after the snapshots, want complete before the start", p.State)
+	}
+}
+
+func TestSnapshotReadBack(t *testing.T) {
+	for name, mod := range map[string]func(h *snapHost){
+		// The snapshot of a running domain would hold its memory.
+		"taken running": func(h *snapHost) {
+			k := virshKey("snapshot-create-as", "--domain", "dravoip-lab-worker-b", "--name", lab.SnapshotName, "--description", testGen, "--atomic")
+			h.before[k] = func() { h.domains["dravoip-lab-worker-b"].state = "running" }
+		},
+		"done VM lost its snapshot": func(h *snapHost) {
+			k := virshKey("snapshot-create-as", "--domain", "dravoip-lab-cp", "--name", lab.SnapshotName, "--description", testGen, "--atomic")
+			h.before[k] = func() { delete(h.snaps, "dravoip-lab-ua-2") }
+		},
+	} {
+		h, e := runningLab(t)
+		mod(h)
+		if err := Snapshot(t.Context(), e, testBuild, lab.SnapshotName); err == nil {
+			t.Errorf("%s: Snapshot succeeded", name)
+		}
+		if p := progress(t, e, OpCreate); p.State != ProgressInProgress || len(h.virshCalls("start")) != 0 {
+			t.Errorf("%s: progress %s, started %q", name, p.State, h.virshCalls("start"))
 		}
 	}
 }
