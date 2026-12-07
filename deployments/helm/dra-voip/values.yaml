@@ -1,0 +1,20 @@
+# The witness source of dra-voip-node and voip-controller: kamailio, or none
+# where no Kamailio runs, as in G1 and on kind.
+witness:
+  source: kamailio
+
+# Images by digest, NAME@sha256:<64 hex>. Required.
+images:
+  node: ""
+
+# dra-voip-node, one per node.
+node:
+  nodeSelector:
+    kubernetes.io/os: linux
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
