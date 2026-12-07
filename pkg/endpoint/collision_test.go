@@ -115,7 +115,7 @@ func TestCollisionsAgreed(t *testing.T) {
 		if tc.add != nil {
 			blocks = append(blocks, *tc.add)
 		}
-		got := check(blocks, host, tc.subject)
+		got := planCheck(blocks, host, labFacts(), tc.subject)
 		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
 		if tc.want == "" && len(got) > 0 || tc.want != "" && !slices.ContainsFunc(got, func(c Collision) bool { return c.Rule == tc.want }) {
 			t.Errorf("%s: %s: %v, want rule %q", tc.name, tc.subject, got, tc.want)
@@ -154,7 +154,7 @@ func TestWildcardMetrics(t *testing.T) {
 	} {
 		blocks, host := baseLab(t)
 		host[slices.IndexFunc(host, func(h HostListener) bool { return h.Node == tc.metrics.Node })] = tc.metrics
-		got := check(blocks, host, tc.subject)
+		got := planCheck(blocks, host, labFacts(), tc.subject)
 		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
@@ -251,10 +251,11 @@ func TestRetirementAgreed(t *testing.T) {
 		for i := range tc.many {
 			p := add("worker-a", "10.77.0.31", uint16(2000+4*i), uint16(2003+4*i), uint16(4000+i), uint16(5000+i), int32(100+i))
 			got = append(got, Collisions(blocks, host, *p)...)
+			got = append(got, HostCollisions(p.Name, p.Block, labFacts()[p.Node])...)
 			blocks = append(blocks, *p)
 		}
 		if tc.many == 0 {
-			got = check(blocks, host, tc.subject)
+			got = planCheck(blocks, host, labFacts(), tc.subject)
 		}
 		t.Logf("verdict %s %s %s", tc.name, tc.subject, verdict(got))
 		if tc.want == "" && len(got) > 0 || tc.want != "" && !slices.ContainsFunc(got, func(c Collision) bool { return c.Rule == tc.want }) {
