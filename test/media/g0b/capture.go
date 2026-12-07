@@ -114,3 +114,7 @@ func (cs *Captures) Stop() (map[string]g0a.StopResult, error) {
 	}
 	return res, errors.Join(errs...)
 }
+
+// BridgeDone is closed when the bridge capture, which g0a.Analyze and the
+// call's end read, has exited.
+func (cs *Captures) BridgeDone() <-chan struct{} { return cs.caps[0].Done() }
