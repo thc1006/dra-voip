@@ -171,6 +171,7 @@ func TestRecordName(t *testing.T) {
 	for s, want := range map[string]bool{
 		testRecord: true, "a.192.0.2.1": true, "lab.10.77.0.011": false, "lab.::ffff:10.77.0.11": false,
 		"lab.2001:db8::1": false, "lab": false, ".10.77.0.11": false, "-lab.10.77.0.11": false,
+		"lab.0.0.0.0": false,
 	} {
 		if RecordName(s) != want {
 			t.Errorf("RecordName(%q) = %v", s, !want)

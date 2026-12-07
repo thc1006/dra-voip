@@ -20,8 +20,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"net/netip"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -144,14 +142,15 @@ func (e *ClaimEntry) check(bucket ClaimBucket) error {
 	return nil
 }
 
-var realm = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
-
 // RecordName reports whether s names an ownership record:
-// <realm>.<localIP>. netip takes IPv4 only in canonical dotted decimal.
+// <realm>.<localIP>, each as the endpoint package accepts it.
 func RecordName(s string) bool {
 	r, ip, ok := strings.Cut(s, ".")
-	a, err := netip.ParseAddr(ip)
-	return ok && realm.MatchString(r) && err == nil && a.Is4()
+	if !ok || endpoint.ParseRealm(r) != nil {
+		return false
+	}
+	_, err := endpoint.ParseIPv4(ip)
+	return err == nil
 }
 
 // addClaim stores e for uid in bucket unless the UID is there already,
