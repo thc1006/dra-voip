@@ -62,6 +62,9 @@ func TestContainerProbes(t *testing.T) {
 	if stepped, why := clock.StepHappened(rec); stepped {
 		t.Errorf("step: %s", why)
 	}
+	if ok, i, j := clock.Feasible(rec.Probes, 0.25); !ok {
+		t.Errorf("probes %d and %d do not fit the rate bound", i, j)
+	}
 	// Each probe's epsilon at its own T2; the first has no probe before it.
 	eps, err := clock.PreRun(rec.Probes, rec.Probes[1].T1, rec.Probes[len(rec.Probes)-1].T1, 0.25)
 	if err != nil || eps >= 2e6 {
