@@ -194,3 +194,35 @@ func TestParseCounterReply(t *testing.T) {
 		t.Errorf("counter without packets: %+v", c)
 	}
 }
+
+func table(family uint8, name string, handle uint64) []byte {
+	return msg(unix.NFNL_SUBSYS_NFTABLES<<8|unix.NFT_MSG_NEWTABLE, unix.NLM_F_MULTI, 8, family,
+		nla(unix.NFTA_TABLE_NAME, cstr(name)),
+		nla(unix.NFTA_TABLE_USE, be32(2)),
+		nla(4, be64(handle))) // NFTA_TABLE_HANDLE
+}
+
+func TestParseTableReply(t *testing.T) {
+	req := tableRequest(8)
+	if typ := binary.NativeEndian.Uint16(req[4:]); typ != 0x0a01 || req[unix.NLMSG_HDRLEN] != inet {
+		t.Fatalf("request % x", req)
+	}
+	reply := append(table(ip, "dravoip", 11), table(inet, "filter", 12)...)
+	reply = append(reply, table(inet, "dravoip", 13)...)
+	for _, tc := range []struct {
+		name string
+		want uint64
+	}{{"dravoip", 13}, {"filter", 12}, {"dravoi", 0}} {
+		var h uint64
+		if _, err := parseTables(reply, 8, tc.name, &h); err != nil || h != tc.want {
+			t.Errorf("table %s: handle %d, %v", tc.name, h, err)
+		}
+	}
+	var h uint64
+	if _, err := parseTables(table(ip, "kube-proxy", 11), 8, "kube-proxy", &h); err != nil || h != 0 {
+		t.Errorf("ip table: handle %d, %v", h, err)
+	}
+	if _, err := parseTables(table(inet, "dravoip", 0), 8, "dravoip", &h); err == nil {
+		t.Error("table without a handle")
+	}
+}

@@ -25,10 +25,11 @@ import (
 )
 
 const (
-	sizeofGenMsg  = 4 // struct nfgenmsg
-	nlaTypeMask   = 0x3fff
-	nfprotoInet   = 1 // NFPROTO_INET
-	nftaObjHandle = 6 // NFTA_OBJ_HANDLE
+	sizeofGenMsg    = 4 // struct nfgenmsg
+	nlaTypeMask     = 0x3fff
+	nfprotoInet     = 1 // NFPROTO_INET
+	nftaObjHandle   = 6 // NFTA_OBJ_HANDLE
+	nftaTableHandle = 4 // NFTA_TABLE_HANDLE
 )
 
 var native = binary.NativeEndian
@@ -77,6 +78,11 @@ func objRequest(seq uint32, table string) []byte {
 	return request(unix.NFT_MSG_GETOBJ, seq,
 		attr(unix.NFTA_OBJ_TABLE, append([]byte(table), 0)),
 		attr(unix.NFTA_OBJ_TYPE, binary.BigEndian.AppendUint32(nil, unix.NFT_OBJECT_COUNTER)))
+}
+
+// tableRequest dumps the tables of the inet family.
+func tableRequest(seq uint32) []byte {
+	return request(unix.NFT_MSG_GETTABLE, seq)
 }
 
 // attrs indexes netlink attributes by type.
@@ -166,6 +172,21 @@ func parseCounters(b []byte, seq uint32, table, name string, found *[]Counter) (
 			Handle:  binary.BigEndian.Uint64(h),
 			Use:     binary.BigEndian.Uint32(u),
 		})
+		return nil
+	})
+}
+
+// parseTables sets handle if the inet table named table is in the datagram.
+func parseTables(b []byte, seq uint32, table string, handle *uint64) (bool, error) {
+	return parse(b, seq, unix.NFT_MSG_NEWTABLE, func(family uint8, a map[uint16][]byte) error {
+		if family != nfprotoInet || str(a[unix.NFTA_TABLE_NAME]) != table {
+			return nil
+		}
+		h := a[nftaTableHandle]
+		if len(h) != 8 || binary.BigEndian.Uint64(h) == 0 {
+			return fmt.Errorf("nftcount: table %s without a handle", table)
+		}
+		*handle = binary.BigEndian.Uint64(h)
 		return nil
 	})
 }
