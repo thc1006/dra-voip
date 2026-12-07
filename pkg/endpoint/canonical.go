@@ -17,6 +17,7 @@ limitations under the License.
 package endpoint
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -74,4 +75,57 @@ func CheckName(given string, b Block) error {
 		return &FieldError{Field: "name", Reason: fmt.Sprintf("%s is not the block's name %s", given, want)}
 	}
 	return nil
+}
+
+// canonicalKeys are the keys of the lines after SchemaLine, in order.
+var canonicalKeys = []string{"realm", "localIP", "advertisedIP", "media", "gateIngress", "relayBackend", "kamailioSetID", "authority"}
+
+// ParseCanonical returns the block whose canonical bytes are def, as a
+// node stored them. The fields go through ParseBlock, and def must be the
+// very bytes CanonicalBytes gives for the result.
+func ParseCanonical(def []byte) (Block, error) {
+	lines := strings.Split(string(def), "\n")
+	if len(lines) != len(canonicalKeys)+2 {
+		return Block{}, fmt.Errorf("not the nine lines of %s", SchemaLine)
+	}
+	v := map[string]string{}
+	for i, k := range canonicalKeys {
+		val, ok := strings.CutPrefix(lines[i+1], k+"=")
+		if !ok {
+			return Block{}, fmt.Errorf("line %d is not %s=", i+2, k)
+		}
+		v[k] = val
+	}
+	first, last, _ := strings.Cut(strings.TrimPrefix(v["media"], "udp:"), "-")
+	r := RawBlock{
+		Realm: v["realm"], LocalIP: v["localIP"], AdvertisedIP: v["advertisedIP"],
+		MediaFirst: number(first), MediaLast: number(last),
+		GateIngress: rawListener(v["gateIngress"]), RelayBackend: rawListener(v["relayBackend"]),
+		KamailioSetID: number(v["kamailioSetID"]), Authority: v["authority"],
+	}
+	b, err := ParseBlock(r)
+	if err != nil {
+		return Block{}, err
+	}
+	if !bytes.Equal(CanonicalBytes(b), def) {
+		return Block{}, fmt.Errorf("%q is not in canonical form", def)
+	}
+	return b, nil
+}
+
+// number is -1 for anything but a decimal: ParseBlock refuses it.
+func number(s string) int64 {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// rawListener splits "<transport>:<IPv4>:<port>"; the round trip in
+// ParseCanonical catches any other spelling.
+func rawListener(s string) RawListener {
+	transport, rest, _ := strings.Cut(s, ":")
+	ip, port, _ := strings.Cut(rest, ":")
+	return RawListener{Transport: strings.ToUpper(transport), BindIP: ip, Port: number(port)}
 }
