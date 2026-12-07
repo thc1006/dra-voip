@@ -178,7 +178,8 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 					c.add(path, "is required")
 				}
 			case t.Location() != time.UTC:
-				c.add(path, "must be in UTC and end in Z, not %s", t.Format("-07:00"))
+				// Decode gives time.UTC, so Encode must write only times in it.
+				c.add(path, "is in zone %q, not time.UTC; call UTC() on it", t.Location())
 			}
 			return
 		}

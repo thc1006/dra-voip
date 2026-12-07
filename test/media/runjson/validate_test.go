@@ -148,7 +148,9 @@ func TestTimes(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"end before start", func(r *Run) { r.End = r.Start.Add(-time.Second) }, "end", "before start"},
 		{"+08:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 8*3600)) }, "start", "UTC"},
-		{"+00:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 0)) }, "start", "not +00:00"},
+		// Both are written with Z, but read back as time.UTC.
+		{"+00:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 0)) }, "start", "is in zone \"\", not time.UTC; call UTC()"},
+		{"zone UTC", func(r *Run) { r.Start = r.Start.In(time.FixedZone("UTC", 0)) }, "start", "is in zone \"UTC\", not time.UTC; call UTC()"},
 		{"zero", func(r *Run) { r.Start = time.Time{} }, "start", "required"},
 	})
 }
