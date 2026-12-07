@@ -73,7 +73,18 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}}]}" ;;
   "get relayepochs") echo "{\"items\": [{}]}" ;;
   "wait -n") [[ $FAKE_FAIL != ready ]] ;;
-  "get -n") if [[ $* == *terminated.message* ]]; then echo "demo media"; else echo "Pending {\"waiting\": {\"reason\": \"ContainerCreating\"}}"; fi ;;
+  # Like a Pod with restartPolicy Never, relay-1 is gone once deleted; its
+  # last status is seen only by a watch.
+  "get -n")
+    if [[ $* == *--watch* ]]; then
+      echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"running\": {}}}]}}"
+      echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"terminated\": {\"message\": \"demo media\"}}}]}}"
+    elif grep -q " delete -n " "$FAKE_LOG/kubectl"; then
+      exit 1
+    else
+      echo "Pending {\"waiting\": {\"reason\": \"ContainerCreating\"}}"
+    fi
+    ;;
   "logs -n") echo "relay log" ;;
 esac'
 
@@ -122,6 +133,7 @@ check "demo calls through the relay on the cluster's network" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"
 check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --wait=false"
 check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
+check "demo waits for relay-1 to be gone" logged kubectl "wait -n voip-ns1 --for=delete pod/relay-1"
 check "demo keeps the relay's log" test -e "$tmp/out/relay.log"
 check "demo reads the slice again for the Available block" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 

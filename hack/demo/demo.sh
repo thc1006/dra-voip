@@ -79,9 +79,12 @@ epoch() {
   "${kubectl[@]}" get relayepochs -o json | jq -e '.items | length > 0'
 }
 
+# ended reads the relay's termination message from the watch of relay-1.
 ended() {
-  "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].state.terminated.message}' \
-    >"$out/relay-termination.txt" && [[ -s $out/relay-termination.txt ]]
+  jq -r '.status.containerStatuses[]? | select(.name == "relay") |
+    (.state.terminated // .lastState.terminated // {}).message // empty' "$out/relay-watch.json" 2>/dev/null |
+    head -n 1 >"$out/relay-termination.txt"
+  [[ -s $out/relay-termination.txt ]]
 }
 
 available() {
@@ -95,6 +98,7 @@ modules() {
 finish() {
   local rc=$?
   if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
+  if [[ -n ${watcher:-} ]]; then kill "$watcher" 2>/dev/null || true; fi
   if [[ -n ${created:-} && ${DEMO_KEEP:-} != 1 ]]; then
     "$root/hack/kind/cluster.sh" delete "$name" "$out/cluster" || rc=1
   fi
@@ -169,7 +173,15 @@ step "the call"
 
 step "the relay's end"
 "${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay.log"
+# relay-1 is gone as soon as its containers stop, so its last status is
+# taken from a watch started before the delete.
+"${kubectl[@]}" get -n "$ns" pod relay-1 -o json --watch >"$out/relay-watch.json" &
+watcher=$!
+wait_for 10 "watch of relay-1" test -s "$out/relay-watch.json"
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=false
 wait_for 60 "termination message of relay-1" ended
+"${kubectl[@]}" wait -n "$ns" --for=delete pod/relay-1 --timeout=60s
+kill "$watcher" 2>/dev/null || true
+watcher=
 wait_for 180 "Available block on $worker" available
 step "done"
