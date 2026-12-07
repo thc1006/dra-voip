@@ -328,6 +328,9 @@ func toCalibration(r *Run) {
 			r.CaptureHealth = append(r.CaptureHealth, healthOf(cp))
 		}
 	}
+	if r.G0aBridgeNetfilter == nil {
+		r.G0aBridgeNetfilter = g0aState()
+	}
 }
 
 func TestCalibration(t *testing.T) {

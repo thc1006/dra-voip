@@ -99,6 +99,7 @@ var enums = map[reflect.Type][]string{
 	// Lab state.
 	reflect.TypeFor[MaintenanceSource](): maintenanceSources,
 	reflect.TypeFor[MonitorEnd]():        {"stopped", "failed-to-start", "exited-early", "lost"},
+	reflect.TypeFor[G0aNetns]():          {"rootless-netns", "host"},
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -184,6 +185,7 @@ func (r Run) Validate() error {
 	c.maintenance(&r)
 	c.monitors(&r)
 	c.kernelState(&r)
+	c.g0aBridgeNetfilter(&r)
 	c.judgmentRules(&r)
 	c.derived(&r)
 	return errors.Join(c.errs...)

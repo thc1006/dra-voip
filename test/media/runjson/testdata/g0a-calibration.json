@@ -555,5 +555,65 @@
         "after": 96
       }
     }
-  ]
+  ],
+  "g0aBridgeNetfilter": {
+    "netns": "rootless-netns",
+    "brNetfilterLoaded": false,
+    "nfConntrackBridgeLoaded": false,
+    "global": null,
+    "bridge": {
+      "name": "podman1",
+      "nfCallIptables": 0,
+      "nfCallIp6tables": 0,
+      "nfCallArptables": 0
+    },
+    "ruleset": {
+      "before": {
+        "ctRules": false,
+        "natChain": false,
+        "rulesetSHA256": "4c1f8e2a9b3d5f7061a2c4e6f8091b3d5e7f9a1c3e5b7d9f0a2c4e6b8d0f1a3c"
+      },
+      "after": {
+        "ctRules": false,
+        "natChain": false,
+        "rulesetSHA256": "4c1f8e2a9b3d5f7061a2c4e6f8091b3d5e7f9a1c3e5b7d9f0a2c4e6b8d0f1a3c"
+      }
+    },
+    "ipFrag": {
+      "before": {
+        "reasmReqds": 12,
+        "reasmOKs": 6,
+        "reasmFails": 0,
+        "fragOKs": 0,
+        "fragFails": 0,
+        "fragCreates": 0
+      },
+      "after": {
+        "reasmReqds": 12,
+        "reasmOKs": 6,
+        "reasmFails": 0,
+        "fragOKs": 0,
+        "fragFails": 0,
+        "fragCreates": 0
+      }
+    },
+    "containers": {
+      "running": 6,
+      "internal": 6
+    },
+    "load": {
+      "before": {
+        "someAvg10": 0.5,
+        "load1": 1.25,
+        "load5": 1.5,
+        "load15": 1.75
+      },
+      "after": {
+        "someAvg10": 0.75,
+        "load1": 1.5,
+        "load5": 1.5,
+        "load15": 1.75
+      }
+    }
+  }
 }

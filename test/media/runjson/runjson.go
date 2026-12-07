@@ -1012,6 +1012,78 @@ type DirectionKey struct {
 	To     Name   `json:"to"`
 }
 
+// G0aNetns is the network namespace of the G0a bridge.
+type G0aNetns string
+
+// G0aBridgeNetfilter is the bridge netfilter state of the G0a netns:
+// the modules on the host, that netns's sysctls, null when
+// br_netfilter is not loaded, and the bridge's flags. Ruleset, IPFrag and
+// Load are read before and after the capture; After is null for a run
+// that did not start. Containers counts the running containers of the
+// G0a podman instance and those on internal networks, as clues only.
+// Nothing here has an ok: G0a does not change that netns.
+type G0aBridgeNetfilter struct {
+	Netns                   G0aNetns    `json:"netns"`
+	BrNetfilterLoaded       bool        `json:"brNetfilterLoaded"`
+	NfConntrackBridgeLoaded bool        `json:"nfConntrackBridgeLoaded"`
+	Global                  *NFCall     `json:"global"`
+	Bridge                  BridgeFlags `json:"bridge"`
+	Ruleset                 RulesetPair `json:"ruleset"`
+	IPFrag                  IPFragPair  `json:"ipFrag"`
+	Containers              *Containers `json:"containers,omitempty"`
+	Load                    LoadPair    `json:"load"`
+}
+
+// RulesetPair is the nft ruleset of the netns before and after.
+type RulesetPair struct {
+	Before Ruleset  `json:"before"`
+	After  *Ruleset `json:"after"`
+}
+
+// Ruleset says whether a ruleset has rules that use ct and a chain of
+// type nat, with the SHA-256 of its text, which run.json does not hold.
+type Ruleset struct {
+	CtRules       bool   `json:"ctRules"`
+	NatChain      bool   `json:"natChain"`
+	RulesetSHA256 SHA256 `json:"rulesetSHA256"`
+}
+
+// IPFragPair is the IP reassembly and fragmentation counts before and after.
+type IPFragPair struct {
+	Before IPFrag  `json:"before"`
+	After  *IPFrag `json:"after"`
+}
+
+// IPFrag holds six Ip counts of /proc/net/snmp.
+type IPFrag struct {
+	ReasmReqds  int64 `json:"reasmReqds"`
+	ReasmOKs    int64 `json:"reasmOKs"`
+	ReasmFails  int64 `json:"reasmFails"`
+	FragOKs     int64 `json:"fragOKs"`
+	FragFails   int64 `json:"fragFails"`
+	FragCreates int64 `json:"fragCreates"`
+}
+
+// Containers counts running containers and those on internal networks.
+type Containers struct {
+	Running  int `json:"running"`
+	Internal int `json:"internal"`
+}
+
+// LoadPair is the host's load before and after.
+type LoadPair struct {
+	Before Load  `json:"before"`
+	After  *Load `json:"after"`
+}
+
+// Load is some avg10 of /proc/pressure/cpu and the three load averages.
+type Load struct {
+	SomeAvg10 float64 `json:"someAvg10"`
+	Load1     float64 `json:"load1"`
+	Load5     float64 `json:"load5"`
+	Load15    float64 `json:"load15"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int     `json:"schemaVersion"`
@@ -1077,6 +1149,8 @@ type Run struct {
 	// Clocks and Lab are set for G0b and lab runs.
 	Clocks *Clocks `json:"clocks,omitempty"`
 	Lab    *Lab    `json:"lab,omitempty"`
+	// G0aBridgeNetfilter is the netfilter state of the G0a netns.
+	G0aBridgeNetfilter *G0aBridgeNetfilter `json:"g0aBridgeNetfilter,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.

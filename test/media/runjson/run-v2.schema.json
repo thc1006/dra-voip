@@ -43,7 +43,8 @@
     "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}},
     "judgments": {"type": "array", "items": {"$ref": "#/$defs/Judgment"}, "description": "The conclusions the run is judged on."},
     "clocks": {"anyOf": [{"$ref": "#/$defs/Clocks"}, {"type": "null"}], "description": "Only for g0b and lab runs."},
-    "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."}
+    "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."},
+    "g0aBridgeNetfilter": {"anyOf": [{"$ref": "#/$defs/G0aBridgeNetfilter"}, {"type": "null"}], "description": "The netfilter state of the G0a netns; only for G0a runs."}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z-[0-9a-f]{4}$"},
@@ -663,6 +664,52 @@
     "StepCounts": {
       "type": "object", "additionalProperties": false, "required": ["hostFirst", "hostLast", "vmFirst", "vmLast"],
       "properties": {"hostFirst": {"type": "integer"}, "hostLast": {"type": "integer"}, "vmFirst": {"type": "integer"}, "vmLast": {"type": "integer"}}
+    },
+    "G0aNetns": {"enum": ["rootless-netns", "host"]},
+    "G0aBridgeNetfilter": {
+      "type": "object", "additionalProperties": false,
+      "required": ["netns", "brNetfilterLoaded", "nfConntrackBridgeLoaded", "global", "bridge", "ruleset", "ipFrag", "load"],
+      "description": "Read before and after the capture; after is null for a run that did not start.",
+      "properties": {
+        "netns": {"$ref": "#/$defs/G0aNetns"},
+        "brNetfilterLoaded": {"type": "boolean"},
+        "nfConntrackBridgeLoaded": {"type": "boolean"},
+        "global": {"anyOf": [{"$ref": "#/$defs/NFCall"}, {"type": "null"}], "description": "Null when br_netfilter is not loaded."},
+        "bridge": {"$ref": "#/$defs/BridgeFlags"},
+        "ruleset": {"$ref": "#/$defs/RulesetPair"},
+        "ipFrag": {"$ref": "#/$defs/IPFragPair"},
+        "containers": {"anyOf": [{"$ref": "#/$defs/Containers"}, {"type": "null"}], "description": "Only for g0a-podman, as clues."},
+        "load": {"$ref": "#/$defs/LoadPair"}
+      }
+    },
+    "RulesetPair": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after"],
+      "properties": {"before": {"$ref": "#/$defs/Ruleset"}, "after": {"anyOf": [{"$ref": "#/$defs/Ruleset"}, {"type": "null"}]}}
+    },
+    "Ruleset": {
+      "type": "object", "additionalProperties": false, "required": ["ctRules", "natChain", "rulesetSHA256"],
+      "properties": {"ctRules": {"type": "boolean"}, "natChain": {"type": "boolean"}, "rulesetSHA256": {"$ref": "#/$defs/SHA256"}}
+    },
+    "IPFragPair": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after"],
+      "properties": {"before": {"$ref": "#/$defs/IPFrag"}, "after": {"anyOf": [{"$ref": "#/$defs/IPFrag"}, {"type": "null"}]}}
+    },
+    "IPFrag": {
+      "type": "object", "additionalProperties": false, "required": ["reasmReqds", "reasmOKs", "reasmFails", "fragOKs", "fragFails", "fragCreates"],
+      "properties": {"reasmReqds": {"type": "integer"}, "reasmOKs": {"type": "integer"}, "reasmFails": {"type": "integer"},
+        "fragOKs": {"type": "integer"}, "fragFails": {"type": "integer"}, "fragCreates": {"type": "integer"}}
+    },
+    "Containers": {
+      "type": "object", "additionalProperties": false, "required": ["running", "internal"],
+      "properties": {"running": {"type": "integer"}, "internal": {"type": "integer"}}
+    },
+    "LoadPair": {
+      "type": "object", "additionalProperties": false, "required": ["before", "after"],
+      "properties": {"before": {"$ref": "#/$defs/Load"}, "after": {"anyOf": [{"$ref": "#/$defs/Load"}, {"type": "null"}]}}
+    },
+    "Load": {
+      "type": "object", "additionalProperties": false, "required": ["someAvg10", "load1", "load5", "load15"],
+      "properties": {"someAvg10": {"type": "number"}, "load1": {"type": "number"}, "load5": {"type": "number"}, "load15": {"type": "number"}}
     },
     "Lab": {
       "type": "object", "additionalProperties": false,
