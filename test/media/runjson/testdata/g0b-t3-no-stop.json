@@ -34,9 +34,35 @@
   },
   "events": {
     "calls": 1,
-    "ngCommands": 3,
+    "ngCommands": 4,
     "faultInjections": 1
   },
+  "ngRequests": [
+    {
+      "at": "2026-12-05T03:00:01Z",
+      "relay": "relay-1",
+      "command": "ping",
+      "bytes": 41
+    },
+    {
+      "at": "2026-12-05T03:00:02.75Z",
+      "relay": "relay-1",
+      "command": "offer",
+      "bytes": 567
+    },
+    {
+      "at": "2026-12-05T03:00:03.25Z",
+      "relay": "relay-1",
+      "command": "answer",
+      "bytes": 608
+    },
+    {
+      "at": "2026-12-05T03:01:28Z",
+      "relay": "relay-1",
+      "command": "delete",
+      "bytes": 190
+    }
+  ],
   "files": [
     {
       "id": "ua-a-wav",

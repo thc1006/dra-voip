@@ -40,15 +40,33 @@
   },
   "events": {
     "calls": 1,
-    "ngCommands": 3,
+    "ngCommands": 4,
     "faultInjections": 1
   },
   "ngRequests": [
     {
+      "at": "2026-12-04T15:00:00.75Z",
+      "relay": "relay-1",
+      "command": "ping",
+      "bytes": 41
+    },
+    {
       "at": "2026-12-04T15:00:02.5Z",
       "relay": "relay-1",
       "command": "offer",
-      "bytes": 412
+      "bytes": 567
+    },
+    {
+      "at": "2026-12-04T15:00:03Z",
+      "relay": "relay-1",
+      "command": "answer",
+      "bytes": 608
+    },
+    {
+      "at": "2026-12-04T15:01:08.75Z",
+      "relay": "relay-1",
+      "command": "delete",
+      "bytes": 190
     }
   ],
   "files": [

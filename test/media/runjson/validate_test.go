@@ -106,7 +106,7 @@ func shift(v reflect.Value, d time.Duration) {
 
 func TestRunIDFormat(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"start 22 s later", func(r *Run) { r.Start = r.Start.Add(22 * time.Second) }, "", ""},
+		{"ID 22 s earlier", func(r *Run) { r.RunID = "20261204T142938Z-1a2b" }, "", ""},
 		{"start 15 min later", func(r *Run) { shift(reflect.ValueOf(r).Elem(), 15*time.Minute) }, "", ""},
 		{"start 1 s earlier", func(r *Run) { r.Start = r.Start.Add(-time.Second) }, "runID", "later than the start"},
 		{"ID 1 s later", func(r *Run) { r.RunID = "20261204T143001Z-1a2b" }, "runID", "later than the start"},
@@ -1328,6 +1328,7 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 			r.Lab.BridgeNetfilter.After = nil
 			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
 			r.Captures, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, Resolved{}, 0, nil, nil
+			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
 		{"unloaded", func(r *Run) {}, "", ""},
 		{"reason while ok", func(r *Run) {
@@ -1564,7 +1565,7 @@ func TestIntegersFitDoubles(t *testing.T) {
 // notStarted clears what a smoke fixture did once it started.
 func notStarted(r *Run, reasons ...Reason) {
 	r.NotStarted, r.Directions, r.Captures, r.UAs, r.Relays = reasons, nil, nil, nil, nil
-	r.Resolved, r.Events.Calls, r.NGRequests = Resolved{}, 0, nil
+	r.Resolved, r.Events.Calls, r.Events.NGCommands, r.NGRequests = Resolved{}, 0, 0, nil
 	r.Smoke[0].OK, r.Smoke[0].Error = false, "did not start"
 }
 
@@ -1612,5 +1613,15 @@ func TestFileListAgrees(t *testing.T) {
 		}, "", ""},
 		{"long name", func(r *Run) { r.Files[0].Path = RelPath(strings.Repeat("a", 256)) }, "files[0].path", "over 255 bytes"},
 		{"name of 255", func(r *Run) { r.Files[0].Path = RelPath(strings.Repeat("a", 255)) }, "", ""},
+	})
+}
+
+func TestNGCommands(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"none with requests", func(r *Run) { r.Events.NGCommands = 0 }, "events.ngCommands", "is 0, but ngRequests has"},
+		{"more than requests", func(r *Run) { r.Events.NGCommands = len(r.NGRequests) + 1 }, "events.ngCommands", "over the"},
+		// A retransmission reuses the cookie of its request.
+		{"a retransmission", func(r *Run) { r.Events.NGCommands = len(r.NGRequests) - 1 }, "", ""},
+		{"no requests", func(r *Run) { r.NGRequests = nil }, "events.ngCommands", "but ngRequests has 0"},
 	})
 }

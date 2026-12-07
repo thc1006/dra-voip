@@ -688,6 +688,13 @@ func (c *checker) inputs(r *Run) {
 			c.add(join("events", f.name), "is negative")
 		}
 	}
+	// A retransmission is a request of its own but reuses the cookie.
+	switch n, q := r.Events.NGCommands, len(r.NGRequests); {
+	case n == 0 && q > 0, n > 0 && q == 0:
+		c.add("events.ngCommands", "is %d, but ngRequests has %d", n, q)
+	case n > q:
+		c.add("events.ngCommands", "is %d, over the %d NG requests", n, q)
+	}
 	for i, q := range r.NGRequests {
 		if q.Bytes <= 0 {
 			c.add(join(index("ngRequests", i), "bytes"), "is %d, want a positive size", q.Bytes)

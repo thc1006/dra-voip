@@ -180,7 +180,9 @@ type RelayPort struct {
 	Port      int           `json:"port"`
 }
 
-// Events counts the events of a run.
+// Events counts the events of a run. NGCommands counts the distinct
+// cookies of NGRequests: a retransmission reuses the cookie of its
+// request.
 type Events struct {
 	Calls           int `json:"calls"`
 	NGCommands      int `json:"ngCommands"`

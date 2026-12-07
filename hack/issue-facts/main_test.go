@@ -268,6 +268,9 @@ func TestFirstFailure(t *testing.T) {
 		for _, at := range []*time.Time{&cp.Start, &cp.End, cp.Stop.At, cp.LastPacketAt} {
 			*at = at.AddDate(0, 0, -3)
 		}
+		for i := range r.NGRequests {
+			r.NGRequests[i].At = r.NGRequests[i].At.AddDate(0, 0, -3)
+		}
 	})
 	want := "Test commit `" + strings.Repeat("c", 64) + "`, run 20261207T080000Z-0aa1 on 2026-12-07.\n"
 	wantAll(t, draft(t, in, "-first", older), want)
