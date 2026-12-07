@@ -25,10 +25,13 @@ import (
 
 // StepHappened reports whether rec shows a clock set on either side, or
 // cannot rule one out, and why. The step counts are flags: any change counts,
-// and so does a missing final count, a changed VM program or a gap.
+// and so does a missing final count, a changed VM program or a gap. The
+// host's count starts at 0, since probe arms its timer; the VM's need not,
+// since chronyd can step the VM's clock at boot.
 func StepHappened(rec Record) (bool, string) {
 	var host, vm first[int64]
 	var id first[Identity]
+	host.see(0)
 	for _, p := range rec.Probes {
 		host.see(p.StepsHost)
 		if !p.Lost {

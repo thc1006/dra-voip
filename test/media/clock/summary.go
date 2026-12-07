@@ -38,7 +38,9 @@ type SummaryInput struct {
 	DomainEvents int
 }
 
-// Steps holds each side's first and last step counts.
+// Steps holds each side's first and last step counts. The host's count
+// starts at 0, when probe arms its timer, so a HostFirst other than 0 is a
+// step too.
 type Steps struct {
 	HostFirst, HostLast, VMFirst, VMLast int64
 }

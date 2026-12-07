@@ -74,6 +74,23 @@ func TestStepHappened(t *testing.T) {
 	}
 }
 
+func TestStepHappenedHostFromZero(t *testing.T) {
+	// probe arms its timer at the start, so a host count of 1 from the
+	// first probe on is a set before that probe.
+	rec := steady()
+	for i := range rec.Probes {
+		rec.Probes[i].StepsHost = 1
+	}
+	rec.Final.StepsHost = 1
+	if got, why := clock.StepHappened(rec); !got || why != "host steps 0 to 1" {
+		t.Errorf("got %v %q, want true and host steps 0 to 1", got, why)
+	}
+	// The VM's count may start above 0: chronyd can step its clock at boot.
+	if got, why := clock.StepHappened(steady()); got {
+		t.Errorf("got %v %q for VM steps 3 throughout", got, why)
+	}
+}
+
 func TestStepped(t *testing.T) {
 	const quiet = "2026-12-05T10:00:00.000000+00:00 lab chronyd[611]: Selected source 10.78.0.1\n"
 	const step = "2026-12-05T10:00:03.000000+00:00 lab chronyd[611]: System clock was stepped by -0.512000 seconds\n"

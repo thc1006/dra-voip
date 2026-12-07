@@ -29,15 +29,16 @@ const base = int64(1_796_000_000_000_000_000)
 
 // steadyRecord is 60 probes 10 ms apart from base. The VM's clock is 0.5 ms
 // ahead, the probe takes 0.5 ms each way and the VM answers in 0.1 ms, so
-// every probe bounds theta to [-0.1, 1.0] ms. The VM has stepped 3 times.
+// every probe bounds theta to [-0.1, 1.0] ms. The VM has stepped 3 times;
+// the host's count stays at 0, from which probe starts it.
 func steadyRecord() clock.Record {
 	vm := clock.Identity{BootID: "b", PID: 97, Start: 1530}
 	rec := clock.Record{Host: clock.Identity{BootID: "h", PID: 812, Start: 4410},
-		Final: &clock.Final{StepsHost: 1, StepsVM: 3, VM: vm}}
+		Final: &clock.Final{StepsVM: 3, VM: vm}}
 	for k := range int64(60) {
 		t1 := base + k*10e6
 		rec.Probes = append(rec.Probes, clock.Probe{Seq: k, T1: t1, T2: t1 + 1e6, T3: t1 + 1.1e6, T4: t1 + 1.2e6,
-			StepsHost: 1, StepsVM: 3, VM: vm})
+			StepsVM: 3, VM: vm})
 	}
 	return rec
 }
@@ -62,7 +63,7 @@ func TestSummaryClean(t *testing.T) {
 	got := clock.Summarize(steadyRecord(), steadyInput())
 	want := clock.Summary{Count: 60, FirstAt: base, LastAt: base + 590e6, WarmupT1: new(base + 40e6),
 		PreRunEpsilonMs: 1.0, LastT2: base + 591e6, LastReadingAt: new(base + 331e6), MaxEpsilonMs: 2.25,
-		Feasible: true, Steps: clock.Steps{HostFirst: 1, HostLast: 1, VMFirst: 3, VMLast: 3},
+		Feasible: true, Steps: clock.Steps{VMFirst: 3, VMLast: 3},
 		FinalReported: true, LimitMs: 20}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -107,7 +108,7 @@ func TestSummaryGates(t *testing.T) {
 			p := &r.Probes[0]
 			p.T1, p.T2, p.T3, p.T4 = p.T1-1e6, p.T2-1e6, p.T3-1e6, p.T4-1e6
 			for k := 1; k < 5; k++ {
-				r.Probes[k] = clock.Probe{Seq: int64(k), T1: r.Probes[k].T1, StepsHost: 1, Lost: true}
+				r.Probes[k] = clock.Probe{Seq: int64(k), T1: r.Probes[k].T1, Lost: true}
 			}
 		}, "observation-requirement/probe-coverage"},
 	} {
@@ -148,7 +149,7 @@ func TestSummaryVoid(t *testing.T) {
 		{"a reply before it was sent, at a reading", early(31), "environment-assumption/clock-empty"},
 		{"epsilon 25 ms", func(r *clock.Record, _ *clock.SummaryInput) {
 			for k := 22; k <= 40; k++ {
-				r.Probes[k] = clock.Probe{Seq: int64(k), T1: r.Probes[k].T1, StepsHost: 1, Lost: true}
+				r.Probes[k] = clock.Probe{Seq: int64(k), T1: r.Probes[k].T1, Lost: true}
 			}
 		}, "declared-limit/epsilon-rel"},
 		{"chronyd stepped", func(_ *clock.Record, in *clock.SummaryInput) { in.ChronydStepped = true }, "environment-assumption/clock-step"},
