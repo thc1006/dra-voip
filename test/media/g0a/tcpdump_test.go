@@ -477,3 +477,104 @@ func TestCaptureCanceled(t *testing.T) {
 	}
 	gone(t, pid())
 }
+
+// listeningTcpdump is the G0b form: the command is tcpdump itself, which
+// prints no pid, and no Interrupt is given to call.
+func listeningTcpdump(script string, args ...string) Tcpdump {
+	td := fakeTcpdump(script, args...)
+	td.Ready, td.Interrupt = ReadyListening, nil
+	return td
+}
+
+func TestReadyProtocols(t *testing.T) {
+	stats := `trap 'echo "5 packets captured" >&2; echo "2 packets dropped by kernel" >&2; exit 0' INT;`
+	loop := `while :; do printf abc; sleep 0.01; done`
+	for name, td := range map[string]Tcpdump{
+		// Each writes before it listens, as tcpdump writes the pcap header.
+		"wrapper pid": fakeTcpdump(stats + `echo "pid $$" >&2; printf abc;` + listening + loop),
+		"listening": listeningTcpdump(stats +
+			`printf abc; echo "tcpdump: listening on $1, link-type EN10MB (Ethernet), snapshot length 262144 bytes" >&2;` + loop),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := captureDir(t)
+			c, err := td.Start(t.Context(), "lm-ua-1", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := c.Stop()
+			if err != nil || res.ExitCode != 0 || !res.DropsKnown || res.KernelDrops != 2 {
+				t.Errorf("Stop = %+v, %v; want exit 0 and 2 drops", res, err)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "capture/bridge.pcap"))
+			if err != nil || len(b) == 0 || !bytes.Equal(b, bytes.Repeat([]byte("abc"), len(b)/3)) {
+				t.Errorf("bridge.pcap = %q, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestListeningIgnoresNoise(t *testing.T) {
+	td := listeningTcpdump(`trap 'exit 0' INT; echo "pid 0" >&2
+		echo "tcpdump: verbose output suppressed, use -v[v]... for full protocol decode" >&2;` +
+		listening + `while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stop(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestExitBeforeReady(t *testing.T) {
+	td := listeningTcpdump(`echo "tcpdump: $1: No such device exists" >&2; exit 1`)
+	start := time.Now()
+	if _, err := td.Start(t.Context(), "lm-x", captureDir(t)); err == nil || !strings.Contains(err.Error(), "tcpdump: lm-x: No such device exists") {
+		t.Errorf("Start error = %v, want one with the stderr", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Start took %v", d)
+	}
+}
+
+func TestTruncatedStats(t *testing.T) {
+	td := listeningTcpdump(`trap 'echo "5 packets captured" >&2; exit 0' INT;` + listening + `while :; do sleep 0.01; done`)
+	c, err := td.Start(t.Context(), "fake0", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := c.Stop(); err != nil || res.DropsKnown || res.KernelDrops != 0 {
+		t.Errorf("Stop = %+v, %v; want drops unknown", res, err)
+	}
+}
+
+func TestWrapperStillRequiresPID(t *testing.T) {
+	td := fakeTcpdump(`trap 'exit 0' INT;` + listening + `while :; do sleep 0.01; done`)
+	td.Ready = ReadyWrapperPID
+	if c, err := td.Start(t.Context(), "fake0", captureDir(t)); c != nil || err == nil || !strings.Contains(err.Error(), "did not print its pid first") {
+		t.Errorf("Start = %v, %v; want the missing pid refused", c, err)
+	}
+}
+
+func TestListeningAbort(t *testing.T) {
+	// Never listens; the abort must reach the process the capture started,
+	// as there is no Interrupt to call, and be SIGINT: sudo does not pass
+	// SIGKILL on, which would leave tcpdump running as root.
+	dir := t.TempDir()
+	pidFile, gotINT := filepath.Join(dir, "pid"), filepath.Join(dir, "int")
+	td := listeningTcpdump(`echo $$ > "$2"; trap ': > "$3"; exit 0' INT; while :; do sleep 0.01; done`, pidFile, gotINT)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if c, err := td.Start(ctx, "fake0", captureDir(t)); c != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Start = %v, %v", c, err)
+	}
+	b, err := os.ReadFile(pidFile)
+	pid, err2 := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || err2 != nil {
+		t.Fatal(err, err2)
+	}
+	gone(t, pid)
+	if _, err := os.Stat(gotINT); err != nil {
+		t.Errorf("the aborted capture got no SIGINT: %v", err)
+	}
+}
