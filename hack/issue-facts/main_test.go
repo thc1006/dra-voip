@@ -390,9 +390,9 @@ func TestFirstFailure(t *testing.T) {
 }
 
 func TestCheckFirst(t *testing.T) {
-	r := runjson.Run{CaseID: "M01", Purpose: "formal", Environment: "lab", Start: time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)}
-	verdict := func(v runjson.VerdictValue) func(f *runjson.Run) {
-		return func(f *runjson.Run) { f.Verdict = &runjson.Verdict{Value: v} }
+	r := runjson.Run{CaseID: "M01", Purpose: "formal", Environment: "lab", Start: time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC), Verdict: &runjson.Verdict{Value: "FAIL"}}
+	verdict := func(v runjson.VerdictValue, c ...runjson.Cause) func(f *runjson.Run) {
+		return func(f *runjson.Run) { f.Verdict = &runjson.Verdict{Value: v, Cause: append(c, "")[0]} }
 	}
 	for _, tc := range []struct {
 		mod  func(f *runjson.Run)
@@ -400,6 +400,8 @@ func TestCheckFirst(t *testing.T) {
 	}{
 		{func(f *runjson.Run) {}, ""},
 		{verdict("INVALID"), ""},
+		{verdict("INVALID", "project"), ""},
+		{verdict("INVALID", "environment"), "traced to the environment"},
 		{verdict("PASS"), "PASS"},
 		{verdict("BLOCKED"), "BLOCKED"},
 		{func(f *runjson.Run) { f.Purpose = "smoke" }, "smoke"},
@@ -413,6 +415,13 @@ func TestCheckFirst(t *testing.T) {
 		if err := checkFirst(r, first); (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("want %q: err = %v", tc.want, err)
 		}
+	}
+	// An INVALID case may have failed first for the same reason.
+	first := r
+	first.Start, first.Verdict = r.Start.Add(-time.Hour), &runjson.Verdict{Value: "INVALID", Cause: "environment"}
+	r.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment"}
+	if err := checkFirst(r, first); err != nil {
+		t.Errorf("INVALID after INVALID: %v", err)
 	}
 }
 

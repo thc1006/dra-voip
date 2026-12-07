@@ -180,6 +180,9 @@ func checkFirst(r, first runjson.Run) error {
 		return fmt.Errorf("is a %s run, not a formal one", first.Purpose)
 	case first.Verdict.Value != "FAIL" && first.Verdict.Value != "INVALID":
 		return fmt.Errorf("has the verdict %s, so the case did not fail in it", first.Verdict.Value)
+	case r.Verdict.Value == "FAIL" && first.Verdict.Cause == "environment":
+		// docs/acceptance.md keeps these apart from failures of the case.
+		return errors.New("is INVALID with a failure traced to the environment, so the case did not fail in it")
 	case first.CaseID != r.CaseID:
 		return fmt.Errorf("is a run of %s, not %s", first.CaseID, r.CaseID)
 	case first.Environment != r.Environment:
