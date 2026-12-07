@@ -254,3 +254,28 @@ func (n *Node) rebuild(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// makeDirs makes the node's directories in the state directory, root's
+// and 0700 like the state directory, and syncs it. One already there
+// must be a directory.
+func makeDirs(dirs ...string) error {
+	for _, d := range dirs {
+		err := os.Mkdir(d, 0o700)
+		switch {
+		case errors.Is(err, fs.ErrExist):
+			var fi fs.FileInfo
+			if fi, err = os.Lstat(d); err == nil && !fi.IsDir() {
+				err = fmt.Errorf("%s is not a directory", d)
+			}
+		case err == nil:
+			var f *os.File
+			if f, err = os.Open(filepath.Dir(d)); err == nil {
+				err = errors.Join(f.Sync(), f.Close())
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
+	}
+	return nil
+}

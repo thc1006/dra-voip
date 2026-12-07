@@ -63,18 +63,22 @@ type Config struct {
 	Readyz                  net.Listener // serves /readyz
 }
 
-// Run is dra-voip-node: it takes the node's locks, opens state.db and
-// reconciles the record the node owns, rebuilds its claims' files, then
-// registers with the kubelet and publishes the record's blocks each
-// round, every reconcile.Period, until ctx ends. n carries the host probes and the
-// directories; Run sets its record. A row of the reconcile table the node
-// does not handle ends Run with a RowError.
+// Run is dra-voip-node: it takes the node's locks, opens state.db, makes
+// the claims and journal directories, reconciles the record the node
+// owns and rebuilds its claims' files, then registers with the kubelet
+// and publishes the record's blocks each round, every reconcile.Period,
+// until ctx ends. n carries the host probes and the directories; Run sets
+// its record. A row of the reconcile table the node does not handle ends
+// Run with a RowError.
 func Run(ctx context.Context, n *Node, cfg Config) error {
 	lock, db, err := openState(cfg.StateDir, cfg.Socket, cfg.MachineUUID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
+	if err := makeDirs(n.Claims, n.Journal); err != nil {
+		return err
+	}
 	var d Driver
 	var nonce ids.Nonce
 	rand.Read(nonce[:])

@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -76,7 +77,10 @@ func startRun(t *testing.T, tn *testNode) *testRun {
 		kube: fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
 	ctx, cancel := context.WithCancel(t.Context())
 	r.pluginDir = short()
-	cfg := Config{StateDir: t.TempDir(), Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
+	// A fresh state directory: Run makes the claims and journal ones.
+	dir := t.TempDir()
+	tn.Claims, tn.Journal = filepath.Join(dir, "claims"), filepath.Join(dir, "journal")
+	cfg := Config{StateDir: dir, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
 		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: short(), Readyz: l}
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
 	t.Cleanup(func() {

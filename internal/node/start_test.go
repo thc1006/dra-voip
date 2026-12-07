@@ -234,3 +234,25 @@ func TestRebuildHeldClaims(t *testing.T) {
 		}
 	}
 }
+
+func TestMakeDirs(t *testing.T) {
+	dir := t.TempDir()
+	claims, journal := filepath.Join(dir, "claims"), filepath.Join(dir, "journal")
+	for range 2 {
+		if err := makeDirs(claims, journal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{claims, journal} {
+		if fi, err := os.Lstat(d); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v, %v; want a directory of mode 0700", d, fi, err)
+		}
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(claims, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeDirs(link); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("makeDirs over a symlink: %v, want refused", err)
+	}
+}
