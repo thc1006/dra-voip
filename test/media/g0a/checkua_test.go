@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,22 @@ func writeUAOut(t *testing.T, dir string, files map[string]string) {
 			t.Fatal(err)
 		}
 	}
+	if _, ok := files["wavpoll.txt"]; !ok {
+		writePoll(t, dir)
+	}
+}
+
+// writePoll writes a wavpoll.txt that ends at the size of dir's rec.wav.
+func writePoll(t *testing.T, dir string) {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(dir, "rec.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll := fmt.Sprintf("100 110 -1\n200 210 44\n300 310 %d\n", info.Size())
+	if err := os.WriteFile(filepath.Join(dir, "wavpoll.txt"), []byte(poll), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // failed returns the checks that failed, by name.
@@ -70,8 +87,8 @@ func failed(checks []Check) map[string]error {
 
 func TestCheckUAGood(t *testing.T) {
 	checks := CheckUA(uaOut(t, nil))
-	if len(checks) != 5 {
-		t.Errorf("%d checks, want 5: %+v", len(checks), checks)
+	if len(checks) != 6 {
+		t.Errorf("%d checks, want 6: %+v", len(checks), checks)
 	}
 	if f := failed(checks); len(f) > 0 {
 		t.Errorf("failed: %v", f)
@@ -119,5 +136,31 @@ func TestCheckUAWAV(t *testing.T) {
 	}
 	if err := failed(CheckUA(dir))["recording"]; err == nil {
 		t.Error("an empty recording passed")
+	}
+}
+
+func TestCheckUAPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name, poll, want string
+	}{
+		{"short", "100 110 -1\n200 210 44\n", "last read 44 bytes, rec.wav has 16044"},
+		{"long", "100 110 -1\n200 210 16045\n", "last read 16045 bytes, rec.wav has 16044"},
+		{"empty", "", "wavpoll.txt has no reads"},
+		{"cut", "100 110 -1\n200 210 16044", "no newline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := failed(CheckUA(uaOut(t, map[string]string{"wavpoll.txt": tc.poll})))
+			if err := f["last poll"]; len(f) != 1 || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("failed %v, want only last poll with %q", f, tc.want)
+			}
+		})
+	}
+
+	dir := uaOut(t, nil)
+	if err := os.Remove(filepath.Join(dir, "wavpoll.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if f := failed(CheckUA(dir)); len(f) != 1 || !errors.Is(f["last poll"], os.ErrNotExist) {
+		t.Errorf("no wavpoll.txt: failed %v, want only last poll with ErrNotExist", f)
 	}
 }
