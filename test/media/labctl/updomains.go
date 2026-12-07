@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -78,6 +79,54 @@ func domains(ctx context.Context, u *upRun) error {
 		if err := u.a.Created(serial); err != nil {
 			return err
 		}
+		if err := u.appArmor(ctx, uuid); err != nil {
+			return err
+		}
+		rec := lab.VMRecord{Name: vm.Name, Domain: name, UUID: uuid, MgmtMAC: lab.MgmtMAC(vm), MediaMAC: lab.MediaMAC(vm),
+			MgmtTap: lab.MgmtTap(vm.Name), MediaTap: lab.MediaTap(vm.Name)}
+		for _, p := range []string{lab.DiskPath(vm.Name), lab.SeedPath(vm.Name)} {
+			f, err := statFile(p)
+			if err != nil {
+				return err
+			}
+			if !f.Mode.IsRegular() || f.Mode.Perm() != 0o600 {
+				return fmt.Errorf("%s is %v while %s runs, not a 0600 file", p, f.Mode, name)
+			}
+			rec.Secrets = append(rec.Secrets, lab.SecretFile{Name: path.Base(p), Mode: uint32(f.Mode.Perm()), UID: f.UID, GID: f.GID, When: "after start"})
+		}
+		u.rec.VMs = append(u.rec.VMs, rec)
 	}
+	return nil
+}
+
+// appArmor records the SHA-256 of the AppArmor profile libvirt made for
+// the VM with uuid, before the next VM starts. The first hash of a lab
+// UUID is kept across builds; a later build must find the same.
+func (u *upRun) appArmor(ctx context.Context, uuid string) error {
+	p := appArmorDir + "/libvirt-" + uuid
+	out, _, err := u.e.Exec(ctx, []string{"sha256sum", "--", p}, nil)
+	if err != nil {
+		return fmt.Errorf("sha256sum %s: %w", p, err)
+	}
+	sum, err := sha256Of(out)
+	if err != nil {
+		return err
+	}
+	first, err := readFirstAppArmor(u.e.StateDir)
+	if err != nil {
+		return err
+	}
+	if old, ok := first[uuid]; ok && old != sum {
+		return fmt.Errorf("%s has SHA-256 %s, not %s as first recorded", p, sum, old)
+	} else if !ok {
+		first[uuid] = sum
+		if err := writeFirstAppArmor(u.e.StateDir, first); err != nil {
+			return err
+		}
+	}
+	if u.rec.AppArmorFirst == nil {
+		u.rec.AppArmorFirst = map[string]string{}
+	}
+	u.rec.AppArmorFirst[uuid] = sum
 	return nil
 }
