@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"reflect"
 	"runtime"
 	"slices"
@@ -1503,5 +1504,14 @@ func TestImageDigests(t *testing.T) {
 		{"other digest", func(r *Run) { kamailio(r).RepoDigest = PinnedRef("ghcr.io/kamailio/kamailio-ci" + digest) }, "build.images[2].repoDigest", "digest of ref"},
 		{"base without digest", func(r *Run) { r.Build.Images[image(r, "pjsua")].Base = "debian" }, "build.images[0].base", "match"},
 		{"base by digest", func(r *Run) { r.Build.Images[image(r, "pjsua")].Base = PinnedRef("debian" + digest) }, "", ""},
+	})
+}
+
+func TestLossCountsOverflow(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"MaxInt sent, 1 received, none lost", func(r *Run) {
+			*endToEnd(r) = LossResult{Denominator: math.MaxInt, Extra: 1, Segments: 1,
+				Sender: &Side{Packets: math.MaxInt}, Receiver: &Side{Packets: 1}}
+		}, "directions[0].loss.endToEnd.receiver.packets", "under the denominator"},
 	})
 }

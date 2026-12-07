@@ -1229,12 +1229,17 @@ func (c *checker) counts(p string, l LossResult) {
 		if (l.Segments >= 1) != (l.Denominator >= 1) || l.Segments > l.Denominator {
 			c.add(join(p, "segments"), "is %d with a denominator of %d; both are 0, or it is 1 to the denominator", l.Segments, l.Denominator)
 		}
-		// The receiver has each sender packet that is not lost, and the extra.
-		if took := l.Denominator - l.Lost + l.Extra; distinct < took {
-			c.add(join(p, "receiver.packets"), "leaves %d distinct packets, under the denominator less lost plus extra, %d", distinct, took)
+		// The receiver has each sender packet that is not lost, and the
+		// extra. Each side of the comparison is a difference of counts
+		// that are not negative, so neither overflows.
+		if nonNeg(l.Denominator, l.Lost, l.Extra, r.Packets, r.Duplicates) && distinct-l.Extra < l.Denominator-l.Lost {
+			c.add(join(p, "receiver.packets"), "leaves %d distinct packets less %d extra, under the denominator less lost, %d", distinct, l.Extra, l.Denominator-l.Lost)
 		}
 	}
 }
+
+// nonNeg reports whether no count in n is negative.
+func nonNeg(n ...int) bool { return !slices.ContainsFunc(n, func(v int) bool { return v < 0 }) }
 
 // rounding is the error allowed when moving a time to the main timeline.
 const rounding = time.Microsecond
