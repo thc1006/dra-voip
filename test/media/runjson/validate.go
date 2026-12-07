@@ -46,6 +46,7 @@ var (
 	stopSignals     = []string{"SIGINT", "SIGTERM", "none"}
 	legs            = []string{"senderToRelay", "relayToReceiver"}
 	// pre-block is T5's rule loaded before the call; it is not an injection.
+	confBackends   = []string{"PJMEDIA_CONF_SWITCH_BOARD_BACKEND", "PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND", "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND"}
 	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"}
 	fileKinds      = []string{
 		// Media.
@@ -83,6 +84,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[StopSignal]():    stopSignals,
 	reflect.TypeFor[Leg]():           legs,
 	reflect.TypeFor[InjectionKind](): injectionKinds,
+	reflect.TypeFor[ConfBackend]():   confBackends,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment

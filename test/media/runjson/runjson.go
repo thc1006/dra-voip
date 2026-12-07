@@ -375,11 +375,15 @@ type Patch struct {
 	SHA256      SHA256 `json:"sha256"`
 }
 
+// ConfBackend is the conference bridge backend of pjmedia, by the name of
+// its macro, as the pjsua image prints it.
+type ConfBackend string
+
 // PjsuaBuild records how pjsua was built.
 type PjsuaBuild struct {
-	ConfigureArgs     []string `json:"configureArgs,omitempty"`
-	ConferenceBackend int      `json:"conferenceBackend"`
-	ConfigSiteSHA256  SHA256   `json:"configSiteSHA256"`
+	ConfigureArgs     []string    `json:"configureArgs,omitempty"`
+	ConferenceBackend ConfBackend `json:"conferenceBackend"`
+	ConfigSiteSHA256  SHA256      `json:"configSiteSHA256"`
 }
 
 // Capture is one tcpdump capture point. Filter is empty in G0;

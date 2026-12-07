@@ -318,11 +318,12 @@
         "sha256": {"$ref": "#/$defs/SHA256"}
       }
     },
+    "ConfBackend": {"enum": ["PJMEDIA_CONF_SWITCH_BOARD_BACKEND", "PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND", "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND"], "description": "The conference bridge backend of pjmedia, by the name of its macro."},
     "PjsuaBuild": {
       "type": "object", "additionalProperties": false, "required": ["conferenceBackend", "configSiteSHA256"],
       "properties": {
         "configureArgs": {"type": "array", "items": {"type": "string"}},
-        "conferenceBackend": {"type": "integer"},
+        "conferenceBackend": {"$ref": "#/$defs/ConfBackend"},
         "configSiteSHA256": {"$ref": "#/$defs/SHA256"}
       }
     },

@@ -190,3 +190,23 @@ func TestRejectDuplicateNestedKeys(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// The pjsua image prints the name of its conference bridge backend.
+func TestConferenceBackend(t *testing.T) {
+	data := readFile(t, "testdata/g0a-baseline.json")
+	old := `"conferenceBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND"`
+	if !bytes.Contains(data, []byte(old)) {
+		t.Fatalf("%s is not in the fixture", old)
+	}
+	for value, want := range map[string]string{
+		`"PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND"`: "",
+		`"PJMEDIA_CONF_SWITCH_BOARD_BACKEND"`:  "",
+		`"PARALLEL"`:                           "build.pjsua.conferenceBackend: \"PARALLEL\" is not one of",
+		`2`:                                    "conferenceBackend",
+	} {
+		_, err := Decode(bytes.NewReader(bytes.Replace(data, []byte(old), []byte(`"conferenceBackend": `+value), 1)))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: err = %v", value, err)
+		}
+	}
+}

@@ -253,7 +253,7 @@
       }
     ],
     "pjsua": {
-      "conferenceBackend": 1,
+      "conferenceBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
       "configSiteSHA256": "1703e0720c7b699bf5705b0b3d9412b12b5467fb5c95f4a7704c4fd59596a60d"
     },
     "tools": {
