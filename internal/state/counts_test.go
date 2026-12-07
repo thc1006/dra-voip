@@ -67,7 +67,13 @@ func TestSchemaTable(t *testing.T) {
 // One key less or one more than meta/counts says is corrupt, in each
 // counted root bucket and in an archived incarnation.
 func TestCountsCatchOneMoreOrLess(t *testing.T) {
-	gen := func(path [][]byte) []byte { return Seal(path, []byte("gen"), Header{KindGen, 1, JSON}, []byte("{}")) }
+	gen := func(path [][]byte) []byte {
+		v, err := sealJSON(path, []byte("gen"), KindGen, Gen{Incarnation: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
 	rec := bs("rec", "lab.10.77.0.11")
 	arc := bs("archive", "\x00\x00\x00\x00\x00\x00\x00\x07", "lab.10.77.0.11")
 	for _, tc := range []struct {

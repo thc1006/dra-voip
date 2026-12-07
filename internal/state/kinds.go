@@ -99,6 +99,9 @@ func expect(path [][]byte, key []byte) (Kind, error) {
 		}
 		path = append([][]byte{[]byte("rec")}, path[2:]...)
 	}
+	if len(path) >= 2 && string(path[0]) == "rec" && !RecordName(string(path[1])) {
+		return 0, fmt.Errorf("record name %q", path[1])
+	}
 	switch {
 	case len(path) == 2 && string(path[0]) == "rec" && string(key) == "gen":
 		return KindGen, nil

@@ -132,7 +132,8 @@ func sealChecked(path [][]byte, key []byte, kind Kind, v any) ([]byte, error) {
 // put writes value at key in the buckets of path, creating the buckets.
 // meta/counts follows in the same transaction: one for a new key of a
 // counted root bucket, a new record, a new archived incarnation, and a
-// new record under one.
+// new record under one. So does the gen of a record for a new key in one
+// of its buckets.
 func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 	if _, _, err := Open(path, key, value); err != nil {
 		return fmt.Errorf("refusing to write: %w", err)
@@ -156,13 +157,20 @@ func put(tx *bolt.Tx, path [][]byte, key, value []byte) error {
 			return err
 		}
 	}
-	if len(path) == 1 && b.Get(key) == nil {
+	isNew := b.Get(key) == nil
+	if len(path) == 1 && isNew {
 		if err := c.added(root, nil, 0); err != nil {
 			return err
 		}
 	}
 	if err := b.Put(key, value); err != nil {
 		return err
+	}
+	inRecord := len(path) == 3 && root == "rec" || len(path) == 4 && root == "archive"
+	if inRecord && isNew && (&RecordCounts{}).of(string(path[len(path)-1])) != nil {
+		if err := counted(tx, path); err != nil {
+			return err
+		}
 	}
 	return putCounts(tx, c)
 }
@@ -230,6 +238,23 @@ func verifyCounts(tx *bolt.Tx) error {
 	}
 	if !reflect.DeepEqual(stored, found) {
 		return &ValueError{Corrupt, bs("meta", "counts"), fmt.Sprintf("counts %+v, found %+v", stored, found)}
+	}
+	return forEachRecord(tx, func(rec [][]byte) error { return verifyRecord(tx, rec) })
+}
+
+// forEachRecord calls f with the path of each record, live and archived.
+func forEachRecord(tx *bolt.Tx, f func(rec [][]byte) error) error {
+	each := func(b *bolt.Bucket, parent [][]byte) error {
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, _ []byte) error { return f(append(parent[:len(parent):len(parent)], k)) })
+	}
+	if err := each(tx.Bucket([]byte("rec")), bs("rec")); err != nil {
+		return err
+	}
+	if b := tx.Bucket([]byte("archive")); b != nil {
+		return b.ForEach(func(inc, _ []byte) error { return each(b.Bucket(inc), [][]byte{[]byte("archive"), inc}) })
 	}
 	return nil
 }

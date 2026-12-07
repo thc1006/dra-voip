@@ -54,8 +54,11 @@ func listener(l Listener) string {
 
 // DeviceName returns "ep-" and the first 24 hex digits of the SHA-256 of the
 // block's canonical bytes.
-func DeviceName(b Block) string {
-	sum := sha256.Sum256(CanonicalBytes(b))
+func DeviceName(b Block) string { return NameOf(CanonicalBytes(b)) }
+
+// NameOf is DeviceName for a block's stored canonical bytes.
+func NameOf(canonical []byte) string {
+	sum := sha256.Sum256(canonical)
 	return "ep-" + hex.EncodeToString(sum[:12])
 }
 
