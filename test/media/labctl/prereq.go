@@ -456,7 +456,13 @@ func checkSpace(hs lab.HostState) []string {
 	if hs.MemAvailableKiB < minMemAvailableKiB {
 		why = append(why, fmt.Sprintf("precondition/memory: MemAvailable is %d KiB, a build needs %d", hs.MemAvailableKiB, minMemAvailableKiB))
 	}
-	for _, m := range hs.Free {
+	return append(why, checkMounts(hs.Free)...)
+}
+
+// checkMounts returns why space or inodes are short on each file system.
+func checkMounts(free []lab.MountFree) []string {
+	var why []string
+	for _, m := range free {
 		var need int64
 		for _, r := range m.Roles {
 			need += minFreeKiB[r]

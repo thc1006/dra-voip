@@ -24,6 +24,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -217,8 +218,16 @@ func checkSecret(p string) error {
 // work directory, and installs it 0600 as root; qemu-img never runs as
 // root.
 func disks(ctx context.Context, u *upRun) error {
-	if _, avail, _, err := mountOf(u.e.StateDir); err != nil || avail < minFreeKiB["state"] {
-		return fmt.Errorf("precondition/disk-space: the state directory has %d KiB free for disk images, needs %d (%v)", avail, minFreeKiB["state"], err)
+	// The same thresholds as prereq, on the file system of the state
+	// directory, where the copies are made.
+	free, err := freeSpace(u.e)
+	if err != nil {
+		return err
+	}
+	for _, m := range free {
+		if why := checkMounts([]lab.MountFree{m}); slices.Contains(m.Roles, "state") && len(why) > 0 {
+			return errors.New(strings.Join(why, "\n"))
+		}
 	}
 	for _, vm := range u.e.Lab.VMs {
 		w, dst := filepath.Join(u.work(), vm.Name+".qcow2"), lab.DiskPath(vm.Name)

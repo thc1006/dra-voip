@@ -257,20 +257,36 @@ func TestUpDiskMode(t *testing.T) {
 }
 
 func TestUpChecksWorkSpace(t *testing.T) {
-	h := newFakeHost(t)
-	base := baseImage(t)
-	_, mounts := newHostReads(t, h)
-	e := upEnv(h)
-	e.Exec = newTools(h).exec
-	forUp(t, upPhase{"boot-files", func(ctx context.Context, u *upRun) error {
-		mounts[e.StateDir] = fakeMount{dev: 9, avail: 19 * gib, inodes: 1e6}
-		return bootFiles(ctx, u)
-	}}, upPhase{"disks", disks})
-	_, err := Up(context.Background(), e, UpOptions{BaseImage: base, VMUser: "dravoip"})
-	if err == nil || !strings.Contains(err.Error(), "precondition/disk-space") {
-		t.Errorf("up: %v", err)
-	}
-	if slices.ContainsFunc(h.calls, func(c []string) bool { return c[0] == "qemu-img" && c[1] == "resize" }) {
-		t.Error("made disks without the space")
+	for name, shrink := range map[string]func(map[string]fakeMount, Env){
+		"state alone, 19 GiB": func(m map[string]fakeMount, e Env) {
+			m[e.StateDir] = fakeMount{dev: 9, avail: 19 * gib, inodes: 1e6}
+		},
+		"image, state and evidence on one, 30 GiB": func(m map[string]fakeMount, e Env) {
+			for _, p := range []string{lab.ImageDir, e.StateDir, e.EvidenceDir} {
+				m[p] = fakeMount{dev: 9, avail: 30 * gib, inodes: 1e6}
+			}
+		},
+		"state inodes": func(m map[string]fakeMount, e Env) {
+			m[e.StateDir] = fakeMount{dev: 9, avail: 100 * gib, inodes: 99}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFakeHost(t)
+			base := baseImage(t)
+			_, mounts := newHostReads(t, h)
+			e := upEnv(h)
+			e.Exec = newTools(h).exec
+			forUp(t, upPhase{"boot-files", func(ctx context.Context, u *upRun) error {
+				shrink(mounts, e)
+				return bootFiles(ctx, u)
+			}}, upPhase{"disks", disks})
+			_, err := Up(context.Background(), e, UpOptions{BaseImage: base, VMUser: "dravoip"})
+			if err == nil || !strings.Contains(err.Error(), "precondition/") {
+				t.Errorf("up: %v", err)
+			}
+			if slices.ContainsFunc(h.calls, func(c []string) bool { return c[0] == "qemu-img" && c[1] == "resize" }) {
+				t.Error("made disks without the space")
+			}
+		})
 	}
 }
