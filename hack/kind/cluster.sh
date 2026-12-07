@@ -26,7 +26,11 @@
 # create then makes /var/lib/dra-voip (0700, root) on every node, as
 # prepare does, waits for the nodes to be Ready and records the cluster in
 # DIR/cluster.json, as record does; a failed create deletes what it left.
-# create needs kind v0.33.0 and refuses a cluster of that name that exists.
+# create needs kind v0.33.0 and refuses a cluster of that name that exists
+# or that another create is making. Stop create with TERM or INT, which
+# stop the running step and delete the cluster. Each step runs in a session
+# of its own, which a KILL to create or to its process group does not
+# reach: after a KILL, or any other failed exit, run delete NAME DIR.
 # podman can fail to stop a node, so deleting is retried three times; then
 # any container, network or volume of the cluster left is listed.
 # load copies podman's images into the nodes without docker.
