@@ -33,6 +33,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -378,10 +379,10 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 		p("Lab commit %s", r.Commits.Lab)
 	}
 	for _, im := range r.Build.Images {
-		p("Image %s %s (%s)", im.Name, im.ID, im.Ref)
+		p("Image %s %s (%s)%s", im.Name, im.ID, im.Ref, built(im))
 	}
 	t := r.Build.Tools
-	tools := []string{"tcpdump " + t.Tcpdump, "libpcap " + t.Libpcap, t.Go, t.ContainerRuntime}
+	tools := []string{"tcpdump " + t.Tcpdump, "libpcap " + t.Libpcap, "Go " + t.Go, "container runtime " + t.ContainerRuntime}
 	if t.Pjsua != "" {
 		tools = append(tools, "pjsua "+t.Pjsua)
 	}
@@ -392,13 +393,51 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 	for _, k := range r.Build.Kernels {
 		p("Kernel %s %s", k.Host, k.Release)
 	}
+	if pl := r.Build.Platform; pl != nil {
+		p("Platform libvirt %s, QEMU %s, CPU %s", pl.Libvirt, pl.QEMU, pl.CPUModel)
+	}
 	if k := r.Build.Kubernetes; k != nil {
-		p("Kubernetes %s, containerd %s, runc %s", k.Version, k.Containerd, k.Runc)
+		line := fmt.Sprintf("Kubernetes %s, containerd %s, runc %s", k.Version, k.Containerd, k.Runc)
+		for _, c := range []struct{ name, version string }{{"CNI plugins", k.CNIPlugins}, {"Flannel", k.Flannel}, {"Helm chart", k.HelmChart}} {
+			if c.version != "" {
+				line += ", " + c.name + " " + c.version
+			}
+		}
+		p("%s", line)
+		if len(k.FeatureGates) > 0 {
+			var gates []string
+			for _, g := range slices.Sorted(maps.Keys(k.FeatureGates)) {
+				gates = append(gates, fmt.Sprintf("%s=%t", g, k.FeatureGates[g]))
+			}
+			p("Feature gates %s", strings.Join(gates, ", "))
+		}
 	}
 	if n := utf8.RuneCountInString(b.String()); err == nil && n > maxBody {
 		err = fmt.Errorf("the draft has %d characters, and an issue takes at most %d", n, maxBody)
 	}
 	return b.String(), err
+}
+
+// built gives the build inputs of an image we build, which nobody else
+// can fetch by its ID.
+func built(im runjson.Image) string {
+	if !strings.HasPrefix(im.Ref, runjson.OurImages) {
+		return ""
+	}
+	s := ", built from upstream " + im.Upstream.Version
+	if im.Upstream.Commit != "" {
+		s += " commit " + string(im.Upstream.Commit)
+	}
+	if im.Upstream.Patch != nil {
+		s += " with patch sha256:" + string(im.Upstream.Patch.SHA256)
+	}
+	if im.Base != "" {
+		s += " on " + string(im.Base)
+	}
+	if a := im.AptSnapshot; a != nil {
+		s += fmt.Sprintf(", apt snapshots debian %s and debian-security %s", a.Debian, a.DebianSecurity)
+	}
+	return s
 }
 
 // printable fails if s holds a control or format character, or a line or

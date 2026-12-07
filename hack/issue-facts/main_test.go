@@ -107,9 +107,13 @@ func TestFormalFacts(t *testing.T) {
 		"### Case\n\nM01\n", "### Stage\n\nG2\n", "### Verdict\n\nFAIL\n", "### Cause\n\nUpstream\n",
 		"### Evidence\n\nTODO: link to the evidence bundle of run 20261210T080000Z-9c0d, attempt 3, started 2026-12-10T08:00:00.1Z.\n",
 		"- `content/sdp: relay-2 is in the SDP of ua-b`\n",
-		"### Environment and versions\n\nEnvironment: lab\n", "Lab commit ", "Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3\n",
+		"### Environment and versions\n\nEnvironment: lab\n", "Lab commit ", "Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3, CNI plugins v1.8.0, Flannel v0.27.4\n",
 		"Image pjsua sha256:", "Image rtpengine sha256:", "Image kamailio sha256:",
-		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5, pjsua 2.18\n",
+		"Tools: tcpdump 4.99.5, libpcap 1.10.5, Go go1.26.11, container runtime containerd 2.1.5, pjsua 2.18\n",
+		"Platform libvirt 11.3.0, QEMU 10.0.2, CPU AMD EPYC 7763 64-Core Processor\n",
+		" (localhost/dra-voip/pjsua:2.18), built from upstream 2.18 commit bd4a7189d83d94237b6f42f3b8274664dbe6ff94 with patch sha256:fd7404b8acc793bd8b8585656854b15d601db8aea3753456ddd2e99d0bd1eb0e",
+		" (localhost/dra-voip/rtpengine:mr26.0.1.30), built from upstream mr26.0.1.30 commit b72a11e868e8a462c84d1129c0b741b752465639 on docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0, apt snapshots debian 20261201T000000Z and debian-security 20261201T000000Z\n",
+		"6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4)\n",
 		"Kernel lab-host 6.12.88+deb13-amd64", "Kernel ua-1 6.12.57+deb13-cloud-amd64",
 		"ua-a to ua-b senderToRelay: unestimable (`no receiver capture`)\n",
 		"ua-a to ua-b endToEnd: unestimable (`no receiver capture`)\n",
@@ -123,7 +127,10 @@ func TestFormalFacts(t *testing.T) {
 	wantAll(t, draft(t, changed(t, "kind-formal.json", third)),
 		"### Verdict\n\nFAIL\n", "### Cause\n\nThis project\n",
 		"- `acceptance-limit/resource-slice: no ResourceSlice within 30 s`\n",
-		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5\n",
+		"Tools: tcpdump 4.99.5, libpcap 1.10.5, Go go1.26.11, container runtime containerd 2.1.5\n",
+		"Image driver sha256:c773ca314a687bab309d209d502e63a830c74798165a0e05418733cafbab493d (localhost/dra-voip/driver:dev), built from upstream 0.1.0 commit f910a2af2691b61e6b304748caa2f34c59b28365fdbc79a8b033acaa17593a7f on docker.io/library/debian:trixie-slim@sha256:",
+		"Feature gates DRAPartitionableDevices=true\n",
+		"Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3, Helm chart dra-voip-0.1.0\n",
 	)
 }
 
