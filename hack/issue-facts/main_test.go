@@ -106,19 +106,19 @@ func TestFormalFacts(t *testing.T) {
 	wantAll(t, got,
 		"### Case\n\nM01\n", "### Stage\n\nG2\n", "### Verdict\n\nFAIL\n", "### Cause\n\nUpstream\n",
 		"Run 20261210T080000Z-9c0d, attempt 3, started 2026-12-10T08:00:00.1Z",
-		"- content/sdp: relay-2 is in the SDP of ua-b\n",
+		"- `content/sdp: relay-2 is in the SDP of ua-b`\n",
 		"Environment: lab\n", "Lab commit ", "Kubernetes v1.37.3, containerd 2.1.5, runc 1.3.3\n",
 		"Image pjsua sha256:", "Image rtpengine sha256:", "Image kamailio sha256:",
 		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5, pjsua 2.18\n",
 		"Kernel lab-host 6.12.88+deb13-amd64", "Kernel ua-1 6.12.57+deb13-cloud-amd64",
-		"ua-a to ua-b senderToRelay: unestimable (no receiver capture)\n",
-		"ua-a to ua-b endToEnd: unestimable (no receiver capture)\n",
+		"ua-a to ua-b senderToRelay: unestimable (`no receiver capture`)\n",
+		"ua-a to ua-b endToEnd: unestimable (`no receiver capture`)\n",
 		"ua-b to ua-a relayToReceiver: receiver only, gap 1, receiver conflicts 0\n",
 		"ua-b to ua-a endToEnd: receiver only, gap 1, receiver conflicts 0\n",
 	)
 	wantAll(t, draft(t, changed(t, "kind-formal.json", third)),
 		"### Verdict\n\nFAIL\n", "### Cause\n\nThis project\n",
-		"- acceptance-limit/resource-slice: no ResourceSlice within 30 s\n",
+		"- `acceptance-limit/resource-slice: no ResourceSlice within 30 s`\n",
 		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5\n",
 	)
 }
@@ -190,8 +190,8 @@ func TestLossLine(t *testing.T) {
 		l    runjson.LossResult
 		want string
 	}{
-		{runjson.LossResult{Unestimable: "one capture point"}, "unestimable (one capture point)"},
-		{runjson.LossResult{Unestimable: "unestimable: sender capture has sequence number conflicts (2)"}, "unestimable (sender capture has sequence number conflicts (2))"},
+		{runjson.LossResult{Unestimable: "one capture point"}, "unestimable (`one capture point`)"},
+		{runjson.LossResult{Unestimable: "unestimable: sender capture has sequence number conflicts (2)"}, "unestimable (`sender capture has sequence number conflicts (2)`)"},
 		{runjson.LossResult{ReceiverOnly: true, Gap: 1, Receiver: side}, "receiver only, gap 1, receiver conflicts 0"},
 		{runjson.LossResult{Lost: 2, Denominator: 3000, Sender: side, Receiver: &runjson.Side{Packets: 2998, Conflicts: 4}}, "lost 2/3000, extra 0, receiver conflicts 4"},
 	} {
@@ -414,6 +414,74 @@ func TestDirty(t *testing.T) {
 	if strings.Count(got, "uncommitted") != 1 {
 		t.Errorf("this run had no uncommitted changes:\n%s", got)
 	}
+}
+
+// TestUnsafeText checks that no value from run.json can end its line in
+// the draft or hide text.
+func TestUnsafeText(t *testing.T) {
+	// Reasons are ASCII, so the other characters go in a kernel release.
+	release := func(s string) func(r *runjson.Run) {
+		return func(r *runjson.Run) {
+			// The lab host's release, wherever run.json gives it.
+			k := &r.Lab.KernelState
+			r.Build.Kernels[0].Release, k.Declared.Releases[0].Release = s, s
+			k.Before[0].Release, k.After[0].Release = s, s
+		}
+	}
+	for _, tc := range []struct {
+		want string
+		mod  func(r *runjson.Run)
+	}{
+		{"U+000D", release("6.12\r### Cause\r\rUpstream\r\r### Steps to reproduce")},
+		{"U+202E", release("6.12 \u202eb-au fo PDS\u202c ok")},
+		{"U+0000", release("6.12\x00bc d")},
+		{"U+0085", release("6.12\u0085### Cause")},
+		{"U+2028", release("6.12\u2028b")},
+		{"U+2029", release("6.12\u2029### Cause")},
+		{"U+200B", release("6.12 @\u200bmention")},
+		{"U+000A", callID("x\n\n### Cause\n\nUpstream\n\n<!--")},
+		{"U+0009", func(r *runjson.Run) { r.Build.Tools.Pjsua = "2.18\t" }},
+		{"U+000A", func(r *runjson.Run) { r.Build.Tools.Pjsua = "2.18\n```\n\n### Cause\n\nUpstream\n\n```text" }},
+		{"U+000A", func(r *runjson.Run) { r.Build.Kubernetes.Version = "v1.37.3\n```\n# Hi" }},
+		{"U+000A", func(r *runjson.Run) { r.Directions[0].Loss.SenderToRelay.Unestimable = "x\n\n### Cause\n\nUpstream" }},
+	} {
+		in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, tc.mod)
+		dir := t.TempDir()
+		if _, err := run([]string{"-out", dir, "-acceptance", acceptance, in}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("want %s: err = %v", tc.want, err)
+		}
+		if names, _ := os.ReadDir(dir); len(names) > 0 {
+			t.Errorf("want %s: wrote %v", tc.want, names)
+		}
+	}
+}
+
+// callID gives the call of lab-formal the Call-ID id.
+func callID(id string) func(r *runjson.Run) {
+	return func(r *runjson.Run) {
+		r.Resolved.CallIDs[0], r.Directions[0].CallID, r.Directions[1].CallID = id, id, id
+		for _, j := range r.Judgments {
+			j.Direction.CallID = id
+		}
+	}
+}
+
+// TestCodeSpans checks that the text from run.json in the Markdown fields
+// is code, where GitHub neither renders it nor mentions anyone.
+func TestCodeSpans(t *testing.T) {
+	v := runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: []runjson.Reason{
+		"content/sdp: ping @kubernetes/sig-network-leads <!-- hidden",
+		"content/sdp: a `b` c`",
+	}}
+	got := draft(t, failing(t, v, func(r *runjson.Run) {
+		callID("`*x*`@ua-a")(r)
+		r.Directions[0].Loss.SenderToRelay.Unestimable = "no <b>receiver</b> capture"
+	}))
+	wantAll(t, got,
+		"\n- `content/sdp: ping @kubernetes/sig-network-leads <!-- hidden`\n",
+		"\n- `` content/sdp: a `b` c` ``\n",
+		"\n- `` `*x*`@ua-a `` ua-a to ua-b senderToRelay: unestimable (`no <b>receiver</b> capture`)\n",
+	)
 }
 
 func TestCheckFirst(t *testing.T) {

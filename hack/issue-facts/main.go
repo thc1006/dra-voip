@@ -35,9 +35,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -127,12 +129,16 @@ func runTo(args []string, notes io.Writer) (string, error) {
 	if env := row["Formal environment"]; !slices.Contains(strings.Split(env, " and "), string(r.Environment)) {
 		return "", fmt.Errorf("%s ran in %s, but the formal environment of %s is %s, so it sets no verdict", fs.Arg(0), r.Environment, r.CaseID, env)
 	}
+	text, err := facts(r, first, stage, verdict, cause)
+	if err != nil {
+		return "", err
+	}
 	path := filepath.Join(*out, fmt.Sprintf("%s-%s.md", r.CaseID, r.RunID))
 	draft, err := openDraft(path)
 	if err != nil {
 		return "", err
 	}
-	_, err = io.WriteString(draft, facts(r, first, stage, verdict, cause))
+	_, err = io.WriteString(draft, text)
 	if err = errors.Join(err, draft.Close()); err != nil {
 		// A partial draft left behind would make the next attempt fail.
 		return "", errors.Join(err, os.Remove(path))
@@ -305,10 +311,20 @@ func tableCells(line string) []string {
 
 // facts renders the fact fields under the headings of the issue form.
 // first is the first run of the case that did not pass, r itself if
-// none came before.
-func facts(r, first runjson.Run, stage, verdict, cause string) string {
+// none came before. Text from run.json is code in the Markdown fields,
+// and it fails if a string it prints holds a character that could end a
+// line or hide text.
+func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 	var b strings.Builder
-	p := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	var err error
+	p := func(format string, args ...any) {
+		for _, a := range args {
+			if v := reflect.ValueOf(a); v.Kind() == reflect.String && err == nil {
+				err = printable(v.String())
+			}
+		}
+		fmt.Fprintf(&b, format+"\n", args...)
+	}
 	p("<!-- Facts drafted by hack/issue-facts from run.json. Write the other fields. -->\n")
 	if verdict == "FAIL" {
 		p("<!-- Check before posting: %s. -->\n", failAssumes)
@@ -322,14 +338,14 @@ func facts(r, first runjson.Run, stage, verdict, cause string) string {
 	p("Run %s, attempt %d, started %s.\n", r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
 	p("### Observed result\n")
 	for _, reason := range r.Verdict.Reasons {
-		p("- %s", reason)
+		p("- %s", code(string(reason)))
 	}
 	for _, d := range r.Directions {
 		for _, leg := range []struct {
 			name string
 			l    runjson.LossResult
 		}{{"senderToRelay", d.Loss.SenderToRelay}, {"relayToReceiver", d.Loss.RelayToReceiver}, {"endToEnd", d.Loss.EndToEnd}} {
-			p("- %s %s to %s %s: %s", d.CallID, d.From, d.To, leg.name, loss(leg.l))
+			p("- %s %s to %s %s: %s", code(d.CallID), d.From, d.To, leg.name, loss(leg.l))
 		}
 	}
 	p("\n### Cause\n\n%s\n", cause)
@@ -358,7 +374,33 @@ func facts(r, first runjson.Run, stage, verdict, cause string) string {
 		p("Kubernetes %s, containerd %s, runc %s", k.Version, k.Containerd, k.Runc)
 	}
 	p("```")
-	return b.String()
+	return b.String(), err
+}
+
+// printable fails if s holds a control or format character, or a line or
+// paragraph separator. The first two include CR, NUL and the marks that
+// reorder text, and any of them could end a line of the draft, start a
+// heading or hide what follows.
+func printable(s string) error {
+	for _, c := range s {
+		if unicode.In(c, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return fmt.Errorf("a draft cannot hold %U, which run.json has in %q", c, s)
+		}
+	}
+	return nil
+}
+
+// code puts s in a code span, in which Markdown, HTML and GitHub mentions
+// are text. The span's backticks outnumber any run of them in s.
+func code(s string) string {
+	ticks := "`"
+	for strings.Contains(s, ticks) {
+		ticks += "`"
+	}
+	if s == "" || strings.ContainsAny(s[:1], "` ") || strings.ContainsAny(s[len(s)-1:], "` ") {
+		s = " " + s + " "
+	}
+	return ticks + s + ticks
 }
 
 // dirty notes a test commit that does not hold all of what ran.
@@ -407,7 +449,7 @@ func loss(l runjson.LossResult) string {
 	switch {
 	case l.Unestimable != "":
 		// Some reasons of the rtp package start with the word already.
-		return "unestimable (" + strings.TrimPrefix(l.Unestimable, "unestimable: ") + ")"
+		return "unestimable (" + code(strings.TrimPrefix(l.Unestimable, "unestimable: ")) + ")"
 	case l.ReceiverOnly:
 		s = fmt.Sprintf("receiver only, gap %d", l.Gap)
 	default:
