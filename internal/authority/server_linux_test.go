@@ -98,6 +98,13 @@ func (c conn) call(s string) Reply {
 	return rep
 }
 
+// closed reports whether the server closes the connection within 5 s.
+func (c conn) closed() bool {
+	_ = c.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err := c.r.ReadByte()
+	return err == io.EOF
+}
+
 func lstat(t *testing.T, path string) os.FileInfo {
 	t.Helper()
 	fi, err := os.Lstat(path)
@@ -121,6 +128,41 @@ func TestServeCallerIsPeer(t *testing.T) {
 	// The connection stays for the next request.
 	if rep := c.call(`{"v":1,"op":"RetireEpoch","epoch":"` + testEpoch + `"}` + "\n"); rep.Op != OpRetireEpoch || rep.Result != OK {
 		t.Errorf("second reply %+v", rep)
+	}
+}
+
+func TestOversizeRequestRejected(t *testing.T) {
+	dir := t.TempDir()
+	listen(t, dir, &fakeHandler{})
+	c := dial(t, dir)
+	if rep := c.call(strings.Repeat("x", MaxMessage+1)); rep.Result != BadRequest {
+		t.Errorf("reply %+v, want BadRequest", rep)
+	}
+	if !c.closed() {
+		t.Error("connection not closed after an oversize line")
+	}
+}
+
+func TestDeadlinePerRequestNotConnection(t *testing.T) {
+	const d = 200 * time.Millisecond // RequestTimeout, shortened
+	old := requestTimeout
+	requestTimeout = d
+	t.Cleanup(func() { requestTimeout = old })
+	dir := t.TempDir()
+	listen(t, dir, &fakeHandler{})
+	c := dial(t, dir)
+	c.call(authorize)
+	time.Sleep(3 * d) // held, idle
+	if rep := c.call(authorize); rep.Result != OK {
+		t.Fatalf("held connection: %+v", rep)
+	}
+	// A request not ended by the deadline is refused and closed.
+	start := time.Now()
+	if rep := c.call(`{"v":1,`); rep.Result != BadRequest || time.Since(start) < d {
+		t.Errorf("reply %+v after %v, want BadRequest after %v", rep, time.Since(start), d)
+	}
+	if !c.closed() {
+		t.Error("connection not closed")
 	}
 }
 

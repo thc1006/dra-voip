@@ -36,6 +36,12 @@ import (
 // RelayUID is the user and group a relay runs as.
 const RelayUID = 10001
 
+// RequestTimeout bounds a request from its first byte to the end of its
+// reply. A connection has no deadline: the relay holds it.
+const RequestTimeout = 25 * time.Second
+
+var requestTimeout = RequestTimeout
+
 // Server serves one claim's socket.
 type Server struct {
 	l      *net.UnixListener
@@ -130,12 +136,25 @@ func (s *Server) serve(c *net.UnixConn) {
 	defer func() { _ = unix.Close(pidfd) }()
 	r := bufio.NewReaderSize(c, MaxMessage+1)
 	for {
-		line, err := r.ReadSlice('\n')
-		if err != nil {
+		if _, err := r.Peek(1); err != nil {
 			return
 		}
-		rep := answer(s.ctx, s.h, Caller{Pidfd: pidfd, PID: pid}, line[:len(line)-1])
-		if _, err := c.Write(EncodeReply(rep)); err != nil {
+		end := time.Now().Add(requestTimeout)
+		if c.SetDeadline(end) != nil {
+			return
+		}
+		line, err := r.ReadSlice('\n')
+		if err != nil {
+			// Over MaxMessage, or not ended in time: the line's end is
+			// lost, so the connection closes after the reply.
+			_ = c.SetWriteDeadline(time.Now().Add(time.Second))
+			_, _ = c.Write(EncodeReply(Reply{V: 1, Result: BadRequest, Detail: "no complete message: " + err.Error()}))
+			return
+		}
+		ctx, cancel := context.WithDeadline(s.ctx, end)
+		rep := answer(ctx, s.h, Caller{Pidfd: pidfd, PID: pid}, line[:len(line)-1])
+		cancel()
+		if _, err := c.Write(EncodeReply(rep)); err != nil || c.SetDeadline(time.Time{}) != nil {
 			return
 		}
 	}
