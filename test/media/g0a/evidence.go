@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -48,8 +49,42 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		return r, err
 	}
 	r.Files = files
+	have := map[runjson.ID]bool{}
+	for _, f := range files {
+		have[f.ID] = true
+	}
+	ref := func(id string) runjson.ID {
+		if have[runjson.ID(id)] {
+			return runjson.ID(id)
+		}
+		return ""
+	}
+	prefix := in.Topology.Network + "-"
+	for _, c := range in.Session.Call.UAs {
+		name := strings.TrimPrefix(c.Name, prefix)
+		ua := runjson.UA{Name: runjson.Name(name), Host: runjson.Name(hostRole()), Image: runjson.ImageID(c.Image),
+			Argv: append([]string{"pjsua"}, c.Argv...), WAV: ref(name + "-wav"), Log: ref(name + "-log"),
+			Stdout: ref(name + "-stdout"), WAVPoll: ref(name + "-wav-poll")}
+		// Only the log may be missing, as when pjsua was killed.
+		if ua.WAV != "" && ua.Stdout != "" && ua.WAVPoll != "" {
+			r.UAs = append(r.UAs, ua)
+		}
+	}
+	for _, c := range in.Session.Setup.Containers {
+		name := strings.TrimPrefix(c.Name, prefix)
+		if slices.ContainsFunc(in.Topology.Relays, func(r topology.Relay) bool { return r.Name == name }) {
+			r.Relays = append(r.Relays, runjson.Process{Name: runjson.Name(name), Host: runjson.Name(hostRole()),
+				Image: runjson.ImageID(c.Image), Argv: c.Argv})
+		}
+	}
 	return r, nil
 }
+
+// hostRole names the machine the run ran on by its role.
+func hostRole() string { return "g0a-host" }
+
+// RecFile is where pjsua records, which the image's wavpoll watches.
+const RecFile = "/run/pjsua/rec.wav"
 
 // evidenceFiles lists the files of run directory dir that a judgment reads
 // and that exist, with their IDs and kinds.

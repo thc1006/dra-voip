@@ -20,10 +20,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -48,6 +50,25 @@ func evidenceRunDir(t *testing.T) string {
 	return dir
 }
 
+// testSession is the session of a run that started all its containers.
+func testSession() Session {
+	t := topology.G0a()
+	callee, _ := CalleeArgs(t, m01)
+	caller, _ := CallerArgs(t, m01)
+	id := func(ref string) string { return "sha256:" + fakeID(ref) }
+	return Session{
+		Setup: Setup{Network: t.Network, Bridge: "podman4", Containers: []Container{
+			{"dravoip-g0a-relay-1", id(RTPengineImage), RelayArgs(t.Relays[0])},
+			{"dravoip-g0a-relay-2", id(RTPengineImage), RelayArgs(t.Relays[1])},
+			{"dravoip-g0a-kamailio", id(kamailiocfg.Image), KamailioArgs(false)},
+		}},
+		Call: CallRecord{UAs: []Container{
+			{"dravoip-g0a-ua-b", id(PjsuaImage), callee},
+			{"dravoip-g0a-ua-a", id(PjsuaImage), caller},
+		}},
+	}
+}
+
 func evidence(t *testing.T, dir string, s Session) runjson.Run {
 	t.Helper()
 	r, err := Evidence(EvidenceInput{Dir: dir, Topology: topology.G0a(), Call: m01, Session: s})
@@ -59,7 +80,7 @@ func evidence(t *testing.T, dir string, s Session) runjson.Run {
 
 func TestEvidenceFiles(t *testing.T) {
 	dir := evidenceRunDir(t)
-	r := evidence(t, dir, Session{})
+	r := evidence(t, dir, testSession())
 	want := map[string]string{
 		"ua-a-wav": "ua-a/out/rec.wav", "ua-a-log": "ua-a/out/pjsua.log", "ua-a-stdout": "ua-a/out/stdout.log",
 		"ua-a-wav-poll": "ua-a/out/wavpoll.txt", "ua-a-tone": "ua-a/in/tone.wav",
@@ -91,5 +112,59 @@ func TestEvidenceFiles(t *testing.T) {
 		if err != nil || serr != nil || string(f.SHA256) != strings.Fields(string(out))[0] || f.Bytes != info.Size() {
 			t.Errorf("file %s: sha256 %s, %d bytes; sha256sum says %q (%v), stat %v", f.ID, f.SHA256, f.Bytes, out, err, serr)
 		}
+	}
+}
+
+func TestEvidenceUAArgv(t *testing.T) {
+	topo := topology.G0a()
+	callee, _ := CalleeArgs(topo, m01)
+	caller, _ := CallerArgs(topo, m01)
+	dir := evidenceRunDir(t)
+	if err := os.Remove(filepath.Join(dir, "ua-b/out/pjsua.log")); err != nil {
+		t.Fatal(err)
+	}
+	r := evidence(t, dir, testSession())
+	want := []runjson.UA{
+		{Name: "ua-b", Host: "g0a-host", Image: runjson.ImageID("sha256:" + fakeID(PjsuaImage)), Argv: append([]string{"pjsua"}, callee...),
+			WAV: "ua-b-wav", Stdout: "ua-b-stdout", WAVPoll: "ua-b-wav-poll"},
+		{Name: "ua-a", Host: "g0a-host", Image: runjson.ImageID("sha256:" + fakeID(PjsuaImage)), Argv: append([]string{"pjsua"}, caller...),
+			WAV: "ua-a-wav", Log: "ua-a-log", Stdout: "ua-a-stdout", WAVPoll: "ua-a-wav-poll"},
+	}
+	if !slices.EqualFunc(r.UAs, want, func(a, b runjson.UA) bool {
+		return a.Name == b.Name && slices.Equal(a.Argv, b.Argv) && a.Image == b.Image &&
+			a.Host == b.Host && a.WAV == b.WAV && a.Log == b.Log && a.Stdout == b.Stdout && a.WAVPoll == b.WAVPoll
+	}) {
+		t.Errorf("uas\n%+v\nwant\n%+v", r.UAs, want)
+	}
+	relayID := runjson.ImageID("sha256:" + fakeID(RTPengineImage))
+	if len(r.Relays) != 2 || r.Relays[0].Name != "relay-1" || r.Relays[1].Name != "relay-2" || r.Relays[0].Host != "g0a-host" ||
+		r.Relays[0].Image != relayID || !slices.Equal(r.Relays[0].Argv, RelayArgs(topo.Relays[0])) {
+		t.Errorf("relays %+v", r.Relays)
+	}
+
+	// A UA without a recording is left out, as its record would not be valid.
+	if err := os.Remove(filepath.Join(dir, "ua-a/out/rec.wav")); err != nil {
+		t.Fatal(err)
+	}
+	if r := evidence(t, dir, testSession()); len(r.UAs) != 1 || r.UAs[0].Name != "ua-b" {
+		t.Errorf("uas %+v, want ua-b alone", r.UAs)
+	}
+}
+
+func TestRecFileMatchesPoller(t *testing.T) {
+	topo := topology.G0a()
+	callee, _ := CalleeArgs(topo, m01)
+	caller, _ := CallerArgs(topo, m01)
+	for _, args := range [][]string{caller, callee} {
+		if !slices.Contains(args, "--rec-file="+RecFile) {
+			t.Errorf("%q lacks --rec-file=%s", args, RecFile)
+		}
+	}
+	b, err := os.ReadFile("../../../images/pjsua/Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(strings.Split(string(b), "\n"), "ENV WAVPOLL_FILE="+RecFile) {
+		t.Errorf("images/pjsua/Containerfile does not set WAVPOLL_FILE to %s", RecFile)
 	}
 }
