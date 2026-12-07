@@ -26,10 +26,11 @@ import (
 	"syscall"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // ReadEndpoint reads endpoint.json in dir: a regular file with the mode
-// the node writes, one line, decoded strictly.
+// the node writes, one line, decoded strictly, of the authority dra.
 func ReadEndpoint(dir string) (files.Endpoint, error) {
 	f, err := os.OpenFile(filepath.Join(dir, files.EndpointName), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -51,5 +52,9 @@ func ReadEndpoint(dir string) (files.Endpoint, error) {
 	if !ok {
 		return files.Endpoint{}, errors.New(files.EndpointName + " does not end in a newline")
 	}
-	return files.DecodeEndpointJSON(line)
+	e, err := files.DecodeEndpointJSON(line)
+	if err == nil && e.Authority != string(endpoint.AuthorityDRA) {
+		err = fmt.Errorf("%s: authority %q, but this relay is granted by %q", files.EndpointName, e.Authority, endpoint.AuthorityDRA)
+	}
+	return e, err
 }

@@ -29,11 +29,11 @@ import (
 const claimUID = "4f9b2c1e-7a3d-4e5f-9b8c-1d2e3f4a5b6c"
 
 // nodeEndpoint is the node's endpoint.json for a block on ip.
-func nodeEndpoint(tb testing.TB, ip string) []byte {
+func nodeEndpoint(tb testing.TB, ip, authority string) []byte {
 	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: "lab", LocalIP: ip, AdvertisedIP: ip, MediaFirst: 20000, MediaLast: 20255,
 		GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: ip, Port: 25001},
 		RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001},
-		KamailioSetID: 1, Authority: "dra"})
+		KamailioSetID: 1, Authority: authority})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func writeEndpoint(t *testing.T, data string, mode os.FileMode) string {
 }
 
 func TestReadEndpoint(t *testing.T) {
-	good := string(nodeEndpoint(t, "10.77.0.11"))
+	good := string(nodeEndpoint(t, "10.77.0.11", "dra"))
 	e, err := ReadEndpoint(writeEndpoint(t, good, 0o644))
 	if err != nil || e.ClaimUID != claimUID || e.GateIngress.Port != 25001 {
 		t.Fatalf("%+v, %v", e, err)
@@ -81,6 +81,7 @@ func TestReadEndpoint(t *testing.T) {
 		"name":         {strings.Replace(good, "26001", "26002", 1), 0o644, "is not the block's name"},
 		"unknown key":  {strings.Replace(good, `{"advertisedIP"`, `{"extra":1,"advertisedIP"`, 1), 0o644, "extra"},
 		"two lines":    {good + good, 0o644, "endpoint.json"},
+		"authority":    {string(nodeEndpoint(t, "10.77.0.11", "baseline")), 0o644, `authority "baseline"`},
 		"another case": {strings.Replace(good, `"realm"`, `"Realm"`, 1), 0o644, "endpoint.json"},
 	} {
 		if _, err := ReadEndpoint(writeEndpoint(t, tc.data, tc.mode)); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -93,7 +94,7 @@ func TestReadEndpoint(t *testing.T) {
 }
 
 func FuzzReadEndpoint(f *testing.F) {
-	f.Add(nodeEndpoint(f, "10.77.0.11"))
+	f.Add(nodeEndpoint(f, "10.77.0.11", "dra"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		dir := writeEndpoint(t, string(data), 0o644)
 		e, err := ReadEndpoint(dir)
