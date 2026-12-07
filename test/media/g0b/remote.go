@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -83,4 +85,76 @@ func UASpec(t topology.Topology, ua topology.UA, runID string, args []string) co
 			{Host: path.Join(dir, "in"), Container: "/in", ReadOnly: true},
 		},
 		Args: append([]string{"pjsua-wrapper", "/out"}, args...)}
+}
+
+// PushRunDir puts the inputs of run runID, laid out under dir by
+// g0a.Prepare, where the run reads them: Kamailio's config on cp, in the
+// directory its static Pod mounts, and each UA's in files on its ua VM,
+// beside an out directory every user can write. Each file is copied on its
+// own and checked against the local manifest (lab.PushFiles). The run's
+// directories must not exist yet. It returns the files pushed to each VM,
+// keyed by VM name, relative to the run's directory there.
+func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, c g0a.Call) (map[string]lab.Manifest, error) {
+	if err := checkRunID(runID); err != nil {
+		return nil, err
+	}
+	var made []string
+	fail := func(err error) (map[string]lab.Manifest, error) {
+		return nil, fmt.Errorf("pushing run %s, made %q: %w", runID, made, err)
+	}
+	cp, err := l.HostOf("kamailio")
+	if err != nil {
+		return nil, err
+	}
+	// g0run's umask 077 makes the files 0600 and scp keeps the mode, while
+	// Kamailio and pjsua read them as other users.
+	readable := func(host netip.Addr, dir string) error {
+		_, _, err := onVM(ctx, e, s, host, nil, "chmod", "-R", "u=rwX,go=rX", "--", dir)
+		return err
+	}
+	pushed := map[string]lab.Manifest{}
+	if pushed[cp.Name], err = lab.PushFiles(ctx, e, s, cp.Mgmt, filepath.Join(dir, "kamailio"), path.Join(KamailioDir, runID)); err != nil {
+		return fail(err)
+	}
+	made = append(made, cp.Name+":"+path.Join(KamailioDir, runID))
+	if err := readable(cp.Mgmt, path.Join(KamailioDir, runID)); err != nil {
+		return fail(err)
+	}
+	run := path.Join(RunsDir, runID)
+	for _, ua := range []string{c.Caller, c.Callee} {
+		vm, err := l.HostOf(ua)
+		if err != nil {
+			return fail(err)
+		}
+		uaDir := path.Join(run, ua)
+		// The first UA on a VM makes the run's directory there.
+		mk := `mkdir -- "$2" && install -d -m 0777 -- "$3"`
+		if _, ok := pushed[vm.Name]; !ok {
+			mk = `mkdir -- "$1" && ` + mk
+		}
+		if _, _, err := onVM(ctx, e, s, vm.Mgmt, nil, "sh", "-c", mk, "sh", run, uaDir, uaDir+"/out"); err != nil {
+			return fail(err)
+		}
+		made = append(made, vm.Name+":"+uaDir)
+		m, err := lab.PushFiles(ctx, e, s, vm.Mgmt, filepath.Join(dir, ua, "in"), uaDir+"/in")
+		if err != nil {
+			return fail(err)
+		}
+		if err := readable(vm.Mgmt, uaDir+"/in"); err != nil {
+			return fail(err)
+		}
+		// pjsua reads its input as uid 10001; sudo's own failure is told apart.
+		uid := "#" + strconv.Itoa(runUser)
+		if _, _, err := onVM(ctx, e, s, vm.Mgmt, nil, "sudo", "-n", "-l", "-u", uid, "--", "head"); err != nil {
+			return fail(fmt.Errorf("sudo cannot run head as uid %d: %w", runUser, err))
+		}
+		if _, _, err := onVM(ctx, e, s, vm.Mgmt, nil, "sudo", "-n", "-u", uid, "--", "head", "-c", "1", "--", uaDir+"/in/tone.wav"); err != nil {
+			return fail(fmt.Errorf("uid %d cannot read the play file: %w", runUser, err))
+		}
+		for _, f := range m {
+			f.Rel = ua + "/in/" + f.Rel
+			pushed[vm.Name] = append(pushed[vm.Name], f)
+		}
+	}
+	return pushed, nil
 }

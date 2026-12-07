@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -157,5 +158,109 @@ func TestUASpecG0b(t *testing.T) {
 		!slices.Equal(s.Tmpfs, want.Tmpfs) || !slices.Equal(s.Mounts, want.Mounts) || !slices.Equal(s.Args, want.Args) ||
 		len(s.Labels) != 2 || s.Labels["io.dravoip.run"] != testRunID || s.Labels["io.dravoip.tool"] != "g0run" {
 		t.Errorf("UASpec =\n%+v\nwant\n%+v", s, want)
+	}
+}
+
+var m01 = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+
+// prepared is a run directory as g0a.Prepare lays it out.
+func prepared(t *testing.T) string {
+	dir := filepath.Join(t.TempDir(), "run")
+	if err := g0a.Prepare(dir, testRunID, topology.G0b(), m01, 7, "podman"); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestPushRunDir(t *testing.T) {
+	dir := prepared(t)
+	f := newFSVMs(t)
+	got, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ host, local, remote string }{
+		{"10.78.0.10", "kamailio/g0.cfg", KamailioDir + "/" + testRunID + "/g0.cfg"},
+		{"10.78.0.10", "kamailio/g0-sets.cfg", KamailioDir + "/" + testRunID + "/g0-sets.cfg"},
+		{"10.78.0.21", "ua-a/in/tone.wav", RunsDir + "/" + testRunID + "/ua-a/in/tone.wav"},
+		{"10.78.0.22", "ua-b/in/tone.wav", RunsDir + "/" + testRunID + "/ua-b/in/tone.wav"},
+	} {
+		want, err1 := os.ReadFile(filepath.Join(dir, tc.local))
+		b, err2 := os.ReadFile(f.local(tc.host, tc.remote))
+		if err1 != nil || err2 != nil || !bytes.Equal(b, want) {
+			t.Errorf("%s:%s does not hold %s: %v, %v", tc.host, tc.remote, tc.local, err1, err2)
+		}
+	}
+	for host, ua := range map[string]string{"10.78.0.21": "ua-a", "10.78.0.22": "ua-b"} {
+		fi, err := os.Stat(f.local(host, RunsDir+"/"+testRunID+"/"+ua+"/out"))
+		if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o777 {
+			t.Errorf("%s out directory: %v, %v; want mode 0777", ua, fi, err)
+		}
+		read := host + ": sudo -n -u #10001 -- head -c 1 -- " + RunsDir + "/" + testRunID + "/" + ua + "/in/tone.wav"
+		if !slices.Contains(f.log, read) {
+			t.Errorf("no read of %s's input as uid 10001 in %q", ua, f.log)
+		}
+	}
+	if len(got) != 3 || len(got["cp"]) != 2 || len(got["ua-1"]) != 1 || got["ua-1"][0].Rel != "ua-a/in/tone.wav" ||
+		len(got["ua-2"]) != 1 || got["ua-2"][0].Rel != "ua-b/in/tone.wav" {
+		t.Errorf("manifests %+v", got)
+	}
+	for _, l := range f.log {
+		if strings.HasPrefix(l, "scp ") && slices.Contains(strings.Fields(l), "-r") {
+			t.Errorf("a directory copy: %s", l)
+		}
+	}
+	// The run's directories must not exist yet.
+	if _, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01); err == nil {
+		t.Error("a second push of the same run passed")
+	}
+}
+
+func TestPushRunDirLeftover(t *testing.T) {
+	f := newFSVMs(t)
+	if err := os.Mkdir(f.local("10.78.0.22", RunsDir+"/"+testRunID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), prepared(t), testRunID, m01); err == nil {
+		t.Error("PushRunDir used a run directory that ua-2 already had")
+	}
+}
+
+// TestPushRunDirUmask077 prepares the run under the umask 077 g0run sets,
+// so the play file is 0600 here; pjsua reads it as another uid there.
+func TestPushRunDirUmask077(t *testing.T) {
+	old := syscall.Umask(0o077)
+	dir := prepared(t)
+	syscall.Umask(old)
+	f := newFSVMs(t)
+	if _, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{RunsDir + "/" + testRunID + "/ua-a/in/tone.wav", KamailioDir + "/" + testRunID + "/g0.cfg"} {
+		if !f.othersRead("10.78.0.21", p) && !f.othersRead("10.78.0.10", p) {
+			t.Errorf("%s is not readable by others on its VM", p)
+		}
+	}
+	probe := "10.78.0.21: sudo -n -l -u #10001 -- head"
+	if i, j := slices.Index(f.log, probe), slices.IndexFunc(f.log, func(l string) bool {
+		return strings.HasPrefix(l, "10.78.0.21: sudo -n -u #10001 -- head")
+	}); i < 0 || j < i {
+		t.Errorf("no sudo probe before the read as uid 10001 in %q", f.log)
+	}
+}
+
+func TestPushRunDirBadRunID(t *testing.T) {
+	f := newFSVMs(t)
+	if _, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), prepared(t), "../../../tmp/x", m01); err == nil || len(f.log) != 0 {
+		t.Errorf("PushRunDir with a run ID that leaves the runs directory = %v after %q", err, f.log)
+	}
+}
+
+func TestPushRunDirPartial(t *testing.T) {
+	f := newFSVMs(t)
+	f.failCopy = 2
+	_, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), prepared(t), testRunID, m01)
+	if err == nil || !strings.Contains(err.Error(), "scp failed") || !strings.Contains(err.Error(), KamailioDir+"/"+testRunID+".partial-") {
+		t.Errorf("PushRunDir = %v, want the scp failure and the paths it made", err)
 	}
 }

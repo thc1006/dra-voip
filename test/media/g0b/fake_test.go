@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -169,4 +170,102 @@ func TestUnquote(t *testing.T) {
 	if got := unquote(t, q); !slices.Equal(got, argv) {
 		t.Errorf("unquote(%q) = %q, want %q", q, got, argv)
 	}
+}
+
+// fsVMs runs the ssh and scp commands of lab VMs on local directories: a
+// VM's / is root/<address>, with /var/lib/dravoip/runs and kamailio made
+// as install.sh makes them. sudo runs the command as the test's user, and
+// sudo -u #N reads a file only when others may read it. scp keeps the
+// source's mode less the VM's umask 022, as the real one does. The scp
+// numbered failCopy, from 1, fails.
+type fsVMs struct {
+	t        *testing.T
+	root     string
+	failCopy int
+	copies   int
+	log      []string
+}
+
+func newFSVMs(t *testing.T) *fsVMs {
+	f := &fsVMs{t: t, root: t.TempDir()}
+	for _, vm := range lab.G0b().VMs {
+		for _, d := range []string{RunsDir, KamailioDir} {
+			if err := os.MkdirAll(f.local(vm.Mgmt.String(), d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return f
+}
+
+// local is the local path of path p on the VM at host.
+func (f *fsVMs) local(host, p string) string { return filepath.Join(f.root, host, p) }
+
+func (f *fsVMs) exec(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+	switch argv[0] {
+	case "ssh":
+		_, host, _ := strings.Cut(argv[len(argv)-3], "@")
+		remote := unquote(f.t, argv[len(argv)-1])
+		f.log = append(f.log, host+": "+strings.Join(remote, " "))
+		if remote[0] == "sudo" {
+			end := slices.Index(remote, "--")
+			if end < 0 {
+				f.t.Fatalf("sudo without -- would run on this machine: %q", remote)
+			}
+			other := slices.Contains(remote[:end], "-u") && !slices.Contains(remote[:end], "-l")
+			remote = remote[end+1:]
+			if other && !f.othersRead(host, remote[len(remote)-1]) {
+				return nil, []byte("Permission denied"), &lab.ExitError{Code: 1, Stderr: "Permission denied"}
+			}
+		}
+		for i, a := range remote {
+			if strings.HasPrefix(a, "/var/lib/dravoip/") {
+				remote[i] = f.local(host, a)
+			}
+		}
+		q, err := lab.ShellQuote(remote)
+		if err != nil {
+			return nil, nil, err
+		}
+		return lab.LocalExec()(ctx, []string{"sh", "-c", q}, stdin)
+	case "scp":
+		f.log = append(f.log, strings.Join(argv, " "))
+		if f.copies++; f.copies == f.failCopy {
+			return nil, nil, &lab.ExitError{Code: 1, Stderr: "scp failed"}
+		}
+		ends := slices.Clone(argv[len(argv)-2:])
+		for i, p := range ends {
+			if _, hp, ok := strings.Cut(p, "@"); ok {
+				host, rp, _ := strings.Cut(hp, ":")
+				ends[i] = f.local(host, rp)
+			}
+		}
+		b, err := os.ReadFile(ends[0])
+		fi, err2 := os.Stat(ends[0])
+		if err = errors.Join(err, err2); err != nil {
+			return nil, nil, err
+		}
+		if err := os.WriteFile(ends[1], b, 0o600); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, os.Chmod(ends[1], fi.Mode().Perm()&^0o022)
+	}
+	f.t.Fatalf("fsVMs cannot run %q", argv)
+	return nil, nil, nil
+}
+
+// othersRead reports whether a user other than the owner may read the file
+// at path p on host: the file readable by others, each directory above it
+// in the VM searchable by them.
+func (f *fsVMs) othersRead(host, p string) bool {
+	fi, err := os.Stat(f.local(host, p))
+	if err != nil || fi.Mode().Perm()&0o004 == 0 {
+		return false
+	}
+	for d := path.Dir(p); d != "/"; d = path.Dir(d) {
+		if di, err := os.Stat(f.local(host, d)); err != nil || di.Mode().Perm()&0o001 == 0 {
+			return false
+		}
+	}
+	return true
 }
