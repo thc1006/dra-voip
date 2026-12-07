@@ -29,7 +29,8 @@
 # the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
 # the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
 # the EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
-# the relay and its end, and summary.txt says what each shows.
+# the relay and its end, and the log and event lines of dra-voip-node on
+# each node; summary.txt says what each file shows.
 
 set -o errexit -o nounset -o pipefail
 
@@ -100,6 +101,23 @@ snapshot() {
     "\($f): \($state): EndpointOwnership [\(named("EndpointOwnership") | join(" "))], " +
     "RelayEpoch [\(named("RelayEpoch") | join(" "))], \($d | length) devices, " +
     "\([$d[] | select((.taints // []) | length > 0)] | length) tainted"' >>"$out/summary/summary.txt"
+}
+
+# node_logs writes the log of each dra-voip-node Pod, and the event lines
+# in it, to OUT_DIR/summary, named by the Pod's node.
+node_logs() {
+  local pods pod node f
+  pods=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}')
+  while read -r pod node; do
+    f=node-$node
+    "${kubectl[@]}" logs -n dra-voip-system "$pod" --all-containers >"$out/summary/$f.log"
+    sed -n 's/^dravoip-event //p' "$out/summary/$f.log" >"$out/summary/$f-events.jsonl"
+    echo "$f.log: dra-voip-node's log on $node, $(wc -l <"$out/summary/$f.log") lines" >>"$out/summary/summary.txt"
+    jq -rs --arg f "$f-events.jsonl" '"\($f): its \(length) events: " +
+      (group_by(.kind) | map("\(.[0].kind) \(length)") | join(", "))' \
+      "$out/summary/$f-events.jsonl" >>"$out/summary/summary.txt"
+  done <<<"$pods"
 }
 
 available() {
@@ -204,4 +222,7 @@ kill "$watcher" 2>/dev/null || true
 watcher=
 wait_for 180 "Available block on $worker" available
 snapshot 3-relay-end "relay-1 gone and its block Available"
+
+step "the summary"
+node_logs
 step "done"

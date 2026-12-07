@@ -85,7 +85,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       echo "Pending {\"waiting\": {\"reason\": \"ContainerCreating\"}}"
     fi
     ;;
-  "logs -n") echo "relay log" ;;
+  "logs -n")
+    if [[ $5 != dra-voip-system ]]; then echo "relay log"; exit; fi
+    printf "%s\n" started "dravoip-event {\"seq\": 1, \"kind\": \"prepare\"}" \
+      "dravoip-event {\"seq\": 2, \"kind\": \"unprepare\"}" "dravoip-event {\"seq\": 3, \"kind\": \"prepare\"}" ;;
+  "get pods") printf "%s\n" "node-a dravoip-g1-demo-worker" "node-b dravoip-g1-demo-worker2" ;;
   "get endpointownerships,relayepochs,resourceslices")
     if [[ $* != *json* ]]; then echo "kind: List"; exit; fi
     echo "{\"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"}},
@@ -120,7 +124,7 @@ repo
 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
 check "demo succeeds" test "$rc" -eq 0
 check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' 'the cluster' 'the images' \
-  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the call' "the relay's end" 'done')"
+  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the call' "the relay's end" 'the summary' 'done')"
 check "demo builds a missing node image" logged build-node-image.sh "$tmp/none"
 check "demo creates and deletes its own cluster" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 check "demo loads the three images and RTPengine" logged cluster.sh \
@@ -143,10 +147,20 @@ check "demo keeps the relay's log" test -e "$tmp/out/relay.log"
 for f in 1-chart 2-relay 3-relay-end; do
   check "demo keeps a snapshot $f" grep -qx "kind: List" "$tmp/out/summary/$f.yaml"
 done
-check "demo says what each snapshot shows" test "$(cat "$tmp/out/summary/summary.txt")" == \
+check "demo says what each snapshot shows" test "$(head -n 3 "$tmp/out/summary/summary.txt")" == \
   "$(printf '%s: %s: EndpointOwnership [demo.10.89.1.3], RelayEpoch [e1], 2 devices, 1 tainted\n' \
     1-chart.yaml "the chart installed" 2-relay.yaml "relay-1 Ready with a RelayEpoch" \
     3-relay-end.yaml "relay-1 gone and its block Available")"
+for pod in a:worker b:worker2; do
+  node=${pod#*:}
+  check "demo keeps dra-voip-node's log on $node" logged kubectl "logs -n dra-voip-system node-${pod%:*} --all-containers"
+  check "demo keeps dra-voip-node's events on $node" test "$(jq -s -c 'map(.seq)' "$tmp/out/summary/node-dravoip-g1-demo-$node-events.jsonl")" == "[1,2,3]"
+done
+check "demo says what each node's log shows" test "$(tail -n 4 "$tmp/out/summary/summary.txt")" == "$(printf '%s\n' \
+  "node-dravoip-g1-demo-worker.log: dra-voip-node's log on dravoip-g1-demo-worker, 4 lines" \
+  "node-dravoip-g1-demo-worker-events.jsonl: its 3 events: prepare 2, unprepare 1" \
+  "node-dravoip-g1-demo-worker2.log: dra-voip-node's log on dravoip-g1-demo-worker2, 4 lines" \
+  "node-dravoip-g1-demo-worker2-events.jsonl: its 3 events: prepare 2, unprepare 1")"
 check "demo reads the slice again for the Available block" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 
 repo
