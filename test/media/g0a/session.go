@@ -47,11 +47,14 @@ type Setup struct {
 	CfgReads []runjson.CfgRead
 }
 
-// CallRecord is what a call added: its UAs and when it ended.
+// CallRecord is what a call added: its UAs, when it connected and ended,
+// and its injections.
 type CallRecord struct {
 	UAs []Container
-	// End is the capture time of the 200 for the caller's BYE; zero if none.
-	End time.Time
+	// Connect is the capture time of the callee's ACK, if the run waited
+	// for it; End, that of the 200 for the caller's BYE. Zero if none.
+	Connect, End time.Time
+	Injections   []runjson.Injection
 }
 
 // Image is an image a run used: its ID with the sha256: prefix, and for
@@ -81,7 +84,7 @@ type CaptureRecord struct {
 func utc(t time.Time) time.Time { return t.UTC().Round(0) }
 
 func (s Session) utc() Session {
-	s.Start, s.End, s.Call.End = utc(s.Start), utc(s.End), utc(s.Call.End)
+	s.Start, s.End, s.Call.Connect, s.Call.End = utc(s.Start), utc(s.End), utc(s.Call.Connect), utc(s.Call.End)
 	c := &s.Setup.Capture
 	c.Start, c.SignalAt, c.End = utc(c.Start), utc(c.SignalAt), utc(c.End)
 	return s

@@ -126,7 +126,7 @@ func TestDockerHints(t *testing.T) {
 		on("image inspect --format {{.Id}} "+kamailiocfg.Image, fixed("", &containers.ExitError{Code: 1, Stderr: "No such image: x"}))
 	rt := f.runtime()
 	rt.Name = "docker"
-	wantErr(t, CheckClean(t.Context(), rt, topology.G0a(), m01),
+	wantErr(t, CheckClean(t.Context(), rt, topology.G0a(), m01, runContainers),
 		"\n  docker rm -f dravoip-g0a-relay-1", "\n  docker network rm dravoip-g0a", "run docker pull "+kamailiocfg.Image)
 
 	// The teardown's fixes for another run's container and network.

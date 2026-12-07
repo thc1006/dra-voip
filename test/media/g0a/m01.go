@@ -37,7 +37,10 @@ type deps struct {
 	rt            *containers.Runtime
 	td            Tcpdump
 	waitCallEnd   func(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
+	waitConnect   func(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	maxContainers int
+	// extra is how many containers the run adds to a call's.
+	extra int
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -51,7 +54,12 @@ type deps struct {
 // again, whatever failed. It does not judge the call. The session holds
 // what started, also when the run failed.
 func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) (Session, error) {
-	return runSession(ctx, deps{rt, td, WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep, ImageRecords}, dir, runID, c)
+	return runSession(ctx, defaultDeps(rt, td), dir, runID, c)
+}
+
+func defaultDeps(rt *containers.Runtime, td Tcpdump) deps {
+	return deps{rt: rt, td: td, waitCallEnd: WaitCallEnd, waitConnect: WaitConnect, maxContainers: maxContainers,
+		logWait: 30 * time.Second, uaWait: 20 * time.Second, now: time.Now, sleep: time.Sleep, records: ImageRecords}
 }
 
 // teardownTimeout bounds the podman calls of a run's teardown.
@@ -78,7 +86,7 @@ func runSession(ctx context.Context, d deps, dir, runID string, c Call) (Session
 	}
 	callerArgs, _ := CallerArgs(topology.G0a(), c) // same checks as above
 	return runWith(ctx, d, dir, runID, c, func(ctx context.Context, r *runner) error {
-		return r.call(ctx, c, callerArgs, calleeArgs)
+		return r.call(ctx, c, callerArgs, calleeArgs, nil)
 	})
 }
 
@@ -89,7 +97,7 @@ func runWith(ctx context.Context, d deps, dir, runID string, c Call, calls func(
 	if dir, err = filepath.Abs(dir); err != nil {
 		return s, err
 	}
-	if err := CheckClean(ctx, d.rt, t, c); err != nil {
+	if err := CheckClean(ctx, d.rt, t, c, runContainers+d.extra); err != nil {
 		return s, err
 	}
 	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {
@@ -195,8 +203,9 @@ func (r *runner) setUp(ctx context.Context) error {
 	return nil
 }
 
-// call runs call c on the topology setUp started.
-func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
+// call runs call c on the topology setUp started, and during, if any,
+// once both UAs are up.
+func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []string, during func(context.Context) error) error {
 	t := r.t
 	for _, ua := range []struct {
 		name string
@@ -209,6 +218,11 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 			return err
 		}
 		if err := r.step(s.Name+" ready", waitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
+			return err
+		}
+	}
+	if during != nil {
+		if err := during(ctx); err != nil {
 			return err
 		}
 	}

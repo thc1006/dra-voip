@@ -57,7 +57,7 @@ func TestLateInvite2xxAfterDelete(t *testing.T) {
 	}
 	topo := topology.G0a()
 	dir := filepath.Join(t.TempDir(), "run")
-	d := deps{rt, DefaultTcpdump(), WaitCallEnd, maxContainers, 30 * time.Second, 20 * time.Second, time.Now, time.Sleep, ImageRecords}
+	d := defaultDeps(rt, DefaultTcpdump())
 	c := Call{"ua-a", "ua-b", 20 * time.Second}
 	ua := func(r *runner, name string, args ...string) containers.Spec {
 		u, _ := topo.UA(name)
