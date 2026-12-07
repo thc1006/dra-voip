@@ -30,7 +30,7 @@ const (
 	msgBind      = "gateIngress.bindIP must equal spec.localIP"
 	msgAckMax    = "spec.conflictAck cannot exceed the number of conflicts in status"
 	msgWriter    = "status.writerIncarnation must be the incarnation of an owner"
-	msgLocalIP   = "localIP must be a canonical IPv4 address"
+	msgLocalIP   = "localIP must be a canonical IPv4 address other than 0.0.0.0"
 	msgFixed     = "realm, localIP and ipFamily cannot change"
 	msgBlocks    = "blocks can only be appended, and a block can only become retired"
 	msgOwners    = "owners can only be appended"

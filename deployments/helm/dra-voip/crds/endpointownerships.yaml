@@ -38,8 +38,14 @@ spec:
             type: object
             required: [realm, localIP, ipFamily, blocks, owners]
             x-kubernetes-validations:
-            - rule: isIP(self.localIP) && ip(self.localIP).family() == 4 && ip.isCanonical(self.localIP)
-              message: localIP must be a canonical IPv4 address
+            - rule: >-
+                isIP(self.localIP) && ip(self.localIP).family() == 4 && ip.isCanonical(self.localIP) &&
+                !ip(self.localIP).isUnspecified()
+              message: localIP must be a canonical IPv4 address other than 0.0.0.0
+            - rule: >-
+                self.blocks.all(b, isIP(b.advertisedIP) && ip(b.advertisedIP).family() == 4 &&
+                ip.isCanonical(b.advertisedIP) && !ip(b.advertisedIP).isUnspecified())
+              message: advertisedIP must be a canonical IPv4 address other than 0.0.0.0
             - rule: self.realm == oldSelf.realm && self.localIP == oldSelf.localIP && self.ipFamily == oldSelf.ipFamily
               message: realm, localIP and ipFamily cannot change
             - rule: >-
@@ -67,7 +73,7 @@ spec:
                 a transfer adds 1 to the incarnation and has a fencingRef; a reenroll at the
                 same incarnation keeps the machine and node
             properties:
-              realm: {type: string, maxLength: 63}
+              realm: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
               localIP: {type: string, maxLength: 15}
               ipFamily: {type: string, enum: [IPv4]}
               blocks:
@@ -93,15 +99,15 @@ spec:
                       properties:
                         transport: {type: string, enum: [UDP]}
                         bindIP: {type: string, maxLength: 15}
-                        port: {type: integer}
+                        port: {type: integer, minimum: 1, maximum: 65535}
                     relayBackend:
                       type: object
                       required: [transport, bindIP, port]
                       properties:
                         transport: {type: string, enum: [TCP]}
                         bindIP: {type: string, enum: [127.0.0.1]}
-                        port: {type: integer}
-                    kamailioSetID: {type: integer, minimum: 1}
+                        port: {type: integer, minimum: 1, maximum: 65535}
+                    kamailioSetID: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
                     authority: {type: string, enum: [dra, baseline]}
                     retired: {type: boolean, default: false}
               owners:
