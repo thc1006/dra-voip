@@ -75,6 +75,7 @@ verify-hack:
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
 	hack/endpoint-vectors_test.sh
+	hack/fetch-control-plane_test.sh
 
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:
