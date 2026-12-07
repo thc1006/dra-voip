@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/demo/demo.sh OUT_DIR
+#
+# The G1 demo on kind: creates the cluster dravoip-g1-demo, builds and loads
+# the images, applies the demo's EndpointOwnership, claim template and relay
+# Pod, installs the static nft rules and the chart, and waits for the relay
+# to be Ready and to hold a RelayEpoch. A step that needs a piece not yet
+# written stops the demo and names the piece. Every step goes to
+# OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
+# The node image is the one KIND_NODE_IMAGE_RECORD describes, or the one
+# built into _output/kind-node.
+
+set -o errexit -o nounset -o pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+name=dravoip-g1-demo
+worker=$name-worker
+ns=voip-demo
+rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.30
+
+if (($# != 1)); then
+  echo "usage: $0 OUT_DIR" >&2
+  exit 2
+fi
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+kubectl=(kubectl --kubeconfig "$out/cluster/kubeconfig")
+export KIND_NODE_IMAGE_RECORD=${KIND_NODE_IMAGE_RECORD:-$root/_output/kind-node/node-image.json}
+
+step() {
+  current=$1
+  echo "demo: $1" | tee -a "$out/steps.txt"
+}
+
+fail() {
+  echo "demo: $*" | tee -a "$out/steps.txt" >&2
+  exit 1
+}
+
+# need FILE PIECE stops the demo unless FILE, which PIECE adds, exists.
+need() {
+  [[ -e $root/$1 ]] || fail "$1 is missing; it comes with $2"
+}
+
+# wait_for SECONDS WHAT COMMAND... runs COMMAND every 2 s until it succeeds.
+wait_for() {
+  local end=$((SECONDS + $1))
+  until "${@:3}" >/dev/null 2>&1; do
+    ((SECONDS < end)) || fail "no $2 within $1 s"
+    sleep 2
+  done
+}
+
+slice() {
+  "${kubectl[@]}" get resourceslices -o json |
+    jq -e --arg n "$worker" '.items[] | select(.spec.driver == "dra.voip" and .spec.nodeName == $n)'
+}
+
+epoch() {
+  "${kubectl[@]}" get relayepochs -o json | jq -e '.items | length > 0'
+}
+
+finish() {
+  local rc=$?
+  if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
+  if [[ -n ${created:-} && ${DEMO_KEEP:-} != 1 ]]; then
+    "$root/hack/kind/cluster.sh" delete "$name" "$out/cluster" || rc=1
+  fi
+  exit "$rc"
+}
+
+current=start
+: >"$out/steps.txt"
+trap finish EXIT
+
+step "the node image"
+if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then
+  "$root/hack/kind/build-node-image.sh" "$(dirname "$KIND_NODE_IMAGE_RECORD")"
+fi
+
+step "the cluster"
+created=1
+"$root/hack/kind/cluster.sh" create "$name" "$out/cluster"
+
+step "the images"
+images=()
+for img in dra-voip-node voip-controller voip-relay; do
+  need "images/$img/Containerfile" "I1 and I2"
+  [[ -f $root/_output/images/$img.json ]] || "$root/hack/build-images.sh" "$img"
+  images+=("$(jq -r .image "$root/_output/images/$img.json")")
+done
+podman image exists "$rtpengine" || "$root/hack/build-images.sh" rtpengine
+"$root/hack/kind/cluster.sh" load "$name" "${images[@]}" "$rtpengine" >"$out/digests.txt"
+mapfile -t digests <"$out/digests.txt"
+
+step "the demo's manifests"
+need hack/demo/manifests/main.go "N6"
+ip=$(podman inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$worker")
+uuid=$("${kubectl[@]}" get node "$worker" -o jsonpath='{.status.nodeInfo.systemUUID}')
+(cd "$root" && go run ./hack/demo/manifests -node "$worker" -ip "$ip" -machine-uuid "$uuid" \
+  -relay-image "${digests[2]}" -rtpengine-image "${digests[3]}") >"$out/manifests.yaml"
+
+step "the nft rules"
+need hack/kind/nft.sh "G11"
+"$root/hack/kind/nft.sh" "$worker" "$out/manifests.yaml"
+
+step "the chart"
+helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
+"${kubectl[@]}" create namespace "$ns"
+"$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
+  --namespace dra-voip-system --create-namespace --wait --timeout 5m \
+  --set witness.source=none --set "managedNamespaces={$ns}" \
+  --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}"
+
+step "the relay"
+"${kubectl[@]}" apply -f "$out/manifests.yaml"
+wait_for 120 "ResourceSlice of $worker" slice
+if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s; then
+  # The Pod says why first; the claim would only say it is gone.
+  "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.phase} {.status.containerStatuses[*].state}{"\n"}' >&2 || true
+  "${kubectl[@]}" logs -n "$ns" relay-1 --all-containers >&2 || true
+  fail "relay-1 is not Ready"
+fi
+wait_for 60 RelayEpoch epoch
+step "done"

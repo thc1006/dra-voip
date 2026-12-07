@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/demo/demo_test.sh
+#
+# Runs hack/demo/demo.sh in a copy of the repository whose hack scripts are
+# fakes, with fake podman, kubectl, go and sleep on PATH, so no cluster or
+# container is made. Each fake logs its arguments to $FAKE_LOG/<name>.
+# FAKE_FAIL=ready keeps the relay from being Ready. Set VERBOSE=1 to print
+# passing checks too.
+
+# The fakes' bodies are expanded when the fakes run.
+# shellcheck disable=SC2016
+set -o errexit -o nounset -o pipefail
+
+hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fails=0 passes=0 rc=0 err=
+export FAKE_LOG=$tmp/log FAKE_FAIL=''
+
+# fake PATH NAME BODY writes a fake that logs its arguments, then runs BODY.
+fake() {
+  printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\n%s\n' "${2##*/}" "$3" >"$1/$2"
+  chmod +x "$1/$2"
+}
+
+# repo: a repository with every piece of the demo, as fakes.
+repo() {
+  rm -rf "$tmp/root" "$tmp/out"
+  r=$tmp/root
+  mkdir -p "$r"/hack/{demo/manifests,kind} "$r"/images/{dra-voip-node,voip-controller,voip-relay} "$r/bin" "$tmp/out"
+  cp "$hack/demo.sh" "$r/hack/demo/"
+  touch "$r/hack/demo/manifests/main.go" "$r"/images/{dra-voip-node,voip-controller,voip-relay}/Containerfile
+  fake "$r" hack/kind/cluster.sh 'case $1 in
+  create) mkdir -p "$3" && : >"$3/kubeconfig" ;;
+  load) for i in "${@:3}"; do echo "$i@sha256:d"; done ;;
+esac'
+  fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
+  fake "$r" hack/build-images.sh 'mkdir -p "${0%/hack/*}/_output/images"
+echo "{\"image\": \"localhost/dra-voip/$1:t\"}" >"${0%/hack/*}/_output/images/$1.json"'
+  fake "$r" hack/kind/nft.sh ''
+  fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin"'
+  mkdir -p "$r/bin/v4.3.3"
+  fake "$r/bin/v4.3.3" helm ''
+}
+
+mkdir -p "$tmp/bin"
+fake "$tmp/bin" podman '[[ $1 != inspect ]] || echo 10.89.1.3'
+fake "$tmp/bin" go 'echo "manifests of $*"'
+fake "$tmp/bin" sleep ''
+fake "$tmp/bin" kubectl 'case "$3 $4" in
+  "get node") echo uuid-1 ;;
+  "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}}]}" ;;
+  "get relayepochs") echo "{\"items\": [{}]}" ;;
+  "wait -n") [[ $FAKE_FAIL != ready ]] ;;
+  "get -n") echo "Pending {\"waiting\": {\"reason\": \"ContainerCreating\"}}" ;;
+  "logs -n") echo "relay log" ;;
+esac'
+
+run() { # ARGS...
+  rm -rf "$tmp/log"
+  mkdir "$tmp/log"
+  rc=0
+  PATH=$tmp/bin:$PATH "$r/hack/demo/demo.sh" "$@" >/dev/null 2>"$tmp/err" || rc=$?
+  err=$(<"$tmp/err")
+}
+check() { # NAME COMMAND...
+  local name=$1
+  shift
+  if "$@"; then
+    passes=$((passes + 1))
+    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
+  else
+    fails=$((fails + 1))
+    echo "FAIL $name (rc=$rc)"
+    printf '%s\n' "$err" | sed 's/^/    /'
+  fi
+}
+has() { grep -qF -- "$1" <<<"$err"; }
+logged() { grep -qF -- "$2" "$tmp/log/$1" 2>/dev/null; }
+steps() { [[ $(cat "$tmp/out/steps.txt") == "$1" ]]; }
+
+repo
+KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
+check "demo succeeds" test "$rc" -eq 0
+check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' 'the cluster' 'the images' \
+  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'done')"
+check "demo builds a missing node image" logged build-node-image.sh "$tmp/none"
+check "demo creates and deletes its own cluster" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
+check "demo loads the three images and RTPengine" logged cluster.sh \
+  "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.30"
+check "demo makes the manifests for the worker" logged go \
+  "run ./hack/demo/manifests -node dravoip-g1-demo-worker -ip 10.89.1.3 -machine-uuid uuid-1 -relay-image localhost/dra-voip/voip-relay:t@sha256:d -rtpengine-image localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d"
+check "demo installs the nft rules from the manifests" logged nft.sh "dravoip-g1-demo-worker $tmp/out/manifests.yaml"
+check "demo installs the chart in its namespace" logged helm "install dra-voip $r/deployments/helm/dra-voip --kubeconfig $tmp/out/cluster/kubeconfig --namespace dra-voip-system"
+check "demo installs the chart by digest" logged helm \
+  "--set images.node=localhost/dra-voip/dra-voip-node:t@sha256:d --set images.controller=localhost/dra-voip/voip-controller:t@sha256:d"
+check "demo applies the manifests" logged kubectl "apply -f $tmp/out/manifests.yaml"
+check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
+
+repo
+touch "$tmp/record.json"
+DEMO_KEEP=1 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "demo uses the node image recorded" test ! -e "$tmp/log/build-node-image.sh"
+check "DEMO_KEEP keeps the cluster" test "$(grep -c delete "$tmp/log/cluster.sh")" -eq 0
+
+for missing in "images/voip-relay/Containerfile:I1 and I2:the images" \
+  "hack/demo/manifests/main.go:N6:the demo's manifests" "hack/kind/nft.sh:G11:the nft rules"; do
+  IFS=: read -r file piece at <<<"$missing"
+  repo
+  rm "$r/$file"
+  KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+  check "without $file demo fails" test "$rc" -eq 1
+  check "without $file demo names $piece" has "$file is missing; it comes with $piece"
+  check "without $file demo says where it stopped" grep -qxF "demo: stopped at: $at" "$tmp/out/steps.txt"
+  check "without $file demo deletes the cluster" logged cluster.sh "delete dravoip-g1-demo"
+  check "without $file demo installs nothing" test ! -e "$tmp/log/helm"
+done
+
+repo
+FAKE_FAIL=ready KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay not Ready fails demo" has "relay-1 is not Ready"
+check "a relay not Ready shows its Pod first" has 'Pending {"waiting": {"reason": "ContainerCreating"}}'
+check "a relay not Ready shows its log" has "relay log"
+
+run
+check "demo without OUT_DIR is a usage error" test "$rc" -eq 2
+
+if ((fails)); then
+  echo "demo_test: $fails of $((fails + passes)) checks failed" >&2
+  exit 1
+fi
+echo "demo_test: $passes checks passed"
