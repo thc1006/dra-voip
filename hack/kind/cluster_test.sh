@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/kind/cluster_test.sh
+#
+# Runs hack/kind/cluster.sh with fake kind, podman, sleep and docker on PATH,
+# so no cluster or container is made. The fake podman keeps a cluster's nodes,
+# network and volumes in files, and the fake kind deletes them after failing
+# FAKE_DELETE_FAILS times. In a node, the fake podman prints what the record
+# reads, with FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to
+# print passing checks too.
+
+set -o errexit -o nounset -o pipefail
+
+hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fails=0 passes=0 rc=0 err=
+name=dravoip-g1-t
+export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
+
+mkdir "$tmp/bin"
+cat >"$tmp/bin/kind" <<'EOF'
+#!/usr/bin/env bash
+echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-}" >>"$FAKE_LOG/kind"
+case $1 in
+  version) echo 'kind v0.33.0 go1.26.7 linux/amd64' ;;
+  get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
+  create)
+    : >"$FAKE_STATE/network"
+    # The control plane's extraMounts path is relative to the working dir.
+    [[ -f hack/kind/pod-security.yaml && $FAKE_FAIL != create ]] ||
+      { echo 'create failed' >&2 && exit 1; }
+    ;;
+  load) echo "$(<"$3")" >>"$FAKE_LOG/loaded" ;;
+  delete)
+    echo >>"$FAKE_LOG/deletes"
+    if (($(wc -l <"$FAKE_LOG/deletes") <= FAKE_DELETE_FAILS)); then
+      echo 'given PID did not die within timeout' >&2
+      exit 1
+    fi
+    rm -f "$FAKE_STATE/containers"
+    [[ $FAKE_FAIL == volumes ]] || rm -f "$FAKE_STATE/volumes"
+    ;;
+esac
+EOF
+cat >"$tmp/bin/podman" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG/podman"
+case "$1 $2" in
+  'ps -a') cat "$FAKE_STATE/containers" 2>/dev/null || true ;;
+  'network exists') [[ -e $FAKE_STATE/network ]] ;;
+  'network rm') [[ -e $FAKE_STATE/containers ]] || rm "$FAKE_STATE/network" ;;
+  'volume ls') cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]' ;;
+  # Like podman, refuses a volume that a container uses.
+  'volume rm')
+    [[ ! -e $FAKE_STATE/containers ]] &&
+      jq --arg v "$3" 'map(select(.Name != $v))' "$FAKE_STATE/volumes" >"$FAKE_STATE/v" &&
+      mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
+    ;;
+  'version --format') echo 5.4.2 ;;
+  'inspect --format') echo "image-of-$4" ;;
+  'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
+  'exec '*)
+    [[ $FAKE_FAIL != record ]] || exit 1
+    case $3 in
+      # The probe itself, on this host's sysctls and the node's fake kubelet files.
+      sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
+      cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
+      kubectl) if [[ $6 == version ]]; then echo '{"serverVersion": {"gitVersion": "v1.37.3"}}'; else
+        echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"}}}"; fi ;;
+    esac
+    ;;
+esac
+EOF
+cat >"$tmp/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG/docker"
+EOF
+cat >"$tmp/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG/sleep"
+EOF
+chmod +x "$tmp"/bin/*
+
+# cluster: the state of a cluster left on the host, with an anonymous volume
+# of another cluster whose name starts the same.
+cluster() {
+  rm -rf "$tmp/state"
+  mkdir "$tmp/state"
+  printf 'container %s Exited (137)\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
+  : >"$tmp/state/network"
+  for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
+    mkdir "$tmp/state/kubelet-$node"
+    printf '%s\n' 'cgroupDriver: systemd' 'cgroupRoot: /kubelet' >"$tmp/state/kubelet-$node/config.yaml"
+    echo "KUBELET_KUBEADM_ARGS=\"--node-ip=x$([[ $node != *worker* ]] || echo ' --v=4')\"" \
+      >"$tmp/state/kubelet-$node/kubeadm-flags.env"
+  done
+  cat >"$tmp/state/volumes" <<EOF
+[{"Name": "v1", "Labels": {"$name-worker": "true"}}, {"Name": "v2", "Labels": {}},
+ {"Name": "v3", "Labels": {"$name-x-worker": "true"}}, {"Name": "v4", "Labels": null}]
+EOF
+}
+run() { # ARGS...
+  rm -rf "$tmp/log" "$tmp/out"
+  mkdir "$tmp/log" "$tmp/out"
+  : >"$tmp/out/kubeconfig"
+  rc=0
+  (cd / && PATH=$tmp/bin:$PATH "$hack/cluster.sh" "$@") >/dev/null 2>"$tmp/err" || rc=$?
+  err=$(<"$tmp/err")
+}
+check() { # NAME COMMAND...
+  local name=$1
+  shift
+  if "$@"; then
+    passes=$((passes + 1))
+    if [[ ${VERBOSE:-} == 1 ]]; then echo "PASS $name"; fi
+  else
+    fails=$((fails + 1))
+    echo "FAIL $name (rc=$rc)"
+    printf '%s\n' "$err" | sed 's/^/    /'
+  fi
+}
+has() { grep -qF -- "$1" <<<"$err"; }
+lacks() { ! grep -qF -- "$1" <<<"$err"; }
+calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
+json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
+loaded() { [[ $(cat "$tmp/log/loaded" 2>/dev/null) == "$1" ]]; }
+root=$(cd "$hack/../.." && pwd)
+
+cluster
+run create "$name" "$tmp/out"
+check "create succeeds" test "$rc" -eq 0
+check "create uses the G1 config, image and own kubeconfig" grep -qxF \
+  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name" \
+  "$tmp/log/kind"
+
+check "create records the versions" json '[.kind, .podman, .image, .server.gitVersion] | join(" ")' \
+  "kind v0.33.0 go1.26.7 linux/amd64 5.4.2 localhost/dra-voip/kind-node:v1.37.3 v1.37.3"
+check "create records the default NodePort range" json \
+  '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "30000-32767 default"
+check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
+  "$name-control-plane image-of-$name-control-plane v1.37.3 on $name-control-plane, $name-worker image-of-$name-worker v1.37.3 on $name-worker, $name-worker2 image-of-$name-worker2 v1.37.3 on $name-worker2"
+ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv4/ip_local_reserved_ports)"
+check "create records the nodes' kubelets and ports" json \
+  '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts, .kubeletFlags] | join(" ")] | unique | join(", ")' \
+  "systemd /kubelet $ports --node-ip=x, systemd /kubelet $ports --node-ip=x --v=4"
+cluster
+FAKE_RANGE=31000-31999 run create "$name" "$tmp/out"
+check "create records the NodePort range flag" json \
+  '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "31000-31999 flag"
+cluster
+FAKE_FAIL=record run create "$name" "$tmp/out"
+check "failed record fails" test "$rc" -ne 0
+check "failed record deletes the cluster" calls kind "^delete cluster --name $name " 1
+check "failed record writes no record" test ! -e "$tmp/out/cluster.json"
+
+cluster
+FAKE_FAIL=create run create "$name" "$tmp/out"
+check "failed create fails" test "$rc" -ne 0
+check "failed create deletes the cluster" calls kind "^delete cluster --name $name " 1
+check "failed create removes the network" test ! -e "$tmp/state/network"
+
+# Delete retries and reports residue.
+cluster
+FAKE_DELETE_FAILS=1 run delete "$name" "$tmp/out"
+check "delete retries after a failure" test "$rc" -eq 0
+check "delete uses the cluster's kubeconfig" calls kind \
+  "^delete cluster --name $name --kubeconfig $tmp/out/kubeconfig " 2
+check "delete waits before retrying" calls sleep '^10$' 1
+check "delete removes the network" calls podman "^network rm $name\$" 1
+check "delete removes the kubeconfig" test ! -e "$tmp/out/kubeconfig"
+check "nothing left is reported" lacks "left after deleting"
+
+cluster
+FAKE_FAIL=volumes run delete "$name" "$tmp/out"
+check "delete removes the volumes kind left" calls podman '^volume rm ' 1
+check "delete removes the cluster's volume" calls podman '^volume rm v1$' 1
+check "volumes kind left are not reported" test "$rc" -eq 0
+
+cluster
+FAKE_DELETE_FAILS=9 run delete "$name" "$tmp/out"
+check "failed delete fails" test "$rc" -ne 0
+check "failed delete tries four times" calls kind '^delete cluster' 4
+check "failed delete reports the nodes" has "container $name-worker Exited (137)"
+check "failed delete reports the network" has "network $name"
+check "failed delete reports the cluster's volume" has "volume v1"
+check "failed delete reports no other volume" lacks "volume v3"
+check "failed delete keeps the kubeconfig" test -e "$tmp/out/kubeconfig"
+
+run load "$name" one two
+check "load succeeds" test "$rc" -eq 0
+check "load saves each image" loaded "archive of one"$'\n'"archive of two"
+check "load uses kind's image-archive" calls kind "^load image-archive /.*/image.tar --name $name in " 2
+check "load runs no docker" test ! -e "$tmp/log/docker"
+archive=$(sed -n 's/^load image-archive \([^ ]*\) .*/\1/p' "$tmp/log/kind" 2>/dev/null | head -1) || true
+check "load removes the archives" test -n "$archive" -a ! -e "${archive%/*}"
+run load "$name" bad two
+check "failed save fails" test "$rc" -ne 0
+check "failed save loads nothing" test ! -e "$tmp/log/loaded"
+
+run delete kind "$tmp/out"
+check "other cluster name refused" test "$rc" -eq 2
+check "other cluster name is reported" has "does not start with dravoip-g1-"
+check "other cluster name runs nothing" test ! -e "$tmp/log/kind"
+
+if ((fails)); then
+  echo "cluster_test: $fails of $((fails + passes)) checks failed" >&2
+  exit 1
+fi
+echo "cluster_test: $passes checks passed"

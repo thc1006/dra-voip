@@ -1,0 +1,36 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: blockquarantines.dra.voip
+spec:
+  group: dra.voip
+  names:
+    kind: BlockQuarantine
+    listKind: BlockQuarantineList
+    plural: blockquarantines
+    singular: blockquarantine
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        required: [spec]
+        x-kubernetes-validations:
+        - rule: self.spec == oldSelf.spec
+          message: a BlockQuarantine never changes
+        properties:
+          spec:
+            type: object
+            required: [node, block, eventID, reason, blockState, observedAt]
+            properties:
+              node: {type: string, maxLength: 253}
+              block: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
+              eventID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              reason: {type: string, minLength: 1, maxLength: 64, pattern: '^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$'}
+              epochs: {type: array, maxItems: 256, items: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}}
+              openCallIDs: {type: array, maxItems: 256, items: {type: string, maxLength: 256}}
+              blockState: {type: string, maxLength: 64}
+              observedAt: {type: string, format: date-time, maxLength: 35}

@@ -1,0 +1,50 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package fault
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestPointNamesComplete(t *testing.T) {
+	// The 19 crash points, in the order of the steps.
+	want := []string{
+		"prepare/after-intent",
+		"prepare/after-witness",
+		"prepare/after-base-read",
+		"prepare/after-cas",
+		"prepare/cdi-write",
+		"prepare/config-write",
+		"prepare/readback",
+		"prepare/before-commit",
+		"prepare/before-reply",
+		"unprepare/revoke-write",
+		"unprepare/after-revoke",
+		"unprepare/after-cdi-delete",
+		"unprepare/after-config-delete",
+		"authorize/after-intent",
+		"authorize/after-cas",
+		"confirm/before-write",
+		"sync/after-cas",
+		"heartbeat/after-cas",
+		"reconcile/row5-files",
+	}
+	if !slices.Equal(all, want) {
+		t.Errorf("points\n%q\nwant\n%q", all, want)
+	}
+}

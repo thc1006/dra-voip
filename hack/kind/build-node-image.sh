@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/kind/build-node-image.sh OUTPUT_DIR
+#
+# Builds the kind node image localhost/dra-voip/kind-node:v1.37.3, which kind
+# v0.33.0 does not publish, from the official server tarball after checking
+# its sha512 and sha256, on the kindest/base image pinned by digest. kind
+# builds a different image every time, so OUTPUT_DIR gets the saved image
+# and node-image.json: inputs, image ID and digest, the archive's sha256 and
+# the build time. CONTAINER_RUNTIME selects podman (default) or docker.
+# kind's builder runs docker, so with podman kind alone gets a docker shim
+# for podman on its PATH. kind's TMPDIR, where it extracts the tarball and
+# leaves it, is removed on exit. kind builds under a temporary tag, and the
+# image gets the tag above only after its checks; a failed build removes it.
+# A rebuild leaves the image the tag pointed to before, untagged.
+
+set -o errexit -o nounset -o pipefail
+
+kind_version=v0.33.0
+version=v1.37.3
+commit=f81a9c5f95912fd97b7c8aa4966301aeae84a253
+base=docker.io/kindest/base:v20260820-69b56db7@sha256:8098fa3cae05bc15d9c4b93a566d19e1f8e65a25e26ebeb993b6cb41142cf791
+image=localhost/dra-voip/kind-node:$version
+url=https://dl.k8s.io/release/$version/kubernetes-server-linux-amd64.tar.gz
+# The .sha256 and .sha512 files next to the tarball on dl.k8s.io.
+sha256=929d626044d729a248891c3138a6d75246e744be04b526cefa2efb019bdde8db
+sha512=67652f4ad6ea361297dd3dfa1f97da0da43c3f174da7f11e6056338efe931e6884571188a863990de5473c2a02498ccbde64cfd540a5bab3fd1cbb0b0fee09af
+archive=kind-node-$version.tar
+runtime=${CONTAINER_RUNTIME:-podman}
+
+# cleanup removes the containers named in $work/containers, then $work, and
+# after a failure the image built under $temp.
+cleanup() {
+  local name id
+  if [[ -n $temp ]] && id=$("$rt" image inspect --format '{{.Id}}' "$temp" 2>/dev/null); then
+    if [[ $tagged == 1 ]]; then "$rt" rmi "$image" >/dev/null || true; fi
+    "$rt" rmi "$id" >/dev/null || echo "build-node-image.sh: cannot remove image $id" >&2
+  fi
+  while read -r name; do
+    if "$rt" container inspect "$name" >/dev/null 2>&1; then
+      "$rt" rm --force --volumes "$name" >/dev/null ||
+        echo "build-node-image.sh: cannot remove container $name" >&2
+    fi
+  done <"$work/containers"
+  rm -rf -- "$work"
+}
+
+# stop_kind STATUS stops the kind build and exits with STATUS.
+stop_kind() {
+  kill -TERM "$kind_pid" 2>/dev/null || true
+  wait "$kind_pid" || true
+  exit "$1"
+}
+
+main() {
+  if (($# != 1)); then
+    echo "usage: $0 OUTPUT_DIR" >&2
+    exit 2
+  fi
+  local kind tarball name digests path started t0 seconds check image_id digest='' base_id sum
+  local format=(--format docker-archive)
+  if [[ $runtime != podman && $runtime != docker ]]; then
+    echo "build-node-image.sh: CONTAINER_RUNTIME must be podman or docker, not $runtime" >&2
+    exit 2
+  fi
+  kind=$(kind version)
+  if [[ $kind != "kind $kind_version "* || $(uname -sm) != 'Linux x86_64' ]]; then
+    echo "build-node-image.sh: needs kind $kind_version on Linux x86_64, not $kind on $(uname -sm)" >&2
+    exit 1
+  fi
+  mkdir -p "$1"
+  out=$(cd "$1" && pwd)
+  rt=$(command -v "$runtime")
+  temp=$image-build-$$ tagged=0
+  work=$(mktemp -d)
+  : >"$work/containers"
+  trap cleanup EXIT
+
+  tarball=$work/${url##*/}
+  # 900 s: the 367 MB tarball at 0.4 MB/s.
+  curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+    --connect-timeout 15 --max-time 900 --retry 2 --output "$tarball" "$url"
+  if ! sha512sum --check --status <<<"$sha512  $tarball" ||
+    ! sha256sum --check --status <<<"$sha256  $tarball"; then
+    echo "build-node-image.sh: checksum mismatch for $url" >&2
+    exit 1
+  fi
+  "$rt" pull --platform linux/amd64 "$base"
+  # docker leaves docker.io/ out of repository digests.
+  name=${base%%:*}@${base#*@}
+  digests=$("$rt" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$base")
+  if ! grep -qxF -e "$name" -e "${name#docker.io/}" <<<"$digests"; then
+    echo "build-node-image.sh: $base does not have digest ${base#*@}" >&2
+    exit 1
+  fi
+
+  # The shim caps memory as for any container here and names what it runs.
+  path=$PATH
+  if [[ $runtime == podman ]]; then
+    mkdir "$work/bin"
+    path=$work/bin:$PATH
+    cat >"$work/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == run ]]; then
+  for a in "$@"; do
+    if [[ $a == --name=* ]]; then echo "${a#--name=}" >>"$SHIM_NAMES"; fi
+  done
+  exec "$SHIM_PODMAN" run --memory=16g --memory-swap=16g "${@:2}"
+fi
+exec "$SHIM_PODMAN" "$@"
+EOF
+    chmod +x "$work/bin/docker"
+  fi
+  # 1800 s: about twice the 866 s a build took on a busy host. kind runs in
+  # the background, so that a signal here stops it before the cleanup.
+  started=$(date -u +%Y-%m-%dT%H:%M:%SZ) t0=$SECONDS
+  SHIM_PODMAN=$rt SHIM_NAMES=$work/containers PATH=$path TMPDIR=$work \
+    timeout 1800 kind build node-image --arch amd64 --type file --image "$temp" --base-image "$base" "$tarball" &
+  kind_pid=$!
+  trap 'stop_kind 129' HUP
+  trap 'stop_kind 130' INT
+  trap 'stop_kind 143' TERM
+  wait "$kind_pid"
+  trap - HUP INT TERM
+  seconds=$((SECONDS - t0))
+
+  check=dravoip-kind-node-check-$$
+  echo "$check" >>"$work/containers"
+  "$rt" run --rm --name "$check" --memory=16g --memory-swap=16g --network none \
+    --entrypoint kubectl "$temp" version --client -o json >"$work/client.json"
+  if ! jq -e --arg v "$version" --arg c "$commit" \
+    '.clientVersion.gitVersion == $v and .clientVersion.gitCommit == $c' "$work/client.json" >/dev/null; then
+    echo "build-node-image.sh: kubectl in $temp is not $version ($commit)" >&2
+    exit 1
+  fi
+  "$rt" tag "$temp" "$image"
+  tagged=1
+
+  image_id=$("$rt" image inspect --format '{{.Id}}' "$image")
+  base_id=$("$rt" image inspect --format '{{.Id}}' "$base")
+  # docker has no digest for a local image, and saves only one format.
+  if [[ $runtime == podman ]]; then
+    digest=$("$rt" image inspect --format '{{.Digest}}' "$image")
+  else
+    format=()
+  fi
+  "$rt" save "${format[@]}" --output "$work/$archive" "$image"
+  sum=$(sha256sum "$work/$archive")
+  jq -n --arg kind "$kind" --arg runtime "$runtime" --arg platform linux/amd64 --arg version "$version" \
+    --arg commit "$commit" --arg url "$url" --arg sha256 "$sha256" --arg sha512 "$sha512" \
+    --arg base "$base" --arg baseID "$base_id" --arg image "$image" --arg imageID "$image_id" \
+    --arg digest "$digest" --arg archive "$archive" --arg archiveSHA256 "${sum%% *}" \
+    --arg started "$started" --argjson seconds "$seconds" '$ARGS.named' >"$work/node-image.json"
+  mv "$work/$archive" "$work/node-image.json" "$out/"
+  "$rt" rmi "$temp" >/dev/null
+  temp=''
+}
+
+# Sourcing defines the functions only, for build-node-image_test.sh.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi

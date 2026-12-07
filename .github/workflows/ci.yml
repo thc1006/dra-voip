@@ -146,6 +146,13 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends tcpdump
           fi
+      # verify-hack tests the fetch scripts with python3, openssl and
+      # timeout(1). Fails early when one is missing.
+      - name: Check the tools the fetch scripts use
+        run: |
+          for t in python3 openssl timeout; do
+            command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
+          done
       - run: make verify
 
   # A separate job so it runs in parallel with verify; no path condition either.
@@ -317,7 +324,91 @@ jobs:
       - name: Clear cached test results
         if: github.event_name != 'pull_request'
         run: go clean -testcache
+      # The caller check and nft counter tests create user namespaces. Ubuntu's
+      # AppArmor gives unprivileged processes no capabilities in the ones they
+      # create, and with CI=true those tests fail rather than skip. The runner
+      # is discarded after the job. Kernels without that patch lack the sysctl.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            echo "no AppArmor user namespace restriction on $(uname -r)"
+          fi
+          # The two forms the tests run.
+          unshare --user --pid --fork --mount-proc --kill-child true
+          unshare --user --map-root-user --net true
+      # The runner's kernel changes, so every run records the node's startup
+      # probes as the tests run them: SO_PEERPIDFD, without which the node
+      # does not register, and whether a pidfd gives its process's network
+      # namespace through PIDFD_GET_NET_NAMESPACE (ioctl) or /proc (proc).
+      - name: Probe pidfd support
+        run: |
+          rc=0
+          out=$(go test -race -count=1 -v -run '^(TestNoPeerPidfdRefusesRegistration|TestNetNSModeBothPaths)$' ./internal/proc/ 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          peer=$(sed -n 's/^.*: probe on this kernel: /no: /p' <<<"$out")
+          if [[ -z $peer ]] && grep -q '^--- PASS: TestNoPeerPidfdRefusesRegistration ' <<<"$out"; then
+            peer=yes
+          fi
+          # The mode counts only when its test passed.
+          mode=
+          if grep -q '^--- PASS: TestNetNSModeBothPaths ' <<<"$out"; then
+            mode=$(sed -n 's/^.*: kernel mode: //p' <<<"$out")
+          fi
+          mkdir -p _output
+          {
+            echo '### pidfd probe'
+            echo
+            echo '| Kernel | SO_PEERPIDFD | Network namespace of a pidfd |'
+            echo '|---|---|---|'
+            echo "| $(uname -r) | ${peer:-unknown} | ${mode:-unknown} |"
+          } | tee _output/pidfd-probe.md >>"$GITHUB_STEP_SUMMARY"
+          ((rc == 0)) && [[ $peer == yes && -n $mode ]]
+      - name: Upload the pidfd probe
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pidfd-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _output/pidfd-probe.md
+          if-no-files-found: warn
+          retention-days: 14
+      # The allowed path of the caller check: PID 1 of a private PID namespace
+      # under unshare --user --pid, in the host network namespace. It must run
+      # on this runner and pass, so a name that matches no test fails too.
+      - name: Check an allowed caller
+        run: |
+          rc=0
+          out=$(go test -race -count=1 -v -run '^TestCheckCallerAllowsPrivatePIDNamespace$' ./internal/proc/ 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          ((rc == 0)) && grep -q '^--- PASS: TestCheckCallerAllowsPrivatePIDNamespace ' <<<"$out"
+      # The fetch scripts bound each download with timeout(1), and their test
+      # in make verify also needs python3 and openssl; the same check as in the
+      # verify job, so a missing tool fails here first with its name.
+      - name: Check the tools the fetch scripts use
+        run: |
+          for t in python3 openssl timeout; do
+            command -v "$t" || { echo "::error::$t is not on PATH"; exit 1; }
+          done
+      # make test runs test/admission against kube-apiserver and etcd, and the
+      # chart tests with the pinned Helm releases; with CI=true they fail
+      # without them. A stalled download fails its step instead of the job
+      # running into its timeout.
+      - name: Fetch kube-apiserver and etcd
+        timeout-minutes: 5
+        run: hack/fetch-control-plane.sh
+      - name: Fetch Helm
+        timeout-minutes: 5
+        run: hack/fetch-helm.sh
       - run: make test
+      # Linux-only code is in _linux.go files and every package keeps a file
+      # without a build constraint, so the module also vets for macOS. ./...
+      # skips a package whose files all need Linux, so the two package lists
+      # must match too.
+      - name: Vet for macOS
+        run: |
+          GOOS=darwin go vet ./...
+          diff <(go list ./...) <(GOOS=darwin go list ./...)
 
   workflow-lint:
     needs: changes
@@ -454,6 +545,41 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Builds the kind node image of Kubernetes v1.37.3 from the official
+  # tarball in every run, since kind v0.33.0 publishes none. On the runner it
+  # builds with docker, kind's default provider there. Like the images above,
+  # it carries GPL binaries and stays out of the cache and artifacts. Switch
+  # to a published image only when a kind release lists
+  # kindest/node:v1.37.3@sha256 and K01 passes with it.
+  kind:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    # The download, the build's 30 minute limit and the save.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - name: Build the kind node image
+        env:
+          CONTAINER_RUNTIME: docker
+        run: hack/kind/build-node-image.sh "$RUNNER_TEMP/kind"
+      - name: Show the node image record
+        run: jq . "$RUNNER_TEMP/kind/node-image.json"
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -496,7 +622,7 @@ jobs:
 
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, images, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, images, kind, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

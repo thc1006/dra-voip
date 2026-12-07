@@ -1,0 +1,20 @@
+# Pod Security admission of the G1 kind cluster: baseline for every namespace
+# but kube-system, dra-voip-system and the relay namespaces of the G1 cases,
+# whose Pods use the host network. The chart's admission policies cover
+# those. Changing the list takes a new cluster.
+apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+- name: PodSecurity
+  configuration:
+    apiVersion: pod-security.admission.config.k8s.io/v1
+    kind: PodSecurityConfiguration
+    defaults:
+      enforce: baseline
+      enforce-version: latest
+      audit: baseline
+      audit-version: latest
+      warn: baseline
+      warn-version: latest
+    exemptions:
+      namespaces: [kube-system, dra-voip-system, voip-ns1, voip-ns2]

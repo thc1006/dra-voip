@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dra-voip-node
+  namespace: {{ include "dra-voip.namespace" . }}
+  labels:
+    app.kubernetes.io/name: dra-voip-node
+    app.kubernetes.io/part-of: dra-voip
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dra-voip-node
+  # The old Pod stops before the new one starts; a second DaemonSet is
+  # stopped by the node's single-instance lock.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dra-voip-node
+        app.kubernetes.io/part-of: dra-voip
+    spec:
+      serviceAccountName: dra-voip-node
+      # Graceful node shutdown stops it after the relays.
+      priorityClassName: system-node-critical
+      # To see the relays' sockets and processes, and the host's
+      # product_uuid as /proc/1/root/sys/class/dmi/id/product_uuid.
+      hostNetwork: true
+      hostPID: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        {{- toYaml .Values.node.nodeSelector | nindent 8 }}
+      containers:
+        - name: node
+          image: {{ include "dra-voip.image" (list . "node") }}
+          args:
+            - --witness-source={{ include "dra-voip.witnessSource" . }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+            runAsUser: 0
+          resources:
+            {{- toYaml .Values.node.resources | nindent 12 }}
+          # No liveness or startup probe: a restart would cut a long start-up
+          # check short or kill the node's authority during a partition.
+          readinessProbe:
+            httpGet:
+              host: 127.0.0.1
+              port: 9440
+              path: /readyz
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/dra-voip
+            - name: run
+              mountPath: /run/dra-voip
+            - name: cdi
+              mountPath: /var/run/cdi
+            - name: plugin
+              mountPath: /var/lib/kubelet/plugins/dra.voip
+            - name: registry
+              mountPath: /var/lib/kubelet/plugins_registry
+      volumes:
+        - name: state
+          hostPath:
+            path: /var/lib/dra-voip
+            type: Directory
+        - name: run
+          hostPath:
+            path: /run/dra-voip
+            type: DirectoryOrCreate
+        - name: cdi
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate
+        - name: plugin
+          hostPath:
+            path: /var/lib/kubelet/plugins/dra.voip
+            type: DirectoryOrCreate
+        - name: registry
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory

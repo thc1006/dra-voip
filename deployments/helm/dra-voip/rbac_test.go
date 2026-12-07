@@ -1,0 +1,151 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package chart
+
+import (
+	"cmp"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+)
+
+// grants returns what each ServiceAccount may do by namespace, "" for the
+// whole cluster, as "group/resource verb[ name]" with core for "".
+func grants(t *testing.T, objs []object) map[string]map[string][]string {
+	t.Helper()
+	roles := map[string][]rbacv1.PolicyRule{}
+	for _, o := range objs {
+		if o.kind == "ClusterRole" || o.kind == "Role" {
+			var r rbacv1.ClusterRole
+			decode(t, o, &r)
+			for k := range r.Labels {
+				if strings.HasPrefix(k, "rbac.authorization.k8s.io/aggregate-to-") {
+					t.Errorf("%s %s aggregates into %s", o.kind, o.name, k)
+				}
+			}
+			if r.AggregationRule != nil {
+				t.Errorf("%s %s aggregates other roles", o.kind, o.name)
+			}
+			roles[o.kind+"/"+o.namespace+"/"+o.name] = r.Rules
+		}
+	}
+	out := map[string]map[string][]string{}
+	for _, o := range objs {
+		if o.kind != "ClusterRoleBinding" && o.kind != "RoleBinding" {
+			continue
+		}
+		var b rbacv1.RoleBinding
+		decode(t, o, &b)
+		key := b.RoleRef.Kind + "//" + b.RoleRef.Name
+		if b.RoleRef.Kind == "Role" {
+			key = "Role/" + o.namespace + "/" + b.RoleRef.Name
+		}
+		rules, ok := roles[key]
+		if !ok {
+			t.Errorf("%s %s/%s binds missing %s", o.kind, o.namespace, o.name, key)
+		}
+		for _, s := range b.Subjects {
+			if s.Kind != "ServiceAccount" {
+				t.Errorf("%s %s/%s binds %s %s", o.kind, o.namespace, o.name, s.Kind, s.Name)
+			}
+			id := s.Namespace + "/" + s.Name
+			if out[id] == nil {
+				out[id] = map[string][]string{}
+			}
+			for _, r := range rules {
+				if len(r.NonResourceURLs) > 0 || len(r.APIGroups) == 0 || len(r.Resources) == 0 || len(r.Verbs) == 0 {
+					t.Errorf("%s %s/%s binds a rule that is not a resource rule: %+v", o.kind, o.namespace, o.name, r)
+				}
+				for _, g := range r.APIGroups {
+					for _, res := range r.Resources {
+						for _, v := range r.Verbs {
+							p := cmp.Or(g, "core") + "/" + res + " " + v
+							if len(r.ResourceNames) == 0 {
+								out[id][o.namespace] = append(out[id][o.namespace], p)
+							}
+							for _, n := range r.ResourceNames {
+								out[id][o.namespace] = append(out[id][o.namespace], p+" "+n)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, scopes := range out {
+		for ns, ps := range scopes {
+			slices.Sort(ps)
+			scopes[ns] = slices.Compact(ps)
+		}
+	}
+	return out
+}
+
+// perms expands "group/resource verb,verb[ name]" into one grant per verb.
+func perms(specs ...string) []string {
+	var out []string
+	for _, spec := range specs {
+		f := strings.Fields(spec)
+		for v := range strings.SplitSeq(f[1], ",") {
+			out = append(out, strings.Join(append([]string{f[0], v}, f[2:]...), " "))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestRBACExact compares every grant with the design's table of identities.
+func TestRBACExact(t *testing.T) {
+	nodeClaims := perms("resource.k8s.io/resourceclaims get,list,watch")
+	relays := perms("core/pods create,get,list,watch", "resource.k8s.io/resourceclaimtemplates create,get,list,watch",
+		"core/configmaps get,list,watch", "core/configmaps update voip-relays-ledger")
+	want := map[string]map[string][]string{
+		namespace + "/dra-voip-node": {
+			"": perms("resource.k8s.io/resourceslices list,watch,create,update,delete", "core/nodes get,list,watch",
+				"core/events create,patch", "dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
+				"dra.voip/relayepochs create,get,list,watch,delete", "dra.voip/relayepochs/status update",
+				"dra.voip/blockquarantines create,get,list"),
+			"relay-a": nodeClaims,
+			"relay-b": nodeClaims,
+		},
+		namespace + "/voip-controller": {
+			"": perms("dra.voip/endpointownerships get,list,watch", "dra.voip/endpointownerships/status update",
+				"dra.voip/relayepochs get,list,watch", "core/events create,patch"),
+			"relay-a": relays,
+			"relay-b": relays,
+		},
+	}
+	got := grants(t, mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}"))
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("grants by namespace:\n got %q\nwant %q", got, want)
+	}
+	// What dra-voip-node must never get, and what nobody gets.
+	for id, scopes := range got {
+		for ns, ps := range scopes {
+			for _, p := range ps {
+				node := id == namespace+"/dra-voip-node"
+				if node && (strings.HasPrefix(p, "resource.k8s.io/resourceclaims/") || strings.HasPrefix(p, "core/pods ") ||
+					strings.HasPrefix(p, "core/configmaps ")) || strings.Contains(p, "customresourcedefinitions") || strings.Contains(p, "*") {
+					t.Errorf("%s may %s in %q", id, p, ns)
+				}
+			}
+		}
+	}
+}
