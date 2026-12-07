@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -118,7 +119,7 @@ func (tn *testNode) grantFilesOnDisk() (endpoint, cdi []byte, err error) {
 }
 
 // checkGranted fails t unless testBlock is Prepared for testUID, with its
-// files on disk, the grant recorded and no intent left.
+// files on disk, the grant recorded and no intent open.
 func (tn *testNode) checkGranted(t *testing.T, name string) {
 	t.Helper()
 	if b := tn.block(t); b.State != "Prepared" || b.ClaimUID != testUID || b.PodUID != testPod || b.CDIID != files.CDIID(testUID) {
@@ -127,13 +128,13 @@ func (tn *testNode) checkGranted(t *testing.T, name string) {
 	if _, _, err := tn.grantFilesOnDisk(); err != nil {
 		t.Errorf("%s: %v", name, err)
 	}
-	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
-		if e, ok, err := tx.Claim(state.Granted, testUID); err != nil || !ok || e.Block != testBlock {
+	err := tn.Ledger.update(context.Background(), func(tx *ledgerTx) error {
+		if e, ok, err := tx.tx.Claim(state.Granted, testUID); err != nil || !ok || e.Block != testBlock {
 			t.Errorf("%s: granted %+v, %v, %v", name, e, ok, err)
 		}
-		open, err := tx.Intents(testRecord)
-		if len(open) != 0 {
-			t.Errorf("%s: intents %+v after the commit", name, open)
+		all, err := tx.Intents()
+		if slices.ContainsFunc(all, func(in reconcile.Intent) bool { return !in.Abandoned }) {
+			t.Errorf("%s: intents %+v after the commit", name, all)
 		}
 		return err
 	})
@@ -180,31 +181,23 @@ func TestPrepareSameUIDOpenIntent(t *testing.T) {
 	}
 }
 
-// A grant intent whose CAS never went out is abandoned; with no grant
-// path yet, the claim is asked to come again.
+// A grant intent whose CAS never went out is abandoned, and the claim
+// is granted under a new one.
 func TestPrepareAbandonsUnsentIntent(t *testing.T) {
 	tn := newTestNode(t)
 	in := tn.openGrant(t, reconcile.Written)
-	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
-		t.Errorf("Prepare = %v, want ErrRetry", err)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
 	}
+	tn.checkGranted(t, "after the unsent intent")
 	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 		if abandoned, err := tx.Abandoned(testRecord, in.TxnID); err != nil || !abandoned {
-			t.Errorf("intent abandoned %v, %v", abandoned, err)
+			t.Errorf("unsent intent abandoned %v, %v", abandoned, err)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
-		t.Errorf("block %+v", b)
-	}
-	if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("files on disk: %v", err)
-	}
-	if !strings.Contains(tn.log.String(), `"kind":"prepare-result","data":{"claim":"`+testUID+`","error":`) {
-		t.Errorf("events %q", tn.log.String())
 	}
 }
 
@@ -332,9 +325,9 @@ func TestPrepareClaimChecks(t *testing.T) {
 			t.Errorf("%s: Prepare = %v, want a final %q", c.name, err, c.want)
 		}
 	}
-	// A claim that passes them waits for the grant.
-	if _, err := newTestNode(t).prepare(t); !errors.Is(err, reconcile.ErrRetry) {
-		t.Errorf("Prepare = %v, want ErrRetry", err)
+	// A claim that passes them is granted.
+	if _, err := newTestNode(t).prepare(t); err != nil {
+		t.Errorf("Prepare = %v", err)
 	}
 }
 
@@ -363,4 +356,103 @@ func TestPrepareRejectsUIDHistory(t *testing.T) {
 			t.Errorf("%s: Prepare = %v, want a final %q", c.entry.Source, err, c.want)
 		}
 	}
+}
+
+// noIntent fails t if the record has an intent or testBlock is not
+// Available.
+func (tn *testNode) noIntent(t *testing.T, name string) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		open, err := tx.Intents(testRecord)
+		if len(open) != 0 {
+			t.Errorf("%s: intents %+v", name, open)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
+		t.Errorf("%s: block %s held by %q", name, b.State, b.ClaimUID)
+	}
+}
+
+// Items 6 and 7 of Prepare (design L248, L249): a relaxation grants the
+// block, with at most the 8 API requests of decision 8, and the files are
+// written before the commit.
+func TestPrepareGrants(t *testing.T) {
+	tn := newTestNode(t)
+	if ids, err := tn.prepare(t); err != nil || !slices.Equal(ids, []string{files.CDIID(testUID)}) {
+		t.Fatalf("CDI IDs %v, %v", ids, err)
+	}
+	tn.checkGranted(t, "grant")
+	if tn.api.requests > 8 {
+		t.Errorf("%d API requests, want at most 8", tn.api.requests)
+	}
+	log := tn.log.String()
+	if i, j := strings.Index(log, `"kind":"read-back"`), strings.Index(log, `"to":"Prepared"`); i < 0 || j < i {
+		t.Errorf("events %q, want the files read back before the commit", log)
+	}
+}
+
+func TestPrepareLocalIPAbsent(t *testing.T) {
+	tn := newTestNode(t)
+	tn.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.12")}, nil }
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), "on no interface") {
+		t.Errorf("Prepare = %v, want ErrRetry for the localIP", err)
+	}
+	tn.noIntent(t, "localIP absent")
+}
+
+// A kubelet that gave up gets no intent; one that gives up after the CAS
+// does not stop the files and the commit (decision 8, T_post).
+func TestPrepareCanceledCtx(t *testing.T) {
+	tn := newTestNode(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || !errors.Is(res[types.UID(testUID)].Err, context.Canceled) {
+		t.Errorf("canceled Prepare = %+v, %v", res, err)
+	}
+	tn.noIntent(t, "canceled before")
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	tn.api.onCAS = cancel
+	res, err = tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || res[types.UID(testUID)].Err != nil {
+		t.Fatalf("Prepare canceled at the CAS = %+v, %v", res, err)
+	}
+	tn.checkGranted(t, "canceled at the CAS")
+}
+
+// Without R and T_post left, no intent is written; a claim that holds its
+// block is answered all the same.
+func TestPrepareRemainingTime(t *testing.T) {
+	tn := newTestNode(t)
+	ctx, cancel := context.WithTimeout(context.Background(), reconcile.R)
+	defer cancel()
+	res, err := tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || !errors.Is(res[types.UID(testUID)].Err, reconcile.ErrRetry) {
+		t.Fatalf("Prepare with %v left = %+v, %v", reconcile.R, res, err)
+	}
+	tn.noIntent(t, "short ctx")
+	tn.prepared(t)
+	res, err = tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || res[types.UID(testUID)].Err != nil {
+		t.Errorf("replay with %v left = %+v, %v", reconcile.R, res, err)
+	}
+}
+
+// The revocation is checked again in the transaction of the intent: an
+// Unprepare that comes after item 2 stops the grant.
+func TestGrantRechecksRevocation(t *testing.T) {
+	tn := newTestNode(t)
+	tn.Addresses = func() ([]netip.Addr, error) {
+		tn.setBlock(t, "Available", true)
+		return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), ClaimRevoked) {
+		t.Errorf("Prepare = %v, want %s", err, ClaimRevoked)
+	}
+	tn.noIntent(t, "revoked before the intent")
 }

@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -43,7 +44,8 @@ type Node struct {
 
 	Claims, Journal, CDI string // files.ClaimsDir, JournalDir and CDIDir outside tests
 	RelayUID             int
-	Namespaces           []string // where relay Pods run
+	Namespaces           []string                     // where relay Pods run
+	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
 
 	mu   sync.Mutex
 	uids map[string]*locks.Lock
@@ -104,14 +106,7 @@ func (n *Node) grantFiles(tx *state.LocalTx, body reconcile.Body) (state.GrantFi
 	if err := n.recheck(tx, body.ClaimUID, body.Block); err != nil {
 		return state.GrantFiles{}, err
 	}
-	b, ok, err := tx.Block(n.Record, body.Block)
-	if err != nil {
-		return state.GrantFiles{}, err
-	}
-	if !ok {
-		return state.GrantFiles{}, fmt.Errorf("no block %s in %s", body.Block, n.Record)
-	}
-	blk, err := endpoint.ParseCanonical([]byte(strings.Join(b.Def, "\n") + "\n"))
+	blk, err := n.blockOf(tx, body.Block)
 	if err != nil {
 		return state.GrantFiles{}, err
 	}
@@ -121,4 +116,16 @@ func (n *Node) grantFiles(tx *state.LocalTx, body reconcile.Body) (state.GrantFi
 	}
 	cdi, _, err := files.CDISpec(body.ClaimUID)
 	return state.GrantFiles{Endpoint: ep, CDI: cdi}, err
+}
+
+// blockOf returns block as its canonical lines in state.db give it.
+func (n *Node) blockOf(tx *state.LocalTx, block string) (endpoint.Block, error) {
+	b, ok, err := tx.Block(n.Record, block)
+	if err != nil {
+		return endpoint.Block{}, err
+	}
+	if !ok {
+		return endpoint.Block{}, fmt.Errorf("no block %s in %s", block, n.Record)
+	}
+	return endpoint.ParseCanonical([]byte(strings.Join(b.Def, "\n") + "\n"))
 }

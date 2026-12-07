@@ -22,32 +22,89 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// fakeExternal is an API server that only answers reads, with eo.
-type fakeExternal struct{ eo v1alpha1.EndpointOwnership }
-
-func (f *fakeExternal) Get(context.Context, string) (*v1alpha1.EndpointOwnership, time.Time, error) {
-	return f.eo.DeepCopy(), time.Now(), nil
+// fakeAPI is one EndpointOwnership on an API server, with every version
+// kept for Watch. It answers each new witness request at once, as a
+// controller with --witness-source=none does.
+type fakeAPI struct {
+	mu       sync.Mutex
+	eo       v1alpha1.EndpointOwnership // the latest version
+	history  []*v1alpha1.EndpointOwnership
+	requests int // Gets and status writes
+	// onCAS runs when a status write names a txnID.
+	onCAS func()
 }
 
-func (f *fakeExternal) UpdateStatus(context.Context, *v1alpha1.EndpointOwnership, string) (*v1alpha1.EndpointOwnership, error) {
-	return nil, errors.New("fakeExternal: no writes")
+func (a *fakeAPI) Get(context.Context, string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests++
+	return a.eo.DeepCopy(), time.Now(), nil
 }
 
-func (f *fakeExternal) Watch(context.Context, string, string) (<-chan *v1alpha1.EndpointOwnership, error) {
-	return nil, errors.New("fakeExternal: no watch")
+func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership, rv string) (*v1alpha1.EndpointOwnership, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests++
+	if rv != a.eo.ResourceVersion {
+		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
+	}
+	if eo.Status.TxnID != a.eo.Status.TxnID && a.onCAS != nil {
+		a.onCAS()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	request := eo.Status.WitnessRequest.Nonce != a.eo.Status.WitnessRequest.Nonce
+	a.put(eo.Status)
+	out := a.eo.DeepCopy()
+	if request {
+		st := eo.Status
+		st.Witness = v1alpha1.Witness{Nonce: st.WitnessRequest.Nonce, Source: reconcile.SourceNone,
+			ReadTime: time.Now().Format(time.RFC3339Nano)}
+		a.put(st)
+	}
+	return out, nil
+}
+
+// put adds a version with status st.
+func (a *fakeAPI) put(st v1alpha1.EndpointOwnershipStatus) {
+	a.eo.Status = *st.DeepCopy()
+	a.eo.ResourceVersion = strconv.Itoa(len(a.history) + 1)
+	a.history = append(a.history, a.eo.DeepCopy())
+}
+
+func (a *fakeAPI) Watch(_ context.Context, _, rv string) (<-chan *v1alpha1.EndpointOwnership, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := make(chan *v1alpha1.EndpointOwnership, len(a.history))
+	after := false
+	for _, eo := range a.history {
+		if after {
+			w <- eo.DeepCopy()
+		}
+		after = after || eo.ResourceVersion == rv
+	}
+	return w, nil
 }
 
 // testNode is a Node on testDB, with testBlock Available and its events
@@ -55,7 +112,7 @@ func (f *fakeExternal) Watch(context.Context, string, string) (<-chan *v1alpha1.
 type testNode struct {
 	*Node
 	log bytes.Buffer
-	api fakeExternal
+	api fakeAPI
 }
 
 func newTestNode(t *testing.T) *testNode {
@@ -73,8 +130,20 @@ func newTestNode(t *testing.T) *testNode {
 		}
 	}
 	n.Events = events.New(&tn.log, testUID, func() (int64, int64) { return 0, 0 })
+	n.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil }
 	n.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: n.grantFiles}
-	n.Reconcile = reconcile.New(reconcile.Config{Name: testRecord, Ledger: n.Ledger, External: &tn.api})
+	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
+	boot := ids.Nonce{9}
+	n.Reconcile = reconcile.New(reconcile.Config{Name: testRecord, MachineUUID: machine, Incarnation: 1, BootNonce: boot,
+		WitnessSource: reconcile.SourceNone, External: &tn.api, Ledger: n.Ledger})
+	// The record as this node last wrote it, at generation 0.
+	var w ids.WriteID
+	if err := n.Ledger.Update(func(tx reconcile.Tx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.eo.Name = testRecord
+	tn.api.eo.Spec.Owners = []v1alpha1.Owner{{MachineUUID: machine, Incarnation: 1}}
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{BootNonce: boot.String(), WriteID: w.String()})
 	tn.Node = n
 	return tn
 }

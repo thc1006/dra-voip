@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -81,10 +82,13 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 		return kubeletplugin.Device{}, err
 	}
 	if !done {
-		if _, err := n.checkClaim(ctx, c); err != nil {
+		pod, err := n.checkClaim(ctx, c)
+		if err != nil {
 			return kubeletplugin.Device{}, err
 		}
-		return kubeletplugin.Device{}, fmt.Errorf("%w: claim %s holds no block", reconcile.ErrRetry, uid)
+		if err := n.grant(ctx, reconcile.Body{Block: r.Device, ToState: "Prepared", ClaimUID: uid, PodUID: pod}); err != nil {
+			return kubeletplugin.Device{}, err
+		}
 	}
 	return kubeletplugin.Device{Requests: []string{r.Request}, PoolName: r.Pool, DeviceName: r.Device,
 		CDIDeviceIDs: []string{files.CDIID(uid)}}, nil
@@ -196,6 +200,37 @@ func (n *Node) recheck(tx *state.LocalTx, uid, block string) error {
 		return fmt.Errorf("block %s is %s, held by %q", block, b.State, b.ClaimUID)
 	}
 	return nil
+}
+
+// grant is items 6 and 7 of Prepare (design L248, L249): with the block's
+// localIP on the host, a relaxation grants it to the claim, and its files
+// are written before the grant commits. Relax checks the time left.
+func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
+	var local netip.Addr
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		b, err := n.blockOf(tx.tx, body.Block)
+		local = b.LocalIP
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	addrs, err := n.Addresses()
+	if err != nil {
+		return fmt.Errorf("%w: host addresses: %w", reconcile.ErrRetry, err)
+	}
+	if !slices.Contains(addrs, local) {
+		return fmt.Errorf("%w: localIP %v of block %s is on no interface", reconcile.ErrRetry, local, body.Block)
+	}
+	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, reconcile.GrantFiles{})
+	if err != nil {
+		return err
+	}
+	committed, err := n.fillGrant(ctx, in)
+	if err == nil && !committed {
+		err = fmt.Errorf("%w: grant of block %s abandoned", reconcile.ErrRetry, body.Block)
+	}
+	return err
 }
 
 // heldFiles returns the files stored for uid's grant of block while uid
