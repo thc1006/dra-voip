@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package cli is g0run, which runs the G0a media smoke call on rootless
-// podman and measures the NG requests of a finished one. It is a package
-// so that tests run the smoke as g0run does.
+// podman or docker and measures the NG requests of a finished one. It is a
+// package so that tests run the smoke as g0run does.
 package cli
 
 import (
@@ -53,9 +53,10 @@ the first of them the run itself, and the run's record to DIR/run.json.
 DIR must be missing or empty. With -out-root, DIR is a new directory named
 by the run ID under the root, printed first on stdout. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
-or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH. Exit
-status: 0 when every check is ok, 1 when the run or a check failed or
-run.json could not be written, 2 for a usage error.
+or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
+docker, the capture runs tcpdump on the host through sudo -n. Exit status:
+0 when every check is ok, 1 when the run or a check failed or run.json
+could not be written, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
@@ -110,7 +111,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	s, runErr := runM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
+	td := g0a.DefaultTcpdump()
+	if rt.Name == "docker" {
+		td = g0a.DockerTcpdump()
+	}
+	s, runErr := runM01(ctx, rt, td, dir, runID, c)
 	if runErr != nil {
 		warn(fmt.Errorf("m01: %w", runErr))
 	}

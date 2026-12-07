@@ -109,6 +109,25 @@ func TestDocker(t *testing.T) {
 	}
 }
 
+func TestTcpdumpByRuntime(t *testing.T) {
+	for runtime, want := range map[string]string{"podman": "podman", "docker": "sudo"} {
+		called := fakePodman(t, "")
+		if err := os.WriteFile(filepath.Join(filepath.Dir(called), "docker"), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CONTAINER_RUNTIME", runtime)
+		var got []string
+		runM01 = func(_ context.Context, rt *containers.Runtime, td g0a.Tcpdump, _, _ string, _ g0a.Call) (g0a.Session, error) {
+			got = append([]string{rt.Name}, td.Command("br-x").Args...)
+			return g0a.Session{}, errors.New("stop here")
+		}
+		t.Cleanup(func() { runM01 = g0a.RunM01 })
+		if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 1 || len(got) < 2 || got[0] != runtime || got[1] != want {
+			t.Errorf("%s: exit %d, stderr %q, runtime and tcpdump argv %q; want the capture through %s", runtime, code, stderr, got, want)
+		}
+	}
+}
+
 func TestRuntimeBinary(t *testing.T) {
 	// Not podman: the runtime CONTAINER_RUNTIME names.
 	called := fakePodman(t, "")
