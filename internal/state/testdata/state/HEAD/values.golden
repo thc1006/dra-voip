@@ -1,0 +1,2 @@
+# name, path, key, header, payload (JSON as is, others in hex), crc32c
+file	"rec"/"lab.10.77.0.11"/"files"	010b6c1b0e6a394f5e9d6c2f1e8a7b4c3d01	445601180001030000000014	7b22736368656d6156657273696f6e223a317d0a	a71c55b4
