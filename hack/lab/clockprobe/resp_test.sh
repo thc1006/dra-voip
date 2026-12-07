@@ -181,7 +181,8 @@ grep -qxF 'resp: dropped 1 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tm
 # cancel on a set. $FAKE_CLOCK_WAKE also makes the timer readable in ppoll,
 # as a set does; $FAKE_CLOCK_SET stands for a set after the last ppoll. Each
 # read of the timer adds a byte to $FAKE_READS after it, and the reads
-# $FAKE_SET_READS numbers, from 1, fail as after a set too.
+# $FAKE_SET_READS numbers, from 1, fail as after a set too. resp's first
+# sendto after $FAKE_SLOW_ANSWER appears waits 0.3 s.
 cat >"$tmp/fake.c" <<'FAKE'
 #define _GNU_SOURCE
 #include <errno.h>
@@ -189,7 +190,9 @@ cat >"$tmp/fake.c" <<'FAKE'
 #include <poll.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 
 int __real_timerfd_create(int clockid, int flags);
@@ -200,6 +203,8 @@ int __wrap_timerfd_create(int clockid, int flags);
 int __wrap_timerfd_settime(int fd, int flags, const struct itimerspec *v, struct itimerspec *old);
 ssize_t __wrap_read(int fd, void *buf, size_t n);
 int __wrap_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const sigset_t *mask);
+ssize_t __real_sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *to, socklen_t len);
+ssize_t __wrap_sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *to, socklen_t len);
 
 static int tfd = -1, cancels;
 
@@ -296,10 +301,20 @@ int __wrap_ppoll(struct pollfd *fds, nfds_t n, const struct timespec *t, const s
             return t != NULL ? __real_ppoll(fds, n, t, mask) : r;
     }
 }
+
+ssize_t __wrap_sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *to, socklen_t len)
+{
+    const char *slow = getenv("FAKE_SLOW_ANSWER");
+    struct timespec wait = {.tv_nsec = 300000000};
+
+    if (slow != NULL && unlink(slow) == 0)
+        nanosleep(&wait, NULL);
+    return __real_sendto(fd, buf, n, flags, to, len);
+}
 FAKE
-wrap=-Wl,--wrap=timerfd_create,--wrap=timerfd_settime,--wrap=read,--wrap=ppoll
+wrap=-Wl,--wrap=timerfd_create,--wrap=timerfd_settime,--wrap=read,--wrap=ppoll,--wrap=sendto
 cc -O2 -static -Wall -Wextra -Werror -o "$tmp/resp-fake" "$dir/resp.c" "$tmp/fake.c" "$wrap"
-export FAKE_CLOCK_SET=$tmp/set FAKE_CLOCK_WAKE=$tmp/wake
+export FAKE_CLOCK_SET=$tmp/set FAKE_CLOCK_WAKE=$tmp/wake FAKE_SLOW_ANSWER=$tmp/slow
 start_resp "$tmp/resp-fake"
 
 # steps SEQ sends a probe with SEQ and prints the STEPS of resp's answer to
@@ -372,6 +387,36 @@ for ((try = 0; try < 3; try++)); do
   break
 done
 [[ -n $shown ]] || fail "no run of 3 showed probe's clock set counts"
+
+# An answer that comes after probe's 100 ms wait is dropped, not taken for a
+# later probe's: then t1 to t4 of every answered probe are in order. resp
+# holds an answer once probe has read its timer after probe 0. A run without
+# a lost probe or a dropped answer shows nothing and is repeated, up to 3
+# times; if none shows both, the test fails.
+shown=
+for ((try = 0; try < 3; try++)); do
+  rm -f "$FAKE_SLOW_ANSWER"
+  : >"$tmp/reads"
+  FAKE_CLOCK_SET='' FAKE_CLOCK_WAKE='' FAKE_READS=$tmp/reads \
+    "$tmp/probe-fake" 127.0.0.1 "$port" 20000 "$tmp/late" 2>"$tmp/late-stderr" &
+  probe=$!
+  grows "$tmp/reads" 1 "timer read by probe"
+  : >"$FAKE_SLOW_ANSWER"
+  sleep 0.6
+  stop probe "$probe"
+  probe=
+  while read -r seq t1 t2 t3 t4 _; do
+    if [[ $seq =~ ^[0-9]+$ ]] && ! ((t1 <= t2 && t2 <= t3 && t3 <= t4)); then
+      fail "probe $seq: t1 $t1, t2 $t2, t3 $t3, t4 $t4 out of order"
+    fi
+  done <"$tmp/late"
+  if grep -q '^lost ' "$tmp/late" && grep -q '^probe: dropped [1-9][0-9]* answers$' "$tmp/late-stderr"; then
+    shown=1
+    break
+  fi
+  echo "resp_test: late answers: run $((try + 1)) shows nothing" >&2
+done
+[[ -n $shown ]] || fail "no run of 3 had a lost probe and a dropped answer"
 stop_resp
 
 # probe takes no argument with trailing characters or out of range.
