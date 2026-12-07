@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -149,4 +150,68 @@ func readRecord(path string) (clock.Record, error) {
 		return clock.Record{}, nil
 	}
 	return clock.ParseProbes(bytes.NewReader(b))
+}
+
+// TailCoverage is how far one clock VM's probes reach past its last
+// reading, both on its own clock.
+type TailCoverage struct {
+	LastReading, LastProbeT2 VMNS
+	MarginMs                 float64
+	Covered                  bool
+}
+
+// tailMargin is how far the probes must reach past a VM's last reading.
+const tailMargin = 100 * time.Millisecond
+
+// Stop interrupts the probes once each clock VM's record has an answered
+// probe 100 ms past its latest reading of any source, by its own clock,
+// waiting up to 2 s for each by the host's monotonic clock. A VM whose
+// probes stop short is not covered; one without a reading is an error.
+// The probes stop in any case.
+func (p *Probes) Stop(ctx context.Context, readings []Reading) (map[string]TailCoverage, error) {
+	last := map[string]VMNS{}
+	for _, r := range readings {
+		if v, ok := last[r.VM]; !ok || r.At > v {
+			last[r.VM] = r.At
+		}
+	}
+	var errs []error
+	for i, vm := range p.vms {
+		at, ok := last[vm]
+		if !ok {
+			errs = append(errs, fmt.Errorf("no reading of %s to cover", vm))
+			continue
+		}
+		deadline := p.d.Mono() + tailWait
+		for {
+			rec, err := readRecord(p.files[i])
+			if err != nil || lastT2At(rec.Probes) >= int64(at)+int64(tailMargin) || p.d.Mono() >= deadline {
+				break
+			}
+			if err := p.d.Sleep(ctx, probePoll); err != nil {
+				break
+			}
+		}
+	}
+	errs = append(errs, p.halt())
+	cov := map[string]TailCoverage{}
+	for i, vm := range p.vms {
+		rec, err := readRecord(p.files[i])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("probe record of %s: %w", vm, err))
+			continue
+		}
+		if rec.Final == nil {
+			errs = append(errs, fmt.Errorf("probe record of %s has no final line", vm))
+		}
+		if at, ok := last[vm]; ok {
+			c := TailCoverage{LastReading: at}
+			if t2 := lastT2At(rec.Probes); t2 != math.MinInt64 {
+				c.LastProbeT2, c.MarginMs = VMNS(t2), float64(VMNS(t2)-at)/1e6
+				c.Covered = VMNS(t2)-at >= VMNS(tailMargin)
+			}
+			cov[vm] = c
+		}
+	}
+	return cov, errors.Join(errs...)
 }
