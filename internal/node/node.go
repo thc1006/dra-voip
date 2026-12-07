@@ -43,6 +43,7 @@ type Node struct {
 
 	Claims, Journal, CDI string // files.ClaimsDir, JournalDir and CDIDir outside tests
 	RelayUID             int
+	Namespaces           []string // where relay Pods run
 
 	mu   sync.Mutex
 	uids map[string]*locks.Lock

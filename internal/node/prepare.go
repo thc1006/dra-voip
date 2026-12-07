@@ -71,12 +71,19 @@ func (n *Node) prepare(ctx context.Context, c *resourceapi.ResourceClaim) (kubel
 	if c.Status.Allocation == nil || len(c.Status.Allocation.Devices.Results) != 1 {
 		return kubeletplugin.Device{}, fmt.Errorf("claim %s: not one allocated device", uid)
 	}
+	// No other form fits in a file name, a socket path and a CDI device.
+	if err := files.ValidUID(uid); err != nil {
+		return kubeletplugin.Device{}, err
+	}
 	r := c.Status.Allocation.Devices.Results[0]
 	done, err := n.replay(ctx, uid, r.Device)
 	if err != nil {
 		return kubeletplugin.Device{}, err
 	}
 	if !done {
+		if _, err := n.checkClaim(ctx, c); err != nil {
+			return kubeletplugin.Device{}, err
+		}
 		return kubeletplugin.Device{}, fmt.Errorf("%w: claim %s holds no block", reconcile.ErrRetry, uid)
 	}
 	return kubeletplugin.Device{Requests: []string{r.Request}, PoolName: r.Pool, DeviceName: r.Device,
@@ -124,6 +131,51 @@ func (n *Node) replay(ctx context.Context, uid, block string) (bool, error) {
 	return n.fill(ctx, uid, func(ctx context.Context) (state.GrantFiles, bool, error) {
 		return n.heldFiles(ctx, uid, block)
 	}, func(context.Context, state.GrantFiles) (bool, error) { return true, nil })
+}
+
+// checkClaim is item 2 of Prepare (design L241 to L244) for a claim
+// that holds no block yet. It returns the UID of the claim's Pod.
+func (n *Node) checkClaim(ctx context.Context, c *resourceapi.ResourceClaim) (string, error) {
+	uid := string(c.UID)
+	r := c.Status.Allocation.Devices.Results[0]
+	_, extended := c.Annotations[resourceapi.ExtendedResourceClaimAnnotation]
+	var pod resourceapi.ResourceClaimConsumerReference
+	if len(c.Status.ReservedFor) == 1 {
+		pod = c.Status.ReservedFor[0]
+	}
+	switch {
+	case !slices.Contains(n.Namespaces, c.Namespace):
+		return "", fmt.Errorf("claim %s: namespace %q is not managed", uid, c.Namespace)
+	case c.Annotations[resourceapi.PodResourceClaimAnnotation] == "", extended:
+		return "", fmt.Errorf("claim %s is not a Pod's claim from a template", uid)
+	case len(c.Status.ReservedFor) != 1 || pod.APIGroup != "" || pod.Resource != "pods":
+		return "", fmt.Errorf("claim %s is not reserved for one Pod", uid)
+	case r.AdminAccess != nil || len(r.Tolerations) > 0:
+		return "", fmt.Errorf("claim %s: allocation with admin access or tolerations", uid)
+	}
+	var granted, revoked, retired bool
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		var err error
+		if _, granted, err = tx.tx.Claim(state.Granted, uid); err != nil {
+			return err
+		}
+		if _, revoked, err = tx.tx.Claim(state.Revoked, uid); err != nil {
+			return err
+		}
+		_, retired, err = tx.tx.Claim(state.Retired, uid)
+		return err
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case revoked:
+		return "", fmt.Errorf("%s: claim %s was unprepared", ClaimRevoked, uid)
+	case granted:
+		return "", fmt.Errorf("claim %s was granted a block before", uid)
+	case retired:
+		return "", fmt.Errorf("claim %s was retired with its block", uid)
+	}
+	return string(pod.UID), nil
 }
 
 // heldFiles returns the files stored for uid's grant of block while uid

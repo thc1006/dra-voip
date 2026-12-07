@@ -39,10 +39,13 @@ import (
 
 const testPod = "5d0e8a1c-2b3f-4c6d-9e7f-8a9b0c1d2e3f"
 
-// testClaim is claim uid with testBlock allocated.
+// testClaim is claim uid of testPod from a template in voip-demo, with
+// testBlock allocated.
 func testClaim(uid string) *resourceapi.ResourceClaim {
 	c := &resourceapi.ResourceClaim{}
-	c.UID = types.UID(uid)
+	c.UID, c.Namespace = types.UID(uid), "voip-demo"
+	c.Annotations = map[string]string{resourceapi.PodResourceClaimAnnotation: "endpoint"}
+	c.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "relay-1", UID: testPod}}
 	c.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
 		Results: []resourceapi.DeviceRequestAllocationResult{{Request: "endpoint", Driver: "dra.voip", Pool: "worker-a", Device: testBlock}},
 	}}
@@ -52,11 +55,17 @@ func testClaim(uid string) *resourceapi.ResourceClaim {
 // prepare prepares testUID's claim and returns its CDI device IDs.
 func (tn *testNode) prepare(t *testing.T) ([]string, error) {
 	t.Helper()
-	res, err := tn.PrepareResourceClaims(context.Background(), []*resourceapi.ResourceClaim{testClaim(testUID)})
+	return tn.prepareClaim(t, testClaim(testUID))
+}
+
+// prepareClaim prepares c and returns its CDI device IDs.
+func (tn *testNode) prepareClaim(t *testing.T, c *resourceapi.ResourceClaim) ([]string, error) {
+	t.Helper()
+	res, err := tn.PrepareResourceClaims(context.Background(), []*resourceapi.ResourceClaim{c})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := res[types.UID(testUID)]
+	r := res[c.UID]
 	if r.Err != nil {
 		return nil, r.Err
 	}
@@ -286,5 +295,72 @@ func TestPrepareSameUIDQuarantinedOrEnded(t *testing.T) {
 func TestRejectReasonConstants(t *testing.T) {
 	if ClaimRevoked != "ClaimRevoked" {
 		t.Errorf("ClaimRevoked is %q", ClaimRevoked)
+	}
+}
+
+// Item 2 of Prepare (design L241 to L244): a claim that holds no block is
+// checked before any grant and refused for good on any of these.
+func TestPrepareClaimChecks(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*resourceapi.ResourceClaim)
+		want   string
+	}{
+		{"uppercase UID", func(c *resourceapi.ResourceClaim) { c.UID = types.UID(strings.ToUpper(testUID)) }, "lowercase canonical UUID"},
+		{"UID of 0x02 keys", func(c *resourceapi.ResourceClaim) { c.UID = "claim-1" }, "lowercase canonical UUID"},
+		{"namespace not managed", func(c *resourceapi.ResourceClaim) { c.Namespace = "default" }, "not managed"},
+		{"no pod-claim-name", func(c *resourceapi.ResourceClaim) { c.Annotations = nil }, "not a Pod's claim"},
+		{"extended resource", func(c *resourceapi.ResourceClaim) {
+			c.Annotations[resourceapi.ExtendedResourceClaimAnnotation] = "true"
+		}, "not a Pod's claim"},
+		{"two consumers", func(c *resourceapi.ResourceClaim) {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, c.Status.ReservedFor[0])
+		}, "not reserved for one Pod"},
+		{"no consumer", func(c *resourceapi.ResourceClaim) { c.Status.ReservedFor = nil }, "not reserved for one Pod"},
+		{"not a Pod", func(c *resourceapi.ResourceClaim) { c.Status.ReservedFor[0].Resource = "jobs" }, "not reserved for one Pod"},
+		{"admin access", func(c *resourceapi.ResourceClaim) {
+			c.Status.Allocation.Devices.Results[0].AdminAccess = new(false)
+		}, "admin access"},
+		{"tolerations", func(c *resourceapi.ResourceClaim) {
+			c.Status.Allocation.Devices.Results[0].Tolerations = []resourceapi.DeviceToleration{{Key: "dra.voip/state"}}
+		}, "tolerations"},
+	} {
+		tn := newTestNode(t)
+		claim := testClaim(testUID)
+		c.change(claim)
+		if _, err := tn.prepareClaim(t, claim); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Prepare = %v, want a final %q", c.name, err, c.want)
+		}
+	}
+	// A claim that passes them waits for the grant.
+	if _, err := newTestNode(t).prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("Prepare = %v, want ErrRetry", err)
+	}
+}
+
+// The node keeps every claim UID it granted, revoked or saw retired; none
+// is granted again, whatever came first (design L243, L244).
+func TestPrepareRejectsUIDHistory(t *testing.T) {
+	for _, c := range []struct {
+		bucket state.ClaimBucket
+		entry  state.ClaimEntry
+		want   string
+	}{
+		{state.Granted, state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourcePrepare}, "granted a block before"},
+		{state.Revoked, state.ClaimEntry{Source: state.SourceUnprepare}, ClaimRevoked},
+		{state.Revoked, state.ClaimEntry{Source: state.SourceClearHolder}, ClaimRevoked},
+		{state.Retired, state.ClaimEntry{Source: state.SourceOwners}, "retired"},
+	} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			_, err := tx.AddClaim(c.bucket, testUID, c.entry)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Prepare = %v, want a final %q", c.entry.Source, err, c.want)
+		}
 	}
 }
