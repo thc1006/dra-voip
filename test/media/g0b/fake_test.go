@@ -19,8 +19,10 @@ package g0b
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -113,6 +115,49 @@ func unquote(t *testing.T, q string) []string {
 		}
 	}
 	return words
+}
+
+// stubDir holds stubs of the commands a lab run uses; TestMain puts it
+// first on PATH.
+var stubDir string
+
+// stubbed are the commands that must never run for real in these tests.
+var stubbed = []string{"sudo", "ssh", "podman", "kubectl", "crictl", "virsh", "tcpdump"}
+
+// TestMain makes a test that reaches one of the stubbed commands by
+// mistake fail the package instead of running it on this machine, where
+// sudo needs no password. Tests that need one put their own fake earlier
+// on PATH.
+func TestMain(m *testing.M) {
+	var err error
+	if stubDir, err = os.MkdirTemp("", "g0b-stubs-"); err != nil {
+		panic(err)
+	}
+	called := filepath.Join(stubDir, "called")
+	for _, c := range stubbed {
+		stub := "#!/bin/sh\necho \"$0 $*\" >> '" + called + "'\necho \"stub $0: not in tests\" >&2\nexit 97\n"
+		if err := os.WriteFile(filepath.Join(stubDir, c), []byte(stub), 0o755); err != nil {
+			panic(err)
+		}
+	}
+	if err := os.Setenv("PATH", stubDir+":"+os.Getenv("PATH")); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	if b, err := os.ReadFile(called); err == nil {
+		fmt.Fprintf(os.Stderr, "FAIL: stubbed commands ran:\n%s", b)
+		code = 1
+	}
+	_ = os.RemoveAll(stubDir)
+	os.Exit(code)
+}
+
+func TestStubsFirstOnPath(t *testing.T) {
+	for _, c := range stubbed {
+		if p, err := exec.LookPath(c); err != nil || filepath.Dir(p) != stubDir {
+			t.Errorf("%s resolves to %q, %v; want the stub in %s", c, p, err, stubDir)
+		}
+	}
 }
 
 func TestUnquote(t *testing.T) {
