@@ -72,9 +72,11 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", out, "-duration", "4s"},
 		{"m01", "-out", out, "-duration", "20.5s"},
 		{"m01", "-out", used},
+		{"m01", "-out", out, "-out-root", t.TempDir()},
+		{"m01", "-out", out, "-min-available", "lots"},
 	} {
 		code, _, stderr := run2(args...)
-		if code != 2 || !strings.Contains(stderr, "usage: g0run m01 -out DIR") {
+		if code != 2 || !strings.Contains(stderr, "usage: g0run m01 (-out DIR | -out-root DIR)") {
 			t.Errorf("g0run %q: exit %d, stderr %q; want 2 and the usage", args, code, stderr)
 		}
 	}
@@ -88,15 +90,69 @@ func TestUsage(t *testing.T) {
 
 func TestDocker(t *testing.T) {
 	called := fakePodman(t, "")
+	docker := filepath.Join(filepath.Dir(called), "docker")
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\n: > \"$0.called\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CONTAINER_RUNTIME", "docker")
 	out := filepath.Join(t.TempDir(), "run")
 	code, _, stderr := run2("m01", "-out", out)
 	if code != 1 || !strings.Contains(stderr, "not supported yet") {
 		t.Errorf("exit %d, stderr %q; want 1 and not supported yet", code, stderr)
 	}
-	for _, f := range []string{called, out} {
+	for _, f := range []string{called, docker + ".called", out} {
 		if _, err := os.Stat(f); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: %v, want it missing", f, err)
+		}
+	}
+}
+
+func TestRuntimeBinary(t *testing.T) {
+	// Not podman: the runtime CONTAINER_RUNTIME names.
+	called := fakePodman(t, "")
+	t.Setenv("CONTAINER_RUNTIME", "docker")
+	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"))
+	if code != 1 || !strings.Contains(stderr, `"docker"`) {
+		t.Errorf("exit %d, stderr %q; want 1 and no docker", code, stderr)
+	}
+	if _, err := os.Stat(called); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("podman was called: %v", err)
+	}
+}
+
+func TestMinAvailable(t *testing.T) {
+	called := fakePodman(t, "")
+	code, _, stderr := run2("m01", "-out-root", t.TempDir(), "-min-available", "60000")
+	if code != 1 || !strings.Contains(stderr, "MemAvailable") || !strings.Contains(stderr, "-min-available") {
+		t.Errorf("exit %d, stderr %q; want 1 and the memory floor", code, stderr)
+	}
+	if _, err := os.Stat(called); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("podman was called: %v", err)
+	}
+	// The flag overrides the variable; the fake podman then shows
+	// leftovers everywhere.
+	fakePodman(t, "dravoip-g0a-relay-1")
+	t.Setenv("DRAVOIP_MIN_AVAILABLE_GIB", "60000")
+	if code, _, stderr := run2("m01", "-out-root", t.TempDir(), "-min-available", "0"); code != 1 || !strings.Contains(stderr, "leftovers") {
+		t.Errorf("exit %d, stderr %q; want 1 and the leftovers", code, stderr)
+	}
+}
+
+func TestOutRoot(t *testing.T) {
+	fakeRun(t, []g0a.Check{{Name: "sip bye answered"}}, func() {})
+	root := filepath.Join(t.TempDir(), "g0a")
+	code, stdout, stderr := run2("m01", "-out-root", root)
+	dir, report, _ := strings.Cut(stdout, "\n")
+	if code != 0 || filepath.Dir(dir) != root || !strings.HasPrefix(report, "ok run\n") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 0, the run directory under %s, then the report", code, stdout, stderr, root)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, g0a.RunIDFile))
+	if err != nil || strings.TrimSpace(string(b)) != filepath.Base(dir) {
+		t.Errorf("%s holds %q, %v; want the run ID that names the directory", g0a.RunIDFile, b, err)
+	}
+	for _, f := range []string{"smoke.txt", "run.json"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Error(err)
 		}
 	}
 }

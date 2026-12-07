@@ -147,8 +147,12 @@ var meminfo = "/proc/meminfo"
 
 // CheckMemory fails unless MemAvailable is over the floor MinAvailableVar
 // sets.
-func CheckMemory() error {
-	want, err := minAvailable(os.Getenv(MinAvailableVar))
+func CheckMemory() error { return CheckMemoryFloor(os.Getenv(MinAvailableVar)) }
+
+// CheckMemoryFloor fails unless MemAvailable is over gib GiB, a whole
+// number, or 4 if gib is empty.
+func CheckMemoryFloor(gib string) error {
+	want, err := minAvailable(gib)
 	if err != nil {
 		return err
 	}
@@ -163,7 +167,7 @@ func CheckMemory() error {
 				return fmt.Errorf("%s: %w", meminfo, err)
 			}
 			if avail := kb << 10; avail <= want {
-				return fmt.Errorf("MemAvailable is %d GiB, want over %d (%s)", avail>>30, want>>30, MinAvailableVar)
+				return fmt.Errorf("MemAvailable is %d GiB, want over %d (-min-available or %s)", avail>>30, want>>30, MinAvailableVar)
 			}
 			return nil
 		}
@@ -177,7 +181,7 @@ func minAvailable(v string) (int64, error) {
 	}
 	n, err := strconv.ParseUint(v, 10, 16)
 	if err != nil {
-		return 0, fmt.Errorf("%s=%q is not a whole number of GiB", MinAvailableVar, v)
+		return 0, fmt.Errorf("memory floor %q (-min-available or %s) is not a whole number of GiB", v, MinAvailableVar)
 	}
 	return int64(n) << 30, nil
 }

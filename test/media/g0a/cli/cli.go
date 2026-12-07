@@ -21,6 +21,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,9 +30,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -40,15 +43,18 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const usage = `usage: g0run m01 -out DIR [-duration 20s]
+const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
        g0run ng-sizes -dir DIR
 
 m01 calls ua-b from ua-a through relay-1 for the duration, in whole seconds
 from 5s to 30m, then writes the smoke checks to DIR/smoke.txt and stdout,
 the first of them the run itself, and the run's record to DIR/run.json.
-DIR must be missing or empty. Exit status: 0 when every check is ok, 1 when
-the run or a check failed or run.json could not be written, 2 for a usage
-error.
+DIR must be missing or empty. With -out-root, DIR is a new directory named
+by the run ID under the root, printed first on stdout. The run needs
+MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
+or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH. Exit
+status: 0 when every check is ok, 1 when the run or a check failed or
+run.json could not be written, 2 for a usage error.
 
 ng-sizes reads the capture of the finished G0a run in DIR and writes each NG
 request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
@@ -65,12 +71,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
 	t := topology.G0a()
-	c, dir, err := parse(args, t)
+	o, err := parse(args, t)
 	if err != nil {
 		warn(fmt.Errorf("%w\n%s", err, usage))
 		return 2
 	}
-	if err := g0a.CheckMemory(); err != nil {
+	c, dir := o.call, o.dir
+	if err := g0a.CheckMemoryFloor(o.minAvailable); err != nil {
+		warn(err)
+		return 1
+	}
+	if _, err := exec.LookPath(cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman")); err != nil {
 		warn(err)
 		return 1
 	}
@@ -83,6 +94,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	runID := g0a.NewRunID()
+	if o.root != "" {
+		dir = filepath.Join(o.root, runID)
+		if _, err := fmt.Fprintln(stdout, dir); err != nil {
+			warn(err)
+			return 1
+		}
+	}
 	s, runErr := runM01(ctx, rt, g0a.DefaultTcpdump(), dir, runID, c)
 	if runErr != nil {
 		warn(fmt.Errorf("m01: %w", runErr))
@@ -149,33 +167,48 @@ func ngSizes(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func parse(args []string, t topology.Topology) (g0a.Call, string, error) {
-	c := g0a.Call{Caller: "ua-a", Callee: "ua-b"}
+// m01Opts are the options of g0run m01.
+type m01Opts struct {
+	call         g0a.Call
+	dir, root    string
+	minAvailable string
+}
+
+func parse(args []string, t topology.Topology) (m01Opts, error) {
+	o := m01Opts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b"}}
 	if len(args) == 0 || args[0] != "m01" {
-		return c, "", errors.New("no m01 or ng-sizes")
+		return o, errors.New("no m01 or ng-sizes")
 	}
 	f := flag.NewFlagSet("m01", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	dir := f.String("out", "", "")
-	f.DurationVar(&c.Duration, "duration", 20*time.Second, "")
+	f.StringVar(&o.dir, "out", "", "")
+	f.StringVar(&o.root, "out-root", "", "")
+	f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
+	f.StringVar(&o.minAvailable, "min-available", os.Getenv(g0a.MinAvailableVar), "")
 	if err := f.Parse(args[1:]); err != nil {
-		return c, "", err
+		return o, err
 	}
 	switch {
-	case *dir == "":
-		return c, "", errors.New("no -out")
+	case (o.dir == "") == (o.root == ""):
+		return o, errors.New("want one of -out and -out-root")
 	case f.NArg() > 0:
-		return c, "", fmt.Errorf("unexpected %q", f.Args())
+		return o, fmt.Errorf("unexpected %q", f.Args())
 	}
-	if _, err := g0a.CallerArgs(t, c); err != nil {
-		return c, "", err
+	if _, err := strconv.ParseUint(cmp.Or(o.minAvailable, "4"), 10, 16); err != nil {
+		return o, fmt.Errorf("-min-available %q is not a whole number of GiB", o.minAvailable)
 	}
-	entries, err := os.ReadDir(*dir)
+	if _, err := g0a.CallerArgs(t, o.call); err != nil {
+		return o, err
+	}
+	if o.dir == "" {
+		return o, nil
+	}
+	entries, err := os.ReadDir(o.dir)
 	if err == nil && len(entries) > 0 {
-		err = fmt.Errorf("%s is not empty", *dir)
+		err = fmt.Errorf("%s is not empty", o.dir)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return c, "", err
+		return o, err
 	}
-	return c, *dir, nil
+	return o, nil
 }
