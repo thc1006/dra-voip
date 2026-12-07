@@ -1491,3 +1491,17 @@ func TestCaptureStats(t *testing.T) {
 		{"interface drops not printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "captures[0].droppedByInterface", "statsPrinted is false"},
 	})
 }
+
+func TestImageDigests(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("0", 64)
+	kamailio := func(r *Run) *Image { return &r.Build.Images[image(r, "kamailio")] }
+	checkChanges(t, "g0a-baseline", []change{
+		{"repoDigest not a digest", func(r *Run) { kamailio(r).RepoDigest = "not a digest" }, "build.images[2].repoDigest", "match"},
+		{"ref without digest", func(r *Run) { kamailio(r).Ref = "x@sha256:" }, "build.images[2].ref", "in lower case pinned by digest"},
+		{"upper case tag", func(r *Run) { kamailio(r).Ref = "x:6.1.6-RC1" + digest }, "build.images[2].ref", "in lower case pinned by digest"},
+		{"ref sha512", func(r *Run) { kamailio(r).Ref = "x@sha512:" + strings.Repeat("0", 128) }, "build.images[2].ref", "in lower case pinned by digest"},
+		{"other digest", func(r *Run) { kamailio(r).RepoDigest = PinnedRef("ghcr.io/kamailio/kamailio-ci" + digest) }, "build.images[2].repoDigest", "digest of ref"},
+		{"base without digest", func(r *Run) { r.Build.Images[image(r, "pjsua")].Base = "debian" }, "build.images[0].base", "match"},
+		{"base by digest", func(r *Run) { r.Build.Images[image(r, "pjsua")].Base = PinnedRef("debian" + digest) }, "", ""},
+	})
+}

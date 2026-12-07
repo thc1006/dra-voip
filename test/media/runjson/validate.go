@@ -114,6 +114,7 @@ var formats = map[reflect.Type]*regexp.Regexp{
 	reflect.TypeFor[Variant]():        regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`),
 	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
 	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`),
+	reflect.TypeFor[PinnedRef]():      regexp.MustCompile(`^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
 		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: [!-~][ -~]*$`),
 }
@@ -742,10 +743,12 @@ func (c *checker) images(r *Run) {
 			if im.RepoDigest != "" {
 				c.add(join(p, "repoDigest"), "is set, but a local build has no digest others can pull")
 			}
-		} else if !strings.Contains(im.Ref, "@sha256:") {
-			c.add(join(p, "ref"), "%s neither starts with %s nor is pinned by digest", im.Ref, OurImages)
+		} else if !formats[reflect.TypeFor[PinnedRef]()].MatchString(im.Ref) {
+			c.add(join(p, "ref"), "%s neither starts with %s nor is a reference in lower case pinned by digest", im.Ref, OurImages)
 		} else if im.RepoDigest == "" {
 			c.add(join(p, "repoDigest"), "is required for a pulled image")
+		} else if _, d, _ := strings.Cut(string(im.RepoDigest), "@"); !strings.HasSuffix(im.Ref, "@"+d) {
+			c.add(join(p, "repoDigest"), "%s is not the digest of ref", d)
 		}
 		if im.Upstream.Version == "" {
 			c.add(join(p, "upstream.version"), "is required")

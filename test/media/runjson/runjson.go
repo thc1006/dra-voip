@@ -340,12 +340,17 @@ type Image struct {
 	Name        string       `json:"name"`
 	Ref         string       `json:"ref"`
 	ID          ImageID      `json:"id"`
-	RepoDigest  string       `json:"repoDigest,omitempty"`
-	Base        string       `json:"base,omitempty"`
+	RepoDigest  PinnedRef    `json:"repoDigest,omitempty"`
+	Base        PinnedRef    `json:"base,omitempty"`
 	AptSnapshot *AptSnapshot `json:"aptSnapshot,omitempty"`
 	Upstream    Upstream     `json:"upstream"`
 	SBOM        ID           `json:"sbom,omitempty"`
 }
+
+// PinnedRef is an image reference pinned by digest, such as
+// docker.io/library/debian:trixie-slim@sha256:<digest>. A tag in it is in
+// lower case.
+type PinnedRef string
 
 // OurImages prefixes the references of the images we build.
 const OurImages = "localhost/dra-voip/"

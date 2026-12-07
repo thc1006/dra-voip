@@ -288,8 +288,8 @@
         "name": {"type": "string"},
         "ref": {"type": "string"},
         "id": {"$ref": "#/$defs/ImageID"},
-        "repoDigest": {"type": "string"},
-        "base": {"type": "string"},
+        "repoDigest": {"$ref": "#/$defs/PinnedRef"},
+        "base": {"$ref": "#/$defs/PinnedRef"},
         "aptSnapshot": {"anyOf": [{"$ref": "#/$defs/AptSnapshot"}, {"type": "null"}]},
         "upstream": {"$ref": "#/$defs/Upstream"},
         "sbom": {"$ref": "#/$defs/ID"}
@@ -299,6 +299,7 @@
       "type": "object", "additionalProperties": false, "required": ["debian", "debianSecurity"],
       "properties": {"debian": {"$ref": "#/$defs/SnapshotTime"}, "debianSecurity": {"$ref": "#/$defs/SnapshotTime"}}
     },
+    "PinnedRef": {"type": "string", "pattern": "^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$", "description": "An image reference pinned by digest: a name, an optional tag in lower case, @sha256: and the digest."},
     "SnapshotTime": {"type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z$"},
     "Upstream": {
       "type": "object", "additionalProperties": false, "required": ["version"],
