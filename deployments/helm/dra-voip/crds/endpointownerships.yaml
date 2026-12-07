@@ -83,3 +83,60 @@ spec:
                       items: {type: string, maxLength: 36}
               retired: {type: boolean, default: false}
               conflictAck: {type: integer, default: 0}
+          status:
+            type: object
+            properties:
+              generation: {type: integer}
+              txnID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              writerIncarnation: {type: integer}
+              bootNonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              writeID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+              witnessRequest:
+                type: object
+                required: [nonce]
+                properties:
+                  nonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                  setIDs: {type: array, maxItems: 256, items: {type: integer}}
+              witness:
+                type: object
+                required: [nonce, source, readTime, unattributed]
+                properties:
+                  nonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                  source: {type: string, enum: [kamailio, none]}
+                  kamailioToken: {type: string, maxLength: 32}
+                  readTime: {type: string, format: date-time, maxLength: 35}
+                  counts:
+                    type: array
+                    items:
+                      type: object
+                      required: [setID, claimUID, epoch, dialogs]
+                      properties:
+                        setID: {type: integer}
+                        claimUID: {type: string, maxLength: 36}
+                        epoch: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                        dialogs: {type: integer}
+                  unattributed: {type: integer}
+              retiredBlocks:
+                type: array
+                maxItems: 256
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [name]
+                items:
+                  type: object
+                  required: [name, clean]
+                  properties:
+                    name: {type: string, maxLength: 27, pattern: '^ep-[0-9a-f]{24}$'}
+                    clean: {type: boolean}
+              conflicts:
+                type: array
+                maxItems: 1024
+                x-kubernetes-list-type: atomic
+                items:
+                  type: object
+                  required: [nodeName, machineUUID, bootNonce, reason, at]
+                  properties:
+                    nodeName: {type: string, maxLength: 253}
+                    machineUUID: {type: string, maxLength: 36}
+                    bootNonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
+                    reason: {type: string, maxLength: 64}
+                    at: {type: string, format: date-time, maxLength: 35}
