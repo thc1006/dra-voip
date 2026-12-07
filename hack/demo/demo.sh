@@ -27,7 +27,9 @@
 # piece. Every step goes to OUT_DIR/steps.txt; the cluster is deleted at
 # the end unless DEMO_KEEP=1. A change in the loaded kernel modules fails
 # the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
-# the one built into _output/kind-node.
+# the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
+# the EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
+# the relay and its end, and summary.txt says what each shows.
 
 set -o errexit -o nounset -o pipefail
 
@@ -87,6 +89,19 @@ ended() {
   [[ -s $out/relay-termination.txt ]]
 }
 
+# snapshot NAME STATE writes the objects to OUT_DIR/summary/NAME.yaml and
+# a line on what they hold, after STATE, to summary.txt.
+snapshot() {
+  local objects=endpointownerships,relayepochs,resourceslices
+  "${kubectl[@]}" get "$objects" -o yaml >"$out/summary/$1.yaml"
+  "${kubectl[@]}" get "$objects" -o json | jq -r --arg f "$1.yaml" --arg state "$2" '
+    def named(k): [.items[] | select(.kind == k) | .metadata.name];
+    [.items[] | select(.kind == "ResourceSlice") | .spec.devices[]?] as $d |
+    "\($f): \($state): EndpointOwnership [\(named("EndpointOwnership") | join(" "))], " +
+    "RelayEpoch [\(named("RelayEpoch") | join(" "))], \($d | length) devices, " +
+    "\([$d[] | select((.taints // []) | length > 0)] | length) tainted"' >>"$out/summary/summary.txt"
+}
+
 available() {
   slice | jq -s -e '[.[].spec.devices[]? | select((.taints // []) | length > 0)] | length == 0'
 }
@@ -113,6 +128,8 @@ finish() {
 
 current=start
 : >"$out/steps.txt"
+mkdir -p "$out/summary"
+: >"$out/summary/summary.txt"
 modules >"$out/modules-before.txt"
 trap finish EXIT
 
@@ -156,6 +173,7 @@ helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
   --namespace dra-voip-system --create-namespace --wait --timeout 5m \
   --set witness.source=none --set "managedNamespaces={$ns}" \
   --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}"
+snapshot 1-chart "the chart installed"
 
 step "the relay"
 "${kubectl[@]}" apply -f "$out/manifests.yaml"
@@ -167,6 +185,7 @@ if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=3
   fail "relay-1 is not Ready"
 fi
 wait_for 60 RelayEpoch epoch
+snapshot 2-relay "relay-1 Ready with a RelayEpoch"
 
 step "the call"
 (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip")
@@ -184,4 +203,5 @@ wait_for 60 "termination message of relay-1" ended
 kill "$watcher" 2>/dev/null || true
 watcher=
 wait_for 180 "Available block on $worker" available
+snapshot 3-relay-end "relay-1 gone and its block Available"
 step "done"

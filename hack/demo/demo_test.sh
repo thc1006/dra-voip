@@ -86,6 +86,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     fi
     ;;
   "logs -n") echo "relay log" ;;
+  "get endpointownerships,relayepochs,resourceslices")
+    if [[ $* != *json* ]]; then echo "kind: List"; exit; fi
+    echo "{\"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"}},
+      {\"kind\": \"RelayEpoch\", \"metadata\": {\"name\": \"e1\"}},
+      {\"kind\": \"ResourceSlice\", \"spec\": {\"devices\": [{\"name\": \"d1\", \"taints\": [{}]}, {\"name\": \"d2\"}]}}]}" ;;
 esac'
 
 run() { # ARGS...
@@ -135,6 +140,13 @@ check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --
 check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
 check "demo waits for relay-1 to be gone" logged kubectl "wait -n voip-ns1 --for=delete pod/relay-1"
 check "demo keeps the relay's log" test -e "$tmp/out/relay.log"
+for f in 1-chart 2-relay 3-relay-end; do
+  check "demo keeps a snapshot $f" grep -qx "kind: List" "$tmp/out/summary/$f.yaml"
+done
+check "demo says what each snapshot shows" test "$(cat "$tmp/out/summary/summary.txt")" == \
+  "$(printf '%s: %s: EndpointOwnership [demo.10.89.1.3], RelayEpoch [e1], 2 devices, 1 tainted\n' \
+    1-chart.yaml "the chart installed" 2-relay.yaml "relay-1 Ready with a RelayEpoch" \
+    3-relay-end.yaml "relay-1 gone and its block Available")"
 check "demo reads the slice again for the Available block" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 
 repo
