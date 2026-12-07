@@ -663,6 +663,45 @@
       "diedEvent": true
     }
   ],
+  "judgments": [
+    {
+      "id": "negative-arrival-ua-b",
+      "direction": {
+        "callID": "a19b3c@ua-a",
+        "from": "ua-b",
+        "to": "ua-a"
+      },
+      "kind": "negative-arrival",
+      "result": "holds",
+      "evidence": [
+        "tap-lm-ua-1",
+        "ua-a-wav",
+        "clock-ua-1"
+      ],
+      "evidenceFrom": "2026-12-05T02:00:05.000125Z",
+      "evidenceTo": "2026-12-05T02:01:15.5Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": true
+    },
+    {
+      "id": "sdp-ua-a",
+      "direction": {
+        "callID": "a19b3c@ua-a",
+        "from": "ua-a",
+        "to": "ua-b"
+      },
+      "kind": "sdp",
+      "result": "holds",
+      "evidence": [
+        "tap-lm-ua-1",
+        "ua-a-wav"
+      ],
+      "evidenceFrom": "2026-12-05T02:00:05.000125Z",
+      "evidenceTo": "2026-12-05T02:01:15.5Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": false
+    }
+  ],
   "clocks": {
     "r": 0.25,
     "limitMs": 20,

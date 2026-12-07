@@ -41,6 +41,7 @@
     "captureHealth": {"type": "array", "items": {"$ref": "#/$defs/CaptureHealth"}, "description": "One entry per capture."},
     "directions": {"type": "array", "items": {"$ref": "#/$defs/Direction"}},
     "injections": {"type": "array", "items": {"$ref": "#/$defs/Injection"}},
+    "judgments": {"type": "array", "items": {"$ref": "#/$defs/Judgment"}, "description": "The conclusions the run is judged on."},
     "clocks": {"anyOf": [{"$ref": "#/$defs/Clocks"}, {"type": "null"}], "description": "Only for g0b and lab runs."},
     "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."}
   },
@@ -530,6 +531,30 @@
       "type": "object", "additionalProperties": false, "required": ["before", "after"],
       "properties": {"before": {"type": "integer"}, "after": {"type": "integer"}}
     },
+    "Judgment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "direction", "kind", "result", "evidenceFrom", "evidenceTo", "inEventUncertainty", "maintenanceSensitive"],
+      "description": "A conclusion of the analyzer and the evidence it rests on.",
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "direction": {"anyOf": [{"$ref": "#/$defs/DirectionKey"}, {"type": "null"}], "description": "Null for a judgment about the run as a whole."},
+        "kind": {"$ref": "#/$defs/JudgmentKind"},
+        "result": {"$ref": "#/$defs/JudgmentResult"},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}},
+        "evidence": {"type": "array", "items": {"$ref": "#/$defs/ID"}, "description": "IDs of files, captures and injections."},
+        "evidenceFrom": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "The span of the evidence on the main timeline, both ends included."},
+        "evidenceTo": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "inEventUncertainty": {"type": "boolean"},
+        "maintenanceSensitive": {"type": "boolean"}
+      }
+    },
+    "DirectionKey": {
+      "type": "object", "additionalProperties": false, "required": ["callID", "from", "to"],
+      "properties": {"callID": {"type": "string"}, "from": {"$ref": "#/$defs/Name"}, "to": {"$ref": "#/$defs/Name"}}
+    },
+    "JudgmentKind": {"enum": ["pass", "negative-arrival", "negative-delivery", "negative-audio", "injection-preconditions", "recording-length", "log-anchor",
+      "wav-anchors", "timing", "sdp", "packets", "no-transcoding", "own-frequency", "crosstalk", "sender-evidence", "capture-completeness", "clock", "rtcp"]},
+    "JudgmentResult": {"enum": ["holds", "fail", "void", "injection-invalid"]},
     "Clocks": {
       "type": "object", "additionalProperties": false, "required": ["r", "limitMs", "set", "clocksource", "domainEvents", "convergence"],
       "description": "Clock evidence. r and limitMs are copied from the oracle settings; set is the VMs whose readings the run maps to the host's timeline.",

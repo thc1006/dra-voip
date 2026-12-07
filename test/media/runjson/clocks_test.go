@@ -143,7 +143,7 @@ func notStartedG0b(r *Run, reasons ...Reason) {
 	for i := range r.Clocks.Probes {
 		r.Clocks.Probes[i].LastReadingAt, r.Clocks.Probes[i].MaxEpsilonMs = nil, nil
 	}
-	r.Clocks.DomainEvents = nil
+	r.Clocks.DomainEvents, r.Judgments = nil, nil
 }
 
 // TestChronydCovers checks the journals. One that does not cover the

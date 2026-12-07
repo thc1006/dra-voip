@@ -874,6 +874,39 @@ type StepCounts struct {
 	VMLast    int64 `json:"vmLast"`
 }
 
+// JudgmentKind is what a judgment checks.
+type JudgmentKind string
+
+// JudgmentResult is the result of a judgment.
+type JudgmentResult string
+
+// Judgment is one conclusion of the analyzer and the evidence it rests
+// on: file, capture and injection IDs, and the span of their times on the
+// main timeline, both ends included. Direction is null for a judgment
+// about the run as a whole. InEventUncertainty is set for a frequency
+// found within an event's bounds, where no cell can be told.
+// MaintenanceSensitive says whether maintenance could have
+// caused the result.
+type Judgment struct {
+	ID                   ID             `json:"id"`
+	Direction            *DirectionKey  `json:"direction"`
+	Kind                 JudgmentKind   `json:"kind"`
+	Result               JudgmentResult `json:"result"`
+	Reasons              []Reason       `json:"reasons,omitempty"`
+	Evidence             []ID           `json:"evidence,omitempty"`
+	EvidenceFrom         *time.Time     `json:"evidenceFrom"`
+	EvidenceTo           *time.Time     `json:"evidenceTo"`
+	InEventUncertainty   bool           `json:"inEventUncertainty"`
+	MaintenanceSensitive bool           `json:"maintenanceSensitive"`
+}
+
+// DirectionKey names a direction of directions.
+type DirectionKey struct {
+	CallID string `json:"callID"`
+	From   Name   `json:"from"`
+	To     Name   `json:"to"`
+}
+
 // Run is the content of run.json.
 type Run struct {
 	SchemaVersion int     `json:"schemaVersion"`
@@ -932,6 +965,9 @@ type Run struct {
 
 	Directions []Direction `json:"directions,omitempty"`
 	Injections []Injection `json:"injections,omitempty"`
+
+	// Judgments are the conclusions the run is judged on.
+	Judgments []Judgment `json:"judgments,omitempty"`
 
 	// Clocks and Lab are set for G0b and lab runs.
 	Clocks *Clocks `json:"clocks,omitempty"`

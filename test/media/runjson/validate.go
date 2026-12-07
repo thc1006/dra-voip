@@ -91,6 +91,10 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[ConfBackend]():   confBackends,
 	reflect.TypeFor[DeliveryNote]():  {"may-not-be-delivered"},
 	reflect.TypeFor[MarkerSide]():    {"before", "after"},
+
+	// Judgments.
+	reflect.TypeFor[JudgmentKind]():   judgmentKinds,
+	reflect.TypeFor[JudgmentResult](): {"holds", "fail", "void", "injection-invalid"},
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -168,6 +172,7 @@ func (r Run) Validate() error {
 	c.directions(&r)
 	c.captureIncomplete(&r)
 	c.injections(&r)
+	c.judgments(&r)
 	c.clocks(&r)
 	c.convergence(&r)
 	c.lab(&r)

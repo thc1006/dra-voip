@@ -617,6 +617,44 @@
       }
     }
   ],
+  "judgments": [
+    {
+      "id": "pass-ua-a",
+      "direction": {
+        "callID": "e2f3a4@ua-a",
+        "from": "ua-a",
+        "to": "ua-b"
+      },
+      "kind": "pass",
+      "result": "holds",
+      "evidence": [
+        "tap-lm-ua-1",
+        "ua-a-wav"
+      ],
+      "evidenceFrom": "2026-12-10T08:00:05.1Z",
+      "evidenceTo": "2026-12-10T08:01:55.9Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": true
+    },
+    {
+      "id": "pass-ua-b",
+      "direction": {
+        "callID": "e2f3a4@ua-a",
+        "from": "ua-b",
+        "to": "ua-a"
+      },
+      "kind": "pass",
+      "result": "holds",
+      "evidence": [
+        "tap-lm-ua-1",
+        "ua-a-wav"
+      ],
+      "evidenceFrom": "2026-12-10T08:00:05.1Z",
+      "evidenceTo": "2026-12-10T08:01:55.9Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": true
+    }
+  ],
   "clocks": {
     "r": 0.25,
     "limitMs": 20,

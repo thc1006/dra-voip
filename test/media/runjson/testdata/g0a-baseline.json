@@ -540,5 +540,43 @@
         "after": 96
       }
     }
+  ],
+  "judgments": [
+    {
+      "id": "negative-arrival-ua-a",
+      "direction": {
+        "callID": "5d0e81@ua-a",
+        "from": "ua-a",
+        "to": "ua-b"
+      },
+      "kind": "negative-arrival",
+      "result": "holds",
+      "evidence": [
+        "bridge",
+        "ua-a-wav"
+      ],
+      "evidenceFrom": "2026-12-04T15:00:05.25Z",
+      "evidenceTo": "2026-12-04T15:01:05.75Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": true
+    },
+    {
+      "id": "packets-ua-b",
+      "direction": {
+        "callID": "5d0e81@ua-a",
+        "from": "ua-b",
+        "to": "ua-a"
+      },
+      "kind": "packets",
+      "result": "holds",
+      "evidence": [
+        "bridge",
+        "ua-a-wav"
+      ],
+      "evidenceFrom": "2026-12-04T15:00:05.25Z",
+      "evidenceTo": "2026-12-04T15:01:05.75Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": false
+    }
   ]
 }
