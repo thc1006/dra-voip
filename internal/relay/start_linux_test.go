@@ -1,0 +1,170 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package relay
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"net"
+	"path/filepath"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/files"
+)
+
+const epoch = "0123456789abcdef0123456789abcdef"
+
+// node answers each AuthorizeStart with the next of replies, the last one
+// again when they run out; a nil reply never answers, and a dial error
+// fails the dial. It records when each dial happened.
+type node struct {
+	replies []any
+	dials   []time.Duration
+	start   time.Time
+	held    net.Conn // the server side of the last connection
+}
+
+func (n *node) dial(context.Context) (net.Conn, error) {
+	n.dials = append(n.dials, time.Since(n.start))
+	r := n.replies[min(len(n.dials), len(n.replies))-1]
+	if err, ok := r.(error); ok {
+		return nil, err
+	}
+	client, server := net.Pipe()
+	n.held = server
+	go func() {
+		if _, err := bufio.NewReader(server).ReadSlice('\n'); err != nil || r == nil {
+			return
+		}
+		_, _ = server.Write(authority.EncodeReply(r.(authority.Reply)))
+	}()
+	return client, nil
+}
+
+func reply(result, detail string) authority.Reply {
+	r := authority.Reply{V: 1, Op: authority.OpAuthorizeStart, Result: result, Detail: detail}
+	if result == authority.OK {
+		r.Epoch = epoch
+	}
+	return r
+}
+
+func seconds(ds []time.Duration) []float64 {
+	var s []float64
+	for i := 1; i < len(ds); i++ {
+		s = append(s, (ds[i] - ds[i-1]).Seconds())
+	}
+	return s
+}
+
+func TestRetryBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := &node{replies: []any{reply(authority.Unavailable, "external lock busy")}, start: time.Now()}
+		_, _, err := Authorize(t.Context(), n.dial)
+		if err == nil || err.Error() != "no epoch within 2m0s: Unavailable: external lock busy" {
+			t.Errorf("err %v", err)
+		}
+		gaps := seconds(n.dials)
+		if !slices.Equal(gaps[:6], []float64{0.5, 1, 2, 4, 5, 5}) || slices.ContainsFunc(gaps[5:], func(g float64) bool { return g != 5 }) {
+			t.Errorf("waits %v", gaps)
+		}
+		if last := n.dials[len(n.dials)-1]; last != 117500*time.Millisecond {
+			t.Errorf("last attempt at %v", last)
+		}
+	})
+}
+
+func TestNotRetried(t *testing.T) {
+	for _, code := range []string{authority.AlreadyAuthorized, authority.Revoked, authority.Retired, authority.BadRequest,
+		authority.CallerRejected, authority.NotPrepared, authority.SocketConflict} {
+		synctest.Test(t, func(t *testing.T) {
+			n := &node{replies: []any{reply(code, "why")}, start: time.Now()}
+			if _, _, err := Authorize(t.Context(), n.dial); err == nil || err.Error() != code+": why" || len(n.dials) != 1 {
+				t.Errorf("%s: %v after %d dials", code, err, len(n.dials))
+			}
+		})
+	}
+}
+
+func TestRetriesUntilEpoch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wrongOp := reply(authority.OK, "")
+		wrongOp.Op = authority.OpConfirmStart
+		n := &node{replies: []any{errors.New("no socket yet"), nil, wrongOp, reply(authority.OK, "")}, start: time.Now()}
+		c, got, err := Authorize(t.Context(), n.dial)
+		if err != nil || got != epoch {
+			t.Fatalf("epoch %q, %v", got, err)
+		}
+		// The second attempt waited a whole request timeout for its reply.
+		if want := []float64{0.5, 26, 2}; !slices.Equal(seconds(n.dials), want) {
+			t.Errorf("waits %v, want %v", seconds(n.dials), want)
+		}
+		// The connection stays open, with no deadline left.
+		time.Sleep(time.Hour)
+		go func() { _, _ = n.held.Write([]byte("x")) }()
+		if _, err := c.Read(make([]byte, 1)); err != nil {
+			t.Errorf("held connection: %v", err)
+		}
+		_ = c.Close()
+	})
+}
+
+func TestAuthorizeStopsWithContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		n := &node{replies: []any{reply(authority.Unavailable, "")}, start: time.Now()}
+		if _, _, err := Authorize(ctx, n.dial); !errors.Is(err, context.DeadlineExceeded) || len(n.dials) != 3 {
+			t.Errorf("%v after %d dials", err, len(n.dials))
+		}
+	})
+}
+
+type grant struct{}
+
+func (grant) AuthorizeStart(context.Context, authority.Caller) authority.Reply {
+	return authority.Reply{Result: authority.OK, Epoch: epoch}
+}
+func (grant) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.BadRequest}
+}
+func (grant) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.BadRequest}
+}
+
+func TestAuthorizeWithNodeServer(t *testing.T) {
+	dir := t.TempDir()
+	s, err := authority.Listen(dir, grant{}, func(string, int, int) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	dial := func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", filepath.Join(dir, files.SocketName))
+	}
+	c, got, err := Authorize(t.Context(), dial)
+	if err != nil || got != epoch {
+		t.Fatalf("epoch %q, %v", got, err)
+	}
+	_ = c.Close()
+}
