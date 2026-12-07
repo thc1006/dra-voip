@@ -43,8 +43,9 @@ subcommands:
   down      tear the lab down [-build ID]
   snapshot  take the base snapshot of the current build
   revert    revert the current build to its base snapshot
-  job       start a subcommand or g0run as a job that outlives the ssh
-            session: labctl job start -state DIR -- g0run lab m01 ...
+  job       start, status, wait or cancel a subcommand or g0run as a job
+            that outlives the ssh session: labctl job start -state DIR --
+            g0run lab m01 ...
   up, check and rebuild are not in this version.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`

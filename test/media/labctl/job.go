@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -58,6 +59,14 @@ type JobDone struct {
 
 // jobMax bounds the life of a job; its supervisor cancels it then.
 const jobMax = 6 * time.Hour
+
+// The exit status of job status for a job running, canceled or unknown;
+// a done job's is its own.
+const (
+	exitRunning  = 3
+	exitCanceled = 4
+	exitUnknown  = 5
+)
 
 // selfArgv starts labctl again, for the supervisor; tests replace it.
 var selfArgv = func() ([]string, error) {
@@ -105,7 +114,7 @@ func jobMain(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(args) < 3 || args[1] != "-state" {
-		return fail(2, "usage: labctl job start -state DIR -- COMMAND...")
+		return fail(2, "usage: labctl job start|supervise|status|wait|cancel -state DIR ID|-- COMMAND...")
 	}
 	sub, state, rest := args[0], args[2], args[3:]
 	switch sub {
@@ -124,6 +133,11 @@ func jobMain(args []string, stdout, stderr io.Writer) int {
 			return fail(2, "usage: labctl job supervise -state DIR ID")
 		}
 		return supervise(state, rest[0], stderr)
+	case "status", "wait", "cancel":
+		if len(rest) != 1 {
+			return fail(2, "usage: labctl job %s -state DIR ID", sub)
+		}
+		return jobQuery(sub, state, rest[0], stdout, stderr)
 	}
 	return fail(2, "unknown job subcommand %q", sub)
 }
@@ -263,3 +277,83 @@ func superviseG0run(args []string, forward func(func(bool))) int {
 	}
 	return 0
 }
+
+// jobState reads what is known of job id: done when done.json is there,
+// running while its supervisor, the same process, is, unknown otherwise.
+func jobState(state, id string) (JobRecord, *JobDone, string, error) {
+	var rec JobRecord
+	dir := jobDir(state, id)
+	if err := readJSONFile(filepath.Join(dir, "job.json"), &rec); err != nil {
+		return rec, nil, "", err
+	}
+	var d JobDone
+	switch err := readJSONFile(filepath.Join(dir, "done.json"), &d); {
+	case err == nil:
+		return rec, &d, "done", nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return rec, nil, "", err
+	}
+	if t, err := startTicks(rec.PID); err == nil && rec.PID > 0 && t == rec.StartTicks {
+		return rec, nil, "running", nil
+	}
+	return rec, nil, "unknown", nil
+}
+
+// jobQuery answers status, wait or cancel for job id. status prints done
+// with the job's exit code, canceled, running or unknown; unknown is a
+// job that left no done.json and whose supervisor is gone, so the lab's
+// state must be taken as unfinished. wait waits for done.json, then
+// prints the job's output; cancel sends the supervisor one SIGINT, only
+// if it is the same process, and waits for done.json up to 300 s.
+func jobQuery(sub, state, id string, stdout, stderr io.Writer) int {
+	rec, done, st, err := jobState(state, id)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
+		return 1
+	}
+	if sub == "cancel" && st == "running" {
+		if p, err := os.FindProcess(rec.PID); err == nil {
+			if t, err := startTicks(rec.PID); err == nil && t == rec.StartTicks {
+				_ = p.Signal(os.Interrupt)
+			}
+		}
+	}
+	for deadline := time.Now().Add(300 * time.Second); sub != "status" && st == "running"; {
+		if sub == "cancel" && time.Now().After(deadline) {
+			_, _ = fmt.Fprintln(stdout, "still running")
+			return 1
+		}
+		time.Sleep(jobPoll)
+		if rec, done, st, err = jobState(state, id); err != nil {
+			_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
+			return 1
+		}
+	}
+	if sub == "wait" {
+		if b, err := os.ReadFile(filepath.Join(jobDir(state, id), "out.log")); err == nil {
+			_, _ = stdout.Write(b)
+		}
+	}
+	switch {
+	case st == "running":
+		_, _ = fmt.Fprintln(stdout, "running")
+		return exitRunning
+	case st == "unknown":
+		_, _ = fmt.Fprintf(stdout, "unknown: job %s left no record of finishing; take the lab state as unfinished\n", id)
+		return exitUnknown
+	case done.Canceled:
+		_, _ = fmt.Fprintln(stdout, "canceled")
+		if sub == "cancel" {
+			return 0
+		}
+		return exitCanceled
+	}
+	_, _ = fmt.Fprintf(stdout, "done %d\n", done.ExitCode)
+	if sub == "cancel" {
+		return 0
+	}
+	return done.ExitCode
+}
+
+// jobPoll spaces the reads of a job's state; a variable for tests.
+var jobPoll = 2 * time.Second
