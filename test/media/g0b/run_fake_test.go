@@ -37,7 +37,25 @@ func testBuild() lab.BuildRecord {
 		HostStates: []lab.HostState{{Phase: "after:checks", Libvirt: "11.3.0", QEMU: "10.0.13",
 			Kernel: lab.KernelState{Release: testRelease, BootID: "host-boot"}}},
 		Forwarding: []lab.ForwardRead{{Phase: "before:prereq", Value: 1}}}
+	for _, vm := range lab.G0b().Names() {
+		r.VMs = append(r.VMs, lab.VMRecord{Name: vm, Boot: lab.BootRecord{VM: vm,
+			Boot:         lab.Boot{Kernel: testKernel, Initrd: lab.ImageDir + "/boot/initrd.img-" + testRelease, Cmdline: testCmdline},
+			KernelSHA256: strings.Repeat("a", 64), InitrdSHA256: strings.Repeat("a", 64), Release: testRelease, ProcCmdline: testCmdline}})
+	}
 	return r
+}
+
+const (
+	testKernel   = lab.ImageDir + "/boot/vmlinuz-" + testRelease
+	testCmdline  = "root=PARTUUID=p ro console=ttyS0"
+	testTracking = "0A4E0001,10.78.0.1,11,1765108800.0,0.0000001,0.0000001,0.0000002,1.0,0.0,0.01,0.0001,0.00001,16.0,Normal"
+)
+
+// vmFiles are the files of a healthy lab VM that a run reads.
+var vmFiles = map[string]string{
+	"/proc/sys/kernel/tainted": "0\n", "/proc/sys/kernel/osrelease": testRelease + "\n",
+	"/proc/sys/kernel/random/boot_id":                                  "vm-boot\n",
+	"/sys/devices/system/clocksource/clocksource0/current_clocksource": "kvm-clock\n",
 }
 
 // hostFiles is the / of a healthy lab host.
@@ -123,7 +141,27 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		return "", nil
 	case where == "cp" && cmd == "sudo -n ls -1A -- /etc/kubernetes/manifests":
 		return "etcd.yaml\nkube-apiserver.yaml\n", nil
+	case where != "" && len(argv) == 5 && argv[0] == "sh" && argv[3] == "sh":
+		if v, ok := vmFiles[argv[4]]; ok {
+			return v, nil
+		}
+		return "", &lab.ExitError{Code: 3}
+	case where != "" && cmd == "uname -r":
+		return testRelease + "\n", nil
+	case where != "" && cmd == "cat /proc/cmdline":
+		return testCmdline + "\n", nil
+	case where != "" && cmd == "sha256sum /var/lib/dravoip/install-done":
+		return strings.Repeat("d", 64) + "  /var/lib/dravoip/install-done\n", nil
+	case where != "" && cmd == "lsmod":
+		return "Module Size Used by\noverlay 1 0\n", nil
+	case where != "" && cmd == "chronyc -c tracking":
+		return testTracking + "\n", nil
 	case where != "":
+	case strings.HasPrefix(cmd, "env LC_ALL=C virsh -c qemu:///system dumpxml dravoip-lab-"):
+		return "<domain><os><kernel>" + testKernel + "</kernel><initrd>" + lab.ImageDir + "/boot/initrd.img-" + testRelease +
+			"</initrd><cmdline>" + testCmdline + "</cmdline></os></domain>", nil
+	case strings.HasPrefix(cmd, "sudo -n -- sha256sum -- "+lab.ImageDir+"/boot/"):
+		return strings.Repeat("a", 64) + "  " + argv[len(argv)-1] + "\n", nil
 	case cmd == "lsmod":
 		return "Module Size Used by\noverlay 1 0\n", nil
 	case strings.HasPrefix(cmd, "ip -d -j link show "):
