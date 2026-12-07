@@ -20,7 +20,10 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/google/uuid"
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/ids"
 )
 
 // flipStored flips one payload byte of the value at key.
@@ -65,6 +68,34 @@ func TestDeleteKeepsCorruptValues(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// Reads of binary values open them too: one flipped byte is corrupt.
+func TestBinaryReadsRejectCorrupt(t *testing.T) {
+	boot, _ := uuid.Parse(testBootID)
+	for _, tc := range []struct {
+		name string
+		path [][]byte
+		key  []byte
+		read func(tx *LocalTx) error
+	}{
+		{"boot", bs("boots"), boot[:], func(tx *LocalTx) error { _, _, err := readBoot(tx.tx, testBootID); return err }},
+		{"attempt", bs("rec", testRecord, "attempts"), append(testTxn[:], 0, 0, 0, 1), func(tx *LocalTx) error {
+			_, err := tx.Attempts(testRecord, testTxn)
+			return err
+		}},
+		{"abandoned", bs("rec", testRecord, "abandoned"), []byte{0x7b, 15: 0}, func(tx *LocalTx) error {
+			_, err := tx.Abandoned(testRecord, ids.TxnID{0x7b})
+			return err
+		}},
+	} {
+		db := intentDB(t)
+		mustUpdate(t, db, putHistory)
+		flipStored(t, db, tc.path, tc.key)
+		if err := db.View(func(tx *bolt.Tx) error { return tc.read(&LocalTx{tx}) }); verdict(err) != Corrupt {
+			t.Errorf("%s: %v, want corrupt", tc.name, err)
 		}
 	}
 }
