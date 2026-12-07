@@ -33,6 +33,7 @@ type Socket struct {
 	Family uint8 // AF_INET or AF_INET6
 	Proto  Proto
 	Local  netip.AddrPort
+	V6Only bool // INET_DIAG_SKV6ONLY was 1
 	Inode  uint64
 	State  uint8
 }
