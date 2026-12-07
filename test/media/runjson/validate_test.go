@@ -81,10 +81,32 @@ func TestSchemaVersion(t *testing.T) {
 	})
 }
 
+// shift moves every time in v by d.
+func shift(v reflect.Value, d time.Duration) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			shift(v.Elem(), d)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			shift(v.Index(i), d)
+		}
+	case reflect.Struct:
+		if t, ok := v.Interface().(time.Time); ok {
+			v.Set(reflect.ValueOf(t.Add(d)))
+			return
+		}
+		for i := range v.NumField() {
+			shift(v.Field(i), d)
+		}
+	}
+}
+
 func TestRunIDFormat(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"start 22 s later", func(r *Run) { r.Start = r.Start.Add(22 * time.Second) }, "", ""},
-		{"start 15 min later", func(r *Run) { r.Start, r.End = r.Start.Add(15*time.Minute), r.End.Add(15*time.Minute) }, "", ""},
+		{"start 15 min later", func(r *Run) { shift(reflect.ValueOf(r).Elem(), 15*time.Minute) }, "", ""},
 		{"start 1 s earlier", func(r *Run) { r.Start = r.Start.Add(-time.Second) }, "runID", "later than the start"},
 		{"ID 1 s later", func(r *Run) { r.RunID = "20261204T143001Z-1a2b" }, "runID", "later than the start"},
 		{"upper", func(r *Run) { r.RunID = "20261204T143000Z-1A2B" }, "runID", "match"},
@@ -1400,4 +1422,46 @@ func TestValidateScales(t *testing.T) {
 			t.Errorf("%d entries took %v of CPU time, but %d took %v", tc.n, big, tc.n/10, small)
 		})
 	}
+}
+
+func TestTimesDuringRun(t *testing.T) {
+	year := 365 * 24 * time.Hour
+	stop := toStopRelay(t)
+	checkChanges(t, "g0a-baseline", []change{
+		{"capture a minute early", func(r *Run) { r.Captures[0].Start = r.Start.Add(-time.Minute) }, "", ""},
+		{"capture 61 s early", func(r *Run) { r.Captures[0].Start = r.Start.Add(-61 * time.Second) }, "captures[0].start", "not within 1m0s"},
+		{"capture a year early", func(r *Run) { r.Captures[0].Start = r.Start.Add(-year) }, "captures[0].start", "not within"},
+		{"capture end a year late", func(r *Run) { r.Captures[0].End = r.End.Add(year) }, "captures[0].end", "not within"},
+		{"promisc in 1970", func(r *Run) { r.Captures[0].Promisc[0].At = time.Unix(0, 0).UTC() }, "captures[0].promisc[0].at", "not within"},
+		{"injection a year early", func(r *Run) {
+			in := &r.Injections[0]
+			for _, p := range []*time.Time{in.EMin, in.EMax, in.EMinMain, in.EMaxMain} {
+				*p = p.Add(-year)
+			}
+		}, "injections[0].eMinMain", "not within"},
+		{"finishedAt a year late", func(r *Run) { stop(r); r.Injections[0].FinishedAt.Value = r.End.Add(year) }, "injections[0].finishedAt.value", "not within"},
+		{"rejected finishedAt a year late", func(r *Run) {
+			stop(r)
+			f := r.Injections[0].FinishedAt
+			f.Value, f.Accepted, f.Reason = r.End.Add(year), false, "after the end of the run"
+		}, "", ""},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		// A VM's clock may be off by epsilonRelMs; the main interval is
+		// widened by it on both sides.
+		{"VM clock off by epsilon", func(r *Run) {
+			in := &r.Injections[0]
+			*in.EpsilonRelMs = 60_000
+			*in.EMin, *in.EMax = r.Start.Add(-90*time.Second), r.Start.Add(-90*time.Second+time.Millisecond)
+			*in.EMinMain, *in.EMaxMain = in.EMin.Add(-time.Minute), in.EMax.Add(time.Minute)
+			*in.WidthMs = 120_001
+		}, "", ""},
+		{"VM clock off by more", func(r *Run) {
+			in := &r.Injections[0]
+			*in.EpsilonRelMs = 60_000
+			*in.EMin, *in.EMax = r.Start.Add(-181*time.Second), r.Start.Add(-90*time.Second+time.Millisecond)
+			*in.EMinMain, *in.EMaxMain = in.EMin.Add(-time.Minute), in.EMax.Add(time.Minute)
+			*in.WidthMs = 211_001
+		}, "injections[0].eMin", "not within 3m0s"},
+	})
 }

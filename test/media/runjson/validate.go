@@ -912,6 +912,18 @@ func (r *Run) hosts() map[Name]bool {
 	return setOf(r.Build.Kernels, func(k Kernel) Name { return k.Host })
 }
 
+// slack is how far outside the run a time may lie: room for the clock of
+// a VM and for a sample taken just before or after the run. A time of
+// another day, year or time zone lies outside it.
+const slack = time.Minute
+
+// during reports t unless it lies within slack plus extra of the run.
+func (c *checker) during(r *Run, path string, t time.Time, extra time.Duration) {
+	if !t.IsZero() && (t.Before(r.Start.Add(-slack-extra)) || t.After(r.End.Add(slack+extra))) {
+		c.add(path, "is %s, not within %v of the run", t.Format(time.RFC3339Nano), slack+extra)
+	}
+}
+
 // captures checks the capture points.
 func (c *checker) captures(r *Run) {
 	if len(r.Captures) == 0 && r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
@@ -945,6 +957,11 @@ func (c *checker) captures(r *Run) {
 		}
 		if cp.End.Before(cp.Start) {
 			c.add(join(p, "end"), "is before start")
+		}
+		c.during(r, join(p, "start"), cp.Start, 0)
+		c.during(r, join(p, "end"), cp.End, 0)
+		for j, s := range cp.Promisc {
+			c.during(r, join(index(join(p, "promisc"), j), "at"), s.At, 0)
 		}
 		for _, f := range []struct {
 			name string
@@ -1241,6 +1258,23 @@ func (c *checker) injections(r *Run) {
 		}
 		c.fileRef(r, join(p, "readings"), in.Readings, "observer-readings")
 		c.interval(p, in, vms[host])
+		// The main interval is the VM's widened by epsilonRelMs.
+		var extra time.Duration
+		if e := in.EpsilonRelMs; e != nil && *e >= 0 && *e <= maxEpsilonRelMs {
+			extra = 2 * time.Duration(*e*float64(time.Millisecond))
+		}
+		for _, f := range []struct {
+			name string
+			t    *time.Time
+		}{{"eMin", in.EMin}, {"eMax", in.EMax}, {"eMinMain", in.EMinMain}, {"eMaxMain", in.EMaxMain}} {
+			if f.t != nil {
+				c.during(r, join(p, f.name), *f.t, extra)
+			}
+		}
+		// One not accepted records what the runtime said, sense or not.
+		if in.FinishedAt != nil && in.FinishedAt.Accepted {
+			c.during(r, join(p, "finishedAt.value"), in.FinishedAt.Value, 0)
+		}
 		c.finishedAt(r, p, in)
 	}
 	if r.Events.FaultInjections != n {

@@ -264,6 +264,10 @@ func TestFirstFailure(t *testing.T) {
 		r.Start, r.End, r.Reruns = r.Start.AddDate(0, 0, -3), r.End.AddDate(0, 0, -3), nil
 		bn := &r.Lab.BridgeNetfilter
 		bn.Before.At, bn.After.At = bn.Before.At.AddDate(0, 0, -3), bn.After.At.AddDate(0, 0, -3)
+		cp := &r.Captures[0]
+		for _, at := range []*time.Time{&cp.Start, &cp.End, cp.Stop.At, cp.LastPacketAt} {
+			*at = at.AddDate(0, 0, -3)
+		}
 	})
 	want := "Test commit `" + strings.Repeat("c", 64) + "`, run 20261207T080000Z-0aa1 on 2026-12-07.\n"
 	wantAll(t, draft(t, in, "-first", older), want)
