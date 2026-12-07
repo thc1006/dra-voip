@@ -28,6 +28,7 @@ import (
 
 const usage = `usage: injector foreign -to IP:PORT -duration D [-amplitude A]
        injector forge -from IP:PORT -to IP:PORT -ssrc N -seq N -ts N -duration D [-freq F] [-amplitude A]
+       injector mark -to IP:PORT -run ID -when before|after
 
 foreign sends RTP with PCMU of tone D, 1987 Hz, peaking at -amplitude
 (the UAs' tone peak by default), under a new random SSRC, from
@@ -40,6 +41,13 @@ forge sends the same, with a tone of -freq Hz (tone A by default) and no
 marker, from the address and port of -from through a raw socket, so it
 needs CAP_NET_RAW. Its packets continue a stream whose last packet had
 SSRC N, sequence number -seq and timestamp -ts; all three must be given.
+
+mark sends one UDP datagram, "DRAVOIP-MARK v1 ID before" or "... after",
+to IP:PORT, the discard port of a relay, which is neither a media nor an
+NG port. Sent before a call and after it, the two marks bound the capture
+of a call that has no traffic of its own to show the capture ran. It
+prints "mark WHEN BEFORE AFTER", the times read right before and after
+the send.
 
 Exit status: 0 when every packet was sent, 1 on a failure, 2 for a usage
 error.`
@@ -58,9 +66,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return foreign(ctx, args[1:], stdout, stderr)
 		case "forge":
 			return forge(ctx, args[1:], stdout, stderr)
+		case "mark":
+			return mark(ctx, args[1:], stdout, stderr)
 		}
 	}
-	return usageError(stderr, fmt.Errorf("no foreign or forge: %q", args))
+	return usageError(stderr, fmt.Errorf("no foreign, forge or mark: %q", args))
 }
 
 func usageError(stderr io.Writer, err error) int {
