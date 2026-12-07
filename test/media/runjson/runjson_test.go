@@ -18,7 +18,10 @@ package runjson
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -188,5 +191,105 @@ func TestRejectDuplicateNestedKeys(t *testing.T) {
 	data := bytes.Replace(readFile(t, "testdata/g0a-baseline.json"), []byte(`"kernelDrops": `), []byte(`"kernelDrops": 7, "kernelDrops": `), 1)
 	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "captures[0].kernelDrops: appears twice") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// The pjsua image prints the name of its conference bridge backend.
+func TestConferenceBackend(t *testing.T) {
+	data := readFile(t, "testdata/g0a-baseline.json")
+	old := `"conferenceBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND"`
+	if !bytes.Contains(data, []byte(old)) {
+		t.Fatalf("%s is not in the fixture", old)
+	}
+	for value, want := range map[string]string{
+		`"PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND"`: "",
+		`"PJMEDIA_CONF_SWITCH_BOARD_BACKEND"`:  "",
+		`"PARALLEL"`:                           "build.pjsua.conferenceBackend: \"PARALLEL\" is not one of",
+		`2`:                                    "conferenceBackend",
+	} {
+		_, err := Decode(bytes.NewReader(bytes.Replace(data, []byte(old), []byte(`"conferenceBackend": `+value), 1)))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: err = %v", value, err)
+		}
+	}
+}
+
+// Encode must write only what Decode reads back as it was.
+func TestEncodeOnlyJSON(t *testing.T) {
+	for name, mod := range map[string]func(r *Run){
+		"patch not UTF-8": func(r *Run) {
+			pt := r.Build.Images[0].Upstream.Patch
+			pt.Content = "flush \xff"
+			pt.SHA256 = SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))))
+		},
+		"keys not UTF-8": func(r *Run) { r.Kamailio.Modparams["x\xff"], r.Kamailio.Modparams["x\xfe"] = "1", "2" },
+		"NaN":            func(r *Run) { r.Directions[0].FirstRTPOffsetMs = new(math.NaN()) },
+		"Inf":            func(r *Run) { r.Directions[0].FirstRTPOffsetMs = new(math.Inf(1)) },
+	} {
+		r := fixture(t, "g0a-baseline")
+		mod(&r)
+		var out bytes.Buffer
+		if err := r.Validate(); err == nil {
+			t.Errorf("%s: valid", name)
+		}
+		if err := r.Encode(&out); err == nil || out.Len() > 0 {
+			t.Errorf("%s: Encode wrote %d bytes, err = %v", name, out.Len(), err)
+		}
+	}
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte(`"detail": "`), []byte("\"detail\": \"\xff"), 1)
+	if _, err := Decode(bytes.NewReader(data)); err == nil || !strings.Contains(err.Error(), "UTF-8") {
+		t.Errorf("0xff in a string: err = %v", err)
+	}
+}
+
+// A file of another version may have other fields; the error says which
+// version it is.
+func TestOtherVersion(t *testing.T) {
+	data := readFile(t, "testdata/g0a-smoke.json")
+	for _, v2 := range []string{`"schemaVersion": 2, "planHash": "ab",`, `"schemaVersion": 2, "attempt": "1",`} {
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(v2), 1)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || err.Error() != "run.json: schemaVersion is 2; read it with the commit that froze version 2" {
+			t.Errorf("%s: err = %v", v2, err)
+		}
+	}
+	// No version 0 exists, and another spelling of the key is unknown.
+	for old, want := range map[string]string{
+		`"schemaVersion": 0,`:                     "schemaVersion: is 0, want 1",
+		`"schemaVersion": 1, "SCHEMAVERSION": 2,`: "SCHEMAVERSION: unknown field",
+	} {
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(old), 1)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v", old, err)
+		}
+	}
+}
+
+func TestErrorOrder(t *testing.T) {
+	data := bytes.Replace(readFile(t, "testdata/g0a-smoke.json"), []byte("{\n"),
+		[]byte(`{"CASEID": "M01", "RunId": "20261204T143000Z-1a2b", "PURPOSE": "smoke",`+"\n"), 1)
+	r := fixture(t, "g0a-baseline")
+	r.Events.NGCommands, r.Events.FaultInjections = -1, -1
+	seen := map[string]bool{}
+	for range 50 {
+		_, err := Decode(bytes.NewReader(data))
+		seen[err.Error()+"\n--\n"+r.Validate().Error()] = true
+	}
+	if len(seen) != 1 {
+		t.Errorf("%d texts for the same errors", len(seen))
+	}
+}
+
+// Each error is one line that starts with its path, whatever the data hold.
+func TestErrorLines(t *testing.T) {
+	r := fixture(t, "g0a-baseline")
+	r.Resolved.RelayPorts[0].Relay = "relay-9\nverdict.value: forged"
+	err := r.Validate()
+	if err == nil || strings.Contains(err.Error(), "\nverdict.value") {
+		t.Errorf("err = %v", err)
+	}
+	data := bytes.Replace(readFile(t, "testdata/g0a-baseline.json"), []byte(`"modparams": {`), []byte(`"modparams": {"a\u001b[31m\nlab: is required": null,`), 1)
+	_, err = Decode(bytes.NewReader(data))
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b") || strings.Contains(err.Error(), "\nlab") {
+		t.Errorf("err = %q", err)
 	}
 }

@@ -23,10 +23,10 @@ import (
 	"time"
 )
 
-// threadCPU skips the test: only Linux gives the CPU time of one thread
-// through the syscall package.
+// threadCPU skips the test, which reads the CPU time of a thread on Linux
+// only, although FreeBSD, OpenBSD and AIX have RUSAGE_THREAD too.
 func threadCPU(t *testing.T) time.Duration {
 	t.Helper()
-	t.Skip("needs the CPU time of a thread, read with getrusage(RUSAGE_THREAD) on Linux only")
+	t.Skip("reads the CPU time of a thread with getrusage(RUSAGE_THREAD), on Linux only")
 	return 0
 }

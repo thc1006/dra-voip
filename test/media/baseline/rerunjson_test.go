@@ -133,7 +133,7 @@ func show(r RunResult) string {
 // that replaces one run per category in done and then one for a.
 func rerunErrors(fixture runjson.Run, it Item, done []runjson.RerunCategory, a Action) string {
 	r := fixture
-	r.CaseID, r.Variant = it.CaseID, it.Variant
+	r.CaseID, r.Variant = it.CaseID, runjson.Variant(it.Variant)
 	var reasons []runjson.Reason
 	for _, s := range a.Reasons {
 		reasons = append(reasons, runjson.Reason(s))

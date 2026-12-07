@@ -20,16 +20,19 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"path"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var (
 	purposes      = []string{"smoke", "calibration", "baseline", "robustness", "formal"}
+	roles         = []string{"formal", "diagnostic"}
 	environments  = []string{"g0a-podman", "g0a-docker", "g0b", "lab", "kind"}
 	verdictValues = []string{"PASS", "FAIL", "BLOCKED", "INVALID"}
 	causes        = []string{"unknown", "project", "upstream", "environment"}
@@ -44,13 +47,15 @@ var (
 	stopSignals     = []string{"SIGINT", "SIGTERM", "none"}
 	legs            = []string{"senderToRelay", "relayToReceiver"}
 	// pre-block is T5's rule loaded before the call; it is not an injection.
+	confBackends   = []string{"PJMEDIA_CONF_SWITCH_BOARD_BACKEND", "PJMEDIA_CONF_SERIAL_BRIDGE_BACKEND", "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND"}
 	injectionKinds = []string{"port-block", "stop-relay", "pre-block", "unblock", "half-block", "pause", "forged-rtp", "foreign-rtp"}
 	fileKinds      = []string{
 		// Media.
 		"wav", "tone", "pcap", "analysis", "pjsua-log", "pjsua-stdout", "wav-poll", "wrapper-log",
 		"tcpdump-stderr", "promisc", "link-stats", "filter-validation", "container-log",
 		"container-events", "container-state", "nft-counters", "ng-query", "observer-readings",
-		"kamailio-cfg", "g0a-bridge-netfilter", "call-params",
+		"kamailio-cfg", "g0a-bridge-netfilter", "call-params", "ip-counters", "tcpdump-exit", "harness-log",
+		"image-ids", "exit-status", "pjsua-stderr", "kamailio-check",
 		// Clocks.
 		"clock-probes", "chronyd-log", "chrony-tracking", "chrony-sources", "chrony-sourcestats",
 		"domain-events",
@@ -67,6 +72,7 @@ var (
 // enums maps each enum type to its values.
 var enums = map[reflect.Type][]string{
 	reflect.TypeFor[Purpose]():       purposes,
+	reflect.TypeFor[Role]():          roles,
 	reflect.TypeFor[Environment]():   environments,
 	reflect.TypeFor[VerdictValue]():  verdictValues,
 	reflect.TypeFor[Cause]():         causes,
@@ -80,6 +86,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[StopSignal]():    stopSignals,
 	reflect.TypeFor[Leg]():           legs,
 	reflect.TypeFor[InjectionKind](): injectionKinds,
+	reflect.TypeFor[ConfBackend]():   confBackends,
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -99,19 +106,26 @@ var reasonCategories = []string{
 var timePattern = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])` +
 	`T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$`)
 
+// compactTime is a time in UTC to the second without separators, each
+// field held to its range as in timePattern.
+const compactTime = `[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z`
+
 // formats maps each string type with a fixed format to its pattern.
 var formats = map[reflect.Type]*regexp.Regexp{
-	reflect.TypeFor[RunID]():          regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`),
+	reflect.TypeFor[RunID]():          regexp.MustCompile(`^` + compactTime + `-[0-9a-f]{4}$`),
 	reflect.TypeFor[SHA256]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
 	reflect.TypeFor[Commit]():         regexp.MustCompile(`^[0-9a-f]{64}$`),
 	reflect.TypeFor[UpstreamCommit](): regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`),
 	reflect.TypeFor[ImageID]():        regexp.MustCompile(`^sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[ID]():             regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`),
 	reflect.TypeFor[RelPath]():        regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$`),
+	reflect.TypeFor[Variant]():        regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`),
 	reflect.TypeFor[Name]():           regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`),
-	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`),
+	reflect.TypeFor[SnapshotTime]():   regexp.MustCompile(`^` + compactTime + `$`),
+	reflect.TypeFor[LinkType]():       regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`),
+	reflect.TypeFor[PinnedRef]():      regexp.MustCompile(`^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$`),
 	reflect.TypeFor[Reason](): regexp.MustCompile(
-		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: \S.*$`),
+		`^(` + strings.Join(reasonCategories, "|") + `)/[a-z0-9][a-z0-9-]*: [!-~][ -~]*$`),
 }
 
 // checker collects the rules a run breaks.
@@ -134,6 +148,7 @@ func (r Run) Validate() error {
 		c.add("schemaVersion", "is %d, want %d", r.SchemaVersion, SchemaVersion)
 	}
 	c.identity(&r)
+	c.notStarted(&r)
 	c.results(&r)
 	c.item(&r)
 	c.reruns(&r)
@@ -150,6 +165,10 @@ func (r Run) Validate() error {
 	c.lab(&r)
 	return errors.Join(c.errs...)
 }
+
+// maxSafeInteger is 2^53-1, the largest integer that every double holds
+// together with its neighbors (RFC 7493, section 2.2).
+const maxSafeInteger = 1<<53 - 1
 
 // value checks the times, enums and formats in v and below it.
 func (c *checker) value(path string, v reflect.Value, optional bool) {
@@ -170,7 +189,8 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 					c.add(path, "is required")
 				}
 			case t.Location() != time.UTC:
-				c.add(path, "must be in UTC and end in Z, not %s", t.Format("-07:00"))
+				// Decode gives time.UTC, so Encode must write only times in it.
+				c.add(path, "is in zone %q, not time.UTC; call UTC() on it", t.Location())
 			}
 			return
 		}
@@ -178,8 +198,30 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 			name, opt := jsonField(f)
 			c.value(join(path, name), v.FieldByIndex(f.Index), opt)
 		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
+		for _, k := range keys {
+			if !utf8.ValidString(k.String()) {
+				c.add(path, "has a key that is not valid UTF-8")
+				continue
+			}
+			c.value(join(path, k.String()), v.MapIndex(k), false)
+		}
+	case reflect.Uint64:
+		if v.Uint() > maxSafeInteger {
+			c.add(path, "is %d, over 2^53-1, which readers that hold numbers as doubles round", v.Uint())
+		}
+	case reflect.Float64:
+		if f := v.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+			c.add(path, "is %v, which JSON cannot hold", f)
+		}
 	case reflect.String:
 		s := v.String()
+		if !utf8.ValidString(s) {
+			c.add(path, "is not valid UTF-8")
+			return
+		}
 		re, isFormat := formats[v.Type()]
 		values, isEnum := enums[v.Type()]
 		switch {
@@ -189,6 +231,11 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 			}
 		case isFormat && !re.MatchString(s):
 			c.add(path, "%q does not match %s", s, re)
+		case v.Type() == reflect.TypeFor[RunID]() || v.Type() == reflect.TypeFor[SnapshotTime]():
+			// The pattern leaves the length of a month to this.
+			if _, err := time.Parse("20060102T150405Z", s[:16]); err != nil {
+				c.add(path, "%q is not a date: %v", s, err)
+			}
 		case isEnum && !slices.Contains(values, s):
 			c.add(path, "%q is not one of %s", s, strings.Join(values, ", "))
 		}
@@ -217,12 +264,61 @@ func (c *checker) identity(r *Run) {
 	} else if r.Attempt < 1 || r.Attempt > 3 {
 		c.add("attempt", "is %d, want 1 to 3", r.Attempt)
 	}
+	if r.Purpose == "formal" {
+		if r.PlanSHA256 == "" {
+			c.add("planSHA256", "is required for a formal run")
+		}
+		if r.Series < 1 {
+			c.add("series", "is %d, want at least 1", r.Series)
+		}
+		switch {
+		case r.Role == "":
+			c.add("role", "is required for a formal run")
+		case r.Role == "diagnostic" && (r.Diagnoses < 1 || r.Diagnoses >= r.Series):
+			c.add("diagnoses", "is %d, want an earlier series, 1 to %d", r.Diagnoses, r.Series-1)
+		case r.Role != "diagnostic" && r.Diagnoses != 0:
+			c.add("diagnoses", "is only for a diagnostic series")
+		}
+	} else {
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{{"planSHA256", r.PlanSHA256 != ""}, {"series", r.Series != 0}, {"role", r.Role != ""}, {"diagnoses", r.Diagnoses != 0}} {
+			if f.set {
+				c.add(f.name, "is only for formal runs")
+			}
+		}
+	}
 	if r.End.Before(r.Start) {
 		c.add("end", "is before start")
 	}
 	// The ID is made first: G0b then waits for the clocks before it starts.
 	if at := r.Start.UTC().Format("20060102T150405Z"); formats[reflect.TypeFor[RunID]()].MatchString(string(r.RunID)) && string(r.RunID[:16]) > at {
 		c.add("runID", "is later than the start time, %s", at)
+	}
+}
+
+// notStarted checks that a run that did not start has nothing that
+// starting it would bring.
+func (c *checker) notStarted(r *Run) {
+	if len(r.NotStarted) == 0 {
+		return
+	}
+	unique(c, "notStarted", r.NotStarted)
+	for _, f := range []struct {
+		name string
+		n    int
+	}{
+		{"events.calls", r.Events.Calls}, {"ngRequests", len(r.NGRequests)}, {"captures", len(r.Captures)},
+		// The checks run before the UAs and relays start.
+		{"uas", len(r.UAs)}, {"relays", len(r.Relays)},
+	} {
+		if f.n > 0 {
+			c.add(f.name, "has %d, but the run did not start (notStarted)", f.n)
+		}
+	}
+	if r.Purpose == "smoke" && len(r.Smoke) > 0 && r.Smoke[0].OK {
+		c.add("smoke[0].ok", "is true, but the run did not start (notStarted)")
 	}
 }
 
@@ -288,6 +384,7 @@ func (c *checker) results(r *Run) {
 				c.add("verdict.cause", "is %q; a BLOCKED run is blocked by its environment", v.Cause)
 			}
 		}
+		unique(c, "verdict.reasons", v.Reasons)
 		if v.Value != "PASS" && len(v.Reasons) == 0 {
 			c.add("verdict.reasons", "%s needs at least one reason", v.Value)
 		}
@@ -304,6 +401,7 @@ func (c *checker) results(r *Run) {
 		}
 	}
 	if o := r.Outcome; o != nil {
+		unique(c, "outcome.reasons", o.Reasons)
 		voidable := o.Declared == "void" || o.Declared == "injection-invalid"
 		switch {
 		case voidable && len(o.DeclaredReasons) == 0:
@@ -350,10 +448,13 @@ func (c *checker) results(r *Run) {
 	names := map[string]bool{}
 	for i, s := range r.Smoke {
 		if dup(names, s.Name) {
-			c.add(join(index("smoke", i), "name"), "%s is listed twice", s.Name)
+			c.add(join(index("smoke", i), "name"), "%q is listed twice", s.Name)
 		}
-		if !s.OK && s.Error == "" {
+		switch {
+		case !s.OK && s.Error == "":
 			c.add(join(index("smoke", i), "error"), "is required when ok is false")
+		case s.OK && s.Error != "":
+			c.add(join(index("smoke", i), "error"), "is set, but ok is true")
 		}
 	}
 }
@@ -456,9 +557,6 @@ func (c *checker) item(r *Run) {
 		if !formalCaseID.MatchString(r.CaseID) {
 			c.add("caseID", "%q does not match %s", r.CaseID, formalCaseID)
 		}
-		if r.Purpose == "formal" && r.Variant != "" {
-			c.add("variant", "is set, but formal cases have no variants")
-		}
 		return
 	}
 	var rows []g0Item
@@ -472,7 +570,7 @@ func (c *checker) item(r *Run) {
 		return
 	}
 	i := slices.IndexFunc(rows, func(it g0Item) bool {
-		return slices.Contains(it.variants, r.Variant) || it.variants == nil && r.Variant == ""
+		return slices.Contains(it.variants, string(r.Variant)) || it.variants == nil && r.Variant == ""
 	})
 	if i < 0 {
 		var all []string
@@ -560,7 +658,9 @@ func (c *checker) inputs(r *Run) {
 		}
 	case r.media() && r.OracleSHA256 == "":
 		c.add("oracleSHA256", "is required for a %s media run", r.Purpose)
-	case !r.media() && r.OracleSHA256 != "":
+	// The hash is fixed before the run, so one that did not start, and has
+	// no UAs, may keep it.
+	case !r.media() && r.OracleSHA256 != "" && len(r.NotStarted) == 0:
 		c.add("oracleSHA256", "is set, but this is not a media run")
 	}
 	if r.Seed == nil && r.Purpose != "smoke" {
@@ -581,16 +681,26 @@ func (c *checker) inputs(r *Run) {
 		}
 		// Not by port: a relay may give a later call a port it released.
 		if dup(ports, [4]string{p.Relay, p.CallID, p.UA, string(p.Component)}) {
-			c.add(index("resolved.relayPorts", i), "the %s port of %s towards %s for %q is listed twice", p.Component, p.Relay, p.UA, p.CallID)
+			c.add(index("resolved.relayPorts", i), "the %s port of %q towards %q for %q is listed twice", p.Component, p.Relay, p.UA, p.CallID)
 		}
 	}
 	if r.Events.Calls != len(r.Resolved.CallIDs) {
 		c.add("events.calls", "is %d, but resolved.callIDs has %d", r.Events.Calls, len(r.Resolved.CallIDs))
 	}
-	for name, n := range map[string]int{"ngCommands": r.Events.NGCommands, "faultInjections": r.Events.FaultInjections} {
-		if n < 0 {
-			c.add(join("events", name), "is negative")
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"ngCommands", r.Events.NGCommands}, {"faultInjections", r.Events.FaultInjections}} {
+		if f.n < 0 {
+			c.add(join("events", f.name), "is negative")
 		}
+	}
+	// A retransmission is a request of its own but reuses the cookie.
+	switch n, q := r.Events.NGCommands, len(r.NGRequests); {
+	case n == 0 && q > 0, n > 0 && q == 0:
+		c.add("events.ngCommands", "is %d, but ngRequests has %d", n, q)
+	case n > q:
+		c.add("events.ngCommands", "is %d, over the %d NG requests", n, q)
 	}
 	for i, q := range r.NGRequests {
 		if q.Bytes <= 0 {
@@ -611,14 +721,39 @@ func (c *checker) files(r *Run) {
 			c.add(path, "%s is used twice", id)
 		}
 	}
+	byPath, byHash := map[RelPath]int{}, map[SHA256]int{}
 	for i, f := range r.Files {
 		p := index("files", i)
 		id(join(p, "id"), f.ID)
 		if dup(paths, f.Path) {
 			c.add(join(p, "path"), "%s is listed twice", f.Path)
 		}
-		if f.Bytes < 0 {
+		byPath[f.Path] = i
+		switch j, ok := byHash[f.SHA256]; {
+		case !ok:
+			byHash[f.SHA256] = i
+		case r.Files[j].Bytes != f.Bytes:
+			c.add(join(p, "bytes"), "is %d, but files[%d] has the same sha256 and %d", f.Bytes, j, r.Files[j].Bytes)
+		}
+		switch {
+		case f.Bytes < 0:
 			c.add(join(p, "bytes"), "is negative")
+		case f.Bytes == 0 && f.SHA256 != emptySHA256:
+			c.add(join(p, "sha256"), "is not the SHA-256 of no bytes, but bytes is 0")
+		case f.Bytes > 0 && f.SHA256 == emptySHA256:
+			c.add(join(p, "bytes"), "is %d, but sha256 is the SHA-256 of no bytes", f.Bytes)
+		}
+		// NAME_MAX on Linux.
+		if slices.ContainsFunc(strings.Split(string(f.Path), "/"), func(e string) bool { return len(e) > 255 }) {
+			c.add(join(p, "path"), "has a name over 255 bytes")
+		}
+	}
+	// A path is not also a directory of another.
+	for i, f := range r.Files {
+		for dir, _, ok := cutLast(string(f.Path)); ok; dir, _, ok = cutLast(dir) {
+			if j, ok := byPath[RelPath(dir)]; ok {
+				c.add(join(index("files", i), "path"), "is under %s, but files[%d] is a file", dir, j)
+			}
 		}
 	}
 	for i, cp := range r.Captures {
@@ -627,6 +762,17 @@ func (c *checker) files(r *Run) {
 	for i, in := range r.Injections {
 		id(join(index("injections", i), "id"), in.ID)
 	}
+}
+
+// emptySHA256 is the SHA-256 of no bytes.
+const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// cutLast cuts s around its last slash.
+func cutLast(s string) (before, after string, found bool) {
+	if i := strings.LastIndexByte(s, '/'); i >= 0 {
+		return s[:i], s[i+1:], true
+	}
+	return s, "", false
 }
 
 // fileRef checks that id, if set, names a file of the kind.
@@ -665,6 +811,36 @@ func (c *checker) processes(r *Run) {
 		c.fileRef(r, join(p, "stdout"), ua.Stdout, "pjsua-stdout")
 		c.fileRef(r, join(p, "wavPoll"), ua.WAVPoll, "wav-poll")
 	}
+	// UAs and relays run on a machine in build.kernels; in the lab, on a VM.
+	hosts, vms := r.hosts(), map[Name]bool{}
+	for _, k := range r.Build.Kernels {
+		vms[k.Host] = k.Role == "vm"
+	}
+	host := func(path string, h Name) {
+		switch {
+		case r.libvirt() && !vms[h]:
+			c.add(path, "%s is not a VM in build.kernels", h)
+		case !hosts[h]:
+			c.add(path, "%s is not a host in build.kernels", h)
+		}
+	}
+	for i, ua := range r.UAs {
+		host(join(index("uas", i), "host"), ua.Host)
+	}
+	for i, p := range r.Relays {
+		host(join(index("relays", i), "host"), p.Host)
+	}
+	// Every G0 call goes through a relay that Kamailio drives over NG.
+	if r.g0() && r.Events.Calls > 0 && !r.failed("run") {
+		for _, f := range []struct {
+			name string
+			n    int
+		}{{"relays", len(r.Relays)}, {"ngRequests", len(r.NGRequests)}} {
+			if f.n == 0 {
+				c.add(f.name, "is required for a G0 run with calls")
+			}
+		}
+	}
 	relays := map[Name]bool{}
 	for i, p := range r.Relays {
 		if dup(relays, p.Name) {
@@ -676,7 +852,7 @@ func (c *checker) processes(r *Run) {
 	}
 	for i, p := range r.Resolved.RelayPorts {
 		if !relays[Name(p.Relay)] {
-			c.add(join(index("resolved.relayPorts", i), "relay"), "%s is not in relays", p.Relay)
+			c.add(join(index("resolved.relayPorts", i), "relay"), "%q is not in relays", p.Relay)
 		}
 		if !names[Name(p.UA)] {
 			c.add(join(index("resolved.relayPorts", i), "ua"), "%q is not in uas", p.UA)
@@ -684,7 +860,7 @@ func (c *checker) processes(r *Run) {
 	}
 	for i, q := range r.NGRequests {
 		if !relays[Name(q.Relay)] {
-			c.add(join(index("ngRequests", i), "relay"), "%s is not in relays", q.Relay)
+			c.add(join(index("ngRequests", i), "relay"), "%q is not in relays", q.Relay)
 		}
 	}
 }
@@ -698,8 +874,11 @@ func (c *checker) images(r *Run) {
 	ids, names := map[ImageID]bool{}, map[string]bool{}
 	for i, im := range r.Build.Images {
 		p := index("build.images", i)
+		if im.Name == "" {
+			c.add(join(p, "name"), "is required")
+		}
 		if byID, byName := dup(ids, im.ID), dup(names, im.Name); byID || byName {
-			c.add(p, "%s %s is listed twice", im.Name, im.ID)
+			c.add(p, "%q %s is listed twice", im.Name, im.ID)
 		}
 		if strings.HasPrefix(im.Ref, OurImages) {
 			for _, f := range []struct {
@@ -716,10 +895,12 @@ func (c *checker) images(r *Run) {
 			if im.RepoDigest != "" {
 				c.add(join(p, "repoDigest"), "is set, but a local build has no digest others can pull")
 			}
-		} else if !strings.Contains(im.Ref, "@sha256:") {
-			c.add(join(p, "ref"), "%s neither starts with %s nor is pinned by digest", im.Ref, OurImages)
+		} else if !formats[reflect.TypeFor[PinnedRef]()].MatchString(im.Ref) {
+			c.add(join(p, "ref"), "%s neither starts with %s nor is a reference in lower case pinned by digest", im.Ref, OurImages)
 		} else if im.RepoDigest == "" {
 			c.add(join(p, "repoDigest"), "is required for a pulled image")
+		} else if _, d, _ := strings.Cut(string(im.RepoDigest), "@"); !strings.HasSuffix(im.Ref, "@"+d) {
+			c.add(join(p, "repoDigest"), "%s is not the digest of ref", d)
 		}
 		if im.Upstream.Version == "" {
 			c.add(join(p, "upstream.version"), "is required")
@@ -776,6 +957,9 @@ func (c *checker) toolsAndKernels(r *Run) {
 	}
 	if r.libvirt() && !slices.ContainsFunc(r.Build.Kernels, func(k Kernel) bool { return k.Role == "lab-host" }) {
 		c.add("build.kernels", "needs the lab-host in %s", r.Environment)
+	}
+	if r.g0a() && !hosts["g0a-host"] {
+		c.add("build.kernels", "needs the g0a-host in %s", r.Environment)
 	}
 }
 
@@ -887,6 +1071,18 @@ func (r *Run) hosts() map[Name]bool {
 	return setOf(r.Build.Kernels, func(k Kernel) Name { return k.Host })
 }
 
+// slack is how far outside the run a time may lie: room for the clock of
+// a VM and for a sample taken just before or after the run. A time of
+// another day, year or time zone lies outside it.
+const slack = time.Minute
+
+// during reports t unless it lies within slack plus extra of the run.
+func (c *checker) during(r *Run, path string, t time.Time, extra time.Duration) {
+	if !t.IsZero() && (t.Before(r.Start.Add(-slack-extra)) || t.After(r.End.Add(slack+extra))) {
+		c.add(path, "is %s, not within %v of the run", t.Format(time.RFC3339Nano), slack+extra)
+	}
+}
+
 // captures checks the capture points.
 func (c *checker) captures(r *Run) {
 	if len(r.Captures) == 0 && r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
@@ -906,7 +1102,7 @@ func (c *checker) captures(r *Run) {
 			c.add(join(p, "filterSHA256"), "is not the SHA-256 of filter")
 		}
 		for _, f := range []struct{ name, v string }{
-			{"netns", cp.Netns}, {"interface", cp.Interface}, {"linkType", cp.LinkType}, {"tcpdump", cp.Tcpdump}, {"libpcap", cp.Libpcap},
+			{"netns", cp.Netns}, {"interface", cp.Interface}, {"tcpdump", cp.Tcpdump}, {"libpcap", cp.Libpcap},
 		} {
 			if f.v == "" {
 				c.add(join(p, f.name), "is required")
@@ -921,13 +1117,25 @@ func (c *checker) captures(r *Run) {
 		if cp.End.Before(cp.Start) {
 			c.add(join(p, "end"), "is before start")
 		}
+		c.during(r, join(p, "start"), cp.Start, 0)
+		c.during(r, join(p, "end"), cp.End, 0)
+		for j, s := range cp.Promisc {
+			c.during(r, join(index(join(p, "promisc"), j), "at"), s.At, 0)
+		}
 		for _, f := range []struct {
 			name string
 			n    *int
 		}{{"kernelDrops", cp.KernelDrops}, {"droppedByInterface", cp.DroppedByInterface}} {
-			if f.n != nil && *f.n < 0 {
+			switch {
+			case f.n != nil && *f.n < 0:
 				c.add(join(p, f.name), "is negative")
+			case f.n != nil && !cp.StatsPrinted:
+				c.add(join(p, f.name), "is set, but statsPrinted is false")
 			}
+		}
+		// tcpdump prints the kernel drops whenever it prints statistics.
+		if cp.StatsPrinted && cp.KernelDrops == nil {
+			c.add(join(p, "kernelDrops"), "is required when statsPrinted is true")
 		}
 		// Unicast between bridge ports is seen only in promiscuous mode.
 		if r.g0a() && len(cp.Promisc) == 0 {
@@ -996,11 +1204,11 @@ func (c *checker) directions(r *Run) {
 		callID   string
 		from, to Name
 	}
-	seen := map[key]bool{}
+	seen, all := map[key]bool{}, setOf(r.Directions, func(d Direction) key { return key{d.CallID, d.From, d.To} })
 	for i, d := range r.Directions {
 		p := index("directions", i)
 		if dup(seen, key{d.CallID, d.From, d.To}) {
-			c.add(p, "%s from %s to %s is listed twice", d.CallID, d.From, d.To)
+			c.add(p, "%q from %s to %s is listed twice", d.CallID, d.From, d.To)
 		}
 		if !calls[d.CallID] {
 			c.add(join(p, "callID"), "%q is not in resolved.callIDs", d.CallID)
@@ -1015,6 +1223,10 @@ func (c *checker) directions(r *Run) {
 		}
 		if d.From == d.To {
 			c.add(join(p, "to"), "is from too")
+		}
+		// A call carries RTP both ways.
+		if d.From != d.To && !all[key{d.CallID, d.To, d.From}] {
+			c.add(p, "%s to %s is listed, but not %s to %s", d.From, d.To, d.To, d.From)
 		}
 		c.loss(join(p, "loss.senderToRelay"), d.Loss.SenderToRelay)
 		c.loss(join(p, "loss.relayToReceiver"), d.Loss.RelayToReceiver)
@@ -1152,12 +1364,17 @@ func (c *checker) counts(p string, l LossResult) {
 		if (l.Segments >= 1) != (l.Denominator >= 1) || l.Segments > l.Denominator {
 			c.add(join(p, "segments"), "is %d with a denominator of %d; both are 0, or it is 1 to the denominator", l.Segments, l.Denominator)
 		}
-		// The receiver has each sender packet that is not lost, and the extra.
-		if took := l.Denominator - l.Lost + l.Extra; distinct < took {
-			c.add(join(p, "receiver.packets"), "leaves %d distinct packets, under the denominator less lost plus extra, %d", distinct, took)
+		// The receiver has each sender packet that is not lost, and the
+		// extra. Each side of the comparison is a difference of counts
+		// that are not negative, so neither overflows.
+		if nonNeg(l.Denominator, l.Lost, l.Extra, r.Packets, r.Duplicates) && distinct-l.Extra < l.Denominator-l.Lost {
+			c.add(join(p, "receiver.packets"), "leaves %d distinct packets less %d extra, under the denominator less lost, %d", distinct, l.Extra, l.Denominator-l.Lost)
 		}
 	}
 }
+
+// nonNeg reports whether no count in n is negative.
+func nonNeg(n ...int) bool { return !slices.ContainsFunc(n, func(v int) bool { return v < 0 }) }
 
 // rounding is the error allowed when moving a time to the main timeline.
 const rounding = time.Microsecond
@@ -1167,6 +1384,16 @@ const rounding = time.Microsecond
 // VM paused or reverted during the call gives a value of many seconds; that
 // run is voided, and its run.json must still be valid.
 const maxEpsilonRelMs = 1_000_000_000
+
+// clockName matches the name of a clock, such as CLOCK_REALTIME.
+var clockName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// ruleKinds are the injections that load or delete an nft rule, and
+// counterKinds those whose rule counts its hits.
+var (
+	ruleKinds    = []InjectionKind{"port-block", "pre-block", "unblock", "half-block"}
+	counterKinds = []InjectionKind{"port-block", "pre-block", "half-block"}
+)
 
 // injections checks the injected faults and their intervals.
 func (c *checker) injections(r *Run) {
@@ -1190,16 +1417,15 @@ func (c *checker) injections(r *Run) {
 		}
 		name, host, ok := strings.Cut(in.Clock, "@")
 		switch {
-		case !ok || name == "":
+		case !ok || !clockName.MatchString(name):
 			c.add(join(p, "clock"), "%q is not <clock>@<host>", in.Clock)
 		case !hosts[Name(host)]:
-			c.add(join(p, "clock"), "%s is not a host in build.kernels", host)
+			c.add(join(p, "clock"), "%q is not a host in build.kernels", host)
 		}
 		if in.Observer == "nftclock" && r.Build.Tools.Nftclock == "" {
 			c.add("build.tools.nftclock", "is required, as %s uses nftclock", p)
 		}
-		rule := slices.Contains([]InjectionKind{"port-block", "pre-block", "unblock", "half-block"}, in.Kind)
-		counter := slices.Contains([]InjectionKind{"port-block", "pre-block", "half-block"}, in.Kind)
+		rule, counter := slices.Contains(ruleKinds, in.Kind), slices.Contains(counterKinds, in.Kind)
 		for _, f := range []struct {
 			name    string
 			missing bool
@@ -1211,11 +1437,37 @@ func (c *checker) injections(r *Run) {
 				c.add(join(p, f.name), "is required for %s", in.Kind)
 			}
 		}
+		for _, f := range []struct {
+			name string
+			set  bool
+			kind []InjectionKind
+		}{{"rule", in.Rule != "", ruleKinds}, {"nftCounter", in.NFTCounter != nil, counterKinds}} {
+			if f.set && !slices.Contains(f.kind, in.Kind) {
+				c.add(join(p, f.name), "is only for %v", f.kind)
+			}
+		}
 		if in.NFTCounter != nil && in.NFTCounter.After < in.NFTCounter.Before {
 			c.add(join(p, "nftCounter.after"), "is %d, below before %d", in.NFTCounter.After, in.NFTCounter.Before)
 		}
 		c.fileRef(r, join(p, "readings"), in.Readings, "observer-readings")
 		c.interval(p, in, vms[host])
+		// The main interval is the VM's widened by epsilonRelMs.
+		var extra time.Duration
+		if e := in.EpsilonRelMs; e != nil && *e >= 0 && *e <= maxEpsilonRelMs {
+			extra = 2 * time.Duration(*e*float64(time.Millisecond))
+		}
+		for _, f := range []struct {
+			name string
+			t    *time.Time
+		}{{"eMin", in.EMin}, {"eMax", in.EMax}, {"eMinMain", in.EMinMain}, {"eMaxMain", in.EMaxMain}} {
+			if f.t != nil {
+				c.during(r, join(p, f.name), *f.t, extra)
+			}
+		}
+		// One not accepted records what the runtime said, sense or not.
+		if in.FinishedAt != nil && in.FinishedAt.Accepted {
+			c.during(r, join(p, "finishedAt.value"), in.FinishedAt.Value, 0)
+		}
 		c.finishedAt(r, p, in)
 	}
 	if r.Events.FaultInjections != n {
@@ -1296,7 +1548,10 @@ func (c *checker) interval(p string, in Injection, onVM bool) {
 		}
 	}
 	if in.WidthMs != nil && in.EMinMain != nil && in.EMaxMain != nil {
-		if d := time.Duration(*in.WidthMs * float64(time.Millisecond)); (d - in.EMaxMain.Sub(*in.EMinMain)).Abs() > rounding {
+		// In float64: converting a widthMs too large for a time.Duration
+		// gives a value that depends on the machine.
+		main := float64(in.EMaxMain.Sub(*in.EMinMain)) / float64(time.Millisecond)
+		if math.Abs(*in.WidthMs-main) > float64(rounding)/float64(time.Millisecond) {
 			c.add(join(p, "widthMs"), "is not eMaxMain minus eMinMain")
 		}
 	}

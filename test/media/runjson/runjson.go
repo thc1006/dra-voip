@@ -18,10 +18,13 @@ limitations under the License.
 // that its evidence bundle is judged from.
 //
 // Decode is strict: it rejects unknown fields and any version but
-// SchemaVersion. Once a version is merged, every new or changed field, enum
-// value or validation rule bumps SchemaVersion, so that the version tells a
-// reader which rules a file was written under. Older files are read with the
-// commit of their version.
+// SchemaVersion. A writer is any program of this repository, Go or script,
+// that writes run.json outside a test. None exists yet, so version 1 may
+// still change in place. The pull request that adds the first writer
+// deletes the previous sentence and freezes version 1. From then on, every
+// new or changed field, enum value or validation rule bumps SchemaVersion,
+// so that the version tells a reader which rules a file was written under.
+// Older files are read with the commit that froze their version.
 package runjson
 
 import (
@@ -33,8 +36,11 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // SchemaVersion is the only version Decode accepts and Encode writes.
@@ -43,6 +49,13 @@ const SchemaVersion = 1
 // RunID is the UTC time the ID was made, to the second, and four random
 // hex digits. That time is not later than Start.
 type RunID string
+
+// Variant names a variant of a case, such as port-block or 1.5s.
+type Variant string
+
+// Role says whether a series of a formal case is one of its formal rounds
+// or a diagnostic rerun of an earlier one.
+type Role string
 
 // Purpose says why a run was made.
 type Purpose string
@@ -65,7 +78,10 @@ type ImageID string
 // ID names a file, capture or injection; the three share one namespace.
 type ID string
 
-// Reason is "<category>/<item>: <text>".
+// Reason is "<category>/<item>: <text>". The text is printable ASCII and
+// starts with other than a space. A writer escapes other text first, for
+// example with strconv.QuoteToASCII, and prints a time.Duration in ms
+// rather than with %v, which writes µs.
 type Reason string
 
 // VerdictValue is the verdict of a run. FLAKY and PENDING are verdicts
@@ -137,7 +153,8 @@ type Commits struct {
 // SeedControl is something the seed decides.
 type SeedControl string
 
-// Seed is the seed of a run and what it decides.
+// Seed is the seed of a run and what it decides. Its value is at most
+// 2^53-1, so that readers that hold numbers as doubles read it exactly.
 type Seed struct {
 	Value    uint64        `json:"value"`
 	Controls []SeedControl `json:"controls,omitempty"`
@@ -163,15 +180,19 @@ type RelayPort struct {
 	Port      int           `json:"port"`
 }
 
-// Events counts the events of a run.
+// Events counts the events of a run. NGCommands counts the distinct
+// cookies of NGRequests: a retransmission reuses the cookie of its
+// request.
 type Events struct {
 	Calls           int `json:"calls"`
 	NGCommands      int `json:"ngCommands"`
 	FaultInjections int `json:"faultInjections"`
 }
 
-// NGRequest is an NG request Kamailio sent, as captured. Bytes counts
-// the cookie and the bencoded body.
+// NGRequest is an NG request Kamailio sent to a relay, pings included, as
+// captured. At is the capture time of its datagram or, for a fragmented
+// one, of the fragment that completed it; Bytes counts the cookie, the
+// space and the bencoded dictionary.
 type NGRequest struct {
 	At      time.Time `json:"at"`
 	Relay   string    `json:"relay"`
@@ -204,7 +225,9 @@ type File struct {
 // or the role of a machine, such as lab-host.
 type Name string
 
-// UA is a pjsua user agent. Argv is pjsua's own, without pjsua-wrapper.
+// UA is a pjsua user agent. Host is the machine it runs on, a host in
+// build.kernels: g0a-host in G0a, a VM in G0b and the lab. Argv is pjsua's
+// own, without pjsua-wrapper.
 // WAV, Log, Stdout and WAVPoll are file IDs; Log may be missing if the UA
 // was killed.
 type UA struct {
@@ -218,7 +241,8 @@ type UA struct {
 	WAVPoll ID       `json:"wavPoll"`
 }
 
-// Process is a process the test started, such as a relay.
+// Process is a process the test started, such as a relay. Host is the
+// machine it runs on, as for a UA.
 type Process struct {
 	Name  Name     `json:"name"`
 	Host  Name     `json:"host"`
@@ -323,16 +347,30 @@ type CfgRead struct {
 // Image is a container image the run used. We build those whose Ref
 // starts with OurImages and record their inputs, since nobody else can
 // fetch them by digest; the others are pulled by RepoDigest.
+//
+// hack/build-images.sh writes the inputs of an image we build to
+// _output/images/<name>.json in another form. Ref is its image; ID is
+// "sha256:" and its imageID; Base, AptSnapshot, and Upstream's Version and
+// Commit are as there. Patch.Description is its upstream.patch, and
+// Patch.SHA256 its upstream.patchSHA256, the hash of flush-patch.txt in
+// /usr/share/dra-voip/build-inputs/ of the image, which is
+// Patch.Content. SBOM names a copy of sbom.txt from the same directory,
+// whose hash is its sbomSHA256.
 type Image struct {
 	Name        string       `json:"name"`
 	Ref         string       `json:"ref"`
 	ID          ImageID      `json:"id"`
-	RepoDigest  string       `json:"repoDigest,omitempty"`
-	Base        string       `json:"base,omitempty"`
+	RepoDigest  PinnedRef    `json:"repoDigest,omitempty"`
+	Base        PinnedRef    `json:"base,omitempty"`
 	AptSnapshot *AptSnapshot `json:"aptSnapshot,omitempty"`
 	Upstream    Upstream     `json:"upstream"`
 	SBOM        ID           `json:"sbom,omitempty"`
 }
+
+// PinnedRef is an image reference pinned by digest, such as
+// docker.io/library/debian:trixie-slim@sha256:<digest>. A tag in it is in
+// lower case.
+type PinnedRef string
 
 // OurImages prefixes the references of the images we build.
 const OurImages = "localhost/dra-voip/"
@@ -357,14 +395,22 @@ type Patch struct {
 	SHA256      SHA256 `json:"sha256"`
 }
 
-// PjsuaBuild records how pjsua was built.
+// ConfBackend is the conference bridge backend of pjmedia, by the name of
+// its macro, as the pjsua image prints it.
+type ConfBackend string
+
+// PjsuaBuild records how pjsua was built, from configure-args.txt,
+// conf-backend.txt and config-site.sha256 in
+// /usr/share/dra-voip/build-inputs/ of the pjsua image.
 type PjsuaBuild struct {
-	ConfigureArgs     []string `json:"configureArgs,omitempty"`
-	ConferenceBackend int      `json:"conferenceBackend"`
-	ConfigSiteSHA256  SHA256   `json:"configSiteSHA256"`
+	ConfigureArgs     []string    `json:"configureArgs,omitempty"`
+	ConferenceBackend ConfBackend `json:"conferenceBackend"`
+	ConfigSiteSHA256  SHA256      `json:"configSiteSHA256"`
 }
 
-// Capture is one tcpdump capture point. Filter is empty in G0;
+// Capture is one tcpdump capture point. Tcpdump and Libpcap are the
+// versions on the capture's host, which may differ from build.tools on a
+// VM, so Validate does not compare them. Filter is empty in G0;
 // FilterSHA256 is the hash of a filter that is set, and FilterValidation
 // the file showing on labeled samples that it keeps the expected and the
 // unexpected paths. KernelDrops is null when tcpdump printed no
@@ -376,7 +422,7 @@ type Capture struct {
 	Host               Name            `json:"host"`
 	Netns              string          `json:"netns"`
 	Interface          string          `json:"interface"`
-	LinkType           string          `json:"linkType"`
+	LinkType           LinkType        `json:"linkType"`
 	Tcpdump            string          `json:"tcpdump"`
 	Libpcap            string          `json:"libpcap"`
 	Filter             string          `json:"filter"`
@@ -398,6 +444,12 @@ type Capture struct {
 	TxDropped          *TxDropped      `json:"txDropped,omitempty"`
 	FilterValidation   ID              `json:"filterValidation,omitempty"`
 }
+
+// LinkType is libpcap's name of a link type, as tcpdump prints it, such
+// as EN10MB or LINUX_SLL2. capture.Stats.LinkType is gopacket's name,
+// such as Ethernet for EN10MB, so a writer takes the name from tcpdump's
+// stderr instead.
+type LinkType string
 
 // StopSignal is how a capture was stopped.
 type StopSignal string
@@ -523,7 +575,8 @@ type FinishedAt struct {
 }
 
 // Target is the process an injection stops, from /proc/<pid>/stat and
-// /proc/<pid>/cmdline. StartTime is in clock ticks since boot.
+// /proc/<pid>/cmdline. StartTime is in clock ticks since boot, at most
+// 2^53-1 as the seed is.
 type Target struct {
 	PID       int    `json:"pid"`
 	StartTime uint64 `json:"startTime"`
@@ -589,12 +642,21 @@ type BridgeFlags struct {
 
 // Run is the content of run.json.
 type Run struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	CaseID        string `json:"caseID"`
-	Variant       string `json:"variant,omitempty"`
-	RunID         RunID  `json:"runID"`
+	SchemaVersion int     `json:"schemaVersion"`
+	CaseID        string  `json:"caseID"`
+	Variant       Variant `json:"variant,omitempty"`
+	RunID         RunID   `json:"runID"`
 	// Attempt counts the runs of the case, from 1.
-	Attempt     int         `json:"attempt"`
+	Attempt int `json:"attempt"`
+	// Series numbers the rounds of three attempts of a formal case, from 1;
+	// PlanSHA256 is the SHA-256 of the case's run plan. Role says whether
+	// the series is a formal round or a diagnostic rerun, and Diagnoses is
+	// the earlier series a diagnostic one looks into. All four are set for
+	// formal runs only.
+	Series      int         `json:"series,omitempty"`
+	PlanSHA256  SHA256      `json:"planSHA256,omitempty"`
+	Role        Role        `json:"role,omitempty"`
+	Diagnoses   int         `json:"diagnoses,omitempty"`
 	Purpose     Purpose     `json:"purpose"`
 	Environment Environment `json:"environment"`
 	// Start is when the run began. The run ID is made before that.
@@ -642,7 +704,26 @@ type Run struct {
 // fieldError is a problem with the value at a JSON path.
 type fieldError struct{ path, msg string }
 
-func (e *fieldError) Error() string { return strings.TrimPrefix(e.path+": "+e.msg, ": ") }
+// Error escapes what is not printable, so that data cannot add a line or
+// a terminal control sequence.
+func (e *fieldError) Error() string {
+	s := strings.TrimPrefix(e.path+": "+e.msg, ": ")
+	if !strings.ContainsFunc(s, notPrintable) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if notPrintable(r) {
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func notPrintable(r rune) bool { return !unicode.IsPrint(r) || r == utf8.RuneError }
 
 func join(path, name string) string { return strings.TrimPrefix(path+"."+name, ".") }
 
@@ -664,6 +745,16 @@ func Decode(r io.Reader) (Run, error) {
 	}
 	if dec.Decode(new(json.RawMessage)) != io.EOF {
 		return Run{}, errors.New("run.json: data after the object")
+	}
+	// The decoder would take each invalid byte for U+FFFD.
+	if !utf8.Valid(data) {
+		return Run{}, errors.New("run.json: is not valid UTF-8")
+	}
+	// Other versions may have other fields, so the version comes first.
+	// The key is matched exactly; json.Unmarshal would ignore case.
+	var v int
+	if json.Unmarshal(members("", data, new([]error))["schemaVersion"], &v) == nil && v > SchemaVersion {
+		return Run{}, fmt.Errorf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
 	}
 	strict := json.NewDecoder(bytes.NewReader(data))
 	strict.DisallowUnknownFields()
@@ -724,7 +815,7 @@ func checkKeys(path string, t reflect.Type, data json.RawMessage, errs *[]error)
 				*errs = append(*errs, &fieldError{join(path, name), "missing"})
 			}
 		}
-		for k := range m {
+		for _, k := range slices.Sorted(maps.Keys(m)) {
 			if !known[k] {
 				// The decoder matches keys case-insensitively.
 				*errs = append(*errs, &fieldError{join(path, k), "unknown field"})

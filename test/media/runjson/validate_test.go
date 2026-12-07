@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"reflect"
 	"runtime"
 	"slices"
@@ -81,10 +82,32 @@ func TestSchemaVersion(t *testing.T) {
 	})
 }
 
+// shift moves every time in v by d.
+func shift(v reflect.Value, d time.Duration) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			shift(v.Elem(), d)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			shift(v.Index(i), d)
+		}
+	case reflect.Struct:
+		if t, ok := v.Interface().(time.Time); ok {
+			v.Set(reflect.ValueOf(t.Add(d)))
+			return
+		}
+		for i := range v.NumField() {
+			shift(v.Field(i), d)
+		}
+	}
+}
+
 func TestRunIDFormat(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"start 22 s later", func(r *Run) { r.Start = r.Start.Add(22 * time.Second) }, "", ""},
-		{"start 15 min later", func(r *Run) { r.Start, r.End = r.Start.Add(15*time.Minute), r.End.Add(15*time.Minute) }, "", ""},
+		{"ID 22 s earlier", func(r *Run) { r.RunID = "20261204T142938Z-1a2b" }, "", ""},
+		{"start 15 min later", func(r *Run) { shift(reflect.ValueOf(r).Elem(), 15*time.Minute) }, "", ""},
 		{"start 1 s earlier", func(r *Run) { r.Start = r.Start.Add(-time.Second) }, "runID", "later than the start"},
 		{"ID 1 s later", func(r *Run) { r.RunID = "20261204T143001Z-1a2b" }, "runID", "later than the start"},
 		{"upper", func(r *Run) { r.RunID = "20261204T143000Z-1A2B" }, "runID", "match"},
@@ -125,7 +148,9 @@ func TestTimes(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"end before start", func(r *Run) { r.End = r.Start.Add(-time.Second) }, "end", "before start"},
 		{"+08:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 8*3600)) }, "start", "UTC"},
-		{"+00:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 0)) }, "start", "not +00:00"},
+		// Both are written with Z, but read back as time.UTC.
+		{"+00:00", func(r *Run) { r.Start = r.Start.In(time.FixedZone("", 0)) }, "start", "is in zone \"\", not time.UTC; call UTC()"},
+		{"zone UTC", func(r *Run) { r.Start = r.Start.In(time.FixedZone("UTC", 0)) }, "start", "is in zone \"UTC\", not time.UTC; call UTC()"},
 		{"zero", func(r *Run) { r.Start = time.Time{} }, "start", "required"},
 	})
 }
@@ -152,6 +177,13 @@ func TestFormats(t *testing.T) {
 		{reflect.TypeFor[ID](), "-a", false},
 		{reflect.TypeFor[ID](), "Ua", false},
 		{reflect.TypeFor[ID](), "ua/a", false},
+		{reflect.TypeFor[RunID](), "20261231T235959Z-0f0f", true},
+		{reflect.TypeFor[RunID](), "20260099T996099Z-1a2b", false},
+		{reflect.TypeFor[RunID](), "20261304T143000Z-1a2b", false},
+		{reflect.TypeFor[SnapshotTime](), "20261201T000000Z", true},
+		{reflect.TypeFor[SnapshotTime](), "99999999T999999Z", false},
+		{reflect.TypeFor[SnapshotTime](), "20261201T000000", false},
+		{reflect.TypeFor[SnapshotTime](), "20261201T240000Z", false},
 	} {
 		if got := formats[tc.typ].MatchString(tc.s); got != tc.ok {
 			t.Errorf("%s %q: match %v, want %v", tc.typ.Name(), tc.s, got, tc.ok)
@@ -194,6 +226,14 @@ func TestReasonFormat(t *testing.T) {
 		"bridge netfilter: x":          false,
 		"precondition/-netfilter: x":   false,
 		"execution/kernel-taint-added": false,
+		// Go's \s and . differ from ECMA-262's on these.
+		"content/x: \u00a0nbsp first": false,
+		"content/x: \vvt first":       false,
+		"content/x: \ufeffbom first":  false,
+		"content/x: a\rb":             false,
+		"content/x: a\u2028b":         false,
+		"content/x: a\u2029b":         false,
+		"content/x: a\u00a0b":         false,
 	} {
 		if got := formats[reflect.TypeFor[Reason]()].MatchString(s); got != ok {
 			t.Errorf("%q: match %v, want %v", s, got, ok)
@@ -205,8 +245,7 @@ func TestNotStartedReasons(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"bad", func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc", "clocksource is tsc"} }, "notStarted[1]", "match"},
 		{"two", func(r *Run) {
-			r.NotStarted = []Reason{"precondition/clocksource: tsc", "declared-limit/chrony-convergence: waited 900 s"}
-			r.Directions = nil
+			notStarted(r, "precondition/clocksource: tsc", "declared-limit/chrony-convergence: waited 900 s")
 		}, "", ""},
 		{"with directions", func(r *Run) { r.NotStarted = []Reason{"precondition/clocksource: tsc"} }, "directions", "notStarted"},
 	})
@@ -374,7 +413,7 @@ func TestG0Items(t *testing.T) {
 						base = "g0b-baseline"
 					}
 					r := fixture(t, base)
-					r.Purpose, r.CaseID, r.Variant, r.Environment = it.purpose, it.caseID, v, env
+					r.Purpose, r.CaseID, r.Variant, r.Environment = it.purpose, it.caseID, Variant(v), env
 					switch it.purpose {
 					case "calibration":
 						r.Outcome, r.Calibration = nil, &Calibration{Included: true}
@@ -434,6 +473,7 @@ func TestSmokeItems(t *testing.T) {
 // toSmoke turns the kind fixture into a smoke run.
 func toSmoke(r *Run) {
 	r.Purpose, r.Verdict, r.Smoke = "smoke", nil, []SmokeCheck{{Name: "run", OK: true}}
+	r.Series, r.PlanSHA256, r.Role = 0, "", ""
 }
 
 func TestFormalCaseID(t *testing.T) {
@@ -443,7 +483,7 @@ func TestFormalCaseID(t *testing.T) {
 		{"M09-MVP", func(r *Run) { r.CaseID = "M09-MVP" }, "", ""},
 		{"D11-G1", func(r *Run) { r.CaseID = "D11-G1" }, "", ""},
 		{"NG15", func(r *Run) { r.CaseID = "NG15" }, "", ""},
-		{"variant", func(r *Run) { r.Variant = "port-block" }, "variant", "formal"},
+		{"variant", func(r *Run) { r.Variant = "port-block" }, "", ""},
 		{"smoke without case", func(r *Run) { toSmoke(r); r.CaseID = "" }, "caseID", "match"},
 		{"smoke of no case", func(r *Run) { toSmoke(r); r.CaseID = "anything at all" }, "caseID", "match"},
 		{"smoke", toSmoke, "", ""},
@@ -460,6 +500,28 @@ func TestFormalCaseID(t *testing.T) {
 	if n < 50 {
 		t.Errorf("read %d cases from docs/acceptance.md", n)
 	}
+}
+
+func TestPlanAndSeries(t *testing.T) {
+	plan := SHA256(strings.Repeat("ab", 32))
+	checkChanges(t, "lab-formal", []change{
+		{"no plan", func(r *Run) { r.PlanSHA256 = "" }, "planSHA256", "is required for a formal run"},
+		{"no series", func(r *Run) { r.Series = 0 }, "series", "is 0, want at least 1"},
+		{"series 2", func(r *Run) { r.Series = 2 }, "", ""},
+		{"no role", func(r *Run) { r.Role = "" }, "role", "is required for a formal run"},
+		{"diagnostic", func(r *Run) { r.Role, r.Series, r.Diagnoses = "diagnostic", 2, 1 }, "", ""},
+		{"diagnostic of nothing", func(r *Run) { r.Role, r.Series = "diagnostic", 2 }, "diagnoses", "is 0, want an earlier series, 1 to 1"},
+		{"diagnostic of itself", func(r *Run) { r.Role, r.Series, r.Diagnoses = "diagnostic", 2, 2 }, "diagnoses", "is 2, want an earlier series, 1 to 1"},
+		{"formal that diagnoses", func(r *Run) { r.Series, r.Diagnoses = 2, 1 }, "diagnoses", "is only for a diagnostic series"},
+		{"variant", func(r *Run) { r.Variant = "reply-timeout" }, "", ""},
+		{"variant forged", func(r *Run) { r.Variant = "Reply Timeout\nverdict.value: forged" }, "variant", "match"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"plan", func(r *Run) { r.PlanSHA256 = plan }, "planSHA256", "is only for formal runs"},
+		{"series", func(r *Run) { r.Series = 1 }, "series", "is only for formal runs"},
+		{"role", func(r *Run) { r.Role = "formal" }, "role", "is only for formal runs"},
+		{"diagnoses", func(r *Run) { r.Diagnoses = 1 }, "diagnoses", "is only for formal runs"},
+	})
 }
 
 func TestReruns(t *testing.T) {
@@ -826,7 +888,7 @@ func TestCaptureFilter(t *testing.T) {
 
 func TestCaptureDrops(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
-		{"unknown", func(r *Run) { r.Captures[0].KernelDrops = nil }, "", ""},
+		{"unknown", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
 		{"negative", func(r *Run) { r.Captures[0].KernelDrops = new(-1) }, "captures[0].kernelDrops", "negative"},
 		{"negative interface", func(r *Run) { r.Captures[0].DroppedByInterface = new(-1) }, "captures[0].droppedByInterface", "negative"},
 	})
@@ -1265,6 +1327,8 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 			loaded(&r.Lab.BridgeNetfilter.Before, 1)
 			r.Lab.BridgeNetfilter.After = nil
 			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
+			r.Captures, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, Resolved{}, 0, nil, nil
+			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
 		{"unloaded", func(r *Run) {}, "", ""},
 		{"reason while ok", func(r *Run) {
@@ -1369,4 +1433,290 @@ func TestValidateScales(t *testing.T) {
 			t.Errorf("%d entries took %v of CPU time, but %d took %v", tc.n, big, tc.n/10, small)
 		})
 	}
+}
+
+func TestTimesDuringRun(t *testing.T) {
+	year := 365 * 24 * time.Hour
+	stop := toStopRelay(t)
+	checkChanges(t, "g0a-baseline", []change{
+		{"capture a minute early", func(r *Run) { r.Captures[0].Start = r.Start.Add(-time.Minute) }, "", ""},
+		{"capture 61 s early", func(r *Run) { r.Captures[0].Start = r.Start.Add(-61 * time.Second) }, "captures[0].start", "not within 1m0s"},
+		{"capture a year early", func(r *Run) { r.Captures[0].Start = r.Start.Add(-year) }, "captures[0].start", "not within"},
+		{"capture end a year late", func(r *Run) { r.Captures[0].End = r.End.Add(year) }, "captures[0].end", "not within"},
+		{"promisc in 1970", func(r *Run) { r.Captures[0].Promisc[0].At = time.Unix(0, 0).UTC() }, "captures[0].promisc[0].at", "not within"},
+		{"injection a year early", func(r *Run) {
+			in := &r.Injections[0]
+			for _, p := range []*time.Time{in.EMin, in.EMax, in.EMinMain, in.EMaxMain} {
+				*p = p.Add(-year)
+			}
+		}, "injections[0].eMinMain", "not within"},
+		{"finishedAt a year late", func(r *Run) { stop(r); r.Injections[0].FinishedAt.Value = r.End.Add(year) }, "injections[0].finishedAt.value", "not within"},
+		{"rejected finishedAt a year late", func(r *Run) {
+			stop(r)
+			f := r.Injections[0].FinishedAt
+			f.Value, f.Accepted, f.Reason = r.End.Add(year), false, "after the end of the run"
+		}, "", ""},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		// A VM's clock may be off by epsilonRelMs; the main interval is
+		// widened by it on both sides.
+		{"VM clock off by epsilon", func(r *Run) {
+			in := &r.Injections[0]
+			*in.EpsilonRelMs = 60_000
+			*in.EMin, *in.EMax = r.Start.Add(-90*time.Second), r.Start.Add(-90*time.Second+time.Millisecond)
+			*in.EMinMain, *in.EMaxMain = in.EMin.Add(-time.Minute), in.EMax.Add(time.Minute)
+			*in.WidthMs = 120_001
+		}, "", ""},
+		{"VM clock off by more", func(r *Run) {
+			in := &r.Injections[0]
+			*in.EpsilonRelMs = 60_000
+			*in.EMin, *in.EMax = r.Start.Add(-181*time.Second), r.Start.Add(-90*time.Second+time.Millisecond)
+			*in.EMinMain, *in.EMaxMain = in.EMin.Add(-time.Minute), in.EMax.Add(time.Minute)
+			*in.WidthMs = 211_001
+		}, "injections[0].eMin", "not within 3m0s"},
+	})
+}
+
+func TestWidthOverflow(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		// Over 292 years, a time.Duration saturates; 1e300 ms does not fit.
+		{"1e300 over 400 years", func(r *Run) {
+			in := &r.Injections[0]
+			eps := time.Duration(*in.EpsilonRelMs * float64(time.Millisecond))
+			lo, hi := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)
+			*in.EMin, *in.EMinMain = lo.Add(eps), lo
+			*in.EMax, *in.EMaxMain = hi, hi.Add(eps)
+			*in.WidthMs = 1e300
+		}, "injections[0].widthMs", "is not eMaxMain minus eMinMain"},
+		{"1e300", func(r *Run) { *r.Injections[0].WidthMs = 1e300 }, "injections[0].widthMs", "is not eMaxMain minus eMinMain"},
+	})
+}
+
+func TestCaptureStats(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"none printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
+		{"drops not printed", func(r *Run) { r.Captures[0].StatsPrinted = false }, "captures[0].kernelDrops", "statsPrinted is false"},
+		{"printed without drops", func(r *Run) { r.Captures[0].KernelDrops = nil }, "captures[0].kernelDrops", "required when statsPrinted"},
+	})
+	checkChanges(t, "lab-formal", []change{
+		{"interface drops not printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "captures[0].droppedByInterface", "statsPrinted is false"},
+	})
+}
+
+func TestImageDigests(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("0", 64)
+	kamailio := func(r *Run) *Image { return &r.Build.Images[image(r, "kamailio")] }
+	checkChanges(t, "g0a-baseline", []change{
+		{"repoDigest not a digest", func(r *Run) { kamailio(r).RepoDigest = "not a digest" }, "build.images[2].repoDigest", "match"},
+		{"ref without digest", func(r *Run) { kamailio(r).Ref = "x@sha256:" }, "build.images[2].ref", "in lower case pinned by digest"},
+		{"upper case tag", func(r *Run) { kamailio(r).Ref = "x:6.1.6-RC1" + digest }, "build.images[2].ref", "in lower case pinned by digest"},
+		{"ref sha512", func(r *Run) { kamailio(r).Ref = "x@sha512:" + strings.Repeat("0", 128) }, "build.images[2].ref", "in lower case pinned by digest"},
+		{"other digest", func(r *Run) { kamailio(r).RepoDigest = PinnedRef("ghcr.io/kamailio/kamailio-ci" + digest) }, "build.images[2].repoDigest", "digest of ref"},
+		{"base without digest", func(r *Run) { r.Build.Images[image(r, "pjsua")].Base = "debian" }, "build.images[0].base", "match"},
+		{"base by digest", func(r *Run) { r.Build.Images[image(r, "pjsua")].Base = PinnedRef("debian" + digest) }, "", ""},
+	})
+}
+
+func TestLossCountsOverflow(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"MaxInt sent, 1 received, none lost", func(r *Run) {
+			*endToEnd(r) = LossResult{Denominator: math.MaxInt, Extra: 1, Segments: 1,
+				Sender: &Side{Packets: math.MaxInt}, Receiver: &Side{Packets: 1}}
+		}, "directions[0].loss.endToEnd.receiver.packets", "under the denominator"},
+	})
+}
+
+func TestProcessHosts(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"UA on no kernel", func(r *Run) { r.UAs[0].Host = "ua-9" }, "uas[0].host", "not a VM in build.kernels"},
+		{"relay on no kernel", func(r *Run) { r.Relays[0].Host = "worker-z" }, "relays[0].host", "not a VM in build.kernels"},
+		{"UA on the lab host", func(r *Run) { r.UAs[0].Host = "lab-host" }, "uas[0].host", "not a VM in build.kernels"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"UA on its container", func(r *Run) { r.UAs[0].Host = "ua-a" }, "uas[0].host", "not a host in build.kernels"},
+		{"only a CI runner", func(r *Run) {
+			r.Build.Kernels[0].Host, r.Build.Kernels[0].Role = "ci-runner", "ci-runner"
+			for i := range r.UAs {
+				r.UAs[i].Host = "ci-runner"
+			}
+			r.Relays[0].Host, r.Captures[0].Host = "ci-runner", "ci-runner"
+			r.Injections[0].Host, r.Injections[0].Clock = "ci-runner", "CLOCK_REALTIME@ci-runner"
+		}, "build.kernels", "needs the g0a-host"},
+	})
+}
+
+func TestCompactDates(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"snapshot on February 30", func(r *Run) { r.Build.Images[0].AptSnapshot.Debian = "20260230T000000Z" }, "build.images[0].aptSnapshot.debian", "not a date"},
+		{"run ID on February 30", func(r *Run) { r.RunID = "20260230T000000Z-1a2b" }, "runID", "not a date"},
+	})
+}
+
+// Readers that hold JSON numbers as doubles, such as JavaScript and jq,
+// round integers over 2^53.
+func TestIntegersFitDoubles(t *testing.T) {
+	checkChanges(t, "g0b-baseline", []change{
+		{"seed 2^53-1", func(r *Run) { r.Seed.Value = 1<<53 - 1 }, "", ""},
+		{"seed 2^53", func(r *Run) { r.Seed.Value = 1 << 53 }, "seed.value", "over 2^53-1"},
+		{"start time 2^64-1", func(r *Run) { r.Injections[0].Target.StartTime = math.MaxUint64 }, "injections[0].target.startTime", "over 2^53-1"},
+	})
+}
+
+// notStarted clears what a smoke fixture did once it started.
+func notStarted(r *Run, reasons ...Reason) {
+	r.NotStarted, r.Directions, r.Captures, r.UAs, r.Relays = reasons, nil, nil, nil, nil
+	r.Resolved, r.Events.Calls, r.Events.NGCommands, r.NGRequests = Resolved{}, 0, 0, nil
+	r.Smoke[0].OK, r.Smoke[0].Error = false, "did not start"
+}
+
+func TestNothingRanBeforeStart(t *testing.T) {
+	ns := Reason("precondition/clocksource: tsc")
+	checkChanges(t, "g0a-smoke", []change{
+		{"valid", func(r *Run) { notStarted(r, ns) }, "", ""},
+		{"run check ok", func(r *Run) { notStarted(r, ns); r.Smoke[0].OK, r.Smoke[0].Error = true, "" }, "smoke[0].ok", "did not start"},
+		{"a call", func(r *Run) { notStarted(r, ns); r.Resolved.CallIDs, r.Events.Calls = []string{"c1"}, 1 }, "events.calls", "did not start"},
+		{"a capture", func(r *Run) { c := r.Captures; notStarted(r, ns); r.Captures = c }, "captures", "did not start"},
+		{"a reason twice", func(r *Run) { notStarted(r, ns, ns) }, "notStarted[1]", "twice"},
+		{"a UA", func(r *Run) { u := r.UAs; notStarted(r, ns); r.UAs = u }, "uas", "did not start"},
+		{"a relay", func(r *Run) { p := r.Relays; notStarted(r, ns); r.Relays = p }, "relays", "did not start"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"an NG request", func(r *Run) {
+			r.NotStarted, r.Directions, r.Injections, r.Events.FaultInjections = []Reason{ns}, nil, nil, 0
+			r.Captures, r.Resolved, r.Events.Calls = nil, Resolved{}, 0
+			r.Outcome.Holds, r.Outcome.Reasons, r.Outcome.NotCounted = false, r.NotStarted, r.NotStarted
+		}, "ngRequests", "did not start"},
+	})
+}
+
+func TestFileListAgrees(t *testing.T) {
+	const empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	add := func(r *Run, f File) { r.Files = append(r.Files, f) }
+	checkChanges(t, "g0a-baseline", []change{
+		{"file and directory", func(r *Run) {
+			f := r.Files[0]
+			f.ID, f.Path = "inner", f.Path+"/inner"
+			add(r, f)
+		}, "files[15].path", "files[0] is a file"},
+		{"empty file", func(r *Run) { r.Files[0].Bytes, r.Files[0].SHA256 = 0, empty }, "", ""},
+		{"empty with a hash", func(r *Run) { r.Files[0].Bytes = 0 }, "files[0].sha256", "not the SHA-256 of no bytes"},
+		{"hash of no bytes", func(r *Run) { r.Files[0].SHA256 = empty }, "files[0].bytes", "the SHA-256 of no bytes"},
+		{"same hash, other size", func(r *Run) {
+			f := r.Files[0]
+			f.ID, f.Path, f.Bytes = "copy", "copy.json", f.Bytes+1
+			add(r, f)
+		}, "files[15].bytes", "files[0] has the same sha256"},
+		{"same hash and size", func(r *Run) {
+			f := r.Files[0]
+			f.ID, f.Path = "copy", "copy.json"
+			add(r, f)
+		}, "", ""},
+		{"long name", func(r *Run) { r.Files[0].Path = RelPath(strings.Repeat("a", 256)) }, "files[0].path", "over 255 bytes"},
+		{"name of 255", func(r *Run) { r.Files[0].Path = RelPath(strings.Repeat("a", 255)) }, "", ""},
+	})
+}
+
+func TestNGCommands(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"none with requests", func(r *Run) { r.Events.NGCommands = 0 }, "events.ngCommands", "is 0, but ngRequests has"},
+		{"more than requests", func(r *Run) { r.Events.NGCommands = len(r.NGRequests) + 1 }, "events.ngCommands", "over the"},
+		// A retransmission reuses the cookie of its request.
+		{"a retransmission", func(r *Run) { r.Events.NGCommands = len(r.NGRequests) - 1 }, "", ""},
+		{"no requests", func(r *Run) { r.NGRequests = nil }, "events.ngCommands", "but ngRequests has 0"},
+	})
+}
+
+func TestG0Calls(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"one direction", func(r *Run) { r.Directions = r.Directions[:1] }, "directions[0]", "is listed, but not ua-b to ua-a"},
+		{"no relays", func(r *Run) {
+			r.Relays, r.Resolved.RelayPorts, r.NGRequests, r.Events.NGCommands = nil, nil, nil, 0
+		}, "relays", "is required for a G0 run with calls"},
+		{"no NG requests", func(r *Run) { r.NGRequests, r.Events.NGCommands = nil, 0 }, "ngRequests", "is required for a G0 run with calls"},
+	})
+	checkChanges(t, "g0a-smoke", []change{
+		{"run check failed", func(r *Run) {
+			r.Smoke[0].OK, r.Smoke[0].Error = false, "exit 1"
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "", ""},
+	})
+}
+
+func TestFieldsThatDoNotApply(t *testing.T) {
+	checkChanges(t, "g0a-smoke", []change{
+		{"ok check with an error", func(r *Run) { r.Smoke[0].Error = "boom" }, "smoke[0].error", "is set, but ok is true"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"stop-relay with a rule", func(r *Run) { r.Injections[0].Rule = "drop" }, "injections[0].rule", "is only for"},
+		{"stop-relay with a counter", func(r *Run) { r.Injections[0].NFTCounter = &NFTCounter{5, 9} }, "injections[0].nftCounter", "is only for"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"unblock with a counter", func(r *Run) { r.Injections[0].Kind = "unblock" }, "injections[0].nftCounter", "is only for"},
+	})
+}
+
+func TestNamesAndRepeats(t *testing.T) {
+	checkChanges(t, "lab-formal", []change{
+		{"a verdict reason twice", func(r *Run) {
+			*r.Verdict = Verdict{"FAIL", "unknown", []Reason{"content/x: a", "content/x: a"}}
+		}, "verdict.reasons[1]", "twice"},
+	})
+	checkChanges(t, "g0b-baseline", []change{
+		{"clock named newline", func(r *Run) { r.Injections[0].Clock = "\n@ua-1" }, "injections[0].clock", "is not <clock>@<host>"},
+		{"clock with a space", func(r *Run) { r.Injections[0].Clock = "CLOCK REALTIME@worker-a" }, "injections[0].clock", "is not <clock>@<host>"},
+		{"an outcome reason twice", func(r *Run) { r.Outcome.Reasons = []Reason{"content/x: a", "content/x: a"} }, "outcome.reasons[1]", "twice"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"image without a name", func(r *Run) { r.Build.Images[0].Name = "" }, "build.images[0].name", "is required"},
+	})
+}
+
+// A G0a run directory holds these files besides those of the fixtures.
+func TestG0aFileKinds(t *testing.T) {
+	for kind, path := range map[FileKind]RelPath{
+		"ip-counters":    "capture/snmp-before.txt",
+		"tcpdump-exit":   "capture/tcpdump.exit",
+		"harness-log":    "g0run.log",
+		"image-ids":      "images.txt",
+		"exit-status":    "ua-a/out/exit-status",
+		"pjsua-stderr":   "ua-a/out/stderr.log",
+		"kamailio-check": "logs/kamailio-check.log",
+	} {
+		r := fixture(t, "g0a-baseline")
+		r.Files = append(r.Files, File{ID: "new", Kind: kind, Path: path, SHA256: SHA256(strings.Repeat("1", 64)), Bytes: 1})
+		mustValid(t, r)
+	}
+}
+
+// tcpdump prints "link-type EN10MB (Ethernet)"; gopacket calls it Ethernet.
+func TestLinkType(t *testing.T) {
+	checkChanges(t, "g0a-baseline", []change{
+		{"gopacket's name", func(r *Run) { r.Captures[0].LinkType = "Ethernet" }, "captures[0].linkType", "match"},
+		{"any", func(r *Run) { r.Captures[0].LinkType = "LINUX_SLL2" }, "", ""},
+		{"empty", func(r *Run) { r.Captures[0].LinkType = "" }, "captures[0].linkType", "required"},
+	})
+}
+
+// Each case below once passed with a rule of Validate changed.
+func TestRuleBoundaries(t *testing.T) {
+	stop := toStopRelay(t)
+	checkChanges(t, "g0b-baseline", []change{
+		{"main time off by 1 us", func(r *Run) { *r.Injections[0].EMinMain = r.Injections[0].EMinMain.Add(time.Microsecond) }, "", ""},
+		{"main time off by 2 us", func(r *Run) { *r.Injections[0].EMinMain = r.Injections[0].EMinMain.Add(2 * time.Microsecond) }, "injections[0].eMinMain", "moved by epsilonRelMs"},
+		{"t8-pause for T8 1.5s", func(r *Run) {
+			r.CaseID, r.Variant, r.Outcome.Declared = "T8", "1.5s", "void"
+			r.Reruns = []Rerun{{"20261205T010000Z-ffff", "t8-pause", []Reason{"declared-limit/x: y"}}}
+		}, "reruns[0].category", "only for T8 400ms"},
+	})
+	checkChanges(t, "g0a-baseline", []change{
+		{"started as it finished", func(r *Run) { stop(r); r.Injections[0].FinishedAt.StartedAt = r.Injections[0].FinishedAt.Value }, "injections[0].finishedAt.startedAt", "not before value"},
+		{"underscore in a name", func(r *Run) { r.UAs[0].Name = "ua_1" }, "uas[0].name", "match"},
+		{"run check failed without txDropped", func(r *Run) {
+			r.Captures[0].TxDropped = nil
+			r.Purpose, r.Outcome, r.Smoke, r.Seed, r.OracleSHA256 = "smoke", nil, []SmokeCheck{{Name: "run", Error: "exit 1"}}, nil, ""
+		}, "", ""},
+	})
+	checkChanges(t, "g0a-smoke", []change{
+		{"calibration attempt 4", func(r *Run) { toCalibration(r); r.Attempt = 4 }, "", ""},
+	})
 }

@@ -18,9 +18,13 @@ package runjson
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"math"
 	"reflect"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
@@ -43,8 +47,54 @@ func TestSchemaIsJSON(t *testing.T) {
 	if s["$schema"] != "https://json-schema.org/draft/2020-12/schema" {
 		t.Errorf("$schema = %v", s["$schema"])
 	}
-	if id, _ := s["$id"].(string); !strings.Contains(id, "run-v1") {
-		t.Errorf("$id = %v", s["$id"])
+	name := fmt.Sprintf("run-v%d.schema.json", SchemaVersion)
+	if id := "https://github.com/thc1006/dra-voip/test/media/runjson/" + name; s["$id"] != id {
+		t.Errorf("$id = %v, want %s", s["$id"], id)
+	}
+	if !bytes.Equal(readFile(t, name), Schema()) {
+		t.Errorf("Schema is not %s", name)
+	}
+}
+
+// schemaSHA256 holds the SHA-256 of the schema of each version. Version 1
+// is not frozen yet: until the first writer, as the package comment
+// defines it, is merged, it may change in place and its hash with it. The
+// pull request that adds that writer replaces this sentence with "Version
+// 1 is frozen". After that, a change to the schema bumps SchemaVersion and
+// adds a hash here.
+var schemaSHA256 = map[int]string{
+	1: "e00625d6c6fd06b39500cef445ccebf65b383bf2d2c863d00ebdf253ddef98a5",
+}
+
+func TestSchemaPinned(t *testing.T) {
+	if got := fmt.Sprintf("%x", sha256.Sum256(Schema())); got != schemaSHA256[SchemaVersion] {
+		t.Errorf("the schema of version %d has SHA-256 %s, not %s", SchemaVersion, got, schemaSHA256[SchemaVersion])
+	}
+}
+
+// TestPatternsAreASCII keeps each pattern of the schema to ASCII classes
+// and literals. Then it means the same in Go and in ECMA-262, whose \s, \S
+// and . differ from Go's on CR, NBSP, U+2028 and other characters.
+func TestPatternsAreASCII(t *testing.T) {
+	var ascii func(re *syntax.Regexp) bool
+	ascii = func(re *syntax.Regexp) bool {
+		switch re.Op {
+		case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+			return false
+		case syntax.OpLiteral, syntax.OpCharClass:
+			for _, r := range re.Rune {
+				if r < ' ' || r > '~' {
+					return false
+				}
+			}
+		}
+		return !slices.ContainsFunc(re.Sub, func(s *syntax.Regexp) bool { return !ascii(s) })
+	}
+	all := slices.Collect(maps.Values(formats))
+	for _, re := range append(all, timePattern) {
+		if p, err := syntax.Parse(re.String(), syntax.Perl); err != nil || !ascii(p) {
+			t.Errorf("%s: not ASCII only (%v)", re, err)
+		}
 	}
 }
 
@@ -81,8 +131,10 @@ func typeSchema(t reflect.Type, defs map[string]any) any {
 		return map[string]any{"type": "boolean"}
 	case reflect.Int, reflect.Int64:
 		return map[string]any{"type": "integer"}
-	case reflect.Uint32, reflect.Uint64:
-		return map[string]any{"type": "integer", "minimum": 0.0, "maximum": float64(^uint64(0) >> (64 - t.Bits()))}
+	case reflect.Uint32:
+		return map[string]any{"type": "integer", "minimum": 0.0, "maximum": float64(math.MaxUint32)}
+	case reflect.Uint64:
+		return map[string]any{"type": "integer", "minimum": 0.0, "maximum": float64(maxSafeInteger)}
 	case reflect.Float64:
 		return map[string]any{"type": "number"}
 	}
@@ -166,7 +218,9 @@ func TestSchemaMismatchDetected(t *testing.T) {
 	}
 }
 
-func TestFixturesMatchSchema(t *testing.T) {
+// compileSchema compiles Schema, asserting formats.
+func compileSchema(t *testing.T) *jsonschema.Schema {
+	t.Helper()
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(Schema()))
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +235,11 @@ func TestFixturesMatchSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return sch
+}
+
+func TestFixturesMatchSchema(t *testing.T) {
+	sch := compileSchema(t)
 	validate := func(data []byte) error {
 		v, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 		if err != nil {

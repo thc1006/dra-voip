@@ -26,24 +26,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// NGRequest is an NG request Kamailio sent to a relay, as captured. At is
-// the capture time of its datagram or, for a fragmented one, of the
-// fragment that completed it; Bytes counts the cookie, the space and the
-// bencoded dictionary.
-type NGRequest struct {
-	At      time.Time `json:"at"`
-	Relay   string    `json:"relay"`
-	Command string    `json:"command"`
-	Bytes   int       `json:"bytes"`
-}
+// NGRequest is the NG request that run.json records.
+type NGRequest = runjson.NGRequest
 
 // NGSizes holds the NG requests of a run. A retransmission is a request of
 // its own but reuses the cookie, so NGCommands counts distinct cookies.

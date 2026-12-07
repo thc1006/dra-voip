@@ -3,6 +3,9 @@
   "caseID": "M01",
   "runID": "20261210T080000Z-9c0d",
   "attempt": 3,
+  "series": 1,
+  "planSHA256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "role": "formal",
   "purpose": "formal",
   "environment": "lab",
   "start": "2026-12-10T08:00:00.1Z",
@@ -35,63 +38,89 @@
   },
   "events": {
     "calls": 1,
-    "ngCommands": 3,
+    "ngCommands": 4,
     "faultInjections": 0
   },
+  "ngRequests": [
+    {
+      "at": "2026-12-10T08:00:00.6Z",
+      "relay": "relay-1",
+      "command": "ping",
+      "bytes": 41
+    },
+    {
+      "at": "2026-12-10T08:00:02.35Z",
+      "relay": "relay-1",
+      "command": "offer",
+      "bytes": 567
+    },
+    {
+      "at": "2026-12-10T08:00:02.85Z",
+      "relay": "relay-1",
+      "command": "answer",
+      "bytes": 608
+    },
+    {
+      "at": "2026-12-10T08:01:58.9Z",
+      "relay": "relay-1",
+      "command": "delete",
+      "bytes": 190
+    }
+  ],
   "files": [
     {
       "id": "ua-a-wav",
       "kind": "wav",
-      "path": "ua-a/rec.wav",
+      "path": "ua-a/out/rec.wav",
       "sha256": "cd64817dd895d4a0e716d5e95315dbaf9f14ba7c17e8058151afcb6d8c405845",
       "bytes": 1280044
     },
     {
       "id": "ua-a-log",
       "kind": "pjsua-log",
-      "path": "ua-a/pjsua.log",
+      "path": "ua-a/out/pjsua.log",
       "sha256": "ec89918c7d9ffc39175b9dc6f5156c9c99bca8bef74ad57b8b2fb6504827fe65",
       "bytes": 48211
     },
     {
       "id": "ua-a-stdout",
       "kind": "pjsua-stdout",
-      "path": "ua-a/stdout.log",
+      "path": "ua-a/out/stdout.log",
       "sha256": "32495e295f67076f7c3f33f9807dac788a86676f956e77c9ba0453133a2b5c10",
       "bytes": 3120
     },
     {
       "id": "ua-a-wav-poll",
       "kind": "wav-poll",
-      "path": "ua-a/wav-poll.log",
+      "path": "ua-a/out/wavpoll.txt",
       "sha256": "3e3676aee227516c622639e637ebb5f8fd354f5027a5e755648025f7481a8014",
       "bytes": 9000
     },
     {
       "id": "ua-b-wav",
       "kind": "wav",
-      "path": "ua-b/rec.wav",
+      "path": "ua-b/out/rec.wav",
       "sha256": "3e98ac9bef33efa304dc307aa4df2d07d65b3a609ed2d6b1086e01f23e1235cb",
       "bytes": 1280044
     },
     {
       "id": "ua-b-log",
       "kind": "pjsua-log",
-      "path": "ua-b/pjsua.log",
+      "path": "ua-b/out/pjsua.log",
       "sha256": "d5b3f1d2a32feae60726bc0575a069028307b2434ced898b3d194c7011189152",
       "bytes": 48211
     },
     {
       "id": "ua-b-stdout",
       "kind": "pjsua-stdout",
-      "path": "ua-b/stdout.log",
+      "path": "ua-b/out/stdout.log",
       "sha256": "21fe051f1456b77299bf2ac06887daeb8d814bcef5aa60e57a8133ed26793370",
       "bytes": 3120
     },
     {
       "id": "ua-b-wav-poll",
       "kind": "wav-poll",
-      "path": "ua-b/wav-poll.log",
+      "path": "ua-b/out/wavpoll.txt",
       "sha256": "96513bc334e6bea038b36b6caeddeb1b2027e826d06cfffcd0a2b66d7d9e2b17",
       "bytes": 9000
     },
@@ -285,7 +314,7 @@
       "configureArgs": [
         "--disable-video"
       ],
-      "conferenceBackend": 1,
+      "conferenceBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
       "configSiteSHA256": "1703e0720c7b699bf5705b0b3d9412b12b5467fb5c95f4a7704c4fd59596a60d"
     },
     "tools": {
