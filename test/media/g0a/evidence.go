@@ -355,6 +355,14 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 		base := filepath.Base(l)
 		list = append(list, entry{strings.TrimSuffix(base, ".log") + "-log", "container-log", path.Join("logs", base)})
 	}
+	readings, err := filepath.Glob(filepath.Join(dir, "injections", "*.readings.txt"))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range readings {
+		base := filepath.Base(r)
+		list = append(list, entry{strings.TrimSuffix(base, ".readings.txt") + "-readings", "observer-readings", path.Join("injections", base)})
+	}
 	var files []runjson.File
 	for _, e := range list {
 		sum, n, err := hashFile(filepath.Join(dir, e.path))

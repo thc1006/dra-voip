@@ -21,11 +21,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -35,7 +37,8 @@ const fakeNftclock = `while read -r verb rest; do
 	echo "$verb $rest" >> "$1"
 	case $verb in
 	prep) echo "echo prep $rest"; echo ok ;;
-	inject) id=${rest%% *}; echo "echo $id ${rest#* }"; echo "inject $id 1000000000 1000500000" ;;
+	inject) id=${rest%% *}; at=${INJECT_NS:-1000000000}; echo "echo $id ${rest#* }"; echo "inject $id $at $((at + 500000))" ;;
+	list) printf '%s\n' "$LISTING"; echo end ;;
 	*) echo "error $verb unknown command" ;;
 	esac
 done
@@ -57,7 +60,7 @@ func testNFTSpec() containers.Spec {
 
 func TestStartNFT(t *testing.T) {
 	rt, argv, log := nftRuntime(t, fakeNftclock)
-	n, err := StartNFT(t.Context(), rt, testNFTSpec())
+	n, err := StartNFT(t.Context(), rt, testNFTSpec(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +83,7 @@ func TestStartNFT(t *testing.T) {
 func TestStartNFTPrepError(t *testing.T) {
 	rt, _, _ := nftRuntime(t, `read -r l; echo "detail prep Error: Could not process rule: Operation not permitted"
 		echo "error prep Error: Could not process rule: Operation not permitted"; cat >/dev/null`)
-	n, err := StartNFT(t.Context(), rt, testNFTSpec())
+	n, err := StartNFT(t.Context(), rt, testNFTSpec(), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
 		t.Errorf("StartNFT error = %v, want nft's", err)
 	}
@@ -95,7 +98,7 @@ func TestNFTNoReply(t *testing.T) {
 	t.Cleanup(func() { nftTimeout = old })
 	rt, _, _ := nftRuntime(t, "exec sleep 30")
 	start := time.Now()
-	n, err := StartNFT(t.Context(), rt, testNFTSpec())
+	n, err := StartNFT(t.Context(), rt, testNFTSpec(), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "no reply") {
 		t.Errorf("StartNFT error = %v, want no reply", err)
 	}
@@ -104,5 +107,107 @@ func TestNFTNoReply(t *testing.T) {
 	}
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+// startNFT starts an NFT on the fake nftclock with run directory dir.
+func startNFT(t *testing.T, script, dir string) *NFT {
+	t.Helper()
+	rt, _, _ := nftRuntime(t, script)
+	n, err := StartNFT(t.Context(), rt, testNFTSpec(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = n.Close() })
+	return n
+}
+
+func readings(t *testing.T, dir, id string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "injections", id+".readings.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+const blockRule = `add rule inet dravoip in ip saddr 10.77.10.21 udp dport 20000-20255 counter drop comment "dravoip:block"`
+
+func TestInjectObserved(t *testing.T) {
+	dir := t.TempDir()
+	in, err := startNFT(t, fakeNftclock, dir).Inject("block", "port-block", blockRule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eMin, eMax := time.Unix(1, 0).UTC(), time.Unix(1, 500000).UTC()
+	if !in.Observed || in.EMin == nil || !in.EMin.Equal(eMin) || in.EMax == nil || !in.EMax.Equal(eMax) ||
+		in.WidthMs == nil || *in.WidthMs != 0.5 || in.NotObservedReason != "" {
+		t.Errorf("injection %+v, want [%v, %v] 0.5 ms wide", in, eMin, eMax)
+	}
+	if got, want := readings(t, dir, "block"), "echo block "+blockRule+"\ninject block 1000000000 1000500000\n"; got != want {
+		t.Errorf("readings\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestInjectNotObserved(t *testing.T) {
+	dir := t.TempDir()
+	n := startNFT(t, `while read -r verb id rest; do case $verb in
+		prep) echo ok ;;
+		*) echo "detail $id Error: Could not process rule: No such file or directory"
+			echo "error $id Error: Could not process rule: No such file or directory" ;;
+		esac; done`, dir)
+	in, err := n.Inject("block", "port-block", blockRule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Observed || in.EMax != nil || in.EMaxMain != nil || in.WidthMs != nil ||
+		in.NotObservedReason != "Error: Could not process rule: No such file or directory" {
+		t.Errorf("injection %+v, want not observed for nft's error", in)
+	}
+	if got := readings(t, dir, "block"); strings.Count(got, "\n") != 2 || !strings.HasPrefix(got, "detail block Error:") {
+		t.Errorf("readings %q, want both lines", got)
+	}
+}
+
+func TestInjectFields(t *testing.T) {
+	r, dir := smokeRun(t)
+	t.Setenv("INJECT_NS", strconv.FormatInt(r.Start.Add(10*time.Second).UnixNano(), 10))
+	n := startNFT(t, fakeNftclock, dir)
+	in, err := n.Inject("block", "port-block", blockRule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.NFTCounter = &runjson.NFTCounter{After: 7}
+	r.CaseID, r.Variant, r.Injections, r.Events.FaultInjections = "M20", "port-block", []runjson.Injection{in}, 1
+	r.Build.Tools.Nftclock = runjson.SHA256(strings.Repeat("a", 64))
+	if r.Files, err = evidenceFiles(dir, m01); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Errorf("Validate: %v", err)
+	}
+}
+
+func TestCounterParse(t *testing.T) {
+	t.Setenv("LISTING", `table inet dravoip {
+	chain in {
+		type filter hook input priority filter; policy accept;
+		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 412 bytes 82400 drop comment "dravoip:pre"
+		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 7 bytes 1400 drop comment "dravoip:block"
+	}
+}`)
+	dir := t.TempDir()
+	n := startNFT(t, fakeNftclock, dir)
+	if got, err := n.Counter("block"); err != nil || got != 7 {
+		t.Errorf("Counter(block) = %d, %v; want 7", got, err)
+	}
+	if got, err := n.Counter("pre"); err != nil || got != 412 {
+		t.Errorf("Counter(pre) = %d, %v; want 412", got, err)
+	}
+	if _, err := n.Counter("other"); err == nil {
+		t.Error("Counter(other): no error for a rule not listed")
+	}
+	if got := readings(t, dir, "block"); !strings.Contains(got, `counter packets 7 bytes 1400 drop comment "dravoip:block"`) {
+		t.Errorf("readings lack the listing:\n%s", got)
 	}
 }
