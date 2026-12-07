@@ -524,16 +524,19 @@ func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 	return []lab.Check{result("counter/ua-1", err)}
 }
 
+// ReadTracking reads chronyc -c tracking in v.
+func ReadTracking(ctx context.Context, e Env, v lab.VM) (clock.Tracking, error) {
+	out, err := e.onVM(ctx, v, "chronyc", "-c", "tracking")
+	if err != nil {
+		return clock.Tracking{}, err
+	}
+	return clock.ParseTracking(strings.TrimSpace(string(out)))
+}
+
 // waitConverged waits, as a run does, for chrony in v to converge on the
 // lab host.
 func waitConverged(ctx context.Context, e Env, v lab.VM) error {
-	read := func(ctx context.Context) (clock.Tracking, error) {
-		out, err := e.onVM(ctx, v, "chronyc", "-c", "tracking")
-		if err != nil {
-			return clock.Tracking{}, err
-		}
-		return clock.ParseTracking(strings.TrimSpace(string(out)))
-	}
+	read := func(ctx context.Context) (clock.Tracking, error) { return ReadTracking(ctx, e, v) }
 	p := clock.DefaultConvergeParams()
 	c, err := clock.WaitConverged(ctx, read, p, e.Now, e.Sleep)
 	if err == nil && !c.Converged {
