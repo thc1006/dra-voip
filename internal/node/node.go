@@ -80,22 +80,30 @@ func (n *Node) fill(ctx context.Context, uid string,
 	})
 }
 
-// commitBlockState moves block to state to in one local transaction with
-// f's changes, and records the move once it has committed. Every change
-// of a block's state goes through it.
-func (n *Node) commitBlockState(ctx context.Context, block, to string, f func(*ledgerTx) error) error {
-	var from string
+// commitBlockState runs f on block in one local transaction. f makes its
+// changes and returns the block's next state, which the block enters with
+// this boot and its CLOCK_BOOTTIME. Every change of a block's state goes
+// through it, and is recorded once the transaction has committed.
+func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledgerTx, state.BlockRecord) (string, error)) error {
+	var from, to string
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if err := f(tx); err != nil {
+		b, ok, err := tx.tx.Block(n.Record, block)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("no block %s in %s", block, n.Record)
+		}
+		from = b.State
+		if to, err = f(tx, b); err != nil || to == from {
 			return err
 		}
 		return tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
-			from = b.State
 			b.State, b.StateBootID, b.StateBoottime = to, n.BootID, n.Boottime()
 			return nil
 		})
 	})
-	if err != nil {
+	if err != nil || to == from {
 		return err
 	}
 	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})

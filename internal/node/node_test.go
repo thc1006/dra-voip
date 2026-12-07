@@ -173,11 +173,18 @@ func (tn *testNode) block(t *testing.T) state.BlockRecord {
 
 func TestCommitBlockStateWritesEvent(t *testing.T) {
 	tn := newTestNode(t)
-	err := tn.commitBlockState(context.Background(), testBlock, "Cleaning", func(*ledgerTx) error { return errors.New("no") })
+	err := tn.commitBlockState(context.Background(), testBlock, func(*ledgerTx, state.BlockRecord) (string, error) {
+		return "Cleaning", errors.New("no")
+	})
 	if err == nil || tn.block(t).State != "Available" || tn.log.Len() != 0 {
 		t.Fatalf("failed change: %v, block %s, events %q", err, tn.block(t).State, tn.log.String())
 	}
-	if err := tn.commitBlockState(context.Background(), testBlock, "Cleaning", func(*ledgerTx) error { return nil }); err != nil {
+	err = tn.commitBlockState(context.Background(), testBlock, func(*ledgerTx, state.BlockRecord) (string, error) { return "Available", nil })
+	if err != nil || tn.log.Len() != 0 {
+		t.Fatalf("no move: %v, events %q", err, tn.log.String())
+	}
+	err = tn.commitBlockState(context.Background(), testBlock, func(*ledgerTx, state.BlockRecord) (string, error) { return "Cleaning", nil })
+	if err != nil {
 		t.Fatal(err)
 	}
 	if b := tn.block(t); b.State != "Cleaning" || b.StateBootID != testUID || b.StateBoottime != 42 {

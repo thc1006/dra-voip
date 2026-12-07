@@ -365,29 +365,29 @@ func (n *Node) intentFiles(ctx context.Context, in reconcile.Intent) (state.Gran
 // back, or reports false when the intent was abandoned meanwhile.
 func (n *Node) commitGrant(ctx context.Context, in reconcile.Intent, back state.GrantFiles) (bool, error) {
 	uid, block := in.Body.ClaimUID, in.Body.Block
-	err := n.commitBlockState(ctx, block, "Prepared", func(tx *ledgerTx) error {
+	err := n.commitBlockState(ctx, block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
 		open, err := tx.Intents()
 		if err != nil {
-			return err
+			return "", err
 		}
 		if i := slices.IndexFunc(open, func(o reconcile.Intent) bool { return o.TxnID == in.TxnID }); i < 0 || open[i].Abandoned {
-			return errAbandoned
+			return "", errAbandoned
 		}
 		if err := tx.tx.CommitGrantFiles(n.Record, in.TxnID, files.CDIID(uid), back); err != nil {
-			return err
+			return "", err
 		}
 		err = tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
 			b.ClaimUID, b.PodUID = uid, in.Body.PodUID
 			return nil
 		})
 		if err != nil {
-			return err
+			return "", err
 		}
 		e := state.ClaimEntry{Record: n.Record, Block: block, Time: n.Ledger.Now().UnixNano(), Source: state.SourcePrepare}
 		if _, err := tx.tx.AddClaim(state.Granted, uid, e); err != nil {
-			return err
+			return "", err
 		}
-		return n.Reconcile.Commit(tx, in.TxnID)
+		return "Prepared", n.Reconcile.Commit(tx, in.TxnID)
 	})
 	if errors.Is(err, errAbandoned) {
 		return false, nil
