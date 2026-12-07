@@ -18,7 +18,11 @@ limitations under the License.
 // EndpointOwnership objects and decides what to do about the difference.
 package reconcile
 
-import "github.com/thc1006/dra-voip/internal/ids"
+import (
+	"slices"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+)
 
 // RelaxKind is the kind of a relaxation.
 type RelaxKind int
@@ -106,5 +110,25 @@ func Evaluate(l Local, e External) Decision {
 	case e.UnackedConflicts > 0:
 		return Decision{Row: 4}
 	}
+	if _, ok := written(l, e); ok {
+		return Decision{Row: 5}
+	}
+	older := !l.HasRecord || l.Incarnation < o.Incarnation
+	switch {
+	case !l.HasRecord && !l.ArchiveMarker && l.Scan == ScanEmpty && len(e.Owners) == 1 && e.Generation == 0:
+		return Decision{Row: 6}
+	case len(e.Owners) > 1 && e.WriterIncarnation < o.Incarnation && older:
+		return Decision{Row: 7}
+	}
 	return Decision{}
+}
+
+// written returns the open intent whose CAS the external record shows.
+func written(l Local, e External) (Intent, bool) {
+	for _, in := range l.OpenIntents {
+		if in.TxnID == e.TxnID && !in.Abandoned && slices.Contains(in.Attempts, e.WriteID) {
+			return in, true
+		}
+	}
+	return Intent{}, false
 }
