@@ -67,15 +67,25 @@ type runner struct {
 	// images maps each image reference to the ID resolved at the start;
 	// every container runs by ID.
 	images map[string]string
+	// captureEnded is closed once the capture has ended.
+	captureEnded <-chan struct{}
 }
 
-func runSession(ctx context.Context, d deps, dir, runID string, c Call) (s Session, err error) {
-	t := topology.G0a()
-	calleeArgs, err := CalleeArgs(t, c)
+func runSession(ctx context.Context, d deps, dir, runID string, c Call) (Session, error) {
+	calleeArgs, err := CalleeArgs(topology.G0a(), c)
 	if err != nil {
-		return s, err
+		return Session{}, err
 	}
-	callerArgs, _ := CallerArgs(t, c) // same checks as above
+	callerArgs, _ := CallerArgs(topology.G0a(), c) // same checks as above
+	return runWith(ctx, d, dir, runID, c, func(ctx context.Context, r *runner) error {
+		return r.call(ctx, c, callerArgs, calleeArgs)
+	})
+}
+
+// runWith sets the G0a topology up in dir as run runID of call c, then runs
+// calls on it and tears it all down, whatever failed.
+func runWith(ctx context.Context, d deps, dir, runID string, c Call, calls func(context.Context, *runner) error) (s Session, err error) {
+	t := topology.G0a()
 	if dir, err = filepath.Abs(dir); err != nil {
 		return s, err
 	}
@@ -101,7 +111,10 @@ func runSession(ctx context.Context, d deps, dir, runID string, c Call) (s Sessi
 			err = errors.Join(err, fmt.Errorf("g0run.log is incomplete: %w", r.logErr))
 		}
 	}()
-	return s, r.run(ctx, c, callerArgs, calleeArgs)
+	if err = r.setUp(ctx); err == nil {
+		err = calls(ctx, r)
+	}
+	return s, err
 }
 
 func (r *runner) step(name string, err error) error {
@@ -113,7 +126,8 @@ func (r *runner) step(name string, err error) error {
 	return nil
 }
 
-func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
+// setUp starts the network, the capture, the relays and Kamailio.
+func (r *runner) setUp(ctx context.Context) error {
 	t := r.t
 	if err := r.step("record image IDs", r.recordImages(ctx)); err != nil {
 		return err
@@ -146,7 +160,7 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	capture, err := r.d.td.Start(ctx, bridge, r.dir)
 	if capture != nil {
 		// Start returns as tcpdump says it is listening.
-		r.capture, cr.Start, cr.Argv = capture, r.d.now(), capture.cmd.Args
+		r.capture, cr.Start, cr.Argv, r.captureEnded = capture, r.d.now(), capture.cmd.Args, capture.Done()
 	}
 	if err := r.step("start capture", err); err != nil {
 		return err
@@ -178,6 +192,12 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 		return err
 	}
 	r.readKamailioCfg(ctx, "start")
+	return nil
+}
+
+// call runs call c on the topology setUp started.
+func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []string) error {
+	t := r.t
 	for _, ua := range []struct {
 		name string
 		args []string
@@ -194,7 +214,8 @@ func (r *runner) run(ctx context.Context, c Call, callerArgs, calleeArgs []strin
 	}
 	caller, _ := t.UA(c.Caller)
 	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
-	r.callEnd, err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), capture.Done(), c.Duration+30*time.Second)
+	var err error
+	r.callEnd, err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), r.captureEnded, c.Duration+30*time.Second)
 	if err := r.step("call end", err); err != nil {
 		return err
 	}
