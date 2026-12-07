@@ -336,12 +336,19 @@ type Kamailio struct {
 	CfgReads   []CfgRead         `json:"cfgReads,omitempty"`
 }
 
-// CfgRead is a configuration value read from the running Kamailio.
+// CfgSource says how a configuration value was established.
+type CfgSource string
+
+// CfgRead is a configuration value of the running Kamailio: read back over
+// RPC, or, with Source config and the Reason, taken from the config file
+// the run's Kamailio ran, as for a variable the RPC refuses to read.
 type CfgRead struct {
-	At    CfgReadAt `json:"at"`
-	Group string    `json:"group"`
-	Name  string    `json:"name"`
-	Value string    `json:"value"`
+	At     CfgReadAt `json:"at"`
+	Group  string    `json:"group"`
+	Name   string    `json:"name"`
+	Value  string    `json:"value"`
+	Source CfgSource `json:"source,omitempty"`
+	Reason string    `json:"reason,omitempty"`
 }
 
 // Image is a container image the run used. We build those whose Ref

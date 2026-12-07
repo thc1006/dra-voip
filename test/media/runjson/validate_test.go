@@ -811,10 +811,16 @@ func TestKamailio(t *testing.T) {
 		}, "kamailio.cfgReads", "end tm.cancel_b_method"},
 		{"middle", func(r *Run) { r.Kamailio.CfgReads[0].At = "middle" }, "kamailio.cfgReads[0].at", "not one of"},
 		{"extra read", func(r *Run) {
-			r.Kamailio.CfgReads = append(r.Kamailio.CfgReads, CfgRead{"start", "core", "debug", "2"})
+			r.Kamailio.CfgReads = append(r.Kamailio.CfgReads, CfgRead{At: "start", Group: "core", Name: "debug", Value: "2"})
 		}, "kamailio.cfgReads", "want 4"},
+		{"config without reason", func(r *Run) { r.Kamailio.CfgReads[1].Source = "config" }, "kamailio.cfgReads[1].reason", "required"},
+		{"unknown source", func(r *Run) { r.Kamailio.CfgReads[1].Source = "guess" }, "kamailio.cfgReads[1].source", "not one of"},
+		{"reason for rpc", func(r *Run) { r.Kamailio.CfgReads[1].Reason = "why" }, "kamailio.cfgReads[1].reason", "only"},
 		{"no Kamailio", func(r *Run) { r.Kamailio = nil }, "kamailio", "required"},
 	})
+	fromConfig := fixture(t, "g0a-baseline")
+	fromConfig.Kamailio.CfgReads[1].Source, fromConfig.Kamailio.CfgReads[1].Reason = "config", "cfg.get refuses a variable with a fixup"
+	mustValid(t, fromConfig)
 	if i := cfgRead(fixture(t, "g0a-baseline").Kamailio, "end", "tm", "cancel_b_method"); i != 3 {
 		t.Fatalf("end tm.cancel_b_method is read %d", i)
 	}
