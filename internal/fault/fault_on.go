@@ -45,6 +45,7 @@ type entry struct {
 	Point  string `json:"point"`
 	Action string `json:"action"`
 	Count  int    `json:"count"`
+	File   string `json:"file"`  // pause until it exists
 	Delay  string `json:"delay"` // time.ParseDuration
 	Errno  int    `json:"errno"`
 }
@@ -55,13 +56,27 @@ var mu sync.Mutex
 func Point(name string) error { return PointData(name, nil) }
 
 // PointData is Point after a step that read data, which must be the
-// caller's own copy.
+// caller's own copy. The corrupt action inverts its first byte.
 func PointData(name string, data []byte) error {
-	e, err := hit(name)
+	e, err := hit(name, len(data) > 0)
 	if e == nil || err != nil {
 		return err
 	}
 	switch e.Action {
+	case "kill":
+		if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
+			return err
+		}
+		select {}
+	case "pause":
+		for {
+			if _, err := os.Stat(e.File); err == nil {
+				return nil
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	case "corrupt":
+		data[0] ^= 0xff
 	case "delay":
 		d, _ := time.ParseDuration(e.Delay)
 		time.Sleep(d)
@@ -73,7 +88,7 @@ func PointData(name string, data []byte) error {
 
 // hit returns the entry for name and logs the hit, unless the log already
 // has count hits for it. The log keeps the count across restarts.
-func hit(name string) (*entry, error) {
+func hit(name string, data bool) (*entry, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if testing.Testing() && Dir == defaultDir {
@@ -89,6 +104,9 @@ func hit(name string) (*entry, error) {
 	e, err := find(b, name)
 	if e == nil || err != nil {
 		return nil, err
+	}
+	if e.Action == "corrupt" && !data {
+		return nil, fmt.Errorf("fault at %s: nothing read to corrupt", name)
 	}
 	path := filepath.Join(Dir, "fault-hits.log")
 	log, err := os.ReadFile(path)
@@ -139,13 +157,17 @@ func find(b []byte, name string) (*entry, error) {
 
 // valid checks that the action has the parameters it needs and no others.
 func (e entry) valid() bool {
-	delay, errno := e.Delay != "", e.Errno != 0
+	file, delay, errno := e.File != "", e.Delay != "", e.Errno != 0
 	switch e.Action {
+	case "kill", "corrupt":
+		return !file && !delay && !errno
+	case "pause":
+		return file && !delay && !errno
 	case "delay":
 		d, err := time.ParseDuration(e.Delay)
-		return err == nil && d >= 0 && !errno
+		return err == nil && d >= 0 && !file && !errno
 	case "error":
-		return e.Errno > 0 && !delay
+		return e.Errno > 0 && !file && !delay
 	}
 	return false
 }
