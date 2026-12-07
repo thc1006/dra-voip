@@ -19,12 +19,18 @@ limitations under the License.
 package node
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 const testMachine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
@@ -90,5 +96,107 @@ func TestOpenStateLeftNewDB(t *testing.T) {
 			}
 			_ = lock.Close()
 		})
+	}
+}
+
+// testEO is testRecord with testBlock, owned by testMachine, never written.
+func testEO() v1alpha1.EndpointOwnership {
+	var eo v1alpha1.EndpointOwnership
+	eo.Name = testRecord
+	eo.Spec = v1alpha1.EndpointOwnershipSpec{Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
+		Blocks: []v1alpha1.BlockEntry{{Name: testBlock, AdvertisedIP: "10.77.0.11", MediaFirst: 20000, MediaLast: 20255,
+			GateIngress:   v1alpha1.ListenerSpec{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001},
+			RelayBackend:  v1alpha1.ListenerSpec{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001},
+			KamailioSetID: 1, Authority: "dra"}},
+		Owners: []v1alpha1.Owner{{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 1}}}
+	return eo
+}
+
+// newStartNode is a testNode on a state.db without its record, and an
+// API server with testEO.
+func newStartNode(t *testing.T) *testNode {
+	tn := newTestNode(t)
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles}
+	cfg := tn.Reconcile.Config
+	cfg.Ledger = tn.Ledger
+	tn.Reconcile = reconcile.New(cfg)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	return tn
+}
+
+func (tn *testNode) gen(t *testing.T) (state.Gen, error) {
+	t.Helper()
+	var g state.Gen
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err })
+	return g, err
+}
+
+func TestReconcileStartInitializesThenSyncs(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("row 6: %v", err)
+	}
+	g, err := tn.gen(t)
+	if err != nil || g.LocalGen != 1 || g.AckedGen != 1 || g.Incarnation != 1 {
+		t.Fatalf("record after row 6: %+v, %v; want incarnation 1 at generation 1", g, err)
+	}
+	if b := tn.block(t); b.State != "Available" {
+		t.Errorf("block %s is %s, want Available", testBlock, b.State)
+	}
+	st := tn.api.eo.Status
+	if st.Generation != 1 || st.WriterIncarnation != 1 || st.BootNonce != (ids.Nonce{9}).String() {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 1 with this boot's nonce", st)
+	}
+	// The next start of the same boot finds the record in step: row 12.
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("row 12: %v", err)
+	}
+	if g2, err := tn.gen(t); err != nil || g2.LocalGen != 1 || g2.AckedGen != 1 {
+		t.Errorf("record after row 12: %+v, %v; want generation 1", g2, err)
+	}
+}
+
+func TestReconcileStartRefusesOtherRows(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(tn *testNode)
+		row  int
+	}{
+		{"written before", func(tn *testNode) { tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1 }, 9},
+		{"socket on the block", func(tn *testNode) {
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
+		}, 9},
+		{"other machine", func(tn *testNode) { tn.api.eo.Spec.Owners[0].MachineUUID = testUID }, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newStartNode(t)
+			c.edit(tn)
+			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+			var row *RowError
+			if !errors.As(err, &row) || row.Row != c.row {
+				t.Fatalf("reconcileStart: %v, want row %d refused", err, c.row)
+			}
+			if _, err := tn.gen(t); err == nil {
+				t.Error("a refused row stored the record")
+			}
+		})
+	}
+}
+
+func TestReconcileStartWaitsForScan(t *testing.T) {
+	tn := newStartNode(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: {}}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("with an incomplete scan: %v, want a retry", err)
 	}
 }

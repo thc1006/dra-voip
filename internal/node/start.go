@@ -19,15 +19,22 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"encoding"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // openState takes the single-instance locks, the abstract socket and the
@@ -58,4 +65,151 @@ func openState(dir, socket, productUUID string) (*state.Lock, *bolt.DB, error) {
 		return nil, nil, errors.Join(err, lock.Close())
 	}
 	return lock, db, nil
+}
+
+// RowError is a row of the reconcile table this node does not handle
+// yet. The node does not serve the record.
+type RowError struct {
+	Record string
+	Row    int
+}
+
+func (e *RowError) Error() string {
+	return fmt.Sprintf("record %s: reconcile row %d is not handled yet", e.Record, e.Row)
+}
+
+// reconcileStart runs the reconcile table for n's record against eo at
+// start (design L415): row 6 initializes the record and row 12 is the
+// normal case; a round without a conclusion is retried.
+func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+	blocks, err := specBlocks(eo)
+	if err != nil {
+		return err
+	}
+	e, err := external(eo)
+	if err != nil {
+		return err
+	}
+	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: n.scan(ctx, blocks),
+		NonceSeen: func(x ids.Nonce) bool { return x == n.Reconcile.BootNonce }}
+	var d reconcile.Decision
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		// A record that is not there, or does not read, is left to
+		// initialize: CreateRecord refuses to write over one.
+		if g, err := tx.tx.Gen(n.Record); err == nil {
+			l.HasRecord = g.AckedGen > 0
+			l.Incarnation, l.LocalGen, l.AckedGen = int64(g.Incarnation), g.LocalGen, g.AckedGen
+			if l.OpenIntents, err = tx.Intents(); err != nil {
+				return err
+			}
+		}
+		l.WriteIDSeen = func(w ids.WriteID) bool { ok, _ := tx.WriteIDSeen(w); return ok }
+		d = reconcile.Evaluate(l, e)
+		if d.Row == 12 {
+			return tx.SetGens(l.LocalGen, e.Generation)
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return err
+	case d.Row == reconcile.NoConclusion:
+		return fmt.Errorf("%w: record %s: the socket scan is not complete", reconcile.ErrRetry, n.Record)
+	case d.Row == 6:
+		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
+	case d.Row != 12:
+		return &RowError{n.Record, d.Row}
+	}
+	return nil
+}
+
+// initialize is row 6: the record and its blocks, Available, unless an
+// earlier start stored them, then the initialization's relaxation.
+func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		if _, err := tx.tx.Gen(n.Record); err == nil {
+			return nil
+		}
+		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			def := strings.Split(strings.TrimSuffix(string(endpoint.CanonicalBytes(b)), "\n"), "\n")
+			rec := state.BlockRecord{Def: def, State: "Available", StateBootID: n.BootID, StateBoottime: n.Boottime()}
+			if err := tx.tx.AddBlock(n.Record, rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	in, err := n.Reconcile.Relax(ctx, reconcile.Init6, reconcile.Body{}, reconcile.GrantFiles{})
+	if err != nil {
+		return err
+	}
+	return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+}
+
+// scan is what the socket scan finds on the ports of blocks.
+func (n *Node) scan(ctx context.Context, blocks []endpoint.Block) reconcile.Scan {
+	for _, b := range blocks {
+		err := n.noSockets(ctx, b)
+		switch {
+		case errors.Is(err, reconcile.ErrRetry):
+			return reconcile.ScanUnknown
+		case err != nil:
+			return reconcile.ScanFound
+		}
+	}
+	return reconcile.ScanEmpty
+}
+
+// specBlocks parses the blocks of eo that are not retired; each must
+// carry its device name.
+func specBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
+	raw := func(l v1alpha1.ListenerSpec) endpoint.RawListener {
+		return endpoint.RawListener{Transport: l.Transport, BindIP: l.BindIP, Port: int64(l.Port)}
+	}
+	var out []endpoint.Block
+	for _, e := range eo.Spec.Blocks {
+		if e.Retired {
+			continue
+		}
+		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
+			MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, GateIngress: raw(e.GateIngress), RelayBackend: raw(e.RelayBackend),
+			KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority})
+		if err == nil {
+			err = endpoint.CheckName(e.Name, b)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("record %s block %s: %w", eo.Name, e.Name, err)
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// external is the reconcile table's view of eo.
+func external(eo *v1alpha1.EndpointOwnership) (reconcile.External, error) {
+	st := eo.Status
+	e := reconcile.External{Exists: true, RetiredIP: eo.Spec.Retired, Generation: uint64(max(st.Generation, 0)),
+		WriterIncarnation: st.WriterIncarnation, UnackedConflicts: max(len(st.Conflicts)-int(eo.Spec.ConflictAck), 0)}
+	for _, o := range eo.Spec.Owners {
+		e.Owners = append(e.Owners, reconcile.Owner{MachineUUID: o.MachineUUID, Incarnation: o.Incarnation})
+	}
+	// A field never written stays the zero ID.
+	for _, f := range []struct {
+		s  string
+		id encoding.TextUnmarshaler
+	}{{st.TxnID, &e.TxnID}, {st.WriteID, &e.WriteID}, {st.BootNonce, &e.BootNonce}} {
+		if f.s == "" {
+			continue
+		}
+		if err := f.id.UnmarshalText([]byte(f.s)); err != nil {
+			return e, fmt.Errorf("record %s: %w", eo.Name, err)
+		}
+	}
+	return e, nil
 }
