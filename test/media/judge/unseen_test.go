@@ -17,6 +17,7 @@ limitations under the License.
 package judge_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -122,5 +123,109 @@ func TestNoControlUsesMarkers(t *testing.T) {
 	p := judge.Point{ID: "bridge", Health: evidence.Assess(drop), Need: need, Markers: &judge.Markers{Before: sec(0.5), After: sec(20.5)}}
 	if ok, why, _ := p.Check(); ok || !slices.Equal(why, []string{"observation-requirement/capture-drops: 1 dropped by the kernel"}) {
 		t.Errorf("markers with a kernel drop: ok %v, %q", ok, why)
+	}
+}
+
+var dir = judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+
+// TestNotSeen combines what a negative column saw with its capture points.
+func TestNotSeen(t *testing.T) {
+	drop := facts(true)
+	one := 1
+	drop.KernelDrops = &one
+	need := judge.ArrivalInterval(sec(8), 20*time.Millisecond, sec(20))
+	whole := judge.Point{ID: "bridge", Health: evidence.Assess(facts(true)), Need: need, Parse: judge.Parse{Path: "capture/bridge.pcap", UnparsedSIP: 2}}
+	dropped := whole
+	dropped.Health = evidence.Assess(drop)
+	dropVoid := judge.Judgment{Direction: dir, Kind: judge.CaptureCompleteness, Result: judge.Void,
+		Reasons:  []string{"observation-requirement/capture-drops: 1 dropped by the kernel"},
+		Evidence: []string{"bridge"}, EvidenceFrom: need.From, EvidenceTo: need.To,
+		Parse: []judge.Parse{whole.Parse}}
+	verdict := func(r judge.Result, reasons ...string) judge.Judgment {
+		return judge.Judgment{Direction: dir, Kind: judge.NegativeArrival, Result: r, Reasons: reasons,
+			Evidence: []string{"bridge"}, EvidenceFrom: need.From, EvidenceTo: need.To,
+			Parse: []judge.Parse{whole.Parse}}
+	}
+	for _, tc := range []struct {
+		name  string
+		seen  judge.Seen
+		point judge.Point
+		want  []judge.Judgment
+	}{
+		{"nothing seen", judge.Seen{}, whole, []judge.Judgment{verdict(judge.Holds)}},
+		{"a kernel drop and no late packet", judge.Seen{}, dropped, []judge.Judgment{dropVoid}},
+		{"a kernel drop and a late packet", judge.Seen{Definite: 1}, dropped,
+			[]judge.Judgment{verdict(judge.Fail, "acceptance-limit/d-dir: packets that break the rule: 1"), dropVoid}},
+		{"uncertain packets", judge.Seen{Uncertain: 2}, whole,
+			[]judge.Judgment{verdict(judge.Void, "observation-requirement/uncertain-packets: packets the rule cannot place: 2")}},
+		{"a violation and uncertain packets", judge.Seen{Definite: 1, Uncertain: 2}, whole,
+			[]judge.Judgment{verdict(judge.Fail, "acceptance-limit/d-dir: packets that break the rule: 1")}},
+	} {
+		got := judge.NotSeen(judge.NegativeArrival, dir, tc.seen, []judge.Point{tc.point})
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s:\n got %+v\nwant %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestNotSeenPoints judges by two capture points: the check spans both
+// intervals, and only the point that is not whole gives a void.
+func TestNotSeenPoints(t *testing.T) {
+	drop := facts(true)
+	one := 1
+	drop.KernelDrops = &one
+	recv := judge.Point{ID: "recv", Health: evidence.Assess(facts(true)), Need: judge.DeliveryInterval(sec(8), sec(21)), Parse: judge.Parse{Path: "recv.pcap"}}
+	send := judge.Point{ID: "send", Health: evidence.Assess(drop), Need: judge.DeliveryInterval(sec(7.5), sec(20.5)), Parse: judge.Parse{Path: "send.pcap", Unreassembled: 3}}
+	got := judge.NotSeen(judge.NegativeDelivery, dir, judge.Seen{Definite: 1}, []judge.Point{recv, send})
+	if len(got) != 2 {
+		t.Fatalf("%+v, want a fail and a void", got)
+	}
+	f, v := got[0], got[1]
+	if want := []string{"content/negative-delivery: packets that break the rule: 1"}; !slices.Equal(f.Reasons, want) {
+		t.Errorf("delivery fail %q, want %q", f.Reasons, want)
+	}
+	if f.Result != judge.Fail || !slices.Equal(f.Evidence, []string{"recv", "send"}) || f.EvidenceFrom != sec(7.5) || f.EvidenceTo != sec(21) {
+		t.Errorf("fail %+v, want both points from 7.5 s to 21 s", f)
+	}
+	if v.Kind != judge.CaptureCompleteness || !slices.Equal(v.Evidence, []string{"send"}) || v.EvidenceFrom != sec(7.5) || v.EvidenceTo != sec(20.5) {
+		t.Errorf("void %+v, want the sending point alone", v)
+	}
+	parse := []judge.Parse{recv.Parse, send.Parse}
+	if !slices.Equal(f.Parse, parse) || !slices.Equal(v.Parse, parse) {
+		t.Errorf("parse counts %+v and %+v, want %+v on both", f.Parse, v.Parse, parse)
+	}
+}
+
+// TestNotSeenMarkers judges a call to a wrong advertised address, which
+// has no control traffic: nothing seen holds with both markers and is void
+// without the one after.
+func TestNotSeenMarkers(t *testing.T) {
+	need := judge.CallInterval(sec(1), sec(20))
+	p := judge.Point{ID: "bridge", Health: evidence.Assess(facts(false)), Need: need,
+		Markers: &judge.Markers{Before: sec(0.5), After: sec(20.5)}}
+	note := []string{"bridge: markers before and after the interval stand in for control traffic"}
+	got := judge.NotSeen(judge.Packets, dir, judge.Seen{}, []judge.Point{p})
+	if len(got) != 1 || got[0].Result != judge.Holds || !slices.Equal(got[0].Notes, note) {
+		t.Errorf("both markers: %+v, want holds with the note", got)
+	}
+	p.Markers = &judge.Markers{Before: sec(0.5)}
+	got = judge.NotSeen(judge.Packets, dir, judge.Seen{}, []judge.Point{p})
+	if len(got) != 1 || got[0].Kind != judge.CaptureCompleteness || got[0].Result != judge.Void ||
+		!slices.Equal(got[0].Reasons, []string{"observation-requirement/capture-markers: no marker after the interval"}) {
+		t.Errorf("no marker after: %+v, want a capture-completeness void", got)
+	}
+}
+
+// TestNotSeenNoPoints voids a check that names no capture point: nothing
+// seen proves nothing without one.
+func TestNotSeenNoPoints(t *testing.T) {
+	void := judge.Judgment{Direction: dir, Kind: judge.CaptureCompleteness, Result: judge.Void,
+		Reasons: []string{"observation-requirement/capture-ready: no capture point"}}
+	if got := judge.NotSeen(judge.NegativeArrival, dir, judge.Seen{}, nil); !reflect.DeepEqual(got, []judge.Judgment{void}) {
+		t.Errorf("nothing seen:\n got %+v\nwant %+v", got, []judge.Judgment{void})
+	}
+	got := judge.NotSeen(judge.NegativeArrival, dir, judge.Seen{Definite: 1}, nil)
+	if len(got) != 2 || got[0].Result != judge.Fail || !reflect.DeepEqual(got[1], void) {
+		t.Errorf("a violation: %+v, want a fail and the void", got)
 	}
 }
