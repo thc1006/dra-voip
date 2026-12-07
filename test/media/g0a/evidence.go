@@ -174,6 +174,15 @@ func kamailioRecord(in EvidenceInput, files []runjson.File) (*runjson.Kamailio, 
 	if k.Image == "" || k.CfgSHA256 == "" || k.SetsSHA256 == "" {
 		return nil, nil
 	}
+	// A value from the config holds only with the evidence of it.
+	for _, r := range s.CfgReads {
+		if r.Source != "config" {
+			continue
+		}
+		if sum, err := configEvidence(in.Dir); err != nil || runjson.SHA256(sum) != k.CfgSHA256 || r.Reason != configReason(sum) {
+			return nil, nil
+		}
+	}
 	var err error
 	k.Modparams, err = modparams(filepath.Join(in.Dir, "kamailio/g0.cfg"))
 	return k, err

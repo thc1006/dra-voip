@@ -104,8 +104,6 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		on("logs dravoip-g0a-kamailio", fixed("G0-READY\n", nil)).
 		on("logs dravoip-g0a-kamailio-check", logs).
 		on("exec ", fixed("", nil)).
-		on("exec dravoip-g0a-kamailio kamcmd -s unix:/tmp/kamailio_ctl cfg.get core use_dns_failover", fixed("0\n", nil)).
-		on("exec dravoip-g0a-kamailio kamcmd -s unix:/tmp/kamailio_ctl cfg.get tm cancel_b_method", fixed("1\n", nil)).
 		on("wait ", fixed("0\n", nil)).
 		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil)).
 		on("unshare --rootless-netns ip -s -j link show podman9", fixed(linkStats("0"), nil)).
