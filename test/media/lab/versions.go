@@ -1,0 +1,87 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"bytes"
+	"fmt"
+)
+
+// Versions are the pinned versions and hashes of what a lab is built from.
+// The flannel images are full references with their index digest.
+// K8sKeySHA256Seen is the hash of Release.key as first read, kept only as a
+// record: the key is checked by fingerprint and expiry.
+type Versions struct {
+	BaseImageName, BaseImageURL, BaseImageSHA512            string
+	DebianSnapshot                                          string
+	Containerd, ContainerdSHA256, Runc, RuncSHA256          string
+	K8sRepo, K8sKeyFingerprint, K8sKeySHA256Seen            string
+	Kubernetes, KubeDeb, KubeadmDebSHA256, KubeletDebSHA256 string
+	KubectlDebSHA256, CRIToolsDeb, KubernetesCNIDeb         string
+	Flannel, FlannelManifestURL, FlannelManifestSHA256      string
+	FlannelImage, FlannelCNIImage                           string
+}
+
+// DefaultVersions returns the versions this lab is pinned to.
+func DefaultVersions() Versions {
+	return Versions{
+		BaseImageName:         BaseImageName,
+		BaseImageURL:          BaseImageURL,
+		BaseImageSHA512:       BaseImageSHA512,
+		DebianSnapshot:        "20261201T000000Z",
+		Containerd:            "2.3.8",
+		ContainerdSHA256:      "71ff9e76ddf3091f3e8a19dac67a13ebdaa2c3c6d1202b582d30321208fe6597",
+		Runc:                  "1.5.3",
+		RuncSHA256:            "50dcc0b257d724fe07f3852c2dda52340223f038227c7572644eec870741223e",
+		K8sRepo:               "https://pkgs.k8s.io/core:/stable:/v1.37/deb/",
+		K8sKeyFingerprint:     "DE15B14486CD377B9E876E1A234654DA9A296436",
+		K8sKeySHA256Seen:      "7627818cf7bae52f9008c93e8b1f961f53dea11d40891778de216fb1b43be54d",
+		Kubernetes:            "v1.37.3",
+		KubeDeb:               "1.37.3-1.1",
+		KubeadmDebSHA256:      "6b13b8b3cc1cc29eea47300ebfc85cf358c0bc57fdc8faf4ca1b64d893874580",
+		KubeletDebSHA256:      "c1157454f35ba3302099f373917230667d084394f590c19693fecb651829e733",
+		KubectlDebSHA256:      "1d97113356bf6e19381ada7657bd588ad27d193a3f3084d1e7b77675063656ae",
+		CRIToolsDeb:           "1.37.0-1.1",
+		KubernetesCNIDeb:      "1.9.1-1.1",
+		Flannel:               "v0.28.11",
+		FlannelManifestURL:    "https://github.com/flannel-io/flannel/releases/download/v0.28.11/kube-flannel.yml",
+		FlannelManifestSHA256: "bc9e5462c8d09ee79d5bf29cefd9e31a6da109fbdebc358cca957d4ea0328133",
+		FlannelImage:          "ghcr.io/flannel-io/flannel:v0.28.11@sha256:b1a9ddf5f93425acff2ab79c01cc5660ef15bbb1bd4503d8c31522fc8ef16310",
+		FlannelCNIImage:       "ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1@sha256:ec045a03f34228c2f9e357fbe6c3681935c70038c412ef24fc07de9e109d03ce",
+	}
+}
+
+// Env returns /etc/dravoip/versions.env for the VM install script: one
+// KEY=value line per value it reads, sorted by key byte by byte.
+func (v Versions) Env() []byte {
+	var b bytes.Buffer
+	for _, kv := range [][2]string{
+		{"DRAVOIP_CONTAINERD_SHA256", v.ContainerdSHA256},
+		{"DRAVOIP_CONTAINERD_VERSION", v.Containerd},
+		{"DRAVOIP_CRI_TOOLS_DEB", v.CRIToolsDeb},
+		{"DRAVOIP_DEBIAN_SNAPSHOT", v.DebianSnapshot},
+		{"DRAVOIP_K8S_KEY_FINGERPRINT", v.K8sKeyFingerprint},
+		{"DRAVOIP_K8S_REPO", v.K8sRepo},
+		{"DRAVOIP_KUBERNETES_CNI_DEB", v.KubernetesCNIDeb},
+		{"DRAVOIP_KUBE_DEB", v.KubeDeb},
+		{"DRAVOIP_RUNC_SHA256", v.RuncSHA256},
+		{"DRAVOIP_RUNC_VERSION", v.Runc},
+	} {
+		fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
+	}
+	return b.Bytes()
+}

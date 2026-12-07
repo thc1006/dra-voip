@@ -1,0 +1,177 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lab
+
+import (
+	"fmt"
+	"net/netip"
+	"regexp"
+	"strings"
+)
+
+// Role is what a lab VM runs.
+type Role string
+
+const (
+	RoleControlPlane Role = "control-plane"
+	RoleWorker       Role = "worker"
+	RoleUA           Role = "ua"
+)
+
+// VM is one lab VM. Media[0] is the primary address of its lab-media NIC.
+// Probed VMs run resp.
+type VM struct {
+	Name                      string
+	Role                      Role
+	VCPUs, MemoryMiB, DiskGiB int
+	Mgmt                      netip.Addr
+	Media                     []netip.Addr
+	Probed                    bool
+}
+
+// Lab is the VMs of a lab and its lab-mgmt and lab-media networks.
+type Lab struct {
+	VMs                     []VM
+	MgmtPrefix, MediaPrefix netip.Prefix
+	MgmtGateway             netip.Addr
+}
+
+// G0b is the five VM lab of stage G0b. Disk sizes are initial values.
+func G0b() Lab {
+	mgmt := func(last byte) netip.Addr { return netip.AddrFrom4([4]byte{10, 78, 0, last}) }
+	media := func(last ...byte) []netip.Addr {
+		var a []netip.Addr
+		for _, b := range last {
+			a = append(a, netip.AddrFrom4([4]byte{10, 77, 0, b}))
+		}
+		return a
+	}
+	return Lab{
+		VMs: []VM{
+			{Name: "cp", Role: RoleControlPlane, VCPUs: 4, MemoryMiB: 8192, DiskGiB: 20, Mgmt: mgmt(10), Media: media(10)},
+			{Name: "worker-a", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(11), Media: media(11), Probed: true},
+			{Name: "worker-b", Role: RoleWorker, VCPUs: 4, MemoryMiB: 6144, DiskGiB: 20, Mgmt: mgmt(12), Media: media(12), Probed: true},
+			{Name: "ua-1", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(21), Media: media(21, 23), Probed: true},
+			{Name: "ua-2", Role: RoleUA, VCPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mgmt: mgmt(22), Media: media(22, 24, 25), Probed: true},
+		},
+		MgmtPrefix:  netip.PrefixFrom(mgmt(0), 24),
+		MediaPrefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 77, 0, 0}), 24),
+		MgmtGateway: mgmt(1),
+	}
+}
+
+// VM returns the VM with the given name.
+func (l Lab) VM(name string) (VM, error) {
+	for _, v := range l.VMs {
+		if v.Name == name {
+			return v, nil
+		}
+	}
+	return VM{}, fmt.Errorf("no lab VM %q", name)
+}
+
+// Names returns the VM names in a fixed order, whatever the call.
+func (l Lab) Names() []string {
+	var n []string
+	for _, v := range l.VMs {
+		n = append(n, v.Name)
+	}
+	return n
+}
+
+// StealHosts returns the machines whose steal time every run samples: the
+// lab host, recorded by its role, and each VM.
+func (l Lab) StealHosts() []string {
+	return append([]string{"lab-host"}, l.Names()...)
+}
+
+// Names of lab objects on the host and in the cluster. A libvirt network
+// and its Linux bridge are named apart, one to one.
+const (
+	DomainPrefix = "dravoip-lab-"
+	MgmtNetwork  = DomainPrefix + "mgmt"
+	MediaNetwork = DomainPrefix + "media"
+	MgmtBridge   = "lab-mgmt"
+	MediaBridge  = "lab-media"
+	ImageDir     = "/var/lib/libvirt/images/dravoip-lab"
+	SnapshotName = "dravoip-base"
+	Namespace    = "dravoip-g0b"
+	MetadataNS   = "https://github.com/thc1006/dra-voip/lab"
+)
+
+// DomainName returns the libvirt domain name of VM vm.
+func DomainName(vm string) string { return DomainPrefix + vm }
+
+// MgmtTap returns the name of VM vm's tap on lab-mgmt.
+func MgmtTap(vm string) string { return "lg-" + vm }
+
+// MediaTap returns the name of VM vm's tap on lab-media.
+func MediaTap(vm string) string { return "lm-" + vm }
+
+// MgmtMAC returns v's MAC on lab-mgmt: the QEMU prefix, 4e (78) and the
+// last byte of v.Mgmt. It returns "" without an IPv4 address.
+func MgmtMAC(v VM) string { return mac(0x4e, v.Mgmt) }
+
+// MediaMAC is MgmtMAC for lab-media, 4d (77), and v.Media[0].
+func MediaMAC(v VM) string {
+	if len(v.Media) == 0 {
+		return ""
+	}
+	return mac(0x4d, v.Media[0])
+}
+
+func mac(net byte, a netip.Addr) string {
+	if !a.Is4() {
+		return ""
+	}
+	return fmt.Sprintf("52:54:00:%02x:00:%02x", net, a.As4()[3])
+}
+
+// ifName is what lab bridge and tap names may be: lowercase letters,
+// digits and -, at most 15 bytes, which is all the kernel takes, and no -
+// first, so that the name never reads as an option in an argv.
+var ifName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,14}$`)
+
+// CheckTapName refuses a tap name that is not an ifName or that libvirt
+// treats as its own: it ignores a target with a vnet, vif, macvtap or
+// macvlan prefix and generates a name instead.
+func CheckTapName(name string) error {
+	if !ifName.MatchString(name) {
+		return fmt.Errorf("tap name %q is not 1 to 15 lowercase letters, digits or -, with no - first", name)
+	}
+	for _, p := range []string{"vnet", "vif", "macvtap", "macvlan"} {
+		if strings.HasPrefix(name, p) {
+			return fmt.Errorf("tap name %q starts with %s, which libvirt reserves", name, p)
+		}
+	}
+	return nil
+}
+
+// hostOf maps topology names to the VM that runs them.
+var hostOf = map[string]string{
+	"kamailio": "cp", "relay-1": "worker-a", "relay-2": "worker-b",
+	"ua-a": "ua-1", "ua-c": "ua-1", "ua-b": "ua-2", "ua-d": "ua-2", "injector": "ua-2",
+}
+
+// HostOf returns the VM that runs the topology host topologyName.
+func (l Lab) HostOf(topologyName string) (VM, error) {
+	vm, ok := hostOf[topologyName]
+	if !ok {
+		return VM{}, fmt.Errorf("no lab VM runs %q", topologyName)
+	}
+	return l.VM(vm)
+}

@@ -81,6 +81,7 @@ verify-hack:
 	hack/git-env_test.sh
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
+	hack/lab/vm/install_test.sh
 
 # The tag sets above, one per line; CI lists the modules of each.
 print-build-tags:

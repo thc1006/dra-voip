@@ -51,18 +51,23 @@ func TestParseDomainBoot(t *testing.T) {
 	if _, err := ParseDomainBoot([]byte(directBootXML + "\n<!-- dumped -->\n<?note dumped?>\n")); err != nil {
 		t.Errorf("trailing comment and processing instruction: %v", err)
 	}
+	if _, err := ParseDomainBoot([]byte(`<?xml version="1.0"?>` + "\n<!-- dumped -->\n" + directBootXML)); err != nil {
+		t.Errorf("leading declaration and comment: %v", err)
+	}
 
 	for name, doc := range map[string]string{
-		"disk boot":     `<domain type='kvm'><os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/></os></domain>`,
-		"not a domain":  `<network><os><kernel>/boot/vmlinuz</kernel></os></network>`,
-		"malformed":     `<domain><os><kernel>/boot/vmlinuz</os>`,
-		"trailing data": `<domain><os><kernel>/k</kernel></os></domain><domain/>`,
-		"two kernels":   `<domain><os><kernel>/k1</kernel><kernel>/k2</kernel></os></domain>`,
-		"two os":        `<domain><os><kernel>/k1</kernel></os><os><type>hvm</type></os></domain>`,
-		"two initrds":   `<domain><os><kernel>/k</kernel><initrd>/i1</initrd><initrd>/i2</initrd></os></domain>`,
-		"two cmdlines":  `<domain><os><kernel>/k</kernel><cmdline>ro</cmdline><cmdline>rw</cmdline></os></domain>`,
-		"trailing text": `<domain><os><kernel>/k</kernel></os></domain>text`,
-		"empty kernel":  `<domain><os><kernel></kernel><initrd>/i</initrd></os></domain>`,
+		"disk boot":       `<domain type='kvm'><os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/></os></domain>`,
+		"not a domain":    `<network><os><kernel>/boot/vmlinuz</kernel></os></network>`,
+		"malformed":       `<domain><os><kernel>/boot/vmlinuz</os>`,
+		"trailing data":   `<domain><os><kernel>/k</kernel></os></domain><domain/>`,
+		"two kernels":     `<domain><os><kernel>/k1</kernel><kernel>/k2</kernel></os></domain>`,
+		"two os":          `<domain><os><kernel>/k1</kernel></os><os><type>hvm</type></os></domain>`,
+		"two initrds":     `<domain><os><kernel>/k</kernel><initrd>/i1</initrd><initrd>/i2</initrd></os></domain>`,
+		"two cmdlines":    `<domain><os><kernel>/k</kernel><cmdline>ro</cmdline><cmdline>rw</cmdline></os></domain>`,
+		"trailing text":   `<domain><os><kernel>/k</kernel></os></domain>text`,
+		"leading text":    `text<domain><os><kernel>/k</kernel></os></domain>`,
+		"leading doctype": `<!DOCTYPE domain><domain><os><kernel>/k</kernel></os></domain>`,
+		"empty kernel":    `<domain><os><kernel></kernel><initrd>/i</initrd></os></domain>`,
 	} {
 		if b, err := ParseDomainBoot([]byte(doc)); err == nil {
 			t.Errorf("%s: ParseDomainBoot = %+v, nil; want an error", name, b)

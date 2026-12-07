@@ -78,6 +78,34 @@ func G0a() Topology {
 	}
 }
 
+// G0b is the libvirt lab of stage G0b, whose hosts run on five VMs. Network
+// only names the UA containers and the Kamailio log; there is no podman
+// network. The relay sets of the callers and the UA tones are those of
+// G0a.
+func G0b() Topology {
+	ip := func(last byte) netip.Addr { return netip.AddrFrom4([4]byte{10, 77, 0, last}) }
+	relay := func(name string, last byte, set int) Relay {
+		return Relay{Host: Host{name, ip(last)}, SetID: set, NGPort: 25001, MediaMin: 20000, MediaMax: 20255}
+	}
+	tones := map[string]int{}
+	for _, u := range G0a().UAs {
+		tones[u.Name] = u.Tone
+	}
+	ua := func(name string, last byte) UA {
+		return UA{Host: Host{name, ip(last)}, RTPPort: 4000, Tone: tones[name]}
+	}
+	return Topology{
+		Network:  "dravoip-g0b",
+		Subnet:   netip.PrefixFrom(ip(0), 24),
+		SIPPort:  5060,
+		Kamailio: Host{"kamailio", ip(10)},
+		Relays:   []Relay{relay("relay-1", 11, 1), relay("relay-2", 12, 2)},
+		UAs:      []UA{ua("ua-a", 21), ua("ua-b", 22), ua("ua-c", 23), ua("ua-d", 24)},
+		Injector: Host{"injector", ip(25)},
+		Sets:     G0a().Sets,
+	}
+}
+
 // UA returns the UA with the given name.
 func (t Topology) UA(name string) (UA, error) {
 	for _, u := range t.UAs {

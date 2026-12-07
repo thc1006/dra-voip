@@ -17,7 +17,6 @@ limitations under the License.
 package lab
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -37,7 +36,7 @@ type Boot struct {
 // ParseDomainBoot reads the <os> boot elements of virsh dumpxml output. A
 // domain without <kernel>, such as one that boots from disk, is an error,
 // and so is anything ambiguous: a second <os>, <kernel>, <initrd> or
-// <cmdline>, or an element after </domain>.
+// <cmdline>, or text or an element outside <domain>.
 func ParseDomainBoot(data []byte) (Boot, error) {
 	var d struct {
 		XMLName xml.Name `xml:"domain"`
@@ -47,27 +46,8 @@ func ParseDomainBoot(data []byte) (Boot, error) {
 			Cmdline []string `xml:"cmdline"`
 		} `xml:"os"`
 	}
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&d); err != nil {
+	if err := decodeRoot(data, &d); err != nil {
 		return Boot{}, fmt.Errorf("domain XML: %w", err)
-	}
-	for {
-		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return Boot{}, fmt.Errorf("domain XML: %w", err)
-		}
-		switch t := tok.(type) {
-		case xml.Comment, xml.ProcInst:
-		case xml.CharData:
-			if len(bytes.TrimSpace(t)) != 0 {
-				return Boot{}, errors.New("domain XML has text after </domain>")
-			}
-		default:
-			return Boot{}, errors.New("domain XML has markup after </domain>")
-		}
 	}
 	if len(d.OS) != 1 {
 		return Boot{}, fmt.Errorf("domain XML has %d <os> elements, want 1", len(d.OS))

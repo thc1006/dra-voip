@@ -23,3 +23,13 @@ packages, each under its own license, from snapshot.debian.org at a fixed point 
 
 In a deployment, the user provides the RTPengine and Kamailio images. This project does
 not publish an image that contains either of them.
+
+## Files copied from other projects
+
+| File | License | Copied from | Changes |
+|---|---|---|---|
+| `hack/lab/vm/containerd.service` | Apache-2.0 | `containerd.service` of containerd v2.3.8 | A comment that names where it comes from |
+
+The attribution notice in containerd's NOTICE file reads: "Docker. Copyright 2012-2015
+Docker, Inc. This product includes software developed at Docker, Inc.
+(https://www.docker.com)." The file goes on with a note on export controls.
