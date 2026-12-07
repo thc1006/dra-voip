@@ -1,0 +1,139 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+// EndpointOwnership names the machine that may publish the blocks of one
+// (realm, localIP). Its name is <realm>.<localIP>.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type EndpointOwnership struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   EndpointOwnershipSpec   `json:"spec"`
+	Status EndpointOwnershipStatus `json:"status,omitzero"`
+}
+
+// EndpointOwnershipSpec is written by the administrator. Blocks and owners
+// only grow.
+type EndpointOwnershipSpec struct {
+	Realm       string       `json:"realm"`
+	LocalIP     string       `json:"localIP"`
+	IPFamily    string       `json:"ipFamily"`
+	Blocks      []BlockEntry `json:"blocks"`
+	Owners      []Owner      `json:"owners"`
+	Retired     bool         `json:"retired,omitzero"`
+	ConflictAck int64        `json:"conflictAck,omitzero"`
+}
+
+// BlockEntry is one endpoint block on the record's IP.
+type BlockEntry struct {
+	Name          string       `json:"name"`
+	AdvertisedIP  string       `json:"advertisedIP"`
+	MediaFirst    int64        `json:"mediaFirst"`
+	MediaLast     int64        `json:"mediaLast"`
+	GateIngress   ListenerSpec `json:"gateIngress"`
+	RelayBackend  ListenerSpec `json:"relayBackend"`
+	KamailioSetID int64        `json:"kamailioSetID"`
+	Authority     string       `json:"authority"`
+	Retired       bool         `json:"retired,omitzero"`
+}
+
+// ListenerSpec is a socket a relay binds.
+type ListenerSpec struct {
+	Transport string `json:"transport"`
+	BindIP    string `json:"bindIP"`
+	Port      int64  `json:"port"`
+}
+
+// Owner is one entry of the ownership history; the last one is current.
+type Owner struct {
+	MachineUUID      string   `json:"machineUUID"`
+	NodeName         string   `json:"nodeName"`
+	Incarnation      int64    `json:"incarnation"`
+	Reason           string   `json:"reason"`
+	At               string   `json:"at"`
+	FencingRef       string   `json:"fencingRef,omitempty"`
+	RetiredClaimUIDs []string `json:"retiredClaimUIDs,omitempty"`
+}
+
+// EndpointOwnershipStatus is written by the current owner's node, except
+// Witness, which the controller writes, and Conflicts, which any node may
+// append to. A zero Generation or WriterIncarnation was never written.
+type EndpointOwnershipStatus struct {
+	Generation        int64          `json:"generation,omitzero"`
+	TxnID             string         `json:"txnID,omitempty"`
+	WriterIncarnation int64          `json:"writerIncarnation,omitzero"`
+	BootNonce         string         `json:"bootNonce,omitempty"`
+	WriteID           string         `json:"writeID,omitempty"`
+	WitnessRequest    WitnessRequest `json:"witnessRequest,omitzero"`
+	Witness           Witness        `json:"witness,omitzero"`
+	RetiredBlocks     []RetiredBlock `json:"retiredBlocks,omitempty"`
+	Conflicts         []Conflict     `json:"conflicts,omitempty"`
+}
+
+// WitnessRequest asks the controller for a witness of the listed sets.
+type WitnessRequest struct {
+	Nonce  string  `json:"nonce"`
+	SetIDs []int64 `json:"setIDs,omitempty"`
+}
+
+// Witness answers the request with the same nonce.
+type Witness struct {
+	Nonce         string         `json:"nonce"`
+	Source        string         `json:"source"`
+	KamailioToken string         `json:"kamailioToken,omitempty"`
+	ReadTime      string         `json:"readTime"`
+	Counts        []WitnessCount `json:"counts,omitempty"`
+	Unattributed  int64          `json:"unattributed"`
+}
+
+// WitnessCount is the number of dialogs of one (set, claim, epoch).
+type WitnessCount struct {
+	SetID    int64  `json:"setID"`
+	ClaimUID string `json:"claimUID"`
+	Epoch    string `json:"epoch"`
+	Dialogs  int64  `json:"dialogs"`
+}
+
+// RetiredBlock records that a block was retired; Clean says it was retired
+// after a clean end, so its ports may be reused.
+type RetiredBlock struct {
+	Name  string `json:"name"`
+	Clean bool   `json:"clean"`
+}
+
+// Conflict is appended by a node whose local state disagrees with the record.
+type Conflict struct {
+	NodeName    string `json:"nodeName"`
+	MachineUUID string `json:"machineUUID"`
+	BootNonce   string `json:"bootNonce"`
+	Reason      string `json:"reason"`
+	At          string `json:"at"`
+}
+
+// EndpointOwnershipList is a list of EndpointOwnership.
+//
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+type EndpointOwnershipList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []EndpointOwnership `json:"items"`
+}
