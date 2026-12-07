@@ -47,7 +47,8 @@ case $1 in
       echo 'given PID did not die within timeout' >&2
       exit 1
     fi
-    rm -f "$FAKE_STATE/containers" "$FAKE_STATE/volumes"
+    rm -f "$FAKE_STATE/containers"
+    [[ $FAKE_FAIL == volumes ]] || rm -f "$FAKE_STATE/volumes"
     ;;
 esac
 EOF
@@ -59,6 +60,12 @@ case "$1 $2" in
   'network exists') [[ -e $FAKE_STATE/network ]] ;;
   'network rm') [[ -e $FAKE_STATE/containers ]] || rm "$FAKE_STATE/network" ;;
   'volume ls') cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]' ;;
+  # Like podman, refuses a volume that a container uses.
+  'volume rm')
+    [[ ! -e $FAKE_STATE/containers ]] &&
+      jq --arg v "$3" 'map(select(.Name != $v))' "$FAKE_STATE/volumes" >"$FAKE_STATE/v" &&
+      mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
+    ;;
 esac
 EOF
 cat >"$tmp/bin/sleep" <<'EOF'
@@ -127,6 +134,12 @@ check "delete waits before retrying" calls sleep '^10$' 1
 check "delete removes the network" calls podman "^network rm $name\$" 1
 check "delete removes the kubeconfig" test ! -e "$tmp/out/kubeconfig"
 check "nothing left is reported" lacks "left after deleting"
+
+cluster
+FAKE_FAIL=volumes run delete "$name" "$tmp/out"
+check "delete removes the volumes kind left" calls podman '^volume rm ' 1
+check "delete removes the cluster's volume" calls podman '^volume rm v1$' 1
+check "volumes kind left are not reported" test "$rc" -eq 0
 
 cluster
 FAKE_DELETE_FAILS=9 run delete "$name" "$tmp/out"

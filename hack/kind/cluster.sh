@@ -49,11 +49,16 @@ residue() {
 }
 
 delete() { # NAME DIR
-  local try left
+  local try left vol
   for try in 1 2 3 4; do
     if kind delete cluster --name "$1" --kubeconfig "$2/kubeconfig"; then break; fi
     echo "cluster.sh: deleting $1 failed, attempt $try of 4" >&2
     if ((try < 4)); then sleep 10; fi
+  done
+  # kind removes a node's volume after the node, so a create that failed
+  # after removing some nodes leaves their volumes.
+  for vol in $(residue "$1" | sed -n 's/^volume //p'); do
+    podman volume rm "$vol" >/dev/null || true
   done
   if podman network exists "$1"; then podman network rm "$1" >/dev/null || true; fi
   left=$(residue "$1")
