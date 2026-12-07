@@ -134,6 +134,9 @@ func Open(path [][]byte, key, value []byte) (Header, []byte, error) {
 		return bad(Unreadable, "reserved byte %#x", value[7])
 	}
 	h := Header{Kind(value[3]), binary.BigEndian.Uint16(value[4:]), Encoding(value[6])}
+	if err := checkKind(path, key, h, n); err != nil {
+		return bad(Unreadable, "%v", err)
+	}
 	return h, value[headerLen:][:n], nil
 }
 
