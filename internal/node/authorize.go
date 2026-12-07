@@ -21,12 +21,19 @@ package node
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // claimSocket answers the requests on the socket of claim uid.
@@ -92,6 +99,9 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	case !held || b.State != "Prepared":
 		return authority.Reply{Result: authority.NotPrepared, Detail: "block " + block + " is " + b.State}
 	}
+	if r := n.startable(ctx, block, c.PID); r.Result != authority.OK {
+		return r
+	}
 	var epoch ids.EpochID
 	rand.Read(epoch[:])
 	body := reconcile.Body{Block: block, ToState: "Starting", ClaimUID: uid, PodUID: b.PodUID, Epoch: epoch,
@@ -104,6 +114,81 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	return authority.Reply{Result: authority.OK, Epoch: epoch.String()}
+}
+
+// startable is rows 5 to 7 of the table: the record does not retire
+// block, no socket holds its media range or relayBackend, and the one
+// socket on its gateIngress, bound to it exactly, is the caller's.
+func (n *Node) startable(ctx context.Context, block string, pid int) authority.Reply {
+	unavailable := func(detail string) authority.Reply {
+		return authority.Reply{Result: authority.Unavailable, Detail: detail}
+	}
+	conflict := func(detail string) authority.Reply {
+		return authority.Reply{Result: authority.SocketConflict, Detail: detail}
+	}
+	eo, _, err := n.Reconcile.External.Get(ctx, n.Reconcile.Name)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	if i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block }); i >= 0 && eo.Spec.Blocks[i].Retired {
+		return authority.Reply{Result: authority.Retired}
+	}
+	var b endpoint.Block
+	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, err = n.blockOf(tx.tx, block); return err }); err != nil {
+		return unavailable(err.Error())
+	}
+	udp, tcp, err := n.dumps(ctx)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	for _, s := range []sockdiag.Scan{
+		sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast),
+		sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port),
+	} {
+		switch ok, retry := s.Grantable(); {
+		case retry:
+			return unavailable("media or relayBackend: scan incomplete or sockets closing")
+		case !ok:
+			return conflict(fmt.Sprintf("socket %v is bound", s.Live[0].Local))
+		}
+	}
+	gate := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+	switch {
+	case !gate.Complete:
+		return unavailable("gateIngress: scan incomplete")
+	case len(gate.Live) > 1:
+		return conflict(fmt.Sprintf("%d sockets on gateIngress", len(gate.Live)))
+	case len(gate.Live) == 0 || len(gate.Orphan) > 0:
+		return unavailable("gateIngress: no live socket alone")
+	}
+	s := gate.Live[0]
+	if s.Local.Addr().Unmap() != b.GateIngress.BindIP {
+		return conflict(fmt.Sprintf("gateIngress held by %v", s.Local))
+	}
+	own, err := holdsSocket(pid, s.Inode)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	if !own {
+		return conflict(fmt.Sprintf("socket %v is not the caller's", s.Local))
+	}
+	return authority.Reply{Result: authority.OK}
+}
+
+// holdsSocket reports whether process pid has the socket inode open.
+func holdsSocket(pid int, inode uint64) (bool, error) {
+	dir := "/proc/" + strconv.Itoa(pid) + "/fd/"
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	want := "socket:[" + strconv.FormatUint(inode, 10) + "]"
+	for _, fd := range fds {
+		if l, _ := os.Readlink(dir + fd.Name()); l == want {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // commitAuthorize commits authorization intent in, whose CAS took effect:

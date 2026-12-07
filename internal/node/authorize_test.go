@@ -20,14 +20,20 @@ package node
 
 import (
 	"context"
+	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // authorize asks for testUID's start from this process.
@@ -47,6 +53,7 @@ func (tn *testNode) mustPrepare(t *testing.T) {
 func TestAuthorizeStartStarts(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
 	r := tn.authorize(t)
 	epoch, err := ids.ParseEpochID(r.Epoch)
 	if r.Result != authority.OK || err != nil {
@@ -152,5 +159,74 @@ func TestCallerRejectedNamesFailedCheck(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != "Prepared" {
 		t.Errorf("block %s, want Prepared", b.State)
+	}
+}
+
+// ownSocket returns the inode of a UDP socket this process holds.
+func ownSocket(t *testing.T) uint64 {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	f, err := c.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Ino
+}
+
+// gateDump is a complete UDP dump with one socket on addr.
+func gateDump(addr string, inode uint64) sockdiag.Dump {
+	return sockdiag.Dump{Complete: true, Sockets: []sockdiag.Socket{{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort(addr), Inode: inode}}}
+}
+
+// Rows 5 to 7 of the table, the gateIngress rules of Review Focus 4
+// among them.
+func TestAuthorizeScanAndRetired(t *testing.T) {
+	own := ownSocket(t)
+	tcp := func(addr string, inode uint64) sockdiag.Dump {
+		return sockdiag.Dump{Complete: true, Sockets: []sockdiag.Socket{{Proto: sockdiag.TCP, Local: netip.MustParseAddrPort(addr), Inode: inode}}}
+	}
+	gate := gateDump("10.77.0.11:25001", own)
+	two := gateDump("10.77.0.11:25001", own)
+	two.Sockets = append(two.Sockets, gateDump("0.0.0.0:25001", 77).Sockets...)
+	media := gateDump("10.77.0.11:20010", 77)
+	media.Sockets = append(media.Sockets, gate.Sockets...)
+	for _, c := range []struct {
+		name    string
+		retired bool
+		udp     sockdiag.Dump
+		tcp     sockdiag.Dump
+		want    string
+	}{
+		{"retired", true, gate, tcp("10.9.9.9:1", 5), authority.Retired},
+		{"media", false, media, tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"relayBackend", false, gate, tcp("127.0.0.1:26001", 5), authority.SocketConflict},
+		{"relayBackend orphan", false, gate, tcp("127.0.0.1:26001", 0), authority.Unavailable},
+		{"incomplete", false, sockdiag.Dump{Sockets: gate.Sockets}, tcp("10.9.9.9:1", 5), authority.Unavailable},
+		{"no gateIngress socket", false, gateDump("10.9.9.9:1", 5), tcp("10.9.9.9:1", 5), authority.Unavailable},
+		{"two on gateIngress", false, two, tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"gateIngress on 0.0.0.0", false, gateDump("0.0.0.0:25001", own), tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"gateIngress not the caller's", false, gateDump("10.77.0.11:25001", 77), tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"gateIngress mapped into IPv6", false, gateDump("[::ffff:10.77.0.11]:25001", own), tcp("10.9.9.9:1", 5), authority.OK},
+	} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.api.eo.Spec.Blocks = []v1alpha1.BlockEntry{{Name: testBlock, Retired: c.retired}}
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: c.udp, sockdiag.TCP: c.tcp}
+		r := tn.authorize(t)
+		if r.Result != c.want {
+			t.Errorf("%s: reply %+v, want %s", c.name, r, c.want)
+		}
+		if want := map[bool]string{true: "Starting", false: "Prepared"}[c.want == authority.OK]; tn.block(t).State != want {
+			t.Errorf("%s: block %s, want %s", c.name, tn.block(t).State, want)
+		}
 	}
 }

@@ -263,13 +263,9 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 // scan that is not complete, or finds only sockets without an owner, may
 // come out clear later.
 func (n *Node) noSockets(ctx context.Context, b endpoint.Block) error {
-	udp, err := n.Dump(ctx, sockdiag.UDP)
+	udp, tcp, err := n.dumps(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: UDP scan: %w", reconcile.ErrRetry, err)
-	}
-	tcp, err := n.Dump(ctx, sockdiag.TCP)
-	if err != nil {
-		return fmt.Errorf("%w: TCP scan: %w", reconcile.ErrRetry, err)
+		return err
 	}
 	for _, c := range []struct {
 		what string
@@ -288,6 +284,17 @@ func (n *Node) noSockets(ctx context.Context, b endpoint.Block) error {
 		}
 	}
 	return nil
+}
+
+// dumps scans the host's UDP and TCP sockets.
+func (n *Node) dumps(ctx context.Context) (udp, tcp sockdiag.Dump, err error) {
+	if udp, err = n.Dump(ctx, sockdiag.UDP); err != nil {
+		return udp, tcp, fmt.Errorf("%w: UDP scan: %w", reconcile.ErrRetry, err)
+	}
+	if tcp, err = n.Dump(ctx, sockdiag.TCP); err != nil {
+		return udp, tcp, fmt.Errorf("%w: TCP scan: %w", reconcile.ErrRetry, err)
+	}
+	return udp, tcp, nil
 }
 
 // heldFiles returns the files stored for uid's grant of block while uid
