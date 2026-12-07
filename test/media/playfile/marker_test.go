@@ -17,6 +17,8 @@ limitations under the License.
 package playfile_test
 
 import (
+	"encoding/binary"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -43,6 +45,8 @@ func TestMarkerVector(t *testing.T) {
 	}{
 		{"ua-a", 0, 8192, []int16{4457, 3247, -465, 5878}},
 		{"ua-b", 7, 100, []int16{23, 29, -44, 85}},
+		{"ua-c", 1819, 8192, []int16{-782, -5622, 7404, -3370}},
+		{"ua-d", 1000, 32767, []int16{24504, -9518, 965, 23841}},
 	} {
 		m := playfile.Marker(c.ua, c.second, c.amp)
 		if len(m) != playfile.MarkerSamples || !slices.Equal(m[:4], c.want) {
@@ -82,6 +86,32 @@ func TestMarkerDistinct(t *testing.T) {
 		a, b := playfile.Marker(ua1, s1, 8192), playfile.Marker(ua2, s2, 8192)
 		if c := corr(a, b); slices.Equal(a, b) || !(math.Abs(c) < 0.5) {
 			t.Errorf("%s at %d and %s at %d: correlation %.3f", ua1, s1, ua2, s2, c)
+		}
+	}
+}
+
+// TestMarkerUnique checks every marker TestMarkerDistinct samples from: no
+// two are equal, as sent or as the far end decodes them.
+func TestMarkerUnique(t *testing.T) {
+	sent, decoded := map[string]string{}, map[string]string{}
+	for _, ua := range uas {
+		for s := range seconds {
+			name := fmt.Sprintf("%s at %d", ua, s)
+			m := playfile.Marker(ua, s, 8192)
+			for _, c := range []struct {
+				seen map[string]string
+				pcm  []int16
+				as   string
+			}{{sent, m, "sent"}, {decoded, playfile.Reference(m), "decoded"}} {
+				var k []byte
+				for _, v := range c.pcm {
+					k = binary.LittleEndian.AppendUint16(k, uint16(v))
+				}
+				if other, ok := c.seen[string(k)]; ok {
+					t.Fatalf("%s and %s have the same marker %s", other, name, c.as)
+				}
+				c.seen[string(k)] = name
+			}
 		}
 	}
 }
