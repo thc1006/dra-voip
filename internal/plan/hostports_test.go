@@ -17,8 +17,10 @@ limitations under the License.
 package plan
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"slices"
 	"strings"
@@ -109,9 +111,17 @@ func TestPreflightHostPorts(t *testing.T) {
 	odd.TCP.Complete = false
 	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", nil), apiserver("kube-apiserver-a"))
 	rs := fakeRecords{items: []v1alpha1.EndpointOwnership{record("a", "10.77.0.11"), record("b", "10.77.0.12")}}
-	r, err := Preflight(t.Context(), kc, rs, fakeNodes(t, nil, map[string]any{"a": good, "b": bad, "c": odd}), nil)
+	ex := fakeNodes(t, nil, map[string]any{"a": good, "b": bad, "c": odd})
+	args := map[string][]string{}
+	r, err := Preflight(t.Context(), kc, rs, func(ctx context.Context, n string, stdin io.Reader, argv ...string) ([]byte, error) {
+		args[n] = argv[5:]
+		return ex(ctx, n, stdin, argv...)
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fmt.Sprint(args) != "map[a:[-counters media-ep-10.77.0.11] b:[-counters media-ep-10.77.0.12] c:[]]" {
+		t.Errorf("node-facts arguments %q", args)
 	}
 	want := []string{
 		"ok   node-port-range cluster",

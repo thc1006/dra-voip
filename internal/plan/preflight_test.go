@@ -42,7 +42,7 @@ func node(name string, labels map[string]string) *corev1.Node {
 func fakeNodes(t *testing.T, probe []byte, facts map[string]any) Exec {
 	return func(_ context.Context, n string, stdin io.Reader, argv ...string) ([]byte, error) {
 		want := []string{"sh", "-c", probeScript, "sh", "node-facts"}
-		if !slices.Equal(argv, want) {
+		if !slices.Equal(argv[:min(len(argv), 5)], want) {
 			t.Errorf("node %s ran %q, want %q", n, argv, want)
 		}
 		if got, _ := io.ReadAll(stdin); !bytes.Equal(got, probe) {
@@ -69,7 +69,8 @@ func lines(t *testing.T, r Report) []string {
 }
 
 var goodHost = HostFacts{NetNSMode: "ioctl", PortRange: "32768\t60999", UnprivilegedPortStart: "1024",
-	UDP: sockdiag.Dump{Complete: true}, TCP: sockdiag.Dump{Complete: true}}
+	UDP: sockdiag.Dump{Complete: true}, TCP: sockdiag.Dump{Complete: true}, KubeletVerbosity: "4",
+	Containerd: ContainerdConfig{EnableCDI: true, SystemdCgroup: true, CDISpecDirs: []string{"/etc/cdi", CDIDir}}}
 
 // apiserver is a kube-apiserver Pod with args.
 func apiserver(name string, args ...string) *corev1.Pod {
@@ -97,6 +98,7 @@ func TestPreflightHostItems(t *testing.T) {
 	bad := HostFacts{StateDir: "/var/lib/dra-voip has mode 0755, not 0700", PeerPidfd: "proc: SO_PEERPIDFD: protocol not available",
 		NetNSMode: "proc", VMGenID: "a VM with no device bound to the vmgenid driver"}
 	bad.PortRange, bad.UnprivilegedPortStart, bad.UDP, bad.TCP = goodHost.PortRange, "1024", goodHost.UDP, goodHost.TCP
+	bad.Containerd, bad.KubeletVerbosity = goodHost.Containerd, "4"
 	kc := fake.NewClientset(node("a", nil), node("b", nil), apiserver("kube-apiserver-a"))
 	probe := []byte("probe binary")
 	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, probe, map[string]any{"a": goodHost, "b": bad}), probe)

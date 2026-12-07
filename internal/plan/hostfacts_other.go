@@ -24,6 +24,6 @@ import (
 )
 
 // CollectHost runs the probes of node-facts on this host.
-func CollectHost(context.Context) (HostFacts, error) {
+func CollectHost(context.Context, []string) (HostFacts, error) {
 	return HostFacts{}, errors.New("node-facts runs only on Linux")
 }

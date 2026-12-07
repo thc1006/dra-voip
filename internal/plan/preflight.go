@@ -98,16 +98,31 @@ type HostFacts struct {
 	UDP, TCP                                        sockdiag.Dump
 	// Owners maps a socket's inode to the command of a process holding it.
 	Owners map[uint64]string
+	// OurSpecs are CDI specs of CDIKind in Containerd's directories other
+	// than CDIDir.
+	Containerd       ContainerdConfig
+	OurSpecs         []string
+	KubeletVerbosity string
+	// Errs says why a probe failed, by item; nft fails here too.
+	Errs map[string]string
 }
 
 // probeScript runs the program it reads from stdin with its arguments.
 const probeScript = `f=$(mktemp) && trap 'rm -f "$f"' EXIT && cat >"$f" && chmod 0700 "$f" && "$f" "$@"`
 
 // readHost runs probe, a dra-voip-plan binary for the node, as node-facts
-// on node.
-func readHost(ctx context.Context, ex Exec, node string, probe []byte) (HostFacts, error) {
+// on node with the nft counters of the node's blocks.
+func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []namedBlock) (HostFacts, error) {
 	var f HostFacts
-	out, err := ex(ctx, node, bytes.NewReader(probe), "sh", "-c", probeScript, "sh", "node-facts")
+	argv := []string{"sh", "-c", probeScript, "sh", "node-facts"}
+	if len(blocks) > 0 {
+		var cs []string
+		for _, b := range blocks {
+			cs = append(cs, "media-"+b.name)
+		}
+		argv = append(argv, "-counters", strings.Join(cs, ","))
+	}
+	out, err := ex(ctx, node, bytes.NewReader(probe), argv...)
 	if err != nil {
 		return f, err
 	}
@@ -157,13 +172,15 @@ func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec
 	nodePort, err := nodePortRange(ctx, kc)
 	r.add("node-port-range", "cluster", err)
 	for _, n := range nodes.Items {
-		f, err := readHost(ctx, ex, n.Name, probe)
+		f, err := readHost(ctx, ex, n.Name, probe, blocks[n.Name])
 		if err != nil {
 			r.add("node-facts", n.Name, err)
 			continue
 		}
 		checkHost(&r, n.Name, f)
 		checkPorts(&r, n.Name, f, nodePort, blocks[n.Name])
+		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
+		checkRuntime(&r, n.Name, f, !cp)
 	}
 	return r, nil
 }

@@ -1,0 +1,97 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plan
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+// A cut of containerd v2.3.4's config dump on a kind node.
+const dump = `[plugins]
+  [plugins.'io.containerd.cri.v1.runtime']
+    enable_cdi = true
+    cdi_spec_dirs = ['/etc/cdi', '/var/run/cdi']
+        [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+          SystemdCgroup = true
+        [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.test-handler.options]
+          SystemdCgroup = false
+`
+
+func TestParseContainerd(t *testing.T) {
+	c := parseContainerd(dump)
+	if !c.EnableCDI || !c.SystemdCgroup || !slices.Equal(c.CDISpecDirs, []string{"/etc/cdi", CDIDir}) {
+		t.Errorf("%+v", c)
+	}
+	off := strings.NewReplacer("enable_cdi = true", "enable_cdi = false", "SystemdCgroup = true", "SystemdCgroup = false").Replace(dump)
+	if c := parseContainerd(off); c.EnableCDI || c.SystemdCgroup {
+		t.Errorf("off: %+v", c)
+	}
+}
+
+func TestKubeletVerbosity(t *testing.T) {
+	log := `I1206 server.go:257] "Effective KubeletConfiguration" config=<
+        logging:
+          verbosity: 2
+ >
+I1206 server.go:257] "Effective KubeletConfiguration" config=<
+        address: 0.0.0.0
+        logging:
+          flushFrequency: 5s
+          verbosity: 4
+ >
+I1206 later line verbosity: 9
+`
+	if got := kubeletVerbosity(log); got != "4" {
+		t.Errorf("got %q, want the last configuration's 4", got)
+	}
+	if got := kubeletVerbosity("no configuration"); got != "" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestPreflightRuntimeItems(t *testing.T) {
+	bad := goodHost
+	bad.Containerd = ContainerdConfig{EnableCDI: true, CDISpecDirs: []string{"/etc/cdi"}}
+	bad.OurSpecs, bad.KubeletVerbosity = []string{"/etc/cdi/dra.voip-claim-1.json"}, "2"
+	bad.Errs = map[string]string{"nft": "counter media-ep-1: nftcount: not found"}
+	off := goodHost
+	off.Errs = map[string]string{"containerd-cdi": "containerd config dump: exit status 1"}
+	off.Containerd.EnableCDI = false
+	cp := map[string]string{"node-role.kubernetes.io/control-plane": ""}
+	kc := fake.NewClientset(node("a", nil), node("b", nil), node("c", cp), apiserver("kube-apiserver-c"))
+	r, err := Preflight(t.Context(), kc, fakeRecords{}, fakeNodes(t, nil, map[string]any{"a": goodHost, "b": bad, "c": off}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"ok   containerd-cdi a", "ok   systemd-cgroup a", "ok   cdi-other-dirs a", "ok   kubelet-verbosity a", "ok   nft a",
+		`FAIL containerd-cdi b: cdi_spec_dirs ["/etc/cdi"] has no /var/run/cdi`,
+		"FAIL systemd-cgroup b: runc's SystemdCgroup is not true",
+		"FAIL cdi-other-dirs b: specs of kind dra.voip/endpoint outside /var/run/cdi: /etc/cdi/dra.voip-claim-1.json",
+		`FAIL kubelet-verbosity b: kubelet logging.verbosity is "2", not 4`,
+		"FAIL nft b: counter media-ep-1: nftcount: not found",
+		"FAIL containerd-cdi c: containerd config dump: exit status 1",
+		"ok   systemd-cgroup c", "ok   cdi-other-dirs c", "ok   nft c",
+	}
+	if got := only(lines(t, r), "containerd-cdi", "systemd-cgroup", "cdi-other-dirs", "kubelet-verbosity", "nft"); !slices.Equal(got, want) {
+		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

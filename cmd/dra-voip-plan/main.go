@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"k8s.io/client-go/kubernetes"
@@ -262,10 +263,12 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 
 // nodeFacts is what preflight runs on each node; it prints JSON.
 func nodeFacts(ctx context.Context, args []string, stdout io.Writer) error {
-	if err := parse(flag.NewFlagSet("node-facts", flag.ContinueOnError), args); err != nil {
+	f := flag.NewFlagSet("node-facts", flag.ContinueOnError)
+	counters := f.String("counters", "", optional)
+	if err := parse(f, args); err != nil {
 		return err
 	}
-	h, err := plan.CollectHost(ctx)
+	h, err := plan.CollectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }))
 	if err != nil {
 		return err
 	}

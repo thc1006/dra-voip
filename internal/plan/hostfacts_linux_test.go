@@ -18,6 +18,7 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
@@ -163,5 +165,52 @@ func TestCollectPorts(t *testing.T) {
 	}
 	if err := collectPorts(t.Context(), &HostFacts{}); err == nil {
 		t.Error("missing sysctl ignored")
+	}
+}
+
+func TestCollectRuntime(t *testing.T) {
+	etc, run := t.TempDir(), t.TempDir()
+	for name, body := range map[string]string{"ours.yaml": "cdiVersion: 1.0.0\nkind: dra.voip/endpoint\n",
+		"other.json": `{"kind":"vendor.com/gpu"}`, "broken.json": "{", "notes.txt": "kind: dra.voip/endpoint"} {
+		if err := os.WriteFile(filepath.Join(etc, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRun, oldTable, oldCounter := runCmd, nftTable, nftCounter
+	t.Cleanup(func() { runCmd, nftTable, nftCounter = oldRun, oldTable, oldCounter })
+	var ran [][]string
+	runCmd = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		ran = append(ran, append([]string{name}, args...))
+		if name == "containerd" {
+			return []byte("enable_cdi = true\ncdi_spec_dirs = ['" + etc + "', '" + run + "', '/nonexistent', '/var/run/cdi']\n"), nil
+		}
+		return []byte(`"Effective KubeletConfiguration" config=<` + "\n  verbosity: 4\n >\n"), nil
+	}
+	var asked []string
+	nftTable = func(context.Context, string) (uint64, error) { return 1, nil }
+	nftCounter = func(_ context.Context, table, name string) (nftcount.Counter, error) {
+		asked = append(asked, table+"/"+name)
+		if name == "media-ep-2" {
+			return nftcount.Counter{}, nftcount.ErrUnreferenced
+		}
+		return nftcount.Counter{}, nil
+	}
+	var f HostFacts
+	collectRuntime(t.Context(), &f, []string{"media-ep-1", "media-ep-2"})
+	if !f.Containerd.EnableCDI || len(f.OurSpecs) != 1 || f.OurSpecs[0] != filepath.Join(etc, "ours.yaml") || f.KubeletVerbosity != "4" ||
+		f.Errs["nft"] != "counter media-ep-2: nftcount: counter not used by any rule" || len(f.Errs) != 1 {
+		t.Errorf("%+v", f)
+	}
+	if strings.Join(asked, " ") != "dravoip/media-ep-1 dravoip/media-ep-2" || len(ran) != 2 || ran[1][0] != "journalctl" {
+		t.Errorf("asked %q, ran %q", asked, ran)
+	}
+	runCmd = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("exit status 1") }
+	nftTable = func(context.Context, string) (uint64, error) { return 0, nftcount.ErrNotFound }
+	f = HostFacts{}
+	collectRuntime(t.Context(), &f, nil)
+	for _, item := range []string{"containerd-cdi", "systemd-cgroup", "cdi-other-dirs", "kubelet-verbosity", "nft"} {
+		if f.Errs[item] == "" {
+			t.Errorf("%s: no error in %v", item, f.Errs)
+		}
 	}
 }

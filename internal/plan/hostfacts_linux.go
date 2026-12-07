@@ -20,26 +20,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"sigs.k8s.io/yaml"
 
 	"github.com/thc1006/dra-voip/internal/hostcheck"
+	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
-// CollectHost runs the probes of node-facts on this host.
-func CollectHost(ctx context.Context) (HostFacts, error) {
+// CollectHost runs the probes of node-facts on this host. counters are
+// the nft counters the node's blocks need.
+func CollectHost(ctx context.Context, counters []string) (HostFacts, error) {
 	f := HostFacts{NetNSMode: proc.ProbeNetNSMode().String()}
 	if err := collectPorts(ctx, &f); err != nil {
 		return f, err
 	}
+	collectRuntime(ctx, &f, counters)
 	if err := checkStateDir(StateDir, 0); err != nil {
 		f.StateDir = err.Error()
 	}
@@ -190,4 +196,83 @@ func socketOwners() map[uint64]string {
 		}
 	}
 	return owners
+}
+
+// Seams for tests.
+var (
+	runCmd = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, name, args...).Output()
+	}
+	nftTable   = nftcount.TableHandle
+	nftCounter = nftcount.Read
+)
+
+// collectRuntime reads containerd's config, the CDI specs of our kind
+// outside CDIDir, the kubelet's log verbosity and the nft table inet
+// dravoip with the counters.
+func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
+	f.Errs = map[string]string{}
+	fail := func(err error, items ...string) {
+		for _, i := range items {
+			f.Errs[i] = err.Error()
+		}
+	}
+	if out, err := runCmd(ctx, "containerd", "config", "dump"); err != nil {
+		fail(fmt.Errorf("containerd config dump: %w", err), "containerd-cdi", "systemd-cgroup", "cdi-other-dirs")
+	} else {
+		f.Containerd = parseContainerd(string(out))
+		if f.OurSpecs, err = ourSpecs(f.Containerd.CDISpecDirs); err != nil {
+			fail(err, "cdi-other-dirs")
+		}
+	}
+	if out, err := runCmd(ctx, "journalctl", "-b", "-u", "kubelet", "-o", "cat", "--no-pager"); err != nil {
+		fail(fmt.Errorf("journalctl: %w", err), "kubelet-verbosity")
+	} else {
+		f.KubeletVerbosity = kubeletVerbosity(string(out))
+	}
+	if _, err := nftTable(ctx, "dravoip"); err != nil {
+		fail(fmt.Errorf("table inet dravoip: %w", err), "nft")
+		return
+	}
+	for _, c := range counters {
+		if _, err := nftCounter(ctx, "dravoip", c); err != nil {
+			fail(fmt.Errorf("counter %s: %w", c, err), "nft")
+			return
+		}
+	}
+}
+
+// ourSpecs returns the CDI spec files of CDIKind in dirs other than CDIDir.
+// Files that do not parse are left out, as CDI leaves them out.
+func ourSpecs(dirs []string) ([]string, error) {
+	var found []string
+	for _, d := range dirs {
+		if filepath.Clean(d) == CDIDir {
+			continue
+		}
+		entries, err := os.ReadDir(d)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if ext := filepath.Ext(e.Name()); e.IsDir() || ext != ".json" && ext != ".yaml" {
+				continue
+			}
+			p := filepath.Join(d, e.Name())
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return nil, err
+			}
+			var spec struct {
+				Kind string `json:"kind"`
+			}
+			if yaml.Unmarshal(b, &spec) == nil && spec.Kind == CDIKind {
+				found = append(found, p)
+			}
+		}
+	}
+	return found, nil
 }
