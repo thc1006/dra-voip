@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -219,5 +220,66 @@ func TestSocketModeAndOwner(t *testing.T) {
 	}
 	if fi.Mode() != os.ModeSocket|0o600 {
 		t.Errorf("mode %v, want socket 0600", fi.Mode())
+	}
+}
+
+// A connection accepted while Close runs is closed too, or Close would
+// wait for its relay to hang up.
+func TestCloseWhileAccepting(t *testing.T) {
+	for i := range 50 {
+		dir := t.TempDir()
+		s, err := Listen(dir, &fakeHandler{}, noChown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), files.SocketName)
+		stop, dialed := make(chan struct{}), make(chan struct{}, 8)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				var held []net.Conn
+				defer func() {
+					for _, c := range held {
+						_ = c.Close()
+					}
+				}()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					if c, err := net.Dial("unix", addr); err == nil {
+						held = append(held, c)
+						select {
+						case dialed <- struct{}{}:
+						default:
+						}
+					}
+				}
+			})
+		}
+		<-dialed
+		done := make(chan struct{})
+		go func() {
+			_ = s.Close()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("round %d: Close still waiting after 5 s", i)
+		}
+		close(stop)
+		wg.Wait()
+		_ = d.Close()
+		if t.Failed() {
+			<-done
+			return
+		}
 	}
 }

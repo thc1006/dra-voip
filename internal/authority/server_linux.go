@@ -108,6 +108,12 @@ func (s *Server) accept() {
 			continue
 		}
 		s.mu.Lock()
+		// Close may have closed the others already.
+		if s.ctx.Err() != nil {
+			s.mu.Unlock()
+			_ = c.Close()
+			return
+		}
 		s.conns[c] = true
 		s.mu.Unlock()
 		s.wg.Go(func() { s.serve(c) })
