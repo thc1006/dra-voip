@@ -17,14 +17,27 @@ limitations under the License.
 package reconcile
 
 import (
+	"cmp"
+	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/clock"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
+
+// TAPI is the deadline of one API request; a CAS has its own.
+const TAPI = 1500 * time.Millisecond
+
+// ErrUnknown marks a CAS sent without an answer; its intent stays.
+var ErrUnknown = errors.New("CAS outcome unknown")
 
 // Config is what a Reconciler works on: one record and this boot.
 type Config struct {
@@ -35,6 +48,7 @@ type Config struct {
 	WitnessSource string
 	External      ExternalStore
 	Ledger        Ledger
+	Clock         clock.WithDelayedExecution // the real clock if nil
 }
 
 // Reconciler runs the relaxations of one record.
@@ -43,7 +57,103 @@ type Reconciler struct {
 }
 
 // New returns a Reconciler for c.
-func New(c Config) *Reconciler { return &Reconciler{Config: c} }
+func New(c Config) *Reconciler {
+	if c.Clock == nil {
+		c.Clock = clock.RealClock{}
+	}
+	return &Reconciler{Config: c}
+}
+
+// cas is step 4. Its writeID is on disk before it goes out.
+func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.EndpointOwnership) (Intent, error) {
+	var w ids.WriteID
+	in.State = Sent
+	err := r.Ledger.Update(func(tx Tx) error {
+		// A tightening may have abandoned it since the base read.
+		if _, ok, err := openIntent(tx, in.TxnID); !ok {
+			return cmp.Or(err, fmt.Errorf("%w: intent %v was abandoned", ErrRetry, in.TxnID))
+		}
+		var err error
+		if w, err = tx.NextWriteID(); err != nil {
+			return err
+		}
+		if err := tx.AddAttempt(in.TxnID, w); err != nil {
+			return err
+		}
+		return tx.ChangeIntent(in)
+	})
+	if err != nil {
+		return in, errors.Join(err, r.abandon(in.TxnID))
+	}
+	eo := base.DeepCopy()
+	st := &eo.Status
+	st.Generation, st.TxnID, st.WriteID = int64(in.TargetGen), in.TxnID.String(), w.String()
+	st.WriterIncarnation, st.BootNonce = r.Incarnation, r.BootNonce.String()
+	cctx, cancel := r.within(context.WithoutCancel(ctx), TAPI)
+	defer cancel()
+	_, err = r.External.UpdateStatus(cctx, eo, in.BaseRV)
+	if apierrors.IsConflict(err) {
+		// The base is gone, so this CAS can never take effect.
+		return in, errors.Join(fmt.Errorf("%w: CAS: %w", ErrRetry, err), r.abandon(in.TxnID))
+	}
+	if err != nil {
+		return in, fmt.Errorf("%w: %w: %w", ErrRetry, ErrUnknown, err)
+	}
+	in.State = Confirmed
+	err = r.Ledger.Update(func(tx Tx) error {
+		if _, ok, err := openIntent(tx, in.TxnID); !ok {
+			// Row 11 of the reconcile table settles a CAS that took effect.
+			return cmp.Or(err, fmt.Errorf("%w: intent %v was abandoned after its CAS took effect", ErrTable, in.TxnID))
+		}
+		return tx.ChangeIntent(in)
+	})
+	if errors.Is(err, ErrTable) {
+		return in, err
+	}
+	if err != nil {
+		return in, fmt.Errorf("%w: %w: confirmed CAS not stored: %w", ErrRetry, ErrUnknown, err)
+	}
+	switch in.Kind {
+	case Grant:
+		err = fault.Point(fault.PrepareAfterCAS)
+	case AuthorizeStart:
+		err = fault.Point(fault.AuthorizeAfterCAS)
+	}
+	return in, err
+}
+
+// Commit is step 5, in the caller's transaction: ackedGen moves to TargetGen.
+func (r *Reconciler) Commit(tx Tx, txn ids.TxnID) error {
+	in, ok, err := openIntent(tx, txn)
+	if err != nil {
+		return err
+	}
+	if !ok || in.State != Confirmed {
+		return fmt.Errorf("intent %v is not confirmed and open", txn)
+	}
+	local, acked, err := tx.Gens()
+	if err != nil {
+		return err
+	}
+	if err := tx.SetGens(local, max(acked, in.TargetGen)); err != nil {
+		return err
+	}
+	return tx.DeleteIntent(txn)
+}
+
+func (r *Reconciler) abandon(txn ids.TxnID) error {
+	return r.Ledger.Update(func(tx Tx) error { return tx.Abandon(txn) })
+}
+
+// within returns a context that r's clock cancels after d.
+func (r *Reconciler) within(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	t := r.Clock.AfterFunc(d, cancel)
+	return ctx, func() {
+		t.Stop()
+		cancel()
+	}
+}
 
 // begin writes the intent of a relaxation, step 1, under a new txnID and
 // the next generation, with a grant's files. It refuses while a

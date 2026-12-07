@@ -17,6 +17,8 @@ limitations under the License.
 package reconcile
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"maps"
 	"slices"
@@ -30,6 +32,8 @@ import (
 type fakeLedger struct {
 	mu  sync.Mutex
 	rec fakeRecord
+	// failConfirm fails the write of a Confirmed intent.
+	failConfirm bool
 }
 
 type fakeRecord struct {
@@ -42,7 +46,7 @@ type fakeRecord struct {
 func (l *fakeLedger) Update(f func(Tx) error) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	tx := &fakeTx{rec: l.rec}
+	tx := &fakeTx{rec: l.rec, failConfirm: l.failConfirm}
 	tx.rec.intents = slices.Clone(l.rec.intents)
 	tx.rec.files = maps.Clone(l.rec.files)
 	tx.rec.writeIDs = slices.Clone(l.rec.writeIDs)
@@ -63,7 +67,8 @@ func (l *fakeLedger) record() fakeRecord {
 }
 
 type fakeTx struct {
-	rec fakeRecord
+	rec         fakeRecord
+	failConfirm bool
 }
 
 func (t *fakeTx) Gens() (uint64, uint64, error) { return t.rec.local, t.rec.acked, nil }
@@ -99,11 +104,45 @@ func (t *fakeTx) WriteIDSeen(w ids.WriteID) (bool, error) {
 }
 
 func (t *fakeTx) ChangeIntent(in Intent) error {
-	i := slices.IndexFunc(t.rec.intents, func(o Intent) bool { return o.TxnID == in.TxnID })
-	if i < 0 {
-		return errors.New("no such intent")
+	i := t.index(in.TxnID)
+	if i < 0 || t.failConfirm && in.State == Confirmed {
+		return errors.New("no such intent, or disk full")
 	}
 	in.Attempts, in.Abandoned = t.rec.intents[i].Attempts, t.rec.intents[i].Abandoned
 	t.rec.intents[i] = in
+	return nil
+}
+
+func (t *fakeTx) index(txn ids.TxnID) int {
+	return slices.IndexFunc(t.rec.intents, func(in Intent) bool { return in.TxnID == txn })
+}
+
+func (t *fakeTx) DeleteIntent(txn ids.TxnID) error {
+	t.rec.intents = slices.DeleteFunc(t.rec.intents, func(in Intent) bool { return in.TxnID == txn })
+	return nil
+}
+
+func (t *fakeTx) Abandon(txn ids.TxnID) error {
+	if i := t.index(txn); i >= 0 {
+		t.rec.intents[i].Abandoned = true
+	}
+	return nil
+}
+
+// NextWriteID numbers the writeIDs from 1 in the order they are taken.
+func (t *fakeTx) NextWriteID() (ids.WriteID, error) {
+	var w ids.WriteID
+	binary.BigEndian.PutUint64(w[:8], uint64(len(t.rec.writeIDs)+1))
+	rand.Read(w[8:])
+	t.rec.writeIDs = append(t.rec.writeIDs, w)
+	return w, nil
+}
+
+func (t *fakeTx) AddAttempt(txn ids.TxnID, w ids.WriteID) error {
+	i := t.index(txn)
+	if i < 0 {
+		return errors.New("no such intent")
+	}
+	t.rec.intents[i].Attempts = append(slices.Clip(t.rec.intents[i].Attempts), w)
 	return nil
 }

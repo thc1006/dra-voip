@@ -68,6 +68,11 @@ type Tx interface {
 	// ChangeIntent writes in over the intent of the same TxnID; its
 	// attempts stay.
 	ChangeIntent(in Intent) error
+	DeleteIntent(txn ids.TxnID) error
+	Abandon(txn ids.TxnID) error
+	// NextWriteID takes the next writeID into the history.
+	NextWriteID() (ids.WriteID, error)
+	AddAttempt(txn ids.TxnID, w ids.WriteID) error
 	WriteIDSeen(w ids.WriteID) (bool, error)
 }
 

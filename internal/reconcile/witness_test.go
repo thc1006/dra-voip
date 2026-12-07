@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	clocktesting "k8s.io/utils/clock/testing"
+
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -36,7 +38,7 @@ func withAPI() (*Reconciler, *fakeLedger, *fakeAPI) {
 	a := newFakeAPI(base())
 	a.date, a.readTime = date, date
 	r := New(Config{Name: recordName, MachineUUID: thisMachine, Incarnation: 2, BootNonce: thisBoot,
-		WitnessSource: SourceNone, External: a, Ledger: l})
+		WitnessSource: SourceNone, External: a, Ledger: l, Clock: clocktesting.NewFakeClock(time.Now())})
 	return r, l, a
 }
 
