@@ -33,15 +33,15 @@ GO_BUILD_TAGS := $(GO_BUILD_TAGS_NO_G0A),g0a
 test:
 	$(GO) test -race ./...
 
-# The M01 call on rootless podman, with the images of hack/build-images.sh.
-# -count=1 because go test cannot see that the images changed. It needs
-# MemAvailable over SMOKE_MIN_AVAILABLE_GIB, 4 by default or the caller's
-# DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for other work, as
-# with SMOKE_MIN_AVAILABLE_GIB=64. g0run m01 reads the same floor from
-# DRAVOIP_MIN_AVAILABLE_GIB.
+# The M01 call on rootless podman, with the images of hack/build-images.sh,
+# through g0run, the way CI is to run it; the run directory is printed
+# first. It needs MemAvailable over SMOKE_MIN_AVAILABLE_GIB, 4 by default
+# or the caller's DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for
+# other work, as with SMOKE_MIN_AVAILABLE_GIB=64.
 SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
 smoke-g0a:
-	DRAVOIP_MIN_AVAILABLE_GIB=$(SMOKE_MIN_AVAILABLE_GIB) $(GO) test -tags g0a -count=1 -run TestM01Smoke -v -timeout 10m ./test/media/g0a/
+	$(GO) build -o _output/bin/ ./test/media/cmd/g0run
+	_output/bin/g0run m01 -out-root _output/g0a -min-available $(SMOKE_MIN_AVAILABLE_GIB)
 
 # Once with GO_BUILD_TAGS, once without g0a for the files that build only
 # without it, and once with GOOS=darwin for those that build only off Linux.

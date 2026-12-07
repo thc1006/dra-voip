@@ -39,7 +39,7 @@ func Analyze(dir string, t topology.Topology, c Call) []Check {
 	udps, st, readErr := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
 	checks := captureChecks(dir, st, readErr)
 	for _, ua := range []string{c.Caller, c.Callee} {
-		for _, ch := range CheckUA(filepath.Join(dir, ua, "out")) {
+		for _, ch := range append(CheckUA(filepath.Join(dir, ua, "out")), CheckPolls(filepath.Join(dir, ua, "out"))) {
 			ch.Name = ua + " " + ch.Name
 			checks = append(checks, ch)
 		}
@@ -98,7 +98,7 @@ func captureChecks(dir string, st capture.Stats, readErr error) []Check {
 	if c := fragmentsCaveat(dir); c != "" {
 		frags.Detail += "; " + c
 	}
-	return []Check{listening, stopped, drops, read, frags}
+	return []Check{listening, stopped, drops, read, frags, linkStatsCheck(dir)}
 }
 
 // fragCounters are the IPv4 reassembly and fragmentation counters of

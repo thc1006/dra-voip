@@ -18,14 +18,15 @@ package g0a
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,7 +60,7 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		return "log\n", "", nil
 	}
 	f := cleanHost(t).
-		on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) { return "id of " + args[4] + "\n", "", nil }).
+		on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) { return fakeID(args[4]) + "\n", "", nil }).
 		on("network create", func([]string) (string, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -93,13 +94,21 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 			}
 			return "", "", nil
 		}).
+		on("image inspect --format {{json .Config.Labels}} ", func(args []string) (string, string, error) {
+			return imageLabels(args[4]), "", nil
+		}).
+		on("run --pull=never --name dravoip-g0a-inputs-pjsua", fixed(tarOf(t, pjsuaInputs), nil)).
+		on("run --pull=never --name dravoip-g0a-inputs-rtpengine", fixed(tarOf(t, map[string]string{"sbom.txt": "libc6\n"}), nil)).
 		on("logs ", logs).
 		on("logs dravoip-g0a-relay-", fixed("Startup complete\n", nil)).
 		on("logs dravoip-g0a-kamailio", fixed("G0-READY\n", nil)).
 		on("logs dravoip-g0a-kamailio-check", logs).
 		on("exec ", fixed("", nil)).
 		on("wait ", fixed("0\n", nil)).
-		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil))
+		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil)).
+		on("unshare --rootless-netns ip -s -j link show podman9", fixed(linkStats("0"), nil)).
+		on("unshare --rootless-netns tcpdump --version", fixed("tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil)).
+		on("unshare --rootless-netns ip -o link show podman9", fixed(strings.ReplaceAll(linkPromisc, "podman4", "podman9"), nil))
 	// Teardown.
 	return f.on("container exists", func(args []string) (string, string, error) {
 		mu.Lock()
@@ -118,7 +127,7 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 			case strings.HasPrefix(n, "dravoip-g0a-kamailio"):
 				ref = kamailiocfg.Image
 			}
-			return "id of " + ref + "\n", "", nil
+			return fakeID(ref) + "\n", "", nil
 		}).
 		on("stop -t 10 ", func(args []string) (string, string, error) {
 			mu.Lock()
@@ -166,6 +175,7 @@ func m01Deps(t *testing.T, f *fake) deps {
 			return time.Now(), nil
 		},
 		maxContainers: 8,
+		records:       writeImageRecords(t),
 		logWait:       time.Second,
 		uaWait:        time.Second,
 		now:           time.Now,
@@ -174,6 +184,15 @@ func m01Deps(t *testing.T, f *fake) deps {
 }
 
 func runDir(t *testing.T) string { return filepath.Join(t.TempDir(), "run") }
+
+// fakeID is the image ID, as podman prints it, that the fake gives s.
+func fakeID(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
+// runM01 is runSession for tests that need only its error.
+func runM01(ctx context.Context, d deps, dir, runID string, c Call) error {
+	_, err := runSession(ctx, d, dir, runID, c)
+	return err
+}
 
 // callsInOrder fails unless the first call starting with each prefix comes after
 // the previous one's.
@@ -216,9 +235,9 @@ func TestRunM01Order(t *testing.T) {
 		}
 	}
 	_, digest, _ := strings.Cut(kamailiocfg.Image, "@")
-	wantImages := RTPengineImage + " id of " + RTPengineImage + "\n" +
-		kamailiocfg.Image + " id of " + kamailiocfg.Image + " " + digest + "\n" +
-		PjsuaImage + " id of " + PjsuaImage + "\n"
+	wantImages := RTPengineImage + " " + fakeID(RTPengineImage) + "\n" +
+		kamailiocfg.Image + " " + fakeID(kamailiocfg.Image) + " " + digest + "\n" +
+		PjsuaImage + " " + fakeID(PjsuaImage) + "\n"
 	if b, err := os.ReadFile(filepath.Join(dir, "images.txt")); err != nil || string(b) != wantImages {
 		t.Errorf("images.txt = %q, %v; want %q", b, err, wantImages)
 	}
@@ -232,6 +251,96 @@ func TestRunM01Order(t *testing.T) {
 		"--tmpfs /run/pjsua:rw,size=256m,mode=1777", "-v "+abs+"/ua-a/out:/out", "-v "+abs+"/ua-a/in:/in:ro")
 	if b, _ := os.ReadFile(filepath.Join(dir, "g0run.log")); !strings.Contains(string(b), "dravoip-g0a-ua-a quit, exit 0: ok") {
 		t.Errorf("g0run.log has no exit code for ua-a:\n%s", b)
+	}
+}
+
+// fakeClock is a clock in another zone that advances 1ms per reading and
+// by each sleep.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(time.Millisecond)
+	return c.t
+}
+
+func (c *fakeClock) sleep(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func TestRunM01Session(t *testing.T) {
+	clk := &fakeClock{t: time.Now().In(time.FixedZone("UTC+8", 8*3600))}
+	f := m01Host(t)
+	d := m01Deps(t, f)
+	d.now, d.sleep = clk.now, clk.sleep
+	d.waitCallEnd = func(context.Context, string, netip.AddrPort, <-chan struct{}, time.Duration) (time.Time, error) {
+		return clk.now(), nil
+	}
+	dir := runDir(t)
+	s, err := runSession(t.Context(), d, dir, "r1", m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topo := topology.G0a()
+	callee, _ := CalleeArgs(topo, m01)
+	caller, _ := CallerArgs(topo, m01)
+	want := map[string][]string{"dravoip-g0a-relay-1": RelayArgs(topo.Relays[0]), "dravoip-g0a-relay-2": RelayArgs(topo.Relays[1]),
+		"dravoip-g0a-kamailio": KamailioArgs(false), "dravoip-g0a-ua-b": callee, "dravoip-g0a-ua-a": caller}
+	all := slices.Concat(s.Setup.Containers, s.Call.UAs)
+	if len(all) != len(want) || len(s.Call.UAs) != 2 {
+		t.Errorf("containers %+v and UAs %+v, want %d in all and 2 UAs", s.Setup.Containers, s.Call.UAs, len(want))
+	}
+	for _, c := range all {
+		if !strings.HasPrefix(c.Image, "sha256:") || len(c.Image) != 71 || !slices.Equal(c.Argv, want[c.Name]) {
+			t.Errorf("%s: image %q, argv %q; want a sha256: ID and %q", c.Name, c.Image, c.Argv, want[c.Name])
+		}
+	}
+	if s.Setup.Network != "dravoip-g0a" || s.Setup.Bridge != "podman9" {
+		t.Errorf("network %q, bridge %q", s.Setup.Network, s.Setup.Bridge)
+	}
+	cp := s.Setup.Capture
+	times := []time.Time{s.Start, cp.Start, s.Call.End, cp.SignalAt, cp.End, s.End}
+	for i, tm := range times {
+		if tm.IsZero() || tm.Location() != time.UTC || strings.Contains(tm.String(), "m=") {
+			t.Errorf("time %d is %v, want a UTC time with no monotonic reading", i, tm)
+		}
+		if i > 0 && !tm.After(times[i-1]) {
+			t.Errorf("times %v are not in order", times)
+		}
+	}
+	if cp.SignalAt.Before(s.Call.End.Add(time.Second)) {
+		t.Errorf("capture signaled at %v, before a second after the call ended at %v", cp.SignalAt, s.Call.End)
+	}
+	if cp.Stop.ExitCode != 0 || !cp.Stop.DropsKnown || !cp.Stop.Signaled || cp.Tcpdump != "4.99.5" || cp.Libpcap != "1.10.5" ||
+		len(cp.Argv) == 0 || cp.Argv[0] != "sh" {
+		t.Errorf("capture %+v", cp)
+	}
+	// Read when the capture starts and once more before it stops.
+	if b, err := os.ReadFile(filepath.Join(dir, promiscFile)); err != nil || strings.Count(string(b), " on\n") < 2 {
+		t.Errorf("%s = %q, %v", promiscFile, b, err)
+	}
+
+	// Cut short, the session still lists what started.
+	f = m01Host(t).on("logs dravoip-g0a-kamailio", fixed("starting\n", nil))
+	d = m01Deps(t, f)
+	d.logWait = 300 * time.Millisecond
+	s, err = runSession(t.Context(), d, runDir(t), "r1", m01)
+	wantErr(t, err, "G0-READY")
+	var names []string
+	for _, c := range s.Setup.Containers {
+		names = append(names, c.Name)
+	}
+	if want := []string{"dravoip-g0a-relay-1", "dravoip-g0a-relay-2", "dravoip-g0a-kamailio"}; !slices.Equal(names, want) || len(s.Call.UAs) > 0 {
+		t.Errorf("containers %q and UAs %+v, want %q and none", names, s.Call.UAs, want)
+	}
+	if s.Start.IsZero() || s.End.IsZero() || s.Setup.Capture.End.IsZero() || !s.Call.End.IsZero() {
+		t.Errorf("session %+v", s)
 	}
 }
 
@@ -370,9 +479,9 @@ func TestRunM01ByImageID(t *testing.T) {
 	var resolved bool
 	f := m01Host(t).on("image inspect --format {{.Id}} ", func(args []string) (string, string, error) {
 		if resolved {
-			return "new id of " + args[4] + "\n", "", nil
+			return fakeID("new "+args[4]) + "\n", "", nil
 		}
-		return "id" + strconv.Itoa(len(args[4])) + "\n", "", nil
+		return fakeID("old "+args[4]) + "\n", "", nil
 	})
 	f.on("network create", func([]string) (string, string, error) { resolved = true; return "", "", nil })
 	f.on("container inspect --format {{.Image}} ", func(args []string) (string, string, error) {
@@ -383,20 +492,20 @@ func TestRunM01ByImageID(t *testing.T) {
 		case strings.HasPrefix(n, "dravoip-g0a-kamailio"):
 			ref = kamailiocfg.Image
 		}
-		return "id" + strconv.Itoa(len(ref)) + "\n", "", nil
+		return fakeID("old "+ref) + "\n", "", nil
 	})
 	if err := runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01); err != nil {
 		t.Fatal(err)
 	}
-	ids := map[string]string{RTPengineImage: "id" + strconv.Itoa(len(RTPengineImage)), PjsuaImage: "id" + strconv.Itoa(len(PjsuaImage)),
-		kamailiocfg.Image: "id" + strconv.Itoa(len(kamailiocfg.Image))}
+	ids := map[string]string{RTPengineImage: fakeID("old " + RTPengineImage), PjsuaImage: fakeID("old " + PjsuaImage),
+		kamailiocfg.Image: fakeID("old " + kamailiocfg.Image)}
 	for _, c := range f.calls() {
 		if !strings.HasPrefix(c, "run ") {
 			continue
 		}
 		ref := RTPengineImage
 		switch {
-		case strings.Contains(c, "--name dravoip-g0a-ua-"):
+		case strings.Contains(c, "--name dravoip-g0a-ua-") || strings.Contains(c, "--name dravoip-g0a-inputs-pjsua"):
 			ref = PjsuaImage
 		case strings.Contains(c, "--name dravoip-g0a-kamailio"):
 			ref = kamailiocfg.Image
@@ -409,7 +518,7 @@ func TestRunM01ByImageID(t *testing.T) {
 
 func TestRunM01ImageMismatch(t *testing.T) {
 	f := m01Host(t).on("container inspect --format {{.Image}} dravoip-g0a-relay-2", fixed("other id\n", nil))
-	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-relay-2", "other id", "id of "+RTPengineImage)
+	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-relay-2", "other id", fakeID(RTPengineImage))
 	// The kamailio -c container is checked too.
 	f = m01Host(t).on("container inspect --format {{.Image}} dravoip-g0a-kamailio-check", fixed("other id\n", nil))
 	wantErr(t, runM01(t.Context(), m01Deps(t, f), runDir(t), "r1", m01), "dravoip-g0a-kamailio-check", "other id")

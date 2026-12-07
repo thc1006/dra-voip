@@ -18,6 +18,7 @@ package containers_test
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -73,6 +74,38 @@ func TestNetworkInterfaceEmpty(t *testing.T) {
 	}
 }
 
+func TestNetworkInterfaceDocker(t *testing.T) {
+	// moby v28.5.2 libnetwork/drivers/bridge/bridge_linux.go L662 to L663.
+	id := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+	rt, calls := seqRuntime(id, "0123456789a\n", "0123456789aBcdef\n", id)
+	rt.Name = "docker"
+	var host []string
+	hostErr := error(nil)
+	rt.Host = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		host = append(host, strings.Join(args, " "))
+		return nil, nil, hostErr
+	}
+	if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err != nil || br != "br-0123456789ab" {
+		t.Errorf("NetworkInterface = %q, %v; want br-0123456789ab", br, err)
+	}
+	if want := []string{"network inspect --format {{.Id}} dravoip-g0a"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+	// The bridge must be where the host commands run.
+	if want := []string{"ip -o link show br-0123456789ab"}; !slices.Equal(host, want) {
+		t.Errorf("host calls %q, want %q", host, want)
+	}
+	for _, id := range []string{"short", "not hex"} {
+		if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err == nil {
+			t.Errorf("%s ID: NetworkInterface = %q, want an error", id, br)
+		}
+	}
+	hostErr = errors.New(`Device "br-0123456789ab" does not exist.`)
+	if br, err := rt.NetworkInterface(t.Context(), "dravoip-g0a"); err == nil || !strings.Contains(err.Error(), "not in this host's network namespace") {
+		t.Errorf("bridge elsewhere: NetworkInterface = %q, %v", br, err)
+	}
+}
+
 func TestNetworkRefusesForeignName(t *testing.T) {
 	rt, calls := seqRuntime()
 	ctx := t.Context()
@@ -119,13 +152,53 @@ func TestOwned(t *testing.T) {
 	}
 }
 
-func TestRootlessNetnsSNMP(t *testing.T) {
+func TestNetnsSNMP(t *testing.T) {
 	const snmp = "Ip: Forwarding ReasmReqds\nIp: 1 0\n"
 	rt, calls := seqRuntime(snmp)
-	if b, err := rt.RootlessNetnsSNMP(t.Context()); err != nil || string(b) != snmp {
-		t.Errorf("RootlessNetnsSNMP = %q, %v; want %q", b, err, snmp)
+	if b, err := rt.NetnsSNMP(t.Context()); err != nil || string(b) != snmp {
+		t.Errorf("NetnsSNMP = %q, %v; want %q", b, err, snmp)
 	}
 	if want := []string{"unshare --rootless-netns cat /proc/net/snmp"}; !slices.Equal(*calls, want) {
 		t.Errorf("calls %q, want %q", *calls, want)
+	}
+
+	// docker's bridges are in the host's namespace.
+	rt, calls = seqRuntime()
+	rt.Name = "docker"
+	var host []string
+	rt.Host = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		host = args
+		return []byte(snmp), nil, nil
+	}
+	if b, err := rt.NetnsSNMP(t.Context()); err != nil || string(b) != snmp ||
+		strings.Join(host, " ") != "cat /proc/net/snmp" || len(*calls) > 0 {
+		t.Errorf("docker NetnsSNMP = %q, %v; host argv %q, runtime calls %q", b, err, host, *calls)
+	}
+}
+
+func TestInNetns(t *testing.T) {
+	rt, calls := seqRuntime("5: podman4: <UP>\n")
+	if b, err := rt.InNetns(t.Context(), "ip", "-o", "link", "show", "podman4"); err != nil || string(b) != "5: podman4: <UP>\n" {
+		t.Errorf("InNetns = %q, %v", b, err)
+	}
+	if want := []string{"unshare --rootless-netns ip -o link show podman4"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+
+	// docker's bridges are in the host's namespace.
+	rt, calls = seqRuntime("")
+	rt.Name = "docker"
+	var host []string
+	rt.Host = func(_ context.Context, args ...string) ([]byte, []byte, error) {
+		host = args
+		return []byte("7: br-1: <UP>\n"), nil, nil
+	}
+	if b, err := rt.InNetns(t.Context(), "ip", "-o", "link", "show", "br-1"); err != nil || string(b) != "7: br-1: <UP>\n" ||
+		strings.Join(host, " ") != "ip -o link show br-1" || len(*calls) > 0 {
+		t.Errorf("docker InNetns = %q, %v; host argv %q, runtime calls %q", b, err, host, *calls)
+	}
+	rt.Host = nil
+	if _, err := rt.InNetns(t.Context(), "ip"); err == nil {
+		t.Error("docker InNetns without a host command did not fail")
 	}
 }

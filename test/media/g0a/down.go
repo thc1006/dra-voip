@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -51,14 +52,18 @@ type session struct {
 	network    string    // set once this run tried to create it
 	containers []string  // in start order, failed starts and kamailio -c included
 	capture    stopper
-	logErr     error // the first failure to write g0run.log
+	promisc    func(context.Context) error // stops the promisc readings
+	logErr     error                       // the first failure to write g0run.log
+	rec        Session                     // what the run did
+	// mask leaves the run's paths out of what it writes; see hostPaths.
+	mask *strings.Replacer
 }
 
 // logf appends a timestamped line to g0run.log.
 func (s *session) logf(format string, args ...any) {
 	f, err := os.OpenFile(filepath.Join(s.dir, "g0run.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err == nil {
-		_, err = fmt.Fprintf(f, "%s %s\n", s.now().UTC().Format(time.RFC3339Nano), fmt.Sprintf(format, args...))
+		_, err = fmt.Fprintf(f, "%s %s\n", s.now().UTC().Format(time.RFC3339Nano), s.masked(fmt.Sprintf(format, args...)))
 		err = errors.Join(err, f.Close())
 	}
 	if err != nil && s.logErr == nil {
@@ -71,7 +76,7 @@ func (s *session) logf(format string, args ...any) {
 var snmpFiles = [2]string{"capture/snmp-before.txt", "capture/snmp-after.txt"}
 
 func (s *session) recordSNMP(ctx context.Context, file string) error {
-	b, err := s.rt.RootlessNetnsSNMP(ctx)
+	b, err := s.rt.NetnsSNMP(ctx)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(s.dir, file), b, 0o644)
 	}
@@ -115,18 +120,32 @@ func down(ctx context.Context, s *session) error {
 			s.logf("waiting %v after the BYE response before stopping the capture", d)
 			s.sleep(d)
 		}
+		if s.promisc != nil {
+			if err := s.promisc(ctx); err != nil {
+				fail(fmt.Errorf("write %s: %w", promiscFile, err))
+			}
+		}
+		at := s.now()
 		res, err := s.capture.Stop()
+		c := &s.rec.Setup.Capture
+		c.End, c.Stop = s.now(), res
+		if res.Signaled {
+			c.SignalAt = at
+		}
 		fail(err)
 		// Stop returns stderr, which starts with the pid line, only once
 		// tcpdump has ended.
 		if res.Stderr != "" {
-			fail(os.WriteFile(filepath.Join(s.dir, "capture/tcpdump.stderr"), []byte(res.Stderr), 0o644))
+			fail(os.WriteFile(filepath.Join(s.dir, "capture/tcpdump.stderr"), []byte(s.masked(res.Stderr)), 0o644))
 			fail(os.WriteFile(filepath.Join(s.dir, "capture/tcpdump.exit"), []byte(strconv.Itoa(res.ExitCode)+"\n"), 0o644))
 			drops := "unknown"
 			if res.DropsKnown {
 				drops = strconv.Itoa(res.KernelDrops)
 			}
 			s.logf("capture stopped: exit %d, kernel drops %s", res.ExitCode, drops)
+		}
+		if err := s.recordLinkStats(ctx, s.rec.Setup.Bridge, linkStatsFiles[1]); err != nil {
+			fail(fmt.Errorf("record %s: %w", linkStatsFiles[1], err))
 		}
 		if err := s.recordSNMP(ctx, snmpFiles[1]); err != nil {
 			fail(fmt.Errorf("record %s: %w", snmpFiles[1], err))
@@ -144,7 +163,7 @@ func down(ctx context.Context, s *session) error {
 		}
 		label, err := s.rt.Label(ctx, n, runLabel)
 		if err == nil {
-			err = s.foreign(n, label, "podman rm -f "+n)
+			err = s.foreign(n, label, s.rt.Name+" rm -f "+n)
 		}
 		if err != nil {
 			fail(err)
@@ -155,7 +174,7 @@ func down(ctx context.Context, s *session) error {
 		fail(s.rt.Stop(ctx, n, 10*time.Second))
 		out, err := s.rt.Logs(ctx, n)
 		fail(err)
-		fail(os.WriteFile(filepath.Join(s.dir, "logs", n+".log"), out, 0o644))
+		fail(os.WriteFile(filepath.Join(s.dir, "logs", n+".log"), []byte(s.masked(string(out))), 0o644))
 		if err := s.rt.Remove(ctx, n); err != nil {
 			fail(err)
 			continue
@@ -168,7 +187,7 @@ func down(ctx context.Context, s *session) error {
 		if err == nil && ok {
 			var label string
 			if label, err = s.rt.NetworkLabel(ctx, s.network, runLabel); err == nil {
-				err = s.foreign(s.network, label, "podman network rm "+s.network)
+				err = s.foreign(s.network, label, s.rt.Name+" network rm "+s.network)
 			}
 			if err == nil {
 				err = s.rt.NetworkRemove(ctx, s.network)

@@ -18,8 +18,11 @@ package containers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +37,15 @@ func (r *Runtime) Exec(ctx context.Context, name string, args ...string) error {
 	return err
 }
 
+// ExecOutput is Exec that returns the command's stdout.
+func (r *Runtime) ExecOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if err := checkName(name); err != nil {
+		return nil, err
+	}
+	out, _, err := r.run(ctx, append([]string{"exec", name}, args...)...)
+	return out, err
+}
+
 // Wait waits for a container to exit and returns its exit code.
 func (r *Runtime) Wait(ctx context.Context, name string) (int, error) {
 	out, _, err := r.run(ctx, "wait", name)
@@ -42,7 +54,7 @@ func (r *Runtime) Wait(ctx context.Context, name string) (int, error) {
 	}
 	code, err := strconv.Atoi(strings.TrimSpace(string(out)))
 	if err != nil {
-		return 0, fmt.Errorf("podman wait %s: %w", name, err)
+		return 0, fmt.Errorf("%s wait %s: %w", r.Name, name, err)
 	}
 	return code, nil
 }
@@ -74,18 +86,43 @@ func (r *Runtime) Remove(ctx context.Context, name string) error {
 
 // Exists reports whether a container exists.
 func (r *Runtime) Exists(ctx context.Context, name string) (bool, error) {
+	if r.Name == "docker" {
+		return r.listed(ctx, name, "ps", "-a", "--filter", "name=^"+regexp.QuoteMeta(name)+"$", "--format", "{{.Names}}")
+	}
 	return r.exists(ctx, "container", "exists", name)
 }
 
 // ExistsInStorage reports whether a container exists in storage, which
 // holds one whose creation was cut short and that libpod does not know.
+// docker's daemon removes a container whose create failed, so it has none.
 func (r *Runtime) ExistsInStorage(ctx context.Context, name string) (bool, error) {
+	if r.Name == "docker" {
+		return false, nil
+	}
 	return r.exists(ctx, "container", "exists", "--external", name)
 }
 
 // ImageExists reports whether an image is present locally.
 func (r *Runtime) ImageExists(ctx context.Context, ref string) (bool, error) {
+	if r.Name == "docker" {
+		// docker exits 1 for every failed lookup; only this text means missing.
+		_, _, err := r.run(ctx, "image", "inspect", "--format", "{{.Id}}", ref)
+		if exit, ok := errors.AsType[*ExitError](err); ok && exit.Code == 1 && strings.Contains(exit.Stderr, "No such image") {
+			return false, nil
+		}
+		return err == nil, err
+	}
 	return r.exists(ctx, "image", "exists", ref)
+}
+
+// listed reports whether name is a line of what args list; docker has no
+// exists commands, and its name filters match parts of names.
+func (r *Runtime) listed(ctx context.Context, name string, args ...string) (bool, error) {
+	out, _, err := r.run(ctx, args...)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Fields(string(out)), name), nil
 }
 
 // exists maps exit code 1 to false; podman uses 125 for real failures.
@@ -100,6 +137,22 @@ func (r *Runtime) exists(ctx context.Context, args ...string) (bool, error) {
 // ImageLabel returns an image's label, or "" when it is unset.
 func (r *Runtime) ImageLabel(ctx context.Context, ref, key string) (string, error) {
 	return r.inspect(ctx, "image", ref, `{{index .Config.Labels "`+key+`"}}`)
+}
+
+// Version returns the version of the runtime's client.
+func (r *Runtime) Version(ctx context.Context) (string, error) {
+	out, _, err := r.run(ctx, "version", "--format", "{{.Client.Version}}")
+	return strings.TrimSpace(string(out)), err
+}
+
+// ImageLabels returns an image's labels.
+func (r *Runtime) ImageLabels(ctx context.Context, ref string) (map[string]string, error) {
+	out, err := r.inspect(ctx, "image", ref, "{{json .Config.Labels}}")
+	var labels map[string]string
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &labels)
+	}
+	return labels, err
 }
 
 // ImageID returns the ID of the local image ref names.

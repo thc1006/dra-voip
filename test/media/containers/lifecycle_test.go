@@ -18,7 +18,9 @@ package containers_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +42,19 @@ func TestLifecycle(t *testing.T) {
 		{name: "exec", argv: `exec dravoip-x sh -c printf "q\n" > /run/pjsua/stdin`,
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
 				return nil, rt.Exec(ctx, "dravoip-x", "sh", "-c", `printf "q\n" > /run/pjsua/stdin`)
+			}},
+		{name: "exec output", stdout: "0\n", argv: "exec dravoip-x kamcmd cfg.get tm cancel_b_method", want: "0\n",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				b, err := rt.ExecOutput(ctx, "dravoip-x", "kamcmd", "cfg.get", "tm", "cancel_b_method")
+				return string(b), err
+			}},
+		{name: "exec output exit", err: exit(1), argv: "exec dravoip-x kamcmd", wantErr: true,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				_, err := rt.ExecOutput(ctx, "dravoip-x", "kamcmd")
+				if _, ok := errors.AsType[*containers.ExitError](err); !ok {
+					return nil, fmt.Errorf("not an *ExitError: %w", err)
+				}
+				return nil, err
 			}},
 		{name: "wait", stdout: "137\n", argv: "wait dravoip-x", want: 137,
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Wait(ctx, "dravoip-x") }},
@@ -70,6 +85,13 @@ func TestLifecycle(t *testing.T) {
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabel(ctx, "img", "k") }},
 		{name: "image label unset", stdout: "<no value>\n", argv: `image inspect --format {{index .Config.Labels "k"}} img`, want: "",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabel(ctx, "img", "k") }},
+		{name: "image labels", stdout: `{"a":"1","b":""}` + "\n", argv: "image inspect --format {{json .Config.Labels}} img",
+			want: map[string]string{"a": "1", "b": ""},
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabels(ctx, "img") }},
+		{name: "image labels bad", stdout: "a=1\n", argv: "image inspect --format {{json .Config.Labels}} img", wantErr: true,
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageLabels(ctx, "img") }},
+		{name: "version", stdout: "5.4.2\n", argv: "version --format {{.Client.Version}}", want: "5.4.2",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Version(ctx) }},
 		{name: "image ID", stdout: "e0790a08\n", argv: "image inspect --format {{.Id}} img", want: "e0790a08",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.ImageID(ctx, "img") }},
 		{name: "image ID empty", stdout: "\n", argv: "image inspect --format {{.Id}} img", wantErr: true,
@@ -104,6 +126,56 @@ func exists(ctx context.Context, rt *containers.Runtime) (any, error) {
 }
 
 func imageExists(ctx context.Context, rt *containers.Runtime) (any, error) {
+	return rt.ImageExists(ctx, "img")
+}
+
+// TestExistsDocker covers docker, which has no exists commands.
+func TestExistsDocker(t *testing.T) {
+	notFound := &containers.ExitError{Code: 1, Stderr: "Error response from daemon: No such image: img:latest"}
+	down := &containers.ExitError{Code: 1, Stderr: "Cannot connect to the Docker daemon"}
+	ctr := "ps -a --filter name=^dravoip-x$ --format {{.Names}}"
+	net := "network ls --filter name=^dravoip-x$ --format {{.Name}}"
+	img := "image inspect --format {{.Id}} img"
+	for _, tc := range []struct {
+		name, stdout string
+		err          error
+		call         func(*containers.Runtime, context.Context, string) (bool, error)
+		argv         string // empty for no call
+		want, fails  bool
+	}{
+		{name: "container", stdout: "dravoip-x\n", call: (*containers.Runtime).Exists, argv: ctr, want: true},
+		{name: "container missing", call: (*containers.Runtime).Exists, argv: ctr},
+		{name: "container only like it", stdout: "dravoip-x-2\n", call: (*containers.Runtime).Exists, argv: ctr},
+		{name: "container error", err: down, call: (*containers.Runtime).Exists, argv: ctr, fails: true},
+		{name: "network", stdout: "dravoip-x\n", call: (*containers.Runtime).NetworkExists, argv: net, want: true},
+		{name: "network missing", call: (*containers.Runtime).NetworkExists, argv: net},
+		{name: "network error", err: down, call: (*containers.Runtime).NetworkExists, argv: net, fails: true},
+		{name: "in storage", call: (*containers.Runtime).ExistsInStorage},
+		{name: "image", stdout: "sha256:e0790a08\n", call: imageExistsDocker, argv: img, want: true},
+		{name: "image missing", err: notFound, call: imageExistsDocker, argv: img},
+		{name: "image error", err: down, call: imageExistsDocker, argv: img, fails: true},
+		{name: "image error naming no such image", err: &containers.ExitError{Code: 125, Stderr: "No such image: img"},
+			call: imageExistsDocker, argv: img, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt, calls := fakeRuntime(tc.stdout, "", tc.err)
+			rt.Name = "docker"
+			got, err := tc.call(rt, t.Context(), "dravoip-x")
+			if (err != nil) != tc.fails || got != tc.want {
+				t.Errorf("got %v, %v; want %v, error %v", got, err, tc.want, tc.fails)
+			}
+			var argv []string
+			for _, c := range *calls {
+				argv = append(argv, strings.Join(c, " "))
+			}
+			if want := []string{tc.argv}; tc.argv == "" && len(argv) > 0 || tc.argv != "" && !slices.Equal(argv, want) {
+				t.Errorf("argv %q, want %q", argv, tc.argv)
+			}
+		})
+	}
+}
+
+func imageExistsDocker(rt *containers.Runtime, ctx context.Context, _ string) (bool, error) {
 	return rt.ImageExists(ctx, "img")
 }
 

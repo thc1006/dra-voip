@@ -55,7 +55,8 @@ func downHost(t *testing.T) *fake {
 		on("network rm dravoip-g0a", fixed("", nil)).
 		on("ps -a --filter label=io.dravoip.run=r1", fixed("", nil)).
 		on("network ls --filter label=io.dravoip.run=r1", fixed("", nil)).
-		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil))
+		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil)).
+		on("unshare --rootless-netns ip -s -j link show podman4", fixed(linkStats("0"), nil))
 }
 
 // downSession is run r1 with relay-1 and kamailio started on dravoip-g0a.
@@ -66,8 +67,10 @@ func downSession(t *testing.T, f *fake) *session {
 			t.Fatal(err)
 		}
 	}
-	return &session{rt: f.runtime(), runID: "r1", dir: dir, now: time.Now, network: "dravoip-g0a",
+	s := &session{rt: f.runtime(), runID: "r1", dir: dir, now: time.Now, network: "dravoip-g0a",
 		containers: []string{"dravoip-g0a-relay-1", "dravoip-g0a-kamailio"}, capture: fakeStopper{f, stopped, nil}}
+	s.rec.Setup.Bridge = "podman4"
+	return s
 }
 
 // index is where call is in calls; it must be there.

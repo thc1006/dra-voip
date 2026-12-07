@@ -77,7 +77,7 @@ func pjsuaArgs(t topology.Topology, ua topology.UA, d time.Duration) []string {
 	ip := ua.IP.String()
 	return []string{
 		"--null-audio", "--clock-rate=8000", "--play-file=/in/tone.wav", "--auto-play",
-		"--rec-file=/run/pjsua/rec.wav", "--auto-rec", "--no-vad", "--dis-codec=*", "--add-codec=PCMU",
+		"--rec-file=" + RecFile, "--auto-rec", "--no-vad", "--dis-codec=*", "--add-codec=PCMU",
 		"--use-timer=0", "--bound-addr=" + ip, "--ip-addr=" + ip, "--rtp-port=" + strconv.Itoa(int(ua.RTPPort)),
 		"--duration=" + strconv.Itoa(int(d.Seconds())), "--outbound=sip:" + t.Kamailio.IP.String() + ";lr",
 		"--jb-max-size=500", "--ptime=20", "--no-tcp", "--log-file=/run/pjsua/pjsua.log", "--log-level=5",

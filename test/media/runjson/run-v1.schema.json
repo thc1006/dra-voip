@@ -277,10 +277,13 @@
         "at": {"$ref": "#/$defs/CfgReadAt"},
         "group": {"type": "string"},
         "name": {"type": "string"},
-        "value": {"type": "string"}
+        "value": {"type": "string"},
+        "source": {"$ref": "#/$defs/CfgSource"},
+        "reason": {"type": "string"}
       }
     },
     "CfgReadAt": {"enum": ["start", "end"]},
+    "CfgSource": {"enum": ["rpc", "config"]},
     "Image": {
       "type": "object", "additionalProperties": false, "required": ["name", "ref", "id", "upstream"],
       "description": "Images whose ref starts with localhost/dra-voip/ are built by this project and record their build inputs; others are pulled by repoDigest.",

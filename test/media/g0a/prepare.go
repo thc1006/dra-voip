@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -41,6 +42,36 @@ const sampleRate = 8000
 // RunIDFile holds the ID of the run that claimed a run directory.
 const RunIDFile = "run-id"
 
+// CallFile holds the call of a run directory, for an analysis of the
+// directory alone.
+const CallFile = "call.json"
+
+// callJSON is a Call in CallFile.
+type callJSON struct {
+	Caller   string `json:"caller"`
+	Callee   string `json:"callee"`
+	Duration string `json:"duration"`
+}
+
+// ReadCall returns the call of run directory dir.
+func ReadCall(dir string) (Call, error) {
+	b, err := os.ReadFile(filepath.Join(dir, CallFile))
+	if err != nil {
+		return Call{}, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var j callJSON
+	if err := dec.Decode(&j); err != nil {
+		return Call{}, fmt.Errorf("%s: %w", CallFile, err)
+	}
+	d, err := time.ParseDuration(j.Duration)
+	if err != nil || j.Caller == "" || j.Callee == "" {
+		return Call{}, fmt.Errorf("%s: no caller, callee or duration in %s", CallFile, b)
+	}
+	return Call{j.Caller, j.Callee, d}, nil
+}
+
 // Tone is the test tone of a run: its amplitude and how many equally
 // spaced phases a seed picks from.
 type Tone struct{ Amplitude, Phases int }
@@ -55,15 +86,16 @@ func OracleTone(p oracle.Params) Tone {
 }
 
 // Prepare is PrepareTone with DefaultTone.
-func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64) error {
-	return PrepareTone(dir, runID, t, c, seed, DefaultTone)
+func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64, runtime string) error {
+	return PrepareTone(dir, runID, t, c, seed, DefaultTone, runtime)
 }
 
 // PrepareTone claims a run directory for run runID and lays it out: the
 // Kamailio config, each UA's play file of tone tn at the phase seed picks
-// and the empty output directories. The directory must be missing or
-// empty; of runs that find it so at once, only one claims it.
-func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn Tone) error {
+// and the empty output directories, which anyone may write to when the
+// runtime is docker. The directory must be missing or empty; of runs that
+// find it so at once, only one claims it.
+func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn Tone, runtime string) error {
 	var specs []playfile.Spec
 	for _, ua := range []string{c.Caller, c.Callee} {
 		s, err := PlaySpec(t, ua, c, seed, tn)
@@ -86,6 +118,22 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err
 		}
+	}
+	if runtime == "docker" {
+		// Rootful docker has no keep-id: the UAs write as uid 10001. The
+		// sticky bit keeps other users from replacing what they wrote.
+		for _, ua := range []string{c.Caller, c.Callee} {
+			if err := os.Chmod(filepath.Join(dir, ua, "out"), 0o777|os.ModeSticky); err != nil {
+				return err
+			}
+		}
+	}
+	b, err := json.Marshal(callJSON{c.Caller, c.Callee, c.Duration.String()})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, CallFile), append(b, '\n'), 0o644); err != nil {
+		return err
 	}
 	var sets bytes.Buffer
 	if err := kamailiocfg.WriteSets(&sets, t); err != nil {

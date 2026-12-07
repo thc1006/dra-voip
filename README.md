@@ -53,8 +53,8 @@ will not try to keep a call alive when its relay Pod is killed.
 ## Running the media test
 
 Build the pjsua and RTPengine images with
-`hack/build-images.sh pjsua rtpengine`, then run `make smoke-g0a`, which calls
-`go test`. The test needs rootless podman and tcpdump on the host, and it does
+`hack/build-images.sh pjsua rtpengine`, then run `make smoke-g0a`, which builds
+and runs `g0run m01`. The test needs rootless podman and tcpdump on the host, and it does
 not start unless more than 4 GiB of memory is available. It builds and pulls
 nothing. For any missing image, including the pinned Kamailio image, it names
 the command to run.

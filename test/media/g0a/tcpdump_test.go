@@ -46,6 +46,91 @@ func TestTcpdumpImmediateMode(t *testing.T) {
 	}
 }
 
+func TestDockerTcpdumpArgv(t *testing.T) {
+	args := DockerTcpdump().Command("br-0123456789ab").Args
+	want := []string{"sudo", "-n", "sh", "-c", `echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -s 0 -U -w -`, "sh", "br-0123456789ab"}
+	if !slices.Equal(args, want) {
+		t.Errorf("argv\n got %q\nwant %q", args, want)
+	}
+}
+
+// fakeSudo puts a sudo on PATH that logs its arguments and runs them, and a
+// tcpdump that listens on $2 until SIGINT; with fail, sudo wants a password.
+func fakeSudo(t *testing.T, fail bool) (sudo, log string) {
+	t.Helper()
+	bin := t.TempDir()
+	sudo, log = filepath.Join(bin, "sudo"), filepath.Join(bin, "sudo.log")
+	script := `#!/bin/sh
+[ "$1" = -n ] || exit 2
+shift
+echo "$*" >> "$0.log"
+exec "$@"
+`
+	if fail {
+		script = "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n"
+	}
+	tcpdump := `#!/bin/sh
+trap 'echo "0 packets dropped by kernel" >&2; exit 0' INT
+echo "tcpdump: listening on $2, link-type EN10MB (Ethernet)" >&2
+while :; do sleep 0.01; done
+`
+	for f, b := range map[string]string{sudo: script, filepath.Join(bin, "tcpdump"): tcpdump} {
+		if err := os.WriteFile(f, []byte(b), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	return sudo, log
+}
+
+func TestDockerCaptureStop(t *testing.T) {
+	sudo, log := fakeSudo(t, false)
+	c, err := sudoTcpdump(sudo, 5*time.Second).Start(t.Context(), "br-0123456789ab", captureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := c.PID()
+	if res, err := c.Stop(); err != nil || !res.Signaled || !res.DropsKnown || res.ExitCode != 0 {
+		t.Errorf("Stop = %+v, %v", res, err)
+	}
+	b, err := os.ReadFile(log)
+	want := "sh -c " + tcpdumpScript + " sh br-0123456789ab\nkill -INT -- " + strconv.Itoa(pid) + "\n"
+	if err != nil || string(b) != want {
+		t.Errorf("sudo -n ran\n%s(%v), want\n%s", b, err, want)
+	}
+}
+
+func TestDockerCaptureNoSudo(t *testing.T) {
+	sudo, _ := fakeSudo(t, true)
+	start := time.Now()
+	c, err := sudoTcpdump(sudo, 5*time.Second).Start(t.Context(), "br-0123456789ab", captureDir(t))
+	if c != nil || err == nil || !strings.Contains(err.Error(), "sudo") || time.Since(start) > 5*time.Second {
+		t.Errorf("Start = %v after %v, want a sudo error at once", err, time.Since(start))
+	}
+}
+
+func TestCaptureAbortStuck(t *testing.T) {
+	// A wrapper that never listens and ignores SIGINT; the message must not
+	// say where tcpdump runs, which differs between podman and docker.
+	defer func(w time.Duration) { abortWait = w }(abortWait)
+	abortWait = 100 * time.Millisecond
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	td := fakeTcpdump(`trap '' INT; echo $$ > "$2"; exec sleep 30`, pidFile)
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	_, err := td.Start(ctx, "fake0", captureDir(t))
+	if err == nil || !strings.Contains(err.Error(), "may still be running") || strings.Contains(err.Error(), "rootless") {
+		t.Errorf("Start = %v, want a stuck wrapper that names no namespace", err)
+	}
+}
+
 // fakeTcpdump runs script with sh in place of tcpdump; the bridge is $1 and
 // args follow from $2, so paths never become shell text.
 func fakeTcpdump(script string, args ...string) Tcpdump {

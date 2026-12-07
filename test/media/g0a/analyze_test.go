@@ -64,10 +64,12 @@ func goodRunDir(t *testing.T, reply func(p *pcapFile)) string {
 	writeFile(t, dir, "logs/dravoip-g0a-kamailio.log", kamLog)
 	writeFile(t, dir, "capture/snmp-before.txt", snmpIdle)
 	writeFile(t, dir, "capture/snmp-after.txt", snmpIdle)
+	writeFile(t, dir, linkStatsFiles[0], linkStats("12"))
+	writeFile(t, dir, linkStatsFiles[1], linkStats("12"))
 	// Each UA recorded three seconds of the other's tone.
 	for ua, f := range map[string]float64{"ua-a": tone.Frequencies[1], "ua-b": tone.Frequencies[0]} {
 		out := filepath.Join(dir, ua, "out")
-		writeUAOut(t, out, nil)
+		writeUAOut(t, out, map[string]string{"wavpoll.txt": "100 200 -1\n5100 5200 44\n"})
 		if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, tone.Sine(f, ToneAmplitude, 0, 8000, 3*8000)); err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +94,7 @@ func plainReply(p *pcapFile) {
 func analyze(dir string) []Check { return Analyze(dir, topology.G0a(), m01) }
 
 // analyzeChecks is the number of checks Analyze makes.
-const analyzeChecks = 41
+const analyzeChecks = 44
 
 // wantOnly fails unless exactly the named checks failed.
 func wantOnly(t *testing.T, f map[string]error, names ...string) {

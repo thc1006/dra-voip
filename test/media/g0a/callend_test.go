@@ -75,7 +75,7 @@ func newPcapFileAt(t *testing.T, path string) *pcapFile {
 	}
 	t.Cleanup(func() { _ = f.Close() })
 	w := pcapgo.NewWriter(f)
-	if err := w.WriteFileHeader(0, layers.LinkTypeEthernet); err != nil {
+	if err := w.WriteFileHeader(262144, layers.LinkTypeEthernet); err != nil { // tcpdump -s 0
 		t.Fatal(err)
 	}
 	return &pcapFile{t: t, path: path, f: f, w: w, at: time.Unix(1764806400, 0)}

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+package cli
 
 import (
 	"bytes"
@@ -52,8 +52,8 @@ func TestNGSizesUsage(t *testing.T) {
 		}
 	}
 	// A mistyped command must not read as if m01 were the only one.
-	if code, _, stderr := run2("ng-size", "-dir", "run"); code != 2 || !strings.HasPrefix(stderr, "g0run: no m01 or ng-sizes\n") {
-		t.Errorf("g0run ng-size: exit %d, stderr %q; want 2 and no m01 or ng-sizes", code, stderr)
+	if code, _, stderr := run2("ng-size", "-dir", "run"); code != 2 || !strings.HasPrefix(stderr, "g0run: no m01, analyze or ng-sizes\n") {
+		t.Errorf("g0run ng-size: exit %d, stderr %q; want 2 and no m01, analyze or ng-sizes", code, stderr)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestNGSizes(t *testing.T) {
 		t.Errorf("exit %d, stdout %q, stderr %q; want 0 and %q", code, stdout, stderr, want)
 	}
 	var stderr strings.Builder
-	if code := run([]string{"ng-sizes", "-dir", dir}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
+	if code := Run([]string{"ng-sizes", "-dir", dir}, brokenWriter{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "broken pipe") {
 		t.Errorf("exit %d, stderr %q; want 1 and the write error", code, stderr.String())
 	}
 

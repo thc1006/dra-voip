@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package containers runs the G0 lab containers with podman.
+// Package containers runs the G0 lab containers with podman or docker.
 package containers
 
 import (
@@ -38,10 +38,12 @@ import (
 // changes or removes. Which of those a caller owns is for its labels to say.
 const Prefix = "dravoip-"
 
-// Runtime runs container commands. Tests replace Cmd.
+// Runtime runs container commands. Tests replace Cmd and Host.
 type Runtime struct {
 	Name string
 	Cmd  func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
+	// Host runs args[0] on the host, as the reads of a docker bridge need.
+	Host func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 }
 
 // ExitError is a container command that exited non-zero.
@@ -72,33 +74,40 @@ func waitDelay(args []string) time.Duration {
 	return WaitDelay
 }
 
-// New returns the runtime CONTAINER_RUNTIME names; only podman is supported.
+// New returns the runtime CONTAINER_RUNTIME names, podman or docker.
 func New() (*Runtime, error) {
-	switch name := os.Getenv("CONTAINER_RUNTIME"); name {
-	case "", "podman":
-	case "docker":
-		return nil, errors.New("CONTAINER_RUNTIME=docker is not supported yet")
-	default:
+	name := cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman")
+	if name != "podman" && name != "docker" {
 		return nil, fmt.Errorf("unknown CONTAINER_RUNTIME %q", name)
 	}
-	rt := &Runtime{Name: "podman"}
+	rt := &Runtime{Name: name}
 	rt.Cmd = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
-		var stdout, stderr bytes.Buffer
-		c := exec.CommandContext(ctx, rt.Name, args...)
-		// A group of its own: a terminal Ctrl-C goes to g0run, which cancels
-		// ctx, and not to a podman call of the teardown.
-		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		c.Cancel = func() error { return cancelGroup(c.Process.Pid) }
-		c.Stdout, c.Stderr = &stdout, &stderr
-		// podman writes before it exits; a child holding the pipes after that is cut off.
-		c.WaitDelay = waitDelay(args)
-		err := c.Run()
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 {
-			err = &ExitError{Code: exit.ExitCode(), Stderr: stderr.String()}
+		return command(ctx, rt.Name, args)
+	}
+	rt.Host = func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+		if len(args) == 0 {
+			return nil, nil, errors.New("no host command")
 		}
-		return stdout.Bytes(), stderr.Bytes(), err
+		return command(ctx, args[0], args[1:])
 	}
 	return rt, nil
+}
+
+func command(ctx context.Context, name string, args []string) ([]byte, []byte, error) {
+	var stdout, stderr bytes.Buffer
+	c := exec.CommandContext(ctx, name, args...)
+	// A group of its own: a terminal Ctrl-C goes to g0run, which cancels
+	// ctx, and not to a podman call of the teardown.
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return cancelGroup(c.Process.Pid) }
+	c.Stdout, c.Stderr = &stdout, &stderr
+	// podman writes before it exits; a child holding the pipes after that is cut off.
+	c.WaitDelay = waitDelay(args)
+	err := c.Run()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() >= 0 {
+		err = &ExitError{Code: exit.ExitCode(), Stderr: stderr.String()}
+	}
+	return stdout.Bytes(), stderr.Bytes(), err
 }
 
 // cancelGroup sends SIGTERM to the group a canceled call leads. Not SIGKILL:
@@ -152,7 +161,7 @@ func (r *Runtime) Run(ctx context.Context, s Spec) ([]byte, error) {
 }
 
 func (r *Runtime) runSpec(ctx context.Context, s Spec, mode string) ([]byte, error) {
-	args, err := runArgs(s, mode)
+	args, err := runArgs(s, mode, r.Name == "docker")
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +209,7 @@ func checkSpec(s Spec) error {
 	return nil
 }
 
-func runArgs(s Spec, mode string) ([]string, error) {
+func runArgs(s Spec, mode string, docker bool) ([]string, error) {
 	if err := checkSpec(s); err != nil {
 		return nil, err
 	}
@@ -217,7 +226,8 @@ func runArgs(s Spec, mode string) ([]string, error) {
 	if s.Network != "" && s.IP.IsValid() {
 		args = append(args, "--ip", s.IP.String())
 	}
-	if s.KeepID {
+	// docker has no keep-id: the image's user, 10001, runs as itself.
+	if s.KeepID && !docker {
 		args = append(args, "--userns=keep-id:uid=10001,gid=10001")
 	}
 	for _, t := range s.Tmpfs {

@@ -1,0 +1,264 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package cli is g0run, which runs the G0a media smoke call on rootless
+// podman or docker and measures the NG requests of a finished one. It is a
+// package so that tests run the smoke as g0run does.
+package cli
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
+       g0run analyze -out DIR
+       g0run ng-sizes -dir DIR
+
+m01 calls ua-b from ua-a through relay-1 for the duration, in whole seconds
+from 5s to 30m, then writes the smoke checks to DIR/smoke.txt and stdout,
+the first of them the run itself, and the run's record to DIR/run.json.
+DIR must be missing or empty. With -out-root, DIR is a new directory named
+by the run ID under the root, printed first on stdout. The run needs
+MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
+or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
+docker, the capture runs tcpdump on the host through sudo -n. Exit status:
+0 when every check is ok, 1 when the run or a check failed or run.json
+could not be written, 2 for a usage error.
+
+analyze runs the smoke checks of m01 but the run itself again on run
+directory DIR, which m01 left, and writes them to stdout. It starts nothing
+and changes nothing in DIR. Exit status: 0 when every check is ok, 1 when a
+check failed or the directory has no call.json, 2 for a usage error.
+
+ng-sizes reads the capture of the finished G0a run in DIR and writes each NG
+request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
+nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
+the output fails, 2 for a usage error.`
+
+// runM01, analyze and evidence are seams for tests.
+var runM01, analyze, evidence = g0a.RunM01, g0a.Analyze, g0a.Evidence
+
+// Run runs g0run with args and returns its exit status.
+func Run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "ng-sizes" {
+		return ngSizes(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "analyze" {
+		return analyzeDir(args[1:], stdout, stderr)
+	}
+	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
+	t := topology.G0a()
+	o, err := parse(args, t)
+	if err != nil {
+		warn(fmt.Errorf("%w\n%s", err, usage))
+		return 2
+	}
+	c, dir := o.call, o.dir
+	if err := g0a.CheckMemoryFloor(o.minAvailable); err != nil {
+		warn(err)
+		return 1
+	}
+	if _, err := exec.LookPath(cmp.Or(os.Getenv("CONTAINER_RUNTIME"), "podman")); err != nil {
+		warn(err)
+		return 1
+	}
+	rt, err := containers.New()
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	// A signal cancels the run; RunM01 still tears it down.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runID := g0a.NewRunID()
+	if o.root != "" {
+		dir = filepath.Join(o.root, runID)
+		if _, err := fmt.Fprintln(stdout, dir); err != nil {
+			warn(err)
+			return 1
+		}
+	}
+	td := g0a.DefaultTcpdump()
+	if rt.Name == "docker" {
+		td = g0a.DockerTcpdump()
+	}
+	s, runErr := runM01(ctx, rt, td, dir, runID, c)
+	if runErr != nil {
+		warn(fmt.Errorf("m01: %w", runErr))
+	}
+	// Only a directory this run claimed is analyzed; a failed run too, for
+	// clues.
+	if !g0a.Claimed(dir, runID) {
+		return 1
+	}
+	r, recErr := evidence(g0a.EvidenceInput{Dir: dir, CaseID: "M01", Topology: t, Call: c, Session: s, Runtime: rt})
+	if recErr == nil {
+		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
+	}
+	checks := g0a.MaskPaths(dir, append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...))
+	var b bytes.Buffer
+	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
+	// smoke.txt first: a closed pipe on stdout kills g0run with SIGPIPE.
+	fileErr := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644)
+	_, outErr := stdout.Write(b.Bytes())
+	if recErr == nil {
+		r.Smoke = g0a.SmokeChecks(checks)
+		recErr = g0a.WriteRunJSON(dir, r)
+	}
+	if recErr != nil {
+		recErr = fmt.Errorf("run.json: %w", recErr)
+	}
+	if err := errors.Join(fileErr, outErr, recErr); err != nil {
+		warn(err)
+		return 1
+	}
+	if slices.ContainsFunc(checks, func(c g0a.Check) bool { return c.Err != nil }) {
+		return 1
+	}
+	// Analyze does not stop on a signal; a run interrupted after RunM01
+	// returned does not pass either.
+	if ctx.Err() != nil {
+		warn(errors.New("interrupted"))
+		return 1
+	}
+	return 0
+}
+
+// analyzeDir is g0run analyze.
+func analyzeDir(args []string, stdout, stderr io.Writer) int {
+	f := flag.NewFlagSet("analyze", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	dir := f.String("out", "", "")
+	err := f.Parse(args)
+	switch {
+	case err != nil:
+	case *dir == "":
+		err = errors.New("no -out")
+	case f.NArg() > 0:
+		err = fmt.Errorf("unexpected %q", f.Args())
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run: %v\n%s\n", err, usage)
+		return 2
+	}
+	c, err := g0a.ReadCall(*dir)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
+		return 1
+	}
+	checks := g0a.MaskPaths(*dir, analyze(*dir, topology.G0a(), c))
+	if err := g0a.WriteReport(stdout, checks); err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
+		return 1
+	}
+	if slices.ContainsFunc(checks, func(c g0a.Check) bool { return c.Err != nil }) {
+		return 1
+	}
+	return 0
+}
+
+func ngSizes(args []string, stdout, stderr io.Writer) int {
+	f := flag.NewFlagSet("ng-sizes", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	dir := f.String("dir", "", "")
+	err := f.Parse(args)
+	switch {
+	case err != nil:
+	case *dir == "":
+		err = errors.New("no -dir")
+	case f.NArg() > 0:
+		err = fmt.Errorf("unexpected %q", f.Args())
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run: %v\n%s\n", err, usage)
+		return 2
+	}
+	s, err := g0a.MeasureNGSizes(*dir, topology.G0a())
+	if err == nil {
+		err = json.NewEncoder(stdout).Encode(s)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "g0run ng-sizes: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// m01Opts are the options of g0run m01.
+type m01Opts struct {
+	call         g0a.Call
+	dir, root    string
+	minAvailable string
+}
+
+func parse(args []string, t topology.Topology) (m01Opts, error) {
+	o := m01Opts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b"}}
+	if len(args) == 0 || args[0] != "m01" {
+		return o, errors.New("no m01, analyze or ng-sizes")
+	}
+	f := flag.NewFlagSet("m01", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	f.StringVar(&o.dir, "out", "", "")
+	f.StringVar(&o.root, "out-root", "", "")
+	f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
+	f.StringVar(&o.minAvailable, "min-available", os.Getenv(g0a.MinAvailableVar), "")
+	if err := f.Parse(args[1:]); err != nil {
+		return o, err
+	}
+	switch {
+	case (o.dir == "") == (o.root == ""):
+		return o, errors.New("want one of -out and -out-root")
+	case f.NArg() > 0:
+		return o, fmt.Errorf("unexpected %q", f.Args())
+	}
+	if _, err := strconv.ParseUint(cmp.Or(o.minAvailable, "4"), 10, 16); err != nil {
+		return o, fmt.Errorf("-min-available %q is not a whole number of GiB", o.minAvailable)
+	}
+	if _, err := g0a.CallerArgs(t, o.call); err != nil {
+		return o, err
+	}
+	if o.dir == "" {
+		return o, nil
+	}
+	entries, err := os.ReadDir(o.dir)
+	if err == nil && len(entries) > 0 {
+		err = fmt.Errorf("%s is not empty", o.dir)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return o, err
+	}
+	return o, nil
+}

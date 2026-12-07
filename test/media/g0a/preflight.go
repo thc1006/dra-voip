@@ -47,7 +47,7 @@ func containerName(t topology.Topology, name string) string { return t.Network +
 // fixedNames are the containers a run of c may create.
 func fixedNames(t topology.Topology, c Call) []string {
 	var out []string
-	for _, n := range []string{"kamailio", "kamailio-check", "relay-1", "relay-2", c.Caller, c.Callee} {
+	for _, n := range []string{"kamailio", "kamailio-check", "inputs-rtpengine", "inputs-pjsua", "relay-1", "relay-2", c.Caller, c.Callee} {
 		out = append(out, containerName(t, n))
 	}
 	return out
@@ -91,10 +91,10 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		var b strings.Builder
 		b.WriteString("leftovers of an earlier run; check them, then remove them with:")
 		for _, n := range cs {
-			fmt.Fprintf(&b, "\n  podman rm -f %s", n)
+			fmt.Fprintf(&b, "\n  %s rm -f %s", rt.Name, n)
 		}
 		for _, n := range ns {
-			fmt.Fprintf(&b, "\n  podman network rm %s", n)
+			fmt.Fprintf(&b, "\n  %s network rm %s", rt.Name, n)
 		}
 		for _, o := range orphans {
 			fmt.Fprintf(&b, "\n  %s  # conmon pid %d of %s, which podman no longer lists", o.cleanup(), o.pid, o.name)
@@ -114,7 +114,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	for _, img := range []struct{ ref, fix string }{
 		{RTPengineImage, "hack/build-images.sh rtpengine"},
 		{PjsuaImage, "hack/build-images.sh pjsua"},
-		{kamailiocfg.Image, "podman pull " + kamailiocfg.Image},
+		{kamailiocfg.Image, rt.Name + " pull " + kamailiocfg.Image},
 	} {
 		ok, err := rt.ImageExists(ctx, img.ref)
 		if err != nil {
@@ -147,8 +147,12 @@ var meminfo = "/proc/meminfo"
 
 // CheckMemory fails unless MemAvailable is over the floor MinAvailableVar
 // sets.
-func CheckMemory() error {
-	want, err := minAvailable(os.Getenv(MinAvailableVar))
+func CheckMemory() error { return CheckMemoryFloor(os.Getenv(MinAvailableVar)) }
+
+// CheckMemoryFloor fails unless MemAvailable is over gib GiB, a whole
+// number, or 4 if gib is empty.
+func CheckMemoryFloor(gib string) error {
+	want, err := minAvailable(gib)
 	if err != nil {
 		return err
 	}
@@ -163,7 +167,7 @@ func CheckMemory() error {
 				return fmt.Errorf("%s: %w", meminfo, err)
 			}
 			if avail := kb << 10; avail <= want {
-				return fmt.Errorf("MemAvailable is %d GiB, want over %d (%s)", avail>>30, want>>30, MinAvailableVar)
+				return fmt.Errorf("MemAvailable is %d GiB, want over %d (-min-available or %s)", avail>>30, want>>30, MinAvailableVar)
 			}
 			return nil
 		}
@@ -177,7 +181,7 @@ func minAvailable(v string) (int64, error) {
 	}
 	n, err := strconv.ParseUint(v, 10, 16)
 	if err != nil {
-		return 0, fmt.Errorf("%s=%q is not a whole number of GiB", MinAvailableVar, v)
+		return 0, fmt.Errorf("memory floor %q (-min-available or %s) is not a whole number of GiB", v, MinAvailableVar)
 	}
 	return int64(n) << 30, nil
 }

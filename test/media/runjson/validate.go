@@ -44,6 +44,7 @@ var (
 	portComponents  = []string{"rtp", "rtcp"}
 	kernelRoles     = []string{"g0a-host", "ci-runner", "lab-host", "vm"}
 	cfgReadAts      = []string{"start", "end"}
+	cfgSources      = []string{"rpc", "config"}
 	stopSignals     = []string{"SIGINT", "SIGTERM", "none"}
 	legs            = []string{"senderToRelay", "relayToReceiver"}
 	// pre-block is T5's rule loaded before the call; it is not an injection.
@@ -83,6 +84,7 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[FileKind]():      fileKinds,
 	reflect.TypeFor[KernelRole]():    kernelRoles,
 	reflect.TypeFor[CfgReadAt]():     cfgReadAts,
+	reflect.TypeFor[CfgSource]():     cfgSources,
 	reflect.TypeFor[StopSignal]():    stopSignals,
 	reflect.TypeFor[Leg]():           legs,
 	reflect.TypeFor[InjectionKind](): injectionKinds,
@@ -1044,8 +1046,8 @@ func (c *checker) kamailio(r *Run) {
 		}
 	}
 	// Both settings are read at the start and at the end.
-	want := []CfgRead{{"start", "core", "use_dns_failover", ""}, {"start", "tm", "cancel_b_method", ""},
-		{"end", "core", "use_dns_failover", ""}, {"end", "tm", "cancel_b_method", ""}}
+	want := []CfgRead{{At: "start", Group: "core", Name: "use_dns_failover"}, {At: "start", Group: "tm", Name: "cancel_b_method"},
+		{At: "end", Group: "core", Name: "use_dns_failover"}, {At: "end", Group: "tm", Name: "cancel_b_method"}}
 	for _, w := range want {
 		n := 0
 		for _, got := range k.CfgReads {
@@ -1059,6 +1061,14 @@ func (c *checker) kamailio(r *Run) {
 	}
 	if len(k.CfgReads) != len(want) {
 		c.add("kamailio.cfgReads", "has %d reads, want %d", len(k.CfgReads), len(want))
+	}
+	for i, r := range k.CfgReads {
+		switch {
+		case r.Source == "config" && r.Reason == "":
+			c.add(join(index("kamailio.cfgReads", i), "reason"), "is required for a value from the config")
+		case r.Source != "config" && r.Reason != "":
+			c.add(join(index("kamailio.cfgReads", i), "reason"), "is only for a value from the config")
+		}
 	}
 }
 
