@@ -6,6 +6,7 @@ version: "2"
 linters:
   default: none
   enable:
+    - depguard
     - errcheck
     - govet
     - ineffassign
@@ -13,6 +14,21 @@ linters:
     - staticcheck
     - unused
   settings:
+    # Stored state is checksummed over its stored bytes, never over the
+    # printed form of a Go object. Test files are not checked.
+    depguard:
+      rules:
+        object-hashing:
+          files:
+            - $all
+            - "!$test"
+          deny:
+            - pkg: github.com/davecgh/go-spew/
+              desc: checksum the stored bytes, not the printed form of an object
+            - pkg: k8s.io/kubernetes/pkg/util/hash$
+              desc: checksum the stored bytes, not the printed form of an object
+            - pkg: k8s.io/kubernetes/pkg/kubelet/checkpointmanager/checksum$
+              desc: checksum the stored bytes, not the printed form of an object
     misspell:
       locale: US
 
