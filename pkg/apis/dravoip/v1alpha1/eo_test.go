@@ -1,0 +1,212 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"cmp"
+	"fmt"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+const eoCRD = "../../../../deployments/helm/dra-voip/crds/endpointownerships.yaml"
+
+func lab() EndpointOwnership {
+	return EndpointOwnership{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "dra.voip/v1alpha1", Kind: "EndpointOwnership"},
+		ObjectMeta: metav1.ObjectMeta{Name: "lab.10.77.0.11"},
+		Spec: EndpointOwnershipSpec{
+			Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
+			Blocks: []BlockEntry{labBlock(0)},
+			Owners: []Owner{owner(1, "enroll")},
+		},
+	}
+}
+
+// labBlock(0) is block 1 of worker-a; others take ports and set ids after it.
+func labBlock(i int) BlockEntry {
+	b := BlockEntry{
+		Name: "ep-0cb72c033ccec166614dd336", AdvertisedIP: "10.77.0.11",
+		MediaFirst: 20000, MediaLast: 20255,
+		GateIngress:   ListenerSpec{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001 + int64(i)},
+		RelayBackend:  ListenerSpec{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001 + int64(i)},
+		KamailioSetID: 1 + int64(i), Authority: "dra",
+	}
+	if i > 0 {
+		b.Name = fmt.Sprintf("ep-%024x", i)
+		b.MediaFirst, b.MediaLast = 40000+4*int64(i), 40003+4*int64(i)
+	}
+	return b
+}
+
+func owner(incarnation int64, reason string) Owner {
+	return Owner{
+		MachineUUID: "6a2f41a3-c54c-fce8-32d2-0324e1c32e22", NodeName: "worker-a",
+		Incarnation: incarnation, Reason: reason, At: "2026-12-07T08:00:00Z",
+	}
+}
+
+func toMap(t *testing.T, obj any) map[string]any {
+	t.Helper()
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// set puts v at path, as in spec.blocks.0.name; a nil v deletes the field.
+func set(obj any, path string, v any) {
+	k, rest, more := strings.Cut(path, ".")
+	switch c := obj.(type) {
+	case map[string]any:
+		switch {
+		case more:
+			set(c[k], rest, v)
+		case v == nil:
+			delete(c, k)
+		default:
+			c[k] = v
+		}
+	case []any:
+		n, _ := strconv.Atoi(k)
+		if more {
+			set(c[n], rest, v)
+		} else {
+			c[n] = v
+		}
+	}
+}
+
+// list returns the unstructured form of f(0) to f(n-1).
+func list[T any](t *testing.T, n int, f func(int) T) []any {
+	l := make([]any, n)
+	for i := range n {
+		v := f(i)
+		if s, ok := any(v).(string); ok {
+			l[i] = s
+		} else {
+			l[i] = toMap(t, &v)
+		}
+	}
+	return l
+}
+
+var index = regexp.MustCompile(`\.(\d+)`)
+
+func TestEOStructure(t *testing.T) {
+	long := func(n int) string { return strings.Repeat("a", n) }
+	owners := func(n int) []any {
+		return list(t, n, func(i int) Owner { return owner(1, map[bool]string{true: "enroll", false: "reenroll"}[i == 0]) })
+	}
+	const (
+		required = field.ErrorTypeRequired
+		tooLong  = field.ErrorTypeTooLong
+		tooMany  = field.ErrorTypeTooMany
+		invalid  = field.ErrorTypeInvalid
+		enum     = field.ErrorTypeNotSupported
+		ok       = field.ErrorType("")
+	)
+	for _, c := range []struct {
+		name, path string
+		value      any
+		want       field.ErrorType // ok: no error at the field
+		at         string          // the field, if not path
+	}{
+		{"spec required", "spec", nil, required, ""},
+		{"realm 63", "spec.realm", long(63), ok, ""},
+		{"realm 64", "spec.realm", long(64), tooLong, ""},
+		{"localIP 15", "spec.localIP", "255.255.255.255", ok, ""},
+		{"localIP 16", "spec.localIP", "255.255.255.2550", tooLong, ""},
+		{"ipFamily IPv6", "spec.ipFamily", "IPv6", enum, ""},
+		{"256 blocks", "spec.blocks", list(t, 256, labBlock), ok, ""},
+		{"257 blocks", "spec.blocks", list(t, 257, labBlock), tooMany, ""},
+		{"block name twice", "spec.blocks", list(t, 2, func(int) BlockEntry { return labBlock(0) }), field.ErrorTypeDuplicate, "spec.blocks[1]"},
+		{"block name 28", "spec.blocks.0.name", "ep-0cb72c033ccec166614dd3360", tooLong, ""},
+		{"block name upper case", "spec.blocks.0.name", "ep-0CB72C033CCEC166614DD336", invalid, ""},
+		{"block without name", "spec.blocks.0.name", nil, required, ""},
+		{"advertisedIP 15", "spec.blocks.0.advertisedIP", "255.255.255.255", ok, ""},
+		{"advertisedIP 16", "spec.blocks.0.advertisedIP", "255.255.255.2550", tooLong, ""},
+		{"mediaFirst odd", "spec.blocks.0.mediaFirst", int64(20001), invalid, ""},
+		{"mediaFirst 0", "spec.blocks.0.mediaFirst", int64(0), invalid, ""},
+		{"mediaLast 65536", "spec.blocks.0.mediaLast", int64(65536), invalid, ""},
+		{"media 20000 to 20001", "spec.blocks.0.mediaLast", int64(20001), invalid, "spec.blocks[0]"},
+		{"media 20000 to 20005", "spec.blocks.0.mediaLast", int64(20005), invalid, "spec.blocks[0]"},
+		{"media 20000 to 19999", "spec.blocks.0.mediaLast", int64(19999), invalid, "spec.blocks[0]"},
+		{"media 20000 to 20003", "spec.blocks.0.mediaLast", int64(20003), ok, "spec.blocks[0]"},
+		{"gate over TCP", "spec.blocks.0.gateIngress.transport", "TCP", enum, ""},
+		{"gate bindIP 15", "spec.blocks.0.gateIngress.bindIP", "255.255.255.255", ok, ""},
+		{"gate bindIP 16", "spec.blocks.0.gateIngress.bindIP", "255.255.255.2550", tooLong, ""},
+		{"gate without port", "spec.blocks.0.gateIngress.port", nil, required, ""},
+		{"backend over UDP", "spec.blocks.0.relayBackend.transport", "UDP", enum, ""},
+		{"backend on localIP", "spec.blocks.0.relayBackend.bindIP", "10.77.0.11", enum, ""},
+		{"set id 0", "spec.blocks.0.kamailioSetID", int64(0), invalid, ""},
+		{"authority other", "spec.blocks.0.authority", "other", enum, ""},
+		{"no owners", "spec.owners", []any{}, invalid, ""},
+		{"64 owners", "spec.owners", owners(64), ok, ""},
+		{"65 owners", "spec.owners", owners(65), tooMany, ""},
+		{"machineUUID 36", "spec.owners.0.machineUUID", long(36), ok, ""},
+		{"machineUUID 37", "spec.owners.0.machineUUID", long(37), tooLong, ""},
+		{"nodeName 253", "spec.owners.0.nodeName", long(253), ok, ""},
+		{"nodeName 254", "spec.owners.0.nodeName", long(254), tooLong, ""},
+		{"incarnation 0", "spec.owners.0.incarnation", int64(0), invalid, ""},
+		{"reason other", "spec.owners.0.reason", "other", enum, ""},
+		{"at 35", "spec.owners.0.at", "2026-12-07T08:00:00.123456789+08:00", ok, ""},
+		{"at 36", "spec.owners.0.at", "2026-12-07T08:00:00.123456789+08:000", tooLong, ""},
+		{"at not a time", "spec.owners.0.at", "yesterday", field.ErrorTypeTypeInvalid, ""},
+		{"owner without at", "spec.owners.0.at", nil, required, ""},
+		{"fencingRef 512", "spec.owners.0.fencingRef", long(512), ok, ""},
+		{"fencingRef 513", "spec.owners.0.fencingRef", long(513), tooLong, ""},
+		{"4096 retired claims", "spec.owners.0.retiredClaimUIDs", list(t, 4096, func(int) string { return long(36) }), ok, ""},
+		{"4097 retired claims", "spec.owners.0.retiredClaimUIDs", list(t, 4097, func(int) string { return long(36) }), tooMany, ""},
+		{"retired claim UID 37", "spec.owners.0.retiredClaimUIDs", []any{long(37)}, tooLong, "spec.owners[0].retiredClaimUIDs[0]"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := lab()
+			obj := toMap(t, &l)
+			set(obj, c.path, c.value)
+			at := cmp.Or(c.at, index.ReplaceAllString(c.path, "[$1]"))
+			if errs := validate(t, eoCRD, obj, nil); errorAt(errs, c.want, at) != (c.want != ok) {
+				t.Errorf("want %q at %s, got %v", c.want, at, errs)
+			}
+		})
+	}
+}
+
+func TestEODefaults(t *testing.T) {
+	l := lab()
+	obj, noBlocks := toMap(t, &l), toMap(t, &l)
+	set(noBlocks, "spec.blocks", nil)
+	for _, o := range []map[string]any{obj, noBlocks} {
+		if errs := validate(t, eoCRD, o, nil); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+	}
+	spec := obj["spec"].(map[string]any)
+	got := []any{spec["retired"], spec["conflictAck"], spec["blocks"].([]any)[0].(map[string]any)["retired"],
+		noBlocks["spec"].(map[string]any)["blocks"]}
+	if want := []any{false, int64(0), false, []any{}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("spec.retired, spec.conflictAck, blocks[0].retired, omitted blocks = %#v, want %#v", got, want)
+	}
+}
