@@ -117,11 +117,28 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return counterJSON(f.counter), nil
+	case cmd == "sudo -n -- nft -s list table ip libvirt_network":
+		return libvirtTable, nil
+	case cmd == "ip rule":
+		return "0:\tfrom all lookup local\n5270:\tfrom all lookup 52\n", nil
+	case cmd == "ip -j route show table 52":
+		return `[{"dst":"100.64.0.1","dev":"tailscale0"}]`, nil
+	case strings.HasPrefix(cmd, "ip -j route get 10.78.0."):
+		return fmt.Sprintf(`[{"dst":%q,"dev":"lab-mgmt","prefsrc":"10.78.0.1","flags":[],"uid":1000,"cache":[]}]`, argv[4]), nil
 	case cmd == "env LC_ALL=C virsh -c qemu:///system version":
 		return "Compiled against library: libvirt 11.3.0\nUsing library: libvirt 11.3.0\nUsing API: QEMU 11.3.0\nRunning hypervisor: QEMU 10.0.13\n", nil
 	}
 	return "", fmt.Errorf("the fake lab has no answer to %s on %q", cmd, where)
 }
+
+// libvirtTable is table ip libvirt_network with the lab's NAT.
+const libvirtTable = `table ip libvirt_network {
+	chain guest_nat {
+		ip saddr 10.78.0.0/24 ip daddr != 10.78.0.0/24 counter masquerade
+		ip saddr 192.168.122.0/24 counter masquerade
+	}
+}
+`
 
 // counterJSON is nft -j list table bridge dravoip_lab with the probe
 // counter at n.

@@ -99,9 +99,9 @@ type HostFacts struct {
 
 // RouteCheck is the route to one lab VM's management address.
 type RouteCheck struct {
-	Addr      netip.Addr
-	OK        bool
-	RawSHA256 string
+	Addr      netip.Addr `json:"addr"`
+	OK        bool       `json:"ok"`
+	RawSHA256 string     `json:"rawSHA256"`
 }
 
 // probeFrame sends one broadcast frame of EtherType 0x88b5 from media0
@@ -138,7 +138,7 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 	_, bad := h.Bridge.LabOK([]string{lab.MgmtBridge, lab.MediaBridge})
 	take("bridge-netfilter", err, strings.Join(bad, "; "))
 	tables, terr := d.sudo(ctx, "nft", "list", "tables")
-	has := func(t string) bool { return slices.Contains(strings.Split(string(tables), "\n"), t) }
+	has := func(t string) bool { return hasLine(tables, t) }
 	labTable := terr == nil && has("table bridge dravoip_lab")
 	take("lab-table", terr, when(!labTable, "table bridge dravoip_lab is missing"))
 	if labTable {
