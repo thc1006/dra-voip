@@ -20,6 +20,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	"log"
+	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
@@ -124,13 +128,34 @@ func TestGrantFilesMismatch(t *testing.T) {
 		if b.CDISHA256 != "" || b.CDIID != "" {
 			t.Errorf("the failed commit wrote %+v", b)
 		}
-		in, _, _ := (&LocalTx{tx}).Intent(testRecord, grantTxn)
-		if _, err := (&LocalTx{tx}).GrantFilesFor(testRecord, testUID, in.EndpointSHA256, in.CDISHA256); verdict(err) != Corrupt {
-			t.Errorf("write-back of changed bytes: %v, want corrupt", err)
-		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	// A write-back gets no bytes, changes nothing and warns.
+	var warned bytes.Buffer
+	defer func(l *slog.Logger, w io.Writer, flags int) {
+		slog.SetDefault(l)
+		log.SetOutput(w)
+		log.SetFlags(flags)
+	}(slog.Default(), log.Writer(), log.Flags())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&warned, nil)))
+	before, _ := os.ReadFile(db.Path())
+	var got GrantFiles
+	err = Update(db, func(tx *LocalTx) error {
+		in, _, err := tx.Intent(testRecord, grantTxn)
+		if err != nil {
+			return err
+		}
+		got, err = tx.GrantFilesFor(testRecord, testUID, in.EndpointSHA256, in.CDISHA256)
+		return err
+	})
+	after, _ := os.ReadFile(db.Path())
+	if verdict(err) != Corrupt || got.Endpoint != nil || got.CDI != nil || !bytes.Equal(before, after) {
+		t.Errorf("write-back of changed bytes: %q, %v, database changed %t; want no bytes, corrupt, unchanged", got, err, !bytes.Equal(before, after))
+	}
+	if w := warned.String(); strings.Count(w, "level=WARN") != 1 || !strings.Contains(w, "claimUID="+testUID) {
+		t.Errorf("warnings %q, want one for %s", w, testUID)
 	}
 	// One flipped byte of a stored file fails its crc32c.
 	mustUpdate(t, db, func(tx *bolt.Tx) error {

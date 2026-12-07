@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 
 	"github.com/thc1006/dra-voip/internal/ids"
 )
@@ -64,8 +65,8 @@ func (l *LocalTx) WriteGrantIntent(r string, txn ids.TxnID, in Intent, f GrantFi
 
 // GrantFilesFor returns the stored files of uid after checking them
 // against the SHA-256 recorded for them: the intent's before the grant
-// commits, the block's after. Bytes that differ are corrupt and are
-// never written back.
+// commits, the block's after. Bytes that differ are corrupt: it returns
+// none of them and logs a warning.
 func (l *LocalTx) GrantFilesFor(r, uid, endpointSHA256, cdiSHA256 string) (GrantFiles, error) {
 	key, err := UIDKey(uid)
 	if err != nil {
@@ -88,7 +89,9 @@ func (l *LocalTx) GrantFilesFor(r, uid, endpointSHA256, cdiSHA256 string) (Grant
 			return GrantFiles{}, err
 		}
 		if got := sha256Hex(payload); got != c.want {
-			return GrantFiles{}, &ValueError{Corrupt, append(path, k), fmt.Sprintf("SHA-256 %s, recorded %s", got, c.want)}
+			err := &ValueError{Corrupt, append(path, k), fmt.Sprintf("SHA-256 %s, recorded %s", got, c.want)}
+			slog.Warn("stored grant file differs from its recorded SHA-256, not writing it", "claimUID", uid, "err", err)
+			return GrantFiles{}, err
 		}
 		*c.dst = append([]byte(nil), payload...)
 	}
