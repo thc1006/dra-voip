@@ -129,7 +129,11 @@ func Evaluate(l Local, e External) Decision {
 		return Decision{Row: 7}
 	case l.HasRecord && l.Incarnation == o.Incarnation && e.WriterIncarnation < o.Incarnation:
 		return Decision{Row: 8}
-	case older && e.WriterIncarnation >= o.Incarnation, !l.HasRecord && (l.ArchiveMarker || l.Scan == ScanFound):
+	case older && e.WriterIncarnation == o.Incarnation,
+		!l.HasRecord && (l.ArchiveMarker || l.Scan == ScanFound),
+		// Only a transfer adds a newer owner, so one owner newer than the
+		// record means the local state went back.
+		l.HasRecord && l.Incarnation < o.Incarnation && len(e.Owners) == 1:
 		return Decision{Row: 9}
 	case !l.HasRecord && !l.ArchiveMarker && l.Scan == ScanUnknown:
 		return Decision{Row: NoConclusion}
