@@ -102,7 +102,7 @@ func TestTcpdumpVersions(t *testing.T) {
 	const out = "tcpdump version 4.99.5\nlibpcap version 1.10.5 (with TPACKET_V3)\nOpenSSL 3.5.1 1 Jul 2025\n"
 	rt, host := dockerHost(func([]string) (string, error) { return out, nil })
 	tcpdump, libpcap, err := tcpdumpVersions(t.Context(), rt)
-	if tcpdump != "4.99.5" || libpcap != "1.10.5" || err != nil || strings.Join(*host, "\n") != "tcpdump --version" {
+	if tcpdump != "4.99.5" || libpcap != "1.10.5" || err != nil || strings.Join(*host, "\n") != "sudo -n tcpdump --version" {
 		t.Errorf("tcpdumpVersions = %q, %q, %v; host calls %q", tcpdump, libpcap, err, *host)
 	}
 	f := newFake(t).on("unshare --rootless-netns tcpdump --version", fixed("tcpdump version 4.99.5\n", nil))

@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,10 @@ import (
 // interrupt.
 const captureWait = 10 * time.Second
 
+// abortWait bounds how long abort waits for a capture that did not start;
+// a variable for tests.
+var abortWait = captureWait
+
 // Tcpdump starts and interrupts the capture. Tests replace both.
 type Tcpdump struct {
 	// Command must print "pid <tcpdump's pid>" as the first stderr line.
@@ -49,32 +54,52 @@ type Tcpdump struct {
 	Interrupt func(pid int) error
 }
 
+// tcpdumpScript prints its pid and becomes tcpdump on bridge $1.
+// No -p: the bridge hands us forwarded unicast only in promiscuous mode.
+// --immediate-mode: otherwise packets still in the kernel's buffer block at
+// SIGINT are neither written nor counted as dropped.
+const tcpdumpScript = `echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -s 0 -U -w -`
+
 // DefaultTcpdump captures a rootless podman bridge from inside the rootless
 // network namespace. tcpdump runs there as a subuid, so only a kill from
 // inside the user namespace reaches it.
 func DefaultTcpdump() Tcpdump {
 	return Tcpdump{
 		Command: func(bridge string) *exec.Cmd {
-			// No -p: the bridge hands us forwarded unicast only in promiscuous mode.
-			// --immediate-mode: otherwise packets still in the kernel's buffer
-			// block at SIGINT are neither written nor counted as dropped.
-			return exec.Command("podman", "unshare", "--rootless-netns", "sh", "-c",
-				`echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -s 0 -U -w -`, "sh", bridge)
+			return exec.Command("podman", "unshare", "--rootless-netns", "sh", "-c", tcpdumpScript, "sh", bridge)
 		},
 		Interrupt: podmanKill("podman", captureWait),
+	}
+}
+
+// DockerTcpdump captures a docker bridge, which is on the host, as root.
+// sudo -n fails at once where it would ask for a password.
+func DockerTcpdump() Tcpdump { return sudoTcpdump("sudo", captureWait) }
+
+func sudoTcpdump(sudo string, timeout time.Duration) Tcpdump {
+	return Tcpdump{
+		Command: func(bridge string) *exec.Cmd {
+			return exec.Command(sudo, "-n", "sh", "-c", tcpdumpScript, "sh", bridge)
+		},
+		Interrupt: killVia(timeout, sudo, "-n"),
 	}
 }
 
 // podmanKill sends SIGINT from inside the rootless user namespace, giving up
 // after timeout.
 func podmanKill(podman string, timeout time.Duration) func(int) error {
+	return killVia(timeout, podman, "unshare")
+}
+
+// killVia sends SIGINT with kill run by the command prefix names.
+func killVia(timeout time.Duration, prefix ...string) func(int) error {
 	return func(pid int) error {
 		if err := signalable(pid); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		c := exec.CommandContext(ctx, podman, "unshare", "kill", "-INT", "--", strconv.Itoa(pid))
+		c := exec.CommandContext(ctx, prefix[0], slices.Concat(prefix[1:], []string{"kill", "-INT", "--", strconv.Itoa(pid)})...)
 		// A group of its own, as for containers.New's podman: a second
 		// terminal Ctrl-C must not kill the stop of the capture.
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -209,9 +234,9 @@ func (c *Capture) abort() error {
 	select {
 	case <-c.done:
 		return nil
-	case <-time.After(captureWait):
-		return fmt.Errorf("capture wrapper (pid %d) still running %v after SIGINT to its group (%v); a tcpdump may be left in the rootless netns",
-			-group, captureWait, err)
+	case <-time.After(abortWait):
+		return fmt.Errorf("capture wrapper (pid %d) still running %v after SIGINT to its group (%v); a tcpdump may still be running",
+			-group, abortWait, err)
 	}
 }
 

@@ -109,7 +109,12 @@ var (
 // tcpdumpVersions returns the versions of the tcpdump and libpcap that
 // capture the runtime's bridges.
 func tcpdumpVersions(ctx context.Context, rt *containers.Runtime) (tcpdump, libpcap string, err error) {
-	out, err := rt.InNetns(ctx, "tcpdump", "--version")
+	args := []string{"tcpdump", "--version"}
+	if rt.Name == "docker" {
+		// As DockerTcpdump runs it: sudo's secure_path may find another tcpdump.
+		args = append([]string{"sudo", "-n"}, args...)
+	}
+	out, err := rt.InNetns(ctx, args...)
 	if err != nil {
 		return "", "", err
 	}
