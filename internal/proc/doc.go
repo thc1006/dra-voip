@@ -17,3 +17,26 @@ limitations under the License.
 // Package proc identifies a process by pidfd and checks the namespaces and
 // cgroup it runs in.
 package proc
+
+// NetNSRef names a network namespace by the device and inode of its file.
+type NetNSRef struct {
+	Dev, Ino uint64
+}
+
+// NetNSMode is how the network namespace of a process is read.
+type NetNSMode int
+
+const (
+	NetNSIoctl NetNSMode = iota + 1 // PIDFD_GET_NET_NAMESPACE, Linux 6.11 and later
+	NetNSProc                       // /proc/<pid>/ns/net, then a check that the pidfd is alive
+)
+
+func (m NetNSMode) String() string {
+	switch m {
+	case NetNSIoctl:
+		return "ioctl"
+	case NetNSProc:
+		return "proc"
+	}
+	return "unknown"
+}
