@@ -20,10 +20,52 @@ spec:
       openAPIV3Schema:
         type: object
         required: [spec]
+        x-kubernetes-validations:
+        - rule: self.metadata.name == self.spec.realm + '.' + self.spec.localIP
+          message: metadata.name must be <realm>.<localIP>
+        - rule: '!has(oldSelf.status) || has(self.status)'
+          message: status cannot be removed
+        - rule: '!has(self.status) || !has(self.status.retiredBlocks) || self.status.retiredBlocks.all(r, self.spec.blocks.exists(b, b.name == r.name && b.retired))'
+          message: status.retiredBlocks may name only retired blocks of spec.blocks
+        - rule: self.spec.blocks.all(b, b.gateIngress.bindIP == self.spec.localIP)
+          message: gateIngress.bindIP must equal spec.localIP
+        - rule: 'self.spec.conflictAck <= (has(self.status) && has(self.status.conflicts) ? self.status.conflicts.size() : 0)'
+          message: spec.conflictAck cannot exceed the number of conflicts in status
+        - rule: '!has(self.status) || !has(self.status.writerIncarnation) || self.spec.owners.exists(o, o.incarnation == self.status.writerIncarnation)'
+          message: status.writerIncarnation must be the incarnation of an owner
         properties:
           spec:
             type: object
             required: [realm, localIP, ipFamily, blocks, owners]
+            x-kubernetes-validations:
+            - rule: isIP(self.localIP) && ip(self.localIP).family() == 4 && ip.isCanonical(self.localIP)
+              message: localIP must be a canonical IPv4 address
+            - rule: self.realm == oldSelf.realm && self.localIP == oldSelf.localIP && self.ipFamily == oldSelf.ipFamily
+              message: realm, localIP and ipFamily cannot change
+            - rule: >-
+                self.blocks.size() >= oldSelf.blocks.size() && oldSelf.blocks.all(i, o,
+                self.blocks[i].name == o.name && self.blocks[i].advertisedIP == o.advertisedIP &&
+                self.blocks[i].mediaFirst == o.mediaFirst && self.blocks[i].mediaLast == o.mediaLast &&
+                self.blocks[i].gateIngress == o.gateIngress && self.blocks[i].relayBackend == o.relayBackend &&
+                self.blocks[i].kamailioSetID == o.kamailioSetID && self.blocks[i].authority == o.authority &&
+                (!o.retired || self.blocks[i].retired))
+              message: blocks can only be appended, and a block can only become retired
+            - rule: self.owners.size() >= oldSelf.owners.size() && oldSelf.owners.all(i, o, self.owners[i] == o)
+              message: owners can only be appended
+            - rule: '!oldSelf.retired || self.retired'
+              message: retired cannot be undone
+            - rule: self.conflictAck >= oldSelf.conflictAck
+              message: conflictAck cannot decrease
+            - rule: >-
+                self.owners.all(i, o, (i == 0 ? o.reason != 'transfer' : o.reason != 'enroll') &&
+                (i == 0 || o.incarnation >= self.owners[i-1].incarnation) &&
+                (o.reason != 'transfer' || (i > 0 && o.incarnation == self.owners[i-1].incarnation + 1 && has(o.fencingRef))) &&
+                (o.reason != 'reenroll' || i == 0 || o.incarnation > self.owners[i-1].incarnation ||
+                (o.machineUUID == self.owners[i-1].machineUUID && o.nodeName == self.owners[i-1].nodeName)))
+              message: >-
+                owners must start with enroll or reenroll and never go down in incarnation;
+                a transfer adds 1 to the incarnation and has a fencingRef; a reenroll at the
+                same incarnation keeps the machine and node
             properties:
               realm: {type: string, maxLength: 63}
               localIP: {type: string, maxLength: 15}
