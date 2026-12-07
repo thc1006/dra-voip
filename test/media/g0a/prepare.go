@@ -86,15 +86,16 @@ func OracleTone(p oracle.Params) Tone {
 }
 
 // Prepare is PrepareTone with DefaultTone.
-func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64) error {
-	return PrepareTone(dir, runID, t, c, seed, DefaultTone)
+func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64, runtime string) error {
+	return PrepareTone(dir, runID, t, c, seed, DefaultTone, runtime)
 }
 
 // PrepareTone claims a run directory for run runID and lays it out: the
 // Kamailio config, each UA's play file of tone tn at the phase seed picks
-// and the empty output directories. The directory must be missing or
-// empty; of runs that find it so at once, only one claims it.
-func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn Tone) error {
+// and the empty output directories, which anyone may write to when the
+// runtime is docker. The directory must be missing or empty; of runs that
+// find it so at once, only one claims it.
+func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn Tone, runtime string) error {
 	var specs []playfile.Spec
 	for _, ua := range []string{c.Caller, c.Callee} {
 		s, err := PlaySpec(t, ua, c, seed, tn)
@@ -116,6 +117,15 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	for _, d := range []string{"kamailio", "capture", "logs", c.Caller + "/in", c.Caller + "/out", c.Callee + "/in", c.Callee + "/out"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err
+		}
+	}
+	if runtime == "docker" {
+		// Rootful docker has no keep-id: the UAs write as uid 10001. The
+		// sticky bit keeps other users from replacing what they wrote.
+		for _, ua := range []string{c.Caller, c.Callee} {
+			if err := os.Chmod(filepath.Join(dir, ua, "out"), 0o777|os.ModeSticky); err != nil {
+				return err
+			}
 		}
 	}
 	b, err := json.Marshal(callJSON{c.Caller, c.Callee, c.Duration.String()})

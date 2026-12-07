@@ -51,7 +51,7 @@ func midMagnitude(s []int16, freq float64) float64 {
 func TestPrepareLayout(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
 	g := topology.G0a()
-	if err := Prepare(dir, "r1", g, m01, 0); err != nil {
+	if err := Prepare(dir, "r1", g, m01, 0, "podman"); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, RunIDFile)); err != nil || string(b) != "r1\n" {
@@ -105,7 +105,7 @@ func wantTone(t *testing.T, dir, ua string, own, other float64) []int16 {
 func TestCallFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
 	c := Call{"ua-b", "ua-a", 7 * time.Second}
-	if err := Prepare(dir, "r1", topology.G0a(), c, 0); err != nil {
+	if err := Prepare(dir, "r1", topology.G0a(), c, 0, "podman"); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := ReadCall(dir); err != nil || got != c {
@@ -126,7 +126,7 @@ func TestCallFile(t *testing.T) {
 
 func TestPrepareToneByUA(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
-	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 0); err != nil {
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 0, "podman"); err != nil {
 		t.Fatal(err)
 	}
 	wantTone(t, dir, "ua-c", 1523, 1987)
@@ -139,7 +139,7 @@ func TestPrepareRefusesNonEmpty(t *testing.T) {
 	if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Prepare(dir, "r1", topology.G0a(), m01, 0); err == nil {
+	if err := Prepare(dir, "r1", topology.G0a(), m01, 0, "podman"); err == nil {
 		t.Error("Prepare accepted a non-empty directory")
 	}
 	if b, err := os.ReadFile(keep); err != nil || string(b) != "x" {
@@ -152,7 +152,7 @@ func TestPrepareRefusesNonEmpty(t *testing.T) {
 
 func TestPrepareRefusesCall(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
-	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-a", "ua-a", 20 * time.Second}, 0); err == nil {
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-a", "ua-a", 20 * time.Second}, 0, "podman"); err == nil {
 		t.Error("Prepare accepted a call from ua-a to itself")
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
@@ -167,7 +167,7 @@ func TestPrepareClaim(t *testing.T) {
 		errs := make([]error, 2)
 		var wg sync.WaitGroup
 		for i, id := range []string{"r1", "r2"} {
-			wg.Go(func() { errs[i] = Prepare(dir, id, topology.G0a(), m01, 0) })
+			wg.Go(func() { errs[i] = Prepare(dir, id, topology.G0a(), m01, 0, "podman") })
 		}
 		wg.Wait()
 		if (errs[0] == nil) == (errs[1] == nil) {
@@ -218,9 +218,29 @@ func TestPlaySpecPhase(t *testing.T) {
 	}
 }
 
+func TestPrepareDocker(t *testing.T) {
+	// Only the out directories differ: on rootful docker, uid 10001 in the
+	// UA containers writes to them as itself, and the sticky bit keeps
+	// other users from replacing what it wrote.
+	for runtime, out := range map[string]fs.FileMode{"podman": 0o755, "docker": 0o777 | fs.ModeSticky} {
+		dir := filepath.Join(t.TempDir(), "run")
+		if err := Prepare(dir, "r1", topology.G0a(), m01, 0, runtime); err != nil {
+			t.Fatal(err)
+		}
+		for d, want := range map[string]fs.FileMode{"ua-a": 0o755, "ua-a/in": 0o755, "ua-a/out": out, "ua-b/out": out, "capture": 0o755} {
+			fi, err := os.Stat(filepath.Join(dir, d))
+			if err != nil {
+				t.Errorf("%s: %v", runtime, err)
+			} else if m := fi.Mode() & (fs.ModePerm | fs.ModeSticky); m != want {
+				t.Errorf("%s: %s is %v, want %v", runtime, d, m, want)
+			}
+		}
+	}
+}
+
 func TestPrepareWritesMarkers(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
-	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 8); err != nil {
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 8, "podman"); err != nil {
 		t.Fatal(err)
 	}
 	for ua, f := range map[string]float64{"ua-c": 1523, "ua-d": 1987} {
@@ -246,7 +266,7 @@ func TestPrepareWritesMarkers(t *testing.T) {
 func prepared(t *testing.T, tn Tone) map[string][]byte {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "run")
-	if err := PrepareTone(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 13, tn); err != nil {
+	if err := PrepareTone(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 13, tn, "podman"); err != nil {
 		t.Fatal(err)
 	}
 	out := map[string][]byte{}
@@ -267,7 +287,7 @@ func TestPrepareReadsOracleTone(t *testing.T) {
 	}
 	// The fixture's 8192 and 32 write what Prepare writes.
 	dir := filepath.Join(t.TempDir(), "run")
-	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 13); err != nil {
+	if err := Prepare(dir, "r1", topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, 13, "podman"); err != nil {
 		t.Fatal(err)
 	}
 	for ua, got := range prepared(t, OracleTone(p)) {

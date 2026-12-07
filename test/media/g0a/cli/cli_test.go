@@ -488,7 +488,7 @@ func TestAnalyzeOffline(t *testing.T) {
 	// A run that got as far as Prepare, then failed: the real Analyze runs.
 	fakeRunErr(t, g0a.Session{}, errors.New("start dravoip-g0a-relay-1: exit status 125"), nil, nil)
 	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c g0a.Call) (g0a.Session, error) {
-		if err := g0a.Prepare(dir, runID, topology.G0a(), c, 0); err != nil {
+		if err := g0a.Prepare(dir, runID, topology.G0a(), c, 0, "podman"); err != nil {
 			return g0a.Session{}, err
 		}
 		return g0a.Session{}, errors.New("start dravoip-g0a-relay-1: exit status 125")

@@ -92,7 +92,7 @@ func runWith(ctx context.Context, d deps, dir, runID string, c Call, calls func(
 	if err := CheckClean(ctx, d.rt, t, c); err != nil {
 		return s, err
 	}
-	if err := Prepare(dir, runID, t, c, 0); err != nil {
+	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {
 		return s, err
 	}
 	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep, mask: hostPaths(dir)}, t: t,
