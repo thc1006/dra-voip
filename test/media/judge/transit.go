@@ -1,0 +1,98 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package judge
+
+import (
+	"net/netip"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/rtp"
+)
+
+// DirKey is the oracle's key of a direction's transit bound.
+func DirKey(sender, relay, receiver string) string {
+	return sender + "/" + relay + "/" + receiver
+}
+
+// Transit is how long a direction's packets took from the sender's
+// capture point to the receiver's.
+type Transit struct {
+	Key string
+	// Times are the receiver's capture time minus the sender's, per packet
+	// seen at both, in the sender's order.
+	Times []time.Duration
+	Max   time.Duration
+	// SentOnly and ReceivedOnly count packets seen at one end only.
+	SentOnly, ReceivedOnly int
+}
+
+// packetID tells a packet apart; the timestamp separates sequence
+// numbers that wrapped.
+type packetID struct {
+	ssrc uint32
+	seq  uint16
+	ts   uint32
+}
+
+// DirTransit pairs the packets sent to up, the relay's address for the
+// sender, with those sent to down, the receiver's address, by SSRC and
+// sequence number. Copies count from the first.
+func DirTransit(key string, legs []rtp.Leg, up, down netip.AddrPort) Transit {
+	sent := firstSeen(legs, up)
+	received := firstSeen(legs, down)
+	tr := Transit{Key: key, ReceivedOnly: len(received.at)}
+	for _, id := range sent.order {
+		at, ok := received.at[id]
+		if !ok {
+			tr.SentOnly++
+			continue
+		}
+		d := at.Sub(sent.at[id])
+		tr.Times = append(tr.Times, d)
+		tr.ReceivedOnly--
+		if len(tr.Times) == 1 || d > tr.Max {
+			tr.Max = d
+		}
+	}
+	return tr
+}
+
+type seen struct {
+	at    map[packetID]time.Time
+	order []packetID
+}
+
+// firstSeen returns when each packet to dst was first captured.
+func firstSeen(legs []rtp.Leg, dst netip.AddrPort) seen {
+	s := seen{at: map[packetID]time.Time{}}
+	for _, l := range legs {
+		if l.Key.Dst != dst {
+			continue
+		}
+		for _, p := range l.Packets {
+			id := packetID{l.Key.SSRC, p.Seq, p.Timestamp}
+			first, ok := s.at[id]
+			if !ok {
+				s.order = append(s.order, id)
+				s.at[id] = p.At
+			} else if p.At.Before(first) {
+				s.at[id] = p.At
+			}
+		}
+	}
+	return s
+}
