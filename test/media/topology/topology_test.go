@@ -191,3 +191,24 @@ func TestWriteSetsG0b(t *testing.T) {
 		t.Errorf("first setting %q in\n%s", first, b.String())
 	}
 }
+
+func TestRelayInMedia(t *testing.T) {
+	r, err := topology.G0a().Relay(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		addr string
+		want bool
+	}{
+		{"10.77.10.11:20000", true},
+		{"10.77.10.11:20255", true},
+		{"10.77.10.11:19999", false},
+		{"10.77.10.11:20256", false},
+		{"10.77.10.12:20000", false},
+	} {
+		if got := r.InMedia(netip.MustParseAddrPort(tc.addr)); got != tc.want {
+			t.Errorf("InMedia(%s) = %v, want %v", tc.addr, got, tc.want)
+		}
+	}
+}

@@ -36,6 +36,11 @@ type Relay struct {
 	MediaMin, MediaMax uint16
 }
 
+// InMedia reports whether a is one of r's media ports.
+func (r Relay) InMedia(a netip.AddrPort) bool {
+	return a.Addr() == r.IP && a.Port() >= r.MediaMin && a.Port() <= r.MediaMax
+}
+
 // UA is a pjsua instance.
 type UA struct {
 	Host
