@@ -79,6 +79,13 @@ scan "home elsewhere" 1 g0run.log 'cwd /home/other/dra-voip'
 scan "short hostname" 1 g0run.log 'running on evhost'
 scan "full hostname" 1 g0run.log 'From: <sip:a@evhost.lab.example>'
 scan "mask pattern" 1 g0run.log 'route via tailnet-gw' MASK_PATTERNS=$'other\ntailnet-gw'
+scan "short hostname upper case" 1 g0run.log 'running on EVHOST'
+scan "full hostname mixed case" 1 g0run.log 'From: <sip:a@EvHost.Lab.Example>'
+scan "hostname upper case in binary" 1 ua-a/rec.wav 'RIFF\0\0\0\0WAVE\0EVHOST\0'
+scan "mask pattern upper case" 1 g0run.log 'route via TAILNET-GW' MASK_PATTERNS=tailnet-gw
+scan "home upper case" 1 g0run.log 'cwd /HOME/other'
+scan "localhost" 0 images.txt 'localhost/dravoip/pjsua:g0' FAKE_SHORT=localhost FAKE_FULL=localhost
+scan "localhost.localdomain" 0 hosts 'localhost.localdomain' FAKE_FULL=localhost.localdomain
 scan cgnat 1 kamailio.log 'peer=100.100.1.1'
 scan "cgnat alone" 1 peers.txt '100.100.1.1'
 scan public 1 capture.log 'src 8.8.8.8:5060'

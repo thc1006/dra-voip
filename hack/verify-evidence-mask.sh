@@ -17,18 +17,19 @@
 # Usage: hack/verify-evidence-mask.sh DIR
 #
 # Fails if a file under DIR holds a host detail that evidence must not
-# publish: this host's short or full name, $HOME, /home/, a pattern from
-# MASK_PATTERNS (one per line), $USER as /home/USER, USER@, USER=USER or,
-# unless it is root or runner, a word in any case with no letter, digit or _
-# next to it, other than in github.com/USER and USER/dra-voip, an IPv4 address
-# in 100.64.0.0/10 or outside 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8,
-# 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, the documentation ranges
-# 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24, and 224.0.0.0/3, which
-# holds multicast groups, the broadcast address and masks such as
-# 255.255.255.0, or an IPv6 address in 2000::/3 outside the documentation
-# ranges 2001:db8::/32 and 3fff::/20. Empty values are skipped. Text files are
-# read by line and binary ones, such as pcap and WAV files, as raw bytes;
-# sbom.txt files, lists of packages and versions, get only the string checks.
+# publish: this host's short or full name, other than localhost and
+# localhost.*, $HOME, /home/, a pattern from MASK_PATTERNS (one per line),
+# $USER as /home/USER, USER@, USER=USER or, unless it is root or runner, a
+# word with no letter, digit or _ next to it, other than in github.com/USER
+# and USER/dra-voip, an IPv4 address in 100.64.0.0/10 or outside 0.0.0.0/8,
+# 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, the
+# documentation ranges 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24, and
+# 224.0.0.0/3, which holds multicast groups, the broadcast address and masks
+# such as 255.255.255.0, or an IPv6 address in 2000::/3 outside the
+# documentation ranges 2001:db8::/32 and 3fff::/20. Strings count in any case,
+# and empty values are skipped. Text files are read by line and binary ones,
+# such as pcap and WAV files, as raw bytes; sbom.txt files, lists of packages
+# and versions, get only the string checks.
 #
 # An IPv4 address counts unless what is next to it makes it part of a word, a
 # longer number or a version: a letter, digit, _, . or - before it, or a
@@ -73,8 +74,10 @@ patterns=()
 add() {
   if [[ -n $1 && $1 != / ]]; then patterns+=(-e "$1"); fi
 }
-add "$(hostname -s 2>/dev/null)"
-add "$(hostname -f 2>/dev/null)"
+for h in "$(hostname -s 2>/dev/null)" "$(hostname -f 2>/dev/null)"; do
+  # What a host with no name of its own calls itself.
+  if [[ $h != localhost && $h != localhost.* ]]; then add "$h"; fi
+done
 add "${HOME:-}"
 add /home/
 while IFS= read -r p; do add "$p"; done <<<"${MASK_PATTERNS:-}"
@@ -201,7 +204,7 @@ while IFS= read -r -d '' f; do
     continue
   fi
   if [[ $(file -b --mime-encoding "$f") == binary ]]; then
-    n=$(grep -c -a -F "${patterns[@]}" "$f") || true
+    n=$(LC_ALL=C grep -c -a -i -F "${patterns[@]}" "$f") || true
     if [[ -n $user ]]; then
       u=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$f" | MASK_USER=$user awk "$userword" | wc -l)
       n=$((n + u))
@@ -216,7 +219,7 @@ while IFS= read -r -d '' f; do
   while IFS= read -r line; do
     echo "$f:$line: masked string" >&2
     hits=1
-  done < <(LC_ALL=C grep -a -n -F "${patterns[@]}" "$f" | cut -d: -f1)
+  done < <(LC_ALL=C grep -a -n -i -F "${patterns[@]}" "$f" | cut -d: -f1)
   if [[ -n $user ]]; then
     while IFS= read -r line; do
       echo "$f:$line: user name" >&2
