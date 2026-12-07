@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const testRelease = "6.12.48+deb13-amd64"
@@ -155,7 +156,7 @@ func testDeps(t *testing.T, f *labFake) Deps {
 	var mu sync.Mutex
 	mono := time.Duration(0)
 	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	return Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), StateDir: t.TempDir(), Build: testBuild(),
+	return Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b(), StateDir: t.TempDir(), Build: testBuild(),
 		Now:  func() time.Time { mu.Lock(); defer mu.Unlock(); return t0.Add(mono) },
 		Mono: func() time.Duration { mu.Lock(); defer mu.Unlock(); return mono },
 		Sleep: func(ctx context.Context, d time.Duration) error {
