@@ -17,6 +17,9 @@ limitations under the License.
 package g0a
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -235,5 +238,67 @@ func TestCaptureRecord(t *testing.T) {
 	writeFile(t, dir, promiscFile, "2025-12-04T00:00:00Z error: exit status 1\n")
 	if r := evidence(t, dir, s); len(r.Captures) > 0 {
 		t.Errorf("captures %+v with no promisc reading", r.Captures)
+	}
+}
+
+// withImages is s with the images and build inputs of the fakes, written
+// into run directory dir.
+func withImages(t *testing.T, dir string, s Session) Session {
+	t.Helper()
+	for _, d := range []string{"images/pjsua", "images/rtpengine"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, v := range pjsuaInputs {
+		writeFile(t, dir, "images/pjsua/"+name, v)
+	}
+	writeFile(t, dir, "images/rtpengine/sbom.txt", "libc6\n")
+	for _, im := range runImages {
+		img := Image{Name: im.name, Ref: im.ref, ID: "sha256:" + fakeID(im.ref)}
+		if im.ours {
+			if err := json.Unmarshal([]byte(imageLabels(im.ref)), &img.Labels); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.Setup.Images = append(s.Setup.Images, img)
+	}
+	return s
+}
+
+func TestImageInputs(t *testing.T) {
+	dir := evidenceRunDir(t)
+	r := evidence(t, dir, withImages(t, dir, testSession()))
+	base := runjson.PinnedRef("docker.io/library/debian:trixie-slim@sha256:" + strings.Repeat("8a", 32))
+	apt := &runjson.AptSnapshot{Debian: "20261130T210532Z", DebianSecurity: "20261130T220659Z"}
+	want := []runjson.Image{
+		{Name: "rtpengine", Ref: RTPengineImage, ID: runjson.ImageID("sha256:" + fakeID(RTPengineImage)), Base: base, AptSnapshot: apt,
+			Upstream: runjson.Upstream{Version: "mr26.0.1.30", Commit: runjson.UpstreamCommit(strings.Repeat("b7", 20))}, SBOM: "rtpengine-sbom"},
+		{Name: "kamailio", Ref: kamailiocfg.Image, ID: runjson.ImageID("sha256:" + fakeID(kamailiocfg.Image)),
+			RepoDigest: "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+			Upstream:   runjson.Upstream{Version: "6.1.6"}},
+		{Name: "pjsua", Ref: PjsuaImage, ID: runjson.ImageID("sha256:" + fakeID(PjsuaImage)), Base: base, AptSnapshot: apt,
+			Upstream: runjson.Upstream{Version: "2.18-9-g1ddb4e0f", Commit: runjson.UpstreamCommit(strings.Repeat("1d", 20)),
+				Patch: &runjson.Patch{Description: "wav_writer.c: pj_file_flush after each batch", Content: flushPatch,
+					SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(flushPatch))))}},
+			SBOM: "pjsua-sbom"},
+	}
+	if !reflect.DeepEqual(r.Build.Images, want) {
+		t.Errorf("images\n%+v\nwant\n%+v", r.Build.Images, want)
+	}
+	if want := (&runjson.PjsuaBuild{ConferenceBackend: "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND", ConfigSiteSHA256: runjson.SHA256(strings.Repeat("ab", 32))}); !reflect.DeepEqual(r.Build.Pjsua, want) {
+		t.Errorf("pjsua build %+v, want %+v", r.Build.Pjsua, want)
+	}
+	for _, id := range []runjson.ID{"pjsua-sbom", "rtpengine-sbom"} {
+		if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == id && f.Kind == "sbom" }) {
+			t.Errorf("no sbom file %s in %+v", id, r.Files)
+		}
+	}
+
+	writeFile(t, dir, "images/pjsua/configure-args.txt", "--disable-video\n--disable-ssl\n")
+	writeFile(t, dir, "images/pjsua/conf-backend.txt", "PJMEDIA_CONF_SWITCH_BOARD_BACKEND\n")
+	r = evidence(t, dir, withImages(t, t.TempDir(), testSession()))
+	if p := r.Build.Pjsua; p == nil || !slices.Equal(p.ConfigureArgs, []string{"--disable-video", "--disable-ssl"}) || p.ConferenceBackend != "PJMEDIA_CONF_SWITCH_BOARD_BACKEND" {
+		t.Errorf("pjsua build %+v", p)
 	}
 }

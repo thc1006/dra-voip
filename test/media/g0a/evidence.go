@@ -86,7 +86,66 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if c := captureRecord(in); c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
-	return r, nil
+	r.Build.Images = buildImages(in.Dir, in.Session.Setup.Images, ref)
+	r.Build.Pjsua, err = pjsuaBuild(filepath.Join(in.Dir, "images/pjsua"))
+	return r, err
+}
+
+// buildImages records each image of the run with its build inputs: from
+// its labels and run directory dir for one we build, from its pinned
+// reference for one we pull.
+func buildImages(dir string, images []Image, ref func(string) runjson.ID) []runjson.Image {
+	var out []runjson.Image
+	for _, im := range images {
+		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ID)}
+		if !strings.HasPrefix(im.Ref, runjson.OurImages) {
+			// name:tag@digest, pulled by repo@digest.
+			named, digest, _ := strings.Cut(im.Ref, "@")
+			i := strings.LastIndex(named, ":")
+			if i > strings.LastIndex(named, "/") {
+				ri.RepoDigest, ri.Upstream.Version = runjson.PinnedRef(named[:i]+"@"+digest), named[i+1:]
+			}
+			out = append(out, ri)
+			continue
+		}
+		l := im.Labels
+		ri.Base, ri.SBOM = runjson.PinnedRef(l["dra-voip.base"]), ref(im.Name+"-sbom")
+		ri.AptSnapshot = &runjson.AptSnapshot{Debian: runjson.SnapshotTime(l["dra-voip.apt-snapshot.debian"]),
+			DebianSecurity: runjson.SnapshotTime(l["dra-voip.apt-snapshot.debian-security"])}
+		ri.Upstream = runjson.Upstream{Version: l["dra-voip.upstream.version"], Commit: runjson.UpstreamCommit(l["dra-voip.upstream.commit"])}
+		if b, err := os.ReadFile(filepath.Join(dir, "images", im.Name, "flush-patch.txt")); err == nil && l["dra-voip.upstream.patch"] != "" {
+			ri.Upstream.Patch = &runjson.Patch{Description: l["dra-voip.upstream.patch"], Content: string(b),
+				SHA256: runjson.SHA256(l["dra-voip.upstream.patch.sha256"])}
+		}
+		out = append(out, ri)
+	}
+	return out
+}
+
+// pjsuaBuild reads how pjsua was built from the build inputs in dir, or
+// is nil if the run did not copy them.
+func pjsuaBuild(dir string) (*runjson.PjsuaBuild, error) {
+	var text [3]string
+	for i, name := range []string{"configure-args.txt", "conf-backend.txt", "config-site.sha256"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, nil
+		}
+		text[i] = string(b)
+	}
+	site := strings.Fields(text[2])
+	if len(site) == 0 {
+		return nil, errors.New("images/pjsua/config-site.sha256 is empty")
+	}
+	// One argument per line: one may hold spaces.
+	var args []string
+	for l := range strings.Lines(text[0]) {
+		if l = strings.TrimSuffix(l, "\n"); l != "" {
+			args = append(args, l)
+		}
+	}
+	backend := runjson.ConfBackend(strings.TrimSpace(text[1]))
+	return &runjson.PjsuaBuild{ConfigureArgs: args, ConferenceBackend: backend, ConfigSiteSHA256: runjson.SHA256(site[0])}, nil
 }
 
 // hostRole names the machine the run ran on by its role.
@@ -180,6 +239,11 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 		list = append(list, entry{ua + "-wav", "wav", ua + "/out/rec.wav"}, entry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
 			entry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, entry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			entry{ua + "-tone", "tone", ua + "/in/tone.wav"})
+	}
+	for _, im := range runImages {
+		if im.ours {
+			list = append(list, entry{im.name + "-sbom", "sbom", "images/" + im.name + "/sbom.txt"})
+		}
 	}
 	list = append(list, entry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, entry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"},
 		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", linkStatsFiles[0]},
