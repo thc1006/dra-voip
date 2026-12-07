@@ -1,0 +1,16 @@
+{{- /*
+voip-controller's relay ledger in each managed namespace. Metadata only:
+helm upgrade applies the template again and must not reset the names the
+controller wrote. Kept on uninstall; only an administrator deletes it.
+*/ -}}
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+{{- range .Values.managedNamespaces }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: voip-relays-ledger
+  namespace: {{ . }}
+  annotations:
+    helm.sh/resource-policy: keep
+{{- end }}

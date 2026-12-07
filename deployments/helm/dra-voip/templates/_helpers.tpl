@@ -24,3 +24,18 @@
 {{- end -}}
 {{- $s -}}
 {{- end -}}
+
+{{/* Fails unless managedNamespaces are distinct names, none the release's. */}}
+{{- define "dra-voip.checkManagedNamespaces" -}}
+{{- $seen := dict -}}
+{{- range .Values.managedNamespaces -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" .) -}}
+{{- fail (printf "managedNamespaces: %q is not a namespace name" .) -}}
+{{- else if eq . $.Release.Namespace -}}
+{{- fail (printf "managedNamespaces: %s is the release's own namespace" .) -}}
+{{- else if hasKey $seen . -}}
+{{- fail (printf "managedNamespaces: %s is listed twice" .) -}}
+{{- end -}}
+{{- $_ := set $seen . true -}}
+{{- end -}}
+{{- end -}}
