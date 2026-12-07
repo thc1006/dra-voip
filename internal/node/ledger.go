@@ -18,6 +18,7 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -41,9 +43,23 @@ type Ledger struct {
 	GrantFiles func(tx *state.LocalTx, b reconcile.Body) (state.GrantFiles, error)
 }
 
+// localLock is the local lock of decision 21: a node has one state.db.
+var localLock = locks.NewLock()
+
+// update runs f in one state.db transaction under the local lock, taken
+// through ctx, so that a test sees a lock taken out of order.
+func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
+	_, release, err := locks.Acquire(ctx, locks.Local, localLock, 0)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return state.Update(l.DB, func(tx *state.LocalTx) error { return f(&ledgerTx{l, tx}) })
+}
+
 // Update runs f in one state.db transaction.
 func (l *Ledger) Update(f func(reconcile.Tx) error) error {
-	return state.Update(l.DB, func(tx *state.LocalTx) error { return f(&ledgerTx{l, tx}) })
+	return l.update(context.Background(), func(tx *ledgerTx) error { return f(tx) })
 }
 
 type ledgerTx struct {

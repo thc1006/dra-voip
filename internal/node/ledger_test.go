@@ -17,6 +17,7 @@ limitations under the License.
 package node
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -27,6 +28,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -285,4 +287,27 @@ func TestLedgerUnderTighten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLedgerTakesLocalLock(t *testing.T) {
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: time.Now}
+	uid, release, err := locks.Acquire(context.Background(), locks.PerUID, locks.NewLock(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := l.update(uid, func(*ledgerTx) error { return nil }); err != nil {
+		t.Errorf("under a per-UID lock: %v", err)
+	}
+	local, release2, err := locks.Acquire(context.Background(), locks.Local, locks.NewLock(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release2()
+	defer func() {
+		if recover() == nil {
+			t.Error("a second local lock taken without a panic")
+		}
+	}()
+	_ = l.update(local, func(*ledgerTx) error { return nil })
 }
