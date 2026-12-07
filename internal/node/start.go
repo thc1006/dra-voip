@@ -20,6 +20,7 @@ package node
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 
@@ -91,8 +93,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	if err != nil {
 		return err
 	}
-	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: n.scan(ctx, blocks),
-		NonceSeen: func(x ids.Nonce) bool { return x == n.Reconcile.BootNonce }}
+	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: n.scan(ctx, blocks)}
 	var d reconcile.Decision
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		// A record that is not there, or does not read, is left to
@@ -103,6 +104,13 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			if l.OpenIntents, err = tx.Intents(); err != nil {
 				return err
 			}
+		}
+		boots, err := tx.tx.Boots()
+		if err != nil {
+			return err
+		}
+		l.NonceSeen = func(x ids.Nonce) bool {
+			return slices.ContainsFunc(boots, func(b state.BootEntry) bool { return b.Nonce == x })
 		}
 		l.WriteIDSeen = func(w ids.WriteID) bool { ok, _ := tx.WriteIDSeen(w); return ok }
 		d = reconcile.Evaluate(l, e)
@@ -278,4 +286,22 @@ func makeDirs(dirs ...string) error {
 		}
 	}
 	return nil
+}
+
+// bootNonce returns this boot's bootNonce from state.db, made and stored
+// first on the boot's first start, so that every start of one boot uses
+// the same (design L393).
+func bootNonce(db *bolt.DB, bootID string) (ids.Nonce, error) {
+	var b state.Boot
+	err := state.Update(db, func(tx *state.LocalTx) error {
+		var ok bool
+		var err error
+		if b, ok, err = tx.Boot(bootID); err != nil || ok {
+			return err
+		}
+		rand.Read(b.Nonce[:])
+		b.FirstSeen = time.Now().UnixNano()
+		return tx.AddBoot(bootID, b)
+	})
+	return b.Nonce, err
 }

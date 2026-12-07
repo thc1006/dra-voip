@@ -127,6 +127,11 @@ func newStartNode(t *testing.T) *testNode {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	// The boot of the Reconciler's bootNonce, as Run stores it.
+	err = state.Update(db, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) })
+	if err != nil {
+		t.Fatal(err)
+	}
 	tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles}
 	cfg := tn.Reconcile.Config
 	cfg.Ledger = tn.Ledger

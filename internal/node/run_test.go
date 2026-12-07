@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +34,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -56,10 +59,18 @@ type testRun struct {
 	readyz    string
 	pluginDir string
 	done      chan error
+	stop      func() error // ends Run and returns its error, once
 }
 
-// startRun starts Run; the record is served once tn.api has a name.
+// startRun starts Run on a fresh state directory; the record is served
+// once tn.api has a name.
 func startRun(t *testing.T, tn *testNode) *testRun {
+	t.Helper()
+	return startRunIn(t, tn, t.TempDir())
+}
+
+// startRunIn is startRun on the state directory dir.
+func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
 	t.Helper()
 	short := func() string {
 		d, err := os.MkdirTemp("", "dv")
@@ -77,15 +88,17 @@ func startRun(t *testing.T, tn *testNode) *testRun {
 		kube: fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
 	ctx, cancel := context.WithCancel(t.Context())
 	r.pluginDir = short()
-	// A fresh state directory: Run makes the claims and journal ones.
-	dir := t.TempDir()
+	// Run makes the claims and journal directories.
 	tn.Claims, tn.Journal = filepath.Join(dir, "claims"), filepath.Join(dir, "journal")
 	cfg := Config{StateDir: dir, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
 		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: short(), Readyz: l}
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
-	t.Cleanup(func() {
+	r.stop = sync.OnceValue(func() error {
 		cancel()
-		if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		return <-r.done
+	})
+	t.Cleanup(func() {
+		if err := r.stop(); err != nil && !errors.Is(err, context.Canceled) {
 			t.Errorf("Run after cancel: %v", err)
 		}
 	})
@@ -228,5 +241,45 @@ func TestRunPublishesChangesOnly(t *testing.T) {
 	}
 	if got := r.count("update", "resourceslices") + r.count("create", "resourceslices"); got != writes {
 		t.Errorf("%d slice writes in 10 rounds without a change, want none", got-writes)
+	}
+}
+
+// Every start of one boot uses the bootNonce of its first start, so a
+// restart finds the record in step; a bootNonce the node never stored is
+// row 10.
+func TestRunRestartsInOneBoot(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	for i := range 3 {
+		r := startRunIn(t, tn, dir)
+		r.devices(t, 1)
+		if err := r.stop(); err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boots []state.BootEntry
+	err = errors.Join(state.Update(db, func(tx *state.LocalTx) (err error) { boots, err = tx.Boots(); return err }), db.Close())
+	tn.api.mu.Lock()
+	ext := tn.api.eo.Status.BootNonce
+	tn.api.eo.Status.BootNonce = (ids.Nonce{7}).String()
+	tn.api.mu.Unlock()
+	if err != nil || len(boots) != 1 || boots[0].BootID != testUID || boots[0].Nonce.String() != ext {
+		t.Fatalf("boots %+v, %v; want one, boot %s with the external bootNonce %s", boots, err, testUID, ext)
+	}
+	r := startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 10 {
+			t.Errorf("start with a foreign bootNonce: %v, want row 10", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run with a foreign bootNonce did not end")
 	}
 }

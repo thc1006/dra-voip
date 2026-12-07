@@ -20,7 +20,6 @@ package node
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,7 +33,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
-	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -80,8 +78,10 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		return err
 	}
 	var d Driver
-	var nonce ids.Nonce
-	rand.Read(nonce[:])
+	nonce, err := bootNonce(db, n.BootID)
+	if err != nil {
+		return err
+	}
 	adopt := func(ctx context.Context) error {
 		if d.node.Load() != nil {
 			return nil
