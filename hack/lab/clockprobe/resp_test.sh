@@ -177,6 +177,28 @@ for type in 1 2; do
   fi
 done
 
+# A running probe's record ends in a whole line, and its last probe is
+# recent: the pre-run check reads the record while probe runs.
+cc -O2 -static -Wall -Wextra -Werror -o "$tmp/probe" "$dir/probe.c"
+"$tmp/probe" 127.0.0.1 "$port" 2000 "$tmp/live" 2>/dev/null &
+probe=$!
+sleep 1
+for i in 1 2 3; do
+  sleep 0.2
+  now=$(date +%s%N)
+  last=$(tail -c 1 "$tmp/live" | od -An -tx1 | tr -d ' ')
+  read -r -a f < <(tail -n 1 "$tmp/live") || true # no newline at the end: fails below
+  t1=${f[1]:-0}
+  [[ ${f[0]:-} == lost ]] && t1=${f[2]:-0}
+  [[ $last == 0a ]] || fail "check $i: the running record ends in a part line"
+  if [[ ! $t1 =~ ^[0-9]+$ ]] || ((now - t1 >= 1000000000)); then
+    fail "check $i: last t1 $t1 is not within 1 s of $now"
+  fi
+done
+kill -INT "$probe"
+wait "$probe" || fail "probe exited $? after SIGINT"
+probe=
+
 stop_resp
 grep -qxF 'resp: dropped 2 bad datagrams' "$tmp/stderr" || fail "stderr: $(<"$tmp/stderr")"
 
@@ -479,7 +501,6 @@ for args in "" "9000 1" "9000x" "0" "65536"; do
   timeout -k 1 5 "$tmp/resp" $args 2>/dev/null || rc=$?
   [[ $rc == 2 ]] || fail "resp $args: exit $rc, want 2"
 done
-cc -O2 -static -Wall -Wextra -Werror -o "$tmp/probe" "$dir/probe.c"
 for args in "127.0.0.1 9 2x" "127.0.0.1 9x 2000" "127.0.0.1 0 2000" "127.0.0.1 9 0" \
   "127.0.0.1 9 1000001" "127.0.0.1 9 9223372036854775807" "127.0.0.1x 9 2000"; do
   rc=0

@@ -121,7 +121,9 @@ int main(int argc, char **argv)
     if (read_identity(&self) != 0 || (tfd = arm_timer()) < 0 ||
         (sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0 ||
         connect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
-        (out = fopen(argv[4], "w")) == NULL) {
+        (out = fopen(argv[4], "w")) == NULL ||
+        /* Whole lines as they come, for a reader of the running record. */
+        setvbuf(out, NULL, _IOLBF, 0) != 0) {
         perror("probe: setup");
         return 1;
     }
