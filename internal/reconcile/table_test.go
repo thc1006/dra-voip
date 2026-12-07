@@ -17,6 +17,7 @@ limitations under the License.
 package reconcile
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -275,4 +276,89 @@ func TestRows8To11(t *testing.T) {
 			l.WriteIDSeen = func(ids.WriteID) bool { return false }
 		}, 10},
 	})
+}
+
+func TestRows12To14(t *testing.T) {
+	gens := func(local, acked, ext uint64) func(*Local, *External) {
+		return func(l *Local, e *External) { l.LocalGen, l.AckedGen, e.Generation = local, acked, ext }
+	}
+	checkRows(t, []rowCase{
+		{"synced", gens(5, 5, 5), 12},
+		{"sync pending, none written", gens(7, 5, 5), 12},
+		{"sync pending, part written", gens(7, 5, 6), 12},
+		{"sync written, reply lost", gens(7, 5, 7), 12},
+		{"local stale", gens(7, 5, 8), 13},
+		{"external restored", gens(7, 5, 4), 14},
+	})
+
+	// A late CAS raises both local generations to the external one before
+	// the table goes on.
+	for _, c := range []struct {
+		name              string
+		local, acked, ext uint64
+		then              int
+	}{
+		{"relaxation from generation 5", 5, 5, 6, 12},
+		{"node synced generation 7 since", 8, 7, 6, 14},
+	} {
+		l, e := normal()
+		l.Abandoned[e.TxnID] = true
+		l.LocalGen, l.AckedGen, e.Generation = c.local, c.acked, c.ext
+		if got := Evaluate(l, e); got.Row != 11 || got.Then != c.then {
+			t.Errorf("%s: %+v, want row 11 then %d", c.name, got, c.then)
+		}
+	}
+}
+
+func TestUnderRow4(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		edit     func(*Local, *External)
+		under    []int
+		keepInit bool
+	}{
+		{"nothing else", func(*Local, *External) {}, nil, false},
+		{"relaxation written", func(l *Local, e *External) {
+			l.OpenIntents = []Intent{{TxnID: e.TxnID, Kind: Grant, Attempts: []ids.WriteID{e.WriteID}}}
+		}, []int{5}, false},
+		{"initialization written", func(l *Local, e *External) {
+			l.HasRecord = false
+			l.OpenIntents = []Intent{{TxnID: e.TxnID, Kind: Init7, Init: true, Attempts: []ids.WriteID{e.WriteID}}}
+		}, []int{5}, true},
+		{"another copy", func(l *Local, e *External) { l.WriteIDSeen = func(ids.WriteID) bool { return false } }, []int{10}, false},
+		{"rows 5 and 10", func(l *Local, e *External) {
+			l.OpenIntents = []Intent{{TxnID: e.TxnID, Kind: Grant, Attempts: []ids.WriteID{e.WriteID}}}
+			l.NonceSeen = func(ids.Nonce) bool { return false }
+		}, []int{5}, false},
+		{"rows 10 and 11", func(l *Local, e *External) {
+			l.Abandoned[e.TxnID] = true
+			l.WriteIDSeen = func(ids.WriteID) bool { return false }
+		}, []int{10}, false},
+		{"late CAS", func(l *Local, e *External) {
+			l.Abandoned[e.TxnID] = true
+			e.Generation = 6
+		}, []int{11}, false},
+		{"local stale", func(l *Local, e *External) { e.Generation = 6 }, []int{13}, false},
+		// Rows 6 to 9, 12 and 14 are not checked below row 4.
+		{"external restored", func(l *Local, e *External) { e.Generation = 4 }, nil, false},
+		{"external not initialized by the owner", func(l *Local, e *External) { e.WriterIncarnation = 1 }, nil, false},
+	} {
+		l, e := normal()
+		e.UnackedConflicts = 1
+		c.edit(&l, &e)
+		got := Evaluate(l, e)
+		if got.Row != 4 || !slices.Equal(got.Under4, c.under) || got.KeepInit != c.keepInit || got.Then != 0 {
+			t.Errorf("%s: %+v, want row 4 with %v, KeepInit %v", c.name, got, c.under, c.keepInit)
+		}
+	}
+}
+
+func TestRow5KeepInit(t *testing.T) {
+	for _, init := range []bool{false, true} {
+		l, e := normal()
+		l.OpenIntents = []Intent{{TxnID: e.TxnID, Kind: Grant, Init: init, Attempts: []ids.WriteID{e.WriteID}}}
+		if got := Evaluate(l, e); got.Row != 5 || got.KeepInit != init {
+			t.Errorf("initialization %v: %+v", init, got)
+		}
+	}
 }
