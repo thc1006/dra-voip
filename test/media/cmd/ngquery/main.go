@@ -39,9 +39,13 @@ const usage = `usage: ngquery -ng IP:PORT -call-id ID [-timeout 1s]
 
 ngquery sends an NG query for the call to the relay's NG port over UDP
 and writes the bencoded dictionary of the reply to stdout, byte for byte,
-without the cookie. It waits the timeout for the reply and ignores
-replies with another cookie. Exit status: 0 with a reply, 1 without one,
-2 for a usage error.`
+without the cookie. It sends the request up to three times with the same
+cookie, waiting the timeout for each, and ignores replies with another
+cookie. Exit status: 0 with a reply, 1 without one, 2 for a usage error.`
+
+// tries is how often the request is sent; a relay answers a repeated
+// cookie from its cache.
+const tries = 3
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -99,25 +103,28 @@ func query(ctx context.Context, addr netip.AddrPort, callID string, timeout time
 	// Keys in sorted order, as bencode requires.
 	req := fmt.Appendf(cookie, "d7:call-id%d:%s7:command5:querye", len(callID), callID)
 	buf := make([]byte, 65536)
-	if _, err := c.Write(req); err != nil {
-		return nil, err
-	}
-	if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, err
-	}
-	for {
-		n, err := c.Read(buf)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return nil, fmt.Errorf("no reply from %v within %v", addr, timeout)
-		}
-		if err != nil {
+	for range tries {
+		if _, err := c.Write(req); err != nil {
 			return nil, err
 		}
-		if reply, ok := bytes.CutPrefix(buf[:n], cookie); ok {
-			return bytes.Clone(reply), nil
+		if err := c.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			return nil, err
+		}
+		for {
+			n, err := c.Read(buf)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if reply, ok := bytes.CutPrefix(buf[:n], cookie); ok {
+				return bytes.Clone(reply), nil
+			}
 		}
 	}
+	return nil, fmt.Errorf("no reply from %v after %d tries of %v", addr, tries, timeout)
 }

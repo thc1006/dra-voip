@@ -85,6 +85,23 @@ func TestQuery(t *testing.T) {
 	}
 }
 
+func TestQueryRetries(t *testing.T) {
+	// The first request is lost; the retry has the same cookie.
+	addr, reqs := relay(t, func(n int, req []byte) [][]byte {
+		if n == 1 {
+			return nil
+		}
+		return [][]byte{[]byte(cookie(req) + " d6:result2:oke")}
+	})
+	var out strings.Builder
+	if code := run(context.Background(), []string{"-ng", addr, "-call-id", "x", "-timeout", "200ms"}, &out, &strings.Builder{}); code != 0 || out.String() != "d6:result2:oke" {
+		t.Fatalf("exit status %d, stdout %q", code, out.String())
+	}
+	if r := reqs(); len(r) != 2 || cookie(r[0]) != cookie(r[1]) {
+		t.Errorf("requests %q, want two with one cookie", r)
+	}
+}
+
 func TestQueryNoAnswer(t *testing.T) {
 	addr, _ := relay(t, func(int, []byte) [][]byte { return nil })
 	start := time.Now()
