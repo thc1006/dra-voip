@@ -19,6 +19,7 @@ package clock
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // SummaryInput is what Summarize needs besides one VM's probe record.
@@ -68,8 +69,9 @@ type Summary struct {
 	LimitMs                       float64
 	ChronydStepped                bool
 	DomainEvents                  int
-	// NotStart holds why the run must not start.
-	NotStart []string
+	// NotStart holds why the run must not start, Void why judgments that
+	// compare this VM's clock with the host's are void.
+	NotStart, Void []string
 }
 
 // Summarize sums up one VM's probe record for a run and the gates that keep
@@ -141,5 +143,41 @@ func Summarize(rec Record, in SummaryInput) Summary {
 	case s.PreRunEpsilonMs > in.LimitMs:
 		add("declared-limit/epsilon-rel: %.3f ms before the run, over %g ms", s.PreRunEpsilonMs, in.LimitMs)
 	}
+	s.Void = s.VoidReasons()
 	return s
+}
+
+// VoidReasons works out from s why the judgments that compare this VM's
+// clock with the host's are void: a step, a probe record that does not fit
+// the rate bound, an empty intersection, a domain event, an epsilon over the
+// limit, or a reading the probes do not cover, which includes probing for
+// less than 100 ms after the last reading.
+func (s Summary) VoidReasons() []string {
+	var why []string
+	add := func(format string, a ...any) { why = append(why, fmt.Sprintf(format, a...)) }
+	if s.StepHappened {
+		add("environment-assumption/clock-step: %s", s.StepWhy)
+	}
+	if s.ChronydStepped {
+		add("environment-assumption/clock-step: chronyd stepped the clock")
+	}
+	if !s.Feasible {
+		add("environment-assumption/clock-infeasible: the probes do not fit the rate bound")
+	}
+	if s.EmptyIntersections > 0 {
+		add("environment-assumption/clock-empty: %d readings", s.EmptyIntersections)
+	}
+	if s.DomainEvents > 0 {
+		add("environment-assumption/domain-event: %d pause, resume or migration events", s.DomainEvents)
+	}
+	if s.MaxEpsilonMs > s.LimitMs {
+		add("declared-limit/epsilon-rel: %.3f ms during the run, over %g ms", s.MaxEpsilonMs, s.LimitMs)
+	}
+	if s.Uncovered > 0 {
+		add("observation-requirement/probe-coverage: %d readings without a probe on one side", s.Uncovered)
+	}
+	if last := s.LastReadingAt; last != nil && s.LastT2 < *last+100_000_000 {
+		add("observation-requirement/probe-coverage: probes end %v after the last reading, under 100ms", time.Duration(s.LastT2-*last))
+	}
+	return why
 }

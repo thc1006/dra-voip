@@ -126,3 +126,64 @@ func TestSummaryGates(t *testing.T) {
 		seen[got[0]] = tc.name
 	}
 }
+
+// TestSummaryVoid breaks one assumption at a time during the run.
+func TestSummaryVoid(t *testing.T) {
+	early := func(k int) func(*clock.Record, *clock.SummaryInput) {
+		return func(r *clock.Record, _ *clock.SummaryInput) { r.Probes[k].T4 = r.Probes[k].T3 - 5e6 }
+	}
+	seen := map[string]string{}
+	for _, tc := range []struct {
+		name   string
+		change func(*clock.Record, *clock.SummaryInput)
+		reason string
+	}{
+		{"vm steps 3 to 4", func(r *clock.Record, _ *clock.SummaryInput) {
+			for k := 40; k < len(r.Probes); k++ {
+				r.Probes[k].StepsVM = 4
+			}
+			r.Final.StepsVM = 4
+		}, "environment-assumption/clock-step"},
+		{"a reply before it was sent, away from the readings", early(50), "environment-assumption/clock-infeasible"},
+		{"a reply before it was sent, at a reading", early(31), "environment-assumption/clock-empty"},
+		{"epsilon 25 ms", func(r *clock.Record, _ *clock.SummaryInput) {
+			for k := 22; k <= 40; k++ {
+				r.Probes[k] = clock.Probe{Seq: int64(k), T1: r.Probes[k].T1, StepsHost: 1, Lost: true}
+			}
+		}, "declared-limit/epsilon-rel"},
+		{"chronyd stepped", func(_ *clock.Record, in *clock.SummaryInput) { in.ChronydStepped = true }, "environment-assumption/clock-step"},
+		{"a domain event", func(_ *clock.Record, in *clock.SummaryInput) { in.DomainEvents = 1 }, "environment-assumption/domain-event"},
+		{"probes end 50 ms after the last reading", func(_ *clock.Record, in *clock.SummaryInput) {
+			in.Readings = append(in.Readings, base+541e6)
+		}, "observation-requirement/probe-coverage"},
+		{"a reading before the first probe", func(_ *clock.Record, in *clock.SummaryInput) {
+			in.Readings = append(in.Readings, base-10e6)
+		}, "observation-requirement/probe-coverage"},
+		{"vm program restarted", func(r *clock.Record, _ *clock.SummaryInput) {
+			for k := 40; k < len(r.Probes); k++ {
+				r.Probes[k].VM.PID = 98
+			}
+			r.Final.VM.PID = 98
+		}, "environment-assumption/clock-step"},
+	} {
+		rec, in := steadyRecord(), steadyInput()
+		tc.change(&rec, &in)
+		s := clock.Summarize(rec, in)
+		t.Logf("%s: %q", tc.name, s.Void)
+		got := find(t, s.Void, tc.reason)
+		if len(got) != 1 || len(s.NotStart) != 0 || !reflect.DeepEqual(s.Void, s.VoidReasons()) {
+			t.Errorf("%s: void %q, not starting %q; want one %s", tc.name, s.Void, s.NotStart, tc.reason)
+			continue
+		}
+		if other, ok := seen[got[0]]; ok {
+			t.Errorf("%s and %s both give %q", tc.name, other, got[0])
+		}
+		seen[got[0]] = tc.name
+	}
+
+	rec := steadyRecord()
+	rec.Final.VM.PID = 98
+	if s := clock.Summarize(rec, steadyInput()); !s.IdentityChanged || !s.StepHappened {
+		t.Errorf("a new vm program in the final line: identity changed %v, step %v", s.IdentityChanged, s.StepHappened)
+	}
+}
