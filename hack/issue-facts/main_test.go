@@ -74,6 +74,9 @@ func changed(t *testing.T, name string, mod func(r *runjson.Run)) string {
 	return path
 }
 
+// run drafts without the notes on stderr.
+func run(args []string) (string, error) { return runTo(args, io.Discard) }
+
 var reasons = []runjson.Reason{"content/sdp: relay-2 is in the SDP of ua-b"}
 
 func draft(t *testing.T, in string, flags ...string) string {
@@ -113,11 +116,72 @@ func TestFormalFacts(t *testing.T) {
 		"ua-b to ua-a relayToReceiver: receiver only, gap 1, receiver conflicts 0\n",
 		"ua-b to ua-a endToEnd: receiver only, gap 1, receiver conflicts 0\n",
 	)
-	wantAll(t, draft(t, testdata+"kind-formal.json"),
+	wantAll(t, draft(t, changed(t, "kind-formal.json", third)),
 		"### Verdict\n\nFAIL\n", "### Cause\n\nThis project\n",
 		"- acceptance-limit/resource-slice: no ResourceSlice within 30 s\n",
 		"Tools: tcpdump 4.99.5, libpcap 1.10.5, go1.26.11, containerd 2.1.5\n",
 	)
+}
+
+// third makes a run the third attempt of its case.
+func third(r *runjson.Run) { r.Attempt = 3 }
+
+// TestCaseVerdict checks that a draft has the verdict of the case, which
+// one run may not have yet.
+func TestCaseVerdict(t *testing.T) {
+	void := []runjson.Rerun{{RunID: "20261209T080000Z-4b5c", Category: "void-or-invalid", Reasons: []runjson.Reason{"execution/pjsua: exited with 1"}}}
+	maintenance := []runjson.Rerun{{RunID: "20261209T080000Z-4b5c", Category: "maintenance", Reasons: []runjson.Reason{"maintenance/host: host restarted"}}}
+	environment := []runjson.Rerun{{RunID: "20261209T080000Z-4b5c", Category: "environment", Reasons: []runjson.Reason{"environment-assumption/clock: chronyd stepped the clock"}}}
+	for _, tc := range []struct {
+		v       runjson.Verdict
+		attempt int
+		reruns  []runjson.Rerun
+		want    string
+	}{
+		{runjson.Verdict{Value: "FAIL", Cause: "project"}, 1, nil, "all three runs fail, and this is attempt 1"},
+		{runjson.Verdict{Value: "FAIL", Cause: "unknown"}, 2, void, "all three runs fail, and this is attempt 2"},
+		{runjson.Verdict{Value: "FAIL", Cause: "upstream"}, 3, nil, ""},
+		{runjson.Verdict{Value: "INVALID", Cause: "unknown"}, 1, nil, "and so was its rerun, but this run replaces no voided"},
+		{runjson.Verdict{Value: "INVALID", Cause: "project"}, 1, maintenance, "replaces no voided or invalid run"},
+		{runjson.Verdict{Value: "INVALID", Cause: "unknown"}, 2, environment, "replaces no voided or invalid run"},
+		{runjson.Verdict{Value: "INVALID", Cause: "unknown"}, 1, void, ""},
+		{runjson.Verdict{Value: "INVALID", Cause: "environment"}, 1, nil, ""},
+	} {
+		tc.v.Reasons = reasons
+		in := failing(t, tc.v, func(r *runjson.Run) { r.Attempt, r.Reruns = tc.attempt, tc.reruns })
+		dir := t.TempDir()
+		_, err := run([]string{"-out", dir, "-acceptance", acceptance, in})
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s %s, attempt %d, reruns %v: err = %v", tc.v.Value, tc.v.Cause, tc.attempt, tc.reruns, err)
+		}
+		if names, _ := os.ReadDir(dir); (len(names) == 1) != (tc.want == "") {
+			t.Errorf("%s %s, attempt %d: wrote %v", tc.v.Value, tc.v.Cause, tc.attempt, names)
+		}
+	}
+}
+
+// TestFailAssumes checks that a FAIL draft and its output say that the
+// other two attempts were not read.
+func TestFailAssumes(t *testing.T) {
+	const note = "assumes that attempts 1 and 2 of the case failed too"
+	for v, want := range map[runjson.VerdictValue]bool{"FAIL": true, "INVALID": false} {
+		in := failing(t, runjson.Verdict{Value: v, Cause: "unknown", Reasons: reasons}, nil)
+		var out, errOut bytes.Buffer
+		if code := cli([]string{"-out", t.TempDir(), "-acceptance", acceptance, in}, &out, &errOut); code != 0 {
+			t.Fatalf("%s: exit %d, %s", v, code, errOut.String())
+		}
+		b, err := os.ReadFile(strings.TrimSpace(out.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), note) != want || strings.Contains(errOut.String(), note) != want {
+			t.Errorf("%s: stderr %q, draft\n%s", v, errOut.String(), b)
+		}
+		// The stderr of one call is not where a later call writes.
+		if _, err := run([]string{"-out", t.TempDir(), "-acceptance", acceptance, in}); err != nil || strings.Count(errOut.String(), note) > 1 {
+			t.Errorf("%s: err %v, stderr of the earlier call %q", v, err, errOut.String())
+		}
+	}
 }
 
 func TestLossLine(t *testing.T) {
@@ -341,7 +405,7 @@ func TestCheckFirst(t *testing.T) {
 }
 
 func TestStage(t *testing.T) {
-	wantAll(t, draft(t, testdata+"kind-formal.json"), "### Stage\n\nG1\n")
+	wantAll(t, draft(t, changed(t, "kind-formal.json", third)), "### Stage\n\nG1\n")
 	in := failing(t, runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}, nil)
 	head := "| Case | Stage | Core | Formal environment |\n|---|---|---|---|\n"
 	for name, tc := range map[string]struct{ table, want string }{
@@ -368,7 +432,7 @@ func TestFormalEnvironment(t *testing.T) {
 	for _, tc := range []struct {
 		in, table, want string
 	}{
-		{changed(t, "kind-formal.json", func(r *runjson.Run) { r.CaseID = "M01" }), "", "ran in kind, but the formal environment of M01 is lab"},
+		{changed(t, "kind-formal.json", func(r *runjson.Run) { r.CaseID, r.Attempt = "M01", 3 }), "", "ran in kind, but the formal environment of M01 is lab"},
 		{failing(t, fail, func(r *runjson.Run) { r.CaseID = "K01" }), "", "ran in lab, but the formal environment of K01 is kind"},
 		{failing(t, fail, func(r *runjson.Run) { r.CaseID = "M09-P2" }), "", "### Stage\n\nG4\n"},
 		{failing(t, fail, nil), "| Case | Stage | Formal environment |\n|---|---|---|\n| M01 | G2 | kind and lab |\n", "### Stage\n\nG2\n"},

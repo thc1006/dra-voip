@@ -52,6 +52,9 @@ const maxSize = 4 << 20
 // maxTable bounds docs/acceptance.md, which is under 8 KB.
 const maxTable = 1 << 20
 
+// failAssumes says what a FAIL draft takes on trust.
+const failAssumes = "the verdict FAIL assumes that attempts 1 and 2 of the case failed too; issue-facts read only this run"
+
 // openDraft creates the draft and never overwrites one. A test replaces it
 // to make the write or the close fail.
 var openDraft = func(path string) (io.WriteCloser, error) {
@@ -61,7 +64,7 @@ var openDraft = func(path string) (io.WriteCloser, error) {
 func main() { os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func cli(args []string, stdout, stderr io.Writer) int {
-	path, err := run(args)
+	path, err := runTo(args, stderr)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
 		_, _ = fmt.Fprintln(stdout, usage)
@@ -74,9 +77,9 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// run drafts the facts of the run.json in args and returns the path of
-// the file it wrote.
-func run(args []string) (string, error) {
+// runTo drafts the facts of the run.json in args, writes what the draft
+// assumes to notes and returns the path of the file it wrote.
+func runTo(args []string, notes io.Writer) (string, error) {
 	fs := flag.NewFlagSet("issue-facts", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	out := fs.String("out", "", "existing directory to write the draft into")
@@ -97,6 +100,9 @@ func run(args []string) (string, error) {
 	}
 	verdict, cause, err := formFields(*r.Verdict)
 	if err != nil {
+		return "", err
+	}
+	if err := setsVerdict(r); err != nil {
 		return "", err
 	}
 	first := r
@@ -130,6 +136,9 @@ func run(args []string) (string, error) {
 	if err = errors.Join(err, draft.Close()); err != nil {
 		// A partial draft left behind would make the next attempt fail.
 		return "", errors.Join(err, os.Remove(path))
+	}
+	if verdict == "FAIL" {
+		_, _ = fmt.Fprintln(notes, "issue-facts: note:", failAssumes)
 	}
 	return path, nil
 }
@@ -177,6 +186,22 @@ func checkFirst(r, first runjson.Run) error {
 		return fmt.Errorf("ran in %s, not %s", first.Environment, r.Environment)
 	case !first.Start.Before(r.Start):
 		return fmt.Errorf("started at %s, not before this run", first.Start.Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+// setsVerdict checks that r is the run that sets the verdict of its case,
+// as docs/acceptance.md defines the verdicts: the third for FAIL, since
+// all three runs fail, and the rerun of a voided or invalid run for an
+// INVALID not traced to the environment. issue-facts sees only r, so for
+// FAIL it assumes that attempts 1 and 2 failed too, and says so.
+func setsVerdict(r runjson.Run) error {
+	voided := func(rr runjson.Rerun) bool { return rr.Category == "void-or-invalid" }
+	switch v := r.Verdict; {
+	case v.Value == "FAIL" && r.Attempt != 3:
+		return fmt.Errorf("a case is FAIL when all three runs fail, and this is attempt %d", r.Attempt)
+	case v.Value == "INVALID" && v.Cause != "environment" && !slices.ContainsFunc(r.Reruns, voided):
+		return errors.New("a case is INVALID when a run was voided or its injection had no effect, and so was its rerun, but this run replaces no voided or invalid run")
 	}
 	return nil
 }
@@ -282,6 +307,9 @@ func facts(r, first runjson.Run, stage, verdict, cause string) string {
 	var b strings.Builder
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	p("<!-- Facts drafted by hack/issue-facts from run.json. Write the other fields. -->\n")
+	if verdict == "FAIL" {
+		p("<!-- Check before posting: %s. -->\n", failAssumes)
+	}
 	p("### Case\n\n%s\n", r.CaseID)
 	p("### Stage\n\n%s\n", stage)
 	p("### Verdict\n\n%s\n", verdict)
