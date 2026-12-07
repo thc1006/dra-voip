@@ -18,9 +18,12 @@ package sockdiag
 
 import (
 	"cmp"
+	"context"
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"os"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -143,4 +146,82 @@ func FuzzParseMessage(f *testing.F) {
 			}
 		}
 	})
+}
+
+// requireModules skips when a module is not loaded: a dump would make the
+// kernel load it. CI runners may load it.
+func requireModules(t *testing.T, names ...string) {
+	t.Helper()
+	if os.Getenv("CI") == "true" {
+		return
+	}
+	for _, n := range names {
+		if _, err := os.Stat("/sys/module/" + n); err != nil {
+			t.Skipf("kernel module %s is not loaded: %v", n, err)
+		}
+	}
+}
+
+func inode(t *testing.T, c syscall.Conn) uint64 {
+	t.Helper()
+	rc, err := c.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	var serr error
+	if err := rc.Control(func(fd uintptr) { serr = unix.Fstat(int(fd), &st) }); err != nil || serr != nil {
+		t.Fatal(err, serr)
+	}
+	return st.Ino
+}
+
+// find returns the socket with inode ino in a complete dump.
+func find(t *testing.T, p Proto, ino uint64) Socket {
+	t.Helper()
+	d, err := Read(t.Context(), p)
+	if err != nil || !d.Complete {
+		t.Fatalf("Read: complete %t, %v", d.Complete, err)
+	}
+	for _, s := range d.Sockets {
+		if s.Inode == ino {
+			return s
+		}
+	}
+	t.Fatalf("inode %d not among %d sockets", ino, len(d.Sockets))
+	return Socket{}
+}
+
+func TestUDPSocketSeen(t *testing.T) {
+	requireModules(t, "inet_diag", "udp_diag")
+	for _, tc := range []struct {
+		network, addr string
+		family        uint8
+	}{
+		{"udp4", "127.0.0.1", unix.AF_INET},
+		{"udp6", "::1", unix.AF_INET6},
+	} {
+		t.Run(tc.network, func(t *testing.T) {
+			ip := netip.MustParseAddr(tc.addr)
+			c, err := net.ListenUDP(tc.network, net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			s := find(t, UDP, inode(t, c))
+			want := netip.AddrPortFrom(ip, c.LocalAddr().(*net.UDPAddr).AddrPort().Port())
+			if s.Local != want || s.Family != tc.family || s.Proto != UDP {
+				t.Fatalf("got %+v, want %v family %d", s, want, tc.family)
+			}
+		})
+	}
+}
+
+func TestReadCanceled(t *testing.T) {
+	requireModules(t, "inet_diag", "udp_diag")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if d, err := Read(ctx, UDP); err == nil || d.Complete {
+		t.Fatalf("complete %t, err %v", d.Complete, err)
+	}
 }
