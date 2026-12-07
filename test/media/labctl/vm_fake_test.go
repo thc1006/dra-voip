@@ -30,9 +30,13 @@ import (
 // vmHost is a fakeHost with the five lab VMs behind ssh. run maps
 // "<vm> <remote argv joined by spaces>" to its output and vmFail to its
 // error, which comes with any output run has for it; vmFiles maps
-// "<vm> <path>" to what the remote file reader prints.
+// "<vm> <path>" to what the remote file reader prints. hook runs before
+// the argv it is keyed by is answered; start starts the host's
+// long-running commands.
 type vmHost struct {
 	*fakeHost
+	start   lab.Starter
+	hook    map[string]func()
 	run     map[string]string
 	vmFail  map[string]error
 	vmFiles map[string]string
@@ -40,7 +44,7 @@ type vmHost struct {
 }
 
 func newVMHost(t *testing.T) *vmHost {
-	return &vmHost{fakeHost: newFakeHost(t), run: map[string]string{}, vmFail: map[string]error{}, vmFiles: map[string]string{}}
+	return &vmHost{fakeHost: newFakeHost(t), hook: map[string]func(){}, run: map[string]string{}, vmFail: map[string]error{}, vmFiles: map[string]string{}}
 }
 
 func (h *vmHost) env() Env {
@@ -75,6 +79,9 @@ func (h *vmHost) exec(ctx context.Context, argv []string, stdin []byte) ([]byte,
 			return nil, nil, &lab.ExitError{Code: 3}
 		}
 		return []byte(text), nil, nil
+	}
+	if f := h.hook[key]; f != nil {
+		f()
 	}
 	if err := h.vmFail[key]; err != nil {
 		return []byte(h.run[key]), []byte(err.Error()), err

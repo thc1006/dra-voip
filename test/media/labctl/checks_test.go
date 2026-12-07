@@ -17,9 +17,14 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +33,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -91,6 +97,22 @@ func (h *vmHost) builtLab() *lab.BuildRecord {
 		h.run[v.Name+" cat /proc/4242/cmdline"] = "/usr/bin/kubelet\x00--config=/var/lib/kubelet/config.yaml\x00--volume-plugin-dir=/x\x00"
 	}
 	h.labFiles()
+	count := 7
+	counter := func() {
+		h.out[sudoKey("nft", "-j", "list", "table", "bridge", "dravoip_lab")] = probeCounterJSON(count)
+	}
+	counter()
+	h.hook["ua-1 sudo -n python3 -I -c "+probeFrame] = func() { count++; counter() }
+	h.run["ua-1 sudo -n python3 -I -c "+probeFrame] = "60\n"
+	h.run["ua-1 sudo -n chronyc ntpdata 10.78.0.1"] = ntpdataText
+	h.out["chronyc -c sources"] = "^,*,192.0.2.123,2,6,377,12,0.000012,0.000012,0.000300\n"
+	h.start = probeStarter(h.t, 0, "")
+	oldWait, oldEps := waitConverged, probeEpsilon
+	waitConverged = func(context.Context, Env, lab.VM) error { return nil }
+	probeEpsilon = func(r clock.Record) (time.Duration, error) {
+		return time.Duration(len(r.Probes)) * time.Millisecond, nil
+	}
+	h.t.Cleanup(func() { waitConverged, probeEpsilon = oldWait, oldEps })
 	old := qemuUID
 	qemuUID = func() (uint32, error) { return 64055, nil }
 	openable = map[string]bool{}
@@ -102,7 +124,7 @@ func (h *vmHost) builtLab() *lab.BuildRecord {
 		return fs.ErrPermission
 	}
 	h.t.Cleanup(func() { qemuUID, openFile = old, oldOpen })
-	rec := &lab.BuildRecord{Forwarding: []lab.ForwardRead{{Phase: "before:prereq", Value: 1}}, HostStates: []lab.HostState{{Phase: "before:checks", Bridge: bridgenf.State{
+	rec := &lab.BuildRecord{BuildID: "b1", Forwarding: []lab.ForwardRead{{Phase: "before:prereq", Value: 1}}, HostStates: []lab.HostState{{Phase: "before:checks", Bridge: bridgenf.State{
 		Bridges: map[string]bridgenf.Flags{lab.MgmtBridge: {}, lab.MediaBridge: {}}}}}, Versions: lab.DefaultVersions(), Boot: testBoot, KernelSHA256: kernelSum, InitrdSHA256: initrdSum,
 		Grub: lab.GrubEntry{Kernel: "/boot/vmlinuz-" + bootVersion, Initrd: "/boot/initrd.img-" + bootVersion, Cmdline: testCmdline + " "}}
 	return rec
@@ -121,9 +143,21 @@ func setHostRoot(t *testing.T, clocksource string) {
 
 func (h *vmHost) checksEnv() Env {
 	e := h.env()
+	e.Start = h.start
+	e.Sleep = func(ctx context.Context, d time.Duration) error {
+		if d != 10*time.Second {
+			h.t.Errorf("sleep %v, want 10s of probing", d)
+		}
+		return nil
+	}
 	e.Now = func() time.Time { return checksNow }
+	if err := os.MkdirAll(filepath.Join(e.StateDir, "builds", "b1"), 0o700); err != nil {
+		h.t.Fatal(err)
+	}
 	return e
 }
+
+var defaultWaitConverged, defaultProbeEpsilon = waitConverged, probeEpsilon
 
 func TestChecksPass(t *testing.T) {
 	h := newVMHost(t)
@@ -202,6 +236,27 @@ func TestChecksFail(t *testing.T) {
 		{"ip_forward", "forwarding/lab-host", func(h *vmHost) {
 			hostRoot.(fstest.MapFS)["proc/sys/net/ipv4/ip_forward"] = &fstest.MapFile{Data: []byte("0\n")}
 		}},
+		{"counter still", "counter/ua-1", func(h *vmHost) { h.hook["ua-1 sudo -n python3 -I -c "+probeFrame] = nil }},
+		{"frame not sent", "counter/ua-1", func(h *vmHost) { h.run["ua-1 sudo -n python3 -I -c "+probeFrame] = "0\n" }},
+		{"not converged", "ntp/ua-1", func(h *vmHost) {
+			waitConverged = func(context.Context, Env, lab.VM) error { return errors.New("not converged in 600s") }
+		}},
+		{"stratum", "ntp/ua-1", func(h *vmHost) {
+			h.run["ua-1 sudo -n chronyc ntpdata 10.78.0.1"] = strings.Replace(ntpdataText, "Stratum         : 10", "Stratum         : 3", 1)
+		}},
+		{"root delay", "ntp/ua-1", func(h *vmHost) {
+			h.run["ua-1 sudo -n chronyc ntpdata 10.78.0.1"] = strings.Replace(ntpdataText, "Root delay      : 0.000000", "Root delay      : 0.000100", 1)
+		}},
+		{"host unsynced", "ntp/ua-1", func(h *vmHost) { h.out["chronyc -c sources"] = "^,+,192.0.2.123,2,6,377,12,0,0,0\n" }},
+		{"epsilon", "epsilon/ua-1", func(h *vmHost) {
+			probeEpsilon = func(clock.Record) (time.Duration, error) { return 21 * time.Millisecond, nil }
+		}},
+		{"probe fails", "epsilon/ua-1", func(h *vmHost) { h.start = probeStarter(h.t, 1, "probe: OUT: No space left on device") }},
+		{"counter jumps", "counter/ua-1", func(h *vmHost) {
+			h.hook["ua-1 sudo -n python3 -I -c "+probeFrame] = func() {
+				h.out[sudoKey("nft", "-j", "list", "table", "bridge", "dravoip_lab")] = probeCounterJSON(9)
+			}
+		}},
 		{"deb layer", "packages/deb/worker-a", func(h *vmHost) { h.vmFail["worker-a apt-cache show kubectl=1.37.3-1.1"] = &lab.ExitError{Code: 100} }},
 	} {
 		h := newVMHost(t)
@@ -211,6 +266,48 @@ func TestChecksFail(t *testing.T) {
 		if f := failed(rec.Checks); err == nil || len(f) != 1 || !strings.HasPrefix(f[0], c.check+": ") {
 			t.Errorf("%s: err %v, failed %q; want only %s", c.name, err, f, c.check)
 		}
+	}
+}
+
+// ntpdataText is chronyc ntpdata of the lab host as a VM sees it.
+const ntpdataText = "Remote address  : 10.78.0.1 (0A4E0001)\nStratum         : 10\nRoot delay      : 0.000000 seconds\nRoot dispersion : 0.000000 seconds\nReference ID    : 7F7F0101 ()\n"
+
+// probeCounterJSON is nft -j list table bridge dravoip_lab with the probe
+// rule at count packets.
+func probeCounterJSON(count int) string {
+	return fmt.Sprintf(`{"nftables": [{"metainfo": {"version": "1.1.3", "json_schema_version": 1}}, {"table": {"family": "bridge", "name": "dravoip_lab", "handle": 7}}, `+
+		`{"chain": {"family": "bridge", "table": "dravoip_lab", "name": "pre", "handle": 1, "type": "filter", "hook": "prerouting", "prio": 0, "policy": "accept"}}, `+
+		`{"chain": {"family": "bridge", "table": "dravoip_lab", "name": "post", "handle": 2, "type": "filter", "hook": "postrouting", "prio": 0, "policy": "accept"}}, `+
+		`{"rule": {"family": "bridge", "table": "dravoip_lab", "chain": "pre", "handle": 3, "comment": "dravoip:probe", "expr": [{"match": {"op": "==", "left": {"meta": {"key": "iifname"}}, "right": "lm-ua-1"}}, {"counter": {"packets": %d, "bytes": 0}}]}}]}`, count)
+}
+
+type probeProc struct {
+	argv   []string
+	code   int
+	msg    string
+	stderr io.Writer
+}
+
+func (p *probeProc) Interrupt() error { return nil }
+
+// Wait writes a record of two probes to the file probe was given and msg
+// to stderr, and exits with code.
+func (p *probeProc) Wait() (int, error) {
+	rec := "host 6b2f0c1e-3c55-4c1e-9a43-57c0de6a1f00 812 4410\n" +
+		"0 1000 1300 1400 1700 0 2 1d3e5c7a-9b2f-4e61-8c0d-2a4b6c8e0f12 97 1530\n" +
+		"1 3000 3300 3400 3700 0 2 1d3e5c7a-9b2f-4e61-8c0d-2a4b6c8e0f12 97 1530\nfinal-missing 0\n"
+	_, _ = io.WriteString(p.stderr, p.msg)
+	return p.code, os.WriteFile(p.argv[4], []byte(rec), 0o600)
+}
+
+// probeStarter starts a fake probe at ua-1's responder that exits with
+// code after printing msg.
+func probeStarter(t *testing.T, code int, msg string) lab.Starter {
+	return func(_ context.Context, argv []string, _, stderr io.Writer) (lab.Proc, error) {
+		if len(argv) != 5 || filepath.Base(argv[0]) != "probe" || !slices.Equal(argv[1:4], []string{"10.78.0.21", "9500", "2000"}) {
+			t.Errorf("started %q, want probe 10.78.0.21 9500 2000 FILE", argv)
+		}
+		return &probeProc{argv: argv, code: code, msg: msg, stderr: stderr}, nil
 	}
 }
 
@@ -249,5 +346,15 @@ func TestChecksKeyExpiryWarns(t *testing.T) {
 	}
 	if rec.KeyExpiry.Unix() != soon {
 		t.Errorf("key expiry %v", rec.KeyExpiry)
+	}
+}
+
+func TestChecksFailClosedUnwired(t *testing.T) {
+	h := newVMHost(t)
+	rec := h.builtLab()
+	waitConverged, probeEpsilon = defaultWaitConverged, defaultProbeEpsilon
+	err := Checks(t.Context(), h.checksEnv(), rec)
+	if f := failed(rec.Checks); err == nil || len(f) != 2 || !strings.Contains(f[0], "ntp/ua-1: missing") || !strings.Contains(f[1], "epsilon/ua-1: missing") {
+		t.Errorf("err %v, failed %q; want ntp and epsilon missing", err, f)
 	}
 }

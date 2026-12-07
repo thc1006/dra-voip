@@ -17,15 +17,18 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/netip"
 	"os"
 	"os/user"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,7 +67,7 @@ func Checks(ctx context.Context, e Env, rec *lab.BuildRecord) error {
 		rec.VMs = append(rec.VMs, r)
 	}
 	for _, check := range []func(context.Context, Env, *lab.BuildRecord) []lab.Check{
-		checkClocksource, checkBoot, checkRuntime, checkAddresses, checkBridge, checkTimesync, checkKey, checkKubelet, checkFiles, checkForwarding,
+		checkClocksource, checkBoot, checkRuntime, checkAddresses, checkBridge, checkTimesync, checkKey, checkKubelet, checkFiles, checkForwarding, checkCounter, checkNTP, checkEpsilon,
 	} {
 		add(check(ctx, e, rec)...)
 	}
@@ -473,4 +476,123 @@ func checkForwarding(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check
 		rec.Forwarding = append(rec.Forwarding, lab.ForwardRead{Phase: "after:checks", Value: v})
 	}
 	return []lab.Check{result("forwarding/"+lab.HostRole, err)}
+}
+
+// probeFrame sends one broadcast frame of EtherType 0x88b5 from media0
+// with the interface's own source address, which the bridge accepts, and
+// prints the bytes sent. The lab table counts it on the probe tap.
+const probeFrame = `import socket
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind(("media0", 0))
+src = s.getsockname()[4]
+print(s.send(b"\xff" * 6 + src + b"\x88\xb5" + bytes(46)))`
+
+// checkCounter wants the probe counter of the lab table to count the one
+// frame ua-1 sends.
+func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
+	ua1, err := e.Lab.VM("ua-1")
+	read := func() (uint64, error) {
+		out, err := e.sudo(ctx, "nft", "-j", "list", "table", "bridge", "dravoip_lab")
+		if err != nil {
+			return 0, err
+		}
+		return lab.ProbeCounter(out)
+	}
+	var before, after uint64
+	if err == nil {
+		before, err = read()
+	}
+	var sent []byte
+	if err == nil {
+		sent, err = e.onVM(ctx, ua1, "sudo", "-n", "python3", "-I", "-c", probeFrame)
+	}
+	if err == nil && strings.TrimSpace(string(sent)) != "60" {
+		err = fmt.Errorf("the probe frame script printed %q, want 60 bytes sent", sent)
+	}
+	if err == nil {
+		after, err = read()
+	}
+	if err == nil && after != before+1 {
+		err = fmt.Errorf("the probe counter went from %d to %d, want one more", before, after)
+	}
+	return []lab.Check{result("counter/ua-1", err)}
+}
+
+// waitConverged waits for chrony in v to converge. It needs
+// clock.WaitConverged, which this branch's base lacks; until it is wired
+// the check fails.
+var waitConverged = func(context.Context, Env, lab.VM) error {
+	return errors.New("missing: the convergence wait (clock.WaitConverged) is not wired in")
+}
+
+// checkNTP wants ua-1, once its chrony has converged, to see the lab
+// host as a stratum 10 server with no root delay or dispersion, and the
+// host itself synced to a source.
+func checkNTP(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
+	ua1, err := e.Lab.VM("ua-1")
+	if err == nil {
+		err = waitConverged(ctx, e, ua1)
+	}
+	var out []byte
+	if err == nil {
+		out, err = e.onVM(ctx, ua1, "sudo", "-n", "chronyc", "ntpdata", e.Lab.MgmtGateway.String())
+	}
+	var d lab.NTPData
+	if err == nil {
+		d, err = lab.ParseNTPData(string(out))
+	}
+	if err == nil && (d.Stratum != 10 || d.RootDelay != 0 || d.RootDispersion != 0) {
+		err = fmt.Errorf("the lab host serves stratum %d, root delay %g s, root dispersion %g s; want 10, 0 and 0", d.Stratum, d.RootDelay, d.RootDispersion)
+	}
+	if err == nil {
+		out, _, err = e.Exec(ctx, []string{"chronyc", "-c", "sources"}, nil)
+	}
+	if _, ok := lab.SelectedSource(string(out)); err == nil && !ok {
+		err = errors.New("the lab host has no selected chrony source")
+	}
+	return []lab.Check{result("ntp/ua-1", err)}
+}
+
+// probeEpsilon returns the largest ε_rel of a probe record. It needs
+// clock.PreRun, which this branch's base lacks; until it is wired the
+// check fails.
+var probeEpsilon = func(clock.Record) (time.Duration, error) {
+	return 0, errors.New("missing: ε_rel (clock.PreRun) is not wired in")
+}
+
+// checkEpsilon probes ua-1's responder from the host for 10 s and wants
+// ε_rel within lab.BuildEpsilonMax.
+func checkEpsilon(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
+	file := filepath.Join(e.StateDir, "builds", rec.BuildID, "checks-probe.txt")
+	ua1, err := e.Lab.VM("ua-1")
+	var p lab.Proc
+	var stderr bytes.Buffer
+	if err == nil {
+		p, err = e.Start(ctx, []string{filepath.Join(e.StateDir, "bin", "probe"), ua1.Mgmt.String(), "9500", "2000", file}, io.Discard, &stderr)
+	}
+	if err == nil {
+		serr := e.Sleep(ctx, 10*time.Second)
+		ierr := p.Interrupt()
+		code, werr := p.Wait()
+		if err = errors.Join(serr, ierr, werr); err == nil && code != 0 {
+			// Its record may hold only the probes before the failure.
+			err = fmt.Errorf("probe exited %d: %q", code, bytes.TrimSpace(stderr.Bytes()))
+		}
+	}
+	var r clock.Record
+	if err == nil {
+		var f *os.File
+		if f, err = os.Open(file); err == nil {
+			r, err = clock.ParseProbes(f)
+			_ = f.Close() // read-only
+		}
+	}
+	var eps time.Duration
+	if err == nil {
+		eps, err = probeEpsilon(r)
+	}
+	if err == nil && eps > lab.BuildEpsilonMax {
+		err = fmt.Errorf("ε_rel reached %v, over %v", eps, lab.BuildEpsilonMax)
+	}
+	return []lab.Check{result("epsilon/ua-1", err)}
 }

@@ -19,6 +19,7 @@ package lab
 import (
 	"bytes"
 	"fmt"
+	"time"
 )
 
 // Versions are the pinned versions and hashes of what a lab is built from.
@@ -85,3 +86,8 @@ func (v Versions) Env() []byte {
 	}
 	return b.Bytes()
 }
+
+// BuildEpsilonMax is the largest ε_rel the build check allows over 10 s of
+// probes to a VM: the initial value of design section 8.1, until
+// oracle-v1.json fixes it.
+const BuildEpsilonMax = 20 * time.Millisecond
