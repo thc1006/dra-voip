@@ -53,6 +53,8 @@ type Session struct {
 	BootChanged []string
 	Stepped     []string
 	Smoke       []g0a.Check
+	// ProbesStopped is when the probes were stopped, on the host's clock.
+	ProbesStopped time.Time
 }
 
 // judgedSources are the monitors the verdict needs; chrony's samples are
@@ -165,8 +167,24 @@ func Judge(s Session, smoke []g0a.Check, cleanupErr, evidenceErr error) lab.Fina
 	}
 	v := lab.FinalVerdict{Schema: lab.VerdictSchema, BuildID: s.BuildID, RunID: s.RunID, OK: true}
 	for _, p := range lab.VerdictParts {
-		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: len(parts[p]) == 0, Reasons: parts[p]})
+		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: len(parts[p]) == 0, Reasons: parts[p], Notes: notes(s, p)})
 		v.OK = v.OK && len(parts[p]) == 0
 	}
 	return v
+}
+
+// notes says what the clock part rests on: the readings are only each
+// poll of the recordings, as the UA wrapper writes no w0, recorder
+// disconnect or anchor yet, and the probes, stopped once the outputs
+// were pulled, reach past the last poll by each VM's margin.
+func notes(s Session, part string) []string {
+	if part != "clock" || !s.Measured {
+		return nil
+	}
+	n := []string{"readings: wavpoll only; w0, recorder disconnect and the last recording anchor are not read"}
+	for _, vm := range slices.Sorted(maps.Keys(s.Tail)) {
+		n = append(n, fmt.Sprintf("%s: probes stopped at %s, %.0f ms past the last wavpoll on its clock",
+			vm, s.ProbesStopped.UTC().Format(time.RFC3339Nano), s.Tail[vm].MarginMs))
+	}
+	return n
 }

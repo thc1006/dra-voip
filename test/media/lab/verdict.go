@@ -112,6 +112,8 @@ type VerdictPart struct {
 	Name    string   `json:"name"`
 	OK      bool     `json:"ok"`
 	Reasons []string `json:"reasons,omitempty"`
+	// Notes say what the part rests on; they judge nothing.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // FinalVerdict is lab/verdict.json, the one verdict of a G0b run: OK only

@@ -112,3 +112,18 @@ func TestJudge(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgeClockNotes(t *testing.T) {
+	s := goodSession()
+	s.ProbesStopped = s.Start.Add(40 * time.Second)
+	v := Judge(s, []g0a.Check{{Name: "call confirmed"}}, nil, nil)
+	n := strings.Join(v.Parts[2].Notes, "\n")
+	if !v.OK || !strings.Contains(n, "readings: wavpoll only") || !strings.Contains(n, "ua-2: probes stopped at 2026-12-07T12:00:40Z, 130 ms past the last wavpoll") {
+		t.Errorf("clock notes %q", v.Parts[2].Notes)
+	}
+	for i, p := range v.Parts {
+		if i != 2 && len(p.Notes) > 0 {
+			t.Errorf("part %s has notes", p.Name)
+		}
+	}
+}

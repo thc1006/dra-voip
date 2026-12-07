@@ -186,6 +186,7 @@ func (r *run) finish(ctx context.Context) error {
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
 	defer cancel()
 	if r.probes != nil {
+		s.ProbesStopped = o.now()
 		tail, err := r.probes.Stop(tctx, s.Readings)
 		s.Tail = tail
 		if err != nil && s.Measured {
