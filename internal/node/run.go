@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -107,14 +108,14 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		return err
 	}
 	_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
-	p := publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
 		return kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
 			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
 			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
 			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
-	})
+	})}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/readyz", p.Readyz)
+	mux.HandleFunc("/readyz", pb.p.Readyz)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(cfg.Readyz) }()
 	defer func() { _ = srv.Shutdown(context.WithoutCancel(ctx)) }()
@@ -130,7 +131,7 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		if n := d.node.Load(); n != nil {
 			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx))
 		}
-		if err := errors.Join(err, publishRecord(ctx, p, cfg.Kube, d.node.Load(), n.NodeName)); err != nil {
+		if err := errors.Join(err, pb.publish(ctx, cfg.Kube, d.node.Load(), n.NodeName)); err != nil {
 			slog.Warn("periodic round failed", "err", err)
 		}
 		select {
@@ -141,8 +142,17 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	}
 }
 
-// publishRecord publishes the blocks of n, if any, for the Node node.
-func publishRecord(ctx context.Context, p *publish.Publisher, kube kubernetes.Interface, n *Node, node string) error {
+// publication publishes the blocks of a record when they or the Node's
+// UID change: each publication is a new generation of the pool.
+type publication struct {
+	p       *publish.Publisher
+	done    bool
+	uid     types.UID
+	entries []publish.Entry
+}
+
+// publish publishes the blocks of n, if any, for the Node node.
+func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n *Node, node string) error {
 	nd, err := kube.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
 	if err != nil {
 		return err
@@ -153,7 +163,14 @@ func publishRecord(ctx context.Context, p *publish.Publisher, kube kubernetes.In
 			return err
 		}
 	}
-	return p.Publish(ctx, nd.UID, entries)
+	if pb.done && nd.UID == pb.uid && slices.Equal(entries, pb.entries) {
+		return nil
+	}
+	if err := pb.p.Publish(ctx, nd.UID, entries); err != nil {
+		return err
+	}
+	pb.done, pb.uid, pb.entries = true, nd.UID, entries
+	return nil
 }
 
 // owned returns the record of all whose last owner is node, or nil

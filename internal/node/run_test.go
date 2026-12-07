@@ -196,3 +196,33 @@ func TestOwnedLastOwner(t *testing.T) {
 		}
 	}
 }
+
+// count counts the fake API server's requests of verb on resource.
+func (r *testRun) count(verb, resource string) int {
+	c := 0
+	for _, a := range r.kube.Actions() {
+		if a.GetVerb() == verb && a.GetResource().Resource == resource {
+			c++
+		}
+	}
+	return c
+}
+
+// Rounds that find the blocks and the Node unchanged publish nothing.
+func TestRunPublishesChangesOnly(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	writes := r.count("update", "resourceslices") + r.count("create", "resourceslices")
+	rounds := r.count("get", "nodes")
+	for deadline := time.Now().Add(10 * time.Second); r.count("get", "nodes") < rounds+10; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no 10 rounds")
+		}
+	}
+	if got := r.count("update", "resourceslices") + r.count("create", "resourceslices"); got != writes {
+		t.Errorf("%d slice writes in 10 rounds without a change, want none", got-writes)
+	}
+}
