@@ -347,6 +347,15 @@ type CfgRead struct {
 // Image is a container image the run used. We build those whose Ref
 // starts with OurImages and record their inputs, since nobody else can
 // fetch them by digest; the others are pulled by RepoDigest.
+//
+// hack/build-images.sh writes the inputs of an image we build to
+// _output/images/<name>.json in another form. Ref is its image; ID is
+// "sha256:" and its imageID; Base, AptSnapshot, and Upstream's Version and
+// Commit are as there. Patch.Description is its upstream.patch, and
+// Patch.SHA256 its upstream.patchSHA256, the hash of flush-patch.txt in
+// /usr/share/dra-voip/build-inputs/ of the image, which is
+// Patch.Content. SBOM names a copy of sbom.txt from the same directory,
+// whose hash is its sbomSHA256.
 type Image struct {
 	Name        string       `json:"name"`
 	Ref         string       `json:"ref"`
@@ -390,7 +399,9 @@ type Patch struct {
 // its macro, as the pjsua image prints it.
 type ConfBackend string
 
-// PjsuaBuild records how pjsua was built.
+// PjsuaBuild records how pjsua was built, from configure-args.txt,
+// conf-backend.txt and config-site.sha256 in
+// /usr/share/dra-voip/build-inputs/ of the pjsua image.
 type PjsuaBuild struct {
 	ConfigureArgs     []string    `json:"configureArgs,omitempty"`
 	ConferenceBackend ConfBackend `json:"conferenceBackend"`
