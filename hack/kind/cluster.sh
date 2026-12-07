@@ -19,8 +19,9 @@
 #
 # Creates or deletes the G1 kind cluster NAME, which must start with
 # dravoip-g1-, on rootless podman from hack/kind/cluster.yaml and the node
-# image KIND_NODE_IMAGE, by default the one hack/kind/build-node-image.sh
-# builds. The cluster has a podman network of its own name, and its
+# image that KIND_NODE_IMAGE_RECORD, the node-image.json of
+# hack/kind/build-node-image.sh, describes; create and record refuse an
+# image or a node with another image ID. The cluster has a podman network of its own name, and its
 # kubeconfig is DIR/kubeconfig, not the user's. create then records the
 # cluster in DIR/cluster.json, as record does; a failed create deletes what
 # it left. create needs kind v0.33.0 and refuses a cluster of that name that
@@ -31,8 +32,24 @@
 set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-image=${KIND_NODE_IMAGE:-localhost/dra-voip/kind-node:v1.37.3}
 export KIND_EXPERIMENTAL_PROVIDER=podman
+
+# node_image sets image and image_id from KIND_NODE_IMAGE_RECORD and checks
+# that the image of that name is still the one built.
+node_image() {
+  local id
+  if [[ ! -f ${KIND_NODE_IMAGE_RECORD:-} ]]; then
+    echo "cluster.sh: needs KIND_NODE_IMAGE_RECORD, the node-image.json of the node image" >&2
+    return 1
+  fi
+  image=$(jq -er .image "$KIND_NODE_IMAGE_RECORD") || return 1
+  image_id=$(jq -er .imageID "$KIND_NODE_IMAGE_RECORD") || return 1
+  id=$(podman image inspect --format '{{.Id}}' "$image") || return 1
+  if [[ ${id#sha256:} != "$image_id" ]]; then
+    echo "cluster.sh: $image is ${id#sha256:}, not $image_id of $KIND_NODE_IMAGE_RECORD" >&2
+    return 1
+  fi
+}
 
 # in_session CMD... runs CMD in a session of its own and waits for it, so
 # that stop_create can stop it with everything it started.
@@ -68,6 +85,7 @@ create() { # NAME DIR
     printf 'cluster.sh: %s exists; not creating it:\n%s\n' "$1" "$left" >&2
     return 1
   fi
+  node_image || return 1
   # kind waits only for the control plane and returns 0 when the wait runs
   # out, so every node's Ready condition is waited for here; 300 s is what
   # K01 on kind used. record runs in a process of its own, so that errexit
@@ -98,11 +116,12 @@ echo "ipUnprivilegedPortStart=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_star
 sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
 sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env'
 
-# record NAME DIR writes DIR/cluster.json: the versions, the NodePort range
-# and, for each node, its image, nodeInfo, Ready condition and what probe
-# prints.
+# record NAME DIR writes DIR/cluster.json: the versions, the NodePort range,
+# the node image (its build record and the digest of the image the nodes
+# run), the SHA-256 of the config files and, for each node, its image,
+# nodeInfo, Ready condition and what probe prints.
 record() {
-  local node range kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
+  local node range other used kubectl=(podman exec "$1-control-plane" kubectl --kubeconfig /etc/kubernetes/admin.conf)
   range=$(podman exec "$1-control-plane" cat /etc/kubernetes/manifests/kube-apiserver.yaml |
     sed -n 's/^ *- --service-node-port-range=//p')
   for node in $(kind get nodes --name "$1"); do
@@ -113,13 +132,28 @@ record() {
         {name: $name, imageID: $imageID, nodeInfo: $node.status.nodeInfo,
          ready: ($node.status.conditions[] | select(.type == "Ready") | {status, lastTransitionTime})}'
   done | jq -s 'sort_by(.name)' >"$2/nodes.json"
+  node_image
+  other=$(jq -r --arg id "$image_id" '.[] | select(.imageID != $id) | "\(.name) runs image \(.imageID), not \($id)"' "$2/nodes.json")
+  if [[ -n $other ]]; then
+    echo "cluster.sh: $other" >&2
+    exit 1
+  fi
+  used=$(podman image inspect --format '{{.Digest}}' "$image_id")
   # Without the flag, the API server's default range applies.
   jq -n --arg kind "$(kind version)" --arg podman "$(podman version --format '{{.Client.Version}}')" \
     --arg image "$image" --argjson server "$("${kubectl[@]}" version -o json)" \
     --arg serviceNodePortRange "${range:-30000-32767}" \
     --arg serviceNodePortRangeSource "$([[ -n $range ]] && echo flag || echo default)" \
-    --slurpfile nodes "$2/nodes.json" \
-    '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]' >"$2/cluster.json"
+    --slurpfile nodes "$2/nodes.json" --slurpfile build "$KIND_NODE_IMAGE_RECORD" \
+    --arg record "$KIND_NODE_IMAGE_RECORD" --arg used "$used" \
+    --arg cluster "$(sha256sum <"$root/hack/kind/cluster.yaml")" \
+    --arg podSecurity "$(sha256sum <"$root/hack/kind/pod-security.yaml")" \
+    '$ARGS.named | .server = .server.serverVersion | .nodes = .nodes[0]
+      | .nodeImage = ($build[0] | {imageID, digest, archivePath, archiveSHA256})
+        + {record: $record, usedDigest: $used}
+      | .configs = {"hack/kind/cluster.yaml": ($cluster | split(" ")[0]),
+          "hack/kind/pod-security.yaml": ($podSecurity | split(" ")[0])}
+      | del(.build, .record, .used, .cluster, .podSecurity)' >"$2/cluster.json"
   rm "$2/nodes.json"
 }
 
