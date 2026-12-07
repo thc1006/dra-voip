@@ -188,6 +188,44 @@ func TestFailAssumes(t *testing.T) {
 	}
 }
 
+// TestObservedSize checks that Observed result stays short with many
+// calls, and that a draft GitHub would refuse is not written.
+func TestObservedSize(t *testing.T) {
+	data, err := os.ReadFile(testdata + "lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Verdict = &runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: reasons}
+	side := &runjson.Side{Packets: 3000}
+	clean := runjson.LossResult{Denominator: 3000, Sender: side, Receiver: side}
+	lossy := clean
+	lossy.Lost = 2
+	r.Directions = nil
+	for i := range 4000 {
+		d := runjson.Direction{CallID: "c@ua-a", From: "ua-a", To: "ua-b", Loss: runjson.DirectionLoss{SenderToRelay: clean, RelayToReceiver: clean, EndToEnd: clean}}
+		if i%2 == 0 {
+			d.Loss.EndToEnd = lossy
+		}
+		r.Directions = append(r.Directions, d)
+	}
+	got, err := facts(r, r, "G2", "FAIL", "Unknown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := got[strings.Index(got, "### Observed result"):strings.Index(got, "### Cause")]
+	if strings.Contains(observed, "lost 0/") || strings.Count(observed, "\n- ") != 41 || !strings.Contains(observed, "\n- and 1961 more, in the evidence bundle\n") {
+		t.Errorf("%d characters, Observed result:\n%s", len(got), observed)
+	}
+	r.Verdict.Reasons = []runjson.Reason{runjson.Reason("content/sdp: " + strings.Repeat("x", 65536))}
+	if _, err := facts(r, r, "G2", "FAIL", "Unknown"); err == nil || !strings.Contains(err.Error(), "65536") {
+		t.Errorf("long reason: err = %v", err)
+	}
+}
+
 func TestLossLine(t *testing.T) {
 	side := &runjson.Side{Packets: 2999}
 	for _, tc := range []struct {

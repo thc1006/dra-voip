@@ -40,6 +40,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -56,6 +57,14 @@ const maxTable = 1 << 20
 
 // failAssumes says what a FAIL draft takes on trust.
 const failAssumes = "the verdict FAIL assumes that attempts 1 and 2 of the case failed too; issue-facts read only this run"
+
+// maxObserved bounds the lines of Observed result, since a run may have
+// thousands of calls, and maxBody is the most characters GitHub takes in
+// the body of an issue.
+const (
+	maxObserved = 40
+	maxBody     = 65536
+)
 
 // openDraft creates the draft and never overwrites one. A test replaces it
 // to make the write or the close fail.
@@ -310,7 +319,9 @@ func tableCells(line string) []string {
 }
 
 // facts renders the fact fields under the headings of the issue form, to
-// be pasted field by field. The form shows Environment and versions as a
+// be pasted field by field. Observed result has the reasons and the legs
+// that lost or gained packets, had a gap or receiver conflicts, or could
+// not be estimated. The form shows Environment and versions as a
 // code block, so the draft does not fence it.
 // first is the first run of the case that did not pass, r itself if
 // none came before. Text from run.json is code in the Markdown fields,
@@ -339,16 +350,25 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 	p("### Evidence\n")
 	p("TODO: link to the evidence bundle of run %s, attempt %d, started %s.\n", r.RunID, r.Attempt, r.Start.Format(time.RFC3339Nano))
 	p("### Observed result\n")
+	var observed []string
 	for _, reason := range r.Verdict.Reasons {
-		p("- %s", code(string(reason)))
+		observed = append(observed, code(string(reason)))
 	}
 	for _, d := range r.Directions {
 		for _, leg := range []struct {
 			name string
 			l    runjson.LossResult
 		}{{"senderToRelay", d.Loss.SenderToRelay}, {"relayToReceiver", d.Loss.RelayToReceiver}, {"endToEnd", d.Loss.EndToEnd}} {
-			p("- %s %s to %s %s: %s", code(d.CallID), d.From, d.To, leg.name, loss(leg.l))
+			if l := leg.l; l.Unestimable != "" || l.Lost > 0 || l.Extra > 0 || l.Gap > 0 || l.Receiver.Conflicts > 0 {
+				observed = append(observed, fmt.Sprintf("%s %s to %s %s: %s", code(d.CallID), d.From, d.To, leg.name, loss(l)))
+			}
 		}
+	}
+	if n := len(observed) - maxObserved; n > 0 {
+		observed = append(observed[:maxObserved], fmt.Sprintf("and %d more, in the evidence bundle", n))
+	}
+	for _, o := range observed {
+		p("- %s", o)
 	}
 	p("\n### Cause\n\n%s\n", cause)
 	p("### Environment and versions\n")
@@ -374,6 +394,9 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 	}
 	if k := r.Build.Kubernetes; k != nil {
 		p("Kubernetes %s, containerd %s, runc %s", k.Version, k.Containerd, k.Runc)
+	}
+	if n := utf8.RuneCountInString(b.String()); err == nil && n > maxBody {
+		err = fmt.Errorf("the draft has %d characters, and an issue takes at most %d", n, maxBody)
 	}
 	return b.String(), err
 }
