@@ -1,0 +1,83 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
+)
+
+// monRun is a run context whose lab directory exists.
+func monRun(t *testing.T) RunContext {
+	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: t.TempDir(),
+		Sets: Sets{Boot: lab.G0b().Names(), Steal: lab.G0b().StealHosts(), Clock: []string{"ua-1", "ua-2"}}}
+	if err := os.MkdirAll(filepath.Join(rc.Dir, "lab"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return rc
+}
+
+func TestHostSampler(t *testing.T) {
+	useHost(t, hostFiles())
+	d := testDeps(t, newLabFake(t))
+	rc := monRun(t)
+	rc.Sets.Steal = []string{lab.HostRole}
+	ws := stealMonitors(d, rc)
+	if len(ws) != 1 || ws[0].start(context.Background()) != nil {
+		t.Fatalf("%d watches", len(ws))
+	}
+	time.Sleep(20 * time.Millisecond)
+	r := ws[0].stop(context.Background())[0]
+	if r.Source != "steal-time" || r.Host != lab.HostRole || !r.Ready || r.End != EndStopped || r.Samples < 2 ||
+		r.LastSample.Before(r.From.Add(-time.Second)) || r.To.Before(r.LastSample) || r.File != "lab/steal-lab-host.txt" {
+		t.Errorf("record %+v", r)
+	}
+	f, err := os.Open(filepath.Join(rc.Dir, r.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }() // read only
+	if s, err := lab.ParseStealSamples(f); err != nil || len(s) != r.Samples {
+		t.Errorf("%d samples, %v; the record has %d", len(s), err, r.Samples)
+	}
+
+	// A read that fails is a sample of "error", not an end.
+	s := &hostSampler{d: d, file: filepath.Join(rc.Dir, "x.txt"), rec: MonitorRecord{Source: "x"},
+		read: func(context.Context) (string, error) { return "", errors.New("no") }}
+	if err := s.start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.stop(context.Background())[0]; r.End != EndStopped {
+		t.Errorf("%+v", r)
+	}
+	if b, _ := os.ReadFile(s.file); len(b) == 0 || string(b[len(b)-6:]) != "error\n" {
+		t.Errorf("x.txt %q", b)
+	}
+	bad := &hostSampler{d: d, file: filepath.Join(rc.Dir, "missing", "y.txt"), rec: MonitorRecord{Source: "y"}}
+	if err := bad.start(context.Background()); err == nil {
+		t.Error("a sampler without its file started")
+	}
+	if r := bad.stop(context.Background())[0]; r.Ready || r.End != EndFailedToStart {
+		t.Errorf("%+v", r)
+	}
+}
