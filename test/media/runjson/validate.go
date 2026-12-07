@@ -406,6 +406,47 @@ var g0Items = []g0Item{
 	{"smoke", "M20", list("port-block"), nil, nil, nil},
 }
 
+// G0Item is one G0 item: a case of a purpose, its variants, the outcomes
+// it may declare, the judgment kinds that must fail when it declares
+// fail, and the environments it runs in. A nil list means no variant, no
+// outcome, or every G0 environment the purpose allows.
+type G0Item struct {
+	Purpose  Purpose
+	CaseID   string
+	Variants []string
+	Declared []Declared
+	Checks   []string
+	Envs     []Environment
+}
+
+// G0Items returns a copy of the G0 items that Validate holds G0 runs to.
+func G0Items() []G0Item {
+	items := make([]G0Item, len(g0Items))
+	for i, it := range g0Items {
+		items[i] = G0Item{
+			Purpose:  it.purpose,
+			CaseID:   it.caseID,
+			Variants: slices.Clone(it.variants),
+			Declared: convert[Declared](it.declared),
+			Checks:   slices.Clone(it.checks),
+			Envs:     convert[Environment](it.envs),
+		}
+	}
+	return items
+}
+
+// convert returns s as a list of T, nil if s is nil.
+func convert[T ~string](s []string) []T {
+	if s == nil {
+		return nil
+	}
+	out := make([]T, len(s))
+	for i, v := range s {
+		out[i] = T(v)
+	}
+	return out
+}
+
 // formalCaseID matches every case ID in docs/acceptance.md.
 var formalCaseID = regexp.MustCompile(`^[A-Z]+[0-9]{2}(-[A-Z0-9]+)?$`)
 
