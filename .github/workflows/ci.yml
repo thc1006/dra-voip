@@ -142,6 +142,14 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-${{ hashFiles('**/go.sum') }}-
             go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ github.job }}-
+      # The evidence mask reads captures with tcpdump, and its self-test
+      # fails under CI without it.
+      - name: Install tcpdump
+        run: |
+          if ! command -v tcpdump >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tcpdump
+          fi
       - run: make verify
 
   # A separate job so it runs in parallel with verify; no path condition either.
