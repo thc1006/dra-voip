@@ -55,7 +55,7 @@ func fakeCluster(t *testing.T, facts string) {
 
 const good = `{"netnsMode":"ioctl","PortRange":"32768 60999","UnprivilegedPortStart":"1024",
 	"UDP":{"Complete":true},"TCP":{"Complete":true},"KubeletVerbosity":"4",
-	"Containerd":{"EnableCDI":true,"SystemdCgroup":true,"CDISpecDirs":["/var/run/cdi"]}}`
+	"Containerd":{"EnableCDI":true,"CDISpecDirs":["/var/run/cdi"]}}`
 
 type noRecords struct{}
 

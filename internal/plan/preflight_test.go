@@ -71,7 +71,7 @@ func lines(t *testing.T, r Report) []string {
 
 var goodHost = HostFacts{NetNSMode: "ioctl", PortRange: "32768\t60999", UnprivilegedPortStart: "1024",
 	UDP: sockdiag.Dump{Complete: true}, TCP: sockdiag.Dump{Complete: true}, KubeletVerbosity: "4",
-	Containerd: ContainerdConfig{EnableCDI: true, SystemdCgroup: true, CDISpecDirs: []string{"/etc/cdi", files.CDIDir}}}
+	Containerd: ContainerdConfig{EnableCDI: true, CDISpecDirs: []string{"/etc/cdi", files.CDIDir}}}
 
 // apiserver is a kube-apiserver Pod with args.
 func apiserver(name string, args ...string) *corev1.Pod {

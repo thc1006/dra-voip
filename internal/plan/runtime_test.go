@@ -39,11 +39,10 @@ const dump = `[plugins]
 
 func TestParseContainerd(t *testing.T) {
 	c := parseContainerd(dump)
-	if !c.EnableCDI || !c.SystemdCgroup || !slices.Equal(c.CDISpecDirs, []string{"/etc/cdi", files.CDIDir}) {
+	if !c.EnableCDI || !slices.Equal(c.CDISpecDirs, []string{"/etc/cdi", files.CDIDir}) {
 		t.Errorf("%+v", c)
 	}
-	off := strings.NewReplacer("enable_cdi = true", "enable_cdi = false", "SystemdCgroup = true", "SystemdCgroup = false").Replace(dump)
-	if c := parseContainerd(off); c.EnableCDI || c.SystemdCgroup {
+	if c := parseContainerd(strings.Replace(dump, "enable_cdi = true", "enable_cdi = false", 1)); c.EnableCDI {
 		t.Errorf("off: %+v", c)
 	}
 }
@@ -84,14 +83,13 @@ func TestPreflightRuntimeItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"ok   containerd-cdi a", "ok   systemd-cgroup a", "ok   cdi-other-dirs a", "ok   kubelet-verbosity a", "ok   nft a",
+		"ok   containerd-cdi a", "ok   cdi-other-dirs a", "ok   kubelet-verbosity a", "ok   nft a",
 		`FAIL containerd-cdi b: cdi_spec_dirs ["/etc/cdi"] has no /var/run/cdi`,
-		"FAIL systemd-cgroup b: runc's SystemdCgroup is not true",
 		"FAIL cdi-other-dirs b: specs of kind dra.voip/endpoint outside /var/run/cdi: /etc/cdi/dra.voip-claim-1.json",
 		`FAIL kubelet-verbosity b: kubelet logging.verbosity is "2", not 4`,
 		"FAIL nft b: counter media-ep-1: nftcount: not found",
 		"FAIL containerd-cdi c: containerd config dump: exit status 1",
-		"ok   systemd-cgroup c", "ok   cdi-other-dirs c", "ok   nft c",
+		"ok   cdi-other-dirs c", "ok   nft c",
 	}
 	if got := only(lines(t, r), "containerd-cdi", "systemd-cgroup", "cdi-other-dirs", "kubelet-verbosity", "nft"); !slices.Equal(got, want) {
 		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -233,7 +233,7 @@ func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 		}
 	}
 	if out, err := runCmd(ctx, "containerd", "config", "dump"); err != nil {
-		fail(fmt.Errorf("containerd config dump: %w", err), "containerd-cdi", "systemd-cgroup", "cdi-other-dirs")
+		fail(fmt.Errorf("containerd config dump: %w", err), "containerd-cdi", "cdi-other-dirs")
 	} else {
 		f.Containerd = parseContainerd(string(out))
 		if f.OurSpecs, err = ourSpecs(f.Containerd.CDISpecDirs, files.CDIDir); err != nil {

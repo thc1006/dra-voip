@@ -208,7 +208,7 @@ func TestCollectRuntime(t *testing.T) {
 	nftTable = func(context.Context, string) (uint64, error) { return 0, nftcount.ErrNotFound }
 	f = HostFacts{}
 	collectRuntime(t.Context(), &f, nil)
-	for _, item := range []string{"containerd-cdi", "systemd-cgroup", "cdi-other-dirs", "kubelet-verbosity", "nft"} {
+	for _, item := range []string{"containerd-cdi", "cdi-other-dirs", "kubelet-verbosity", "nft"} {
 		if f.Errs[item] == "" {
 			t.Errorf("%s: no error in %v", item, f.Errs)
 		}
