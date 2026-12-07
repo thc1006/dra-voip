@@ -241,6 +241,9 @@ func (c *Counts) added(root string, inc []byte, depth int) error {
 	if depth == 1 && !found {
 		c.Archived = slices.Insert(c.Archived, i, ArchiveCount{Incarnation: binary.BigEndian.Uint64(inc)})
 	}
+	if depth == 2 && !found {
+		return &ValueError{Corrupt, bs("meta", "counts"), fmt.Sprintf("incarnation %d is not counted", binary.BigEndian.Uint64(inc))}
+	}
 	if depth == 2 {
 		c.Archived[i].Records++
 	}

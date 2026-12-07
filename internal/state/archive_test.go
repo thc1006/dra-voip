@@ -221,3 +221,21 @@ func slicesEqual(a, b [][]byte) bool {
 	}
 	return len(a) > 0
 }
+
+// An archived incarnation that meta/counts does not list is corrupt, not
+// a panic or a count on the wrong incarnation.
+func TestArchiveIntoUncountedIncarnation(t *testing.T) {
+	db := recordDB(t)
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		a, err := tx.CreateBucketIfNotExists([]byte("archive"))
+		if err != nil {
+			return err
+		}
+		_, err = a.CreateBucket([]byte{0, 0, 0, 0, 0, 0, 0, 1})
+		return err
+	})
+	err := Update(db, func(tx *LocalTx) error { return tx.ArchiveRecord(testRecord) })
+	if verdict(err) != Corrupt {
+		t.Errorf("ArchiveRecord = %v, want corrupt", err)
+	}
+}
