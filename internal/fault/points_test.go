@@ -22,7 +22,7 @@ import (
 )
 
 func TestPointNamesComplete(t *testing.T) {
-	// The 20 crash points, in the order of the steps.
+	// The 22 crash points, in the order of the steps.
 	want := []string{
 		"prepare/after-intent",
 		"prepare/after-witness",
@@ -44,6 +44,8 @@ func TestPointNamesComplete(t *testing.T) {
 		"heartbeat/after-cas",
 		"reconcile/row5-files",
 		"wid/after-chunk-reseal",
+		"create/after-open",
+		"create/before-rename",
 	}
 	if !slices.Equal(all, want) {
 		t.Errorf("points\n%q\nwant\n%q", all, want)
