@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -116,7 +117,12 @@ func (l *LocalTx) WriteIntent(r string, txn ids.TxnID, in Intent) error {
 }
 
 func (l *LocalTx) writeIntent(r string, txn ids.TxnID, in Intent) error {
-	if getValue(l.tx, intentPath(r), txn[:]) != nil || getValue(l.tx, bs("rec", r, "abandoned"), txn[:]) != nil {
+	used := getValue(l.tx, intentPath(r), txn[:]) != nil || getValue(l.tx, bs("rec", r, "abandoned"), txn[:]) != nil
+	if b := bucketAt(l.tx, bs("rec", r, "attempts")); b != nil {
+		k, _ := b.Cursor().Seek(txn[:])
+		used = used || bytes.HasPrefix(k, txn[:])
+	}
+	if used {
 		return fmt.Errorf("txnID %v is in use", txn)
 	}
 	in.Attempts = 0
@@ -160,6 +166,9 @@ func (l *LocalTx) AddAttempt(r string, txn ids.TxnID, w ids.WriteID) (uint32, er
 	}
 	in.Attempts++
 	path, key := bs("rec", r, "attempts"), binary.BigEndian.AppendUint32(txn[:], in.Attempts)
+	if getValue(l.tx, path, key) != nil {
+		return 0, fmt.Errorf("attempt %d of %v is stored already", in.Attempts, txn)
+	}
 	if err := put(l.tx, path, key, Seal(path, key, Header{KindAttempt, payloadV1, Binary}, w[:])); err != nil {
 		return 0, err
 	}

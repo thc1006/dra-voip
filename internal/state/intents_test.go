@@ -211,3 +211,30 @@ func TestIntentCounts(t *testing.T) {
 		}
 	}
 }
+
+// A txnID whose attempts are stored stays in use after its intent is
+// deleted, and an attempt is never written over.
+func TestTxnIDWithAttemptsStaysUsed(t *testing.T) {
+	db := intentDB(t)
+	relax := testIntent
+	relax.Kind, relax.EndpointSHA256, relax.CDISHA256 = IntentRelax, "", ""
+	localUpdate(t, db, func(tx *LocalTx) error { return tx.DeleteIntent(testRecord, testTxn) })
+	if err := Update(db, func(tx *LocalTx) error { return tx.WriteIntent(testRecord, testTxn, relax) }); err == nil {
+		t.Error("reused a txnID whose attempts are stored")
+	}
+	next := ids.TxnID{0x7d}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		if err := tx.WriteIntent(testRecord, next, relax); err != nil {
+			return err
+		}
+		_, err := tx.AddAttempt(testRecord, next, ids.WriteID{1})
+		return err
+	})
+	// An intent whose count is behind its attempts.
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		return putJSON(tx, intentPath(testRecord), next[:], KindIntent, &relax)
+	})
+	if err := Update(db, func(tx *LocalTx) error { _, err := tx.AddAttempt(testRecord, next, ids.WriteID{2}); return err }); err == nil {
+		t.Error("AddAttempt wrote over a stored attempt")
+	}
+}
