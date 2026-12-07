@@ -169,8 +169,10 @@ check "create records the default NodePort range" json \
 check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
   "$name-control-plane image-of-$name-control-plane v1.37.3 on $name-control-plane, $name-worker image-of-$name-worker v1.37.3 on $name-worker, $name-worker2 image-of-$name-worker2 v1.37.3 on $name-worker2"
 ports="$(tr '\t' - </proc/sys/net/ipv4/ip_local_port_range) $(</proc/sys/net/ipv4/ip_local_reserved_ports)"
+ports+=" $(</proc/sys/net/ipv4/ip_unprivileged_port_start)"
 check "create records the nodes' kubelets and ports" json \
-  '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts, .kubeletFlags] | join(" ")] | unique | join(", ")' \
+  '[.nodes[] | [.cgroupDriver, .cgroupRoot, .ipLocalPortRange, .ipLocalReservedPorts,
+    .ipUnprivilegedPortStart, .kubeletFlags] | join(" ")] | unique | join(", ")' \
   "systemd /kubelet $ports --node-ip=x, systemd /kubelet $ports --node-ip=x --v=4"
 check "create waits for every node to be Ready" calls podman \
   "kubectl --kubeconfig /etc/kubernetes/admin.conf wait --for=condition=Ready node --all --timeout=300s" 1

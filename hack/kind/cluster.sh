@@ -88,12 +88,13 @@ create() { # NAME DIR
   fi
 }
 
-# probe prints the local port sysctls and the kubelet's cgroup settings and
+# probe prints the port sysctls and the kubelet's cgroup settings and
 # flags of the node it runs in. Not read: dash reads one byte at a time, and
 # a sysctl file reads empty after its first byte.
 # shellcheck disable=SC2016 # expanded in the node
 probe='echo "ipLocalPortRange=$(tr "\t" - </proc/sys/net/ipv4/ip_local_port_range)"
 echo "ipLocalReservedPorts=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
+echo "ipUnprivilegedPortStart=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)"
 sed -n "s/^\(cgroupDriver\|cgroupRoot\): /\1=/p" /var/lib/kubelet/config.yaml
 sed -n "s/^KUBELET_KUBEADM_ARGS=\"\(.*\)\"$/kubeletFlags=\1/p" /var/lib/kubelet/kubeadm-flags.env'
 
