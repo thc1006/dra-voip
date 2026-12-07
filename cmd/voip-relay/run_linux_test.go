@@ -24,6 +24,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,9 +36,19 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-type node struct{ reply authority.Reply }
+// node answers AuthorizeStart with reply, and AlreadyAuthorized after an OK.
+type node struct {
+	reply authority.Reply
+	given *atomic.Bool
+}
 
-func (n node) AuthorizeStart(context.Context, authority.Caller) authority.Reply { return n.reply }
+func (n node) AuthorizeStart(context.Context, authority.Caller) authority.Reply {
+	if n.given.Load() {
+		return authority.Reply{Result: authority.AlreadyAuthorized, Detail: "epoch held"}
+	}
+	n.given.Store(n.reply.Result == authority.OK)
+	return n.reply
+}
 func (node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
@@ -87,7 +99,7 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
 	if err := os.WriteFile(filepath.Join(dir, files.EndpointName), j, files.EndpointMode); err != nil {
 		t.Fatal(err)
 	}
-	s, err := authority.Listen(dir, node{reply}, func(string, int, int) error { return nil })
+	s, err := authority.Listen(dir, node{reply, new(atomic.Bool)}, func(string, int, int) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,9 +125,9 @@ func TestRejectionInTerminationMessage(t *testing.T) {
 func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	b := hostBlock(t)
 	fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
-	var stderr bytes.Buffer
+	var stderr syncBuffer
 	done := make(chan int, 1)
-	go func() { done <- run([]string{"run"}, &stderr) }()
+	go func() { done <- run([]string{"run", "--demo-authorize-twice"}, &stderr) }()
 	for end := time.Now().Add(10 * time.Second); relay.Probe(readySocket) != nil; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("not ready: %s", stderr.String())
@@ -129,7 +141,8 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if rc := <-done; rc != 0 || !strings.Contains(stderr.String(), "holding an epoch") {
+	if rc := <-done; rc != 0 || !strings.Contains(stderr.String(), "holding an epoch") ||
+		!strings.Contains(stderr.String(), `msg="second AuthorizeStart" result=AlreadyAuthorized detail="epoch held"`) {
 		t.Errorf("exit %d, stderr %q", rc, stderr.String())
 	}
 	if _, err := os.Stat(terminationLog); err == nil {
@@ -148,4 +161,22 @@ func TestRunNeedsEndpoint(t *testing.T) {
 	if msg, _ := os.ReadFile(terminationLog); !strings.Contains(string(msg), "endpoint.json has mode") {
 		t.Errorf("termination message %q", msg)
 	}
+}
+
+// syncBuffer is a bytes.Buffer the relay writes while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

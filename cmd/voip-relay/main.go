@@ -29,12 +29,13 @@ import (
 	"github.com/thc1006/dra-voip/internal/relay"
 )
 
-const usage = `usage: voip-relay run [--demo-media]
+const usage = `usage: voip-relay run [--demo-media] [--demo-authorize-twice]
        voip-relay install DST
        voip-relay probe
 
---demo-media starts RTPengine and the NG gate without ConfirmStart, for
-the demo only.`
+--demo-media starts RTPengine and the NG gate without ConfirmStart, and
+--demo-authorize-twice asks for a second epoch and logs the answer; both
+are for the demo only.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
@@ -53,11 +54,12 @@ func run(args []string, stderr io.Writer) int {
 		f := flag.NewFlagSet("run", flag.ContinueOnError)
 		f.SetOutput(io.Discard)
 		demoMedia := f.Bool("demo-media", false, "")
+		twice := f.Bool("demo-authorize-twice", false, "")
 		if f.Parse(args[1:]) != nil || f.NArg() > 0 {
 			_, _ = fmt.Fprintln(stderr, usage)
 			return 2
 		}
-		err = runRelay(*demoMedia, slog.New(slog.NewTextHandler(stderr, nil)))
+		err = runRelay(*demoMedia, *twice, slog.New(slog.NewTextHandler(stderr, nil)))
 		if err != nil {
 			// Kubernetes shows it in the Pod's status.
 			_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)

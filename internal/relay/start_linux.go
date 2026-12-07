@@ -44,7 +44,7 @@ func Authorize(ctx context.Context, dial func(context.Context) (net.Conn, error)
 	end := time.Now().Add(retryBudget)
 	wait := firstRetry
 	for {
-		c, r, err := authorizeOnce(ctx, dial)
+		c, r, err := AuthorizeOnce(ctx, dial)
 		if err == nil && r.Result == authority.OK {
 			return c, r.Epoch, nil
 		}
@@ -69,9 +69,9 @@ func Authorize(ctx context.Context, dial func(context.Context) (net.Conn, error)
 	}
 }
 
-// authorizeOnce sends one AuthorizeStart and reads the reply within
+// AuthorizeOnce sends one AuthorizeStart and reads the reply within
 // authority.RequestTimeout.
-func authorizeOnce(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, authority.Reply, error) {
+func AuthorizeOnce(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, authority.Reply, error) {
 	var r authority.Reply
 	c, err := dial(ctx)
 	if err != nil {

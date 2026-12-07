@@ -36,7 +36,7 @@ var mountDir = files.MountDir
 
 // runRelay reads endpoint.json, binds the gate, gets an epoch and holds it
 // until SIGTERM, which ends the relay before ConfirmStart.
-func runRelay(demoMedia bool, log *slog.Logger) error {
+func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	e, err := relay.ReadEndpoint(mountDir)
@@ -61,6 +61,14 @@ func runRelay(demoMedia bool, log *slog.Logger) error {
 	}
 	defer func() { _ = conn.Close() }()
 	log.Info("holding an epoch", "claim", e.ClaimUID, "device", e.DeviceName, "epoch", epoch)
+	if twice {
+		// The node must refuse a second epoch while this one is held.
+		c, r, err := relay.AuthorizeOnce(ctx, dial)
+		if c != nil {
+			_ = c.Close()
+		}
+		log.Info("second AuthorizeStart", "result", r.Result, "detail", r.Detail, "err", err)
+	}
 	l, err := relay.ServeReady(readySocket)
 	if err != nil {
 		return err
