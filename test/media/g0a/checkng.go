@@ -161,10 +161,11 @@ type ngDatagram struct {
 // retransmission reuses it) and at least one answer and delete, no new
 // answer after a delete, each delete answered ok; other relays none of its
 // commands. A reply answers a request with its cookie, from the request's
-// destination to its source, after it. NG datagrams that do not parse fail
-// all four NG checks, since one could be a second offer, a late answer, a
-// delete with no ok reply or a command to another relay. Kamailio's log
-// must have G0-READY and no G0-FAIL.
+// destination to its source, after it. NG datagrams between Kamailio and an
+// NG port that do not parse fail all four NG checks, since one could be a
+// second offer, a late answer, a delete with no ok reply or a command to
+// another relay; others are skipped. Kamailio's log must have G0-READY and
+// no G0-FAIL.
 func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte) []Check {
 	names := []string{"ng offer", "ng answer", "ng delete", "ng other relays"}
 	logCheck := Check{Name: kamailioLogCheck, Err: checkKamailioLog(kamailioLog)}
@@ -206,7 +207,9 @@ func CheckNG(udps []capture.UDP, t topology.Topology, c Call, kamailioLog []byte
 		m, err := parseNG(u.Payload)
 		switch {
 		case err != nil:
-			unparsed++
+			if (toNG && u.Src.Addr() == t.Kamailio.IP) || (fromNG && u.Dst.Addr() == t.Kamailio.IP) {
+				unparsed++
+			}
 		case fromNG:
 			replies = append(replies, ngDatagram{i, u.Src, u.Dst, m})
 		case u.Src.Addr() != t.Kamailio.IP || m.dict["call-id"] != invite.m.CallID || m.dict["command"] == "ping":
