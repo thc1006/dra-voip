@@ -17,7 +17,11 @@ limitations under the License.
 package g0a
 
 import (
+	"fmt"
 	"net/netip"
+	"slices"
+
+	"github.com/gopacket/gopacket/layers"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/rtp"
@@ -29,8 +33,14 @@ import (
 // in a capture of the G0a bridge, by the 5-tuples legs from its SDP. The
 // bridge is the only capture point, so only the loss across the relay, end
 // to end, can be estimated. A forced transcoding relay rewrites RTP, which
-// leaves that unestimable too; self-test 5's plan judges it.
-func directionLoss(udps []capture.UDP, legs Legs, callID string, c Call) ([]runjson.Direction, error) {
+// leaves that unestimable too; self-test 5's plan judges it. A capture of
+// another link type than the bridge's is refused.
+func directionLoss(udps []capture.UDP, st capture.Stats, legs Legs, callID string, c Call) ([]runjson.Direction, error) {
+	// Another type means another capture point, such as -i any, whose
+	// copies of a packet the groups would have to tell apart.
+	if want := layers.LinkTypeEthernet.String(); st.LinkType != want {
+		return nil, fmt.Errorf("capture of link type %q, want %q from the bridge", st.LinkType, want)
+	}
 	groups, _ := rtp.Group("bridge", udps)
 	var out []runjson.Direction
 	for _, d := range []struct {
@@ -44,9 +54,33 @@ func directionLoss(udps []capture.UDP, legs Legs, callID string, c Call) ([]runj
 		l := rtp.Direction(rtp.Hop{Near: up, Far: up}, rtp.Hop{Near: down, Far: down}, rtp.G0)
 		out = append(out, runjson.Direction{CallID: callID, From: runjson.Name(d.from), To: runjson.Name(d.to),
 			Loss: runjson.DirectionLoss{SenderToRelay: lossResult(l.SenderToRelay), RelayToReceiver: lossResult(l.RelayToReceiver),
-				EndToEnd: lossResult(l.EndToEnd)}})
+				EndToEnd: lossResult(l.EndToEnd)},
+			OtherSSRCs: otherSSRCs(groups, map[runjson.Leg]*rtp.Leg{"senderToRelay": up, "relayToReceiver": down})})
 	}
 	return out, nil
+}
+
+// otherSSRCs counts the packets on each leg's 5-tuple of SSRCs other
+// than the leg's own, which the loss counts leave out.
+func otherSSRCs(groups []rtp.Leg, legs map[runjson.Leg]*rtp.Leg) []runjson.OtherSSRC {
+	var out []runjson.OtherSSRC
+	for _, g := range groups {
+		for _, name := range []runjson.Leg{"senderToRelay", "relayToReceiver"} {
+			l := legs[name]
+			if g.Key.Src != l.Key.Src || g.Key.Dst != l.Key.Dst || g.Key.SSRC == l.Key.SSRC {
+				continue
+			}
+			i := slices.IndexFunc(out, func(o runjson.OtherSSRC) bool { return o.SSRC == g.Key.SSRC })
+			if i < 0 {
+				i, out = len(out), append(out, runjson.OtherSSRC{SSRC: g.Key.SSRC})
+			}
+			out[i].Packets += len(g.Packets)
+			if !slices.Contains(out[i].Legs, name) {
+				out[i].Legs = append(out[i].Legs, name)
+			}
+		}
+	}
+	return out
 }
 
 // peerLeg returns the leg from src to dst with the SSRC of its first

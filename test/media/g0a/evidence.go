@@ -86,11 +86,10 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if c := captureRecord(in); c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
-	if udps, _, err := capture.ReadUDP(filepath.Join(in.Dir, "capture/bridge.pcap")); err == nil {
+	if udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, "capture/bridge.pcap")); err == nil {
+		// Only smoke runs may lack the loss; the rtp link type check tells why.
 		if callID, legs, ok := sipCall(udps, in.Topology, in.Call); ok {
-			if r.Directions, err = directionLoss(udps, legs, callID, in.Call); err != nil {
-				return r, err
-			}
+			r.Directions, _ = directionLoss(udps, st, legs, callID, in.Call)
 		}
 	}
 	// Only a capture measured whole: a request it lacks would go uncounted.

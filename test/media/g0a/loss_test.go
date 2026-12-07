@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func btoA(n int, lost ...uint16) []capture.UDP {
 
 func loss(t *testing.T, udps []capture.UDP) []runjson.Direction {
 	t.Helper()
-	d, err := directionLoss(udps, rtpLegs, "c1", m01)
+	d, err := directionLoss(udps, ethernet, rtpLegs, "c1", m01)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,5 +107,30 @@ func TestEvidenceDirections(t *testing.T) {
 	// rtpFlow gives each leg an SSRC of its own.
 	if len(r.Directions) != 2 || r.Directions[0].CallID != "c1" || r.Directions[0].Loss.EndToEnd.Unestimable != "SSRC changes at the relay" {
 		t.Errorf("directions %+v", r.Directions)
+	}
+}
+
+func TestLossOtherSSRC(t *testing.T) {
+	// Another source sends to ua-a's 5-tuple towards the relay after ua-a
+	// started, and to ua-b's from the relay.
+	var other []capture.UDP
+	for seq := range uint16(5) {
+		other = append(other, rtpUDP(rtpLegs.Caller, rtpLegs.RelayForCaller, 0, 9, 100+seq))
+	}
+	other = append(other, rtpUDP(rtpLegs.RelayForCallee, rtpLegs.Callee, 0, 9, 200), rtpUDP(rtpLegs.RelayForCallee, rtpLegs.Callee, 0, 10, 1))
+	d := loss(t, slices.Concat(atoB(60), other, btoA(60)))
+	if e := d[0].Loss.EndToEnd; e.Lost != 0 || e.Denominator != 60 || e.Sender.Packets != 60 || e.Receiver.Packets != 60 {
+		t.Errorf("end to end %+v, sender %+v, receiver %+v; want SSRC 7 alone", e, e.Sender, e.Receiver)
+	}
+	want := []runjson.OtherSSRC{{SSRC: 9, Packets: 6, Legs: []runjson.Leg{"senderToRelay", "relayToReceiver"}},
+		{SSRC: 10, Packets: 1, Legs: []runjson.Leg{"relayToReceiver"}}}
+	if !reflect.DeepEqual(d[0].OtherSSRCs, want) || len(d[1].OtherSSRCs) > 0 {
+		t.Errorf("other SSRCs %+v and %+v, want %+v and none", d[0].OtherSSRCs, d[1].OtherSSRCs, want)
+	}
+}
+
+func TestLossRejectSLL1(t *testing.T) {
+	if _, err := directionLoss(atoB(60), capture.Stats{LinkType: "Linux SLL"}, rtpLegs, "c1", m01); err == nil || !strings.Contains(err.Error(), "Linux SLL") {
+		t.Errorf("directionLoss on a cooked v1 capture: %v", err)
 	}
 }
