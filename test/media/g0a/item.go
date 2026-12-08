@@ -38,6 +38,10 @@ var selfTests = map[string]kamailiocfg.Variant{
 	"3": {OfferFlags: []string{kamailiocfg.EchoBackwards}},
 }
 
+// wrongIP is what relay-1 advertises for a wrong IP: TEST-NET-1, which
+// nothing on G0a's internal network reaches.
+var wrongIP = netip.MustParseAddr("192.0.2.1")
+
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
 // baseline, with nftclock at host path bin where the item injects.
 func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
@@ -64,8 +68,16 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 		case "port-block":
 			return runPortBlock(ctx, d, dir, runID, c, bin)
 		case "wrong-advertised-ip":
-			// TEST-NET-1: G0a's network is internal, so nothing reaches it.
-			d.advertise = netip.MustParseAddr("192.0.2.1")
+			d.advertise = wrongIP
+			return runSession(ctx, d, topology.G0a(), dir, runID, c)
+		}
+	case "T6":
+		switch variant {
+		case "wrong-ip-no-auto-rec":
+			d.advertise = wrongIP
+			fallthrough
+		case "no-auto-rec":
+			d.noAutoRec = true
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
 	case "T1":

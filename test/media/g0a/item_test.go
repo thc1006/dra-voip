@@ -162,3 +162,22 @@ func TestRunItemWrongAdvertisedIP(t *testing.T) {
 		t.Errorf("no relays %v", want)
 	}
 }
+
+func TestRunItemT6NoAutoRec(t *testing.T) {
+	for variant, relay1 := range map[string]string{"no-auto-rec": "10.77.10.11!10.77.10.11", "wrong-ip-no-auto-rec": "10.77.10.11!192.0.2.1"} {
+		s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", variant)
+		if err != nil {
+			t.Fatalf("%s: %v", variant, err)
+		}
+		for _, c := range s.Call.UAs {
+			if got, want := slices.Contains(c.Argv, "--auto-rec"), c.Name == "dravoip-g0a-ua-a"; got != want {
+				t.Errorf("%s: %s has --auto-rec %v, want %v", variant, c.Name, got, want)
+			}
+		}
+		if !slices.ContainsFunc(s.Setup.Containers, func(c Container) bool {
+			return c.Name == "dravoip-g0a-relay-1" && slices.Contains(c.Argv, "--interface="+relay1)
+		}) {
+			t.Errorf("%s: relay-1 does not run with --interface=%s", variant, relay1)
+		}
+	}
+}

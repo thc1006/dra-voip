@@ -43,12 +43,14 @@ type deps struct {
 	// extra is how many containers the run adds to a call's; nft, whether
 	// one of them is the nft-helper; variant, how its Kamailio config
 	// differs from M01's; mix, a tone mixed into the callee's play file;
-	// advertise, the address relay-1 puts in its SDP, if not its own.
+	// advertise, the address relay-1 puts in its SDP, if not its own;
+	// noAutoRec, whether the callee runs without --auto-rec.
 	extra     int
 	nft       bool
 	variant   kamailiocfg.Variant
 	mix       *playfile.Mix
 	advertise netip.Addr
+	noAutoRec bool
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -94,6 +96,9 @@ func runSession(ctx context.Context, d deps, t topology.Topology, dir, runID str
 		return Session{}, err
 	}
 	callerArgs, _ := CallerArgs(t, c) // same checks as above
+	if d.noAutoRec {
+		calleeArgs = slices.DeleteFunc(calleeArgs, func(a string) bool { return a == "--auto-rec" })
+	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, nil)
 	})
