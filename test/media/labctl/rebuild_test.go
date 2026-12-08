@@ -23,7 +23,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -335,6 +337,76 @@ func TestRebuildUpFailsBetweenPhases(t *testing.T) {
 	}
 	if phase, reason := recs[0].Failure(); phase != "prereq" || !strings.Contains(reason, "no random bytes") || phaseNames(recs[0]) != "down,residue,prereq" {
 		t.Errorf("failure %s: %s, phases %s; want prereq with the error, down,residue,prereq", phase, reason, phaseNames(recs[0]))
+	}
+}
+
+// fakeG0run writes a script that records its pid in dir/pid when ready
+// and runs trap on SIGINT, then waits; it returns the script and a
+// function that waits for the pid.
+func fakeG0run(t *testing.T, trap string) (string, func() int) {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "g0run")
+	script := "#!/bin/sh\ntrap '" + trap + "' INT\necho $$ > " + dir + "/pid.tmp && mv " + dir + "/pid.tmp " + dir + "/pid\n" +
+		"while :; do sleep 0.05; done\n"
+	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p, func() int {
+		for range 500 {
+			if b, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil {
+				pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pid
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("the fake g0run never started")
+		return 0
+	}
+}
+
+func TestRunG0runInterrupts(t *testing.T) {
+	ints := filepath.Join(t.TempDir(), "ints")
+	p, pid := fakeG0run(t, "echo int >> "+ints+"; sleep 1; exit 7")
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		child := pid()
+		if g, err := syscall.Getpgid(child); err != nil || g != child {
+			t.Errorf("process group %d of pid %d, %v: not its own", g, child, err)
+		}
+		cancel()
+	}()
+	start := time.Now()
+	code, err := runG0run(ctx, []string{p}, nil)
+	if err != nil || code != 7 || time.Since(start) < time.Second {
+		t.Errorf("exit %d after %v, %v; want 7 after its teardown", code, time.Since(start), err)
+	}
+	if b, _ := os.ReadFile(ints); string(b) != "int\n" {
+		t.Errorf("SIGINTs %q, want one", b)
+	}
+}
+
+func TestRunG0runLeavesOrphan(t *testing.T) {
+	old := g0runGrace
+	g0runGrace = 200 * time.Millisecond
+	t.Cleanup(func() { g0runGrace = old })
+	p, pid := fakeG0run(t, "")
+	ctx, cancel := context.WithCancel(t.Context())
+	var child int
+	go func() {
+		child = pid()
+		cancel()
+	}()
+	code, err := runG0run(ctx, []string{p}, nil)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	if err == nil || code != -1 || !strings.Contains(err.Error(), "pid "+strconv.Itoa(child)) {
+		t.Errorf("exit %d, %v; want -1 and an error naming pid %d", code, err, child)
+	}
+	if err := syscall.Kill(child, 0); err != nil {
+		t.Errorf("the child was killed: %v; want it left running", err)
 	}
 }
 

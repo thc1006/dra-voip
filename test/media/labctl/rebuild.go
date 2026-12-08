@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -182,6 +183,39 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	end := e.Now()
 	r.Start, r.End, r.Seconds = start.UTC(), end.UTC(), end.Sub(start).Seconds()
 	return r, nil
+}
+
+// g0runGrace covers g0run's two minutes of stops and two of teardown.
+var g0runGrace = 5 * time.Minute
+
+// runG0run runs argv in a process group of its own, with stdin from
+// /dev/null and extra from fd 3 on, and returns its exit status. When ctx
+// ends it sends the process one SIGINT, never SIGKILL, so that g0run can
+// tear its run down. A process still running g0runGrace later is left
+// running, and is an error.
+func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error) {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = os.Stdout, os.Stderr, extra
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return exitStatus(err), nil
+	case <-ctx.Done():
+	}
+	_ = cmd.Process.Signal(os.Interrupt)
+	select {
+	case err := <-done:
+		return exitStatus(err), nil
+	case <-time.After(g0runGrace):
+	}
+	ticks, _ := startTicks(cmd.Process.Pid)
+	return -1, fmt.Errorf("g0run (pid %d, start %d) did not exit within %v of SIGINT; it still holds the lab lock",
+		cmd.Process.Pid, ticks, g0runGrace)
 }
 
 // fileSHA256 returns the SHA-256 of the file at p and decodes it into v,

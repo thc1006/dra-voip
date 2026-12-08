@@ -249,7 +249,11 @@ func superviseG0run(args []string, forward func(func(bool))) int {
 		return 1
 	}
 	go forward(func(bool) { _ = cmd.Process.Signal(os.Interrupt) })
-	err = cmd.Wait()
+	return exitStatus(cmd.Wait())
+}
+
+// exitStatus is the exit status of a child whose Wait returned err.
+func exitStatus(err error) int {
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		// 128 plus the signal, as in a shell: -1 would exit 255, which lab.sh
 		// takes for a dropped ssh.
@@ -290,7 +294,8 @@ func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 // job that left no done.json and whose supervisor is gone, so the lab's
 // state must be taken as unfinished. wait waits for done.json, then
 // prints the job's output; cancel sends the supervisor one SIGINT, only
-// if it is the same process, and waits for done.json up to 300 s.
+// if it is the same process, and waits for done.json a minute longer than
+// a rebuild waits for its g0run.
 func jobQuery(sub, state, id string, stdout, stderr io.Writer) int {
 	rec, done, st, err := jobState(state, id)
 	if err != nil {
@@ -304,7 +309,7 @@ func jobQuery(sub, state, id string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	for deadline := time.Now().Add(300 * time.Second); sub != "status" && st == "running"; {
+	for deadline := time.Now().Add(g0runGrace + time.Minute); sub != "status" && st == "running"; {
 		if sub == "cancel" && time.Now().After(deadline) {
 			_, _ = fmt.Fprintln(stdout, "still running")
 			return 1
