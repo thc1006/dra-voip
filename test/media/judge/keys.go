@@ -32,6 +32,9 @@ const (
 	// DerivationCleanMatch stops the suite: a clean call did not match frame
 	// for frame.
 	DerivationCleanMatch Key = "derivation/clean-match"
+	// DerivationDeclaredResult: a baseline run reached its premises but not
+	// the result its item declares, so the oracle or the analyzer is wrong.
+	DerivationDeclaredResult Key = "derivation/declared-result"
 
 	ToleranceRecordingLength   Key = "sample-tolerance/recording-length"
 	ToleranceW0Causal          Key = "sample-tolerance/w0-causal"
@@ -95,7 +98,7 @@ const (
 func Keys() []Key {
 	return []Key{
 		DerivationWAVStructure, DerivationNoAnchor, DerivationMidBatchReads,
-		DerivationTailBoundExceeded, DerivationCleanMatch,
+		DerivationTailBoundExceeded, DerivationCleanMatch, DerivationDeclaredResult,
 		ToleranceRecordingLength, ToleranceW0Causal, ToleranceAnchorGap, TolerancePreCut,
 		ToleranceSendErrorInterval,
 		ObservationDisconnectLog, ObservationW0Log, ObservationRTPAnchor, ObservationMarkers,

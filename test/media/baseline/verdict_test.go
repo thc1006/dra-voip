@@ -17,6 +17,8 @@ limitations under the License.
 package baseline
 
 import (
+	"bytes"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +39,32 @@ func item(t *testing.T, caseID, variant string) Item {
 
 var notObserved = jd(judge.InjectionPreconditions, judge.InjectionInvalid,
 	"observation-requirement/injection-event: pidwatch saw no exit")
+
+// outcomeErrors returns what Validate says of the outcome of fixture, a
+// run.json test file, after edit.
+func outcomeErrors(t *testing.T, fixture string, edit func(r *runjson.Run)) string {
+	t.Helper()
+	data, err := os.ReadFile("../runjson/testdata/" + fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(&r)
+	err = r.Validate()
+	if err == nil {
+		return ""
+	}
+	var msgs []string
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		if strings.HasPrefix(line, "outcome") {
+			msgs = append(msgs, line)
+		}
+	}
+	return strings.Join(msgs, "; ")
+}
 
 func TestPremiseFirst(t *testing.T) {
 	it := item(t, "T3", "no-stop")
@@ -64,6 +92,48 @@ func TestFailBeforePremise(t *testing.T) {
 	o, why := Outcome(it, Seen{Judgments: []judge.Judgment{notObserved, rtcpFail}, Premises: []Premise{PremiseCapture}})
 	if o.Holds || o.NotCounted != nil || why != "rtcp fails" {
 		t.Fatalf("%+v (%s), want it not to hold for the rtcp fail, with nothing not counted", o, why)
+	}
+	msg := outcomeErrors(t, "g0b-t3-no-stop.json", func(r *runjson.Run) {
+		fail := r.Judgments[0]
+		fail.ID, fail.Kind, fail.Result, fail.Reasons = "rtcp-ua-a", "rtcp", "fail", []runjson.Reason{runjson.Reason(rtcpFail.Reasons[0])}
+		r.Judgments = append(r.Judgments, fail)
+		o.Reasons = append(o.Reasons, r.Outcome.Reasons...)
+		r.Outcome = &o
+	})
+	if msg != "" {
+		t.Errorf("Validate: %s", msg)
+	}
+}
+
+func TestOracleErrorHasReason(t *testing.T) {
+	sdpHolds := jd(judge.SDP, judge.Holds)
+	for _, c := range []struct {
+		caseID, variant string
+		js              []judge.Judgment
+	}{
+		{"M01", "", []judge.Judgment{jd(judge.NegativeArrival, judge.Holds)}},
+		{"M20", "port-block", []judge.Judgment{passHolds}},
+		{"T1", "200ms", nil},
+		{"selftest", "2", []judge.Judgment{sdpHolds}},
+		{"selftest", "1", []judge.Judgment{sdpFail}},
+		{"T6", "kill", []judge.Judgment{passHolds}},
+	} {
+		it := item(t, c.caseID, c.variant)
+		o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises})
+		want := runjson.Reason(judge.DerivationDeclaredResult.Reason(why))
+		if o.Holds || !slices.Contains(o.Reasons, want) {
+			t.Errorf("%s %s: %+v, want it not to hold with %q", c.caseID, c.variant, o, want)
+		}
+	}
+	// A declared check void for want of input is not an oracle error.
+	o, _ := Outcome(item(t, "selftest", "1"), Seen{Judgments: []judge.Judgment{sdpFail, packetsVoid}})
+	if slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return judge.KeyOf(string(r)) == judge.DerivationDeclaredResult }) {
+		t.Errorf("void packets: reasons %q, want no %s", o.Reasons, judge.DerivationDeclaredResult)
+	}
+	// M20 without its negative judgments: run.json takes the outcome.
+	o, _ = Outcome(item(t, "M20", "port-block"), Seen{})
+	if msg := outcomeErrors(t, "g0a-baseline.json", func(r *runjson.Run) { r.Judgments, r.Outcome = nil, &o }); msg != "" {
+		t.Errorf("Validate: %s", msg)
 	}
 }
 

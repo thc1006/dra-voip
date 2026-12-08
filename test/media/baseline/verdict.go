@@ -33,9 +33,10 @@ type Seen struct {
 
 // Outcome compares what a run of it showed with what it declares, and
 // says why it holds or not. Its reasons are those of every judgment that
-// does not hold. A failure undoes any item but one declared fail; short
-// of that, a premise the run did not reach comes first, and the run does
-// not count.
+// does not hold, and derivation/declared-result when the run reached its
+// premises but not the declared result. A failure undoes any item but
+// one declared fail; short of that, a premise the run did not reach
+// comes first, and the run does not count.
 func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 	o := runjson.Outcome{Declared: it.Declared}
 	for _, k := range it.DeclaredReasons {
@@ -59,8 +60,11 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			return o, fmt.Sprintf("premise %s not reached", p)
 		}
 	}
-	var why string
-	o.Holds, why = holds(it, s.Judgments)
+	held, seen, why := holds(it, s.Judgments)
+	if !seen {
+		o.Reasons = append(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
+	}
+	o.Holds = held
 	return o, why
 }
 
@@ -83,51 +87,53 @@ func failed(it Item, js []judge.Judgment) (string, bool) {
 }
 
 // holds decides an outcome from judgments with no failure that undoes
-// it. An item
+// it; seen is false when the declared result is missing. An item
 // declared fail holds if each declared check fails, whatever else fails.
 // A void or injection-invalid item holds if each declared reason is on a
 // judgment with the declared result, whatever else is void. Pass and
 // negative need a judgment of their kind; they and condition need every
 // judgment to hold.
-func holds(it Item, js []judge.Judgment) (bool, string) {
+func holds(it Item, js []judge.Judgment) (held, seen bool, why string) {
 	switch it.Declared {
 	case "fail":
+		voids := slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void || j.Result == judge.InjectionInvalid })
 		for _, k := range it.Checks {
 			switch res, found := result(js, k); {
 			case !found:
-				return false, fmt.Sprintf("declared check %s has no judgment", k)
+				// With something void, the analyzer may have had no input for it.
+				return false, voids, fmt.Sprintf("declared check %s has no judgment", k)
 			case res == judge.Holds:
-				return false, fmt.Sprintf("declared check %s holds", k)
+				return false, false, fmt.Sprintf("declared check %s holds", k)
 			case res != judge.Fail:
-				return false, fmt.Sprintf("declared check %s is %s", k, res)
+				return false, true, fmt.Sprintf("declared check %s is %s", k, res)
 			}
 		}
-		return true, "declared checks fail"
+		return true, true, "declared checks fail"
 	case "void", "injection-invalid":
 		for _, k := range it.DeclaredReasons {
 			if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return string(j.Result) == string(it.Declared) && hasKey(j, k) }) {
-				return false, fmt.Sprintf("declared reason %s is missing", k)
+				return false, false, fmt.Sprintf("declared reason %s is missing", k)
 			}
 		}
-		return true, "declared reasons found"
+		return true, true, "declared reasons found"
 	case "pass":
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == judge.Pass }) {
-			return false, "no pass judgment"
+			return false, false, "no pass judgment"
 		}
 	case "negative":
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return slices.Contains(negatives, j.Kind) }) {
-			return false, "no negative judgment"
+			return false, false, "no negative judgment"
 		}
 	}
 	if len(js) == 0 {
-		return false, "no judgment"
+		return false, false, "no judgment"
 	}
 	for _, j := range js {
 		if j.Result != judge.Holds {
-			return false, fmt.Sprintf("%s is %s", j.Kind, j.Result)
+			return false, true, fmt.Sprintf("%s is %s", j.Kind, j.Result)
 		}
 	}
-	return true, "every judgment holds"
+	return true, true, "every judgment holds"
 }
 
 func hasKey(j judge.Judgment, k judge.Key) bool {
