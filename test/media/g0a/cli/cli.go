@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -39,10 +40,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -51,6 +56,8 @@ const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min
                  [-podman-root DIR -podman-runroot DIR]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
+       g0run variant -case C [-variant V] (-out DIR | -out-root DIR) -oracle FILE [-seed N]
+                 [-min-available GiB] [-nftclock PATH] [-podman-root DIR -podman-runroot DIR]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
 
@@ -80,6 +87,18 @@ media to relay-1. PATH is the static nftclock, _output/bin/nftclock by
 default, which the nft-helper container mounts. It writes as m01 does,
 and run.json has the injection.
 
+variant runs the m01 call of 20s as item C, variant V, of the G0
+baseline and writes the run's record to DIR/run.json, as a baseline run
+with the item's declared outcome and FILE's sha256. FILE is an
+oracle-v1.json; it need not be approved yet. N seeds nothing yet and is
+random by default. The outcome holds only once the run is judged, which
+g0run does not do yet. It writes the run check to DIR/checks.txt and
+stdout. Items it runs: T1 with variant 0ms, 200ms or 2000ms, which holds
+ua-b's media back in relay-1's network namespace until that long after
+the connect, with nftclock at PATH; another item fails the run. Exit
+status: 0 when the run check is ok and run.json is written, 1 otherwise,
+2 for a usage error.
+
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
 and changes nothing in DIR. It checks G0a's addresses, so it refuses a run
@@ -92,10 +111,11 @@ request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
 nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
 the output fails, 2 for a usage error.`
 
-// runM01, runPortBlock, analyze, analyzePortBlock, blockChecks and
-// evidence are seams for tests.
+// runM01, runPortBlock, runItem, analyze, analyzePortBlock, blockChecks
+// and evidence are seams for tests.
 var (
 	runM01, runPortBlock      = g0a.RunM01, g0a.RunPortBlock
+	runItem                   = g0a.RunItem
 	analyze, analyzePortBlock = g0a.Analyze, g0a.AnalyzePortBlock
 	blockChecks, evidence     = g0a.PortBlockChecks, g0a.Evidence
 )
@@ -141,6 +161,18 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		in.CaseID, in.Variant, in.Tools = "M20", "port-block", map[string]string{"nftclock": sum}
 	}
+	if o.kind == "variant" {
+		_, sum, err := oracle.Load(o.oracle)
+		if err != nil {
+			warn(err)
+			return 1
+		}
+		// g0run does not judge: the outcome says so and claims no premise.
+		outcome, _ := baseline.Outcome(o.item, baseline.Seen{})
+		outcome.Reasons, outcome.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
+		in.CaseID, in.Variant, in.Purpose = o.item.CaseID, o.item.Variant, "baseline"
+		in.Seed, in.OracleSHA256, in.Outcome = &runjson.Seed{Value: o.seed}, runjson.SHA256(sum), &outcome
+	}
 	// A signal cancels the run; RunM01 still tears it down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -155,9 +187,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	td := g0a.TcpdumpFor(rt)
 	var s g0a.Session
 	var runErr error
-	if o.kind == "portblock" {
+	switch o.kind {
+	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
-	} else {
+	case "variant":
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, o.nftclock, o.item.CaseID, o.item.Variant)
+	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
 	if runErr != nil {
@@ -169,14 +204,27 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	in.Dir, in.Session, in.Injections = dir, s, s.Call.Injections
+	if o.kind == "variant" && len(s.Call.Injections) > 0 {
+		sum, err := lab.FileSHA256(o.nftclock)
+		if err != nil {
+			warn(err)
+			return 1
+		}
+		in.Tools = map[string]string{"nftclock": sum}
+	}
 	r, recErr := evidence(in)
 	if recErr == nil {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
 	}
 	var checks []g0a.Check
-	if o.kind == "portblock" {
+	report := "smoke.txt"
+	switch o.kind {
+	case "portblock":
 		checks = append(analyzePortBlock(dir, t, c), blockChecks(filepath.Join(dir, "capture/bridge.pcap"), t, c, s.Call.Injections)...)
-	} else {
+	case "variant":
+		// The oracle judges a variant's run, not the smoke checks.
+		report = "checks.txt"
+	default:
 		checks = analyze(dir, t, c)
 	}
 	checks = append([]g0a.Check{g0a.RunCheck(runErr, s)}, checks...)
@@ -184,10 +232,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
 	// smoke.txt first: a closed pipe on stdout kills g0run with SIGPIPE.
-	fileErr := os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o644)
+	fileErr := os.WriteFile(filepath.Join(dir, report), b.Bytes(), 0o644)
 	_, outErr := stdout.Write(b.Bytes())
 	if recErr == nil {
-		r.Smoke = g0a.SmokeChecks(checks)
+		if o.kind != "variant" {
+			r.Smoke = g0a.SmokeChecks(checks)
+		}
 		recErr = g0a.WriteRunJSON(dir, r)
 	}
 	if recErr != nil {
@@ -291,13 +341,16 @@ func ngSizes(args []string, stdout, stderr io.Writer) int {
 // instance is the libpod instance of a run; empty for the default one.
 type instance struct{ root, runRoot string }
 
-// runOpts are the options of g0run m01 and portblock.
+// runOpts are the options of g0run m01, portblock and variant.
 type runOpts struct {
-	kind         string // m01 or portblock
+	kind         string // m01, portblock or variant
 	call         g0a.Call
 	dir, root    string
 	minAvailable string
-	nftclock     string            // portblock's, absolute
+	nftclock     string // portblock's and variant's, absolute
+	item         baseline.Item
+	oracle       string
+	seed         uint64
 	inst         instance          // -podman-root and -podman-runroot
 	t            topology.Topology // G0a's, or the kind network's of -network
 	relays       []g0a.Container   // the relay of -network
@@ -305,23 +358,31 @@ type runOpts struct {
 
 func parse(args []string, t topology.Topology) (runOpts, error) {
 	o := runOpts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, t: t}
-	if len(args) == 0 || (args[0] != "m01" && args[0] != "portblock") {
-		return o, errors.New("no m01, portblock, analyze or ng-sizes")
+	if len(args) == 0 || !slices.Contains([]string{"m01", "portblock", "variant"}, args[0]) {
+		return o, errors.New("no m01, portblock, variant, analyze or ng-sizes")
 	}
 	o.kind = args[0]
 	f := flag.NewFlagSet(o.kind, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.dir, "out", "", "")
 	f.StringVar(&o.root, "out-root", "", "")
-	var network, subnet, relay, relayImage, relayArgv string
-	if o.kind == "m01" {
+	var network, subnet, relay, relayImage, relayArgv, caseID, variant string
+	switch o.kind {
+	case "m01":
 		f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
 		f.StringVar(&network, "network", "", "")
 		f.StringVar(&subnet, "subnet", "", "")
 		f.StringVar(&relay, "relay", "", "")
 		f.StringVar(&relayImage, "relay-image", "", "")
 		f.StringVar(&relayArgv, "relay-argv", "", "")
-	} else {
+	case "variant":
+		f.StringVar(&caseID, "case", "", "")
+		f.StringVar(&variant, "variant", "", "")
+		f.StringVar(&o.oracle, "oracle", "", "")
+		// run.json's readers may hold numbers as doubles.
+		f.Uint64Var(&o.seed, "seed", rand.Uint64N(1<<53), "")
+		fallthrough
+	default:
 		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
 	}
 	f.StringVar(&o.minAvailable, "min-available", os.Getenv(g0a.MinAvailableVar), "")
@@ -346,6 +407,14 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		return o, errors.New("-network, -subnet, -relay, -relay-image and -relay-argv go together")
 	case network != "" && o.inst != instance{}:
 		return o, errors.New("-network runs in the default libpod instance, without -podman-root and -podman-runroot")
+	case o.kind == "variant" && o.oracle == "":
+		return o, errors.New("no -oracle")
+	}
+	if o.kind == "variant" {
+		var err error
+		if o.item, err = variantItem(caseID, variant); err != nil {
+			return o, err
+		}
 	}
 	if network == "" {
 		o.inst.root = cmp.Or(o.inst.root, os.Getenv("DRAVOIP_PODMAN_ROOT"))
@@ -388,4 +457,15 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		return o, err
 	}
 	return o, nil
+}
+
+// variantItem returns the G0 baseline item of case caseID and variant.
+// G0a's two environments run the same items.
+func variantItem(caseID, variant string) (baseline.Item, error) {
+	items := baseline.Items("g0a-podman")
+	i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == caseID && it.Variant == variant })
+	if i < 0 {
+		return baseline.Item{}, fmt.Errorf("no G0 baseline item %q, variant %q", caseID, variant)
+	}
+	return items[i], nil
 }

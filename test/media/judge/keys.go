@@ -86,6 +86,8 @@ const (
 	// reach its premises.
 	ExecutionPremise         Key = "execution/premise"
 	ExecutionHostStateChange Key = "execution/host-state-change"
+	// ExecutionNotJudged: no analyzer has judged the run yet.
+	ExecutionNotJudged Key = "execution/not-judged"
 
 	PreconditionKernelModule  Key = "precondition/kernel-module"
 	PreconditionHostState     Key = "precondition/host-state"
@@ -111,7 +113,7 @@ func Keys() []Key {
 		LimitGap, LimitPreInjectionSpan, LimitPreInjectionGap, LimitInjectionWidth,
 		AcceptancePPercent, AcceptanceQPercent, AcceptanceDDir,
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,
-		ExecutionPremise, ExecutionHostStateChange,
+		ExecutionPremise, ExecutionHostStateChange, ExecutionNotJudged,
 		PreconditionKernelModule, PreconditionHostState, PreconditionImageID,
 		PreconditionBuildRecord, PreconditionOraclePjmedia,
 	}
