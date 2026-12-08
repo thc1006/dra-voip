@@ -121,7 +121,9 @@ func QuitUA(ctx context.Context, rt *containers.Runtime, name string) (int, erro
 }
 
 // udpExchange sends $3 to $1:$2 and prints one datagram back, within 1 s.
-const udpExchange = `exec 3<>"/dev/udp/$1/$2" && printf %s "$3" >&3 && timeout 1 dd bs=65535 count=1 status=none <&3`
+// dd also dies with timeout, so nothing is left waiting for a reply.
+const udpExchange = `exec 3<>"/dev/udp/$1/$2" && printf %s "$3" >&3 && ` +
+	`timeout 1 setpriv --pdeathsig KILL dd bs=65535 count=1 status=none <&3`
 
 // waitPong waits for an NG ping to relay to come back as a pong, sent from
 // where the network's bridge is.
