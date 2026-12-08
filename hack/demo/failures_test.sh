@@ -117,6 +117,7 @@ check "the server's admission decides on twice.json" logged kubectl "create --dr
 check "the relay is unchanged" pod '.spec.containers[0] | .name == "relay" and .command == ["/opt/voip-relay/voip-relay", "run", "--demo-media"]'
 check "a second container is the relay, renamed" pod '.spec.containers[1] == (.spec.containers[0] | .name = "again")'
 check "relay-2 is gone first" logged kubectl "delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true"
+check "relay-3 is gone first" logged kubectl "delete -n voip-ns1 pod/relay-3 --ignore-not-found --wait=true"
 check "relay-1 runs again alone" test "$(jq -c '[.spec.containers[].name]' "$tmp/out/relay.json")" == '["relay"]'
 check "relay-1 is applied again" logged kubectl "apply -f $tmp/out/relay.json"
 check "relay-1 is deleted before the node leaves" logged kubectl "delete -n voip-ns1 pod/relay-1"

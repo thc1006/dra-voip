@@ -21,7 +21,9 @@
 # container is made. Each fake logs its arguments to $FAKE_LOG/<name>.
 # FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=laststate
 # gives its watch only a last state, FAKE_FAIL=gone keeps it from going
-# away, FAKE_FAIL=placed gives relay-3 a node, and FAKE_FAIL=kamailio
+# away, FAKE_FAIL=placed gives relay-3 a node while it waits,
+# FAKE_FAIL=early prepares relay-3's claim before its block is Available,
+# and FAKE_FAIL=kamailio
 # removes the Kamailio image. $FAKE_LOG/all logs every fake's calls in
 # order. Set VERBOSE=1 to print passing checks too.
 
@@ -111,16 +113,20 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
         echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"terminated\": {\"message\": \"demo media\"}}}]}}"
       fi
       exec "$REAL_SLEEP" 60
-    elif [[ $* == *"pod relay-2 -o jsonpath"* ]]; then
+    elif [[ $* == *"pod relay-2 -o jsonpath={.spec.nodeName}" ]]; then
       echo dravoip-g1-demo-worker2
+    elif [[ $* == *"pod relay-3 -o jsonpath={.spec.nodeName}" ]]; then
+      echo dravoip-g1-demo-worker
+    elif [[ $* == *" -o jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}" ]]; then
+      echo "$7-endpoint-x"
+    elif [[ $* == *"resourceclaim -o json relay-"* ]]; then
+      # relay-3 gets relay-1 block once relay-1 is deleted.
+      if [[ $* == *relay-3* ]] && ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then echo "{\"status\": {}}"; exit; fi
+      echo "{\"metadata\": {\"uid\": \"u-${*: -1}\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"d1\"}]}}}}"
     elif [[ $* == *"pod relay-3 -o json" ]]; then
       if [[ $FAKE_FAIL == placed ]]; then echo "{\"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\"}}"; exit; fi
       echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
         \"message\": \"0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims.\"}]}}"
-    elif [[ $* == *"pod relay-3 -o jsonpath"* ]]; then
-      echo relay-3-endpoint-x
-    elif [[ $* == *"resourceclaim relay-3-endpoint-x -o json" ]]; then
-      echo "{\"status\": {}}"
     elif [[ $* == *" -o json" ]]; then
       echo "{\"spec\": {\"containers\": [{\"name\": \"relay\", \"image\": \"r@sha256:d\", \"command\": [\"voip-relay\", \"run\"]}]}}"
     elif grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then
@@ -131,8 +137,12 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     ;;
   "logs -n")
     if [[ $5 != dra-voip-system ]]; then echo "relay log"; exit; fi
+    # FAKE_FAIL=early prepares relay-3 claim before its block is Available.
+    free=2 prep=3
+    if [[ $FAKE_FAIL == early ]]; then free=3 prep=2; fi
     printf "%s\n" started "dravoip-event {\"seq\": 1, \"kind\": \"prepare\"}" \
-      "dravoip-event {\"seq\": 2, \"kind\": \"unprepare\"}" "dravoip-event {\"seq\": 3, \"kind\": \"prepare\"}" ;;
+      "dravoip-event {\"seq\": $free, \"kind\": \"block-state\", \"data\": {\"block\": \"d1\", \"to\": \"Available\"}}" \
+      "dravoip-event {\"seq\": $prep, \"kind\": \"prepare-result\", \"data\": {\"claim\": \"u-relay-3-endpoint-x\", \"cdiID\": \"c\"}}" ;;
   "get pods")
     if [[ $* == *" -l app.kubernetes.io/name=dra-voip-node "* ]]; then
       printf "%s\n" "node-a dravoip-g1-demo-worker" "node-b dravoip-g1-demo-worker2"
@@ -188,7 +198,8 @@ repo
 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
 check "demo succeeds" test "$rc" -eq 0
 check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' "the call's images" 'the cluster' 'the images' \
-  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the second relay' 'relay-3 waits' 'the call' "the relay's end" 'the summary' 'done')"
+  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the second relay' 'relay-3 waits' 'the call' "the relay's end" \
+  'relay-3 takes the freed block' 'the summary' 'done')"
 check "demo builds a missing node image" logged build-node-image.sh "$tmp/none"
 for img in rtpengine pjsua; do
   check "demo builds $img without its record before the cluster" before "build-images.sh $img" "cluster.sh create"
@@ -212,7 +223,7 @@ check "demo applies the records and templates first" before "apply -f $tmp/out/m
   "apply -f $tmp/out/manifests.yaml -l relay=relay-1"
 check "demo starts relay-2 after relay-1 is Ready" before "wait -n voip-ns1 --for=condition=Ready pod/relay-1" "apply -f $tmp/out/manifests.yaml -l relay=relay-2"
 check "demo starts relay-3 after relay-2 is Ready" before "wait -n voip-ns2 --for=condition=Ready pod/relay-2" "apply -f $tmp/out/manifests.yaml -l relay=relay-3"
-check "demo deletes relay-3 before the call" before "delete -n voip-ns1 pod/relay-3" "g0run m01"
+check "demo waits for relay-3 after relay-1 is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "wait -n voip-ns1 --for=condition=Ready pod/relay-3"
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"
@@ -222,13 +233,13 @@ check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --
 check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
 check "demo waits for relay-1 to be gone" logged kubectl "wait -n voip-ns1 --for=delete pod/relay-1"
 check "demo keeps the relay's log" test -e "$tmp/out/relay.log"
-for f in 1-chart:e1 2-relay:e2 3-pending:e3 4-relay-end:e4; do
+for f in 1-chart:e1 2-relay:e2 3-pending:e3 4-relay-3:e4; do
   check "demo keeps a snapshot ${f%:*} read once" test "$(jq -r '.items[1].metadata.name' "$tmp/out/summary/${f%:*}.json")" == "${f#*:}"
 done
 check "demo says what each snapshot shows" test "$(head -n 4 "$tmp/out/summary/summary.txt")" == \
   "$(printf '%s: %s: EndpointOwnership [demo.10.89.1.3], RelayEpoch [%s], 2 devices, 1 tainted\n' \
     1-chart.json "the chart installed" e1 2-relay.json "relay-1 Ready with a RelayEpoch" e2 \
-    3-pending.json "relay-1 and relay-2 Ready, relay-3 Pending" e3 4-relay-end.json "relay-1 gone and its block Available" e4)"
+    3-pending.json "relay-1 and relay-2 Ready, relay-3 Pending" e3 4-relay-3.json "relay-1 gone, relay-3 Ready on its block" e4)"
 for pod in a:worker b:worker2; do
   node=${pod#*:}
   check "demo keeps dra-voip-node's log on $node" logged kubectl "logs -n dra-voip-system node-${pod%:*} --all-containers"
@@ -236,10 +247,10 @@ for pod in a:worker b:worker2; do
 done
 check "demo says what each node's log shows" test "$(tail -n 4 "$tmp/out/summary/summary.txt")" == "$(printf '%s\n' \
   "node-dravoip-g1-demo-worker.log: dra-voip-node's log on dravoip-g1-demo-worker, 4 lines" \
-  "node-dravoip-g1-demo-worker-events.jsonl: its 3 events: prepare 2, unprepare 1" \
+  "node-dravoip-g1-demo-worker-events.jsonl: its 3 events: block-state 1, prepare 1, prepare-result 1" \
   "node-dravoip-g1-demo-worker2.log: dra-voip-node's log on dravoip-g1-demo-worker2, 4 lines" \
-  "node-dravoip-g1-demo-worker2-events.jsonl: its 3 events: prepare 2, unprepare 1")"
-check "demo reads the slices of both workers, then again for the Available block" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 3
+  "node-dravoip-g1-demo-worker2-events.jsonl: its 3 events: block-state 1, prepare 1, prepare-result 1")"
+check "demo reads the slices of both workers" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 
 repo
 touch "$tmp/record.json"
@@ -300,6 +311,10 @@ check "a demo that fails stops its watch of relay-1" gone "$(<"$tmp/log/watch.pi
 repo
 FAKE_FAIL=placed KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay-3 with a node fails demo" grep -qxF "demo: stopped at: relay-3 waits" "$tmp/out/steps.txt"
+
+repo
+FAKE_FAIL=early KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a Prepare of relay-3 before its block is Available fails demo" has "relay-3's claim was not prepared after d1 was Available"
 
 repo
 FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"

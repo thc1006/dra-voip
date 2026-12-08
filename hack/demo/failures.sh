@@ -61,8 +61,9 @@ granted_slices() {
     {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
 }
 
-# The demo leaves relay-2 on the other worker.
+# The demo leaves relay-2 on the other worker and relay-3 on this one.
 "${kubectl[@]}" delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true --timeout=120s
+"${kubectl[@]}" delete -n "$ns" pod/relay-3 --ignore-not-found --wait=true --timeout=120s
 
 say "a second container for one claim"
 "${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" |
