@@ -108,6 +108,38 @@ func summary(p oracle.Params, b oracle.Batch, runs map[string]Run) string {
 	return s.String()
 }
 
+// WithMethod2 returns p with method 2's thresholds from m, the markers
+// labeled by generator g, and where each comes from. The residual
+// tolerance in m is the largest residual times 1.5 plus m.Floor, the
+// residual's resolution from ResidualFloor.
+func WithMethod2(p oracle.Params, m Method2, g oracle.Generator) oracle.Params {
+	t := m.Thresholds
+	g.Labels = m.Markers
+	p.Method2 = oracle.Method2{Enabled: t.Enabled, Correlation: t.MinCorr, SecondPeakGap: t.MinGap, ResidualTol: t.MaxResidual, Generator: g}
+	data := fmt.Sprintf("%d markers labeled by %s, path %s", m.Markers, g.Version, strings.Join(g.Path, ", "))
+	from := map[string][2]string{
+		"method2.correlation":   {fmt.Sprintf("midpoint of the lowest correct %g and the highest wrong %g", m.MinCorrect, m.MaxWrong), "none"},
+		"method2.secondPeakGap": {fmt.Sprintf("half the smallest margin of correct over wrong, %g", m.MinMargin), "none"},
+		"method2.residualTol":   {fmt.Sprintf("largest residual %g", m.MaxResidual), fmt.Sprintf("x1.5 plus %g, the residual's resolution", m.Floor)},
+	}
+	if !t.Enabled {
+		why := fmt.Sprintf("method 2 disabled: %d markers, at least %d needed", m.Markers, MinLabeled)
+		if m.Markers >= MinLabeled {
+			why = fmt.Sprintf("method 2 disabled: the lowest correct %g is not above the highest wrong %g", m.MinCorrect, m.MaxWrong)
+		}
+		for k := range from {
+			from[k] = [2]string{why, "none"}
+		}
+	}
+	p.Provenance = slices.Clone(p.Provenance)
+	for i, v := range p.Provenance {
+		if f, ok := from[v.Key]; ok {
+			p.Provenance[i] = oracle.Provenance{Key: v.Key, Class: v.Class, Data: data, Statistic: f[0], Margin: f[1]}
+		}
+	}
+	return p
+}
+
 // row is a Markdown table row of cells, with any | escaped.
 func row(cells ...string) string {
 	for i, c := range cells {

@@ -57,12 +57,12 @@ func Measure(wav, x []int16, label, lo, hi int64) (Sample, bool) {
 
 // Method2 is method 2's thresholds and the statistics they come from:
 // the lowest correct and highest wrong correlation, the smallest margin of
-// a marker's correct correlation over its wrong ones, and the largest
-// residual.
+// a marker's correct correlation over its wrong ones, the largest
+// residual and the floor added to it.
 type Method2 struct {
-	Thresholds                                   align.Method2
-	Markers                                      int
-	MinCorrect, MaxWrong, MinMargin, MaxResidual float64
+	Thresholds                                          align.Method2
+	Markers                                             int
+	MinCorrect, MaxWrong, MinMargin, MaxResidual, Floor float64
 }
 
 // DeriveMethod2 sets method 2's thresholds: the correlation
@@ -74,7 +74,7 @@ type Method2 struct {
 // or when the lowest correct correlation is not above the highest wrong
 // one.
 func DeriveMethod2(samples []Sample, floor float64) Method2 {
-	m := Method2{Markers: len(samples)}
+	m := Method2{Markers: len(samples), Floor: floor}
 	if len(samples) == 0 {
 		return m
 	}

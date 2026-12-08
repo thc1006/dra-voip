@@ -19,6 +19,7 @@ package calib_test
 import (
 	"bytes"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -121,5 +122,63 @@ func TestWriteMasked(t *testing.T) {
 	}
 	if err != nil {
 		t.Errorf("verify-evidence-mask.sh: %v\n%s", err, out)
+	}
+}
+
+func TestWithMethod2(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples []calib.Sample
+	for i := range calib.MinLabeled {
+		samples = append(samples, calib.Sample{Correct: 1 - float64(i)*1e-9, Wrong: 0.3})
+	}
+	m := calib.DeriveMethod2(samples, 1e-8)
+	g := oracle.Generator{Version: "plcgen 1", Path: []string{"plc", "wsola", "ins", "del"}, Distribution: "each marker", Seed: 1}
+	c := calib.WithMethod2(p, m, g)
+	// The largest residual is 19e-9: times 1.5, plus the floor.
+	if got := c.Method2; !got.Enabled || math.Abs(got.ResidualTol-(19e-9*1.5+1e-8)) > 1e-15 || got.Generator.Labels != 20 || len(got.Generator.Path) != 4 {
+		t.Errorf("method2 %+v, want it enabled, a residual tolerance of 3.85e-8 and 20 labels", got)
+	}
+	if problems := c.Check(); len(problems) > 0 {
+		t.Errorf("Check: %q", problems)
+	}
+	i := slices.IndexFunc(c.Provenance, func(v oracle.Provenance) bool { return v.Key == "method2.residualTol" })
+	if v := c.Provenance[i]; v.Data != "20 markers labeled by plcgen 1, path plc, wsola, ins, del" || v.Margin != "x1.5 plus 1e-08, the residual's resolution" {
+		t.Errorf("residualTol provenance %+v", v)
+	}
+	if p.Provenance[i].Data != "test fixture" {
+		t.Errorf("the input's provenance changed to %+v", p.Provenance[i])
+	}
+}
+
+func TestWithMethod2Disabled(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := oracle.Generator{Version: "plcgen 1", Path: []string{"plc"}, Distribution: "each marker", Seed: 1}
+	few := calib.DeriveMethod2([]calib.Sample{{Correct: 1, Wrong: 0.3}}, 1e-8)
+	mixed := make([]calib.Sample, calib.MinLabeled)
+	for i := range mixed {
+		mixed[i] = calib.Sample{Correct: 0.5, Wrong: 0.6}
+	}
+	for name, c := range map[string]struct {
+		m    calib.Method2
+		want string
+	}{
+		"few markers": {few, "method 2 disabled: 1 markers, at least 20 needed"},
+		"no gap":      {calib.DeriveMethod2(mixed, 1e-8), "method 2 disabled: the lowest correct 0.5 is not above the highest wrong 0.6"},
+	} {
+		got := calib.WithMethod2(p, c.m, g)
+		for _, v := range got.Provenance {
+			if strings.HasPrefix(v.Key, "method2.") && v.Statistic != c.want {
+				t.Errorf("%s: %s statistic %q, want %q", name, v.Key, v.Statistic, c.want)
+			}
+		}
+		if got.Method2.Enabled {
+			t.Errorf("%s: method 2 enabled", name)
+		}
 	}
 }
