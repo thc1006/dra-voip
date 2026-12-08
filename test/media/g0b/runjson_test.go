@@ -131,6 +131,40 @@ func TestEvidenceImages(t *testing.T) {
 	}
 }
 
+func TestEvidenceProcesses(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	// A call that never ended, as when a UA did not start, ran no process.
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || r.UAs != nil || r.Relays != nil {
+		t.Errorf("a call that did not end: %v, %+v, %+v", err, r.UAs, r.Relays)
+	}
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	r, err = Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pjsua, rtpengine := runjson.ImageID(d.Build.Images[0].ConfigDigest), runjson.ImageID(d.Build.Images[1].ConfigDigest)
+	if len(r.UAs) != 2 || r.UAs[0].Host != "ua-1" || r.UAs[1].Host != "ua-2" || r.UAs[0].Image != pjsua ||
+		r.UAs[0].WAV != "ua-a-wav" || r.UAs[1].WAVPoll != "ua-b-wav-poll" || r.UAs[1].Argv[0] != "pjsua" {
+		t.Errorf("uas: %+v", r.UAs)
+	}
+	if len(r.Relays) != 2 || r.Relays[0].Host != "worker-a" || r.Relays[1].Host != "worker-b" || r.Relays[0].Image != rtpengine {
+		t.Errorf("relays: %+v", r.Relays)
+	}
+	// A UA without its recording is left out.
+	if err := os.Remove(filepath.Join(rc.Dir, "ua-b/out/rec.wav")); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || len(r.UAs) != 1 || r.UAs[0].Name != "ua-a" {
+		t.Errorf("ua-b without its recording: %v, %+v", err, r.UAs)
+	}
+	// The image-id gate stops a measured run before the UAs start.
+	s.Gates.NotStarted = []string{"precondition/image-id: ua-1: config differs"}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.UAs != nil || r.Relays != nil {
+		t.Errorf("a run held back: %v, %+v, %+v", err, r.UAs, r.Relays)
+	}
+}
+
 func TestEvidenceNotStarted(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	s.Gates.NotStarted = []string{"precondition/image-id: ua-1: config sha256:5 \u00e9"}

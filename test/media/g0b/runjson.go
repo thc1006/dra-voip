@@ -44,7 +44,11 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	r.Build = build(s, d)
-	return r, nil
+	// The call starts only once the relays and both UAs run their images.
+	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
+		r.UAs, r.Relays, err = processes(d, c, r.Files)
+	}
+	return r, err
 }
 
 // notStarted is why s did not start: each gate that held it back.
@@ -114,6 +118,53 @@ func cpuModel() string {
 		}
 	}
 	return ""
+}
+
+// processes are the UAs and the relays of call c, by the images the build
+// loaded, which the image-id gate found running.
+func processes(d Deps, c g0a.Call, files []runjson.File) ([]runjson.UA, []runjson.Process, error) {
+	image := map[string]runjson.ImageID{}
+	for _, im := range d.Build.Images {
+		image[im.Ref] = runjson.ImageID(im.ConfigDigest)
+	}
+	have := map[runjson.ID]bool{}
+	for _, f := range files {
+		have[f.ID] = true
+	}
+	ref := func(id string) runjson.ID {
+		if have[runjson.ID(id)] {
+			return runjson.ID(id)
+		}
+		return ""
+	}
+	var uas []runjson.UA
+	for _, ua := range []string{c.Caller, c.Callee} {
+		args, err := g0a.CallerArgs(d.Topology, c)
+		if ua == c.Callee {
+			args, err = g0a.CalleeArgs(d.Topology, c)
+		}
+		vm, herr := d.Lab.HostOf(ua)
+		if err = errors.Join(err, herr); err != nil {
+			return nil, nil, err
+		}
+		u := runjson.UA{Name: runjson.Name(ua), Host: runjson.Name(vm.Name), Image: image[g0a.PjsuaImage],
+			Argv: append([]string{"pjsua"}, args...), WAV: ref(ua + "-wav"), Log: ref(ua + "-log"),
+			Stdout: ref(ua + "-stdout"), WAVPoll: ref(ua + "-wav-poll")}
+		// As in G0a, only the log may be missing, as when pjsua was killed.
+		if u.WAV != "" && u.Stdout != "" && u.WAVPoll != "" {
+			uas = append(uas, u)
+		}
+	}
+	var relays []runjson.Process
+	for _, rl := range d.Topology.Relays {
+		vm, err := d.Lab.HostOf(rl.Name)
+		if err != nil {
+			return nil, nil, err
+		}
+		relays = append(relays, runjson.Process{Name: runjson.Name(rl.Name), Host: runjson.Name(vm.Name),
+			Image: image[g0a.RTPengineImage], Argv: g0a.RelayArgs(rl)})
+	}
+	return uas, relays, nil
 }
 
 // fileEntry is a file of a run directory: its ID, kind and path.
