@@ -24,6 +24,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 )
 
 // Tighten records c in the caller's local transaction under a new
@@ -57,10 +58,11 @@ func (r *Reconciler) Tighten(tx Tx, c Change) error {
 // SyncTightenings writes out the tightenings not synced yet, under the
 // external lock.
 func (r *Reconciler) SyncTightenings(ctx context.Context) error {
-	if err := r.lock(ctx); err != nil {
+	ctx, unlock, err := locks.Acquire(ctx, locks.External, r.ext, 0)
+	if err != nil {
 		return err
 	}
-	defer r.unlock()
+	defer unlock()
 	return r.sync(ctx)
 }
 

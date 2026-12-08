@@ -24,6 +24,8 @@ import (
 
 	clocktesting "k8s.io/utils/clock/testing"
 
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -151,7 +153,9 @@ func TestRelaxWaitsForTheLock(t *testing.T) {
 	r, l, _ := withAPI()
 	clk := r.Clock.(*clocktesting.FakeClock)
 	// Another relaxation holds the external lock.
-	r.ext <- struct{}{}
+	if _, _, err := locks.Acquire(t.Context(), locks.External, r.ext, 0); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan error, 1)
 	go func() {
 		_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
@@ -176,5 +180,33 @@ func TestRelaxWaitsForTheLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("still waiting for the lock")
+	}
+}
+
+// The external lock comes first (decision 21): a holder of a per-UID
+// lock that takes it panics in a test.
+func TestExternalLockAfterPerUID(t *testing.T) {
+	r, _, _ := withAPI()
+	ctx, release, err := locks.Acquire(t.Context(), locks.PerUID, locks.NewLock(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, c := range []struct {
+		name string
+		f    func()
+	}{
+		{"Relax", func() { _, _ = r.Relax(ctx, Grant, Body{Block: "b"}, grantFiles) }},
+		{"SyncTightenings", func() { _ = r.SyncTightenings(ctx) }},
+		{"RetryCAS", func() { _, _ = r.RetryCAS(ctx, ids.TxnID{1}) }},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s took the external lock under a per-UID lock without a panic", c.name)
+				}
+			}()
+			c.f()
+		}()
 	}
 }

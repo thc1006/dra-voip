@@ -31,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -61,7 +62,7 @@ type Config struct {
 // Reconciler runs the relaxations of one record.
 type Reconciler struct {
 	Config
-	ext chan struct{} // the external lock
+	ext *locks.Lock // the external lock
 }
 
 // New returns a Reconciler for c.
@@ -70,7 +71,7 @@ func New(c Config) *Reconciler {
 		c.Clock = clock.RealClock{}
 	}
 	c.Log = cmp.Or(c.Log, slog.Default())
-	return &Reconciler{Config: c, ext: make(chan struct{}, 1)}
+	return &Reconciler{Config: c, ext: locks.NewLock()}
 }
 
 // Relax runs a relaxation up to its CAS. ctx only decides whether it may
@@ -90,12 +91,12 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files
 	rctx, cancel := r.within(context.WithoutCancel(ctx), R)
 	defer cancel()
 	lctx, lcancel := r.within(rctx, R-8*TAPI-Ww)
-	err := r.lock(lctx)
+	_, unlock, err := locks.Acquire(lctx, locks.External, r.ext, 0)
 	lcancel()
 	if err != nil {
 		return Intent{}, fmt.Errorf("%w: the external lock is busy", ErrRetry)
 	}
-	defer r.unlock()
+	defer unlock()
 	if err := r.sync(rctx); err != nil {
 		return Intent{}, err
 	}
@@ -111,18 +112,6 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files
 	}
 	return r.cas(ctx, in, base)
 }
-
-// lock takes the external lock, waiting as long as ctx lets it.
-func (r *Reconciler) lock(ctx context.Context) error {
-	select {
-	case r.ext <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (r *Reconciler) unlock() { <-r.ext }
 
 // cas is step 4. Its writeID is on disk before it goes out.
 func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.EndpointOwnership) (Intent, error) {
