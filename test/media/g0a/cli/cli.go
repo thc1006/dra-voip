@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -40,11 +41,13 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
+                 [-network NAME -subnet CIDR -relay IP -relay-image ID -relay-argv JSON]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
@@ -53,7 +56,11 @@ m01 calls ua-b from ua-a through relay-1 for the duration, in whole seconds
 from 5s to 30m, then writes the smoke checks to DIR/smoke.txt and stdout,
 the first of them the run itself, and the run's record to DIR/run.json.
 DIR must be missing or empty. With -out-root, DIR is a new directory named
-by the run ID under the root, printed first on stdout. The run needs
+by the run ID under the root, printed first on stdout. With -network, the
+call runs on NAME, the network of a G1 kind cluster with subnet CIDR,
+through the relay at IP, which runs outside the call; g0run neither
+creates nor removes them. ID is the image ID of the relay's container and
+JSON its argv as a JSON array, which run.json records. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
 docker, the capture runs tcpdump on the host through sudo -n. Exit status:
@@ -68,8 +75,10 @@ and run.json has the injection.
 
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
-and changes nothing in DIR. Exit status: 0 when every check is ok, 1 when a
-check failed or the directory has no call.json, 2 for a usage error.
+and changes nothing in DIR. It checks G0a's addresses, so it refuses a run
+of -network. Exit status: 0 when every check is ok, 1 when a check failed
+or the directory has no call.json, 2 for a usage error or a run of
+-network.
 
 ng-sizes reads the capture of the finished G0a run in DIR and writes each NG
 request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
@@ -93,13 +102,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return analyzeDir(args[1:], stdout, stderr)
 	}
 	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
-	t := topology.G0a()
-	o, err := parse(args, t)
+	o, err := parse(args, topology.G0a())
 	if err != nil {
 		warn(fmt.Errorf("%w\n%s", err, usage))
 		return 2
 	}
-	c, dir := o.call, o.dir
+	t, c, dir := o.t, o.call, o.dir
 	if err := g0a.CheckMemoryFloor(o.minAvailable); err != nil {
 		warn(err)
 		return 1
@@ -113,7 +121,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 1
 	}
-	in := g0a.EvidenceInput{CaseID: "M01", Topology: t, Call: c, Runtime: rt}
+	in := g0a.EvidenceInput{CaseID: "M01", Topology: t, Call: c, Runtime: rt, RelaysOutside: o.relays}
 	if o.kind == "portblock" {
 		sum, err := lab.FileSHA256(o.nftclock)
 		if err != nil {
@@ -142,7 +150,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if o.kind == "portblock" {
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	} else {
-		s, runErr = runM01(ctx, rt, td, dir, runID, c)
+		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
 	if runErr != nil {
 		warn(fmt.Errorf("%s: %w", o.kind, runErr))
@@ -211,9 +219,17 @@ func analyzeDir(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	c, err := g0a.ReadCall(*dir)
+	var onG0a bool
+	if err == nil {
+		onG0a, err = g0aRun(*dir)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
 		return 1
+	}
+	if !onG0a {
+		_, _ = fmt.Fprintf(stderr, "g0run analyze: %s is not a run on G0a's network: Kamailio had other relays\n", *dir)
+		return 2
 	}
 	checks := g0a.MaskPaths(*dir, analyze(*dir, topology.G0a(), c))
 	if err := g0a.WriteReport(stdout, checks); err != nil {
@@ -224,6 +240,17 @@ func analyzeDir(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// g0aRun says whether run directory dir is of G0a's network: a run of
+// -network has its kind network's relay in Kamailio's sets.
+func g0aRun(dir string) (bool, error) {
+	var want bytes.Buffer
+	if err := kamailiocfg.WriteSets(&want, topology.G0a()); err != nil {
+		return false, err
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-sets.cfg"))
+	return bytes.Equal(got, want.Bytes()), err
 }
 
 func ngSizes(args []string, stdout, stderr io.Writer) int {
@@ -259,11 +286,13 @@ type runOpts struct {
 	call         g0a.Call
 	dir, root    string
 	minAvailable string
-	nftclock     string // portblock's, absolute
+	nftclock     string            // portblock's, absolute
+	t            topology.Topology // G0a's, or the kind network's of -network
+	relays       []g0a.Container   // the relay of -network
 }
 
 func parse(args []string, t topology.Topology) (runOpts, error) {
-	o := runOpts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}}
+	o := runOpts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, t: t}
 	if len(args) == 0 || (args[0] != "m01" && args[0] != "portblock") {
 		return o, errors.New("no m01, portblock, analyze or ng-sizes")
 	}
@@ -272,8 +301,14 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.dir, "out", "", "")
 	f.StringVar(&o.root, "out-root", "", "")
+	var network, subnet, relay, relayImage, relayArgv string
 	if o.kind == "m01" {
 		f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
+		f.StringVar(&network, "network", "", "")
+		f.StringVar(&subnet, "subnet", "", "")
+		f.StringVar(&relay, "relay", "", "")
+		f.StringVar(&relayImage, "relay-image", "", "")
+		f.StringVar(&relayArgv, "relay-argv", "", "")
 	} else {
 		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
 	}
@@ -292,11 +327,34 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		return o, errors.New("want one of -out and -out-root")
 	case f.NArg() > 0:
 		return o, fmt.Errorf("unexpected %q", f.Args())
+	case (network == "") != (subnet == "") || (network == "") != (relay == "") ||
+		(network == "") != (relayImage == "") || (network == "") != (relayArgv == ""):
+		return o, errors.New("-network, -subnet, -relay, -relay-image and -relay-argv go together")
+	}
+	if network != "" {
+		p, perr := netip.ParsePrefix(subnet)
+		ip, aerr := netip.ParseAddr(relay)
+		if err := errors.Join(perr, aerr); err != nil {
+			return o, err
+		}
+		k, err := topology.Kind(network, p, ip)
+		if err != nil {
+			return o, err
+		}
+		id, err := containers.NormalizeImageID(relayImage)
+		if err != nil {
+			return o, fmt.Errorf("-relay-image: %w", err)
+		}
+		var argv []string
+		if err := json.Unmarshal([]byte(relayArgv), &argv); err != nil || len(argv) == 0 {
+			return o, fmt.Errorf("-relay-argv %q is not a JSON array of the relay's argv", relayArgv)
+		}
+		o.t, o.relays = k, []g0a.Container{{Name: k.Relays[0].Name, Image: id, Argv: argv}}
 	}
 	if _, err := strconv.ParseUint(cmp.Or(o.minAvailable, "4"), 10, 16); err != nil {
 		return o, fmt.Errorf("-min-available %q is not a whole number of GiB", o.minAvailable)
 	}
-	if _, err := g0a.CallerArgs(t, o.call); err != nil {
+	if _, err := g0a.CallerArgs(o.t, o.call); err != nil {
 		return o, err
 	}
 	if o.dir == "" {

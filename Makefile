@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -104,6 +104,9 @@ verify-hack:
 	hack/fetch-timeouts_test.sh
 	hack/kind/build-node-image_test.sh
 	hack/kind/cluster_test.sh
+	hack/kind/nft_test.sh
+	hack/demo/demo_test.sh
+	hack/demo/failures_test.sh
 	hack/lab/lab-tools_test.sh
 	hack/lab/lab_test.sh
 
@@ -115,6 +118,11 @@ print-build-tags:
 # The endpoint test vectors, recomputed with sha256sum.
 verify-endpoint-vectors:
 	hack/endpoint-vectors.sh -check
+
+# The G1 demo on kind, through gate.sh --cluster; each run in its own
+# directory.
+demo:
+	hack/demo/demo.sh _output/demo/$$(date -u +%Y%m%dT%H%M%SZ)
 
 # Static builds of the lab's clock probe programs.
 clockprobe:

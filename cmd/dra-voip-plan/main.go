@@ -20,14 +20,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/thc1006/dra-voip/internal/kube"
 	"github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -36,6 +41,7 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            -machine-uuid-from virsh|file -source DOMAIN|FILE [-incarnation N]
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
            -machine-uuid UUID -incarnation N
+       dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -49,6 +55,11 @@ there, since reenroll checks only that the UUID is the Node's systemUUID, not
 that the node reported these values. The same write acknowledges the record's
 conflicts; run again, it appends nothing.
 
+preflight checks a cluster before dra-voip is installed or upgraded, running
+a copy of itself on each node: with podman exec in the kind node container,
+or with ssh and sudo on the host, of the node's name. It is partial: its
+last line lists the items it does not check yet, and it fails.
+
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
 func main() { os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -58,10 +69,45 @@ var newClient = func() (plan.Client, error) {
 	return nil, errors.New("this build has no cluster client")
 }
 
-var subcommands = map[string]func(context.Context, []string, io.Writer) error{
-	"enroll":   enroll,
-	"reenroll": reenroll,
+// newKube connects to the cluster; a seam for tests.
+var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Records, error) {
+	cfg, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return nil, nil, err
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	eo, err := kube.NewEO(cfg)
+	return kc, eo, err
 }
+
+// nodeExec reaches the nodes and collectHost probes the node it runs on;
+// seams for tests.
+var (
+	nodeExec    = plan.NodeExec
+	collectHost = plan.CollectHost
+)
+
+// self returns the binary that preflight runs on the nodes; a seam for tests.
+var self = func() ([]byte, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(p)
+}
+
+var subcommands = map[string]func(context.Context, []string, io.Writer) error{
+	"enroll":     enroll,
+	"reenroll":   reenroll,
+	"preflight":  preflight,
+	"node-facts": nodeFacts,
+}
+
+// optional marks a string flag that may be left empty.
+const optional = "optional"
 
 type usageError struct{ error }
 
@@ -102,7 +148,7 @@ func parse(f *flag.FlagSet, args []string) error {
 	}
 	var missing error
 	f.VisitAll(func(fl *flag.Flag) {
-		if missing == nil && fl.DefValue == "" && fl.Value.String() == "" {
+		if missing == nil && fl.DefValue == "" && fl.Value.String() == "" && fl.Usage != optional {
 			missing = usageError{fmt.Errorf("-%s is required", fl.Name)}
 		}
 	})
@@ -186,4 +232,50 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 	_, err = fmt.Fprintf(stdout, "reenrolled %s.%s: %s node %s at incarnation %d; conflictAck %d to %d (%d conflicts acknowledged)\n",
 		o.Realm, o.LocalIP, did, o.Node, o.Incarnation, a.From, a.To, a.To-a.From)
 	return err
+}
+
+func preflight(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	via := f.String("exec", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	ex, err := nodeExec(*via)
+	if err != nil {
+		return usageError{err}
+	}
+	probe, err := self()
+	if err != nil {
+		return err
+	}
+	kc, rs, err := newKube(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	r, err := plan.Preflight(ctx, kc, rs, ex, probe)
+	if err != nil {
+		return err
+	}
+	if err := r.Write(stdout); err != nil {
+		return err
+	}
+	if !r.OK() {
+		return errors.New("an item failed; dra-voip must not be installed")
+	}
+	return nil
+}
+
+// nodeFacts is what preflight runs on each node; it prints JSON.
+func nodeFacts(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("node-facts", flag.ContinueOnError)
+	counters := f.String("counters", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	h, err := collectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }))
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(h)
 }

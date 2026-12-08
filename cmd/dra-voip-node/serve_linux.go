@@ -97,7 +97,7 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 		return proc.CheckCaller(pidfd, pid, podUID, mode, netns, proc.ReadCgroup)
 	}
 	n.Packets = func(ctx context.Context, block string) (uint64, error) {
-		c, err := nftcount.Read(ctx, "dravoip", "media-"+block)
+		c, err := nftcount.Read(ctx, nftcount.Table, nftcount.MediaCounter(block))
 		return c.Packets, err
 	}
 	readyz, err := net.Listen("tcp", publish.ReadyzAddr.String())

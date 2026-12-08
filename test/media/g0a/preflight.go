@@ -48,6 +48,10 @@ func containerName(t topology.Topology, name string) string { return t.Network +
 func fixedNames(t topology.Topology, c Call) []string {
 	var out []string
 	for _, n := range []string{"kamailio", "kamailio-check", "inputs-rtpengine", "inputs-pjsua", "inputs-nft-helper", "relay-1", "relay-2", "nft-helper", c.Caller, c.Callee} {
+		// Relays outside the run are not its leftovers.
+		if t.RelaysOutside && strings.HasPrefix(n, "relay-") {
+			continue
+		}
 		out = append(out, containerName(t, n))
 	}
 	return out
@@ -75,9 +79,12 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 			cs = append(cs, n)
 		}
 	}
-	if ok, err := rt.NetworkExists(ctx, t.Network); err != nil {
+	switch ok, err := rt.NetworkExists(ctx, t.Network); {
+	case err != nil:
 		return err
-	} else if ok && !slices.Contains(ns, t.Network) {
+	case t.RelaysOutside && !ok:
+		errs = append(errs, fmt.Errorf("network %s, where the relays run, does not exist", t.Network))
+	case !t.RelaysOutside && ok && !slices.Contains(ns, t.Network):
 		ns = append(ns, t.Network)
 	}
 	// A conmon whose container podman no longer lists.

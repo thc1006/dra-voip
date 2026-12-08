@@ -1,0 +1,111 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// fakeCluster has one node, n1, whose node-facts prints facts.
+func fakeCluster(t *testing.T, facts string) {
+	t.Helper()
+	oldKube, oldExec, oldSelf := newKube, nodeExec, self
+	t.Cleanup(func() { newKube, nodeExec, self = oldKube, oldExec, oldSelf })
+	newKube = func(string) (kubernetes.Interface, plan.Records, error) {
+		apiserver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "kube-apiserver-n1", Namespace: "kube-system",
+			Labels: map[string]string{"component": "kube-apiserver"}}}
+		return fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}, apiserver), noRecords{}, nil
+	}
+	self = func() ([]byte, error) { return []byte("probe"), nil }
+	nodeExec = func(via string) (plan.Exec, error) {
+		if _, err := plan.NodeExec(via); err != nil {
+			return nil, err
+		}
+		return func(context.Context, string, io.Reader, ...string) ([]byte, error) { return []byte(facts), nil }, nil
+	}
+}
+
+const good = `{"NetNSMode":"ioctl","PortRange":"32768 60999","UnprivilegedPortStart":"1024",
+	"UDP":{"Complete":true},"TCP":{"Complete":true},"KubeletVerbosity":"4",
+	"Containerd":{"EnableCDI":true,"CDISpecDirs":["/var/run/cdi"]}}`
+
+type noRecords struct{}
+
+func (noRecords) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
+	return &v1alpha1.EndpointOwnershipList{}, nil
+}
+
+func TestMainPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		facts, line string
+		rc          int
+	}{
+		{good, "ok   state-dir n1\n", 1},
+		{strings.Replace(good, "{", `{"Errs":{"state-dir":"/var/lib/dra-voip is on tmpfs"},`, 1), "FAIL state-dir n1: /var/lib/dra-voip is on tmpfs\n", 1},
+	} {
+		fakeCluster(t, tc.facts)
+		var stdout, stderr bytes.Buffer
+		rc := Main([]string{"preflight", "-exec", "podman"}, &stdout, &stderr)
+		if rc != tc.rc || !strings.Contains(stdout.String(), tc.line) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.facts, rc, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "must not be installed") || !strings.Contains(stdout.String(), "\nFAIL not-checked cluster: ") {
+			t.Errorf("%s: stdout %q, stderr %q", tc.facts, stdout.String(), stderr.String())
+		}
+	}
+	for _, args := range [][]string{{"preflight"}, {"preflight", "-exec", "docker"}} {
+		var stdout, stderr bytes.Buffer
+		if rc := Main(args, &stdout, &stderr); rc != 2 || !strings.Contains(stderr.String(), "usage:") {
+			t.Errorf("%q: exit %d, stderr %q", args, rc, stderr.String())
+		}
+	}
+}
+
+func TestMainNodeFacts(t *testing.T) {
+	old := collectHost
+	t.Cleanup(func() { collectHost = old })
+	var counters []string
+	collectHost = func(_ context.Context, c []string) (plan.HostFacts, error) {
+		counters = c
+		return plan.HostFacts{NetNSMode: "ioctl", KubeletVerbosity: "4"}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"node-facts", "-counters", "media-ep-1,media-ep-2"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("exit %d, stderr %q", rc, stderr.String())
+	}
+	var f plan.HostFacts
+	if err := json.Unmarshal(stdout.Bytes(), &f); err != nil || f.NetNSMode != "ioctl" || f.KubeletVerbosity != "4" {
+		t.Errorf("%+v, %v, stdout %q", f, err, stdout.String())
+	}
+	if !slices.Equal(counters, []string{"media-ep-1", "media-ep-2"}) {
+		t.Errorf("counters %q", counters)
+	}
+}

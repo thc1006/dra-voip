@@ -1,0 +1,184 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// writeRun writes r the way encoding/json does, with every field of
+// run.json, and returns the bytes.
+func writeRun(t *testing.T, root, rel string, r runjson.Run) []byte {
+	t.Helper()
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func hexSum(b []byte) runjson.SHA256 { return runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))) }
+
+// writeAttempt writes testAttempt's runs: main voided once, then passed.
+func writeAttempt(t *testing.T, root string) [][]byte {
+	void := []runjson.Reason{"precondition/k04-setup: void"}
+	base := runjson.Run{SchemaVersion: 1, CaseID: "K04", Attempt: 2, Purpose: "formal", Environment: "kind"}
+	first, second, third := base, base, base
+	first.Variant, first.RunID = "main", "20261208T100000Z-0a1b"
+	first.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: void}
+	second.Variant, second.RunID = "two-containers", "20261208T100100Z-0a1b"
+	second.Verdict = &runjson.Verdict{Value: "PASS"}
+	third.Variant, third.RunID = "main", "20261208T100200Z-0a1b"
+	third.Verdict = &runjson.Verdict{Value: "PASS"}
+	third.Reruns = []runjson.Rerun{{RunID: first.RunID, Category: "void-or-invalid", Reasons: void}}
+	return [][]byte{
+		writeRun(t, root, "main-1/run.json", first),
+		writeRun(t, root, "two-containers/run.json", second),
+		writeRun(t, root, "main-2/run.json", third),
+	}
+}
+
+var testFiles = []string{"main-1/run.json", "two-containers/run.json", "main-2/run.json"}
+
+func TestWriteSummary(t *testing.T) {
+	root := t.TempDir()
+	runs := writeAttempt(t, root)
+	old := "0000000000000000000000000000000000000000000000000000000000000000  main-1/run.json\n"
+	if err := os.WriteFile(filepath.Join(root, "SHA256SUMS"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := WriteSummary(root, testAttempt, testFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Verdict != "PASS" {
+		t.Errorf("verdict = %s %q, want PASS", s.Verdict, s.Reasons)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "series-1-attempt-2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Summary
+	if err := json.Unmarshal(b, &got); err != nil || !reflect.DeepEqual(got, s) {
+		t.Errorf("file holds %+v (%v), want %+v", got, err, s)
+	}
+	if !strings.HasSuffix(string(b), "}\n") {
+		t.Errorf("file does not end in a newline")
+	}
+	for _, c := range []struct {
+		v, r int
+		run  []byte
+	}{{0, 0, runs[0]}, {0, 1, runs[2]}, {1, 0, runs[1]}} {
+		if e := s.Variants[c.v].Runs[c.r]; e.SHA256 != hexSum(c.run) {
+			t.Errorf("%s has sha256 %s, want %s", e.File, e.SHA256, hexSum(c.run))
+		}
+	}
+	sums, err := os.ReadFile(filepath.Join(root, "SHA256SUMS"))
+	if want := old + string(hexSum(b)) + "  series-1-attempt-2.json\n"; err != nil || string(sums) != want {
+		t.Errorf("SHA256SUMS = %q (%v), want %q", sums, err, want)
+	}
+}
+
+func TestWriteSummaryNeverRewrites(t *testing.T) {
+	root := t.TempDir()
+	writeAttempt(t, root)
+	if _, err := WriteSummary(root, testAttempt, testFiles); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(root, "series-1-attempt-2.json"))
+	sums, _ := os.ReadFile(filepath.Join(root, "SHA256SUMS"))
+	if _, err := WriteSummary(root, testAttempt, testFiles[:1]); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("second WriteSummary = %v, want fs.ErrExist", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(root, "series-1-attempt-2.json"))
+	sumsAfter, _ := os.ReadFile(filepath.Join(root, "SHA256SUMS"))
+	if string(after) != string(before) || string(sumsAfter) != string(sums) {
+		t.Errorf("second WriteSummary changed the summary or SHA256SUMS")
+	}
+}
+
+func TestWriteSummaryRefuses(t *testing.T) {
+	with := func(f func(*Attempt)) Attempt {
+		a := testAttempt
+		f(&a)
+		return a
+	}
+	for _, tc := range []struct {
+		name  string
+		a     Attempt
+		files []string
+	}{
+		{"no case", with(func(a *Attempt) { a.CaseID = "" }), testFiles},
+		{"series 0", with(func(a *Attempt) { a.Series = 0 }), testFiles},
+		{"attempt 0", with(func(a *Attempt) { a.Attempt = 0 }), testFiles},
+		{"attempt 4", with(func(a *Attempt) { a.Attempt = 4 }), testFiles},
+		{"short plan", with(func(a *Attempt) { a.PlanSHA256 = testPlan[1:] }), testFiles},
+		{"upper-case plan", with(func(a *Attempt) { a.PlanSHA256 = "9F" + testPlan[2:] }), testFiles},
+		{"no variants", with(func(a *Attempt) { a.Variants = nil }), testFiles},
+		{"variant twice", with(func(a *Attempt) { a.Variants = []string{"main", "two-containers", "main"} }), testFiles},
+		{"outside the evidence", testAttempt, []string{"../run.json"}},
+		{"absolute", testAttempt, []string{"ABS"}},
+		{"missing run.json", testAttempt, []string{"main-3/run.json"}},
+		{"not JSON", testAttempt, []string{"bad/run.json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := t.TempDir()
+			root := filepath.Join(parent, "evidence")
+			writeAttempt(t, root)
+			// A run.json outside the evidence that would be read if allowed.
+			outside := runjson.Run{CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2, Verdict: &runjson.Verdict{Value: "PASS"}}
+			writeRun(t, parent, "run.json", outside)
+			if err := os.Mkdir(filepath.Join(root, "bad"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "bad/run.json"), []byte(`{"caseID": `), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			files := slices.Clone(tc.files)
+			if files[0] == "ABS" {
+				files[0] = filepath.Join(parent, "run.json")
+			}
+			if _, err := WriteSummary(root, tc.a, files); err == nil {
+				t.Error("WriteSummary succeeded")
+			}
+			for _, name := range []string{"SHA256SUMS", fmt.Sprintf("series-%d-attempt-%d.json", tc.a.Series, tc.a.Attempt)} {
+				if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s: %v, want it not written", name, err)
+				}
+			}
+		})
+	}
+}

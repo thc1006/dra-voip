@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/demo/demo.sh OUT_DIR
+#
+# The G1 demo on kind: creates the cluster dravoip-g1-demo, builds and loads
+# the images, applies the demo's EndpointOwnership, claim template and relay
+# Pod, installs the static nft rules and the chart, waits for the relay to
+# be Ready and to hold a RelayEpoch, places the G0a call through it with
+# g0run, deletes it and waits for its block to be Available again. The
+# relay runs RTPengine without ConfirmStart, so the block stays Starting
+# during the call: a demo-only departure from G1, which has no media. A
+# step that needs a piece not yet written stops the demo and names the
+# piece. A Go image is built again unless _output/images records it for
+# HEAD; uncommitted changes stop the demo first. Before the cluster, the
+# call's rtpengine and pjsua are built again unless _output/images records
+# the image podman has, and a missing Kamailio image stops the demo. Every
+# step goes to OUT_DIR/steps.txt; the cluster is deleted at the end unless
+# DEMO_KEEP=1. A change in the loaded kernel modules fails
+# the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
+# the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
+# the EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
+# the relay and its end, and the log and event lines of dra-voip-node on
+# each node; summary.txt says what each file shows.
+
+set -o errexit -o nounset -o pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+name=dravoip-g1-demo
+worker=$name-worker
+ns=voip-ns1
+rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.30
+pjsua=localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
+kamailio=ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4
+
+if (($# != 1)); then
+  echo "usage: $0 OUT_DIR" >&2
+  exit 2
+fi
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+kubectl=(kubectl --kubeconfig "$out/cluster/kubeconfig")
+export KIND_NODE_IMAGE_RECORD=${KIND_NODE_IMAGE_RECORD:-$root/_output/kind-node/node-image.json}
+
+step() {
+  current=$1
+  echo "demo: $1" | tee -a "$out/steps.txt"
+}
+
+fail() {
+  echo "demo: $*" | tee -a "$out/steps.txt" >&2
+  exit 1
+}
+
+# need FILE PIECE stops the demo unless FILE, which PIECE adds, exists.
+need() {
+  [[ -e $root/$1 ]] || fail "$1 is missing; it comes with $2"
+}
+
+# wait_for SECONDS WHAT COMMAND... runs COMMAND every 2 s until it succeeds.
+wait_for() {
+  local end=$((SECONDS + $1))
+  until "${@:3}" >/dev/null 2>&1; do
+    ((SECONDS < end)) || fail "no $2 within $1 s"
+    sleep 2
+  done
+}
+
+slice() {
+  "${kubectl[@]}" get resourceslices -o json |
+    jq -e --arg n "$worker" '.items[] | select(.spec.driver == "dra.voip" and .spec.nodeName == $n)'
+}
+
+epoch() {
+  "${kubectl[@]}" get relayepochs -o json | jq -e '.items | length > 0'
+}
+
+# ended reads the relay's termination message from the watch of relay-1.
+ended() {
+  jq -r '.status.containerStatuses[]? | select(.name == "relay") |
+    .state.terminated.message // empty' "$out/relay-watch.json" 2>/dev/null |
+    head -n 1 >"$out/relay-termination.txt"
+  [[ -s $out/relay-termination.txt ]]
+}
+
+# snapshot NAME STATE writes the objects to OUT_DIR/summary/NAME.json and,
+# from that file, a line on what they hold after STATE to summary.txt.
+snapshot() {
+  local f=$out/summary/$1.json
+  "${kubectl[@]}" get endpointownerships,relayepochs,resourceslices -o json >"$f"
+  jq -r --arg f "$1.json" --arg state "$2" '
+    def named(k): [.items[] | select(.kind == k) | .metadata.name];
+    [.items[] | select(.kind == "ResourceSlice") | .spec.devices[]?] as $d |
+    "\($f): \($state): EndpointOwnership [\(named("EndpointOwnership") | join(" "))], " +
+    "RelayEpoch [\(named("RelayEpoch") | join(" "))], \($d | length) devices, " +
+    "\([$d[] | select((.taints // []) | length > 0)] | length) tainted"' "$f" >>"$out/summary/summary.txt"
+}
+
+# node_logs writes the log of each dra-voip-node Pod, and the event lines
+# in it, to OUT_DIR/summary, named by the Pod's node.
+node_logs() {
+  local pods pod node f
+  pods=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName}{"\n"}{end}')
+  while read -r pod node; do
+    f=node-$node
+    "${kubectl[@]}" logs -n dra-voip-system "$pod" --all-containers >"$out/summary/$f.log"
+    sed -n 's/^dravoip-event //p' "$out/summary/$f.log" >"$out/summary/$f-events.jsonl"
+    echo "$f.log: dra-voip-node's log on $node, $(wc -l <"$out/summary/$f.log") lines" >>"$out/summary/summary.txt"
+    jq -rs --arg f "$f-events.jsonl" '"\($f): its \(length) events: " +
+      (group_by(.kind) | map("\(.[0].kind) \(length)") | join(", "))' \
+      "$out/summary/$f-events.jsonl" >>"$out/summary/summary.txt"
+  done <<<"$pods"
+}
+
+available() {
+  slice | jq -s -e '[.[].spec.devices[]? | select((.taints // []) | length > 0)] | length == 0'
+}
+
+modules() {
+  lsmod | awk 'NR > 1 {print $1}' | sort
+}
+
+finish() {
+  local rc=$?
+  if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
+  if [[ -n ${watcher:-} ]]; then kill "$watcher" 2>/dev/null || true; fi
+  if [[ -n ${created:-} && ${DEMO_KEEP:-} != 1 ]]; then
+    "$root/hack/kind/cluster.sh" delete "$name" "$out/cluster" || rc=1
+  fi
+  modules >"$out/modules-after.txt"
+  if ! diff "$out/modules-before.txt" "$out/modules-after.txt" >"$out/modules-diff.txt"; then
+    echo "demo: kernel modules changed; this run does not count:" >&2
+    cat "$out/modules-diff.txt" >&2
+    rc=1
+  fi
+  exit "$rc"
+}
+
+current=start
+: >"$out/steps.txt"
+mkdir -p "$out/summary"
+: >"$out/summary/summary.txt"
+modules >"$out/modules-before.txt"
+trap finish EXIT
+
+# The images build from HEAD, so a change not committed would not be in them.
+git -C "$root" diff --quiet HEAD || fail "the images build from HEAD; commit or stash the changes first"
+
+step "the node image"
+if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then
+  "$root/hack/kind/build-node-image.sh" "$(dirname "$KIND_NODE_IMAGE_RECORD")"
+fi
+
+# g0run fails a call whose image lacks a build record of the same ID.
+step "the call's images"
+for img in "$rtpengine" "$pjsua"; do
+  short=${img#localhost/dra-voip/}
+  short=${short%%:*}
+  id=$(podman image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
+  if [[ -z $id || $(jq -r .imageID "$root/_output/images/$short.json" 2>/dev/null) != "$id" ]]; then
+    "$root/hack/build-images.sh" "$short"
+  fi
+done
+podman image exists "$kamailio" || fail "image $kamailio is missing; run podman pull $kamailio"
+
+step "the cluster"
+created=1
+"$root/hack/kind/cluster.sh" create "$name" "$out/cluster"
+
+step "the images"
+images=()
+head=$(git -C "$root" rev-parse HEAD)
+for img in dra-voip-node voip-controller voip-relay; do
+  need "images/$img/Containerfile" "I1 and I2"
+  # An image built at another commit holds that commit's binary.
+  if [[ $(jq -r .upstream.commit "$root/_output/images/$img.json" 2>/dev/null) != "$head" ]]; then
+    "$root/hack/build-images.sh" "$img"
+  fi
+  images+=("$(jq -r .image "$root/_output/images/$img.json")")
+done
+"$root/hack/kind/cluster.sh" load "$name" "${images[@]}" "$rtpengine" >"$out/digests.txt"
+mapfile -t digests <"$out/digests.txt"
+
+step "the demo's manifests"
+need hack/demo/manifests/main.go "N6"
+ip=$(podman inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$worker")
+# kind's network has an IPv6 subnet too.
+subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | select(contains(":") | not))')
+uuid=$("${kubectl[@]}" get node "$worker" -o jsonpath='{.status.nodeInfo.systemUUID}')
+(cd "$root" && go run ./hack/demo/manifests -node "$worker" -ip "$ip" -machine-uuid "$uuid" \
+  -relay-image "${digests[2]}" -rtpengine-image "${digests[3]}") >"$out/manifests.yaml"
+
+step "the nft rules"
+need hack/kind/nft.sh "G11"
+"$root/hack/kind/nft.sh" "$worker" "$out/manifests.yaml"
+
+step "the chart"
+helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
+"${kubectl[@]}" create namespace "$ns"
+"$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
+  --namespace dra-voip-system --create-namespace --wait --timeout 5m \
+  --set witness.source=none --set "managedNamespaces={$ns}" \
+  --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}"
+snapshot 1-chart "the chart installed"
+
+step "the relay"
+"${kubectl[@]}" apply -f "$out/manifests.yaml"
+wait_for 120 "ResourceSlice of $worker" slice
+if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s; then
+  # The Pod says why first; the claim would only say it is gone.
+  "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.phase} {.status.containerStatuses[*].state}{"\n"}' >&2 || true
+  "${kubectl[@]}" logs -n "$ns" relay-1 --all-containers >&2 || true
+  fail "relay-1 is not Ready"
+fi
+wait_for 60 RelayEpoch epoch
+snapshot 2-relay "relay-1 Ready with a RelayEpoch"
+
+step "the call"
+# run.json records the relay as the cluster runs it: its container's argv
+# and the ID its node gives the image.
+relay=$("${kubectl[@]}" get -n "$ns" pod relay-1 -o json | jq -c '.spec.containers[] | select(.name == "relay")')
+relay_image=$(podman exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
+(cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip" \
+  -relay-image "$relay_image" -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")")
+
+step "the relay's end"
+"${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay.log"
+# relay-1 is gone as soon as its containers stop, so its last status is
+# taken from a watch started before the delete.
+"${kubectl[@]}" get -n "$ns" pod relay-1 -o json --watch >"$out/relay-watch.json" &
+watcher=$!
+wait_for 10 "watch of relay-1" test -s "$out/relay-watch.json"
+"${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=false
+wait_for 60 "termination message of relay-1" ended
+"${kubectl[@]}" wait -n "$ns" --for=delete pod/relay-1 --timeout=60s
+kill "$watcher" 2>/dev/null || true
+watcher=
+wait_for 180 "Available block on $worker" available
+snapshot 3-relay-end "relay-1 gone and its block Available"
+
+step "the summary"
+node_logs
+step "done"

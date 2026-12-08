@@ -38,6 +38,7 @@ spec:
           image: {{ include "dra-voip.image" (list . "node") }}
           args:
             - --witness-source={{ include "dra-voip.witnessSource" . }}
+            - --managed-namespaces={{ join "," .Values.managedNamespaces }}
           env:
             - name: NODE_NAME
               valueFrom:

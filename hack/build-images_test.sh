@@ -21,7 +21,11 @@
 # smoke test, an image inspect, the tag, either rename or on SIGTERM during
 # the build, the smoke test or the build inputs check, on SIGINT during the
 # smoke test, with a build that ignores TERM, and with an SBOM that does not
-# match its label; one attempt runs while another moves the tag.
+# match its label; one attempt runs while another moves the tag. The Go
+# images voip-relay and voip-controller build from a git repository: tagged
+# with the commit, without a network or a layer cache, and refused with
+# uncommitted changes, a label of another commit, or a controller whose -h
+# does not list -witness-source.
 # Checks that only a passing attempt replaces nft-helper.json and that one
 # failing before the tag leaves the tag where it was. The record must name
 # the image and the log of the attempt that wrote it, and a failed attempt
@@ -181,6 +185,9 @@ hold() {
 case $1 in
   build)
     echo "build $FAKE_ATTEMPT"
+    # Not on stdout: the cases whose stderr reader goes away count its lines.
+    echo "${*:2}" >"$FAKE_STORE.build"
+    if [[ -e ${*: -1}/vendor/modules.txt ]]; then echo "vendored context" >>"$FAKE_STORE.build"; fi
     [[ $FAKE_FAIL != build ]] || exit 41
     if [[ $FAKE_FAIL == signal ]]; then
       hold
@@ -218,6 +225,12 @@ case $1 in
       fi
       if [[ $FAKE_FAIL == sbom ]]; then echo "other sbom"; else echo "sbom ${*: -3:1}"; fi
       exit 0
+    fi
+    # The Go daemons' usage, which exits 2; nowitness has a flag of the same
+    # prefix instead.
+    if [[ ${*: -1} == -h ]]; then
+      if [[ $FAKE_FAIL == nowitness ]]; then echo "  -witness-addr string"; else echo "  -witness-source string"; fi
+      exit 2
     fi
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
@@ -269,6 +282,7 @@ case $1 in
           *) echo dra-voip.upstream.version ;;
         esac
         ;;
+      *upstream.commit*) echo "${FAKE_COMMIT:-dra-voip.upstream.commit}" ;;
       *sbom.sha256*)
         sum=$(echo "sbom $ref" | sha256sum)
         if [[ $FAKE_FAIL == nosbom ]]; then echo '<no value>'; else echo "${sum%% *}"; fi
@@ -1031,6 +1045,63 @@ if unshare -rm true 2>/dev/null; then
 else
   echo "SKIP temp root: no user namespace for a noexec mount"
 fi
+
+# The Go images build with go.mod's toolchain, from bases pinned by digest.
+toolchain=$(sed -n 's/^toolchain go//p' "$hack/../go.mod")
+for f in "$hack"/../images/{dra-voip-node,voip-controller,voip-relay}/Containerfile; do
+  name=$(basename "$(dirname "$f")")
+  check "$name: golang is go.mod's toolchain $toolchain" \
+    grep -qE "^ARG GO_IMAGE=docker.io/library/golang:$toolchain@sha256:[0-9a-f]{64}\$" "$f"
+  check "$name: base pinned by digest" grep -qE '^ARG BASE=[^@]+@sha256:[0-9a-f]{64}$' "$f"
+done
+
+# A Go image builds from an export of HEAD with vendored modules, without a
+# network, and is tagged with the commit; uncommitted changes stop it.
+copy "$tmp/go"
+cat >"$tmp/bin/go" <<'FAKE'
+#!/usr/bin/env bash
+[[ $* == 'mod vendor' ]] || exit 97
+mkdir vendor && echo "# vendored" >vendor/modules.txt
+FAKE
+chmod +x "$tmp/bin/go"
+git -C "$tmp/go" init -q
+git -C "$tmp/go" add .
+git -C "$tmp/go" -c user.name=t -c user.email=t@example.com commit -q -m t
+commit=$(git -C "$tmp/go" rev-parse HEAD)
+go_run() { # NAME ATTEMPT [FAIL [LABELED COMMIT]]
+  rc=0
+  FAKE_ATTEMPT=$2 FAKE_FAIL=${3:-} FAKE_COMMIT=${4:-$commit} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+    "$tmp/go/hack/build-images.sh" "$1" >"$tmp/out" 2>&1 || rc=$?
+  err=$(<"$tmp/out")
+}
+go_run voip-relay goone
+check "go image: exit 0" rc_is 0
+check "go image: tagged with the commit" \
+  grep -qF "\"image\": \"localhost/dra-voip/voip-relay:${commit:0:12}\"" "$tmp/go/_output/images/voip-relay.json"
+check "go image: no network" grep -qF -- '--network none' "$FAKE_STORE.build"
+check "go image: no layer cache" grep -qF -- '--no-cache' "$FAKE_STORE.build"
+check "go image: built from the commit" grep -qF -- "--build-arg COMMIT=$commit" "$FAKE_STORE.build"
+check "go image: vendored context" grep -qxF 'vendored context' "$FAKE_STORE.build"
+check "go image: export removed" test -z "$(find "$tmp/go/_output/images" -name 'src.*')"
+go_run voip-controller ctlone
+check "go controller: exit 0" rc_is 0
+check "go controller: smoke read -witness-source" grep -qF -- -witness-source "$tmp/go/_output/images"/voip-controller.*.log
+go_run voip-controller ctltwo nowitness
+check "go controller, no -witness-source: exit 1" rc_is 1
+check "go controller, no -witness-source: record kept" \
+  grep -qF '"imageID": "ctlone"' "$tmp/go/_output/images/voip-controller.json"
+# A layer cache can keep the label of the commit that first built the image.
+go_run voip-relay gostale '' 0123456789abcdef0123456789abcdef01234567
+check "go image, label of another commit: exit 1" rc_is 1
+check "go image, label of another commit: says so" says "upstream.commit is not $commit"
+check "go image, label of another commit: record kept" \
+  grep -qF '"imageID": "goone"' "$tmp/go/_output/images/voip-relay.json"
+echo changed >>"$tmp/go/images/voip-relay/Containerfile"
+go_run voip-relay gotwo
+check "go image, uncommitted change: exit 1" rc_is 1
+check "go image, uncommitted change: says so" says 'commit or stash the changes first'
+check "go image, uncommitted change: record kept" \
+  grep -qF '"imageID": "goone"' "$tmp/go/_output/images/voip-relay.json"
 
 if ((fails)); then
   echo "build-images_test: $fails of $((fails + passes)) checks failed" >&2

@@ -25,8 +25,11 @@
 {{- $s -}}
 {{- end -}}
 
-{{/* Fails unless managedNamespaces are distinct names, none the release's. */}}
+{{/* Fails unless managedNamespaces are one or more distinct names, none the release's. */}}
 {{- define "dra-voip.checkManagedNamespaces" -}}
+{{- if not .Values.managedNamespaces -}}
+{{- fail "managedNamespaces: list at least one namespace" -}}
+{{- end -}}
 {{- $seen := dict -}}
 {{- range .Values.managedNamespaces -}}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" .) -}}

@@ -1,0 +1,183 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package g1 runs and judges the G1 acceptance cases.
+package g1
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// Attempt is one attempt of a case and the variants its plan runs; a case
+// without variants has the one variant "".
+type Attempt struct {
+	CaseID     string
+	Series     int
+	PlanSHA256 runjson.SHA256
+	Attempt    int
+	Variants   []string
+}
+
+// Run is what a summary reads from one run.json. Series and PlanSHA256
+// are checked only when the run.json has them.
+type Run struct {
+	CaseID     string           `json:"caseID"`
+	Variant    string           `json:"variant"`
+	RunID      runjson.RunID    `json:"runID"`
+	Attempt    int              `json:"attempt"`
+	Series     int              `json:"series"`
+	PlanSHA256 runjson.SHA256   `json:"planSHA256"`
+	Verdict    *runjson.Verdict `json:"verdict"`
+	Reruns     []runjson.Rerun  `json:"reruns"`
+	// File is the run.json's path in the evidence and SHA256 its hash.
+	File   string         `json:"-"`
+	SHA256 runjson.SHA256 `json:"-"`
+}
+
+// Summary is the series-<s>-attempt-<n>.json of an attempt.
+type Summary struct {
+	CaseID     string               `json:"caseID"`
+	Series     int                  `json:"series"`
+	PlanSHA256 runjson.SHA256       `json:"planSHA256"`
+	Attempt    int                  `json:"attempt"`
+	Variants   []VariantRuns        `json:"variants"`
+	Verdict    runjson.VerdictValue `json:"verdict"`
+	Reasons    []runjson.Reason     `json:"reasons,omitempty"`
+}
+
+// VariantRuns are a variant's runs, earliest first.
+type VariantRuns struct {
+	Variant string     `json:"variant"`
+	Runs    []RunEntry `json:"runs"`
+}
+
+// RunEntry is one run.json of a variant; Reruns are the runs it replaces.
+type RunEntry struct {
+	RunID   runjson.RunID        `json:"runID"`
+	File    string               `json:"file"`
+	SHA256  runjson.SHA256       `json:"sha256"`
+	Verdict runjson.VerdictValue `json:"verdict"`
+	Cause   runjson.Cause        `json:"cause,omitempty"`
+	Reruns  []runjson.Rerun      `json:"reruns,omitempty"`
+}
+
+// foreign says why r is a run of another case, attempt, series or plan, or "".
+func (a Attempt) foreign(r Run) string {
+	switch {
+	case r.CaseID != a.CaseID:
+		return "is case " + r.CaseID
+	case r.Attempt != a.Attempt:
+		return fmt.Sprintf("is attempt %d", r.Attempt)
+	case r.Series != 0 && r.Series != a.Series:
+		return fmt.Sprintf("is series %d", r.Series)
+	case r.PlanSHA256 != "" && r.PlanSHA256 != a.PlanSHA256:
+		return "has plan " + string(r.PlanSHA256)
+	}
+	return ""
+}
+
+func reason(item, format string, args ...any) runjson.Reason {
+	return runjson.Reason("execution/" + item + ": " + fmt.Sprintf(format, args...))
+}
+
+// Compose judges an attempt from its runs. A FAIL fails it, even one a
+// rerun replaced; else a variant that is void, missing or rerun as void
+// twice makes it INVALID, then a blocked one BLOCKED. Runs that are not
+// formal runs of the plan make it INVALID over a FAIL, kept as a reason.
+func Compose(a Attempt, runs []Run) Summary {
+	s := Summary{CaseID: a.CaseID, Series: a.Series, PlanSHA256: a.PlanSHA256, Attempt: a.Attempt}
+	var splice, fail, void, blocked []runjson.Reason
+	groups := map[string][]Run{}
+	for _, r := range runs {
+		if why := a.foreign(r); why != "" {
+			splice = append(splice, reason("spliced-run", "%s %s", r.RunID, why))
+		}
+		if r.Verdict == nil || !slices.Contains([]runjson.VerdictValue{"PASS", "FAIL", "INVALID", "BLOCKED"}, r.Verdict.Value) {
+			splice = append(splice, reason("spliced-run", "%s has no run verdict", r.RunID))
+		}
+		groups[r.Variant] = append(groups[r.Variant], r)
+	}
+	names := slices.Clone(a.Variants)
+	for _, v := range slices.Sorted(maps.Keys(groups)) {
+		if !slices.Contains(a.Variants, v) {
+			splice = append(splice, reason("unplanned-variant", "%q is not in the plan", v))
+			names = append(names, v)
+		}
+	}
+	for _, v := range names {
+		g := groups[v]
+		if len(g) == 0 {
+			void = append(void, reason("missing-variant", "%q has no run", v))
+			continue
+		}
+		slices.SortFunc(g, func(x, y Run) int { return cmp.Compare(x.RunID, y.RunID) })
+		replaced := map[runjson.RunID]bool{}
+		voidReruns := 0
+		vr := VariantRuns{Variant: v}
+		for _, r := range g {
+			for _, rr := range r.Reruns {
+				replaced[rr.RunID] = true
+				if !slices.ContainsFunc(g, func(o Run) bool { return o.RunID == rr.RunID }) {
+					void = append(void, reason("missing-rerun", "%q run %s replaces %s, which is not listed", v, r.RunID, rr.RunID))
+				}
+				if rr.Category == "void-or-invalid" || rr.Category == "environment" {
+					voidReruns++
+				}
+			}
+			e := RunEntry{RunID: r.RunID, File: r.File, SHA256: r.SHA256, Reruns: r.Reruns}
+			if r.Verdict != nil {
+				e.Verdict, e.Cause = r.Verdict.Value, r.Verdict.Cause
+			}
+			if e.Verdict == "FAIL" {
+				fail = append(fail, reason("variant-fail", "%q run %s is FAIL", v, r.RunID))
+			}
+			vr.Runs = append(vr.Runs, e)
+		}
+		s.Variants = append(s.Variants, vr)
+		if voidReruns > 1 {
+			void = append(void, reason("rerun-limit", "%q was rerun as void %d times, at most 1", v, voidReruns))
+		}
+		switch last := slices.DeleteFunc(slices.Clone(vr.Runs), func(e RunEntry) bool { return replaced[e.RunID] }); {
+		case len(last) == 0:
+			void = append(void, reason("missing-variant", "%q has only replaced runs", v))
+		case len(last) > 1:
+			splice = append(splice, reason("duplicate-variant", "%q has %d runs that none replaces", v, len(last)))
+		case last[0].Verdict == "INVALID":
+			void = append(void, reason("variant-invalid", "%q run %s is INVALID", v, last[0].RunID))
+		case last[0].Verdict == "BLOCKED":
+			blocked = append(blocked, reason("variant-blocked", "%q run %s is BLOCKED", v, last[0].RunID))
+		}
+	}
+	switch {
+	case len(splice) > 0:
+		s.Verdict = "INVALID"
+	case len(fail) > 0:
+		s.Verdict = "FAIL"
+	case len(void) > 0:
+		s.Verdict = "INVALID"
+	case len(blocked) > 0:
+		s.Verdict = "BLOCKED"
+	default:
+		s.Verdict = "PASS"
+	}
+	s.Reasons = slices.Concat(splice, fail, void, blocked)
+	return s
+}

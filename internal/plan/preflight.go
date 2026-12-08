@@ -1,0 +1,193 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plan
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"slices"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/thc1006/dra-voip/internal/nftcount"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+)
+
+// StateDir is dra-voip-node's state directory on a node.
+const StateDir = "/var/lib/dra-voip"
+
+// Result is the outcome of one check item for one subject, a node or an
+// object. A warning does not fail the run.
+type Result struct {
+	Item, Subject string
+	Err           error
+	Warning       bool
+}
+
+// Report is the results of a check run, in order.
+type Report []Result
+
+func (r *Report) add(item, subject string, err error) {
+	*r = append(*r, Result{Item: item, Subject: subject, Err: err})
+}
+
+func (r *Report) warn(item, subject string, err error) {
+	*r = append(*r, Result{Item: item, Subject: subject, Err: err, Warning: true})
+}
+
+// OK reports whether no item failed.
+func (r Report) OK() bool {
+	return !slices.ContainsFunc(r, func(x Result) bool { return x.Err != nil && !x.Warning })
+}
+
+// Write prints a line per result: ok, warn or FAIL, the item, the subject
+// and what is wrong.
+func (r Report) Write(w io.Writer) error {
+	var b strings.Builder
+	for _, x := range r {
+		if x.Err != nil {
+			x.Err = errors.New(strings.ReplaceAll(x.Err.Error(), "\n", "; "))
+		}
+		switch {
+		case x.Err == nil:
+			fmt.Fprintf(&b, "ok   %s %s\n", x.Item, x.Subject)
+		case x.Warning:
+			fmt.Fprintf(&b, "warn %s %s: %v\n", x.Item, x.Subject, x.Err)
+		default:
+			fmt.Fprintf(&b, "FAIL %s %s: %v\n", x.Item, x.Subject, x.Err)
+		}
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// Exec runs argv as root on node, over ssh or podman exec, with stdin, and
+// returns its standard output.
+type Exec func(ctx context.Context, node string, stdin io.Reader, argv ...string) ([]byte, error)
+
+// HostFacts is what "dra-voip-plan node-facts" reads on a node.
+type HostFacts struct {
+	NetNSMode string
+	// The sysctls of the host's port ranges, as read.
+	PortRange, ReservedPorts, UnprivilegedPortStart string
+	Addresses                                       []netip.Addr
+	UDP, TCP                                        sockdiag.Dump
+	// Owners maps a socket's inode to a process holding it.
+	Owners map[uint64]Process
+	// OurSpecs are CDI specs of our kind in Containerd's directories other
+	// than /var/run/cdi.
+	Containerd       ContainerdConfig
+	OurSpecs         []string
+	KubeletVerbosity string
+	// Errs says why a probe failed, by item; state-dir, peer-pidfd,
+	// vmgenid and nft have no other result.
+	Errs map[string]string
+}
+
+// Process is a process by its command and its parent's.
+type Process struct{ Comm, Parent string }
+
+// probeScript runs the program it reads from stdin with its arguments.
+const probeScript = `f=$(mktemp) && trap 'rm -f "$f"' EXIT && cat >"$f" && chmod 0700 "$f" && "$f" "$@"`
+
+// readHost runs probe, a dra-voip-plan binary for the node, as node-facts
+// on node with the nft counters of the node's blocks.
+func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []namedBlock) (HostFacts, error) {
+	var f HostFacts
+	argv := []string{"sh", "-c", probeScript, "sh", "node-facts"}
+	if len(blocks) > 0 {
+		var cs []string
+		for _, b := range blocks {
+			cs = append(cs, nftcount.MediaCounter(b.name))
+		}
+		argv = append(argv, "-counters", strings.Join(cs, ","))
+	}
+	out, err := ex(ctx, node, bytes.NewReader(probe), argv...)
+	if err != nil {
+		return f, err
+	}
+	d := json.NewDecoder(bytes.NewReader(out))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&f); err != nil {
+		return f, fmt.Errorf("node-facts: %w", err)
+	}
+	return f, nil
+}
+
+// checkHost adds the results of the node's host probes.
+func checkHost(r *Report, node string, f HostFacts) {
+	r.add("state-dir", node, errOf(f.Errs["state-dir"]))
+	r.add("peer-pidfd", node, errOf(f.Errs["peer-pidfd"]))
+	if f.NetNSMode == "ioctl" {
+		r.add("netns-ioctl", node, nil)
+	} else {
+		r.warn("netns-ioctl", node, fmt.Errorf("mode %q: callers' network namespaces are read from /proc", f.NetNSMode))
+	}
+	if e := f.Errs["vmgenid"]; e != "" {
+		r.warn("vmgenid", node, errors.New(e))
+	} else {
+		r.add("vmgenid", node, nil)
+	}
+}
+
+func errOf(s string) error {
+	if s == "" {
+		return nil
+	}
+	return errors.New(s)
+}
+
+// notChecked are the preflight items of the G1 design not written yet;
+// until they are, preflight fails.
+const notChecked = "device classes, G0b relay Pods, PSA admission configuration, rendered ledgers, " +
+	"cdiSpecDirs, ip_unprivileged_port_start against the inventory, runc SystemdCgroup, nft rules"
+
+// Preflight runs the checks of a cluster before dra-voip is installed or
+// upgraded. probe is the dra-voip-plan binary that ex runs on each node.
+func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte) (Report, error) {
+	nodes, err := kc.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	blocks, err := nodeBlocks(ctx, rs)
+	if err != nil {
+		return nil, err
+	}
+	var r Report
+	nodePort, err := nodePortRange(ctx, kc)
+	r.add("node-port-range", "cluster", err)
+	for _, n := range nodes.Items {
+		f, err := readHost(ctx, ex, n.Name, probe, blocks[n.Name])
+		if err != nil {
+			r.add("node-facts", n.Name, err)
+			continue
+		}
+		checkHost(&r, n.Name, f)
+		checkPorts(&r, n.Name, f, nodePort, blocks[n.Name])
+		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
+		checkRuntime(&r, n.Name, f, !cp)
+	}
+	r.add("not-checked", "cluster", errors.New(notChecked))
+	return r, nil
+}

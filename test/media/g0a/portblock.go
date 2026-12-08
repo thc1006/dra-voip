@@ -67,7 +67,7 @@ func runPortBlock(ctx context.Context, d deps, dir, runID string, c Call, nftclo
 	calleeArgs, _ := CalleeArgs(t, c) // same checks as above
 	callerArgs, _ := CallerArgs(t, c)
 	d.extra, d.nft = 1, true
-	return runWith(ctx, d, dir, runID, c, func(ctx context.Context, r *runner) error {
+	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		n, err := r.startNFT(ctx, nftclock)
 		if n == nil {
 			return err

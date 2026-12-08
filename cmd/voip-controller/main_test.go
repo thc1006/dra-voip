@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -47,7 +48,7 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 func connect(t *testing.T, c controller.Client) {
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func() (controller.Client, error) {
+	newClient = func(string) (controller.Client, error) {
 		if c == nil {
 			t.Error("connected to the cluster")
 			return nil, errors.New("no client")
@@ -106,6 +107,21 @@ func TestMainStopsOnSignal(t *testing.T) {
 	connect(t, &signalClient{})
 	var stderr bytes.Buffer
 	if rc := run([]string{"--witness-source", "none"}, &stderr); rc != 0 || strings.Contains(stderr.String(), "voip-controller:") {
+		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+}
+
+func TestMainNeedsOwnPod(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "kubeconfig")
+	kc := "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: 'https://127.0.0.1:1'}}]\n" +
+		"contexts: [{name: c, context: {cluster: c, user: u}}]\ncurrent-context: c\nusers: [{name: u, user: {}}]\n"
+	if err := os.WriteFile(cfg, []byte(kc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("POD_NAME", "")
+	t.Setenv("POD_NAMESPACE", "dra-voip-system")
+	var stderr bytes.Buffer
+	if rc := run([]string{"--witness-source=none", "--kubeconfig", cfg}, &stderr); rc != 1 || !strings.Contains(stderr.String(), "POD_NAMESPACE and POD_NAME") {
 		t.Errorf("exit %d, stderr %q", rc, stderr.String())
 	}
 }

@@ -95,7 +95,7 @@ func renderWith(t *testing.T, version string, args ...string) ([]object, error) 
 	t.Helper()
 	helm := helmBin(t, version)
 	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3",
-		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage}, args...)
+		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), helm, args...)
 	cmd.Stderr = &stderr

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/demo/failures.sh OUT_DIR
+#
+# Two failures the G1 objects stop, shown on the cluster that
+# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left. A relay asks for a second
+# epoch: dra-voip-node answers AlreadyAuthorized and one RelayEpoch stays.
+# Then dra-voip-node leaves the worker, the worker's state.db is removed
+# and the node comes back: the EndpointOwnership remembers that the block
+# was granted, so the node does not publish it again as free. Each check
+# goes to OUT_DIR/failures.txt. The cluster is deleted at the end.
+
+set -o errexit -o nounset -o pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+name=dravoip-g1-demo
+worker=$name-worker
+ns=voip-ns1
+
+if (($# != 1)) || [[ ! -f $1/manifests.yaml ]]; then
+  echo "usage: $0 OUT_DIR, the directory of a DEMO_KEEP=1 run of hack/demo/demo.sh" >&2
+  exit 2
+fi
+out=$(cd "$1" && pwd)
+kubectl=(kubectl --kubeconfig "$out/cluster/kubeconfig")
+trap '"$root/hack/kind/cluster.sh" delete "$name" "$out/cluster"' EXIT
+
+say() { echo "failures: $*" | tee -a "$out/failures.txt"; }
+fail() {
+  say "$*" >&2
+  exit 1
+}
+
+say "a second epoch for one relay"
+sed 's/^\( *\)- --demo-media$/&\n\1- --demo-authorize-twice/' "$out/manifests.yaml" >"$out/twice.yaml"
+"${kubectl[@]}" apply -f "$out/twice.yaml"
+"${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s || fail "relay-1 is not Ready"
+"${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/twice.log"
+grep -q 'msg="second AuthorizeStart" result=AlreadyAuthorized' "$out/twice.log" ||
+  fail "the second AuthorizeStart was not refused with AlreadyAuthorized; see $out/twice.log"
+epochs=$("${kubectl[@]}" get relayepochs -o json | jq '.items | length')
+[[ $epochs == 1 ]] || fail "$epochs RelayEpochs, want 1"
+"${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s
+
+say "the node's records lost"
+device=$("${kubectl[@]}" get endpointownerships -o json | jq -r '.items[0].spec.blocks[0].name')
+"${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type merge \
+  -p '{"spec":{"template":{"spec":{"nodeSelector":{"dra.voip/demo":"away"}}}}}'
+"${kubectl[@]}" wait -n dra-voip-system --for=delete pod -l app.kubernetes.io/name=dra-voip-node --timeout=120s
+podman exec "$worker" rm /var/lib/dra-voip/state.db
+"${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type json \
+  -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/dra.voip~1demo"}]'
+# A node that refuses to register never becomes Ready.
+"${kubectl[@]}" rollout status -n dra-voip-system daemonset/dra-voip-node --timeout=120s || true
+# The helper publishes within 30 s of the node starting.
+sleep 30
+"${kubectl[@]}" logs -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --tail=-1 >"$out/node-after-loss.log" || true
+if "${kubectl[@]}" get resourceslices -o json |
+  jq -e --arg n "$worker" --arg d "$device" '.items[] | select(.spec.nodeName == $n) | .spec.devices[]? | select(.name == $d)' >/dev/null; then
+  fail "$worker publishes $device again after losing its records; see $out/node-after-loss.log"
+fi
+say "done"

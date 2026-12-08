@@ -43,44 +43,37 @@ func TestDeviceClass(t *testing.T) {
 // helm upgrade never resets what voip-controller wrote, and keeps it on
 // uninstall. It creates no namespace, whose deletion would take the ledger.
 func TestLedgerTemplateMetadataOnly(t *testing.T) {
-	for _, c := range []struct {
-		set  string
-		want []string
-	}{
-		{"managedNamespaces=null", nil},
-		{"managedNamespaces={relay-a,relay-b}", []string{"relay-a", "relay-b"}},
-	} {
-		var got []string
-		for _, o := range mustRender(t, "--set", c.set) {
-			if o.kind == "Namespace" {
-				t.Errorf("%s: the chart renders Namespace %s", c.set, o.name)
-			}
-			if o.kind != "ConfigMap" {
-				continue
-			}
-			got = append(got, o.namespace)
-			var m map[string]any
-			if err := yaml.Unmarshal(o.raw, &m); err != nil {
-				t.Fatal(err)
-			}
-			meta, _ := m["metadata"].(map[string]any)
-			ann, _ := meta["annotations"].(map[string]any)
-			want := map[string]any{"helm.sh/resource-policy": "keep"}
-			if keys := slices.Sorted(maps.Keys(m)); o.name != "voip-relays-ledger" || !slices.Equal(keys, []string{"apiVersion", "kind", "metadata"}) ||
-				!slices.Equal(slices.Sorted(maps.Keys(meta)), []string{"annotations", "name", "namespace"}) || !maps.Equal(ann, want) {
-				t.Errorf("%s: ConfigMap %s/%s is %v, want voip-relays-ledger with metadata only and resource-policy keep", c.set, o.namespace, o.name, m)
-			}
+	var got []string
+	for _, o := range mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}") {
+		if o.kind == "Namespace" {
+			t.Errorf("the chart renders Namespace %s", o.name)
 		}
-		if !slices.Equal(got, c.want) {
-			t.Errorf("%s: ledgers in %q, want %q", c.set, got, c.want)
+		if o.kind != "ConfigMap" {
+			continue
 		}
+		got = append(got, o.namespace)
+		var m map[string]any
+		if err := yaml.Unmarshal(o.raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		meta, _ := m["metadata"].(map[string]any)
+		ann, _ := meta["annotations"].(map[string]any)
+		want := map[string]any{"helm.sh/resource-policy": "keep"}
+		if keys := slices.Sorted(maps.Keys(m)); o.name != "voip-relays-ledger" || !slices.Equal(keys, []string{"apiVersion", "kind", "metadata"}) ||
+			!slices.Equal(slices.Sorted(maps.Keys(meta)), []string{"annotations", "name", "namespace"}) || !maps.Equal(ann, want) {
+			t.Errorf("ConfigMap %s/%s is %v, want voip-relays-ledger with metadata only and resource-policy keep", o.namespace, o.name, m)
+		}
+	}
+	if want := []string{"relay-a", "relay-b"}; !slices.Equal(got, want) {
+		t.Errorf("ledgers in %q, want %q", got, want)
 	}
 }
 
 // A managed namespace gets a ledger and the controller's Pod rights, so the
-// list holds distinct namespace names and never dra-voip-system itself.
+// list holds one or more distinct namespace names, never dra-voip-system.
 func TestManagedNamespacesChecked(t *testing.T) {
 	for set, want := range map[string]string{
+		"managedNamespaces=null":                        "managedNamespaces: list at least one namespace",
 		"managedNamespaces[0]=":                         `managedNamespaces: "" is not a namespace name`,
 		`managedNamespaces={""}`:                        `managedNamespaces: "\"\"" is not a namespace name`,
 		"managedNamespaces={Relay-A}":                   `managedNamespaces: "Relay-A" is not a namespace name`,
@@ -90,6 +83,10 @@ func TestManagedNamespacesChecked(t *testing.T) {
 		if _, err := render(t, "--set", set); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", set, err, want)
 		}
+	}
+	// values.yaml's default.
+	if _, err := render(t, "--set-json", "managedNamespaces=[]"); err == nil || !strings.Contains(err.Error(), "list at least one") {
+		t.Errorf("managedNamespaces=[]: %v, want %q", err, "list at least one namespace")
 	}
 }
 

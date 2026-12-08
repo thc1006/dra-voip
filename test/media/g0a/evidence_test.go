@@ -45,9 +45,13 @@ func evidenceRunDir(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	var sets strings.Builder
+	if err := kamailiocfg.WriteSets(&sets, topology.G0a()); err != nil {
+		t.Fatal(err)
+	}
 	for name, s := range map[string]string{
 		"ua-a/in/tone.wav": "tone a", "ua-b/in/tone.wav": "tone b",
-		"kamailio/g0.cfg": string(kamailio.G0), "kamailio/g0-sets.cfg": "sets\n",
+		"kamailio/g0.cfg": string(kamailio.G0), "kamailio/g0-sets.cfg": sets.String(),
 		"logs/kamailio-check.log": "config file ok\n", "logs/dravoip-g0a-relay-1.log": "Startup complete\n",
 		promiscFile: "2025-12-04T00:00:00Z on\n",
 		RunIDFile:   "20251203T235959Z-abcd\n",

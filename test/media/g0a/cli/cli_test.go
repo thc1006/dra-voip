@@ -22,8 +22,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -55,6 +57,10 @@ func run2(args ...string) (code int, stdout, stderr string) {
 	return code, o.String(), e.String()
 }
 
+// relayImage and relayArgv are the -relay-image and -relay-argv of a run of
+// -network; the image ID as podman prints it.
+const relayImage, relayArgv = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", `["voip-relay","run","--demo-media"]`
+
 func TestUsage(t *testing.T) {
 	called := fakePodman(t, "")
 	out := filepath.Join(t.TempDir(), "run")
@@ -73,6 +79,15 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", used},
 		{"m01", "-out", out, "-out-root", t.TempDir()},
 		{"m01", "-out", out, "-min-available", "lots"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo"},
+		{"m01", "-out", out, "-relay", "10.89.1.3"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", "rtpengine", "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", "rtpengine"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", "[]"},
+		{"portblock", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3"},
 	} {
 		code, _, stderr := run2(args...)
 		if code != 2 || !strings.Contains(stderr, "usage: g0run m01 (-out DIR | -out-root DIR)") {
@@ -110,6 +125,61 @@ func TestDocker(t *testing.T) {
 	}
 }
 
+func TestKindNetwork(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	var got []topology.Topology
+	run := runM01
+	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
+		got = append(got, tp)
+		return run(ctx, rt, td, tp, dir, runID, c)
+	}
+	record := evidence
+	var relays []g0a.Container
+	evidence = func(in g0a.EvidenceInput) (runjson.Run, error) {
+		got, relays = append(got, in.Topology), in.RelaysOutside
+		return record(in)
+	}
+	analyze = func(_ string, tp topology.Topology, _ g0a.Call) []g0a.Check {
+		got = append(got, tp)
+		return nil
+	}
+	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", relayArgv)
+	if code != 0 || len(got) != 3 {
+		t.Fatalf("exit %d, stderr %q, %d topologies; want 0 and those of the run, run.json and the checks", code, stderr, len(got))
+	}
+	for i, tp := range got {
+		if tp.Network != "dravoip-g1-demo" || !tp.RelaysOutside || len(tp.Relays) != 1 || tp.Relays[0].IP != netip.MustParseAddr("10.89.1.3") {
+			t.Errorf("%s: network %q, relays %v outside %v; want relay-1 at 10.89.1.3 outside dravoip-g1-demo",
+				[]string{"run", "run.json", "checks"}[i], tp.Network, tp.Relays, tp.RelaysOutside)
+		}
+	}
+	want := []g0a.Container{{Name: "relay-1", Image: "sha256:" + relayImage, Argv: []string{"voip-relay", "run", "--demo-media"}}}
+	if !reflect.DeepEqual(relays, want) {
+		t.Errorf("relays outside %+v, want %+v", relays, want)
+	}
+	code, _, stderr = run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-image", relayImage, "-relay-argv", relayArgv)
+	if want := "relay 10.89.1.205 is the address of Kamailio or a UA"; code != 2 || !strings.Contains(stderr, want) {
+		t.Errorf("relay at Kamailio's address: exit %d, stderr %q; want 2 and %q", code, stderr, want)
+	}
+}
+
+func TestAnalyzeKind(t *testing.T) {
+	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddr("10.89.1.3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "run")
+	if err := g0a.Prepare(out, g0a.NewRunID(), k, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, 0, "podman"); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := run2("analyze", "-out", out)
+	if want := "not a run on G0a's network"; code != 2 || stdout != "" || !strings.Contains(stderr, want) {
+		t.Errorf("analyze of a kind run: exit %d, stdout %q, stderr %q; want 2, nothing and %q", code, stdout, stderr, want)
+	}
+}
+
 func TestTcpdumpByRuntime(t *testing.T) {
 	for runtime, want := range map[string]string{"podman": "podman", "docker": "sudo"} {
 		called := fakePodman(t, "")
@@ -118,7 +188,7 @@ func TestTcpdumpByRuntime(t *testing.T) {
 		}
 		t.Setenv("CONTAINER_RUNTIME", runtime)
 		var got []string
-		runM01 = func(_ context.Context, rt *containers.Runtime, td g0a.Tcpdump, _, _ string, _ g0a.Call) (g0a.Session, error) {
+		runM01 = func(_ context.Context, rt *containers.Runtime, td g0a.Tcpdump, _ topology.Topology, _, _ string, _ g0a.Call) (g0a.Session, error) {
 			got = append([]string{rt.Name}, td.Command("br-x").Args...)
 			return g0a.Session{}, errors.New("stop here")
 		}
@@ -319,7 +389,7 @@ func fakeRun(t *testing.T, checks []g0a.Check, during func()) {
 func fakeRunErr(t *testing.T, s g0a.Session, err error, checks []g0a.Check, during func()) {
 	t.Helper()
 	fakePodman(t, "")
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call) (g0a.Session, error) {
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, _ g0a.Call) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return s, err
 		}
@@ -519,7 +589,7 @@ func TestMemoryFloor(t *testing.T) {
 func TestAnalyzeOffline(t *testing.T) {
 	// A run that got as far as Prepare, then failed: the real Analyze runs.
 	fakeRunErr(t, g0a.Session{}, errors.New("start dravoip-g0a-relay-1: exit status 125"), nil, nil)
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c g0a.Call) (g0a.Session, error) {
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
 		if err := g0a.Prepare(dir, runID, topology.G0a(), c, 0, "podman"); err != nil {
 			return g0a.Session{}, err
 		}

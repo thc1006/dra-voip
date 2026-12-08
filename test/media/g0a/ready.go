@@ -19,10 +19,12 @@ package g0a
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const pollEvery = 200 * time.Millisecond
@@ -116,4 +118,23 @@ func QuitUA(ctx context.Context, rt *containers.Runtime, name string) (int, erro
 	}
 	code, err := rt.Wait(ctx, name)
 	return code, cut(ctx, err)
+}
+
+// udpExchange sends $3 to $1:$2 and prints one datagram back, within 1 s.
+const udpExchange = `exec 3<>"/dev/udp/$1/$2" && printf %s "$3" >&3 && timeout 1 dd bs=65535 count=1 status=none <&3`
+
+// waitPong waits for an NG ping to relay to come back as a pong, sent from
+// where the network's bridge is.
+func waitPong(ctx context.Context, rt *containers.Runtime, relay topology.Relay, timeout time.Duration) error {
+	const ping, pong = "g0run d7:command4:pinge", "g0run d6:result4:ponge"
+	var got []byte
+	var last error
+	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
+		got, last = rt.InNetns(ctx, "bash", "-c", udpExchange, "bash", relay.IP.String(), strconv.Itoa(int(relay.NGPort)), ping)
+		return last == nil && string(got) == pong, nil
+	})
+	if err != nil {
+		return fmt.Errorf("%s did not answer an NG ping: %w; last answer %q, %v", relay.Name, err, got, last)
+	}
+	return nil
 }

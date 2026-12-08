@@ -16,8 +16,9 @@
 
 # Usage: hack/kind/cluster_test.sh
 #
-# Runs hack/kind/cluster.sh with fake kind, podman, sleep and docker on PATH,
-# so no cluster or container is made. The fake podman keeps a cluster's nodes,
+# Runs hack/kind/cluster.sh with fake kind, podman, sleep, docker and curl on
+# PATH, so no cluster, container or registry is made; the fake docker is the
+# fake podman, with docker's sha256: before IDs. The fake podman keeps a cluster's nodes,
 # network and volumes in files, and the fake kind deletes them after failing
 # FAKE_DELETE_FAILS times. In a node, the fake podman prints what the record
 # reads, with FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to
@@ -33,13 +34,15 @@ name=dravoip-g1-t
 export FAKE_LOG=$tmp/log FAKE_STATE=$tmp/state FAKE_FAIL='' FAKE_DELETE_FAILS=0 FAKE_RANGE=''
 export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
 export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
+# The docker checks below set it themselves.
+unset CONTAINER_RUNTIME
 jq -n '{image: "localhost/dra-voip/kind-node:v1.37.3", imageID: "id-1", digest: "sha256:built",
   archivePath: "/a/kind-node-v1.37.3.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
 #!/usr/bin/env bash
-echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-}" >>"$FAKE_LOG/kind"
+echo "$* in $PWD with ${KIND_EXPERIMENTAL_PROVIDER:-} ${KIND_EXPERIMENTAL_PODMAN_NETWORK:-} ${KIND_EXPERIMENTAL_DOCKER_NETWORK:-}" >>"$FAKE_LOG/kind"
 case $1 in
   version) echo "kind $FAKE_KIND go1.26.7 linux/amd64" ;;
   get) printf '%s\n' "$4-worker2" "$4-control-plane" "$4-worker" ;;
@@ -52,7 +55,6 @@ case $1 in
       { echo 'create failed' >&2 && exit 1; }
     if [[ $FAKE_FAIL == hang ]]; then echo $$ >"$FAKE_LOG/kind.pid" && exec /bin/sleep 30; fi
     ;;
-  load) echo "$(<"$3")" >>"$FAKE_LOG/loaded" ;;
   delete)
     echo >>"$FAKE_LOG/deletes"
     if (($(wc -l <"$FAKE_LOG/deletes") <= FAKE_DELETE_FAILS)); then
@@ -66,12 +68,26 @@ esac
 EOF
 cat >"$tmp/bin/podman" <<'EOF'
 #!/usr/bin/env bash
-echo "$*" >>"$FAKE_LOG/podman"
-if [[ -e /proc/$$/fd/7 ]]; then echo "podman $*" >>"$FAKE_LOG/lock"; fi
+rt=${0##*/}
+echo "$*" >>"$FAKE_LOG/$rt"
+if [[ -e /proc/$$/fd/7 ]]; then echo "$rt $*" >>"$FAKE_LOG/lock"; fi
+id=
+[[ $rt != docker ]] || id=sha256:
 case "$1 $2" in
-  'ps -a') cat "$FAKE_STATE/containers" 2>/dev/null || true ;;
-  'network exists') [[ -e $FAKE_STATE/network ]] ;;
-  'network rm') [[ -e $FAKE_STATE/containers ]] || rm "$FAKE_STATE/network" ;;
+  'ps -a')
+    if [[ $4 == label=dra-voip.kind-registry=* ]]; then f=registry; else f=containers; fi
+    cat "$FAKE_STATE/$f" 2>/dev/null || true
+    ;;
+  'run -d')
+    [[ $FAKE_FAIL != registry ]] || exit 1
+    echo "container $4 Up" >"$FAKE_STATE/registry"
+    ;;
+  'port '*) echo 127.0.0.1:41234 ;;
+  'container inspect') [[ -e $FAKE_STATE/registry ]] ;;
+  'rm -f') rm "$FAKE_STATE/registry" ;;
+  'exec -i') cat >"$FAKE_STATE/hosts-$3" ;;
+  'network inspect') [[ -e $FAKE_STATE/network ]] ;;
+  'network rm') [[ -e $FAKE_STATE/containers || -e $FAKE_STATE/registry ]] || rm "$FAKE_STATE/network" ;;
   'volume ls') cat "$FAKE_STATE/volumes" 2>/dev/null || echo '[]' ;;
   # Like podman, refuses a volume that a container uses.
   'volume rm')
@@ -80,9 +96,10 @@ case "$1 $2" in
       mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
     ;;
   'version --format') echo 5.4.2 ;;
-  'inspect --format') echo "$FAKE_NODE_IMAGE_ID" ;;
-  'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
-  'save --format') [[ $6 != bad ]] && echo "archive of $6" >"$5" ;;
+  'inspect --format') echo "$id$FAKE_NODE_IMAGE_ID" ;;
+  'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$id$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
+  'push --tls-verify=false') [[ $3 != *:bad ]] ;;
+  'push '*) [[ $2 != *:bad ]] && echo "pushed $2" ;;
   'exec '*)
     [[ $FAKE_FAIL != record ]] || exit 1
     [[ $3 != install || $FAKE_FAIL != dirs ]] || exit 1
@@ -90,6 +107,7 @@ case "$1 $2" in
       # The probe itself, on this host's sysctls and the node's fake kubelet files.
       sh) sh -c "${5//\/var\/lib\/kubelet/$FAKE_STATE/kubelet-$2}" ;;
       cat) echo "    - --service-node-port-range=$FAKE_RANGE" | grep '=.' || true ;;
+      crictl) [[ $FAKE_FAIL != pull || $2 != *worker2 ]] ;;
       kubectl)
         case $6 in
           version) echo '{"serverVersion": {"gitVersion": "v1.37.3"}}' ;;
@@ -103,14 +121,20 @@ case "$1 $2" in
     ;;
 esac
 EOF
-cat >"$tmp/bin/docker" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" >>"$FAKE_LOG/docker"
-EOF
 cat >"$tmp/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/sleep"
 EOF
+# The registry answers a HEAD for a manifest with a digest named after its tag.
+cat >"$tmp/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_LOG/curl"
+[[ $FAKE_FAIL != nodigest ]] || exit 22
+[[ $FAKE_FAIL != noheader ]] || exit 0
+u=${*: -1}
+printf 'HTTP/1.1 200 OK\r\nDocker-Content-Digest: sha256:d-%s\r\n\r\n' "${u##*/}"
+EOF
+cp "$tmp/bin/podman" "$tmp/bin/docker"
 chmod +x "$tmp"/bin/*
 
 # fresh: a host without the cluster, with a volume of another cluster whose
@@ -129,6 +153,7 @@ fresh() {
 cluster() {
   fresh
   printf 'container %s Exited (137)\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
+  echo "container $name-registry Up" >"$tmp/state/registry"
   : >"$tmp/state/network"
   cat >"$tmp/state/volumes" <<EOF
 [{"Name": "v1", "Labels": {"$name-worker": "true"}}, {"Name": "v2", "Labels": {}},
@@ -140,7 +165,7 @@ run() { # ARGS...
   mkdir "$tmp/log" "$tmp/out"
   : >"$tmp/out/kubeconfig"
   rc=0
-  (cd / && PATH=$tmp/bin:$PATH "$hack/cluster.sh" "$@") >/dev/null 2>"$tmp/err" || rc=$?
+  (cd / && PATH=$tmp/bin:$PATH "$hack/cluster.sh" "$@") >"$tmp/stdout" 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
 }
 check() { # NAME COMMAND...
@@ -160,14 +185,13 @@ lacks() { ! grep -qF -- "$1" <<<"$err"; }
 calls() { [[ $(grep -c -- "$2" "$tmp/log/$1" 2>/dev/null) -eq $3 ]]; }
 json() { [[ $(jq -r "$1" "$tmp/out/cluster.json") == "$2" ]]; }
 not_alive() { ! kill -0 "$1" 2>/dev/null; }
-loaded() { [[ $(cat "$tmp/log/loaded" 2>/dev/null) == "$1" ]]; }
 root=$(cd "$hack/../.." && pwd)
 
 fresh
 run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
-  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name" \
+  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
   "$tmp/log/kind"
 
 check "create records the versions" json '[.kind, .podman, .image, .server.gitVersion] | join(" ")' \
@@ -192,6 +216,14 @@ for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
   check "create makes /var/lib/dra-voip on $node" calls podman \
     "^exec $node install -d -m 0700 -o root -g root /var/lib/dra-voip\$" 1
 done
+check "create starts the pinned registry on the cluster's network" calls podman \
+  "^run -d --name $name-registry --label dra-voip.kind-registry=$name --network $name -p 127.0.0.1::5000 docker.io/library/registry:3.1.3@sha256:[0-9a-f]\{64\}\$" 1
+for node in "$name-control-plane" "$name-worker" "$name-worker2"; do
+  check "create points $node at the registry" calls podman \
+    "^exec $node mkdir -p /etc/containerd/certs.d/localhost:41234\$" 1
+  check "create has $node pull from the registry" test \
+    "$(cat "$tmp/state/hosts-$node" 2>/dev/null)" == "[host.\"http://$name-registry:5000\"]"
+done
 check "create waits for every node to be Ready" calls podman \
   "kubectl --kubeconfig /etc/kubernetes/admin.conf wait --for=condition=Ready node --all --timeout=300s" 1
 check "create records each node's Ready condition" json \
@@ -206,6 +238,10 @@ fresh
 FAKE_FAIL=dirs run create "$name" "$tmp/out"
 check "a node without /var/lib/dra-voip fails create" test "$rc" -ne 0
 check "a node without /var/lib/dra-voip deletes the cluster" calls kind "^delete cluster --name $name " 1
+fresh
+FAKE_FAIL=registry run create "$name" "$tmp/out"
+check "a registry that does not start fails create" test "$rc" -ne 0
+check "a registry that does not start deletes the cluster" calls kind "^delete cluster --name $name " 1
 fresh
 FAKE_FAIL=ready run create "$name" "$tmp/out"
 check "nodes not Ready fail create" test "$rc" -ne 0
@@ -274,6 +310,11 @@ check "create over an existing cluster says so" has "$name exists; not creating 
 check "create over an existing cluster deletes nothing" calls kind '^delete' 0
 check "create over an existing cluster leaves it" test -e "$tmp/state/containers"
 fresh
+echo "container $name-registry Exited (0)" >"$tmp/state/registry"
+run create "$name" "$tmp/out"
+check "create over a registry left fails" has "container $name-registry Exited (0)"
+check "create over a registry left creates nothing" calls kind '^create' 0
+fresh
 KIND_NODE_IMAGE_RECORD='' run create "$name" "$tmp/out"
 check "create without a node image record fails" has "needs KIND_NODE_IMAGE_RECORD"
 check "create without a node image record creates nothing" calls kind '^create' 0
@@ -300,6 +341,7 @@ check "delete uses the cluster's kubeconfig" calls kind \
   "^delete cluster --name $name --kubeconfig $tmp/out/kubeconfig " 2
 check "delete waits before retrying" calls sleep '^10$' 1
 check "delete removes the network" calls podman "^network rm $name\$" 1
+check "delete removes the registry and its volume" calls podman "^rm -f -v $name-registry\$" 1
 check "delete removes the kubeconfig" test ! -e "$tmp/out/kubeconfig"
 check "nothing left is reported" lacks "left after deleting"
 
@@ -315,20 +357,64 @@ check "failed delete fails" test "$rc" -ne 0
 check "failed delete tries four times" calls kind '^delete cluster' 4
 check "failed delete reports the nodes" has "container $name-worker Exited (137)"
 check "failed delete reports the network" has "network $name"
+check "failed delete still removes the registry" test ! -e "$tmp/state/registry"
 check "failed delete reports the cluster's volume" has "volume v1"
 check "failed delete reports no other volume" lacks "volume v3"
 check "failed delete keeps the kubeconfig" test -e "$tmp/out/kubeconfig"
 
-run load "$name" one two
+one=localhost/dra-voip/one:1.0-2-gabc two=localhost/dra-voip/two:v2
+run load "$name" "$one" "$two"
 check "load succeeds" test "$rc" -eq 0
-check "load saves each image" loaded "archive of one"$'\n'"archive of two"
-check "load uses kind's image-archive" calls kind "^load image-archive /.*/image.tar --name $name in " 2
+check "load pushes each image to the registry" calls podman \
+  "^push --tls-verify=false $one localhost:41234/dra-voip/one:1.0-2-gabc\$" 1
+check "load asks the registry for each manifest by its tag" calls curl \
+  " http://127.0.0.1:41234/v2/dra-voip/two/manifests/v2\$" 1
+check "load accepts OCI and docker manifests" calls curl \
+  "Accept: application/vnd.oci.image.index.v1+json,.*,application/vnd.docker.distribution.manifest.v2+json " 2
+check "load prints each image by the registry's digest" \
+  test "$(<"$tmp/stdout")" == $'localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc\nlocalhost:41234/dra-voip/two@sha256:d-v2'
+check "load has every node pull each image" calls podman \
+  "^exec .* crictl pull localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc\$" 3
+check "load runs no kind load" calls kind '^load' 0
 check "load runs no docker" test ! -e "$tmp/log/docker"
-archive=$(sed -n 's/^load image-archive \([^ ]*\) .*/\1/p' "$tmp/log/kind" 2>/dev/null | head -1) || true
-check "load removes the archives" test -n "$archive" -a ! -e "${archive%/*}"
-run load "$name" bad two
-check "failed save fails" test "$rc" -ne 0
-check "failed save loads nothing" test ! -e "$tmp/log/loaded"
+FAKE_FAIL=pull run load "$name" "$one"
+check "a node that cannot pull fails load" test "$rc" -ne 0
+check "a node that cannot pull is reported" has "$name-worker2 cannot pull localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc"
+for FAKE_FAIL in nodigest noheader; do
+  run load "$name" "$one"
+  check "a registry with $FAKE_FAIL fails load" has "the registry has no digest for $one"
+done
+FAKE_FAIL=''
+for img in localhost/dra-voip/one docker.io/library/one:1 localhost/one@sha256:d; do
+  run load "$name" "$img"
+  check "$img fails load" has "$img is not named localhost/REPO:TAG"
+  check "$img is not pushed" calls podman '^push' 0
+done
+run load "$name" localhost/x:bad "$two"
+check "failed push fails" test "$rc" -ne 0
+check "failed push pushes no later image" calls podman '^push' 1
+
+export CONTAINER_RUNTIME=docker
+fresh
+run create "$name" "$tmp/out"
+check "create with docker succeeds" test "$rc" -eq 0
+check "create with docker uses kind's docker provider" grep -qF "with docker $name $name" "$tmp/log/kind"
+check "create with docker records docker's version" json '[.docker, .podman] | join(" ")' "5.4.2 "
+check "create with docker records no digest" json .nodeImage.usedDigest null
+check "create with docker runs no podman" test ! -e "$tmp/log/podman"
+run load "$name" "$one"
+check "load with docker tags, pushes and untags the image" calls docker \
+  "^\\(tag $one \\|push \\|image rm \\)localhost:41234/dra-voip/one:1.0-2-gabc\$" 3
+check "load with docker prints the digest" test "$(<"$tmp/stdout")" == localhost:41234/dra-voip/one@sha256:d-1.0-2-gabc
+cluster
+run delete "$name" "$tmp/out"
+check "delete with docker succeeds" test "$rc" -eq 0
+check "delete with docker removes the network" test ! -e "$tmp/state/network"
+check "delete with docker removes the registry" test ! -e "$tmp/state/registry"
+check "delete with docker runs no podman" test ! -e "$tmp/log/podman"
+CONTAINER_RUNTIME=crio run delete "$name" "$tmp/out"
+check "other runtimes are refused" has "CONTAINER_RUNTIME must be podman or docker, not crio"
+unset CONTAINER_RUNTIME
 
 run delete kind "$tmp/out"
 check "other cluster name refused" test "$rc" -eq 2

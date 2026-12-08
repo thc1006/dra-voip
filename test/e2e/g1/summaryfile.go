@@ -1,0 +1,97 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func (a Attempt) check() error {
+	switch {
+	case a.CaseID == "":
+		return errors.New("attempt has no case")
+	case a.Series < 1:
+		return fmt.Errorf("series %d is not positive", a.Series)
+	case a.Attempt < 1 || a.Attempt > 3:
+		return fmt.Errorf("attempt %d is not 1 to 3", a.Attempt)
+	case !sha256Hex.MatchString(string(a.PlanSHA256)):
+		return fmt.Errorf("plan sha256 %q is not lowercase hex SHA-256", a.PlanSHA256)
+	case len(a.Variants) == 0:
+		return errors.New("attempt has no variants")
+	case len(slices.Compact(slices.Sorted(slices.Values(a.Variants)))) != len(a.Variants):
+		return errors.New("attempt lists a variant twice")
+	}
+	return nil
+}
+
+// WriteSummary reads the run.json files of an attempt, local paths in the
+// evidence directory dir, and writes its series-<s>-attempt-<n>.json there.
+// The summary is never rewritten; its hash is appended to dir/SHA256SUMS
+// in the format of sha256sum.
+func WriteSummary(dir string, a Attempt, files []string) (Summary, error) {
+	if err := a.check(); err != nil {
+		return Summary{}, err
+	}
+	runs := make([]Run, 0, len(files))
+	for _, f := range files {
+		if !filepath.IsLocal(f) {
+			return Summary{}, fmt.Errorf("%s is not a path inside %s", f, dir)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			return Summary{}, err
+		}
+		var r Run
+		if err := json.Unmarshal(b, &r); err != nil {
+			return Summary{}, fmt.Errorf("%s: %w", f, err)
+		}
+		r.File, r.SHA256 = f, runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b)))
+		runs = append(runs, r)
+	}
+	s := Compose(a, runs)
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return Summary{}, err
+	}
+	b = append(b, '\n')
+	name := fmt.Sprintf("series-%d-attempt-%d.json", a.Series, a.Attempt)
+	if err := write(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL, b); err != nil {
+		return Summary{}, err
+	}
+	sum := fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name)
+	return s, write(filepath.Join(dir, "SHA256SUMS"), os.O_CREATE|os.O_APPEND, sum)
+}
+
+func write(path string, flag int, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|flag, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	return errors.Join(err, f.Sync(), f.Close())
+}

@@ -19,7 +19,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,14 +27,29 @@ import (
 	"os/signal"
 	"syscall"
 
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/thc1006/dra-voip/internal/controller"
+	"github.com/thc1006/dra-voip/internal/kube"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
 // newClient connects to the cluster; a seam for tests.
-var newClient = func() (controller.Client, error) {
-	return nil, errors.New("this build has no cluster client")
+var newClient = func(kubeconfig string) (controller.Client, error) {
+	cfg, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	eo, err := kube.NewEO(cfg)
+	if err != nil {
+		return nil, err
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
 }
 
 // run returns 2 for a usage error and 1 when the controller stops on an
@@ -44,6 +58,7 @@ func run(args []string, stderr io.Writer) int {
 	f := flag.NewFlagSet("voip-controller", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	source := f.String("witness-source", "", "kamailio, or none to answer witnesses without Kamailio (required)")
+	kubeconfig := f.String("kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -56,7 +71,7 @@ func run(args []string, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
-	c, err := newClient()
+	c, err := newClient(*kubeconfig)
 	if err != nil {
 		warn(err)
 		return 1
