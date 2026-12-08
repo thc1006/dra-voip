@@ -46,11 +46,13 @@ func entry(t *testing.T, adv string, first, last int64) v1alpha1.BlockEntry {
 		GateIngress: listener(gate), RelayBackend: listener(backend), KamailioSetID: 1, Authority: string(endpoint.AuthorityDRA)}
 }
 
-// manifests is an EndpointOwnership of localIP with blocks, after a Pod
-// and an object of another kind with a block of the same shape.
-func manifests(t *testing.T, localIP string, blocks ...v1alpha1.BlockEntry) string {
+// manifests is an EndpointOwnership of localIP with blocks, owned by node
+// after worker, after a Pod and an object of another kind with a block of
+// the same shape.
+func manifests(t *testing.T, node, localIP string, blocks ...v1alpha1.BlockEntry) string {
 	t.Helper()
-	eo := v1alpha1.EndpointOwnership{Spec: v1alpha1.EndpointOwnershipSpec{Realm: "demo", LocalIP: localIP, Blocks: blocks}}
+	eo := v1alpha1.EndpointOwnership{Spec: v1alpha1.EndpointOwnershipSpec{Realm: "demo", LocalIP: localIP, Blocks: blocks,
+		Owners: []v1alpha1.Owner{{NodeName: "worker"}, {NodeName: node}}}}
 	eo.APIVersion, eo.Kind, eo.Name = "dra.voip/v1alpha1", "EndpointOwnership", "demo.10.89.0.3"
 	other := eo
 	other.APIVersion, other.Kind, other.Name = "example.com/v1", "Other", "other"
@@ -68,13 +70,14 @@ func manifests(t *testing.T, localIP string, blocks ...v1alpha1.BlockEntry) stri
 func run(t *testing.T, in string) (string, error) {
 	t.Helper()
 	var b strings.Builder
-	err := rules(&b, strings.NewReader(in))
+	err := rules(&b, strings.NewReader(in), "worker")
 	return b.String(), err
 }
 
 func TestRules(t *testing.T) {
 	a, b := entry(t, "10.89.0.3", 20000, 20255), entry(t, "192.0.2.7", 30000, 30003)
-	got, err := run(t, manifests(t, "10.89.0.3", a, b))
+	other := manifests(t, "worker2", "10.89.0.3", entry(t, "10.89.0.3", 40000, 40003))
+	got, err := run(t, manifests(t, "worker", "10.89.0.3", a, b)+other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +105,7 @@ func TestRulesRefuse(t *testing.T) {
 		block       []v1alpha1.BlockEntry
 		want        string
 	}{
-		{"no blocks", "", nil, "no blocks"},
+		{"no blocks", "", nil, "no blocks of node worker"},
 		{"name that is not a device name", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.Name = `ep-x" ; flush ruleset ; "` })}, "does not match"},
 		{"name of other content", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.Name = "ep-000000000000000000000000" })}, "is not the block's name"},
 		{"advertisedIP not an address", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.AdvertisedIP = "10.89.0.3 }" })}, "advertisedIP"},
@@ -113,7 +116,7 @@ func TestRulesRefuse(t *testing.T) {
 		{"media past 65535", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.MediaLast = 65537 })}, "mediaLast"},
 		{"only a retired block", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.Retired = true })}, "no blocks"},
 	} {
-		got, err := run(t, manifests(t, cmp.Or(c.local, "10.89.0.3"), c.block...))
+		got, err := run(t, manifests(t, "worker", cmp.Or(c.local, "10.89.0.3"), c.block...))
 		if err == nil || !strings.Contains(err.Error(), c.want) || got != "" {
 			t.Errorf("%s: got %q, %v; want no output and an error with %q", c.name, got, err, c.want)
 		}
@@ -124,7 +127,7 @@ func TestRulesRefuse(t *testing.T) {
 var core = regexp.MustCompile(`^add rule inet dravoip \w+( (ip|ip6) (daddr|saddr)| (udp|tcp) (dport|sport)| (meta )?(skuid|iif)| !=| [0-9a-f.:/]+(-[0-9]+)?| \{ [0-9a-f.:/, ]+ \}| "[\w.-]+"| counter name "[\w.-]+"| accept| drop)+$`)
 
 func TestRulesUseOnlyCoreExpressions(t *testing.T) {
-	got, err := run(t, manifests(t, "10.89.0.3", entry(t, "10.89.0.3", 20000, 20255), entry(t, "192.0.2.7", 30000, 30003)))
+	got, err := run(t, manifests(t, "worker", "10.89.0.3", entry(t, "10.89.0.3", 20000, 20255), entry(t, "192.0.2.7", 30000, 30003)))
 	if err != nil {
 		t.Fatal(err)
 	}

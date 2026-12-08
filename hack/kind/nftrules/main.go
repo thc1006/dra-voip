@@ -15,17 +15,17 @@ limitations under the License.
 */
 
 // Command nftrules prints the nft batch that installs table inet dravoip
-// on a kind node: for each block of the EndpointOwnerships in the YAML on
-// stdin that is not retired, the counter media-<device name> and the rule
-// that counts the packets to its media ports. Rerunning it keeps the
-// counters' values.
+// on the kind node NODE: for each block that is not retired in the
+// EndpointOwnerships that NODE owns, read as YAML from stdin, the counter
+// media-<device name> and the rule that counts the packets to its media
+// ports. Rerunning it keeps the counters' values.
 //
-// Usage: nftrules <manifests.yaml
+// Usage: nftrules -node NODE <manifests.yaml
 package main
 
 import (
 	"encoding/json"
-	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -39,15 +39,22 @@ import (
 )
 
 func main() {
-	if err := rules(os.Stdout, os.Stdin); err != nil {
+	node := flag.String("node", "", "the node whose blocks are counted")
+	flag.Parse()
+	if *node == "" || flag.NArg() > 0 {
+		_, _ = fmt.Fprintln(os.Stderr, "usage: nftrules -node NODE <manifests.yaml")
+		os.Exit(2)
+	}
+	if err := rules(os.Stdout, os.Stdin, *node); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "nftrules: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// rules writes the batch for the EndpointOwnerships in r. An add of a
-// counter that exists does nothing, and only our chain is flushed.
-func rules(w io.Writer, r io.Reader) error {
+// rules writes the batch for the EndpointOwnerships in r whose last owner
+// is node. An add of a counter that exists does nothing, and only our
+// chain is flushed.
+func rules(w io.Writer, r io.Reader, node string) error {
 	var counters, lines []string
 	d := yaml.NewYAMLOrJSONDecoder(r, 4096)
 	for {
@@ -63,7 +70,7 @@ func rules(w io.Writer, r io.Reader) error {
 		if err := json.Unmarshal(raw, &eo); err != nil {
 			return err
 		}
-		if eo.Kind != "EndpointOwnership" {
+		if o := eo.Spec.Owners; eo.Kind != "EndpointOwnership" || len(o) == 0 || o[len(o)-1].NodeName != node {
 			continue
 		}
 		for _, e := range eo.Spec.Blocks {
@@ -80,7 +87,7 @@ func rules(w io.Writer, r io.Reader) error {
 		}
 	}
 	if len(counters) == 0 {
-		return errors.New("no blocks in the input")
+		return fmt.Errorf("no blocks of node %s in the input", node)
 	}
 	// Counters come before the rules that name them.
 	_, err := fmt.Fprintf(w, "add table inet %[1]s\n"+
