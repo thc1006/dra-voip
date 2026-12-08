@@ -25,7 +25,7 @@
 # during the call: a demo-only departure from G1, which has no media. A
 # step that needs a piece not yet written stops the demo and names the
 # piece. A Go image is built again unless _output/images records it for
-# HEAD. Every step goes to OUT_DIR/steps.txt; the cluster is deleted at
+# HEAD; uncommitted changes stop the demo first. Every step goes to OUT_DIR/steps.txt; the cluster is deleted at
 # the end unless DEMO_KEEP=1. A change in the loaded kernel modules fails
 # the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
 # the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
@@ -151,6 +151,9 @@ mkdir -p "$out/summary"
 : >"$out/summary/summary.txt"
 modules >"$out/modules-before.txt"
 trap finish EXIT
+
+# The images build from HEAD, so a change not committed would not be in them.
+git -C "$root" diff --quiet HEAD || fail "the images build from HEAD; commit or stash the changes first"
 
 step "the node image"
 if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then

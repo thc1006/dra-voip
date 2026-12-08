@@ -65,7 +65,9 @@ fake "$tmp/bin" podman 'case "$1 $2" in
   inspect*) echo 10.89.1.3 ;;
 esac'
 fake "$tmp/bin" go 'echo "manifests of $*"'
-fake "$tmp/bin" git 'echo c1'
+# HEAD is c1; FAKE_DIRTY=1 gives the tree uncommitted changes.
+fake "$tmp/bin" git '[[ $3 != diff ]] || exit "${FAKE_DIRTY:-0}"
+echo c1'
 fake "$tmp/bin" sleep ''
 # The second lsmod finds nf_conntrack under FAKE_FAIL=modules.
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
@@ -186,6 +188,13 @@ KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "demo builds again only the image of another commit" test "$(cat "$tmp/log/build-images.sh")" == voip-relay
 check "demo loads the image built for HEAD" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:old localhost/dra-voip/voip-controller:old localhost/dra-voip/voip-relay:t"
+
+# The images build from HEAD, so uncommitted changes would not be in them.
+repo
+FAKE_DIRTY=1 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "uncommitted changes fail demo" test "$rc" -eq 1
+check "uncommitted changes are named" has "commit or stash the changes first"
+check "uncommitted changes stop demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
 for missing in "images/voip-relay/Containerfile:I1 and I2:the images" \
   "hack/demo/manifests/main.go:N6:the demo's manifests" "hack/kind/nft.sh:G11:the nft rules"; do
