@@ -1,0 +1,158 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"strings"
+	"sync"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/hostcheck"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// Node is dra-voip-node's driver for the blocks of one ownership record.
+type Node struct {
+	NodeName  string
+	Record    string
+	Ledger    *Ledger
+	Reconcile *reconcile.Reconciler
+	Events    *events.Recorder
+	BootID    string
+	Boottime  func() int64 // CLOCK_BOOTTIME, ns
+
+	Claims, Journal, CDI string // files.ClaimsDir, JournalDir and CDIDir outside tests
+	RelayUID             int
+	Namespaces           []string                     // where relay Pods run
+	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
+	// Dump scans the host's network namespace: sockdiag.Read outside tests.
+	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
+	// Caller checks a claim socket's caller for Pod podUID: proc.CheckCaller.
+	Caller      func(pidfd, pid int, podUID string) (proc.Identity, error)
+	RelayEpochs RelayEpochs
+	// Alive tells whether a relay still runs: proc.Identity.Alive.
+	Alive func(proc.Identity) (bool, error)
+	// Packets counts block's inbound media packets: nftcount media-<block>.
+	Packets func(ctx context.Context, block string) (uint64, error)
+	// SelfCheck is hostcheck.SelfCheck outside tests.
+	SelfCheck func(context.Context) hostcheck.Report
+
+	mu      sync.Mutex
+	uids    map[string]*locks.Lock
+	servers map[string]*authority.Server  // by claim UID
+	relays  map[ids.EpochID]proc.Identity // authorized by this process
+}
+
+// uidLock returns uid's per-UID lock.
+func (n *Node) uidLock(uid string) *locks.Lock {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.uids == nil {
+		n.uids = map[string]*locks.Lock{}
+	}
+	l, ok := n.uids[uid]
+	if !ok {
+		l = locks.NewLock()
+		n.uids[uid] = l
+	}
+	return l
+}
+
+// fill writes uid's files with Fill. A kubelet that gives up does not
+// stop it (decision 8, T_post).
+func (n *Node) fill(ctx context.Context, uid string,
+	stored func(context.Context) (state.GrantFiles, bool, error),
+	commit func(context.Context, state.GrantFiles) (bool, error)) (bool, error) {
+	return files.Fill(context.WithoutCancel(ctx), uid, files.FillDeps{
+		UIDLock: n.uidLock(uid), Claims: n.Claims, Journal: n.Journal, CDI: n.CDI,
+		RelayUID: n.RelayUID, Events: n.Events, Files: stored, Commit: commit,
+	})
+}
+
+// commitBlockState runs f on block in one local transaction. f makes its
+// changes and returns the block's next state, which the block enters with
+// this boot and its CLOCK_BOOTTIME. Every change of a block's state goes
+// through it, and is recorded once the transaction has committed.
+func (n *Node) commitBlockState(ctx context.Context, block string, f func(*ledgerTx, state.BlockRecord) (string, error)) error {
+	var from, to string
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		b, ok, err := tx.tx.Block(n.Record, block)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("no block %s in %s", block, n.Record)
+		}
+		from = b.State
+		if to, err = f(tx, b); err != nil || to == from {
+			return err
+		}
+		return tx.tx.ChangeBlock(n.Record, block, func(b *state.BlockRecord) error {
+			b.State, b.StateBootID, b.StateBoottime = to, n.BootID, n.Boottime()
+			return nil
+		})
+	})
+	if err != nil || to == from {
+		return err
+	}
+	_ = n.Events.Record("block-state", map[string]string{"block": block, "from": from, "to": to})
+	return nil
+}
+
+// grantFiles is Ledger.GrantFiles: a grant's endpoint.json and CDI spec,
+// made from its block's canonical lines once the claim and block are
+// checked again in the transaction of the intent (design L249).
+func (n *Node) grantFiles(tx *state.LocalTx, body reconcile.Body) (state.GrantFiles, error) {
+	if err := n.recheck(tx, body.ClaimUID, body.Block); err != nil {
+		return state.GrantFiles{}, err
+	}
+	blk, err := n.blockOf(tx, body.Block)
+	if err != nil {
+		return state.GrantFiles{}, err
+	}
+	ep, err := files.EndpointJSON(body.ClaimUID, blk)
+	if err != nil {
+		return state.GrantFiles{}, err
+	}
+	cdi, _, err := files.CDISpec(body.ClaimUID)
+	return state.GrantFiles{Endpoint: ep, CDI: cdi}, err
+}
+
+// blockOf returns block as its canonical lines in state.db give it.
+func (n *Node) blockOf(tx *state.LocalTx, block string) (endpoint.Block, error) {
+	b, ok, err := tx.Block(n.Record, block)
+	if err != nil {
+		return endpoint.Block{}, err
+	}
+	if !ok {
+		return endpoint.Block{}, fmt.Errorf("no block %s in %s", block, n.Record)
+	}
+	return endpoint.ParseCanonical([]byte(strings.Join(b.Def, "\n") + "\n"))
+}

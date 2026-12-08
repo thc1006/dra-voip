@@ -22,7 +22,8 @@ import (
 )
 
 func TestPointNamesComplete(t *testing.T) {
-	// The 22 crash points, in the order of the steps.
+	// The crash points of the steps, then those of state.db and of the
+	// file writer.
 	want := []string{
 		"prepare/after-intent",
 		"prepare/after-witness",
@@ -46,6 +47,9 @@ func TestPointNamesComplete(t *testing.T) {
 		"wid/after-chunk-reseal",
 		"create/after-open",
 		"create/before-rename",
+		"files/after-tmp-fsync",
+		"files/after-rename",
+		"files/after-dir-fsync",
 		"start/register-early",
 		"files/after-claims-dir-fsync",
 		"files/delete-own-after-abandon",

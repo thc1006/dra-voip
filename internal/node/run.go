@@ -1,0 +1,244 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/publish"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// period is reconcile.Period, shorter in tests.
+var period = reconcile.Period
+
+// Store is the API server's EndpointOwnerships: External outside tests.
+type Store interface {
+	reconcile.ExternalStore
+	List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error)
+}
+
+// Config is what Run needs besides the Node's host probes and directories.
+type Config struct {
+	StateDir      string // holds the lock file and state.db
+	Socket        string // the single-instance abstract socket
+	MachineUUID   string // the host's product_uuid
+	WitnessSource string
+	Store         Store
+	Kube          kubernetes.Interface
+	// The kubelet's directories for the plugin's socket and its registration.
+	PluginDir, RegistrarDir string
+	Readyz                  net.Listener // serves /readyz
+}
+
+// Run is dra-voip-node: it takes the node's locks, opens state.db, makes
+// the claims and journal directories, reconciles the record the node
+// owns and rebuilds its claims' files, then registers with the kubelet
+// and publishes the record's blocks each round, every reconcile.Period,
+// until ctx ends. n carries the host probes and the directories; Run sets
+// its record. A row of the reconcile table the node does not handle ends
+// Run with a RowError.
+func Run(ctx context.Context, n *Node, cfg Config) error {
+	lock, db, err := openState(cfg.StateDir, cfg.Socket, cfg.MachineUUID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
+	// Root's and 0700, like the state directory.
+	for _, d := range []string{n.Claims, n.Journal} {
+		if err := files.MakeDir(d, 0o700); err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
+	}
+	if err := n.selfCheck(ctx); err != nil {
+		return err
+	}
+	var d Driver
+	// The node registers once a round found no record of its own or
+	// rebuilt the held claims' files of its record (design L227).
+	concluded := false
+	nonce, err := bootNonce(db, n.BootID)
+	if err != nil {
+		return err
+	}
+	adopt := func(ctx context.Context) error {
+		if d.node.Load() != nil {
+			return nil
+		}
+		all, err := cfg.Store.List(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: list records: %w", reconcile.ErrRetry, err)
+		}
+		eo, err := owned(all, n.NodeName)
+		if eo == nil || err != nil {
+			concluded = concluded || err == nil
+			return err
+		}
+		n.Record = eo.Name
+		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart}
+		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
+			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
+			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger})
+		if err := n.reconcileStart(ctx, eo); err != nil {
+			return err
+		}
+		if err := n.rebuild(ctx); err != nil {
+			return err
+		}
+		d.node.Store(n)
+		concluded = true
+		return nil
+	}
+	if err := adopt(ctx); err != nil && !errors.Is(err, reconcile.ErrRetry) {
+		return err
+	}
+	_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
+	var helper *kubeletplugin.Helper
+	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
+			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
+			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
+			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
+		helper = h
+		return h, err
+	})}
+	// Before state.db closes, no kubelet call or socket request is left
+	// to write to it.
+	defer func() {
+		helper.Stop()
+		d.calls.Wait()
+		n.stopServingAll()
+	}()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/readyz", pb.p.Readyz)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(cfg.Readyz) }()
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	// One loop for the node: before its record is served there is no
+	// Reconciler to run reconcile.Periodic.
+	t := time.NewTicker(period)
+	defer t.Stop()
+	for {
+		err := adopt(ctx)
+		if row, ok := errors.AsType[*RowError](err); ok {
+			return row
+		}
+		if n := d.node.Load(); n != nil {
+			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx))
+		}
+		if concluded {
+			err = errors.Join(err, pb.publish(ctx, cfg.Kube, d.node.Load(), n.NodeName))
+		}
+		if err != nil {
+			slog.Warn("periodic round failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// selfCheck runs n.SelfCheck and records its outcome; a failed check
+// stops the start before the node registers (design L209).
+func (n *Node) selfCheck(ctx context.Context) error {
+	r := n.SelfCheck(ctx)
+	var failed []string
+	for _, c := range r.Checks {
+		if !c.OK {
+			failed = append(failed, c.Name+": "+c.Detail)
+		}
+	}
+	slog.Info("self check", "netnsMode", r.NetNSMode, "warnings", r.Warnings, "failed", failed)
+	_ = n.Events.Record("self-check", map[string]any{"netnsMode": r.NetNSMode.String(), "warnings": r.Warnings, "failed": failed})
+	if len(failed) > 0 {
+		return fmt.Errorf("self check failed: %s", strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// publication publishes the blocks of a record when they or the Node's
+// UID change: each publication is a new generation of the pool.
+type publication struct {
+	p       *publish.Publisher
+	done    bool
+	uid     types.UID
+	entries []publish.Entry
+}
+
+// publish publishes the blocks of n, if any, for the Node node.
+func (pb *publication) publish(ctx context.Context, kube kubernetes.Interface, n *Node, node string) error {
+	nd, err := kube.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	var entries []publish.Entry
+	if n != nil {
+		if entries, err = n.entries(ctx); err != nil {
+			return err
+		}
+	}
+	if pb.done && nd.UID == pb.uid && slices.Equal(entries, pb.entries) {
+		return nil
+	}
+	if err := pb.p.Publish(ctx, nd.UID, entries); err != nil {
+		return err
+	}
+	pb.done, pb.uid, pb.entries = true, nd.UID, entries
+	return nil
+}
+
+// owned returns the record of all whose last owner is node, or nil
+// without one. A node with more than one record is not supported yet.
+func owned(all []v1alpha1.EndpointOwnership, node string) (*v1alpha1.EndpointOwnership, error) {
+	var mine []*v1alpha1.EndpointOwnership
+	for i, eo := range all {
+		if o := eo.Spec.Owners; len(o) > 0 && o[len(o)-1].NodeName == node {
+			mine = append(mine, &all[i])
+		}
+	}
+	switch len(mine) {
+	case 0:
+		return nil, nil
+	case 1:
+		return mine[0], nil
+	}
+	return nil, fmt.Errorf("node %s owns %d records; one is supported", node, len(mine))
+}

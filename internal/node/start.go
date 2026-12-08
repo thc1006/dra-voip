@@ -1,0 +1,338 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// openState takes the single-instance locks, the abstract socket and the
+// flock of the lock file in dir, then opens dir's state.db, made first
+// if neither it nor state.db.new is there. A state.db.new left by a crash
+// stops the start: its recovery is not written yet.
+func openState(dir, socket, productUUID string) (*state.Lock, *bolt.DB, error) {
+	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
+	if err != nil {
+		return nil, nil, err
+	}
+	path := filepath.Join(dir, state.DBName)
+	_, err = os.Lstat(filepath.Join(dir, state.NewDBName))
+	switch {
+	case err == nil:
+		err = fmt.Errorf("%s is there: the recovery after a crash is not supported yet", state.NewDBName)
+	case errors.Is(err, fs.ErrNotExist):
+		err = nil
+		if _, serr := os.Lstat(path); errors.Is(serr, fs.ErrNotExist) {
+			err = state.CreateDB(dir, productUUID)
+		}
+	}
+	var db *bolt.DB
+	if err == nil {
+		db, err = state.OpenDB(path)
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, lock.Close())
+	}
+	return lock, db, nil
+}
+
+// RowError is a row of the reconcile table this node does not handle
+// yet. The node does not serve the record.
+type RowError struct {
+	Record string
+	Row    int
+}
+
+func (e *RowError) Error() string {
+	return fmt.Sprintf("record %s: reconcile row %d is not handled yet", e.Record, e.Row)
+}
+
+// reconcileStart runs the reconcile table for n's record against eo at
+// start (design L415): row 6 initializes the record, row 11 goes on to
+// row 12, and row 12 is the normal case, where the first start of a boot
+// writes its bootNonce; a round without a conclusion is retried.
+func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+	blocks, err := specBlocks(eo)
+	if err != nil {
+		return err
+	}
+	e, err := external(eo)
+	if err != nil {
+		return err
+	}
+	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: n.scan(ctx, blocks)}
+	var d reconcile.Decision
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		// A record that is not there, or does not read, is left to
+		// initialize: CreateRecord refuses to write over one.
+		if g, err := tx.tx.Gen(n.Record); err == nil {
+			l.HasRecord = g.AckedGen > 0
+			l.Incarnation, l.LocalGen, l.AckedGen = int64(g.Incarnation), g.LocalGen, g.AckedGen
+			if l.OpenIntents, err = tx.Intents(); err != nil {
+				return err
+			}
+		}
+		boots, err := tx.tx.Boots()
+		if err != nil {
+			return err
+		}
+		l.NonceSeen = func(x ids.Nonce) bool {
+			return slices.ContainsFunc(boots, func(b state.BootEntry) bool { return b.Nonce == x })
+		}
+		l.WriteIDSeen = func(w ids.WriteID) bool { ok, _ := tx.WriteIDSeen(w); return ok }
+		d = reconcile.Evaluate(l, e)
+		switch {
+		case d.Row == 11 && d.Then == 12:
+			// A CAS that came after its intent was abandoned: the larger
+			// generations, without its relaxation.
+			return tx.SetGens(max(l.LocalGen, e.Generation), max(l.AckedGen, e.Generation))
+		case d.Row == 12:
+			return tx.SetGens(l.LocalGen, e.Generation)
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return err
+	case d.Row == reconcile.NoConclusion:
+		return fmt.Errorf("%w: record %s: the socket scan is not complete", reconcile.ErrRetry, n.Record)
+	case d.Row == 6:
+		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
+	case d.Row != 12 && d.Then != 12:
+		return &RowError{n.Record, d.Row}
+	}
+	open, err := n.settleLeft(ctx, l.OpenIntents)
+	if err != nil || open || e.BootNonce == n.Reconcile.BootNonce {
+		return err
+	}
+	return n.writeNonce(ctx, eo)
+}
+
+// settleLeft settles the intents an earlier process left open (decision
+// 8): one never sent is abandoned and a sent one goes through RetryCAS,
+// and one that took effect is row 5, not handled yet. A sent grant stays
+// open for the claim's next Prepare, which settles and commits it in one
+// call: settled here, a start before that Prepare would find row 5.
+func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open bool, err error) {
+	for _, in := range intents {
+		switch {
+		case in.Abandoned:
+			continue
+		case in.Kind == reconcile.Grant && in.State != reconcile.Written:
+			open = true
+			continue
+		case in.State == reconcile.Written:
+			err = n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
+		case in.State == reconcile.Sent:
+			in, err = n.Reconcile.RetryCAS(ctx, in.TxnID)
+		}
+		if err != nil {
+			return false, err
+		}
+		if in.State == reconcile.Confirmed {
+			return false, &RowError{n.Record, 5}
+		}
+	}
+	return open, nil
+}
+
+// writeNonce writes this boot's bootNonce into eo, with a new writeID,
+// at eo's resourceVersion (design L393); a failed write is retried with
+// the next start round.
+func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+	var w ids.WriteID
+	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
+		return err
+	}
+	out := eo.DeepCopy()
+	out.Status.BootNonce, out.Status.WriteID = n.Reconcile.BootNonce.String(), w.String()
+	wctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
+	if _, err := n.Reconcile.External.UpdateStatus(wctx, out, eo.ResourceVersion); err != nil {
+		return fmt.Errorf("%w: bootNonce: %w", reconcile.ErrRetry, err)
+	}
+	return nil
+}
+
+// initialize is row 6: the record and its blocks, Available, unless an
+// earlier start stored them, then the initialization's relaxation.
+func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		if _, err := tx.tx.Gen(n.Record); err == nil {
+			return nil
+		}
+		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			def := strings.Split(strings.TrimSuffix(string(endpoint.CanonicalBytes(b)), "\n"), "\n")
+			rec := state.BlockRecord{Def: def, State: "Available", StateBootID: n.BootID, StateBoottime: n.Boottime()}
+			if err := tx.tx.AddBlock(n.Record, rec); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	in, err := n.Reconcile.Relax(ctx, reconcile.Init6, reconcile.Body{}, reconcile.GrantFiles{})
+	if err != nil {
+		return err
+	}
+	return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+}
+
+// scan is what the socket scan finds on the ports of blocks.
+func (n *Node) scan(ctx context.Context, blocks []endpoint.Block) reconcile.Scan {
+	for _, b := range blocks {
+		err := n.noSockets(ctx, b)
+		switch {
+		case errors.Is(err, reconcile.ErrRetry):
+			return reconcile.ScanUnknown
+		case err != nil:
+			return reconcile.ScanFound
+		}
+	}
+	return reconcile.ScanEmpty
+}
+
+// specBlocks parses the blocks of eo that are not retired; each must
+// carry its device name.
+func specBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
+	raw := func(l v1alpha1.ListenerSpec) endpoint.RawListener {
+		return endpoint.RawListener{Transport: l.Transport, BindIP: l.BindIP, Port: int64(l.Port)}
+	}
+	var out []endpoint.Block
+	for _, e := range eo.Spec.Blocks {
+		if e.Retired {
+			continue
+		}
+		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
+			MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, GateIngress: raw(e.GateIngress), RelayBackend: raw(e.RelayBackend),
+			KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority})
+		if err == nil {
+			err = endpoint.CheckName(e.Name, b)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("record %s block %s: %w", eo.Name, e.Name, err)
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// external is the reconcile table's view of eo.
+func external(eo *v1alpha1.EndpointOwnership) (reconcile.External, error) {
+	st := eo.Status
+	e := reconcile.External{Exists: true, RetiredIP: eo.Spec.Retired, Generation: uint64(max(st.Generation, 0)),
+		WriterIncarnation: st.WriterIncarnation, UnackedConflicts: max(len(st.Conflicts)-int(eo.Spec.ConflictAck), 0)}
+	for _, o := range eo.Spec.Owners {
+		e.Owners = append(e.Owners, reconcile.Owner{MachineUUID: o.MachineUUID, Incarnation: o.Incarnation})
+	}
+	// A field never written stays the zero ID.
+	for _, f := range []struct {
+		s  string
+		id encoding.TextUnmarshaler
+	}{{st.TxnID, &e.TxnID}, {st.WriteID, &e.WriteID}, {st.BootNonce, &e.BootNonce}} {
+		if f.s == "" {
+			continue
+		}
+		if err := f.id.UnmarshalText([]byte(f.s)); err != nil {
+			return e, fmt.Errorf("record %s: %w", eo.Name, err)
+		}
+	}
+	return e, nil
+}
+
+// rebuild writes the files of each claim that holds a block of n's record
+// and is not revoked again, from the bytes state.db stored, and serves its
+// socket, before the node registers with the kubelet.
+func (n *Node) rebuild(ctx context.Context) error {
+	var holders []state.NamedBlock
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		for _, b := range blocks {
+			if b.ClaimUID == "" || !slices.Contains(held, b.State) {
+				continue
+			}
+			_, revoked, err := tx.tx.Claim(state.Revoked, b.ClaimUID)
+			if err != nil {
+				return err
+			}
+			if !revoked {
+				holders = append(holders, b)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, b := range holders {
+		done, err := n.replay(ctx, b.ClaimUID, b.Name)
+		if err == nil && !done {
+			err = errors.New("no longer held")
+		}
+		if err == nil {
+			err = n.serve(b.ClaimUID)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("claim %s of block %s: %w", b.ClaimUID, b.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// bootNonce returns this boot's bootNonce from state.db, made and stored
+// first on the boot's first start, so that every start of one boot uses
+// the same (design L393).
+func bootNonce(db *bolt.DB, bootID string) (ids.Nonce, error) {
+	var b state.Boot
+	err := state.Update(db, func(tx *state.LocalTx) error {
+		var ok bool
+		var err error
+		if b, ok, err = tx.Boot(bootID); err != nil || ok {
+			return err
+		}
+		rand.Read(b.Nonce[:])
+		b.FirstSeen = time.Now().UnixNano()
+		return tx.AddBoot(bootID, b)
+	})
+	return b.Nonce, err
+}

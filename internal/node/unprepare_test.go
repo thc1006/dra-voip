@@ -1,0 +1,210 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+)
+
+// unprepare unprepares claim uid and returns its result.
+func (tn *testNode) unprepare(t *testing.T, uid string) error {
+	t.Helper()
+	c := kubeletplugin.NamespacedObject{UID: types.UID(uid)}
+	res, err := tn.UnprepareResourceClaims(context.Background(), []kubeletplugin.NamespacedObject{c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res[c.UID]
+}
+
+// revoked reports whether uid has a revocation.
+func (tn *testNode) revoked(t *testing.T, uid string) bool {
+	t.Helper()
+	var ok bool
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		var err error
+		_, ok, err = tx.Claim(state.Revoked, uid)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// A Prepared block that was never authorized goes to Cleaning, and the
+// claim's files go (design L298, L300, L303).
+func TestUnprepareReleasesPrepared(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Cleaning" || b.ClaimUID != "" || b.PodUID != "" {
+		t.Errorf("block %+v, want Cleaning with no holder", b)
+	}
+	if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("files on disk: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("config directory: %v", err)
+	}
+	if !tn.revoked(t, testUID) {
+		t.Error("no revocation")
+	}
+	if !strings.Contains(tn.log.String(), `"from":"Prepared","to":"Cleaning"`) {
+		t.Errorf("events %q", tn.log.String())
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), ClaimRevoked) {
+		t.Errorf("Prepare after Unprepare = %v, want %s", err, ClaimRevoked)
+	}
+	// kubelet may call again.
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Errorf("second Unprepare: %v", err)
+	}
+}
+
+// An authorized relay that has not ended keeps its config directory and
+// socket; its block moves on when the relay ends (design L301).
+func TestUnprepareKeepsConfigWhileRelayAlive(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	epoch := ids.EpochID{3}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e := state.Epoch{Block: testBlock, ClaimUID: testUID, BootID: testUID}
+		if err := tx.AddEpoch(testRecord, epoch, e); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.Epoch = "Starting", epoch
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Join(tn.Claims, testUID, files.EndpointName)); err != nil {
+			t.Errorf("config directory: %v", err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(testUID))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("CDI spec: %v", err)
+	}
+	if b := tn.block(t); b.State != "Starting" || b.ClaimUID != "" {
+		t.Errorf("block %s held by %q, want Starting with no holder", b.State, b.ClaimUID)
+	}
+}
+
+// A UID the node never granted only gets its revocation; one that is not
+// a canonical UUID makes no path, and one state.db cannot key gets
+// nothing (design L298).
+func TestUnprepareUnknownUID(t *testing.T) {
+	tn := newTestNode(t)
+	other := filepath.Join(tn.Claims, "..", "keep")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		uid     string
+		revoked bool
+	}{
+		{"0b5c2f9e-4d1a-4c3b-9e8f-7a6b5c4d3e2f", true},
+		{"../keep", true},
+		{"bad\x01uid", false},
+	} {
+		if err := tn.unprepare(t, c.uid); err != nil {
+			t.Errorf("%q: %v", c.uid, err)
+		}
+		if got := c.revoked && tn.revoked(t, c.uid); got != c.revoked {
+			t.Errorf("%q: revoked %v, want %v", c.uid, got, c.revoked)
+		}
+	}
+	if _, err := os.Lstat(other); err != nil {
+		t.Errorf("a path outside the claims was touched: %v", err)
+	}
+	if b := tn.block(t); b.State != "Available" {
+		t.Errorf("block %s", b.State)
+	}
+}
+
+// The revocation abandons an open grant intent of the claim, in the same
+// transaction (design L300).
+func TestUnprepareAbandonsGrantIntent(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Confirmed)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if abandoned, err := tx.Abandoned(testRecord, in.TxnID); err != nil || !abandoned {
+			t.Errorf("intent abandoned %v, %v", abandoned, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), ClaimRevoked) {
+		t.Errorf("Prepare = %v, want %s", err, ClaimRevoked)
+	}
+}
+
+// Each kubelet call and each socket request writes its events, with the
+// outcome of each claim.
+func TestRequestEvents(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.authorize(t)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); err == nil {
+		t.Fatal("Prepare after Unprepare: no error")
+	}
+	log := tn.log.String()
+	for _, want := range []string{
+		`"kind":"prepare","data":{"claims":["` + testUID + `"]}`,
+		`"kind":"prepare-result","data":{"cdiID":"` + files.CDIID(testUID) + `","claim":"` + testUID + `"}`,
+		`"kind":"authorize-result","data":{"claim":"` + testUID + `","detail":"gateIngress: no live socket alone","epoch":"","result":"Unavailable"}`,
+		`"kind":"unprepare","data":{"claims":["` + testUID + `"]}`,
+		`"kind":"unprepare-result","data":{"claim":"` + testUID + `"}`,
+		`"kind":"prepare-result","data":{"claim":"` + testUID + `","error":"` + ClaimRevoked,
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("events %q, want %s", log, want)
+		}
+	}
+}

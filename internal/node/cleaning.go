@@ -1,0 +1,276 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// watch keeps the relay of epoch for WatchEpochs.
+func (n *Node) watch(epoch ids.EpochID, id proc.Identity) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.relays == nil {
+		n.relays = map[ids.EpochID]proc.Identity{}
+	}
+	n.relays[epoch] = id
+}
+
+// WatchEpochs retires the epoch of each relay that has ended (design
+// L284 to L286).
+func (n *Node) WatchEpochs(ctx context.Context) error {
+	n.mu.Lock()
+	relays := maps.Clone(n.relays)
+	n.mu.Unlock()
+	var errs []error
+	for epoch, id := range relays {
+		alive, err := n.Alive(id)
+		if err == nil && !alive {
+			err = n.relayEnded(ctx, epoch)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("relay of epoch %v: %w", epoch, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// relayEnded records that the relay of epoch ended. A Starting block goes
+// to Cleaning, and the claim's config directory goes once nothing holds
+// the block for the claim, under the claim's per-UID lock.
+func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
+	var e state.Epoch
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
+		e, _, err = tx.tx.Epoch(n.Record, epoch)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	wait := func() {}
+	defer func() { wait() }() // after release
+	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
+	if err != nil {
+		return err
+	}
+	defer release()
+	held := false
+	err = n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		held = b.ClaimUID == e.ClaimUID
+		err := tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
+			e.End = "exited"
+			return nil
+		})
+		if err != nil || b.Epoch != epoch || b.State != "Starting" {
+			return b.State, err
+		}
+		return "Cleaning", n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Cleaning", ClaimUID: e.ClaimUID, Reason: "RelayEnded"})
+	})
+	if err != nil {
+		return err
+	}
+	if !held {
+		wait = n.stopServing(e.ClaimUID)
+		if err := files.RemoveConfigDir(n.Claims, e.ClaimUID); err != nil {
+			return err
+		}
+	}
+	n.mu.Lock()
+	delete(n.relays, epoch)
+	n.mu.Unlock()
+	return nil
+}
+
+// CleaningDeadline bounds Cleaning in one boot (design L711).
+const CleaningDeadline = 120 * time.Second
+
+// Clean moves each Cleaning block on: to Quarantined past its deadline,
+// or to Cooling once its relay's epoch has ended and no socket holds its
+// ports, with the inbound packets of its media range as the base.
+func (n *Node) Clean(ctx context.Context) error {
+	var ready, late []string
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		all, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		for _, b := range all {
+			switch {
+			case b.State != "Cleaning":
+			case b.StateBootID == n.BootID && time.Duration(n.Boottime()-b.StateBoottime) > CleaningDeadline:
+				late = append(late, b.Name)
+			case b.Epoch == (ids.EpochID{}):
+				ready = append(ready, b.Name)
+			default:
+				e, _, err := tx.tx.Epoch(n.Record, b.Epoch)
+				if err != nil {
+					return err
+				}
+				if e.End != "" {
+					ready = append(ready, b.Name)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, block := range late {
+		errs = append(errs, n.quarantineCleaning(ctx, block, "CleaningDeadline"))
+	}
+	for _, block := range ready {
+		errs = append(errs, n.cool(ctx, block))
+	}
+	return errors.Join(errs...)
+}
+
+// quarantineCleaning moves Cleaning block to Quarantined for reason.
+func (n *Node) quarantineCleaning(ctx context.Context, block, reason string) error {
+	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if b.State != "Cleaning" {
+			return b.State, nil
+		}
+		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: reason})
+	})
+}
+
+// cool moves Cleaning block to Cooling once no socket holds its ports. A
+// live socket there is conflicting evidence, except on the gateIngress of
+// a block never authorized, whose relay may stop after Unprepare (design
+// L773): that one is waited for.
+func (n *Node) cool(ctx context.Context, block string) error {
+	var b endpoint.Block
+	authorized := false
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		r, _, err := tx.tx.Block(n.Record, block)
+		if err != nil {
+			return err
+		}
+		authorized = r.Epoch != (ids.EpochID{})
+		b, err = n.blockOf(tx.tx, block)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	udp, tcp, err := n.dumps(ctx)
+	if err != nil {
+		return err
+	}
+	media := sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast)
+	gate := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+	backend := sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port)
+	switch {
+	case !media.Complete || !gate.Complete || !backend.Complete:
+		return nil
+	case len(media.Live) > 0 || len(backend.Live) > 0 || authorized && len(gate.Live) > 0:
+		return n.quarantineCleaning(ctx, block, "CleaningEvidenceConflict")
+	case len(gate.Live) > 0:
+		return nil
+	}
+	base, err := n.Packets(ctx, block)
+	if err != nil {
+		return fmt.Errorf("media counter of %s: %w", block, err)
+	}
+	return n.commitBlockState(ctx, block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+		if r.State != "Cleaning" {
+			return r.State, nil
+		}
+		return "Cooling", tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
+			r.CoolingBase = base
+			return nil
+		})
+	})
+}
+
+// CoolingTime is how long a block cools before it is offered again.
+const CoolingTime = 30 * time.Second
+
+// FinishCooling offers again, through a relaxation, each block without
+// a holder that cooled for CoolingTime in this boot with no inbound
+// media packets since its base. Packets since, or a counter below the
+// base, put the block in Quarantined instead (design L712, L713).
+func (n *Node) FinishCooling(ctx context.Context) error {
+	var cooled []state.NamedBlock
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		all, err := tx.tx.Blocks(n.Record)
+		for _, b := range all {
+			if b.State == "Cooling" && b.ClaimUID == "" && b.StateBootID == n.BootID &&
+				time.Duration(n.Boottime()-b.StateBoottime) >= CoolingTime {
+				cooled = append(cooled, b)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, b := range cooled {
+		errs = append(errs, n.offer(ctx, b))
+	}
+	return errors.Join(errs...)
+}
+
+// offer moves cooled block b to Available, or to Quarantined when its
+// counter moved.
+func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
+	p, err := n.Packets(ctx, b.Name)
+	if err != nil {
+		return fmt.Errorf("media counter of %s: %w", b.Name, err)
+	}
+	if p != b.CoolingBase {
+		reason := map[bool]string{true: "CoolingInbound", false: "CounterReset"}[p > b.CoolingBase]
+		return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+			if r.State != "Cooling" {
+				return r.State, nil
+			}
+			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Name, ToState: "Quarantined", Reason: reason})
+		})
+	}
+	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{})
+	if err != nil {
+		return err
+	}
+	return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+		err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
+			r.Epoch, r.CoolingBase = ids.EpochID{}, 0
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return "Available", n.Reconcile.Commit(tx, in.TxnID)
+	})
+}

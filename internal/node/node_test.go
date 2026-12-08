@@ -1,0 +1,270 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/hostcheck"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// fakeAPI is one EndpointOwnership on an API server, with every version
+// kept for Watch. It answers each new witness request at once, as a
+// controller with --witness-source=none does.
+type fakeAPI struct {
+	mu       sync.Mutex
+	eo       v1alpha1.EndpointOwnership // the latest version
+	history  []*v1alpha1.EndpointOwnership
+	requests int // Gets and status writes
+	// onCAS runs when a status write names a txnID.
+	onCAS    func()
+	listErrs int // List fails this many times first
+}
+
+func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+	locks.NoAPI(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests++
+	return a.eo.DeepCopy(), time.Now(), nil
+}
+
+func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership, rv string) (*v1alpha1.EndpointOwnership, error) {
+	locks.NoAPI(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests++
+	if rv != a.eo.ResourceVersion {
+		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
+	}
+	if eo.Status.TxnID != a.eo.Status.TxnID && a.onCAS != nil {
+		a.onCAS()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	request := eo.Status.WitnessRequest.Nonce != a.eo.Status.WitnessRequest.Nonce
+	a.put(eo.Status)
+	out := a.eo.DeepCopy()
+	if request {
+		st := eo.Status
+		st.Witness = v1alpha1.Witness{Nonce: st.WitnessRequest.Nonce, Source: reconcile.SourceNone,
+			ReadTime: time.Now().Format(time.RFC3339Nano)}
+		a.put(st)
+	}
+	return out, nil
+}
+
+// put adds a version with status st.
+func (a *fakeAPI) put(st v1alpha1.EndpointOwnershipStatus) {
+	a.eo.Status = *st.DeepCopy()
+	a.eo.ResourceVersion = strconv.Itoa(len(a.history) + 1)
+	a.history = append(a.history, a.eo.DeepCopy())
+}
+
+func (a *fakeAPI) Watch(_ context.Context, _, rv string) (<-chan *v1alpha1.EndpointOwnership, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w := make(chan *v1alpha1.EndpointOwnership, len(a.history))
+	after := false
+	for _, eo := range a.history {
+		if after {
+			w <- eo.DeepCopy()
+		}
+		after = after || eo.ResourceVersion == rv
+	}
+	return w, nil
+}
+
+// testNode is a Node on testDB, with testBlock Available and its events
+// in log.
+type testNode struct {
+	*Node
+	log   bytes.Buffer
+	api   fakeAPI
+	res   fakeRelayEpochs
+	dumps map[sockdiag.Proto]sockdiag.Dump // complete and empty if not set
+}
+
+func newTestNode(t *testing.T) *testNode {
+	t.Helper()
+	db := testDB(t)
+	addBlock(t, db)
+	tn := &testNode{}
+	root := t.TempDir()
+	n := &Node{NodeName: "worker-a", Record: testRecord, BootID: testUID, Boottime: func() int64 { return 42 },
+		Claims: filepath.Join(root, "claims"), Journal: filepath.Join(root, "journal"), CDI: filepath.Join(root, "cdi"),
+		RelayUID: os.Getuid(), Namespaces: []string{"voip-demo"}}
+	for _, d := range []string{n.Claims, n.Journal, n.CDI} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.Events = events.New(&tn.log, testUID, func() (int64, int64) { return 0, 0 })
+	n.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+		if d, ok := tn.dumps[p]; ok {
+			return d, nil
+		}
+		return sockdiag.Dump{Complete: true}, nil
+	}
+	n.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil }
+	n.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: 1}, nil
+	}
+	n.RelayEpochs = &tn.res
+	n.Packets = func(context.Context, string) (uint64, error) { return 0, nil }
+	n.SelfCheck = func(context.Context) hostcheck.Report { return hostcheck.Report{NetNSMode: proc.NetNSIoctl} }
+	n.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart}
+	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
+	boot := ids.Nonce{9}
+	n.Reconcile = reconcile.New(reconcile.Config{Name: testRecord, MachineUUID: machine, Incarnation: 1, BootNonce: boot,
+		WitnessSource: reconcile.SourceNone, External: &tn.api, Ledger: n.Ledger})
+	// The record as this node last wrote it, at generation 0.
+	var w ids.WriteID
+	if err := n.Ledger.Update(func(tx reconcile.Tx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.eo.Name = testRecord
+	tn.api.eo.Spec.Owners = []v1alpha1.Owner{{MachineUUID: machine, Incarnation: 1}}
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{BootNonce: boot.String(), WriteID: w.String()})
+	tn.Node = n
+	t.Cleanup(n.stopServingAll)
+	return tn
+}
+
+// block reads testBlock.
+func (tn *testNode) block(t *testing.T) state.BlockRecord {
+	t.Helper()
+	var b state.BlockRecord
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		var err error
+		b, _, err = tx.Block(testRecord, testBlock)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestCommitBlockStateWritesEvent(t *testing.T) {
+	tn := newTestNode(t)
+	err := tn.commitBlockState(context.Background(), testBlock, func(*ledgerTx, state.BlockRecord) (string, error) {
+		return "Cleaning", errors.New("no")
+	})
+	if err == nil || tn.block(t).State != "Available" || tn.log.Len() != 0 {
+		t.Fatalf("failed change: %v, block %s, events %q", err, tn.block(t).State, tn.log.String())
+	}
+	err = tn.commitBlockState(context.Background(), testBlock, func(*ledgerTx, state.BlockRecord) (string, error) { return "Available", nil })
+	if err != nil || tn.log.Len() != 0 {
+		t.Fatalf("no move: %v, events %q", err, tn.log.String())
+	}
+	err = tn.commitBlockState(context.Background(), testBlock, func(*ledgerTx, state.BlockRecord) (string, error) { return "Cleaning", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Cleaning" || b.StateBootID != testUID || b.StateBoottime != 42 {
+		t.Errorf("block %+v, want Cleaning since boottime 42 of boot %s", b, testUID)
+	}
+	want := `"kind":"block-state","data":{"block":"` + testBlock + `","from":"Available","to":"Cleaning"}`
+	if !strings.Contains(tn.log.String(), want) {
+		t.Errorf("events %q, want %s", tn.log.String(), want)
+	}
+}
+
+func TestGrantFilesFromBlock(t *testing.T) {
+	tn := newTestNode(t)
+	var got state.GrantFiles
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if _, err := tn.grantFiles(tx, reconcile.Body{Block: "ep-000000000000000000000000", ClaimUID: testUID}); err == nil {
+			t.Error("files of a block that is not there")
+		}
+		var err error
+		got, err = tn.grantFiles(tx, reconcile.Body{Block: testBlock, ClaimUID: testUID})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := files.DecodeEndpointJSON(bytes.TrimSuffix(got.Endpoint, []byte("\n")))
+	if err != nil || e.DeviceName != testBlock || e.ClaimUID != testUID {
+		t.Errorf("endpoint.json %+v, %v; want block %s of claim %s", e, err, testBlock, testUID)
+	}
+	if cdi, _, _ := files.CDISpec(testUID); !bytes.Equal(got.CDI, cdi) {
+		t.Errorf("CDI spec %q, want %q", got.CDI, cdi)
+	}
+}
+
+// The claim and block are checked again where the grant intent is written.
+func TestGrantFilesRecheck(t *testing.T) {
+	for _, c := range []struct {
+		state, holder string
+		revoke        bool
+		want          string
+	}{
+		{"Available", "", true, ClaimRevoked},
+		{"Cooling", "", false, "is Cooling"},
+		{"Available", testPod, false, "held by"},
+	} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			if c.revoke {
+				if _, err := tx.AddClaim(state.Revoked, testUID, state.ClaimEntry{Source: state.SourceUnprepare}); err != nil {
+					return err
+				}
+			}
+			err := tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State, b.ClaimUID = c.state, c.holder
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := tn.grantFiles(tx, reconcile.Body{Block: testBlock, ClaimUID: testUID}); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s held by %q, revoked %v: %v, want %q", c.state, c.holder, c.revoke, err, c.want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}

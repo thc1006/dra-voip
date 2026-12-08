@@ -1,0 +1,183 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+)
+
+// The socket goes to the relay UID only on a real node.
+func init() { chownSocket = func(string, int, int) error { return nil } }
+
+// ask sends AuthorizeStart on uid's socket and returns the reply.
+func (tn *testNode) ask(uid string) (authority.Reply, error) {
+	// Through the directory's fd, so that a long temp directory does not
+	// push the address past 108 bytes.
+	d, err := os.Open(filepath.Join(tn.Claims, uid))
+	if err != nil {
+		return authority.Reply{}, err
+	}
+	defer func() { _ = d.Close() }()
+	c, err := net.Dial("unix", fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), files.SocketName))
+	if err != nil {
+		return authority.Reply{}, err
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.Write(authority.EncodeRequest(authority.Request{V: 1, Op: authority.OpAuthorizeStart})); err != nil {
+		return authority.Reply{}, err
+	}
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil {
+		return authority.Reply{}, err
+	}
+	return authority.DecodeReply(line[:len(line)-1])
+}
+
+// A prepared claim's socket answers once Prepare returns, a replay keeps
+// it, and Unprepare closes it with the config directory.
+func TestPrepareServesSocket(t *testing.T) {
+	tn := newTestNode(t)
+	for range 2 {
+		tn.mustPrepare(t)
+		// No gateIngress socket: the reply comes from the claim's handler.
+		if r, err := tn.ask(testUID); err != nil || r.Op != authority.OpAuthorizeStart || r.Result != authority.Unavailable {
+			t.Fatalf("reply %+v, %v; want Unavailable for AuthorizeStart", r, err)
+		}
+	}
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := tn.ask(testUID); err == nil {
+		t.Errorf("reply %+v after Unprepare", r)
+	}
+	if len(tn.servers) != 0 {
+		t.Errorf("servers %v after Unprepare", tn.servers)
+	}
+}
+
+// Unprepare closes the socket of a request in flight, which may wait on
+// the API, and lets go of the per-UID lock without waiting for it
+// (decision 21).
+func TestUnprepareDuringAuthorize(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	unprepared := make(chan error, 1)
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		go func() { unprepared <- tn.unprepare(t, testUID) }()
+		for start := time.Now(); ; time.Sleep(time.Millisecond) {
+			if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Error("config directory still there 5 s into the CAS")
+				return
+			}
+		}
+		_, release, err := locks.Acquire(context.Background(), locks.PerUID, tn.uidLock(testUID), 100*time.Millisecond)
+		if err != nil {
+			t.Errorf("per-UID lock during the CAS: %v", err)
+			return
+		}
+		release()
+	}
+	if r, err := tn.ask(testUID); err == nil {
+		t.Errorf("reply %+v, want the connection closed", r)
+	}
+	if err := <-unprepared; err != nil {
+		t.Errorf("Unprepare: %v", err)
+	}
+	if b := tn.block(t); b.State == "Starting" {
+		t.Errorf("block %s held by %q", b.State, b.ClaimUID)
+	}
+}
+
+// blockedWriter holds the write of the first event of kind until release
+// closes.
+type blockedWriter struct {
+	kind             string
+	entered, release chan struct{}
+}
+
+func (w blockedWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"kind":"`+w.kind+`"`)) {
+		close(w.entered)
+		<-w.release
+	}
+	return len(p), nil
+}
+
+// The end of a relay closes its claim's socket under the per-UID lock and
+// waits for a request in flight only after it lets go (decision 21).
+func TestRelayEndedDuringRequest(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	tn.started(t, &alive)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	log := tn.Events
+	w := blockedWriter{"authorize-result", make(chan struct{}), make(chan struct{})}
+	tn.Events = events.New(w, testUID, func() (int64, int64) { return 0, 0 })
+	asked := make(chan struct{})
+	go func() {
+		_, _ = tn.ask(testUID)
+		close(asked)
+	}()
+	<-w.entered
+	tn.Events, alive = log, false
+	ended := make(chan error, 1)
+	go func() { ended <- tn.WatchEpochs(context.Background()) }()
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Error("config directory still there 5 s after the relay ended")
+			break
+		}
+	}
+	if _, release, err := locks.Acquire(context.Background(), locks.PerUID, tn.uidLock(testUID), 100*time.Millisecond); err != nil {
+		t.Errorf("per-UID lock with a request in flight: %v", err)
+	} else {
+		release()
+	}
+	close(w.release)
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	<-asked
+}

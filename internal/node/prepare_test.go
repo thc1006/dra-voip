@@ -1,0 +1,598 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+)
+
+const testPod = "5d0e8a1c-2b3f-4c6d-9e7f-8a9b0c1d2e3f"
+
+// testClaim is claim uid of testPod from a template in voip-demo, with
+// testBlock allocated.
+func testClaim(uid string) *resourceapi.ResourceClaim {
+	c := &resourceapi.ResourceClaim{}
+	c.UID, c.Namespace = types.UID(uid), "voip-demo"
+	c.Annotations = map[string]string{resourceapi.PodResourceClaimAnnotation: "endpoint"}
+	c.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "relay-1", UID: testPod}}
+	c.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+		Results: []resourceapi.DeviceRequestAllocationResult{{Request: "endpoint", Driver: "dra.voip", Pool: "worker-a", Device: testBlock}},
+	}}
+	return c
+}
+
+// prepare prepares testUID's claim and returns its CDI device IDs.
+func (tn *testNode) prepare(t *testing.T) ([]string, error) {
+	t.Helper()
+	return tn.prepareClaim(t, testClaim(testUID))
+}
+
+// prepareClaim prepares c and returns its CDI device IDs.
+func (tn *testNode) prepareClaim(t *testing.T, c *resourceapi.ResourceClaim) ([]string, error) {
+	t.Helper()
+	res, err := tn.PrepareResourceClaims(context.Background(), []*resourceapi.ResourceClaim{c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := res[c.UID]
+	if r.Err != nil {
+		return nil, r.Err
+	}
+	if len(r.Devices) != 1 || r.Devices[0].DeviceName != testBlock || r.Devices[0].PoolName != "worker-a" {
+		t.Fatalf("devices %+v", r.Devices)
+	}
+	return r.Devices[0].CDIDeviceIDs, nil
+}
+
+// openGrant writes a grant intent of testUID on testBlock that got to st.
+// A Sent one has an attempt, which the API shows.
+func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.Intent {
+	t.Helper()
+	in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.Grant, TargetGen: 1,
+		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID, PodUID: testPod}}
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+		if err := tx.SetGens(1, 0); err != nil {
+			return err
+		}
+		if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil {
+			return err
+		}
+		if st == reconcile.Sent {
+			w, err := tx.NextWriteID()
+			if err != nil {
+				return err
+			}
+			if err := tx.AddAttempt(in.TxnID, w); err != nil {
+				return err
+			}
+			tn.api.eo.Status.TxnID, tn.api.eo.Status.WriteID = in.TxnID.String(), w.String()
+		}
+		in.State = st
+		return tx.ChangeIntent(in)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// grantFilesOnDisk reads testUID's files from disk.
+func (tn *testNode) grantFilesOnDisk() (endpoint, cdi []byte, err error) {
+	endpoint, err = os.ReadFile(filepath.Join(tn.Claims, testUID, files.EndpointName))
+	if err != nil {
+		return nil, nil, err
+	}
+	cdi, err = os.ReadFile(filepath.Join(tn.CDI, files.CDIFileName(testUID)))
+	return endpoint, cdi, err
+}
+
+// checkGranted fails t unless testBlock is Prepared for testUID, with its
+// files on disk, the grant recorded and no intent open.
+func (tn *testNode) checkGranted(t *testing.T, name string) {
+	t.Helper()
+	if b := tn.block(t); b.State != "Prepared" || b.ClaimUID != testUID || b.PodUID != testPod || b.CDIID != files.CDIID(testUID) {
+		t.Errorf("%s: block %+v", name, b)
+	}
+	if _, _, err := tn.grantFilesOnDisk(); err != nil {
+		t.Errorf("%s: %v", name, err)
+	}
+	err := tn.Ledger.update(context.Background(), func(tx *ledgerTx) error {
+		if e, ok, err := tx.tx.Claim(state.Granted, testUID); err != nil || !ok || e.Block != testBlock {
+			t.Errorf("%s: granted %+v, %v, %v", name, e, ok, err)
+		}
+		all, err := tx.Intents()
+		if slices.ContainsFunc(all, func(in reconcile.Intent) bool { return !in.Abandoned }) {
+			t.Errorf("%s: intents %+v after the commit", name, all)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFillGrantCommits(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Confirmed)
+	if ok, err := tn.fillGrant(context.Background(), in); !ok || err != nil {
+		t.Fatalf("fillGrant = %v, %v", ok, err)
+	}
+	tn.checkGranted(t, "fillGrant")
+}
+
+// An intent abandoned while its files were written does not commit.
+func TestCommitGrantAbandoned(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Confirmed)
+	if err := tn.Ledger.Update(func(tx reconcile.Tx) error { return tx.Abandon(in.TxnID) }); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tn.commitGrant(context.Background(), in, state.GrantFiles{}); ok || err != nil {
+		t.Errorf("commitGrant = %v, %v; want false, nil", ok, err)
+	}
+	if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" || tn.log.Len() != 0 {
+		t.Errorf("block %+v, events %q", b, tn.log.String())
+	}
+}
+
+// The CAS of a grant took effect, or is found to have: the files are
+// written and the grant commits (design L238).
+func TestPrepareSameUIDOpenIntent(t *testing.T) {
+	for _, st := range []reconcile.IntentState{reconcile.Confirmed, reconcile.Sent} {
+		tn := newTestNode(t)
+		tn.openGrant(t, st)
+		name := fmt.Sprintf("intent state %d", st)
+		if ids, err := tn.prepare(t); err != nil || !slices.Equal(ids, []string{files.CDIID(testUID)}) {
+			t.Fatalf("%s: CDI IDs %v, %v", name, ids, err)
+		}
+		tn.checkGranted(t, name)
+	}
+}
+
+// A grant intent whose CAS never went out is abandoned, and the claim
+// is granted under a new one.
+func TestPrepareAbandonsUnsentIntent(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Written)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	tn.checkGranted(t, "after the unsent intent")
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if abandoned, err := tx.Abandoned(testRecord, in.TxnID); err != nil || !abandoned {
+			t.Errorf("unsent intent abandoned %v, %v", abandoned, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// prepared grants testBlock to testUID through a confirmed intent.
+func (tn *testNode) prepared(t *testing.T) {
+	t.Helper()
+	tn.openGrant(t, reconcile.Confirmed)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setBlock changes testBlock's state, and revokes testUID if asked.
+func (tn *testNode) setBlock(t *testing.T, st string, revoke bool) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if revoke {
+			e := state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourceUnprepare}
+			if _, err := tx.AddClaim(state.Revoked, testUID, e); err != nil {
+				return err
+			}
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State = st
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A held claim gets the same CDI device again, its missing files written
+// back from the stored bytes (design L237).
+func TestPrepareReplaySameCDI(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	ep, cdi, err := tn.grantFilesOnDisk()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{"Prepared", "Starting", "Serving"} {
+		tn.setBlock(t, st, false)
+		if err := os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID))); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(tn.Claims, testUID, files.EndpointName)); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := tn.prepare(t)
+		if err != nil || !slices.Equal(ids, []string{files.CDIID(testUID)}) {
+			t.Fatalf("%s: CDI IDs %v, %v", st, ids, err)
+		}
+		if ep2, cdi2, err := tn.grantFilesOnDisk(); err != nil || string(ep2) != string(ep) || string(cdi2) != string(cdi) {
+			t.Errorf("%s: files back %v, same bytes %v", st, err, string(ep2) == string(ep) && string(cdi2) == string(cdi))
+		}
+	}
+}
+
+// A held claim whose block went on, or that was unprepared, is refused
+// and its files are not written back (design L237, L239).
+func TestPrepareSameUIDQuarantinedOrEnded(t *testing.T) {
+	for _, c := range []struct {
+		state  string
+		revoke bool
+		reason string
+	}{
+		{"Quarantined", false, "is Quarantined"},
+		{"Cleaning", false, "is Cleaning"},
+		{"Cooling", false, "is Cooling"},
+		{"Prepared", true, ClaimRevoked},
+	} {
+		tn := newTestNode(t)
+		tn.prepared(t)
+		tn.setBlock(t, c.state, c.revoke)
+		if err := os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID))); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), c.reason) {
+			t.Errorf("%s, revoked %v: Prepare = %v, want %q", c.state, c.revoke, err, c.reason)
+		}
+		if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s, revoked %v: CDI spec written back: %v", c.state, c.revoke, err)
+		}
+	}
+}
+
+func TestRejectReasonConstants(t *testing.T) {
+	for got, want := range map[string]string{ClaimRevoked: "ClaimRevoked", BlockHeld: "BlockHeld", BlockNotAvailable: "BlockNotAvailable"} {
+		if got != want {
+			t.Errorf("reason %q, want %q", got, want)
+		}
+	}
+}
+
+// Item 2 of Prepare (design L241 to L244): a claim that holds no block is
+// checked before any grant and refused for good on any of these.
+func TestPrepareClaimChecks(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*resourceapi.ResourceClaim)
+		want   string
+	}{
+		{"uppercase UID", func(c *resourceapi.ResourceClaim) { c.UID = types.UID(strings.ToUpper(testUID)) }, "lowercase canonical UUID"},
+		{"UID of 0x02 keys", func(c *resourceapi.ResourceClaim) { c.UID = "claim-1" }, "lowercase canonical UUID"},
+		{"namespace not managed", func(c *resourceapi.ResourceClaim) { c.Namespace = "default" }, "not managed"},
+		{"no pod-claim-name", func(c *resourceapi.ResourceClaim) { c.Annotations = nil }, "not a Pod's claim"},
+		{"extended resource", func(c *resourceapi.ResourceClaim) {
+			c.Annotations[resourceapi.ExtendedResourceClaimAnnotation] = "true"
+		}, "not a Pod's claim"},
+		{"two consumers", func(c *resourceapi.ResourceClaim) {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, c.Status.ReservedFor[0])
+		}, "not reserved for one Pod"},
+		{"no consumer", func(c *resourceapi.ResourceClaim) { c.Status.ReservedFor = nil }, "not reserved for one Pod"},
+		{"not a Pod", func(c *resourceapi.ResourceClaim) { c.Status.ReservedFor[0].Resource = "jobs" }, "not reserved for one Pod"},
+		{"admin access", func(c *resourceapi.ResourceClaim) {
+			c.Status.Allocation.Devices.Results[0].AdminAccess = new(false)
+		}, "admin access"},
+		{"tolerations", func(c *resourceapi.ResourceClaim) {
+			c.Status.Allocation.Devices.Results[0].Tolerations = []resourceapi.DeviceToleration{{Key: "dra.voip/state"}}
+		}, "tolerations"},
+	} {
+		tn := newTestNode(t)
+		claim := testClaim(testUID)
+		c.change(claim)
+		if _, err := tn.prepareClaim(t, claim); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Prepare = %v, want a final %q", c.name, err, c.want)
+		}
+	}
+	// A claim that passes them is granted.
+	if _, err := newTestNode(t).prepare(t); err != nil {
+		t.Errorf("Prepare = %v", err)
+	}
+}
+
+// The node keeps every claim UID it granted, revoked or saw retired; none
+// is granted again, whatever came first (design L243, L244).
+func TestPrepareRejectsUIDHistory(t *testing.T) {
+	for _, c := range []struct {
+		bucket state.ClaimBucket
+		entry  state.ClaimEntry
+		want   string
+	}{
+		{state.Granted, state.ClaimEntry{Record: testRecord, Block: testBlock, Source: state.SourcePrepare}, "granted a block before"},
+		{state.Revoked, state.ClaimEntry{Source: state.SourceUnprepare}, ClaimRevoked},
+		{state.Revoked, state.ClaimEntry{Source: state.SourceClearHolder}, ClaimRevoked},
+		{state.Retired, state.ClaimEntry{Source: state.SourceOwners}, "retired"},
+	} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			_, err := tx.AddClaim(c.bucket, testUID, c.entry)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Prepare = %v, want a final %q", c.entry.Source, err, c.want)
+		}
+	}
+}
+
+// noIntent fails t if the record has an intent or testBlock is not
+// Available.
+func (tn *testNode) noIntent(t *testing.T, name string) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		open, err := tx.Intents(testRecord)
+		if len(open) != 0 {
+			t.Errorf("%s: intents %+v", name, open)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
+		t.Errorf("%s: block %s held by %q", name, b.State, b.ClaimUID)
+	}
+}
+
+// Items 6 and 7 of Prepare (design L248, L249): a relaxation grants the
+// block, with at most the 8 API requests of decision 8, and the files are
+// written before the commit.
+func TestPrepareGrants(t *testing.T) {
+	tn := newTestNode(t)
+	if ids, err := tn.prepare(t); err != nil || !slices.Equal(ids, []string{files.CDIID(testUID)}) {
+		t.Fatalf("CDI IDs %v, %v", ids, err)
+	}
+	tn.checkGranted(t, "grant")
+	if tn.api.requests > 8 {
+		t.Errorf("%d API requests, want at most 8", tn.api.requests)
+	}
+	log := tn.log.String()
+	if i, j := strings.Index(log, `"kind":"read-back"`), strings.Index(log, `"to":"Prepared"`); i < 0 || j < i {
+		t.Errorf("events %q, want the files read back before the commit", log)
+	}
+}
+
+func TestPrepareLocalIPAbsent(t *testing.T) {
+	tn := newTestNode(t)
+	tn.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.12")}, nil }
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), "on no interface") {
+		t.Errorf("Prepare = %v, want ErrRetry for the localIP", err)
+	}
+	tn.noIntent(t, "localIP absent")
+}
+
+// A kubelet that gave up gets no intent; one that gives up after the CAS
+// does not stop the files and the commit (decision 8, T_post).
+func TestPrepareCanceledCtx(t *testing.T) {
+	tn := newTestNode(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || !errors.Is(res[types.UID(testUID)].Err, context.Canceled) {
+		t.Errorf("canceled Prepare = %+v, %v", res, err)
+	}
+	tn.noIntent(t, "canceled before")
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	tn.api.onCAS = cancel
+	res, err = tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || res[types.UID(testUID)].Err != nil {
+		t.Fatalf("Prepare canceled at the CAS = %+v, %v", res, err)
+	}
+	tn.checkGranted(t, "canceled at the CAS")
+}
+
+// Without R and T_post left, no intent is written; a claim that holds its
+// block is answered all the same.
+func TestPrepareRemainingTime(t *testing.T) {
+	tn := newTestNode(t)
+	ctx, cancel := context.WithTimeout(context.Background(), reconcile.R)
+	defer cancel()
+	res, err := tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || !errors.Is(res[types.UID(testUID)].Err, reconcile.ErrRetry) {
+		t.Fatalf("Prepare with %v left = %+v, %v", reconcile.R, res, err)
+	}
+	tn.noIntent(t, "short ctx")
+	tn.prepared(t)
+	res, err = tn.PrepareResourceClaims(ctx, []*resourceapi.ResourceClaim{testClaim(testUID)})
+	if err != nil || res[types.UID(testUID)].Err != nil {
+		t.Errorf("replay with %v left = %+v, %v", reconcile.R, res, err)
+	}
+}
+
+// The revocation is checked again in the transaction of the intent: an
+// Unprepare that comes after item 2 stops the grant.
+func TestGrantRechecksRevocation(t *testing.T) {
+	tn := newTestNode(t)
+	tn.Addresses = func() ([]netip.Addr, error) {
+		tn.setBlock(t, "Available", true)
+		return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), ClaimRevoked) {
+		t.Errorf("Prepare = %v, want %s", err, ClaimRevoked)
+	}
+	tn.noIntent(t, "revoked before the intent")
+}
+
+// The transaction of the intent checks the overlap again: a block that
+// overlaps and stopped being Available meanwhile refuses the grant.
+func TestGrantRechecksOverlap(t *testing.T) {
+	tn := newTestNode(t)
+	def := strings.Split("dra-voip-block-v2,realm=lab,localIP=10.77.0.11,advertisedIP=10.77.0.11,"+
+		"media=udp:20100-20199,gateIngress=udp:10.77.0.11:25003,relayBackend=tcp:127.0.0.1:26003,kamailioSetID=2,authority=dra", ",")
+	tn.Addresses = func() ([]netip.Addr, error) {
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.AddBlock(testRecord, state.BlockRecord{Def: def, State: "Cooling", StateBootID: testUID})
+		})
+		return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, err
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "overlaps") {
+		t.Errorf("Prepare = %v, want refused for the overlap", err)
+	}
+	tn.noIntent(t, "overlap after the first check")
+}
+
+// Item 3 of Prepare (design L245): a block held by another claim, whether
+// that claim is still on the API or not, may be let go.
+func TestPrepareExclusive(t *testing.T) {
+	tn := newTestNode(t)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.ClaimUID = "Starting", testPod
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockHeld) {
+		t.Errorf("Prepare = %v, want a retryable %s", err, BlockHeld)
+	}
+	if !strings.Contains(tn.log.String(), BlockHeld) {
+		t.Errorf("events %q, want the reason", tn.log.String())
+	}
+}
+
+// The rest of item 3 (design L245): another block of the record whose
+// ports overlap holds them unless it is Available or retired clean; a
+// retired gateIngress stays taken.
+func TestPrepareOverlap(t *testing.T) {
+	const media = "media=udp:20100-20199,gateIngress=udp:10.77.0.11:25003"
+	for _, c := range []struct {
+		name, ports, state string
+		clean, refused     bool
+	}{
+		{"Cooling", media, "Cooling", false, true},
+		{"Available", media, "Available", false, false},
+		{"retired clean", media, "Retired", true, false},
+		{"retired from Quarantined", media, "Retired", false, true},
+		{"retired clean, same gateIngress", "media=udp:30000-30099,gateIngress=udp:10.77.0.11:25001", "Retired", true, true},
+		{"Cooling, other ports", "media=udp:30000-30099,gateIngress=udp:10.77.0.11:25003", "Cooling", false, false},
+	} {
+		tn := newTestNode(t)
+		def := strings.Split("dra-voip-block-v2,realm=lab,localIP=10.77.0.11,advertisedIP=10.77.0.11,"+
+			c.ports+",relayBackend=tcp:127.0.0.1:26003,kamailioSetID=2,authority=dra", ",")
+		b := state.BlockRecord{Def: def, State: c.state, StateBootID: testUID, RetiredClean: c.clean}
+		if c.state == "Retired" {
+			b.RetiredFrom = map[bool]string{true: "Cooling", false: "Quarantined"}[c.clean]
+		}
+		if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBlock(testRecord, b) }); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tn.prepare(t)
+		if refused := errors.Is(err, reconcile.ErrRetry) && strings.Contains(err.Error(), "overlaps"); refused != c.refused || !refused && err != nil {
+			t.Errorf("%s: Prepare = %v, want refused %v", c.name, err, c.refused)
+		}
+	}
+}
+
+// Item 4 of Prepare (design L246): only an Available block is granted, so
+// a second Prepare after a forced delete finds the block taken.
+func TestPrepareNotAvailable(t *testing.T) {
+	for _, st := range []string{"Starting", "Cleaning", "Cooling", "Quarantined", "Retired"} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State = st
+				if st == "Retired" {
+					b.RetiredFrom = "Available"
+				}
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tn.prepare(t); err == nil || errors.Is(err, reconcile.ErrRetry) || !strings.Contains(err.Error(), BlockNotAvailable) {
+			t.Errorf("%s: Prepare = %v, want %s", st, err, BlockNotAvailable)
+		}
+		err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			if open, err := tx.Intents(testRecord); err != nil || len(open) != 0 {
+				t.Errorf("%s: intents %+v, %v", st, open, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Item 5 of Prepare (design L247): a socket on the block's ports stops
+// the grant; a scan that says nothing for sure asks to come again.
+func TestPrepareScan(t *testing.T) {
+	sock := func(p sockdiag.Proto, addr string, inode uint64) sockdiag.Dump {
+		return sockdiag.Dump{Complete: true, Sockets: []sockdiag.Socket{{Proto: p, Local: netip.MustParseAddrPort(addr), Inode: inode}}}
+	}
+	for _, c := range []struct {
+		name  string
+		dumps map[sockdiag.Proto]sockdiag.Dump
+		retry bool // false: granted, unless want
+		want  string
+	}{
+		{"media", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "10.77.0.11:20100", 9)}, false, "media"},
+		{"media on 0.0.0.0", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "0.0.0.0:20255", 9)}, false, "media"},
+		{"gateIngress", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "10.77.0.11:25001", 9)}, false, "gateIngress"},
+		{"relayBackend", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "127.0.0.1:26001", 9)}, false, "relayBackend"},
+		{"orphan", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "127.0.0.1:26001", 0)}, true, "relayBackend"},
+		{"incomplete", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {}}, true, "media"},
+		{"other IP", map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: sock(sockdiag.UDP, "10.77.0.12:20100", 9)}, false, ""},
+		{"TCP on a media port", map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: sock(sockdiag.TCP, "10.77.0.11:20100", 9)}, false, ""},
+	} {
+		tn := newTestNode(t)
+		tn.dumps = c.dumps
+		_, err := tn.prepare(t)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: Prepare = %v, want a grant", c.name, err)
+		case c.want != "" && (err == nil || errors.Is(err, reconcile.ErrRetry) != c.retry || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: Prepare = %v, want %q, retry %v", c.name, err, c.want, c.retry)
+		}
+	}
+}

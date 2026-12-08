@@ -1,0 +1,524 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/hostcheck"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+func init() { period = 50 * time.Millisecond }
+
+// List gives the record once it has a name, after listErrs errors.
+func (a *fakeAPI) List(context.Context) ([]v1alpha1.EndpointOwnership, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.listErrs > 0 {
+		a.listErrs--
+		return nil, errors.New("list refused")
+	}
+	if a.eo.Name == "" {
+		return nil, nil
+	}
+	return []v1alpha1.EndpointOwnership{*a.eo.DeepCopy()}, nil
+}
+
+// testRun is Run of a testNode in the background, with its fake API
+// server for the kubelet plugin and its /readyz address.
+type testRun struct {
+	*testNode
+	kube      *fake.Clientset
+	readyz    string
+	pluginDir string
+	done      chan error
+	stop      func() error // ends Run and returns its error, once
+}
+
+// startRun starts Run on a fresh state directory; the record is served
+// once tn.api has a name.
+func startRun(t *testing.T, tn *testNode) *testRun {
+	t.Helper()
+	return startRunIn(t, tn, t.TempDir())
+}
+
+// startRunIn is startRun on the state directory dir.
+func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
+	t.Helper()
+	short := func() string {
+		d, err := os.MkdirTemp("", "dv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(d) })
+		return d
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &testRun{testNode: tn, readyz: "http://" + l.Addr().String() + "/readyz", done: make(chan error, 1),
+		kube: fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
+	ctx, cancel := context.WithCancel(t.Context())
+	r.pluginDir = short()
+	// Run makes the claims and journal directories.
+	tn.Claims, tn.Journal = filepath.Join(dir, "claims"), filepath.Join(dir, "journal")
+	cfg := Config{StateDir: dir, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
+		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: short(), Readyz: l}
+	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
+	r.stop = sync.OnceValue(func() error {
+		cancel()
+		return <-r.done
+	})
+	t.Cleanup(func() {
+		if err := r.stop(); err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("Run after cancel: %v", err)
+		}
+	})
+	return r
+}
+
+// devices waits until the node's slices hold n devices and returns them.
+func (r *testRun) devices(t *testing.T, n int) []resourceapi.Device {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		list, err := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []resourceapi.Device
+		for _, s := range list.Items {
+			got = append(got, s.Spec.Devices...)
+		}
+		if len(list.Items) > 0 && len(got) == n {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slices %+v, want %d devices", list.Items, n)
+		}
+	}
+}
+
+func readyz(url string) int {
+	resp, err := http.Get(url)
+	if err != nil {
+		return 0
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+// The node is ready with an empty pool before it owns a record, then
+// initializes the record and publishes its block.
+func TestRunServesRecordWhenItAppears(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRun(t, tn)
+	r.devices(t, 0)
+	if code := readyz(r.readyz); code != http.StatusOK {
+		t.Errorf("/readyz with the empty pool published: %d, want 200", code)
+	}
+	tn.api.mu.Lock()
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.mu.Unlock()
+	d := r.devices(t, 1)
+	if d[0].Name != testBlock || len(d[0].Taints) != 0 {
+		t.Errorf("device %+v, want %s without taints", d[0], testBlock)
+	}
+	tn.api.mu.Lock()
+	st := tn.api.eo.Status
+	tn.api.mu.Unlock()
+	if st.Generation != 1 {
+		t.Errorf("external generation %d after the start, want 1", st.Generation)
+	}
+}
+
+// A record on a row the node does not handle ends Run before it
+// registers.
+func TestRunRefusesRow(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
+	r := startRun(t, tn)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 9 {
+			t.Fatalf("Run = %v, want row 9", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not end")
+	}
+	if list, _ := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{}); len(list.Items) != 0 {
+		t.Errorf("%d slices published by a refused start", len(list.Items))
+	}
+}
+
+func TestOwnedLastOwner(t *testing.T) {
+	ours := v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 1}
+	other := v1alpha1.Owner{MachineUUID: testUID, NodeName: "worker-b", Incarnation: 2}
+	mk := func(name string, owners ...v1alpha1.Owner) v1alpha1.EndpointOwnership {
+		var eo v1alpha1.EndpointOwnership
+		eo.Name, eo.Spec.Owners = name, owners
+		return eo
+	}
+	for _, c := range []struct {
+		name string
+		eos  []v1alpha1.EndpointOwnership
+		want string
+	}{
+		{"none", nil, ""},
+		{"transferred away", []v1alpha1.EndpointOwnership{mk("a", ours, other)}, ""},
+		{"ours after a transfer", []v1alpha1.EndpointOwnership{mk("a", ours, other), mk("b", other, ours)}, "b"},
+		{"two", []v1alpha1.EndpointOwnership{mk("a", ours), mk("b", ours)}, "error"},
+	} {
+		got, err := owned(c.eos, "worker-a")
+		name := "error"
+		switch {
+		case err == nil && got == nil:
+			name = ""
+		case err == nil:
+			name = got.Name
+		}
+		if name != c.want {
+			t.Errorf("%s: owned = %v, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+// count counts the fake API server's requests of verb on resource.
+func (r *testRun) count(verb, resource string) int {
+	c := 0
+	for _, a := range r.kube.Actions() {
+		if a.GetVerb() == verb && a.GetResource().Resource == resource {
+			c++
+		}
+	}
+	return c
+}
+
+// Rounds that find the blocks and the Node unchanged publish nothing.
+func TestRunPublishesChangesOnly(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	writes := r.count("update", "resourceslices") + r.count("create", "resourceslices")
+	rounds := r.count("get", "nodes")
+	for deadline := time.Now().Add(10 * time.Second); r.count("get", "nodes") < rounds+10; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no 10 rounds")
+		}
+	}
+	if got := r.count("update", "resourceslices") + r.count("create", "resourceslices"); got != writes {
+		t.Errorf("%d slice writes in 10 rounds without a change, want none", got-writes)
+	}
+}
+
+// Every start of one boot uses the bootNonce of its first start, so a
+// restart finds the record in step; a bootNonce the node never stored is
+// row 10.
+func TestRunRestartsInOneBoot(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	for i := range 3 {
+		r := startRunIn(t, tn, dir)
+		r.devices(t, 1)
+		if err := r.stop(); err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boots []state.BootEntry
+	err = errors.Join(state.Update(db, func(tx *state.LocalTx) (err error) { boots, err = tx.Boots(); return err }), db.Close())
+	tn.api.mu.Lock()
+	ext := tn.api.eo.Status.BootNonce
+	tn.api.eo.Status.BootNonce = (ids.Nonce{7}).String()
+	tn.api.mu.Unlock()
+	if err != nil || len(boots) != 1 || boots[0].BootID != testUID || boots[0].Nonce.String() != ext {
+		t.Fatalf("boots %+v, %v; want one, boot %s with the external bootNonce %s", boots, err, testUID, ext)
+	}
+	r := startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 10 {
+			t.Errorf("start with a foreign bootNonce: %v, want row 10", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run with a foreign bootNonce did not end")
+	}
+}
+
+// Every start of one boot uses the boot's bootNonce, and the first start
+// of a new boot writes the new one (design L393): a grant then needs it.
+func TestRunNewBootWritesNonce(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	var used []ids.Nonce
+	for i, boot := range []string{testUID, testUID, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"} {
+		tn.BootID = boot
+		r := startRunIn(t, tn, dir)
+		r.devices(t, 1)
+		used = append(used, tn.Reconcile.BootNonce)
+		if i == 2 {
+			if _, err := tn.prepare(t); err != nil {
+				t.Errorf("Prepare in a new boot: %v", err)
+			}
+		}
+		if err := r.stop(); err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+	}
+	if used[1] != used[0] || used[2] == used[0] {
+		t.Errorf("bootNonces %v, want the first two equal and the third new", used)
+	}
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	if ext := tn.api.eo.Status.BootNonce; ext != used[2].String() {
+		t.Errorf("external bootNonce %s, want %s", ext, used[2])
+	}
+}
+
+// leaveIntent starts and stops a node on dir, then leaves in open in its
+// state.db, sent once unless it is Written, as a process that ended
+// would; without a base, its base is the record as the node left it.
+func leaveIntent(t *testing.T, tn *testNode, dir string, in reconcile.Intent) {
+	t.Helper()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.Ledger = &Ledger{DB: db, Record: tn.api.eo.Name, Now: time.Now, GrantFiles: tn.grantFiles}
+	in.BaseRV = cmp.Or(in.BaseRV, tn.api.eo.ResourceVersion)
+	err = tn.Ledger.Update(func(tx reconcile.Tx) error {
+		local, acked, err := tx.Gens()
+		if err != nil {
+			return err
+		}
+		in.TargetGen = local + 1
+		if err := tx.SetGens(in.TargetGen, acked); err != nil {
+			return err
+		}
+		if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil || in.State == reconcile.Written {
+			return err
+		}
+		w, err := tx.NextWriteID()
+		if err != nil {
+			return err
+		}
+		return tx.AddAttempt(in.TxnID, w)
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sentGrant is testUID's grant intent, sent.
+var sentGrant = reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.Grant, State: reconcile.Sent,
+	Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID, PodUID: testPod}}
+
+// An intent an earlier process left open is settled at the next start
+// (decision 8): one never sent is abandoned, and a sent one goes through
+// RetryCAS, so that a later Prepare grants.
+func TestRunSettlesLeftIntents(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		st      reconcile.IntentState
+		stale   bool // the base resourceVersion moved since the CAS
+		grant   bool
+		newBoot bool
+	}{
+		{"never sent", reconcile.Written, false, false, false},
+		{"sent on a base that moved", reconcile.Sent, true, false, false},
+		{"grant sent on its base", reconcile.Sent, false, true, false},
+		{"grant sent, new boot", reconcile.Sent, false, true, true},
+	} {
+		tn := newTestNode(t)
+		tn.api.eo = testEO()
+		tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+		dir := t.TempDir()
+		in := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.CoolingToAvailable, State: c.st,
+			Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+		if c.grant {
+			in = sentGrant
+		}
+		if c.stale {
+			in.BaseRV = "1"
+		}
+		leaveIntent(t, tn, dir, in)
+		if c.newBoot {
+			tn.BootID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+		}
+		r := startRunIn(t, tn, dir)
+		// Published once the record is reconciled and synced.
+		r.devices(t, 1)
+		if _, err := tn.prepare(t); err != nil {
+			t.Errorf("%s: Prepare after the restart: %v", c.name, err)
+		}
+		// The grant's CAS, not a write under it, carries a new bootNonce.
+		tn.api.mu.Lock()
+		if ext, want := tn.api.eo.Status.BootNonce, tn.Reconcile.BootNonce.String(); ext != want {
+			t.Errorf("%s: external bootNonce %s, want %s", c.name, ext, want)
+		}
+		tn.api.mu.Unlock()
+		if err := r.stop(); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// A relaxation other than a grant that took effect at start is row 5,
+// which stops the start: left open, it would refuse every relaxation.
+func TestRunStopsOnConfirmedRelax(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	leaveIntent(t, tn, dir, reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.CoolingToAvailable, State: reconcile.Sent,
+		Body: reconcile.Body{Block: testBlock, ToState: "Available"}})
+	r := startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 5 {
+			t.Errorf("Run = %v, want row 5", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run with a relaxation that took effect did not end")
+	}
+}
+
+// A grant left Sent stays for the claim's next Prepare, which settles and
+// commits it in one call: a start before that Prepare leaves it as it is,
+// so that the start after it does not find the CAS on the record (row 5).
+func TestRunRestartsWithSentGrant(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	leaveIntent(t, tn, dir, sentGrant)
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Errorf("Prepare after two starts: %v", err)
+	}
+}
+
+// A failed self check stops the start before the node registers, and
+// names the check (design L209).
+func TestRunSelfCheckFails(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.SelfCheck = func(context.Context) hostcheck.Report {
+		return hostcheck.Report{Checks: []hostcheck.Check{{Name: "kubelet-listener", OK: true}, {Name: "tcp-bound-only", Detail: "not seen"}}}
+	}
+	r := startRun(t, tn)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if err == nil || !strings.Contains(err.Error(), "tcp-bound-only: not seen") {
+			t.Errorf("Run = %v, want the failed check", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run with a failed self check did not end")
+	}
+	if log := tn.log.String(); strings.Contains(log, `"kind":"register"`) || !strings.Contains(log, `"kind":"self-check"`) {
+		t.Errorf("events %q, want self-check and no register", log)
+	}
+}
+
+// A node whose first List fails does not register until it has rebuilt
+// its held claims' files (design L227): the kubelet could start their
+// containers without the CDI specs, which a reboot clears.
+func TestRunRegistersAfterRebuild(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	cdi := filepath.Join(tn.CDI, files.CDIFileName(testUID))
+	if err := os.Remove(cdi); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.mu.Lock()
+	tn.api.listErrs = 5
+	tn.api.mu.Unlock()
+	r = startRunIn(t, tn, dir)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		_, sockErr := os.Lstat(filepath.Join(r.pluginDir, "dra.sock"))
+		_, cdiErr := os.Lstat(cdi)
+		if sockErr == nil && cdiErr != nil {
+			t.Fatalf("registered with the CDI spec missing: %v", cdiErr)
+		}
+		if sockErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("not registered after 10 s")
+		}
+	}
+}

@@ -1,0 +1,262 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// claimSocket answers the requests on the socket of claim uid.
+type claimSocket struct {
+	n   *Node
+	uid string
+}
+
+func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller) authority.Reply {
+	r := s.n.authorize(ctx, s.uid, c)
+	_ = s.n.Events.Record("authorize-result", map[string]string{"claim": s.uid, "result": r.Result, "epoch": r.Epoch, "detail": r.Detail})
+	return r
+}
+
+func (s claimSocket) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.Unavailable, Detail: "ConfirmStart is not served yet"}
+}
+
+func (s claimSocket) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
+	return authority.Reply{Result: authority.Unavailable, Detail: "RetireEpoch is not served yet"}
+}
+
+// authorize is AuthorizeStart for claim uid (design L264 to L272): the
+// caller is the relay of the Pod that holds the block, uid was never
+// authorized or unprepared, and the block is Prepared. A relaxation then
+// moves the block to Starting under a new epoch.
+func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) authority.Reply {
+	var b state.BlockRecord
+	var block string
+	var revoked, authorized bool
+	var e state.Epoch
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		g, ok, err := tx.tx.Claim(state.Granted, uid)
+		if err != nil || !ok {
+			return err
+		}
+		block = g.Block
+		if b, _, err = tx.tx.Block(n.Record, block); err != nil {
+			return err
+		}
+		if _, revoked, err = tx.tx.Claim(state.Revoked, uid); err != nil || b.Epoch == (ids.EpochID{}) {
+			return err
+		}
+		e, ok, err = tx.tx.Epoch(n.Record, b.Epoch)
+		authorized = ok && e.ClaimUID == uid
+		return err
+	})
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	held := b.ClaimUID == uid
+	var id proc.Identity
+	if held {
+		// Only a holder names the Pod whose relay may call.
+		if id, err = n.Caller(c.Pidfd, c.PID, b.PodUID); err != nil {
+			return authority.Reply{Result: authority.CallerRejected, Detail: err.Error()}
+		}
+	}
+	switch {
+	case authorized && held && e.CallerPID == uint32(id.PID) && e.CallerStart == id.StartTicks && e.BootID == id.BootID:
+		// The same process asks again, after a restart of this node, say.
+		n.watch(b.Epoch, id)
+		return n.started(ctx, b.Epoch)
+	case authorized:
+		return authority.Reply{Result: authority.AlreadyAuthorized}
+	case revoked:
+		return authority.Reply{Result: authority.Revoked}
+	case !held || b.State != "Prepared":
+		return authority.Reply{Result: authority.NotPrepared, Detail: "block " + block + " is " + b.State}
+	}
+	if r := n.startable(ctx, block, c.PID); r.Result != authority.OK {
+		return r
+	}
+	var epoch ids.EpochID
+	rand.Read(epoch[:])
+	body := reconcile.Body{Block: block, ToState: "Starting", ClaimUID: uid, PodUID: b.PodUID, Epoch: epoch,
+		CallerPID: uint32(id.PID), CallerStart: id.StartTicks, CallerBootID: id.BootID}
+	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, reconcile.GrantFiles{})
+	if err == nil {
+		// The CAS took effect: a request that ends now still commits it
+		// (decision 8, T_post).
+		err = n.commitAuthorize(context.WithoutCancel(ctx), in)
+	}
+	var r refusal
+	if errors.As(err, &r) {
+		return r.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	n.watch(epoch, id)
+	return n.started(ctx, epoch)
+}
+
+// refusal is a reply of the table found in a transaction.
+type refusal struct{ authority.Reply }
+
+func (r refusal) Error() string { return r.Result + " " + r.Detail }
+
+// recheckStart is Ledger.StartCheck: rows 2 to 4 again, in the
+// transaction of the intent (design L267). A start committed since the
+// read gets Unavailable, and the relay asks again for row 1.
+func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
+	b, _, err := tx.Block(n.Record, body.Block)
+	if err != nil {
+		return err
+	}
+	_, revoked, err := tx.Claim(state.Revoked, body.ClaimUID)
+	switch {
+	case err != nil:
+		return err
+	case b.Epoch != (ids.EpochID{}):
+		return refusal{authority.Reply{Result: authority.Unavailable, Detail: "block " + body.Block + " started meanwhile"}}
+	case revoked:
+		return refusal{authority.Reply{Result: authority.Revoked}}
+	case b.ClaimUID != body.ClaimUID || b.State != "Prepared":
+		return refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + body.Block + " is " + b.State}}
+	}
+	return nil
+}
+
+// started answers a committed start once its RelayEpoch is there. A relay
+// that gets Unavailable asks again and gets row 1.
+func (n *Node) started(ctx context.Context, epoch ids.EpochID) authority.Reply {
+	if err := n.relayEpoch(ctx, epoch); err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: "RelayEpoch: " + err.Error()}
+	}
+	return authority.Reply{Result: authority.OK, Epoch: epoch.String()}
+}
+
+// startable is rows 5 to 7 of the table: the record does not retire
+// block, no socket holds its media range or relayBackend, and the one
+// socket on its gateIngress, bound to it exactly, is the caller's.
+func (n *Node) startable(ctx context.Context, block string, pid int) authority.Reply {
+	unavailable := func(detail string) authority.Reply {
+		return authority.Reply{Result: authority.Unavailable, Detail: detail}
+	}
+	conflict := func(detail string) authority.Reply {
+		return authority.Reply{Result: authority.SocketConflict, Detail: detail}
+	}
+	eo, _, err := n.Reconcile.External.Get(ctx, n.Reconcile.Name)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	if i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block }); i >= 0 && eo.Spec.Blocks[i].Retired {
+		return authority.Reply{Result: authority.Retired}
+	}
+	var b endpoint.Block
+	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, err = n.blockOf(tx.tx, block); return err }); err != nil {
+		return unavailable(err.Error())
+	}
+	udp, tcp, err := n.dumps(ctx)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	for _, s := range []sockdiag.Scan{
+		sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast),
+		sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port),
+	} {
+		switch ok, retry := s.Grantable(); {
+		case retry:
+			return unavailable("media or relayBackend: scan incomplete or sockets closing")
+		case !ok:
+			return conflict(fmt.Sprintf("socket %v is bound", s.Live[0].Local))
+		}
+	}
+	gate := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+	switch {
+	case !gate.Complete:
+		return unavailable("gateIngress: scan incomplete")
+	case len(gate.Live) > 1:
+		return conflict(fmt.Sprintf("%d sockets on gateIngress", len(gate.Live)))
+	case len(gate.Live) == 0 || len(gate.Orphan) > 0:
+		return unavailable("gateIngress: no live socket alone")
+	}
+	s := gate.Live[0]
+	if s.Local.Addr().Unmap() != b.GateIngress.BindIP {
+		return conflict(fmt.Sprintf("gateIngress held by %v", s.Local))
+	}
+	own, err := holdsSocket(pid, s.Inode)
+	if err != nil {
+		return unavailable(err.Error())
+	}
+	if !own {
+		return conflict(fmt.Sprintf("socket %v is not the caller's", s.Local))
+	}
+	return authority.Reply{Result: authority.OK}
+}
+
+// holdsSocket reports whether process pid has the socket inode open.
+func holdsSocket(pid int, inode uint64) (bool, error) {
+	dir := "/proc/" + strconv.Itoa(pid) + "/fd/"
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	want := "socket:[" + strconv.FormatUint(inode, 10) + "]"
+	for _, fd := range fds {
+		if l, _ := os.Readlink(dir + fd.Name()); l == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// commitAuthorize commits authorization intent in, whose CAS took effect:
+// the block is Starting under the intent's epoch, kept for good. A
+// tightening of the block abandoned the intent meanwhile, so Commit fails.
+func (n *Node) commitAuthorize(ctx context.Context, in reconcile.Intent) error {
+	b := in.Body
+	return n.commitBlockState(ctx, b.Block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+		e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID}
+		if err := tx.tx.AddEpoch(n.Record, b.Epoch, e); err != nil {
+			return "", err
+		}
+		err := tx.tx.ChangeBlock(n.Record, b.Block, func(r *state.BlockRecord) error {
+			r.Epoch = b.Epoch
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return "Starting", n.Reconcile.Commit(tx, in.TxnID)
+	})
+}

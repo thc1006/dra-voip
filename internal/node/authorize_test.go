@@ -1,0 +1,393 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// authorize asks for testUID's start from this process.
+func (tn *testNode) authorize(t *testing.T) authority.Reply {
+	t.Helper()
+	return claimSocket{tn.Node, testUID}.AuthorizeStart(context.Background(), authority.Caller{PID: os.Getpid()})
+}
+
+// mustPrepare grants testBlock to testUID through the API.
+func (tn *testNode) mustPrepare(t *testing.T) {
+	t.Helper()
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAuthorizeStartStarts(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	r := tn.authorize(t)
+	epoch, err := ids.ParseEpochID(r.Epoch)
+	if r.Result != authority.OK || err != nil {
+		t.Fatalf("reply %+v, %v", r, err)
+	}
+	if b := tn.block(t); b.State != "Starting" || b.Epoch != epoch || b.ClaimUID != testUID {
+		t.Errorf("block %s with epoch %v held by %q, want Starting with %v", b.State, b.Epoch, b.ClaimUID, epoch)
+	}
+	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e, ok, err := tx.Epoch(testRecord, epoch)
+		want := state.Epoch{Block: testBlock, ClaimUID: testUID, CallerPID: uint32(os.Getpid()), CallerStart: 7, BootID: testUID,
+			RelayEpoch: v1alpha1.RelayEpochName("worker-a", testBlock, r.Epoch, false)}
+		if !ok || e != want {
+			t.Errorf("epoch %+v, want %+v", e, want)
+		}
+		if open, _ := tx.Intents(testRecord); len(open) != 0 {
+			t.Errorf("intents %+v", open)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"kind":"authorize-result","data":{"claim":"` + testUID + `","detail":"","epoch":"` + r.Epoch + `","result":"OK"}`
+	if !strings.Contains(tn.log.String(), want) {
+		t.Errorf("events %q, want %s", tn.log.String(), want)
+	}
+}
+
+// Rows 2 to 4 of the table: a revoked claim that was authorized gets
+// AlreadyAuthorized, not Revoked.
+func TestAuthorizeRefusals(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		prepare bool
+		state   string
+		revoke  bool
+		epoch   bool
+		want    string
+	}{
+		{"never granted", false, "Available", false, false, authority.NotPrepared},
+		{"not Prepared", true, "Cooling", false, false, authority.NotPrepared},
+		{"revoked", true, "Prepared", true, false, authority.Revoked},
+		{"authorized", true, "Starting", false, true, authority.AlreadyAuthorized},
+		{"authorized and revoked", true, "Starting", true, true, authority.AlreadyAuthorized},
+	} {
+		tn := newTestNode(t)
+		if c.prepare {
+			tn.prepared(t)
+		}
+		tn.setBlock(t, c.state, c.revoke)
+		if c.epoch {
+			tn.addEpoch(t, testUID)
+		}
+		before := tn.block(t)
+		if r := tn.authorize(t); r.Result != c.want {
+			t.Errorf("%s: reply %+v, want %s", c.name, r, c.want)
+		}
+		if b := tn.block(t); b.State != before.State || b.Epoch != before.Epoch {
+			t.Errorf("%s: block %s with epoch %v, want it unchanged", c.name, b.State, b.Epoch)
+		}
+	}
+}
+
+// addEpoch records that uid was authorized on testBlock.
+func (tn *testNode) addEpoch(t *testing.T, uid string) ids.EpochID {
+	t.Helper()
+	epoch := ids.EpochID{3}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if err := tx.AddEpoch(testRecord, epoch, state.Epoch{Block: testBlock, ClaimUID: uid, BootID: testUID}); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.Epoch = epoch
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return epoch
+}
+
+// The detail of CallerRejected names the check that failed (Review Focus 1).
+func TestCallerRejectedNamesFailedCheck(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	host, err := proc.SelfNetNS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := func(int) (string, error) { return "0::/kubepods/pod" + testUID + "/x\n", nil }
+	tn.Caller = func(pidfd, pid int, podUID string) (proc.Identity, error) {
+		return proc.CheckCaller(pidfd, pid, podUID, proc.ProbeNetNSMode(), host, other)
+	}
+	pidfd, err := proc.PidfdOpen(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.NewFile(uintptr(pidfd), "pidfd").Close() }()
+	r := claimSocket{tn.Node, testUID}.AuthorizeStart(context.Background(), authority.Caller{Pidfd: pidfd, PID: os.Getpid()})
+	if r.Result != authority.CallerRejected || !strings.Contains(r.Detail, "caller check cgroup") {
+		t.Errorf("reply %+v, want CallerRejected naming the cgroup check", r)
+	}
+	if b := tn.block(t); b.State != "Prepared" {
+		t.Errorf("block %s, want Prepared", b.State)
+	}
+}
+
+// ownSocket returns the inode of a UDP socket this process holds.
+func ownSocket(t *testing.T) uint64 {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	f, err := c.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Ino
+}
+
+// gateDump is a complete UDP dump with one socket on addr.
+func gateDump(addr string, inode uint64) sockdiag.Dump {
+	return sockdiag.Dump{Complete: true, Sockets: []sockdiag.Socket{{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort(addr), Inode: inode}}}
+}
+
+// Rows 5 to 7 of the table, the gateIngress rules of Review Focus 4
+// among them.
+func TestAuthorizeScanAndRetired(t *testing.T) {
+	own := ownSocket(t)
+	tcp := func(addr string, inode uint64) sockdiag.Dump {
+		return sockdiag.Dump{Complete: true, Sockets: []sockdiag.Socket{{Proto: sockdiag.TCP, Local: netip.MustParseAddrPort(addr), Inode: inode}}}
+	}
+	gate := gateDump("10.77.0.11:25001", own)
+	two := gateDump("10.77.0.11:25001", own)
+	two.Sockets = append(two.Sockets, gateDump("0.0.0.0:25001", 77).Sockets...)
+	media := gateDump("10.77.0.11:20010", 77)
+	media.Sockets = append(media.Sockets, gate.Sockets...)
+	for _, c := range []struct {
+		name    string
+		retired bool
+		udp     sockdiag.Dump
+		tcp     sockdiag.Dump
+		want    string
+	}{
+		{"retired", true, gate, tcp("10.9.9.9:1", 5), authority.Retired},
+		{"media", false, media, tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"relayBackend", false, gate, tcp("127.0.0.1:26001", 5), authority.SocketConflict},
+		{"relayBackend orphan", false, gate, tcp("127.0.0.1:26001", 0), authority.Unavailable},
+		{"incomplete", false, sockdiag.Dump{Sockets: gate.Sockets}, tcp("10.9.9.9:1", 5), authority.Unavailable},
+		{"no gateIngress socket", false, gateDump("10.9.9.9:1", 5), tcp("10.9.9.9:1", 5), authority.Unavailable},
+		{"two on gateIngress", false, two, tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"gateIngress on 0.0.0.0", false, gateDump("0.0.0.0:25001", own), tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"gateIngress not the caller's", false, gateDump("10.77.0.11:25001", 77), tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"gateIngress mapped into IPv6", false, gateDump("[::ffff:10.77.0.11]:25001", own), tcp("10.9.9.9:1", 5), authority.OK},
+	} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.api.eo.Spec.Blocks = []v1alpha1.BlockEntry{{Name: testBlock, Retired: c.retired}}
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: c.udp, sockdiag.TCP: c.tcp}
+		r := tn.authorize(t)
+		if r.Result != c.want {
+			t.Errorf("%s: reply %+v, want %s", c.name, r, c.want)
+		}
+		if want := map[bool]string{true: "Starting", false: "Prepared"}[c.want == authority.OK]; tn.block(t).State != want {
+			t.Errorf("%s: block %s, want %s", c.name, tn.block(t).State, want)
+		}
+	}
+}
+
+// Row 1 of the table: the process that got the epoch gets it again; any
+// other process gets AlreadyAuthorized.
+func TestAuthorizeSameProcessAgain(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	first := tn.authorize(t)
+	if again := tn.authorize(t); again.Result != authority.OK || again.Epoch != first.Epoch {
+		t.Errorf("again: reply %+v, want epoch %s", again, first.Epoch)
+	}
+	tn.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+		return proc.Identity{PID: pid, StartTicks: 8, BootID: testUID, PIDNamespace: 1}, nil
+	}
+	if other := tn.authorize(t); other.Result != authority.AlreadyAuthorized {
+		t.Errorf("other process: reply %+v, want AlreadyAuthorized", other)
+	}
+	if b := tn.block(t); b.Epoch.String() != first.Epoch {
+		t.Errorf("block epoch %v, want %s", b.Epoch, first.Epoch)
+	}
+}
+
+// insertAt runs f once, as the scan of AuthorizeStart reads the UDP
+// sockets: after its read of state.db and before its intent.
+func (tn *testNode) insertAt(t *testing.T, f func()) {
+	t.Helper()
+	gate := gateDump("10.77.0.11:25001", ownSocket(t))
+	done := false
+	tn.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+		if p != sockdiag.UDP {
+			return sockdiag.Dump{Complete: true}, nil
+		}
+		if !done {
+			done = true
+			f()
+		}
+		return gate, nil
+	}
+}
+
+// The transaction of the intent checks the revocation again (design
+// L267): an Unprepare after the read refuses the start.
+func TestAuthorizeRechecksRevocation(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	var want state.BlockRecord
+	tn.insertAt(t, func() {
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Fatal(err)
+		}
+		want = tn.block(t)
+	})
+	if r := tn.authorize(t); r.Result != authority.Revoked {
+		t.Errorf("reply %+v, want %s", r, authority.Revoked)
+	}
+	if b := tn.block(t); b.State != want.State || b.ClaimUID != want.ClaimUID || b.Epoch != want.Epoch {
+		t.Errorf("block %s held by %q with epoch %v, want %s held by %q with %v", b.State, b.ClaimUID, b.Epoch, want.State, want.ClaimUID, want.Epoch)
+	}
+}
+
+// A claim is authorized once (design L262): a second request of the same
+// relay, read before the first one committed, gets no epoch of its own.
+func TestAuthorizeTwiceOneEpoch(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	var first authority.Reply
+	tn.insertAt(t, func() { first = tn.authorize(t) })
+	second := tn.authorize(t)
+	if first.Result != authority.OK {
+		t.Fatalf("first reply %+v", first)
+	}
+	if second.Result != authority.Unavailable && second != first {
+		t.Errorf("second reply %+v, want Unavailable or %+v", second, first)
+	}
+	if b := tn.block(t); b.Epoch.String() != first.Epoch {
+		t.Errorf("block epoch %v, want %s", b.Epoch, first.Epoch)
+	}
+	recorded := 0
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		for _, e := range slices.Compact([]string{first.Epoch, second.Epoch}) {
+			id, err := ids.ParseEpochID(e)
+			if err != nil {
+				continue
+			}
+			_, ok, err := tx.Epoch(testRecord, id)
+			if ok {
+				recorded++
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || recorded != 1 {
+		t.Errorf("%d epochs of the claim in state.db, %v; want 1", recorded, err)
+	}
+	if n := len(tn.res.objs); n != 1 {
+		t.Errorf("%d RelayEpochs, want 1", n)
+	}
+}
+
+// A request whose ctx ends after its CAS took effect still commits
+// (decision 8, T_post), so that no intent stays open.
+func TestAuthorizeCanceledAtCAS(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tn.api.onCAS = cancel
+	claimSocket{tn.Node, testUID}.AuthorizeStart(ctx, authority.Caller{PID: os.Getpid()})
+	tn.api.onCAS = nil
+	b := tn.block(t)
+	if b.State != "Starting" {
+		t.Errorf("block %s, want Starting", b.State)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if open, err := tx.Intents(testRecord); err != nil || len(open) != 0 {
+			t.Errorf("intents %+v, %v; want none", open, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := tn.authorize(t); r.Result != authority.OK || r.Epoch != b.Epoch.String() {
+		t.Errorf("again: reply %+v, want OK with epoch %v", r, b.Epoch)
+	}
+}
+
+// The transaction of the intent checks the holder and the state again:
+// a block let go or tightened after the read is not started.
+func TestAuthorizeRechecksHolderAndState(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(b *state.BlockRecord)
+	}{
+		{"holder cleared", func(b *state.BlockRecord) { b.ClaimUID = "" }},
+		{"Quarantined", func(b *state.BlockRecord) { b.State = "Quarantined" }},
+	} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.insertAt(t, func() {
+			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { c.change(b); return nil })
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		if r := tn.authorize(t); r.Result != authority.NotPrepared {
+			t.Errorf("%s: reply %+v, want %s", c.name, r, authority.NotPrepared)
+		}
+		if b := tn.block(t); b.Epoch != (ids.EpochID{}) {
+			t.Errorf("%s: block %s with epoch %v, want none", c.name, b.State, b.Epoch)
+		}
+	}
+}

@@ -1,0 +1,129 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/hostcheck"
+	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/nftcount"
+	"github.com/thc1006/dra-voip/internal/node"
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/publish"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// serve runs the node of o on this host, its events on stdout.
+func serve(ctx context.Context, o options, stdout io.Writer) error {
+	n := &node.Node{NodeName: o.node, RelayUID: authority.RelayUID, Namespaces: o.namespaces}
+	cfg, err := newHost(o.kubeconfig, n)
+	if err != nil {
+		return err
+	}
+	cfg.WitnessSource = o.source
+	n.Events = events.New(stdout, n.BootID, func() (int64, int64) { return n.Boottime(), time.Now().UnixNano() })
+	return node.Run(ctx, n, cfg)
+}
+
+// newHost connects to the cluster and the host; a seam for tests. It
+// fills n's host probes and directories and returns the rest of Run's
+// configuration.
+var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
+	cfg, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return node.Config{}, err
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return node.Config{}, err
+	}
+	store, err := node.NewExternal(cfg)
+	if err != nil {
+		return node.Config{}, err
+	}
+	relayEpochs, err := kube.NewRelayEpochs(cfg)
+	if err != nil {
+		return node.Config{}, err
+	}
+	machine, err := hostcheck.ProductUUID()
+	if err != nil {
+		return node.Config{}, err
+	}
+	if n.BootID, err = hostcheck.BootID(); err != nil {
+		return node.Config{}, err
+	}
+	netns, err := proc.SelfNetNS()
+	if err != nil {
+		return node.Config{}, err
+	}
+	mode := proc.ProbeNetNSMode()
+	n.Claims, n.Journal, n.CDI = files.ClaimsDir, files.JournalDir, files.CDIDir
+	n.RelayEpochs, n.Dump, n.Alive = relayEpochs, sockdiag.Read, proc.Identity.Alive
+	n.Boottime = boottime
+	n.SelfCheck = hostcheck.SelfCheck
+	n.Addresses = addresses
+	n.Caller = func(pidfd, pid int, podUID string) (proc.Identity, error) {
+		return proc.CheckCaller(pidfd, pid, podUID, mode, netns, proc.ReadCgroup)
+	}
+	n.Packets = func(ctx context.Context, block string) (uint64, error) {
+		c, err := nftcount.Read(ctx, "dravoip", "media-"+block)
+		return c.Packets, err
+	}
+	readyz, err := net.Listen("tcp", publish.ReadyzAddr.String())
+	if err != nil {
+		return node.Config{}, err
+	}
+	return node.Config{StateDir: filepath.Dir(state.LockPath), Socket: state.SocketName, MachineUUID: machine,
+		Store: store, Kube: kc, PluginDir: filepath.Join(kubeletplugin.KubeletPluginsDir, endpoint.DriverName),
+		RegistrarDir: kubeletplugin.KubeletRegistryDir, Readyz: readyz}, nil
+}
+
+// boottime reads CLOCK_BOOTTIME in ns.
+func boottime() int64 {
+	var ts unix.Timespec
+	_ = unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts)
+	return ts.Nano()
+}
+
+// addresses are the host's IPv4 addresses.
+func addresses() ([]netip.Addr, error) {
+	all, err := net.InterfaceAddrs()
+	var out []netip.Addr
+	for _, a := range all {
+		if p, perr := netip.ParsePrefix(a.String()); perr == nil && p.Addr().Is4() {
+			out = append(out, p.Addr())
+		}
+	}
+	return out, err
+}

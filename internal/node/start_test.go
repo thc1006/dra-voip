@@ -1,0 +1,282 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+const testMachine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
+
+// testSocket is an abstract socket name of this test in this process only.
+func testSocket(t *testing.T) string {
+	return fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name())
+}
+
+func TestOpenStateFirstStart(t *testing.T) {
+	dir := t.TempDir()
+	lock, db, err := openState(dir, testSocket(t), testMachine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openState(dir, testSocket(t)+"-2", testMachine); err == nil || !strings.Contains(err.Error(), "flock") {
+		t.Errorf("second open while the first holds the lock file: %v, want the flock refused", err)
+	}
+	if _, _, err := openState(t.TempDir(), testSocket(t), testMachine); err == nil || !strings.Contains(err.Error(), "network namespace") {
+		t.Errorf("second open while the first holds the socket: %v, want the socket refused", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A later start opens the same database: CreateDB would refuse it.
+	lock, db, err = openState(dir, testSocket(t), testMachine)
+	if err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	_ = db.Close()
+	_ = lock.Close()
+}
+
+func TestOpenStateLeftNewDB(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files []string
+	}{
+		{"new only", []string{state.NewDBName}},
+		{"both", []string{state.NewDBName, state.DBName}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, f := range c.files {
+				if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, err := openState(dir, testSocket(t), testMachine)
+			if err == nil || !strings.Contains(err.Error(), state.NewDBName) {
+				t.Errorf("open with %q: %v, want %s refused", c.files, err, state.NewDBName)
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, state.NewDBName)); string(b) != "x" {
+				t.Errorf("%s changed to %q", state.NewDBName, b)
+			}
+			// The lock is free again.
+			lock, err := state.AcquireLock(testSocket(t), filepath.Join(dir, "lock"))
+			if err != nil {
+				t.Fatalf("lock after a refused start: %v", err)
+			}
+			_ = lock.Close()
+		})
+	}
+}
+
+// testEO is testRecord with testBlock, owned by testMachine, never written.
+func testEO() v1alpha1.EndpointOwnership {
+	var eo v1alpha1.EndpointOwnership
+	eo.Name = testRecord
+	eo.Spec = v1alpha1.EndpointOwnershipSpec{Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
+		Blocks: []v1alpha1.BlockEntry{{Name: testBlock, AdvertisedIP: "10.77.0.11", MediaFirst: 20000, MediaLast: 20255,
+			GateIngress:   v1alpha1.ListenerSpec{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001},
+			RelayBackend:  v1alpha1.ListenerSpec{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001},
+			KamailioSetID: 1, Authority: "dra"}},
+		Owners: []v1alpha1.Owner{{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 1}}}
+	return eo
+}
+
+// newStartNode is a testNode on a state.db without its record, and an
+// API server with testEO.
+func newStartNode(t *testing.T) *testNode {
+	tn := newTestNode(t)
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	// The boot of the Reconciler's bootNonce, as Run stores it.
+	err = state.Update(db, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles, StartCheck: tn.recheckStart}
+	cfg := tn.Reconcile.Config
+	cfg.Ledger = tn.Ledger
+	tn.Reconcile = reconcile.New(cfg)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	return tn
+}
+
+func (tn *testNode) gen(t *testing.T) (state.Gen, error) {
+	t.Helper()
+	var g state.Gen
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err })
+	return g, err
+}
+
+func TestReconcileStartInitializesThenSyncs(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("row 6: %v", err)
+	}
+	g, err := tn.gen(t)
+	if err != nil || g.LocalGen != 1 || g.AckedGen != 1 || g.Incarnation != 1 {
+		t.Fatalf("record after row 6: %+v, %v; want incarnation 1 at generation 1", g, err)
+	}
+	if b := tn.block(t); b.State != "Available" {
+		t.Errorf("block %s is %s, want Available", testBlock, b.State)
+	}
+	st := tn.api.eo.Status
+	if st.Generation != 1 || st.WriterIncarnation != 1 || st.BootNonce != (ids.Nonce{9}).String() {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 1 with this boot's nonce", st)
+	}
+	// The next start of the same boot finds the record in step: row 12.
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("row 12: %v", err)
+	}
+	if g2, err := tn.gen(t); err != nil || g2.LocalGen != 1 || g2.AckedGen != 1 {
+		t.Errorf("record after row 12: %+v, %v; want generation 1", g2, err)
+	}
+}
+
+func TestReconcileStartRefusesOtherRows(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(tn *testNode)
+		row  int
+	}{
+		{"written before", func(tn *testNode) { tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1 }, 9},
+		{"socket on the block", func(tn *testNode) {
+			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
+		}, 9},
+		{"other machine", func(tn *testNode) { tn.api.eo.Spec.Owners[0].MachineUUID = testUID }, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newStartNode(t)
+			c.edit(tn)
+			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+			var row *RowError
+			if !errors.As(err, &row) || row.Row != c.row {
+				t.Fatalf("reconcileStart: %v, want row %d refused", err, c.row)
+			}
+			if _, err := tn.gen(t); err == nil {
+				t.Error("a refused row stored the record")
+			}
+		})
+	}
+}
+
+func TestReconcileStartWaitsForScan(t *testing.T) {
+	tn := newStartNode(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: {}}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("with an incomplete scan: %v, want a retry", err)
+	}
+}
+
+// A restart writes a held claim's files back from state.db and serves its
+// socket; a revoked holder gets neither.
+func TestRebuildHeldClaims(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		ep, cdi, err := tn.grantFilesOnDisk()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.stopServing(testUID)()
+		if err := errors.Join(os.RemoveAll(filepath.Join(tn.Claims, testUID)), os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID)))); err != nil {
+			t.Fatal(err)
+		}
+		if revoke {
+			tn.setBlock(t, "Prepared", true)
+		}
+		if err := tn.rebuild(t.Context()); err != nil {
+			t.Fatalf("revoked %v: %v", revoke, err)
+		}
+		ep2, cdi2, err := tn.grantFilesOnDisk()
+		_, askErr := tn.ask(testUID)
+		switch {
+		case revoke && (err == nil || askErr == nil):
+			t.Errorf("revoked holder: files %v, socket %v; want neither", err, askErr)
+		case !revoke && (err != nil || !bytes.Equal(ep, ep2) || !bytes.Equal(cdi, cdi2) || askErr != nil):
+			t.Errorf("held claim: files %v (same %v %v), socket %v; want the stored bytes and the socket",
+				err, bytes.Equal(ep, ep2), bytes.Equal(cdi, cdi2), askErr)
+		}
+	}
+}
+
+// An Unprepare during the CAS of an AuthorizeStart abandons the intent,
+// whose CAS still takes effect. The next start finds that txnID on the
+// record: row 11 takes the larger generations and goes on to row 12.
+func TestReconcileStartRow11(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Errorf("Unprepare in the CAS: %v", err)
+		}
+	}
+	if r := tn.authorize(t); r.Result == authority.OK {
+		t.Fatalf("reply %+v, want a refusal", r)
+	}
+	if err := tn.Reconcile.SyncTightenings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}, FirstSeen: 1})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := tn.api.eo.DeepCopy()
+	if err := tn.reconcileStart(context.Background(), ext); err != nil {
+		t.Fatalf("reconcileStart: %v", err)
+	}
+	g, err := tn.gen(t)
+	if want := uint64(ext.Status.Generation); err != nil || g.LocalGen < want || g.AckedGen != want {
+		t.Errorf("gens local %d acked %d, %v; want acked %d", g.LocalGen, g.AckedGen, err, want)
+	}
+	if b := tn.block(t); b.State != "Cleaning" || b.Epoch != (ids.EpochID{}) {
+		t.Errorf("block %s with epoch %v, want Cleaning with none", b.State, b.Epoch)
+	}
+}

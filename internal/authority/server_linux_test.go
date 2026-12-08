@@ -1,0 +1,309 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package authority
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/files"
+)
+
+const authorize = `{"v":1,"op":"AuthorizeStart"}` + "\n"
+
+// callerHandler is fakeHandler that passes on its callers.
+type callerHandler struct {
+	fakeHandler
+	caller chan Caller
+}
+
+func (h *callerHandler) AuthorizeStart(ctx context.Context, c Caller) Reply {
+	h.caller <- c
+	return h.fakeHandler.AuthorizeStart(ctx, c)
+}
+
+func noChown(string, int, int) error { return nil }
+
+func listen(t *testing.T, dir string, h Handler) *Server {
+	t.Helper()
+	s, err := Listen(dir, h, noChown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = s.Close()
+		s.Wait()
+	})
+	return s
+}
+
+// conn is a relay's end. It dials through a descriptor of dir, as Listen
+// binds: a test directory's path may be too long for a socket address.
+type conn struct {
+	t *testing.T
+	c net.Conn
+	r *bufio.Reader
+}
+
+func dial(t *testing.T, dir string) conn {
+	t.Helper()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	c, err := net.Dial("unix", fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), files.SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return conn{t, c, bufio.NewReader(c)}
+}
+
+// call writes s and returns the reply.
+func (c conn) call(s string) Reply {
+	c.t.Helper()
+	if _, err := io.WriteString(c.c, s); err != nil {
+		c.t.Fatal(err)
+	}
+	_ = c.c.SetReadDeadline(time.Now().Add(10 * time.Second)) // fail, not hang
+	b, err := c.r.ReadBytes('\n')
+	if err != nil {
+		c.t.Fatalf("reply to %.40q: %v", s, err)
+	}
+	rep, err := DecodeReply(b[:len(b)-1])
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return rep
+}
+
+// closed reports whether the server closes the connection within 5 s.
+func (c conn) closed() bool {
+	_ = c.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err := c.r.ReadByte()
+	return err == io.EOF
+}
+
+func lstat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
+func TestServeCallerIsPeer(t *testing.T) {
+	dir := t.TempDir()
+	h := &callerHandler{caller: make(chan Caller, 1)}
+	listen(t, dir, h)
+	c := dial(t, dir)
+	if rep := c.call(authorize); rep != (Reply{V: 1, Op: OpAuthorizeStart, Result: OK, Epoch: testEpoch}) {
+		t.Errorf("reply %+v", rep)
+	}
+	if got := <-h.caller; got.PID != os.Getpid() || got.Pidfd < 0 {
+		t.Errorf("caller %+v, want PID %d with a pidfd", got, os.Getpid())
+	}
+	// The connection stays for the next request.
+	if rep := c.call(`{"v":1,"op":"RetireEpoch","epoch":"` + testEpoch + `"}` + "\n"); rep.Op != OpRetireEpoch || rep.Result != OK {
+		t.Errorf("second reply %+v", rep)
+	}
+}
+
+func TestOversizeRequestRejected(t *testing.T) {
+	dir := t.TempDir()
+	listen(t, dir, &fakeHandler{})
+	c := dial(t, dir)
+	if rep := c.call(strings.Repeat("x", MaxMessage+1)); rep.Result != BadRequest {
+		t.Errorf("reply %+v, want BadRequest", rep)
+	}
+	if !c.closed() {
+		t.Error("connection not closed after an oversize line")
+	}
+}
+
+func TestDeadlinePerRequestNotConnection(t *testing.T) {
+	const d = 200 * time.Millisecond // RequestTimeout, shortened
+	old := requestTimeout
+	requestTimeout = d
+	t.Cleanup(func() { requestTimeout = old })
+	dir := t.TempDir()
+	listen(t, dir, &fakeHandler{})
+	c := dial(t, dir)
+	c.call(authorize)
+	time.Sleep(3 * d) // held, idle
+	if rep := c.call(authorize); rep.Result != OK {
+		t.Fatalf("held connection: %+v", rep)
+	}
+	// A request not ended by the deadline is refused and closed.
+	start := time.Now()
+	if rep := c.call(`{"v":1,`); rep.Result != BadRequest || time.Since(start) < d {
+		t.Errorf("reply %+v after %v, want BadRequest after %v", rep, time.Since(start), d)
+	}
+	if !c.closed() {
+		t.Error("connection not closed")
+	}
+}
+
+func TestRebindReplacesSocketOnly(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, files.SocketName)
+	before := lstat(t, dir)
+	s := listen(t, dir, &fakeHandler{})
+	old := lstat(t, sock)
+	// A restart: the old socket file stays behind.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listen(t, dir, &fakeHandler{})
+	if !os.SameFile(before, lstat(t, dir)) || os.SameFile(old, lstat(t, sock)) {
+		t.Error("want the same directory with a new socket file")
+	}
+	if names, _ := os.ReadDir(dir); len(names) != 1 {
+		t.Errorf("dir holds %v", names)
+	}
+	if rep := dial(t, dir).call(authorize); rep.Result != OK {
+		t.Errorf("reply %+v", rep)
+	}
+	// Anything else at the name stays.
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, files.SocketName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Listen(other, &fakeHandler{}, noChown); err == nil {
+		_ = s.Close()
+		t.Error("Listen replaced a regular file")
+	}
+}
+
+func TestSocketModeAndOwner(t *testing.T) {
+	dir := t.TempDir()
+	var name string
+	var ino uint64
+	s, err := Listen(dir, &fakeHandler{}, func(path string, uid, gid int) error {
+		name, ino = filepath.Base(path), lstat(t, path).Sys().(*syscall.Stat_t).Ino
+		if uid != RelayUID || gid != RelayUID {
+			t.Errorf("chown to %d:%d, want %d:%d", uid, gid, RelayUID, RelayUID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	// The socket got its owner before it took the name.
+	fi := lstat(t, filepath.Join(dir, files.SocketName))
+	if !strings.HasPrefix(name, files.SocketName+".") || ino != fi.Sys().(*syscall.Stat_t).Ino {
+		t.Errorf("chown on %q", name)
+	}
+	if fi.Mode() != os.ModeSocket|0o600 {
+		t.Errorf("mode %v, want socket 0600", fi.Mode())
+	}
+}
+
+// A connection accepted while Close runs is closed too, or Wait would
+// wait for its relay to hang up.
+func TestCloseWhileAccepting(t *testing.T) {
+	for i := range 50 {
+		dir := t.TempDir()
+		s, err := Listen(dir, &fakeHandler{}, noChown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), files.SocketName)
+		stop, dialed := make(chan struct{}), make(chan struct{}, 8)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				var held []net.Conn
+				defer func() {
+					for _, c := range held {
+						_ = c.Close()
+					}
+				}()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					if c, err := net.Dial("unix", addr); err == nil {
+						held = append(held, c)
+						select {
+						case dialed <- struct{}{}:
+						default:
+						}
+					}
+				}
+			})
+		}
+		<-dialed
+		done := make(chan struct{})
+		go func() {
+			_ = s.Close()
+			s.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("round %d: Wait still waiting after 5 s", i)
+		}
+		close(stop)
+		wg.Wait()
+		_ = d.Close()
+		if t.Failed() {
+			<-done
+			return
+		}
+	}
+}
+
+func TestRefusalLogged(t *testing.T) {
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	dir := t.TempDir()
+	s := listen(t, dir, &fakeHandler{})
+	c := dial(t, dir)
+	c.call(authorize)
+	c.call(`{"v":2,"op":"AuthorizeStart"}` + "\n")
+	_ = s.Close()
+	s.Wait() // its goroutines have written
+	want := fmt.Sprintf("pid=%d op=AuthorizeStart result=BadRequest", os.Getpid())
+	if got := log.String(); strings.Count(got, "refused") != 1 || !strings.Contains(got, want) {
+		t.Errorf("log %q, want one refusal with %q", got, want)
+	}
+}
