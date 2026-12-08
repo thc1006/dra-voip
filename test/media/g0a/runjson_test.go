@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -144,6 +145,35 @@ func TestRunJSONInvalid(t *testing.T) {
 	for _, name := range []string{"run.json", "run.json.tmp"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: %v, want it missing", name, err)
+		}
+	}
+}
+
+func TestRunJSONKernelDrops(t *testing.T) {
+	r, dir := smokeRunIn(t, func(dir string, _ *EvidenceInput) {
+		_, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(st.Frames, 16))
+	})
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if d := r.Captures[0].KernelDrops; d == nil || *d != 16 || len(r.NGRequests) > 0 {
+		t.Errorf("kernel drops %v, %d NG requests; want 16 and none", d, len(r.NGRequests))
+	}
+	want := runjson.SmokeCheck{OK: false, Detail: "void: the capture dropped 16 packets", Error: "not judged"}
+	for _, name := range []string{"sip no failure response", "sip no early body", "sip one invite transaction",
+		"sip no stray message", "rtp no direct path", "rtp no other relay", "ng other relays"} {
+		want.Name = name
+		i := slices.IndexFunc(r.Smoke, func(s runjson.SmokeCheck) bool { return s.Name == name })
+		if i < 0 {
+			t.Errorf("no smoke check %q", name)
+			continue
+		}
+		if r.Smoke[i] != want {
+			t.Errorf("smoke check %+v, want %+v", r.Smoke[i], want)
 		}
 	}
 }

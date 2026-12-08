@@ -862,15 +862,15 @@ func (c *checker) processes(r *Run) {
 	for i, p := range r.Relays {
 		host(join(index("relays", i), "host"), p.Host)
 	}
-	// Every G0 call goes through a relay that Kamailio drives over NG.
+	// Every G0 call goes through a relay that Kamailio drives over NG. The
+	// NG requests are taken only from a capture that lost no packet.
 	if r.g0() && r.Events.Calls > 0 && !r.failed("run") {
-		for _, f := range []struct {
-			name string
-			n    int
-		}{{"relays", len(r.Relays)}, {"ngRequests", len(r.NGRequests)}} {
-			if f.n == 0 {
-				c.add(f.name, "is required for a G0 run with calls")
-			}
+		if len(r.Relays) == 0 {
+			c.add("relays", "is required for a G0 run with calls")
+		}
+		dropped := slices.ContainsFunc(r.Captures, func(cp Capture) bool { return cp.KernelDrops != nil && *cp.KernelDrops > 0 })
+		if len(r.NGRequests) == 0 && !dropped {
+			c.add("ngRequests", "is required for a G0 run with calls")
 		}
 	}
 	relays := map[Name]bool{}
