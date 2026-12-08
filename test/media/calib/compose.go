@@ -55,8 +55,7 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 	b.HostState = in[0].HostState
 	b.DDirMs = map[string]float64{}
 	transit := map[string]float64{}
-	w0 := oracle.Interval{Lo: math.Inf(1), Hi: math.Inf(-1)}
-	length, gaps := w0, map[string]float64{}
+	w0, length, gaps := noRange(), noRange(), map[string]float64{}
 	var bracket float64
 	for _, r := range in {
 		if r.ToneAmplitude != in[0].ToneAmplitude || r.TonePhases != in[0].TonePhases {
@@ -68,8 +67,12 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 		}
 		for _, d := range r.Directions {
 			transit[d.Key] = max(transit[d.Key], d.TransitMaxMs)
-			w0 = oracle.Interval{Lo: min(w0.Lo, d.W0MinusBoundMs), Hi: max(w0.Hi, d.W0MinusBoundMs)}
-			length = oracle.Interval{Lo: min(length.Lo, d.LengthMinusDisconnectMs), Hi: max(length.Hi, d.LengthMinusDisconnectMs)}
+			if v := d.W0MinusBoundMs; v != nil {
+				grow(&w0, *v)
+			}
+			if v := d.LengthMinusDisconnectMs; v != nil {
+				grow(&length, *v)
+			}
 			bracket = max(bracket, d.BracketWidthMaxMs)
 			gaps[r.Variant] = max(gaps[r.Variant], d.AnchorGapMaxMs)
 		}
@@ -77,10 +80,11 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 	for k, v := range transit {
 		b.DDirMs[k] = Ms(UpperLimit(dur(v), captureRes))
 	}
-	stops = append(stops, beyond("w0 less the causal bound", w0, w0CausalRef)...)
-	stops = append(stops, beyond("recording length less the disconnect", length, lengthRef)...)
-	b.W0CausalMs = widen(w0, logRes)
-	b.RecordingLengthMs = widen(length, logRes)
+	var why []string
+	b.W0CausalMs, why = accepted("w0 less the causal bound", w0, w0CausalRef)
+	stops = append(stops, why...)
+	b.RecordingLengthMs, why = accepted("recording length less the disconnect", length, lengthRef)
+	stops = append(stops, why...)
 	b.BracketWidthTolMs = Ms(UpperLimit(dur(bracket), sampleRes))
 	b.AnchorGapMs = anchorGaps(in, gaps)
 	if len(clean) == 0 {
@@ -113,12 +117,17 @@ func widen(v oracle.Interval, res time.Duration) oracle.Interval {
 	return oracle.Interval{Lo: Ms(lo), Hi: Ms(hi)}
 }
 
-// beyond says if v reaches past three times an end of ref.
-func beyond(name string, v, ref oracle.Interval) []string {
-	if v.Lo < 3*ref.Lo || v.Hi > 3*ref.Hi {
-		return []string{fmt.Sprintf("%s from %g to %g ms is beyond three times the reference range %g to %g ms", name, v.Lo, v.Hi, ref.Lo, ref.Hi)}
+// accepted widens v, the extremes measured, by half its width and a log
+// time's 1 ms. It says why not when nothing was measured or v reaches past
+// three times an end of ref.
+func accepted(name string, v, ref oracle.Interval) (oracle.Interval, []string) {
+	if math.IsInf(v.Lo, 1) {
+		return oracle.Interval{}, []string{name + ": not measured in any run"}
 	}
-	return nil
+	if v.Lo < 3*ref.Lo || v.Hi > 3*ref.Hi {
+		return widen(v, logRes), []string{fmt.Sprintf("%s from %g to %g ms is beyond three times the reference range %g to %g ms", name, v.Lo, v.Hi, ref.Lo, ref.Hi)}
+	}
+	return widen(v, logRes), nil
 }
 
 // anchorGaps sets the clean threshold 5 ms over the clean runs' largest

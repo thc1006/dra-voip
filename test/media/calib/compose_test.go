@@ -35,7 +35,7 @@ func calRun(env, variant string, present, transit, gap float64) calib.Run {
 		Environment: env, Variant: variant, ToneAmplitude: 8192, TonePhases: 32, Included: true,
 		Directions: []calib.Direction{{
 			Key: ab, TransitMaxMs: transit, PeerCells: []float64{present, 1, 1, 1},
-			Cell: lv, Subwindow: lv, W0MinusBoundMs: 4, LengthMinusDisconnectMs: -1,
+			Cell: lv, Subwindow: lv, W0MinusBoundMs: new(4.0), LengthMinusDisconnectMs: new(-1.0),
 			BracketWidthMaxMs: 10, AnchorGapMaxMs: gap,
 		}},
 	}
@@ -54,7 +54,7 @@ func TestComposeUpper(t *testing.T) {
 		// Another environment's run is not this batch's.
 		calRun("g0a-docker", "clean", 1, 30, 200),
 	}
-	runs[1].Directions[0].W0MinusBoundMs, runs[1].Directions[0].LengthMinusDisconnectMs = 10, 1
+	runs[1].Directions[0].W0MinusBoundMs, runs[1].Directions[0].LengthMinusDisconnectMs = new(10.0), new(1.0)
 	excluded := calRun("g0a-podman", "clean", 1e-8, 45, 280)
 	excluded.Included, excluded.Reasons = false, []string{"precondition/host-state: differs"}
 	excluded.ToneAmplitude = 4096
@@ -120,9 +120,9 @@ func TestComposeStops(t *testing.T) {
 		want string
 	}{
 		{"another tone", func(r *calib.Run) { r.TonePhases = 8 }, "tone"},
-		{"w0 far out", func(r *calib.Run) { r.Directions[0].W0MinusBoundMs = 51.4 }, "w0"},
-		{"w0 far below", func(r *calib.Run) { r.Directions[0].W0MinusBoundMs = -4 }, "w0"},
-		{"length far out", func(r *calib.Run) { r.Directions[0].LengthMinusDisconnectMs = -9.1 }, "recording length"},
+		{"w0 far out", func(r *calib.Run) { r.Directions[0].W0MinusBoundMs = new(51.4) }, "w0"},
+		{"w0 far below", func(r *calib.Run) { r.Directions[0].W0MinusBoundMs = new(-4.0) }, "w0"},
+		{"length far out", func(r *calib.Run) { r.Directions[0].LengthMinusDisconnectMs = new(-9.1) }, "recording length"},
 		{"no clean run", func(r *calib.Run) { r.Variant = "port-block" }, "clean"},
 	} {
 		runs := []calib.Run{calRun("g0a-podman", "clean", 1, 2, 40), calRun("g0a-podman", "clean", 1, 2, 40)}
@@ -136,7 +136,7 @@ func TestComposeStops(t *testing.T) {
 	}
 	// At three times the reference range it still holds.
 	runs := []calib.Run{calRun("g0a-podman", "clean", 1, 2, 40)}
-	runs[0].Directions[0].W0MinusBoundMs, runs[0].Directions[0].LengthMinusDisconnectMs = 51.3, -9
+	runs[0].Directions[0].W0MinusBoundMs, runs[0].Directions[0].LengthMinusDisconnectMs = new(51.3), new(-9.0)
 	if _, stops := calib.Compose(podmanBatch(), runs); len(stops) > 0 {
 		t.Errorf("at three times the range: stops %v", stops)
 	}
@@ -149,4 +149,25 @@ func hasStop(stops []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// TestComposeNotMeasured leaves out w0 and the length of a direction with
+// no RTP, which has neither, and stops when no run measured them.
+func TestComposeNotMeasured(t *testing.T) {
+	runs := []calib.Run{calRun("g0a-podman", "clean", 1e-3, 2, 40), calRun("g0a-podman", "clean", 1e-3, 2, 40)}
+	runs[0].Directions[0].W0MinusBoundMs, runs[0].Directions[0].LengthMinusDisconnectMs = new(6.0), new(-2.0)
+	runs[1].Directions[0].W0MinusBoundMs, runs[1].Directions[0].LengthMinusDisconnectMs = new(10.0), new(-1.0)
+	wrongIP := calRun("g0a-podman", "wrong-advertised-ip", 1e-3, 2, 40)
+	wrongIP.Directions[0] = calib.Direction{Key: ab, SendErrorGapMaxMs: 1030}
+	b, stops := calib.Compose(podmanBatch(), append(runs, wrongIP))
+	if len(stops) > 0 || b.W0CausalMs != (oracle.Interval{Lo: 3, Hi: 13}) || b.RecordingLengthMs != (oracle.Interval{Lo: -3.5, Hi: 0.5}) {
+		t.Errorf("w0 %+v, length %+v, stops %q; want 3 to 13 and -3.5 to 0.5 ms", b.W0CausalMs, b.RecordingLengthMs, stops)
+	}
+	for i := range runs {
+		runs[i].Directions[0].W0MinusBoundMs, runs[i].Directions[0].LengthMinusDisconnectMs = nil, nil
+	}
+	_, stops = calib.Compose(podmanBatch(), runs)
+	if !hasStop(stops, "w0 less the causal bound: not measured") || !hasStop(stops, "recording length less the disconnect: not measured") {
+		t.Errorf("nothing measured: stops %q, want both not measured", stops)
+	}
 }

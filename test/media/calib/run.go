@@ -58,14 +58,16 @@ type Direction struct {
 	TransitMaxMs float64 `json:"transitMaxMs"`
 	// PeerCells is the peer's level in each participating cell of the
 	// PASS window, NegativeCells in those of the negative window.
-	PeerCells               []float64      `json:"peerCells"`
-	Cell                    Levels         `json:"cell"`
-	Subwindow               Levels         `json:"subwindow"`
-	NegativeCells           []NegativeCell `json:"negativeCells"`
-	W0MinusBoundMs          float64        `json:"w0MinusBoundMs"`
-	LengthMinusDisconnectMs float64        `json:"lengthMinusDisconnectMs"`
-	BracketWidthMaxMs       float64        `json:"bracketWidthMaxMs"`
-	AnchorGapMaxMs          float64        `json:"anchorGapMaxMs"`
+	PeerCells     []float64      `json:"peerCells"`
+	Cell          Levels         `json:"cell"`
+	Subwindow     Levels         `json:"subwindow"`
+	NegativeCells []NegativeCell `json:"negativeCells"`
+	// W0MinusBoundMs and LengthMinusDisconnectMs are null when not
+	// measured, as in a direction with no RTP.
+	W0MinusBoundMs          *float64 `json:"w0MinusBoundMs"`
+	LengthMinusDisconnectMs *float64 `json:"lengthMinusDisconnectMs"`
+	BracketWidthMaxMs       float64  `json:"bracketWidthMaxMs"`
+	AnchorGapMaxMs          float64  `json:"anchorGapMaxMs"`
 	// DelayLeastMaxMs is the largest least jitter buffer delay.
 	DelayLeastMaxMs float64 `json:"delayLeastMaxMs"`
 	// SendErrorGapMaxMs is, with no RTP, the longest time between two of
