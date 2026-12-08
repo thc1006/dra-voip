@@ -220,7 +220,7 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 	if err != nil {
 		return err
 	}
-	return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
 }
 
 // scan is what the socket scan finds on the ports of blocks.

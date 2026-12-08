@@ -267,7 +267,9 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	if err != nil {
 		return err
 	}
-	return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+	// The CAS took effect: a SIGTERM now still commits it (decision 8,
+	// T_post).
+	return n.commitBlockState(context.WithoutCancel(ctx), b.Name, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
 		err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
 			r.Epoch, r.CoolingBase = ids.EpochID{}, 0
 			return nil

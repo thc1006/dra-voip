@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -489,6 +490,82 @@ func TestRunInitializesAfterFailedInit(t *testing.T) {
 	}
 	tn.api.statusErrs = 0
 	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	if gen := tn.api.eo.Status.Generation; gen != 1 {
+		t.Errorf("external generation %d, want 1", gen)
+	}
+}
+
+// A SIGTERM while a cooled block's relaxation is at its CAS still commits
+// it, so that the next start does not find a relaxation that took effect
+// and was never committed.
+func TestRunStopDuringCoolingRelax(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	var boottime atomic.Int64
+	tn.Boottime = boottime.Load
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.StateBootID, b.StateBoottime = "Cooling", tn.BootID, 0
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	tn.api.mu.Lock()
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		go func() { stopped <- r.stop() }()
+		select {
+		case err := <-stopped:
+			stopped <- err
+		case <-time.After(time.Second): // within the CAS's TAPI
+		}
+	}
+	tn.api.mu.Unlock()
+	boottime.Store(int64(CoolingTime))
+	if err := <-stopped; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if got := r.waitTaint(t, "Available"); got != "Available" {
+		t.Errorf("block shows %s after the restart, want Available", got)
+	}
+}
+
+// A SIGTERM while the first initialization is at its CAS still commits
+// it, so that the next start finds the record initialized.
+func TestRunStopDuringInit(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	stops := make(chan func() error, 1)
+	stopped := make(chan error, 1)
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		stop := <-stops
+		go func() { stopped <- stop() }()
+		select {
+		case err := <-stopped:
+			stopped <- err
+		case <-time.After(time.Second): // within the CAS's TAPI
+		}
+	}
+	stops <- startRunIn(t, tn, dir).stop
+	if err := <-stopped; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run: %v", err)
+	}
+	r := startRunIn(t, tn, dir)
 	r.devices(t, 1)
 	tn.api.mu.Lock()
 	defer tn.api.mu.Unlock()
