@@ -18,26 +18,58 @@ package state
 
 import (
 	"bytes"
-	"encoding/json"
-	"io"
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
 
-// command runs `state verify path` in this process and returns its
-// report, which must match its exit status.
-func command(t *testing.T, path string) Report {
-	t.Helper()
-	var out bytes.Buffer
-	code := Command([]string{"verify", path}, &out, io.Discard)
-	var r Report
-	if err := json.Unmarshal(out.Bytes(), &r); err != nil || code != r.Verdict.ExitCode() {
-		t.Errorf("%q, exit status %d: %v", out.Bytes(), code, err)
+// childEnv makes the test binary, run as `state verify`, end the way it
+// names before or instead of verifying.
+const childEnv = "STATE_TEST_CHILD"
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "state" {
+		os.Exit(testChild(os.Args[2:]))
 	}
-	return r
+	os.Exit(m.Run())
+}
+
+func testChild(args []string) int {
+	switch os.Getenv(childEnv) {
+	case "kill":
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	case "hang":
+		select {}
+	case "oom":
+		// A little more address space than the runtime holds now.
+		_ = syscall.Setrlimit(syscall.RLIMIT_AS, &syscall.Rlimit{Cur: vmSize() + 64<<20, Max: vmSize() + 64<<20})
+		b := make([]byte, 1<<30)
+		return int(b[len(b)-1])
+	case "two lines":
+		fmt.Println(`{"verdict":0}`)
+		fmt.Println(`{"verdict":0}`)
+		return Verdict(0).ExitCode()
+	case "wrong status":
+		fmt.Println(`{"verdict":0}`)
+		return 0
+	}
+	return Command(args, os.Stdout, os.Stderr)
+}
+
+func vmSize() uint64 {
+	b, _ := os.ReadFile("/proc/self/status")
+	_, after, _ := bytes.Cut(b, []byte("VmSize:"))
+	var kb uint64
+	_, _ = fmt.Sscan(string(after), &kb)
+	return kb << 10
 }
 
 // created makes a first database in a new directory and returns its path
@@ -70,7 +102,7 @@ func unchanged(t *testing.T, path string, want []byte) {
 
 func TestVerify(t *testing.T) {
 	path, b := created(t)
-	if r := command(t, path); r.Verdict != 0 {
+	if r := Verify(context.Background(), path); r.Verdict != 0 {
 		t.Errorf("new database: %+v, want usable", r)
 	}
 	unchanged(t, path, b)
@@ -84,7 +116,7 @@ func TestVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(path)
-	r := command(t, path)
+	r := Verify(context.Background(), path)
 	if r.Verdict != Corrupt || string(bytes.Join(r.Path, []byte("/"))) != "meta/counts" {
 		t.Errorf("a key meta/counts leaves out: %+v, want corrupt at meta/counts", r)
 	}
@@ -108,8 +140,35 @@ func TestVerifyRecordPath(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r := command(t, path)
+	r := Verify(context.Background(), path)
 	if r.Verdict != Corrupt || len(r.Path) < 2 || string(r.Path[1]) != testRecord {
 		t.Errorf("a record without its gen: %+v, want corrupt at %s", r, testRecord)
+	}
+}
+
+// A child that gives no verdict leaves the database as it was:
+// Incomplete is never evidence against the bytes.
+func TestVerifyIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		child, why string
+		timeout    time.Duration
+	}{
+		{"kill", "signal: killed", time.Minute},
+		// The race detector needs more address space than the runtime alone.
+		{"oom", "out of memory|address space", time.Minute},
+		{"hang", "deadline exceeded", 200 * time.Millisecond},
+		{"two lines", "more than one line", time.Minute},
+		{"wrong status", "exit status 0", time.Minute},
+	} {
+		t.Run(tc.child, func(t *testing.T) {
+			path, b := created(t)
+			t.Setenv(childEnv, tc.child)
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			if r := Verify(ctx, path); r.Verdict != Incomplete || !slices.ContainsFunc(strings.Split(tc.why, "|"), func(w string) bool { return strings.Contains(r.Evidence, w) }) {
+				t.Errorf("%+v, want incomplete for %q", r, tc.why)
+			}
+			unchanged(t, path, b)
+		})
 	}
 }

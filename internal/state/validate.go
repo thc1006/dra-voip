@@ -18,10 +18,12 @@ package state
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"runtime/debug"
 
 	bolt "go.etcd.io/bbolt"
@@ -46,6 +48,49 @@ type Report struct {
 	Verdict  Verdict  `json:"verdict"`
 	Evidence string   `json:"evidence,omitempty"`
 	Path     [][]byte `json:"path,omitempty"` // bucket names from the root, then the key
+}
+
+// selfExe is this binary, which runs the verification.
+var selfExe = "/proc/self/exe"
+
+// Verify checks the state database at path in a child process of this
+// binary, `state verify`, and returns the verdict it reports. A child
+// that ends any other way, or when ctx does, gave no verdict: Incomplete.
+func Verify(ctx context.Context, path string) Report {
+	var out, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, selfExe, "state", "verify", path)
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	err := cmd.Run()
+	r := Report{Verdict: Incomplete, Evidence: fmt.Sprint(err)}
+	if ps := cmd.ProcessState; ps != nil && ps.Exited() {
+		r = reported(out.Bytes(), ps.ExitCode())
+	}
+	if r.Verdict == Incomplete {
+		first, _, _ := bytes.Cut(stderr.Bytes(), []byte("\n"))
+		r.Evidence = fmt.Sprintf("%s; stderr %q", r.Evidence, first)
+		if ctx.Err() != nil {
+			r.Evidence += "; " + context.Cause(ctx).Error()
+		}
+	}
+	return r
+}
+
+// reported is the verdict of a child that wrote out and exited with code:
+// one line whose verdict has that exit code.
+func reported(out []byte, code int) Report {
+	var r Report
+	line, rest, _ := bytes.Cut(out, []byte("\n"))
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.DisallowUnknownFields()
+	switch err := d.Decode(&r); {
+	case len(rest) > 0:
+		return Report{Verdict: Incomplete, Evidence: fmt.Sprintf("more than one line: %q", out)}
+	case err != nil || r.Verdict > Foreign:
+		return Report{Verdict: Incomplete, Evidence: fmt.Sprintf("no verdict in %q: %v", out, err)}
+	case code != r.Verdict.ExitCode():
+		return Report{Verdict: Incomplete, Evidence: fmt.Sprintf("%v reported with exit status %d", r.Verdict, code)}
+	}
+	return r
 }
 
 // Command is `dra-voip-node state ARGS`, which ARGS selects:
