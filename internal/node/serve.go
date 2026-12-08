@@ -45,13 +45,17 @@ func (n *Node) serve(uid string) error {
 	return nil
 }
 
-// stopServing closes uid's socket before its config directory goes.
-func (n *Node) stopServing(uid string) {
+// stopServing closes uid's socket before its config directory goes, and
+// returns a wait for its requests in flight, which may wait on the API:
+// a holder of the per-UID lock waits after it lets go (decision 21).
+func (n *Node) stopServing(uid string) (wait func()) {
 	n.mu.Lock()
 	s := n.servers[uid]
 	delete(n.servers, uid)
 	n.mu.Unlock()
-	if s != nil {
-		_ = s.Close()
+	if s == nil {
+		return func() {}
 	}
+	_ = s.Close()
+	return s.Wait
 }

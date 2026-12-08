@@ -64,6 +64,8 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 		// Never granted, so no files; no path is made from it.
 		return n.revoke(ctx, uid)
 	}
+	wait := func() {}
+	defer func() { wait() }() // after release
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(uid), locks.PerUIDWait)
 	if err != nil {
 		return fmt.Errorf("%w: per-UID lock of %s: %w", reconcile.ErrRetry, uid, err)
@@ -88,7 +90,7 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	// A relay that was authorized and has not ended keeps its socket and
 	// may still report; its config directory goes once it ends.
 	if !relay {
-		n.stopServing(uid)
+		wait = n.stopServing(uid)
 		if err := files.RemoveConfigDir(n.Claims, uid); err != nil {
 			return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 		}

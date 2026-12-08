@@ -39,6 +39,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -58,7 +59,8 @@ type fakeAPI struct {
 	onCAS func()
 }
 
-func (a *fakeAPI) Get(context.Context, string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+	locks.NoAPI(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.requests++
@@ -66,6 +68,7 @@ func (a *fakeAPI) Get(context.Context, string) (*v1alpha1.EndpointOwnership, tim
 }
 
 func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership, rv string) (*v1alpha1.EndpointOwnership, error) {
+	locks.NoAPI(ctx)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.requests++
@@ -164,7 +167,7 @@ func newTestNode(t *testing.T) *testNode {
 	tn.Node = n
 	t.Cleanup(func() {
 		for _, uid := range slices.Collect(maps.Keys(n.servers)) {
-			n.stopServing(uid)
+			n.stopServing(uid)()
 		}
 	})
 	return tn

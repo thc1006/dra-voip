@@ -56,7 +56,10 @@ func listen(t *testing.T, dir string, h Handler) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Close() })
+	t.Cleanup(func() {
+		_ = s.Close()
+		s.Wait()
+	})
 	return s
 }
 
@@ -225,7 +228,7 @@ func TestSocketModeAndOwner(t *testing.T) {
 	}
 }
 
-// A connection accepted while Close runs is closed too, or Close would
+// A connection accepted while Close runs is closed too, or Wait would
 // wait for its relay to hang up.
 func TestCloseWhileAccepting(t *testing.T) {
 	for i := range 50 {
@@ -269,12 +272,13 @@ func TestCloseWhileAccepting(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			_ = s.Close()
+			s.Wait()
 			close(done)
 		}()
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Errorf("round %d: Close still waiting after 5 s", i)
+			t.Errorf("round %d: Wait still waiting after 5 s", i)
 		}
 		close(stop)
 		wg.Wait()
@@ -296,7 +300,8 @@ func TestRefusalLogged(t *testing.T) {
 	c := dial(t, dir)
 	c.call(authorize)
 	c.call(`{"v":2,"op":"AuthorizeStart"}` + "\n")
-	_ = s.Close() // its goroutines have written
+	_ = s.Close()
+	s.Wait() // its goroutines have written
 	want := fmt.Sprintf("pid=%d op=AuthorizeStart result=BadRequest", os.Getpid())
 	if got := log.String(); strings.Count(got, "refused") != 1 || !strings.Contains(got, want) {
 		t.Errorf("log %q, want one refusal with %q", got, want)

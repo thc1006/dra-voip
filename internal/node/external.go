@@ -29,6 +29,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/thc1006/dra-voip/internal/kube"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -59,6 +60,7 @@ func (d dated) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // Get reads the record name and the Date of the API server's answer.
 func (x *External) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwnership, time.Time, error) {
+	locks.NoAPI(ctx)
 	var date time.Time
 	eo, err := x.eo.Get(context.WithValue(ctx, dateKey{}, &date), name)
 	if err == nil && date.IsZero() {
@@ -69,6 +71,7 @@ func (x *External) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwne
 
 // UpdateStatus writes eo's status if the record is still at rv.
 func (x *External) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnership, rv string) (*v1alpha1.EndpointOwnership, error) {
+	locks.NoAPI(ctx)
 	eo = eo.DeepCopy()
 	eo.ResourceVersion = rv
 	return x.eo.UpdateStatus(ctx, eo)
@@ -77,6 +80,7 @@ func (x *External) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwners
 // Watch sends the record name each time it changes after rv, until ctx
 // ends or the API server ends the watch.
 func (x *External) Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1.EndpointOwnership, error) {
+	locks.NoAPI(ctx)
 	w, err := x.eo.Watch(ctx, metav1.ListOptions{
 		FieldSelector: fields.OneTermEqualSelector("metadata.name", name).String(), ResourceVersion: rv})
 	if err != nil {
@@ -103,6 +107,7 @@ func (x *External) Watch(ctx context.Context, name, rv string) (<-chan *v1alpha1
 
 // List reads every record.
 func (x *External) List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error) {
+	locks.NoAPI(ctx)
 	l, err := x.eo.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err

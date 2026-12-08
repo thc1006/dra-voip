@@ -20,14 +20,20 @@ package node
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 // The socket goes to the relay UID only on a real node.
@@ -76,5 +82,43 @@ func TestPrepareServesSocket(t *testing.T) {
 	}
 	if len(tn.servers) != 0 {
 		t.Errorf("servers %v after Unprepare", tn.servers)
+	}
+}
+
+// Unprepare closes the socket of a request in flight, which may wait on
+// the API, and lets go of the per-UID lock without waiting for it
+// (decision 21).
+func TestUnprepareDuringAuthorize(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	unprepared := make(chan error, 1)
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		go func() { unprepared <- tn.unprepare(t, testUID) }()
+		for start := time.Now(); ; time.Sleep(time.Millisecond) {
+			if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if time.Since(start) > 5*time.Second {
+				t.Error("config directory still there 5 s into the CAS")
+				return
+			}
+		}
+		_, release, err := locks.Acquire(context.Background(), locks.PerUID, tn.uidLock(testUID), 100*time.Millisecond)
+		if err != nil {
+			t.Errorf("per-UID lock during the CAS: %v", err)
+			return
+		}
+		release()
+	}
+	if r, err := tn.ask(testUID); err == nil {
+		t.Errorf("reply %+v, want the connection closed", r)
+	}
+	if err := <-unprepared; err != nil {
+		t.Errorf("Unprepare: %v", err)
+	}
+	if b := tn.block(t); b.State == "Starting" {
+		t.Errorf("block %s held by %q", b.State, b.ClaimUID)
 	}
 }

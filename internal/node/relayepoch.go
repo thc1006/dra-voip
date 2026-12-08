@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -65,6 +66,7 @@ func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
 	if err != nil || created {
 		return err
 	}
+	locks.NoAPI(ctx)
 	for _, long := range []bool{false, true} {
 		name := v1alpha1.RelayEpochName(spec.Node, spec.Block, spec.Epoch, long)
 		_, err := n.RelayEpochs.Create(ctx, &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})

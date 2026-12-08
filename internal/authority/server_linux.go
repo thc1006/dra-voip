@@ -85,7 +85,8 @@ func Listen(dir string, h Handler, chown func(path string, uid, gid int) error) 
 	return s, nil
 }
 
-// Close stops serving and closes the connections. The socket file stays.
+// Close stops serving and closes the connections; the ctx of a request
+// in flight ends. The socket file stays.
 func (s *Server) Close() error {
 	s.cancel()
 	err := s.l.Close()
@@ -94,9 +95,11 @@ func (s *Server) Close() error {
 		_ = c.Close()
 	}
 	s.mu.Unlock()
-	s.wg.Wait()
 	return err
 }
+
+// Wait waits after Close for the requests in flight to end.
+func (s *Server) Wait() { s.wg.Wait() }
 
 func (s *Server) accept() {
 	for {

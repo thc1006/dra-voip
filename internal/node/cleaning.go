@@ -76,6 +76,8 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	if err != nil {
 		return err
 	}
+	wait := func() {}
+	defer func() { wait() }() // after release
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
 	if err != nil {
 		return err
@@ -97,7 +99,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		return err
 	}
 	if !held {
-		n.stopServing(e.ClaimUID)
+		wait = n.stopServing(e.ClaimUID)
 		if err := files.RemoveConfigDir(n.Claims, e.ClaimUID); err != nil {
 			return err
 		}
