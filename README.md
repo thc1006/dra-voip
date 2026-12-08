@@ -1,16 +1,14 @@
 # DRA VoIP
 
-Kubernetes Dynamic Resource Allocation for VoIP RTP endpoints.
-
 [繁體中文](README.zh-TW.md)
 
-In DRA VoIP, each RTP relay in a Kubernetes cluster gets a fixed IP address
-and UDP port block from
+DRA VoIP is a Kubernetes
 [Dynamic Resource Allocation](https://kubernetes.io/docs/concepts/resource-management/dynamic-resource-allocation/)
-(DRA). The relays are [RTPengine](https://github.com/sipwise/rtpengine)
-instances, and the SIP proxy [Kamailio](https://github.com/kamailio/kamailio)
-controls them. In telecom, DRA often means the Diameter Routing Agent. Here it
-means the Kubernetes feature.
+(DRA) driver for VoIP. Each [RTPengine](https://github.com/sipwise/rtpengine)
+relay Pod claims a fixed IP address and UDP port block, and the SIP proxy
+[Kamailio](https://github.com/kamailio/kamailio) keeps each call on its relay.
+In telecom, DRA often means the Diameter Routing Agent. Here it means the
+Kubernetes feature.
 
 The DRA driver is [dra-voip-node](cmd/dra-voip-node). It publishes the blocks
 of a node and prepares them for relay Pods.
@@ -23,9 +21,8 @@ through a relay that got its block from DRA.
 
 The repository also holds a [media test](test/media) without DRA: a call
 between two SIP user agents (pjsua) through Kamailio and RTPengine, in
-rootless podman containers. Every case in the
-[acceptance table](docs/acceptance.md) is still pending, and
-[#36](https://github.com/thc1006/dra-voip/issues/36) tracks the media baseline.
+rootless podman containers. The [acceptance table](docs/acceptance.md) holds
+the verdict of every acceptance case.
 
 ## Design
 

@@ -1,14 +1,12 @@
 # DRA VoIP
 
-以 Kubernetes Dynamic Resource Allocation 分配 VoIP RTP 端點。
-
 [English](README.md)
 
-在 DRA VoIP 裡，Kubernetes 叢集的每個 RTP relay 都透過 [Dynamic Resource Allocation](https://kubernetes.io/docs/concepts/resource-management/dynamic-resource-allocation/)（DRA）取得一組固定的 IP 位址與 UDP 埠區塊。Relay 使用 [RTPengine](https://github.com/sipwise/rtpengine)，由 SIP proxy [Kamailio](https://github.com/kamailio/kamailio) 控制。電信領域常用 DRA 指 Diameter Routing Agent，這裡指的是 Kubernetes 的功能。
+DRA VoIP 是給 VoIP 用的 Kubernetes [Dynamic Resource Allocation](https://kubernetes.io/docs/concepts/resource-management/dynamic-resource-allocation/)（DRA）driver。每個 [RTPengine](https://github.com/sipwise/rtpengine) relay Pod 各申請一組固定的 IP 位址與 UDP 埠區塊，SIP proxy [Kamailio](https://github.com/kamailio/kamailio) 讓每通電話留在它的 relay 上。電信領域常用 DRA 指 Diameter Routing Agent，這裡指的是 Kubernetes 的功能。
 
 DRA driver 是 [dra-voip-node](cmd/dra-voip-node)，它發布節點上的區塊，並替 relay Pod 準備好區塊。[voip-controller](cmd/voip-controller) 回應各節點的 witness 請求。[voip-relay](cmd/voip-relay) 在每個 relay Pod 裡執行，向 dra-voip-node 申請啟動 relay 的授權。[Helm chart](deployments/helm/dra-voip) 會安裝 dra-voip-node 和 voip-controller。`make demo` 會在 kind 叢集上跑起這些元件，並讓一通電話經過一個由 DRA 分配區塊的 relay。
 
-這個 repo 另外有一個不經過 DRA 的[媒體測試](test/media)：在 rootless podman 容器裡，讓兩個 SIP user agent（pjsua）透過 Kamailio 和 RTPengine 打一通電話。[驗收表](docs/acceptance.md)裡的案例目前都是 PENDING，媒體基線的進度記在 [#36](https://github.com/thc1006/dra-voip/issues/36)。
+這個 repo 另外有一個不經過 DRA 的[媒體測試](test/media)：在 rootless podman 容器裡，讓兩個 SIP user agent（pjsua）透過 Kamailio 和 RTPengine 打一通電話。[驗收表](docs/acceptance.md)記錄每個驗收案例的判定結果。
 
 ## 設計
 
