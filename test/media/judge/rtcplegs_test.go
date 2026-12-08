@@ -101,3 +101,19 @@ func TestRTCPRecord(t *testing.T) {
 		t.Errorf("no CNAME, 8 s apart: %s %q, want holds", j.Result, j.Reasons)
 	}
 }
+
+// TestRTCPFailNextToVoid keeps a missing leg's fail at a whole point
+// when another point is not whole.
+func TestRTCPFailNextToVoid(t *testing.T) {
+	drop := facts(true)
+	one := 1
+	drop.KernelDrops = &one
+	tap := rtcpPoint(drop, fourLegs())
+	tap.Point.ID = "tap-ua-b"
+	js := judge.RTCPLegs(dir, callLegs, []judge.RTCPPoint{rtcpPoint(facts(true), slices.Delete(fourLegs(), 1, 2)), tap})
+	got := audioSummary(js)
+	want := []string{"rtcp fail content/rtcp-missing", "capture-completeness void observation-requirement/capture-drops"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
