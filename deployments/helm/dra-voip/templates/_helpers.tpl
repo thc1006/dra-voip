@@ -51,3 +51,13 @@
 {{- end -}}
 '{{ $g }}' in request.userInfo.groups
 {{- end -}}
+
+{{/* CEL: the request comes from dra-voip-node's ServiceAccount. */}}
+{{- define "dra-voip.isNode" -}}
+request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:dra-voip-node'
+{{- end -}}
+
+{{/* CEL: the request comes from voip-controller's ServiceAccount. */}}
+{{- define "dra-voip.isCtl" -}}
+request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:voip-controller'
+{{- end -}}

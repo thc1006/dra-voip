@@ -1,0 +1,83 @@
+# The status of an EndpointOwnership has one writer per part (design 7.2):
+# voip-controller the witness, the current owner's dra-voip-node the rest,
+# and any dra-voip-node may append a conflict it saw. A transfer changes
+# the writer, and only a write at the new incarnation lowers generation.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: endpointownership-status.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [endpointownerships/status]
+  variables:
+    - name: isNode
+      expression: >-
+        {{ include "dra-voip.isNode" . }}
+    - name: isCtl
+      expression: >-
+        {{ include "dra-voip.isCtl" . }}
+    - name: nodeName
+      expression: request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([])
+    - name: owner
+      expression: object.spec.owners[size(object.spec.owners) - 1]
+    - name: isOwner
+      expression: variables.isNode && variables.nodeName == [variables.owner.nodeName]
+    - name: atIncarnation
+      expression: object.?status.?writerIncarnation.orValue(0) == variables.owner.incarnation
+    - name: writeChanged
+      expression: >-
+        object.?status.?generation != oldObject.?status.?generation ||
+        object.?status.?txnID != oldObject.?status.?txnID ||
+        object.?status.?writerIncarnation != oldObject.?status.?writerIncarnation ||
+        object.?status.?bootNonce != oldObject.?status.?bootNonce ||
+        object.?status.?writeID != oldObject.?status.?writeID
+    - name: requestChanged
+      expression: object.?status.?witnessRequest != oldObject.?status.?witnessRequest
+    - name: retiredChanged
+      expression: object.?status.?retiredBlocks != oldObject.?status.?retiredBlocks
+    - name: conflicts
+      expression: object.?status.?conflicts.orValue([])
+    - name: oldConflicts
+      expression: oldObject.?status.?conflicts.orValue([])
+  validations:
+    - expression: object.?status.?witness == oldObject.?status.?witness || variables.isCtl
+      message: only voip-controller writes status.witness
+    - expression: >-
+        !variables.isCtl || !(variables.writeChanged || variables.requestChanged || variables.retiredChanged ||
+        variables.conflicts != variables.oldConflicts)
+      message: voip-controller writes only status.witness
+    - expression: >-
+        !variables.writeChanged || (variables.isOwner && variables.atIncarnation)
+      message: >-
+        only the current owner's dra-voip-node writes generation, txnID, writerIncarnation, bootNonce and
+        writeID, with writerIncarnation at the owner's incarnation
+    - expression: >-
+        !variables.requestChanged || variables.isOwner
+      message: only the current owner's dra-voip-node writes status.witnessRequest
+    - expression: >-
+        !variables.retiredChanged || (variables.isOwner && variables.atIncarnation)
+      message: only the current owner's dra-voip-node writes status.retiredBlocks, at the owner's incarnation
+    - expression: >-
+        variables.conflicts == variables.oldConflicts ||
+        (variables.isNode && size(variables.conflicts) == size(variables.oldConflicts) + 1 &&
+        variables.oldConflicts.all(i, c, variables.conflicts[i] == c) &&
+        variables.nodeName == [variables.conflicts[size(variables.oldConflicts)].nodeName])
+      message: a dra-voip-node appends to status.conflicts one conflict that names its own node
+    - expression: >-
+        !has(oldObject.status) || !has(oldObject.status.generation) ||
+        object.?status.?generation.orValue(0) >= oldObject.status.generation ||
+        object.?status.?writerIncarnation.orValue(0) > oldObject.?status.?writerIncarnation.orValue(0)
+      message: status.generation cannot go down unless writerIncarnation goes up
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: endpointownership-status.dra.voip
+spec:
+  policyName: endpointownership-status.dra.voip
+  validationActions: [Deny]

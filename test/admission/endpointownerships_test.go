@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -120,4 +121,96 @@ func TestEOWriters(t *testing.T) {
 	for _, c := range []*client{admin, masters} {
 		denied(t, c, http.MethodDelete, path, nil, "no one deletes an EndpointOwnership")
 	}
+}
+
+func TestEOStatusWriters(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	node := func(name string) *client {
+		return e.As(nodeUser, []string{"system:serviceaccounts"}, map[string][]string{"authentication.kubernetes.io/node-name": {name}})
+	}
+	nodeA, nodeB, ctl := node("worker-a"), node("worker-b"), e.As(ctlUser, []string{"system:serviceaccounts"}, nil)
+	eo := endpointOwnership("worker-a")
+	block := map[string]any{"name": "ep-" + strings.Repeat("0", 24), "advertisedIP": "192.0.2.10", "mediaFirst": 20000,
+		"mediaLast": 20255, "gateIngress": map[string]any{"transport": "UDP", "bindIP": "192.0.2.10", "port": 25001},
+		"relayBackend":  map[string]any{"transport": "TCP", "bindIP": "127.0.0.1", "port": 26001},
+		"kamailioSetID": 1, "authority": "dra", "retired": true}
+	eo["spec"].(map[string]any)["blocks"] = []any{block}
+	mustCreate(t, admin, eo)
+	path := objectPath(eo)
+	hex := func(c string) string { return strings.Repeat(c, 32) }
+	// status returns the record's status, changed by the pairs of key and
+	// value, a nil value removing the key.
+	status := func(kv ...any) map[string]any {
+		obj := getObject(t, admin, path)
+		st, _ := obj["status"].(map[string]any)
+		if st == nil {
+			st = map[string]any{}
+		}
+		for i := 0; i < len(kv); i += 2 {
+			if kv[i+1] == nil {
+				delete(st, kv[i].(string))
+			} else {
+				st[kv[i].(string)] = kv[i+1]
+			}
+		}
+		obj["status"] = st
+		return obj
+	}
+	put := path + "/status"
+	request := map[string]any{"nonce": hex("1"), "setIDs": []any{1}}
+	witness := map[string]any{"nonce": hex("1"), "source": "none", "readTime": "2026-12-09T00:00:01Z", "unattributed": 0}
+	conflict := func(node string) map[string]any {
+		return map[string]any{"nodeName": node, "machineUUID": "m", "bootNonce": hex("c"), "reason": "ForeignMachine", "at": "2026-12-09T00:00:02Z"}
+	}
+	const (
+		ownerWrites = "only the current owner's dra-voip-node writes generation"
+		onlyCtl     = "only voip-controller writes status.witness"
+		ctlWrites   = "voip-controller writes only status.witness"
+		conflicts   = "a dra-voip-node appends to status.conflicts one conflict that names its own node"
+	)
+
+	// The first witness request, before generation and writerIncarnation.
+	untilDenied(t, ctl, http.MethodPut, put, status("witnessRequest", request), ctlWrites)
+	denied(t, nodeB, http.MethodPut, put, status("witnessRequest", request), "only the current owner's dra-voip-node writes status.witnessRequest")
+	allowed(t, nodeA, http.MethodPut, put, status("witnessRequest", request))
+	for _, c := range []*client{nodeA, admin} {
+		denied(t, c, http.MethodPut, put, status("witness", witness), onlyCtl)
+	}
+	allowed(t, ctl, http.MethodPut, put, status("witness", witness))
+
+	// Generation and the fields written with it.
+	write := []any{"generation", 1, "writerIncarnation", 1, "txnID", hex("2"), "bootNonce", hex("3"), "writeID", hex("4")}
+	denied(t, nodeA, http.MethodPut, put, status("bootNonce", hex("3")), ownerWrites)
+	for _, c := range []*client{nodeB, admin} {
+		denied(t, c, http.MethodPut, put, status(write...), ownerWrites)
+	}
+	denied(t, ctl, http.MethodPut, put, status(write...), ctlWrites)
+	allowed(t, nodeA, http.MethodPut, put, status(write...))
+
+	// Another node may append a conflict that it saw.
+	allowed(t, nodeB, http.MethodPut, put, status("conflicts", []any{conflict("worker-b")}))
+	denied(t, nodeB, http.MethodPut, put, status("conflicts", []any{conflict("worker-b"), conflict("worker-a")}), conflicts)
+	denied(t, nodeA, http.MethodPut, put, status("conflicts", []any{conflict("worker-b"), conflict("worker-a"), conflict("worker-a")}), conflicts)
+	denied(t, ctl, http.MethodPut, put, status("conflicts", []any{conflict("worker-b"), conflict("worker-a")}), ctlWrites)
+
+	retired := func(clean bool) []any { return []any{map[string]any{"name": block["name"], "clean": clean}} }
+	const retiredWrites = "only the current owner's dra-voip-node writes status.retiredBlocks"
+	denied(t, nodeB, http.MethodPut, put, status("retiredBlocks", retired(true)), retiredWrites)
+	allowed(t, nodeA, http.MethodPut, put, status("retiredBlocks", retired(true)))
+
+	// The CRD keeps generation from going down too; without its rule, the
+	// policy still does.
+	dropCRDRule(t, e, "endpointownerships.dra.voip", "generation cannot go down unless writerIncarnation goes up")
+	untilDenied(t, nodeA, http.MethodPut, put, status("generation", 0), "status.generation cannot go down")
+
+	// A transfer to worker-b makes it the writer, at incarnation 2.
+	obj := getObject(t, admin, path)
+	spec := obj["spec"].(map[string]any)
+	spec["owners"] = append(spec["owners"].([]any), owner("worker-b", 2, "transfer"))
+	allowed(t, admin, http.MethodPut, path, obj)
+	denied(t, nodeA, http.MethodPut, put, status("generation", 2), ownerWrites)
+	denied(t, nodeB, http.MethodPut, put, status("retiredBlocks", retired(false)), retiredWrites)
+	allowed(t, nodeB, http.MethodPut, put, status("generation", 0, "writerIncarnation", 2, "retiredBlocks", retired(false)))
 }

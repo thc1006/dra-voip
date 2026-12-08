@@ -29,8 +29,9 @@ import (
 // the managed namespaces where the policy covers only them.
 func TestPoliciesBound(t *testing.T) {
 	inManaged := map[string]bool{
-		"relay-ledger.dra.voip":       true,
-		"endpointownerships.dra.voip": false,
+		"relay-ledger.dra.voip":             true,
+		"endpointownerships.dra.voip":       false,
+		"endpointownership-status.dra.voip": false,
 	}
 	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}")
 	managed := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{

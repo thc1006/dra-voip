@@ -1,6 +1,6 @@
 # Only an administrator creates and updates an EndpointOwnership, with its
-# finalizer kept and owners only appended; no one deletes one. Writes to
-# its status are not covered.
+# finalizer kept and owners only appended; no one deletes one. Its status
+# has the policy endpointownership-status.dra.voip.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
