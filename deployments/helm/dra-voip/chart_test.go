@@ -19,7 +19,6 @@ package chart
 
 import (
 	"bytes"
-	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -27,11 +26,12 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
 )
 
 const (
@@ -49,43 +49,10 @@ type object struct {
 
 var docSep = regexp.MustCompile(`(?m)^---\s*$`)
 
-// The Helm releases of hack/fetch-helm.sh. Every test renders with
-// helmVersion; TestHelm3RendersTheSame compares it with helm3Version.
-const (
-	helmVersion  = "v4.3.3"
-	helm3Version = "v3.22.2"
-)
-
-var helmChecked sync.Map // binaries whose version helmBin has checked
-
-// helmBin returns the pinned helm of version from DRAVOIP_HELM or
-// _output/helm, never the one on PATH, and fails if it reports another
-// version. Without it the test skips, or fails when CI is true.
-func helmBin(t *testing.T, version string) string {
-	t.Helper()
-	dir := cmp.Or(os.Getenv("DRAVOIP_HELM"), filepath.Join("..", "..", "..", "_output", "helm"))
-	bin := filepath.Join(dir, version, "helm")
-	if _, err := os.Stat(bin); err != nil {
-		msg := fmt.Sprintf("no helm %s in %s: run hack/fetch-helm.sh [DIR] and set DRAVOIP_HELM=DIR", version, dir)
-		if os.Getenv("CI") == "true" {
-			t.Fatal(msg)
-		}
-		t.Skip(msg)
-	}
-	if _, ok := helmChecked.Load(bin); !ok {
-		out, err := exec.Command(bin, "version", "--short").Output()
-		if err != nil || !strings.HasPrefix(string(out), version+"+") {
-			t.Fatalf("%s is not helm %s: %q, %v", bin, version, out, err)
-		}
-		helmChecked.Store(bin, true)
-	}
-	return bin
-}
-
-// render runs helm template of helmVersion; see renderWith.
+// render runs helm template of helmtest.Version; see renderWith.
 func render(t *testing.T, args ...string) ([]object, error) {
 	t.Helper()
-	return renderWith(t, helmVersion, args...)
+	return renderWith(t, helmtest.Version, args...)
 }
 
 // renderWith runs helm template of version on the chart with args after
@@ -93,7 +60,7 @@ func render(t *testing.T, args ...string) ([]object, error) {
 // helm's output on failure.
 func renderWith(t *testing.T, version string, args ...string) ([]object, error) {
 	t.Helper()
-	helm := helmBin(t, version)
+	helm := helmtest.Bin(t, filepath.Join("..", "..", "..", "_output", "helm"), version)
 	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3",
 		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`}, args...)
 	var stderr bytes.Buffer
@@ -238,7 +205,7 @@ func TestHelm3RendersTheSame(t *testing.T) {
 	// managedNamespaces, so that every template renders something.
 	args := []string{"--set", "managedNamespaces={relay-a}"}
 	byVersion := map[string]map[string]map[string]any{}
-	for _, v := range []string{helmVersion, helm3Version} {
+	for _, v := range []string{helmtest.Version, helmtest.Version3} {
 		objs, err := renderWith(t, v, args...)
 		if err != nil {
 			t.Fatal(err)
@@ -255,7 +222,7 @@ func TestHelm3RendersTheSame(t *testing.T) {
 			byVersion[v][o.kind+" "+o.namespace+"/"+o.name] = m
 		}
 	}
-	if got, want := byVersion[helm3Version], byVersion[helmVersion]; !reflect.DeepEqual(got, want) {
-		t.Errorf("helm %s renders\n%v\nhelm %s renders\n%v", helm3Version, got, helmVersion, want)
+	if got, want := byVersion[helmtest.Version3], byVersion[helmtest.Version]; !reflect.DeepEqual(got, want) {
+		t.Errorf("helm %s renders\n%v\nhelm %s renders\n%v", helmtest.Version3, got, helmtest.Version, want)
 	}
 }
