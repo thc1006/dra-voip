@@ -106,6 +106,29 @@ func (l *LocalTx) ChangeEpoch(r string, id ids.EpochID, f func(*Epoch) error) er
 	return putJSON(l.tx, bs("rec", r, "epochs"), id[:], KindEpoch, &e)
 }
 
+// ClaimEpochs returns the IDs of the epochs of record r authorized for
+// claim uid, in ID order. A value that does not open or decode fails the
+// whole list.
+func (l *LocalTx) ClaimEpochs(r, uid string) ([]ids.EpochID, error) {
+	path := bs("rec", r, "epochs")
+	b := bucketAt(l.tx, path)
+	if b == nil {
+		return nil, nil
+	}
+	var out []ids.EpochID
+	c := b.Cursor()
+	for k, v := c.First(); k != nil; k, v = c.Next() {
+		var e Epoch
+		if err := openJSON(path, k, v, KindEpoch, &e); err != nil {
+			return nil, err
+		}
+		if e.ClaimUID == uid {
+			out = append(out, ids.EpochID(k))
+		}
+	}
+	return out, nil
+}
+
 func (l *LocalTx) AddEvent(r string, id ids.EventID, e Event) error {
 	return add(l.tx, bs("rec", r, "events"), id[:], KindEvent, &e)
 }

@@ -18,6 +18,7 @@ package state
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,6 +100,21 @@ func TestEpochsEventsSyncs(t *testing.T) {
 	}
 	checkZeroRoundTrip(t, Epoch{})
 	checkZeroRoundTrip(t, Event{})
+}
+
+func TestClaimEpochs(t *testing.T) {
+	const other = "6d2e9a1c-0b3f-4c8d-9e7a-5f4b3c2d1e0f"
+	localUpdate(t, recordDB(t), func(tx *LocalTx) error {
+		if err := tx.AddEpoch(testRecord, ids.EpochID{0xe1}, Epoch{Block: testDevice, ClaimUID: other, BootID: testBootID}); err != nil {
+			return err
+		}
+		for uid, want := range map[string][]ids.EpochID{testUID: {testEpochID}, other: {{0xe1}}, testBootID: nil} {
+			if got, err := tx.ClaimEpochs(testRecord, uid); err != nil || !slices.Equal(got, want) {
+				t.Errorf("ClaimEpochs(%s) = %v, %v; want %v", uid, got, err, want)
+			}
+		}
+		return nil
+	})
 }
 
 // A transfer moves the record whole; every value is resealed for its new

@@ -278,7 +278,7 @@ func TestCoolingInboundBeforeLock(t *testing.T) {
 
 // After a relay the block goes through Cleaning and Cooling back to
 // Available without its epoch, so that the next claim's Unprepare moves
-// it to Cleaning again.
+// it to Cleaning again. The relay's claim stays authorized.
 func TestBlockReusedAfterRelay(t *testing.T) {
 	tn := newTestNode(t)
 	alive := false
@@ -294,6 +294,9 @@ func TestBlockReusedAfterRelay(t *testing.T) {
 	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
 	if err := tn.FinishCooling(ctx); err != nil || tn.block(t).State != "Available" {
 		t.Fatalf("FinishCooling: %v, block %s", err, tn.block(t).State)
+	}
+	if r := tn.authorize(t); r.Result != authority.AlreadyAuthorized {
+		t.Errorf("the relay's claim again: reply %+v, want %s", r, authority.AlreadyAuthorized)
 	}
 	const next = "7c1e2d4c-5b6a-4978-8c9d-0e1f2a3b4c5e"
 	if _, err := tn.prepareClaim(t, testClaim(next)); err != nil {
