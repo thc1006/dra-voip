@@ -36,17 +36,23 @@ var baseImageSHA512 = lab.BaseImageSHA512
 
 func (u *upRun) work() string { return filepath.Join(u.a.dir(), "work") }
 
+// cacheFile is name in ~/.cache/dra-voip-lab, where up keeps the files it
+// downloads.
+func cacheFile(name string) (string, error) {
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".cache", "dra-voip-lab", name), err
+}
+
 // baseImage returns the base image to build from: UpOptions.BaseImage, or the
 // cached copy, downloaded first if it is not there. Either way its SHA-512
 // must be the pinned one.
 func (u *upRun) baseImage(ctx context.Context) (string, error) {
 	p := u.o.BaseImage
 	if p == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
+		var err error
+		if p, err = cacheFile(lab.BaseImageName); err != nil {
 			return "", err
 		}
-		p = filepath.Join(home, ".cache", "dra-voip-lab", lab.BaseImageName)
 		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
 			if err := u.download(ctx, lab.BaseImageURL, p); err != nil {
 				return "", err

@@ -149,8 +149,8 @@ func useEnv(t *testing.T, e Env) {
 }
 
 func TestMainRebuild(t *testing.T) {
-	home := tempHome(t)
 	h, e := rebuildHost(t, "sha256:1111")
+	home := os.Getenv("HOME") // rebuildHost's
 	useEnv(t, e)
 	bin := t.TempDir()
 	old := besideLabctl
