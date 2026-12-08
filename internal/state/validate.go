@@ -18,11 +18,13 @@ package state
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"runtime/debug"
 
@@ -123,12 +125,59 @@ func verifyFile(path string) (r Report) {
 			r = Report{Verdict: Incomplete, Evidence: fmt.Sprintf("fault at %#x: %v", f.Addr(), p)}
 		}
 	}()
+	f, err := os.Open(path)
+	if err != nil {
+		return failed(err)
+	}
+	defer func() { _ = f.Close() }()
+	size, err := prefetch(f)
+	switch {
+	case err != nil:
+		return Report{Verdict: Incomplete, Evidence: err.Error()}
+	case size < 2*4096:
+		return Report{Verdict: Corrupt, Evidence: fmt.Sprintf("%d bytes, less than two pages", size)}
+	}
 	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout})
 	if err != nil {
 		return failed(err)
 	}
 	defer func() { _ = db.Close() }()
-	return failed(db.View(verifyCounts))
+	var checked error
+	err = db.View(func(tx *bolt.Tx) error {
+		// Check's goroutine reads the map until it closes the channel.
+		for err := range tx.Check() {
+			checked = cmp.Or(checked, err)
+		}
+		if checked != nil {
+			return nil
+		}
+		return verifyCounts(tx)
+	})
+	if checked != nil {
+		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}
+	}
+	return failed(err)
+}
+
+// readAt is (*os.File).ReadAt, an I/O error in tests.
+var readAt = (*os.File).ReadAt
+
+// prefetch reads all of f with pread before bbolt maps it, so that a read
+// error comes back as an error and not as a fault in the map, and returns
+// its size.
+func prefetch(f *os.File) (int64, error) {
+	buf := make([]byte, 1<<20)
+	var off int64
+	for {
+		n, err := readAt(f, buf, off)
+		off += int64(n)
+		if errors.Is(err, io.EOF) {
+			return off, nil
+		}
+		if err != nil {
+			return off, fmt.Errorf("read at %d: %w", off, err)
+		}
+	}
 }
 
 // failed is the report of err: a ValueError's verdict, and Incomplete

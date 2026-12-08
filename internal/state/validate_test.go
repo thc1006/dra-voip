@@ -172,3 +172,37 @@ func TestVerifyIncomplete(t *testing.T) {
 		})
 	}
 }
+
+// Read errors are Incomplete; files too short for a database and pages
+// bbolt rejects are Corrupt.
+func TestVerifyFile(t *testing.T) {
+	path, b := created(t)
+	junk := bytes.Clone(b)
+	copy(junk[4*4096:5*4096], bytes.Repeat([]byte{0x5a}, 4096))
+	for _, tc := range []struct {
+		name  string
+		bytes []byte
+		want  Verdict
+		why   string
+	}{
+		{"empty", nil, Corrupt, "0 bytes"},
+		{"one page", b[:4096], Corrupt, "4096 bytes"},
+		{"junk in a page", junk, Corrupt, "Page expected to be: 4"},
+	} {
+		if err := os.WriteFile(path, tc.bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := verifyFile(path); r.Verdict != tc.want || !strings.Contains(r.Evidence, tc.why) {
+			t.Errorf("%s: %+v, want %v for %q", tc.name, r, tc.want, tc.why)
+		}
+	}
+
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readAt = func(f *os.File, p []byte, off int64) (int, error) { return 0, syscall.EIO }
+	t.Cleanup(func() { readAt = (*os.File).ReadAt })
+	if r := verifyFile(path); r.Verdict != Incomplete || !strings.Contains(r.Evidence, "input/output error") {
+		t.Errorf("EIO reading ahead: %+v, want incomplete", r)
+	}
+}
