@@ -19,12 +19,11 @@ limitations under the License.
 //
 // Decode is strict: it rejects unknown fields and any version but
 // SchemaVersion. A writer is any program of this repository, Go or script,
-// that writes run.json outside a test; g0run m01 is the first, so version
-// 1 is frozen. Version 2 is still open: the changes that build it may
-// change it in place, and the last of them freezes it. After that, every
-// new or changed field, enum value or validation rule bumps SchemaVersion,
-// so that the version tells a reader which rules a file was written under.
-// Older files are read with the commit that froze their version.
+// that writes run.json outside a test; g0run m01 is the first, so
+// versions 1 and 2 are frozen. Every new or changed field, enum value or
+// validation rule bumps SchemaVersion, so that the version tells a reader
+// which rules a file was written under. Older files are read with the
+// commit that froze their version.
 package runjson
 
 import (
