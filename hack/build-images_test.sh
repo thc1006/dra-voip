@@ -272,6 +272,7 @@ case $1 in
           *) echo dra-voip.upstream.version ;;
         esac
         ;;
+      *upstream.commit*) echo "${FAKE_COMMIT:-dra-voip.upstream.commit}" ;;
       *sbom.sha256*)
         sum=$(echo "sbom $ref" | sha256sum)
         if [[ $FAKE_FAIL == nosbom ]]; then echo '<no value>'; else echo "${sum%% *}"; fi
@@ -1057,9 +1058,9 @@ git -C "$tmp/go" init -q
 git -C "$tmp/go" add .
 git -C "$tmp/go" -c user.name=t -c user.email=t@example.com commit -q -m t
 commit=$(git -C "$tmp/go" rev-parse HEAD)
-go_run() { # ATTEMPT
+go_run() { # ATTEMPT [LABELED COMMIT]
   rc=0
-  FAKE_ATTEMPT=$1 FAKE_FAIL='' CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+  FAKE_ATTEMPT=$1 FAKE_FAIL='' FAKE_COMMIT=${2:-$commit} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
     "$tmp/go/hack/build-images.sh" voip-relay >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
@@ -1068,9 +1069,16 @@ check "go image: exit 0" rc_is 0
 check "go image: tagged with the commit" \
   grep -qF "\"image\": \"localhost/dra-voip/voip-relay:${commit:0:12}\"" "$tmp/go/_output/images/voip-relay.json"
 check "go image: no network" grep -qF -- '--network none' "$FAKE_STORE.build"
+check "go image: no layer cache" grep -qF -- '--no-cache' "$FAKE_STORE.build"
 check "go image: built from the commit" grep -qF -- "--build-arg COMMIT=$commit" "$FAKE_STORE.build"
 check "go image: vendored context" grep -qxF 'vendored context' "$FAKE_STORE.build"
 check "go image: export removed" test -z "$(find "$tmp/go/_output/images" -name 'src.*')"
+# A layer cache can keep the label of the commit that first built the image.
+go_run gostale 0123456789abcdef0123456789abcdef01234567
+check "go image, label of another commit: exit 1" rc_is 1
+check "go image, label of another commit: says so" says "upstream.commit is not $commit"
+check "go image, label of another commit: record kept" \
+  grep -qF '"imageID": "goone"' "$tmp/go/_output/images/voip-relay.json"
 echo changed >>"$tmp/go/images/voip-relay/Containerfile"
 go_run gotwo
 check "go image, uncommitted change: exit 1" rc_is 1

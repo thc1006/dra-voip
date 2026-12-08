@@ -369,7 +369,7 @@ build() {
   local ctx=$root/images/$1 file=$root/images/$1/Containerfile args=()
   if go_image "$name"; then
     ctx=$src file=$src/images/$name/Containerfile
-    args=(--network none --build-arg "COMMIT=$commit" --build-arg "VERSION=${tags[$name]}")
+    args=(--no-cache --network none --build-arg "COMMIT=$commit" --build-arg "VERSION=${tags[$name]}")
   fi
   echo "building $image" >&2
   attempt=$(mktemp "$out/$name.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
@@ -390,6 +390,10 @@ build() {
   wait "$!"
   smoke_ctr=
   check_labels "$name" "$id"
+  if go_image "$name" && [[ $(label "$id" upstream.commit) != "$commit" ]]; then
+    echo "$id: label dra-voip.upstream.commit is not $commit" >&2
+    return 1
+  fi
   record "$name" "$id" "${attempt##*/}.log" >"$attempt.json"
   "$runtime" tag "$id" "$image"
   if [[ $(image_id "$image") != "$id" ]]; then
