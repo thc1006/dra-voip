@@ -189,11 +189,12 @@
       },
       "sendErrorTolMs": 30,
       "injectionWidthMs": {
-        "n": 5,
-        "minMs": 0.3,
-        "medianMs": 0.5,
-        "maxMs": 0.9
+        "n": 100,
+        "minMs": 1.01,
+        "medianMs": 2.033,
+        "maxMs": 5.339
       },
+      "injectionWidthLimitMs": 8.5,
       "finishedAtMinusEMaxMs": {
         "n": 5,
         "minMs": -8,
@@ -310,6 +311,13 @@
           "data": "test fixture",
           "statistic": "maximum",
           "margin": "x1.5 plus 1 ms"
+        },
+        {
+          "key": "injectionWidthLimitMs",
+          "class": "sample-tolerance",
+          "data": "100 g0run portblock runs in G0a on rootless podman, 2026-12-07 and 2026-12-08",
+          "statistic": "maximum",
+          "margin": "x1.5, rounded up to 0.5 ms"
         }
       ]
     },
