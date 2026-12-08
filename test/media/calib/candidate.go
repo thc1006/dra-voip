@@ -1,0 +1,126 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package calib
+
+import (
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/thc1006/dra-voip/test/media/oracle"
+)
+
+// sendErrorPeriodMs is how often pjsua logs Error sending RTP when no
+// packet goes out: every 51st of 20 ms packets (stream.c L71).
+const sendErrorPeriodMs = 51 * 20
+
+// Candidate returns p with b, which Compose filled from runs, in place of
+// the batch of its name, completed from the same runs: the derived tail
+// from p's pinned pjmedia values, Q over each negative window from D_dir
+// and the tail on, the pre-cut and Error sending RTP tolerances, the
+// injection distributions and the load. stops say why it may not be
+// written: a clean run's least jitter buffer delay over the derived one,
+// Q over 5% or no negative window, and what Check finds.
+func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []string) {
+	m, d := p.Pjmedia, b.Derivation
+	d.JBMaxMs, d.WSOLADelayMs, d.FrameMs = float64(m.JBMaxMs.Value), float64(m.WSOLADelayMs.Value), float64(m.FrameMs.Value)
+	d.PLCMs, d.BridgeMs = float64(m.PLCMaxMs.Value), float64(m.BridgePtimeMs.Value)
+	d.DDirPriorMs, d.W0CausalHiMs = b.DDirPriorMs, b.W0CausalMs.Hi
+	if b.EpsilonRelMs != nil {
+		d.EpsilonRelMs = *b.EpsilonRelMs
+	}
+	d.TotalMs = d.JBMaxMs + d.WSOLADelayMs + d.FrameMs + d.DDirPriorMs + d.PLCMs + d.BridgeMs + d.W0CausalHiMs + d.EpsilonRelMs + d.AlignErrorMaxMs
+	b.Derivation = d
+	jb := d.JBMaxMs + d.WSOLADelayMs + d.FrameMs
+	// After D_dir the window starts the PLC, a bridge period and 1 ms on.
+	tail := jb + d.PLCMs + d.BridgeMs + 1
+
+	var stops []string
+	var negative []Share
+	var width, finished []float64
+	var sendErr float64
+	preCut := map[string]float64{}
+	load := oracle.HostLoad{CPUSomeAvg10: noRange(), LoadAvg1: noRange(), Containers: noRange()}
+	for _, r := range included(b, runs) {
+		for _, dir := range r.Directions {
+			if r.Variant == "clean" && dir.DelayLeastMaxMs > jb {
+				stops = append(stops, fmt.Sprintf("clean run of %s: least jitter buffer delay %g ms is over the derived %g ms", dir.Key, dir.DelayLeastMaxMs, jb))
+			}
+			s := Share{}
+			for _, c := range dir.NegativeCells {
+				if c.FromMs >= b.DDirMs[dir.Key]+tail {
+					s.Cells++
+					if 10*math.Log10(c.Level) >= b.Detection.Cell.MidpointDb {
+						s.Hits++
+					}
+				}
+			}
+			if s.Cells > 0 {
+				negative = append(negative, s)
+			}
+			if dir.SendErrorGapMaxMs > 0 {
+				sendErr = max(sendErr, dir.SendErrorGapMaxMs-sendErrorPeriodMs)
+			}
+		}
+		if in := r.Injection; in != nil {
+			preCut[r.Variant] = max(preCut[r.Variant], in.PreCutMs)
+			if r.Variant == "port-block" {
+				width = append(width, in.WidthMs)
+			}
+			if in.FinishedAtMinusEMaxMs != nil {
+				finished = append(finished, *in.FinishedAtMinusEMaxMs)
+			}
+		}
+		grow(&load.CPUSomeAvg10, r.Load.CPUSomeAvg10)
+		grow(&load.LoadAvg1, r.Load.LoadAvg1)
+		grow(&load.Containers, float64(r.Load.Containers))
+	}
+	q, ok := Q(negative)
+	if !ok {
+		stops = append(stops, fmt.Sprintf("q %g: the worst negative share plus 2 points is over 5%%, or no negative window has a cell", q))
+	}
+	b.Q = q
+	b.PreCutTolMs = oracle.PerInjection{
+		PortBlock: Ms(UpperLimit(dur(preCut["port-block"]), captureRes)),
+		StopRelay: Ms(UpperLimit(dur(preCut["stop-relay"]), captureRes)),
+	}
+	b.SendErrorTolMs = Ms(UpperLimit(dur(sendErr), logRes))
+	b.InjectionWidthMs, b.FinishedAtMinusEMaxMs = distribution(width), distribution(finished)
+	b.Load = load
+
+	i := slices.IndexFunc(p.Batches, func(o oracle.Batch) bool { return o.Name == b.Name })
+	if i < 0 {
+		return p, append(stops, "no batch named "+b.Name)
+	}
+	p.Batches = slices.Clone(p.Batches)
+	p.Batches[i] = b
+	return p, append(stops, p.Check()...)
+}
+
+func noRange() oracle.Interval { return oracle.Interval{Lo: math.Inf(1), Hi: math.Inf(-1)} }
+
+func grow(v *oracle.Interval, x float64) { v.Lo, v.Hi = min(v.Lo, x), max(v.Hi, x) }
+
+func distribution(ms []float64) oracle.Distribution {
+	if len(ms) == 0 {
+		return oracle.Distribution{}
+	}
+	s := slices.Clone(ms)
+	slices.Sort(s)
+	n := len(s)
+	return oracle.Distribution{N: n, MinMs: s[0], MedianMs: (s[(n-1)/2] + s[n/2]) / 2, MaxMs: s[n-1]}
+}

@@ -46,12 +46,8 @@ var (
 // candidate may be written: runs with another tone, an extreme over three
 // times its reference range, no clean run or P under 95%.
 func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
-	var in, clean []Run
-	for _, r := range runs {
-		if r.Included && slices.Contains(b.Environments, r.Environment) {
-			in = append(in, r)
-		}
-	}
+	var clean []Run
+	in := included(b, runs)
 	if len(in) == 0 {
 		return b, []string{"no included run"}
 	}
@@ -97,6 +93,17 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 	}
 	b.P = p
 	return b, stops
+}
+
+// included returns the runs of b's environments that b uses.
+func included(b oracle.Batch, runs []Run) []Run {
+	var out []Run
+	for _, r := range runs {
+		if r.Included && slices.Contains(b.Environments, r.Environment) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func dur(ms float64) time.Duration { return time.Duration(math.Round(ms * float64(time.Millisecond))) }
