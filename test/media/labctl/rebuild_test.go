@@ -17,10 +17,13 @@ limitations under the License.
 package labctl
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -119,5 +122,145 @@ func TestStartingLab(t *testing.T) {
 				t.Errorf("changed the host: %q; want no change", c)
 			}
 		})
+	}
+}
+
+// rebuildIDs are the builds up makes on a rebuildHost, in order.
+var rebuildIDs = []string{"lab-20261207T100000Z-0001", "lab-20261207T110000Z-0002"}
+
+// rebuildHost is a wholeLab where up makes the lab of the next of
+// rebuildIDs in one fake phase, and undefining a domain drops its
+// snapshots, as libvirt does.
+func rebuildHost(t *testing.T) (*snapHost, Env) {
+	t.Helper()
+	h, e, build := wholeLab(t)
+	ids := rebuildIDs
+	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error { return build(u.a) }})
+	newBuildID = func(time.Time) (string, error) {
+		id := ids[0]
+		ids = ids[1:]
+		return id, nil
+	}
+	for _, vm := range lab.G0b().Names() {
+		u, _ := lab.VMUUID(vm)
+		h.before[virshKey("undefine", "--snapshots-metadata", u)] = func() { delete(h.snaps, lab.DomainName(vm)) }
+	}
+	return h, e
+}
+
+// phaseNames returns the names of r's phases joined by commas.
+func phaseNames(r RebuildRecord) string {
+	var names []string
+	for _, p := range r.Phases {
+		names = append(names, p.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+func TestRebuildTwice(t *testing.T) {
+	_, e := rebuildHost(t)
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("%d records, want 2", len(recs))
+	}
+	whole := InventoryCount{Domains: 5, ActiveDomains: 5, Networks: 2, Snapshots: 5, Table: true, ImageBytes: 8 * 512}
+	prev := testBuild
+	for i, r := range recs {
+		if r.Attempt != i+1 || r.PrevBuildID != prev || r.BuildID != rebuildIDs[i] || r.Commit != testCommit || r.HostRole != lab.HostRole {
+			t.Errorf("cycle %d: attempt %d, build %s after %s, commit %s, role %s; want %d, %s after %s, %s, %s",
+				i+1, r.Attempt, r.BuildID, r.PrevBuildID, r.Commit, r.HostRole, i+1, rebuildIDs[i], prev, testCommit, lab.HostRole)
+		}
+		if r.StartInventory != whole {
+			t.Errorf("cycle %d: started from %+v, want %+v", i+1, r.StartInventory, whole)
+		}
+		if got := phaseNames(r); got != "down,residue,prereq,domains,snapshot" {
+			t.Errorf("cycle %d: phases %s; want down,residue,prereq,domains,snapshot", i+1, got)
+		}
+		if !r.OK || len(r.Residue.Violations) != 0 || r.Residue.BuildID != prev {
+			t.Errorf("cycle %d: ok %v, residue %+v; want ok, no violations, of %s", i+1, r.OK, r.Residue, prev)
+		}
+		if r.Seconds != r.End.Sub(r.Start).Seconds() || r.Start.After(r.Phases[0].Start) {
+			t.Errorf("cycle %d: %v s from %v to %v; want the span, starting at the first phase", i+1, r.Seconds, r.Start, r.End)
+		}
+		var got RebuildRecord
+		if err := readJSON(filepath.Join(e.StateDir, "rebuilds", "rebuild-"+r.BuildID+".json"), &got); err != nil || got.BuildID != r.BuildID {
+			t.Errorf("cycle %d: record of build %s, %v; want %s", i+1, got.BuildID, err, r.BuildID)
+		}
+		prev = r.BuildID
+	}
+	if s := load(t, e.StateDir); buildOf(s.Current) != rebuildIDs[1]+"/ready" {
+		t.Errorf("current %s; want %s/ready", buildOf(s.Current), rebuildIDs[1])
+	}
+}
+
+func TestRebuildRequiresLab(t *testing.T) {
+	h, e := rebuildHost(t)
+	h.networks[lab.MediaNetwork].active = false
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err == nil || !strings.Contains(err.Error(), "labctl up and labctl snapshot") || len(recs) != 0 {
+		t.Errorf("%d records, %v; want none and an error naming labctl up and labctl snapshot", len(recs), err)
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed the host: %q; want no change", c)
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "rebuilds")); err == nil {
+		t.Error("wrote a record of no cycle")
+	}
+}
+
+func TestRebuildCanceled(t *testing.T) {
+	h, e := rebuildHost(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	recs, err := Rebuild(ctx, e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "labctl up") || len(recs) != 0 || len(h.changing()) != 0 {
+		t.Errorf("%d records, %v, changes %q; want none and only the cancellation", len(recs), err, h.changing())
+	}
+}
+
+func TestRebuildResidueBlocks(t *testing.T) {
+	h, e := rebuildHost(t)
+	h.iptables = "-A FORWARD -i lab-mgmt -j ACCEPT\n"
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err == nil || len(recs) != 1 {
+		t.Fatalf("%d records, %v; want 1 and an error", len(recs), err)
+	}
+	r := recs[0]
+	if phase, _ := r.Failure(); phase != "residue" || r.OK || phaseNames(r) != "down,residue" || len(r.Residue.Violations) == 0 {
+		t.Errorf("failure at %s, ok %v, phases %s, violations %q; want residue, not ok, down,residue, violations", phase, r.OK, phaseNames(r), r.Residue.Violations)
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "rebuilds", "rebuild-after-"+testBuild+".json")); err != nil {
+		t.Errorf("no record of the cycle: %v", err)
+	}
+}
+
+func TestRebuildStopsOnFailure(t *testing.T) {
+	h, e := rebuildHost(t)
+	h.fail[virshKey("snapshot-create-as", "--domain", "dravoip-lab-worker-b", "--name", lab.SnapshotName, "--description", rebuildIDs[0]+"/1", "--atomic")] = errExit
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err == nil || !strings.Contains(err.Error(), "lab rebuild 1: snapshot: ") || len(recs) != 1 {
+		t.Fatalf("%d records, %v; want 1 and a failed snapshot", len(recs), err)
+	}
+	phase, reason := recs[0].Failure()
+	if phase != "snapshot" || !strings.Contains(reason, "failed") || recs[0].OK || recs[0].BuildID != rebuildIDs[0] {
+		t.Errorf("failure %s: %s, ok %v, build %s; want snapshot, not ok, %s", phase, reason, recs[0].OK, recs[0].BuildID, rebuildIDs[0])
+	}
+	if s := load(t, e.StateDir); buildOf(s.Pending) != rebuildIDs[0]+"/failed" {
+		t.Errorf("pending %s; want %s/failed left in place", buildOf(s.Pending), rebuildIDs[0])
+	}
+}
+
+func TestRebuildUpFailsBetweenPhases(t *testing.T) {
+	_, e := rebuildHost(t)
+	newBuildID = func(time.Time) (string, error) { return "", errors.New("no random bytes") }
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if err == nil || len(recs) != 1 {
+		t.Fatalf("%d records, %v; want 1 and an error", len(recs), err)
+	}
+	if phase, reason := recs[0].Failure(); phase != "prereq" || !strings.Contains(reason, "no random bytes") || phaseNames(recs[0]) != "down,residue,prereq" {
+		t.Errorf("failure %s: %s, phases %s; want prereq with the error, down,residue,prereq", phase, reason, phaseNames(recs[0]))
 	}
 }

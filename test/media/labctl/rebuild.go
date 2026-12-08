@@ -20,9 +20,42 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
+
+// RebuildOptions are the choices of labctl rebuild: how each lab is built
+// and how many cycles run.
+type RebuildOptions struct {
+	Up    UpOptions
+	Times int
+}
+
+// RebuildRecord is rebuilds/rebuild-<buildID>.json in the state
+// directory: one cycle from the running lab of PrevBuildID to the lab of
+// BuildID. Seconds runs from the start of down to the end of the last
+// phase, on the monotonic clock. A failure is told only by the Error of
+// its Phase.
+type RebuildRecord struct {
+	Schema         int                `json:"schema"`
+	Attempt        int                `json:"attempt"`
+	PrevBuildID    string             `json:"prevBuildID"`
+	BuildID        string             `json:"buildID"`
+	Commit         string             `json:"commit"`
+	HostRole       string             `json:"hostRole"`
+	Start          time.Time          `json:"start"`
+	End            time.Time          `json:"end"`
+	Seconds        float64            `json:"seconds"`
+	StartInventory InventoryCount     `json:"startInventory"`
+	Phases         []lab.Phase        `json:"phases"`
+	Residue        lab.ResidueSummary `json:"residue"`
+	OK             bool               `json:"ok"`
+}
 
 // InventoryCount is the lab a rebuild cycle starts from. ImageBytes is
 // the disk space its files in lab.ImageDir take.
@@ -33,6 +66,91 @@ type InventoryCount struct {
 	Snapshots     int   `json:"snapshots"`
 	Table         bool  `json:"table"`
 	ImageBytes    int64 `json:"imageBytes"`
+}
+
+// Failure returns the first phase that failed and its error.
+func (r RebuildRecord) Failure() (phase, reason string) {
+	for _, p := range r.Phases {
+		if !p.OK {
+			return p.Name, p.Error
+		}
+	}
+	return "", ""
+}
+
+// Rebuild runs o.Times cycles in a row, each from a whole running lab of
+// the current build: down, the residue check and up. It writes a record
+// of each, and stops with the lab as it is after a cycle that failed.
+func Rebuild(ctx context.Context, e Env, o RebuildOptions) ([]RebuildRecord, error) {
+	if !commitRE.MatchString(commit) {
+		return nil, fmt.Errorf("lab rebuild: labctl was built without a full commit ID (%q)", commit)
+	}
+	var recs []RebuildRecord
+	for n := 1; n <= o.Times; n++ {
+		if err := ctx.Err(); err != nil {
+			return recs, fmt.Errorf("lab rebuild %d: %w", n, err)
+		}
+		r, err := rebuildOnce(ctx, e, o, n)
+		if err != nil {
+			return recs, fmt.Errorf("lab rebuild %d: %w", n, err)
+		}
+		recs = append(recs, r)
+		if err := writeRebuild(e, r); err != nil {
+			return recs, err
+		}
+		if !r.OK {
+			phase, reason := r.Failure()
+			return recs, fmt.Errorf("lab rebuild %d: %s: %s", n, phase, reason)
+		}
+	}
+	return recs, nil
+}
+
+// rebuildOnce runs cycle n. It fails without a record if the lab is not
+// one to start from.
+func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRecord, error) {
+	s, inv, err := startingLab(ctx, e)
+	if err != nil {
+		return RebuildRecord{}, fmt.Errorf("%w; build one with labctl up and labctl snapshot", err)
+	}
+	r := RebuildRecord{Schema: 1, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
+		HostRole: lab.HostRole, StartInventory: inv}
+	start := e.Now()
+	step := func(name string, f func() error) bool {
+		t := e.Now()
+		err := f()
+		r.Phases = append(r.Phases, phaseOf(name, t, e.Now(), err))
+		return err == nil
+	}
+	var t *teardown
+	r.OK = step("down", func() error {
+		t, err = prepareDown(ctx, e, DownOptions{})
+		if err == nil {
+			err = t.remove(ctx)
+		}
+		return err
+	}) && step("residue", func() error {
+		r.Residue, err = t.finish(ctx)
+		return err
+	})
+	if r.OK {
+		var b lab.BuildRecord
+		b, err = Up(ctx, e, o.Up)
+		r.BuildID, r.Phases = b.BuildID, append(r.Phases, b.Phases...)
+		if err != nil && !slices.ContainsFunc(b.Phases, func(p lab.Phase) bool { return !p.OK }) {
+			// Up failed between phases, as in publishing: the phase
+			// before takes the error.
+			name := "prereq"
+			if len(b.Phases) > 0 {
+				name = b.Phases[len(b.Phases)-1].Name
+			}
+			r.Phases = append(r.Phases, phaseOf(name, e.Now(), e.Now(), err))
+		}
+		r.OK = err == nil
+	}
+	end := e.Now()
+	r.Start, r.End, r.Seconds = start.UTC(), end.UTC(), end.Sub(start).Seconds()
+	return r, nil
 }
 
 // startingLab checks that the host holds the whole lab of the current
@@ -103,4 +221,19 @@ func startingLab(ctx context.Context, e Env) (State, InventoryCount, error) {
 		return s, n, fmt.Errorf("the lab of build %s is not whole and running: %+v, %d networks active, snapshot %+v", id, n, active, snap)
 	}
 	return s, n, nil
+}
+
+// writeRebuild writes r to the state directory's rebuilds as
+// rebuild-<buildID>.json, or as rebuild-after-<PrevBuildID>.json when the
+// cycle stopped before up named a build.
+func writeRebuild(e Env, r RebuildRecord) error {
+	name := "rebuild-" + r.BuildID + ".json"
+	if r.BuildID == "" {
+		name = "rebuild-after-" + r.PrevBuildID + ".json"
+	}
+	dir := filepath.Join(e.StateDir, "rebuilds")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return lab.WriteRecord(filepath.Join(dir, name), r)
 }
