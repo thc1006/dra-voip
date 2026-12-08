@@ -75,6 +75,7 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", out, "-out-root", t.TempDir()},
 		{"m01", "-out", out, "-min-available", "lots"},
 		{"m01", "-out", out, "-network", "dravoip-g1-demo"},
+		{"m01", "-out", out, "-relay", "10.89.1.3"},
 		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0", "-relay", "10.89.1.3"},
 		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205"},
 		{"portblock", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3"},
@@ -116,18 +117,32 @@ func TestDocker(t *testing.T) {
 }
 
 func TestKindNetwork(t *testing.T) {
-	fakePodman(t, "")
-	var got topology.Topology
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, tp topology.Topology, _, _ string, _ g0a.Call) (g0a.Session, error) {
-		got = tp
-		return g0a.Session{}, errors.New("stop here")
+	fakeRun(t, nil, func() {})
+	var got []topology.Topology
+	run := runM01
+	runM01 = func(ctx context.Context, rt *containers.Runtime, td g0a.Tcpdump, tp topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
+		got = append(got, tp)
+		return run(ctx, rt, td, tp, dir, runID, c)
 	}
-	t.Cleanup(func() { runM01 = g0a.RunM01 })
+	record := evidence
+	evidence = func(in g0a.EvidenceInput) (runjson.Run, error) {
+		got = append(got, in.Topology)
+		return record(in)
+	}
+	analyze = func(_ string, tp topology.Topology, _ g0a.Call) []g0a.Check {
+		got = append(got, tp)
+		return nil
+	}
 	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
 		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3")
-	if code != 1 || got.Network != "dravoip-g1-demo" || !got.RelaysOutside || len(got.Relays) != 1 || got.Relays[0].IP != netip.MustParseAddr("10.89.1.3") {
-		t.Errorf("exit %d, stderr %q, network %q, relays %v outside %v; want 1 and relay-1 at 10.89.1.3 outside dravoip-g1-demo",
-			code, stderr, got.Network, got.Relays, got.RelaysOutside)
+	if code != 0 || len(got) != 3 {
+		t.Fatalf("exit %d, stderr %q, %d topologies; want 0 and those of the run, run.json and the checks", code, stderr, len(got))
+	}
+	for i, tp := range got {
+		if tp.Network != "dravoip-g1-demo" || !tp.RelaysOutside || len(tp.Relays) != 1 || tp.Relays[0].IP != netip.MustParseAddr("10.89.1.3") {
+			t.Errorf("%s: network %q, relays %v outside %v; want relay-1 at 10.89.1.3 outside dravoip-g1-demo",
+				[]string{"run", "run.json", "checks"}[i], tp.Network, tp.Relays, tp.RelaysOutside)
+		}
 	}
 	code, _, stderr = run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
 		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205")
