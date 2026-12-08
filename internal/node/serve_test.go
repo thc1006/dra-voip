@@ -20,6 +20,7 @@ package node
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -121,4 +123,61 @@ func TestUnprepareDuringAuthorize(t *testing.T) {
 	if b := tn.block(t); b.State == "Starting" {
 		t.Errorf("block %s held by %q", b.State, b.ClaimUID)
 	}
+}
+
+// blockedWriter holds the write of the first event of kind until release
+// closes.
+type blockedWriter struct {
+	kind             string
+	entered, release chan struct{}
+}
+
+func (w blockedWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"kind":"`+w.kind+`"`)) {
+		close(w.entered)
+		<-w.release
+	}
+	return len(p), nil
+}
+
+// The end of a relay closes its claim's socket under the per-UID lock and
+// waits for a request in flight only after it lets go (decision 21).
+func TestRelayEndedDuringRequest(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	tn.started(t, &alive)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	log := tn.Events
+	w := blockedWriter{"authorize-result", make(chan struct{}), make(chan struct{})}
+	tn.Events = events.New(w, testUID, func() (int64, int64) { return 0, 0 })
+	asked := make(chan struct{})
+	go func() {
+		_, _ = tn.ask(testUID)
+		close(asked)
+	}()
+	<-w.entered
+	tn.Events, alive = log, false
+	ended := make(chan error, 1)
+	go func() { ended <- tn.WatchEpochs(context.Background()) }()
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Error("config directory still there 5 s after the relay ended")
+			break
+		}
+	}
+	if _, release, err := locks.Acquire(context.Background(), locks.PerUID, tn.uidLock(testUID), 100*time.Millisecond); err != nil {
+		t.Errorf("per-UID lock with a request in flight: %v", err)
+	} else {
+		release()
+	}
+	close(w.release)
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	<-asked
 }

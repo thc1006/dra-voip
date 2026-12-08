@@ -31,6 +31,7 @@ import (
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -147,6 +148,52 @@ func TestRunEndsAfterPrepareInFlight(t *testing.T) {
 		b, _, berr := tx.Block(testRecord, testBlock)
 		if len(open) != 0 || b.State != "Prepared" {
 			t.Errorf("after Run: intents %+v, block %s; want none and Prepared", open, b.State)
+		}
+		return errors.Join(err, berr)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Run ends only after a socket request in flight: an AuthorizeStart past
+// its CAS still commits to state.db.
+func TestRunEndsAfterAuthorizeInFlight(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	stopped := make(chan error, 1)
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		go func() { stopped <- r.stop() }()
+		select {
+		case err := <-stopped:
+			stopped <- err
+			t.Error("Run ended with an AuthorizeStart in its CAS")
+		case <-time.After(time.Second): // within the CAS's TAPI
+		}
+	}
+	_, _ = tn.ask(testUID)
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		open, err := tx.Intents(testRecord)
+		b, _, berr := tx.Block(testRecord, testBlock)
+		if len(open) != 0 || b.State != "Starting" {
+			t.Errorf("after Run: intents %+v, block %s; want none and Starting", open, b.State)
 		}
 		return errors.Join(err, berr)
 	})
