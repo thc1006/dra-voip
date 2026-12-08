@@ -413,3 +413,48 @@ func TestEvidenceReadings(t *testing.T) {
 		t.Errorf("ua-2 without readings: %v, %v", q.LastReadingAt, q.MaxEpsilonMs)
 	}
 }
+
+func TestEvidenceChrony(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	at := func(sec int) time.Time { return s.Start.Add(time.Duration(sec) * time.Second) }
+	for i, vm := range rc.Sets.Clock {
+		f := s.Gates.VMs[vm]
+		f.Convergence = clock.Convergence{From: at(1), To: at(12 + i), Converged: i == 0,
+			Last: clock.Tracking{RefID: "0A4E0001", Leap: "Normal", Skew: 1.5 + float64(i), SystemTime: 0.0002}}
+		s.Gates.VMs[vm] = f
+		s.Monitors = append(s.Monitors, MonitorRecord{Source: "domain-events", Host: vm, Ready: true, From: at(-3 + i), To: at(95 - i), End: EndStopped})
+	}
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+		writeFile(t, filepath.Join(rc.Dir, "lab/journal-start-"+m+".json"), fmt.Sprintf(`{"cursor":"%s-1","bootID":"%s-b","realtimeNS":%d,"hostNS":%d}`, m, m, at(-4).UnixNano(), at(-5).UnixNano()))
+		writeFile(t, filepath.Join(rc.Dir, "lab/journal-end-"+m+".json"), fmt.Sprintf(`{"cursor":"%s-9","bootID":"%s-b","realtimeNS":%d,"hostNS":%d}`, m, m, at(97).UnixNano(), at(98).UnixNano()))
+	}
+	s.ClockEvents, s.Stepped = map[string]int{"ua-1": 0, "ua-2": 2}, []string{"ua-2"}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Clocks
+	cv := k.Convergence
+	if cv == nil || cv.Params.RefID != "0A4E0001" || cv.Params.MaxWaitS != 900 || cv.Params.IntervalS != 10 || len(cv.VMs) != 2 {
+		t.Fatalf("convergence: %+v", cv)
+	}
+	if v := cv.VMs[1]; v.VM != "ua-2" || v.Converged || v.Samples != "tracking-ua-2" || !v.WaitTo.Equal(at(13)) || v.Last.SkewPpm != 2.5 {
+		t.Errorf("ua-2 convergence: %+v", v)
+	}
+	if !slices.Equal(k.Tracking, []runjson.ID{"tracking-lab-host", "tracking-ua-1", "tracking-ua-2"}) {
+		t.Errorf("tracking: %v", k.Tracking)
+	}
+	if len(k.Chronyd) != 3 || k.Chronyd[0].Host != lab.HostRole || k.Chronyd[2].Log != "chronyd-ua-2" || k.Chronyd[2].CursorTo != "ua-2-9" ||
+		!k.Chronyd[2].CursorToAt.Equal(at(98)) || !k.Chronyd[2].From.Equal(at(-4)) || !k.Chronyd[2].Stepped || k.Chronyd[1].Stepped {
+		t.Errorf("chronyd: %+v", k.Chronyd)
+	}
+	if ev := k.DomainEvents; ev == nil || ev.Count != 2 || ev.File != "domain-events" || !ev.From.Equal(at(-2)) || !ev.To.Equal(at(94)) {
+		t.Errorf("domain events: %+v", ev)
+	}
+	// A run stopped before its monitors and its wait has none of them.
+	s.Monitors = nil
+	s.Gates.VMs = nil
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Clocks.Convergence != nil || r.Clocks.DomainEvents != nil {
+		t.Errorf("a run stopped early: %v, %+v", err, r.Clocks)
+	}
+}

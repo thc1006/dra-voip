@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -52,6 +53,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	ref := refs(r.Files)
 	r.Build = build(s, d)
 	r.Clocks = clocks(s, rc, ref)
+	chrony(r.Clocks, s, rc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
 		return r, err
 	}
@@ -417,6 +419,60 @@ func clocks(s Session, rc RunContext, ref func(string) runjson.ID) *runjson.Cloc
 	return k
 }
 
+// chrony adds to k the wait of each VM of the clock set for its chrony,
+// the chronyd journal and the chronyc tracking samples of the lab host
+// and of each VM of the set, and the domain events of the run s in rc.
+func chrony(k *runjson.Clocks, s Session, rc RunContext, ref func(string) runjson.ID) {
+	p := clock.DefaultConvergeParams()
+	cv := &runjson.Convergence{Params: runjson.ConvergeParams{RefID: p.RefID, Leap: p.Leap, MaxSkewPpm: p.MaxSkewPPM,
+		MaxSystemTimeS: p.MaxSystemTime, IntervalS: p.Interval.Seconds(), MaxWaitS: p.MaxWait.Seconds()}}
+	for _, vm := range rc.Sets.Clock {
+		c := s.Gates.VMs[vm].Convergence
+		if c.From.IsZero() {
+			continue // the run stopped before the wait
+		}
+		// The chrony monitor samples tracking each second from before the wait.
+		cv.VMs = append(cv.VMs, runjson.VMConvergence{VM: runjson.Name(vm), WaitFrom: c.From.UTC(), WaitTo: c.To.UTC(),
+			Samples: ref("tracking-" + vm), Converged: c.Converged,
+			Last: runjson.TrackingSample{RefID: c.Last.RefID, Leap: c.Last.Leap, SkewPpm: c.Last.Skew, SystemTimeS: c.Last.SystemTime}})
+	}
+	if len(cv.VMs) > 0 {
+		k.Convergence = cv
+	}
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+		if id := ref("tracking-" + m); id != "" {
+			k.Tracking = append(k.Tracking, id)
+		}
+		start, end, err := journalSpan(rc.Dir, m)
+		if err != nil {
+			continue
+		}
+		k.Chronyd = append(k.Chronyd, runjson.Chronyd{Host: runjson.Name(m), Log: ref("chronyd-" + m),
+			CursorFrom: start.Cursor, CursorTo: end.Cursor, CursorFromAt: nsTime(start.HostNS), CursorToAt: nsTime(end.HostNS),
+			BootIDFrom: start.BootID, BootIDTo: end.BootID, From: nsTime(start.RealtimeNS), To: nsTime(end.RealtimeNS),
+			Stepped: slices.Contains(s.Stepped, m)})
+	}
+	for _, rec := range s.Monitors {
+		if rec.Source != "domain-events" {
+			continue
+		}
+		ev := k.DomainEvents
+		if ev == nil {
+			ev = &runjson.DomainEvents{File: ref("domain-events"), From: rec.From.UTC(), To: rec.To.UTC()}
+			for _, n := range s.ClockEvents {
+				ev.Count += n
+			}
+			k.DomainEvents = ev
+		}
+		if rec.From.After(ev.From) {
+			ev.From = rec.From.UTC()
+		}
+		if rec.To.Before(ev.To) {
+			ev.To = rec.To.UTC()
+		}
+	}
+}
+
 // nsTime is ns of a clock's CLOCK_REALTIME as a time in UTC.
 func nsTime(ns int64) time.Time { return time.Unix(0, ns).UTC() }
 
@@ -436,6 +492,11 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	for _, vm := range rc.Sets.Clock {
 		list = append(list, fileEntry{"probe-" + vm, "clock-probes", "clock/probe-" + vm + ".txt"})
 	}
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+		list = append(list, fileEntry{"tracking-" + m, "chrony-tracking", "lab/chrony-tracking-" + m + ".txt"},
+			fileEntry{"chronyd-" + m, "chronyd-log", "lab/chronyd-" + m + ".txt"})
+	}
+	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"})
 	list = append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
 		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
 		fileEntry{"bridge-netfilter-before", "bridge-netfilter", "lab/before/host.json"},
