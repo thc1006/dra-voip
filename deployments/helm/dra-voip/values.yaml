@@ -3,7 +3,7 @@
 witness:
   source: kamailio
 
-# The namespaces of the relay Pods, created before the install.
+# The namespaces of the relay Pods, created before the install. Required.
 managedNamespaces: []
 
 # Images by digest, NAME@sha256:<64 hex>. Required.
