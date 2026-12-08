@@ -31,7 +31,7 @@ func jg(k judge.Kind, r judge.Result, reasons ...string) judge.Judgment {
 // the kinds.
 func TestCombineClean(t *testing.T) {
 	in := []judge.Judgment{jg(judge.Crosstalk, judge.Holds), jg(judge.Timing, judge.Holds), jg(judge.Pass, judge.Holds), jg(judge.NegativeArrival, judge.Holds)}
-	got := audioSummary(judge.Combine(in))
+	got := audioSummary(judge.Combine(in, false))
 	want := []string{"pass holds", "negative-arrival holds", "timing holds", "crosstalk holds"}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
@@ -46,7 +46,7 @@ func TestCombineVoidKeepsFail(t *testing.T) {
 		jg(judge.NegativeArrival, judge.Fail, judge.AcceptanceDDir.Reason("x")),
 		jg(judge.OwnFrequency, judge.Fail, judge.Content(judge.OwnFrequency).Reason("x")),
 	}
-	got := audioSummary(judge.Combine(in))
+	got := audioSummary(judge.Combine(in, false))
 	want := []string{"negative-arrival fail acceptance-limit/d-dir", "recording-length void sample-tolerance/recording-length",
 		"own-frequency fail content/own-frequency"}
 	if !slices.Equal(got, want) {
@@ -65,7 +65,7 @@ func TestAlignVoidNoFrequencyFail(t *testing.T) {
 		jg(judge.NegativeArrival, judge.Fail, judge.AcceptanceDDir.Reason("x")),
 		jg(judge.Timing, judge.Void, judge.ObservationMarkers.Reason("no marker located")),
 	}
-	js := judge.Combine(in)
+	js := judge.Combine(in, false)
 	got := audioSummary(js)
 	want := []string{"pass void observation-requirement/markers", "negative-arrival fail acceptance-limit/d-dir",
 		"negative-audio void observation-requirement/markers", "timing void observation-requirement/markers",
@@ -87,7 +87,7 @@ func TestAnchorPauseKeepsNetwork(t *testing.T) {
 		jg(judge.NegativeAudio, judge.Holds),
 		jg(judge.NegativeDelivery, judge.Fail, judge.Content(judge.NegativeDelivery).Reason("x")),
 	}
-	got := audioSummary(judge.Combine(in))
+	got := audioSummary(judge.Combine(in, false))
 	want := []string{"negative-delivery fail content/negative-delivery", "negative-audio void sample-tolerance/anchor-gap",
 		"wav-anchors void sample-tolerance/anchor-gap"}
 	if !slices.Equal(got, want) {
@@ -103,7 +103,7 @@ func TestTailBoundVoidsNegativeOnly(t *testing.T) {
 		jg(judge.NegativeAudio, judge.Fail, judge.AcceptanceQPercent.Reason("x")),
 		jg(judge.OwnFrequency, judge.Fail, judge.Content(judge.OwnFrequency).Reason("x")),
 	}
-	got := audioSummary(judge.Combine(in))
+	got := audioSummary(judge.Combine(in, false))
 	want := []string{"negative-audio void derivation/tail-bound-exceeded", "timing void derivation/tail-bound-exceeded",
 		"own-frequency fail content/own-frequency"}
 	if !slices.Equal(got, want) {
@@ -118,8 +118,25 @@ func TestRTPAnchorVoidNoFrequencyFail(t *testing.T) {
 		jg(judge.Crosstalk, judge.Fail, judge.Content(judge.Crosstalk).Reason("x")),
 		jg(judge.Timing, judge.Void, judge.ObservationRTPAnchor.Reason("two marker packets")),
 	}
-	got := audioSummary(judge.Combine(in))
+	got := audioSummary(judge.Combine(in, false))
 	want := []string{"timing void observation-requirement/rtp-anchor", "crosstalk void observation-requirement/rtp-anchor"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// TestNoRTPDirection is M20's wrong address: with no RTP the direction is
+// not aligned and its negative check covers the whole recording, so a
+// tone heard there fails though no marker was located.
+func TestNoRTPDirection(t *testing.T) {
+	in := []judge.Judgment{
+		jg(judge.Timing, judge.Void, judge.ObservationMarkers.Reason("no marker located")),
+		jg(judge.WAVAnchors, judge.Void, judge.ToleranceAnchorGap.Reason("x")),
+		jg(judge.NegativeAudio, judge.Fail, judge.AcceptanceQPercent.Reason("x")),
+	}
+	got := audioSummary(judge.Combine(in, true))
+	want := []string{"negative-audio fail acceptance-limit/q-percent", "wav-anchors void sample-tolerance/anchor-gap",
+		"timing void observation-requirement/markers"}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
