@@ -63,8 +63,22 @@ func Analyze(dir string, t topology.Topology, c Call) []Check {
 			seen[i].Err = fmt.Errorf("capture not read: %w", readErr)
 		}
 	}
+	// A capture that dropped packets cannot show that none broke a rule.
+	stderr, _ := os.ReadFile(filepath.Join(dir, "capture/tcpdump.stderr"))
+	if m := kernelDrops.FindSubmatch(stderr); m != nil && string(m[1]) != "0" {
+		for i := range seen {
+			if seen[i].Err == nil && slices.Contains(notSeen, seen[i].Name) {
+				seen[i].Err, seen[i].Detail = errors.New("not judged"), "void: the capture dropped "+string(m[1])+" packets"
+			}
+		}
+	}
 	return append(checks, seen...)
 }
+
+// notSeen are the checks that pass when the capture holds no packet
+// breaking their rule.
+var notSeen = []string{"sip no failure response", "sip no early body", "sip one invite transaction",
+	"sip no stray message", "rtp no direct path", "rtp no other relay", "ng other relays"}
 
 // AnalyzePortBlock is Analyze with the callee's tone checked before the
 // block, the only time it hears the caller.

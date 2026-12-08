@@ -1674,6 +1674,15 @@ func TestG0Calls(t *testing.T) {
 			r.Smoke[0].OK, r.Smoke[0].Error = false, "exit 1"
 			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
+		{"no NG requests, no drops", func(r *Run) { r.NGRequests, r.Events.NGCommands = nil, 0 }, "ngRequests", "is required for a G0 run with calls"},
+		{"no NG requests, kernel drops", func(r *Run) {
+			r.Captures[0].KernelDrops = new(16)
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "", ""},
+		{"no NG requests, unknown drops", func(r *Run) {
+			r.Captures[0].KernelDrops, r.Captures[0].StatsPrinted = nil, false
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "ngRequests", "is required for a G0 run with calls"},
 	})
 }
 

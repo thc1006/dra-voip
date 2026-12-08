@@ -72,14 +72,15 @@ func evidenceRunDir(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(st.Frames))
+	writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(st.Frames, 0))
 	return dir
 }
 
-// evidenceStderr is tcpdump's stderr after it captured n frames.
-func evidenceStderr(n int) string {
+// evidenceStderr is tcpdump's stderr after it captured n frames and the
+// kernel dropped drops.
+func evidenceStderr(n, drops int) string {
 	return fmt.Sprintf("pid 42\ntcpdump: listening on podman4, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n"+
-		"%d packets captured\n%d packets received by filter\n0 packets dropped by kernel\n", n, n)
+		"%d packets captured\n%d packets received by filter\n%d packets dropped by kernel\n", n, n+drops, drops)
 }
 
 // testSession is the session of a run that started all its containers.
@@ -349,7 +350,7 @@ func TestNGRequests(t *testing.T) {
 	}
 
 	// A capture that cannot be measured whole gives none.
-	writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(1))
+	writeFile(t, dir, "capture/tcpdump.stderr", evidenceStderr(1, 0))
 	if r := evidence(t, dir, testSession()); len(r.NGRequests) > 0 || r.Events.NGCommands != 0 {
 		t.Errorf("ngRequests %+v, ngCommands %d from a capture missing frames", r.NGRequests, r.Events.NGCommands)
 	}
