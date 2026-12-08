@@ -18,6 +18,7 @@ package state
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"strconv"
@@ -69,10 +70,16 @@ const (
 
 func (v Verdict) String() string {
 	switch v {
+	case 0:
+		return "usable"
 	case Corrupt:
 		return "corrupt"
 	case Unreadable:
 		return "unreadable"
+	case Incomplete:
+		return "incomplete"
+	case Foreign:
+		return "foreign"
 	}
 	return "verdict " + strconv.Itoa(int(v))
 }
@@ -85,6 +92,9 @@ type ValueError struct {
 }
 
 func (e *ValueError) Error() string {
+	if e.Path == nil {
+		return fmt.Sprintf("%v: %s", e.Verdict, e.Reason)
+	}
 	where := make([]string, len(e.Path))
 	for i, b := range e.Path {
 		where[i] = strconv.Quote(string(b))
@@ -123,7 +133,8 @@ func Open(path [][]byte, key, value []byte) (Header, []byte, error) {
 	}
 	body := value[:headerLen+n]
 	if stored, sum := binary.BigEndian.Uint32(value[headerLen+n:]), checksum(path, key, body); stored != sum {
-		return bad(Corrupt, "crc32c %08x, computed %08x", stored, sum)
+		_, _, err := bad(Corrupt, "crc32c %08x, computed %08x", stored, sum)
+		return Header{}, nil, fmt.Errorf("%w (%w)", err, errCRC)
 	}
 	if value[2] != EnvelopeVersion {
 		return bad(Unreadable, "envelope version %d", value[2])
@@ -141,9 +152,12 @@ func Open(path [][]byte, key, value []byte) (Header, []byte, error) {
 	return h, value[headerLen:][:n], nil
 }
 
+// errCRC marks a value whose stored crc32c does not match.
+var errCRC = errors.New("crc32c mismatch")
+
 // checksum is the crc32c of prefix(path, key) and then body, the header
-// and payload.
-func checksum(path [][]byte, key, body []byte) uint32 {
+// and payload. Tests swap it for a CPU that sums wrong.
+var checksum = func(path [][]byte, key, body []byte) uint32 {
 	return crc32.Update(crc32.Checksum(prefix(path, key), castagnoli), castagnoli, body)
 }
 

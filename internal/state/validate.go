@@ -1,0 +1,225 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime/debug"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// Verdicts of a verification besides Corrupt and Unreadable. The zero
+// Verdict is a usable database.
+const (
+	// Incomplete is a verification that gave no verdict: it was killed,
+	// timed out or could not read the file. It is no evidence against the
+	// bytes.
+	Incomplete Verdict = iota + 3
+	// Foreign bytes are intact, but another machine's.
+	Foreign
+)
+
+// ExitCode is the exit status of a verification, or a refusal, of v.
+func (v Verdict) ExitCode() int { return 80 + int(v) }
+
+// Report is the one line a verification writes on stdout.
+type Report struct {
+	Verdict  Verdict  `json:"verdict"`
+	Evidence string   `json:"evidence,omitempty"`
+	Path     [][]byte `json:"path,omitempty"` // bucket names from the root, then the key
+	// LostCommit is a usable database whose newest meta page is not
+	// valid: the last commit may be lost.
+	LostCommit bool `json:"lostCommit,omitempty"`
+	// Excluded is why a crc32c mismatch did not stand when read or
+	// summed again: "cpu" or "page cache". The verdict is Incomplete.
+	Excluded string `json:"excluded,omitempty"`
+	// The stored meta/schema and meta/writerMaxSchema, 0 if not read.
+	Schema          uint32 `json:"schema,omitempty"`
+	WriterMaxSchema uint32 `json:"writerMaxSchema,omitempty"`
+}
+
+// selfExe is this binary, which runs the verification.
+var selfExe = "/proc/self/exe"
+
+// Verify checks the state database at path, which must belong to the
+// machine of productUUID, in a child process of this binary, `state
+// verify`, and returns the verdict it reports. A child
+// that ends any other way, or when ctx does, gave no verdict: Incomplete.
+func Verify(ctx context.Context, path, productUUID string) Report {
+	var out, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, selfExe, "state", "verify", path, productUUID)
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	err := cmd.Run()
+	r := Report{Verdict: Incomplete, Evidence: fmt.Sprint(err)}
+	if ps := cmd.ProcessState; ps != nil && ps.Exited() {
+		r = reported(out.Bytes(), ps.ExitCode())
+	}
+	if r.Verdict == Incomplete {
+		first, _, _ := bytes.Cut(stderr.Bytes(), []byte("\n"))
+		r.Evidence = fmt.Sprintf("%s; stderr %q", r.Evidence, first)
+		if ctx.Err() != nil {
+			r.Evidence += "; " + context.Cause(ctx).Error()
+		}
+	}
+	return r
+}
+
+// reported is the verdict of a child that wrote out and exited with code:
+// one line whose verdict has that exit code.
+func reported(out []byte, code int) Report {
+	var r Report
+	line, rest, _ := bytes.Cut(out, []byte("\n"))
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.DisallowUnknownFields()
+	switch err := d.Decode(&r); {
+	case len(rest) > 0:
+		return Report{Verdict: Incomplete, Evidence: fmt.Sprintf("more than one line: %q", out)}
+	case err != nil || r.Verdict > Foreign:
+		return Report{Verdict: Incomplete, Evidence: fmt.Sprintf("no verdict in %q: %v", out, err)}
+	case code != r.Verdict.ExitCode():
+		return Report{Verdict: Incomplete, Evidence: fmt.Sprintf("%v reported with exit status %d", r.Verdict, code)}
+	}
+	return r
+}
+
+// Command is `dra-voip-node state ARGS`, which ARGS selects:
+//
+//	verify PATH PRODUCT_UUID  verifies the state database at PATH read-only
+//	                          and writes one Report line, with the
+//	                          verdict's exit status
+func Command(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 3 || args[0] != "verify" {
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID")
+		return 2
+	}
+	r := verifyFile(args[1], args[2])
+	line, _ := json.Marshal(r)
+	_, _ = stdout.Write(append(line, '\n'))
+	return r.Verdict.ExitCode()
+}
+
+// verifyFile verifies the database at path. A fault reading the mapped
+// file is an I/O error, Incomplete; any other panic is bbolt's assertion
+// on a bad page, Corrupt.
+func verifyFile(path, productUUID string) (r Report) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	var at [][]byte
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p), Path: at, Schema: r.Schema, WriterMaxSchema: r.WriterMaxSchema}
+		if f, ok := p.(interface{ Addr() uintptr }); ok {
+			r.Verdict, r.Evidence = Incomplete, fmt.Sprintf("fault at %#x: %v", f.Addr(), p)
+		}
+	}()
+	f, err := openOwned(path, os.O_RDONLY, 0)
+	if err != nil {
+		return failed(err)
+	}
+	defer func() { _ = f.Close() }()
+	size, err := prefetch(f)
+	if err != nil {
+		return Report{Verdict: Incomplete, Evidence: err.Error()}
+	}
+	r, lost := checkMetas(f, size)
+	if r.Verdict != 0 {
+		return r
+	}
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout, OpenFile: openOwned})
+	if err != nil {
+		return failed(err)
+	}
+	defer func() { _ = db.Close() }()
+	var checked error
+	err = db.View(func(tx *bolt.Tx) error {
+		// Check's goroutine reads the map until it closes the channel.
+		for err := range tx.Check() {
+			checked = cmp.Or(checked, err)
+		}
+		if checked != nil {
+			return nil
+		}
+		if err := checkSchemaAndOwner(tx, productUUID, &r); err != nil || r.Verdict != 0 {
+			return err
+		}
+		return scan(tx, &at)
+	})
+	if checked != nil {
+		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}
+	}
+	if err != nil {
+		schema, writer := r.Schema, r.WriterMaxSchema
+		r = failed(err)
+		r.Schema, r.WriterMaxSchema = schema, writer
+	}
+	r.LostCommit = lost && r.Verdict == 0
+	return r
+}
+
+// readAt is (*os.File).ReadAt, an I/O error in tests.
+var readAt = (*os.File).ReadAt
+
+// prefetch reads all of f with pread before bbolt maps it, so that a read
+// error comes back as an error and not as a fault in the map, and returns
+// its size.
+func prefetch(f *os.File) (int64, error) {
+	buf := make([]byte, 1<<20)
+	var off int64
+	for {
+		n, err := readAt(f, buf, off)
+		off += int64(n)
+		if errors.Is(err, io.EOF) {
+			return off, nil
+		}
+		if err != nil {
+			return off, fmt.Errorf("read at %d: %w", off, err)
+		}
+	}
+}
+
+// failed is the report of err: a ValueError's verdict, and Incomplete
+// for any other error, which is no evidence against the bytes.
+func failed(err error) Report {
+	var ve *ValueError
+	var ex *excludedError
+	switch {
+	case err == nil:
+		return Report{}
+	case errors.As(err, &ex):
+		return Report{Verdict: Incomplete, Evidence: err.Error(), Excluded: ex.cause}
+	case errors.As(err, &ve):
+		// A key may point into the map, which closes before the report
+		// is written.
+		path := make([][]byte, len(ve.Path))
+		for i, p := range ve.Path {
+			path[i] = bytes.Clone(p)
+		}
+		return Report{Verdict: ve.Verdict, Evidence: err.Error(), Path: path}
+	}
+	return Report{Verdict: Incomplete, Evidence: err.Error()}
+}

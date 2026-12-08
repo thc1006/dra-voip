@@ -1,0 +1,116 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"context"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"syscall"
+	"testing"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// files maps each name in dir to its bytes.
+func files(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, e := range es {
+		b, _ := os.ReadFile(filepath.Join(dir, e.Name()))
+		out[e.Name()] = string(b)
+	}
+	return out
+}
+
+func TestRefusal(t *testing.T) {
+	path, b := scenarioFile(t)
+	newer := edited(t, path, b, func(tx *bolt.Tx) error {
+		k := []byte("schema")
+		return tx.Bucket(metaPath[0]).Put(k, Seal(metaPath, k, Header{KindSchema, 1, Binary}, binary.BigEndian.AppendUint32(nil, 2)))
+	})
+	big := bytes16K(t)
+	for _, tc := range []struct {
+		name  string
+		bytes []byte
+		uuid  string
+		eio   bool
+		want  []string
+	}{
+		{"newer schema", newer, testMeta.ProductUUID, false, []string{"unreadable", "stored schema 2, writer max schema 1", "reads schemas [1]", "helm rollback"}},
+		{"16 KiB pages", big, testMeta.ProductUUID, false, []string{"unreadable", "page size 16384", "go back to the release"}},
+		{"foreign", b, "00000000-0000-4000-8000-000000000001", false, []string{"foreign", "stored schema 1", "archive-unreadable"}},
+		{"incomplete", b, testMeta.ProductUUID, true, []string{"incomplete", "input/output error", "archive-unreadable"}},
+	} {
+		if err := os.WriteFile(path, tc.bytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if tc.eio {
+			readAt = func(*os.File, []byte, int64) (int, error) { return 0, syscall.EIO }
+		}
+		msg := verifyFile(path, tc.uuid).Refusal()
+		readAt = (*os.File).ReadAt
+		for _, w := range tc.want {
+			if !strings.Contains(msg, w) {
+				t.Errorf("%s: %q lacks %q", tc.name, msg, w)
+			}
+		}
+	}
+
+	// A refusing verification writes nothing in the state directory.
+	dir := filepath.Dir(path)
+	if err := os.WriteFile(filepath.Join(dir, "lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := files(t, dir)
+	for _, uuid := range []string{testMeta.ProductUUID, "00000000-0000-4000-8000-000000000001"} {
+		Verify(context.Background(), filepath.Join(dir, DBName), uuid)
+	}
+	if after := files(t, dir); !reflect.DeepEqual(before, after) {
+		t.Error("verifying changed the state directory")
+	}
+
+	// A fault in the scan, after step 3, keeps the stored schemas.
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := checksum
+	t.Cleanup(func() { checksum = sum })
+	checksum = func(path [][]byte, key, body []byte) uint32 {
+		if string(path[0]) == "markers" {
+			panic(fakeFault{})
+		}
+		return sum(path, key, body)
+	}
+	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != Incomplete || r.Schema != 1 || r.WriterMaxSchema != 1 {
+		t.Errorf("a fault in the scan: %+v, want incomplete with schemas 1", r)
+	}
+}
+
+// fakeFault is a recovered memory fault, as SetPanicOnFault makes one.
+type fakeFault struct{}
+
+func (fakeFault) Error() string { return "fake fault" }
+func (fakeFault) Addr() uintptr { return 0x1000 }
+func (fakeFault) RuntimeError() {}
