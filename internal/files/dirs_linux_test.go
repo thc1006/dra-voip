@@ -109,3 +109,36 @@ func TestConfigDirCreateFsyncsClaims(t *testing.T) {
 		t.Errorf("calls %q, want %q", calls, want)
 	}
 }
+
+// MakeDir makes a directory of the state directory once, syncs the state
+// directory with it in, and refuses anything else at the name.
+func TestMakeDir(t *testing.T) {
+	var synced []string
+	old := syncDir
+	syncDir = func(dir string) error {
+		_, err := os.Lstat(filepath.Join(dir, "claims"))
+		synced = append(synced, fmt.Sprintf("%s (%v)", filepath.Base(dir), err))
+		return old(dir)
+	}
+	t.Cleanup(func() { syncDir = old })
+	root := t.TempDir()
+	claims := filepath.Join(root, "claims")
+	for range 2 {
+		if err := MakeDir(claims, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fi, err := os.Lstat(claims); err != nil || fi.Mode() != os.ModeDir|0o700 {
+		t.Errorf("%v, %v; want a directory of mode 0700", fi, err)
+	}
+	if want := filepath.Base(root) + " (<nil>)"; len(synced) == 0 || synced[0] != want {
+		t.Errorf("synced %q, want %q first", synced, want)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(claims, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeDir(link, 0o700); err == nil {
+		t.Error("MakeDir over a symlink: no error")
+	}
+}

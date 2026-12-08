@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -75,8 +76,11 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		return err
 	}
 	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
-	if err := makeDirs(n.Claims, n.Journal); err != nil {
-		return err
+	// Root's and 0700, like the state directory.
+	for _, d := range []string{n.Claims, n.Journal} {
+		if err := files.MakeDir(d, 0o700); err != nil {
+			return fmt.Errorf("state directory: %w", err)
+		}
 	}
 	if err := n.selfCheck(ctx); err != nil {
 		return err

@@ -53,21 +53,30 @@ func makeDir(parent, uid string, mode os.FileMode) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(parent, uid)
+	if err := MakeDir(dir, mode); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// MakeDir makes dir with mode, or gives the directory there mode, and
+// syncs its parent.
+func MakeDir(dir string, mode os.FileMode) error {
 	err := os.Mkdir(dir, mode)
 	if err != nil && !errors.Is(err, os.ErrExist) {
-		return "", err
+		return err
 	}
 	fi, err := os.Lstat(dir)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !fi.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", dir)
+		return fmt.Errorf("%s is not a directory", dir)
 	}
 	if err := os.Chmod(dir, mode); err != nil {
-		return "", err
+		return err
 	}
-	return dir, syncDir(parent)
+	return syncDir(filepath.Dir(dir))
 }
 
 // RemoveConfigDir removes uid's config directory in claims, if there, and
