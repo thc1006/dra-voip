@@ -203,3 +203,49 @@ func TestM01RTCPSSRC(t *testing.T) {
 		t.Errorf("reasons = %q, want content/rtcp-ssrc among them", o.Reasons)
 	}
 }
+
+func TestSelftest4aNeedsMix(t *testing.T) {
+	it := item(t, "selftest", "4a")
+	js := []judge.Judgment{jd(judge.Crosstalk, judge.Fail, "content/crosstalk: 1523 Hz in cell 61")}
+	for _, c := range []struct {
+		name string
+		mix  *judge.Mix
+		want bool
+	}{
+		{"mixed in", &judge.Mix{NoneBefore: true, After: true, PeerBefore: true, PeerAfter: true}, true},
+		{"no frame", nil, false},
+		{"there before", &judge.Mix{After: true, PeerBefore: true, PeerAfter: true}, false},
+		{"missing after", &judge.Mix{NoneBefore: true, PeerBefore: true, PeerAfter: true}, false},
+		// The peer's file replaced by the third tone, not mixed with it.
+		{"replaced", &judge.Mix{NoneBefore: true, After: true, PeerBefore: true}, false},
+	} {
+		o, why := Outcome(it, Seen{Judgments: js, Mix: c.mix})
+		if o.Holds != c.want {
+			t.Errorf("%s: holds %t (%s), want %t", c.name, o.Holds, why, c.want)
+		}
+		if declared := slices.Contains(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why))); declared == c.want {
+			t.Errorf("%s: reasons %q, want %s only when it does not hold", c.name, o.Reasons, judge.DerivationDeclaredResult)
+		}
+	}
+}
+
+func TestRTCPMissingCountsForM01Alone(t *testing.T) {
+	missing := jd(judge.RTCP, judge.Fail, "content/rtcp-missing: bridge: no RTCP from 10.77.10.11 to 10.77.10.21")
+	preCells := jd(judge.InjectionPreconditions, judge.InjectionInvalid, "observation-requirement/pre-injection-cells: 3 cells, want 5")
+	for _, c := range []struct {
+		caseID, variant string
+		js              []judge.Judgment
+		want            bool
+	}{
+		// No RTCP reaches a wrong advertised IP, nor B after the relay stops.
+		{"M20", "wrong-advertised-ip", []judge.Judgment{jd(judge.NegativeAudio, judge.Holds), missing}, true},
+		{"T5", "stop-relay", []judge.Judgment{preCells, missing}, true},
+		{"M01", "", []judge.Judgment{passHolds, missing}, false},
+	} {
+		it := item(t, c.caseID, c.variant)
+		o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises})
+		if o.Holds != c.want || !slices.Contains(o.Reasons, runjson.Reason(missing.Reasons[0])) {
+			t.Errorf("%s %s: %+v (%s), want holds %t with the rtcp reason", c.caseID, c.variant, o, why, c.want)
+		}
+	}
+}

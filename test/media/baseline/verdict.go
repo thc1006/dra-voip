@@ -29,6 +29,8 @@ type Seen struct {
 	Judgments []judge.Judgment
 	// Premises are the premises the run reached.
 	Premises []Premise
+	// Mix is where self-test 4a's third tone came in; nil if not found.
+	Mix *judge.Mix
 }
 
 // Outcome compares what a run of it showed with what it declares, and
@@ -36,7 +38,8 @@ type Seen struct {
 // does not hold, and derivation/declared-result when the run reached its
 // premises but not the declared result. A failure undoes any item but
 // one declared fail; short of that, a premise the run did not reach
-// comes first, and the run does not count.
+// comes first, and the run does not count. RTCP missing on a leg counts
+// for M01 alone.
 func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 	o := runjson.Outcome{Declared: it.Declared}
 	for _, k := range it.DeclaredReasons {
@@ -49,7 +52,11 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			}
 		}
 	}
-	if why, ok := failed(it, s.Judgments); ok {
+	js := s.Judgments
+	if it.CaseID != "M01" {
+		js = slices.DeleteFunc(slices.Clone(js), rtcpMissing)
+	}
+	if why, ok := failed(it, js); ok {
 		return o, why
 	}
 	for _, p := range it.Premises {
@@ -60,12 +67,35 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			return o, fmt.Sprintf("premise %s not reached", p)
 		}
 	}
-	held, seen, why := holds(it, s.Judgments)
+	held, seen, why := holds(it, js)
+	if held && it.CaseID == "selftest" && it.Variant == "4a" {
+		held, why = mixed(s.Mix)
+		seen = held
+	}
 	if !seen {
 		o.Reasons = append(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
 	}
 	o.Holds = held
 	return o, why
+}
+
+// rtcpMissing reports whether j fails only for a leg without RTCP.
+func rtcpMissing(j judge.Judgment) bool {
+	return j.Kind == judge.RTCP && len(j.Reasons) > 0 &&
+		!slices.ContainsFunc(j.Reasons, func(r string) bool { return judge.KeyOf(r) != judge.ContentRTCPMissing })
+}
+
+// mixed says whether self-test 4a's crosstalk is the declared one: the
+// third tone came in where the peer's file mixes it in, beside the
+// peer's tone.
+func mixed(m *judge.Mix) (bool, string) {
+	switch {
+	case m == nil:
+		return false, "the frame where the third tone starts is not in the recording"
+	case !m.Holds():
+		return false, fmt.Sprintf("the third tone is not mixed in where it starts: %+v", *m)
+	}
+	return true, "declared checks fail, with the third tone mixed in"
 }
 
 // failed says why a run of it does not hold whatever else it showed: a
