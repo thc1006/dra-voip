@@ -21,6 +21,7 @@ package node
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,9 +38,9 @@ import (
 
 const testMachine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 
-// testSocket is an abstract socket name of this test only.
+// testSocket is an abstract socket name of this test in this process only.
 func testSocket(t *testing.T) string {
-	return "@dra-voip-node-test-" + t.Name()
+	return fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name())
 }
 
 func TestOpenStateFirstStart(t *testing.T) {
