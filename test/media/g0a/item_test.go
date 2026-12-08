@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,5 +68,46 @@ func TestRunItemUnknown(t *testing.T) {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", item[0], item[1]); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
+	}
+}
+
+func TestRunItemT7(t *testing.T) {
+	modules(t, "nf_tables 1 0 - Live 0x0\nnft_numgen 1 0 - Live 0x0\n")
+	clk := &fakeClock{t: time.Unix(1764806400, 0)}
+	f := m01Host(t)
+	d, log := portBlockDeps(t, f, clk)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T7", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, _ := HalfBlockRule(topology.G0a(), m01)
+	b, _ := os.ReadFile(log)
+	if want := "inject block " + rule + "\nlist list table inet dravoip\n"; !strings.HasSuffix(string(b), want) {
+		t.Errorf("nftclock got:\n%s\nwant it to end in:\n%s", b, want)
+	}
+	if len(s.Call.Injections) != 1 || s.Call.Injections[0].Kind != "half-block" || s.Call.Injections[0].NFTCounter == nil {
+		t.Errorf("injections %+v, want one half-block with a counter", s.Call.Injections)
+	}
+}
+
+func TestRunItemT7NoNumgen(t *testing.T) {
+	modules(t, "nf_tables 1 0 - Live 0x0\n")
+	f := m01Host(t)
+	_, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "T7", "")
+	if err == nil || !strings.HasPrefix(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
+		t.Errorf("error %v, want the missing nft_numgen", err)
+	}
+	if c := f.calls(); len(c) > 0 {
+		t.Errorf("podman was called: %q", c)
+	}
+}
+
+// modules points procModules at a file that lists loaded.
+func modules(t *testing.T, loaded string) {
+	old := procModules
+	t.Cleanup(func() { procModules = old })
+	procModules = filepath.Join(t.TempDir(), "modules")
+	if err := os.WriteFile(procModules, []byte(loaded), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

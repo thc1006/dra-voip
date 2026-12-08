@@ -97,7 +97,9 @@ stdout. Items it runs, with nftclock at PATH in relay-1's network
 namespace: T1 with variant 0ms, 200ms or 2000ms, which holds ua-b's
 media back until that long after the connect; T5 with variant
 port-block, which drops ua-a's media 3 s after the connect and again,
-under a second rule, at 8 s. Another item fails the run. Exit
+under a second rule, at 8 s; T7, which drops every second packet of
+ua-a's media from 8 s, and needs nft_numgen loaded. Another item fails
+the run. Exit
 status: 0 when the run check is ok and run.json is written, 1 otherwise,
 2 for a usage error.
 
