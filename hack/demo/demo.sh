@@ -86,7 +86,7 @@ epoch() {
 # ended reads the relay's termination message from the watch of relay-1.
 ended() {
   jq -r '.status.containerStatuses[]? | select(.name == "relay") |
-    (.state.terminated // .lastState.terminated // {}).message // empty' "$out/relay-watch.json" 2>/dev/null |
+    .state.terminated.message // empty' "$out/relay-watch.json" 2>/dev/null |
     head -n 1 >"$out/relay-termination.txt"
   [[ -s $out/relay-termination.txt ]]
 }

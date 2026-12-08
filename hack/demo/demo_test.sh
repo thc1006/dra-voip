@@ -19,8 +19,9 @@
 # Runs hack/demo/demo.sh in a copy of the repository whose hack scripts are
 # fakes, with fake podman, kubectl, go and sleep on PATH, so no cluster or
 # container is made. Each fake logs its arguments to $FAKE_LOG/<name>.
-# FAKE_FAIL=ready keeps the relay from being Ready. Set VERBOSE=1 to print
-# passing checks too.
+# FAKE_FAIL=ready keeps the relay from being Ready, and FAKE_FAIL=laststate
+# gives its watch only a last state. Set VERBOSE=1 to print passing checks
+# too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -79,6 +80,10 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get -n")
     if [[ $* == *--watch* ]]; then
       echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"running\": {}}}]}}"
+      if [[ $FAKE_FAIL == laststate ]]; then
+        echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"running\": {}}, \"lastState\": {\"terminated\": {\"message\": \"old\"}}}]}}"
+        exit
+      fi
       echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"terminated\": {\"message\": \"demo media\"}}}]}}"
     elif grep -q " delete -n " "$FAKE_LOG/kubectl"; then
       exit 1
@@ -199,6 +204,11 @@ FAKE_FAIL=ready KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay not Ready fails demo" has "relay-1 is not Ready"
 check "a relay not Ready shows its Pod first" has 'Pending {"waiting": {"reason": "ContainerCreating"}}'
 check "a relay not Ready shows its log" has "relay log"
+
+# relay-1 does not restart, so an earlier container's end is not its end.
+repo
+FAKE_FAIL=laststate KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a last state alone fails demo" has "no termination message of relay-1"
 
 repo
 FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
