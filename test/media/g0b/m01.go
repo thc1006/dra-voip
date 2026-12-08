@@ -48,6 +48,7 @@ type ops interface {
 	teardown(ctx context.Context, rc RunContext) (cleanup, evidence error)
 	clearNeedsRevert(runID string) error
 	analyze(rc RunContext, c g0a.Call) []g0a.Check
+	recordBuild(ctx context.Context, rc RunContext) error
 	now() time.Time
 }
 
@@ -258,6 +259,10 @@ func (r *run) finish(ctx context.Context) error {
 	}
 	var cleanupErr error
 	if r.started {
+		// Some of it only the workload shows.
+		if err := o.recordBuild(tctx, rc); err != nil {
+			r.errs = append(r.errs, err)
+		}
 		// Teardown gets its own 2 minutes, whatever the stops before took.
 		dctx, dcancel := stopContext(ctx)
 		var evErr error

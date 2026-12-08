@@ -17,6 +17,9 @@ limitations under the License.
 package g0b
 
 import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -120,8 +123,56 @@ func TestEvidenceBuild(t *testing.T) {
 	}
 }
 
+// tarOf is a tar of files, by name.
+func tarOf(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name])), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(files[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// pjsuaArchive writes a docker archive of an image of ours with labels and
+// two layers of build inputs to dir, and returns its config digest.
+func pjsuaArchive(t *testing.T, dir string, labels map[string]string) string {
+	t.Helper()
+	config, err := json.Marshal(map[string]any{"config": map[string]any{"Labels": labels}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha(config)
+	old := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("old\n"), "usr/bin/pjsua": []byte("elf")})
+	top := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("libpj 2.18\n"), inputsPrefix + "configure-args.txt": nil,
+		inputsPrefix + "conf-backend.txt": []byte("PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n"), inputsPrefix + "config-site.sha256": []byte(strings.Repeat("7", 64) + "  config_site.h\n")})
+	manifest := `[{"Config":"` + digest + `.json","Layers":["old.tar","top.tar"]}]`
+	writeFile(t, filepath.Join(dir, "images", "pjsua.tar"), string(tarOf(t, map[string][]byte{
+		"manifest.json": []byte(manifest), digest + ".json": config, "old.tar": old, "top.tar": top})))
+	return "sha256:" + digest
+}
+
 func TestEvidenceImages(t *testing.T) {
 	s, d, rc := evidenceRun(t)
+	labels := map[string]string{"dra-voip.base": "docker.io/library/debian:trixie-slim@sha256:" + strings.Repeat("8", 64),
+		"dra-voip.apt-snapshot.debian": "20261130T210532Z", "dra-voip.apt-snapshot.debian-security": "20261130T220659Z",
+		"dra-voip.upstream.version": "2.18-9-g1ddb4e0f", "dra-voip.upstream.commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a"}
+	pj := &d.Build.Images[0]
+	pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, labels)
+	if err := copyBuildInputs(d, rc.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "images/pjsua/sbom.txt")); err != nil || string(b) != "libpj 2.18\n" {
+		t.Errorf("sbom of the top layer: %q, %v", b, err)
+	}
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +185,14 @@ func TestEvidenceImages(t *testing.T) {
 		k.RepoDigest != runjson.PinnedRef(d.Build.Images[2].RepoDigests[0]) || k.Upstream.Version != "6.1.6" {
 		t.Errorf("kamailio image: %+v", k)
 	}
-	if p := ids["pjsua"]; p.ID != runjson.ImageID(d.Build.Images[0].ConfigDigest) || p.RepoDigest != "" {
+	if p := ids["pjsua"]; p.ID != runjson.ImageID(pj.ConfigDigest) || p.SBOM != "pjsua-sbom" || p.AptSnapshot == nil ||
+		p.Base != runjson.PinnedRef(labels["dra-voip.base"]) || p.Upstream.Commit != "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a" {
 		t.Errorf("pjsua image: %+v", p)
+	}
+	// An archive of another image is refused.
+	pj.ConfigDigest = "sha256:" + strings.Repeat("9", 64)
+	if err := copyBuildInputs(d, rc.Dir); err == nil || !strings.Contains(err.Error(), "has no config") {
+		t.Errorf("another config: %v", err)
 	}
 }
 

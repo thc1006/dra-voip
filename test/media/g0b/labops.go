@@ -82,6 +82,12 @@ func (o labOps) markNeedsRevert(runID string) error {
 
 func (o labOps) bumpRunCount() error { return bumpRunCount(o.d) }
 
+// recordBuild keeps in rc.Dir what run.json says the run ran with: the
+// build inputs of our images.
+func (o labOps) recordBuild(_ context.Context, rc RunContext) error {
+	return copyBuildInputs(o.d, rc.Dir)
+}
+
 func (o labOps) clearNeedsRevert(runID string) error {
 	return labctl.ClearNeedsRevert(o.d.StateDir, o.d.Build.BuildID, runID)
 }

@@ -124,7 +124,8 @@ func (o *fakeOps) teardown(ctx context.Context, _ RunContext) (error, error) {
 	}
 	return o.step("teardown"), o.fail["kamailio-log"]
 }
-func (o *fakeOps) clearNeedsRevert(string) error { return o.step("clearNeedsRevert") }
+func (o *fakeOps) clearNeedsRevert(string) error                 { return o.step("clearNeedsRevert") }
+func (o *fakeOps) recordBuild(context.Context, RunContext) error { return o.step("recordBuild") }
 func (o *fakeOps) analyze(RunContext, g0a.Call) []g0a.Check {
 	_ = o.step("analyze")
 	return []g0a.Check{{Name: "call confirmed", Err: o.fail["smoke"]}}
@@ -214,7 +215,7 @@ func TestRunM01Order(t *testing.T) {
 	s, g := runFake(t, o)
 	want := []string{"preCheck", "startMonitors", "preRun", "startProbes", "probePreRun", "markNeedsRevert", "bumpRunCount",
 		"push", "startCaptures", "startWorkload", "checkImages", "call", "pull", "stopProbes", "stopCaptures", "postRun",
-		"stopMonitors", "teardown", "analyze", "clearNeedsRevert"}
+		"stopMonitors", "recordBuild", "teardown", "analyze", "clearNeedsRevert"}
 	if !slices.Equal(o.steps, want) {
 		t.Errorf("steps\n%q\nwant\n%q", o.steps, want)
 	}

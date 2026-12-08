@@ -52,6 +52,11 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	}
 	ref := refs(r.Files)
 	r.Build = build(s, d)
+	images, err := buildImages(d, rc.Dir)
+	if err != nil {
+		return r, err
+	}
+	r.Build.Images = g0a.BuildImages(rc.Dir, images, ref)
 	r.Clocks = clocks(s, rc, ref)
 	chrony(r.Clocks, s, rc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
@@ -297,9 +302,8 @@ func printable(s string) string {
 	}, s)
 }
 
-// build is what the run ran on: the images the build loaded, the tools,
-// each machine's kernel as the run read it, and the lab's platform and
-// cluster.
+// build is what the run ran on: the tools, each machine's kernel as the
+// run read it, and the lab's platform and cluster.
 func build(s Session, d Deps) runjson.Build {
 	v := d.Build.Versions
 	b := runjson.Build{
@@ -309,15 +313,6 @@ func build(s Session, d Deps) runjson.Build {
 		// The build's checks hold SystemdCgroup to true.
 		Kubernetes: &runjson.Kubernetes{Version: v.Kubernetes, Containerd: v.Containerd, Runc: v.Runc,
 			CNIPlugins: strings.Split(v.KubernetesCNIDeb, "-")[0], Flannel: v.Flannel, SystemdCgroup: true},
-	}
-	for _, im := range d.Build.Images {
-		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ConfigDigest)}
-		// A pulled image is name:tag@digest.
-		if named, _, ok := strings.Cut(im.Ref, "@"); ok && len(im.RepoDigests) > 0 {
-			ri.RepoDigest = runjson.PinnedRef(im.RepoDigests[0])
-			ri.Upstream.Version = named[strings.LastIndex(named, ":")+1:]
-		}
-		b.Images = append(b.Images, ri)
 	}
 	for _, vm := range d.Lab.Names() {
 		f, ok := s.Gates.VMs[vm]
@@ -488,6 +483,10 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	}
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
+	}
+	// The images we build that a G0b run uses.
+	for _, im := range []string{"pjsua", "rtpengine"} {
+		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
 	}
 	for _, vm := range rc.Sets.Clock {
 		list = append(list, fileEntry{"probe-" + vm, "clock-probes", "clock/probe-" + vm + ".txt"})
