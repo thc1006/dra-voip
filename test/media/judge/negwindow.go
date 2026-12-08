@@ -53,24 +53,31 @@ func WindowCells(d Direction, w NegativeWindow, k int) Judgment {
 func SenderCells(d Direction, w NegativeWindow, sent []rtp.Packet, capture string) Judgment {
 	j := Judgment{Direction: d, Kind: SenderEvidence, Result: Holds,
 		Evidence: []string{capture}, EvidenceFrom: w.From, EvidenceTo: w.To}
+	if from, ok := silentSlice(w.From, w.To, sent); ok {
+		j.Result = InjectionInvalid
+		j.Reasons = []string{ObservationSenderCells.Reason("no packet from the sender in the 100 ms from " + from.Format("15:04:05.000"))}
+	}
+	return j
+}
+
+// silentSlice returns the start of the first whole 100 ms from from to to
+// that holds no packet of sent.
+func silentSlice(from, to time.Time, sent []rtp.Packet) (time.Time, bool) {
 	cell := oracle.CellMs * time.Millisecond
-	n := int(w.To.Sub(w.From) / cell)
+	n := int(to.Sub(from) / cell)
 	sending := make([]bool, max(n, 0))
 	for _, p := range sent {
-		if p.At.Before(w.From) {
+		if p.At.Before(from) {
 			continue
 		}
-		if i := int(p.At.Sub(w.From) / cell); i < len(sending) {
+		if i := int(p.At.Sub(from) / cell); i < len(sending) {
 			sending[i] = true
 		}
 	}
 	for i, ok := range sending {
 		if !ok {
-			from := w.From.Add(time.Duration(i) * cell)
-			j.Result = InjectionInvalid
-			j.Reasons = []string{ObservationSenderCells.Reason("no packet from the sender in the 100 ms from " + from.Format("15:04:05.000"))}
-			break
+			return from.Add(time.Duration(i) * cell), true
 		}
 	}
-	return j
+	return time.Time{}, false
 }

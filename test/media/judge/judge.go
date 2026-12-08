@@ -72,9 +72,9 @@ func Results() []Result {
 
 // Direction is one direction of media in a call, between two UAs.
 type Direction struct {
-	CallID string
-	From   string
-	To     string
+	CallID string `json:"callID"`
+	From   string `json:"from"`
+	To     string `json:"to"`
 }
 
 // Judgment is one check of one run. Whether it is sensitive to
@@ -82,31 +82,33 @@ type Direction struct {
 // the lab's records, so they are worked out when the judgment is written
 // to run.json.
 type Judgment struct {
-	ID        string
-	Direction Direction
-	Kind      Kind
-	Result    Result
+	ID        string    `json:"id"`
+	Direction Direction `json:"direction"`
+	Kind      Kind      `json:"kind"`
+	Result    Result    `json:"result"`
 	// Reasons are "<category>/<item>: <text>".
-	Reasons []string
+	Reasons []string `json:"reasons"`
 	// Evidence holds the IDs of the files, captures and injections used.
-	Evidence []string
+	Evidence []string `json:"evidence"`
 	// EvidenceFrom and EvidenceTo bound the evidence on the main time line,
 	// both ends included.
-	EvidenceFrom time.Time
-	EvidenceTo   time.Time
+	EvidenceFrom time.Time `json:"evidenceFrom"`
+	EvidenceTo   time.Time `json:"evidenceTo"`
 	// InEventUncertainty is set when a frequency shows up between the
 	// bounds of an event, in no cell for sure.
-	InEventUncertainty bool
+	InEventUncertainty bool `json:"inEventUncertainty"`
 	// Notes say what the result rests on without being reasons.
-	Notes []string
+	Notes []string `json:"notes"`
 	// Parse counts what could not be read in the captures used.
-	Parse []Parse
+	Parse []Parse `json:"parse"`
 }
 
 // Parse counts what the analyzer could not read in a capture: SIP
 // datagrams that did not parse, pcapng sections it does not support and
 // fragments of datagrams it could not put together.
 type Parse struct {
-	Path                                            string
-	UnparsedSIP, UnsupportedSections, Unreassembled int
+	Path                string `json:"path"`
+	UnparsedSIP         int    `json:"unparsedSIP"`
+	UnsupportedSections int    `json:"unsupportedSections"`
+	Unreassembled       int    `json:"unreassembled"`
 }
