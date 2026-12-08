@@ -1,0 +1,42 @@
+# A Claim's request gets a device only from a class whose selectors all
+# hold, so a class without a driver selector, or with dra.voip under
+# another name, would let any namespace's Claim take a block (design 7.5).
+# This chart's class selects dra.voip and has no extended resource; every
+# other class selects one other driver, in exactly the form below. The
+# policy does not check classes that exist before it. Requests of other
+# versions are converted to v1 first.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: deviceclasses.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [resource.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deviceclasses]
+  variables:
+    - name: expressions
+      expression: object.spec.?selectors.orValue([]).filter(s, has(s.cel)).map(s, s.cel.expression)
+  validations:
+    - expression: >-
+        object.metadata.name != 'dra.voip' ||
+        ('device.driver == "dra.voip"' in variables.expressions && !has(object.spec.extendedResourceName))
+      message: the class dra.voip keeps its selector of the driver dra.voip and has no extendedResourceName
+    - expression: >-
+        object.metadata.name == 'dra.voip' || variables.expressions.exists(x,
+        x.matches('''^device[.]driver == ("[a-z0-9]([-a-z0-9.]*[a-z0-9])?"|'[a-z0-9]([-a-z0-9.]*[a-z0-9])?')$''') &&
+        x.substring(18, size(x) - 1) != 'dra.voip')
+      message: >-
+        a device class other than dra.voip has a selector that is exactly device.driver == and the quoted
+        name of another driver
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: deviceclasses.dra.voip
+spec:
+  policyName: deviceclasses.dra.voip
+  validationActions: [Deny]
