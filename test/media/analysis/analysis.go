@@ -35,10 +35,14 @@ const File = "analysis.json"
 // Analysis is what the analysis of one run found. Times are on the main
 // time line; durations are in ms.
 type Analysis struct {
-	RunID      string           `json:"runID"`
-	Events     []Event          `json:"events"`
-	Directions []Direction      `json:"directions"`
-	Judgments  []judge.Judgment `json:"judgments"`
+	RunID      string      `json:"runID"`
+	Events     []Event     `json:"events"`
+	Directions []Direction `json:"directions"`
+	SDPs       []SDP       `json:"sdps"`
+	RTCP       []RTCPLeg   `json:"rtcp"`
+	// Parse counts what the captures read held that could not be read.
+	Parse     []judge.Parse    `json:"parse"`
+	Judgments []judge.Judgment `json:"judgments"`
 }
 
 // Event is an injection with its bounds, E_min and E_max, and where they
@@ -79,6 +83,81 @@ type Direction struct {
 	// ReceivingVM is "not covered" in G0a, which has no capture there.
 	ReceivingVM string          `json:"receivingVM"`
 	EndMarker   judge.EndStatus `json:"endMarker"`
+	// FirstSample is T1's first real sample; Mix is self-test 4a's
+	// assertions. Each is nil where the run has none.
+	FirstSample *FirstSample `json:"firstSample,omitempty"`
+	Mix         *Mix         `json:"mix,omitempty"`
+}
+
+// FirstSample is the first sample from the peer placed in the recording:
+// its frame, and r and X in ms.
+type FirstSample struct {
+	Pos int64   `json:"pos"`
+	RMs float64 `json:"rMs"`
+	XMs float64 `json:"xMs"`
+}
+
+// Mix is where the third tone came in and what was heard around it.
+type Mix struct {
+	Lo         int64 `json:"lo"`
+	Hi         int64 `json:"hi"`
+	NoneBefore bool  `json:"noneBefore"`
+	After      bool  `json:"after"`
+	PeerBefore bool  `json:"peerBefore"`
+	PeerAfter  bool  `json:"peerAfter"`
+	Holds      bool  `json:"holds"`
+}
+
+// MixOf returns m with whether it holds.
+func MixOf(m judge.Mix) *Mix {
+	return &Mix{m.Lo, m.Hi, m.NoneBefore, m.After, m.PeerBefore, m.PeerAfter, m.Holds()}
+}
+
+// SDP is one of a call's four SDPs: its address, RTP port, a=rtcp port
+// (0 without one) and payload types, none without an audio line.
+type SDP struct {
+	Role         string    `json:"role"`
+	At           time.Time `json:"at"`
+	Addr         string    `json:"addr"`
+	Port         uint16    `json:"port"`
+	RTCPPort     uint16    `json:"rtcpPort"`
+	PayloadTypes []uint8   `json:"payloadTypes"`
+}
+
+// SDPs returns the four SDPs of c in the order they were sent.
+func SDPs(c judge.CallSDPs) []SDP {
+	var out []SDP
+	for _, m := range []struct {
+		role string
+		msg  judge.SDPMsg
+	}{{"offer", c.Offer}, {"relay-offer", c.RelayOffer}, {"relay-answer", c.RelayAnswer}, {"answer", c.Answer}} {
+		s := SDP{Role: m.role, At: m.msg.At, Addr: m.msg.ConnAddr.String()}
+		if a := m.msg.Audio; a != nil {
+			s.Port, s.RTCPPort, s.PayloadTypes = a.Port, a.RTCPPort, a.PayloadTypes
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// RTCPLeg is what a capture point saw of RTCP from Src to Dst.
+type RTCPLeg struct {
+	Point             string   `json:"point"`
+	Src               string   `json:"src"`
+	Dst               string   `json:"dst"`
+	Count             int      `json:"count"`
+	CNAMEs            []string `json:"cnames"`
+	LongestIntervalMs float64  `json:"longestIntervalMs"`
+}
+
+// RTCPLegs returns the legs judge.RTCPRecord found at capture point.
+func RTCPLegs(point string, legs []judge.RTCPLeg) []RTCPLeg {
+	var out []RTCPLeg
+	for _, l := range legs {
+		out = append(out, RTCPLeg{point, l.Src.String(), l.Dst.String(), l.Count, l.CNAMEs,
+			float64(l.LongestInterval) / float64(time.Millisecond)})
+	}
+	return out
 }
 
 // Column counts a network column's packets by verdict.
