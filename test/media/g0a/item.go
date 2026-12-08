@@ -47,13 +47,27 @@ const killAt = "PJSUA_KILL_AT_MS"
 var wrongIP = netip.MustParseAddr("192.0.2.1")
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
-// baseline, with nftclock at host path bin where the item injects.
-func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
-	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bin, caseID, variant)
+// baseline, with nftclock at host path bin where the item injects. seed
+// picks what the item leaves to chance.
+func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, caseID, variant string, seed uint64) (Session, error) {
+	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bin, caseID, variant, seed)
 }
 
-func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
+func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID, variant string, seed uint64) (Session, error) {
 	switch caseID {
+	case "crosstalk":
+		t := topology.G0a()
+		switch variant {
+		case "same-relay":
+			d.variant = kamailiocfg.Variant{SameRelay: true}
+			t = d.variant.Topology(t)
+		case "different-relay":
+		default:
+			return Session{}, fmt.Errorf("g0a does not run item %s, variant %q", caseID, variant)
+		}
+		// ua-c starts 0 to 500 ms after ua-a is ready.
+		d.beside, d.besideAfter = &Call{"ua-c", "ua-d", c.Duration}, time.Duration(seed%501)*time.Millisecond
+		return runSession(ctx, d, t, dir, runID, c)
 	case "selftest":
 		t := topology.G0a()
 		if variant == "4a" {

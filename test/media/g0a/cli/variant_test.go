@@ -55,7 +55,7 @@ func TestVariantT1(t *testing.T) {
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
 	baselineFile, _ := filepath.Abs("../../runjson/testdata/g0a-baseline.json")
 	var item string
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _, caseID, variant string) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _, caseID, variant string, _ uint64) (g0a.Session, error) {
 		item = caseID + " " + variant
 		s := g0a.Session{Call: g0a.CallRecord{Injections: []runjson.Injection{{ID: "unblock", Kind: "unblock"}}}}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -107,7 +107,7 @@ func TestVariantSeed(t *testing.T) {
 func TestVariantNotJudged(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _, _, _ string) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _, _, _ string, _ uint64) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return g0a.Session{}, err
 		}

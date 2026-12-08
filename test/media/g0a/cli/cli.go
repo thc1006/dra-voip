@@ -90,11 +90,14 @@ and run.json has the injection.
 variant runs the m01 call of 20s as item C, variant V, of the G0 baseline
 and writes the run's record to DIR/run.json, as a baseline run with the
 item's declared outcome and FILE's sha256. FILE is an oracle-v1.json; it
-need not be approved yet. N seeds nothing yet and is random by default.
-The outcome holds only once the run is judged, which g0run does not do
-yet. It writes the run check to DIR/checks.txt and stdout. Items it runs:
-the self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only
-the relay's answer in the SDP, or has the relay echo the caller's media;
+need not be approved yet. N is random by default and picks how long after
+ua-a is ready ua-c starts, 0 to 500 ms, in crosstalk. The outcome holds
+only once the run is judged, which g0run does not do yet. It writes the
+run check to DIR/checks.txt and stdout. Items it runs: crosstalk with
+variant different-relay, in which ua-c calls ua-d through relay-2 during
+ua-a's call, or same-relay, in which both calls go through relay-1; the
+self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only the
+relay's answer in the SDP, or has the relay echo the caller's media;
 self-test 4a, in which ua-b's play file mixes in 1523 Hz from its fifth
 second; M20 with variant wrong-advertised-ip, in which relay-1 puts
 192.0.2.1 in its SDP; T6 with variant kill, in which ua-b's wrapper kills
@@ -183,6 +186,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		outcome.Reasons, outcome.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
 		in.CaseID, in.Variant, in.Purpose = o.item.CaseID, o.item.Variant, "baseline"
 		in.Seed, in.OracleSHA256, in.Outcome = &runjson.Seed{Value: o.seed}, runjson.SHA256(sum), &outcome
+		if o.item.CaseID == "crosstalk" {
+			in.Seed.Controls = []runjson.SeedControl{"call-start-jitter"}
+		}
 	}
 	// A signal cancels the run; RunM01 still tears it down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -202,7 +208,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	case "variant":
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, o.nftclock, o.item.CaseID, o.item.Variant)
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, o.nftclock, o.item.CaseID, o.item.Variant, o.seed)
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}

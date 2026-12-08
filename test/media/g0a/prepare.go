@@ -96,13 +96,8 @@ func Prepare(dir, runID string, t topology.Topology, c Call, seed uint64, runtim
 // runtime is docker. The directory must be missing or empty; of runs that
 // find it so at once, only one claims it.
 func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn Tone, runtime string) error {
-	var specs []playfile.Spec
-	for _, ua := range []string{c.Caller, c.Callee} {
-		s, err := PlaySpec(t, ua, c, seed, tn)
-		if err != nil {
-			return err
-		}
-		specs = append(specs, s)
+	if _, err := PlaySpec(t, c.Caller, c, seed, tn); err != nil {
+		return err
 	}
 	switch entries, err := os.ReadDir(dir); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -114,19 +109,13 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	if err := claim(dir, runID); err != nil {
 		return err
 	}
-	for _, d := range []string{"kamailio", "capture", "logs", c.Caller + "/in", c.Caller + "/out", c.Callee + "/in", c.Callee + "/out"} {
+	for _, d := range []string{"kamailio", "capture", "logs"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err
 		}
 	}
-	if runtime == "docker" {
-		// Rootful docker has no keep-id: the UAs write as uid 10001. The
-		// sticky bit keeps other users from replacing what they wrote.
-		for _, ua := range []string{c.Caller, c.Callee} {
-			if err := os.Chmod(filepath.Join(dir, ua, "out"), 0o777|os.ModeSticky); err != nil {
-				return err
-			}
-		}
+	if err := layOutUAs(dir, t, c, seed, tn, runtime); err != nil {
+		return err
 	}
 	b, err := json.Marshal(callJSON{c.Caller, c.Callee, c.Duration.String()})
 	if err != nil {
@@ -148,8 +137,30 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	if err := writeVariant(dir, kamailiocfg.Variant{}); err != nil {
 		return err
 	}
-	for _, s := range specs {
-		if err := wav.Write(filepath.Join(dir, s.UA, "in/tone.wav"), sampleRate, playfile.Build(s)); err != nil {
+	return nil
+}
+
+// layOutUAs makes the in and out directories of c's UAs in run directory
+// dir and writes their play files.
+func layOutUAs(dir string, t topology.Topology, c Call, seed uint64, tn Tone, runtime string) error {
+	for _, ua := range []string{c.Caller, c.Callee} {
+		s, err := PlaySpec(t, ua, c, seed, tn)
+		if err != nil {
+			return err
+		}
+		for _, d := range []string{"in", "out"} {
+			if err := os.MkdirAll(filepath.Join(dir, ua, d), 0o755); err != nil {
+				return err
+			}
+		}
+		// Rootful docker has no keep-id: the UAs write as uid 10001. The
+		// sticky bit keeps other users from replacing what they wrote.
+		if runtime == "docker" {
+			if err := os.Chmod(filepath.Join(dir, ua, "out"), 0o777|os.ModeSticky); err != nil {
+				return err
+			}
+		}
+		if err := wav.Write(filepath.Join(dir, ua, "in/tone.wav"), sampleRate, playfile.Build(s)); err != nil {
 			return err
 		}
 	}
