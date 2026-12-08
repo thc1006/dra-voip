@@ -194,12 +194,21 @@ func TestSavedProcess(t *testing.T) {
 	if ok, err := q.Alive(); err != nil || ok {
 		t.Fatalf("previous boot %v %v", ok, err)
 	}
+	// As stored after a restart, without the PID namespace.
+	stored := p
+	stored.PIDNamespace = 0
+	if ok, err := stored.Alive(); err != nil || !ok {
+		t.Fatalf("live, without its PID namespace %v %v", ok, err)
+	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
 	if ok, err := p.Alive(); err != nil || ok {
 		t.Fatalf("exited %v %v", ok, err)
+	}
+	if ok, err := stored.Alive(); err != nil || ok {
+		t.Fatalf("exited, without its PID namespace %v %v", ok, err)
 	}
 }
 

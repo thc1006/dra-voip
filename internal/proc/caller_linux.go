@@ -145,8 +145,10 @@ var openPidfd = func(pid int) (int, error) { return unix.PidfdOpen(pid, 0) }
 
 // Alive reports whether the process i names still runs: same boot, same
 // start time and PID namespace, and a pidfd that has not signaled exit.
+// An identity stored before a restart has no PID namespace; the boot and
+// start time name the process (design L286).
 func (i Identity) Alive() (bool, error) {
-	if i.PID <= 0 || i.BootID == "" || i.PIDNamespace == 0 {
+	if i.PID <= 0 || i.BootID == "" {
 		return false, errors.New("proc: incomplete process identity")
 	}
 	boot, err := bootID()
@@ -172,6 +174,9 @@ func (i Identity) Alive() (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	if i.PIDNamespace == 0 {
+		now.PIDNamespace = 0
 	}
 	if now != i {
 		return false, nil
