@@ -23,7 +23,8 @@
 # dra-voip-node answers AlreadyAuthorized and one RelayEpoch stays.
 # Then dra-voip-node leaves the worker, the worker's state.db is removed
 # and the node comes back: the EndpointOwnership remembers that the block
-# was granted, so the node does not publish it again as free. Each check
+# was granted, so the node stops on row 9 of the reconcile table before it
+# registers and does not publish the block again as free. Each check
 # goes to OUT_DIR/failures.txt. The cluster is deleted at the end.
 
 set -o errexit -o nounset -o pipefail
@@ -73,18 +74,27 @@ epochs=$("${kubectl[@]}" get relayepochs -o json | jq '.items | length')
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s
 
 say "the node's records lost"
-device=$("${kubectl[@]}" get endpointownerships -o json | jq -r '.items[0].spec.blocks[0].name')
+eo=$("${kubectl[@]}" get endpointownerships -o json)
+record=$(jq -r '.items[0].metadata.name' <<<"$eo")
+device=$(jq -r '.items[0].spec.blocks[0].name' <<<"$eo")
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type merge \
   -p '{"spec":{"template":{"spec":{"nodeSelector":{"dra.voip/demo":"away"}}}}}'
 "${kubectl[@]}" wait -n dra-voip-system --for=delete pod -l app.kubernetes.io/name=dra-voip-node --timeout=120s
 podman exec "$worker" rm /var/lib/dra-voip/state.db
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type json \
   -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/dra.voip~1demo"}]'
-# A node that refuses to register never becomes Ready.
-"${kubectl[@]}" rollout status -n dra-voip-system daemonset/dra-voip-node --timeout=120s || true
-# The helper publishes within 30 s of the node starting.
-sleep 30
+# Its record in the API says that this incarnation wrote it, and
+# state.db has none: the local state went back.
+want="record $record: reconcile row 9 is not handled yet"
+tries=60
+until stopped=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node -o json |
+  jq -r --arg n "$worker" 'first(.items[] | select(.spec.nodeName == $n) | .status.containerStatuses[]? |
+    (.state.terminated // .lastState.terminated // empty) | .message // .reason)') && [[ -n $stopped ]]; do
+  ((--tries)) || fail "dra-voip-node did not come back on $worker and stop within 120 s"
+  sleep 2
+done
 "${kubectl[@]}" logs -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --tail=-1 >"$out/node-after-loss.log" || true
+[[ $stopped == "$want" ]] || fail "dra-voip-node stopped with \"$stopped\", not \"$want\"; see $out/node-after-loss.log"
 if "${kubectl[@]}" get resourceslices -o json |
   jq -e --arg n "$worker" --arg d "$device" '.items[] | select(.spec.nodeName == $n) | .spec.devices[]? | select(.name == $d)' >/dev/null; then
   fail "$worker publishes $device again after losing its records; see $out/node-after-loss.log"

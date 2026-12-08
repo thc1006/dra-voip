@@ -19,9 +19,10 @@
 # Runs hack/demo/failures.sh in a copy of the repository with a fake
 # cluster.sh, and fake kubectl, podman and sleep on PATH, so no cluster is
 # needed. FAKE_RELAY_LOG is the log of the relay container, FAKE_AGAIN_LOG
-# that of the container again, FAKE_EPOCHS the number of RelayEpochs and
-# FAKE_DEVICE the device the worker's slice lists. Set VERBOSE=1 to print
-# passing checks too.
+# that of the container again, FAKE_EPOCHS the number of RelayEpochs,
+# FAKE_DEVICE the device the worker's slice lists and FAKE_STOPPED the
+# termination message of dra-voip-node on the worker, none if empty. Set
+# VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -34,6 +35,7 @@ fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log
 replayed='level=INFO msg="second AuthorizeStart" result=OK epoch=e1 detail="" err=<nil>'
 refused='level=INFO msg=AuthorizeStart result=AlreadyAuthorized epoch="" detail=""'
+export FAKE_STOPPED='record rec-1: reconcile row 9 is not handled yet'
 
 fake() { # DIR NAME BODY
   printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\n%s\n' "${2##*/}" "$3" >"$1/$2"
@@ -52,7 +54,12 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     echo "{\"kind\": \"Pod\", \"spec\": {\"containers\": [{\"name\": \"relay\", \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]}}"
     ;;
   "get relayepochs") jq -n --argjson n "$FAKE_EPOCHS" "{items: [range(\$n) | {}]}" ;;
-  "get endpointownerships") echo "{\"items\": [{\"spec\": {\"blocks\": [{\"name\": \"dev-a\"}]}}]}" ;;
+  "get endpointownerships") echo "{\"items\": [{\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}]}}]}" ;;
+  "get pods")
+    jq -n --arg m "$FAKE_STOPPED" "{items: [{spec: {nodeName: \"dravoip-g1-demo-worker\"}, status: {containerStatuses: [
+      if \$m == \"\" then {state: {waiting: {reason: \"ContainerCreating\"}}}
+      else {state: {waiting: {reason: \"CrashLoopBackOff\"}}, lastState: {terminated: {reason: \"Error\", message: \$m}}} end]}}]}"
+    ;;
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\", \"devices\": [{\"name\": \"$FAKE_DEVICE\"}]}}]}" ;;
   "logs -n")
     case "$6 $8" in
@@ -115,6 +122,12 @@ check "no answer to the second process fails" has "the container again did not a
 
 FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=2 FAKE_DEVICE=dev-b run "$tmp/out"
 check "two RelayEpochs fail" has "2 RelayEpochs, want 1"
+
+FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b FAKE_STOPPED='' run "$tmp/out"
+check "a node that never comes back fails" has "dra-voip-node did not come back on dravoip-g1-demo-worker and stop within 120 s"
+
+FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b FAKE_STOPPED='panic: nil map' run "$tmp/out"
+check "a node stopped for another reason fails" has 'dra-voip-node stopped with "panic: nil map", not "record rec-1: reconcile row 9 is not handled yet"'
 
 FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-a run "$tmp/out"
 check "a block published again fails" has "dravoip-g1-demo-worker publishes dev-a again after losing its records"
