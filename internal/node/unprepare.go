@@ -212,10 +212,10 @@ type podGone struct {
 	reported bool
 }
 
-// reportPodsGone logs and records, once per claim, a block that stays held
-// for PodGoneTime after its ResourceClaim is gone or no longer reserved for
-// the block's Pod: kubelet has not called Unprepare. The node cannot read
-// Pods; the claims of its namespaces name their Pods.
+// reportPodsGone logs and records, once per claim and process, a block
+// that stays held for PodGoneTime after its ResourceClaim is gone or no
+// longer reserved for the block's Pod: kubelet has not called Unprepare.
+// The node cannot read Pods; the claims of its namespaces name their Pods.
 func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) error {
 	now := n.Boottime()
 	if n.gone != nil && time.Duration(now-n.listed) < podsGoneEvery {
@@ -246,7 +246,9 @@ func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) er
 		}
 		for _, c := range l.Items {
 			for _, r := range c.Status.ReservedFor {
-				reserved[string(c.UID)+"/"+string(r.UID)] = true
+				if r.APIGroup == "" && r.Resource == "pods" {
+					reserved[string(c.UID)+"/"+string(r.UID)] = true
+				}
 			}
 		}
 	}

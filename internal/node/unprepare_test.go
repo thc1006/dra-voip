@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
@@ -333,5 +334,41 @@ func TestReportPodsGone(t *testing.T) {
 	want := `"kind":"pod-gone","data":{"block":"` + testBlock + `","claim":"` + testUID + `","pod":"` + testPod + `"}`
 	if !strings.Contains(tn.log.String(), want) {
 		t.Errorf("events %q, want %s", tn.log.String(), want)
+	}
+}
+
+// Only a core Pod of the block's Pod UID in its claim's reservedFor keeps
+// a held block from being reported.
+func TestReportPodsGoneConsumers(t *testing.T) {
+	const other = "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+	for _, c := range []struct {
+		name     string
+		reserved []resourceapi.ResourceClaimConsumerReference
+		want     int
+	}{
+		{"its Pod and another consumer", []resourceapi.ResourceClaimConsumerReference{
+			{Resource: "pods", Name: "relay-1", UID: testPod}, {APIGroup: "example.com", Resource: "widgets", Name: "w", UID: other}}, 0},
+		{"another Pod", []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "relay-2", UID: other}}, 1},
+		{"pods of another group", []resourceapi.ResourceClaimConsumerReference{
+			{APIGroup: "example.com", Resource: "pods", Name: "relay-1", UID: testPod}}, 1},
+		{"another core resource", []resourceapi.ResourceClaimConsumerReference{{Resource: "widgets", Name: "relay-1", UID: testPod}}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			tn.mustPrepare(t)
+			claim := testClaim(testUID)
+			claim.Name = "relay-1-endpoint"
+			claim.Status.ReservedFor = c.reserved
+			kube := fake.NewClientset(claim)
+			for _, after := range []time.Duration{0, PodGoneTime} {
+				tn.Boottime = func() int64 { return 42 + int64(after) }
+				if err := tn.reportPodsGone(t.Context(), kube); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := strings.Count(tn.log.String(), `"kind":"pod-gone"`); got != c.want {
+				t.Errorf("%d pod-gone events, want %d", got, c.want)
+			}
+		})
 	}
 }
