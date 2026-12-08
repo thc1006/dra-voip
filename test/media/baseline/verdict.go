@@ -1,0 +1,135 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package baseline
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// Seen is what a run of an item showed.
+type Seen struct {
+	Judgments []judge.Judgment
+	// Premises are the premises the run reached.
+	Premises []Premise
+}
+
+// Outcome compares what a run of it showed with what it declares, and
+// says why it holds or not. Its reasons are those of every judgment that
+// does not hold. A failure undoes any item but one declared fail; short
+// of that, a premise the run did not reach comes first, and the run does
+// not count.
+func Outcome(it Item, s Seen) (runjson.Outcome, string) {
+	o := runjson.Outcome{Declared: it.Declared}
+	for _, k := range it.DeclaredReasons {
+		o.DeclaredReasons = append(o.DeclaredReasons, runjson.Reason(k.Reason("declared")))
+	}
+	for _, j := range s.Judgments {
+		for _, r := range j.Reasons {
+			if j.Result != judge.Holds && !slices.Contains(o.Reasons, runjson.Reason(r)) {
+				o.Reasons = append(o.Reasons, runjson.Reason(r))
+			}
+		}
+	}
+	if why, ok := failed(it, s.Judgments); ok {
+		return o, why
+	}
+	for _, p := range it.Premises {
+		if !slices.Contains(s.Premises, p) {
+			r := runjson.Reason(judge.ExecutionPremise.Reason(string(p) + " not reached"))
+			o.NotCounted = []runjson.Reason{r}
+			o.Reasons = append([]runjson.Reason{r}, o.Reasons...)
+			return o, fmt.Sprintf("premise %s not reached", p)
+		}
+	}
+	var why string
+	o.Holds, why = holds(it, s.Judgments)
+	return o, why
+}
+
+// failed says why a run of it does not hold whatever else it showed: a
+// judgment fails, or a clean call of a pass item did not match frame for
+// frame. An item declared fail is left to holds.
+func failed(it Item, js []judge.Judgment) (string, bool) {
+	if it.Declared == "fail" {
+		return "", false
+	}
+	if it.Declared == "pass" && slices.ContainsFunc(js, func(j judge.Judgment) bool { return hasKey(j, judge.DerivationCleanMatch) }) {
+		return "a clean call did not match frame for frame", true
+	}
+	for _, j := range js {
+		if j.Result == judge.Fail {
+			return fmt.Sprintf("%s fails", j.Kind), true
+		}
+	}
+	return "", false
+}
+
+// holds decides an outcome from judgments with no failure that undoes
+// it. An item
+// declared fail holds if each declared check fails, whatever else fails.
+// A void or injection-invalid item holds if each declared reason is on a
+// judgment with the declared result, whatever else is void. Pass and
+// negative need a judgment of their kind; they and condition need every
+// judgment to hold.
+func holds(it Item, js []judge.Judgment) (bool, string) {
+	switch it.Declared {
+	case "fail":
+		for _, k := range it.Checks {
+			switch res, found := result(js, k); {
+			case !found:
+				return false, fmt.Sprintf("declared check %s has no judgment", k)
+			case res == judge.Holds:
+				return false, fmt.Sprintf("declared check %s holds", k)
+			case res != judge.Fail:
+				return false, fmt.Sprintf("declared check %s is %s", k, res)
+			}
+		}
+		return true, "declared checks fail"
+	case "void", "injection-invalid":
+		for _, k := range it.DeclaredReasons {
+			if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return string(j.Result) == string(it.Declared) && hasKey(j, k) }) {
+				return false, fmt.Sprintf("declared reason %s is missing", k)
+			}
+		}
+		return true, "declared reasons found"
+	case "pass":
+		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == judge.Pass }) {
+			return false, "no pass judgment"
+		}
+	case "negative":
+		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return slices.Contains(negatives, j.Kind) }) {
+			return false, "no negative judgment"
+		}
+	}
+	if len(js) == 0 {
+		return false, "no judgment"
+	}
+	for _, j := range js {
+		if j.Result != judge.Holds {
+			return false, fmt.Sprintf("%s is %s", j.Kind, j.Result)
+		}
+	}
+	return true, "every judgment holds"
+}
+
+func hasKey(j judge.Judgment, k judge.Key) bool {
+	return slices.ContainsFunc(j.Reasons, func(r string) bool { return judge.KeyOf(r) == k })
+}

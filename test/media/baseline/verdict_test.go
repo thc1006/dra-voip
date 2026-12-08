@@ -1,0 +1,135 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package baseline
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// item returns the G0a item caseID variant of the table.
+func item(t *testing.T, caseID, variant string) Item {
+	t.Helper()
+	i := slices.IndexFunc(Items("g0a-podman"), func(it Item) bool { return it.CaseID == caseID && it.Variant == variant })
+	if i < 0 {
+		t.Fatalf("no item %s %s", caseID, variant)
+	}
+	return Items("g0a-podman")[i]
+}
+
+var notObserved = jd(judge.InjectionPreconditions, judge.InjectionInvalid,
+	"observation-requirement/injection-event: pidwatch saw no exit")
+
+func TestPremiseFirst(t *testing.T) {
+	it := item(t, "T3", "no-stop")
+	// The declared reason is there, and a void too, but pidwatch did not
+	// see the relay run: the run does not count, whatever it found.
+	o, why := Outcome(it, Seen{Judgments: []judge.Judgment{notObserved, captureVoid}, Premises: []Premise{PremiseCapture}})
+	if o.Holds || len(o.NotCounted) != 1 || judge.KeyOf(string(o.NotCounted[0])) != judge.ExecutionPremise {
+		t.Fatalf("premise missed: %+v, want not counted for execution/premise", o)
+	}
+	if !strings.Contains(why, string(PremisePidwatchRunning)) {
+		t.Errorf("why = %q, want it to name %s", why, PremisePidwatchRunning)
+	}
+	if !slices.Contains(o.Reasons, runjson.Reason(captureVoid.Reasons[0])) || o.Reasons[0] != o.NotCounted[0] {
+		t.Errorf("reasons = %q, want the premise first and then the judgments'", o.Reasons)
+	}
+	o, _ = Outcome(it, Seen{Judgments: []judge.Judgment{notObserved}, Premises: it.Premises})
+	if !o.Holds || o.NotCounted != nil {
+		t.Errorf("premises reached: %+v, want it to hold", o)
+	}
+}
+
+func TestFailBeforePremise(t *testing.T) {
+	// A content failure is not hidden among the reasons not to count.
+	it := item(t, "T3", "no-stop")
+	o, why := Outcome(it, Seen{Judgments: []judge.Judgment{notObserved, rtcpFail}, Premises: []Premise{PremiseCapture}})
+	if o.Holds || o.NotCounted != nil || why != "rtcp fails" {
+		t.Fatalf("%+v (%s), want it not to hold for the rtcp fail, with nothing not counted", o, why)
+	}
+}
+
+func TestDeclaredReasonBesideOtherVoids(t *testing.T) {
+	it := item(t, "T3", "no-stop")
+	js := []judge.Judgment{notObserved, passVoid, captureVoid}
+	if o, why := Outcome(it, Seen{Judgments: js, Premises: it.Premises}); !o.Holds || len(o.Reasons) != 3 {
+		t.Errorf("%+v (%s), want it to hold with all three reasons", o, why)
+	}
+}
+
+func TestDeclaredReasonBesideRTCPFail(t *testing.T) {
+	it := item(t, "T3", "no-stop")
+	o, why := Outcome(it, Seen{Judgments: []judge.Judgment{notObserved, rtcpFail}, Premises: it.Premises})
+	if o.Holds || why != "rtcp fails" {
+		t.Errorf("%+v (%s), want it not to hold for the rtcp fail", o, why)
+	}
+}
+
+func TestSelftest1OnlySDP(t *testing.T) {
+	o, why := Outcome(item(t, "selftest", "1"), Seen{Judgments: []judge.Judgment{sdpFail, jd(judge.Packets, judge.Holds)}})
+	if o.Holds || why != "declared check packets holds" {
+		t.Errorf("%+v (%s), want it not to hold for packets", o, why)
+	}
+}
+
+func TestDeclaredResults(t *testing.T) {
+	negHolds := jd(judge.NegativeArrival, judge.Holds)
+	wavVoid := jd(judge.RecordingLength, judge.Void, "derivation/wav-structure: lengths 0")
+	cleanMatch := jd(judge.Pass, judge.Void, "derivation/clean-match: frame 12 differs")
+	for _, c := range []struct {
+		name, caseID, variant string
+		js                    []judge.Judgment
+		want                  bool
+	}{
+		{"pass", "M01", "", []judge.Judgment{passHolds, negHolds}, true},
+		{"pass with a void", "M01", "", []judge.Judgment{passHolds, captureVoid}, false},
+		{"pass with no pass judgment", "M01", "", []judge.Judgment{negHolds}, false},
+		{"pass not matched frame for frame", "crosstalk", "same-relay", []judge.Judgment{cleanMatch}, false},
+		{"negative", "M20", "port-block", []judge.Judgment{negHolds, passHolds}, true},
+		{"negative with no negative judgment", "M20", "port-block", []judge.Judgment{passHolds}, false},
+		{"condition", "T1", "200ms", []judge.Judgment{jd(judge.Timing, judge.Holds)}, true},
+		{"condition with no judgment", "T1", "200ms", nil, false},
+		{"condition with a void", "T1", "200ms", []judge.Judgment{passHolds, passVoid}, false},
+		{"fail", "selftest", "2", []judge.Judgment{sdpFail, rtcpFail}, true},
+		{"fail with no judgment", "selftest", "2", []judge.Judgment{passHolds}, false},
+		{"void", "T6", "kill", []judge.Judgment{wavVoid}, true},
+		{"void reason on an invalid injection", "T6", "kill",
+			[]judge.Judgment{jd(judge.InjectionPreconditions, judge.InjectionInvalid, wavVoid.Reasons...)}, false},
+		{"injection-invalid", "T3", "no-stop", []judge.Judgment{notObserved}, true},
+		{"injection-invalid reason on a void", "T3", "no-stop",
+			[]judge.Judgment{jd(judge.InjectionPreconditions, judge.Void, notObserved.Reasons...)}, false},
+	} {
+		it := item(t, c.caseID, c.variant)
+		if o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises}); o.Holds != c.want {
+			t.Errorf("%s: holds %t (%s), want %t", c.name, o.Holds, why, c.want)
+		}
+	}
+}
+
+func TestM01RTCPSSRC(t *testing.T) {
+	o, why := Outcome(item(t, "M01", ""), Seen{Judgments: []judge.Judgment{passHolds, rtcpFail}})
+	if o.Holds || why != "rtcp fails" {
+		t.Fatalf("%+v (%s), want it not to hold for the rtcp fail", o, why)
+	}
+	if !slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return judge.KeyOf(string(r)) == judge.ContentRTCPSSRC }) {
+		t.Errorf("reasons = %q, want content/rtcp-ssrc among them", o.Reasons)
+	}
+}
