@@ -28,15 +28,16 @@ import (
 // nothing to place the cells by, so PASS, own-frequency, crosstalk and
 // negative-audio are void for the same reasons, whatever they found; any
 // other timing void moves only the negative window. What they found is
-// kept in their notes. A direction with noRTP is not aligned and its
-// negative check covers the whole recording, so nothing of it is voided.
+// kept in their notes. A direction with noRTP is not aligned, so its
+// timing judgment is dropped and its negative check, over the whole
+// recording, depends only on the WAV anchors.
 func Combine(js []Judgment, noRTP bool) []Judgment {
+	if noRTP {
+		js = slices.DeleteFunc(slices.Clone(js), func(j Judgment) bool { return j.Kind == Timing })
+	}
 	out := slices.Clone(js)
 	order := Kinds()
 	slices.SortStableFunc(out, func(a, b Judgment) int { return slices.Index(order, a.Kind) - slices.Index(order, b.Kind) })
-	if noRTP {
-		return out
-	}
 	for _, v := range js {
 		if v.Result != Void || v.Kind != WAVAnchors && v.Kind != Timing {
 			continue

@@ -126,18 +126,26 @@ func TestRTPAnchorVoidNoFrequencyFail(t *testing.T) {
 }
 
 // TestNoRTPDirection is M20's wrong address: with no RTP the direction is
-// not aligned and its negative check covers the whole recording, so a
-// tone heard there fails though no marker was located.
+// not aligned, so it has no timing to be void, and its negative check
+// covers the whole recording. A tone heard there fails though no marker
+// was located, and with nothing heard the direction holds.
 func TestNoRTPDirection(t *testing.T) {
-	in := []judge.Judgment{
-		jg(judge.Timing, judge.Void, judge.ObservationMarkers.Reason("no marker located")),
-		jg(judge.WAVAnchors, judge.Void, judge.ToleranceAnchorGap.Reason("x")),
-		jg(judge.NegativeAudio, judge.Fail, judge.AcceptanceQPercent.Reason("x")),
-	}
-	got := audioSummary(judge.Combine(in, true))
-	want := []string{"negative-audio fail acceptance-limit/q-percent", "wav-anchors void sample-tolerance/anchor-gap",
-		"timing void observation-requirement/markers"}
-	if !slices.Equal(got, want) {
-		t.Errorf("%q, want %q", got, want)
+	noMarker := jg(judge.Timing, judge.Void, judge.ObservationMarkers.Reason("no marker located"))
+	for _, tc := range []struct {
+		name string
+		in   []judge.Judgment
+		want []string
+	}{
+		{"a tone heard", []judge.Judgment{noMarker, jg(judge.NegativeAudio, judge.Fail, judge.AcceptanceQPercent.Reason("x"))},
+			[]string{"negative-audio fail acceptance-limit/q-percent"}},
+		{"nothing heard", []judge.Judgment{noMarker, jg(judge.NegativeAudio, judge.Holds), jg(judge.RecordingLength, judge.Holds)},
+			[]string{"negative-audio holds", "recording-length holds"}},
+		{"void WAV anchors", []judge.Judgment{noMarker, jg(judge.WAVAnchors, judge.Void, judge.ToleranceAnchorGap.Reason("x")),
+			jg(judge.NegativeAudio, judge.Holds)},
+			[]string{"negative-audio void sample-tolerance/anchor-gap", "wav-anchors void sample-tolerance/anchor-gap"}},
+	} {
+		if got := audioSummary(judge.Combine(tc.in, true)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
