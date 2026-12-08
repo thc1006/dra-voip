@@ -39,17 +39,19 @@ import (
 // each image, relative to the working directory.
 var ImageRecords = "_output/images"
 
-// runImage is an image a run uses; we build the ours.
+// runImage is an image a run uses. We build the ours; pkg names the main
+// package of one we build from Debian packages alone.
 type runImage struct {
 	name, ref string
 	ours      bool
+	pkg       string
 }
 
 // runImages are the images of a run in the order it resolves them.
-var runImages = []runImage{{"rtpengine", RTPengineImage, true}, {"kamailio", kamailiocfg.Image, false}, {"pjsua", PjsuaImage, true}}
+var runImages = []runImage{{"rtpengine", RTPengineImage, true, ""}, {"kamailio", kamailiocfg.Image, false, ""}, {"pjsua", PjsuaImage, true, ""}}
 
 // nftHelperImage is the image a port-block run adds.
-var nftHelperImage = runImage{"nft-helper", NftHelperImage, true}
+var nftHelperImage = runImage{"nft-helper", NftHelperImage, true, "nftables"}
 
 // runImages are the images of this run.
 func (r *runner) runImages() []runImage {

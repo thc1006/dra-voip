@@ -204,10 +204,6 @@ func kamailioRecord(in EvidenceInput, files []runjson.File) (*runjson.Kamailio, 
 func buildImages(dir string, images []Image, ref func(string) runjson.ID) []runjson.Image {
 	var out []runjson.Image
 	for _, im := range images {
-		// run.json 1 wants an upstream commit, which Debian packages lack.
-		if im.Name == nftHelperImage.name {
-			continue
-		}
 		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ID)}
 		if !strings.HasPrefix(im.Ref, runjson.OurImages) {
 			// name:tag@digest, pulled by repo@digest.
@@ -224,6 +220,9 @@ func buildImages(dir string, images []Image, ref func(string) runjson.ID) []runj
 		ri.AptSnapshot = &runjson.AptSnapshot{Debian: runjson.SnapshotTime(l["dra-voip.apt-snapshot.debian"]),
 			DebianSecurity: runjson.SnapshotTime(l["dra-voip.apt-snapshot.debian-security"])}
 		ri.Upstream = runjson.Upstream{Version: l["dra-voip.upstream.version"], Commit: runjson.UpstreamCommit(l["dra-voip.upstream.commit"])}
+		if im.Name == nftHelperImage.name {
+			ri.Upstream = runjson.Upstream{Version: packageVersion(filepath.Join(dir, "images", im.Name, "sbom.txt"), nftHelperImage.pkg), FromPackages: true}
+		}
 		if b, err := os.ReadFile(filepath.Join(dir, "images", im.Name, "flush-patch.txt")); err == nil && l["dra-voip.upstream.patch"] != "" {
 			ri.Upstream.Patch = &runjson.Patch{Description: l["dra-voip.upstream.patch"], Content: string(b),
 				SHA256: runjson.SHA256(l["dra-voip.upstream.patch.sha256"])}
@@ -405,4 +404,16 @@ func hashFile(name string) (string, int64, error) {
 		return "", 0, err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), n, nil
+}
+
+// packageVersion is "<pkg> <version>" from an image's sbom.txt, whose lines
+// are package, version and architecture; "" if pkg is not listed.
+func packageVersion(sbom, pkg string) string {
+	b, _ := os.ReadFile(sbom)
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Split(strings.TrimSuffix(l, "\n"), "\t"); len(f) == 3 && f[0] == pkg {
+			return pkg + " " + f[1]
+		}
+	}
+	return ""
 }

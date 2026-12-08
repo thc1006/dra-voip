@@ -201,10 +201,13 @@ func TestPortblockRunJSON(t *testing.T) {
 	}) {
 		t.Errorf("files %+v lack the readings", got.Files)
 	}
-	// Version 1 of run.json cannot record an image without an upstream
-	// commit; the image's SBOM is among the files.
-	if slices.ContainsFunc(got.Build.Images, func(im runjson.Image) bool { return im.Name == "nft-helper" }) ||
-		!slices.ContainsFunc(got.Files, func(f runjson.File) bool { return f.ID == "nft-helper-sbom" && f.Kind == "sbom" }) {
-		t.Errorf("build.images %+v, files %+v; want no nft-helper image and its sbom file", got.Build.Images, got.Files)
+	// Version 2 of run.json lists the image, built from packages alone.
+	i := slices.IndexFunc(got.Build.Images, func(im runjson.Image) bool { return im.Name == "nft-helper" })
+	if i < 0 {
+		t.Fatalf("build.images %+v lack the nft-helper", got.Build.Images)
+	}
+	if im := got.Build.Images[i]; got.SchemaVersion != 2 || im.Upstream != (runjson.Upstream{Version: "nftables 1.1.3-1", FromPackages: true}) ||
+		im.SBOM != "nft-helper-sbom" || im.ID != runjson.ImageID("sha256:"+fakeID(NftHelperImage)) {
+		t.Errorf("schemaVersion %d, nft-helper image %+v", got.SchemaVersion, im)
 	}
 }
