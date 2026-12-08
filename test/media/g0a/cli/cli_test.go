@@ -39,7 +39,8 @@ import (
 )
 
 // fakePodman puts a podman that prints out on every call, and leaves a
-// file beside itself, alone on PATH.
+// file beside itself, alone on PATH. It sets the memory floor to 0 GiB, so
+// the run does not stop on the host's MemAvailable.
 func fakePodman(t *testing.T, out string) (called string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -48,6 +49,7 @@ func fakePodman(t *testing.T, out string) (called string) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+	t.Setenv(g0a.MinAvailableVar, "0")
 	return filepath.Join(bin, "podman.called")
 }
 
@@ -280,6 +282,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv(g0a.MinAvailableVar, "0")
 	out := filepath.Join(t.TempDir(), "run")
 	// Buffered, and waited on with the marker: a run that returns before
 	// the marker must not leave the test waiting forever.
@@ -330,6 +333,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv(g0a.MinAvailableVar, "0")
 	t.Setenv("OUT", out)
 	code, _, stderr := run2("m01", "-out", out)
 	if code != 1 || !strings.Contains(stderr, "is not empty") {
@@ -356,6 +360,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv(g0a.MinAvailableVar, "0")
 	if code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run")); code != 1 || !strings.Contains(stderr, "create network") {
 		t.Errorf("exit %d, stderr %q; want 1 and the failed network create", code, stderr)
 	}
