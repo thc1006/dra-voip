@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -240,6 +241,39 @@ func TestReconcileStartWaitsForScan(t *testing.T) {
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: {}}
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
 		t.Errorf("with an incomplete scan: %v, want a retry", err)
+	}
+}
+
+// An AuthorizeStart whose CAS took effect without an answer is committed
+// at start while its caller runs, and abandoned once it has ended (row 5).
+func TestReconcileStartAuthorizeRow5(t *testing.T) {
+	for _, c := range []struct {
+		alive bool
+		want  string
+	}{{true, "Starting"}, {false, "Prepared"}} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		tn.api.lostCAS = 1
+		if r := tn.authorize(t); r.Result != authority.Unavailable {
+			t.Fatalf("alive %v: reply %+v, want Unavailable", c.alive, r)
+		}
+		tn.Alive = func(proc.Identity) (bool, error) { return c.alive, nil }
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		ext := tn.api.eo.DeepCopy()
+		if err := tn.reconcileStart(context.Background(), ext); err != nil {
+			t.Fatalf("alive %v: reconcileStart: %v", c.alive, err)
+		}
+		g, err := tn.gen(t)
+		if want := uint64(ext.Status.Generation); err != nil || g.LocalGen != want || g.AckedGen != want {
+			t.Errorf("alive %v: gens local %d acked %d, %v; want %d", c.alive, g.LocalGen, g.AckedGen, err, want)
+		}
+		if b := tn.block(t); b.State != c.want {
+			t.Errorf("alive %v: block %s, want %s", c.alive, b.State, c.want)
+		}
 	}
 }
 
