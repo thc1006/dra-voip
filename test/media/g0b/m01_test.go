@@ -126,6 +126,9 @@ func (o *fakeOps) teardown(ctx context.Context, _ RunContext) (error, error) {
 }
 func (o *fakeOps) clearNeedsRevert(string) error                 { return o.step("clearNeedsRevert") }
 func (o *fakeOps) recordBuild(context.Context, RunContext) error { return o.step("recordBuild") }
+func (o *fakeOps) writeRunJSON(RunContext, Session, g0a.Call) error {
+	return o.step("writeRunJSON")
+}
 func (o *fakeOps) analyze(RunContext, g0a.Call) []g0a.Check {
 	_ = o.step("analyze")
 	return []g0a.Check{{Name: "call confirmed", Err: o.fail["smoke"]}}
@@ -215,7 +218,7 @@ func TestRunM01Order(t *testing.T) {
 	s, g := runFake(t, o)
 	want := []string{"preCheck", "startMonitors", "preRun", "startProbes", "probePreRun", "markNeedsRevert", "bumpRunCount",
 		"push", "startCaptures", "startWorkload", "checkImages", "call", "pull", "stopProbes", "stopCaptures", "postRun",
-		"stopMonitors", "recordBuild", "teardown", "analyze", "clearNeedsRevert"}
+		"stopMonitors", "recordBuild", "teardown", "analyze", "writeRunJSON", "clearNeedsRevert"}
 	if !slices.Equal(o.steps, want) {
 		t.Errorf("steps\n%q\nwant\n%q", o.steps, want)
 	}
@@ -242,7 +245,7 @@ func TestRunM01NotStarted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, g := runFake(t, tc.o)
-			if s.Verdict.OK || g.Passed() || tc.o.steps[len(tc.o.steps)-1] != tc.last {
+			if n := len(tc.o.steps); s.Verdict.OK || g.Passed() || tc.o.steps[n-2] != tc.last || tc.o.steps[n-1] != "writeRunJSON" {
 				t.Errorf("steps %q", tc.o.steps)
 			}
 			for _, p := range s.Verdict.Parts {
@@ -282,6 +285,16 @@ func TestRunM01TeardownOnCancel(t *testing.T) {
 	}
 	if s.Verdict.OK || !strings.Contains(strings.Join(s.Verdict.Parts[5].Reasons, " "), "relay-1 still there") {
 		t.Errorf("verdict %+v", s.Verdict)
+	}
+}
+
+func TestRunM01RunJSONFails(t *testing.T) {
+	o := &fakeOps{fail: map[string]error{"writeRunJSON": errors.New("run.json: lab.tcQdisc: is required")}}
+	s, _ := runFake(t, o)
+	ev := s.Verdict.Parts[6]
+	if s.Verdict.OK || ev.Name != "evidence" || ev.OK || !strings.Contains(strings.Join(ev.Reasons, " "), "lab.tcQdisc: is required") ||
+		slices.Contains(o.steps, "clearNeedsRevert") {
+		t.Errorf("verdict %+v, steps %q", s.Verdict, o.steps)
 	}
 }
 

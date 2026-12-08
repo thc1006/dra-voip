@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -175,6 +176,25 @@ func TestLabM01RelativeState(t *testing.T) {
 	code := run([]string{"lab", "m01", "-state", "state", "-out", "run"}, &bytes.Buffer{}, &bytes.Buffer{})
 	if code != 0 || !filepath.IsAbs(state) {
 		t.Errorf("exit %d, state directory %q; want an absolute path, as the ssh key's must be", code, state)
+	}
+}
+
+func TestLabM01Commits(t *testing.T) {
+	sum := strings.Repeat("ab", 32)
+	for _, tc := range []struct {
+		version string
+		want    runjson.Commits
+	}{
+		{"commit " + sum + "\ndirty false\ndescribe v0.1.0\n", runjson.Commits{Test: runjson.Commit(sum), Analyzer: runjson.Commit(sum)}},
+		{"commit " + sum + "\ndirty true\ndescribe v0.1.0-dirty\n", runjson.Commits{Test: runjson.Commit(sum), Analyzer: runjson.Commit(sum), TestDirty: true}},
+	} {
+		if got := commitsOf(tc.version); got != tc.want {
+			t.Errorf("%q: got %+v, want %+v", tc.version, got, tc.want)
+		}
+	}
+	// A test binary is not linked with a commit.
+	if c := defaultDeps(t.TempDir()).Commits; c.Test != "unknown" || c.Analyzer != "unknown" {
+		t.Errorf("commits of a binary without one: %+v", c)
 	}
 }
 

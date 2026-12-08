@@ -131,6 +131,19 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext) error {
 	return errors.Join(err, cerr, werr)
 }
 
+// writeRunJSON writes the run.json of run s, which must validate; the
+// error is one line, for the verdict.
+func (o labOps) writeRunJSON(rc RunContext, s Session, c g0a.Call) error {
+	r, err := Evidence(s, o.d, rc, c)
+	if err == nil {
+		err = g0a.WriteRunJSON(rc.Dir, r)
+	}
+	if err != nil {
+		return fmt.Errorf("run.json not written: %s", strings.ReplaceAll(err.Error(), "\n", "; "))
+	}
+	return nil
+}
+
 func (o labOps) clearNeedsRevert(runID string) error {
 	return labctl.ClearNeedsRevert(o.d.StateDir, o.d.Build.BuildID, runID)
 }

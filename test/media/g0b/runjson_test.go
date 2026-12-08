@@ -524,6 +524,46 @@ func TestEvidenceChrony(t *testing.T) {
 	}
 }
 
+func TestEvidenceSmokeScope(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.Smoke = []g0a.Check{{Name: "ua-a call confirmed", Detail: "200 OK"}}
+	s.Verdict = Judge(s, s.Smoke, nil, nil)
+	s.Tail = map[string]TailCoverage{"ua-1": {MarginMs: 150, Covered: true}}
+	s.Verdict.Parts[2].Notes = notes(s, "clock")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range r.Smoke {
+		names = append(names, c.Name)
+	}
+	want := []string{"run", "ua-a call confirmed", "lab precondition", "lab clock", "lab monitors", "lab post-run", "lab cleanup"}
+	if !slices.Equal(names, want) || !r.Smoke[0].OK || !strings.Contains(r.Smoke[3].Detail, "wavpoll only") {
+		t.Errorf("smoke checks %q, want %q: %+v", names, want, r.Smoke)
+	}
+	// A run that did not start, or failed a step, did not run.
+	s.Execution = []string{"execution/call: pjsua exited 1"}
+	s.Gates.NotStarted = []string{"precondition/lab-table: missing"}
+	s.Verdict = Judge(s, s.Smoke, nil, nil)
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Smoke[0].OK ||
+		r.Smoke[0].Error != "precondition/lab-table: missing; execution/call: pjsua exited 1" || r.Smoke[2].OK {
+		t.Errorf("a run held back: %v, %+v", err, r.Smoke)
+	}
+}
+
+func TestWriteRunJSONRefusesInvalid(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.Build.Commit = ""
+	err := labOps{d}.writeRunJSON(rc, s, evidenceCall)
+	if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "commits.lab: is required") {
+		t.Errorf("got %v, want one line naming commits.lab", err)
+	}
+	if _, err := os.Stat(filepath.Join(rc.Dir, "run.json")); !os.IsNotExist(err) {
+		t.Errorf("an invalid run.json was left: %v", err)
+	}
+}
+
 func TestEvidenceTools(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	d.Build.Images[0].Kind = "archive"

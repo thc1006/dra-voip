@@ -52,6 +52,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	ref := refs(r.Files)
+	r.Smoke = smokeChecks(s)
 	r.Build = build(s, d)
 	images, err := buildImages(d, rc.Dir)
 	if err != nil {
@@ -322,6 +323,26 @@ func kernelReadings(k map[string]lab.KernelState, record runjson.ID) []runjson.K
 		}
 		out = append(out, runjson.KernelReading{Host: runjson.Name(m), Tainted: k[m].Tainted, Release: k[m].Release,
 			BootID: k[m].BootID, Record: record})
+	}
+	return out
+}
+
+// smokeChecks are the checks of run s that run.json records: whether it
+// ran, then its smoke checks, then each part of its verdict but smoke and
+// evidence, whose notes say what the part did not judge.
+func smokeChecks(s Session) []runjson.SmokeCheck {
+	why := slices.Concat(notStarted(s), s.Execution)
+	out := []runjson.SmokeCheck{{Name: "run", OK: len(why) == 0, Error: printable(strings.Join(why, "; "))}}
+	out = append(out, g0a.SmokeChecks(s.Smoke)...)
+	for _, p := range s.Verdict.Parts {
+		if p.Name == "smoke" || p.Name == "evidence" {
+			continue
+		}
+		c := runjson.SmokeCheck{Name: "lab " + p.Name, OK: p.OK, Detail: printable(strings.Join(p.Notes, "; "))}
+		if !p.OK {
+			c.Error = printable(strings.Join(p.Reasons, "; "))
+		}
+		out = append(out, c)
 	}
 	return out
 }
