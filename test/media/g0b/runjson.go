@@ -57,6 +57,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	r.Build.Images = g0a.BuildImages(rc.Dir, images, ref)
+	if r.Build.Pjsua, err = g0a.PjsuaBuild(filepath.Join(rc.Dir, "images", "pjsua")); err != nil {
+		return r, err
+	}
 	r.Clocks = clocks(s, rc, ref)
 	chrony(r.Clocks, s, rc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {

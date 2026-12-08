@@ -189,6 +189,9 @@ func TestEvidenceImages(t *testing.T) {
 		p.Base != runjson.PinnedRef(labels["dra-voip.base"]) || p.Upstream.Commit != "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a" {
 		t.Errorf("pjsua image: %+v", p)
 	}
+	if p := r.Build.Pjsua; p == nil || p.ConferenceBackend != "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND" || p.ConfigSiteSHA256 != runjson.SHA256(strings.Repeat("7", 64)) {
+		t.Errorf("pjsua build: %+v", p)
+	}
 	// An archive of another image is refused.
 	pj.ConfigDigest = "sha256:" + strings.Repeat("9", 64)
 	if err := copyBuildInputs(d, rc.Dir); err == nil || !strings.Contains(err.Error(), "has no config") {
