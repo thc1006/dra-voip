@@ -164,16 +164,6 @@ func (n *Node) Clean(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// quarantine moves block from state from to Quarantined for reason.
-func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
-	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
-		if b.State != from {
-			return b.State, nil
-		}
-		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: reason})
-	})
-}
-
 // cool moves Cleaning block to Cooling once no socket holds its ports. A
 // live socket there is conflicting evidence, except on the gateIngress of
 // a block never authorized, whose relay may stop after Unprepare (design

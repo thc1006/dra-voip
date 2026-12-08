@@ -55,8 +55,9 @@ type Node struct {
 	// Dump scans the host's network namespace: sockdiag.Read outside tests.
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
 	// Caller checks a claim socket's caller for Pod podUID: proc.CheckCaller.
-	Caller      func(pidfd, pid int, podUID string) (proc.Identity, error)
-	RelayEpochs RelayEpochs
+	Caller           func(pidfd, pid int, podUID string) (proc.Identity, error)
+	RelayEpochs      RelayEpochs
+	BlockQuarantines BlockQuarantines
 	// Alive tells whether a relay still runs: proc.Identity.Alive.
 	Alive func(proc.Identity) (bool, error)
 	// Packets counts block's inbound media packets: nftcount media-<block>.
