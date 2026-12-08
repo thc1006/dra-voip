@@ -181,3 +181,26 @@ func TestRunItemT6NoAutoRec(t *testing.T) {
 		}
 	}
 }
+
+func TestRunItemT6Kill(t *testing.T) {
+	f := m01Host(t).on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
+	dir := runDir(t)
+	if _, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, "/bin/nftclock", "T6", "kill"); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	argvHas(t, c, run("ua-b "), "-e PJSUA_KILL_AT_MS=25000 ")
+	if slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, "exec dravoip-g0a-ua-b sh -c printf") }) {
+		t.Error("q was sent to the callee its wrapper kills")
+	}
+	writeFile(t, dir, "ua-b/out/wrapper.log", "1.0 1.1 START 7\n25.0 25.1 KILL 7\n")
+	files, err := evidenceFiles(dir, m01)
+	if err != nil || !slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == "ua-b-wrapper-log" && f.Kind == "wrapper-log" }) {
+		t.Errorf("evidence files %+v, %v; want ua-b-wrapper-log", files, err)
+	}
+	// A callee that was not killed fails the run.
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", "kill"); err == nil ||
+		!strings.Contains(err.Error(), "exited with 0, want 137") {
+		t.Errorf("error %v, want the callee's exit 0", err)
+	}
+}

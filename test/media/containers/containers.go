@@ -152,6 +152,7 @@ type Spec struct {
 	Mounts      []Mount
 	Workdir     string
 	CapAdd      []string
+	Env         map[string]string
 	Args        []string
 }
 
@@ -273,6 +274,9 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	}
 	if s.Workdir != "" {
 		args = append(args, "-w", s.Workdir)
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.Env)) {
+		args = append(args, "-e", k+"="+s.Env[k])
 	}
 	args = append(args, s.Image)
 	return append(args, s.Args...), nil

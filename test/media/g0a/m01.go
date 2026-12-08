@@ -44,13 +44,15 @@ type deps struct {
 	// one of them is the nft-helper; variant, how its Kamailio config
 	// differs from M01's; mix, a tone mixed into the callee's play file;
 	// advertise, the address relay-1 puts in its SDP, if not its own;
-	// noAutoRec, whether the callee runs without --auto-rec.
+	// noAutoRec, whether the callee runs without --auto-rec; calleeEnv,
+	// the environment of the callee's wrapper.
 	extra     int
 	nft       bool
 	variant   kamailiocfg.Variant
 	mix       *playfile.Mix
 	advertise netip.Addr
 	noAutoRec bool
+	calleeEnv map[string]string
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -261,6 +263,9 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 	}{{c.Callee, calleeArgs}, {c.Caller, callerArgs}} {
 		u, _ := t.UA(ua.name) // checked by CallerArgs
 		s := uaSpec(t, r.dir, r.labels, u, ua.args)
+		if ua.name == c.Callee {
+			s.Env = r.d.calleeEnv
+		}
 		r.logf("%s pjsua argv:\n\t%s", s.Name, strings.Join(ua.args, "\n\t"))
 		if err := r.start(ctx, s, ua.args); err != nil {
 			return err
@@ -285,12 +290,17 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 	var errs []error
 	for _, ua := range []string{c.Caller, c.Callee} {
 		n := containerName(t, ua)
-		code, err := QuitUA(ctx, r.rt, n)
+		quit, want := QuitUA, 0
+		if ua == c.Callee && r.d.calleeEnv[killAt] != "" {
+			// Its wrapper kills pjsua, with SIGKILL, in place of q.
+			quit, want = waitUA, 128+9
+		}
+		code, err := quit(ctx, r.rt, n)
 		step := n + " quit"
 		if err == nil {
 			step = fmt.Sprintf("%s quit, exit %d", n, code)
-			if code != 0 {
-				err = fmt.Errorf("exited with %d", code)
+			if code != want {
+				err = fmt.Errorf("exited with %d, want %d", code, want)
 			}
 		}
 		errs = append(errs, r.step(step, err))

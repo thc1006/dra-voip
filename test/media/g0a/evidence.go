@@ -392,7 +392,7 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 	for _, ua := range []string{c.Caller, c.Callee} {
 		list = append(list, entry{ua + "-wav", "wav", ua + "/out/rec.wav"}, entry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
 			entry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, entry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
-			entry{ua + "-tone", "tone", ua + "/in/tone.wav"})
+			entry{ua + "-tone", "tone", ua + "/in/tone.wav"}, entry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})
 	}
 	for _, im := range append(slices.Clone(runImages), nftHelperImage) {
 		if im.ours {

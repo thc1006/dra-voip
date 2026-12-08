@@ -91,6 +91,10 @@ func TestStartArgs(t *testing.T) {
 		name: "workdir",
 		spec: containers.Spec{Name: "dravoip-x", Image: "img", Workdir: "/cfg", Mounts: []containers.Mount{{Host: "/d", Container: "/cfg", ReadOnly: true}}},
 		want: "run -d --pull=never --name dravoip-x" + base + " --network none -v /d:/cfg:ro -w /cfg img",
+	}, {
+		name: "env",
+		spec: containers.Spec{Name: "dravoip-x", Image: "img", Env: map[string]string{"PJSUA_PAUSE_FOR_MS": "400", "PJSUA_PAUSE_AT_MS": "9000"}},
+		want: "run -d --pull=never --name dravoip-x" + base + " --network none -e PJSUA_PAUSE_AT_MS=9000 -e PJSUA_PAUSE_FOR_MS=400 img",
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt, calls := fakeRuntime("", "", nil)
