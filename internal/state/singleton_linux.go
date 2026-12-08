@@ -27,9 +27,6 @@ import (
 	"syscall"
 )
 
-// euid is os.Geteuid, another user's in tests.
-var euid = os.Geteuid
-
 // Lock holds the node's single-instance locks: an exclusive flock on the
 // lock file and, unless a process that is not a node holds it, a bound
 // abstract socket.

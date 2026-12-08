@@ -131,7 +131,7 @@ func verifyFile(path, productUUID string) (r Report) {
 			r = Report{Verdict: Incomplete, Evidence: fmt.Sprintf("fault at %#x: %v", f.Addr(), p), Path: at}
 		}
 	}()
-	f, err := os.Open(path)
+	f, err := openOwned(path, os.O_RDONLY, 0)
 	if err != nil {
 		return failed(err)
 	}
@@ -144,7 +144,7 @@ func verifyFile(path, productUUID string) (r Report) {
 	if r.Verdict != 0 {
 		return r
 	}
-	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout})
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout, OpenFile: openOwned})
 	if err != nil {
 		return failed(err)
 	}
