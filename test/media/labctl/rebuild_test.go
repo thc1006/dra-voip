@@ -529,24 +529,82 @@ func TestRebuildM01RunIDForm(t *testing.T) {
 	}
 }
 
-func TestRebuildM01Fails(t *testing.T) {
-	none := func(*lab.FinalVerdict) any { return nil }
-	for name, c := range map[string]*fakeM01{
-		"g0run exits 1":      {code: 1, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]},
-		"g0run left running": {code: -1, err: errors.New("g0run (pid 42, start 7) did not exit"), verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]},
-		"no verdict":         {verdict: none, gates: passing[lab.GatesRecord]},
-		"no gates":           {verdict: passing[lab.FinalVerdict], gates: func(*lab.GatesRecord) any { return nil }},
-		"gates not JSON":     {verdict: passing[lab.FinalVerdict], gates: func(*lab.GatesRecord) any { return "" }},
+func TestRebuildFinalCriterion(t *testing.T) {
+	other := func(r *string) { *r = "20261207T090000Z-0000" }
+	failPart := func(part, why string) func(*lab.FinalVerdict) any {
+		return func(v *lab.FinalVerdict) any {
+			v.OK = false
+			v.Parts[slices.Index(lab.VerdictParts, part)] = lab.VerdictPart{Name: part, Reasons: []string{why}}
+			return *v
+		}
+	}
+	for name, c := range map[string]struct {
+		code    int
+		err     error
+		verdict func(*lab.FinalVerdict) any
+		gates   func(*lab.GatesRecord) any
+	}{
+		"g0run exits 1":         {code: 1},
+		"g0run left running":    {code: -1, err: errors.New("g0run (pid 42, start 7) did not exit")},
+		"verdict does not hold": {verdict: failPart("smoke", "link-stats: no frames")},
+		"no verdict":            {verdict: func(*lab.FinalVerdict) any { return nil }},
+		"empty verdict":         {verdict: func(*lab.FinalVerdict) any { return "" }},
+		"verdict {}":            {verdict: func(*lab.FinalVerdict) any { return "{}" }},
+		"verdict of a past run": {verdict: func(v *lab.FinalVerdict) any { other(&v.RunID); return *v }},
+		"verdict of another build": {verdict: func(v *lab.FinalVerdict) any {
+			v.BuildID = testBuild
+			return *v
+		}},
+		"no gates":            {gates: func(*lab.GatesRecord) any { return nil }},
+		"gates {}":            {gates: func(*lab.GatesRecord) any { return "{}" }},
+		"gates of a past run": {gates: func(g *lab.GatesRecord) any { other(&g.RunID); return *g }},
+		"a gate failed": {gates: func(g *lab.GatesRecord) any {
+			g.Gates[0] = lab.GateOutcome{Name: "lab-build", Ran: true, Reason: "precondition/lab-build: stale"}
+			return *g
+		}},
+		"a gate not run": {gates: func(g *lab.GatesRecord) any {
+			g.Gates[slices.Index(lab.GateNames, lab.ConvergenceGate)] = lab.GateOutcome{Name: lab.ConvergenceGate}
+			return *g
+		}},
+		"only some gates": {gates: func(g *lab.GatesRecord) any {
+			g.Names, g.Gates = g.Names[:1], g.Gates[:1]
+			return *g
+		}},
+		"no clock VMs": {gates: func(g *lab.GatesRecord) any {
+			g.VMs = nil
+			return *g
+		}},
+		// Runs that only show as invalid after they end: g0run exits 1
+		// with the part that failed.
+		"bridge netfilter changed": {code: 1, verdict: failPart("post-run", "bridge-nf-call-iptables changed")},
+		"kernel taint grew":        {code: 1, verdict: failPart("post-run", "kernel taint gained bits")},
+		"boot ID changed":          {code: 1, verdict: failPart("post-run", "boot ID of ua-1 changed")},
+		"domain paused":            {code: 1, verdict: failPart("monitors", "domain event Suspended")},
+		"a monitor incomplete":     {code: 1, verdict: failPart("monitors", "ua-2 monitor has no end mark")},
+		"probe ends early":         {code: 1, verdict: failPart("clock", "probe does not cover the last reading")},
+		"teardown failed":          {code: 1, verdict: failPart("cleanup", "relay pod left")},
+		"evidence not written":     {code: 1, verdict: failPart("evidence", "pcap not written")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, e := rebuildHost(t, "sha256:1111")
-			c.t = t
-			recs, err := Rebuild(t.Context(), e, m01Options(t, c, "20261207T100500Z-aaaa", "20261207T110500Z-bbbb"))
-			if err == nil || len(recs) != 1 || len(c.argvs) != 1 {
-				t.Fatalf("%d records, %d runs, %v; want 1, 1 and an error", len(recs), len(c.argvs), err)
+			f := &fakeM01{t: t, code: c.code, err: c.err, verdict: c.verdict, gates: c.gates}
+			if f.verdict == nil {
+				f.verdict = passing[lab.FinalVerdict]
 			}
-			if phase, _ := recs[0].Failure(); phase != "m01" || recs[0].Counted || recs[0].M01.SmokeOK || recs[0].M01.ExitStatus != c.code {
-				t.Errorf("failure at %s, counted %v, m01 %+v; want m01, not counted, exit status %d", phase, recs[0].Counted, recs[0].M01, c.code)
+			if f.gates == nil {
+				f.gates = passing[lab.GatesRecord]
+			}
+			recs, err := Rebuild(t.Context(), e, m01Options(t, f, "20261207T100500Z-aaaa", "20261207T110500Z-bbbb"))
+			if err == nil || len(recs) != 1 || len(f.argvs) != 1 {
+				t.Fatalf("%d records, %d runs, %v; want 1, 1 and an error", len(recs), len(f.argvs), err)
+			}
+			r := recs[0]
+			if phase, _ := r.Failure(); phase != "m01" || r.OK || r.Counted || r.M01 == nil || r.M01.SmokeOK || r.M01.ExitStatus != c.code {
+				t.Errorf("failure at %s, ok %v, counted %v, m01 %+v; want m01, not ok, exit status %d", phase, r.OK, r.Counted, r.M01, c.code)
+			}
+			var got RebuildRecord
+			if err := readJSON(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-"+r.BuildID+".json"), &got); err != nil || got.M01 == nil || got.M01.SmokeOK {
+				t.Errorf("written record with m01 %+v, %v; want one that did not count", got.M01, err)
 			}
 		})
 	}

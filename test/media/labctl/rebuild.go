@@ -51,7 +51,8 @@ type RebuildOptions struct {
 
 // M01Result is the M01 run of a rebuild cycle. Dir is its evidence
 // directory, relative to the evidence directory. SmokeOK holds only if
-// g0run exited 0 and wrote its verdict and gate records. ConvergenceSeconds is how long the run
+// g0run exited 0 and the run's verdict and gate records are of this run
+// and build, whole, and pass. ConvergenceSeconds is how long the run
 // waited for chrony, from the gate record.
 type M01Result struct {
 	RunID              string  `json:"runID"`
@@ -210,7 +211,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	}
 	if r.OK && o.M01 {
 		r.M01 = &M01Result{}
-		r.OK = step("m01", func() error { return runM01(ctx, e, o, r.M01) })
+		r.OK = step("m01", func() error { return runM01(ctx, e, o, r.BuildID, r.M01) })
 	}
 	r.Counted = r.OK && r.KeysDiffer && r.ControlPlaneSame && r.M01 != nil && r.M01.SmokeOK
 	end := e.Now()
@@ -221,9 +222,10 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 // runIDForm is the form of a run ID, which g0run checks too.
 var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
 
-// runM01 runs g0run lab m01 under a new run ID and fills m from its exit
-// status and the records it wrote. It fails unless m.SmokeOK.
-func runM01(ctx context.Context, e Env, o RebuildOptions, m *M01Result) error {
+// runM01 runs g0run lab m01 on build buildID under a new run ID and fills
+// m from its exit status and the records it wrote. It fails unless
+// m.SmokeOK.
+func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01Result) error {
 	newRunID, run := o.NewRunID, o.RunG0run
 	if newRunID == nil {
 		newRunID = newID
@@ -247,10 +249,19 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, m *M01Result) error {
 	if code != 0 {
 		why = append(why, fmt.Sprintf("m01/exit-status: g0run exited %d", code))
 	}
+	var v lab.FinalVerdict
 	b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
 	if err == nil {
 		m.VerdictSHA256 = hexSHA256(b)
-	} else {
+		err = decodeStrict(b, &v)
+	}
+	if err == nil {
+		err = v.Check(buildID, m.RunID)
+	}
+	if err == nil && !v.OK {
+		err = errors.New("the verdict does not hold")
+	}
+	if err != nil {
 		why = append(why, "m01/verdict: "+err.Error())
 	}
 	var g lab.GatesRecord
@@ -258,6 +269,12 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, m *M01Result) error {
 	if err == nil {
 		m.GatesSHA256 = hexSHA256(b)
 		err = decodeStrict(b, &g)
+	}
+	if err == nil {
+		err = g.Validate(buildID, m.RunID, lab.GateNames, clockVMs(e.Lab))
+	}
+	if err == nil && !g.Passed() {
+		err = errors.New("not every gate ran and passed")
 	}
 	if err != nil {
 		why = append(why, "m01/gates: "+err.Error())
@@ -318,6 +335,18 @@ func (r *RebuildRecord) fileSHA256(what, p string, v ...any) string {
 		return ""
 	}
 	return hexSHA256(b)
+}
+
+// clockVMs are the VMs whose clocks an M01 run converts: those of its two
+// UAs, ua-1 and ua-2, which g0run gives in this order.
+func clockVMs(l lab.Lab) []string {
+	var vms []string
+	for _, v := range l.VMs {
+		if v.Role == lab.RoleUA {
+			vms = append(vms, v.Name)
+		}
+	}
+	return vms
 }
 
 // knownHosts is the ssh known_hosts file of build buildID.
