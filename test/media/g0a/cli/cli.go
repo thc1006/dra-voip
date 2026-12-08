@@ -40,10 +40,12 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
+       g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
 
@@ -58,6 +60,12 @@ docker, the capture runs tcpdump on the host through sudo -n. Exit status:
 0 when every check is ok, 1 when the run or a check failed or run.json
 could not be written, 2 for a usage error.
 
+portblock runs the m01 call of 20s with the port block of M20: 8 s after
+the call connects, nftclock in relay-1's network namespace drops ua-a's
+media to relay-1. PATH is the static nftclock, _output/bin/nftclock by
+default, which the nft-helper container mounts. It writes as m01 does,
+and run.json has the injection.
+
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
 and changes nothing in DIR. Exit status: 0 when every check is ok, 1 when a
@@ -68,8 +76,13 @@ request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
 nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
 the output fails, 2 for a usage error.`
 
-// runM01, analyze and evidence are seams for tests.
-var runM01, analyze, evidence = g0a.RunM01, g0a.Analyze, g0a.Evidence
+// runM01, runPortBlock, analyze, analyzePortBlock, blockChecks and
+// evidence are seams for tests.
+var (
+	runM01, runPortBlock      = g0a.RunM01, g0a.RunPortBlock
+	analyze, analyzePortBlock = g0a.Analyze, g0a.AnalyzePortBlock
+	blockChecks, evidence     = g0a.PortBlockChecks, g0a.Evidence
+)
 
 // Run runs g0run with args and returns its exit status.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -100,6 +113,15 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 1
 	}
+	in := g0a.EvidenceInput{CaseID: "M01", Topology: t, Call: c, Runtime: rt}
+	if o.kind == "portblock" {
+		sum, err := lab.FileSHA256(o.nftclock)
+		if err != nil {
+			warn(err)
+			return 1
+		}
+		in.CaseID, in.Variant, in.Tools = "M20", "port-block", map[string]string{"nftclock": sum}
+	}
 	// A signal cancels the run; RunM01 still tears it down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -115,20 +137,34 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if rt.Name == "docker" {
 		td = g0a.DockerTcpdump()
 	}
-	s, runErr := runM01(ctx, rt, td, dir, runID, c)
+	var s g0a.Session
+	var runErr error
+	if o.kind == "portblock" {
+		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
+	} else {
+		s, runErr = runM01(ctx, rt, td, dir, runID, c)
+	}
 	if runErr != nil {
-		warn(fmt.Errorf("m01: %w", runErr))
+		warn(fmt.Errorf("%s: %w", o.kind, runErr))
 	}
 	// Only a directory this run claimed is analyzed; a failed run too, for
 	// clues.
 	if !g0a.Claimed(dir, runID) {
 		return 1
 	}
-	r, recErr := evidence(g0a.EvidenceInput{Dir: dir, CaseID: "M01", Topology: t, Call: c, Session: s, Runtime: rt})
+	in.Dir, in.Session, in.Injections = dir, s, s.Call.Injections
+	r, recErr := evidence(in)
 	if recErr == nil {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
 	}
-	checks := g0a.MaskPaths(dir, append([]g0a.Check{g0a.RunCheck(runErr, s)}, analyze(dir, t, c)...))
+	var checks []g0a.Check
+	if o.kind == "portblock" {
+		checks = append(analyzePortBlock(dir, t, c), blockChecks(filepath.Join(dir, "capture/bridge.pcap"), t, c, s.Call.Injections)...)
+	} else {
+		checks = analyze(dir, t, c)
+	}
+	checks = append([]g0a.Check{g0a.RunCheck(runErr, s)}, checks...)
+	checks = g0a.MaskPaths(dir, checks)
 	var b bytes.Buffer
 	_ = g0a.WriteReport(&b, checks) // a bytes.Buffer does not fail
 	// smoke.txt first: a closed pipe on stdout kills g0run with SIGPIPE.
@@ -217,26 +253,39 @@ func ngSizes(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// m01Opts are the options of g0run m01.
-type m01Opts struct {
+// runOpts are the options of g0run m01 and portblock.
+type runOpts struct {
+	kind         string // m01 or portblock
 	call         g0a.Call
 	dir, root    string
 	minAvailable string
+	nftclock     string // portblock's, absolute
 }
 
-func parse(args []string, t topology.Topology) (m01Opts, error) {
-	o := m01Opts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b"}}
-	if len(args) == 0 || args[0] != "m01" {
-		return o, errors.New("no m01, analyze or ng-sizes")
+func parse(args []string, t topology.Topology) (runOpts, error) {
+	o := runOpts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}}
+	if len(args) == 0 || (args[0] != "m01" && args[0] != "portblock") {
+		return o, errors.New("no m01, portblock, analyze or ng-sizes")
 	}
-	f := flag.NewFlagSet("m01", flag.ContinueOnError)
+	o.kind = args[0]
+	f := flag.NewFlagSet(o.kind, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.dir, "out", "", "")
 	f.StringVar(&o.root, "out-root", "", "")
-	f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
+	if o.kind == "m01" {
+		f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
+	} else {
+		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
+	}
 	f.StringVar(&o.minAvailable, "min-available", os.Getenv(g0a.MinAvailableVar), "")
 	if err := f.Parse(args[1:]); err != nil {
 		return o, err
+	}
+	if o.nftclock != "" {
+		var err error
+		if o.nftclock, err = filepath.Abs(o.nftclock); err != nil {
+			return o, err
+		}
 	}
 	switch {
 	case (o.dir == "") == (o.root == ""):

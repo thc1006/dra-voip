@@ -52,8 +52,8 @@ func TestNGSizesUsage(t *testing.T) {
 		}
 	}
 	// A mistyped command must not read as if m01 were the only one.
-	if code, _, stderr := run2("ng-size", "-dir", "run"); code != 2 || !strings.HasPrefix(stderr, "g0run: no m01, analyze or ng-sizes\n") {
-		t.Errorf("g0run ng-size: exit %d, stderr %q; want 2 and no m01, analyze or ng-sizes", code, stderr)
+	if code, _, stderr := run2("ng-size", "-dir", "run"); code != 2 || !strings.HasPrefix(stderr, "g0run: no m01, portblock, analyze or ng-sizes\n") {
+		t.Errorf("g0run ng-size: exit %d, stderr %q; want 2 and no m01, portblock, analyze or ng-sizes", code, stderr)
 	}
 }
 

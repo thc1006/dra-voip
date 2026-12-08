@@ -40,7 +40,8 @@ import (
 
 // EvidenceInput is what Evidence reads: the run directory Dir of call c on
 // Topology, the Session of its run and the Runtime it ran on. CaseID and
-// Variant name what the run was of, such as M01.
+// Variant name what the run was of, such as M01. Injections are its
+// injected faults; Tools, the SHA-256 of the tools it mounted, by name.
 type EvidenceInput struct {
 	Dir             string
 	CaseID, Variant string
@@ -48,6 +49,8 @@ type EvidenceInput struct {
 	Call            Call
 	Session         Session
 	Runtime         *containers.Runtime
+	Injections      []runjson.Injection
+	Tools           map[string]string
 }
 
 // Evidence returns the run.json record of a G0a smoke run, all but its
@@ -126,6 +129,13 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	if r.Build.Tools, r.Build.Kernels, err = buildHost(in); err != nil {
 		return r, err
+	}
+	r.Build.Tools.Nftclock = runjson.SHA256(in.Tools["nftclock"])
+	r.Injections = in.Injections
+	for _, inj := range in.Injections {
+		if inj.Kind != "pre-block" {
+			r.Events.FaultInjections++
+		}
 	}
 	r.Commits, err = commits()
 	return r, err
@@ -210,6 +220,9 @@ func buildImages(dir string, images []Image, ref func(string) runjson.ID) []runj
 		ri.AptSnapshot = &runjson.AptSnapshot{Debian: runjson.SnapshotTime(l["dra-voip.apt-snapshot.debian"]),
 			DebianSecurity: runjson.SnapshotTime(l["dra-voip.apt-snapshot.debian-security"])}
 		ri.Upstream = runjson.Upstream{Version: l["dra-voip.upstream.version"], Commit: runjson.UpstreamCommit(l["dra-voip.upstream.commit"])}
+		if im.Name == nftHelperImage.name {
+			ri.Upstream = runjson.Upstream{Version: packageVersion(filepath.Join(dir, "images", im.Name, "sbom.txt"), nftHelperImage.pkg), FromPackages: true}
+		}
 		if b, err := os.ReadFile(filepath.Join(dir, "images", im.Name, "flush-patch.txt")); err == nil && l["dra-voip.upstream.patch"] != "" {
 			ri.Upstream.Patch = &runjson.Patch{Description: l["dra-voip.upstream.patch"], Content: string(b),
 				SHA256: runjson.SHA256(l["dra-voip.upstream.patch.sha256"])}
@@ -337,7 +350,7 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 			entry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, entry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			entry{ua + "-tone", "tone", ua + "/in/tone.wav"})
 	}
-	for _, im := range runImages {
+	for _, im := range append(slices.Clone(runImages), nftHelperImage) {
 		if im.ours {
 			list = append(list, entry{im.name + "-sbom", "sbom", "images/" + im.name + "/sbom.txt"})
 		}
@@ -354,6 +367,14 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 	for _, l := range logs {
 		base := filepath.Base(l)
 		list = append(list, entry{strings.TrimSuffix(base, ".log") + "-log", "container-log", path.Join("logs", base)})
+	}
+	readings, err := filepath.Glob(filepath.Join(dir, "injections", "*.readings.txt"))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range readings {
+		base := filepath.Base(r)
+		list = append(list, entry{strings.TrimSuffix(base, ".readings.txt") + "-readings", "observer-readings", path.Join("injections", base)})
 	}
 	var files []runjson.File
 	for _, e := range list {
@@ -383,4 +404,16 @@ func hashFile(name string) (string, int64, error) {
 		return "", 0, err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), n, nil
+}
+
+// packageVersion is "<pkg> <version>" from an image's sbom.txt, whose lines
+// are package, version and architecture; "" if pkg is not listed.
+func packageVersion(sbom, pkg string) string {
+	b, _ := os.ReadFile(sbom)
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Split(strings.TrimSuffix(l, "\n"), "\t"); len(f) == 3 && f[0] == pkg {
+			return pkg + " " + f[1]
+		}
+	}
+	return ""
 }

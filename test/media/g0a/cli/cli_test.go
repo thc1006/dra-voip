@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -328,15 +329,27 @@ func fakeRunErr(t *testing.T, s g0a.Session, err error, checks []g0a.Check, duri
 		during()
 		return checks
 	}
+	analyzePortBlock = func(string, topology.Topology, g0a.Call) []g0a.Check {
+		during()
+		return append(slices.Clone(checks), g0a.Check{Name: "port block analysis"})
+	}
+	// Absolute, for a test that changes the working directory.
+	fixture, _ := filepath.Abs("../../runjson/testdata/g0a-smoke.json")
 	evidence = func(g0a.EvidenceInput) (runjson.Run, error) {
-		f, err := os.Open("../../runjson/testdata/g0a-smoke.json")
+		f, err := os.Open(fixture)
 		if err != nil {
 			return runjson.Run{}, err
 		}
 		defer func() { _ = f.Close() }()
 		return runjson.Decode(f)
 	}
-	t.Cleanup(func() { runM01, analyze, evidence = g0a.RunM01, g0a.Analyze, g0a.Evidence })
+	blockChecks = func(string, topology.Topology, g0a.Call, []runjson.Injection) []g0a.Check {
+		return []g0a.Check{{Name: "inject block"}}
+	}
+	t.Cleanup(func() {
+		runM01, analyze, analyzePortBlock = g0a.RunM01, g0a.Analyze, g0a.AnalyzePortBlock
+		blockChecks, evidence = g0a.PortBlockChecks, g0a.Evidence
+	})
 }
 
 func TestRunFromSession(t *testing.T) {

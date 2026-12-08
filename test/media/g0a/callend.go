@@ -33,21 +33,12 @@ var errCaptureEnded = errors.New("the capture ended before it")
 // count the reads.
 var readNext = (*capture.Follower).Read
 
-// WaitCallEnd follows a capture that is still being written until caller
-// receives the 200 for its BYE: a response with the Call-ID of the caller's
-// first INVITE and the CSeq of a BYE the caller was seen to send. pjsua's
-// log is not flushed during the call, so the capture is what shows the end.
-// A final response of 300 or more to that INVITE ends the wait early with
-// an error, and so does the close of ended, the capture's end, once the
-// capture is read to its end. It returns the capture time of the 200.
-func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
+// follow reads a capture that is still being written, each part once,
+// until see is done with it. The close of ended, the capture's end, ends
+// it with an error once the capture is read to its end.
+func follow(ctx context.Context, pcap string, ended <-chan struct{}, timeout time.Duration, see func([]capture.UDP) bool) error {
 	f := capture.NewFollower(pcap)
-	var end time.Time
-	var rejected error
-	var callID string
-	var inviteCSeq uint32
-	byes := map[uint32]bool{}
-	err := poll(ctx, timeout, func(context.Context) (bool, error) {
+	return poll(ctx, timeout, func(context.Context) (bool, error) {
 		// Checked before the read, which then takes the capture's last bytes.
 		stopped := false
 		select {
@@ -56,15 +47,34 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 		default:
 		}
 		udps, _, err := readNext(f)
-		if errors.Is(err, capture.ErrNoDataYet) {
-			if stopped {
-				return false, errCaptureEnded
-			}
-			return false, nil
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, capture.ErrNoDataYet):
+		case err != nil:
 			return false, err
+		case see(udps):
+			return true, nil
 		}
+		if stopped {
+			return false, errCaptureEnded
+		}
+		return false, nil
+	})
+}
+
+// WaitCallEnd follows a capture that is still being written until caller
+// receives the 200 for its BYE: a response with the Call-ID of the caller's
+// first INVITE and the CSeq of a BYE the caller was seen to send. pjsua's
+// log is not flushed during the call, so the capture is what shows the end.
+// A final response of 300 or more to that INVITE ends the wait early with
+// an error, and so does the close of ended, the capture's end, once the
+// capture is read to its end. It returns the capture time of the 200.
+func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
+	var end time.Time
+	var rejected error
+	var callID string
+	var inviteCSeq uint32
+	byes := map[uint32]bool{}
+	err := follow(ctx, pcap, ended, timeout, func(udps []capture.UDP) bool {
 		for _, u := range udps {
 			if u.Src != caller && u.Dst != caller {
 				continue
@@ -83,16 +93,13 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 			case u.Dst != caller || m.IsRequest:
 			case m.CSeqMethod == "BYE" && byes[m.CSeqNum] && m.Status == 200:
 				end = u.At
-				return true, nil
+				return true
 			case m.CSeqMethod == "INVITE" && m.CSeqNum == inviteCSeq && m.Status >= 300:
 				rejected = fmt.Errorf("%s: the INVITE got %d", caller, m.Status)
-				return true, nil
+				return true
 			}
 		}
-		if stopped {
-			return false, errCaptureEnded
-		}
-		return false, nil
+		return false
 	})
 	if err != nil {
 		return time.Time{}, fmt.Errorf("%s got no 200 for the BYE: %w", caller, err)
@@ -101,4 +108,31 @@ func WaitCallEnd(ctx context.Context, pcap string, caller netip.AddrPort, ended 
 		return time.Time{}, rejected
 	}
 	return end, nil
+}
+
+// WaitConnect follows a capture as WaitCallEnd does until callee receives
+// the ACK for the 2xx of the first INVITE it was sent: the call connects
+// on the callee's side then (8.1). It returns the capture time of the ACK.
+func WaitConnect(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error) {
+	var at time.Time
+	var callID string
+	var cseq uint32
+	err := follow(ctx, pcap, ended, timeout, func(udps []capture.UDP) bool {
+		for _, u := range udps {
+			m, err := sipmsg.Parse(u.Payload)
+			switch {
+			case u.Dst != callee || err != nil || !m.IsRequest:
+			case m.Method == "INVITE" && callID == "":
+				callID, cseq = m.CallID, m.CSeqNum
+			case m.Method == "ACK" && callID != "" && m.CallID == callID && m.CSeqNum == cseq:
+				at = u.At
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s got no ACK: %w", callee, err)
+	}
+	return at, nil
 }

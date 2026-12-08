@@ -1,0 +1,220 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// NftHelperImage runs nftclock, which is mounted, not built in.
+const NftHelperImage = "localhost/dra-voip/nft-helper:0.1"
+
+// nftTimeout bounds each reply of nftclock, the first with its start.
+var nftTimeout = 30 * time.Second
+
+// nftPrep makes the table and chain the injected rules go to.
+var nftPrep = []string{"add table inet dravoip", "add chain inet dravoip in { type filter hook input priority 0; }"}
+
+// NFT is nftclock in the nft-helper container in relay-1's network
+// namespace, with nft -e -i running for the whole call.
+type NFT struct {
+	dir    string // the run directory
+	in     io.WriteCloser
+	lines  chan string // nftclock's stdout, closed at its end
+	wait   func() error
+	cancel context.CancelFunc
+	stderr *bytes.Buffer
+	broken error // set once a reply is lost
+}
+
+// nftSpec runs nftclock, at host path bin, in relay-1's network namespace.
+func nftSpec(t topology.Topology, labels map[string]string, bin string) containers.Spec {
+	return containers.Spec{Name: containerName(t, "nft-helper"), Image: NftHelperImage, Labels: labels,
+		NetnsOf: containerName(t, t.Relays[0].Name), CapAdd: []string{"NET_ADMIN"},
+		Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/nftclock", ReadOnly: true}},
+		Args:   []string{"nftclock"}}
+}
+
+// StartNFT runs s attached for run directory dir and makes the table and
+// chain. On an error after the start it returns the NFT too, for the
+// caller to close.
+func StartNFT(ctx context.Context, rt *containers.Runtime, s containers.Spec, dir string) (*NFT, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var stderr bytes.Buffer
+	in, out, wait, err := rt.RunAttached(ctx, s, &stderr)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	n := &NFT{dir: dir, in: in, lines: make(chan string, 64), wait: wait, cancel: cancel, stderr: &stderr}
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			n.lines <- sc.Text()
+		}
+		close(n.lines)
+	}()
+	for _, c := range nftPrep {
+		if _, err := n.do("prep " + c); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// do sends cmd and returns the lines of its reply, the last of them ok,
+// end, inject or error; an error line is an error too.
+func (n *NFT) do(cmd string) ([]string, error) {
+	if n.broken != nil {
+		return nil, n.broken
+	}
+	if _, err := io.WriteString(n.in, cmd+"\n"); err != nil {
+		n.broken = fmt.Errorf("nftclock: %w", err)
+		return nil, n.broken
+	}
+	timer := time.NewTimer(nftTimeout)
+	defer timer.Stop()
+	var reply []string
+	for {
+		select {
+		case l, ok := <-n.lines:
+			if !ok {
+				n.broken = errors.New("nftclock ended")
+				return reply, n.broken
+			}
+			reply = append(reply, l)
+			switch {
+			case l == "ok" || l == "end" || strings.HasPrefix(l, "inject "):
+				return reply, nil
+			case strings.HasPrefix(l, "error "):
+				return reply, fmt.Errorf("nftclock: %s", l)
+			}
+		case <-timer.C:
+			n.broken = fmt.Errorf("no reply from nftclock to %q in %v", cmd, nftTimeout)
+			return reply, n.broken
+		}
+	}
+}
+
+// Inject loads rule, an nft command, as injection id of kind, and returns
+// its record without the counter, which the caller reads after the call.
+// nftclock's reply goes to the readings file as it is. A rule nft rejects,
+// or one that gets no reply, is not observed; the error is only for the
+// readings file.
+func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjson.Injection, error) {
+	role := hostRole()
+	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "nftclock", Host: runjson.Name(role),
+		Clock: "CLOCK_REALTIME@" + role, Rule: rule, Readings: runjson.ID(id + "-readings")}
+	reply, err := n.do("inject " + id + " " + rule)
+	werr := n.appendReadings(id, reply)
+	var eMin, eMax int64
+	if err == nil {
+		last := reply[len(reply)-1]
+		f := strings.Fields(last)
+		ok := len(f) == 4 && f[1] == id
+		if ok {
+			var err1, err2 error
+			eMin, err1 = strconv.ParseInt(f[2], 10, 64)
+			eMax, err2 = strconv.ParseInt(f[3], 10, 64)
+			ok = err1 == nil && err2 == nil && eMin <= eMax
+		}
+		if !ok {
+			err = fmt.Errorf("nftclock: bad reply %q", last)
+		}
+	}
+	if err != nil {
+		in.NotObservedReason = err.Error()
+		if len(reply) > 0 {
+			if r, ok := strings.CutPrefix(reply[len(reply)-1], "error "+id+" "); ok {
+				in.NotObservedReason = r
+			}
+		}
+		return in, werr
+	}
+	lo, hi := time.Unix(0, eMin).UTC(), time.Unix(0, eMax).UTC()
+	width := float64(eMax-eMin) / float64(time.Millisecond)
+	in.Observed = true
+	in.EMin, in.EMax = &lo, &hi
+	// G0a has no ε_rel: the host's clock is the main timeline.
+	in.EMinMain, in.EMaxMain = &lo, &hi
+	in.WidthMs = &width
+	return in, werr
+}
+
+// counterOf matches an injected rule in a listing: its count and its ID.
+var counterOf = regexp.MustCompile(`counter packets ([0-9]+) bytes [0-9]+ .*comment "dravoip:([^"]+)"`)
+
+// Counter returns the packet count of the rule of injection id, from a
+// listing of the chain, which it adds to the injection's readings file.
+func (n *NFT) Counter(id string) (int64, error) {
+	reply, err := n.do("list list chain inet dravoip in")
+	err = errors.Join(err, n.appendReadings(id, reply))
+	if err != nil {
+		return 0, err
+	}
+	for _, l := range reply {
+		if m := counterOf.FindStringSubmatch(l); m != nil && m[2] == id {
+			return strconv.ParseInt(m[1], 10, 64)
+		}
+	}
+	return 0, fmt.Errorf("no rule dravoip:%s in the listing", id)
+}
+
+// appendReadings adds lines to injections/<id>.readings.txt.
+func (n *NFT) appendReadings(id string, lines []string) error {
+	name := filepath.Join(n.dir, "injections", id+".readings.txt")
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	for _, l := range lines {
+		_, _ = fmt.Fprintln(f, l)
+	}
+	return f.Close()
+}
+
+// Close closes nftclock's stdin, which ends it and its container, and
+// waits for that, killing it after nftTimeout. It returns what the
+// container wrote to stderr.
+func (n *NFT) Close() (string, error) {
+	_ = n.in.Close()
+	kill := time.AfterFunc(nftTimeout, n.cancel)
+	defer kill.Stop()
+	for range n.lines {
+	}
+	err := n.wait()
+	n.cancel()
+	return n.stderr.String(), err
+}

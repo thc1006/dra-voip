@@ -51,7 +51,7 @@ func noRemovals(t *testing.T, f *fake) {
 }
 
 func checkClean(t *testing.T, f *fake) error {
-	return CheckClean(t.Context(), f.runtime(), topology.G0a(), m01)
+	return CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers)
 }
 
 func wantErr(t *testing.T, err error, parts ...string) {
@@ -173,4 +173,16 @@ func TestCheckMemoryNoMemAvailable(t *testing.T) {
 	}
 	t.Setenv(MinAvailableVar, "")
 	wantErr(t, CheckMemory(), "no MemAvailable")
+}
+
+func TestPreflightNFTHelper(t *testing.T) {
+	// A leftover nft-helper is refused like any of the run's names.
+	f := cleanHost(t).on("container exists dravoip-g0a-nft-helper", fixed("", nil))
+	wantErr(t, checkClean(t, f), "podman rm -f dravoip-g0a-nft-helper")
+	// With 3 others running, M01 fits and the port block's sixth does not.
+	three := "dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\n"
+	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed(three, nil))
+	if err := CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers+1); err == nil {
+		t.Error("6 more over 3 running: no error")
+	}
 }

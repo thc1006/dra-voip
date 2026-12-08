@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/tone"
@@ -46,7 +47,7 @@ func Analyze(dir string, t topology.Topology, c Call) []Check {
 	}
 	// Each recording must hold the tone Prepare gave the peer.
 	caller, callee, callErr := c.check(t)
-	checks = append(checks, toneCheck(dir, c.Caller, callee, caller, callErr), toneCheck(dir, c.Callee, caller, callee, callErr))
+	checks = append(checks, toneCheck(dir, c.Caller, callee, caller, callErr, 0), toneCheck(dir, c.Callee, caller, callee, callErr, 0))
 
 	legs, sip := CheckSIP(udps, t, c)
 	klog, logErr := os.ReadFile(filepath.Join(dir, "logs", containerName(t, "kamailio")+".log"))
@@ -63,6 +64,16 @@ func Analyze(dir string, t topology.Topology, c Call) []Check {
 		}
 	}
 	return append(checks, seen...)
+}
+
+// AnalyzePortBlock is Analyze with the callee's tone checked before the
+// block, the only time it hears the caller.
+func AnalyzePortBlock(dir string, t topology.Topology, c Call) []Check {
+	checks := Analyze(dir, t, c)
+	caller, callee, err := c.check(t)
+	i := slices.IndexFunc(checks, func(ch Check) bool { return ch.Name == c.Callee+" tone" })
+	checks[i] = toneCheck(dir, c.Callee, caller, callee, err, injectAfter)
+	return checks
 }
 
 func captureChecks(dir string, st capture.Stats, readErr error) []Check {
@@ -162,11 +173,15 @@ func ipCounters(file string, snmp []byte) (map[string]string, error) {
 	return m, nil
 }
 
-// toneCheck checks ua's recording for peer's tone and against own's;
-// callErr, from Call.check, fails it. The run directory does not record
-// the tone yet, so the floor is that of ToneAmplitude.
-func toneCheck(dir, ua string, peer, own topology.UA, callErr error) Check {
+// toneCheck checks ua's recording, up to until if that is not zero, for
+// peer's tone and against own's; callErr, from Call.check, fails it. The
+// run directory does not record the tone yet, so the floor is that of
+// ToneAmplitude.
+func toneCheck(dir, ua string, peer, own topology.UA, callErr error, until time.Duration) Check {
 	_, s, err := wav.Read(filepath.Join(dir, ua, "out/rec.wav"))
+	if n := int(until.Seconds() * sampleRate); n > 0 && len(s) > n {
+		s = s[:n]
+	}
 	if err = errors.Join(callErr, err); err == nil {
 		err = CheckTone(s, tone.Frequencies[peer.Tone], tone.Frequencies[own.Tone], ToneAmplitude)
 	}
