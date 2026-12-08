@@ -68,6 +68,9 @@ func TestParseDomainBoot(t *testing.T) {
 		"leading text":    `text<domain><os><kernel>/k</kernel></os></domain>`,
 		"leading doctype": `<!DOCTYPE domain><domain><os><kernel>/k</kernel></os></domain>`,
 		"empty kernel":    `<domain><os><kernel></kernel><initrd>/i</initrd></os></domain>`,
+		"kernel child":    `<domain><os><kernel>/boot/a<x>/b</x>/c</kernel></os></domain>`,
+		"initrd child":    `<domain><os><kernel>/k</kernel><initrd>/i<x/></initrd></os></domain>`,
+		"cmdline child":   `<domain><os><kernel>/k</kernel><cmdline>ro <x>rw</x></cmdline></os></domain>`,
 	} {
 		if b, err := ParseDomainBoot([]byte(doc)); err == nil {
 			t.Errorf("%s: ParseDomainBoot = %+v, nil; want an error", name, b)

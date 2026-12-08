@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 )
 
 // Boot is the direct kernel boot of a libvirt domain. Lab VMs boot this way,
@@ -35,17 +36,25 @@ type Boot struct {
 	Cmdline string `json:"cmdline"`
 }
 
+// textElem is an element read for its text; Children are the elements in
+// it, which encoding/xml would otherwise drop from the text.
+type textElem struct {
+	Text     string     `xml:",chardata"`
+	Children []struct{} `xml:",any"`
+}
+
 // ParseDomainBoot reads the <os> boot elements of virsh dumpxml output. A
 // domain without <kernel>, such as one that boots from disk, is an error,
 // and so is anything ambiguous: a second <os>, <kernel>, <initrd> or
-// <cmdline>, or text or an element outside <domain>.
+// <cmdline>, an element inside one of the last three, or text or an
+// element outside <domain>.
 func ParseDomainBoot(data []byte) (Boot, error) {
 	var d struct {
 		XMLName xml.Name `xml:"domain"`
 		OS      []struct {
-			Kernel  []string `xml:"kernel"`
-			Initrd  []string `xml:"initrd"`
-			Cmdline []string `xml:"cmdline"`
+			Kernel  []textElem `xml:"kernel"`
+			Initrd  []textElem `xml:"initrd"`
+			Cmdline []textElem `xml:"cmdline"`
 		} `xml:"os"`
 	}
 	if err := decodeRoot(data, &d); err != nil {
@@ -55,18 +64,23 @@ func ParseDomainBoot(data []byte) (Boot, error) {
 		return Boot{}, fmt.Errorf("domain XML has %d <os> elements, want 1", len(d.OS))
 	}
 	o := d.OS[0]
-	if len(o.Kernel) != 1 || o.Kernel[0] == "" {
+	for _, e := range slices.Concat(o.Kernel, o.Initrd, o.Cmdline) {
+		if len(e.Children) > 0 {
+			return Boot{}, errors.New("domain XML has an element inside <kernel>, <initrd> or <cmdline>")
+		}
+	}
+	if len(o.Kernel) != 1 || o.Kernel[0].Text == "" {
 		return Boot{}, errors.New("domain XML needs one <os><kernel>; without it the domain does not boot a host kernel file")
 	}
 	if len(o.Initrd) > 1 || len(o.Cmdline) > 1 {
 		return Boot{}, errors.New("domain XML has more than one <initrd> or <cmdline>")
 	}
-	b := Boot{Kernel: o.Kernel[0]}
+	b := Boot{Kernel: o.Kernel[0].Text}
 	if len(o.Initrd) == 1 {
-		b.Initrd = o.Initrd[0]
+		b.Initrd = o.Initrd[0].Text
 	}
 	if len(o.Cmdline) == 1 {
-		b.Cmdline = o.Cmdline[0]
+		b.Cmdline = o.Cmdline[0].Text
 	}
 	return b, nil
 }
