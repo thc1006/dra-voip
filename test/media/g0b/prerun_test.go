@@ -50,7 +50,7 @@ func TestPreRunGatesPass(t *testing.T) {
 	if _, ok := g.ConvergenceSeconds["ua-2"]; !ok || len(g.ConvergenceSeconds) != 2 {
 		t.Errorf("convergence seconds %v", g.ConvergenceSeconds)
 	}
-	for _, name := range []string{"host.json", "vms.json", "kernel.json", "meminfo.txt", "routes.json", "runs-since-revert.json"} {
+	for _, name := range []string{"host.json", "vms.json", "kernel.json", "nft-ruleset.txt", "meminfo.txt", "routes.json", "runs-since-revert.json"} {
 		if _, err := os.Stat(filepath.Join(rc.Dir, "lab/before", name)); err != nil {
 			t.Error(err)
 		}

@@ -238,6 +238,8 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return counterJSON(f.counter), nil
+	case cmd == "sudo -n -- nft -s list table bridge dravoip_lab":
+		return "table bridge dravoip_lab {\n}\n", nil
 	case cmd == "sudo -n -- nft -s list table ip libvirt_network":
 		return libvirtTable, nil
 	case cmd == "ip rule":

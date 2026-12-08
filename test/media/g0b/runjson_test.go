@@ -27,6 +27,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -71,6 +72,8 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
 	}
 	writeFile(t, filepath.Join(d.StateDir, "builds", b.BuildID, "build.json"), "{}\n")
+	writeFile(t, filepath.Join(hostRunDir(d, rc), "before", "ip-rule.txt"), "0:\tfrom all lookup local\n")
+	s.Gates.Host.BridgeAt, s.After.Host.BridgeAt = start.Add(time.Second), s.End.Add(-time.Second)
 	return s, d, rc
 }
 
@@ -261,5 +264,42 @@ func TestEvidenceKernelState(t *testing.T) {
 	s.Measured = false
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Lab.KernelState.After != nil {
 		t.Errorf("a run not measured: %v, after %+v", err, r.Lab.KernelState.After)
+	}
+}
+
+func TestEvidenceGateLinks(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.Gates.Host.Bridge = bridgenf.State{BrNetfilterLoaded: true, Global: &bridgenf.Flags{},
+		Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
+	s.After.Host.Bridge = s.Gates.Host.Bridge
+	s.After.Host.Bridge.Global = &bridgenf.Flags{IPTables: 1}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bn := r.Lab.BridgeNetfilter
+	if b := bn.Before; !b.OK || !b.At.Equal(s.Gates.Host.BridgeAt) || b.File != "bridge-netfilter-before" || b.Global == nil ||
+		len(b.Bridges) != 2 || b.Bridges[0].Name != "lab-media" || b.Bridges[1].Name != "lab-mgmt" {
+		t.Errorf("before: %+v", b)
+	}
+	if a := bn.After; a == nil || a.OK || a.Global.BridgeNfCallIptables != 1 || a.File != "bridge-netfilter-after" || !bn.Changed {
+		t.Errorf("after: %+v, changed %v", a, bn.Changed)
+	}
+	if r.Lab.NFTRuleset != "nft-ruleset" || len(r.Lab.HostStateSHA256) != 64 {
+		t.Errorf("nft ruleset %q, host state %q", r.Lab.NFTRuleset, r.Lab.HostStateSHA256)
+	}
+	// The host state is the run's own.
+	writeFile(t, filepath.Join(hostRunDir(d, rc), "before", "ip-rule.txt"), "0:\tfrom all lookup local\n5270:\tfrom all lookup 52\n")
+	if again, err := Evidence(s, d, rc, evidenceCall); err != nil || again.Lab.HostStateSHA256 == r.Lab.HostStateSHA256 {
+		t.Errorf("another host state has the same SHA-256: %v", err)
+	}
+	paths := map[runjson.RelPath]runjson.FileKind{}
+	for _, f := range r.Files {
+		paths[f.Path] = f.Kind
+	}
+	for _, p := range []runjson.RelPath{"lab/gates.json", "lab/verdict.json", "lab/before/revert.json", "lab/before/runs-since-revert.json"} {
+		if paths[p] != "lab-record" {
+			t.Errorf("%s is a %q file, want lab-record", p, paths[p])
+		}
 	}
 }

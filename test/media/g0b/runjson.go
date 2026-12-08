@@ -17,6 +17,7 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -47,7 +49,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	}
 	ref := refs(r.Files)
 	r.Build = build(s, d)
-	if r.Lab, err = labRecord(s, d, ref); err != nil {
+	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
 		return r, err
 	}
 	// The call starts only once the relays and both UAs run their images.
@@ -71,15 +73,19 @@ func refs(files []runjson.File) func(string) runjson.ID {
 	}
 }
 
-// labRecord is the lab around run s: each VM's boot baseline from the
-// build, the steal samples of every machine and the windows the lab
-// host's open in the run, and each machine's kernel before and after.
-func labRecord(s Session, d Deps, ref func(string) runjson.ID) (*runjson.Lab, error) {
+// labRecord is the lab around run s in rc: each VM's boot baseline from
+// the build, the steal samples of every machine and the windows the lab
+// host's open in the run, each machine's kernel and the bridge netfilter
+// before and after, the lab's nft table and the host's state.
+func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*runjson.Lab, error) {
 	sum, err := lab.FileSHA256(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "build.json"))
 	if err != nil {
 		return nil, err
 	}
-	l := &runjson.Lab{StealThreshold: StealThreshold}
+	l := &runjson.Lab{StealThreshold: StealThreshold, NFTRuleset: ref("nft-ruleset"), BridgeNetfilter: bridgeNetfilter(s, ref)}
+	if l.HostStateSHA256, err = hostState(filepath.Join(hostRunDir(d, rc), "before")); err != nil {
+		return nil, err
+	}
 	k := &l.KernelState
 	if h, ok := d.buildHost(); ok {
 		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: lab.HostRole, Release: h.Kernel.Release})
@@ -111,6 +117,54 @@ func labRecord(s Session, d Deps, ref func(string) runjson.ID) (*runjson.Lab, er
 		k.TaintAdded = s.After.TaintAdded != 0
 	}
 	return l, nil
+}
+
+// bridgeNetfilter is the bridge netfilter check of s before and, for a
+// measured run, after.
+func bridgeNetfilter(s Session, ref func(string) runjson.ID) runjson.BridgeNetfilterState {
+	check := func(h HostFacts, file string) *runjson.BridgeNetfilter {
+		b := h.Bridge
+		names := []string{lab.MediaBridge, lab.MgmtBridge}
+		ok, _ := b.LabOK(names)
+		c := &runjson.BridgeNetfilter{At: h.BridgeAt.UTC(), BrNetfilterLoaded: b.BrNetfilterLoaded, BridgeCtRules: b.BridgeCtRules,
+			NfConntrackBridgeLoaded: b.NFConntrackBridgeLoaded, File: ref(file), OK: ok}
+		if g := b.Global; g != nil {
+			c.Global = &runjson.NFCall{BridgeNfCallIptables: g.IPTables, BridgeNfCallIp6tables: g.IP6Tables, BridgeNfCallArptables: g.ARPTables}
+		}
+		for _, n := range names {
+			f := b.Bridges[n]
+			c.Bridges = append(c.Bridges, runjson.BridgeFlags{Name: n, NFCallIptables: f.IPTables, NFCallIp6tables: f.IP6Tables, NFCallArptables: f.ARPTables})
+		}
+		return c
+	}
+	bn := runjson.BridgeNetfilterState{Before: *check(s.Gates.Host, "bridge-netfilter-before")}
+	if s.Measured {
+		bn.After = check(s.After.Host, "bridge-netfilter-after")
+		bn.Changed = len(bridgenf.Changed(s.Gates.Host.Bridge, s.After.Host.Bridge)) > 0
+	}
+	return bn
+}
+
+// hostState is the SHA-256 of the host's state the run kept in dir, out of
+// the evidence: each file's name and content, by name. A run stopped
+// before it read the host kept none.
+func hostState(dir string) (runjson.SHA256, error) {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var all bytes.Buffer
+	for _, e := range ents {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&all, "%s\n%d\n%s", e.Name(), len(b), b)
+	}
+	return runjson.SHA256(sha(all.Bytes())), nil
 }
 
 // kernelStates are the kernels of the lab host and the VMs, by machine.
@@ -254,8 +308,18 @@ func evidenceFiles(c g0a.Call) []fileEntry {
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
 	}
-	return append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
-		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"})
+	list = append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
+		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
+		fileEntry{"bridge-netfilter-before", "bridge-netfilter", "lab/before/host.json"},
+		fileEntry{"bridge-netfilter-after", "bridge-netfilter", "lab/after/host.json"},
+		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"})
+	// The records that tie the gates and the verdict to this run.
+	for _, name := range []string{"gates.json", "verdict.json", "before/revert.json", "before/runs-since-revert.json",
+		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json"} {
+		id := "lab-" + strings.NewReplacer("/", "-", ".", "-").Replace(name)
+		list = append(list, fileEntry{id, "lab-record", "lab/" + name})
+	}
+	return list
 }
 
 // listFiles returns the files of list that exist under dir, with their

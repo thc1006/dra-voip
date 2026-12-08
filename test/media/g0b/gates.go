@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
@@ -78,10 +79,12 @@ func Outcomes(ran, reasons []string) []lab.GateOutcome {
 	return out
 }
 
-// HostFacts are the lab host readings a run's gates take.
+// HostFacts are the lab host readings a run's gates take. BridgeAt is
+// when Bridge was read.
 type HostFacts struct {
 	Kernel                                lab.KernelState
 	Bridge                                bridgenf.State
+	BridgeAt                              time.Time
 	Clocksource, Libvirt, QEMU            string
 	IPv4Forward                           int
 	MemAvailableKiB                       int64
@@ -119,6 +122,7 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 		}
 	}
 	var err error
+	h.BridgeAt = d.Now()
 	h.Bridge, err = readBridge(ctx, d)
 	_, bad := h.Bridge.LabOK([]string{lab.MgmtBridge, lab.MediaBridge})
 	take("bridge-netfilter", err, strings.Join(bad, "; "))
