@@ -52,6 +52,8 @@ func TestAudio(t *testing.T) {
 	short.Result, short.Reasons, short.WithPeer = "fail", []string{"acceptance-limit/p-percent"}, 100
 	thin := clean
 	thin.Result, thin.Reasons = "void", []string{"observation-requirement/coverage"}
+	gap := clean
+	gap.Result, gap.Reasons = "void", []string{"declared-limit/gap"}
 	for _, tc := range []struct {
 		name    string
 		res     grid.PassResult
@@ -64,6 +66,8 @@ func TestAudio(t *testing.T) {
 		{"peer short of P", short, nil, []string{"pass fail acceptance-limit/p-percent", "own-frequency holds", "crosstalk holds"}},
 		{"thin coverage", thin, nil, []string{"pass void observation-requirement/coverage",
 			"own-frequency void observation-requirement/coverage", "crosstalk void observation-requirement/coverage"}},
+		{"an unchecked run over G_max", gap, nil, []string{"pass void declared-limit/gap",
+			"own-frequency void declared-limit/gap", "crosstalk void declared-limit/gap"}},
 		{"own tone between an event's bounds", clean, []int{1}, []string{"pass holds", "own-frequency holds in-event", "crosstalk holds"}},
 	} {
 		got := audioSummary(judge.Audio(dir, "ua-b/out/rec.wav", tc.res, 1, tc.inEvent))
