@@ -192,8 +192,14 @@ func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) e
 // earlier start stored them, then the initialization's relaxation.
 func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if _, err := tx.tx.Gen(n.Record); err == nil {
-			return nil
+		if g, err := tx.tx.Gen(n.Record); err == nil {
+			open, err := tx.Intents()
+			if err != nil || slices.ContainsFunc(open, func(in reconcile.Intent) bool { return !in.Abandoned }) {
+				return err
+			}
+			// Initializations that failed before their CAS took
+			// generations that were never written.
+			return tx.SetGens(g.AckedGen, g.AckedGen)
 		}
 		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
 			return err

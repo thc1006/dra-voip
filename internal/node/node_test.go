@@ -55,8 +55,9 @@ type fakeAPI struct {
 	history  []*v1alpha1.EndpointOwnership
 	requests int // Gets and status writes
 	// onCAS runs when a status write names a txnID.
-	onCAS    func()
-	listErrs int // List fails this many times first
+	onCAS      func()
+	listErrs   int // List fails this many times first
+	statusErrs int // UpdateStatus fails this many times first
 }
 
 func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnership, time.Time, error) {
@@ -72,6 +73,10 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.requests++
+	if a.statusErrs > 0 {
+		a.statusErrs--
+		return nil, errors.New("connection refused")
+	}
 	if rv != a.eo.ResourceVersion {
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
 	}

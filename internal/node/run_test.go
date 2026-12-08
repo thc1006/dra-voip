@@ -463,6 +463,40 @@ func TestRunRestartsWithSentGrant(t *testing.T) {
 	}
 }
 
+// A start after first initializations that all failed before their CAS
+// initializes the record.
+func TestRunInitializesAfterFailedInit(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	const failing = 1 << 30
+	tn.api.statusErrs = failing
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tn.api.mu.Lock()
+		failed := tn.api.statusErrs < failing
+		tn.api.mu.Unlock()
+		if failed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no status write within 10 s")
+		}
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.statusErrs = 0
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	if gen := tn.api.eo.Status.Generation; gen != 1 {
+		t.Errorf("external generation %d, want 1", gen)
+	}
+}
+
 // A failed self check stops the start before the node registers, and
 // names the check (design L209).
 func TestRunSelfCheckFails(t *testing.T) {
