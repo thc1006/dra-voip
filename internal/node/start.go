@@ -83,7 +83,8 @@ func (e *RowError) Error() string {
 
 // reconcileStart runs the reconcile table for n's record against eo at
 // start (design L415): row 6 initializes the record and row 12 is the
-// normal case; a round without a conclusion is retried.
+// normal case, where the first start of a boot writes its bootNonce; a
+// round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -128,6 +129,26 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row != 12:
 		return &RowError{n.Record, d.Row}
+	case e.BootNonce != n.Reconcile.BootNonce && !slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }):
+		return n.writeNonce(ctx, eo)
+	}
+	return nil
+}
+
+// writeNonce writes this boot's bootNonce into eo, with a new writeID,
+// at eo's resourceVersion (design L393); a failed write is retried with
+// the next start round.
+func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+	var w ids.WriteID
+	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
+		return err
+	}
+	out := eo.DeepCopy()
+	out.Status.BootNonce, out.Status.WriteID = n.Reconcile.BootNonce.String(), w.String()
+	wctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
+	if _, err := n.Reconcile.External.UpdateStatus(wctx, out, eo.ResourceVersion); err != nil {
+		return fmt.Errorf("%w: bootNonce: %w", reconcile.ErrRetry, err)
 	}
 	return nil
 }

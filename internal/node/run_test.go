@@ -283,3 +283,35 @@ func TestRunRestartsInOneBoot(t *testing.T) {
 		t.Fatal("Run with a foreign bootNonce did not end")
 	}
 }
+
+// Every start of one boot uses the boot's bootNonce, and the first start
+// of a new boot writes the new one (design L393): a grant then needs it.
+func TestRunNewBootWritesNonce(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	var used []ids.Nonce
+	for i, boot := range []string{testUID, testUID, "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"} {
+		tn.BootID = boot
+		r := startRunIn(t, tn, dir)
+		r.devices(t, 1)
+		used = append(used, tn.Reconcile.BootNonce)
+		if i == 2 {
+			if _, err := tn.prepare(t); err != nil {
+				t.Errorf("Prepare in a new boot: %v", err)
+			}
+		}
+		if err := r.stop(); err != nil {
+			t.Fatalf("start %d: %v", i+1, err)
+		}
+	}
+	if used[1] != used[0] || used[2] == used[0] {
+		t.Errorf("bootNonces %v, want the first two equal and the third new", used)
+	}
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	if ext := tn.api.eo.Status.BootNonce; ext != used[2].String() {
+		t.Errorf("external bootNonce %s, want %s", ext, used[2])
+	}
+}
