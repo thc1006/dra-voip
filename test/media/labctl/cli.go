@@ -24,6 +24,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
@@ -44,16 +45,24 @@ subcommands:
   down      tear the lab down [-build ID]
   snapshot  take the base snapshot of the current build
   revert    revert the current build to its base snapshot
+  rebuild   tear the running lab down and build it again with its base
+            snapshot, -times N in a row [-base-image FILE] [-m01
+            [-duration 20s] [-g0run FILE]]: with -m01 each cycle ends
+            with g0run lab m01 on the new lab; records go to
+            EVIDENCE/G0/lab-build/rebuild-<buildID>.json
   job       start, status, wait or cancel a subcommand or g0run as a job
             that outlives the ssh session: labctl job start -state DIR --
             g0run lab m01 ...
-  check and rebuild are not in this version.
+  check is not in this version.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
-// flags are the options every subcommand takes.
+// flags are the options of the subcommands.
 type flags struct {
-	state, evidence, uri, vmUser, build, baseImage string
+	state, evidence, uri, vmUser, build, baseImage, g0run string
+	times                                                 int
+	m01                                                   bool
+	duration                                              time.Duration
 }
 
 func parseFlags(name string, args []string) (flags, error) {
@@ -68,8 +77,14 @@ func parseFlags(name string, args []string) (flags, error) {
 	if name == "down" {
 		fs.StringVar(&f.build, "build", "", "")
 	}
-	if name == "up" {
+	if name == "up" || name == "rebuild" {
 		fs.StringVar(&f.baseImage, "base-image", "", "")
+	}
+	if name == "rebuild" {
+		fs.IntVar(&f.times, "times", 1, "")
+		fs.BoolVar(&f.m01, "m01", false, "")
+		fs.DurationVar(&f.duration, "duration", 20*time.Second, "")
+		fs.StringVar(&f.g0run, "g0run", "", "")
 	}
 	if err := fs.Parse(args); err != nil {
 		return f, err
@@ -79,12 +94,17 @@ func parseFlags(name string, args []string) (flags, error) {
 		return f, fmt.Errorf("unexpected %q", fs.Args())
 	case f.uri != SystemURI:
 		return f, fmt.Errorf("-uri %q: only %s", f.uri, SystemURI)
+	case name == "rebuild" && f.times < 1:
+		return f, fmt.Errorf("-times %d: at least 1", f.times)
 	}
 	// The ssh key under it must be an absolute path, as must the base
 	// image.
 	var err error
 	if f.state, err = filepath.Abs(f.state); err == nil && f.baseImage != "" {
 		f.baseImage, err = filepath.Abs(f.baseImage)
+	}
+	if err == nil && f.g0run != "" {
+		f.g0run, err = filepath.Abs(f.g0run)
 	}
 	return f, err
 }
@@ -127,7 +147,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "job":
 		return jobMain(args, stdout, stderr)
-	case "up", "down", "snapshot", "revert":
+	case "up", "down", "snapshot", "revert", "rebuild":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -145,7 +165,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = lock.Close() }()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	if err := run(ctx, cmd, newEnv(f, stderr), f); err != nil {
+	if err := run(ctx, cmd, newEnv(f, stderr), f, lock); err != nil {
 		return fail(1, err)
 	}
 	return 0
@@ -170,11 +190,26 @@ var newEnv = func(f flags, log io.Writer) Env {
 	return e
 }
 
-// run runs a subcommand that changes the lab, with the lock held.
-func run(ctx context.Context, cmd string, e Env, f flags) error {
+// run runs a subcommand that changes the lab, with lock held.
+func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File) error {
 	switch cmd {
 	case "up":
 		_, err := Up(ctx, e, UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser})
+		return err
+	case "rebuild":
+		o := RebuildOptions{Up: UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser, Snapshot: true}, Times: f.times,
+			M01: f.m01, G0run: f.g0run, Duration: f.duration, Lock: lock}
+		var err error
+		if o.G0run == "" {
+			o.G0run, err = besideLabctl("g0run")
+		}
+		if err == nil && o.M01 {
+			_, err = exec.LookPath(o.G0run)
+		}
+		if err != nil {
+			return fmt.Errorf("no g0run to run: %w", err)
+		}
+		_, err = Rebuild(ctx, e, o)
 		return err
 	case "down":
 		_, err := Down(ctx, e, DownOptions{Build: f.build})
