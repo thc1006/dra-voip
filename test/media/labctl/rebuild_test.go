@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -186,7 +187,7 @@ func TestRebuildTwice(t *testing.T) {
 			t.Errorf("cycle %d: %v s from %v to %v; want the span, starting at the first phase", i+1, r.Seconds, r.Start, r.End)
 		}
 		var got RebuildRecord
-		if err := readJSON(filepath.Join(e.StateDir, "rebuilds", "rebuild-"+r.BuildID+".json"), &got); err != nil || got.BuildID != r.BuildID {
+		if err := readJSON(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-"+r.BuildID+".json"), &got); err != nil || got.BuildID != r.BuildID {
 			t.Errorf("cycle %d: record of build %s, %v; want %s", i+1, got.BuildID, err, r.BuildID)
 		}
 		prev = r.BuildID
@@ -206,7 +207,7 @@ func TestRebuildRequiresLab(t *testing.T) {
 	if c := h.changing(); len(c) != 0 {
 		t.Errorf("changed the host: %q; want no change", c)
 	}
-	if _, err := os.Stat(filepath.Join(e.StateDir, "rebuilds")); err == nil {
+	if _, err := os.Stat(filepath.Join(e.EvidenceDir, "G0")); err == nil {
 		t.Error("wrote a record of no cycle")
 	}
 }
@@ -232,8 +233,9 @@ func TestRebuildResidueBlocks(t *testing.T) {
 	if phase, _ := r.Failure(); phase != "residue" || r.OK || phaseNames(r) != "down,residue" || len(r.Residue.Violations) == 0 {
 		t.Errorf("failure at %s, ok %v, phases %s, violations %q; want residue, not ok, down,residue, violations", phase, r.OK, phaseNames(r), r.Residue.Violations)
 	}
-	if _, err := os.Stat(filepath.Join(e.StateDir, "rebuilds", "rebuild-after-"+testBuild+".json")); err != nil {
-		t.Errorf("no record of the cycle: %v", err)
+	b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-after-"+testBuild+".json"))
+	if err != nil || strings.Contains(string(b), e.EvidenceDir) || !json.Valid(b) {
+		t.Errorf("record %s, %v; want JSON without the evidence directory", b, err)
 	}
 }
 
@@ -262,5 +264,60 @@ func TestRebuildUpFailsBetweenPhases(t *testing.T) {
 	}
 	if phase, reason := recs[0].Failure(); phase != "prereq" || !strings.Contains(reason, "no random bytes") || phaseNames(recs[0]) != "down,residue,prereq" {
 		t.Errorf("failure %s: %s, phases %s; want prereq with the error, down,residue,prereq", phase, reason, phaseNames(recs[0]))
+	}
+}
+
+func TestRebuildRecordPublic(t *testing.T) {
+	for _, c := range []string{"passing", "residue", "prereq"} {
+		h, e := rebuildHost(t)
+		h.tables = append(h.tables, "table inet private_firewall")
+		h.qemu["private-vm.xml"] = "f <domain/>"
+		switch c {
+		case "residue":
+			h.iptables = "-A FORWARD -i lab-mgmt -j ACCEPT\n"
+		case "prereq":
+			// Another domain whose dumpxml fails once down has checked it.
+			h.domains["private-vm"] = &fakeDomain{uuid: "11111111-2222-3333-4444-555555555555", state: "running", persistent: true,
+				xml: "<domain type='kvm'>\n  <name>private-vm</name>\n</domain>\n"}
+			h.before[sudoKey("iptables-save")] = func() {
+				h.fail[virshKey("dumpxml", "private-vm")] = &lab.ExitError{Code: 1, Stderr: "error: private-detail"}
+			}
+		}
+		recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+		if (err != nil) != (c != "passing") || len(recs) == 0 {
+			t.Fatalf("%s: %d records, %v; want records, an error only for a failing cycle", c, len(recs), err)
+		}
+		// The full residue and record, which stay in the state directory,
+		// name them.
+		if full, _ := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "residue-full.json")); !strings.Contains(string(full), "private-vm") {
+			t.Errorf("%s: the residue does not name the test's files: %s", c, full)
+		}
+		if c == "prereq" {
+			full, _ := os.ReadFile(filepath.Join(e.StateDir, "rebuilds", "rebuild-after-"+testBuild+".json"))
+			if !strings.Contains(string(full), "private-detail") {
+				t.Errorf("prereq: the state directory's record lost the error: %s", full)
+			}
+			if phase, reason := recs[0].Failure(); phase != "prereq" {
+				t.Errorf("prereq: failure at %s: %s; want prereq", phase, reason)
+			}
+		}
+		files, _ := filepath.Glob(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-*.json"))
+		if len(files) != len(recs) {
+			t.Errorf("%s: records %q; want %d", c, files, len(recs))
+		}
+		for _, p := range files {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"private_firewall", "private-vm", "private-detail", e.StateDir, e.EvidenceDir} {
+				if strings.Contains(string(b), name) {
+					t.Errorf("%s: %s names %s", c, filepath.Base(p), name)
+				}
+			}
+			if c == "prereq" && !strings.Contains(string(b), `"error": "precondition/not-clean"`) {
+				t.Errorf("prereq: %s has no reason code: %s", filepath.Base(p), b)
+			}
+		}
 	}
 }

@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,7 +38,7 @@ type RebuildOptions struct {
 	Times int
 }
 
-// RebuildRecord is rebuilds/rebuild-<buildID>.json in the state
+// RebuildRecord is G0/lab-build/rebuild-<buildID>.json in the evidence
 // directory: one cycle from the running lab of PrevBuildID to the lab of
 // BuildID. Seconds runs from the start of down to the end of the last
 // phase, on the monotonic clock. A failure is told only by the Error of
@@ -223,17 +225,50 @@ func startingLab(ctx context.Context, e Env) (State, InventoryCount, error) {
 	return s, n, nil
 }
 
-// writeRebuild writes r to the state directory's rebuilds as
-// rebuild-<buildID>.json, or as rebuild-after-<PrevBuildID>.json when the
-// cycle stopped before up named a build.
+// writeRebuild writes r as rebuild-<buildID>.json, or as
+// rebuild-after-<PrevBuildID>.json when the cycle stopped before up named
+// a build: whole in the state directory's rebuilds, and to G0/lab-build
+// in the evidence directory with only the reason codes of phase errors.
 func writeRebuild(e Env, r RebuildRecord) error {
 	name := "rebuild-" + r.BuildID + ".json"
 	if r.BuildID == "" {
 		name = "rebuild-after-" + r.PrevBuildID + ".json"
 	}
-	dir := filepath.Join(e.StateDir, "rebuilds")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	state, ev := filepath.Join(e.StateDir, "rebuilds"), filepath.Join(e.EvidenceDir, "G0", "lab-build")
+	for _, d := range []string{state, ev} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+	}
+	if err := lab.WriteRecord(filepath.Join(state, name), r); err != nil {
 		return err
 	}
-	return lab.WriteRecord(filepath.Join(dir, name), r)
+	r.Phases = slices.Clone(r.Phases)
+	for i := range r.Phases {
+		r.Phases[i].Error = reasonCodes(r.Phases[i].Error)
+	}
+	return lab.WriteRecord(filepath.Join(ev, name), r)
+}
+
+// reasonCode is the category and gate that start a line of an error, as
+// in precondition/not-clean.
+var reasonCode = regexp.MustCompile(`(?m)^([a-z][a-z-]*/[a-z0-9][a-z0-9-]*):`)
+
+// reasonCodes returns the reason codes of error text s, the rest of which
+// may name other domains, tables and paths of the host; unclassified if
+// it has none.
+func reasonCodes(s string) string {
+	if s == "" {
+		return ""
+	}
+	var codes []string
+	for _, m := range reasonCode.FindAllStringSubmatch(s, -1) {
+		if !slices.Contains(codes, m[1]) {
+			codes = append(codes, m[1])
+		}
+	}
+	if len(codes) == 0 {
+		return "unclassified"
+	}
+	return strings.Join(codes, "; ")
 }
