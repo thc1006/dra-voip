@@ -54,8 +54,7 @@ func ValidUID(uid string) error {
 	return nil
 }
 
-// CDIFileName, CDIDevice and CDIID name uid's spec file, device and CDI
-// ID. uid must pass ValidUID.
+// CDIFileName, CDIDevice and CDIID name a valid uid's spec file, device and ID.
 func CDIFileName(uid string) string { return "dra.voip-claim-" + uid + ".json" }
 func CDIDevice(uid string) string   { return "claim-" + uid }
 func CDIID(uid string) string       { return CDIKind + "=" + CDIDevice(uid) }

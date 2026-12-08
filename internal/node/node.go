@@ -54,15 +54,12 @@ type Node struct {
 	Addresses            func() ([]netip.Addr, error) // the host's IPv4 addresses
 	// Dump scans the host's network namespace: sockdiag.Read outside tests.
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
-	// Caller checks the process on a claim's socket for the Pod podUID:
-	// proc.CheckCaller outside tests.
+	// Caller checks a claim socket's caller for Pod podUID: proc.CheckCaller.
 	Caller      func(pidfd, pid int, podUID string) (proc.Identity, error)
 	RelayEpochs RelayEpochs
-	// Alive tells whether a relay still runs: proc.Identity.Alive outside
-	// tests.
+	// Alive tells whether a relay still runs: proc.Identity.Alive.
 	Alive func(proc.Identity) (bool, error)
-	// Packets returns the inbound media packets of block: its nftcount
-	// counter media-<block> outside tests.
+	// Packets counts block's inbound media packets: nftcount media-<block>.
 	Packets func(ctx context.Context, block string) (uint64, error)
 	// SelfCheck is hostcheck.SelfCheck outside tests.
 	SelfCheck func(context.Context) hostcheck.Report

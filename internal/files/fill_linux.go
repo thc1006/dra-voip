@@ -35,11 +35,9 @@ type FillDeps struct {
 	Claims, Journal, CDI string // ClaimsDir, JournalDir and CDIDir outside tests
 	RelayUID             int
 	Events               *events.Recorder
-	// Files returns the stored bytes to write, or false when none may be
-	// written: the grant is gone, abandoned or revoked.
+	// Files returns the stored bytes to write, or false when none may be.
 	Files func(ctx context.Context) (state.GrantFiles, bool, error)
-	// Commit commits the grant with the files read back, or returns
-	// false if its intent was abandoned since Files.
+	// Commit commits with the files read back; false if Files was too late.
 	Commit func(ctx context.Context, readBack state.GrantFiles) (bool, error)
 }
 

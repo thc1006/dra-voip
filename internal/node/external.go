@@ -33,8 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// External is the reconciler's view of the EndpointOwnerships on an API
-// server.
+// External is the reconciler's view of an API server's EndpointOwnerships.
 type External struct{ eo *kube.EO }
 
 // NewExternal returns the EndpointOwnerships of cfg's API server.

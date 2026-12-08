@@ -38,8 +38,7 @@ type Ledger struct {
 	DB     *bolt.DB
 	Record string
 	Now    func() time.Time
-	// GrantFiles makes a grant's files from its block as tx reads it, in
-	// the transaction that writes the grant intent.
+	// GrantFiles makes a grant's files from its block in the intent's tx.
 	GrantFiles func(tx *state.LocalTx, b reconcile.Body) (state.GrantFiles, error)
 	// StartCheck checks an AuthorizeStart again as its intent is written.
 	StartCheck func(tx *state.LocalTx, b reconcile.Body) error
