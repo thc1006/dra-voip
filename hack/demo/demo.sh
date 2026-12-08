@@ -25,8 +25,11 @@
 # during the call: a demo-only departure from G1, which has no media. A
 # step that needs a piece not yet written stops the demo and names the
 # piece. A Go image is built again unless _output/images records it for
-# HEAD; uncommitted changes stop the demo first. Every step goes to OUT_DIR/steps.txt; the cluster is deleted at
-# the end unless DEMO_KEEP=1. A change in the loaded kernel modules fails
+# HEAD; uncommitted changes stop the demo first. Before the cluster, the
+# call's rtpengine and pjsua are built again unless _output/images records
+# the image podman has, and a missing Kamailio image stops the demo. Every
+# step goes to OUT_DIR/steps.txt; the cluster is deleted at the end unless
+# DEMO_KEEP=1. A change in the loaded kernel modules fails
 # the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
 # the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
 # the EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
@@ -40,6 +43,8 @@ name=dravoip-g1-demo
 worker=$name-worker
 ns=voip-ns1
 rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.30
+pjsua=localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
+kamailio=ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4
 
 if (($# != 1)); then
   echo "usage: $0 OUT_DIR" >&2
@@ -160,6 +165,18 @@ if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then
   "$root/hack/kind/build-node-image.sh" "$(dirname "$KIND_NODE_IMAGE_RECORD")"
 fi
 
+# g0run fails a call whose image lacks a build record of the same ID.
+step "the call's images"
+for img in "$rtpengine" "$pjsua"; do
+  short=${img#localhost/dra-voip/}
+  short=${short%%:*}
+  id=$(podman image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
+  if [[ -z $id || $(jq -r .imageID "$root/_output/images/$short.json" 2>/dev/null) != "$id" ]]; then
+    "$root/hack/build-images.sh" "$short"
+  fi
+done
+podman image exists "$kamailio" || fail "image $kamailio is missing; run podman pull $kamailio"
+
 step "the cluster"
 created=1
 "$root/hack/kind/cluster.sh" create "$name" "$out/cluster"
@@ -175,7 +192,6 @@ for img in dra-voip-node voip-controller voip-relay; do
   fi
   images+=("$(jq -r .image "$root/_output/images/$img.json")")
 done
-podman image exists "$rtpengine" || "$root/hack/build-images.sh" rtpengine
 "$root/hack/kind/cluster.sh" load "$name" "${images[@]}" "$rtpengine" >"$out/digests.txt"
 mapfile -t digests <"$out/digests.txt"
 

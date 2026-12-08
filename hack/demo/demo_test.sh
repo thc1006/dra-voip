@@ -19,8 +19,9 @@
 # Runs hack/demo/demo.sh in a copy of the repository whose hack scripts are
 # fakes, with fake podman, kubectl, go and sleep on PATH, so no cluster or
 # container is made. Each fake logs its arguments to $FAKE_LOG/<name>.
-# FAKE_FAIL=ready keeps the relay from being Ready, and FAKE_FAIL=laststate
-# gives its watch only a last state. Set VERBOSE=1 to print passing checks
+# FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=laststate
+# gives its watch only a last state, and FAKE_FAIL=kamailio removes the
+# Kamailio image. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to print passing checks
 # too.
 
 # The fakes' bodies are expanded when the fakes run.
@@ -35,7 +36,8 @@ export FAKE_LOG=$tmp/log FAKE_FAIL=''
 
 # fake PATH NAME BODY writes a fake that logs its arguments, then runs BODY.
 fake() {
-  printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\n%s\n' "${2##*/}" "$3" >"$1/$2"
+  printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\necho "%s $*" >>"$FAKE_LOG/all"\n%s\n' \
+    "${2##*/}" "${2##*/}" "$3" >"$1/$2"
   chmod +x "$1/$2"
 }
 
@@ -52,7 +54,7 @@ repo() {
 esac'
   fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
   fake "$r" hack/build-images.sh 'mkdir -p "${0%/hack/*}/_output/images"
-echo "{\"image\": \"localhost/dra-voip/$1:t\", \"upstream\": {\"commit\": \"c1\"}}" >"${0%/hack/*}/_output/images/$1.json"'
+echo "{\"image\": \"localhost/dra-voip/$1:t\", \"imageID\": \"id1\", \"upstream\": {\"commit\": \"c1\"}}" >"${0%/hack/*}/_output/images/$1.json"'
   fake "$r" hack/kind/nft.sh ''
   fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin"'
   mkdir -p "$r/bin/v4.3.3"
@@ -62,6 +64,8 @@ echo "{\"image\": \"localhost/dra-voip/$1:t\", \"upstream\": {\"commit\": \"c1\"
 mkdir -p "$tmp/bin"
 fake "$tmp/bin" podman 'case "$1 $2" in
   "network inspect") echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]" ;;
+  "image inspect") echo id1 ;;
+  "image exists") [[ $FAKE_FAIL != kamailio || $3 != ghcr.io/kamailio/* ]] ;;
   inspect*) echo 10.89.1.3 ;;
 esac'
 fake "$tmp/bin" go 'echo "manifests of $*"'
@@ -128,13 +132,23 @@ check() { # NAME COMMAND...
 has() { grep -qF -- "$1" <<<"$err"; }
 logged() { grep -qF -- "$2" "$tmp/log/$1" 2>/dev/null; }
 steps() { [[ $(cat "$tmp/out/steps.txt") == "$1" ]]; }
+# before A B: a fake logged A before B.
+before() {
+  local a b
+  a=$(grep -nF -- "$1" "$tmp/log/all" | head -n 1 | cut -d: -f1)
+  b=$(grep -nF -- "$2" "$tmp/log/all" | head -n 1 | cut -d: -f1)
+  [[ -n $a && -n $b ]] && ((a < b))
+}
 
 repo
 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
 check "demo succeeds" test "$rc" -eq 0
-check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' 'the cluster' 'the images' \
+check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' "the call's images" 'the cluster' 'the images' \
   "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the call' "the relay's end" 'the summary' 'done')"
 check "demo builds a missing node image" logged build-node-image.sh "$tmp/none"
+for img in rtpengine pjsua; do
+  check "demo builds $img without its record before the cluster" before "build-images.sh $img" "cluster.sh create"
+done
 check "demo creates and deletes its own cluster" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 check "demo loads the three images and RTPengine" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.30"
@@ -181,13 +195,28 @@ check "DEMO_KEEP keeps the cluster" test "$(grep -c delete "$tmp/log/cluster.sh"
 # Only the image recorded for another commit is built again.
 repo
 mkdir -p "$r/_output/images"
-for img in dra-voip-node:c1 voip-controller:c1 voip-relay:c0; do
-  echo "{\"image\": \"localhost/dra-voip/${img%:*}:old\", \"upstream\": {\"commit\": \"${img#*:}\"}}" >"$r/_output/images/${img%:*}.json"
+for img in dra-voip-node:c1 voip-controller:c1 voip-relay:c0 rtpengine:c1 pjsua:c1; do
+  echo "{\"image\": \"localhost/dra-voip/${img%:*}:old\", \"imageID\": \"id1\", \"upstream\": {\"commit\": \"${img#*:}\"}}" >"$r/_output/images/${img%:*}.json"
 done
 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "demo builds again only the image of another commit" test "$(cat "$tmp/log/build-images.sh")" == voip-relay
 check "demo loads the image built for HEAD" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:old localhost/dra-voip/voip-controller:old localhost/dra-voip/voip-relay:t"
+
+# g0run refuses an image whose record has another ID.
+repo
+mkdir -p "$r/_output/images"
+for img in rtpengine:id0 pjsua:id1; do
+  echo "{\"image\": \"localhost/dra-voip/${img%:*}:t\", \"imageID\": \"${img#*:}\"}" >"$r/_output/images/${img%:*}.json"
+done
+KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "demo builds again only the call's image of another ID" test "$(grep -E 'rtpengine|pjsua' "$tmp/log/build-images.sh")" == rtpengine
+
+repo
+FAKE_FAIL=kamailio KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a missing Kamailio image fails demo" test "$rc" -eq 1
+check "a missing Kamailio image is pulled by hand" has "podman pull ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:"
+check "a missing Kamailio image stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
 # The images build from HEAD, so uncommitted changes would not be in them.
 repo
