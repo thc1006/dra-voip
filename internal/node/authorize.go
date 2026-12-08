@@ -112,7 +112,13 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	rand.Read(epoch[:])
 	body := reconcile.Body{Block: block, ToState: "Starting", ClaimUID: uid, PodUID: b.PodUID, Epoch: epoch,
 		CallerPID: uint32(id.PID), CallerStart: id.StartTicks, CallerBootID: id.BootID}
-	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, reconcile.GrantFiles{})
+	// The record may have retired the block since startable read it.
+	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, reconcile.GrantFiles{}, func(eo *v1alpha1.EndpointOwnership) error {
+		if retires(eo, block) {
+			return refusal{authority.Reply{Result: authority.Retired}}
+		}
+		return nil
+	})
 	if err == nil {
 		// The CAS took effect: a request that ends now still commits it
 		// (decision 8, T_post).
@@ -179,7 +185,7 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 	if err != nil {
 		return unavailable(err.Error())
 	}
-	if i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block }); i >= 0 && eo.Spec.Blocks[i].Retired {
+	if retires(eo, block) {
 		return authority.Reply{Result: authority.Retired}
 	}
 	var b endpoint.Block
@@ -222,6 +228,12 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 		return conflict(fmt.Sprintf("socket %v is not the caller's", s.Local))
 	}
 	return authority.Reply{Result: authority.OK}
+}
+
+// retires reports whether eo retires block.
+func retires(eo *v1alpha1.EndpointOwnership, block string) bool {
+	i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
+	return i >= 0 && eo.Spec.Blocks[i].Retired
 }
 
 // holdsSocket reports whether process pid has the socket inode open.

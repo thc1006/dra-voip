@@ -210,7 +210,7 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 	if err != nil {
 		return err
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.Init6, reconcile.Body{}, reconcile.GrantFiles{})
+	in, err := n.Reconcile.Relax(ctx, reconcile.Init6, reconcile.Body{}, reconcile.GrantFiles{}, nil)
 	if err != nil {
 		return err
 	}

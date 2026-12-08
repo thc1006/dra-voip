@@ -76,10 +76,11 @@ func New(c Config) *Reconciler {
 
 // Relax runs a relaxation up to its CAS. ctx only decides whether it may
 // start: the API calls have their own context, bounded by R up to the CAS
-// and by TAPI for the CAS. A Confirmed intent is then committed by the
-// caller with Commit. On error the intent is abandoned, or stays Sent
-// after an ErrUnknown.
-func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files GrantFiles) (Intent, error) {
+// and by TAPI for the CAS. check, if not nil, gets the base read under
+// the external lock, and an error from it stops the relaxation. A
+// Confirmed intent is then committed by the caller with Commit. On error
+// the intent is abandoned, or stays Sent after an ErrUnknown.
+func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files GrantFiles, check func(*v1alpha1.EndpointOwnership) error) (Intent, error) {
 	if err := ctx.Err(); err != nil {
 		return Intent{}, err
 	}
@@ -101,6 +102,9 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files
 		return Intent{}, err
 	}
 	in, base, err := r.toBase(rctx, kind, body, files)
+	if err == nil && check != nil {
+		err = check(base)
+	}
 	if err == nil && rctx.Err() != nil {
 		err = fmt.Errorf("%w: R passed before the CAS", ErrRetry)
 	}

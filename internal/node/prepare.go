@@ -287,7 +287,7 @@ func (n *Node) grant(ctx context.Context, body reconcile.Body) error {
 	if !slices.Contains(addrs, b.LocalIP) {
 		return fmt.Errorf("%w: localIP %v of block %s is on no interface", reconcile.ErrRetry, b.LocalIP, body.Block)
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, reconcile.GrantFiles{})
+	in, err := n.Reconcile.Relax(ctx, reconcile.Grant, body, reconcile.GrantFiles{}, nil)
 	if err != nil {
 		return err
 	}

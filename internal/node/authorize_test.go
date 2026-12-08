@@ -292,6 +292,24 @@ func TestAuthorizeRechecksRevocation(t *testing.T) {
 	}
 }
 
+// A record that retires the block after the read of rows 5 to 7 refuses
+// the start: the check is made again on the base of the CAS.
+func TestAuthorizeRechecksRetired(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.api.eo.Spec.Blocks = []v1alpha1.BlockEntry{{Name: testBlock}}
+	tn.insertAt(t, func() {
+		tn.api.eo.Spec.Blocks[0].Retired = true
+		tn.api.put(tn.api.eo.Status)
+	})
+	if r := tn.authorize(t); r.Result != authority.Retired {
+		t.Errorf("reply %+v, want %s", r, authority.Retired)
+	}
+	if b := tn.block(t); b.State != "Prepared" || b.Epoch != (ids.EpochID{}) {
+		t.Errorf("block %s with epoch %v, want Prepared without one", b.State, b.Epoch)
+	}
+}
+
 // A claim is authorized once (design L262): a second request of the same
 // relay, read before the first one committed, gets no epoch of its own.
 func TestAuthorizeTwiceOneEpoch(t *testing.T) {

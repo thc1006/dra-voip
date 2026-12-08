@@ -259,7 +259,7 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Name, ToState: "Quarantined", Reason: reason})
 		})
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{})
+	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{}, nil)
 	if err != nil {
 		return err
 	}
