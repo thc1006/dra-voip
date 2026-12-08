@@ -136,6 +136,7 @@ type VMRecord struct {
 	MediaTap    string        `json:"mediaTap"`
 	Boot        BootRecord    `json:"boot"`
 	Clocksource string        `json:"clocksource"`
+	GenID       bool          `json:"genid"`
 	DpkgSHA256  string        `json:"dpkgSHA256"`
 	Modules     []string      `json:"modules"`
 	Packages    PackageRecord `json:"packages"`

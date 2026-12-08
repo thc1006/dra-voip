@@ -173,6 +173,10 @@ func TestChecksFail(t *testing.T) {
 		{"host clocksource", "clocksource/lab-host", func(h *vmHost) { setHostRoot(h.t, "tsc\n") }},
 		{"VM clocksource", "clocksource/worker-a", func(h *vmHost) { h.vmFiles["worker-a "+clocksourcePath] = "hpet\n" }},
 		{"VM facts", "facts/ua-1", func(h *vmHost) { h.vmFail["ua-1 lsmod"] = &lab.ExitError{Code: 255} }},
+		{"no genid", "genid/ua-2", func(h *vmHost) {
+			d := h.domains[lab.DomainName("ua-2")]
+			d.xml = strings.Replace(d.xml, "<genid></genid>", "", 1)
+		}},
 		{"release", "boot/ua-1", func(h *vmHost) { h.run["ua-1 uname -r"] = "6.12.119+deb13-cloud-amd64\n" }},
 		{"cmdline", "boot/cp", func(h *vmHost) { h.run["cp cat /proc/cmdline"] = testCmdline + " quiet\n" }},
 		{"timesyncd installed", "timesync/ua-2", func(h *vmHost) {
