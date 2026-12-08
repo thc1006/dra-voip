@@ -333,3 +333,32 @@ func TestAuthorizeTwiceOneEpoch(t *testing.T) {
 		t.Errorf("%d RelayEpochs, want 1", n)
 	}
 }
+
+// A request whose ctx ends after its CAS took effect still commits
+// (decision 8, T_post), so that no intent stays open.
+func TestAuthorizeCanceledAtCAS(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tn.api.onCAS = cancel
+	claimSocket{tn.Node, testUID}.AuthorizeStart(ctx, authority.Caller{PID: os.Getpid()})
+	tn.api.onCAS = nil
+	b := tn.block(t)
+	if b.State != "Starting" {
+		t.Errorf("block %s, want Starting", b.State)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if open, err := tx.Intents(testRecord); err != nil || len(open) != 0 {
+			t.Errorf("intents %+v, %v; want none", open, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := tn.authorize(t); r.Result != authority.OK || r.Epoch != b.Epoch.String() {
+		t.Errorf("again: reply %+v, want OK with epoch %v", r, b.Epoch)
+	}
+}

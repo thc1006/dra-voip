@@ -114,7 +114,9 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 		CallerPID: uint32(id.PID), CallerStart: id.StartTicks, CallerBootID: id.BootID}
 	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, reconcile.GrantFiles{})
 	if err == nil {
-		err = n.commitAuthorize(ctx, in)
+		// The CAS took effect: a request that ends now still commits it
+		// (decision 8, T_post).
+		err = n.commitAuthorize(context.WithoutCancel(ctx), in)
 	}
 	var r refusal
 	if errors.As(err, &r) {
