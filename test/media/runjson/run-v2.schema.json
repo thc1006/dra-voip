@@ -315,7 +315,8 @@
       "properties": {
         "version": {"type": "string"},
         "commit": {"$ref": "#/$defs/UpstreamCommit"},
-        "patch": {"anyOf": [{"$ref": "#/$defs/Patch"}, {"type": "null"}]}
+        "patch": {"anyOf": [{"$ref": "#/$defs/Patch"}, {"type": "null"}]},
+        "fromPackages": {"type": "boolean"}
       }
     },
     "UpstreamCommit": {"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"},

@@ -753,6 +753,12 @@ func TestImages(t *testing.T) {
 		{"no version", func(r *Run) { kamailio(r).Upstream.Version = "" }, "build.images[2].upstream.version", "required"},
 		{"ours without apt snapshot", func(r *Run) { ours(r).AptSnapshot = nil }, "build.images[0].aptSnapshot", "required"},
 		{"ours without upstream commit", func(r *Run) { ours(r).Upstream.Commit = "" }, "build.images[0].upstream.commit", "required"},
+		{"packages only", func(r *Run) { ours(r).Upstream = Upstream{Version: "nftables 1.1.3-1", FromPackages: true} }, "", ""},
+		{"packages with a commit", func(r *Run) { ours(r).Upstream.Patch, ours(r).Upstream.FromPackages = nil, true },
+			"build.images[0].upstream.fromPackages", "commit"},
+		{"packages with a patch", func(r *Run) { ours(r).Upstream.Commit, ours(r).Upstream.FromPackages = "", true },
+			"build.images[0].upstream.fromPackages", "patch"},
+		{"pulled from packages", func(r *Run) { kamailio(r).Upstream.FromPackages = true }, "build.images[2].upstream.fromPackages", "we build"},
 		{"twice", func(r *Run) { r.Build.Images = append(r.Build.Images, r.Build.Images[0]) }, "build.images[3]", "twice"},
 		{"same ID", func(r *Run) {
 			r.Build.Images = append(r.Build.Images, r.Build.Images[0])

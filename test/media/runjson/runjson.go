@@ -391,11 +391,14 @@ type AptSnapshot struct {
 	DebianSecurity SnapshotTime `json:"debianSecurity"`
 }
 
-// Upstream is the upstream source of an image.
+// Upstream is the upstream source of an image. FromPackages marks an image
+// we build from distribution packages alone, with no source of its own,
+// such as nft-helper; Version then names the main package's version.
 type Upstream struct {
-	Version string         `json:"version"`
-	Commit  UpstreamCommit `json:"commit,omitempty"`
-	Patch   *Patch         `json:"patch,omitempty"`
+	Version      string         `json:"version"`
+	Commit       UpstreamCommit `json:"commit,omitempty"`
+	Patch        *Patch         `json:"patch,omitempty"`
+	FromPackages bool           `json:"fromPackages,omitzero"`
 }
 
 // Patch is text the build inserts into the upstream source.

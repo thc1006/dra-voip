@@ -298,3 +298,28 @@ func TestErrorLines(t *testing.T) {
 		t.Errorf("err = %q", err)
 	}
 }
+
+// An image built from packages alone, such as nft-helper, is part of
+// version 2; a file of version 1 that lists one is still refused.
+func TestPackagesOnlyImage(t *testing.T) {
+	r := fixture(t, "g0a-baseline")
+	im := r.Build.Images[image(&r, "pjsua")]
+	im.Name, im.Ref, im.ID = "nft-helper", OurImages+"nft-helper:1.1.3-1", ImageID("sha256:"+strings.Repeat("e", 64))
+	im.Upstream = Upstream{Version: "nftables 1.1.3-1", FromPackages: true}
+	r.Build.Images = append(r.Build.Images, im)
+	var b bytes.Buffer
+	if err := r.Encode(&b); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(bytes.NewReader(b.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := image(&got, "nft-helper"); got.Build.Images[i].Upstream != im.Upstream {
+		t.Errorf("nft-helper upstream %+v, want %+v", got.Build.Images[i].Upstream, im.Upstream)
+	}
+	v1 := bytes.Replace(b.Bytes(), []byte(`"schemaVersion": 2,`), []byte(`"schemaVersion": 1,`), 1)
+	if _, err := Decode(bytes.NewReader(v1)); err == nil || err.Error() != "run.json: schemaVersion is 1; read it with the commit that froze version 1" {
+		t.Errorf("version 1: err = %v", err)
+	}
+}

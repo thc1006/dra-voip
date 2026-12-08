@@ -918,7 +918,7 @@ func (c *checker) images(r *Run) {
 				missing bool
 			}{
 				{"base", im.Base == ""}, {"aptSnapshot", im.AptSnapshot == nil},
-				{"upstream.commit", im.Upstream.Commit == ""}, {"sbom", im.SBOM == ""},
+				{"upstream.commit", im.Upstream.Commit == "" && !im.Upstream.FromPackages}, {"sbom", im.SBOM == ""},
 			} {
 				if f.missing {
 					c.add(join(p, f.name), "is required for an image we build")
@@ -936,6 +936,15 @@ func (c *checker) images(r *Run) {
 		}
 		if im.Upstream.Version == "" {
 			c.add(join(p, "upstream.version"), "is required")
+		}
+		switch u := im.Upstream; {
+		case !u.FromPackages:
+		case !strings.HasPrefix(im.Ref, OurImages):
+			c.add(join(p, "upstream.fromPackages"), "is only for an image we build")
+		case u.Commit != "":
+			c.add(join(p, "upstream.fromPackages"), "is set, but the image has an upstream commit")
+		case u.Patch != nil:
+			c.add(join(p, "upstream.fromPackages"), "is set, but the image has an upstream patch")
 		}
 		if pt := im.Upstream.Patch; pt != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))) != string(pt.SHA256) {
 			c.add(join(p, "upstream.patch.sha256"), "is not the SHA-256 of content")
