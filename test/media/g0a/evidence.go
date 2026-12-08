@@ -126,8 +126,8 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
 		return r, err
 	}
-	r.Build.Images = buildImages(in.Dir, in.Session.Setup.Images, ref)
-	if r.Build.Pjsua, err = pjsuaBuild(filepath.Join(in.Dir, "images/pjsua")); err != nil {
+	r.Build.Images = BuildImages(in.Dir, in.Session.Setup.Images, ref)
+	if r.Build.Pjsua, err = PjsuaBuild(filepath.Join(in.Dir, "images/pjsua")); err != nil {
 		return r, err
 	}
 	if r.Build.Tools, r.Build.Kernels, err = buildHost(in); err != nil {
@@ -201,10 +201,10 @@ func kamailioRecord(in EvidenceInput, files []runjson.File) (*runjson.Kamailio, 
 	return k, err
 }
 
-// buildImages records each image of the run with its build inputs: from
+// BuildImages records each image of the run with its build inputs: from
 // its labels and run directory dir for one we build, from its pinned
 // reference for one we pull.
-func buildImages(dir string, images []Image, ref func(string) runjson.ID) []runjson.Image {
+func BuildImages(dir string, images []Image, ref func(string) runjson.ID) []runjson.Image {
 	var out []runjson.Image
 	for _, im := range images {
 		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ID)}
@@ -235,9 +235,9 @@ func buildImages(dir string, images []Image, ref func(string) runjson.ID) []runj
 	return out
 }
 
-// pjsuaBuild reads how pjsua was built from the build inputs in dir, or
+// PjsuaBuild reads how pjsua was built from the build inputs in dir, or
 // is nil if the run did not copy them.
-func pjsuaBuild(dir string) (*runjson.PjsuaBuild, error) {
+func PjsuaBuild(dir string) (*runjson.PjsuaBuild, error) {
 	var text [3]string
 	for i, name := range []string{"configure-args.txt", "conf-backend.txt", "config-site.sha256"} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
