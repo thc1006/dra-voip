@@ -19,7 +19,8 @@
 # Runs hack/demo/failures.sh in a copy of the repository with a fake
 # cluster.sh, and fake kubectl, podman and sleep on PATH, so no cluster is
 # needed. FAKE_RELAY_LOG is the log of the relay container, FAKE_AGAIN_LOG
-# that of the container again, FAKE_EPOCHS the number of RelayEpochs,
+# that of the container again, FAKE_EPOCHS the number of RelayEpochs of
+# the relay's claim c-1, besides one of an older claim,
 # FAKE_DEVICE the device the worker's slice lists and FAKE_STOPPED the
 # termination message of dra-voip-node on the worker, none if empty. Set
 # VERBOSE=1 to print passing checks too.
@@ -33,7 +34,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log
-replayed='level=INFO msg="second AuthorizeStart" result=OK epoch=e1 detail="" err=<nil>'
+replayed='level=INFO msg="holding an epoch" claim=c-1 device=dev-b epoch=e1
+level=INFO msg="second AuthorizeStart" result=OK epoch=e1 detail="" err=<nil>'
 refused='level=INFO msg=AuthorizeStart result=AlreadyAuthorized epoch="" detail=""'
 export FAKE_STOPPED='record rec-1: reconcile row 9 is not handled yet'
 
@@ -53,7 +55,7 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     echo "{\"kind\": \"EndpointOwnership\"}"
     echo "{\"kind\": \"Pod\", \"spec\": {\"containers\": [{\"name\": \"relay\", \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]}}"
     ;;
-  "get relayepochs") jq -n --argjson n "$FAKE_EPOCHS" "{items: [range(\$n) | {}]}" ;;
+  "get relayepochs") jq -n --argjson n "$FAKE_EPOCHS" "{items: ([{spec: {claimUID: \"c-0\"}}] + [range(\$n) | {spec: {claimUID: \"c-1\"}}])}" ;;
   "get endpointownerships") echo "{\"items\": [{\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}]}}]}" ;;
   "get pods")
     jq -n --arg m "$FAKE_STOPPED" "{items: [{spec: {nodeName: \"dravoip-g1-demo-worker\"}, status: {containerStatuses: [
@@ -96,6 +98,7 @@ pod() { jq -e "$1" "$tmp/out/twice.json" >/dev/null; }
 
 FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
 check "both failures are stopped" test "$rc" -eq 0
+check "an older claim's RelayEpoch is not counted" test "$rc" -eq 0
 check "the relay Pod alone is in twice.json" test "$(jq -sc 'map(.kind)' "$tmp/out/twice.json")" == '["Pod"]'
 check "twice.json is applied" logged kubectl "apply -f $tmp/out/twice.json"
 check "the relay asks again from its own process" pod '.spec.containers[0].command[-2:] == ["--demo-media", "--demo-authorize-twice"]'
@@ -121,7 +124,10 @@ FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG='' FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "
 check "no answer to the second process fails" has "the container again did not ask within 300 s"
 
 FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=2 FAKE_DEVICE=dev-b run "$tmp/out"
-check "two RelayEpochs fail" has "2 RelayEpochs, want 1"
+check "two RelayEpochs fail" has "2 RelayEpochs of claim c-1, want 1"
+
+FAKE_RELAY_LOG='level=INFO msg="second AuthorizeStart" result=OK' FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
+check "a relay log without its claim fails" has "the relay logged no claim"
 
 FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b FAKE_STOPPED='' run "$tmp/out"
 check "a node that never comes back fails" has "dra-voip-node did not come back on dravoip-g1-demo-worker and stop within 120 s"

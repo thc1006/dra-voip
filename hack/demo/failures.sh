@@ -69,8 +69,11 @@ grep -q 'msg="second AuthorizeStart" result=OK' "$out/twice.log" ||
   fail "the relay's own second AuthorizeStart did not get OK; see $out/twice.log"
 grep -q 'msg=AuthorizeStart result=AlreadyAuthorized' "$out/again.log" ||
   fail "the second process was not refused with AlreadyAuthorized; see $out/again.log"
-epochs=$("${kubectl[@]}" get relayepochs -o json | jq '.items | length')
-[[ $epochs == 1 ]] || fail "$epochs RelayEpochs, want 1"
+# Nothing deletes a RelayEpoch yet, so the demo's first relay left one.
+claim=$(sed -n 's/.*msg="holding an epoch" claim=\([^ ]*\).*/\1/p' "$out/twice.log")
+[[ -n $claim ]] || fail "the relay logged no claim; see $out/twice.log"
+epochs=$("${kubectl[@]}" get relayepochs -o json | jq --arg c "$claim" '[.items[] | select(.spec.claimUID == $c)] | length')
+[[ $epochs == 1 ]] || fail "$epochs RelayEpochs of claim $claim, want 1"
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s
 
 say "the node's records lost"
