@@ -392,3 +392,24 @@ func TestEvidenceClocks(t *testing.T) {
 		t.Errorf("a run not measured: %v, %+v", err, r.Clocks)
 	}
 }
+
+func TestEvidenceReadings(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	withProbes(&s, rc)
+	sum := s.Summaries["ua-1"]
+	last := s.End.Add(-3 * time.Second).UnixNano()
+	sum.LastReadingAt, sum.MaxEpsilonMs, sum.Uncovered = &last, 1.25, 1
+	s.Summaries["ua-1"] = sum
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Clocks.Probes[0]
+	if p.LastReadingAt == nil || !p.LastReadingAt.Equal(time.Unix(0, last)) || p.MaxEpsilonMs == nil || *p.MaxEpsilonMs != 1.25 || p.UncoveredReadings != 1 {
+		t.Errorf("ua-1 readings: %+v", p)
+	}
+	// ua-2 has no reading: the run never got to the call.
+	if q := r.Clocks.Probes[1]; q.LastReadingAt != nil || q.MaxEpsilonMs != nil {
+		t.Errorf("ua-2 without readings: %v, %v", q.LastReadingAt, q.MaxEpsilonMs)
+	}
+}

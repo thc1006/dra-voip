@@ -381,7 +381,7 @@ func processes(d Deps, c g0a.Call, ref func(string) runjson.ID) ([]runjson.UA, [
 
 // clocks is the clock evidence of run s in rc: the clocksource of the lab
 // host and of each VM of the clock set and, for a measured run, each VM's
-// probes as clock.Summarize summed them up.
+// probes and readings as clock.Summarize summed them up.
 func clocks(s Session, rc RunContext, ref func(string) runjson.ID) *runjson.Clocks {
 	k := &runjson.Clocks{R: lab.BuildRateBound, LimitMs: float64(lab.BuildEpsilonMax) / 1e6,
 		Clocksource: []runjson.Clocksource{{Host: lab.HostRole, Role: lab.HostRole, Value: s.Gates.Host.Clocksource}}}
@@ -407,6 +407,10 @@ func clocks(s Session, rc RunContext, ref func(string) runjson.ID) *runjson.Cloc
 		}
 		if sum.LastT2 != 0 {
 			p.LastT2 = new(nsTime(sum.LastT2))
+		}
+		// The readings are the polls of the recordings, on the VM's clock.
+		if at := sum.LastReadingAt; at != nil {
+			p.LastReadingAt, p.MaxEpsilonMs = new(nsTime(*at)), new(sum.MaxEpsilonMs)
 		}
 		k.Probes = append(k.Probes, p)
 	}
