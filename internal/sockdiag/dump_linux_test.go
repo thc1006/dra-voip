@@ -274,8 +274,8 @@ func TestTCPListenSeen(t *testing.T) {
 	}
 	defer func() { _ = l.Close() }()
 	s := find(t, TCP, inode(t, l.(*net.TCPListener)))
-	if s.Local != l.Addr().(*net.TCPAddr).AddrPort() || s.State != stateListen || s.Family != unix.AF_INET6 {
-		t.Fatalf("got %+v, want %v listening", s, l.Addr())
+	if s.Local != l.Addr().(*net.TCPAddr).AddrPort() || s.State != stateListen || s.Family != unix.AF_INET6 || s.UID != uint32(os.Getuid()) {
+		t.Fatalf("got %+v, want %v listening, uid %d", s, l.Addr(), os.Getuid())
 	}
 }
 

@@ -35,6 +35,7 @@ type Socket struct {
 	Local  netip.AddrPort
 	V6Only bool // INET_DIAG_SKV6ONLY was 1
 	Inode  uint64
+	UID    uint32 // of the socket's creator
 	State  uint8
 }
 

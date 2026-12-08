@@ -20,10 +20,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/node"
@@ -47,5 +50,32 @@ func TestRefusalInTerminationLog(t *testing.T) {
 	msg, err := os.ReadFile(terminationLog)
 	if code != 1 || err != nil || !strings.Contains(string(msg), state.NewDBName) {
 		t.Errorf("run = %d, termination log %q, %v; want 1 and the reason", code, msg, err)
+	}
+}
+
+// A /readyz port that another socket holds stops the start with an error
+// that names the socket's address, user and inode.
+func TestListenReadyzNamesHolder(t *testing.T) {
+	if os.Getenv("CI") != "true" {
+		for _, m := range []string{"inet_diag", "tcp_diag"} {
+			if _, err := os.Stat("/sys/module/" + m); err != nil {
+				t.Skipf("kernel module %s is not loaded: %v", m, err)
+			}
+		}
+	}
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	addr := held.Addr().(*net.TCPAddr).AddrPort()
+	l, err := listenReadyz(addr)
+	if err == nil {
+		_ = l.Close()
+		t.Fatalf("listen on %v succeeded while it was held", addr)
+	}
+	want := fmt.Sprintf("%v of uid %d", addr, os.Getuid())
+	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q, want it to name %s", err, want)
 	}
 }
