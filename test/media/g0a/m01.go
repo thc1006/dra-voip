@@ -172,6 +172,9 @@ func (r *runner) setUp(ctx context.Context) error {
 	if err := r.step("record "+snmpFiles[0], r.recordSNMP(ctx, snmpFiles[0])); err != nil {
 		return err
 	}
+	if err := r.step("record "+HostStateFiles[0], r.recordHostState(ctx, HostStateFiles[0])); err != nil {
+		return err
+	}
 	cr := &r.rec.Setup.Capture
 	cr.Tcpdump, cr.Libpcap, err = tcpdumpVersions(ctx, r.rt)
 	if err := r.step("tcpdump version", err); err != nil {

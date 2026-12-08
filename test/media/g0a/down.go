@@ -152,6 +152,11 @@ func down(ctx context.Context, s *session) error {
 		} else {
 			s.logf("record %s: ok", snmpFiles[1])
 		}
+		if err := s.recordHostState(ctx, HostStateFiles[1]); err != nil {
+			fail(fmt.Errorf("record %s: %w", HostStateFiles[1], err))
+		} else {
+			s.logf("record %s: ok", HostStateFiles[1])
+		}
 	}
 	for _, n := range slices.Backward(s.containers) {
 		if ok, err := s.rt.Exists(ctx, n); err != nil || !ok {
