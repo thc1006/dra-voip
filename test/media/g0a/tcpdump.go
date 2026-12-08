@@ -73,7 +73,7 @@ type Tcpdump struct {
 // No -p: the bridge hands us forwarded unicast only in promiscuous mode.
 // --immediate-mode: otherwise packets still in the kernel's buffer block at
 // SIGINT are neither written nor counted as dropped.
-const tcpdumpScript = `echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -s 0 -U -w -`
+const tcpdumpScript = `echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -B 16384 -s 0 -U -w -`
 
 // DefaultTcpdump captures a rootless podman bridge from inside the rootless
 // network namespace. tcpdump runs there as a subuid, so only a kill from

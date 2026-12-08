@@ -48,7 +48,7 @@ func TestTcpdumpImmediateMode(t *testing.T) {
 
 func TestDockerTcpdumpArgv(t *testing.T) {
 	args := DockerTcpdump().Command("br-0123456789ab").Args
-	want := []string{"sudo", "-n", "sh", "-c", `echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -s 0 -U -w -`, "sh", "br-0123456789ab"}
+	want := []string{"sudo", "-n", "sh", "-c", `echo "pid $$" >&2; exec tcpdump -i "$1" --immediate-mode -B 16384 -s 0 -U -w -`, "sh", "br-0123456789ab"}
 	if !slices.Equal(args, want) {
 		t.Errorf("argv\n got %q\nwant %q", args, want)
 	}
