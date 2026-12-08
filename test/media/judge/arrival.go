@@ -32,12 +32,15 @@ const (
 	Violation Verdict = "violation"
 )
 
-// PacketVerdict is a column's verdict on one packet, captured At.
+// PacketVerdict is a column's verdict on one packet, captured At. Up is
+// when the sender's capture point saw it on its way to the relay, zero if
+// the column does not pair it.
 type PacketVerdict struct {
 	SSRC      uint32
 	Seq       uint16
 	Timestamp uint32
 	At        time.Time
+	Up        time.Time
 	Verdict   Verdict
 }
 
