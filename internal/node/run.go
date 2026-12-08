@@ -86,6 +86,9 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		return err
 	}
 	var d Driver
+	// The node registers once a round found no record of its own or
+	// rebuilt the held claims' files of its record (design L227).
+	concluded := false
 	nonce, err := bootNonce(db, n.BootID)
 	if err != nil {
 		return err
@@ -100,6 +103,7 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		}
 		eo, err := owned(all, n.NodeName)
 		if eo == nil || err != nil {
+			concluded = concluded || err == nil
 			return err
 		}
 		n.Record = eo.Name
@@ -114,6 +118,7 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 			return err
 		}
 		d.node.Store(n)
+		concluded = true
 		return nil
 	}
 	if err := adopt(ctx); err != nil && !errors.Is(err, reconcile.ErrRetry) {
@@ -143,7 +148,10 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		if n := d.node.Load(); n != nil {
 			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx))
 		}
-		if err := errors.Join(err, pb.publish(ctx, cfg.Kube, d.node.Load(), n.NodeName)); err != nil {
+		if concluded {
+			err = errors.Join(err, pb.publish(ctx, cfg.Kube, d.node.Load(), n.NodeName))
+		}
+		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
 		}
 		select {

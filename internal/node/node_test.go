@@ -57,7 +57,8 @@ type fakeAPI struct {
 	history  []*v1alpha1.EndpointOwnership
 	requests int // Gets and status writes
 	// onCAS runs when a status write names a txnID.
-	onCAS func()
+	onCAS    func()
+	listErrs int // List fails this many times first
 }
 
 func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnership, time.Time, error) {

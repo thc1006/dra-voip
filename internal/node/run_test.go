@@ -35,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -44,10 +45,14 @@ import (
 
 func init() { period = 50 * time.Millisecond }
 
-// List gives the record once it has a name.
+// List gives the record once it has a name, after listErrs errors.
 func (a *fakeAPI) List(context.Context) ([]v1alpha1.EndpointOwnership, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.listErrs > 0 {
+		a.listErrs--
+		return nil, errors.New("list refused")
+	}
 	if a.eo.Name == "" {
 		return nil, nil
 	}
@@ -415,5 +420,44 @@ func TestRunSelfCheckFails(t *testing.T) {
 	}
 	if log := tn.log.String(); strings.Contains(log, `"kind":"register"`) || !strings.Contains(log, `"kind":"self-check"`) {
 		t.Errorf("events %q, want self-check and no register", log)
+	}
+}
+
+// A node whose first List fails does not register until it has rebuilt
+// its held claims' files (design L227): the kubelet could start their
+// containers without the CDI specs, which a reboot clears.
+func TestRunRegistersAfterRebuild(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	cdi := filepath.Join(tn.CDI, files.CDIFileName(testUID))
+	if err := os.Remove(cdi); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.mu.Lock()
+	tn.api.listErrs = 5
+	tn.api.mu.Unlock()
+	r = startRunIn(t, tn, dir)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		_, sockErr := os.Lstat(filepath.Join(r.pluginDir, "dra.sock"))
+		_, cdiErr := os.Lstat(cdi)
+		if sockErr == nil && cdiErr != nil {
+			t.Fatalf("registered with the CDI spec missing: %v", cdiErr)
+		}
+		if sockErr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("not registered after 10 s")
+		}
 	}
 }
