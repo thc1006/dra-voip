@@ -42,11 +42,13 @@ type deps struct {
 	maxContainers int
 	// extra is how many containers the run adds to a call's; nft, whether
 	// one of them is the nft-helper; variant, how its Kamailio config
-	// differs from M01's; mix, a tone mixed into the callee's play file.
-	extra   int
-	nft     bool
-	variant kamailiocfg.Variant
-	mix     *playfile.Mix
+	// differs from M01's; mix, a tone mixed into the callee's play file;
+	// advertise, the address relay-1 puts in its SDP, if not its own.
+	extra     int
+	nft       bool
+	variant   kamailiocfg.Variant
+	mix       *playfile.Mix
+	advertise netip.Addr
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -172,7 +174,11 @@ func (r *runner) setUp(ctx context.Context) error {
 			return err
 		}
 		// Rootless podman creates the bridge with the network's first container.
-		if err := r.start(ctx, relaySpec(t, r.labels, relays[0]), nil); err != nil {
+		s := relaySpec(t, r.labels, relays[0])
+		if r.d.advertise.IsValid() {
+			s.Args = AdvertisingRelayArgs(relays[0], r.d.advertise)
+		}
+		if err := r.start(ctx, s, nil); err != nil {
 			return err
 		}
 	}

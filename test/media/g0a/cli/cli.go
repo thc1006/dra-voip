@@ -87,24 +87,24 @@ media to relay-1. PATH is the static nftclock, _output/bin/nftclock by
 default, which the nft-helper container mounts. It writes as m01 does,
 and run.json has the injection.
 
-variant runs the m01 call of 20s as item C, variant V, of the G0
-baseline and writes the run's record to DIR/run.json, as a baseline run
-with the item's declared outcome and FILE's sha256. FILE is an
-oracle-v1.json; it need not be approved yet. N seeds nothing yet and is
-random by default. The outcome holds only once the run is judged, which
-g0run does not do yet. It writes the run check to DIR/checks.txt and
-stdout. Items it runs: the self-tests 1, 2 and 3, whose Kamailio config
-calls no relay, puts only the relay's answer in the SDP, or has the
-relay echo the caller's media; self-test 4a, in which ua-b's play file
-mixes in 1523 Hz from its fifth second; and, with nftclock at PATH in relay-1's
-network namespace, T1 with variant 0ms, 200ms or 2000ms, which holds ua-b's
-media back until that long after the connect; T5 with variant
-port-block, which drops ua-a's media 3 s after the connect and again,
-under a second rule, at 8 s; T7, which drops every second packet of
-ua-a's media from 8 s, and needs nft_numgen loaded. Another item fails
-the run. Exit
-status: 0 when the run check is ok and run.json is written, 1 otherwise,
-2 for a usage error.
+variant runs the m01 call of 20s as item C, variant V, of the G0 baseline
+and writes the run's record to DIR/run.json, as a baseline run with the
+item's declared outcome and FILE's sha256. FILE is an oracle-v1.json; it
+need not be approved yet. N seeds nothing yet and is random by default.
+The outcome holds only once the run is judged, which g0run does not do
+yet. It writes the run check to DIR/checks.txt and stdout. Items it runs:
+the self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only
+the relay's answer in the SDP, or has the relay echo the caller's media;
+self-test 4a, in which ua-b's play file mixes in 1523 Hz from its fifth
+second; M20 with variant wrong-advertised-ip, in which relay-1 puts
+192.0.2.1 in its SDP; and, with nftclock at PATH in relay-1's network
+namespace, M20 with variant port-block as portblock runs it, T1 with
+variant 0ms, 200ms or 2000ms, which holds ua-b's media back until that
+long after the connect; T5 with variant port-block, which drops ua-a's
+media 3 s after the connect and again, under a second rule, at 8 s; T7,
+which drops every second packet of ua-a's media from 8 s, and needs
+nft_numgen loaded. Another item fails the run. Exit status: 0 when the run
+check is ok and run.json is written, 1 otherwise, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing

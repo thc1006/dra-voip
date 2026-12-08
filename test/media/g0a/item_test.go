@@ -145,3 +145,20 @@ func TestRunItemSelfTest4a(t *testing.T) {
 		}
 	}
 }
+
+func TestRunItemWrongAdvertisedIP(t *testing.T) {
+	s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "M20", "wrong-advertised-ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"dravoip-g0a-relay-1": "--interface=10.77.10.11!192.0.2.1", "dravoip-g0a-relay-2": "--interface=10.77.10.12!10.77.10.12"}
+	for _, c := range s.Setup.Containers {
+		if w, ok := want[c.Name]; ok && !slices.Contains(c.Argv, w) {
+			t.Errorf("%s argv %q lacks %s", c.Name, c.Argv, w)
+		}
+		delete(want, c.Name)
+	}
+	if len(want) > 0 {
+		t.Errorf("no relays %v", want)
+	}
+}

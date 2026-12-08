@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -58,6 +59,15 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 		}
 		d.variant = v
 		return runSession(ctx, d, t, dir, runID, c)
+	case "M20":
+		switch variant {
+		case "port-block":
+			return runPortBlock(ctx, d, dir, runID, c, bin)
+		case "wrong-advertised-ip":
+			// TEST-NET-1: G0a's network is internal, so nothing reaches it.
+			d.advertise = netip.MustParseAddr("192.0.2.1")
+			return runSession(ctx, d, topology.G0a(), dir, runID, c)
+		}
 	case "T1":
 		delay, err := time.ParseDuration(variant)
 		if err != nil {
