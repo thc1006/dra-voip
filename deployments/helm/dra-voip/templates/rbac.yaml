@@ -1,9 +1,9 @@
 {{- $ns := include "dra-voip.namespace" . -}}
 # dra-voip-node. The admission policies let it write the status of only the
 # EndpointOwnerships its node owns, but for appending a conflict it saw, and
-# only its own node's RelayEpochs and BlockQuarantines. None narrows its
-# ResourceSlice writes yet: it may write those of every node and driver. It
-# reads the CRD schemas through system:discovery.
+# only its own node's RelayEpochs, BlockQuarantines and dra.voip
+# ResourceSlices. They do not cover other drivers' ResourceSlices, which it
+# may write too. It reads the CRD schemas through system:discovery.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

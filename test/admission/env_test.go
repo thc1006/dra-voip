@@ -174,6 +174,9 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 		"--cert-dir="+dir, "--tls-cert-file="+f("serving.crt"), "--tls-private-key-file="+f("serving.key"),
 		"--client-ca-file="+f("ca.crt"), "--authorization-mode=RBAC", "--endpoint-reconciler-type=none",
 		"--service-cluster-ip-range=10.0.0.0/24", "--allow-privileged=true",
+		// The beta versions are off by default, but a cluster may serve them;
+		// the policies must hold for them too.
+		"--runtime-config=resource.k8s.io/v1beta1=true,resource.k8s.io/v1beta2=true",
 		"--service-account-issuer=https://kubernetes.default.svc",
 		"--service-account-key-file="+f("sa.key"), "--service-account-signing-key-file="+f("sa.key"))
 	e := &env{

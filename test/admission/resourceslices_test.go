@@ -1,0 +1,77 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package admission
+
+import (
+	"net/http"
+	"testing"
+)
+
+// slice returns a ResourceSlice of driver named name, for node or, without
+// one, for all nodes.
+func slice(name, driver, node string) map[string]any {
+	spec := map[string]any{"driver": driver, "pool": map[string]any{"name": name, "generation": 1, "resourceSliceCount": 1}}
+	if node != "" {
+		spec["nodeName"] = node
+	} else {
+		spec["allNodes"] = true
+	}
+	return map[string]any{"apiVersion": "resource.k8s.io/v1", "kind": "ResourceSlice", "metadata": map[string]any{"name": name}, "spec": spec}
+}
+
+func TestSliceWriters(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	nodeA, nodeB := nodeAs(e, "worker-a"), nodeAs(e, "worker-b")
+	list := collection("resource.k8s.io/v1", "ResourceSlice", "")
+	const (
+		own     = "dra-voip-node writes the dra.voip ResourceSlices of its own node only"
+		deletes = "only the dra-voip-node or kubelet of its node, or the garbage collector, deletes a dra.voip ResourceSlice"
+	)
+	a := slice("a", "dra.voip", "worker-a")
+
+	untilDenied(t, nodeB, http.MethodPost, list, a, own)
+	for _, s := range []map[string]any{slice("all", "dra.voip", ""), slice("b", "dra.voip", "")} {
+		denied(t, nodeA, http.MethodPost, list, s, own)
+	}
+	denied(t, kubeadmAdmin(e), http.MethodPost, list, a, own)
+	// A cluster may serve resource.k8s.io/v1beta1 too.
+	beta := slice("a", "dra.voip", "worker-a")
+	beta["apiVersion"] = "resource.k8s.io/v1beta1"
+	denied(t, nodeB, http.MethodPost, collection("resource.k8s.io/v1beta1", "ResourceSlice", ""), beta, own)
+	allowed(t, nodeA, http.MethodPost, list, a)
+	// Another driver's slices are not covered.
+	allowed(t, kubeadmAdmin(e), http.MethodPost, list, slice("other", "gpu.example.com", ""))
+
+	labeled := getObject(t, e.Admin(), objectPath(a))
+	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
+	denied(t, nodeB, http.MethodPut, objectPath(a), labeled, own)
+	allowed(t, nodeA, http.MethodPut, objectPath(a), labeled)
+
+	kubelet := func(node string) *client {
+		return e.As("system:node:"+node, []string{"system:nodes", "system:masters"}, nil)
+	}
+	gc := e.As("system:serviceaccount:kube-system:generic-garbage-collector", []string{"system:masters"}, nil)
+	for _, c := range []*client{nodeB, kubelet("worker-b"), kubeadmAdmin(e)} {
+		denied(t, c, http.MethodDelete, objectPath(a), nil, deletes)
+	}
+	allowed(t, nodeA, http.MethodDelete, objectPath(a), nil)
+	for _, c := range []*client{kubelet("worker-a"), gc} {
+		allowed(t, nodeA, http.MethodPost, list, a)
+		allowed(t, c, http.MethodDelete, objectPath(a), nil)
+	}
+}

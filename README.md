@@ -88,8 +88,8 @@ witness source, `kamailio`, is not implemented, and voip-controller exits at
 start with it. The demo installs the chart with `witness.source=none`, whose
 witnesses cover no Kamailio dialogs. The chart installs only some of its
 admission policies yet. Its RBAC rules let dra-voip-node write the
-ResourceSlices of any node, and the policies are meant to limit it to those of
-its own node.
+ResourceSlices of any node; the policies limit its `dra.voip` slices to those
+of its own node, but not the slices of other drivers.
 
 ## Running the media test
 

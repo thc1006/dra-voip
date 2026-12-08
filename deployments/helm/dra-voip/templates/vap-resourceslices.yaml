@@ -1,0 +1,51 @@
+# dra-voip-node writes only its own node's dra.voip slices, by its token's
+# node name, each for that node alone; the API keeps a slice's driver and
+# nodeName. The node's kubelet and the garbage collector, after the Node
+# goes, may delete them too. Requests of other versions are converted to
+# v1 first.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: resourceslices.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [resource.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [resourceslices]
+  matchConditions:
+    - name: dra-voip
+      expression: "(request.operation == 'DELETE' ? oldObject : object).spec.driver == 'dra.voip'"
+  variables:
+    - name: nodeName
+      expression: request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([])
+    - name: isNode
+      expression: >-
+        {{ include "dra-voip.isNode" . }}
+    - name: oldNode
+      expression: "request.operation == 'DELETE' ? oldObject.spec.?nodeName.orValue('') : ''"
+  validations:
+    - expression: >-
+        request.operation == 'DELETE' || (variables.isNode && has(object.spec.nodeName) &&
+        variables.nodeName == [object.spec.nodeName])
+      message: dra-voip-node writes the dra.voip ResourceSlices of its own node only
+    # With nodeName set, the API itself refuses nodeSelector, allNodes and
+    # perDeviceNodeSelection.
+    - expression: request.operation == 'DELETE' || !has(object.spec.skipNodeOperations)
+      message: a dra.voip ResourceSlice has no skipNodeOperations
+    - expression: >-
+        request.operation != 'DELETE' || (variables.isNode && variables.nodeName == [variables.oldNode]) ||
+        (variables.oldNode != '' && request.userInfo.username == 'system:node:' + variables.oldNode) ||
+        request.userInfo.username == 'system:serviceaccount:kube-system:generic-garbage-collector'
+      message: >-
+        only the dra-voip-node or kubelet of its node, or the garbage collector, deletes a dra.voip ResourceSlice
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: resourceslices.dra.voip
+spec:
+  policyName: resourceslices.dra.voip
+  validationActions: [Deny]
