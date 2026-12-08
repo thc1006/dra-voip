@@ -117,9 +117,9 @@ func (r *runner) readKamailioCfg(ctx context.Context, at runjson.CfgReadAt) {
 
 // configValue returns the value kamailio/g0.cfg in run directory dir sets
 // for k, a core parameter or a modparam of its module, the last one
-// counting, or k's default. Any other mention of k, a preprocessor
-// directive, or a mention in g0-sets.cfg is an error: the value could be
-// other than the one read.
+// counting, or k's default. Any other mention of k, one under #!ifdef or
+// #!ifndef, another preprocessor directive (#! or !!), or a mention in
+// g0-sets.cfg is an error: the value could be other than the one read.
 func configValue(dir string, k kamailioVar) (string, error) {
 	q := regexp.QuoteMeta(k.name)
 	re := regexp.MustCompile(`^` + q + `[ \t]*=[ \t]*(-?[0-9]+)$`)
@@ -132,12 +132,24 @@ func configValue(dir string, k kamailioVar) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		var conds []string // the open #!ifdef and #!ifndef
 		for l := range strings.Lines(string(b)) {
 			l = strings.TrimSpace(l)
+			// Kamailio takes !! for #! (cfg.lex, PREP_START).
+			if rest, ok := strings.CutPrefix(l, "!!"); ok {
+				l = "#!" + rest
+			}
 			switch m := re.FindStringSubmatch(l); {
+			case strings.HasPrefix(l, "#!ifdef ") || strings.HasPrefix(l, "#!ifndef "):
+				conds = append(conds, l)
+			case l == "#!else" && len(conds) > 0:
+			case l == "#!endif" && len(conds) > 0:
+				conds = conds[:len(conds)-1]
 			case strings.HasPrefix(l, "#!"):
 				return "", fmt.Errorf("%s: preprocessor directive %q", name, l)
 			case strings.HasPrefix(l, "#") || !strings.Contains(l, k.name):
+			case len(conds) > 0:
+				return "", fmt.Errorf("%s: %q under %q", name, l, conds[len(conds)-1])
 			case m == nil || name != "kamailio/g0.cfg":
 				return "", fmt.Errorf("%s sets %s in a way not read: %q", name, k.name, l)
 			default:
