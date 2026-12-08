@@ -17,26 +17,52 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-const name = "ep-0123456789abcdef01234567"
-
-// manifests is an EndpointOwnership with blocks, after a Pod and an object
-// of another kind with a block of the same shape.
-func manifests(blocks ...string) string {
-	return "---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: relay-1\n" +
-		"---\napiVersion: example.com/v1\nkind: Other\nmetadata:\n  name: other\n" +
-		"spec:\n  localIP: 10.89.0.9\n  blocks:\n" + block("ep-eeeeeeeeeeeeeeeeeeeeeeee", "10.89.0.9", 1, 2) +
-		"---\napiVersion: dra.voip/v1alpha1\nkind: EndpointOwnership\nmetadata:\n  name: demo.10.89.0.3\n" +
-		"spec:\n  localIP: 10.89.0.3\n  blocks:\n" + strings.Join(blocks, "")
+// entry is a valid block on 10.89.0.3 with media first to last, advertised
+// as adv and named after its content.
+func entry(t *testing.T, adv string, first, last int64) v1alpha1.BlockEntry {
+	t.Helper()
+	gate := endpoint.RawListener{Transport: "UDP", BindIP: "10.89.0.3", Port: 25001}
+	backend := endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001}
+	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: "demo", LocalIP: "10.89.0.3", AdvertisedIP: adv, MediaFirst: first, MediaLast: last,
+		GateIngress: gate, RelayBackend: backend, KamailioSetID: 1, Authority: string(endpoint.AuthorityDRA)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := func(l endpoint.RawListener) v1alpha1.ListenerSpec {
+		return v1alpha1.ListenerSpec{Transport: l.Transport, BindIP: l.BindIP, Port: int32(l.Port)}
+	}
+	return v1alpha1.BlockEntry{Name: endpoint.DeviceName(b), AdvertisedIP: adv, MediaFirst: first, MediaLast: last,
+		GateIngress: listener(gate), RelayBackend: listener(backend), KamailioSetID: 1, Authority: string(endpoint.AuthorityDRA)}
 }
 
-func block(name, adv string, first, last int) string {
-	return fmt.Sprintf("  - name: %q\n    advertisedIP: %q\n    mediaFirst: %d\n    mediaLast: %d\n", name, adv, first, last)
+// manifests is an EndpointOwnership of localIP with blocks, after a Pod
+// and an object of another kind with a block of the same shape.
+func manifests(t *testing.T, localIP string, blocks ...v1alpha1.BlockEntry) string {
+	t.Helper()
+	eo := v1alpha1.EndpointOwnership{Spec: v1alpha1.EndpointOwnershipSpec{Realm: "demo", LocalIP: localIP, Blocks: blocks}}
+	eo.APIVersion, eo.Kind, eo.Name = "dra.voip/v1alpha1", "EndpointOwnership", "demo.10.89.0.3"
+	other := eo
+	other.APIVersion, other.Kind, other.Name = "example.com/v1", "Other", "other"
+	other.Spec.Blocks = []v1alpha1.BlockEntry{entry(t, "10.89.0.3", 30000, 30003)}
+	doc := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "---\n" + string(b) + "\n"
+	}
+	return "---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: relay-1\n" + doc(other) + doc(eo)
 }
 
 func run(t *testing.T, in string) (string, error) {
@@ -47,33 +73,47 @@ func run(t *testing.T, in string) (string, error) {
 }
 
 func TestRules(t *testing.T) {
-	got, err := run(t, manifests(block(name, "10.89.0.3", 20000, 20255), block("ep-ffffffffffffffffffffffff", "192.0.2.7", 30000, 30001)))
+	a, b := entry(t, "10.89.0.3", 20000, 20255), entry(t, "192.0.2.7", 30000, 30003)
+	got, err := run(t, manifests(t, "10.89.0.3", a, b))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `add table inet dravoip
+	want := fmt.Sprintf(`add table inet dravoip
 add chain inet dravoip input { type filter hook input priority 0; policy accept; }
-add counter inet dravoip media-ep-0123456789abcdef01234567
-add counter inet dravoip media-ep-ffffffffffffffffffffffff
+add counter inet dravoip media-%[1]s
+add counter inet dravoip media-%[2]s
 flush chain inet dravoip input
-add rule inet dravoip input ip daddr 10.89.0.3 udp dport 20000-20255 counter name "media-ep-0123456789abcdef01234567"
-add rule inet dravoip input ip daddr { 10.89.0.3, 192.0.2.7 } udp dport 30000-30001 counter name "media-ep-ffffffffffffffffffffffff"
-`
+add rule inet dravoip input ip daddr 10.89.0.3 udp dport 20000-20255 counter name "media-%[1]s"
+add rule inet dravoip input ip daddr { 10.89.0.3, 192.0.2.7 } udp dport 30000-30003 counter name "media-%[2]s"
+`, a.Name, b.Name)
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
 func TestRulesRefuse(t *testing.T) {
-	for _, c := range []struct{ name, in, want string }{
-		{"no blocks", manifests(), "no blocks"},
-		{"name that is not a device name", manifests(block(`ep-x" ; flush ruleset ; "`, "10.89.0.3", 20000, 20255)), "not a device name"},
-		{"advertisedIP not an address", manifests(block(name, "10.89.0.3 }", 20000, 20255)), "ParseAddr"},
-		{"mixed families", manifests(block(name, "2001:db8::1", 20000, 20255)), "out of shape"},
-		{"media range reversed", manifests(block(name, "10.89.0.3", 20255, 20000)), "out of shape"},
-		{"media past 65535", manifests(block(name, "10.89.0.3", 65535, 65536)), "out of shape"},
+	edit := func(f func(*v1alpha1.BlockEntry)) v1alpha1.BlockEntry {
+		e := entry(t, "10.89.0.3", 20000, 20255)
+		f(&e)
+		return e
+	}
+	for _, c := range []struct {
+		name, local string
+		block       []v1alpha1.BlockEntry
+		want        string
+	}{
+		{"no blocks", "", nil, "no blocks"},
+		{"name that is not a device name", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.Name = `ep-x" ; flush ruleset ; "` })}, "does not match"},
+		{"name of other content", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.Name = "ep-000000000000000000000000" })}, "is not the block's name"},
+		{"advertisedIP not an address", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.AdvertisedIP = "10.89.0.3 }" })}, "advertisedIP"},
+		{"IPv6 with a zone", "fe80::2", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.AdvertisedIP = "fe80::1%x;flush ruleset" })}, "localIP"},
+		{"advertisedIP IPv6", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.AdvertisedIP = "2001:db8::1" })}, "advertisedIP"},
+		{"media range reversed", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.MediaFirst, e.MediaLast = 20254, 20001 })}, "mediaLast"},
+		{"media range odd", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.MediaFirst, e.MediaLast = 20001, 20003 })}, "mediaFirst"},
+		{"media past 65535", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.MediaLast = 65537 })}, "mediaLast"},
+		{"only a retired block", "", []v1alpha1.BlockEntry{edit(func(e *v1alpha1.BlockEntry) { e.Retired = true })}, "no blocks"},
 	} {
-		got, err := run(t, c.in)
+		got, err := run(t, manifests(t, cmp.Or(c.local, "10.89.0.3"), c.block...))
 		if err == nil || !strings.Contains(err.Error(), c.want) || got != "" {
 			t.Errorf("%s: got %q, %v; want no output and an error with %q", c.name, got, err, c.want)
 		}
@@ -86,7 +126,7 @@ func TestRulesRefuse(t *testing.T) {
 var core = regexp.MustCompile(`^add rule inet dravoip \w+( (ip|ip6) (daddr|saddr)| (udp|tcp) (dport|sport)| (meta )?(skuid|iif)| !=| [0-9a-f.:/]+(-[0-9]+)?| \{ [0-9a-f.:/, ]+ \}| "[\w.-]+"| counter name "[\w.-]+"| accept| drop)+$`)
 
 func TestRulesUseOnlyCoreExpressions(t *testing.T) {
-	got, err := run(t, manifests(block(name, "10.89.0.3", 20000, 20255), block("ep-ffffffffffffffffffffffff", "192.0.2.7", 30000, 30001)))
+	got, err := run(t, manifests(t, "10.89.0.3", entry(t, "10.89.0.3", 20000, 20255), entry(t, "192.0.2.7", 30000, 30003)))
 	if err != nil {
 		t.Fatal(err)
 	}

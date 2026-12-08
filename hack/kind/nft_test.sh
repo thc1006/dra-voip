@@ -41,12 +41,17 @@ kind: EndpointOwnership
 metadata:
   name: demo.10.89.0.3
 spec:
+  realm: demo
   localIP: 10.89.0.3
   blocks:
-  - name: ep-0123456789abcdef01234567
+  - name: ep-f61a6f48406132a702f67b14
     advertisedIP: 10.89.0.3
     mediaFirst: 20000
     mediaLast: 20255
+    gateIngress: {transport: UDP, bindIP: 10.89.0.3, port: 25001}
+    relayBackend: {transport: TCP, bindIP: 127.0.0.1, port: 26001}
+    kamailioSetID: 1
+    authority: dra
 EOF2
 
 run() { # MANIFESTS
@@ -71,7 +76,7 @@ check() { # NAME COMMAND...
 run "$tmp/eo.yaml"
 check "install: exit 0" test "$rc" = 0
 check "install: one batch with the counter" \
-  grep -qxF 'add counter inet dravoip media-ep-0123456789abcdef01234567' "$FAKE_LOG/batch"
+  grep -qxF 'add counter inet dravoip media-ep-f61a6f48406132a702f67b14' "$FAKE_LOG/batch"
 check "install: then lists the table" \
   grep -qxF 'exec dravoip-g1-demo-worker nft list table inet dravoip' "$FAKE_LOG/calls"
 
