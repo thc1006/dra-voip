@@ -110,3 +110,17 @@ func TestTailBoundVoidsNegativeOnly(t *testing.T) {
 		t.Errorf("%q, want %q", got, want)
 	}
 }
+
+// TestRTPAnchorVoidNoFrequencyFail voids the checks the recording times
+// when the sender's packets carry too few markers to anchor it.
+func TestRTPAnchorVoidNoFrequencyFail(t *testing.T) {
+	in := []judge.Judgment{
+		jg(judge.Crosstalk, judge.Fail, judge.Content(judge.Crosstalk).Reason("x")),
+		jg(judge.Timing, judge.Void, judge.ObservationRTPAnchor.Reason("two marker packets")),
+	}
+	got := audioSummary(judge.Combine(in))
+	want := []string{"timing void observation-requirement/rtp-anchor", "crosstalk void observation-requirement/rtp-anchor"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
