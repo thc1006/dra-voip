@@ -64,13 +64,14 @@ func (v *Levels) add(db [4]float64, r grid.Roles) {
 	}
 }
 
-// NegativeLevels returns the peer's level in each participating cell of a
-// negative window.
-func NegativeLevels(cells []grid.Cell, l grid.Levels, peer int) []float64 {
-	var out []float64
+// NegativeLevels returns each participating cell of a negative window
+// with the peer's level, placed after eMax, the frame of the injection's
+// E_max in the recording.
+func NegativeLevels(cells []grid.Cell, l grid.Levels, peer int, eMax int64) []NegativeCell {
+	var out []NegativeCell
 	for i, c := range cells {
 		if c.Participates {
-			out = append(out, power(l.Cells[i][peer]))
+			out = append(out, NegativeCell{FromMs: float64(c.From-eMax) / 8, Level: power(l.Cells[i][peer])})
 		}
 	}
 	return out

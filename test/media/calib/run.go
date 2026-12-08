@@ -58,16 +58,26 @@ type Direction struct {
 	TransitMaxMs float64 `json:"transitMaxMs"`
 	// PeerCells is the peer's level in each participating cell of the
 	// PASS window, NegativeCells in those of the negative window.
-	PeerCells               []float64 `json:"peerCells"`
-	Cell                    Levels    `json:"cell"`
-	Subwindow               Levels    `json:"subwindow"`
-	NegativeCells           []float64 `json:"negativeCells"`
-	W0MinusBoundMs          float64   `json:"w0MinusBoundMs"`
-	LengthMinusDisconnectMs float64   `json:"lengthMinusDisconnectMs"`
-	BracketWidthMaxMs       float64   `json:"bracketWidthMaxMs"`
-	AnchorGapMaxMs          float64   `json:"anchorGapMaxMs"`
+	PeerCells               []float64      `json:"peerCells"`
+	Cell                    Levels         `json:"cell"`
+	Subwindow               Levels         `json:"subwindow"`
+	NegativeCells           []NegativeCell `json:"negativeCells"`
+	W0MinusBoundMs          float64        `json:"w0MinusBoundMs"`
+	LengthMinusDisconnectMs float64        `json:"lengthMinusDisconnectMs"`
+	BracketWidthMaxMs       float64        `json:"bracketWidthMaxMs"`
+	AnchorGapMaxMs          float64        `json:"anchorGapMaxMs"`
 	// DelayLeastMaxMs is the largest least jitter buffer delay.
 	DelayLeastMaxMs float64 `json:"delayLeastMaxMs"`
+	// SendErrorGapMaxMs is, with no RTP, the longest time between two of
+	// the connect, the sender's Error sending RTP lines and the BYE.
+	SendErrorGapMaxMs float64 `json:"sendErrorGapMaxMs"`
+}
+
+// NegativeCell is a participating cell of a negative window: its start in
+// ms after the frame of the injection's E_max, and the peer's level.
+type NegativeCell struct {
+	FromMs float64 `json:"fromMs"`
+	Level  float64 `json:"level"`
 }
 
 // Levels are the extremes of the peer's tone and of the absent tones.

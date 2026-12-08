@@ -38,8 +38,8 @@ func m20Run() calib.Run {
 		Directions: []calib.Direction{{
 			Key: judge.DirKey("ua-a", "relay-1", "ua-b"), TransitMaxMs: calib.Ms(1500 * time.Microsecond),
 			PeerCells: []float64{0.5, 0.79}, Cell: calib.Levels{PresentMin: 0.5, PresentMax: 0.79, AbsentMax: 1e-5},
-			Subwindow: calib.Levels{PresentMin: 0.25, PresentMax: 0.63, AbsentMin: 1e-9, AbsentMax: 1e-4}, NegativeCells: []float64{1e-8},
-			W0MinusBoundMs: 4.25, LengthMinusDisconnectMs: -1, BracketWidthMaxMs: 10, AnchorGapMaxMs: 101, DelayLeastMaxMs: 60,
+			Subwindow: calib.Levels{PresentMin: 0.25, PresentMax: 0.63, AbsentMin: 1e-9, AbsentMax: 1e-4}, NegativeCells: []calib.NegativeCell{{FromMs: 900, Level: 1e-8}},
+			W0MinusBoundMs: 4.25, LengthMinusDisconnectMs: -1, BracketWidthMaxMs: 10, AnchorGapMaxMs: 101, DelayLeastMaxMs: 60, SendErrorGapMaxMs: 1031,
 		}},
 		Injection: &calib.Injection{PreCutMs: 18, WidthMs: 0.5, FinishedAtMinusEMaxMs: &finished},
 		Load:      calib.Load{CPUSomeAvg10: 1.5, LoadAvg1: 3.2, Containers: 7},

@@ -62,7 +62,9 @@ func TestPassLevels(t *testing.T) {
 
 func TestNegativeLevels(t *testing.T) {
 	cells, l := cleanDirection()
-	if got, want := calib.NegativeLevels(cells, l, 1), []float64{power(-3), power(-1)}; !slices.Equal(got, want) {
+	cells[0].From, cells[1].From = 1600, 2400
+	want := []calib.NegativeCell{{FromMs: 100, Level: power(-3)}, {FromMs: 200, Level: power(-1)}}
+	if got := calib.NegativeLevels(cells, l, 1, 800); !slices.Equal(got, want) {
 		t.Errorf("negative cells = %v, want %v", got, want)
 	}
 }
