@@ -67,7 +67,7 @@ func Checks(ctx context.Context, e Env, rec *lab.BuildRecord) error {
 		rec.VMs = append(rec.VMs, r)
 	}
 	for _, check := range []func(context.Context, Env, *lab.BuildRecord) []lab.Check{
-		checkClocksource, checkBoot, checkRuntime, checkAddresses, checkBridge, checkTimesync, checkKey, checkKubelet, checkFiles, checkForwarding, checkCounter, checkNTP, checkEpsilon,
+		checkClocksource, checkBoot, checkGenID, checkRuntime, checkAddresses, checkBridge, checkTimesync, checkKey, checkKubelet, checkFiles, checkForwarding, checkCounter, checkNTP, checkEpsilon,
 	} {
 		add(check(ctx, e, rec)...)
 	}
@@ -126,6 +126,22 @@ func checkBoot(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
 			err = errors.New(strings.Join(d, "; "))
 		}
 		cs = append(cs, result("boot/"+v.Name, err))
+	}
+	return cs
+}
+
+// checkGenID wants each VM's domain to have a VM generation ID device.
+func checkGenID(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
+	var cs []lab.Check
+	for _, v := range rec.VMs {
+		if v.Boot.Kernel == "" {
+			continue // VMFacts failed
+		}
+		var err error
+		if !v.GenID {
+			err = errors.New("the domain has no <genid>")
+		}
+		cs = append(cs, result("genid/"+v.Name, err))
 	}
 	return cs
 }

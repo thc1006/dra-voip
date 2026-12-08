@@ -255,6 +255,7 @@ func flatXML(t *testing.T, data []byte) []string {
 
 const cpDomain = `domain/name: dravoip-lab-cp
 domain/uuid: d53e25a8-fc83-5525-bf5a-1a69f1c9fc22
+domain/genid
 domain/metadata/lab/vm: cp
 domain/metadata/lab/build: build-1
 domain/metadata/lab/commit: COMMIT
@@ -403,6 +404,25 @@ func TestDomainXMLRejects(t *testing.T) {
 			t.Errorf("%s did not fail", name)
 		} else if !strings.HasPrefix(err.Error(), "lab domain "+in.VM.Name+": ") {
 			t.Errorf("%s: error %q does not start with the domain", name, err)
+		}
+	}
+}
+
+func TestDomainHasGenID(t *testing.T) {
+	for _, c := range []struct {
+		xml  string
+		want bool
+		err  bool
+	}{
+		{"<domain><genid/></domain>", true, false},
+		{"<domain><genid>43dc0cf8-809b-4adb-9bea-a9abb5f3d90d</genid></domain>", true, false},
+		{"<domain><uuid>x</uuid></domain>", false, false},
+		{"<domain><genid/><genid/></domain>", false, true},
+		{"<network/>", false, true},
+	} {
+		got, err := DomainHasGenID([]byte(c.xml))
+		if got != c.want || (err != nil) != c.err {
+			t.Errorf("%s: %v, %v; want %v, error %v", c.xml, got, err, c.want, c.err)
 		}
 	}
 }

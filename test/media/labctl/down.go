@@ -44,10 +44,13 @@ type DownOptions struct {
 // them. Run again after a failure, it takes up where it stopped.
 func Down(ctx context.Context, e Env, o DownOptions) (lab.ResidueSummary, error) {
 	t, err := prepareDown(ctx, e, o)
+	if err == nil {
+		err = t.remove(ctx)
+	}
 	if err != nil {
 		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
 	}
-	return t.run(ctx)
+	return t.finish(ctx)
 }
 
 // teardown is what lab teardown proved its own before changing anything.
@@ -323,8 +326,8 @@ func (t *teardown) noNewConsumers(ctx context.Context) error {
 	return nil
 }
 
-// run is the part of Down that changes the host.
-func (t *teardown) run(ctx context.Context) (lab.ResidueSummary, error) {
+// remove removes what prepareDown proved the build's from the host.
+func (t *teardown) remove(ctx context.Context) error {
 	err := t.saveSerialLogs(ctx)
 	for _, step := range []func(context.Context) error{t.stopDomains, t.removeNetworks, t.removeTable, t.noNewConsumers, t.removeFiles} {
 		if err != nil {
@@ -332,10 +335,7 @@ func (t *teardown) run(ctx context.Context) (lab.ResidueSummary, error) {
 		}
 		err = step(ctx)
 	}
-	if err != nil {
-		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
-	}
-	return t.finish(ctx)
+	return err
 }
 
 // finish checks that no lab resource is left by fixed name or record,

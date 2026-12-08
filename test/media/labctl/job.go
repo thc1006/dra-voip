@@ -140,11 +140,7 @@ func startJob(state string, argv []string) (string, error) {
 			return "", fmt.Errorf("no g0run to run: %w", err)
 		}
 	}
-	var r [2]byte
-	if _, err := rand.Read(r[:]); err != nil {
-		return "", err
-	}
-	id := time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(r[:])
+	id := newID()
 	dir := jobDir(state, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -174,6 +170,13 @@ func startJob(state string, argv []string) (string, error) {
 	}
 	_ = cmd.Process.Release()
 	return id, writeFile(filepath.Join(dir, "job.json"), mustJSON(rec))
+}
+
+// newID returns <UTC time>-<4 hex digits>, the form of job and run IDs.
+func newID() string {
+	var r [2]byte
+	_, _ = rand.Read(r[:]) // never fails
+	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(r[:])
 }
 
 func mustJSON(v any) []byte {
@@ -249,7 +252,11 @@ func superviseG0run(args []string, forward func(func(bool))) int {
 		return 1
 	}
 	go forward(func(bool) { _ = cmd.Process.Signal(os.Interrupt) })
-	err = cmd.Wait()
+	return exitStatus(cmd.Wait())
+}
+
+// exitStatus is the exit status of a child whose Wait returned err.
+func exitStatus(err error) int {
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		// 128 plus the signal, as in a shell: -1 would exit 255, which lab.sh
 		// takes for a dropped ssh.
@@ -290,7 +297,8 @@ func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 // job that left no done.json and whose supervisor is gone, so the lab's
 // state must be taken as unfinished. wait waits for done.json, then
 // prints the job's output; cancel sends the supervisor one SIGINT, only
-// if it is the same process, and waits for done.json up to 300 s.
+// if it is the same process, and waits for done.json a minute longer than
+// a rebuild waits for its g0run.
 func jobQuery(sub, state, id string, stdout, stderr io.Writer) int {
 	rec, done, st, err := jobState(state, id)
 	if err != nil {
@@ -304,7 +312,7 @@ func jobQuery(sub, state, id string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	for deadline := time.Now().Add(300 * time.Second); sub != "status" && st == "running"; {
+	for deadline := time.Now().Add(g0runGrace + time.Minute); sub != "status" && st == "running"; {
 		if sub == "cancel" && time.Now().After(deadline) {
 			_, _ = fmt.Fprintln(stdout, "still running")
 			return 1

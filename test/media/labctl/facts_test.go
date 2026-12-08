@@ -73,7 +73,7 @@ func TestVMFacts(t *testing.T) {
 		MgmtMAC: "52:54:00:4e:00:16", MediaMAC: "52:54:00:4d:00:16", MgmtTap: "lg-ua-2", MediaTap: "lm-ua-2",
 		Boot: lab.BootRecord{VM: "ua-2", Boot: testBoot, KernelSHA256: kernelSum, InitrdSHA256: initrdSum,
 			Release: bootVersion, ProcCmdline: testCmdline},
-		Clocksource: "kvm-clock", DpkgSHA256: doneSum, Modules: []string{"vxlan", "overlay"},
+		Clocksource: "kvm-clock", GenID: true, DpkgSHA256: doneSum, Modules: []string{"vxlan", "overlay"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("VMFacts\n%+v\nwant\n%+v", got, want)

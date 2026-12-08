@@ -98,11 +98,11 @@ func answerTo(cmd, out string) func(string, []string) (string, error, bool) {
 
 func TestOutcomes(t *testing.T) {
 	out := Outcomes([]string{"lab-build", "needs-revert"}, []string{"precondition/needs-revert: run x", "precondition/needs-revert: y"})
-	if len(out) != len(GateNames) {
-		t.Fatalf("%d outcomes, want %d", len(out), len(GateNames))
+	if len(out) != len(lab.GateNames) {
+		t.Fatalf("%d outcomes, want %d", len(out), len(lab.GateNames))
 	}
-	g := lab.GatesRecord{Schema: lab.GatesSchema, RunID: "r", Names: GateNames, Gates: out}
-	if err := g.Validate("", "r", GateNames, nil); err != nil {
+	g := lab.GatesRecord{Schema: lab.GatesSchema, RunID: "r", Names: lab.GateNames, Gates: out}
+	if err := g.Validate("", "r", lab.GateNames, nil); err != nil {
 		t.Fatal(err)
 	}
 	if out[0] != (lab.GateOutcome{Name: "lab-build", Ran: true, OK: true}) ||

@@ -286,7 +286,7 @@ func (r *run) record(cleanupErr error) error {
 			reasons = append(reasons, p.Reason)
 		}
 	}
-	g := lab.GatesRecord{Schema: lab.GatesSchema, BuildID: s.BuildID, RunID: s.RunID, Names: GateNames,
+	g := lab.GatesRecord{Schema: lab.GatesSchema, BuildID: s.BuildID, RunID: s.RunID, Names: lab.GateNames,
 		VMs: rc.Sets.Clock, Gates: Outcomes(slices.Concat(s.Gates.Ran, r.ran), reasons),
 		ConvergenceSeconds: s.Gates.ConvergenceSeconds, ConvergenceWallSeconds: s.Gates.ConvergenceWallSeconds}
 	if err := os.MkdirAll(filepath.Join(rc.Dir, "lab"), 0o700); err != nil {

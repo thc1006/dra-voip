@@ -33,6 +33,14 @@ const (
 // ConvergenceGate is the gate whose outcome says chrony converged.
 const ConvergenceGate = "chrony-convergence"
 
+// GateNames are the gates of a G0b run, in the order a run takes them.
+var GateNames = []string{
+	"lab-build", "needs-revert", "lab-snapshot-state", "clean-start", "monitor-ready",
+	"bridge-netfilter", "lab-table", "lab-table-counter", "libvirt-tables", "libvirt-rules", "mgmt-route",
+	"ip-forward", "kernel-taint", "kernel-release", "libvirt-version", "host-memory",
+	"boot-files", "clocksource", ConvergenceGate, "epsilon-rel", "probe-coverage", "image-id",
+}
+
 // GateOutcome is one gate of a run. Ran is false when the run stopped
 // before the gate.
 type GateOutcome struct {

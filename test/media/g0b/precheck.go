@@ -28,7 +28,7 @@ import (
 
 // PreCheckGates are the gates PreCheck takes, in order, before any
 // monitor starts.
-var PreCheckGates = GateNames[:4]
+var PreCheckGates = lab.GateNames[:4]
 
 // PreCheck takes the gates that need no monitor, in order, and stops at
 // the first that holds the run back: a current build, which Deps.Build

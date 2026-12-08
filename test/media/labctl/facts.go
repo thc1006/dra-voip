@@ -44,7 +44,11 @@ func VMFacts(ctx context.Context, e Env, v lab.VM) (lab.VMRecord, error) {
 	r.UUID = u
 	note(err)
 	r.Boot.VM = v.Name
-	if x, err := e.virsh(ctx, "dumpxml", r.Domain); err != nil {
+	x, err := e.virsh(ctx, "dumpxml", r.Domain)
+	if err == nil {
+		r.GenID, err = lab.DomainHasGenID(x)
+	}
+	if err != nil {
 		note(err)
 	} else if r.Boot.Boot, err = lab.ParseDomainBoot(x); err != nil {
 		note(fmt.Errorf("%s: %w", r.Domain, err))

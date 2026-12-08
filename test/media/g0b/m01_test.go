@@ -61,7 +61,7 @@ func (o *fakeOps) startMonitors(context.Context, RunContext) (monitorSet, error)
 }
 
 func (o *fakeOps) preRun(context.Context, RunContext) (GateResult, error) {
-	g := GateResult{NotStarted: o.why["preRun"], Ran: slices.Clone(GateNames[5:18]),
+	g := GateResult{NotStarted: o.why["preRun"], Ran: slices.Clone(lab.GateNames[5:18]),
 		ConvergenceSeconds: map[string]float64{"ua-1": 1, "ua-2": 2}}
 	if len(g.NotStarted) == 0 {
 		g.Ran = append(g.Ran, lab.ConvergenceGate)
@@ -200,7 +200,7 @@ func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
 			t.Fatal(err)
 		}
 	}
-	if err := g.Validate(d.Build.BuildID, rc.RunID, GateNames, rc.Sets.Clock); err != nil {
+	if err := g.Validate(d.Build.BuildID, rc.RunID, lab.GateNames, rc.Sets.Clock); err != nil {
 		t.Errorf("gates.json: %v", err)
 	}
 	if err := v.Check(d.Build.BuildID, rc.RunID); err != nil || v.OK != s.Verdict.OK {

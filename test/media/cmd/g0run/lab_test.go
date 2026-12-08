@@ -51,8 +51,8 @@ func fakeLab(t *testing.T, failPart string) *g0b.RunContext {
 			}
 			s.Verdict.Parts = append(s.Verdict.Parts, vp)
 		}
-		g := lab.GatesRecord{Schema: lab.GatesSchema, RunID: rc.RunID, Names: g0b.GateNames, VMs: rc.Sets.Clock,
-			Gates: g0b.Outcomes(g0b.GateNames[:4], nil)}
+		g := lab.GatesRecord{Schema: lab.GatesSchema, RunID: rc.RunID, Names: lab.GateNames, VMs: rc.Sets.Clock,
+			Gates: g0b.Outcomes(lab.GateNames[:4], nil)}
 		if err := os.MkdirAll(filepath.Join(rc.Dir, "lab"), 0o700); err != nil {
 			t.Fatal(err)
 		}

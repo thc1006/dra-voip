@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,9 +82,12 @@ type fakeNetwork struct {
 	active              bool
 }
 
+// fakeFile is a file of the fake host; blocks are the 512-byte blocks it
+// takes.
 type fakeFile struct {
 	mode     fs.FileMode
 	uid, gid uint32
+	blocks   int64
 }
 
 // newFakeHost also makes lstat read the fake files until the test ends.
@@ -123,7 +127,7 @@ func (i fakeInfo) Size() int64        { return 0 }
 func (i fakeInfo) Mode() fs.FileMode  { return i.f.mode }
 func (i fakeInfo) ModTime() time.Time { return time.Time{} }
 func (i fakeInfo) IsDir() bool        { return i.f.mode.IsDir() }
-func (i fakeInfo) Sys() any           { return &syscall.Stat_t{Uid: i.f.uid, Gid: i.f.gid} }
+func (i fakeInfo) Sys() any           { return &syscall.Stat_t{Uid: i.f.uid, Gid: i.f.gid, Blocks: i.f.blocks} }
 
 func (h *fakeHost) lstat(p string) (fs.FileInfo, error) {
 	h.mu.Lock()
@@ -138,8 +142,13 @@ func (h *fakeHost) lstat(p string) (fs.FileInfo, error) {
 	return fakeInfo{filepath.Base(p), f}, nil
 }
 
+// env is h's Env; its state directory is private, as Main wants.
 func (h *fakeHost) env() Env {
-	return Env{Exec: h.exec, Lab: lab.G0b(), URI: SystemURI, StateDir: h.t.TempDir(), EvidenceDir: h.t.TempDir()}
+	state := h.t.TempDir()
+	if err := os.Chmod(state, 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	return Env{Exec: h.exec, Lab: lab.G0b(), URI: SystemURI, StateDir: state, EvidenceDir: h.t.TempDir()}
 }
 
 // labDomains adds the five lab domains of build, running and persistent.

@@ -306,6 +306,7 @@ type domainXML struct {
 	Type     string   `xml:"type,attr"`
 	Name     string   `xml:"name"`
 	UUID     string   `xml:"uuid"`
+	GenID    struct{} `xml:"genid"`
 	Metadata struct {
 		Lab labMeta
 	} `xml:"metadata"`
@@ -344,7 +345,8 @@ type domainXML struct {
 // a virtio disk, the seed as a read-only SATA CD-ROM, one virtio NIC on each
 // lab network with a fixed tap and a serial log rewritten at each start.
 // ACPI lets virsh shutdown work. The domain has a fixed UUID and no
-// autostart.
+// autostart. Its empty <genid> makes libvirt add a VM generation ID, so
+// the guest kernel reseeds its random numbers after a snapshot revert.
 func DomainXML(in DomainInput) ([]byte, error) {
 	v := in.VM
 	uuid, err := VMUUID(v.Name)
@@ -389,6 +391,22 @@ func DomainXML(in DomainInput) ([]byte, error) {
 	d.Serial.Target = attr{Port: "0"}
 	d.Console = attr{Type: "pty"}
 	return xml.MarshalIndent(x, "", "  ")
+}
+
+// DomainHasGenID reports whether domain XML has a <genid>, the VM
+// generation ID device. More than one is an error.
+func DomainHasGenID(data []byte) (bool, error) {
+	var d struct {
+		XMLName xml.Name `xml:"domain"`
+		GenID   []string `xml:"genid"`
+	}
+	if err := decodeRoot(data, &d); err != nil {
+		return false, fmt.Errorf("domain XML: %w", err)
+	}
+	if len(d.GenID) > 1 {
+		return false, fmt.Errorf("domain XML has %d <genid> elements", len(d.GenID))
+	}
+	return len(d.GenID) == 1, nil
 }
 
 // checkDomainInput refuses a domain whose taps or MACs libvirt would make

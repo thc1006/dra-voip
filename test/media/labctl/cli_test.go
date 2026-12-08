@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 func mainRun(args ...string) (int, string, string) {
@@ -135,6 +137,95 @@ func TestMainUp(t *testing.T) {
 		}
 		if s := load(t, e.StateDir); buildOf(s.Current) != testBuild+"/ready" {
 			t.Errorf("%q: current %s", args, buildOf(s.Current))
+		}
+	}
+}
+
+// useEnv makes Main use e until the test ends.
+func useEnv(t *testing.T, e Env) {
+	old := newEnv
+	newEnv = func(flags, io.Writer) Env { return e }
+	t.Cleanup(func() { newEnv = old })
+}
+
+func TestMainRebuild(t *testing.T) {
+	home := tempHome(t)
+	h, e := rebuildHost(t, "sha256:1111")
+	useEnv(t, e)
+	bin := t.TempDir()
+	old := besideLabctl
+	besideLabctl = func(name string) (string, error) { return filepath.Join(bin, name), nil }
+	t.Cleanup(func() { besideLabctl = old })
+	if code, _, stderr := mainRun("rebuild", "-times", "0"); code != 2 {
+		t.Errorf("-times 0: exit %d, %s", code, stderr)
+	}
+	code, _, stderr := mainRun("rebuild", "-state", e.StateDir, "-times", "2", "-m01")
+	if code != 1 || !strings.Contains(stderr, "no g0run") || len(h.changing()) != 0 {
+		t.Errorf("without g0run: exit %d, %s, changes %q", code, stderr, h.changing())
+	}
+	// This g0run keeps its arguments and whether fd 3 is the lab lock,
+	// held, then fails.
+	script := "#!/bin/sh\necho \"$@\" > " + bin + "/argv\n" +
+		"[ /proc/self/fd/3 -ef " + home + "/.dra-voip-lab.lock ] && grep -q 'FLOCK.*WRITE' /proc/self/fdinfo/3 && echo held > " + bin + "/lock\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "g0run"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = mainRun("rebuild", "-state", e.StateDir, "-times", "2", "-m01")
+	if code != 1 || !strings.Contains(stderr, "lab rebuild 1: m01: m01/exit-status: g0run exited 1") {
+		t.Errorf("exit %d, %s", code, stderr)
+	}
+	argv, _ := os.ReadFile(filepath.Join(bin, "argv"))
+	if want := "lab m01 -state " + e.StateDir + " -out " + filepath.Join(e.EvidenceDir, "G0"); !strings.HasPrefix(string(argv), want) ||
+		!strings.HasSuffix(string(argv), " -duration 20s -lock-fd 3\n") {
+		t.Errorf("g0run ran with %q", argv)
+	}
+	if held, _ := os.ReadFile(filepath.Join(bin, "lock")); string(held) != "held\n" {
+		t.Error("fd 3 of g0run is not the held lab lock")
+	}
+	if got := h.virshCalls("snapshot-create-as"); len(got) != 5 {
+		t.Errorf("one cycle took %d base snapshots, want 5", len(got))
+	}
+}
+
+func TestOneBaselinePerPath(t *testing.T) {
+	tempHome(t)
+	h := newSnapHost(t)
+	clear(h.domains)
+	h.bootable()
+	newHostReads(t, h.fakeHost)
+	e := h.env()
+	fakeClock(&e)
+	useEnv(t, e)
+	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error {
+		h.labDomains(u.rec.BuildID)
+		h.labFiles()
+		return nil
+	}})
+	if code, _, stderr := mainRun("up", "-state", e.StateDir); code != 0 || len(h.virshCalls("snapshot-create-as")) != 0 {
+		t.Errorf("up: exit %d, %s; %d base snapshots, want 0", code, stderr, len(h.virshCalls("snapshot-create-as")))
+	}
+	if code, _, stderr := mainRun("snapshot", "-state", e.StateDir); code != 0 || len(h.virshCalls("snapshot-create-as")) != 5 {
+		t.Errorf("snapshot: exit %d, %s; %d base snapshots, want 5", code, stderr, len(h.virshCalls("snapshot-create-as")))
+	}
+
+	h, e = rebuildHost(t, "sha256:1111")
+	useEnv(t, e)
+	if code, _, stderr := mainRun("rebuild", "-state", e.StateDir, "-times", "2"); code != 0 {
+		t.Fatalf("rebuild: exit %d, %s", code, stderr)
+	}
+	if got := h.virshCalls("snapshot-create-as"); len(got) != 10 {
+		t.Errorf("two cycles took %d base snapshots, want 10", len(got))
+	}
+	for d, snaps := range h.snaps {
+		if s := snaps[lab.SnapshotName]; s == nil || s.desc != rebuildIDs[1]+"/1" {
+			t.Errorf("%s has base snapshot %+v", d, s)
+		}
+	}
+	// Without -m01 a cycle runs but does not count.
+	for _, id := range rebuildIDs {
+		var r RebuildRecord
+		if err := readJSON(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-"+id+".json"), &r); err != nil || !r.OK || r.Counted {
+			t.Errorf("record of %s: ok %v, counted %v, %v; want ok, not counted", id, r.OK, r.Counted, err)
 		}
 	}
 }
