@@ -82,9 +82,12 @@ type fakeNetwork struct {
 	active              bool
 }
 
+// fakeFile is a file of the fake host; blocks are the 512-byte blocks it
+// takes.
 type fakeFile struct {
 	mode     fs.FileMode
 	uid, gid uint32
+	blocks   int64
 }
 
 // newFakeHost also makes lstat read the fake files until the test ends.
@@ -124,7 +127,7 @@ func (i fakeInfo) Size() int64        { return 0 }
 func (i fakeInfo) Mode() fs.FileMode  { return i.f.mode }
 func (i fakeInfo) ModTime() time.Time { return time.Time{} }
 func (i fakeInfo) IsDir() bool        { return i.f.mode.IsDir() }
-func (i fakeInfo) Sys() any           { return &syscall.Stat_t{Uid: i.f.uid, Gid: i.f.gid} }
+func (i fakeInfo) Sys() any           { return &syscall.Stat_t{Uid: i.f.uid, Gid: i.f.gid, Blocks: i.f.blocks} }
 
 func (h *fakeHost) lstat(p string) (fs.FileInfo, error) {
 	h.mu.Lock()
