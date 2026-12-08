@@ -20,6 +20,9 @@ package node
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -148,5 +152,60 @@ func TestBlockQuarantineNameCollision(t *testing.T) {
 				t.Errorf("%s: recorded %q, want %s", c.name, got, want)
 			}
 		}
+	}
+}
+
+// sleeper starts a child process with extra as its fds from 3 on. It
+// stands in for a relay or its RTPengine.
+func sleeper(t *testing.T, extra ...*os.File) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.ExtraFiles = extra
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd
+}
+
+// A move to Quarantined kills the block's relay through a pidfd.
+func TestQuarantineKillsRelay(t *testing.T) {
+	tn := newTestNode(t)
+	relay := sleeper(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID}, nil
+	}
+	alive := true
+	tn.started(t, &alive)
+	if err := tn.quarantine(context.Background(), testBlock, "Starting", "ForeignSocket"); err != nil {
+		t.Fatal(err)
+	}
+	err := relay.Wait()
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGKILL {
+		t.Errorf("relay ended with %v, want SIGKILL", err)
+	}
+}
+
+// A relay whose identity no longer matches, as when its PID was taken by
+// another process, gets no signal.
+func TestQuarantineSparesOtherProcess(t *testing.T) {
+	tn := newTestNode(t)
+	relay := sleeper(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID}, nil
+	}
+	alive := true
+	tn.started(t, &alive)
+	alive = false
+	if err := tn.quarantine(context.Background(), testBlock, "Starting", "ForeignSocket"); err != nil {
+		t.Fatal(err)
+	}
+	// A process killed already shows SIGKILL, not this SIGTERM.
+	if err := relay.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err := relay.Wait()
+	if st, ok := relay.ProcessState.Sys().(syscall.WaitStatus); !ok || st.Signal() != syscall.SIGTERM {
+		t.Errorf("process ended with %v, want SIGTERM", err)
 	}
 }

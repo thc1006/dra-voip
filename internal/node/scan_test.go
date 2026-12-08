@@ -53,13 +53,7 @@ func childSocket(t *testing.T) (*exec.Cmd, uint64) {
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sleep", "60")
-	cmd.ExtraFiles = []*os.File{f}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	return cmd, st.Ino
+	return sleeper(t, f), st.Ino
 }
 
 // selfPIDNS returns the inode of this process's PID namespace.
@@ -135,8 +129,10 @@ func TestScanSockets(t *testing.T) {
 		case "Prepared":
 			tn.mustPrepare(t)
 		case "Starting":
-			tn.Caller = func(_, pid int, _ string) (proc.Identity, error) {
-				return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: c.relayNS}, nil
+			// Not this process: a quarantine kills the relay.
+			relay := sleeper(t)
+			tn.Caller = func(int, int, string) (proc.Identity, error) {
+				return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID, PIDNamespace: c.relayNS}, nil
 			}
 			alive := true
 			tn.started(t, &alive)

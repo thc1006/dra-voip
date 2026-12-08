@@ -25,11 +25,13 @@ import (
 	"log/slog"
 	"time"
 
+	"golang.org/x/sys/unix"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -43,14 +45,17 @@ type BlockQuarantines interface {
 }
 
 // quarantine moves block from state from to Quarantined for reason, with
-// a new quarantine event, and then creates the event's BlockQuarantine.
+// a new quarantine event. It then kills the block's relay and creates the
+// event's BlockQuarantine.
 func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
 	var event ids.EventID
+	var epoch ids.EpochID
 	var spec v1alpha1.BlockQuarantineSpec
 	err := n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		if b.State != from {
 			return b.State, nil
 		}
+		epoch = b.Epoch
 		rand.Read(event[:])
 		spec = v1alpha1.BlockQuarantineSpec{Node: n.NodeName, Block: block, EventID: event.String(), Reason: reason,
 			BlockState: from, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
@@ -65,7 +70,31 @@ func (n *Node) quarantine(ctx context.Context, block, from, reason string) error
 	if err != nil || spec.Block == "" {
 		return err
 	}
-	return n.blockQuarantine(ctx, event, spec)
+	return errors.Join(n.killRelay(epoch), n.blockQuarantine(ctx, event, spec))
+}
+
+// killRelay sends SIGKILL through a pidfd to the relay of epoch while it
+// runs (design L295, L722).
+func (n *Node) killRelay(epoch ids.EpochID) error {
+	n.mu.Lock()
+	id, ok := n.relays[epoch]
+	n.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	pidfd, err := proc.PidfdOpen(id.PID)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	// The pidfd, opened first, names the process found alive.
+	if alive, err := n.Alive(id); err != nil || !alive {
+		return err
+	}
+	return proc.SendKill(pidfd)
 }
 
 // blockQuarantine creates the BlockQuarantine of event and records its
