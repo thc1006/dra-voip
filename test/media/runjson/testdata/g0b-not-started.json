@@ -1,0 +1,506 @@
+{
+  "schemaVersion": 2,
+  "caseID": "M20",
+  "variant": "stop-relay",
+  "runID": "20261205T020000Z-5e6f",
+  "attempt": 2,
+  "purpose": "baseline",
+  "environment": "g0b",
+  "start": "2026-12-05T02:00:00.000125Z",
+  "end": "2026-12-05T02:12:26.000125Z",
+  "notStarted": [
+    "precondition/boot-files: worker-a kernel sha256 differs from the baseline",
+    "declared-limit/chrony-convergence: ua-1 did not converge in 900 s"
+  ],
+  "outcome": {
+    "declared": "negative",
+    "reasons": [
+      "precondition/boot-files: worker-a kernel sha256 differs from the baseline",
+      "declared-limit/chrony-convergence: ua-1 did not converge in 900 s"
+    ],
+    "holds": false,
+    "notCounted": [
+      "precondition/boot-files: worker-a kernel sha256 differs from the baseline",
+      "declared-limit/chrony-convergence: ua-1 did not converge in 900 s"
+    ]
+  },
+  "commits": {
+    "test": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e",
+    "analyzer": "f872136e7f3fe61f0ffd6a75a5dd2b19df00081cf214e2f9215eec49fa62cf26",
+    "lab": "541f8caf7b2fa6e712d2f831ef9fa653fb5810e3afffdd25408ff0964ea9dfa3"
+  },
+  "seed": {
+    "value": 17
+  },
+  "resolved": {},
+  "events": {
+    "calls": 0,
+    "ngCommands": 0,
+    "faultInjections": 0
+  },
+  "files": [
+    {
+      "id": "sbom-pjsua",
+      "kind": "sbom",
+      "path": "sbom/pjsua.spdx.json",
+      "sha256": "a5b486e36684a628a4fc4d368ce125d37ea245100a2505ce3d04d59a27bcc884",
+      "bytes": 90211
+    },
+    {
+      "id": "sbom-rtpengine",
+      "kind": "sbom",
+      "path": "sbom/rtpengine.spdx.json",
+      "sha256": "db8d9624303c7390dbfd3d22d89479b323ad5450bcecbfcd60c430d79b220556",
+      "bytes": 120533
+    },
+    {
+      "id": "boot-ua-1",
+      "kind": "boot-check",
+      "path": "lab/boot-ua-1.txt",
+      "sha256": "a8adf76616bfeb3f94d9c82a97c84e3faed2d5eb05cd1e8e10b0563b580fae35",
+      "bytes": 2048
+    },
+    {
+      "id": "boot-ua-2",
+      "kind": "boot-check",
+      "path": "lab/boot-ua-2.txt",
+      "sha256": "725bcd5aac6e70b6eb6e4ff7397e2712caa905fc841190262ec3c9556ada59c8",
+      "bytes": 2048
+    },
+    {
+      "id": "boot-worker-a",
+      "kind": "boot-check",
+      "path": "lab/boot-worker-a.txt",
+      "sha256": "fb91539d4aa6b4a73a465f85463e6581bc0a03e87724aef216c3288cef535da3",
+      "bytes": 2048
+    },
+    {
+      "id": "netem-calibration",
+      "kind": "netem-calibration",
+      "path": "lab/netem-calibration.json",
+      "sha256": "43a927c89622bb530bcca2da1a1521ae773456b56adc22dbe54afb499b2a519e",
+      "bytes": 2860
+    },
+    {
+      "id": "tc-qdisc",
+      "kind": "tc-qdisc",
+      "path": "lab/tc-qdisc.txt",
+      "sha256": "e89e70af2e88917f5ea3f417d4c599a4acfd6eef4a8cd4dc94ecf613ac2710f7",
+      "bytes": 1720
+    },
+    {
+      "id": "nft-ruleset",
+      "kind": "nft-ruleset",
+      "path": "lab/nft-ruleset.txt",
+      "sha256": "002b1cb43e2a01910b875547e305758a9c7508cf84138bffb74f82b014c01635",
+      "bytes": 3310
+    },
+    {
+      "id": "bridge-netfilter-before",
+      "kind": "bridge-netfilter",
+      "path": "lab/bridge-netfilter-before.txt",
+      "sha256": "05a12294c16b0dddecd0b3b0b3f2715f67a8f582c7ad3a2e05891288cddacb5f",
+      "bytes": 640
+    },
+    {
+      "id": "tracking-ua-1",
+      "kind": "chrony-tracking",
+      "path": "clock/ua-1-tracking.csv",
+      "sha256": "d573a2e517cca07614b943e297be00561f8b993ebf6c38e5ae076f1abfddfb85",
+      "bytes": 2300
+    },
+    {
+      "id": "tracking-ua-2",
+      "kind": "chrony-tracking",
+      "path": "clock/ua-2-tracking.csv",
+      "sha256": "9acd22e3cf9d2e6e99c077df297cd9b05ca270a7dcff26a02265d4b1f79e9107",
+      "bytes": 2300
+    },
+    {
+      "id": "tracking-worker-a",
+      "kind": "chrony-tracking",
+      "path": "clock/worker-a-tracking.csv",
+      "sha256": "f541c958cd4d9ecd3d2438b277d4a1666328a3515fd2aef02efb15d51c848d3c",
+      "bytes": 2700
+    },
+    {
+      "id": "kernel-before",
+      "kind": "kernel-state",
+      "path": "lab/kernel-before.txt",
+      "sha256": "166d50ae55353611e43c616e5ba3bcef347b0ff82a9d4af92e28e9da433e4a71",
+      "bytes": 2100
+    }
+  ],
+  "build": {
+    "images": [
+      {
+        "name": "pjsua",
+        "ref": "localhost/dra-voip/pjsua:2.18",
+        "id": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "2.18",
+          "commit": "bd4a7189d83d94237b6f42f3b8274664dbe6ff94",
+          "patch": {
+            "description": "Flush the WAV recorder after every write",
+            "content": "fixture text: flush the WAV file after each write",
+            "sha256": "fd7404b8acc793bd8b8585656854b15d601db8aea3753456ddd2e99d0bd1eb0e"
+          }
+        },
+        "sbom": "sbom-pjsua"
+      },
+      {
+        "name": "rtpengine",
+        "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30",
+        "id": "sha256:a9caba74da432f13b79a1c78f4d6b901eccb362354dc8a7765aea337a8b4d87d",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "mr26.0.1.30",
+          "commit": "b72a11e868e8a462c84d1129c0b741b752465639"
+        },
+        "sbom": "sbom-rtpengine"
+      },
+      {
+        "name": "kamailio",
+        "ref": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "id": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",
+        "repoDigest": "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "upstream": {
+          "version": "6.1.6"
+        }
+      }
+    ],
+    "pjsua": {
+      "conferenceBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
+      "configSiteSHA256": "1703e0720c7b699bf5705b0b3d9412b12b5467fb5c95f4a7704c4fd59596a60d"
+    },
+    "tools": {
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "go": "go1.26.11",
+      "containerRuntime": "containerd 2.1.5"
+    },
+    "kernels": [
+      {
+        "host": "lab-host",
+        "role": "lab-host",
+        "release": "6.12.88+deb13-amd64"
+      },
+      {
+        "host": "ua-1",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-ua-1"
+        }
+      },
+      {
+        "host": "ua-2",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-ua-2"
+        }
+      },
+      {
+        "host": "worker-a",
+        "role": "vm",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "boot": {
+          "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+          "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+          "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "kernelSHA256": "7a1e3f5c2b9d8e6f4a0c1b3d5e7f9a2c4e6b8d0f1a3c5e7b9d2f4a6c8e0b1d3f",
+          "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+          "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+          "record": "boot-worker-a"
+        }
+      }
+    ],
+    "platform": {
+      "libvirt": "11.3.0",
+      "qemu": "10.0.2",
+      "cpuModel": "AMD EPYC 7763 64-Core Processor"
+    },
+    "kubernetes": {
+      "version": "v1.37.3",
+      "containerd": "2.1.5",
+      "runc": "1.3.3",
+      "cniPlugins": "v1.8.0",
+      "flannel": "v0.27.4",
+      "kubeletConfigSHA256": "2d249b97f6bca33613b10f9dbc8bfcafc5b4627fc6c7b4a2fa42c02173394df6",
+      "containerdConfigSHA256": "fbcd39b7c203c406837455cc45be271fe1e425d117ac6c1298f80d5d2d62fc11",
+      "systemdCgroup": true
+    }
+  },
+  "clocks": {
+    "r": 0.25,
+    "limitMs": 20,
+    "set": [
+      "ua-1",
+      "ua-2",
+      "worker-a"
+    ],
+    "clocksource": [
+      {
+        "host": "lab-host",
+        "role": "lab-host",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "ua-1",
+        "role": "vm",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "ua-2",
+        "role": "vm",
+        "value": "kvm-clock"
+      },
+      {
+        "host": "worker-a",
+        "role": "vm",
+        "value": "kvm-clock"
+      }
+    ],
+    "domainEvents": null,
+    "convergence": {
+      "params": {
+        "refID": "0A4E0001",
+        "leap": "Normal",
+        "maxSkewPpm": 2,
+        "maxSystemTimeS": 0.001,
+        "intervalS": 10,
+        "maxWaitS": 900
+      },
+      "vms": [
+        {
+          "vm": "ua-1",
+          "waitFrom": "2026-12-05T01:57:30.000125Z",
+          "waitTo": "2026-12-05T02:12:25.000125Z",
+          "samples": "tracking-ua-1",
+          "last": {
+            "refID": "0A4E0001",
+            "leap": "Normal",
+            "skewPpm": 3.5,
+            "systemTimeS": -0.0042
+          },
+          "converged": false
+        },
+        {
+          "vm": "ua-2",
+          "waitFrom": "2026-12-05T01:57:30.000125Z",
+          "waitTo": "2026-12-05T01:58:10.000125Z",
+          "samples": "tracking-ua-2",
+          "last": {
+            "refID": "0A4E0001",
+            "leap": "Normal",
+            "skewPpm": 0.5,
+            "systemTimeS": 0.000125
+          },
+          "converged": true
+        },
+        {
+          "vm": "worker-a",
+          "waitFrom": "2026-12-05T01:57:30.000125Z",
+          "waitTo": "2026-12-05T01:58:11.000125Z",
+          "samples": "tracking-worker-a",
+          "last": {
+            "refID": "0A4E0001",
+            "leap": "Normal",
+            "skewPpm": 0.625,
+            "systemTimeS": 0.000125
+          },
+          "converged": true
+        }
+      ]
+    }
+  },
+  "lab": {
+    "netemCalibration": "netem-calibration",
+    "tcQdisc": "tc-qdisc",
+    "nftRuleset": "nft-ruleset",
+    "hostStateSHA256": "f593bdfdc3a63a92a75f1648a1089a9d78f3e85113d991cac222edb8e8ff0112",
+    "bridgeNetfilter": {
+      "before": {
+        "at": "2026-12-05T01:59:55.000125Z",
+        "brNetfilterLoaded": false,
+        "global": null,
+        "bridges": [
+          {
+            "name": "lab-media",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          },
+          {
+            "name": "lab-mgmt",
+            "nfCallIptables": 0,
+            "nfCallIp6tables": 0,
+            "nfCallArptables": 0
+          }
+        ],
+        "bridgeCtRules": false,
+        "nfConntrackBridgeLoaded": false,
+        "file": "bridge-netfilter-before",
+        "ok": true
+      },
+      "after": null,
+      "changed": false
+    },
+    "boot": [
+      {
+        "vm": "cp",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "worker-a",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "worker-b",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "ua-1",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      },
+      {
+        "vm": "ua-2",
+        "kernelPath": "/var/lib/dra-voip/boot/vmlinuz-6.12.57+deb13-cloud-amd64",
+        "initrdPath": "/var/lib/dra-voip/boot/initrd.img-6.12.57+deb13-cloud-amd64",
+        "cmdline": "root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "kernelSHA256": "42f083196bf0997a4f9c37295e311eb5012aa59e383c15b8ba466070af14cd8f",
+        "initrdSHA256": "09e6c018d2c8c4903308613dd1b72484d57eadf12ec50ddc8f52e5accce470f2",
+        "release": "6.12.57+deb13-cloud-amd64",
+        "procCmdline": "BOOT_IMAGE=/vmlinuz root=/dev/vda1 console=ttyS0 clocksource=kvm-clock",
+        "buildRecordSHA256": "5b0d6c1e9a8f7e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a6978877665"
+      }
+    ],
+    "stealThreshold": 0.1,
+    "kernelState": {
+      "declared": {
+        "tainted": 0,
+        "releases": [
+          {
+            "host": "lab-host",
+            "release": "6.12.88+deb13-amd64"
+          },
+          {
+            "host": "cp",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "worker-a",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "worker-b",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "ua-1",
+            "release": "6.12.57+deb13-cloud-amd64"
+          },
+          {
+            "host": "ua-2",
+            "release": "6.12.57+deb13-cloud-amd64"
+          }
+        ]
+      },
+      "before": [
+        {
+          "host": "lab-host",
+          "tainted": 0,
+          "release": "6.12.88+deb13-amd64",
+          "bootID": "8e004c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "cp",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e014c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "worker-a",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e024c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "worker-b",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e034c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "ua-1",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e044c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        },
+        {
+          "host": "ua-2",
+          "tainted": 0,
+          "release": "6.12.57+deb13-cloud-amd64",
+          "bootID": "8e054c1a-5b2d-4f3e-9a6c-7d1e0f2b3c4d",
+          "record": "kernel-before"
+        }
+      ],
+      "taintAdded": false
+    }
+  }
+}

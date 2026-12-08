@@ -89,6 +89,17 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[Leg]():           legs,
 	reflect.TypeFor[InjectionKind](): injectionKinds,
 	reflect.TypeFor[ConfBackend]():   confBackends,
+	reflect.TypeFor[DeliveryNote]():  {"may-not-be-delivered"},
+	reflect.TypeFor[MarkerSide]():    {"before", "after"},
+
+	// Judgments.
+	reflect.TypeFor[JudgmentKind]():   judgmentKinds,
+	reflect.TypeFor[JudgmentResult](): {"holds", "fail", "void", "injection-invalid"},
+
+	// Lab state.
+	reflect.TypeFor[MaintenanceSource](): maintenanceSources,
+	reflect.TypeFor[MonitorEnd]():        {"stopped", "failed-to-start", "exited-early", "lost"},
+	reflect.TypeFor[G0aNetns]():          {"rootless-netns", "host"},
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -162,9 +173,23 @@ func (r Run) Validate() error {
 	c.platform(&r)
 	c.kamailio(&r)
 	c.captures(&r)
+	c.captureHealth(&r)
 	c.directions(&r)
+	c.captureIncomplete(&r)
 	c.injections(&r)
+	c.judgments(&r)
+	c.clocks(&r)
+	c.convergence(&r)
 	c.lab(&r)
+	c.bootBaseline(&r)
+	c.maintenance(&r)
+	c.monitors(&r)
+	c.kernelState(&r)
+	c.g0aBridgeNetfilter(&r)
+	c.judgmentWindows(&r)
+	c.monitorVoid(&r)
+	c.judgmentRules(&r)
+	c.derived(&r)
 	return errors.Join(c.errs...)
 }
 
@@ -504,6 +529,7 @@ var g0Items = []g0Item{
 	{"baseline", "T9", nil, fail, arriv, g0a},
 	{"calibration", "M01", nil, nil, nil, nil},
 	{"calibration", "M20", m20, nil, nil, nil},
+	{"calibration", "T2", nil, nil, nil, g0a},
 	{"robustness", "M20", list("port-block", "stop-relay"), list("negative", "injection-invalid", "void"), nil, nil},
 	{"smoke", "M01", nil, nil, nil, nil},
 	{"smoke", "M20", list("port-block"), nil, nil, nil},
@@ -777,8 +803,8 @@ func cutLast(s string) (before, after string, found bool) {
 	return s, "", false
 }
 
-// fileRef checks that id, if set, names a file of the kind.
-func (c *checker) fileRef(r *Run, path string, id ID, kind FileKind) {
+// fileRef checks that id, if set, names a file of one of the kinds.
+func (c *checker) fileRef(r *Run, path string, id ID, kinds ...FileKind) {
 	if c.kinds == nil {
 		c.kinds = map[ID]FileKind{}
 		for _, f := range slices.Backward(r.Files) {
@@ -789,8 +815,12 @@ func (c *checker) fileRef(r *Run, path string, id ID, kind FileKind) {
 	case id == "":
 	case !ok:
 		c.add(path, "%s is not in files", id)
-	case got != kind:
-		c.add(path, "%s is a %s file, want %s", id, got, kind)
+	case !slices.Contains(kinds, got):
+		var want []string
+		for _, k := range kinds {
+			want = append(want, string(k))
+		}
+		c.add(path, "%s is a %s file, want %s", id, got, strings.Join(want, " or "))
 	}
 }
 
@@ -888,7 +918,7 @@ func (c *checker) images(r *Run) {
 				missing bool
 			}{
 				{"base", im.Base == ""}, {"aptSnapshot", im.AptSnapshot == nil},
-				{"upstream.commit", im.Upstream.Commit == ""}, {"sbom", im.SBOM == ""},
+				{"upstream.commit", im.Upstream.Commit == "" && !im.Upstream.FromPackages}, {"sbom", im.SBOM == ""},
 			} {
 				if f.missing {
 					c.add(join(p, f.name), "is required for an image we build")
@@ -906,6 +936,15 @@ func (c *checker) images(r *Run) {
 		}
 		if im.Upstream.Version == "" {
 			c.add(join(p, "upstream.version"), "is required")
+		}
+		switch u := im.Upstream; {
+		case !u.FromPackages:
+		case !strings.HasPrefix(im.Ref, OurImages):
+			c.add(join(p, "upstream.fromPackages"), "is only for an image we build")
+		case u.Commit != "":
+			c.add(join(p, "upstream.fromPackages"), "is set, but the image has an upstream commit")
+		case u.Patch != nil:
+			c.add(join(p, "upstream.fromPackages"), "is set, but the image has an upstream patch")
 		}
 		if pt := im.Upstream.Patch; pt != nil && fmt.Sprintf("%x", sha256.Sum256([]byte(pt.Content))) != string(pt.SHA256) {
 			c.add(join(p, "upstream.patch.sha256"), "is not the SHA-256 of content")

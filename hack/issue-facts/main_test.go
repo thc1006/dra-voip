@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -49,6 +50,11 @@ func failing(t *testing.T, v runjson.Verdict, mod func(r *runjson.Run)) string {
 		t.Fatal(err)
 	}
 	*r.Verdict = v
+	if v.Value == "FAIL" {
+		// A failed run has a failed judgment.
+		j := &r.Judgments[0]
+		j.Kind, j.Result, j.Reasons, j.MaintenanceSensitive = "sdp", "fail", v.Reasons, false
+	}
 	if mod != nil {
 		mod(&r)
 	}
@@ -255,22 +261,35 @@ func TestNoNetwork(t *testing.T) {
 	}
 }
 
+// shift moves every time in v by d.
+func shift(v reflect.Value, d time.Duration) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			shift(v.Elem(), d)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			shift(v.Index(i), d)
+		}
+	case reflect.Struct:
+		if t, ok := v.Interface().(time.Time); ok {
+			v.Set(reflect.ValueOf(t.Add(d)))
+			return
+		}
+		for i := range v.NumField() {
+			shift(v.Field(i), d)
+		}
+	}
+}
+
 func TestFirstFailure(t *testing.T) {
 	fail := runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}
 	in := failing(t, fail, nil)
 	wantAll(t, draft(t, in), "### Failing since\n\nTest commit `", ", run 20261210T080000Z-9c0d on 2026-12-10, first seen in this run.\n")
 	older := failing(t, fail, func(r *runjson.Run) {
-		r.RunID, r.Commits.Test = "20261207T080000Z-0aa1", runjson.Commit(strings.Repeat("c", 64))
-		r.Start, r.End, r.Reruns = r.Start.AddDate(0, 0, -3), r.End.AddDate(0, 0, -3), nil
-		bn := &r.Lab.BridgeNetfilter
-		bn.Before.At, bn.After.At = bn.Before.At.AddDate(0, 0, -3), bn.After.At.AddDate(0, 0, -3)
-		cp := &r.Captures[0]
-		for _, at := range []*time.Time{&cp.Start, &cp.End, cp.Stop.At, cp.LastPacketAt} {
-			*at = at.AddDate(0, 0, -3)
-		}
-		for i := range r.NGRequests {
-			r.NGRequests[i].At = r.NGRequests[i].At.AddDate(0, 0, -3)
-		}
+		r.RunID, r.Commits.Test, r.Reruns = "20261207T080000Z-0aa1", runjson.Commit(strings.Repeat("c", 64)), nil
+		shift(reflect.ValueOf(r).Elem(), -72*time.Hour)
 	})
 	want := "Test commit `" + strings.Repeat("c", 64) + "`, run 20261207T080000Z-0aa1 on 2026-12-07.\n"
 	wantAll(t, draft(t, in, "-first", older), want)

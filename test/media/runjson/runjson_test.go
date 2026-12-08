@@ -243,21 +243,26 @@ func TestEncodeOnlyJSON(t *testing.T) {
 }
 
 // A file of another version may have other fields; the error says which
-// version it is.
+// version it is. Version 1 is older and frozen.
 func TestOtherVersion(t *testing.T) {
 	data := readFile(t, "testdata/g0a-smoke.json")
-	for _, v2 := range []string{`"schemaVersion": 2, "planHash": "ab",`, `"schemaVersion": 2, "attempt": "1",`} {
-		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(v2), 1)
-		if _, err := Decode(bytes.NewReader(bad)); err == nil || err.Error() != "run.json: schemaVersion is 2; read it with the commit that froze version 2" {
-			t.Errorf("%s: err = %v", v2, err)
+	for other, v := range map[string]int{
+		`"schemaVersion": 1,`:                   1,
+		`"schemaVersion": 3, "planHash": "ab",`: 3,
+		`"schemaVersion": 3, "attempt": "1",`:   3,
+	} {
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 2,`), []byte(other), 1)
+		want := fmt.Sprintf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
+		if _, err := Decode(bytes.NewReader(bad)); err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v", other, err)
 		}
 	}
 	// No version 0 exists, and another spelling of the key is unknown.
 	for old, want := range map[string]string{
-		`"schemaVersion": 0,`:                     "schemaVersion: is 0, want 1",
-		`"schemaVersion": 1, "SCHEMAVERSION": 2,`: "SCHEMAVERSION: unknown field",
+		`"schemaVersion": 0,`:                     "schemaVersion: is 0, want 2",
+		`"schemaVersion": 2, "SCHEMAVERSION": 3,`: "SCHEMAVERSION: unknown field",
 	} {
-		bad := bytes.Replace(data, []byte(`"schemaVersion": 1,`), []byte(old), 1)
+		bad := bytes.Replace(data, []byte(`"schemaVersion": 2,`), []byte(old), 1)
 		if _, err := Decode(bytes.NewReader(bad)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v", old, err)
 		}
@@ -291,5 +296,30 @@ func TestErrorLines(t *testing.T) {
 	_, err = Decode(bytes.NewReader(data))
 	if err == nil || strings.ContainsAny(err.Error(), "\x1b") || strings.Contains(err.Error(), "\nlab") {
 		t.Errorf("err = %q", err)
+	}
+}
+
+// An image built from packages alone, such as nft-helper, is part of
+// version 2; a file of version 1 that lists one is still refused.
+func TestPackagesOnlyImage(t *testing.T) {
+	r := fixture(t, "g0a-baseline")
+	im := r.Build.Images[image(&r, "pjsua")]
+	im.Name, im.Ref, im.ID = "nft-helper", OurImages+"nft-helper:1.1.3-1", ImageID("sha256:"+strings.Repeat("e", 64))
+	im.Upstream = Upstream{Version: "nftables 1.1.3-1", FromPackages: true}
+	r.Build.Images = append(r.Build.Images, im)
+	var b bytes.Buffer
+	if err := r.Encode(&b); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(bytes.NewReader(b.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := image(&got, "nft-helper"); got.Build.Images[i].Upstream != im.Upstream {
+		t.Errorf("nft-helper upstream %+v, want %+v", got.Build.Images[i].Upstream, im.Upstream)
+	}
+	v1 := bytes.Replace(b.Bytes(), []byte(`"schemaVersion": 2,`), []byte(`"schemaVersion": 1,`), 1)
+	if _, err := Decode(bytes.NewReader(v1)); err == nil || err.Error() != "run.json: schemaVersion is 1; read it with the commit that froze version 1" {
+		t.Errorf("version 1: err = %v", err)
 	}
 }

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "caseID": "M20",
   "variant": "port-block",
   "runID": "20261204T150000Z-2c4d",
@@ -370,6 +370,50 @@
       }
     }
   ],
+  "captureHealth": [
+    {
+      "capture": "bridge",
+      "ready": {
+        "listeningAt": "2026-12-04T15:00:00.75Z",
+        "callStartAt": "2026-12-04T15:00:02.25Z",
+        "connectAt": "2026-12-04T15:00:02.75Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "continuity": {
+        "control": "ua-b rtp",
+        "markers": [
+          {
+            "id": "mark-before",
+            "side": "before",
+            "sentAt": "2026-12-04T15:00:03.75Z",
+            "seenAt": "2026-12-04T15:00:03.75025Z"
+          },
+          {
+            "id": "mark-after",
+            "side": "after",
+            "sentAt": "2026-12-04T15:00:32.75Z",
+            "seenAt": null
+          }
+        ],
+        "gaps": [
+          {
+            "from": "2026-12-04T15:00:12.75Z",
+            "to": "2026-12-04T15:00:12.89Z"
+          }
+        ]
+      },
+      "stop": {
+        "intervalEnd": "2026-12-04T15:01:09Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      }
+    }
+  ],
   "directions": [
     {
       "callID": "5d0e81@ua-a",
@@ -384,7 +428,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "relayToReceiver": {
           "unestimable": "one capture point",
@@ -393,7 +440,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "endToEnd": {
           "lost": 2,
@@ -413,7 +463,10 @@
             "duplicates": 1,
             "reordered": 0,
             "conflicts": 0
-          }
+          },
+          "captureIncomplete": [
+            "bridge"
+          ]
         }
       },
       "otherSSRCs": [
@@ -439,7 +492,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "relayToReceiver": {
           "unestimable": "one capture point",
@@ -448,7 +504,10 @@
           "extra": 0,
           "segments": 0,
           "receiverOnly": false,
-          "gap": 0
+          "gap": 0,
+          "captureIncomplete": [
+            "bridge"
+          ]
         },
         "endToEnd": {
           "lost": 0,
@@ -468,7 +527,10 @@
             "duplicates": 0,
             "reordered": 0,
             "conflicts": 0
-          }
+          },
+          "captureIncomplete": [
+            "bridge"
+          ]
         }
       }
     }
@@ -493,5 +555,65 @@
         "after": 96
       }
     }
-  ]
+  ],
+  "g0aBridgeNetfilter": {
+    "netns": "rootless-netns",
+    "brNetfilterLoaded": false,
+    "nfConntrackBridgeLoaded": false,
+    "global": null,
+    "bridge": {
+      "name": "podman1",
+      "nfCallIptables": 0,
+      "nfCallIp6tables": 0,
+      "nfCallArptables": 0
+    },
+    "ruleset": {
+      "before": {
+        "ctRules": false,
+        "natChain": false,
+        "rulesetSHA256": "4c1f8e2a9b3d5f7061a2c4e6f8091b3d5e7f9a1c3e5b7d9f0a2c4e6b8d0f1a3c"
+      },
+      "after": {
+        "ctRules": false,
+        "natChain": false,
+        "rulesetSHA256": "4c1f8e2a9b3d5f7061a2c4e6f8091b3d5e7f9a1c3e5b7d9f0a2c4e6b8d0f1a3c"
+      }
+    },
+    "ipFrag": {
+      "before": {
+        "reasmReqds": 12,
+        "reasmOKs": 6,
+        "reasmFails": 0,
+        "fragOKs": 0,
+        "fragFails": 0,
+        "fragCreates": 0
+      },
+      "after": {
+        "reasmReqds": 12,
+        "reasmOKs": 6,
+        "reasmFails": 0,
+        "fragOKs": 0,
+        "fragFails": 0,
+        "fragCreates": 0
+      }
+    },
+    "containers": {
+      "running": 6,
+      "internal": 6
+    },
+    "load": {
+      "before": {
+        "someAvg10": 0.5,
+        "load1": 1.25,
+        "load5": 1.5,
+        "load15": 1.75
+      },
+      "after": {
+        "someAvg10": 0.75,
+        "load1": 1.5,
+        "load5": 1.5,
+        "load15": 1.75
+      }
+    }
+  }
 }

@@ -77,8 +77,8 @@ func checkChanges(t *testing.T, base string, cases []change) {
 
 func TestSchemaVersion(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
-		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 1"},
-		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 1"},
+		{"0", func(r *Run) { r.SchemaVersion = 0 }, "schemaVersion", "want 2"},
+		{"99", func(r *Run) { r.SchemaVersion = 99 }, "schemaVersion", "want 2"},
 	})
 }
 
@@ -264,19 +264,22 @@ func TestVerdictCause(t *testing.T) {
 	checkChanges(t, "lab-formal", []change{
 		{"FAIL without cause", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Reasons: reason} }, "verdict.cause", "required"},
 		{"INVALID without cause", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Reasons: reason} }, "verdict.cause", "required"},
-		{"BLOCKED project", func(r *Run) { *r.Verdict = Verdict{"BLOCKED", "project", reason} }, "verdict.cause", "environment"},
+		{"BLOCKED project", func(r *Run) { *r.Verdict = Verdict{Value: "BLOCKED", Cause: "project", Reasons: reason} }, "verdict.cause", "environment"},
 		{"PASS with cause", func(r *Run) { r.Verdict.Cause = "unknown" }, "verdict.cause", "PASS"},
 		{"FAIL without reason", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Cause: "unknown"} }, "verdict.reasons", "at least one"},
 		{"BLOCKED without reason", func(r *Run) { *r.Verdict = Verdict{Value: "BLOCKED", Cause: "environment"} }, "verdict.reasons", "at least one"},
 		{"INVALID without reason", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Cause: "unknown"} }, "verdict.reasons", "at least one"},
-		{"FAIL unknown", func(r *Run) { *r.Verdict = Verdict{"FAIL", "unknown", reason} }, "", ""},
-		{"INVALID environment", func(r *Run) { *r.Verdict = Verdict{"INVALID", "environment", reason} }, "", ""},
-		{"FAIL environment", func(r *Run) { *r.Verdict = Verdict{"FAIL", "environment", reason} }, "verdict.cause", "recorded as INVALID"},
+		{"FAIL unknown", func(r *Run) {
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: reason}
+			r.Judgments = nil
+		}, "", ""},
+		{"INVALID environment", func(r *Run) { *r.Verdict = Verdict{Value: "INVALID", Cause: "environment", Reasons: reason} }, "", ""},
+		{"FAIL environment", func(r *Run) { *r.Verdict = Verdict{Value: "FAIL", Cause: "environment", Reasons: reason} }, "verdict.cause", "recorded as INVALID"},
 	})
 }
 
 func TestFailCausedByEnvironment(t *testing.T) {
-	r := Run{Purpose: "formal", Verdict: &Verdict{"FAIL", "environment", []Reason{"content/sdp: relay-2 is in the SDP"}}}
+	r := Run{Purpose: "formal", Verdict: &Verdict{Value: "FAIL", Cause: "environment", Reasons: []Reason{"content/sdp: relay-2 is in the SDP"}}}
 	wantErr(t, r.Validate(), "verdict.cause", "recorded as INVALID")
 }
 
@@ -301,13 +304,15 @@ func TestOutcome(t *testing.T) {
 	other := Reason("observation-requirement/probe-coverage: probes stopped early")
 	checkChanges(t, "g0b-t3-no-stop", []change{
 		{"declared reason missing", func(r *Run) { r.Outcome.Reasons = []Reason{other} }, "outcome.declaredReasons[0]", "not among"},
-		{"declared reason present", func(r *Run) { r.Outcome.Reasons = []Reason{other, stop} }, "", ""},
+		{"declared reason present", func(r *Run) { r.Outcome.Reasons = append([]Reason{other, stop}, r.Outcome.Reasons...) }, "", ""},
 		{"void without declared reasons", func(r *Run) {
 			*r.Outcome = Outcome{Declared: "void", Reasons: []Reason{stop}, Holds: true}
 		}, "outcome.declaredReasons", "required"},
 		{"notCounted and holds", func(r *Run) { r.Outcome.NotCounted = []Reason{other} }, "outcome.holds", "notCounted"},
 		{"not holding without reasons", func(r *Run) { r.Outcome.Holds, r.Outcome.Reasons = false, nil }, "outcome.reasons", "at least one"},
-		{"not holding", func(r *Run) { r.Outcome.Holds, r.Outcome.Reasons = false, []Reason{other} }, "", ""},
+		{"not holding", func(r *Run) {
+			r.Outcome.Holds, r.Outcome.Reasons = false, append([]Reason{other}, r.Outcome.Reasons...)
+		}, "", ""},
 	})
 	checkChanges(t, "g0a-baseline", []change{
 		{"declared reasons on negative", func(r *Run) { r.Outcome.DeclaredReasons = []Reason{other} }, "outcome.declaredReasons", "only"},
@@ -318,6 +323,14 @@ func TestOutcome(t *testing.T) {
 func toCalibration(r *Run) {
 	r.Purpose, r.Smoke, r.Calibration = "calibration", nil, &Calibration{Included: true}
 	r.Seed = &Seed{Value: 7}
+	if r.CaptureHealth == nil {
+		for _, cp := range r.Captures {
+			r.CaptureHealth = append(r.CaptureHealth, healthOf(cp))
+		}
+	}
+	if r.G0aBridgeNetfilter == nil {
+		r.G0aBridgeNetfilter = g0aState()
+	}
 }
 
 func TestCalibration(t *testing.T) {
@@ -354,12 +367,14 @@ func TestNotStartedByPurpose(t *testing.T) {
 	ns := []Reason{"precondition/bridge-netfilter: bridge-nf-call-iptables is 1"}
 	checkChanges(t, "kind-formal", []change{
 		{"formal FAIL", func(r *Run) { r.NotStarted = ns }, "verdict.value", "BLOCKED"},
-		{"formal BLOCKED", func(r *Run) { r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", ns} }, "", ""},
+		{"formal BLOCKED", func(r *Run) {
+			r.NotStarted, *r.Verdict = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: ns}
+		}, "", ""},
 		{"formal BLOCKED without the reason", func(r *Run) {
-			r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", []Reason{"precondition/clocksource: tsc"}}
+			r.NotStarted, *r.Verdict = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{"precondition/clocksource: tsc"}}
 		}, "verdict.reasons", string(ns[0])},
 		{"formal BLOCKED with the reason reworded", func(r *Run) {
-			r.NotStarted, *r.Verdict = ns, Verdict{"BLOCKED", "environment", []Reason{"precondition/bridge-netfilter: was 1"}}
+			r.NotStarted, *r.Verdict = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{"precondition/bridge-netfilter: was 1"}}
 		}, "verdict.reasons", string(ns[0])},
 	})
 	checkChanges(t, "g0a-baseline", []change{
@@ -738,6 +753,12 @@ func TestImages(t *testing.T) {
 		{"no version", func(r *Run) { kamailio(r).Upstream.Version = "" }, "build.images[2].upstream.version", "required"},
 		{"ours without apt snapshot", func(r *Run) { ours(r).AptSnapshot = nil }, "build.images[0].aptSnapshot", "required"},
 		{"ours without upstream commit", func(r *Run) { ours(r).Upstream.Commit = "" }, "build.images[0].upstream.commit", "required"},
+		{"packages only", func(r *Run) { ours(r).Upstream = Upstream{Version: "nftables 1.1.3-1", FromPackages: true} }, "", ""},
+		{"packages with a commit", func(r *Run) { ours(r).Upstream.Patch, ours(r).Upstream.FromPackages = nil, true },
+			"build.images[0].upstream.fromPackages", "commit"},
+		{"packages with a patch", func(r *Run) { ours(r).Upstream.Commit, ours(r).Upstream.FromPackages = "", true },
+			"build.images[0].upstream.fromPackages", "patch"},
+		{"pulled from packages", func(r *Run) { kamailio(r).Upstream.FromPackages = true }, "build.images[2].upstream.fromPackages", "we build"},
 		{"twice", func(r *Run) { r.Build.Images = append(r.Build.Images, r.Build.Images[0]) }, "build.images[3]", "twice"},
 		{"same ID", func(r *Run) {
 			r.Build.Images = append(r.Build.Images, r.Build.Images[0])
@@ -894,7 +915,7 @@ func TestCaptureFilter(t *testing.T) {
 
 func TestCaptureDrops(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
-		{"unknown", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
+		{"unknown", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil; settle(r) }, "", ""},
 		{"negative", func(r *Run) { r.Captures[0].KernelDrops = new(-1) }, "captures[0].kernelDrops", "negative"},
 		{"negative interface", func(r *Run) { r.Captures[0].DroppedByInterface = new(-1) }, "captures[0].droppedByInterface", "negative"},
 	})
@@ -946,9 +967,9 @@ func TestCaptureStop(t *testing.T) {
 		{"SIGKILL", func(r *Run) { r.Captures[0].Stop.Signal = "SIGKILL" }, "captures[0].stop.signal", "not one of"},
 		{"SIGINT without time", func(r *Run) { r.Captures[0].Stop.At = nil }, "captures[0].stop.at", "required"},
 		{"none with time", func(r *Run) { r.Captures[0].Stop.Signal = "none" }, "captures[0].stop.at", "none"},
-		{"none", func(r *Run) { r.Captures[0].Stop.Signal, r.Captures[0].Stop.At = "none", nil }, "", ""},
+		{"none", func(r *Run) { r.Captures[0].Stop.Signal, r.Captures[0].Stop.At = "none", nil; settle(r) }, "", ""},
 		{"before start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start.Add(-1)) }, "captures[0].stop.at", "before start"},
-		{"at start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start) }, "", ""},
+		{"at start", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].Start); settle(r) }, "", ""},
 		{"after end", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].End.Add(1)) }, "captures[0].stop.at", "after end"},
 		{"at end", func(r *Run) { r.Captures[0].Stop.At = new(r.Captures[0].End) }, "", ""},
 	})
@@ -963,7 +984,7 @@ func TestCaptureImmediateMode(t *testing.T) {
 func TestCaptureLastPacket(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
 		{"before start", func(r *Run) { r.Captures[0].LastPacketAt = new(r.Captures[0].Start.Add(-time.Millisecond)) }, "captures[0].lastPacketAt", "before"},
-		{"no packets", func(r *Run) { r.Captures[0].LastPacketAt = nil }, "", ""},
+		{"no packets", func(r *Run) { r.Captures[0].LastPacketAt = nil; settle(r) }, "", ""},
 		{"after end", func(r *Run) { r.Captures[0].LastPacketAt = new(r.Captures[0].End.Add(time.Millisecond)) }, "captures[0].lastPacketAt", "after end"},
 	})
 }
@@ -1332,14 +1353,17 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 		{"not started", func(r *Run) {
 			loaded(&r.Lab.BridgeNetfilter.Before, 1)
 			r.Lab.BridgeNetfilter.After = nil
-			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
-			r.Captures, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, Resolved{}, 0, nil, nil
-			r.NGRequests, r.Events.NGCommands = nil, 0
+			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: ns}, nil
+			r.Captures, r.CaptureHealth, r.Resolved, r.Events.Calls, r.UAs, r.Relays = nil, nil, Resolved{}, 0, nil, nil
+			r.NGRequests, r.Events.NGCommands, r.Judgments = nil, 0, nil
+			for i := range r.Clocks.Probes {
+				r.Clocks.Probes[i].LastReadingAt, r.Clocks.Probes[i].MaxEpsilonMs = nil, nil
+			}
 		}, "", ""},
 		{"unloaded", func(r *Run) {}, "", ""},
 		{"reason while ok", func(r *Run) {
 			r.Lab.BridgeNetfilter.After = nil
-			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{"BLOCKED", "environment", ns}, nil
+			r.NotStarted, *r.Verdict, r.Directions = ns, Verdict{Value: "BLOCKED", Cause: "environment", Reasons: ns}, nil
 		}, "notStarted", "passed"},
 	})
 }
@@ -1347,7 +1371,12 @@ func TestBridgeNetfilterBlocks(t *testing.T) {
 func TestBridgeNetfilterChanged(t *testing.T) {
 	checkChanges(t, "g0b-baseline", []change{
 		{"loaded after", func(r *Run) { loaded(r.Lab.BridgeNetfilter.After, 0) }, "lab.bridgeNetfilter.changed", "recomputed"},
-		{"loaded after, changed", func(r *Run) { loaded(r.Lab.BridgeNetfilter.After, 0); r.Lab.BridgeNetfilter.Changed = true }, "", ""},
+		{"loaded after, changed", func(r *Run) {
+			loaded(r.Lab.BridgeNetfilter.After, 0)
+			r.Lab.BridgeNetfilter.Changed = true
+			n := []Reason{"execution/bridge-netfilter-change: br_netfilter was loaded"}
+			r.Outcome.Holds, r.Outcome.NotCounted, r.Outcome.Reasons = false, n, n
+		}, "", ""},
 		{"only at", func(r *Run) { r.Lab.BridgeNetfilter.Changed = true }, "lab.bridgeNetfilter.changed", "recomputed"},
 		{"bridges reordered", func(r *Run) { slices.Reverse(r.Lab.BridgeNetfilter.After.Bridges) }, "", ""},
 		{"no after", func(r *Run) { r.Lab.BridgeNetfilter.After = nil }, "lab.bridgeNetfilter.after", "required"},
@@ -1500,7 +1529,7 @@ func TestWidthOverflow(t *testing.T) {
 
 func TestCaptureStats(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{
-		{"none printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil }, "", ""},
+		{"none printed", func(r *Run) { r.Captures[0].StatsPrinted, r.Captures[0].KernelDrops = false, nil; settle(r) }, "", ""},
 		{"drops not printed", func(r *Run) { r.Captures[0].StatsPrinted = false }, "captures[0].kernelDrops", "statsPrinted is false"},
 		{"printed without drops", func(r *Run) { r.Captures[0].KernelDrops = nil }, "captures[0].kernelDrops", "required when statsPrinted"},
 	})
@@ -1570,7 +1599,7 @@ func TestIntegersFitDoubles(t *testing.T) {
 
 // notStarted clears what a smoke fixture did once it started.
 func notStarted(r *Run, reasons ...Reason) {
-	r.NotStarted, r.Directions, r.Captures, r.UAs, r.Relays = reasons, nil, nil, nil, nil
+	r.NotStarted, r.Directions, r.Captures, r.CaptureHealth, r.UAs, r.Relays = reasons, nil, nil, nil, nil, nil
 	r.Resolved, r.Events.Calls, r.Events.NGCommands, r.NGRequests = Resolved{}, 0, 0, nil
 	r.Smoke[0].OK, r.Smoke[0].Error = false, "did not start"
 }
@@ -1664,7 +1693,7 @@ func TestFieldsThatDoNotApply(t *testing.T) {
 func TestNamesAndRepeats(t *testing.T) {
 	checkChanges(t, "lab-formal", []change{
 		{"a verdict reason twice", func(r *Run) {
-			*r.Verdict = Verdict{"FAIL", "unknown", []Reason{"content/x: a", "content/x: a"}}
+			*r.Verdict = Verdict{Value: "FAIL", Cause: "unknown", Reasons: []Reason{"content/x: a", "content/x: a"}}
 		}, "verdict.reasons[1]", "twice"},
 	})
 	checkChanges(t, "g0b-baseline", []change{
@@ -1718,7 +1747,7 @@ func TestRuleBoundaries(t *testing.T) {
 		{"started as it finished", func(r *Run) { stop(r); r.Injections[0].FinishedAt.StartedAt = r.Injections[0].FinishedAt.Value }, "injections[0].finishedAt.startedAt", "not before value"},
 		{"underscore in a name", func(r *Run) { r.UAs[0].Name = "ua_1" }, "uas[0].name", "match"},
 		{"run check failed without txDropped", func(r *Run) {
-			r.Captures[0].TxDropped = nil
+			r.Captures[0].TxDropped, r.CaptureHealth[0].DeliveryNote = nil, ""
 			r.Purpose, r.Outcome, r.Smoke, r.Seed, r.OracleSHA256 = "smoke", nil, []SmokeCheck{{Name: "run", Error: "exit 1"}}, nil, ""
 		}, "", ""},
 	})

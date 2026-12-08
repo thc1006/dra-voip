@@ -19,11 +19,11 @@ limitations under the License.
 //
 // Decode is strict: it rejects unknown fields and any version but
 // SchemaVersion. A writer is any program of this repository, Go or script,
-// that writes run.json outside a test; g0run m01 is the first, so version
-// 1 is frozen. Every new or changed field, enum value or validation rule
-// bumps SchemaVersion, so that the version tells a reader which rules a
-// file was written under. Older files are read with the commit that froze
-// their version.
+// that writes run.json outside a test; g0run m01 is the first, so
+// versions 1 and 2 are frozen. Every new or changed field, enum value or
+// validation rule bumps SchemaVersion, so that the version tells a reader
+// which rules a file was written under. Older files are read with the
+// commit that froze their version.
 package runjson
 
 import (
@@ -43,7 +43,7 @@ import (
 )
 
 // SchemaVersion is the only version Decode accepts and Encode writes.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // RunID is the UTC time the ID was made, to the second, and four random
 // hex digits. That time is not later than Start.
@@ -98,6 +98,9 @@ type Verdict struct {
 	Value   VerdictValue `json:"value"`
 	Cause   Cause        `json:"cause,omitempty"`
 	Reasons []Reason     `json:"reasons,omitempty"`
+	// RerunRequired is set on a run blocked by maintenance, which runs
+	// again without counting toward the limit on reruns.
+	RerunRequired bool `json:"rerunRequired,omitzero"`
 }
 
 // Outcome compares a baseline or robustness run with what its item
@@ -387,11 +390,14 @@ type AptSnapshot struct {
 	DebianSecurity SnapshotTime `json:"debianSecurity"`
 }
 
-// Upstream is the upstream source of an image.
+// Upstream is the upstream source of an image. FromPackages marks an image
+// we build from distribution packages alone, with no source of its own,
+// such as nft-helper; Version then names the main package's version.
 type Upstream struct {
-	Version string         `json:"version"`
-	Commit  UpstreamCommit `json:"commit,omitempty"`
-	Patch   *Patch         `json:"patch,omitempty"`
+	Version      string         `json:"version"`
+	Commit       UpstreamCommit `json:"commit,omitempty"`
+	Patch        *Patch         `json:"patch,omitempty"`
+	FromPackages bool           `json:"fromPackages,omitzero"`
 }
 
 // Patch is text the build inserts into the upstream source.
@@ -476,6 +482,78 @@ type TxDropped struct {
 	Stats  ID    `json:"stats"`
 }
 
+// CaptureHealth says whether a capture point can back a judgment that it
+// saw no packet. Validate recomputes each ok.
+type CaptureHealth struct {
+	Capture    ID         `json:"capture"`
+	Ready      Ready      `json:"ready"`
+	Continuity Continuity `json:"continuity"`
+	Stop       StopHealth `json:"stop"`
+	Drops      Drops      `json:"drops"`
+	// DeliveryNote is set on the G0a bridge when tx_dropped grew during the
+	// capture: what it saw may not have reached the UA.
+	DeliveryNote DeliveryNote `json:"deliveryNote,omitempty"`
+}
+
+// Ready says whether tcpdump listened before the call and holds it.
+// ListeningAt is when tcpdump printed "listening on", CallStartAt when the
+// first INVITE was sent and ConnectAt when the ACK reached the callee's
+// side, null if the call did not connect.
+type Ready struct {
+	ListeningAt *time.Time `json:"listeningAt"`
+	CallStartAt time.Time  `json:"callStartAt"`
+	ConnectAt   *time.Time `json:"connectAt"`
+	CarriesSIP  bool       `json:"carriesSIP"`
+	InviteAndOK bool       `json:"inviteAndOK"`
+	RTPBothWays bool       `json:"rtpBothWays"`
+	OK          bool       `json:"ok"`
+}
+
+// Continuity is the control traffic a capture point saw.
+// Control names it, such as "ua-b rtp", and is empty for a variant without
+// any, such as a wrong advertised IP; its markers then stand in for it.
+// Gaps are its pauses of over 100 ms; only the part after ConnectAt
+// counts, and there are none if the call did not connect.
+type Continuity struct {
+	Control string   `json:"control"`
+	Markers []Marker `json:"markers,omitempty"`
+	Gaps    []Gap    `json:"gaps,omitempty"`
+}
+
+// Marker is a packet sent before or after the interval a judgment needs.
+// SeenAt is null if the capture point did not see it.
+type Marker struct {
+	ID     string     `json:"id"`
+	Side   MarkerSide `json:"side"`
+	SentAt time.Time  `json:"sentAt"`
+	SeenAt *time.Time `json:"seenAt"`
+}
+
+// MarkerSide says whether a marker precedes or follows the interval.
+type MarkerSide string
+
+// Gap is a pause in the control traffic.
+type Gap struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// StopHealth says whether tcpdump stopped normally. IntervalEnd is the
+// first BYE at the capture point, null if none was seen.
+type StopHealth struct {
+	IntervalEnd *time.Time `json:"intervalEnd"`
+	OK          bool       `json:"ok"`
+}
+
+// Drops says whether tcpdump reported no kernel drops.
+type Drops struct {
+	OK bool `json:"ok"`
+}
+
+// DeliveryNote notes a capture point's packets that may not have been
+// delivered.
+type DeliveryNote string
+
 // PromiscSample is whether the interface was promiscuous at a time.
 type PromiscSample struct {
 	At time.Time `json:"at"`
@@ -524,6 +602,9 @@ type LossResult struct {
 	Gap          int    `json:"gap"`
 	Sender       *Side  `json:"sender,omitempty"`
 	Receiver     *Side  `json:"receiver,omitempty"`
+	// CaptureIncomplete lists the captures that were not whole from the
+	// connect to the first BYE; the counts stand.
+	CaptureIncomplete []ID `json:"captureIncomplete,omitempty"`
 }
 
 // Side is rtp.Side: one capture's packets of a leg.
@@ -605,6 +686,127 @@ type Lab struct {
 	NFTRuleset       ID                   `json:"nftRuleset"`
 	HostStateSHA256  SHA256               `json:"hostStateSHA256"`
 	BridgeNetfilter  BridgeNetfilterState `json:"bridgeNetfilter"`
+	// Boot is the boot baseline of the five lab VMs, taken when the lab
+	// was built.
+	Boot []BootBaseline `json:"boot,omitempty"`
+	// Maintenance are the maintenance windows a tool worked out from the
+	// records of the run. StealThreshold is the share of steal
+	// time over which a second of the lab host opens one, copied from the
+	// oracle settings; StealTime are the samples of the lab host and the
+	// five VMs, of which only the host's open windows.
+	Maintenance    []Maintenance `json:"maintenance,omitempty"`
+	StealThreshold float64       `json:"stealThreshold"`
+	StealTime      []StealTime   `json:"stealTime,omitempty"`
+	// Monitors are the watches on the sources of maintenance windows, and
+	// Measure the period they must cover: the probes from the first to
+	// the last, on the host's clock.
+	Monitors []Monitor `json:"monitors,omitempty"`
+	Measure  *Interval `json:"measure,omitempty"`
+	// KernelState is the kernel of the lab host and the five VMs before
+	// and after the run.
+	KernelState KernelState `json:"kernelState"`
+}
+
+// KernelState holds what the kernels declared and read before and after
+// a run; After is empty for a run that did not start. TaintAdded is set
+// if a machine gained a taint bit during the run.
+type KernelState struct {
+	Declared   KernelDeclared  `json:"declared"`
+	Before     []KernelReading `json:"before,omitempty"`
+	After      []KernelReading `json:"after,omitempty"`
+	TaintAdded bool            `json:"taintAdded"`
+}
+
+// KernelDeclared is the taint and the releases a batch of baselines
+// declares, copied from the oracle settings.
+type KernelDeclared struct {
+	Tainted  uint64        `json:"tainted"`
+	Releases []HostRelease `json:"releases,omitempty"`
+}
+
+// HostRelease is the kernel release of a machine.
+type HostRelease struct {
+	Host    Name   `json:"host"`
+	Release string `json:"release"`
+}
+
+// KernelReading is /proc/sys/kernel/tainted, uname -r and the boot ID of a
+// machine, and the file they were read into.
+type KernelReading struct {
+	Host    Name   `json:"host"`
+	Tainted uint64 `json:"tainted"`
+	Release string `json:"release"`
+	BootID  string `json:"bootID"`
+	Record  ID     `json:"record"`
+}
+
+// MonitorEnd says how a monitor ended.
+type MonitorEnd string
+
+// Monitor is the watch on one source of maintenance windows: when it was
+// ready, when it ran and its last good sample, on the host's clock, and
+// how it ended. A journal source covers by its cursors instead.
+type Monitor struct {
+	Source       MaintenanceSource `json:"source"`
+	File         ID                `json:"file"`
+	ReadyAt      *time.Time        `json:"readyAt"`
+	From         time.Time         `json:"from"`
+	To           time.Time         `json:"to"`
+	LastSampleAt *time.Time        `json:"lastSampleAt"`
+	EndReason    MonitorEnd        `json:"endReason"`
+	Journal      *Journal          `json:"journal,omitempty"`
+}
+
+// Journal is the span of a journal a monitor read. Cursors are opaque, so
+// CursorFromAt and CursorToAt record when each was read.
+type Journal struct {
+	CursorFrom   string    `json:"cursorFrom"`
+	CursorTo     string    `json:"cursorTo"`
+	BootID       string    `json:"bootID"`
+	CursorFromAt time.Time `json:"cursorFromAt"`
+	CursorToAt   time.Time `json:"cursorToAt"`
+}
+
+// Interval is a period of time.
+type Interval struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// MaintenanceSource is where a maintenance window comes from.
+type MaintenanceSource string
+
+// Maintenance is a maintenance window. Record is the file it was worked
+// out from, and Detail the thresholds and sampling it used.
+type Maintenance struct {
+	ID     ID                `json:"id"`
+	From   time.Time         `json:"from"`
+	To     time.Time         `json:"to"`
+	Source MaintenanceSource `json:"source"`
+	Record ID                `json:"record"`
+	Detail string            `json:"detail"`
+}
+
+// StealTime is the file of /proc/stat samples of one machine.
+type StealTime struct {
+	Host Name `json:"host"`
+	File ID   `json:"file"`
+}
+
+// BootBaseline is how a lab VM booted when the lab was built: the kernel
+// and initrd libvirt gives it, their hashes and the command line, and
+// uname -r and /proc/cmdline in the VM. BuildRecordSHA256 is the hash of
+// the build record on the lab host.
+type BootBaseline struct {
+	VM                Name   `json:"vm"`
+	KernelPath        string `json:"kernelPath"`
+	InitrdPath        string `json:"initrdPath"`
+	Cmdline           string `json:"cmdline"`
+	KernelSHA256      SHA256 `json:"kernelSHA256"`
+	InitrdSHA256      SHA256 `json:"initrdSHA256"`
+	Release           string `json:"release"`
+	ProcCmdline       string `json:"procCmdline"`
+	BuildRecordSHA256 SHA256 `json:"buildRecordSHA256"`
 }
 
 // BridgeNetfilterState is the bridge netfilter check before and after a
@@ -644,6 +846,247 @@ type BridgeFlags struct {
 	NFCallIptables  int    `json:"nfCallIptables"`
 	NFCallIp6tables int    `json:"nfCallIp6tables"`
 	NFCallArptables int    `json:"nfCallArptables"`
+}
+
+// Clocks is the clock evidence of a G0b or lab run. R and LimitMs are
+// copied from the oracle settings, so that run.json alone recomputes the
+// gates. Set is the clock set: the VMs whose readings the run maps to the
+// host's timeline.
+type Clocks struct {
+	R           float64       `json:"r"`
+	LimitMs     float64       `json:"limitMs"`
+	Set         []Name        `json:"set"`
+	Clocksource []Clocksource `json:"clocksource"`
+	Probes      []Probes      `json:"probes,omitempty"`
+	Chronyd     []Chronyd     `json:"chronyd,omitempty"`
+	// DomainEvents is null for a run that did not start.
+	DomainEvents *DomainEvents `json:"domainEvents"`
+	// Tracking are chronyc tracking files, kept for diagnosis only.
+	Tracking []ID `json:"tracking,omitempty"`
+	// Convergence is the wait for chrony before the probes; null for a run
+	// stopped before it.
+	Convergence *Convergence `json:"convergence"`
+}
+
+// Convergence is the wait of each VM of the clock set for its chrony to
+// converge. Params are copied from the oracle settings.
+type Convergence struct {
+	Params ConvergeParams  `json:"params"`
+	VMs    []VMConvergence `json:"vms,omitempty"`
+}
+
+// ConvergeParams says when chrony has converged and how long to wait.
+type ConvergeParams struct {
+	RefID          string  `json:"refID"`
+	Leap           string  `json:"leap"`
+	MaxSkewPpm     float64 `json:"maxSkewPpm"`
+	MaxSystemTimeS float64 `json:"maxSystemTimeS"`
+	IntervalS      float64 `json:"intervalS"`
+	MaxWaitS       float64 `json:"maxWaitS"`
+}
+
+// VMConvergence is the wait of one VM, on the host's clock. Samples is
+// the chronyc tracking file of the wait and Last its last sample.
+type VMConvergence struct {
+	VM        Name           `json:"vm"`
+	WaitFrom  time.Time      `json:"waitFrom"`
+	WaitTo    time.Time      `json:"waitTo"`
+	Samples   ID             `json:"samples"`
+	Last      TrackingSample `json:"last"`
+	Converged bool           `json:"converged"`
+}
+
+// TrackingSample is the part of chronyc tracking that convergence needs.
+type TrackingSample struct {
+	RefID       string  `json:"refID"`
+	Leap        string  `json:"leap"`
+	SkewPpm     float64 `json:"skewPpm"`
+	SystemTimeS float64 `json:"systemTimeS"`
+}
+
+// Chronyd is the chronyd journal of the lab host or a VM over the probes.
+// A cursor is opaque, so CursorFromAt and CursorToAt record when each was
+// read, on the host's clock; From and To are the journal's own times,
+// which may be off or step. Stepped is set if the log says chronyd
+// stepped the clock.
+type Chronyd struct {
+	Host         Name      `json:"host"`
+	Log          ID        `json:"log"`
+	CursorFrom   string    `json:"cursorFrom"`
+	CursorTo     string    `json:"cursorTo"`
+	CursorFromAt time.Time `json:"cursorFromAt"`
+	CursorToAt   time.Time `json:"cursorToAt"`
+	BootIDFrom   string    `json:"bootIDFrom"`
+	BootIDTo     string    `json:"bootIDTo"`
+	From         time.Time `json:"from"`
+	To           time.Time `json:"to"`
+	Stepped      bool      `json:"stepped"`
+}
+
+// DomainEvents counts the pauses, resumes and migrations libvirt reported
+// for the five lab VMs from From to To, on the host's clock.
+type DomainEvents struct {
+	File  ID        `json:"file"`
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to"`
+	Count int       `json:"count"`
+}
+
+// Clocksource is the clocksource of the lab host or a VM of the set.
+type Clocksource struct {
+	Host  Name       `json:"host"`
+	Role  KernelRole `json:"role"`
+	Value string     `json:"value"`
+}
+
+// Probes sums up the clock probes of one VM. FirstAt, LastAt and the
+// pre-run window are times of the host's clock; LastT2 and LastReadingAt
+// are of the VM's. LastReadingAt and MaxEpsilonMs are null for a run that
+// did not start.
+type Probes struct {
+	VM                 Name       `json:"vm"`
+	File               ID         `json:"file"`
+	Count              int        `json:"count"`
+	Lost               int        `json:"lost"`
+	Gaps               int        `json:"gaps"`
+	FirstAt            time.Time  `json:"firstAt"`
+	LastAt             time.Time  `json:"lastAt"`
+	PreRun             PreRun     `json:"preRun"`
+	LastT2             *time.Time `json:"lastT2"`
+	LastReadingAt      *time.Time `json:"lastReadingAt"`
+	MaxEpsilonMs       *float64   `json:"maxEpsilonMs"`
+	EmptyIntersections int        `json:"emptyIntersections"`
+	UncoveredReadings  int        `json:"uncoveredReadings"`
+	Feasible           bool       `json:"feasible"`
+	Steps              StepCounts `json:"steps"`
+	FinalReported      bool       `json:"finalReported"`
+	IdentityChanged    bool       `json:"identityChanged"`
+	StepHappened       bool       `json:"stepHappened"`
+}
+
+// PreRun is the window probed before the run. WarmupT1 is the last
+// answered probe sent before it, null if none.
+type PreRun struct {
+	From      time.Time  `json:"from"`
+	To        time.Time  `json:"to"`
+	WarmupT1  *time.Time `json:"warmupT1"`
+	EpsilonMs float64    `json:"epsilonMs"`
+}
+
+// StepCounts are the first and last step counts of each side.
+type StepCounts struct {
+	HostFirst int64 `json:"hostFirst"`
+	HostLast  int64 `json:"hostLast"`
+	VMFirst   int64 `json:"vmFirst"`
+	VMLast    int64 `json:"vmLast"`
+}
+
+// JudgmentKind is what a judgment checks.
+type JudgmentKind string
+
+// JudgmentResult is the result of a judgment.
+type JudgmentResult string
+
+// Judgment is one conclusion of the analyzer and the evidence it rests
+// on: file, capture and injection IDs, and the span of their times on the
+// main timeline, both ends included. Direction is null for a judgment
+// about the run as a whole. InEventUncertainty is set for a frequency
+// found within an event's bounds, where no cell can be told.
+// MaintenanceSensitive says whether maintenance could have
+// caused the result; Validate recomputes it.
+type Judgment struct {
+	ID                   ID             `json:"id"`
+	Direction            *DirectionKey  `json:"direction"`
+	Kind                 JudgmentKind   `json:"kind"`
+	Result               JudgmentResult `json:"result"`
+	Reasons              []Reason       `json:"reasons,omitempty"`
+	Evidence             []ID           `json:"evidence,omitempty"`
+	EvidenceFrom         *time.Time     `json:"evidenceFrom"`
+	EvidenceTo           *time.Time     `json:"evidenceTo"`
+	InEventUncertainty   bool           `json:"inEventUncertainty"`
+	MaintenanceSensitive bool           `json:"maintenanceSensitive"`
+	// MaintenanceWindows are the IDs of the maintenance windows that
+	// overlap the span of the evidence; Validate recomputes them.
+	MaintenanceWindows []ID `json:"maintenanceWindows,omitempty"`
+}
+
+// DirectionKey names a direction of directions.
+type DirectionKey struct {
+	CallID string `json:"callID"`
+	From   Name   `json:"from"`
+	To     Name   `json:"to"`
+}
+
+// G0aNetns is the network namespace of the G0a bridge.
+type G0aNetns string
+
+// G0aBridgeNetfilter is the bridge netfilter state of the G0a netns:
+// the modules on the host, that netns's sysctls, null when
+// br_netfilter is not loaded, and the bridge's flags. Ruleset, IPFrag and
+// Load are read before and after the capture; After is null for a run
+// that did not start. Containers counts the running containers of the
+// G0a podman instance and those on internal networks, as clues only.
+// Nothing here has an ok: G0a does not change that netns.
+type G0aBridgeNetfilter struct {
+	Netns                   G0aNetns    `json:"netns"`
+	BrNetfilterLoaded       bool        `json:"brNetfilterLoaded"`
+	NfConntrackBridgeLoaded bool        `json:"nfConntrackBridgeLoaded"`
+	Global                  *NFCall     `json:"global"`
+	Bridge                  BridgeFlags `json:"bridge"`
+	Ruleset                 RulesetPair `json:"ruleset"`
+	IPFrag                  IPFragPair  `json:"ipFrag"`
+	Containers              *Containers `json:"containers,omitempty"`
+	Load                    LoadPair    `json:"load"`
+}
+
+// RulesetPair is the nft ruleset of the netns before and after.
+type RulesetPair struct {
+	Before Ruleset  `json:"before"`
+	After  *Ruleset `json:"after"`
+}
+
+// Ruleset says whether a ruleset has rules that use ct and a chain of
+// type nat, with the SHA-256 of its text, which run.json does not hold.
+type Ruleset struct {
+	CtRules       bool   `json:"ctRules"`
+	NatChain      bool   `json:"natChain"`
+	RulesetSHA256 SHA256 `json:"rulesetSHA256"`
+}
+
+// IPFragPair is the IP reassembly and fragmentation counts before and after.
+type IPFragPair struct {
+	Before IPFrag  `json:"before"`
+	After  *IPFrag `json:"after"`
+}
+
+// IPFrag holds six Ip counts of /proc/net/snmp.
+type IPFrag struct {
+	ReasmReqds  int64 `json:"reasmReqds"`
+	ReasmOKs    int64 `json:"reasmOKs"`
+	ReasmFails  int64 `json:"reasmFails"`
+	FragOKs     int64 `json:"fragOKs"`
+	FragFails   int64 `json:"fragFails"`
+	FragCreates int64 `json:"fragCreates"`
+}
+
+// Containers counts running containers and those on internal networks.
+type Containers struct {
+	Running  int `json:"running"`
+	Internal int `json:"internal"`
+}
+
+// LoadPair is the host's load before and after.
+type LoadPair struct {
+	Before Load  `json:"before"`
+	After  *Load `json:"after"`
+}
+
+// Load is some avg10 of /proc/pressure/cpu and the three load averages.
+type Load struct {
+	SomeAvg10 float64 `json:"someAvg10"`
+	Load1     float64 `json:"load1"`
+	Load5     float64 `json:"load5"`
+	Load15    float64 `json:"load15"`
 }
 
 // Run is the content of run.json.
@@ -699,12 +1142,20 @@ type Run struct {
 	Build    Build     `json:"build"`
 	Kamailio *Kamailio `json:"kamailio,omitempty"`
 	Captures []Capture `json:"captures,omitempty"`
+	// CaptureHealth has one entry per capture.
+	CaptureHealth []CaptureHealth `json:"captureHealth,omitempty"`
 
 	Directions []Direction `json:"directions,omitempty"`
 	Injections []Injection `json:"injections,omitempty"`
 
-	// Lab is set for G0b and lab runs.
-	Lab *Lab `json:"lab,omitempty"`
+	// Judgments are the conclusions the run is judged on.
+	Judgments []Judgment `json:"judgments,omitempty"`
+
+	// Clocks and Lab are set for G0b and lab runs.
+	Clocks *Clocks `json:"clocks,omitempty"`
+	Lab    *Lab    `json:"lab,omitempty"`
+	// G0aBridgeNetfilter is the netfilter state of the G0a netns.
+	G0aBridgeNetfilter *G0aBridgeNetfilter `json:"g0aBridgeNetfilter,omitempty"`
 }
 
 // fieldError is a problem with the value at a JSON path.
@@ -759,7 +1210,7 @@ func Decode(r io.Reader) (Run, error) {
 	// Other versions may have other fields, so the version comes first.
 	// The key is matched exactly; json.Unmarshal would ignore case.
 	var v int
-	if json.Unmarshal(members("", data, new([]error))["schemaVersion"], &v) == nil && v > SchemaVersion {
+	if json.Unmarshal(members("", data, new([]error))["schemaVersion"], &v) == nil && v > 0 && v != SchemaVersion {
 		return Run{}, fmt.Errorf("run.json: schemaVersion is %d; read it with the commit that froze version %d", v, v)
 	}
 	strict := json.NewDecoder(bytes.NewReader(data))
