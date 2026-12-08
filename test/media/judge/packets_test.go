@@ -93,6 +93,17 @@ func TestPackets(t *testing.T) {
 	}
 }
 
+// TestPacketsSharedAddress fails a datagram from one UA to the other when
+// both have the same address.
+func TestPacketsSharedAddress(t *testing.T) {
+	l := callLegs
+	l.Callee = judge.Endpoint{RTP: ap("10.77.10.21:4002"), RTCP: ap("10.77.10.21:4003")}
+	j := judge.JudgePackets(dir, l, []capture.UDP{udp(2000, "10.77.10.21:4000", "10.77.10.21:4002")}, "capture/bridge.pcap", false)
+	if j.Result != judge.Fail {
+		t.Errorf("%s %q, want fail", j.Result, j.Reasons)
+	}
+}
+
 // TestFragmentCountersRaised notes that the capture's fragments are only
 // the analyzer's input; the judgment itself stands.
 func TestFragmentCountersRaised(t *testing.T) {
