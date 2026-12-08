@@ -141,3 +141,20 @@ func TestRTCPIgnoresICMPQuote(t *testing.T) {
 		t.Errorf("rtcp %q, want %q", got, want)
 	}
 }
+
+// TestRTCPPayloadTypeRange takes a datagram between two parties as RTCP
+// only when its second byte is 192 to 223: RTP's marker bit on PCMU
+// makes it 128.
+func TestRTCPPayloadTypeRange(t *testing.T) {
+	var udps []capture.UDP
+	for i, b := range []byte{128, 191, 192, 223, 224} {
+		udps = append(udps, datagram(1000+i, "10.77.10.21:4000", "10.77.10.11:20144", []byte{0x80, b, 0, 1}))
+	}
+	var got []byte
+	for _, u := range judge.RTCPDatagrams(callLegs, udps) {
+		got = append(got, u.Payload[1])
+	}
+	if want := []byte{192, 223}; !slices.Equal(got, want) {
+		t.Errorf("second bytes taken %v, want %v", got, want)
+	}
+}
