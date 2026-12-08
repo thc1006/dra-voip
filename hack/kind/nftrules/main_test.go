@@ -120,9 +120,7 @@ func TestRulesRefuse(t *testing.T) {
 	}
 }
 
-// core matches a rule that uses only expressions built into nf_tables:
-// payload, meta skuid and iif, cmp, range and anonymous sets, named
-// counters, accept and drop. None of them loads a module.
+// core matches a rule made only of expressions built into nf_tables.
 var core = regexp.MustCompile(`^add rule inet dravoip \w+( (ip|ip6) (daddr|saddr)| (udp|tcp) (dport|sport)| (meta )?(skuid|iif)| !=| [0-9a-f.:/]+(-[0-9]+)?| \{ [0-9a-f.:/, ]+ \}| "[\w.-]+"| counter name "[\w.-]+"| accept| drop)+$`)
 
 func TestRulesUseOnlyCoreExpressions(t *testing.T) {
