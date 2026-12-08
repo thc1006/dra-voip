@@ -22,8 +22,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/thc1006/dra-voip/internal/fault"
@@ -64,8 +67,6 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 		// Never granted, so no files; no path is made from it.
 		return n.revoke(ctx, uid)
 	}
-	wait := func() {}
-	defer func() { wait() }() // after release
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(uid), locks.PerUIDWait)
 	if err != nil {
 		return fmt.Errorf("%w: per-UID lock of %s: %w", reconcile.ErrRetry, uid, err)
@@ -90,7 +91,7 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	// A relay that was authorized and has not ended keeps its socket and
 	// may still report; its config directory goes once it ends.
 	if !relay {
-		wait = n.stopServing(uid)
+		n.stopServing(uid)
 		if err := files.RemoveConfigDir(n.Claims, uid); err != nil {
 			return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
 		}
@@ -194,5 +195,71 @@ func (n *Node) release(ctx context.Context, uid, block string) error {
 	if err != nil {
 		return fmt.Errorf("%w: release of %s: %w", reconcile.ErrRetry, uid, err)
 	}
+	return nil
+}
+
+// PodGoneTime is how long a block stays held for a Pod that its claim no
+// longer names before the node reports it.
+const PodGoneTime = 2 * time.Minute
+
+// podGone is a held block whose claim no longer names its Pod: since when,
+// in CLOCK_BOOTTIME, and whether it was reported.
+type podGone struct {
+	since    int64
+	reported bool
+}
+
+// reportPodsGone logs and records, once per claim, a block that stays held
+// for PodGoneTime after its ResourceClaim is gone or no longer reserved for
+// the block's Pod: kubelet has not called Unprepare. The node cannot read
+// Pods; the claims of its namespaces name their Pods.
+func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) error {
+	var held []state.NamedBlock
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		all, err := tx.tx.Blocks(n.Record)
+		for _, b := range all {
+			if b.ClaimUID != "" {
+				held = append(held, b)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if len(held) == 0 {
+		n.gone = nil
+		return nil
+	}
+	reserved := map[string]bool{} // claim UID/Pod UID
+	for _, ns := range n.Namespaces {
+		l, err := kube.ResourceV1().ResourceClaims(ns).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return err
+		}
+		for _, c := range l.Items {
+			for _, r := range c.Status.ReservedFor {
+				reserved[string(c.UID)+"/"+string(r.UID)] = true
+			}
+		}
+	}
+	now := n.Boottime()
+	gone := map[string]podGone{}
+	for _, b := range held {
+		if reserved[b.ClaimUID+"/"+b.PodUID] {
+			continue
+		}
+		g, ok := n.gone[b.ClaimUID]
+		if !ok {
+			g.since = now
+		}
+		if d := time.Duration(now - g.since); d >= PodGoneTime && !g.reported {
+			slog.Warn("block held for a Pod its claim no longer names", "block", b.Name, "claim", b.ClaimUID, "pod", b.PodUID, "for", d)
+			_ = n.Events.Record("pod-gone", map[string]string{"block": b.Name, "claim": b.ClaimUID, "pod": b.PodUID})
+			g.reported = true
+		}
+		gone[b.ClaimUID] = g
+	}
+	n.gone = gone
 	return nil
 }

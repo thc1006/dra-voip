@@ -34,6 +34,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -82,9 +83,10 @@ func (e *RowError) Error() string {
 }
 
 // reconcileStart runs the reconcile table for n's record against eo at
-// start (design L415): row 6 initializes the record, row 11 goes on to
-// row 12, and row 12 is the normal case, where the first start of a boot
-// writes its bootNonce; a round without a conclusion is retried.
+// start (design L415): row 5 completes an intent of this boot or an
+// initialization, row 6 initializes the record, row 11 goes on to row 12,
+// and row 12 is the normal case, where the first start of a boot writes
+// its bootNonce; a round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -130,6 +132,12 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return err
 	case d.Row == reconcile.NoConclusion:
 		return fmt.Errorf("%w: record %s: the socket scan is not complete", reconcile.ErrRetry, n.Record)
+	case d.Row == 5 && (d.KeepInit || e.BootNonce == n.Reconcile.BootNonce):
+		i := slices.IndexFunc(l.OpenIntents, func(in reconcile.Intent) bool { return in.TxnID == e.TxnID })
+		if err := n.complete(ctx, l.OpenIntents[i]); err != nil {
+			return err
+		}
+		return n.reconcileStart(ctx, eo)
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row != 12 && d.Then != 12:
@@ -144,9 +152,8 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 
 // settleLeft settles the intents an earlier process left open (decision
 // 8): one never sent is abandoned and a sent one goes through RetryCAS,
-// and one that took effect is row 5, not handled yet. A sent grant stays
-// open for the claim's next Prepare, which settles and commits it in one
-// call: settled here, a start before that Prepare would find row 5.
+// and one that took effect is completed as row 5. A sent grant stays open
+// for the claim's next Prepare, which settles and commits it in one call.
 func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open bool, err error) {
 	for _, in := range intents {
 		switch {
@@ -164,10 +171,47 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 			return false, err
 		}
 		if in.State == reconcile.Confirmed {
-			return false, &RowError{n.Record, 5}
+			if err := n.complete(ctx, in); err != nil {
+				return false, err
+			}
 		}
 	}
 	return open, nil
+}
+
+// complete is row 5 (design L420) for intent in, whose CAS took effect:
+// an initialization is committed, a grant once its files are written,
+// and a relaxation of a block cooling in this boot makes it Available.
+// Any other intent stops the start: an AuthorizeStart, whose caller this
+// process cannot check, or a relaxation of an earlier boot.
+func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	if in.State == reconcile.Sent {
+		// The record shows the CAS, so RetryCAS confirms it.
+		if in, err = n.Reconcile.RetryCAS(ctx, in.TxnID); err != nil {
+			return err
+		}
+	}
+	switch {
+	case in.Init:
+		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+	case in.Kind == reconcile.Grant:
+		done, err := n.fillGrant(ctx, in)
+		if err == nil && !done {
+			err = fmt.Errorf("%w: grant %v was abandoned", reconcile.ErrRetry, in.TxnID)
+		}
+		return err
+	case in.Body.ToState == "Available":
+		var b state.BlockRecord
+		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, _, err = tx.tx.Block(n.Record, in.Body.Block); return err }); err != nil {
+			return err
+		}
+		if b.State == "Cooling" && b.StateBootID == n.BootID {
+			return n.commitOffer(ctx, in)
+		}
+	}
+	return &RowError{n.Record, 5}
 }
 
 // writeNonce writes this boot's bootNonce into eo, with a new writeID,
@@ -192,8 +236,14 @@ func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) e
 // earlier start stored them, then the initialization's relaxation.
 func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		if _, err := tx.tx.Gen(n.Record); err == nil {
-			return nil
+		if g, err := tx.tx.Gen(n.Record); err == nil {
+			open, err := tx.Intents()
+			if err != nil || slices.ContainsFunc(open, func(in reconcile.Intent) bool { return !in.Abandoned }) {
+				return err
+			}
+			// Initializations that failed before their CAS took
+			// generations that were never written.
+			return tx.SetGens(g.AckedGen, g.AckedGen)
 		}
 		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(incarnation), FirstSeq: 1, NextSeq: 1}); err != nil {
 			return err
@@ -210,11 +260,11 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 	if err != nil {
 		return err
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.Init6, reconcile.Body{}, reconcile.GrantFiles{})
+	in, err := n.Reconcile.Relax(ctx, reconcile.Init6, reconcile.Body{}, nil)
 	if err != nil {
 		return err
 	}
-	return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
 }
 
 // scan is what the socket scan finds on the ports of blocks.
@@ -309,6 +359,36 @@ func (n *Node) rebuild(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// rewatch watches again each relay of this boot that an earlier process
+// authorized and that has not ended (design L286): the epoch of its block
+// names the relay's PID, start time and boot.
+func (n *Node) rewatch(ctx context.Context) error {
+	relays := map[ids.EpochID]proc.Identity{}
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			if b.Epoch == (ids.EpochID{}) {
+				continue
+			}
+			e, ok, err := tx.tx.Epoch(n.Record, b.Epoch)
+			if err != nil {
+				return err
+			}
+			if ok && e.End == "" && e.BootID == n.BootID {
+				relays[b.Epoch] = proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
+			}
+		}
+		return nil
+	})
+	for epoch, id := range relays {
+		n.watch(epoch, id)
+	}
+	return err
 }
 
 // bootNonce returns this boot's bootNonce from state.db, made and stored

@@ -20,9 +20,11 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -201,6 +203,8 @@ func TestAuthorizeScanAndRetired(t *testing.T) {
 	two.Sockets = append(two.Sockets, gateDump("0.0.0.0:25001", 77).Sockets...)
 	media := gateDump("10.77.0.11:20010", 77)
 	media.Sockets = append(media.Sockets, gate.Sockets...)
+	orphan := gateDump("10.77.0.11:25001", own)
+	orphan.Sockets = append(orphan.Sockets, gateDump("10.77.0.11:25001", 0).Sockets...)
 	for _, c := range []struct {
 		name    string
 		retired bool
@@ -215,6 +219,7 @@ func TestAuthorizeScanAndRetired(t *testing.T) {
 		{"incomplete", false, sockdiag.Dump{Sockets: gate.Sockets}, tcp("10.9.9.9:1", 5), authority.Unavailable},
 		{"no gateIngress socket", false, gateDump("10.9.9.9:1", 5), tcp("10.9.9.9:1", 5), authority.Unavailable},
 		{"two on gateIngress", false, two, tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"orphan on gateIngress", false, orphan, tcp("10.9.9.9:1", 5), authority.Unavailable},
 		{"gateIngress on 0.0.0.0", false, gateDump("0.0.0.0:25001", own), tcp("10.9.9.9:1", 5), authority.SocketConflict},
 		{"gateIngress not the caller's", false, gateDump("10.77.0.11:25001", 77), tcp("10.9.9.9:1", 5), authority.SocketConflict},
 		{"gateIngress mapped into IPv6", false, gateDump("[::ffff:10.77.0.11]:25001", own), tcp("10.9.9.9:1", 5), authority.OK},
@@ -254,6 +259,107 @@ func TestAuthorizeSameProcessAgain(t *testing.T) {
 	}
 }
 
+// Kubelet may start a Pod with the CDI device of an earlier allocation
+// without calling the driver: Pod B presents the device of claim C, which
+// Pod A holds and started on. B gets no start, and the block's record,
+// here and on the API, stays as it is.
+func TestAuthorizeOtherPodPresentsDevice(t *testing.T) {
+	tn := newTestNode(t)
+	pod := testPod // of the process that asks
+	tn.Caller = func(_, pid int, podUID string) (proc.Identity, error) {
+		if pod != podUID {
+			return proc.Identity{}, fmt.Errorf("caller in Pod %s, not %s", pod, podUID)
+		}
+		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: 1}, nil
+	}
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	if r := tn.authorize(t); r.Result != authority.OK {
+		t.Fatalf("Pod A: reply %+v", r)
+	}
+	before, versions := tn.block(t), len(tn.api.history)
+	pod = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	if r := tn.authorize(t); r.Result != authority.CallerRejected && r.Result != authority.AlreadyAuthorized {
+		t.Errorf("Pod B: reply %+v, want %s or %s", r, authority.CallerRejected, authority.AlreadyAuthorized)
+	}
+	if b := tn.block(t); !reflect.DeepEqual(b, before) || len(tn.api.history) != versions {
+		t.Errorf("block %+v with %d record versions, want %+v with %d", b, len(tn.api.history), before, versions)
+	}
+}
+
+// An AuthorizeStart whose CAS answer was lost is settled when its relay
+// asks again, whether or not a round has sent the CAS again first. Another
+// process of the Pod that asks first is not given that start.
+func TestAuthorizeAfterLostCAS(t *testing.T) {
+	for _, c := range []struct{ round, other bool }{{false, false}, {true, false}, {false, true}} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		tn.api.lostCAS = 1
+		if r := tn.authorize(t); r.Result != authority.Unavailable {
+			t.Fatalf("%+v: first request %+v, want Unavailable", c, r)
+		}
+		if c.round {
+			_ = tn.Reconcile.SyncTightenings(context.Background())
+		}
+		if c.other {
+			caller := tn.Caller
+			tn.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+				return proc.Identity{PID: pid, StartTicks: 8, BootID: testUID, PIDNamespace: 1}, nil
+			}
+			if r := tn.authorize(t); r.Result != authority.Unavailable || tn.block(t).State != "Prepared" {
+				t.Errorf("%+v: another process: %+v, block %s; want Unavailable and Prepared", c, r, tn.block(t).State)
+			}
+			tn.Caller = caller
+		}
+		r := tn.authorize(t)
+		epoch, err := ids.ParseEpochID(r.Epoch)
+		if r.Result != authority.OK || err != nil {
+			t.Fatalf("%+v: the relay asks again: %+v, %v", c, r, err)
+		}
+		if b := tn.block(t); b.State != "Starting" || b.Epoch != epoch {
+			t.Errorf("%+v: block %s with epoch %v, want Starting with %v", c, b.State, b.Epoch, epoch)
+		}
+		err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			open, err := tx.Intents(testRecord)
+			if len(open) != 0 {
+				t.Errorf("%+v: intents %+v, want none", c, open)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Row 1 compares the whole caller: a process of another boot, or with
+// another PID, and the same start time gets AlreadyAuthorized.
+func TestAuthorizeOtherBootOrPID(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		other func(pid int) proc.Identity
+	}{
+		{"other boot", func(pid int) proc.Identity {
+			return proc.Identity{PID: pid, StartTicks: 7, BootID: otherUID, PIDNamespace: 1}
+		}},
+		{"other PID", func(pid int) proc.Identity {
+			return proc.Identity{PID: pid + 1, StartTicks: 7, BootID: testUID, PIDNamespace: 1}
+		}},
+	} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		if r := tn.authorize(t); r.Result != authority.OK {
+			t.Fatalf("%s: first request %+v", c.name, r)
+		}
+		tn.Caller = func(_, pid int, _ string) (proc.Identity, error) { return c.other(pid), nil }
+		if r := tn.authorize(t); r.Result != authority.AlreadyAuthorized {
+			t.Errorf("%s: reply %+v, want AlreadyAuthorized", c.name, r)
+		}
+	}
+}
+
 // insertAt runs f once, as the scan of AuthorizeStart reads the UDP
 // sockets: after its read of state.db and before its intent.
 func (tn *testNode) insertAt(t *testing.T, f func()) {
@@ -289,6 +395,24 @@ func TestAuthorizeRechecksRevocation(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != want.State || b.ClaimUID != want.ClaimUID || b.Epoch != want.Epoch {
 		t.Errorf("block %s held by %q with epoch %v, want %s held by %q with %v", b.State, b.ClaimUID, b.Epoch, want.State, want.ClaimUID, want.Epoch)
+	}
+}
+
+// A record that retires the block after the read of rows 5 to 7 refuses
+// the start: the check is made again on the base of the CAS.
+func TestAuthorizeRechecksRetired(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.api.eo.Spec.Blocks = []v1alpha1.BlockEntry{{Name: testBlock}}
+	tn.insertAt(t, func() {
+		tn.api.eo.Spec.Blocks[0].Retired = true
+		tn.api.put(tn.api.eo.Status)
+	})
+	if r := tn.authorize(t); r.Result != authority.Retired {
+		t.Errorf("reply %+v, want %s", r, authority.Retired)
+	}
+	if b := tn.block(t); b.State != "Prepared" || b.Epoch != (ids.EpochID{}) {
+		t.Errorf("block %s with epoch %v, want Prepared without one", b.State, b.Epoch)
 	}
 }
 

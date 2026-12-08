@@ -31,6 +31,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -61,7 +62,7 @@ type Config struct {
 // Reconciler runs the relaxations of one record.
 type Reconciler struct {
 	Config
-	ext chan struct{} // the external lock
+	ext *locks.Lock // the external lock
 }
 
 // New returns a Reconciler for c.
@@ -70,15 +71,16 @@ func New(c Config) *Reconciler {
 		c.Clock = clock.RealClock{}
 	}
 	c.Log = cmp.Or(c.Log, slog.Default())
-	return &Reconciler{Config: c, ext: make(chan struct{}, 1)}
+	return &Reconciler{Config: c, ext: locks.NewLock()}
 }
 
 // Relax runs a relaxation up to its CAS. ctx only decides whether it may
 // start: the API calls have their own context, bounded by R up to the CAS
-// and by TAPI for the CAS. A Confirmed intent is then committed by the
-// caller with Commit. On error the intent is abandoned, or stays Sent
-// after an ErrUnknown.
-func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files GrantFiles) (Intent, error) {
+// and by TAPI for the CAS. check, if not nil, gets the base read under
+// the external lock, and an error from it stops the relaxation. A
+// Confirmed intent is then committed by the caller with Commit. On error
+// the intent is abandoned, or stays Sent after an ErrUnknown.
+func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, check func(*v1alpha1.EndpointOwnership) error) (Intent, error) {
 	if err := ctx.Err(); err != nil {
 		return Intent{}, err
 	}
@@ -90,16 +92,19 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files
 	rctx, cancel := r.within(context.WithoutCancel(ctx), R)
 	defer cancel()
 	lctx, lcancel := r.within(rctx, R-8*TAPI-Ww)
-	err := r.lock(lctx)
+	_, unlock, err := locks.Acquire(lctx, locks.External, r.ext, 0)
 	lcancel()
 	if err != nil {
 		return Intent{}, fmt.Errorf("%w: the external lock is busy", ErrRetry)
 	}
-	defer r.unlock()
+	defer unlock()
 	if err := r.sync(rctx); err != nil {
 		return Intent{}, err
 	}
-	in, base, err := r.toBase(rctx, kind, body, files)
+	in, base, err := r.toBase(rctx, kind, body)
+	if err == nil && check != nil {
+		err = check(base)
+	}
 	if err == nil && rctx.Err() != nil {
 		err = fmt.Errorf("%w: R passed before the CAS", ErrRetry)
 	}
@@ -111,18 +116,6 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files
 	}
 	return r.cas(ctx, in, base)
 }
-
-// lock takes the external lock, waiting as long as ctx lets it.
-func (r *Reconciler) lock(ctx context.Context) error {
-	select {
-	case r.ext <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (r *Reconciler) unlock() { <-r.ext }
 
 // cas is step 4. Its writeID is on disk before it goes out.
 func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.EndpointOwnership) (Intent, error) {
@@ -225,9 +218,9 @@ func (r *Reconciler) within(parent context.Context, d time.Duration) (context.Co
 }
 
 // begin writes the intent of a relaxation, step 1, under a new txnID and
-// the next generation, with a grant's files. It refuses while a
-// tightening waits for its sync or another intent is open.
-func (r *Reconciler) begin(kind RelaxKind, body Body, files GrantFiles) (Intent, error) {
+// the next generation. It refuses while a tightening waits for its sync
+// or another intent is open.
+func (r *Reconciler) begin(kind RelaxKind, body Body) (Intent, error) {
 	in := Intent{Kind: kind, Init: kind == Init6 || kind == Init7, Body: body}
 	rand.Read(in.TxnID[:])
 	err := r.Ledger.Update(func(tx Tx) error {
@@ -249,7 +242,7 @@ func (r *Reconciler) begin(kind RelaxKind, body Body, files GrantFiles) (Intent,
 		if err := tx.SetGens(in.TargetGen, acked); err != nil {
 			return err
 		}
-		return tx.WriteIntent(in, files)
+		return tx.WriteIntent(in)
 	})
 	if err != nil {
 		return Intent{}, err

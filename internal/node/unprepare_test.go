@@ -19,14 +19,19 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -46,6 +51,17 @@ func (tn *testNode) unprepare(t *testing.T, uid string) error {
 	return res[c.UID]
 }
 
+// storedFiles returns how many grant files the record keeps in state.db.
+func (tn *testNode) storedFiles(t *testing.T) uint64 {
+	t.Helper()
+	var g state.Gen
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g.Counts.Files
+}
+
 // revoked reports whether uid has a revocation.
 func (tn *testNode) revoked(t *testing.T, uid string) bool {
 	t.Helper()
@@ -62,10 +78,13 @@ func (tn *testNode) revoked(t *testing.T, uid string) bool {
 }
 
 // A Prepared block that was never authorized goes to Cleaning, and the
-// claim's files go (design L298, L300, L303).
+// claim's files go, on disk and stored (design L298, L300, L303).
 func TestUnprepareReleasesPrepared(t *testing.T) {
 	tn := newTestNode(t)
 	tn.prepared(t)
+	if n := tn.storedFiles(t); n != 2 {
+		t.Fatalf("%d stored files after the grant, want 2", n)
+	}
 	if err := tn.unprepare(t, testUID); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +93,9 @@ func TestUnprepareReleasesPrepared(t *testing.T) {
 	}
 	if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("files on disk: %v", err)
+	}
+	if n := tn.storedFiles(t); n != 0 {
+		t.Errorf("%d stored files, want 0", n)
 	}
 	if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("config directory: %v", err)
@@ -162,6 +184,53 @@ func TestUnprepareUnknownUID(t *testing.T) {
 
 // The revocation abandons an open grant intent of the claim, in the same
 // transaction (design L300).
+// otherUID is a claim other than testUID's.
+const otherUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+
+// Unprepare of another claim leaves this claim's open intent alone.
+func TestUnprepareKeepsOtherClaimsIntent(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Confirmed)
+	if err := tn.unprepare(t, otherUID); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if abandoned, err := tx.Abandoned(testRecord, in.TxnID); err != nil || abandoned {
+			t.Errorf("Unprepare of %s: intent of %s abandoned %v, %v", otherUID, testUID, abandoned, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A relay alive for another claim on the block does not keep this claim's
+// config directory.
+func TestUnprepareOtherClaimsRelay(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	epoch := ids.EpochID{3}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if err := tx.AddEpoch(testRecord, epoch, state.Epoch{Block: testBlock, ClaimUID: otherUID, BootID: testUID}); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.Epoch, b.ClaimUID = "Starting", epoch, otherUID
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.configDir(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("config directory of %s with only %s's relay alive: %v", testUID, otherUID, err)
+	}
+}
+
 func TestUnprepareAbandonsGrantIntent(t *testing.T) {
 	tn := newTestNode(t)
 	in := tn.openGrant(t, reconcile.Confirmed)
@@ -206,5 +275,50 @@ func TestRequestEvents(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Errorf("events %q, want %s", log, want)
 		}
+	}
+}
+
+// A block whose claim is gone from the API stays held until kubelet calls
+// Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once.
+func TestReportPodsGone(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	var logged bytes.Buffer
+	def := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(def) })
+	c := testClaim(testUID)
+	c.Name = "relay-1-endpoint"
+	kube := fake.NewClientset(c)
+	for _, s := range []struct {
+		after   time.Duration
+		deleted bool
+		want    int
+	}{
+		{0, false, 0},
+		{2 * PodGoneTime, false, 0},
+		{2 * PodGoneTime, true, 0},
+		{3*PodGoneTime - 1, true, 0},
+		{3 * PodGoneTime, true, 1},
+		{4 * PodGoneTime, true, 1},
+	} {
+		if s.deleted && c != nil {
+			if err := kube.ResourceV1().ResourceClaims(c.Namespace).Delete(t.Context(), c.Name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			c = nil
+		}
+		tn.Boottime = func() int64 { return 42 + int64(s.after) }
+		if err := tn.reportPodsGone(t.Context(), kube); err != nil {
+			t.Fatal(err)
+		}
+		events, warnings := strings.Count(tn.log.String(), `"kind":"pod-gone"`), strings.Count(logged.String(), "level=WARN")
+		if events != s.want || warnings != s.want {
+			t.Errorf("after %v, claim deleted %v: %d events and %d warnings, want %d", s.after, s.deleted, events, warnings, s.want)
+		}
+	}
+	want := `"kind":"pod-gone","data":{"block":"` + testBlock + `","claim":"` + testUID + `","pod":"` + testPod + `"}`
+	if !strings.Contains(tn.log.String(), want) {
+		t.Errorf("events %q, want %s", tn.log.String(), want)
 	}
 }

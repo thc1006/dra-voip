@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -32,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -65,8 +67,8 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 }
 
 // relayEnded records that the relay of epoch ended. A Starting block goes
-// to Cleaning, and the claim's config directory goes once nothing holds
-// the block for the claim, under the claim's per-UID lock.
+// to Cleaning, and the claim's config directory and stored files go once
+// nothing holds the block for the claim, under the claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
@@ -76,8 +78,6 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	if err != nil {
 		return err
 	}
-	wait := func() {}
-	defer func() { wait() }() // after release
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
 	if err != nil {
 		return err
@@ -90,6 +90,10 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 			e.End = "exited"
 			return nil
 		})
+		if err == nil && !held {
+			// Unprepare kept them while the relay ran.
+			_, err = tx.tx.DeleteGrantFiles(n.Record, e.ClaimUID)
+		}
 		if err != nil || b.Epoch != epoch || b.State != "Starting" {
 			return b.State, err
 		}
@@ -99,7 +103,7 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 		return err
 	}
 	if !held {
-		wait = n.stopServing(e.ClaimUID)
+		n.stopServing(e.ClaimUID)
 		if err := files.RemoveConfigDir(n.Claims, e.ClaimUID); err != nil {
 			return err
 		}
@@ -147,7 +151,7 @@ func (n *Node) Clean(ctx context.Context) error {
 	}
 	var errs []error
 	for _, block := range late {
-		errs = append(errs, n.quarantineCleaning(ctx, block, "CleaningDeadline"))
+		errs = append(errs, n.quarantine(ctx, block, "Cleaning", "CleaningDeadline"))
 	}
 	for _, block := range ready {
 		errs = append(errs, n.cool(ctx, block))
@@ -155,10 +159,10 @@ func (n *Node) Clean(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// quarantineCleaning moves Cleaning block to Quarantined for reason.
-func (n *Node) quarantineCleaning(ctx context.Context, block, reason string) error {
+// quarantine moves block from state from to Quarantined for reason.
+func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
 	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
-		if b.State != "Cleaning" {
+		if b.State != from {
 			return b.State, nil
 		}
 		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: reason})
@@ -195,7 +199,7 @@ func (n *Node) cool(ctx context.Context, block string) error {
 	case !media.Complete || !gate.Complete || !backend.Complete:
 		return nil
 	case len(media.Live) > 0 || len(backend.Live) > 0 || authorized && len(gate.Live) > 0:
-		return n.quarantineCleaning(ctx, block, "CleaningEvidenceConflict")
+		return n.quarantine(ctx, block, "Cleaning", "CleaningEvidenceConflict")
 	case len(gate.Live) > 0:
 		return nil
 	}
@@ -220,21 +224,52 @@ const CoolingTime = 30 * time.Second
 // FinishCooling offers again, through a relaxation, each block without
 // a holder that cooled for CoolingTime in this boot with no inbound
 // media packets since its base. Packets since, or a counter below the
-// base, put the block in Quarantined instead (design L712, L713).
+// base, put the block in Quarantined instead (design L712, L713). A block
+// cooling since an earlier boot starts cooling again. A relaxation
+// confirmed after its answer was lost is committed first; no other
+// begins while it is open.
 func (n *Node) FinishCooling(ctx context.Context) error {
 	var cooled []state.NamedBlock
+	var confirmed *reconcile.Intent
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(open, func(in reconcile.Intent) bool {
+			return !in.Abandoned && in.State == reconcile.Confirmed && in.Body.ToState == "Available"
+		}); i >= 0 {
+			confirmed = &open[i]
+			return nil
+		}
 		all, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
 		for _, b := range all {
-			if b.State == "Cooling" && b.ClaimUID == "" && b.StateBootID == n.BootID &&
-				time.Duration(n.Boottime()-b.StateBoottime) >= CoolingTime {
+			switch {
+			case b.State != "Cooling":
+			case b.StateBootID != n.BootID:
+				// Cooling starts again in a new boot, from a base of 0: the
+				// counters are this boot's (design L721).
+				err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
+					r.StateBootID, r.StateBoottime, r.CoolingBase = n.BootID, n.Boottime(), 0
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+			case b.ClaimUID == "" && time.Duration(n.Boottime()-b.StateBoottime) >= CoolingTime:
 				cooled = append(cooled, b)
 			}
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if confirmed != nil {
+		return n.commitOffer(ctx, *confirmed)
 	}
 	var errs []error
 	for _, b := range cooled {
@@ -243,28 +278,41 @@ func (n *Node) FinishCooling(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// errCounterMoved marks a media counter that moved from its base.
+var errCounterMoved = errors.New("media counter moved")
+
 // offer moves cooled block b to Available, or to Quarantined when its
-// counter moved.
+// counter moved. The last read of the counter is under the external lock.
 func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
-	p, err := n.Packets(ctx, b.Name)
-	if err != nil {
-		return fmt.Errorf("media counter of %s: %w", b.Name, err)
-	}
-	if p != b.CoolingBase {
-		reason := map[bool]string{true: "CoolingInbound", false: "CounterReset"}[p > b.CoolingBase]
-		return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
-			if r.State != "Cooling" {
-				return r.State, nil
-			}
-			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Name, ToState: "Quarantined", Reason: reason})
-		})
-	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{})
+	reason, err := n.moved(ctx, b)
 	if err != nil {
 		return err
 	}
-	return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
-		err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
+	if reason != "" {
+		return n.quarantine(ctx, b.Name, "Cooling", reason)
+	}
+	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, func(*v1alpha1.EndpointOwnership) (err error) {
+		if reason, err = n.moved(ctx, b); err == nil && reason != "" {
+			err = errCounterMoved
+		}
+		return err
+	})
+	if errors.Is(err, errCounterMoved) {
+		return n.quarantine(ctx, b.Name, "Cooling", reason)
+	}
+	if err != nil {
+		return err
+	}
+	return n.commitOffer(ctx, in)
+}
+
+// commitOffer commits relaxation in, whose CAS took effect: its cooled
+// block is Available, without an epoch or a counter base. A SIGTERM now
+// still commits it (decision 8, T_post).
+func (n *Node) commitOffer(ctx context.Context, in reconcile.Intent) error {
+	block := in.Body.Block
+	return n.commitBlockState(context.WithoutCancel(ctx), block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+		err := tx.tx.ChangeBlock(n.Record, block, func(r *state.BlockRecord) error {
 			r.Epoch, r.CoolingBase = ids.EpochID{}, 0
 			return nil
 		})
@@ -273,4 +321,19 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 		}
 		return "Available", n.Reconcile.Commit(tx, in.TxnID)
 	})
+}
+
+// moved reads the media counter of cooling block b and returns why b
+// goes to Quarantined, or "" while the counter is at its base.
+func (n *Node) moved(ctx context.Context, b state.NamedBlock) (string, error) {
+	p, err := n.Packets(ctx, b.Name)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("media counter of %s: %w", b.Name, err)
+	case p > b.CoolingBase:
+		return "CoolingInbound", nil
+	case p < b.CoolingBase:
+		return "CounterReset", nil
+	}
+	return "", nil
 }

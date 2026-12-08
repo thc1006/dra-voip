@@ -24,6 +24,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 )
 
 // Tighten records c in the caller's local transaction under a new
@@ -55,13 +56,34 @@ func (r *Reconciler) Tighten(tx Tx, c Change) error {
 }
 
 // SyncTightenings writes out the tightenings not synced yet, under the
-// external lock.
+// external lock. It first sends again the CAS of each intent whose answer
+// was lost, other than a grant's, which its claim's next Prepare settles:
+// until then the sync and every relaxation wait.
 func (r *Reconciler) SyncTightenings(ctx context.Context) error {
-	if err := r.lock(ctx); err != nil {
+	ctx, unlock, err := locks.Acquire(ctx, locks.External, r.ext, 0)
+	if err != nil {
 		return err
 	}
-	defer r.unlock()
-	return r.sync(ctx)
+	defer unlock()
+	var sent []ids.TxnID
+	err = r.Ledger.Update(func(tx Tx) error {
+		open, err := tx.Intents()
+		for _, in := range open {
+			if !in.Abandoned && in.State == Sent && in.Kind != Grant {
+				sent = append(sent, in.TxnID)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, txn := range sent {
+		_, err := r.retry(ctx, txn)
+		errs = append(errs, err)
+	}
+	return errors.Join(append(errs, r.sync(ctx))...)
 }
 
 // sync writes localGen with a new writeID, unless it is synced already or

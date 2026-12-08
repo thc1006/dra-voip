@@ -69,7 +69,7 @@ func TestSyncWaitsForOpenGrantIntent(t *testing.T) {
 	r, l, a := withAPI()
 	// The witness and CAS of a grant took effect; its files are not
 	// written yet.
-	in, err := r.Relax(t.Context(), Grant, Body{Block: "c"}, grantFiles)
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "c"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestRelaxSyncsTighteningFirst(t *testing.T) {
 		gens = append(gens, eo.Status.Generation)
 		return nil
 	}
-	in, err := r.Relax(t.Context(), Grant, Body{Block: "c"}, grantFiles)
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "c"}, nil)
 	if err != nil || in.TargetGen != 7 || len(gens) != 3 || gens[0] != 6 || gens[1] != 6 || gens[2] != 7 {
 		t.Errorf("intent %+v, writes at generations %v: %v", in, gens, err)
 	}

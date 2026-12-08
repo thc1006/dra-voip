@@ -28,14 +28,19 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
 )
 
 // The socket goes to the relay UID only on a real node.
@@ -87,41 +92,96 @@ func TestPrepareServesSocket(t *testing.T) {
 	}
 }
 
-// Unprepare closes the socket of a request in flight, which may wait on
-// the API, and lets go of the per-UID lock without waiting for it
-// (decision 21).
+// Unprepare closes the socket of a request in flight and returns without
+// waiting for it: the request may wait on the API, and the helper runs
+// Prepare and Unprepare one at a time.
 func TestUnprepareDuringAuthorize(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
 	unprepared := make(chan error, 1)
+	// Unprepare closes the connection, so ask may return before the CAS
+	// has seen Unprepare return: it waits for the CAS's answer first.
+	returned := make(chan bool, 1)
 	tn.api.onCAS = func() {
 		tn.api.onCAS = nil
 		go func() { unprepared <- tn.unprepare(t, testUID) }()
-		for start := time.Now(); ; time.Sleep(time.Millisecond) {
-			if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); errors.Is(err, fs.ErrNotExist) {
-				break
-			}
-			if time.Since(start) > 5*time.Second {
-				t.Error("config directory still there 5 s into the CAS")
-				return
-			}
+		select {
+		case err := <-unprepared:
+			unprepared <- err
+			returned <- true
+		case <-time.After(locks.PerUIDWait):
+			returned <- false
 		}
-		_, release, err := locks.Acquire(context.Background(), locks.PerUID, tn.uidLock(testUID), 100*time.Millisecond)
-		if err != nil {
-			t.Errorf("per-UID lock during the CAS: %v", err)
-			return
-		}
-		release()
 	}
 	if r, err := tn.ask(testUID); err == nil {
 		t.Errorf("reply %+v, want the connection closed", r)
 	}
-	if err := <-unprepared; err != nil {
-		t.Errorf("Unprepare: %v", err)
+	during := <-returned
+	if err := <-unprepared; err != nil || !during {
+		t.Errorf("Unprepare: %v, returned during the CAS %v; want it back within %v", err, during, locks.PerUIDWait)
+	}
+	if err := tn.configDir(); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("config directory: %v, want it gone", err)
 	}
 	if b := tn.block(t); b.State == "Starting" {
 		t.Errorf("block %s held by %q", b.State, b.ClaimUID)
+	}
+}
+
+// stopServingAll, as Run ends, still waits for the request in flight on
+// a socket that Unprepare closed.
+func TestStopServingAllAfterUnprepare(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	stopped := make(chan struct{})
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Errorf("Unprepare: %v", err)
+		}
+		go func() {
+			tn.stopServingAll()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+			t.Error("stopServingAll returned with a request in its CAS")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	_, _ = tn.ask(testUID)
+	<-stopped
+}
+
+// A caller the claim socket refuses is refused before AuthorizeStart runs,
+// and writes nothing to state.db: neither the record's generations nor
+// bbolt's transaction ID move.
+func TestRefusedCallerWritesNothing(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, errors.New("not the relay") }
+	written := func() (state.Gen, int) {
+		var g state.Gen
+		var txid int
+		err := errors.Join(
+			state.View(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err }),
+			tn.Ledger.DB.View(func(tx *bolt.Tx) error { txid = tx.ID(); return nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g, txid
+	}
+	g0, txid0 := written()
+	if r, err := tn.ask(testUID); err != nil || r.Result != authority.CallerRejected {
+		t.Fatalf("reply %+v, %v; want CallerRejected", r, err)
+	}
+	if g, txid := written(); g != g0 || txid != txid0 {
+		t.Errorf("after a refused caller: gen %+v, txid %d; want %+v, %d", g, txid, g0, txid0)
+	}
+	if strings.Contains(tn.log.String(), `"kind":"authorize-result"`) {
+		t.Error("an authorize-result event: AuthorizeStart ran for a refused caller")
 	}
 }
 
@@ -140,8 +200,8 @@ func (w blockedWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// The end of a relay closes its claim's socket under the per-UID lock and
-// waits for a request in flight only after it lets go (decision 21).
+// The end of a relay closes its claim's socket and does not wait for a
+// request in flight.
 func TestRelayEndedDuringRequest(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
@@ -161,23 +221,18 @@ func TestRelayEndedDuringRequest(t *testing.T) {
 	tn.Events, alive = log, false
 	ended := make(chan error, 1)
 	go func() { ended <- tn.WatchEpochs(context.Background()) }()
-	for start := time.Now(); ; time.Sleep(time.Millisecond) {
-		if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-		if time.Since(start) > 5*time.Second {
-			t.Error("config directory still there 5 s after the relay ended")
-			break
-		}
-	}
-	if _, release, err := locks.Acquire(context.Background(), locks.PerUID, tn.uidLock(testUID), 100*time.Millisecond); err != nil {
-		t.Errorf("per-UID lock with a request in flight: %v", err)
-	} else {
-		release()
+	select {
+	case err := <-ended:
+		ended <- err
+	case <-time.After(locks.PerUIDWait):
+		t.Errorf("the relay's end still waits for the request after %v", locks.PerUIDWait)
 	}
 	close(w.release)
 	if err := <-ended; err != nil {
 		t.Error(err)
+	}
+	if err := tn.configDir(); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("config directory: %v, want it gone", err)
 	}
 	<-asked
 }

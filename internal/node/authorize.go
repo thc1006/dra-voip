@@ -43,6 +43,33 @@ type claimSocket struct {
 	uid string
 }
 
+// view runs f in one read-only state.db transaction, which needs no lock
+// and writes nothing.
+func (l *Ledger) view(f func(*ledgerTx) error) error {
+	return state.View(l.DB, func(tx *state.LocalTx) error { return f(&ledgerTx{l, tx}) })
+}
+
+// CheckCaller refuses, before any op and in a read-only transaction, a
+// caller that is not the relay of the Pod holding the claim's block, so
+// that a refused caller writes nothing. A claim that holds no block, or a
+// read that fails, is left to the op.
+func (s claimSocket) CheckCaller(c authority.Caller) error {
+	var b state.BlockRecord
+	err := s.n.Ledger.view(func(tx *ledgerTx) error {
+		g, ok, err := tx.tx.Claim(state.Granted, s.uid)
+		if err != nil || !ok {
+			return err
+		}
+		b, _, err = tx.tx.Block(s.n.Record, g.Block)
+		return err
+	})
+	if err != nil || b.ClaimUID != s.uid {
+		return nil
+	}
+	_, err = s.n.Caller(c.Pidfd, c.PID, b.PodUID)
+	return err
+}
+
 func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller) authority.Reply {
 	r := s.n.authorize(ctx, s.uid, c)
 	_ = s.n.Events.Record("authorize-result", map[string]string{"claim": s.uid, "result": r.Result, "epoch": r.Epoch, "detail": r.Detail})
@@ -65,21 +92,37 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	var b state.BlockRecord
 	var block string
 	var revoked, authorized bool
+	var prev ids.EpochID
 	var e state.Epoch
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	var left *reconcile.Intent
+	err := n.Ledger.view(func(tx *ledgerTx) error {
 		g, ok, err := tx.tx.Claim(state.Granted, uid)
 		if err != nil || !ok {
 			return err
+		}
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(open, func(in reconcile.Intent) bool {
+			return !in.Abandoned && in.Kind == reconcile.AuthorizeStart && in.Body.ClaimUID == uid
+		}); i >= 0 {
+			left = &open[i]
 		}
 		block = g.Block
 		if b, _, err = tx.tx.Block(n.Record, block); err != nil {
 			return err
 		}
-		if _, revoked, err = tx.tx.Claim(state.Revoked, uid); err != nil || b.Epoch == (ids.EpochID{}) {
+		if _, revoked, err = tx.tx.Claim(state.Revoked, uid); err != nil {
 			return err
 		}
-		e, ok, err = tx.tx.Epoch(n.Record, b.Epoch)
-		authorized = ok && e.ClaimUID == uid
+		// Not through the block, which drops the epoch once Available.
+		epochs, err := tx.tx.ClaimEpochs(n.Record, uid)
+		if err != nil || len(epochs) == 0 {
+			return err
+		}
+		prev = epochs[0]
+		e, authorized, err = tx.tx.Epoch(n.Record, prev)
 		return err
 	})
 	if err != nil {
@@ -96,14 +139,16 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	switch {
 	case authorized && held && e.CallerPID == uint32(id.PID) && e.CallerStart == id.StartTicks && e.BootID == id.BootID:
 		// The same process asks again, after a restart of this node, say.
-		n.watch(b.Epoch, id)
-		return n.started(ctx, b.Epoch)
+		n.watch(prev, id)
+		return n.started(ctx, prev)
 	case authorized:
 		return authority.Reply{Result: authority.AlreadyAuthorized}
 	case revoked:
 		return authority.Reply{Result: authority.Revoked}
 	case !held || b.State != "Prepared":
 		return authority.Reply{Result: authority.NotPrepared, Detail: "block " + block + " is " + b.State}
+	case left != nil:
+		return n.settleStart(ctx, *left, id)
 	}
 	if r := n.startable(ctx, block, c.PID); r.Result != authority.OK {
 		return r
@@ -112,7 +157,13 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	rand.Read(epoch[:])
 	body := reconcile.Body{Block: block, ToState: "Starting", ClaimUID: uid, PodUID: b.PodUID, Epoch: epoch,
 		CallerPID: uint32(id.PID), CallerStart: id.StartTicks, CallerBootID: id.BootID}
-	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, reconcile.GrantFiles{})
+	// The record may have retired the block since startable read it.
+	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, func(eo *v1alpha1.EndpointOwnership) error {
+		if retires(eo, block) {
+			return refusal{authority.Reply{Result: authority.Retired}}
+		}
+		return nil
+	})
 	if err == nil {
 		// The CAS took effect: a request that ends now still commits it
 		// (decision 8, T_post).
@@ -127,6 +178,33 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	}
 	n.watch(epoch, id)
 	return n.started(ctx, epoch)
+}
+
+// settleStart settles in, the AuthorizeStart of an earlier request whose
+// CAS answer was lost. Sent again if still unknown, it is committed for
+// its own caller, the live process asking (row 5); any other caller waits.
+func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Identity) authority.Reply {
+	var err error
+	if in.State == reconcile.Sent {
+		in, err = n.Reconcile.RetryCAS(ctx, in.TxnID)
+	}
+	b := in.Body
+	switch {
+	case err != nil:
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	case b.CallerPID != uint32(id.PID) || b.CallerStart != id.StartTicks || b.CallerBootID != id.BootID:
+		return authority.Reply{Result: authority.Unavailable, Detail: "another caller's start of this claim is not settled"}
+	}
+	err = n.commitAuthorize(context.WithoutCancel(ctx), in)
+	var r refusal
+	if errors.As(err, &r) {
+		return r.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	n.watch(b.Epoch, id)
+	return n.started(ctx, b.Epoch)
 }
 
 // refusal is a reply of the table found in a transaction.
@@ -179,7 +257,7 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 	if err != nil {
 		return unavailable(err.Error())
 	}
-	if i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block }); i >= 0 && eo.Spec.Blocks[i].Retired {
+	if retires(eo, block) {
 		return authority.Reply{Result: authority.Retired}
 	}
 	var b endpoint.Block
@@ -222,6 +300,12 @@ func (n *Node) startable(ctx context.Context, block string, pid int) authority.R
 		return conflict(fmt.Sprintf("socket %v is not the caller's", s.Local))
 	}
 	return authority.Reply{Result: authority.OK}
+}
+
+// retires reports whether eo retires block.
+func retires(eo *v1alpha1.EndpointOwnership, block string) bool {
+	i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
+	return i >= 0 && eo.Spec.Blocks[i].Retired
 }
 
 // holdsSocket reports whether process pid has the socket inode open.

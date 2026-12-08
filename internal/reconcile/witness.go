@@ -46,8 +46,8 @@ var errReplaced = errors.New("witness request replaced")
 // toBase runs steps 1 to 3 of a relaxation: the intent, a witness unless
 // the record is initialized after a transfer, and the base for the CAS.
 // It returns the intent as stored and the base.
-func (r *Reconciler) toBase(ctx context.Context, kind RelaxKind, body Body, files GrantFiles) (Intent, *v1alpha1.EndpointOwnership, error) {
-	in, err := r.begin(kind, body, files)
+func (r *Reconciler) toBase(ctx context.Context, kind RelaxKind, body Body) (Intent, *v1alpha1.EndpointOwnership, error) {
+	in, err := r.begin(kind, body)
 	if err != nil {
 		return in, nil, err
 	}

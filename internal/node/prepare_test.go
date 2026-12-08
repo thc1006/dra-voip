@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,11 +28,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -87,7 +90,7 @@ func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.
 		if err := tx.SetGens(1, 0); err != nil {
 			return err
 		}
-		if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil {
+		if err := tx.WriteIntent(in); err != nil {
 			return err
 		}
 		if st == reconcile.Sent {
@@ -314,6 +317,12 @@ func TestPrepareClaimChecks(t *testing.T) {
 		}, "not reserved for one Pod"},
 		{"no consumer", func(c *resourceapi.ResourceClaim) { c.Status.ReservedFor = nil }, "not reserved for one Pod"},
 		{"not a Pod", func(c *resourceapi.ResourceClaim) { c.Status.ReservedFor[0].Resource = "jobs" }, "not reserved for one Pod"},
+		{"pods of another API group", func(c *resourceapi.ResourceClaim) { c.Status.ReservedFor[0].APIGroup = "example.com" }, "not reserved for one Pod"},
+		{"two allocated devices", func(c *resourceapi.ResourceClaim) {
+			r := c.Status.Allocation.Devices.Results[0]
+			r.Driver, r.Device = "gpu.example.com", "gpu-0"
+			c.Status.Allocation.Devices.Results = append(c.Status.Allocation.Devices.Results, r)
+		}, "not one allocated device"},
 		{"admin access", func(c *resourceapi.ResourceClaim) {
 			c.Status.Allocation.Devices.Results[0].AdminAccess = new(false)
 		}, "admin access"},
@@ -377,6 +386,43 @@ func (tn *testNode) noIntent(t *testing.T, name string) {
 	}
 	if b := tn.block(t); b.State != "Available" || b.ClaimUID != "" {
 		t.Errorf("%s: block %s held by %q", name, b.State, b.ClaimUID)
+	}
+}
+
+// onEvent runs f on the first event of kind.
+type onEvent struct {
+	kind string
+	once *sync.Once
+	f    func()
+}
+
+func (w onEvent) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"kind":"`+w.kind+`"`)) {
+		w.once.Do(w.f)
+	}
+	return len(p), nil
+}
+
+// A grant abandoned after its files are read back and before its commit
+// is not answered as prepared.
+func TestPrepareAbandonedBeforeCommit(t *testing.T) {
+	tn := newTestNode(t)
+	tn.Events = events.New(onEvent{"read-back", new(sync.Once), func() {
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			open, err := tx.Intents(testRecord)
+			for _, in := range open {
+				if err := tx.Abandon(testRecord, in.TxnID, 1); err != nil {
+					return err
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}}, testUID, func() (int64, int64) { return 0, 0 })
+	if ids, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("Prepare with its grant abandoned before the commit = %v, %v; want ErrRetry", ids, err)
 	}
 }
 

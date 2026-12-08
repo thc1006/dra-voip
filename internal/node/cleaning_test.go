@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -93,8 +94,8 @@ func TestRelayEndBeforeUnprepare(t *testing.T) {
 	}
 }
 
-// The relay ends after Unprepare, which kept its config directory: the
-// directory and the socket go when the epoch retires.
+// The relay ends after Unprepare, which kept its config directory and the
+// stored files: they and the socket go when the epoch retires.
 func TestRelayEndAfterUnprepare(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
@@ -114,6 +115,9 @@ func TestRelayEndAfterUnprepare(t *testing.T) {
 	}
 	if len(tn.relays) != 0 {
 		t.Errorf("relays %v still watched", tn.relays)
+	}
+	if n := tn.storedFiles(t); n != 0 {
+		t.Errorf("%d stored files of the claim, want 0", n)
 	}
 }
 
@@ -256,9 +260,77 @@ func TestCoolingNotOffered(t *testing.T) {
 	}
 }
 
+// A packet that comes after the first read of the counter, before the
+// external lock, still keeps the block from Available.
+func TestCoolingInboundBeforeLock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	packets := uint64(5)
+	tn.Packets = func(context.Context, string) (uint64, error) {
+		p := packets
+		packets = 6
+		return p, nil
+	}
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != "Quarantined" {
+		t.Errorf("%v, block %s, want Quarantined", err, tn.block(t).State)
+	}
+	if r := tn.reason(t); r != "CoolingInbound" {
+		t.Errorf("reason %q, want CoolingInbound", r)
+	}
+}
+
+// A block that was cooling when the host rebooted cools again from the
+// start of the new boot, from a counter base of 0 (design L721).
+func TestCoolingFromEarlierBoot(t *testing.T) {
+	for _, c := range []struct {
+		packets uint64
+		want    string
+	}{{0, "Available"}, {3, "Quarantined"}} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State, b.StateBootID, b.StateBoottime, b.CoolingBase = "Cooling", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", 42, 7
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.Packets = func(context.Context, string) (uint64, error) { return c.packets, nil }
+		ctx := context.Background()
+		tn.Boottime = func() int64 { return int64(time.Hour) }
+		err = tn.FinishCooling(ctx)
+		if b := tn.block(t); err != nil || b.State != "Cooling" || b.StateBootID != tn.BootID || b.StateBoottime != int64(time.Hour) || b.CoolingBase != 0 {
+			t.Errorf("%d packets: first round %v, block %+v; want Cooling since now in this boot from base 0", c.packets, err, b)
+		}
+		tn.Boottime = func() int64 { return int64(time.Hour + CoolingTime) }
+		if err := tn.FinishCooling(ctx); err != nil || tn.block(t).State != c.want {
+			t.Errorf("%d packets: after CoolingTime %v, block %s, want %s", c.packets, err, tn.block(t).State, c.want)
+		}
+	}
+}
+
+// A cooled block's relaxation whose CAS answer was lost is settled by the
+// next round, instead of holding the record.
+func TestCoolingAfterLostCAS(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	tn.api.lostCAS = 1
+	ctx := context.Background()
+	if err := tn.FinishCooling(ctx); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	if err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx)); err != nil || tn.block(t).State != "Available" {
+		t.Errorf("next round: %v, block %s, want Available", err, tn.block(t).State)
+	}
+	tn.noIntent(t, "after the next round")
+}
+
 // After a relay the block goes through Cleaning and Cooling back to
 // Available without its epoch, so that the next claim's Unprepare moves
-// it to Cleaning again.
+// it to Cleaning again. The relay's claim stays authorized.
 func TestBlockReusedAfterRelay(t *testing.T) {
 	tn := newTestNode(t)
 	alive := false
@@ -274,6 +346,9 @@ func TestBlockReusedAfterRelay(t *testing.T) {
 	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
 	if err := tn.FinishCooling(ctx); err != nil || tn.block(t).State != "Available" {
 		t.Fatalf("FinishCooling: %v, block %s", err, tn.block(t).State)
+	}
+	if r := tn.authorize(t); r.Result != authority.AlreadyAuthorized {
+		t.Errorf("the relay's claim again: reply %+v, want %s", r, authority.AlreadyAuthorized)
 	}
 	const next = "7c1e2d4c-5b6a-4978-8c9d-0e1f2a3b4c5e"
 	if _, err := tn.prepareClaim(t, testClaim(next)); err != nil {

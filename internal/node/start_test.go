@@ -176,6 +176,38 @@ func TestReconcileStartInitializesThenSyncs(t *testing.T) {
 	}
 }
 
+// A first initialization whose witness request fails is done on the next
+// round: the generation the failed one took is not left unsynced.
+func TestReconcileStartRetriesInit(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.statusErrs = 1
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("first round: %v, want a retry", err)
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("second round: %v", err)
+	}
+	if g, err := tn.gen(t); err != nil || g.LocalGen != 1 || g.AckedGen != 1 || tn.api.eo.Status.Generation != 1 {
+		t.Errorf("record %+v, %v, external generation %d; want generation 1 on both sides", g, err, tn.api.eo.Status.Generation)
+	}
+}
+
+// A first initialization whose CAS took effect without an answer is
+// committed on the next round (row 5).
+func TestReconcileStartCompletesInit(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.lostCAS = 1
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("second round: %v", err)
+	}
+	if g, err := tn.gen(t); err != nil || g.LocalGen != 1 || g.AckedGen != 1 || tn.api.eo.Status.Generation != 1 {
+		t.Errorf("record %+v, %v, external generation %d; want generation 1 on both sides", g, err, tn.api.eo.Status.Generation)
+	}
+}
+
 func TestReconcileStartRefusesOtherRows(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -221,7 +253,7 @@ func TestRebuildHeldClaims(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tn.stopServing(testUID)()
+		tn.stopServing(testUID)
 		if err := errors.Join(os.RemoveAll(filepath.Join(tn.Claims, testUID)), os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID)))); err != nil {
 			t.Fatal(err)
 		}
