@@ -92,4 +92,53 @@ func TestManagedPodAdmission(t *testing.T) {
 	}
 	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, nil))
 	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", relayPod(t, unmanaged, again))
+
+	// set returns an edit that sets key to v in the object at path below
+	// the spec, made on the way.
+	set := func(v any, path ...string) func(map[string]any) {
+		return func(spec map[string]any) {
+			m := spec
+			if c := container(spec, path[0]); c != nil {
+				m, path = c, path[1:]
+			}
+			for _, k := range path[:len(path)-1] {
+				if m[k] == nil {
+					m[k] = map[string]any{}
+				}
+				m = m[k].(map[string]any)
+			}
+			m[path[len(path)-1]] = v
+		}
+	}
+	for _, c := range []struct {
+		edit func(map[string]any)
+		msg  string
+	}{
+		{set("OnFailure", "restartPolicy"), "a relay Pod has restartPolicy Never"},
+		{set("Always", "install", "restartPolicy"), "a relay Pod has restartPolicy Never"},
+		{set("Never", "relay", "restartPolicy"), "a relay Pod has restartPolicy Never"},
+		{func(spec map[string]any) {
+			set("Never", "relay", "restartPolicy")(spec)
+			set([]any{map[string]any{"action": "RestartAllContainers", "exitCodes": map[string]any{"operator": "In", "values": []any{42}}}},
+				"relay", "restartPolicyRules")(spec)
+		}, "a relay Pod has restartPolicy Never"},
+		{set(true, "shareProcessNamespace"), "a relay Pod shares no process namespace"},
+		{set(true, "hostPID"), "a relay Pod shares no process namespace"},
+		{set(true, "hostIPC"), "a relay Pod shares no process namespace"},
+		{func(spec map[string]any) {
+			set(true, "relay", "securityContext", "privileged")(spec)
+			set(true, "relay", "securityContext", "allowPrivilegeEscalation")(spec)
+		}, "no container of a relay Pod is privileged or adds capabilities"},
+		{set([]any{"NET_RAW"}, "install", "securityContext", "capabilities", "add"), "no container of a relay Pod is privileged or adds capabilities"},
+		{set(0, "relay", "securityContext", "runAsUser"), "every container of a relay Pod runs as user and group 10001"},
+		{set(0, "securityContext", "runAsGroup"), "every container of a relay Pod runs as user and group 10001"},
+		{set("Unconfined", "install", "securityContext", "seccompProfile", "type"), "every container of a relay Pod runs as user and group 10001"},
+	} {
+		denied(t, admin, http.MethodPost, list, relayPod(t, managed, c.edit), c.msg)
+	}
+	// What the Pod sets, a container may set again.
+	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+		set(10001, "relay", "securityContext", "runAsUser")(spec)
+		set("RuntimeDefault", "install", "securityContext", "seccompProfile", "type")(spec)
+	}))
 }
