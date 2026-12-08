@@ -181,3 +181,30 @@ func TestUnprepareAbandonsGrantIntent(t *testing.T) {
 		t.Errorf("Prepare = %v, want %s", err, ClaimRevoked)
 	}
 }
+
+// Each kubelet call and each socket request writes its events, with the
+// outcome of each claim.
+func TestRequestEvents(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.authorize(t)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); err == nil {
+		t.Fatal("Prepare after Unprepare: no error")
+	}
+	log := tn.log.String()
+	for _, want := range []string{
+		`"kind":"prepare","data":{"claims":["` + testUID + `"]}`,
+		`"kind":"prepare-result","data":{"cdiID":"` + files.CDIID(testUID) + `","claim":"` + testUID + `"}`,
+		`"kind":"authorize-result","data":{"claim":"` + testUID + `","detail":"gateIngress: no live socket alone","epoch":"","result":"Unavailable"}`,
+		`"kind":"unprepare","data":{"claims":["` + testUID + `"]}`,
+		`"kind":"unprepare-result","data":{"claim":"` + testUID + `"}`,
+		`"kind":"prepare-result","data":{"claim":"` + testUID + `","error":"` + ClaimRevoked,
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("events %q, want %s", log, want)
+		}
+	}
+}
