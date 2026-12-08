@@ -373,14 +373,16 @@ var sentGrant = reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.Grant, Sta
 // RetryCAS, so that a later Prepare grants.
 func TestRunSettlesLeftIntents(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		st    reconcile.IntentState
-		stale bool // the base resourceVersion moved since the CAS
-		grant bool
+		name    string
+		st      reconcile.IntentState
+		stale   bool // the base resourceVersion moved since the CAS
+		grant   bool
+		newBoot bool
 	}{
-		{"never sent", reconcile.Written, false, false},
-		{"sent on a base that moved", reconcile.Sent, true, false},
-		{"grant sent on its base", reconcile.Sent, false, true},
+		{"never sent", reconcile.Written, false, false, false},
+		{"sent on a base that moved", reconcile.Sent, true, false, false},
+		{"grant sent on its base", reconcile.Sent, false, true, false},
+		{"grant sent, new boot", reconcile.Sent, false, true, true},
 	} {
 		tn := newTestNode(t)
 		tn.api.eo = testEO()
@@ -395,15 +397,45 @@ func TestRunSettlesLeftIntents(t *testing.T) {
 			in.BaseRV = "1"
 		}
 		leaveIntent(t, tn, dir, in)
+		if c.newBoot {
+			tn.BootID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+		}
 		r := startRunIn(t, tn, dir)
 		// Published once the record is reconciled and synced.
 		r.devices(t, 1)
 		if _, err := tn.prepare(t); err != nil {
 			t.Errorf("%s: Prepare after the restart: %v", c.name, err)
 		}
+		// The grant's CAS, not a write under it, carries a new bootNonce.
+		tn.api.mu.Lock()
+		if ext, want := tn.api.eo.Status.BootNonce, tn.Reconcile.BootNonce.String(); ext != want {
+			t.Errorf("%s: external bootNonce %s, want %s", c.name, ext, want)
+		}
+		tn.api.mu.Unlock()
 		if err := r.stop(); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
+	}
+}
+
+// A relaxation other than a grant that took effect at start is row 5,
+// which stops the start: left open, it would refuse every relaxation.
+func TestRunStopsOnConfirmedRelax(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	leaveIntent(t, tn, dir, reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.CoolingToAvailable, State: reconcile.Sent,
+		Body: reconcile.Body{Block: testBlock, ToState: "Available"}})
+	r := startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 5 {
+			t.Errorf("Run = %v, want row 5", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run with a relaxation that took effect did not end")
 	}
 }
 

@@ -362,3 +362,32 @@ func TestAuthorizeCanceledAtCAS(t *testing.T) {
 		t.Errorf("again: reply %+v, want OK with epoch %v", r, b.Epoch)
 	}
 }
+
+// The transaction of the intent checks the holder and the state again:
+// a block let go or tightened after the read is not started.
+func TestAuthorizeRechecksHolderAndState(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(b *state.BlockRecord)
+	}{
+		{"holder cleared", func(b *state.BlockRecord) { b.ClaimUID = "" }},
+		{"Quarantined", func(b *state.BlockRecord) { b.State = "Quarantined" }},
+	} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.insertAt(t, func() {
+			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error { c.change(b); return nil })
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+		if r := tn.authorize(t); r.Result != authority.NotPrepared {
+			t.Errorf("%s: reply %+v, want %s", c.name, r, authority.NotPrepared)
+		}
+		if b := tn.block(t); b.Epoch != (ids.EpochID{}) {
+			t.Errorf("%s: block %s with epoch %v, want none", c.name, b.State, b.Epoch)
+		}
+	}
+}
