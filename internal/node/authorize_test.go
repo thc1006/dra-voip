@@ -333,6 +333,41 @@ func TestAuthorizeAfterLostCAS(t *testing.T) {
 	}
 }
 
+// After a lost CAS answer, the relay ends and a new process of its Pod
+// asks: the ended caller's start is abandoned, and the new process gets
+// one of its own.
+func TestAuthorizeAfterCallerEnded(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.lostCAS = 1
+	if r := tn.authorize(t); r.Result != authority.Unavailable {
+		t.Fatalf("first request %+v, want Unavailable", r)
+	}
+	tn.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+		return proc.Identity{PID: pid, StartTicks: 8, BootID: testUID, PIDNamespace: 1}, nil
+	}
+	tn.Alive = func(id proc.Identity) (bool, error) { return id.StartTicks == 8, nil }
+	var r authority.Reply
+	for range 2 {
+		r = tn.authorize(t)
+	}
+	epoch, err := ids.ParseEpochID(r.Epoch)
+	if r.Result != authority.OK || err != nil {
+		t.Fatalf("the new process asks twice: %+v, %v; want OK", r, err)
+	}
+	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e, _, err := tx.Epoch(testRecord, epoch)
+		if b, _, _ := tx.Block(testRecord, testBlock); b.State != "Starting" || b.Epoch != epoch || e.CallerStart != 8 {
+			t.Errorf("block %s with epoch %v of caller start %d, want Starting with %v of start 8", b.State, b.Epoch, e.CallerStart, epoch)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Row 1 compares the whole caller: a process of another boot, or with
 // another PID, and the same start time gets AlreadyAuthorized.
 func TestAuthorizeOtherBootOrPID(t *testing.T) {

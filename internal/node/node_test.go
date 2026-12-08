@@ -160,6 +160,7 @@ func newTestNode(t *testing.T) *testNode {
 	n.Caller = func(_, pid int, _ string) (proc.Identity, error) {
 		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: 1}, nil
 	}
+	n.Alive = func(proc.Identity) (bool, error) { return true, nil }
 	n.RelayEpochs = &tn.res
 	n.Packets = func(context.Context, string) (uint64, error) { return 0, nil }
 	n.SelfCheck = func(context.Context) hostcheck.Report { return hostcheck.Report{NetNSMode: proc.NetNSIoctl} }

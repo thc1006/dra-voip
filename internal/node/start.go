@@ -33,7 +33,9 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -86,7 +88,8 @@ func (e *RowError) Error() string {
 // start (design L415): row 5 completes an intent of this boot or an
 // initialization, row 6 initializes the record, row 11 goes on to row 12,
 // and row 12 is the normal case, where the first start of a boot writes
-// its bootNonce; a round without a conclusion is retried.
+// its bootNonce once the intents an earlier boot left are abandoned. A
+// round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -138,9 +141,26 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			return err
 		}
 		return n.reconcileStart(ctx, eo)
+	case d.Row == 6 && slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }):
+		// An earlier initialization is open, and its CAS did not take
+		// effect. The next round goes on from the record settling it left.
+		if _, err := n.settleLeft(ctx, l.OpenIntents); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: record %s: an initialization left open was settled", reconcile.ErrRetry, n.Record)
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
-	case d.Row != 12 && d.Then != 12:
+	case d.Row != 5 && d.Row != 12 && d.Then != 12:
+		return &RowError{n.Record, d.Row}
+	}
+	left, err := n.leaveBoot(ctx, e.BootNonce, l.OpenIntents)
+	switch {
+	case err != nil:
+		return err
+	case left:
+		// Row 11 for a CAS of an abandoned intent.
+		return n.reconcileStart(ctx, eo)
+	case d.Row == 5:
 		return &RowError{n.Record, d.Row}
 	}
 	open, err := n.settleLeft(ctx, l.OpenIntents)
@@ -148,6 +168,69 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return err
 	}
 	return n.writeNonce(ctx, eo)
+}
+
+// leaveBoot abandons the intents an earlier boot left open (design L378
+// to L380): a grant with its files, a relaxation, and an AuthorizeStart,
+// whose block goes to Quarantined. An AuthorizeStart names its caller's
+// boot. A grant or relaxation is an earlier boot's while the record does
+// not carry this boot's bootNonce: until it does, no relaxation of this
+// boot is sent. It reports whether it abandoned any.
+func (n *Node) leaveBoot(ctx context.Context, nonce ids.Nonce, intents []reconcile.Intent) (bool, error) {
+	left := false
+	for _, in := range intents {
+		var err error
+		switch {
+		case in.Abandoned || in.Init:
+			continue
+		case in.Kind == reconcile.AuthorizeStart && in.Body.CallerBootID != n.BootID:
+			err = n.quarantineStart(ctx, in)
+		case in.Kind == reconcile.AuthorizeStart || nonce == n.Reconcile.BootNonce:
+			continue
+		default:
+			err = n.abandonLeft(ctx, in)
+		}
+		if err != nil {
+			return false, err
+		}
+		left = true
+	}
+	return left, nil
+}
+
+// quarantineStart moves the block of AuthorizeStart in to Quarantined
+// under the intent's epoch, which calls may have used: a disk snapshot
+// can fall between its CAS and its commit. The tightening abandons in.
+func (n *Node) quarantineStart(ctx context.Context, in reconcile.Intent) error {
+	b := in.Body
+	return n.commitBlockState(ctx, b.Block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+		if err := n.addEpoch(tx, b); err != nil {
+			return "", err
+		}
+		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Block, ToState: "Quarantined", ClaimUID: r.ClaimUID, Reason: "BootChange"})
+	})
+}
+
+// abandonLeft abandons in once a grant's files are gone, under its
+// claim's per-UID lock, so that a crash between leaves it to the next
+// start.
+func (n *Node) abandonLeft(ctx context.Context, in reconcile.Intent) error {
+	abandon := func(ctx context.Context) error {
+		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
+	}
+	if in.Kind != reconcile.Grant {
+		return abandon(ctx)
+	}
+	uid := in.Body.ClaimUID
+	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(uid), locks.PerUIDWait)
+	if err != nil {
+		return fmt.Errorf("%w: per-UID lock of %s: %w", reconcile.ErrRetry, uid, err)
+	}
+	defer release()
+	if err := errors.Join(files.RemoveFile(n.CDI, files.CDIFileName(uid)), files.RemoveConfigDir(n.Claims, uid)); err != nil {
+		return err
+	}
+	return abandon(ctx)
 }
 
 // settleLeft settles the intents an earlier process left open (decision
@@ -180,10 +263,11 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 }
 
 // complete is row 5 (design L420) for intent in, whose CAS took effect:
-// an initialization is committed, a grant once its files are written,
-// and a relaxation of a block cooling in this boot makes it Available.
-// Any other intent stops the start: an AuthorizeStart, whose caller this
-// process cannot check, or a relaxation of an earlier boot.
+// an initialization is committed, a grant once its files are written, an
+// AuthorizeStart of this boot while its caller runs, and a relaxation of
+// a block cooling in this boot makes it Available. An AuthorizeStart
+// whose caller has ended is abandoned. Any other intent, one of an
+// earlier boot, stops the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
@@ -202,6 +286,12 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 			err = fmt.Errorf("%w: grant %v was abandoned", reconcile.ErrRetry, in.TxnID)
 		}
 		return err
+	case in.Kind == reconcile.AuthorizeStart && in.Body.CallerBootID == n.BootID:
+		ended, err := n.abandonEnded(ctx, in)
+		if err != nil || ended {
+			return err
+		}
+		return n.commitAuthorize(ctx, in)
 	case in.Body.ToState == "Available":
 		var b state.BlockRecord
 		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, _, err = tx.tx.Block(n.Record, in.Body.Block); return err }); err != nil {
@@ -237,10 +327,6 @@ func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) e
 func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		if g, err := tx.tx.Gen(n.Record); err == nil {
-			open, err := tx.Intents()
-			if err != nil || slices.ContainsFunc(open, func(in reconcile.Intent) bool { return !in.Abandoned }) {
-				return err
-			}
 			// Initializations that failed before their CAS took
 			// generations that were never written.
 			return tx.SetGens(g.AckedGen, g.AckedGen)
@@ -363,9 +449,11 @@ func (n *Node) rebuild(ctx context.Context) error {
 
 // rewatch watches again each relay of this boot that an earlier process
 // authorized and that has not ended (design L286): the epoch of its block
-// names the relay's PID, start time and boot.
+// names the relay's PID, start time and boot. A relay of an earlier boot
+// has ended.
 func (n *Node) rewatch(ctx context.Context) error {
 	relays := map[ids.EpochID]proc.Identity{}
+	var ended []ids.EpochID
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		blocks, err := tx.tx.Blocks(n.Record)
 		if err != nil {
@@ -379,7 +467,11 @@ func (n *Node) rewatch(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if ok && e.End == "" && e.BootID == n.BootID {
+			switch {
+			case !ok || e.End != "":
+			case e.BootID != n.BootID:
+				ended = append(ended, b.Epoch)
+			default:
 				relays[b.Epoch] = proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
 			}
 		}
@@ -387,6 +479,9 @@ func (n *Node) rewatch(ctx context.Context) error {
 	})
 	for epoch, id := range relays {
 		n.watch(epoch, id)
+	}
+	for _, epoch := range ended {
+		err = errors.Join(err, n.relayEnded(ctx, epoch))
 	}
 	return err
 }

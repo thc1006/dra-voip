@@ -23,8 +23,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -208,6 +211,41 @@ func TestReconcileStartCompletesInit(t *testing.T) {
 	}
 }
 
+// A crash between an initialization's intent and its CAS leaves the
+// intent open, unsent or sent without effect. Later rounds settle it and
+// initialize the record.
+func TestReconcileStartInitLeftOpen(t *testing.T) {
+	for _, st := range []reconcile.IntentState{reconcile.Written, reconcile.Sent} {
+		tn := newStartNode(t)
+		// A first try whose witness request failed stores the record.
+		tn.api.statusErrs = 1
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Fatalf("state %d: first try: %v, want a retry", st, err)
+		}
+		in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.Init6, Init: true, TargetGen: 1, BaseRV: tn.api.eo.ResourceVersion, State: st}
+		err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+			if err := tx.WriteIntent(in); err != nil || st != reconcile.Sent {
+				return err
+			}
+			w, err := tx.NextWriteID()
+			if err != nil {
+				return err
+			}
+			return tx.AddAttempt(in.TxnID, w)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			err = tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+		}
+		if g, gerr := tn.gen(t); err != nil || g.LocalGen != 1 || g.AckedGen != 1 || tn.api.eo.Status.Generation != 1 {
+			t.Errorf("state %d: second round %v, record %+v, %v, external generation %d; want generation 1 on both sides",
+				st, err, g, gerr, tn.api.eo.Status.Generation)
+		}
+	}
+}
+
 func TestReconcileStartRefusesOtherRows(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -240,6 +278,39 @@ func TestReconcileStartWaitsForScan(t *testing.T) {
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: {}}
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
 		t.Errorf("with an incomplete scan: %v, want a retry", err)
+	}
+}
+
+// An AuthorizeStart whose CAS took effect without an answer is committed
+// at start while its caller runs, and abandoned once it has ended (row 5).
+func TestReconcileStartAuthorizeRow5(t *testing.T) {
+	for _, c := range []struct {
+		alive bool
+		want  string
+	}{{true, "Starting"}, {false, "Prepared"}} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		tn.api.lostCAS = 1
+		if r := tn.authorize(t); r.Result != authority.Unavailable {
+			t.Fatalf("alive %v: reply %+v, want Unavailable", c.alive, r)
+		}
+		tn.Alive = func(proc.Identity) (bool, error) { return c.alive, nil }
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		ext := tn.api.eo.DeepCopy()
+		if err := tn.reconcileStart(context.Background(), ext); err != nil {
+			t.Fatalf("alive %v: reconcileStart: %v", c.alive, err)
+		}
+		g, err := tn.gen(t)
+		if want := uint64(ext.Status.Generation); err != nil || g.LocalGen != want || g.AckedGen != want {
+			t.Errorf("alive %v: gens local %d acked %d, %v; want %d", c.alive, g.LocalGen, g.AckedGen, err, want)
+		}
+		if b := tn.block(t); b.State != c.want {
+			t.Errorf("alive %v: block %s, want %s", c.alive, b.State, c.want)
+		}
 	}
 }
 
@@ -310,5 +381,143 @@ func TestReconcileStartRow11(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != "Cleaning" || b.Epoch != (ids.EpochID{}) {
 		t.Errorf("block %s with epoch %v, want Cleaning with none", b.State, b.Epoch)
+	}
+}
+
+// reboot moves tn to boot otherUID with nonce 10, after boot testUID with
+// nonce 9, which wrote the record.
+func (tn *testNode) reboot(t *testing.T) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return errors.Join(tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}), tx.AddBoot(otherUID, state.Boot{Nonce: ids.Nonce{10}}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.BootID = otherUID
+	cfg := tn.Reconcile.Config
+	cfg.BootNonce = ids.Nonce{10}
+	tn.Reconcile = reconcile.New(cfg)
+}
+
+// A grant and a cooled block's relaxation of an earlier boot, whose CAS
+// took effect without an answer, are abandoned at start with the grant's
+// files, and the record gets this boot's nonce.
+func TestReconcileStartEarlierBootRelaxation(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		leave func(*testNode) error
+		want  string
+	}{
+		{"grant", func(tn *testNode) error {
+			_, err := tn.prepare(t)
+			return errors.Join(err, os.Mkdir(filepath.Join(tn.Claims, testUID), 0o700),
+				os.WriteFile(filepath.Join(tn.CDI, files.CDIFileName(testUID)), nil, 0o600))
+		}, "Available"},
+		{"cooled", func(tn *testNode) error {
+			tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+			return tn.FinishCooling(t.Context())
+		}, "Cooling"},
+	} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		if c.name == "cooled" {
+			tn.cooling(t, 0)
+		}
+		tn.api.lostCAS = 1
+		if err := c.leave(tn); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("%s: %v, want an unknown CAS outcome", c.name, err)
+		}
+		tn.reboot(t)
+		ext := tn.api.eo.DeepCopy()
+		if err := tn.reconcileStart(t.Context(), ext); err != nil {
+			t.Errorf("%s: reconcileStart: %v", c.name, err)
+			continue
+		}
+		err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+			open, err := tx.Intents()
+			if i := slices.IndexFunc(open, func(in reconcile.Intent) bool { return !in.Abandoned }); i >= 0 {
+				t.Errorf("%s: intent %+v is open", c.name, open[i])
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := tn.gen(t)
+		if want := uint64(ext.Status.Generation); err != nil || g.LocalGen != want || g.AckedGen != want {
+			t.Errorf("%s: gens local %d acked %d, %v; want %d", c.name, g.LocalGen, g.AckedGen, err, want)
+		}
+		if b := tn.block(t); b.State != c.want || tn.api.eo.Status.BootNonce != (ids.Nonce{10}).String() {
+			t.Errorf("%s: block %s, record's nonce %s; want %s and this boot's", c.name, b.State, tn.api.eo.Status.BootNonce, c.want)
+		}
+		_, cfgErr := os.Lstat(filepath.Join(tn.Claims, testUID))
+		if _, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(testUID))); !errors.Is(err, fs.ErrNotExist) || !errors.Is(cfgErr, fs.ErrNotExist) {
+			t.Errorf("%s: CDI spec %v, config directory %v; want both gone", c.name, err, cfgErr)
+		}
+	}
+}
+
+// An AuthorizeStart of an earlier boot, whose CAS took effect without an
+// answer, is abandoned at start, and its block goes to Quarantined under
+// the intent's epoch.
+func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.lostCAS = 1
+	if r := tn.authorize(t); r.Result != authority.Unavailable {
+		t.Fatalf("reply %+v, want Unavailable", r)
+	}
+	var in reconcile.Intent
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+		open, err := tx.Intents()
+		if len(open) == 1 {
+			in = open[0]
+		}
+		return err
+	})
+	if err != nil || in.Kind != reconcile.AuthorizeStart {
+		t.Fatalf("intent %+v, %v; want one AuthorizeStart", in, err)
+	}
+	tn.reboot(t)
+	tn.dumps = nil
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("reconcileStart: %v", err)
+	}
+	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e, ok, err := tx.Epoch(testRecord, in.Body.Epoch)
+		if b, _, _ := tx.Block(testRecord, testBlock); b.State != "Quarantined" || b.Epoch != in.Body.Epoch || !ok || e.BootID != testUID {
+			t.Errorf("block %s with epoch %v, epoch %+v stored %v; want Quarantined with %v of boot %s", b.State, b.Epoch, e, ok, in.Body.Epoch, testUID)
+		}
+		if abandoned, _ := tx.Abandoned(testRecord, in.TxnID); !abandoned {
+			t.Error("the AuthorizeStart is not abandoned")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A relay authorized in an earlier boot ended with it: at start its epoch
+// ends and its Starting block goes to Quarantined, since a Confirm may
+// have started its RTPengine.
+func TestRewatchEarlierBoot(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.relays = nil
+	tn.reboot(t)
+	if err := tn.rewatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b, end := tn.block(t), tn.ended(t, epoch); b.State != "Quarantined" || b.Epoch != epoch || end == "" || len(tn.relays) != 0 {
+		t.Errorf("block %s with epoch %v, end %q, %d relays watched; want Quarantined with %v, ended and none", b.State, b.Epoch, end, len(tn.relays), epoch)
 	}
 }

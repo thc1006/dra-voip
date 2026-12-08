@@ -182,7 +182,8 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 
 // settleStart settles in, the AuthorizeStart of an earlier request whose
 // CAS answer was lost. Sent again if still unknown, it is committed for
-// its own caller, the live process asking (row 5); any other caller waits.
+// its own caller, the live process asking (row 5). Any other caller waits
+// while that caller runs, and asks again once its start is abandoned.
 func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Identity) authority.Reply {
 	var err error
 	if in.State == reconcile.Sent {
@@ -193,6 +194,13 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 	case err != nil:
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	case b.CallerPID != uint32(id.PID) || b.CallerStart != id.StartTicks || b.CallerBootID != id.BootID:
+		ended, err := n.abandonEnded(ctx, in)
+		switch {
+		case err != nil:
+			return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+		case ended:
+			return authority.Reply{Result: authority.Unavailable, Detail: "the start of an ended caller is abandoned"}
+		}
 		return authority.Reply{Result: authority.Unavailable, Detail: "another caller's start of this claim is not settled"}
 	}
 	err = n.commitAuthorize(context.WithoutCancel(ctx), in)
@@ -205,6 +213,17 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 	}
 	n.watch(b.Epoch, id)
 	return n.started(ctx, b.Epoch)
+}
+
+// abandonEnded abandons AuthorizeStart intent in if its caller has ended,
+// as row 5 does instead of a commit, and reports whether it did.
+func (n *Node) abandonEnded(ctx context.Context, in reconcile.Intent) (bool, error) {
+	b := in.Body
+	alive, err := n.Alive(proc.Identity{PID: int(b.CallerPID), StartTicks: b.CallerStart, BootID: b.CallerBootID})
+	if err != nil || alive {
+		return false, err
+	}
+	return true, n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
 }
 
 // refusal is a reply of the table found in a transaction.
@@ -328,19 +347,22 @@ func holdsSocket(pid int, inode uint64) (bool, error) {
 // the block is Starting under the intent's epoch, kept for good. A
 // tightening of the block abandoned the intent meanwhile, so Commit fails.
 func (n *Node) commitAuthorize(ctx context.Context, in reconcile.Intent) error {
-	b := in.Body
-	return n.commitBlockState(ctx, b.Block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
-		e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID}
-		if err := tx.tx.AddEpoch(n.Record, b.Epoch, e); err != nil {
-			return "", err
-		}
-		err := tx.tx.ChangeBlock(n.Record, b.Block, func(r *state.BlockRecord) error {
-			r.Epoch = b.Epoch
-			return nil
-		})
-		if err != nil {
+	return n.commitBlockState(ctx, in.Body.Block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+		if err := n.addEpoch(tx, in.Body); err != nil {
 			return "", err
 		}
 		return "Starting", n.Reconcile.Commit(tx, in.TxnID)
+	})
+}
+
+// addEpoch stores the epoch of AuthorizeStart b as its block's.
+func (n *Node) addEpoch(tx *ledgerTx, b reconcile.Body) error {
+	e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID}
+	if err := tx.tx.AddEpoch(n.Record, b.Epoch, e); err != nil {
+		return err
+	}
+	return tx.tx.ChangeBlock(n.Record, b.Block, func(r *state.BlockRecord) error {
+		r.Epoch = b.Epoch
+		return nil
 	})
 }
