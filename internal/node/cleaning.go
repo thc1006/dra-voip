@@ -147,12 +147,7 @@ func (n *Node) Clean(ctx context.Context) error {
 	}
 	var errs []error
 	for _, block := range late {
-		errs = append(errs, n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
-			if b.State != "Cleaning" {
-				return b.State, nil
-			}
-			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: "CleaningDeadline"})
-		}))
+		errs = append(errs, n.quarantineCleaning(ctx, block, "CleaningDeadline"))
 	}
 	for _, block := range ready {
 		errs = append(errs, n.cool(ctx, block))
@@ -160,24 +155,49 @@ func (n *Node) Clean(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// cool moves Cleaning block to Cooling once no socket holds its ports.
+// quarantineCleaning moves Cleaning block to Quarantined for reason.
+func (n *Node) quarantineCleaning(ctx context.Context, block, reason string) error {
+	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		if b.State != "Cleaning" {
+			return b.State, nil
+		}
+		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: reason})
+	})
+}
+
+// cool moves Cleaning block to Cooling once no socket holds its ports. A
+// live socket there is conflicting evidence, except on the gateIngress of
+// a block never authorized, whose relay may stop after Unprepare (design
+// L773): that one is waited for.
 func (n *Node) cool(ctx context.Context, block string) error {
 	var b endpoint.Block
-	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, err = n.blockOf(tx.tx, block); return err }); err != nil {
+	authorized := false
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		r, _, err := tx.tx.Block(n.Record, block)
+		if err != nil {
+			return err
+		}
+		authorized = r.Epoch != (ids.EpochID{})
+		b, err = n.blockOf(tx.tx, block)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	udp, tcp, err := n.dumps(ctx)
 	if err != nil {
 		return err
 	}
-	for _, s := range []sockdiag.Scan{
-		sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast),
-		sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port),
-		sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port),
-	} {
-		if !s.Clear() {
-			return nil
-		}
+	media := sockdiag.Occupied(udp, b.LocalIP, sockdiag.UDP, b.MediaFirst, b.MediaLast)
+	gate := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port)
+	backend := sockdiag.Occupied(tcp, b.RelayBackend.BindIP, sockdiag.TCP, b.RelayBackend.Port, b.RelayBackend.Port)
+	switch {
+	case !media.Complete || !gate.Complete || !backend.Complete:
+		return nil
+	case len(media.Live) > 0 || len(backend.Live) > 0 || authorized && len(gate.Live) > 0:
+		return n.quarantineCleaning(ctx, block, "CleaningEvidenceConflict")
+	case len(gate.Live) > 0:
+		return nil
 	}
 	base, err := n.Packets(ctx, block)
 	if err != nil {

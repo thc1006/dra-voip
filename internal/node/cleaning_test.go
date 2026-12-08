@@ -176,8 +176,8 @@ func TestCleaningNeedsEpochRetired(t *testing.T) {
 func TestCleaningDeadline120s(t *testing.T) {
 	tn := newTestNode(t)
 	tn.unprepared(t)
-	// A socket keeps the block in Cleaning.
-	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:20000", 9)}
+	// A socket on its gateIngress keeps the block in Cleaning.
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 9)}
 	for _, c := range []struct {
 		after time.Duration
 		want  string
@@ -248,6 +248,58 @@ func TestCoolingNotOffered(t *testing.T) {
 		tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
 		if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != c.want {
 			t.Errorf("%s: %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
+		}
+	}
+}
+
+// reason returns the reason of the last tightening, not synced in a test.
+func (tn *testNode) reason(t *testing.T) string {
+	t.Helper()
+	var c state.Change
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		g, err := tx.Gen(testRecord)
+		if err != nil {
+			return err
+		}
+		c, _, err = tx.Sync(testRecord, g.LocalGen)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Reason
+}
+
+// A live socket in a Cleaning block's range is conflicting evidence,
+// except one on the gateIngress of a block never authorized (design
+// L773).
+func TestCleaningSocketConflict(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		authorized bool
+		addr       string
+		want       string
+	}{
+		{"never authorized, media", false, "10.77.0.11:20000", "Quarantined"},
+		{"never authorized, gateIngress", false, "10.77.0.11:25001", "Cleaning"},
+		{"relay ended, gateIngress", true, "10.77.0.11:25001", "Quarantined"},
+	} {
+		tn := newTestNode(t)
+		if c.authorized {
+			alive := false
+			tn.started(t, &alive)
+			if err := tn.WatchEpochs(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			tn.unprepared(t)
+		}
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump(c.addr, 9)}
+		if err := tn.Clean(context.Background()); err != nil || tn.block(t).State != c.want {
+			t.Errorf("%s: %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
+		}
+		if r := tn.reason(t); c.want == "Quarantined" && r != "CleaningEvidenceConflict" {
+			t.Errorf("%s: reason %q, want CleaningEvidenceConflict", c.name, r)
 		}
 	}
 }
