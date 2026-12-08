@@ -95,22 +95,26 @@ func TestUnprepareDuringAuthorize(t *testing.T) {
 	tn.mustPrepare(t)
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
 	unprepared := make(chan error, 1)
-	returned := false
+	// Unprepare closes the connection, so ask may return before the CAS
+	// has seen Unprepare return: it waits for the CAS's answer first.
+	returned := make(chan bool, 1)
 	tn.api.onCAS = func() {
 		tn.api.onCAS = nil
 		go func() { unprepared <- tn.unprepare(t, testUID) }()
 		select {
 		case err := <-unprepared:
-			returned = true
 			unprepared <- err
+			returned <- true
 		case <-time.After(locks.PerUIDWait):
+			returned <- false
 		}
 	}
 	if r, err := tn.ask(testUID); err == nil {
 		t.Errorf("reply %+v, want the connection closed", r)
 	}
-	if err := <-unprepared; err != nil || !returned {
-		t.Errorf("Unprepare: %v, returned during the CAS %v; want it back within %v", err, returned, locks.PerUIDWait)
+	during := <-returned
+	if err := <-unprepared; err != nil || !during {
+		t.Errorf("Unprepare: %v, returned during the CAS %v; want it back within %v", err, during, locks.PerUIDWait)
 	}
 	if err := tn.configDir(); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("config directory: %v, want it gone", err)
