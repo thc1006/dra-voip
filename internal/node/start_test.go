@@ -209,6 +209,41 @@ func TestReconcileStartCompletesInit(t *testing.T) {
 	}
 }
 
+// A crash between an initialization's intent and its CAS leaves the
+// intent open, unsent or sent without effect. Later rounds settle it and
+// initialize the record.
+func TestReconcileStartInitLeftOpen(t *testing.T) {
+	for _, st := range []reconcile.IntentState{reconcile.Written, reconcile.Sent} {
+		tn := newStartNode(t)
+		// A first try whose witness request failed stores the record.
+		tn.api.statusErrs = 1
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+			t.Fatalf("state %d: first try: %v, want a retry", st, err)
+		}
+		in := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.Init6, Init: true, TargetGen: 1, BaseRV: tn.api.eo.ResourceVersion, State: st}
+		err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+			if err := tx.WriteIntent(in); err != nil || st != reconcile.Sent {
+				return err
+			}
+			w, err := tx.NextWriteID()
+			if err != nil {
+				return err
+			}
+			return tx.AddAttempt(in.TxnID, w)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			err = tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+		}
+		if g, gerr := tn.gen(t); err != nil || g.LocalGen != 1 || g.AckedGen != 1 || tn.api.eo.Status.Generation != 1 {
+			t.Errorf("state %d: second round %v, record %+v, %v, external generation %d; want generation 1 on both sides",
+				st, err, g, gerr, tn.api.eo.Status.Generation)
+		}
+	}
+}
+
 func TestReconcileStartRefusesOtherRows(t *testing.T) {
 	for _, c := range []struct {
 		name string

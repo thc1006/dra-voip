@@ -138,6 +138,13 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			return err
 		}
 		return n.reconcileStart(ctx, eo)
+	case d.Row == 6 && slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }):
+		// An earlier initialization is open, and its CAS did not take
+		// effect. The next round goes on from the record settling it left.
+		if _, err := n.settleLeft(ctx, l.OpenIntents); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: record %s: an initialization left open was settled", reconcile.ErrRetry, n.Record)
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row != 12 && d.Then != 12:
@@ -244,10 +251,6 @@ func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) e
 func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpoint.Block) error {
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		if g, err := tx.tx.Gen(n.Record); err == nil {
-			open, err := tx.Intents()
-			if err != nil || slices.ContainsFunc(open, func(in reconcile.Intent) bool { return !in.Abandoned }) {
-				return err
-			}
 			// Initializations that failed before their CAS took
 			// generations that were never written.
 			return tx.SetGens(g.AckedGen, g.AckedGen)
