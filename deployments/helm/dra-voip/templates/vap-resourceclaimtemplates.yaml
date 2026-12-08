@@ -1,0 +1,44 @@
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# A claim template of the class dra.voip is only in a relay namespace. Its
+# requests of the class take no toleration, which would allow a block whose
+# taint says it is not free, and no admin access. Requests of other
+# versions, whose requests have another shape, are converted to v1 first.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: resourceclaimtemplates.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [resource.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [resourceclaimtemplates]
+  # An API request with no device requests reaches CEL with requests null.
+  matchConditions:
+    - name: class-dra-voip
+      expression: >-
+        object.spec.spec.?devices.?requests.orValue(null) != null && object.spec.spec.devices.requests.exists(r,
+        r.?exactly.?deviceClassName.orValue('') == 'dra.voip' ||
+        r.?firstAvailable.orValue([]).exists(s, s.deviceClassName == 'dra.voip'))
+  variables:
+    - name: requests
+      expression: object.spec.spec.devices.requests
+  validations:
+    - expression: request.namespace in {{ toJson .Values.managedNamespaces }}
+      message: a claim template of the class dra.voip is only in a relay namespace
+    - expression: >-
+        variables.requests.all(r, r.?exactly.?deviceClassName.orValue('') != 'dra.voip' ||
+        (!has(r.exactly.tolerations) && !r.exactly.?adminAccess.orValue(false))) &&
+        variables.requests.all(r, r.?firstAvailable.orValue([]).all(s,
+        s.deviceClassName != 'dra.voip' || !has(s.tolerations)))
+      message: a request of the class dra.voip has no tolerations and no adminAccess
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: resourceclaimtemplates.dra.voip
+spec:
+  policyName: resourceclaimtemplates.dra.voip
+  validationActions: [Deny]

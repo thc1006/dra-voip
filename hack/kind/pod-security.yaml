@@ -1,9 +1,10 @@
 # Pod Security admission of the G1 kind cluster: baseline for every namespace
 # but kube-system, dra-voip-system and the relay namespaces of the G1 cases,
 # whose Pods use the host network. The relay namespaces are exempt for the
-# demo only: no admission policy that would cover their Pods is installed,
-# so a Pod there may run privileged or mount host paths. Changing the list
-# takes a new cluster.
+# demo only: the chart's admission policies keep a Pod there to the listed
+# images, commands and readiness probes, to emptyDir volumes, unprivileged
+# and running as user 10001. They do not check host ports, sysctls,
+# AppArmor, SELinux or procMount. Changing the list takes a new cluster.
 apiVersion: apiserver.config.k8s.io/v1
 kind: AdmissionConfiguration
 plugins:

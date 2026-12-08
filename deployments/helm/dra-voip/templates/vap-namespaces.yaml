@@ -1,0 +1,86 @@
+# Whoever changes a namespace's Pod Security labels can turn Pod Security
+# off there, so only an administrator does.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pod-security-labels.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [namespaces]
+      # Their updates keep the labels they are sent with too.
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [namespaces/status, namespaces/finalize]
+  variables:
+    - name: labels
+      expression: >-
+        object.metadata.?labels.orValue({}).filter(k, k.startsWith('pod-security.kubernetes.io/'))
+        .map(k, k + '=' + object.metadata.labels[k])
+    - name: oldLabels
+      expression: >-
+        request.operation == 'CREATE' ? [] :
+        oldObject.metadata.?labels.orValue({}).filter(k, k.startsWith('pod-security.kubernetes.io/'))
+        .map(k, k + '=' + oldObject.metadata.labels[k])
+  validations:
+    - expression: >-
+        (variables.labels.all(l, l in variables.oldLabels) && variables.oldLabels.all(l, l in variables.labels)) ||
+        {{ include "dra-voip.isAdmin" . }}
+      message: only an administrator sets or changes a namespace's pod-security.kubernetes.io labels
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pod-security-labels.dra.voip
+spec:
+  policyName: pod-security-labels.dra.voip
+  validationActions: [Deny]
+---
+# The relays run as user 10001, the user that the relay backend's nft
+# rules and the claim socket trust; no container of this release's
+# namespace may run as it. A policy cannot see an image's USER, so each
+# container states its user.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: run-as-user.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  variables:
+    # -1 when the Pod sets no user.
+    - name: podUser
+      expression: object.spec.?securityContext.?runAsUser.orValue(-1)
+  validations:
+    - expression: >-
+        object.spec.containers.all(c, c.?securityContext.?runAsUser.orValue(variables.podUser) >= 0 &&
+        c.?securityContext.?runAsUser.orValue(variables.podUser) != 10001) &&
+        object.spec.?initContainers.orValue([]).all(c, c.?securityContext.?runAsUser.orValue(variables.podUser) >= 0 &&
+        c.?securityContext.?runAsUser.orValue(variables.podUser) != 10001) &&
+        object.spec.?ephemeralContainers.orValue([]).all(c, c.?securityContext.?runAsUser.orValue(variables.podUser) >= 0 &&
+        c.?securityContext.?runAsUser.orValue(variables.podUser) != 10001)
+      message: every container in {{ include "dra-voip.namespace" . }} sets runAsUser, and not to 10001, the relays' user
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: run-as-user.dra.voip
+spec:
+  policyName: run-as-user.dra.voip
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [{{ include "dra-voip.namespace" . }}]

@@ -195,6 +195,12 @@ subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | s
 uuid=$("${kubectl[@]}" get node "$worker" -o jsonpath='{.status.nodeInfo.systemUUID}')
 (cd "$root" && go run ./hack/demo/manifests -node "$worker" -ip "$ip" -machine-uuid "$uuid" \
   -relay-image "${digests[2]}" -rtpengine-image "${digests[3]}") >"$out/manifests.yaml"
+# The chart admits in the relay namespace only what relay-1's containers
+# run. kubectl reads relay-1 alone: the cluster has no CRDs yet.
+csplit -s -z -f "$out/manifest-" "$out/manifests.yaml" '/^---$/' '{*}'
+relays=$("${kubectl[@]}" create --dry-run=client -o json -f "$(grep -l '^kind: Pod$' "$out"/manifest-*)" |
+  jq -c '[.spec.initContainers[]?, .spec.containers[] |
+    {image, command, args: (.args // []), readinessProbe: (.readinessProbe.exec.command // [])}]')
 
 step "the nft rules"
 "$root/hack/kind/nft.sh" "$worker" "$out/manifests.yaml"
@@ -205,7 +211,7 @@ helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
 "$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
   --namespace dra-voip-system --create-namespace --wait --timeout 5m \
   --set witness.source=none --set "managedNamespaces={$ns}" \
-  --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}"
+  --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" --set-json "relayContainers=$relays"
 snapshot 1-chart "the chart installed"
 
 step "the relay"

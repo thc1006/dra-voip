@@ -1,0 +1,40 @@
+# Only an administrator creates and updates an EndpointOwnership, with its
+# finalizer kept and owners only appended; no one deletes one. Its status
+# has the policy endpointownership-status.dra.voip.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: endpointownerships.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [endpointownerships]
+  variables:
+    - name: isAdmin
+      expression: >-
+        {{ include "dra-voip.isAdmin" . }}
+  validations:
+    - expression: request.operation != 'DELETE'
+      message: no one deletes an EndpointOwnership
+    - expression: request.operation == 'DELETE' || variables.isAdmin
+      message: only an administrator creates or updates an EndpointOwnership
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (has(object.metadata.finalizers) && 'dra.voip/endpoint-ownership' in object.metadata.finalizers)
+      message: an EndpointOwnership keeps its finalizer dra.voip/endpoint-ownership
+    - expression: >-
+        request.operation != 'UPDATE' || (size(object.spec.owners) >= size(oldObject.spec.owners) &&
+        oldObject.spec.owners.all(i, o, object.spec.owners[i] == o))
+      message: owners can only be appended
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: endpointownerships.dra.voip
+spec:
+  policyName: endpointownerships.dra.voip
+  validationActions: [Deny]

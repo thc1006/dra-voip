@@ -1,0 +1,237 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package admission
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// relayPodJSON is a relay Pod as hack/demo/manifests writes it.
+const relayPodJSON = `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "relay-1", "namespace": "relay-a"},
+"spec": {"hostNetwork": true, "restartPolicy": "Never",
+  "securityContext": {"runAsUser": 10001, "runAsGroup": 10001, "runAsNonRoot": true, "seccompProfile": {"type": "RuntimeDefault"}},
+  "resourceClaims": [{"name": "endpoint", "resourceClaimTemplateName": "relay-endpoint"}],
+  "volumes": [{"name": "voip-relay", "emptyDir": {}}, {"name": "run", "emptyDir": {}}],
+  "initContainers": [{"name": "install", "image": "voip-relay@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"], "volumeMounts": [{"name": "voip-relay", "mountPath": "/opt/voip-relay"}],
+    "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}}}],
+  "containers": [{"name": "relay", "image": "rtpengine@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "command": ["/opt/voip-relay/voip-relay", "run", "--demo-media"], "resources": {"claims": [{"name": "endpoint"}]},
+    "volumeMounts": [{"name": "voip-relay", "mountPath": "/opt/voip-relay"}, {"name": "run", "mountPath": "/run/voip-relay"}],
+    "readinessProbe": {"exec": {"command": ["/opt/voip-relay/voip-relay", "probe"]}},
+    "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}}}]}}`
+
+// relayContainersJSON is the chart value that lets relayPodJSON's
+// containers run, and its relay with another image.
+const relayContainersJSON = `[
+{"image": "voip-relay@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]},
+{"image": "rtpengine@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "command": ["/opt/voip-relay/voip-relay", "run", "--demo-media"], "readinessProbe": ["/opt/voip-relay/voip-relay", "probe"]},
+{"image": "rtpengine@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "command": ["/opt/voip-relay/voip-relay", "run", "--demo-media"], "readinessProbe": ["/opt/voip-relay/voip-relay", "probe"]}]`
+
+// relayPod returns the relay Pod in ns, changed by edit.
+func relayPod(t *testing.T, ns string, edit func(spec map[string]any)) map[string]any {
+	t.Helper()
+	var p map[string]any
+	if err := json.Unmarshal([]byte(relayPodJSON), &p); err != nil {
+		t.Fatal(err)
+	}
+	p["metadata"].(map[string]any)["namespace"] = ns
+	if edit != nil {
+		edit(p["spec"].(map[string]any))
+	}
+	return p
+}
+
+// container returns the container named name of spec, init containers
+// included.
+func container(spec map[string]any, name string) map[string]any {
+	for _, list := range []string{"containers", "initContainers"} {
+		cs, _ := spec[list].([]any)
+		for _, c := range cs {
+			if c.(map[string]any)["name"] == name {
+				return c.(map[string]any)
+			}
+		}
+	}
+	return nil
+}
+
+func TestManagedPodAdmission(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	list := collection("v1", "Pod", managed) + "?dryRun=All"
+	const consumer = "exactly one container of a relay Pod, init containers included, uses a claim"
+	// again shares the relay's claim, as a second process would.
+	again := func(spec map[string]any) {
+		c := map[string]any{}
+		for k, v := range container(spec, "relay") {
+			c[k] = v
+		}
+		c["name"] = "again"
+		spec["containers"] = append(spec["containers"].([]any), c)
+	}
+
+	untilDenied(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+		spec["resourceClaims"] = []any{map[string]any{"name": "endpoint", "resourceClaimName": "relay-1-endpoint"}}
+	}), "a relay Pod gets its claim from a template, not by resourceClaimName")
+	for _, edit := range []func(map[string]any){
+		again,
+		func(spec map[string]any) { delete(container(spec, "relay"), "resources") },
+		func(spec map[string]any) {
+			container(spec, "install")["resources"] = container(spec, "relay")["resources"]
+		},
+	} {
+		denied(t, admin, http.MethodPost, list, relayPod(t, managed, edit), consumer)
+	}
+	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, nil))
+	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", relayPod(t, unmanaged, again))
+
+	// set returns an edit that sets key to v in the object at path below
+	// the spec, made on the way.
+	set := func(v any, path ...string) func(map[string]any) {
+		return func(spec map[string]any) {
+			m := spec
+			if c := container(spec, path[0]); c != nil {
+				m, path = c, path[1:]
+			}
+			for _, k := range path[:len(path)-1] {
+				if m[k] == nil {
+					m[k] = map[string]any{}
+				}
+				m = m[k].(map[string]any)
+			}
+			m[path[len(path)-1]] = v
+		}
+	}
+	for _, c := range []struct {
+		edit func(map[string]any)
+		msg  string
+	}{
+		{set("OnFailure", "restartPolicy"), "a relay Pod has restartPolicy Never"},
+		{set("Always", "install", "restartPolicy"), "a relay Pod has restartPolicy Never"},
+		{set("Never", "relay", "restartPolicy"), "a relay Pod has restartPolicy Never"},
+		{func(spec map[string]any) {
+			set("Never", "relay", "restartPolicy")(spec)
+			set([]any{map[string]any{"action": "RestartAllContainers", "exitCodes": map[string]any{"operator": "In", "values": []any{42}}}},
+				"relay", "restartPolicyRules")(spec)
+		}, "a relay Pod has restartPolicy Never"},
+		{set(true, "shareProcessNamespace"), "a relay Pod shares no process namespace"},
+		{set(true, "hostPID"), "a relay Pod shares no process namespace"},
+		{set(true, "hostIPC"), "a relay Pod shares no process namespace"},
+		{func(spec map[string]any) {
+			set(true, "relay", "securityContext", "privileged")(spec)
+			set(true, "relay", "securityContext", "allowPrivilegeEscalation")(spec)
+		}, "no container of a relay Pod is privileged or adds capabilities"},
+		{set([]any{"NET_RAW"}, "install", "securityContext", "capabilities", "add"), "no container of a relay Pod is privileged or adds capabilities"},
+		{set(0, "relay", "securityContext", "runAsUser"), "every container of a relay Pod runs as user and group 10001"},
+		{set(0, "securityContext", "runAsGroup"), "every container of a relay Pod runs as user and group 10001"},
+		{set("Unconfined", "install", "securityContext", "seccompProfile", "type"), "every container of a relay Pod runs as user and group 10001"},
+	} {
+		denied(t, admin, http.MethodPost, list, relayPod(t, managed, c.edit), c.msg)
+	}
+	// What the Pod sets, a container may set again.
+	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+		set(10001, "relay", "securityContext", "runAsUser")(spec)
+		set("RuntimeDefault", "install", "securityContext", "seccompProfile", "type")(spec)
+	}))
+}
+
+func TestImageAllowlist(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	list := collection("v1", "Pod", managed) + "?dryRun=All"
+	const (
+		msg     = "every container of a relay Pod runs an image, command, args and readiness probe that relayContainers lists"
+		process = "a relay container has no lifecycle hooks, liveness or startup probe, env, envFrom or workingDir"
+		volumes = "a relay Pod has only emptyDir volumes and the projected ServiceAccount token"
+	)
+	shell := map[string]any{"exec": map[string]any{"command": []any{"sh", "-c", "exec rtpengine --interface=10.0.0.1"}}}
+	// mount returns an edit that adds volume v to the Pod and mounts it
+	// over the relay's binary.
+	mount := func(v map[string]any) func(map[string]any) {
+		return func(spec map[string]any) {
+			v["name"] = "other"
+			spec["volumes"] = append(spec["volumes"].([]any), v)
+			c := container(spec, "relay")
+			c["volumeMounts"] = []any{map[string]any{"name": "other", "mountPath": "/opt/voip-relay"}}
+		}
+	}
+	untilDenied(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+		container(spec, "relay")["image"] = "rtpengine@sha256:" + strings.Repeat("4", 64)
+	}), msg)
+	for _, edit := range []func(map[string]any){
+		func(spec map[string]any) { container(spec, "relay")["image"] = "rtpengine:mr26.0.1.30" },
+		func(spec map[string]any) { container(spec, "install")["image"] = container(spec, "relay")["image"] },
+		func(spec map[string]any) {
+			c := container(spec, "relay")
+			c["command"] = append(c["command"].([]any), "--demo-authorize-twice")
+		},
+		func(spec map[string]any) { container(spec, "relay")["args"] = []any{"--demo-authorize-twice"} },
+		func(spec map[string]any) { delete(container(spec, "install"), "command") },
+		func(spec map[string]any) { container(spec, "relay")["readinessProbe"] = shell },
+	} {
+		denied(t, admin, http.MethodPost, list, relayPod(t, managed, edit), msg)
+	}
+	for _, edit := range []func(map[string]any){
+		func(spec map[string]any) { container(spec, "relay")["lifecycle"] = map[string]any{"postStart": shell} },
+		func(spec map[string]any) { container(spec, "relay")["livenessProbe"] = shell },
+		func(spec map[string]any) {
+			container(spec, "relay")["env"] = []any{map[string]any{"name": "LD_PRELOAD", "value": "/run/voip-relay/x.so"}}
+		},
+		func(spec map[string]any) { container(spec, "install")["workingDir"] = "/tmp" },
+	} {
+		denied(t, admin, http.MethodPost, list, relayPod(t, managed, edit), process)
+	}
+	for _, v := range []map[string]any{
+		{"configMap": map[string]any{"name": "binary", "defaultMode": 0o755}},
+		{"hostPath": map[string]any{"path": "/"}},
+		{"projected": map[string]any{"sources": []any{map[string]any{"secret": map[string]any{"name": "s"}}}}},
+	} {
+		denied(t, admin, http.MethodPost, list, relayPod(t, managed, mount(v)), volumes)
+	}
+	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, nil))
+	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", pod(unmanaged, "p"))
+}
+
+func TestPodUpdateRechecked(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	p := relayPod(t, managed, nil)
+	path := objectPath(p)
+	mustCreate(t, admin, p)
+	image := func(img string) map[string]any {
+		obj := getObject(t, admin, path)
+		container(obj["spec"].(map[string]any), "relay")["image"] = img
+		return obj
+	}
+	// Both images are listed for the relay's command.
+	untilDenied(t, admin, http.MethodPut, path, image("rtpengine@sha256:"+strings.Repeat("3", 64)), "the images of a relay Pod do not change")
+	denied(t, admin, http.MethodPut, path, image("rtpengine@sha256:"+strings.Repeat("4", 64)),
+		"every container of a relay Pod runs an image, command, args and readiness probe that relayContainers lists")
+	labeled := getObject(t, admin, path)
+	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
+	allowed(t, admin, http.MethodPut, path, labeled)
+}

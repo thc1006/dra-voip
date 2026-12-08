@@ -28,7 +28,7 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 結束時，就算中途失敗，展示也會刪除叢集，連同它的本機 registry 和 podman 網路。設定 `DEMO_KEEP=1` 就會保留：用 `kubectl --kubeconfig RUN_DIR/cluster/kubeconfig` 查看叢集，要刪除時執行 `hack/kind/cluster.sh delete dravoip-g1-demo RUN_DIR/cluster`。執行目錄和展示建置的 image 都會留著。
 
-只有展示會讓 voip-relay 啟動 RTPengine，用的是 `--demo-media` 旗標。展示以外，voip-relay 目前不會啟動 RTPengine。chart 預設的 witness 來源 `kamailio` 還沒有實作，用這個值時 voip-controller 一啟動就會結束。展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 目前沒有安裝 admission policy。它的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice，這些 policy 原本要把它限制在自己節點的 ResourceSlice。
+只有展示會讓 voip-relay 啟動 RTPengine，用的是 `--demo-media` 旗標。展示以外，voip-relay 目前不會啟動 RTPengine。chart 預設的 witness 來源 `kamailio` 還沒有實作，用這個值時 voip-controller 一啟動就會結束。展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 目前只安裝了一部分的 admission policy。它的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice；policy 把它的 `dra.voip` slice 限制在自己節點的，但不管其他 driver 的 slice。
 
 ## 執行媒體測試
 

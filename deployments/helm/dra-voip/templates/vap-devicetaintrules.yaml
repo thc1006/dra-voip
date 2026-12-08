@@ -1,0 +1,26 @@
+# A DeviceTaintRule that selects no driver selects every device, and a
+# NoExecute one would evict the relays; none may select dra.voip. Requests
+# of other versions are converted to v1 first.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: devicetaintrules.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [resource.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [devicetaintrules]
+  validations:
+    - expression: object.spec.?deviceSelector.?driver.orValue('dra.voip') != 'dra.voip'
+      message: a DeviceTaintRule selects a driver, other than dra.voip
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: devicetaintrules.dra.voip
+spec:
+  policyName: devicetaintrules.dra.voip
+  validationActions: [Deny]

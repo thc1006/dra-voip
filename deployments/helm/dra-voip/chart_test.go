@@ -19,7 +19,6 @@ package chart
 
 import (
 	"bytes"
-	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -27,17 +26,20 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/thc1006/dra-voip/deployments/helm/dra-voip/helmtest"
 )
 
 const (
 	namespace       = "dra-voip-system"
 	nodeImage       = "localhost/dra-voip/dra-voip-node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	controllerImage = "localhost/dra-voip/voip-controller@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	relayContainers = `[{"image": "localhost/dra-voip/voip-relay@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		"command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]}]`
 )
 
 // object is one rendered object and the helm binary that rendered it.
@@ -49,43 +51,10 @@ type object struct {
 
 var docSep = regexp.MustCompile(`(?m)^---\s*$`)
 
-// The Helm releases of hack/fetch-helm.sh. Every test renders with
-// helmVersion; TestHelm3RendersTheSame compares it with helm3Version.
-const (
-	helmVersion  = "v4.3.3"
-	helm3Version = "v3.22.2"
-)
-
-var helmChecked sync.Map // binaries whose version helmBin has checked
-
-// helmBin returns the pinned helm of version from DRAVOIP_HELM or
-// _output/helm, never the one on PATH, and fails if it reports another
-// version. Without it the test skips, or fails when CI is true.
-func helmBin(t *testing.T, version string) string {
-	t.Helper()
-	dir := cmp.Or(os.Getenv("DRAVOIP_HELM"), filepath.Join("..", "..", "..", "_output", "helm"))
-	bin := filepath.Join(dir, version, "helm")
-	if _, err := os.Stat(bin); err != nil {
-		msg := fmt.Sprintf("no helm %s in %s: run hack/fetch-helm.sh [DIR] and set DRAVOIP_HELM=DIR", version, dir)
-		if os.Getenv("CI") == "true" {
-			t.Fatal(msg)
-		}
-		t.Skip(msg)
-	}
-	if _, ok := helmChecked.Load(bin); !ok {
-		out, err := exec.Command(bin, "version", "--short").Output()
-		if err != nil || !strings.HasPrefix(string(out), version+"+") {
-			t.Fatalf("%s is not helm %s: %q, %v", bin, version, out, err)
-		}
-		helmChecked.Store(bin, true)
-	}
-	return bin
-}
-
-// render runs helm template of helmVersion; see renderWith.
+// render runs helm template of helmtest.Version; see renderWith.
 func render(t *testing.T, args ...string) ([]object, error) {
 	t.Helper()
-	return renderWith(t, helmVersion, args...)
+	return renderWith(t, helmtest.Version, args...)
 }
 
 // renderWith runs helm template of version on the chart with args after
@@ -93,9 +62,10 @@ func render(t *testing.T, args ...string) ([]object, error) {
 // helm's output on failure.
 func renderWith(t *testing.T, version string, args ...string) ([]object, error) {
 	t.Helper()
-	helm := helmBin(t, version)
+	helm := helmtest.Bin(t, filepath.Join("..", "..", "..", "_output", "helm"), version)
 	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3",
-		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`}, args...)
+		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`,
+		"--set-json", "relayContainers=" + relayContainers}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), helm, args...)
 	cmd.Stderr = &stderr
@@ -172,6 +142,10 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--kube-version", "v1.36.9"}, "chart requires kubeVersion"},
 		{[]string{"--set", "images.node=localhost/dra-voip/dra-voip-node:dev"}, `images.node must be NAME@sha256:<64 hex>, not "localhost/dra-voip/dra-voip-node:dev"`},
 		{[]string{"--set", "witness.source=Kamailio"}, `witness.source must be kamailio or none, not "Kamailio"`},
+		{[]string{"--set", "adminGroup=ops'"}, `adminGroup must be a group name without quotes or backslashes, not "ops'"`},
+		{[]string{"--set-json", "relayContainers=[]"}, "relayContainers: list what the relay Pods' containers may run"},
+		{[]string{"--set-json", `relayContainers=[{"image": "r:dev", "command": ["r"]}]`}, `relayContainers: image must be NAME@sha256:<64 hex>, not "r:dev"`},
+		{[]string{"--set-json", `relayContainers=[{"image": "` + nodeImage + `"}]`}, "relayContainers: " + nodeImage + " has no command"},
 	} {
 		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)
@@ -238,7 +212,7 @@ func TestHelm3RendersTheSame(t *testing.T) {
 	// managedNamespaces, so that every template renders something.
 	args := []string{"--set", "managedNamespaces={relay-a}"}
 	byVersion := map[string]map[string]map[string]any{}
-	for _, v := range []string{helmVersion, helm3Version} {
+	for _, v := range []string{helmtest.Version, helmtest.Version3} {
 		objs, err := renderWith(t, v, args...)
 		if err != nil {
 			t.Fatal(err)
@@ -255,7 +229,7 @@ func TestHelm3RendersTheSame(t *testing.T) {
 			byVersion[v][o.kind+" "+o.namespace+"/"+o.name] = m
 		}
 	}
-	if got, want := byVersion[helm3Version], byVersion[helmVersion]; !reflect.DeepEqual(got, want) {
-		t.Errorf("helm %s renders\n%v\nhelm %s renders\n%v", helm3Version, got, helmVersion, want)
+	if got, want := byVersion[helmtest.Version3], byVersion[helmtest.Version]; !reflect.DeepEqual(got, want) {
+		t.Errorf("helm %s renders\n%v\nhelm %s renders\n%v", helmtest.Version3, got, helmtest.Version, want)
 	}
 }

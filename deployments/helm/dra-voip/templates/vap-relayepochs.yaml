@@ -1,0 +1,103 @@
+# Each part of a RelayEpoch has one writer (design 7.5): the dra-voip-node
+# of spec.node creates it and writes status.node, voip-controller writes
+# spec.drain. Only that node and an administrator delete it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relayepochs.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [relayepochs, relayepochs/status]
+  variables:
+    - name: isNode
+      expression: >-
+        {{ include "dra-voip.isNode" . }}
+    - name: ofNode
+      expression: >-
+        variables.isNode && request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([]) ==
+        [(request.operation == 'DELETE' ? oldObject : object).spec.node]
+  validations:
+    - expression: request.operation != 'CREATE' || variables.ofNode
+      message: a dra-voip-node creates the RelayEpochs of its own node only
+    - expression: >-
+        request.operation != 'UPDATE' || object.spec.?drain == oldObject.spec.?drain ||
+        {{ include "dra-voip.isCtl" . }}
+      message: only voip-controller writes spec.drain
+    - expression: >-
+        request.operation != 'UPDATE' || object.?status.?node == oldObject.?status.?node || variables.ofNode
+      message: only the dra-voip-node of spec.node writes status.node
+    - expression: >-
+        request.operation != 'DELETE' || variables.ofNode || {{ include "dra-voip.isAdmin" . }}
+      message: only the dra-voip-node of spec.node or an administrator deletes a RelayEpoch
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relayepochs.dra.voip
+spec:
+  policyName: relayepochs.dra.voip
+  validationActions: [Deny]
+---
+# A dra-voip-node creates the BlockQuarantines of its own node; no one
+# changes one, and only an administrator deletes it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: blockquarantines.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [dra.voip]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [blockquarantines]
+  validations:
+    - expression: >-
+        request.operation != 'CREATE' || ({{ include "dra-voip.isNode" . }} &&
+        request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([]) == [object.spec.node])
+      message: a dra-voip-node creates the BlockQuarantines of its own node only
+    - expression: request.operation != 'UPDATE'
+      message: no one updates a BlockQuarantine
+    - expression: >-
+        request.operation != 'DELETE' || {{ include "dra-voip.isAdmin" . }}
+      message: only an administrator deletes a BlockQuarantine
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: blockquarantines.dra.voip
+spec:
+  policyName: blockquarantines.dra.voip
+  validationActions: [Deny]
+---
+# Deleting a CRD deletes all its objects.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: crds.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apiextensions.k8s.io]
+        apiVersions: ["*"]
+        operations: [DELETE]
+        resources: [customresourcedefinitions]
+        resourceNames: [endpointownerships.dra.voip, relayepochs.dra.voip, blockquarantines.dra.voip]
+  validations:
+    - expression: "false"
+      message: no one deletes the dra.voip CRDs
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: crds.dra.voip
+spec:
+  policyName: crds.dra.voip
+  validationActions: [Deny]

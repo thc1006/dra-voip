@@ -1,0 +1,83 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package chart
+
+import (
+	"reflect"
+	"testing"
+
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// TestPoliciesBound checks that the chart renders each admission policy,
+// failing closed, with one denying binding of the same name, limited by
+// namespace name where the policy covers only some namespaces.
+func TestPoliciesBound(t *testing.T) {
+	relays := []string{"relay-a", "relay-b"}
+	want := map[string][]string{
+		"relay-ledger.dra.voip":             relays,
+		"endpointownerships.dra.voip":       nil,
+		"endpointownership-status.dra.voip": nil,
+		"relayepochs.dra.voip":              nil,
+		"blockquarantines.dra.voip":         nil,
+		"crds.dra.voip":                     nil,
+		"resourceslices.dra.voip":           nil,
+		"deviceclasses.dra.voip":            nil,
+		"relay-interactive.dra.voip":        relays,
+		"relay-pods.dra.voip":               relays,
+		"relay-images.dra.voip":             relays,
+		"resourceclaims.dra.voip":           nil,
+		"resourceclaimtemplates.dra.voip":   nil,
+		"extended-resource.dra.voip":        nil,
+		"devicetaintrules.dra.voip":         nil,
+		"pod-security-labels.dra.voip":      nil,
+		"run-as-user.dra.voip":              {namespace},
+	}
+	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}")
+	got := map[string][]string{}
+	for _, o := range objs {
+		if o.kind != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		var p admissionv1.ValidatingAdmissionPolicy
+		decode(t, o, &p)
+		if p.Spec.FailurePolicy == nil || *p.Spec.FailurePolicy != admissionv1.Fail {
+			t.Errorf("%s: failurePolicy %v, want Fail", o.name, p.Spec.FailurePolicy)
+		}
+		var b admissionv1.ValidatingAdmissionPolicyBinding
+		get(t, objs, "ValidatingAdmissionPolicyBinding", o.name, &b)
+		s := b.Spec
+		if s.PolicyName != o.name || !reflect.DeepEqual(s.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) || s.ParamRef != nil {
+			t.Errorf("binding %s: %+v, want policy %s with action Deny only", o.name, s, o.name)
+		}
+		got[o.name] = nil
+		if s.MatchResources == nil || s.MatchResources.NamespaceSelector == nil {
+			continue
+		}
+		sel := s.MatchResources.NamespaceSelector
+		if len(sel.MatchLabels) != 0 || len(sel.MatchExpressions) != 1 || sel.MatchExpressions[0].Key != "kubernetes.io/metadata.name" ||
+			sel.MatchExpressions[0].Operator != metav1.LabelSelectorOpIn {
+			t.Errorf("binding %s selects namespaces %+v, want them by name", o.name, sel)
+			continue
+		}
+		got[o.name] = sel.MatchExpressions[0].Values
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("policies and the namespaces they cover, nil for all:\n got %q\nwant %q", got, want)
+	}
+}

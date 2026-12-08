@@ -42,3 +42,42 @@
 {{- $_ := set $seen . true -}}
 {{- end -}}
 {{- end -}}
+
+{{/* CEL: the request comes from a member of adminGroup. */}}
+{{- define "dra-voip.isAdmin" -}}
+{{- $g := .Values.adminGroup -}}
+{{- if not (regexMatch `^[^'\\\n\r]+$` (toString $g)) -}}
+{{- fail (printf "adminGroup must be a group name without quotes or backslashes, not %q" $g) -}}
+{{- end -}}
+'{{ $g }}' in request.userInfo.groups
+{{- end -}}
+
+{{/* CEL: the request comes from dra-voip-node's ServiceAccount. */}}
+{{- define "dra-voip.isNode" -}}
+request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:dra-voip-node'
+{{- end -}}
+
+{{/* CEL: the request comes from voip-controller's ServiceAccount. */}}
+{{- define "dra-voip.isCtl" -}}
+request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:voip-controller'
+{{- end -}}
+
+{{/*
+CEL: relayContainers as a list of [[image], command, args, readinessProbe];
+Kubernetes' CEL takes no map literal whose values have two types.
+*/}}
+{{- define "dra-voip.relayContainers" -}}
+{{- if not .Values.relayContainers -}}
+{{- fail "relayContainers: list what the relay Pods' containers may run" -}}
+{{- end -}}
+{{- $out := list -}}
+{{- range .Values.relayContainers -}}
+{{- if not (regexMatch "^[^@]+@sha256:[0-9a-f]{64}$" (toString .image)) -}}
+{{- fail (printf "relayContainers: image must be NAME@sha256:<64 hex>, not %q" (toString .image)) -}}
+{{- else if not .command -}}
+{{- fail (printf "relayContainers: %s has no command" .image) -}}
+{{- end -}}
+{{- $out = append $out (list (list .image) .command (default list .args) (default list .readinessProbe)) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
