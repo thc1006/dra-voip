@@ -34,11 +34,33 @@ import (
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
-// RebuildOptions are the choices of labctl rebuild: how each lab is built
-// and how many cycles run.
+// RebuildOptions are the choices of labctl rebuild: how each lab is built,
+// how many cycles run, and whether each ends with an M01 call of Duration
+// by the g0run at G0run, which gets Lock, the lab lock, as fd 3.
+// NewRunID and RunG0run default to newID and runG0run.
 type RebuildOptions struct {
-	Up    UpOptions
-	Times int
+	Up       UpOptions
+	Times    int
+	M01      bool
+	G0run    string
+	Duration time.Duration
+	Lock     *os.File
+	NewRunID func() string
+	RunG0run func(ctx context.Context, argv []string, extra []*os.File) (code int, err error)
+}
+
+// M01Result is the M01 run of a rebuild cycle. Dir is its evidence
+// directory, relative to the evidence directory. SmokeOK holds only if
+// g0run exited 0 and wrote its verdict and gate records. ConvergenceSeconds is how long the run
+// waited for chrony, from the gate record.
+type M01Result struct {
+	RunID              string  `json:"runID"`
+	Dir                string  `json:"dir"`
+	ExitStatus         int     `json:"exitStatus"`
+	SmokeOK            bool    `json:"smokeOK"`
+	VerdictSHA256      string  `json:"verdictSHA256"`
+	GatesSHA256        string  `json:"gatesSHA256"`
+	ConvergenceSeconds float64 `json:"convergenceSeconds"`
 }
 
 // RebuildRecord is G0/lab-build/rebuild-<buildID>.json in the evidence
@@ -71,7 +93,12 @@ type RebuildRecord struct {
 	PrevControlPlane     map[string]string `json:"prevControlPlane"`
 	ControlPlane         map[string]string `json:"controlPlane"`
 	CompareErrors        []string          `json:"compareErrors,omitempty"`
-	OK                   bool              `json:"ok"`
+	M01                  *M01Result        `json:"m01"`
+	// OK is whether every phase passed; Counted whether the cycle also
+	// counts as a lab rebuild: new keys, the same control plane and an M01
+	// run that counts.
+	OK      bool `json:"ok"`
+	Counted bool `json:"counted"`
 }
 
 // InventoryCount is the lab a rebuild cycle starts from. ImageBytes is
@@ -96,9 +123,10 @@ func (r RebuildRecord) Failure() (phase, reason string) {
 }
 
 // Rebuild runs o.Times cycles in a row, each from a whole running lab of
-// the current build: down, the residue check and up. It writes a record
-// of each, and stops with the lab as it is after a cycle that failed,
-// kept the host keys or changed the control plane images.
+// the current build: down, the residue check, up and, with o.M01, an M01
+// run. It writes a record of each, and stops with the lab as it is after
+// a cycle that failed, kept the host keys or changed the control plane
+// images.
 func Rebuild(ctx context.Context, e Env, o RebuildOptions) ([]RebuildRecord, error) {
 	if !commitRE.MatchString(commit) {
 		return nil, fmt.Errorf("lab rebuild: labctl was built without a full commit ID (%q)", commit)
@@ -180,9 +208,65 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		r.ControlPlaneSame = len(r.ControlPlane) > 0 && maps.Equal(r.ControlPlane, r.PrevControlPlane)
 		r.OK = err == nil
 	}
+	if r.OK && o.M01 {
+		r.M01 = &M01Result{}
+		r.OK = step("m01", func() error { return runM01(ctx, e, o, r.M01) })
+	}
+	r.Counted = r.OK && r.KeysDiffer && r.ControlPlaneSame && r.M01 != nil && r.M01.SmokeOK
 	end := e.Now()
 	r.Start, r.End, r.Seconds = start.UTC(), end.UTC(), end.Sub(start).Seconds()
 	return r, nil
+}
+
+// runIDForm is the form of a run ID, which g0run checks too.
+var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
+
+// runM01 runs g0run lab m01 under a new run ID and fills m from its exit
+// status and the records it wrote. It fails unless m.SmokeOK.
+func runM01(ctx context.Context, e Env, o RebuildOptions, m *M01Result) error {
+	newRunID, run := o.NewRunID, o.RunG0run
+	if newRunID == nil {
+		newRunID = newID
+	}
+	if run == nil {
+		run = runG0run
+	}
+	m.RunID = newRunID()
+	if !runIDForm.MatchString(m.RunID) {
+		return fmt.Errorf("m01/run-id: run ID %q is not of the form 20060102T150405Z-abcd", m.RunID)
+	}
+	m.Dir = filepath.Join("G0", m.RunID)
+	dir := filepath.Join(e.EvidenceDir, m.Dir)
+	code, err := run(ctx, []string{o.G0run, "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", m.RunID,
+		"-duration", o.Duration.String(), "-lock-fd", "3"}, []*os.File{o.Lock})
+	m.ExitStatus = code
+	if err != nil {
+		return fmt.Errorf("m01/g0run: %w", err)
+	}
+	var why []string
+	if code != 0 {
+		why = append(why, fmt.Sprintf("m01/exit-status: g0run exited %d", code))
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
+	if err == nil {
+		m.VerdictSHA256 = hexSHA256(b)
+	} else {
+		why = append(why, "m01/verdict: "+err.Error())
+	}
+	var g lab.GatesRecord
+	b, err = os.ReadFile(filepath.Join(dir, "lab", "gates.json"))
+	if err == nil {
+		m.GatesSHA256 = hexSHA256(b)
+		err = decodeStrict(b, &g)
+	}
+	if err != nil {
+		why = append(why, "m01/gates: "+err.Error())
+	}
+	m.ConvergenceSeconds = g.ConvergenceWallSeconds
+	if m.SmokeOK = len(why) == 0; !m.SmokeOK {
+		return errors.New(strings.Join(why, "\n"))
+	}
+	return nil
 }
 
 // g0runGrace covers g0run's two minutes of stops and two of teardown.

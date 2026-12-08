@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -193,8 +194,8 @@ func TestRebuildTwice(t *testing.T) {
 		if got := phaseNames(r); got != "down,residue,prereq,domains,snapshot" {
 			t.Errorf("cycle %d: phases %s; want down,residue,prereq,domains,snapshot", i+1, got)
 		}
-		if !r.OK || len(r.Residue.Violations) != 0 || r.Residue.BuildID != prev {
-			t.Errorf("cycle %d: ok %v, residue %+v; want ok, no violations, of %s", i+1, r.OK, r.Residue, prev)
+		if !r.OK || r.Counted || len(r.Residue.Violations) != 0 || r.Residue.BuildID != prev {
+			t.Errorf("cycle %d: ok %v, counted %v, residue %+v; want ok, not counted without M01, no violations, of %s", i+1, r.OK, r.Counted, r.Residue, prev)
 		}
 		cp := map[string]string{"registry.k8s.io/kube-apiserver:v1.37.3": "sha256:1111"}
 		if !r.KeysDiffer || r.PrevKnownHostsSHA256 != hexSHA256([]byte("keys of "+prev)) || r.KnownHostsSHA256 != hexSHA256([]byte("keys of "+r.BuildID)) ||
@@ -315,13 +316,14 @@ func TestRebuildResidueBlocks(t *testing.T) {
 func TestRebuildStopsOnFailure(t *testing.T) {
 	h, e := rebuildHost(t, "sha256:1111")
 	h.fail[virshKey("snapshot-create-as", "--domain", "dravoip-lab-worker-b", "--name", lab.SnapshotName, "--description", rebuildIDs[0]+"/1", "--atomic")] = errExit
-	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
+	recs, err := Rebuild(t.Context(), e, m01Options(t, f, "20261207T100500Z-aaaa"))
 	if err == nil || !strings.Contains(err.Error(), "lab rebuild 1: snapshot: ") || len(recs) != 1 {
 		t.Fatalf("%d records, %v; want 1 and a failed snapshot", len(recs), err)
 	}
 	phase, reason := recs[0].Failure()
-	if phase != "snapshot" || !strings.Contains(reason, "failed") || recs[0].OK || recs[0].BuildID != rebuildIDs[0] {
-		t.Errorf("failure %s: %s, ok %v, build %s; want snapshot, not ok, %s", phase, reason, recs[0].OK, recs[0].BuildID, rebuildIDs[0])
+	if phase != "snapshot" || !strings.Contains(reason, "failed") || recs[0].OK || recs[0].BuildID != rebuildIDs[0] || recs[0].M01 != nil || len(f.argvs) != 0 {
+		t.Errorf("failure %s: %s, ok %v, build %s, m01 %+v, %d runs; want snapshot, not ok, %s, no run", phase, reason, recs[0].OK, recs[0].BuildID, recs[0].M01, len(f.argvs), rebuildIDs[0])
 	}
 	if s := load(t, e.StateDir); buildOf(s.Pending) != rebuildIDs[0]+"/failed" {
 		t.Errorf("pending %s; want %s/failed left in place", buildOf(s.Pending), rebuildIDs[0])
@@ -407,6 +409,146 @@ func TestRunG0runLeavesOrphan(t *testing.T) {
 	}
 	if err := syscall.Kill(child, 0); err != nil {
 		t.Errorf("the child was killed: %v; want it left running", err)
+	}
+}
+
+// fakeM01 is g0run lab m01 for Rebuild: it writes a passing verdict and
+// gate record of its run on the current build, edited by verdict and
+// gates; a nil edit leaves the file out. It exits code, or fails with err.
+type fakeM01 struct {
+	t       *testing.T
+	code    int
+	err     error
+	verdict func(*lab.FinalVerdict) any
+	gates   func(*lab.GatesRecord) any
+	argvs   [][]string
+	extra   [][]*os.File
+}
+
+func (f *fakeM01) run(_ context.Context, argv []string, extra []*os.File) (int, error) {
+	f.argvs, f.extra = append(f.argvs, argv), append(f.extra, extra)
+	arg := func(name string) string { return argv[slices.Index(argv, name)+1] }
+	s, err := LoadState(arg("-state"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	build, run, dir := s.Current.StateFile.BuildID, arg("-run-id"), filepath.Join(arg("-out"), "lab")
+	v := lab.FinalVerdict{Schema: lab.VerdictSchema, BuildID: build, RunID: run, OK: true}
+	for _, p := range lab.VerdictParts {
+		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: true})
+	}
+	g := lab.GatesRecord{Schema: lab.GatesSchema, BuildID: build, RunID: run, Names: lab.GateNames, VMs: []string{"ua-1", "ua-2"},
+		ConvergenceSeconds: map[string]float64{"ua-1": 0.15, "ua-2": 0.14}, ConvergenceWallSeconds: 0.2}
+	for _, name := range lab.GateNames {
+		g.Gates = append(g.Gates, lab.GateOutcome{Name: name, Ran: true, OK: true})
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	for name, rec := range map[string]any{"verdict.json": f.verdict(&v), "gates.json": f.gates(&g)} {
+		if rec == nil {
+			continue
+		}
+		if s, ok := rec.(string); ok {
+			err = os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600)
+		} else {
+			err = lab.WriteRecord(filepath.Join(dir, name), rec)
+		}
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return f.code, f.err
+}
+
+func passing[T any](r *T) any { return *r }
+
+// m01Options are rebuild options with an M01 run by f, under the run IDs
+// ids in turn.
+func m01Options(t *testing.T, f *fakeM01, ids ...string) RebuildOptions {
+	lock, err := os.Create(filepath.Join(t.TempDir(), "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	return RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2, M01: true, G0run: "/opt/lab/g0run",
+		Duration: 20 * time.Second, Lock: lock, RunG0run: f.run, NewRunID: func() string {
+			id := ids[0]
+			ids = ids[1:]
+			return id
+		}}
+}
+
+func TestRebuildM01(t *testing.T) {
+	h, e := rebuildHost(t, "sha256:1111")
+	f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
+	var destroyed []int
+	run := f.run
+	o := m01Options(t, f, "20261207T100500Z-aaaa", "20261207T110500Z-bbbb")
+	o.RunG0run = func(ctx context.Context, argv []string, extra []*os.File) (int, error) {
+		destroyed = append(destroyed, len(h.virshCalls("destroy")))
+		return run(ctx, argv, extra)
+	}
+	recs, err := Rebuild(t.Context(), e, o)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("%d records, %v; want 2", len(recs), err)
+	}
+	// The second down starts after the first run.
+	if !slices.Equal(destroyed, []int{5, 10}) {
+		t.Errorf("domains destroyed before each run: %v; want [5 10]", destroyed)
+	}
+	for i, r := range recs {
+		id := []string{"20261207T100500Z-aaaa", "20261207T110500Z-bbbb"}[i]
+		dir := filepath.Join(e.EvidenceDir, "G0", id)
+		want := []string{"/opt/lab/g0run", "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", id, "-duration", "20s", "-lock-fd", "3"}
+		if !slices.Equal(f.argvs[i], want) || len(f.extra[i]) != 1 || f.extra[i][0] != o.Lock {
+			t.Errorf("cycle %d ran %q with %v; want %q with the lock", i+1, f.argvs[i], f.extra[i], want)
+		}
+		verdict, _ := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
+		gates, _ := os.ReadFile(filepath.Join(dir, "lab", "gates.json"))
+		m := r.M01
+		if m == nil || m.RunID != id || m.Dir != filepath.Join("G0", id) || m.ExitStatus != 0 || !m.SmokeOK ||
+			m.VerdictSHA256 != hexSHA256(verdict) || m.GatesSHA256 != hexSHA256(gates) || m.ConvergenceSeconds != 0.2 {
+			t.Errorf("cycle %d: m01 %+v; want run %s in G0/%s, exit 0, counted, the files' hashes, 0.2 s", i+1, m, id, id)
+		}
+		if phaseNames(r) != "down,residue,prereq,domains,snapshot,m01" || !r.OK || !r.Counted {
+			t.Errorf("cycle %d: phases %s, ok %v, counted %v; want down to m01, ok, counted", i+1, phaseNames(r), r.OK, r.Counted)
+		}
+	}
+}
+
+func TestRebuildM01RunIDForm(t *testing.T) {
+	_, e := rebuildHost(t, "sha256:1111")
+	f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
+	recs, err := Rebuild(t.Context(), e, m01Options(t, f, "../20261207T100500Z-aaaa"))
+	if err == nil || len(recs) != 1 || len(f.argvs) != 0 {
+		t.Fatalf("%d records, %d runs, %v; want 1, no run, an error", len(recs), len(f.argvs), err)
+	}
+	if phase, reason := recs[0].Failure(); phase != "m01" || !strings.Contains(reason, "not of the form") {
+		t.Errorf("failure %s: %s; want m01 with the run ID form", phase, reason)
+	}
+}
+
+func TestRebuildM01Fails(t *testing.T) {
+	none := func(*lab.FinalVerdict) any { return nil }
+	for name, c := range map[string]*fakeM01{
+		"g0run exits 1":      {code: 1, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]},
+		"g0run left running": {code: -1, err: errors.New("g0run (pid 42, start 7) did not exit"), verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]},
+		"no verdict":         {verdict: none, gates: passing[lab.GatesRecord]},
+		"no gates":           {verdict: passing[lab.FinalVerdict], gates: func(*lab.GatesRecord) any { return nil }},
+		"gates not JSON":     {verdict: passing[lab.FinalVerdict], gates: func(*lab.GatesRecord) any { return "" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, e := rebuildHost(t, "sha256:1111")
+			c.t = t
+			recs, err := Rebuild(t.Context(), e, m01Options(t, c, "20261207T100500Z-aaaa", "20261207T110500Z-bbbb"))
+			if err == nil || len(recs) != 1 || len(c.argvs) != 1 {
+				t.Fatalf("%d records, %d runs, %v; want 1, 1 and an error", len(recs), len(c.argvs), err)
+			}
+			if phase, _ := recs[0].Failure(); phase != "m01" || recs[0].Counted || recs[0].M01.SmokeOK || recs[0].M01.ExitStatus != c.code {
+				t.Errorf("failure at %s, counted %v, m01 %+v; want m01, not counted, exit status %d", phase, recs[0].Counted, recs[0].M01, c.code)
+			}
+		})
 	}
 }
 
