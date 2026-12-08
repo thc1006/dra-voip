@@ -32,10 +32,21 @@ import (
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
-// diskTemp returns a temporary directory that is not on tmpfs.
+// diskTemp returns a temporary directory that is not on tmpfs. It is under
+// DRAVOIP_DISK_TMPDIR if set: a disk for the O_DIRECT checks on a host whose
+// TMPDIR is tmpfs.
 func diskTemp(t *testing.T) string {
 	t.Helper()
-	d := t.TempDir()
+	var d string
+	if root := os.Getenv("DRAVOIP_DISK_TMPDIR"); root != "" {
+		var err error
+		if d, err = os.MkdirTemp(root, "plan-"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(d) })
+	} else {
+		d = t.TempDir()
+	}
 	var fs unix.Statfs_t
 	if err := unix.Statfs(d, &fs); err != nil {
 		t.Fatal(err)
