@@ -181,8 +181,8 @@ func TestCfgReadsEvidence(t *testing.T) {
 		want   string
 	}{
 		{"config changed", func(dir string) { writeFile(t, dir, "kamailio/g0.cfg", string(kamailio.G0)+"\n") }, "not the config the run wrote"},
-		{"no kamailio -c log", func(dir string) { _ = os.Remove(filepath.Join(dir, kamailioCheckLog)) }, kamailioCheckLog},
-		{"kamailio -c not ok", func(dir string) { writeFile(t, dir, kamailioCheckLog, "error\n") }, "config file ok"},
+		{"no kamailio -c log", func(dir string) { _ = os.Remove(filepath.Join(dir, KamailioCheckLog)) }, KamailioCheckLog},
+		{"kamailio -c not ok", func(dir string) { writeFile(t, dir, KamailioCheckLog, "error\n") }, "config file ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := runDir(t)
@@ -221,11 +221,25 @@ func TestKamailioRecordEvidence(t *testing.T) {
 		t.Error("kamailio record for a config that is not the one the values came from")
 	}
 	writeFile(t, dir, "kamailio/g0.cfg", string(kamailio.G0))
-	if err := os.Remove(filepath.Join(dir, kamailioCheckLog)); err != nil {
+	if err := os.Remove(filepath.Join(dir, KamailioCheckLog)); err != nil {
 		t.Fatal(err)
 	}
 	if r := evidence(t, dir, reads()); r.Kamailio != nil {
 		t.Error("kamailio record without kamailio -c's log")
+	}
+}
+
+func TestKamailioConfigReads(t *testing.T) {
+	dir := evidenceRunDir(t)
+	reads, err := KamailioConfigReads(dir, "end")
+	if err != nil || len(reads) != len(kamailioCfg) || reads[0].At != "end" || reads[0].Source != "config" || reads[0].Reason == "" {
+		t.Fatalf("reads %+v, %v", reads, err)
+	}
+	if err := os.Remove(filepath.Join(dir, KamailioCheckLog)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := KamailioConfigReads(dir, "end"); err == nil || !strings.Contains(err.Error(), KamailioCheckLog) {
+		t.Errorf("without kamailio -c's log: %v", err)
 	}
 }
 
@@ -238,7 +252,7 @@ func TestModparams(t *testing.T) {
 		{string(kamailio.G0) + "# modparam(\"rtpengine\", \"ping_mode\", 0)\nmodparam(\"rtpengine\",\"ping_mode\",2)\n", "60", "2"},
 	} {
 		writeFile(t, dir, "g0.cfg", tc.cfg)
-		m, err := modparams(cfg)
+		m, err := Modparams(cfg)
 		if err != nil || m["rtpengine.ping_interval"] != tc.interval || m["rtpengine.ping_mode"] != tc.mode {
 			t.Errorf("modparams = %v, %v; want %s and %s", m, err, tc.interval, tc.mode)
 		}

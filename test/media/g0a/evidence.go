@@ -197,7 +197,7 @@ func kamailioRecord(in EvidenceInput, files []runjson.File) (*runjson.Kamailio, 
 		}
 	}
 	var err error
-	k.Modparams, err = modparams(filepath.Join(in.Dir, "kamailio/g0.cfg"))
+	k.Modparams, err = Modparams(filepath.Join(in.Dir, "kamailio/g0.cfg"))
 	return k, err
 }
 
