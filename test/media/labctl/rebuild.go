@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,7 +58,19 @@ type RebuildRecord struct {
 	StartInventory InventoryCount     `json:"startInventory"`
 	Phases         []lab.Phase        `json:"phases"`
 	Residue        lab.ResidueSummary `json:"residue"`
-	OK             bool               `json:"ok"`
+	// KeysDiffer is whether the build's known_hosts differs from the
+	// previous build's, by SHA-256; ControlPlaneSame whether the control
+	// plane's kubeadm images have the config digests the previous build
+	// record gives. CompareErrors say why a file for them was not read.
+	KeysDiffer           bool              `json:"keysDiffer"`
+	PrevKnownHostsSHA256 string            `json:"prevKnownHostsSHA256"`
+	KnownHostsSHA256     string            `json:"knownHostsSHA256"`
+	ControlPlaneSame     bool              `json:"controlPlaneSame"`
+	PrevBuildSHA256      string            `json:"prevBuildSHA256"`
+	PrevControlPlane     map[string]string `json:"prevControlPlane"`
+	ControlPlane         map[string]string `json:"controlPlane"`
+	CompareErrors        []string          `json:"compareErrors,omitempty"`
+	OK                   bool              `json:"ok"`
 }
 
 // InventoryCount is the lab a rebuild cycle starts from. ImageBytes is
@@ -82,7 +96,8 @@ func (r RebuildRecord) Failure() (phase, reason string) {
 
 // Rebuild runs o.Times cycles in a row, each from a whole running lab of
 // the current build: down, the residue check and up. It writes a record
-// of each, and stops with the lab as it is after a cycle that failed.
+// of each, and stops with the lab as it is after a cycle that failed,
+// kept the host keys or changed the control plane images.
 func Rebuild(ctx context.Context, e Env, o RebuildOptions) ([]RebuildRecord, error) {
 	if !commitRE.MatchString(commit) {
 		return nil, fmt.Errorf("lab rebuild: labctl was built without a full commit ID (%q)", commit)
@@ -104,6 +119,10 @@ func Rebuild(ctx context.Context, e Env, o RebuildOptions) ([]RebuildRecord, err
 			phase, reason := r.Failure()
 			return recs, fmt.Errorf("lab rebuild %d: %s: %s", n, phase, reason)
 		}
+		if !r.KeysDiffer || !r.ControlPlaneSame {
+			return recs, fmt.Errorf("lab rebuild %d: the cycle does not count: keys differ %v, control plane same %v %q",
+				n, r.KeysDiffer, r.ControlPlaneSame, r.CompareErrors)
+		}
 	}
 	return recs, nil
 }
@@ -117,6 +136,12 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	}
 	r := RebuildRecord{Schema: 1, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
 		HostRole: lab.HostRole, StartInventory: inv}
+	// Down removes the keys; build.json stays.
+	r.PrevKnownHostsSHA256 = r.fileSHA256("previous known_hosts", knownHosts(e, r.PrevBuildID))
+	var prev lab.BuildRecord
+	r.PrevBuildSHA256 = r.fileSHA256("previous build.json", filepath.Join(buildDir(e.StateDir, r.PrevBuildID), "build.json"), &prev)
+	r.PrevControlPlane = controlPlaneImages(prev)
+
 	start := e.Now()
 	step := func(name string, f func() error) bool {
 		t := e.Now()
@@ -148,11 +173,52 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 			}
 			r.Phases = append(r.Phases, phaseOf(name, e.Now(), e.Now(), err))
 		}
+		r.KnownHostsSHA256 = r.fileSHA256("known_hosts", knownHosts(e, r.BuildID))
+		r.KeysDiffer = r.PrevKnownHostsSHA256 != "" && r.KnownHostsSHA256 != "" && r.KnownHostsSHA256 != r.PrevKnownHostsSHA256
+		r.ControlPlane = controlPlaneImages(b)
+		r.ControlPlaneSame = len(r.ControlPlane) > 0 && maps.Equal(r.ControlPlane, r.PrevControlPlane)
 		r.OK = err == nil
 	}
 	end := e.Now()
 	r.Start, r.End, r.Seconds = start.UTC(), end.UTC(), end.Sub(start).Seconds()
 	return r, nil
+}
+
+// fileSHA256 returns the SHA-256 of the file at p and decodes it into v,
+// if given. A failure is added to r.CompareErrors under what, without the
+// path, and gives "".
+func (r *RebuildRecord) fileSHA256(what, p string, v ...any) string {
+	b, err := os.ReadFile(p)
+	if err == nil && len(v) > 0 {
+		err = decodeStrict(b, v[0])
+	}
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pe.Err
+	}
+	if err != nil {
+		r.CompareErrors = append(r.CompareErrors, what+": "+err.Error())
+		return ""
+	}
+	return hexSHA256(b)
+}
+
+// knownHosts is the ssh known_hosts file of build buildID.
+func knownHosts(e Env, buildID string) string {
+	return filepath.Join(buildDir(e.StateDir, buildID), "ssh", "known_hosts")
+}
+
+// controlPlaneImages maps the kubeadm images of the control plane VM to
+// their config digests.
+func controlPlaneImages(b lab.BuildRecord) map[string]string {
+	m := map[string]string{}
+	for _, v := range b.VMs {
+		for _, im := range v.Packages.KubeadmImages {
+			if im.Target == lab.RoleControlPlane {
+				m[im.Ref] = im.ConfigDigest
+			}
+		}
+	}
+	return m
 }
 
 // startingLab checks that the host holds the whole lab of the current

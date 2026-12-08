@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,15 +32,15 @@ import (
 
 // wholeLab is a host with the whole lab of testBuild running, current and
 // with its base snapshot, and the up fakes. build makes the lab of an
-// attempt on it.
-func wholeLab(t *testing.T) (h *snapHost, e Env, build func(*Attempt) error) {
+// attempt on it, with cp's images of digest and host keys of its own.
+func wholeLab(t *testing.T, digest string) (h *snapHost, e Env, build func(*Attempt, *lab.BuildRecord) error) {
 	t.Helper()
 	h = newSnapHost(t)
 	h.bootable()
 	newHostReads(t, h.fakeHost)
 	e = h.env()
 	fakeClock(&e)
-	build = func(a *Attempt) error {
+	build = func(a *Attempt, rec *lab.BuildRecord) error {
 		h.labDomains(a.StateFile.BuildID)
 		h.labNetworks(a.StateFile.BuildID)
 		h.labTable = labListing
@@ -50,13 +51,23 @@ func wholeLab(t *testing.T) (h *snapHost, e Env, build func(*Attempt) error) {
 				return err
 			}
 		}
-		return nil
+		rec.VMs = []lab.VMRecord{{Name: "cp", Packages: lab.PackageRecord{KubeadmImages: []lab.ImageRef{
+			{Ref: "registry.k8s.io/kube-apiserver:v1.37.3", ConfigDigest: digest, Target: lab.RoleControlPlane}}}}}
+		p := filepath.Join(a.dir(), "ssh", "known_hosts")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(p, []byte("keys of "+a.StateFile.BuildID), 0o600)
 	}
 	a, err := NewAttempt(e.StateDir, testBuild, prereqRaw())
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = build(a)
+	rec := lab.BuildRecord{Schema: 1, BuildID: testBuild, Commit: testCommit, ObjectFormat: "sha256", HostRole: lab.HostRole}
+	err = build(a, &rec)
+	if err == nil {
+		err = lab.WriteRecord(filepath.Join(a.dir(), "build.json"), rec)
+	}
 	if err == nil {
 		err = a.Publish()
 	}
@@ -73,7 +84,7 @@ func wholeLab(t *testing.T) (h *snapHost, e Env, build func(*Attempt) error) {
 }
 
 func TestStartingLab(t *testing.T) {
-	_, e, _ := wholeLab(t)
+	_, e, _ := wholeLab(t, "sha256:1111")
 	_, n, err := startingLab(t.Context(), e)
 	if want := (InventoryCount{Domains: 5, ActiveDomains: 5, Networks: 2, Snapshots: 5, Table: true, ImageBytes: 8 * 512}); err != nil || n != want {
 		t.Errorf("counted %+v, %v; want %+v", n, err, want)
@@ -114,7 +125,7 @@ func TestStartingLab(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h, e, _ := wholeLab(t)
+			h, e, _ := wholeLab(t, "sha256:1111")
 			change(h, e)
 			if _, _, err := startingLab(t.Context(), e); err == nil {
 				t.Error("no error")
@@ -132,11 +143,11 @@ var rebuildIDs = []string{"lab-20261207T100000Z-0001", "lab-20261207T110000Z-000
 // rebuildHost is a wholeLab where up makes the lab of the next of
 // rebuildIDs in one fake phase, and undefining a domain drops its
 // snapshots, as libvirt does.
-func rebuildHost(t *testing.T) (*snapHost, Env) {
+func rebuildHost(t *testing.T, digest string) (*snapHost, Env) {
 	t.Helper()
-	h, e, build := wholeLab(t)
+	h, e, build := wholeLab(t, digest)
 	ids := rebuildIDs
-	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error { return build(u.a) }})
+	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error { return build(u.a, &u.rec) }})
 	newBuildID = func(time.Time) (string, error) {
 		id := ids[0]
 		ids = ids[1:]
@@ -159,7 +170,7 @@ func phaseNames(r RebuildRecord) string {
 }
 
 func TestRebuildTwice(t *testing.T) {
-	_, e := rebuildHost(t)
+	_, e := rebuildHost(t, "sha256:1111")
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +194,12 @@ func TestRebuildTwice(t *testing.T) {
 		if !r.OK || len(r.Residue.Violations) != 0 || r.Residue.BuildID != prev {
 			t.Errorf("cycle %d: ok %v, residue %+v; want ok, no violations, of %s", i+1, r.OK, r.Residue, prev)
 		}
+		cp := map[string]string{"registry.k8s.io/kube-apiserver:v1.37.3": "sha256:1111"}
+		if !r.KeysDiffer || r.PrevKnownHostsSHA256 != hexSHA256([]byte("keys of "+prev)) || r.KnownHostsSHA256 != hexSHA256([]byte("keys of "+r.BuildID)) ||
+			!r.ControlPlaneSame || !maps.Equal(r.ControlPlane, cp) || !maps.Equal(r.PrevControlPlane, cp) || r.PrevBuildSHA256 == "" || r.CompareErrors != nil {
+			t.Errorf("cycle %d: keys %v %s to %s, control plane %v %v to %v, previous build.json %q, errors %q; want new keys, the same %v",
+				i+1, r.KeysDiffer, r.PrevKnownHostsSHA256, r.KnownHostsSHA256, r.ControlPlaneSame, r.PrevControlPlane, r.ControlPlane, r.PrevBuildSHA256, r.CompareErrors, cp)
+		}
 		if r.Seconds != r.End.Sub(r.Start).Seconds() || r.Start.After(r.Phases[0].Start) {
 			t.Errorf("cycle %d: %v s from %v to %v; want the span, starting at the first phase", i+1, r.Seconds, r.Start, r.End)
 		}
@@ -197,8 +214,62 @@ func TestRebuildTwice(t *testing.T) {
 	}
 }
 
+// notCounted checks that a rebuild of two cycles stopped after the first,
+// which passed but kept the keys or changed the control plane, and left
+// its lab in place.
+func notCounted(t *testing.T, e Env, recs []RebuildRecord, err error) RebuildRecord {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "lab rebuild 1: the cycle does not count") || len(recs) != 1 {
+		t.Fatalf("%d records, %v; want 1 and a cycle that does not count", len(recs), err)
+	}
+	if !recs[0].OK {
+		t.Errorf("ok %v; want ok", recs[0].OK)
+	}
+	if s := load(t, e.StateDir); buildOf(s.Current) != rebuildIDs[0]+"/ready" {
+		t.Errorf("current %s; want the cycle's lab %s left in place", buildOf(s.Current), rebuildIDs[0])
+	}
+	return recs[0]
+}
+
+func TestRebuildControlPlaneChanged(t *testing.T) {
+	_, e := rebuildHost(t, "sha256:1111")
+	rec := lab.BuildRecord{Schema: 1, BuildID: testBuild, Commit: testCommit, ObjectFormat: "sha256", HostRole: lab.HostRole,
+		VMs: []lab.VMRecord{{Name: "cp", Packages: lab.PackageRecord{KubeadmImages: []lab.ImageRef{
+			{Ref: "registry.k8s.io/kube-apiserver:v1.37.3", ConfigDigest: "sha256:2222", Target: lab.RoleControlPlane}}}}}}
+	if err := lab.WriteRecord(filepath.Join(e.StateDir, "builds", testBuild, "build.json"), rec); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if r := notCounted(t, e, recs, err); r.ControlPlaneSame || r.PrevControlPlane["registry.k8s.io/kube-apiserver:v1.37.3"] != "sha256:2222" {
+		t.Errorf("control plane same %v, previous %v; want false, sha256:2222", r.ControlPlaneSame, r.PrevControlPlane)
+	}
+}
+
+func TestRebuildPrevBuildUnreadable(t *testing.T) {
+	_, e := rebuildHost(t, "sha256:1111")
+	if err := os.WriteFile(filepath.Join(e.StateDir, "builds", testBuild, "build.json"), []byte(`{"schema": 1, "extra": 2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	r := notCounted(t, e, recs, err)
+	if len(r.CompareErrors) != 1 || !strings.HasPrefix(r.CompareErrors[0], "previous build.json: ") || strings.Contains(r.CompareErrors[0], e.StateDir) || r.PrevBuildSHA256 != "" {
+		t.Errorf("compare errors %q, previous build.json %q; want one decode error without the path", r.CompareErrors, r.PrevBuildSHA256)
+	}
+}
+
+func TestRebuildKeysKept(t *testing.T) {
+	_, e := rebuildHost(t, "sha256:1111")
+	if err := os.WriteFile(knownHosts(e, testBuild), []byte("keys of "+rebuildIDs[0]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
+	if r := notCounted(t, e, recs, err); r.KeysDiffer || r.KnownHostsSHA256 != r.PrevKnownHostsSHA256 {
+		t.Errorf("keys differ %v, %s to %s; want false, the same", r.KeysDiffer, r.PrevKnownHostsSHA256, r.KnownHostsSHA256)
+	}
+}
+
 func TestRebuildRequiresLab(t *testing.T) {
-	h, e := rebuildHost(t)
+	h, e := rebuildHost(t, "sha256:1111")
 	h.networks[lab.MediaNetwork].active = false
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	if err == nil || !strings.Contains(err.Error(), "labctl up and labctl snapshot") || len(recs) != 0 {
@@ -213,7 +284,7 @@ func TestRebuildRequiresLab(t *testing.T) {
 }
 
 func TestRebuildCanceled(t *testing.T) {
-	h, e := rebuildHost(t)
+	h, e := rebuildHost(t, "sha256:1111")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	recs, err := Rebuild(ctx, e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
@@ -223,7 +294,7 @@ func TestRebuildCanceled(t *testing.T) {
 }
 
 func TestRebuildResidueBlocks(t *testing.T) {
-	h, e := rebuildHost(t)
+	h, e := rebuildHost(t, "sha256:1111")
 	h.iptables = "-A FORWARD -i lab-mgmt -j ACCEPT\n"
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	if err == nil || len(recs) != 1 {
@@ -240,7 +311,7 @@ func TestRebuildResidueBlocks(t *testing.T) {
 }
 
 func TestRebuildStopsOnFailure(t *testing.T) {
-	h, e := rebuildHost(t)
+	h, e := rebuildHost(t, "sha256:1111")
 	h.fail[virshKey("snapshot-create-as", "--domain", "dravoip-lab-worker-b", "--name", lab.SnapshotName, "--description", rebuildIDs[0]+"/1", "--atomic")] = errExit
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	if err == nil || !strings.Contains(err.Error(), "lab rebuild 1: snapshot: ") || len(recs) != 1 {
@@ -256,7 +327,7 @@ func TestRebuildStopsOnFailure(t *testing.T) {
 }
 
 func TestRebuildUpFailsBetweenPhases(t *testing.T) {
-	_, e := rebuildHost(t)
+	_, e := rebuildHost(t, "sha256:1111")
 	newBuildID = func(time.Time) (string, error) { return "", errors.New("no random bytes") }
 	recs, err := Rebuild(t.Context(), e, RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2})
 	if err == nil || len(recs) != 1 {
@@ -269,7 +340,7 @@ func TestRebuildUpFailsBetweenPhases(t *testing.T) {
 
 func TestRebuildRecordPublic(t *testing.T) {
 	for _, c := range []string{"passing", "residue", "prereq"} {
-		h, e := rebuildHost(t)
+		h, e := rebuildHost(t, "sha256:1111")
 		h.tables = append(h.tables, "table inet private_firewall")
 		h.qemu["private-vm.xml"] = "f <domain/>"
 		switch c {
