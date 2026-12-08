@@ -422,8 +422,9 @@ func TestRunSettlesLeftIntents(t *testing.T) {
 	}
 }
 
-// A relaxation other than a grant that took effect at start is row 5,
-// which stops the start: left open, it would refuse every relaxation.
+// A relaxation that took effect at start on a block that is not cooling
+// in this boot is row 5 the node does not complete. It stops the start:
+// left open, it would refuse every relaxation.
 func TestRunStopsOnConfirmedRelax(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
@@ -440,6 +441,77 @@ func TestRunStopsOnConfirmedRelax(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run with a relaxation that took effect did not end")
+	}
+}
+
+// A relaxation of this boot whose CAS the record shows, left uncommitted
+// by the process that sent it, is completed at the next start (row 5): a
+// grant gets its files and holds the block, a cooled block is offered.
+func TestRunCompletesRow5(t *testing.T) {
+	cooled := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.CoolingToAvailable, State: reconcile.Sent,
+		Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+	for _, c := range []struct {
+		name  string
+		in    reconcile.Intent
+		state string // of the block as the process ended
+		shown bool   // the record shows the CAS; else RetryCAS sends it
+		want  string
+	}{
+		{"grant", sentGrant, "Available", true, "Prepared"},
+		{"cooled block", cooled, "Cooling", true, "Available"},
+		{"cooled block, CAS sent again", cooled, "Cooling", false, "Available"},
+	} {
+		t.Run(c.name, func(t *testing.T) { completesRow5(t, c.in, c.state, c.shown, c.want) })
+	}
+}
+
+// completesRow5 leaves in with the block in state left, and with its CAS
+// on the record if shown, and checks that the block is want after a
+// restart.
+func completesRow5(t *testing.T, in reconcile.Intent, left string, shown bool, want string) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	leaveIntent(t, tn, dir, in)
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w []ids.WriteID
+	var target uint64
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		stored, _, err := tx.Intent(testRecord, in.TxnID)
+		if err != nil {
+			return err
+		}
+		target = stored.TargetGen
+		if w, err = tx.Attempts(testRecord, in.TxnID); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.StateBootID = left, tn.BootID
+			return nil
+		})
+	})
+	if err := errors.Join(err, db.Close()); err != nil || len(w) != 1 {
+		t.Fatalf("attempts %v, %v", w, err)
+	}
+	if shown {
+		st := tn.api.eo.Status
+		st.TxnID, st.WriteID, st.Generation = in.TxnID.String(), w[0].String(), int64(target)
+		tn.api.put(st)
+	}
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if b := tn.block(t); b.State != want {
+		t.Errorf("block %s after the restart, want %s", b.State, want)
+	}
+	if _, err := tn.prepare(t); err != nil {
+		t.Errorf("Prepare after the restart: %v", err)
+	}
+	if err := r.stop(); err != nil {
+		t.Error(err)
 	}
 }
 

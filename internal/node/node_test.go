@@ -58,6 +58,7 @@ type fakeAPI struct {
 	onCAS      func()
 	listErrs   int // List fails this many times first
 	statusErrs int // UpdateStatus fails this many times first
+	lostCAS    int // this many CASes take effect and fail all the same
 }
 
 func (a *fakeAPI) Get(ctx context.Context, _ string) (*v1alpha1.EndpointOwnership, time.Time, error) {
@@ -80,7 +81,8 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	if rv != a.eo.ResourceVersion {
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
 	}
-	if eo.Status.TxnID != a.eo.Status.TxnID && a.onCAS != nil {
+	cas := eo.Status.TxnID != a.eo.Status.TxnID
+	if cas && a.onCAS != nil {
 		a.onCAS()
 	}
 	if err := ctx.Err(); err != nil {
@@ -88,6 +90,10 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	}
 	request := eo.Status.WitnessRequest.Nonce != a.eo.Status.WitnessRequest.Nonce
 	a.put(eo.Status)
+	if cas && a.lostCAS > 0 {
+		a.lostCAS--
+		return nil, errors.New("timeout")
+	}
 	out := a.eo.DeepCopy()
 	if request {
 		st := eo.Status

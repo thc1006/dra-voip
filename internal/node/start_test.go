@@ -192,6 +192,22 @@ func TestReconcileStartRetriesInit(t *testing.T) {
 	}
 }
 
+// A first initialization whose CAS took effect without an answer is
+// committed on the next round (row 5).
+func TestReconcileStartCompletesInit(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.lostCAS = 1
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("second round: %v", err)
+	}
+	if g, err := tn.gen(t); err != nil || g.LocalGen != 1 || g.AckedGen != 1 || tn.api.eo.Status.Generation != 1 {
+		t.Errorf("record %+v, %v, external generation %d; want generation 1 on both sides", g, err, tn.api.eo.Status.Generation)
+	}
+}
+
 func TestReconcileStartRefusesOtherRows(t *testing.T) {
 	for _, c := range []struct {
 		name string

@@ -82,9 +82,10 @@ func (e *RowError) Error() string {
 }
 
 // reconcileStart runs the reconcile table for n's record against eo at
-// start (design L415): row 6 initializes the record, row 11 goes on to
-// row 12, and row 12 is the normal case, where the first start of a boot
-// writes its bootNonce; a round without a conclusion is retried.
+// start (design L415): row 5 completes an intent of this boot or an
+// initialization, row 6 initializes the record, row 11 goes on to row 12,
+// and row 12 is the normal case, where the first start of a boot writes
+// its bootNonce; a round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -130,6 +131,12 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return err
 	case d.Row == reconcile.NoConclusion:
 		return fmt.Errorf("%w: record %s: the socket scan is not complete", reconcile.ErrRetry, n.Record)
+	case d.Row == 5 && (d.KeepInit || e.BootNonce == n.Reconcile.BootNonce):
+		i := slices.IndexFunc(l.OpenIntents, func(in reconcile.Intent) bool { return in.TxnID == e.TxnID })
+		if err := n.complete(ctx, l.OpenIntents[i]); err != nil {
+			return err
+		}
+		return n.reconcileStart(ctx, eo)
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row != 12 && d.Then != 12:
@@ -144,9 +151,8 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 
 // settleLeft settles the intents an earlier process left open (decision
 // 8): one never sent is abandoned and a sent one goes through RetryCAS,
-// and one that took effect is row 5, not handled yet. A sent grant stays
-// open for the claim's next Prepare, which settles and commits it in one
-// call: settled here, a start before that Prepare would find row 5.
+// and one that took effect is completed as row 5. A sent grant stays open
+// for the claim's next Prepare, which settles and commits it in one call.
 func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open bool, err error) {
 	for _, in := range intents {
 		switch {
@@ -164,10 +170,47 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 			return false, err
 		}
 		if in.State == reconcile.Confirmed {
-			return false, &RowError{n.Record, 5}
+			if err := n.complete(ctx, in); err != nil {
+				return false, err
+			}
 		}
 	}
 	return open, nil
+}
+
+// complete is row 5 (design L420) for intent in, whose CAS took effect:
+// an initialization is committed, a grant once its files are written,
+// and a relaxation of a block cooling in this boot makes it Available.
+// Any other intent stops the start: an AuthorizeStart, whose caller this
+// process cannot check, or a relaxation of an earlier boot.
+func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	if in.State == reconcile.Sent {
+		// The record shows the CAS, so RetryCAS confirms it.
+		if in, err = n.Reconcile.RetryCAS(ctx, in.TxnID); err != nil {
+			return err
+		}
+	}
+	switch {
+	case in.Init:
+		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+	case in.Kind == reconcile.Grant:
+		done, err := n.fillGrant(ctx, in)
+		if err == nil && !done {
+			err = fmt.Errorf("%w: grant %v was abandoned", reconcile.ErrRetry, in.TxnID)
+		}
+		return err
+	case in.Body.ToState == "Available":
+		var b state.BlockRecord
+		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, _, err = tx.tx.Block(n.Record, in.Body.Block); return err }); err != nil {
+			return err
+		}
+		if b.State == "Cooling" && b.StateBootID == n.BootID {
+			return n.commitOffer(ctx, in)
+		}
+	}
+	return &RowError{n.Record, 5}
 }
 
 // writeNonce writes this boot's bootNonce into eo, with a new writeID,
