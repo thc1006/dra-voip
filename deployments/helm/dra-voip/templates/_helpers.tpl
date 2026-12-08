@@ -61,3 +61,23 @@ request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespa
 {{- define "dra-voip.isCtl" -}}
 request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespace" . }}:voip-controller'
 {{- end -}}
+
+{{/*
+CEL: relayContainers as a list of [[image], command, args, readinessProbe];
+Kubernetes' CEL takes no map literal whose values have two types.
+*/}}
+{{- define "dra-voip.relayContainers" -}}
+{{- if not .Values.relayContainers -}}
+{{- fail "relayContainers: list what the relay Pods' containers may run" -}}
+{{- end -}}
+{{- $out := list -}}
+{{- range .Values.relayContainers -}}
+{{- if not (regexMatch "^[^@]+@sha256:[0-9a-f]{64}$" (toString .image)) -}}
+{{- fail (printf "relayContainers: image must be NAME@sha256:<64 hex>, not %q" (toString .image)) -}}
+{{- else if not .command -}}
+{{- fail (printf "relayContainers: %s has no command" .image) -}}
+{{- end -}}
+{{- $out = append $out (list (list .image) .command (default list .args) (default list .readinessProbe)) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}

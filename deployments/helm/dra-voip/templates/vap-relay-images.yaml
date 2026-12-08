@@ -1,0 +1,58 @@
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# A relay Pod runs only the images, commands and readiness probes that
+# relayContainers lists: no hook, other probe or environment starts or
+# changes a process, and no volume but emptyDir and the ServiceAccount
+# token can put a program in place of the listed one. kubelet restarts a
+# container whose definition changes, whatever the restartPolicy, so an
+# update keeps the images too.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relay-images.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: allowed
+      expression: >-
+        {{ include "dra-voip.relayContainers" . }}
+    - name: containers
+      expression: object.spec.containers + object.spec.?initContainers.orValue([])
+  validations:
+    - expression: >-
+        variables.containers.all(c, variables.allowed.exists(a, a[0] == [c.image] &&
+        a[1] == c.?command.orValue([]) && a[2] == c.?args.orValue([]) &&
+        a[3] == c.?readinessProbe.?exec.?command.orValue([])))
+      message: every container of a relay Pod runs an image, command, args and readiness probe that relayContainers lists
+    - expression: >-
+        variables.containers.all(c, !has(c.lifecycle) && !has(c.livenessProbe) && !has(c.startupProbe) &&
+        !has(c.env) && !has(c.envFrom) && !has(c.workingDir))
+      message: a relay container has no lifecycle hooks, liveness or startup probe, env, envFrom or workingDir
+    - expression: >-
+        object.spec.?volumes.orValue([]).all(v, has(v.emptyDir) || (has(v.projected) &&
+        v.projected.sources.all(s, has(s.serviceAccountToken) || has(s.downwardAPI) ||
+        (has(s.configMap) && s.configMap.name == 'kube-root-ca.crt'))))
+      message: a relay Pod has only emptyDir volumes and the projected ServiceAccount token
+    - expression: >-
+        request.operation != 'UPDATE' || variables.containers.map(c, c.image) ==
+        (oldObject.spec.containers + oldObject.spec.?initContainers.orValue([])).map(c, c.image)
+      message: the images of a relay Pod do not change
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relay-images.dra.voip
+spec:
+  policyName: relay-images.dra.voip
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson .Values.managedNamespaces }}

@@ -62,7 +62,8 @@ func install(t *testing.T, e *env) {
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	cmd := exec.CommandContext(t.Context(), helm, "template", "dra-voip", filepath.Join("..", "..", "deployments", "helm", "dra-voip"),
 		"--namespace", system, "--kube-version", kubeVersion, "--include-crds", "--set", "witness.source=none",
-		"--set", "managedNamespaces={"+managed+"}", "--set", "images.node=node"+digest, "--set", "images.controller=controller"+digest)
+		"--set", "managedNamespaces={"+managed+"}", "--set", "images.node=node"+digest, "--set", "images.controller=controller"+digest,
+		"--set-json", "relayContainers="+relayContainersJSON)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

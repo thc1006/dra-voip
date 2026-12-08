@@ -38,6 +38,8 @@ const (
 	namespace       = "dra-voip-system"
 	nodeImage       = "localhost/dra-voip/dra-voip-node@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	controllerImage = "localhost/dra-voip/voip-controller@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	relayContainers = `[{"image": "localhost/dra-voip/voip-relay@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		"command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]}]`
 )
 
 // object is one rendered object and the helm binary that rendered it.
@@ -62,7 +64,8 @@ func renderWith(t *testing.T, version string, args ...string) ([]object, error) 
 	t.Helper()
 	helm := helmtest.Bin(t, filepath.Join("..", "..", "..", "_output", "helm"), version)
 	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3",
-		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`}, args...)
+		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`,
+		"--set-json", "relayContainers=" + relayContainers}, args...)
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(t.Context(), helm, args...)
 	cmd.Stderr = &stderr
@@ -140,6 +143,9 @@ func TestInstallGuards(t *testing.T) {
 		{[]string{"--set", "images.node=localhost/dra-voip/dra-voip-node:dev"}, `images.node must be NAME@sha256:<64 hex>, not "localhost/dra-voip/dra-voip-node:dev"`},
 		{[]string{"--set", "witness.source=Kamailio"}, `witness.source must be kamailio or none, not "Kamailio"`},
 		{[]string{"--set", "adminGroup=ops'"}, `adminGroup must be a group name without quotes or backslashes, not "ops'"`},
+		{[]string{"--set-json", "relayContainers=[]"}, "relayContainers: list what the relay Pods' containers may run"},
+		{[]string{"--set-json", `relayContainers=[{"image": "r:dev", "command": ["r"]}]`}, `relayContainers: image must be NAME@sha256:<64 hex>, not "r:dev"`},
+		{[]string{"--set-json", `relayContainers=[{"image": "` + nodeImage + `"}]`}, "relayContainers: " + nodeImage + " has no command"},
 	} {
 		if _, err := render(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("render %q: %v, want %q", c.args, err, c.want)

@@ -69,7 +69,7 @@ fake "$tmp/bin" podman 'case "$1 $2" in
   "exec dravoip-g1-demo-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
   inspect*) echo 10.89.1.3 ;;
 esac'
-fake "$tmp/bin" go 'echo "manifests of $*"'
+fake "$tmp/bin" go 'printf -- "---\nkind: EndpointOwnership\n---\napiVersion: v1\nkind: Pod\n"'
 # HEAD is c1; FAKE_DIRTY=1 gives the tree uncommitted changes.
 fake "$tmp/bin" git '[[ $3 != diff ]] || exit "${FAKE_DIRTY:-0}"
 echo c1'
@@ -79,6 +79,12 @@ fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
 [[ $FAKE_FAIL != modules || $(wc -l <"$FAKE_LOG/lsmod") -lt 2 ]] || echo "nf_conntrack 1 0"'
 fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get node") echo uuid-1 ;;
+  "create --dry-run=client")
+    grep -q "^kind: Pod$" "${@: -1}" || exit 1
+    echo "{\"spec\": {\"initContainers\": [{\"name\": \"install\", \"image\": \"r@sha256:d\", \"command\": [\"voip-relay\", \"install\"]}],
+      \"containers\": [{\"name\": \"relay\", \"image\": \"e@sha256:d\", \"command\": [\"voip-relay\", \"run\"], \"args\": [\"-v\"],
+        \"readinessProbe\": {\"exec\": {\"command\": [\"voip-relay\", \"probe\"]}}}]}}"
+    ;;
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}}]}" ;;
   "get relayepochs") echo "{\"items\": [{}]}" ;;
   "wait -n")
@@ -185,6 +191,8 @@ check "demo installs the chart in its namespace" logged helm "install dra-voip $
 check "demo installs the chart by digest" logged helm \
   "--set images.node=localhost/dra-voip/dra-voip-node:t@sha256:d --set images.controller=localhost/dra-voip/voip-controller:t@sha256:d"
 check "demo manages the namespace its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1}"
+check "demo lets relay-1's containers run, init first" logged helm \
+  '--set-json relayContainers=[{"image":"r@sha256:d","command":["voip-relay","install"],"args":[],"readinessProbe":[]},{"image":"e@sha256:d","command":["voip-relay","run"],"args":["-v"],"readinessProbe":["voip-relay","probe"]}]'
 check "demo applies the manifests" logged kubectl "apply -f $tmp/out/manifests.yaml"
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
