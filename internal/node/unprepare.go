@@ -202,6 +202,9 @@ func (n *Node) release(ctx context.Context, uid, block string) error {
 // longer names before the node reports it.
 const PodGoneTime = 2 * time.Minute
 
+// podsGoneEvery is how often the report lists the claims.
+const podsGoneEvery = PodGoneTime / 4
+
 // podGone is a held block whose claim no longer names its Pod: since when,
 // in CLOCK_BOOTTIME, and whether it was reported.
 type podGone struct {
@@ -209,11 +212,15 @@ type podGone struct {
 	reported bool
 }
 
-// reportPodsGone logs and records, once per claim, a block that stays held
-// for PodGoneTime after its ResourceClaim is gone or no longer reserved for
-// the block's Pod: kubelet has not called Unprepare. The node cannot read
-// Pods; the claims of its namespaces name their Pods.
+// reportPodsGone logs and records, once per claim and process, a block
+// that stays held for PodGoneTime after its ResourceClaim is gone or no
+// longer reserved for the block's Pod: kubelet has not called Unprepare.
+// The node cannot read Pods; the claims of its namespaces name their Pods.
 func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) error {
+	now := n.Boottime()
+	if n.gone != nil && time.Duration(now-n.listed) < podsGoneEvery {
+		return nil
+	}
 	var held []state.NamedBlock
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		all, err := tx.tx.Blocks(n.Record)
@@ -239,11 +246,12 @@ func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) er
 		}
 		for _, c := range l.Items {
 			for _, r := range c.Status.ReservedFor {
-				reserved[string(c.UID)+"/"+string(r.UID)] = true
+				if r.APIGroup == "" && r.Resource == "pods" {
+					reserved[string(c.UID)+"/"+string(r.UID)] = true
+				}
 			}
 		}
 	}
-	now := n.Boottime()
 	gone := map[string]podGone{}
 	for _, b := range held {
 		if reserved[b.ClaimUID+"/"+b.PodUID] {
@@ -260,6 +268,6 @@ func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) er
 		}
 		gone[b.ClaimUID] = g
 	}
-	n.gone = gone
+	n.gone, n.listed = gone, now
 	return nil
 }

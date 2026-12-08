@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
@@ -279,7 +280,8 @@ func TestRequestEvents(t *testing.T) {
 }
 
 // A block whose claim is gone from the API stays held until kubelet calls
-// Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once.
+// Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once. The
+// claims are listed at most once per podsGoneEvery.
 func TestReportPodsGone(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
@@ -290,17 +292,20 @@ func TestReportPodsGone(t *testing.T) {
 	c := testClaim(testUID)
 	c.Name = "relay-1-endpoint"
 	kube := fake.NewClientset(c)
+	const every = podsGoneEvery
 	for _, s := range []struct {
 		after   time.Duration
 		deleted bool
 		want    int
+		lists   int
 	}{
-		{0, false, 0},
-		{2 * PodGoneTime, false, 0},
-		{2 * PodGoneTime, true, 0},
-		{3*PodGoneTime - 1, true, 0},
-		{3 * PodGoneTime, true, 1},
-		{4 * PodGoneTime, true, 1},
+		{0, false, 0, 1},
+		{every - 1, false, 0, 1},
+		{2 * PodGoneTime, false, 0, 2},
+		{2*PodGoneTime + every, true, 0, 3},
+		{3*PodGoneTime + every - 1, true, 0, 4},
+		{3*PodGoneTime + 2*every - 1, true, 1, 5},
+		{4*PodGoneTime + 2*every, true, 1, 6},
 	} {
 		if s.deleted && c != nil {
 			if err := kube.ResourceV1().ResourceClaims(c.Namespace).Delete(t.Context(), c.Name, metav1.DeleteOptions{}); err != nil {
@@ -316,9 +321,54 @@ func TestReportPodsGone(t *testing.T) {
 		if events != s.want || warnings != s.want {
 			t.Errorf("after %v, claim deleted %v: %d events and %d warnings, want %d", s.after, s.deleted, events, warnings, s.want)
 		}
+		lists := 0
+		for _, a := range kube.Actions() {
+			if a.GetVerb() == "list" {
+				lists++
+			}
+		}
+		if lists != s.lists {
+			t.Errorf("after %v: %d lists of claims, want %d", s.after, lists, s.lists)
+		}
 	}
 	want := `"kind":"pod-gone","data":{"block":"` + testBlock + `","claim":"` + testUID + `","pod":"` + testPod + `"}`
 	if !strings.Contains(tn.log.String(), want) {
 		t.Errorf("events %q, want %s", tn.log.String(), want)
+	}
+}
+
+// Only a core Pod of the block's Pod UID in its claim's reservedFor keeps
+// a held block from being reported.
+func TestReportPodsGoneConsumers(t *testing.T) {
+	const other = "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+	for _, c := range []struct {
+		name     string
+		reserved []resourceapi.ResourceClaimConsumerReference
+		want     int
+	}{
+		{"its Pod and another consumer", []resourceapi.ResourceClaimConsumerReference{
+			{Resource: "pods", Name: "relay-1", UID: testPod}, {APIGroup: "example.com", Resource: "widgets", Name: "w", UID: other}}, 0},
+		{"another Pod", []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "relay-2", UID: other}}, 1},
+		{"pods of another group", []resourceapi.ResourceClaimConsumerReference{
+			{APIGroup: "example.com", Resource: "pods", Name: "relay-1", UID: testPod}}, 1},
+		{"another core resource", []resourceapi.ResourceClaimConsumerReference{{Resource: "widgets", Name: "relay-1", UID: testPod}}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newTestNode(t)
+			tn.mustPrepare(t)
+			claim := testClaim(testUID)
+			claim.Name = "relay-1-endpoint"
+			claim.Status.ReservedFor = c.reserved
+			kube := fake.NewClientset(claim)
+			for _, after := range []time.Duration{0, PodGoneTime} {
+				tn.Boottime = func() int64 { return 42 + int64(after) }
+				if err := tn.reportPodsGone(t.Context(), kube); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := strings.Count(tn.log.String(), `"kind":"pod-gone"`); got != c.want {
+				t.Errorf("%d pod-gone events, want %d", got, c.want)
+			}
+		})
 	}
 }
