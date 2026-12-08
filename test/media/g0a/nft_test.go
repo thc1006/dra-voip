@@ -269,3 +269,11 @@ func TestPreBlockRule(t *testing.T) {
 		t.Error("PreBlockRule of a call through relay-2: no error")
 	}
 }
+
+func TestHalfBlockRule(t *testing.T) {
+	got, err := HalfBlockRule(topology.G0a(), m01)
+	want := `add rule inet dravoip in ip saddr 10.77.10.21 udp dport 20000-20255 numgen inc mod 2 == 0 counter drop comment "dravoip:block"`
+	if err != nil || got != want {
+		t.Errorf("HalfBlockRule = %q, %v; want %q", got, err, want)
+	}
+}

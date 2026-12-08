@@ -71,6 +71,13 @@ func PreBlockRule(t topology.Topology, c Call, variant string) (string, error) {
 	return "", fmt.Errorf("T5 has no variant %q", variant)
 }
 
+// HalfBlockRule is T7's rule: the port block of every second packet, so
+// the rest still reaches the callee. Check it with CheckModules.
+func HalfBlockRule(t topology.Topology, c Call) (string, error) {
+	rule, err := PortBlockRule(t, c)
+	return strings.Replace(rule, " counter drop", " numgen inc mod 2 == 0 counter drop", 1), err
+}
+
 // NFT is nftclock in the nft-helper container in relay-1's network
 // namespace, with nft -a -e -i running for the whole call.
 type NFT struct {

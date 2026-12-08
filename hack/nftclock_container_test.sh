@@ -19,11 +19,11 @@
 # Runs nftclock against the real nft in a container of the nft-helper image,
 # which only hosts the static binary mounted read-only, in a network
 # namespace of its own, with -a as g0a runs it: three preps, a held rule and
-# its replace by handle, an inject, a list of the rules and an inject nft
-# rejects; then a prep without -a, which echoes no handle, and an out rule
-# that counts two packets sent from the namespace. The rules need only
-# nf_tables, which must be loaded already; the run fails if the host's
-# module list changes. Needs podman and localhost/dra-voip/nft-helper:0.1, so
+# its replace by handle, a block and a half block, a list of the rules and
+# an inject nft rejects; then a prep without -a, which echoes no handle, and
+# an out rule that counts two packets sent from the namespace. The rules
+# need nf_tables and nft_numgen, which must be loaded already; the run fails
+# if the host's module list changes. Needs podman and localhost/dra-voip/nft-helper:0.1, so
 # make verify does not run it; run make test-nftclock by hand after each
 # change to test/media/cmd/nftclock.
 
@@ -46,7 +46,9 @@ if [[ -n $(podman ps -aq --filter "label=$label") ]]; then
   fail "containers labeled $label exist; remove them with: podman rm -f $name"
 fi
 before=$(modules)
-grep -qx nf_tables <<<"$before" || fail "nf_tables is not loaded; this test does not load modules"
+for m in nf_tables nft_numgen; do
+  grep -qx $m <<<"$before" || fail "$m is not loaded; this test does not load modules"
+done
 make -s -C "$root" nftclock
 
 # helper runs its args in the nft-helper on the commands of stdin, and removes
@@ -70,6 +72,7 @@ out=$(printf '%s\n' \
   'prep add rule inet dravoip in ip saddr 10.77.10.22 counter drop comment "dravoip:hold"' \
   'inject unblock replace rule inet dravoip in handle 3 ip saddr 10.77.10.22 counter comment "dravoip:hold"' \
   "inject block add rule inet dravoip in $rule" \
+  "inject half add rule inet dravoip in ${rule/counter drop/numgen inc mod 2 == 0 counter drop}" \
   'list list table inet dravoip' \
   'inject bad add rule inet dravoip nosuch ip saddr 10.77.10.21 drop' | helper nftclock -a) || fail "nftclock -a exited $?: $out"
 echo "$out"
@@ -97,6 +100,8 @@ grep -q $'^\t\tip saddr 10.77.10.22 counter packets 0 bytes 0 comment "dravoip:h
 read -r _ _ emin emax < <(grep '^inject block ' <<<"$out") || fail "no inject reply"
 ((emin <= emax)) || fail "E_min $emin is after E_max $emax"
 grep -q 'counter packets 0 bytes 0 drop comment "dravoip:block" # handle' <<<"$out" || fail "the listing lacks the rule"
+grep -q 'numgen inc mod 2 0 counter packets 0 bytes 0 drop comment "dravoip:block" # handle 5' <<<"$out" ||
+  fail "the listing lacks the half block"
 grep -qx end <<<"$out" || fail "the listing did not end"
 grep -q 'udp sport 20000-20255 counter packets 2 bytes 58 drop comment "dravoip:pre-block"' <<<"$sent" ||
   fail "the out rule did not count the two packets"
