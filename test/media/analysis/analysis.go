@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 )
@@ -92,6 +93,31 @@ type Direction struct {
 	// Tail is nil without an injection, Coverage where PASS is not judged.
 	Tail     *Tail     `json:"tail,omitempty"`
 	Coverage *Coverage `json:"coverage,omitempty"`
+	Frames   []Frame   `json:"frames"`
+}
+
+// Frame is where a frame of a received packet is in the recording, and
+// how it was placed there.
+type Frame struct {
+	Seq uint16 `json:"seq"`
+	// Frame is 0 or 1, the packet's first or second 80 samples.
+	Frame  int    `json:"frame"`
+	Method string `json:"method"`
+	// Pos is -1 if unplaced; Lo and Hi bound it.
+	Pos int64 `json:"pos"`
+	Lo  int64 `json:"lo"`
+	Hi  int64 `json:"hi"`
+}
+
+var methods = [...]string{align.Unplaced: "unplaced", align.Exact: "exact", align.Correlated: "correlated", align.Bracketed: "bracketed"}
+
+// Frames returns placed, align.Place's frames of recv, by sequence number.
+func Frames(recv align.Stream, placed []align.Placed) []Frame {
+	var out []Frame
+	for _, p := range placed {
+		out = append(out, Frame{recv.Pkts[p.Pkt].Seq, p.Frame, methods[p.Method], p.Pos, p.Lo, p.Hi})
+	}
+	return out
 }
 
 // Coverage is what PASS observed: its participating and nominal cells,
