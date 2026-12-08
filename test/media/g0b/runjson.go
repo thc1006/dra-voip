@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,6 +28,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -86,6 +88,7 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 	if l.HostStateSHA256, err = hostState(filepath.Join(hostRunDir(d, rc), "before")); err != nil {
 		return nil, err
 	}
+	l.Monitors = monitors(s, rc.Dir, ref)
 	k := &l.KernelState
 	if h, ok := d.buildHost(); ok {
 		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: lab.HostRole, Release: h.Kernel.Release})
@@ -117,6 +120,72 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 		k.TaintAdded = s.After.TaintAdded != 0
 	}
 	return l, nil
+}
+
+// monitored are the sources of maintenance windows a run watches.
+var monitored = []string{"clock-step", "kernel-clock-message", "boot-id-change", "steal-time"}
+
+// monitors are the watches on each source of maintenance windows of run
+// s in dir, over every machine: one covers the run only if each machine's
+// did. A journal source has the span of the lab host's journal.
+func monitors(s Session, dir string, ref func(string) runjson.ID) []runjson.Monitor {
+	var out []runjson.Monitor
+	for _, src := range monitored {
+		var m *runjson.Monitor
+		ready, sampled := true, true
+		for _, rec := range s.Monitors {
+			if rec.Source != src {
+				continue
+			}
+			if m == nil {
+				m = &runjson.Monitor{Source: runjson.MaintenanceSource(src), File: ref("lab-monitors"), From: rec.From, To: rec.To,
+					LastSampleAt: &rec.LastSample, EndReason: EndStopped}
+			}
+			if rec.From.After(m.From) {
+				m.From = rec.From
+			}
+			if rec.To.Before(m.To) {
+				m.To = rec.To
+			}
+			if rec.LastSample.Before(*m.LastSampleAt) {
+				m.LastSampleAt = &rec.LastSample
+			}
+			if rec.End != EndStopped && m.EndReason == EndStopped {
+				m.EndReason = runjson.MonitorEnd(rec.End)
+			}
+			ready, sampled = ready && rec.Ready, sampled && !rec.LastSample.IsZero()
+		}
+		if m == nil {
+			continue
+		}
+		m.From, m.To = m.From.UTC(), m.To.UTC()
+		if ready {
+			m.ReadyAt = &m.From
+		}
+		if !sampled {
+			m.LastSampleAt = nil
+		} else {
+			*m.LastSampleAt = m.LastSampleAt.UTC()
+		}
+		if src == "clock-step" || src == "kernel-clock-message" {
+			if start, end, err := journalSpan(dir, lab.HostRole); err == nil {
+				m.Journal = &runjson.Journal{CursorFrom: start.Cursor, CursorTo: end.Cursor, BootID: start.BootID,
+					CursorFromAt: time.Unix(0, start.HostNS).UTC(), CursorToAt: time.Unix(0, end.HostNS).UTC()}
+			}
+		}
+		out = append(out, *m)
+	}
+	return out
+}
+
+// journalSpan reads where the run in dir began and ended reading the
+// journal of machine.
+func journalSpan(dir, machine string) (JournalStart, journalEnd, error) {
+	var start JournalStart
+	var end journalEnd
+	b, serr := os.ReadFile(filepath.Join(dir, "lab", "journal-start-"+machine+".json"))
+	e, eerr := os.ReadFile(filepath.Join(dir, "lab", "journal-end-"+machine+".json"))
+	return start, end, errors.Join(serr, eerr, json.Unmarshal(b, &start), json.Unmarshal(e, &end))
 }
 
 // bridgeNetfilter is the bridge netfilter check of s before and, for a
@@ -312,7 +381,7 @@ func evidenceFiles(c g0a.Call) []fileEntry {
 		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
 		fileEntry{"bridge-netfilter-before", "bridge-netfilter", "lab/before/host.json"},
 		fileEntry{"bridge-netfilter-after", "bridge-netfilter", "lab/after/host.json"},
-		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"})
+		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"}, fileEntry{"lab-monitors", "maintenance-monitor", "lab/monitors.json"})
 	// The records that tie the gates and the verdict to this run.
 	for _, name := range []string{"gates.json", "verdict.json", "before/revert.json", "before/runs-since-revert.json",
 		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json"} {
