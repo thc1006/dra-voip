@@ -94,9 +94,6 @@ func Up(ctx context.Context, e Env, o UpOptions) (lab.BuildRecord, error) {
 	if !commitRE.MatchString(commit) {
 		return rec, fmt.Errorf("lab up: labctl was built without a full commit ID (%q)", commit)
 	}
-	if o.Snapshot {
-		return rec, errors.New("lab up: the snapshot phase is not available yet")
-	}
 	start := e.Now()
 	hs, raw, err := prereq(ctx, e)
 	if err != nil {
@@ -115,7 +112,13 @@ func Up(ctx context.Context, e Env, o UpOptions) (lab.BuildRecord, error) {
 	rec.EtcBaseline.Files, rec.EtcBaseline.SHA256 = etcFiles(raw.EtcBaseline), hexSHA256(raw.EtcBaseline)
 	rec.Phases = append(rec.Phases, phaseOf("prereq", start, e.Now(), nil))
 	u := &upRun{e: e, o: o, a: a, rec: rec}
-	for _, p := range upPhases {
+	phases := upPhases
+	if o.Snapshot {
+		phases = append(slices.Clone(phases), upPhase{"snapshot", func(ctx context.Context, u *upRun) error {
+			return Snapshot(ctx, u.e, u.rec.BuildID, lab.SnapshotName)
+		}})
+	}
+	for _, p := range phases {
 		if err := u.phase(ctx, p); err != nil {
 			err = fmt.Errorf("lab up: %s: %w", p.name, err)
 			return u.rec, errors.Join(err, a.Fail(p.name, err), u.writeRecord())

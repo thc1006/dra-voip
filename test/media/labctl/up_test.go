@@ -361,3 +361,38 @@ func TestUpFailedRecordNamesNoPaths(t *testing.T) {
 	}
 	check(t, l.e)
 }
+
+func TestUpSnapshotPhase(t *testing.T) {
+	h := newSnapHost(t)
+	clear(h.domains)
+	h.bootable()
+	newHostReads(t, h.fakeHost)
+	e := h.env()
+	fakeClock(&e)
+	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error {
+		h.labDomains(u.rec.BuildID)
+		h.labFiles()
+		return nil
+	}})
+	h.before[virshKey("shutdown", "dravoip-lab-ua-2")] = func() {
+		if s := load(t, e.StateDir); buildOf(s.Pending) != testBuild+"/pending" || s.Current != nil {
+			t.Errorf("at the snapshot: current %s, pending %s", buildOf(s.Current), buildOf(s.Pending))
+		}
+	}
+	rec, err := Up(t.Context(), e, UpOptions{VMUser: "dravoip", Snapshot: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := rec.Phases[len(rec.Phases)-1]; last.Name != "snapshot" || !last.OK {
+		t.Errorf("last phase %+v", last)
+	}
+	if st, err := ReadSnapshotStatus(e.StateDir, testBuild); err != nil || !st.Baseline || st.Generation != testGen {
+		t.Errorf("snapshot status %+v, %v", st, err)
+	}
+	if s := load(t, e.StateDir); buildOf(s.Current) != testBuild+"/ready" {
+		t.Errorf("after up: current %s", buildOf(s.Current))
+	}
+	if got := h.virshCalls("snapshot-create-as"); !slices.Equal(got, labDownOrder) {
+		t.Errorf("created %q", got)
+	}
+}
