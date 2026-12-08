@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
@@ -147,7 +148,7 @@ func (n *Node) Clean(ctx context.Context) error {
 	}
 	var errs []error
 	for _, block := range late {
-		errs = append(errs, n.quarantineCleaning(ctx, block, "CleaningDeadline"))
+		errs = append(errs, n.quarantine(ctx, block, "Cleaning", "CleaningDeadline"))
 	}
 	for _, block := range ready {
 		errs = append(errs, n.cool(ctx, block))
@@ -155,10 +156,10 @@ func (n *Node) Clean(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// quarantineCleaning moves Cleaning block to Quarantined for reason.
-func (n *Node) quarantineCleaning(ctx context.Context, block, reason string) error {
+// quarantine moves block from state from to Quarantined for reason.
+func (n *Node) quarantine(ctx context.Context, block, from, reason string) error {
 	return n.commitBlockState(ctx, block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
-		if b.State != "Cleaning" {
+		if b.State != from {
 			return b.State, nil
 		}
 		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: reason})
@@ -195,7 +196,7 @@ func (n *Node) cool(ctx context.Context, block string) error {
 	case !media.Complete || !gate.Complete || !backend.Complete:
 		return nil
 	case len(media.Live) > 0 || len(backend.Live) > 0 || authorized && len(gate.Live) > 0:
-		return n.quarantineCleaning(ctx, block, "CleaningEvidenceConflict")
+		return n.quarantine(ctx, block, "Cleaning", "CleaningEvidenceConflict")
 	case len(gate.Live) > 0:
 		return nil
 	}
@@ -243,23 +244,28 @@ func (n *Node) FinishCooling(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// errCounterMoved marks a media counter that moved from its base.
+var errCounterMoved = errors.New("media counter moved")
+
 // offer moves cooled block b to Available, or to Quarantined when its
-// counter moved.
+// counter moved. The last read of the counter is under the external lock.
 func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
-	p, err := n.Packets(ctx, b.Name)
+	reason, err := n.moved(ctx, b)
 	if err != nil {
-		return fmt.Errorf("media counter of %s: %w", b.Name, err)
+		return err
 	}
-	if p != b.CoolingBase {
-		reason := map[bool]string{true: "CoolingInbound", false: "CounterReset"}[p > b.CoolingBase]
-		return n.commitBlockState(ctx, b.Name, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
-			if r.State != "Cooling" {
-				return r.State, nil
-			}
-			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Name, ToState: "Quarantined", Reason: reason})
-		})
+	if reason != "" {
+		return n.quarantine(ctx, b.Name, "Cooling", reason)
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{}, nil)
+	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{}, func(*v1alpha1.EndpointOwnership) (err error) {
+		if reason, err = n.moved(ctx, b); err == nil && reason != "" {
+			err = errCounterMoved
+		}
+		return err
+	})
+	if errors.Is(err, errCounterMoved) {
+		return n.quarantine(ctx, b.Name, "Cooling", reason)
+	}
 	if err != nil {
 		return err
 	}
@@ -273,4 +279,19 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 		}
 		return "Available", n.Reconcile.Commit(tx, in.TxnID)
 	})
+}
+
+// moved reads the media counter of cooling block b and returns why b
+// goes to Quarantined, or "" while the counter is at its base.
+func (n *Node) moved(ctx context.Context, b state.NamedBlock) (string, error) {
+	p, err := n.Packets(ctx, b.Name)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("media counter of %s: %w", b.Name, err)
+	case p > b.CoolingBase:
+		return "CoolingInbound", nil
+	case p < b.CoolingBase:
+		return "CounterReset", nil
+	}
+	return "", nil
 }

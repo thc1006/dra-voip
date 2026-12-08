@@ -256,6 +256,26 @@ func TestCoolingNotOffered(t *testing.T) {
 	}
 }
 
+// A packet that comes after the first read of the counter, before the
+// external lock, still keeps the block from Available.
+func TestCoolingInboundBeforeLock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	packets := uint64(5)
+	tn.Packets = func(context.Context, string) (uint64, error) {
+		p := packets
+		packets = 6
+		return p, nil
+	}
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != "Quarantined" {
+		t.Errorf("%v, block %s, want Quarantined", err, tn.block(t).State)
+	}
+	if r := tn.reason(t); r != "CoolingInbound" {
+		t.Errorf("reason %q, want CoolingInbound", r)
+	}
+}
+
 // After a relay the block goes through Cleaning and Cooling back to
 // Available without its epoch, so that the next claim's Unprepare moves
 // it to Cleaning again.
