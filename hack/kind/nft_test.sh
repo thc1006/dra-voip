@@ -16,8 +16,9 @@
 
 # Usage: hack/kind/nft_test.sh
 #
-# Runs hack/kind/nft.sh with a fake podman that keeps the batch it is given,
-# so no container is called. Set VERBOSE=1 to print passing checks too.
+# Runs hack/kind/nft.sh with a fake podman that keeps the batch it is given
+# and, with FAKE_BAD set, refuses it in nft -c, so no container is called.
+# Set VERBOSE=1 to print passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -32,7 +33,13 @@ mkdir "$tmp/bin" "$FAKE_LOG"
 cat >"$tmp/bin/podman" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_LOG/calls"
-if [[ $* == 'exec -i dravoip-g1-demo-worker nft -f -' ]]; then cat >"$FAKE_LOG/batch"; fi
+case $* in
+  'exec -i dravoip-g1-demo-worker nft -c -f -')
+    cat >"$FAKE_LOG/checked"
+    if [[ -n ${FAKE_BAD:-} ]]; then echo "Error: syntax error" >&2 && exit 1; fi
+    ;;
+  'exec -i dravoip-g1-demo-worker nft -f -') cat >"$FAKE_LOG/batch" ;;
+esac
 FAKE
 chmod +x "$tmp/bin/podman"
 
@@ -79,8 +86,16 @@ run "$tmp/eo.yaml"
 check "install: exit 0" test "$rc" = 0
 check "install: one batch with the counter" \
   grep -qxF 'add counter inet dravoip media-ep-f61a6f48406132a702f67b14' "$FAKE_LOG/batch"
+check "install: checks the same batch first" cmp -s "$FAKE_LOG/checked" "$FAKE_LOG/batch"
+check "install: check before install" test "$(head -n 2 "$FAKE_LOG/calls")" == \
+  "$(printf 'exec -i dravoip-g1-demo-worker nft %s\n' '-c -f -' '-f -')"
 check "install: then lists the table" \
   grep -qxF 'exec dravoip-g1-demo-worker nft list table inet dravoip' "$FAKE_LOG/calls"
+
+FAKE_BAD=1 run "$tmp/eo.yaml"
+check "batch nft refuses: fails" test "$rc" != 0
+check "batch nft refuses: says why" grep -qF 'syntax error' <<<"$err"
+check "batch nft refuses: nothing installed" test ! -e "$FAKE_LOG/batch"
 
 printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: relay-1\n' >"$tmp/pod.yaml"
 run "$tmp/pod.yaml"
