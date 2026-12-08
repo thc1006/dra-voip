@@ -69,10 +69,16 @@ const (
 
 func (v Verdict) String() string {
 	switch v {
+	case 0:
+		return "usable"
 	case Corrupt:
 		return "corrupt"
 	case Unreadable:
 		return "unreadable"
+	case Incomplete:
+		return "incomplete"
+	case Foreign:
+		return "foreign"
 	}
 	return "verdict " + strconv.Itoa(int(v))
 }

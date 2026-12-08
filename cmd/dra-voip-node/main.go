@@ -31,6 +31,7 @@ import (
 	"syscall"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -47,6 +48,9 @@ type options struct {
 // run returns 2 for a usage error and 1 when the node stops on an error,
 // which also goes to the termination log.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "state" {
+		return state.Command(args[1:], stdout, stderr)
+	}
 	f := flag.NewFlagSet("dra-voip-node", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	nodeName := f.String("node-name", os.Getenv("NODE_NAME"), "the Node this runs on (default $NODE_NAME)")

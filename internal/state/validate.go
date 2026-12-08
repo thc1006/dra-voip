@@ -1,0 +1,106 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"runtime/debug"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// Verdicts of a verification besides Corrupt and Unreadable. The zero
+// Verdict is a usable database.
+const (
+	// Incomplete is a verification that gave no verdict: it was killed,
+	// timed out or could not read the file. It is no evidence against the
+	// bytes.
+	Incomplete Verdict = iota + 3
+	// Foreign bytes are intact, but another machine's.
+	Foreign
+)
+
+// ExitCode is the exit status of a verification, or a refusal, of v.
+func (v Verdict) ExitCode() int { return 80 + int(v) }
+
+// Report is the one line a verification writes on stdout.
+type Report struct {
+	Verdict  Verdict  `json:"verdict"`
+	Evidence string   `json:"evidence,omitempty"`
+	Path     [][]byte `json:"path,omitempty"` // bucket names from the root, then the key
+}
+
+// Command is `dra-voip-node state ARGS`, which ARGS selects:
+//
+//	verify PATH  verifies the state database at PATH read-only and writes
+//	             one Report line, with the verdict's exit status
+func Command(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 2 || args[0] != "verify" {
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH")
+		return 2
+	}
+	r := verifyFile(args[1])
+	line, _ := json.Marshal(r)
+	_, _ = stdout.Write(append(line, '\n'))
+	return r.Verdict.ExitCode()
+}
+
+// verifyFile verifies the database at path. A fault reading the mapped
+// file is an I/O error, Incomplete; any other panic is bbolt's assertion
+// on a bad page, Corrupt.
+func verifyFile(path string) (r Report) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p)}
+		if f, ok := p.(interface{ Addr() uintptr }); ok {
+			r = Report{Verdict: Incomplete, Evidence: fmt.Sprintf("fault at %#x: %v", f.Addr(), p)}
+		}
+	}()
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout})
+	if err != nil {
+		return failed(err)
+	}
+	defer func() { _ = db.Close() }()
+	return failed(db.View(verifyCounts))
+}
+
+// failed is the report of err: a ValueError's verdict, and Incomplete
+// for any other error, which is no evidence against the bytes.
+func failed(err error) Report {
+	var ve *ValueError
+	switch {
+	case err == nil:
+		return Report{}
+	case errors.As(err, &ve):
+		// A key may point into the map, which closes before the report
+		// is written.
+		path := make([][]byte, len(ve.Path))
+		for i, p := range ve.Path {
+			path[i] = bytes.Clone(p)
+		}
+		return Report{Verdict: ve.Verdict, Evidence: err.Error(), Path: path}
+	}
+	return Report{Verdict: Incomplete, Evidence: err.Error()}
+}
