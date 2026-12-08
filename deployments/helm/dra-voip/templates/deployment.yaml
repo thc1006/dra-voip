@@ -29,6 +29,14 @@ spec:
           image: {{ include "dra-voip.image" (list . "controller") }}
           args:
             - --witness-source={{ include "dra-voip.witnessSource" . }}
+            {{- with .Values.relay.image }}
+            - --managed-namespaces={{ join "," $.Values.managedNamespaces }}
+            - --relay-image={{ . }}
+            - --rtpengine-image={{ $.Values.relay.rtpengineImage }}
+            {{- if $.Values.relay.demoMedia }}
+            - --relay-demo-media
+            {{- end }}
+            {{- end }}
           # The Pod its Events name as their source.
           env:
             - name: POD_NAME
