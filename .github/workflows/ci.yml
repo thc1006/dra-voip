@@ -40,7 +40,9 @@ jobs:
       - name: Detect changed areas
         id: filter
         run: |
-          code=true images=true media=true workflows=true image_names=all
+          # all is the G0 images; the Go images are named.
+          every='all dra-voip-node voip-controller voip-relay'
+          code=true images=true media=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
           # HEAD is the pull request merge commit; its first parent is the base tip.
           if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
@@ -96,7 +98,7 @@ jobs:
               esac
             done <"$changed"
             if [[ $all_images == true ]]; then
-              image_names=all
+              image_names=$every
             fi
             echo "$count changed files"
           elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
