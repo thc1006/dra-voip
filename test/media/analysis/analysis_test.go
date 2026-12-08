@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 )
 
@@ -41,7 +42,8 @@ func sample() analysis.Analysis {
 			LengthMinusDisconnectMs: -0.5, RTPGapFrom: at, RTPGapTo: at.Add(300 * time.Millisecond),
 			Arrival: analysis.Column{Clear: 998, Violation: 1}, Delivery: analysis.Column{Clear: 999},
 			ReceivingVM: "not covered", EndMarker: &end,
-			Tail: &analysis.Tail{Frame: 44960, Delay: &delay, AnchorGapLowerMs: 380.5, AnchorGapUpperMs: 405}}},
+			Tail:     &analysis.Tail{Frame: 44960, Delay: &delay, AnchorGapLowerMs: 380.5, AnchorGapUpperMs: 405},
+			Coverage: &analysis.Coverage{Participating: 120, Nominal: 160, SubOnly: 9600, Unchecked: 2400, LongestUnchecked: 800}}},
 		Judgments: []judge.Judgment{{ID: "j1", Direction: d, Kind: judge.NegativeArrival, Result: judge.Fail,
 			Reasons: []string{judge.AcceptanceDDir.Reason("1 packet late")}, Evidence: []string{"capture/bridge.pcap"},
 			EvidenceFrom: at, EvidenceTo: at.Add(time.Second), Notes: []string{"n"},
@@ -70,7 +72,8 @@ func TestRoundTrip(t *testing.T) {
 		t.Errorf("second write differs:\n%s\nwant\n%s", second, first)
 	}
 	for _, key := range []string{`"callID": "c1"`, `"kind": "negative-arrival"`, `"unparsedSIP": 1`, `"evidenceFrom": "2026-12-08T12:00:05.123456789Z"`,
-		`"second": 19`, `"pos": 152080`, `"possiblyOver": true`, `"anchorGapUpperMs": 405`} {
+		`"second": 19`, `"pos": 152080`, `"possiblyOver": true`, `"anchorGapUpperMs": 405`,
+		`"longestUncheckedFrames": 800`} {
 		if !strings.Contains(string(first), key) {
 			t.Errorf("%s has no %s", analysis.File, key)
 		}
@@ -98,6 +101,13 @@ func TestReadStrict(t *testing.T) {
 		if _, err := analysis.Read(dir); err == nil {
 			t.Errorf("%s: read without error", tc.name)
 		}
+	}
+}
+
+func TestCoverageOf(t *testing.T) {
+	r := grid.PassResult{Result: "void", Participating: 18, Nominal: 160, WithPeer: 18, SubOnly: 320, Unchecked: 1200, LongestUnchecked: 700}
+	if got, want := *analysis.CoverageOf(r), (analysis.Coverage{Participating: 18, Nominal: 160, SubOnly: 320, Unchecked: 1200, LongestUnchecked: 700}); got != want {
+		t.Errorf("CoverageOf = %+v, want %+v", got, want)
 	}
 }
 

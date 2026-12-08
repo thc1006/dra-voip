@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 )
 
@@ -88,8 +89,25 @@ type Direction struct {
 	EndMarker   *EndMarker   `json:"endMarker,omitempty"`
 	FirstSample *FirstSample `json:"firstSample,omitempty"`
 	Mix         *Mix         `json:"mix,omitempty"`
-	// Tail is nil without an injection.
-	Tail *Tail `json:"tail,omitempty"`
+	// Tail is nil without an injection, Coverage where PASS is not judged.
+	Tail     *Tail     `json:"tail,omitempty"`
+	Coverage *Coverage `json:"coverage,omitempty"`
+}
+
+// Coverage is what PASS observed: its participating and nominal cells,
+// the frames checked only in subwindows, and the total and longest run
+// of frames that no check covers.
+type Coverage struct {
+	Participating    int   `json:"participating"`
+	Nominal          int   `json:"nominal"`
+	SubOnly          int64 `json:"subOnlyFrames"`
+	Unchecked        int64 `json:"uncheckedFrames"`
+	LongestUnchecked int64 `json:"longestUncheckedFrames"`
+}
+
+// CoverageOf returns the coverage of r.
+func CoverageOf(r grid.PassResult) *Coverage {
+	return &Coverage{r.Participating, r.Nominal, r.SubOnly, r.Unchecked, r.LongestUnchecked}
 }
 
 // Tail is judge.Tail's start of the negative window, with the jitter
