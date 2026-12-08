@@ -1,5 +1,7 @@
-# The witness source of dra-voip-node and voip-controller: kamailio, or none
-# where no Kamailio runs, as in G1 and on kind.
+# The witness source of dra-voip-node and voip-controller. The default,
+# kamailio, is not implemented in this release: voip-controller exits at
+# start with it, and Kubernetes keeps restarting it. Only none runs, for
+# kind and tests; it witnesses no Kamailio dialogs.
 witness:
   source: kamailio
 

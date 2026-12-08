@@ -23,8 +23,7 @@
 # g0run, deletes it and waits for its block to be Available again. The
 # relay runs RTPengine without ConfirmStart, so the block stays Starting
 # during the call: a demo-only departure from G1, which has no media. A
-# step that needs a piece not yet written stops the demo and names the
-# piece. A Go image is built again unless _output/images records it for
+# Go image is built again unless _output/images records it for
 # HEAD; uncommitted changes stop the demo first. Before the cluster, the
 # call's rtpengine and pjsua are built again unless _output/images records
 # the image podman has, and a missing Kamailio image stops the demo. Every
@@ -63,11 +62,6 @@ step() {
 fail() {
   echo "demo: $*" | tee -a "$out/steps.txt" >&2
   exit 1
-}
-
-# need FILE PIECE stops the demo unless FILE, which PIECE adds, exists.
-need() {
-  [[ -e $root/$1 ]] || fail "$1 is missing; it comes with $2"
 }
 
 # wait_for SECONDS WHAT COMMAND... runs COMMAND every 2 s until it succeeds.
@@ -185,7 +179,6 @@ step "the images"
 images=()
 head=$(git -C "$root" rev-parse HEAD)
 for img in dra-voip-node voip-controller voip-relay; do
-  need "images/$img/Containerfile" "I1 and I2"
   # An image built at another commit holds that commit's binary.
   if [[ $(jq -r .upstream.commit "$root/_output/images/$img.json" 2>/dev/null) != "$head" ]]; then
     "$root/hack/build-images.sh" "$img"
@@ -196,7 +189,6 @@ done
 mapfile -t digests <"$out/digests.txt"
 
 step "the demo's manifests"
-need hack/demo/manifests/main.go "N6"
 ip=$(podman inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$worker")
 # kind's network has an IPv6 subnet too.
 subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | select(contains(":") | not))')
@@ -205,7 +197,6 @@ uuid=$("${kubectl[@]}" get node "$worker" -o jsonpath='{.status.nodeInfo.systemU
   -relay-image "${digests[2]}" -rtpengine-image "${digests[3]}") >"$out/manifests.yaml"
 
 step "the nft rules"
-need hack/kind/nft.sh "G11"
 "$root/hack/kind/nft.sh" "$worker" "$out/manifests.yaml"
 
 step "the chart"

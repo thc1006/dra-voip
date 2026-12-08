@@ -54,6 +54,14 @@ func TestDockerTcpdumpArgv(t *testing.T) {
 	}
 }
 
+func TestTcpdumpFor(t *testing.T) {
+	for _, tc := range []struct{ runtime, argv0 string }{{"podman", "podman"}, {"docker", "sudo"}} {
+		if got := TcpdumpFor(&containers.Runtime{Name: tc.runtime}).Command("br0").Args[0]; got != tc.argv0 {
+			t.Errorf("%s: tcpdump runs under %s, want %s", tc.runtime, got, tc.argv0)
+		}
+	}
+}
+
 // fakeSudo puts a sudo on PATH that logs its arguments and runs them, and a
 // tcpdump that listens on $2 until SIGINT; with fail, sudo wants a password.
 func fakeSudo(t *testing.T, fail bool) (sudo, log string) {

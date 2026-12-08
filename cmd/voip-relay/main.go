@@ -31,11 +31,13 @@ import (
 )
 
 const usage = `usage: voip-relay run [--demo-media] [--demo-authorize-twice]
+       voip-relay authorize
        voip-relay install DST
        voip-relay probe
 
 --demo-media starts RTPengine and the NG gate without ConfirmStart, and
---demo-authorize-twice asks again for the epoch and logs the answer; both
+--demo-authorize-twice asks again for the epoch and logs the answer.
+authorize asks once for the epoch, logs the answer and exits. All three
 are for the demo only.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
@@ -72,6 +74,8 @@ func run(args []string, stderr io.Writer) int {
 		if len(msg) > 0 {
 			_ = os.WriteFile(terminationLog, []byte(strings.Join(msg, ": ")), 0o644)
 		}
+	case len(args) == 1 && args[0] == "authorize":
+		err = authorizeOnce(slog.New(slog.NewTextHandler(stderr, nil)))
 	case len(args) == 2 && args[0] == "install":
 		err = relay.Install(args[1])
 	case len(args) == 1 && args[0] == "probe":

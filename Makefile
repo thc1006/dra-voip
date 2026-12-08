@@ -125,8 +125,7 @@ print-build-tags:
 verify-endpoint-vectors:
 	hack/endpoint-vectors.sh -check
 
-# The G1 demo on kind, through gate.sh --cluster; each run in its own
-# directory.
+# The G1 demo on kind; each run in its own directory under _output/demo.
 demo:
 	hack/demo/demo.sh _output/demo/$$(date -u +%Y%m%dT%H%M%SZ)
 

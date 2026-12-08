@@ -1,6 +1,8 @@
 {{- $ns := include "dra-voip.namespace" . -}}
-# dra-voip-node. The admission policies limit its slice writes to its own
-# node's slices; it reads the CRD schemas through system:discovery.
+# dra-voip-node. This release installs no admission policy, so none narrows
+# this ClusterRole: the node may write the ResourceSlices of every node and
+# driver, the status of every EndpointOwnership and any RelayEpoch. It reads
+# the CRD schemas through system:discovery.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
