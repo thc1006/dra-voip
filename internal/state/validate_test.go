@@ -74,7 +74,7 @@ func vmSize() uint64 {
 
 // created makes a first database in a new directory and returns its path
 // and bytes.
-func created(t *testing.T) (string, []byte) {
+func created(t testing.TB) (string, []byte) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := CreateDB(dir, testMeta.ProductUUID); err != nil {

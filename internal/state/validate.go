@@ -50,6 +50,9 @@ type Report struct {
 	Verdict  Verdict  `json:"verdict"`
 	Evidence string   `json:"evidence,omitempty"`
 	Path     [][]byte `json:"path,omitempty"` // bucket names from the root, then the key
+	// LostCommit is a usable database whose newest meta page is not
+	// valid: the last commit may be lost.
+	LostCommit bool `json:"lostCommit,omitempty"`
 }
 
 // selfExe is this binary, which runs the verification.
@@ -131,11 +134,12 @@ func verifyFile(path string) (r Report) {
 	}
 	defer func() { _ = f.Close() }()
 	size, err := prefetch(f)
-	switch {
-	case err != nil:
+	if err != nil {
 		return Report{Verdict: Incomplete, Evidence: err.Error()}
-	case size < 2*4096:
-		return Report{Verdict: Corrupt, Evidence: fmt.Sprintf("%d bytes, less than two pages", size)}
+	}
+	r, lost := checkMetas(f, size)
+	if r.Verdict != 0 {
+		return r
 	}
 	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout})
 	if err != nil {
@@ -156,7 +160,9 @@ func verifyFile(path string) (r Report) {
 	if checked != nil {
 		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}
 	}
-	return failed(err)
+	r = failed(err)
+	r.LostCommit = lost && r.Verdict == 0
+	return r
 }
 
 // readAt is (*os.File).ReadAt, an I/O error in tests.

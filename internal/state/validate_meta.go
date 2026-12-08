@@ -1,0 +1,106 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"encoding/binary"
+	"fmt"
+	"hash/fnv"
+	"os"
+)
+
+// The magic and file version of bbolt v1.5.0's meta page
+// (internal/common/types.go).
+const (
+	boltMagic   = 0xED0CDAED
+	boltVersion = 2
+)
+
+// boltMeta is what the verification reads of a bbolt meta page.
+type boltMeta struct {
+	pageSize   uint32
+	pgid, txid uint64
+	valid      bool
+}
+
+// readBoltMeta reads the meta page at off as bbolt validates it: magic,
+// version, then the fnv64a of the fields before the checksum. A version
+// newer than bbolt's is an error, since its layout may differ.
+func readBoltMeta(f *os.File, off int64) (boltMeta, error) {
+	// A page header of 16 bytes, then the meta fields and the checksum.
+	var b [80]byte
+	if n, _ := f.ReadAt(b[:], off); n < len(b) {
+		return boltMeta{}, nil
+	}
+	e := binary.NativeEndian
+	m := boltMeta{pageSize: e.Uint32(b[24:]), pgid: e.Uint64(b[56:]), txid: e.Uint64(b[64:])}
+	switch v := e.Uint32(b[20:]); {
+	case e.Uint32(b[16:]) != boltMagic:
+		return m, nil
+	case v > boltVersion:
+		return m, fmt.Errorf("bbolt file version %d at %d, newer than %d", v, off, boltVersion)
+	case v != boltVersion:
+		return m, nil
+	}
+	h := fnv.New64a()
+	_, _ = h.Write(b[16:72])
+	m.valid = h.Sum64() == e.Uint64(b[72:])
+	return m, nil
+}
+
+// checkMetas reads both meta pages of f, size bytes long, before any
+// verdict of Corrupt: a page size other than 4096 or a newer bbolt is
+// Unreadable. lost is set when bbolt would fall back from a newer meta
+// that is not valid to the older one, losing a commit.
+func checkMetas(f *os.File, size int64) (r Report, lost bool) {
+	m0, err := readBoltMeta(f, 0)
+	var m1 boltMeta
+	switch {
+	case err != nil:
+	case m0.valid:
+		m1, err = readBoltMeta(f, int64(m0.pageSize))
+	default:
+		// bbolt tries each page size it allows for meta 1.
+		for i := range 15 {
+			pos := int64(1024) << i
+			if pos >= size-1024 {
+				break
+			}
+			if m1, err = readBoltMeta(f, pos); err != nil || m1.valid {
+				break
+			}
+		}
+	}
+	use, other := m0, m1
+	if m1.valid && (!m0.valid || m1.txid > m0.txid) {
+		use, other = m1, m0
+	}
+	switch {
+	case err != nil:
+		return Report{Verdict: Unreadable, Evidence: err.Error()}, false
+	case !use.valid:
+		return Report{Verdict: Corrupt, Evidence: fmt.Sprintf("no valid meta page in %d bytes", size)}, false
+	case use.pageSize != 4096:
+		return Report{Verdict: Unreadable, Evidence: fmt.Sprintf("page size %d, not 4096", use.pageSize)}, false
+	case size < 2*4096:
+		return Report{Verdict: Corrupt, Evidence: fmt.Sprintf("%d bytes, less than two pages", size)}, false
+	case uint64(size) < use.pgid*4096:
+		return Report{Verdict: Corrupt, Evidence: fmt.Sprintf("%d bytes, truncated before page %d", size, use.pgid)}, false
+	}
+	// Only an intact older meta holds the txid just before the other's.
+	return Report{}, !other.valid && other.txid != use.txid-1
+}

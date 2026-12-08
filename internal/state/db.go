@@ -25,7 +25,8 @@ import (
 )
 
 // OpenDB opens the state database. bbolt holds a flock on the open file
-// until Close; it guards that file only, not the node.
+// until Close; it guards that file only, not the node. A page size other
+// than 4096 is Unreadable.
 func OpenDB(path string) (*bolt.DB, error) {
 	db, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: OpenTimeout})
 	if errors.Is(err, bolterrors.ErrTimeout) {
@@ -33,6 +34,9 @@ func OpenDB(path string) (*bolt.DB, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if ps := db.Info().PageSize; ps != 4096 {
+		return nil, errors.Join(&ValueError{Unreadable, nil, fmt.Sprintf("%s has page size %d, not 4096", path, ps)}, db.Close())
 	}
 	return db, nil
 }

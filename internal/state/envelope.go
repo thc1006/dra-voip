@@ -91,6 +91,9 @@ type ValueError struct {
 }
 
 func (e *ValueError) Error() string {
+	if e.Path == nil {
+		return fmt.Sprintf("%v: %s", e.Verdict, e.Reason)
+	}
 	where := make([]string, len(e.Path))
 	for i, b := range e.Path {
 		where[i] = strconv.Quote(string(b))
