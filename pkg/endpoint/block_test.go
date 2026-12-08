@@ -18,8 +18,11 @@ package endpoint
 
 import (
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // kind is "" for nil, "field:<name>" for a *FieldError, the message of an
@@ -221,6 +224,35 @@ func TestParseBlockRejectVectors(t *testing.T) {
 		if tc.given != "" && err == nil {
 			err = CheckName(tc.given, b)
 		}
+		if got := kind(err); got != tc.want {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestParseBlockEntry(t *testing.T) {
+	// lab-a-1 advertised on another address, so that the two IPs differ.
+	want := labA1()
+	want.AdvertisedIP = netip.MustParseAddr("192.0.2.11")
+	spec := v1alpha1.EndpointOwnershipSpec{Realm: "lab", LocalIP: "10.77.0.11"}
+	entry := v1alpha1.BlockEntry{Name: DeviceName(want), AdvertisedIP: "192.0.2.11", MediaFirst: 20000, MediaLast: 20255,
+		GateIngress:   v1alpha1.ListenerSpec{Transport: "UDP", BindIP: "10.77.0.11", Port: 25001},
+		RelayBackend:  v1alpha1.ListenerSpec{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001},
+		KamailioSetID: 1, Authority: "dra"}
+	if b, err := ParseBlockEntry(spec, entry); err != nil || b != want {
+		t.Fatalf("ParseBlockEntry = %+v, %v; want %+v", b, err, want)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*v1alpha1.BlockEntry)
+		want string
+	}{
+		{"name of another block", func(e *v1alpha1.BlockEntry) { e.Name = "ep-0cb72c033ccec166614dd336" }, "field:name"},
+		{"invalid field and no name", func(e *v1alpha1.BlockEntry) { e.MediaLast, e.Name = 20254, "" }, "field:mediaLast"},
+	} {
+		e := entry
+		tc.edit(&e)
+		_, err := ParseBlockEntry(spec, e)
 		if got := kind(err); got != tc.want {
 			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
 		}

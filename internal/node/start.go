@@ -234,20 +234,12 @@ func (n *Node) scan(ctx context.Context, blocks []endpoint.Block) reconcile.Scan
 // specBlocks parses the blocks of eo that are not retired; each must
 // carry its device name.
 func specBlocks(eo *v1alpha1.EndpointOwnership) ([]endpoint.Block, error) {
-	raw := func(l v1alpha1.ListenerSpec) endpoint.RawListener {
-		return endpoint.RawListener{Transport: l.Transport, BindIP: l.BindIP, Port: int64(l.Port)}
-	}
 	var out []endpoint.Block
 	for _, e := range eo.Spec.Blocks {
 		if e.Retired {
 			continue
 		}
-		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
-			MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, GateIngress: raw(e.GateIngress), RelayBackend: raw(e.RelayBackend),
-			KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority})
-		if err == nil {
-			err = endpoint.CheckName(e.Name, b)
-		}
+		b, err := endpoint.ParseBlockEntry(eo.Spec, e)
 		if err != nil {
 			return nil, fmt.Errorf("record %s block %s: %w", eo.Name, e.Name, err)
 		}

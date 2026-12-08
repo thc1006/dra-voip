@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // SchemaLine is the first line of a block's canonical bytes.
@@ -111,6 +113,21 @@ func ParseBlock(r RawBlock) (Block, error) {
 		return Block{}, err
 	}
 	return b, nil
+}
+
+// ParseBlockEntry parses entry e of an EndpointOwnership with spec s and
+// checks that e carries the block's device name.
+func ParseBlockEntry(s v1alpha1.EndpointOwnershipSpec, e v1alpha1.BlockEntry) (Block, error) {
+	raw := func(l v1alpha1.ListenerSpec) RawListener {
+		return RawListener{Transport: l.Transport, BindIP: l.BindIP, Port: int64(l.Port)}
+	}
+	b, err := ParseBlock(RawBlock{Realm: s.Realm, LocalIP: s.LocalIP, AdvertisedIP: e.AdvertisedIP,
+		MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, GateIngress: raw(e.GateIngress), RelayBackend: raw(e.RelayBackend),
+		KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority})
+	if err != nil {
+		return Block{}, err
+	}
+	return b, CheckName(e.Name, b)
 }
 
 // parseMedia requires an even first and an odd last port in 1 to 65535,
