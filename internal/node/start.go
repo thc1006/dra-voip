@@ -170,25 +170,45 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	return n.writeNonce(ctx, eo)
 }
 
-// leaveBoot abandons the grants and relaxations an earlier boot left
-// open, with a grant's files (design L378), when the record does not
-// carry this boot's bootNonce: until it does, no relaxation of this boot
-// is sent. It reports whether it abandoned any.
+// leaveBoot abandons the intents an earlier boot left open (design L378
+// to L380): a grant with its files, a relaxation, and an AuthorizeStart,
+// whose block goes to Quarantined. An AuthorizeStart names its caller's
+// boot. A grant or relaxation is an earlier boot's while the record does
+// not carry this boot's bootNonce: until it does, no relaxation of this
+// boot is sent. It reports whether it abandoned any.
 func (n *Node) leaveBoot(ctx context.Context, nonce ids.Nonce, intents []reconcile.Intent) (bool, error) {
-	if nonce == n.Reconcile.BootNonce {
-		return false, nil
-	}
 	left := false
 	for _, in := range intents {
-		if in.Abandoned || in.Init || in.Kind == reconcile.AuthorizeStart {
+		var err error
+		switch {
+		case in.Abandoned || in.Init:
 			continue
+		case in.Kind == reconcile.AuthorizeStart && in.Body.CallerBootID != n.BootID:
+			err = n.quarantineStart(ctx, in)
+		case in.Kind == reconcile.AuthorizeStart || nonce == n.Reconcile.BootNonce:
+			continue
+		default:
+			err = n.abandonLeft(ctx, in)
 		}
-		if err := n.abandonLeft(ctx, in); err != nil {
+		if err != nil {
 			return false, err
 		}
 		left = true
 	}
 	return left, nil
+}
+
+// quarantineStart moves the block of AuthorizeStart in to Quarantined
+// under the intent's epoch, which calls may have used: a disk snapshot
+// can fall between its CAS and its commit. The tightening abandons in.
+func (n *Node) quarantineStart(ctx context.Context, in reconcile.Intent) error {
+	b := in.Body
+	return n.commitBlockState(ctx, b.Block, func(tx *ledgerTx, r state.BlockRecord) (string, error) {
+		if err := n.addEpoch(tx, b); err != nil {
+			return "", err
+		}
+		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: b.Block, ToState: "Quarantined", ClaimUID: r.ClaimUID, Reason: "BootChange"})
+	})
 }
 
 // abandonLeft abandons in once a grant's files are gone, under its

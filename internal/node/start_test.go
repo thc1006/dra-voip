@@ -459,3 +459,48 @@ func TestReconcileStartEarlierBootRelaxation(t *testing.T) {
 		}
 	}
 }
+
+// An AuthorizeStart of an earlier boot, whose CAS took effect without an
+// answer, is abandoned at start, and its block goes to Quarantined under
+// the intent's epoch.
+func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.lostCAS = 1
+	if r := tn.authorize(t); r.Result != authority.Unavailable {
+		t.Fatalf("reply %+v, want Unavailable", r)
+	}
+	var in reconcile.Intent
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+		open, err := tx.Intents()
+		if len(open) == 1 {
+			in = open[0]
+		}
+		return err
+	})
+	if err != nil || in.Kind != reconcile.AuthorizeStart {
+		t.Fatalf("intent %+v, %v; want one AuthorizeStart", in, err)
+	}
+	tn.reboot(t)
+	tn.dumps = nil
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("reconcileStart: %v", err)
+	}
+	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		e, ok, err := tx.Epoch(testRecord, in.Body.Epoch)
+		if b, _, _ := tx.Block(testRecord, testBlock); b.State != "Quarantined" || b.Epoch != in.Body.Epoch || !ok || e.BootID != testUID {
+			t.Errorf("block %s with epoch %v, epoch %+v stored %v; want Quarantined with %v of boot %s", b.State, b.Epoch, e, ok, in.Body.Epoch, testUID)
+		}
+		if abandoned, _ := tx.Abandoned(testRecord, in.TxnID); !abandoned {
+			t.Error("the AuthorizeStart is not abandoned")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

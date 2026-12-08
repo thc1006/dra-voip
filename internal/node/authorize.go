@@ -347,19 +347,22 @@ func holdsSocket(pid int, inode uint64) (bool, error) {
 // the block is Starting under the intent's epoch, kept for good. A
 // tightening of the block abandoned the intent meanwhile, so Commit fails.
 func (n *Node) commitAuthorize(ctx context.Context, in reconcile.Intent) error {
-	b := in.Body
-	return n.commitBlockState(ctx, b.Block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
-		e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID}
-		if err := tx.tx.AddEpoch(n.Record, b.Epoch, e); err != nil {
-			return "", err
-		}
-		err := tx.tx.ChangeBlock(n.Record, b.Block, func(r *state.BlockRecord) error {
-			r.Epoch = b.Epoch
-			return nil
-		})
-		if err != nil {
+	return n.commitBlockState(ctx, in.Body.Block, func(tx *ledgerTx, _ state.BlockRecord) (string, error) {
+		if err := n.addEpoch(tx, in.Body); err != nil {
 			return "", err
 		}
 		return "Starting", n.Reconcile.Commit(tx, in.TxnID)
+	})
+}
+
+// addEpoch stores the epoch of AuthorizeStart b as its block's.
+func (n *Node) addEpoch(tx *ledgerTx, b reconcile.Body) error {
+	e := state.Epoch{Block: b.Block, ClaimUID: b.ClaimUID, CallerPID: b.CallerPID, CallerStart: b.CallerStart, BootID: b.CallerBootID}
+	if err := tx.tx.AddEpoch(n.Record, b.Epoch, e); err != nil {
+		return err
+	}
+	return tx.tx.ChangeBlock(n.Record, b.Block, func(r *state.BlockRecord) error {
+		r.Epoch = b.Epoch
+		return nil
 	})
 }
