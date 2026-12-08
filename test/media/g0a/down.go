@@ -88,7 +88,7 @@ func (s *session) recordSNMP(ctx context.Context, file string) error {
 func (s *session) storageOnly(ctx context.Context, name string) error {
 	ok, err := s.rt.ExistsInStorage(ctx, name)
 	if err == nil && ok {
-		err = fmt.Errorf("%s exists in storage only, maybe this run's; check it, then remove it with: podman rm -f %s", name, name)
+		err = fmt.Errorf("%s exists in storage only, maybe this run's; check it, then remove it with: %s", name, s.rt.CommandLine("rm", "-f", name))
 	}
 	return err
 }
@@ -163,7 +163,7 @@ func down(ctx context.Context, s *session) error {
 		}
 		label, err := s.rt.Label(ctx, n, runLabel)
 		if err == nil {
-			err = s.foreign(n, label, s.rt.Name+" rm -f "+n)
+			err = s.foreign(n, label, s.rt.CommandLine("rm", "-f", n))
 		}
 		if err != nil {
 			fail(err)
@@ -179,7 +179,7 @@ func down(ctx context.Context, s *session) error {
 			fail(err)
 			continue
 		}
-		fail(conmonGone(ctx, n))
+		fail(conmonGone(ctx, s.rt, n))
 	}
 	if s.network != "" {
 		// A create that failed may have left it, or found someone else's.
@@ -187,7 +187,7 @@ func down(ctx context.Context, s *session) error {
 		if err == nil && ok {
 			var label string
 			if label, err = s.rt.NetworkLabel(ctx, s.network, runLabel); err == nil {
-				err = s.foreign(s.network, label, s.rt.Name+" network rm "+s.network)
+				err = s.foreign(s.network, label, s.rt.CommandLine("network", "rm", s.network))
 			}
 			if err == nil {
 				err = s.rt.NetworkRemove(ctx, s.network)
@@ -205,13 +205,13 @@ func down(ctx context.Context, s *session) error {
 
 // conmonGone waits up to conmonWait, within ctx, for the conmon of removed
 // container n to exit, and reports one that has not.
-func conmonGone(ctx context.Context, n string) error {
+func conmonGone(ctx context.Context, rt *containers.Runtime, n string) error {
 	ctx, cancel := context.WithTimeout(ctx, conmonWait)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		left := orphanConmons([]string{n})
+		left := orphanConmons(rt, []string{n})
 		if len(left) == 0 {
 			return nil
 		}

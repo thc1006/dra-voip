@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,23 @@ func TestRelayArgs(t *testing.T) {
 	}
 	if got := RelayArgs(r); !slices.Equal(got, want) {
 		t.Errorf("RelayArgs\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRelayArgsWrongAddress(t *testing.T) {
+	g := topology.G0a()
+	r, err := g.Relay(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := RelayArgs(r)
+	want[slices.Index(want, "--interface=10.77.10.11!10.77.10.11")] = "--interface=10.77.10.11!192.0.2.1"
+	if got := AdvertisingRelayArgs(r, WrongAdvertisedIP); !slices.Equal(got, want) {
+		t.Errorf("AdvertisingRelayArgs\n got %q\nwant %q", got, want)
+	}
+	// Unreachable from the internal network, and no other relay's address.
+	if !netip.MustParsePrefix("192.0.2.0/24").Contains(WrongAdvertisedIP) || g.Subnet.Contains(WrongAdvertisedIP) {
+		t.Errorf("WrongAdvertisedIP %v is not a TEST-NET-1 address outside %v", WrongAdvertisedIP, g.Subnet)
 	}
 }
 

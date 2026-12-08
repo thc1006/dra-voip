@@ -150,6 +150,12 @@ func TestConfigValue(t *testing.T) {
 		{cfg: "use_dns_failover = yes\n", err: "use_dns_failover"},
 		{cfg: "modparam(\"tm\", \"cancel_b_method\", \"2\")\n", err: "cancel_b_method"},
 		{cfg: "#!ifdef WITH_X\nuse_dns_failover=1\n#!endif\n", err: "#!ifdef"},
+		{cfg: "#!ifndef A\n#!ifdef B\n#!endif\n#!else\nuse_dns_failover=1\n#!endif\n", err: "#!ifndef A"},
+		{cfg: "#!define X 1\n", err: "#!define"},
+		{cfg: "!!ifdef WITH_X\nuse_dns_failover=1\n!!endif\n", err: "#!ifdef"},
+		{cfg: "!!define X 1\n", err: "#!define"},
+		// A condition around other lines leaves the values as read.
+		{cfg: "#!ifdef WITH_X\nmodparam(\"rtpengine\", \"write_sdp_pv\", \"$avp(sdp)\")\n#!endif\nuse_dns_failover=1\n", dns: "1", cancel: "1"},
 		{sets: "use_dns_failover=1\n", err: "g0-sets.cfg"},
 	} {
 		writeFile(t, dir, "kamailio/g0.cfg", tc.cfg)

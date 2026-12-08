@@ -69,7 +69,7 @@ func FuzzStat(f *testing.F) {
 	f.Add(") (", uint64(0))
 	f.Fuzz(func(t *testing.T, comm string, ticks uint64) {
 		stat := fmt.Sprintf("42 (%s) S 1 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 %d 2240512 200 18446744073709551615\n", comm, ticks)
-		if got, err := startTicks([]byte(stat)); err != nil || got != ticks {
+		if got, err := StartTicks([]byte(stat)); err != nil || got != ticks {
 			t.Fatalf("comm %q: got %d, %v, want %d", comm, got, err, ticks)
 		}
 	})

@@ -42,7 +42,8 @@ test:
 # and either failing fails the target. Each run needs MemAvailable over
 # SMOKE_MIN_AVAILABLE_GIB, 4 by default or the caller's
 # DRAVOIP_MIN_AVAILABLE_GIB; set it higher to keep room for other work, as
-# with SMOKE_MIN_AVAILABLE_GIB=64.
+# with SMOKE_MIN_AVAILABLE_GIB=64. DRAVOIP_PODMAN_ROOT and
+# DRAVOIP_PODMAN_RUNROOT, set together, run both in that libpod instance.
 SMOKE_MIN_AVAILABLE_GIB ?= $(or $(DRAVOIP_MIN_AVAILABLE_GIB),4)
 smoke-g0a: nftclock
 	$(GO) build -o _output/bin/ ./test/media/cmd/g0run

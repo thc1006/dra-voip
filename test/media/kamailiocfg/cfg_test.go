@@ -17,6 +17,7 @@ limitations under the License.
 package kamailiocfg_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,6 +82,14 @@ func TestG0ConfigRules(t *testing.T) {
 	}
 	if strings.Index(cfg, inc) < strings.LastIndex(cfg, "loadmodule") {
 		t.Errorf("%s comes before the last loadmodule", inc)
+	}
+	// The variant's defines come before anything that can use them.
+	variant := `include_file "g0-variant.cfg"`
+	if n := strings.Count(cfg, variant); n != 1 {
+		t.Errorf("%s occurs %d times, want 1", variant, n)
+	}
+	if strings.Index(cfg, variant) > strings.Index(cfg, "loadmodule") {
+		t.Errorf("%s comes after the first loadmodule", variant)
 	}
 
 	req := block(t, cfg, "request_route")
@@ -190,7 +199,88 @@ func TestG0ConfigMedia(t *testing.T) {
 	if !strings.Contains(noSDP, "G0-FAIL") || strings.Contains(noSDP, "drop") {
 		t.Errorf("the block for a 2xx without SDP must log G0-FAIL and not drop:\n%s", noSDP)
 	}
+	// The flags come from g0-variant.cfg alone.
+	for call, flags := range map[string]string{"rtpengine_offer(": "rtpengine_offer(G0_OFFER_FLAGS)", "rtpengine_answer(": "rtpengine_answer(G0_ANSWER_FLAGS)"} {
+		if strings.Count(cfg, call) != strings.Count(cfg, flags) {
+			t.Errorf("a %s call in g0.cfg does not take its flags from %s", call, flags)
+		}
+	}
+	if strings.Contains(cfg, "replace-origin") {
+		t.Error("g0.cfg names replace-origin itself; it comes from g0-variant.cfg")
+	}
 	if strings.Contains(cfg, "replace-session-connection") {
 		t.Error("g0.cfg uses replace-session-connection, which mr26.0.1.30 ignores")
+	}
+}
+
+// conditions returns each line of g0.cfg with the preprocessor conditions
+// it is under, as NAME or !NAME.
+func conditions(t *testing.T) (lines []string, under [][]string) {
+	t.Helper()
+	var stack []string
+	for l := range strings.Lines(string(kamailio.G0)) {
+		f := strings.Fields(l)
+		switch {
+		case len(f) == 2 && f[0] == "#!ifdef":
+			stack = append(stack, f[1])
+		case len(f) == 2 && f[0] == "#!ifndef":
+			stack = append(stack, "!"+f[1])
+		case len(f) == 1 && (f[0] == "#!else" || f[0] == "#!endif"):
+			if len(stack) == 0 {
+				t.Fatalf("%s without #!ifdef", f[0])
+			}
+			top := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if f[0] == "#!else" {
+				stack = append(stack, strings.TrimPrefix("!"+top, "!!"))
+			}
+		}
+		lines, under = append(lines, l), append(under, slices.Clone(stack))
+	}
+	if len(stack) > 0 {
+		t.Fatalf("#!ifdef without #!endif: %q", stack)
+	}
+	return lines, under
+}
+
+func TestG0ConfigSelfTests(t *testing.T) {
+	lines, under := conditions(t)
+	seen := map[string]bool{}
+	for i, l := range lines {
+		code := strings.TrimSpace(l)
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		var want []string
+		switch {
+		// Self-test 1 calls no relay at all.
+		case strings.Contains(code, "rtpengine_offer("), strings.Contains(code, "rtpengine_answer("), strings.Contains(code, "rtpengine_delete("):
+			want = []string{"!G0_NO_RELAY"}
+		// Self-test 2: rtpengine writes its SDP to $avp(sdp) and leaves
+		// the body, and only the answer is put back.
+		case strings.Contains(code, "write_sdp_pv"):
+			want = []string{"G0_ANSWER_ONLY"}
+		case strings.Contains(code, "set_body("):
+			want = []string{"!G0_NO_RELAY", "G0_ANSWER_ONLY"}
+		default:
+			continue
+		}
+		seen[strings.Join(want, " ")] = true
+		for _, w := range want {
+			if !slices.Contains(under[i], w) {
+				t.Errorf("line %d is not under %s: %s", i+1, w, code)
+			}
+		}
+	}
+	if len(seen) != 3 {
+		t.Errorf("found the rtpengine calls, write_sdp_pv and set_body under %v; want all three", seen)
+	}
+	cfg := g0(t)
+	if !strings.Contains(cfg, `modparam("rtpengine", "write_sdp_pv", "$avp(sdp)")`) || strings.Contains(cfg, "write_sdp_pv_mode") {
+		t.Error("g0.cfg does not set write_sdp_pv to $avp(sdp), or sets write_sdp_pv_mode")
+	}
+	inOrder(t, "onreply_route", block(t, cfg, "onreply_route {"), "rtpengine_answer(", "drop", `set_body("$avp(sdp)", "application/sdp")`)
+	if strings.Count(cfg, "set_body(") != 1 {
+		t.Error("set_body( occurs more than once")
 	}
 }

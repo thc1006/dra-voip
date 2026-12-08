@@ -20,6 +20,7 @@ package g0a
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -103,12 +104,22 @@ func CalleeArgs(t topology.Topology, c Call) ([]string, error) {
 	return append(pjsuaArgs(t, callee, c.Duration+calleeExtra), "--auto-answer=200"), nil
 }
 
+// WrongAdvertisedIP is the address relay-1 puts in its SDP in the M20
+// variant with the wrong address: TEST-NET-1 (RFC 5737), which the
+// internal network cannot reach, and not another relay's, whose calls
+// would get the media.
+var WrongAdvertisedIP = netip.AddrFrom4([4]byte{192, 0, 2, 1})
+
 // RelayArgs returns a relay's command line.
-func RelayArgs(r topology.Relay) []string {
+func RelayArgs(r topology.Relay) []string { return AdvertisingRelayArgs(r, r.IP) }
+
+// AdvertisingRelayArgs is RelayArgs with the relay putting adv in its SDP
+// in place of its own address.
+func AdvertisingRelayArgs(r topology.Relay, adv netip.Addr) []string {
 	ip := r.IP.String()
 	return []string{
 		"rtpengine", "--config-file=none", "--foreground", "--log-stderr", "--table=-1",
-		"--interface=" + ip + "!" + ip,
+		"--interface=" + ip + "!" + adv.String(),
 		fmt.Sprintf("--port-min=%d", r.MediaMin), fmt.Sprintf("--port-max=%d", r.MediaMax),
 		fmt.Sprintf("--listen-ng=%s:%d", ip, r.NGPort),
 	}

@@ -35,7 +35,8 @@ const (
 	runLabel  = "io.dravoip.run"
 	toolName  = "g0run"
 	// maxContainers caps the running dravoip- containers of this user's
-	// podman, whatever started them.
+	// podman, whatever started them: those of the default instance, and of
+	// the run's own instance when it has one.
 	maxContainers = 8
 	// runContainers is how many a G0a call keeps running at once.
 	runContainers = 5
@@ -58,9 +59,16 @@ func fixedNames(t topology.Topology, c Call) []string {
 }
 
 // CheckClean refuses to start a run that adds containers over leftovers of
-// an earlier one, past the host's container limit, or without the images.
+// an earlier one, past the host's container limit, or without the images,
+// and a run in an instance of its own before podman refreshed since boot.
 // It removes nothing and pulls nothing; the error says what to run.
 func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology, c Call, adds int) error {
+	root, _ := rt.Instance()
+	if root != "" {
+		if err := checkRefreshed(); err != nil {
+			return err
+		}
+	}
 	var errs []error
 	cs, ns, err := rt.Owned(ctx, toolLabel+"="+toolName)
 	if err != nil {
@@ -89,7 +97,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	}
 	// A conmon whose container podman no longer lists.
 	var orphans []conmonProc
-	for _, o := range orphanConmons(fixedNames(t, c)) {
+	for _, o := range orphanConmons(rt, fixedNames(t, c)) {
 		if !slices.Contains(cs, o.name) {
 			orphans = append(orphans, o)
 		}
@@ -98,10 +106,10 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		var b strings.Builder
 		b.WriteString("leftovers of an earlier run; check them, then remove them with:")
 		for _, n := range cs {
-			fmt.Fprintf(&b, "\n  %s rm -f %s", rt.Name, n)
+			fmt.Fprintf(&b, "\n  %s", rt.CommandLine("rm", "-f", n))
 		}
 		for _, n := range ns {
-			fmt.Fprintf(&b, "\n  %s network rm %s", rt.Name, n)
+			fmt.Fprintf(&b, "\n  %s", rt.CommandLine("network", "rm", n))
 		}
 		for _, o := range orphans {
 			fmt.Fprintf(&b, "\n  %s  # conmon pid %d of %s, which podman no longer lists", o.cleanup(), o.pid, o.name)
@@ -113,15 +121,35 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 	if err != nil {
 		return err
 	}
+	// The limit is the host's, so a run in an instance of its own counts the
+	// default instance's too. A run in the default instance cannot see the
+	// containers of other instances, so runs in two instances must not
+	// overlap.
+	if root != "" {
+		more, err := rt.Default().Running(ctx)
+		if err != nil {
+			return err
+		}
+		running = append(running, more...)
+	}
 	if len(running)+adds > maxContainers {
 		errs = append(errs, fmt.Errorf("%d dravoip- containers are running and this run adds %d, over the limit of %d: %s",
 			len(running), adds, maxContainers, strings.Join(running, " ")))
 	}
 
+	// Ours are built in the default instance and copied over; Kamailio is
+	// pulled by its digest.
+	build := func(name, ref string) string {
+		fix := "hack/build-images.sh " + name
+		if root != "" {
+			fix += ", then podman save " + ref + " | " + rt.CommandLine("load")
+		}
+		return fix
+	}
 	for _, img := range []struct{ ref, fix string }{
-		{RTPengineImage, "hack/build-images.sh rtpengine"},
-		{PjsuaImage, "hack/build-images.sh pjsua"},
-		{kamailiocfg.Image, rt.Name + " pull " + kamailiocfg.Image},
+		{RTPengineImage, build("rtpengine", RTPengineImage)},
+		{PjsuaImage, build("pjsua", PjsuaImage)},
+		{kamailiocfg.Image, rt.CommandLine("pull", kamailiocfg.Image)},
 	} {
 		ok, err := rt.ImageExists(ctx, img.ref)
 		if err != nil {

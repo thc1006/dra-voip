@@ -24,8 +24,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
 )
 
 // ProcRoot is where CheckClean and RunM01 look for conmon processes; unit
@@ -65,8 +68,12 @@ func (c conmonProc) cleanup() string {
 // container's state leaves conmon running, and podman rm -f then removes
 // the container but not it. The scan finds nothing where ProcRoot cannot
 // be read, and cannot see docker, podman remote, or a conmon of another
-// uid, such as rootful podman's or one that hidepid hides.
-func orphanConmons(names []string) []conmonProc {
+// uid, such as rootful podman's or one that hidepid hides. When rt uses a
+// libpod instance of its own, a conmon counts only if its bundle (-b) is
+// under the instance's root and its pid file (-p) under its runroot, so
+// a container of the same name in another instance is not taken for one.
+func orphanConmons(rt *containers.Runtime, names []string) []conmonProc {
+	root, runRoot := rt.Instance()
 	dirs, err := os.ReadDir(ProcRoot)
 	if err != nil {
 		return nil
@@ -90,9 +97,14 @@ func orphanConmons(names []string) []conmonProc {
 			continue
 		}
 		var c conmonProc
+		var bundle, pidfile string
 		// The first of each counts: a later one may be --log-tag's value.
 		for i := 1; i+1 < len(argv); i++ {
 			switch string(argv[i]) {
+			case "-b":
+				bundle = cmp.Or(bundle, string(argv[i+1]))
+			case "-p":
+				pidfile = cmp.Or(pidfile, string(argv[i+1]))
 			case "-n":
 				c.name = cmp.Or(c.name, string(argv[i+1]))
 			case "-c":
@@ -100,6 +112,9 @@ func orphanConmons(names []string) []conmonProc {
 			case "-r":
 				c.runtime = cmp.Or(c.runtime, string(argv[i+1]))
 			}
+		}
+		if root != "" && (!strings.HasPrefix(bundle, root+"/") || !strings.HasPrefix(pidfile, runRoot+"/")) {
+			continue
 		}
 		if slices.Contains(names, c.name) {
 			c.pid = pid

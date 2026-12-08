@@ -89,6 +89,11 @@ func (f *fake) calls() []string {
 func (f *fake) runtime() *containers.Runtime {
 	return &containers.Runtime{Name: "podman", Cmd: func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		argv := strings.Join(args, " ")
+		// Rules match past the flags of a libpod instance; the log keeps them.
+		match := argv
+		if len(args) >= 4 && args[0] == "--root" {
+			match = strings.Join(args[4:], " ")
+		}
 		if err := ctx.Err(); err != nil {
 			// As exec.CommandContext would, run nothing.
 			f.event("canceled: " + argv)
@@ -99,7 +104,7 @@ func (f *fake) runtime() *containers.Runtime {
 		var r reply
 		found := false
 		for _, ru := range slices.Backward(f.rules) {
-			if strings.HasPrefix(argv, ru.prefix) {
+			if strings.HasPrefix(match, ru.prefix) {
 				r, found = ru.reply, true
 				break
 			}

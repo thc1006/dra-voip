@@ -1,0 +1,138 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package pidfd
+
+import (
+	"context"
+	"os/exec"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// child starts a process to watch and opens a pidfd for it.
+func child(t *testing.T) (*exec.Cmd, int) {
+	t.Helper()
+	c := exec.Command("sleep", "30")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+	})
+	fd, err := unix.PidfdOpen(c.Process.Pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	return c, fd
+}
+
+func TestWatchBracketsExit(t *testing.T) {
+	c, fd := child(t)
+	// The watcher stalls 150 ms right after it saw the process alive, and
+	// the process is killed in that stall.
+	var killed time.Time
+	polls := 0
+	between := func() {
+		if polls++; polls == 3 {
+			killed = Realtime()
+			if err := c.Process.Signal(syscall.SIGKILL); err != nil {
+				t.Error(err)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	iv, err := Watch(t.Context(), fd, between)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !iv.Exited {
+		t.Fatal("exit not seen")
+	}
+	// The process exited after the kill: Before is no later, After no
+	// earlier than the stall's end.
+	if iv.Before.After(killed) {
+		t.Errorf("Before %v is after the kill at %v", iv.Before, killed)
+	}
+	if w := iv.After.Sub(iv.Before); w < 150*time.Millisecond {
+		t.Errorf("interval %v wide, want at least the 150 ms stall", w)
+	}
+	if iv.After.Before(killed.Add(150 * time.Millisecond)) {
+		t.Errorf("After %v is before the stall ended", iv.After)
+	}
+}
+
+func TestWatchReadsAroundPolls(t *testing.T) {
+	// The n-th read of the clock is n ns.
+	var reads int64
+	old := clock
+	clock = func() time.Time { reads++; return time.Unix(0, reads) }
+	t.Cleanup(func() { clock = old })
+	c, fd := child(t)
+	// After the third poll that found it running, the process is gone
+	// before the next poll.
+	var last int64
+	polls := 0
+	between := func() {
+		if polls++; polls == 3 {
+			last = reads
+			_ = c.Process.Kill()
+			_ = c.Wait()
+		}
+	}
+	iv, err := Watch(t.Context(), fd, between)
+	if err != nil || !iv.Exited {
+		t.Fatalf("Watch = %+v, %v", iv, err)
+	}
+	// Before is the read right before that third poll, After the read
+	// right after the poll that found the process gone.
+	if got, want := iv.Before.UnixNano(), last-1; got != want {
+		t.Errorf("Before is read %d, want %d", got, want)
+	}
+	if got, want := iv.After.UnixNano(), last+2; got != want {
+		t.Errorf("After is read %d, want %d", got, want)
+	}
+}
+
+func TestWatchUntilDone(t *testing.T) {
+	_, fd := child(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := Realtime()
+	iv, err := Watch(ctx, fd, func() {})
+	if err != nil || iv.Exited {
+		t.Fatalf("watch = %+v, %v; want a running process", iv, err)
+	}
+	if iv.Before.Before(start) {
+		t.Errorf("last check %v before the watch started at %v", iv.Before, start)
+	}
+}
+
+func TestWatchExitedAlready(t *testing.T) {
+	c, fd := child(t)
+	if err := c.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Wait()
+	if iv, err := Watch(t.Context(), fd, func() {}); err == nil {
+		t.Errorf("watch = %+v; want an error for a process that exited before it", iv)
+	}
+}

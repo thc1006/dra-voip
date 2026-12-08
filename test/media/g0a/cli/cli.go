@@ -48,7 +48,9 @@ import (
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
                  [-network NAME -subnet CIDR -relay IP -relay-image ID -relay-argv JSON]
+                 [-podman-root DIR -podman-runroot DIR]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
+                 [-podman-root DIR -podman-runroot DIR]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
 
@@ -63,9 +65,14 @@ creates nor removes them. ID is the image ID of the relay's container and
 JSON its argv as a JSON array, which run.json records. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
-docker, the capture runs tcpdump on the host through sudo -n. Exit status:
-0 when every check is ok, 1 when the run or a check failed or run.json
-could not be written, 2 for a usage error.
+docker, the capture runs tcpdump on the host through sudo -n. With
+-podman-root and -podman-runroot, by default DRAVOIP_PODMAN_ROOT and
+DRAVOIP_PODMAN_RUNROOT, every podman call runs in the libpod instance with
+that storage and state; the runroot must be under /run/user/<uid>/. A run
+of -network stays in the default instance, where the kind network is: it
+refuses the two flags and ignores the two variables. Exit status: 0 when
+every check is ok, 1 when the run or a check failed or run.json could not
+be written, 2 for a usage error.
 
 portblock runs the m01 call of 20s with the port block of M20: 8 s after
 the call connects, nftclock in relay-1's network namespace drops ua-a's
@@ -120,6 +127,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		warn(err)
 		return 1
+	}
+	if err := rt.UseInstance(o.inst.root, o.inst.runRoot); err != nil {
+		warn(fmt.Errorf("%w\n%s", err, usage))
+		return 2
 	}
 	in := g0a.EvidenceInput{CaseID: "M01", Topology: t, Call: c, Runtime: rt, RelaysOutside: o.relays}
 	if o.kind == "portblock" {
@@ -277,6 +288,9 @@ func ngSizes(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// instance is the libpod instance of a run; empty for the default one.
+type instance struct{ root, runRoot string }
+
 // runOpts are the options of g0run m01 and portblock.
 type runOpts struct {
 	kind         string // m01 or portblock
@@ -284,6 +298,7 @@ type runOpts struct {
 	dir, root    string
 	minAvailable string
 	nftclock     string            // portblock's, absolute
+	inst         instance          // -podman-root and -podman-runroot
 	t            topology.Topology // G0a's, or the kind network's of -network
 	relays       []g0a.Container   // the relay of -network
 }
@@ -310,6 +325,8 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
 	}
 	f.StringVar(&o.minAvailable, "min-available", os.Getenv(g0a.MinAvailableVar), "")
+	f.StringVar(&o.inst.root, "podman-root", "", "")
+	f.StringVar(&o.inst.runRoot, "podman-runroot", "", "")
 	if err := f.Parse(args[1:]); err != nil {
 		return o, err
 	}
@@ -327,6 +344,12 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	case (network == "") != (subnet == "") || (network == "") != (relay == "") ||
 		(network == "") != (relayImage == "") || (network == "") != (relayArgv == ""):
 		return o, errors.New("-network, -subnet, -relay, -relay-image and -relay-argv go together")
+	case network != "" && o.inst != instance{}:
+		return o, errors.New("-network runs in the default libpod instance, without -podman-root and -podman-runroot")
+	}
+	if network == "" {
+		o.inst.root = cmp.Or(o.inst.root, os.Getenv("DRAVOIP_PODMAN_ROOT"))
+		o.inst.runRoot = cmp.Or(o.inst.runRoot, os.Getenv("DRAVOIP_PODMAN_RUNROOT"))
 	}
 	if network != "" {
 		p, perr := netip.ParsePrefix(subnet)

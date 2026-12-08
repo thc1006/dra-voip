@@ -126,7 +126,7 @@ func identify(pid int) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	ticks, err := startTicks(b)
+	ticks, err := StartTicks(b)
 	if err != nil {
 		return Identity{}, err
 	}

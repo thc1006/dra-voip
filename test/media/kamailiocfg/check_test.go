@@ -44,15 +44,13 @@ func TestKamailioCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	var sets bytes.Buffer
-	if err := kamailiocfg.WriteSets(&sets, topology.G0a()); err != nil {
-		t.Fatal(err)
-	}
-	for name, b := range map[string][]byte{"g0.cfg": kamailio.G0, "g0-sets.cfg": sets.Bytes()} {
+	write := func(name string, b []byte) {
+		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	write("g0.cfg", kamailio.G0)
 	check := func() (string, error) {
 		out, err := rt.RunOnce(t.Context(), containers.Spec{
 			Name:    "dravoip-g0a-cfgtest",
@@ -65,19 +63,41 @@ func TestKamailioCheck(t *testing.T) {
 		return string(out), err
 	}
 
-	t.Run("with sets", func(t *testing.T) {
-		out, err := check()
-		if err != nil || !strings.Contains(out, "config file ok") {
-			t.Errorf("kamailio -c: %v\n%s", err, out)
-		}
-	})
-	t.Run("without sets", func(t *testing.T) {
-		if err := os.Remove(filepath.Join(dir, "g0-sets.cfg")); err != nil {
-			t.Fatal(err)
-		}
-		out, err := check()
-		if err == nil || !strings.Contains(out, "g0-sets.cfg") {
-			t.Errorf("kamailio -c without g0-sets.cfg: %v\n%s", err, out)
-		}
-	})
+	// Every variant a G0 call runs.
+	for name, v := range map[string]kamailiocfg.Variant{
+		"M01":         {},
+		"same relay":  {SameRelay: true},
+		"echo":        {OfferFlags: []string{kamailiocfg.EchoBackwards}},
+		"transcoding": {OfferFlags: []string{kamailiocfg.ForceTranscoding}},
+		"no relay":    {NoRelay: true},
+		"answer only": {AnswerOnly: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sets, variant bytes.Buffer
+			if err := kamailiocfg.WriteSets(&sets, v.Topology(topology.G0a())); err != nil {
+				t.Fatal(err)
+			}
+			if err := kamailiocfg.WriteVariant(&variant, v); err != nil {
+				t.Fatal(err)
+			}
+			write("g0-sets.cfg", sets.Bytes())
+			write("g0-variant.cfg", variant.Bytes())
+			out, err := check()
+			if err != nil || !strings.Contains(out, "config file ok") {
+				t.Errorf("kamailio -c: %v\n%s", err, out)
+			}
+		})
+	}
+	// g0-variant.cfg is included first, so it goes last.
+	for _, file := range []string{"g0-sets.cfg", "g0-variant.cfg"} {
+		t.Run("without "+file, func(t *testing.T) {
+			if err := os.Remove(filepath.Join(dir, file)); err != nil {
+				t.Fatal(err)
+			}
+			out, err := check()
+			if err == nil || !strings.Contains(out, file) {
+				t.Errorf("kamailio -c without %s: %v\n%s", file, err, out)
+			}
+		})
+	}
 }
