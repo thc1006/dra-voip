@@ -1,0 +1,37 @@
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# No update of a relay ledger, by anyone, drops a relay name or changes a
+# Pod UID once written, so voip-controller never creates a relay twice.
+# The two marker keys may change. Creating and deleting the ledger are not
+# covered.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relay-ledger.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [configmaps]
+        resourceNames: [voip-relays-ledger]
+  validations:
+    - expression: >-
+        !has(oldObject.data) || oldObject.data.all(k, k in ['ledger_initialized', 'ledger_replaced_token'] ||
+        (has(object.data) && k in object.data && (oldObject.data[k] == '' || object.data[k] == oldObject.data[k])))
+      message: voip-relays-ledger keeps every relay name, and a name's value changes only from empty
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relay-ledger.dra.voip
+spec:
+  policyName: relay-ledger.dra.voip
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson .Values.managedNamespaces }}

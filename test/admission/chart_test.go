@@ -151,3 +151,38 @@ func TestInstall(t *testing.T) {
 		t.Errorf("list EndpointOwnerships: %d %s", code, body)
 	}
 }
+
+// allowed fails the test unless c's request succeeds.
+func allowed(t *testing.T, c *client, method, path string, body any) {
+	t.Helper()
+	if code, resp := c.Do(t, method, path, body); code < 200 || code > 299 {
+		t.Errorf("%s %s: %d %s, want it allowed", method, path, code, resp)
+	}
+}
+
+// denied fails the test unless a policy denies c's request with msg.
+func denied(t *testing.T, c *client, method, path string, body any, msg string) {
+	t.Helper()
+	if code, resp := c.Do(t, method, path, body); code != http.StatusUnprocessableEntity || !bytes.Contains(resp, []byte(msg)) {
+		t.Errorf("%s %s: %d %s, want 422 with %q", method, path, code, resp, msg)
+	}
+}
+
+// untilDenied waits up to 30 s until a policy denies c's request with
+// msg: a policy applies a moment after it is created. It sends dry runs.
+func untilDenied(t *testing.T, c *client, method, path string, body any, msg string) {
+	t.Helper()
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		code, resp := c.Do(t, method, path+sep+"dryRun=All", body)
+		if code == http.StatusUnprocessableEntity && bytes.Contains(resp, []byte(msg)) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s %s: %d %s, want 422 with %q within 30 s", method, path, code, resp, msg)
+		}
+	}
+}
