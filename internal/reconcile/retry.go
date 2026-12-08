@@ -36,8 +36,13 @@ func (r *Reconciler) RetryCAS(ctx context.Context, txn ids.TxnID) (Intent, error
 		return Intent{}, err
 	}
 	defer unlock()
+	return r.retry(ctx, txn)
+}
+
+// retry is RetryCAS under the external lock.
+func (r *Reconciler) retry(ctx context.Context, txn ids.TxnID) (Intent, error) {
 	var in Intent
-	err = r.Ledger.Update(func(tx Tx) error {
+	err := r.Ledger.Update(func(tx Tx) error {
 		var ok bool
 		var err error
 		in, ok, err = openIntent(tx, txn)
