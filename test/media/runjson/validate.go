@@ -64,7 +64,7 @@ var (
 		"sbom",
 		// Lab.
 		"steal-time", "netem-calibration", "tc-qdisc", "nft-ruleset", "bridge-netfilter",
-		"boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state",
+		"boot-check", "maintenance-events", "maintenance-monitor", "kernel-log", "kernel-state", "lab-record",
 		// API and driver cases, which G0 does not have.
 		"api-snapshot", "state-db", "cdi-spec", "component-log",
 	}
