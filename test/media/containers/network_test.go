@@ -131,6 +131,24 @@ func TestRunning(t *testing.T) {
 	}
 }
 
+func TestRunningCounts(t *testing.T) {
+	nets := `[{"name":"podman","internal":false},{"name":"dravoip-g0a","internal":true},{"name":"kind","internal":false}]`
+	ps := `[{"Names":["dravoip-g0a-relay-1"],"Networks":["dravoip-g0a"]},{"Names":["kind-control-plane"],"Networks":["kind"]},` +
+		`{"Names":["both"],"Networks":["dravoip-g0a","podman"]},{"Names":["pasta"],"Networks":[]}]`
+	rt, calls := seqRuntime(nets, ps)
+	running, internal, err := rt.RunningCounts(t.Context())
+	if err != nil || running != 4 || internal != 1 {
+		t.Errorf("RunningCounts = %d, %d, %v; want 4, 1", running, internal, err)
+	}
+	if want := []string{"network ls --format json", "ps --format json"}; !slices.Equal(*calls, want) {
+		t.Errorf("calls %q, want %q", *calls, want)
+	}
+	rt, _ = seqRuntime("[]", "not JSON")
+	if _, _, err := rt.RunningCounts(t.Context()); err == nil {
+		t.Error("RunningCounts of output that is not JSON did not fail")
+	}
+}
+
 func TestOwned(t *testing.T) {
 	rt, calls := seqRuntime("dravoip-g0a-ua-a\nx-dravoip-a\ndravoip-g0a-relay-1\n", "dravoip-g0a\n")
 	cs, ns, err := rt.Owned(t.Context(), "io.dravoip.tool=g0run")

@@ -29,7 +29,7 @@ func jdg(r *Run) *Judgment { return &r.Judgments[0] }
 func failing(r *Run, k JudgmentKind, reasons ...Reason) {
 	j := jdg(r)
 	j.Kind, j.Result, j.Reasons = k, "fail", reasons
-	j.MaintenanceSensitive = sensitive(*j)
+	j.MaintenanceSensitive = Sensitive(*j)
 	if r.Outcome != nil {
 		r.Outcome.Reasons = append(r.Outcome.Reasons, reasons...)
 	}
@@ -123,7 +123,7 @@ func TestDeclaredChecks(t *testing.T) {
 			j := &r.Judgments[i]
 			reason := Reason("content/" + string(k) + ": seen")
 			j.Kind, j.Result, j.Reasons = k, "fail", []Reason{reason}
-			j.MaintenanceSensitive = sensitive(*j)
+			j.MaintenanceSensitive = Sensitive(*j)
 			r.Outcome.Reasons = append(r.Outcome.Reasons, reason)
 		}
 	}

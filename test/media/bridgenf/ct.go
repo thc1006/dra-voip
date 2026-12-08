@@ -25,12 +25,23 @@ import (
 )
 
 // BridgeCtRules reports whether any object of the bridge family in the
-// output of nft -j list ruleset uses conntrack: a rule with a ct
-// expression or statement or an xt match or target from ctMatches or
-// ctTargets, a ct or synproxy object, or a set or map whose elements carry
-// a ct count. Each object takes the conntrack hooks for its family as it
-// is set up, even when no rule refers to it.
+// output of nft -j list ruleset uses conntrack.
 func BridgeCtRules(nftJSON []byte) (bool, error) {
+	return ctRules(nftJSON, "bridge")
+}
+
+// CtRules is BridgeCtRules for the objects of every family.
+func CtRules(nftJSON []byte) (bool, error) {
+	return ctRules(nftJSON, "")
+}
+
+// ctRules reports whether any object of family, or of every family if it
+// is empty, uses conntrack: a rule with a ct expression or statement or
+// an xt match or target from ctMatches or ctTargets, a ct or synproxy
+// object, or a set or map whose elements carry a ct count. Each object
+// takes the conntrack hooks for its family as it is set up, even when no
+// rule refers to it.
+func ctRules(nftJSON []byte, family string) (bool, error) {
 	var doc struct {
 		Nftables *[]map[string]json.RawMessage `json:"nftables"`
 	}
@@ -46,7 +57,7 @@ func BridgeCtRules(nftJSON []byte) (bool, error) {
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return false, fmt.Errorf("nft JSON %s: %w", k, err)
 			}
-			if v["family"] == "bridge" && (strings.HasPrefix(k, "ct ") || k == "synproxy" || usesCt(v)) {
+			if (family == "" || v["family"] == family) && (strings.HasPrefix(k, "ct ") || k == "synproxy" || usesCt(v)) {
 				return true, nil
 			}
 		}

@@ -38,10 +38,10 @@ var voidOnly = []JudgmentKind{
 	"injection-preconditions", "sender-evidence", "timing",
 }
 
-// sensitive is whether maintenance could have caused j: a
+// Sensitive reports whether maintenance could have caused j: a
 // shortfall could, a packet or path seen could not. A frequency found is
 // content, unless it lies within an event's bounds.
-func sensitive(j Judgment) bool {
+func Sensitive(j Judgment) bool {
 	switch j.Kind {
 	case "sdp", "packets", "no-transcoding":
 		return false
@@ -118,7 +118,7 @@ func (c *checker) judgments(r *Run) {
 		if j.InEventUncertainty && j.Kind != "own-frequency" && j.Kind != "crosstalk" {
 			c.add(join(p, "inEventUncertainty"), "is only for own-frequency and crosstalk")
 		}
-		if want := sensitive(j); j.MaintenanceSensitive != want {
+		if want := Sensitive(j); j.MaintenanceSensitive != want {
 			c.add(join(p, "maintenanceSensitive"), "is %v, recomputed %v", j.MaintenanceSensitive, want)
 		}
 	}
@@ -293,8 +293,8 @@ func (c *checker) derived(r *Run) {
 			continue
 		}
 		failed = true
-		inWindow := sensitive(j) && len(j.MaintenanceWindows) > 0
-		kept = kept || !inWindow && (!sensitive(j) || !changed)
+		inWindow := Sensitive(j) && len(j.MaintenanceWindows) > 0
+		kept = kept || !inWindow && (!Sensitive(j) || !changed)
 		if !inWindow {
 			continue
 		}

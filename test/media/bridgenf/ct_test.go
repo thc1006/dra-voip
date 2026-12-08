@@ -94,3 +94,21 @@ func TestBridgeCtRules(t *testing.T) {
 		}
 	}
 }
+
+func TestCtRules(t *testing.T) {
+	for _, tc := range []struct {
+		doc  string
+		want bool
+	}{
+		{ruleset(inetCtState), true},
+		{ruleset(bridgeCtState), true},
+		{ruleset(bridgePlain), false},
+	} {
+		if got, err := CtRules([]byte(tc.doc)); err != nil || got != tc.want {
+			t.Errorf("CtRules(%s) = %v, %v; want %v", tc.doc, got, err, tc.want)
+		}
+	}
+	if _, err := CtRules([]byte("{}")); err == nil {
+		t.Error("CtRules({}) did not fail")
+	}
+}

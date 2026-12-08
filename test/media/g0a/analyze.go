@@ -40,7 +40,7 @@ func Analyze(dir string, t topology.Topology, c Call) []Check {
 	udps, st, readErr := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
 	checks := captureChecks(dir, st, readErr)
 	for _, ua := range []string{c.Caller, c.Callee} {
-		for _, ch := range append(CheckUA(filepath.Join(dir, ua, "out")), CheckPolls(filepath.Join(dir, ua, "out"))) {
+		for _, ch := range append(CheckUA(filepath.Join(dir, ua, "out")), CheckPolls(filepath.Join(dir, ua, "out")), checkAnchors(filepath.Join(dir, ua, "out"))) {
 			ch.Name = ua + " " + ch.Name
 			checks = append(checks, ch)
 		}

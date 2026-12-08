@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -106,4 +107,21 @@ func WriteRunJSON(dir string, r runjson.Run) error {
 		return errors.Join(fmt.Errorf("run.json: %w", err), os.Remove(name))
 	}
 	return nil
+}
+
+// judgment is j as run.json records it.
+func judgment(j judge.Judgment) runjson.Judgment {
+	r := runjson.Judgment{ID: runjson.ID(j.ID), Kind: runjson.JudgmentKind(j.Kind), Result: runjson.JudgmentResult(j.Result),
+		EvidenceFrom: optional(utc(j.EvidenceFrom)), EvidenceTo: optional(utc(j.EvidenceTo)), InEventUncertainty: j.InEventUncertainty}
+	if d := j.Direction; d != (judge.Direction{}) {
+		r.Direction = &runjson.DirectionKey{CallID: d.CallID, From: runjson.Name(d.From), To: runjson.Name(d.To)}
+	}
+	for _, n := range j.Reasons {
+		r.Reasons = append(r.Reasons, runjson.Reason(n))
+	}
+	for _, id := range j.Evidence {
+		r.Evidence = append(r.Evidence, runjson.ID(id))
+	}
+	r.MaintenanceSensitive = runjson.Sensitive(r)
+	return r
 }
