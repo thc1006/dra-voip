@@ -20,8 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -164,4 +169,51 @@ func within(d time.Duration, f func() error) (bool, error) {
 	case <-time.After(d):
 		return false, nil
 	}
+}
+
+func TestUDPExchangeEndsWithTimeout(t *testing.T) {
+	// A peer that never answers, and a stop that kills timeout alone.
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	port := strconv.Itoa(pc.LocalAddr().(*net.UDPAddr).Port)
+	c := exec.Command("bash", "-c", udpExchange, "bash", "127.0.0.1", port, "ping")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Wait() }()
+	timeout := childNamed(t, c.Process.Pid, "timeout")
+	dd := childNamed(t, timeout, "dd")
+	if err := syscall.Kill(timeout, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if errors.Is(syscall.Kill(dd, 0), syscall.ESRCH) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = syscall.Kill(dd, syscall.SIGKILL)
+	t.Errorf("dd (pid %d) still ran 1 s after its timeout was killed", dd)
+}
+
+// childNamed waits for a child of pid that runs name and returns its pid.
+func childNamed(t *testing.T, pid int, name string) int {
+	t.Helper()
+	p := strconv.Itoa(pid)
+	for range 500 {
+		b, _ := os.ReadFile("/proc/" + p + "/task/" + p + "/children")
+		for _, f := range strings.Fields(string(b)) {
+			argv, _ := os.ReadFile("/proc/" + f + "/cmdline")
+			if strings.HasPrefix(string(argv), name+"\x00") {
+				id, _ := strconv.Atoi(f)
+				return id
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("pid %d started no %s within 5 s", pid, name)
+	return 0
 }
