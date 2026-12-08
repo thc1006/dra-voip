@@ -154,7 +154,7 @@ func socket(b []byte, p Proto) (Socket, error) {
 	if len(b) < sizeofDiagMsg {
 		return Socket{}, errors.New("sockdiag: short inet_diag_msg")
 	}
-	s := Socket{Family: b[0], Proto: p, State: b[1], Inode: uint64(native.Uint32(b[68:]))}
+	s := Socket{Family: b[0], Proto: p, State: b[1], UID: native.Uint32(b[64:]), Inode: uint64(native.Uint32(b[68:]))}
 	var a netip.Addr
 	switch s.Family {
 	case unix.AF_INET:

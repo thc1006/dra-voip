@@ -20,6 +20,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -305,5 +306,39 @@ func TestRefusalLogged(t *testing.T) {
 	want := fmt.Sprintf("pid=%d op=AuthorizeStart result=BadRequest", os.Getpid())
 	if got := log.String(); strings.Count(got, "refused") != 1 || !strings.Contains(got, want) {
 		t.Errorf("log %q, want one refusal with %q", got, want)
+	}
+}
+
+// refusingHandler is fakeHandler that refuses every caller.
+type refusingHandler struct{ fakeHandler }
+
+func (h *refusingHandler) CheckCaller(Caller) error { return errors.New("not the relay") }
+
+// A Handler that checks callers refuses one before any of its ops runs.
+func TestCallerCheckedFirst(t *testing.T) {
+	dir := t.TempDir()
+	h := &refusingHandler{}
+	listen(t, dir, h)
+	rep := dial(t, dir).call(authorize)
+	if rep.Op != OpAuthorizeStart || rep.Result != CallerRejected || rep.Detail != "not the relay" || len(h.ops) != 0 {
+		t.Errorf("reply %+v, ops %q; want CallerRejected before any op", rep, h.ops)
+	}
+}
+
+// A socket serves maxConns connections at once and closes any more.
+func TestConnectionsCapped(t *testing.T) {
+	dir := t.TempDir()
+	listen(t, dir, &fakeHandler{})
+	var held []conn
+	for range maxConns {
+		held = append(held, dial(t, dir))
+	}
+	if !dial(t, dir).closed() {
+		t.Fatalf("connection %d not closed", maxConns+1)
+	}
+	for i, c := range held {
+		if rep := c.call(authorize); rep.Result != OK {
+			t.Errorf("held connection %d: %+v", i, rep)
+		}
 	}
 }

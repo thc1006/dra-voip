@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/netutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -43,6 +44,13 @@ import (
 
 // period is reconcile.Period, shorter in tests.
 var period = reconcile.Period
+
+// readyzTimeout bounds each read, write and idle wait of a /readyz
+// connection; readyzConns connections are served at once.
+const (
+	readyzTimeout = 2 * time.Second
+	readyzConns   = 8
+)
 
 // Store is the API server's EndpointOwnerships: External outside tests.
 type Store interface {
@@ -143,8 +151,9 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	}()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", pb.p.Readyz)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() { _ = srv.Serve(cfg.Readyz) }()
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: readyzTimeout, ReadTimeout: readyzTimeout,
+		WriteTimeout: readyzTimeout, IdleTimeout: readyzTimeout, MaxHeaderBytes: 4 << 10}
+	go func() { _ = srv.Serve(netutil.LimitListener(cfg.Readyz, readyzConns)) }()
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

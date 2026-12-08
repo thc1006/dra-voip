@@ -20,10 +20,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -100,7 +103,7 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 		c, err := nftcount.Read(ctx, nftcount.Table, nftcount.MediaCounter(block))
 		return c.Packets, err
 	}
-	readyz, err := net.Listen("tcp", publish.ReadyzAddr.String())
+	readyz, err := listenReadyz(publish.ReadyzAddr)
 	if err != nil {
 		return node.Config{}, err
 	}
@@ -126,4 +129,22 @@ func addresses() ([]netip.Addr, error) {
 		}
 	}
 	return out, err
+}
+
+// listenReadyz listens on addr. Any process in the host network namespace
+// may hold the port first; the error then names its sockets.
+func listenReadyz(addr netip.AddrPort) (net.Listener, error) {
+	l, err := net.Listen("tcp", addr.String())
+	if !errors.Is(err, unix.EADDRINUSE) {
+		return l, err
+	}
+	d, derr := sockdiag.Read(context.Background(), sockdiag.TCP)
+	var held []string
+	for _, s := range sockdiag.Occupied(d, addr.Addr(), sockdiag.TCP, addr.Port(), addr.Port()).Live {
+		held = append(held, fmt.Sprintf("%v of uid %d (socket inode %d)", s.Local, s.UID, s.Inode))
+	}
+	if len(held) == 0 {
+		return nil, errors.Join(err, derr)
+	}
+	return nil, fmt.Errorf("port %d for /readyz is held by %s: %w", addr.Port(), strings.Join(held, ", "), err)
 }

@@ -19,11 +19,14 @@ limitations under the License.
 package node
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -521,4 +524,79 @@ func TestRunRegistersAfterRebuild(t *testing.T) {
 			t.Fatal("not registered after 10 s")
 		}
 	}
+}
+
+// servingReadyz starts Run and returns the /readyz address once Run
+// serves it.
+func servingReadyz(t *testing.T) string {
+	t.Helper()
+	tn := newTestNode(t)
+	tn.api.eo = v1alpha1.EndpointOwnership{}
+	r := startRun(t, tn)
+	r.devices(t, 0)
+	u, err := url.Parse(r.readyz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Host
+}
+
+// dialReadyz opens a connection to addr, closed when the test ends, and
+// sends send on it.
+func dialReadyz(t *testing.T, addr, send string) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := io.WriteString(c, send); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// A /readyz client that stays idle after a request or stops halfway
+// through its header is cut off within readyzTimeout, and a large header
+// is refused.
+func TestReadyzBoundsClients(t *testing.T) {
+	addr := servingReadyz(t)
+	req := "GET /readyz HTTP/1.1\r\nHost: x\r\n"
+	big := dialReadyz(t, addr, req+"X-A: "+strings.Repeat("a", 16<<10)+"\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(big), nil)
+	switch {
+	case err != nil:
+		t.Errorf("request with a 16 KiB header: %v, want 431", err)
+	case resp.StatusCode != http.StatusRequestHeaderFieldsTooLarge:
+		t.Errorf("request with a 16 KiB header: %s, want 431", resp.Status)
+	}
+	slow := map[string]net.Conn{"idle after a request": dialReadyz(t, addr, req+"\r\n"), "header not ended": dialReadyz(t, addr, req)}
+	end := time.Now().Add(2 * readyzTimeout)
+	for name, c := range slow {
+		_ = c.SetReadDeadline(end)
+		if _, err := io.Copy(io.Discard, c); err != nil {
+			t.Errorf("%s: %v, want the connection closed within %v", name, err, readyzTimeout)
+		}
+	}
+}
+
+// /readyz serves readyzConns connections at once: a request on one more
+// is answered only once the server cuts off a client that holds one.
+func TestReadyzConnectionLimit(t *testing.T) {
+	addr := servingReadyz(t)
+	for range readyzConns {
+		dialReadyz(t, addr, "")
+	}
+	c := dialReadyz(t, addr, "GET /readyz HTTP/1.1\r\nHost: x\r\n\r\n")
+	start := time.Now()
+	_ = c.SetReadDeadline(start.Add(readyzTimeout / 2))
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("request past %d held connections: %v, want no answer while they are held", readyzConns, err)
+	}
+	_ = c.SetReadDeadline(start.Add(2 * readyzTimeout))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("request past %d held connections: %v after %v, want an answer once they are cut off", readyzConns, err, time.Since(start))
+	}
+	_ = resp.Body.Close()
 }

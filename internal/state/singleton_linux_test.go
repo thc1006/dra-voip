@@ -169,3 +169,45 @@ func TestPathNameRefused(t *testing.T) {
 		t.Errorf("socket file created: %v", err)
 	}
 }
+
+// A holder of the name that is not a node, because it runs as another
+// user or does not accept, does not stop the start: the lock file alone
+// keeps other nodes out.
+func TestSocketHeldByNoNode(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		hold func(t *testing.T, name string)
+	}{
+		{"other user", func(t *testing.T, name string) {
+			bind(t, name)
+			old := euid
+			euid = func() int { return os.Geteuid() + 1 }
+			t.Cleanup(func() { euid = old })
+		}},
+		{"not listening", func(t *testing.T, name string) {
+			fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Close(fd) })
+			if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: name}); err != nil {
+				t.Fatalf("bind %s: %v", name, err)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			name := socketName(t, "held")
+			c.hold(t, name)
+			path := filepath.Join(t.TempDir(), "lock")
+			l, err := AcquireLock(name, path)
+			if err != nil {
+				t.Fatalf("AcquireLock: %v, want the lock file alone taken", err)
+			}
+			releaseAtEnd(t, l)
+			if l, err := AcquireLock(socketName(t, "second"), path); err == nil {
+				_ = l.Close()
+				t.Error("a second AcquireLock took the locked lock file")
+			}
+		})
+	}
+}

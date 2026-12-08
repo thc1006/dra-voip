@@ -36,6 +36,9 @@ import (
 
 var requestTimeout = RequestTimeout
 
+// maxConns bounds the connections a socket serves at once.
+const maxConns = 4
+
 // Server serves one claim's socket.
 type Server struct {
 	l      *net.UnixListener
@@ -117,6 +120,11 @@ func (s *Server) accept() {
 			s.mu.Unlock()
 			_ = c.Close()
 			return
+		}
+		if len(s.conns) >= maxConns {
+			s.mu.Unlock()
+			_ = c.Close()
+			continue
 		}
 		s.conns[c] = true
 		s.mu.Unlock()
