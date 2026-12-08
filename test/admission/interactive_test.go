@@ -33,7 +33,8 @@ func TestInteractiveDenied(t *testing.T) {
 	const msg = "no one execs into, attaches to or adds an ephemeral container to a Pod in a relay namespace"
 	ephemeral := []any{map[string]any{"name": "debug", "image": "busybox"}}
 	for _, ns := range []string{managed, unmanaged} {
-		p := pod(ns, "p")
+		// The relay namespaces admit only relay Pods.
+		p := relayPod(t, ns, nil)
 		mustCreate(t, e.Admin(), p)
 		path := objectPath(p)
 		calls := []struct{ method, path string }{

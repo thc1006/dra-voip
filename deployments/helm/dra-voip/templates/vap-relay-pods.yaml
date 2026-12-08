@@ -1,0 +1,38 @@
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# The managed namespaces hold only relay Pods. Each gets its block from one
+# template claim, used by one container: kubelet does not prepare a claim
+# again for a second Pod on the node that names it by resourceClaimName.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relay-pods.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: containers
+      expression: object.spec.containers + object.spec.?initContainers.orValue([])
+  validations:
+    - expression: "!object.spec.?resourceClaims.orValue([]).exists(r, has(r.resourceClaimName))"
+      message: a relay Pod gets its claim from a template, not by resourceClaimName
+    - expression: variables.containers.filter(c, size(c.?resources.?claims.orValue([])) > 0).size() == 1
+      message: exactly one container of a relay Pod, init containers included, uses a claim
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relay-pods.dra.voip
+spec:
+  policyName: relay-pods.dra.voip
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson .Values.managedNamespaces }}

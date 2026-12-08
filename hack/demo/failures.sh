@@ -17,15 +17,20 @@
 # Usage: hack/demo/failures.sh OUT_DIR
 #
 # Two failures the G1 objects stop, shown on the cluster that
-# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left. A relay asks again for its
-# epoch and gets it back with OK; then a second process of the same claim,
-# in a second container of the relay Pod, asks for an epoch:
-# dra-voip-node answers AlreadyAuthorized and one RelayEpoch stays.
-# Then dra-voip-node leaves the worker, the worker's state.db is removed
-# and the node comes back: the EndpointOwnership remembers that the block
-# was granted, so the node stops on row 9 of the reconcile table before it
-# registers and writes no slice. The worker's slices that list the block,
-# before and after, go to OUT_DIR/slices-before-loss.json and
+# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left. A relay Pod with a second
+# container on the same claim, where a second process would ask for the
+# block's epoch, is denied by the chart's admission policy. dra-voip-node
+# would refuse that process too, with AlreadyAuthorized; the cluster
+# cannot reach that path any more, so unit tests cover it: internal/node's
+# TestAuthorizeSameProcessAgain, TestAuthorizeOtherBootOrPID and
+# TestAuthorizeTwiceOneEpoch, and cmd/voip-relay's TestAuthorizeLogsRefusal
+# for the relay's log of the refusal. relay-1 then runs again, alone on its
+# new claim, which gets one RelayEpoch, and is deleted. While its block is
+# still tainted, dra-voip-node leaves the worker, the worker's state.db is
+# removed and the node comes back: the EndpointOwnership remembers that the
+# block was granted, so the node stops on row 9 of the reconcile table
+# before it registers and writes no slice. The worker's slices that list
+# the block, before and after, go to OUT_DIR/slices-before-loss.json and
 # OUT_DIR/slices-after-loss.json. Each check goes to OUT_DIR/failures.txt.
 # The cluster is deleted at the end.
 
@@ -56,30 +61,22 @@ granted_slices() {
     {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
 }
 
-say "a second process for one claim"
-# The container again asks once the relay holds the epoch. It execs
-# voip-relay, since the node answers only PID 1 of a container.
-"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" | jq 'select(.kind == "Pod") |
-  .spec.containers[0] as $relay | .spec.containers = [
-    ($relay | .command += ["--demo-authorize-twice"]),
-    ($relay | .name = "again" | del(.readinessProbe) |
-      .command = ["sh", "-c", "until \(.command[0]) probe; do sleep 1; done; exec \(.command[0]) authorize"])
-  ]' >"$out/twice.json"
-"${kubectl[@]}" apply -f "$out/twice.json"
-tries=150
-until "${kubectl[@]}" logs -n "$ns" relay-1 -c again >"$out/again.log" 2>/dev/null &&
-  grep -q 'msg=AuthorizeStart' "$out/again.log"; do
-  ((--tries)) || fail "the container again did not ask within 300 s; see $out/again.log"
-  sleep 2
-done
-"${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/twice.log"
-grep -q 'msg="second AuthorizeStart" result=OK' "$out/twice.log" ||
-  fail "the relay's own second AuthorizeStart did not get OK; see $out/twice.log"
-grep -q 'msg=AuthorizeStart result=AlreadyAuthorized' "$out/again.log" ||
-  fail "the second process was not refused with AlreadyAuthorized; see $out/again.log"
-# Nothing deletes a RelayEpoch yet, so the demo's first relay left one.
-claim=$(sed -n 's/.*msg="holding an epoch" claim=\([^ ]*\).*/\1/p' "$out/twice.log")
-[[ -n $claim ]] || fail "the relay logged no claim; see $out/twice.log"
+say "a second container for one claim"
+"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" | jq 'select(.kind == "Pod")' >"$out/relay.json"
+jq '.spec.containers += [.spec.containers[0] | .name = "again"]' "$out/relay.json" >"$out/twice.json"
+if "${kubectl[@]}" create --dry-run=server -f "$out/twice.json" 2>"$out/twice.err"; then
+  fail "admission let a second container use the relay's claim; see $out/twice.json"
+fi
+grep -qF "exactly one container of a relay Pod, init containers included, uses a claim" "$out/twice.err" ||
+  fail "the Pod was denied for another reason; see $out/twice.err"
+
+say "relay-1 again, alone on its claim"
+"${kubectl[@]}" apply -f "$out/relay.json"
+"${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s || fail "relay-1 is not Ready again"
+"${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay-again.log"
+claim=$(sed -n 's/.*msg="holding an epoch" claim=\([^ ]*\).*/\1/p' "$out/relay-again.log")
+[[ -n $claim ]] || fail "relay-1 logged no claim; see $out/relay-again.log"
+# Nothing deletes a RelayEpoch yet, so the demo's relay left one of its own.
 epochs=$("${kubectl[@]}" get relayepochs -o json | jq --arg c "$claim" '[.items[] | select(.spec.claimUID == $c)] | length')
 [[ $epochs == 1 ]] || fail "$epochs RelayEpochs of claim $claim, want 1"
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s
@@ -93,6 +90,8 @@ device=$(jq -r '.items[0].spec.blocks[0].name' <<<"$eo")
 "${kubectl[@]}" wait -n dra-voip-system --for=delete pod -l app.kubernetes.io/name=dra-voip-node --timeout=120s
 # What the node wrote last stays in the API after it left.
 granted_slices >"$out/slices-before-loss.json"
+jq -e 'any(.[]; .device.taints // [] | length > 0)' "$out/slices-before-loss.json" >/dev/null ||
+  fail "$worker lists $device without taints before the loss, so the check below cannot fail; see $out/slices-before-loss.json"
 podman exec "$worker" rm /var/lib/dra-voip/state.db
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type json \
   -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/dra.voip~1demo"}]'
