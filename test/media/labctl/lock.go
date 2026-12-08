@@ -76,7 +76,8 @@ func Lock(what, stateDir string) (*os.File, error) {
 // lab lock: it must be the lock file and its open file description must
 // hold the write flock, which /proc/self/fdinfo shows. Flocking it again
 // would prove nothing, as a free file locks too. The caller only closes
-// the file: unlocking would free the parent's lock as well.
+// the file: unlocking would free the parent's lock as well. The fd is
+// closed on exec, so the processes the caller starts do not hold the lock.
 func InheritedLock(fd int) (*os.File, error) {
 	path, err := LockPath()
 	if err != nil {
@@ -99,6 +100,7 @@ func InheritedLock(fd int) (*os.File, error) {
 	for l := range strings.Lines(string(info)) {
 		f := strings.Fields(l)
 		if len(f) >= 5 && f[0] == "lock:" && f[2] == "FLOCK" && f[4] == "WRITE" {
+			syscall.CloseOnExec(fd)
 			// Made only now: an *os.File closes its fd when collected.
 			return os.NewFile(uintptr(fd), path), nil
 		}
