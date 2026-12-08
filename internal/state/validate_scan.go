@@ -19,6 +19,7 @@ package state
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -31,17 +32,26 @@ import (
 // support, and Foreign for another machine's database. Nothing else is
 // read before them.
 func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
-	schema, err := readMetaBinary(tx, "schema")
+	schema, err := metaValue(tx, "schema")
 	if err != nil {
 		return err
 	}
 	r.Schema = binary.BigEndian.Uint32(schema)
-	if w, err := readMetaBinary(tx, "writerMaxSchema"); err == nil {
+	// Other errors of a key the scan reads again leave the schema unknown.
+	w, err := metaValue(tx, "writerMaxSchema")
+	var ve *ValueError
+	switch {
+	case err == nil:
 		r.WriterMaxSchema = binary.BigEndian.Uint32(w)
+	case !errors.As(err, &ve) || errors.Is(err, errCRC):
+		return err
 	}
 	if !slices.Contains(SupportedSchemas, r.Schema) {
 		r.Verdict, r.Evidence = Unreadable, fmt.Sprintf("schema %d, this binary reads %v", r.Schema, SupportedSchemas)
 		return nil
+	}
+	if _, err := metaValue(tx, "productUUID"); err != nil {
+		return err
 	}
 	var pu productUUID
 	k := []byte("productUUID")
@@ -54,6 +64,17 @@ func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
 	return nil
 }
 
+// metaValue opens meta/key and returns its payload. A crc32c mismatch is
+// read and summed again, as in the scan.
+func metaValue(tx *bolt.Tx, key string) ([]byte, error) {
+	v := getValue(tx, metaPath, []byte(key))
+	_, payload, err := Open(metaPath, []byte(key), v)
+	if errors.Is(err, errCRC) {
+		return nil, rechecked(tx, metaPath, []byte(key), v, err)
+	}
+	return payload, err
+}
+
 // scan is verification step 4: it opens every value, checks that each
 // bucket is one the format has and that meta holds its keys, and then
 // checks the counts. *at is the path it reads, for a panic.
@@ -63,8 +84,7 @@ func scan(tx *bolt.Tx, at *[][]byte) error {
 		return b.ForEach(func(k, v []byte) error {
 			*at = append(path[:len(path):len(path)], bytes.Clone(k))
 			if v != nil {
-				_, _, err := OpenAny(path, k, v)
-				return err
+				return openScanned(tx, path, k, v)
 			}
 			if !bucketAllowed(*at) {
 				return &ValueError{Corrupt, *at, "no bucket belongs here"}
@@ -91,6 +111,39 @@ func scan(tx *bolt.Tx, at *[][]byte) error {
 	}
 	return verifyCounts(tx)
 }
+
+// openScanned opens v at key in path, with rechecked.
+func openScanned(tx *bolt.Tx, path [][]byte, key, v []byte) error {
+	_, _, err := OpenAny(path, key, v)
+	return rechecked(tx, path, key, v, err)
+}
+
+// rechecked is err, the error of opening v at key in path. A stored
+// crc32c that does not match is read and summed again before it counts
+// as Corrupt; when that cannot be done, the value was not checked and the
+// error is no ValueError.
+func rechecked(tx *bolt.Tx, path [][]byte, key, v []byte, err error) error {
+	if !errors.Is(err, errCRC) {
+		return err
+	}
+	cause, rerr := recheck(tx, path, key, v)
+	switch {
+	case rerr != nil:
+		return fmt.Errorf("%v; reading or summing it again failed: %v", err, rerr)
+	case cause == "":
+		return err
+	}
+	return &excludedError{cause, err}
+}
+
+// excludedError is a crc32c mismatch that reading or summing again did
+// not confirm: the host, not the bytes, is suspect.
+type excludedError struct {
+	cause string
+	err   error
+}
+
+func (e *excludedError) Error() string { return fmt.Sprintf("%v; excluded, %s", e.err, e.cause) }
 
 // bucketAllowed reports whether the format has a bucket at path.
 // archive/<incarnation>/<record> holds what rec/<record> holds.

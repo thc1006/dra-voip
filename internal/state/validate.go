@@ -53,6 +53,9 @@ type Report struct {
 	// LostCommit is a usable database whose newest meta page is not
 	// valid: the last commit may be lost.
 	LostCommit bool `json:"lostCommit,omitempty"`
+	// Excluded is why a crc32c mismatch did not stand when read or
+	// summed again: "cpu" or "page cache". The verdict is Incomplete.
+	Excluded string `json:"excluded,omitempty"`
 	// The stored meta/schema and meta/writerMaxSchema, 0 if not read.
 	Schema          uint32 `json:"schema,omitempty"`
 	WriterMaxSchema uint32 `json:"writerMaxSchema,omitempty"`
@@ -203,9 +206,12 @@ func prefetch(f *os.File) (int64, error) {
 // for any other error, which is no evidence against the bytes.
 func failed(err error) Report {
 	var ve *ValueError
+	var ex *excludedError
 	switch {
 	case err == nil:
 		return Report{}
+	case errors.As(err, &ex):
+		return Report{Verdict: Incomplete, Evidence: err.Error(), Excluded: ex.cause}
 	case errors.As(err, &ve):
 		// A key may point into the map, which closes before the report
 		// is written.
