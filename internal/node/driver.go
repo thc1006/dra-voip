@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -36,7 +37,8 @@ import (
 // Node of the record this node owns, once there is one; before that, it
 // prepares and unprepares nothing and asks the kubelet to call again.
 type Driver struct {
-	node atomic.Pointer[Node]
+	node  atomic.Pointer[Node]
+	calls sync.WaitGroup // the kubelet's calls in flight
 }
 
 var _ kubeletplugin.DRAPlugin = (*Driver)(nil)
@@ -46,6 +48,8 @@ var errNoRecord = fmt.Errorf("%w: no record of this node is served yet", reconci
 
 // PrepareResourceClaims prepares claims through the Node, if any.
 func (d *Driver) PrepareResourceClaims(ctx context.Context, claims []*resourceapi.ResourceClaim) (map[types.UID]kubeletplugin.PrepareResult, error) {
+	d.calls.Add(1)
+	defer d.calls.Done()
 	if n := d.node.Load(); n != nil {
 		return n.PrepareResourceClaims(ctx, claims)
 	}
@@ -58,6 +62,8 @@ func (d *Driver) PrepareResourceClaims(ctx context.Context, claims []*resourceap
 
 // UnprepareResourceClaims unprepares claims through the Node, if any.
 func (d *Driver) UnprepareResourceClaims(ctx context.Context, claims []kubeletplugin.NamespacedObject) (map[types.UID]error, error) {
+	d.calls.Add(1)
+	defer d.calls.Done()
 	if n := d.node.Load(); n != nil {
 		return n.UnprepareResourceClaims(ctx, claims)
 	}

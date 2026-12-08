@@ -19,8 +19,10 @@ limitations under the License.
 package node
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 )
@@ -43,6 +45,16 @@ func (n *Node) serve(uid string) error {
 	}
 	n.servers[uid] = s
 	return nil
+}
+
+// stopServingAll closes every claim's socket and waits for its requests.
+func (n *Node) stopServingAll() {
+	n.mu.Lock()
+	uids := slices.Collect(maps.Keys(n.servers))
+	n.mu.Unlock()
+	for _, uid := range uids {
+		n.stopServing(uid)()
+	}
 }
 
 // stopServing closes uid's socket before its config directory goes, and

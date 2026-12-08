@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -30,6 +31,7 @@ import (
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -95,5 +97,60 @@ func TestRunPrepareUnprepareOverGRPC(t *testing.T) {
 	// A released block is cleaned and cooled before it is offered again.
 	if got := r.waitTaint(t, "Cleaning", "Cooling"); got != "Cleaning" && got != "Cooling" {
 		t.Errorf("after Unprepare the device shows %s, want Cleaning or Cooling", got)
+	}
+}
+
+// Run ends only after a kubelet call in flight: a Prepare past its CAS
+// still commits to state.db.
+func TestRunEndsAfterPrepareInFlight(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	if got := r.waitTaint(t, "Available"); got != "Available" {
+		t.Fatalf("first publication: %s, want Available", got)
+	}
+	c := testClaim(testUID)
+	c.Name = "relay-1-endpoint"
+	if _, err := r.kube.ResourceV1().ResourceClaims(c.Namespace).Create(t.Context(), c, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := grpc.NewClient("unix://"+filepath.Join(r.pluginDir, "dra.sock"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	stopped := make(chan error, 1)
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		go func() { stopped <- r.stop() }()
+		select {
+		case err := <-stopped:
+			stopped <- err
+			t.Error("Run ended with a Prepare in its CAS")
+		case <-time.After(time.Second): // within the CAS's TAPI
+		}
+	}
+	claim := &drapb.Claim{Namespace: c.Namespace, Uid: testUID, Name: c.Name}
+	_, _ = drapb.NewDRAPluginClient(conn).NodePrepareResources(t.Context(), &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{claim}})
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		open, err := tx.Intents(testRecord)
+		b, _, berr := tx.Block(testRecord, testBlock)
+		if len(open) != 0 || b.State != "Prepared" {
+			t.Errorf("after Run: intents %+v, block %s; want none and Prepared", open, b.State)
+		}
+		return errors.Join(err, berr)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -125,17 +125,31 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		return err
 	}
 	_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
+	var helper *kubeletplugin.Helper
 	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
-		return kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
+		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
 			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
 			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
 			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
+		helper = h
+		return h, err
 	})}
+	// Before state.db closes, no kubelet call or socket request is left
+	// to write to it.
+	defer func() {
+		helper.Stop()
+		d.calls.Wait()
+		n.stopServingAll()
+	}()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", pb.p.Readyz)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(cfg.Readyz) }()
-	defer func() { _ = srv.Shutdown(context.WithoutCancel(ctx)) }()
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
 	// One loop for the node: before its record is served there is no
 	// Reconciler to run reconcile.Periodic.
 	t := time.NewTicker(period)
