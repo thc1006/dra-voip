@@ -4,9 +4,11 @@
 
 [English](README.md)
 
-DRA VoIP 是一份設計：讓 Kubernetes 叢集裡的每個 RTP relay，都透過 [Dynamic Resource Allocation](https://kubernetes.io/docs/concepts/resource-management/dynamic-resource-allocation/)（DRA）取得一組固定的 IP 位址與 UDP 埠區塊。Relay 使用 [RTPengine](https://github.com/sipwise/rtpengine)，由 SIP proxy [Kamailio](https://github.com/kamailio/kamailio) 控制。電信領域常用 DRA 指 Diameter Routing Agent，這裡指的是 Kubernetes 的功能。
+在 DRA VoIP 裡，Kubernetes 叢集的每個 RTP relay 都透過 [Dynamic Resource Allocation](https://kubernetes.io/docs/concepts/resource-management/dynamic-resource-allocation/)（DRA）取得一組固定的 IP 位址與 UDP 埠區塊。Relay 使用 [RTPengine](https://github.com/sipwise/rtpengine)，由 SIP proxy [Kamailio](https://github.com/kamailio/kamailio) 控制。電信領域常用 DRA 指 Diameter Routing Agent，這裡指的是 Kubernetes 的功能。
 
-目前還沒有 DRA 的程式碼。這個 repo 裡有一個不經過 DRA 的[媒體測試](test/media)：在 rootless podman 容器裡，讓兩個 SIP user agent（pjsua）透過 Kamailio 和 RTPengine 打一通電話。執行 `make smoke-g0a` 會打這通電話，打完檢查封包擷取檔，並確認兩邊都錄到對方的測試音。[驗收表](docs/acceptance.md)裡的案例目前都是 PENDING，媒體基線的進度記在 [#36](https://github.com/thc1006/dra-voip/issues/36)。
+DRA driver 是 [dra-voip-node](cmd/dra-voip-node)，它發布節點上的區塊，並替 relay Pod 準備好區塊。[voip-controller](cmd/voip-controller) 回應各節點的 witness 請求。[voip-relay](cmd/voip-relay) 在每個 relay Pod 裡執行，向 dra-voip-node 申請啟動 relay 的授權。[Helm chart](deployments/helm/dra-voip) 會安裝 dra-voip-node 和 voip-controller。`make demo` 會在 kind 叢集上跑起這些元件，並讓一通電話經過一個由 DRA 分配區塊的 relay。
+
+這個 repo 另外有一個不經過 DRA 的[媒體測試](test/media)：在 rootless podman 容器裡，讓兩個 SIP user agent（pjsua）透過 Kamailio 和 RTPengine 打一通電話。[驗收表](docs/acceptance.md)裡的案例目前都是 PENDING，媒體基線的進度記在 [#36](https://github.com/thc1006/dra-voip/issues/36)。
 
 ## 設計
 
@@ -18,11 +20,21 @@ Media relay 會把自己的 IP 位址和埠寫進通話的 SDP，通話兩端再
 
 ## 規劃
 
-第一個目標是單台伺服器的實驗環境：只用 IPv4，跑 Kamailio、RTPengine，以及會錄下對方聲音的 SIP user agent。第一步在固定端點上打通媒體路徑，不經過 DRA，之後出問題時才有一條確定可用的路徑可以比對。接著做 DRA 的部分：DRA driver 發布區塊，每個 relay Pod 各有自己的 claim。兩個區塊配三個 relay 時，應該有兩個執行、一個停在 Pending。接下來讓通話經過 DRA 分配的 relay，同一階段也處理 relay 的排空。再下一階段處理故障，例如通話進行中的 driver 重啟。第一版不會嘗試在 relay Pod 被強制終止時保住進行中的通話。
+第一個目標是單台伺服器的實驗環境：只用 IPv4，跑 Kamailio、RTPengine，以及會錄下對方聲音的 SIP user agent。媒體路徑最先完成，用固定端點，不經過 DRA，之後出問題時才有一條確定可用的路徑可以比對。接著完成的是 DRA 的部分，現在已在 main 上：dra-voip-node 發布區塊，每個 relay Pod 各有自己的 claim。這部分的驗收案例還沒有跑過。下一步讓通話經過 DRA 分配的 relay，同一階段也處理 relay 的排空。再下一階段處理故障，例如通話進行中的 driver 重啟。第一版不會嘗試在 relay Pod 被強制終止時保住進行中的通話。
+
+## 執行展示
+
+`make demo` 會執行 [hack/demo/demo.sh](hack/demo/demo.sh)，每次執行在 `_output/demo/` 底下開一個新的目錄。除了 kind v0.33.0、kubectl 和 jq，它還需要下面媒體測試需要的一切。展示會自己建置用到的 image，只有 Kamailio 的除外：開始前先 pull 固定版本的 Kamailio image，否則展示會停下來，印出該執行的 `podman pull` 指令。它會下載 Helm，以及建置 Kubernetes v1.37.3 kind 節點 image 所需的檔案，所以第一次執行需要網路。DRA VoIP 各程式的 image 是從 HEAD 建置，work tree 有未提交的變更時，展示不會開始。
+
+展示會在 podman 上建立 kind 叢集 `dravoip-g1-demo`，安裝 chart，再啟動一個 relay Pod。relay 進入 Ready 後，展示用 g0run 讓媒體測試的那通電話經過它。接著刪除 relay Pod，等到它的區塊重新空出來。每個步驟都記在執行目錄的 `steps.txt`，`summary/summary.txt` 說明 `summary/` 裡其他檔案的內容。
+
+結束時，就算中途失敗，展示也會刪除叢集，連同它的本機 registry 和 podman 網路。設定 `DEMO_KEEP=1` 就會保留：用 `kubectl --kubeconfig RUN_DIR/cluster/kubeconfig` 查看叢集，要刪除時執行 `hack/kind/cluster.sh delete dravoip-g1-demo RUN_DIR/cluster`。執行目錄和展示建置的 image 都會留著。
+
+只有展示會讓 voip-relay 啟動 RTPengine，用的是 `--demo-media` 旗標。展示以外，voip-relay 目前不會啟動 RTPengine。chart 預設的 witness 來源 `kamailio` 還沒有實作，用這個值時 voip-controller 一啟動就會結束。展示安裝 chart 時設定 `witness.source=none`，這種 witness 不涵蓋任何 Kamailio dialog。chart 目前沒有安裝 admission policy。它的 RBAC 規則讓 dra-voip-node 可以寫入任何節點的 ResourceSlice，這些 policy 原本要把它限制在自己節點的 ResourceSlice。
 
 ## 執行媒體測試
 
-先用 `hack/build-images.sh pjsua rtpengine` 建置 pjsua 和 RTPengine 的 image，再執行 `make smoke-g0a`，它會建置並執行 `g0run m01`。主機上要有 rootless podman 和 tcpdump。可用記憶體要超過 4 GiB，否則不會開始。測試本身不建置也不下載 image；缺哪一個，包括固定版本的 Kamailio image，都會印出該執行的指令。
+先用 `hack/build-images.sh pjsua rtpengine nft-helper` 建置 pjsua、RTPengine 和 nft-helper 的 image，再執行 `make smoke-g0a`。它會先執行 `g0run m01`：打一通電話，打完檢查封包擷取檔，並確認兩邊都錄到對方的測試音。接著執行 `g0run portblock`，打同樣的電話，在通話接通 8 秒後丟棄其中一邊送往 relay 的媒體。兩次執行有任何一次失敗，這個 target 就失敗。主機上要有 rootless podman 和 tcpdump。可用記憶體要超過 4 GiB，否則不會開始。測試本身不建置也不下載 image；缺少 pjsua、RTPengine 或 Kamailio 的 image 時，會印出該執行的指令。
 
 測試會把每次執行的檔案留在 `_output/g0a/` 底下的一個目錄。要列出某次執行裡 Kamailio 送給 relay 的每則 NG 請求和它的位元組數，對那個目錄執行 `go run ./test/media/cmd/g0run ng-sizes -dir DIR`。它只讀該次執行的 `capture` 目錄，輸出 JSON。tcpdump 回報掉了封包，或擷取檔不完整時，它會印出錯誤，不輸出結果。libpcap 1.11.1 起，tcpdump 回報的介面丟棄數也包含其他原因的丟棄，所以完整的擷取也可能被拒絕。
 

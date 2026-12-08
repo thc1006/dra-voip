@@ -4,19 +4,27 @@ Kubernetes Dynamic Resource Allocation for VoIP RTP endpoints.
 
 [繁體中文](README.zh-TW.md)
 
-DRA VoIP is a design in which each RTP relay in a Kubernetes cluster gets a
-fixed IP address and UDP port block from
+In DRA VoIP, each RTP relay in a Kubernetes cluster gets a fixed IP address
+and UDP port block from
 [Dynamic Resource Allocation](https://kubernetes.io/docs/concepts/resource-management/dynamic-resource-allocation/)
 (DRA). The relays are [RTPengine](https://github.com/sipwise/rtpengine)
 instances, and the SIP proxy [Kamailio](https://github.com/kamailio/kamailio)
 controls them. In telecom, DRA often means the Diameter Routing Agent. Here it
 means the Kubernetes feature.
 
-There is no DRA code yet. The repository holds a [media test](test/media)
-without DRA: a call between two SIP user agents (pjsua) through Kamailio and
-RTPengine, in rootless podman containers. `make smoke-g0a` makes that call, then
-checks the packet capture and that each side recorded the other's tone. Every
-case in the [acceptance table](docs/acceptance.md) is still pending, and
+The DRA driver is [dra-voip-node](cmd/dra-voip-node). It publishes the blocks
+of a node and prepares them for relay Pods.
+[voip-controller](cmd/voip-controller) answers the witness requests of the
+nodes, and [voip-relay](cmd/voip-relay) runs in each relay Pod and asks
+dra-voip-node to authorize the relay's start. A
+[Helm chart](deployments/helm/dra-voip) installs dra-voip-node and
+voip-controller. `make demo` runs them on a kind cluster and places a call
+through a relay that got its block from DRA.
+
+The repository also holds a [media test](test/media) without DRA: a call
+between two SIP user agents (pjsua) through Kamailio and RTPengine, in
+rootless podman containers. Every case in the
+[acceptance table](docs/acceptance.md) is still pending, and
 [#36](https://github.com/thc1006/dra-voip/issues/36) tracks the media baseline.
 
 ## Design
@@ -41,23 +49,58 @@ its last call ends, and the block can be reused once cleanup is confirmed.
 ## Plan
 
 The first target is a lab on one server: IPv4 only, with Kamailio, RTPengine and
-SIP user agents that record each other's audio. The media path comes first, on
-fixed endpoints and without DRA, so that later failures can be compared against
-a path known to work. Then come the DRA parts: the DRA driver publishes the
-blocks, and each relay Pod gets a claim of its own. With two blocks and three
-relays, two should run and one should stay Pending. Calls then go through
-DRA-allocated relays, and the same stage covers draining them; faults, such as a
-driver restart during calls, come in the stage after that. The first version
+SIP user agents that record each other's audio. The media path was built first,
+on fixed endpoints and without DRA, so that later failures can be compared
+against a path known to work. The DRA parts came next and are on main:
+dra-voip-node publishes the blocks, and each relay Pod gets a claim of its own.
+Their acceptance cases have not been run yet. Then calls go through
+DRA-allocated relays, and the same stage covers draining them. Faults, such as
+a driver restart during calls, come in the stage after that. The first version
 will not try to keep a call alive when its relay Pod is killed.
+
+## Running the demo
+
+`make demo` runs [hack/demo/demo.sh](hack/demo/demo.sh) with a new run
+directory under `_output/demo/`. Besides kind v0.33.0, kubectl and jq, it
+needs what the media test below needs. The demo builds the images it uses,
+except Kamailio's: pull the pinned Kamailio image before you start, or the
+demo stops and prints the `podman pull` command. It downloads Helm and what it
+needs to build a kind node image for Kubernetes v1.37.3, so the first run needs
+network access. The images of the DRA VoIP programs are built from HEAD, and
+the demo does not start while the work tree has uncommitted changes.
+
+The demo creates the kind cluster `dravoip-g1-demo` on podman, installs the
+chart and starts one relay Pod. Once the relay is Ready, the demo places the
+media test's call through it with g0run. It then deletes the relay Pod and
+waits until its block is free again. Each step is logged in `steps.txt` in the
+run directory, and `summary/summary.txt` says what the other files in
+`summary/` show.
+
+At the end, even after a failure, the demo deletes the cluster with its local
+registry and podman network. With `DEMO_KEEP=1` they stay: use
+`kubectl --kubeconfig RUN_DIR/cluster/kubeconfig` to look at the cluster, and
+`hack/kind/cluster.sh delete dravoip-g1-demo RUN_DIR/cluster` to delete it.
+The run directory and the images the demo built are kept.
+
+Only the demo has voip-relay start RTPengine, with its `--demo-media` flag.
+Outside the demo, voip-relay does not start RTPengine yet. The chart's default
+witness source, `kamailio`, is not implemented, and voip-controller exits at
+start with it. The demo installs the chart with `witness.source=none`, whose
+witnesses cover no Kamailio dialogs. The chart installs no admission policy yet.
+Its RBAC rules let dra-voip-node write the ResourceSlices of any node, and the
+policies are meant to limit it to those of its own node.
 
 ## Running the media test
 
-Build the pjsua and RTPengine images with
-`hack/build-images.sh pjsua rtpengine`, then run `make smoke-g0a`, which builds
-and runs `g0run m01`. The test needs rootless podman and tcpdump on the host, and it does
-not start unless more than 4 GiB of memory is available. It builds and pulls
-nothing. For any missing image, including the pinned Kamailio image, it names
-the command to run.
+Build the pjsua, RTPengine and nft-helper images with
+`hack/build-images.sh pjsua rtpengine nft-helper`, then run `make smoke-g0a`.
+It runs `g0run m01` first. That makes the call, then checks the packet capture
+and that each side recorded the other's tone. Then it runs `g0run portblock`,
+the same call with one side's media to the relay dropped 8 seconds after the
+call connects. The target fails if either run fails. The test needs rootless
+podman and tcpdump on the host, and it does not start unless more than 4 GiB
+of memory is available. It builds and pulls no images. For a missing pjsua,
+RTPengine or Kamailio image, it names the command to run.
 
 The test keeps each run in a directory under `_output/g0a/`. To list the NG
 requests that Kamailio sent to the relays in a run, with the size of each in
