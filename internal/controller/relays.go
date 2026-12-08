@@ -24,6 +24,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -69,18 +70,42 @@ func relayInput(cm *corev1.ConfigMap) (map[string][]string, []error) {
 type Relays struct {
 	client kubernetes.Interface
 	pod    RelayPod
+	warn   func(ctx context.Context, reason, message string) error
 	log    *slog.Logger
 
 	// The relays admitted by this process whose Pod is not created yet,
 	// by namespace/name.
 	admitted map[string]*corev1.Pod
-	// The messages already logged.
+	// What was logged once, by message or by reason and relay.
 	logged map[string]bool
+	// When stop last reported each reason/namespace.
+	stopped map[string]time.Time
 }
 
-// NewRelays returns the Relays whose Pods run pod.
-func NewRelays(c kubernetes.Interface, pod RelayPod, log *slog.Logger) *Relays {
-	return &Relays{client: c, pod: pod, log: log, admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}}
+// NewRelays returns the Relays whose Pods run pod. warn records a Warning
+// Event.
+func NewRelays(c kubernetes.Interface, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
+	return &Relays{client: c, pod: pod, warn: warn, log: log,
+		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}, stopped: map[string]time.Time{}}
+}
+
+// event logs msg and records it as a Warning Event.
+func (r *Relays) event(ctx context.Context, reason, msg string) {
+	r.log.Warn(msg, "reason", reason)
+	if err := r.warn(ctx, reason, msg); err != nil {
+		r.log.Warn("event not recorded", "reason", reason, "err", err)
+	}
+}
+
+// stop reports that ns gets no new relay, at most once a minute for each
+// reason. The relays admitted before are still created.
+func (r *Relays) stop(ctx context.Context, ns, reason, why string) {
+	key := reason + "/" + ns
+	if time.Since(r.stopped[key]) < time.Minute {
+		return
+	}
+	r.stopped[key] = time.Now()
+	r.event(ctx, reason, fmt.Sprintf("%s: %s, so no relay is created there", ns, why))
 }
 
 // once is true the first time it is called with key.
@@ -93,8 +118,14 @@ func (r *Relays) once(key string) bool {
 }
 
 // sync takes each relay of ns as far through the three steps as it goes.
+// A ledger that is missing, or was replaced since the template was
+// created, admits no relay.
 func (r *Relays) sync(ctx context.Context, ns string) error {
 	l, err := r.client.CoreV1().ConfigMaps(ns).Get(ctx, ledgerName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		r.stop(ctx, ns, "LedgerMissing", "the ledger "+ledgerName+" is missing")
+		return r.createAdmitted(ctx, ns)
+	}
 	if err != nil {
 		return err
 	}
@@ -102,7 +133,12 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if l, err = r.admit(ctx, l, err == nil); err != nil {
+	hasTemplate := err == nil
+	if marker, ok := l.Data[markerKey]; ok && marker != string(l.UID) || !ok && hasTemplate {
+		r.stop(ctx, ns, "LedgerReplaced", fmt.Sprintf("the ledger %s has %s %q, not its UID %s", ledgerName, markerKey, marker, l.UID))
+		return r.createAdmitted(ctx, ns)
+	}
+	if l, err = r.admit(ctx, l, hasTemplate); err != nil {
 		return err
 	}
 	if err := r.createAdmitted(ctx, ns); err != nil {
@@ -175,6 +211,10 @@ func (r *Relays) recordUIDs(ctx context.Context, l *corev1.ConfigMap) error {
 		}
 		pod, err := r.client.CoreV1().Pods(l.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
+			if r.once("RelayNotCreated " + l.Namespace + "/" + name) {
+				r.event(ctx, "RelayNotCreated", fmt.Sprintf("%s/%s is in the ledger with no Pod UID and has no Pod: "+
+					"it is not created, since it may have been created and deleted", l.Namespace, name))
+			}
 			continue
 		}
 		if err != nil {

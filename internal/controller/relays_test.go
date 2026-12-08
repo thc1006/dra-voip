@@ -17,11 +17,15 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,6 +54,14 @@ func TestMarkerKeyNeverARelayName(t *testing.T) {
 	if len(relays) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), "not a Pod name") {
 		t.Errorf("relays %q, errors %v; want none and one error", relays, errs)
 	}
+}
+
+// events records the reasons of Warning Events.
+type events []string
+
+func (e *events) warn(_ context.Context, reason, _ string) error {
+	*e = append(*e, reason)
+	return nil
 }
 
 func input(data map[string]string) *corev1.ConfigMap {
@@ -82,7 +94,8 @@ func ledgerData(t *testing.T, c kubernetes.Interface) map[string]string {
 
 func TestRelaysCreated(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": "worker", "relay-2": ""}))
-	r := NewRelays(c, images, quiet)
+	var ev events
+	r := NewRelays(c, images, ev.warn, quiet)
 	for range 2 {
 		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
@@ -97,6 +110,9 @@ func TestRelaysCreated(t *testing.T) {
 	if got, want := ledgerData(t, c), map[string]string{markerKey: "ledger-1", "relay-1": "uid-105", "relay-2": "uid-106"}; !maps.Equal(got, want) {
 		t.Errorf("ledger %q, want %q", got, want)
 	}
+	if len(ev) > 0 {
+		t.Errorf("events %q, want none", ev)
+	}
 }
 
 // TestAdmissionPointIsReservation restarts the controller after each of
@@ -104,13 +120,15 @@ func TestRelaysCreated(t *testing.T) {
 // again once deleted.
 func TestAdmissionPointIsReservation(t *testing.T) {
 	for _, tc := range []struct {
-		step int
-		want map[string]string
+		step   int
+		want   map[string]string
+		events int
 	}{
-		{1, map[string]string{markerKey: "ledger-1", "relay-1": ""}},
-		{2, map[string]string{markerKey: "ledger-1", "relay-1": "uid-104"}},
-		{3, map[string]string{markerKey: "ledger-1", "relay-1": "uid-104"}},
+		{1, map[string]string{markerKey: "ledger-1", "relay-1": ""}, 1},
+		{2, map[string]string{markerKey: "ledger-1", "relay-1": "uid-104"}, 0},
+		{3, map[string]string{markerKey: "ledger-1", "relay-1": "uid-104"}, 0},
 	} {
+		var ev events
 		c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
 		crash := true
 		c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
@@ -120,7 +138,7 @@ func TestAdmissionPointIsReservation(t *testing.T) {
 			uid := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).Data["relay-1"]
 			return crash && tc.step == 2 && uid != "", nil, errors.New("crash")
 		})
-		if err := NewRelays(c, images, quiet).sync(t.Context(), "voip-ns1"); (err != nil) != (tc.step < 3) {
+		if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); (err != nil) != (tc.step < 3) {
 			t.Errorf("crash after step %d: sync %v", tc.step, err)
 		}
 		crash = false
@@ -129,7 +147,7 @@ func TestAdmissionPointIsReservation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		restarted := NewRelays(c, images, quiet)
+		restarted := NewRelays(c, images, ev.warn, quiet)
 		for range 2 {
 			if err := restarted.sync(t.Context(), "voip-ns1"); err != nil {
 				t.Errorf("crash after step %d: sync after the restart: %v", tc.step, err)
@@ -141,12 +159,15 @@ func TestAdmissionPointIsReservation(t *testing.T) {
 		if got := pods(t, c); len(got) != 0 && tc.step != 2 || len(got) != 1 && tc.step == 2 {
 			t.Errorf("crash after step %d: Pods %q", tc.step, got)
 		}
+		if len(ev) != tc.events || tc.events > 0 && ev[0] != "RelayNotCreated" {
+			t.Errorf("crash after step %d: events %q, want %d RelayNotCreated", tc.step, ev, tc.events)
+		}
 	}
 }
 
 func TestRelayLeftOutKeepsPod(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
-	r := NewRelays(c, images, quiet)
+	r := NewRelays(c, images, new(events).warn, quiet)
 	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 		t.Fatal(err)
 	}
@@ -158,5 +179,79 @@ func TestRelayLeftOutKeepsPod(t *testing.T) {
 	}
 	if got := pods(t, c); len(got) != 1 {
 		t.Errorf("Pods %q, want relay-1", got)
+	}
+}
+
+func TestLedgerMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l2, in2 := ledger(nil), input(map[string]string{"relay-2": ""})
+		l2.Namespace, in2.Namespace = "voip-ns2", "voip-ns2"
+		c := cluster(input(map[string]string{"relay-1": ""}), l2, in2)
+		var ev events
+		r := NewRelays(c, images, ev.warn, quiet)
+		sync := func() {
+			for _, ns := range []string{"voip-ns1", "voip-ns2"} {
+				if err := r.sync(t.Context(), ns); err != nil {
+					t.Errorf("%s: %v", ns, err)
+				}
+			}
+		}
+		sync()
+		sync()
+		if _, err := c.ResourceV1().ResourceClaimTemplates("voip-ns1").Get(t.Context(), templateName, metav1.GetOptions{}); len(pods(t, c)) > 0 || err == nil {
+			t.Errorf("voip-ns1 without a ledger has Pods %q and a template", pods(t, c))
+		}
+		if _, err := c.CoreV1().Pods("voip-ns2").Get(t.Context(), "relay-2", metav1.GetOptions{}); err != nil {
+			t.Errorf("voip-ns2: %v", err)
+		}
+		time.Sleep(time.Minute)
+		sync()
+		if !slices.Equal(ev, events{"LedgerMissing", "LedgerMissing"}) {
+			t.Errorf("events %q, want LedgerMissing once a minute", ev)
+		}
+	})
+}
+
+func TestLedgerWithoutMarkerIsReplaced(t *testing.T) {
+	for _, data := range []map[string]string{
+		// Emptied by a replace that kept the UID.
+		nil,
+		// Copied, marker and all, into a new object.
+		{markerKey: "ledger-0", "relay-1": "uid-9"},
+	} {
+		// relay-1's Pod was deleted, and relay-2 is new.
+		c := cluster(ledger(data), input(map[string]string{"relay-1": "", "relay-2": ""}), claimTemplate("voip-ns1", "ledger-0"))
+		var ev events
+		if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+		if got := pods(t, c); len(got) > 0 || !maps.Equal(ledgerData(t, c), data) || !slices.Equal(ev, events{"LedgerReplaced"}) {
+			t.Errorf("ledger data %q: Pods %q, ledger %q, events %q; want no Pod, the ledger as it was and LedgerReplaced",
+				data, got, ledgerData(t, c), ev)
+		}
+	}
+}
+
+func TestStep2RetriesInSameProcess(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
+	fail := true
+	c.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return fail, nil, errors.New("refused")
+	})
+	var ev events
+	r := NewRelays(c, images, ev.warn, quiet)
+	if err := r.sync(t.Context(), "voip-ns1"); err == nil {
+		t.Error("sync with the Pod refused: no error")
+	}
+	// The ledger is lost before the Pod is created.
+	fail = false
+	if err := c.CoreV1().ConfigMaps("voip-ns1").Delete(t.Context(), ledgerName, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pods(t, c), map[string]string{"relay-1": "uid-104 ledger-1/103"}; !maps.Equal(got, want) || !slices.Equal(ev, events{"LedgerMissing"}) {
+		t.Errorf("Pods %q and events %q, want %q and LedgerMissing", got, ev, want)
 	}
 }
