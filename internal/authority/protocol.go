@@ -94,6 +94,12 @@ type Handler interface {
 	RetireEpoch(ctx context.Context, c Caller, epoch string) Reply
 }
 
+// CallerChecker is a Handler that checks the caller of each request
+// before any of its ops runs, so that a refused caller costs no write.
+type CallerChecker interface {
+	CheckCaller(c Caller) error
+}
+
 // EncodeRequest returns r as one line.
 func EncodeRequest(r Request) []byte {
 	b, _ := json.Marshal(r)
@@ -166,14 +172,21 @@ func DecodeReply(b []byte) (Reply, error) {
 	return r, nil
 }
 
-// answer returns the reply to the line b: h's for a request, BadRequest
-// for anything else. The reply has v 1 and the request's op, if known.
+// answer returns the reply to the line b: h's for a request, unless h
+// refuses its caller, and BadRequest for anything else. The reply has v 1
+// and the request's op, if known.
 func answer(ctx context.Context, h Handler, c Caller, b []byte) Reply {
 	req, err := DecodeRequest(b)
+	var refused error
+	if ck, ok := h.(CallerChecker); ok && err == nil {
+		refused = ck.CheckCaller(c)
+	}
 	var r Reply
 	switch {
 	case err != nil:
 		r = Reply{Result: BadRequest, Detail: err.Error()}
+	case refused != nil:
+		r = Reply{Result: CallerRejected, Detail: refused.Error()}
 	case req.Op == OpAuthorizeStart:
 		r = h.AuthorizeStart(ctx, c)
 	case req.Op == OpConfirmStart:
