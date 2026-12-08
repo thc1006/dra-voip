@@ -82,9 +82,26 @@ func (o labOps) markNeedsRevert(runID string) error {
 
 func (o labOps) bumpRunCount() error { return bumpRunCount(o.d) }
 
+// kubeConfigs are the kubelet's and containerd's config files on a node
+// of the lab's cluster.
+var kubeConfigs = []string{"/var/lib/kubelet/config.yaml", "/etc/containerd/config.toml"}
+
+// clusterNodes are the lab VMs of the cluster; the UAs run in podman,
+// outside it.
+func clusterNodes(l lab.Lab) []string {
+	var out []string
+	for _, v := range l.VMs {
+		if v.Role != lab.RoleUA {
+			out = append(out, v.Name)
+		}
+	}
+	return out
+}
+
 // recordBuild keeps in rc.Dir what run.json says the run ran with: the
-// build inputs of our images, tcpdump's version on the lab host, and
-// what kamailio -c says of the config in the running Kamailio, which the
+// build inputs of our images, tcpdump's version on the lab host, the
+// SHA-256 of the kubelet and containerd configs of each node, and what
+// kamailio -c says of the config in the running Kamailio, which the
 // config reads rest on.
 func (o labOps) recordBuild(ctx context.Context, rc RunContext) error {
 	err := copyBuildInputs(o.d, rc.Dir)
@@ -93,6 +110,17 @@ func (o labOps) recordBuild(ctx context.Context, rc RunContext) error {
 		terr = os.WriteFile(filepath.Join(rc.Dir, "lab", "tcpdump-version.txt"), out, 0o600)
 	}
 	err = errors.Join(err, terr)
+	var sums []byte
+	for _, node := range clusterNodes(o.d.Lab) {
+		b, verr := o.d.vm(ctx, node, slices.Concat([]string{"sudo", "-n", "sha256sum", "--"}, kubeConfigs)...)
+		for l := range strings.Lines(string(b)) {
+			sums = append(sums, node+" "+l...)
+		}
+		err = errors.Join(err, verr)
+	}
+	if werr := os.WriteFile(filepath.Join(rc.Dir, "lab", "kube-configs.sha256"), sums, 0o600); err == nil {
+		err = werr
+	}
 	cp, cerr := o.cp()
 	if cerr != nil {
 		return errors.Join(err, cerr)

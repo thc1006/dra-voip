@@ -64,6 +64,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
 		return r, err
 	}
+	if err := kubeConfigSums(r.Build.Kubernetes, d.Lab, rc.Dir); err != nil {
+		return r, err
+	}
 	if r.Kamailio, err = kamailioRecord(d, rc.Dir, r.Files); err != nil {
 		return r, err
 	}
@@ -354,6 +357,44 @@ func tools(t *runjson.Tools, images []g0a.Image, dir string) error {
 		t.Tcpdump, t.Libpcap, err = g0a.ParseTcpdumpVersion(out)
 	}
 	return err
+}
+
+// kubeConfigSums adds to k the SHA-256 of the kubelet's and containerd's
+// configs, which every node must have alike, from the sums the run kept
+// in dir.
+func kubeConfigSums(k *runjson.Kubernetes, l lab.Lab, dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "lab", "kube-configs.sha256"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the run stopped before its workload
+	}
+	if err != nil {
+		return err
+	}
+	// sums[file][node] is the SHA-256 of file on node.
+	sums := map[string]map[string]string{}
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Fields(line); len(f) == 3 {
+			if sums[f[2]] == nil {
+				sums[f[2]] = map[string]string{}
+			}
+			sums[f[2]][f[0]] = f[1]
+		}
+	}
+	for i, field := range []*runjson.SHA256{&k.KubeletConfigSHA256, &k.ContainerdConfigSHA256} {
+		seen := map[string]bool{}
+		for _, node := range clusterNodes(l) {
+			sum, ok := sums[kubeConfigs[i]][node]
+			if !ok {
+				return fmt.Errorf("no SHA-256 of %s from %s", kubeConfigs[i], node)
+			}
+			seen[sum] = true
+		}
+		if len(seen) != 1 {
+			return fmt.Errorf("the nodes have %d SHA-256 of %s, want one", len(seen), kubeConfigs[i])
+		}
+		*field = runjson.SHA256(slices.Collect(maps.Keys(seen))[0])
+	}
+	return nil
 }
 
 // kamailioRecord is the Kamailio of the run in dir: its image as the

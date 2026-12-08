@@ -546,6 +546,8 @@ func TestRecordBuild(t *testing.T) {
 			return "tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil, true
 		case where == "cp" && strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- kamailio -c -f /cfg/g0.cfg"):
 			return "config file ok, exiting...\n", nil, true
+		case where != "" && cmd == "sudo -n sha256sum -- /var/lib/kubelet/config.yaml /etc/containerd/config.toml":
+			return strings.Repeat("a", 64) + "  /var/lib/kubelet/config.yaml\n" + strings.Repeat("b", 64) + "  /etc/containerd/config.toml\n", nil, true
 		}
 		return "", nil, false
 	}
@@ -561,6 +563,41 @@ func TestRecordBuild(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil || string(b) != "config file ok, exiting...\n" {
 		t.Errorf("%s: %q, %v", g0a.KamailioCheckLog, b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/kube-configs.sha256")); err != nil || strings.Count(string(b), "\n") != 6 || strings.Contains(string(b), "ua-") ||
+		!strings.HasPrefix(string(b), "cp "+strings.Repeat("a", 64)) {
+		t.Errorf("kube-configs.sha256: %q, %v", b, err)
+	}
+}
+
+func TestEvidenceKubeConfigs(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	sums := func(worker string) string {
+		var b strings.Builder
+		for _, vm := range []string{"cp", "worker-a", "worker-b"} {
+			k := strings.Repeat("a", 64)
+			if vm == "worker-b" {
+				k = worker
+			}
+			b.WriteString(vm + " " + k + "  /var/lib/kubelet/config.yaml\n" + vm + " " + strings.Repeat("b", 64) + "  /etc/containerd/config.toml\n")
+		}
+		return b.String()
+	}
+	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), sums(strings.Repeat("a", 64)))
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if k := r.Build.Kubernetes; err != nil || k.KubeletConfigSHA256 != runjson.SHA256(strings.Repeat("a", 64)) ||
+		k.ContainerdConfigSHA256 != runjson.SHA256(strings.Repeat("b", 64)) {
+		t.Errorf("config sums: %v, %+v", err, k)
+	}
+	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), sums(strings.Repeat("c", 64)))
+	if _, err := Evidence(s, d, rc, evidenceCall); err == nil || !strings.Contains(err.Error(), "2 SHA-256 of /var/lib/kubelet/config.yaml") {
+		t.Errorf("worker-b's kubelet config differs: %v", err)
+	}
+	// worker-b was not read: the other two do not stand for the cluster.
+	all := sums(strings.Repeat("a", 64))
+	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), all[:strings.Index(all, "worker-b ")])
+	if _, err := Evidence(s, d, rc, evidenceCall); err == nil || !strings.Contains(err.Error(), "from worker-b") {
+		t.Errorf("worker-b not read: %v", err)
 	}
 }
 
