@@ -29,10 +29,15 @@ import (
 // widthStop is what Check says of a width limit resting on one sample.
 const widthStop = "batches[0] (g0a-podman): injectionWidthMs.n 1 is under 100"
 
-// candidateRuns are two clean runs and a port block whose negative window
-// holds the peer's tone in one cell, 790 ms after E_max, of 40.
+// candidateRuns are two clean runs, a relay stop, a wrong advertised IP
+// and a port block whose negative window holds the peer's tone in one
+// cell, 790 ms after E_max, of 40.
 func candidateRuns() []calib.Run {
 	runs := []calib.Run{calRun("g0a-podman", "clean", 1e-3, 2, 40), calRun("g0a-podman", "clean", 1e-2, 4, 60)}
+	stop := calRun("g0a-podman", "stop-relay", 1e-3, 1, 50)
+	stop.Injection = &calib.Injection{PreCutMs: 10, WidthMs: 2, FinishedAtMinusEMaxMs: new(3.0)}
+	wrongIP := calRun("g0a-podman", "wrong-advertised-ip", 1e-3, 2, 40)
+	wrongIP.Directions[0] = calib.Direction{Key: ab, SendErrorGapMaxMs: 1030}
 	block := calRun("g0a-podman", "port-block", 1e-3, 3, 90)
 	block.Injection = &calib.Injection{PreCutMs: 18, WidthMs: 0.5}
 	block.Load = calib.Load{CPUSomeAvg10: 1.5, LoadAvg1: 3, Containers: 6}
@@ -41,7 +46,7 @@ func candidateRuns() []calib.Run {
 		cells = append(cells, calib.NegativeCell{FromMs: 1000 + 100*float64(i), Level: 1e-12})
 	}
 	block.Directions[0].NegativeCells = cells
-	return append(runs, block)
+	return append(runs, stop, wrongIP, block)
 }
 
 func candidate(t *testing.T, runs []calib.Run, dDir float64) (oracle.Batch, []string) {
@@ -105,9 +110,21 @@ func TestCandidateStops(t *testing.T) {
 	}
 	loud := candidateRuns()
 	for i := range 3 {
-		loud[2].Directions[0].NegativeCells[1+i].Level = 1
+		loud[4].Directions[0].NegativeCells[1+i].Level = 1
 	}
 	if _, stops := candidate(t, loud, 0); !hasStop(stops, "q ") || !slices.ContainsFunc(stops, func(s string) bool { return strings.Contains(s, "is over 0.05") }) {
 		t.Errorf("4 of 40 cells with the peer: stops %q, want q over 5%% from Q and from Check", stops)
+	}
+}
+
+// TestCandidateVariantNotIncluded excludes the one run of a variant that
+// a tolerance comes from.
+func TestCandidateVariantNotIncluded(t *testing.T) {
+	for i, want := range map[int]string{2: "stop-relay runs", 3: "no direction without RTP", 4: "port-block runs"} {
+		runs := candidateRuns()
+		runs[i].Included, runs[i].Reasons = false, []string{"excluded"}
+		if _, stops := candidate(t, runs, 0); !hasStop(stops, want) {
+			t.Errorf("%s excluded: stops %q, want one starting %q", runs[i].Variant, stops, want)
+		}
 	}
 }
