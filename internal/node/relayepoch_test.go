@@ -108,31 +108,34 @@ func TestRelayEpochAfterLocalCommit(t *testing.T) {
 	}
 }
 
-// A name taken with the same spec is reused; with another spec the long
-// name is used, and a second collision leaves no name recorded.
+// A name taken for the same node, block and epoch is reused; for another
+// the long name is used, and a second collision leaves no name recorded.
 func TestRelayEpochNameCollision(t *testing.T) {
+	const other = "0123456789abcdef0123456789abcdef"
 	for _, c := range []struct {
 		name        string
-		short, long string // the ClaimUID of an object there already
+		short, long string // the epoch of an object there already
 		want        string // the name recorded
 		objects     int    // there after
 	}{
-		{"same spec", testUID, "", "short", 1},
-		{"other spec", testPod, "", "long", 2},
-		{"both taken", testPod, testPod, "", 2},
+		{"same epoch, other fields", "this", "", "short", 1},
+		{"other epoch", other, "", "long", 2},
+		{"both taken", other, other, "", 2},
 	} {
 		tn := newTestNode(t)
 		tn.prepared(t)
 		epoch := tn.addEpoch(t, testUID)
-		spec := v1alpha1.RelayEpochSpec{Node: "worker-a", Block: testBlock, PodUID: testPod, Epoch: epoch.String(), SetID: 1, Incarnation: 1}
 		short := v1alpha1.RelayEpochName("worker-a", testBlock, epoch.String(), false)
 		long := v1alpha1.RelayEpochName("worker-a", testBlock, epoch.String(), true)
 		tn.res.objs = map[string]*v1alpha1.RelayEpoch{}
-		for name, uid := range map[string]string{short: c.short, long: c.long} {
-			if uid != "" {
-				s := spec
-				s.ClaimUID = uid
-				tn.res.objs[name] = &v1alpha1.RelayEpoch{Spec: s}
+		for name, e := range map[string]string{short: c.short, long: c.long} {
+			if e == "this" {
+				e = epoch.String()
+			}
+			if e != "" {
+				// A default the API server filled in, say.
+				spec := v1alpha1.RelayEpochSpec{Node: "worker-a", Block: testBlock, ClaimUID: testUID, PodUID: testPod, Epoch: e, SetID: 7, Incarnation: 1}
+				tn.res.objs[name] = &v1alpha1.RelayEpoch{Spec: spec}
 			}
 		}
 		if err := tn.relayEpoch(context.Background(), epoch); err != nil {

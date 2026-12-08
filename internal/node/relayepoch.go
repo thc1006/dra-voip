@@ -40,8 +40,8 @@ type RelayEpochs interface {
 }
 
 // relayEpoch creates the RelayEpoch of a committed epoch unless it did
-// before, and records its name. An object of that name with another spec
-// moves it to the long name; a second collision only warns.
+// before, and records its name. An object of that name for another node,
+// block or epoch moves it to the long name; a second collision only warns.
 func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
 	var spec v1alpha1.RelayEpochSpec
 	var created bool
@@ -75,8 +75,9 @@ func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
 			if err != nil {
 				return err
 			}
-			// The controller may have asked for a drain since.
-			if got.Spec.Drain = spec.Drain; got.Spec != spec {
+			// The same node, block and epoch is this epoch's own (design
+			// L571), whatever was filled in or asked for since.
+			if s := got.Spec; s.Node != spec.Node || s.Block != spec.Block || s.Epoch != spec.Epoch {
 				continue
 			}
 		} else if err != nil {
