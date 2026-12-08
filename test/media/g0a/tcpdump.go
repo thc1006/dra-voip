@@ -91,6 +91,15 @@ func DefaultTcpdump() Tcpdump {
 // sudo -n fails at once where it would ask for a password.
 func DockerTcpdump() Tcpdump { return sudoTcpdump("sudo", captureWait) }
 
+// TcpdumpFor is the Tcpdump for the bridges of rt: DockerTcpdump for docker,
+// DefaultTcpdump for podman.
+func TcpdumpFor(rt *containers.Runtime) Tcpdump {
+	if rt.Name == "docker" {
+		return DockerTcpdump()
+	}
+	return DefaultTcpdump()
+}
+
 func sudoTcpdump(sudo string, timeout time.Duration) Tcpdump {
 	return Tcpdump{
 		Command: func(bridge string) *exec.Cmd {

@@ -141,10 +141,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	td := g0a.DefaultTcpdump()
-	if rt.Name == "docker" {
-		td = g0a.DockerTcpdump()
-	}
+	td := g0a.TcpdumpFor(rt)
 	var s g0a.Session
 	var runErr error
 	if o.kind == "portblock" {
