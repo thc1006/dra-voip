@@ -69,10 +69,11 @@ type Method2 struct {
 // threshold midway between the lowest correct and the highest wrong
 // correlation, the gap threshold half the smallest margin of a marker's
 // correct correlation over its wrong ones, and the residual tolerance the
-// largest residual times 1.5. A residual has no resolution to add. Method 2
-// is disabled with fewer than MinLabeled markers or when the lowest
-// correct correlation is not above the highest wrong one.
-func DeriveMethod2(samples []Sample) Method2 {
+// largest residual times 1.5 plus floor, the residual's resolution from
+// ResidualFloor. Method 2 is disabled with fewer than MinLabeled markers
+// or when the lowest correct correlation is not above the highest wrong
+// one.
+func DeriveMethod2(samples []Sample, floor float64) Method2 {
 	m := Method2{Markers: len(samples)}
 	if len(samples) == 0 {
 		return m
@@ -91,7 +92,26 @@ func DeriveMethod2(samples []Sample) Method2 {
 		Enabled:     true,
 		MinCorr:     (m.MinCorrect + m.MaxWrong) / 2,
 		MinGap:      m.MinMargin / 2,
-		MaxResidual: m.MaxResidual * 1.5,
+		MaxResidual: m.MaxResidual*1.5 + floor,
 	}
 	return m
+}
+
+// ResidualFloor bounds the residual of reference marker x, already
+// through PCMU, played at half its amplitude or more with no other
+// change: each sample cut back to 16 bits is off by under one step, and
+// for y = g*x + e the residual is about |e|^2 / (2 * g^2 * |x - mean|^2),
+// here at most 2*len(x) over x's squared deviations. The float64 sums add
+// about len(x) rounding steps.
+func ResidualFloor(x []int16) float64 {
+	var sum, dev float64
+	for _, v := range x {
+		sum += float64(v)
+	}
+	mean := sum / float64(len(x))
+	for _, v := range x {
+		dev += (float64(v) - mean) * (float64(v) - mean)
+	}
+	n := float64(len(x))
+	return 2*n/dev + n*math.Pow(2, -52)
 }

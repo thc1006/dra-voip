@@ -38,7 +38,7 @@ func samples(n int, correct, wrong func(i int) float64) []calib.Sample {
 
 func TestDeriveMethod2(t *testing.T) {
 	s := samples(20, func(i int) float64 { return 0.95 + 0.002*float64(i) }, func(i int) float64 { return 0.3 + 0.001*float64(i) })
-	m := calib.DeriveMethod2(s)
+	m := calib.DeriveMethod2(s, 0)
 	minWrong := 0.3 + 0.001*19
 	want := align.Method2{Enabled: true, MinCorr: (0.95 + minWrong) / 2, MinGap: 0.65 / 2, MaxResidual: (1 - 0.95) * 1.5}
 	if th := m.Thresholds; !th.Enabled || !near(th.MinCorr, want.MinCorr) || !near(th.MinGap, want.MinGap) || !near(th.MaxResidual, want.MaxResidual) {
@@ -60,7 +60,7 @@ func TestDeriveMethod2Disabled(t *testing.T) {
 		"touch":      append(samples(19, good, bad), calib.Sample{Correct: 0.4, Wrong: 0.1}),
 		"none":       nil,
 	} {
-		if m := calib.DeriveMethod2(s); m.Thresholds.Enabled {
+		if m := calib.DeriveMethod2(s, 0); m.Thresholds.Enabled {
 			t.Errorf("%s: enabled with %+v", name, m)
 		}
 	}
@@ -117,5 +117,48 @@ func TestMeasureSynthetic(t *testing.T) {
 	clear(wav[label : label+160])
 	if s, ok := calib.Measure(wav, x, label, label-7840, label+7840); ok {
 		t.Errorf("constant at the label: %+v, want no sample", s)
+	}
+}
+
+// markerWAV returns a reference recording and its marker at 2 s.
+func markerWAV() ([]int16, []int16) {
+	wav := playfile.Reference(playfile.Build(playfile.Spec{UA: "ua-a", Freq: 643, Amplitude: 8192, Seconds: 4}))
+	return wav, slices.Clone(wav[2*8000 : 2*8000+160])
+}
+
+// perfect is labeled markers that all correlate at exactly 1, as the
+// generator's copied markers do.
+func perfect() []calib.Sample {
+	return samples(20, func(int) float64 { return 1 }, func(int) float64 { return 0.37 })
+}
+
+func TestResidualFloorOnly(t *testing.T) {
+	_, x := markerWAV()
+	floor := calib.ResidualFloor(x)
+	if m := calib.DeriveMethod2(perfect(), floor); m.Thresholds.MaxResidual != floor || floor <= 0 || floor > 1e-6 {
+		t.Errorf("residual tolerance %v with floor %v, want the floor, above 0 and under 1e-6", m.Thresholds.MaxResidual, floor)
+	}
+}
+
+// TestMethod2KeepsAmplitudeOnly accepts a marker whose amplitude alone
+// changed, at its label, and rejects one shifted by 80 samples: inserted
+// before and dropped after, or the reverse, so that equal distances put
+// the label 10 ms off.
+func TestMethod2KeepsAmplitudeOnly(t *testing.T) {
+	wav, x := markerWAV()
+	m := calib.DeriveMethod2(perfect(), calib.ResidualFloor(x)).Thresholds
+	quieter := slices.Clone(wav)
+	for k := 2 * 8000; k < 2*8000+160; k++ {
+		quieter[k] = int16(0.7 * float64(quieter[k]))
+	}
+	s, ok := calib.Measure(quieter, x, 2*8000, 2*8000-7840, 2*8000+7840)
+	if !ok || s.Correct == 1 || !m.Accept(s.Correct, s.Wrong) {
+		t.Errorf("amplitude only: %+v, %v, want below 1 and accepted by %+v", s, ok, m)
+	}
+	for _, shift := range []int{80, -80} {
+		s, ok := calib.Measure(wav, x, int64(2*8000-shift), 2*8000-7840, 2*8000+7840)
+		if !ok || m.Accept(s.Correct, s.Wrong) {
+			t.Errorf("label %+d samples off: %+v, %v, want rejected by %+v", -shift, s, ok, m)
+		}
 	}
 }
