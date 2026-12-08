@@ -155,10 +155,12 @@ func parse(f *flag.FlagSet, args []string) error {
 	return missing
 }
 
-// checkIP checks a record's IP as an endpoint's local IP.
-// TODO: check the realm too, with the endpoint package's realm rule once
-// that rule is settled and exported.
-func checkIP(ip string) error {
+// checkName checks a record's realm and IP as an endpoint's realm and
+// local IP.
+func checkName(realm, ip string) error {
+	if err := endpoint.ParseRealm(realm); err != nil {
+		return usageError{fmt.Errorf("-realm %q: %w", realm, err)}
+	}
 	if _, err := endpoint.ParseIPv4(ip); err != nil {
 		return usageError{fmt.Errorf("-ip %q: %w", ip, err)}
 	}
@@ -181,7 +183,7 @@ func enroll(ctx context.Context, args []string, stdout io.Writer) error {
 	if o.Incarnation < 0 {
 		return usageError{fmt.Errorf("-incarnation %d is negative", o.Incarnation)}
 	}
-	if err := checkIP(o.LocalIP); err != nil {
+	if err := checkName(o.Realm, o.LocalIP); err != nil {
 		return err
 	}
 	m, err := plan.MachineUUID(ctx, from, source)
@@ -214,7 +216,7 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 	if o.Incarnation < 1 {
 		return usageError{fmt.Errorf("-incarnation %d is below 1", o.Incarnation)}
 	}
-	if err := checkIP(o.LocalIP); err != nil {
+	if err := checkName(o.Realm, o.LocalIP); err != nil {
 		return err
 	}
 	c, err := newClient()

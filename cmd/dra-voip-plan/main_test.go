@@ -96,9 +96,11 @@ func TestMainUnknownSubcommand(t *testing.T) {
 		{append(enroll, "-incarnation", "-1"), "-incarnation -1 is negative"},
 		{with(enroll, 4, "127.0.0.1"), `-ip "127.0.0.1": undecided/P-5`},
 		{with(enroll, 4, "010.77.0.11"), `-ip "010.77.0.11"`},
+		{with(enroll, 2, "Lab"), `-realm "Lab": undecided/D-16`},
 		{[]string{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-incarnation", "2"}, "-machine-uuid is required"},
 		{[]string{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine}, "-incarnation 0 is below 1"},
 		{[]string{"reenroll", "-realm", "lab", "-ip", "127.0.0.1", "-node", "w1", "-machine-uuid", machine, "-incarnation", "2"}, `-ip "127.0.0.1": undecided/P-5`},
+		{[]string{"reenroll", "-realm", "lab.x", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-incarnation", "2"}, `-realm "lab.x": undecided/D-16`},
 	} {
 		var stdout, stderr bytes.Buffer
 		rc := Main(tc.args, &stdout, &stderr)
