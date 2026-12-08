@@ -17,8 +17,10 @@
 # Usage: hack/demo/failures.sh OUT_DIR
 #
 # Two failures the G1 objects stop, shown on the cluster that
-# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left. A relay asks for a second
-# epoch: dra-voip-node answers AlreadyAuthorized and one RelayEpoch stays.
+# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left. A relay asks again for its
+# epoch and gets it back with OK; then a second process of the same claim,
+# in a second container of the relay Pod, asks for an epoch:
+# dra-voip-node answers AlreadyAuthorized and one RelayEpoch stays.
 # Then dra-voip-node leaves the worker, the worker's state.db is removed
 # and the node comes back: the EndpointOwnership remembers that the block
 # was granted, so the node does not publish it again as free. Each check
@@ -45,13 +47,27 @@ fail() {
   exit 1
 }
 
-say "a second epoch for one relay"
-sed 's/^\( *\)- --demo-media$/&\n\1- --demo-authorize-twice/' "$out/manifests.yaml" >"$out/twice.yaml"
-"${kubectl[@]}" apply -f "$out/twice.yaml"
-"${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s || fail "relay-1 is not Ready"
+say "a second process for one claim"
+# The container again asks once the relay holds the epoch. It execs
+# voip-relay, since the node answers only PID 1 of a container.
+"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" | jq 'select(.kind == "Pod") |
+  .spec.containers[0] as $relay | .spec.containers = [
+    ($relay | .command += ["--demo-authorize-twice"]),
+    ($relay | .name = "again" | del(.readinessProbe) |
+      .command = ["sh", "-c", "until \(.command[0]) probe; do sleep 1; done; exec \(.command[0]) authorize"])
+  ]' >"$out/twice.json"
+"${kubectl[@]}" apply -f "$out/twice.json"
+tries=150
+until "${kubectl[@]}" logs -n "$ns" relay-1 -c again >"$out/again.log" 2>/dev/null &&
+  grep -q 'msg=AuthorizeStart' "$out/again.log"; do
+  ((--tries)) || fail "the container again did not ask within 300 s; see $out/again.log"
+  sleep 2
+done
 "${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/twice.log"
-grep -q 'msg="second AuthorizeStart" result=AlreadyAuthorized' "$out/twice.log" ||
-  fail "the second AuthorizeStart was not refused with AlreadyAuthorized; see $out/twice.log"
+grep -q 'msg="second AuthorizeStart" result=OK' "$out/twice.log" ||
+  fail "the relay's own second AuthorizeStart did not get OK; see $out/twice.log"
+grep -q 'msg=AuthorizeStart result=AlreadyAuthorized' "$out/again.log" ||
+  fail "the second process was not refused with AlreadyAuthorized; see $out/again.log"
 epochs=$("${kubectl[@]}" get relayepochs -o json | jq '.items | length')
 [[ $epochs == 1 ]] || fail "$epochs RelayEpochs, want 1"
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s

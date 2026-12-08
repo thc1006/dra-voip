@@ -170,6 +170,25 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	}
 }
 
+func TestAuthorizeLogsRefusal(t *testing.T) {
+	fakeNode(t, hostBlock(t), authority.Reply{Result: authority.AlreadyAuthorized, Detail: "epoch held"})
+	var stderr bytes.Buffer
+	if rc := run([]string{"authorize"}, &stderr); rc != 0 ||
+		!strings.Contains(stderr.String(), `msg=AuthorizeStart result=AlreadyAuthorized epoch="" detail="epoch held"`) {
+		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+}
+
+func TestAuthorizeNeedsNode(t *testing.T) {
+	old := mountDir
+	t.Cleanup(func() { mountDir = old })
+	mountDir = t.TempDir()
+	var stderr bytes.Buffer
+	if rc := run([]string{"authorize"}, &stderr); rc != 1 || !strings.Contains(stderr.String(), "voip-relay authorize: dial unix") {
+		t.Errorf("exit %d, stderr %q", rc, stderr.String())
+	}
+}
+
 func TestRunNeedsEndpoint(t *testing.T) {
 	fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK})
 	if err := os.Chmod(filepath.Join(mountDir, files.EndpointName), 0o600); err != nil {

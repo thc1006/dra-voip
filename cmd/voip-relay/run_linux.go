@@ -48,11 +48,7 @@ func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 		return fmt.Errorf("gateIngress: %w", err)
 	}
 	defer func() { _ = gate.Close() }()
-	dial := func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", filepath.Join(mountDir, files.SocketName))
-	}
-	conn, epoch, err := relay.Authorize(ctx, dial)
+	conn, epoch, err := relay.Authorize(ctx, dialNode)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -63,7 +59,7 @@ func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 	log.Info("holding an epoch", "claim", e.ClaimUID, "device", e.DeviceName, "epoch", epoch)
 	if twice {
 		// The same process asking again gets its epoch back with OK.
-		c, r, err := relay.AuthorizeOnce(ctx, dial)
+		c, r, err := relay.AuthorizeOnce(ctx, dialNode)
 		if c != nil {
 			_ = c.Close()
 		}
@@ -80,4 +76,23 @@ func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// authorizeOnce asks for the claim's epoch without the gate, as a second
+// process of the claim would.
+func authorizeOnce(log *slog.Logger) error {
+	c, r, err := relay.AuthorizeOnce(context.Background(), dialNode)
+	if c != nil {
+		_ = c.Close()
+	}
+	if err != nil {
+		return err
+	}
+	log.Info("AuthorizeStart", "result", r.Result, "epoch", r.Epoch, "detail", r.Detail)
+	return nil
+}
+
+func dialNode(ctx context.Context) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "unix", filepath.Join(mountDir, files.SocketName))
 }

@@ -18,9 +18,10 @@
 #
 # Runs hack/demo/failures.sh in a copy of the repository with a fake
 # cluster.sh, and fake kubectl, podman and sleep on PATH, so no cluster is
-# needed. FAKE_RELAY_LOG is the relay's log, FAKE_EPOCHS the number of
-# RelayEpochs and FAKE_DEVICE the device the worker's slice lists. Set
-# VERBOSE=1 to print passing checks too.
+# needed. FAKE_RELAY_LOG is the log of the relay container, FAKE_AGAIN_LOG
+# that of the container again, FAKE_EPOCHS the number of RelayEpochs and
+# FAKE_DEVICE the device the worker's slice lists. Set VERBOSE=1 to print
+# passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -31,7 +32,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log
-refused='level=INFO msg="second AuthorizeStart" result=AlreadyAuthorized detail="epoch held" err=<nil>'
+replayed='level=INFO msg="second AuthorizeStart" result=OK epoch=e1 detail="" err=<nil>'
+refused='level=INFO msg=AuthorizeStart result=AlreadyAuthorized epoch="" detail=""'
 
 fake() { # DIR NAME BODY
   printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\n%s\n' "${2##*/}" "$3" >"$1/$2"
@@ -45,16 +47,25 @@ fake "$r" hack/kind/cluster.sh ''
 fake "$tmp/bin" podman ''
 fake "$tmp/bin" sleep ''
 fake "$tmp/bin" kubectl 'case "$3 $4" in
+  "create --dry-run=client")
+    echo "{\"kind\": \"EndpointOwnership\"}"
+    echo "{\"kind\": \"Pod\", \"spec\": {\"containers\": [{\"name\": \"relay\", \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]}}"
+    ;;
   "get relayepochs") jq -n --argjson n "$FAKE_EPOCHS" "{items: [range(\$n) | {}]}" ;;
   "get endpointownerships") echo "{\"items\": [{\"spec\": {\"blocks\": [{\"name\": \"dev-a\"}]}}]}" ;;
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\", \"devices\": [{\"name\": \"$FAKE_DEVICE\"}]}}]}" ;;
-  "logs -n") [[ $6 != relay-1 ]] || echo "$FAKE_RELAY_LOG" ;;
+  "logs -n")
+    case "$6 $8" in
+      "relay-1 relay") echo "$FAKE_RELAY_LOG" ;;
+      "relay-1 again") echo "$FAKE_AGAIN_LOG" ;;
+    esac
+    ;;
 esac'
 
 run() { # ARGS...
   rm -rf "$tmp/log" "$tmp/out"
   mkdir -p "$tmp/log" "$tmp/out/cluster"
-  printf '    command:\n    - /opt/voip-relay/voip-relay\n    - run\n    - --demo-media\n' >"$tmp/out/manifests.yaml"
+  : >"$tmp/out/manifests.yaml"
   rc=0
   PATH=$tmp/bin:$PATH "$r/hack/demo/failures.sh" "$@" >/dev/null 2>"$tmp/err" || rc=$?
   err=$(<"$tmp/err")
@@ -74,24 +85,38 @@ check() { # NAME COMMAND...
 has() { grep -qF -- "$1" <<<"$err"; }
 logged() { grep -qF -- "$2" "$tmp/log/$1" 2>/dev/null; }
 
-FAKE_RELAY_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
+pod() { jq -e "$1" "$tmp/out/twice.json" >/dev/null; }
+
+FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
 check "both failures are stopped" test "$rc" -eq 0
-check "the relay asks for a second epoch" grep -qx -- '    - --demo-authorize-twice' "$tmp/out/twice.yaml"
-check "the second request follows the demo media" test "$(sed -n 5p "$tmp/out/twice.yaml")" == '    - --demo-authorize-twice'
+check "the relay Pod alone is in twice.json" test "$(jq -sc 'map(.kind)' "$tmp/out/twice.json")" == '["Pod"]'
+check "twice.json is applied" logged kubectl "apply -f $tmp/out/twice.json"
+check "the relay asks again from its own process" pod '.spec.containers[0].command[-2:] == ["--demo-media", "--demo-authorize-twice"]'
+check "a second container asks for the same claim" pod '.spec.containers[1] | .name == "again" and .resources.claims == [{"name": "endpoint"}]'
+check "the second container needs no readiness" pod '.spec.containers[1].readinessProbe == null'
+# The node answers only PID 1 of a container.
+check "voip-relay is PID 1 when it asks" pod '.spec.containers[1].command[2] | endswith("; exec /opt/voip-relay/voip-relay authorize")'
+check "the second process asks once the relay is ready" pod '.spec.containers[1].command[2] | startswith("until /opt/voip-relay/voip-relay probe;")'
 check "the node leaves the worker" logged kubectl '"nodeSelector":{"dra.voip/demo":"away"}'
 check "the worker loses state.db" logged podman "exec dravoip-g1-demo-worker rm /var/lib/dra-voip/state.db"
 check "the node comes back" logged kubectl '"path":"/spec/template/spec/nodeSelector/dra.voip~1demo"'
 check "the end is written down" test "$(tail -1 "$tmp/out/failures.txt")" == "failures: done"
-check "the relay is in voip-ns1" logged kubectl "wait -n voip-ns1 --for=condition=Ready pod/relay-1"
+check "the relay is in voip-ns1" logged kubectl "logs -n voip-ns1 relay-1 -c again"
 check "the cluster is deleted" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 
-FAKE_RELAY_LOG='level=INFO msg="second AuthorizeStart" result=OK' FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
-check "a second epoch granted fails" has "the second AuthorizeStart was not refused with AlreadyAuthorized"
+FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG='level=INFO msg=AuthorizeStart result=OK epoch=e2' FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
+check "a second epoch granted fails" has "the second process was not refused with AlreadyAuthorized"
 
-FAKE_RELAY_LOG=$refused FAKE_EPOCHS=2 FAKE_DEVICE=dev-b run "$tmp/out"
+FAKE_RELAY_LOG='level=INFO msg="second AuthorizeStart" result=AlreadyAuthorized' FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
+check "a replay refused fails" has "the relay's own second AuthorizeStart did not get OK"
+
+FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG='' FAKE_EPOCHS=1 FAKE_DEVICE=dev-b run "$tmp/out"
+check "no answer to the second process fails" has "the container again did not ask within 300 s"
+
+FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=2 FAKE_DEVICE=dev-b run "$tmp/out"
 check "two RelayEpochs fail" has "2 RelayEpochs, want 1"
 
-FAKE_RELAY_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-a run "$tmp/out"
+FAKE_RELAY_LOG=$replayed FAKE_AGAIN_LOG=$refused FAKE_EPOCHS=1 FAKE_DEVICE=dev-a run "$tmp/out"
 check "a block published again fails" has "dravoip-g1-demo-worker publishes dev-a again after losing its records"
 check "a failure still deletes the cluster" logged cluster.sh "delete dravoip-g1-demo"
 
