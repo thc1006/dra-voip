@@ -171,3 +171,14 @@ func TestComposeNotMeasured(t *testing.T) {
 		t.Errorf("nothing measured: stops %q, want both not measured", stops)
 	}
 }
+
+// TestComposePauseNotInDDir leaves T2's paused runs out of D_dir and the
+// bracket width tolerance: their transit spans the pause.
+func TestComposePauseNotInDDir(t *testing.T) {
+	pause := calRun("g0a-podman", "pause", 1e-3, 610, 40)
+	pause.Directions[0].BracketWidthMaxMs = 50
+	b, stops := calib.Compose(podmanBatch(), []calib.Run{calRun("g0a-podman", "clean", 1e-3, 4, 40), pause})
+	if len(stops) > 0 || b.DDirMs[ab] != 6.001 || b.BracketWidthTolMs != 15.125 {
+		t.Errorf("dDirMs %v, bracket %v, stops %q; want 6.001 and 15.125 ms from the clean run", b.DDirMs, b.BracketWidthTolMs, stops)
+	}
+}

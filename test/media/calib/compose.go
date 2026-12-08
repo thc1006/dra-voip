@@ -32,6 +32,10 @@ const (
 	sampleRes  = time.Second / 8000
 )
 
+// dDirVariants are the runs D_dir and the bracket width tolerance come
+// from: clean calls and M20's variants. T2's paused runs check the tail.
+var dDirVariants = []string{"clean", "port-block", "stop-relay", "wrong-advertised-ip"}
+
 // Reference ranges of the quantities with no prior limit, in ms: a stop
 // for a look when an extreme is over three times an end.
 var (
@@ -40,10 +44,11 @@ var (
 )
 
 // Compose returns batch b with what its included calibration runs
-// measured: D_dir, the w0 and recording length intervals, the bracket
-// width tolerance, the anchor gap thresholds, the detection thresholds
-// and P. Runs of other environments are not b's. stops say why no
-// candidate may be written: runs with another tone, an extreme over three
+// measured: D_dir and the bracket width tolerance (of clean and M20 runs
+// only), the w0 and recording length intervals, the anchor gap
+// thresholds, the detection thresholds and P. Runs of other environments
+// are not b's. stops say why no candidate may be written: runs with
+// another tone, an interval no run measured or with an extreme over three
 // times its reference range, no clean run or P under 95%.
 func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 	var clean []Run
@@ -66,14 +71,16 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 			clean = append(clean, r)
 		}
 		for _, d := range r.Directions {
-			transit[d.Key] = max(transit[d.Key], d.TransitMaxMs)
+			if slices.Contains(dDirVariants, r.Variant) {
+				transit[d.Key] = max(transit[d.Key], d.TransitMaxMs)
+				bracket = max(bracket, d.BracketWidthMaxMs)
+			}
 			if v := d.W0MinusBoundMs; v != nil {
 				grow(&w0, *v)
 			}
 			if v := d.LengthMinusDisconnectMs; v != nil {
 				grow(&length, *v)
 			}
-			bracket = max(bracket, d.BracketWidthMaxMs)
 			gaps[r.Variant] = max(gaps[r.Variant], d.AnchorGapMaxMs)
 		}
 	}
