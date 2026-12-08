@@ -169,7 +169,8 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 			return row
 		}
 		if n := d.node.Load(); n != nil {
-			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx))
+			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx),
+				n.reportPodsGone(ctx, cfg.Kube))
 		}
 		if concluded {
 			err = errors.Join(err, pb.publish(ctx, cfg.Kube, d.node.Load(), n.NodeName))

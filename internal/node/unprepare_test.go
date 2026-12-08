@@ -19,14 +19,19 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -206,5 +211,50 @@ func TestRequestEvents(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Errorf("events %q, want %s", log, want)
 		}
+	}
+}
+
+// A block whose claim is gone from the API stays held until kubelet calls
+// Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once.
+func TestReportPodsGone(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	var logged bytes.Buffer
+	def := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(def) })
+	c := testClaim(testUID)
+	c.Name = "relay-1-endpoint"
+	kube := fake.NewClientset(c)
+	for _, s := range []struct {
+		after   time.Duration
+		deleted bool
+		want    int
+	}{
+		{0, false, 0},
+		{2 * PodGoneTime, false, 0},
+		{2 * PodGoneTime, true, 0},
+		{3*PodGoneTime - 1, true, 0},
+		{3 * PodGoneTime, true, 1},
+		{4 * PodGoneTime, true, 1},
+	} {
+		if s.deleted && c != nil {
+			if err := kube.ResourceV1().ResourceClaims(c.Namespace).Delete(t.Context(), c.Name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			c = nil
+		}
+		tn.Boottime = func() int64 { return 42 + int64(s.after) }
+		if err := tn.reportPodsGone(t.Context(), kube); err != nil {
+			t.Fatal(err)
+		}
+		events, warnings := strings.Count(tn.log.String(), `"kind":"pod-gone"`), strings.Count(logged.String(), "level=WARN")
+		if events != s.want || warnings != s.want {
+			t.Errorf("after %v, claim deleted %v: %d events and %d warnings, want %d", s.after, s.deleted, events, warnings, s.want)
+		}
+	}
+	want := `"kind":"pod-gone","data":{"block":"` + testBlock + `","claim":"` + testUID + `","pod":"` + testPod + `"}`
+	if !strings.Contains(tn.log.String(), want) {
+		t.Errorf("events %q, want %s", tn.log.String(), want)
 	}
 }
