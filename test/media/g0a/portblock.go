@@ -101,28 +101,44 @@ func (r *runner) startNFT(ctx context.Context, bin string) (*NFT, error) {
 }
 
 // block waits for the connect and blocks the caller's media injectAfter
-// later. A block nft did not take is recorded, not an error: the call
-// goes on, for its evidence.
+// later.
 func (r *runner) block(ctx context.Context, n *NFT, c Call, rule string) error {
+	at, err := r.connect(ctx, c)
+	if err != nil {
+		return err
+	}
+	r.until(at.Add(injectAfter))
+	return r.inject(ctx, n, blockID, "port-block", rule)
+}
+
+// connect waits for c's connect and records it.
+func (r *runner) connect(ctx context.Context, c Call) (time.Time, error) {
 	callee, _ := r.t.UA(c.Callee)
 	at, err := r.d.waitConnect(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), netip.AddrPortFrom(callee.IP, r.t.SIPPort),
 		r.captureEnded, 30*time.Second)
-	if err := r.step("call connect", err); err != nil {
-		return err
-	}
 	r.rec.Call.Connect = at
-	if d := at.Add(injectAfter).Sub(r.d.now()); d > 0 {
+	return at, r.step("call connect", err)
+}
+
+// until sleeps until t.
+func (r *runner) until(t time.Time) {
+	if d := t.Sub(r.d.now()); d > 0 {
 		r.d.sleep(d)
 	}
+}
+
+// inject loads rule as injection id of kind. One nft did not take is
+// recorded, not an error: the call goes on, for its evidence.
+func (r *runner) inject(ctx context.Context, n *NFT, id string, kind runjson.InjectionKind, rule string) error {
 	if err := ctx.Err(); err != nil {
-		return r.step("inject "+blockID, err)
+		return r.step("inject "+id, err)
 	}
-	in, err := n.Inject(blockID, "port-block", rule)
+	in, err := n.Inject(id, kind, rule)
 	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
 	if in.Observed {
-		r.logf("inject %s: [%s, %s], %.3f ms wide", blockID, in.EMin.Format(time.RFC3339Nano), in.EMax.Format(time.RFC3339Nano), *in.WidthMs)
+		r.logf("inject %s: [%s, %s], %.3f ms wide", id, in.EMin.Format(time.RFC3339Nano), in.EMax.Format(time.RFC3339Nano), *in.WidthMs)
 	} else {
-		r.logf("inject %s: not observed: %s", blockID, in.NotObservedReason)
+		r.logf("inject %s: not observed: %s", id, in.NotObservedReason)
 	}
 	return r.step("write "+string(in.Readings), err)
 }
