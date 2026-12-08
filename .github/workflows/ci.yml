@@ -58,27 +58,32 @@ jobs:
                 *.md | LICENSE | docs/*) ;;
                 *) code=true ;;
               esac
-              name=
+              names=()
               case $f in
-                # name is one of the four directory names the pattern lists.
-                images/pjsua/* | images/rtpengine/* | images/nft-helper/* | images/sipp/*)
+                # The name is one of the directory names the pattern lists.
+                images/pjsua/* | images/rtpengine/* | images/nft-helper/* | images/sipp/* | \
+                  images/dra-voip-node/* | images/voip-controller/* | images/voip-relay/*)
                   name=${f#images/}
-                  name=${name%%/*}
+                  names=("${name%%/*}")
                   ;;
                 # The images job runs it on the pjsua image.
-                hack/test-pjsua-wrapper.sh) name=pjsua ;;
+                hack/test-pjsua-wrapper.sh) names=(pjsua) ;;
                 # The images job runs make test-clockprobe in nft-helper. The
                 # Makefile builds the probes, and go.mod sets the Go of its test.
-                hack/lab/clockprobe/* | test/media/clock/* | Makefile | go.mod | go.sum) name=nft-helper ;;
+                hack/lab/clockprobe/* | test/media/clock/* | Makefile) names=(nft-helper) ;;
+                # The Go images build from go.mod, go.sum and the Go code; go.mod
+                # also sets the Go of the clock probe test.
+                go.mod | go.sum) names=(nft-helper dra-voip-node voip-controller voip-relay) ;;
+                cmd/* | internal/* | pkg/*) names=(dra-voip-node voip-controller voip-relay) ;;
                 images/* | hack/build-images.sh | hack/build-inputs_test.sh) images=true all_images=true ;;
               esac
-              if [[ -n $name ]]; then
+              for name in "${names[@]}"; do
                 images=true
                 case " $image_names " in
                   *" $name "*) ;;
                   *) image_names+=" $name" ;;
                 esac
-              fi
+              done
               # go.mod also sets the toolchain the tagged tests build with.
               case $f in
                 test/media/* | config/* | go.mod | go.sum) media=true ;;
@@ -492,7 +497,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # For the go test in make test-clockprobe.
+      # For the go test in make test-clockprobe; the Go images also vendor
+      # their modules on the runner.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
