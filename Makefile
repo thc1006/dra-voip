@@ -17,7 +17,7 @@ SHELL := bash
 
 GO ?= go
 GOFMT ?= $(shell $(GO) env GOROOT)/bin/gofmt
-SHELLCHECK ?= shellcheck
+SHELLCHECK ?= hack/shellcheck.sh
 # Its release binary must be built with a Go at least as new as go.mod's,
 # as the pinned one is. Checksums are in hack/golangci-lint.sh.
 GOLANGCI_LINT_VERSION := v2.15.0
@@ -95,6 +95,7 @@ fetch-codegen:
 verify-hack: fetch-codegen
 	hack/build-images_test.sh
 	hack/golangci-lint_test.sh
+	hack/shellcheck_test.sh
 	hack/verify-boilerplate_test.sh
 	hack/verify-dco_test.sh
 	hack/sync-labels_test.sh

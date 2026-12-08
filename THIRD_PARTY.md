@@ -12,6 +12,7 @@ with this repository.
 | Kamailio | GPL-2.0-or-later | 6.1.6, image `ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4` | Pulled by digest by the user, or by the `media` job in CI. `g0run` and the `g0a`-tagged tests run it but never pull it, and `g0run` prints the `podman pull` command when it is missing. It runs with this project's own config, `config/kamailio/g0.cfg`. | The SIP proxy in the tests |
 | SIPp | GPL-2.0-or-later; two source files are under a BSD license | v3.8.0, commit `c44a9fe5a5896665b2c6a19bfd6190e10a9144e2` | Built from source with the SIPp test image | SIP call load in later test stages |
 | golangci-lint | GPL-3.0 | v2.15.0, commit `25c5369a93aacb8cccea0d46e1569ca4a194564d` | Release archive fetched by `make lint` on Linux and macOS (amd64 and arm64) and checked against a pinned sha256; built with `go run` on other platforms or with `GOLANGCI_LINT_FROM_SOURCE=1` | Go lint checks |
+| ShellCheck | GPL-3.0-or-later | v0.10.0, commit `37dfb67768db726092fde482d338943d678e6988` | Release archive fetched by `make verify` and by the `workflow-lint` job in CI on Linux (x86_64 and aarch64) and checked against a pinned sha256 | Lint of the shell scripts and of the workflows' `run:` scripts |
 
 The licenses come from each project's license file and source headers at the pinned
 version.

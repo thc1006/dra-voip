@@ -424,8 +424,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Uses the runner's shellcheck for run: scripts.
-      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      # actionlint checks run: scripts with the shellcheck of make verify.
+      - name: Fetch shellcheck
+        timeout-minutes: 5
+        run: hack/shellcheck.sh --version
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=hack/shellcheck.sh
       # Plain mode fails the job on findings and needs no security-events: write.
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
