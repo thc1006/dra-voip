@@ -32,8 +32,10 @@
 # stop the running step and delete the cluster. Each step runs in a session
 # of its own, which a KILL to create or to its process group does not
 # reach: after a KILL, or any other failed exit, run delete NAME DIR.
-# podman can fail to stop a node, so deleting is retried three times; then
-# any container, network or volume of the cluster left is listed.
+# podman cannot remove a node until its killed processes exit, so after a
+# failed try delete waits up to 120 s for the nodes to stop and tries
+# again: four tries, at most 6 minutes of waiting. Then any container,
+# network or volume of the cluster left is listed.
 # load pushes images to the registry and prints the digests the chart
 # takes. CONTAINER_RUNTIME selects podman (default) or docker, which CI's
 # kind uses.
@@ -237,12 +239,15 @@ residue() {
 }
 
 delete() { # NAME DIR
-  local try left vol
+  local try left vol nodes
   for try in 1 2 3 4; do
     if kind delete cluster --name "$1" --kubeconfig "$2/kubeconfig"; then break; fi
     echo "cluster.sh: deleting $1 failed, attempt $try of 4" >&2
-    # A node podman failed to stop was gone 10 s later in the runs seen.
-    if ((try < 4)); then sleep 10; fi
+    # Under IO load, killed nodes took minutes to exit.
+    if ((try < 4)); then
+      mapfile -t nodes < <(kind get nodes --name "$1")
+      timeout 120 "$runtime" wait "${nodes[@]}" >/dev/null || true
+    fi
   done
   # kind removes a node's volume after the node, so a create that failed
   # after removing some nodes leaves their volumes.

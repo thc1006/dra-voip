@@ -20,7 +20,9 @@ package admission
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -71,19 +73,32 @@ func controlPlaneDir(t *testing.T) string {
 	return dir
 }
 
-func freePort(t *testing.T) int {
+// freePorts returns n distinct loopback ports that were free.
+func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var ports []int
+	for range n {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Open until all are picked, so that the ports differ.
+		defer func() { _ = l.Close() }()
+		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	return ports
 }
 
-// start runs bin until the test ends, with its output in dir, and returns a
-// channel closed when it exits.
-func start(t *testing.T, dir, bin string, args ...string) <-chan struct{} {
+// envPorts picks etcd's client and peer ports and kube-apiserver's port.
+var envPorts = func(t *testing.T) []int { return freePorts(t, 3) }
+
+// errPortTaken is the error of a process that exited because another one
+// bound its port first.
+var errPortTaken = errors.New("port taken")
+
+// start runs bin until the test ends or the returned stop is called, with
+// its output in dir, and returns a channel closed when it exits.
+func start(t *testing.T, dir, bin string, args ...string) (<-chan struct{}, func()) {
 	t.Helper()
 	log := filepath.Join(dir, filepath.Base(bin)+".log")
 	f, err := os.Create(log)
@@ -100,7 +115,7 @@ func start(t *testing.T, dir, bin string, args ...string) <-chan struct{} {
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	t.Cleanup(func() {
+	stop := func() {
 		_ = cmd.Process.Signal(os.Interrupt)
 		select {
 		case <-done:
@@ -108,30 +123,53 @@ func start(t *testing.T, dir, bin string, args ...string) <-chan struct{} {
 			_ = cmd.Process.Kill()
 			<-done
 		}
+	}
+	t.Cleanup(func() {
+		stop()
 		if t.Failed() {
 			b, _ := os.ReadFile(log)
 			t.Logf("%s, last 4 KiB of its output:\n%s", bin, b[max(0, len(b)-4096):])
 		}
 	})
-	return done
+	return done, stop
 }
 
 // startEnv starts etcd and kube-apiserver on free loopback ports and waits
-// until the apiserver is ready.
+// until the apiserver is ready. Another process can bind a port between its
+// pick and its use, so a start that fails on that is tried again on new
+// ports, three times in all.
 func startEnv(t *testing.T) *env {
 	t.Helper()
 	bin := controlPlaneDir(t)
 	dir := t.TempDir()
 	admin, anon := writePKI(t, dir)
-	etcdURL := fmt.Sprintf("http://127.0.0.1:%d", freePort(t))
-	peerURL := fmt.Sprintf("http://127.0.0.1:%d", freePort(t))
-	port := freePort(t)
-	etcd := start(t, dir, filepath.Join(bin, "etcd"), "--data-dir="+filepath.Join(dir, "etcd"),
+	for try := 1; ; try++ {
+		e, err := startOnce(t, bin, dir, admin, anon, envPorts(t))
+		if err == nil {
+			return e
+		}
+		if !errors.Is(err, errPortTaken) || try == 3 {
+			t.Fatal(err)
+		}
+		t.Logf("%v; starting again on new ports, try %d of 3", err, try+1)
+	}
+}
+
+// startOnce runs etcd and kube-apiserver from bin on ports, with the PKI in
+// dir, and waits until the apiserver is ready. If either exits first, it
+// stops the other and returns why.
+func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []int) (*env, error) {
+	t.Helper()
+	run := t.TempDir()
+	etcdURL := fmt.Sprintf("http://127.0.0.1:%d", ports[0])
+	peerURL := fmt.Sprintf("http://127.0.0.1:%d", ports[1])
+	port := ports[2]
+	etcd, stopEtcd := start(t, run, filepath.Join(bin, "etcd"), "--data-dir="+filepath.Join(run, "etcd"),
 		"--listen-client-urls="+etcdURL, "--advertise-client-urls="+etcdURL,
 		"--listen-peer-urls="+peerURL, "--initial-advertise-peer-urls="+peerURL,
 		"--initial-cluster=default="+peerURL, "--log-level=warn")
 	f := func(name string) string { return filepath.Join(dir, name) }
-	api := start(t, dir, filepath.Join(bin, "kube-apiserver"), "--etcd-servers="+etcdURL,
+	api, stopAPI := start(t, run, filepath.Join(bin, "kube-apiserver"), "--etcd-servers="+etcdURL,
 		"--bind-address=127.0.0.1", "--advertise-address=127.0.0.1", fmt.Sprintf("--secure-port=%d", port),
 		"--cert-dir="+dir, "--tls-cert-file="+f("serving.crt"), "--tls-private-key-file="+f("serving.key"),
 		"--client-ca-file="+f("ca.crt"), "--authorization-mode=RBAC", "--endpoint-reconciler-type=none",
@@ -146,19 +184,30 @@ func startEnv(t *testing.T) *env {
 	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		select {
 		case <-etcd:
-			t.Fatal("etcd exited")
+			stopAPI()
+			return nil, exited(run, "etcd")
 		case <-api:
-			t.Fatal("kube-apiserver exited")
+			stopEtcd()
+			return nil, exited(run, "kube-apiserver")
 		default:
 		}
 		code, body := e.Admin().Do(t, http.MethodGet, "/readyz", nil)
 		if code == http.StatusOK {
-			return e
+			return e, nil
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("kube-apiserver not ready after 90s: %d %s", code, body)
+			return nil, fmt.Errorf("kube-apiserver not ready after 90s: %d %s", code, body)
 		}
 	}
+}
+
+// exited returns the error of name, which exited, from its output in dir.
+func exited(dir, name string) error {
+	b, _ := os.ReadFile(filepath.Join(dir, name+".log"))
+	if bytes.Contains(b, []byte("address already in use")) {
+		return fmt.Errorf("%s exited: %w", name, errPortTaken)
+	}
+	return fmt.Errorf("%s exited", name)
 }
 
 // Admin returns a client authenticated as a member of system:masters.
@@ -242,6 +291,29 @@ func TestEnvStarts(t *testing.T) {
 	// Anonymous requests reach RBAC, which allows them nothing here.
 	if code, body := e.Anonymous().Do(t, http.MethodGet, "/api/v1/namespaces", nil); code != http.StatusForbidden {
 		t.Errorf("anonymous lists namespaces: %d %s, want 403", code, body)
+	}
+}
+
+func TestEnvStartsAgainOnTakenPort(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	pick, picks := envPorts, 0
+	t.Cleanup(func() { envPorts = pick })
+	// The first start gives etcd a port that l holds.
+	envPorts = func(t *testing.T) []int {
+		picks++
+		p := pick(t)
+		if picks == 1 {
+			p[0] = l.Addr().(*net.TCPAddr).Port
+		}
+		return p
+	}
+	e := startEnv(t)
+	if code, body := e.Admin().Do(t, http.MethodGet, "/version", nil); code != http.StatusOK || picks != 2 {
+		t.Errorf("GET /version after %d picks of ports: %d %s, want 200 after 2", picks, code, body)
 	}
 }
 

@@ -70,11 +70,11 @@ func rules(w io.Writer, r io.Reader) error {
 			if e.Retired {
 				continue
 			}
-			b, err := parse(eo.Spec, e)
+			b, err := endpoint.ParseBlockEntry(eo.Spec, e)
 			if err != nil {
 				return fmt.Errorf("%s block %s: %w", eo.Name, e.Name, err)
 			}
-			// nft takes no quoted name here; CheckName keeps it plain.
+			// nft takes no quoted name here; ParseBlockEntry keeps it plain.
 			counters = append(counters, fmt.Sprintf("add counter inet %s %s\n", nftcount.Table, nftcount.MediaCounter(e.Name)))
 			lines = append(lines, count(e.Name, b))
 		}
@@ -87,21 +87,6 @@ func rules(w io.Writer, r io.Reader) error {
 		"add chain inet %[1]s input { type filter hook input priority 0; policy accept; }\n"+
 		"%[2]sflush chain inet %[1]s input\n%[3]s", nftcount.Table, strings.Join(counters, ""), strings.Join(lines, ""))
 	return err
-}
-
-// parse checks e as dra-voip-node does before its values go into nft's
-// input.
-func parse(spec v1alpha1.EndpointOwnershipSpec, e v1alpha1.BlockEntry) (endpoint.Block, error) {
-	raw := func(l v1alpha1.ListenerSpec) endpoint.RawListener {
-		return endpoint.RawListener{Transport: l.Transport, BindIP: l.BindIP, Port: int64(l.Port)}
-	}
-	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: spec.Realm, LocalIP: spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
-		MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, GateIngress: raw(e.GateIngress), RelayBackend: raw(e.RelayBackend),
-		KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority})
-	if err != nil {
-		return endpoint.Block{}, err
-	}
-	return b, endpoint.CheckName(e.Name, b)
 }
 
 // count is the rule that counts the media packets of block name to its

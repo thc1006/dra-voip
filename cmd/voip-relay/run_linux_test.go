@@ -36,18 +36,10 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// With FAKE_RTPENGINE set, the test binary is RTPengine: it listens on
-// --listen-tcp-ng, creates that file once connected and waits.
+// With FAKE_RTPENGINE set, the test binary is RTPengine, which runs until
+// it is stopped. The test listens on --listen-tcp-ng in its place.
 func TestMain(m *testing.M) {
-	if connected := os.Getenv("FAKE_RTPENGINE"); connected != "" {
-		l, err := net.Listen("tcp4", strings.TrimPrefix(os.Args[len(os.Args)-1], "--listen-tcp-ng="))
-		if err != nil {
-			os.Exit(4)
-		}
-		if _, err := l.Accept(); err != nil {
-			os.Exit(5)
-		}
-		_ = os.WriteFile(connected, nil, 0o600)
+	if os.Getenv("FAKE_RTPENGINE") != "" {
 		select {}
 	}
 	os.Exit(m.Run())
@@ -202,25 +194,31 @@ func (s *syncBuffer) String() string {
 }
 
 func TestDemoModeInTerminationMessage(t *testing.T) {
-	fakeNode(t, hostBlock(t), authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
+	// The test holds the relayBackend port from its pick to the relay's
+	// connection, so no other process can take it.
+	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	b := hostBlock(t)
+	b.RelayBackend.Port = uint16(l.Addr().(*net.TCPAddr).Port)
+	fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	bin := t.TempDir()
 	if err := os.Symlink(os.Args[0], filepath.Join(bin, "rtpengine")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	connected := filepath.Join(t.TempDir(), "connected")
-	t.Setenv("FAKE_RTPENGINE", connected)
+	t.Setenv("FAKE_RTPENGINE", "1")
 	var stderr syncBuffer
 	done := make(chan int, 1)
 	go func() { done <- run([]string{"run", "--demo-media"}, &stderr) }()
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(connected); err == nil {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatalf("RTPengine not connected: %s", stderr.String())
-		}
+	_ = l.SetDeadline(time.Now().Add(10 * time.Second))
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatalf("no connection to relayBackend: %v; stderr: %s", err, stderr.String())
 	}
+	defer func() { _ = c.Close() }()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
