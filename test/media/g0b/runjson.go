@@ -60,6 +60,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if r.Build.Pjsua, err = g0a.PjsuaBuild(filepath.Join(rc.Dir, "images", "pjsua")); err != nil {
 		return r, err
 	}
+	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
+		return r, err
+	}
 	r.Clocks = clocks(s, rc, ref)
 	chrony(r.Clocks, s, rc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
@@ -329,6 +332,24 @@ func build(s Session, d Deps) runjson.Build {
 				ProcCmdline: br.ProcCmdline, Record: "boot-before"}})
 	}
 	return b
+}
+
+// tools adds to t the versions of tcpdump and libpcap on the lab host,
+// which the run kept in dir, and pjsua's, which its image's label gives.
+func tools(t *runjson.Tools, images []g0a.Image, dir string) error {
+	for _, im := range images {
+		if im.Ref == g0a.PjsuaImage {
+			t.Pjsua = im.Labels["dra-voip.upstream.version"]
+		}
+	}
+	out, err := os.ReadFile(filepath.Join(dir, "lab", "tcpdump-version.txt"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the run stopped before its workload
+	}
+	if err == nil {
+		t.Tcpdump, t.Libpcap, err = g0a.ParseTcpdumpVersion(out)
+	}
+	return err
 }
 
 // cpuModel is the lab host's CPU model, as /proc/cpuinfo names it.

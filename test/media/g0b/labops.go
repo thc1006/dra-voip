@@ -83,9 +83,14 @@ func (o labOps) markNeedsRevert(runID string) error {
 func (o labOps) bumpRunCount() error { return bumpRunCount(o.d) }
 
 // recordBuild keeps in rc.Dir what run.json says the run ran with: the
-// build inputs of our images.
-func (o labOps) recordBuild(_ context.Context, rc RunContext) error {
-	return copyBuildInputs(o.d, rc.Dir)
+// build inputs of our images and tcpdump's version on the lab host.
+func (o labOps) recordBuild(ctx context.Context, rc RunContext) error {
+	err := copyBuildInputs(o.d, rc.Dir)
+	out, terr := o.d.host(ctx, "tcpdump", "--version")
+	if terr == nil {
+		terr = os.WriteFile(filepath.Join(rc.Dir, "lab", "tcpdump-version.txt"), out, 0o600)
+	}
+	return errors.Join(err, terr)
 }
 
 func (o labOps) clearNeedsRevert(runID string) error {

@@ -19,6 +19,7 @@ package g0b
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -516,5 +517,39 @@ func TestEvidenceChrony(t *testing.T) {
 	s.Gates.VMs = nil
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Clocks.Convergence != nil || r.Clocks.DomainEvents != nil {
 		t.Errorf("a run stopped early: %v, %+v", err, r.Clocks)
+	}
+}
+
+func TestEvidenceTools(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.Build.Images[0].Kind = "archive"
+	writeFile(t, filepath.Join(rc.Dir, "images/pjsua", labelsFile), `{"dra-voip.upstream.version":"2.18-9-g1ddb4e0f"}`)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || r.Build.Tools.Tcpdump != "" || r.Build.Tools.Pjsua != "2.18-9-g1ddb4e0f" {
+		t.Errorf("a run without the tcpdump version: %v, %+v", err, r.Build.Tools)
+	}
+	writeFile(t, filepath.Join(rc.Dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5 (with TPACKET_V3)\nOpenSSL 3.5.1\n")
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Build.Tools.Tcpdump != "4.99.5" || r.Build.Tools.Libpcap != "1.10.5" {
+		t.Errorf("tools: %v, %+v", err, r.Build.Tools)
+	}
+}
+
+func TestRecordBuild(t *testing.T) {
+	f := newLabFake(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case where == "" && cmd == "tcpdump --version":
+			return "tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil, true
+		}
+		return "", nil, false
+	}
+	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
+	writeFile(t, filepath.Join(rc.Dir, "lab", "gates.json"), "{}")
+	o := labOps{testDeps(t, f)}
+	if err := o.recordBuild(context.Background(), rc); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/tcpdump-version.txt")); err != nil || !strings.HasPrefix(string(b), "tcpdump version 4.99.5") {
+		t.Errorf("tcpdump-version.txt: %q, %v", b, err)
 	}
 }
