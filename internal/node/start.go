@@ -449,9 +449,11 @@ func (n *Node) rebuild(ctx context.Context) error {
 
 // rewatch watches again each relay of this boot that an earlier process
 // authorized and that has not ended (design L286): the epoch of its block
-// names the relay's PID, start time and boot.
+// names the relay's PID, start time and boot. A relay of an earlier boot
+// has ended.
 func (n *Node) rewatch(ctx context.Context) error {
 	relays := map[ids.EpochID]proc.Identity{}
+	var ended []ids.EpochID
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		blocks, err := tx.tx.Blocks(n.Record)
 		if err != nil {
@@ -465,7 +467,11 @@ func (n *Node) rewatch(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if ok && e.End == "" && e.BootID == n.BootID {
+			switch {
+			case !ok || e.End != "":
+			case e.BootID != n.BootID:
+				ended = append(ended, b.Epoch)
+			default:
 				relays[b.Epoch] = proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
 			}
 		}
@@ -473,6 +479,9 @@ func (n *Node) rewatch(ctx context.Context) error {
 	})
 	for epoch, id := range relays {
 		n.watch(epoch, id)
+	}
+	for _, epoch := range ended {
+		err = errors.Join(err, n.relayEnded(ctx, epoch))
 	}
 	return err
 }

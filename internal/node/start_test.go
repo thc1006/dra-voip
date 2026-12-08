@@ -504,3 +504,20 @@ func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A relay authorized in an earlier boot ended with it: at start its epoch
+// ends and its Starting block goes to Quarantined, since a Confirm may
+// have started its RTPengine.
+func TestRewatchEarlierBoot(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.relays = nil
+	tn.reboot(t)
+	if err := tn.rewatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b, end := tn.block(t), tn.ended(t, epoch); b.State != "Quarantined" || b.Epoch != epoch || end == "" || len(tn.relays) != 0 {
+		t.Errorf("block %s with epoch %v, end %q, %d relays watched; want Quarantined with %v, ended and none", b.State, b.Epoch, end, len(tn.relays), epoch)
+	}
+}
