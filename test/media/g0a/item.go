@@ -88,6 +88,14 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 			d.noAutoRec = true
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
+	case "T8":
+		if variant != "1.5s" {
+			break
+		}
+		// Mid-call: the callee starts a few seconds before the connect.
+		d.calleeEnv = map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration/2 + 2*time.Second).Milliseconds()),
+			"PJSUA_PAUSE_FOR_MS": "1500"}
+		return runSession(ctx, d, topology.G0a(), dir, runID, c)
 	case "T1":
 		delay, err := time.ParseDuration(variant)
 		if err != nil {

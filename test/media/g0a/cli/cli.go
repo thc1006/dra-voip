@@ -100,14 +100,15 @@ second; M20 with variant wrong-advertised-ip, in which relay-1 puts
 192.0.2.1 in its SDP; T6 with variant kill, in which ua-b's wrapper kills
 pjsua 25 s after its start, after the call, in place of q; no-auto-rec, in
 which ua-b runs without --auto-rec; or wrong-ip-no-auto-rec, which adds
-the wrong IP; and, with nftclock at PATH in relay-1's network namespace,
-M20 with variant port-block as portblock runs it, T1 with variant 0ms,
-200ms or 2000ms, which holds ua-b's media back until that long after the
-connect; T5 with variant port-block, which drops ua-a's media 3 s after
-the connect and again, under a second rule, at 8 s; T7, which drops every
-second packet of ua-a's media from 8 s, and needs nft_numgen loaded.
-Another item fails the run. Exit status: 0 when the run check is ok and
-run.json is written, 1 otherwise, 2 for a usage error.
+the wrong IP; T8 with variant 1.5s, in which ua-b's wrapper stops pjsua
+for 1.5 s 12 s after its start; and, with nftclock at PATH in relay-1's
+network namespace, M20 with variant port-block as portblock runs it, T1
+with variant 0ms, 200ms or 2000ms, which holds ua-b's media back until
+that long after the connect; T5 with variant port-block, which drops
+ua-a's media 3 s after the connect and again, under a second rule, at 8 s;
+T7, which drops every second packet of ua-a's media from 8 s, and needs
+nft_numgen loaded. Another item fails the run. Exit status: 0 when the run
+check is ok and run.json is written, 1 otherwise, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
