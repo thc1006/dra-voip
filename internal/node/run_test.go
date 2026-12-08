@@ -35,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -313,5 +314,80 @@ func TestRunNewBootWritesNonce(t *testing.T) {
 	defer tn.api.mu.Unlock()
 	if ext := tn.api.eo.Status.BootNonce; ext != used[2].String() {
 		t.Errorf("external bootNonce %s, want %s", ext, used[2])
+	}
+}
+
+// An intent an earlier process left open is settled at the next start
+// (decision 8): one never sent is abandoned, and a sent one goes through
+// RetryCAS, so that a later Prepare grants.
+func TestRunSettlesLeftIntents(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		kind  reconcile.RelaxKind
+		st    reconcile.IntentState
+		stale bool // the base resourceVersion moved since the CAS
+	}{
+		{"never sent", reconcile.CoolingToAvailable, reconcile.Written, false},
+		{"sent on a base that moved", reconcile.CoolingToAvailable, reconcile.Sent, true},
+		{"grant sent on its base", reconcile.Grant, reconcile.Sent, false},
+	} {
+		tn := newTestNode(t)
+		tn.api.eo = testEO()
+		tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+		dir := t.TempDir()
+		r := startRunIn(t, tn, dir)
+		r.devices(t, 1)
+		if err := r.stop(); err != nil {
+			t.Fatal(err)
+		}
+		db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.Ledger = &Ledger{DB: db, Record: tn.api.eo.Name, Now: time.Now, GrantFiles: tn.grantFiles}
+		in := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: c.kind, State: c.st, BaseRV: tn.api.eo.ResourceVersion,
+			Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+		if c.kind == reconcile.Grant {
+			in.Body = reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID, PodUID: testPod}
+		}
+		if c.stale {
+			in.BaseRV = "1"
+		}
+		err = tn.Ledger.Update(func(tx reconcile.Tx) error {
+			local, acked, err := tx.Gens()
+			if err != nil {
+				return err
+			}
+			in.TargetGen = local + 1
+			if err := tx.SetGens(in.TargetGen, acked); err != nil {
+				return err
+			}
+			if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil {
+				return err
+			}
+			w, err := tx.NextWriteID()
+			if err != nil {
+				return err
+			}
+			return tx.AddAttempt(in.TxnID, w)
+		})
+		if err := errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
+		}
+		r = startRunIn(t, tn, dir)
+		r.devices(t, 1)
+		var perr error
+		for range 5 {
+			if _, perr = tn.prepare(t); perr == nil {
+				break
+			}
+			time.Sleep(2 * period)
+		}
+		if perr != nil {
+			t.Errorf("%s: Prepare after the restart: %v", c.name, perr)
+		}
+		if err := r.stop(); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }

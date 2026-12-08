@@ -129,10 +129,37 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
 	case d.Row != 12:
 		return &RowError{n.Record, d.Row}
-	case e.BootNonce != n.Reconcile.BootNonce && !slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }):
-		return n.writeNonce(ctx, eo)
 	}
-	return nil
+	open, err := n.settleLeft(ctx, l.OpenIntents)
+	if err != nil || open || e.BootNonce == n.Reconcile.BootNonce {
+		return err
+	}
+	return n.writeNonce(ctx, eo)
+}
+
+// settleLeft settles the intents an earlier process left open (decision
+// 8): one never sent is abandoned and a sent one goes through RetryCAS.
+// A grant that took effect stays open for the claim's next Prepare; any
+// other kind is row 5, not handled yet.
+func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open bool, err error) {
+	for _, in := range intents {
+		switch {
+		case in.Abandoned:
+			continue
+		case in.State == reconcile.Written:
+			err = n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
+		case in.State == reconcile.Sent:
+			in, err = n.Reconcile.RetryCAS(ctx, in.TxnID)
+		}
+		if err != nil {
+			return false, err
+		}
+		if in.State == reconcile.Confirmed && in.Kind != reconcile.Grant {
+			return false, &RowError{n.Record, 5}
+		}
+		open = open || in.State == reconcile.Confirmed
+	}
+	return open, nil
 }
 
 // writeNonce writes this boot's bootNonce into eo, with a new writeID,
