@@ -64,7 +64,7 @@ type probeSet interface {
 }
 
 type captureSet interface {
-	Stop() (map[string]g0a.StopResult, error)
+	Stop(ctx context.Context) (map[string]g0a.StopResult, error)
 	BridgeDone() <-chan struct{}
 }
 
@@ -233,7 +233,7 @@ func (r *run) finish(ctx context.Context) error {
 		if !s.CallEnd.IsZero() {
 			_ = r.d.Sleep(tctx, time.Second)
 		}
-		if _, err := r.caps.Stop(); err != nil {
+		if _, err := r.caps.Stop(tctx); err != nil {
 			r.exec("capture", err)
 		}
 	}

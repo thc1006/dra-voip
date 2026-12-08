@@ -122,7 +122,7 @@ func TestEvidenceFiles(t *testing.T) {
 		"kamailio-cfg": "kamailio/g0.cfg", "kamailio-sets": "kamailio/g0-sets.cfg",
 		"kamailio-check-log": "logs/kamailio-check.log", "dravoip-g0a-relay-1-log": "logs/dravoip-g0a-relay-1.log",
 		"dravoip-g0a-kamailio-log": "logs/dravoip-g0a-kamailio.log", "bridge-promisc": promiscFile,
-		"bridge-link-stats-before": linkStatsFiles[0], "bridge-link-stats-after": linkStatsFiles[1], "call-params": CallFile,
+		"bridge-link-stats-before": LinkStatsFiles[0], "bridge-link-stats-after": LinkStatsFiles[1], "call-params": CallFile,
 	}
 	kinds := map[string]runjson.FileKind{"wav": "wav", "log": "pjsua-log", "stdout": "pjsua-stdout", "poll": "wav-poll",
 		"tone": "tone", "pcap": "pcap", "stderr": "tcpdump-stderr", "cfg": "kamailio-cfg", "sets": "kamailio-cfg",

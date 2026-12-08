@@ -17,7 +17,9 @@ limitations under the License.
 package g0b
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,6 +112,39 @@ func TestHostCaptureFirstLineIsListening(t *testing.T) {
 	}
 }
 
+// bridgeStats answers ip -s -j link show lab-media with tx_dropped 12,
+// then 15.
+func bridgeStats(t *testing.T) func(context.Context, ...string) ([]byte, error) {
+	n := 12
+	return func(_ context.Context, argv ...string) ([]byte, error) {
+		if got := strings.Join(argv, " "); got != "ip -s -j link show lab-media" {
+			return nil, fmt.Errorf("host ran %q", got)
+		}
+		out := fmt.Sprintf(`[{"ifname":"lab-media","stats64":{"tx":{"dropped":%d}}}]`, n)
+		n += 3
+		return []byte(out), nil
+	}
+}
+
+func TestCaptureLinkStatsReadFails(t *testing.T) {
+	fakeSudo(t, "", 0)
+	dir := captureDir(t)
+	fail := func(context.Context, ...string) ([]byte, error) { return nil, errors.New("exit status 1") }
+	cs, err := StartCaptures(t.Context(), HostTcpdump(t.TempDir()), fail, lab.G0b(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range g0a.LinkStatsFiles {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if want := `{"error":"ip -s -j link show lab-media: exit status 1"}`; string(b) != want {
+			t.Errorf("%s = %q, %v; want %s", f, b, err, want)
+		}
+	}
+}
+
 // captureDir is a run directory with the capture directory Prepare makes.
 func captureDir(t *testing.T) string {
 	dir := t.TempDir()
@@ -122,11 +157,11 @@ func captureDir(t *testing.T) string {
 func TestHostTcpdumpExitCode(t *testing.T) {
 	fakeSudo(t, "", 3)
 	dir := captureDir(t)
-	cs, err := StartCaptures(t.Context(), HostTcpdump(t.TempDir()), lab.G0b(), dir)
+	cs, err := StartCaptures(t.Context(), HostTcpdump(t.TempDir()), bridgeStats(t), lab.G0b(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := cs.Stop()
+	res, err := cs.Stop(t.Context())
 	if err == nil || len(res) != 6 {
 		t.Errorf("Stop = %+v, %v; want six results and the exit codes as an error", res, err)
 	}
@@ -145,7 +180,7 @@ func TestHostTcpdumpExitCode(t *testing.T) {
 func TestCaptureSixthFails(t *testing.T) {
 	_, pids := fakeSudo(t, "lm-ua-2", 0)
 	dir := captureDir(t)
-	if _, err := StartCaptures(t.Context(), HostTcpdump(t.TempDir()), lab.G0b(), dir); err == nil || !strings.Contains(err.Error(), "lm-ua-2") {
+	if _, err := StartCaptures(t.Context(), HostTcpdump(t.TempDir()), bridgeStats(t), lab.G0b(), dir); err == nil || !strings.Contains(err.Error(), "lm-ua-2") {
 		t.Fatalf("StartCaptures = %v, want the failure on lm-ua-2", err)
 	}
 	for _, f := range []string{"tcpdump.exit", "tap-lm-cp.exit", "tap-lm-worker-a.exit", "tap-lm-worker-b.exit", "tap-lm-ua-1.exit"} {

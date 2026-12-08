@@ -118,7 +118,7 @@ func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
 }
 
 func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, error) {
-	cs, err := StartCaptures(ctx, HostTcpdump(o.d.StateDir), o.d.Lab, rc.Dir)
+	cs, err := StartCaptures(ctx, HostTcpdump(o.d.StateDir), o.d.host, o.d.Lab, rc.Dir)
 	if cs == nil {
 		return nil, err
 	}
