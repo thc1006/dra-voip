@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -68,7 +69,7 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 			Clocksource: "kvm-clock"}
 	}
 	s.After.Host, s.After.VMs = s.Gates.Host, s.Gates.VMs
-	for _, f := range evidenceFiles(evidenceCall) {
+	for _, f := range evidenceFiles(rc, evidenceCall) {
 		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
 	}
 	writeFile(t, filepath.Join(d.StateDir, "builds", b.BuildID, "build.json"), "{}\n")
@@ -341,5 +342,53 @@ func TestEvidenceMonitors(t *testing.T) {
 	s.Monitors[0].Ready = false
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Lab.Monitors[3].Source != "steal-time" || r.Lab.Monitors[3].ReadyAt != nil {
 		t.Errorf("a monitor not ready: %v, %+v", err, r.Lab.Monitors)
+	}
+}
+
+// withProbes gives s the probes of each clock VM: a warm-up, a 10 s
+// pre-run window and the run, on the host's clock.
+func withProbes(s *Session, rc RunContext) {
+	ns := func(t time.Time) int64 { return t.UnixNano() }
+	s.Summaries = map[string]clock.Summary{}
+	for i, vm := range rc.Sets.Clock {
+		from := s.Start.Add(time.Duration(i) * time.Second)
+		s.PreRun = append(s.PreRun, PreRunResult{VM: vm, From: HostNS(ns(from)), To: HostNS(ns(from.Add(10 * time.Second))), EpsilonMs: 0.4})
+		s.Summaries[vm] = clock.Summary{Count: 40000, Lost: 3, FirstAt: ns(from.Add(-time.Second)), LastAt: ns(s.End.Add(-time.Second)),
+			WarmupT1: new(ns(from.Add(-2 * time.Millisecond))), LastT2: ns(s.End.Add(-time.Second)), Feasible: true,
+			Steps: clock.Steps{VMFirst: 660, VMLast: 660}, FinalReported: true}
+	}
+}
+
+func TestEvidenceClocks(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	withProbes(&s, rc)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Clocks
+	if k.R != 0.25 || k.LimitMs != 20 || !slices.Equal(k.Set, []runjson.Name{"ua-1", "ua-2"}) || len(k.Clocksource) != 3 ||
+		k.Clocksource[0].Role != "lab-host" || k.Clocksource[2] != (runjson.Clocksource{Host: "ua-2", Role: "vm", Value: "kvm-clock"}) {
+		t.Errorf("clocks: %+v", k)
+	}
+	if len(k.Probes) != 2 {
+		t.Fatalf("probes: %+v", k.Probes)
+	}
+	p, pre := k.Probes[1], s.PreRun[1]
+	if p.VM != "ua-2" || p.File != "probe-ua-2" || p.Count != 40000 || p.Lost != 3 || !p.Feasible || !p.FinalReported ||
+		p.Steps.VMLast != 660 || p.PreRun.EpsilonMs != 0.4 {
+		t.Errorf("ua-2 probes: %+v", p)
+	}
+	if !p.PreRun.From.Equal(time.Unix(0, int64(pre.From))) || !p.PreRun.To.Equal(time.Unix(0, int64(pre.To))) ||
+		!p.FirstAt.Before(p.PreRun.From) || !p.PreRun.WarmupT1.Before(p.PreRun.From) {
+		t.Errorf("ua-2 pre-run window %+v, first probe %v", p.PreRun, p.FirstAt)
+	}
+	if m := r.Lab.Measure; m == nil || !m.From.Equal(k.Probes[0].FirstAt) || !m.To.Equal(p.LastAt) {
+		t.Errorf("measure %+v", m)
+	}
+	// A run the gates held back before its probes has none.
+	s.Measured, s.Summaries = false, nil
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Clocks.Probes != nil || r.Lab.Measure != nil || len(r.Clocks.Clocksource) != 3 {
+		t.Errorf("a run not measured: %v, %+v", err, r.Clocks)
 	}
 }

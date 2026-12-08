@@ -46,13 +46,28 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		r.NotStarted = append(r.NotStarted, runjson.Reason(printable(why)))
 	}
 	var err error
-	if r.Files, err = listFiles(rc.Dir, evidenceFiles(c)); err != nil {
+	if r.Files, err = listFiles(rc.Dir, evidenceFiles(rc, c)); err != nil {
 		return r, err
 	}
 	ref := refs(r.Files)
 	r.Build = build(s, d)
+	r.Clocks = clocks(s, rc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
 		return r, err
+	}
+	// The monitors must cover the probes, from the first to the last.
+	for _, p := range r.Clocks.Probes {
+		m := r.Lab.Measure
+		if m == nil {
+			m = &runjson.Interval{From: p.FirstAt, To: p.LastAt}
+			r.Lab.Measure = m
+		}
+		if p.FirstAt.Before(m.From) {
+			m.From = p.FirstAt
+		}
+		if p.LastAt.After(m.To) {
+			m.To = p.LastAt
+		}
 	}
 	// The call starts only once the relays and both UAs run their images.
 	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
@@ -364,11 +379,48 @@ func processes(d Deps, c g0a.Call, ref func(string) runjson.ID) ([]runjson.UA, [
 	return uas, relays, nil
 }
 
+// clocks is the clock evidence of run s in rc: the clocksource of the lab
+// host and of each VM of the clock set and, for a measured run, each VM's
+// probes as clock.Summarize summed them up.
+func clocks(s Session, rc RunContext, ref func(string) runjson.ID) *runjson.Clocks {
+	k := &runjson.Clocks{R: lab.BuildRateBound, LimitMs: float64(lab.BuildEpsilonMax) / 1e6,
+		Clocksource: []runjson.Clocksource{{Host: lab.HostRole, Role: lab.HostRole, Value: s.Gates.Host.Clocksource}}}
+	for _, vm := range rc.Sets.Clock {
+		k.Set = append(k.Set, runjson.Name(vm))
+		if f, ok := s.Gates.VMs[vm]; ok {
+			k.Clocksource = append(k.Clocksource, runjson.Clocksource{Host: runjson.Name(vm), Role: "vm", Value: f.Clocksource})
+		}
+		sum, ok := s.Summaries[vm]
+		i := slices.IndexFunc(s.PreRun, func(p PreRunResult) bool { return p.VM == vm })
+		if !ok || i < 0 {
+			continue
+		}
+		pre := s.PreRun[i]
+		p := runjson.Probes{VM: runjson.Name(vm), File: ref("probe-" + vm), Count: sum.Count, Lost: sum.Lost, Gaps: sum.Gaps,
+			FirstAt: nsTime(sum.FirstAt), LastAt: nsTime(sum.LastAt),
+			PreRun:             runjson.PreRun{From: nsTime(int64(pre.From)), To: nsTime(int64(pre.To)), EpsilonMs: pre.EpsilonMs},
+			EmptyIntersections: sum.EmptyIntersections, UncoveredReadings: sum.Uncovered, Feasible: sum.Feasible,
+			Steps:         runjson.StepCounts{HostFirst: sum.Steps.HostFirst, HostLast: sum.Steps.HostLast, VMFirst: sum.Steps.VMFirst, VMLast: sum.Steps.VMLast},
+			FinalReported: sum.FinalReported, IdentityChanged: sum.IdentityChanged, StepHappened: sum.StepHappened}
+		if w := sum.WarmupT1; w != nil {
+			p.PreRun.WarmupT1 = new(nsTime(*w))
+		}
+		if sum.LastT2 != 0 {
+			p.LastT2 = new(nsTime(sum.LastT2))
+		}
+		k.Probes = append(k.Probes, p)
+	}
+	return k
+}
+
+// nsTime is ns of a clock's CLOCK_REALTIME as a time in UTC.
+func nsTime(ns int64) time.Time { return time.Unix(0, ns).UTC() }
+
 // fileEntry is a file of a run directory: its ID, kind and path.
 type fileEntry struct{ id, kind, path string }
 
-// evidenceFiles are the files of a run of call c that run.json may name.
-func evidenceFiles(c g0a.Call) []fileEntry {
+// evidenceFiles are the files of run rc of call c that run.json may name.
+func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	var list []fileEntry
 	for _, ua := range []string{c.Caller, c.Callee} {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
@@ -376,6 +428,9 @@ func evidenceFiles(c g0a.Call) []fileEntry {
 	}
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
+	}
+	for _, vm := range rc.Sets.Clock {
+		list = append(list, fileEntry{"probe-" + vm, "clock-probes", "clock/probe-" + vm + ".txt"})
 	}
 	list = append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
 		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
