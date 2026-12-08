@@ -38,7 +38,7 @@ const fakeNftclock = `while read -r verb rest; do
 	case $verb in
 	prep) h=$((h + 1)); echo "echo prep $rest # handle $h"; echo ok ;;
 	inject) id=${rest%% *}; at=${INJECT_NS:-1000000000}; echo "echo $id ${rest#* }"; echo "inject $id $at $((at + 500000))" ;;
-	list) printf '%s\n' "$LISTING"; echo end ;;
+	list) [ "$rest" = "list table inet dravoip" ] && printf '%s\n' "$LISTING"; echo end ;;
 	*) echo "error $verb unknown command" ;;
 	esac
 done
@@ -75,7 +75,8 @@ func TestStartNFT(t *testing.T) {
 		t.Errorf("argv\n got %s\nwant %s", got, want)
 	}
 	b, _ := os.ReadFile(log)
-	if got := string(b); got != "prep add table inet dravoip\nprep add chain inet dravoip in { type filter hook input priority 0; }\n" {
+	if got := string(b); got != "prep add table inet dravoip\nprep add chain inet dravoip in { type filter hook input priority 0; }\n"+
+		"prep add chain inet dravoip out { type filter hook output priority 0; }\n" {
 		t.Errorf("nftclock got:\n%s", got)
 	}
 }
@@ -194,7 +195,7 @@ func TestHold(t *testing.T) {
 	dir := t.TempDir()
 	n := startNFT(t, fakeNftclock, dir)
 	release, err := n.Hold("unblock", holdMatch)
-	want := `replace rule inet dravoip in handle 3 ` + holdMatch + ` counter comment "dravoip:unblock"`
+	want := `replace rule inet dravoip in handle 4 ` + holdMatch + ` counter comment "dravoip:unblock"`
 	if err != nil || release != want {
 		t.Fatalf("Hold = %q, %v; want %q", release, err, want)
 	}
@@ -202,7 +203,7 @@ func TestHold(t *testing.T) {
 	if err != nil || !in.Observed || in.Rule != release {
 		t.Errorf("Inject = %+v, %v; want the release observed", in, err)
 	}
-	want = "echo prep add rule inet dravoip in " + holdMatch + ` counter drop comment "dravoip:unblock" # handle 3` +
+	want = "echo prep add rule inet dravoip in " + holdMatch + ` counter drop comment "dravoip:unblock" # handle 4` +
 		"\nok\necho unblock " + release + "\ninject unblock 1000000000 1000500000\n"
 	if got := readings(t, dir, "unblock"); got != want {
 		t.Errorf("readings\n%s\nwant\n%s", got, want)
@@ -228,6 +229,10 @@ func TestCounterParse(t *testing.T) {
 		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 412 bytes 82400 drop comment "dravoip:pre"
 		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 7 bytes 1400 drop comment "dravoip:block"
 	}
+	chain out {
+		type filter hook output priority filter; policy accept;
+		ip daddr 10.77.10.22 udp sport 20000-20255 counter packets 150 bytes 30000 drop comment "dravoip:pre-block"
+	}
 }`)
 	dir := t.TempDir()
 	n := startNFT(t, fakeNftclock, dir)
@@ -237,10 +242,30 @@ func TestCounterParse(t *testing.T) {
 	if got, err := n.Counter("pre"); err != nil || got != 412 {
 		t.Errorf("Counter(pre) = %d, %v; want 412", got, err)
 	}
+	if got, err := n.Counter("pre-block"); err != nil || got != 150 {
+		t.Errorf("Counter(pre-block) = %d, %v; want 150 from the out chain", got, err)
+	}
 	if _, err := n.Counter("other"); err == nil {
 		t.Error("Counter(other): no error for a rule not listed")
 	}
 	if got := readings(t, dir, "block"); !strings.Contains(got, `counter packets 7 bytes 1400 drop comment "dravoip:block"`) {
 		t.Errorf("readings lack the listing:\n%s", got)
+	}
+}
+
+func TestPreBlockRule(t *testing.T) {
+	for _, tc := range []struct{ variant, want string }{
+		{"port-block", `add rule inet dravoip in ip saddr 10.77.10.21 udp dport 20000-20255 counter drop comment "dravoip:pre-block"`},
+		{"stop-relay", `add rule inet dravoip out ip daddr 10.77.10.22 udp sport 20000-20255 counter drop comment "dravoip:pre-block"`},
+	} {
+		if got, err := PreBlockRule(topology.G0a(), m01, tc.variant); err != nil || got != tc.want {
+			t.Errorf("PreBlockRule(%s) = %q, %v; want %q", tc.variant, got, err, tc.want)
+		}
+	}
+	if _, err := PreBlockRule(topology.G0a(), m01, "kill"); err == nil {
+		t.Error("PreBlockRule(kill): no error")
+	}
+	if _, err := PreBlockRule(topology.G0a(), Call{"ua-c", "ua-d", 20 * time.Second}, "stop-relay"); err == nil {
+		t.Error("PreBlockRule of a call through relay-2: no error")
 	}
 }

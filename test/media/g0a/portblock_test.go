@@ -76,7 +76,8 @@ func TestRunPortBlock(t *testing.T) {
 	rule, _ := PortBlockRule(topology.G0a(), m01)
 	b, _ := os.ReadFile(log)
 	if want := "prep add table inet dravoip\nprep add chain inet dravoip in { type filter hook input priority 0; }\n" +
-		"inject block " + rule + "\nlist list chain inet dravoip in\n"; string(b) != want {
+		"prep add chain inet dravoip out { type filter hook output priority 0; }\n" +
+		"inject block " + rule + "\nlist list table inet dravoip\n"; string(b) != want {
 		t.Errorf("nftclock got:\n%s\nwant:\n%s", b, want)
 	}
 	if len(s.Call.Injections) != 1 {

@@ -41,8 +41,35 @@ const NftHelperImage = "localhost/dra-voip/nft-helper:0.1"
 // nftTimeout bounds each reply of nftclock, the first with its start.
 var nftTimeout = 30 * time.Second
 
-// nftPrep makes the table and chain the injected rules go to.
-var nftPrep = []string{"add table inet dravoip", "add chain inet dravoip in { type filter hook input priority 0; }"}
+// nftPrep makes the table and chains the injected rules go to: in for
+// what reaches relay-1, out for what it sends.
+var nftPrep = []string{"add table inet dravoip", "add chain inet dravoip in { type filter hook input priority 0; }",
+	"add chain inet dravoip out { type filter hook output priority 0; }"}
+
+// preBlockID names T5's rule loaded 3 s after the connect.
+const preBlockID = "pre-block"
+
+// PreBlockRule is T5's rule of variant port-block or stop-relay, loaded
+// 3 s after the connect, which drops c's media before the injection under
+// a counter of its own: for port-block a second port block, for
+// stop-relay relay-1's media to the callee. It uses add, as the port
+// block does, so the port block comes after it and counts nothing.
+func PreBlockRule(t topology.Topology, c Call, variant string) (string, error) {
+	rule, err := PortBlockRule(t, c)
+	if err != nil {
+		return "", err
+	}
+	switch variant {
+	case "port-block":
+		return strings.Replace(rule, "dravoip:"+blockID, "dravoip:"+preBlockID, 1), nil
+	case "stop-relay":
+		callee, _ := t.UA(c.Callee) // PortBlockRule checked c
+		r := t.Relays[0]
+		return fmt.Sprintf(`add rule inet dravoip out ip daddr %s udp sport %d-%d counter drop comment "dravoip:%s"`,
+			callee.IP, r.MediaMin, r.MediaMax, preBlockID), nil
+	}
+	return "", fmt.Errorf("T5 has no variant %q", variant)
+}
 
 // NFT is nftclock in the nft-helper container in relay-1's network
 // namespace, with nft -a -e -i running for the whole call.
@@ -195,9 +222,9 @@ func (n *NFT) Hold(id, match string) (string, error) {
 var counterOf = regexp.MustCompile(`counter packets ([0-9]+) bytes [0-9]+ .*comment "dravoip:([^"]+)"`)
 
 // Counter returns the packet count of the rule of injection id, from a
-// listing of the chain, which it adds to the injection's readings file.
+// listing of the table, which it adds to the injection's readings file.
 func (n *NFT) Counter(id string) (int64, error) {
-	reply, err := n.do("list list chain inet dravoip in")
+	reply, err := n.do("list list table inet dravoip")
 	err = errors.Join(err, n.appendReadings(id, reply))
 	if err != nil {
 		return 0, err
