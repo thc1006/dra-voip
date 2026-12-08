@@ -36,7 +36,7 @@ var item = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 func TestKeys(t *testing.T) {
 	want := []judge.Key{
 		"derivation/wav-structure", "derivation/no-anchor", "derivation/mid-batch-reads",
-		"derivation/tail-bound-exceeded", "derivation/clean-match",
+		"derivation/tail-bound-exceeded", "derivation/clean-match", "derivation/declared-result",
 		"sample-tolerance/recording-length", "sample-tolerance/w0-causal",
 		"sample-tolerance/anchor-gap", "sample-tolerance/pre-cut",
 		"sample-tolerance/send-error-interval",

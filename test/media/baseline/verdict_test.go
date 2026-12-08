@@ -1,0 +1,251 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package baseline
+
+import (
+	"bytes"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// item returns the G0a item caseID variant of the table.
+func item(t *testing.T, caseID, variant string) Item {
+	t.Helper()
+	i := slices.IndexFunc(Items("g0a-podman"), func(it Item) bool { return it.CaseID == caseID && it.Variant == variant })
+	if i < 0 {
+		t.Fatalf("no item %s %s", caseID, variant)
+	}
+	return Items("g0a-podman")[i]
+}
+
+var notObserved = jd(judge.InjectionPreconditions, judge.InjectionInvalid,
+	"observation-requirement/injection-event: pidwatch saw no exit")
+
+// outcomeErrors returns what Validate says of the outcome of fixture, a
+// run.json test file, after edit.
+func outcomeErrors(t *testing.T, fixture string, edit func(r *runjson.Run)) string {
+	t.Helper()
+	data, err := os.ReadFile("../runjson/testdata/" + fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(&r)
+	err = r.Validate()
+	if err == nil {
+		return ""
+	}
+	var msgs []string
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		if strings.HasPrefix(line, "outcome") {
+			msgs = append(msgs, line)
+		}
+	}
+	return strings.Join(msgs, "; ")
+}
+
+func TestPremiseFirst(t *testing.T) {
+	it := item(t, "T3", "no-stop")
+	// The declared reason is there, and a void too, but pidwatch did not
+	// see the relay run: the run does not count, whatever it found.
+	o, why := Outcome(it, Seen{Judgments: []judge.Judgment{notObserved, captureVoid}, Premises: []Premise{PremiseCapture}})
+	if o.Holds || len(o.NotCounted) != 1 || judge.KeyOf(string(o.NotCounted[0])) != judge.ExecutionPremise {
+		t.Fatalf("premise missed: %+v, want not counted for execution/premise", o)
+	}
+	if !strings.Contains(why, string(PremisePidwatchRunning)) {
+		t.Errorf("why = %q, want it to name %s", why, PremisePidwatchRunning)
+	}
+	if !slices.Contains(o.Reasons, runjson.Reason(captureVoid.Reasons[0])) || o.Reasons[0] != o.NotCounted[0] {
+		t.Errorf("reasons = %q, want the premise first and then the judgments'", o.Reasons)
+	}
+	o, _ = Outcome(it, Seen{Judgments: []judge.Judgment{notObserved}, Premises: it.Premises})
+	if !o.Holds || o.NotCounted != nil {
+		t.Errorf("premises reached: %+v, want it to hold", o)
+	}
+}
+
+func TestFailBeforePremise(t *testing.T) {
+	// A content failure is not hidden among the reasons not to count.
+	it := item(t, "T3", "no-stop")
+	o, why := Outcome(it, Seen{Judgments: []judge.Judgment{notObserved, rtcpFail}, Premises: []Premise{PremiseCapture}})
+	if o.Holds || o.NotCounted != nil || why != "rtcp fails" {
+		t.Fatalf("%+v (%s), want it not to hold for the rtcp fail, with nothing not counted", o, why)
+	}
+	msg := outcomeErrors(t, "g0b-t3-no-stop.json", func(r *runjson.Run) {
+		fail := r.Judgments[0]
+		fail.ID, fail.Kind, fail.Result, fail.Reasons = "rtcp-ua-a", "rtcp", "fail", []runjson.Reason{runjson.Reason(rtcpFail.Reasons[0])}
+		r.Judgments = append(r.Judgments, fail)
+		o.Reasons = append(o.Reasons, r.Outcome.Reasons...)
+		r.Outcome = &o
+	})
+	if msg != "" {
+		t.Errorf("Validate: %s", msg)
+	}
+}
+
+func TestOracleErrorHasReason(t *testing.T) {
+	sdpHolds := jd(judge.SDP, judge.Holds)
+	for _, c := range []struct {
+		caseID, variant string
+		js              []judge.Judgment
+	}{
+		{"M01", "", []judge.Judgment{jd(judge.NegativeArrival, judge.Holds)}},
+		{"M20", "port-block", []judge.Judgment{passHolds}},
+		{"T1", "200ms", nil},
+		{"selftest", "2", []judge.Judgment{sdpHolds}},
+		{"selftest", "1", []judge.Judgment{sdpFail}},
+		{"T6", "kill", []judge.Judgment{passHolds}},
+	} {
+		it := item(t, c.caseID, c.variant)
+		o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises})
+		want := runjson.Reason(judge.DerivationDeclaredResult.Reason(why))
+		if o.Holds || !slices.Contains(o.Reasons, want) {
+			t.Errorf("%s %s: %+v, want it not to hold with %q", c.caseID, c.variant, o, want)
+		}
+	}
+	// A declared check void for want of input is not an oracle error.
+	o, _ := Outcome(item(t, "selftest", "1"), Seen{Judgments: []judge.Judgment{sdpFail, packetsVoid}})
+	if slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return judge.KeyOf(string(r)) == judge.DerivationDeclaredResult }) {
+		t.Errorf("void packets: reasons %q, want no %s", o.Reasons, judge.DerivationDeclaredResult)
+	}
+	// M20 without its negative judgments: run.json takes the outcome.
+	o, _ = Outcome(item(t, "M20", "port-block"), Seen{})
+	if msg := outcomeErrors(t, "g0a-baseline.json", func(r *runjson.Run) { r.Judgments, r.Outcome = nil, &o }); msg != "" {
+		t.Errorf("Validate: %s", msg)
+	}
+}
+
+func TestDeclaredReasonBesideOtherVoids(t *testing.T) {
+	it := item(t, "T3", "no-stop")
+	js := []judge.Judgment{notObserved, passVoid, captureVoid}
+	if o, why := Outcome(it, Seen{Judgments: js, Premises: it.Premises}); !o.Holds || len(o.Reasons) != 3 {
+		t.Errorf("%+v (%s), want it to hold with all three reasons", o, why)
+	}
+}
+
+func TestDeclaredReasonBesideRTCPFail(t *testing.T) {
+	it := item(t, "T3", "no-stop")
+	o, why := Outcome(it, Seen{Judgments: []judge.Judgment{notObserved, rtcpFail}, Premises: it.Premises})
+	if o.Holds || why != "rtcp fails" {
+		t.Errorf("%+v (%s), want it not to hold for the rtcp fail", o, why)
+	}
+}
+
+func TestSelftest1OnlySDP(t *testing.T) {
+	o, why := Outcome(item(t, "selftest", "1"), Seen{Judgments: []judge.Judgment{sdpFail, jd(judge.Packets, judge.Holds)}})
+	if o.Holds || why != "declared check packets holds" {
+		t.Errorf("%+v (%s), want it not to hold for packets", o, why)
+	}
+}
+
+func TestDeclaredResults(t *testing.T) {
+	negHolds := jd(judge.NegativeArrival, judge.Holds)
+	wavVoid := jd(judge.RecordingLength, judge.Void, "derivation/wav-structure: lengths 0")
+	cleanMatch := jd(judge.Pass, judge.Void, "derivation/clean-match: frame 12 differs")
+	for _, c := range []struct {
+		name, caseID, variant string
+		js                    []judge.Judgment
+		want                  bool
+	}{
+		{"pass", "M01", "", []judge.Judgment{passHolds, negHolds}, true},
+		{"pass with a void", "M01", "", []judge.Judgment{passHolds, captureVoid}, false},
+		{"pass with no pass judgment", "M01", "", []judge.Judgment{negHolds}, false},
+		{"pass not matched frame for frame", "crosstalk", "same-relay", []judge.Judgment{cleanMatch}, false},
+		{"negative", "M20", "port-block", []judge.Judgment{negHolds, passHolds}, true},
+		{"negative with no negative judgment", "M20", "port-block", []judge.Judgment{passHolds}, false},
+		{"condition", "T1", "200ms", []judge.Judgment{jd(judge.Timing, judge.Holds)}, true},
+		{"condition with no judgment", "T1", "200ms", nil, false},
+		{"condition with a void", "T1", "200ms", []judge.Judgment{passHolds, passVoid}, false},
+		{"fail", "selftest", "2", []judge.Judgment{sdpFail, rtcpFail}, true},
+		{"fail with no judgment", "selftest", "2", []judge.Judgment{passHolds}, false},
+		{"void", "T6", "kill", []judge.Judgment{wavVoid}, true},
+		{"void reason on an invalid injection", "T6", "kill",
+			[]judge.Judgment{jd(judge.InjectionPreconditions, judge.InjectionInvalid, wavVoid.Reasons...)}, false},
+		{"injection-invalid", "T3", "no-stop", []judge.Judgment{notObserved}, true},
+		{"injection-invalid reason on a void", "T3", "no-stop",
+			[]judge.Judgment{jd(judge.InjectionPreconditions, judge.Void, notObserved.Reasons...)}, false},
+	} {
+		it := item(t, c.caseID, c.variant)
+		if o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises}); o.Holds != c.want {
+			t.Errorf("%s: holds %t (%s), want %t", c.name, o.Holds, why, c.want)
+		}
+	}
+}
+
+func TestM01RTCPSSRC(t *testing.T) {
+	o, why := Outcome(item(t, "M01", ""), Seen{Judgments: []judge.Judgment{passHolds, rtcpFail}})
+	if o.Holds || why != "rtcp fails" {
+		t.Fatalf("%+v (%s), want it not to hold for the rtcp fail", o, why)
+	}
+	if !slices.ContainsFunc(o.Reasons, func(r runjson.Reason) bool { return judge.KeyOf(string(r)) == judge.ContentRTCPSSRC }) {
+		t.Errorf("reasons = %q, want content/rtcp-ssrc among them", o.Reasons)
+	}
+}
+
+func TestSelftest4aNeedsMix(t *testing.T) {
+	it := item(t, "selftest", "4a")
+	js := []judge.Judgment{jd(judge.Crosstalk, judge.Fail, "content/crosstalk: 1523 Hz in cell 61")}
+	for _, c := range []struct {
+		name string
+		mix  *judge.Mix
+		want bool
+	}{
+		{"mixed in", &judge.Mix{NoneBefore: true, After: true, PeerBefore: true, PeerAfter: true}, true},
+		{"no frame", nil, false},
+		{"there before", &judge.Mix{After: true, PeerBefore: true, PeerAfter: true}, false},
+		{"missing after", &judge.Mix{NoneBefore: true, PeerBefore: true, PeerAfter: true}, false},
+		// The peer's file replaced by the third tone, not mixed with it.
+		{"replaced", &judge.Mix{NoneBefore: true, After: true, PeerBefore: true}, false},
+	} {
+		o, why := Outcome(it, Seen{Judgments: js, Mix: c.mix})
+		if o.Holds != c.want {
+			t.Errorf("%s: holds %t (%s), want %t", c.name, o.Holds, why, c.want)
+		}
+		if declared := slices.Contains(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why))); declared == c.want {
+			t.Errorf("%s: reasons %q, want %s only when it does not hold", c.name, o.Reasons, judge.DerivationDeclaredResult)
+		}
+	}
+}
+
+func TestRTCPMissingCountsForM01Alone(t *testing.T) {
+	missing := jd(judge.RTCP, judge.Fail, "content/rtcp-missing: bridge: no RTCP from 10.77.10.11 to 10.77.10.21")
+	preCells := jd(judge.InjectionPreconditions, judge.InjectionInvalid, "observation-requirement/pre-injection-cells: 3 cells, want 5")
+	for _, c := range []struct {
+		caseID, variant string
+		js              []judge.Judgment
+		want            bool
+	}{
+		// No RTCP reaches a wrong advertised IP, nor B after the relay stops.
+		{"M20", "wrong-advertised-ip", []judge.Judgment{jd(judge.NegativeAudio, judge.Holds), missing}, true},
+		{"T5", "stop-relay", []judge.Judgment{preCells, missing}, true},
+		{"M01", "", []judge.Judgment{passHolds, missing}, false},
+	} {
+		it := item(t, c.caseID, c.variant)
+		o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises})
+		if o.Holds != c.want || !slices.Contains(o.Reasons, runjson.Reason(missing.Reasons[0])) {
+			t.Errorf("%s %s: %+v (%s), want holds %t with the rtcp reason", c.caseID, c.variant, o, why, c.want)
+		}
+	}
+}
