@@ -85,3 +85,53 @@ func TestExtendedResourceDenied(t *testing.T) {
 	spec["containers"].([]any)[0].(map[string]any)["resources"] = map[string]any{"limits": map[string]any{"example.com/other": "1"}}
 	allowed(t, kubeadmAdmin(e), http.MethodPost, list, p)
 }
+
+func TestTemplateAdmission(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	// template returns the relay's claim template in ns with request.
+	template := func(ns string, request map[string]any) map[string]any {
+		request["name"] = "endpoint"
+		return map[string]any{"apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaimTemplate",
+			"metadata": map[string]any{"name": "relay-endpoint", "namespace": ns},
+			"spec":     map[string]any{"spec": map[string]any{"devices": map[string]any{"requests": []any{request}}}}}
+	}
+	exactly := func(extra map[string]any) map[string]any {
+		r := map[string]any{"deviceClassName": "dra.voip"}
+		for k, v := range extra {
+			r[k] = v
+		}
+		return map[string]any{"exactly": r}
+	}
+	toleration := []any{map[string]any{"key": "dra.voip/state", "operator": "Exists"}}
+	list := func(ns string) string {
+		return collection("resource.k8s.io/v1", "ResourceClaimTemplate", ns) + "?dryRun=All"
+	}
+	const plain = "a request of the class dra.voip has no tolerations and no adminAccess"
+
+	untilDenied(t, admin, http.MethodPost, list(unmanaged), template(unmanaged, exactly(nil)), "a claim template of the class dra.voip is only in a relay namespace")
+	for _, r := range []map[string]any{
+		exactly(map[string]any{"tolerations": toleration}),
+		{"firstAvailable": []any{map[string]any{"name": "a", "deviceClassName": "dra.voip", "tolerations": toleration}}},
+	} {
+		denied(t, admin, http.MethodPost, list(managed), template(managed, r), plain)
+	}
+	// The API takes adminAccess only in a namespace with this label.
+	ns := getObject(t, admin, collection("v1", "Namespace", "")+"/"+managed)
+	ns["metadata"].(map[string]any)["labels"] = map[string]any{"resource.kubernetes.io/admin-access": "true"}
+	allowed(t, admin, http.MethodPut, collection("v1", "Namespace", "")+"/"+managed, ns)
+	denied(t, admin, http.MethodPost, list(managed), template(managed, exactly(map[string]any{"adminAccess": true})), plain)
+	allowed(t, admin, http.MethodPost, list(managed), template(managed, exactly(nil)))
+	// A v1beta1 request names the class without exactly.
+	beta := template(unmanaged, map[string]any{"deviceClassName": "dra.voip"})
+	beta["apiVersion"] = "resource.k8s.io/v1beta1"
+	denied(t, admin, http.MethodPost, collection("resource.k8s.io/v1beta1", "ResourceClaimTemplate", unmanaged)+"?dryRun=All", beta,
+		"a claim template of the class dra.voip is only in a relay namespace")
+	// Other classes, and templates without devices, are not covered.
+	allowed(t, admin, http.MethodPost, list(unmanaged), template(unmanaged, map[string]any{"exactly": map[string]any{
+		"deviceClassName": "gpu", "tolerations": toleration}}))
+	empty := template(unmanaged, map[string]any{})
+	empty["spec"] = map[string]any{"spec": map[string]any{}}
+	allowed(t, admin, http.MethodPost, list(unmanaged), empty)
+}

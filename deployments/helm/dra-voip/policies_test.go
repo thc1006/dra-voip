@@ -42,6 +42,7 @@ func TestPoliciesBound(t *testing.T) {
 		"relay-pods.dra.voip":               relays,
 		"relay-images.dra.voip":             relays,
 		"resourceclaims.dra.voip":           nil,
+		"resourceclaimtemplates.dra.voip":   nil,
 		"extended-resource.dra.voip":        nil,
 		"devicetaintrules.dra.voip":         nil,
 		"pod-security-labels.dra.voip":      nil,
