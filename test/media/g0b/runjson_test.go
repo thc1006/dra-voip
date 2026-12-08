@@ -1,0 +1,460 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/clock"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+var evidenceCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+
+// evidenceRun is a measured run in a directory with the files it wrote,
+// on a healthy build.
+func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
+	t.Helper()
+	host := hostFiles()
+	host["proc/cpuinfo"] = &fstest.MapFile{Data: []byte("processor\t: 0\nmodel name\t: AMD EPYC 7763 64-Core Processor\n")}
+	useHost(t, host)
+	sets, err := MachineSets(lab.G0b(), topology.G0b(), evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir(), Sets: sets}
+	b := testBuild()
+	b.Commit = strings.Repeat("c", 64)
+	b.Versions = lab.DefaultVersions()
+	b.Images = []lab.ImageRef{
+		{Name: "pjsua", Ref: g0a.PjsuaImage, ConfigDigest: "sha256:" + strings.Repeat("1", 64)},
+		{Name: "rtpengine", Ref: g0a.RTPengineImage, ConfigDigest: "sha256:" + strings.Repeat("2", 64)},
+		{Name: "kamailio", Ref: "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:" + strings.Repeat("3", 64),
+			ConfigDigest: "sha256:" + strings.Repeat("4", 64), RepoDigests: []string{"ghcr.io/kamailio/kamailio-ci@sha256:" + strings.Repeat("3", 64)}},
+	}
+	d := Deps{Lab: lab.G0b(), Topology: topology.G0b(), StateDir: t.TempDir(), Build: b,
+		Commits: runjson.Commits{Test: runjson.Commit(strings.Repeat("d", 64)), Analyzer: runjson.Commit(strings.Repeat("d", 64))}}
+	start := time.Date(2026, 12, 7, 12, 0, 5, 0, time.UTC)
+	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: b.BuildID, Start: start, End: start.Add(90 * time.Second), Measured: true}
+	s.Gates.Host = HostFacts{Kernel: lab.KernelState{Release: "6.12.88+deb13-amd64", BootID: "host-boot"}, Libvirt: "11.3.0", QEMU: "10.0.13"}
+	s.Gates.VMs = map[string]VMFacts{}
+	for _, vm := range b.VMs {
+		s.Gates.VMs[vm.Name] = VMFacts{Boot: vm.Boot, Kernel: lab.KernelState{Release: vm.Boot.Release, BootID: vm.Name + "-boot"},
+			Clocksource: "kvm-clock"}
+	}
+	s.After.Host, s.After.VMs = s.Gates.Host, s.Gates.VMs
+	for _, f := range evidenceFiles(rc, evidenceCall) {
+		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
+	}
+	writeFile(t, filepath.Join(d.StateDir, "builds", b.BuildID, "build.json"), "{}\n")
+	writeFile(t, filepath.Join(hostRunDir(d, rc), "before", "ip-rule.txt"), "0:\tfrom all lookup local\n")
+	s.Gates.Host.BridgeAt, s.After.Host.BridgeAt = start.Add(time.Second), s.End.Add(-time.Second)
+	return s, d, rc
+}
+
+func writeFile(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEvidenceBuild(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Environment != "g0b" || r.RunID != runjson.RunID(rc.RunID) || !r.Start.Equal(s.Start) || !r.End.Equal(s.End) {
+		t.Errorf("identity: %s %s %v %v", r.Environment, r.RunID, r.Start, r.End)
+	}
+	if r.Commits.Lab != runjson.Commit(d.Build.Commit) || r.Commits.Test != d.Commits.Test {
+		t.Errorf("commits: %+v", r.Commits)
+	}
+	b := r.Build
+	if p := b.Platform; p == nil || *p != (runjson.Platform{Libvirt: "11.3.0", QEMU: "10.0.13", CPUModel: "AMD EPYC 7763 64-Core Processor"}) {
+		t.Errorf("platform: %+v", p)
+	}
+	if k := b.Kubernetes; k == nil || k.Version != "v1.37.3" || k.Containerd != "2.3.8" || k.CNIPlugins != "1.9.1" ||
+		k.Flannel != "v0.28.11" || !k.SystemdCgroup {
+		t.Errorf("kubernetes: %+v", k)
+	}
+	var hosts []string
+	for _, k := range b.Kernels {
+		hosts = append(hosts, string(k.Host))
+		if k.Host != lab.HostRole && (k.Boot == nil || k.Boot.Record != "boot-before" || k.Boot.KernelPath != testKernel) {
+			t.Errorf("kernel of %s: %+v", k.Host, k.Boot)
+		}
+	}
+	if want := append([]string{lab.HostRole}, lab.G0b().Names()...); !slices.Equal(hosts, want) {
+		t.Errorf("kernels are for %v, want %v", hosts, want)
+	}
+}
+
+func TestEvidenceImages(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]runjson.Image{}
+	for _, im := range r.Build.Images {
+		ids[im.Name] = im
+	}
+	if k := ids["kamailio"]; k.ID != "sha256:"+runjson.ImageID(strings.Repeat("4", 64)) ||
+		k.RepoDigest != runjson.PinnedRef(d.Build.Images[2].RepoDigests[0]) || k.Upstream.Version != "6.1.6" {
+		t.Errorf("kamailio image: %+v", k)
+	}
+	if p := ids["pjsua"]; p.ID != runjson.ImageID(d.Build.Images[0].ConfigDigest) || p.RepoDigest != "" {
+		t.Errorf("pjsua image: %+v", p)
+	}
+}
+
+func TestEvidenceProcesses(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	// A call that never ended, as when a UA did not start, ran no process.
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || r.UAs != nil || r.Relays != nil {
+		t.Errorf("a call that did not end: %v, %+v, %+v", err, r.UAs, r.Relays)
+	}
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	r, err = Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pjsua, rtpengine := runjson.ImageID(d.Build.Images[0].ConfigDigest), runjson.ImageID(d.Build.Images[1].ConfigDigest)
+	if len(r.UAs) != 2 || r.UAs[0].Host != "ua-1" || r.UAs[1].Host != "ua-2" || r.UAs[0].Image != pjsua ||
+		r.UAs[0].WAV != "ua-a-wav" || r.UAs[1].WAVPoll != "ua-b-wav-poll" || r.UAs[1].Argv[0] != "pjsua" {
+		t.Errorf("uas: %+v", r.UAs)
+	}
+	if len(r.Relays) != 2 || r.Relays[0].Host != "worker-a" || r.Relays[1].Host != "worker-b" || r.Relays[0].Image != rtpengine {
+		t.Errorf("relays: %+v", r.Relays)
+	}
+	// A UA without its recording is left out.
+	if err := os.Remove(filepath.Join(rc.Dir, "ua-b/out/rec.wav")); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || len(r.UAs) != 1 || r.UAs[0].Name != "ua-a" {
+		t.Errorf("ua-b without its recording: %v, %+v", err, r.UAs)
+	}
+	// The image-id gate stops a measured run before the UAs start.
+	s.Gates.NotStarted = []string{"precondition/image-id: ua-1: config differs"}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.UAs != nil || r.Relays != nil {
+		t.Errorf("a run held back: %v, %+v, %+v", err, r.UAs, r.Relays)
+	}
+}
+
+func TestEvidenceNotStarted(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.Gates.NotStarted = []string{"precondition/image-id: ua-1: config sha256:5 \u00e9"}
+	s.PreRun = []PreRunResult{{VM: "ua-1"}, {VM: "ua-2", Reason: "declared-limit/epsilon-rel: ua-2: 25 ms"}}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	want := []runjson.Reason{"precondition/image-id: ua-1: config sha256:5 ?", "declared-limit/epsilon-rel: ua-2: 25 ms"}
+	if err != nil || !slices.Equal(r.NotStarted, want) {
+		t.Errorf("got %v, %q, want %q", err, r.NotStarted, want)
+	}
+}
+
+func TestEvidenceBootFive(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vms []string
+	for _, b := range r.Lab.Boot {
+		vms = append(vms, string(b.VM))
+		if b.BuildRecordSHA256 != runjson.SHA256(sha([]byte("{}\n"))) || b.KernelPath != testKernel {
+			t.Errorf("boot of %s: %+v", b.VM, b)
+		}
+	}
+	if !slices.Equal(vms, lab.G0b().Names()) {
+		t.Errorf("boot baselines for %v, want %v", vms, lab.G0b().Names())
+	}
+	// A build record that lacks a VM leaves run.json invalid.
+	d.Build.VMs = d.Build.VMs[1:]
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !strings.Contains(fmt.Sprint(r.Validate()), "lab.boot: are for") {
+		t.Errorf("four boot baselines: %v, %v", err, r.Validate())
+	}
+	if err := os.Remove(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "build.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Evidence(s, d, rc, evidenceCall); err == nil {
+		t.Error("no build record: no error")
+	}
+}
+
+func TestEvidenceStealSix(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.After.StealWindows = []lab.Window{{From: s.Start.Add(-time.Minute), To: s.Start.Add(-30 * time.Second)},
+		{From: s.Start.Add(10 * time.Second), To: s.Start.Add(12 * time.Second)}}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hosts []string
+	for _, st := range r.Lab.StealTime {
+		hosts = append(hosts, string(st.Host))
+		if st.File != runjson.ID("steal-"+string(st.Host)) {
+			t.Errorf("steal of %s in %s", st.Host, st.File)
+		}
+	}
+	if !slices.Equal(hosts, lab.G0b().StealHosts()) || r.Lab.StealThreshold != 0.10 {
+		t.Errorf("steal for %v, threshold %v; want %v, 0.10", hosts, r.Lab.StealThreshold, lab.G0b().StealHosts())
+	}
+	// Only the window in the run counts.
+	m := r.Lab.Maintenance
+	if len(m) != 1 || !m[0].From.Equal(s.Start.Add(10*time.Second)) || m[0].Record != "steal-lab-host" || m[0].Source != "steal-time" {
+		t.Errorf("maintenance: %+v", m)
+	}
+}
+
+func TestEvidenceKernelState(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	vm := s.After.VMs["ua-2"]
+	vm.Kernel.Tainted = 512
+	s.After.VMs = maps.Clone(s.After.VMs)
+	s.After.VMs["ua-2"], s.After.TaintAdded = vm, 512
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Lab.KernelState
+	machines := func(rs []runjson.KernelReading) (out []string) {
+		for _, kr := range rs {
+			out = append(out, string(kr.Host))
+		}
+		return out
+	}
+	want := slices.Sorted(slices.Values(append([]string{lab.HostRole}, lab.G0b().Names()...)))
+	if !slices.Equal(machines(k.Before), want) || !slices.Equal(machines(k.After), want) || len(k.Declared.Releases) != 6 {
+		t.Errorf("kernels before %v, after %v, declared %v; want %v", machines(k.Before), machines(k.After), k.Declared.Releases, want)
+	}
+	if !k.TaintAdded || k.After[3].Host != "ua-2" || k.After[3].Tainted != 512 || k.Before[0].Record != "kernel-before" || k.After[0].Record != "kernel-after" {
+		t.Errorf("kernel state: %+v", k)
+	}
+	s.Measured = false
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Lab.KernelState.After != nil {
+		t.Errorf("a run not measured: %v, after %+v", err, r.Lab.KernelState.After)
+	}
+}
+
+func TestEvidenceGateLinks(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.Gates.Host.Bridge = bridgenf.State{BrNetfilterLoaded: true, Global: &bridgenf.Flags{},
+		Bridges: map[string]bridgenf.Flags{lab.MediaBridge: {}, lab.MgmtBridge: {}}}
+	s.After.Host.Bridge = s.Gates.Host.Bridge
+	s.After.Host.Bridge.Global = &bridgenf.Flags{IPTables: 1}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bn := r.Lab.BridgeNetfilter
+	if b := bn.Before; !b.OK || !b.At.Equal(s.Gates.Host.BridgeAt) || b.File != "bridge-netfilter-before" || b.Global == nil ||
+		len(b.Bridges) != 2 || b.Bridges[0].Name != "lab-media" || b.Bridges[1].Name != "lab-mgmt" {
+		t.Errorf("before: %+v", b)
+	}
+	if a := bn.After; a == nil || a.OK || a.Global.BridgeNfCallIptables != 1 || a.File != "bridge-netfilter-after" || !bn.Changed {
+		t.Errorf("after: %+v, changed %v", a, bn.Changed)
+	}
+	if r.Lab.NFTRuleset != "nft-ruleset" || len(r.Lab.HostStateSHA256) != 64 {
+		t.Errorf("nft ruleset %q, host state %q", r.Lab.NFTRuleset, r.Lab.HostStateSHA256)
+	}
+	// The host state is the run's own.
+	writeFile(t, filepath.Join(hostRunDir(d, rc), "before", "ip-rule.txt"), "0:\tfrom all lookup local\n5270:\tfrom all lookup 52\n")
+	if again, err := Evidence(s, d, rc, evidenceCall); err != nil || again.Lab.HostStateSHA256 == r.Lab.HostStateSHA256 {
+		t.Errorf("another host state has the same SHA-256: %v", err)
+	}
+	paths := map[runjson.RelPath]runjson.FileKind{}
+	for _, f := range r.Files {
+		paths[f.Path] = f.Kind
+	}
+	for _, p := range []runjson.RelPath{"lab/gates.json", "lab/verdict.json", "lab/before/revert.json", "lab/before/runs-since-revert.json"} {
+		if paths[p] != "lab-record" {
+			t.Errorf("%s is a %q file, want lab-record", p, paths[p])
+		}
+	}
+}
+
+func TestEvidenceMonitors(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	at := func(sec int) time.Time { return s.Start.Add(time.Duration(sec) * time.Second) }
+	for _, src := range []string{"steal-time", "boot-id-change", "kernel-clock-message", "clock-step"} {
+		for i, m := range []string{lab.HostRole, "ua-1"} {
+			s.Monitors = append(s.Monitors, MonitorRecord{Source: src, Host: m, Ready: true, From: at(-5 + i), To: at(100 - i),
+				LastSample: at(99 - i), End: EndStopped})
+		}
+	}
+	s.Monitors[1].End = EndLost // steal-time on ua-1
+	s.Monitors = append(s.Monitors, MonitorRecord{Source: "domain-events", Host: "ua-1", Ready: true, End: EndStopped})
+	writeFile(t, filepath.Join(rc.Dir, "lab/journal-start-lab-host.json"), `{"cursor":"c1","bootID":"b1","hostNS":`+fmt.Sprint(at(-6).UnixNano())+`}`)
+	writeFile(t, filepath.Join(rc.Dir, "lab/journal-end-lab-host.json"), `{"cursor":"c9","bootID":"b1","hostNS":`+fmt.Sprint(at(101).UnixNano())+`}`)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[runjson.MaintenanceSource]runjson.Monitor{}
+	for _, m := range r.Lab.Monitors {
+		got[m.Source] = m
+	}
+	if len(r.Lab.Monitors) != 4 {
+		t.Errorf("monitors for %v, want the four sources", r.Lab.Monitors)
+	}
+	st := got["steal-time"]
+	if st.EndReason != EndLost || !st.From.Equal(at(-4)) || !st.To.Equal(at(99)) || st.ReadyAt == nil || !st.ReadyAt.Equal(at(-4)) ||
+		!st.LastSampleAt.Equal(at(98)) || st.File != "lab-monitors" || st.Journal != nil {
+		t.Errorf("steal-time: %+v", st)
+	}
+	j := got["clock-step"].Journal
+	if j == nil || j.CursorFrom != "c1" || j.CursorTo != "c9" || j.BootID != "b1" || !j.CursorToAt.Equal(at(101)) || got["boot-id-change"].Journal != nil {
+		t.Errorf("clock-step journal: %+v", j)
+	}
+	// A monitor that never got ready has no readyAt.
+	s.Monitors[0].Ready = false
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Lab.Monitors[3].Source != "steal-time" || r.Lab.Monitors[3].ReadyAt != nil {
+		t.Errorf("a monitor not ready: %v, %+v", err, r.Lab.Monitors)
+	}
+}
+
+// withProbes gives s the probes of each clock VM: a warm-up, a 10 s
+// pre-run window and the run, on the host's clock.
+func withProbes(s *Session, rc RunContext) {
+	ns := func(t time.Time) int64 { return t.UnixNano() }
+	s.Summaries = map[string]clock.Summary{}
+	for i, vm := range rc.Sets.Clock {
+		from := s.Start.Add(time.Duration(i) * time.Second)
+		s.PreRun = append(s.PreRun, PreRunResult{VM: vm, From: HostNS(ns(from)), To: HostNS(ns(from.Add(10 * time.Second))), EpsilonMs: 0.4})
+		s.Summaries[vm] = clock.Summary{Count: 40000, Lost: 3, FirstAt: ns(from.Add(-time.Second)), LastAt: ns(s.End.Add(-time.Second)),
+			WarmupT1: new(ns(from.Add(-2 * time.Millisecond))), LastT2: ns(s.End.Add(-time.Second)), Feasible: true,
+			Steps: clock.Steps{VMFirst: 660, VMLast: 660}, FinalReported: true}
+	}
+}
+
+func TestEvidenceClocks(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	withProbes(&s, rc)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Clocks
+	if k.R != 0.25 || k.LimitMs != 20 || !slices.Equal(k.Set, []runjson.Name{"ua-1", "ua-2"}) || len(k.Clocksource) != 3 ||
+		k.Clocksource[0].Role != "lab-host" || k.Clocksource[2] != (runjson.Clocksource{Host: "ua-2", Role: "vm", Value: "kvm-clock"}) {
+		t.Errorf("clocks: %+v", k)
+	}
+	if len(k.Probes) != 2 {
+		t.Fatalf("probes: %+v", k.Probes)
+	}
+	p, pre := k.Probes[1], s.PreRun[1]
+	if p.VM != "ua-2" || p.File != "probe-ua-2" || p.Count != 40000 || p.Lost != 3 || !p.Feasible || !p.FinalReported ||
+		p.Steps.VMLast != 660 || p.PreRun.EpsilonMs != 0.4 {
+		t.Errorf("ua-2 probes: %+v", p)
+	}
+	if !p.PreRun.From.Equal(time.Unix(0, int64(pre.From))) || !p.PreRun.To.Equal(time.Unix(0, int64(pre.To))) ||
+		!p.FirstAt.Before(p.PreRun.From) || !p.PreRun.WarmupT1.Before(p.PreRun.From) {
+		t.Errorf("ua-2 pre-run window %+v, first probe %v", p.PreRun, p.FirstAt)
+	}
+	if m := r.Lab.Measure; m == nil || !m.From.Equal(k.Probes[0].FirstAt) || !m.To.Equal(p.LastAt) {
+		t.Errorf("measure %+v", m)
+	}
+	// A run the gates held back before its probes has none.
+	s.Measured, s.Summaries = false, nil
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Clocks.Probes != nil || r.Lab.Measure != nil || len(r.Clocks.Clocksource) != 3 {
+		t.Errorf("a run not measured: %v, %+v", err, r.Clocks)
+	}
+}
+
+func TestEvidenceReadings(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	withProbes(&s, rc)
+	sum := s.Summaries["ua-1"]
+	last := s.End.Add(-3 * time.Second).UnixNano()
+	sum.LastReadingAt, sum.MaxEpsilonMs, sum.Uncovered = &last, 1.25, 1
+	s.Summaries["ua-1"] = sum
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Clocks.Probes[0]
+	if p.LastReadingAt == nil || !p.LastReadingAt.Equal(time.Unix(0, last)) || p.MaxEpsilonMs == nil || *p.MaxEpsilonMs != 1.25 || p.UncoveredReadings != 1 {
+		t.Errorf("ua-1 readings: %+v", p)
+	}
+	// ua-2 has no reading: the run never got to the call.
+	if q := r.Clocks.Probes[1]; q.LastReadingAt != nil || q.MaxEpsilonMs != nil {
+		t.Errorf("ua-2 without readings: %v, %v", q.LastReadingAt, q.MaxEpsilonMs)
+	}
+}
+
+func TestEvidenceChrony(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	at := func(sec int) time.Time { return s.Start.Add(time.Duration(sec) * time.Second) }
+	for i, vm := range rc.Sets.Clock {
+		f := s.Gates.VMs[vm]
+		f.Convergence = clock.Convergence{From: at(1), To: at(12 + i), Converged: i == 0,
+			Last: clock.Tracking{RefID: "0A4E0001", Leap: "Normal", Skew: 1.5 + float64(i), SystemTime: 0.0002}}
+		s.Gates.VMs[vm] = f
+		s.Monitors = append(s.Monitors, MonitorRecord{Source: "domain-events", Host: vm, Ready: true, From: at(-3 + i), To: at(95 - i), End: EndStopped})
+	}
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+		writeFile(t, filepath.Join(rc.Dir, "lab/journal-start-"+m+".json"), fmt.Sprintf(`{"cursor":"%s-1","bootID":"%s-b","realtimeNS":%d,"hostNS":%d}`, m, m, at(-4).UnixNano(), at(-5).UnixNano()))
+		writeFile(t, filepath.Join(rc.Dir, "lab/journal-end-"+m+".json"), fmt.Sprintf(`{"cursor":"%s-9","bootID":"%s-b","realtimeNS":%d,"hostNS":%d}`, m, m, at(97).UnixNano(), at(98).UnixNano()))
+	}
+	s.ClockEvents, s.Stepped = map[string]int{"ua-1": 0, "ua-2": 2}, []string{"ua-2"}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Clocks
+	cv := k.Convergence
+	if cv == nil || cv.Params.RefID != "0A4E0001" || cv.Params.MaxWaitS != 900 || cv.Params.IntervalS != 10 || len(cv.VMs) != 2 {
+		t.Fatalf("convergence: %+v", cv)
+	}
+	if v := cv.VMs[1]; v.VM != "ua-2" || v.Converged || v.Samples != "tracking-ua-2" || !v.WaitTo.Equal(at(13)) || v.Last.SkewPpm != 2.5 {
+		t.Errorf("ua-2 convergence: %+v", v)
+	}
+	if !slices.Equal(k.Tracking, []runjson.ID{"tracking-lab-host", "tracking-ua-1", "tracking-ua-2"}) {
+		t.Errorf("tracking: %v", k.Tracking)
+	}
+	if len(k.Chronyd) != 3 || k.Chronyd[0].Host != lab.HostRole || k.Chronyd[2].Log != "chronyd-ua-2" || k.Chronyd[2].CursorTo != "ua-2-9" ||
+		!k.Chronyd[2].CursorToAt.Equal(at(98)) || !k.Chronyd[2].From.Equal(at(-4)) || !k.Chronyd[2].Stepped || k.Chronyd[1].Stepped {
+		t.Errorf("chronyd: %+v", k.Chronyd)
+	}
+	if ev := k.DomainEvents; ev == nil || ev.Count != 2 || ev.File != "domain-events" || !ev.From.Equal(at(-2)) || !ev.To.Equal(at(94)) {
+		t.Errorf("domain events: %+v", ev)
+	}
+	// A run stopped before its monitors and its wait has none of them.
+	s.Monitors = nil
+	s.Gates.VMs = nil
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Clocks.Convergence != nil || r.Clocks.DomainEvents != nil {
+		t.Errorf("a run stopped early: %v, %+v", err, r.Clocks)
+	}
+}

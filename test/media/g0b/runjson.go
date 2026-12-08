@@ -1,0 +1,535 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/clock"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// Evidence returns the run.json record of G0b run s of call c, on the lab
+// of d with the machine sets of rc.
+func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error) {
+	r := runjson.Run{SchemaVersion: runjson.SchemaVersion, CaseID: "M01", RunID: runjson.RunID(s.RunID), Attempt: 1,
+		Purpose: "smoke", Environment: "g0b", Start: s.Start.UTC(), End: s.End.UTC(), Commits: d.Commits}
+	r.Commits.Lab = runjson.Commit(d.Build.Commit)
+	for _, why := range notStarted(s) {
+		r.NotStarted = append(r.NotStarted, runjson.Reason(printable(why)))
+	}
+	var err error
+	if r.Files, err = listFiles(rc.Dir, evidenceFiles(rc, c)); err != nil {
+		return r, err
+	}
+	ref := refs(r.Files)
+	r.Build = build(s, d)
+	r.Clocks = clocks(s, rc, ref)
+	chrony(r.Clocks, s, rc, ref)
+	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
+		return r, err
+	}
+	// The monitors must cover the probes, from the first to the last.
+	for _, p := range r.Clocks.Probes {
+		m := r.Lab.Measure
+		if m == nil {
+			m = &runjson.Interval{From: p.FirstAt, To: p.LastAt}
+			r.Lab.Measure = m
+		}
+		if p.FirstAt.Before(m.From) {
+			m.From = p.FirstAt
+		}
+		if p.LastAt.After(m.To) {
+			m.To = p.LastAt
+		}
+	}
+	// The call starts only once the relays and both UAs run their images.
+	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
+		r.UAs, r.Relays, err = processes(d, c, ref)
+	}
+	return r, err
+}
+
+// refs returns a function that gives id back if files has it, or "".
+func refs(files []runjson.File) func(string) runjson.ID {
+	have := map[runjson.ID]bool{}
+	for _, f := range files {
+		have[f.ID] = true
+	}
+	return func(id string) runjson.ID {
+		if have[runjson.ID(id)] {
+			return runjson.ID(id)
+		}
+		return ""
+	}
+}
+
+// labRecord is the lab around run s in rc: each VM's boot baseline from
+// the build, the steal samples of every machine and the windows the lab
+// host's open in the run, each machine's kernel and the bridge netfilter
+// before and after, the lab's nft table and the host's state.
+func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*runjson.Lab, error) {
+	sum, err := lab.FileSHA256(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "build.json"))
+	if err != nil {
+		return nil, err
+	}
+	l := &runjson.Lab{StealThreshold: StealThreshold, NFTRuleset: ref("nft-ruleset"), BridgeNetfilter: bridgeNetfilter(s, ref)}
+	if l.HostStateSHA256, err = hostState(filepath.Join(hostRunDir(d, rc), "before")); err != nil {
+		return nil, err
+	}
+	l.Monitors = monitors(s, rc.Dir, ref)
+	k := &l.KernelState
+	if h, ok := d.buildHost(); ok {
+		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: lab.HostRole, Release: h.Kernel.Release})
+	}
+	for _, vm := range d.Build.VMs {
+		b := vm.Boot
+		l.Boot = append(l.Boot, runjson.BootBaseline{VM: runjson.Name(vm.Name), KernelPath: b.Kernel, InitrdPath: b.Initrd,
+			Cmdline: b.Cmdline, KernelSHA256: runjson.SHA256(b.KernelSHA256), InitrdSHA256: runjson.SHA256(b.InitrdSHA256),
+			Release: b.Release, ProcCmdline: b.ProcCmdline, BuildRecordSHA256: runjson.SHA256(sum)})
+		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: runjson.Name(vm.Name), Release: b.Release})
+	}
+	for _, m := range d.Lab.StealHosts() {
+		if id := ref("steal-" + m); id != "" {
+			l.StealTime = append(l.StealTime, runjson.StealTime{Host: runjson.Name(m), File: id})
+		}
+	}
+	for i, w := range s.After.StealWindows {
+		if w.To.Before(s.Start) || w.From.After(s.End) {
+			continue
+		}
+		l.Maintenance = append(l.Maintenance, runjson.Maintenance{ID: runjson.ID(fmt.Sprintf("steal-%d", i+1)),
+			From: w.From.UTC(), To: w.To.UTC(), Source: "steal-time", Record: ref("steal-" + lab.HostRole),
+			Detail: fmt.Sprintf("steal over %.2f of the lab host's CPU time between samples about 1 s apart", StealThreshold)})
+	}
+	k.Before = kernelReadings(kernelStates(s.Gates.Host, s.Gates.VMs), ref("kernel-before"))
+	if s.Measured {
+		after := kernelStates(s.After.Host, s.After.VMs)
+		k.After = kernelReadings(after, ref("kernel-after"))
+		k.TaintAdded = s.After.TaintAdded != 0
+	}
+	return l, nil
+}
+
+// monitored are the sources of maintenance windows a run watches.
+var monitored = []string{"clock-step", "kernel-clock-message", "boot-id-change", "steal-time"}
+
+// monitors are the watches on each source of maintenance windows of run
+// s in dir, over every machine: one covers the run only if each machine's
+// did. A journal source has the span of the lab host's journal.
+func monitors(s Session, dir string, ref func(string) runjson.ID) []runjson.Monitor {
+	var out []runjson.Monitor
+	for _, src := range monitored {
+		var m *runjson.Monitor
+		ready, sampled := true, true
+		for _, rec := range s.Monitors {
+			if rec.Source != src {
+				continue
+			}
+			if m == nil {
+				m = &runjson.Monitor{Source: runjson.MaintenanceSource(src), File: ref("lab-monitors"), From: rec.From, To: rec.To,
+					LastSampleAt: &rec.LastSample, EndReason: EndStopped}
+			}
+			if rec.From.After(m.From) {
+				m.From = rec.From
+			}
+			if rec.To.Before(m.To) {
+				m.To = rec.To
+			}
+			if rec.LastSample.Before(*m.LastSampleAt) {
+				m.LastSampleAt = &rec.LastSample
+			}
+			if rec.End != EndStopped && m.EndReason == EndStopped {
+				m.EndReason = runjson.MonitorEnd(rec.End)
+			}
+			ready, sampled = ready && rec.Ready, sampled && !rec.LastSample.IsZero()
+		}
+		if m == nil {
+			continue
+		}
+		m.From, m.To = m.From.UTC(), m.To.UTC()
+		if ready {
+			m.ReadyAt = &m.From
+		}
+		if !sampled {
+			m.LastSampleAt = nil
+		} else {
+			*m.LastSampleAt = m.LastSampleAt.UTC()
+		}
+		if src == "clock-step" || src == "kernel-clock-message" {
+			if start, end, err := journalSpan(dir, lab.HostRole); err == nil {
+				m.Journal = &runjson.Journal{CursorFrom: start.Cursor, CursorTo: end.Cursor, BootID: start.BootID,
+					CursorFromAt: time.Unix(0, start.HostNS).UTC(), CursorToAt: time.Unix(0, end.HostNS).UTC()}
+			}
+		}
+		out = append(out, *m)
+	}
+	return out
+}
+
+// journalSpan reads where the run in dir began and ended reading the
+// journal of machine.
+func journalSpan(dir, machine string) (JournalStart, journalEnd, error) {
+	var start JournalStart
+	var end journalEnd
+	b, serr := os.ReadFile(filepath.Join(dir, "lab", "journal-start-"+machine+".json"))
+	e, eerr := os.ReadFile(filepath.Join(dir, "lab", "journal-end-"+machine+".json"))
+	return start, end, errors.Join(serr, eerr, json.Unmarshal(b, &start), json.Unmarshal(e, &end))
+}
+
+// bridgeNetfilter is the bridge netfilter check of s before and, for a
+// measured run, after.
+func bridgeNetfilter(s Session, ref func(string) runjson.ID) runjson.BridgeNetfilterState {
+	check := func(h HostFacts, file string) *runjson.BridgeNetfilter {
+		b := h.Bridge
+		names := []string{lab.MediaBridge, lab.MgmtBridge}
+		ok, _ := b.LabOK(names)
+		c := &runjson.BridgeNetfilter{At: h.BridgeAt.UTC(), BrNetfilterLoaded: b.BrNetfilterLoaded, BridgeCtRules: b.BridgeCtRules,
+			NfConntrackBridgeLoaded: b.NFConntrackBridgeLoaded, File: ref(file), OK: ok}
+		if g := b.Global; g != nil {
+			c.Global = &runjson.NFCall{BridgeNfCallIptables: g.IPTables, BridgeNfCallIp6tables: g.IP6Tables, BridgeNfCallArptables: g.ARPTables}
+		}
+		for _, n := range names {
+			f := b.Bridges[n]
+			c.Bridges = append(c.Bridges, runjson.BridgeFlags{Name: n, NFCallIptables: f.IPTables, NFCallIp6tables: f.IP6Tables, NFCallArptables: f.ARPTables})
+		}
+		return c
+	}
+	bn := runjson.BridgeNetfilterState{Before: *check(s.Gates.Host, "bridge-netfilter-before")}
+	if s.Measured {
+		bn.After = check(s.After.Host, "bridge-netfilter-after")
+		bn.Changed = len(bridgenf.Changed(s.Gates.Host.Bridge, s.After.Host.Bridge)) > 0
+	}
+	return bn
+}
+
+// hostState is the SHA-256 of the host's state the run kept in dir, out of
+// the evidence: each file's name and content, by name. A run stopped
+// before it read the host kept none.
+func hostState(dir string) (runjson.SHA256, error) {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var all bytes.Buffer
+	for _, e := range ents {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&all, "%s\n%d\n%s", e.Name(), len(b), b)
+	}
+	return runjson.SHA256(sha(all.Bytes())), nil
+}
+
+// kernelStates are the kernels of the lab host and the VMs, by machine.
+func kernelStates(h HostFacts, vms map[string]VMFacts) map[string]lab.KernelState {
+	k := map[string]lab.KernelState{lab.HostRole: h.Kernel}
+	for vm, f := range vms {
+		k[vm] = f.Kernel
+	}
+	return k
+}
+
+// kernelReadings lists the kernels read, by machine, from record.
+func kernelReadings(k map[string]lab.KernelState, record runjson.ID) []runjson.KernelReading {
+	var out []runjson.KernelReading
+	for _, m := range slices.Sorted(maps.Keys(k)) {
+		if k[m].Release == "" {
+			continue // not read
+		}
+		out = append(out, runjson.KernelReading{Host: runjson.Name(m), Tainted: k[m].Tainted, Release: k[m].Release,
+			BootID: k[m].BootID, Record: record})
+	}
+	return out
+}
+
+// notStarted is why s did not start: each gate that held it back.
+func notStarted(s Session) []string {
+	why := slices.Clone(s.Gates.NotStarted)
+	for _, p := range s.PreRun {
+		if p.Reason != "" {
+			why = append(why, p.Reason)
+		}
+	}
+	return why
+}
+
+// printable makes s one line of printable ASCII, as run.json's reasons
+// are.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+// build is what the run ran on: the images the build loaded, the tools,
+// each machine's kernel as the run read it, and the lab's platform and
+// cluster.
+func build(s Session, d Deps) runjson.Build {
+	v := d.Build.Versions
+	b := runjson.Build{
+		Tools:    runjson.Tools{Go: runtime.Version(), ContainerRuntime: "containerd " + v.Containerd},
+		Kernels:  []runjson.Kernel{{Host: lab.HostRole, Role: lab.HostRole, Release: s.Gates.Host.Kernel.Release}},
+		Platform: &runjson.Platform{Libvirt: s.Gates.Host.Libvirt, QEMU: s.Gates.Host.QEMU, CPUModel: cpuModel()},
+		// The build's checks hold SystemdCgroup to true.
+		Kubernetes: &runjson.Kubernetes{Version: v.Kubernetes, Containerd: v.Containerd, Runc: v.Runc,
+			CNIPlugins: strings.Split(v.KubernetesCNIDeb, "-")[0], Flannel: v.Flannel, SystemdCgroup: true},
+	}
+	for _, im := range d.Build.Images {
+		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ConfigDigest)}
+		// A pulled image is name:tag@digest.
+		if named, _, ok := strings.Cut(im.Ref, "@"); ok && len(im.RepoDigests) > 0 {
+			ri.RepoDigest = runjson.PinnedRef(im.RepoDigests[0])
+			ri.Upstream.Version = named[strings.LastIndex(named, ":")+1:]
+		}
+		b.Images = append(b.Images, ri)
+	}
+	for _, vm := range d.Lab.Names() {
+		f, ok := s.Gates.VMs[vm]
+		if !ok {
+			continue
+		}
+		br := f.Boot
+		b.Kernels = append(b.Kernels, runjson.Kernel{Host: runjson.Name(vm), Role: "vm", Release: f.Kernel.Release,
+			Boot: &runjson.VMBoot{KernelPath: br.Kernel, InitrdPath: br.Initrd, Cmdline: br.Cmdline,
+				KernelSHA256: runjson.SHA256(br.KernelSHA256), InitrdSHA256: runjson.SHA256(br.InitrdSHA256),
+				ProcCmdline: br.ProcCmdline, Record: "boot-before"}})
+	}
+	return b
+}
+
+// cpuModel is the lab host's CPU model, as /proc/cpuinfo names it.
+func cpuModel() string {
+	b, _ := fs.ReadFile(hostRoot, "proc/cpuinfo")
+	for l := range strings.Lines(string(b)) {
+		if k, v, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == "model name" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// processes are the UAs and the relays of call c, by the images the build
+// loaded, which the image-id gate found running.
+func processes(d Deps, c g0a.Call, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
+	image := map[string]runjson.ImageID{}
+	for _, im := range d.Build.Images {
+		image[im.Ref] = runjson.ImageID(im.ConfigDigest)
+	}
+	var uas []runjson.UA
+	for _, ua := range []string{c.Caller, c.Callee} {
+		args, err := g0a.CallerArgs(d.Topology, c)
+		if ua == c.Callee {
+			args, err = g0a.CalleeArgs(d.Topology, c)
+		}
+		vm, herr := d.Lab.HostOf(ua)
+		if err = errors.Join(err, herr); err != nil {
+			return nil, nil, err
+		}
+		u := runjson.UA{Name: runjson.Name(ua), Host: runjson.Name(vm.Name), Image: image[g0a.PjsuaImage],
+			Argv: append([]string{"pjsua"}, args...), WAV: ref(ua + "-wav"), Log: ref(ua + "-log"),
+			Stdout: ref(ua + "-stdout"), WAVPoll: ref(ua + "-wav-poll")}
+		// As in G0a, only the log may be missing, as when pjsua was killed.
+		if u.WAV != "" && u.Stdout != "" && u.WAVPoll != "" {
+			uas = append(uas, u)
+		}
+	}
+	var relays []runjson.Process
+	for _, rl := range d.Topology.Relays {
+		vm, err := d.Lab.HostOf(rl.Name)
+		if err != nil {
+			return nil, nil, err
+		}
+		relays = append(relays, runjson.Process{Name: runjson.Name(rl.Name), Host: runjson.Name(vm.Name),
+			Image: image[g0a.RTPengineImage], Argv: g0a.RelayArgs(rl)})
+	}
+	return uas, relays, nil
+}
+
+// clocks is the clock evidence of run s in rc: the clocksource of the lab
+// host and of each VM of the clock set and, for a measured run, each VM's
+// probes and readings as clock.Summarize summed them up.
+func clocks(s Session, rc RunContext, ref func(string) runjson.ID) *runjson.Clocks {
+	k := &runjson.Clocks{R: lab.BuildRateBound, LimitMs: float64(lab.BuildEpsilonMax) / 1e6,
+		Clocksource: []runjson.Clocksource{{Host: lab.HostRole, Role: lab.HostRole, Value: s.Gates.Host.Clocksource}}}
+	for _, vm := range rc.Sets.Clock {
+		k.Set = append(k.Set, runjson.Name(vm))
+		if f, ok := s.Gates.VMs[vm]; ok {
+			k.Clocksource = append(k.Clocksource, runjson.Clocksource{Host: runjson.Name(vm), Role: "vm", Value: f.Clocksource})
+		}
+		sum, ok := s.Summaries[vm]
+		i := slices.IndexFunc(s.PreRun, func(p PreRunResult) bool { return p.VM == vm })
+		if !ok || i < 0 {
+			continue
+		}
+		pre := s.PreRun[i]
+		p := runjson.Probes{VM: runjson.Name(vm), File: ref("probe-" + vm), Count: sum.Count, Lost: sum.Lost, Gaps: sum.Gaps,
+			FirstAt: nsTime(sum.FirstAt), LastAt: nsTime(sum.LastAt),
+			PreRun:             runjson.PreRun{From: nsTime(int64(pre.From)), To: nsTime(int64(pre.To)), EpsilonMs: pre.EpsilonMs},
+			EmptyIntersections: sum.EmptyIntersections, UncoveredReadings: sum.Uncovered, Feasible: sum.Feasible,
+			Steps:         runjson.StepCounts{HostFirst: sum.Steps.HostFirst, HostLast: sum.Steps.HostLast, VMFirst: sum.Steps.VMFirst, VMLast: sum.Steps.VMLast},
+			FinalReported: sum.FinalReported, IdentityChanged: sum.IdentityChanged, StepHappened: sum.StepHappened}
+		if w := sum.WarmupT1; w != nil {
+			p.PreRun.WarmupT1 = new(nsTime(*w))
+		}
+		if sum.LastT2 != 0 {
+			p.LastT2 = new(nsTime(sum.LastT2))
+		}
+		// The readings are the polls of the recordings, on the VM's clock.
+		if at := sum.LastReadingAt; at != nil {
+			p.LastReadingAt, p.MaxEpsilonMs = new(nsTime(*at)), new(sum.MaxEpsilonMs)
+		}
+		k.Probes = append(k.Probes, p)
+	}
+	return k
+}
+
+// chrony adds to k the wait of each VM of the clock set for its chrony,
+// the chronyd journal and the chronyc tracking samples of the lab host
+// and of each VM of the set, and the domain events of the run s in rc.
+func chrony(k *runjson.Clocks, s Session, rc RunContext, ref func(string) runjson.ID) {
+	p := clock.DefaultConvergeParams()
+	cv := &runjson.Convergence{Params: runjson.ConvergeParams{RefID: p.RefID, Leap: p.Leap, MaxSkewPpm: p.MaxSkewPPM,
+		MaxSystemTimeS: p.MaxSystemTime, IntervalS: p.Interval.Seconds(), MaxWaitS: p.MaxWait.Seconds()}}
+	for _, vm := range rc.Sets.Clock {
+		c := s.Gates.VMs[vm].Convergence
+		if c.From.IsZero() {
+			continue // the run stopped before the wait
+		}
+		// The chrony monitor samples tracking each second from before the wait.
+		cv.VMs = append(cv.VMs, runjson.VMConvergence{VM: runjson.Name(vm), WaitFrom: c.From.UTC(), WaitTo: c.To.UTC(),
+			Samples: ref("tracking-" + vm), Converged: c.Converged,
+			Last: runjson.TrackingSample{RefID: c.Last.RefID, Leap: c.Last.Leap, SkewPpm: c.Last.Skew, SystemTimeS: c.Last.SystemTime}})
+	}
+	if len(cv.VMs) > 0 {
+		k.Convergence = cv
+	}
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+		if id := ref("tracking-" + m); id != "" {
+			k.Tracking = append(k.Tracking, id)
+		}
+		start, end, err := journalSpan(rc.Dir, m)
+		if err != nil {
+			continue
+		}
+		k.Chronyd = append(k.Chronyd, runjson.Chronyd{Host: runjson.Name(m), Log: ref("chronyd-" + m),
+			CursorFrom: start.Cursor, CursorTo: end.Cursor, CursorFromAt: nsTime(start.HostNS), CursorToAt: nsTime(end.HostNS),
+			BootIDFrom: start.BootID, BootIDTo: end.BootID, From: nsTime(start.RealtimeNS), To: nsTime(end.RealtimeNS),
+			Stepped: slices.Contains(s.Stepped, m)})
+	}
+	for _, rec := range s.Monitors {
+		if rec.Source != "domain-events" {
+			continue
+		}
+		ev := k.DomainEvents
+		if ev == nil {
+			ev = &runjson.DomainEvents{File: ref("domain-events"), From: rec.From.UTC(), To: rec.To.UTC()}
+			for _, n := range s.ClockEvents {
+				ev.Count += n
+			}
+			k.DomainEvents = ev
+		}
+		if rec.From.After(ev.From) {
+			ev.From = rec.From.UTC()
+		}
+		if rec.To.Before(ev.To) {
+			ev.To = rec.To.UTC()
+		}
+	}
+}
+
+// nsTime is ns of a clock's CLOCK_REALTIME as a time in UTC.
+func nsTime(ns int64) time.Time { return time.Unix(0, ns).UTC() }
+
+// fileEntry is a file of a run directory: its ID, kind and path.
+type fileEntry struct{ id, kind, path string }
+
+// evidenceFiles are the files of run rc of call c that run.json may name.
+func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
+	var list []fileEntry
+	for _, ua := range []string{c.Caller, c.Callee} {
+		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
+			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"})
+	}
+	for _, m := range lab.G0b().StealHosts() {
+		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
+	}
+	for _, vm := range rc.Sets.Clock {
+		list = append(list, fileEntry{"probe-" + vm, "clock-probes", "clock/probe-" + vm + ".txt"})
+	}
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Clock...) {
+		list = append(list, fileEntry{"tracking-" + m, "chrony-tracking", "lab/chrony-tracking-" + m + ".txt"},
+			fileEntry{"chronyd-" + m, "chronyd-log", "lab/chronyd-" + m + ".txt"})
+	}
+	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"})
+	list = append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
+		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
+		fileEntry{"bridge-netfilter-before", "bridge-netfilter", "lab/before/host.json"},
+		fileEntry{"bridge-netfilter-after", "bridge-netfilter", "lab/after/host.json"},
+		fileEntry{"nft-ruleset", "nft-ruleset", "lab/before/nft-ruleset.txt"}, fileEntry{"lab-monitors", "maintenance-monitor", "lab/monitors.json"})
+	// The records that tie the gates and the verdict to this run.
+	for _, name := range []string{"gates.json", "verdict.json", "before/revert.json", "before/runs-since-revert.json",
+		"before/routes.json", "before/meminfo.txt", "after/after.json", "after/routes.json"} {
+		id := "lab-" + strings.NewReplacer("/", "-", ".", "-").Replace(name)
+		list = append(list, fileEntry{id, "lab-record", "lab/" + name})
+	}
+	return list
+}
+
+// listFiles returns the files of list that exist under dir, with their
+// SHA-256 and size.
+func listFiles(dir string, list []fileEntry) ([]runjson.File, error) {
+	var files []runjson.File
+	for _, e := range list {
+		name := filepath.Join(dir, e.path)
+		fi, err := os.Stat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		var sum string
+		if err == nil {
+			sum, err = lab.FileSHA256(name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, runjson.File{ID: runjson.ID(e.id), Kind: runjson.FileKind(e.kind), Path: runjson.RelPath(e.path),
+			SHA256: runjson.SHA256(sum), Bytes: fi.Size()})
+	}
+	return files, nil
+}

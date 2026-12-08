@@ -76,7 +76,11 @@ func PreRun(ctx context.Context, d Deps, rc RunContext) (GateResult, error) {
 	if err == nil {
 		err = os.WriteFile(filepath.Join(before, "meminfo.txt"), mem, 0o600)
 	}
-	for name, v := range map[string]any{"host.json": g.Host, "vms.json": g.VMs} {
+	// The lab's own table; the host's others stay out of the evidence.
+	if table, terr := d.sudo(ctx, "nft", "-s", "list", "table", "bridge", "dravoip_lab"); err == nil && terr == nil {
+		err = os.WriteFile(filepath.Join(before, "nft-ruleset.txt"), table, 0o600)
+	}
+	for name, v := range map[string]any{"host.json": g.Host, "vms.json": g.VMs, "kernel.json": kernelStates(g.Host, g.VMs)} {
 		if err == nil {
 			err = lab.WriteRecord(filepath.Join(before, name), v)
 		}

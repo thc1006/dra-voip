@@ -99,6 +99,14 @@ func TestJournalByCursor(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(rc.Dir, "lab/journal-start-"+m+".json")); err != nil {
 				t.Error(err)
 			}
+			wantEnd := `"cursor": "` + cursor + `"`
+			if tc.boots != "" {
+				wantEnd = `"cursor": "x"`
+			}
+			if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/journal-end-"+m+".json")); err != nil || !strings.Contains(string(b), wantEnd) ||
+				!strings.Contains(string(b), `"realtimeNS": 1765108800000000000`) {
+				t.Errorf("journal end: %s, %v", b, err)
+			}
 			if b, err := os.ReadFile(filepath.Join(hostRunDir(d, rc), "kernel-"+m+".json")); err != nil || !strings.Contains(string(b), "link up") {
 				t.Errorf("the whole kernel log: %q, %v", b, err)
 			}

@@ -280,12 +280,7 @@ func (r *run) finish(ctx context.Context) error {
 // run held.
 func (r *run) record(cleanupErr error) error {
 	s, rc := r.s, r.rc
-	reasons := slices.Clone(s.Gates.NotStarted)
-	for _, p := range s.PreRun {
-		if p.Reason != "" {
-			reasons = append(reasons, p.Reason)
-		}
-	}
+	reasons := notStarted(*s)
 	g := lab.GatesRecord{Schema: lab.GatesSchema, BuildID: s.BuildID, RunID: s.RunID, Names: lab.GateNames,
 		VMs: rc.Sets.Clock, Gates: Outcomes(slices.Concat(s.Gates.Ran, r.ran), reasons),
 		ConvergenceSeconds: s.Gates.ConvergenceSeconds, ConvergenceWallSeconds: s.Gates.ConvergenceWallSeconds}

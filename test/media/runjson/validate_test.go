@@ -1732,6 +1732,13 @@ func TestG0aFileKinds(t *testing.T) {
 	}
 }
 
+// A G0b run keeps its gates, verdict and readings of the lab as records.
+func TestLabRecordKind(t *testing.T) {
+	r := fixture(t, "g0b-baseline")
+	r.Files = append(r.Files, File{ID: "lab-gates", Kind: "lab-record", Path: "lab/gates.json", SHA256: SHA256(strings.Repeat("1", 64)), Bytes: 1})
+	mustValid(t, r)
+}
+
 // tcpdump prints "link-type EN10MB (Ethernet)"; gopacket calls it Ethernet.
 func TestLinkType(t *testing.T) {
 	checkChanges(t, "g0a-baseline", []change{

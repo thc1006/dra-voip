@@ -21,6 +21,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // fakeLab replaces the run: it records the run context and writes the
@@ -173,5 +175,28 @@ func TestLabM01RelativeState(t *testing.T) {
 	code := run([]string{"lab", "m01", "-state", "state", "-out", "run"}, &bytes.Buffer{}, &bytes.Buffer{})
 	if code != 0 || !filepath.IsAbs(state) {
 		t.Errorf("exit %d, state directory %q; want an absolute path, as the ssh key's must be", code, state)
+	}
+}
+
+// labctl rebuild holds the gates of the M01 it starts to the lab's UA
+// VMs, in inventory order, as the clock VMs; they must be those of the
+// call g0run makes when no flag names one.
+func TestLabM01ClockVMsAreUAVMs(t *testing.T) {
+	a, err := parseLab([]string{"m01", "-state", "s", "-out", "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, err := g0b.MachineSets(lab.G0b(), topology.G0b(), a.call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uaVMs []string
+	for _, v := range lab.G0b().VMs {
+		if v.Role == lab.RoleUA {
+			uaVMs = append(uaVMs, v.Name)
+		}
+	}
+	if !slices.Equal(sets.Clock, uaVMs) {
+		t.Errorf("the clock VMs of the default call are %v, the lab's UA VMs %v", sets.Clock, uaVMs)
 	}
 }

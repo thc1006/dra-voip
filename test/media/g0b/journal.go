@@ -43,6 +43,16 @@ type JournalStart struct {
 	HostNS      int64  `json:"hostNS"`
 }
 
+// journalEnd is lab/journal-end-<machine>.json: the cursor, boot and real
+// time of the last entry a run read of the journal, and the host's time
+// then.
+type journalEnd struct {
+	Cursor     string `json:"cursor"`
+	BootID     string `json:"bootID"`
+	RealtimeNS int64  `json:"realtimeNS"`
+	HostNS     int64  `json:"hostNS"`
+}
+
 // clockScript prints CLOCK_MONOTONIC and CLOCK_REALTIME in ns.
 const clockScript = `import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.time_ns())`
 
@@ -198,6 +208,11 @@ func (w *journalWatch) stop(ctx context.Context) []MonitorRecord {
 	end, to := EndStopped, w.d.Now()
 	if err != nil {
 		end = EndLost
+	} else {
+		last := boots[len(boots)-1]
+		us, _ := strconv.ParseInt(last["__REALTIME_TIMESTAMP"], 10, 64)
+		err = lab.WriteRecord(filepath.Join(w.dir, "lab", "journal-end-"+w.machine+".json"),
+			journalEnd{Cursor: last["__CURSOR"], BootID: last["_BOOT_ID"], RealtimeNS: us * 1000, HostNS: to.UnixNano()})
 	}
 	for i := range w.recs {
 		w.recs[i].End, w.recs[i].To, w.recs[i].Samples = end, to, len(lines[i])
