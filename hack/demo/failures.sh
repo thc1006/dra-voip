@@ -61,8 +61,12 @@ granted_slices() {
     {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
 }
 
+# The demo leaves relay-2 on the other worker.
+"${kubectl[@]}" delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true --timeout=120s
+
 say "a second container for one claim"
-"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" | jq 'select(.kind == "Pod")' >"$out/relay.json"
+"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" |
+  jq 'select(.kind == "Pod" and .metadata.name == "relay-1")' >"$out/relay.json"
 jq '.spec.containers += [.spec.containers[0] | .name = "again"]' "$out/relay.json" >"$out/twice.json"
 if "${kubectl[@]}" create --dry-run=server -f "$out/twice.json" 2>"$out/twice.err"; then
   fail "admission let a second container use the relay's claim; see $out/twice.json"

@@ -54,7 +54,8 @@ fake "$tmp/bin" sleep ''
 fake "$tmp/bin" kubectl 'case "$3 $4" in
   "create --dry-run=client")
     echo "{\"kind\": \"EndpointOwnership\"}"
-    echo "{\"kind\": \"Pod\", \"spec\": {\"containers\": [{\"name\": \"relay\", \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]}}"
+    echo "{\"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-2\"}, \"spec\": {\"containers\": [{\"name\": \"other\"}]}}"
+    echo "{\"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-1\"}, \"spec\": {\"containers\": [{\"name\": \"relay\", \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]}}"
     ;;
   "create --dry-run=server") [[ -z $FAKE_DENIAL ]] || { echo "$FAKE_DENIAL" >&2; exit 1; } ;;
   "logs -n") echo "$FAKE_RELAY_LOG" ;;
@@ -115,6 +116,7 @@ check "the relay Pod alone is in twice.json" test "$(jq -sc 'map(.kind)' "$tmp/o
 check "the server's admission decides on twice.json" logged kubectl "create --dry-run=server -f $tmp/out/twice.json"
 check "the relay is unchanged" pod '.spec.containers[0] | .name == "relay" and .command == ["/opt/voip-relay/voip-relay", "run", "--demo-media"]'
 check "a second container is the relay, renamed" pod '.spec.containers[1] == (.spec.containers[0] | .name = "again")'
+check "relay-2 is gone first" logged kubectl "delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true"
 check "relay-1 runs again alone" test "$(jq -c '[.spec.containers[].name]' "$tmp/out/relay.json")" == '["relay"]'
 check "relay-1 is applied again" logged kubectl "apply -f $tmp/out/relay.json"
 check "relay-1 is deleted before the node leaves" logged kubectl "delete -n voip-ns1 pod/relay-1"

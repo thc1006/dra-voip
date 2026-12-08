@@ -46,13 +46,13 @@ func TestManifests(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", rc, stderr.String())
 	}
 	docs := strings.Split(strings.TrimPrefix(stdout.String(), "---\n"), "---\n")
-	if len(docs) != 5 {
+	if len(docs) != 7 {
 		t.Fatalf("%d documents", len(docs))
 	}
 	var eo, eo2 v1alpha1.EndpointOwnership
 	var tmpl, tmpl2 resourcev1.ResourceClaimTemplate
-	var pod corev1.Pod
-	for i, o := range []any{&eo, &eo2, &tmpl, &tmpl2, &pod} {
+	var pod, pod2, pod3 corev1.Pod
+	for i, o := range []any{&eo, &eo2, &tmpl, &tmpl2, &pod, &pod2, &pod3} {
 		if err := yaml.UnmarshalStrict([]byte(docs[i]), o); err != nil {
 			t.Fatalf("document %d: %v", i, err)
 		}
@@ -81,10 +81,24 @@ func TestManifests(t *testing.T) {
 		t.Errorf("template %+v", tmpl)
 	}
 
+	// The scheduler places relay-2 and relay-3 by their claims alone.
+	for _, c := range []struct {
+		pod     corev1.Pod
+		name, n string
+	}{{pod2, "relay-2", "voip-ns2"}, {pod3, "relay-3", "voip-ns1"}} {
+		spec := c.pod.Spec
+		spec.NodeSelector = pod.Spec.NodeSelector
+		if c.pod.Name != c.name || c.pod.Namespace != c.n || c.pod.Labels["relay"] != c.name || c.pod.Spec.NodeSelector != nil ||
+			!reflect.DeepEqual(spec, pod.Spec) {
+			t.Errorf("%s: got %s/%s, labels %v, nodeSelector %v; want %s/%s, label relay=%[1]s and relay-1's spec without its nodeSelector",
+				c.name, c.pod.Namespace, c.pod.Name, c.pod.Labels, c.pod.Spec.NodeSelector, c.n, c.name)
+		}
+	}
+
 	s := pod.Spec
 	relay, install := s.Containers[0], s.InitContainers[0]
 	switch {
-	case pod.Namespace != "voip-ns1" || !s.HostNetwork || s.RestartPolicy != corev1.RestartPolicyNever:
+	case pod.Namespace != "voip-ns1" || pod.Labels["relay"] != "relay-1" || !s.HostNetwork || s.RestartPolicy != corev1.RestartPolicyNever:
 		t.Errorf("pod %+v", s)
 	// Only the scheduler allocates the claim, so the Pod goes through it.
 	case s.NodeName != "" || s.SchedulerName != "" || !maps.Equal(s.NodeSelector, map[string]string{"kubernetes.io/hostname": worker}):

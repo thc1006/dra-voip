@@ -15,9 +15,11 @@ limitations under the License.
 */
 
 // Command manifests prints the demo's EndpointOwnerships, one for each
-// worker, the relay ResourceClaimTemplate of each relay namespace and a
-// relay Pod on the first worker, for kubectl apply. It is for the demo only
-// and stands in for dra-voip-plan and voip-controller.
+// worker, the relay ResourceClaimTemplate of each relay namespace and three
+// relay Pods, for kubectl apply: relay-1 on the first worker, relay-2 in
+// voip-ns2 and relay-3 in voip-ns1, which the scheduler places. Each Pod
+// has the label relay with its name. It is for the demo only and stands in
+// for dra-voip-plan and voip-controller.
 //
 // Usage: manifests -node NODE,... -ip IP,... -machine-uuid UUID,... -relay-image IMAGE -rtpengine-image IMAGE
 package main
@@ -80,7 +82,8 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		}
 		objs = append(objs, eo)
 	}
-	objs = append(objs, claimTemplate(namespace), claimTemplate(namespace2), relayPod(node[0], *relayImage, *rtpImage))
+	objs = append(objs, claimTemplate(namespace), claimTemplate(namespace2), relayPod("relay-1", namespace, node[0], *relayImage, *rtpImage),
+		relayPod("relay-2", namespace2, "", *relayImage, *rtpImage), relayPod("relay-3", namespace, "", *relayImage, *rtpImage))
 	if err := write(stdout, objs...); err != nil {
 		_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 		return 1
@@ -123,20 +126,19 @@ func claimTemplate(ns string) *resourcev1.ResourceClaimTemplate {
 	}
 }
 
-// relayPod is relay-1 on node: the init container installs voip-relay
-// into an emptyDir, and the RTPengine image runs it with the demo's media.
-func relayPod(node, relayImage, rtpImage string) *corev1.Pod {
+// relayPod is the relay name in ns, on node if it is not empty: the init
+// container installs voip-relay into an emptyDir, and the RTPengine image
+// runs it with the demo's media.
+func relayPod(name, ns, node, relayImage, rtpImage string) *corev1.Pod {
 	uid := int64(10001) // authority.RelayUID, which builds only on Linux
 
 	bin := corev1.VolumeMount{Name: "voip-relay", MountPath: "/opt/voip-relay"}
 	sc := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
-	return &corev1.Pod{
+	p := &corev1.Pod{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
-		ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{"relay": name}},
 		Spec: corev1.PodSpec{
-			// Not nodeName: only the scheduler allocates the claim.
-			NodeSelector: map[string]string{"kubernetes.io/hostname": node},
-			HostNetwork:  true, RestartPolicy: corev1.RestartPolicyNever,
+			HostNetwork: true, RestartPolicy: corev1.RestartPolicyNever,
 			SecurityContext: &corev1.PodSecurityContext{RunAsUser: &uid, RunAsGroup: &uid, RunAsNonRoot: new(true),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 			ResourceClaims: []corev1.PodResourceClaim{{Name: request, ResourceClaimTemplateName: new(template)}},
@@ -151,6 +153,11 @@ func relayPod(node, relayImage, rtpImage string) *corev1.Pod {
 				SecurityContext: sc}},
 		},
 	}
+	if node != "" {
+		// Not nodeName: only the scheduler allocates the claim.
+		p.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": node}
+	}
+	return p
 }
 
 func write(w io.Writer, objs ...any) error {

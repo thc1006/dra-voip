@@ -18,10 +18,13 @@
 #
 # The G1 demo on kind: creates the cluster dravoip-g1-demo, builds and loads
 # the images, applies the demo's EndpointOwnerships, one block on each
-# worker, the claim templates of voip-ns1 and voip-ns2 and a relay Pod,
-# installs the static nft rules and the chart, waits for the relay to
-# be Ready and to hold a RelayEpoch, places the G0a call through it with
-# g0run, deletes it and waits for its block to be Available again. The
+# worker, and the claim templates of voip-ns1 and voip-ns2, installs the
+# static nft rules and the chart. It starts relay-1 on the first worker
+# and waits for it to be Ready and to hold a RelayEpoch, starts relay-2,
+# which goes to the second worker, and relay-3, which stays Pending: no
+# worker can allocate its claim. It deletes relay-3, places the G0a call
+# through relay-1 with g0run, deletes relay-1 and waits for its block to be
+# Available again. The
 # relay runs RTPengine without ConfirmStart, so the block stays Starting
 # during the call: a demo-only departure from G1, which has no media. A
 # Go image is built again unless _output/images records it for
@@ -33,8 +36,8 @@
 # the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
 # the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
 # the EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
-# the relay and its end, and the log and event lines of dra-voip-node on
-# each node; summary.txt says what each file shows.
+# relay-1, relay-3's wait and relay-1's end, and the log and event lines
+# of dra-voip-node on each node; summary.txt says what each file shows.
 
 set -o errexit -o nounset -o pipefail
 
@@ -124,6 +127,13 @@ node_logs() {
   done <<<"$pods"
 }
 
+# unschedulable: relay-3 has no node, and the scheduler found that no worker
+# can allocate its claim.
+unschedulable() {
+  "${kubectl[@]}" get -n "$ns" pod relay-3 -o json | jq -e '.spec.nodeName == null and any(.status.conditions[]?;
+    .type == "PodScheduled" and .reason == "Unschedulable" and (.message | contains("cannot allocate all claims")))'
+}
+
 available() {
   slice "$worker" | jq -s -e '[.[].spec.devices[]? | select((.taints // []) | length > 0)] | length == 0'
 }
@@ -206,7 +216,7 @@ subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | s
 # The chart admits in the relay namespace only what relay-1's containers
 # run. kubectl reads relay-1 alone: the cluster has no CRDs yet.
 csplit -s -z -f "$out/manifest-" "$out/manifests.yaml" '/^---$/' '{*}'
-relays=$("${kubectl[@]}" create --dry-run=client -o json -f "$(grep -l '^kind: Pod$' "$out"/manifest-*)" |
+relays=$("${kubectl[@]}" create --dry-run=client -o json -f "$(grep -l '^kind: Pod$' "$out"/manifest-* | head -n 1)" |
   jq -c '[.spec.initContainers[]?, .spec.containers[] |
     {image, command, args: (.args // []), readinessProbe: (.readinessProbe.exec.command // [])}]')
 
@@ -226,10 +236,11 @@ helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
 snapshot 1-chart "the chart installed"
 
 step "the relay"
-"${kubectl[@]}" apply -f "$out/manifests.yaml"
+"${kubectl[@]}" apply -f "$out/manifests.yaml" -l '!relay'
 for n in "$worker" "$worker2"; do
   wait_for 120 "ResourceSlice of $n" slice "$n"
 done
+"${kubectl[@]}" apply -f "$out/manifests.yaml" -l relay=relay-1
 if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s; then
   # The Pod says why first; the claim would only say it is gone.
   "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.phase} {.status.containerStatuses[*].state}{"\n"}' >&2 || true
@@ -238,6 +249,21 @@ if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=3
 fi
 wait_for 60 RelayEpoch epoch
 snapshot 2-relay "relay-1 Ready with a RelayEpoch"
+
+step "the second relay"
+"${kubectl[@]}" apply -f "$out/manifests.yaml" -l relay=relay-2
+"${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
+node=$("${kubectl[@]}" get -n "$ns2" pod relay-2 -o jsonpath='{.spec.nodeName}')
+[[ $node == "$worker2" ]] || fail "relay-2 runs on $node, not on $worker2"
+
+step "relay-3 waits"
+"${kubectl[@]}" apply -f "$out/manifests.yaml" -l relay=relay-3
+wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable
+claim3=$("${kubectl[@]}" get -n "$ns" pod relay-3 -o jsonpath='{.status.resourceClaimStatuses[0].resourceClaimName}')
+"${kubectl[@]}" get -n "$ns" resourceclaim "$claim3" -o json | jq -e '.status.allocation == null' >/dev/null ||
+  fail "relay-3's claim $claim3 is allocated"
+snapshot 3-pending "relay-1 and relay-2 Ready, relay-3 Pending"
+"${kubectl[@]}" delete -n "$ns" pod/relay-3 --wait=true --timeout=120s
 
 step "the call"
 # run.json records the relay as the cluster runs it: its container's argv
@@ -260,7 +286,7 @@ wait_for 60 "termination message of relay-1" ended
 kill "$watcher" 2>/dev/null || true
 watcher=
 wait_for 180 "Available block on $worker" available
-snapshot 3-relay-end "relay-1 gone and its block Available"
+snapshot 4-relay-end "relay-1 gone and its block Available"
 
 step "the summary"
 node_logs
