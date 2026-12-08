@@ -50,7 +50,8 @@ type RebuildOptions struct {
 }
 
 // M01Result is the M01 run of a rebuild cycle. Dir is its evidence
-// directory, relative to the evidence directory. SmokeOK holds only if
+// directory, relative to the evidence directory. ExitStatus is -1 if
+// g0run did not start or was left running. SmokeOK holds only if
 // g0run exited 0 and the run's verdict and gate records are of this run
 // and build, whole, and pass. ConvergenceSeconds is how long the run
 // waited for chrony, from the gate record.
@@ -293,13 +294,13 @@ var g0runGrace = 5 * time.Minute
 // /dev/null and extra from fd 3 on, and returns its exit status. When ctx
 // ends it sends the process one SIGINT, never SIGKILL, so that g0run can
 // tear its run down. A process still running g0runGrace later is left
-// running, and is an error.
+// running, and is an error; so is one that did not start. Both give -1.
 func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = os.Stdout, os.Stderr, extra
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return 0, err
+		return -1, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()

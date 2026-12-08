@@ -412,6 +412,13 @@ func TestRunG0runLeavesOrphan(t *testing.T) {
 	}
 }
 
+func TestRunG0runNotStarted(t *testing.T) {
+	code, err := runG0run(t.Context(), []string{filepath.Join(t.TempDir(), "g0run")}, nil)
+	if err == nil || code != -1 {
+		t.Errorf("exit %d, %v; want -1 and an error", code, err)
+	}
+}
+
 // fakeM01 is g0run lab m01 for Rebuild: it writes a passing verdict and
 // gate record of its run on the current build, edited by verdict and
 // gates; a nil edit leaves the file out. It exits code, or fails with err.
