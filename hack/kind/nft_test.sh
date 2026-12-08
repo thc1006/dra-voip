@@ -26,6 +26,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log
+# nft.sh would run it instead of the fake podman.
+unset CONTAINER_RUNTIME
 mkdir "$tmp/bin" "$FAKE_LOG"
 cat >"$tmp/bin/podman" <<'FAKE'
 #!/usr/bin/env bash
