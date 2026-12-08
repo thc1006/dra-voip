@@ -226,9 +226,10 @@ case $1 in
       if [[ $FAKE_FAIL == sbom ]]; then echo "other sbom"; else echo "sbom ${*: -3:1}"; fi
       exit 0
     fi
-    # The Go daemons' usage, which exits 2.
+    # The Go daemons' usage, which exits 2; nowitness has a flag of the same
+    # prefix instead.
     if [[ ${*: -1} == -h ]]; then
-      [[ $FAKE_FAIL == nowitness ]] || echo "  -witness-source string"
+      if [[ $FAKE_FAIL == nowitness ]]; then echo "  -witness-addr string"; else echo "  -witness-source string"; fi
       exit 2
     fi
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
