@@ -90,4 +90,27 @@ func TestRefusal(t *testing.T) {
 	if after := files(t, dir); !reflect.DeepEqual(before, after) {
 		t.Error("verifying changed the state directory")
 	}
+
+	// A fault in the scan, after step 3, keeps the stored schemas.
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := checksum
+	t.Cleanup(func() { checksum = sum })
+	checksum = func(path [][]byte, key, body []byte) uint32 {
+		if string(path[0]) == "markers" {
+			panic(fakeFault{})
+		}
+		return sum(path, key, body)
+	}
+	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != Incomplete || r.Schema != 1 || r.WriterMaxSchema != 1 {
+		t.Errorf("a fault in the scan: %+v, want incomplete with schemas 1", r)
+	}
 }
+
+// fakeFault is a recovered memory fault, as SetPanicOnFault makes one.
+type fakeFault struct{}
+
+func (fakeFault) Error() string { return "fake fault" }
+func (fakeFault) Addr() uintptr { return 0x1000 }
+func (fakeFault) RuntimeError() {}

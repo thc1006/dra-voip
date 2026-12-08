@@ -132,9 +132,9 @@ func verifyFile(path, productUUID string) (r Report) {
 		if p == nil {
 			return
 		}
-		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p), Path: at}
+		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p), Path: at, Schema: r.Schema, WriterMaxSchema: r.WriterMaxSchema}
 		if f, ok := p.(interface{ Addr() uintptr }); ok {
-			r = Report{Verdict: Incomplete, Evidence: fmt.Sprintf("fault at %#x: %v", f.Addr(), p), Path: at}
+			r.Verdict, r.Evidence = Incomplete, fmt.Sprintf("fault at %#x: %v", f.Addr(), p)
 		}
 	}()
 	f, err := openOwned(path, os.O_RDONLY, 0)
