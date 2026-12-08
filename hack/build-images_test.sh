@@ -21,7 +21,11 @@
 # smoke test, an image inspect, the tag, either rename or on SIGTERM during
 # the build, the smoke test or the build inputs check, on SIGINT during the
 # smoke test, with a build that ignores TERM, and with an SBOM that does not
-# match its label; one attempt runs while another moves the tag.
+# match its label; one attempt runs while another moves the tag. The Go
+# images voip-relay and voip-controller build from a git repository: tagged
+# with the commit, without a network or a layer cache, and refused with
+# uncommitted changes, a label of another commit, or a controller whose -h
+# does not list -witness-source.
 # Checks that only a passing attempt replaces nft-helper.json and that one
 # failing before the tag leaves the tag where it was. The record must name
 # the image and the log of the attempt that wrote it, and a failed attempt
@@ -221,6 +225,11 @@ case $1 in
       fi
       if [[ $FAKE_FAIL == sbom ]]; then echo "other sbom"; else echo "sbom ${*: -3:1}"; fi
       exit 0
+    fi
+    # The Go daemons' usage, which exits 2.
+    if [[ ${*: -1} == -h ]]; then
+      [[ $FAKE_FAIL == nowitness ]] || echo "  -witness-source string"
+      exit 2
     fi
     echo "smoke $FAKE_ATTEMPT on ${*: -4:1}"
     [[ $FAKE_FAIL != run && $FAKE_FAIL != runmv ]] || exit 44
@@ -1058,13 +1067,13 @@ git -C "$tmp/go" init -q
 git -C "$tmp/go" add .
 git -C "$tmp/go" -c user.name=t -c user.email=t@example.com commit -q -m t
 commit=$(git -C "$tmp/go" rev-parse HEAD)
-go_run() { # ATTEMPT [LABELED COMMIT]
+go_run() { # NAME ATTEMPT [FAIL [LABELED COMMIT]]
   rc=0
-  FAKE_ATTEMPT=$1 FAKE_FAIL='' FAKE_COMMIT=${2:-$commit} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
-    "$tmp/go/hack/build-images.sh" voip-relay >"$tmp/out" 2>&1 || rc=$?
+  FAKE_ATTEMPT=$2 FAKE_FAIL=${3:-} FAKE_COMMIT=${4:-$commit} CONTAINER_RUNTIME=$tmp/runtime PATH=$tmp/bin:$PATH \
+    "$tmp/go/hack/build-images.sh" "$1" >"$tmp/out" 2>&1 || rc=$?
   err=$(<"$tmp/out")
 }
-go_run goone
+go_run voip-relay goone
 check "go image: exit 0" rc_is 0
 check "go image: tagged with the commit" \
   grep -qF "\"image\": \"localhost/dra-voip/voip-relay:${commit:0:12}\"" "$tmp/go/_output/images/voip-relay.json"
@@ -1073,14 +1082,21 @@ check "go image: no layer cache" grep -qF -- '--no-cache' "$FAKE_STORE.build"
 check "go image: built from the commit" grep -qF -- "--build-arg COMMIT=$commit" "$FAKE_STORE.build"
 check "go image: vendored context" grep -qxF 'vendored context' "$FAKE_STORE.build"
 check "go image: export removed" test -z "$(find "$tmp/go/_output/images" -name 'src.*')"
+go_run voip-controller ctlone
+check "go controller: exit 0" rc_is 0
+check "go controller: smoke read -witness-source" grep -qF -- -witness-source "$tmp/go/_output/images"/voip-controller.*.log
+go_run voip-controller ctltwo nowitness
+check "go controller, no -witness-source: exit 1" rc_is 1
+check "go controller, no -witness-source: record kept" \
+  grep -qF '"imageID": "ctlone"' "$tmp/go/_output/images/voip-controller.json"
 # A layer cache can keep the label of the commit that first built the image.
-go_run gostale 0123456789abcdef0123456789abcdef01234567
+go_run voip-relay gostale '' 0123456789abcdef0123456789abcdef01234567
 check "go image, label of another commit: exit 1" rc_is 1
 check "go image, label of another commit: says so" says "upstream.commit is not $commit"
 check "go image, label of another commit: record kept" \
   grep -qF '"imageID": "goone"' "$tmp/go/_output/images/voip-relay.json"
 echo changed >>"$tmp/go/images/voip-relay/Containerfile"
-go_run gotwo
+go_run voip-relay gotwo
 check "go image, uncommitted change: exit 1" rc_is 1
 check "go image, uncommitted change: says so" says 'commit or stash the changes first'
 check "go image, uncommitted change: record kept" \
