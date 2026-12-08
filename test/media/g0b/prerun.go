@@ -76,7 +76,7 @@ func PreRun(ctx context.Context, d Deps, rc RunContext) (GateResult, error) {
 	if err == nil {
 		err = os.WriteFile(filepath.Join(before, "meminfo.txt"), mem, 0o600)
 	}
-	for name, v := range map[string]any{"host.json": g.Host, "vms.json": g.VMs} {
+	for name, v := range map[string]any{"host.json": g.Host, "vms.json": g.VMs, "kernel.json": kernelStates(g.Host, g.VMs)} {
 		if err == nil {
 			err = lab.WriteRecord(filepath.Join(before, name), v)
 		}

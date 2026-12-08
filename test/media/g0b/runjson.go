@@ -18,7 +18,9 @@ package g0b
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,12 +45,94 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if r.Files, err = listFiles(rc.Dir, evidenceFiles(c)); err != nil {
 		return r, err
 	}
+	ref := refs(r.Files)
 	r.Build = build(s, d)
+	if r.Lab, err = labRecord(s, d, ref); err != nil {
+		return r, err
+	}
 	// The call starts only once the relays and both UAs run their images.
 	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
-		r.UAs, r.Relays, err = processes(d, c, r.Files)
+		r.UAs, r.Relays, err = processes(d, c, ref)
 	}
 	return r, err
+}
+
+// refs returns a function that gives id back if files has it, or "".
+func refs(files []runjson.File) func(string) runjson.ID {
+	have := map[runjson.ID]bool{}
+	for _, f := range files {
+		have[f.ID] = true
+	}
+	return func(id string) runjson.ID {
+		if have[runjson.ID(id)] {
+			return runjson.ID(id)
+		}
+		return ""
+	}
+}
+
+// labRecord is the lab around run s: each VM's boot baseline from the
+// build, the steal samples of every machine and the windows the lab
+// host's open in the run, and each machine's kernel before and after.
+func labRecord(s Session, d Deps, ref func(string) runjson.ID) (*runjson.Lab, error) {
+	sum, err := lab.FileSHA256(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "build.json"))
+	if err != nil {
+		return nil, err
+	}
+	l := &runjson.Lab{StealThreshold: StealThreshold}
+	k := &l.KernelState
+	if h, ok := d.buildHost(); ok {
+		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: lab.HostRole, Release: h.Kernel.Release})
+	}
+	for _, vm := range d.Build.VMs {
+		b := vm.Boot
+		l.Boot = append(l.Boot, runjson.BootBaseline{VM: runjson.Name(vm.Name), KernelPath: b.Kernel, InitrdPath: b.Initrd,
+			Cmdline: b.Cmdline, KernelSHA256: runjson.SHA256(b.KernelSHA256), InitrdSHA256: runjson.SHA256(b.InitrdSHA256),
+			Release: b.Release, ProcCmdline: b.ProcCmdline, BuildRecordSHA256: runjson.SHA256(sum)})
+		k.Declared.Releases = append(k.Declared.Releases, runjson.HostRelease{Host: runjson.Name(vm.Name), Release: b.Release})
+	}
+	for _, m := range d.Lab.StealHosts() {
+		if id := ref("steal-" + m); id != "" {
+			l.StealTime = append(l.StealTime, runjson.StealTime{Host: runjson.Name(m), File: id})
+		}
+	}
+	for i, w := range s.After.StealWindows {
+		if w.To.Before(s.Start) || w.From.After(s.End) {
+			continue
+		}
+		l.Maintenance = append(l.Maintenance, runjson.Maintenance{ID: runjson.ID(fmt.Sprintf("steal-%d", i+1)),
+			From: w.From.UTC(), To: w.To.UTC(), Source: "steal-time", Record: ref("steal-" + lab.HostRole),
+			Detail: fmt.Sprintf("steal over %.2f of the lab host's CPU time between samples about 1 s apart", StealThreshold)})
+	}
+	k.Before = kernelReadings(kernelStates(s.Gates.Host, s.Gates.VMs), ref("kernel-before"))
+	if s.Measured {
+		after := kernelStates(s.After.Host, s.After.VMs)
+		k.After = kernelReadings(after, ref("kernel-after"))
+		k.TaintAdded = s.After.TaintAdded != 0
+	}
+	return l, nil
+}
+
+// kernelStates are the kernels of the lab host and the VMs, by machine.
+func kernelStates(h HostFacts, vms map[string]VMFacts) map[string]lab.KernelState {
+	k := map[string]lab.KernelState{lab.HostRole: h.Kernel}
+	for vm, f := range vms {
+		k[vm] = f.Kernel
+	}
+	return k
+}
+
+// kernelReadings lists the kernels read, by machine, from record.
+func kernelReadings(k map[string]lab.KernelState, record runjson.ID) []runjson.KernelReading {
+	var out []runjson.KernelReading
+	for _, m := range slices.Sorted(maps.Keys(k)) {
+		if k[m].Release == "" {
+			continue // not read
+		}
+		out = append(out, runjson.KernelReading{Host: runjson.Name(m), Tainted: k[m].Tainted, Release: k[m].Release,
+			BootID: k[m].BootID, Record: record})
+	}
+	return out
 }
 
 // notStarted is why s did not start: each gate that held it back.
@@ -122,20 +206,10 @@ func cpuModel() string {
 
 // processes are the UAs and the relays of call c, by the images the build
 // loaded, which the image-id gate found running.
-func processes(d Deps, c g0a.Call, files []runjson.File) ([]runjson.UA, []runjson.Process, error) {
+func processes(d Deps, c g0a.Call, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
 	image := map[string]runjson.ImageID{}
 	for _, im := range d.Build.Images {
 		image[im.Ref] = runjson.ImageID(im.ConfigDigest)
-	}
-	have := map[runjson.ID]bool{}
-	for _, f := range files {
-		have[f.ID] = true
-	}
-	ref := func(id string) runjson.ID {
-		if have[runjson.ID(id)] {
-			return runjson.ID(id)
-		}
-		return ""
 	}
 	var uas []runjson.UA
 	for _, ua := range []string{c.Caller, c.Callee} {
@@ -177,7 +251,11 @@ func evidenceFiles(c g0a.Call) []fileEntry {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
 			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"})
 	}
-	return append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"})
+	for _, m := range lab.G0b().StealHosts() {
+		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
+	}
+	return append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
+		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"})
 }
 
 // listFiles returns the files of list that exist under dir, with their

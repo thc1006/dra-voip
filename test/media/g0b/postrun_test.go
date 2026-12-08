@@ -111,8 +111,10 @@ func postRun(t *testing.T, files map[string]string, answer func(string, []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(rc.Dir, "lab/after/after.json")); err != nil {
-		t.Error(err)
+	for _, name := range []string{"after.json", "kernel.json"} {
+		if _, err := os.Stat(filepath.Join(rc.Dir, "lab/after", name)); err != nil {
+			t.Error(err)
+		}
 	}
 	return a
 }

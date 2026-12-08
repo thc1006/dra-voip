@@ -17,6 +17,8 @@ limitations under the License.
 package g0b
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,9 +66,11 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 		s.Gates.VMs[vm.Name] = VMFacts{Boot: vm.Boot, Kernel: lab.KernelState{Release: vm.Boot.Release, BootID: vm.Name + "-boot"},
 			Clocksource: "kvm-clock"}
 	}
+	s.After.Host, s.After.VMs = s.Gates.Host, s.Gates.VMs
 	for _, f := range evidenceFiles(evidenceCall) {
 		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
 	}
+	writeFile(t, filepath.Join(d.StateDir, "builds", b.BuildID, "build.json"), "{}\n")
 	return s, d, rc
 }
 
@@ -173,5 +177,89 @@ func TestEvidenceNotStarted(t *testing.T) {
 	want := []runjson.Reason{"precondition/image-id: ua-1: config sha256:5 ?", "declared-limit/epsilon-rel: ua-2: 25 ms"}
 	if err != nil || !slices.Equal(r.NotStarted, want) {
 		t.Errorf("got %v, %q, want %q", err, r.NotStarted, want)
+	}
+}
+
+func TestEvidenceBootFive(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vms []string
+	for _, b := range r.Lab.Boot {
+		vms = append(vms, string(b.VM))
+		if b.BuildRecordSHA256 != runjson.SHA256(sha([]byte("{}\n"))) || b.KernelPath != testKernel {
+			t.Errorf("boot of %s: %+v", b.VM, b)
+		}
+	}
+	if !slices.Equal(vms, lab.G0b().Names()) {
+		t.Errorf("boot baselines for %v, want %v", vms, lab.G0b().Names())
+	}
+	// A build record that lacks a VM leaves run.json invalid.
+	d.Build.VMs = d.Build.VMs[1:]
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !strings.Contains(fmt.Sprint(r.Validate()), "lab.boot: are for") {
+		t.Errorf("four boot baselines: %v, %v", err, r.Validate())
+	}
+	if err := os.Remove(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "build.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Evidence(s, d, rc, evidenceCall); err == nil {
+		t.Error("no build record: no error")
+	}
+}
+
+func TestEvidenceStealSix(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.After.StealWindows = []lab.Window{{From: s.Start.Add(-time.Minute), To: s.Start.Add(-30 * time.Second)},
+		{From: s.Start.Add(10 * time.Second), To: s.Start.Add(12 * time.Second)}}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hosts []string
+	for _, st := range r.Lab.StealTime {
+		hosts = append(hosts, string(st.Host))
+		if st.File != runjson.ID("steal-"+string(st.Host)) {
+			t.Errorf("steal of %s in %s", st.Host, st.File)
+		}
+	}
+	if !slices.Equal(hosts, lab.G0b().StealHosts()) || r.Lab.StealThreshold != 0.10 {
+		t.Errorf("steal for %v, threshold %v; want %v, 0.10", hosts, r.Lab.StealThreshold, lab.G0b().StealHosts())
+	}
+	// Only the window in the run counts.
+	m := r.Lab.Maintenance
+	if len(m) != 1 || !m[0].From.Equal(s.Start.Add(10*time.Second)) || m[0].Record != "steal-lab-host" || m[0].Source != "steal-time" {
+		t.Errorf("maintenance: %+v", m)
+	}
+}
+
+func TestEvidenceKernelState(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	vm := s.After.VMs["ua-2"]
+	vm.Kernel.Tainted = 512
+	s.After.VMs = maps.Clone(s.After.VMs)
+	s.After.VMs["ua-2"], s.After.TaintAdded = vm, 512
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Lab.KernelState
+	machines := func(rs []runjson.KernelReading) (out []string) {
+		for _, kr := range rs {
+			out = append(out, string(kr.Host))
+		}
+		return out
+	}
+	want := slices.Sorted(slices.Values(append([]string{lab.HostRole}, lab.G0b().Names()...)))
+	if !slices.Equal(machines(k.Before), want) || !slices.Equal(machines(k.After), want) || len(k.Declared.Releases) != 6 {
+		t.Errorf("kernels before %v, after %v, declared %v; want %v", machines(k.Before), machines(k.After), k.Declared.Releases, want)
+	}
+	if !k.TaintAdded || k.After[3].Host != "ua-2" || k.After[3].Tainted != 512 || k.Before[0].Record != "kernel-before" || k.After[0].Record != "kernel-after" {
+		t.Errorf("kernel state: %+v", k)
+	}
+	s.Measured = false
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Lab.KernelState.After != nil {
+		t.Errorf("a run not measured: %v, after %+v", err, r.Lab.KernelState.After)
 	}
 }

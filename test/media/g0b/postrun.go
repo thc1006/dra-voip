@@ -106,7 +106,7 @@ func PostRun(ctx context.Context, d Deps, rc RunContext, before GateResult) (Aft
 		}
 		a.StealWindows = lab.StealWindows(s, StealThreshold)
 	}
-	for name, v := range map[string]any{"host.json": a.Host, "vms.json": a.VMs, "after.json": a} {
+	for name, v := range map[string]any{"host.json": a.Host, "vms.json": a.VMs, "after.json": a, "kernel.json": kernelStates(a.Host, a.VMs)} {
 		if err := lab.WriteRecord(filepath.Join(rc.Dir, "lab", "after", name), v); err != nil {
 			return a, err
 		}
