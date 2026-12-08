@@ -25,26 +25,28 @@ import (
 )
 
 // TestPoliciesBound checks that the chart renders each admission policy,
-// failing closed, with one denying binding of the same name, limited to
-// the managed namespaces where the policy covers only them.
+// failing closed, with one denying binding of the same name, limited by
+// namespace name where the policy covers only some namespaces.
 func TestPoliciesBound(t *testing.T) {
-	inManaged := map[string]bool{
-		"relay-ledger.dra.voip":             true,
-		"endpointownerships.dra.voip":       false,
-		"endpointownership-status.dra.voip": false,
-		"relayepochs.dra.voip":              false,
-		"blockquarantines.dra.voip":         false,
-		"crds.dra.voip":                     false,
-		"resourceslices.dra.voip":           false,
-		"deviceclasses.dra.voip":            false,
-		"relay-interactive.dra.voip":        true,
-		"resourceclaims.dra.voip":           false,
-		"extended-resource.dra.voip":        false,
+	relays := []string{"relay-a", "relay-b"}
+	want := map[string][]string{
+		"relay-ledger.dra.voip":             relays,
+		"endpointownerships.dra.voip":       nil,
+		"endpointownership-status.dra.voip": nil,
+		"relayepochs.dra.voip":              nil,
+		"blockquarantines.dra.voip":         nil,
+		"crds.dra.voip":                     nil,
+		"resourceslices.dra.voip":           nil,
+		"deviceclasses.dra.voip":            nil,
+		"relay-interactive.dra.voip":        relays,
+		"resourceclaims.dra.voip":           nil,
+		"extended-resource.dra.voip":        nil,
+		"devicetaintrules.dra.voip":         nil,
+		"pod-security-labels.dra.voip":      nil,
+		"run-as-user.dra.voip":              {namespace},
 	}
 	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}")
-	managed := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
-		{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpIn, Values: []string{"relay-a", "relay-b"}}}}
-	got := map[string]bool{}
+	got := map[string][]string{}
 	for _, o := range objs {
 		if o.kind != "ValidatingAdmissionPolicy" {
 			continue
@@ -60,16 +62,19 @@ func TestPoliciesBound(t *testing.T) {
 		if s.PolicyName != o.name || !reflect.DeepEqual(s.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) || s.ParamRef != nil {
 			t.Errorf("binding %s: %+v, want policy %s with action Deny only", o.name, s, o.name)
 		}
-		var sel *metav1.LabelSelector
-		if s.MatchResources != nil {
-			sel = s.MatchResources.NamespaceSelector
+		got[o.name] = nil
+		if s.MatchResources == nil || s.MatchResources.NamespaceSelector == nil {
+			continue
 		}
-		got[o.name] = sel != nil
-		if sel != nil && !reflect.DeepEqual(sel, managed) {
-			t.Errorf("binding %s selects namespaces %+v, want %+v", o.name, sel, managed)
+		sel := s.MatchResources.NamespaceSelector
+		if len(sel.MatchLabels) != 0 || len(sel.MatchExpressions) != 1 || sel.MatchExpressions[0].Key != "kubernetes.io/metadata.name" ||
+			sel.MatchExpressions[0].Operator != metav1.LabelSelectorOpIn {
+			t.Errorf("binding %s selects namespaces %+v, want them by name", o.name, sel)
+			continue
 		}
+		got[o.name] = sel.MatchExpressions[0].Values
 	}
-	if !reflect.DeepEqual(got, inManaged) {
-		t.Errorf("policies, true when limited to the managed namespaces: %v, want %v", got, inManaged)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("policies and the namespaces they cover, nil for all:\n got %q\nwant %q", got, want)
 	}
 }
