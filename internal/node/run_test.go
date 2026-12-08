@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
@@ -324,64 +325,77 @@ func TestRunNewBootWritesNonce(t *testing.T) {
 	}
 }
 
+// leaveIntent starts and stops a node on dir, then leaves in open in its
+// state.db, sent once unless it is Written, as a process that ended
+// would; without a base, its base is the record as the node left it.
+func leaveIntent(t *testing.T, tn *testNode, dir string, in reconcile.Intent) {
+	t.Helper()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.Ledger = &Ledger{DB: db, Record: tn.api.eo.Name, Now: time.Now, GrantFiles: tn.grantFiles}
+	in.BaseRV = cmp.Or(in.BaseRV, tn.api.eo.ResourceVersion)
+	err = tn.Ledger.Update(func(tx reconcile.Tx) error {
+		local, acked, err := tx.Gens()
+		if err != nil {
+			return err
+		}
+		in.TargetGen = local + 1
+		if err := tx.SetGens(in.TargetGen, acked); err != nil {
+			return err
+		}
+		if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil || in.State == reconcile.Written {
+			return err
+		}
+		w, err := tx.NextWriteID()
+		if err != nil {
+			return err
+		}
+		return tx.AddAttempt(in.TxnID, w)
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sentGrant is testUID's grant intent, sent.
+var sentGrant = reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.Grant, State: reconcile.Sent,
+	Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID, PodUID: testPod}}
+
 // An intent an earlier process left open is settled at the next start
 // (decision 8): one never sent is abandoned, and a sent one goes through
 // RetryCAS, so that a later Prepare grants.
 func TestRunSettlesLeftIntents(t *testing.T) {
 	for _, c := range []struct {
 		name  string
-		kind  reconcile.RelaxKind
 		st    reconcile.IntentState
 		stale bool // the base resourceVersion moved since the CAS
+		grant bool
 	}{
-		{"never sent", reconcile.CoolingToAvailable, reconcile.Written, false},
-		{"sent on a base that moved", reconcile.CoolingToAvailable, reconcile.Sent, true},
-		{"grant sent on its base", reconcile.Grant, reconcile.Sent, false},
+		{"never sent", reconcile.Written, false, false},
+		{"sent on a base that moved", reconcile.Sent, true, false},
+		{"grant sent on its base", reconcile.Sent, false, true},
 	} {
 		tn := newTestNode(t)
 		tn.api.eo = testEO()
 		tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 		dir := t.TempDir()
-		r := startRunIn(t, tn, dir)
-		r.devices(t, 1)
-		if err := r.stop(); err != nil {
-			t.Fatal(err)
-		}
-		db, err := state.OpenDB(filepath.Join(dir, state.DBName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		tn.Ledger = &Ledger{DB: db, Record: tn.api.eo.Name, Now: time.Now, GrantFiles: tn.grantFiles}
-		in := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: c.kind, State: c.st, BaseRV: tn.api.eo.ResourceVersion,
+		in := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.CoolingToAvailable, State: c.st,
 			Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
-		if c.kind == reconcile.Grant {
-			in.Body = reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID, PodUID: testPod}
+		if c.grant {
+			in = sentGrant
 		}
 		if c.stale {
 			in.BaseRV = "1"
 		}
-		err = tn.Ledger.Update(func(tx reconcile.Tx) error {
-			local, acked, err := tx.Gens()
-			if err != nil {
-				return err
-			}
-			in.TargetGen = local + 1
-			if err := tx.SetGens(in.TargetGen, acked); err != nil {
-				return err
-			}
-			if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil {
-				return err
-			}
-			w, err := tx.NextWriteID()
-			if err != nil {
-				return err
-			}
-			return tx.AddAttempt(in.TxnID, w)
-		})
-		if err := errors.Join(err, db.Close()); err != nil {
-			t.Fatal(err)
-		}
-		r = startRunIn(t, tn, dir)
+		leaveIntent(t, tn, dir, in)
+		r := startRunIn(t, tn, dir)
 		r.devices(t, 1)
 		var perr error
 		for range 5 {
@@ -396,6 +410,27 @@ func TestRunSettlesLeftIntents(t *testing.T) {
 		if err := r.stop(); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
+	}
+}
+
+// A grant left Sent stays for the claim's next Prepare, which settles and
+// commits it in one call: a start before that Prepare leaves it as it is,
+// so that the start after it does not find the CAS on the record (row 5).
+func TestRunRestartsWithSentGrant(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	leaveIntent(t, tn, dir, sentGrant)
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Errorf("Prepare after two starts: %v", err)
 	}
 }
 
