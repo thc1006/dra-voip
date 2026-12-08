@@ -36,13 +36,18 @@ type RTCPPoint struct {
 // RTCPLegs judges, for M01 alone, that every leg of the call d with legs
 // l carries RTCP at each capture point. A point not whole over its
 // interval gives a void capture-completeness judgment instead; a missing
-// leg at a whole point fails under content/rtcp-missing. Which ports the
-// RTCP used is RTCPSeen's to judge, so a leg here is its two hosts.
+// leg at a whole point fails under content/rtcp-missing; no point at all
+// is void too. Which ports the RTCP used is RTCPSeen's to judge, so a leg
+// here is its two hosts.
 func RTCPLegs(d Direction, l Legs, points []RTCPPoint) []Judgment {
 	j := Judgment{Direction: d, Kind: RTCP, Result: Holds}
 	var voids []Judgment
 	ua := [2]netip.Addr{l.Caller.RTP.Addr(), l.Callee.RTP.Addr()}
 	relay := [2]netip.Addr{l.RelayForCaller.RTP.Addr(), l.RelayForCallee.RTP.Addr()}
+	if len(points) == 0 {
+		return []Judgment{{Direction: d, Kind: CaptureCompleteness, Result: Void,
+			Reasons: []string{ObservationCaptureReady.Reason("no capture point")}}}
+	}
 	for _, p := range points {
 		j.Evidence = append(j.Evidence, p.Point.ID)
 		if ok, why, _ := p.Point.Check(); !ok {

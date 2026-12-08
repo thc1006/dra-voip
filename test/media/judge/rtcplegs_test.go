@@ -117,3 +117,12 @@ func TestRTCPFailNextToVoid(t *testing.T) {
 		t.Errorf("%q, want %q", got, want)
 	}
 }
+
+// TestRTCPLegsNoPoint voids the check when no capture point is given,
+// as NotSeen does: nothing seen is no evidence that every leg had RTCP.
+func TestRTCPLegsNoPoint(t *testing.T) {
+	got := audioSummary(judge.RTCPLegs(dir, callLegs, nil))
+	if want := []string{"capture-completeness void observation-requirement/capture-ready"}; !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
