@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,6 +74,10 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", used},
 		{"m01", "-out", out, "-out-root", t.TempDir()},
 		{"m01", "-out", out, "-min-available", "lots"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0", "-relay", "10.89.1.3"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205"},
+		{"portblock", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3"},
 	} {
 		code, _, stderr := run2(args...)
 		if code != 2 || !strings.Contains(stderr, "usage: g0run m01 (-out DIR | -out-root DIR)") {
@@ -107,6 +112,27 @@ func TestDocker(t *testing.T) {
 		if _, err := os.Stat(f); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: %v, want it missing", f, err)
 		}
+	}
+}
+
+func TestKindNetwork(t *testing.T) {
+	fakePodman(t, "")
+	var got topology.Topology
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, tp topology.Topology, _, _ string, _ g0a.Call) (g0a.Session, error) {
+		got = tp
+		return g0a.Session{}, errors.New("stop here")
+	}
+	t.Cleanup(func() { runM01 = g0a.RunM01 })
+	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3")
+	if code != 1 || got.Network != "dravoip-g1-demo" || !got.RelaysOutside || len(got.Relays) != 1 || got.Relays[0].IP != netip.MustParseAddr("10.89.1.3") {
+		t.Errorf("exit %d, stderr %q, network %q, relays %v outside %v; want 1 and relay-1 at 10.89.1.3 outside dravoip-g1-demo",
+			code, stderr, got.Network, got.Relays, got.RelaysOutside)
+	}
+	code, _, stderr = run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205")
+	if want := "relay 10.89.1.205 is the address of Kamailio or a UA"; code != 2 || !strings.Contains(stderr, want) {
+		t.Errorf("relay at Kamailio's address: exit %d, stderr %q; want 2 and %q", code, stderr, want)
 	}
 }
 

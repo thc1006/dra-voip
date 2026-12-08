@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -45,6 +46,7 @@ import (
 )
 
 const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min-available GiB]
+                 [-network NAME -subnet CIDR -relay IP]
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
@@ -53,7 +55,10 @@ m01 calls ua-b from ua-a through relay-1 for the duration, in whole seconds
 from 5s to 30m, then writes the smoke checks to DIR/smoke.txt and stdout,
 the first of them the run itself, and the run's record to DIR/run.json.
 DIR must be missing or empty. With -out-root, DIR is a new directory named
-by the run ID under the root, printed first on stdout. The run needs
+by the run ID under the root, printed first on stdout. With -network, the
+call runs on NAME, the network of a G1 kind cluster with subnet CIDR,
+through the relay at IP, which runs outside the call; g0run neither
+creates nor removes them. The run needs
 MemAvailable over -min-available GiB, by default DRAVOIP_MIN_AVAILABLE_GIB
 or 4, and the CONTAINER_RUNTIME command, podman by default, on PATH; with
 docker, the capture runs tcpdump on the host through sudo -n. Exit status:
@@ -93,13 +98,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return analyzeDir(args[1:], stdout, stderr)
 	}
 	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
-	t := topology.G0a()
-	o, err := parse(args, t)
+	o, err := parse(args, topology.G0a())
 	if err != nil {
 		warn(fmt.Errorf("%w\n%s", err, usage))
 		return 2
 	}
-	c, dir := o.call, o.dir
+	t, c, dir := o.t, o.call, o.dir
 	if err := g0a.CheckMemoryFloor(o.minAvailable); err != nil {
 		warn(err)
 		return 1
@@ -259,11 +263,12 @@ type runOpts struct {
 	call         g0a.Call
 	dir, root    string
 	minAvailable string
-	nftclock     string // portblock's, absolute
+	nftclock     string            // portblock's, absolute
+	t            topology.Topology // G0a's, or the kind network's of -network
 }
 
 func parse(args []string, t topology.Topology) (runOpts, error) {
-	o := runOpts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}}
+	o := runOpts{call: g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, t: t}
 	if len(args) == 0 || (args[0] != "m01" && args[0] != "portblock") {
 		return o, errors.New("no m01, portblock, analyze or ng-sizes")
 	}
@@ -272,8 +277,12 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	f.SetOutput(io.Discard)
 	f.StringVar(&o.dir, "out", "", "")
 	f.StringVar(&o.root, "out-root", "", "")
+	var network, subnet, relay string
 	if o.kind == "m01" {
 		f.DurationVar(&o.call.Duration, "duration", 20*time.Second, "")
+		f.StringVar(&network, "network", "", "")
+		f.StringVar(&subnet, "subnet", "", "")
+		f.StringVar(&relay, "relay", "", "")
 	} else {
 		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
 	}
@@ -292,11 +301,25 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		return o, errors.New("want one of -out and -out-root")
 	case f.NArg() > 0:
 		return o, fmt.Errorf("unexpected %q", f.Args())
+	case (network == "") != (subnet == "") || (network == "") != (relay == ""):
+		return o, errors.New("-network, -subnet and -relay go together")
+	}
+	if network != "" {
+		p, perr := netip.ParsePrefix(subnet)
+		ip, aerr := netip.ParseAddr(relay)
+		if err := errors.Join(perr, aerr); err != nil {
+			return o, err
+		}
+		k, err := topology.Kind(network, p, ip)
+		if err != nil {
+			return o, err
+		}
+		o.t = k
 	}
 	if _, err := strconv.ParseUint(cmp.Or(o.minAvailable, "4"), 10, 16); err != nil {
 		return o, fmt.Errorf("-min-available %q is not a whole number of GiB", o.minAvailable)
 	}
-	if _, err := g0a.CallerArgs(t, o.call); err != nil {
+	if _, err := g0a.CallerArgs(o.t, o.call); err != nil {
 		return o, err
 	}
 	if o.dir == "" {
