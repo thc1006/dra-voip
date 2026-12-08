@@ -20,8 +20,8 @@
 # fakes, with fake podman, kubectl, go and sleep on PATH, so no cluster or
 # container is made. Each fake logs its arguments to $FAKE_LOG/<name>.
 # FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=laststate
-# gives its watch only a last state, and FAKE_FAIL=kamailio removes the
-# Kamailio image. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to print passing checks
+# gives its watch only a last state, FAKE_FAIL=gone keeps it from going
+# away, and FAKE_FAIL=kamailio removes the Kamailio image. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to print passing checks
 # too.
 
 # The fakes' bodies are expanded when the fakes run.
@@ -32,7 +32,8 @@ hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
-export FAKE_LOG=$tmp/log FAKE_FAIL=''
+export FAKE_LOG=$tmp/log FAKE_FAIL='' REAL_SLEEP
+REAL_SLEEP=$(command -v sleep)
 
 # fake PATH NAME BODY writes a fake that logs its arguments, then runs BODY.
 fake() {
@@ -80,17 +81,28 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get node") echo uuid-1 ;;
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}}]}" ;;
   "get relayepochs") echo "{\"items\": [{}]}" ;;
-  "wait -n") [[ $FAKE_FAIL != ready ]] ;;
+  "wait -n")
+    case $FAKE_FAIL in
+      ready) [[ $* == *--for=delete* ]] ;;
+      gone) [[ $* != *--for=delete* ]] ;;
+    esac
+    ;;
   # Like a Pod with restartPolicy Never, relay-1 is gone once deleted; its
   # last status is seen only by a watch.
   "get -n")
     if [[ $* == *--watch* ]]; then
+      # The watch starts a moment later, finds relay-1 only if it is not
+      # deleted yet, and runs until it is stopped.
+      echo $$ >"$FAKE_LOG/watch.pid"
+      "$REAL_SLEEP" 0.5
+      ! grep -q " delete -n " "$FAKE_LOG/kubectl" || exit 1
       echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"running\": {}}}]}}"
       if [[ $FAKE_FAIL == laststate ]]; then
         echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"running\": {}}, \"lastState\": {\"terminated\": {\"message\": \"old\"}}}]}}"
-        exit
+      else
+        echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"terminated\": {\"message\": \"demo media\"}}}]}}"
       fi
-      echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"terminated\": {\"message\": \"demo media\"}}}]}}"
+      exec "$REAL_SLEEP" 60
     elif grep -q " delete -n " "$FAKE_LOG/kubectl"; then
       exit 1
     else
@@ -101,7 +113,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     if [[ $5 != dra-voip-system ]]; then echo "relay log"; exit; fi
     printf "%s\n" started "dravoip-event {\"seq\": 1, \"kind\": \"prepare\"}" \
       "dravoip-event {\"seq\": 2, \"kind\": \"unprepare\"}" "dravoip-event {\"seq\": 3, \"kind\": \"prepare\"}" ;;
-  "get pods") printf "%s\n" "node-a dravoip-g1-demo-worker" "node-b dravoip-g1-demo-worker2" ;;
+  "get pods")
+    if [[ $* == *" -l app.kubernetes.io/name=dra-voip-node "* ]]; then
+      printf "%s\n" "node-a dravoip-g1-demo-worker" "node-b dravoip-g1-demo-worker2"
+    fi
+    ;;
   # Each read is newer than the one before: the RelayEpoch is e<reads>.
   "get endpointownerships,relayepochs,resourceslices")
     n=$(grep -c "get endpointownerships" "$FAKE_LOG/kubectl")
@@ -132,6 +148,14 @@ check() { # NAME COMMAND...
 has() { grep -qF -- "$1" <<<"$err"; }
 logged() { grep -qF -- "$2" "$tmp/log/$1" 2>/dev/null; }
 steps() { [[ $(cat "$tmp/out/steps.txt") == "$1" ]]; }
+# gone PID: process PID has ended within 5 s.
+gone() {
+  for _ in {1..50}; do
+    case $(ps -o stat= -p "$1") in '' | Z*) return 0 ;; esac
+    "$REAL_SLEEP" 0.1
+  done
+  return 1
+}
 # before A B: a fake logged A before B.
 before() {
   local a b
@@ -248,6 +272,11 @@ check "a relay not Ready shows its log" has "relay log"
 repo
 FAKE_FAIL=laststate KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a last state alone fails demo" has "no termination message of relay-1"
+
+repo
+FAKE_FAIL=gone KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay that stays fails demo" grep -qxF "demo: stopped at: the relay's end" "$tmp/out/steps.txt"
+check "a demo that fails stops its watch of relay-1" gone "$(<"$tmp/log/watch.pid")"
 
 repo
 FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
