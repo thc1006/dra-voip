@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -32,8 +33,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -43,7 +46,10 @@ import (
 // Variant name what the run was of, such as M01. Injections are its
 // injected faults; Tools, the SHA-256 of the tools it mounted, by name.
 // RelaysOutside are the containers of Topology's relays that run outside
-// the run, named as in Topology.
+// the run, named as in Topology. Purpose is smoke if empty; a calibration
+// or baseline run also has its Seed, the Judgments of its analysis.File,
+// the FirstRTPOffsets of its directions, and either
+// its Calibration or its Outcome and the OracleSHA256 it was judged by.
 type EvidenceInput struct {
 	Dir             string
 	CaseID, Variant string
@@ -54,13 +60,21 @@ type EvidenceInput struct {
 	Injections      []runjson.Injection
 	Tools           map[string]string
 	RelaysOutside   []Container
+	Purpose         runjson.Purpose
+	Seed            *runjson.Seed
+	Judgments       []judge.Judgment
+	FirstRTPOffsets map[runjson.DirectionKey]time.Duration
+	Calibration     *runjson.Calibration
+	Outcome         *runjson.Outcome
+	OracleSHA256    runjson.SHA256
 }
 
-// Evidence returns the run.json record of a G0a smoke run, all but its
-// checks, which SmokeChecks gives.
+// Evidence returns the run.json record of a G0a run, all but the checks
+// of a smoke run, which SmokeChecks gives.
 func Evidence(in EvidenceInput) (runjson.Run, error) {
 	r := runjson.Run{SchemaVersion: runjson.SchemaVersion, CaseID: in.CaseID, Variant: runjson.Variant(in.Variant), Attempt: 1,
-		Purpose: "smoke", Environment: "g0a-podman", Start: in.Session.Start, End: in.Session.End}
+		Purpose: cmp.Or(in.Purpose, "smoke"), Environment: "g0a-podman", Start: in.Session.Start, End: in.Session.End,
+		Seed: in.Seed, Calibration: in.Calibration, Outcome: in.Outcome, OracleSHA256: in.OracleSHA256}
 	if in.Runtime != nil && in.Runtime.Name == "docker" {
 		r.Environment = "g0a-docker"
 	}
@@ -157,6 +171,14 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	for _, inj := range in.Injections {
 		if inj.Kind != "pre-block" {
 			r.Events.FaultInjections++
+		}
+	}
+	for _, j := range in.Judgments {
+		r.Judgments = append(r.Judgments, judgment(j))
+	}
+	for i, d := range r.Directions {
+		if off, ok := in.FirstRTPOffsets[runjson.DirectionKey{CallID: d.CallID, From: d.From, To: d.To}]; ok {
+			r.Directions[i].FirstRTPOffsetMs = new(float64(off) / float64(time.Millisecond))
 		}
 	}
 	r.Commits, err = commits()
@@ -384,7 +406,7 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 		entry{"bridge-snmp-before", "ip-counters", snmpFiles[0]}, entry{"bridge-snmp-after", "ip-counters", snmpFiles[1]},
 		entry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"}, entry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"},
 		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
-		entry{"call-params", "call-params", CallFile})
+		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {
 		return nil, err
