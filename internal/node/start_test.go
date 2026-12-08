@@ -20,6 +20,7 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -238,5 +240,43 @@ func TestRebuildHeldClaims(t *testing.T) {
 			t.Errorf("held claim: files %v (same %v %v), socket %v; want the stored bytes and the socket",
 				err, bytes.Equal(ep, ep2), bytes.Equal(cdi, cdi2), askErr)
 		}
+	}
+}
+
+// An Unprepare during the CAS of an AuthorizeStart abandons the intent,
+// whose CAS still takes effect. The next start finds that txnID on the
+// record: row 11 takes the larger generations and goes on to row 12.
+func TestReconcileStartRow11(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Errorf("Unprepare in the CAS: %v", err)
+		}
+	}
+	if r := tn.authorize(t); r.Result == authority.OK {
+		t.Fatalf("reply %+v, want a refusal", r)
+	}
+	if err := tn.Reconcile.SyncTightenings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}, FirstSeen: 1})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := tn.api.eo.DeepCopy()
+	if err := tn.reconcileStart(context.Background(), ext); err != nil {
+		t.Fatalf("reconcileStart: %v", err)
+	}
+	g, err := tn.gen(t)
+	if want := uint64(ext.Status.Generation); err != nil || g.LocalGen < want || g.AckedGen != want {
+		t.Errorf("gens local %d acked %d, %v; want acked %d", g.LocalGen, g.AckedGen, err, want)
+	}
+	if b := tn.block(t); b.State != "Cleaning" || b.Epoch != (ids.EpochID{}) {
+		t.Errorf("block %s with epoch %v, want Cleaning with none", b.State, b.Epoch)
 	}
 }

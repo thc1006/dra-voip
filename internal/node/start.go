@@ -82,9 +82,9 @@ func (e *RowError) Error() string {
 }
 
 // reconcileStart runs the reconcile table for n's record against eo at
-// start (design L415): row 6 initializes the record and row 12 is the
-// normal case, where the first start of a boot writes its bootNonce; a
-// round without a conclusion is retried.
+// start (design L415): row 6 initializes the record, row 11 goes on to
+// row 12, and row 12 is the normal case, where the first start of a boot
+// writes its bootNonce; a round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -115,7 +115,12 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		}
 		l.WriteIDSeen = func(w ids.WriteID) bool { ok, _ := tx.WriteIDSeen(w); return ok }
 		d = reconcile.Evaluate(l, e)
-		if d.Row == 12 {
+		switch {
+		case d.Row == 11 && d.Then == 12:
+			// A CAS that came after its intent was abandoned: the larger
+			// generations, without its relaxation.
+			return tx.SetGens(max(l.LocalGen, e.Generation), max(l.AckedGen, e.Generation))
+		case d.Row == 12:
 			return tx.SetGens(l.LocalGen, e.Generation)
 		}
 		return nil
@@ -127,7 +132,7 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return fmt.Errorf("%w: record %s: the socket scan is not complete", reconcile.ErrRetry, n.Record)
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
-	case d.Row != 12:
+	case d.Row != 12 && d.Then != 12:
 		return &RowError{n.Record, d.Row}
 	}
 	open, err := n.settleLeft(ctx, l.OpenIntents)
