@@ -26,8 +26,10 @@ problem.
 
 ## Before you open a pull request
 
-Run `make verify test lint` and make sure it passes. The Go version is set in `go.mod`, and
-`make verify` also needs `shellcheck` and git 2.43 or later.
+Run `make verify test lint` and make sure it passes. The Go version is set in `go.mod`.
+`make verify` also needs `shellcheck`, `jq`, `python3`, `openssl`, `curl`, git 2.43 or later
+and a C compiler that can link static programs. Its `verify-codegen` step runs deepcopy-gen
+with `go run`, so it needs network access.
 
 Each new source file starts with the license header in `hack/boilerplate/`. This applies to
 `.go`, `.c`, `.h` and `.sh` files, `Makefile`, `Containerfile` and Kamailio `.cfg` files,
