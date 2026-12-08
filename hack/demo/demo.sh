@@ -24,7 +24,8 @@
 # relay runs RTPengine without ConfirmStart, so the block stays Starting
 # during the call: a demo-only departure from G1, which has no media. A
 # step that needs a piece not yet written stops the demo and names the
-# piece. Every step goes to OUT_DIR/steps.txt; the cluster is deleted at
+# piece. A Go image is built again unless _output/images records it for
+# HEAD. Every step goes to OUT_DIR/steps.txt; the cluster is deleted at
 # the end unless DEMO_KEEP=1. A change in the loaded kernel modules fails
 # the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
 # the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
@@ -162,9 +163,13 @@ created=1
 
 step "the images"
 images=()
+head=$(git -C "$root" rev-parse HEAD)
 for img in dra-voip-node voip-controller voip-relay; do
   need "images/$img/Containerfile" "I1 and I2"
-  [[ -f $root/_output/images/$img.json ]] || "$root/hack/build-images.sh" "$img"
+  # An image built at another commit holds that commit's binary.
+  if [[ $(jq -r .upstream.commit "$root/_output/images/$img.json" 2>/dev/null) != "$head" ]]; then
+    "$root/hack/build-images.sh" "$img"
+  fi
   images+=("$(jq -r .image "$root/_output/images/$img.json")")
 done
 podman image exists "$rtpengine" || "$root/hack/build-images.sh" rtpengine

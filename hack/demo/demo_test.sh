@@ -51,7 +51,7 @@ repo() {
 esac'
   fake "$r" hack/kind/build-node-image.sh 'mkdir -p "$1" && echo "{}" >"$1/node-image.json"'
   fake "$r" hack/build-images.sh 'mkdir -p "${0%/hack/*}/_output/images"
-echo "{\"image\": \"localhost/dra-voip/$1:t\"}" >"${0%/hack/*}/_output/images/$1.json"'
+echo "{\"image\": \"localhost/dra-voip/$1:t\", \"upstream\": {\"commit\": \"c1\"}}" >"${0%/hack/*}/_output/images/$1.json"'
   fake "$r" hack/kind/nft.sh ''
   fake "$r" hack/fetch-helm.sh 'echo "${0%/hack/*}/bin"'
   mkdir -p "$r/bin/v4.3.3"
@@ -64,6 +64,7 @@ fake "$tmp/bin" podman 'case "$1 $2" in
   inspect*) echo 10.89.1.3 ;;
 esac'
 fake "$tmp/bin" go 'echo "manifests of $*"'
+fake "$tmp/bin" git 'echo c1'
 fake "$tmp/bin" sleep ''
 # The second lsmod finds nf_conntrack under FAKE_FAIL=modules.
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
@@ -168,6 +169,17 @@ touch "$tmp/record.json"
 DEMO_KEEP=1 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "demo uses the node image recorded" test ! -e "$tmp/log/build-node-image.sh"
 check "DEMO_KEEP keeps the cluster" test "$(grep -c delete "$tmp/log/cluster.sh")" -eq 0
+
+# Only the image recorded for another commit is built again.
+repo
+mkdir -p "$r/_output/images"
+for img in dra-voip-node:c1 voip-controller:c1 voip-relay:c0; do
+  echo "{\"image\": \"localhost/dra-voip/${img%:*}:old\", \"upstream\": {\"commit\": \"${img#*:}\"}}" >"$r/_output/images/${img%:*}.json"
+done
+KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "demo builds again only the image of another commit" test "$(cat "$tmp/log/build-images.sh")" == voip-relay
+check "demo loads the image built for HEAD" logged cluster.sh \
+  "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:old localhost/dra-voip/voip-controller:old localhost/dra-voip/voip-relay:t"
 
 for missing in "images/voip-relay/Containerfile:I1 and I2:the images" \
   "hack/demo/manifests/main.go:N6:the demo's manifests" "hack/kind/nft.sh:G11:the nft rules"; do
