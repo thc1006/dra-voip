@@ -93,8 +93,10 @@ with the item's declared outcome and FILE's sha256. FILE is an
 oracle-v1.json; it need not be approved yet. N seeds nothing yet and is
 random by default. The outcome holds only once the run is judged, which
 g0run does not do yet. It writes the run check to DIR/checks.txt and
-stdout. Items it runs, with nftclock at PATH in relay-1's network
-namespace: T1 with variant 0ms, 200ms or 2000ms, which holds ua-b's
+stdout. Items it runs: the self-tests 1, 2 and 3, whose Kamailio config
+calls no relay, puts only the relay's answer in the SDP, or has the
+relay echo the caller's media; and, with nftclock at PATH in relay-1's
+network namespace, T1 with variant 0ms, 200ms or 2000ms, which holds ua-b's
 media back until that long after the connect; T5 with variant
 port-block, which drops ua-a's media 3 s after the connect and again,
 under a second rule, at 8 s; T7, which drops every second packet of

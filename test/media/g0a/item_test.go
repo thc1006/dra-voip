@@ -64,7 +64,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}} {
+	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4a"}} {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", item[0], item[1]); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
@@ -109,5 +109,21 @@ func modules(t *testing.T, loaded string) {
 	procModules = filepath.Join(t.TempDir(), "modules")
 	if err := os.WriteFile(procModules, []byte(loaded), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunItemSelfTests(t *testing.T) {
+	for variant, want := range map[string]string{
+		"1": "#!define G0_NO_RELAY\n",
+		"2": "#!define G0_ANSWER_ONLY\n",
+		"3": `#!define G0_OFFER_FLAGS "replace-origin media-echo=backwards"` + "\n",
+	} {
+		dir := runDir(t)
+		if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", variant); err != nil {
+			t.Fatalf("self-test %s: %v", variant, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("self-test %s: g0-variant.cfg %q, %v; want %q in it", variant, b, err, want)
+		}
 	}
 }

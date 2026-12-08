@@ -40,9 +40,11 @@ type deps struct {
 	waitConnect   func(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	maxContainers int
 	// extra is how many containers the run adds to a call's; nft, whether
-	// one of them is the nft-helper.
-	extra int
-	nft   bool
+	// one of them is the nft-helper; variant, how its Kamailio config
+	// differs from M01's.
+	extra   int
+	nft     bool
+	variant kamailiocfg.Variant
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -108,6 +110,9 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		return s, err
 	}
 	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {
+		return s, err
+	}
+	if err := writeVariant(dir, d.variant); err != nil {
 		return s, err
 	}
 	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep, mask: hostPaths(dir)}, t: t,

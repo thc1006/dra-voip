@@ -23,8 +23,17 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// selfTests are the Kamailio configs of the oracle's self-tests that
+// differ from M01 in that alone (11.1).
+var selfTests = map[string]kamailiocfg.Variant{
+	"1": {NoRelay: true},
+	"2": {AnswerOnly: true},
+	"3": {OfferFlags: []string{kamailiocfg.EchoBackwards}},
+}
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
 // baseline, with nftclock at host path bin where the item injects.
@@ -34,6 +43,13 @@ func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID
 
 func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
 	switch caseID {
+	case "selftest":
+		v, ok := selfTests[variant]
+		if !ok {
+			break
+		}
+		d.variant = v
+		return runSession(ctx, d, topology.G0a(), dir, runID, c)
 	case "T1":
 		delay, err := time.ParseDuration(variant)
 		if err != nil {
