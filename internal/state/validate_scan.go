@@ -26,26 +26,32 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// checkSchemaAndOwner is verification step 3: a schema this binary does
-// not support is Unreadable, and another machine's database Foreign.
-// Nothing else is read before them.
-func checkSchemaAndOwner(tx *bolt.Tx, machine string) (Report, error) {
+// checkSchemaAndOwner is verification step 3. It stores the schemas in
+// r, then sets r's verdict: Unreadable for a schema this binary does not
+// support, and Foreign for another machine's database. Nothing else is
+// read before them.
+func checkSchemaAndOwner(tx *bolt.Tx, machine string, r *Report) error {
 	schema, err := readMetaBinary(tx, "schema")
 	if err != nil {
-		return Report{}, err
+		return err
 	}
-	if s := binary.BigEndian.Uint32(schema); !slices.Contains(SupportedSchemas, s) {
-		return Report{Verdict: Unreadable, Evidence: fmt.Sprintf("schema %d, this binary reads %v", s, SupportedSchemas)}, nil
+	r.Schema = binary.BigEndian.Uint32(schema)
+	if w, err := readMetaBinary(tx, "writerMaxSchema"); err == nil {
+		r.WriterMaxSchema = binary.BigEndian.Uint32(w)
+	}
+	if !slices.Contains(SupportedSchemas, r.Schema) {
+		r.Verdict, r.Evidence = Unreadable, fmt.Sprintf("schema %d, this binary reads %v", r.Schema, SupportedSchemas)
+		return nil
 	}
 	var pu productUUID
 	k := []byte("productUUID")
 	if err := openJSON(metaPath, k, getValue(tx, metaPath, k), KindProductUUID, &pu); err != nil {
-		return Report{}, err
+		return err
 	}
 	if pu.ProductUUID != machine {
-		return Report{Verdict: Foreign, Evidence: fmt.Sprintf("product UUID %s, this machine's is %s", pu.ProductUUID, machine)}, nil
+		r.Verdict, r.Evidence = Foreign, fmt.Sprintf("product UUID %s, this machine's is %s", pu.ProductUUID, machine)
 	}
-	return Report{}, nil
+	return nil
 }
 
 // scan is verification step 4: it opens every value, checks that each

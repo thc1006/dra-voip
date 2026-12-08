@@ -53,6 +53,9 @@ type Report struct {
 	// LostCommit is a usable database whose newest meta page is not
 	// valid: the last commit may be lost.
 	LostCommit bool `json:"lostCommit,omitempty"`
+	// The stored meta/schema and meta/writerMaxSchema, 0 if not read.
+	Schema          uint32 `json:"schema,omitempty"`
+	WriterMaxSchema uint32 `json:"writerMaxSchema,omitempty"`
 }
 
 // selfExe is this binary, which runs the verification.
@@ -158,7 +161,7 @@ func verifyFile(path, productUUID string) (r Report) {
 		if checked != nil {
 			return nil
 		}
-		if r, err = checkSchemaAndOwner(tx, productUUID); err != nil || r.Verdict != 0 {
+		if err := checkSchemaAndOwner(tx, productUUID, &r); err != nil || r.Verdict != 0 {
 			return err
 		}
 		return scan(tx, &at)
@@ -166,10 +169,11 @@ func verifyFile(path, productUUID string) (r Report) {
 	if checked != nil {
 		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}
 	}
-	if err == nil && r.Verdict != 0 {
-		return r
+	if err != nil {
+		schema, writer := r.Schema, r.WriterMaxSchema
+		r = failed(err)
+		r.Schema, r.WriterMaxSchema = schema, writer
 	}
-	r = failed(err)
 	r.LostCommit = lost && r.Verdict == 0
 	return r
 }

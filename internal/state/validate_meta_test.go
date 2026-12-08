@@ -70,15 +70,10 @@ func TestCheckMetas(t *testing.T) {
 		newer, older = older, newer
 	}
 	big := filepath.Join(t.TempDir(), "big.db")
-	db, err = bolt.Open(big, 0o600, &bolt.Options{PageSize: 16384})
-	if err != nil {
+	b16 := bytes16K(t)
+	if err := os.WriteFile(big, b16, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mustUpdate(t, db, func(tx *bolt.Tx) error { _, err := tx.CreateBucket([]byte("meta")); return err })
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	b16, _ := os.ReadFile(big)
 
 	for _, tc := range []struct {
 		name string
@@ -107,6 +102,22 @@ func TestCheckMetas(t *testing.T) {
 	if _, err := OpenDB(big); verdict(err) != Unreadable {
 		t.Errorf("OpenDB of 16 KiB pages: %v, want unreadable", err)
 	}
+}
+
+// bytes16K is a bbolt file with 16 KiB pages.
+func bytes16K(t *testing.T) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "big.db")
+	db, err := bolt.Open(path, 0o600, &bolt.Options{PageSize: 16384})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, db, func(tx *bolt.Tx) error { _, err := tx.CreateBucket([]byte("meta")); return err })
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	return b
 }
 
 // Whatever its bytes, a verification ends with a verdict in time.
