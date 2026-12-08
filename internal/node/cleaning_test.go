@@ -277,6 +277,37 @@ func TestCoolingInboundBeforeLock(t *testing.T) {
 	}
 }
 
+// A block that was cooling when the host rebooted cools again from the
+// start of the new boot, from a counter base of 0 (design L721).
+func TestCoolingFromEarlierBoot(t *testing.T) {
+	for _, c := range []struct {
+		packets uint64
+		want    string
+	}{{0, "Available"}, {3, "Quarantined"}} {
+		tn := newTestNode(t)
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+				b.State, b.StateBootID, b.StateBoottime, b.CoolingBase = "Cooling", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", 42, 7
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tn.Packets = func(context.Context, string) (uint64, error) { return c.packets, nil }
+		ctx := context.Background()
+		tn.Boottime = func() int64 { return int64(time.Hour) }
+		err = tn.FinishCooling(ctx)
+		if b := tn.block(t); err != nil || b.State != "Cooling" || b.StateBootID != tn.BootID || b.StateBoottime != int64(time.Hour) || b.CoolingBase != 0 {
+			t.Errorf("%d packets: first round %v, block %+v; want Cooling since now in this boot from base 0", c.packets, err, b)
+		}
+		tn.Boottime = func() int64 { return int64(time.Hour + CoolingTime) }
+		if err := tn.FinishCooling(ctx); err != nil || tn.block(t).State != c.want {
+			t.Errorf("%d packets: after CoolingTime %v, block %s, want %s", c.packets, err, tn.block(t).State, c.want)
+		}
+	}
+}
+
 // A cooled block's relaxation whose CAS answer was lost is settled by the
 // next round, instead of holding the record.
 func TestCoolingAfterLostCAS(t *testing.T) {

@@ -220,9 +220,10 @@ const CoolingTime = 30 * time.Second
 // FinishCooling offers again, through a relaxation, each block without
 // a holder that cooled for CoolingTime in this boot with no inbound
 // media packets since its base. Packets since, or a counter below the
-// base, put the block in Quarantined instead (design L712, L713). A
-// relaxation confirmed after its answer was lost is committed first; no
-// other begins while it is open.
+// base, put the block in Quarantined instead (design L712, L713). A block
+// cooling since an earlier boot starts cooling again. A relaxation
+// confirmed after its answer was lost is committed first; no other
+// begins while it is open.
 func (n *Node) FinishCooling(ctx context.Context) error {
 	var cooled []state.NamedBlock
 	var confirmed *reconcile.Intent
@@ -238,13 +239,27 @@ func (n *Node) FinishCooling(ctx context.Context) error {
 			return nil
 		}
 		all, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
 		for _, b := range all {
-			if b.State == "Cooling" && b.ClaimUID == "" && b.StateBootID == n.BootID &&
-				time.Duration(n.Boottime()-b.StateBoottime) >= CoolingTime {
+			switch {
+			case b.State != "Cooling":
+			case b.StateBootID != n.BootID:
+				// Cooling starts again in a new boot, from a base of 0: the
+				// counters are this boot's (design L721).
+				err := tx.tx.ChangeBlock(n.Record, b.Name, func(r *state.BlockRecord) error {
+					r.StateBootID, r.StateBoottime, r.CoolingBase = n.BootID, n.Boottime(), 0
+					return nil
+				})
+				if err != nil {
+					return err
+				}
+			case b.ClaimUID == "" && time.Duration(n.Boottime()-b.StateBoottime) >= CoolingTime:
 				cooled = append(cooled, b)
 			}
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
