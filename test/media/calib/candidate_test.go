@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/calib"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
@@ -37,7 +38,7 @@ func candidateRuns() []calib.Run {
 	stop := calRun("g0a-podman", "stop-relay", 1e-3, 1, 50)
 	stop.Injection = &calib.Injection{PreCutMs: 10, WidthMs: 2, FinishedAtMinusEMaxMs: new(3.0)}
 	wrongIP := calRun("g0a-podman", "wrong-advertised-ip", 1e-3, 2, 40)
-	wrongIP.Directions[0] = calib.Direction{Key: ab, SendErrorGapMaxMs: 1030}
+	wrongIP.Directions[0] = calib.Direction{Key: ab, SendErrorGapMaxMs: calib.Ms(judge.SendErrorPeriod) + 10}
 	block := calRun("g0a-podman", "port-block", 1e-3, 3, 90)
 	block.Injection = &calib.Injection{PreCutMs: 18, WidthMs: 0.5}
 	block.Load = calib.Load{CPUSomeAvg10: 1.5, LoadAvg1: 3, Containers: 6}
@@ -87,6 +88,10 @@ func TestCandidate(t *testing.T) {
 	}
 	if b.PreCutTolMs.PortBlock != 27.001 || b.InjectionWidthMs != (oracle.Distribution{N: 1, MinMs: 0.5, MedianMs: 0.5, MaxMs: 0.5}) {
 		t.Errorf("pre-cut %+v, width %+v, want 27.001 ms and one width of 0.5 ms", b.PreCutTolMs, b.InjectionWidthMs)
+	}
+	// 10 ms over the period, and half of it and the log's 1 ms on top.
+	if b.SendErrorTolMs != 16 {
+		t.Errorf("Error sending RTP tolerance %g ms, want 16 ms", b.SendErrorTolMs)
 	}
 	if l := b.Load; l.LoadAvg1 != (oracle.Interval{Lo: 0, Hi: 3}) || l.Containers != (oracle.Interval{Lo: 0, Hi: 6}) {
 		t.Errorf("load %+v, want 0 to 3 and 0 to 6 containers", l)

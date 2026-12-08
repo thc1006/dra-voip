@@ -21,12 +21,9 @@ import (
 	"math"
 	"slices"
 
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
-
-// sendErrorPeriodMs is how often pjsua logs Error sending RTP when no
-// packet goes out: every 51st of 20 ms packets (stream.c L71).
-const sendErrorPeriodMs = 51 * 20
 
 // Candidate returns p with b, which Compose filled from runs, in place of
 // the batch of its name, completed from the same runs: the derived tail
@@ -76,7 +73,7 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 			}
 			if dir.SendErrorGapMaxMs > 0 {
 				noRTP = true
-				sendErr = max(sendErr, dir.SendErrorGapMaxMs-sendErrorPeriodMs)
+				sendErr = max(sendErr, dir.SendErrorGapMaxMs-Ms(judge.SendErrorPeriod))
 			}
 		}
 		if in := r.Injection; in != nil {
