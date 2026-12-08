@@ -115,6 +115,24 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		if ok {
 			r.Directions, _ = directionLoss(udps, st, legs, callID, in.Call)
 		}
+		var h *runjson.CaptureHealth
+		var whole bool
+		if len(r.Captures) == 1 {
+			h, whole = captureHealth(r.Captures[0], udps, in.Topology, in.Call, legs)
+		}
+		// None without the caller's INVITE: there is no call to judge it by.
+		if h != nil {
+			r.CaptureHealth = []runjson.CaptureHealth{*h}
+			// The counts stand, but say which capture was not whole.
+			for i := range r.Directions {
+				l := &r.Directions[i].Loss
+				for _, x := range []*runjson.LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
+					if !whole {
+						x.CaptureIncomplete = []runjson.ID{h.Capture}
+					}
+				}
+			}
+		}
 	}
 	// Only a capture measured whole: a request it lacks would go uncounted.
 	if m, err := MeasureNGSizes(in.Dir, in.Topology); err == nil {
