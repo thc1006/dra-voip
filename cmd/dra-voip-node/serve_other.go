@@ -1,3 +1,5 @@
+//go:build !linux
+
 /*
 Copyright The DRA VoIP Authors.
 
@@ -22,6 +24,4 @@ import (
 	"io"
 )
 
-func serve(context.Context, options, io.Writer) error {
-	return errors.New("dra-voip-node is not wired to the host yet")
-}
+func serve(context.Context, options, io.Writer) error { return errors.New("dra-voip-node needs Linux") }
