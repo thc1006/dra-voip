@@ -22,12 +22,16 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
 // baseline, with nftclock at host path bin where the item injects.
 func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
-	d := defaultDeps(rt, td)
+	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bin, caseID, variant)
+}
+
+func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
 	switch caseID {
 	case "T1":
 		delay, err := time.ParseDuration(variant)
@@ -35,6 +39,18 @@ func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID
 			return Session{}, err
 		}
 		return runT1(ctx, d, dir, runID, c, bin, delay)
+	case "T5":
+		if variant != "port-block" {
+			break
+		}
+		t := topology.G0a()
+		pre, err := PreBlockRule(t, c, variant)
+		if err != nil {
+			return Session{}, err
+		}
+		rule, _ := PortBlockRule(t, c)
+		return runTimed(ctx, d, dir, runID, c, bin,
+			[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, blockID, "port-block", rule}})
 	}
 	return Session{}, fmt.Errorf("g0a does not run item %s, variant %q", caseID, variant)
 }

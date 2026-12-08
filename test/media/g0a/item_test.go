@@ -1,0 +1,71 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+func TestRunItemT5PortBlock(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1764806400, 0)}
+	f := m01Host(t)
+	d, log := portBlockDeps(t, f, clk)
+	t.Setenv("LISTING", `table inet dravoip {
+	chain in {
+		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 412 bytes 82400 drop comment "dravoip:pre-block"
+		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 0 bytes 0 drop comment "dravoip:block"
+	}
+}`)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T5", "port-block")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callsInOrder(t, f.calls(), "connected", "sleep 3s", "sleep 5s", "call ended")
+	pre, _ := PreBlockRule(topology.G0a(), m01, "port-block")
+	rule, _ := PortBlockRule(topology.G0a(), m01)
+	b, _ := os.ReadFile(log)
+	if want := "inject pre-block " + pre + "\ninject block " + rule + "\nlist list table inet dravoip\nlist list table inet dravoip\n"; !strings.HasSuffix(string(b), want) {
+		t.Errorf("nftclock got:\n%s\nwant it to end in:\n%s", b, want)
+	}
+	want := []struct {
+		kind    runjson.InjectionKind
+		counter int64
+	}{{"pre-block", 412}, {"port-block", 0}}
+	if len(s.Call.Injections) != len(want) {
+		t.Fatalf("injections %+v, want %d", s.Call.Injections, len(want))
+	}
+	for i, w := range want {
+		in := s.Call.Injections[i]
+		if !in.Observed || in.Kind != w.kind || in.NFTCounter == nil || in.NFTCounter.After != w.counter {
+			t.Errorf("injection %d: %+v, counter %v; want %s with %d", i, in, in.NFTCounter, w.kind, w.counter)
+		}
+	}
+}
+
+func TestRunItemUnknown(t *testing.T) {
+	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}} {
+		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", item[0], item[1]); err == nil {
+			t.Errorf("item %q: no error", item)
+		}
+	}
+}
