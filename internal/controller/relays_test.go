@@ -18,6 +18,7 @@ package controller
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -36,5 +37,12 @@ func TestRelayInput(t *testing.T) {
 	}
 	if len(errs) != 3 {
 		t.Errorf("errors %v, want one for each of Relay-4, relay-5 and relay-6", errs)
+	}
+}
+
+func TestMarkerKeyNeverARelayName(t *testing.T) {
+	relays, errs := relayInput(&corev1.ConfigMap{Data: map[string]string{markerKey: ""}})
+	if len(relays) != 0 || len(errs) != 1 || !strings.Contains(errs[0].Error(), "not a Pod name") {
+		t.Errorf("relays %q, errors %v; want none and one error", relays, errs)
 	}
 }

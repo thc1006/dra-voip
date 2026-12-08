@@ -1,0 +1,127 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"strconv"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+// cluster is a fake API server that, like the real one, gives a created
+// object a UID and refuses an update of a ConfigMap at an old
+// resourceVersion.
+func cluster(objs ...runtime.Object) *fake.Clientset {
+	c := fake.NewClientset(objs...)
+	n := 100
+	c.PrependReactor("create", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		o := a.(k8stesting.CreateAction).GetObject().DeepCopyObject()
+		m, err := meta.Accessor(o)
+		if err != nil {
+			return true, nil, err
+		}
+		n++
+		m.SetUID(types.UID(fmt.Sprintf("uid-%d", n)))
+		m.SetResourceVersion(strconv.Itoa(n))
+		return true, o, c.Tracker().Create(a.GetResource(), o, a.GetNamespace())
+	})
+	c.PrependReactor("update", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		cm := a.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap).DeepCopy()
+		old, err := c.Tracker().Get(a.GetResource(), cm.Namespace, cm.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		if old.(*corev1.ConfigMap).ResourceVersion != cm.ResourceVersion {
+			return true, nil, apierrors.NewConflict(a.GetResource().GroupResource(), cm.Name, errors.New("changed"))
+		}
+		n++
+		cm.ResourceVersion = strconv.Itoa(n)
+		return true, cm, c.Tracker().Update(a.GetResource(), cm, cm.Namespace)
+	})
+	return c
+}
+
+// ledger is voip-ns1's ledger as the chart creates it, with data.
+func ledger(data map[string]string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ledgerName, Namespace: "voip-ns1", UID: "ledger-1", ResourceVersion: "1",
+		Labels:      map[string]string{"app.kubernetes.io/managed-by": "Helm"},
+		Annotations: map[string]string{"helm.sh/resource-policy": "keep", "meta.helm.sh/release-name": "dra-voip"}}, Data: data}
+}
+
+func TestLedgerWriteKeepsMetadata(t *testing.T) {
+	l := ledger(map[string]string{markerKey: "ledger-1"})
+	c := cluster(l)
+	got, err := writeLedger(t.Context(), c.CoreV1().ConfigMaps("voip-ns1"), l, "relay-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{markerKey: "ledger-1", "relay-1": ""}
+	if !maps.Equal(got.Data, want) || !maps.Equal(got.Labels, l.Labels) || !maps.Equal(got.Annotations, l.Annotations) || got.ResourceVersion == "1" {
+		t.Errorf("ledger written as %+v, want data %v and the metadata of %+v", got, want, l.ObjectMeta)
+	}
+	if _, err := writeLedger(t.Context(), c.CoreV1().ConfigMaps("voip-ns1"), l, "relay-2", ""); !apierrors.IsConflict(err) {
+		t.Errorf("write at the old resourceVersion: %v, want a conflict", err)
+	}
+}
+
+func TestLedgerMarkerWrittenFirst(t *testing.T) {
+	c := cluster(ledger(nil))
+	l, err := startTemplate(t.Context(), c, ledger(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verbs []string
+	for _, a := range c.Actions() {
+		verbs = append(verbs, a.GetVerb()+" "+a.GetResource().Resource)
+	}
+	want := []string{"update configmaps", "get configmaps", "create resourceclaimtemplates"}
+	if fmt.Sprint(verbs) != fmt.Sprint(want) || l.Data[markerKey] != "ledger-1" {
+		t.Errorf("requests %q and ledger %v, want %q and the marker", verbs, l.Data, want)
+	}
+	tmpl, err := c.ResourceV1().ResourceClaimTemplates("voip-ns1").Get(t.Context(), templateName, metav1.GetOptions{})
+	if err != nil || tmpl.Annotations[ledgerUIDAnnotation] != "ledger-1" {
+		t.Errorf("template %+v, %v", tmpl, err)
+	}
+}
+
+func TestLedgerReplacedBeforeTemplate(t *testing.T) {
+	c := cluster(ledger(nil))
+	// The ledger is deleted and created again, with a new UID, after the
+	// marker is written.
+	c.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		l := ledger(nil)
+		l.UID = "ledger-2"
+		return true, l, nil
+	})
+	if _, err := startTemplate(t.Context(), c, ledger(nil)); err == nil {
+		t.Error("no error")
+	}
+	if _, err := c.ResourceV1().ResourceClaimTemplates("voip-ns1").Get(t.Context(), templateName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("template: %v, want none", err)
+	}
+}
