@@ -33,6 +33,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/yaml"
 
+	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -74,7 +75,7 @@ func rules(w io.Writer, r io.Reader) error {
 				return fmt.Errorf("%s block %s: %w", eo.Name, e.Name, err)
 			}
 			// nft takes no quoted name here; CheckName keeps it plain.
-			counters = append(counters, "add counter inet dravoip media-"+e.Name+"\n")
+			counters = append(counters, fmt.Sprintf("add counter inet %s %s\n", nftcount.Table, nftcount.MediaCounter(e.Name)))
 			lines = append(lines, count(e.Name, b))
 		}
 	}
@@ -82,9 +83,9 @@ func rules(w io.Writer, r io.Reader) error {
 		return errors.New("no blocks in the input")
 	}
 	// Counters come before the rules that name them.
-	_, err := fmt.Fprintf(w, "add table inet dravoip\n"+
-		"add chain inet dravoip input { type filter hook input priority 0; policy accept; }\n"+
-		"%sflush chain inet dravoip input\n%s", strings.Join(counters, ""), strings.Join(lines, ""))
+	_, err := fmt.Fprintf(w, "add table inet %[1]s\n"+
+		"add chain inet %[1]s input { type filter hook input priority 0; policy accept; }\n"+
+		"%[2]sflush chain inet %[1]s input\n%[3]s", nftcount.Table, strings.Join(counters, ""), strings.Join(lines, ""))
 	return err
 }
 
@@ -110,6 +111,6 @@ func count(name string, b endpoint.Block) string {
 	if b.AdvertisedIP != b.LocalIP {
 		daddr = "{ " + daddr + ", " + b.AdvertisedIP.String() + " }"
 	}
-	return fmt.Sprintf("add rule inet dravoip input ip daddr %s udp dport %d-%d counter name %q\n",
-		daddr, b.MediaFirst, b.MediaLast, "media-"+name)
+	return fmt.Sprintf("add rule inet %s input ip daddr %s udp dport %d-%d counter name %q\n",
+		nftcount.Table, daddr, b.MediaFirst, b.MediaLast, nftcount.MediaCounter(name))
 }

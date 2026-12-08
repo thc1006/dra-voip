@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/thc1006/dra-voip/internal/nftcount"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
@@ -118,7 +119,7 @@ func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []
 	if len(blocks) > 0 {
 		var cs []string
 		for _, b := range blocks {
-			cs = append(cs, "media-"+b.name)
+			cs = append(cs, nftcount.MediaCounter(b.name))
 		}
 		argv = append(argv, "-counters", strings.Join(cs, ","))
 	}

@@ -244,12 +244,12 @@ func collectRuntime(ctx context.Context, f *HostFacts, counters []string) {
 	} else {
 		f.KubeletVerbosity = kubeletVerbosity(string(out))
 	}
-	if _, err := nftTable(ctx, "dravoip"); err != nil {
-		fail(fmt.Errorf("table inet dravoip: %w", err), "nft")
+	if _, err := nftTable(ctx, nftcount.Table); err != nil {
+		fail(fmt.Errorf("table inet %s: %w", nftcount.Table, err), "nft")
 		return
 	}
 	for _, c := range counters {
-		if _, err := nftCounter(ctx, "dravoip", c); err != nil {
+		if _, err := nftCounter(ctx, nftcount.Table, c); err != nil {
 			fail(fmt.Errorf("counter %s: %w", c, err), "nft")
 			return
 		}
