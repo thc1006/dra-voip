@@ -47,27 +47,29 @@ func (n *Node) serve(uid string) error {
 	return nil
 }
 
-// stopServingAll closes every claim's socket and waits for its requests.
+// stopServingAll closes every claim's socket and waits for the requests
+// of every socket closed so far.
 func (n *Node) stopServingAll() {
 	n.mu.Lock()
 	uids := slices.Collect(maps.Keys(n.servers))
 	n.mu.Unlock()
 	for _, uid := range uids {
-		n.stopServing(uid)()
+		n.stopServing(uid)
 	}
+	n.closed.Wait()
 }
 
-// stopServing closes uid's socket before its config directory goes, and
-// returns a wait for its requests in flight, which may wait on the API:
-// a holder of the per-UID lock waits after it lets go (decision 21).
-func (n *Node) stopServing(uid string) (wait func()) {
+// stopServing closes uid's socket before its config directory goes. Its
+// requests in flight may wait on the API and are not waited for: once
+// the claim is revoked they cannot commit.
+func (n *Node) stopServing(uid string) {
 	n.mu.Lock()
 	s := n.servers[uid]
 	delete(n.servers, uid)
 	n.mu.Unlock()
 	if s == nil {
-		return func() {}
+		return
 	}
 	_ = s.Close()
-	return s.Wait
+	n.closed.Go(s.Wait)
 }

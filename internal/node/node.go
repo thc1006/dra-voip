@@ -68,6 +68,7 @@ type Node struct {
 	uids    map[string]*locks.Lock
 	servers map[string]*authority.Server  // by claim UID
 	relays  map[ids.EpochID]proc.Identity // authorized by this process
+	closed  sync.WaitGroup                // the requests of closed sockets
 }
 
 // uidLock returns uid's per-UID lock.

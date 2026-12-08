@@ -221,7 +221,7 @@ func TestRebuildHeldClaims(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tn.stopServing(testUID)()
+		tn.stopServing(testUID)
 		if err := errors.Join(os.RemoveAll(filepath.Join(tn.Claims, testUID)), os.Remove(filepath.Join(tn.CDI, files.CDIFileName(testUID)))); err != nil {
 			t.Fatal(err)
 		}
