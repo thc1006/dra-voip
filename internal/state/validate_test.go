@@ -102,7 +102,7 @@ func unchanged(t *testing.T, path string, want []byte) {
 
 func TestVerify(t *testing.T) {
 	path, b := created(t)
-	if r := Verify(context.Background(), path); r.Verdict != 0 {
+	if r := Verify(context.Background(), path, testMeta.ProductUUID); r.Verdict != 0 {
 		t.Errorf("new database: %+v, want usable", r)
 	}
 	unchanged(t, path, b)
@@ -111,12 +111,14 @@ func TestVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustUpdate(t, db, func(tx *bolt.Tx) error { return tx.Bucket([]byte("boots")).Put(make([]byte, 16), nil) })
+	k := make([]byte, 16)
+	v := Seal(bs("boots"), k, Header{KindBoot, 1, Binary}, make([]byte, 24))
+	mustUpdate(t, db, func(tx *bolt.Tx) error { return tx.Bucket([]byte("boots")).Put(k, v) })
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(path)
-	r := Verify(context.Background(), path)
+	r := Verify(context.Background(), path, testMeta.ProductUUID)
 	if r.Verdict != Corrupt || string(bytes.Join(r.Path, []byte("/"))) != "meta/counts" {
 		t.Errorf("a key meta/counts leaves out: %+v, want corrupt at meta/counts", r)
 	}
@@ -140,7 +142,7 @@ func TestVerifyRecordPath(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r := Verify(context.Background(), path)
+	r := Verify(context.Background(), path, testMeta.ProductUUID)
 	if r.Verdict != Corrupt || len(r.Path) < 2 || string(r.Path[1]) != testRecord {
 		t.Errorf("a record without its gen: %+v, want corrupt at %s", r, testRecord)
 	}
@@ -165,7 +167,7 @@ func TestVerifyIncomplete(t *testing.T) {
 			t.Setenv(childEnv, tc.child)
 			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
 			defer cancel()
-			if r := Verify(ctx, path); r.Verdict != Incomplete || !slices.ContainsFunc(strings.Split(tc.why, "|"), func(w string) bool { return strings.Contains(r.Evidence, w) }) {
+			if r := Verify(ctx, path, testMeta.ProductUUID); r.Verdict != Incomplete || !slices.ContainsFunc(strings.Split(tc.why, "|"), func(w string) bool { return strings.Contains(r.Evidence, w) }) {
 				t.Errorf("%+v, want incomplete for %q", r, tc.why)
 			}
 			unchanged(t, path, b)
@@ -192,7 +194,7 @@ func TestVerifyFile(t *testing.T) {
 		if err := os.WriteFile(path, tc.bytes, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if r := verifyFile(path); r.Verdict != tc.want || !strings.Contains(r.Evidence, tc.why) {
+		if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != tc.want || !strings.Contains(r.Evidence, tc.why) {
 			t.Errorf("%s: %+v, want %v for %q", tc.name, r, tc.want, tc.why)
 		}
 	}
@@ -202,7 +204,7 @@ func TestVerifyFile(t *testing.T) {
 	}
 	readAt = func(f *os.File, p []byte, off int64) (int, error) { return 0, syscall.EIO }
 	t.Cleanup(func() { readAt = (*os.File).ReadAt })
-	if r := verifyFile(path); r.Verdict != Incomplete || !strings.Contains(r.Evidence, "input/output error") {
+	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != Incomplete || !strings.Contains(r.Evidence, "input/output error") {
 		t.Errorf("EIO reading ahead: %+v, want incomplete", r)
 	}
 }

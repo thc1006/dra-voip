@@ -46,7 +46,7 @@ func verifyBytes(t *testing.T, path string, b []byte) Report {
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := verifyFile(path)
+	r := verifyFile(path, testMeta.ProductUUID)
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, b) {
 		t.Errorf("verifying changed %s: %v", path, err)
 	}
@@ -124,7 +124,7 @@ func FuzzVerifyFile(f *testing.F) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if r := Verify(ctx, path); r.Verdict > Foreign || ctx.Err() != nil {
+		if r := Verify(ctx, path, testMeta.ProductUUID); r.Verdict > Foreign || ctx.Err() != nil {
 			t.Errorf("%+v", r)
 		}
 	})

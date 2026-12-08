@@ -58,12 +58,13 @@ type Report struct {
 // selfExe is this binary, which runs the verification.
 var selfExe = "/proc/self/exe"
 
-// Verify checks the state database at path in a child process of this
-// binary, `state verify`, and returns the verdict it reports. A child
+// Verify checks the state database at path, which must belong to the
+// machine of productUUID, in a child process of this binary, `state
+// verify`, and returns the verdict it reports. A child
 // that ends any other way, or when ctx does, gave no verdict: Incomplete.
-func Verify(ctx context.Context, path string) Report {
+func Verify(ctx context.Context, path, productUUID string) Report {
 	var out, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, selfExe, "state", "verify", path)
+	cmd := exec.CommandContext(ctx, selfExe, "state", "verify", path, productUUID)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	err := cmd.Run()
 	r := Report{Verdict: Incomplete, Evidence: fmt.Sprint(err)}
@@ -100,14 +101,15 @@ func reported(out []byte, code int) Report {
 
 // Command is `dra-voip-node state ARGS`, which ARGS selects:
 //
-//	verify PATH  verifies the state database at PATH read-only and writes
-//	             one Report line, with the verdict's exit status
+//	verify PATH PRODUCT_UUID  verifies the state database at PATH read-only
+//	                          and writes one Report line, with the
+//	                          verdict's exit status
 func Command(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 2 || args[0] != "verify" {
-		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH")
+	if len(args) != 3 || args[0] != "verify" {
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID")
 		return 2
 	}
-	r := verifyFile(args[1])
+	r := verifyFile(args[1], args[2])
 	line, _ := json.Marshal(r)
 	_, _ = stdout.Write(append(line, '\n'))
 	return r.Verdict.ExitCode()
@@ -116,7 +118,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 // verifyFile verifies the database at path. A fault reading the mapped
 // file is an I/O error, Incomplete; any other panic is bbolt's assertion
 // on a bad page, Corrupt.
-func verifyFile(path string) (r Report) {
+func verifyFile(path, productUUID string) (r Report) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
 		p := recover()
@@ -155,10 +157,16 @@ func verifyFile(path string) (r Report) {
 		if checked != nil {
 			return nil
 		}
+		if r, err = checkSchemaAndOwner(tx, productUUID); err != nil || r.Verdict != 0 {
+			return err
+		}
 		return verifyCounts(tx)
 	})
 	if checked != nil {
 		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}
+	}
+	if err == nil && r.Verdict != 0 {
+		return r
 	}
 	r = failed(err)
 	r.LostCommit = lost && r.Verdict == 0
