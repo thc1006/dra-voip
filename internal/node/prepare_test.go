@@ -87,7 +87,7 @@ func (tn *testNode) openGrant(t *testing.T, st reconcile.IntentState) reconcile.
 		if err := tx.SetGens(1, 0); err != nil {
 			return err
 		}
-		if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil {
+		if err := tx.WriteIntent(in); err != nil {
 			return err
 		}
 		if st == reconcile.Sent {

@@ -119,7 +119,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	body := reconcile.Body{Block: block, ToState: "Starting", ClaimUID: uid, PodUID: b.PodUID, Epoch: epoch,
 		CallerPID: uint32(id.PID), CallerStart: id.StartTicks, CallerBootID: id.BootID}
 	// The record may have retired the block since startable read it.
-	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, reconcile.GrantFiles{}, func(eo *v1alpha1.EndpointOwnership) error {
+	in, err := n.Reconcile.Relax(ctx, reconcile.AuthorizeStart, body, func(eo *v1alpha1.EndpointOwnership) error {
 		if retires(eo, block) {
 			return refusal{authority.Reply{Result: authority.Retired}}
 		}

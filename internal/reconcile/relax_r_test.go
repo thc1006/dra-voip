@@ -38,7 +38,7 @@ func TestRelaxDeadlineR(t *testing.T) {
 		clk.Step(R)
 		return nil
 	}
-	_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil)
+	_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 	in := l.record().intents[0]
 	if !errors.Is(err, ErrRetry) || errors.Is(err, ErrUnknown) || !in.Abandoned || len(in.Attempts) != 0 {
 		t.Errorf("no witness: %v, intent %+v", err, in)
@@ -56,7 +56,7 @@ func TestRelaxDeadlineR(t *testing.T) {
 		clk.Step(R - time.Second)
 		return nil
 	}
-	_, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil)
+	_, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 	in = l.record().intents[0]
 	if !errors.Is(err, ErrUnknown) || !errors.Is(err, ErrRetry) || in.Abandoned || in.State != Sent || len(in.Attempts) != 1 {
 		t.Errorf("CAS without an answer: %v, intent %+v", err, in)
@@ -71,7 +71,7 @@ func TestRelaxDeadlineR(t *testing.T) {
 			clk.Step(R)
 		}
 	}
-	_, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil)
+	_, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 	in = l.record().intents[0]
 	if !errors.Is(err, ErrRetry) || !in.Abandoned || len(in.Attempts) != 0 {
 		t.Errorf("R after the base read: %v, intent %+v", err, in)
@@ -91,7 +91,7 @@ func TestRelaxDeadlineConfirmedCASCompletes(t *testing.T) {
 		}
 		return nil
 	}
-	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil)
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 	if err != nil || in.State != Confirmed {
 		t.Fatalf("intent %+v: %v", in, err)
 	}
@@ -118,7 +118,7 @@ func TestKubeletCancelDoesNotCancelCAS(t *testing.T) {
 		cancel()
 		return nil
 	}
-	if in, err := r.Relax(ctx, Grant, Body{Block: "b"}, grantFiles, nil); err != nil || in.State != Confirmed || a.latest().Status.Generation != 6 {
+	if in, err := r.Relax(ctx, Grant, Body{Block: "b"}, nil); err != nil || in.State != Confirmed || a.latest().Status.Generation != 6 {
 		t.Errorf("intent %+v: %v", in, err)
 	}
 }
@@ -138,7 +138,7 @@ func TestRelaxRemainingTime(t *testing.T) {
 		if c.left < 0 {
 			cancel()
 		}
-		_, err := r.Relax(ctx, Grant, Body{Block: "b"}, grantFiles, nil)
+		_, err := r.Relax(ctx, Grant, Body{Block: "b"}, nil)
 		cancel()
 		if (err == nil) != c.ok || !c.ok && len(l.record().intents) != 0 {
 			t.Errorf("%s: %v, %d intents", c.name, err, len(l.record().intents))
@@ -158,7 +158,7 @@ func TestRelaxWaitsForTheLock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil)
+		_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 		done <- err
 	}()
 	for deadline := time.Now().Add(10 * time.Second); clk.Waiters() < 2; time.Sleep(time.Millisecond) {
@@ -189,7 +189,7 @@ func TestRelaxCheck(t *testing.T) {
 	r, l, _ := withAPI()
 	refused := errors.New("refused")
 	var rv string
-	_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, func(eo *v1alpha1.EndpointOwnership) error {
+	_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, func(eo *v1alpha1.EndpointOwnership) error {
 		rv = eo.ResourceVersion
 		if _, _, err := locks.Acquire(t.Context(), locks.External, r.ext, time.Millisecond); !errors.Is(err, locks.ErrLockTimeout) {
 			t.Errorf("external lock in the check: %v, want it held", err)
@@ -215,7 +215,7 @@ func TestExternalLockAfterPerUID(t *testing.T) {
 		name string
 		f    func()
 	}{
-		{"Relax", func() { _, _ = r.Relax(ctx, Grant, Body{Block: "b"}, grantFiles, nil) }},
+		{"Relax", func() { _, _ = r.Relax(ctx, Grant, Body{Block: "b"}, nil) }},
 		{"SyncTightenings", func() { _ = r.SyncTightenings(ctx) }},
 		{"RetryCAS", func() { _, _ = r.RetryCAS(ctx, ids.TxnID{1}) }},
 	} {

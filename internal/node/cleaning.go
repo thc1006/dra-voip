@@ -255,7 +255,7 @@ func (n *Node) offer(ctx context.Context, b state.NamedBlock) error {
 	if reason != "" {
 		return n.quarantine(ctx, b.Name, "Cooling", reason)
 	}
-	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, reconcile.GrantFiles{}, func(*v1alpha1.EndpointOwnership) (err error) {
+	in, err := n.Reconcile.Relax(ctx, reconcile.CoolingToAvailable, reconcile.Body{Block: b.Name, ToState: "Available"}, func(*v1alpha1.EndpointOwnership) (err error) {
 		if reason, err = n.moved(ctx, b); err == nil && reason != "" {
 			err = errCounterMoved
 		}

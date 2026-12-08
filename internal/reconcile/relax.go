@@ -80,7 +80,7 @@ func New(c Config) *Reconciler {
 // the external lock, and an error from it stops the relaxation. A
 // Confirmed intent is then committed by the caller with Commit. On error
 // the intent is abandoned, or stays Sent after an ErrUnknown.
-func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files GrantFiles, check func(*v1alpha1.EndpointOwnership) error) (Intent, error) {
+func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, check func(*v1alpha1.EndpointOwnership) error) (Intent, error) {
 	if err := ctx.Err(); err != nil {
 		return Intent{}, err
 	}
@@ -101,7 +101,7 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, files
 	if err := r.sync(rctx); err != nil {
 		return Intent{}, err
 	}
-	in, base, err := r.toBase(rctx, kind, body, files)
+	in, base, err := r.toBase(rctx, kind, body)
 	if err == nil && check != nil {
 		err = check(base)
 	}
@@ -218,9 +218,9 @@ func (r *Reconciler) within(parent context.Context, d time.Duration) (context.Co
 }
 
 // begin writes the intent of a relaxation, step 1, under a new txnID and
-// the next generation, with a grant's files. It refuses while a
-// tightening waits for its sync or another intent is open.
-func (r *Reconciler) begin(kind RelaxKind, body Body, files GrantFiles) (Intent, error) {
+// the next generation. It refuses while a tightening waits for its sync
+// or another intent is open.
+func (r *Reconciler) begin(kind RelaxKind, body Body) (Intent, error) {
 	in := Intent{Kind: kind, Init: kind == Init6 || kind == Init7, Body: body}
 	rand.Read(in.TxnID[:])
 	err := r.Ledger.Update(func(tx Tx) error {
@@ -242,7 +242,7 @@ func (r *Reconciler) begin(kind RelaxKind, body Body, files GrantFiles) (Intent,
 		if err := tx.SetGens(in.TargetGen, acked); err != nil {
 			return err
 		}
-		return tx.WriteIntent(in, files)
+		return tx.WriteIntent(in)
 	})
 	if err != nil {
 		return Intent{}, err

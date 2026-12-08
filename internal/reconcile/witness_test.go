@@ -114,7 +114,7 @@ func TestRelaxWritesIntentBeforeWitness(t *testing.T) {
 		at = append(at, l.record())
 		return nil
 	}
-	in, eo, err := r.toBase(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	in, eo, err := r.toBase(t.Context(), Grant, Body{Block: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestRelaxWritesIntentBeforeWitness(t *testing.T) {
 		l.rec.intents[0].Abandoned = true
 		return nil
 	}
-	if in, _, err := r.toBase(t.Context(), Grant, Body{Block: "b"}, grantFiles); !errors.Is(err, ErrRetry) || l.record().intents[0].BaseRV != "" {
+	if in, _, err := r.toBase(t.Context(), Grant, Body{Block: "b"}); !errors.Is(err, ErrRetry) || l.record().intents[0].BaseRV != "" {
 		t.Errorf("abandoned intent %+v: %v", in, err)
 	}
 }
@@ -157,7 +157,7 @@ func TestWitnessStaleAfter5s(t *testing.T) {
 	} {
 		r, _, a := withAPI()
 		a.readTime = date.Add(-c.read)
-		_, _, err := r.toBase(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+		_, _, err := r.toBase(t.Context(), Grant, Body{Block: "b"})
 		if (err == nil) != c.ok {
 			t.Errorf("witness read %v before Date: %v, want ok %v", c.read, err, c.ok)
 		}
@@ -167,7 +167,7 @@ func TestWitnessStaleAfter5s(t *testing.T) {
 	l.rec = fakeRecord{}
 	a.history[0].Spec.Owners[1].Incarnation, r.Incarnation = 3, 3
 	a.readTime = date.Add(-time.Hour)
-	if _, _, err := r.toBase(t.Context(), Init7, Body{}, GrantFiles{}); err != nil || a.requests != 0 {
+	if _, _, err := r.toBase(t.Context(), Init7, Body{}); err != nil || a.requests != 0 {
 		t.Errorf("init7: %d requests, %v", a.requests, err)
 	}
 }

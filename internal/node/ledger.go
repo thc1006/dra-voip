@@ -132,9 +132,9 @@ func set(dst *state.Intent, in reconcile.Intent) {
 		Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID}
 }
 
-// WriteIntent stores a grant with the files of GrantFiles, not f, and an
+// WriteIntent stores a grant with the files of GrantFiles, and an
 // AuthorizeStart once StartCheck passes.
-func (t *ledgerTx) WriteIntent(in reconcile.Intent, _ reconcile.GrantFiles) error {
+func (t *ledgerTx) WriteIntent(in reconcile.Intent) error {
 	s := state.Intent{Kind: kinds[in.Kind]}
 	set(&s, in)
 	if in.Kind == reconcile.AuthorizeStart {

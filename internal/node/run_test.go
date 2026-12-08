@@ -353,7 +353,7 @@ func leaveIntent(t *testing.T, tn *testNode, dir string, in reconcile.Intent) {
 		if err := tx.SetGens(in.TargetGen, acked); err != nil {
 			return err
 		}
-		if err := tx.WriteIntent(in, reconcile.GrantFiles{}); err != nil || in.State == reconcile.Written {
+		if err := tx.WriteIntent(in); err != nil || in.State == reconcile.Written {
 			return err
 		}
 		w, err := tx.NextWriteID()

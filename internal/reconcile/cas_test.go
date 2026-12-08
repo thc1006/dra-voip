@@ -31,9 +31,9 @@ import (
 // isCAS tells a CAS from a witness request, which keeps the writeID.
 func isCAS(eo *v1alpha1.EndpointOwnership) bool { return eo.Status.WriteID != lastWrite.String() }
 
-func toCAS(t *testing.T, r *Reconciler, kind RelaxKind, files GrantFiles) (Intent, error) {
+func toCAS(t *testing.T, r *Reconciler, kind RelaxKind) (Intent, error) {
 	t.Helper()
-	in, base, err := r.toBase(t.Context(), kind, Body{Block: "b"}, files)
+	in, base, err := r.toBase(t.Context(), kind, Body{Block: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestRelaxInit6(t *testing.T) {
 	l.rec = fakeRecord{}
 	a.history[0].Spec.Owners = a.history[0].Spec.Owners[1:]
 	a.history[0].Status = v1alpha1.EndpointOwnershipStatus{}
-	in, err := toCAS(t, r, Init6, GrantFiles{})
+	in, err := toCAS(t, r, Init6)
 	if err == nil {
 		err = l.Update(func(tx Tx) error { return r.Commit(tx, in.TxnID) })
 	}
@@ -64,7 +64,7 @@ func TestRelaxCASConflict(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := toCAS(t, r, Grant, grantFiles)
+	_, err := toCAS(t, r, Grant)
 	if in := l.record().intents[0]; !errors.Is(err, ErrRetry) || errors.Is(err, ErrUnknown) || !in.Abandoned {
 		t.Errorf("%v, intent %+v", err, in)
 	}
@@ -73,7 +73,7 @@ func TestRelaxCASConflict(t *testing.T) {
 func TestCASSkipsAbandonedIntent(t *testing.T) {
 	// Abandoned after the base read: no CAS goes out.
 	r, l, a := withAPI()
-	in, base, err := r.toBase(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	in, base, err := r.toBase(t.Context(), Grant, Body{Block: "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestCASSkipsAbandonedIntent(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := toCAS(t, r, Grant, grantFiles); !errors.Is(err, ErrTable) || errors.Is(err, ErrRetry) || a.latest().Status.Generation != 6 {
+	if _, err := toCAS(t, r, Grant); !errors.Is(err, ErrTable) || errors.Is(err, ErrRetry) || a.latest().Status.Generation != 6 {
 		t.Errorf("CAS took effect after abandon: %v", err)
 	}
 }
@@ -102,7 +102,7 @@ func TestCASSkipsAbandonedIntent(t *testing.T) {
 func TestCASConfirmedNotStored(t *testing.T) {
 	r, l, a := withAPI()
 	l.failConfirm = true
-	_, err := toCAS(t, r, Grant, grantFiles)
+	_, err := toCAS(t, r, Grant)
 	if in := l.record().intents[0]; !errors.Is(err, ErrUnknown) || !errors.Is(err, ErrRetry) || in.State != Sent || a.latest().Status.Generation != 6 {
 		t.Errorf("%v, intent %+v", err, in)
 	}

@@ -42,12 +42,6 @@ type Body struct {
 	CallerBootID     string
 }
 
-// GrantFiles are a grant's endpoint.json and CDI spec, stored with its
-// intent.
-type GrantFiles struct {
-	Endpoint, CDI []byte
-}
-
 // Change is one tightening of a block, kept until it is synced.
 type Change struct {
 	Block, ToState, ClaimUID, Reason string
@@ -68,8 +62,9 @@ type Tx interface {
 	SetGens(local, acked uint64) error
 	// Intents returns every intent not yet committed, with its attempts.
 	Intents() ([]Intent, error)
-	// WriteIntent writes a new intent; a grant's files go with it.
-	WriteIntent(in Intent, f GrantFiles) error
+	// WriteIntent writes a new intent. The node's Ledger stores a grant's
+	// files with it.
+	WriteIntent(in Intent) error
 	// ChangeIntent writes in over the intent of the same TxnID; its
 	// attempts stay.
 	ChangeIntent(in Intent) error

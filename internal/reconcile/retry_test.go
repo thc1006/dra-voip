@@ -57,7 +57,7 @@ func TestWriteAppliedReplyLost(t *testing.T) {
 	// second CAS.
 	r, l, a := withAPI()
 	a.loseReply = isCAS
-	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil)
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 	if !errors.Is(err, ErrUnknown) {
 		t.Fatalf("relaxation: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestWriteAppliedReplyLost(t *testing.T) {
 	// A relaxation that a tightening abandoned falls on row 11.
 	r, l, a = withAPI()
 	a.loseReply = isCAS
-	if _, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil); !errors.Is(err, ErrUnknown) {
+	if _, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil); !errors.Is(err, ErrUnknown) {
 		t.Fatal(err)
 	}
 	if err := l.Update(func(tx Tx) error { return r.Tighten(tx, quarantine) }); err != nil {
@@ -100,7 +100,7 @@ func TestRetryCAS(t *testing.T) {
 	// Not taken: the CAS goes out again on the same base and txnID.
 	r, l, a := withAPI()
 	a.onUpdate = failCAS
-	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil)
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil)
 	if !errors.Is(err, ErrUnknown) {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestRetryCAS(t *testing.T) {
 	// Past its base under another txnID: it never will be taken.
 	r, l, a = withAPI()
 	a.onUpdate = failCAS
-	if in, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil); !errors.Is(err, ErrUnknown) {
+	if in, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, nil); !errors.Is(err, ErrUnknown) {
 		t.Fatal(err)
 	}
 	st := a.latest().Status
@@ -133,7 +133,7 @@ func TestRetryCAS(t *testing.T) {
 	// Its txnID under a writeID it never sent is for the table.
 	r, l, a = withAPI()
 	a.onUpdate = failCAS
-	if in, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles, nil); !errors.Is(err, ErrUnknown) {
+	if in, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, nil); !errors.Is(err, ErrUnknown) {
 		t.Fatal(err)
 	}
 	st = a.latest().Status
@@ -147,9 +147,8 @@ func TestRetryCAS(t *testing.T) {
 func TestRetryConflictAfterFirstAttemptLands(t *testing.T) {
 	for _, kind := range []RelaxKind{Grant, Init6} {
 		r, l, a := withAPI()
-		files := grantFiles
 		if kind == Init6 {
-			l.rec, files = fakeRecord{}, GrantFiles{}
+			l.rec = fakeRecord{}
 			a.history[0].Spec.Owners = a.history[0].Spec.Owners[1:]
 			a.history[0].Status = v1alpha1.EndpointOwnershipStatus{}
 		}
@@ -162,7 +161,7 @@ func TestRetryConflictAfterFirstAttemptLands(t *testing.T) {
 			first = eo.Status
 			return errors.New("timeout")
 		}
-		in, err := r.Relax(t.Context(), kind, Body{Block: "b"}, files, nil)
+		in, err := r.Relax(t.Context(), kind, Body{Block: "b"}, nil)
 		if !errors.Is(err, ErrUnknown) {
 			t.Fatal(err)
 		}

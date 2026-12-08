@@ -69,7 +69,7 @@ func TestLedgerIntents(t *testing.T) {
 		if err := tx.SetGens(2, 1); err != nil {
 			return err
 		}
-		if err := tx.WriteIntent(p, reconcile.GrantFiles{}); err != nil {
+		if err := tx.WriteIntent(p); err != nil {
 			return err
 		}
 		p.State, p.BaseRV, p.Witness = reconcile.Sent, "42", ids.Nonce{7}
@@ -164,7 +164,7 @@ func TestLedgerGrantStoresFiles(t *testing.T) {
 	l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles()}
 	p := reconcile.Intent{TxnID: ids.TxnID{2}, Kind: reconcile.Grant, TargetGen: 1,
 		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
-	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p, reconcile.GrantFiles{}) }); err != nil {
+	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p) }); err != nil {
 		t.Fatal(err)
 	}
 	want := "dra-voip-block-v2,realm=lab,"
@@ -178,7 +178,7 @@ func TestLedgerGrantNeedsBlock(t *testing.T) {
 	l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles()}
 	p := reconcile.Intent{TxnID: ids.TxnID{3}, Kind: reconcile.Grant, TargetGen: 1,
 		Body: reconcile.Body{Block: testBlock, ToState: "Prepared", ClaimUID: testUID}}
-	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p, reconcile.GrantFiles{}) }); err == nil {
+	if err := l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(p) }); err == nil {
 		t.Error("grant intent written without its block")
 	}
 	err := l.Update(func(tx reconcile.Tx) error {
@@ -203,7 +203,7 @@ func TestLedgerRegrantAfterAbandon(t *testing.T) {
 	second := first
 	second.TxnID = ids.TxnID{6}
 	err := l.Update(func(tx reconcile.Tx) error {
-		if err := tx.WriteIntent(first, reconcile.GrantFiles{}); err != nil {
+		if err := tx.WriteIntent(first); err != nil {
 			return err
 		}
 		return tx.Abandon(first.TxnID)
@@ -211,7 +211,7 @@ func TestLedgerRegrantAfterAbandon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(second, reconcile.GrantFiles{}) })
+	err = l.Update(func(tx reconcile.Tx) error { return tx.WriteIntent(second) })
 	if err != nil {
 		t.Fatalf("second grant intent: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestLedgerWriteIDs(t *testing.T) {
 	txn := ids.TxnID{3}
 	err := l.Update(func(tx reconcile.Tx) error {
 		if err := tx.WriteIntent(reconcile.Intent{TxnID: txn, Kind: reconcile.AddBlock, TargetGen: 1,
-			Body: reconcile.Body{Block: testBlock, ToState: "Available"}}, reconcile.GrantFiles{}); err != nil {
+			Body: reconcile.Body{Block: testBlock, ToState: "Available"}}); err != nil {
 			return err
 		}
 		var got []ids.WriteID
@@ -263,7 +263,7 @@ func TestLedgerUnderTighten(t *testing.T) {
 	open := reconcile.Intent{TxnID: ids.TxnID{4}, Kind: reconcile.AddBlock, TargetGen: 1,
 		Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
 	err := l.Update(func(tx reconcile.Tx) error {
-		if err := tx.WriteIntent(open, reconcile.GrantFiles{}); err != nil {
+		if err := tx.WriteIntent(open); err != nil {
 			return err
 		}
 		return r.Tighten(tx, reconcile.Change{Block: testBlock, ToState: "Quarantined", Reason: "ForeignSocket"})
@@ -342,7 +342,7 @@ func TestLedgerKindsAndStates(t *testing.T) {
 			in.State = st.state
 			err := l.Update(func(tx reconcile.Tx) error {
 				if st.state == reconcile.Written {
-					return tx.WriteIntent(in, reconcile.GrantFiles{})
+					return tx.WriteIntent(in)
 				}
 				return tx.ChangeIntent(in)
 			})
