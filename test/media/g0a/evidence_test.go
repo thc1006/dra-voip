@@ -128,6 +128,7 @@ func TestEvidenceFiles(t *testing.T) {
 		"kamailio-check-log": "logs/kamailio-check.log", "dravoip-g0a-relay-1-log": "logs/dravoip-g0a-relay-1.log",
 		"dravoip-g0a-kamailio-log": "logs/dravoip-g0a-kamailio.log", "bridge-promisc": promiscFile,
 		"bridge-link-stats-before": LinkStatsFiles[0], "bridge-link-stats-after": LinkStatsFiles[1], "call-params": CallFile,
+		"bridge-snmp-before": snmpFiles[0], "bridge-snmp-after": snmpFiles[1],
 	}
 	kinds := map[string]runjson.FileKind{"wav": "wav", "log": "pjsua-log", "stdout": "pjsua-stdout", "poll": "wav-poll",
 		"tone": "tone", "pcap": "pcap", "stderr": "tcpdump-stderr", "cfg": "kamailio-cfg", "sets": "kamailio-cfg",
@@ -140,8 +141,11 @@ func TestEvidenceFiles(t *testing.T) {
 			t.Errorf("file %s at %s, want %q", f.ID, f.Path, want[string(f.ID)])
 		}
 		kind := kinds[string(f.ID)[strings.LastIndex(string(f.ID), "-")+1:]]
-		if strings.HasPrefix(string(f.Path), "logs/") {
+		switch {
+		case strings.HasPrefix(string(f.Path), "logs/"):
 			kind = "container-log"
+		case strings.HasPrefix(string(f.ID), "bridge-snmp-"):
+			kind = "ip-counters"
 		}
 		if f.Kind != kind {
 			t.Errorf("file %s is a %s, want %s", f.ID, f.Kind, kind)

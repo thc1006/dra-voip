@@ -18,6 +18,7 @@ package containers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -109,6 +110,37 @@ func (r *Runtime) Owned(ctx context.Context, label string) (containers, networks
 // run or tool started them.
 func (r *Runtime) Running(ctx context.Context) ([]string, error) {
 	return r.names(ctx, "ps", "--filter", "name=^"+Prefix, "--format", "{{.Names}}")
+}
+
+// RunningCounts counts the running containers, whatever started them, and
+// those whose every network is internal. podman only: docker's ps has no
+// list of networks in JSON.
+func (r *Runtime) RunningCounts(ctx context.Context) (running, internal int, err error) {
+	out, _, err := r.run(ctx, "network", "ls", "--format", "json")
+	var nets []struct {
+		Name     string `json:"name"`
+		Internal bool   `json:"internal"`
+	}
+	if err == nil {
+		err = json.Unmarshal(out, &nets)
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	in := map[string]bool{}
+	for _, n := range nets {
+		in[n.Name] = n.Internal
+	}
+	var ps []struct{ Networks []string }
+	if out, _, err = r.run(ctx, "ps", "--format", "json"); err == nil {
+		err = json.Unmarshal(out, &ps)
+	}
+	for _, c := range ps {
+		if len(c.Networks) > 0 && !slices.ContainsFunc(c.Networks, func(n string) bool { return !in[n] }) {
+			internal++
+		}
+	}
+	return len(ps), internal, err
 }
 
 // NetnsSNMP returns /proc/net/snmp of the network namespace that holds the

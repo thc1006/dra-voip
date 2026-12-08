@@ -141,6 +141,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 			r.NGRequests = append(r.NGRequests, runjson.NGRequest{At: utc(q.At), Relay: q.Relay, Command: q.Command, Bytes: q.Bytes})
 		}
 	}
+	r.G0aBridgeNetfilter = bridgeNetfilter(in.Dir, r.Environment == "g0a-docker")
 	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
 		return r, err
 	}
@@ -379,6 +380,8 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 	list = append(list, entry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, entry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"},
 		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", LinkStatsFiles[0]},
 		entry{"bridge-link-stats-after", "link-stats", LinkStatsFiles[1]},
+		entry{"host-state-before", "g0a-bridge-netfilter", HostStateFiles[0]}, entry{"host-state-after", "g0a-bridge-netfilter", HostStateFiles[1]},
+		entry{"bridge-snmp-before", "ip-counters", snmpFiles[0]}, entry{"bridge-snmp-after", "ip-counters", snmpFiles[1]},
 		entry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"}, entry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"},
 		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
 		entry{"call-params", "call-params", CallFile})
