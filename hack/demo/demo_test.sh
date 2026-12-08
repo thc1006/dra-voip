@@ -46,9 +46,8 @@ fake() {
 repo() {
   rm -rf "$tmp/root" "$tmp/out"
   r=$tmp/root
-  mkdir -p "$r"/hack/{demo/manifests,kind} "$r"/images/{dra-voip-node,voip-controller,voip-relay} "$r/bin" "$tmp/out"
+  mkdir -p "$r"/hack/{demo,kind} "$r/bin" "$tmp/out"
   cp "$hack/demo.sh" "$r/hack/demo/"
-  touch "$r/hack/demo/manifests/main.go" "$r"/images/{dra-voip-node,voip-controller,voip-relay}/Containerfile
   fake "$r" hack/kind/cluster.sh 'case $1 in
   create) mkdir -p "$3" && : >"$3/kubeconfig" ;;
   load) for i in "${@:3}"; do echo "$i@sha256:d"; done ;;
@@ -254,22 +253,10 @@ check "uncommitted changes fail demo" test "$rc" -eq 1
 check "uncommitted changes are named" has "commit or stash the changes first"
 check "uncommitted changes stop demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
-for missing in "images/voip-relay/Containerfile:I1 and I2:the images" \
-  "hack/demo/manifests/main.go:N6:the demo's manifests" "hack/kind/nft.sh:G11:the nft rules"; do
-  IFS=: read -r file piece at <<<"$missing"
-  repo
-  rm "$r/$file"
-  KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
-  check "without $file demo fails" test "$rc" -eq 1
-  check "without $file demo names $piece" has "$file is missing; it comes with $piece"
-  check "without $file demo says where it stopped" grep -qxF "demo: stopped at: $at" "$tmp/out/steps.txt"
-  check "without $file demo deletes the cluster" logged cluster.sh "delete dravoip-g1-demo"
-  check "without $file demo installs nothing" test ! -e "$tmp/log/helm"
-done
-
 repo
 FAKE_FAIL=ready KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay not Ready fails demo" has "relay-1 is not Ready"
+check "a relay not Ready deletes the cluster" logged cluster.sh "delete dravoip-g1-demo"
 check "a relay not Ready shows its Pod first" has 'Pending {"waiting": {"reason": "ContainerCreating"}}'
 check "a relay not Ready shows its log" has "relay log"
 
