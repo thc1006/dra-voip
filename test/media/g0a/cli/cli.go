@@ -142,7 +142,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if o.kind == "portblock" {
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	} else {
-		s, runErr = runM01(ctx, rt, td, dir, runID, c)
+		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
 	if runErr != nil {
 		warn(fmt.Errorf("%s: %w", o.kind, runErr))

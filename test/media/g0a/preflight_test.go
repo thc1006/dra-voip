@@ -186,3 +186,24 @@ func TestPreflightNFTHelper(t *testing.T) {
 		t.Error("6 more over 3 running: no error")
 	}
 }
+
+func TestCheckCleanRelaysOutside(t *testing.T) {
+	k := outsideTopology(t)
+	// The kind nodes are dravoip- containers too.
+	nodes := "dravoip-g1-demo-control-plane\ndravoip-g1-demo-worker\ndravoip-other-1\ndravoip-other-2\n"
+	f := cleanHost(t).
+		on("network exists dravoip-g0a", fixed("", nil)).
+		on("ps --filter name=^dravoip-", fixed(nodes, nil))
+	if err := CheckClean(t.Context(), f.runtime(), k, m01, 3); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls() {
+		if strings.Contains(c, "relay-") {
+			t.Errorf("checked %s for relays that run outside", c)
+		}
+	}
+	noRemovals(t, f)
+	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed(nodes+"dravoip-other-3\ndravoip-other-4\n", nil))
+	wantErr(t, CheckClean(t.Context(), f.runtime(), k, m01, 3),
+		"network dravoip-g0a, where the relays run, does not exist", "this run adds 3, over the limit of 8")
+}

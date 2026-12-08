@@ -68,7 +68,7 @@ func TestEvidenceNoHostPaths(t *testing.T) {
 		c.Args = append(c.Args, "--immediate-mode")
 		return c
 	}
-	s, runErr := runSession(t.Context(), d, dir, runID, m01)
+	s, runErr := runSession(t.Context(), d, topology.G0a(), dir, runID, m01)
 	if runErr == nil || !strings.Contains(runErr.Error(), dir) {
 		t.Fatalf("run error %v, want one naming %s", runErr, dir)
 	}

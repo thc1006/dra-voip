@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const kamcmd = "exec dravoip-g0a-kamailio kamcmd -s " + ctlSocket + " cfg.get "
@@ -37,7 +38,7 @@ func TestCfgReads(t *testing.T) {
 	// Both settings have a fixup, which cfg.get refuses: their values come
 	// from the config the container ran, and no kamcmd is run for them.
 	f := m01Host(t)
-	s, err := runSession(t.Context(), m01Deps(t, f), runDir(t), "r1", m01)
+	s, err := runSession(t.Context(), m01Deps(t, f), topology.G0a(), runDir(t), "r1", m01)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func readable(t *testing.T) {
 func TestCfgReadsRPC(t *testing.T) {
 	readable(t)
 	f := m01Host(t).on(kamcmd+"core debug", fixed("2\n", nil))
-	s, err := runSession(t.Context(), m01Deps(t, f), runDir(t), "r1", m01)
+	s, err := runSession(t.Context(), m01Deps(t, f), topology.G0a(), runDir(t), "r1", m01)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestCfgReadsRPC(t *testing.T) {
 func TestCfgReadsFail(t *testing.T) {
 	readable(t)
 	f := m01Host(t).on(kamcmd+"core debug", fixed("", exit(1)))
-	s, err := runSession(t.Context(), m01Deps(t, f), runDir(t), "r1", m01)
+	s, err := runSession(t.Context(), m01Deps(t, f), topology.G0a(), runDir(t), "r1", m01)
 	if err != nil {
 		t.Fatalf("runSession = %v, want the run to go on", err)
 	}
@@ -183,7 +184,7 @@ func TestCfgReadsEvidence(t *testing.T) {
 				tc.change(dir)
 				return "G0-READY\n", "", nil
 			})
-			s, err := runSession(t.Context(), m01Deps(t, f), dir, "r1", m01)
+			s, err := runSession(t.Context(), m01Deps(t, f), topology.G0a(), dir, "r1", m01)
 			if err != nil {
 				t.Fatal(err)
 			}

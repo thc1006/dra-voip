@@ -51,12 +51,13 @@ type deps struct {
 	records         string // the directory of the image build records
 }
 
-// RunM01 runs call c on the G0a topology in dir, which must be missing or
-// empty and which Prepare claims for runID, and tears everything down
-// again, whatever failed. It does not judge the call. The session holds
-// what started, also when the run failed.
-func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call) (Session, error) {
-	return runSession(ctx, defaultDeps(rt, td), dir, runID, c)
+// RunM01 runs call c on topology t in dir, which must be missing or empty
+// and which Prepare claims for runID, and tears everything down again,
+// whatever failed. It does not judge the call. The session holds what
+// started, also when the run failed. When t's relays run outside, it
+// neither creates nor removes the network and starts no relay.
+func RunM01(ctx context.Context, rt *containers.Runtime, td Tcpdump, t topology.Topology, dir, runID string, c Call) (Session, error) {
+	return runSession(ctx, defaultDeps(rt, td), t, dir, runID, c)
 }
 
 func defaultDeps(rt *containers.Runtime, td Tcpdump) deps {
@@ -81,25 +82,29 @@ type runner struct {
 	captureEnded <-chan struct{}
 }
 
-func runSession(ctx context.Context, d deps, dir, runID string, c Call) (Session, error) {
-	calleeArgs, err := CalleeArgs(topology.G0a(), c)
+func runSession(ctx context.Context, d deps, t topology.Topology, dir, runID string, c Call) (Session, error) {
+	calleeArgs, err := CalleeArgs(t, c)
 	if err != nil {
 		return Session{}, err
 	}
-	callerArgs, _ := CallerArgs(topology.G0a(), c) // same checks as above
-	return runWith(ctx, d, dir, runID, c, func(ctx context.Context, r *runner) error {
+	callerArgs, _ := CallerArgs(t, c) // same checks as above
+	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, nil)
 	})
 }
 
-// runWith sets the G0a topology up in dir as run runID of call c, then runs
+// runWith sets topology t up in dir as run runID of call c, then runs
 // calls on it and tears it all down, whatever failed.
-func runWith(ctx context.Context, d deps, dir, runID string, c Call, calls func(context.Context, *runner) error) (s Session, err error) {
-	t := topology.G0a()
+func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string, c Call, calls func(context.Context, *runner) error) (s Session, err error) {
 	if dir, err = filepath.Abs(dir); err != nil {
 		return s, err
 	}
-	if err := CheckClean(ctx, d.rt, t, c, runContainers+d.extra); err != nil {
+	adds := runContainers + d.extra
+	if t.RelaysOutside {
+		// Kamailio and the two UAs.
+		adds = 3 + d.extra
+	}
+	if err := CheckClean(ctx, d.rt, t, c, adds); err != nil {
 		return s, err
 	}
 	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {
@@ -145,14 +150,19 @@ func (r *runner) setUp(ctx context.Context) error {
 	if err := r.step("record build inputs", r.recordBuildInputs(ctx)); err != nil {
 		return err
 	}
-	// Recorded first: podman may create it and its reply be lost.
-	r.network, r.rec.Setup.Network = t.Network, t.Network
-	if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
-		return err
-	}
-	// Rootless podman creates the bridge with the network's first container.
-	if err := r.start(ctx, relaySpec(t, r.labels, t.Relays[0]), nil); err != nil {
-		return err
+	var relays []topology.Relay // the relays this run starts
+	r.rec.Setup.Network = t.Network
+	if !t.RelaysOutside {
+		relays = t.Relays
+		// Recorded first: podman may create it and its reply be lost.
+		r.network = t.Network
+		if err := r.step("create network", r.rt.NetworkCreate(ctx, t.Network, t.Subnet, r.labels)); err != nil {
+			return err
+		}
+		// Rootless podman creates the bridge with the network's first container.
+		if err := r.start(ctx, relaySpec(t, r.labels, relays[0]), nil); err != nil {
+			return err
+		}
 	}
 	bridge, err := r.rt.NetworkInterface(ctx, t.Network)
 	r.rec.Setup.Bridge = bridge
@@ -179,16 +189,26 @@ func (r *runner) setUp(ctx context.Context) error {
 	if err := r.step("record "+linkStatsFiles[0], r.recordLinkStats(ctx, bridge, linkStatsFiles[0])); err != nil {
 		return err
 	}
-	for _, relay := range t.Relays[1:] {
+	for i, relay := range relays {
+		if i == 0 {
+			continue
+		}
 		if err := r.start(ctx, relaySpec(t, r.labels, relay), nil); err != nil {
 			return err
 		}
 	}
 	// The rtpengine module disables a relay it cannot ping at startup.
-	for _, relay := range t.Relays {
+	for _, relay := range relays {
 		n := containerName(t, relay.Name)
 		if err := r.step(n+" ready", WaitLog(ctx, r.rt, n, "Startup complete", r.d.logWait)); err != nil {
 			return err
+		}
+	}
+	if t.RelaysOutside {
+		for _, relay := range t.Relays {
+			if err := r.step(relay.Name+" answers NG", waitPong(ctx, r.rt, relay, r.d.logWait)); err != nil {
+				return err
+			}
 		}
 	}
 	if err := r.checkKamailio(ctx); err != nil {

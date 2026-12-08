@@ -28,6 +28,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const flushPatch = "    if (status == PJ_SUCCESS)\n        status = pj_file_flush(fport->fd);\n"
@@ -99,7 +101,7 @@ func writeImageRecords(t *testing.T) string {
 
 func TestRecordBuildInputs(t *testing.T) {
 	dir := runDir(t)
-	s, err := runSession(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01)
+	s, err := runSession(t.Context(), m01Deps(t, m01Host(t)), topology.G0a(), dir, "r1", m01)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +136,7 @@ func TestImagesMismatch(t *testing.T) {
 	if err := os.Remove(filepath.Join(d.records, "rtpengine.json")); err != nil {
 		t.Fatal(err)
 	}
-	s, err := runSession(t.Context(), d, runDir(t), "r1", m01)
+	s, err := runSession(t.Context(), d, topology.G0a(), runDir(t), "r1", m01)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -118,7 +118,7 @@ func TestTcpdumpByRuntime(t *testing.T) {
 		}
 		t.Setenv("CONTAINER_RUNTIME", runtime)
 		var got []string
-		runM01 = func(_ context.Context, rt *containers.Runtime, td g0a.Tcpdump, _, _ string, _ g0a.Call) (g0a.Session, error) {
+		runM01 = func(_ context.Context, rt *containers.Runtime, td g0a.Tcpdump, _ topology.Topology, _, _ string, _ g0a.Call) (g0a.Session, error) {
 			got = append([]string{rt.Name}, td.Command("br-x").Args...)
 			return g0a.Session{}, errors.New("stop here")
 		}
@@ -319,7 +319,7 @@ func fakeRun(t *testing.T, checks []g0a.Check, during func()) {
 func fakeRunErr(t *testing.T, s g0a.Session, err error, checks []g0a.Check, during func()) {
 	t.Helper()
 	fakePodman(t, "")
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call) (g0a.Session, error) {
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, _ g0a.Call) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return s, err
 		}
@@ -519,7 +519,7 @@ func TestMemoryFloor(t *testing.T) {
 func TestAnalyzeOffline(t *testing.T) {
 	// A run that got as far as Prepare, then failed: the real Analyze runs.
 	fakeRunErr(t, g0a.Session{}, errors.New("start dravoip-g0a-relay-1: exit status 125"), nil, nil)
-	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, c g0a.Call) (g0a.Session, error) {
+	runM01 = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, _ topology.Topology, dir, runID string, c g0a.Call) (g0a.Session, error) {
 		if err := g0a.Prepare(dir, runID, topology.G0a(), c, 0, "podman"); err != nil {
 			return g0a.Session{}, err
 		}
