@@ -32,11 +32,13 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// RelayEpochs creates and reads RelayEpoch objects: *kube.RelayEpochs
-// outside tests.
+// RelayEpochs creates, reads and deletes RelayEpoch objects:
+// *kube.RelayEpochs outside tests.
 type RelayEpochs interface {
 	Create(ctx context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error)
 	Get(ctx context.Context, name string) (*v1alpha1.RelayEpoch, error)
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
+	Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error
 }
 
 // relayEpoch creates the RelayEpoch of a committed epoch unless it did
