@@ -31,9 +31,11 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -59,8 +61,8 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 	b.Images = []lab.ImageRef{
 		{Name: "pjsua", Ref: g0a.PjsuaImage, ConfigDigest: "sha256:" + strings.Repeat("1", 64)},
 		{Name: "rtpengine", Ref: g0a.RTPengineImage, ConfigDigest: "sha256:" + strings.Repeat("2", 64)},
-		{Name: "kamailio", Ref: "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:" + strings.Repeat("3", 64),
-			ConfigDigest: "sha256:" + strings.Repeat("4", 64), RepoDigests: []string{"ghcr.io/kamailio/kamailio-ci@sha256:" + strings.Repeat("3", 64)}},
+		{Name: "kamailio", Ref: kamailiocfg.Image, ConfigDigest: "sha256:" + strings.Repeat("4", 64),
+			RepoDigests: []string{"ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"}},
 	}
 	d := Deps{Lab: lab.G0b(), Topology: topology.G0b(), StateDir: t.TempDir(), Build: b,
 		Commits: runjson.Commits{Test: runjson.Commit(strings.Repeat("d", 64)), Analyzer: runjson.Commit(strings.Repeat("d", 64))}}
@@ -76,6 +78,8 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 	for _, f := range evidenceFiles(rc, evidenceCall) {
 		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
 	}
+	writeFile(t, filepath.Join(rc.Dir, "kamailio/g0.cfg"), string(kamailio.G0))
+	writeFile(t, filepath.Join(rc.Dir, g0a.KamailioCheckLog), "config file ok, exiting...\n")
 	writeFile(t, filepath.Join(d.StateDir, "builds", b.BuildID, "build.json"), "{}\n")
 	writeFile(t, filepath.Join(hostRunDir(d, rc), "before", "ip-rule.txt"), "0:\tfrom all lookup local\n")
 	s.Gates.Host.BridgeAt, s.After.Host.BridgeAt = start.Add(time.Second), s.End.Add(-time.Second)
@@ -540,16 +544,42 @@ func TestRecordBuild(t *testing.T) {
 		switch cmd := strings.Join(argv, " "); {
 		case where == "" && cmd == "tcpdump --version":
 			return "tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil, true
+		case where == "cp" && strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- kamailio -c -f /cfg/g0.cfg"):
+			return "config file ok, exiting...\n", nil, true
 		}
 		return "", nil, false
 	}
 	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
 	writeFile(t, filepath.Join(rc.Dir, "lab", "gates.json"), "{}")
+	writeFile(t, filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), "")
 	o := labOps{testDeps(t, f)}
 	if err := o.recordBuild(context.Background(), rc); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/tcpdump-version.txt")); err != nil || !strings.HasPrefix(string(b), "tcpdump version 4.99.5") {
 		t.Errorf("tcpdump-version.txt: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil || string(b) != "config file ok, exiting...\n" {
+		t.Errorf("%s: %q, %v", g0a.KamailioCheckLog, b, err)
+	}
+}
+
+func TestEvidenceKamailio(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	if err := os.Remove(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Kamailio != nil {
+		t.Errorf("a run without kamailio -c: %v, %+v", err, r.Kamailio)
+	}
+	writeFile(t, filepath.Join(rc.Dir, g0a.KamailioCheckLog), "config file ok, exiting...\n")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Kamailio
+	if k == nil || k.Image != runjson.ImageID(d.Build.Images[2].ConfigDigest) || k.CfgSHA256 != runjson.SHA256(sha(kamailio.G0)) ||
+		len(k.CfgReads) != 4 || k.CfgReads[3].At != "end" || k.Modparams["rtpengine.ping_interval"] != "60" {
+		t.Errorf("kamailio: %+v", k)
 	}
 }

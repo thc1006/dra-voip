@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -61,6 +62,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
+		return r, err
+	}
+	if r.Kamailio, err = kamailioRecord(d, rc.Dir, r.Files); err != nil {
 		return r, err
 	}
 	r.Clocks = clocks(s, rc, ref)
@@ -352,6 +356,42 @@ func tools(t *runjson.Tools, images []g0a.Image, dir string) error {
 	return err
 }
 
+// kamailioRecord is the Kamailio of the run in dir: its image as the
+// build loaded it, its config files and the settings read from them,
+// which kamailio -c accepted in the running Kamailio. A run that started
+// no Kamailio has none.
+func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio, error) {
+	if _, err := os.Stat(filepath.Join(dir, g0a.KamailioCheckLog)); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	k := &runjson.Kamailio{}
+	for _, im := range d.Build.Images {
+		if im.Ref == kamailiocfg.Image {
+			k.Image = runjson.ImageID(im.ConfigDigest)
+		}
+	}
+	for _, f := range files {
+		switch f.ID {
+		case "kamailio-cfg":
+			k.CfgSHA256 = f.SHA256
+		case "kamailio-sets":
+			k.SetsSHA256 = f.SHA256
+		}
+	}
+	var err error
+	if k.Modparams, err = g0a.Modparams(filepath.Join(dir, "kamailio", "g0.cfg")); err != nil {
+		return nil, err
+	}
+	for _, at := range []runjson.CfgReadAt{"start", "end"} {
+		reads, err := g0a.KamailioConfigReads(dir, at)
+		if err != nil {
+			return nil, err
+		}
+		k.CfgReads = append(k.CfgReads, reads...)
+	}
+	return k, nil
+}
+
 // cpuModel is the lab host's CPU model, as /proc/cpuinfo names it.
 func cpuModel() string {
 	b, _ := fs.ReadFile(hostRoot, "proc/cpuinfo")
@@ -508,6 +548,8 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
 	}
+	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
+		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
 	// The images we build that a G0b run uses.
 	for _, im := range []string{"pjsua", "rtpengine"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
