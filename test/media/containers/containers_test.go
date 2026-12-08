@@ -149,6 +149,34 @@ func TestStartRefusesBadSpec(t *testing.T) {
 	}
 }
 
+func TestRunArgsHostNetwork(t *testing.T) {
+	rt, calls := fakeRuntime("", "", nil)
+	s := containers.Spec{Name: "dravoip-g0b-ua-a", Image: "img", HostNetwork: true, Args: []string{"a"}}
+	if err := rt.Start(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	want := "run -d --pull=never --name dravoip-g0b-ua-a --memory=16g --memory-swap=16g --network host img a"
+	if got := strings.Join((*calls)[0], " "); got != want {
+		t.Errorf("argv\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestHostNetworkConflicts(t *testing.T) {
+	for name, change := range map[string]func(*containers.Spec){
+		"network": func(s *containers.Spec) { s.Network = "dravoip-g0a" },
+		"netns":   func(s *containers.Spec) { s.NetnsOf = "dravoip-g0a-relay-1" },
+		"ip":      func(s *containers.Spec) { s.IP = netip.MustParseAddr("10.77.0.21") },
+		"keep-id": func(s *containers.Spec) { s.KeepID = true },
+	} {
+		rt, calls := fakeRuntime("", "", nil)
+		s := containers.Spec{Name: "dravoip-x", Image: "img", HostNetwork: true}
+		change(&s)
+		if err := rt.Start(t.Context(), s); err == nil || !strings.Contains(err.Error(), "host network") || len(*calls) != 0 {
+			t.Errorf("%s: Start = %v, podman calls %q; want a host network error and no call", name, err, *calls)
+		}
+	}
+}
+
 func TestRunOnce(t *testing.T) {
 	rt, calls := fakeRuntime("out ", "boom", &containers.ExitError{Code: 255, Stderr: "boom"})
 	out, err := rt.RunOnce(t.Context(), containers.Spec{Name: "dravoip-x", Image: "img", Args: []string{"-c"}})
