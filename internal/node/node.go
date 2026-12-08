@@ -70,6 +70,7 @@ type Node struct {
 	relays  map[ids.EpochID]proc.Identity // authorized by this process
 	closed  sync.WaitGroup                // the requests of closed sockets
 	gone    map[string]podGone            // by claim UID; the periodic round's own
+	listed  int64                         // CLOCK_BOOTTIME of gone's list of claims
 }
 
 // uidLock returns uid's per-UID lock.

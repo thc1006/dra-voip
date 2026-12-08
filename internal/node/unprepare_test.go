@@ -279,7 +279,8 @@ func TestRequestEvents(t *testing.T) {
 }
 
 // A block whose claim is gone from the API stays held until kubelet calls
-// Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once.
+// Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once. The
+// claims are listed at most once per podsGoneEvery.
 func TestReportPodsGone(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
@@ -290,17 +291,20 @@ func TestReportPodsGone(t *testing.T) {
 	c := testClaim(testUID)
 	c.Name = "relay-1-endpoint"
 	kube := fake.NewClientset(c)
+	const every = podsGoneEvery
 	for _, s := range []struct {
 		after   time.Duration
 		deleted bool
 		want    int
+		lists   int
 	}{
-		{0, false, 0},
-		{2 * PodGoneTime, false, 0},
-		{2 * PodGoneTime, true, 0},
-		{3*PodGoneTime - 1, true, 0},
-		{3 * PodGoneTime, true, 1},
-		{4 * PodGoneTime, true, 1},
+		{0, false, 0, 1},
+		{every - 1, false, 0, 1},
+		{2 * PodGoneTime, false, 0, 2},
+		{2*PodGoneTime + every, true, 0, 3},
+		{3*PodGoneTime + every - 1, true, 0, 4},
+		{3*PodGoneTime + 2*every - 1, true, 1, 5},
+		{4*PodGoneTime + 2*every, true, 1, 6},
 	} {
 		if s.deleted && c != nil {
 			if err := kube.ResourceV1().ResourceClaims(c.Namespace).Delete(t.Context(), c.Name, metav1.DeleteOptions{}); err != nil {
@@ -315,6 +319,15 @@ func TestReportPodsGone(t *testing.T) {
 		events, warnings := strings.Count(tn.log.String(), `"kind":"pod-gone"`), strings.Count(logged.String(), "level=WARN")
 		if events != s.want || warnings != s.want {
 			t.Errorf("after %v, claim deleted %v: %d events and %d warnings, want %d", s.after, s.deleted, events, warnings, s.want)
+		}
+		lists := 0
+		for _, a := range kube.Actions() {
+			if a.GetVerb() == "list" {
+				lists++
+			}
+		}
+		if lists != s.lists {
+			t.Errorf("after %v: %d lists of claims, want %d", s.after, lists, s.lists)
 		}
 	}
 	want := `"kind":"pod-gone","data":{"block":"` + testBlock + `","claim":"` + testUID + `","pod":"` + testPod + `"}`
