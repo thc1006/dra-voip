@@ -664,7 +664,7 @@ func TestRunWatchesRelayAfterRestart(t *testing.T) {
 	if _, err := tn.prepare(t); err != nil {
 		t.Fatal(err)
 	}
-	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
 	if rep, err := tn.ask(testUID); err != nil || rep.Result != authority.OK {
 		t.Fatalf("AuthorizeStart: %+v, %v", rep, err)
 	}
@@ -672,7 +672,8 @@ func TestRunWatchesRelayAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A new process knows no relay; the relay's gate socket goes with it.
-	tn.relays, tn.dumps = nil, nil
+	tn.relays = nil
+	tn.setDumps(nil)
 	r = startRunIn(t, tn, dir)
 	r.devices(t, 1)
 	alive.Store(false)

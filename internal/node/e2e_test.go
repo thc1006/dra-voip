@@ -168,7 +168,7 @@ func TestRunEndsAfterAuthorizeInFlight(t *testing.T) {
 	if _, err := tn.prepare(t); err != nil {
 		t.Fatal(err)
 	}
-	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
 	stopped := make(chan error, 1)
 	tn.api.onCAS = func() {
 		tn.api.onCAS = nil

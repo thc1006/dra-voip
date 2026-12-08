@@ -134,6 +134,9 @@ type testNode struct {
 	res   fakeRelayEpochs
 	bqs   fakeBlockQuarantines
 	dumps map[sockdiag.Proto]sockdiag.Dump // complete and empty if not set
+
+	// dumpsMu guards dumps, which the periodic scan of a running node reads.
+	dumpsMu sync.Mutex
 }
 
 func newTestNode(t *testing.T) *testNode {
@@ -152,14 +155,19 @@ func newTestNode(t *testing.T) *testNode {
 	}
 	n.Events = events.New(&tn.log, testUID, func() (int64, int64) { return 0, 0 })
 	n.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+		tn.dumpsMu.Lock()
+		defer tn.dumpsMu.Unlock()
 		if d, ok := tn.dumps[p]; ok {
 			return d, nil
 		}
 		return sockdiag.Dump{Complete: true}, nil
 	}
 	n.Addresses = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, nil }
+	// This process's PID namespace, so that the periodic scan of a running
+	// node takes this process's sockets as the relay's.
+	ns := selfPIDNS(t)
 	n.Caller = func(_, pid int, _ string) (proc.Identity, error) {
-		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: 1}, nil
+		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: ns}, nil
 	}
 	n.Alive = func(proc.Identity) (bool, error) { return true, nil }
 	n.RelayEpochs = &tn.res
@@ -182,6 +190,13 @@ func newTestNode(t *testing.T) *testNode {
 	tn.Node = n
 	t.Cleanup(n.stopServingAll)
 	return tn
+}
+
+// setDumps sets dumps while the node may be running.
+func (tn *testNode) setDumps(d map[sockdiag.Proto]sockdiag.Dump) {
+	tn.dumpsMu.Lock()
+	defer tn.dumpsMu.Unlock()
+	tn.dumps = d
 }
 
 // block reads testBlock.

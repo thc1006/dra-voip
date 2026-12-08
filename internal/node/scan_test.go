@@ -19,13 +19,19 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 // childSocket starts a child process that alone holds a UDP socket, as
@@ -86,6 +92,71 @@ func TestSocketOwners(t *testing.T) {
 	} {
 		if got := owners[c.inode]; !slices.Equal(got, c.want) {
 			t.Errorf("%s socket: owners %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Two rounds of the periodic scan with testBlock in a state and the
+// sockets of the case on its ports: the relay's own, as RTPengine's on
+// media and relayBackend, stay; any other moves the block to Quarantined.
+func TestScanSockets(t *testing.T) {
+	ns := selfPIDNS(t)
+	_, rtpengine := childSocket(t)
+	own := ownSocket(t)
+	const nobody = 1 << 60
+	udp := func(addr string, inode uint64) sockdiag.Socket {
+		return sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort(addr), Inode: inode}
+	}
+	notPod := &proc.CallerError{Check: proc.FailCgroup, Err: errors.New("another Pod")}
+	for _, c := range []struct {
+		name    string
+		state   string
+		relayNS uint64 // the relay's PID namespace, from Starting on
+		caller  error  // of the caller check, in Prepared
+		sockets []sockdiag.Socket
+		want    [2]string // after each round
+	}{
+		{"the relay's child on media and relayBackend", "Starting", ns, nil, []sockdiag.Socket{udp("10.77.0.11:20000", rtpengine),
+			udp("10.77.0.11:25001", own), {Proto: sockdiag.TCP, Local: netip.MustParseAddrPort("127.0.0.1:26001"), Inode: rtpengine}},
+			[2]string{"Starting", "Starting"}},
+		{"another PID namespace on media", "Starting", 1, nil, []sockdiag.Socket{udp("0.0.0.0:20255", rtpengine)},
+			[2]string{"Quarantined", "Quarantined"}},
+		{"no holder", "Starting", ns, nil, []sockdiag.Socket{udp("10.77.0.11:20000", nobody)}, [2]string{"Starting", "Quarantined"}},
+		{"the Pod's relay on gateIngress", "Prepared", 0, nil, []sockdiag.Socket{udp("10.77.0.11:25001", own)}, [2]string{"Prepared", "Prepared"}},
+		{"another Pod on gateIngress", "Prepared", 0, notPod, []sockdiag.Socket{udp("10.77.0.11:25001", own)},
+			[2]string{"Quarantined", "Quarantined"}},
+		{"two sockets on gateIngress", "Prepared", 0, nil, []sockdiag.Socket{udp("10.77.0.11:25001", own), udp("0.0.0.0:25001", rtpengine)},
+			[2]string{"Quarantined", "Quarantined"}},
+		{"media while Prepared", "Prepared", 0, nil, []sockdiag.Socket{udp("10.77.0.11:20001", own)}, [2]string{"Quarantined", "Quarantined"}},
+		{"gateIngress while Cooling", "Cooling", 0, nil, []sockdiag.Socket{udp("10.77.0.11:25001", own)}, [2]string{"Quarantined", "Quarantined"}},
+	} {
+		tn := newTestNode(t)
+		switch c.state {
+		case "Prepared":
+			tn.mustPrepare(t)
+		case "Starting":
+			tn.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+				return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: c.relayNS}, nil
+			}
+			alive := true
+			tn.started(t, &alive)
+		case "Cooling":
+			tn.cooling(t, 0)
+		}
+		tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, c.caller }
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true}, sockdiag.TCP: {Complete: true}}
+		for _, s := range c.sockets {
+			d := tn.dumps[s.Proto]
+			d.Sockets = append(d.Sockets, s)
+			tn.dumps[s.Proto] = d
+		}
+		for round, want := range c.want {
+			if err := tn.ScanSockets(context.Background()); err != nil || tn.block(t).State != want {
+				t.Errorf("%s, round %d: %v, block %s, want %s", c.name, round+1, err, tn.block(t).State, want)
+			}
+		}
+		if r := tn.reason(t); c.want[1] == "Quarantined" && r != "ForeignSocket" {
+			t.Errorf("%s: reason %q, want ForeignSocket", c.name, r)
 		}
 	}
 }
