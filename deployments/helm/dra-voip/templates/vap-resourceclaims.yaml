@@ -1,0 +1,77 @@
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# A Pod asks for the class dra.voip only through a relay namespace's claim
+# template, which the resource claim controller turns into one Claim per
+# Pod. The scheduler's own Claims, for a Pod that asks for the class's
+# implicit extended resource, are denied too. Requests of other versions,
+# whose requests have another shape, are converted to v1 first.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: resourceclaims.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [resource.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [resourceclaims]
+  # An API request with no device requests reaches CEL with requests null.
+  matchConditions:
+    - name: class-dra-voip
+      expression: >-
+        object.spec.?devices.?requests.orValue(null) != null &&
+        object.spec.devices.requests.exists(r, r.?exactly.?deviceClassName.orValue('') == 'dra.voip' ||
+        r.?firstAvailable.orValue([]).exists(s, s.deviceClassName == 'dra.voip'))
+  validations:
+    - expression: request.userInfo.username == 'system:serviceaccount:kube-system:resource-claim-controller'
+      message: only the resource claim controller creates a Claim of the class dra.voip
+    - expression: request.namespace in {{ toJson .Values.managedNamespaces }}
+      message: a Claim of the class dra.voip is only in a relay namespace
+    - expression: >-
+        object.metadata.?annotations[?'resource.kubernetes.io/pod-claim-name'].hasValue() &&
+        object.metadata.?ownerReferences.orValue([]).exists(o, o.apiVersion == 'v1' && o.kind == 'Pod' &&
+        o.?controller.orValue(false))
+      message: >-
+        a Claim of the class dra.voip has the annotation resource.kubernetes.io/pod-claim-name and its Pod
+        as controlling owner
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: resourceclaims.dra.voip
+spec:
+  policyName: resourceclaims.dra.voip
+  validationActions: [Deny]
+---
+# The scheduler gives a Pod that requests the class's implicit extended
+# resource a Claim of its own and a block, outside spec.resourceClaims.
+# The class has no extendedResourceName, so only this name is checked.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: extended-resource.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: name
+      expression: "'deviceclass.resource.kubernetes.io/dra.voip'"
+  validations:
+    - expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([])).all(c,
+        !(variables.name in c.?resources.?requests.orValue({})) && !(variables.name in c.?resources.?limits.orValue({})))
+      message: no container requests deviceclass.resource.kubernetes.io/dra.voip; relays use the claim template
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: extended-resource.dra.voip
+spec:
+  policyName: extended-resource.dra.voip
+  validationActions: [Deny]
