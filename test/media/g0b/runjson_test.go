@@ -1,0 +1,143 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+var evidenceCall = g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}
+
+// evidenceRun is a measured run in a directory with the files it wrote,
+// on a healthy build.
+func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
+	t.Helper()
+	host := hostFiles()
+	host["proc/cpuinfo"] = &fstest.MapFile{Data: []byte("processor\t: 0\nmodel name\t: AMD EPYC 7763 64-Core Processor\n")}
+	useHost(t, host)
+	sets, err := MachineSets(lab.G0b(), topology.G0b(), evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir(), Sets: sets}
+	b := testBuild()
+	b.Commit = strings.Repeat("c", 64)
+	b.Versions = lab.DefaultVersions()
+	b.Images = []lab.ImageRef{
+		{Name: "pjsua", Ref: g0a.PjsuaImage, ConfigDigest: "sha256:" + strings.Repeat("1", 64)},
+		{Name: "rtpengine", Ref: g0a.RTPengineImage, ConfigDigest: "sha256:" + strings.Repeat("2", 64)},
+		{Name: "kamailio", Ref: "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:" + strings.Repeat("3", 64),
+			ConfigDigest: "sha256:" + strings.Repeat("4", 64), RepoDigests: []string{"ghcr.io/kamailio/kamailio-ci@sha256:" + strings.Repeat("3", 64)}},
+	}
+	d := Deps{Lab: lab.G0b(), Topology: topology.G0b(), StateDir: t.TempDir(), Build: b,
+		Commits: runjson.Commits{Test: runjson.Commit(strings.Repeat("d", 64)), Analyzer: runjson.Commit(strings.Repeat("d", 64))}}
+	start := time.Date(2026, 12, 7, 12, 0, 5, 0, time.UTC)
+	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: b.BuildID, Start: start, End: start.Add(90 * time.Second), Measured: true}
+	s.Gates.Host = HostFacts{Kernel: lab.KernelState{Release: "6.12.88+deb13-amd64", BootID: "host-boot"}, Libvirt: "11.3.0", QEMU: "10.0.13"}
+	s.Gates.VMs = map[string]VMFacts{}
+	for _, vm := range b.VMs {
+		s.Gates.VMs[vm.Name] = VMFacts{Boot: vm.Boot, Kernel: lab.KernelState{Release: vm.Boot.Release, BootID: vm.Name + "-boot"},
+			Clocksource: "kvm-clock"}
+	}
+	for _, f := range evidenceFiles(evidenceCall) {
+		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
+	}
+	return s, d, rc
+}
+
+func writeFile(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEvidenceBuild(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Environment != "g0b" || r.RunID != runjson.RunID(rc.RunID) || !r.Start.Equal(s.Start) || !r.End.Equal(s.End) {
+		t.Errorf("identity: %s %s %v %v", r.Environment, r.RunID, r.Start, r.End)
+	}
+	if r.Commits.Lab != runjson.Commit(d.Build.Commit) || r.Commits.Test != d.Commits.Test {
+		t.Errorf("commits: %+v", r.Commits)
+	}
+	b := r.Build
+	if p := b.Platform; p == nil || *p != (runjson.Platform{Libvirt: "11.3.0", QEMU: "10.0.13", CPUModel: "AMD EPYC 7763 64-Core Processor"}) {
+		t.Errorf("platform: %+v", p)
+	}
+	if k := b.Kubernetes; k == nil || k.Version != "v1.37.3" || k.Containerd != "2.3.8" || k.CNIPlugins != "1.9.1" ||
+		k.Flannel != "v0.28.11" || !k.SystemdCgroup {
+		t.Errorf("kubernetes: %+v", k)
+	}
+	var hosts []string
+	for _, k := range b.Kernels {
+		hosts = append(hosts, string(k.Host))
+		if k.Host != lab.HostRole && (k.Boot == nil || k.Boot.Record != "boot-before" || k.Boot.KernelPath != testKernel) {
+			t.Errorf("kernel of %s: %+v", k.Host, k.Boot)
+		}
+	}
+	if want := append([]string{lab.HostRole}, lab.G0b().Names()...); !slices.Equal(hosts, want) {
+		t.Errorf("kernels are for %v, want %v", hosts, want)
+	}
+}
+
+func TestEvidenceImages(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]runjson.Image{}
+	for _, im := range r.Build.Images {
+		ids[im.Name] = im
+	}
+	if k := ids["kamailio"]; k.ID != "sha256:"+runjson.ImageID(strings.Repeat("4", 64)) ||
+		k.RepoDigest != runjson.PinnedRef(d.Build.Images[2].RepoDigests[0]) || k.Upstream.Version != "6.1.6" {
+		t.Errorf("kamailio image: %+v", k)
+	}
+	if p := ids["pjsua"]; p.ID != runjson.ImageID(d.Build.Images[0].ConfigDigest) || p.RepoDigest != "" {
+		t.Errorf("pjsua image: %+v", p)
+	}
+}
+
+func TestEvidenceNotStarted(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.Gates.NotStarted = []string{"precondition/image-id: ua-1: config sha256:5 \u00e9"}
+	s.PreRun = []PreRunResult{{VM: "ua-1"}, {VM: "ua-2", Reason: "declared-limit/epsilon-rel: ua-2: 25 ms"}}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	want := []runjson.Reason{"precondition/image-id: ua-1: config sha256:5 ?", "declared-limit/epsilon-rel: ua-2: 25 ms"}
+	if err != nil || !slices.Equal(r.NotStarted, want) {
+		t.Errorf("got %v, %q, want %q", err, r.NotStarted, want)
+	}
+}

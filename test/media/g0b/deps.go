@@ -27,11 +27,13 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // Deps are what a G0b run needs from outside. Build is the record of the
 // build StateDir/current names; Mono is the host's monotonic clock.
+// Commits are the commits of the test and analyzer, which run.json records.
 type Deps struct {
 	Exec     lab.Exec
 	Start    lab.Starter
@@ -40,6 +42,7 @@ type Deps struct {
 	Topology topology.Topology
 	StateDir string
 	Build    lab.BuildRecord
+	Commits  runjson.Commits
 	Now      func() time.Time
 	Mono     func() time.Duration
 	Sleep    func(context.Context, time.Duration) error

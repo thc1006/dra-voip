@@ -1,0 +1,153 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// Evidence returns the run.json record of G0b run s of call c, on the lab
+// of d with the machine sets of rc.
+func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error) {
+	r := runjson.Run{SchemaVersion: runjson.SchemaVersion, CaseID: "M01", RunID: runjson.RunID(s.RunID), Attempt: 1,
+		Purpose: "smoke", Environment: "g0b", Start: s.Start.UTC(), End: s.End.UTC(), Commits: d.Commits}
+	r.Commits.Lab = runjson.Commit(d.Build.Commit)
+	for _, why := range notStarted(s) {
+		r.NotStarted = append(r.NotStarted, runjson.Reason(printable(why)))
+	}
+	var err error
+	if r.Files, err = listFiles(rc.Dir, evidenceFiles(c)); err != nil {
+		return r, err
+	}
+	r.Build = build(s, d)
+	return r, nil
+}
+
+// notStarted is why s did not start: each gate that held it back.
+func notStarted(s Session) []string {
+	why := slices.Clone(s.Gates.NotStarted)
+	for _, p := range s.PreRun {
+		if p.Reason != "" {
+			why = append(why, p.Reason)
+		}
+	}
+	return why
+}
+
+// printable makes s one line of printable ASCII, as run.json's reasons
+// are.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+// build is what the run ran on: the images the build loaded, the tools,
+// each machine's kernel as the run read it, and the lab's platform and
+// cluster.
+func build(s Session, d Deps) runjson.Build {
+	v := d.Build.Versions
+	b := runjson.Build{
+		Tools:    runjson.Tools{Go: runtime.Version(), ContainerRuntime: "containerd " + v.Containerd},
+		Kernels:  []runjson.Kernel{{Host: lab.HostRole, Role: lab.HostRole, Release: s.Gates.Host.Kernel.Release}},
+		Platform: &runjson.Platform{Libvirt: s.Gates.Host.Libvirt, QEMU: s.Gates.Host.QEMU, CPUModel: cpuModel()},
+		// The build's checks hold SystemdCgroup to true.
+		Kubernetes: &runjson.Kubernetes{Version: v.Kubernetes, Containerd: v.Containerd, Runc: v.Runc,
+			CNIPlugins: strings.Split(v.KubernetesCNIDeb, "-")[0], Flannel: v.Flannel, SystemdCgroup: true},
+	}
+	for _, im := range d.Build.Images {
+		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ConfigDigest)}
+		// A pulled image is name:tag@digest.
+		if named, _, ok := strings.Cut(im.Ref, "@"); ok && len(im.RepoDigests) > 0 {
+			ri.RepoDigest = runjson.PinnedRef(im.RepoDigests[0])
+			ri.Upstream.Version = named[strings.LastIndex(named, ":")+1:]
+		}
+		b.Images = append(b.Images, ri)
+	}
+	for _, vm := range d.Lab.Names() {
+		f, ok := s.Gates.VMs[vm]
+		if !ok {
+			continue
+		}
+		br := f.Boot
+		b.Kernels = append(b.Kernels, runjson.Kernel{Host: runjson.Name(vm), Role: "vm", Release: f.Kernel.Release,
+			Boot: &runjson.VMBoot{KernelPath: br.Kernel, InitrdPath: br.Initrd, Cmdline: br.Cmdline,
+				KernelSHA256: runjson.SHA256(br.KernelSHA256), InitrdSHA256: runjson.SHA256(br.InitrdSHA256),
+				ProcCmdline: br.ProcCmdline, Record: "boot-before"}})
+	}
+	return b
+}
+
+// cpuModel is the lab host's CPU model, as /proc/cpuinfo names it.
+func cpuModel() string {
+	b, _ := fs.ReadFile(hostRoot, "proc/cpuinfo")
+	for l := range strings.Lines(string(b)) {
+		if k, v, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == "model name" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// fileEntry is a file of a run directory: its ID, kind and path.
+type fileEntry struct{ id, kind, path string }
+
+// evidenceFiles are the files of a run of call c that run.json may name.
+func evidenceFiles(c g0a.Call) []fileEntry {
+	var list []fileEntry
+	for _, ua := range []string{c.Caller, c.Callee} {
+		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
+			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"})
+	}
+	return append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"})
+}
+
+// listFiles returns the files of list that exist under dir, with their
+// SHA-256 and size.
+func listFiles(dir string, list []fileEntry) ([]runjson.File, error) {
+	var files []runjson.File
+	for _, e := range list {
+		name := filepath.Join(dir, e.path)
+		fi, err := os.Stat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		var sum string
+		if err == nil {
+			sum, err = lab.FileSHA256(name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, runjson.File{ID: runjson.ID(e.id), Kind: runjson.FileKind(e.kind), Path: runjson.RelPath(e.path),
+			SHA256: runjson.SHA256(sum), Bytes: fi.Size()})
+	}
+	return files, nil
+}
