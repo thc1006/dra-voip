@@ -62,12 +62,15 @@ mkdir -p "$tmp/bin"
 fake "$tmp/bin" podman '[[ $1 != inspect ]] || echo 10.89.1.3'
 fake "$tmp/bin" go 'echo "manifests of $*"'
 fake "$tmp/bin" sleep ''
+# The second lsmod finds nf_conntrack under FAKE_FAIL=modules.
+fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
+[[ $FAKE_FAIL != modules || $(wc -l <"$FAKE_LOG/lsmod") -lt 2 ]] || echo "nf_conntrack 1 0"'
 fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get node") echo uuid-1 ;;
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}}]}" ;;
   "get relayepochs") echo "{\"items\": [{}]}" ;;
   "wait -n") [[ $FAKE_FAIL != ready ]] ;;
-  "get -n") echo "Pending {\"waiting\": {\"reason\": \"ContainerCreating\"}}" ;;
+  "get -n") if [[ $* == *terminated.message* ]]; then echo "demo media"; else echo "Pending {\"waiting\": {\"reason\": \"ContainerCreating\"}}"; fi ;;
   "logs -n") echo "relay log" ;;
 esac'
 
@@ -98,7 +101,7 @@ repo
 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
 check "demo succeeds" test "$rc" -eq 0
 check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' 'the cluster' 'the images' \
-  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'done')"
+  "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the call' "the relay's end" 'done')"
 check "demo builds a missing node image" logged build-node-image.sh "$tmp/none"
 check "demo creates and deletes its own cluster" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 check "demo loads the three images and RTPengine" logged cluster.sh \
@@ -111,6 +114,12 @@ check "demo installs the chart by digest" logged helm \
   "--set images.node=localhost/dra-voip/dra-voip-node:t@sha256:d --set images.controller=localhost/dra-voip/voip-controller:t@sha256:d"
 check "demo applies the manifests" logged kubectl "apply -f $tmp/out/manifests.yaml"
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
+check "demo calls through the relay on the cluster's network" logged go \
+  "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -relay 10.89.1.3"
+check "demo deletes the relay" logged kubectl "delete -n voip-demo pod/relay-1 --wait=false"
+check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
+check "demo keeps the relay's log" test -e "$tmp/out/relay.log"
+check "demo reads the slice again for the Available block" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 
 repo
 touch "$tmp/record.json"
@@ -136,6 +145,11 @@ FAKE_FAIL=ready KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay not Ready fails demo" has "relay-1 is not Ready"
 check "a relay not Ready shows its Pod first" has 'Pending {"waiting": {"reason": "ContainerCreating"}}'
 check "a relay not Ready shows its log" has "relay log"
+
+repo
+FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a new kernel module fails demo" test "$rc" -eq 1
+check "a new kernel module is named" has "> nf_conntrack"
 
 run
 check "demo without OUT_DIR is a usage error" test "$rc" -eq 2

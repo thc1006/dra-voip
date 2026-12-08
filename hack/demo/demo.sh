@@ -18,12 +18,16 @@
 #
 # The G1 demo on kind: creates the cluster dravoip-g1-demo, builds and loads
 # the images, applies the demo's EndpointOwnership, claim template and relay
-# Pod, installs the static nft rules and the chart, and waits for the relay
-# to be Ready and to hold a RelayEpoch. A step that needs a piece not yet
-# written stops the demo and names the piece. Every step goes to
-# OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
-# The node image is the one KIND_NODE_IMAGE_RECORD describes, or the one
-# built into _output/kind-node.
+# Pod, installs the static nft rules and the chart, waits for the relay to
+# be Ready and to hold a RelayEpoch, places the G0a call through it with
+# g0run, deletes it and waits for its block to be Available again. The
+# relay runs RTPengine without ConfirmStart, so the block stays Starting
+# during the call: a demo-only departure from G1, which has no media. A
+# step that needs a piece not yet written stops the demo and names the
+# piece. Every step goes to OUT_DIR/steps.txt; the cluster is deleted at
+# the end unless DEMO_KEEP=1. A change in the loaded kernel modules fails
+# the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
+# the one built into _output/kind-node.
 
 set -o errexit -o nounset -o pipefail
 
@@ -75,17 +79,37 @@ epoch() {
   "${kubectl[@]}" get relayepochs -o json | jq -e '.items | length > 0'
 }
 
+ended() {
+  "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.containerStatuses[?(@.name=="relay")].state.terminated.message}' \
+    >"$out/relay-termination.txt" && [[ -s $out/relay-termination.txt ]]
+}
+
+available() {
+  slice | jq -s -e '[.[].spec.devices[]? | select((.taints // []) | length > 0)] | length == 0'
+}
+
+modules() {
+  lsmod | awk 'NR > 1 {print $1}' | sort
+}
+
 finish() {
   local rc=$?
   if ((rc != 0)); then echo "demo: stopped at: $current" >>"$out/steps.txt"; fi
   if [[ -n ${created:-} && ${DEMO_KEEP:-} != 1 ]]; then
     "$root/hack/kind/cluster.sh" delete "$name" "$out/cluster" || rc=1
   fi
+  modules >"$out/modules-after.txt"
+  if ! diff "$out/modules-before.txt" "$out/modules-after.txt" >"$out/modules-diff.txt"; then
+    echo "demo: kernel modules changed; this run does not count:" >&2
+    cat "$out/modules-diff.txt" >&2
+    rc=1
+  fi
   exit "$rc"
 }
 
 current=start
 : >"$out/steps.txt"
+modules >"$out/modules-before.txt"
 trap finish EXIT
 
 step "the node image"
@@ -137,4 +161,13 @@ if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=3
   fail "relay-1 is not Ready"
 fi
 wait_for 60 RelayEpoch epoch
+
+step "the call"
+(cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -relay "$ip")
+
+step "the relay's end"
+"${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay.log"
+"${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=false
+wait_for 60 "termination message of relay-1" ended
+wait_for 180 "Available block on $worker" available
 step "done"
