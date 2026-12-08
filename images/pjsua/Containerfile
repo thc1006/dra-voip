@@ -121,9 +121,11 @@ RUN cp /src/config_site.h pjlib/include/pj/config_site.h \
 # unpatched wav_writer.c must find a wrong size (exit 1), so a patch that
 # does nothing fails the build.
 # wavpoll must be static, and its record of a file that appears and grows
-# must start at -1, never shrink, end at the final size and hold reads about
-# 5 ms apart. The last append comes while wavpoll is stopped, so only a read
-# after SIGTERM can see the final size.
+# must start at -1, never shrink, end at the final size and hold reads a
+# median of 4.5 to 5.5 ms apart. It is stopped for 100 ms in the middle and
+# must then skip the reads it missed, not make them late: any three reads
+# but the last span 4 ms or more. The last append comes while wavpoll is
+# stopped, so only a read after SIGTERM can see the final size.
 COPY wav_flush_check.c wavpoll.c /src/
 RUN set -eu; \
     cc -O2 -static -Wall -Wextra -Werror -o /src/wavpoll /src/wavpoll.c; \
@@ -132,7 +134,9 @@ RUN set -eu; \
     d=/dev/shm/wavpoll; mkdir "$d"; \
     /src/wavpoll "$d/f" "$d/out" & p=$!; \
     sleep 0.1; : >"$d/f"; \
-    for i in 1 2 3 4 5 6 7 8 9; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
+    for i in 1 2 3 4; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
+    kill -STOP "$p"; sleep 0.1; kill -CONT "$p"; \
+    for i in 1 2 3 4 5; do sleep 0.02; head -c 3840 /dev/zero >>"$d/f"; done; \
     sleep 0.02; \
     kill -STOP "$p" || { echo "wavpoll exited before SIGTERM" >&2; exit 1; }; \
     head -c 3840 /dev/zero >>"$d/f"; \
@@ -149,6 +153,8 @@ RUN set -eu; \
            n = NR - 1; \
            if (bad == "" && NR < 50) bad = NR " lines, want at least 50"; \
            if (bad == "" && size != 38400) bad = "last size " size ", want 38400"; \
+           for (i = 1; bad == "" && i <= n - 2; i++) \
+             if (gap[i] + gap[i + 1] < 4) bad = "lines " i " to " i + 2 " span " gap[i] + gap[i + 1] " ms, want 4 or more"; \
            if (bad == "") { \
              for (i = 2; i <= n; i++) { \
                v = gap[i]; \
@@ -156,7 +162,7 @@ RUN set -eu; \
                gap[j + 1] = v; \
              }; \
              m = n % 2 ? gap[(n + 1) / 2] : (gap[n / 2] + gap[n / 2 + 1]) / 2; \
-             if (m < 4 || m > 6) bad = "median read interval " m " ms, want 4 to 6"; \
+             if (m < 4.5 || m > 5.5) bad = "median read interval " m " ms, want 4.5 to 5.5"; \
            }; \
            if (bad != "") { print "wavpoll: " bad > "/dev/stderr"; exit 1 } }' "$d/out"; \
     rm -r "$d"; \
