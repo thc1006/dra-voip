@@ -107,6 +107,29 @@ func TestCandidateQFollowsDDir(t *testing.T) {
 	}
 }
 
+// TestCandidateBounds starts the negative window at 780 ms, the 1 ms the
+// tail adds included, after a D_dir of 4 ms: the peer at 779.5 ms is out,
+// and at 780.5 ms it is in, at a level exactly on the midpoint of clean
+// levels 1 and 2^-40. A second port block makes the width median 1 ms;
+// the relay stop's width of 2 ms is not taken.
+func TestCandidateBounds(t *testing.T) {
+	runs := candidateRuns()
+	for i := range 2 {
+		runs[i].Directions[0].Cell = calib.Levels{PresentMin: 1, PresentMax: 1, AbsentMin: 0x1p-40, AbsentMax: 0x1p-40}
+	}
+	runs[4].Directions[0].NegativeCells[0] = calib.NegativeCell{FromMs: 779.5, Level: 1}
+	runs[4].Directions[0].NegativeCells = slices.Insert(runs[4].Directions[0].NegativeCells, 1, calib.NegativeCell{FromMs: 780.5, Level: 0x1p-20})
+	wider := calRun("g0a-podman", "port-block", 1e-3, 3, 90)
+	wider.Injection = &calib.Injection{PreCutMs: 4, WidthMs: 1.5}
+	b, _ := candidate(t, append(runs, wider), 4)
+	if math.Abs(b.Q-(1.0/40+0.02)) > 1e-12 {
+		t.Errorf("q = %v, want 1/40 plus 2 points", b.Q)
+	}
+	if want := (oracle.Distribution{N: 2, MinMs: 0.5, MedianMs: 1, MaxMs: 1.5}); b.InjectionWidthMs != want {
+		t.Errorf("width %+v, want %+v", b.InjectionWidthMs, want)
+	}
+}
+
 func TestCandidateStops(t *testing.T) {
 	slow := candidateRuns()
 	slow[1].Directions[0].DelayLeastMaxMs = 515.5
