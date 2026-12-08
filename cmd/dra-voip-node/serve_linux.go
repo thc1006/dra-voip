@@ -91,6 +91,7 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	n.Claims, n.Journal, n.CDI = files.ClaimsDir, files.JournalDir, files.CDIDir
 	n.RelayEpochs, n.Dump, n.Alive = relayEpochs, sockdiag.Read, proc.Identity.Alive
 	n.Boottime = boottime
+	n.SelfCheck = hostcheck.SelfCheck
 	n.Addresses = addresses
 	n.Caller = func(pidfd, pid int, podUID string) (proc.Identity, error) {
 		return proc.CheckCaller(pidfd, pid, podUID, mode, netns, proc.ReadCgroup)

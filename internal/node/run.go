@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -75,6 +76,9 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	}
 	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
 	if err := makeDirs(n.Claims, n.Journal); err != nil {
+		return err
+	}
+	if err := n.selfCheck(ctx); err != nil {
 		return err
 	}
 	var d Driver
@@ -144,6 +148,24 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		case <-t.C:
 		}
 	}
+}
+
+// selfCheck runs n.SelfCheck and records its outcome; a failed check
+// stops the start before the node registers (design L209).
+func (n *Node) selfCheck(ctx context.Context) error {
+	r := n.SelfCheck(ctx)
+	var failed []string
+	for _, c := range r.Checks {
+		if !c.OK {
+			failed = append(failed, c.Name+": "+c.Detail)
+		}
+	}
+	slog.Info("self check", "netnsMode", r.NetNSMode, "warnings", r.Warnings, "failed", failed)
+	_ = n.Events.Record("self-check", map[string]any{"netnsMode": r.NetNSMode.String(), "warnings": r.Warnings, "failed": failed})
+	if len(failed) > 0 {
+		return fmt.Errorf("self check failed: %s", strings.Join(failed, "; "))
+	}
+	return nil
 }
 
 // publication publishes the blocks of a record when they or the Node's

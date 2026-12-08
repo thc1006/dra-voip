@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -389,5 +391,29 @@ func TestRunSettlesLeftIntents(t *testing.T) {
 		if err := r.stop(); err != nil {
 			t.Errorf("%s: %v", c.name, err)
 		}
+	}
+}
+
+// A failed self check stops the start before the node registers, and
+// names the check (design L209).
+func TestRunSelfCheckFails(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.SelfCheck = func(context.Context) hostcheck.Report {
+		return hostcheck.Report{Checks: []hostcheck.Check{{Name: "kubelet-listener", OK: true}, {Name: "tcp-bound-only", Detail: "not seen"}}}
+	}
+	r := startRun(t, tn)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if err == nil || !strings.Contains(err.Error(), "tcp-bound-only: not seen") {
+			t.Errorf("Run = %v, want the failed check", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run with a failed self check did not end")
+	}
+	if log := tn.log.String(); strings.Contains(log, `"kind":"register"`) || !strings.Contains(log, `"kind":"self-check"`) {
+		t.Errorf("events %q, want self-check and no register", log)
 	}
 }

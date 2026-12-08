@@ -28,6 +28,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
@@ -63,6 +64,8 @@ type Node struct {
 	// Packets returns the inbound media packets of block: its nftcount
 	// counter media-<block> outside tests.
 	Packets func(ctx context.Context, block string) (uint64, error)
+	// SelfCheck is hostcheck.SelfCheck outside tests.
+	SelfCheck func(context.Context) hostcheck.Report
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock
