@@ -284,6 +284,52 @@ func TestAuthorizeOtherPodPresentsDevice(t *testing.T) {
 	}
 }
 
+// An AuthorizeStart whose CAS answer was lost is settled when its relay
+// asks again, whether or not a round has sent the CAS again first. Another
+// process of the Pod that asks first is not given that start.
+func TestAuthorizeAfterLostCAS(t *testing.T) {
+	for _, c := range []struct{ round, other bool }{{false, false}, {true, false}, {false, true}} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		tn.api.lostCAS = 1
+		if r := tn.authorize(t); r.Result != authority.Unavailable {
+			t.Fatalf("%+v: first request %+v, want Unavailable", c, r)
+		}
+		if c.round {
+			_ = tn.Reconcile.SyncTightenings(context.Background())
+		}
+		if c.other {
+			caller := tn.Caller
+			tn.Caller = func(_, pid int, _ string) (proc.Identity, error) {
+				return proc.Identity{PID: pid, StartTicks: 8, BootID: testUID, PIDNamespace: 1}, nil
+			}
+			if r := tn.authorize(t); r.Result != authority.Unavailable || tn.block(t).State != "Prepared" {
+				t.Errorf("%+v: another process: %+v, block %s; want Unavailable and Prepared", c, r, tn.block(t).State)
+			}
+			tn.Caller = caller
+		}
+		r := tn.authorize(t)
+		epoch, err := ids.ParseEpochID(r.Epoch)
+		if r.Result != authority.OK || err != nil {
+			t.Fatalf("%+v: the relay asks again: %+v, %v", c, r, err)
+		}
+		if b := tn.block(t); b.State != "Starting" || b.Epoch != epoch {
+			t.Errorf("%+v: block %s with epoch %v, want Starting with %v", c, b.State, b.Epoch, epoch)
+		}
+		err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			open, err := tx.Intents(testRecord)
+			if len(open) != 0 {
+				t.Errorf("%+v: intents %+v, want none", c, open)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // insertAt runs f once, as the scan of AuthorizeStart reads the UDP
 // sockets: after its read of state.db and before its intent.
 func (tn *testNode) insertAt(t *testing.T, f func()) {

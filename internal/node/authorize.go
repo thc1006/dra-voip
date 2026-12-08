@@ -67,10 +67,20 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	var revoked, authorized bool
 	var prev ids.EpochID
 	var e state.Epoch
+	var left *reconcile.Intent
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
 		g, ok, err := tx.tx.Claim(state.Granted, uid)
 		if err != nil || !ok {
 			return err
+		}
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(open, func(in reconcile.Intent) bool {
+			return !in.Abandoned && in.Kind == reconcile.AuthorizeStart && in.Body.ClaimUID == uid
+		}); i >= 0 {
+			left = &open[i]
 		}
 		block = g.Block
 		if b, _, err = tx.tx.Block(n.Record, block); err != nil {
@@ -110,6 +120,8 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 		return authority.Reply{Result: authority.Revoked}
 	case !held || b.State != "Prepared":
 		return authority.Reply{Result: authority.NotPrepared, Detail: "block " + block + " is " + b.State}
+	case left != nil:
+		return n.settleStart(ctx, *left, id)
 	}
 	if r := n.startable(ctx, block, c.PID); r.Result != authority.OK {
 		return r
@@ -139,6 +151,33 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	}
 	n.watch(epoch, id)
 	return n.started(ctx, epoch)
+}
+
+// settleStart settles in, the AuthorizeStart of an earlier request whose
+// CAS answer was lost. Sent again if still unknown, it is committed for
+// its own caller, the live process asking (row 5); any other caller waits.
+func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Identity) authority.Reply {
+	var err error
+	if in.State == reconcile.Sent {
+		in, err = n.Reconcile.RetryCAS(ctx, in.TxnID)
+	}
+	b := in.Body
+	switch {
+	case err != nil:
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	case b.CallerPID != uint32(id.PID) || b.CallerStart != id.StartTicks || b.CallerBootID != id.BootID:
+		return authority.Reply{Result: authority.Unavailable, Detail: "another caller's start of this claim is not settled"}
+	}
+	err = n.commitAuthorize(context.WithoutCancel(ctx), in)
+	var r refusal
+	if errors.As(err, &r) {
+		return r.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	n.watch(b.Epoch, id)
+	return n.started(ctx, b.Epoch)
 }
 
 // refusal is a reply of the table found in a transaction.
