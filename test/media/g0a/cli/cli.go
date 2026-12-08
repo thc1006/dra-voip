@@ -189,6 +189,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		if o.item.CaseID == "crosstalk" {
 			in.Seed.Controls = []runjson.SeedControl{"call-start-jitter"}
 		}
+		// Both of same-relay's calls go through relay-1, as RunItem set them.
+		if o.item.Variant == "same-relay" {
+			in.Topology = kamailiocfg.Variant{SameRelay: true}.Topology(t)
+		}
 	}
 	// A signal cancels the run; RunM01 still tears it down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -31,6 +31,9 @@ type Session struct {
 	Start, End time.Time
 	Setup      Setup
 	Call       CallRecord
+	// Beside is the second call, if the run had one; Call's UAs are both
+	// calls'.
+	Beside *Call
 	// Problems are what went wrong without stopping the run, such as an
 	// image built after its build record.
 	Problems []string

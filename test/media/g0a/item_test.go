@@ -236,3 +236,29 @@ func TestRunItemCrosstalk(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceBesideCall(t *testing.T) {
+	beside := Call{"ua-c", "ua-d", 20 * time.Second}
+	r, _ := smokeRunIn(t, func(dir string, in *EvidenceInput) {
+		in.Session.Beside = &beside
+		for _, ua := range []string{"ua-c", "ua-d"} {
+			out := filepath.Join(dir, ua, "out")
+			if err := os.MkdirAll(out, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeUAOut(t, out, nil)
+			if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, make([]int16, 8000)); err != nil {
+				t.Fatal(err)
+			}
+			writePoll(t, out)
+			in.Session.Call.UAs = append(in.Session.Call.UAs, Container{Name: "dravoip-g0a-" + ua, Image: in.Session.Call.UAs[0].Image})
+		}
+	})
+	var uas []string
+	for _, u := range r.UAs {
+		uas = append(uas, string(u.Name))
+	}
+	if slices.Sort(uas); !slices.Equal(uas, []string{"ua-a", "ua-b", "ua-c", "ua-d"}) {
+		t.Errorf("UA records %q, want all four", uas)
+	}
+}

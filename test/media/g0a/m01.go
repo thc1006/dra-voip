@@ -144,7 +144,7 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 	}
 	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep, mask: hostPaths(dir)}, t: t,
 		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
-	r.rec.Start = d.now()
+	r.rec.Start, r.rec.Beside = d.now(), d.beside
 	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
 	defer func() {
 		// Its own context, so a canceled run is still torn down.
