@@ -41,6 +41,8 @@ type Ledger struct {
 	// GrantFiles makes a grant's files from its block as tx reads it, in
 	// the transaction that writes the grant intent.
 	GrantFiles func(tx *state.LocalTx, b reconcile.Body) (state.GrantFiles, error)
+	// StartCheck checks an AuthorizeStart again as its intent is written.
+	StartCheck func(tx *state.LocalTx, b reconcile.Body) error
 }
 
 // localLock is the local lock of decision 21: a node has one state.db.
@@ -131,10 +133,16 @@ func set(dst *state.Intent, in reconcile.Intent) {
 		Epoch: b.Epoch, CallerPID: b.CallerPID, CallerStart: b.CallerStart, CallerBootID: b.CallerBootID}
 }
 
-// WriteIntent stores a grant with the files of GrantFiles, not f.
+// WriteIntent stores a grant with the files of GrantFiles, not f, and an
+// AuthorizeStart once StartCheck passes.
 func (t *ledgerTx) WriteIntent(in reconcile.Intent, _ reconcile.GrantFiles) error {
 	s := state.Intent{Kind: kinds[in.Kind]}
 	set(&s, in)
+	if in.Kind == reconcile.AuthorizeStart {
+		if err := t.l.StartCheck(t.tx, in.Body); err != nil {
+			return err
+		}
+	}
 	if in.Kind != reconcile.Grant {
 		return t.tx.WriteIntent(t.l.Record, in.TxnID, s)
 	}

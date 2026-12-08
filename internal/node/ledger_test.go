@@ -328,7 +328,8 @@ func TestLedgerKindsAndStates(t *testing.T) {
 	} {
 		db := testDB(t)
 		addBlock(t, db)
-		l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles()}
+		l := &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: grantFiles(),
+			StartCheck: func(*state.LocalTx, reconcile.Body) error { return nil }}
 		in := reconcile.Intent{TxnID: ids.TxnID{byte(i + 1)}, Kind: c.kind, TargetGen: 1,
 			Body: reconcile.Body{Block: testBlock, ToState: "Starting", ClaimUID: testUID}}
 		if c.stored == state.IntentInit {

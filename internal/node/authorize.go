@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -115,11 +116,42 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	if err == nil {
 		err = n.commitAuthorize(ctx, in)
 	}
+	var r refusal
+	if errors.As(err, &r) {
+		return r.Reply
+	}
 	if err != nil {
 		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
 	}
 	n.watch(epoch, id)
 	return n.started(ctx, epoch)
+}
+
+// refusal is a reply of the table found in a transaction.
+type refusal struct{ authority.Reply }
+
+func (r refusal) Error() string { return r.Result + " " + r.Detail }
+
+// recheckStart is Ledger.StartCheck: rows 2 to 4 again, in the
+// transaction of the intent (design L267). A start committed since the
+// read gets Unavailable, and the relay asks again for row 1.
+func (n *Node) recheckStart(tx *state.LocalTx, body reconcile.Body) error {
+	b, _, err := tx.Block(n.Record, body.Block)
+	if err != nil {
+		return err
+	}
+	_, revoked, err := tx.Claim(state.Revoked, body.ClaimUID)
+	switch {
+	case err != nil:
+		return err
+	case b.Epoch != (ids.EpochID{}):
+		return refusal{authority.Reply{Result: authority.Unavailable, Detail: "block " + body.Block + " started meanwhile"}}
+	case revoked:
+		return refusal{authority.Reply{Result: authority.Revoked}}
+	case b.ClaimUID != body.ClaimUID || b.State != "Prepared":
+		return refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + body.Block + " is " + b.State}}
+	}
+	return nil
 }
 
 // started answers a committed start once its RelayEpoch is there. A relay

@@ -23,7 +23,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/fault"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 )
 
 // Each step of an Unprepare that fails keeps the holder, and the claim's
@@ -49,5 +52,33 @@ func TestUnprepareFailureKeepsHolder(t *testing.T) {
 		if err := tn.unprepare(t, testUID); err != nil || tn.block(t).ClaimUID != "" {
 			t.Errorf("%s: retry %v, holder %q", point, err, tn.block(t).ClaimUID)
 		}
+	}
+}
+
+// The revocation abandons an open AuthorizeStart intent too (design
+// L267): an Unprepare that stops after it, during the CAS, keeps the
+// block from starting.
+func TestUnprepareAbandonsAuthorizeIntent(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	old := fault.Dir
+	fault.Dir = t.TempDir()
+	defer func() { fault.Dir = old }()
+	err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(`[{"point":"`+fault.UnprepareAfterRevoke+`","action":"error","count":1,"errno":5}]`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.api.onCAS = func() {
+		tn.api.onCAS = nil
+		if err := tn.unprepare(t, testUID); err == nil {
+			t.Error("Unprepare did not stop after the revocation")
+		}
+	}
+	if r := tn.authorize(t); r.Result == authority.OK {
+		t.Errorf("reply %+v, want a refusal", r)
+	}
+	if b := tn.block(t); b.State != "Prepared" || b.Epoch != (ids.EpochID{}) {
+		t.Errorf("block %s with epoch %v, want Prepared with none", b.State, b.Epoch)
 	}
 }

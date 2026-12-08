@@ -132,7 +132,7 @@ func newStartNode(t *testing.T) *testNode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles}
+	tn.Ledger = &Ledger{DB: db, Record: testRecord, Now: time.Now, GrantFiles: tn.grantFiles, StartCheck: tn.recheckStart}
 	cfg := tn.Reconcile.Config
 	cfg.Ledger = tn.Ledger
 	tn.Reconcile = reconcile.New(cfg)

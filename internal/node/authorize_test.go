@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -250,5 +251,85 @@ func TestAuthorizeSameProcessAgain(t *testing.T) {
 	}
 	if b := tn.block(t); b.Epoch.String() != first.Epoch {
 		t.Errorf("block epoch %v, want %s", b.Epoch, first.Epoch)
+	}
+}
+
+// insertAt runs f once, as the scan of AuthorizeStart reads the UDP
+// sockets: after its read of state.db and before its intent.
+func (tn *testNode) insertAt(t *testing.T, f func()) {
+	t.Helper()
+	gate := gateDump("10.77.0.11:25001", ownSocket(t))
+	done := false
+	tn.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+		if p != sockdiag.UDP {
+			return sockdiag.Dump{Complete: true}, nil
+		}
+		if !done {
+			done = true
+			f()
+		}
+		return gate, nil
+	}
+}
+
+// The transaction of the intent checks the revocation again (design
+// L267): an Unprepare after the read refuses the start.
+func TestAuthorizeRechecksRevocation(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	var want state.BlockRecord
+	tn.insertAt(t, func() {
+		if err := tn.unprepare(t, testUID); err != nil {
+			t.Fatal(err)
+		}
+		want = tn.block(t)
+	})
+	if r := tn.authorize(t); r.Result != authority.Revoked {
+		t.Errorf("reply %+v, want %s", r, authority.Revoked)
+	}
+	if b := tn.block(t); b.State != want.State || b.ClaimUID != want.ClaimUID || b.Epoch != want.Epoch {
+		t.Errorf("block %s held by %q with epoch %v, want %s held by %q with %v", b.State, b.ClaimUID, b.Epoch, want.State, want.ClaimUID, want.Epoch)
+	}
+}
+
+// A claim is authorized once (design L262): a second request of the same
+// relay, read before the first one committed, gets no epoch of its own.
+func TestAuthorizeTwiceOneEpoch(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	var first authority.Reply
+	tn.insertAt(t, func() { first = tn.authorize(t) })
+	second := tn.authorize(t)
+	if first.Result != authority.OK {
+		t.Fatalf("first reply %+v", first)
+	}
+	if second.Result != authority.Unavailable && second != first {
+		t.Errorf("second reply %+v, want Unavailable or %+v", second, first)
+	}
+	if b := tn.block(t); b.Epoch.String() != first.Epoch {
+		t.Errorf("block epoch %v, want %s", b.Epoch, first.Epoch)
+	}
+	recorded := 0
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		for _, e := range slices.Compact([]string{first.Epoch, second.Epoch}) {
+			id, err := ids.ParseEpochID(e)
+			if err != nil {
+				continue
+			}
+			_, ok, err := tx.Epoch(testRecord, id)
+			if ok {
+				recorded++
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil || recorded != 1 {
+		t.Errorf("%d epochs of the claim in state.db, %v; want 1", recorded, err)
+	}
+	if n := len(tn.res.objs); n != 1 {
+		t.Errorf("%d RelayEpochs, want 1", n)
 	}
 }

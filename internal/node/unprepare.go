@@ -102,9 +102,9 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	return n.release(ctx, uid, block)
 }
 
-// revoke records that uid was unprepared and abandons its open grant
-// intents in the same transaction. A UID state.db cannot key is only
-// logged.
+// revoke records that uid was unprepared and abandons its open grant and
+// AuthorizeStart intents in the same transaction. A UID state.db cannot
+// key is only logged.
 func (n *Node) revoke(ctx context.Context, uid string) error {
 	if _, err := state.UIDKey(uid); err != nil {
 		slog.Warn("Unprepare of a claim UID that cannot be recorded", "uid", uid, "err", err)
@@ -127,7 +127,7 @@ func (n *Node) revoke(ctx context.Context, uid string) error {
 			return err
 		}
 		for _, in := range open {
-			if in.Kind == reconcile.Grant && in.Body.ClaimUID == uid && !in.Abandoned {
+			if (in.Kind == reconcile.Grant || in.Kind == reconcile.AuthorizeStart) && in.Body.ClaimUID == uid && !in.Abandoned {
 				if err := tx.Abandon(in.TxnID); err != nil {
 					return err
 				}

@@ -95,7 +95,7 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 			return err
 		}
 		n.Record = eo.Name
-		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles}
+		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart}
 		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
 			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
 			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger})
