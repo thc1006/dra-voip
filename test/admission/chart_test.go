@@ -46,8 +46,16 @@ var (
 	ctlUser  = "system:serviceaccount:" + system + ":voip-controller"
 )
 
-// install creates the three namespaces and the chart's CRDs and objects in
-// e, as helm install with witness.source none would.
+// adminGroup is the chart's default adminGroup, bound to cluster-admin as
+// kubeadm binds it.
+const adminGroup = "kubeadm:cluster-admins"
+
+// kubeadmAdmin returns a client authenticated as a member of adminGroup.
+func kubeadmAdmin(e *env) *client { return e.As("kubernetes-admin", []string{adminGroup}, nil) }
+
+// install creates the three namespaces, adminGroup's binding and the
+// chart's CRDs and objects in e, as helm install with witness.source none
+// would.
 func install(t *testing.T, e *env) {
 	t.Helper()
 	helm := helmtest.Bin(t, filepath.Join("..", "..", "_output", "helm"), helmtest.Version)
@@ -64,6 +72,10 @@ func install(t *testing.T, e *env) {
 	for _, ns := range []string{system, managed, unmanaged} {
 		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}})
 	}
+	mustCreate(t, e.Admin(), map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+		"metadata": map[string]any{"name": adminGroup},
+		"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "cluster-admin"},
+		"subjects": []any{map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": adminGroup}}})
 	d := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
 	var crds []string
 	for {

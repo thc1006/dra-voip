@@ -34,3 +34,8 @@ controller:
     limits:
       cpu: 500m
       memory: 256Mi
+
+# The group of the cluster's administrators, the only identity the
+# admission policies let create and update EndpointOwnerships. kubeadm's
+# admin.conf, and kind's kubeconfig, authenticate as a member of it.
+adminGroup: kubeadm:cluster-admins

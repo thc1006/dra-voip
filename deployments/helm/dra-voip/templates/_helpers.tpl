@@ -42,3 +42,12 @@
 {{- $_ := set $seen . true -}}
 {{- end -}}
 {{- end -}}
+
+{{/* CEL: the request comes from a member of adminGroup. */}}
+{{- define "dra-voip.isAdmin" -}}
+{{- $g := .Values.adminGroup -}}
+{{- if not (regexMatch `^[^'\\\n\r]+$` (toString $g)) -}}
+{{- fail (printf "adminGroup must be a group name without quotes or backslashes, not %q" $g) -}}
+{{- end -}}
+'{{ $g }}' in request.userInfo.groups
+{{- end -}}
