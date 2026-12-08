@@ -184,6 +184,53 @@ func TestUnprepareUnknownUID(t *testing.T) {
 
 // The revocation abandons an open grant intent of the claim, in the same
 // transaction (design L300).
+// otherUID is a claim other than testUID's.
+const otherUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+
+// Unprepare of another claim leaves this claim's open intent alone.
+func TestUnprepareKeepsOtherClaimsIntent(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Confirmed)
+	if err := tn.unprepare(t, otherUID); err != nil {
+		t.Fatal(err)
+	}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if abandoned, err := tx.Abandoned(testRecord, in.TxnID); err != nil || abandoned {
+			t.Errorf("Unprepare of %s: intent of %s abandoned %v, %v", otherUID, testUID, abandoned, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A relay alive for another claim on the block does not keep this claim's
+// config directory.
+func TestUnprepareOtherClaimsRelay(t *testing.T) {
+	tn := newTestNode(t)
+	tn.prepared(t)
+	epoch := ids.EpochID{3}
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		if err := tx.AddEpoch(testRecord, epoch, state.Epoch{Block: testBlock, ClaimUID: otherUID, BootID: testUID}); err != nil {
+			return err
+		}
+		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+			b.State, b.Epoch, b.ClaimUID = "Starting", epoch, otherUID
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.configDir(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("config directory of %s with only %s's relay alive: %v", testUID, otherUID, err)
+	}
+}
+
 func TestUnprepareAbandonsGrantIntent(t *testing.T) {
 	tn := newTestNode(t)
 	in := tn.openGrant(t, reconcile.Confirmed)

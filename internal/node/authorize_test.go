@@ -203,6 +203,8 @@ func TestAuthorizeScanAndRetired(t *testing.T) {
 	two.Sockets = append(two.Sockets, gateDump("0.0.0.0:25001", 77).Sockets...)
 	media := gateDump("10.77.0.11:20010", 77)
 	media.Sockets = append(media.Sockets, gate.Sockets...)
+	orphan := gateDump("10.77.0.11:25001", own)
+	orphan.Sockets = append(orphan.Sockets, gateDump("10.77.0.11:25001", 0).Sockets...)
 	for _, c := range []struct {
 		name    string
 		retired bool
@@ -217,6 +219,7 @@ func TestAuthorizeScanAndRetired(t *testing.T) {
 		{"incomplete", false, sockdiag.Dump{Sockets: gate.Sockets}, tcp("10.9.9.9:1", 5), authority.Unavailable},
 		{"no gateIngress socket", false, gateDump("10.9.9.9:1", 5), tcp("10.9.9.9:1", 5), authority.Unavailable},
 		{"two on gateIngress", false, two, tcp("10.9.9.9:1", 5), authority.SocketConflict},
+		{"orphan on gateIngress", false, orphan, tcp("10.9.9.9:1", 5), authority.Unavailable},
 		{"gateIngress on 0.0.0.0", false, gateDump("0.0.0.0:25001", own), tcp("10.9.9.9:1", 5), authority.SocketConflict},
 		{"gateIngress not the caller's", false, gateDump("10.77.0.11:25001", 77), tcp("10.9.9.9:1", 5), authority.SocketConflict},
 		{"gateIngress mapped into IPv6", false, gateDump("[::ffff:10.77.0.11]:25001", own), tcp("10.9.9.9:1", 5), authority.OK},
@@ -326,6 +329,33 @@ func TestAuthorizeAfterLostCAS(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// Row 1 compares the whole caller: a process of another boot, or with
+// another PID, and the same start time gets AlreadyAuthorized.
+func TestAuthorizeOtherBootOrPID(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		other func(pid int) proc.Identity
+	}{
+		{"other boot", func(pid int) proc.Identity {
+			return proc.Identity{PID: pid, StartTicks: 7, BootID: otherUID, PIDNamespace: 1}
+		}},
+		{"other PID", func(pid int) proc.Identity {
+			return proc.Identity{PID: pid + 1, StartTicks: 7, BootID: testUID, PIDNamespace: 1}
+		}},
+	} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		if r := tn.authorize(t); r.Result != authority.OK {
+			t.Fatalf("%s: first request %+v", c.name, r)
+		}
+		tn.Caller = func(_, pid int, _ string) (proc.Identity, error) { return c.other(pid), nil }
+		if r := tn.authorize(t); r.Result != authority.AlreadyAuthorized {
+			t.Errorf("%s: reply %+v, want AlreadyAuthorized", c.name, r)
 		}
 	}
 }
