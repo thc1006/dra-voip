@@ -19,12 +19,15 @@ package g0a
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 func TestRunItemT5PortBlock(t *testing.T) {
@@ -64,7 +67,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4a"}} {
+	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}} {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", item[0], item[1]); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
@@ -124,6 +127,21 @@ func TestRunItemSelfTests(t *testing.T) {
 		}
 		if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {
 			t.Errorf("self-test %s: g0-variant.cfg %q, %v; want %q in it", variant, b, err, want)
+		}
+	}
+}
+
+func TestRunItemSelfTest4a(t *testing.T) {
+	dir := runDir(t)
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", "4a"); err != nil {
+		t.Fatal(err)
+	}
+	for ua, mix := range map[string]*playfile.Mix{"ua-a": nil, "ua-b": {Freq: 1523, FromSecond: 5}} {
+		s, _ := PlaySpec(topology.G0a(), ua, m01, 0, DefaultTone)
+		s.Mix = mix
+		_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
+		if err != nil || !slices.Equal(got, playfile.Build(s)) {
+			t.Errorf("%s: play file differs from %+v, %v", ua, s, err)
 		}
 	}
 }

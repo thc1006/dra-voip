@@ -165,6 +165,17 @@ func writeVariant(dir string, v kamailiocfg.Variant) error {
 	return os.WriteFile(filepath.Join(dir, "kamailio/g0-variant.cfg"), b.Bytes(), 0o644)
 }
 
+// writeMix rewrites the play file of c's callee in run directory dir with
+// m mixed in.
+func writeMix(dir string, t topology.Topology, c Call, m playfile.Mix) error {
+	s, err := PlaySpec(t, c.Callee, c, 0, DefaultTone)
+	if err != nil {
+		return err
+	}
+	s.Mix = &m
+	return wav.Write(filepath.Join(dir, c.Callee, "in/tone.wav"), sampleRate, playfile.Build(s))
+}
+
 // PlaySpec returns the play file of ua, the caller or callee of c: ua's
 // tone at tn's amplitude and phase 2*pi*(seed mod n)/n, n tn's phases.
 func PlaySpec(t topology.Topology, ua string, c Call, seed uint64, tn Tone) (playfile.Spec, error) {

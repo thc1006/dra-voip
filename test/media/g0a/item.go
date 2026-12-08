@@ -24,6 +24,8 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -44,12 +46,18 @@ func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID
 func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
 	switch caseID {
 	case "selftest":
+		t := topology.G0a()
+		if variant == "4a" {
+			third, _ := t.UA("ua-c")
+			d.mix = &playfile.Mix{Freq: tone.Frequencies[third.Tone], FromSecond: 5}
+			return runSession(ctx, d, t, dir, runID, c)
+		}
 		v, ok := selfTests[variant]
 		if !ok {
 			break
 		}
 		d.variant = v
-		return runSession(ctx, d, topology.G0a(), dir, runID, c)
+		return runSession(ctx, d, t, dir, runID, c)
 	case "T1":
 		delay, err := time.ParseDuration(variant)
 		if err != nil {

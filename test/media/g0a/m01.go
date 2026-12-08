@@ -29,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -41,10 +42,11 @@ type deps struct {
 	maxContainers int
 	// extra is how many containers the run adds to a call's; nft, whether
 	// one of them is the nft-helper; variant, how its Kamailio config
-	// differs from M01's.
+	// differs from M01's; mix, a tone mixed into the callee's play file.
 	extra   int
 	nft     bool
 	variant kamailiocfg.Variant
+	mix     *playfile.Mix
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -114,6 +116,11 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 	}
 	if err := writeVariant(dir, d.variant); err != nil {
 		return s, err
+	}
+	if d.mix != nil {
+		if err := writeMix(dir, t, c, *d.mix); err != nil {
+			return s, err
+		}
 	}
 	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep, mask: hostPaths(dir)}, t: t,
 		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
