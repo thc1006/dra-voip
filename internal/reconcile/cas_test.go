@@ -1,0 +1,128 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// isCAS tells a CAS from a witness request, which keeps the writeID.
+func isCAS(eo *v1alpha1.EndpointOwnership) bool { return eo.Status.WriteID != lastWrite.String() }
+
+func toCAS(t *testing.T, r *Reconciler, kind RelaxKind, files GrantFiles) (Intent, error) {
+	t.Helper()
+	in, base, err := r.toBase(t.Context(), kind, Body{Block: "b"}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.cas(t.Context(), in, base)
+}
+
+func TestRelaxInit6(t *testing.T) {
+	r, l, a := withAPI()
+	l.rec = fakeRecord{}
+	a.history[0].Spec.Owners = a.history[0].Spec.Owners[1:]
+	a.history[0].Status = v1alpha1.EndpointOwnershipStatus{}
+	in, err := toCAS(t, r, Init6, GrantFiles{})
+	if err == nil {
+		err = l.Update(func(tx Tx) error { return r.Commit(tx, in.TxnID) })
+	}
+	st := a.latest().Status
+	if err != nil || l.record().acked != 1 || st.Generation != 1 || st.WriterIncarnation != 2 ||
+		st.BootNonce != thisBoot.String() || st.TxnID != in.TxnID.String() || a.requests != 1 {
+		t.Errorf("%v, status %+v", err, st)
+	}
+}
+
+func TestRelaxCASConflict(t *testing.T) {
+	r, l, a := withAPI()
+	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+		if isCAS(eo) {
+			return apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
+		}
+		return nil
+	}
+	_, err := toCAS(t, r, Grant, grantFiles)
+	if in := l.record().intents[0]; !errors.Is(err, ErrRetry) || errors.Is(err, ErrUnknown) || !in.Abandoned {
+		t.Errorf("%v, intent %+v", err, in)
+	}
+}
+
+func TestCASSkipsAbandonedIntent(t *testing.T) {
+	// Abandoned after the base read: no CAS goes out.
+	r, l, a := withAPI()
+	in, base, err := r.toBase(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Update(func(tx Tx) error { return tx.Abandon(in.TxnID) }); err != nil {
+		t.Fatal(err)
+	}
+	versions := len(a.history)
+	if _, err := r.cas(t.Context(), in, base); !errors.Is(err, ErrRetry) || len(a.history) != versions {
+		t.Errorf("CAS of an abandoned intent: %v, %d versions, want %d", err, len(a.history), versions)
+	}
+
+	// Abandoned while its CAS is in flight: the CAS took effect, which is
+	// for the table, not a success.
+	r, l, a = withAPI()
+	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+		if isCAS(eo) {
+			return l.Update(func(tx Tx) error { return tx.Abandon(l.rec.intents[0].TxnID) })
+		}
+		return nil
+	}
+	if _, err := toCAS(t, r, Grant, grantFiles); !errors.Is(err, ErrTable) || errors.Is(err, ErrRetry) || a.latest().Status.Generation != 6 {
+		t.Errorf("CAS took effect after abandon: %v", err)
+	}
+}
+
+func TestCASConfirmedNotStored(t *testing.T) {
+	r, l, a := withAPI()
+	l.failConfirm = true
+	_, err := toCAS(t, r, Grant, grantFiles)
+	if in := l.record().intents[0]; !errors.Is(err, ErrUnknown) || !errors.Is(err, ErrRetry) || in.State != Sent || a.latest().Status.Generation != 6 {
+		t.Errorf("%v, intent %+v", err, in)
+	}
+}
+
+func TestCommitNeedsConfirmed(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		state     IntentState
+		abandoned bool
+	}{
+		{"written", Written, false},
+		{"sent", Sent, false},
+		{"abandoned", Confirmed, true},
+	} {
+		in := Intent{TxnID: ids.TxnID{4}, Kind: Grant, TargetGen: 6, State: c.state, Abandoned: c.abandoned}
+		l := &fakeLedger{rec: fakeRecord{local: 6, acked: 5, intents: []Intent{in}}}
+		r := New(Config{Ledger: l})
+		if err := l.Update(func(tx Tx) error { return r.Commit(tx, in.TxnID) }); err == nil || l.record().acked != 5 {
+			t.Errorf("%s: committed, %v", c.name, err)
+		}
+	}
+}

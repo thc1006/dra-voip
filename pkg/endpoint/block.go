@@ -91,7 +91,7 @@ func ParseBlock(r RawBlock) (Block, error) {
 	}
 	var err error
 	b := Block{Realm: r.Realm}
-	check(parseRealm(r.Realm))
+	check(ParseRealm(r.Realm))
 	b.LocalIP, err = parseIP("localIP", r.LocalIP)
 	check(err)
 	b.AdvertisedIP, err = parseIP("advertisedIP", r.AdvertisedIP)
@@ -222,9 +222,9 @@ func otherSpelling(s string) (netip.Addr, bool) {
 
 var labelPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
-// parseRealm requires 1 to 63 characters. Their set is undecided/D-16, so
+// ParseRealm requires 1 to 63 characters. Their set is undecided/D-16, so
 // only DNS-1123 labels pass.
-func parseRealm(s string) error {
+func ParseRealm(s string) error {
 	switch n := utf8.RuneCountInString(s); {
 	case n == 0:
 		return &FieldError{Field: "realm", Reason: "required"}

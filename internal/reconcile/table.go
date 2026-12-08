@@ -36,13 +36,19 @@ const (
 	Init7 // initialization after a transfer, row 7
 )
 
-// Intent is a relaxation intent that has not committed.
+// Intent is a relaxation intent that has not committed. BaseRV and
+// Witness are set when the base is read.
 type Intent struct {
 	TxnID     ids.TxnID
 	Kind      RelaxKind
 	Init      bool
 	Attempts  []ids.WriteID
 	Abandoned bool
+	TargetGen uint64
+	Body      Body
+	BaseRV    string
+	Witness   ids.Nonce
+	State     IntentState
 }
 
 // Owner is the part of a spec.owners entry the table reads.

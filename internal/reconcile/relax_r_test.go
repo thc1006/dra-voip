@@ -1,0 +1,180 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package reconcile
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	clocktesting "k8s.io/utils/clock/testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+func TestRelaxDeadlineR(t *testing.T) {
+	// No witness by R: the CAS never goes out and the intent is abandoned.
+	r, l, a := withAPI()
+	clk := r.Clock.(*clocktesting.FakeClock)
+	a.controller = ""
+	a.onUpdate = func(context.Context, *v1alpha1.EndpointOwnership) error {
+		clk.Step(R)
+		return nil
+	}
+	_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	in := l.record().intents[0]
+	if !errors.Is(err, ErrRetry) || errors.Is(err, ErrUnknown) || !in.Abandoned || len(in.Attempts) != 0 {
+		t.Errorf("no witness: %v, intent %+v", err, in)
+	}
+
+	// Sent just before R, no answer within its TAPI: the outcome is
+	// unknown and the intent stays, to be retried.
+	r, l, a = withAPI()
+	clk = r.Clock.(*clocktesting.FakeClock)
+	a.onUpdate = func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+		if isCAS(eo) {
+			clk.Step(TAPI)
+			return ctx.Err()
+		}
+		clk.Step(R - time.Second)
+		return nil
+	}
+	_, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	in = l.record().intents[0]
+	if !errors.Is(err, ErrUnknown) || !errors.Is(err, ErrRetry) || in.Abandoned || in.State != Sent || len(in.Attempts) != 1 {
+		t.Errorf("CAS without an answer: %v, intent %+v", err, in)
+	}
+
+	// R passes after the base read: the CAS does not go out.
+	r, l, a = withAPI()
+	clk = r.Clock.(*clocktesting.FakeClock)
+	gets := 0
+	a.afterGet = func() {
+		if gets++; gets == 2 {
+			clk.Step(R)
+		}
+	}
+	_, err = r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	in = l.record().intents[0]
+	if !errors.Is(err, ErrRetry) || !in.Abandoned || len(in.Attempts) != 0 {
+		t.Errorf("R after the base read: %v, intent %+v", err, in)
+	}
+}
+
+func TestRelaxDeadlineConfirmedCASCompletes(t *testing.T) {
+	r, l, a := withAPI()
+	clk := r.Clock.(*clocktesting.FakeClock)
+	// The witness takes most of R; the CAS goes out before R and its
+	// answer comes after it.
+	a.onUpdate = func(_ context.Context, eo *v1alpha1.EndpointOwnership) error {
+		if isCAS(eo) {
+			clk.Step(time.Second)
+		} else {
+			clk.Step(R - 500*time.Millisecond)
+		}
+		return nil
+	}
+	in, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+	if err != nil || in.State != Confirmed {
+		t.Fatalf("intent %+v: %v", in, err)
+	}
+	// A tightening of another block meanwhile is not synced by the commit.
+	if err := l.Update(func(tx Tx) error { return tx.SetGens(7, 5) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Update(func(tx Tx) error { return r.Commit(tx, in.TxnID) }); err != nil {
+		t.Fatal(err)
+	}
+	rec, st := l.record(), a.latest().Status
+	if rec.local != 7 || rec.acked != 6 || len(rec.intents) != 0 {
+		t.Errorf("record %+v", rec)
+	}
+	if st.Generation != 6 || st.TxnID != in.TxnID.String() || st.WriteID != rec.writeIDs[len(rec.writeIDs)-1].String() {
+		t.Errorf("status %+v", st)
+	}
+}
+
+func TestKubeletCancelDoesNotCancelCAS(t *testing.T) {
+	r, _, a := withAPI()
+	ctx, cancel := context.WithCancel(t.Context())
+	a.onUpdate = func(context.Context, *v1alpha1.EndpointOwnership) error {
+		cancel()
+		return nil
+	}
+	if in, err := r.Relax(ctx, Grant, Body{Block: "b"}, grantFiles); err != nil || in.State != Confirmed || a.latest().Status.Generation != 6 {
+		t.Errorf("intent %+v: %v", in, err)
+	}
+}
+
+func TestRelaxRemainingTime(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		left time.Duration
+		ok   bool
+	}{
+		{"enough", R + TPost, true},
+		{"short", R + TPost - time.Nanosecond, false},
+		{"canceled", -1, false},
+	} {
+		r, l, _ := withAPI()
+		ctx, cancel := context.WithDeadline(t.Context(), r.Clock.Now().Add(c.left))
+		if c.left < 0 {
+			cancel()
+		}
+		_, err := r.Relax(ctx, Grant, Body{Block: "b"}, grantFiles)
+		cancel()
+		if (err == nil) != c.ok || !c.ok && len(l.record().intents) != 0 {
+			t.Errorf("%s: %v, %d intents", c.name, err, len(l.record().intents))
+		}
+		if c.left < 0 && errors.Is(err, ErrRetry) {
+			t.Errorf("canceled: %v, want no ErrRetry", err)
+		}
+	}
+}
+
+func TestRelaxWaitsForTheLock(t *testing.T) {
+	r, l, _ := withAPI()
+	clk := r.Clock.(*clocktesting.FakeClock)
+	// Another relaxation holds the external lock.
+	r.ext <- struct{}{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, grantFiles)
+		done <- err
+	}()
+	for deadline := time.Now().Add(10 * time.Second); clk.Waiters() < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Relax does not wait")
+		}
+	}
+	clk.Step(R - 8*TAPI - Ww - time.Nanosecond)
+	select {
+	case err := <-done:
+		t.Fatalf("gave up before its share of R: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	clk.Step(time.Nanosecond)
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrRetry) || len(l.record().intents) != 0 {
+			t.Errorf("%v, %d intents", err, len(l.record().intents))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting for the lock")
+	}
+}
