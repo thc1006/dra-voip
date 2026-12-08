@@ -16,13 +16,15 @@
 
 # Usage: hack/kind/cluster_test.sh
 #
-# Runs hack/kind/cluster.sh with fake kind, podman, sleep, docker and curl on
-# PATH, so no cluster, container or registry is made; the fake docker is the
-# fake podman, with docker's sha256: before IDs. The fake podman keeps a cluster's nodes,
-# network and volumes in files, and the fake kind deletes them after failing
-# FAKE_DELETE_FAILS times. In a node, the fake podman prints what the record
-# reads, with FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to
-# print passing checks too.
+# Runs hack/kind/cluster.sh with fake kind, podman, timeout, docker and
+# curl on PATH, so no cluster, container or registry is made; the fake
+# docker is the fake podman, with docker's sha256: before IDs. The fake
+# podman keeps a cluster's nodes, network and volumes in files, and the fake
+# kind deletes them after failing FAKE_DELETE_FAILS times and while a node
+# is Stopping; the fake podman's wait stops such a node unless FAKE_FAIL is
+# stuck. In a node, the fake podman prints what the record reads, with
+# FAKE_RANGE as the NodePort range flag if set. Set VERBOSE=1 to print
+# passing checks too.
 
 set -o errexit -o nounset -o pipefail
 
@@ -57,7 +59,7 @@ case $1 in
     ;;
   delete)
     echo >>"$FAKE_LOG/deletes"
-    if (($(wc -l <"$FAKE_LOG/deletes") <= FAKE_DELETE_FAILS)); then
+    if grep -qs ' Stopping$' "$FAKE_STATE/containers" || (($(wc -l <"$FAKE_LOG/deletes") <= FAKE_DELETE_FAILS)); then
       echo 'given PID did not die within timeout' >&2
       exit 1
     fi
@@ -95,6 +97,7 @@ case "$1 $2" in
       jq --arg v "$3" 'map(select(.Name != $v))' "$FAKE_STATE/volumes" >"$FAKE_STATE/v" &&
       mv "$FAKE_STATE/v" "$FAKE_STATE/volumes"
     ;;
+  'wait '*) [[ $FAKE_FAIL != stuck ]] && sed -i 's/ Stopping$/ Exited (137)/' "$FAKE_STATE/containers" ;;
   'version --format') echo 5.4.2 ;;
   'inspect --format') echo "$id$FAKE_NODE_IMAGE_ID" ;;
   'image inspect') if [[ $4 == '{{.Id}}' ]]; then echo "$id$FAKE_IMAGE_ID"; else echo sha256:used; fi ;;
@@ -121,9 +124,10 @@ case "$1 $2" in
     ;;
 esac
 EOF
-cat >"$tmp/bin/sleep" <<'EOF'
+cat >"$tmp/bin/timeout" <<'EOF'
 #!/usr/bin/env bash
-echo "$*" >>"$FAKE_LOG/sleep"
+echo "$*" >>"$FAKE_LOG/timeout"
+"${@:2}"
 EOF
 # The registry answers a HEAD for a manifest with a digest named after its tag.
 cat >"$tmp/bin/curl" <<'EOF'
@@ -339,7 +343,8 @@ FAKE_DELETE_FAILS=1 run delete "$name" "$tmp/out"
 check "delete retries after a failure" test "$rc" -eq 0
 check "delete uses the cluster's kubeconfig" calls kind \
   "^delete cluster --name $name --kubeconfig $tmp/out/kubeconfig " 2
-check "delete waits before retrying" calls sleep '^10$' 1
+check "delete waits for the nodes before retrying" calls timeout \
+  "^120 podman wait $name-worker2 $name-control-plane $name-worker\$" 1
 check "delete removes the network" calls podman "^network rm $name\$" 1
 check "delete removes the registry and its volume" calls podman "^rm -f -v $name-registry\$" 1
 check "delete removes the kubeconfig" test ! -e "$tmp/out/kubeconfig"
@@ -361,6 +366,19 @@ check "failed delete still removes the registry" test ! -e "$tmp/state/registry"
 check "failed delete reports the cluster's volume" has "volume v1"
 check "failed delete reports no other volume" lacks "volume v3"
 check "failed delete keeps the kubeconfig" test -e "$tmp/out/kubeconfig"
+
+# podman cannot remove a node whose killed processes have not exited yet.
+cluster
+printf 'container %s Stopping\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
+run delete "$name" "$tmp/out"
+check "delete of stopping nodes succeeds" test "$rc" -eq 0
+check "delete of stopping nodes tries again once they stopped" calls kind '^delete cluster' 2
+cluster
+printf 'container %s Stopping\n' "$name-control-plane" "$name-worker" >"$tmp/state/containers"
+FAKE_FAIL=stuck run delete "$name" "$tmp/out"
+check "nodes that never stop fail delete" test "$rc" -ne 0
+check "nodes that never stop are waited for 3 times 120 s" calls timeout '^120 podman wait ' 3
+check "nodes that never stop are reported" has "container $name-worker Stopping"
 
 one=localhost/dra-voip/one:1.0-2-gabc two=localhost/dra-voip/two:v2
 run load "$name" "$one" "$two"
