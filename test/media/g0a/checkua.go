@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -109,19 +110,56 @@ func CheckPolls(dir string) Check {
 		c.Err = fmt.Errorf("wavpoll exited with %s", strings.TrimSpace(string(b)))
 		return c
 	}
-	f, err := os.Open(filepath.Join(dir, "wavpoll.txt"))
+	reads, err := readPolls(dir)
 	if err != nil {
 		c.Err = err
 		return c
 	}
+	c.Detail = fmt.Sprintf("%d polls", len(reads))
+	return c
+}
+
+// checkAnchors checks that the polls in a UA's out directory hold an
+// ordinary recording anchor and leave its timing judgeable. pjsua.log's
+// recorder disconnect is not read, so only the last size change counts as
+// the close. The detail names the excluded anchors and the widest bound on
+// the time between two anchors.
+func checkAnchors(dir string) Check {
+	c := Check{Name: "recording anchors"}
+	reads, err := readPolls(dir)
+	if err != nil {
+		c.Err = err
+		return c
+	}
+	r := anchors.Find(reads, 0)
+	var widest int64
+	for i := 1; i < len(r.Ordinary); i++ {
+		widest = max(widest, anchors.Gap(r.Ordinary[i-1], r.Ordinary[i]).Upper)
+	}
+	var excluded []string
+	for _, e := range r.Excluded {
+		excluded = append(excluded, fmt.Sprintf("%d bytes: %s", e.At.Size, e.Why))
+	}
+	c.Detail = fmt.Sprintf("%d anchors, widest gap at most %.1f ms, excluded: %s", len(r.Ordinary), float64(widest)/1e6,
+		cmp.Or(strings.Join(excluded, "; "), "none"))
+	if r.Void != "" {
+		c.Err = errors.New(r.Void)
+	}
+	return c
+}
+
+// readPolls parses wavpoll.txt in a UA's out directory.
+func readPolls(dir string) ([]anchors.Read, error) {
+	f, err := os.Open(filepath.Join(dir, "wavpoll.txt"))
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = f.Close() }()
 	reads, err := anchors.ParsePoll(f)
 	if err != nil {
-		c.Err = fmt.Errorf("wavpoll.txt: %w", err)
-		return c
+		return nil, fmt.Errorf("wavpoll.txt: %w", err)
 	}
-	c.Detail = fmt.Sprintf("%d polls", len(reads))
-	return c
+	return reads, nil
 }
 
 func checkRecording(path string) Check {

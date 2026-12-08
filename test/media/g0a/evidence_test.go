@@ -69,7 +69,7 @@ func evidenceRunDir(t *testing.T) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, dir, ua+"/out/wavpoll.txt", fmt.Sprintf("1 2 -1\n3 4 44\n5 6 %d\n", info.Size()))
+		writeFile(t, dir, ua+"/out/wavpoll.txt", fmt.Sprintf("1 2 -1\n3 4 44\n5 6 3884\n7 8 7724\n9 10 %d\n", info.Size()))
 	}
 	// As tcpdump counts them, which the NG measurement checks.
 	_, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))

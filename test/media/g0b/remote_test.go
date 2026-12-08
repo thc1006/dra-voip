@@ -285,12 +285,13 @@ func uaOutputs(t *testing.T, f *fsVMs, ua, peer string) {
 	if err := wav.Write(rec, 8000, tone.Sine(tone.Frequencies[p.Tone], g0a.ToneAmplitude, 0, 8000, 3*8000)); err != nil {
 		t.Fatal(err)
 	}
-	// wavpoll's last read is the final size of rec.wav.
+	// wavpoll's last read is the final size of rec.wav, after two whole
+	// batches, the recording anchors.
 	fi, err := os.Stat(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	poll := fmt.Sprintf("100 110 -1\n200 210 44\n300 310 %d\n", fi.Size())
+	poll := fmt.Sprintf("100 110 -1\n200 210 44\n300 310 3884\n400 410 7724\n500 510 %d\n", fi.Size())
 	if err := os.WriteFile(filepath.Join(out, "wavpoll.txt"), []byte(poll), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -392,8 +393,8 @@ func TestPullOutputsAnalyze(t *testing.T) {
 			t.Errorf("link-stats: %s", c.Detail)
 		}
 	}
-	if n != 16 || caps != 6 {
-		t.Errorf("%d UA checks and %d capture checks, want 16 and 6", n, caps)
+	if n != 18 || caps != 6 {
+		t.Errorf("%d UA checks and %d capture checks, want 18 and 6", n, caps)
 	}
 }
 

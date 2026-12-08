@@ -68,7 +68,8 @@ func writePoll(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	poll := fmt.Sprintf("100 110 -1\n200 210 44\n300 310 %d\n", info.Size())
+	// Two whole batches before the close, the recording anchors.
+	poll := fmt.Sprintf("100 110 -1\n200 210 44\n300 310 3884\n400 410 7724\n500 510 %d\n", info.Size())
 	if err := os.WriteFile(filepath.Join(dir, "wavpoll.txt"), []byte(poll), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -184,5 +185,32 @@ func TestCheckPolls(t *testing.T) {
 	}
 	if c := CheckPolls(t.TempDir()); c.Err == nil {
 		t.Error("CheckPolls passed without wavpoll.txt")
+	}
+}
+
+func TestCheckAnchors(t *testing.T) {
+	for _, tc := range []struct {
+		name, polls, err, detail string
+	}{
+		{"two anchors", "0 10 -1\n100 110 44\n200 210 3884\n300 310 7724\n400 410 8000\n", "",
+			"2 anchors, widest gap at most 0.0 ms, excluded: none"},
+		{"anchors and the close", "0 10 -1\n100 110 44\n240000000 240000010 3884\n480000000 480000010 7724\n500000000 500000010 11564\n", "",
+			"2 anchors, widest gap at most 480.0 ms, excluded: 11564 bytes: last size change (close flush)"},
+		{"no whole batch", "0 10 -1\n100 110 44\n200 210 1000\n300 310 2000\n", "no anchor", ""},
+		{"two reads mid-batch", "0 10 44\n100 110 3884\n200 210 4000\n300 310 5000\n400 410 7724\n500 510 9000\n", "two mid-batch reads between anchors", ""},
+		{"closed after 12 callbacks", "0 10 -1\n100 110 44\n200 210 44\n300 310 3884\n", "no anchor", ""},
+	} {
+		dir := t.TempDir()
+		writeFile(t, dir, "wavpoll.txt", tc.polls)
+		c := checkAnchors(dir)
+		if got := fmt.Sprint(c.Err); tc.err == "" && c.Err != nil || tc.err != "" && got != tc.err {
+			t.Errorf("%s: error %v, want %q", tc.name, c.Err, tc.err)
+		}
+		if tc.detail != "" && c.Detail != tc.detail {
+			t.Errorf("%s: detail %q, want %q", tc.name, c.Detail, tc.detail)
+		}
+	}
+	if c := checkAnchors(t.TempDir()); c.Name != "recording anchors" || c.Err == nil {
+		t.Errorf("checkAnchors without wavpoll.txt = %+v", c)
 	}
 }
