@@ -307,9 +307,38 @@ func TestRebuildResidueBlocks(t *testing.T) {
 	if phase, _ := r.Failure(); phase != "residue" || r.OK || phaseNames(r) != "down,residue" || len(r.Residue.Violations) == 0 {
 		t.Errorf("failure at %s, ok %v, phases %s, violations %q; want residue, not ok, down,residue, violations", phase, r.OK, phaseNames(r), r.Residue.Violations)
 	}
-	b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-after-"+testBuild+".json"))
+	b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-after-"+testBuild+"-"+r.Start.Format("20060102T150405Z")+".json"))
 	if err != nil || strings.Contains(string(b), e.EvidenceDir) || !json.Valid(b) {
 		t.Errorf("record %s, %v; want JSON without the evidence directory", b, err)
+	}
+}
+
+func TestWriteRebuildKeepsRecords(t *testing.T) {
+	e := Env{StateDir: t.TempDir(), EvidenceDir: t.TempDir()}
+	start := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	for i := range 2 {
+		r := RebuildRecord{Schema: 1, Attempt: i + 1, PrevBuildID: testBuild, Start: start.Add(time.Duration(i) * time.Minute)}
+		if err := writeRebuild(e, r); err != nil {
+			t.Fatalf("failure %d before up: %v", i+1, err)
+		}
+	}
+	for _, d := range []string{filepath.Join(e.StateDir, "rebuilds"), filepath.Join(e.EvidenceDir, "G0", "lab-build")} {
+		var attempts []int
+		files, _ := filepath.Glob(filepath.Join(d, "rebuild-after-*.json"))
+		for _, p := range files {
+			var r RebuildRecord
+			if err := readJSON(p, &r); err != nil {
+				t.Fatal(err)
+			}
+			attempts = append(attempts, r.Attempt)
+		}
+		if !slices.Equal(attempts, []int{1, 2}) {
+			t.Errorf("%s holds the records of attempts %v; want [1 2]", d, attempts)
+		}
+	}
+	err := writeRebuild(e, RebuildRecord{Schema: 1, Attempt: 3, PrevBuildID: testBuild, Start: start})
+	if err == nil || !strings.Contains(err.Error(), "exists already") {
+		t.Errorf("a third record at the first one's start: %v; want it refused", err)
 	}
 }
 
@@ -643,7 +672,7 @@ func TestRebuildRecordPublic(t *testing.T) {
 			t.Errorf("%s: the residue does not name the test's files: %s", c, full)
 		}
 		if c == "prereq" {
-			full, _ := os.ReadFile(filepath.Join(e.StateDir, "rebuilds", "rebuild-after-"+testBuild+".json"))
+			full, _ := os.ReadFile(filepath.Join(e.StateDir, "rebuilds", "rebuild-after-"+testBuild+"-"+recs[0].Start.Format("20060102T150405Z")+".json"))
 			if !strings.Contains(string(full), "private-detail") {
 				t.Errorf("prereq: the state directory's record lost the error: %s", full)
 			}

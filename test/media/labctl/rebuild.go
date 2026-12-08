@@ -440,18 +440,23 @@ func startingLab(ctx context.Context, e Env) (State, InventoryCount, error) {
 }
 
 // writeRebuild writes r as rebuild-<buildID>.json, or as
-// rebuild-after-<PrevBuildID>.json when the cycle stopped before up named
-// a build: whole in the state directory's rebuilds, and to G0/lab-build
-// in the evidence directory with only the reason codes of phase errors.
+// rebuild-after-<PrevBuildID>-<Start>.json when the cycle stopped before
+// up named a build: whole in the state directory's rebuilds, and to
+// G0/lab-build in the evidence directory with only the reason codes of
+// phase errors. It never replaces a record.
 func writeRebuild(e Env, r RebuildRecord) error {
 	name := "rebuild-" + r.BuildID + ".json"
 	if r.BuildID == "" {
-		name = "rebuild-after-" + r.PrevBuildID + ".json"
+		name = "rebuild-after-" + r.PrevBuildID + "-" + r.Start.Format("20060102T150405Z") + ".json"
 	}
 	state, ev := filepath.Join(e.StateDir, "rebuilds"), filepath.Join(e.EvidenceDir, "G0", "lab-build")
 	for _, d := range []string{state, ev} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
+		}
+		// The lab lock keeps another labctl from writing one meanwhile.
+		if _, err := os.Lstat(filepath.Join(d, name)); err == nil {
+			return fmt.Errorf("rebuild record %s exists already", name)
 		}
 	}
 	if err := lab.WriteRecord(filepath.Join(state, name), r); err != nil {
