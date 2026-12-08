@@ -228,10 +228,11 @@ func TestCoolingNotOffered(t *testing.T) {
 		packets uint64
 		holder  string
 		want    string
+		reason  string
 	}{
-		{"inbound packet", 6, "", "Quarantined"},
-		{"counter reset", 4, "", "Quarantined"},
-		{"holder", 5, testUID, "Cooling"},
+		{"inbound packet", 6, "", "Quarantined", "CoolingInbound"},
+		{"counter reset", 4, "", "Quarantined", "CounterReset"},
+		{"holder", 5, testUID, "Cooling", "Unprepare"},
 	} {
 		tn := newTestNode(t)
 		tn.cooling(t, 5)
@@ -249,6 +250,37 @@ func TestCoolingNotOffered(t *testing.T) {
 		if err := tn.FinishCooling(context.Background()); err != nil || tn.block(t).State != c.want {
 			t.Errorf("%s: %v, block %s, want %s", c.name, err, tn.block(t).State, c.want)
 		}
+		if r := tn.reason(t); r != c.reason {
+			t.Errorf("%s: reason %q, want %q", c.name, r, c.reason)
+		}
+	}
+}
+
+// After a relay the block goes through Cleaning and Cooling back to
+// Available without its epoch, so that the next claim's Unprepare moves
+// it to Cleaning again.
+func TestBlockReusedAfterRelay(t *testing.T) {
+	tn := newTestNode(t)
+	alive := false
+	tn.started(t, &alive)
+	ctx := context.Background()
+	if err := errors.Join(tn.WatchEpochs(ctx), tn.unprepare(t, testUID)); err != nil {
+		t.Fatal(err)
+	}
+	tn.dumps = nil
+	if err := tn.Clean(ctx); err != nil || tn.block(t).State != "Cooling" {
+		t.Fatalf("Clean: %v, block %s", err, tn.block(t).State)
+	}
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	if err := tn.FinishCooling(ctx); err != nil || tn.block(t).State != "Available" {
+		t.Fatalf("FinishCooling: %v, block %s", err, tn.block(t).State)
+	}
+	const next = "7c1e2d4c-5b6a-4978-8c9d-0e1f2a3b4c5e"
+	if _, err := tn.prepareClaim(t, testClaim(next)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.unprepare(t, next); err != nil || tn.block(t).State != "Cleaning" {
+		t.Errorf("Unprepare of the next claim: %v, block %s, want Cleaning", err, tn.block(t).State)
 	}
 }
 

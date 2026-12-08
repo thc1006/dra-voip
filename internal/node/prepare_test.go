@@ -460,6 +460,24 @@ func TestGrantRechecksRevocation(t *testing.T) {
 	tn.noIntent(t, "revoked before the intent")
 }
 
+// The transaction of the intent checks the overlap again: a block that
+// overlaps and stopped being Available meanwhile refuses the grant.
+func TestGrantRechecksOverlap(t *testing.T) {
+	tn := newTestNode(t)
+	def := strings.Split("dra-voip-block-v2,realm=lab,localIP=10.77.0.11,advertisedIP=10.77.0.11,"+
+		"media=udp:20100-20199,gateIngress=udp:10.77.0.11:25003,relayBackend=tcp:127.0.0.1:26003,kamailioSetID=2,authority=dra", ",")
+	tn.Addresses = func() ([]netip.Addr, error) {
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.AddBlock(testRecord, state.BlockRecord{Def: def, State: "Cooling", StateBootID: testUID})
+		})
+		return []netip.Addr{netip.MustParseAddr("10.77.0.11")}, err
+	}
+	if _, err := tn.prepare(t); err == nil || !strings.Contains(err.Error(), "overlaps") {
+		t.Errorf("Prepare = %v, want refused for the overlap", err)
+	}
+	tn.noIntent(t, "overlap after the first check")
+}
+
 // Item 3 of Prepare (design L245): a block held by another claim, whether
 // that claim is still on the API or not, may be let go.
 func TestPrepareExclusive(t *testing.T) {
