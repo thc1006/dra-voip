@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
@@ -176,7 +177,7 @@ func TestPreCheckBuildRecordOfCurrent(t *testing.T) {
 func TestPreCheckRanIsACopy(t *testing.T) {
 	_ = append(PreCheckRan(nil), "x")
 	_ = append(PreCheckRan([]string{"precondition/needs-revert: x"}), "x")
-	if GateNames[4] != "monitor-ready" || GateNames[2] != "lab-snapshot-state" {
-		t.Errorf("GateNames changed: %q", GateNames)
+	if lab.GateNames[4] != "monitor-ready" || lab.GateNames[2] != "lab-snapshot-state" {
+		t.Errorf("lab.GateNames changed: %q", lab.GateNames)
 	}
 }

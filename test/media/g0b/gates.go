@@ -31,14 +31,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/labctl"
 )
 
-// GateNames are the gates of this version, in the order a run takes them.
-var GateNames = []string{
-	"lab-build", "needs-revert", "lab-snapshot-state", "clean-start", "monitor-ready",
-	"bridge-netfilter", "lab-table", "lab-table-counter", "libvirt-tables", "libvirt-rules", "mgmt-route",
-	"ip-forward", "kernel-taint", "kernel-release", "libvirt-version", "host-memory",
-	"boot-files", "clocksource", lab.ConvergenceGate, "epsilon-rel", "probe-coverage", "image-id",
-}
-
 // MinMemAvailableKiB is the MemAvailable a run needs on the lab host.
 const MinMemAvailableKiB = 4 << 20
 
@@ -65,11 +57,11 @@ func gateOf(r string) string {
 	return g
 }
 
-// Outcomes is every gate of GateNames: run if it is in ran, ok if no
+// Outcomes is every gate of lab.GateNames: run if it is in ran, ok if no
 // reason names it.
 func Outcomes(ran, reasons []string) []lab.GateOutcome {
 	var out []lab.GateOutcome
-	for _, g := range GateNames {
+	for _, g := range lab.GateNames {
 		o := lab.GateOutcome{Name: g, Ran: slices.Contains(ran, g)}
 		var why []string
 		for _, r := range reasons {
