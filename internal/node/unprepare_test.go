@@ -51,6 +51,17 @@ func (tn *testNode) unprepare(t *testing.T, uid string) error {
 	return res[c.UID]
 }
 
+// storedFiles returns how many grant files the record keeps in state.db.
+func (tn *testNode) storedFiles(t *testing.T) uint64 {
+	t.Helper()
+	var g state.Gen
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g.Counts.Files
+}
+
 // revoked reports whether uid has a revocation.
 func (tn *testNode) revoked(t *testing.T, uid string) bool {
 	t.Helper()
@@ -67,10 +78,13 @@ func (tn *testNode) revoked(t *testing.T, uid string) bool {
 }
 
 // A Prepared block that was never authorized goes to Cleaning, and the
-// claim's files go (design L298, L300, L303).
+// claim's files go, on disk and stored (design L298, L300, L303).
 func TestUnprepareReleasesPrepared(t *testing.T) {
 	tn := newTestNode(t)
 	tn.prepared(t)
+	if n := tn.storedFiles(t); n != 2 {
+		t.Fatalf("%d stored files after the grant, want 2", n)
+	}
 	if err := tn.unprepare(t, testUID); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +93,9 @@ func TestUnprepareReleasesPrepared(t *testing.T) {
 	}
 	if _, _, err := tn.grantFilesOnDisk(); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("files on disk: %v", err)
+	}
+	if n := tn.storedFiles(t); n != 0 {
+		t.Errorf("%d stored files, want 0", n)
 	}
 	if _, err := os.Lstat(filepath.Join(tn.Claims, testUID)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("config directory: %v", err)

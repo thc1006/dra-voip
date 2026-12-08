@@ -94,8 +94,8 @@ func TestRelayEndBeforeUnprepare(t *testing.T) {
 	}
 }
 
-// The relay ends after Unprepare, which kept its config directory: the
-// directory and the socket go when the epoch retires.
+// The relay ends after Unprepare, which kept its config directory and the
+// stored files: they and the socket go when the epoch retires.
 func TestRelayEndAfterUnprepare(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
@@ -115,6 +115,9 @@ func TestRelayEndAfterUnprepare(t *testing.T) {
 	}
 	if len(tn.relays) != 0 {
 		t.Errorf("relays %v still watched", tn.relays)
+	}
+	if n := tn.storedFiles(t); n != 0 {
+		t.Errorf("%d stored files of the claim, want 0", n)
 	}
 }
 

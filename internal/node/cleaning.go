@@ -67,8 +67,8 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 }
 
 // relayEnded records that the relay of epoch ended. A Starting block goes
-// to Cleaning, and the claim's config directory goes once nothing holds
-// the block for the claim, under the claim's per-UID lock.
+// to Cleaning, and the claim's config directory and stored files go once
+// nothing holds the block for the claim, under the claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
@@ -90,6 +90,10 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 			e.End = "exited"
 			return nil
 		})
+		if err == nil && !held {
+			// Unprepare kept them while the relay ran.
+			_, err = tx.tx.DeleteGrantFiles(n.Record, e.ClaimUID)
+		}
 		if err != nil || b.Epoch != epoch || b.State != "Starting" {
 			return b.State, err
 		}
