@@ -102,6 +102,23 @@ func TestRTCPRecord(t *testing.T) {
 	}
 }
 
+// TestRTCPRecordItems takes the longest of two intervals, and of an SDES
+// with two chunks the CNAMEs only: the first chunk has a NAME item too
+// and ends 3 bytes short of a word.
+func TestRTCPRecordItems(t *testing.T) {
+	first := append(be32(7), 2, 1, 'n', 1, 3, 'a', 'b', 'c', 0, 0, 0, 0)
+	sdes := rtcpPacket(2, 202, append(first, append(be32(8), 1, 3, 'x', 'y', 'z', 0)...))
+	compound := append(rtcpPacket(0, 201, be32(7)), sdes...)
+	var udps []capture.UDP
+	for _, ms := range []int{1000, 6000, 7000} {
+		udps = append(udps, datagram(ms, "10.77.10.21:4001", "10.77.10.11:20145", compound))
+	}
+	got := judge.RTCPRecord(udps)
+	if len(got) != 1 || got[0].LongestInterval != 5*time.Second || !slices.Equal(got[0].CNAMEs, []string{"abc", "xyz"}) {
+		t.Errorf("record %+v, want one leg, 5s apart at most, CNAMEs abc and xyz", got)
+	}
+}
+
 // TestRTCPFailNextToVoid keeps a missing leg's fail at a whole point
 // when another point is not whole.
 func TestRTCPFailNextToVoid(t *testing.T) {
