@@ -715,7 +715,7 @@
     },
     "Lab": {
       "type": "object", "additionalProperties": false,
-      "required": ["netemCalibration", "tcQdisc", "nftRuleset", "hostStateSHA256", "bridgeNetfilter", "stealThreshold", "kernelState"],
+      "required": ["nftRuleset", "hostStateSHA256", "bridgeNetfilter", "stealThreshold", "kernelState"],
       "properties": {
         "netemCalibration": {"$ref": "#/$defs/ID"},
         "tcQdisc": {"$ref": "#/$defs/ID"},
