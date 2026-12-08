@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -219,10 +220,23 @@ const CoolingTime = 30 * time.Second
 // FinishCooling offers again, through a relaxation, each block without
 // a holder that cooled for CoolingTime in this boot with no inbound
 // media packets since its base. Packets since, or a counter below the
-// base, put the block in Quarantined instead (design L712, L713).
+// base, put the block in Quarantined instead (design L712, L713). A
+// relaxation confirmed after its answer was lost is committed first; no
+// other begins while it is open.
 func (n *Node) FinishCooling(ctx context.Context) error {
 	var cooled []state.NamedBlock
+	var confirmed *reconcile.Intent
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		open, err := tx.Intents()
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(open, func(in reconcile.Intent) bool {
+			return !in.Abandoned && in.State == reconcile.Confirmed && in.Body.ToState == "Available"
+		}); i >= 0 {
+			confirmed = &open[i]
+			return nil
+		}
 		all, err := tx.tx.Blocks(n.Record)
 		for _, b := range all {
 			if b.State == "Cooling" && b.ClaimUID == "" && b.StateBootID == n.BootID &&
@@ -234,6 +248,9 @@ func (n *Node) FinishCooling(ctx context.Context) error {
 	})
 	if err != nil {
 		return err
+	}
+	if confirmed != nil {
+		return n.commitOffer(ctx, *confirmed)
 	}
 	var errs []error
 	for _, b := range cooled {

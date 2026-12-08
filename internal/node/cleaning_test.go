@@ -29,6 +29,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 )
@@ -274,6 +275,23 @@ func TestCoolingInboundBeforeLock(t *testing.T) {
 	if r := tn.reason(t); r != "CoolingInbound" {
 		t.Errorf("reason %q, want CoolingInbound", r)
 	}
+}
+
+// A cooled block's relaxation whose CAS answer was lost is settled by the
+// next round, instead of holding the record.
+func TestCoolingAfterLostCAS(t *testing.T) {
+	tn := newTestNode(t)
+	tn.cooling(t, 5)
+	tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+	tn.api.lostCAS = 1
+	ctx := context.Background()
+	if err := tn.FinishCooling(ctx); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	if err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx)); err != nil || tn.block(t).State != "Available" {
+		t.Errorf("next round: %v, block %s, want Available", err, tn.block(t).State)
+	}
+	tn.noIntent(t, "after the next round")
 }
 
 // After a relay the block goes through Cleaning and Cooling back to
