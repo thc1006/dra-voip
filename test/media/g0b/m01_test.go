@@ -166,8 +166,10 @@ func (p fakeProbes) Stop(_ context.Context, rs []Reading) (map[string]TailCovera
 
 type fakeCaps struct{ o *fakeOps }
 
-func (c fakeCaps) Stop() (map[string]g0a.StopResult, error) { return nil, c.o.step("stopCaptures") }
-func (fakeCaps) BridgeDone() <-chan struct{}                { return nil }
+func (c fakeCaps) Stop(context.Context) (map[string]g0a.StopResult, error) {
+	return nil, c.o.step("stopCaptures")
+}
+func (fakeCaps) BridgeDone() <-chan struct{} { return nil }
 
 // runFake runs M01 on o and reads back its gates and verdict, which must
 // pass their checks.

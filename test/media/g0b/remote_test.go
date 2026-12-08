@@ -365,17 +365,34 @@ func TestPullOutputsAnalyze(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "ua-a", "out", "out")); err == nil {
 		t.Error("scp made ua-a/out/out")
 	}
-	n := 0
+	fakeSudo(t, "", 0)
+	cs, err := StartCaptures(t.Context(), HostTcpdump(t.TempDir()), bridgeStats(t), lab.G0b(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cs.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	n, caps := 0, 0
 	for _, c := range g0a.Analyze(dir, topology.G0b(), m01) {
-		if strings.HasPrefix(c.Name, "ua-a ") || strings.HasPrefix(c.Name, "ua-b ") {
+		switch {
+		case strings.HasPrefix(c.Name, "ua-a ") || strings.HasPrefix(c.Name, "ua-b "):
 			n++
-			if c.Err != nil {
-				t.Errorf("%s: %v", c.Name, c.Err)
-			}
+		case strings.HasPrefix(c.Name, "capture ") || c.Name == "link-stats":
+			caps++
+		default:
+			continue
+		}
+		// The fake tcpdump writes no pcap to read.
+		if c.Err != nil && c.Name != "capture read" && c.Name != "capture fragments" {
+			t.Errorf("%s: %v", c.Name, c.Err)
+		}
+		if c.Name == "link-stats" && c.Detail != "bridge tx_dropped 12 before, 15 after" {
+			t.Errorf("link-stats: %s", c.Detail)
 		}
 	}
-	if n != 16 {
-		t.Errorf("%d UA checks, want 16", n)
+	if n != 16 || caps != 6 {
+		t.Errorf("%d UA checks and %d capture checks, want 16 and 6", n, caps)
 	}
 }
 

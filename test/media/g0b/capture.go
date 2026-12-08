@@ -69,31 +69,48 @@ func captureFiles(dir, iface string) (pcap, stderr, exit string) {
 // Captures are the host captures of one run.
 type Captures struct {
 	dir    string
+	host   func(context.Context, ...string) ([]byte, error)
 	ifaces []string
 	caps   []*g0a.Capture
 }
 
 // StartCaptures starts a capture on each of CaptureIfaces(l) into
-// dir/capture, each listening before the next starts. When one fails to
+// dir/capture, each listening before the next starts, then records the
+// media bridge's link statistics, read with host. When a capture fails to
 // start, it stops those already started before it returns the error.
-func StartCaptures(ctx context.Context, td g0a.Tcpdump, l lab.Lab, dir string) (*Captures, error) {
-	cs := &Captures{dir: dir}
+func StartCaptures(ctx context.Context, td g0a.Tcpdump, host func(context.Context, ...string) ([]byte, error), l lab.Lab, dir string) (*Captures, error) {
+	cs := &Captures{dir: dir, host: host}
 	for _, iface := range CaptureIfaces(l) {
 		pcap, stderr, _ := captureFiles(dir, iface)
 		c, err := td.StartFiles(ctx, iface, pcap, stderr)
 		if err != nil {
-			_, serr := cs.Stop()
+			_, serr := cs.Stop(ctx)
 			return nil, errors.Join(fmt.Errorf("capture on %s: %w", iface, err), serr)
 		}
 		cs.ifaces, cs.caps = append(cs.ifaces, iface), append(cs.caps, c)
 	}
+	if err := cs.recordLinkStats(ctx, g0a.LinkStatsFiles[0]); err != nil {
+		_, serr := cs.Stop(ctx)
+		return nil, errors.Join(err, serr)
+	}
 	return cs, nil
 }
 
-// Stop stops every capture and returns each result by interface. Each
-// capture that exited gets its exit code, in decimal and a newline, in its
-// exit file; a G0b run has no G0a down to write the bridge's.
-func (cs *Captures) Stop() (map[string]g0a.StopResult, error) {
+// recordLinkStats saves the media bridge's link statistics to file, or
+// the error when the read failed.
+func (cs *Captures) recordLinkStats(ctx context.Context, file string) error {
+	out, readErr := cs.host(ctx, "ip", "-s", "-j", "link", "show", lab.MediaBridge)
+	if err := g0a.WriteLinkStats(filepath.Join(cs.dir, file), lab.MediaBridge, out, readErr); err != nil {
+		return fmt.Errorf("record %s: %w", file, err)
+	}
+	return nil
+}
+
+// Stop stops every capture, records the media bridge's link statistics and
+// returns each result by interface. Each capture that exited gets its exit
+// code, in decimal and a newline, in its exit file; a G0b run has no G0a
+// down to write the bridge's.
+func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error) {
 	res := map[string]g0a.StopResult{}
 	var errs []error
 	for i, c := range cs.caps {
@@ -111,6 +128,9 @@ func (cs *Captures) Stop() (map[string]g0a.StopResult, error) {
 			}
 		default: // still running: no exit code to write
 		}
+	}
+	if err := cs.recordLinkStats(ctx, g0a.LinkStatsFiles[1]); err != nil {
+		errs = append(errs, err)
 	}
 	return res, errors.Join(errs...)
 }

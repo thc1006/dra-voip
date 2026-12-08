@@ -25,24 +25,33 @@ import (
 	"path/filepath"
 )
 
-// linkStatsFiles hold the bridge's ip -s -j link output when the capture
+// LinkStatsFiles hold the bridge's ip -s -j link output when the capture
 // starts and once it has stopped, or {"error": ...} when it was not read.
 // tx_dropped counts what the bridge did not hand to a port: a violation
 // seen in the capture may then not have reached the UA.
-var linkStatsFiles = [2]string{"capture/link-stats-before.json", "capture/link-stats-after.json"}
+var LinkStatsFiles = [2]string{"capture/link-stats-before.json", "capture/link-stats-after.json"}
 
 // recordLinkStats saves bridge's link statistics to file. A failed read is
 // saved as the error and does not fail the run; a failed write does.
 func (s *session) recordLinkStats(ctx context.Context, bridge, file string) error {
 	out, err := s.rt.InNetns(ctx, "ip", "-s", "-j", "link", "show", bridge)
-	if err == nil {
-		_, err = txDropped(out)
-	}
 	if err != nil {
 		s.logf("record %s: %v", file, err)
-		out, _ = json.Marshal(map[string]string{"error": "ip -s -j link show " + bridge + ": " + s.masked(err.Error())})
+		err = errors.New(s.masked(err.Error()))
 	}
-	return os.WriteFile(filepath.Join(s.dir, file), out, 0o644)
+	return WriteLinkStats(filepath.Join(s.dir, file), bridge, out, err)
+}
+
+// WriteLinkStats writes out, bridge's ip -s -j link output, to path, or
+// {"error": ...} when readErr is set or out holds no tx_dropped.
+func WriteLinkStats(path, bridge string, out []byte, readErr error) error {
+	if readErr == nil {
+		_, readErr = txDropped(out)
+	}
+	if readErr != nil {
+		out, _ = json.Marshal(map[string]string{"error": "ip -s -j link show " + bridge + ": " + readErr.Error()})
+	}
+	return os.WriteFile(path, out, 0o644)
 }
 
 // txDropped returns stats64.tx.dropped of the one link in ip -s -j link
@@ -68,10 +77,10 @@ func txDropped(b []byte) (int64, error) {
 	return *links[0].Stats64.TX.Dropped, nil
 }
 
-// readTxDropped returns tx_dropped from both linkStatsFiles in dir.
+// readTxDropped returns tx_dropped from both LinkStatsFiles in dir.
 func readTxDropped(dir string) ([2]int64, error) {
 	var n [2]int64
-	for i, f := range linkStatsFiles {
+	for i, f := range LinkStatsFiles {
 		b, err := os.ReadFile(filepath.Join(dir, f))
 		if err == nil {
 			n[i], err = txDropped(b)

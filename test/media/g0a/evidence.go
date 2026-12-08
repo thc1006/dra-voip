@@ -359,8 +359,8 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 		}
 	}
 	list = append(list, entry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, entry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"},
-		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", linkStatsFiles[0]},
-		entry{"bridge-link-stats-after", "link-stats", linkStatsFiles[1]},
+		entry{"bridge-promisc", "promisc", promiscFile}, entry{"bridge-link-stats-before", "link-stats", LinkStatsFiles[0]},
+		entry{"bridge-link-stats-after", "link-stats", LinkStatsFiles[1]},
 		entry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"}, entry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"},
 		entry{"call-params", "call-params", CallFile})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))

@@ -46,7 +46,7 @@ func TestTxDropped(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(s.dir, "capture"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.recordLinkStats(t.Context(), "br-1", linkStatsFiles[0]); err != nil || strings.Join(*host, "\n") != "ip -s -j link show br-1" {
+	if err := s.recordLinkStats(t.Context(), "br-1", LinkStatsFiles[0]); err != nil || strings.Join(*host, "\n") != "ip -s -j link show br-1" {
 		t.Errorf("recordLinkStats on docker = %v; host calls %q", err, *host)
 	}
 }
@@ -64,12 +64,12 @@ func TestRunM01LinkStats(t *testing.T) {
 	if err := runM01(t.Context(), m01Deps(t, f), dir, "r1", m01); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, linkStatsFiles[0])); err != nil || string(b) != linkStats("12") {
-		t.Errorf("%s = %q, %v", linkStatsFiles[0], b, err)
+	if b, err := os.ReadFile(filepath.Join(dir, LinkStatsFiles[0])); err != nil || string(b) != linkStats("12") {
+		t.Errorf("%s = %q, %v", LinkStatsFiles[0], b, err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, linkStatsFiles[1]))
+	b, err := os.ReadFile(filepath.Join(dir, LinkStatsFiles[1]))
 	if err != nil || !strings.HasPrefix(string(b), `{"error":"ip -s -j link show podman9: `) {
-		t.Errorf("%s = %q, %v", linkStatsFiles[1], b, err)
+		t.Errorf("%s = %q, %v", LinkStatsFiles[1], b, err)
 	}
 	// Right after the capture starts, and after it stops while the bridge
 	// is still there.
@@ -91,16 +91,16 @@ func TestRunM01LinkStats(t *testing.T) {
 	for _, c := range Analyze(dir, topology.G0a(), m01) {
 		checks[c.Name] = c
 	}
-	if c := checks["link-stats"]; c.Err == nil || !strings.Contains(c.Err.Error(), linkStatsFiles[1]) || !strings.Contains(c.Err.Error(), "podman9") {
+	if c := checks["link-stats"]; c.Err == nil || !strings.Contains(c.Err.Error(), LinkStatsFiles[1]) || !strings.Contains(c.Err.Error(), "podman9") {
 		t.Errorf("link-stats check %+v", c)
 	}
 	s := captureSession()
 	ev := evidenceRunDir(t)
-	writeFile(t, ev, linkStatsFiles[1], string(b))
+	writeFile(t, ev, LinkStatsFiles[1], string(b))
 	if r := evidence(t, ev, s); len(r.Captures) != 1 || r.Captures[0].TxDropped != nil {
 		t.Errorf("captures %+v, want one without txDropped", r.Captures)
 	}
-	writeFile(t, ev, linkStatsFiles[1], linkStats("15"))
+	writeFile(t, ev, LinkStatsFiles[1], linkStats("15"))
 	r := evidence(t, ev, s)
 	if len(r.Captures) != 1 || r.Captures[0].TxDropped == nil ||
 		*r.Captures[0].TxDropped != (runjson.TxDropped{Before: 12, After: 15, Stats: "bridge-link-stats-before"}) {

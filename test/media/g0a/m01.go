@@ -186,7 +186,7 @@ func (r *runner) setUp(ctx context.Context) error {
 		return err
 	}
 	r.promisc = r.samplePromisc(ctx, bridge, promiscEvery)
-	if err := r.step("record "+linkStatsFiles[0], r.recordLinkStats(ctx, bridge, linkStatsFiles[0])); err != nil {
+	if err := r.step("record "+LinkStatsFiles[0], r.recordLinkStats(ctx, bridge, LinkStatsFiles[0])); err != nil {
 		return err
 	}
 	for i, relay := range relays {

@@ -30,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 func TestLabOpsWorkload(t *testing.T) {
@@ -106,5 +107,26 @@ func TestLabOpsWantImages(t *testing.T) {
 	// A repo digest never carries the tag the pin has.
 	if got := (labOps{d}).wantImages(); !slices.Equal(got, wantImages) {
 		t.Errorf("wantImages() = %+v, want %+v", got, wantImages)
+	}
+}
+
+func TestLabOpsAnalyzeMasksPaths(t *testing.T) {
+	rc := RunContext{Dir: t.TempDir()}
+	o := labOps{Deps{Topology: topology.G0b()}}
+	n := 0
+	for _, c := range o.analyze(rc, m01) {
+		text := c.Detail
+		if c.Err != nil {
+			text += c.Err.Error()
+		}
+		if strings.Contains(text, "capture/tcpdump.stderr") {
+			n++
+		}
+		if strings.Contains(text, rc.Dir) {
+			t.Errorf("%s names the run directory: %s", c.Name, text)
+		}
+	}
+	if n == 0 {
+		t.Error("no check names capture/tcpdump.stderr, which is missing")
 	}
 }

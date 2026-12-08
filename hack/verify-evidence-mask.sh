@@ -17,8 +17,9 @@
 # Usage: hack/verify-evidence-mask.sh DIR
 #
 # Fails if a file under DIR holds a host detail that evidence must not
-# publish: this host's short or full name, other than localhost and
-# localhost.*, $HOME, /home/, a pattern from MASK_PATTERNS (one per line),
+# publish: this host's short or full name, also inside a longer word, other
+# than localhost, localhost.* and the name alone in github.com/NAME and
+# NAME/dra-voip, $HOME, /home/, a pattern from MASK_PATTERNS (one per line),
 # $USER as /home/USER, USER@, USER=USER or, unless it is root or runner, a
 # word with no letter, digit or _ next to it, other than in github.com/USER
 # and USER/dra-voip, an IPv4 address in 100.64.0.0/10 or outside 0.0.0.0/8,
@@ -87,9 +88,10 @@ patterns=()
 add() {
   if [[ -n $1 && $1 != / ]]; then patterns+=(-e "$1"); fi
 }
+hosts=
 for h in "$(hostname -s 2>/dev/null)" "$(hostname -f 2>/dev/null)"; do
   # What a host with no name of its own calls itself.
-  if [[ $h != localhost && $h != localhost.* ]]; then add "$h"; fi
+  if [[ -n $h && $h != localhost && $h != localhost.* ]]; then hosts+=$h$'\n'; fi
 done
 add "${HOME:-}"
 add /home/
@@ -104,20 +106,42 @@ fi
 user=${USER:-}
 if [[ $user == root || $user == runner ]]; then user=; fi
 
-# Prints the number of each line that holds $MASK_USER as a word, in any case,
-# with no letter, digit or _ next to it, other than in github.com/USER and
-# USER/dra-voip: the repository owner's account is public.
+# word tells whether the n characters at at in s have no letter, digit or _
+# next to them; public, whether they are also a name in github.com/NAME or
+# NAME/dra-voip: the repository owner's account is public.
 # shellcheck disable=SC2016 # awk program
-userword='
+public='
+function word(s, at, n) {
+  return (at > 1 ? substr(s, at - 1, 1) : "") !~ /[a-z0-9_]/ && substr(s, at + n, 1) !~ /[a-z0-9_]/
+}
+function public(s, at, n) {
+  return word(s, at, n) && ((at > 11 && substr(s, at - 11, 11) == "github.com/") || substr(s, at + n, 9) == "/dra-voip")
+}'
+
+# Prints the number of each line that holds $MASK_USER as a word, in any case,
+# other than as a public name.
+# shellcheck disable=SC2016 # awk program
+userword=$public'
 BEGIN { u = tolower(ENVIRON["MASK_USER"]); n = length(u) }
 {
   s = tolower($0)
   for (o = 0; (i = index(substr(s, o + 1), u)); o += i) {
-    at = o + i
-    if ((at > 1 ? substr(s, at - 1, 1) : "") ~ /[a-z0-9_]/ || substr(s, at + n, 1) ~ /[a-z0-9_]/) continue
-    if ((at > 11 && substr(s, at - 11, 11) == "github.com/") || substr(s, at + n, 9) == "/dra-voip") continue
-    print NR
-    next
+    if (word(s, o + i, n) && !public(s, o + i, n)) { print NR; next }
+  }
+}'
+
+# Prints the number of each line that holds a name from $MASK_HOSTS, one per
+# line, in any case and also inside a longer word, other than as a public name.
+# shellcheck disable=SC2016 # awk program
+hostword=$public'
+BEGIN { m = split(tolower(ENVIRON["MASK_HOSTS"]), h, "\n") }
+{
+  s = tolower($0)
+  for (k = 1; k <= m; k++) {
+    n = length(h[k])
+    for (o = 0; n && (i = index(substr(s, o + 1), h[k])); o += i) {
+      if (!public(s, o + i, n)) { print NR; next }
+    }
   }
 }'
 
@@ -201,6 +225,7 @@ function global6(a,  g, n, i, e) {
 # Succeeds if the string $1 holds something to mask.
 masks() {
   LC_ALL=C grep -q -a -i -F "${patterns[@]}" <<<"$1" ||
+    [[ -n $(MASK_HOSTS=$hosts awk "$hostword" <<<"$1") ]] ||
     { [[ -n $user ]] && [[ -n $(MASK_USER=$user awk "$userword" <<<"$1") ]]; } ||
     [[ -n $(awk "$addresses" <<<"$1") ]]
 }
@@ -254,6 +279,8 @@ while IFS= read -r -d '' f; do
     n=0 a=0
     for g in "$f" "$nonul"; do
       c=$(LC_ALL=C grep -c -a -i -F "${patterns[@]}" "$g") || true
+      h=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | MASK_HOSTS=$hosts awk "$hostword" | wc -l)
+      c=$((c + h))
       if [[ -n $user ]]; then
         u=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | MASK_USER=$user awk "$userword" | wc -l)
         c=$((c + u))
@@ -289,6 +316,10 @@ while IFS= read -r -d '' f; do
     echo "$f:$line: masked string" >&2
     hits=1
   done < <(LC_ALL=C grep -a -n -i -F "${patterns[@]}" "$f" | cut -d: -f1)
+  while IFS= read -r line; do
+    echo "$f:$line: host name" >&2
+    hits=1
+  done < <(MASK_HOSTS=$hosts awk "$hostword" "$f")
   if [[ -n $user ]]; then
     while IFS= read -r line; do
       echo "$f:$line: user name" >&2

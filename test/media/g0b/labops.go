@@ -91,7 +91,7 @@ func (o labOps) postRun(ctx context.Context, rc RunContext, before GateResult) (
 }
 
 func (o labOps) analyze(rc RunContext, c g0a.Call) []g0a.Check {
-	return g0a.Analyze(rc.Dir, o.d.Topology, c)
+	return g0a.MaskPaths(rc.Dir, g0a.Analyze(rc.Dir, o.d.Topology, c))
 }
 
 // The waits of a run's workload.
@@ -118,7 +118,7 @@ func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
 }
 
 func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, error) {
-	cs, err := StartCaptures(ctx, HostTcpdump(o.d.StateDir), o.d.Lab, rc.Dir)
+	cs, err := StartCaptures(ctx, HostTcpdump(o.d.StateDir), o.d.host, o.d.Lab, rc.Dir)
 	if cs == nil {
 		return nil, err
 	}

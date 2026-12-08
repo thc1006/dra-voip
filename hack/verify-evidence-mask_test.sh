@@ -141,6 +141,15 @@ scan "user as github owner" 0 g0run.log 'see https://github.com/EvUser/dra-voip/
 scan "user as repository owner" 0 g0run.log 'gh issue list --repo EvUser/dra-voip'
 scan "user as owner of another repository" 0 g0run.log 'see https://github.com/evuser/other-repo'
 scan "user beside a github url" 1 g0run.log 'https://github.com/evuser/dra-voip/issues/36 by evuser'
+# A lab host named like the repository owner: runner is no user to mask,
+# so only the hostname check sees these.
+owner=(USER=runner HOME=/home/runner FAKE_SHORT=evowner FAKE_FULL=evowner)
+scan "hostname as github owner" 0 lab/domain-events.txt "event 'metadata-change' for domain 'dravoip-lab-ua-1': type element, uri https://github.com/EvOwner/dra-voip/lab/monitor" "${owner[@]}"
+scan "hostname as repository owner" 0 g0run.log 'gh issue list --repo evowner/dra-voip' "${owner[@]}"
+scan "hostname beside a github url" 1 lab/domain-events.txt 'uri https://github.com/evowner/dra-voip/lab/monitor on evowner' "${owner[@]}"
+scan "hostname in a path" 1 g0run.log 'opened /var/lib/evowner/x' "${owner[@]}"
+scan "hostname in a longer word" 1 g0run.log 'node evowner2 ready' "${owner[@]}"
+scan "hostname in a longer github name" 1 g0run.log 'see https://github.com/evowner2/dra-voip' "${owner[@]}"
 scan "binary" 1 ua-a/rec.wav 'RIFF\0\0\0\0WAVE/home/evuser\0\0'
 scan "binary address" 1 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 8.8.4.4\r\n\0'
 scan "binary clean" 0 ua-a/ua.pcap '\0\0\xd4\xc3c=IN IP4 10.77.10.11\r\n\0'
