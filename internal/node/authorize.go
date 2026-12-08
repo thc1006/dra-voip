@@ -43,6 +43,33 @@ type claimSocket struct {
 	uid string
 }
 
+// view runs f in one read-only state.db transaction, which needs no lock
+// and writes nothing.
+func (l *Ledger) view(f func(*ledgerTx) error) error {
+	return state.View(l.DB, func(tx *state.LocalTx) error { return f(&ledgerTx{l, tx}) })
+}
+
+// CheckCaller refuses, before any op and in a read-only transaction, a
+// caller that is not the relay of the Pod holding the claim's block, so
+// that a refused caller writes nothing. A claim that holds no block, or a
+// read that fails, is left to the op.
+func (s claimSocket) CheckCaller(c authority.Caller) error {
+	var b state.BlockRecord
+	err := s.n.Ledger.view(func(tx *ledgerTx) error {
+		g, ok, err := tx.tx.Claim(state.Granted, s.uid)
+		if err != nil || !ok {
+			return err
+		}
+		b, _, err = tx.tx.Block(s.n.Record, g.Block)
+		return err
+	})
+	if err != nil || b.ClaimUID != s.uid {
+		return nil
+	}
+	_, err = s.n.Caller(c.Pidfd, c.PID, b.PodUID)
+	return err
+}
+
 func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller) authority.Reply {
 	r := s.n.authorize(ctx, s.uid, c)
 	_ = s.n.Events.Record("authorize-result", map[string]string{"claim": s.uid, "result": r.Result, "epoch": r.Epoch, "detail": r.Detail})
@@ -68,7 +95,7 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 	var prev ids.EpochID
 	var e state.Epoch
 	var left *reconcile.Intent
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	err := n.Ledger.view(func(tx *ledgerTx) error {
 		g, ok, err := tx.tx.Claim(state.Granted, uid)
 		if err != nil || !ok {
 			return err

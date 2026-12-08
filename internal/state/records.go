@@ -125,6 +125,11 @@ func Update(db *bolt.DB, f func(*LocalTx) error) error {
 	return db.Update(func(tx *bolt.Tx) error { return f(&LocalTx{tx}) })
 }
 
+// View runs f in one read-only transaction of db, which writes nothing.
+func View(db *bolt.DB, f func(*LocalTx) error) error {
+	return db.View(func(tx *bolt.Tx) error { return f(&LocalTx{tx}) })
+}
+
 var genKey = []byte("gen")
 
 // CreateRecord stores a new record r, <realm>.<localIP>, with gen g.

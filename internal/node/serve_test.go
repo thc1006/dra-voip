@@ -28,14 +28,19 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/locks"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
 )
 
 // The socket goes to the relay UID only on a real node.
@@ -148,6 +153,36 @@ func TestStopServingAllAfterUnprepare(t *testing.T) {
 	}
 	_, _ = tn.ask(testUID)
 	<-stopped
+}
+
+// A caller the claim socket refuses is refused before AuthorizeStart runs,
+// and writes nothing to state.db: neither the record's generations nor
+// bbolt's transaction ID move.
+func TestRefusedCallerWritesNothing(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, errors.New("not the relay") }
+	written := func() (state.Gen, int) {
+		var g state.Gen
+		var txid int
+		err := errors.Join(
+			state.View(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err }),
+			tn.Ledger.DB.View(func(tx *bolt.Tx) error { txid = tx.ID(); return nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g, txid
+	}
+	g0, txid0 := written()
+	if r, err := tn.ask(testUID); err != nil || r.Result != authority.CallerRejected {
+		t.Fatalf("reply %+v, %v; want CallerRejected", r, err)
+	}
+	if g, txid := written(); g != g0 || txid != txid0 {
+		t.Errorf("after a refused caller: gen %+v, txid %d; want %+v, %d", g, txid, g0, txid0)
+	}
+	if strings.Contains(tn.log.String(), `"kind":"authorize-result"`) {
+		t.Error("an authorize-result event: AuthorizeStart ran for a refused caller")
+	}
 }
 
 // blockedWriter holds the write of the first event of kind until release
