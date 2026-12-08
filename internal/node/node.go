@@ -73,6 +73,7 @@ type Node struct {
 	gone    map[string]podGone            // by claim UID; the periodic round's own
 	listed  int64                         // CLOCK_BOOTTIME of gone's list of claims
 	unowned map[uint64]bool               // sockets the last scan found no holder of; the round's own
+	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 }
 

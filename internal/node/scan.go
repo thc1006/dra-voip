@@ -91,16 +91,25 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 	if !ok1 || !ok2 || !ok3 {
 		return false, errors.New("socket scan incomplete")
 	}
-	var live []sockdiag.Socket
+	live := slices.Concat(media, gate, backend)
+	inodes := make([]uint64, len(live))
+	for i, s := range live {
+		inodes[i] = s.Inode
+	}
+	owners, err := socketOwners(inodes)
+	if err != nil {
+		return false, err
+	}
+	n.recordSockets(b.Name, live, owners)
 	var allowed func(owner) (bool, error)
 	switch b.State {
 	case "Cooling":
-		return len(media)+len(gate)+len(backend) > 0, nil
+		return len(live) > 0, nil
 	case "Prepared":
 		if len(media)+len(backend) > 0 || len(gate) > 1 {
 			return true, nil
 		}
-		live, allowed = gate, func(o owner) (bool, error) { return n.candidate(o.pid, b.PodUID) }
+		allowed = func(o owner) (bool, error) { return n.candidate(o.pid, b.PodUID) }
 	default:
 		n.mu.Lock()
 		relay, ok := n.relays[b.Epoch]
@@ -110,16 +119,7 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 		if !ok || relay.PIDNamespace == 0 {
 			return false, nil
 		}
-		live = slices.Concat(media, gate, backend)
 		allowed = func(o owner) (bool, error) { return o.pidNS == relay.PIDNamespace, nil }
-	}
-	inodes := make([]uint64, len(live))
-	for i, s := range live {
-		inodes[i] = s.Inode
-	}
-	owners, err := socketOwners(inodes)
-	if err != nil {
-		return false, err
 	}
 	for _, s := range live {
 		known, ok := 0, true
@@ -138,6 +138,32 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 		}
 	}
 	return false, nil
+}
+
+// recordSockets records the live sockets on the ports of block, with the
+// PID namespaces of their holders, when they differ from the last scan's.
+func (n *Node) recordSockets(block string, live []sockdiag.Socket, owners map[uint64][]owner) {
+	type socket struct {
+		Proto  sockdiag.Proto `json:"proto"`
+		Local  string         `json:"local"`
+		Inode  uint64         `json:"inode"`
+		PIDNSs []uint64       `json:"pidNSs"`
+	}
+	set := []socket{}
+	for _, s := range live {
+		k := socket{Proto: s.Proto, Local: s.Local.String(), Inode: s.Inode}
+		for _, o := range owners[s.Inode] {
+			k.PIDNSs = append(k.PIDNSs, o.pidNS)
+		}
+		set = append(set, k)
+	}
+	if n.sockets == nil {
+		n.sockets = map[string]string{}
+	}
+	if key := fmt.Sprint(set); key != n.sockets[block] {
+		n.sockets[block] = key
+		_ = n.Events.Record("socket-set", map[string]any{"block": block, "sockets": set})
+	}
 }
 
 // candidate reports whether process pid passes the caller check for Pod

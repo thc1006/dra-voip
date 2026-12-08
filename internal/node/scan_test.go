@@ -21,11 +21,13 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -154,5 +156,35 @@ func TestScanSockets(t *testing.T) {
 		if r := tn.reason(t); c.want[1] == "Quarantined" && r != "ForeignSocket" {
 			t.Errorf("%s: reason %q, want ForeignSocket", c.name, r)
 		}
+	}
+}
+
+// A scan records the sockets on a block's ports, with their holders' PID
+// namespaces, when they differ from the last scan's.
+func TestScanSocketSetEvents(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	ns, own := selfPIDNS(t), ownSocket(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, nil }
+	gate := gateDump("10.77.0.11:25001", own)
+	sets := func() []string {
+		var out []string
+		for line := range strings.Lines(tn.log.String()) {
+			if _, data, ok := strings.Cut(line, `"kind":"socket-set","data":`); ok {
+				out = append(out, strings.TrimSpace(data))
+			}
+		}
+		return out
+	}
+	for _, d := range []sockdiag.Dump{gate, gate, {Complete: true}} {
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: d}
+		if err := tn.ScanSockets(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := fmt.Sprintf(`{"block":%q,"sockets":[{"proto":1,"local":"10.77.0.11:25001","inode":%d,"pidNSs":[%d]}]}}`, testBlock, own, ns)
+	want := []string{held, fmt.Sprintf(`{"block":%q,"sockets":[]}}`, testBlock)}
+	if got := sets(); !slices.Equal(got, want) {
+		t.Errorf("socket-set events %q, want %q", got, want)
 	}
 }
