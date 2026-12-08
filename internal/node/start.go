@@ -34,6 +34,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -358,6 +359,36 @@ func (n *Node) rebuild(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// rewatch watches again each relay of this boot that an earlier process
+// authorized and that has not ended (design L286): the epoch of its block
+// names the relay's PID, start time and boot.
+func (n *Node) rewatch(ctx context.Context) error {
+	relays := map[ids.EpochID]proc.Identity{}
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			if b.Epoch == (ids.EpochID{}) {
+				continue
+			}
+			e, ok, err := tx.tx.Epoch(n.Record, b.Epoch)
+			if err != nil {
+				return err
+			}
+			if ok && e.End == "" && e.BootID == n.BootID {
+				relays[b.Epoch] = proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
+			}
+		}
+		return nil
+	})
+	for epoch, id := range relays {
+		n.watch(epoch, id)
+	}
+	return err
 }
 
 // bootNonce returns this boot's bootNonce from state.db, made and stored

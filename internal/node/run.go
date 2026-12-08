@@ -125,6 +125,9 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		if err := n.rebuild(ctx); err != nil {
 			return err
 		}
+		if err := n.rewatch(ctx); err != nil {
+			return err
+		}
 		d.node.Store(n)
 		concluded = true
 		return nil

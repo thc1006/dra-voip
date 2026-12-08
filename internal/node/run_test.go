@@ -40,10 +40,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/hostcheck"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -643,6 +646,38 @@ func TestRunStopDuringInit(t *testing.T) {
 	defer tn.api.mu.Unlock()
 	if gen := tn.api.eo.Status.Generation; gen != 1 {
 		t.Errorf("external generation %d, want 1", gen)
+	}
+}
+
+// A relay authorized before dra-voip-node restarted is watched again, so
+// that its block leaves Starting when the relay ends after the restart.
+func TestRunWatchesRelayAfterRestart(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	var alive atomic.Bool
+	alive.Store(true)
+	tn.Alive = func(proc.Identity) (bool, error) { return alive.Load(), nil }
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	if rep, err := tn.ask(testUID); err != nil || rep.Result != authority.OK {
+		t.Fatalf("AuthorizeStart: %+v, %v", rep, err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	// A new process knows no relay; the relay's gate socket goes with it.
+	tn.relays, tn.dumps = nil, nil
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	alive.Store(false)
+	if got := r.waitTaint(t, "Cleaning", "Cooling"); got != "Cleaning" && got != "Cooling" {
+		t.Errorf("the relay ended after the restart; block shows %s, want Cleaning or Cooling", got)
 	}
 }
 
