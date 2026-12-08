@@ -276,3 +276,19 @@ func TestRegistryImageRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestRepoDigest(t *testing.T) {
+	d := "@sha256:" + strings.Repeat("3c", 32)
+	for ref, want := range map[string]string{
+		"ghcr.io/kamailio/kamailio-ci:6.1.6" + d: "ghcr.io/kamailio/kamailio-ci" + d,
+		"registry.lab:5000/kamailio:6.1" + d:     "registry.lab:5000/kamailio" + d,
+		"registry.lab:5000/kamailio" + d:         "registry.lab:5000/kamailio" + d,
+		"kamailio" + d:                           "kamailio" + d,
+		"kamailio:6.1":                           "",
+		"kamailio@sha256:x":                      "",
+	} {
+		if got, err := RepoDigest(ref); got != want || (err == nil) != (want != "") {
+			t.Errorf("RepoDigest(%q) = %q, %v; want %q", ref, got, err, want)
+		}
+	}
+}

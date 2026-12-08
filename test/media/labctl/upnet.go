@@ -114,7 +114,16 @@ func networks(ctx context.Context, u *upRun) error {
 			return fmt.Errorf("bridge %s passes frames to netfilter: %+v", n.Bridge, f)
 		}
 	}
-	return nil
+	// Each G0b run compares the lab's rules in libvirt's table with these.
+	out, err := u.e.sudo(ctx, "nft", "-s", "list", "table", "ip", "libvirt_network")
+	if err != nil {
+		return err
+	}
+	rules := lab.LibvirtLabRules(string(out), u.e.Lab)
+	if rules == "" {
+		return fmt.Errorf("table ip libvirt_network has no rule for %s", lab.MgmtBridge)
+	}
+	return os.WriteFile(filepath.Join(u.a.dir(), "host", lab.LibvirtRulesFile), []byte(rules), 0o600)
 }
 
 // table loads the lab's bridge table from stdin, never from a file path

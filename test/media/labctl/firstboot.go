@@ -97,11 +97,11 @@ func (u *upRun) saveSerial(ctx context.Context, when string) error {
 	return nil
 }
 
-// respBinary is resp in the directory of the labctl binary; tests
-// replace it.
-var respBinary = func() (string, error) {
+// besideLabctl is the file name in labctl's directory, where lab.sh
+// push puts the lab tools; tests replace it.
+var besideLabctl = func(name string) (string, error) {
 	exe, err := os.Executable()
-	return filepath.Join(filepath.Dir(exe), "resp"), err
+	return filepath.Join(filepath.Dir(exe), name), err
 }
 
 const respUnit = `[Unit]
@@ -119,7 +119,7 @@ WantedBy=multi-user.target
 // installResp copies resp and its unit to the VM file by file, installs
 // them as root and starts the responder on port 9500.
 func (u *upRun) installResp(ctx context.Context, vm lab.VM) error {
-	src, err := respBinary()
+	src, err := besideLabctl("resp")
 	if err != nil {
 		return err
 	}

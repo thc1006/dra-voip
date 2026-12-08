@@ -15,13 +15,22 @@ limitations under the License.
 */
 
 // Command g0run runs the G0a media smoke call on rootless podman and
-// measures the NG requests of a finished one; see package cli.
+// measures the NG requests of a finished one; see package cli. g0run lab
+// m01 runs M01 on the lab.
 package main
 
 import (
+	"io"
 	"os"
 
 	"github.com/thc1006/dra-voip/test/media/g0a/cli"
 )
 
-func main() { os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr)) }
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "lab" {
+		return labMain(args[1:], stdout, stderr)
+	}
+	return cli.Run(args, stdout, stderr)
+}

@@ -139,6 +139,7 @@ type Spec struct {
 	Labels      map[string]string
 	Network     string // empty for none
 	NetnsOf     string // a container whose network namespace to join
+	HostNetwork bool   // --network host; excludes Network, NetnsOf, IP and KeepID
 	IP          netip.Addr
 	KeepID      bool // map the host user to uid and gid 10001
 	Tmpfs       []string
@@ -201,6 +202,9 @@ func checkSpec(s Spec) error {
 	if s.Image == "" || strings.HasPrefix(s.Image, "-") {
 		return fmt.Errorf("%s: bad image %q", s.Name, s.Image)
 	}
+	if s.HostNetwork && (s.Network != "" || s.NetnsOf != "" || s.IP.IsValid() || s.KeepID) {
+		return fmt.Errorf("%s: host network excludes a network, another container's network namespace, an IP and keep-id", s.Name)
+	}
 	if s.Network != "" && !strings.HasPrefix(s.Network, Prefix) {
 		return fmt.Errorf("%s: network %q does not start with %s", s.Name, s.Network, Prefix)
 	}
@@ -235,6 +239,9 @@ func runArgs(s Spec, docker bool, modes ...string) ([]string, error) {
 	network := cmp.Or(s.Network, "none")
 	if s.NetnsOf != "" {
 		network = "container:" + s.NetnsOf
+	}
+	if s.HostNetwork {
+		network = "host"
 	}
 	args = append(args, "--network", network)
 	if s.Network != "" && s.IP.IsValid() {

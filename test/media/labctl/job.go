@@ -1,0 +1,345 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package labctl
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// JobRecord is jobs/<jobID>/job.json: what a job runs and its supervisor,
+// by pid and start time in clock ticks, so that a reused pid is not
+// taken for it.
+type JobRecord struct {
+	Schema     int       `json:"schema"`
+	JobID      string    `json:"jobID"`
+	Argv       []string  `json:"argv"`
+	PID        int       `json:"pid"`
+	StartTicks uint64    `json:"startTicks"`
+	Started    time.Time `json:"started"`
+	MaxSeconds int       `json:"maxSeconds"`
+}
+
+// JobDone is jobs/<jobID>/done.json, which the supervisor writes last.
+type JobDone struct {
+	Schema   int       `json:"schema"`
+	JobID    string    `json:"jobID"`
+	ExitCode int       `json:"exitCode"`
+	Canceled bool      `json:"canceled"`
+	Ended    time.Time `json:"ended"`
+}
+
+// jobMax bounds the life of a job; its supervisor cancels it then.
+const jobMax = 6 * time.Hour
+
+// The exit status of job status for a job running, canceled or unknown;
+// a done job's is its own.
+const (
+	exitRunning  = 3
+	exitCanceled = 4
+	exitUnknown  = 5
+)
+
+// selfArgv starts labctl again, for the supervisor; tests replace it.
+var selfArgv = func() ([]string, error) {
+	exe, err := os.Executable()
+	return []string{exe}, err
+}
+
+func jobDir(state, id string) string { return filepath.Join(state, "jobs", id) }
+
+// startTicks reads the start time of pid, field 22 of /proc/<pid>/stat;
+// a process that has exited, a zombie included, has none.
+func startTicks(pid int) (uint64, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	f := strings.Fields(string(b[i+1:]))
+	if i < 0 || len(f) < 20 {
+		return 0, fmt.Errorf("/proc/%d/stat: %q", pid, b)
+	}
+	if f[0] == "Z" {
+		return 0, fmt.Errorf("process %d has exited", pid)
+	}
+	return strconv.ParseUint(f[19], 10, 64)
+}
+
+func jobMain(args []string, stdout, stderr io.Writer) int {
+	fail := func(code int, format string, a ...any) int {
+		_, _ = fmt.Fprintf(stderr, "labctl job: "+format+"\n", a...)
+		return code
+	}
+	if len(args) < 3 || args[1] != "-state" {
+		return fail(2, "usage: labctl job start|supervise|status|wait|cancel -state DIR ID|-- COMMAND...")
+	}
+	sub, state, rest := args[0], args[2], args[3:]
+	switch sub {
+	case "start":
+		if len(rest) < 2 || rest[0] != "--" {
+			return fail(2, "usage: labctl job start -state DIR -- COMMAND...")
+		}
+		id, err := startJob(state, rest[1:])
+		if err != nil {
+			return fail(1, "%v", err)
+		}
+		_, _ = fmt.Fprintf(stdout, "job %s\n", id)
+		return 0
+	case "supervise":
+		if len(rest) != 1 {
+			return fail(2, "usage: labctl job supervise -state DIR ID")
+		}
+		return supervise(state, rest[0], stderr)
+	case "status", "wait", "cancel":
+		if len(rest) != 1 {
+			return fail(2, "usage: labctl job %s -state DIR ID", sub)
+		}
+		return jobQuery(sub, state, rest[0], stdout, stderr)
+	}
+	return fail(2, "unknown job subcommand %q", sub)
+}
+
+// startJob starts a supervisor in a session of its own for argv, a
+// labctl subcommand or g0run and its arguments, and returns the job ID.
+func startJob(state string, argv []string) (string, error) {
+	if argv[0] == "g0run" {
+		p, err := besideLabctl("g0run")
+		if err == nil {
+			_, err = exec.LookPath(p)
+		}
+		if err != nil {
+			return "", fmt.Errorf("no g0run to run: %w", err)
+		}
+	}
+	var r [2]byte
+	if _, err := rand.Read(r[:]); err != nil {
+		return "", err
+	}
+	id := time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(r[:])
+	dir := jobDir(state, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	rec := JobRecord{Schema: 1, JobID: id, Argv: argv, Started: time.Now().UTC(), MaxSeconds: int(jobMax / time.Second)}
+	self, err := selfArgv()
+	if err != nil {
+		return "", err
+	}
+	out, err := os.OpenFile(filepath.Join(dir, "out.log"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = out.Close() }()
+	cmd := exec.Command(self[0], append(self[1:], "job", "supervise", "-state", state, id)...)
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(rec)); err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	rec.PID = cmd.Process.Pid
+	if rec.StartTicks, err = startTicks(rec.PID); err != nil {
+		return "", err
+	}
+	_ = cmd.Process.Release()
+	return id, writeFile(filepath.Join(dir, "job.json"), mustJSON(rec))
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.MarshalIndent(v, "", "  ") // the job types always marshal
+	return append(b, '\n')
+}
+
+// supervise runs job id and writes done.json. The first SIGINT or
+// SIGTERM, or the job's time running out, cancels it once: g0run gets one
+// SIGINT, for its own teardown; a labctl subcommand runs in this process
+// and its own handler sees the signal. Later signals are not passed on.
+func supervise(state, id string, stderr io.Writer) int {
+	var rec JobRecord
+	dir := jobDir(state, id)
+	if err := readJSON(filepath.Join(dir, "job.json"), &rec); err != nil {
+		_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
+		return 1
+	}
+	signal.Ignore(syscall.SIGHUP)
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	var canceled atomic.Bool
+	stop := make(chan struct{})
+	timeUp := time.After(time.Duration(rec.MaxSeconds) * time.Second)
+	// forward passes the first cancel on to to, once.
+	forward := func(to func(signaled bool)) {
+		select {
+		case <-sig:
+			canceled.Store(true)
+			to(true)
+		case <-timeUp:
+			canceled.Store(true)
+			to(false)
+		case <-stop:
+		}
+	}
+	done := JobDone{Schema: 1, JobID: id}
+	if rec.Argv[0] == "g0run" {
+		done.ExitCode = superviseG0run(rec.Argv[1:], forward)
+	} else {
+		self, _ := os.FindProcess(os.Getpid())
+		// A signal reaches the subcommand's own handler too; only the
+		// time running out needs one sent.
+		go forward(func(signaled bool) {
+			if !signaled {
+				_ = self.Signal(os.Interrupt)
+			}
+		})
+		done.ExitCode = Main(rec.Argv, os.Stdout, os.Stderr)
+	}
+	close(stop)
+	done.Canceled, done.Ended = canceled.Load(), time.Now().UTC()
+	if err := writeFile(filepath.Join(dir, "done.json"), mustJSON(done)); err != nil {
+		_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
+		return 1
+	}
+	return done.ExitCode
+}
+
+// superviseG0run runs g0run in a process group of its own, so that a
+// signal to the supervisor's group never reaches it, and passes it one
+// SIGINT on the first cancel.
+func superviseG0run(args []string, forward func(func(bool))) int {
+	p, err := besideLabctl("g0run")
+	if err != nil {
+		return 1
+	}
+	cmd := exec.Command(p, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "labctl job: %v\n", err)
+		return 1
+	}
+	go forward(func(bool) { _ = cmd.Process.Signal(os.Interrupt) })
+	err = cmd.Wait()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		// 128 plus the signal, as in a shell: -1 would exit 255, which lab.sh
+		// takes for a dropped ssh.
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		return exit.ExitCode()
+	}
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
+// jobState reads what is known of job id: done when done.json is there,
+// running while its supervisor, the same process, is, unknown otherwise.
+func jobState(state, id string) (JobRecord, *JobDone, string, error) {
+	var rec JobRecord
+	dir := jobDir(state, id)
+	if err := readJSON(filepath.Join(dir, "job.json"), &rec); err != nil {
+		return rec, nil, "", err
+	}
+	var d JobDone
+	switch err := readJSON(filepath.Join(dir, "done.json"), &d); {
+	case err == nil:
+		return rec, &d, "done", nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return rec, nil, "", err
+	}
+	if t, err := startTicks(rec.PID); err == nil && rec.PID > 0 && t == rec.StartTicks {
+		return rec, nil, "running", nil
+	}
+	return rec, nil, "unknown", nil
+}
+
+// jobQuery answers status, wait or cancel for job id. status prints done
+// with the job's exit code, canceled, running or unknown; unknown is a
+// job that left no done.json and whose supervisor is gone, so the lab's
+// state must be taken as unfinished. wait waits for done.json, then
+// prints the job's output; cancel sends the supervisor one SIGINT, only
+// if it is the same process, and waits for done.json up to 300 s.
+func jobQuery(sub, state, id string, stdout, stderr io.Writer) int {
+	rec, done, st, err := jobState(state, id)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
+		return 1
+	}
+	if sub == "cancel" && st == "running" {
+		if p, err := os.FindProcess(rec.PID); err == nil {
+			if t, err := startTicks(rec.PID); err == nil && t == rec.StartTicks {
+				_ = p.Signal(os.Interrupt)
+			}
+		}
+	}
+	for deadline := time.Now().Add(300 * time.Second); sub != "status" && st == "running"; {
+		if sub == "cancel" && time.Now().After(deadline) {
+			_, _ = fmt.Fprintln(stdout, "still running")
+			return 1
+		}
+		time.Sleep(jobPoll)
+		if rec, done, st, err = jobState(state, id); err != nil {
+			_, _ = fmt.Fprintf(stderr, "labctl job: %v\n", err)
+			return 1
+		}
+	}
+	if sub == "wait" {
+		if b, err := os.ReadFile(filepath.Join(jobDir(state, id), "out.log")); err == nil {
+			_, _ = stdout.Write(b)
+		}
+	}
+	switch {
+	case st == "running":
+		_, _ = fmt.Fprintln(stdout, "running")
+		return exitRunning
+	case st == "unknown":
+		_, _ = fmt.Fprintf(stdout, "unknown: job %s left no record of finishing; take the lab state as unfinished\n", id)
+		return exitUnknown
+	case done.Canceled:
+		_, _ = fmt.Fprintln(stdout, "canceled")
+		if sub == "cancel" {
+			return 0
+		}
+		return exitCanceled
+	}
+	_, _ = fmt.Fprintf(stdout, "done %d\n", done.ExitCode)
+	if sub == "cancel" {
+		return 0
+	}
+	return done.ExitCode
+}
+
+// jobPoll spaces the reads of a job's state; a variable for tests.
+var jobPoll = 2 * time.Second

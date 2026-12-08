@@ -1,0 +1,207 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package labctl
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// superviseG0run writes a job of g0run lab m01 with script as g0run and
+// supervises it in this process.
+func superviseScript(t *testing.T, script string, maxSeconds int) (JobDone, string) {
+	state := t.TempDir()
+	g0run := filepath.Join(state, "g0run")
+	if err := os.WriteFile(g0run, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := besideLabctl
+	besideLabctl = func(name string) (string, error) { return filepath.Join(state, name), nil }
+	t.Cleanup(func() { besideLabctl = old })
+	dir := jobDir(state, "j1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := JobRecord{Schema: 1, JobID: "j1", Argv: []string{"g0run", "lab", "m01"}, MaxSeconds: maxSeconds}
+	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(rec)); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	code := supervise(state, "j1", &stderr)
+	var d JobDone
+	if err := readJSON(filepath.Join(dir, "done.json"), &d); err != nil || code != d.ExitCode {
+		t.Fatalf("done.json %+v, %v; supervise %d, %s", d, err, code, stderr.String())
+	}
+	return d, state
+}
+
+func TestSuperviseG0run(t *testing.T) {
+	// A g0run killed by a signal ends as in a shell, not as 255.
+	for script, want := range map[string]int{"exit 7\n": 7, "kill -KILL $$\n": 137} {
+		if d, _ := superviseScript(t, script, 60); d.ExitCode != want || d.Canceled || d.Ended.IsZero() {
+			t.Errorf("g0run %q: done %+v, want exit code %d", script, d, want)
+		}
+	}
+}
+
+func TestSuperviseMaxSeconds(t *testing.T) {
+	// The job's time runs out: g0run gets one SIGINT and ends its own way.
+	start := time.Now()
+	d, state := superviseScript(t, "trap 'echo int >> \"$0.ints\"; exit 130' INT\nwhile :; do sleep 0.05; done\n", 1)
+	b, _ := os.ReadFile(filepath.Join(state, "g0run.ints"))
+	if d.ExitCode != 130 || !d.Canceled || string(b) != "int\n" || time.Since(start) > 10*time.Second {
+		t.Errorf("done %+v, SIGINTs %q", d, b)
+	}
+}
+
+// TestJobHelper is labctl for the jobs of the other job tests: the args
+// after -- are its own.
+func TestJobHelper(t *testing.T) {
+	if os.Getenv("LABCTL_JOB_HELPER") == "" {
+		t.Skip("run by the job tests")
+	}
+	besideLabctl = func(name string) (string, error) { return filepath.Join(os.Getenv("LABCTL_JOB_BIN"), name), nil }
+	i := 0
+	for i < len(os.Args) && os.Args[i] != "--" {
+		i++
+	}
+	os.Exit(Main(os.Args[i+1:], os.Stdout, os.Stderr))
+}
+
+// jobLab makes this test binary labctl and script the g0run beside it.
+func jobLab(t *testing.T, script string) string {
+	t.Setenv("LABCTL_JOB_HELPER", "1")
+	home := tempHome(t)
+	g0run := filepath.Join(home, "g0run")
+	t.Setenv("LABCTL_JOB_BIN", home)
+	if err := os.WriteFile(g0run, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldSelf, oldBeside, oldPoll := selfArgv, besideLabctl, jobPoll
+	selfArgv = func() ([]string, error) { return []string{os.Args[0], "-test.run=^TestJobHelper$", "--"}, nil }
+	besideLabctl = func(name string) (string, error) { return filepath.Join(home, name), nil }
+	jobPoll = 20 * time.Millisecond
+	t.Cleanup(func() { selfArgv, besideLabctl, jobPoll = oldSelf, oldBeside, oldPoll })
+	return filepath.Join(home, "state")
+}
+
+func job(t *testing.T, args ...string) (int, string) {
+	var out, errb bytes.Buffer
+	code := Main(append([]string{"job"}, args...), &out, &errb)
+	return code, out.String() + errb.String()
+}
+
+// startG0run starts g0run lab m01 as a job and returns its ID.
+func startG0run(t *testing.T, state string) string {
+	code, out := job(t, "start", "-state", state, "--", "g0run", "lab", "m01", "-out", "x")
+	id, ok := strings.CutPrefix(strings.TrimSpace(out), "job ")
+	if code != 0 || !ok {
+		t.Fatalf("start: exit %d, %q", code, out)
+	}
+	return id
+}
+
+func TestJobG0runDone(t *testing.T) {
+	state := jobLab(t, "echo \"g0run $*\"\nexit 1\n")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id := startG0run(t, state)
+	if code, out := job(t, "wait", "-state", state, id); code != 1 || !strings.Contains(out, "g0run lab m01 -out x") || !strings.HasSuffix(out, "done 1\n") {
+		t.Errorf("wait: exit %d, %q", code, out)
+	}
+	if code, out := job(t, "status", "-state", state, id); code != 1 || out != "done 1\n" {
+		t.Errorf("status: exit %d, %q", code, out)
+	}
+}
+
+func TestJobSuperviseNeedsID(t *testing.T) {
+	if code, out := job(t, "supervise", "-state", t.TempDir()); code != 2 || !strings.Contains(out, "usage") {
+		t.Errorf("supervise without an ID: exit %d, %q", code, out)
+	}
+}
+
+func TestJobStartNeedsG0run(t *testing.T) {
+	state := jobLab(t, "")
+	besideLabctl = func(name string) (string, error) { return filepath.Join(state, name), nil }
+	if code, out := job(t, "start", "-state", state, "--", "g0run", "lab", "m01"); code != 1 || !strings.Contains(out, "no g0run") {
+		t.Errorf("exit %d, %q", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(state, "jobs")); err == nil {
+		t.Error("a job was left without a g0run to run")
+	}
+}
+
+func TestJobKilledIsUnknown(t *testing.T) {
+	state := jobLab(t, "echo $$ > \"$HOME/g0run.pid\"\nexec sleep 30\n")
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "g0run.pid")); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id := startG0run(t, state)
+	var rec JobRecord
+	if err := readJSON(filepath.Join(jobDir(state, id), "job.json"), &rec); err != nil || rec.PID == 0 {
+		t.Fatalf("%+v, %v", rec, err)
+	}
+	if code, out := job(t, "status", "-state", state, id); code != exitRunning || out != "running\n" {
+		t.Errorf("status: exit %d, %q", code, out)
+	}
+	if err := syscall.Kill(rec.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if code, _ := job(t, "status", "-state", state, id); code == exitUnknown {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Error("a killed supervisor is not unknown")
+}
+
+func TestJobCancel(t *testing.T) {
+	// g0run notes each SIGINT and takes a moment for its teardown.
+	state := jobLab(t, "trap 'echo int >> \"$HOME/ints\"; sleep 0.3; exit 130' INT\nwhile :; do sleep 0.05; done\n")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id := startG0run(t, state)
+	time.Sleep(200 * time.Millisecond)
+	if code, out := job(t, "cancel", "-state", state, id); code != 0 || out != "canceled\n" {
+		t.Errorf("cancel: exit %d, %q", code, out)
+	}
+	if code, out := job(t, "cancel", "-state", state, id); code != 0 || out != "canceled\n" {
+		t.Errorf("a second cancel: exit %d, %q", code, out)
+	}
+	if code, out := job(t, "status", "-state", state, id); code != exitCanceled || out != "canceled\n" {
+		t.Errorf("status: exit %d, %q", code, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "ints")); err != nil || string(b) != "int\n" {
+		t.Errorf("g0run got %q SIGINTs, %v; want one", b, err)
+	}
+}

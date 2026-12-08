@@ -1,0 +1,237 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"syscall"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+
+lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
+state directory DIR, then writes the smoke checks, each gate and the
+seven parts of the run's verdict to DIR/smoke.txt and stdout. It is a
+smoke check with the lab's gates, not a design 8.1 verdict. It takes the
+lab lock, or with -lock-fd the one its parent holds on fd N. Exit
+status: 0 when the verdict holds, 1 when the run or any part failed, 2
+for a usage error.`
+
+// vmUser is the login on the lab VMs.
+const vmUser = "dravoip"
+
+var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
+
+// runLab and newRunID are seams for tests.
+var (
+	runLab   = g0b.RunM01
+	newRunID = g0a.NewRunID
+	labDeps  = defaultDeps
+)
+
+type labArgs struct {
+	state, out, runID string
+	lockFD            int
+	call              g0a.Call
+}
+
+func parseLab(args []string) (labArgs, error) {
+	a := labArgs{call: g0a.Call{Caller: "ua-a", Callee: "ua-b"}, lockFD: -1}
+	if len(args) == 0 || args[0] != "m01" {
+		return a, errors.New("no m01")
+	}
+	f := flag.NewFlagSet("lab m01", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	f.StringVar(&a.state, "state", "", "")
+	f.StringVar(&a.out, "out", "", "")
+	f.StringVar(&a.runID, "run-id", "", "")
+	f.IntVar(&a.lockFD, "lock-fd", -1, "")
+	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
+	if err := f.Parse(args[1:]); err != nil {
+		return a, err
+	}
+	switch {
+	case a.state == "" || a.out == "":
+		return a, errors.New("lab m01 needs -state and -out")
+	case f.NArg() > 0:
+		return a, fmt.Errorf("unexpected %q", f.Args())
+	case a.runID != "" && !runIDForm.MatchString(a.runID):
+		return a, fmt.Errorf("run ID %q is not of the form 20060102T150405Z-abcd", a.runID)
+	}
+	_, err := g0a.CallerArgs(topology.G0b(), a.call)
+	return a, err
+}
+
+// defaultDeps are the lab of the current build in stateDir: its record,
+// when there is one, and its ssh key. Without a current build the record
+// stays empty, and the lab-build gate holds the run back.
+func defaultDeps(stateDir string) g0b.Deps {
+	t0 := time.Now()
+	d := g0b.Deps{Exec: lab.LocalExec(), Start: lab.LocalStarter(), Lab: lab.G0b(), Topology: topology.G0b(),
+		StateDir: stateDir, Now: time.Now, Mono: func() time.Duration { return time.Since(t0) },
+		Sleep: func(ctx context.Context, dt time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(dt):
+				return nil
+			}
+		}}
+	if s, err := labctl.LoadState(stateDir); err == nil && s.Current != nil {
+		dir := filepath.Join(stateDir, "builds", s.Current.StateFile.BuildID)
+		if b, err := os.ReadFile(filepath.Join(dir, "build.json")); err == nil && json.Unmarshal(b, &d.Build) == nil {
+			d.SSH = lab.SSH{User: vmUser, Key: filepath.Join(dir, "ssh", "id_ed25519"), KnownHosts: filepath.Join(dir, "ssh", "known_hosts")}
+		}
+	}
+	return d
+}
+
+func labMain(args []string, stdout, stderr io.Writer) int {
+	warn := func(err error) { _, _ = fmt.Fprintf(stderr, "g0run: %v\n", err) }
+	a, err := parseLab(args)
+	if err != nil {
+		warn(fmt.Errorf("%w\n%s", err, labUsage))
+		return 2
+	}
+	syscall.Umask(0o077)
+	// The ssh key under it must be an absolute path.
+	if a.state, err = filepath.Abs(a.state); err != nil {
+		warn(err)
+		return 1
+	}
+	var lock *os.File
+	if a.lockFD >= 0 {
+		lock, err = labctl.InheritedLock(a.lockFD)
+	} else {
+		lock, err = labctl.Lock("g0run lab m01", a.state)
+	}
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	defer func() { _ = lock.Close() }() // never unlocked: an inherited lock is the parent's too
+	if a.runID == "" {
+		a.runID = newRunID()
+	}
+	dir, err := filepath.Abs(a.out)
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	d := labDeps(a.state)
+	sets, err := g0b.MachineSets(d.Lab, d.Topology, a.call)
+	if err != nil {
+		warn(err)
+		return 1
+	}
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sig)
+	ctx, stop := cancelOnSignals(context.Background(), sig)
+	defer stop()
+	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets}, a.call)
+	if err != nil {
+		warn(fmt.Errorf("lab m01: %w", err))
+		return 1
+	}
+	if err := report(s, dir, stdout); err != nil {
+		warn(err)
+		return 1
+	}
+	if !s.Verdict.OK {
+		return 1
+	}
+	return 0
+}
+
+// report writes smoke.txt, then stdout: what the run is, its smoke
+// checks, each gate and the verdict's parts, all from the one verdict.
+func report(s g0b.Session, dir string, stdout io.Writer) error {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "G0b M01 run %s on build %s: smoke checks and lab gates of one call, not a design 8.1 verdict\n", s.RunID, s.BuildID)
+	_ = g0a.WriteReport(&b, s.Smoke) // a bytes.Buffer does not fail
+	var g lab.GatesRecord
+	raw, err := os.ReadFile(filepath.Join(dir, "lab", "gates.json"))
+	if err == nil {
+		err = json.Unmarshal(raw, &g)
+	}
+	var gates bytes.Buffer
+	for _, o := range g.Gates {
+		switch {
+		case !o.Ran:
+			fmt.Fprintf(&gates, "not run gate %s\n", o.Name)
+		case o.OK:
+			fmt.Fprintf(&gates, "ok gate %s\n", o.Name)
+		default:
+			fmt.Fprintf(&gates, "failed gate %s: %s\n", o.Name, o.Reason)
+		}
+	}
+	b.Write(gates.Bytes())
+	for _, p := range s.Verdict.Parts {
+		if p.OK {
+			fmt.Fprintf(&b, "ok part %s\n", p.Name)
+		} else {
+			fmt.Fprintf(&b, "failed part %s: %v\n", p.Name, p.Reasons)
+		}
+	}
+	fmt.Fprintf(&b, "verdict ok %v\n", s.Verdict.OK)
+	err = errors.Join(err, os.WriteFile(filepath.Join(dir, "lab", "gates.txt"), gates.Bytes(), 0o600))
+	err = errors.Join(err, os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o600))
+	_, werr := stdout.Write(b.Bytes())
+	return errors.Join(err, werr)
+}
+
+// cancelOnSignals cancels the run at the first signal and aborts its
+// stops and teardown at the second: SIGHUP counts too, as a lost ssh
+// session must not leave the run's root tcpdump behind.
+func cancelOnSignals(parent context.Context, sig <-chan os.Signal) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	abort := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		for n := 0; n < 2; n++ {
+			select {
+			case <-sig:
+			case <-done:
+				return
+			}
+			if n == 0 {
+				cancel()
+			} else {
+				close(abort)
+			}
+		}
+	}()
+	return g0b.WithAbort(ctx, abort), func() { cancel(); close(done) }
+}

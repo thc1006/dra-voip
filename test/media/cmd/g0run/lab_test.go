@@ -1,0 +1,177 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/g0b"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
+)
+
+// fakeLab replaces the run: it records the run context and writes the
+// gates and verdict the way RunM01 does, failing the given part.
+func fakeLab(t *testing.T, failPart string) *g0b.RunContext {
+	t.Setenv("HOME", t.TempDir())
+	var got g0b.RunContext
+	old, oldDeps := runLab, labDeps
+	t.Cleanup(func() { runLab, labDeps = old, oldDeps })
+	labDeps = defaultDeps
+	runLab = func(_ context.Context, d g0b.Deps, rc g0b.RunContext, _ g0a.Call) (g0b.Session, error) {
+		got = rc
+		s := g0b.Session{RunID: rc.RunID, Dir: rc.Dir, Smoke: []g0a.Check{{Name: "call confirmed"}}}
+		s.Verdict = lab.FinalVerdict{Schema: lab.VerdictSchema, RunID: rc.RunID, OK: failPart == ""}
+		for _, p := range lab.VerdictParts {
+			vp := lab.VerdictPart{Name: p, OK: p != failPart}
+			if !vp.OK {
+				vp.Reasons = []string{"environment-assumption/kernel-taint: taint bits 512 set during the run"}
+			}
+			s.Verdict.Parts = append(s.Verdict.Parts, vp)
+		}
+		g := lab.GatesRecord{Schema: lab.GatesSchema, RunID: rc.RunID, Names: g0b.GateNames, VMs: rc.Sets.Clock,
+			Gates: g0b.Outcomes(g0b.GateNames[:4], nil)}
+		if err := os.MkdirAll(filepath.Join(rc.Dir, "lab"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return s, lab.WriteRecord(filepath.Join(rc.Dir, "lab", "gates.json"), g)
+	}
+	return &got
+}
+
+func TestLabM01Usage(t *testing.T) {
+	for _, args := range [][]string{
+		{"lab"}, {"lab", "m01", "-out", "x"}, {"lab", "m01", "-state", "s"},
+		{"lab", "m01", "-state", "s", "-out", "x", "-run-id", "20261207T120000Z-XYZ1"},
+		{"lab", "m01", "-state", "s", "-out", "x", "extra"},
+	} {
+		var stderr bytes.Buffer
+		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: g0run lab m01") {
+			t.Errorf("%q: exit %d, %s", args, code, stderr.String())
+		}
+	}
+}
+
+func TestLabM01RunID(t *testing.T) {
+	got := fakeLab(t, "")
+	calls := 0
+	old := newRunID
+	newRunID = func() string { calls++; return "20261207T120000Z-000" + string(rune('0'+calls)) }
+	t.Cleanup(func() { newRunID = old })
+	out := filepath.Join(t.TempDir(), "run")
+	if code := run([]string{"lab", "m01", "-state", t.TempDir(), "-out", out}, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if calls != 1 || got.RunID != "20261207T120000Z-0001" || got.Dir != out || len(got.Sets.Clock) != 2 {
+		t.Errorf("%d IDs made; run context %+v", calls, got)
+	}
+	out = filepath.Join(t.TempDir(), "run")
+	run([]string{"lab", "m01", "-state", t.TempDir(), "-out", out, "-run-id", "20261207T130000Z-abcd"}, &bytes.Buffer{}, &bytes.Buffer{})
+	if calls != 1 || got.RunID != "20261207T130000Z-abcd" {
+		t.Errorf("-run-id: %d IDs made, run %s", calls, got.RunID)
+	}
+}
+
+func TestLabM01ExitCodes(t *testing.T) {
+	for _, part := range append([]string{""}, lab.VerdictParts...) {
+		fakeLab(t, part)
+		var stdout bytes.Buffer
+		out := filepath.Join(t.TempDir(), "run")
+		code := run([]string{"lab", "m01", "-state", t.TempDir(), "-out", out}, &stdout, &bytes.Buffer{})
+		if want := map[bool]int{true: 0, false: 1}[part == ""]; code != want {
+			t.Errorf("part %q failed: exit %d, want %d", part, code, want)
+		}
+		b, err := os.ReadFile(filepath.Join(out, "smoke.txt"))
+		if err != nil || !bytes.Equal(b, stdout.Bytes()) || !strings.HasPrefix(string(b), "G0b M01 run ") ||
+			!strings.Contains(string(b), "not a design 8.1 verdict") || !strings.Contains(string(b), "ok gate lab-build") ||
+			!strings.Contains(string(b), "ok call confirmed") {
+			t.Errorf("smoke.txt %q, %v", b, err)
+		}
+		if part != "" && !strings.Contains(string(b), "failed part "+part+": [environment-assumption/kernel-taint") {
+			t.Errorf("smoke.txt lacks the failed part %s: %s", part, b)
+		}
+	}
+}
+
+func TestLabM01Locked(t *testing.T) {
+	fakeLab(t, "")
+	state := t.TempDir()
+	out := filepath.Join(t.TempDir(), "run")
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".dra-voip-lab.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	// fd 2 is not the lab lock.
+	if code := run([]string{"lab", "m01", "-state", state, "-out", out, "-lock-fd", "2"}, &bytes.Buffer{}, &stderr); code != 1 ||
+		!strings.Contains(stderr.String(), "not the lab lock") {
+		t.Errorf("exit %d, %s", code, stderr.String())
+	}
+}
+
+func TestLabM01Signals(t *testing.T) {
+	sig := make(chan os.Signal, 2)
+	ctx, stop := cancelOnSignals(context.Background(), sig)
+	defer stop()
+	sig <- syscall.SIGHUP
+	<-ctx.Done()
+	sig <- syscall.SIGINT
+	select {
+	case <-g0b.Abort(ctx):
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second signal did not abort the teardown")
+	}
+}
+
+func TestLabM01LockHeld(t *testing.T) {
+	got := fakeLab(t, "")
+	lock, err := labctl.Lock("up", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	var stderr bytes.Buffer
+	code := run([]string{"lab", "m01", "-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run")}, &bytes.Buffer{}, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "the lab is locked") || got.RunID != "" {
+		t.Errorf("exit %d, %s; ran %+v", code, stderr.String(), *got)
+	}
+}
+
+func TestLabM01RelativeState(t *testing.T) {
+	var state string
+	fakeLab(t, "")
+	fake := runLab
+	runLab = func(ctx context.Context, d g0b.Deps, rc g0b.RunContext, c g0a.Call) (g0b.Session, error) {
+		state = d.StateDir
+		return fake(ctx, d, rc, c)
+	}
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("state", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code := run([]string{"lab", "m01", "-state", "state", "-out", "run"}, &bytes.Buffer{}, &bytes.Buffer{})
+	if code != 0 || !filepath.IsAbs(state) {
+		t.Errorf("exit %d, state directory %q; want an absolute path, as the ssh key's must be", code, state)
+	}
+}

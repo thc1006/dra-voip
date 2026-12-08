@@ -1,0 +1,341 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
+)
+
+// RunM01 runs call c on the lab in rc.Dir, which it claims for rc.RunID,
+// in the order of the plan: gates on local state and leftovers, monitors,
+// the other gates, probes and the pre-run clock check, the needs-revert
+// mark and the run count, inputs to the VMs, captures, relays and
+// Kamailio, the images, the call, the outputs, the probes' tail, the
+// captures, the lab after the run, End, the monitors, the teardown and
+// the verdict. Whatever stops it, what was started is stopped and every
+// record is written. It returns an error only when no record could be.
+func RunM01(ctx context.Context, d Deps, rc RunContext, c g0a.Call) (Session, error) {
+	return runM01(ctx, labOps{d}, d, rc, c)
+}
+
+// labOps are the steps of a run on the lab itself.
+type labOps struct{ d Deps }
+
+func (o labOps) now() time.Time { return o.d.Now() }
+
+func (o labOps) preCheck(ctx context.Context, rc RunContext) ([]string, error) {
+	return PreCheck(ctx, o.d, rc)
+}
+
+func (o labOps) startMonitors(ctx context.Context, rc RunContext) (monitorSet, error) {
+	m, err := StartMonitors(ctx, o.d, rc)
+	if m == nil {
+		return nil, err
+	}
+	return m, err
+}
+
+func (o labOps) preRun(ctx context.Context, rc RunContext) (GateResult, error) {
+	return PreRun(ctx, o.d, rc)
+}
+
+func (o labOps) startProbes(ctx context.Context, rc RunContext) (probeSet, error) {
+	p, err := StartProbes(ctx, o.d, rc)
+	if p == nil {
+		return nil, err
+	}
+	return p, err
+}
+
+func (o labOps) markNeedsRevert(runID string) error {
+	return labctl.MarkNeedsRevert(o.d.StateDir, o.d.Build.BuildID,
+		labctl.NeedsRevert{Schema: 1, RunID: runID, Reason: "run-in-progress", At: o.d.Now().UTC()})
+}
+
+func (o labOps) bumpRunCount() error { return bumpRunCount(o.d) }
+
+func (o labOps) clearNeedsRevert(runID string) error {
+	return labctl.ClearNeedsRevert(o.d.StateDir, o.d.Build.BuildID, runID)
+}
+
+func (o labOps) postRun(ctx context.Context, rc RunContext, before GateResult) (After, error) {
+	return PostRun(ctx, o.d, rc, before)
+}
+
+func (o labOps) analyze(rc RunContext, c g0a.Call) []g0a.Check {
+	return g0a.Analyze(rc.Dir, o.d.Topology, c)
+}
+
+// The waits of a run's workload.
+const (
+	relayWait    = 60 * time.Second
+	kamailioWait = 120 * time.Second
+	uaWait       = 20 * time.Second
+)
+
+func (o labOps) cp() (lab.VM, error) { return o.d.Lab.HostOf("kamailio") }
+
+func (o labOps) kubectl(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	cp, err := o.cp()
+	if err != nil {
+		return nil, err
+	}
+	out, _, err := onVM(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, stdin, slices.Concat(kubectl, args)...)
+	return out, err
+}
+
+func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
+	_, err := PushRunDir(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, c)
+	return err
+}
+
+func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, error) {
+	cs, err := StartCaptures(ctx, HostTcpdump(o.d.StateDir), o.d.Lab, rc.Dir)
+	if cs == nil {
+		return nil, err
+	}
+	return cs, err
+}
+
+// startWorkload starts the relays as bare Pods and waits for each to log
+// Startup complete, then Kamailio as a static Pod of this run, ready when
+// the container of its new UID logs G0-READY: relays first, as Kamailio
+// disables one it cannot reach.
+func (o labOps) startWorkload(ctx context.Context, rc RunContext) error {
+	for _, r := range o.d.Topology.Relays {
+		pod, err := RelayPod(o.d.Topology, o.d.Lab, r, rc.RunID)
+		if err == nil {
+			_, err = o.kubectl(ctx, pod, "apply", "-f", "-")
+		}
+		if err != nil {
+			return fmt.Errorf("relay %s: %w", r.Name, err)
+		}
+	}
+	for _, r := range o.d.Topology.Relays {
+		if err := o.waitLog(ctx, r.Name, "Startup complete"); err != nil {
+			return err
+		}
+	}
+	cp, err := o.cp()
+	if err == nil {
+		err = InstallKamailio(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, rc.RunID)
+	}
+	if err == nil {
+		_, err = WaitKamailio(ctx, o.d.Exec, o.d.SSH, cp.Mgmt, rc.RunID, "", kamailioWait)
+	}
+	return err
+}
+
+// waitLog waits until Pod name in the G0b namespace has logged want.
+func (o labOps) waitLog(ctx context.Context, name, want string) error {
+	deadline := o.d.Mono() + relayWait
+	for {
+		out, err := o.kubectl(ctx, nil, "logs", "-n", lab.Namespace, name)
+		if err == nil && strings.Contains(string(out), want) {
+			return nil
+		}
+		if o.d.Mono() >= deadline {
+			return fmt.Errorf("%s has not logged %q within %v: %v", name, want, relayWait, err)
+		}
+		if err := o.d.Sleep(ctx, pollEvery); err != nil {
+			return err
+		}
+	}
+}
+
+// wantImages are the images the build loaded, by reference: the pinned
+// Kamailio by its repo digest too.
+func (o labOps) wantImages() []WantImage {
+	var w []WantImage
+	for _, im := range o.d.Build.Images {
+		wi := WantImage{Ref: im.Ref, ConfigDigest: im.ConfigDigest}
+		if im.Ref == kamailiocfg.Image {
+			// A pin without a digest stays whole and matches no repo digest.
+			wi.RepoDigest = im.Ref
+			if d, err := labctl.RepoDigest(im.Ref); err == nil {
+				wi.RepoDigest = d
+			}
+		}
+		w = append(w, wi)
+	}
+	return w
+}
+
+// checkImages compares each running container of the run's Pods, by the
+// CRI's image_id on its node, and the pjsua image on each ua VM with what
+// the build loaded.
+func (o labOps) checkImages(ctx context.Context, rc RunContext) []string {
+	var got []RunningImage
+	var bad []string
+	pods := map[string]string{"kube-system/kamailio-cp": "kamailio"}
+	for _, r := range o.d.Topology.Relays {
+		pods[lab.Namespace+"/"+r.Name] = r.Name
+	}
+	for _, key := range slices.Sorted(maps.Keys(pods)) {
+		ns, name, _ := strings.Cut(key, "/")
+		vm, err := o.d.Lab.HostOf(pods[key])
+		var out []byte
+		if err == nil {
+			out, err = o.kubectl(ctx, nil, "get", "pod", name, "-n", ns, "-o", "json")
+		}
+		var cs []RunningImage
+		if err == nil {
+			cs, err = PodContainers(out)
+		}
+		for _, c := range cs {
+			if err != nil {
+				break
+			}
+			var cri RunningImage
+			if out, err = o.d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspect", "-o", "json", c.ContainerID); err == nil {
+				cri, err = CRIContainer(out)
+			}
+			if err == nil {
+				c, err = JoinCRI(c, cri)
+			}
+			if err == nil && c.ImageRef == kamailiocfg.Image {
+				if out, err = o.d.vm(ctx, vm.Name, "sudo", "-n", "crictl", "inspecti", "-o", "json", c.ImageID); err == nil {
+					c.RepoDigests, err = CRIImageRepoDigests(out, c.ImageID)
+				}
+			}
+			got = append(got, c)
+		}
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("%s: %v", key, err))
+		}
+	}
+	bad = append(bad, CheckRunningImages(got, o.wantImages(), rc.RunID)...)
+	want := ""
+	for _, w := range o.wantImages() {
+		if w.Ref == g0a.PjsuaImage {
+			want = w.ConfigDigest
+		}
+	}
+	for _, vm := range []string{"ua-1", "ua-2"} {
+		v, _ := o.d.Lab.VM(vm)
+		if err := CheckUAImage(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, v.Mgmt), g0a.PjsuaImage, want); err != nil {
+			bad = append(bad, fmt.Sprintf("%s: %v", vm, err))
+		}
+	}
+	return bad
+}
+
+// call starts the callee's UA, then the caller's, each in podman on its
+// VM, waits for the 200 to the caller's BYE in the bridge capture, and
+// quits both, waiting for each to exit.
+func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+	t := o.d.Topology
+	calleeArgs, err := g0a.CalleeArgs(t, c)
+	if err != nil {
+		return time.Time{}, err
+	}
+	callerArgs, _ := g0a.CallerArgs(t, c)
+	want := ""
+	for _, w := range o.wantImages() {
+		if w.Ref == g0a.PjsuaImage {
+			want = w.ConfigDigest
+		}
+	}
+	for _, ua := range []struct {
+		name string
+		args []string
+	}{{c.Callee, calleeArgs}, {c.Caller, callerArgs}} {
+		u, _ := t.UA(ua.name)
+		vm, err := o.d.Lab.HostOf(ua.name)
+		if err != nil {
+			return time.Time{}, err
+		}
+		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
+		s := UASpec(t, u, rc.RunID, ua.args)
+		if err := rt.Start(ctx, s); err != nil {
+			return time.Time{}, fmt.Errorf("start %s: %w", s.Name, err)
+		}
+		if err := CheckUAContainer(ctx, rt, s.Name, want); err != nil {
+			return time.Time{}, err
+		}
+		if err := g0a.WaitUA(ctx, rt, s.Name, uaWait); err != nil {
+			return time.Time{}, err
+		}
+	}
+	caller, _ := t.UA(c.Caller)
+	end, err := g0a.WaitCallEnd(ctx, filepath.Join(rc.Dir, "capture", "bridge.pcap"),
+		netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
+	var errs []error
+	for _, ua := range []string{c.Caller, c.Callee} {
+		vm, _ := o.d.Lab.HostOf(ua)
+		code, qerr := StopUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), t.Network+"-"+ua)
+		if qerr == nil && code != 0 {
+			qerr = fmt.Errorf("%s exited %d", ua, code)
+		}
+		errs = append(errs, qerr)
+	}
+	return end, errors.Join(append([]error{err}, errs...)...)
+}
+
+func (o labOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
+	_, err := PullOutputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, c)
+	return err
+}
+
+// teardown keeps Kamailio's log where Analyze reads it, deletes the relay
+// Pods and waits for them to go, removes the manifest and the UA
+// containers, and confirms none is left.
+func (o labOps) teardown(ctx context.Context, rc RunContext) (cleanup, evidence error) {
+	var errs []error
+	// Without the log Analyze lacks evidence; nothing is left on the lab
+	// for it, when Kamailio never started.
+	out, evidence := o.kubectl(ctx, nil, "logs", "-n", "kube-system", "kamailio-cp")
+	if evidence == nil {
+		evidence = os.WriteFile(filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), out, 0o644)
+	}
+	_, err := o.kubectl(ctx, nil, "delete", "pods", "-n", lab.Namespace, "--all", "--wait=true", "--timeout=60s")
+	errs = append(errs, err)
+	if _, err = o.d.vm(ctx, "cp", "sudo", "-n", "rm", "-f", "--", KamailioManifest); err != nil {
+		errs = append(errs, err)
+	}
+	for _, ua := range []string{"ua-1", "ua-2"} {
+		v, _ := o.d.Lab.VM(ua)
+		rt := RemoteRuntime(o.d.Exec, o.d.SSH, v.Mgmt)
+		for _, u := range o.d.Topology.UAs {
+			if vm, _ := o.d.Lab.HostOf(u.Name); vm.Name == ua {
+				if err := rt.Remove(ctx, o.d.Topology.Network+"-"+u.Name); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	for _, left := range leftovers(ctx, o.d) {
+		if !strings.Contains(left, "dravoip-mon-") {
+			errs = append(errs, errors.New(left))
+		}
+	}
+	return errors.Join(errs...), evidence
+}

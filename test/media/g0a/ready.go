@@ -63,8 +63,8 @@ func cut(ctx context.Context, err error) error {
 	return err
 }
 
-// waitLog waits for want in a container's log.
-func waitLog(ctx context.Context, rt *containers.Runtime, name, want string, timeout time.Duration) error {
+// WaitLog waits for want in a container's log.
+func WaitLog(ctx context.Context, rt *containers.Runtime, name, want string, timeout time.Duration) error {
 	var log []byte
 	err := poll(ctx, timeout, func(ctx context.Context) (bool, error) {
 		l, err := rt.Logs(ctx, name)
@@ -84,9 +84,9 @@ func lastLines(s string, n int) string {
 	return strings.Join(l[max(0, len(l)-n):], "\n")
 }
 
-// waitUA waits for pjsua's menu prompt, then checks that pjsua is alive:
+// WaitUA waits for pjsua's menu prompt, then checks that pjsua is alive:
 // pjsua exits 0 even when it fails to initialize. Both are within timeout.
-func waitUA(ctx context.Context, rt *containers.Runtime, name string, timeout time.Duration) error {
+func WaitUA(ctx context.Context, rt *containers.Runtime, name string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, fmt.Errorf("not within %v", timeout))
 	defer cancel()
 	var last error
@@ -106,9 +106,9 @@ func waitUA(ctx context.Context, rt *containers.Runtime, name string, timeout ti
 	return nil
 }
 
-// quitUA sends q to pjsua, so it writes the WAV lengths, and returns the
+// QuitUA sends q to pjsua, so it writes the WAV lengths, and returns the
 // container's exit code. Both are within quitWait.
-func quitUA(ctx context.Context, rt *containers.Runtime, name string) (int, error) {
+func QuitUA(ctx context.Context, rt *containers.Runtime, name string) (int, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, quitWait, fmt.Errorf("%s did not quit within %v", name, quitWait))
 	defer cancel()
 	if err := rt.Exec(ctx, name, "sh", "-c", `printf "q\n" > /run/pjsua/stdin`); err != nil {

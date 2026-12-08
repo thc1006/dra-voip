@@ -1,0 +1,110 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/lab"
+)
+
+func TestLabOpsWorkload(t *testing.T) {
+	const runID = "20261207T120000Z-a1b2"
+	m, err := KamailioStaticPod(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(m)
+	f := newLabFake(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case strings.Contains(cmd, "apply -f -"), strings.HasPrefix(cmd, "sudo -n sh -c"), strings.HasPrefix(cmd, "sudo -n mv"):
+			return "", nil, true
+		case strings.Contains(cmd, "logs -n dravoip-g0b relay-"):
+			return "Startup complete\n", nil, true
+		case strings.HasPrefix(cmd, "sudo -n sha256sum"):
+			return hex.EncodeToString(sum[:]) + "  x\n", nil, true
+		case strings.Contains(cmd, "get pod kamailio-cp"):
+			return mirrorJSON("api-1", "static-1", runID, "containerd://c1"), nil, true
+		case strings.HasPrefix(cmd, "sudo -n crictl logs c1"):
+			return "G0-READY\n", nil, true
+		}
+		return "", nil, false
+	}
+	d := testDeps(t, f)
+	if err := (labOps{d}).startWorkload(context.Background(), RunContext{RunID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	applied := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "logs -n dravoip-g0b relay-2") })
+	staged := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "dravoip-kamailio.json.new") })
+	if len(f.called("apply -f -")) != 2 || applied < 0 || staged < applied {
+		t.Errorf("relays must be up before Kamailio: %q", f.calls)
+	}
+}
+
+func TestLabOpsTeardown(t *testing.T) {
+	for _, left := range []string{"", "pod/relay-1\n", "no log"} {
+		f := newLabFake(t)
+		f.answer = func(_ string, argv []string) (string, error, bool) {
+			switch cmd := strings.Join(argv, " "); {
+			case strings.Contains(cmd, "logs -n kube-system kamailio-cp") && left == "no log":
+				return "", errors.New(`pods "kamailio-cp" not found`), true
+			case strings.Contains(cmd, "logs -n kube-system kamailio-cp"):
+				return "kamailio log\n", nil, true
+			case strings.Contains(cmd, "get pods -n dravoip-g0b") && left != "no log":
+				return left, nil, true
+			case strings.Contains(cmd, "delete pods"), strings.HasPrefix(cmd, "sudo -n rm -f"), argv[0] == "sh" && strings.Contains(cmd, "podman"):
+				return "", nil, true
+			}
+			return "", nil, false
+		}
+		d := testDeps(t, f)
+		rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: t.TempDir()}
+		if err := os.MkdirAll(filepath.Join(rc.Dir, "logs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cleanup, evidence := labOps{d}.teardown(context.Background(), rc)
+		if (cleanup != nil) != (left == "pod/relay-1\n") || (evidence != nil) != (left == "no log") {
+			t.Errorf("left %q: cleanup %v, evidence %v", left, cleanup, evidence)
+		}
+		if b, _ := os.ReadFile(filepath.Join(rc.Dir, "logs/dravoip-g0b-kamailio.log")); (string(b) == "kamailio log\n") == (left == "no log") {
+			t.Errorf("Kamailio log %q", b)
+		}
+		if n := len(f.called("rm -f dravoip-g0b-ua-")); n != 4 {
+			t.Errorf("%d UA containers removed, want 4: %q", n, f.calls)
+		}
+	}
+}
+
+func TestLabOpsWantImages(t *testing.T) {
+	var d Deps
+	d.Build.Images = []lab.ImageRef{{Ref: g0a.RTPengineImage, ConfigDigest: cfgRelay}, {Ref: kamailiocfg.Image, ConfigDigest: cfgKam}}
+	// A repo digest never carries the tag the pin has.
+	if got := (labOps{d}).wantImages(); !slices.Equal(got, wantImages) {
+		t.Errorf("wantImages() = %+v, want %+v", got, wantImages)
+	}
+}

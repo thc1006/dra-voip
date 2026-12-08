@@ -65,6 +65,10 @@ func TestUpNetworks(t *testing.T) {
 	if len(rec.Networks) != 2 || rec.Networks[0].UUID != mgmtUUID || len(rec.Forwarding) != 2 || rec.Forwarding[1].Value != 1 {
 		t.Errorf("record %+v", rec)
 	}
+	if b, err := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "host", lab.LibvirtRulesFile)); err != nil ||
+		string(b) != "ip saddr 10.78.0.0/24 ip daddr != 10.78.0.0/24 masquerade\n" {
+		t.Errorf("%s: %q, %v; want the lab's masquerade rule", lab.LibvirtRulesFile, b, err)
+	}
 	for _, c := range h.calls {
 		if k := strings.Join(c, " "); strings.Contains(k, "sysctl") || strings.Contains(k, "ip_forward") {
 			t.Errorf("argv %q", k)
@@ -77,6 +81,26 @@ func TestUpNetworks(t *testing.T) {
 	}
 	if v, err := Classify(context.Background(), e, f, s); err != nil || len(v.Foreign)+len(v.Unknown) != 0 || len(v.Owned) != 2 {
 		t.Errorf("classify %+v %v", v, err)
+	}
+}
+
+func TestUpNetworksNoMgmtRule(t *testing.T) {
+	// An empty rules file would let every G0b run match a lab whose
+	// lab-mgmt rules are all gone.
+	h := newFakeHost(t)
+	newHostReads(t, h)
+	e := upEnv(h)
+	exec := newTools(h).exec
+	e.Exec = func(ctx context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		out, stderr, err := exec(ctx, argv, stdin)
+		return []byte(strings.Replace(string(out), mgmtNAT, "", 1)), stderr, err
+	}
+	forUp(t, upPhase{"networks", networks})
+	if _, err := Up(context.Background(), e, UpOptions{VMUser: "dravoip"}); err == nil || !strings.Contains(err.Error(), "no rule for lab-mgmt") {
+		t.Errorf("up: %v, want no rule for lab-mgmt", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.StateDir, "builds", testBuild, "host", lab.LibvirtRulesFile)); err == nil {
+		t.Errorf("%s written without a lab-mgmt rule", lab.LibvirtRulesFile)
 	}
 }
 

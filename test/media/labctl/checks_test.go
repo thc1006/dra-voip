@@ -298,8 +298,10 @@ func (p *probeProc) Wait() (int, error) {
 // code after printing msg.
 func probeStarter(t *testing.T, code int, msg string, oneWay int64) lab.Starter {
 	return func(_ context.Context, argv []string, _, stderr io.Writer) (lab.Proc, error) {
-		if len(argv) != 5 || filepath.Base(argv[0]) != "probe" || !slices.Equal(argv[1:4], []string{"10.78.0.21", "9500", "2000"}) {
-			t.Errorf("started %q, want probe 10.78.0.21 9500 2000 FILE", argv)
+		exe, _ := os.Executable()
+		probe := filepath.Join(filepath.Dir(exe), "probe")
+		if len(argv) != 5 || argv[0] != probe || !slices.Equal(argv[1:4], []string{"10.78.0.21", "9500", "2000"}) {
+			t.Errorf("started %q, want %s 10.78.0.21 9500 2000 FILE", argv, probe)
 		}
 		return &probeProc{argv: argv, code: code, msg: msg, oneWay: oneWay, stderr: stderr}, nil
 	}
@@ -340,5 +342,33 @@ func TestChecksKeyExpiryWarns(t *testing.T) {
 	}
 	if rec.KeyExpiry.Unix() != soon {
 		t.Errorf("key expiry %v", rec.KeyExpiry)
+	}
+}
+
+func TestUpChecksPhase(t *testing.T) {
+	var names []string
+	for _, p := range upPhases {
+		names = append(names, p.name)
+	}
+	if want := lab.UpPhases(); !slices.Equal(names, want[1:len(want)-1]) {
+		t.Fatalf("up phases %q, want %q but prereq and snapshot", names, want)
+	}
+	h := newVMHost(t)
+	rec := h.builtLab()
+	u := &upRun{e: h.checksEnv(), rec: *rec}
+	if err := upPhases[len(upPhases)-1].run(t.Context(), u); err != nil {
+		t.Fatalf("checks: %v; failed %q", err, failed(u.rec.Checks))
+	}
+	// A G0b run reads each VM's baseline from the build record.
+	if len(u.rec.VMs) != 5 || u.rec.VMs[3].Boot.Release == "" || u.rec.VMs[3].Clocksource != "kvm-clock" {
+		t.Errorf("VMs %+v", u.rec.VMs)
+	}
+	// A failed check fails the phase, so up does not make the build current.
+	h = newVMHost(t)
+	rec = h.builtLab()
+	h.vmFiles["worker-a "+clocksourcePath] = "hpet\n"
+	u = &upRun{e: h.checksEnv(), rec: *rec}
+	if err := upPhases[len(upPhases)-1].run(t.Context(), u); err == nil {
+		t.Error("checks with worker-a on hpet: no error")
 	}
 }

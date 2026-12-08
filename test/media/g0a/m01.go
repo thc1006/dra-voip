@@ -187,7 +187,7 @@ func (r *runner) setUp(ctx context.Context) error {
 	// The rtpengine module disables a relay it cannot ping at startup.
 	for _, relay := range t.Relays {
 		n := containerName(t, relay.Name)
-		if err := r.step(n+" ready", waitLog(ctx, r.rt, n, "Startup complete", r.d.logWait)); err != nil {
+		if err := r.step(n+" ready", WaitLog(ctx, r.rt, n, "Startup complete", r.d.logWait)); err != nil {
 			return err
 		}
 	}
@@ -198,7 +198,7 @@ func (r *runner) setUp(ctx context.Context) error {
 	if err := r.start(ctx, kam, nil); err != nil {
 		return err
 	}
-	if err := r.step(kam.Name+" ready", waitLog(ctx, r.rt, kam.Name, "G0-READY", r.d.logWait)); err != nil {
+	if err := r.step(kam.Name+" ready", WaitLog(ctx, r.rt, kam.Name, "G0-READY", r.d.logWait)); err != nil {
 		return err
 	}
 	r.readKamailioCfg(ctx, "start")
@@ -219,7 +219,7 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		if err := r.start(ctx, s, ua.args); err != nil {
 			return err
 		}
-		if err := r.step(s.Name+" ready", waitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
+		if err := r.step(s.Name+" ready", WaitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
 			return err
 		}
 	}
@@ -239,7 +239,7 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 	var errs []error
 	for _, ua := range []string{c.Caller, c.Callee} {
 		n := containerName(t, ua)
-		code, err := quitUA(ctx, r.rt, n)
+		code, err := QuitUA(ctx, r.rt, n)
 		step := n + " quit"
 		if err == nil {
 			step = fmt.Sprintf("%s quit, exit %d", n, code)

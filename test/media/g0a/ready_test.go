@@ -37,8 +37,8 @@ func TestWaitLog(t *testing.T) {
 		}
 		return "", "starting\nStartup complete\n", nil
 	})
-	if err := waitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 5*time.Second); err != nil || n != 3 {
-		t.Errorf("waitLog = %v after %d reads", err, n)
+	if err := WaitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 5*time.Second); err != nil || n != 3 {
+		t.Errorf("WaitLog = %v after %d reads", err, n)
 	}
 
 	var log strings.Builder
@@ -46,7 +46,7 @@ func TestWaitLog(t *testing.T) {
 		fmt.Fprintf(&log, "line %d\n", i)
 	}
 	f = newFake(t).on("logs dravoip-x", fixed(log.String(), nil))
-	err := waitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 500*time.Millisecond)
+	err := WaitLog(t.Context(), f.runtime(), "dravoip-x", "Startup complete", 500*time.Millisecond)
 	wantErr(t, err, "Startup complete", "line 10\n", "line 29")
 	if strings.Contains(err.Error(), "line 9\n") {
 		t.Errorf("error has more than the last 20 lines:\n%v", err)
@@ -57,31 +57,31 @@ func TestWaitUA(t *testing.T) {
 	grep := "exec dravoip-g0a-ua-a grep -qF >>>  /run/pjsua/stdout.log"
 	alive := `exec dravoip-g0a-ua-a sh -c kill -0 "$(cat /run/pjsua/pjsua.pid)"`
 	f := newFake(t).on(grep, fixed("", nil)).on(alive, fixed("", exit(1)))
-	wantErr(t, waitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second), "pjsua is not running")
+	wantErr(t, WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second), "pjsua is not running")
 
 	f = newFake(t).on(grep, fixed("", nil)).on(alive, fixed("", nil))
-	if err := waitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second); err != nil {
+	if err := WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", time.Second); err != nil {
 		t.Error(err)
 	}
 
 	// The last podman error says why, here a UA that died at startup.
 	f = newFake(t).on(grep, fixed("", &containers.ExitError{Code: 125, Stderr: "container state improper"}))
-	wantErr(t, waitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", 500*time.Millisecond), "menu prompt", "container state improper")
+	wantErr(t, WaitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a", 500*time.Millisecond), "menu prompt", "container state improper")
 }
 
 func TestQuitUA(t *testing.T) {
 	q := `exec dravoip-g0a-ua-a sh -c printf "q\n" > /run/pjsua/stdin`
 	f := newFake(t).on(q, fixed("", errors.New("no fifo")))
-	if _, err := quitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a"); err == nil {
-		t.Error("quitUA ignored a failed q")
+	if _, err := QuitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a"); err == nil {
+		t.Error("QuitUA ignored a failed q")
 	}
 	if len(f.calls()) != 1 {
 		t.Errorf("calls %q, want only the q", f.calls())
 	}
 
 	f = newFake(t).on(q, fixed("", nil)).on("wait dravoip-g0a-ua-a", fixed("0\n", nil))
-	if code, err := quitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a"); err != nil || code != 0 {
-		t.Errorf("quitUA = %d, %v", code, err)
+	if code, err := QuitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a"); err != nil || code != 0 {
+		t.Errorf("QuitUA = %d, %v", code, err)
 	}
 
 	// A UA that does not exit: podman wait is killed and says only that.
@@ -89,11 +89,11 @@ func TestQuitUA(t *testing.T) {
 	t.Cleanup(func() { quitWait = 60 * time.Second })
 	f = newFake(t).on(q, fixed("", nil)).hang("wait dravoip-g0a-ua-a")
 	ok, err := within(2*time.Second, func() error {
-		_, err := quitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a")
+		_, err := QuitUA(t.Context(), f.runtime(), "dravoip-g0a-ua-a")
 		return err
 	})
 	if !ok {
-		t.Fatal("quitUA still waits")
+		t.Fatal("QuitUA still waits")
 	}
 	wantErr(t, err, "dravoip-g0a-ua-a did not quit within 100ms", "signal: killed")
 }
@@ -120,16 +120,16 @@ func TestStepsHang(t *testing.T) {
 		want string
 	}{
 		{"logs", newFake(t).hang("logs dravoip-x"), func(ctx context.Context, rt *containers.Runtime) error {
-			return waitLog(ctx, rt, "dravoip-x", "ready", 200*time.Millisecond)
+			return WaitLog(ctx, rt, "dravoip-x", "ready", 200*time.Millisecond)
 		}, "not within 200ms"},
 		{"grep", newFake(t).hang(grep), func(ctx context.Context, rt *containers.Runtime) error {
-			return waitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
+			return WaitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
 		}, "not within 200ms"},
 		{"kill -0", newFake(t).on(grep, fixed("", nil)).hang("exec dravoip-x sh -c kill"), func(ctx context.Context, rt *containers.Runtime) error {
-			return waitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
+			return WaitUA(ctx, rt, "dravoip-x", 200*time.Millisecond)
 		}, "kill -0 check: not within 200ms"},
 		{"q", newFake(t).hang("exec dravoip-x sh -c printf"), func(ctx context.Context, rt *containers.Runtime) error {
-			_, err := quitUA(ctx, rt, "dravoip-x")
+			_, err := QuitUA(ctx, rt, "dravoip-x")
 			return err
 		}, "dravoip-x did not quit within 200ms"},
 	} {
@@ -146,10 +146,10 @@ func TestStepsHang(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(100*time.Millisecond, cancel)
 	ok, err := within(2*time.Second, func() error {
-		return waitLog(ctx, newFake(t).hang("logs dravoip-x").runtime(), "dravoip-x", "ready", time.Minute)
+		return WaitLog(ctx, newFake(t).hang("logs dravoip-x").runtime(), "dravoip-x", "ready", time.Minute)
 	})
 	if !ok || !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "not within") {
-		t.Errorf("canceled waitLog = %v, returned %v; want context.Canceled", err, ok)
+		t.Errorf("canceled WaitLog = %v, returned %v; want context.Canceled", err, ok)
 	}
 }
 

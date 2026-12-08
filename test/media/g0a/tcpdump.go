@@ -45,13 +45,28 @@ const captureWait = 10 * time.Second
 // a variable for tests.
 var abortWait = captureWait
 
+// ReadyProtocol is how a capture command shows it listens and how it is
+// stopped.
+type ReadyProtocol int
+
+const (
+	// ReadyWrapperPID: a wrapper prints "pid <tcpdump's pid>" first, and
+	// Interrupt stops that pid.
+	ReadyWrapperPID ReadyProtocol = iota
+	// ReadyListening: the command is tcpdump, perhaps under sudo. Its first
+	// "listening on " line is ready, and SIGINT to the command stops it.
+	ReadyListening
+)
+
 // Tcpdump starts and interrupts the capture. Tests replace both.
 type Tcpdump struct {
-	// Command must print "pid <tcpdump's pid>" as the first stderr line.
-	Command func(bridge string) *exec.Cmd
+	// Command must print "pid <tcpdump's pid>" as the first stderr line
+	// under ReadyWrapperPID.
+	Command func(iface string) *exec.Cmd
 	// Interrupt sends SIGINT to pid, or to process group -pid when pid is
-	// negative.
+	// negative. ReadyListening does not use it.
 	Interrupt func(pid int) error
+	Ready     ReadyProtocol
 }
 
 // tcpdumpScript prints its pid and becomes tcpdump on bridge $1.
@@ -125,7 +140,9 @@ func signalable(pid int) error {
 // Capture is a running tcpdump.
 type Capture struct {
 	interrupt func(int) error
+	ready     ReadyProtocol
 	cmd       *exec.Cmd
+	pcapPath  string
 	done      chan struct{} // closed once the command is reaped
 	writeErr  error         // set before done is closed
 	mu        sync.Mutex
@@ -156,20 +173,27 @@ func (w *pcapWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Start captures bridge into dir/capture/bridge.pcap, which readers can follow
-// as it grows, and returns once tcpdump is listening. When tcpdump does not
-// get there, Start ends it again before it returns.
+// Start captures bridge into dir/capture/bridge.pcap, with its stderr in
+// dir/capture/tcpdump.stderr.
 func (td Tcpdump) Start(ctx context.Context, bridge, dir string) (*Capture, error) {
-	pcap, err := os.Create(filepath.Join(dir, "capture/bridge.pcap"))
+	return td.StartFiles(ctx, bridge, filepath.Join(dir, "capture/bridge.pcap"), filepath.Join(dir, "capture/tcpdump.stderr"))
+}
+
+// StartFiles captures iface into pcapPath, which readers can follow as it
+// grows, keeps tcpdump's stderr in stderrPath, and returns once tcpdump is
+// listening. When tcpdump does not get there, StartFiles ends it again
+// before it returns.
+func (td Tcpdump) StartFiles(ctx context.Context, iface, pcapPath, stderrPath string) (*Capture, error) {
+	pcap, err := os.Create(pcapPath)
 	if err != nil {
 		return nil, err
 	}
-	errFile, err := os.Create(filepath.Join(dir, "capture/tcpdump.stderr"))
+	errFile, err := os.Create(stderrPath)
 	if err != nil {
 		_ = pcap.Close()
 		return nil, err
 	}
-	c := &Capture{interrupt: td.Interrupt, cmd: td.Command(bridge), done: make(chan struct{})}
+	c := &Capture{interrupt: td.Interrupt, ready: td.Ready, cmd: td.Command(iface), done: make(chan struct{}), pcapPath: pcapPath}
 	// A group of its own: a Ctrl-C at the terminal does not reach tcpdump
 	// before down stops it, and a failed start can end the wrapper's child.
 	if c.cmd.SysProcAttr == nil {
@@ -220,23 +244,28 @@ func (td Tcpdump) Start(ctx context.Context, bridge, dir string) (*Capture, erro
 	return nil, errors.Join(fail, c.abort())
 }
 
-// abort ends a capture that did not start. It signals the wrapper's whole
-// process group, since the wrapper's child, which is tcpdump, outlives the
-// wrapper and its pid may not be known.
+// abort ends a capture that did not start. Under ReadyWrapperPID it signals
+// the wrapper's whole process group, since the wrapper's child, which is
+// tcpdump, outlives the wrapper and its pid may not be known.
 func (c *Capture) abort() error {
 	select {
 	case <-c.done: // a reaped wrapper's pid may be reused
 		return nil
 	default:
 	}
-	group := -c.cmd.Process.Pid
-	err := c.signal(group)
+	pid := c.cmd.Process.Pid
+	var err error
+	if c.ready == ReadyListening {
+		err = c.cmd.Process.Signal(syscall.SIGINT)
+	} else {
+		err = c.signal(-pid)
+	}
 	select {
 	case <-c.done:
 		return nil
 	case <-time.After(abortWait):
-		return fmt.Errorf("capture wrapper (pid %d) still running %v after SIGINT to its group (%v); a tcpdump may still be running",
-			-group, abortWait, err)
+		return fmt.Errorf("capture command (pid %d) still running %v after SIGINT (%v); a tcpdump may still be running",
+			pid, abortWait, err)
 	}
 }
 
@@ -248,7 +277,7 @@ func (c *Capture) signal(pid int) error {
 }
 
 // readErr keeps stderr and reports on started whether tcpdump got to
-// listening with its pid on the first line.
+// listening, under ReadyWrapperPID with its pid on the first line.
 func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) {
 	sc := bufio.NewScanner(r)
 	for first, reported := true, false; sc.Scan(); first = false {
@@ -257,7 +286,7 @@ func (c *Capture) readErr(r io.Reader, w io.Writer, started chan<- error) {
 		c.mu.Lock()
 		c.stderr.WriteString(l + "\n")
 		c.mu.Unlock()
-		if first {
+		if first && c.ready == ReadyWrapperPID {
 			v, ok := strings.CutPrefix(l, "pid ")
 			pid, err := strconv.Atoi(v)
 			if !ok || err != nil || pid <= 1 {
@@ -287,7 +316,7 @@ func (c *Capture) stderrText() string {
 // Done is closed once tcpdump's wrapper has exited and its output is in.
 func (c *Capture) Done() <-chan struct{} { return c.done }
 
-// PID is tcpdump's pid, as it printed it.
+// PID is tcpdump's pid, as its wrapper printed it; 0 under ReadyListening.
 func (c *Capture) PID() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -297,46 +326,65 @@ func (c *Capture) PID() int {
 var kernelDrops = regexp.MustCompile(`(?m)^(\d+) packets? dropped by kernel$`)
 
 // Stop interrupts tcpdump, waits for it to print its counts and exit, and
-// checks that it is gone. It signals only the pid tcpdump's wrapper printed,
-// and never sends SIGKILL: a tcpdump that does not exit is left for a person
-// to look at.
+// checks that it is gone. It never sends SIGKILL: a tcpdump that does not
+// exit is left for a person to look at. Under ReadyWrapperPID it signals only
+// the pid the wrapper printed. Under ReadyListening it signals the command it
+// started, which is gone once reaped.
 func (c *Capture) Stop() (StopResult, error) {
-	pid := c.PID()
-	if pid <= 1 {
-		return StopResult{}, errors.New("tcpdump's pid is not known; not signaling anything")
-	}
 	var res StopResult
-	var ierr error
-	select {
-	case <-c.done:
-	default:
-		ierr = c.signal(pid)
-		res.Signaled = ierr == nil
-	}
-	select {
-	case <-c.done:
-		// A failed interrupt is no error if tcpdump has exited anyway.
-	case <-time.After(captureWait):
-		if ierr != nil {
-			return res, fmt.Errorf("interrupt tcpdump (pid %d): %w", pid, ierr)
+	var errs []error
+	var err error
+	if c.ready == ReadyListening {
+		pid := c.cmd.Process.Pid
+		if res.Signaled, err = c.interruptWait(pid, func() error { return c.cmd.Process.Signal(syscall.SIGINT) }); err != nil {
+			return res, err
 		}
-		return res, fmt.Errorf("tcpdump (pid %d) still running %v after SIGINT", pid, captureWait)
+	} else {
+		pid := c.PID()
+		if pid <= 1 {
+			return StopResult{}, errors.New("tcpdump's pid is not known; not signaling anything")
+		}
+		if res.Signaled, err = c.interruptWait(pid, func() error { return c.signal(pid) }); err != nil {
+			return res, err
+		}
+		// EPERM would mean it lives on under another uid.
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			errs = append(errs, fmt.Errorf("tcpdump (pid %d) still exists after its wrapper exited: %v", pid, err))
+		}
 	}
 	res.ExitCode, res.Stderr = c.cmd.ProcessState.ExitCode(), c.stderrText()
 	if m := kernelDrops.FindStringSubmatch(res.Stderr); m != nil {
 		res.KernelDrops, _ = strconv.Atoi(m[1])
 		res.DropsKnown = true
 	}
-	var errs []error
-	// EPERM would mean it lives on under another uid.
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		errs = append(errs, fmt.Errorf("tcpdump (pid %d) still exists after its wrapper exited: %v", pid, err))
-	}
 	if c.writeErr != nil {
-		errs = append(errs, fmt.Errorf("writing bridge.pcap: %w", c.writeErr))
+		errs = append(errs, fmt.Errorf("writing %s: %w", c.pcapPath, c.writeErr))
 	}
 	if res.ExitCode != 0 {
 		errs = append(errs, fmt.Errorf("tcpdump exited with %d:\n%s", res.ExitCode, res.Stderr))
 	}
 	return res, errors.Join(errs...)
+}
+
+// interruptWait calls send unless the command is reaped already, then waits
+// for it to be reaped. It reports whether send was called and succeeded.
+func (c *Capture) interruptWait(pid int, send func() error) (bool, error) {
+	var err error
+	signaled := false
+	select {
+	case <-c.done:
+	default:
+		err = send()
+		signaled = err == nil
+	}
+	select {
+	case <-c.done:
+		// A failed interrupt is no error if tcpdump has exited anyway.
+		return signaled, nil
+	case <-time.After(captureWait):
+		if err != nil {
+			return signaled, fmt.Errorf("interrupt tcpdump (pid %d): %w", pid, err)
+		}
+		return signaled, fmt.Errorf("tcpdump (pid %d) still running %v after SIGINT", pid, captureWait)
+	}
 }

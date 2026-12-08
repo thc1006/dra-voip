@@ -487,10 +487,9 @@ s.bind(("media0", 0))
 src = s.getsockname()[4]
 print(s.send(b"\xff" * 6 + src + b"\x88\xb5" + bytes(46)))`
 
-// checkCounter wants the probe counter of the lab table to count the one
-// frame ua-1 sends.
-func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
-	ua1, err := e.Lab.VM("ua-1")
+// SendProbeFrame reads the lab table's probe counter before and after
+// ua-1 sends one probe frame.
+func SendProbeFrame(ctx context.Context, e Env) (before, after uint64, err error) {
 	read := func() (uint64, error) {
 		out, err := e.sudo(ctx, "nft", "-j", "list", "table", "bridge", "dravoip_lab")
 		if err != nil {
@@ -498,7 +497,7 @@ func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 		}
 		return lab.ProbeCounter(out)
 	}
-	var before, after uint64
+	ua1, err := e.Lab.VM("ua-1")
 	if err == nil {
 		before, err = read()
 	}
@@ -512,22 +511,32 @@ func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
 	if err == nil {
 		after, err = read()
 	}
+	return before, after, err
+}
+
+// checkCounter wants the probe counter of the lab table to count the one
+// frame ua-1 sends.
+func checkCounter(ctx context.Context, e Env, _ *lab.BuildRecord) []lab.Check {
+	before, after, err := SendProbeFrame(ctx, e)
 	if err == nil && after != before+1 {
 		err = fmt.Errorf("the probe counter went from %d to %d, want one more", before, after)
 	}
 	return []lab.Check{result("counter/ua-1", err)}
 }
 
+// ReadTracking reads chronyc -c tracking in v.
+func ReadTracking(ctx context.Context, e Env, v lab.VM) (clock.Tracking, error) {
+	out, err := e.onVM(ctx, v, "chronyc", "-c", "tracking")
+	if err != nil {
+		return clock.Tracking{}, err
+	}
+	return clock.ParseTracking(strings.TrimSpace(string(out)))
+}
+
 // waitConverged waits, as a run does, for chrony in v to converge on the
 // lab host.
 func waitConverged(ctx context.Context, e Env, v lab.VM) error {
-	read := func(ctx context.Context) (clock.Tracking, error) {
-		out, err := e.onVM(ctx, v, "chronyc", "-c", "tracking")
-		if err != nil {
-			return clock.Tracking{}, err
-		}
-		return clock.ParseTracking(strings.TrimSpace(string(out)))
-	}
+	read := func(ctx context.Context) (clock.Tracking, error) { return ReadTracking(ctx, e, v) }
 	p := clock.DefaultConvergeParams()
 	c, err := clock.WaitConverged(ctx, read, p, e.Now, e.Sleep)
 	if err == nil && !c.Converged {
@@ -592,8 +601,12 @@ func checkEpsilon(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check 
 	ua1, err := e.Lab.VM("ua-1")
 	var p lab.Proc
 	var stderr bytes.Buffer
+	var probe string
 	if err == nil {
-		p, err = e.Start(ctx, []string{filepath.Join(e.StateDir, "bin", "probe"), ua1.Mgmt.String(), "9500", "2000", file}, io.Discard, &stderr)
+		probe, err = besideLabctl("probe")
+	}
+	if err == nil {
+		p, err = e.Start(ctx, []string{probe, ua1.Mgmt.String(), "9500", "2000", file}, io.Discard, &stderr)
 	}
 	if err == nil {
 		serr := e.Sleep(ctx, 10*time.Second)
