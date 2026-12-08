@@ -24,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // tempHome points HOME, and so LockPath, at a new directory.
@@ -85,7 +87,8 @@ func TestLockSharedAcrossStateDirs(t *testing.T) {
 }
 
 // TestInheritedLockChild is the child of TestInheritedLock: it takes fd 3
-// as the lock and exits, closing only its own fd.
+// as the lock, checks that its own children would not get it, and exits,
+// closing only its own fd.
 func TestInheritedLockChild(t *testing.T) {
 	if os.Getenv("LABCTL_LOCK_CHILD") == "" {
 		t.Skip("run by TestInheritedLock")
@@ -94,6 +97,10 @@ func TestInheritedLockChild(t *testing.T) {
 	if err != nil {
 		fmt.Println("child:", err)
 		os.Exit(3)
+	}
+	if flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+		fmt.Printf("child: fd 3 has flags %#x, %v; want FD_CLOEXEC\n", flags, err)
+		os.Exit(4)
 	}
 	_ = f.Close()
 	os.Exit(0)

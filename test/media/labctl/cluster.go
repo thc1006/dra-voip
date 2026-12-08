@@ -223,15 +223,18 @@ func (c *cluster) flannel(ctx context.Context) error {
 	return lab.CheckFlannelDaemonSet(ds, v, "mgmt0")
 }
 
+// flannelFile is the file name of the release's kube-flannel.yml in the
+// cache.
+func flannelFile(v lab.Versions) string { return "kube-flannel-" + v.Flannel + ".yml" }
+
 // flannelManifest returns the release's kube-flannel.yml from the cache in
 // ~/.cache/dra-voip-lab, downloaded first if it is not there. Either way
 // its SHA-256 must be the pinned one.
 func flannelManifest(ctx context.Context, e Env, v lab.Versions) ([]byte, error) {
-	home, err := os.UserHomeDir()
+	p, err := cacheFile(flannelFile(v))
 	if err != nil {
 		return nil, err
 	}
-	p := filepath.Join(home, ".cache", "dra-voip-lab", "kube-flannel-"+v.Flannel+".yml")
 	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return nil, err

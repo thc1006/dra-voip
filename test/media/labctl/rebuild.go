@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -50,7 +51,8 @@ type RebuildOptions struct {
 }
 
 // M01Result is the M01 run of a rebuild cycle. Dir is its evidence
-// directory, relative to the evidence directory. SmokeOK holds only if
+// directory, relative to the evidence directory. ExitStatus is -1 if
+// g0run did not start or was left running. SmokeOK holds only if
 // g0run exited 0 and the run's verdict and gate records are of this run
 // and build, whole, and pass. ConvergenceSeconds is how long the run
 // waited for chrony, from the gate record.
@@ -85,7 +87,8 @@ type RebuildRecord struct {
 	// KeysDiffer is whether the build's known_hosts differs from the
 	// previous build's, by SHA-256; ControlPlaneSame whether the control
 	// plane's kubeadm images have the config digests the previous build
-	// record gives. CompareErrors say why a file for them was not read.
+	// record gives. CompareErrors say why a file the record hashes was
+	// not read.
 	KeysDiffer           bool              `json:"keysDiffer"`
 	PrevKnownHostsSHA256 string            `json:"prevKnownHostsSHA256"`
 	KnownHostsSHA256     string            `json:"knownHostsSHA256"`
@@ -95,11 +98,26 @@ type RebuildRecord struct {
 	ControlPlane         map[string]string `json:"controlPlane"`
 	CompareErrors        []string          `json:"compareErrors,omitempty"`
 	M01                  *M01Result        `json:"m01"`
+	// HostInputs and Downloads are where a cycle that built its lab took
+	// the inputs from. The host's page cache is never dropped.
+	HostInputs       []Input `json:"hostInputs"`
+	Downloads        []Input `json:"downloads"`
+	PageCacheDropped bool    `json:"pageCacheDropped"`
 	// OK is whether every phase passed; Counted whether the cycle also
 	// counts as a lab rebuild: new keys, the same control plane and an M01
 	// run that counts.
 	OK      bool `json:"ok"`
 	Counted bool `json:"counted"`
+}
+
+// Input is an input of a rebuild cycle: a file already on the lab host,
+// named File there, with its SHA-256, or a download at the pinned Version
+// or File, with the pinned SHA-256 if there is one.
+type Input struct {
+	Name    string `json:"name"`
+	File    string `json:"file,omitempty"`
+	Version string `json:"version,omitempty"`
+	SHA256  string `json:"sha256,omitempty"`
 }
 
 // InventoryCount is the lab a rebuild cycle starts from. ImageBytes is
@@ -164,13 +182,14 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	if err != nil {
 		return RebuildRecord{}, fmt.Errorf("%w; build one with labctl up and labctl snapshot", err)
 	}
-	r := RebuildRecord{Schema: 1, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
+	r := RebuildRecord{Schema: 2, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
 		HostRole: lab.HostRole, StartInventory: inv}
 	// Down removes the keys; build.json stays.
 	r.PrevKnownHostsSHA256 = r.fileSHA256("previous known_hosts", knownHosts(e, r.PrevBuildID))
 	var prev lab.BuildRecord
 	r.PrevBuildSHA256 = r.fileSHA256("previous build.json", filepath.Join(buildDir(e.StateDir, r.PrevBuildID), "build.json"), &prev)
 	r.PrevControlPlane = controlPlaneImages(prev)
+	hostFiles, downloads := inputSources(o)
 
 	start := e.Now()
 	step := func(name string, f func() error) bool {
@@ -180,6 +199,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		return err == nil
 	}
 	var t *teardown
+	var b lab.BuildRecord
 	r.OK = step("down", func() error {
 		t, err = prepareDown(ctx, e, DownOptions{})
 		if err == nil {
@@ -191,7 +211,6 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		return err
 	})
 	if r.OK {
-		var b lab.BuildRecord
 		b, err = Up(ctx, e, o.Up)
 		r.BuildID, r.Phases = b.BuildID, append(r.Phases, b.Phases...)
 		if err != nil && !slices.ContainsFunc(b.Phases, func(p lab.Phase) bool { return !p.OK }) {
@@ -209,6 +228,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		r.ControlPlaneSame = len(r.ControlPlane) > 0 && maps.Equal(r.ControlPlane, r.PrevControlPlane)
 		r.OK = err == nil
 	}
+	built := r.OK
 	if r.OK && o.M01 {
 		r.M01 = &M01Result{}
 		r.OK = step("m01", func() error { return runM01(ctx, e, o, r.BuildID, r.M01) })
@@ -216,7 +236,64 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	r.Counted = r.OK && r.KeysDiffer && r.ControlPlaneSame && r.M01 != nil && r.M01.SmokeOK
 	end := e.Now()
 	r.Start, r.End, r.Seconds = start.UTC(), end.UTC(), end.Sub(start).Seconds()
+	if built {
+		// Hashed only now, so that the timed cycle does not read them.
+		for _, in := range hostFiles {
+			in.SHA256, in.File = r.fileSHA256("input "+in.Name, in.File), filepath.Base(in.File)
+			r.HostInputs = append(r.HostInputs, in)
+		}
+		for _, im := range b.Images {
+			if im.Kind == "archive" {
+				r.HostInputs = append(r.HostInputs, Input{Name: im.Name, File: im.Archive, SHA256: im.ArchiveSHA256})
+			}
+		}
+		r.Downloads = downloads
+	}
 	return r, nil
+}
+
+// inputSources returns the inputs of a cycle of o: the files on the lab
+// host, with File their path, and the downloads at the pinned versions. Up
+// keeps the base image and the flannel manifest once downloaded, so
+// whether they are files depends on the host before the cycle. The image
+// archives come from the build record.
+func inputSources(o RebuildOptions) (files, downloads []Input) {
+	v := versions()
+	cached := func(file string, d Input) {
+		p, err := cacheFile(file)
+		if _, serr := os.Stat(p); err != nil || errors.Is(serr, fs.ErrNotExist) {
+			downloads = append(downloads, d)
+			return
+		}
+		files = append(files, Input{Name: d.Name, File: p})
+	}
+	if o.Up.BaseImage != "" {
+		files = append(files, Input{Name: "base-image", File: o.Up.BaseImage})
+	} else {
+		cached(lab.BaseImageName, Input{Name: "base-image", File: lab.BaseImageName})
+	}
+	cached(flannelFile(v), Input{Name: "flannel-manifest", Version: v.Flannel, SHA256: v.FlannelManifestSHA256})
+	for _, name := range []string{"labctl", "resp", "probe"} {
+		p, _ := besideLabctl(name) // a failure shows as a missing file
+		files = append(files, Input{Name: name, File: p})
+	}
+	if o.M01 {
+		files = append(files, Input{Name: "g0run", File: o.G0run})
+	}
+	return files, append(downloads,
+		Input{Name: "debian-packages", Version: v.DebianSnapshot},
+		Input{Name: "containerd", Version: v.Containerd, SHA256: v.ContainerdSHA256},
+		Input{Name: "runc", Version: v.Runc, SHA256: v.RuncSHA256},
+		Input{Name: "kubeadm", Version: v.KubeDeb, SHA256: v.KubeadmDebSHA256},
+		Input{Name: "kubelet", Version: v.KubeDeb, SHA256: v.KubeletDebSHA256},
+		Input{Name: "kubectl", Version: v.KubeDeb, SHA256: v.KubectlDebSHA256},
+		Input{Name: "cri-tools", Version: v.CRIToolsDeb},
+		Input{Name: "kubernetes-cni", Version: v.KubernetesCNIDeb},
+		Input{Name: "kubernetes-key", Version: v.K8sKeyFingerprint},
+		Input{Name: "control-plane-images", Version: v.Kubernetes},
+		Input{Name: "kamailio", Version: kamailiocfg.Image},
+		Input{Name: "flannel", Version: v.FlannelImage},
+		Input{Name: "flannel-cni-plugin", Version: v.FlannelCNIImage})
 }
 
 // runIDForm is the form of a run ID, which g0run checks too.
@@ -293,13 +370,13 @@ var g0runGrace = 5 * time.Minute
 // /dev/null and extra from fd 3 on, and returns its exit status. When ctx
 // ends it sends the process one SIGINT, never SIGKILL, so that g0run can
 // tear its run down. A process still running g0runGrace later is left
-// running, and is an error.
+// running, and is an error; so is one that did not start. Both give -1.
 func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = os.Stdout, os.Stderr, extra
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return 0, err
+		return -1, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -439,18 +516,23 @@ func startingLab(ctx context.Context, e Env) (State, InventoryCount, error) {
 }
 
 // writeRebuild writes r as rebuild-<buildID>.json, or as
-// rebuild-after-<PrevBuildID>.json when the cycle stopped before up named
-// a build: whole in the state directory's rebuilds, and to G0/lab-build
-// in the evidence directory with only the reason codes of phase errors.
+// rebuild-after-<PrevBuildID>-<Start>.json when the cycle stopped before
+// up named a build: whole in the state directory's rebuilds, and to
+// G0/lab-build in the evidence directory with only the reason codes of
+// phase errors. It never replaces a record.
 func writeRebuild(e Env, r RebuildRecord) error {
 	name := "rebuild-" + r.BuildID + ".json"
 	if r.BuildID == "" {
-		name = "rebuild-after-" + r.PrevBuildID + ".json"
+		name = "rebuild-after-" + r.PrevBuildID + "-" + r.Start.Format("20060102T150405Z") + ".json"
 	}
 	state, ev := filepath.Join(e.StateDir, "rebuilds"), filepath.Join(e.EvidenceDir, "G0", "lab-build")
 	for _, d := range []string{state, ev} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
+		}
+		// The lab lock keeps another labctl from writing one meanwhile.
+		if _, err := os.Lstat(filepath.Join(d, name)); err == nil {
+			return fmt.Errorf("rebuild record %s exists already", name)
 		}
 	}
 	if err := lab.WriteRecord(filepath.Join(state, name), r); err != nil {

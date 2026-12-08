@@ -144,13 +144,35 @@ func TestStartingLab(t *testing.T) {
 var rebuildIDs = []string{"lab-20261207T100000Z-0001", "lab-20261207T110000Z-0002"}
 
 // rebuildHost is a wholeLab where up makes the lab of the next of
-// rebuildIDs in one fake phase, and undefining a domain drops its
-// snapshots, as libvirt does.
+// rebuildIDs in one fake phase, with the base image in the cache and the
+// lab tools beside labctl, and undefining a domain drops its snapshots,
+// as libvirt does.
 func rebuildHost(t *testing.T, digest string) (*snapHost, Env) {
 	t.Helper()
 	h, e, build := wholeLab(t, digest)
 	ids := rebuildIDs
-	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error { return build(u.a, &u.rec) }})
+	forUp(t, upPhase{"domains", func(_ context.Context, u *upRun) error {
+		u.rec.Images = []lab.ImageRef{{Name: "rtpengine", Kind: "archive", Archive: "rtpengine.tar", ArchiveSHA256: sha256Hex("archive")},
+			{Name: "kamailio", Kind: "registry"}}
+		return build(u.a, &u.rec)
+	}})
+	tempHome(t)
+	base, err := cacheFile(lab.BaseImageName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	for _, p := range []string{base, filepath.Join(bin, "labctl"), filepath.Join(bin, "resp"), filepath.Join(bin, "probe")} {
+		if err := os.WriteFile(p, []byte(filepath.Base(p)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := besideLabctl
+	besideLabctl = func(name string) (string, error) { return filepath.Join(bin, name), nil }
+	t.Cleanup(func() { besideLabctl = old })
 	newBuildID = func(time.Time) (string, error) {
 		id := ids[0]
 		ids = ids[1:]
@@ -214,6 +236,74 @@ func TestRebuildTwice(t *testing.T) {
 	}
 	if s := load(t, e.StateDir); buildOf(s.Current) != rebuildIDs[1]+"/ready" {
 		t.Errorf("current %s; want %s/ready", buildOf(s.Current), rebuildIDs[1])
+	}
+}
+
+func TestRebuildInputs(t *testing.T) {
+	v := lab.DefaultVersions()
+	pinned := []string{"debian-packages", "containerd", "runc", "kubeadm", "kubelet", "kubectl", "cri-tools", "kubernetes-cni",
+		"kubernetes-key", "control-plane-images", "kamailio", "flannel", "flannel-cni-plugin"}
+	for _, c := range []struct {
+		name      string
+		baseImage bool // given with -base-image
+		flannel   bool // in the cache
+		host      []string
+		downloads []string
+	}{
+		{"cached base image", false, false,
+			[]string{"base-image", "labctl", "resp", "probe", "g0run", "rtpengine"}, append([]string{"flannel-manifest"}, pinned...)},
+		{"base image file and cached manifest", true, true,
+			[]string{"base-image", "flannel-manifest", "labctl", "resp", "probe", "g0run", "rtpengine"}, pinned},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, e := rebuildHost(t, "sha256:1111")
+			f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
+			o := m01Options(t, f, "20261207T100500Z-aaaa")
+			o.Times = 1
+			if c.baseImage {
+				o.Up.BaseImage = filepath.Join(t.TempDir(), "base.qcow2")
+				if err := os.WriteFile(o.Up.BaseImage, []byte("base.qcow2"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.flannel {
+				p, _ := cacheFile(flannelFile(v))
+				if err := os.WriteFile(p, []byte("manifest"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recs, err := Rebuild(t.Context(), e, o)
+			if err != nil || len(recs) != 1 {
+				t.Fatalf("%d records, %v; want 1", len(recs), err)
+			}
+			r := recs[0]
+			var host, downloads []string
+			for _, in := range r.HostInputs {
+				host = append(host, in.Name)
+				if len(in.SHA256) != 64 || strings.Contains(in.File, "/") {
+					t.Errorf("host input %+v; want a file name and its SHA-256", in)
+				}
+			}
+			for _, in := range r.Downloads {
+				downloads = append(downloads, in.Name)
+			}
+			if r.Schema != 2 || !slices.Equal(host, c.host) || !slices.Equal(downloads, c.downloads) || r.CompareErrors != nil {
+				t.Fatalf("schema %d, host inputs %q, downloads %q, errors %q; want 2, %q, %q, none", r.Schema, host, downloads, r.CompareErrors, c.host, c.downloads)
+			}
+			if base := r.HostInputs[0]; c.baseImage && (base.File != "base.qcow2" || base.SHA256 != sha256Hex("base.qcow2")) {
+				t.Errorf("base image %+v; want base.qcow2 with its SHA-256", base)
+			}
+			if d := r.Downloads[0]; !c.flannel && (d.Version != v.Flannel || d.SHA256 != v.FlannelManifestSHA256) {
+				t.Errorf("flannel manifest %+v; want %s with SHA-256 %s", d, v.Flannel, v.FlannelManifestSHA256)
+			}
+			if k := r.Downloads[slices.Index(downloads, "kubernetes-key")]; k.Version != v.K8sKeyFingerprint {
+				t.Errorf("kubernetes key %+v; want fingerprint %s", k, v.K8sKeyFingerprint)
+			}
+			b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-"+r.BuildID+".json"))
+			if err != nil || !strings.Contains(string(b), `"pageCacheDropped": false`) {
+				t.Errorf("record %s, %v; want pageCacheDropped false", b, err)
+			}
+		})
 	}
 }
 
@@ -307,9 +397,41 @@ func TestRebuildResidueBlocks(t *testing.T) {
 	if phase, _ := r.Failure(); phase != "residue" || r.OK || phaseNames(r) != "down,residue" || len(r.Residue.Violations) == 0 {
 		t.Errorf("failure at %s, ok %v, phases %s, violations %q; want residue, not ok, down,residue, violations", phase, r.OK, phaseNames(r), r.Residue.Violations)
 	}
-	b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-after-"+testBuild+".json"))
+	if r.HostInputs != nil || r.Downloads != nil {
+		t.Errorf("inputs %+v, downloads %+v of a cycle that built nothing; want none", r.HostInputs, r.Downloads)
+	}
+	b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-after-"+testBuild+"-"+r.Start.Format("20060102T150405Z")+".json"))
 	if err != nil || strings.Contains(string(b), e.EvidenceDir) || !json.Valid(b) {
 		t.Errorf("record %s, %v; want JSON without the evidence directory", b, err)
+	}
+}
+
+func TestWriteRebuildKeepsRecords(t *testing.T) {
+	e := Env{StateDir: t.TempDir(), EvidenceDir: t.TempDir()}
+	start := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	for i := range 2 {
+		r := RebuildRecord{Schema: 1, Attempt: i + 1, PrevBuildID: testBuild, Start: start.Add(time.Duration(i) * time.Minute)}
+		if err := writeRebuild(e, r); err != nil {
+			t.Fatalf("failure %d before up: %v", i+1, err)
+		}
+	}
+	for _, d := range []string{filepath.Join(e.StateDir, "rebuilds"), filepath.Join(e.EvidenceDir, "G0", "lab-build")} {
+		var attempts []int
+		files, _ := filepath.Glob(filepath.Join(d, "rebuild-after-*.json"))
+		for _, p := range files {
+			var r RebuildRecord
+			if err := readJSON(p, &r); err != nil {
+				t.Fatal(err)
+			}
+			attempts = append(attempts, r.Attempt)
+		}
+		if !slices.Equal(attempts, []int{1, 2}) {
+			t.Errorf("%s holds the records of attempts %v; want [1 2]", d, attempts)
+		}
+	}
+	err := writeRebuild(e, RebuildRecord{Schema: 1, Attempt: 3, PrevBuildID: testBuild, Start: start})
+	if err == nil || !strings.Contains(err.Error(), "exists already") {
+		t.Errorf("a third record at the first one's start: %v; want it refused", err)
 	}
 }
 
@@ -412,6 +534,13 @@ func TestRunG0runLeavesOrphan(t *testing.T) {
 	}
 }
 
+func TestRunG0runNotStarted(t *testing.T) {
+	code, err := runG0run(t.Context(), []string{filepath.Join(t.TempDir(), "g0run")}, nil)
+	if err == nil || code != -1 {
+		t.Errorf("exit %d, %v; want -1 and an error", code, err)
+	}
+}
+
 // fakeM01 is g0run lab m01 for Rebuild: it writes a passing verdict and
 // gate record of its run on the current build, edited by verdict and
 // gates; a nil edit leaves the file out. It exits code, or fails with err.
@@ -471,7 +600,11 @@ func m01Options(t *testing.T, f *fakeM01, ids ...string) RebuildOptions {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lock.Close() })
-	return RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2, M01: true, G0run: "/opt/lab/g0run",
+	g0run := filepath.Join(t.TempDir(), "g0run")
+	if err := os.WriteFile(g0run, []byte("g0run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2, M01: true, G0run: g0run,
 		Duration: 20 * time.Second, Lock: lock, RunG0run: f.run, NewRunID: func() string {
 			id := ids[0]
 			ids = ids[1:]
@@ -500,7 +633,7 @@ func TestRebuildM01(t *testing.T) {
 	for i, r := range recs {
 		id := []string{"20261207T100500Z-aaaa", "20261207T110500Z-bbbb"}[i]
 		dir := filepath.Join(e.EvidenceDir, "G0", id)
-		want := []string{"/opt/lab/g0run", "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", id, "-duration", "20s", "-lock-fd", "3"}
+		want := []string{o.G0run, "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", id, "-duration", "20s", "-lock-fd", "3"}
 		if !slices.Equal(f.argvs[i], want) || len(f.extra[i]) != 1 || f.extra[i][0] != o.Lock {
 			t.Errorf("cycle %d ran %q with %v; want %q with the lock", i+1, f.argvs[i], f.extra[i], want)
 		}
@@ -636,7 +769,7 @@ func TestRebuildRecordPublic(t *testing.T) {
 			t.Errorf("%s: the residue does not name the test's files: %s", c, full)
 		}
 		if c == "prereq" {
-			full, _ := os.ReadFile(filepath.Join(e.StateDir, "rebuilds", "rebuild-after-"+testBuild+".json"))
+			full, _ := os.ReadFile(filepath.Join(e.StateDir, "rebuilds", "rebuild-after-"+testBuild+"-"+recs[0].Start.Format("20060102T150405Z")+".json"))
 			if !strings.Contains(string(full), "private-detail") {
 				t.Errorf("prereq: the state directory's record lost the error: %s", full)
 			}
