@@ -36,7 +36,7 @@ import (
 const fakeNftclock = `while read -r verb rest; do
 	echo "$verb $rest" >> "$1"
 	case $verb in
-	prep) echo "echo prep $rest"; echo ok ;;
+	prep) h=$((h + 1)); echo "echo prep $rest # handle $h"; echo ok ;;
 	inject) id=${rest%% *}; at=${INJECT_NS:-1000000000}; echo "echo $id ${rest#* }"; echo "inject $id $at $((at + 500000))" ;;
 	list) printf '%s\n' "$LISTING"; echo end ;;
 	*) echo "error $verb unknown command" ;;
@@ -70,7 +70,7 @@ func TestStartNFT(t *testing.T) {
 	}
 	want := "run -i --rm --pull=never --name dravoip-g0a-nft-helper --label io.dravoip.run=r1 --memory=16g --memory-swap=16g" +
 		" --network container:dravoip-g0a-relay-1 --cap-add NET_ADMIN -v /bin/nftclock:/usr/local/bin/nftclock:ro " +
-		NftHelperImage + " nftclock"
+		NftHelperImage + " nftclock -a"
 	if got := strings.Join(*argv, " "); got != want {
 		t.Errorf("argv\n got %s\nwant %s", got, want)
 	}
@@ -185,6 +185,39 @@ func TestInjectFields(t *testing.T) {
 	}
 	if err := r.Validate(); err != nil {
 		t.Errorf("Validate: %v", err)
+	}
+}
+
+const holdMatch = "ip saddr 10.77.10.22 udp dport 20000-20255"
+
+func TestHold(t *testing.T) {
+	dir := t.TempDir()
+	n := startNFT(t, fakeNftclock, dir)
+	release, err := n.Hold("unblock", holdMatch)
+	want := `replace rule inet dravoip in handle 3 ` + holdMatch + ` counter comment "dravoip:unblock"`
+	if err != nil || release != want {
+		t.Fatalf("Hold = %q, %v; want %q", release, err, want)
+	}
+	in, err := n.Inject("unblock", "unblock", release)
+	if err != nil || !in.Observed || in.Rule != release {
+		t.Errorf("Inject = %+v, %v; want the release observed", in, err)
+	}
+	want = "echo prep add rule inet dravoip in " + holdMatch + ` counter drop comment "dravoip:unblock" # handle 3` +
+		"\nok\necho unblock " + release + "\ninject unblock 1000000000 1000500000\n"
+	if got := readings(t, dir, "unblock"); got != want {
+		t.Errorf("readings\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestHoldErrors(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"no handle", `while read -r l; do echo "echo prep x"; echo ok; done`, "no handle"},
+		{"rejected", `while read -r l; do case $l in *unblock*) echo "error prep Error: x" ;; *) echo ok ;; esac; done`, "Error: x"},
+	} {
+		n := startNFT(t, tc.script, t.TempDir())
+		if _, err := n.Hold("unblock", holdMatch); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: Hold error = %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }
 

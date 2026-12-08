@@ -45,7 +45,7 @@ var nftTimeout = 30 * time.Second
 var nftPrep = []string{"add table inet dravoip", "add chain inet dravoip in { type filter hook input priority 0; }"}
 
 // NFT is nftclock in the nft-helper container in relay-1's network
-// namespace, with nft -e -i running for the whole call.
+// namespace, with nft -a -e -i running for the whole call.
 type NFT struct {
 	dir    string // the run directory
 	in     io.WriteCloser
@@ -61,7 +61,7 @@ func nftSpec(t topology.Topology, labels map[string]string, bin string) containe
 	return containers.Spec{Name: containerName(t, "nft-helper"), Image: NftHelperImage, Labels: labels,
 		NetnsOf: containerName(t, t.Relays[0].Name), CapAdd: []string{"NET_ADMIN"},
 		Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/nftclock", ReadOnly: true}},
-		Args:   []string{"nftclock"}}
+		Args:   []string{"nftclock", "-a"}}
 }
 
 // StartNFT runs s attached for run directory dir and makes the table and
@@ -168,6 +168,27 @@ func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjso
 	in.EMinMain, in.EMaxMain = &lo, &hi
 	in.WidthMs = &width
 	return in, werr
+}
+
+// handleOf matches the handle nft -a echoes for an added rule.
+var handleOf = regexp.MustCompile(`^echo prep add rule .* # handle ([0-9]+)$`)
+
+// Hold drops what match selects in the in chain before the call (T1) and
+// returns the command that ends the drop, for an unblock Inject of id: a
+// replace, by the handle nft echoed, with a rule that only counts. The
+// replace resets the counter, so read Counter(id) before it.
+func (n *NFT) Hold(id, match string) (string, error) {
+	rule := fmt.Sprintf(`add rule inet dravoip in %s counter drop comment "dravoip:%s"`, match, id)
+	reply, err := n.do("prep " + rule)
+	if err := errors.Join(err, n.appendReadings(id, reply)); err != nil {
+		return "", err
+	}
+	for _, l := range reply {
+		if m := handleOf.FindStringSubmatch(l); m != nil {
+			return fmt.Sprintf(`replace rule inet dravoip in handle %s %s counter comment "dravoip:%s"`, m[1], match, id), nil
+		}
+	}
+	return "", fmt.Errorf("nft echoed no handle for %q", rule)
 }
 
 // counterOf matches an injected rule in a listing: its count and its ID.

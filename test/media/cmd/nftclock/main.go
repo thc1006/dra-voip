@@ -40,7 +40,8 @@ nftclock runs nft -e -i as its child and reads commands, one per line:
   list CMD        reply with nft's stdout as it is, then end; CMD must list
                   one block, as a table or chain, which ends with its brace
 
-A load must change the ruleset: nft prints no generation line otherwise.
+A load must add to the ruleset or replace in it: nft prints no generation
+line otherwise, not even for a delete, so replace a rule to end it.
 nft's echo of a load comes first as "echo TAG LINE", with the handle
 under -a, and its stderr as "detail TAG LINE"; a failed command ends its
 reply with "error TAG MESSAGE". TAG is the inject's ID, or the command's
