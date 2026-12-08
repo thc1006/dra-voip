@@ -82,9 +82,10 @@ epochs=$("${kubectl[@]}" get relayepochs -o json | jq --arg c "$claim" '[.items[
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s
 
 say "the node's records lost"
-eo=$("${kubectl[@]}" get endpointownerships -o json)
-record=$(jq -r '.items[0].metadata.name' <<<"$eo")
-device=$(jq -r '.items[0].spec.blocks[0].name' <<<"$eo")
+eo=$("${kubectl[@]}" get endpointownerships -o json |
+  jq --arg n "$worker" 'first(.items[] | select(.spec.owners[-1].nodeName == $n))')
+record=$(jq -r '.metadata.name' <<<"$eo")
+device=$(jq -r '.spec.blocks[0].name' <<<"$eo")
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type merge \
   -p '{"spec":{"template":{"spec":{"nodeSelector":{"dra.voip/demo":"away"}}}}}'
 "${kubectl[@]}" wait -n dra-voip-system --for=delete pod -l app.kubernetes.io/name=dra-voip-node --timeout=120s

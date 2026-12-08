@@ -14,11 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command manifests prints the demo's EndpointOwnership, the relay
-// ResourceClaimTemplate and a relay Pod, for kubectl apply. It is for the
-// demo only and stands in for dra-voip-plan and voip-controller.
+// Command manifests prints the demo's EndpointOwnerships, one for each
+// worker, the relay ResourceClaimTemplate of each relay namespace and a
+// relay Pod on the first worker, for kubectl apply. It is for the demo only
+// and stands in for dra-voip-plan and voip-controller.
 //
-// Usage: manifests -node NODE -ip IP -machine-uuid UUID -relay-image IMAGE -rtpengine-image IMAGE
+// Usage: manifests -node NODE,... -ip IP,... -machine-uuid UUID,... -relay-image IMAGE -rtpengine-image IMAGE
 package main
 
 import (
@@ -28,6 +29,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,13 +43,14 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// The demo's names and its one block, the ports of the G0a relay.
+// The demo's names and the block of each worker, the ports of the G0a relay.
 const (
-	namespace = "voip-ns1"
-	realm     = "demo"
-	template  = "relay-endpoint"
-	request   = "endpoint"
-	relayBin  = "/opt/voip-relay/voip-relay"
+	namespace  = "voip-ns1"
+	namespace2 = "voip-ns2"
+	realm      = "demo"
+	template   = "relay-endpoint"
+	request    = "endpoint"
+	relayBin   = "/opt/voip-relay/voip-relay"
 )
 
 func main() { os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -55,23 +58,30 @@ func main() { os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr)) }
 func cli(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("manifests", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	node := fs.String("node", "", "the worker that owns the block")
-	ip := fs.String("ip", "", "the worker's IPv4 address on the kind network")
-	machine := fs.String("machine-uuid", "", "the worker's systemUUID")
+	nodes := fs.String("node", "", "the workers that own a block each, comma-separated")
+	ips := fs.String("ip", "", "the workers' IPv4 addresses on the kind network, in the same order")
+	machines := fs.String("machine-uuid", "", "the workers' systemUUIDs, in the same order")
 	relayImage := fs.String("relay-image", "", "voip-relay's image, NAME@sha256:...")
 	rtpImage := fs.String("rtpengine-image", "", "the RTPengine image the relay runs in")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *node == "" || *ip == "" || *machine == "" || *relayImage == "" || *rtpImage == "" || fs.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: manifests -node NODE -ip IP -machine-uuid UUID -relay-image IMAGE -rtpengine-image IMAGE")
+	node, ip, machine := strings.Split(*nodes, ","), strings.Split(*ips, ","), strings.Split(*machines, ",")
+	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *relayImage == "" || *rtpImage == "" || fs.NArg() > 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: manifests -node NODE,... -ip IP,... -machine-uuid UUID,... -relay-image IMAGE -rtpengine-image IMAGE")
 		return 2
 	}
-	eo, err := ownership(*node, *ip, *machine)
-	if err == nil {
-		err = write(stdout, eo, claimTemplate(), relayPod(*node, *relayImage, *rtpImage))
+	var objs []any
+	for i := range node {
+		eo, err := ownership(node[i], ip[i], machine[i])
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
+			return 1
+		}
+		objs = append(objs, eo)
 	}
-	if err != nil {
+	objs = append(objs, claimTemplate(namespace), claimTemplate(namespace2), relayPod(node[0], *relayImage, *rtpImage))
+	if err := write(stdout, objs...); err != nil {
 		_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 		return 1
 	}
@@ -102,12 +112,12 @@ func ownership(node, ip, machine string) (*v1alpha1.EndpointOwnership, error) {
 	}, nil
 }
 
-// claimTemplate asks for one device of the chart's DeviceClass, named
-// after the driver.
-func claimTemplate() *resourcev1.ResourceClaimTemplate {
+// claimTemplate asks in ns for one device of the chart's DeviceClass,
+// named after the driver.
+func claimTemplate(ns string) *resourcev1.ResourceClaimTemplate {
 	return &resourcev1.ResourceClaimTemplate{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceClaimTemplate"},
-		ObjectMeta: metav1.ObjectMeta{Name: template, Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: template, Namespace: ns},
 		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{
 			Requests: []resourcev1.DeviceRequest{{Name: request, Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: endpoint.DriverName}}}}}},
 	}

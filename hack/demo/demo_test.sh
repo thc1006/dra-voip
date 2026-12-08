@@ -67,7 +67,7 @@ fake "$tmp/bin" podman 'case "$1 $2" in
   "image inspect") echo id1 ;;
   "image exists") [[ $FAKE_FAIL != kamailio || $3 != ghcr.io/kamailio/* ]] ;;
   "exec dravoip-g1-demo-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
-  inspect*) echo 10.89.1.3 ;;
+  inspect*) if [[ ${*: -1} == *worker2 ]]; then echo 10.89.1.4; else echo 10.89.1.3; fi ;;
 esac'
 fake "$tmp/bin" go 'printf -- "---\nkind: EndpointOwnership\n---\napiVersion: v1\nkind: Pod\n"'
 # HEAD is c1; FAKE_DIRTY=1 gives the tree uncommitted changes.
@@ -78,14 +78,15 @@ fake "$tmp/bin" sleep ''
 fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
 [[ $FAKE_FAIL != modules || $(wc -l <"$FAKE_LOG/lsmod") -lt 2 ]] || echo "nf_conntrack 1 0"'
 fake "$tmp/bin" kubectl 'case "$3 $4" in
-  "get node") echo uuid-1 ;;
+  "get node") if [[ $5 == *worker2 ]]; then echo uuid-2; else echo uuid-1; fi ;;
   "create --dry-run=client")
     grep -q "^kind: Pod$" "${@: -1}" || exit 1
     echo "{\"spec\": {\"initContainers\": [{\"name\": \"install\", \"image\": \"r@sha256:d\", \"command\": [\"voip-relay\", \"install\"]}],
       \"containers\": [{\"name\": \"relay\", \"image\": \"e@sha256:d\", \"command\": [\"voip-relay\", \"run\"], \"args\": [\"-v\"],
         \"readinessProbe\": {\"exec\": {\"command\": [\"voip-relay\", \"probe\"]}}}]}}"
     ;;
-  "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}}]}" ;;
+  "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}},
+    {\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker2\"}}]}" ;;
   "get relayepochs") echo "{\"items\": [{}]}" ;;
   "wait -n")
     case $FAKE_FAIL in
@@ -184,13 +185,16 @@ done
 check "demo creates and deletes its own cluster" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
 check "demo loads the three images and RTPengine" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.30"
-check "demo makes the manifests for the worker" logged go \
-  "run ./hack/demo/manifests -node dravoip-g1-demo-worker -ip 10.89.1.3 -machine-uuid uuid-1 -relay-image localhost/dra-voip/voip-relay:t@sha256:d -rtpengine-image localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d"
-check "demo installs the nft rules from the manifests" logged nft.sh "dravoip-g1-demo-worker $tmp/out/manifests.yaml"
+check "demo makes the manifests for both workers" logged go \
+  "run ./hack/demo/manifests -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2 -relay-image localhost/dra-voip/voip-relay:t@sha256:d -rtpengine-image localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d"
+for n in worker worker2; do
+  check "demo installs the nft rules of $n from the manifests" logged nft.sh "dravoip-g1-demo-$n $tmp/out/manifests.yaml"
+done
 check "demo installs the chart in its namespace" logged helm "install dra-voip $r/deployments/helm/dra-voip --kubeconfig $tmp/out/cluster/kubeconfig --namespace dra-voip-system"
 check "demo installs the chart by digest" logged helm \
   "--set images.node=localhost/dra-voip/dra-voip-node:t@sha256:d --set images.controller=localhost/dra-voip/voip-controller:t@sha256:d"
-check "demo manages the namespace its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1}"
+check "demo makes the second relay namespace" logged kubectl "create namespace voip-ns2"
+check "demo manages the namespaces its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1,voip-ns2}"
 check "demo lets relay-1's containers run, init first" logged helm \
   '--set-json relayContainers=[{"image":"r@sha256:d","command":["voip-relay","install"],"args":[],"readinessProbe":[]},{"image":"e@sha256:d","command":["voip-relay","run"],"args":["-v"],"readinessProbe":["voip-relay","probe"]}]'
 check "demo applies the manifests" logged kubectl "apply -f $tmp/out/manifests.yaml"
@@ -220,7 +224,7 @@ check "demo says what each node's log shows" test "$(tail -n 4 "$tmp/out/summary
   "node-dravoip-g1-demo-worker-events.jsonl: its 3 events: prepare 2, unprepare 1" \
   "node-dravoip-g1-demo-worker2.log: dra-voip-node's log on dravoip-g1-demo-worker2, 4 lines" \
   "node-dravoip-g1-demo-worker2-events.jsonl: its 3 events: prepare 2, unprepare 1")"
-check "demo reads the slice again for the Available block" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
+check "demo reads the slices of both workers, then again for the Available block" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 3
 
 repo
 touch "$tmp/record.json"

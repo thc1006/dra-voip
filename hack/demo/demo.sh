@@ -17,8 +17,9 @@
 # Usage: hack/demo/demo.sh OUT_DIR
 #
 # The G1 demo on kind: creates the cluster dravoip-g1-demo, builds and loads
-# the images, applies the demo's EndpointOwnership, claim template and relay
-# Pod, installs the static nft rules and the chart, waits for the relay to
+# the images, applies the demo's EndpointOwnerships, one block on each
+# worker, the claim templates of voip-ns1 and voip-ns2 and a relay Pod,
+# installs the static nft rules and the chart, waits for the relay to
 # be Ready and to hold a RelayEpoch, places the G0a call through it with
 # g0run, deletes it and waits for its block to be Available again. The
 # relay runs RTPengine without ConfirmStart, so the block stays Starting
@@ -40,7 +41,9 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 name=dravoip-g1-demo
 worker=$name-worker
+worker2=$name-worker2
 ns=voip-ns1
+ns2=voip-ns2
 rtpengine=localhost/dra-voip/rtpengine:mr26.0.1.30
 pjsua=localhost/dra-voip/pjsua:2.18-9-g1ddb4e0f
 kamailio=ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4
@@ -73,9 +76,10 @@ wait_for() {
   done
 }
 
+# slice NODE prints the dra.voip slices of NODE.
 slice() {
   "${kubectl[@]}" get resourceslices -o json |
-    jq -e --arg n "$worker" '.items[] | select(.spec.driver == "dra.voip" and .spec.nodeName == $n)'
+    jq -e --arg n "$1" '.items[] | select(.spec.driver == "dra.voip" and .spec.nodeName == $n)'
 }
 
 epoch() {
@@ -121,7 +125,7 @@ node_logs() {
 }
 
 available() {
-  slice | jq -s -e '[.[].spec.devices[]? | select((.taints // []) | length > 0)] | length == 0'
+  slice "$worker" | jq -s -e '[.[].spec.devices[]? | select((.taints // []) | length > 0)] | length == 0'
 }
 
 modules() {
@@ -189,11 +193,15 @@ done
 mapfile -t digests <"$out/digests.txt"
 
 step "the demo's manifests"
-ip=$(podman inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$worker")
+ips=() uuids=()
+for n in "$worker" "$worker2"; do
+  ips+=("$(podman inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$n")")
+  uuids+=("$("${kubectl[@]}" get node "$n" -o jsonpath='{.status.nodeInfo.systemUUID}')")
+done
+ip=${ips[0]}
 # kind's network has an IPv6 subnet too.
 subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | select(contains(":") | not))')
-uuid=$("${kubectl[@]}" get node "$worker" -o jsonpath='{.status.nodeInfo.systemUUID}')
-(cd "$root" && go run ./hack/demo/manifests -node "$worker" -ip "$ip" -machine-uuid "$uuid" \
+(cd "$root" && go run ./hack/demo/manifests -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" -machine-uuid "${uuids[0]},${uuids[1]}" \
   -relay-image "${digests[2]}" -rtpengine-image "${digests[3]}") >"$out/manifests.yaml"
 # The chart admits in the relay namespace only what relay-1's containers
 # run. kubectl reads relay-1 alone: the cluster has no CRDs yet.
@@ -203,20 +211,25 @@ relays=$("${kubectl[@]}" create --dry-run=client -o json -f "$(grep -l '^kind: P
     {image, command, args: (.args // []), readinessProbe: (.readinessProbe.exec.command // [])}]')
 
 step "the nft rules"
-"$root/hack/kind/nft.sh" "$worker" "$out/manifests.yaml"
+for n in "$worker" "$worker2"; do
+  "$root/hack/kind/nft.sh" "$n" "$out/manifests.yaml"
+done
 
 step "the chart"
 helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
 "${kubectl[@]}" create namespace "$ns"
+"${kubectl[@]}" create namespace "$ns2"
 "$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
   --namespace dra-voip-system --create-namespace --wait --timeout 5m \
-  --set witness.source=none --set "managedNamespaces={$ns}" \
+  --set witness.source=none --set "managedNamespaces={$ns,$ns2}" \
   --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" --set-json "relayContainers=$relays"
 snapshot 1-chart "the chart installed"
 
 step "the relay"
 "${kubectl[@]}" apply -f "$out/manifests.yaml"
-wait_for 120 "ResourceSlice of $worker" slice
+for n in "$worker" "$worker2"; do
+  wait_for 120 "ResourceSlice of $n" slice "$n"
+done
 if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s; then
   # The Pod says why first; the claim would only say it is gone.
   "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.phase} {.status.containerStatuses[*].state}{"\n"}' >&2 || true

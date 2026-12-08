@@ -59,7 +59,10 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
   "create --dry-run=server") [[ -z $FAKE_DENIAL ]] || { echo "$FAKE_DENIAL" >&2; exit 1; } ;;
   "logs -n") echo "$FAKE_RELAY_LOG" ;;
   "get relayepochs") jq -n --argjson n "$FAKE_EPOCHS" "{items: ([{spec: {claimUID: \"c-0\"}}] + [range(\$n) | {spec: {claimUID: \"c-1\"}}])}" ;;
-  "get endpointownerships") echo "{\"items\": [{\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}]}}]}" ;;
+  # The record of the other worker comes first.
+  "get endpointownerships") echo "{\"items\": [
+    {\"metadata\": {\"name\": \"rec-0\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-z\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker2\"}]}},
+    {\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker\"}]}}]}" ;;
   "get pods")
     jq -n --arg m "$FAKE_STOPPED" "{items: [{spec: {nodeName: \"dravoip-g1-demo-worker\"}, status: {containerStatuses: [
       if \$m == \"\" then {state: {waiting: {reason: \"ContainerCreating\"}}}
