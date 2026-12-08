@@ -32,6 +32,9 @@ func TestPoliciesBound(t *testing.T) {
 		"relay-ledger.dra.voip":             true,
 		"endpointownerships.dra.voip":       false,
 		"endpointownership-status.dra.voip": false,
+		"relayepochs.dra.voip":              false,
+		"blockquarantines.dra.voip":         false,
+		"crds.dra.voip":                     false,
 	}
 	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}")
 	managed := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{

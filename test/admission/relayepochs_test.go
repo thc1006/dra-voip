@@ -1,0 +1,119 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package admission
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// nodeAs returns a client of dra-voip-node on node, with groups. The
+// group system:masters lets a test pass RBAC to reach a policy.
+func nodeAs(e *env, node string, groups ...string) *client {
+	return e.As(nodeUser, append(groups, "system:serviceaccounts"), map[string][]string{"authentication.kubernetes.io/node-name": {node}})
+}
+
+// record returns a RelayEpoch or BlockQuarantine of node named name.
+func record(kind, name, node string) map[string]any {
+	spec := map[string]any{"node": node, "block": "ep-" + strings.Repeat("0", 24)}
+	if kind == "RelayEpoch" {
+		spec["claimUID"], spec["podUID"], spec["epoch"], spec["setID"], spec["incarnation"] = "c", "p", strings.Repeat("e", 32), 1, 1
+	} else {
+		spec["eventID"], spec["reason"], spec["blockState"], spec["observedAt"] = strings.Repeat("e", 32), "ForeignSocket", "Quarantined", "2026-12-09T00:00:00Z"
+	}
+	return map[string]any{"apiVersion": "dra.voip/v1alpha1", "kind": kind, "metadata": map[string]any{"name": name}, "spec": spec}
+}
+
+func TestRelayEpochWriters(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	nodeA, nodeB := nodeAs(e, "worker-a"), nodeAs(e, "worker-b")
+	// voip-controller gets no RelayEpoch writes until it drains relays.
+	ctl := e.As(ctlUser, []string{"system:masters"}, nil)
+	admin := kubeadmAdmin(e)
+	list := collection("dra.voip/v1alpha1", "RelayEpoch", "")
+	re := record("RelayEpoch", "re-1", "worker-a")
+	path := objectPath(re)
+	const ofNode = "only the dra-voip-node of spec.node"
+
+	untilDenied(t, nodeB, http.MethodPost, list, re, "a dra-voip-node creates the RelayEpochs of its own node only")
+	denied(t, ctl, http.MethodPost, list, re, "a dra-voip-node creates the RelayEpochs of its own node only")
+	allowed(t, nodeA, http.MethodPost, list, re)
+
+	drain := getObject(t, admin, path)
+	drain["spec"].(map[string]any)["drain"] = map[string]any{"requested": true}
+	denied(t, admin, http.MethodPut, path, drain, "only voip-controller writes spec.drain")
+	allowed(t, ctl, http.MethodPut, path, drain)
+
+	starting := getObject(t, admin, path)
+	starting["status"] = map[string]any{"node": map[string]any{"phase": "Starting"}}
+	for _, c := range []*client{nodeB, ctl, admin} {
+		denied(t, c, http.MethodPut, path+"/status", starting, ofNode+" writes status.node")
+	}
+	allowed(t, nodeA, http.MethodPut, path+"/status", starting)
+
+	for _, c := range []*client{nodeB, ctl} {
+		denied(t, c, http.MethodDelete, path, nil, ofNode+" or an administrator deletes a RelayEpoch")
+	}
+	allowed(t, nodeA, http.MethodDelete, path, nil)
+	allowed(t, nodeA, http.MethodPost, list, re)
+	allowed(t, admin, http.MethodDelete, path, nil)
+}
+
+func TestBlockQuarantineWriters(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	nodeA := nodeAs(e, "worker-a", "system:masters")
+	list := collection("dra.voip/v1alpha1", "BlockQuarantine", "")
+	bq := record("BlockQuarantine", "bq-1", "worker-a")
+	path := objectPath(bq)
+
+	untilDenied(t, nodeAs(e, "worker-b"), http.MethodPost, list, bq, "a dra-voip-node creates the BlockQuarantines of its own node only")
+	denied(t, kubeadmAdmin(e), http.MethodPost, list, bq, "a dra-voip-node creates the BlockQuarantines of its own node only")
+	allowed(t, nodeAs(e, "worker-a"), http.MethodPost, list, bq)
+
+	labeled := getObject(t, e.Admin(), path)
+	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
+	for _, c := range []*client{nodeA, kubeadmAdmin(e)} {
+		denied(t, c, http.MethodPut, path, labeled, "no one updates a BlockQuarantine")
+	}
+	for _, c := range []*client{nodeA, e.Admin()} {
+		denied(t, c, http.MethodDelete, path, nil, "only an administrator deletes a BlockQuarantine")
+	}
+	allowed(t, kubeadmAdmin(e), http.MethodDelete, path, nil)
+}
+
+func TestCRDDeleteDenied(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	crds := "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/"
+	untilDenied(t, kubeadmAdmin(e), http.MethodDelete, crds+"relayepochs.dra.voip", nil, "no one deletes the dra.voip CRDs")
+	for _, name := range []string{"endpointownerships", "relayepochs", "blockquarantines"} {
+		for _, c := range []*client{kubeadmAdmin(e), e.Admin()} {
+			denied(t, c, http.MethodDelete, crds+name+".dra.voip", nil, "no one deletes the dra.voip CRDs")
+		}
+	}
+	// Another CRD of the group is not covered.
+	other := getObject(t, e.Admin(), crds+"blockquarantines.dra.voip")
+	spec := other["spec"].(map[string]any)
+	spec["names"] = map[string]any{"plural": "others", "singular": "other", "kind": "Other", "listKind": "OtherList"}
+	other["metadata"] = map[string]any{"name": "others.dra.voip"}
+	delete(other, "status")
+	mustCreate(t, e.Admin(), other)
+	allowed(t, kubeadmAdmin(e), http.MethodDelete, crds+"others.dra.voip", nil)
+}
