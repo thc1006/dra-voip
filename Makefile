@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -86,8 +86,13 @@ verify-shellcheck:
 verify-codegen:
 	GO=$(GO) hack/verify-codegen.sh
 
+# The modules verify-codegen_test.sh reads from the cache; a network
+# failure fails here and not one of its checks.
+fetch-codegen:
+	GO=$(GO) hack/verify-codegen.sh -fetch
+
 # Self-tests of the hack scripts.
-verify-hack:
+verify-hack: fetch-codegen
 	hack/build-images_test.sh
 	hack/golangci-lint_test.sh
 	hack/verify-boilerplate_test.sh

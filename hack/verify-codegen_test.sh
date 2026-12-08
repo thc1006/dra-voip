@@ -17,13 +17,18 @@
 # Usage: hack/verify-codegen_test.sh
 #
 # Runs hack/verify-codegen.sh in a throwaway copy of the API package. Set
-# VERBOSE=1 to print passing checks too.
+# VERBOSE=1 to print passing checks too. The modules come only from the
+# module cache, so run hack/verify-codegen.sh -fetch first, as make does.
 
 set -o errexit -o nounset -o pipefail
 
 mapfile -t git_local < <(git rev-parse --local-env-vars)
 wait "$!"
 unset "${git_local[@]}"
+
+# The module cache is the proxy: go run asks the proxy even for a cached module.
+GOPROXY=file://$("${GO:-go}" env GOMODCACHE)/cache/download
+export GOPROXY
 
 hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$hack/.." && pwd)
@@ -62,11 +67,6 @@ cp "$hack/boilerplate/boilerplate.go.txt" "$repo/hack/boilerplate/"
 cp "$root/$pkg"/*.go "$repo/$pkg/"
 git -C "$repo" init -q
 cp "$repo/$gen" "$tmp/gen.orig"
-
-# go run prints "go: downloading" for each module that is not in the module
-# cache yet. One run first fills it, so the checks see the script's output.
-run
-check "first run: exit 0" [ "$rc" -eq 0 ]
 
 run
 check "committed code: exit 0" [ "$rc" -eq 0 ]
