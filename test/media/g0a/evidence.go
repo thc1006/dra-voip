@@ -42,6 +42,8 @@ import (
 // Topology, the Session of its run and the Runtime it ran on. CaseID and
 // Variant name what the run was of, such as M01. Injections are its
 // injected faults; Tools, the SHA-256 of the tools it mounted, by name.
+// RelaysOutside are the containers of Topology's relays that run outside
+// the run, named as in Topology.
 type EvidenceInput struct {
 	Dir             string
 	CaseID, Variant string
@@ -51,6 +53,7 @@ type EvidenceInput struct {
 	Runtime         *containers.Runtime
 	Injections      []runjson.Injection
 	Tools           map[string]string
+	RelaysOutside   []Container
 }
 
 // Evidence returns the run.json record of a G0a smoke run, all but its
@@ -92,7 +95,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 			r.UAs = append(r.UAs, ua)
 		}
 	}
-	for _, c := range in.Session.Setup.Containers {
+	for _, c := range slices.Concat(in.Session.Setup.Containers, in.RelaysOutside) {
 		name := strings.TrimPrefix(c.Name, prefix)
 		if slices.ContainsFunc(in.Topology.Relays, func(r topology.Relay) bool { return r.Name == name }) {
 			r.Relays = append(r.Relays, runjson.Process{Name: runjson.Name(name), Host: runjson.Name(hostRole()),

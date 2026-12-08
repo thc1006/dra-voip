@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -101,6 +102,36 @@ func TestRunJSONSmoke(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "run.json.tmp")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("run.json.tmp: %v", err)
+	}
+}
+
+func TestRunJSONRelaysOutside(t *testing.T) {
+	s, err := runSession(t.Context(), m01Deps(t, outsideHost(t)), outsideTopology(t), runDir(t), "r1", m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// G0a's capture, which has NG requests to both relays.
+	argv := []string{"/opt/voip-relay/voip-relay", "run", "--demo-media"}
+	var outside []Container
+	var want []runjson.Process
+	for _, name := range []string{"relay-1", "relay-2"} {
+		outside = append(outside, Container{Name: name, Image: "sha256:" + fakeID(RTPengineImage), Argv: argv})
+		want = append(want, runjson.Process{Name: runjson.Name(name), Host: "g0a-host", Image: runjson.ImageID("sha256:" + fakeID(RTPengineImage)), Argv: argv})
+	}
+	r, dir := smokeRunIn(t, func(_ string, in *EvidenceInput) {
+		in.Session.Setup.Containers = s.Setup.Containers
+		in.Topology.RelaysOutside, in.RelaysOutside = true, outside
+	})
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatalf("WriteRunJSON: %v", err)
+	}
+	if !reflect.DeepEqual(r.Relays, want) {
+		t.Errorf("relays %+v, want %+v", r.Relays, want)
+	}
+	// The relay's image needs its build inputs as one the run starts does.
+	r.Relays[0].Image = runjson.ImageID("sha256:" + fakeID("other"))
+	if err := WriteRunJSON(dir, r); err == nil || !strings.Contains(err.Error(), "relays[0].image") {
+		t.Errorf("WriteRunJSON with another relay image = %v, want relays[0].image not in build.images", err)
 	}
 }
 

@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -56,6 +57,10 @@ func run2(args ...string) (code int, stdout, stderr string) {
 	return code, o.String(), e.String()
 }
 
+// relayImage and relayArgv are the -relay-image and -relay-argv of a run of
+// -network; the image ID as podman prints it.
+const relayImage, relayArgv = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", `["voip-relay","run","--demo-media"]`
+
 func TestUsage(t *testing.T) {
 	called := fakePodman(t, "")
 	out := filepath.Join(t.TempDir(), "run")
@@ -76,8 +81,12 @@ func TestUsage(t *testing.T) {
 		{"m01", "-out", out, "-min-available", "lots"},
 		{"m01", "-out", out, "-network", "dravoip-g1-demo"},
 		{"m01", "-out", out, "-relay", "10.89.1.3"},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0", "-relay", "10.89.1.3"},
-		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-image", relayImage, "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", "rtpengine", "-relay-argv", relayArgv},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", "rtpengine"},
+		{"m01", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", "[]"},
 		{"portblock", "-out", out, "-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3"},
 	} {
 		code, _, stderr := run2(args...)
@@ -125,8 +134,9 @@ func TestKindNetwork(t *testing.T) {
 		return run(ctx, rt, td, tp, dir, runID, c)
 	}
 	record := evidence
+	var relays []g0a.Container
 	evidence = func(in g0a.EvidenceInput) (runjson.Run, error) {
-		got = append(got, in.Topology)
+		got, relays = append(got, in.Topology), in.RelaysOutside
 		return record(in)
 	}
 	analyze = func(_ string, tp topology.Topology, _ g0a.Call) []g0a.Check {
@@ -134,7 +144,7 @@ func TestKindNetwork(t *testing.T) {
 		return nil
 	}
 	code, _, stderr := run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
-		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3")
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.3", "-relay-image", relayImage, "-relay-argv", relayArgv)
 	if code != 0 || len(got) != 3 {
 		t.Fatalf("exit %d, stderr %q, %d topologies; want 0 and those of the run, run.json and the checks", code, stderr, len(got))
 	}
@@ -144,8 +154,12 @@ func TestKindNetwork(t *testing.T) {
 				[]string{"run", "run.json", "checks"}[i], tp.Network, tp.Relays, tp.RelaysOutside)
 		}
 	}
+	want := []g0a.Container{{Name: "relay-1", Image: "sha256:" + relayImage, Argv: []string{"voip-relay", "run", "--demo-media"}}}
+	if !reflect.DeepEqual(relays, want) {
+		t.Errorf("relays outside %+v, want %+v", relays, want)
+	}
 	code, _, stderr = run2("m01", "-out", filepath.Join(t.TempDir(), "run"),
-		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205")
+		"-network", "dravoip-g1-demo", "-subnet", "10.89.1.0/24", "-relay", "10.89.1.205", "-relay-image", relayImage, "-relay-argv", relayArgv)
 	if want := "relay 10.89.1.205 is the address of Kamailio or a UA"; code != 2 || !strings.Contains(stderr, want) {
 		t.Errorf("relay at Kamailio's address: exit %d, stderr %q; want 2 and %q", code, stderr, want)
 	}

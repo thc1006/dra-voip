@@ -230,7 +230,12 @@ wait_for 60 RelayEpoch epoch
 snapshot 2-relay "relay-1 Ready with a RelayEpoch"
 
 step "the call"
-(cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip")
+# run.json records the relay as the cluster runs it: its container's argv
+# and the ID its node gives the image.
+relay=$("${kubectl[@]}" get -n "$ns" pod relay-1 -o json | jq -c '.spec.containers[] | select(.name == "relay")')
+relay_image=$(podman exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
+(cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip" \
+  -relay-image "$relay_image" -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")")
 
 step "the relay's end"
 "${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay.log"

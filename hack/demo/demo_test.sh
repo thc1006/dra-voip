@@ -67,6 +67,7 @@ fake "$tmp/bin" podman 'case "$1 $2" in
   "network inspect") echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]" ;;
   "image inspect") echo id1 ;;
   "image exists") [[ $FAKE_FAIL != kamailio || $3 != ghcr.io/kamailio/* ]] ;;
+  "exec dravoip-g1-demo-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
   inspect*) echo 10.89.1.3 ;;
 esac'
 fake "$tmp/bin" go 'echo "manifests of $*"'
@@ -103,6 +104,8 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
         echo "{\"metadata\": {\"name\": \"relay-1\"}, \"status\": {\"containerStatuses\": [{\"name\": \"relay\", \"state\": {\"terminated\": {\"message\": \"demo media\"}}}]}}"
       fi
       exec "$REAL_SLEEP" 60
+    elif [[ $* == *" -o json" ]]; then
+      echo "{\"spec\": {\"containers\": [{\"name\": \"relay\", \"image\": \"r@sha256:d\", \"command\": [\"voip-relay\", \"run\"]}]}}"
     elif grep -q " delete -n " "$FAKE_LOG/kubectl"; then
       exit 1
     else
@@ -187,6 +190,8 @@ check "demo applies the manifests" logged kubectl "apply -f $tmp/out/manifests.y
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"
+check "demo reads the relay's image ID on its node" logged podman "exec dravoip-g1-demo-worker crictl inspecti -o json r@sha256:d"
+check "demo gives g0run the relay's image ID and argv" logged go '-relay-image sha256:i1 -relay-argv ["voip-relay","run"]'
 check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --wait=false"
 check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
 check "demo waits for relay-1 to be gone" logged kubectl "wait -n voip-ns1 --for=delete pod/relay-1"
