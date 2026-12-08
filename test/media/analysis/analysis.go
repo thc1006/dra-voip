@@ -81,12 +81,21 @@ type Direction struct {
 	Arrival                 Column          `json:"arrival"`
 	Delivery                Column          `json:"delivery"`
 	// ReceivingVM is "not covered" in G0a, which has no capture there.
-	ReceivingVM string          `json:"receivingVM"`
-	EndMarker   judge.EndStatus `json:"endMarker"`
-	// FirstSample is T1's first real sample; Mix is self-test 4a's
-	// assertions. Each is nil where the run has none.
+	ReceivingVM string `json:"receivingVM"`
+	// EndMarker, nil for a variant where the end marker does not apply, is
+	// the marker at the end; FirstSample is T1's first real sample and Mix
+	// self-test 4a's assertions, each nil where the run has none.
+	EndMarker   *EndMarker   `json:"endMarker,omitempty"`
 	FirstSample *FirstSample `json:"firstSample,omitempty"`
 	Mix         *Mix         `json:"mix,omitempty"`
+}
+
+// EndMarker is a judge.EndMarker: the last marker received whole before
+// the BYE, its second, and its frame in the recording, -1 if none.
+type EndMarker struct {
+	Status judge.EndStatus `json:"status"`
+	Second int             `json:"second"`
+	Pos    int64           `json:"pos"`
 }
 
 // FirstSample is the first sample from the peer placed in the recording:
