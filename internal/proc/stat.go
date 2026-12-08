@@ -23,9 +23,9 @@ import (
 	"strings"
 )
 
-// startTicks returns the start time, field 22, of a /proc/<pid>/stat file.
+// StartTicks returns the start time, field 22, of a /proc/<pid>/stat file.
 // The command name before it may hold spaces and parentheses.
-func startTicks(stat []byte) (uint64, error) {
+func StartTicks(stat []byte) (uint64, error) {
 	i := bytes.LastIndexByte(stat, ')')
 	if i < 0 {
 		return 0, errors.New("proc: stat without a command name")

@@ -22,13 +22,13 @@ func TestStartTicks(t *testing.T) {
 	// Fields 3 to 24 after the command name; field 22 is 4242.
 	rest := " S 1 1 1 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 4242 0 0"
 	for _, comm := range []string{"(sleep)", "(a b)", "(x) (y))"} {
-		if got, err := startTicks([]byte("17 " + comm + rest)); err != nil || got != 4242 {
-			t.Errorf("startTicks with %s = %d, %v, want 4242", comm, got, err)
+		if got, err := StartTicks([]byte("17 " + comm + rest)); err != nil || got != 4242 {
+			t.Errorf("StartTicks with %s = %d, %v, want 4242", comm, got, err)
 		}
 	}
 	for _, stat := range []string{"17 sleep S 1", "17 (sleep) S 1 1"} {
-		if _, err := startTicks([]byte(stat)); err == nil {
-			t.Errorf("startTicks(%q) took a broken stat", stat)
+		if _, err := StartTicks([]byte(stat)); err == nil {
+			t.Errorf("StartTicks(%q) took a broken stat", stat)
 		}
 	}
 }
