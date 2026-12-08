@@ -396,16 +396,10 @@ func TestRunSettlesLeftIntents(t *testing.T) {
 		}
 		leaveIntent(t, tn, dir, in)
 		r := startRunIn(t, tn, dir)
+		// Published once the record is reconciled and synced.
 		r.devices(t, 1)
-		var perr error
-		for range 5 {
-			if _, perr = tn.prepare(t); perr == nil {
-				break
-			}
-			time.Sleep(2 * period)
-		}
-		if perr != nil {
-			t.Errorf("%s: Prepare after the restart: %v", c.name, perr)
+		if _, err := tn.prepare(t); err != nil {
+			t.Errorf("%s: Prepare after the restart: %v", c.name, err)
 		}
 		if err := r.stop(); err != nil {
 			t.Errorf("%s: %v", c.name, err)
