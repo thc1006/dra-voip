@@ -120,14 +120,15 @@ func Command(args []string, stdout, stderr io.Writer) int {
 // on a bad page, Corrupt.
 func verifyFile(path, productUUID string) (r Report) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	var at [][]byte
 	defer func() {
 		p := recover()
 		if p == nil {
 			return
 		}
-		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p)}
+		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p), Path: at}
 		if f, ok := p.(interface{ Addr() uintptr }); ok {
-			r = Report{Verdict: Incomplete, Evidence: fmt.Sprintf("fault at %#x: %v", f.Addr(), p)}
+			r = Report{Verdict: Incomplete, Evidence: fmt.Sprintf("fault at %#x: %v", f.Addr(), p), Path: at}
 		}
 	}()
 	f, err := os.Open(path)
@@ -160,7 +161,7 @@ func verifyFile(path, productUUID string) (r Report) {
 		if r, err = checkSchemaAndOwner(tx, productUUID); err != nil || r.Verdict != 0 {
 			return err
 		}
-		return verifyCounts(tx)
+		return scan(tx, &at)
 	})
 	if checked != nil {
 		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}

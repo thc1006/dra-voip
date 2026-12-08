@@ -17,6 +17,7 @@ limitations under the License.
 package state
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -75,5 +76,67 @@ func TestVerifySchemaAndOwner(t *testing.T) {
 	})
 	if r := verifyBytes(t, path, newer); r.Verdict != Unreadable {
 		t.Errorf("schema 2: %+v, want unreadable", r)
+	}
+}
+
+// One key less or one more in any bucket of a whole file is Corrupt, and
+// stays so after an unrelated write.
+func TestVerifyScan(t *testing.T) {
+	path, b := scenarioFile(t)
+	var buckets [][][]byte
+	for _, v := range storedValues(t) {
+		if len(buckets) == 0 || !bytes.Equal(bytes.Join(buckets[len(buckets)-1], []byte("/")), bytes.Join(v.path, []byte("/"))) {
+			buckets = append(buckets, v.path)
+		}
+	}
+	for _, p := range buckets {
+		for _, more := range []bool{false, true} {
+			c := edited(t, path, b, func(tx *bolt.Tx) error {
+				bk := bucketAt(tx, p)
+				c := bk.Cursor()
+				k, v := c.First()
+				for v == nil {
+					k, v = c.Next()
+				}
+				if !more {
+					return bk.Delete(k)
+				}
+				h, payload, err := Open(p, k, v)
+				for k = bytes.Clone(k); bk.Get(k) != nil; {
+					k[len(k)-1]++
+				}
+				return errors.Join(err, bk.Put(k, Seal(p, k, h, payload)))
+			})
+			if r := verifyBytes(t, path, c); r.Verdict != Corrupt && (!more || r.Verdict != Unreadable) {
+				t.Errorf("%q, one more %v: %+v, want corrupt", p, more, r)
+			}
+		}
+	}
+
+	less := edited(t, path, b, func(tx *bolt.Tx) error {
+		k, err := UIDKey(testUID)
+		return errors.Join(err, tx.Bucket([]byte("claims.revoked")).Delete(k))
+	})
+	later := edited(t, path, less, func(tx *bolt.Tx) error {
+		l := &LocalTx{tx}
+		_, err := l.AddClaim(Revoked, "0b6c1b0e-6a39-4f5e-9d6c-2f1e8a7b4c30", ClaimEntry{testRecord, "", 1, SourceUnprepare})
+		return errors.Join(err, l.AddBoot("0b6c1b0e-6a39-4f5e-9d6c-2f1e8a7b4c31", Boot{}))
+	})
+	if r := verifyBytes(t, path, later); r.Verdict != Corrupt {
+		t.Errorf("a key gone, then two writes: %+v, want corrupt", r)
+	}
+
+	for name, f := range map[string]func(tx *bolt.Tx) error{
+		"stray bucket":      func(tx *bolt.Tx) error { _, err := tx.Bucket([]byte("boots")).CreateBucket([]byte("x")); return err },
+		"stray root bucket": func(tx *bolt.Tx) error { _, err := tx.CreateBucket([]byte("x")); return err },
+		"root bucket gone":  func(tx *bolt.Tx) error { return tx.DeleteBucket([]byte("claims.retired")) },
+		"meta key gone":     func(tx *bolt.Tx) error { return tx.Bucket(metaPath[0]).Delete([]byte("dbID")) },
+		"crc32c of a record": func(tx *bolt.Tx) error {
+			return tx.Bucket([]byte("rec")).Bucket([]byte(testRecord)).Put([]byte("gen"), []byte("DV"))
+		},
+	} {
+		if r := verifyBytes(t, path, edited(t, path, b, f)); r.Verdict != Corrupt {
+			t.Errorf("%s: %+v, want corrupt", name, r)
+		}
 	}
 }

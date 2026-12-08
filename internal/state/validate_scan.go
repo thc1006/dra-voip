@@ -17,8 +17,10 @@ limitations under the License.
 package state
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"slices"
 
 	bolt "go.etcd.io/bbolt"
@@ -44,4 +46,59 @@ func checkSchemaAndOwner(tx *bolt.Tx, machine string) (Report, error) {
 		return Report{Verdict: Foreign, Evidence: fmt.Sprintf("product UUID %s, this machine's is %s", pu.ProductUUID, machine)}, nil
 	}
 	return Report{}, nil
+}
+
+// scan is verification step 4: it opens every value, checks that each
+// bucket is one the format has and that meta holds its keys, and then
+// checks the counts. *at is the path it reads, for a panic.
+func scan(tx *bolt.Tx, at *[][]byte) error {
+	var walk func(b *bolt.Bucket, path [][]byte) error
+	walk = func(b *bolt.Bucket, path [][]byte) error {
+		return b.ForEach(func(k, v []byte) error {
+			*at = append(path[:len(path):len(path)], bytes.Clone(k))
+			if v != nil {
+				_, _, err := OpenAny(path, k, v)
+				return err
+			}
+			if !bucketAllowed(*at) {
+				return &ValueError{Corrupt, *at, "no bucket belongs here"}
+			}
+			return walk(b.Bucket(k), *at)
+		})
+	}
+	var roots []string
+	if err := tx.ForEach(func(name []byte, b *bolt.Bucket) error {
+		roots = append(roots, string(name))
+		*at = [][]byte{bytes.Clone(name)}
+		if !bucketAllowed(*at) {
+			return &ValueError{Corrupt, *at, "no bucket belongs here"}
+		}
+		return walk(b, *at)
+	}); err != nil {
+		return err
+	}
+	if !slices.Equal(roots, slices.Sorted(slices.Values(rootBuckets))) {
+		return &ValueError{Corrupt, nil, fmt.Sprintf("root buckets %q", roots)}
+	}
+	if n := keys(tx.Bucket(metaPath[0])); n != uint64(len(metaKinds)) {
+		return &ValueError{Corrupt, metaPath, fmt.Sprintf("%d keys, schema %d has %v", n, TargetSchema, slices.Sorted(maps.Keys(metaKinds)))}
+	}
+	return verifyCounts(tx)
+}
+
+// bucketAllowed reports whether the format has a bucket at path.
+// archive/<incarnation>/<record> holds what rec/<record> holds.
+func bucketAllowed(path [][]byte) bool {
+	if len(path) >= 3 && string(path[0]) == "archive" {
+		path = append([][]byte{[]byte("rec")}, path[2:]...)
+	}
+	switch len(path) {
+	case 1:
+		return slices.Contains(rootBuckets, string(path[0]))
+	case 2:
+		return string(path[0]) == "rec" || string(path[0]) == "archive"
+	case 3:
+		return string(path[0]) == "rec" && (string(path[2]) == "wid" || slices.Contains(recordBuckets, string(path[2])))
+	}
+	return false
 }
