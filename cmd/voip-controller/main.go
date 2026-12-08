@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Command voip-controller answers the witness requests of the nodes.
+// Command voip-controller answers the witness requests of the nodes and
+// creates the relays listed in the managed namespaces.
 package main
 
 import (
@@ -25,6 +26,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"k8s.io/client-go/kubernetes"
@@ -36,20 +38,21 @@ import (
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
 // newClient connects to the cluster; a seam for tests.
-var newClient = func(kubeconfig string) (controller.Client, error) {
+var newClient = func(kubeconfig string) (controller.Client, kubernetes.Interface, error) {
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	eo, err := kube.NewEO(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	kc, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
+	c, err := controller.NewKube(eo, kc.CoreV1(), os.Getenv("POD_NAMESPACE"), os.Getenv("POD_NAME"))
+	return c, kc, err
 }
 
 // run returns 2 for a usage error and 1 when the controller stops on an
@@ -59,6 +62,11 @@ func run(args []string, stderr io.Writer) int {
 	f.SetOutput(stderr)
 	source := f.String("witness-source", "", "kamailio, or none to answer witnesses without Kamailio (required)")
 	kubeconfig := f.String("kubeconfig", "", "kubeconfig file; in a Pod, the in-cluster config")
+	namespaces := f.String("managed-namespaces", "", "comma-separated namespaces whose relays to create; none if empty")
+	var relay controller.RelayPod
+	f.StringVar(&relay.RelayImage, "relay-image", "", "voip-relay's image, NAME@sha256:... (required with --managed-namespaces)")
+	f.StringVar(&relay.RTPengineImage, "rtpengine-image", "", "the RTPengine image the relays run in (required with --managed-namespaces)")
+	f.BoolVar(&relay.DemoMedia, "relay-demo-media", false, "relays start RTPengine without ConfirmStart, for the demo only")
 	if err := f.Parse(args); err != nil {
 		return 2
 	}
@@ -71,7 +79,11 @@ func run(args []string, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
-	c, err := newClient(*kubeconfig)
+	if *namespaces != "" && (relay.RelayImage == "" || relay.RTPengineImage == "") {
+		warn(fmt.Errorf("--managed-namespaces needs --relay-image and --rtpengine-image"))
+		return 2
+	}
+	c, kc, err := newClient(*kubeconfig)
 	if err != nil {
 		warn(err)
 		return 1
@@ -79,6 +91,12 @@ func run(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log := slog.New(slog.NewTextHandler(stderr, nil))
+	if *namespaces != "" {
+		if err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, strings.Split(*namespaces, ",")); err != nil {
+			warn(err)
+			return 1
+		}
+	}
 	if err := controller.Run(ctx, controller.Config{WitnessSource: *source, Client: c, Log: log}); err != nil && ctx.Err() == nil {
 		warn(err)
 		return 1

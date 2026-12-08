@@ -24,13 +24,16 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	coreinformers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
 )
 
 // inputName is the administrator's list of a managed namespace's relays.
@@ -80,6 +83,8 @@ type Relays struct {
 	logged map[string]bool
 	// When stop last reported each reason/namespace.
 	stopped map[string]time.Time
+	// done is closed when what Start started has ended.
+	done chan struct{}
 }
 
 // NewRelays returns the Relays whose Pods run pod. warn records a Warning
@@ -106,6 +111,71 @@ func (r *Relays) stop(ctx context.Context, ns, reason, why string) {
 	}
 	r.stopped[key] = time.Now()
 	r.event(ctx, reason, fmt.Sprintf("%s: %s, so no relay is created there", ns, why))
+}
+
+// relayResync is how often a namespace is synced when nothing changes,
+// which also tries again what failed.
+const relayResync = 30 * time.Second
+
+// Start syncs each of namespaces when one of its ConfigMaps or Pods
+// changes, and every relayResync, until ctx ends.
+func (r *Relays) Start(ctx context.Context, namespaces []string) error {
+	if r.pod.DemoMedia {
+		r.event(ctx, "RelayDemoMedia", "relays run with --demo-media: RTPengine starts without ConfirmStart, so production must not use it")
+	}
+	var mu sync.Mutex
+	changed := map[string]bool{}
+	wake := make(chan struct{}, 1)
+	var informers []cache.SharedIndexInformer
+	for _, ns := range namespaces {
+		mark := func() {
+			mu.Lock()
+			changed[ns] = true
+			mu.Unlock()
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		h := cache.ResourceEventHandlerFuncs{AddFunc: func(any) { mark() }, UpdateFunc: func(_, _ any) { mark() }, DeleteFunc: func(any) { mark() }}
+		for _, inf := range []cache.SharedIndexInformer{
+			coreinformers.NewConfigMapInformer(r.client, ns, relayResync, cache.Indexers{}),
+			coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{}),
+		} {
+			if _, err := inf.AddEventHandler(h); err != nil {
+				return err
+			}
+			informers = append(informers, inf)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, inf := range informers {
+		wg.Go(func() { inf.RunWithContext(ctx) })
+	}
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			}
+			mu.Lock()
+			todo := slices.Sorted(maps.Keys(changed))
+			clear(changed)
+			mu.Unlock()
+			for _, ns := range todo {
+				if err := r.sync(ctx, ns); err != nil {
+					r.log.Warn("relays not synced", "namespace", ns, "err", err)
+				}
+			}
+		}
+	})
+	r.done = make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(r.done)
+	}()
+	return nil
 }
 
 // once is true the first time it is called with key.

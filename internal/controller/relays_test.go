@@ -255,3 +255,34 @@ func TestStep2RetriesInSameProcess(t *testing.T) {
 		t.Errorf("Pods %q and events %q, want %q and LedgerMissing", got, ev, want)
 	}
 }
+
+func TestRelaysStart(t *testing.T) {
+	c := cluster(ledger(nil))
+	w, err := c.CoreV1().Pods("voip-ns1").Watch(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	demo := images
+	demo.DemoMedia = true
+	var ev events
+	r := NewRelays(c, demo, ev.warn, quiet)
+	ctx, cancel := context.WithCancel(t.Context())
+	if err := r.Start(ctx, []string{"voip-ns1"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); <-r.done })
+	if !slices.Equal(ev, events{"RelayDemoMedia"}) {
+		t.Errorf("events %q, want RelayDemoMedia", ev)
+	}
+	if _, err := c.CoreV1().ConfigMaps("voip-ns1").Create(t.Context(), input(map[string]string{"relay-1": ""}), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-w.ResultChan():
+		if p, ok := e.Object.(*corev1.Pod); !ok || p.Name != "relay-1" {
+			t.Errorf("watched %s %v, want relay-1 created", e.Type, e.Object)
+		}
+	case <-time.After(time.Minute):
+		t.Error("no relay Pod a minute after voip-relays was created")
+	}
+}
