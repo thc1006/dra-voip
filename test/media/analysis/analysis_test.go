@@ -31,6 +31,7 @@ import (
 func sample() analysis.Analysis {
 	at := time.Date(2026, 12, 8, 12, 0, 5, 123456789, time.UTC)
 	end := analysis.EndMarker(judge.EndMarker{Status: judge.EndLocated, Second: 19, Pos: 152080})
+	delay := analysis.Delay(judge.Delay{Least: 3900, Most: 4100, Maybe: true})
 	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	return analysis.Analysis{
 		RunID: "20261208T133856Z-b34d",
@@ -39,7 +40,8 @@ func sample() analysis.Analysis {
 		Directions: []analysis.Direction{{Direction: d, TransitMaxMs: 1.5, SentOnly: 1, W0MinusBoundMs: 4.25, FirstRTPOffsetMs: 31,
 			LengthMinusDisconnectMs: -0.5, RTPGapFrom: at, RTPGapTo: at.Add(300 * time.Millisecond),
 			Arrival: analysis.Column{Clear: 998, Violation: 1}, Delivery: analysis.Column{Clear: 999},
-			ReceivingVM: "not covered", EndMarker: &end}},
+			ReceivingVM: "not covered", EndMarker: &end,
+			Tail: &analysis.Tail{Frame: 44960, Delay: &delay, AnchorGapLowerMs: 380.5, AnchorGapUpperMs: 405}}},
 		Judgments: []judge.Judgment{{ID: "j1", Direction: d, Kind: judge.NegativeArrival, Result: judge.Fail,
 			Reasons: []string{judge.AcceptanceDDir.Reason("1 packet late")}, Evidence: []string{"capture/bridge.pcap"},
 			EvidenceFrom: at, EvidenceTo: at.Add(time.Second), Notes: []string{"n"},
@@ -68,7 +70,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Errorf("second write differs:\n%s\nwant\n%s", second, first)
 	}
 	for _, key := range []string{`"callID": "c1"`, `"kind": "negative-arrival"`, `"unparsedSIP": 1`, `"evidenceFrom": "2026-12-08T12:00:05.123456789Z"`,
-		`"second": 19`, `"pos": 152080`} {
+		`"second": 19`, `"pos": 152080`, `"possiblyOver": true`, `"anchorGapUpperMs": 405`} {
 		if !strings.Contains(string(first), key) {
 			t.Errorf("%s has no %s", analysis.File, key)
 		}

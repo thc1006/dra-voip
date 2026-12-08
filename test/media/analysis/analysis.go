@@ -88,6 +88,31 @@ type Direction struct {
 	EndMarker   *EndMarker   `json:"endMarker,omitempty"`
 	FirstSample *FirstSample `json:"firstSample,omitempty"`
 	Mix         *Mix         `json:"mix,omitempty"`
+	// Tail is nil without an injection.
+	Tail *Tail `json:"tail,omitempty"`
+}
+
+// Tail is judge.Tail's start of the negative window, with the jitter
+// buffer delay of the last packet before the injection and the bounds of
+// the widest anchor gap from the injection to the window.
+type Tail struct {
+	Frame   int64 `json:"frame"`
+	Derived bool  `json:"derived"`
+	// Lag is a derived tail's lag in callbacks.
+	Lag int64 `json:"lag"`
+	// Delay is nil when that packet was not placed.
+	Delay            *Delay  `json:"delay"`
+	AnchorGapLowerMs float64 `json:"anchorGapLowerMs"`
+	AnchorGapUpperMs float64 `json:"anchorGapUpperMs"`
+}
+
+// Delay is a judge.Delay: the least and most jitter buffer delay in
+// frames, and whether the least and the most are over the derived delay.
+type Delay struct {
+	Least   int64 `json:"leastFrames"`
+	Most    int64 `json:"mostFrames"`
+	Exceeds bool  `json:"overDerived"`
+	Maybe   bool  `json:"possiblyOver"`
 }
 
 // EndMarker is a judge.EndMarker: the last marker received whole before
