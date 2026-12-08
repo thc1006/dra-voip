@@ -41,6 +41,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -73,8 +74,10 @@ and run.json has the injection.
 
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
-and changes nothing in DIR. Exit status: 0 when every check is ok, 1 when a
-check failed or the directory has no call.json, 2 for a usage error.
+and changes nothing in DIR. It checks G0a's addresses, so it refuses a run
+of -network. Exit status: 0 when every check is ok, 1 when a check failed
+or the directory has no call.json, 2 for a usage error or a run of
+-network.
 
 ng-sizes reads the capture of the finished G0a run in DIR and writes each NG
 request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
@@ -215,9 +218,17 @@ func analyzeDir(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	c, err := g0a.ReadCall(*dir)
+	var onG0a bool
+	if err == nil {
+		onG0a, err = g0aRun(*dir)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "g0run analyze: %v\n", err)
 		return 1
+	}
+	if !onG0a {
+		_, _ = fmt.Fprintf(stderr, "g0run analyze: %s is not a run on G0a's network: Kamailio had other relays\n", *dir)
+		return 2
 	}
 	checks := g0a.MaskPaths(*dir, analyze(*dir, topology.G0a(), c))
 	if err := g0a.WriteReport(stdout, checks); err != nil {
@@ -228,6 +239,17 @@ func analyzeDir(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// g0aRun says whether run directory dir is of G0a's network: a run of
+// -network has its kind network's relay in Kamailio's sets.
+func g0aRun(dir string) (bool, error) {
+	var want bytes.Buffer
+	if err := kamailiocfg.WriteSets(&want, topology.G0a()); err != nil {
+		return false, err
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-sets.cfg"))
+	return bytes.Equal(got, want.Bytes()), err
 }
 
 func ngSizes(args []string, stdout, stderr io.Writer) int {

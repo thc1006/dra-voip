@@ -151,6 +151,21 @@ func TestKindNetwork(t *testing.T) {
 	}
 }
 
+func TestAnalyzeKind(t *testing.T) {
+	k, err := topology.Kind("dravoip-g1-demo", netip.MustParsePrefix("10.89.1.0/24"), netip.MustParseAddr("10.89.1.3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "run")
+	if err := g0a.Prepare(out, g0a.NewRunID(), k, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second}, 0, "podman"); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := run2("analyze", "-out", out)
+	if want := "not a run on G0a's network"; code != 2 || stdout != "" || !strings.Contains(stderr, want) {
+		t.Errorf("analyze of a kind run: exit %d, stdout %q, stderr %q; want 2, nothing and %q", code, stdout, stderr, want)
+	}
+}
+
 func TestTcpdumpByRuntime(t *testing.T) {
 	for runtime, want := range map[string]string{"podman": "podman", "docker": "sudo"} {
 		called := fakePodman(t, "")
