@@ -96,10 +96,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     printf "%s\n" started "dravoip-event {\"seq\": 1, \"kind\": \"prepare\"}" \
       "dravoip-event {\"seq\": 2, \"kind\": \"unprepare\"}" "dravoip-event {\"seq\": 3, \"kind\": \"prepare\"}" ;;
   "get pods") printf "%s\n" "node-a dravoip-g1-demo-worker" "node-b dravoip-g1-demo-worker2" ;;
+  # Each read is newer than the one before: the RelayEpoch is e<reads>.
   "get endpointownerships,relayepochs,resourceslices")
-    if [[ $* != *json* ]]; then echo "kind: List"; exit; fi
-    echo "{\"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"}},
-      {\"kind\": \"RelayEpoch\", \"metadata\": {\"name\": \"e1\"}},
+    n=$(grep -c "get endpointownerships" "$FAKE_LOG/kubectl")
+    echo "{\"kind\": \"List\", \"items\": [{\"kind\": \"EndpointOwnership\", \"metadata\": {\"name\": \"demo.10.89.1.3\"}},
+      {\"kind\": \"RelayEpoch\", \"metadata\": {\"name\": \"e$n\"}},
       {\"kind\": \"ResourceSlice\", \"spec\": {\"devices\": [{\"name\": \"d1\", \"taints\": [{}]}, {\"name\": \"d2\"}]}}]}" ;;
 esac'
 
@@ -150,13 +151,13 @@ check "demo deletes the relay" logged kubectl "delete -n voip-ns1 pod/relay-1 --
 check "demo keeps the relay's termination message" grep -qx "demo media" "$tmp/out/relay-termination.txt"
 check "demo waits for relay-1 to be gone" logged kubectl "wait -n voip-ns1 --for=delete pod/relay-1"
 check "demo keeps the relay's log" test -e "$tmp/out/relay.log"
-for f in 1-chart 2-relay 3-relay-end; do
-  check "demo keeps a snapshot $f" grep -qx "kind: List" "$tmp/out/summary/$f.yaml"
+for f in 1-chart:e1 2-relay:e2 3-relay-end:e3; do
+  check "demo keeps a snapshot ${f%:*} read once" test "$(jq -r '.items[1].metadata.name' "$tmp/out/summary/${f%:*}.json")" == "${f#*:}"
 done
 check "demo says what each snapshot shows" test "$(head -n 3 "$tmp/out/summary/summary.txt")" == \
-  "$(printf '%s: %s: EndpointOwnership [demo.10.89.1.3], RelayEpoch [e1], 2 devices, 1 tainted\n' \
-    1-chart.yaml "the chart installed" 2-relay.yaml "relay-1 Ready with a RelayEpoch" \
-    3-relay-end.yaml "relay-1 gone and its block Available")"
+  "$(printf '%s: %s: EndpointOwnership [demo.10.89.1.3], RelayEpoch [%s], 2 devices, 1 tainted\n' \
+    1-chart.json "the chart installed" e1 2-relay.json "relay-1 Ready with a RelayEpoch" e2 \
+    3-relay-end.json "relay-1 gone and its block Available" e3)"
 for pod in a:worker b:worker2; do
   node=${pod#*:}
   check "demo keeps dra-voip-node's log on $node" logged kubectl "logs -n dra-voip-system node-${pod%:*} --all-containers"

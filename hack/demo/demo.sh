@@ -91,17 +91,17 @@ ended() {
   [[ -s $out/relay-termination.txt ]]
 }
 
-# snapshot NAME STATE writes the objects to OUT_DIR/summary/NAME.yaml and
-# a line on what they hold, after STATE, to summary.txt.
+# snapshot NAME STATE writes the objects to OUT_DIR/summary/NAME.json and,
+# from that file, a line on what they hold after STATE to summary.txt.
 snapshot() {
-  local objects=endpointownerships,relayepochs,resourceslices
-  "${kubectl[@]}" get "$objects" -o yaml >"$out/summary/$1.yaml"
-  "${kubectl[@]}" get "$objects" -o json | jq -r --arg f "$1.yaml" --arg state "$2" '
+  local f=$out/summary/$1.json
+  "${kubectl[@]}" get endpointownerships,relayepochs,resourceslices -o json >"$f"
+  jq -r --arg f "$1.json" --arg state "$2" '
     def named(k): [.items[] | select(.kind == k) | .metadata.name];
     [.items[] | select(.kind == "ResourceSlice") | .spec.devices[]?] as $d |
     "\($f): \($state): EndpointOwnership [\(named("EndpointOwnership") | join(" "))], " +
     "RelayEpoch [\(named("RelayEpoch") | join(" "))], \($d | length) devices, " +
-    "\([$d[] | select((.taints // []) | length > 0)] | length) tainted"' >>"$out/summary/summary.txt"
+    "\([$d[] | select((.taints // []) | length > 0)] | length) tainted"' "$f" >>"$out/summary/summary.txt"
 }
 
 # node_logs writes the log of each dra-voip-node Pod, and the event lines
