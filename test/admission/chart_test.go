@@ -69,8 +69,11 @@ func install(t *testing.T, e *env) {
 	if err != nil {
 		t.Fatalf("helm template: %v: %s", err, stderr.Bytes())
 	}
+	// Without a controller manager, the Pods need their default
+	// ServiceAccount made by hand.
 	for _, ns := range []string{system, managed, unmanaged} {
 		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}})
+		mustCreate(t, e.Admin(), map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "default", "namespace": ns}})
 	}
 	mustCreate(t, e.Admin(), map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
 		"metadata": map[string]any{"name": adminGroup},

@@ -1,0 +1,37 @@
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# No one, administrators included, runs another process in a relay Pod: one
+# could start a second RTPengine on the block's free ports (design 7.5).
+# Debugging uses logs and the node's own tools.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relay-interactive.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/exec, pods/attach]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods/ephemeralcontainers]
+  validations:
+    - expression: "false"
+      message: no one execs into, attaches to or adds an ephemeral container to a Pod in a relay namespace
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relay-interactive.dra.voip
+spec:
+  policyName: relay-interactive.dra.voip
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson .Values.managedNamespaces }}
