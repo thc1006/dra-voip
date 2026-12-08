@@ -20,9 +20,11 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -251,6 +253,34 @@ func TestAuthorizeSameProcessAgain(t *testing.T) {
 	}
 	if b := tn.block(t); b.Epoch.String() != first.Epoch {
 		t.Errorf("block epoch %v, want %s", b.Epoch, first.Epoch)
+	}
+}
+
+// Kubelet may start a Pod with the CDI device of an earlier allocation
+// without calling the driver: Pod B presents the device of claim C, which
+// Pod A holds and started on. B gets no start, and the block's record,
+// here and on the API, stays as it is.
+func TestAuthorizeOtherPodPresentsDevice(t *testing.T) {
+	tn := newTestNode(t)
+	pod := testPod // of the process that asks
+	tn.Caller = func(_, pid int, podUID string) (proc.Identity, error) {
+		if pod != podUID {
+			return proc.Identity{}, fmt.Errorf("caller in Pod %s, not %s", pod, podUID)
+		}
+		return proc.Identity{PID: pid, StartTicks: 7, BootID: testUID, PIDNamespace: 1}, nil
+	}
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	if r := tn.authorize(t); r.Result != authority.OK {
+		t.Fatalf("Pod A: reply %+v", r)
+	}
+	before, versions := tn.block(t), len(tn.api.history)
+	pod = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	if r := tn.authorize(t); r.Result != authority.CallerRejected && r.Result != authority.AlreadyAuthorized {
+		t.Errorf("Pod B: reply %+v, want %s or %s", r, authority.CallerRejected, authority.AlreadyAuthorized)
+	}
+	if b := tn.block(t); !reflect.DeepEqual(b, before) || len(tn.api.history) != versions {
+		t.Errorf("block %+v with %d record versions, want %+v with %d", b, len(tn.api.history), before, versions)
 	}
 }
 
