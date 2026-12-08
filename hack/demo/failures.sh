@@ -24,8 +24,10 @@
 # Then dra-voip-node leaves the worker, the worker's state.db is removed
 # and the node comes back: the EndpointOwnership remembers that the block
 # was granted, so the node stops on row 9 of the reconcile table before it
-# registers and does not publish the block again as free. Each check
-# goes to OUT_DIR/failures.txt. The cluster is deleted at the end.
+# registers and writes no slice. The worker's slices that list the block,
+# before and after, go to OUT_DIR/slices-before-loss.json and
+# OUT_DIR/slices-after-loss.json. Each check goes to OUT_DIR/failures.txt.
+# The cluster is deleted at the end.
 
 set -o errexit -o nounset -o pipefail
 
@@ -46,6 +48,12 @@ say() { echo "failures: $*" | tee -a "$out/failures.txt"; }
 fail() {
   say "$*" >&2
   exit 1
+}
+# granted_slices prints the worker's slices that list $device: name,
+# resourceVersion and the device as published.
+granted_slices() {
+  "${kubectl[@]}" get resourceslices -o json | jq --arg n "$worker" --arg d "$device" '[.items[] | select(.spec.nodeName == $n) |
+    {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
 }
 
 say "a second process for one claim"
@@ -83,6 +91,8 @@ device=$(jq -r '.items[0].spec.blocks[0].name' <<<"$eo")
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type merge \
   -p '{"spec":{"template":{"spec":{"nodeSelector":{"dra.voip/demo":"away"}}}}}'
 "${kubectl[@]}" wait -n dra-voip-system --for=delete pod -l app.kubernetes.io/name=dra-voip-node --timeout=120s
+# What the node wrote last stays in the API after it left.
+granted_slices >"$out/slices-before-loss.json"
 podman exec "$worker" rm /var/lib/dra-voip/state.db
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type json \
   -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/dra.voip~1demo"}]'
@@ -98,8 +108,11 @@ until stopped=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io
 done
 "${kubectl[@]}" logs -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --tail=-1 >"$out/node-after-loss.log" || true
 [[ $stopped == "$want" ]] || fail "dra-voip-node stopped with \"$stopped\", not \"$want\"; see $out/node-after-loss.log"
-if "${kubectl[@]}" get resourceslices -o json |
-  jq -e --arg n "$worker" --arg d "$device" '.items[] | select(.spec.nodeName == $n) | .spec.devices[]? | select(.name == $d)' >/dev/null; then
-  fail "$worker publishes $device again after losing its records; see $out/node-after-loss.log"
-fi
+granted_slices >"$out/slices-after-loss.json"
+compare=(--slurpfile before "$out/slices-before-loss.json" "$out/slices-after-loss.json")
+jq -e '($before[0] | map(.device.taints // []) | add // []) as $t | all(.[]; .device.taints // [] | contains($t))' "${compare[@]}" >/dev/null ||
+  fail "$worker shows $device without the taints it had; see $out/slices-after-loss.json"
+# A slice deleted since is no new write.
+jq -e 'all(.[]; . as $s | $before[0] | any(.name == $s.name and .resourceVersion == $s.resourceVersion))' "${compare[@]}" >/dev/null ||
+  fail "$worker publishes $device again after losing its records; see $out/slices-before-loss.json and $out/slices-after-loss.json"
 say "done"
