@@ -23,8 +23,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -379,5 +381,81 @@ func TestReconcileStartRow11(t *testing.T) {
 	}
 	if b := tn.block(t); b.State != "Cleaning" || b.Epoch != (ids.EpochID{}) {
 		t.Errorf("block %s with epoch %v, want Cleaning with none", b.State, b.Epoch)
+	}
+}
+
+// reboot moves tn to boot otherUID with nonce 10, after boot testUID with
+// nonce 9, which wrote the record.
+func (tn *testNode) reboot(t *testing.T) {
+	t.Helper()
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return errors.Join(tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}), tx.AddBoot(otherUID, state.Boot{Nonce: ids.Nonce{10}}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn.BootID = otherUID
+	cfg := tn.Reconcile.Config
+	cfg.BootNonce = ids.Nonce{10}
+	tn.Reconcile = reconcile.New(cfg)
+}
+
+// A grant and a cooled block's relaxation of an earlier boot, whose CAS
+// took effect without an answer, are abandoned at start with the grant's
+// files, and the record gets this boot's nonce.
+func TestReconcileStartEarlierBootRelaxation(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		leave func(*testNode) error
+		want  string
+	}{
+		{"grant", func(tn *testNode) error {
+			_, err := tn.prepare(t)
+			return errors.Join(err, os.Mkdir(filepath.Join(tn.Claims, testUID), 0o700),
+				os.WriteFile(filepath.Join(tn.CDI, files.CDIFileName(testUID)), nil, 0o600))
+		}, "Available"},
+		{"cooled", func(tn *testNode) error {
+			tn.Boottime = func() int64 { return 42 + int64(CoolingTime) }
+			return tn.FinishCooling(t.Context())
+		}, "Cooling"},
+	} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		if c.name == "cooled" {
+			tn.cooling(t, 0)
+		}
+		tn.api.lostCAS = 1
+		if err := c.leave(tn); !errors.Is(err, reconcile.ErrUnknown) {
+			t.Fatalf("%s: %v, want an unknown CAS outcome", c.name, err)
+		}
+		tn.reboot(t)
+		ext := tn.api.eo.DeepCopy()
+		if err := tn.reconcileStart(t.Context(), ext); err != nil {
+			t.Errorf("%s: reconcileStart: %v", c.name, err)
+			continue
+		}
+		err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+			open, err := tx.Intents()
+			if i := slices.IndexFunc(open, func(in reconcile.Intent) bool { return !in.Abandoned }); i >= 0 {
+				t.Errorf("%s: intent %+v is open", c.name, open[i])
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := tn.gen(t)
+		if want := uint64(ext.Status.Generation); err != nil || g.LocalGen != want || g.AckedGen != want {
+			t.Errorf("%s: gens local %d acked %d, %v; want %d", c.name, g.LocalGen, g.AckedGen, err, want)
+		}
+		if b := tn.block(t); b.State != c.want || tn.api.eo.Status.BootNonce != (ids.Nonce{10}).String() {
+			t.Errorf("%s: block %s, record's nonce %s; want %s and this boot's", c.name, b.State, tn.api.eo.Status.BootNonce, c.want)
+		}
+		_, cfgErr := os.Lstat(filepath.Join(tn.Claims, testUID))
+		if _, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(testUID))); !errors.Is(err, fs.ErrNotExist) || !errors.Is(cfgErr, fs.ErrNotExist) {
+			t.Errorf("%s: CDI spec %v, config directory %v; want both gone", c.name, err, cfgErr)
+		}
 	}
 }

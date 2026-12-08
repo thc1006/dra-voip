@@ -33,7 +33,9 @@ import (
 
 	bolt "go.etcd.io/bbolt"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -86,7 +88,8 @@ func (e *RowError) Error() string {
 // start (design L415): row 5 completes an intent of this boot or an
 // initialization, row 6 initializes the record, row 11 goes on to row 12,
 // and row 12 is the normal case, where the first start of a boot writes
-// its bootNonce; a round without a conclusion is retried.
+// its bootNonce once the intents an earlier boot left are abandoned. A
+// round without a conclusion is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -147,7 +150,17 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return fmt.Errorf("%w: record %s: an initialization left open was settled", reconcile.ErrRetry, n.Record)
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
-	case d.Row != 12 && d.Then != 12:
+	case d.Row != 5 && d.Row != 12 && d.Then != 12:
+		return &RowError{n.Record, d.Row}
+	}
+	left, err := n.leaveBoot(ctx, e.BootNonce, l.OpenIntents)
+	switch {
+	case err != nil:
+		return err
+	case left:
+		// Row 11 for a CAS of an abandoned intent.
+		return n.reconcileStart(ctx, eo)
+	case d.Row == 5:
 		return &RowError{n.Record, d.Row}
 	}
 	open, err := n.settleLeft(ctx, l.OpenIntents)
@@ -155,6 +168,49 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return err
 	}
 	return n.writeNonce(ctx, eo)
+}
+
+// leaveBoot abandons the grants and relaxations an earlier boot left
+// open, with a grant's files (design L378), when the record does not
+// carry this boot's bootNonce: until it does, no relaxation of this boot
+// is sent. It reports whether it abandoned any.
+func (n *Node) leaveBoot(ctx context.Context, nonce ids.Nonce, intents []reconcile.Intent) (bool, error) {
+	if nonce == n.Reconcile.BootNonce {
+		return false, nil
+	}
+	left := false
+	for _, in := range intents {
+		if in.Abandoned || in.Init || in.Kind == reconcile.AuthorizeStart {
+			continue
+		}
+		if err := n.abandonLeft(ctx, in); err != nil {
+			return false, err
+		}
+		left = true
+	}
+	return left, nil
+}
+
+// abandonLeft abandons in once a grant's files are gone, under its
+// claim's per-UID lock, so that a crash between leaves it to the next
+// start.
+func (n *Node) abandonLeft(ctx context.Context, in reconcile.Intent) error {
+	abandon := func(ctx context.Context) error {
+		return n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
+	}
+	if in.Kind != reconcile.Grant {
+		return abandon(ctx)
+	}
+	uid := in.Body.ClaimUID
+	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(uid), locks.PerUIDWait)
+	if err != nil {
+		return fmt.Errorf("%w: per-UID lock of %s: %w", reconcile.ErrRetry, uid, err)
+	}
+	defer release()
+	if err := errors.Join(files.RemoveFile(n.CDI, files.CDIFileName(uid)), files.RemoveConfigDir(n.Claims, uid)); err != nil {
+		return err
+	}
+	return abandon(ctx)
 }
 
 // settleLeft settles the intents an earlier process left open (decision
