@@ -82,3 +82,14 @@ func TestNoRTPSendErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestNoRTPOneLine makes one "Error sending RTP" line invalid on its own,
+// in a call short enough that no gap is over 1020 ms.
+func TestNoRTPOneLine(t *testing.T) {
+	short := judge.CallInterval(msAt(1000), msAt(2500))
+	j := judge.NoRTPSender(dir, short, nil, "capture/bridge.pcap", []time.Time{msAt(1700)}, "ua-a/out/stdout.log", 10*time.Millisecond)
+	want := []string{judge.ToleranceSendErrorInterval.Reason("1 lines of Error sending RTP")}
+	if j.Result != judge.InjectionInvalid || !slices.Equal(j.Reasons, want) {
+		t.Errorf("one line: %s %q, want injection-invalid %q", j.Result, j.Reasons, want)
+	}
+}
