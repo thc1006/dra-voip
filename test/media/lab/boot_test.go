@@ -71,6 +71,9 @@ func TestParseDomainBoot(t *testing.T) {
 		"kernel child":    `<domain><os><kernel>/boot/a<x>/b</x>/c</kernel></os></domain>`,
 		"initrd child":    `<domain><os><kernel>/k</kernel><initrd>/i<x/></initrd></os></domain>`,
 		"cmdline child":   `<domain><os><kernel>/k</kernel><cmdline>ro <x>rw</x></cmdline></os></domain>`,
+		"kernel comment":  `<domain><os><kernel>/boot/a<!--x-->/c</kernel></os></domain>`,
+		"initrd pi":       `<domain><os><kernel>/k</kernel><initrd>/i<?x y?></initrd></os></domain>`,
+		"cmdline comment": `<domain><os><kernel>/k</kernel><cmdline>ro<!-- rw --></cmdline></os></domain>`,
 	} {
 		if b, err := ParseDomainBoot([]byte(doc)); err == nil {
 			t.Errorf("%s: ParseDomainBoot = %+v, nil; want an error", name, b)

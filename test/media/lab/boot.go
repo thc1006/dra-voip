@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 )
 
 // Boot is the direct kernel boot of a libvirt domain. Lab VMs boot this way,
@@ -36,18 +35,33 @@ type Boot struct {
 	Cmdline string `json:"cmdline"`
 }
 
-// textElem is an element read for its text; Children are the elements in
-// it, which encoding/xml would otherwise drop from the text.
-type textElem struct {
-	Text     string     `xml:",chardata"`
-	Children []struct{} `xml:",any"`
+// textElem is an element read for its text alone.
+type textElem struct{ Text string }
+
+// UnmarshalXML refuses an element, comment or processing instruction in
+// e, which encoding/xml would drop from the text.
+func (e *textElem) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch t := tok.(type) {
+		case xml.CharData:
+			e.Text += string(t)
+		case xml.EndElement:
+			return nil
+		default:
+			return errors.New("an element, comment or processing instruction inside <kernel>, <initrd> or <cmdline>")
+		}
+	}
 }
 
 // ParseDomainBoot reads the <os> boot elements of virsh dumpxml output. A
 // domain without <kernel>, such as one that boots from disk, is an error,
 // and so is anything ambiguous: a second <os>, <kernel>, <initrd> or
-// <cmdline>, an element inside one of the last three, or text or an
-// element outside <domain>.
+// <cmdline>, an element, comment or processing instruction inside one of
+// the last three, or text or an element outside <domain>.
 func ParseDomainBoot(data []byte) (Boot, error) {
 	var d struct {
 		XMLName xml.Name `xml:"domain"`
@@ -64,11 +78,6 @@ func ParseDomainBoot(data []byte) (Boot, error) {
 		return Boot{}, fmt.Errorf("domain XML has %d <os> elements, want 1", len(d.OS))
 	}
 	o := d.OS[0]
-	for _, e := range slices.Concat(o.Kernel, o.Initrd, o.Cmdline) {
-		if len(e.Children) > 0 {
-			return Boot{}, errors.New("domain XML has an element inside <kernel>, <initrd> or <cmdline>")
-		}
-	}
 	if len(o.Kernel) != 1 || o.Kernel[0].Text == "" {
 		return Boot{}, errors.New("domain XML needs one <os><kernel>; without it the domain does not boot a host kernel file")
 	}
