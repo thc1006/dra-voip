@@ -39,8 +39,8 @@ const (
 	preBlockAfter = 3 * time.Second
 )
 
-// timed is an nft rule, or for kind stop-relay the stop, that a run
-// injects at a time after the connect.
+// timed is an nft rule, or for kinds stop-relay and pause the stop and
+// pause of relay-1, that a run injects at a time after the connect.
 type timed struct {
 	after time.Duration
 	id    string
@@ -132,9 +132,12 @@ func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []timed) error {
 	}
 	for _, in := range ts {
 		r.until(at.Add(in.after))
-		if in.kind == "stop-relay" {
+		switch in.kind {
+		case "stop-relay":
 			err = r.stopRelay(ctx)
-		} else {
+		case "pause":
+			err = r.pauseRelay(ctx)
+		default:
 			err = r.inject(ctx, n, in.id, in.kind, in.rule)
 		}
 		if err != nil {

@@ -40,8 +40,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// stopID names the stop of relay-1.
-const stopID = "stop"
+// stopID names the stop of relay-1, pauseID its pause.
+const stopID, pauseID = "stop", "pause"
 
 // procRoot is where a run reads relay-1's /proc files; a variable for tests.
 var procRoot = "/proc"
@@ -71,8 +71,11 @@ func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop t
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
 	var ts []timed
+	if d.pauseAt > 0 {
+		ts = append(ts, timed{d.pauseAt, pauseID, "pause", ""})
+	}
 	if stop > 0 {
-		ts = []timed{{stop, stopID, "stop-relay", ""}}
+		ts = append(ts, timed{stop, stopID, "stop-relay", ""})
 	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
@@ -149,6 +152,25 @@ func readTarget(pid int) (runjson.Target, error) {
 	cmdline, cerr := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
 	t.Cmdline = strings.ReplaceAll(strings.TrimSuffix(string(cmdline), "\x00"), "\x00", " ")
 	return t, errors.Join(err, cerr)
+}
+
+// pauseRelay freezes relay-1 for 600 ms from the start of the pause; the
+// media it holds then reaches the UAs in a burst. The run's log has the
+// times read around each call.
+func (r *runner) pauseRelay(ctx context.Context) error {
+	name := containerName(r.t, r.t.Relays[0].Name)
+	clocked := func(verb string, f func(context.Context, string) error) (time.Time, error) {
+		t0 := r.d.now()
+		err := f(ctx, name)
+		return t0, r.step(fmt.Sprintf("%s %s: [%s, %s]", verb, name, utc(t0).Format(time.RFC3339Nano), utc(r.d.now()).Format(time.RFC3339Nano)), err)
+	}
+	t0, err := clocked("pause", r.rt.Pause)
+	if err != nil {
+		return err
+	}
+	r.until(t0.Add(600 * time.Millisecond))
+	_, err = clocked("unpause", r.rt.Unpause)
+	return err
 }
 
 // stopRelay stops relay-1; pidwatch, not podman, times its exit.

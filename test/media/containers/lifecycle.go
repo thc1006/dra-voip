@@ -75,6 +75,24 @@ func (r *Runtime) Stop(ctx context.Context, name string, timeout time.Duration) 
 	return err
 }
 
+// Pause freezes the processes of a container; Unpause thaws them.
+func (r *Runtime) Pause(ctx context.Context, name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	_, _, err := r.run(ctx, "pause", name)
+	return err
+}
+
+// Unpause thaws a container that Pause froze.
+func (r *Runtime) Unpause(ctx context.Context, name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	_, _, err := r.run(ctx, "unpause", name)
+	return err
+}
+
 // Remove force-removes a container.
 func (r *Runtime) Remove(ctx context.Context, name string) error {
 	if err := checkName(name); err != nil {

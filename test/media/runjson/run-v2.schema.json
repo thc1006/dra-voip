@@ -44,7 +44,8 @@
     "judgments": {"type": "array", "items": {"$ref": "#/$defs/Judgment"}, "description": "The conclusions the run is judged on."},
     "clocks": {"anyOf": [{"$ref": "#/$defs/Clocks"}, {"type": "null"}], "description": "Only for g0b and lab runs."},
     "lab": {"anyOf": [{"$ref": "#/$defs/Lab"}, {"type": "null"}], "description": "Only for g0b and lab runs."},
-    "g0aBridgeNetfilter": {"anyOf": [{"$ref": "#/$defs/G0aBridgeNetfilter"}, {"type": "null"}], "description": "The netfilter state of the G0a netns; only for G0a runs."}
+    "g0aBridgeNetfilter": {"anyOf": [{"$ref": "#/$defs/G0aBridgeNetfilter"}, {"type": "null"}], "description": "The netfilter state of the G0a netns; only for G0a runs."},
+    "jbDelay": {"anyOf": [{"$ref": "#/$defs/JBDelay"}, {"type": "null"}], "description": "Only for T2."}
   },
   "$defs": {
     "RunID": {"type": "string", "pattern": "^[0-9]{4}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]Z-[0-9a-f]{4}$"},
@@ -511,6 +512,20 @@
         "finishedAt": {"anyOf": [{"$ref": "#/$defs/FinishedAt"}, {"type": "null"}]},
         "diedEvent": {"anyOf": [{"type": "boolean"}, {"type": "null"}], "description": "Used only to cross-check finishedAt."},
         "nftCounter": {"anyOf": [{"$ref": "#/$defs/NFTCounter"}, {"type": "null"}]}
+      }
+    },
+    "JBOutcome": {"enum": ["pass", "fail", "undetermined", "invalid"]},
+    "JBDelay": {
+      "type": "object", "additionalProperties": false,
+      "required": ["outcome", "reason", "arrival", "empty", "latenessMs", "lowerMs", "upperMs", "anchorLeastMs", "anchorMostMs", "logClockMinMs", "logClockMaxMs"],
+      "description": "T2's jitter buffer delay of ua-b's last RTP before the stop, from its arrival at the bridge to its playout, in ms. A value not measured is null.",
+      "properties": {
+        "outcome": {"$ref": "#/$defs/JBOutcome"}, "reason": {"type": "string"},
+        "arrival": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]}, "empty": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "latenessMs": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "lowerMs": {"anyOf": [{"type": "number"}, {"type": "null"}]}, "upperMs": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "anchorLeastMs": {"anyOf": [{"type": "number"}, {"type": "null"}]}, "anchorMostMs": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "logClockMinMs": {"anyOf": [{"type": "number"}, {"type": "null"}]}, "logClockMaxMs": {"anyOf": [{"type": "number"}, {"type": "null"}]}
       }
     },
     "FinishedAt": {

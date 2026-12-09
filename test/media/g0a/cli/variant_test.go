@@ -153,3 +153,46 @@ func TestVariantPidwatch(t *testing.T) {
 		t.Errorf("pidwatch %q, evidence of %q, tools %v; want %s, M20 and no nftclock, which did not run", pidwatch, in.CaseID, in.Tools, want)
 	}
 }
+
+func TestVariantT2JBDelay(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	t2File, _ := filepath.Abs("../../runjson/testdata/g0a-t2.json")
+	stop := []runjson.Injection{{ID: "stop", Kind: "stop-relay", Observer: "pidwatch"}}
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+		s := g0a.Session{Call: g0a.CallRecord{Injections: stop}}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return s, err
+		}
+		return s, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	evidence = func(g0a.EvidenceInput) (runjson.Run, error) {
+		f, err := os.Open(t2File)
+		if err != nil {
+			return runjson.Run{}, err
+		}
+		defer func() { _ = f.Close() }()
+		r, err := runjson.Decode(f)
+		r.JBDelay = nil
+		return r, err
+	}
+	var measured []runjson.Injection
+	measureJBDelay = func(_ string, _ g0a.Call, in []runjson.Injection) runjson.JBDelay {
+		measured = in
+		return runjson.JBDelay{Outcome: "undetermined", Reason: "x"}
+	}
+	t.Cleanup(func() { runItem, measureJBDelay = g0a.RunItem, g0a.MeasureJBDelay })
+	out := filepath.Join(t.TempDir(), "run")
+	if code, _, stderr := run2("variant", "-case", "T2", "-out", out, "-oracle", oracleFile); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	f, err := os.Open(filepath.Join(out, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	r, err := runjson.Decode(f)
+	if err != nil || r.JBDelay == nil || r.JBDelay.Outcome != "undetermined" || !slices.Equal(measured, stop) {
+		t.Errorf("run.json jbDelay %+v (%v), measured on %+v; want the measured delay of the stop", r.JBDelay, err, measured)
+	}
+}

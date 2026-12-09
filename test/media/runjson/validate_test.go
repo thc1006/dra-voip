@@ -1797,3 +1797,11 @@ func TestRuleBoundaries(t *testing.T) {
 		{"calibration attempt 4", func(r *Run) { toCalibration(r); r.Attempt = 4 }, "", ""},
 	})
 }
+
+func TestJBDelay(t *testing.T) {
+	checkChanges(t, "g0a-t2", []change{
+		{"on M20", func(r *Run) { r.CaseID, r.Variant, r.Outcome.Declared = "M20", "stop-relay", "negative" }, "jbDelay", "only for T2"},
+		{"outcome", func(r *Run) { r.JBDelay.Outcome = "passed" }, "jbDelay.outcome", "not one of"},
+		{"not measured", func(r *Run) { r.JBDelay = &JBDelay{Outcome: "invalid", Reason: "no jitter buffer empty line"} }, "", ""},
+	})
+}

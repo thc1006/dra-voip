@@ -126,13 +126,16 @@ default, timing relay-1's exit on the host, M20 with variant stop-relay,
 which stops relay-1 8 s after the connect while ua-c calls ua-d through
 relay-2, and on the same setup T3 with variant no-stop, which stops
 nothing, or late-stop, which stops relay-1 18 s after the connect; T4,
-whose ua-a hangs up 10 s after the connect; and T5 with variant
+whose ua-a hangs up 10 s after the connect; T5 with variant
 stop-relay, which drops relay-1's media to ua-b 3 s after the connect,
-or once ua-c's UAs are up if that is later, with nftclock; and T9, which
-stops relay-1 as M20 stop-relay does and then, with injector at PATH,
-forges relay-1's RTP to ua-b with ua-a's tone for 10 s from the
-injector's start. Another item fails the run. Exit status: 0 when the run
-check is ok and run.json is written, 1 otherwise, 2 for a usage error.
+or once ua-c's UAs are up if that is later, with nftclock; T2, which
+pauses relay-1 for 600 ms from 6.5 s after the connect, then stops it as
+M20 stop-relay does, and writes the jitter buffer delay of ua-b's last
+packet from relay-1, with its outcome, to run.json; and T9, which stops relay-1 as M20 stop-relay
+does and then, with injector at PATH, forges relay-1's RTP to ua-b with
+ua-a's tone for 10 s from the injector's start. Another item fails the
+run. Exit status: 0 when the run check is ok and run.json is written, 1
+otherwise, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run
 directory DIR, which m01 left, and writes them to stdout. It starts nothing
@@ -146,13 +149,14 @@ request Kamailio sent to a relay, with its size, to stdout as JSON. It starts
 nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
 the output fails, 2 for a usage error.`
 
-// runM01, runPortBlock, runItem, analyze, analyzePortBlock, blockChecks
-// and evidence are seams for tests.
+// runM01, runPortBlock, runItem, analyze, analyzePortBlock, blockChecks,
+// evidence and measureJBDelay are seams for tests.
 var (
 	runM01, runPortBlock      = g0a.RunM01, g0a.RunPortBlock
 	runItem                   = g0a.RunItem
 	analyze, analyzePortBlock = g0a.Analyze, g0a.AnalyzePortBlock
 	blockChecks, evidence     = g0a.PortBlockChecks, g0a.Evidence
+	measureJBDelay            = g0a.MeasureJBDelay
 )
 
 // Run runs g0run with args and returns its exit status.
@@ -261,6 +265,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	r, recErr := evidence(in)
 	if recErr == nil {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
+	}
+	if recErr == nil && o.kind == "variant" && o.item.CaseID == "T2" {
+		r.JBDelay = new(measureJBDelay(dir, c, s.Call.Injections))
 	}
 	var checks []g0a.Check
 	report := "smoke.txt"

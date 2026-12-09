@@ -67,6 +67,14 @@ func TestLifecycle(t *testing.T) {
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
 				return nil, rt.Stop(ctx, "dravoip-x", 10*time.Second)
 			}},
+		{name: "pause", argv: "pause dravoip-x",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return nil, rt.Pause(ctx, "dravoip-x")
+			}},
+		{name: "unpause", argv: "unpause dravoip-x",
+			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
+				return nil, rt.Unpause(ctx, "dravoip-x")
+			}},
 		{name: "remove", argv: "rm -f dravoip-x",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) {
 				return nil, rt.Remove(ctx, "dravoip-x")
@@ -204,9 +212,11 @@ func imageExistsDocker(rt *containers.Runtime, ctx context.Context, _ string) (b
 func TestLifecycleRefusesForeignName(t *testing.T) {
 	rt, calls := fakeRuntime("", "", nil)
 	for name, err := range map[string]error{
-		"exec":   rt.Exec(t.Context(), "x-dravoip-a", "true"),
-		"stop":   rt.Stop(t.Context(), "x-dravoip-a", time.Second),
-		"remove": rt.Remove(t.Context(), "x-dravoip-a"),
+		"exec":    rt.Exec(t.Context(), "x-dravoip-a", "true"),
+		"stop":    rt.Stop(t.Context(), "x-dravoip-a", time.Second),
+		"pause":   rt.Pause(t.Context(), "x-dravoip-a"),
+		"unpause": rt.Unpause(t.Context(), "x-dravoip-a"),
+		"remove":  rt.Remove(t.Context(), "x-dravoip-a"),
 	} {
 		if err == nil {
 			t.Errorf("%s accepted x-dravoip-a", name)
