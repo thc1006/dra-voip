@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // labTable is where G0b injects: chain pre of the lab's bridge table, on
@@ -48,6 +49,25 @@ const (
 
 // hostCommand makes the root nftclock's command; tests replace it.
 var hostCommand = exec.CommandContext
+
+// portBlockRule drops, on the lab bridge, the UDP that call c's caller
+// sends to the media ports of its relay, under comment id (11.2, M20).
+func portBlockRule(t topology.Topology, c g0a.Call, id string) (string, error) {
+	caller, err := t.UA(c.Caller)
+	if err != nil {
+		return "", err
+	}
+	relay, err := t.Relay(t.Sets[c.Caller])
+	if err != nil {
+		return "", err
+	}
+	vm, err := lab.G0b().HostOf(c.Caller)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`add rule bridge dravoip_lab pre iifname %q ip saddr %s ip daddr %s udp dport %d-%d counter drop comment "dravoip:%s"`,
+		lab.MediaTap(vm.Name), caller.IP, relay.IP, relay.MediaMin, relay.MediaMax, id), nil
+}
 
 // hostNFT is the nftclock of a run that injects on the lab host, with
 // the lab table's stateless listing from before it and what it injected.

@@ -319,13 +319,27 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 }
 
 // call starts the callee's UA, then the caller's, each in podman on its
-// VM, waits for the 200 to the caller's BYE in the bridge capture, and
-// quits both, or waits for a callee its wrapper kills, until each exits.
-func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+// VM, injects the item's rules on the lab host after the connect, waits
+// for the 200 to the caller's BYE in the bridge capture, and quits both,
+// or waits for a callee its wrapper kills, until each exits. The lab
+// table is restored after the call, whatever stopped it.
+func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (end time.Time, err error) {
 	t := o.d.Topology
 	uas, err := uaRuns(t, rc, c)
 	if err != nil {
 		return time.Time{}, err
+	}
+	su, _ := setupOf(rc.Item, t, c) // checked by uaRuns
+	var h *hostNFT
+	if len(su.timed) > 0 {
+		if h, err = startHostNFT(ctx, o.d, rc.Dir); err != nil {
+			return time.Time{}, err
+		}
+		defer func() {
+			sctx, cancel := stopContext(ctx)
+			err = errors.Join(err, h.stop(sctx))
+			cancel()
+		}()
 	}
 	want := ""
 	for _, w := range o.wantImages() {
@@ -350,10 +364,17 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			return time.Time{}, err
 		}
 	}
+	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+	var ierr error
+	if h != nil {
+		callee, _ := t.UA(c.Callee)
+		ierr = h.inject(ctx, func(ctx context.Context) (time.Time, error) {
+			return g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(callee.IP, t.SIPPort), ended, 30*time.Second)
+		}, su.timed)
+	}
 	caller, _ := t.UA(c.Caller)
-	end, err := g0a.WaitCallEnd(ctx, filepath.Join(rc.Dir, "capture", "bridge.pcap"),
-		netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
-	var errs []error
+	end, err = g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
+	errs := []error{ierr}
 	for _, ua := range slices.Backward(uas) {
 		vm, _ := o.d.Lab.HostOf(ua.name)
 		code, qerr := ua.stop(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), ua.spec.Name)

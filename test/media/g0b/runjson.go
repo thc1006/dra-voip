@@ -76,6 +76,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
 		return r, err
 	}
+	if err := hostInjections(&r, rc.Dir); err != nil {
+		return r, err
+	}
 	if err := kubeConfigSums(r.Build.Kubernetes, d.Lab, rc.Dir); err != nil {
 		return r, err
 	}
@@ -516,6 +519,32 @@ func tools(t *runjson.Tools, images []g0a.Image, dir string) error {
 	return err
 }
 
+// hostInjections adds to r what the run in dir injected on the lab host,
+// and the SHA-256 of the nftclock that did, if it injected.
+func hostInjections(r *runjson.Run, dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, injectionsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &r.Injections)
+	}
+	var sum []byte
+	if err == nil {
+		sum, err = os.ReadFile(filepath.Join(dir, nftclockSum))
+	}
+	if err != nil {
+		return err
+	}
+	r.Build.Tools.Nftclock = runjson.SHA256(strings.TrimSpace(string(sum)))
+	for _, in := range r.Injections {
+		if in.Kind != "pre-block" {
+			r.Events.FaultInjections++
+		}
+	}
+	return nil
+}
+
 // kubeConfigSums adds to k the SHA-256 of the kubelet's and containerd's
 // configs, which every node must have alike, from the sums the run kept
 // in dir.
@@ -767,7 +796,11 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 		list = append(list, fileEntry{"tracking-" + m, "chrony-tracking", "lab/chrony-tracking-" + m + ".txt"},
 			fileEntry{"chronyd-" + m, "chronyd-log", "lab/chronyd-" + m + ".txt"})
 	}
-	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"})
+	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"},
+		fileEntry{"nftclock-stderr", "harness-log", nftclockStderr}, fileEntry{"nft-table-after", "nft-counters", tableAfter})
+	for _, id := range []string{g0a.PreBlockID, g0a.BlockID} {
+		list = append(list, fileEntry{id + "-readings", "observer-readings", "injections/" + id + ".readings.txt"})
+	}
 	for _, m := range append([]string{lab.HostRole}, rc.Sets.Boot...) {
 		list = append(list, fileEntry{"kernel-" + m, "kernel-log", "lab/kernel-" + m + ".txt"})
 	}

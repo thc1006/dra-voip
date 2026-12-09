@@ -22,15 +22,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+func TestT5PortBlockRules(t *testing.T) {
+	it := &Item{Item: baseline.Item{CaseID: "T5", Variant: "port-block"}}
+	su, err := setupOf(it, topology.G0b(), m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := `add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 ip daddr 10.77.0.11 udp dport 20000-20255 counter drop comment `
+	want := []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: match + `"dravoip:pre-block"`},
+		{After: 8 * time.Second, ID: "block", Kind: "port-block", Rule: match + `"dravoip:block"`}}
+	if !slices.Equal(su.timed, want) {
+		t.Errorf("timed %+v, want %+v", su.timed, want)
+	}
+	for _, in := range su.timed {
+		if err := lab.LintInjection(in.Rule); err != nil {
+			t.Errorf("%s: %v", in.ID, err)
+		}
+	}
+}
 
 // fakeHostNftclock answers as nftclock does: each inject at 1 s, and a
 // listing of the lab table with a count per rule.
@@ -155,5 +177,30 @@ func TestHostNFTTableErrors(t *testing.T) {
 	}
 	if err := h.stop(t.Context()); err == nil || !strings.Contains(err.Error(), "restore the lab table") {
 		t.Errorf("a table that lists otherwise after the reload: %v, want an error", err)
+	}
+}
+
+func TestEvidenceHostInjections(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	at, width := s.Start.Add(20*time.Second), 0.0
+	su, _ := setupOf(&Item{Item: baseline.Item{CaseID: "T5", Variant: "port-block"}}, topology.G0b(), m01)
+	in := runjson.Injection{ID: "block", Kind: "port-block", Observer: "nftclock", Host: lab.HostRole, Clock: "CLOCK_REALTIME@" + lab.HostRole,
+		Rule: su.timed[1].Rule, Readings: "block-readings", Observed: true, EMin: &at, EMax: &at, EMinMain: &at, EMaxMain: &at,
+		WidthMs: &width, NFTCounter: &runjson.NFTCounter{After: 7}}
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), []runjson.Injection{in}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rc.Dir, nftclockSum), strings.Repeat("a", 64)+"\n")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Injections) != 1 || r.Events.FaultInjections != 1 || r.Build.Tools.Nftclock != runjson.SHA256(strings.Repeat("a", 64)) {
+		t.Errorf("injections %+v, fault injections %d, nftclock %q", r.Injections, r.Events.FaultInjections, r.Build.Tools.Nftclock)
+	}
+	// The fake run's files make it invalid, but not in these fields.
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(injections|events\.faultInjections|build\.tools\.nftclock)\b`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
 	}
 }

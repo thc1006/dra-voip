@@ -43,13 +43,15 @@ type Item struct {
 
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
-// wrapper, whether the callee records and whether its wrapper kills it.
+// wrapper, whether the callee records, whether its wrapper kills it, and
+// the rules it loads on the lab host after the connect.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
 	calleeEnv map[string]string
 	noAutoRec bool
 	killed    bool
+	timed     []g0a.Timed
 }
 
 // setupOf returns the setup of item it of call c on t, none for the smoke
@@ -65,6 +67,12 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{calleeEnv: g0a.KillEnv(c), killed: true}, nil
 	case it.CaseID == "T8" && it.Variant == "1.5s":
 		return setup{calleeEnv: g0a.PauseEnv(c)}, nil
+	case it.CaseID == "T5" && it.Variant == "port-block":
+		// The same block twice: the first leaves the second nothing.
+		pre, err := portBlockRule(t, c, g0a.PreBlockID)
+		block, _ := portBlockRule(t, c, g0a.BlockID)
+		return setup{timed: []g0a.Timed{{After: g0a.PreBlockAfter, ID: g0a.PreBlockID, Kind: "pre-block", Rule: pre},
+			{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "port-block", Rule: block}}}, err
 	}
 	if it.CaseID == "selftest" && it.Variant == "4a" {
 		m := g0a.SelfTest4aMix(t)
