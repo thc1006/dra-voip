@@ -52,6 +52,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	ref := refs(r.Files)
+	r.Smoke = smokeChecks(s)
 	r.Build = build(s, d)
 	images, err := buildImages(d, rc.Dir)
 	if err != nil {
@@ -89,11 +90,44 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 			m.To = p.LastAt
 		}
 	}
+	if len(r.NotStarted) == 0 {
+		if r.Captures, r.CaptureHealth, err = bridgeCapture(d, rc.Dir, r.Build.Tools, c); err != nil {
+			return r, err
+		}
+	}
 	// The call starts only once the relays and both UAs run their images.
 	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
 		r.UAs, r.Relays, err = processes(d, c, ref)
 	}
 	return r, err
+}
+
+// bridgeCapture is the capture of the lab's media bridge by the lab host's
+// tcpdump, whose versions are in t, and its health for call c, from the
+// files of the run in dir. A run stopped before its captures has none.
+func bridgeCapture(d Deps, dir string, t runjson.Tools, c g0a.Call) ([]runjson.Capture, []runjson.CaptureHealth, error) {
+	var cr g0a.CaptureRecord
+	b, err := os.ReadFile(filepath.Join(dir, bridgeRecord))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &cr)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	cr.Tcpdump, cr.Libpcap = t.Tcpdump, t.Libpcap
+	cp := g0a.BridgeCapture(dir, cr)
+	if cp == nil {
+		return nil, nil, nil
+	}
+	cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", lab.MediaBridge
+	h, _ := g0a.BridgeCaptureHealth(dir, *cp, d.Topology, c)
+	if h == nil {
+		return []runjson.Capture{*cp}, nil, nil
+	}
+	return []runjson.Capture{*cp}, []runjson.CaptureHealth{*h}, nil
 }
 
 // refs returns a function that gives id back if files has it, or "".
@@ -289,6 +323,26 @@ func kernelReadings(k map[string]lab.KernelState, record runjson.ID) []runjson.K
 		}
 		out = append(out, runjson.KernelReading{Host: runjson.Name(m), Tainted: k[m].Tainted, Release: k[m].Release,
 			BootID: k[m].BootID, Record: record})
+	}
+	return out
+}
+
+// smokeChecks are the checks of run s that run.json records: whether it
+// ran, then its smoke checks, then each part of its verdict but smoke and
+// evidence, whose notes say what the part did not judge.
+func smokeChecks(s Session) []runjson.SmokeCheck {
+	why := slices.Concat(notStarted(s), s.Execution)
+	out := []runjson.SmokeCheck{{Name: "run", OK: len(why) == 0, Error: printable(strings.Join(why, "; "))}}
+	out = append(out, g0a.SmokeChecks(s.Smoke)...)
+	for _, p := range s.Verdict.Parts {
+		if p.Name == "smoke" || p.Name == "evidence" {
+			continue
+		}
+		c := runjson.SmokeCheck{Name: "lab " + p.Name, OK: p.OK, Detail: printable(strings.Join(p.Notes, "; "))}
+		if !p.OK {
+			c.Error = printable(strings.Join(p.Reasons, "; "))
+		}
+		out = append(out, c)
 	}
 	return out
 }
@@ -589,6 +643,7 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
 	}
+	list = append(list, fileEntry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, fileEntry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"})
 	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
 		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
 	// The images we build that a G0b run uses.

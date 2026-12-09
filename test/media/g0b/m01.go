@@ -48,6 +48,7 @@ type ops interface {
 	teardown(ctx context.Context, rc RunContext) (cleanup, evidence error)
 	clearNeedsRevert(runID string) error
 	analyze(rc RunContext, c g0a.Call) []g0a.Check
+	writeRunJSON(rc RunContext, s Session, c g0a.Call) error
 	recordBuild(ctx context.Context, rc RunContext) error
 	now() time.Time
 }
@@ -294,8 +295,17 @@ func (r *run) record(cleanupErr error) error {
 	}
 	gerr := lab.WriteRecord(filepath.Join(rc.Dir, "lab", "gates.json"), g)
 	s.Verdict = Judge(*s, r.smoke, cleanupErr, errors.Join(append(r.errs, gerr)...))
-	if err := lab.WriteRecord(filepath.Join(rc.Dir, "lab", "verdict.json"), s.Verdict); err != nil {
+	verdict := filepath.Join(rc.Dir, "lab", "verdict.json")
+	if err := lab.WriteRecord(verdict, s.Verdict); err != nil {
 		return err
+	}
+	// run.json names verdict.json by its SHA-256; when it cannot be
+	// written there is none, and verdict.json says why.
+	if err := r.o.writeRunJSON(rc, *s, r.c); err != nil {
+		s.Verdict = Judge(*s, r.smoke, cleanupErr, errors.Join(append(r.errs, gerr, err)...))
+		if err := lab.WriteRecord(verdict, s.Verdict); err != nil {
+			return err
+		}
 	}
 	if s.Verdict.OK {
 		return r.o.clearNeedsRevert(s.RunID)

@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -66,13 +67,18 @@ func captureFiles(dir, iface string) (pcap, stderr, exit string) {
 	return base + ".pcap", base + ".stderr", base + ".exit"
 }
 
-// Captures are the host captures of one run.
+// Captures are the host captures of one run. bridge is the media
+// bridge's start, stop and command line, for run.json.
 type Captures struct {
 	dir    string
 	host   func(context.Context, ...string) ([]byte, error)
 	ifaces []string
 	caps   []*g0a.Capture
+	bridge g0a.CaptureRecord
 }
+
+// bridgeRecord is where a run keeps the media bridge capture's record.
+const bridgeRecord = "capture/bridge.json"
 
 // StartCaptures starts a capture on each of CaptureIfaces(l) into
 // dir/capture, each listening before the next starts, then records the
@@ -88,6 +94,9 @@ func StartCaptures(ctx context.Context, td g0a.Tcpdump, host func(context.Contex
 			return nil, errors.Join(fmt.Errorf("capture on %s: %w", iface, err), serr)
 		}
 		cs.ifaces, cs.caps = append(cs.ifaces, iface), append(cs.caps, c)
+		if iface == lab.MediaBridge {
+			cs.bridge.Start, cs.bridge.Argv = time.Now().UTC(), td.Command(iface).Args
+		}
 	}
 	if err := cs.recordLinkStats(ctx, g0a.LinkStatsFiles[0]); err != nil {
 		_, serr := cs.Stop(ctx)
@@ -115,7 +124,15 @@ func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error)
 	var errs []error
 	for i, c := range cs.caps {
 		iface := cs.ifaces[i]
+		at := time.Now().UTC()
 		r, err := c.Stop()
+		if iface == lab.MediaBridge {
+			cs.bridge.End, cs.bridge.Stop = time.Now().UTC(), r
+			if r.Signaled {
+				cs.bridge.SignalAt = at
+			}
+			errs = append(errs, lab.WriteRecord(filepath.Join(cs.dir, bridgeRecord), cs.bridge))
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("capture on %s: %w", iface, err))
 		}

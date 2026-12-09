@@ -524,6 +524,46 @@ func TestEvidenceChrony(t *testing.T) {
 	}
 }
 
+func TestEvidenceSmokeScope(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.Smoke = []g0a.Check{{Name: "ua-a call confirmed", Detail: "200 OK"}}
+	s.Verdict = Judge(s, s.Smoke, nil, nil)
+	s.Tail = map[string]TailCoverage{"ua-1": {MarginMs: 150, Covered: true}}
+	s.Verdict.Parts[2].Notes = notes(s, "clock")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range r.Smoke {
+		names = append(names, c.Name)
+	}
+	want := []string{"run", "ua-a call confirmed", "lab precondition", "lab clock", "lab monitors", "lab post-run", "lab cleanup"}
+	if !slices.Equal(names, want) || !r.Smoke[0].OK || !strings.Contains(r.Smoke[3].Detail, "wavpoll only") {
+		t.Errorf("smoke checks %q, want %q: %+v", names, want, r.Smoke)
+	}
+	// A run that did not start, or failed a step, did not run.
+	s.Execution = []string{"execution/call: pjsua exited 1"}
+	s.Gates.NotStarted = []string{"precondition/lab-table: missing"}
+	s.Verdict = Judge(s, s.Smoke, nil, nil)
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Smoke[0].OK ||
+		r.Smoke[0].Error != "precondition/lab-table: missing; execution/call: pjsua exited 1" || r.Smoke[2].OK {
+		t.Errorf("a run held back: %v, %+v", err, r.Smoke)
+	}
+}
+
+func TestWriteRunJSONRefusesInvalid(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.Build.Commit = ""
+	err := labOps{d}.writeRunJSON(rc, s, evidenceCall)
+	if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), "commits.lab: is required") {
+		t.Errorf("got %v, want one line naming commits.lab", err)
+	}
+	if _, err := os.Stat(filepath.Join(rc.Dir, "run.json")); !os.IsNotExist(err) {
+		t.Errorf("an invalid run.json was left: %v", err)
+	}
+}
+
 func TestEvidenceTools(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	d.Build.Images[0].Kind = "archive"
@@ -618,5 +658,34 @@ func TestEvidenceKamailio(t *testing.T) {
 	if k == nil || k.Image != runjson.ImageID(d.Build.Images[2].ConfigDigest) || k.CfgSHA256 != runjson.SHA256(sha(kamailio.G0)) ||
 		len(k.CfgReads) != 4 || k.CfgReads[3].At != "end" || k.Modparams["rtpengine.ping_interval"] != "60" {
 		t.Errorf("kamailio: %+v", k)
+	}
+}
+
+func TestEvidenceBridgeCapture(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	// A pcap with no packet: no call to judge the capture's health by.
+	pcap := []byte{0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, 0, 0, 0}
+	writeFile(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), string(pcap))
+	writeFile(t, filepath.Join(rc.Dir, "capture/tcpdump.stderr"), "tcpdump: listening on lab-media, link-type EN10MB (Ethernet)\n0 packets captured\n0 packets received by filter\n0 packets dropped by kernel\n")
+	writeFile(t, filepath.Join(rc.Dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
+	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Captures != nil {
+		t.Errorf("a run without the bridge's record: %v, %+v", err, r.Captures)
+	}
+	start := s.Start.Add(5 * time.Second)
+	writeFile(t, filepath.Join(rc.Dir, bridgeRecord), fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
+		start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano), start.Add(61*time.Second).Format(time.RFC3339Nano)))
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || len(r.Captures) != 1 {
+		t.Fatalf("captures: %v, %+v", err, r.Captures)
+	}
+	c := r.Captures[0]
+	if c.Host != lab.HostRole || c.Netns != "host" || c.Interface != lab.MediaBridge || c.Tcpdump != "4.99.5" || !c.ImmediateMode ||
+		c.Stop.Signal != "SIGINT" || c.KernelDrops == nil || c.PCAP != "bridge-pcap" || c.LinkType != "EN10MB" || r.CaptureHealth != nil {
+		t.Errorf("capture: %+v, health %+v", c, r.CaptureHealth)
+	}
+	// A run that a gate held back started no capture.
+	s.Gates.NotStarted = []string{"precondition/image-id: relay-1 runs another image"}
+	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Captures != nil {
+		t.Errorf("a run held back: %v, %+v", err, r.Captures)
 	}
 }

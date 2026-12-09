@@ -28,6 +28,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -42,11 +44,12 @@ const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-loc
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
-seven parts of the run's verdict to DIR/smoke.txt and stdout. It is a
-smoke check with the lab's gates, not a design 8.1 verdict. It takes the
-lab lock, or with -lock-fd the one its parent holds on fd N. Exit
-status: 0 when the verdict holds, 1 when the run or any part failed, 2
-for a usage error.`
+seven parts of the run's verdict to DIR/smoke.txt and stdout, and the
+run's record to DIR/run.json, which the evidence part holds to valid.
+It is a smoke check with the lab's gates, not a design 8.1 verdict. It
+takes the lab lock, or with -lock-fd the one its parent holds on fd N.
+Exit status: 0 when the verdict holds, 1 when the run or any part
+failed, 2 for a usage error.`
 
 // vmUser is the login on the lab VMs.
 const vmUser = "dravoip"
@@ -99,7 +102,7 @@ func parseLab(args []string) (labArgs, error) {
 func defaultDeps(stateDir string) g0b.Deps {
 	t0 := time.Now()
 	d := g0b.Deps{Exec: lab.LocalExec(), Start: lab.LocalStarter(), Lab: lab.G0b(), Topology: topology.G0b(),
-		StateDir: stateDir, Now: time.Now, Mono: func() time.Duration { return time.Since(t0) },
+		StateDir: stateDir, Commits: toolCommits(), Now: time.Now, Mono: func() time.Duration { return time.Since(t0) },
 		Sleep: func(ctx context.Context, dt time.Duration) error {
 			select {
 			case <-ctx.Done():
@@ -115,6 +118,31 @@ func defaultDeps(stateDir string) g0b.Deps {
 		}
 	}
 	return d
+}
+
+// toolCommits are the commits of the test and the analyzer: the one make
+// lab-tools built g0run from, which labctl version prints, as both are
+// linked with it.
+func toolCommits() runjson.Commits {
+	var out bytes.Buffer
+	labctl.Main([]string{"version"}, &out, io.Discard)
+	return commitsOf(out.String())
+}
+
+// commitsOf reads the commit and whether its tree was dirty from labctl
+// version's output.
+func commitsOf(version string) runjson.Commits {
+	var c runjson.Commits
+	for l := range strings.Lines(version) {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), " ")
+		switch k {
+		case "commit":
+			c.Test, c.Analyzer = runjson.Commit(v), runjson.Commit(v)
+		case "dirty":
+			c.TestDirty = v == "true"
+		}
+	}
+	return c
 }
 
 func labMain(args []string, stdout, stderr io.Writer) int {
