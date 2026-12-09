@@ -1,0 +1,156 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceSlice",
+      "metadata": {
+        "creationTimestamp": "2026-12-09T17:01:08Z",
+        "generateName": "00000-dra.voip-dravoip-g1-e2e-worker-",
+        "generation": 3,
+        "name": "00000-dra.voip-dravoip-g1-e2e-worker-p2h5q",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Node",
+            "name": "dravoip-g1-e2e-worker",
+            "uid": "f454e241-8553-413f-a06c-7cc48a15a464"
+          }
+        ],
+        "resourceVersion": "1158",
+        "uid": "55d263d9-4a09-4c42-b436-42563970431f"
+      },
+      "spec": {
+        "devices": [
+          {
+            "attributes": {
+              "advertisedIP": {
+                "string": "10.89.3.4"
+              },
+              "authority": {
+                "string": "dra"
+              },
+              "gateIngressPort": {
+                "int": 25001
+              },
+              "kamailioSetID": {
+                "int": 1
+              },
+              "localIP": {
+                "string": "10.89.3.4"
+              },
+              "mediaFirst": {
+                "int": 20000
+              },
+              "mediaLast": {
+                "int": 20255
+              },
+              "realm": {
+                "string": "demo"
+              },
+              "relayBackendPort": {
+                "int": 26001
+              },
+              "schema": {
+                "string": "v2"
+              }
+            },
+            "name": "ep-e7ce193c0fd73cb3a82405e0",
+            "taints": [
+              {
+                "effect": "NoSchedule",
+                "key": "dra.voip/state",
+                "timeAdded": "2026-12-09T17:01:32Z",
+                "value": "Starting"
+              }
+            ]
+          }
+        ],
+        "driver": "dra.voip",
+        "nodeName": "dravoip-g1-e2e-worker",
+        "pool": {
+          "generation": 1,
+          "name": "dravoip-g1-e2e-worker",
+          "resourceSliceCount": 1
+        }
+      }
+    },
+    {
+      "apiVersion": "resource.k8s.io/v1",
+      "kind": "ResourceSlice",
+      "metadata": {
+        "creationTimestamp": "2026-12-09T17:01:08Z",
+        "generateName": "00000-dra.voip-dravoip-g1-e2e-worker2-",
+        "generation": 4,
+        "name": "00000-dra.voip-dravoip-g1-e2e-worker2-9ffhk",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "controller": true,
+            "kind": "Node",
+            "name": "dravoip-g1-e2e-worker2",
+            "uid": "82e221f3-a6ce-4fd4-9489-ed6039b5ef0a"
+          }
+        ],
+        "resourceVersion": "1119",
+        "uid": "31b82b96-9e42-4cec-af3d-201d913e93e8"
+      },
+      "spec": {
+        "devices": [
+          {
+            "attributes": {
+              "advertisedIP": {
+                "string": "10.89.3.3"
+              },
+              "authority": {
+                "string": "dra"
+              },
+              "gateIngressPort": {
+                "int": 25001
+              },
+              "kamailioSetID": {
+                "int": 1
+              },
+              "localIP": {
+                "string": "10.89.3.3"
+              },
+              "mediaFirst": {
+                "int": 20000
+              },
+              "mediaLast": {
+                "int": 20255
+              },
+              "realm": {
+                "string": "demo"
+              },
+              "relayBackendPort": {
+                "int": 26001
+              },
+              "schema": {
+                "string": "v2"
+              }
+            },
+            "name": "ep-cade00749d45bac8d32e23ea",
+            "taints": [
+              {
+                "effect": "NoSchedule",
+                "key": "dra.voip/state",
+                "timeAdded": "2026-12-09T17:01:27Z",
+                "value": "Starting"
+              }
+            ]
+          }
+        ],
+        "driver": "dra.voip",
+        "nodeName": "dravoip-g1-e2e-worker2",
+        "pool": {
+          "generation": 1,
+          "name": "dravoip-g1-e2e-worker2",
+          "resourceSliceCount": 1
+        }
+      }
+    }
+  ]
+}
