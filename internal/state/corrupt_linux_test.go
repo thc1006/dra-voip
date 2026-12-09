@@ -35,7 +35,7 @@ var testNow = time.Unix(1765065600, 7)
 // firstMarker reads marker 1 of the database at path.
 func firstMarker(t *testing.T, path string) Marker {
 	t.Helper()
-	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != 0 {
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != 0 {
 		t.Fatalf("verify %s: %+v", path, r)
 	}
 	db, err := OpenDB(path)

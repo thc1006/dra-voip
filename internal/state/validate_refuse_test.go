@@ -69,7 +69,7 @@ func TestRefusal(t *testing.T) {
 		if tc.eio {
 			readAt = func(*os.File, []byte, int64) (int, error) { return 0, syscall.EIO }
 		}
-		msg := verifyFile(path, tc.uuid).Refusal()
+		msg := verifyFile(path, tc.uuid, 0).Refusal()
 		readAt = (*os.File).ReadAt
 		for _, w := range tc.want {
 			if !strings.Contains(msg, w) {
@@ -85,7 +85,7 @@ func TestRefusal(t *testing.T) {
 	}
 	before := files(t, dir)
 	for _, uuid := range []string{testMeta.ProductUUID, "00000000-0000-4000-8000-000000000001"} {
-		Verify(context.Background(), filepath.Join(dir, DBName), uuid)
+		Verify(context.Background(), filepath.Join(dir, DBName), uuid, 0)
 	}
 	if after := files(t, dir); !reflect.DeepEqual(before, after) {
 		t.Error("verifying changed the state directory")
@@ -103,7 +103,7 @@ func TestRefusal(t *testing.T) {
 		}
 		return sum(path, key, body)
 	}
-	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != Incomplete || r.Schema != 1 || r.WriterMaxSchema != 1 {
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Incomplete || r.Schema != 1 || r.WriterMaxSchema != 1 {
 		t.Errorf("a fault in the scan: %+v, want incomplete with schemas 1", r)
 	}
 }

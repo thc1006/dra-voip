@@ -30,7 +30,7 @@ import (
 // that reads is Fresh when it holds only the empty layout, meta and at
 // most one marker, and every value checks.
 func inspectFile(path string) Report {
-	return readFile(path, func(tx *bolt.Tx, r *Report, at *[][]byte) error {
+	return readFile(path, 0, func(tx *bolt.Tx, r *Report, at *[][]byte) error {
 		schema, err := metaValue(tx, "schema")
 		if err != nil {
 			return err

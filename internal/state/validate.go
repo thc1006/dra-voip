@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	bolt "go.etcd.io/bbolt"
@@ -74,8 +75,10 @@ var selfExe = "/proc/self/exe"
 // machine of productUUID, in a child process of this binary, `state
 // verify`, and returns the verdict it reports. A child
 // that ends any other way, or when ctx does, gave no verdict: Incomplete.
-func Verify(ctx context.Context, path, productUUID string) Report {
-	return runChild(ctx, "verify", path, productUUID)
+// unwritten is the transaction of a failed commit SettleCommit found did
+// not happen, or 0: its meta page may be half written.
+func Verify(ctx context.Context, path, productUUID string, unwritten uint64) Report {
+	return runChild(ctx, "verify", path, productUUID, strconv.FormatUint(unwritten, 10))
 }
 
 // Inspect is the check before a recovery of the file at path, in a
@@ -125,9 +128,10 @@ func reported(out []byte, code int) Report {
 
 // Command is `dra-voip-node state ARGS`, which ARGS selects:
 //
-//	verify PATH PRODUCT_UUID  verifies the state database at PATH read-only
+//	verify PATH PRODUCT_UUID TXID
+//	                          verifies the state database at PATH read-only
 //	                          and writes one Report line, with the
-//	                          verdict's exit status
+//	                          verdict's exit status; TXID is Verify's unwritten
 //	inspect PATH              the same for the check before a recovery
 //	export PATH PRODUCT_UUID  writes the database at PATH, a copy, as
 //	                          JSON Lines
@@ -140,12 +144,17 @@ func Command(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
-	case len(args) == 3 && args[0] == "verify":
-		r = verifyFile(args[1], args[2])
+	case len(args) == 4 && args[0] == "verify":
+		unwritten, err := strconv.ParseUint(args[3], 10, 64)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 2
+		}
+		r = verifyFile(args[1], args[2], unwritten)
 	case len(args) == 2 && args[0] == "inspect":
 		r = inspectFile(args[1])
 	default:
-		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID | inspect PATH | export PATH PRODUCT_UUID")
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID TXID | inspect PATH | export PATH PRODUCT_UUID")
 		return 2
 	}
 	line, _ := json.Marshal(r)
@@ -154,8 +163,8 @@ func Command(args []string, stdout, stderr io.Writer) int {
 }
 
 // verifyFile verifies the database at path.
-func verifyFile(path, productUUID string) Report {
-	return readFile(path, func(tx *bolt.Tx, r *Report, at *[][]byte) error {
+func verifyFile(path, productUUID string, unwritten uint64) Report {
+	return readFile(path, unwritten, func(tx *bolt.Tx, r *Report, at *[][]byte) error {
 		if err := checkSchemaAndOwner(tx, productUUID, r); err != nil || r.Verdict != 0 {
 			return err
 		}
@@ -165,10 +174,12 @@ func verifyFile(path, productUUID string) Report {
 
 // readFile reads the database at path up to bbolt's check, then calls
 // check, which sets the verdict, or the path it reads in at for a panic.
+// A newer meta page that is not valid is no lost commit when it is the
+// page of transaction unwritten, which did not happen.
 // A fault reading the mapped file is an I/O error, and a runtime error
 // outside bbolt the verifier's own: both Incomplete. Any other panic is
 // bbolt's on a bad page, Corrupt.
-func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) error) (r Report) {
+func readFile(path string, unwritten uint64, check func(tx *bolt.Tx, r *Report, at *[][]byte) error) (r Report) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var at [][]byte
 	var mapped, size uintptr
@@ -197,6 +208,7 @@ func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) erro
 		return Report{Verdict: Incomplete, Evidence: err.Error()}
 	}
 	r, m, lost := checkMetas(f, fsize)
+	lost = lost && (unwritten == 0 || m.page == unwritten%2)
 	if r.Verdict != 0 {
 		return r
 	}

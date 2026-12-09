@@ -161,7 +161,7 @@ func TestNewDBWithMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, NewDBName)
-	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != 0 {
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != 0 {
 		t.Fatalf("verify: %+v", r)
 	}
 	db, err := OpenDB(path)

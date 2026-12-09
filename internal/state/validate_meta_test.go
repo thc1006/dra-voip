@@ -46,7 +46,7 @@ func verifyBytes(t *testing.T, path string, b []byte) Report {
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := verifyFile(path, testMeta.ProductUUID)
+	r := verifyFile(path, testMeta.ProductUUID, 0)
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, b) {
 		t.Errorf("verifying changed %s: %v", path, err)
 	}
@@ -120,6 +120,36 @@ func bytes16K(t *testing.T) []byte {
 	return b
 }
 
+// A broken newest meta page is no lost commit when it is the page of a
+// failed commit that did not happen: transaction T writes page T % 2.
+func TestCheckMetasUnwritten(t *testing.T) {
+	path, _ := created(t)
+	// A second commit, so that the older meta holds the whole layout.
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, db, func(*bolt.Tx) error { return nil })
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	newer := 0
+	if binary.NativeEndian.Uint64(b[4096+64:]) > binary.NativeEndian.Uint64(b[64:]) {
+		newer = 4096
+	}
+	txid := binary.NativeEndian.Uint64(b[newer+64:])
+	b[newer+40] ^= 1
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for unwritten, lost := range map[uint64]bool{0: true, txid: false, txid + 1: true} {
+		if r := verifyFile(path, testMeta.ProductUUID, unwritten); r.Verdict != 0 || r.LostCommit != lost {
+			t.Errorf("transaction %d did not happen: %+v, want lost commit %t", unwritten, r, lost)
+		}
+	}
+}
+
 // Whatever its bytes, a verification ends in time with a verdict, or
 // with Incomplete only for a fault or read error of the file.
 func FuzzVerifyFile(f *testing.F) {
@@ -136,7 +166,7 @@ func FuzzVerifyFile(f *testing.F) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		r := Verify(ctx, path, testMeta.ProductUUID)
+		r := Verify(ctx, path, testMeta.ProductUUID, 0)
 		if ctx.Err() != nil || r.Verdict == Incomplete && !strings.HasPrefix(r.Evidence, "fault at ") && !strings.Contains(r.Evidence, "read at ") {
 			t.Errorf("%+v", r)
 		}

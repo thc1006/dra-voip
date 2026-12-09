@@ -65,7 +65,7 @@ func TestVerifySchemaAndOwner(t *testing.T) {
 	if r := verifyBytes(t, path, b); r.Verdict != 0 {
 		t.Fatalf("scenario: %+v, want usable", r)
 	}
-	if r := verifyFile(path, "00000000-0000-4000-8000-000000000001"); r.Verdict != Foreign {
+	if r := verifyFile(path, "00000000-0000-4000-8000-000000000001", 0); r.Verdict != Foreign {
 		t.Errorf("another machine: %+v, want foreign", r)
 	}
 	// Schema 2 stops the scan before the value it cannot read.

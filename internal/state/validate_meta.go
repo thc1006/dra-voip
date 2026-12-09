@@ -36,6 +36,7 @@ type boltMeta struct {
 	root, freelist uint64
 	pgid, txid     uint64
 	valid          bool
+	page           uint64 // 0 or 1, set by checkMetas
 }
 
 // readBoltMeta reads the meta page at off as bbolt validates it: magic,
@@ -87,6 +88,7 @@ func checkMetas(f *os.File, size int64) (r Report, m boltMeta, lost bool) {
 			}
 		}
 	}
+	m1.page = 1
 	use, other := m0, m1
 	if m1.valid && (!m0.valid || m1.txid > m0.txid) {
 		use, other = m1, m0

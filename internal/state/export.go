@@ -61,7 +61,7 @@ type exportLine struct {
 // w as JSON Lines: a head with the page size and the report of Verify,
 // then each value in bbolt's order, whether or not it opens.
 func Export(ctx context.Context, w io.Writer, path, productUUID string) (err error) {
-	head := exportHead{Format: "dra-voip-state-export", Version: 1, Verify: Verify(ctx, path, productUUID)}
+	head := exportHead{Format: "dra-voip-state-export", Version: 1, Verify: Verify(ctx, path, productUUID, 0)}
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	defer func() {
 		if p := recover(); p != nil {
