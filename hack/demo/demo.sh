@@ -31,9 +31,10 @@
 # demo-only departure from G1, which has no media. A Go image is built
 # again unless _output/images records it for HEAD; uncommitted changes stop
 # the demo first. Before the cluster, the call's rtpengine and pjsua are
-# built again unless _output/images records the image podman has, and a
+# built again unless _output/images records the image the runtime has, and a
 # missing Kamailio image stops the demo. Every step goes to
 # OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
+# CONTAINER_RUNTIME selects podman (default) or docker, as in hack/kind.
 # A change in the loaded kernel modules fails the demo. The node image is
 # the one KIND_NODE_IMAGE_RECORD describes, or the one built into
 # _output/kind-node. OUT_DIR/summary holds a snapshot of the
@@ -45,6 +46,7 @@
 set -o errexit -o nounset -o pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+runtime=${CONTAINER_RUNTIME:-podman}
 name=dravoip-g1-demo
 worker=$name-worker
 worker2=$name-worker2
@@ -190,12 +192,12 @@ step "the call's images"
 for img in "$rtpengine" "$pjsua"; do
   short=${img#localhost/dra-voip/}
   short=${short%%:*}
-  id=$(podman image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
+  id=$("$runtime" image inspect --format '{{.Id}}' "$img" 2>/dev/null) || true
   if [[ -z $id || $(jq -r .imageID "$root/_output/images/$short.json" 2>/dev/null) != "$id" ]]; then
     "$root/hack/build-images.sh" "$short"
   fi
 done
-podman image exists "$kamailio" || fail "image $kamailio is missing; run podman pull $kamailio"
+"$runtime" image inspect "$kamailio" >/dev/null 2>&1 || fail "image $kamailio is missing; run $runtime pull $kamailio"
 
 step "the cluster"
 created=1
@@ -217,12 +219,14 @@ mapfile -t digests <"$out/digests.txt"
 step "the demo's manifests"
 ips=() uuids=()
 for n in "$worker" "$worker2"; do
-  ips+=("$(podman inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$n")")
+  ips+=("$("$runtime" inspect --format "{{(index .NetworkSettings.Networks \"$name\").IPAddress}}" "$n")")
   uuids+=("$("${kubectl[@]}" get node "$n" -o jsonpath='{.status.nodeInfo.systemUUID}')")
 done
 ip=${ips[0]}
 # kind's network has an IPv6 subnet too.
-subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | select(contains(":") | not))')
+subnets='.[0].subnets[].subnet'
+if [[ $runtime == docker ]]; then subnets='.[0].IPAM.Config[].Subnet'; fi
+subnet=$("$runtime" network inspect "$name" | jq -r "first($subnets | select(contains(\":\") | not))")
 (cd "$root" && go run ./hack/demo/manifests -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
   -machine-uuid "${uuids[0]},${uuids[1]}") >"$out/manifests.yaml"
 
@@ -277,7 +281,7 @@ step "the call"
 # run.json records the relay as the cluster runs it: its container's argv
 # and the ID its node gives the image.
 relay=$("${kubectl[@]}" get -n "$ns" pod relay-1 -o json | jq -c '.spec.containers[] | select(.name == "relay")')
-relay_image=$(podman exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
+relay_image=$("$runtime" exec "$worker" crictl inspecti -o json "$(jq -r .image <<<"$relay")" | jq -er .status.id)
 (cd "$root" && go run ./test/media/cmd/g0run m01 -out "$out/call" -network "$name" -subnet "$subnet" -relay "$ip" \
   -relay-image "$relay_image" -relay-argv "$(jq -c '.command + (.args // [])' <<<"$relay")")
 

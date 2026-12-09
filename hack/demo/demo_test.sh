@@ -17,8 +17,9 @@
 # Usage: hack/demo/demo_test.sh
 #
 # Runs hack/demo/demo.sh in a copy of the repository whose hack scripts are
-# fakes, with fake podman, kubectl, go and sleep on PATH, so no cluster or
-# container is made. Each fake logs its arguments to $FAKE_LOG/<name>.
+# fakes, with fake podman, docker, kubectl, go and sleep on PATH, so no
+# cluster or container is made. Each fake logs its arguments to
+# $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with docker.
 # FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=laststate
 # gives its watch only a last state, FAKE_FAIL=gone keeps it from going
 # away, FAKE_FAIL=placed gives relay-3 a node while it waits,
@@ -66,13 +67,21 @@ echo "{\"image\": \"localhost/dra-voip/$1:t\", \"imageID\": \"id1\", \"upstream\
 }
 
 mkdir -p "$tmp/bin"
-fake "$tmp/bin" podman 'case "$1 $2" in
-  "network inspect") echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]" ;;
-  "image inspect") echo id1 ;;
-  "image exists") [[ $FAKE_FAIL != kamailio || $3 != ghcr.io/kamailio/* ]] ;;
+# docker differs from podman only in its network's JSON.
+runtime='case "$1 $2" in
+  "network inspect")
+    if [[ ${0##*/} == docker ]]; then
+      echo "[{\"IPAM\": {\"Config\": [{\"Subnet\": \"172.18.0.0/16\"}, {\"Subnet\": \"fc00:f853::/64\"}]}}]"
+    else
+      echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]"
+    fi
+    ;;
+  "image inspect") [[ $FAKE_FAIL != kamailio || ${*: -1} != ghcr.io/kamailio/* ]] && echo id1 ;;
   "exec dravoip-g1-demo-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
   inspect*) if [[ ${*: -1} == *worker2 ]]; then echo 10.89.1.4; else echo 10.89.1.3; fi ;;
 esac'
+fake "$tmp/bin" podman "$runtime"
+fake "$tmp/bin" docker "$runtime"
 fake "$tmp/bin" go 'printf -- "---\nkind: EndpointOwnership\n---\napiVersion: v1\nkind: Pod\n"'
 # HEAD is c1; FAKE_DIRTY=1 gives the tree uncommitted changes.
 fake "$tmp/bin" git '[[ $3 != diff ]] || exit "${FAKE_DIRTY:-0}"
@@ -331,6 +340,13 @@ repo
 FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a new kernel module fails demo" test "$rc" -eq 1
 check "a new kernel module is named" has "> nf_conntrack"
+
+repo
+CONTAINER_RUNTIME=docker KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "demo succeeds with docker" test "$rc" -eq 0
+check "demo with docker runs no podman" test ! -e "$tmp/log/podman"
+check "demo with docker calls on the IPv4 subnet of docker's network" logged go "-subnet 172.18.0.0/16 -relay 10.89.1.3"
+check "demo with docker reads the relay's image ID on its node" logged docker "exec dravoip-g1-demo-worker crictl inspecti"
 
 run
 check "demo without OUT_DIR is a usage error" test "$rc" -eq 2
