@@ -35,7 +35,11 @@ func TestInteractiveDenied(t *testing.T) {
 	for _, ns := range []string{managed, unmanaged} {
 		// The relay namespaces admit only relay Pods.
 		p := relayPod(t, ns, nil)
-		mustCreate(t, e.Admin(), p)
+		creator := e.Admin()
+		if ns == managed {
+			creator = ctlClient(e)
+		}
+		mustCreate(t, creator, p)
 		path := objectPath(p)
 		calls := []struct{ method, path string }{
 			{http.MethodPost, path + "/exec?command=sh&stdout=true"},

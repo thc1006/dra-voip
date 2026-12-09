@@ -78,8 +78,8 @@ func container(spec map[string]any, name string) map[string]any {
 
 func TestManagedPodAdmission(t *testing.T) {
 	e := startEnv(t)
-	install(t, e)
-	admin := kubeadmAdmin(e)
+	install(t, e, withRelayImage...)
+	admin, ctl := kubeadmAdmin(e), ctlClient(e)
 	list := collection("v1", "Pod", managed) + "?dryRun=All"
 	const consumer = "exactly one container of a relay Pod, init containers included, uses a claim"
 	// again shares the relay's claim, as a second process would.
@@ -92,7 +92,7 @@ func TestManagedPodAdmission(t *testing.T) {
 		spec["containers"] = append(spec["containers"].([]any), c)
 	}
 
-	untilDenied(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+	untilDenied(t, ctl, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
 		spec["resourceClaims"] = []any{map[string]any{"name": "endpoint", "resourceClaimName": "relay-1-endpoint"}}
 	}), "a relay Pod gets its claim from a template, not by resourceClaimName")
 	for _, edit := range []func(map[string]any){
@@ -102,10 +102,15 @@ func TestManagedPodAdmission(t *testing.T) {
 			container(spec, "install")["resources"] = container(spec, "relay")["resources"]
 		},
 	} {
-		denied(t, admin, http.MethodPost, list, relayPod(t, managed, edit), consumer)
+		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, edit), consumer)
 	}
-	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, nil))
+	allowed(t, ctl, http.MethodPost, list, relayPod(t, managed, nil))
 	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", relayPod(t, unmanaged, again))
+	// Only voip-controller creates a relay, the cluster's administrators
+	// included.
+	for _, c := range []*client{admin, e.Admin()} {
+		denied(t, c, http.MethodPost, list, relayPod(t, managed, nil), "only voip-controller creates Pods in a relay namespace")
+	}
 
 	// set returns an edit that sets key to v in the object at path below
 	// the spec, made on the way.
@@ -148,10 +153,10 @@ func TestManagedPodAdmission(t *testing.T) {
 		{set(0, "securityContext", "runAsGroup"), "every container of a relay Pod runs as user and group 10001"},
 		{set("Unconfined", "install", "securityContext", "seccompProfile", "type"), "every container of a relay Pod runs as user and group 10001"},
 	} {
-		denied(t, admin, http.MethodPost, list, relayPod(t, managed, c.edit), c.msg)
+		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, c.edit), c.msg)
 	}
 	// What the Pod sets, a container may set again.
-	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+	allowed(t, ctl, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
 		set(10001, "relay", "securityContext", "runAsUser")(spec)
 		set("RuntimeDefault", "install", "securityContext", "seccompProfile", "type")(spec)
 	}))
@@ -160,7 +165,7 @@ func TestManagedPodAdmission(t *testing.T) {
 func TestImageAllowlist(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
-	admin := kubeadmAdmin(e)
+	admin, ctl := kubeadmAdmin(e), ctlClient(e)
 	list := collection("v1", "Pod", managed) + "?dryRun=All"
 	const (
 		msg     = "every container of a relay Pod runs an image, command, args and readiness probe that relayContainers lists"
@@ -178,7 +183,7 @@ func TestImageAllowlist(t *testing.T) {
 			c["volumeMounts"] = []any{map[string]any{"name": "other", "mountPath": "/opt/voip-relay"}}
 		}
 	}
-	untilDenied(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+	untilDenied(t, ctl, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
 		container(spec, "relay")["image"] = "rtpengine@sha256:" + strings.Repeat("4", 64)
 	}), msg)
 	for _, edit := range []func(map[string]any){
@@ -192,7 +197,7 @@ func TestImageAllowlist(t *testing.T) {
 		func(spec map[string]any) { delete(container(spec, "install"), "command") },
 		func(spec map[string]any) { container(spec, "relay")["readinessProbe"] = shell },
 	} {
-		denied(t, admin, http.MethodPost, list, relayPod(t, managed, edit), msg)
+		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, edit), msg)
 	}
 	for _, edit := range []func(map[string]any){
 		func(spec map[string]any) { container(spec, "relay")["lifecycle"] = map[string]any{"postStart": shell} },
@@ -202,16 +207,16 @@ func TestImageAllowlist(t *testing.T) {
 		},
 		func(spec map[string]any) { container(spec, "install")["workingDir"] = "/tmp" },
 	} {
-		denied(t, admin, http.MethodPost, list, relayPod(t, managed, edit), process)
+		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, edit), process)
 	}
 	for _, v := range []map[string]any{
 		{"configMap": map[string]any{"name": "binary", "defaultMode": 0o755}},
 		{"hostPath": map[string]any{"path": "/"}},
 		{"projected": map[string]any{"sources": []any{map[string]any{"secret": map[string]any{"name": "s"}}}}},
 	} {
-		denied(t, admin, http.MethodPost, list, relayPod(t, managed, mount(v)), volumes)
+		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, mount(v)), volumes)
 	}
-	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, nil))
+	allowed(t, ctl, http.MethodPost, list, relayPod(t, managed, nil))
 	allowed(t, admin, http.MethodPost, collection("v1", "Pod", unmanaged)+"?dryRun=All", pod(unmanaged, "p"))
 }
 
@@ -221,7 +226,7 @@ func TestPodUpdateRechecked(t *testing.T) {
 	admin := kubeadmAdmin(e)
 	p := relayPod(t, managed, nil)
 	path := objectPath(p)
-	mustCreate(t, admin, p)
+	mustCreate(t, ctlClient(e), p)
 	image := func(img string) map[string]any {
 		obj := getObject(t, admin, path)
 		container(obj["spec"].(map[string]any), "relay")["image"] = img
@@ -234,4 +239,23 @@ func TestPodUpdateRechecked(t *testing.T) {
 	labeled := getObject(t, admin, path)
 	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
 	allowed(t, admin, http.MethodPut, path, labeled)
+}
+
+// TestCreatorRuleNeedsRelayImage checks that without relay.image, when
+// voip-controller creates no relays, the administrator still may.
+func TestCreatorRuleNeedsRelayImage(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin := kubeadmAdmin(e)
+	list := collection("v1", "Pod", managed) + "?dryRun=All"
+	// Once the relay Pods' rules apply, the administrator's relay passes them.
+	untilDenied(t, admin, http.MethodPost, list, relayPod(t, managed, func(spec map[string]any) {
+		spec["restartPolicy"] = "OnFailure"
+	}), "a relay Pod has restartPolicy Never")
+	allowed(t, admin, http.MethodPost, list, relayPod(t, managed, nil))
+	tmpl := map[string]any{"apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaimTemplate",
+		"metadata": map[string]any{"name": "relay-endpoint", "namespace": managed},
+		"spec": map[string]any{"spec": map[string]any{"devices": map[string]any{"requests": []any{
+			map[string]any{"name": "endpoint", "exactly": map[string]any{"deviceClassName": "dra.voip"}}}}}}}
+	allowed(t, admin, http.MethodPost, collection("resource.k8s.io/v1", "ResourceClaimTemplate", managed)+"?dryRun=All", tmpl)
 }

@@ -88,8 +88,8 @@ func TestExtendedResourceDenied(t *testing.T) {
 
 func TestTemplateAdmission(t *testing.T) {
 	e := startEnv(t)
-	install(t, e)
-	admin := kubeadmAdmin(e)
+	install(t, e, withRelayImage...)
+	admin, ctl := kubeadmAdmin(e), ctlClient(e)
 	// template returns the relay's claim template in ns with request.
 	template := func(ns string, request map[string]any) map[string]any {
 		request["name"] = "endpoint"
@@ -115,14 +115,18 @@ func TestTemplateAdmission(t *testing.T) {
 		exactly(map[string]any{"tolerations": toleration}),
 		{"firstAvailable": []any{map[string]any{"name": "a", "deviceClassName": "dra.voip", "tolerations": toleration}}},
 	} {
-		denied(t, admin, http.MethodPost, list(managed), template(managed, r), plain)
+		denied(t, ctl, http.MethodPost, list(managed), template(managed, r), plain)
 	}
 	// The API takes adminAccess only in a namespace with this label.
 	ns := getObject(t, admin, collection("v1", "Namespace", "")+"/"+managed)
 	ns["metadata"].(map[string]any)["labels"] = map[string]any{"resource.kubernetes.io/admin-access": "true"}
 	allowed(t, admin, http.MethodPut, collection("v1", "Namespace", "")+"/"+managed, ns)
-	denied(t, admin, http.MethodPost, list(managed), template(managed, exactly(map[string]any{"adminAccess": true})), plain)
-	allowed(t, admin, http.MethodPost, list(managed), template(managed, exactly(nil)))
+	denied(t, ctl, http.MethodPost, list(managed), template(managed, exactly(map[string]any{"adminAccess": true})), plain)
+	allowed(t, ctl, http.MethodPost, list(managed), template(managed, exactly(nil)))
+	// Only voip-controller creates one; a template of another class is
+	// not the chart's.
+	denied(t, admin, http.MethodPost, list(managed), template(managed, exactly(nil)), "only voip-controller creates claim templates of the class dra.voip")
+	allowed(t, admin, http.MethodPost, list(managed), template(managed, map[string]any{"exactly": map[string]any{"deviceClassName": "other"}}))
 	// A v1beta1 request names the class without exactly.
 	beta := template(unmanaged, map[string]any{"deviceClassName": "dra.voip"})
 	beta["apiVersion"] = "resource.k8s.io/v1beta1"
