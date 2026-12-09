@@ -98,8 +98,8 @@ func TestLoadSymlinkLoop(t *testing.T) {
 // printf 'dra-voip-block-v2\nrealm=lab\n...authority=dra\n' | sha256sum.
 const labA1 = "ep-0cb72c033ccec166614dd336"
 
-// baseLab returns base-lab.json, changed by edit, decoded and laid out.
-func baseLab(t *testing.T, edit func(inv map[string]any, b0 map[string]any)) (layout, error) {
+// labFile writes base-lab.json, changed by edit, and returns its path.
+func labFile(t *testing.T, edit func(inv, b0 map[string]any)) string {
 	t.Helper()
 	data, err := os.ReadFile("testdata/base-lab.json")
 	if err != nil {
@@ -113,7 +113,13 @@ func baseLab(t *testing.T, edit func(inv map[string]any, b0 map[string]any)) (la
 	if data, err = json.Marshal(m); err != nil {
 		t.Fatal(err)
 	}
-	inv, err := Load(writeFile(t, string(data)))
+	return writeFile(t, string(data))
+}
+
+// baseLab returns base-lab.json, changed by edit, decoded and laid out.
+func baseLab(t *testing.T, edit func(inv, b0 map[string]any)) (layout, error) {
+	t.Helper()
+	inv, err := Load(labFile(t, edit))
 	if err != nil {
 		return layout{}, err
 	}
