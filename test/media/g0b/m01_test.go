@@ -17,6 +17,7 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -243,6 +244,21 @@ func TestRunM01SelfTest(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(s.Dir, "kamailio", "g0-variant.cfg"))
 	if err != nil || !strings.Contains(string(b), "#!define G0_NO_RELAY\n") {
 		t.Errorf("g0-variant.cfg: %v\n%s", err, b)
+	}
+}
+
+func TestRunM01SelfTest4a(t *testing.T) {
+	m01, _ := runFake(t, &fakeOps{})
+	s, _ := runFakeItem(t, &fakeOps{}, &Item{Item: baseline.Item{CaseID: "selftest", Variant: "4a"}})
+	for ua, mixed := range map[string]bool{"ua-a": false, "ua-b": true} {
+		want, err := os.ReadFile(filepath.Join(m01.Dir, ua, "in", "tone.wav"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(s.Dir, ua, "in", "tone.wav"))
+		if err != nil || bytes.Equal(got, want) != !mixed {
+			t.Errorf("%s: play file mixed %v, want %v (%v)", ua, !bytes.Equal(got, want), mixed, err)
+		}
 	}
 }
 

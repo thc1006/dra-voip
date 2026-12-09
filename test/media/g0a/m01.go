@@ -154,7 +154,7 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		return s, err
 	}
 	if d.mix != nil {
-		if err := writeMix(dir, t, c, *d.mix); err != nil {
+		if err := WriteMix(dir, t, c, *d.mix); err != nil {
 			return s, err
 		}
 	}
