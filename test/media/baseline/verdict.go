@@ -39,7 +39,8 @@ type Seen struct {
 // premises but not the declared result. A failure undoes any item but
 // one declared fail; short of that, a premise the run did not reach
 // comes first, and the run does not count. RTCP missing on a leg counts
-// for M01 alone.
+// for M01 alone. A kind the analyzer always judges, missing, is an oracle
+// error.
 func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 	o := runjson.Outcome{Declared: it.Declared}
 	for _, k := range it.DeclaredReasons {
@@ -64,6 +65,11 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			return o, fmt.Sprintf("premise %s not reached", p)
 		}
 	}
+	if k, ok := missing(it, s.Judgments); ok {
+		why := fmt.Sprintf("no %s judgment", k)
+		o.Reasons = append(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
+		return o, why
+	}
 	if !seen {
 		o.Reasons = append(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
 	}
@@ -87,6 +93,38 @@ func decide(it Item, js []judge.Judgment, mix *judge.Mix) (failure, held, seen b
 		seen = held
 	}
 	return false, held, seen, why
+}
+
+// everyRun are the kinds the analyzer judges in every run; passKinds are
+// those it adds in a run declared pass. A condition is timing: T1's
+// first sample and T2's jitter buffer delay, and T2's negative control.
+var (
+	everyRun  = []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors}
+	passKinds = []judge.Kind{judge.Pass, judge.OwnFrequency, judge.Crosstalk}
+)
+
+// missing returns a kind that a run of it declared pass, negative or
+// condition must be judged on and js lack: without it, every judgment
+// holding would say nothing of that check.
+func missing(it Item, js []judge.Judgment) (judge.Kind, bool) {
+	var need []judge.Kind
+	switch it.Declared {
+	case "pass":
+		need = append(slices.Clone(everyRun), passKinds...)
+	case "negative":
+		need = everyRun
+	case "condition":
+		need = append(slices.Clone(everyRun), judge.Timing)
+		if it.CaseID == "T2" {
+			need = append(need, negatives...)
+		}
+	}
+	for _, k := range need {
+		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {
+			return k, true
+		}
+	}
+	return "", false
 }
 
 // rtcpMissing reports whether j fails only for a leg without RTCP.
