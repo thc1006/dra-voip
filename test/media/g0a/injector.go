@@ -57,8 +57,8 @@ func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin s
 			if err != nil {
 				return err
 			}
-			r.until(at.Add(queryAfter))
-			return r.foreign(ctx, c, bin, c.Duration-queryAfter-2*time.Second)
+			r.until(at.Add(QueryAfter))
+			return r.foreign(ctx, c, bin, c.Duration-QueryAfter-2*time.Second)
 		})
 	})
 }
@@ -67,10 +67,10 @@ func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin s
 // address, for d.
 func (r *runner) foreign(ctx context.Context, c Call, bin string, d time.Duration) error {
 	var to netip.AddrPort
-	inv, err := r.callerInvite(ctx, c)
+	inv, err := CallerInvite(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.t, c, r.captureEnded)
 	var sdp sipmsg.SDP
 	if err == nil {
-		sdp, err = sipmsg.ParseSDP(inv.m.Body)
+		sdp, err = sipmsg.ParseSDP(inv.Body)
 	}
 	if err == nil && sdp.Audio == nil {
 		err = errors.New("no audio in the caller's offer")

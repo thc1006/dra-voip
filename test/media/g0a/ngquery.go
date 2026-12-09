@@ -27,14 +27,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // QueryFile holds relay-1's reply to self-test 5's query, as ngquery wrote it.
 const QueryFile = "ng/query.bencode"
 
-// queryAfter is when self-test 5 queries relay-1 after the connect.
-const queryAfter = 5 * time.Second
+// QueryAfter is when self-test 5 queries relay-1, and self-test 4b starts
+// its foreign RTP, after the connect.
+const QueryAfter = 5 * time.Second
 
 // runForceTranscoding runs call c as RunM01 does, with force-transcoding in
 // Kamailio's offer flags, and queries relay-1 for the call with ngquery,
@@ -51,25 +53,29 @@ func runForceTranscoding(ctx context.Context, d deps, dir, runID string, c Call,
 			if err != nil {
 				return err
 			}
-			r.until(at.Add(queryAfter))
+			r.until(at.Add(QueryAfter))
 			return r.query(ctx, c, bin)
 		})
 	})
 }
 
-// callerInvite returns c's caller's first INVITE in the capture so far.
-func (r *runner) callerInvite(ctx context.Context, c Call) (*sipPacket, error) {
-	caller, _ := r.t.UA(c.Caller)
-	callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, r.t.SIPPort), netip.AddrPortFrom(r.t.Kamailio.IP, r.t.SIPPort)
+// CallerInvite returns call c's caller's first INVITE to Kamailio on t
+// in capture pcap, waiting up to 5 s for it, or until ended is closed.
+func CallerInvite(ctx context.Context, pcap string, t topology.Topology, c Call, ended <-chan struct{}) (sipmsg.Message, error) {
+	caller, err := t.UA(c.Caller)
+	if err != nil {
+		return sipmsg.Message{}, err
+	}
+	callerSIP, kamSIP := netip.AddrPortFrom(caller.IP, t.SIPPort), netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 	var inv *sipPacket
-	err := follow(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.captureEnded, 5*time.Second, func(udps []capture.UDP) bool {
+	err = follow(ctx, pcap, ended, 5*time.Second, func(udps []capture.UDP) bool {
 		inv = callerInvite(udps, callerSIP, kamSIP)
 		return inv != nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("no INVITE from %s: %w", callerSIP, err)
+		return sipmsg.Message{}, fmt.Errorf("no INVITE from %s: %w", callerSIP, err)
 	}
-	return inv, nil
+	return inv.m, nil
 }
 
 // query asks relay-1 about c in a container of the nft-helper image in
@@ -81,12 +87,12 @@ func (r *runner) query(ctx context.Context, c Call, bin string) error {
 		return r.step("hash ngquery", err)
 	}
 	r.logf("ngquery %s, sha256 %s", bin, sum)
-	inv, err := r.callerInvite(ctx, c)
+	inv, err := CallerInvite(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.t, c, r.captureEnded)
 	if err != nil {
 		r.problem(fmt.Sprintf("no Call-ID for the query: %v", err))
 		return nil
 	}
-	id := inv.m.CallID
+	id := inv.CallID
 	relay := r.t.Relays[0]
 	s := containers.Spec{Name: containerName(r.t, "ngquery"), Image: NftHelperImage, Labels: r.labels,
 		NetnsOf: containerName(r.t, relay.Name), Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/ngquery", ReadOnly: true}},
