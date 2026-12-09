@@ -45,7 +45,8 @@ type Suite struct {
 	Runs []Run `json:"runs"`
 }
 
-// Run is one run of an item. RunID is empty until it is captured.
+// Run is one run of an item. RunID is empty until it is captured, and
+// Result is nil until it is analyzed.
 type Run struct {
 	CaseID  string          `json:"caseID"`
 	Variant runjson.Variant `json:"variant,omitempty"`
@@ -53,6 +54,7 @@ type Run struct {
 	RunID   runjson.RunID   `json:"runID,omitempty"`
 	// Reruns are the earlier runs of the attempt that this one replaces.
 	Reruns []runjson.Rerun `json:"reruns,omitempty"`
+	Result *Result         `json:"result,omitempty"`
 }
 
 // Plan returns the runs of attempts rounds of items. Each round has
