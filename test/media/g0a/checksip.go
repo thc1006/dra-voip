@@ -22,20 +22,25 @@ import (
 	"mime"
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // Legs are the RTP addresses from the call's SDP: each UA's own, and the
-// relay address each UA was told to send to.
+// relay address each UA was told to send to. SDPs are the four SDPs as
+// sent, for the judge.
 type Legs struct {
 	Caller, Callee, RelayForCaller, RelayForCallee netip.AddrPort
+	SDPs                                           judge.CallSDPs
 }
 
 type sipPacket struct {
 	src, dst netip.AddrPort
+	at       time.Time
 	m        sipmsg.Message
 }
 
@@ -78,7 +83,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 			continue
 		}
 		if invite != nil && m.CallID == invite.m.CallID {
-			call = append(call, sipPacket{u.Src, u.Dst, m})
+			call = append(call, sipPacket{u.Src, u.Dst, u.At, m})
 		}
 	}
 	if err == nil && invite == nil {
@@ -139,6 +144,8 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	legs.RelayForCallee, offerErr = viaRelay(offer, relay, fmt.Sprintf("INVITE from %s to %s", kamSIP, calleeSIP))
 	legs.Callee, calleeErr = ownSDP(calleeAnswer, callee, fmt.Sprintf("200 from %s to %s", calleeSIP, kamSIP))
 	legs.RelayForCaller, answerErr = viaRelay(answer, relay, fmt.Sprintf("200 from %s to %s", kamSIP, callerSIP))
+	legs.SDPs = judge.CallSDPs{Offer: sdpMsg(invite), RelayOffer: sdpMsg(offer), RelayAnswer: sdpMsg(answer),
+		Answer: sdpMsg(calleeAnswer), Evidence: "bridge"}
 	return legs, []Check{
 		{Name: sipCheckNames[0], Err: userErr},
 		{Name: sipCheckNames[1], Err: callerErr},
@@ -188,7 +195,7 @@ func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *sipPack
 			continue
 		}
 		if m, err := sipmsg.Parse(u.Payload); err == nil && m.IsRequest && m.Method == "INVITE" {
-			return &sipPacket{u.Src, u.Dst, m}
+			return &sipPacket{u.Src, u.Dst, u.At, m}
 		}
 	}
 	return nil
@@ -227,6 +234,19 @@ func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
 		return netip.AddrPort{}, err
 	}
 	return netip.AddrPortFrom(s.ConnAddr, s.Audio.Port), nil
+}
+
+// sdpMsg returns p's SDP and when it was captured; the SDP is empty
+// without p or a body that sdpAddr reads.
+func sdpMsg(p *sipPacket) judge.SDPMsg {
+	if p == nil {
+		return judge.SDPMsg{}
+	}
+	m := judge.SDPMsg{At: p.at}
+	if _, err := sdpAddr(p.m); err == nil {
+		m.SDP, _ = sipmsg.ParseSDP(p.m.Body)
+	}
+	return m
 }
 
 // sdpOf returns the RTP address in the SDP of p, the message what.

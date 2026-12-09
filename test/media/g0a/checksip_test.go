@@ -23,12 +23,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-var sipB = netip.MustParseAddrPort("10.77.10.22:5060")
+var (
+	sipB  = netip.MustParseAddrPort("10.77.10.22:5060")
+	sipT0 = time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+)
 
 func sdp(ip string, port int) string {
 	return fmt.Sprintf("v=0\r\no=- 1 1 IN IP4 %s\r\ns=-\r\nc=IN IP4 %s\r\nt=0 0\r\nm=audio %d RTP/AVP 0\r\n", ip, ip, port)
@@ -79,8 +84,9 @@ func sipSteps() []sipStep {
 // datagram mixed in.
 func sipFlow(steps []sipStep) []capture.UDP {
 	out := []capture.UDP{{Src: sipA, Dst: sipKam, Payload: []byte("\r\n\r\n")}}
-	for _, s := range steps {
-		out = append(out, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, IfIndex: -1, CaptureInterface: -1})
+	for i, s := range steps {
+		out = append(out, capture.UDP{At: sipT0.Add(time.Duration(i) * time.Second), Src: s.src, Dst: s.dst, Payload: s.msg,
+			IfIndex: -1, CaptureInterface: -1})
 	}
 	return append(out, capture.UDP{Src: netip.MustParseAddrPort("10.77.10.21:4000"), Dst: netip.MustParseAddrPort("10.77.10.11:20002"), Payload: []byte{0x80}})
 }
@@ -99,10 +105,38 @@ func TestCheckSIPGood(t *testing.T) {
 	if len(f) > 0 {
 		t.Errorf("failed: %v", f)
 	}
-	want := Legs{netip.MustParseAddrPort("10.77.10.21:4000"), netip.MustParseAddrPort("10.77.10.22:4000"),
-		netip.MustParseAddrPort("10.77.10.11:20002"), netip.MustParseAddrPort("10.77.10.11:20000")}
-	if legs != want {
-		t.Errorf("legs %+v, want %+v", legs, want)
+	want := Legs{Caller: netip.MustParseAddrPort("10.77.10.21:4000"), Callee: netip.MustParseAddrPort("10.77.10.22:4000"),
+		RelayForCaller: netip.MustParseAddrPort("10.77.10.11:20002"), RelayForCallee: netip.MustParseAddrPort("10.77.10.11:20000")}
+	if got := (Legs{legs.Caller, legs.Callee, legs.RelayForCaller, legs.RelayForCallee, judge.CallSDPs{}}); got != want {
+		t.Errorf("legs %+v, want %+v", got, want)
+	}
+}
+
+// TestCheckSIPSDPs checks the four SDPs CheckSIP hands to the judge, each
+// at the time of its step, also when its address is wrong.
+func TestCheckSIPSDPs(t *testing.T) {
+	steps := sipSteps()
+	steps[stepOKToA].msg = sipMsg("SIP/2.0 200 OK", "1 INVITE", "c1", "ua-a", sdp("10.77.10.99", 20002))
+	legs, _ := checkSIP(t, steps)
+	s := legs.SDPs
+	for _, c := range []struct {
+		name string
+		got  judge.SDPMsg
+		step int
+		addr string
+	}{
+		{"offer", s.Offer, stepInvite, "10.77.10.21:4000"},
+		{"relay offer", s.RelayOffer, stepInviteB, "10.77.10.11:20000"},
+		{"relay answer", s.RelayAnswer, stepOKToA, "10.77.10.99:20002"},
+		{"answer", s.Answer, stepOKFromB, "10.77.10.22:4000"},
+	} {
+		at := sipT0.Add(time.Duration(c.step) * time.Second)
+		if c.got.Audio == nil || netip.AddrPortFrom(c.got.ConnAddr, c.got.Audio.Port).String() != c.addr || !c.got.At.Equal(at) {
+			t.Errorf("%s: %+v at %v, want %s at %v", c.name, c.got.SDP, c.got.At, c.addr, at)
+		}
+	}
+	if s.Evidence != "bridge" {
+		t.Errorf("evidence %q, want bridge", s.Evidence)
 	}
 }
 
