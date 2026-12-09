@@ -43,7 +43,8 @@ const clusterName = "dravoip-g1-e2e"
 type cluster struct {
 	root, dir string
 	workers   []string
-	manifests string // the EndpointOwnerships, applied by the case
+	manifests string   // the EndpointOwnerships, applied by the case
+	images    []string // the chart's images, as the nodes pull them by digest
 }
 
 // command runs a program from the repository root and returns its stdout.
@@ -125,6 +126,7 @@ func newCluster(t *testing.T, root, dir string, images []string) *cluster {
 		t.Fatal(err)
 	}
 	digests := strings.Fields(string(out))
+	c.images = digests
 	var ips, uuids []string
 	for _, w := range c.workers {
 		ip, err := command(root, "podman", "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", clusterName), w)

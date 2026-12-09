@@ -20,7 +20,6 @@ package g1
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -42,15 +41,29 @@ func (k *caseRun) admissionOff() {
 	k.save("admission-off", "harness-log", "admission-off.txt", b)
 }
 
+// endpointRequest asks for one device of the chart's DeviceClass.
+var endpointRequest = resourceapi.DeviceClaim{Requests: []resourceapi.DeviceRequest{
+	{Name: "endpoint", Exactly: &resourceapi.ExactDeviceRequest{DeviceClassName: "dra.voip"}}}}
+
+// apply saves objects as a List and applies them.
+func (k *caseRun) apply(name string, objects ...any) {
+	b, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": objects})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	f := name + ".json"
+	k.save(runjson.ID(name), "api-snapshot", f, b)
+	if _, err := k.c.kubectl("apply", "-f", filepath.Join(k.dir, f)); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
 // consumers creates, in voip-ns1, the claim name and a Pod of each of
 // pods that takes it, on node if it is not empty. Their containers never
 // start: Prepare refuses a claim not made from a template.
 func (k *caseRun) consumers(name, node, image string, pods ...string) {
-	claim := resourceapi.ResourceClaim{TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceClaim"},
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "voip-ns1"},
-		Spec: resourceapi.ResourceClaimSpec{Devices: resourceapi.DeviceClaim{Requests: []resourceapi.DeviceRequest{
-			{Name: "endpoint", Exactly: &resourceapi.ExactDeviceRequest{DeviceClassName: "dra.voip"}}}}}}
-	items := []any{claim}
+	items := []any{resourceapi.ResourceClaim{TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceClaim"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "voip-ns1"}, Spec: resourceapi.ResourceClaimSpec{Devices: endpointRequest}}}
 	for _, p := range pods {
 		pod := corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 			ObjectMeta: metav1.ObjectMeta{Name: p, Namespace: "voip-ns1"},
@@ -62,15 +75,7 @@ func (k *caseRun) consumers(name, node, image string, pods ...string) {
 		}
 		items = append(items, pod)
 	}
-	b, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	f := fmt.Sprintf("consumers-%s.json", name)
-	k.save(runjson.ID("consumers-"+name), "api-snapshot", f, b)
-	if _, err := k.c.kubectl("apply", "-f", filepath.Join(k.dir, f)); err != nil {
-		k.t.Fatal(err)
-	}
+	k.apply("consumers-"+name, items...)
 }
 
 // trap runs K01's control-trap: three Pods share one named claim.
