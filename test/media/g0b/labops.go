@@ -340,6 +340,11 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			err = errors.Join(err, h.stop(sctx))
 			cancel()
 		}()
+		if su.hold != "" {
+			if err := h.hold(su.hold); err != nil {
+				return time.Time{}, err
+			}
+		}
 	}
 	want := ""
 	for _, w := range o.wantImages() {

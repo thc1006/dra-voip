@@ -50,10 +50,10 @@ const (
 // hostCommand makes the root nftclock's command; tests replace it.
 var hostCommand = exec.CommandContext
 
-// portBlockRule drops, on the lab bridge, the UDP that call c's caller
-// sends to the media ports of its relay, under comment id (11.2, M20).
-func portBlockRule(t topology.Topology, c g0a.Call, id string) (string, error) {
-	caller, err := t.UA(c.Caller)
+// mediaMatch selects, on the lab bridge, the UDP that UA ua of call c
+// sends to the media ports of the call's relay (11.2).
+func mediaMatch(t topology.Topology, c g0a.Call, ua string) (string, error) {
+	u, err := t.UA(ua)
 	if err != nil {
 		return "", err
 	}
@@ -61,22 +61,30 @@ func portBlockRule(t topology.Topology, c g0a.Call, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	vm, err := lab.G0b().HostOf(c.Caller)
+	vm, err := lab.G0b().HostOf(ua)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(`add rule bridge dravoip_lab pre iifname %q ip saddr %s ip daddr %s udp dport %d-%d counter drop comment "dravoip:%s"`,
-		lab.MediaTap(vm.Name), caller.IP, relay.IP, relay.MediaMin, relay.MediaMax, id), nil
+	return fmt.Sprintf(`iifname %q ip saddr %s ip daddr %s udp dport %d-%d`, lab.MediaTap(vm.Name), u.IP, relay.IP, relay.MediaMin, relay.MediaMax), nil
+}
+
+// portBlockRule drops the media call c's caller sends, under comment id
+// (11.2, M20).
+func portBlockRule(t topology.Topology, c g0a.Call, id string) (string, error) {
+	match, err := mediaMatch(t, c, c.Caller)
+	return fmt.Sprintf(`add rule bridge dravoip_lab pre %s counter drop comment "dravoip:%s"`, match, id), err
 }
 
 // hostNFT is the nftclock of a run that injects on the lab host, with
-// the lab table's stateless listing from before it and what it injected.
+// the lab table's stateless listing from before it, what it injected, and
+// the command that ends T1's hold.
 type hostNFT struct {
-	d      Deps
-	dir    string
-	nft    *g0a.NFT
-	before []byte
-	ins    []runjson.Injection
+	d       Deps
+	dir     string
+	nft     *g0a.NFT
+	before  []byte
+	ins     []runjson.Injection
+	release string
 }
 
 // startHostNFT starts nftclock as root on the lab host, the one beside
@@ -126,8 +134,15 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 	return &hostNFT{d: d, dir: dir, nft: n, before: before}, err
 }
 
+// hold drops what match selects from now on, until an unblock (T1).
+func (h *hostNFT) hold(match string) (err error) {
+	h.release, err = h.nft.Hold(g0a.UnblockID, match)
+	return err
+}
+
 // inject waits for the connect and loads each of ts at its time after
-// it. A rule nft did not take is recorded, not an error.
+// it, an unblock as the release of the hold. A rule nft did not take is
+// recorded, not an error.
 func (h *hostNFT) inject(ctx context.Context, connect func(context.Context) (time.Time, error), ts []g0a.Timed) error {
 	at, err := connect(ctx)
 	if err != nil {
@@ -137,7 +152,14 @@ func (h *hostNFT) inject(ctx context.Context, connect func(context.Context) (tim
 		if err := h.d.Sleep(ctx, at.Add(t.After).Sub(h.d.Now())); err != nil {
 			return err
 		}
-		in, err := h.nft.Inject(t.ID, t.Kind, t.Rule)
+		rule := t.Rule
+		if t.Kind == "unblock" {
+			// The release resets the count, which Counter keeps in the
+			// readings.
+			_, _ = h.nft.Counter(t.ID)
+			rule = h.release
+		}
+		in, err := h.nft.Inject(t.ID, t.Kind, rule)
 		h.ins = append(h.ins, in)
 		if err != nil {
 			return err
@@ -153,6 +175,9 @@ func (h *hostNFT) inject(ctx context.Context, connect func(context.Context) (tim
 func (h *hostNFT) stop(ctx context.Context) error {
 	var errs []error
 	for i, in := range h.ins {
+		if in.Kind == "unblock" {
+			continue // its rule has counted only since the release
+		}
 		n, err := h.nft.Counter(string(in.ID))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("counter of injection %s: %w", in.ID, err))

@@ -69,6 +69,7 @@ func TestT7Rule(t *testing.T) {
 // listing of the lab table with a count per rule.
 const fakeHostNftclock = `while read -r verb rest; do
 	case $verb in
+	prep) echo "echo prep $rest # handle 7"; echo ok ;;
 	inject) echo "inject ${rest%% *} 1000000000 1000500000" ;;
 	list) printf '%s\n' "$LISTING"; echo end ;;
 	esac
@@ -170,6 +171,45 @@ iifname "lm-ua-1" counter packets 0 bytes 0 drop comment "dravoip:block"`)
 	}
 	if !slices.Contains(*cmds, "sudo -n -- nft -f -") {
 		t.Errorf("the table was not reloaded: %q", *cmds)
+	}
+}
+
+func TestHostNFTHold(t *testing.T) {
+	fakeNftclockBeside(t)
+	listing := "chain pre {\n\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n}\n"
+	d, _ := hostNFTDeps(t, listing, listing)
+	dir := t.TempDir()
+	h, err := startHostNFT(t.Context(), d, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "T1", Variant: "200ms"}}, topology.G0b(), m01)
+	match := `iifname "lm-ua-2" ip saddr 10.77.0.22 ip daddr 10.77.0.11 udp dport 20000-20255`
+	if err != nil || su.hold != match || !slices.Equal(su.timed, []g0a.Timed{{After: 200 * time.Millisecond, ID: "unblock", Kind: "unblock"}}) {
+		t.Fatalf("setup hold %q, timed %+v, %v; want the callee's media held for 200 ms", su.hold, su.timed, err)
+	}
+	if err := h.hold(su.hold); err != nil {
+		t.Fatal(err)
+	}
+	connect := func(context.Context) (time.Time, error) { return time.Unix(0, 0), nil }
+	if err := h.inject(t.Context(), connect, su.timed); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var ins []runjson.Injection
+	b, err := os.ReadFile(filepath.Join(dir, injectionsFile))
+	if err == nil {
+		err = json.Unmarshal(b, &ins)
+	}
+	release := `replace rule bridge dravoip_lab pre handle 7 ` + match + ` counter comment "dravoip:unblock"`
+	if err != nil || len(ins) != 1 || !ins[0].Observed || ins[0].Rule != release || ins[0].NFTCounter != nil {
+		t.Errorf("injections %+v, %v; want the release, observed, with no counter", ins, err)
+	}
+	b, _ = os.ReadFile(filepath.Join(dir, "injections", "unblock.readings.txt"))
+	if !strings.Contains(string(b), "dravoip:unblock\" # handle 7") || !strings.Contains(string(b), "inject unblock ") {
+		t.Errorf("readings lack the hold or the release:\n%s", b)
 	}
 }
 

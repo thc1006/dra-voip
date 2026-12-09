@@ -22,6 +22,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -43,8 +44,9 @@ type Item struct {
 
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
-// wrapper, whether the callee records, whether its wrapper kills it, and
-// the rules it loads on the lab host after the connect.
+// wrapper, whether the callee records, whether its wrapper kills it, the
+// rules it loads on the lab host after the connect, and what T1 holds
+// back from before the call until its unblock.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -52,15 +54,24 @@ type setup struct {
 	noAutoRec bool
 	killed    bool
 	timed     []g0a.Timed
+	hold      string
 }
 
 // setupOf returns the setup of item it of call c on t, none for the smoke
 // M01. G0b runs only the items that differ from M01 in their setup alone.
 func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
-	// T1 0ms holds nothing back.
-	case it == nil, it.CaseID == "T1" && it.Variant == "0ms":
+	case it == nil:
 		return setup{}, nil
+	case it.CaseID == "T1":
+		// The callee's media is held back from before the call until delay
+		// after the connect; 0ms holds nothing back.
+		delay, err := time.ParseDuration(it.Variant)
+		if err != nil || delay == 0 {
+			return setup{}, err
+		}
+		match, err := mediaMatch(t, c, c.Callee)
+		return setup{hold: match, timed: []g0a.Timed{{After: delay, ID: g0a.UnblockID, Kind: "unblock"}}}, err
 	case it.CaseID == "T6" && it.Variant == "no-auto-rec":
 		return setup{noAutoRec: true}, nil
 	case it.CaseID == "T6" && it.Variant == "kill":
