@@ -86,7 +86,7 @@ func seen(markers []runjson.Marker, udps []capture.UDP, t topology.Topology) []r
 	out := slices.Clone(markers)
 	for i, m := range out {
 		for _, u := range udps {
-			if u.Src.Addr() == t.Injector.IP && u.Dst == netip.AddrPortFrom(t.Relays[0].IP, discardPort) && strings.HasSuffix(string(u.Payload), " "+string(m.Side)) {
+			if u.Src.Addr() == t.Injector.IP && u.Dst == netip.AddrPortFrom(t.Relays[0].IP, DiscardPort) && strings.HasSuffix(string(u.Payload), " "+string(m.Side)) {
 				out[i].SeenAt = new(u.At)
 				break
 			}

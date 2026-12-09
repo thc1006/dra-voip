@@ -351,3 +351,15 @@ func TestInjectorSends(t *testing.T) {
 		}
 	}
 }
+
+func TestParseMark(t *testing.T) {
+	m, err := ParseMark([]byte("mark before 1000 2000\n"), "before")
+	if err != nil || m.ID != "mark-before" || m.Side != "before" || m.SentAt.UnixNano() != 1000 {
+		t.Errorf("ParseMark = %+v, %v", m, err)
+	}
+	for _, out := range []string{"", "mark after 1000 2000\n", "mark before x 2000\n"} {
+		if _, err := ParseMark([]byte(out), "before"); err == nil {
+			t.Errorf("ParseMark(%q): no error", out)
+		}
+	}
+}

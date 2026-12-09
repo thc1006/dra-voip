@@ -178,11 +178,22 @@ func (r *runner) runInjector(ctx context.Context, bin string, caps []string, arg
 }
 
 // markersFile holds what the injector printed for a run's markers, which
-// go to discardPort on relay-1.
+// go to DiscardPort on relay-1.
 const (
 	markersFile = "capture/markers.txt"
-	discardPort = 9
+	DiscardPort = 9
 )
+
+// ParseMark returns the marker for side that injector mark printed as
+// out, sent when the injector last read its clock before the send.
+func ParseMark(out []byte, side runjson.MarkerSide) (runjson.Marker, error) {
+	f := strings.Fields(string(out))
+	if len(f) != 4 || f[0] != "mark" || f[1] != string(side) {
+		return runjson.Marker{}, fmt.Errorf("injector printed %q", out)
+	}
+	ns, err := strconv.ParseInt(f[2], 10, 64)
+	return runjson.Marker{ID: "mark-" + string(side), Side: side, SentAt: time.Unix(0, ns).UTC()}, err
+}
 
 // mark sends the marker for side from the injector, at host path bin, to
 // relay-1's discard port: for a call with no traffic of its own, markers
@@ -194,21 +205,17 @@ func (r *runner) mark(ctx context.Context, bin string, side runjson.MarkerSide) 
 		return r.step("hash injector", err)
 	}
 	r.logf("injector %s, sha256 %s", bin, sum)
-	to := netip.AddrPortFrom(r.t.Relays[0].IP, discardPort)
+	to := netip.AddrPortFrom(r.t.Relays[0].IP, DiscardPort)
 	out, err := r.runInjector(ctx, bin, nil, "mark", "-to", to.String(), "-run", r.runID, "-when", string(side))
-	f := strings.Fields(string(out))
-	if err == nil && (len(f) != 4 || f[0] != "mark" || f[1] != string(side)) {
-		err = fmt.Errorf("injector printed %q", out)
-	}
-	var ns int64
+	var m runjson.Marker
 	if err == nil {
-		ns, err = strconv.ParseInt(f[2], 10, 64)
+		m, err = ParseMark(out, side)
 	}
 	if err != nil {
 		r.problem(fmt.Sprintf("marker %s: %v", side, err))
 		return nil
 	}
-	r.rec.Call.Markers = append(r.rec.Call.Markers, runjson.Marker{ID: "mark-" + string(side), Side: side, SentAt: time.Unix(0, ns).UTC()})
+	r.rec.Call.Markers = append(r.rec.Call.Markers, m)
 	w, err := os.OpenFile(filepath.Join(r.dir, markersFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err == nil {
 		_, err = w.Write(out)
