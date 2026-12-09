@@ -17,11 +17,17 @@ limitations under the License.
 package plan
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
+	"net/netip"
 	"os"
+	"slices"
 
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // The apiVersion and kind of an inventory file.
@@ -111,4 +117,175 @@ func Load(path string) (*Inventory, error) {
 		return nil, fmt.Errorf("%s: not an apiVersion %s kind %s", path, inventoryAPIVersion, inventoryKind)
 	}
 	return &inv, nil
+}
+
+// layout is an inventory as the endpoint checks take it: the facts of each
+// node, the host listeners of all nodes and the blocks in inventory order,
+// named by their device names.
+type layout struct {
+	nodes  map[string]endpoint.NodeFacts
+	host   []endpoint.HostListener
+	blocks []endpoint.Placed
+}
+
+// problems are what is wrong with an inventory, one line each.
+type problems []error
+
+func (p *problems) add(format string, a ...any) { *p = append(*p, fmt.Errorf(format, a...)) }
+
+// need returns *v, or adds that field is missing.
+func need[T any](p *problems, field string, v *T) T {
+	if v == nil {
+		p.add("%s: missing", field)
+		var zero T
+		return zero
+	}
+	return *v
+}
+
+func (p *problems) port(field string, v *int64) uint16 {
+	n := need(p, field, v)
+	if v != nil && (n < 0 || n > math.MaxUint16) {
+		p.add("%s: %d is outside 0 to 65535", field, n)
+	}
+	return uint16(n)
+}
+
+func (p *problems) portRange(field string, r *Range) endpoint.PortRange {
+	if r == nil {
+		p.add("%s: missing", field)
+		return endpoint.PortRange{}
+	}
+	pr := endpoint.PortRange{First: p.port(field+".first", r.First), Last: p.port(field+".last", r.Last)}
+	if pr.First > pr.Last {
+		p.add("%s: first %d is above last %d", field, pr.First, pr.Last)
+	}
+	return pr
+}
+
+func (p *problems) listener(field string, l *Listener) endpoint.RawListener {
+	if l == nil {
+		p.add("%s: missing", field)
+		return endpoint.RawListener{}
+	}
+	return endpoint.RawListener{Transport: need(p, field+".transport", l.Transport),
+		BindIP: need(p, field+".bindIP", l.BindIP), Port: need(p, field+".port", l.Port)}
+}
+
+// node returns the facts of node name and its metrics listeners.
+func (p *problems) node(name string, n *InventoryNode, nodePort endpoint.PortRange) endpoint.NodeFacts {
+	field := "nodes." + name
+	if n == nil {
+		p.add("%s: missing", field)
+		return endpoint.NodeFacts{}
+	}
+	f := endpoint.NodeFacts{NodePort: &nodePort, Ephemeral: p.portRange(field+".ipLocalPortRange", n.IPLocalPortRange),
+		UnprivilegedPortStart: p.port(field+".ipUnprivilegedPortStart", n.IPUnprivilegedPortStart)}
+	if n.Addresses == nil || n.IPLocalReservedPorts == nil {
+		p.add("%s: addresses and ipLocalReservedPorts are required", field)
+	}
+	for i, a := range n.Addresses {
+		ip, err := netip.ParseAddr(need(p, fmt.Sprintf("%s.addresses[%d]", field, i), a))
+		if a != nil && err != nil {
+			p.add("%s.addresses[%d]: %v", field, i, err)
+		}
+		f.Addresses = append(f.Addresses, ip)
+	}
+	for i, r := range n.IPLocalReservedPorts {
+		f.Reserved = append(f.Reserved, p.portRange(fmt.Sprintf("%s.ipLocalReservedPorts[%d]", field, i), r))
+	}
+	for i, m := range n.Metrics {
+		mf := fmt.Sprintf("%s.metrics[%d]", field, i)
+		if m == nil {
+			p.add("%s: missing", mf)
+			continue
+		}
+		ip, err := netip.ParseAddr(need(p, mf+".bindIP", m.BindIP))
+		if m.BindIP != nil && err != nil {
+			p.add("%s.bindIP: %v", mf, err)
+		}
+		f.Metrics = append(f.Metrics, endpoint.HostListener{Node: name, Name: "metrics",
+			Transport: need(p, mf+".transport", m.Transport), BindIP: ip, Port: p.port(mf+".port", m.Port)})
+	}
+	return f
+}
+
+// layout checks the inventory's fields; Plan checks the collisions.
+func (inv *Inventory) layout() (layout, error) {
+	var p problems
+	l := layout{nodes: map[string]endpoint.NodeFacts{}}
+	nodePort := p.portRange("serviceNodePortRange", inv.ServiceNodePortRange)
+	if inv.Nodes == nil || inv.Blocks == nil || inv.RetiredStatus == nil {
+		p.add("nodes, blocks and retiredStatus are required")
+	}
+	for _, name := range slices.Sorted(maps.Keys(inv.Nodes)) {
+		f := p.node(name, inv.Nodes[name], nodePort)
+		l.nodes[name] = f
+		l.host = append(append(l.host, endpoint.NodeHostListeners(name)...), f.Metrics...)
+	}
+	first := map[string]int{} // a record's first block
+	for i, b := range inv.Blocks {
+		pb, ok := p.block(fmt.Sprintf("blocks[%d]", i), b, inv.Nodes)
+		if !ok {
+			continue
+		}
+		if slices.ContainsFunc(l.blocks, func(o endpoint.Placed) bool { return o.Name == pb.Name }) {
+			p.add("blocks[%d]: the same block as an earlier one, %s", i, pb.Name)
+			continue
+		}
+		key := pb.Block.Realm + "." + pb.Block.LocalIP.String()
+		if j, seen := first[key]; !seen {
+			first[key] = i
+		} else if *inv.Blocks[j].NodeName != pb.Node || *inv.Blocks[j].IPFamily != *b.IPFamily {
+			p.add("blocks[%d]: nodeName or ipFamily differs from blocks[%d], of the same record %s", i, j, key)
+		}
+		l.blocks = append(l.blocks, pb)
+	}
+	for _, name := range slices.Sorted(maps.Keys(inv.RetiredStatus)) {
+		i := slices.IndexFunc(l.blocks, func(b endpoint.Placed) bool { return b.Name == name })
+		if i < 0 || !l.blocks[i].Retired {
+			p.add("retiredStatus.%s: no retired block has that name", name)
+			continue
+		}
+		clean := need(&p, "retiredStatus."+name, inv.RetiredStatus[name])
+		l.blocks[i].Clean = &clean
+	}
+	return l, errors.Join(p...)
+}
+
+// block parses block b of the inventory, unless a field is wrong.
+func (p *problems) block(field string, b *InventoryBlock, nodes map[string]*InventoryNode) (endpoint.Placed, bool) {
+	if b == nil {
+		p.add("%s: missing", field)
+		return endpoint.Placed{}, false
+	}
+	n := len(*p)
+	node := need(p, field+".nodeName", b.NodeName)
+	if _, ok := nodes[node]; b.NodeName != nil && !ok {
+		p.add("%s.nodeName: %q is not in nodes", field, node)
+	}
+	if v := need(p, field+".schemaVersion", b.SchemaVersion); b.SchemaVersion != nil && v != endpoint.SchemaLine {
+		p.add("%s.schemaVersion: %q, want %s", field, v, endpoint.SchemaLine)
+	}
+	if v := need(p, field+".ipFamily", b.IPFamily); b.IPFamily != nil && v != "IPv4" {
+		p.add("%s.ipFamily: %q, want IPv4", field, v)
+	}
+	raw := endpoint.RawBlock{Realm: need(p, field+".realm", b.Realm), LocalIP: need(p, field+".localIP", b.LocalIP),
+		AdvertisedIP: need(p, field+".advertisedIP", b.AdvertisedIP),
+		MediaFirst:   need(p, field+".mediaFirst", b.MediaFirst), MediaLast: need(p, field+".mediaLast", b.MediaLast),
+		GateIngress: p.listener(field+".gateIngress", b.GateIngress), RelayBackend: p.listener(field+".relayBackend", b.RelayBackend),
+		KamailioSetID: need(p, field+".kamailioSetID", b.KamailioSetID), Authority: need(p, field+".authority", b.Authority)}
+	retired := need(p, field+".retired", b.Retired)
+	if len(*p) > n {
+		return endpoint.Placed{}, false
+	}
+	blk, err := endpoint.ParseBlock(raw)
+	if err == nil && b.GivenName != nil {
+		err = endpoint.CheckName(*b.GivenName, blk)
+	}
+	if err != nil {
+		p.add("%s: %v", field, err)
+		return endpoint.Placed{}, false
+	}
+	return endpoint.Placed{Node: node, Name: endpoint.DeviceName(blk), Block: blk, Retired: retired}, true
 }

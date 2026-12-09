@@ -17,10 +17,13 @@ limitations under the License.
 package plan
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 const head = `{"apiVersion": "plan.dra.voip/v1alpha1", "kind": "Inventory"`
@@ -88,5 +91,91 @@ func TestLoadSymlinkLoop(t *testing.T) {
 	}
 	if _, err := Load(a); err == nil {
 		t.Error("Load of a symlink loop: nil error, want one")
+	}
+}
+
+// labA1 is the name of the first block of base-lab.json, from
+// printf 'dra-voip-block-v2\nrealm=lab\n...authority=dra\n' | sha256sum.
+const labA1 = "ep-0cb72c033ccec166614dd336"
+
+// baseLab returns base-lab.json, changed by edit, decoded and laid out.
+func baseLab(t *testing.T, edit func(inv map[string]any, b0 map[string]any)) (layout, error) {
+	t.Helper()
+	data, err := os.ReadFile("testdata/base-lab.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	edit(m, m["blocks"].([]any)[0].(map[string]any))
+	if data, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := Load(writeFile(t, string(data)))
+	if err != nil {
+		return layout{}, err
+	}
+	return inv.layout()
+}
+
+func TestLayoutBaseLab(t *testing.T) {
+	l, err := baseLab(t, func(inv, b0 map[string]any) {
+		b0["retired"], b0["givenName"] = true, labA1
+		inv["retiredStatus"] = map[string]any{labA1: true}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := l.blocks[0]
+	if len(l.blocks) != 8 || b.Name != labA1 || b.Node != "worker-a" || !b.Retired || b.Clean == nil || !*b.Clean {
+		t.Errorf("first of %d blocks: %+v, want %s on worker-a, retired clean", len(l.blocks), b, labA1)
+	}
+	if f := l.nodes["worker-b"]; *f.NodePort != endpoint.DefaultNodePortRange || f.UnprivilegedPortStart != 1024 || len(f.Metrics) != 1 {
+		t.Errorf("worker-b: %+v", f)
+	}
+}
+
+func TestLayoutRejects(t *testing.T) {
+	node := func(inv map[string]any) map[string]any {
+		return inv["nodes"].(map[string]any)["worker-a"].(map[string]any)
+	}
+	for name, tc := range map[string]struct {
+		edit func(inv, b0 map[string]any)
+		want string
+	}{
+		"unknown node":         {func(_, b0 map[string]any) { b0["nodeName"] = "worker-c" }, `blocks[0].nodeName: "worker-c" is not in nodes`},
+		"record on two nodes":  {func(_, b0 map[string]any) { b0["nodeName"] = "worker-b" }, "blocks[1]: nodeName or ipFamily differs from blocks[0]"},
+		"IPv6":                 {func(_, b0 map[string]any) { b0["ipFamily"] = "IPv6" }, `blocks[0].ipFamily: "IPv6", want IPv4`},
+		"schema v1":            {func(_, b0 map[string]any) { b0["schemaVersion"] = "dra-voip-block-v1" }, "blocks[0].schemaVersion"},
+		"other given name":     {func(_, b0 map[string]any) { b0["givenName"] = "ep-0cb72c033ccec166614dd337" }, "is not the block's name " + labA1},
+		"null realm":           {func(_, b0 map[string]any) { b0["realm"] = nil }, "blocks[0].realm: missing"},
+		"no gate port":         {func(_, b0 map[string]any) { delete(b0["gateIngress"].(map[string]any), "port") }, "blocks[0].gateIngress.port: missing"},
+		"empty realm":          {func(_, b0 map[string]any) { b0["realm"] = "" }, "blocks[0]: realm: required"},
+		"no retired":           {func(_, b0 map[string]any) { delete(b0, "retired") }, "blocks[0].retired: missing"},
+		"no unprivileged port": {func(inv, _ map[string]any) { delete(node(inv), "ipUnprivilegedPortStart") }, "nodes.worker-a.ipUnprivilegedPortStart: missing"},
+		"null unprivileged":    {func(inv, _ map[string]any) { node(inv)["ipUnprivilegedPortStart"] = nil }, "ipUnprivilegedPortStart: missing"},
+		"unprivileged string":  {func(inv, _ map[string]any) { node(inv)["ipUnprivilegedPortStart"] = "1024" }, "cannot unmarshal string"},
+		"unprivileged 65536":   {func(inv, _ map[string]any) { node(inv)["ipUnprivilegedPortStart"] = 65536 }, "65536 is outside 0 to 65535"},
+		"no addresses":         {func(inv, _ map[string]any) { delete(node(inv), "addresses") }, "nodes.worker-a: addresses and ipLocalReservedPorts are required"},
+		"bad address":          {func(inv, _ map[string]any) { node(inv)["addresses"] = []any{"10.77.0.256"} }, "nodes.worker-a.addresses[0]"},
+		"reversed range":       {func(inv, _ map[string]any) { node(inv)["ipLocalPortRange"] = map[string]any{"first": 2, "last": 1} }, "first 2 is above last 1"},
+		"no node port range":   {func(inv, _ map[string]any) { delete(inv, "serviceNodePortRange") }, "serviceNodePortRange: missing"},
+		"no retiredStatus":     {func(inv, _ map[string]any) { delete(inv, "retiredStatus") }, "retiredStatus are required"},
+		"status of no block":   {func(inv, _ map[string]any) { inv["retiredStatus"] = map[string]any{"ep-0": true} }, "retiredStatus.ep-0: no retired block"},
+		"status of a live one": {func(inv, _ map[string]any) { inv["retiredStatus"] = map[string]any{labA1: true} }, "retiredStatus." + labA1 + ": no retired block"},
+		"same block twice": {func(inv, b0 map[string]any) {
+			b0["retired"] = true
+			inv["blocks"] = append(inv["blocks"].([]any), b0)
+		}, "blocks[8]: the same block as an earlier one, " + labA1},
+		"null clean": {func(inv, b0 map[string]any) {
+			b0["retired"], inv["retiredStatus"] = true, map[string]any{labA1: nil}
+		}, "retiredStatus." + labA1 + ": missing"},
+	} {
+		_, err := baseLab(t, tc.edit)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want an error with %q", name, err, tc.want)
+		}
 	}
 }
