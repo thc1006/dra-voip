@@ -23,16 +23,18 @@ import (
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // Input is a run to judge: its directory, which holds its run.json, the
-// baseline item it ran as, the oracle it is judged by and its capture
-// points.
+// baseline item it ran as, the oracle it is judged by, the topology of
+// its variant and its capture points.
 type Input struct {
-	Dir    string
-	Item   baseline.Item
-	Oracle oracle.Params
-	Points []Point
+	Dir      string
+	Item     baseline.Item
+	Oracle   oracle.Params
+	Topology topology.Topology
+	Points   []Point
 }
 
 // Point is a capture point: its ID, as run.json's captures name it, and

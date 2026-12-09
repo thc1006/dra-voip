@@ -50,7 +50,7 @@ func TestKeys(t *testing.T) {
 		"observation-requirement/unaffected-pass", "observation-requirement/nft-counter",
 		"observation-requirement/finished-at", "observation-requirement/sender-cells",
 		"observation-requirement/sender-evidence", "observation-requirement/ng-query",
-		"observation-requirement/rtcp-attr",
+		"observation-requirement/rtcp-attr", "observation-requirement/input",
 		"declared-limit/gap", "declared-limit/pre-injection-span",
 		"declared-limit/pre-injection-gap", "declared-limit/injection-width",
 		"acceptance-limit/p-percent", "acceptance-limit/q-percent", "acceptance-limit/d-dir",
