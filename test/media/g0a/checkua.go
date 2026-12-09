@@ -24,8 +24,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/anchors"
+	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
@@ -120,10 +122,10 @@ func CheckPolls(dir string) Check {
 }
 
 // checkAnchors checks that the polls in a UA's out directory hold an
-// ordinary recording anchor and leave its timing judgeable. pjsua.log's
-// recorder disconnect is not read, so only the last size change counts as
-// the close. The detail names the excluded anchors and the widest bound on
-// the time between two anchors.
+// ordinary recording anchor and leave its timing judgeable. A size change
+// after pjsua.log's recorder disconnect is not an anchor. The detail
+// names the excluded anchors and the widest bound on the time between two
+// anchors.
 func checkAnchors(dir string) Check {
 	c := Check{Name: "recording anchors"}
 	reads, err := readPolls(dir)
@@ -131,7 +133,7 @@ func checkAnchors(dir string) Check {
 		c.Err = err
 		return c
 	}
-	r := anchors.Find(reads, 0)
+	r := anchors.Find(reads, recorderDisconnect(dir, reads))
 	var widest int64
 	for i := 1; i < len(r.Ordinary); i++ {
 		widest = max(widest, anchors.Gap(r.Ordinary[i-1], r.Ordinary[i]).Upper)
@@ -146,6 +148,26 @@ func checkAnchors(dir string) Check {
 		c.Err = errors.New(r.Void)
 	}
 	return c
+}
+
+// recorderDisconnect returns the ns of pjsua.log's recorder disconnect in
+// a UA's out directory, dated by reads, its polls; 0 if pjsua.log or the
+// line is missing, as when pjsua was killed.
+func recorderDisconnect(dir string, reads []anchors.Read) int64 {
+	f, err := os.Open(filepath.Join(dir, "pjsua.log"))
+	if err != nil || len(reads) == 0 {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	lines, err := pjlog.Parse(f, time.Unix(0, reads[len(reads)-1].End))
+	if err != nil {
+		return 0
+	}
+	at, ok := pjlog.Disconnect(lines, RecFile)
+	if !ok {
+		return 0
+	}
+	return at.UnixNano()
 }
 
 // readPolls parses wavpoll.txt in a UA's out directory.

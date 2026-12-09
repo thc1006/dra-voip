@@ -190,18 +190,23 @@ func TestCheckPolls(t *testing.T) {
 
 func TestCheckAnchors(t *testing.T) {
 	for _, tc := range []struct {
-		name, polls, err, detail string
+		name, polls, log, err, detail string
 	}{
-		{"two anchors", "0 10 -1\n100 110 44\n200 210 3884\n300 310 7724\n400 410 8000\n", "",
+		{"two anchors", "0 10 -1\n100 110 44\n200 210 3884\n300 310 7724\n400 410 8000\n", "", "",
 			"2 anchors, widest gap at most 0.0 ms, excluded: none"},
-		{"anchors and the close", "0 10 -1\n100 110 44\n240000000 240000010 3884\n480000000 480000010 7724\n500000000 500000010 11564\n", "",
+		{"anchors and the close", "0 10 -1\n100 110 44\n240000000 240000010 3884\n480000000 480000010 7724\n500000000 500000010 11564\n", "", "",
 			"2 anchors, widest gap at most 480.0 ms, excluded: 11564 bytes: last size change (close flush)"},
-		{"no whole batch", "0 10 -1\n100 110 44\n200 210 1000\n300 310 2000\n", "no anchor", ""},
-		{"two reads mid-batch", "0 10 44\n100 110 3884\n200 210 4000\n300 310 5000\n400 410 7724\n500 510 9000\n", "two mid-batch reads between anchors", ""},
-		{"closed after 12 callbacks", "0 10 -1\n100 110 44\n200 210 44\n300 310 3884\n", "no anchor", ""},
+		{"no whole batch", "0 10 -1\n100 110 44\n200 210 1000\n300 310 2000\n", "", "no anchor", ""},
+		{"two reads mid-batch", "0 10 44\n100 110 3884\n200 210 4000\n300 310 5000\n400 410 7724\n500 510 9000\n", "", "two mid-batch reads between anchors", ""},
+		{"after the recorder disconnect", "0 10 -1\n100000000 100000010 44\n200000000 200000010 3884\n" +
+			"300000000 300000010 7724\n400000000 400000010 11564\n500000000 500000010 11884\n",
+			"00:00:00.250          conf_thread.c  .Port 5 (sip:ua-a@10.77.10.21) stop transmitting to port 2 (/run/pjsua/rec.wav)\n", "",
+			"2 anchors, widest gap at most 200.0 ms, excluded: 11564 bytes: after recorder disconnect"},
+		{"closed after 12 callbacks", "0 10 -1\n100 110 44\n200 210 44\n300 310 3884\n", "", "no anchor", ""},
 	} {
 		dir := t.TempDir()
 		writeFile(t, dir, "wavpoll.txt", tc.polls)
+		writeFile(t, dir, "pjsua.log", tc.log)
 		c := checkAnchors(dir)
 		if got := fmt.Sprint(c.Err); tc.err == "" && c.Err != nil || tc.err != "" && got != tc.err {
 			t.Errorf("%s: error %v, want %q", tc.name, c.Err, tc.err)
