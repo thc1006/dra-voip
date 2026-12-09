@@ -305,7 +305,7 @@ func TestRunM01SelfTest4a(t *testing.T) {
 func TestRunM01ItemNotRun(t *testing.T) {
 	d := testDeps(t, newLabFake(t))
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"),
-		Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}}}
+		Item: &Item{Item: baseline.Item{CaseID: "T2"}}}
 	o := &fakeOps{t: t}
 	_, err := runM01(context.Background(), o, d, rc, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second})
 	if _, serr := os.Stat(rc.Dir); err == nil || len(o.steps) > 0 || serr == nil {

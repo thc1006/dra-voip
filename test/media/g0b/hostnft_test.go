@@ -36,21 +36,27 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-func TestT5PortBlockRules(t *testing.T) {
-	it := &Item{Item: baseline.Item{CaseID: "T5", Variant: "port-block"}}
-	su, err := setupOf(it, topology.G0b(), m01)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestPortBlockRules(t *testing.T) {
 	match := `add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 ip daddr 10.77.0.11 udp dport 20000-20255 counter drop comment `
-	want := []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: match + `"dravoip:pre-block"`},
-		{After: 8 * time.Second, ID: "block", Kind: "port-block", Rule: match + `"dravoip:block"`}}
-	if !slices.Equal(su.timed, want) {
-		t.Errorf("timed %+v, want %+v", su.timed, want)
-	}
-	for _, in := range su.timed {
-		if err := lab.LintInjection(in.Rule); err != nil {
-			t.Errorf("%s: %v", in.ID, err)
+	block := g0a.Timed{After: 8 * time.Second, ID: "block", Kind: "port-block", Rule: match + `"dravoip:block"`}
+	for _, tc := range []struct {
+		caseID string
+		want   []g0a.Timed
+	}{
+		{"M20", []g0a.Timed{block}},
+		{"T5", []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: match + `"dravoip:pre-block"`}, block}},
+	} {
+		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: "port-block"}}, topology.G0b(), m01)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.caseID, err)
+		}
+		if !slices.Equal(su.timed, tc.want) {
+			t.Errorf("%s: timed %+v, want %+v", tc.caseID, su.timed, tc.want)
+		}
+		for _, in := range su.timed {
+			if err := lab.LintInjection(in.Rule); err != nil {
+				t.Errorf("%s %s: %v", tc.caseID, in.ID, err)
+			}
 		}
 	}
 }
