@@ -19,6 +19,7 @@ package state
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -206,5 +207,25 @@ func TestVerifyFile(t *testing.T) {
 	t.Cleanup(func() { readAt = (*os.File).ReadAt })
 	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != Incomplete || !strings.Contains(r.Evidence, "input/output error") {
 		t.Errorf("EIO reading ahead: %+v, want incomplete", r)
+	}
+}
+
+// A runtime error says something about the file only when bbolt raised
+// it; one in the verifier's own code is no verdict.
+func TestVerifyPanicSource(t *testing.T) {
+	path, _ := created(t)
+	for _, tc := range []struct {
+		name  string
+		check func(tx *bolt.Tx) error
+		want  Verdict
+	}{
+		{"in bbolt", func(*bolt.Tx) error { return (*bolt.Bucket)(nil).Put(nil, nil) }, Corrupt},
+		{"in the verifier", func(*bolt.Tx) error { i := len(rootBuckets); return errors.New(rootBuckets[i]) }, Incomplete},
+		{"an assertion", func(*bolt.Tx) error { panic("page 3 already freed") }, Corrupt},
+	} {
+		r := readFile(path, func(tx *bolt.Tx, _ *Report, _ *[][]byte) error { return tc.check(tx) })
+		if r.Verdict != tc.want {
+			t.Errorf("%s: %+v, want %v", tc.name, r, tc.want)
+		}
 	}
 }

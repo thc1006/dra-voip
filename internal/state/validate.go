@@ -26,7 +26,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"runtime/debug"
+	"strings"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -163,19 +165,26 @@ func verifyFile(path, productUUID string) Report {
 
 // readFile reads the database at path up to bbolt's check, then calls
 // check, which sets the verdict, or the path it reads in at for a panic.
-// A fault reading the mapped file is an I/O error, Incomplete; any other
-// panic is bbolt's assertion on a bad page, Corrupt.
+// A fault reading the mapped file is an I/O error, and a runtime error
+// outside bbolt the verifier's own: both Incomplete. Any other panic is
+// bbolt's on a bad page, Corrupt.
 func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) error) (r Report) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var at [][]byte
+	var mapped, size uintptr
 	defer func() {
 		p := recover()
 		if p == nil {
 			return
 		}
 		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p), Path: at, Schema: r.Schema, WriterMaxSchema: r.WriterMaxSchema}
-		if f, ok := p.(interface{ Addr() uintptr }); ok {
+		f, fault := p.(interface{ Addr() uintptr })
+		_, rterr := p.(runtime.Error)
+		switch {
+		case fault && f.Addr()-mapped < size:
 			r.Verdict, r.Evidence = Incomplete, fmt.Sprintf("fault at %#x: %v", f.Addr(), p)
+		case rterr && !raisedInBolt():
+			r.Verdict, r.Evidence = Incomplete, fmt.Sprintf("verifier error: %v", p)
 		}
 	}()
 	f, err := openOwned(path, os.O_RDONLY, 0)
@@ -183,11 +192,11 @@ func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) erro
 		return failed(err)
 	}
 	defer func() { _ = f.Close() }()
-	size, err := prefetch(f)
+	fsize, err := prefetch(f)
 	if err != nil {
 		return Report{Verdict: Incomplete, Evidence: err.Error()}
 	}
-	r, m, lost := checkMetas(f, size)
+	r, m, lost := checkMetas(f, fsize)
 	if r.Verdict != 0 {
 		return r
 	}
@@ -199,6 +208,7 @@ func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) erro
 		return failed(err)
 	}
 	defer func() { _ = db.Close() }()
+	mapped, size = db.Info().Data, uintptr(fsize)
 	var checked error
 	err = db.View(func(tx *bolt.Tx) error {
 		// Check's goroutine reads the map until it closes the channel.
@@ -220,6 +230,26 @@ func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) erro
 	}
 	r.LostCommit = lost && r.Verdict == 0
 	return r
+}
+
+// raisedInBolt reports whether the panic being recovered was raised in
+// bbolt's code.
+func raisedInBolt() bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs)])
+	panicking := false
+	for {
+		f, more := frames.Next()
+		switch {
+		case f.Function == "runtime.gopanic":
+			panicking = true
+		case panicking && !strings.HasPrefix(f.Function, "runtime."):
+			return strings.HasPrefix(f.Function, "go.etcd.io/bbolt")
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // readAt is (*os.File).ReadAt, an I/O error in tests.
