@@ -83,6 +83,37 @@ func Checks(ctx context.Context, e Env, rec *lab.BuildRecord) error {
 	return nil
 }
 
+// CheckLab runs the build checks again on the lab of the current build,
+// with the host state read now, and prints one line per check to w. It
+// writes nothing but the probe record.
+func CheckLab(ctx context.Context, e Env, w io.Writer) error {
+	s, err := LoadState(e.StateDir)
+	if err != nil {
+		return err
+	}
+	if s.Current == nil {
+		return errors.New("no current lab build")
+	}
+	var rec lab.BuildRecord
+	if err := readJSON(filepath.Join(buildDir(e.StateDir, s.Current.StateFile.BuildID), "build.json"), &rec); err != nil {
+		return err
+	}
+	hs, _, err := ReadHostState(ctx, e, "before:check")
+	if err != nil {
+		return err
+	}
+	rec.HostStates, rec.Checks = append(rec.HostStates, hs), nil
+	err = Checks(ctx, e, &rec)
+	for _, c := range rec.Checks {
+		line := "ok " + c.Name
+		if !c.OK {
+			line = "FAIL " + c.Name + ": " + c.Detail
+		}
+		_, _ = fmt.Fprintln(w, line)
+	}
+	return err
+}
+
 func result(name string, err error) lab.Check {
 	if err != nil {
 		return lab.Check{Name: name, Detail: err.Error()}
@@ -613,7 +644,8 @@ func recordEpsilon(r clock.Record) (time.Duration, error) {
 // checkEpsilon probes ua-1's responder from the host for 10 s and wants
 // ε_rel within lab.BuildEpsilonMax.
 func checkEpsilon(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
-	file := filepath.Join(e.StateDir, "builds", rec.BuildID, "checks-probe.txt")
+	// labctl check runs it again; each run keeps its own record.
+	file := filepath.Join(e.StateDir, "builds", rec.BuildID, "checks-probe-"+e.Now().UTC().Format("20060102T150405Z")+".txt")
 	ua1, err := e.Lab.VM("ua-1")
 	var p lab.Proc
 	var stderr bytes.Buffer

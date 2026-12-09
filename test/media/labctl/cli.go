@@ -43,6 +43,7 @@ subcommands:
   version   print the commit labctl was built from
   up        build the lab [-base-image FILE]
   down      tear the lab down [-build ID]
+  check     run the build checks again on the current build's lab
   snapshot  take the base snapshot of the current build
   revert    revert the current build to its base snapshot
   rebuild   tear the running lab down and build it again with its base
@@ -53,7 +54,6 @@ subcommands:
   job       start, status, wait or cancel a subcommand or g0run as a job
             that outlives the ssh session: labctl job start -state DIR --
             g0run lab m01 ...
-  check is not in this version.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
@@ -147,7 +147,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "job":
 		return jobMain(args, stdout, stderr)
-	case "up", "down", "snapshot", "revert", "rebuild":
+	case "up", "down", "check", "snapshot", "revert", "rebuild":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -165,7 +165,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = lock.Close() }()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	if err := run(ctx, cmd, newEnv(f, stderr), f, lock); err != nil {
+	if err := run(ctx, cmd, newEnv(f, stderr), f, lock, stdout); err != nil {
 		return fail(1, err)
 	}
 	return 0
@@ -190,9 +190,11 @@ var newEnv = func(f flags, log io.Writer) Env {
 	return e
 }
 
-// run runs a subcommand that changes the lab, with lock held.
-func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File) error {
+// run runs a subcommand that changes or probes the lab, with lock held.
+func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout io.Writer) error {
 	switch cmd {
+	case "check":
+		return CheckLab(ctx, e, stdout)
 	case "up":
 		_, err := Up(ctx, e, UpOptions{BaseImage: f.baseImage, VMUser: f.vmUser})
 		return err

@@ -229,3 +229,22 @@ func TestOneBaselinePerPath(t *testing.T) {
 		}
 	}
 }
+
+func TestMainCheck(t *testing.T) {
+	tempHome(t)
+	h := newVMHost(t)
+	e := h.checkedLab(h.builtLab())
+	useEnv(t, e)
+	lock, err := Lock("up", e.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := mainRun("check", "-state", e.StateDir); code != 1 || !strings.Contains(stderr, "locked") {
+		t.Errorf("check while locked: exit %d, %s; want 1, locked", code, stderr)
+	}
+	_ = lock.Close()
+	code, stdout, stderr := mainRun("check", "-state", e.StateDir)
+	if code != 0 || !strings.Contains(stdout, "ok epsilon/ua-1\n") {
+		t.Errorf("exit %d, stdout %q, stderr %s; want 0 and the checks on stdout", code, stdout, stderr)
+	}
+}
