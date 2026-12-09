@@ -359,6 +359,13 @@ func TestLintInjection(t *testing.T) {
 		`add rule bridge dravoip_lab pre iifname "lm-ua-1" drop comment "other"`,
 		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr`,
 		`replace rule bridge dravoip_lab pre handle x iifname "lm-ua-1" counter`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr ::1 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip daddr ::ffff:10.77.0.11 drop`,
+		"add rule bridge dravoip_lab pre iifname \"lm-ua-1\" counter\nflush ruleset",
+		"add rule bridge dravoip_lab pre iifname \"lm-ua-1\" counter\rdrop",
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" udp dport 20255-20000 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" udp dport 20000- drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1"`,
 	} {
 		if err := LintInjection(cmd); err == nil {
 			t.Errorf("LintInjection(%s) = nil, want an error", cmd)
