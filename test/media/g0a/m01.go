@@ -362,7 +362,7 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		quit, want := QuitUA, 0
 		if ua == c.Callee && r.d.calleeEnv[killAt] != "" {
 			// Its wrapper kills pjsua, with SIGKILL, in place of q.
-			quit, want = waitUA, 128+9
+			quit, want = WaitUAExit, 128+9
 		}
 		code, err := quit(ctx, r.rt, n)
 		step := n + " quit"

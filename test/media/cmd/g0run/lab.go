@@ -56,8 +56,8 @@ takes the lab lock, or with -lock-fd the one its parent holds on fd N.
 lab variant runs the call as item C, variant V, of the G0b baseline,
 with FILE's sha256 and the seed N, random by default, and writes
 checks.txt in place of smoke.txt. Nothing judges the run yet, which its
-outcome says. G0b runs the oracle's self-tests 1 to 4a, T6 no-auto-rec
-and T8 1.5s so far.
+outcome says. G0b runs the oracle's self-tests 1 to 4a, T6 kill and
+no-auto-rec and T8 1.5s so far.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 

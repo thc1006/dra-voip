@@ -60,6 +60,14 @@ const killAt = "PJSUA_KILL_AT_MS"
 // after the port block, which comes injectAfter after it.
 const t8PauseAt = injectAfter + 100*time.Millisecond
 
+// KillEnv is the environment of the callee's wrapper in T6 kill of call c:
+// it kills pjsua with SIGKILL 5 s after the call, which the caller ends
+// c's duration after the connect. A wrapper that counts from pjsua's
+// start, which comes before the connect, still kills after the call.
+func KillEnv(c Call) map[string]string {
+	return map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
+}
+
 // Bins are the host paths of the tools a run mounts or runs: nftclock
 // where an item injects, pidwatch where it stops relay-1, ngquery where
 // it queries relay-1, injector where it sends RTP of its own.
@@ -119,9 +127,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 	case "T6":
 		switch variant {
 		case "kill":
-			// 5 s after the call, which the caller ends c.Duration after the
-			// connect.
-			d.calleeEnv = map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
+			d.calleeEnv = KillEnv(c)
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		case "wrong-ip-no-auto-rec":
 			d.advertise, d.nft, d.marks = WrongAdvertisedIP, true, bins.Injector

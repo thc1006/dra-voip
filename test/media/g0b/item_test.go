@@ -33,17 +33,19 @@ func TestUAArgs(t *testing.T) {
 		caseID, variant string
 		callee          []string
 		env             map[string]string
+		killed          bool
 	}{
-		{"T6", "no-auto-rec", slices.DeleteFunc(slices.Clone(m01Callee), func(a string) bool { return a == "--auto-rec" }), nil},
-		{"T8", "1.5s", m01Callee, g0a.PauseEnv(m01)},
+		{"T6", "no-auto-rec", slices.DeleteFunc(slices.Clone(m01Callee), func(a string) bool { return a == "--auto-rec" }), nil, false},
+		{"T6", "kill", m01Callee, g0a.KillEnv(m01), true},
+		{"T8", "1.5s", m01Callee, g0a.PauseEnv(m01), false},
 	} {
 		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
 		if err != nil {
 			t.Fatal(err)
 		}
 		caller, callee, err := uaArgs(tp, m01, su)
-		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) {
-			t.Errorf("%s %s: caller %q, callee %q, env %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, err, tc.callee, tc.env)
+		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) || su.killed != tc.killed {
+			t.Errorf("%s %s: caller %q, callee %q, env %v, killed %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, su.killed, err, tc.callee, tc.env)
 		}
 	}
 }

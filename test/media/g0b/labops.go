@@ -313,7 +313,7 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext) []string {
 
 // call starts the callee's UA, then the caller's, each in podman on its
 // VM, waits for the 200 to the caller's BYE in the bridge capture, and
-// quits both, waiting for each to exit.
+// quits both, or waits for a callee its wrapper kills, until each exits.
 func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
 	t := o.d.Topology
 	su, err := setupOf(rc.Item, t, c)
@@ -359,9 +359,15 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	var errs []error
 	for _, ua := range []string{c.Caller, c.Callee} {
 		vm, _ := o.d.Lab.HostOf(ua)
-		code, qerr := StopUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), t.Network+"-"+ua)
-		if qerr == nil && code != 0 {
-			qerr = fmt.Errorf("%s exited %d", ua, code)
+		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
+		stop, want := StopUA, 0
+		if ua == c.Callee && su.killed {
+			// Its wrapper kills pjsua, with SIGKILL, in place of q.
+			stop, want = g0a.WaitUAExit, 128+9
+		}
+		code, qerr := stop(ctx, rt, t.Network+"-"+ua)
+		if qerr == nil && code != want {
+			qerr = fmt.Errorf("%s exited %d, want %d", ua, code, want)
 		}
 		errs = append(errs, qerr)
 	}
