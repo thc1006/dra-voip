@@ -21,6 +21,7 @@ package node
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,6 +38,7 @@ import (
 // fakeRelayEpochs keeps RelayEpochs by name. onCreate runs first and may
 // fail the Create.
 type fakeRelayEpochs struct {
+	mu       sync.Mutex
 	objs     map[string]*v1alpha1.RelayEpoch
 	onCreate func() error
 	lists    int
@@ -48,6 +50,8 @@ func (f *fakeRelayEpochs) Create(_ context.Context, re *v1alpha1.RelayEpoch) (*v
 			return nil, err
 		}
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.objs[re.Name] != nil {
 		return nil, apierrors.NewAlreadyExists(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, re.Name)
 	}
@@ -59,6 +63,8 @@ func (f *fakeRelayEpochs) Create(_ context.Context, re *v1alpha1.RelayEpoch) (*v
 }
 
 func (f *fakeRelayEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEpoch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if re := f.objs[name]; re != nil {
 		return re.DeepCopy(), nil
 	}
@@ -66,6 +72,8 @@ func (f *fakeRelayEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEp
 }
 
 func (f *fakeRelayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.lists++
 	l := &v1alpha1.RelayEpochList{}
 	for _, re := range f.objs {
@@ -75,6 +83,8 @@ func (f *fakeRelayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.R
 }
 
 func (f *fakeRelayEpochs) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.objs[name] == nil {
 		return apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, name)
 	}
