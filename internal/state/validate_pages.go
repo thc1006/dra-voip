@@ -70,7 +70,7 @@ func checkPages(f *os.File, m boltMeta) error {
 			return err
 		}
 		flags, count := e.Uint16(p[8:]), int(e.Uint16(p[10:]))
-		if (flags != branchPage && flags != leafPage) || pageHeader+count*element > len(p) {
+		if (flags != branchPage && flags != leafPage) || (flags == branchPage && count == 0) || pageHeader+count*element > len(p) {
 			return bad("page %d: flags %#x, %d elements", id, flags, count)
 		}
 		for i := range count {

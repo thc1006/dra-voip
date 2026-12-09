@@ -227,3 +227,29 @@ func TestVerifyFreelistPastPage(t *testing.T) {
 		}
 	}
 }
+
+// A branch page without elements is Corrupt before bbolt reads it: a
+// cursor still follows its element 0, here to the page itself, and the
+// verification does not end.
+func TestVerifyEmptyBranch(t *testing.T) {
+	e := binary.NativeEndian
+	path, b := created(t)
+	newer := 0
+	if e.Uint64(b[4096+64:]) > e.Uint64(b[64:]) {
+		newer = 4096
+	}
+	id := e.Uint64(b[newer+32:])
+	root := int(id) * 4096
+	e.PutUint16(b[root+8:], branchPage)
+	e.PutUint16(b[root+10:], 0)
+	e.PutUint64(b[root+pageHeader+8:], id)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	want := fmt.Sprintf("page %d: flags %#x, 0 elements", id, branchPage)
+	if r := Verify(ctx, path, testMeta.ProductUUID, 0); r.Verdict != Corrupt || !strings.Contains(r.Evidence, want) {
+		t.Errorf("empty root branch: %+v, want corrupt with %q", r, want)
+	}
+}
