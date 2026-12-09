@@ -23,18 +23,24 @@ import (
 
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 )
 
 // Retry is what D01 measured around the Prepares of a claim that was
-// prepared before: the replies, the CDI ID kubelet's DRA checkpoint
-// holds for the claim, and before and after them the keys of
-// claims.granted, the record's status.generation and the SHA-256 of the
-// claim's CDI spec and endpoint.json by path. A zero generation was not
-// measured: a record that a node wrote has one of at least 1.
+// prepared before: the replies to the Prepares the test sent, or what
+// dra-voip-node answered to those kubelet sent (Again) after the Pod's
+// sandbox was stopped and the sandbox before and after (Sandboxes), the
+// CDI ID kubelet's DRA checkpoint holds for the claim, and before and
+// after them the keys of claims.granted, the record's status.generation
+// and the SHA-256 of the claim's CDI spec and endpoint.json by path. A
+// zero generation was not measured: a record that a node wrote has one
+// of at least 1.
 type Retry struct {
 	UID                     string
 	Replies                 [][]byte
+	Again                   []string
+	Sandboxes               [2]string
 	Checkpoint              string
 	Granted, Generation     [2]int64
 	FilesBefore, FilesAfter map[string]string
@@ -51,8 +57,15 @@ func SameUID(r Retry) []Observation {
 	default:
 		same.fail("kubelet's DRA checkpoint holds %s for claim %s, not %s", r.Checkpoint, r.UID, want)
 	}
-	if len(r.Replies) < 2 {
-		same.voidf("observation-requirement", "%d replies, not 2", len(r.Replies))
+	sb := r.Sandboxes
+	if len(r.Replies) < 2 && (len(r.Again) == 0 || sb[0] == "" || sb[1] == "" || sb[0] == sb[1]) {
+		same.voidf("observation-requirement", "%d replies, and %d Prepares of claim %s after sandbox %q was replaced by %q",
+			len(r.Replies), len(r.Again), r.UID, sb[0], sb[1])
+	}
+	for i, got := range r.Again {
+		if got != want {
+			same.fail("Prepare %d of claim %s after the sandbox was stopped gave %s, not %s", i+1, r.UID, got, want)
+		}
 	}
 	for i, b := range r.Replies {
 		var reply drapb.NodePrepareResourcesResponse
@@ -84,4 +97,22 @@ func SameUID(r Retry) []Observation {
 		cas.fail("the claim's files changed: %v, then %v", r.FilesBefore, r.FilesAfter)
 	}
 	return []Observation{same.done(), grant.done(), cas.done()}
+}
+
+// PreparedAgain returns what each prepare-result event of claim uid
+// after event after gives: the CDI ID, or "error: " and the error.
+func PreparedAgain(record []events.Event, uid string, after uint64) []string {
+	var out []string
+	for _, e := range record {
+		var d struct{ Claim, CDIID, Error string }
+		if e.Seq <= after || e.Kind != "prepare-result" || json.Unmarshal(e.Data, &d) != nil || d.Claim != uid {
+			continue
+		}
+		if d.CDIID != "" {
+			out = append(out, d.CDIID)
+		} else {
+			out = append(out, "error: "+d.Error)
+		}
+	}
+	return out
 }

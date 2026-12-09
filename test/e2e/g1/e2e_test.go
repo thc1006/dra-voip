@@ -40,7 +40,7 @@ var (
 	seed     = flag.Uint64("seed", 0, "the seed of the variants' order; 0 draws one")
 )
 
-// k01Variants are K01's variants. Only the *-del ones are run so far.
+// k01Variants are K01's variants. The *-add ones do not run yet.
 var k01Variants = []string{"fwd-add", "fwd-del", "rev-add", "rev-del", "control-trap", "control-reclaim"}
 
 // TestG1 runs a case's variants in the order the seed draws, each on a
@@ -61,7 +61,7 @@ func TestG1(t *testing.T) {
 		imgs := images(t, strings.TrimSpace(string(root)))
 		var files []string
 		for _, v := range a.Variants {
-			if !strings.HasSuffix(v, "-del") {
+			if strings.HasSuffix(v, "-add") {
 				continue
 			}
 			t.Run(v, func(t *testing.T) {
@@ -86,15 +86,20 @@ func TestG1(t *testing.T) {
 		dir := filepath.Join(*evidence, "D01")
 		a, s := plan(t, dir, "D01", d01Variants)
 		imgs := images(t, strings.TrimSpace(string(root)))
-		t.Run("grpc-replay", func(t *testing.T) {
-			vr := d01(t, strings.TrimSpace(string(root)), filepath.Join(dir, "grpc-replay"), imgs, runjson.Run{
-				CaseID: a.CaseID, Variant: "grpc-replay", Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-				Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
-			t.Logf("grpc-replay: %s %q", vr.Verdict.Value, vr.Verdict.Reasons)
-		})
 		var files []string
-		if _, err := os.Stat(filepath.Join(dir, "grpc-replay", "run.json")); err == nil {
-			files = append(files, filepath.Join("grpc-replay", "run.json"))
+		for _, v := range a.Variants {
+			if v == "reply-timeout" {
+				continue
+			}
+			t.Run(v, func(t *testing.T) {
+				vr := d01(t, strings.TrimSpace(string(root)), filepath.Join(dir, v), v, imgs, runjson.Run{
+					CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
+					Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
+				t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
+			})
+			if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
+				files = append(files, filepath.Join(v, "run.json"))
+			}
 		}
 		sum, err := WriteSummary(dir, a, files)
 		if err != nil {
