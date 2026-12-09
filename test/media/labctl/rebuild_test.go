@@ -403,8 +403,8 @@ func TestRebuildResidueBlocks(t *testing.T) {
 		t.Errorf("inputs %+v, downloads %+v of a cycle that built nothing; want none", r.HostInputs, r.Downloads)
 	}
 	b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-after-"+testBuild+"-"+r.Start.Format("20060102T150405Z")+".json"))
-	if err != nil || strings.Contains(string(b), e.EvidenceDir) || !json.Valid(b) {
-		t.Errorf("record %s, %v; want JSON without the evidence directory", b, err)
+	if err != nil || strings.Contains(string(b), e.EvidenceDir) || !json.Valid(b) || !strings.Contains(string(b), `"error": "residue/violations"`) {
+		t.Errorf("record %s, %v; want JSON with the reason code and without the evidence directory", b, err)
 	}
 }
 
