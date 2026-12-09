@@ -17,10 +17,146 @@ limitations under the License.
 package g0a
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
 
+	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// stopID names the stop of relay-1.
+const stopID = "stop"
+
+// procRoot is where a run reads relay-1's /proc files; a variable for tests.
+var procRoot = "/proc"
+
+// watch is pidwatch watching relay-1's rtpengine, on the host.
+type watch struct {
+	cmd    *exec.Cmd
+	out    *bufio.Reader
+	lines  string // what it printed so far
+	stderr bytes.Buffer
+	target runjson.Target
+}
+
+// watched runs calls with pidwatch, at host path r.d.pidwatch, watching
+// relay-1 from before them to after them, and then records the stop.
+func (r *runner) watched(ctx context.Context, calls func(context.Context, *runner) error) error {
+	w, err := r.watchRelay(ctx)
+	if err != nil {
+		return err
+	}
+	return errors.Join(calls(ctx, r), r.endWatch(w))
+}
+
+// watchRelay starts pidwatch on relay-1 and returns once it watches.
+func (r *runner) watchRelay(ctx context.Context) (*watch, error) {
+	name := containerName(r.t, r.t.Relays[0].Name)
+	i := slices.IndexFunc(r.rec.Setup.Containers, func(c Container) bool { return c.Name == name })
+	st, err := r.rt.State(ctx, name)
+	if err == nil && i < 0 {
+		err = errors.New("the run did not start it")
+	}
+	w := &watch{}
+	if err == nil {
+		w.target, err = readTarget(st.Pid)
+	}
+	if err != nil {
+		return nil, r.step("watch "+name, err)
+	}
+	sum, _, err := hashFile(r.d.pidwatch)
+	if err != nil {
+		return nil, r.step("hash pidwatch", err)
+	}
+	r.logf("pidwatch %s, sha256 %s", r.d.pidwatch, sum)
+	args := append([]string{"-pid", strconv.Itoa(st.Pid), "--"}, r.rec.Setup.Containers[i].Argv...)
+	w.cmd = exec.CommandContext(ctx, r.d.pidwatch, args...)
+	w.cmd.Stderr = &w.stderr
+	out, err := w.cmd.StdoutPipe()
+	if err == nil {
+		err = w.cmd.Start()
+	}
+	if err != nil {
+		return nil, r.step("start pidwatch", err)
+	}
+	w.out = bufio.NewReader(out)
+	w.lines, err = w.out.ReadString('\n')
+	if want := fmt.Sprintf("watching %d\n", st.Pid); w.lines != want {
+		_, _ = io.Copy(io.Discard, w.out)
+		err = errors.Join(err, w.cmd.Wait(), fmt.Errorf("pidwatch printed %q, want %q: %s", w.lines, want, w.stderr.String()))
+		return nil, r.step("start pidwatch", err)
+	}
+	return w, r.step(fmt.Sprintf("pidwatch watching %s, pid %d", name, st.Pid), nil)
+}
+
+// readTarget reads the start time and command line of pid.
+func readTarget(pid int) (runjson.Target, error) {
+	t := runjson.Target{PID: pid}
+	stat, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err == nil {
+		t.StartTime, err = proc.StartTicks(stat)
+	}
+	cmdline, cerr := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
+	t.Cmdline = strings.ReplaceAll(strings.TrimSuffix(string(cmdline), "\x00"), "\x00", " ")
+	return t, errors.Join(err, cerr)
+}
+
+// stopRelay stops relay-1; pidwatch, not podman, times its exit.
+func (r *runner) stopRelay(ctx context.Context) error {
+	name := containerName(r.t, r.t.Relays[0].Name)
+	return r.step("stop "+name, r.rt.Stop(ctx, name, 10*time.Second))
+}
+
+// endWatch ends pidwatch, unless it ended as relay-1 exited, and records
+// the stop from its last line, which goes with the rest to the readings.
+func (r *runner) endWatch(w *watch) error {
+	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		r.logf("pidwatch: %v", err)
+	}
+	rest, err := io.ReadAll(w.out)
+	w.lines += string(rest)
+	err = errors.Join(err, w.cmd.Wait())
+	role := hostRole()
+	in := runjson.Injection{ID: stopID, Kind: "stop-relay", Observer: "pidwatch", Host: runjson.Name(role),
+		Clock: "CLOCK_REALTIME@" + role, Target: &w.target, Readings: stopID + "-readings"}
+	lines := strings.Split(strings.TrimSuffix(w.lines, "\n"), "\n")
+	f := strings.Fields(lines[len(lines)-1])
+	var at []time.Time
+	for _, v := range f[min(1, len(f)):] {
+		ns, perr := strconv.ParseInt(v, 10, 64)
+		err = errors.Join(err, perr)
+		at = append(at, time.Unix(0, ns).UTC())
+	}
+	switch {
+	case err == nil && len(f) == 3 && f[0] == "exited" && !at[0].After(at[1]):
+		width := float64(at[1].Sub(at[0])) / float64(time.Millisecond)
+		in.Observed, in.EMin, in.EMax, in.EMinMain, in.EMaxMain, in.WidthMs = true, &at[0], &at[1], &at[0], &at[1], &width
+	case err == nil && len(f) == 2 && f[0] == "running":
+		in.NotObservedReason = "relay-1 still ran when pidwatch was ended"
+		in.EMin, in.EMinMain = &at[0], &at[0]
+	default:
+		in.NotObservedReason = fmt.Sprintf("pidwatch printed %q (%v): %s", lines[len(lines)-1], err, strings.TrimSpace(w.stderr.String()))
+	}
+	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
+	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
+	if werr == nil {
+		werr = os.WriteFile(filepath.Join(r.dir, "injections", stopID+".readings.txt"), []byte(w.lines), 0o644)
+	}
+	return r.step("write "+string(in.Readings), werr)
+}
 
 // pinRelay makes relay-1 a permanent neighbor in ua's netns. Once relay-1
 // stops, its neighbor entry would fail and ua drop what it sends to the

@@ -47,7 +47,8 @@ type deps struct {
 	// advertise, the address relay-1 puts in its SDP, if not its own;
 	// noAutoRec, whether the callee runs without --auto-rec; calleeEnv,
 	// the environment of the callee's wrapper; beside, a second call whose
-	// caller starts besideAfter after the first's.
+	// caller starts besideAfter after the first's; pidwatch, the host path
+	// of pidwatch, which then watches relay-1 for a stop.
 	extra       int
 	nft, pin    bool
 	variant     kamailiocfg.Variant
@@ -57,6 +58,7 @@ type deps struct {
 	calleeEnv   map[string]string
 	beside      *Call
 	besideAfter time.Duration
+	pidwatch    string
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -159,7 +161,10 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 			err = errors.Join(err, fmt.Errorf("g0run.log is incomplete: %w", r.logErr))
 		}
 	}()
-	if err = r.setUp(ctx); err == nil {
+	switch err = r.setUp(ctx); {
+	case err == nil && d.pidwatch != "":
+		err = r.watched(ctx, calls)
+	case err == nil:
 		err = calls(ctx, r)
 	}
 	return s, err
