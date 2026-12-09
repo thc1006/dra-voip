@@ -262,7 +262,7 @@ if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=3
   fail "relay-1 is not Ready"
 fi
 wait_for 60 RelayEpoch epoch
-device=$(claim "$ns" relay-1 | jq -r '.status.allocation.devices.results[0].device')
+device=$(claim "$ns" relay-1 | jq -er '.status.allocation.devices.results[0].device')
 snapshot 2-relay "relay-1 Ready with a RelayEpoch"
 
 step "the second relay"

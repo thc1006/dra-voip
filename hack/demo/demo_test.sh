@@ -20,18 +20,19 @@
 # fakes, with fake podman, docker, kubectl, go and sleep on PATH, so no
 # cluster or container is made. Each fake logs its arguments to
 # $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with docker.
-# FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=laststate
-# gives its watch only a last state, FAKE_FAIL=gone keeps it from going
-# away, FAKE_FAIL=relay2 puts relay-2 on the first worker,
-# FAKE_FAIL=placed gives relay-3 a node while it waits, FAKE_FAIL=reason
-# gives it another reason to wait, FAKE_FAIL=allocated allocates its claim
-# while it waits, FAKE_FAIL=node3 and FAKE_FAIL=device3 start it on another
-# worker or device, FAKE_FAIL=early prepares relay-3's claim before its
-# block is Available, FAKE_FAIL=nocool makes the block Available from
-# another state than Cooling, FAKE_FAIL=recreated shows relay-1 again
-# after it is gone, FAKE_FAIL=kamailio removes the Kamailio image and
-# FAKE_FAIL=modules loads a kernel module. $FAKE_LOG/all logs every fake's
-# calls in order. Set VERBOSE=1 to print passing checks too.
+# FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=unallocated
+# leaves its claim without a device, FAKE_FAIL=laststate gives its watch
+# only a last state, FAKE_FAIL=gone keeps it from going away,
+# FAKE_FAIL=relay2 puts relay-2 on the first worker, FAKE_FAIL=placed gives
+# relay-3 a node while it waits, FAKE_FAIL=reason gives it another reason to
+# wait, FAKE_FAIL=allocated allocates its claim while it waits,
+# FAKE_FAIL=node3 and FAKE_FAIL=device3 start it on another worker or
+# device, FAKE_FAIL=early prepares relay-3's claim before its block is
+# Available, FAKE_FAIL=nocool makes the block Available from another state
+# than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
+# FAKE_FAIL=kamailio removes the Kamailio image and FAKE_FAIL=modules loads
+# a kernel module. $FAKE_LOG/all logs every fake's calls in order. Set
+# VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -129,6 +130,7 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       echo "$7-endpoint-x"
     elif [[ $* == *"resourceclaim -o json relay-"* ]]; then
       # relay-3 gets relay-1 block once relay-1 is deleted.
+      if [[ $* == *relay-1* && $FAKE_FAIL == unallocated ]]; then echo "{\"status\": {}}"; exit; fi
       if [[ $* == *relay-3* && $FAKE_FAIL != allocated ]] && ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then
         echo "{\"status\": {}}"
         exit
@@ -325,6 +327,10 @@ check "a relay not Ready fails demo" has "relay-1 is not Ready"
 check "a relay not Ready deletes the cluster" logged cluster.sh "delete dravoip-g1-demo"
 check "a relay not Ready shows its Pod first" has 'Pending {"waiting": {"reason": "ContainerCreating"}}'
 check "a relay not Ready shows its log" has "relay log"
+
+repo
+FAKE_FAIL=unallocated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-1 claim without a device stops demo at once" grep -qxF "demo: stopped at: the relay" "$tmp/out/steps.txt"
 
 # relay-1 does not restart, so an earlier container's end is not its end.
 repo
