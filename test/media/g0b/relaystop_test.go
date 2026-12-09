@@ -122,16 +122,20 @@ func TestStopRelaySetups(t *testing.T) {
 		caseID, variant string
 		timed           []g0a.Timed
 		duration        time.Duration
+		calls           int
 	}{
-		{"T3", "no-stop", nil, 0},
-		{"T3", "late-stop", []g0a.Timed{{After: 18 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0},
-		{"T4", "", []g0a.Timed{{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 10 * time.Second},
+		{"M20", "stop-relay", []g0a.Timed{{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0, 2},
+		{"T3", "no-stop", nil, 0, 1},
+		{"T3", "late-stop", []g0a.Timed{{After: 18 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0, 1},
+		{"T4", "", []g0a.Timed{{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 10 * time.Second, 1},
 		{"T5", "stop-relay", []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: pre},
-			{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0},
+			{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0, 1},
 	} {
-		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
-		if err != nil || !su.watch || !slices.Equal(su.timed, tc.timed) || su.duration != tc.duration {
-			t.Errorf("%s %s: %+v, %v; want watched, timed %+v, duration %v", tc.caseID, tc.variant, su, err, tc.timed, tc.duration)
+		it := &Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}
+		su, err := setupOf(it, tp, m01)
+		if err != nil || !su.watch || !slices.Equal(su.timed, tc.timed) || su.duration != tc.duration || len(it.calls(m01)) != tc.calls {
+			t.Errorf("%s %s: %+v, %d calls, %v; want watched, timed %+v, duration %v, %d calls",
+				tc.caseID, tc.variant, su, len(it.calls(m01)), err, tc.timed, tc.duration, tc.calls)
 		}
 	}
 	if err := lab.LintInjection(pre); err != nil {

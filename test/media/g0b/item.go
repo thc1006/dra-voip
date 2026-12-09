@@ -46,7 +46,7 @@ type Item struct {
 // ExtraClock is the VMs besides the UAs' whose clocks a run of it reads:
 // worker-a, relay-1's, where pidwatch times relay-1's stop.
 func (it *Item) ExtraClock() []string {
-	if it != nil && (it.CaseID == "T3" || it.CaseID == "T4" || it.CaseID == "T5" && it.Variant == "stop-relay") {
+	if it != nil && (it.CaseID == "T3" || it.CaseID == "T4" || it.Variant == "stop-relay") {
 		return []string{"worker-a"}
 	}
 	return nil
@@ -128,6 +128,9 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{watch: true}, nil
 	case it.CaseID == "T3" && it.Variant == "late-stop":
 		return setup{watch: true, timed: []g0a.Timed{stopAt(c.Duration - 2*time.Second)}}, nil
+	case it.CaseID == "M20" && it.Variant == "stop-relay":
+		// ua-c's call through relay-2 goes on.
+		return setup{watch: true, timed: []g0a.Timed{stopAt(g0a.InjectAfter)}}, nil
 	case it.CaseID == "T4":
 		// The caller hangs up 2 s after the stop.
 		return setup{watch: true, duration: 10 * time.Second, timed: []g0a.Timed{stopAt(g0a.InjectAfter)}}, nil
@@ -202,10 +205,10 @@ func (it *Item) Topology(t topology.Topology) topology.Topology {
 	return t
 }
 
-// calls are the calls of a run of it: c and, in a crosstalk item, ua-c's
-// call of ua-d beside it.
+// calls are the calls of a run of it: c and, in a crosstalk item and M20
+// stop-relay, ua-c's call of ua-d beside it.
 func (it *Item) calls(c g0a.Call) []g0a.Call {
-	if it != nil && it.CaseID == "crosstalk" {
+	if it != nil && (it.CaseID == "crosstalk" || it.CaseID == "M20" && it.Variant == "stop-relay") {
 		return []g0a.Call{c, {Caller: "ua-c", Callee: "ua-d", Duration: c.Duration}}
 	}
 	return []g0a.Call{c}
