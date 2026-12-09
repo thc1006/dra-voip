@@ -39,6 +39,7 @@ func TestUAArgs(t *testing.T) {
 		{"T6", "no-auto-rec", slices.DeleteFunc(slices.Clone(m01Callee), func(a string) bool { return a == "--auto-rec" }), nil, false},
 		{"T6", "kill", m01Callee, g0a.KillEnv(m01), true},
 		{"T8", "1.5s", m01Callee, g0a.PauseEnv(m01), false},
+		{"T1", "0ms", m01Callee, nil, false},
 	} {
 		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
 		if err != nil {

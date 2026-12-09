@@ -56,7 +56,8 @@ type setup struct {
 // M01. G0b runs only the items that differ from M01 in their setup alone.
 func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
-	case it == nil:
+	// T1 0ms holds nothing back.
+	case it == nil, it.CaseID == "T1" && it.Variant == "0ms":
 		return setup{}, nil
 	case it.CaseID == "T6" && it.Variant == "no-auto-rec":
 		return setup{noAutoRec: true}, nil
