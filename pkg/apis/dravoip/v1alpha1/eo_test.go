@@ -317,6 +317,29 @@ func TestEODefaults(t *testing.T) {
 	}
 }
 
+func TestEONumericBounds(t *testing.T) {
+	values := []int64{-1, 0, 1, 2147483647, 2147483648}
+	cases := func(paths []string, valid func(int64) bool) []fieldCase {
+		var cs []fieldCase
+		for _, p := range paths {
+			for _, v := range values {
+				c := fieldCase{fmt.Sprintf("%s %d", p, v), p, v, field.ErrorTypeInvalid, ""}
+				if valid(v) {
+					c.want = ""
+				}
+				cs = append(cs, c)
+			}
+		}
+		return cs
+	}
+	count := func(v int64) bool { return v >= 0 }
+	incarnation := func(v int64) bool { return v >= 1 && v <= 2147483647 }
+	checkFields(t, eoCRD, lab, append(
+		cases([]string{"spec.conflictAck", "status.generation", "status.witness.unattributed", "status.witness.counts.0.dialogs"}, count),
+		cases([]string{"spec.owners.0.incarnation", "status.writerIncarnation"}, incarnation)...))
+	checkFields(t, reCRD, relayEpoch, cases([]string{"spec.incarnation"}, incarnation))
+}
+
 func TestTypesMatchCRD(t *testing.T) {
 	for file, typ := range map[string]reflect.Type{
 		eoCRD: reflect.TypeFor[EndpointOwnership](),
