@@ -18,14 +18,21 @@ package g0a
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// tick is the bridge's period, --ptime.
+const tick = 20 * time.Millisecond
 
 // logClock bounds the offset of a UA's log clock from the capture's: the
 // offset is at least lo and below hi. pjsua logs a message it sends before
@@ -66,4 +73,42 @@ func logClock(msgs []pjlog.SIP, udps []capture.UDP, sip netip.AddrPort) (lo, hi 
 		return 0, 0, errors.New("no SIP message sent and none received in both the log and the capture")
 	}
 	return lo, hi, nil
+}
+
+// jbBounds bounds in d the jitter buffer delay of the last packet the
+// stream got, which arrived at d.Arrival, by ticks, the stream's get_frame
+// lines. The first tick to find the buffer empty after that comes one tick
+// and its lateness after the tick that played the packet: the lower bound
+// takes both off, the upper neither, and both allow for the log's ms cut.
+// The lateness is that tick's phase on the 20 ms grid less the earliest
+// phase, as anchors.Lag counts the lag of a callback.
+func jbBounds(d *runjson.JBDelay, ticks []pjlog.Line) error {
+	i := slices.IndexFunc(ticks, func(l pjlog.Line) bool {
+		return strings.HasPrefix(l.Text, "Jitter buffer empty") && !l.At.Before(d.Arrival.Truncate(time.Millisecond))
+	})
+	if i < 0 {
+		return errors.New("no tick found the jitter buffer empty after the last arrival")
+	}
+	phase := func(l pjlog.Line) time.Duration { return l.At.Sub(ticks[0].At) % tick }
+	var ps []time.Duration
+	for _, l := range ticks[:i+1] {
+		ps = append(ps, phase(l))
+	}
+	slices.Sort(ps)
+	ps = slices.Compact(ps)
+	// The earliest phase follows the widest gap around the grid.
+	gap, earliest := ps[0]+tick-ps[len(ps)-1], ps[0]
+	for j := 1; j < len(ps); j++ {
+		if g := ps[j] - ps[j-1]; g > gap {
+			gap, earliest = g, ps[j]
+		}
+	}
+	if gap <= tick/2 {
+		return fmt.Errorf("the ticks spread over %v of the %v grid, so a late one cannot be told from an early one", tick-gap, tick)
+	}
+	late := (phase(ticks[i])-earliest+tick)%tick + time.Millisecond
+	e := ticks[i].At
+	d.Empty, d.LatenessMs = &e, new(calib.Ms(late))
+	d.LowerMs, d.UpperMs = new(calib.Ms(e.Sub(*d.Arrival)-tick-late)), new(calib.Ms(e.Sub(*d.Arrival)+time.Millisecond))
+	return nil
 }

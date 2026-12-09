@@ -17,20 +17,24 @@ limitations under the License.
 package g0a
 
 import (
+	"math"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// at is s seconds after 03:39 on the day of a T2 run.
 func at(s string) time.Time {
-	t, err := time.Parse(time.RFC3339Nano, "2026-12-09T03:39:"+s+"Z")
+	sec, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		panic(err)
 	}
-	return t
+	return time.Date(2026, 12, 9, 3, 39, 0, 0, time.UTC).Add(time.Duration(math.Round(sec*1e6)) * time.Microsecond)
 }
 
 func TestLogClock(t *testing.T) {
@@ -57,5 +61,56 @@ func TestLogClock(t *testing.T) {
 	}
 	if _, _, err := logClock(msgs[:1], udps, b); err == nil {
 		t.Error("logClock with no received message: no error")
+	}
+}
+
+// ticks are ua-b's get_frame lines in a T2 run: the playback start, the
+// buffer emptied by the pause and refilled, three frames lost and the
+// buffer emptied by the stop.
+func ticks(empty string) []pjlog.Line {
+	var out []pjlog.Line
+	for _, l := range []struct{ at, text string }{
+		{"57.566", "Resetting jitter buffer in stream playback start"},
+		{"64.166", "Jitter buffer empty (prefetch=0), plc invoked"},
+		{"64.785", "Jitter buffer starts returning normal frames (after 31 empty/lost)"},
+		{"65.746", "Frame lost, recovered!"},
+		{"65.925", "Frame lost, recovered!"},
+		{"65.946", "Jitter buffer starts returning normal frames (after 1 empty/lost)"},
+		{"66.126", "Frame lost, recovered!"},
+		{empty, "Jitter buffer empty (prefetch=0), plc invoked"},
+	} {
+		out = append(out, pjlog.Line{At: at(l.at), Sender: "strm0x7f54a8023bb8", Text: l.text})
+	}
+	return out
+}
+
+func TestJBBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, empty            string
+		arrival                string
+		lateness, lower, upper float64
+	}{
+		// The phases are 0 and 19 ms: the 19 is a cut ms, so 0 is 1 ms late.
+		{"on time", "66.166", "65.7005", 2, 443.5, 466.5},
+		{"7 ms late", "66.173", "65.7005", 9, 443.5, 473.5},
+	} {
+		d := runjson.JBDelay{Arrival: new(at(tc.arrival))}
+		err := jbBounds(&d, ticks(tc.empty))
+		if err != nil || !d.Empty.Equal(at(tc.empty)) || *d.LatenessMs != tc.lateness || *d.LowerMs != tc.lower || *d.UpperMs != tc.upper {
+			t.Errorf("%s: jbBounds = %v, empty %v, lateness %v, [%v, %v]; want %s, %v, [%v, %v]", tc.name, err, d.Empty,
+				*d.LatenessMs, *d.LowerMs, *d.UpperMs, tc.empty, tc.lateness, tc.lower, tc.upper)
+		}
+	}
+}
+
+func TestJBBoundsRefused(t *testing.T) {
+	for _, tc := range []struct{ name, empty, arrival string }{
+		{"no empty after the arrival", "66.166", "66.200"},
+		{"spread over half a tick", "66.176", "65.7005"},
+	} {
+		d := runjson.JBDelay{Arrival: new(at(tc.arrival))}
+		if err := jbBounds(&d, ticks(tc.empty)); err == nil || d.LowerMs != nil {
+			t.Errorf("%s: jbBounds = %v, lower %v; want an error and no bound", tc.name, err, d.LowerMs)
+		}
 	}
 }
