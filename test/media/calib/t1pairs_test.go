@@ -75,6 +75,16 @@ func TestT1PairsJoinIntervals(t *testing.T) {
 	}
 }
 
+func TestT1PairsCarryX(t *testing.T) {
+	pairs, _ := calib.T1Pairs([]calib.T1Run{
+		{RunID: "a", DelayMs: 0, RMs: 3, XMs: 21, W0Causal: oracle.Interval{Lo: 0, Hi: 2}},
+		{RunID: "b", DelayMs: 200, RMs: 90, XMs: 87, W0Causal: oracle.Interval{Lo: 0, Hi: 2}},
+	})
+	if len(pairs) != 1 || !pairs[0].Over || pairs[0].XDiffMs != 66 {
+		t.Errorf("pairs %+v, want one over its limit with X 66 ms apart", pairs)
+	}
+}
+
 func TestT1PairsStops(t *testing.T) {
 	w0 := oracle.Interval{Lo: -1, Hi: 5}
 	full := func() []calib.T1Run {
