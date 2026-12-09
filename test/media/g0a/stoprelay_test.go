@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -83,10 +84,21 @@ func stopRelayHost(t *testing.T) (*fake, string) {
 	argv := strings.Join(RelayArgs(topology.G0a().Relays[0]), "\x00") + "\x00"
 	writeFile(t, procRoot, relayPid+"/stat", relayPid+" (rtpengine) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 982211 20\n")
 	writeFile(t, procRoot, relayPid+"/cmdline", argv)
+	stopped := filepath.Join(filepath.Dir(bin), "stopped")
+	exited := func() bool { _, err := os.Stat(stopped); return err == nil }
 	f := m01Host(t).
-		on("container inspect --format {{json .State}} dravoip-g0a-relay-1", fixed(`{"Running":true,"Pid":`+relayPid+`}`, nil)).
-		on("stop -t 10 dravoip-g0a-relay-1", func([]string) (string, string, error) {
-			return "", "", os.WriteFile(filepath.Join(filepath.Dir(bin), "stopped"), nil, 0o644)
+		on("container inspect --format {{json .State}} dravoip-g0a-relay-1", func([]string) (string, string, error) {
+			if exited() {
+				return `{"Running":false,"Pid":0,"ExitCode":0,"Error":"","StartedAt":"2025-12-04T00:00:00.1Z","FinishedAt":"2025-12-04T00:00:08.002Z"}`, "", nil
+			}
+			return `{"Running":true,"Pid":` + relayPid + `,"StartedAt":"2025-12-04T00:00:00.1Z","FinishedAt":"0001-01-01T00:00:00Z"}`, "", nil
+		}).
+		on("stop -t 10 dravoip-g0a-relay-1", func([]string) (string, string, error) { return "", "", os.WriteFile(stopped, nil, 0o644) }).
+		on("events --filter container=dravoip-g0a-relay-1 --filter event=died ", func([]string) (string, string, error) {
+			if exited() {
+				return "2025-12-04 00:00:08.003 +0000 UTC container died 3f2a (name=dravoip-g0a-relay-1)\n", "", nil
+			}
+			return "", "", nil
 		})
 	return f, bin
 }
@@ -117,6 +129,14 @@ func TestRunStopRelay(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "injections/stop.readings.txt")); !strings.HasPrefix(string(b), "watching 4127\nexited ") {
 		t.Errorf("readings %q", b)
 	}
+	if f := in.FinishedAt; f == nil || !f.Accepted || in.DiedEvent == nil || !*in.DiedEvent {
+		t.Errorf("finishedAt %+v, died event %v; want it accepted and the event", f, in.DiedEvent)
+	}
+	for _, name := range []string{"relay-1-state.json", "relay-1-events.txt"} {
+		if b, err := os.ReadFile(filepath.Join(dir, "injections", name)); err != nil || len(b) == 0 {
+			t.Errorf("%s: %q, %v", name, b, err)
+		}
+	}
 }
 
 func TestRunNoStop(t *testing.T) {
@@ -131,5 +151,36 @@ func TestRunNoStop(t *testing.T) {
 	if in := s.Call.Injections; len(in) != 1 || in[0].Observed || in[0].EMin == nil || in[0].EMax != nil ||
 		in[0].NotObservedReason != "relay-1 still ran when pidwatch was ended" {
 		t.Errorf("injections %+v, want the stop not observed, with eMin only", in)
+	} else if f := in[0].FinishedAt; f == nil || f.Accepted || !strings.HasPrefix(f.Reason, "it still runs; ") || in[0].DiedEvent == nil || *in[0].DiedEvent {
+		t.Errorf("finishedAt %+v, died event %v; want it not accepted as relay-1 runs, no event", f, in[0].DiedEvent)
+	}
+}
+
+// TestRelayExitRejected checks the FinishedAt rules a stopped relay can
+// break: an exit code of -1, and a value outside the call.
+func TestRelayExitRejected(t *testing.T) {
+	t0 := time.Unix(1764806400, 0).UTC()
+	for _, tc := range []struct {
+		state, why string
+	}{
+		{`{"ExitCode":-1,"StartedAt":"2025-12-04T00:00:00Z","FinishedAt":"2025-12-04T00:00:08Z"}`, "exit code -1: the runtime found no exit file"},
+		{`{"ExitCode":0,"StartedAt":"2025-12-04T00:00:00Z","FinishedAt":"2025-12-04T00:00:25Z"}`, "FinishedAt is not in the call"},
+	} {
+		f := newFake(t).on("container inspect --format {{json .State}} dravoip-g0a-relay-1", fixed(tc.state, nil)).
+			on("events ", fixed("", nil))
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "injections"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r := &runner{d: deps{now: time.Now}, t: topology.G0a(),
+			session: &session{rt: f.runtime(), dir: dir, now: time.Now, mask: hostPaths(dir), callEnd: t0.Add(20 * time.Second)}}
+		r.rec.Call.Connect = t0.Add(time.Second)
+		var in runjson.Injection
+		if err := r.relayExit(t.Context(), &in); err != nil {
+			t.Fatal(err)
+		}
+		if f := in.FinishedAt; f == nil || f.Accepted || f.Reason != tc.why {
+			t.Errorf("state %s: finishedAt %+v, want it rejected for %q", tc.state, f, tc.why)
+		}
 	}
 }

@@ -432,7 +432,9 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 		entry{"bridge-snmp-before", "ip-counters", snmpFiles[0]}, entry{"bridge-snmp-after", "ip-counters", snmpFiles[1]},
 		entry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"}, entry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"},
 		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
-		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File})
+		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File},
+		entry{"relay-1-state", "container-state", "injections/relay-1-state.json"},
+		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {
 		return nil, err

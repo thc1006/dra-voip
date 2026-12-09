@@ -19,7 +19,9 @@ package g0a
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,7 +61,11 @@ func (r *runner) watched(ctx context.Context, calls func(context.Context, *runne
 	if err != nil {
 		return err
 	}
-	return errors.Join(calls(ctx, r), r.endWatch(w))
+	err = calls(ctx, r)
+	// Its own context, so a canceled run still records the stop.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownTimeout)
+	defer cancel()
+	return errors.Join(err, r.endWatch(ctx, w))
 }
 
 // watchRelay starts pidwatch on relay-1 and returns once it watches.
@@ -121,8 +127,9 @@ func (r *runner) stopRelay(ctx context.Context) error {
 }
 
 // endWatch ends pidwatch, unless it ended as relay-1 exited, and records
-// the stop from its last line, which goes with the rest to the readings.
-func (r *runner) endWatch(w *watch) error {
+// the stop from its last line, which goes with the rest to the readings,
+// and from relay-1's exit.
+func (r *runner) endWatch(ctx context.Context, w *watch) error {
 	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		r.logf("pidwatch: %v", err)
 	}
@@ -150,12 +157,53 @@ func (r *runner) endWatch(w *watch) error {
 	default:
 		in.NotObservedReason = fmt.Sprintf("pidwatch printed %q (%v): %s", lines[len(lines)-1], err, strings.TrimSpace(w.stderr.String()))
 	}
-	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
 	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
 	if werr == nil {
 		werr = os.WriteFile(filepath.Join(r.dir, "injections", stopID+".readings.txt"), []byte(w.lines), 0o644)
 	}
-	return r.step("write "+string(in.Readings), werr)
+	werr = errors.Join(r.step("write "+string(in.Readings), werr), r.relayExit(ctx, &in))
+	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
+	return werr
+}
+
+// relayExit adds to in relay-1's exit as the runtime reports it, which
+// only checks pidwatch: the died event, and State.FinishedAt, accepted
+// only as 8.1 allows. Both go to files beside the readings.
+func (r *runner) relayExit(ctx context.Context, in *runjson.Injection) error {
+	name := containerName(r.t, r.t.Relays[0].Name)
+	st, err := r.rt.State(ctx, name)
+	if err != nil {
+		return r.step("state of "+name, err)
+	}
+	events, err := r.rt.DiedEvents(ctx, name, r.rec.Start, r.d.now())
+	if err != nil {
+		return r.step("died events of "+name, err)
+	}
+	died := events != ""
+	f := &runjson.FinishedAt{Value: utc(st.FinishedAt), ExitCode: st.ExitCode, Error: st.Error, StartedAt: utc(st.StartedAt)}
+	var why []string
+	for _, c := range []struct {
+		fails bool
+		why   string
+	}{
+		{st.Running, "it still runs"},
+		{st.ExitCode == -1, "exit code -1: the runtime found no exit file"},
+		{st.Error != "", "State.Error is set"},
+		{!st.StartedAt.Before(st.FinishedAt), "StartedAt is not before FinishedAt"},
+		{st.FinishedAt.Before(r.rec.Call.Connect) || r.callEnd.IsZero() || st.FinishedAt.After(r.callEnd), "FinishedAt is not in the call"},
+	} {
+		if c.fails {
+			why = append(why, c.why)
+		}
+	}
+	f.Accepted, f.Reason = len(why) == 0, strings.Join(why, "; ")
+	in.FinishedAt, in.DiedEvent = f, &died
+	b, err := json.Marshal(st)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(r.dir, "injections", "relay-1-state.json"), b, 0o644)
+	}
+	err = errors.Join(err, os.WriteFile(filepath.Join(r.dir, "injections", "relay-1-events.txt"), []byte(events), 0o644))
+	return r.step(fmt.Sprintf("exit of %s: died event %v, FinishedAt %s", name, died, cmp.Or(f.Reason, "accepted")), err)
 }
 
 // pinRelay makes relay-1 a permanent neighbor in ua's netns. Once relay-1
