@@ -327,10 +327,12 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 }
 
 // call starts the callee's UA, then the caller's, each in podman on its
-// VM, injects the item's rules on the lab host after the connect, waits
-// for the 200 to the caller's BYE in the bridge capture, and quits both,
-// or waits for a callee its wrapper kills, until each exits. The lab
-// table is restored after the call, whatever stopped it.
+// VM, does the item's timed steps after the connect, waits for the 200 to
+// the caller's BYE in the bridge capture, and quits both, or waits for a
+// callee its wrapper kills, until each exits. Before the UAs it starts
+// what the steps need: pidwatch on relay-1, nftclock on the lab host, a
+// tool on a VM, and the first mark. What injected is ended, and the lab
+// table restored, after the call, whatever stopped it.
 func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (end time.Time, err error) {
 	t := o.d.Topology
 	uas, err := uaRuns(t, rc, c)
