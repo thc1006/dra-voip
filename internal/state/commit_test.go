@@ -21,8 +21,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -82,5 +84,29 @@ func TestCommitFileTooLargeChild(t *testing.T) {
 	}
 	if err := Update(db, write); err != nil {
 		t.Fatalf("Update again: %v", err)
+	}
+}
+
+// Only a marker of this boot names a commit to settle, and one the node
+// did not write is an error, not a missing marker.
+func TestCommitMarker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "commit-error")
+	if txid, err := commitMarker(path, testBootID); txid != 0 || err != nil {
+		t.Errorf("no marker: %d, %v", txid, err)
+	}
+	if err := NoteCommitError(path, testBootID, &CommitError{TxID: 9}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if txid, err := commitMarker(path, testBootID); txid != 9 || err != nil {
+		t.Errorf("marker: %d, %v; want 9", txid, err)
+	}
+	if txid, err := commitMarker(path, "0b6c1b0e-6a39-4f5e-9d6c-2f1e8a7b4c30"); txid != 0 || err != nil {
+		t.Errorf("marker of another boot: %d, %v", txid, err)
+	}
+	if err := os.WriteFile(path, []byte("v1 "+testBootID+" 1 9"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commitMarker(path, testBootID); err == nil {
+		t.Error("read a marker with no line end")
 	}
 }
