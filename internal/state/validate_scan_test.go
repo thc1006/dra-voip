@@ -102,13 +102,24 @@ func TestVerifyScan(t *testing.T) {
 					return bk.Delete(k)
 				}
 				h, payload, err := Open(p, k, v)
+				// The last byte of a files key is the file's kind.
+				i := len(k) - 1
+				if string(p[len(p)-1]) == "files" {
+					i--
+				}
 				for k = bytes.Clone(k); bk.Get(k) != nil; {
-					k[len(k)-1]++
+					k[i]++
 				}
 				return errors.Join(err, bk.Put(k, Seal(p, k, h, payload)))
 			})
-			if r := verifyBytes(t, path, c); r.Verdict != Corrupt && (!more || r.Verdict != Unreadable) {
-				t.Errorf("%q, one more %v: %+v, want corrupt", p, more, r)
+			// meta and a record's bucket have fixed keys: one more is
+			// a key of a newer format.
+			want := Corrupt
+			if more && (string(p[0]) == "meta" || string(p[0]) == "rec" && len(p) == 2 || string(p[0]) == "archive" && len(p) == 3) {
+				want = Unreadable
+			}
+			if r := verifyBytes(t, path, c); r.Verdict != want {
+				t.Errorf("%q, one more %v: %+v, want %v", p, more, r, want)
 			}
 		}
 	}

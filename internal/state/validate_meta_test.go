@@ -120,7 +120,8 @@ func bytes16K(t *testing.T) []byte {
 	return b
 }
 
-// Whatever its bytes, a verification ends with a verdict in time.
+// Whatever its bytes, a verification ends in time with a verdict, or
+// with Incomplete only for a fault or read error of the file.
 func FuzzVerifyFile(f *testing.F) {
 	path, b := created(f)
 	f.Add(b)
@@ -135,7 +136,8 @@ func FuzzVerifyFile(f *testing.F) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if r := Verify(ctx, path, testMeta.ProductUUID); r.Verdict > Foreign || ctx.Err() != nil {
+		r := Verify(ctx, path, testMeta.ProductUUID)
+		if ctx.Err() != nil || r.Verdict == Incomplete && !strings.HasPrefix(r.Evidence, "fault at ") && !strings.Contains(r.Evidence, "read at ") {
 			t.Errorf("%+v", r)
 		}
 	})
