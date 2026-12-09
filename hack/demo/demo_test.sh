@@ -22,12 +22,15 @@
 # $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with docker.
 # FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=laststate
 # gives its watch only a last state, FAKE_FAIL=gone keeps it from going
-# away, FAKE_FAIL=placed gives relay-3 a node while it waits,
-# FAKE_FAIL=early prepares relay-3's claim before its block is Available,
-# FAKE_FAIL=recreated shows relay-1 again after it is gone,
-# and FAKE_FAIL=kamailio
-# removes the Kamailio image. $FAKE_LOG/all logs every fake's calls in
-# order. Set VERBOSE=1 to print passing checks too.
+# away, FAKE_FAIL=relay2 puts relay-2 on the first worker,
+# FAKE_FAIL=placed gives relay-3 a node while it waits, FAKE_FAIL=reason
+# gives it another reason to wait, FAKE_FAIL=allocated allocates its claim
+# while it waits, FAKE_FAIL=node3 and FAKE_FAIL=device3 start it on another
+# worker or device, FAKE_FAIL=early prepares relay-3's claim before its
+# block is Available, FAKE_FAIL=recreated shows relay-1 again after it is
+# gone, FAKE_FAIL=kamailio removes the Kamailio image and FAKE_FAIL=modules
+# loads a kernel module. $FAKE_LOG/all logs every fake's calls in order.
+# Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -118,19 +121,26 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       fi
       exec "$REAL_SLEEP" 60
     elif [[ $* == *"pod relay-2 -o jsonpath={.spec.nodeName}" ]]; then
-      echo dravoip-g1-demo-worker2
+      if [[ $FAKE_FAIL == relay2 ]]; then echo dravoip-g1-demo-worker; else echo dravoip-g1-demo-worker2; fi
     elif [[ $* == *"pod relay-3 -o jsonpath={.spec.nodeName}" ]]; then
-      echo dravoip-g1-demo-worker
+      if [[ $FAKE_FAIL == node3 ]]; then echo dravoip-g1-demo-worker2; else echo dravoip-g1-demo-worker; fi
     elif [[ $* == *" -o jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}" ]]; then
       echo "$7-endpoint-x"
     elif [[ $* == *"resourceclaim -o json relay-"* ]]; then
       # relay-3 gets relay-1 block once relay-1 is deleted.
-      if [[ $* == *relay-3* ]] && ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then echo "{\"status\": {}}"; exit; fi
-      echo "{\"metadata\": {\"uid\": \"u-${*: -1}\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"d1\"}]}}}}"
+      if [[ $* == *relay-3* && $FAKE_FAIL != allocated ]] && ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then
+        echo "{\"status\": {}}"
+        exit
+      fi
+      d=d1
+      if [[ $* == *relay-3* && $FAKE_FAIL == device3 ]]; then d=d2; fi
+      echo "{\"metadata\": {\"uid\": \"u-${*: -1}\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}"
     elif [[ $* == *"pod relay-3 -o json" ]]; then
       if [[ $FAKE_FAIL == placed ]]; then echo "{\"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\"}}"; exit; fi
+      why="1 node(s) had untolerated taint(s), 2 cannot allocate all claims."
+      if [[ $FAKE_FAIL == reason ]]; then why="3 Insufficient cpu."; fi
       echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
-        \"message\": \"0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims.\"}]}}"
+        \"message\": \"0/3 nodes are available: $why\"}]}}"
     elif [[ $* == *"pod relay-1 --ignore-not-found -o name" ]]; then
       if [[ $FAKE_FAIL == recreated ]]; then echo pod/relay-1; fi
     elif [[ $* == *"configmap voip-relays-ledger -o json" ]]; then
@@ -327,6 +337,26 @@ check "a demo that fails stops its watch of relay-1" gone "$(<"$tmp/log/watch.pi
 repo
 FAKE_FAIL=placed KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay-3 with a node fails demo" grep -qxF "demo: stopped at: relay-3 waits" "$tmp/out/steps.txt"
+
+repo
+FAKE_FAIL=reason KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-3 Pending for another reason fails demo" has "no PodScheduled condition of relay-3 that no node can allocate its claim"
+
+repo
+FAKE_FAIL=allocated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "an allocated claim of a waiting relay-3 fails demo" has "relay-3's claim is allocated"
+
+repo
+FAKE_FAIL=relay2 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-2 on the first worker fails demo" has "relay-2 runs on dravoip-g1-demo-worker, not on dravoip-g1-demo-worker2"
+
+repo
+FAKE_FAIL=node3 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-3 on the second worker fails demo" has "relay-3 runs on dravoip-g1-demo-worker2 with d1, not on dravoip-g1-demo-worker with d1"
+
+repo
+FAKE_FAIL=device3 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-3 on another block fails demo" has "relay-3 runs on dravoip-g1-demo-worker with d2, not on dravoip-g1-demo-worker with d1"
 
 repo
 FAKE_FAIL=recreated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
