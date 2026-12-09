@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +72,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "400ms"}} {
+	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "4s"}} {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, testBins, item[0], item[1], 0); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
@@ -165,8 +166,51 @@ func TestRunItemSelfTest4a(t *testing.T) {
 	}
 }
 
+// markDeps are deps whose injector prints a marker's send times, with
+// bins naming an injector file to hash.
+func markDeps(t *testing.T) (deps, Bins, *fake) {
+	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-injector ", func(args []string) (string, string, error) {
+		return fmt.Sprintf("mark %s 1764806401000000000 1764806401000100000\n", args[len(args)-1]), "", nil
+	})
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	bins := testBins
+	bins.Injector = filepath.Join(t.TempDir(), "injector")
+	writeFile(t, filepath.Dir(bins.Injector), "injector", "static binary")
+	return d, bins, f
+}
+
+func TestRunItemMarks(t *testing.T) {
+	for _, it := range [][2]string{{"M20", "wrong-advertised-ip"}, {"T6", "wrong-ip-no-auto-rec"}} {
+		d, bins, f := markDeps(t)
+		dir := runDir(t)
+		s, err := runItem(t.Context(), d, dir, "r1", m01, bins, it[0], it[1], 0)
+		if err != nil {
+			t.Fatalf("%s: %v", it, err)
+		}
+		c, inj := f.calls(), "run --rm --pull=never --name dravoip-g0a-injector "
+		callsInOrder(t, c, inj, run("ua-b "), "call ended")
+		argvHas(t, c, inj, "--ip 10.77.10.30 ", " injector mark -to 10.77.10.11:9 -run r1 -when before")
+		ended, last := slices.IndexFunc(c, func(s string) bool { return strings.HasPrefix(s, "call ended") }), -1
+		for i, s := range c {
+			if strings.HasPrefix(s, inj) {
+				last = i
+			}
+		}
+		if last < ended || !strings.HasSuffix(c[last], "-when after") {
+			t.Errorf("%s: no mark after the call, calls %q", it, c)
+		}
+		if m := s.Call.Markers; len(m) != 2 || m[0].Side != "before" || m[1].Side != "after" || !m[0].SentAt.Equal(time.Unix(1764806401, 0)) {
+			t.Errorf("%s: markers %+v, want before and after, sent at 1764806401", it, m)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, markersFile)); strings.Count(string(b), "mark ") != 2 {
+			t.Errorf("%s: %s is %q, want two marks", it, markersFile, b)
+		}
+	}
+}
+
 func TestRunItemWrongAdvertisedIP(t *testing.T) {
-	s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, testBins, "M20", "wrong-advertised-ip", 0)
+	d, bins, _ := markDeps(t)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, bins, "M20", "wrong-advertised-ip", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +228,8 @@ func TestRunItemWrongAdvertisedIP(t *testing.T) {
 
 func TestRunItemT6NoAutoRec(t *testing.T) {
 	for variant, relay1 := range map[string]string{"no-auto-rec": "10.77.10.11!10.77.10.11", "wrong-ip-no-auto-rec": "10.77.10.11!192.0.2.1"} {
-		s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, testBins, "T6", variant, 0)
+		d, bins, _ := markDeps(t)
+		s, err := runItem(t.Context(), d, runDir(t), "r1", m01, bins, "T6", variant, 0)
 		if err != nil {
 			t.Fatalf("%s: %v", variant, err)
 		}
@@ -230,6 +275,19 @@ func TestRunItemT8(t *testing.T) {
 		t.Fatal(err)
 	}
 	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=12000 -e PJSUA_PAUSE_FOR_MS=1500 ")
+}
+
+func TestRunItemT8PortBlock(t *testing.T) {
+	f := m01Host(t)
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, testBins, "T8", "400ms", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=9900 -e PJSUA_PAUSE_FOR_MS=400 ")
+	if in := s.Call.Injections; len(in) != 1 || in[0].Kind != "port-block" {
+		t.Errorf("injections %+v, want the port block", in)
+	}
 }
 
 func TestRunItemCrosstalk(t *testing.T) {

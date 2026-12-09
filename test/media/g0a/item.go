@@ -40,6 +40,11 @@ var selfTests = map[string]kamailiocfg.Variant{
 // its start.
 const killAt = "PJSUA_KILL_AT_MS"
 
+// t8PauseAt is when T8 400ms stops the callee, after its start: the call
+// connects 1.6 to 2.1 s after that start, and the port block comes
+// injectAfter later.
+const t8PauseAt = injectAfter + 1900*time.Millisecond
+
 // Bins are the host paths of the tools a run mounts or runs: nftclock
 // where an item injects, pidwatch where it stops relay-1, ngquery where
 // it queries relay-1, injector where it sends RTP of its own.
@@ -93,7 +98,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		case "stop-relay":
 			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, nil)
 		case "wrong-advertised-ip":
-			d.advertise = WrongAdvertisedIP
+			d.advertise, d.nft, d.marks = WrongAdvertisedIP, true, bins.Injector
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
 	case "T6":
@@ -103,20 +108,25 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 			d.calleeEnv = map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		case "wrong-ip-no-auto-rec":
-			d.advertise = WrongAdvertisedIP
+			d.advertise, d.nft, d.marks = WrongAdvertisedIP, true, bins.Injector
 			fallthrough
 		case "no-auto-rec":
 			d.noAutoRec = true
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
 	case "T8":
-		if variant != "1.5s" {
-			break
+		switch variant {
+		case "1.5s":
+			// Mid-call: the callee starts a few seconds before the connect.
+			d.calleeEnv = map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration/2 + 2*time.Second).Milliseconds()),
+				"PJSUA_PAUSE_FOR_MS": "1500"}
+			return runSession(ctx, d, topology.G0a(), dir, runID, c)
+		case "400ms":
+			// Just after the port block, in the span the recording anchors
+			// check.
+			d.calleeEnv = map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint(t8PauseAt.Milliseconds()), "PJSUA_PAUSE_FOR_MS": "400"}
+			return runPortBlock(ctx, d, dir, runID, c, bins.Nftclock)
 		}
-		// Mid-call: the callee starts a few seconds before the connect.
-		d.calleeEnv = map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration/2 + 2*time.Second).Milliseconds()),
-			"PJSUA_PAUSE_FOR_MS": "1500"}
-		return runSession(ctx, d, topology.G0a(), dir, runID, c)
 	case "T1":
 		delay, err := time.ParseDuration(variant)
 		if err != nil {

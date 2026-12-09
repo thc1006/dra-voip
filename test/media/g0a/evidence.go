@@ -143,7 +143,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		var h *runjson.CaptureHealth
 		var whole bool
 		if len(r.Captures) == 1 {
-			h, whole = captureHealth(r.Captures[0], udps, in.Topology, in.Call, legs)
+			h, whole = captureHealth(r.Captures[0], udps, in.Topology, in.Call, legs, in.Session.Call.Markers)
 		}
 		// None without the caller's INVITE: there is no call to judge it by.
 		if h != nil {

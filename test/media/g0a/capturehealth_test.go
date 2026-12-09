@@ -132,9 +132,46 @@ func TestCaptureHealthControl(t *testing.T) {
 		for i, s := range steps[7:] {
 			udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(2000 + 10*i)})
 		}
-		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs)
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, nil)
 		if h == nil || whole != tc.whole || len(h.Continuity.Gaps) > 0 == tc.whole {
 			t.Errorf("%s: whole %v, health %+v; want whole %v", tc.name, whole, h, tc.whole)
+		}
+	}
+}
+
+// TestCaptureHealthMarkers has a call with no RTP: the markers before
+// and after it stand in for the control traffic.
+func TestCaptureHealthMarkers(t *testing.T) {
+	t0 := time.Unix(1764806400, 0).UTC()
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	steps := sipSteps()
+	cp := runjson.Capture{ID: "bridge", Start: t0, End: at(5000), Stop: runjson.CaptureStop{Signal: "SIGINT", At: new(at(4000))},
+		ImmediateMode: true, StatsPrinted: true, TailComplete: true, KernelDrops: new(0), LastPacketAt: new(at(3000))}
+	mark := func(side string, ms int) capture.UDP {
+		return capture.UDP{Src: netip.MustParseAddrPort("10.77.10.30:40000"), Dst: netip.MustParseAddrPort("10.77.10.11:9"),
+			Payload: []byte("DRAVOIP-MARK v1 r1 " + side), At: at(ms)}
+	}
+	markers := []runjson.Marker{{ID: "mark-before", Side: "before", SentAt: at(4)}, {ID: "mark-after", Side: "after", SentAt: at(2999)}}
+	for _, tc := range []struct {
+		name  string
+		after bool
+	}{{"both seen", true}, {"no after", false}} {
+		udps := []capture.UDP{mark("before", 5)}
+		for i, s := range steps[:7] {
+			udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(10 + 10*i)})
+		}
+		for i, s := range steps[7:] {
+			udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(2000 + 10*i)})
+		}
+		if tc.after {
+			udps = append(udps, mark("after", 3000))
+		}
+		h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers)
+		if h == nil || whole != tc.after || h.Continuity.Control != "" || len(h.Continuity.Gaps) > 0 {
+			t.Fatalf("%s: whole %v, health %+v; want whole %v with no control", tc.name, whole, h, tc.after)
+		}
+		if m := h.Continuity.Markers; m[0].SeenAt == nil || !m[0].SeenAt.Equal(at(5)) || (m[1].SeenAt != nil) != tc.after {
+			t.Errorf("%s: markers %+v, want the before one seen at 5 ms", tc.name, m)
 		}
 	}
 }
