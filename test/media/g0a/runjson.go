@@ -44,7 +44,12 @@ func RunCheck(runErr error, s Session) Check {
 func EvidenceProblems(r runjson.Run) []string {
 	var p []string
 	if len(r.UAs) == 0 {
-		p = append(p, "evidence: no UA record: a UA left no recording, stdout or polls")
+		p = append(p, "evidence: no UA record")
+	}
+	for _, ua := range r.UAs {
+		if ua.WAV == "" || ua.Stdout == "" || ua.WAVPoll == "" {
+			p = append(p, fmt.Sprintf("evidence: %s left no recording, stdout or polls", ua.Name))
+		}
 	}
 	if len(r.Captures) == 0 {
 		p = append(p, "evidence: no capture record: the capture, its stderr or a promisc reading is missing")

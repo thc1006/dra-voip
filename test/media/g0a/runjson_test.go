@@ -149,6 +149,25 @@ func TestRunJSONInvalid(t *testing.T) {
 	}
 }
 
+// TestRunJSONUAOutputsMissing checks that a run whose callee left no
+// outputs, as when its container was killed, still gets a run.json, with
+// the callee in uas, its outputs unmeasured and the run check failed, as
+// g0run fills it.
+func TestRunJSONUAOutputsMissing(t *testing.T) {
+	r, dir := smokeRunIn(t, func(dir string, _ *EvidenceInput) {
+		if err := os.RemoveAll(filepath.Join(dir, "ua-b/out")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r.Smoke[0] = SmokeChecks([]Check{RunCheck(nil, Session{Problems: EvidenceProblems(r)})})[0]
+	if !strings.Contains(r.Smoke[0].Error, "ua-b left no recording") {
+		t.Errorf("run check %+v, want it to name ua-b", r.Smoke[0])
+	}
+	if err := WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunJSONKernelDrops(t *testing.T) {
 	r, dir := smokeRunIn(t, func(dir string, _ *EvidenceInput) {
 		_, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
@@ -203,6 +222,7 @@ func TestEvidenceProblems(t *testing.T) {
 		want   string
 	}{
 		{"uas", func(r *runjson.Run) { r.UAs = nil }, "no UA record"},
+		{"ua-b's outputs", func(r *runjson.Run) { r.UAs = []runjson.UA{r.UAs[0], {Name: "ua-b"}} }, "ua-b left no recording"},
 		{"captures", func(r *runjson.Run) { r.Captures = nil }, "no capture record"},
 		{"kamailio", func(r *runjson.Run) { r.Kamailio = nil }, "no Kamailio record"},
 	} {

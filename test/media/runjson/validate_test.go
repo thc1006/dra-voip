@@ -696,7 +696,7 @@ func TestUAs(t *testing.T) {
 		{"wav kind", func(r *Run) { r.UAs[0].WAV = "analysis" }, "uas[0].wav", "want wav"},
 		{"wav missing", func(r *Run) { r.UAs[0].WAV = "nowhere" }, "uas[0].wav", "not in files"},
 		{"no log", func(r *Run) { r.UAs[0].Log = "" }, "", ""},
-		{"no wavPoll", func(r *Run) { r.UAs[0].WAVPoll = "" }, "uas[0].wavPoll", "required"},
+		{"no wavPoll", func(r *Run) { r.UAs[0].WAVPoll = "" }, "uas[0]", "cannot pass"},
 		{"same name", func(r *Run) { r.UAs[1].Name = r.UAs[0].Name }, "uas[1].name", "twice"},
 		{"bad host", func(r *Run) { r.UAs[0].Host = "UA A" }, "uas[0].host", "match"},
 		{"no UAs", func(r *Run) { r.UAs = nil }, "uas", "required"},
@@ -709,6 +709,11 @@ func TestSmokeRunFailedUAs(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"no UAs", func(r *Run) { fail(r); r.UAs, r.Directions, r.Resolved.RelayPorts = nil, nil, nil }, "", ""},
 		{"empty argv", func(r *Run) { fail(r); r.UAs = r.UAs[:1]; r.UAs[0].Argv = nil }, "uas[0].argv", "pjsua"},
+		{"killed UA", func(r *Run) { fail(r); u := &r.UAs[1]; u.WAV, u.Log, u.Stdout, u.WAVPoll = "", "", "", "" }, "", ""},
+		{"killed UA, run ok", func(r *Run) { u := &r.UAs[1]; u.WAV, u.Log, u.Stdout, u.WAVPoll = "", "", "", "" }, "uas[1]", "cannot pass"},
+	})
+	checkChanges(t, "lab-formal", []change{
+		{"PASS without a recording", func(r *Run) { r.UAs[0].WAV = "" }, "uas[0]", "cannot pass"},
 	})
 }
 

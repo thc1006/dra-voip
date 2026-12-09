@@ -179,7 +179,7 @@
       ]
     },
     "UA": {
-      "type": "object", "additionalProperties": false, "required": ["name", "host", "image", "wav", "stdout", "wavPoll"],
+      "type": "object", "additionalProperties": false, "required": ["name", "host", "image"],
       "properties": {
         "name": {"$ref": "#/$defs/Name"},
         "host": {"$ref": "#/$defs/Name"},
