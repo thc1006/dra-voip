@@ -670,6 +670,12 @@ func (c *checker) reruns(r *Run) {
 // media reports whether r is a media run, one with UAs.
 func (r *Run) media() bool { return len(r.UAs) > 0 }
 
+// passes reports whether r is a smoke run whose run check is ok, a PASS
+// or an outcome that holds.
+func (r *Run) passes() bool {
+	return r.Purpose == "smoke" && !r.failed("run") || r.Verdict != nil && r.Verdict.Value == "PASS" || r.Outcome != nil && r.Outcome.Holds
+}
+
 // failed reports whether the smoke check called name failed. Such a run
 // may lack what that check would have produced.
 func (r *Run) failed(name string) bool {
@@ -854,6 +860,9 @@ func (c *checker) processes(r *Run) {
 		c.fileRef(r, join(p, "log"), ua.Log, "pjsua-log")
 		c.fileRef(r, join(p, "stdout"), ua.Stdout, "pjsua-stdout")
 		c.fileRef(r, join(p, "wavPoll"), ua.WAVPoll, "wav-poll")
+		if (ua.WAV == "" || ua.Stdout == "" || ua.WAVPoll == "") && r.passes() {
+			c.add(p, "lacks its recording, stdout or polls, so the run cannot pass")
+		}
 	}
 	// UAs and relays run on a machine in build.kernels; in the lab, on a VM.
 	hosts, vms := r.hosts(), map[Name]bool{}

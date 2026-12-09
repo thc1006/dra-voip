@@ -231,16 +231,17 @@ type Name string
 // build.kernels: g0a-host in G0a, a VM in G0b and the lab. Argv is pjsua's
 // own, without pjsua-wrapper.
 // WAV, Log, Stdout and WAVPoll are file IDs; Log may be missing if the UA
-// was killed.
+// was killed, and the others if its container was: then they are
+// unmeasured, and the run cannot pass.
 type UA struct {
 	Name    Name     `json:"name"`
 	Host    Name     `json:"host"`
 	Image   ImageID  `json:"image"`
 	Argv    []string `json:"argv,omitempty"`
-	WAV     ID       `json:"wav"`
+	WAV     ID       `json:"wav,omitempty"`
 	Log     ID       `json:"log,omitempty"`
-	Stdout  ID       `json:"stdout"`
-	WAVPoll ID       `json:"wavPoll"`
+	Stdout  ID       `json:"stdout,omitempty"`
+	WAVPoll ID       `json:"wavPoll,omitempty"`
 }
 
 // Process is a process the test started, such as a relay. Host is the
