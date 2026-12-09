@@ -1,0 +1,160 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package offline
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+func TestEvents(t *testing.T) {
+	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+	l := judge.Legs{Caller: ep("10.77.10.21:4000"), Callee: ep("10.77.10.22:4000"),
+		RelayForCaller: ep("10.77.10.11:20000"), RelayForCallee: ep("10.77.10.11:20002")}
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	eMin, eMax := t0.Add(8*time.Second), t0.Add(8*time.Second+2*time.Millisecond)
+	// The relay's last packets before E_max: to ua-b 10 ms, to ua-a 100 ms.
+	sent := func(src, dst judge.Endpoint, ats ...time.Duration) rtp.Leg {
+		g := rtp.Leg{Key: rtp.Key{Src: src.RTP, Dst: dst.RTP}}
+		for _, at := range ats {
+			g.Packets = append(g.Packets, rtp.Packet{At: eMax.Add(at)})
+		}
+		return g
+	}
+	groups := []rtp.Leg{sent(l.RelayForCallee, l.Callee, -30*time.Millisecond, -10*time.Millisecond, 10*time.Millisecond),
+		sent(l.RelayForCaller, l.Caller, -100*time.Millisecond), sent(l.Caller, l.RelayForCaller, -time.Millisecond)}
+	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{PortBlock: 40, StopRelay: 120}}
+	call := judge.Interval{From: t0, To: t0.Add(20 * time.Second)}
+	block := runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
+		NFTCounter: &runjson.NFTCounter{After: 605}}
+	stop := runjson.Injection{ID: "stop", Kind: "stop-relay", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
+		FinishedAt: &runjson.FinishedAt{Value: eMin, StartedAt: t0}}
+	for _, tc := range []struct {
+		name string
+		in   runjson.Injection
+		want []string // per direction: the result and the first reason's key
+	}{
+		{"port block", block, []string{"holds"}},
+		{"stop", stop, []string{"holds", "holds"}},
+		{"stop not observed", runjson.Injection{ID: "stop", Kind: "stop-relay"},
+			[]string{"injection-invalid observation-requirement/injection-event", "injection-invalid observation-requirement/injection-event"}},
+		{"counter unchanged", runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
+			NFTCounter: &runjson.NFTCounter{Before: 605, After: 605}}, []string{"injection-invalid observation-requirement/nft-counter"}},
+		{"no counter", runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax},
+			[]string{"injection-invalid observation-requirement/nft-counter"}},
+		{"pre-block", runjson.Injection{ID: "pre", Kind: "pre-block", Observed: true}, nil},
+	} {
+		var got []string
+		for _, j := range events([]runjson.Injection{tc.in}, c, l, groups, b, 15*time.Millisecond, call) {
+			s := string(j.Result)
+			if len(j.Reasons) > 0 {
+				s += " " + string(judge.KeyOf(j.Reasons[0]))
+			}
+			got = append(got, s)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// With a 40 ms tolerance for a stop, ua-a's last packet came too early.
+	b.PreCutTolMs.StopRelay = 40
+	js := events([]runjson.Injection{stop}, c, l, groups, b, 15*time.Millisecond, call)
+	if len(js) != 2 || js[0].Result != judge.Holds || js[1].Direction.To != "ua-a" || judge.KeyOf(js[1].Reasons[0]) != judge.TolerancePreCut {
+		t.Errorf("stop with 40 ms: %+v, want ua-a's direction invalid for pre-cut", js)
+	}
+}
+
+func TestNegative(t *testing.T) {
+	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+	l := judge.Legs{Caller: ep("10.77.10.21:4000"), Callee: ep("10.77.10.22:4000"),
+		RelayForCaller: ep("10.77.10.11:20000"), RelayForCallee: ep("10.77.10.11:20002")}
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	eMin, eMax := t0.Add(8*time.Second), t0.Add(8*time.Second+2*time.Millisecond)
+	// ua-a's packet 1 is relayed before E_min, packet 2 well after E_max.
+	var udps []capture.UDP
+	for _, p := range []struct {
+		seq      byte
+		src, dst judge.Endpoint
+		at       time.Time
+	}{
+		{1, l.Caller, l.RelayForCaller, eMin.Add(-20 * time.Millisecond)},
+		{1, l.RelayForCallee, l.Callee, eMin.Add(-18 * time.Millisecond)},
+		{2, l.Caller, l.RelayForCaller, eMax.Add(time.Second)},
+		{2, l.RelayForCallee, l.Callee, eMax.Add(time.Second + 2*time.Millisecond)},
+	} {
+		payload := append([]byte{0x80, 0, 0, p.seq, 0, 0, 0, 160 * p.seq, 0, 0, 0, 7}, make([]byte, 160)...)
+		udps = append(udps, capture.UDP{At: p.at, Src: p.src.RTP, Dst: p.dst.RTP, Payload: payload})
+	}
+	// ua-a keeps sending to the relay after the injection.
+	var sending []capture.UDP
+	for i := range 600 {
+		payload := binary.BigEndian.AppendUint16([]byte{0x80, 0}, uint16(10+i))
+		payload = binary.BigEndian.AppendUint32(payload, uint32(160*(10+i)))
+		payload = append(append(payload, 0, 0, 0, 7), make([]byte, 160)...)
+		sending = append(sending, capture.UDP{At: eMax.Add(time.Duration(i) * 20 * time.Millisecond), Src: l.Caller.RTP, Dst: l.RelayForCaller.RTP, Payload: payload})
+	}
+	udps = append(udps, sending...)
+	bridge := seen{Point: Point{ID: "bridge"}, udps: udps}
+	b := oracle.Batch{DDirMs: map[string]float64{"ua-a/relay-1/ua-b": 4.5, "ua-b/relay-1/ua-a": 4.25}}
+	hs := health(func(*runjson.CaptureHealth) {})
+	block := runjson.Injection{Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax}
+	stop := runjson.Injection{Kind: "stop-relay", Observed: true, EMinMain: &eMin, EMaxMain: &eMax}
+	for _, tc := range []struct {
+		name  string
+		in    runjson.Injection
+		relay string
+		bye   time.Time
+		want  []string
+	}{
+		{"port block", block, "relay-1", t0.Add(20 * time.Second),
+			[]string{"negative-arrival ua-b fail", "negative-delivery ua-b fail", "sender-evidence ua-b holds"}},
+		// ua-b sent nothing after the injection.
+		{"stop", stop, "relay-1", t0.Add(20 * time.Second), []string{"negative-arrival ua-b fail", "sender-evidence ua-b holds",
+			"negative-arrival ua-a holds", "sender-evidence ua-a injection-invalid"}},
+		{"not observed", runjson.Injection{Kind: "stop-relay"}, "relay-1", t0.Add(20 * time.Second), nil},
+		{"no d_dir", block, "relay-2", t0.Add(20 * time.Second), []string{"negative-arrival ua-b void"}},
+		{"sender stops", block, "relay-1", t0.Add(25 * time.Second),
+			[]string{"negative-arrival ua-b fail", "negative-delivery ua-b fail", "sender-evidence ua-b injection-invalid"}},
+		{"no BYE", block, "relay-1", time.Time{}, []string{"negative-arrival ua-b fail", "capture-completeness ua-b void",
+			"negative-delivery ua-b fail", "capture-completeness ua-b void", "sender-evidence ua-b void"}},
+	} {
+		var got []string
+		for _, j := range negative([]runjson.Injection{tc.in}, hs, c, l, tc.relay, bridge, b, tc.bye) {
+			got = append(got, fmt.Sprintf("%s %s %s", j.Kind, j.Direction.To, j.Result))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// Without its packet 2, the port block holds in both columns.
+	bridge.udps = slices.Concat(udps[:2], sending)
+	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", bridge, b, t0.Add(20*time.Second)) {
+		if j.Result != judge.Holds {
+			t.Errorf("port block with no packet after it: %s %s %v, want it to hold", j.Kind, j.Result, j.Reasons)
+		}
+	}
+}

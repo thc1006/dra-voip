@@ -1,0 +1,269 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package offline
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/align"
+	"github.com/thc1006/dra-voip/test/media/anchors"
+	"github.com/thc1006/dra-voip/test/media/g711"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+)
+
+// played is a 6 s call from t0 in which ua-b's recording holds, from its
+// sample 0 at t0, each packet of src's play file as it arrives every
+// 20 ms, with anchors every 240 ms.
+func played(p oracle.Params, src playfile.Spec) heard {
+	pcm := playfile.Build(src)
+	var h heard
+	for i := 0; (i+1)*160 <= len(pcm); i++ {
+		payload := g711.Encode(nil, pcm[i*160:(i+1)*160])
+		pkt := align.Pkt{At: t0.Add(time.Duration(i) * 20 * time.Millisecond), Seq: uint16(i), TS: uint32(i * 160),
+			Payload: payload, Samples: g711.Decode(nil, payload)}
+		h.recv.Pkts = append(h.recv.Pkts, pkt)
+		h.wav = append(h.wav, pkt.Samples...)
+	}
+	for k := range 24 {
+		at := t0.Add(100*time.Millisecond + time.Duration(k)*240*time.Millisecond).UnixNano()
+		frames := (at - t0.UnixNano()) / 125000
+		h.r.Ordinary = append(h.r.Ordinary, anchors.Anchor{Index: k + 1, Prev: anchors.Read{Start: at - 5e6, End: at - 5e6 + 1e5},
+			At: anchors.Read{Start: at, End: at + 1e5}, Frames: frames})
+	}
+	h.disc = t0.Add(6 * time.Second)
+	return h
+}
+
+func TestAudio(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := func(ua string, tone int) playfile.Spec {
+		return playfile.Spec{UA: ua, Freq: p.Tone.Frequencies[tone], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	}
+	a, own := spec("ua-a", 0), spec("ua-b", 1)
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	// lose takes a packet at 2.5 s out of the recording.
+	lose := func(h *heard) { clear(h.wav[125*160 : 126*160]) }
+	for _, tc := range []struct {
+		name string
+		src  playfile.Spec
+		edit func(h *heard)
+		want []string
+	}{
+		{"clean", a, nil, []string{"pass holds", "own-frequency holds", "crosstalk holds"}},
+		{"lost packet", a, lose, []string{"pass void derivation/clean-match", "own-frequency holds", "crosstalk holds"}},
+		{"lost packet, no recorder disconnect", a, func(h *heard) { lose(h); h.disc = time.Time{} },
+			[]string{"pass void observation-requirement/disconnect-log", "own-frequency holds", "crosstalk holds"}},
+		// A relay that echoes plays ua-b its own file.
+		{"echo", own, nil, []string{"pass fail acceptance-limit/p-percent", "own-frequency fail content/own-frequency", "crosstalk holds"}},
+		{"no play file", spec("ua-c", 2), nil, []string{"pass void observation-requirement/markers", "own-frequency void observation-requirement/markers",
+			"crosstalk void observation-requirement/markers"}},
+	} {
+		h := played(p, tc.src)
+		h.play, h.own = a, own
+		if tc.edit != nil {
+			tc.edit(&h)
+		}
+		m, js, _ := audio(d, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, true)
+		var got []string
+		for _, j := range js {
+			s := fmt.Sprintf("%s %s", j.Kind, j.Result)
+			if len(j.Reasons) > 0 {
+				s += " " + string(judge.KeyOf(j.Reasons[0]))
+			}
+			got = append(got, s)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: judgments %q (%v), want %q", tc.name, got, js, tc.want)
+		}
+		if tc.name == "clean" && (len(m.Frames) != 2*len(h.recv.Pkts) || m.Coverage == nil) {
+			t.Errorf("clean: %d frames, coverage %v, want %d frames and a coverage", len(m.Frames), m.Coverage, 2*len(h.recv.Pkts))
+		}
+	}
+}
+
+// TestAudioMix judges a play file that mixes in a third tone from its
+// third second, as self-test 4a's does: crosstalk fails, and the third
+// tone came in where the file mixes it in.
+func TestAudioMix(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6,
+		Mix: &playfile.Mix{Freq: p.Tone.Frequencies[2], FromSecond: 3}}
+	h := played(p, a)
+	h.play, h.own = a, playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	m, js, mix := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, false)
+	if js[2].Kind != judge.Crosstalk || js[2].Result != judge.Fail {
+		t.Errorf("crosstalk %+v, want it to fail", js[2])
+	}
+	if mix == nil || !mix.Holds() || m.Mix == nil || !m.Mix.Holds {
+		t.Errorf("mix %+v, analysis %+v, want one that holds", mix, m.Mix)
+	}
+}
+
+// TestNegativeAudio cuts ua-a's tone to ua-b in a 6 s call, or leaves
+// it alone as an injection that cuts the other direction does.
+func TestNegativeAudio(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	// cut ends the relayed packets at the injection and silences the rest.
+	cut := func(h heard, at time.Duration) heard {
+		n := int(at / (20 * time.Millisecond))
+		h.recv.Pkts = h.recv.Pkts[:n]
+		clear(h.wav[n*160:])
+		return h
+	}
+	// key is a judgment's kind, result and first reason's key.
+	key := func(j judge.Judgment) string {
+		s := fmt.Sprintf("%s %s", j.Kind, j.Result)
+		if len(j.Reasons) > 0 {
+			s += " " + string(judge.KeyOf(j.Reasons[0]))
+		}
+		return s
+	}
+	bye := t0.Add(6 * time.Second)
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		cut  bool
+		edit func(h *heard)
+		want []string
+	}{
+		{"cut", 2 * time.Second, true, nil, []string{"injection-preconditions holds", "negative-audio holds"}},
+		{"not cut", 2 * time.Second, false, nil, []string{"injection-preconditions holds", "negative-audio fail content/negative-audio"}},
+		{"too late", 3500 * time.Millisecond, true, nil,
+			[]string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells", "negative-audio holds"}},
+		{"no cell left", 5 * time.Second, true, nil, []string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells",
+			"negative-audio void observation-requirement/negative-window-cells"}},
+		{"no anchor", 2 * time.Second, true, func(h *heard) { h.r = anchors.Result{Void: "no anchor"} }, []string{"negative-audio void derivation/no-anchor"}},
+		{"no recording", 2 * time.Second, true, func(h *heard) { h.wav = nil }, []string{"negative-audio void observation-requirement/input"}},
+		{"recording cut short", 2 * time.Second, true, func(h *heard) { h.wav = h.wav[:3*8000] }, []string{"negative-audio void observation-requirement/input"}},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		if tc.cut {
+			h = cut(h, tc.at)
+		}
+		if tc.edit != nil {
+			tc.edit(&h)
+		}
+		inj := judge.Interval{From: t0.Add(tc.at), To: t0.Add(tc.at + time.Millisecond)}
+		var got []string
+		for _, j := range negativeAudio(d, h, p, b, inj, 5*time.Millisecond, bye, 0) {
+			got = append(got, key(j))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	inj := judge.Interval{From: t0.Add(2 * time.Second), To: t0.Add(2*time.Second + time.Millisecond)}
+	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, 5*time.Millisecond, time.Time{}, 0)
+	if got := key(js[0]); len(js) != 1 || got != "negative-audio void observation-requirement/input" {
+		t.Errorf("no BYE: %q of %d, want negative-audio void observation-requirement/input alone", got, len(js))
+	}
+	// The PASS from E_max of a direction the injection leaves alone.
+	for _, tc := range []struct {
+		name string
+		edit func(h *heard)
+		bye  time.Time
+		want string
+	}{
+		{"unaffected", func(*heard) {}, bye, "injection-preconditions holds"},
+		{"unaffected, silent from 3 s", func(h *heard) { clear(h.wav[3*8000:]) }, bye,
+			"injection-preconditions injection-invalid observation-requirement/unaffected-pass"},
+		{"unaffected, no recording", func(h *heard) { h.wav = nil }, bye, "injection-preconditions void observation-requirement/input"},
+		{"unaffected, no BYE", func(*heard) {}, time.Time{}, "injection-preconditions void observation-requirement/input"},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		tc.edit(&h)
+		if got := key(unaffected(d, h, p, b, inj, tc.bye, 0)); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestPreCells judges the cells before an injection at 4 s of a 6 s call.
+func TestPreCells(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	inj := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
+	var connect time.Time
+	for _, tc := range []struct {
+		name   string
+		edit   func(h *heard)
+		result judge.Result
+		key    judge.Key
+	}{
+		{"tone", func(*heard) {}, judge.Holds, ""},
+		// As T5's pre-block does from 3 s.
+		{"silent from 3 s", func(h *heard) { clear(h.wav[3*8000:]) }, judge.InjectionInvalid, judge.ObservationPreInjectionCells},
+		{"no anchor", func(h *heard) { h.r = anchors.Result{Void: "no anchor"} }, judge.Void, judge.DerivationNoAnchor},
+		{"no recording", func(h *heard) { h.wav = nil }, judge.Void, judge.ObservationInput},
+		{"recording cut short", func(h *heard) { h.wav = h.wav[:2*8000] }, judge.Void, judge.ObservationInput},
+		{"no connect", func(*heard) { connect = time.Time{} }, judge.Void, judge.ObservationInput},
+		{"injection within a second of the connect", func(*heard) { connect = t0.Add(3500 * time.Millisecond) }, judge.Void, judge.ObservationInput},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		connect = t0
+		tc.edit(&h)
+		j := preCells(d, h, p, b, inj, connect, 0)
+		var key judge.Key
+		if len(j.Reasons) > 0 {
+			key = judge.KeyOf(j.Reasons[0])
+		}
+		if j.Kind != judge.InjectionPreconditions || j.Result != tc.result || key != tc.key {
+			t.Errorf("%s: %s %s %v, want %s %q", tc.name, j.Kind, j.Result, j.Reasons, tc.result, tc.key)
+		}
+	}
+}

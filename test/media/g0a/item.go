@@ -81,8 +81,8 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 	case "selftest":
 		t := topology.G0a()
 		if variant == "4a" {
-			third, _ := t.UA("ua-c")
-			d.mix = &playfile.Mix{Freq: tone.Frequencies[third.Tone], FromSecond: 5}
+			m := SelfTest4aMix(t)
+			d.mix = &m
 			return runSession(ctx, d, t, dir, runID, c)
 		}
 		switch variant {
@@ -248,4 +248,11 @@ func (r *runner) checkWrapper(ctx context.Context) error {
 		return r.step(step, err)
 	}
 	return r.notStarted(ctx, step, runjson.Reason(judge.PreconditionImageID.Reason("the wrapper of "+PjsuaImage+" does not read "+connectFileEnv)))
+}
+
+// SelfTest4aMix is the third tone self-test 4a mixes into the callee's
+// play file: ua-c's, from the fifth second.
+func SelfTest4aMix(t topology.Topology) playfile.Mix {
+	third, _ := t.UA("ua-c")
+	return playfile.Mix{Freq: tone.Frequencies[third.Tone], FromSecond: 5}
 }

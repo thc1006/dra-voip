@@ -17,12 +17,15 @@ limitations under the License.
 package offline
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -63,25 +66,112 @@ func Analyze(in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	widthMax, err := in.Oracle.InjectionWidthLimit(string(r.Environment))
+	if err != nil {
+		return Result{}, err
+	}
 	cs := calls(r.Directions)
-	a := network(in.Topology, cs, call.Duration, pts)
+	a, legs := network(in.Topology, cs, call.Duration, pts)
 	a.RunID = string(r.RunID)
-	byes := map[string]time.Time{}
+	var groups []rtp.Leg
+	connects, byes := map[string]time.Time{}, map[string]time.Time{}
 	for _, c := range cs {
 		if len(pts) > 0 {
-			_, _, byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+			_, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+			groups, _ = rtp.Group(pts[0].ID, pts[0].udps)
 		}
 	}
-	for _, d := range r.Directions {
-		m, js := recording(in.Dir, judge.Direction{CallID: d.CallID, From: string(d.From), To: string(d.To)}, b, byes[d.CallID])
+	if len(pts) > 0 {
+		a.Judgments = append(a.Judgments, queried(in.Dir, cs, legs, groups, pts[0].ID)...)
+	}
+	// The run's first call is the one its injections cut.
+	var evs []judge.Judgment
+	if len(cs) > 0 {
+		c := cs[0]
+		if l, ok := legs[c.CallID]; ok {
+			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
+			evs = events(r.Injections, c, l.Legs, groups, b, ms(widthMax), call)
+			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
+			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, pts[0], b, call.To)...)
+		}
+	}
+	var mix *judge.Mix
+	for _, rd := range r.Directions {
+		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
+		m, js, h := recording(in.Dir, d, b, byes[d.CallID])
+		for _, e := range evs {
+			if e.Direction == d {
+				js = append(js, e)
+			}
+		}
+		l, ok := legs[d.CallID]
+		if ok && r.Seed != nil {
+			c := g0a.Call{Caller: l.caller, Callee: l.callee, Duration: call.Duration}
+			src, dst := l.RelayForCallee.RTP, l.Callee.RTP
+			if d.To == c.Caller {
+				src, dst = l.RelayForCaller.RTP, l.Caller.RTP
+			}
+			h.recv, _ = align.PeerStream(groups, src, dst)
+			from, _ := in.Topology.UA(d.From)
+			to, _ := in.Topology.UA(d.To)
+			tn := g0a.OracleTone(in.Oracle)
+			var errs [2]error
+			h.play, errs[0] = g0a.PlaySpec(in.Topology, d.From, c, r.Seed.Value, tn)
+			if in.Item.CaseID == "selftest" && in.Item.Variant == "4a" && d.From == c.Callee {
+				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology))
+			}
+			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
+			// A run with an injection has no PASS over the whole call.
+			if errs == [2]error{} && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
+				am, ajs, x := audio(d, h, in.Oracle, b, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
+				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
+				mix = cmp.Or(mix, x)
+				js = append(js, ajs...)
+			}
+			for _, inj := range r.Injections {
+				span, known := at(inj)
+				if !known || !inj.Observed {
+					continue
+				}
+				// The cells before an injection must pass both ways.
+				if d.CallID == cs[0].CallID && cut(inj, cs[0]) != nil {
+					js = append(js, preCells(d, h, in.Oracle, b, span, connects[d.CallID], from.Tone))
+				}
+				if slices.Contains(spared(inj, cs), d) {
+					js = append(js, unaffected(d, h, in.Oracle, b, span, byes[cs[0].CallID], from.Tone))
+					continue
+				}
+				if !slices.Contains(cut(inj, cs[0]), d) {
+					continue
+				}
+				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
+				dDir, err := dDirOf(b, d, relay.Name)
+				if err != nil {
+					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
+					continue
+				}
+				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
+			}
+		}
 		a.Directions = append(a.Directions, m)
-		a.Judgments = append(a.Judgments, js...)
+		a.Judgments = append(a.Judgments, judge.Combine(js, false)...)
 	}
 	number(a.Judgments)
 	if err := analysis.Write(in.Dir, a); err != nil {
 		return Result{}, err
 	}
-	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r)}
+	var end time.Time
+	for _, c := range cs {
+		b := byes[c.CallID]
+		if b.IsZero() {
+			end = time.Time{}
+			break
+		}
+		if b.After(end) {
+			end = b
+		}
+	}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, end), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }
@@ -111,8 +201,9 @@ func calls(ds []runjson.Direction) []judge.Direction {
 // duration dur: its SDPs, as the first point saw them, and the datagrams
 // and RTCP at each point. A call whose SDPs are not all seen is not
 // measured, and those checks are void.
-func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts []seen) analysis.Analysis {
+func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts []seen) (analysis.Analysis, map[string]callLegs) {
 	var a analysis.Analysis
+	legs := map[string]callLegs{}
 	for _, p := range pts {
 		a.Parse = append(a.Parse, judge.Parse{Path: p.Path, UnparsedSIP: unparsedSIP(t, p.udps),
 			Unreassembled: p.st.FragmentsDropped})
@@ -129,17 +220,24 @@ func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts [
 			a.Judgments = append(a.Judgments, unmeasured(d, why)...)
 			continue
 		}
-		legs, js := judge.JudgeSDP(d, sdps, relay)
+		l, js := judge.JudgeSDP(d, sdps, relay)
+		legs[d.CallID] = callLegs{l, d.From, d.To}
 		a.SDPs = append(a.SDPs, analysis.SDPs(sdps)...)
 		for _, p := range pts {
-			rtcp := judge.RTCPDatagrams(legs, p.udps)
+			rtcp := judge.RTCPDatagrams(l, p.udps)
 			groups, _ := rtp.Group(p.ID, p.udps)
-			js = append(js, judge.JudgePackets(d, legs, p.udps, p.ID, false), judge.RTCPSeen(d, legs, rtcp, groups, p.ID))
+			js = append(js, judge.JudgePackets(d, l, p.udps, p.ID, false), judge.RTCPSeen(d, l, rtcp, groups, p.ID))
 			a.RTCP = append(a.RTCP, analysis.RTCPLegs(p.ID, judge.RTCPRecord(rtcp))...)
 		}
 		a.Judgments = append(a.Judgments, js...)
 	}
-	return a
+	return a, legs
+}
+
+// callLegs are a call's legs, with its caller and callee.
+type callLegs struct {
+	judge.Legs
+	caller, callee string
 }
 
 // number gives each of js an ID: its kind and its place among those of

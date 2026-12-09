@@ -1,0 +1,194 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package offline
+
+import (
+	"errors"
+	"net/netip"
+	"slices"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/evidence"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// events judges the preconditions of the injections that cut call c,
+// with legs l, as the bridge saw it in groups; see cut. Other
+// injections, such as T5's pre-block, are judged by what they do to
+// the recording. call is c's connect to its BYE.
+func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, groups []rtp.Leg, b oracle.Batch, widthMax time.Duration, call judge.Interval) []judge.Judgment {
+	var out []judge.Judgment
+	for _, in := range ins {
+		tol := b.PreCutTolMs.PortBlock
+		if in.Kind == "stop-relay" {
+			tol = b.PreCutTolMs.StopRelay
+		}
+		f := judge.InjectionFacts{ID: string(in.ID), Stop: in.Kind == "stop-relay", Observed: in.Observed}
+		f.At, _ = at(in)
+		if n := in.NFTCounter; n != nil {
+			f.Counter = &judge.Counter{Before: n.Before, After: n.After}
+		}
+		if fa := in.FinishedAt; fa != nil {
+			f.Finished = &judge.Finished{At: fa.Value, StartedAt: fa.StartedAt, ExitCode: fa.ExitCode, Error: fa.Error}
+		}
+		for _, d := range cut(in, c) {
+			relay, ua := legTo(l, c, d.To)
+			f.LastBefore = time.Time{}
+			for _, g := range groups {
+				for _, p := range g.Packets {
+					if g.Key.Src == relay && g.Key.Dst == ua && !p.At.After(f.At.To) && p.At.After(f.LastBefore) {
+						f.LastBefore = p.At
+					}
+				}
+			}
+			out = append(out, judge.InjectionEvent(d, f, judge.InjectionRules{PreCutTol: ms(tol), WidthMax: widthMax}, call))
+		}
+	}
+	return out
+}
+
+// negative judges the network side of each observed injection that cuts
+// call c, with legs l through relay, at capture point p: the arrival
+// column, the delivery column of a block, and whether the sender kept
+// sending to the relay from E_max to half a second before bye, c's BYE.
+// hs is the run's capture health.
+func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direction, l judge.Legs, relay string, p seen, b oracle.Batch, bye time.Time) []judge.Judgment {
+	groups, _ := rtp.Group(p.ID, p.udps)
+	h := pointHealth(hs, p.ID)
+	var out []judge.Judgment
+	for _, in := range ins {
+		inj, ok := at(in)
+		if !ok || !in.Observed {
+			continue
+		}
+		for _, d := range cut(in, c) {
+			dDir, err := dDirOf(b, d, relay)
+			if err != nil {
+				out = append(out, judge.Judgment{Direction: d, Kind: judge.NegativeArrival, Result: judge.Void,
+					Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
+				continue
+			}
+			_, ua := legTo(l, c, d.To)
+			up, src := legTo(l, c, d.From)
+			recv := judge.Sight{Point: p.ID, Dst: ua}
+			arrival := judge.Column{Verdicts: judge.Arrival(groups, recv, inj, dDir),
+				Points: []judge.Point{{ID: p.ID, Health: h, Need: judge.ArrivalInterval(inj.From, dDir, bye)}}}
+			var delivery *judge.Column
+			if in.Kind != "stop-relay" {
+				delivery = &judge.Column{Verdicts: judge.Delivery(groups, judge.Sight{Point: p.ID, Dst: up}, recv, inj),
+					Points: []judge.Point{{ID: p.ID, Health: h, Need: judge.DeliveryInterval(inj.From, bye)}}}
+			}
+			out = append(out, judge.NegativeNetwork(d, arrival, delivery, inj, 0)...)
+			if bye.IsZero() {
+				out = append(out, judge.Judgment{Direction: d, Kind: judge.SenderEvidence, Result: judge.Void,
+					Reasons: []string{judge.ObservationInput.Reason("no BYE to end the negative window")}})
+				continue
+			}
+			var sent []rtp.Packet
+			for _, g := range groups {
+				if g.Key.Src == src && g.Key.Dst == up {
+					sent = append(sent, g.Packets...)
+				}
+			}
+			w := judge.NegativeWindow{From: inj.To, To: bye.Add(-500 * time.Millisecond)}
+			out = append(out, judge.SenderCells(d, w, sent, p.ID))
+		}
+	}
+	return out
+}
+
+// dDirOf returns the batch's transit bound of d through relay.
+func dDirOf(b oracle.Batch, d judge.Direction, relay string) (time.Duration, error) {
+	key := judge.DirKey(d.From, relay, d.To)
+	v, ok := b.DDirMs[key]
+	if !ok {
+		return 0, errors.New("the oracle has no d_dir for " + key)
+	}
+	return ms(v), nil
+}
+
+// cut returns the directions of call c, caller to callee, that injection
+// in cuts: the caller to callee one for a port or half block, both for
+// a relay stop, none for another injection.
+func cut(in runjson.Injection, c judge.Direction) []judge.Direction {
+	switch in.Kind {
+	case "port-block", "half-block":
+		return []judge.Direction{c}
+	case "stop-relay":
+		return []judge.Direction{c, {CallID: c.CallID, From: c.To, To: c.From}}
+	}
+	return nil
+}
+
+// spared returns the directions that injection in leaves alone while it
+// cuts the first of calls cs: the way back for a port or half block,
+// both ways of every other call for a relay stop.
+func spared(in runjson.Injection, cs []judge.Direction) []judge.Direction {
+	switch in.Kind {
+	case "port-block", "half-block":
+		c := cs[0]
+		return []judge.Direction{{CallID: c.CallID, From: c.To, To: c.From}}
+	case "stop-relay":
+		var out []judge.Direction
+		for _, c := range cs[1:] {
+			out = append(out, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
+		}
+		return out
+	}
+	return nil
+}
+
+// at returns [E_min, E_max] of in on the main time line, if known.
+func at(in runjson.Injection) (judge.Interval, bool) {
+	if in.EMinMain == nil || in.EMaxMain == nil {
+		return judge.Interval{}, false
+	}
+	return judge.Interval{From: *in.EMinMain, To: *in.EMaxMain}, true
+}
+
+// legTo returns the relay's address for UA name of call c and the UA's.
+func legTo(l judge.Legs, c judge.Direction, name string) (relay, ua netip.AddrPort) {
+	if name == c.From {
+		return l.RelayForCaller.RTP, l.Caller.RTP
+	}
+	return l.RelayForCallee.RTP, l.Callee.RTP
+}
+
+// pointHealth is what hs say of capture point id, as the judge checks it.
+func pointHealth(hs []runjson.CaptureHealth, id string) evidence.Health {
+	i := slices.IndexFunc(hs, func(h runjson.CaptureHealth) bool { return string(h.Capture) == id })
+	if i < 0 {
+		return evidence.Health{Reasons: []string{judge.ObservationCaptureReady.Reason("run.json has no health of " + id)}}
+	}
+	h := hs[i]
+	e := evidence.Health{ReadyOK: h.Ready.OK, StopOK: h.Stop.OK, DropsOK: h.Drops.OK}
+	for _, c := range []struct {
+		ok  bool
+		key judge.Key
+	}{{h.Ready.OK, judge.ObservationCaptureReady}, {h.Stop.OK, judge.ObservationCaptureStop}, {h.Drops.OK, judge.ObservationCaptureDrops}} {
+		if !c.ok {
+			e.Reasons = append(e.Reasons, c.key.Reason("not ok in run.json"))
+		}
+	}
+	for _, g := range h.Continuity.Gaps {
+		e.Gaps = append(e.Gaps, evidence.Gap{From: g.From, To: g.To})
+	}
+	return e
+}

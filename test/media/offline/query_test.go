@@ -1,0 +1,80 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package offline
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/judge"
+)
+
+// reply is an NG query reply with one tag of two medias, the second
+// transcoded, cut from rtpengine's.
+const reply = "d6:result2:ok4:tagsd3:abcd3:tag3:abc6:mediasl" +
+	"d5:indexi1e5:codec9:PCMU/80005:flagsl11:initialized4:sendee" +
+	"d5:indexi2e5:codec9:PCMA/80005:flagsl4:send11:transcodingeeeeee"
+
+func TestParseQuery(t *testing.T) {
+	q, err := parseQuery([]byte(reply))
+	want := []judge.QueryMedia{{Codec: "PCMU/8000", Flags: []string{"initialized", "send"}}, {Codec: "PCMA/8000", Flags: []string{"send", "transcoding"}}}
+	if err != nil || !reflect.DeepEqual(q.Medias, want) {
+		t.Errorf("parseQuery = %+v, %v, want %+v", q.Medias, err, want)
+	}
+	for _, bad := range []string{reply[:len(reply)-1], reply + "x", "d4:tags", "d4:tagsi1ee", "di1ei2ee"} {
+		if _, err := parseQuery([]byte(bad)); err == nil {
+			t.Errorf("parseQuery(%q) took it", bad)
+		}
+	}
+}
+
+// TestParseQueryTags keeps the medias of two tags in the reply's order,
+// which bencode sorts by tag.
+func TestParseQueryTags(t *testing.T) {
+	two := "d6:result2:ok4:tagsd3:abcd3:tag3:abc6:mediasld5:codec9:PCMU/8000eee" +
+		"3:xyzd3:tag3:xyz6:mediasld5:codec9:PCMA/8000eeeee"
+	for range 20 {
+		q, err := parseQuery([]byte(two))
+		if err != nil || len(q.Medias) != 2 || q.Medias[0].Codec != "PCMU/8000" {
+			t.Fatalf("parseQuery = %+v, %v, want PCMU/8000 then PCMA/8000", q.Medias, err)
+		}
+	}
+}
+
+// TestQueriedFile judges no transcoding only with a query reply, and voids
+// it when the reply does not read.
+func TestQueriedFile(t *testing.T) {
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	legs := map[string]callLegs{"c1": {caller: "ua-a", callee: "ua-b"}}
+	dir := t.TempDir()
+	if js := queried(dir, []judge.Direction{c}, legs, nil, "bridge"); js != nil {
+		t.Errorf("no reply: %+v, want no judgment", js)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query.bencode"), []byte(reply[:20]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge")
+	if len(js) != 2 || js[0].Result != judge.Void || !strings.HasPrefix(js[0].Reasons[0], string(judge.ObservationNGQuery)) || js[1].Direction.From != "ua-b" {
+		t.Errorf("reply cut short: %+v, want two void no-transcoding judgments", js)
+	}
+}
