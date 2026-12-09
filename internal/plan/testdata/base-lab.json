@@ -1,0 +1,237 @@
+{
+  "apiVersion": "plan.dra.voip/v1alpha1",
+  "kind": "Inventory",
+  "serviceNodePortRange": {
+    "first": 30000,
+    "last": 32767
+  },
+  "nodes": {
+    "worker-a": {
+      "addresses": [
+        "10.77.0.11",
+        "10.77.0.31",
+        "10.78.0.11"
+      ],
+      "ipLocalPortRange": {
+        "first": 32768,
+        "last": 60999
+      },
+      "ipLocalReservedPorts": [],
+      "metrics": [
+        {
+          "bindIP": "10.78.0.11",
+          "transport": "TCP",
+          "port": 9400
+        }
+      ],
+      "ipUnprivilegedPortStart": 1024
+    },
+    "worker-b": {
+      "addresses": [
+        "10.77.0.12",
+        "10.77.0.32",
+        "10.78.0.12"
+      ],
+      "ipLocalPortRange": {
+        "first": 32768,
+        "last": 60999
+      },
+      "ipLocalReservedPorts": [],
+      "metrics": [
+        {
+          "bindIP": "10.78.0.12",
+          "transport": "TCP",
+          "port": 9400
+        }
+      ],
+      "ipUnprivilegedPortStart": 1024
+    }
+  },
+  "blocks": [
+    {
+      "nodeName": "worker-a",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.11",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.11",
+      "mediaFirst": 20000,
+      "mediaLast": 20255,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.11",
+        "port": 25001
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26001
+      },
+      "kamailioSetID": 1,
+      "authority": "dra",
+      "retired": false
+    },
+    {
+      "nodeName": "worker-a",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.11",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.11",
+      "mediaFirst": 20256,
+      "mediaLast": 20511,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.11",
+        "port": 25002
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26002
+      },
+      "kamailioSetID": 2,
+      "authority": "dra",
+      "retired": false
+    },
+    {
+      "nodeName": "worker-b",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.12",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.12",
+      "mediaFirst": 20000,
+      "mediaLast": 20255,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.12",
+        "port": 25001
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26001
+      },
+      "kamailioSetID": 3,
+      "authority": "dra",
+      "retired": false
+    },
+    {
+      "nodeName": "worker-b",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.12",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.12",
+      "mediaFirst": 20256,
+      "mediaLast": 20511,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.12",
+        "port": 25002
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26002
+      },
+      "kamailioSetID": 4,
+      "authority": "dra",
+      "retired": false
+    },
+    {
+      "nodeName": "worker-a",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.11",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.11",
+      "mediaFirst": 21000,
+      "mediaLast": 21255,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.11",
+        "port": 25101
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26101
+      },
+      "kamailioSetID": 11,
+      "authority": "baseline",
+      "retired": false
+    },
+    {
+      "nodeName": "worker-a",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.11",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.11",
+      "mediaFirst": 21256,
+      "mediaLast": 21511,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.11",
+        "port": 25102
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26102
+      },
+      "kamailioSetID": 12,
+      "authority": "baseline",
+      "retired": false
+    },
+    {
+      "nodeName": "worker-b",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.12",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.12",
+      "mediaFirst": 21000,
+      "mediaLast": 21255,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.12",
+        "port": 25101
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26101
+      },
+      "kamailioSetID": 13,
+      "authority": "baseline",
+      "retired": false
+    },
+    {
+      "nodeName": "worker-b",
+      "schemaVersion": "dra-voip-block-v2",
+      "realm": "lab",
+      "localIP": "10.77.0.12",
+      "ipFamily": "IPv4",
+      "advertisedIP": "10.77.0.12",
+      "mediaFirst": 21256,
+      "mediaLast": 21511,
+      "gateIngress": {
+        "transport": "UDP",
+        "bindIP": "10.77.0.12",
+        "port": 25102
+      },
+      "relayBackend": {
+        "transport": "TCP",
+        "bindIP": "127.0.0.1",
+        "port": 26102
+      },
+      "kamailioSetID": 14,
+      "authority": "baseline",
+      "retired": false
+    }
+  ],
+  "retiredStatus": {}
+}
