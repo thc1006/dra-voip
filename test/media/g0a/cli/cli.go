@@ -221,7 +221,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	case "variant":
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, o.nftclock, o.pidwatch, o.item.CaseID, o.item.Variant, o.seed)
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch}, o.item.CaseID, o.item.Variant, o.seed)
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}

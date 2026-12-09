@@ -41,15 +41,18 @@ var selfTests = map[string]kamailiocfg.Variant{
 // its start.
 const killAt = "PJSUA_KILL_AT_MS"
 
+// Bins are the host paths of the tools a run mounts or runs: nftclock
+// where an item injects, pidwatch where it stops relay-1.
+type Bins struct{ Nftclock, Pidwatch string }
+
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
-// baseline, with nftclock at host path bin where the item injects and
-// pidwatch at host path pidwatch where it stops relay-1. seed picks what
-// the item leaves to chance.
-func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, pidwatch, caseID, variant string, seed uint64) (Session, error) {
-	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bin, pidwatch, caseID, variant, seed)
+// baseline, with the tools at bins. seed picks what the item leaves to
+// chance.
+func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
+	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bins, caseID, variant, seed)
 }
 
-func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, pidwatch, caseID, variant string, seed uint64) (Session, error) {
+func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
 	switch caseID {
 	case "crosstalk":
 		t := topology.G0a()
@@ -80,9 +83,9 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, pidwat
 	case "M20":
 		switch variant {
 		case "port-block":
-			return runPortBlock(ctx, d, dir, runID, c, bin)
+			return runPortBlock(ctx, d, dir, runID, c, bins.Nftclock)
 		case "stop-relay":
-			return runStopRelay(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, injectAfter)
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter)
 		case "wrong-advertised-ip":
 			d.advertise = WrongAdvertisedIP
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
@@ -113,16 +116,16 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, pidwat
 		if err != nil {
 			return Session{}, err
 		}
-		return runT1(ctx, d, dir, runID, c, bin, delay)
+		return runT1(ctx, d, dir, runID, c, bins.Nftclock, delay)
 	case "T3":
 		switch variant {
 		case "no-stop":
-			return runStopRelay(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, 0)
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, 0)
 		case "late-stop":
-			return runStopRelay(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, c.Duration-2*time.Second)
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, c.Duration-2*time.Second)
 		}
 	case "T4":
-		d = stopRelayDeps(d, c, pidwatch)
+		d = stopRelayDeps(d, c, bins.Pidwatch)
 		// The caller hangs up 2 s after the stop; ua-c's call stays as it is.
 		c.Duration = 10 * time.Second
 		return runStopRelay(ctx, d, dir, runID, c, injectAfter)
@@ -133,11 +136,11 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, pidwat
 			return Session{}, err
 		}
 		if variant == "stop-relay" {
-			return runTimed(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, bin,
+			return runTimed(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, bins.Nftclock,
 				[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, stopID, "stop-relay", ""}})
 		}
 		rule, _ := PortBlockRule(t, c)
-		return runTimed(ctx, d, dir, runID, c, bin,
+		return runTimed(ctx, d, dir, runID, c, bins.Nftclock,
 			[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, blockID, "port-block", rule}})
 	case "T7":
 		rule, err := HalfBlockRule(topology.G0a(), c)
@@ -151,7 +154,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, pidwat
 		case why != "":
 			return Session{}, errors.New(string(why))
 		}
-		return runTimed(ctx, d, dir, runID, c, bin, []timed{{injectAfter, blockID, "half-block", rule}})
+		return runTimed(ctx, d, dir, runID, c, bins.Nftclock, []timed{{injectAfter, blockID, "half-block", rule}})
 	}
 	return Session{}, fmt.Errorf("g0a does not run item %s, variant %q", caseID, variant)
 }

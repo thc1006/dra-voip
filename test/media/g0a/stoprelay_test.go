@@ -191,7 +191,7 @@ func TestRunItemM20StopRelay(t *testing.T) {
 	f, bin := stopRelayHost(t)
 	f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil))
 	d, _ := portBlockDeps(t, f, clk)
-	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", bin, "M20", "stop-relay", 0)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, Bins{Nftclock: "/bin/nftclock", Pidwatch: bin}, "M20", "stop-relay", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestUAEnv(t *testing.T) {
 			f.on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
 		}
 		d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
-		if _, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", bin, item[0], item[1], 0); err != nil {
+		if _, err := runItem(t.Context(), d, runDir(t), "r1", m01, Bins{Nftclock: "/bin/nftclock", Pidwatch: bin}, item[0], item[1], 0); err != nil {
 			t.Fatalf("%q: %v", item, err)
 		}
 		for _, call := range f.calls() {
@@ -252,7 +252,7 @@ func TestRunItemStopVariants(t *testing.T) {
 		f, bin := stopRelayHost(t)
 		f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil))
 		d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
-		s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", bin, tc.caseID, tc.variant, 0)
+		s, err := runItem(t.Context(), d, runDir(t), "r1", m01, Bins{Nftclock: "/bin/nftclock", Pidwatch: bin}, tc.caseID, tc.variant, 0)
 		if err != nil {
 			t.Fatalf("%s %s: %v", tc.caseID, tc.variant, err)
 		}
