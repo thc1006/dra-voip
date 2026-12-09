@@ -1,0 +1,58 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package offline judges a finished G0 run from its run directory alone:
+// its captures, recordings, polls and readings.
+package offline
+
+import (
+	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// Input is a run to judge: its directory, which holds its run.json, the
+// baseline item it ran as, the oracle it is judged by, the topology of
+// its variant and its capture points.
+type Input struct {
+	Dir      string
+	Item     baseline.Item
+	Oracle   oracle.Params
+	Topology topology.Topology
+	Points   []Point
+}
+
+// Point is a capture point: its ID, as run.json's captures name it, and
+// its pcap, relative to the run directory.
+type Point struct {
+	ID   string
+	Path string
+}
+
+// G0aPoints are the capture points of a G0a run: the bridge.
+var G0aPoints = []Point{{ID: "bridge", Path: "capture/bridge.pcap"}}
+
+// Result is what the run showed and what it comes to: the analysis
+// written to its directory, what baseline.Outcome was given, and the
+// outcome with why it holds or not.
+type Result struct {
+	Analysis analysis.Analysis
+	Seen     baseline.Seen
+	Outcome  runjson.Outcome
+	Why      string
+}

@@ -170,13 +170,13 @@ func TestDeclaredResults(t *testing.T) {
 		js                    []judge.Judgment
 		want                  bool
 	}{
-		{"pass", "M01", "", []judge.Judgment{passHolds, negHolds}, true},
+		{"pass", "M01", "", judged(passHolds, negHolds), true},
 		{"pass with a void", "M01", "", []judge.Judgment{passHolds, captureVoid}, false},
 		{"pass with no pass judgment", "M01", "", []judge.Judgment{negHolds}, false},
 		{"pass not matched frame for frame", "crosstalk", "same-relay", []judge.Judgment{cleanMatch}, false},
-		{"negative", "M20", "port-block", []judge.Judgment{negHolds, passHolds}, true},
+		{"negative", "M20", "port-block", judged(negHolds, passHolds), true},
 		{"negative with no negative judgment", "M20", "port-block", []judge.Judgment{passHolds}, false},
-		{"condition", "T1", "200ms", []judge.Judgment{jd(judge.Timing, judge.Holds)}, true},
+		{"condition", "T1", "200ms", judged(jd(judge.Timing, judge.Holds)), true},
 		{"condition with no judgment", "T1", "200ms", nil, false},
 		{"condition with a void", "T1", "200ms", []judge.Judgment{passHolds, passVoid}, false},
 		{"fail", "selftest", "2", []judge.Judgment{sdpFail, rtcpFail}, true},
@@ -192,6 +192,46 @@ func TestDeclaredResults(t *testing.T) {
 		if o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises}); o.Holds != c.want {
 			t.Errorf("%s: holds %t (%s), want %t", c.name, o.Holds, why, c.want)
 		}
+	}
+}
+
+// judged returns js with a holding judgment of each kind the analyzer
+// always gives that js lack.
+func judged(js ...judge.Judgment) []judge.Judgment {
+	for _, k := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing}, negatives) {
+		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {
+			js = append(js, jd(k, judge.Holds))
+		}
+	}
+	return js
+}
+
+func TestMissingKind(t *testing.T) {
+	without := func(k judge.Kind) []judge.Judgment {
+		return slices.DeleteFunc(judged(jd(judge.NegativeArrival, judge.Holds)), func(j judge.Judgment) bool { return j.Kind == k })
+	}
+	for _, c := range []struct {
+		caseID, variant string
+		js              []judge.Judgment
+		why             string
+	}{
+		{"M01", "", without(judge.SDP), "no sdp judgment"},
+		{"M01", "", without(judge.Crosstalk), "no crosstalk judgment"},
+		{"M20", "port-block", without(judge.RTCP), "no rtcp judgment"},
+		{"T1", "200ms", without(judge.WAVAnchors), "no wav-anchors judgment"},
+		// T1 and T2 declare timing; T2 also its negative control.
+		{"T1", "200ms", without(judge.Timing), "no timing judgment"},
+		{"T2", "", without(judge.NegativeArrival), "no negative-arrival judgment"},
+	} {
+		it := item(t, c.caseID, c.variant)
+		o, why := Outcome(it, Seen{Judgments: c.js, Premises: it.Premises})
+		if o.Holds || why != c.why || !slices.Contains(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(c.why))) {
+			t.Errorf("%s %s: %+v (%s), want it not to hold for %q", c.caseID, c.variant, o, why, c.why)
+		}
+	}
+	// A self-test needs only its declared checks.
+	if o, why := Outcome(item(t, "selftest", "2"), Seen{Judgments: []judge.Judgment{sdpFail}}); !o.Holds {
+		t.Errorf("self-test 2 with only sdp: %+v (%s), want it to hold", o, why)
 	}
 }
 
@@ -239,7 +279,7 @@ func TestRTCPMissingCountsForM01Alone(t *testing.T) {
 		want            bool
 	}{
 		// No RTCP reaches a wrong advertised IP, nor B after the relay stops.
-		{"M20", "wrong-advertised-ip", []judge.Judgment{jd(judge.NegativeAudio, judge.Holds), missing}, true},
+		{"M20", "wrong-advertised-ip", judged(jd(judge.NegativeAudio, judge.Holds), missing), true},
 		{"T5", "stop-relay", []judge.Judgment{preCells, missing}, true},
 		{"M01", "", []judge.Judgment{passHolds, missing}, false},
 	} {

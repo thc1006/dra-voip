@@ -31,8 +31,8 @@ import (
 )
 
 // rtpLegs are the RTP addresses of sipSteps.
-var rtpLegs = Legs{netip.MustParseAddrPort("10.77.10.21:4000"), netip.MustParseAddrPort("10.77.10.22:4000"),
-	netip.MustParseAddrPort("10.77.10.11:20002"), netip.MustParseAddrPort("10.77.10.11:20000")}
+var rtpLegs = Legs{Caller: netip.MustParseAddrPort("10.77.10.21:4000"), Callee: netip.MustParseAddrPort("10.77.10.22:4000"),
+	RelayForCaller: netip.MustParseAddrPort("10.77.10.11:20002"), RelayForCallee: netip.MustParseAddrPort("10.77.10.11:20000")}
 
 // rtpUDP is an RTP datagram with a 12-byte header and 160 bytes of payload.
 func rtpUDP(src, dst netip.AddrPort, pt uint8, ssrc uint32, seq uint16) capture.UDP {
@@ -226,8 +226,8 @@ func TestCheckRTPOtherRelay(t *testing.T) {
 func TestCheckRTPTwoCalls(t *testing.T) {
 	// ua-c calls ua-d through relay-2 while ua-a calls ua-b through relay-1.
 	cd := Call{"ua-c", "ua-d", m01.Duration}
-	legsCD := Legs{netip.MustParseAddrPort("10.77.10.23:4000"), netip.MustParseAddrPort("10.77.10.24:4000"),
-		netip.MustParseAddrPort("10.77.10.12:20002"), netip.MustParseAddrPort("10.77.10.12:20000")}
+	legsCD := Legs{Caller: netip.MustParseAddrPort("10.77.10.23:4000"), Callee: netip.MustParseAddrPort("10.77.10.24:4000"),
+		RelayForCaller: netip.MustParseAddrPort("10.77.10.12:20002"), RelayForCallee: netip.MustParseAddrPort("10.77.10.12:20000")}
 	both := slices.Concat(rtpFlow(), rtpFlowOf(legsCD, 10))
 	check := func(udps []capture.UDP, c Call, legs Legs) map[string]error {
 		return failed(CheckRTP(udps, ethernet, topology.G0a(), c, legs))

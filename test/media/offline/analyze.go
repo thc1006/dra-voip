@@ -1,0 +1,198 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package offline
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/analysis"
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/rtp"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// Analyze judges the run in in.Dir, writes its analysis.File there and
+// returns the outcome of in.Item. It fails if run.json, call.json or a
+// capture cannot be read, or the oracle has no batch for the run.
+func Analyze(in Input) (Result, error) {
+	f, err := os.Open(filepath.Join(in.Dir, "run.json"))
+	if err != nil {
+		return Result{}, err
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return Result{}, err
+	}
+	// CheckSIP takes only a call that g0run could run.
+	call, err := g0a.ReadCall(in.Dir)
+	if err != nil {
+		return Result{}, err
+	}
+	var pts []seen
+	for _, p := range in.Points {
+		udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
+		if err != nil {
+			return Result{}, fmt.Errorf("capture %s: %w", p.ID, err)
+		}
+		pts = append(pts, seen{p, udps, st})
+	}
+	b, err := in.Oracle.Batch(string(r.Environment))
+	if err != nil {
+		return Result{}, err
+	}
+	cs := calls(r.Directions)
+	a := network(in.Topology, cs, call.Duration, pts)
+	a.RunID = string(r.RunID)
+	byes := map[string]time.Time{}
+	for _, c := range cs {
+		if len(pts) > 0 {
+			_, _, byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+		}
+	}
+	for _, d := range r.Directions {
+		m, js := recording(in.Dir, judge.Direction{CallID: d.CallID, From: string(d.From), To: string(d.To)}, b, byes[d.CallID])
+		a.Directions = append(a.Directions, m)
+		a.Judgments = append(a.Judgments, js...)
+	}
+	number(a.Judgments)
+	if err := analysis.Write(in.Dir, a); err != nil {
+		return Result{}, err
+	}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r)}
+	o, why := baseline.Outcome(in.Item, s)
+	return Result{a, s, o, why}, nil
+}
+
+// seen is what a capture point saw.
+type seen struct {
+	Point
+	udps []capture.UDP
+	st   capture.Stats
+}
+
+// calls returns each call of ds, caller to callee: the first direction
+// run.json records of it.
+func calls(ds []runjson.Direction) []judge.Direction {
+	var out []judge.Direction
+	have := map[string]bool{}
+	for _, d := range ds {
+		if !have[d.CallID] {
+			have[d.CallID] = true
+			out = append(out, judge.Direction{CallID: d.CallID, From: string(d.From), To: string(d.To)})
+		}
+	}
+	return out
+}
+
+// network judges what the capture points saw of each call on t, of
+// duration dur: its SDPs, as the first point saw them, and the datagrams
+// and RTCP at each point. A call whose SDPs are not all seen is not
+// measured, and those checks are void.
+func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts []seen) analysis.Analysis {
+	var a analysis.Analysis
+	for _, p := range pts {
+		a.Parse = append(a.Parse, judge.Parse{Path: p.Path, UnparsedSIP: unparsedSIP(t, p.udps),
+			Unreassembled: p.st.FragmentsDropped})
+	}
+	for _, d := range cs {
+		c := g0a.Call{Caller: d.From, Callee: d.To, Duration: dur}
+		var sdps judge.CallSDPs
+		if len(pts) > 0 {
+			l, _ := g0a.CheckSIP(pts[0].udps, t, c)
+			sdps = l.SDPs
+		}
+		relay, err := t.Relay(t.Sets[c.Caller])
+		if why := unseen(sdps, err); why != "" {
+			a.Judgments = append(a.Judgments, unmeasured(d, why)...)
+			continue
+		}
+		legs, js := judge.JudgeSDP(d, sdps, relay)
+		a.SDPs = append(a.SDPs, analysis.SDPs(sdps)...)
+		for _, p := range pts {
+			rtcp := judge.RTCPDatagrams(legs, p.udps)
+			groups, _ := rtp.Group(p.ID, p.udps)
+			js = append(js, judge.JudgePackets(d, legs, p.udps, p.ID, false), judge.RTCPSeen(d, legs, rtcp, groups, p.ID))
+			a.RTCP = append(a.RTCP, analysis.RTCPLegs(p.ID, judge.RTCPRecord(rtcp))...)
+		}
+		a.Judgments = append(a.Judgments, js...)
+	}
+	return a
+}
+
+// number gives each of js an ID: its kind and its place among those of
+// that kind.
+func number(js []judge.Judgment) {
+	n := map[judge.Kind]int{}
+	for i, j := range js {
+		n[j.Kind]++
+		js[i].ID = fmt.Sprintf("%s-%d", j.Kind, n[j.Kind])
+	}
+}
+
+// unseen says why the SDPs of a call cannot be judged: the capture lacks
+// one of its messages, or relayErr says its relay is not known.
+func unseen(s judge.CallSDPs, relayErr error) string {
+	for _, m := range []struct {
+		role string
+		msg  judge.SDPMsg
+	}{{"offer", s.Offer}, {"relay's offer", s.RelayOffer}, {"relay's answer", s.RelayAnswer}, {"answer", s.Answer}} {
+		if m.msg.At.IsZero() {
+			return "the capture has no message with the " + m.role
+		}
+	}
+	if relayErr != nil {
+		return relayErr.Error()
+	}
+	return ""
+}
+
+// unmeasured returns the void sdp, packets and rtcp judgments of call d,
+// which rest on its SDPs, for why.
+func unmeasured(d judge.Direction, why string) []judge.Judgment {
+	back := judge.Direction{CallID: d.CallID, From: d.To, To: d.From}
+	var out []judge.Judgment
+	for _, j := range []judge.Judgment{{Direction: d, Kind: judge.SDP}, {Direction: back, Kind: judge.SDP},
+		{Direction: d, Kind: judge.Packets}, {Direction: d, Kind: judge.RTCP}} {
+		j.Result, j.Reasons = judge.Void, []string{judge.ObservationInput.Reason(why)}
+		out = append(out, j)
+	}
+	return out
+}
+
+// unparsedSIP counts the datagrams to or from t's SIP port that are
+// neither SIP nor a keep-alive.
+func unparsedSIP(t topology.Topology, udps []capture.UDP) int {
+	n := 0
+	for _, u := range udps {
+		if u.Src.Port() != t.SIPPort && u.Dst.Port() != t.SIPPort {
+			continue
+		}
+		if _, err := sipmsg.Parse(u.Payload); err != nil && !errors.Is(err, sipmsg.ErrKeepAlive) {
+			n++
+		}
+	}
+	return n
+}

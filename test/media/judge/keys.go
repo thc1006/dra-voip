@@ -64,6 +64,9 @@ const (
 	ObservationNGQuery             Key = "observation-requirement/ng-query"
 	// ObservationRTCPAttr: an SDP has no a=rtcp, and port+1 is not assumed.
 	ObservationRTCPAttr Key = "observation-requirement/rtcp-attr"
+	// ObservationInput: an input the analysis needs is missing or does not
+	// read, so what it would show is not measured. No item declares it.
+	ObservationInput Key = "observation-requirement/input"
 
 	LimitGap              Key = "declared-limit/gap"
 	LimitPreInjectionSpan Key = "declared-limit/pre-injection-span"
@@ -109,7 +112,7 @@ func Keys() []Key {
 		ObservationCaptureMarkers, ObservationInjectionEvent, ObservationPreInjectionCells,
 		ObservationNegativeWindowCells, ObservationUnaffectedPass, ObservationNFTCounter,
 		ObservationFinishedAt, ObservationSenderCells, ObservationSenderEvidence,
-		ObservationNGQuery, ObservationRTCPAttr,
+		ObservationNGQuery, ObservationRTCPAttr, ObservationInput,
 		LimitGap, LimitPreInjectionSpan, LimitPreInjectionGap, LimitInjectionWidth,
 		AcceptancePPercent, AcceptanceQPercent, AcceptanceDDir,
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,

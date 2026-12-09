@@ -43,9 +43,9 @@ func sample() analysis.Analysis {
 			LengthMinusDisconnectMs: -0.5, RTPGapFrom: at, RTPGapTo: at.Add(300 * time.Millisecond),
 			Arrival: analysis.Column{Clear: 998, Violation: 1}, Delivery: analysis.Column{Clear: 999},
 			ReceivingVM: "not covered", EndMarker: &end,
-			Tail:     &analysis.Tail{Frame: 44960, Delay: &delay, AnchorGapLowerMs: 380.5, AnchorGapUpperMs: 405},
+			Tail:     &analysis.Tail{Frame: 44960, Derived: true, Anchor: 815, Delay: &delay, AnchorGapLowerMs: 380.5, AnchorGapUpperMs: 405},
 			Coverage: &analysis.Coverage{Participating: 120, Nominal: 160, SubOnly: 9600, Unchecked: 2400, LongestUnchecked: 800},
-			Frames:   []analysis.Frame{{Seq: 7, Method: "bracketed", Pos: 1200, Lo: 1180, Hi: 1260}}}},
+			Frames:   []analysis.Frame{{Seq: 7, Timestamp: 1120, Half: 1, Method: "bracketed", Pos: 1200, Lo: 1180, Hi: 1260}}}},
 		Judgments: []judge.Judgment{{ID: "j1", Direction: d, Kind: judge.NegativeArrival, Result: judge.Fail,
 			Reasons: []string{judge.AcceptanceDDir.Reason("1 packet late")}, Evidence: []string{"capture/bridge.pcap"},
 			EvidenceFrom: at, EvidenceTo: at.Add(time.Second), Notes: []string{"n"},
@@ -75,7 +75,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 	for _, key := range []string{`"callID": "c1"`, `"kind": "negative-arrival"`, `"unparsedSIP": 1`, `"evidenceFrom": "2026-12-08T12:00:05.123456789Z"`,
 		`"second": 19`, `"pos": 152080`, `"possiblyOver": true`, `"anchorGapUpperMs": 405`,
-		`"longestUncheckedFrames": 800`, `"method": "bracketed"`} {
+		`"longestUncheckedFrames": 800`, `"method": "bracketed"`, `"anchor": 815`, `"timestamp": 1120`, `"half": 1`} {
 		if !strings.Contains(string(first), key) {
 			t.Errorf("%s has no %s", analysis.File, key)
 		}
@@ -114,7 +114,8 @@ func TestCoverageOf(t *testing.T) {
 }
 
 func TestFrames(t *testing.T) {
-	recv := align.Stream{Pkts: []align.Pkt{{Seq: 65535}, {Seq: 0}}}
+	// The same sequence number 65536 packets apart, 22 minutes of audio.
+	recv := align.Stream{Pkts: []align.Pkt{{Seq: 65535, TS: 160}, {Seq: 65535, TS: 160 + 65536*160}}}
 	placed := []align.Placed{
 		{Pkt: 0, Frame: 0, Method: align.Exact, Pos: 100, Lo: 100, Hi: 100},
 		{Pkt: 0, Frame: 1, Method: align.Correlated, Pos: 180, Lo: 180, Hi: 180},
@@ -122,10 +123,10 @@ func TestFrames(t *testing.T) {
 		{Pkt: 1, Frame: 1, Method: align.Unplaced, Pos: -1, Lo: -1, Hi: -1},
 	}
 	want := []analysis.Frame{
-		{Seq: 65535, Frame: 0, Method: "exact", Pos: 100, Lo: 100, Hi: 100},
-		{Seq: 65535, Frame: 1, Method: "correlated", Pos: 180, Lo: 180, Hi: 180},
-		{Seq: 0, Frame: 0, Method: "bracketed", Pos: 270, Lo: 260, Hi: 340},
-		{Seq: 0, Frame: 1, Method: "unplaced", Pos: -1, Lo: -1, Hi: -1},
+		{Seq: 65535, Timestamp: 160, Half: 0, Method: "exact", Pos: 100, Lo: 100, Hi: 100},
+		{Seq: 65535, Timestamp: 160, Half: 1, Method: "correlated", Pos: 180, Lo: 180, Hi: 180},
+		{Seq: 65535, Timestamp: 10485920, Half: 0, Method: "bracketed", Pos: 270, Lo: 260, Hi: 340},
+		{Seq: 65535, Timestamp: 10485920, Half: 1, Method: "unplaced", Pos: -1, Lo: -1, Hi: -1},
 	}
 	if got := analysis.Frames(recv, placed); !reflect.DeepEqual(got, want) {
 		t.Errorf("Frames = %+v, want %+v", got, want)
