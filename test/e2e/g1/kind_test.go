@@ -22,7 +22,9 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,4 +187,70 @@ func waitFor(d time.Duration, ok func() bool) (time.Duration, bool) {
 func (c *cluster) snapshot() ([]byte, error) {
 	return c.kubectl("get", "-A", "-o", "json",
 		"pods,resourceclaims,events,resourceslices,endpointownerships,relayepochs,blockquarantines,nodes,configmaps")
+}
+
+// watch is kubectl get --watch of some objects, written to a file.
+type watch struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+// watch starts a watch of the objects that args select and waits until
+// it lists one, so that it covers what comes after.
+func (c *cluster) watch(file string, args ...string) (*watch, error) {
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.Create(file)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig"), "get", "--watch",
+		"--output-watch-events", "-o", "json"}, args...)...)
+	cmd.Stdout = f
+	if err := cmd.Start(); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	w := &watch{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		_ = f.Close()
+		close(w.done)
+	}()
+	if _, ok := waitFor(30*time.Second, func() bool { st, err := os.Stat(file); return err == nil && st.Size() > 0 }); !ok {
+		w.stop()
+		return nil, fmt.Errorf("kubectl get --watch %s listed nothing in 30 s", strings.Join(args, " "))
+	}
+	return w, nil
+}
+
+// stop ends the watch and reports whether it ran until then.
+func (w *watch) stop() bool {
+	select {
+	case <-w.done:
+		return false
+	default:
+	}
+	_ = w.cmd.Process.Kill()
+	<-w.done
+	return true
+}
+
+// objects decodes the objects of a watch file, in the order it got them.
+func objects[T any](file string) ([]T, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var out []T
+	for d := json.NewDecoder(f); ; {
+		var e struct{ Object T }
+		if err := d.Decode(&e); errors.Is(err, io.EOF) {
+			return out, nil
+		} else if err != nil {
+			return out, err
+		}
+		out = append(out, e.Object)
+	}
 }

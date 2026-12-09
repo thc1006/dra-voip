@@ -20,8 +20,11 @@ package g1
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -180,5 +184,79 @@ func (k *k01Run) steps(first, other string) []Observation {
 		}
 	}
 	k.snapshot("2-running")
-	return []Observation{c.done()}
+	running := c.done()
+	pre, pending := k.wait(first)
+	return []Observation{pre, pending, running}
+}
+
+// wait adds relay-3 under watches of voip-ns1 and judges, 60 s later,
+// why it waits and what K01 started from.
+func (k *k01Run) wait(first string) (pre, pending Observation) {
+	pods, claims := filepath.Join(k.dir, "watches", "pods.json"), filepath.Join(k.dir, "watches", "claims.json")
+	pw, err := k.c.watch(pods, "pods", "-n", "voip-ns1")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	cw, err := k.c.watch(claims, "resourceclaims", "-n", "voip-ns1")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.add("voip-ns1", "relay-3", "")
+	time.Sleep(60 * time.Second)
+	podsWhole, claimsWhole := pw.stop(), cw.stop()
+	k.snapshot("3-pending")
+	w := Waiter{Whole: podsWhole && claimsWhole}
+	allPods, err := objects[corev1.Pod](pods)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	for _, p := range allPods {
+		if p.Name == "relay-3" {
+			w.Pods = append(w.Pods, p)
+		}
+	}
+	allClaims, err := objects[resourceapi.ResourceClaim](claims)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	for _, cl := range allClaims {
+		if len(w.Pods) > 0 && len(cl.OwnerReferences) > 0 && cl.OwnerReferences[0].UID == w.Pods[0].UID {
+			w.Claims = append(w.Claims, cl)
+		}
+	}
+	for i, f := range []string{pods, claims} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.save(runjson.ID([]string{"watch-pods", "watch-claims"}[i]), "api-snapshot", "watches/"+filepath.Base(f), b)
+	}
+	s := Setup{Want: map[string]string{"relay-1": first, "relay-2": "", "relay-3": ""}, Input: map[string]string{}}
+	var eos v1alpha1.EndpointOwnershipList
+	var nodes corev1.NodeList
+	var all corev1.PodList
+	if err := errors.Join(k.get(&eos, "endpointownerships"), k.get(&nodes, "nodes"), k.get(&all, "pods", "-A")); err != nil {
+		k.t.Fatal(err)
+	}
+	s.Records, s.Pods = eos.Items, all.Items
+	for _, n := range nodes.Items {
+		if slices.Contains(k.c.workers, n.Name) {
+			s.Workers = append(s.Workers, n)
+		}
+	}
+	for _, rl := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}, {"voip-ns1", "relay-3"}} {
+		var cm corev1.ConfigMap
+		if err := k.get(&cm, "-n", rl.ns, "configmap", "voip-relays"); err != nil {
+			k.t.Fatal(err)
+		}
+		if v, ok := cm.Data[rl.name]; ok {
+			s.Input[rl.name] = v
+		}
+		r, ok := k.relay(rl.ns, rl.name)
+		if !ok {
+			k.t.Fatalf("%s or its claim is missing", rl.name)
+		}
+		s.Relays = append(s.Relays, r)
+	}
+	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.workers), len(nodes.Items)-len(k.c.workers))
 }
