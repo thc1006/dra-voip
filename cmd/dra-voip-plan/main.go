@@ -45,6 +45,8 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
        dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
        dra-voip-plan plan -inventory FILE -o FILE
        dra-voip-plan add-block -plan FILE -record NAME [-kubeconfig FILE]
+       dra-voip-plan retire -record NAME -block DEVICE [-kubeconfig FILE]
+       dra-voip-plan ack-conflicts -record NAME [-kubeconfig FILE]
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -71,6 +73,9 @@ add-block appends to the record NAME the blocks that the plan FILE, written
 by plan, has for it after the ones it has, unless one collides with a block
 of any record in the cluster. Run the nft install script on the record's
 node again before relays use the new blocks.
+
+retire sets retired on the block DEVICE of the record NAME. ack-conflicts sets
+the record's conflictAck to its number of conflicts.
 
 The subcommands that reach the cluster use -kubeconfig, or else
 $KUBECONFIG, ~/.kube/config or the in-cluster configuration.
@@ -119,12 +124,14 @@ var self = func() ([]byte, error) {
 }
 
 var subcommands = map[string]func(context.Context, []string, io.Writer) error{
-	"enroll":     enroll,
-	"reenroll":   reenroll,
-	"preflight":  preflight,
-	"plan":       planBlocks,
-	"add-block":  addBlock,
-	"node-facts": nodeFacts,
+	"enroll":        enroll,
+	"reenroll":      reenroll,
+	"preflight":     preflight,
+	"plan":          planBlocks,
+	"add-block":     addBlock,
+	"retire":        retire,
+	"ack-conflicts": ackConflicts,
+	"node-facts":    nodeFacts,
 }
 
 // optional marks a string flag that may be left empty.
@@ -343,6 +350,49 @@ func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 	_, err = fmt.Fprintln(stdout, "install the nft counters of the new blocks on the record's node before relays use them")
+	return err
+}
+
+func retire(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("retire", flag.ContinueOnError)
+	name := f.String("record", "", "")
+	block := f.String("block", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	did, err := plan.Retire(ctx, c, *name, *block)
+	if err != nil {
+		return err
+	}
+	was := "retired"
+	if !did {
+		was = "was retired already:"
+	}
+	_, err = fmt.Fprintf(stdout, "%s block %s of %s\n", was, *block, *name)
+	return err
+}
+
+func ackConflicts(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("ack-conflicts", flag.ContinueOnError)
+	name := f.String("record", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	a, err := plan.AckConflicts(ctx, c, *name)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "%s: conflictAck %d to %d (%d conflicts acknowledged)\n", *name, a.From, a.To, a.To-a.From)
 	return err
 }
 

@@ -113,3 +113,50 @@ func placed(r *Record, node string, e v1alpha1.BlockEntry) (endpoint.Placed, err
 	}
 	return p, err
 }
+
+// Retire sets retired on the block of record name, and reports whether it
+// was not retired before.
+func Retire(ctx context.Context, c Client, name, block string) (bool, error) {
+	for {
+		r, err := c.Get(ctx, name)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", name, err)
+		}
+		i := slices.IndexFunc(r.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
+		switch {
+		case i < 0:
+			return false, fmt.Errorf("%s has no block %s", name, block)
+		case r.Blocks[i].Retired:
+			return false, nil
+		}
+		r.Blocks[i].Retired = true
+		if err := c.Update(ctx, r); !errors.Is(err, ErrConflict) {
+			return err == nil, err
+		}
+	}
+}
+
+// AckConflicts sets conflictAck of record name to its number of conflicts.
+// Like Reenroll, it fails if more conflicts come while it writes.
+func AckConflicts(ctx context.Context, c Client, name string) (Ack, error) {
+	seen := int64(-1)
+	for {
+		r, err := c.Get(ctx, name)
+		if err != nil {
+			return Ack{}, fmt.Errorf("%s: %w", name, err)
+		}
+		if seen >= 0 && r.Conflicts > seen {
+			return Ack{}, fmt.Errorf("%s got %d more conflicts while it was being written; look at them and run ack-conflicts again",
+				name, r.Conflicts-seen)
+		}
+		seen = r.Conflicts
+		a := Ack{From: r.ConflictAck, To: r.Conflicts}
+		if a.From == a.To {
+			return a, nil
+		}
+		r.ConflictAck = r.Conflicts
+		if err := c.Update(ctx, r); !errors.Is(err, ErrConflict) {
+			return a, err
+		}
+	}
+}

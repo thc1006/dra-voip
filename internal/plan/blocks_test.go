@@ -18,6 +18,7 @@ package plan
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,5 +86,54 @@ func TestAddBlockRefuses(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) || added != nil || f.updates != 0 {
 			t.Errorf("%s: added %d, %d updates, %v; want nothing written and an error with %q", name, len(added), f.updates, err, tc.want)
 		}
+	}
+}
+
+func TestRetireSetsFlag(t *testing.T) {
+	out, f := labCluster(t)
+	f.records[recA].Blocks = out.Records[0].Blocks
+	f.meddle = func(f *fakeClient) {
+		f.put(f.records[recA])
+		f.meddle = nil
+	}
+	if did, err := Retire(t.Context(), f, recA, labA1); !did || err != nil {
+		t.Fatalf("Retire = %v, %v; want true", did, err)
+	}
+	want := slices.Clone(out.Records[0].Blocks)
+	want[0].Retired = true
+	if got := f.records[recA].Blocks; !reflect.DeepEqual(got, want) || f.updates != 2 {
+		t.Errorf("blocks after %d updates:\n%+v\nwant\n%+v", f.updates, got, want)
+	}
+	if did, err := Retire(t.Context(), f, recA, labA1); did || err != nil || f.updates != 2 {
+		t.Errorf("again: %v, %v, %d updates; want nothing written", did, err, f.updates)
+	}
+	if _, err := Retire(t.Context(), f, recA, "ep-0"); err == nil || f.updates != 2 {
+		t.Errorf("unknown block: %v, %d updates; want an error and nothing written", err, f.updates)
+	}
+}
+
+func TestAckOnlyConflictAck(t *testing.T) {
+	_, f := labCluster(t)
+	r := f.records[recA]
+	r.ConflictAck, r.Conflicts = 1, 3
+	before := clone(r)
+	a, err := AckConflicts(t.Context(), f, recA)
+	if err != nil || a != (Ack{From: 1, To: 3}) {
+		t.Fatalf("AckConflicts = %+v, %v; want 1 to 3", a, err)
+	}
+	before.ConflictAck, before.ResourceVersion = 3, f.records[recA].ResourceVersion
+	if got := f.records[recA]; !reflect.DeepEqual(got, before) {
+		t.Errorf("record:\n%+v\nwant only conflictAck changed:\n%+v", got, before)
+	}
+	if _, err := AckConflicts(t.Context(), f, recA); err != nil || f.updates != 1 {
+		t.Errorf("again: %v, %d updates; want nothing written", err, f.updates)
+	}
+	f.records[recA].Conflicts = 4
+	f.meddle = func(f *fakeClient) {
+		f.records[recA].Conflicts = 5
+		f.put(f.records[recA])
+	}
+	if _, err := AckConflicts(t.Context(), f, recA); err == nil || !strings.Contains(err.Error(), "1 more conflicts") {
+		t.Errorf("a conflict while writing: %v, want an error", err)
 	}
 }
