@@ -1,0 +1,76 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// The message of X2, kind v1.37.3 with the example driver.
+const x2 = "0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
+
+func pending(msg string) corev1.Pod {
+	p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-3"}, Status: corev1.PodStatus{Phase: corev1.PodPending}}
+	p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Reason: corev1.PodReasonUnschedulable, Message: msg}}
+	return p
+}
+
+// running returns a relay on device of pool, its claim reserved for its Pod.
+func running(name, pool, device string) Relay {
+	uid := types.UID(name + "-uid")
+	r := Relay{Pod: corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid}}}
+	r.Claim.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: name, UID: uid}}
+	r.Claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+		Results: []resourceapi.DeviceRequestAllocationResult{{Driver: "dra.voip", Pool: pool, Device: device}}}}
+	return r
+}
+
+func TestPendingReason(t *testing.T) {
+	scheduled := pending(x2)
+	scheduled.Spec.NodeName = "worker"
+	allocated := resourceapi.ResourceClaim{Status: resourceapi.ResourceClaimStatus{Allocation: &resourceapi.AllocationResult{}}}
+	other := running("relay-2", "pool-b", "b0")
+	other.Claim.Status.ReservedFor[0].UID = "another-pod"
+	for _, tc := range []struct {
+		name    string
+		w       Waiter
+		running []Relay
+		want    runjson.JudgmentResult
+	}{
+		{"pending for DRA", Waiter{[]corev1.Pod{pending(""), pending(x2)}, make([]resourceapi.ResourceClaim, 2), true},
+			[]Relay{running("relay-1", "pool-a", "a0"), running("relay-2", "pool-b", "b0")}, "holds"},
+		{"watch broke", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), false}, nil, "void"},
+		{"scheduled", Waiter{[]corev1.Pod{pending(x2), scheduled}, make([]resourceapi.ResourceClaim, 1), true}, nil, "fail"},
+		{"claim allocated", Waiter{[]corev1.Pod{pending(x2)}, []resourceapi.ResourceClaim{allocated}, true}, nil, "fail"},
+		{"short of CPU", Waiter{[]corev1.Pod{pending("0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims, 1 Insufficient cpu.")},
+			make([]resourceapi.ResourceClaim, 1), true}, nil, "fail"},
+		{"one device twice", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true},
+			[]Relay{running("relay-1", "pool-a", "a0"), running("relay-2", "pool-a", "a0")}, "fail"},
+		{"reserved for another Pod", Waiter{[]corev1.Pod{pending(x2)}, make([]resourceapi.ResourceClaim, 1), true}, []Relay{other}, "fail"},
+	} {
+		if o := PendingReason(tc.w, tc.running, 2, 1); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
