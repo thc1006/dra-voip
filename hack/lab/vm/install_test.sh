@@ -291,6 +291,7 @@ done
 check "ua: twenty minute timeout" logged '^timeout -k 30 1200 apt-get '
 check "ua: run and kamailio dirs" logged "^install -d -o dravoip -g dravoip -m 0755 $R/var/lib/dravoip/runs $R/var/lib/dravoip/kamailio$"
 check "ua: kubeadm dir" logged "^install -d -o dravoip -g dravoip -m 0700 $R/var/lib/dravoip/kubeadm$"
+check "ua: no node state dir" not_logged "/var/lib/dra-voip$"
 
 # A bad role, user, version line or missing version, or a failing command
 # stops the run, and an install-done of an earlier run does not stay next to
@@ -539,6 +540,7 @@ check "kubernetes: second update after the key" test "$(line '^gpg ')" -lt "${k8
 check "kubernetes: pinned packages" logged "^$apt install -y kubelet=1.37.3-1.1 kubeadm=1.37.3-1.1 kubectl=1.37.3-1.1 cri-tools=1.37.0-1.1 kubernetes-cni=1.9.1-1.1 conntrack ethtool socat iptables$"
 check "kubernetes: installs after the second update" test "${k8s_update:-99}" -lt "$(line ' install -y kubelet=')"
 check "kubernetes: holds them" logged '^apt-mark hold kubelet kubeadm kubectl cri-tools kubernetes-cni$'
+check "kubernetes: node state dir" logged "^install -d -o root -g root -m 0700 $R/var/lib/dra-voip$"
 for c in gpg apt-mark apt-get; do
   check "kubernetes: every $c runs under timeout" timed $c
 done
