@@ -29,13 +29,14 @@ import (
 
 // premises returns the premises that the run in dir reached and that its
 // run.json r and its UAs' out directories show: the captures' health,
-// what a pjsua wrapper logged and a recording with no frames. A file
-// missing shows nothing.
+// what the injections' observers saw, what a pjsua wrapper logged and a
+// recording with no frames. A file missing shows nothing.
 func premises(dir string, r runjson.Run) []baseline.Premise {
 	var out []baseline.Premise
 	if p, ok := captures(r.CaptureHealth); ok {
 		out = append(out, p)
 	}
+	out = append(out, injected(r.Injections)...)
 	var kill, stopCont, noFrames bool
 	for _, ua := range r.UAs {
 		b, _ := os.ReadFile(filepath.Join(dir, string(ua.Name), "out", "wrapper.log"))
@@ -90,4 +91,35 @@ func captures(hs []runjson.CaptureHealth) (baseline.Premise, bool) {
 		}
 	}
 	return p, true
+}
+
+// injected returns the premises the observers of injections saw: pidwatch
+// saw the relay exit, nftclock loaded T5's rule at 3 s, its counter went
+// up, and it loaded the second rule too. An injection not observed shows
+// nothing.
+func injected(injections []runjson.Injection) []baseline.Premise {
+	var out []baseline.Premise
+	seen := func(kind runjson.InjectionKind, observer string) *runjson.Injection {
+		for i, in := range injections {
+			if in.Kind == kind && in.Observer == observer && in.Observed {
+				return &injections[i]
+			}
+		}
+		return nil
+	}
+	if seen("stop-relay", "pidwatch") != nil {
+		out = append(out, baseline.PremisePidwatchExit)
+	}
+	pre := seen("pre-block", "nftclock")
+	if pre == nil {
+		return out
+	}
+	out = append(out, baseline.PremisePreBlockLoad)
+	if c := pre.NFTCounter; c != nil && c.After > c.Before {
+		out = append(out, baseline.PremisePreBlockCounter)
+	}
+	if seen("port-block", "nftclock") != nil {
+		out = append(out, baseline.PremiseBothLoads)
+	}
+	return out
 }

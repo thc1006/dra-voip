@@ -90,3 +90,29 @@ func TestPremises(t *testing.T) {
 		t.Errorf("STOP and CONT in two wrappers: premises %q, want %q", got, want)
 	}
 }
+
+func TestInjected(t *testing.T) {
+	stop := runjson.Injection{Kind: "stop-relay", Observer: "pidwatch", Observed: true}
+	pre := runjson.Injection{Kind: "pre-block", Observer: "nftclock", Observed: true, NFTCounter: &runjson.NFTCounter{After: 855}}
+	block := runjson.Injection{Kind: "port-block", Observer: "nftclock", Observed: true}
+	unseen := func(in runjson.Injection) runjson.Injection { in.Observed = false; return in }
+	for _, tc := range []struct {
+		name string
+		ins  []runjson.Injection
+		want []baseline.Premise
+	}{
+		{"stop seen", []runjson.Injection{stop}, []baseline.Premise{baseline.PremisePidwatchExit}},
+		{"stop not seen", []runjson.Injection{unseen(stop)}, nil},
+		{"T5 port-block", []runjson.Injection{pre, block},
+			[]baseline.Premise{baseline.PremisePreBlockLoad, baseline.PremisePreBlockCounter, baseline.PremiseBothLoads}},
+		{"counter unchanged", []runjson.Injection{{Kind: "pre-block", Observer: "nftclock", Observed: true, NFTCounter: &runjson.NFTCounter{}}, block},
+			[]baseline.Premise{baseline.PremisePreBlockLoad, baseline.PremiseBothLoads}},
+		{"pre-block not seen", []runjson.Injection{unseen(pre), block}, nil},
+		{"T5 stop-relay", []runjson.Injection{pre, stop},
+			[]baseline.Premise{baseline.PremisePidwatchExit, baseline.PremisePreBlockLoad, baseline.PremisePreBlockCounter}},
+	} {
+		if got := injected(tc.ins); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: premises %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
