@@ -124,8 +124,12 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		if r.Captures, err = bridgeCapture(rc.Dir, r.Build.Tools); err != nil {
 			return r, err
 		}
+		markers, err := readMarkers(rc.Dir)
+		if err != nil {
+			return r, err
+		}
 		// A run without the capture has none of its calls.
-		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, nil)
+		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, markers)
 	}
 	if r.UAs != nil {
 		recorded := func(ua string) bool {
@@ -714,7 +718,7 @@ func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]run
 			return nil, nil, err
 		}
 		relays = append(relays, runjson.Process{Name: runjson.Name(rl.Name), Host: runjson.Name(vm.Name),
-			Image: image[g0a.RTPengineImage], Argv: g0a.RelayArgs(rl)})
+			Image: image[g0a.RTPengineImage], Argv: relayArgs(d.Topology, rl, su)})
 	}
 	return uas, relays, nil
 }

@@ -57,7 +57,7 @@ func TestLabOpsWorkload(t *testing.T) {
 		return "", nil, false
 	}
 	d := testDeps(t, f)
-	if err := (labOps{d}).startWorkload(context.Background(), RunContext{RunID: runID}); err != nil {
+	if err := (labOps{d}).startWorkload(context.Background(), RunContext{RunID: runID}, m01); err != nil {
 		t.Fatal(err)
 	}
 	applied := slices.IndexFunc(f.calls, func(c string) bool { return strings.Contains(c, "logs -n dravoip-g0b relay-2") })

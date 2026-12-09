@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -68,7 +69,7 @@ func TestRelayPod(t *testing.T) {
 	for _, tc := range []struct{ relay, node string }{{"relay-1", "worker-a"}, {"relay-2", "worker-b"}} {
 		i := slices.IndexFunc(tp.Relays, func(r topology.Relay) bool { return r.Name == tc.relay })
 		r := tp.Relays[i]
-		doc, err := RelayPod(tp, lab.G0b(), r, testRunID)
+		doc, err := RelayPod(tp, lab.G0b(), r, testRunID, relayArgs(tp, r, setup{}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,10 +97,18 @@ func TestRelayPod(t *testing.T) {
 			t.Errorf("%s: command %q, want %q", tc.relay, got, g0a.RelayArgs(r))
 		}
 	}
-	cmd := strs(field(t, must(RelayPod(tp, lab.G0b(), tp.Relays[0], testRunID)), "spec.containers.0.command"))
+	cmd := strs(field(t, must(RelayPod(tp, lab.G0b(), tp.Relays[0], testRunID, relayArgs(tp, tp.Relays[0], setup{}))), "spec.containers.0.command"))
 	for _, want := range []string{"--interface=10.77.0.11!10.77.0.11", "--listen-ng=10.77.0.11:25001"} {
 		if !slices.Contains(cmd, want) {
 			t.Errorf("relay-1 command %q lacks %s", cmd, want)
+		}
+	}
+	// T6 wrong-ip-no-auto-rec: relay-1 alone advertises TEST-NET-1.
+	su, _ := setupOf(&Item{Item: baseline.Item{CaseID: "T6", Variant: "wrong-ip-no-auto-rec"}}, tp, m01)
+	for _, r := range tp.Relays {
+		adv := slices.Contains(relayArgs(tp, r, su), "--interface="+r.IP.String()+"!192.0.2.1")
+		if adv != (r.Name == "relay-1") || !su.marks || !su.noAutoRec || su.tool != "injector" {
+			t.Errorf("%s: advertises 192.0.2.1 %v; setup %+v", r.Name, adv, su)
 		}
 	}
 }
@@ -109,13 +118,13 @@ func TestRelayPodRefuses(t *testing.T) {
 	moved := tp.Relays[0]
 	moved.IP = tp.Relays[1].IP
 	for name, call := range map[string]func() ([]byte, error){
-		"bad run ID":      func() ([]byte, error) { return RelayPod(tp, lab.G0b(), tp.Relays[0], "r1") },
-		"not in topology": func() ([]byte, error) { return RelayPod(tp, lab.G0b(), moved, testRunID) },
-		"not on its VM":   func() ([]byte, error) { return RelayPod(withRelay(tp, moved), lab.G0b(), moved, testRunID) },
+		"bad run ID":      func() ([]byte, error) { return RelayPod(tp, lab.G0b(), tp.Relays[0], "r1", nil) },
+		"not in topology": func() ([]byte, error) { return RelayPod(tp, lab.G0b(), moved, testRunID, nil) },
+		"not on its VM":   func() ([]byte, error) { return RelayPod(withRelay(tp, moved), lab.G0b(), moved, testRunID, nil) },
 		"topology of G0a": func() ([]byte, error) {
-			return RelayPod(topology.G0a(), lab.G0b(), topology.G0a().Relays[0], testRunID)
+			return RelayPod(topology.G0a(), lab.G0b(), topology.G0a().Relays[0], testRunID, nil)
 		},
-		"path in the run ID": func() ([]byte, error) { return RelayPod(tp, lab.G0b(), tp.Relays[0], "../"+testRunID) },
+		"path in the run ID": func() ([]byte, error) { return RelayPod(tp, lab.G0b(), tp.Relays[0], "../"+testRunID, nil) },
 	} {
 		if doc, err := call(); err == nil {
 			t.Errorf("%s: accepted:\n%s", name, doc)

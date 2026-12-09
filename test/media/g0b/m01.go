@@ -41,7 +41,7 @@ type ops interface {
 	bumpRunCount() error
 	push(ctx context.Context, rc RunContext, c g0a.Call) error
 	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
-	startWorkload(ctx context.Context, rc RunContext) error
+	startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error
 	checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string
 	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error)
 	pull(ctx context.Context, rc RunContext, c g0a.Call) error
@@ -233,7 +233,7 @@ func (r *run) steps(ctx context.Context) {
 		r.exec("capture", err)
 		return
 	}
-	if err := o.startWorkload(ctx, rc); err != nil {
+	if err := o.startWorkload(ctx, rc, r.c); err != nil {
 		r.exec("workload", err)
 		return
 	}

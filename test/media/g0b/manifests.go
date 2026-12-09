@@ -113,7 +113,7 @@ type hostPath struct {
 // RelayPod returns relay r of t as a bare Pod for run runID, on the node of
 // the VM that holds r's address. With no liveness probe, a relay that hangs
 // shows in the call, not in a restart.
-func RelayPod(t topology.Topology, l lab.Lab, r topology.Relay, runID string) ([]byte, error) {
+func RelayPod(t topology.Topology, l lab.Lab, r topology.Relay, runID string, args []string) ([]byte, error) {
 	if err := checkRunID(runID); err != nil {
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func RelayPod(t topology.Topology, l lab.Lab, r topology.Relay, runID string) ([
 		Spec: podSpec{
 			NodeName: vm.Name, HostNetwork: true, RestartPolicy: "Never",
 			Containers: []container{{
-				Name: "rtpengine", Image: g0a.RTPengineImage, ImagePullPolicy: "Never", Command: g0a.RelayArgs(r),
+				Name: "rtpengine", Image: g0a.RTPengineImage, ImagePullPolicy: "Never", Command: args,
 				SecurityContext: &securityContext{RunAsUser: runUser, RunAsGroup: runUser},
 			}},
 		},

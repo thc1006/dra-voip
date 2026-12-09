@@ -18,8 +18,10 @@ package g0b
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"os"
@@ -196,9 +198,13 @@ func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, e
 // Startup complete, then Kamailio as a static Pod of this run, ready when
 // the container of its new UID logs G0-READY: relays first, as Kamailio
 // disables one it cannot reach.
-func (o labOps) startWorkload(ctx context.Context, rc RunContext) error {
+func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error {
+	su, err := setupOf(rc.Item, o.d.Topology, c)
+	if err != nil {
+		return err
+	}
 	for _, r := range o.d.Topology.Relays {
-		pod, err := RelayPod(o.d.Topology, o.d.Lab, r, rc.RunID)
+		pod, err := RelayPod(o.d.Topology, o.d.Lab, r, rc.RunID, relayArgs(o.d.Topology, r, su))
 		if err == nil {
 			_, err = o.kubectl(ctx, pod, "apply", "-f", "-")
 		}
@@ -369,6 +375,11 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			return time.Time{}, err
 		}
 	}
+	if su.marks {
+		if err := o.mark(ctx, rc, tools, "before"); err != nil {
+			return time.Time{}, err
+		}
+	}
 	want := ""
 	for _, w := range o.wantImages() {
 		if w.Ref == g0a.PjsuaImage {
@@ -429,7 +440,68 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 		errs = append(errs, qerr)
 	}
+	if su.marks {
+		errs = append(errs, o.mark(ctx, rc, tools, side("after")))
+	}
 	return end, errors.Join(append([]error{err}, errs...)...)
+}
+
+// side is the side of a mark.
+type side = runjson.MarkerSide
+
+// markersFile keeps a run's marks.
+const markersFile = "capture/markers.json"
+
+// mark sends the marks for side from the injector's address, with the
+// injector in tools on the injector's VM, and adds them to the run's
+// markers: one to relay-1's discard port and one to ua-a's, so that a
+// capture point on either side of the media sees one.
+func (o labOps) mark(ctx context.Context, rc RunContext, tools string, s side) error {
+	t := o.d.Topology
+	vm, err := o.d.Lab.HostOf(t.Injector.Name)
+	if err != nil {
+		return err
+	}
+	ua, err := t.UA("ua-a")
+	if err != nil {
+		return err
+	}
+	ms, err := readMarkers(rc.Dir)
+	if err != nil {
+		return err
+	}
+	for _, to := range []netip.Addr{t.Relays[0].IP, ua.IP} {
+		out, err := o.d.vm(ctx, vm.Name, path.Join(tools, "injector"), "mark", "-from", t.Injector.IP.String(),
+			"-to", netip.AddrPortFrom(to, g0a.DiscardPort).String(), "-run", rc.RunID, "-when", string(s))
+		var m runjson.Marker
+		if err == nil {
+			m, err = g0a.ParseMark(out, s)
+		}
+		if err != nil {
+			return fmt.Errorf("mark %s to %s: %w", s, to, err)
+		}
+		if to == ua.IP {
+			m.ID = g0a.UAMarkID(s, ua.Name)
+		}
+		ms = append(ms, m)
+	}
+	if err := os.MkdirAll(filepath.Join(rc.Dir, "capture"), 0o755); err != nil {
+		return err
+	}
+	return lab.WriteRecord(filepath.Join(rc.Dir, markersFile), ms)
+}
+
+// readMarkers returns the marks of the run in dir, none if it made none.
+func readMarkers(dir string) ([]runjson.Marker, error) {
+	var ms []runjson.Marker
+	b, err := os.ReadFile(filepath.Join(dir, markersFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &ms)
+	}
+	return ms, err
 }
 
 // endInjections ends what injected in run rc, nftclock h and pidwatch w,

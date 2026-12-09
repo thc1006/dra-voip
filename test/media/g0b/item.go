@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"time"
@@ -56,9 +57,10 @@ func (it *Item) ExtraClock() []string {
 // wrapper, whether the callee records, whether its wrapper kills it, the
 // rules it loads on the lab host or the stop of relay-1 after the
 // connect, what T1 holds back from before the call until its unblock,
-// whether pidwatch watches relay-1, the call's duration if not c's, and
-// the lab tool it runs on a VM: ngquery on relay-1's, the injector on
-// its own.
+// whether pidwatch watches relay-1, the call's duration if not c's, the
+// lab tool it runs on a VM: ngquery on relay-1's, the injector on its
+// own, the address relay-1 advertises if not its own, and whether the
+// injector marks the bridge capture before and after the call.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -70,6 +72,17 @@ type setup struct {
 	watch     bool
 	duration  time.Duration
 	tool      string
+	advertise netip.Addr
+	marks     bool
+}
+
+// relayArgs is relay r's command line on t in a run of su: relay-1 puts
+// su.advertise in its SDP, if set.
+func relayArgs(t topology.Topology, r topology.Relay, su setup) []string {
+	if su.advertise.IsValid() && r.Name == t.Relays[0].Name {
+		return g0a.AdvertisingRelayArgs(r, su.advertise)
+	}
+	return g0a.RelayArgs(r)
 }
 
 // stopAt is the stop of relay-1 after the connect.
@@ -99,6 +112,9 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{hold: match, timed: []g0a.Timed{{After: delay, ID: g0a.UnblockID, Kind: "unblock"}}}, err
 	case it.CaseID == "T6" && it.Variant == "no-auto-rec":
 		return setup{noAutoRec: true}, nil
+	case it.CaseID == "T6" && it.Variant == "wrong-ip-no-auto-rec":
+		// No RTP reaches the bridge: the marks show the capture ran.
+		return setup{noAutoRec: true, advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
 	case it.CaseID == "T6" && it.Variant == "kill":
 		return setup{calleeEnv: g0a.KillEnv(c), killed: true}, nil
 	case it.CaseID == "T8" && it.Variant == "1.5s":

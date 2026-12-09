@@ -192,3 +192,43 @@ func TestSelfTest4b(t *testing.T) {
 		t.Errorf("without the offer: %+v, %v, commands %q; want it recorded as not sent", in, err, f.argvs())
 	}
 }
+
+func TestMarks(t *testing.T) {
+	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
+		return "mark " + c.argv[len(c.argv)-1] + " 1000 2000\n", "", nil
+	}}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
+	for _, s := range []side{"before", "after"} {
+		if err := (labOps{d}).mark(t.Context(), rc, "/var/lib/dravoip/runs/r1-tools", s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms, err := readMarkers(rc.Dir)
+	var ids []string
+	for _, m := range ms {
+		ids = append(ids, m.ID)
+	}
+	if want := []string{"mark-before", "mark-before-ua-a", "mark-after", "mark-after-ua-a"}; err != nil || !slices.Equal(ids, want) || ms[3].Side != "after" || ms[3].SentAt.UnixNano() != 1000 {
+		t.Errorf("markers %+v, %v; want IDs %q", ms, err, want)
+	}
+	got := f.argvs()
+	if len(got) != 4 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/injector mark -from 10.77.0.25 -to 10.77.0.11:9 -run r1 -when before") ||
+		!strings.Contains(got[1], "injector mark -from 10.77.0.25 -to 10.77.0.21:9 -run r1 -when before") {
+		t.Errorf("commands %q; want marks to relay-1 and ua-a", got)
+	}
+}
+
+func TestEvidenceWrongIP(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	fakeBridgeCalls(t, new([]string))
+	items := baseline.Items("g0b")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "T6" && it.Variant == "wrong-ip-no-auto-rec" })]
+	s.Item = &Item{Item: it, Seed: 7, OracleSHA256: strings.Repeat("e", 64)}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || len(r.Relays) != 2 || !slices.Contains(r.Relays[0].Argv, "--interface=10.77.0.11!192.0.2.1") ||
+		!slices.Contains(r.Relays[1].Argv, "--interface=10.77.0.12!10.77.0.12") {
+		t.Errorf("relays %+v, %v; want relay-1 advertising 192.0.2.1", r.Relays, err)
+	}
+}
