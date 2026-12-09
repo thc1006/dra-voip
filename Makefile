@@ -29,7 +29,7 @@ GOLANGCI_LINT_FLAGS ?=
 GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
-.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo
+.PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo baseline-g0a
 
 # The second run tests the fault points of the dravoip_faults build.
 test:
@@ -52,6 +52,25 @@ smoke-g0a: nftclock
 	_output/bin/g0run portblock -out-root _output/g0a -min-available $(SMOKE_MIN_AVAILABLE_GIB) || portblock=$$?; \
 	echo "g0run m01: exit $$m01; g0run portblock: exit $$portblock"; \
 	[[ $$m01 == 0 && $$portblock == 0 ]]
+
+# A G0a baseline suite on rootless podman in G0a's own libpod instance,
+# with the approved G0A_ORACLE: it plans the suite under _output/suites,
+# prints its directory and captures its runs. Run it under
+# gate.sh --podman, and the analysis, g0run suite analyze -dir DIR,
+# outside. SUITE=DIR goes on with the suite in DIR, so that the capture
+# can be split over several gates.
+G0A_ORACLE ?= test/media/oracle-v1.json
+G0A_PODMAN_ROOT ?= $(HOME)/.local/share/dra-voip/g0a-podman
+G0A_PODMAN_RUNROOT ?= /run/user/$(shell id -u)/dra-voip-g0a-podman
+baseline-g0a:
+	CGO_ENABLED=0 $(GO) build -o _output/bin/ ./test/media/cmd/nftclock ./test/media/cmd/pidwatch \
+		./test/media/cmd/ngquery ./test/media/cmd/injector
+	$(GO) build -o _output/bin/ ./test/media/cmd/g0run
+	dir='$(SUITE)'; \
+	[[ -n $$dir ]] || dir=$$(_output/bin/g0run suite new -env g0a-podman -oracle $(G0A_ORACLE) -out-root _output/suites) || exit; \
+	echo "$$dir"; \
+	_output/bin/g0run suite capture -dir "$$dir" -oracle $(G0A_ORACLE) -- \
+		-podman-root $(G0A_PODMAN_ROOT) -podman-runroot $(G0A_PODMAN_RUNROOT)
 
 # Once with GO_BUILD_TAGS, once without g0a and dravoip_faults for the files
 # that build only without them, and once with GOOS=darwin for those that
