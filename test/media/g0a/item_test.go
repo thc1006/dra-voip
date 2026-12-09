@@ -72,7 +72,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "400ms"}} {
+	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "4s"}} {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, testBins, item[0], item[1], 0); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
@@ -275,6 +275,19 @@ func TestRunItemT8(t *testing.T) {
 		t.Fatal(err)
 	}
 	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=12000 -e PJSUA_PAUSE_FOR_MS=1500 ")
+}
+
+func TestRunItemT8PortBlock(t *testing.T) {
+	f := m01Host(t)
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, testBins, "T8", "400ms", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=9900 -e PJSUA_PAUSE_FOR_MS=400 ")
+	if in := s.Call.Injections; len(in) != 1 || in[0].Kind != "port-block" {
+		t.Errorf("injections %+v, want the port block", in)
+	}
 }
 
 func TestRunItemCrosstalk(t *testing.T) {

@@ -114,7 +114,9 @@ pjsua 25 s after its start, after the call, in place of q; no-auto-rec, in
 which ua-b runs without --auto-rec; or wrong-ip-no-auto-rec, which adds
 the wrong IP and its markers; T8 with variant 1.5s, in which ua-b's wrapper stops pjsua
 for 1.5 s 12 s after its start; and, with nftclock at PATH in relay-1's
-network namespace, M20 with variant port-block as portblock runs it, T1
+network namespace, M20 with variant port-block as portblock runs it, T8
+with variant 400ms, which adds to it a stop of ua-b's pjsua for 400 ms
+9.9 s after its start, just after the block, T1
 with variant 0ms, 200ms or 2000ms, which holds ua-b's media back until
 that long after the connect; T5 with variant port-block, which drops
 ua-a's media 3 s after the connect and again, under a second rule, at 8 s;
