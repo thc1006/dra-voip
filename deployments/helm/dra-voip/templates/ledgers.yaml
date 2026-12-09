@@ -2,6 +2,9 @@
 voip-controller's relay ledger in each managed namespace. Metadata only:
 helm upgrade applies the template again and must not reset the names the
 controller wrote. Kept on uninstall; only an administrator deletes it.
+Keep the claim template relay-endpoint when deleting it: the controller
+tells a new ledger from the first one by that template, and without it
+creates every relay in voip-relays again.
 */ -}}
 {{- include "dra-voip.checkManagedNamespaces" . -}}
 {{- range .Values.managedNamespaces }}
