@@ -89,6 +89,20 @@ func TestMainPreflight(t *testing.T) {
 	}
 }
 
+func TestMainPostinstallCheck(t *testing.T) {
+	fakeCluster(t, good)
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"postinstall-check", "-exec", "podman"}, &stdout, &stderr); rc != 1 ||
+		!strings.Contains(stdout.String(), "FAIL node-ready cluster: no DaemonSet dra-voip-node\n") ||
+		strings.Contains(stdout.String(), "state-dir") || !strings.Contains(stderr.String(), "must not be used") {
+		t.Errorf("exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+	var stdout2, stderr2 bytes.Buffer
+	if rc := Main([]string{"postinstall-check"}, &stdout2, &stderr2); rc != 2 {
+		t.Errorf("no -exec: exit %d, want 2", rc)
+	}
+}
+
 func TestMainNodeFacts(t *testing.T) {
 	old := collectHost
 	t.Cleanup(func() { collectHost = old })

@@ -43,6 +43,7 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
            -machine-uuid UUID -incarnation N [-kubeconfig FILE]
        dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
+       dra-voip-plan postinstall-check -exec podman|ssh [-kubeconfig FILE]
        dra-voip-plan plan -inventory FILE -o FILE
        dra-voip-plan add-block -plan FILE -record NAME [-kubeconfig FILE]
        dra-voip-plan retire -record NAME -block DEVICE [-kubeconfig FILE]
@@ -66,6 +67,11 @@ preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
 or with ssh and sudo on the host, of the node's name. It is partial: its
 last line lists the items it does not check yet, and it fails.
+
+postinstall-check checks the cluster after dra-voip is installed or upgraded
+and before it is used, the same way: the node items of preflight again, with
+/readyz held by dra-voip-node, and that dra-voip-node and voip-controller are
+Ready with one witness source. It is partial and fails, as preflight does.
 
 plan checks the blocks of an inventory FILE and writes each record's blocks,
 named by device name, to a new file -o. It prints a line for each wrong field
@@ -146,15 +152,16 @@ var self = func() ([]byte, error) {
 }
 
 var subcommands = map[string]func(context.Context, []string, io.Writer) error{
-	"enroll":        enroll,
-	"reenroll":      reenroll,
-	"preflight":     preflight,
-	"plan":          planBlocks,
-	"add-block":     addBlock,
-	"retire":        retire,
-	"ack-conflicts": ackConflicts,
-	"transfer":      transfer,
-	"node-facts":    nodeFacts,
+	"enroll":            enroll,
+	"reenroll":          reenroll,
+	"preflight":         preflight,
+	"postinstall-check": postinstallCheck,
+	"plan":              planBlocks,
+	"add-block":         addBlock,
+	"retire":            retire,
+	"ack-conflicts":     ackConflicts,
+	"transfer":          transfer,
+	"node-facts":        nodeFacts,
 }
 
 // optional marks a string flag that may be left empty.
@@ -290,7 +297,19 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 }
 
 func preflight(ctx context.Context, args []string, stdout io.Writer) error {
-	f := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	return checkCluster(ctx, "preflight", plan.Preflight, "installed", args, stdout)
+}
+
+func postinstallCheck(ctx context.Context, args []string, stdout io.Writer) error {
+	return checkCluster(ctx, "postinstall-check", plan.PostinstallCheck, "used", args, stdout)
+}
+
+// checkCluster runs check, preflight's or postinstall-check's, and prints
+// its report; on a failure dra-voip must not be what.
+func checkCluster(ctx context.Context, name string,
+	check func(context.Context, kubernetes.Interface, plan.Records, plan.Exec, []byte) (plan.Report, error),
+	what string, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	via := f.String("exec", "", "")
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
@@ -308,7 +327,7 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	r, err := plan.Preflight(ctx, kc, rs, ex, probe)
+	r, err := check(ctx, kc, rs, ex, probe)
 	if err != nil {
 		return err
 	}
@@ -316,7 +335,7 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	if !r.OK() {
-		return errors.New("an item failed; dra-voip must not be installed")
+		return fmt.Errorf("an item failed; dra-voip must not be %s", what)
 	}
 	return nil
 }
