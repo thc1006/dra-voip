@@ -82,6 +82,26 @@ func TestG1(t *testing.T) {
 		}
 		t.Logf("K01 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
 	})
+	t.Run("D01", func(t *testing.T) {
+		dir := filepath.Join(*evidence, "D01")
+		a, s := plan(t, dir, "D01", d01Variants)
+		imgs := images(t, strings.TrimSpace(string(root)))
+		t.Run("grpc-replay", func(t *testing.T) {
+			vr := d01(t, strings.TrimSpace(string(root)), filepath.Join(dir, "grpc-replay"), imgs, runjson.Run{
+				CaseID: a.CaseID, Variant: "grpc-replay", Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
+				Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
+			t.Logf("grpc-replay: %s %q", vr.Verdict.Value, vr.Verdict.Reasons)
+		})
+		var files []string
+		if _, err := os.Stat(filepath.Join(dir, "grpc-replay", "run.json")); err == nil {
+			files = append(files, filepath.Join("grpc-replay", "run.json"))
+		}
+		sum, err := WriteSummary(dir, a, files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("D01 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
+	})
 }
 
 // plan writes the plan of an attempt of caseID to dir/plan.json: the
