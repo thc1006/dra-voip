@@ -156,3 +156,13 @@ func TestCandidateVariantNotIncluded(t *testing.T) {
 		}
 	}
 }
+
+// TestCandidateFinishedAtNotMeasured keeps the stop-relay run but drops
+// its FinishedAt, which no other run measured.
+func TestCandidateFinishedAtNotMeasured(t *testing.T) {
+	runs := candidateRuns()
+	runs[2].Injection.FinishedAtMinusEMaxMs = nil
+	if _, stops := candidate(t, runs, 0); !hasStop(stops, "stop-relay runs: none included measured FinishedAt") {
+		t.Errorf("stops %q, want one for FinishedAt", stops)
+	}
+}
