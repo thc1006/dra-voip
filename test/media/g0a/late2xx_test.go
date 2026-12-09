@@ -42,6 +42,7 @@ import (
 // caller no 200 after its BYE. The UAs are lateua, by hand-written UDP,
 // in containers at ua-a's and ua-b's addresses.
 func TestLateInvite2xxAfterDelete(t *testing.T) {
+	useProc(t, "/proc")
 	if err := CheckMemory(); err != nil {
 		t.Fatal(err)
 	}

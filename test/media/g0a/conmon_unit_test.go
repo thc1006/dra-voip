@@ -1,5 +1,3 @@
-//go:build !g0a
-
 /*
 Copyright The DRA VoIP Authors.
 
@@ -20,8 +18,8 @@ package g0a
 
 import "path/filepath"
 
-// Unit tests see no real conmon, even while a smoke run is up; the smoke
-// test, built with the g0a tag, scans the real /proc.
+// Unit tests see no real conmon, even while a G0a run is up on this host;
+// the smoke test sets the real /proc itself.
 func init() {
 	ProcRoot = filepath.Join("testdata", "no-proc")
 }
