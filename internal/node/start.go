@@ -375,9 +375,7 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 			return err
 		}
 		for _, b := range blocks {
-			def := strings.Split(strings.TrimSuffix(string(endpoint.CanonicalBytes(b)), "\n"), "\n")
-			rec := state.BlockRecord{Def: def, State: "Available", StateBootID: n.BootID, StateBoottime: n.Boottime()}
-			if err := tx.tx.AddBlock(n.Record, rec); err != nil {
+			if err := tx.tx.AddBlock(n.Record, n.available(b)); err != nil {
 				return err
 			}
 		}
@@ -391,6 +389,12 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 		return err
 	}
 	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+}
+
+// available is b as a new block record, Available from now.
+func (n *Node) available(b endpoint.Block) state.BlockRecord {
+	def := strings.Split(strings.TrimSuffix(string(endpoint.CanonicalBytes(b)), "\n"), "\n")
+	return state.BlockRecord{Def: def, State: "Available", StateBootID: n.BootID, StateBoottime: n.Boottime()}
 }
 
 // scan is what the socket scan finds on the ports of blocks.
