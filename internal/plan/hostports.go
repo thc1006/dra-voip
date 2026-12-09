@@ -159,8 +159,9 @@ func nodeFacts(f HostFacts) (endpoint.NodeFacts, error) {
 // checkPorts checks the node's host ranges against its own listeners and
 // its blocks, and who holds TCP 127.0.0.1:9440 and the blocks' ports:
 // dra-voip-node, voip-relay on the gate, and on media and the backend the
-// rtpengine a voip-relay started, unlike one left from G0b.
-func checkPorts(r *Report, node string, f HostFacts, nodePort *endpoint.PortRange, blocks []namedBlock) {
+// rtpengine a voip-relay started, unlike one left from G0b. Once dra-voip
+// is installed, dra-voip-node must hold 9440.
+func checkPorts(r *Report, node string, f HostFacts, nodePort *endpoint.PortRange, blocks []namedBlock, installed bool) {
 	nf, err := nodeFacts(f)
 	if err == nil {
 		nf.NodePort = nodePort
@@ -176,7 +177,11 @@ func checkPorts(r *Report, node string, f HostFacts, nodePort *endpoint.PortRang
 	}
 	r.add("host-ports", node, err)
 	readyz := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-	r.add("readyz-port", node, held(f, f.TCP, readyz, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort, Process{Comm: "dra-voip-node"}))
+	err = held(f, f.TCP, readyz, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort, Process{Comm: "dra-voip-node"})
+	if s := sockdiag.Occupied(f.TCP, readyz, sockdiag.TCP, endpoint.NodeReadyzPort, endpoint.NodeReadyzPort); err == nil && installed && len(s.Live) == 0 {
+		err = errors.New("dra-voip-node does not listen on TCP 127.0.0.1:9440")
+	}
+	r.add("readyz-port", node, err)
 	relay := Process{Comm: "voip-relay"}
 	rtpengine := Process{Comm: "rtpengine", Parent: "voip-relay"}
 	var errs []error

@@ -41,15 +41,18 @@ import (
 )
 
 // CollectHost runs the probes of node-facts on this host. counters are
-// the nft counters the node's blocks need.
-func CollectHost(ctx context.Context, counters []string) (HostFacts, error) {
+// the nft counters the node's blocks need. Once dra-voip is installed,
+// the state directory is the node's and is not tried.
+func CollectHost(ctx context.Context, counters []string, installed bool) (HostFacts, error) {
 	f := HostFacts{NetNSMode: proc.ProbeNetNSMode().String(), Errs: map[string]string{}}
 	if err := collectPorts(ctx, &f); err != nil {
 		return f, err
 	}
 	collectRuntime(ctx, &f, counters)
-	if err := checkStateDir(StateDir, 0); err != nil {
-		f.Errs["state-dir"] = err.Error()
+	if !installed {
+		if err := checkStateDir(StateDir, 0); err != nil {
+			f.Errs["state-dir"] = err.Error()
+		}
 	}
 	if err := proc.ProbePeerPidfd(); err != nil {
 		f.Errs["peer-pidfd"] = err.Error()

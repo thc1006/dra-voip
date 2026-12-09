@@ -456,10 +456,11 @@ func transfer(ctx context.Context, args []string, stdout io.Writer) error {
 func nodeFacts(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("node-facts", flag.ContinueOnError)
 	counters := f.String("counters", "", optional)
+	installed := f.Bool("installed", false, "")
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	h, err := collectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }))
+	h, err := collectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }), *installed)
 	if err != nil {
 		return err
 	}
