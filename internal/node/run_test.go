@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -329,6 +330,69 @@ func TestRunNewBootWritesNonce(t *testing.T) {
 	defer tn.api.mu.Unlock()
 	if ext := tn.api.eo.Status.BootNonce; ext != used[2].String() {
 		t.Errorf("external bootNonce %s, want %s", ext, used[2])
+	}
+}
+
+// A restore of etcd to before the boot puts the earlier boot's bootNonce
+// back, and the next round writes this boot's again (design L394).
+func TestRunWritesBackNonce(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.mu.Lock()
+	before := tn.api.eo.Status
+	tn.api.mu.Unlock()
+	tn.BootID = otherUID
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	tn.api.mu.Lock()
+	tn.api.put(before)
+	tn.api.mu.Unlock()
+	want := tn.Reconcile.BootNonce.String()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tn.api.mu.Lock()
+		got := tn.api.eo.Status.BootNonce
+		tn.api.mu.Unlock()
+		if got == want {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("record's bootNonce %s after 10 s, want this boot's %s", got, want)
+		}
+	}
+}
+
+// A served record gets a heartbeat, a new writeID and nothing else, from
+// reconcile.Periodic.
+func TestRunWritesHeartbeat(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	tn.api.mu.Lock()
+	before := tn.api.eo.Status
+	tn.api.mu.Unlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tn.api.mu.Lock()
+		after := tn.api.eo.Status
+		tn.api.mu.Unlock()
+		if after.WriteID != before.WriteID {
+			after.WriteID = before.WriteID
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("status %+v after a heartbeat, want %+v with a new writeID", after, before)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no heartbeat within 10 s")
+		}
 	}
 }
 

@@ -74,6 +74,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *namespaces == "":
 		warn(fmt.Errorf("no --managed-namespaces"))
 		return 2
+	case slices.Contains(strings.Split(*namespaces, ","), ""):
+		// An empty namespace would make the claim list cover every namespace.
+		warn(fmt.Errorf("--managed-namespaces %q has an empty namespace", *namespaces))
+		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

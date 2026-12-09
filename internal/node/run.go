@@ -75,9 +75,10 @@ type Config struct {
 // the claims and journal directories, reconciles the record the node
 // owns and rebuilds its claims' files, then registers with the kubelet
 // and publishes the record's blocks each round, every reconcile.Period,
-// until ctx ends. n carries the host probes and the directories; Run sets
-// its record. A row of the reconcile table the node does not handle ends
-// Run with a RowError.
+// until ctx ends; once the record is served, reconcile.Periodic runs the
+// rounds. n carries the host probes and the directories; Run sets its
+// record. A row of the reconcile table the node does not handle ends Run
+// with a RowError.
 func Run(ctx context.Context, n *Node, cfg Config) error {
 	lock, db, err := openState(cfg.StateDir, cfg.Socket, cfg.MachineUUID)
 	if err != nil {
@@ -162,8 +163,18 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	// One loop for the node: before its record is served there is no
-	// Reconciler to run reconcile.Periodic.
+	// The work of a round once the record is served. Only the bootNonce
+	// check decides whether Periodic writes a heartbeat after it.
+	round := func(ctx context.Context) error {
+		err := errors.Join(n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx), n.ScanSockets(ctx),
+			n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube), pb.publish(ctx, cfg.Kube, n, n.NodeName))
+		if err != nil {
+			slog.Warn("periodic round failed", "err", err)
+		}
+		return n.writeBackNonce(ctx)
+	}
+	// Before its record is served there is no Reconciler to run
+	// reconcile.Periodic.
 	t := time.NewTicker(period)
 	defer t.Stop()
 	for {
@@ -171,15 +182,17 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		if row, ok := errors.AsType[*RowError](err); ok {
 			return row
 		}
-		if n := d.node.Load(); n != nil {
-			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx),
-				n.ScanSockets(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube))
-		}
-		if concluded {
-			err = errors.Join(err, pb.publish(ctx, cfg.Kube, d.node.Load(), n.NodeName))
+		switch {
+		case d.node.Load() != nil:
+			err = errors.Join(err, n.Reconcile.SyncTightenings(ctx), round(ctx))
+		case concluded:
+			err = errors.Join(err, pb.publish(ctx, cfg.Kube, nil, n.NodeName))
 		}
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
+		}
+		if d.node.Load() != nil {
+			break
 		}
 		select {
 		case <-ctx.Done():
@@ -187,6 +200,9 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		case <-t.C:
 		}
 	}
+	// Periodic ends only when ctx does.
+	_ = n.Reconcile.Periodic(ctx, period, round)
+	return nil
 }
 
 // selfCheck runs n.SelfCheck and records its outcome; a failed check
