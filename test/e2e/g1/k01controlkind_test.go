@@ -21,6 +21,7 @@ package g1
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -101,4 +102,52 @@ func (k *caseRun) trap(image string) []Observation {
 	k.snapshot("2-trap")
 	k.state(&s)
 	return []Observation{TrapControl(s)}
+}
+
+// reclaim runs K01's control-reclaim on first: the two Pods of a named
+// claim are deleted while a competitor's claim waits for its device.
+func (k *caseRun) reclaim(first, image string) []Observation {
+	k.admissionOff()
+	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, ok := waitFor(120*time.Second, k.published); !ok {
+		k.t.Fatal("the workers did not publish their devices in 120 s")
+	}
+	k.consumers("held", first, image, "holder-1", "holder-2")
+	if _, ok := waitFor(120*time.Second, func() bool {
+		var cl resourceapi.ResourceClaim
+		return k.get(&cl, "-n", "voip-ns1", "resourceclaim", "held") == nil && cl.Status.Allocation != nil && len(cl.Status.ReservedFor) == 2
+	}); !ok {
+		c := check{kind: "k01-reclaim-control"}
+		c.voidf("environment-assumption", "the held claim was not allocated and reserved for both Pods in 120 s")
+		return []Observation{c.done()}
+	}
+	k.consumers("competitor", first, image, "competitor")
+	file := filepath.Join(k.dir, "watches", "claims.json")
+	w, err := k.c.watch(file, "resourceclaims", "-n", "voip-ns1")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.snapshot("2-held")
+	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod", "holder-1", "holder-2", "--wait=false"); err != nil {
+		k.t.Fatal(err)
+	}
+	waitFor(300*time.Second, func() bool {
+		var held, competitor resourceapi.ResourceClaim
+		return k.get(&held, "-n", "voip-ns1", "resourceclaim", "held") == nil && len(held.Finalizers) == 0 &&
+			k.get(&competitor, "-n", "voip-ns1", "resourceclaim", "competitor") == nil && competitor.Status.Allocation != nil
+	})
+	whole := w.stop()
+	k.snapshot("3-reclaimed")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("watch-claims", "api-snapshot", "watches/claims.json", b)
+	all, err := objects[resourceapi.ResourceClaim](file)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return []Observation{ReclaimControl(all, "held", "competitor", whole)}
 }

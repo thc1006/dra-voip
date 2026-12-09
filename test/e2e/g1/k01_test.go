@@ -70,6 +70,8 @@ func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	switch {
 	case variant == "control-trap":
 		r.Observations = k.trap(imgs[2])
+	case variant == "control-reclaim":
+		r.Observations = k.reclaim(first, imgs[2])
 	case strings.HasPrefix(variant, "rev-"):
 		r.Observations = k.steps(other, first)
 	default:
