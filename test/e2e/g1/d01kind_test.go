@@ -29,6 +29,7 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -68,25 +69,10 @@ func d01(t *testing.T, root, dir string, imgs []string, r0 runjson.Run) VariantR
 		t.Fatal("relay-1 was not Ready in 300 s")
 	}
 	k.snapshot("1-running")
-	tool := filepath.Join(dir, "prepare")
-	if _, err := command(root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./hack/demo/prepare"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := command(root, "podman", "cp", tool, worker+":/usr/local/bin/dravoip-prepare"); err != nil {
-		t.Fatal(err)
-	}
 	retry := Retry{UID: string(rl.Claim.UID)}
 	paths := []string{path.Join(files.CDIDir, files.CDIFileName(retry.UID)), path.Join(files.ClaimsDir, retry.UID, files.EndpointName)}
 	retry.Granted[0], retry.Generation[0], retry.FilesBefore = k.held(worker, paths, "before")
-	for i := range 2 {
-		b, err := command(root, "podman", "exec", worker, "timeout", "60", "dravoip-prepare",
-			"-namespace", "voip-ns1", "-name", rl.Claim.Name, "-uid", retry.UID)
-		if err != nil {
-			t.Log(err)
-		}
-		k.save(runjson.ID(fmt.Sprintf("prepare-%d", i+1)), "component-log", fmt.Sprintf("prepare-%d.json", i+1), b)
-		retry.Replies = append(retry.Replies, b)
-	}
+	retry.Replies = k.replay(worker, rl.Claim)
 	retry.Granted[1], retry.Generation[1], retry.FilesAfter = k.held(worker, paths, "after")
 	b, err := command(root, "podman", "exec", worker, "cat", "/var/lib/kubelet/dra_manager_state")
 	if err != nil {
@@ -103,6 +89,30 @@ func d01(t *testing.T, root, dir string, imgs []string, r0 runjson.Run) VariantR
 		t.Fatal(err)
 	}
 	return r
+}
+
+// replay sends the NodePrepareResources of claim twice to dra-voip-node's
+// plugin socket on node, with hack/demo/prepare built static and copied
+// there, and returns the replies.
+func (k *caseRun) replay(node string, claim resourceapi.ResourceClaim) [][]byte {
+	tool := filepath.Join(k.dir, "prepare")
+	if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./hack/demo/prepare"); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, err := command(k.c.root, "podman", "cp", tool, node+":/usr/local/bin/dravoip-prepare"); err != nil {
+		k.t.Fatal(err)
+	}
+	var replies [][]byte
+	for i := range 2 {
+		b, err := command(k.c.root, "podman", "exec", node, "timeout", "60", "dravoip-prepare",
+			"-namespace", "voip-ns1", "-name", claim.Name, "-uid", string(claim.UID))
+		if err != nil {
+			k.t.Log(err)
+		}
+		k.save(runjson.ID(fmt.Sprintf("prepare-%d", i+1)), "component-log", fmt.Sprintf("prepare-%d.json", i+1), b)
+		replies = append(replies, b)
+	}
+	return replies
 }
 
 // held returns, on node, the keys of claims.granted in state.db, the
