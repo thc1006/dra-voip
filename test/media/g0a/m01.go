@@ -41,14 +41,15 @@ type deps struct {
 	waitConnect   func(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	maxContainers int
 	// extra is how many containers the run adds to a call's; nft, whether
-	// one of them is the nft-helper; variant, how its Kamailio config
+	// it uses the nft-helper image; pin, whether relay-1 is a permanent
+	// neighbor of the call's UAs; variant, how its Kamailio config
 	// differs from M01's; mix, a tone mixed into the callee's play file;
 	// advertise, the address relay-1 puts in its SDP, if not its own;
 	// noAutoRec, whether the callee runs without --auto-rec; calleeEnv,
 	// the environment of the callee's wrapper; beside, a second call whose
 	// caller starts besideAfter after the first's.
 	extra       int
-	nft         bool
+	nft, pin    bool
 	variant     kamailiocfg.Variant
 	mix         *playfile.Mix
 	advertise   netip.Addr
@@ -294,6 +295,11 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		}
 		if err := r.step(s.Name+" ready", WaitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
 			return err
+		}
+		if r.d.pin && (ua.name == c.Caller || ua.name == c.Callee) {
+			if err := r.pinRelay(ctx, ua.name); err != nil {
+				return err
+			}
 		}
 	}
 	if during != nil {
