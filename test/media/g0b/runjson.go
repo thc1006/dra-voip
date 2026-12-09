@@ -79,8 +79,22 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if r.Kamailio, err = kamailioRecord(d, rc.Dir, r.Files); err != nil {
 		return r, err
 	}
-	r.Clocks = clocks(s, rc, ref)
-	chrony(r.Clocks, s, rc, ref)
+	// The call starts only once the relays and both UAs run their images.
+	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
+		if r.UAs, r.Relays, err = processes(d, c, s.Item, ref); err != nil {
+			return r, err
+		}
+	}
+	// A UA that left no record measured nothing: its VM's clock is not
+	// read, and its legs are not measured.
+	krc := rc
+	if r.UAs != nil {
+		krc.Sets.Clock = slices.DeleteFunc(slices.Clone(rc.Sets.Clock), func(vm string) bool {
+			return !slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return u.Host == runjson.Name(vm) })
+		})
+	}
+	r.Clocks = clocks(s, krc, ref)
+	chrony(r.Clocks, s, krc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
 		return r, err
 	}
@@ -103,14 +117,20 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 			return r, err
 		}
 		// A run without the capture has none of its calls.
-		_ = g0a.RecordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, nil)
+		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, nil)
 	}
-	// The call starts only once the relays and both UAs run their images.
-	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
-		r.UAs, r.Relays, err = processes(d, c, s.Item, ref)
+	if r.UAs != nil {
+		recorded := func(ua string) bool {
+			return slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return string(u.Name) == ua })
+		}
+		r.Resolved.RelayPorts = slices.DeleteFunc(r.Resolved.RelayPorts, func(p runjson.RelayPort) bool { return !recorded(p.UA) })
+		r.Directions = slices.DeleteFunc(r.Directions, func(d runjson.Direction) bool { return !recorded(string(d.From)) || !recorded(string(d.To)) })
 	}
-	return r, err
+	return r, nil
 }
+
+// recordBridgeCalls is g0a.RecordBridgeCalls; tests replace it.
+var recordBridgeCalls = g0a.RecordBridgeCalls
 
 // wrapperPremises are the premises the callee's wrapper.log shows, by the
 // signals the wrapper must have sent.

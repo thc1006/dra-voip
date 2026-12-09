@@ -627,6 +627,60 @@ func TestEvidenceWrapperPremise(t *testing.T) {
 	}
 }
 
+// fakeBridgeCalls makes the bridge capture show call c with a relay port
+// and a direction each way, and records the run directory and calls.
+func fakeBridgeCalls(t *testing.T, got *[]string) {
+	old := recordBridgeCalls
+	t.Cleanup(func() { recordBridgeCalls = old })
+	recordBridgeCalls = func(r *runjson.Run, dir string, _ topology.Topology, calls []g0a.Call, _ []runjson.Marker) error {
+		*got = append(*got, fmt.Sprint(dir, calls))
+		r.Resolved.CallIDs, r.Events.Calls = []string{"call-1"}, 1
+		for _, ua := range []string{"ua-a", "ua-b"} {
+			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, runjson.RelayPort{Relay: "relay-1", CallID: "call-1", UA: ua, Component: "rtp", Port: 20000})
+		}
+		r.Directions = []runjson.Direction{{CallID: "call-1", From: "ua-a", To: "ua-b"}, {CallID: "call-1", From: "ua-b", To: "ua-a"}}
+		return nil
+	}
+}
+
+func TestEvidenceBridgeCalls(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	var got []string
+	fakeBridgeCalls(t, &got)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprint(rc.Dir, []g0a.Call{evidenceCall}); !slices.Equal(got, []string{want}) || len(r.Directions) != 2 || len(r.Resolved.RelayPorts) != 2 {
+		t.Errorf("bridge calls read %q, want %q; directions %+v, relay ports %+v", got, want, r.Directions, r.Resolved.RelayPorts)
+	}
+}
+
+// A UA that left no record measured nothing; the rest of the run is
+// still recorded and holds to Validate in what that changes. The fake run
+// has no chronyd records at all.
+func TestEvidenceUnrecordedUA(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	var got []string
+	fakeBridgeCalls(t, &got)
+	if err := os.Remove(filepath.Join(rc.Dir, "ua-b/out/wavpoll.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.UAs) != 1 || r.UAs[0].Name != "ua-a" || len(r.Resolved.RelayPorts) != 1 || r.Resolved.RelayPorts[0].UA != "ua-a" ||
+		len(r.Directions) != 0 || !slices.Equal(r.Clocks.Set, []runjson.Name{"ua-1"}) {
+		t.Errorf("uas %+v, relay ports %+v, directions %+v, clock set %v", r.UAs, r.Resolved.RelayPorts, r.Directions, r.Clocks.Set)
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`not in uas|(?m)^(clocks\.set|clocks\.clocksource|uas)\b`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+}
+
 func TestWriteRunJSONRefusesInvalid(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	d.Build.Commit = ""
