@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -61,6 +62,52 @@ func TestTrapControl(t *testing.T) {
 		s := trap()
 		tc.change(&s)
 		if o := TrapControl(s); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestReclaimControl(t *testing.T) {
+	allocated := func(device string) *resourceapi.AllocationResult {
+		return &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Driver: "dra.voip", Pool: "worker", Device: device}}}}
+	}
+	// The watch: the competitor's claim waits, the held claim is freed,
+	// then the competitor's claim gets its device.
+	const competitor, held, freed, got = 0, 1, 2, 3
+	for _, tc := range []struct {
+		name   string
+		change func(w []resourceapi.ResourceClaim)
+		whole  bool
+		want   runjson.JudgmentResult
+	}{
+		{"reclaimed", func([]resourceapi.ResourceClaim) {}, true, "holds"},
+		{"watch broke", func([]resourceapi.ResourceClaim) {}, false, "void"},
+		{"allocation kept", func(w []resourceapi.ResourceClaim) { w[freed].Status.Allocation = allocated("a0") }, true, "void"},
+		{"reservation kept", func(w []resourceapi.ResourceClaim) { w[freed].Status.ReservedFor = w[held].Status.ReservedFor }, true, "void"},
+		{"finalizer kept", func(w []resourceapi.ResourceClaim) { w[freed].Finalizers = w[held].Finalizers }, true, "void"},
+		{"claim made again", func(w []resourceapi.ResourceClaim) { w[freed].UID = "held-2" }, true, "void"},
+		{"competitor waits", func(w []resourceapi.ResourceClaim) { w[got].Status.Allocation = nil }, true, "void"},
+		{"competitor on another device", func(w []resourceapi.ResourceClaim) { w[got].Status.Allocation = allocated("a1") }, true, "void"},
+		{"competitor in another pool", func(w []resourceapi.ResourceClaim) {
+			w[got].Status.Allocation = allocated("a0")
+			w[got].Status.Allocation.Devices.Results[0].Pool = "worker2"
+		}, true, "void"},
+		{"competitor never waited", func(w []resourceapi.ResourceClaim) { w[competitor].Status.Allocation = allocated("a0") }, true, "void"},
+		{"nothing to lose", func(w []resourceapi.ResourceClaim) {
+			w[held].Status.ReservedFor, w[held].Finalizers = nil, nil
+		}, true, "void"},
+	} {
+		w := []resourceapi.ResourceClaim{{}, {}, {}, {}}
+		w[competitor].Name, w[got].Name = "competitor", "competitor"
+		w[held].Name, w[freed].Name = "held", "held"
+		w[held].UID, w[freed].UID = "held", "held"
+		w[held].Finalizers = []string{resourceapi.Finalizer}
+		w[held].Status.Allocation = allocated("a0")
+		w[held].Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "holder-1", UID: "p1"}}
+		w[got].Status.Allocation = allocated("a0")
+		tc.change(w)
+		if o := ReclaimControl(w, "held", "competitor", tc.whole); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}
