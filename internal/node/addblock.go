@@ -35,11 +35,9 @@ import (
 // L361, L695), in the order of spec.blocks. A block that collides with
 // an earlier one not added waits for it (design L233).
 func (n *Node) AddBlocks(ctx context.Context) error {
-	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
-	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
-	cancel()
+	eo, err := n.readRecord(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
+		return err
 	}
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -78,6 +76,17 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// readRecord reads n's record.
+func (n *Node) readRecord(ctx context.Context) (*v1alpha1.EndpointOwnership, error) {
+	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
+	}
+	return eo, nil
+}
+
 // addBlock is the relaxation that adds block b, once b collides with no
 // block of state.db and a complete scan finds no socket on its ports.
 // Its CAS goes out only while the record, read again under the external
@@ -100,7 +109,7 @@ func (n *Node) addBlock(ctx context.Context, b endpoint.Block) error {
 	if err != nil {
 		return err
 	}
-	return n.commitAdd(ctx, in, b)
+	return n.commitAdd(ctx, in, b, false)
 }
 
 // fits fails when block b collides with a block of n's record in
@@ -127,10 +136,15 @@ func (n *Node) fits(tx *state.LocalTx, b endpoint.Block) error {
 }
 
 // commitAdd commits relaxation in, whose CAS took effect: block b is
-// stored Available. A SIGTERM now still commits it (decision 8, T_post).
-func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, b endpoint.Block) error {
+// stored Available, or Retired from Available once the record retires
+// it. A SIGTERM now still commits it (decision 8, T_post).
+func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, b endpoint.Block, retired bool) error {
+	rec := n.available(b)
+	if retired {
+		rec.State, rec.RetiredFrom = "Retired", "Available"
+	}
 	err := n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error {
-		if err := tx.tx.AddBlock(n.Record, n.available(b)); err != nil {
+		if err := tx.tx.AddBlock(n.Record, rec); err != nil {
 			return err
 		}
 		return n.Reconcile.Commit(tx, in.TxnID)
@@ -138,6 +152,25 @@ func (n *Node) commitAdd(ctx context.Context, in reconcile.Intent, b endpoint.Bl
 	if err != nil {
 		return err
 	}
-	_ = n.Events.Record("block-state", map[string]string{"block": in.Body.Block, "from": "", "to": "Available"})
+	_ = n.Events.Record("block-state", map[string]string{"block": in.Body.Block, "from": "", "to": rec.State})
 	return nil
+}
+
+// completeAdd commits relaxation in, which adds a block and took effect,
+// with the block as n's record lists it (row 5), retired or not. A block
+// the record does not list is not stored.
+func (n *Node) completeAdd(ctx context.Context, in reconcile.Intent) error {
+	eo, err := n.readRecord(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(eo.Spec.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == in.Body.Block })
+	if i < 0 {
+		return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+	}
+	b, err := endpoint.ParseBlockEntry(eo.Spec, eo.Spec.Blocks[i])
+	if err != nil {
+		return err
+	}
+	return n.commitAdd(ctx, in, b, eo.Spec.Blocks[i].Retired)
 }
