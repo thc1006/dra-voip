@@ -48,10 +48,7 @@ type Reading struct {
 
 // probeBinary is probe next to g0run, where lab.sh push puts it; tests
 // replace it.
-var probeBinary = func() (string, error) {
-	exe, err := os.Executable()
-	return filepath.Join(filepath.Dir(exe), "probe"), err
-}
+var probeBinary = func() (string, error) { return lab.Tool("probe") }
 
 // The probe schedule: one probe every 2 ms to resp on port 9500.
 const (

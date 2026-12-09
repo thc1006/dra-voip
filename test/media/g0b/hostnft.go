@@ -100,7 +100,7 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 			return nil, fmt.Errorf("the lab table holds a rule of an earlier run: %s", strings.TrimSpace(l))
 		}
 	}
-	bin, err := lab.Nftclock()
+	bin, err := lab.Tool("nftclock")
 	var sum string
 	if err == nil {
 		sum, err = lab.FileSHA256(bin)
