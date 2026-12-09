@@ -17,6 +17,8 @@ limitations under the License.
 package g0a
 
 import (
+	"context"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -35,12 +37,29 @@ func TestRunT1(t *testing.T) {
 		`+holdMatch+` counter packets 9 bytes 1800 drop comment "dravoip:unblock" # handle 4
 	}
 }`)
+	// ua-a's prompt waits for the release: ua-a dials as it starts, and
+	// the run sees its prompt only after the connect.
+	var beforePrompt bool
+	f.on("exec dravoip-g0a-ua-a grep", func([]string) (string, string, error) {
+		for range 50 {
+			if b, _ := os.ReadFile(log); strings.Contains(string(b), "inject unblock") {
+				beforePrompt = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return "", "", nil
+	})
 	s, err := runT1(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", 200*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	callsInOrder(t, f.calls(), "nft start run -i --rm --pull=never --name dravoip-g0a-nft-helper", run("ua-b "), run("ua-a "),
-		"connected", "sleep 200ms", "call ended")
+	c := f.calls()
+	callsInOrder(t, c, "nft start run -i --rm --pull=never --name dravoip-g0a-nft-helper", "connected", "sleep 200ms", "call ended")
+	callsInOrder(t, c, run("ua-b "), run("ua-a "), "call ended")
+	if !beforePrompt {
+		t.Error("the release waited for ua-a's prompt")
+	}
 	hold := "add rule inet dravoip in " + holdMatch + ` counter drop comment "dravoip:unblock"`
 	release := "replace rule inet dravoip in handle 4 " + holdMatch + ` counter comment "dravoip:unblock"`
 	b, _ := os.ReadFile(log)
@@ -55,6 +74,29 @@ func TestRunT1(t *testing.T) {
 	}
 	if len(s.Problems) > 0 {
 		t.Errorf("problems %q", s.Problems)
+	}
+}
+
+// TestRunT1CountsFromConnect has the run see the connect 1 s after it
+// happened: the release is due already, so nothing sleeps.
+func TestRunT1CountsFromConnect(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1764806400, 0)}
+	f := m01Host(t)
+	d, _ := portBlockDeps(t, f, clk)
+	d.waitConnect = func(context.Context, string, netip.AddrPort, <-chan struct{}, time.Duration) (time.Time, error) {
+		f.event("connected")
+		return clk.now().Add(-time.Second), nil
+	}
+	t.Setenv("LISTING", `table inet dravoip {
+	chain in {
+		`+holdMatch+` counter packets 9 bytes 1800 drop comment "dravoip:unblock" # handle 4
+	}
+}`)
+	if _, err := runT1(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", 200*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.calls(); slices.Contains(c, "sleep 200ms") {
+		t.Errorf("the release slept 200 ms after a connect 1 s ago: %q", c)
 	}
 }
 

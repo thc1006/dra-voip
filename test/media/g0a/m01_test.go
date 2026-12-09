@@ -103,6 +103,7 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		on("logs dravoip-g0a-relay-", fixed("Startup complete\n", nil)).
 		on("logs dravoip-g0a-kamailio", fixed("G0-READY\n", nil)).
 		on("logs dravoip-g0a-kamailio-check", logs).
+		on("run --rm --pull=never --name dravoip-g0a-wrapper-check", fixed("", nil)).
 		on("exec ", fixed("", nil)).
 		on("wait ", fixed("0\n", nil)).
 		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil)).

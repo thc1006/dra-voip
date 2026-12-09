@@ -37,14 +37,17 @@
 # it ran or quit on "q". wavpoll-status is wavpoll's exit status when it is
 # not 0.
 #
-# Timing self-tests, in whole milliseconds after pjsua starts:
+# Timing self-tests, in whole milliseconds after the call's connect:
 # PJSUA_PAUSE_AT_MS with PJSUA_PAUSE_FOR_MS stops pjsua with SIGSTOP and
 # continues it with SIGCONT that much later; PJSUA_KILL_AT_MS kills it with
-# SIGKILL. /run/pjsua/wrapper.log then gets "BEFORE AFTER START PID", the
-# times read right before and after pjsua was started, and for each signal
-# "BEFORE AFTER SIGNAL PID", the times read right before and after the
-# kill, all as bash's EPOCHREALTIME. The signals come from here, not
-# through podman exec.
+# SIGKILL. Either needs PJSUA_CONNECT_FILE, a file the runner writes the
+# connect's time to, as bash's EPOCHREALTIME prints it; nothing is sent
+# before it holds one. /run/pjsua/wrapper.log then gets "BEFORE AFTER START
+# PID", the times read right before and after pjsua was started, "CONNECT
+# READ CONNECT PID", the connect's time and the time the wrapper read it,
+# and for each signal "BEFORE AFTER SIGNAL PID", the times read right
+# before and after the kill, all as bash's EPOCHREALTIME. The signals come
+# from here, not through podman exec.
 #
 # Test switches: WAVPOLL_OUT_DIR_RO=1 points wavpoll's record at a read-only
 # path, so that wavpoll fails. PJSUA_SEND_HOOK names a program that a
@@ -91,6 +94,10 @@ if [[ -n ${PJSUA_PAUSE_AT_MS:-} && -z ${PJSUA_PAUSE_FOR_MS:-} ||
   echo "pjsua-wrapper: PJSUA_PAUSE_AT_MS and PJSUA_PAUSE_FOR_MS go together" >&2
   exit 2
 fi
+if [[ -n ${PJSUA_PAUSE_AT_MS:-}${PJSUA_KILL_AT_MS:-} && -z ${PJSUA_CONNECT_FILE:-} ]]; then
+  echo "pjsua-wrapper: a pause or a kill needs PJSUA_CONNECT_FILE" >&2
+  exit 2
+fi
 cd "$run"
 mkfifo stdin
 # Held open read-write, so the FIFO always has a writer and pjsua never
@@ -116,9 +123,15 @@ fi
 
 # A schedule runs in a subshell that SIGTERM only marks as stopped: it
 # then ends at its next step, never between a kill and its log line.
-# after MS sleeps until MS after pjsua started; ms MS sleeps MS.
+# after MS sleeps until MS after the connect, the first time of the
+# CONNECT line; ms MS sleeps MS.
 after() {
-  ms $(($1 - (${EPOCHREALTIME/./} - ${started/./}) / 1000))
+  local line t
+  until line=$(grep -m 1 ' CONNECT ' wrapper.log); do
+    ms 10
+  done
+  read -r t _ <<<"$line"
+  ms $(($1 - (${EPOCHREALTIME/./} - ${t/./}) / 1000))
 }
 ms() {
   local f s
@@ -153,6 +166,14 @@ send() {
 scheds=()
 if [[ -n ${PJSUA_PAUSE_AT_MS:-}${PJSUA_KILL_AT_MS:-} ]]; then
   echo "$launched $started START $pid" >>wrapper.log
+  (
+    stoppable
+    until [[ $(cat "$PJSUA_CONNECT_FILE" 2>/dev/null) =~ ^[0-9]+\.[0-9]{6}$ ]]; do
+      ms 10
+    done
+    echo "${BASH_REMATCH[0]} $EPOCHREALTIME CONNECT $pid" >>wrapper.log
+  ) 3<&- &
+  scheds+=($!)
 fi
 if [[ -n ${PJSUA_PAUSE_AT_MS:-} ]]; then
   (

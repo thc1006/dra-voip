@@ -17,7 +17,9 @@ limitations under the License.
 package g0a
 
 import (
+	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -249,10 +252,11 @@ func TestRunItemT6NoAutoRec(t *testing.T) {
 func TestRunItemT6Kill(t *testing.T) {
 	f := m01Host(t).on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
 	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, testBins, "T6", "kill", 0); err != nil {
+	if _, err := runItem(t.Context(), scheduleDeps(t, f), dir, "r1", m01, testBins, "T6", "kill", 0); err != nil {
 		t.Fatal(err)
 	}
 	c := f.calls()
+	onlyCallee(t, c)
 	argvHas(t, c, run("ua-b "), "-e PJSUA_KILL_AT_MS=25000 ")
 	if slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, "exec dravoip-g0a-ua-b sh -c printf") }) {
 		t.Error("q was sent to the callee its wrapper kills")
@@ -263,18 +267,113 @@ func TestRunItemT6Kill(t *testing.T) {
 		t.Errorf("evidence files %+v, %v; want ua-b-wrapper-log", files, err)
 	}
 	// A callee that was not killed fails the run.
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, testBins, "T6", "kill", 0); err == nil ||
+	if _, err := runItem(t.Context(), scheduleDeps(t, m01Host(t)), runDir(t), "r1", m01, testBins, "T6", "kill", 0); err == nil ||
 		!strings.Contains(err.Error(), "exited with 0, want 137") {
 		t.Errorf("error %v, want the callee's exit 0", err)
 	}
 }
 
+// scheduleDeps are m01Deps whose connect is at 1764806400.25.
+func scheduleDeps(t *testing.T, f *fake) deps {
+	d := m01Deps(t, f)
+	d.waitConnect = func(context.Context, string, netip.AddrPort, <-chan struct{}, time.Duration) (time.Time, error) {
+		f.event("connected")
+		return time.Unix(1764806400, 250_000_000), nil
+	}
+	return d
+}
+
 func TestRunItemT8(t *testing.T) {
 	f := m01Host(t)
-	if _, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, testBins, "T8", "1.5s", 0); err != nil {
+	dir := runDir(t)
+	// The callee's wrapper.log of a run whose wrapper counted from the connect.
+	f.on("wait dravoip-g0a-ua-b", func([]string) (string, string, error) {
+		writeFile(t, dir, "ua-b/out/wrapper.log", "1764806398.000000 1764806398.000100 START 7\n1764806400.250000 1764806401.000000 CONNECT 7\n")
+		return "0\n", "", nil
+	})
+	s, err := runItem(t.Context(), scheduleDeps(t, f), dir, "r1", m01, testBins, "T8", "1.5s", 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=12000 -e PJSUA_PAUSE_FOR_MS=1500 ")
+	c := f.calls()
+	argvHas(t, c, run("ua-b "), "-e PJSUA_CONNECT_FILE=/in/connect -e PJSUA_PAUSE_AT_MS=10000 -e PJSUA_PAUSE_FOR_MS=1500 ")
+	onlyCallee(t, c)
+	callsInOrder(t, c, run("ua-a "), "connected", "call ended")
+	if b, err := os.ReadFile(filepath.Join(dir, "ua-b/in/connect")); string(b) != "1764806400.250000\n" {
+		t.Errorf("ua-b/in/connect = %q, %v; want the connect's time", b, err)
+	}
+	if len(s.Problems) > 0 {
+		t.Errorf("problems %q", s.Problems)
+	}
+}
+
+// TestRunItemOldWrapper: a callee's schedule on a pjsua image whose
+// wrapper does not read the connect file holds the run back.
+func TestRunItemOldWrapper(t *testing.T) {
+	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-wrapper-check", fixed("", exit(1))).
+		on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil)).
+		on("ps -a --filter label=io.dravoip.run=", fixed("", nil)).on("network ls --filter label=io.dravoip.run=", fixed("", nil))
+	d, dir := scheduleDeps(t, f), runDir(t)
+	s, err := runItem(t.Context(), d, dir, "20251204T000000Z-ab12", m01, testBins, "T8", "1.5s", 0)
+	if err == nil || len(s.NotStarted) != 1 || !strings.HasPrefix(string(s.NotStarted[0]), "precondition/image-id: ") {
+		t.Fatalf("error %v, not started %q; want precondition/image-id", err, s.NotStarted)
+	}
+	i := slices.IndexFunc(baseline.Items("g0a-podman"), func(it baseline.Item) bool { return it.CaseID == "T8" && it.Variant == "1.5s" })
+	o, _ := baseline.Outcome(baseline.Items("g0a-podman")[i], baseline.Seen{})
+	o.Reasons, o.NotCounted = s.NotStarted, s.NotStarted
+	r, err := Evidence(EvidenceInput{Dir: dir, CaseID: "T8", Variant: "1.5s", Purpose: "baseline", Topology: topology.G0a(), Call: m01,
+		Session: s, Runtime: d.rt, Outcome: &o, Seed: &runjson.Seed{Value: 1}, OracleSHA256: runjson.SHA256(strings.Repeat("ab", 32))})
+	if err == nil {
+		err = WriteRunJSON(dir, r)
+	}
+	if err != nil {
+		t.Errorf("run.json of a run held back: %v", err)
+	}
+	argvHas(t, f.calls(), "run --rm --pull=never --name dravoip-g0a-wrapper-check", " grep -q PJSUA_CONNECT_FILE /usr/local/bin/pjsua-wrapper")
+	if slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, run("ua-")) }) {
+		t.Error("a UA started")
+	}
+	// Without a schedule nothing reads the wrapper.
+	g := m01Host(t)
+	if _, err := runItem(t.Context(), m01Deps(t, g), runDir(t), "r1", m01, testBins, "selftest", "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(g.calls(), func(c string) bool { return strings.Contains(c, "wrapper-check") }) {
+		t.Error("a run with no schedule checked the wrapper")
+	}
+}
+
+// onlyCallee fails unless the callee, ua-b, is the one UA started with a
+// setting of the pjsua wrapper's schedule.
+func onlyCallee(t *testing.T, calls []string) {
+	t.Helper()
+	for _, c := range calls {
+		if strings.HasPrefix(c, run("ua-")) && !strings.HasPrefix(c, run("ua-b ")) && strings.Contains(c, " -e PJSUA_") {
+			t.Errorf("a UA but the callee gets the wrapper's schedule: %s", c)
+		}
+	}
+}
+
+func TestCheckConnect(t *testing.T) {
+	for _, tc := range []struct{ name, log, problem string }{
+		{"counts from it", "1.0 1.1 START 7\n1764806400.250000 1764806401.000000 CONNECT 7\n", ""},
+		{"no CONNECT line", "1.0 1.1 START 7\n12.0 12.1 STOP 7\n", "no CONNECT line"},
+		{"another time", "1.0 1.1 START 7\n1764806400.900000 1764806401.000000 CONNECT 7\n", "has 1764806400.900000"},
+	} {
+		dir := t.TempDir()
+		for _, sub := range []string{"ua-b/in", "ua-b/out"} {
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFile(t, dir, "ua-b/in/connect", "1764806400.250000\n")
+		writeFile(t, dir, "ua-b/out/wrapper.log", tc.log)
+		r := &runner{session: &session{dir: dir, now: time.Now}}
+		r.checkConnect(m01)
+		if got := strings.Join(r.rec.Problems, "; "); tc.problem == "" && got != "" || !strings.Contains(got, tc.problem) {
+			t.Errorf("%s: problems %q, want %q", tc.name, got, tc.problem)
+		}
+	}
 }
 
 func TestRunItemT8PortBlock(t *testing.T) {
@@ -284,7 +383,7 @@ func TestRunItemT8PortBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=9900 -e PJSUA_PAUSE_FOR_MS=400 ")
+	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_CONNECT_FILE=/in/connect -e PJSUA_PAUSE_AT_MS=8100 -e PJSUA_PAUSE_FOR_MS=400 ")
 	if in := s.Call.Injections; len(in) != 1 || in[0].Kind != "port-block" {
 		t.Errorf("injections %+v, want the port block", in)
 	}
