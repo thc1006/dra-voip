@@ -238,8 +238,8 @@ func TestRunM01SelfTest(t *testing.T) {
 	o := &fakeOps{}
 	it := &Item{Item: baseline.Item{CaseID: "selftest", Variant: "1"}}
 	s, _ := runFakeItem(t, o, it)
-	if slices.Contains(o.steps, "analyze") || !s.Verdict.OK || s.Item != it {
-		t.Errorf("steps %q, verdict %+v, item %v", o.steps, s.Verdict, s.Item)
+	if slices.Contains(o.steps, "analyze") || !s.Verdict.OK || s.Item != it || len(s.Summaries) != 2 {
+		t.Errorf("steps %q, verdict %+v, item %v, clock summaries %v", o.steps, s.Verdict, s.Item, s.Summaries)
 	}
 	b, err := os.ReadFile(filepath.Join(s.Dir, "kamailio", "g0-variant.cfg"))
 	if err != nil || !strings.Contains(string(b), "#!define G0_NO_RELAY\n") {

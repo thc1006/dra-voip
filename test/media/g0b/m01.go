@@ -289,6 +289,8 @@ func (r *run) finish(ctx context.Context) error {
 	if s.Measured && s.Item == nil {
 		r.smoke = o.analyze(rc, r.c)
 		s.Smoke = r.smoke
+	}
+	if s.Measured {
 		s.Summaries = summaries(rc, s)
 	}
 	return r.record(cleanupErr)
