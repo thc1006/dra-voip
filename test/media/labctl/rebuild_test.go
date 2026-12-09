@@ -133,7 +133,7 @@ func TestStartingLab(t *testing.T) {
 			h, e, _ := wholeLab(t, "sha256:1111")
 			change(h, e)
 			if _, _, err := startingLab(t.Context(), e); err == nil {
-				t.Error("no error")
+				t.Error("no error; want the lab refused")
 			}
 			if c := h.changing(); len(c) != 0 {
 				t.Errorf("changed the host: %q; want no change", c)

@@ -384,15 +384,15 @@ func TestUpSnapshotPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if last := rec.Phases[len(rec.Phases)-1]; last.Name != "snapshot" || !last.OK {
-		t.Errorf("last phase %+v", last)
+		t.Errorf("last phase %+v; want snapshot, ok", last)
 	}
 	if st, err := ReadSnapshotStatus(e.StateDir, testBuild); err != nil || !st.Baseline || st.Generation != testGen {
-		t.Errorf("snapshot status %+v, %v", st, err)
+		t.Errorf("snapshot status %+v, %v; want a base snapshot of generation %s", st, err, testGen)
 	}
 	if s := load(t, e.StateDir); buildOf(s.Current) != testBuild+"/ready" {
-		t.Errorf("after up: current %s", buildOf(s.Current))
+		t.Errorf("after up: current %s; want %s/ready", buildOf(s.Current), testBuild)
 	}
 	if got := h.virshCalls("snapshot-create-as"); !slices.Equal(got, labDownOrder) {
-		t.Errorf("created %q", got)
+		t.Errorf("created %q; want %q", got, labDownOrder)
 	}
 }

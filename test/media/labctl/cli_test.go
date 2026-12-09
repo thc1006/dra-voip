@@ -172,12 +172,12 @@ func TestMainRebuild(t *testing.T) {
 	}
 	code, _, stderr = mainRun("rebuild", "-state", e.StateDir, "-times", "2", "-m01")
 	if code != 1 || !strings.Contains(stderr, "lab rebuild 1: m01: m01/exit-status: g0run exited 1") {
-		t.Errorf("exit %d, %s", code, stderr)
+		t.Errorf("exit %d, %s; want 1, lab rebuild 1: m01: m01/exit-status: g0run exited 1", code, stderr)
 	}
 	argv, _ := os.ReadFile(filepath.Join(bin, "argv"))
 	if want := "lab m01 -state " + e.StateDir + " -out " + filepath.Join(e.EvidenceDir, "G0"); !strings.HasPrefix(string(argv), want) ||
 		!strings.HasSuffix(string(argv), " -duration 20s -lock-fd 3\n") {
-		t.Errorf("g0run ran with %q", argv)
+		t.Errorf("g0run ran with %q; want %q ... -duration 20s -lock-fd 3", argv, want)
 	}
 	if held, _ := os.ReadFile(filepath.Join(bin, "lock")); string(held) != "held\n" {
 		t.Error("fd 3 of g0run is not the held lab lock")
@@ -218,7 +218,7 @@ func TestOneBaselinePerPath(t *testing.T) {
 	}
 	for d, snaps := range h.snaps {
 		if s := snaps[lab.SnapshotName]; s == nil || s.desc != rebuildIDs[1]+"/1" {
-			t.Errorf("%s has base snapshot %+v", d, s)
+			t.Errorf("%s has base snapshot %+v; want one with description %s/1", d, s, rebuildIDs[1])
 		}
 	}
 	// Without -m01 a cycle runs but does not count.
