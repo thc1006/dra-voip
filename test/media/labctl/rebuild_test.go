@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // wholeLab is a host with the whole lab of testBuild running, current and
@@ -287,8 +289,8 @@ func TestRebuildInputs(t *testing.T) {
 			for _, in := range r.Downloads {
 				downloads = append(downloads, in.Name)
 			}
-			if r.Schema != 2 || !slices.Equal(host, c.host) || !slices.Equal(downloads, c.downloads) || r.CompareErrors != nil {
-				t.Fatalf("schema %d, host inputs %q, downloads %q, errors %q; want 2, %q, %q, none", r.Schema, host, downloads, r.CompareErrors, c.host, c.downloads)
+			if r.Schema != 3 || !slices.Equal(host, c.host) || !slices.Equal(downloads, c.downloads) || r.CompareErrors != nil {
+				t.Fatalf("schema %d, host inputs %q, downloads %q, errors %q; want 3, %q, %q, none", r.Schema, host, downloads, r.CompareErrors, c.host, c.downloads)
 			}
 			if base := r.HostInputs[0]; c.baseImage && (base.File != "base.qcow2" || base.SHA256 != sha256Hex("base.qcow2")) {
 				t.Errorf("base image %+v; want base.qcow2 with its SHA-256", base)
@@ -541,15 +543,17 @@ func TestRunG0runNotStarted(t *testing.T) {
 	}
 }
 
-// fakeM01 is g0run lab m01 for Rebuild: it writes a passing verdict and
-// gate record of its run on the current build, edited by verdict and
-// gates; a nil edit leaves the file out. It exits code, or fails with err.
+// fakeM01 is g0run lab m01 for Rebuild: it writes a passing verdict,
+// gate record and run.json of its run on the current build, edited by
+// verdict, gates and runJSON; a nil edit leaves the file out, and a nil
+// runJSON keeps it passing. It exits code, or fails with err.
 type fakeM01 struct {
 	t       *testing.T
 	code    int
 	err     error
 	verdict func(*lab.FinalVerdict) any
 	gates   func(*lab.GatesRecord) any
+	runJSON func(*runjson.Run) any
 	argvs   [][]string
 	extra   [][]*os.File
 }
@@ -561,7 +565,7 @@ func (f *fakeM01) run(_ context.Context, argv []string, extra []*os.File) (int, 
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	build, run, dir := s.Current.StateFile.BuildID, arg("-run-id"), filepath.Join(arg("-out"), "lab")
+	build, run, dir := s.Current.StateFile.BuildID, arg("-run-id"), arg("-out")
 	v := lab.FinalVerdict{Schema: lab.VerdictSchema, BuildID: build, RunID: run, OK: true}
 	for _, p := range lab.VerdictParts {
 		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: true})
@@ -571,17 +575,28 @@ func (f *fakeM01) run(_ context.Context, argv []string, extra []*os.File) (int, 
 	for _, name := range lab.GateNames {
 		g.Gates = append(g.Gates, lab.GateOutcome{Name: name, Ran: true, OK: true})
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	rj := labRunJSON(f.t, run)
+	edit := f.runJSON
+	if edit == nil {
+		edit = passing[runjson.Run]
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "lab"), 0o700); err != nil {
 		f.t.Fatal(err)
 	}
-	for name, rec := range map[string]any{"verdict.json": f.verdict(&v), "gates.json": f.gates(&g)} {
-		if rec == nil {
+	for name, rec := range map[string]any{"lab/verdict.json": f.verdict(&v), "lab/gates.json": f.gates(&g), "run.json": edit(&rj)} {
+		p := filepath.Join(dir, name)
+		switch rec := rec.(type) {
+		case nil:
 			continue
-		}
-		if s, ok := rec.(string); ok {
-			err = os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600)
-		} else {
-			err = lab.WriteRecord(filepath.Join(dir, name), rec)
+		case string:
+			err = os.WriteFile(p, []byte(rec), 0o600)
+		case runjson.Run:
+			var b bytes.Buffer
+			if err = rec.Encode(&b); err == nil {
+				err = os.WriteFile(p, b.Bytes(), 0o600)
+			}
+		default:
+			err = lab.WriteRecord(p, rec)
 		}
 		if err != nil {
 			f.t.Fatal(err)
@@ -591,6 +606,24 @@ func (f *fakeM01) run(_ context.Context, argv []string, extra []*os.File) (int, 
 }
 
 func passing[T any](r *T) any { return *r }
+
+// labRunJSON is a valid run.json of an M01 run on the lab, of run id and
+// a lab built from testCommit.
+func labRunJSON(t *testing.T, id string) runjson.Run {
+	t.Helper()
+	f, err := os.Open("../runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	r, err := runjson.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its rerun is of a run after the test's.
+	r.RunID, r.Commits.Lab, r.Reruns = runjson.RunID(id), testCommit, nil
+	return r
+}
 
 // m01Options are rebuild options with an M01 run by f, under the run IDs
 // ids in turn.
@@ -639,9 +672,10 @@ func TestRebuildM01(t *testing.T) {
 		}
 		verdict, _ := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
 		gates, _ := os.ReadFile(filepath.Join(dir, "lab", "gates.json"))
+		runJSON, _ := os.ReadFile(filepath.Join(dir, "run.json"))
 		m := r.M01
 		if m == nil || m.RunID != id || m.Dir != filepath.Join("G0", id) || m.ExitStatus != 0 || !m.SmokeOK ||
-			m.VerdictSHA256 != hexSHA256(verdict) || m.GatesSHA256 != hexSHA256(gates) || m.ConvergenceSeconds != 0.2 {
+			m.VerdictSHA256 != hexSHA256(verdict) || m.GatesSHA256 != hexSHA256(gates) || m.RunJSONSHA256 != hexSHA256(runJSON) || m.ConvergenceSeconds != 0.2 {
 			t.Errorf("cycle %d: m01 %+v; want run %s in G0/%s, exit 0, counted, the files' hashes, 0.2 s", i+1, m, id, id)
 		}
 		if phaseNames(r) != "down,residue,prereq,domains,snapshot,m01" || !r.OK || !r.Counted {
@@ -676,6 +710,7 @@ func TestRebuildFinalCriterion(t *testing.T) {
 		err     error
 		verdict func(*lab.FinalVerdict) any
 		gates   func(*lab.GatesRecord) any
+		runJSON func(*runjson.Run) any
 	}{
 		"g0run exits 1":         {code: 1},
 		"g0run left running":    {code: -1, err: errors.New("g0run (pid 42, start 7) did not exit")},
@@ -707,6 +742,16 @@ func TestRebuildFinalCriterion(t *testing.T) {
 			g.VMs = nil
 			return *g
 		}},
+		"no run.json": {runJSON: func(*runjson.Run) any { return nil }},
+		"run.json {}": {runJSON: func(*runjson.Run) any { return "{}" }},
+		"run.json of a past run": {runJSON: func(r *runjson.Run) any {
+			r.RunID = "20261207T090000Z-0000"
+			return *r
+		}},
+		"run.json of another lab": {runJSON: func(r *runjson.Run) any {
+			r.Commits.Lab = runjson.Commit(strings.Repeat("f", 64))
+			return *r
+		}},
 		// Runs that only show as invalid after they end: g0run exits 1
 		// with the part that failed.
 		"bridge netfilter changed": {code: 1, verdict: failPart("post-run", "bridge-nf-call-iptables changed")},
@@ -720,7 +765,7 @@ func TestRebuildFinalCriterion(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, e := rebuildHost(t, "sha256:1111")
-			f := &fakeM01{t: t, code: c.code, err: c.err, verdict: c.verdict, gates: c.gates}
+			f := &fakeM01{t: t, code: c.code, err: c.err, verdict: c.verdict, gates: c.gates, runJSON: c.runJSON}
 			if f.verdict == nil {
 				f.verdict = passing[lab.FinalVerdict]
 			}

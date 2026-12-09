@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // RebuildOptions are the choices of labctl rebuild: how each lab is built,
@@ -53,9 +55,10 @@ type RebuildOptions struct {
 // M01Result is the M01 run of a rebuild cycle. Dir is its evidence
 // directory, relative to the evidence directory. ExitStatus is -1 if
 // g0run did not start or was left running. SmokeOK holds only if
-// g0run exited 0 and the run's verdict and gate records are of this run
-// and build, whole, and pass. ConvergenceSeconds is how long the run
-// waited for chrony, from the gate record.
+// g0run exited 0, the run's verdict and gate records are of this run
+// and build, whole, and pass, and its run.json validates and is of this
+// run and lab commit. ConvergenceSeconds is how long the run waited for
+// chrony, from the gate record.
 type M01Result struct {
 	RunID              string  `json:"runID"`
 	Dir                string  `json:"dir"`
@@ -63,6 +66,7 @@ type M01Result struct {
 	SmokeOK            bool    `json:"smokeOK"`
 	VerdictSHA256      string  `json:"verdictSHA256"`
 	GatesSHA256        string  `json:"gatesSHA256"`
+	RunJSONSHA256      string  `json:"runJSONSHA256"`
 	ConvergenceSeconds float64 `json:"convergenceSeconds"`
 }
 
@@ -182,7 +186,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	if err != nil {
 		return RebuildRecord{}, fmt.Errorf("%w; build one with labctl up and labctl snapshot", err)
 	}
-	r := RebuildRecord{Schema: 2, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
+	r := RebuildRecord{Schema: 3, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
 		HostRole: lab.HostRole, StartInventory: inv}
 	// Down removes the keys; build.json stays.
 	r.PrevKnownHostsSHA256 = r.fileSHA256("previous known_hosts", knownHosts(e, r.PrevBuildID))
@@ -231,7 +235,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	built := r.OK
 	if r.OK && o.M01 {
 		r.M01 = &M01Result{}
-		r.OK = step("m01", func() error { return runM01(ctx, e, o, r.BuildID, r.M01) })
+		r.OK = step("m01", func() error { return runM01(ctx, e, o, b, r.M01) })
 	}
 	r.Counted = r.OK && r.KeysDiffer && r.ControlPlaneSame && r.M01 != nil && r.M01.SmokeOK
 	end := e.Now()
@@ -299,10 +303,10 @@ func inputSources(o RebuildOptions) (files, downloads []Input) {
 // runIDForm is the form of a run ID, which g0run checks too.
 var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
 
-// runM01 runs g0run lab m01 on build buildID under a new run ID and fills
-// m from its exit status and the records it wrote. It fails unless
+// runM01 runs g0run lab m01 on build under a new run ID and fills m
+// from its exit status and the records it wrote. It fails unless
 // m.SmokeOK.
-func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01Result) error {
+func runM01(ctx context.Context, e Env, o RebuildOptions, build lab.BuildRecord, m *M01Result) error {
 	newRunID, run := o.NewRunID, o.RunG0run
 	if newRunID == nil {
 		newRunID = newID
@@ -333,7 +337,7 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01
 		err = decodeStrict(b, &v)
 	}
 	if err == nil {
-		err = v.Check(buildID, m.RunID)
+		err = v.Check(build.BuildID, m.RunID)
 	}
 	if err == nil && !v.OK {
 		err = errors.New("the verdict does not hold")
@@ -348,7 +352,7 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01
 		err = decodeStrict(b, &g)
 	}
 	if err == nil {
-		err = g.Validate(buildID, m.RunID, lab.GateNames, clockVMs(e.Lab))
+		err = g.Validate(build.BuildID, m.RunID, lab.GateNames, clockVMs(e.Lab))
 	}
 	if err == nil && !g.Passed() {
 		err = errors.New("not every gate ran and passed")
@@ -357,6 +361,18 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01
 		why = append(why, "m01/gates: "+err.Error())
 	}
 	m.ConvergenceSeconds = g.ConvergenceWallSeconds
+	var rj runjson.Run
+	b, err = os.ReadFile(filepath.Join(dir, "run.json"))
+	if err == nil {
+		m.RunJSONSHA256 = hexSHA256(b)
+		rj, err = runjson.Decode(bytes.NewReader(b))
+	}
+	if err == nil && (string(rj.RunID) != m.RunID || string(rj.Commits.Lab) != build.Commit) {
+		err = fmt.Errorf("of run %s on lab commit %s", rj.RunID, rj.Commits.Lab)
+	}
+	if err != nil {
+		why = append(why, "m01/run-json: "+err.Error())
+	}
 	if m.SmokeOK = len(why) == 0; !m.SmokeOK {
 		return errors.New(strings.Join(why, "\n"))
 	}
