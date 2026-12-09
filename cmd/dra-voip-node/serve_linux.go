@@ -79,6 +79,10 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	if err != nil {
 		return node.Config{}, err
 	}
+	quarantines, err := kube.NewBlockQuarantines(cfg)
+	if err != nil {
+		return node.Config{}, err
+	}
 	machine, err := hostcheck.ProductUUID()
 	if err != nil {
 		return node.Config{}, err
@@ -92,7 +96,7 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	}
 	mode := proc.ProbeNetNSMode()
 	n.Claims, n.Journal, n.CDI = files.ClaimsDir, files.JournalDir, files.CDIDir
-	n.RelayEpochs, n.Dump, n.Alive = relayEpochs, sockdiag.Read, proc.Identity.Alive
+	n.RelayEpochs, n.BlockQuarantines, n.Dump, n.Alive = relayEpochs, quarantines, sockdiag.Read, proc.Identity.Alive
 	n.Boottime = boottime
 	n.SelfCheck = hostcheck.SelfCheck
 	n.Addresses = addresses

@@ -101,9 +101,6 @@ func (n *Node) killRelay(epoch ids.EpochID) error {
 // name. An object of that name for another node, block or event moves it
 // to the long name; a second collision only warns.
 func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID, spec v1alpha1.BlockQuarantineSpec) error {
-	if n.BlockQuarantines == nil {
-		return errors.New("no BlockQuarantine client")
-	}
 	locks.NoAPI(ctx)
 	for _, long := range []bool{false, true} {
 		name := v1alpha1.BlockQuarantineName(spec.Node, spec.Block, spec.EventID, long)
