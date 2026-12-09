@@ -434,7 +434,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
 		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File},
 		entry{"relay-1-state", "container-state", "injections/relay-1-state.json"},
-		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"})
+		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"}, entry{"ng-query", "ng-query", QueryFile})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {
 		return nil, err

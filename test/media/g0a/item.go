@@ -42,8 +42,9 @@ var selfTests = map[string]kamailiocfg.Variant{
 const killAt = "PJSUA_KILL_AT_MS"
 
 // Bins are the host paths of the tools a run mounts or runs: nftclock
-// where an item injects, pidwatch where it stops relay-1.
-type Bins struct{ Nftclock, Pidwatch string }
+// where an item injects, pidwatch where it stops relay-1, ngquery where
+// it queries relay-1.
+type Bins struct{ Nftclock, Pidwatch, Ngquery string }
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
 // baseline, with the tools at bins. seed picks what the item leaves to
@@ -73,6 +74,9 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 			third, _ := t.UA("ua-c")
 			d.mix = &playfile.Mix{Freq: tone.Frequencies[third.Tone], FromSecond: 5}
 			return runSession(ctx, d, t, dir, runID, c)
+		}
+		if variant == "5" {
+			return runForceTranscoding(ctx, d, dir, runID, c, bins.Ngquery)
 		}
 		v, ok := selfTests[variant]
 		if !ok {

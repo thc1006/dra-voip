@@ -31,7 +31,7 @@ import (
 )
 
 // testBins are tool paths the fakes do not run.
-var testBins = Bins{Nftclock: "/bin/nftclock", Pidwatch: "/bin/pidwatch"}
+var testBins = Bins{Nftclock: "/bin/nftclock", Pidwatch: "/bin/pidwatch", Ngquery: "/bin/ngquery"}
 
 func TestRunItemT5PortBlock(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
@@ -70,7 +70,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}, {"T8", "400ms"}} {
+	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}, {"selftest", "6"}, {"T8", "400ms"}} {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, testBins, item[0], item[1], 0); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
@@ -263,5 +263,26 @@ func TestEvidenceBesideCall(t *testing.T) {
 	}
 	if slices.Sort(uas); !slices.Equal(uas, []string{"ua-a", "ua-b", "ua-c", "ua-d"}) {
 		t.Errorf("UA records %q, want all four", uas)
+	}
+}
+
+func TestRunItemSelfTest5(t *testing.T) {
+	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-ngquery ", fixed("d6:result2:oke", nil))
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	dir, bins := runDir(t), testBins
+	bins.Ngquery = filepath.Join(t.TempDir(), "ngquery")
+	writeFile(t, filepath.Dir(bins.Ngquery), "ngquery", "static binary")
+	if _, err := runItem(t.Context(), d, dir, "r1", m01, bins, "selftest", "5", 0); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-ngquery ", "call ended")
+	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-ngquery ", "--network container:dravoip-g0a-relay-1 ",
+		"-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ", " ngquery -ng 10.77.10.11:25001 -call-id c1")
+	if b, err := os.ReadFile(filepath.Join(dir, QueryFile)); string(b) != "d6:result2:oke" {
+		t.Errorf("%s: %q, %v", QueryFile, b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), "force-transcoding") {
+		t.Errorf("g0-variant.cfg %q, %v; want force-transcoding", b, err)
 	}
 }

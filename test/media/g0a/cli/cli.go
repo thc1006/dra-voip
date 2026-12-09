@@ -57,7 +57,7 @@ const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
        g0run variant -case C [-variant V] (-out DIR | -out-root DIR) -oracle FILE [-seed N]
-                 [-min-available GiB] [-nftclock PATH] [-pidwatch PATH]
+                 [-min-available GiB] [-nftclock PATH] [-pidwatch PATH] [-ngquery PATH]
                  [-podman-root DIR -podman-runroot DIR]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
@@ -100,7 +100,10 @@ ua-a's call, or same-relay, in which both calls go through relay-1; the
 self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only the
 relay's answer in the SDP, or has the relay echo the caller's media;
 self-test 4a, in which ua-b's play file mixes in 1523 Hz from its fifth
-second; M20 with variant wrong-advertised-ip, in which relay-1 puts
+second; self-test 5, whose Kamailio config has relay-1 force transcoding,
+and which queries relay-1 about the call 5 s after the connect with the
+static ngquery at PATH, _output/bin/ngquery by default, in relay-1's
+network namespace; M20 with variant wrong-advertised-ip, in which relay-1 puts
 192.0.2.1 in its SDP; T6 with variant kill, in which ua-b's wrapper kills
 pjsua 25 s after its start, after the call, in place of q; no-auto-rec, in
 which ua-b runs without --auto-rec; or wrong-ip-no-auto-rec, which adds
@@ -221,7 +224,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	case "variant":
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch}, o.item.CaseID, o.item.Variant, o.seed)
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch, Ngquery: o.ngquery}, o.item.CaseID, o.item.Variant, o.seed)
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
@@ -379,6 +382,7 @@ type runOpts struct {
 	minAvailable string
 	nftclock     string // portblock's and variant's, absolute
 	pidwatch     string // variant's, absolute
+	ngquery      string // variant's, absolute
 	item         baseline.Item
 	oracle       string
 	seed         uint64
@@ -413,6 +417,7 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		// run.json's readers may hold numbers as doubles.
 		f.Uint64Var(&o.seed, "seed", rand.Uint64N(1<<53), "")
 		f.StringVar(&o.pidwatch, "pidwatch", "_output/bin/pidwatch", "")
+		f.StringVar(&o.ngquery, "ngquery", "_output/bin/ngquery", "")
 		fallthrough
 	default:
 		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
@@ -423,7 +428,7 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	if err := f.Parse(args[1:]); err != nil {
 		return o, err
 	}
-	for _, p := range []*string{&o.nftclock, &o.pidwatch} {
+	for _, p := range []*string{&o.nftclock, &o.pidwatch, &o.ngquery} {
 		if *p == "" {
 			continue
 		}
