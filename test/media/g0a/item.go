@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -41,10 +40,6 @@ var selfTests = map[string]kamailiocfg.Variant{
 // killAt is the wrapper's setting for when it kills pjsua, in ms after
 // its start.
 const killAt = "PJSUA_KILL_AT_MS"
-
-// wrongIP is what relay-1 advertises for a wrong IP: TEST-NET-1, which
-// nothing on G0a's internal network reaches.
-var wrongIP = netip.MustParseAddr("192.0.2.1")
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
 // baseline, with nftclock at host path bin where the item injects. seed
@@ -86,7 +81,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 		case "port-block":
 			return runPortBlock(ctx, d, dir, runID, c, bin)
 		case "wrong-advertised-ip":
-			d.advertise = wrongIP
+			d.advertise = WrongAdvertisedIP
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
 	case "T6":
@@ -96,7 +91,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 			d.calleeEnv = map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		case "wrong-ip-no-auto-rec":
-			d.advertise = wrongIP
+			d.advertise = WrongAdvertisedIP
 			fallthrough
 		case "no-auto-rec":
 			d.noAutoRec = true
