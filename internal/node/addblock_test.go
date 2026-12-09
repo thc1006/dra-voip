@@ -20,6 +20,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -186,5 +187,50 @@ func TestAddBlocksLaterHeldBack(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "waits") {
 		t.Errorf("AddBlocks = %v, want the socket and the overlapping block's wait", err)
+	}
+}
+
+// An added block's relaxation whose CAS answer was lost is settled by the
+// next round, instead of holding the record.
+func TestAddBlockAfterLostCAS(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.lostCAS = 1
+	ctx := context.Background()
+	if err := tn.AddBlocks(ctx); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx), tn.AddBlocks(ctx))
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || !ok || got.State != "Available" {
+		t.Errorf("next round: %v, block %+v, stored %v; want Available", err, got, ok)
+	}
+	tn.noIntent(t, "after the next round")
+}
+
+// An added block whose CAS answer was lost, and which the record retires
+// before the next round, is stored Retired; the record relaxes again.
+func TestAddBlockRetiredAfterLostCAS(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.lostCAS = 1
+	ctx := context.Background()
+	if err := tn.AddBlocks(ctx); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	eo.Spec.Blocks[1].Retired = true
+	tn.api.eo.Spec = eo.Spec
+	tn.api.put(tn.api.eo.Status)
+	err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx), tn.AddBlocks(ctx))
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || got.State != "Retired" {
+		t.Errorf("next round: %v, block %+v, stored %v; want Retired", err, got, ok)
+	}
+	tn.noIntent(t, "after the next round")
+	later := grow(t, &eo, 20768, 2)
+	tn.api.eo.Spec = eo.Spec
+	err = tn.AddBlocks(ctx)
+	if got, ok := tn.stored(t, endpoint.DeviceName(later)); err != nil || got.State != "Available" {
+		t.Errorf("later block: %v, block %+v, stored %v; want Available", err, got, ok)
 	}
 }
