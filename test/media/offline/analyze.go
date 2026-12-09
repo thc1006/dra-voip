@@ -133,6 +133,10 @@ func Analyze(in Input) (Result, error) {
 				if !known || !inj.Observed {
 					continue
 				}
+				// The cells before an injection must pass both ways.
+				if d.CallID == cs[0].CallID && cut(inj, cs[0]) != nil {
+					js = append(js, preCells(d, h, in.Oracle, b, span, connects[d.CallID], from.Tone))
+				}
 				if slices.Contains(spared(inj, cs), d) {
 					js = append(js, unaffected(d, h, in.Oracle, b, span, byes[cs[0].CallID], from.Tone))
 					continue

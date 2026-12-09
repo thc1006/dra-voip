@@ -208,6 +208,33 @@ func unaffected(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj
 	return judge.Unaffected(d, d.To+"-wav", res)
 }
 
+// preCells judges the cells of direction d's recording before the
+// injection at inj, from a second after the connect, with PASS's tone
+// conditions for the peer's tone. Without the recording or the connect,
+// or with no span there in the recording, it is void.
+func preCells(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, connect time.Time, peer int) judge.Judgment {
+	void := judge.Judgment{Direction: d, Kind: judge.InjectionPreconditions, Result: judge.Void, Evidence: []string{d.To + "-wav"}}
+	if why := unread(d, h, "connect", connect); why != "" {
+		void.Reasons = []string{why}
+		return void
+	}
+	n := int64(len(h.wav))
+	w, ok := judge.Between(judge.ToWAV(h.r, judge.At(connect.Add(time.Second).UnixNano()), 0, n), judge.ToWAV(h.r, judge.At(inj.From.UnixNano()), 0, n))
+	if !ok || w.To > n {
+		void.Reasons = []string{judge.ObservationInput.Reason(fmt.Sprintf("frames %d to %d of %s/out/rec.wav, %d long, hold no cell before E_min", w.From, w.To, d.To, n))}
+		return void
+	}
+	var ex []grid.Exclude
+	if play, hits, placed, err := place(h, p); err == nil {
+		ex = excludes(play, hits, placed)
+	}
+	cells := grid.Plan(n, grid.Span{From: w.From, To: w.To}, ex, p.Grid)
+	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
+	rules := judge.PreRules{Roles: roles(p, peer), P: b.P, N: p.Counts.N, Span: p.Coverage.PreInjectionSpanCells, GMax: int64(p.Coverage.GMaxMs * 8),
+		Thresholds: grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}}
+	return judge.PreInjection(d, d.To+"-wav", cells, levels, w.To, rules)
+}
+
 // roles are the tones PASS looks for: the peer's, and the others absent.
 func roles(p oracle.Params, peer int) grid.Roles {
 	r := grid.Roles{Peer: peer}

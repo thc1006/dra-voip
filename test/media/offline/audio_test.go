@@ -222,3 +222,48 @@ func TestNegativeAudio(t *testing.T) {
 		}
 	}
 }
+
+// TestPreCells judges the cells before an injection at 4 s of a 6 s call.
+func TestPreCells(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	inj := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
+	var connect time.Time
+	for _, tc := range []struct {
+		name   string
+		edit   func(h *heard)
+		result judge.Result
+		key    judge.Key
+	}{
+		{"tone", func(*heard) {}, judge.Holds, ""},
+		// As T5's pre-block does from 3 s.
+		{"silent from 3 s", func(h *heard) { clear(h.wav[3*8000:]) }, judge.InjectionInvalid, judge.ObservationPreInjectionCells},
+		{"no anchor", func(h *heard) { h.r = anchors.Result{Void: "no anchor"} }, judge.Void, judge.DerivationNoAnchor},
+		{"no recording", func(h *heard) { h.wav = nil }, judge.Void, judge.ObservationInput},
+		{"recording cut short", func(h *heard) { h.wav = h.wav[:2*8000] }, judge.Void, judge.ObservationInput},
+		{"no connect", func(*heard) { connect = time.Time{} }, judge.Void, judge.ObservationInput},
+		{"injection within a second of the connect", func(*heard) { connect = t0.Add(3500 * time.Millisecond) }, judge.Void, judge.ObservationInput},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		connect = t0
+		tc.edit(&h)
+		j := preCells(d, h, p, b, inj, connect, 0)
+		var key judge.Key
+		if len(j.Reasons) > 0 {
+			key = judge.KeyOf(j.Reasons[0])
+		}
+		if j.Kind != judge.InjectionPreconditions || j.Result != tc.result || key != tc.key {
+			t.Errorf("%s: %s %s %v, want %s %q", tc.name, j.Kind, j.Result, j.Reasons, tc.result, tc.key)
+		}
+	}
+}
