@@ -61,6 +61,9 @@ type deps struct {
 	besideAfter time.Duration
 	pidwatch    string
 	marks       string
+	// pauseAt, if set, is when after the connect relay-1 is frozen for
+	// 600 ms before a stop of relay-1 (T2).
+	pauseAt time.Duration
 	// rules are nft rules whose kernel modules must be loaded before the
 	// run starts anything.
 	rules []string

@@ -114,6 +114,11 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 			d.noAutoRec = true
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
+	case "T2":
+		// relay-1 holds ua-a's media from 1.5 s to 0.9 s before the stop.
+		d = stopRelayDeps(d, c, bins.Pidwatch)
+		d.pauseAt = injectAfter - 1500*time.Millisecond
+		return runStopRelay(ctx, d, dir, runID, c, injectAfter, nil)
 	case "T8":
 		switch variant {
 		case "1.5s":

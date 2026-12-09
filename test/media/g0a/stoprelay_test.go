@@ -249,11 +249,14 @@ func TestRunItemStopVariants(t *testing.T) {
 		{"T3", "no-stop", []string{"connected", "call ended", "stop -t 10 dravoip-g0a-relay-1"}, "--duration=20", []runjson.InjectionKind{"stop-relay"}},
 		{"T3", "late-stop", []string{"connected", "sleep 18s", "stop -t 10 dravoip-g0a-relay-1", "call ended"}, "--duration=20", []runjson.InjectionKind{"stop-relay"}},
 		{"T4", "", []string{"connected", "sleep 8s", "stop -t 10 dravoip-g0a-relay-1", "call ended"}, "--duration=10", []runjson.InjectionKind{"stop-relay"}},
+		{"T2", "", []string{"connected", "sleep 6.5s", "pause dravoip-g0a-relay-1", "sleep 600ms", "unpause dravoip-g0a-relay-1", "sleep 900ms",
+			"stop -t 10 dravoip-g0a-relay-1", "call ended"}, "--duration=20", []runjson.InjectionKind{"stop-relay"}},
 		{"T5", "stop-relay", []string{"connected", "sleep 3s", "sleep 5s", "stop -t 10 dravoip-g0a-relay-1", "call ended"}, "--duration=20",
 			[]runjson.InjectionKind{"pre-block", "stop-relay"}},
 	} {
 		f, bin := stopRelayHost(t)
-		f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil))
+		f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil)).
+			on("pause dravoip-g0a-relay-1", fixed("", nil)).on("unpause dravoip-g0a-relay-1", fixed("", nil))
 		d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
 		s, err := runItem(t.Context(), d, runDir(t), "r1", m01, Bins{Nftclock: "/bin/nftclock", Pidwatch: bin}, tc.caseID, tc.variant, 0)
 		if err != nil {
