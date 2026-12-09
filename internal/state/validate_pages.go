@@ -27,6 +27,7 @@ const (
 	branchPage, leafPage = 0x01, 0x02
 	bucketLeaf           = 0x01
 	pageHeader, element  = 16, 16
+	bucketHeader         = 16
 	noFreelist           = 1<<64 - 1
 )
 
@@ -75,7 +76,7 @@ func checkPages(f *os.File, m boltMeta) error {
 			}
 			// A bucket's value starts with its root page, 0 when inline.
 			pos, ksize, vsize := uint64(e.Uint32(el[4:])), uint64(e.Uint32(el[8:])), uint64(e.Uint32(el[12:]))
-			if e.Uint32(el) != bucketLeaf {
+			if e.Uint32(el)&bucketLeaf == 0 {
 				continue
 			}
 			start := uint64(pageHeader+i*element) + pos + ksize
@@ -86,9 +87,31 @@ func checkPages(f *os.File, m boltMeta) error {
 				if err := walk(root); err != nil {
 					return err
 				}
+			} else if !inlineLeaf(p[start : start+vsize]) {
+				return bad("page %d: inline bucket %d is not a leaf of values", id, i)
 			}
 		}
 		return nil
 	}
 	return walk(m.root)
+}
+
+// inlineLeaf reports whether v, an inline bucket, holds what bbolt inlines:
+// a leaf page whose elements fit in v, none of them a bucket. A cursor takes
+// any other page for a branch, and page 0 of an inline bucket is the page itself.
+func inlineLeaf(v []byte) bool {
+	if len(v) < bucketHeader+pageHeader {
+		return false
+	}
+	p, e := v[bucketHeader:], binary.NativeEndian
+	flags, count := e.Uint16(p[8:]), int(e.Uint16(p[10:]))
+	if flags != leafPage || pageHeader+count*element > len(p) {
+		return false
+	}
+	for i := range count {
+		if e.Uint32(p[pageHeader+i*element:])&bucketLeaf != 0 {
+			return false
+		}
+	}
+	return true
 }

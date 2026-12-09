@@ -17,6 +17,8 @@ limitations under the License.
 package state
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -66,6 +69,42 @@ func TestVerifyPagePastEnd(t *testing.T) {
 		binary.NativeEndian.PutUint64(bad[root*4096+pageHeader+8:], to)
 		if r := verifyBytes(t, path, bad); r.Verdict != Corrupt || !strings.Contains(r.Evidence, fmt.Sprintf("page %d of", to)) {
 			t.Errorf("element to page %d: %+v, want corrupt", to, r)
+		}
+	}
+}
+
+// An inline bucket that is not a leaf of values is Corrupt before bbolt
+// reads it: a cursor takes it for a branch that is its own first child and
+// never ends. Verify runs in a child, so that the test ends either way.
+func TestVerifyInlineBucket(t *testing.T) {
+	path, b := created(t)
+	// rec, the last root bucket, is empty and inline; zeros follow it.
+	empty := make([]byte, bucketHeader+pageHeader)
+	empty[bucketHeader+8] = leafPage
+	v := bytes.Index(b, append([]byte("rec"), empty...))
+	if v < 0 {
+		t.Fatal("no empty inline bucket rec")
+	}
+	v += len("rec")
+	flags := v + bucketHeader + 8
+	root := v - v%4096
+	el := root + pageHeader + (int(binary.NativeEndian.Uint16(b[root+10:]))-1)*element
+	for name, edit := range map[string]func(b []byte){
+		"branch":                func(b []byte) { b[flags] = branchPage },
+		"bucket with flags 3":   func(b []byte) { b[flags], b[el] = branchPage, bucketLeaf|leafPage },
+		"elements past the end": func(b []byte) { b[flags+2] = 1 },
+		"bucket in it":          func(b []byte) { b[el+12] += element; b[flags+2] = 1; b[flags+8] = bucketLeaf },
+	} {
+		bad := bytes.Clone(b)
+		edit(bad)
+		if err := os.WriteFile(path, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		r := Verify(ctx, path, testMeta.ProductUUID, 0)
+		cancel()
+		if r.Verdict != Corrupt || !strings.Contains(r.Evidence, "inline bucket") {
+			t.Errorf("%s: %+v, want corrupt", name, r)
 		}
 	}
 }
