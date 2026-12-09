@@ -20,10 +20,12 @@ package node
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -53,9 +55,16 @@ import (
 
 func init() { period = 50 * time.Millisecond }
 
-// List gives the record once it has a name, after listErrs errors.
-func (a *fakeAPI) List(context.Context) ([]v1alpha1.EndpointOwnership, error) {
+// List gives the record once it has a name, after listHangs calls that
+// wait for their ctx to end and listErrs errors.
+func (a *fakeAPI) List(ctx context.Context) ([]v1alpha1.EndpointOwnership, error) {
 	a.mu.Lock()
+	if a.listHangs > 0 {
+		a.listHangs--
+		a.mu.Unlock()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	defer a.mu.Unlock()
 	if a.listErrs > 0 {
 		a.listErrs--
@@ -749,6 +758,27 @@ func TestRunRegistersAfterRebuild(t *testing.T) {
 	// The event marks the start of registration, after the rebuild.
 	if log := tn.log.String(); strings.LastIndex(log, `"kind":"register"`) < strings.LastIndex(log, `"kind":"rename"`) {
 		t.Errorf("events %q: register before the rebuild's rename", log)
+	}
+}
+
+// A first List the API server does not answer ends within 2 TAPI and is
+// logged, and the next round registers.
+func TestRunFirstListUnanswered(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	tn.api.listHangs = 1
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "first round failed") || !strings.Contains(logs.String(), "deadline exceeded") {
+		t.Errorf("log %q, want the first round's deadline", logs.String())
 	}
 }
 

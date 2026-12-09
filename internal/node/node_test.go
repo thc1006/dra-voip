@@ -56,7 +56,8 @@ type fakeAPI struct {
 	requests int // Gets and status writes
 	// onCAS runs when a status write names a txnID.
 	onCAS      func()
-	listErrs   int // List fails this many times first
+	listHangs  int // List waits for its ctx to end this many times first
+	listErrs   int // List fails this many times next
 	statusErrs int // UpdateStatus fails this many times first
 	lostCAS    int // this many CASes take effect and fail all the same
 }
