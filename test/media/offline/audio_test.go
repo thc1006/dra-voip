@@ -131,3 +131,94 @@ func TestAudioMix(t *testing.T) {
 		t.Errorf("mix %+v, analysis %+v, want one that holds", mix, m.Mix)
 	}
 }
+
+// TestNegativeAudio cuts ua-a's tone to ua-b in a 6 s call, or leaves
+// it alone as an injection that cuts the other direction does.
+func TestNegativeAudio(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	// cut ends the relayed packets at the injection and silences the rest.
+	cut := func(h heard, at time.Duration) heard {
+		n := int(at / (20 * time.Millisecond))
+		h.recv.Pkts = h.recv.Pkts[:n]
+		clear(h.wav[n*160:])
+		return h
+	}
+	// key is a judgment's kind, result and first reason's key.
+	key := func(j judge.Judgment) string {
+		s := fmt.Sprintf("%s %s", j.Kind, j.Result)
+		if len(j.Reasons) > 0 {
+			s += " " + string(judge.KeyOf(j.Reasons[0]))
+		}
+		return s
+	}
+	bye := t0.Add(6 * time.Second)
+	for _, tc := range []struct {
+		name string
+		at   time.Duration
+		cut  bool
+		edit func(h *heard)
+		want []string
+	}{
+		{"cut", 2 * time.Second, true, nil, []string{"injection-preconditions holds", "negative-audio holds"}},
+		{"not cut", 2 * time.Second, false, nil, []string{"injection-preconditions holds", "negative-audio fail content/negative-audio"}},
+		{"too late", 3500 * time.Millisecond, true, nil,
+			[]string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells", "negative-audio holds"}},
+		{"no cell left", 5 * time.Second, true, nil, []string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells",
+			"negative-audio void observation-requirement/negative-window-cells"}},
+		{"no anchor", 2 * time.Second, true, func(h *heard) { h.r = anchors.Result{Void: "no anchor"} }, []string{"negative-audio void derivation/no-anchor"}},
+		{"no recording", 2 * time.Second, true, func(h *heard) { h.wav = nil }, []string{"negative-audio void observation-requirement/input"}},
+		{"recording cut short", 2 * time.Second, true, func(h *heard) { h.wav = h.wav[:3*8000] }, []string{"negative-audio void observation-requirement/input"}},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		if tc.cut {
+			h = cut(h, tc.at)
+		}
+		if tc.edit != nil {
+			tc.edit(&h)
+		}
+		inj := judge.Interval{From: t0.Add(tc.at), To: t0.Add(tc.at + time.Millisecond)}
+		var got []string
+		for _, j := range negativeAudio(d, h, p, b, inj, 5*time.Millisecond, bye, 0) {
+			got = append(got, key(j))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	inj := judge.Interval{From: t0.Add(2 * time.Second), To: t0.Add(2*time.Second + time.Millisecond)}
+	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, 5*time.Millisecond, time.Time{}, 0)
+	if got := key(js[0]); len(js) != 1 || got != "negative-audio void observation-requirement/input" {
+		t.Errorf("no BYE: %q of %d, want negative-audio void observation-requirement/input alone", got, len(js))
+	}
+	// The PASS from E_max of a direction the injection leaves alone.
+	for _, tc := range []struct {
+		name string
+		edit func(h *heard)
+		bye  time.Time
+		want string
+	}{
+		{"unaffected", func(*heard) {}, bye, "injection-preconditions holds"},
+		{"unaffected, silent from 3 s", func(h *heard) { clear(h.wav[3*8000:]) }, bye,
+			"injection-preconditions injection-invalid observation-requirement/unaffected-pass"},
+		{"unaffected, no recording", func(h *heard) { h.wav = nil }, bye, "injection-preconditions void observation-requirement/input"},
+		{"unaffected, no BYE", func(*heard) {}, time.Time{}, "injection-preconditions void observation-requirement/input"},
+	} {
+		h := played(p, a)
+		h.play, h.own = a, own
+		tc.edit(&h)
+		if got := key(unaffected(d, h, p, b, inj, tc.bye, 0)); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

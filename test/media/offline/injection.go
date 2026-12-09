@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 	"time"
@@ -78,14 +79,12 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 			continue
 		}
 		for _, d := range cut(in, c) {
-			key := judge.DirKey(d.From, relay, d.To)
-			v, ok := b.DDirMs[key]
-			if !ok {
+			dDir, err := dDirOf(b, d, relay)
+			if err != nil {
 				out = append(out, judge.Judgment{Direction: d, Kind: judge.NegativeArrival, Result: judge.Void,
-					Reasons: []string{judge.ObservationInput.Reason("the oracle has no d_dir for " + key)}})
+					Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
 				continue
 			}
-			dDir := ms(v)
 			_, ua := legTo(l, c, d.To)
 			up, src := legTo(l, c, d.From)
 			recv := judge.Sight{Point: p.ID, Dst: ua}
@@ -115,6 +114,16 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 	return out
 }
 
+// dDirOf returns the batch's transit bound of d through relay.
+func dDirOf(b oracle.Batch, d judge.Direction, relay string) (time.Duration, error) {
+	key := judge.DirKey(d.From, relay, d.To)
+	v, ok := b.DDirMs[key]
+	if !ok {
+		return 0, errors.New("the oracle has no d_dir for " + key)
+	}
+	return ms(v), nil
+}
+
 // cut returns the directions of call c, caller to callee, that injection
 // in cuts: the caller to callee one for a port or half block, both for
 // a relay stop, none for another injection.
@@ -124,6 +133,24 @@ func cut(in runjson.Injection, c judge.Direction) []judge.Direction {
 		return []judge.Direction{c}
 	case "stop-relay":
 		return []judge.Direction{c, {CallID: c.CallID, From: c.To, To: c.From}}
+	}
+	return nil
+}
+
+// spared returns the directions that injection in leaves alone while it
+// cuts the first of calls cs: the way back for a port or half block,
+// both ways of every other call for a relay stop.
+func spared(in runjson.Injection, cs []judge.Direction) []judge.Direction {
+	switch in.Kind {
+	case "port-block", "half-block":
+		c := cs[0]
+		return []judge.Direction{{CallID: c.CallID, From: c.To, To: c.From}}
+	case "stop-relay":
+		var out []judge.Direction
+		for _, c := range cs[1:] {
+			out = append(out, c, judge.Direction{CallID: c.CallID, From: c.To, To: c.From})
+		}
+		return out
 	}
 	return nil
 }

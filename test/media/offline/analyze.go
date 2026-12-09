@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/align"
@@ -104,8 +105,7 @@ func Analyze(in Input) (Result, error) {
 			}
 		}
 		l, ok := legs[d.CallID]
-		// A run with an injection has no PASS over the whole call.
-		if ok && r.Seed != nil && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
+		if ok && r.Seed != nil {
 			c := g0a.Call{Caller: l.caller, Callee: l.callee, Duration: call.Duration}
 			src, dst := l.RelayForCallee.RTP, l.Callee.RTP
 			if d.To == c.Caller {
@@ -121,11 +121,32 @@ func Analyze(in Input) (Result, error) {
 				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology))
 			}
 			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
-			if errs == [2]error{} {
+			// A run with an injection has no PASS over the whole call.
+			if errs == [2]error{} && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
 				am, ajs, x := audio(d, h, in.Oracle, b, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
 				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
 				mix = cmp.Or(mix, x)
 				js = append(js, ajs...)
+			}
+			for _, inj := range r.Injections {
+				span, known := at(inj)
+				if !known || !inj.Observed {
+					continue
+				}
+				if slices.Contains(spared(inj, cs), d) {
+					js = append(js, unaffected(d, h, in.Oracle, b, span, byes[cs[0].CallID], from.Tone))
+					continue
+				}
+				if !slices.Contains(cut(inj, cs[0]), d) {
+					continue
+				}
+				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
+				dDir, err := dDirOf(b, d, relay.Name)
+				if err != nil {
+					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
+					continue
+				}
+				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
 			}
 		}
 		a.Directions = append(a.Directions, m)
