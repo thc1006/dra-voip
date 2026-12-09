@@ -449,6 +449,13 @@ func TestRebuildStopsOnFailure(t *testing.T) {
 	if phase != "snapshot" || !strings.Contains(reason, "failed") || recs[0].OK || recs[0].BuildID != rebuildIDs[0] || recs[0].M01 != nil || len(f.argvs) != 0 {
 		t.Errorf("failure %s: %s, ok %v, build %s, m01 %+v, %d runs; want snapshot, not ok, %s, no run", phase, reason, recs[0].OK, recs[0].BuildID, recs[0].M01, len(f.argvs), rebuildIDs[0])
 	}
+	var names []string
+	for _, in := range recs[0].HostInputs {
+		names = append(names, in.Name)
+	}
+	if want := []string{"base-image", "labctl", "resp", "probe", "g0run", "rtpengine"}; !slices.Equal(names, want) {
+		t.Errorf("host inputs %q of a failed build; want %q", names, want)
+	}
 	if s := load(t, e.StateDir); buildOf(s.Pending) != rebuildIDs[0]+"/failed" {
 		t.Errorf("pending %s; want %s/failed left in place", buildOf(s.Pending), rebuildIDs[0])
 	}
@@ -463,6 +470,9 @@ func TestRebuildUpFailsBetweenPhases(t *testing.T) {
 	}
 	if phase, reason := recs[0].Failure(); phase != "prereq" || !strings.Contains(reason, "no random bytes") || phaseNames(recs[0]) != "down,residue,prereq" {
 		t.Errorf("failure %s: %s, phases %s; want prereq with the error, down,residue,prereq", phase, reason, phaseNames(recs[0]))
+	}
+	if len(recs[0].HostInputs) == 0 || len(recs[0].Downloads) == 0 {
+		t.Errorf("inputs %+v, downloads %+v; want those of a cycle that reached up", recs[0].HostInputs, recs[0].Downloads)
 	}
 }
 

@@ -102,8 +102,9 @@ type RebuildRecord struct {
 	ControlPlane         map[string]string `json:"controlPlane"`
 	CompareErrors        []string          `json:"compareErrors,omitempty"`
 	M01                  *M01Result        `json:"m01"`
-	// HostInputs and Downloads are where a cycle that built its lab took
-	// the inputs from. The host's page cache is never dropped.
+	// HostInputs and Downloads are where a cycle that reached up took the
+	// inputs from, also when up failed. The host's page cache is never
+	// dropped.
 	HostInputs       []Input `json:"hostInputs"`
 	Downloads        []Input `json:"downloads"`
 	PageCacheDropped bool    `json:"pageCacheDropped"`
@@ -214,6 +215,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		r.Residue, err = t.finish(ctx)
 		return err
 	})
+	reachedUp := r.OK
 	if r.OK {
 		b, err = Up(ctx, e, o.Up)
 		r.BuildID, r.Phases = b.BuildID, append(r.Phases, b.Phases...)
@@ -232,7 +234,6 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		r.ControlPlaneSame = len(r.ControlPlane) > 0 && maps.Equal(r.ControlPlane, r.PrevControlPlane)
 		r.OK = err == nil
 	}
-	built := r.OK
 	if r.OK && o.M01 {
 		r.M01 = &M01Result{}
 		r.OK = step("m01", func() error { return runM01(ctx, e, o, b, r.M01) })
@@ -240,7 +241,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	r.Counted = r.OK && r.KeysDiffer && r.ControlPlaneSame && r.M01 != nil && r.M01.SmokeOK
 	end := e.Now()
 	r.Start, r.End, r.Seconds = start.UTC(), end.UTC(), end.Sub(start).Seconds()
-	if built {
+	if reachedUp {
 		// Hashed only now, so that the timed cycle does not read them.
 		for _, in := range hostFiles {
 			in.SHA256, in.File = r.fileSHA256("input "+in.Name, in.File), filepath.Base(in.File)
@@ -413,12 +414,18 @@ func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error)
 }
 
 // fileSHA256 returns the SHA-256 of the file at p and decodes it into v,
-// if given. A failure is added to r.CompareErrors under what, without the
-// path, and gives "".
+// if given; without v it reads the file as a stream. A failure is added to
+// r.CompareErrors under what, without the path, and gives "".
 func (r *RebuildRecord) fileSHA256(what, p string, v ...any) string {
-	b, err := os.ReadFile(p)
-	if err == nil && len(v) > 0 {
-		err = decodeStrict(b, v[0])
+	var sum string
+	var err error
+	if len(v) == 0 {
+		sum, err = lab.FileSHA256(p)
+	} else {
+		var b []byte
+		if b, err = os.ReadFile(p); err == nil {
+			sum, err = hexSHA256(b), decodeStrict(b, v[0])
+		}
 	}
 	if pe, ok := errors.AsType[*fs.PathError](err); ok {
 		err = pe.Err
@@ -427,7 +434,7 @@ func (r *RebuildRecord) fileSHA256(what, p string, v ...any) string {
 		r.CompareErrors = append(r.CompareErrors, what+": "+err.Error())
 		return ""
 	}
-	return hexSHA256(b)
+	return sum
 }
 
 // clockVMs are the VMs whose clocks an M01 run converts: those of its two
