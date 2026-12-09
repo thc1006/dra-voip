@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/archive-suite.sh DIR HOST
+#
+# Archives the G0 suite in DIR on the lab host HOST, over ssh: each run
+# directory to ~/dra-voip-evidence/G0/RUN-ID/, and suite.json and
+# SHA256SUMS to ~/dra-voip-evidence/G0/index/ENV/SUITE-ID.json and
+# SUITE-ID.SHA256SUMS. It refuses a suite of an oracle that is not
+# approved, a suite with a run not yet captured or analyzed, a file that
+# SHA256SUMS lists with another hash or does not list, and a path HOST
+# has already; it overwrites nothing. HOST then checks every file
+# against SHA256SUMS before the index's SUITE-ID.json marks the suite
+# archived.
+
+set -o errexit -o nounset -o pipefail
+
+[[ $# == 2 ]] || { echo "usage: $0 DIR HOST" >&2; exit 2; }
+dir=$1 host=$2
+
+fail() { echo "archive-suite: $*" >&2; exit 1; }
+
+suite=$dir/suite.json
+jq -e '.unapproved != true' "$suite" >/dev/null || fail "$suite: the oracle is not approved"
+jq -e 'all(.runs[]; .runID != null and .result != null)' "$suite" >/dev/null ||
+  fail "$suite: a run is not captured or not analyzed yet"
+id=$(jq -r .suiteID "$suite")
+env=$(jq -r .environment "$suite")
+mapfile -t runs < <(jq -r '.runs[].runID' "$suite")
+form='^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$'
+for n in "$id" "${runs[@]}"; do
+  [[ $n =~ $form ]] || fail "$suite: $n is not a run or suite ID"
+done
+[[ $env =~ ^g0a-(podman|docker)$|^g0b$ ]] || fail "$suite: $env is not a G0 environment"
+(cd "$dir" && sha256sum --check --quiet --strict SHA256SUMS) || fail "$dir: a file does not match SHA256SUMS"
+# Only listed files are archived: anything else in a run directory, a
+# file added after the analysis or a link, is refused.
+declare -A listed
+while read -r _ f; do listed[$f]=1; done <"$dir/SHA256SUMS"
+while IFS= read -r -d '' f; do
+  [[ -n ${listed[$f]-} ]] || fail "$dir: $f is not listed in SHA256SUMS"
+done < <(cd "$dir" && find "${runs[@]}" -mindepth 1 ! -type d -print0)
+
+index=index/$env
+# shellcheck disable=SC2029 # the names are expanded here on purpose
+ssh "$host" "cd ~ && mkdir -p dra-voip-evidence/G0/$index && cd dra-voip-evidence/G0 &&
+  for p in ${runs[*]} $index/$id.json $index/$id.SHA256SUMS $index/$id.SHA256SUMS.part; do
+    if [ -e \"\$p\" ]; then echo \"\$p is archived already\" >&2; exit 1; fi
+  done" || fail "$host has part of suite $id already"
+(cd "$dir" && find "${runs[@]}" -mindepth 1 ! -type d -print0) |
+  tar -C "$dir" --null --no-recursion -T - -cf - |
+  ssh "$host" 'tar -C ~/dra-voip-evidence/G0 --keep-old-files -xf -'
+# shellcheck disable=SC2029
+ssh "$host" "cat > ~/dra-voip-evidence/G0/$index/$id.SHA256SUMS.part" <"$dir/SHA256SUMS"
+# suite.json in the index marks the suite archived, so it goes last.
+# shellcheck disable=SC2029
+ssh "$host" "cd ~/dra-voip-evidence/G0 && sha256sum --check --quiet --strict $index/$id.SHA256SUMS.part &&
+  mv $index/$id.SHA256SUMS.part $index/$id.SHA256SUMS" || fail "$host: a file does not match SHA256SUMS"
+# shellcheck disable=SC2029
+ssh "$host" "cat > ~/dra-voip-evidence/G0/$index/$id.json" <"$suite"
+echo "archived suite $id on $host"

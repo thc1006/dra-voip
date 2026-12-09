@@ -103,6 +103,7 @@ verify-hack: fetch-codegen
 	hack/git-env_test.sh
 	hack/lab/clockprobe/resp_test.sh
 	hack/verify-evidence-mask_test.sh
+	hack/archive-suite_test.sh
 	hack/lab/vm/install_test.sh
 	hack/endpoint-vectors_test.sh
 	hack/verify-codegen_test.sh
