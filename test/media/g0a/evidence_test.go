@@ -185,12 +185,12 @@ func TestEvidenceUAArgv(t *testing.T) {
 		t.Errorf("relays %+v", r.Relays)
 	}
 
-	// A UA without a recording is left out, as its record would not be valid.
+	// A UA without a recording stays, with the recording unmeasured.
 	if err := os.Remove(filepath.Join(dir, "ua-a/out/rec.wav")); err != nil {
 		t.Fatal(err)
 	}
-	if r := evidence(t, dir, testSession()); len(r.UAs) != 1 || r.UAs[0].Name != "ua-b" {
-		t.Errorf("uas %+v, want ua-b alone", r.UAs)
+	if r := evidence(t, dir, testSession()); len(r.UAs) != 2 || r.UAs[1].Name != "ua-a" || r.UAs[1].WAV != "" || r.UAs[1].Stdout != "ua-a-stdout" {
+		t.Errorf("uas %+v, want ua-a without its recording", r.UAs)
 	}
 }
 

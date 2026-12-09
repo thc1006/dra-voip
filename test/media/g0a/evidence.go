@@ -108,10 +108,9 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		ua := runjson.UA{Name: runjson.Name(name), Host: runjson.Name(hostRole()), Image: runjson.ImageID(c.Image),
 			Argv: append([]string{"pjsua"}, c.Argv...), WAV: ref(name + "-wav"), Log: ref(name + "-log"),
 			Stdout: ref(name + "-stdout"), WAVPoll: ref(name + "-wav-poll")}
-		// Only the log may be missing, as when pjsua was killed.
-		if ua.WAV != "" && ua.Stdout != "" && ua.WAVPoll != "" {
-			r.UAs = append(r.UAs, ua)
-		}
+		// A UA whose container was killed has no outputs; the capture
+		// still measured its call.
+		r.UAs = append(r.UAs, ua)
 	}
 	for _, c := range slices.Concat(in.Session.Setup.Containers, in.RelaysOutside) {
 		name := strings.TrimPrefix(c.Name, prefix)
