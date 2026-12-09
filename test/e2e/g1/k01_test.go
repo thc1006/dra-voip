@@ -67,15 +67,19 @@ func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	r.Commits.Analyzer = r.Commits.Test
 	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
 	first, other := k.c.workers[0], k.c.workers[1]
+	branch := k.del
+	if strings.HasSuffix(variant, "-add") {
+		branch = k.grow
+	}
 	switch {
 	case variant == "control-trap":
 		r.Observations = k.trap(imgs[2])
 	case variant == "control-reclaim":
 		r.Observations = k.reclaim(first, imgs[2])
 	case strings.HasPrefix(variant, "rev-"):
-		r.Observations = k.steps(other, first)
+		r.Observations = k.steps(other, first, branch)
 	default:
-		r.Observations = k.steps(first, other)
+		r.Observations = k.steps(first, other, branch)
 	}
 	r.End = time.Now().UTC()
 	r.Judge()
@@ -145,8 +149,8 @@ func (k *caseRun) published() bool {
 }
 
 // steps runs K01 from the inventory on; relay-1 goes to first and
-// relay-2 to other.
-func (k *caseRun) steps(first, other string) []Observation {
+// relay-2 to other, and branch frees or adds a block on first.
+func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
 	c := check{kind: "k01-ready"}
 	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
 		k.t.Fatal(err)
@@ -208,7 +212,7 @@ func (k *caseRun) steps(first, other string) []Observation {
 	k.snapshot("2-running")
 	running := c.done()
 	pre, pending := k.wait(first)
-	obs := append([]Observation{pre, pending, running}, k.del(first)...)
+	obs := append([]Observation{pre, pending, running}, branch(first)...)
 	for i := range k.bound {
 		k.bound[i].Record = k.records[k.bound[i].Pod.Spec.NodeName]
 	}

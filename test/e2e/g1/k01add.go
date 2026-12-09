@@ -18,6 +18,7 @@ package g1
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -26,36 +27,48 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Added is what K01's *-add branch measured on Node, where a block was
-// added: the slices and the running relays before and after, the
-// SHA-256 of their endpoint.json by name before and after, the waiting
-// relay at the end and the event record of dra-voip-node on Node.
+// added: the slices and the running relays before and after, every
+// version of the slices a watch saw from the add until the waiting relay
+// was Ready and whether it ran throughout, the SHA-256 of the running
+// relays' endpoint.json by name before and after, the waiting relay at
+// the end and the event record of dra-voip-node on Node.
 type Added struct {
 	Node                      string
 	SlicesBefore, SlicesAfter []resourceapi.ResourceSlice
+	Watched                   []resourceapi.ResourceSlice
+	Whole                     bool
 	Before, After             []Relay
 	Endpoints                 [2]map[string]string
 	Waiter                    Relay
 	Record                    []events.Event
 }
 
-// Add judges k01-add: Node publishes one new device without a taint and
-// keeps the others, dra-voip-node made its block Available, the waiting
-// relay runs on Node with it, and the running relays did not change. An
-// input not measured voids it.
+// Add judges k01-add: Node publishes one new device, first without a
+// taint, and keeps the others, dra-voip-node made its block Available,
+// the waiting relay runs on Node with it, and the running relays relay-1
+// and relay-2 did not change. An input not measured voids it.
 func Add(a Added) Observation {
 	c := check{kind: "k01-add"}
 	before, after := devices(a.SlicesBefore, a.Node), devices(a.SlicesAfter, a.Node)
-	if len(before) == 0 || len(a.Record) == 0 || len(a.Before) == 0 || len(a.After) != len(a.Before) {
-		c.voidf("observation-requirement", "measured %d devices of %s before, %d events and %d then %d running relays",
-			len(before), a.Node, len(a.Record), len(a.Before), len(a.After))
+	if len(before) == 0 || len(a.Record) == 0 {
+		c.voidf("observation-requirement", "measured %d devices of %s before and %d events", len(before), a.Node, len(a.Record))
 	}
-	for _, r := range a.Before {
-		for i, sums := range a.Endpoints {
-			if _, ok := sums[r.Pod.Name]; !ok {
-				c.voidf("observation-requirement", "no hash of %s's endpoint.json %s", r.Pod.Name, []string{"before", "after"}[i])
+	if !a.Whole {
+		c.voidf("observation-requirement", "the slice watch broke")
+	}
+	for i, relays := range [][]Relay{a.Before, a.After} {
+		when := []string{"before", "after"}[i]
+		for j, name := range []string{"relay-1", "relay-2"} {
+			if len(relays) != 2 || relays[j].Pod.Name != name {
+				c.voidf("observation-requirement", "%s was not measured %s", name, when)
+			}
+			if _, ok := a.Endpoints[i][name]; !ok {
+				c.voidf("observation-requirement", "no hash of %s's endpoint.json %s", name, when)
 			}
 		}
 	}
@@ -77,8 +90,17 @@ func Add(a Added) Observation {
 		c.fail("%s publishes %v as new devices, not one", a.Node, added)
 		return c.done()
 	}
-	if after[added[0]] {
-		c.fail("%s is published with a taint on %s", added[0], a.Node)
+	// Once the waiting relay has the device it is Starting and tainted,
+	// so only its first version shows whether it was published Available.
+	first := slices.IndexFunc(a.Watched, func(s resourceapi.ResourceSlice) bool {
+		_, ok := devices([]resourceapi.ResourceSlice{s}, a.Node)[added[0]]
+		return ok
+	})
+	switch {
+	case first < 0:
+		c.voidf("observation-requirement", "the slice watch never saw %s on %s", added[0], a.Node)
+	case devices(a.Watched[first:first+1], a.Node)[added[0]]:
+		c.fail("%s is first published with a taint on %s", added[0], a.Node)
 	}
 	if !slices.ContainsFunc(a.Record, func(e events.Event) bool {
 		var d struct{ Block, To string }
@@ -124,4 +146,29 @@ func ready(p corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// NextBlock returns the block that an *-add variant gives eo after its
+// last one: as many media ports right after them, the next gateIngress
+// and relayBackend ports and a set ID that no block of all has, under
+// its device name.
+func NextBlock(eo v1alpha1.EndpointOwnership, all []v1alpha1.EndpointOwnership) (v1alpha1.BlockEntry, error) {
+	if len(eo.Spec.Blocks) == 0 {
+		return v1alpha1.BlockEntry{}, fmt.Errorf("%s has no block", eo.Name)
+	}
+	e := eo.Spec.Blocks[len(eo.Spec.Blocks)-1]
+	e.MediaFirst, e.MediaLast = e.MediaLast+1, 2*e.MediaLast-e.MediaFirst+1
+	e.GateIngress.Port++
+	e.RelayBackend.Port++
+	for _, r := range all {
+		for _, o := range r.Spec.Blocks {
+			e.KamailioSetID = max(e.KamailioSetID, o.KamailioSetID+1)
+		}
+	}
+	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
+		MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority,
+		GateIngress:  endpoint.RawListener{Transport: e.GateIngress.Transport, BindIP: e.GateIngress.BindIP, Port: int64(e.GateIngress.Port)},
+		RelayBackend: endpoint.RawListener{Transport: e.RelayBackend.Transport, BindIP: e.RelayBackend.BindIP, Port: int64(e.RelayBackend.Port)}})
+	e.Name = endpoint.DeviceName(b)
+	return e, err
 }
