@@ -483,8 +483,8 @@ jobs:
       # markerfull tag; without -race it takes about 20 s.
       - run: go test -tags markerfull ./test/media/playfile/
       # The g0a tests as the smoke run builds them, with the g0a tag.
-      # TestM01Smoke and TestLateInvite2xxAfterDelete need the images.
-      - run: go test -tags g0a -skip '^(TestM01Smoke|TestLateInvite2xxAfterDelete)$' ./test/media/g0a/
+      # TestLateInvite2xxAfterDelete needs the images.
+      - run: go test -tags g0a -skip '^TestLateInvite2xxAfterDelete$' ./test/media/g0a/
 
   # Builds and smoke-tests the changed images, and runs the pjsua wrapper test
   # when pjsua is one of them and the clock probe test when nft-helper is.
