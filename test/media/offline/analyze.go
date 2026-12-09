@@ -115,7 +115,18 @@ func Analyze(in Input) (Result, error) {
 	if err := analysis.Write(in.Dir, a); err != nil {
 		return Result{}, err
 	}
-	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r), Mix: mix}
+	var end time.Time
+	for _, c := range cs {
+		b := byes[c.CallID]
+		if b.IsZero() {
+			end = time.Time{}
+			break
+		}
+		if b.After(end) {
+			end = b
+		}
+	}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, end), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -30,13 +31,14 @@ import (
 // premises returns the premises that the run in dir reached and that its
 // run.json r and its UAs' out directories show: the captures' health,
 // what the injections' observers saw, what a pjsua wrapper logged and a
-// recording with no frames. A file missing shows nothing.
-func premises(dir string, r runjson.Run) []baseline.Premise {
+// recording with no frames. end is the last BYE of the calls, zero if one
+// has none. A file missing shows nothing.
+func premises(dir string, r runjson.Run, end time.Time) []baseline.Premise {
 	var out []baseline.Premise
 	if p, ok := captures(r.CaptureHealth); ok {
 		out = append(out, p)
 	}
-	out = append(out, injected(r.Injections)...)
+	out = append(out, injected(r.Injections, end)...)
 	var kill, stopCont, noFrames bool
 	for _, ua := range r.UAs {
 		b, _ := os.ReadFile(filepath.Join(dir, string(ua.Name), "out", "wrapper.log"))
@@ -94,10 +96,10 @@ func captures(hs []runjson.CaptureHealth) (baseline.Premise, bool) {
 }
 
 // injected returns the premises the observers of injections saw: pidwatch
-// saw the relay exit, nftclock loaded T5's rule at 3 s, its counter went
-// up, and it loaded the second rule too. An injection not observed shows
-// nothing.
-func injected(injections []runjson.Injection) []baseline.Premise {
+// saw the relay exit, or still running after end, nftclock loaded T5's
+// rule at 3 s, its counter went up, and it loaded the second rule too.
+// Another injection not observed shows nothing.
+func injected(injections []runjson.Injection, end time.Time) []baseline.Premise {
 	var out []baseline.Premise
 	seen := func(kind runjson.InjectionKind, observer string) *runjson.Injection {
 		for i, in := range injections {
@@ -109,6 +111,13 @@ func injected(injections []runjson.Injection) []baseline.Premise {
 	}
 	if seen("stop-relay", "pidwatch") != nil {
 		out = append(out, baseline.PremisePidwatchExit)
+	}
+	for _, in := range injections {
+		// pidwatch watches from before the calls; EMin of a stop it did
+		// not see is when it last saw the relay run.
+		if in.Kind == "stop-relay" && in.Observer == "pidwatch" && !in.Observed && in.EMin != nil && !end.IsZero() && !in.EMin.Before(end) {
+			out = append(out, baseline.PremisePidwatchRunning)
+		}
 	}
 	pre := seen("pre-block", "nftclock")
 	if pre == nil {

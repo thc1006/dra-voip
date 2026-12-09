@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -75,7 +76,7 @@ func TestPremises(t *testing.T) {
 	}
 	r := runjson.Run{UAs: []runjson.UA{{Name: "ua-a"}, {Name: "ua-b"}}, CaptureHealth: health(func(*runjson.CaptureHealth) {})}
 	want := []baseline.Premise{baseline.PremiseCapture, baseline.PremiseStopAndCont, baseline.PremiseNoFrames}
-	if got := premises(dir, r); !slices.Equal(got, want) {
+	if got := premises(dir, r, t0); !slices.Equal(got, want) {
 		t.Errorf("premises %q, want %q", got, want)
 	}
 	// STOP in one wrapper and CONT in another are no pause and resume.
@@ -86,7 +87,7 @@ func TestPremises(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []baseline.Premise{baseline.PremiseCapture, baseline.PremiseNoFrames}
-	if got := premises(dir, r); !slices.Equal(got, want) {
+	if got := premises(dir, r, t0); !slices.Equal(got, want) {
 		t.Errorf("STOP and CONT in two wrappers: premises %q, want %q", got, want)
 	}
 }
@@ -96,6 +97,7 @@ func TestInjected(t *testing.T) {
 	pre := runjson.Injection{Kind: "pre-block", Observer: "nftclock", Observed: true, NFTCounter: &runjson.NFTCounter{After: 855}}
 	block := runjson.Injection{Kind: "port-block", Observer: "nftclock", Observed: true}
 	unseen := func(in runjson.Injection) runjson.Injection { in.Observed = false; return in }
+	running := func(at time.Time) runjson.Injection { in := unseen(stop); in.EMin = &at; return in }
 	for _, tc := range []struct {
 		name string
 		ins  []runjson.Injection
@@ -103,6 +105,8 @@ func TestInjected(t *testing.T) {
 	}{
 		{"stop seen", []runjson.Injection{stop}, []baseline.Premise{baseline.PremisePidwatchExit}},
 		{"stop not seen", []runjson.Injection{unseen(stop)}, nil},
+		{"running after the BYE", []runjson.Injection{running(t0.Add(time.Second))}, []baseline.Premise{baseline.PremisePidwatchRunning}},
+		{"running only up to the BYE", []runjson.Injection{running(t0.Add(-time.Second))}, nil},
 		{"T5 port-block", []runjson.Injection{pre, block},
 			[]baseline.Premise{baseline.PremisePreBlockLoad, baseline.PremisePreBlockCounter, baseline.PremiseBothLoads}},
 		{"counter unchanged", []runjson.Injection{{Kind: "pre-block", Observer: "nftclock", Observed: true, NFTCounter: &runjson.NFTCounter{}}, block},
@@ -111,8 +115,12 @@ func TestInjected(t *testing.T) {
 		{"T5 stop-relay", []runjson.Injection{pre, stop},
 			[]baseline.Premise{baseline.PremisePidwatchExit, baseline.PremisePreBlockLoad, baseline.PremisePreBlockCounter}},
 	} {
-		if got := injected(tc.ins); !slices.Equal(got, tc.want) {
+		if got := injected(tc.ins, t0); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: premises %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	// With a call that has no BYE, nothing shows pidwatch saw it end.
+	if got := injected([]runjson.Injection{running(t0)}, time.Time{}); got != nil {
+		t.Errorf("no BYE: premises %q, want none", got)
 	}
 }
