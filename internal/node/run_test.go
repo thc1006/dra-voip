@@ -743,6 +743,13 @@ func TestRunRegistersAfterRebuild(t *testing.T) {
 			t.Fatal("not registered after 10 s")
 		}
 	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	// The event marks the start of registration, after the rebuild.
+	if log := tn.log.String(); strings.LastIndex(log, `"kind":"register"`) < strings.LastIndex(log, `"kind":"rename"`) {
+		t.Errorf("events %q: register before the rebuild's rename", log)
+	}
 }
 
 // servingReadyz starts Run and returns the /readyz address once Run

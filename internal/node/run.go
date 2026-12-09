@@ -135,9 +135,9 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	if err := adopt(ctx); err != nil && !errors.Is(err, reconcile.ErrRetry) {
 		return err
 	}
-	_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
 	var helper *kubeletplugin.Helper
 	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+		_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
 		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
 			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
 			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
