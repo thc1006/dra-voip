@@ -42,13 +42,14 @@ var selfTests = map[string]kamailiocfg.Variant{
 const killAt = "PJSUA_KILL_AT_MS"
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
-// baseline, with nftclock at host path bin where the item injects. seed
-// picks what the item leaves to chance.
-func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, caseID, variant string, seed uint64) (Session, error) {
-	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bin, caseID, variant, seed)
+// baseline, with nftclock at host path bin where the item injects and
+// pidwatch at host path pidwatch where it stops relay-1. seed picks what
+// the item leaves to chance.
+func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, pidwatch, caseID, variant string, seed uint64) (Session, error) {
+	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bin, pidwatch, caseID, variant, seed)
 }
 
-func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID, variant string, seed uint64) (Session, error) {
+func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, pidwatch, caseID, variant string, seed uint64) (Session, error) {
 	switch caseID {
 	case "crosstalk":
 		t := topology.G0a()
@@ -80,6 +81,8 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 		switch variant {
 		case "port-block":
 			return runPortBlock(ctx, d, dir, runID, c, bin)
+		case "stop-relay":
+			return runStopRelay(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, injectAfter)
 		case "wrong-advertised-ip":
 			d.advertise = WrongAdvertisedIP
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)

@@ -37,6 +37,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // stopID names the stop of relay-1.
@@ -52,6 +53,29 @@ type watch struct {
 	lines  string // what it printed so far
 	stderr bytes.Buffer
 	target runjson.Target
+}
+
+// stopRelayDeps is d for a stop of relay-1 in c: ua-c calls ua-d through
+// relay-2 beside c, relay-1 is pinned in c's UAs, and pidwatch, at that
+// host path, watches it.
+func stopRelayDeps(d deps, c Call, pidwatch string) deps {
+	d.beside, d.pin, d.nft, d.pidwatch = &Call{"ua-c", "ua-d", c.Duration}, true, true, pidwatch
+	return d
+}
+
+// runStopRelay runs call c as RunM01 does, with d from stopRelayDeps, and
+// stops relay-1 stop after the connect; 0 sends no stop.
+func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop time.Duration) (Session, error) {
+	t := topology.G0a()
+	calleeArgs, _ := CalleeArgs(t, c)
+	callerArgs, _ := CallerArgs(t, c)
+	var ts []timed
+	if stop > 0 {
+		ts = []timed{{stop, stopID, "stop-relay", ""}}
+	}
+	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
+		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error { return r.block(ctx, nil, c, ts) })
+	})
 }
 
 // watched runs calls with pidwatch, at host path r.d.pidwatch, watching

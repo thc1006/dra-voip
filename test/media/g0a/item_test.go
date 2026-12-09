@@ -40,7 +40,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 0 bytes 0 drop comment "dravoip:block"
 	}
 }`)
-	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T5", "port-block", 0)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", "T5", "port-block", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +67,8 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}, {"T8", "400ms"}} {
-		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", item[0], item[1], 0); err == nil {
+	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}, {"T8", "400ms"}} {
+		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", item[0], item[1], 0); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
 	}
@@ -79,7 +79,7 @@ func TestRunItemT7(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
 	f := m01Host(t)
 	d, log := portBlockDeps(t, f, clk)
-	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T7", "", 0)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", "T7", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestRunItemT7(t *testing.T) {
 func TestRunItemT7NoNumgen(t *testing.T) {
 	modules(t, "nf_tables 1 0 - Live 0x0\n")
 	f := m01Host(t)
-	_, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "T7", "", 0)
+	_, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", "T7", "", 0)
 	if err == nil || !strings.HasPrefix(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
 		t.Errorf("error %v, want the missing nft_numgen", err)
 	}
@@ -122,7 +122,7 @@ func TestRunItemSelfTests(t *testing.T) {
 		"3": `#!define G0_OFFER_FLAGS "replace-origin media-echo=backwards"` + "\n",
 	} {
 		dir := runDir(t)
-		if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", variant, 0); err != nil {
+		if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "/bin/pidwatch", "selftest", variant, 0); err != nil {
 			t.Fatalf("self-test %s: %v", variant, err)
 		}
 		if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {
@@ -133,7 +133,7 @@ func TestRunItemSelfTests(t *testing.T) {
 
 func TestRunItemSelfTest4a(t *testing.T) {
 	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", "4a", 0); err != nil {
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "/bin/pidwatch", "selftest", "4a", 0); err != nil {
 		t.Fatal(err)
 	}
 	for ua, mix := range map[string]*playfile.Mix{"ua-a": nil, "ua-b": {Freq: 1523, FromSecond: 5}} {
@@ -147,7 +147,7 @@ func TestRunItemSelfTest4a(t *testing.T) {
 }
 
 func TestRunItemWrongAdvertisedIP(t *testing.T) {
-	s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "M20", "wrong-advertised-ip", 0)
+	s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", "M20", "wrong-advertised-ip", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestRunItemWrongAdvertisedIP(t *testing.T) {
 
 func TestRunItemT6NoAutoRec(t *testing.T) {
 	for variant, relay1 := range map[string]string{"no-auto-rec": "10.77.10.11!10.77.10.11", "wrong-ip-no-auto-rec": "10.77.10.11!192.0.2.1"} {
-		s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", variant, 0)
+		s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", "T6", variant, 0)
 		if err != nil {
 			t.Fatalf("%s: %v", variant, err)
 		}
@@ -185,7 +185,7 @@ func TestRunItemT6NoAutoRec(t *testing.T) {
 func TestRunItemT6Kill(t *testing.T) {
 	f := m01Host(t).on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
 	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, "/bin/nftclock", "T6", "kill", 0); err != nil {
+	if _, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, "/bin/nftclock", "/bin/pidwatch", "T6", "kill", 0); err != nil {
 		t.Fatal(err)
 	}
 	c := f.calls()
@@ -199,7 +199,7 @@ func TestRunItemT6Kill(t *testing.T) {
 		t.Errorf("evidence files %+v, %v; want ua-b-wrapper-log", files, err)
 	}
 	// A callee that was not killed fails the run.
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", "kill", 0); err == nil ||
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", "T6", "kill", 0); err == nil ||
 		!strings.Contains(err.Error(), "exited with 0, want 137") {
 		t.Errorf("error %v, want the callee's exit 0", err)
 	}
@@ -207,7 +207,7 @@ func TestRunItemT6Kill(t *testing.T) {
 
 func TestRunItemT8(t *testing.T) {
 	f := m01Host(t)
-	if _, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "T8", "1.5s", 0); err != nil {
+	if _, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "/bin/pidwatch", "T8", "1.5s", 0); err != nil {
 		t.Fatal(err)
 	}
 	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=12000 -e PJSUA_PAUSE_FOR_MS=1500 ")
@@ -217,7 +217,7 @@ func TestRunItemCrosstalk(t *testing.T) {
 	for variant, set := range map[string]string{"different-relay": "2", "same-relay": "1"} {
 		f := m01Host(t)
 		dir := runDir(t)
-		s, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, "/bin/nftclock", "crosstalk", variant, 1234)
+		s, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, "/bin/nftclock", "/bin/pidwatch", "crosstalk", variant, 1234)
 		if err != nil {
 			t.Fatalf("%s: %v", variant, err)
 		}

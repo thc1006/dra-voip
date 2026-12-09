@@ -19,6 +19,7 @@ package g0a
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,56 @@ func TestRelayExitRejected(t *testing.T) {
 		}
 		if f := in.FinishedAt; f == nil || f.Accepted || f.Reason != tc.why {
 			t.Errorf("state %s: finishedAt %+v, want it rejected for %q", tc.state, f, tc.why)
+		}
+	}
+}
+
+func TestRunItemM20StopRelay(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1764806400, 0)}
+	f, bin := stopRelayHost(t)
+	f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil))
+	d, _ := portBlockDeps(t, f, clk)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", bin, "M20", "stop-relay", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	pin := "run --rm --pull=never --name dravoip-g0a-neigh-"
+	callsInOrder(t, c, run("ua-b "), pin+"ua-b ", run("ua-d "), run("ua-a "), pin+"ua-a ", run("ua-c "), "connected",
+		"sleep 8s", "stop -t 10 dravoip-g0a-relay-1", "call ended")
+	if slices.ContainsFunc(c, func(s string) bool { return strings.Contains(s, "--name dravoip-g0a-nft-helper ") }) {
+		t.Error("an nft-helper ran in relay-1's netns")
+	}
+	if n := len(slices.DeleteFunc(c, func(s string) bool { return s != "call ended" })); n != 2 {
+		t.Errorf("%d call ends, want ua-a's and ua-c's", n)
+	}
+	if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || in[0].Kind != "stop-relay" {
+		t.Errorf("injections %+v, want the stop", in)
+	}
+}
+
+// TestUAEnv checks that g0run sets only the wrapper's pause and kill
+// variables in a UA, and so never PJSUA_SEND_HOOK.
+func TestUAEnv(t *testing.T) {
+	for _, item := range [][2]string{{"T6", "kill"}, {"T8", "1.5s"}, {"M20", "stop-relay"}} {
+		f, bin := stopRelayHost(t)
+		f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil))
+		if item[0] == "T6" {
+			f.on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
+		}
+		d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+		if _, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", bin, item[0], item[1], 0); err != nil {
+			t.Fatalf("%q: %v", item, err)
+		}
+		for _, call := range f.calls() {
+			if !strings.HasPrefix(call, "run -d --pull=never --name dravoip-g0a-ua-") {
+				continue
+			}
+			for _, e := range strings.Split(call, " -e ")[1:] {
+				if k, _, _ := strings.Cut(e, "="); !slices.Contains([]string{"PJSUA_PAUSE_AT_MS", "PJSUA_PAUSE_FOR_MS", killAt}, k) {
+					t.Errorf("%q: a UA runs with %s", item, k)
+				}
+			}
 		}
 	}
 }

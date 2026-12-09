@@ -57,7 +57,8 @@ const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
        g0run variant -case C [-variant V] (-out DIR | -out-root DIR) -oracle FILE [-seed N]
-                 [-min-available GiB] [-nftclock PATH] [-podman-root DIR -podman-runroot DIR]
+                 [-min-available GiB] [-nftclock PATH] [-pidwatch PATH]
+                 [-podman-root DIR -podman-runroot DIR]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
 
@@ -110,7 +111,10 @@ with variant 0ms, 200ms or 2000ms, which holds ua-b's media back until
 that long after the connect; T5 with variant port-block, which drops
 ua-a's media 3 s after the connect and again, under a second rule, at 8 s;
 T7, which drops every second packet of ua-a's media from 8 s, and needs
-nft_numgen loaded. Another item fails the run. Exit status: 0 when the run
+nft_numgen loaded; and, with pidwatch at PATH, _output/bin/pidwatch by
+default, timing relay-1's exit on the host, M20 with variant stop-relay,
+which stops relay-1 8 s after the connect while ua-c calls ua-d through
+relay-2. Another item fails the run. Exit status: 0 when the run
 check is ok and run.json is written, 1 otherwise, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run
@@ -212,7 +216,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	case "variant":
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, o.nftclock, o.item.CaseID, o.item.Variant, o.seed)
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, o.nftclock, o.pidwatch, o.item.CaseID, o.item.Variant, o.seed)
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
@@ -225,7 +229,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	in.Dir, in.Session, in.Injections = dir, s, s.Call.Injections
-	if o.kind == "variant" && len(s.Call.Injections) > 0 {
+	if o.kind == "variant" && slices.ContainsFunc(s.Call.Injections, func(in runjson.Injection) bool { return in.Observer == "nftclock" }) {
 		sum, err := lab.FileSHA256(o.nftclock)
 		if err != nil {
 			warn(err)
@@ -369,6 +373,7 @@ type runOpts struct {
 	dir, root    string
 	minAvailable string
 	nftclock     string // portblock's and variant's, absolute
+	pidwatch     string // variant's, absolute
 	item         baseline.Item
 	oracle       string
 	seed         uint64
@@ -402,6 +407,7 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		f.StringVar(&o.oracle, "oracle", "", "")
 		// run.json's readers may hold numbers as doubles.
 		f.Uint64Var(&o.seed, "seed", rand.Uint64N(1<<53), "")
+		f.StringVar(&o.pidwatch, "pidwatch", "_output/bin/pidwatch", "")
 		fallthrough
 	default:
 		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
@@ -412,9 +418,12 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	if err := f.Parse(args[1:]); err != nil {
 		return o, err
 	}
-	if o.nftclock != "" {
+	for _, p := range []*string{&o.nftclock, &o.pidwatch} {
+		if *p == "" {
+			continue
+		}
 		var err error
-		if o.nftclock, err = filepath.Abs(o.nftclock); err != nil {
+		if *p, err = filepath.Abs(*p); err != nil {
 			return o, err
 		}
 	}
