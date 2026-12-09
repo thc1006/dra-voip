@@ -315,25 +315,39 @@ var (
 // run left too little for a valid one: no capture, stderr or promisc
 // reading.
 func captureRecord(in EvidenceInput) *runjson.Capture {
-	cr := in.Session.Setup.Capture
-	pcap := filepath.Join(in.Dir, "capture/bridge.pcap")
-	stderr, err := os.ReadFile(filepath.Join(in.Dir, "capture/tcpdump.stderr"))
-	_, st, rerr := capture.ReadUDP(pcap)
+	c := BridgeCapture(in.Dir, in.Session.Setup.Capture)
 	promisc := promiscSamples(filepath.Join(in.Dir, promiscFile))
-	if cr.Start.IsZero() || err != nil || rerr != nil || len(promisc) == 0 {
+	if c == nil || len(promisc) == 0 {
 		return nil
 	}
-	c := &runjson.Capture{ID: "bridge", Host: runjson.Name(hostRole()), Netns: "rootless-netns", Interface: in.Session.Setup.Bridge,
-		Tcpdump: cr.Tcpdump, Libpcap: cr.Libpcap, Snaplen: int(st.Snaplen),
+	c.Host, c.Netns, c.Interface, c.Promisc = runjson.Name(hostRole()), "rootless-netns", in.Session.Setup.Bridge, promisc
+	if in.Runtime != nil && in.Runtime.Name == "docker" {
+		c.Netns = "host"
+	}
+	if n, err := readTxDropped(in.Dir); err == nil {
+		c.TxDropped = &runjson.TxDropped{Before: n[0], After: n[1], Stats: "bridge-link-stats-before"}
+	}
+	return c
+}
+
+// BridgeCapture returns the record of the bridge capture of the run in
+// dir, which cr recorded, from capture/bridge.pcap and tcpdump's stderr
+// and exit status, or nil if the run left no capture or stderr. The
+// caller says where it ran.
+func BridgeCapture(dir string, cr CaptureRecord) *runjson.Capture {
+	pcap := filepath.Join(dir, "capture/bridge.pcap")
+	stderr, err := os.ReadFile(filepath.Join(dir, "capture/tcpdump.stderr"))
+	_, st, rerr := capture.ReadUDP(pcap)
+	if cr.Start.IsZero() || err != nil || rerr != nil {
+		return nil
+	}
+	c := &runjson.Capture{ID: "bridge", Tcpdump: cr.Tcpdump, Libpcap: cr.Libpcap, Snaplen: int(st.Snaplen),
 		Start: cr.Start, End: cr.End, Stderr: string(stderr), Stop: runjson.CaptureStop{Signal: "none", ExitCode: -1},
-		TailComplete: !st.IncompleteTail, StatsPrinted: tcpdumpCaptured.Match(stderr), Promisc: promisc,
+		TailComplete: !st.IncompleteTail, StatsPrinted: tcpdumpCaptured.Match(stderr),
 		PCAP: "bridge-pcap", StderrFile: "bridge-stderr"}
 	// libpcap's name, as run.json wants; st.LinkType is gopacket's.
 	if m := tcpdumpLinkType.FindSubmatch(stderr); m != nil {
 		c.LinkType = runjson.LinkType(m[1])
-	}
-	if in.Runtime != nil && in.Runtime.Name == "docker" {
-		c.Netns = "host"
 	}
 	for _, a := range cr.Argv {
 		c.ImmediateMode = c.ImmediateMode || slices.Contains(strings.Fields(a), "--immediate-mode")
@@ -342,7 +356,7 @@ func captureRecord(in EvidenceInput) *runjson.Capture {
 		c.Stop.Signal, c.Stop.At = "SIGINT", &cr.SignalAt
 	}
 	// down writes it once tcpdump has exited.
-	if b, err := os.ReadFile(filepath.Join(in.Dir, "capture/tcpdump.exit")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, "capture/tcpdump.exit")); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
 			c.Stop.ExitCode = n
 		}
@@ -356,9 +370,6 @@ func captureRecord(in EvidenceInput) *runjson.Capture {
 	if m := tcpdumpByInterface.FindSubmatch(stderr); m != nil && c.StatsPrinted {
 		n, _ := strconv.Atoi(string(m[1]))
 		c.DroppedByInterface = &n
-	}
-	if n, err := readTxDropped(in.Dir); err == nil {
-		c.TxDropped = &runjson.TxDropped{Before: n[0], After: n[1], Stats: "bridge-link-stats-before"}
 	}
 	if at, ok, err := capture.LastRecordTime(pcap); err == nil && ok {
 		at = utc(at)

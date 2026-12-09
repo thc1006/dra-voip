@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"net/netip"
+	"path/filepath"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -71,6 +72,18 @@ func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, 
 	}
 	whole, _ := h.Complete(f.ConnectAt, f.IntervalEnd)
 	return &out, whole
+}
+
+// BridgeCaptureHealth returns the health of the bridge capture cp of call
+// c on t in the run in dir, and whether it is whole from the connect to
+// the first BYE; nil without the caller's INVITE or the capture.
+func BridgeCaptureHealth(dir string, cp runjson.Capture, t topology.Topology, c Call) (*runjson.CaptureHealth, bool) {
+	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		return nil, false
+	}
+	_, legs, _ := sipCall(udps, t, c)
+	return captureHealth(cp, udps, t, c, legs)
 }
 
 // callTimes returns the capture times of call c's first INVITE from the
