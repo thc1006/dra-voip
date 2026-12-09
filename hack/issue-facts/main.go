@@ -18,13 +18,14 @@ limitations under the License.
 // issue from the run.json of a formal run whose verdict is FAIL or INVALID.
 // People write the rest.
 //
-// Usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON
+// Usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] [-attempt ATTEMPT.json]... RUN.JSON
 //
 // It writes DIR/<caseID>-<runID>.md and never overwrites one. The stage
 // comes from the case table of docs/acceptance.md, the one with the
 // columns Case, Stage and Formal environment, and the run must be in the
 // formal environment of the case. FIRST.json is the first run of the case
-// that did not pass, if it was not this one.
+// that did not pass, if it was not this one. For a FAIL, ATTEMPT.json are
+// failing runs of attempts 1 and 2 of the same series, one for each.
 //
 // The draft copies text from run.json, such as reasons and kernel
 // releases, into a public issue. Check it with
@@ -50,7 +51,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-const usage = "usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] RUN.JSON"
+const usage = "usage: issue-facts -out DIR -acceptance docs/acceptance.md [-first FIRST.json] [-attempt ATTEMPT.json]... RUN.JSON"
 
 // help follows usage for -h.
 const help = "Check the draft with hack/verify-evidence-mask.sh DIR before posting it."
@@ -63,8 +64,8 @@ const maxSize = 4 << 20
 // maxTable bounds docs/acceptance.md, which is under 8 KB.
 const maxTable = 1 << 20
 
-// failAssumes says what a FAIL draft takes on trust.
-const failAssumes = "the verdict FAIL assumes that attempts 1 and 2 of the case failed too; issue-facts read only this run"
+// failAssumes says what a FAIL draft without -attempt takes on trust.
+const failAssumes = "the verdict FAIL assumes that attempts 1 and 2 of the case failed too; issue-facts read only this run, and -attempt would check them"
 
 // maxObserved bounds the lines of Observed result, since a run may have
 // thousands of calls, and maxBody is the most characters GitHub takes in
@@ -104,6 +105,11 @@ func runTo(args []string, notes io.Writer) (string, error) {
 	out := fs.String("out", "", "existing directory to write the draft into")
 	table := fs.String("acceptance", "", "docs/acceptance.md, for the stage of the case")
 	firstPath := fs.String("first", "", "run.json of the first run that did not pass, if not this one")
+	var attempts []string
+	fs.Func("attempt", "run.json of a failing run of attempt 1 or 2, for a FAIL", func(p string) error {
+		attempts = append(attempts, p)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return "", err
 	}
@@ -125,6 +131,13 @@ func runTo(args []string, notes io.Writer) (string, error) {
 		return "", err
 	}
 	if err := setsVerdict(r); err != nil {
+		return "", err
+	}
+	note := ""
+	if verdict == "FAIL" && len(attempts) == 0 {
+		note = failAssumes
+	}
+	if err := checkAttempts(r, attempts); err != nil {
 		return "", err
 	}
 	first := r
@@ -149,7 +162,7 @@ func runTo(args []string, notes io.Writer) (string, error) {
 	if env := row["Formal environment"]; !slices.Contains(strings.Split(env, " and "), string(r.Environment)) {
 		return "", fmt.Errorf("%s ran in %s, but the formal environment of %s is %s, so it sets no verdict", fs.Arg(0), r.Environment, r.CaseID, env)
 	}
-	text, err := facts(r, first, stage, verdict, cause)
+	text, err := facts(r, first, stage, verdict, cause, note)
 	if err != nil {
 		return "", err
 	}
@@ -163,8 +176,8 @@ func runTo(args []string, notes io.Writer) (string, error) {
 		// A partial draft left behind would make the next attempt fail.
 		return "", errors.Join(err, os.Remove(path))
 	}
-	if verdict == "FAIL" {
-		_, _ = fmt.Fprintln(notes, "issue-facts: note:", failAssumes)
+	if note != "" {
+		_, _ = fmt.Fprintln(notes, "issue-facts: note:", note)
 	}
 	return path, nil
 }
@@ -221,11 +234,50 @@ func checkFirst(r, first runjson.Run) error {
 	return nil
 }
 
+// checkAttempts checks that paths, if any, are failing runs of attempts 1
+// and 2 of r's series, one for each, so that r's case is FAIL.
+func checkAttempts(r runjson.Run, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if r.Verdict.Value != "FAIL" {
+		return fmt.Errorf("-attempt is for a FAIL, and the verdict is %s", r.Verdict.Value)
+	}
+	seen := map[int]bool{}
+	for _, p := range paths {
+		a, err := read(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case a.Purpose != "formal" || a.Role != r.Role:
+			err = errors.New("is not a formal round")
+		case a.CaseID != r.CaseID || a.Environment != r.Environment || a.Series != r.Series || a.PlanSHA256 != r.PlanSHA256:
+			err = fmt.Errorf("is not of series %d of %s in %s with the same plan", r.Series, r.CaseID, r.Environment)
+		case a.Attempt != 1 && a.Attempt != 2:
+			err = fmt.Errorf("is attempt %d, not 1 or 2", a.Attempt)
+		case seen[a.Attempt]:
+			err = fmt.Errorf("is attempt %d again", a.Attempt)
+		case a.Verdict.Value != "FAIL":
+			err = fmt.Errorf("has the verdict %s, so the case is not FAIL", a.Verdict.Value)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		seen[a.Attempt] = true
+	}
+	if !seen[1] || !seen[2] {
+		return errors.New("-attempt needs a run of attempt 1 and one of attempt 2")
+	}
+	return nil
+}
+
 // setsVerdict checks that r is the run that sets the verdict of its case,
 // as docs/acceptance.md defines the verdicts: the third for FAIL, since
 // all three runs fail, and the rerun of a voided or invalid run for an
 // INVALID not traced to the environment. issue-facts sees only r, so for
-// FAIL it assumes that attempts 1 and 2 failed too, and says so.
+// FAIL it assumes that attempts 1 and 2 failed too, unless checkAttempts
+// read them.
 func setsVerdict(r runjson.Run) error {
 	voided := func(rr runjson.Rerun) bool { return rr.Category == "void-or-invalid" }
 	switch v := r.Verdict; {
@@ -337,10 +389,10 @@ func tableCells(line string) []string {
 // not be estimated. The form shows Environment and versions as a
 // code block, so the draft does not fence it.
 // first is the first run of the case that did not pass, r itself if
-// none came before. Text from run.json is code in the Markdown fields,
+// none came before; note, if set, is what the draft takes on trust. Text from run.json is code in the Markdown fields,
 // and it fails if a string it prints holds a character that could end a
 // line or hide text.
-func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
+func facts(r, first runjson.Run, stage, verdict, cause, note string) (string, error) {
 	var b strings.Builder
 	var err error
 	p := func(format string, args ...any) {
@@ -352,8 +404,8 @@ func facts(r, first runjson.Run, stage, verdict, cause string) (string, error) {
 		fmt.Fprintf(&b, format+"\n", args...)
 	}
 	p("<!-- Facts drafted by hack/issue-facts from run.json. Paste each field into the field of the same name in the failing acceptance case form, and write the others. -->\n")
-	if verdict == "FAIL" {
-		p("<!-- Check before posting: %s. -->\n", failAssumes)
+	if note != "" {
+		p("<!-- Check before posting: %s. -->\n", note)
 	}
 	p("### Case\n\n%s\n", r.CaseID)
 	p("### Stage\n\n%s\n", stage)

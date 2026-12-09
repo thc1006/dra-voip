@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -197,6 +198,55 @@ func TestFailAssumes(t *testing.T) {
 	}
 }
 
+// TestAttempts checks that -attempt takes failing runs of attempts 1 and
+// 2 of the series, and that the draft then assumes nothing.
+func TestAttempts(t *testing.T) {
+	fail := runjson.Verdict{Value: "FAIL", Cause: "project", Reasons: reasons}
+	attempt := func(n int, v runjson.Verdict, mod func(r *runjson.Run)) string {
+		return failing(t, v, func(r *runjson.Run) {
+			r.RunID = runjson.RunID(fmt.Sprintf("20261207T080000Z-0aa%d", n))
+			earlier(r)
+			r.Attempt = n
+			if mod != nil {
+				mod(r)
+			}
+		})
+	}
+	in, one, two := failing(t, fail, nil), attempt(1, fail, nil), attempt(2, fail, nil)
+	var out, errOut bytes.Buffer
+	if code := cli([]string{"-out", t.TempDir(), "-acceptance", acceptance, "-attempt", one, "-attempt", two, in}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, %s", code, errOut.String())
+	}
+	if b, err := os.ReadFile(strings.TrimSpace(out.String())); err != nil || strings.Contains(string(b), "assumes") || errOut.Len() > 0 {
+		t.Errorf("err %v, stderr %q, draft\n%s", err, errOut.String(), b)
+	}
+	invalid := runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: reasons}
+	for _, tc := range []struct {
+		name, in string
+		attempts []string
+		want     string
+	}{
+		{"one only", in, []string{one}, "attempt 1 and one of attempt 2"},
+		{"twice", in, []string{one, one, two}, "attempt 1 again"},
+		{"attempt 3", in, []string{one, in}, "attempt 3, not 1 or 2"},
+		{"invalid", in, []string{one, attempt(2, invalid, nil)}, "verdict INVALID"},
+		{"other series", in, []string{one, attempt(2, fail, func(r *runjson.Run) { r.Series = 2 })}, "not of series 1 of M01"},
+		{"diagnostic", in, []string{one, attempt(2, fail, func(r *runjson.Run) { r.Role, r.Series, r.Diagnoses = "diagnostic", 2, 1 })}, "not a formal round"},
+		{"not FAIL", failing(t, invalid, nil), []string{one, two}, "-attempt is for a FAIL"},
+	} {
+		args := []string{"-out", t.TempDir(), "-acceptance", acceptance}
+		for _, a := range tc.attempts {
+			args = append(args, "-attempt", a)
+		}
+		if _, err := run(append(args, tc.in)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.want)
+		}
+		if names, _ := os.ReadDir(args[1]); len(names) > 0 {
+			t.Errorf("%s: wrote %v", tc.name, names)
+		}
+	}
+}
+
 // TestObservedSize checks that Observed result stays short with many
 // calls, and that a draft GitHub would refuse is not written.
 func TestObservedSize(t *testing.T) {
@@ -221,7 +271,7 @@ func TestObservedSize(t *testing.T) {
 		}
 		r.Directions = append(r.Directions, d)
 	}
-	got, err := facts(r, r, "G2", "FAIL", "Unknown")
+	got, err := facts(r, r, "G2", "FAIL", "Unknown", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +280,7 @@ func TestObservedSize(t *testing.T) {
 		t.Errorf("%d characters, Observed result:\n%s", len(got), observed)
 	}
 	r.Verdict.Reasons = []runjson.Reason{runjson.Reason("content/sdp: " + strings.Repeat("x", 65536))}
-	if _, err := facts(r, r, "G2", "FAIL", "Unknown"); err == nil || !strings.Contains(err.Error(), "65536") {
+	if _, err := facts(r, r, "G2", "FAIL", "Unknown", ""); err == nil || !strings.Contains(err.Error(), "65536") {
 		t.Errorf("long reason: err = %v", err)
 	}
 }
