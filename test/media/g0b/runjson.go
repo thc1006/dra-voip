@@ -252,6 +252,7 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 			From: w.From.UTC(), To: w.To.UTC(), Source: "steal-time", Record: ref("steal-" + lab.HostRole),
 			Detail: fmt.Sprintf("steal over %.2f of the lab host's CPU time between samples about 1 s apart", StealThreshold)})
 	}
+	l.Maintenance = append(l.Maintenance, runWindows(s, ref)...)
 	k.Before = kernelReadings(kernelStates(s.Gates.Host, s.Gates.VMs), ref("kernel-before"))
 	if s.Measured {
 		after := kernelStates(s.After.Host, s.After.VMs)
@@ -259,6 +260,30 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 		k.TaintAdded = s.After.TaintAdded != 0
 	}
 	return l, nil
+}
+
+// runWindows are the maintenance windows of the sources other than steal
+// time that fired in run s: a machine that booted again, a clock chronyd
+// stepped, kernel clock messages. None tells when within the run, so each
+// window is the whole run.
+func runWindows(s Session, ref func(string) runjson.ID) []runjson.Maintenance {
+	var out []runjson.Maintenance
+	add := func(src runjson.MaintenanceSource, m, record, detail string) {
+		out = append(out, runjson.Maintenance{ID: runjson.ID(string(src) + "-" + m), From: s.Start.UTC(), To: s.End.UTC(),
+			Source: src, Record: ref(record), Detail: detail})
+	}
+	for _, m := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(s.BootChanged, s.After.BootIDChanged)))) {
+		add("boot-id-change", m, "kernel-after", m+" booted again during the run")
+	}
+	for _, m := range s.Stepped {
+		add("clock-step", m, "chronyd-"+m, "chronyd stepped the clock of "+m)
+	}
+	for _, rec := range s.Monitors {
+		if rec.Source == "kernel-clock-message" && rec.Samples > 0 {
+			add("kernel-clock-message", rec.Host, "kernel-"+rec.Host, fmt.Sprintf("%d kernel clock messages on %s", rec.Samples, rec.Host))
+		}
+	}
+	return out
 }
 
 // monitored are the sources of maintenance windows a run watches.
@@ -735,6 +760,9 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 			fileEntry{"chronyd-" + m, "chronyd-log", "lab/chronyd-" + m + ".txt"})
 	}
 	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"})
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Boot...) {
+		list = append(list, fileEntry{"kernel-" + m, "kernel-log", "lab/kernel-" + m + ".txt"})
+	}
 	list = append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
 		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
 		fileEntry{"bridge-netfilter-before", "bridge-netfilter", "lab/before/host.json"},

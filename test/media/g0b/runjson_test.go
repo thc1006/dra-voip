@@ -681,6 +681,33 @@ func TestEvidenceUnrecordedUA(t *testing.T) {
 	}
 }
 
+func TestEvidenceRunWindows(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	ua2 := s.After.VMs["ua-2"]
+	ua2.Kernel.BootID = "ua-2-second-boot"
+	s.After.VMs = maps.Clone(s.After.VMs)
+	s.After.VMs["ua-2"] = ua2
+	s.BootChanged, s.After.BootIDChanged, s.Stepped = []string{"ua-2"}, []string{"ua-2"}, []string{"ua-1"}
+	s.Monitors = []MonitorRecord{{Source: "kernel-clock-message", Host: "cp", Samples: 2}, {Source: "kernel-clock-message", Host: "ua-1"}}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range r.Lab.Maintenance {
+		if m.Record == "" || !m.From.Equal(r.Start) || !m.To.Equal(r.End) {
+			t.Errorf("window %+v: want a record and the whole run", m)
+		}
+		got = append(got, string(m.ID))
+	}
+	if want := []string{"boot-id-change-ua-2", "clock-step-ua-1", "kernel-clock-message-cp"}; !slices.Equal(got, want) {
+		t.Errorf("windows %q, want %q", got, want)
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^lab\.maintenance`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+}
+
 func TestWriteRunJSONRefusesInvalid(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	d.Build.Commit = ""
