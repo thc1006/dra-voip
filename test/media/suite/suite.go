@@ -23,9 +23,12 @@ package suite
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -70,6 +73,29 @@ func Plan(items []baseline.Item, attempts int, seed uint64) []Run {
 		}
 	}
 	return runs
+}
+
+// Only returns, in their order, the items that list names. list is a
+// comma-separated list of CASE, for each variant of the case, or
+// CASE/VARIANT. Each name must name an item.
+func Only(items []baseline.Item, list string) ([]baseline.Item, error) {
+	names := strings.Split(list, ",")
+	named := func(it baseline.Item, name string) bool {
+		caseID, variant, ok := strings.Cut(name, "/")
+		return it.CaseID == caseID && (!ok || it.Variant == variant)
+	}
+	for _, n := range names {
+		if !slices.ContainsFunc(items, func(it baseline.Item) bool { return named(it, n) }) {
+			return nil, fmt.Errorf("no item %q", n)
+		}
+	}
+	var out []baseline.Item
+	for _, it := range items {
+		if slices.ContainsFunc(names, func(n string) bool { return named(it, n) }) {
+			out = append(out, it)
+		}
+	}
+	return out, nil
 }
 
 // Load reads dir's suite.json.

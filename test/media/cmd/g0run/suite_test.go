@@ -158,3 +158,23 @@ func TestSuiteCaptureRefusesOtherOracle(t *testing.T) {
 		t.Errorf("suite capture with another oracle = %d, stderr %q; want 1 and the two hashes", rc, &stderr)
 	}
 }
+
+func TestSuiteNewOnly(t *testing.T) {
+	_, oracleFile := newScratchSuite(t)
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-allow-unapproved", "-only", "T8/400ms,M01"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new -only = %d, stderr %s", rc, &stderr)
+	}
+	s, err := suite.Load(strings.TrimSpace(stdout.String()))
+	var runs []string
+	for _, r := range s.Runs {
+		runs = append(runs, r.CaseID)
+	}
+	slices.Sort(runs)
+	if want := []string{"M01", "M01", "M01", "T8", "T8", "T8"}; err != nil || !slices.Equal(runs, want) {
+		t.Errorf("runs %q, %v; want %q", runs, err, want)
+	}
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-allow-unapproved", "-only", "M02"}, &stdout, &stderr); rc != 2 {
+		t.Errorf("suite new -only M02 = %d, want 2", rc)
+	}
+}

@@ -38,7 +38,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/suite"
 )
 
-const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N]
+const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST]
        g0run suite capture -dir DIR -oracle FILE [-- VARIANT-FLAGS...]
        g0run suite analyze -dir DIR
 
@@ -47,7 +47,9 @@ g0a-docker, with oracle FILE: three rounds of every item, each in an
 order shuffled by seed N, random by default. It makes the suite's
 directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
-the suite goes under _output/scratch instead.
+the suite goes under _output/scratch instead. With -only, the suite
+runs only the items LIST names, comma-separated, each as CASE for all
+its variants or as CASE/VARIANT.
 
 suite capture runs, in order, each run of the suite in DIR that is not
 captured yet, as g0run variant -out-root DIR runs it with
@@ -100,6 +102,7 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("suite "+args[0], flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	env, oracleFile, root, dir := f.String("env", "", ""), f.String("oracle", "", ""), f.String("out-root", "", ""), f.String("dir", "", "")
+	only := f.String("only", "", "")
 	allow := f.Bool("allow-unapproved", false, "")
 	// run.json's readers may hold numbers as doubles.
 	seed := f.Uint64("seed", rand.Uint64N(1<<53), "")
@@ -129,7 +132,13 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	case "capture":
 		err = capture(*dir, *oracleFile, f.Args(), stdout, stderr)
 	default:
-		err = newSuite(stdout, runjson.Environment(*env), *oracleFile, *root, *allow, *seed)
+		items := baseline.Items(runjson.Environment(*env))
+		if *only != "" {
+			if items, err = suite.Only(items, *only); err != nil {
+				return usage(err)
+			}
+		}
+		err = newSuite(stdout, runjson.Environment(*env), items, *oracleFile, *root, *allow, *seed)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "g0run suite %s: %v\n", args[0], err)
@@ -138,13 +147,13 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func newSuite(stdout io.Writer, env runjson.Environment, oracleFile, root string, allow bool, seed uint64) error {
+func newSuite(stdout io.Writer, env runjson.Environment, items []baseline.Item, oracleFile, root string, allow bool, seed uint64) error {
 	sum, approved, err := suite.OracleSHA256(oracleFile, allow)
 	if err != nil {
 		return err
 	}
 	s := suite.Suite{ID: g0a.NewRunID(), Environment: env, Purpose: "baseline", Seed: seed, OracleSHA256: sum, Unapproved: !approved}
-	s.Runs = suite.Plan(baseline.Items(env), 3, seed)
+	s.Runs = suite.Plan(items, 3, seed)
 	if !approved {
 		root = suite.Scratch
 	}

@@ -93,3 +93,29 @@ func TestSaveLoad(t *testing.T) {
 		t.Errorf("Save left %s.tmp: %v", File, err)
 	}
 }
+
+func TestOnly(t *testing.T) {
+	items := baseline.Items("g0a-podman")
+	for _, tc := range []struct {
+		list string
+		want []string
+	}{
+		{"T8", []string{"T8 1.5s", "T8 400ms"}},
+		{"T8/400ms,M01", []string{"M01 ", "T8 400ms"}},
+		{"T2", []string{"T2 "}},
+	} {
+		got, err := Only(items, tc.list)
+		var names []string
+		for _, it := range got {
+			names = append(names, it.CaseID+" "+it.Variant)
+		}
+		if err != nil || !slices.Equal(names, tc.want) {
+			t.Errorf("Only(%q) = %q, %v; want %q", tc.list, names, err, tc.want)
+		}
+	}
+	for _, list := range []string{"T8/2s", "M02", "", "M01,"} {
+		if _, err := Only(items, list); err == nil {
+			t.Errorf("Only(%q) = nil error, want one", list)
+		}
+	}
+}
