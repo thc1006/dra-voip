@@ -57,8 +57,8 @@ lab variant runs the call as item C, variant V, of the G0b baseline,
 with FILE's sha256 and the seed N, random by default, and writes
 checks.txt in place of smoke.txt. Nothing judges the run yet, which its
 outcome says. A check run's outcome also says it counts toward no
-baseline. G0b runs crosstalk different-relay, M20 port-block and
-wrong-advertised-ip, the oracle's self-tests, T1 and T3 to T8 so far.
+baseline. G0b runs crosstalk, M20 port-block and wrong-advertised-ip,
+the oracle's self-tests, T1 and T3 to T8 so far.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -221,6 +221,7 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	d := labDeps(a.state)
+	d.Topology = a.item.Topology(d.Topology)
 	sets, err := g0b.MachineSets(d.Lab, d.Topology, a.call, a.item.ExtraClock()...)
 	if err != nil {
 		warn(err)

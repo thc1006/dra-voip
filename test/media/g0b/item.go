@@ -112,7 +112,8 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{hold: match, timed: []g0a.Timed{{After: delay, ID: g0a.UnblockID, Kind: "unblock"}}}, err
 	case it.CaseID == "T6" && it.Variant == "no-auto-rec":
 		return setup{noAutoRec: true}, nil
-	case it.CaseID == "crosstalk" && it.Variant == "different-relay":
+	case it.CaseID == "crosstalk" && (it.Variant == "different-relay" || it.Variant == "same-relay"):
+		// Item.Topology routes same-relay's calls.
 		return setup{}, nil
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
@@ -190,6 +191,15 @@ func wrapperReads(d Deps, env map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// Topology returns t with the relay sets of a run of it: crosstalk
+// same-relay puts every caller in relay-1's set.
+func (it *Item) Topology(t topology.Topology) topology.Topology {
+	if it != nil && it.CaseID == "crosstalk" && it.Variant == "same-relay" {
+		return kamailiocfg.Variant{SameRelay: true}.Topology(t)
+	}
+	return t
 }
 
 // calls are the calls of a run of it: c and, in a crosstalk item, ua-c's

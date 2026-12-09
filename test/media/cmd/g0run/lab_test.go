@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,6 +97,28 @@ func TestLabVariant(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(out, "checks.txt"))
 	if err != nil || !bytes.Equal(b, stdout.Bytes()) || !strings.HasPrefix(string(b), "G0b selftest 2 check run ") {
 		t.Errorf("checks.txt %q, %v", b, err)
+	}
+}
+
+// Crosstalk same-relay routes ua-c, like ua-a, through relay-1.
+func TestLabVariantSameRelay(t *testing.T) {
+	fakeLab(t, "")
+	fake := runLab
+	sets := map[string]int{}
+	runLab = func(ctx context.Context, d g0b.Deps, rc g0b.RunContext, c g0a.Call) (g0b.Session, error) {
+		sets[rc.Item.Variant] = d.Topology.Sets["ua-c"]
+		return fake(ctx, d, rc, c)
+	}
+	file := filepath.Join("..", "..", "oracle", "testdata", "oracle-v1.json")
+	for _, v := range []string{"different-relay", "same-relay"} {
+		args := []string{"lab", "variant", "-case", "crosstalk", "-variant", v, "-purpose", "check", "-oracle", file,
+			"-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run")}
+		if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+			t.Fatalf("%s: exit %d", v, code)
+		}
+	}
+	if want := map[string]int{"different-relay": 2, "same-relay": 1}; !maps.Equal(sets, want) {
+		t.Errorf("ua-c's relay set by variant %v, want %v", sets, want)
 	}
 }
 

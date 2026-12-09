@@ -126,23 +126,25 @@ func TestUARuns(t *testing.T) {
 }
 
 func TestUARunsTwoCalls(t *testing.T) {
-	it := &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}, Seed: 1351}
-	uas, err := uaRuns(topology.G0b(), RunContext{RunID: testRunID, Item: it}, m01)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, ua := range uas {
-		got = append(got, fmt.Sprintf("%s %v", ua.name, ua.after))
-	}
-	// 1351 % 501 ms.
-	if want := []string{"ua-b 0s", "ua-d 0s", "ua-a 0s", "ua-c 349ms"}; !slices.Equal(got, want) {
-		t.Errorf("UAs in start order %q, want %q", got, want)
-	}
-	s, _ := runFakeItem(t, &fakeOps{}, it)
-	for _, ua := range []string{"ua-c", "ua-d"} {
-		if _, err := os.Stat(filepath.Join(s.Dir, ua, "in", "tone.wav")); err != nil {
-			t.Errorf("%s: no play file: %v", ua, err)
+	for _, v := range []string{"different-relay", "same-relay"} {
+		it := &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: v}, Seed: 1351}
+		uas, err := uaRuns(it.Topology(topology.G0b()), RunContext{RunID: testRunID, Item: it}, m01)
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		var got []string
+		for _, ua := range uas {
+			got = append(got, fmt.Sprintf("%s %v", ua.name, ua.after))
+		}
+		// 1351 % 501 ms.
+		if want := []string{"ua-b 0s", "ua-d 0s", "ua-a 0s", "ua-c 349ms"}; !slices.Equal(got, want) {
+			t.Errorf("%s: UAs in start order %q, want %q", v, got, want)
+		}
+		s, _ := runFakeItem(t, &fakeOps{}, it)
+		for _, ua := range []string{"ua-c", "ua-d"} {
+			if _, err := os.Stat(filepath.Join(s.Dir, ua, "in", "tone.wav")); err != nil {
+				t.Errorf("%s, %s: no play file: %v", v, ua, err)
+			}
 		}
 	}
 }
