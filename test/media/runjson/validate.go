@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -836,6 +837,21 @@ func (c *checker) fileRef(r *Run, path string, id ID, kinds ...FileKind) {
 	}
 }
 
+// tcpdumpCount matches a count tcpdump prints on stderr when it stops.
+var tcpdumpCount = regexp.MustCompile(`(?m)^([0-9]+) packets? (captured|received by filter|dropped by kernel)$`)
+
+// mayHaveLost reports whether what tcpdump printed leaves open that cp
+// lost a packet: no statistics, a kernel or interface drop, or a packet
+// its filter received that it neither captured nor dropped.
+func (cp Capture) mayHaveLost() bool {
+	n := map[string]int{}
+	for _, m := range tcpdumpCount.FindAllStringSubmatch(cp.Stderr, -1) {
+		n[m[2]], _ = strconv.Atoi(m[1])
+	}
+	return !cp.StatsPrinted || cp.KernelDrops == nil || *cp.KernelDrops > 0 || cp.DroppedByInterface != nil && *cp.DroppedByInterface > 0 ||
+		n["received by filter"] != n["captured"]+n["dropped by kernel"]
+}
+
 // processes checks the UAs and relays.
 func (c *checker) processes(r *Run) {
 	if len(r.UAs) == 0 && r.g0() && len(r.NotStarted) == 0 && !r.failed("run") {
@@ -880,8 +896,7 @@ func (c *checker) processes(r *Run) {
 		if len(r.Relays) == 0 {
 			c.add("relays", "is required for a G0 run with calls")
 		}
-		dropped := slices.ContainsFunc(r.Captures, func(cp Capture) bool { return cp.KernelDrops != nil && *cp.KernelDrops > 0 })
-		if len(r.NGRequests) == 0 && !dropped {
+		if len(r.NGRequests) == 0 && !slices.ContainsFunc(r.Captures, Capture.mayHaveLost) {
 			c.add("ngRequests", "is required for a G0 run with calls")
 		}
 	}

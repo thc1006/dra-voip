@@ -1685,10 +1685,18 @@ func TestG0Calls(t *testing.T) {
 			r.Captures[0].KernelDrops = new(16)
 			r.NGRequests, r.Events.NGCommands = nil, 0
 		}, "", ""},
-		{"no NG requests, unknown drops", func(r *Run) {
+		{"no NG requests, no statistics", func(r *Run) {
 			r.Captures[0].KernelDrops, r.Captures[0].StatsPrinted = nil, false
 			r.NGRequests, r.Events.NGCommands = nil, 0
-		}, "ngRequests", "is required for a G0 run with calls"},
+		}, "", ""},
+		{"no NG requests, interface drops", func(r *Run) {
+			r.Captures[0].DroppedByInterface = new(3)
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "", ""},
+		{"no NG requests, a packet received but not captured", func(r *Run) {
+			r.Captures[0].Stderr = strings.Replace(r.Captures[0].Stderr, "6012 packets received", "6013 packets received", 1)
+			r.NGRequests, r.Events.NGCommands = nil, 0
+		}, "", ""},
 	})
 }
 
