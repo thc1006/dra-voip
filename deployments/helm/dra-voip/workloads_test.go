@@ -18,12 +18,14 @@ package chart
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -157,6 +159,40 @@ func TestWitnessSourceDefault(t *testing.T) {
 	for _, args := range [][]string{ds.Spec.Template.Spec.Containers[0].Args, d.Spec.Template.Spec.Containers[0].Args} {
 		if !slices.Contains(args, "--witness-source=kamailio") {
 			t.Errorf("args %q, want --witness-source=kamailio among them", args)
+		}
+	}
+}
+
+func TestControllerRelays(t *testing.T) {
+	bin := "/opt/voip-relay/voip-relay"
+	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}}
+	for _, demo := range []bool{false, true} {
+		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
+			"--set", "relay.rtpengineImage=" + rtpengineImage}
+		wantArgs := []string{"--witness-source=kamailio", "--managed-namespaces=relay-a,relay-b", "--relay-image=" + relayImage,
+			"--rtpengine-image=" + rtpengineImage}
+		run := []any{bin, "run"}
+		if demo {
+			args = append(args, "--set", "relay.demoMedia=true")
+			wantArgs = append(wantArgs, "--relay-demo-media")
+			run = append(run, "--demo-media")
+		}
+		objs := mustRender(t, args...)
+		var d appsv1.Deployment
+		get(t, objs, "Deployment", "voip-controller", &d)
+		if got := d.Spec.Template.Spec.Containers[0].Args; !slices.Equal(got, wantArgs) {
+			t.Errorf("demoMedia %v: args %q, want %q", demo, got, wantArgs)
+		}
+		// The containers of relay come before relayContainers.
+		var p admissionv1.ValidatingAdmissionPolicy
+		get(t, objs, "ValidatingAdmissionPolicy", "relay-images.dra.voip", &p)
+		var allowed []any
+		if err := json.Unmarshal([]byte(p.Spec.Variables[0].Expression), &allowed); err != nil || p.Spec.Variables[0].Name != "allowed" {
+			t.Fatalf("variable %+v: %v", p.Spec.Variables[0], err)
+		}
+		want := []any{install, []any{[]any{rtpengineImage}, run, []any{}, []any{bin, "probe"}}, install}
+		if !reflect.DeepEqual(allowed, want) {
+			t.Errorf("demoMedia %v: allowed %v, want %v", demo, allowed, want)
 		}
 	}
 }

@@ -1,0 +1,298 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	coreinformers "k8s.io/client-go/informers/core/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
+)
+
+// inputName is the administrator's list of a managed namespace's relays.
+const inputName = "voip-relays"
+
+// relayInput returns the relays of an input ConfigMap, whose keys name
+// them and whose values are "" or the comma-separated nodes they may run
+// on. It leaves out an entry whose name is not a Pod name, which also
+// keeps the ledger's own keys out, or whose node is not a hostname label.
+func relayInput(cm *corev1.ConfigMap) (map[string][]string, []error) {
+	notHostname := func(n string) bool { return n == "" || len(validation.IsValidLabelValue(n)) > 0 }
+	relays := map[string][]string{}
+	var errs []error
+	for name, v := range cm.Data {
+		if msgs := validation.IsDNS1123Subdomain(name); len(msgs) > 0 {
+			errs = append(errs, fmt.Errorf("%s/%s: relay %q is not a Pod name: %s", cm.Namespace, cm.Name, name, strings.Join(msgs, "; ")))
+			continue
+		}
+		var nodes []string
+		if v != "" {
+			nodes = strings.Split(v, ",")
+		}
+		if i := slices.IndexFunc(nodes, notHostname); i >= 0 {
+			errs = append(errs, fmt.Errorf("%s/%s: relay %s has node %q, not a hostname", cm.Namespace, cm.Name, name, nodes[i]))
+			continue
+		}
+		relays[name] = nodes
+	}
+	return relays, errs
+}
+
+// Relays creates the relay Pods listed in each managed namespace's
+// voip-relays, in three steps: the ledger admits the name, the Pod is
+// created with that name, and the ledger records the Pod's UID. A name in
+// the ledger is never created again, and one left out of the input keeps
+// its Pod.
+type Relays struct {
+	client kubernetes.Interface
+	pod    RelayPod
+	warn   func(ctx context.Context, reason, message string) error
+	log    *slog.Logger
+
+	// The relays admitted by this process whose Pod is not created yet,
+	// by namespace/name.
+	admitted map[string]*corev1.Pod
+	// What was logged once, by message or by reason and relay.
+	logged map[string]bool
+	// When stop last reported each reason/namespace.
+	stopped map[string]time.Time
+	// done is closed when what Start started has ended.
+	done chan struct{}
+}
+
+// NewRelays returns the Relays whose Pods run pod. warn records a Warning
+// Event.
+func NewRelays(c kubernetes.Interface, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
+	return &Relays{client: c, pod: pod, warn: warn, log: log,
+		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}, stopped: map[string]time.Time{}}
+}
+
+// event logs msg and records it as a Warning Event.
+func (r *Relays) event(ctx context.Context, reason, msg string) {
+	r.log.Warn(msg, "reason", reason)
+	if err := r.warn(ctx, reason, msg); err != nil {
+		r.log.Warn("event not recorded", "reason", reason, "err", err)
+	}
+}
+
+// stop reports that ns gets no new relay, at most once a minute for each
+// reason. The relays admitted before are still created.
+func (r *Relays) stop(ctx context.Context, ns, reason, why string) {
+	key := reason + "/" + ns
+	if time.Since(r.stopped[key]) < time.Minute {
+		return
+	}
+	r.stopped[key] = time.Now()
+	r.event(ctx, reason, fmt.Sprintf("%s: %s, so no relay is created there", ns, why))
+}
+
+// relayResync is how often a namespace is synced when nothing changes,
+// which also tries again what failed.
+const relayResync = 30 * time.Second
+
+// Start syncs each of namespaces when one of its ConfigMaps or Pods
+// changes, and every relayResync, until ctx ends.
+func (r *Relays) Start(ctx context.Context, namespaces []string) error {
+	if r.pod.DemoMedia {
+		r.event(ctx, "RelayDemoMedia", "relays run with --demo-media: RTPengine starts without ConfirmStart, so production must not use it")
+	}
+	var mu sync.Mutex
+	changed := map[string]bool{}
+	wake := make(chan struct{}, 1)
+	var informers []cache.SharedIndexInformer
+	for _, ns := range namespaces {
+		mark := func() {
+			mu.Lock()
+			changed[ns] = true
+			mu.Unlock()
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+		h := cache.ResourceEventHandlerFuncs{AddFunc: func(any) { mark() }, UpdateFunc: func(_, _ any) { mark() }, DeleteFunc: func(any) { mark() }}
+		for _, inf := range []cache.SharedIndexInformer{
+			coreinformers.NewConfigMapInformer(r.client, ns, relayResync, cache.Indexers{}),
+			coreinformers.NewPodInformer(r.client, ns, relayResync, cache.Indexers{}),
+		} {
+			if _, err := inf.AddEventHandler(h); err != nil {
+				return err
+			}
+			informers = append(informers, inf)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, inf := range informers {
+		wg.Go(func() { inf.RunWithContext(ctx) })
+	}
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			}
+			mu.Lock()
+			todo := slices.Sorted(maps.Keys(changed))
+			clear(changed)
+			mu.Unlock()
+			for _, ns := range todo {
+				if err := r.sync(ctx, ns); err != nil {
+					r.log.Warn("relays not synced", "namespace", ns, "err", err)
+				}
+			}
+		}
+	})
+	r.done = make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(r.done)
+	}()
+	return nil
+}
+
+// once is true the first time it is called with key.
+func (r *Relays) once(key string) bool {
+	if r.logged[key] {
+		return false
+	}
+	r.logged[key] = true
+	return true
+}
+
+// sync takes each relay of ns as far through the three steps as it goes.
+// A ledger that is missing, or was replaced since the template was
+// created, admits no relay.
+func (r *Relays) sync(ctx context.Context, ns string) error {
+	l, err := r.client.CoreV1().ConfigMaps(ns).Get(ctx, ledgerName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		r.stop(ctx, ns, "LedgerMissing", "the ledger "+ledgerName+" is missing")
+		return r.createAdmitted(ctx, ns)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = r.client.ResourceV1().ResourceClaimTemplates(ns).Get(ctx, templateName, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	hasTemplate := err == nil
+	if marker, ok := l.Data[markerKey]; ok && marker != string(l.UID) || !ok && hasTemplate {
+		r.stop(ctx, ns, "LedgerReplaced", fmt.Sprintf("the ledger %s has %s %q, not its UID %s", ledgerName, markerKey, marker, l.UID))
+		return r.createAdmitted(ctx, ns)
+	}
+	if l, err = r.admit(ctx, l, hasTemplate); err != nil {
+		return err
+	}
+	if err := r.createAdmitted(ctx, ns); err != nil {
+		return err
+	}
+	return r.recordUIDs(ctx, l)
+}
+
+// admit writes each new relay of the input into the ledger l, the point
+// from which its Pod is created, and returns the ledger as written.
+func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate bool) (*corev1.ConfigMap, error) {
+	cms := r.client.CoreV1().ConfigMaps(l.Namespace)
+	in, err := cms.Get(ctx, inputName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return l, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	relays, errs := relayInput(in)
+	for _, err := range errs {
+		if r.once(err.Error()) {
+			r.log.Warn("relay left out", "err", err)
+		}
+	}
+	if !hasTemplate {
+		if l, err = startTemplate(ctx, r.client, l); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(relays)) {
+		if _, ok := l.Data[name]; ok {
+			continue
+		}
+		if l, err = writeLedger(ctx, cms, l, name, ""); err != nil {
+			return nil, err
+		}
+		r.admitted[l.Namespace+"/"+name] = r.pod.pod(l.Namespace, name, relays[name], string(l.UID)+"/"+l.ResourceVersion)
+	}
+	return l, nil
+}
+
+// createAdmitted creates the Pods of the relays of ns that this process
+// admitted, whatever the ledger is now: an admitted name is not given up.
+func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
+	var errs []error
+	for _, key := range slices.Sorted(maps.Keys(r.admitted)) {
+		pod := r.admitted[key]
+		if pod.Namespace != ns {
+			continue
+		}
+		_, err := r.client.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
+		if err != nil && !apierrors.IsAlreadyExists(err) {
+			errs = append(errs, err)
+			continue
+		}
+		r.log.Info("relay created", "namespace", ns, "relay", pod.Name, "admittedBy", pod.Annotations[admittedByAnnotation])
+		delete(r.admitted, key)
+	}
+	return errors.Join(errs...)
+}
+
+// recordUIDs writes into the ledger l the UID of each relay Pod it lacks.
+// It creates no Pod: one admitted before a restart may have been created
+// and deleted.
+func (r *Relays) recordUIDs(ctx context.Context, l *corev1.ConfigMap) error {
+	for _, name := range slices.Sorted(maps.Keys(l.Data)) {
+		if l.Data[name] != "" || r.admitted[l.Namespace+"/"+name] != nil {
+			continue
+		}
+		pod, err := r.client.CoreV1().Pods(l.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			if r.once("RelayNotCreated " + l.Namespace + "/" + name) {
+				r.event(ctx, "RelayNotCreated", fmt.Sprintf("%s/%s is in the ledger with no Pod UID and has no Pod: "+
+					"it is not created, since it may have been created and deleted", l.Namespace, name))
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if l, err = writeLedger(ctx, r.client.CoreV1().ConfigMaps(l.Namespace), l, name, string(pod.UID)); err != nil {
+			return err
+		}
+	}
+	return nil
+}

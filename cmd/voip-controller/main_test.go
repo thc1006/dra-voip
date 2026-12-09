@@ -26,6 +26,11 @@ import (
 	"syscall"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/thc1006/dra-voip/internal/controller"
 )
 
@@ -48,12 +53,14 @@ func (f *fakeClient) Warn(_ context.Context, reason, _ string) error {
 func connect(t *testing.T, c controller.Client) {
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func(string) (controller.Client, error) {
+	newClient = func(string) (controller.Client, kubernetes.Interface, error) {
 		if c == nil {
 			t.Error("connected to the cluster")
-			return nil, errors.New("no client")
+			return nil, nil, errors.New("no client")
 		}
-		return c, nil
+		// With the ledger, the relays send no Event.
+		ledger := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "voip-relays-ledger", Namespace: "voip-ns1"}}
+		return c, fake.NewClientset(ledger), nil
 	}
 }
 
@@ -68,6 +75,7 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 		{[]string{"--witness-source", "bogus"}, `"bogus" is neither`},
 		{[]string{"--witness-source=none", "extra"}, `unexpected argument "extra"`},
 		{[]string{"--witness-source=none", "--bogus"}, "-bogus"},
+		{[]string{"--witness-source=none", "--managed-namespaces=voip-ns1", "--relay-image=r"}, "needs --relay-image and --rtpengine-image"},
 	} {
 		var stderr bytes.Buffer
 		if rc := run(tc.args, &stderr); rc != 2 || !strings.Contains(stderr.String(), tc.want) {
@@ -77,18 +85,22 @@ func TestMainWitnessSourceRequired(t *testing.T) {
 }
 
 func TestMainRunsWitnesses(t *testing.T) {
+	relays := []string{"--managed-namespaces=voip-ns1", "--relay-image=r", "--rtpengine-image=e", "--relay-demo-media"}
 	for _, tc := range []struct {
-		source, want string
-		events       int
+		args   []string
+		want   string
+		events int
 	}{
-		{"none", "watch of EndpointOwnerships ended", 1},
-		{"kamailio", "not implemented", 0},
+		{[]string{"--witness-source=none"}, "watch of EndpointOwnerships ended", 1},
+		{[]string{"--witness-source=kamailio"}, "not implemented", 0},
+		// RelayDemoMedia and WitnessSourceNone.
+		{append([]string{"--witness-source=none"}, relays...), "watch of EndpointOwnerships ended", 2},
 	} {
 		c := &fakeClient{}
 		connect(t, c)
 		var stderr bytes.Buffer
-		if rc := run([]string{"--witness-source", tc.source}, &stderr); rc != 1 || !strings.Contains(stderr.String(), tc.want) || len(c.events) != tc.events {
-			t.Errorf("%s: exit %d, events %q, stderr %q", tc.source, rc, c.events, stderr.String())
+		if rc := run(tc.args, &stderr); rc != 1 || !strings.Contains(stderr.String(), tc.want) || len(c.events) != tc.events {
+			t.Errorf("%q: exit %d, events %q, stderr %q", tc.args, rc, c.events, stderr.String())
 		}
 	}
 }

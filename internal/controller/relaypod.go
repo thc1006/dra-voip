@@ -1,0 +1,99 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"path"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// The claim template of each managed namespace, its one request, where the
+// relay Pod's init container installs voip-relay, and the directory of
+// relay.ReadySocket: internal/relay would link state.db and CDI in here.
+const (
+	templateName = "relay-endpoint"
+	requestName  = "endpoint"
+	relayBin     = "/opt/voip-relay/voip-relay"
+	relayRunDir  = "/run/voip-relay"
+)
+
+// Annotations that record, for diagnosis only, the ledger a template was
+// created with and the ledger write that admitted a relay Pod.
+const (
+	ledgerUIDAnnotation  = "dra.voip/ledger-uid"
+	admittedByAnnotation = "dra.voip/admitted-by-ledger"
+)
+
+// RelayPod is what the relay Pods run.
+type RelayPod struct {
+	// RelayImage installs voip-relay, which runs in RTPengineImage.
+	RelayImage, RTPengineImage string
+	// DemoMedia starts RTPengine without ConfirmStart, for the demo only.
+	DemoMedia bool
+}
+
+// pod is relay name in namespace ns, on one of nodes if any.
+func (p RelayPod) pod(ns, name string, nodes []string, admittedBy string) *corev1.Pod {
+	uid := int64(10001) // authority.RelayUID, which builds only on Linux
+	run := []string{relayBin, "run"}
+	if p.DemoMedia {
+		run = append(run, "--demo-media")
+	}
+	bin := corev1.VolumeMount{Name: "voip-relay", MountPath: path.Dir(relayBin)}
+	sc := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: map[string]string{admittedByAnnotation: admittedBy}},
+		Spec: corev1.PodSpec{
+			HostNetwork: true, RestartPolicy: corev1.RestartPolicyNever,
+			SecurityContext: &corev1.PodSecurityContext{RunAsUser: &uid, RunAsGroup: &uid, RunAsNonRoot: new(true),
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+			ResourceClaims: []corev1.PodResourceClaim{{Name: requestName, ResourceClaimTemplateName: new(templateName)}},
+			Volumes: []corev1.Volume{{Name: "voip-relay", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{Name: "run", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}},
+			InitContainers: []corev1.Container{{Name: "install", Image: p.RelayImage, Command: []string{"voip-relay", "install", relayBin},
+				VolumeMounts: []corev1.VolumeMount{bin}, SecurityContext: sc}},
+			Containers: []corev1.Container{{Name: "relay", Image: p.RTPengineImage, Command: run,
+				Resources:       corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: requestName}}},
+				VolumeMounts:    []corev1.VolumeMount{bin, {Name: "run", MountPath: relayRunDir}},
+				ReadinessProbe:  &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{relayBin, "probe"}}}},
+				SecurityContext: sc}},
+		},
+	}
+	if len(nodes) > 0 {
+		pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+				MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: nodes}},
+			}}},
+		}}
+	}
+	return pod
+}
+
+// claimTemplate asks for one device of the chart's DeviceClass, named after
+// the driver, with no tolerations and no admin access.
+func claimTemplate(ns, ledgerUID string) *resourcev1.ResourceClaimTemplate {
+	return &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: templateName, Namespace: ns, Annotations: map[string]string{ledgerUIDAnnotation: ledgerUID}},
+		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{
+			Requests: []resourcev1.DeviceRequest{{Name: requestName, Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: endpoint.DriverName}}}}}},
+	}
+}

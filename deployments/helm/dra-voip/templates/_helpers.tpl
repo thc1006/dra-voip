@@ -63,15 +63,26 @@ request.userInfo.username == 'system:serviceaccount:{{ include "dra-voip.namespa
 {{- end -}}
 
 {{/*
-CEL: relayContainers as a list of [[image], command, args, readinessProbe];
-Kubernetes' CEL takes no map literal whose values have two types.
+CEL: the containers of relay, then relayContainers, as a list of [[image],
+command, args, readinessProbe]; Kubernetes' CEL takes no map literal whose
+values have two types.
 */}}
 {{- define "dra-voip.relayContainers" -}}
-{{- if not .Values.relayContainers -}}
-{{- fail "relayContainers: list what the relay Pods' containers may run" -}}
+{{- $entries := .Values.relayContainers -}}
+{{- with .Values.relay.image -}}
+{{- $bin := "/opt/voip-relay/voip-relay" -}}
+{{- $run := list $bin "run" -}}
+{{- if $.Values.relay.demoMedia -}}
+{{- $run = append $run "--demo-media" -}}
+{{- end -}}
+{{- $entries = concat (list (dict "image" . "command" (list "voip-relay" "install" $bin))
+  (dict "image" $.Values.relay.rtpengineImage "command" $run "readinessProbe" (list $bin "probe"))) $entries -}}
+{{- end -}}
+{{- if not $entries -}}
+{{- fail "relayContainers: list what the relay Pods' containers may run, or set relay.image" -}}
 {{- end -}}
 {{- $out := list -}}
-{{- range .Values.relayContainers -}}
+{{- range $entries -}}
 {{- if not (regexMatch "^[^@]+@sha256:[0-9a-f]{64}$" (toString .image)) -}}
 {{- fail (printf "relayContainers: image must be NAME@sha256:<64 hex>, not %q" (toString .image)) -}}
 {{- else if not .command -}}

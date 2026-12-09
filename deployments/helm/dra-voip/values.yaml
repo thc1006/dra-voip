@@ -13,9 +13,21 @@ images:
   node: ""
   controller: ""
 
+# The relay Pods voip-controller creates from each managed namespace's
+# ConfigMap voip-relays. With image empty it creates none.
+relay:
+  # voip-relay's image, which installs it, and the RTPengine image it runs
+  # in, by digest.
+  image: ""
+  rtpengineImage: ""
+  # Starts RTPengine without ConfirmStart, for the demo only.
+  # voip-controller records a Warning Event when it is set.
+  demoMedia: false
+
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command
-# must equal one entry's. Required. An entry:
+# must equal one entry's. The entries of relay come first. Required
+# unless relay.image is set. An entry:
 #   - image: NAME@sha256:<64 hex>
 #     command: [/opt/voip-relay/voip-relay, run]
 #     args: []
