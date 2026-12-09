@@ -42,6 +42,7 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
            -machine-uuid UUID -incarnation N
        dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
+       dra-voip-plan plan -inventory FILE -o FILE
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -59,6 +60,10 @@ preflight checks a cluster before dra-voip is installed or upgraded, running
 a copy of itself on each node: with podman exec in the kind node container,
 or with ssh and sudo on the host, of the node's name. It is partial: its
 last line lists the items it does not check yet, and it fails.
+
+plan checks the blocks of an inventory FILE and writes each record's blocks,
+named by device name, to a new file -o. It prints a line for each wrong field
+or collision and then writes nothing.
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
@@ -103,6 +108,7 @@ var subcommands = map[string]func(context.Context, []string, io.Writer) error{
 	"enroll":     enroll,
 	"reenroll":   reenroll,
 	"preflight":  preflight,
+	"plan":       planBlocks,
 	"node-facts": nodeFacts,
 }
 
@@ -266,6 +272,28 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 		return errors.New("an item failed; dra-voip must not be installed")
 	}
 	return nil
+}
+
+func planBlocks(_ context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("plan", flag.ContinueOnError)
+	in := f.String("inventory", "", "")
+	out := f.String("o", "", "")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	inv, err := plan.Load(*in)
+	if err != nil {
+		return err
+	}
+	o, err := plan.Plan(inv)
+	if err != nil {
+		return err
+	}
+	if err := plan.WriteOutput(*out, o); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "planned %d records into %s\n", len(o.Records), *out)
+	return err
 }
 
 // nodeFacts is what preflight runs on each node; it prints JSON.

@@ -17,8 +17,10 @@ limitations under the License.
 package plan
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"slices"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -97,4 +99,25 @@ func (o *Output) add(b endpoint.Placed) {
 	o.Records[i].Blocks = append(o.Records[i].Blocks, v1alpha1.BlockEntry{Name: b.Name, AdvertisedIP: k.AdvertisedIP.String(),
 		MediaFirst: int64(k.MediaFirst), MediaLast: int64(k.MediaLast), GateIngress: l(k.GateIngress), RelayBackend: l(k.RelayBackend),
 		KamailioSetID: k.KamailioSetID, Authority: string(k.Authority), Retired: b.Retired})
+}
+
+// WriteOutput writes o as JSON to a new file at path. It replaces no file
+// and follows no symlink there, so it cannot overwrite the inventory.
+func WriteOutput(path string, o *Output) error {
+	b, err := json.MarshalIndent(o, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(b, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }
