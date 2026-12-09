@@ -118,7 +118,9 @@ func failed(it Item, js []judge.Judgment) (string, bool) {
 
 // holds decides an outcome from judgments with no failure that undoes
 // it; seen is false when the declared result is missing. An item
-// declared fail holds if each declared check fails, whatever else fails.
+// declared fail holds if each declared check fails, whatever else fails;
+// a declared check that holds, or has no judgment with nothing void, is
+// a missing result even beside a void one.
 // A void or injection-invalid item holds if each declared reason is on a
 // judgment with the declared result, whatever else is void. Pass and
 // negative need a judgment of their kind; they and condition need every
@@ -129,14 +131,19 @@ func holds(it Item, js []judge.Judgment) (held, seen bool, why string) {
 		voids := slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void || j.Result == judge.InjectionInvalid })
 		for _, k := range it.Checks {
 			switch res, found := result(js, k); {
-			case !found:
-				// With something void, the analyzer may have had no input for it.
-				return false, voids, fmt.Sprintf("declared check %s has no judgment", k)
+			case !found && !voids:
+				return false, false, fmt.Sprintf("declared check %s has no judgment", k)
 			case res == judge.Holds:
 				return false, false, fmt.Sprintf("declared check %s holds", k)
-			case res != judge.Fail:
-				return false, true, fmt.Sprintf("declared check %s is %s", k, res)
+			case why == "" && !found:
+				// With something void, the analyzer may have had no input for it.
+				why = fmt.Sprintf("declared check %s has no judgment", k)
+			case why == "" && res != judge.Fail:
+				why = fmt.Sprintf("declared check %s is %s", k, res)
 			}
+		}
+		if why != "" {
+			return false, true, why
 		}
 		return true, true, "declared checks fail"
 	case "void", "injection-invalid":

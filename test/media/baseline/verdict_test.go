@@ -116,6 +116,7 @@ func TestOracleErrorHasReason(t *testing.T) {
 		{"T1", "200ms", nil},
 		{"selftest", "2", []judge.Judgment{sdpHolds}},
 		{"selftest", "1", []judge.Judgment{sdpFail}},
+		{"selftest", "1", []judge.Judgment{jd(judge.SDP, judge.Void, "observation-requirement/capture-drops: 1 kernel drop"), jd(judge.Packets, judge.Holds)}},
 		{"T6", "kill", []judge.Judgment{passHolds}},
 	} {
 		it := item(t, c.caseID, c.variant)
