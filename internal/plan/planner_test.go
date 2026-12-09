@@ -17,6 +17,8 @@ limitations under the License.
 package plan
 
 import (
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -101,6 +103,29 @@ func TestPlanCollisions(t *testing.T) {
 			t.Errorf("%s: got %v, want an error with %q", name, err, tc.want)
 		case tc.want != "" && out != nil:
 			t.Errorf("%s: an output with the error", name)
+		}
+	}
+}
+
+func TestLoadOutput(t *testing.T) {
+	out, err := planLab(t, func(_, _ map[string]any) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "plan.json")
+	if err := WriteOutput(p, out); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LoadOutput(p); err != nil || !reflect.DeepEqual(got, out) {
+		t.Errorf("LoadOutput of WriteOutput's file: %v; want the output back", err)
+	}
+	for name, data := range map[string]string{
+		"an inventory":  head + "}",
+		"other kind":    `{"apiVersion": "plan.dra.voip/v1alpha1", "kind": "Inventory", "records": []}`,
+		"unknown field": `{"apiVersion": "plan.dra.voip/v1alpha1", "kind": "Plan", "records": [], "nodes": {}}`,
+	} {
+		if _, err := LoadOutput(writeFile(t, data)); err == nil {
+			t.Errorf("%s: nil error, want one", name)
 		}
 	}
 }

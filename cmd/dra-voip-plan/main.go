@@ -44,6 +44,7 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            -machine-uuid UUID -incarnation N [-kubeconfig FILE]
        dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
        dra-voip-plan plan -inventory FILE -o FILE
+       dra-voip-plan add-block -plan FILE -record NAME [-kubeconfig FILE]
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -65,6 +66,11 @@ last line lists the items it does not check yet, and it fails.
 plan checks the blocks of an inventory FILE and writes each record's blocks,
 named by device name, to a new file -o. It prints a line for each wrong field
 or collision and then writes nothing.
+
+add-block appends to the record NAME the blocks that the plan FILE, written
+by plan, has for it after the ones it has, unless one collides with a block
+of any record in the cluster. Run the nft install script on the record's
+node again before relays use the new blocks.
 
 The subcommands that reach the cluster use -kubeconfig, or else
 $KUBECONFIG, ~/.kube/config or the in-cluster configuration.
@@ -117,6 +123,7 @@ var subcommands = map[string]func(context.Context, []string, io.Writer) error{
 	"reenroll":   reenroll,
 	"preflight":  preflight,
 	"plan":       planBlocks,
+	"add-block":  addBlock,
 	"node-facts": nodeFacts,
 }
 
@@ -303,6 +310,39 @@ func planBlocks(_ context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "planned %d records into %s\n", len(o.Records), *out)
+	return err
+}
+
+func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("add-block", flag.ContinueOnError)
+	planFile := f.String("plan", "", "")
+	name := f.String("record", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	out, err := plan.LoadOutput(*planFile)
+	if err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	added, err := plan.AddBlock(ctx, c, out, *name)
+	if err != nil {
+		return err
+	}
+	if len(added) == 0 {
+		_, err = fmt.Fprintf(stdout, "%s has every block of the plan\n", *name)
+		return err
+	}
+	for _, b := range added {
+		if _, err := fmt.Fprintf(stdout, "added %s to %s\n", b.Name, *name); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintln(stdout, "install the nft counters of the new blocks on the record's node before relays use them")
 	return err
 }
 

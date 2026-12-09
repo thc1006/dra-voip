@@ -19,10 +19,12 @@ package plan
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
 
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -99,6 +101,22 @@ func (o *Output) add(b endpoint.Placed) {
 	o.Records[i].Blocks = append(o.Records[i].Blocks, v1alpha1.BlockEntry{Name: b.Name, AdvertisedIP: k.AdvertisedIP.String(),
 		MediaFirst: int64(k.MediaFirst), MediaLast: int64(k.MediaLast), GateIngress: l(k.GateIngress), RelayBackend: l(k.RelayBackend),
 		KamailioSetID: k.KamailioSetID, Authority: string(k.Authority), Retired: b.Retired})
+}
+
+// LoadOutput reads a file WriteOutput wrote, as strictly as Load.
+func LoadOutput(path string) (*Output, error) {
+	b, err := readFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var o Output
+	if err := files.DecodeStrict(b, &o); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if o.APIVersion != inventoryAPIVersion || o.Kind != "Plan" {
+		return nil, fmt.Errorf("%s: not an apiVersion %s kind Plan", path, inventoryAPIVersion)
+	}
+	return &o, nil
 }
 
 // WriteOutput writes o as JSON to a new file at path. It replaces no file

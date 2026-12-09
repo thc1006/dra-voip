@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,4 +125,32 @@ func symlink(t *testing.T, target, link string) string {
 		t.Fatal(err)
 	}
 	return link
+}
+
+func TestMainAddBlock(t *testing.T) {
+	d := t.TempDir()
+	out := filepath.Join(d, "plan.json")
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"plan", "-inventory", inventory(t, d), "-o", out}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("plan: exit %d, stderr %s", rc, stderr.String())
+	}
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4",
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "worker-a", Incarnation: 1, Reason: "enroll"}}}}}
+	connect(t, c)
+	stdout.Reset()
+	args := []string{"add-block", "-plan", out, "-record", "lab.10.77.0.11"}
+	if rc := Main(args, &stdout, &stderr); rc != 0 {
+		t.Fatalf("exit %d, stderr %s", rc, stderr.String())
+	}
+	got := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(c.updated) != 1 || len(c.updated[0].Blocks) != 4 || len(got) != 5 ||
+		got[0] != "added ep-0cb72c033ccec166614dd336 to lab.10.77.0.11" || !strings.Contains(got[4], "nft counters") {
+		t.Errorf("updates %d, stdout %q; want 4 blocks added and the nft reminder", len(c.updated), got)
+	}
+	if rc := Main(with(args, 2, filepath.Join(d, "none.json")), &stdout, &stderr); rc != 1 {
+		t.Errorf("no plan file: exit %d, want 1", rc)
+	}
+	if rc := Main(args[:3], &stdout, &stderr); rc != 2 {
+		t.Errorf("no -record: exit %d, want 2", rc)
+	}
 }

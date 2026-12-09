@@ -97,12 +97,7 @@ type InventoryBlock struct {
 // decoded strictly, with the apiVersion and kind of an inventory. Plan
 // checks the rest.
 func Load(path string) (*Inventory, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, maxInventory+1))
+	b, err := readFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -113,10 +108,21 @@ func Load(path string) (*Inventory, error) {
 	return inv, nil
 }
 
-func decode(b []byte) (*Inventory, error) {
-	if len(b) > maxInventory {
-		return nil, fmt.Errorf("larger than %d bytes", maxInventory)
+// readFile reads path, which must not be larger than maxInventory.
+func readFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxInventory+1))
+	if err == nil && len(b) > maxInventory {
+		err = fmt.Errorf("%s is larger than %d bytes", path, maxInventory)
+	}
+	return b, err
+}
+
+func decode(b []byte) (*Inventory, error) {
 	var inv Inventory
 	if err := files.DecodeStrict(b, &inv); err != nil {
 		return nil, err
