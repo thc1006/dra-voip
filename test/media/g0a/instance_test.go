@@ -50,7 +50,7 @@ func TestCheckCleanInstancePrints(t *testing.T) {
 		on("ps -a --filter label=io.dravoip.tool=g0run", fixed("dravoip-g0a-relay-1\n", nil)).
 		on("network ls --filter label=io.dravoip.tool=g0run", fixed("dravoip-g0a\n", nil)).
 		on("image exists "+kamailiocfg.Image, fixed("", exit(1)))
-	err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers)
+	err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false)
 	wantErr(t, err, g0aPodman+"rm -f dravoip-g0a-relay-1", g0aPodman+"network rm dravoip-g0a", g0aPodman+"pull "+kamailiocfg.Image)
 	noRemovals(t, f)
 	// Only the count of running containers reads the default instance.
@@ -115,11 +115,11 @@ func TestCheckCleanInstanceConmon(t *testing.T) {
 	other := instanceConmon("abc", "dravoip-g0a-relay-1", home+"/.local/share/containers/storage", fmt.Sprintf("/run/user/%d/containers", os.Getuid()))
 	useProc(t, fakeProc(t, map[int][]string{4242: other}))
 	f := cleanHost(t)
-	if err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers); err != nil {
+	if err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false); err != nil {
 		t.Errorf("a conmon of the default instance counted: %v", err)
 	}
 	useProc(t, fakeProc(t, map[int][]string{4242: other, 4343: instanceConmon("bcd", "dravoip-g0a-relay-1", g0aRoot, g0aRunRoot)}))
-	err := CheckClean(t.Context(), inInstance(t, cleanHost(t).runtime()), topology.G0a(), m01, runContainers)
+	err := CheckClean(t.Context(), inInstance(t, cleanHost(t).runtime()), topology.G0a(), m01, runContainers, false)
 	wantErr(t, err, "conmon pid 4343 of dravoip-g0a-relay-1")
 	if strings.Contains(err.Error(), "4242") {
 		t.Errorf("a conmon of the default instance counted: %v", err)
@@ -136,7 +136,7 @@ func TestTooManyContainersTwoInstances(t *testing.T) {
 		return "dravoip-b2-w\ndravoip-b2-x\n", "", nil
 	}
 	f := cleanHost(t).on("ps --filter name=^dravoip-", both)
-	wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers),
+	wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false),
 		"4 dravoip- containers", "dravoip-g0a-x", "dravoip-b2-w")
 	// Two in the G0a instance alone fit.
 	g0aOnly := func(args []string) (string, string, error) {
@@ -146,7 +146,7 @@ func TestTooManyContainersTwoInstances(t *testing.T) {
 		return "", "", nil
 	}
 	f = cleanHost(t).on("ps --filter name=^dravoip-", g0aOnly)
-	if err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers); err != nil {
+	if err := CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false); err != nil {
 		t.Errorf("2 running: %v", err)
 	}
 }

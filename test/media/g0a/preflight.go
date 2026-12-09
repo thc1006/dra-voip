@@ -26,7 +26,6 @@ import (
 	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
-	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -67,8 +66,9 @@ func fixedNames(t topology.Topology, c Call) []string {
 // CheckClean refuses to start a run that adds containers over leftovers of
 // an earlier one, past the host's container limit, or without the images,
 // and a run in an instance of its own before podman refreshed since boot.
-// It removes nothing and pulls nothing; the error says what to run.
-func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology, c Call, adds int) error {
+// It removes nothing and pulls nothing; the error says what to run. nft
+// is set for a run that uses the nft-helper image.
+func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology, c Call, adds int, nft bool) error {
 	root, _ := rt.Instance()
 	if root != "" {
 		if err := checkRefreshed(); err != nil {
@@ -152,17 +152,21 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		}
 		return fix
 	}
-	for _, img := range []struct{ ref, fix string }{
-		{RTPengineImage, build("rtpengine", RTPengineImage)},
-		{PjsuaImage, build("pjsua", PjsuaImage)},
-		{kamailiocfg.Image, rt.CommandLine("pull", kamailiocfg.Image)},
-	} {
+	images := runImages
+	if nft {
+		images = append(slices.Clone(runImages), nftHelperImage)
+	}
+	for _, img := range images {
+		fix := rt.CommandLine("pull", img.ref)
+		if img.ours {
+			fix = build(img.name, img.ref)
+		}
 		ok, err := rt.ImageExists(ctx, img.ref)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			errs = append(errs, fmt.Errorf("image %s is missing; run %s", img.ref, img.fix))
+			errs = append(errs, fmt.Errorf("image %s is missing; run %s", img.ref, fix))
 			continue
 		}
 		if img.ref != PjsuaImage {
@@ -172,7 +176,7 @@ func CheckClean(ctx context.Context, rt *containers.Runtime, t topology.Topology
 		if patch, err := rt.ImageLabel(ctx, img.ref, "dra-voip.upstream.patch"); err != nil {
 			return err
 		} else if patch == "" {
-			errs = append(errs, fmt.Errorf("image %s has no flush patch; rebuild it with %s", img.ref, img.fix))
+			errs = append(errs, fmt.Errorf("image %s has no flush patch; rebuild it with %s", img.ref, fix))
 		}
 	}
 	return errors.Join(errs...)

@@ -51,7 +51,7 @@ func noRemovals(t *testing.T, f *fake) {
 }
 
 func checkClean(t *testing.T, f *fake) error {
-	return CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers)
+	return CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers, false)
 }
 
 func wantErr(t *testing.T, err error, parts ...string) {
@@ -108,6 +108,13 @@ func TestMissingImage(t *testing.T) {
 	t.Run("kamailio", func(t *testing.T) {
 		f := cleanHost(t).on("image exists "+kamailiocfg.Image, fixed("", exit(1)))
 		wantErr(t, checkClean(t, f), "podman pull "+kamailiocfg.Image)
+	})
+	t.Run("nft-helper", func(t *testing.T) {
+		f := cleanHost(t).on("image exists "+NftHelperImage, fixed("", exit(1)))
+		if err := checkClean(t, f); err != nil {
+			t.Errorf("a run without nft: %v", err)
+		}
+		wantErr(t, CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers+1, true), "hack/build-images.sh nft-helper")
 	})
 }
 
@@ -182,7 +189,7 @@ func TestPreflightNFTHelper(t *testing.T) {
 	// With 3 others running, M01 fits and the port block's sixth does not.
 	three := "dravoip-b2-w\ndravoip-b2-x\ndravoip-spike-y\n"
 	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed(three, nil))
-	if err := CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers+1); err == nil {
+	if err := CheckClean(t.Context(), f.runtime(), topology.G0a(), m01, runContainers+1, true); err == nil {
 		t.Error("6 more over 3 running: no error")
 	}
 }
@@ -194,7 +201,7 @@ func TestCheckCleanRelaysOutside(t *testing.T) {
 	f := cleanHost(t).
 		on("network exists dravoip-g0a", fixed("", nil)).
 		on("ps --filter name=^dravoip-", fixed(nodes, nil))
-	if err := CheckClean(t.Context(), f.runtime(), k, m01, 3); err != nil {
+	if err := CheckClean(t.Context(), f.runtime(), k, m01, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range f.calls() {
@@ -204,6 +211,6 @@ func TestCheckCleanRelaysOutside(t *testing.T) {
 	}
 	noRemovals(t, f)
 	f = cleanHost(t).on("ps --filter name=^dravoip-", fixed(nodes+"dravoip-other-3\ndravoip-other-4\n", nil))
-	wantErr(t, CheckClean(t.Context(), f.runtime(), k, m01, 3),
+	wantErr(t, CheckClean(t.Context(), f.runtime(), k, m01, 3, false),
 		"network dravoip-g0a, where the relays run, does not exist", "this run adds 3, over the limit of 8")
 }
