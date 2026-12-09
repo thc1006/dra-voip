@@ -78,7 +78,7 @@ func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller) aut
 
 // ConfirmStart moves the block of the caller's epoch from Starting to
 // Serving in one local transaction, before the reply (design L273 to
-// L281). A confirm already written gets OK again, held or not.
+// L281). A confirm already written gets OK again, even after Unprepare.
 func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
 	id, e, r := s.n.callerEpoch(s.uid, c, epoch)
 	if r.Result != authority.OK {
@@ -89,11 +89,14 @@ func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch
 		if r := s.n.sameCaller(c, e); r.Result != authority.OK {
 			return "", refusal{r}
 		}
+		_, revoked, err := tx.tx.Claim(state.Revoked, s.uid)
 		switch {
+		case err != nil:
+			return "", err
 		case b.Epoch == id && b.State == "Serving":
 			return b.State, nil
-		case b.ClaimUID != s.uid:
-			return "", refusal{authority.Reply{Result: authority.Revoked, Detail: "the claim no longer holds block " + e.Block}}
+		case revoked || b.ClaimUID != s.uid:
+			return "", refusal{authority.Reply{Result: authority.Revoked, Detail: "the claim was unprepared"}}
 		case b.Epoch != id || b.State != "Starting":
 			return "", refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + e.Block + " is " + b.State}}
 		}
