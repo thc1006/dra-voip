@@ -91,9 +91,16 @@ func (r *Reconciler) Relax(ctx context.Context, kind RelaxKind, body Body, check
 	}
 	rctx, cancel := r.within(context.WithoutCancel(ctx), R)
 	defer cancel()
-	lctx, lcancel := r.within(rctx, R-8*TAPI-Ww)
-	_, unlock, err := locks.Acquire(lctx, locks.External, r.ext, 0)
-	lcancel()
+	// The wait for the lock ends early, but the context Acquire returns,
+	// which carries the lock's rank, lasts until R.
+	lctx, lcancel := context.WithCancel(rctx)
+	defer lcancel()
+	t := r.Clock.AfterFunc(R-8*TAPI-Ww, lcancel)
+	rctx, unlock, err := locks.Acquire(lctx, locks.External, r.ext, 0)
+	if err == nil && !t.Stop() {
+		unlock()
+		err = locks.ErrLockTimeout
+	}
 	if err != nil {
 		return Intent{}, fmt.Errorf("%w: the external lock is busy", ErrRetry)
 	}
