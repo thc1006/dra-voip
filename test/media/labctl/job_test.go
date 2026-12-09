@@ -83,6 +83,10 @@ func TestJobHelper(t *testing.T) {
 		t.Skip("run by the job tests")
 	}
 	besideLabctl = func(name string) (string, error) { return filepath.Join(os.Getenv("LABCTL_JOB_BIN"), name), nil }
+	if os.Getenv("LABCTL_JOB_REBUILD") != "" {
+		_, e := rebuildHost(t, "sha256:1111")
+		useEnv(t, e)
+	}
 	i := 0
 	for i < len(os.Args) && os.Args[i] != "--" {
 		i++
@@ -204,6 +208,49 @@ func TestJobCancel(t *testing.T) {
 		t.Errorf("status: exit %d, %q", code, out)
 	}
 	if b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "ints")); err != nil || string(b) != "int\n" {
+		t.Errorf("g0run got %q SIGINTs, %v; want one", b, err)
+	}
+}
+
+func TestJobCancelRebuildDuringM01(t *testing.T) {
+	// The job's labctl runs a rebuild on the fake lab, whose M01 is a
+	// g0run that notes each SIGINT and takes a second for its teardown.
+	mark := filepath.Join(t.TempDir(), "g0run")
+	state := jobLab(t, "touch "+mark+".started\ntrap 'echo int >> "+mark+".ints; sleep 1; exit 130' INT\nwhile :; do sleep 0.05; done\n")
+	t.Setenv("LABCTL_JOB_REBUILD", "1")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g0run := filepath.Join(os.Getenv("LABCTL_JOB_BIN"), "g0run")
+	code, out := job(t, "start", "-state", state, "--", "rebuild", "-state", state, "-times", "1", "-m01", "-g0run", g0run)
+	id, ok := strings.CutPrefix(strings.TrimSpace(out), "job ")
+	if code != 0 || !ok {
+		t.Fatalf("start: exit %d, %q", code, out)
+	}
+	for i := 0; ; i++ {
+		if _, err := os.Stat(mark + ".started"); err == nil {
+			break
+		}
+		if i == 500 {
+			t.Fatal("the rebuild never started its M01")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Two cancels during g0run's teardown: the supervisor gets both,
+	// g0run only the first.
+	first := make(chan string)
+	go func() {
+		code, out := job(t, "cancel", "-state", state, id)
+		first <- strconv.Itoa(code) + " " + out
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if code, out := job(t, "cancel", "-state", state, id); code != 0 || out != "canceled\n" {
+		t.Errorf("second cancel: exit %d, %q; want 0, canceled", code, out)
+	}
+	if got := <-first; got != "0 canceled\n" {
+		t.Errorf("first cancel: %q; want 0 canceled", got)
+	}
+	if b, err := os.ReadFile(mark + ".ints"); err != nil || string(b) != "int\n" {
 		t.Errorf("g0run got %q SIGINTs, %v; want one", b, err)
 	}
 }
