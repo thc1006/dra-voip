@@ -22,11 +22,17 @@ limitations under the License.
 package suite
 
 import (
+	"encoding/json"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// File is a suite's record; it changes, so SHA256SUMS does not list it.
+const File = "suite.json"
 
 // Suite is the content of suite.json.
 type Suite struct {
@@ -60,4 +66,28 @@ func Plan(items []baseline.Item, attempts int, seed uint64) []Run {
 		}
 	}
 	return runs
+}
+
+// Load reads dir's suite.json.
+func Load(dir string) (Suite, error) {
+	var s Suite
+	b, err := os.ReadFile(filepath.Join(dir, File))
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	return s, err
+}
+
+// Save writes s to dir's suite.json, in place of the one there: a suite
+// cut short keeps either record whole.
+func (s Suite) Save(dir string) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	name := filepath.Join(dir, File)
+	if err := os.WriteFile(name+".tmp", append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(name+".tmp", name)
 }

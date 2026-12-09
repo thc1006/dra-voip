@@ -17,7 +17,11 @@ limitations under the License.
 package suite
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -67,5 +71,25 @@ func TestPlanFollowsSeed(t *testing.T) {
 	}
 	if slices.Equal(order(a, 1), order(c, 1)) {
 		t.Errorf("seeds 7 and 8 give round 1 the same order %q", order(a, 1))
+	}
+}
+
+func TestSaveLoad(t *testing.T) {
+	dir := t.TempDir()
+	s := Suite{ID: "s1", Environment: "g0a-podman", Purpose: "baseline", Seed: 7, Runs: Plan(baseline.Items("g0a-podman")[:2], 1, 7)}
+	s.Runs[0].RunID = "r1"
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	s.Runs[1].RunID = "r2"
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(dir)
+	if err != nil || !reflect.DeepEqual(got, s) {
+		t.Errorf("Load = %+v, %v; want %+v", got, err, s)
+	}
+	if _, err := os.Stat(filepath.Join(dir, File+".tmp")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Save left %s.tmp: %v", File, err)
 	}
 }
