@@ -16,7 +16,8 @@ limitations under the License.
 
 // Command g0run runs the G0a media smoke call on rootless podman and
 // measures the NG requests of a finished one; see package cli. g0run lab
-// m01 runs M01 on the lab.
+// m01 runs M01 on the lab, g0run suite runs a G0 baseline suite and
+// g0run calibrate makes a candidate oracle from a calibration suite.
 package main
 
 import (
@@ -31,6 +32,12 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "lab" {
 		return labMain(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "calibrate" {
+		return calibrateMain(args[1:], stderr)
+	}
+	if len(args) > 0 && args[0] == "suite" {
+		return suiteMain(args[1:], stdout, stderr)
 	}
 	return cli.Run(args, stdout, stderr)
 }

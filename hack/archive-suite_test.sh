@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+
+# Copyright The DRA VoIP Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Usage: hack/archive-suite_test.sh
+#
+# Runs hack/archive-suite.sh on suites in a temporary directory, with an
+# ssh that runs the command here, in a fake home.
+
+set -o errexit -o nounset -o pipefail
+
+hack=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fails=0
+
+mkdir "$tmp/bin"
+# With FAKE_CORRUPT=PATH, the far side's tar changes the copy of PATH.
+cat >"$tmp/bin/ssh" <<'FAKE'
+#!/usr/bin/env bash
+shift
+HOME=$FAKE_HOME bash -c "$*" || exit
+if [[ $* == tar* && -n ${FAKE_CORRUPT-} ]]; then
+  echo x >>"$FAKE_HOME/dra-voip-evidence/G0/$FAKE_CORRUPT"
+fi
+FAKE
+chmod +x "$tmp/bin/ssh"
+
+r1=20261209T130000Z-aaaa r2=20261209T130100Z-bbbb
+
+# suite NAME JQ: makes the suite NAME of two analyzed runs, with suite.json
+# changed by JQ.
+suite() {
+  local d=$tmp/$1
+  mkdir -p "$d/$r1/capture" "$d/$r2"
+  echo a >"$d/$r1/run.json"
+  echo b >"$d/$r1/capture/bridge.pcap"
+  echo c >"$d/$r2/run.json"
+  (cd "$d" && sha256sum "$r1/run.json" "$r1/capture/bridge.pcap" "$r2/run.json" >SHA256SUMS)
+  jq -n --arg r1 "$r1" --arg r2 "$r2" '{suiteID: "20261209T125900Z-cccc", environment: "g0a-podman",
+    runs: [{runID: $r1, result: {decision: "keep"}}, {runID: $r2, result: {decision: "keep"}}]}' |
+    jq "$2" >"$d/suite.json"
+  echo "$d"
+}
+
+# check NAME WANT DIR [SAYS [VAR=VALUE]...]: archives DIR into a new fake
+# home; it must exit WANT and say SAYS on stderr.
+check() {
+  local name=$1 want=$2 d=$3 says=${4-} rc=0
+  shift 3 && shift $(($# > 0))
+  rm -rf "${tmp:?}/home" && mkdir "$tmp/home"
+  env PATH="$tmp/bin:$PATH" FAKE_HOME="$tmp/home" "$@" "$hack/archive-suite.sh" "$d" lab >/dev/null 2>"$tmp/err" || rc=$?
+  if [[ $rc != "$want" ]] || { [[ -n $says ]] && ! grep -qF -- "$says" "$tmp/err"; }; then
+    echo "FAIL $name: exit $rc, want $want; stderr: $(<"$tmp/err")"
+    fails=$((fails + 1))
+  fi
+}
+
+ok=$(suite ok .)
+check archive 0 "$ok"
+g0=$tmp/home/dra-voip-evidence/G0
+for f in "$r1/run.json" "$r1/capture/bridge.pcap" "$r2/run.json" index/g0a-podman/20261209T125900Z-cccc.json index/g0a-podman/20261209T125900Z-cccc.SHA256SUMS; do
+  [[ -f $g0/$f ]] || { echo "FAIL archive: no $f"; fails=$((fails + 1)); }
+done
+
+check unapproved 1 "$(suite unapproved '.unapproved = true')" "not approved"
+check "not analyzed" 1 "$(suite pending '.runs[1].result = null')" "not analyzed"
+check "bad run ID" 1 "$(suite badid '.runs[1].runID = "x; rm -rf ~"')" "not a run or suite ID"
+changed=$(suite changed .)
+echo d >"$changed/$r2/run.json"
+check "changed file" 1 "$changed" "does not match"
+
+unlisted=$(suite unlisted .)
+echo e >"$unlisted/$r1/extra.wav"
+check "unlisted file" 1 "$unlisted" "$r1/extra.wav is not listed"
+link=$(suite link .)
+ln -s /etc/hostname "$link/$r1/link"
+check "unlisted link" 1 "$link" "$r1/link is not listed"
+
+# The host's check fails on a copy that differs, and the suite's index,
+# its mark of an archived suite, is not written.
+check "far copy differs" 1 "$ok" "lab: a file does not match" FAKE_CORRUPT="$r1/run.json"
+[[ ! -e $g0/index/g0a-podman/20261209T125900Z-cccc.json ]] ||
+  { echo "FAIL far copy differs: the index was written"; fails=$((fails + 1)); }
+
+# A suite archived already, in part, is not archived again over it.
+idx=index/g0a-podman/20261209T125900Z-cccc
+for p in "$r2" "$idx.json" "$idx.SHA256SUMS" "$idx.SHA256SUMS.part"; do
+  rm -rf "${tmp:?}/home" && mkdir -p "$(dirname "$tmp/home/dra-voip-evidence/G0/$p")"
+  touch "$tmp/home/dra-voip-evidence/G0/$p"
+  rc=0
+  PATH="$tmp/bin:$PATH" FAKE_HOME=$tmp/home "$hack/archive-suite.sh" "$ok" lab >/dev/null 2>"$tmp/err" || rc=$?
+  if [[ $rc != 1 ]] || [[ -e $tmp/home/dra-voip-evidence/G0/$r1 ]]; then
+    echo "FAIL archived already ($p): exit $rc, $r1 copied: $(ls "$tmp/home/dra-voip-evidence/G0")"
+    fails=$((fails + 1))
+  fi
+done
+
+((fails == 0)) || exit 1
+echo "archive-suite: all checks pass"

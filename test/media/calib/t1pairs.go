@@ -29,21 +29,23 @@ import (
 const t1SlackMs = 40
 
 // T1Run is a T1 run of one environment whose w0 less the causal bound
-// was in W0Causal, the interval it was judged by: its delay and the r of
-// its first real sample, in ms.
+// was in W0Causal, the interval it was judged by: its delay and the r
+// and X of its first real sample, in ms, as analysis.json's firstSample
+// has them.
 type T1Run struct {
 	RunID    string
 	DelayMs  int
-	RMs      float64
+	RMs, XMs float64
 	W0Causal oracle.Interval
 }
 
 // T1Pair compares the r of two T1 runs with different delays. LimitMs is
-// B: the width of the two w0 intervals joined, plus t1SlackMs.
+// B: the width of the two w0 intervals joined, plus t1SlackMs. XDiffMs
+// is how far apart their X are: over t1SlackMs, B's premise failed.
 type T1Pair struct {
-	A, B            string
-	DiffMs, LimitMs float64
-	Over            bool
+	A, B                     string
+	DiffMs, LimitMs, XDiffMs float64
+	Over                     bool
 }
 
 // t1Delays are T1's delays in ms, each run three times.
@@ -74,7 +76,7 @@ func T1Pairs(runs []T1Run) ([]T1Pair, []string) {
 				continue
 			}
 			width := max(a.W0Causal.Hi, b.W0Causal.Hi) - min(a.W0Causal.Lo, b.W0Causal.Lo)
-			p := T1Pair{A: a.RunID, B: b.RunID, DiffMs: math.Abs(a.RMs - b.RMs), LimitMs: width + t1SlackMs}
+			p := T1Pair{A: a.RunID, B: b.RunID, DiffMs: math.Abs(a.RMs - b.RMs), LimitMs: width + t1SlackMs, XDiffMs: math.Abs(a.XMs - b.XMs)}
 			p.Over = p.DiffMs > p.LimitMs
 			out = append(out, p)
 		}
