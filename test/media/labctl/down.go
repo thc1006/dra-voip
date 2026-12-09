@@ -50,7 +50,11 @@ func Down(ctx context.Context, e Env, o DownOptions) (lab.ResidueSummary, error)
 	if err != nil {
 		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
 	}
-	return t.finish(ctx)
+	sum, err := t.finish(ctx)
+	if err != nil {
+		err = fmt.Errorf("lab down: %w", err)
+	}
+	return sum, err
 }
 
 // teardown is what lab teardown proved its own before changing anything.
@@ -68,24 +72,24 @@ type teardown struct {
 // before anything changes.
 func prepareDown(ctx context.Context, e Env, o DownOptions) (*teardown, error) {
 	if o.Build != "" {
-		return nil, errors.New("claiming a build with -build is not supported yet")
+		return nil, errors.New("down/build: claiming a build with -build is not supported yet")
 	}
 	s, err := LoadState(e.StateDir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("down/state: %w", err)
 	}
 	t := &teardown{e: e, s: s, a: s.Pending}
 	if t.a == nil {
 		t.a = s.Current
 	}
 	if s.Current != nil && s.Pending != nil && s.Current.StateFile.BuildID != s.Pending.StateFile.BuildID {
-		return nil, unknown("current names lab build %s and pending %s", s.Current.StateFile.BuildID, s.Pending.StateFile.BuildID)
+		return nil, fmt.Errorf("down/state: %w", unknown("current names lab build %s and pending %s", s.Current.StateFile.BuildID, s.Pending.StateFile.BuildID))
 	}
-	if t.f, err = Discover(ctx, e); err != nil {
-		return nil, err
+	if t.f, err = Discover(ctx, e); err == nil {
+		t.v, err = Classify(ctx, e, t.f, s)
 	}
-	if t.v, err = Classify(ctx, e, t.f, s); err != nil {
-		return nil, err
+	if err != nil {
+		return nil, fmt.Errorf("down/discover: %w", err)
 	}
 	var why []string
 	for _, l := range []struct {
@@ -97,7 +101,7 @@ func prepareDown(ctx context.Context, e Env, o DownOptions) (*teardown, error) {
 		}
 	}
 	if len(why) > 0 {
-		return nil, fmt.Errorf("nothing changed, as lab resources are not proven this lab's alone:\n\t%s", strings.Join(why, "\n\t"))
+		return nil, fmt.Errorf("down/not-proven: nothing changed, as lab resources are not proven this lab's alone:\n\t%s", strings.Join(why, "\n\t"))
 	}
 	return t, nil
 }
@@ -335,7 +339,10 @@ func (t *teardown) remove(ctx context.Context) error {
 		}
 		err = step(ctx)
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("down/remove: %w", err)
+	}
+	return nil
 }
 
 // finish checks that no lab resource is left by fixed name or record,
@@ -344,57 +351,62 @@ func (t *teardown) remove(ctx context.Context) error {
 func (t *teardown) finish(ctx context.Context) (lab.ResidueSummary, error) {
 	here, err := present(ctx, t.e, expected(t.e.Lab, t.s))
 	if err != nil {
-		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+		return lab.ResidueSummary{}, fmt.Errorf("residue/unreadable: %w", err)
 	}
 	if len(here) > 0 {
-		return lab.ResidueSummary{}, fmt.Errorf("lab down: still on the host: %v", here)
+		return lab.ResidueSummary{}, fmt.Errorf("residue/still-present: still on the host: %v", here)
 	}
 	if t.a != nil {
 		for _, r := range t.a.Inventory.Resources {
 			if r.Step != StepRemoved {
 				if err := t.a.Removed(r); err != nil {
-					return lab.ResidueSummary{}, err
+					return lab.ResidueSummary{}, fmt.Errorf("residue/state: %w", err)
 				}
 			}
 		}
 	}
 	base, err := loadBaseline(t.e.StateDir, t.a)
 	if err != nil {
-		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+		return lab.ResidueSummary{}, fmt.Errorf("residue/unreadable: %w", err)
 	}
 	r, err := GatherResidue(ctx, t.e, base)
 	if err != nil {
-		return lab.ResidueSummary{}, fmt.Errorf("lab down: %w", err)
+		return lab.ResidueSummary{}, fmt.Errorf("residue/unreadable: %w", err)
 	}
 	if t.a == nil {
 		_, sum, err := summarize("", r)
-		if err == nil && len(r.Violations) > 0 {
-			err = fmt.Errorf("lab down: residue without a build: %s", strings.Join(r.Violations, "; "))
+		if err != nil {
+			err = fmt.Errorf("residue/state: %w", err)
+		} else if len(r.Violations) > 0 {
+			err = fmt.Errorf("residue/violations: residue without a build: %s", strings.Join(r.Violations, "; "))
 		}
 		return sum, err
 	}
 	id := t.a.StateFile.BuildID
 	_, sum, err := summarize(id, r)
 	if err != nil {
-		return sum, err
+		return sum, fmt.Errorf("residue/state: %w", err)
 	}
 	if len(r.Violations) > 0 {
-		return sum, fmt.Errorf("lab down: %d residue violations, see %s", len(r.Violations),
+		return sum, fmt.Errorf("residue/violations: %d residue violations, see %s", len(r.Violations),
 			filepath.Join(t.e.EvidenceDir, "lab-build", id, "residue.json"))
 	}
 	dir := t.a.dir()
 	for _, p := range []string{"ssh", "seed", "kubeadm", "kubeconfig", "work", "push"} {
 		if err := os.RemoveAll(filepath.Join(dir, p)); err != nil {
-			return sum, err
+			return sum, fmt.Errorf("residue/state: %w", err)
 		}
 	}
 	for _, name := range []string{pendingName, currentName} {
 		p := filepath.Join(t.e.StateDir, name)
 		if b, err := os.ReadFile(p); err == nil && string(b) == id+"\n" {
 			if err := os.Remove(p); err != nil {
-				return sum, err
+				return sum, fmt.Errorf("residue/state: %w", err)
 			}
 		}
 	}
-	return sum, syncDir(t.e.StateDir)
+	if err := syncDir(t.e.StateDir); err != nil {
+		return sum, fmt.Errorf("residue/state: %w", err)
+	}
+	return sum, nil
 }

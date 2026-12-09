@@ -630,6 +630,50 @@ func TestDownReportsResidue(t *testing.T) {
 	}
 }
 
+// The errors of the down and residue phases, as rebuild runs them,
+// start with a reason code.
+func TestDownReasonCodes(t *testing.T) {
+	for _, c := range []struct {
+		name, want string
+		spoil      func(h *fakeHost, e Env)
+	}{
+		{"domain of another build", "down/not-proven", func(h *fakeHost, _ Env) {
+			h.domains["dravoip-lab-ua-2"].xml = domainXML("ua-2", otherBuild, "")
+		}},
+		{"undefine fails", "down/remove", func(h *fakeHost, _ Env) { h.fail[virshKey("undefine", "--snapshots-metadata", uuidOf("cp"))] = errExit }},
+		{"residue", "residue/violations", func(h *fakeHost, _ Env) { h.iptables = "-A FORWARD -i lab-mgmt -j ACCEPT\n" }},
+		{"cp back", "residue/still-present", func(h *fakeHost, _ Env) {
+			h.before[sudoKey("rmdir", "--", lab.ImageDir)] = func() {
+				h.domains["dravoip-lab-cp"] = &fakeDomain{uuid: uuidOf("cp"), state: "running", persistent: true, xml: domainXML("cp", testBuild, "")}
+			}
+		}},
+		{"keys not removable", "residue/state", func(_ *fakeHost, e Env) {
+			secrets(t, e, testBuild)
+			ssh := filepath.Join(e.StateDir, "builds", testBuild, "ssh")
+			if err := os.Chmod(ssh, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(ssh, 0o700) })
+		}},
+	} {
+		if c.want == "residue/state" && os.Geteuid() == 0 {
+			continue // root removes files from a directory of mode 0500
+		}
+		h, e := labHost(t, true, nil)
+		c.spoil(h, e)
+		td, err := prepareDown(t.Context(), e, DownOptions{})
+		if err == nil {
+			err = td.remove(t.Context())
+		}
+		if err == nil {
+			_, err = td.finish(t.Context())
+		}
+		if err == nil || reasonCodes(err.Error()) != c.want {
+			t.Errorf("%s: %v; want reason code %s", c.name, err, c.want)
+		}
+	}
+}
+
 func TestDownNeverTouches(t *testing.T) {
 	h, e := labHost(t, true, nil)
 	h.networks["default"] = &fakeNetwork{uuid: "22222222-3333-4444-5555-666666666666", bridge: "virbr0"}

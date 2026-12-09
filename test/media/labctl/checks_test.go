@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -374,5 +375,77 @@ func TestUpChecksPhase(t *testing.T) {
 	u = &upRun{e: h.checksEnv(), rec: *rec}
 	if err := upPhases[len(upPhases)-1].run(t.Context(), u); err == nil {
 		t.Error("checks with worker-a on hpet: no error")
+	}
+}
+
+// checkedLab is h's lab of testBuild, current and with the build record
+// rec, on a host whose state reads, and the env to check it.
+func (h *vmHost) checkedLab(rec *lab.BuildRecord) Env {
+	h.t.Helper()
+	e := h.checksEnv()
+	root, _ := newHostReads(h.t, h.fakeHost)
+	setFile(root, clocksourcePath[1:], "kvm-clock\n")
+	setFile(root, "sys/class/net/lab-mgmt/type", "1\n")
+	setFile(root, "sys/class/net/lab-media/type", "1\n")
+	for _, br := range []string{lab.MgmtBridge, lab.MediaBridge} {
+		h.out["ip -d -j link show "+br] = `[{"ifname":"` + br + `","linkinfo":{"info_kind":"bridge","info_data":{"nf_call_iptables":0,"nf_call_ip6tables":0,"nf_call_arptables":0}}}]`
+	}
+	forUp(h.t)
+	rec.BuildID, rec.Commit, rec.ObjectFormat, rec.HostRole = testBuild, testCommit, "sha256", lab.HostRole
+	a, err := NewAttempt(e.StateDir, testBuild, prereqRaw())
+	if err == nil {
+		err = lab.WriteRecord(filepath.Join(a.dir(), "build.json"), rec)
+	}
+	if err == nil {
+		err = a.Publish()
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return e
+}
+
+func TestCheckLab(t *testing.T) {
+	h := newVMHost(t)
+	rec := h.builtLab()
+	e := h.checkedLab(rec)
+	before, _ := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "build.json"))
+	var out bytes.Buffer
+	if err := CheckLab(t.Context(), e, &out); err != nil {
+		t.Fatalf("CheckLab: %v\n%s", err, out.String())
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) < 10 || !slices.Contains(lines, "ok epsilon/ua-1") || !slices.Contains(lines, "ok bridge/"+lab.HostRole) {
+		t.Errorf("printed %q; want an ok line for every check, epsilon and bridge among them", lines)
+	}
+	for _, l := range lines {
+		if !strings.HasPrefix(l, "ok ") {
+			t.Errorf("line %q; want ok", l)
+		}
+	}
+	if after, _ := os.ReadFile(filepath.Join(e.StateDir, "builds", testBuild, "build.json")); !bytes.Equal(after, before) {
+		t.Error("build.json changed; want it kept")
+	}
+
+	// The host bridges now pass frames to the IP layer's hooks.
+	h.out["ip -d -j link show "+lab.MediaBridge] = `[{"ifname":"` + lab.MediaBridge + `","linkinfo":{"info_kind":"bridge","info_data":{"nf_call_iptables":1,"nf_call_ip6tables":0,"nf_call_arptables":0}}}]`
+	out.Reset()
+	err := CheckLab(t.Context(), e, &out)
+	if err == nil || !strings.Contains(out.String(), "FAIL bridge/"+lab.HostRole+": ") {
+		t.Errorf("%v, printed %s; want the bridge check failed", err, out.String())
+	}
+	if files, _ := filepath.Glob(filepath.Join(e.StateDir, "builds", testBuild, "checks-probe-*.txt")); len(files) != 2 {
+		t.Errorf("probe records %q; want one of each run", files)
+	}
+}
+
+func TestCheckLabNoBuild(t *testing.T) {
+	h := newVMHost(t)
+	var out bytes.Buffer
+	if err := CheckLab(t.Context(), h.checksEnv(), &out); err == nil || !strings.Contains(err.Error(), "no current lab build") || out.Len() != 0 {
+		t.Errorf("%v, printed %q; want no current lab build and nothing printed", err, out.String())
+	}
+	if c := h.changing(); len(c) != 0 {
+		t.Errorf("changed the host: %q; want no change", c)
 	}
 }

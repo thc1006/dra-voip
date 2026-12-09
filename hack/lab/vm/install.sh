@@ -316,10 +316,15 @@ wait_cri() {
   done
 }
 
+# make_dirs VMUSER ROLE
 make_dirs() {
   step make-dirs
   install -d -o "$1" -g "$1" -m 0755 "$state/runs" "$state/kamailio"
   install -d -o "$1" -g "$1" -m 0700 "$state/kubeadm"
+  # dra-voip-node mounts it as a hostPath of type Directory.
+  if [[ $2 != ua ]]; then
+    install -d -o root -g root -m 0700 "$root/var/lib/dra-voip"
+  fi
 }
 
 # set_chrony points chrony at the lab host only, through its sourcedir, and
@@ -361,7 +366,7 @@ if [[ $role != ua ]]; then
   apply_kernel_settings
   wait_cri
 fi
-make_dirs "$vmuser"
+make_dirs "$vmuser" "$role"
 report=$(mktemp "$state/install-done.XXXXXX")
 {
   grep '^DRAVOIP_' "$env_file"

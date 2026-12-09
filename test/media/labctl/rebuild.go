@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,12 +34,12 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // RebuildOptions are the choices of labctl rebuild: how each lab is built,
 // how many cycles run, and whether each ends with an M01 call of Duration
 // by the g0run at G0run, which gets Lock, the lab lock, as fd 3.
-// NewRunID and RunG0run default to newID and runG0run.
 type RebuildOptions struct {
 	Up       UpOptions
 	Times    int
@@ -46,16 +47,15 @@ type RebuildOptions struct {
 	G0run    string
 	Duration time.Duration
 	Lock     *os.File
-	NewRunID func() string
-	RunG0run func(ctx context.Context, argv []string, extra []*os.File) (code int, err error)
 }
 
 // M01Result is the M01 run of a rebuild cycle. Dir is its evidence
 // directory, relative to the evidence directory. ExitStatus is -1 if
 // g0run did not start or was left running. SmokeOK holds only if
-// g0run exited 0 and the run's verdict and gate records are of this run
-// and build, whole, and pass. ConvergenceSeconds is how long the run
-// waited for chrony, from the gate record.
+// g0run exited 0, the run's verdict and gate records are of this run
+// and build, whole, and pass, and its run.json validates and is of this
+// run and lab commit. ConvergenceSeconds is how long the run waited for
+// chrony, from the gate record.
 type M01Result struct {
 	RunID              string  `json:"runID"`
 	Dir                string  `json:"dir"`
@@ -63,8 +63,12 @@ type M01Result struct {
 	SmokeOK            bool    `json:"smokeOK"`
 	VerdictSHA256      string  `json:"verdictSHA256"`
 	GatesSHA256        string  `json:"gatesSHA256"`
+	RunJSONSHA256      string  `json:"runJSONSHA256"`
 	ConvergenceSeconds float64 `json:"convergenceSeconds"`
 }
+
+// rebuildSchema is the schema of RebuildRecord.
+const rebuildSchema = 3
 
 // RebuildRecord is G0/lab-build/rebuild-<buildID>.json in the evidence
 // directory: one cycle from the running lab of PrevBuildID to the lab of
@@ -98,8 +102,9 @@ type RebuildRecord struct {
 	ControlPlane         map[string]string `json:"controlPlane"`
 	CompareErrors        []string          `json:"compareErrors,omitempty"`
 	M01                  *M01Result        `json:"m01"`
-	// HostInputs and Downloads are where a cycle that built its lab took
-	// the inputs from. The host's page cache is never dropped.
+	// HostInputs and Downloads are where a cycle that reached up took the
+	// inputs from, also when up failed. The host's page cache is never
+	// dropped.
 	HostInputs       []Input `json:"hostInputs"`
 	Downloads        []Input `json:"downloads"`
 	PageCacheDropped bool    `json:"pageCacheDropped"`
@@ -182,7 +187,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	if err != nil {
 		return RebuildRecord{}, fmt.Errorf("%w; build one with labctl up and labctl snapshot", err)
 	}
-	r := RebuildRecord{Schema: 2, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
+	r := RebuildRecord{Schema: rebuildSchema, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
 		HostRole: lab.HostRole, StartInventory: inv}
 	// Down removes the keys; build.json stays.
 	r.PrevKnownHostsSHA256 = r.fileSHA256("previous known_hosts", knownHosts(e, r.PrevBuildID))
@@ -210,6 +215,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		r.Residue, err = t.finish(ctx)
 		return err
 	})
+	reachedUp := r.OK
 	if r.OK {
 		b, err = Up(ctx, e, o.Up)
 		r.BuildID, r.Phases = b.BuildID, append(r.Phases, b.Phases...)
@@ -228,15 +234,14 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 		r.ControlPlaneSame = len(r.ControlPlane) > 0 && maps.Equal(r.ControlPlane, r.PrevControlPlane)
 		r.OK = err == nil
 	}
-	built := r.OK
 	if r.OK && o.M01 {
 		r.M01 = &M01Result{}
-		r.OK = step("m01", func() error { return runM01(ctx, e, o, r.BuildID, r.M01) })
+		r.OK = step("m01", func() error { return runM01(ctx, e, o, b, r.M01) })
 	}
 	r.Counted = r.OK && r.KeysDiffer && r.ControlPlaneSame && r.M01 != nil && r.M01.SmokeOK
 	end := e.Now()
 	r.Start, r.End, r.Seconds = start.UTC(), end.UTC(), end.Sub(start).Seconds()
-	if built {
+	if reachedUp {
 		// Hashed only now, so that the timed cycle does not read them.
 		for _, in := range hostFiles {
 			in.SHA256, in.File = r.fileSHA256("input "+in.Name, in.File), filepath.Base(in.File)
@@ -296,27 +301,21 @@ func inputSources(o RebuildOptions) (files, downloads []Input) {
 		Input{Name: "flannel-cni-plugin", Version: v.FlannelCNIImage})
 }
 
-// runIDForm is the form of a run ID, which g0run checks too.
-var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
+// m01RunID and m01G0run make the run ID of an M01 and run its g0run;
+// tests replace them.
+var m01RunID, m01G0run = lab.NewRunID, runG0run
 
-// runM01 runs g0run lab m01 on build buildID under a new run ID and fills
-// m from its exit status and the records it wrote. It fails unless
+// runM01 runs g0run lab m01 on build under a new run ID and fills m
+// from its exit status and the records it wrote. It fails unless
 // m.SmokeOK.
-func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01Result) error {
-	newRunID, run := o.NewRunID, o.RunG0run
-	if newRunID == nil {
-		newRunID = newID
-	}
-	if run == nil {
-		run = runG0run
-	}
-	m.RunID = newRunID()
-	if !runIDForm.MatchString(m.RunID) {
+func runM01(ctx context.Context, e Env, o RebuildOptions, build lab.BuildRecord, m *M01Result) error {
+	m.RunID = m01RunID()
+	if !lab.RunIDForm.MatchString(m.RunID) {
 		return fmt.Errorf("m01/run-id: run ID %q is not of the form 20060102T150405Z-abcd", m.RunID)
 	}
 	m.Dir = filepath.Join("G0", m.RunID)
 	dir := filepath.Join(e.EvidenceDir, m.Dir)
-	code, err := run(ctx, []string{o.G0run, "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", m.RunID,
+	code, err := m01G0run(ctx, []string{o.G0run, "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", m.RunID,
 		"-duration", o.Duration.String(), "-lock-fd", "3"}, []*os.File{o.Lock})
 	m.ExitStatus = code
 	if err != nil {
@@ -333,7 +332,7 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01
 		err = decodeStrict(b, &v)
 	}
 	if err == nil {
-		err = v.Check(buildID, m.RunID)
+		err = v.Check(build.BuildID, m.RunID)
 	}
 	if err == nil && !v.OK {
 		err = errors.New("the verdict does not hold")
@@ -348,7 +347,7 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01
 		err = decodeStrict(b, &g)
 	}
 	if err == nil {
-		err = g.Validate(buildID, m.RunID, lab.GateNames, clockVMs(e.Lab))
+		err = g.Validate(build.BuildID, m.RunID, lab.GateNames, clockVMs(e.Lab))
 	}
 	if err == nil && !g.Passed() {
 		err = errors.New("not every gate ran and passed")
@@ -357,6 +356,18 @@ func runM01(ctx context.Context, e Env, o RebuildOptions, buildID string, m *M01
 		why = append(why, "m01/gates: "+err.Error())
 	}
 	m.ConvergenceSeconds = g.ConvergenceWallSeconds
+	var rj runjson.Run
+	b, err = os.ReadFile(filepath.Join(dir, "run.json"))
+	if err == nil {
+		m.RunJSONSHA256 = hexSHA256(b)
+		rj, err = runjson.Decode(bytes.NewReader(b))
+	}
+	if err == nil && (string(rj.RunID) != m.RunID || string(rj.Commits.Lab) != build.Commit) {
+		err = fmt.Errorf("of run %s on lab commit %s", rj.RunID, rj.Commits.Lab)
+	}
+	if err != nil {
+		why = append(why, "m01/run-json: "+err.Error())
+	}
 	if m.SmokeOK = len(why) == 0; !m.SmokeOK {
 		return errors.New(strings.Join(why, "\n"))
 	}
@@ -370,7 +381,8 @@ var g0runGrace = 5 * time.Minute
 // /dev/null and extra from fd 3 on, and returns its exit status. When ctx
 // ends it sends the process one SIGINT, never SIGKILL, so that g0run can
 // tear its run down. A process still running g0runGrace later is left
-// running, and is an error; so is one that did not start. Both give -1.
+// running, kept in leftRunning, and is an error; so is one that did not
+// start. Both give -1.
 func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = os.Stdout, os.Stderr, extra
@@ -392,17 +404,26 @@ func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error)
 	case <-time.After(g0runGrace):
 	}
 	ticks, _ := startTicks(cmd.Process.Pid)
+	leftRunning.Lock()
+	leftRunning.procs = append(leftRunning.procs, JobProc{PID: cmd.Process.Pid, StartTicks: ticks})
+	leftRunning.Unlock()
 	return -1, fmt.Errorf("g0run (pid %d, start %d) did not exit within %v of SIGINT; it still holds the lab lock",
 		cmd.Process.Pid, ticks, g0runGrace)
 }
 
 // fileSHA256 returns the SHA-256 of the file at p and decodes it into v,
-// if given. A failure is added to r.CompareErrors under what, without the
-// path, and gives "".
+// if given; without v it reads the file as a stream. A failure is added to
+// r.CompareErrors under what, without the path, and gives "".
 func (r *RebuildRecord) fileSHA256(what, p string, v ...any) string {
-	b, err := os.ReadFile(p)
-	if err == nil && len(v) > 0 {
-		err = decodeStrict(b, v[0])
+	var sum string
+	var err error
+	if len(v) == 0 {
+		sum, err = lab.FileSHA256(p)
+	} else {
+		var b []byte
+		if b, err = os.ReadFile(p); err == nil {
+			sum, err = hexSHA256(b), decodeStrict(b, v[0])
+		}
 	}
 	if pe, ok := errors.AsType[*fs.PathError](err); ok {
 		err = pe.Err
@@ -411,7 +432,7 @@ func (r *RebuildRecord) fileSHA256(what, p string, v ...any) string {
 		r.CompareErrors = append(r.CompareErrors, what+": "+err.Error())
 		return ""
 	}
-	return hexSHA256(b)
+	return sum
 }
 
 // clockVMs are the VMs whose clocks an M01 run converts: those of its two

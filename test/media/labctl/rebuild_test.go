@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // wholeLab is a host with the whole lab of testBuild running, current and
@@ -131,7 +133,7 @@ func TestStartingLab(t *testing.T) {
 			h, e, _ := wholeLab(t, "sha256:1111")
 			change(h, e)
 			if _, _, err := startingLab(t.Context(), e); err == nil {
-				t.Error("no error")
+				t.Error("no error; want the lab refused")
 			}
 			if c := h.changing(); len(c) != 0 {
 				t.Errorf("changed the host: %q; want no change", c)
@@ -247,19 +249,22 @@ func TestRebuildInputs(t *testing.T) {
 		name      string
 		baseImage bool // given with -base-image
 		flannel   bool // in the cache
+		m01       bool
 		host      []string
 		downloads []string
 	}{
-		{"cached base image", false, false,
+		{"cached base image", false, false, true,
 			[]string{"base-image", "labctl", "resp", "probe", "g0run", "rtpengine"}, append([]string{"flannel-manifest"}, pinned...)},
-		{"base image file and cached manifest", true, true,
+		{"base image file and cached manifest", true, true, true,
 			[]string{"base-image", "flannel-manifest", "labctl", "resp", "probe", "g0run", "rtpengine"}, pinned},
+		{"without -m01", false, false, false,
+			[]string{"base-image", "labctl", "resp", "probe", "rtpengine"}, append([]string{"flannel-manifest"}, pinned...)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, e := rebuildHost(t, "sha256:1111")
 			f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
 			o := m01Options(t, f, "20261207T100500Z-aaaa")
-			o.Times = 1
+			o.Times, o.M01 = 1, c.m01
 			if c.baseImage {
 				o.Up.BaseImage = filepath.Join(t.TempDir(), "base.qcow2")
 				if err := os.WriteFile(o.Up.BaseImage, []byte("base.qcow2"), 0o600); err != nil {
@@ -276,7 +281,11 @@ func TestRebuildInputs(t *testing.T) {
 			if err != nil || len(recs) != 1 {
 				t.Fatalf("%d records, %v; want 1", len(recs), err)
 			}
-			r := recs[0]
+			// The evidence copy is the one that must name no host path.
+			var r RebuildRecord
+			if err := readJSON(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-"+recs[0].BuildID+".json"), &r); err != nil {
+				t.Fatal(err)
+			}
 			var host, downloads []string
 			for _, in := range r.HostInputs {
 				host = append(host, in.Name)
@@ -287,8 +296,8 @@ func TestRebuildInputs(t *testing.T) {
 			for _, in := range r.Downloads {
 				downloads = append(downloads, in.Name)
 			}
-			if r.Schema != 2 || !slices.Equal(host, c.host) || !slices.Equal(downloads, c.downloads) || r.CompareErrors != nil {
-				t.Fatalf("schema %d, host inputs %q, downloads %q, errors %q; want 2, %q, %q, none", r.Schema, host, downloads, r.CompareErrors, c.host, c.downloads)
+			if r.Schema != rebuildSchema || !slices.Equal(host, c.host) || !slices.Equal(downloads, c.downloads) || r.CompareErrors != nil {
+				t.Fatalf("schema %d, host inputs %q, downloads %q, errors %q; want %d, %q, %q, none", r.Schema, host, downloads, r.CompareErrors, rebuildSchema, c.host, c.downloads)
 			}
 			if base := r.HostInputs[0]; c.baseImage && (base.File != "base.qcow2" || base.SHA256 != sha256Hex("base.qcow2")) {
 				t.Errorf("base image %+v; want base.qcow2 with its SHA-256", base)
@@ -401,8 +410,8 @@ func TestRebuildResidueBlocks(t *testing.T) {
 		t.Errorf("inputs %+v, downloads %+v of a cycle that built nothing; want none", r.HostInputs, r.Downloads)
 	}
 	b, err := os.ReadFile(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-after-"+testBuild+"-"+r.Start.Format("20060102T150405Z")+".json"))
-	if err != nil || strings.Contains(string(b), e.EvidenceDir) || !json.Valid(b) {
-		t.Errorf("record %s, %v; want JSON without the evidence directory", b, err)
+	if err != nil || strings.Contains(string(b), e.EvidenceDir) || !json.Valid(b) || !strings.Contains(string(b), `"error": "residue/violations"`) {
+		t.Errorf("record %s, %v; want JSON with the reason code and without the evidence directory", b, err)
 	}
 }
 
@@ -410,7 +419,7 @@ func TestWriteRebuildKeepsRecords(t *testing.T) {
 	e := Env{StateDir: t.TempDir(), EvidenceDir: t.TempDir()}
 	start := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	for i := range 2 {
-		r := RebuildRecord{Schema: 1, Attempt: i + 1, PrevBuildID: testBuild, Start: start.Add(time.Duration(i) * time.Minute)}
+		r := RebuildRecord{Schema: rebuildSchema, Attempt: i + 1, PrevBuildID: testBuild, Start: start.Add(time.Duration(i) * time.Minute)}
 		if err := writeRebuild(e, r); err != nil {
 			t.Fatalf("failure %d before up: %v", i+1, err)
 		}
@@ -429,7 +438,7 @@ func TestWriteRebuildKeepsRecords(t *testing.T) {
 			t.Errorf("%s holds the records of attempts %v; want [1 2]", d, attempts)
 		}
 	}
-	err := writeRebuild(e, RebuildRecord{Schema: 1, Attempt: 3, PrevBuildID: testBuild, Start: start})
+	err := writeRebuild(e, RebuildRecord{Schema: rebuildSchema, Attempt: 3, PrevBuildID: testBuild, Start: start})
 	if err == nil || !strings.Contains(err.Error(), "exists already") {
 		t.Errorf("a third record at the first one's start: %v; want it refused", err)
 	}
@@ -447,6 +456,13 @@ func TestRebuildStopsOnFailure(t *testing.T) {
 	if phase != "snapshot" || !strings.Contains(reason, "failed") || recs[0].OK || recs[0].BuildID != rebuildIDs[0] || recs[0].M01 != nil || len(f.argvs) != 0 {
 		t.Errorf("failure %s: %s, ok %v, build %s, m01 %+v, %d runs; want snapshot, not ok, %s, no run", phase, reason, recs[0].OK, recs[0].BuildID, recs[0].M01, len(f.argvs), rebuildIDs[0])
 	}
+	var names []string
+	for _, in := range recs[0].HostInputs {
+		names = append(names, in.Name)
+	}
+	if want := []string{"base-image", "labctl", "resp", "probe", "g0run", "rtpengine"}; !slices.Equal(names, want) {
+		t.Errorf("host inputs %q of a failed build; want %q", names, want)
+	}
 	if s := load(t, e.StateDir); buildOf(s.Pending) != rebuildIDs[0]+"/failed" {
 		t.Errorf("pending %s; want %s/failed left in place", buildOf(s.Pending), rebuildIDs[0])
 	}
@@ -461,6 +477,9 @@ func TestRebuildUpFailsBetweenPhases(t *testing.T) {
 	}
 	if phase, reason := recs[0].Failure(); phase != "prereq" || !strings.Contains(reason, "no random bytes") || phaseNames(recs[0]) != "down,residue,prereq" {
 		t.Errorf("failure %s: %s, phases %s; want prereq with the error, down,residue,prereq", phase, reason, phaseNames(recs[0]))
+	}
+	if len(recs[0].HostInputs) == 0 || len(recs[0].Downloads) == 0 {
+		t.Errorf("inputs %+v, downloads %+v; want those of a cycle that reached up", recs[0].HostInputs, recs[0].Downloads)
 	}
 }
 
@@ -516,7 +535,7 @@ func TestRunG0runInterrupts(t *testing.T) {
 func TestRunG0runLeavesOrphan(t *testing.T) {
 	old := g0runGrace
 	g0runGrace = 200 * time.Millisecond
-	t.Cleanup(func() { g0runGrace = old })
+	t.Cleanup(func() { g0runGrace, leftRunning.procs = old, nil })
 	p, pid := fakeG0run(t, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	var child int
@@ -532,6 +551,10 @@ func TestRunG0runLeavesOrphan(t *testing.T) {
 	if err := syscall.Kill(child, 0); err != nil {
 		t.Errorf("the child was killed: %v; want it left running", err)
 	}
+	ticks, _ := startTicks(child)
+	if want := []JobProc{{PID: child, StartTicks: ticks}}; !slices.Equal(leftRunning.procs, want) {
+		t.Errorf("left running %+v; want %+v", leftRunning.procs, want)
+	}
 }
 
 func TestRunG0runNotStarted(t *testing.T) {
@@ -541,15 +564,17 @@ func TestRunG0runNotStarted(t *testing.T) {
 	}
 }
 
-// fakeM01 is g0run lab m01 for Rebuild: it writes a passing verdict and
-// gate record of its run on the current build, edited by verdict and
-// gates; a nil edit leaves the file out. It exits code, or fails with err.
+// fakeM01 is g0run lab m01 for Rebuild: it writes a passing verdict,
+// gate record and run.json of its run on the current build, edited by
+// verdict, gates and runJSON; a nil edit leaves the file out, and a nil
+// runJSON keeps it passing. It exits code, or fails with err.
 type fakeM01 struct {
 	t       *testing.T
 	code    int
 	err     error
 	verdict func(*lab.FinalVerdict) any
 	gates   func(*lab.GatesRecord) any
+	runJSON func(*runjson.Run) any
 	argvs   [][]string
 	extra   [][]*os.File
 }
@@ -561,7 +586,7 @@ func (f *fakeM01) run(_ context.Context, argv []string, extra []*os.File) (int, 
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	build, run, dir := s.Current.StateFile.BuildID, arg("-run-id"), filepath.Join(arg("-out"), "lab")
+	build, run, dir := s.Current.StateFile.BuildID, arg("-run-id"), arg("-out")
 	v := lab.FinalVerdict{Schema: lab.VerdictSchema, BuildID: build, RunID: run, OK: true}
 	for _, p := range lab.VerdictParts {
 		v.Parts = append(v.Parts, lab.VerdictPart{Name: p, OK: true})
@@ -571,17 +596,28 @@ func (f *fakeM01) run(_ context.Context, argv []string, extra []*os.File) (int, 
 	for _, name := range lab.GateNames {
 		g.Gates = append(g.Gates, lab.GateOutcome{Name: name, Ran: true, OK: true})
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	rj := labRunJSON(f.t, run)
+	edit := f.runJSON
+	if edit == nil {
+		edit = passing[runjson.Run]
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "lab"), 0o700); err != nil {
 		f.t.Fatal(err)
 	}
-	for name, rec := range map[string]any{"verdict.json": f.verdict(&v), "gates.json": f.gates(&g)} {
-		if rec == nil {
+	for name, rec := range map[string]any{"lab/verdict.json": f.verdict(&v), "lab/gates.json": f.gates(&g), "run.json": edit(&rj)} {
+		p := filepath.Join(dir, name)
+		switch rec := rec.(type) {
+		case nil:
 			continue
-		}
-		if s, ok := rec.(string); ok {
-			err = os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600)
-		} else {
-			err = lab.WriteRecord(filepath.Join(dir, name), rec)
+		case string:
+			err = os.WriteFile(p, []byte(rec), 0o600)
+		case runjson.Run:
+			var b bytes.Buffer
+			if err = rec.Encode(&b); err == nil {
+				err = os.WriteFile(p, b.Bytes(), 0o600)
+			}
+		default:
+			err = lab.WriteRecord(p, rec)
 		}
 		if err != nil {
 			f.t.Fatal(err)
@@ -592,8 +628,26 @@ func (f *fakeM01) run(_ context.Context, argv []string, extra []*os.File) (int, 
 
 func passing[T any](r *T) any { return *r }
 
-// m01Options are rebuild options with an M01 run by f, under the run IDs
-// ids in turn.
+// labRunJSON is a valid run.json of an M01 run on the lab, of run id and
+// a lab built from testCommit.
+func labRunJSON(t *testing.T, id string) runjson.Run {
+	t.Helper()
+	f, err := os.Open("../runjson/testdata/lab-formal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	r, err := runjson.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its rerun is of a run after the test's.
+	r.RunID, r.Commits.Lab, r.Reruns = runjson.RunID(id), testCommit, nil
+	return r
+}
+
+// m01Options are rebuild options with an M01, and make f run it under the
+// run IDs ids in turn until the test ends.
 func m01Options(t *testing.T, f *fakeM01, ids ...string) RebuildOptions {
 	lock, err := os.Create(filepath.Join(t.TempDir(), "lock"))
 	if err != nil {
@@ -604,23 +658,26 @@ func m01Options(t *testing.T, f *fakeM01, ids ...string) RebuildOptions {
 	if err := os.WriteFile(g0run, []byte("g0run"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	oldID, oldRun := m01RunID, m01G0run
+	m01RunID = func() string {
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	}
+	m01G0run = f.run
+	t.Cleanup(func() { m01RunID, m01G0run = oldID, oldRun })
 	return RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2, M01: true, G0run: g0run,
-		Duration: 20 * time.Second, Lock: lock, RunG0run: f.run, NewRunID: func() string {
-			id := ids[0]
-			ids = ids[1:]
-			return id
-		}}
+		Duration: 20 * time.Second, Lock: lock}
 }
 
 func TestRebuildM01(t *testing.T) {
 	h, e := rebuildHost(t, "sha256:1111")
 	f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
 	var destroyed []int
-	run := f.run
 	o := m01Options(t, f, "20261207T100500Z-aaaa", "20261207T110500Z-bbbb")
-	o.RunG0run = func(ctx context.Context, argv []string, extra []*os.File) (int, error) {
+	m01G0run = func(ctx context.Context, argv []string, extra []*os.File) (int, error) {
 		destroyed = append(destroyed, len(h.virshCalls("destroy")))
-		return run(ctx, argv, extra)
+		return f.run(ctx, argv, extra)
 	}
 	recs, err := Rebuild(t.Context(), e, o)
 	if err != nil || len(recs) != 2 {
@@ -639,9 +696,10 @@ func TestRebuildM01(t *testing.T) {
 		}
 		verdict, _ := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
 		gates, _ := os.ReadFile(filepath.Join(dir, "lab", "gates.json"))
+		runJSON, _ := os.ReadFile(filepath.Join(dir, "run.json"))
 		m := r.M01
 		if m == nil || m.RunID != id || m.Dir != filepath.Join("G0", id) || m.ExitStatus != 0 || !m.SmokeOK ||
-			m.VerdictSHA256 != hexSHA256(verdict) || m.GatesSHA256 != hexSHA256(gates) || m.ConvergenceSeconds != 0.2 {
+			m.VerdictSHA256 != hexSHA256(verdict) || m.GatesSHA256 != hexSHA256(gates) || m.RunJSONSHA256 != hexSHA256(runJSON) || m.ConvergenceSeconds != 0.2 {
 			t.Errorf("cycle %d: m01 %+v; want run %s in G0/%s, exit 0, counted, the files' hashes, 0.2 s", i+1, m, id, id)
 		}
 		if phaseNames(r) != "down,residue,prereq,domains,snapshot,m01" || !r.OK || !r.Counted {
@@ -676,6 +734,7 @@ func TestRebuildFinalCriterion(t *testing.T) {
 		err     error
 		verdict func(*lab.FinalVerdict) any
 		gates   func(*lab.GatesRecord) any
+		runJSON func(*runjson.Run) any
 	}{
 		"g0run exits 1":         {code: 1},
 		"g0run left running":    {code: -1, err: errors.New("g0run (pid 42, start 7) did not exit")},
@@ -707,6 +766,16 @@ func TestRebuildFinalCriterion(t *testing.T) {
 			g.VMs = nil
 			return *g
 		}},
+		"no run.json": {runJSON: func(*runjson.Run) any { return nil }},
+		"run.json {}": {runJSON: func(*runjson.Run) any { return "{}" }},
+		"run.json of a past run": {runJSON: func(r *runjson.Run) any {
+			r.RunID = "20261207T090000Z-0000"
+			return *r
+		}},
+		"run.json of another lab": {runJSON: func(r *runjson.Run) any {
+			r.Commits.Lab = runjson.Commit(strings.Repeat("f", 64))
+			return *r
+		}},
 		// Runs that only show as invalid after they end: g0run exits 1
 		// with the part that failed.
 		"bridge netfilter changed": {code: 1, verdict: failPart("post-run", "bridge-nf-call-iptables changed")},
@@ -720,7 +789,7 @@ func TestRebuildFinalCriterion(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, e := rebuildHost(t, "sha256:1111")
-			f := &fakeM01{t: t, code: c.code, err: c.err, verdict: c.verdict, gates: c.gates}
+			f := &fakeM01{t: t, code: c.code, err: c.err, verdict: c.verdict, gates: c.gates, runJSON: c.runJSON}
 			if f.verdict == nil {
 				f.verdict = passing[lab.FinalVerdict]
 			}

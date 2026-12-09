@@ -43,10 +43,10 @@ func etcAfter(t *testing.T, n int) (EtcResidueInput, []string) {
 			"networks/default.xml":           strings.Repeat("2", 64),
 			"networks/autostart/default.xml": strings.Repeat("2", 64),
 		},
-		LabVMs:      []string{"lab-cp", "lab-worker-a", "lab-worker-b", "lab-ua-1", "lab-ua-2"},
-		LabNetworks: []string{"lab-media", "lab-mgmt"},
+		LabNetworks: []string{MediaNetwork, MgmtNetwork},
 	}
 	for i, vm := range []string{"cp", "worker-a", "worker-b", "ua-1", "ua-2"} {
+		in.LabVMs = append(in.LabVMs, DomainName(vm))
 		u, err := VMUUID(vm)
 		if err != nil {
 			t.Fatal(err)
@@ -212,9 +212,9 @@ func TestEtcBadLabUUIDs(t *testing.T) {
 }
 
 func TestEtcQemuLeft(t *testing.T) {
-	for _, f := range []string{"lab-ua-1.xml", "autostart/lab-cp.xml", "networks/lab-mgmt.xml", "networks/autostart/lab-media.xml",
-		"lab-ua-1.xml.new", "networks/lab-media.xml.new", ".lab-ua-1.xml.swp", "networks/autostart/.lab-mgmt.xml.swp",
-		"lab-ua-1.xml-bak", "lab-ua-1.xml_old", "lab-ua-1.xml~", "lab-ua-1.xml1", "networks/lab-media.xml-bak", "lab-ua-1.xml~.xml"} {
+	for _, f := range []string{"dravoip-lab-ua-1.xml", "autostart/dravoip-lab-cp.xml", "networks/dravoip-lab-mgmt.xml", "networks/autostart/dravoip-lab-media.xml",
+		"dravoip-lab-ua-1.xml.new", "networks/dravoip-lab-media.xml.new", ".dravoip-lab-ua-1.xml.swp", "networks/autostart/.dravoip-lab-mgmt.xml.swp",
+		"dravoip-lab-ua-1.xml-bak", "dravoip-lab-ua-1.xml_old", "dravoip-lab-ua-1.xml~", "dravoip-lab-ua-1.xml1", "networks/dravoip-lab-media.xml-bak", "dravoip-lab-ua-1.xml~.xml"} {
 		in, _ := cleanEtc(t)
 		in.QemuFiles[f] = strings.Repeat("3", 64)
 		r := CheckEtcResidue(in)
@@ -225,8 +225,8 @@ func TestEtcQemuLeft(t *testing.T) {
 			t.Errorf("%s: notes %q; a lab file is judged, not noted", f, r.Notes)
 		}
 	}
-	for _, f := range []string{"lab-media.xml", "networks/lab-ua-1.xml", "autostart/lab-mgmt.xml", "lab-ua-10.xml",
-		"lab-ua-1.xml2.xml", "lab-ua-1.xml-old.xml", "x.lab-ua-1.xml"} {
+	for _, f := range []string{"dravoip-lab-media.xml", "networks/dravoip-lab-ua-1.xml", "autostart/dravoip-lab-mgmt.xml", "dravoip-lab-ua-10.xml",
+		"dravoip-lab-ua-1.xml2.xml", "dravoip-lab-ua-1.xml-old.xml", "x.dravoip-lab-ua-1.xml"} {
 		in, _ := cleanEtc(t)
 		in.QemuFiles[f] = strings.Repeat("3", 64)
 		if r := CheckEtcResidue(in); len(r.Violations) != 0 {

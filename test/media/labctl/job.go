@@ -17,8 +17,7 @@ limitations under the License.
 package labctl
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,11 +27,13 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // JobRecord is jobs/<jobID>/job.json: what a job runs and its supervisor,
@@ -49,12 +50,28 @@ type JobRecord struct {
 }
 
 // JobDone is jobs/<jobID>/done.json, which the supervisor writes last.
+// StillRunning are the processes the job gave up waiting for, such as a
+// g0run that outlived its rebuild.
 type JobDone struct {
-	Schema   int       `json:"schema"`
-	JobID    string    `json:"jobID"`
-	ExitCode int       `json:"exitCode"`
-	Canceled bool      `json:"canceled"`
-	Ended    time.Time `json:"ended"`
+	Schema       int       `json:"schema"`
+	JobID        string    `json:"jobID"`
+	ExitCode     int       `json:"exitCode"`
+	Canceled     bool      `json:"canceled"`
+	Ended        time.Time `json:"ended"`
+	StillRunning []JobProc `json:"stillRunning,omitempty"`
+}
+
+// JobProc is a process by pid and start time in clock ticks.
+type JobProc struct {
+	PID        int    `json:"pid"`
+	StartTicks uint64 `json:"startTicks"`
+}
+
+// leftRunning are the processes a subcommand of this process gave up
+// waiting for; the supervisor writes them to done.json.
+var leftRunning struct {
+	sync.Mutex
+	procs []JobProc
 }
 
 // jobMax bounds the life of a job; its supervisor cancels it then.
@@ -76,22 +93,18 @@ var selfArgv = func() ([]string, error) {
 
 func jobDir(state, id string) string { return filepath.Join(state, "jobs", id) }
 
-// startTicks reads the start time of pid, field 22 of /proc/<pid>/stat;
-// a process that has exited, a zombie included, has none.
+// startTicks reads the start time of pid from /proc/<pid>/stat; a
+// process that has exited, a zombie included, has none.
 func startTicks(pid int) (uint64, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return 0, err
 	}
-	i := strings.LastIndexByte(string(b), ')')
-	f := strings.Fields(string(b[i+1:]))
-	if i < 0 || len(f) < 20 {
-		return 0, fmt.Errorf("/proc/%d/stat: %q", pid, b)
-	}
-	if f[0] == "Z" {
+	// The state follows the command name.
+	if i := bytes.LastIndexByte(b, ')'); i >= 0 && bytes.HasPrefix(b[i+1:], []byte(" Z")) {
 		return 0, fmt.Errorf("process %d has exited", pid)
 	}
-	return strconv.ParseUint(f[19], 10, 64)
+	return proc.StartTicks(b)
 }
 
 func jobMain(args []string, stdout, stderr io.Writer) int {
@@ -140,7 +153,7 @@ func startJob(state string, argv []string) (string, error) {
 			return "", fmt.Errorf("no g0run to run: %w", err)
 		}
 	}
-	id := newID()
+	id := lab.NewRunID()
 	dir := jobDir(state, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -170,13 +183,6 @@ func startJob(state string, argv []string) (string, error) {
 	}
 	_ = cmd.Process.Release()
 	return id, writeFile(filepath.Join(dir, "job.json"), mustJSON(rec))
-}
-
-// newID returns <UTC time>-<4 hex digits>, the form of job and run IDs.
-func newID() string {
-	var r [2]byte
-	_, _ = rand.Read(r[:]) // never fails
-	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(r[:])
 }
 
 func mustJSON(v any) []byte {
@@ -226,6 +232,9 @@ func supervise(state, id string, stderr io.Writer) int {
 			}
 		})
 		done.ExitCode = Main(rec.Argv, os.Stdout, os.Stderr)
+		leftRunning.Lock()
+		done.StillRunning = leftRunning.procs
+		leftRunning.Unlock()
 	}
 	close(stop)
 	done.Canceled, done.Ended = canceled.Load(), time.Now().UTC()
@@ -271,8 +280,9 @@ func exitStatus(err error) int {
 	return 0
 }
 
-// jobState reads what is known of job id: done when done.json is there,
-// running while its supervisor, the same process, is, unknown otherwise.
+// jobState reads what is known of job id: done when done.json is there
+// and no process it left running still runs, running while its
+// supervisor, the same process, is, unknown otherwise.
 func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 	var rec JobRecord
 	dir := jobDir(state, id)
@@ -282,6 +292,11 @@ func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 	var d JobDone
 	switch err := readJSON(filepath.Join(dir, "done.json"), &d); {
 	case err == nil:
+		for _, p := range d.StillRunning {
+			if t, err := startTicks(p.PID); err == nil && t == p.StartTicks {
+				return rec, &d, "unknown", nil
+			}
+		}
 		return rec, &d, "done", nil
 	case !errors.Is(err, fs.ErrNotExist):
 		return rec, nil, "", err
@@ -294,8 +309,9 @@ func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 
 // jobQuery answers status, wait or cancel for job id. status prints done
 // with the job's exit code, canceled, running or unknown; unknown is a
-// job that left no done.json and whose supervisor is gone, so the lab's
-// state must be taken as unfinished. wait waits for done.json, then
+// job that left no done.json and whose supervisor is gone, or one whose
+// leftover process still runs, so the lab's state must be taken as
+// unfinished. wait waits for done.json, then
 // prints the job's output; cancel sends the supervisor one SIGINT, only
 // if it is the same process, and waits for done.json a minute longer than
 // a rebuild waits for its g0run.
@@ -332,6 +348,9 @@ func jobQuery(sub, state, id string, stdout, stderr io.Writer) int {
 	case st == "running":
 		_, _ = fmt.Fprintln(stdout, "running")
 		return exitRunning
+	case st == "unknown" && done != nil:
+		_, _ = fmt.Fprintf(stdout, "unknown: job %s ended, but a process it started still runs and holds the lab lock: %+v\n", id, done.StillRunning)
+		return exitUnknown
 	case st == "unknown":
 		_, _ = fmt.Fprintf(stdout, "unknown: job %s left no record of finishing; take the lab state as unfinished\n", id)
 		return exitUnknown

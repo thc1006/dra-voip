@@ -18,7 +18,9 @@ package labctl
 
 import (
 	"bytes"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -81,6 +83,10 @@ func TestJobHelper(t *testing.T) {
 		t.Skip("run by the job tests")
 	}
 	besideLabctl = func(name string) (string, error) { return filepath.Join(os.Getenv("LABCTL_JOB_BIN"), name), nil }
+	if os.Getenv("LABCTL_JOB_REBUILD") != "" {
+		_, e := rebuildHost(t, "sha256:1111")
+		useEnv(t, e)
+	}
 	i := 0
 	for i < len(os.Args) && os.Args[i] != "--" {
 		i++
@@ -203,5 +209,121 @@ func TestJobCancel(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "ints")); err != nil || string(b) != "int\n" {
 		t.Errorf("g0run got %q SIGINTs, %v; want one", b, err)
+	}
+}
+
+func TestJobCancelRebuildDuringM01(t *testing.T) {
+	// The job's labctl runs a rebuild on the fake lab, whose M01 is a
+	// g0run that notes each SIGINT and takes a second for its teardown.
+	mark := filepath.Join(t.TempDir(), "g0run")
+	state := jobLab(t, "touch "+mark+".started\ntrap 'echo int >> "+mark+".ints; sleep 1; exit 130' INT\nwhile :; do sleep 0.05; done\n")
+	t.Setenv("LABCTL_JOB_REBUILD", "1")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g0run := filepath.Join(os.Getenv("LABCTL_JOB_BIN"), "g0run")
+	code, out := job(t, "start", "-state", state, "--", "rebuild", "-state", state, "-times", "1", "-m01", "-g0run", g0run)
+	id, ok := strings.CutPrefix(strings.TrimSpace(out), "job ")
+	if code != 0 || !ok {
+		t.Fatalf("start: exit %d, %q", code, out)
+	}
+	for i := 0; ; i++ {
+		if _, err := os.Stat(mark + ".started"); err == nil {
+			break
+		}
+		if i == 500 {
+			t.Fatal("the rebuild never started its M01")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Two cancels during g0run's teardown: the supervisor gets both,
+	// g0run only the first.
+	first := make(chan string)
+	go func() {
+		code, out := job(t, "cancel", "-state", state, id)
+		first <- strconv.Itoa(code) + " " + out
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if code, out := job(t, "cancel", "-state", state, id); code != 0 || out != "canceled\n" {
+		t.Errorf("second cancel: exit %d, %q; want 0, canceled", code, out)
+	}
+	if got := <-first; got != "0 canceled\n" {
+		t.Errorf("first cancel: %q; want 0 canceled", got)
+	}
+	if b, err := os.ReadFile(mark + ".ints"); err != nil || string(b) != "int\n" {
+		t.Errorf("g0run got %q SIGINTs, %v; want one", b, err)
+	}
+}
+
+func TestJobDoneStillRunning(t *testing.T) {
+	// A rebuild in the supervisor's process left a g0run running.
+	sleep := exec.Command("sleep", "30")
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleep.Process.Kill(); _ = sleep.Wait() })
+	ticks, err := startTicks(sleep.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := JobProc{PID: sleep.Process.Pid, StartTicks: ticks}
+	leftRunning.procs = []JobProc{orphan}
+	t.Cleanup(func() { leftRunning.procs = nil })
+	state := t.TempDir()
+	dir := jobDir(state, "j1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(JobRecord{Schema: 1, JobID: "j1", Argv: []string{"version"}, MaxSeconds: 60})); err != nil {
+		t.Fatal(err)
+	}
+	if code := supervise(state, "j1", io.Discard); code != 0 {
+		t.Fatalf("supervise: exit %d; want 0", code)
+	}
+	for _, sub := range []string{"status", "wait", "cancel"} {
+		code, out := job(t, sub, "-state", state, "j1")
+		if code != exitUnknown || !strings.Contains(out, "still runs and holds the lab lock") || !strings.Contains(out, strconv.Itoa(orphan.PID)) {
+			t.Errorf("%s: exit %d, %q; want %d, unknown, naming pid %d", sub, code, out, exitUnknown, orphan.PID)
+		}
+	}
+	if err := sleep.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sleep.Wait()
+	if code, out := job(t, "status", "-state", state, "j1"); code != 0 || out != "done 0\n" {
+		t.Errorf("status once it ended: exit %d, %q; want 0, done 0", code, out)
+	}
+}
+
+func TestStartTicks(t *testing.T) {
+	// A command name may hold ") Z", which is not the state.
+	odd := filepath.Join(t.TempDir(), "x) Z y")
+	if err := os.Symlink("/bin/sleep", odd); err != nil {
+		t.Fatal(err)
+	}
+	running := exec.Command(odd, "30")
+	zombie := exec.Command("true")
+	for _, c := range []*exec.Cmd{running, zombie} {
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = running.Process.Kill(); _ = running.Wait(); _ = zombie.Wait() })
+	if ticks, err := startTicks(running.Process.Pid); err != nil || ticks == 0 {
+		t.Errorf("running %q: %d, %v; want its start time", odd, ticks, err)
+	}
+	// true has exited once its stat says so, and is not waited for yet.
+	for i := 0; ; i++ {
+		b, _ := os.ReadFile("/proc/" + strconv.Itoa(zombie.Process.Pid) + "/stat")
+		if strings.Contains(string(b), ") Z ") {
+			break
+		}
+		if i == 500 {
+			t.Fatalf("true never exited: %q", b)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ticks, err := startTicks(zombie.Process.Pid); err == nil {
+		t.Errorf("zombie: %d; want an error", ticks)
 	}
 }
