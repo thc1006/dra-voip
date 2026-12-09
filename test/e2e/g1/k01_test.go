@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,6 +35,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -45,6 +47,11 @@ type k01Run struct {
 	c   *cluster
 	r   *VariantRun
 	dir string
+	// bound are relay-1 and relay-2 once Ready, and slices the slices then.
+	bound  []Bound
+	slices []resourceapi.ResourceSlice
+	// records are the event records of dra-voip-node by node, at the end.
+	records map[string][]events.Event
 }
 
 // k01 runs a variant of K01 on a cluster of its own and writes its
@@ -184,17 +191,31 @@ func (k *k01Run) steps(first, other string) []Observation {
 			}
 			k.save(runjson.ID(rl.name+"-"+s.Name), "container-state", "containers/"+rl.name+"-"+s.Name+".json", b)
 		}
+		// The relay's mount of its claim's directory; no one execs into a relay.
+		b, err := command(k.c.root, "podman", "exec", rl.node, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.save(runjson.ID(rl.name+"-endpoint"), "container-state", "containers/"+rl.name+"-endpoint.json", b)
+		e, err := files.DecodeEndpointJSON(b)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.bound = append(k.bound, Bound{Relay: r, Endpoint: e})
 	}
+	var list resourceapi.ResourceSliceList
+	if err := k.get(&list, "resourceslices"); err != nil {
+		k.t.Fatal(err)
+	}
+	k.slices = list.Items
 	k.snapshot("2-running")
 	running := c.done()
 	pre, pending := k.wait(first)
 	obs := append([]Observation{pre, pending, running}, k.del(first)...)
-	for _, kind := range []string{"k01-consistency", "k01-no-dup-tuple"} {
-		c := check{kind: kind}
-		c.voidf("observation-requirement", "the e2e test does not measure it yet")
-		obs = append(obs, c.done())
+	for i := range k.bound {
+		k.bound[i].Record = k.records[k.bound[i].Pod.Spec.NodeName]
 	}
-	return obs
+	return append(obs, Consistency(k.bound, k.slices), NoDupTuple(k.bound))
 }
 
 // wait adds relay-3 under watches of voip-ns1 and judges, 60 s later,
@@ -301,7 +322,8 @@ func (k *k01Run) del(first string) []Observation {
 		time.Sleep(2 * time.Second)
 	}
 	k.snapshot("4-deleted")
-	record := k.logs(first)
+	k.records = k.logs()
+	record := k.records[first]
 	for _, e := range record {
 		var d struct{ Block, To string }
 		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == device && d.To == "Quarantined" {
@@ -312,13 +334,13 @@ func (k *k01Run) del(first string) []Observation {
 }
 
 // logs saves the logs of voip-controller, of dra-voip-node and kubelet on
-// each worker, and returns the event record of dra-voip-node on node.
-func (k *k01Run) logs(node string) []events.Event {
+// each worker, and returns the event records of dra-voip-node by node.
+func (k *k01Run) logs() map[string][]events.Event {
 	var pods corev1.PodList
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods"); err != nil {
 		k.t.Fatal(err)
 	}
-	var record []events.Event
+	records := map[string][]events.Event{}
 	for _, p := range pods.Items {
 		b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
 		if err != nil {
@@ -326,8 +348,8 @@ func (k *k01Run) logs(node string) []events.Event {
 		}
 		name := p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
 		k.save(runjson.ID(name), "component-log", "logs/"+name+".log", b)
-		if p.Spec.NodeName == node && p.Labels["app.kubernetes.io/name"] == "dra-voip-node" {
-			if record, err = ReadEvents(bytes.NewReader(b)); err != nil {
+		if p.Labels["app.kubernetes.io/name"] == "dra-voip-node" {
+			if records[p.Spec.NodeName], err = ReadEvents(bytes.NewReader(b)); err != nil {
 				k.t.Fatal(err)
 			}
 		}
@@ -339,5 +361,5 @@ func (k *k01Run) logs(node string) []events.Event {
 		}
 		k.save(runjson.ID("kubelet-"+w), "component-log", "logs/kubelet-"+w+".log", b)
 	}
-	return record
+	return records
 }
