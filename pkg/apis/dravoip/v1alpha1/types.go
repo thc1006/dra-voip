@@ -91,7 +91,7 @@ type EndpointOwnershipStatus struct {
 // WitnessRequest asks the controller for a witness of the listed sets.
 type WitnessRequest struct {
 	Nonce  string  `json:"nonce"`
-	SetIDs []int64 `json:"setIDs,omitempty"`
+	SetIDs []int32 `json:"setIDs,omitempty"`
 }
 
 // Witness answers the request with the same nonce.
@@ -106,7 +106,7 @@ type Witness struct {
 
 // WitnessCount is the number of dialogs of one (set, claim, epoch).
 type WitnessCount struct {
-	SetID    int64  `json:"setID"`
+	SetID    int32  `json:"setID"`
 	ClaimUID string `json:"claimUID"`
 	Epoch    string `json:"epoch"`
 	Dialogs  int64  `json:"dialogs"`

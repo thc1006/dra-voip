@@ -488,7 +488,7 @@ func (in *WitnessRequest) DeepCopyInto(out *WitnessRequest) {
 	*out = *in
 	if in.SetIDs != nil {
 		in, out := &in.SetIDs, &out.SetIDs
-		*out = make([]int64, len(*in))
+		*out = make([]int32, len(*in))
 		copy(*out, *in)
 	}
 	return

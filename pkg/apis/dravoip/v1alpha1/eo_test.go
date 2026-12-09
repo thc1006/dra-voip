@@ -51,7 +51,7 @@ func lab() EndpointOwnership {
 		},
 		Status: EndpointOwnershipStatus{
 			Generation: 1, TxnID: hex32, WriterIncarnation: 1, BootNonce: hex32, WriteID: hex32,
-			WitnessRequest: WitnessRequest{Nonce: hex32, SetIDs: []int64{1}},
+			WitnessRequest: WitnessRequest{Nonce: hex32, SetIDs: []int32{1}},
 			Witness: Witness{Nonce: hex32, Source: "none", ReadTime: "2026-12-07T08:00:01Z",
 				Counts: []WitnessCount{{SetID: 1, ClaimUID: uid, Epoch: hex32}}},
 			Conflicts: []Conflict{{NodeName: "worker-b", MachineUUID: uid, BootNonce: hex32,
@@ -260,8 +260,8 @@ func TestEOStructure(t *testing.T) {
 		{"request nonce 33", "status.witnessRequest.nonce", long(33), tooLong, ""},
 		{"request without nonce", "status.witnessRequest.nonce", nil, required, ""},
 		{"request nonce upper case", "status.witnessRequest.nonce", strings.ToUpper(hex32), invalid, ""},
-		{"256 set ids", "status.witnessRequest.setIDs", list(t, 256, func(int) int64 { return 1 }), ok, ""},
-		{"257 set ids", "status.witnessRequest.setIDs", list(t, 257, func(int) int64 { return 1 }), tooMany, ""},
+		{"256 set ids", "status.witnessRequest.setIDs", list(t, 256, func(int) int32 { return 1 }), ok, ""},
+		{"257 set ids", "status.witnessRequest.setIDs", list(t, 257, func(int) int32 { return 1 }), tooMany, ""},
 		{"witness nonce 33", "status.witness.nonce", long(33), tooLong, ""},
 		{"witness nonce upper case", "status.witness.nonce", strings.ToUpper(hex32), invalid, ""},
 		{"witness source other", "status.witness.source", "other", enum, ""},
@@ -338,6 +338,20 @@ func TestEONumericBounds(t *testing.T) {
 		cases([]string{"spec.conflictAck", "status.generation", "status.witness.unattributed", "status.witness.counts.0.dialogs"}, count),
 		cases([]string{"spec.owners.0.incarnation", "status.writerIncarnation"}, incarnation)...))
 	checkFields(t, reCRD, relayEpoch, cases([]string{"spec.incarnation"}, incarnation))
+}
+
+func TestWitnessSetIDInt32(t *testing.T) {
+	var cases []fieldCase
+	for _, p := range []string{"status.witnessRequest.setIDs.0", "status.witness.counts.0.setID"} {
+		for _, v := range []int64{0, 1, 2147483647, 2147483648} {
+			c := fieldCase{fmt.Sprintf("%s %d", p, v), p, v, field.ErrorTypeInvalid, ""}
+			if v == 1 || v == 2147483647 {
+				c.want = ""
+			}
+			cases = append(cases, c)
+		}
+	}
+	checkFields(t, eoCRD, lab, cases)
 }
 
 func TestTypesMatchCRD(t *testing.T) {
