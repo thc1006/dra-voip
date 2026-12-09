@@ -45,7 +45,7 @@ func TestPeriodicRunsEvery5s(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- r.Periodic(ctx, round) }()
+	go func() { done <- r.Periodic(ctx, Period, round) }()
 	for deadline := time.Now().Add(10 * time.Second); !clk.HasWaiters(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no ticker")
@@ -102,7 +102,7 @@ func periodic(t *testing.T, r *Reconciler, a *fakeAPI) func(d time.Duration) boo
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- r.Periodic(ctx, func(context.Context) error { rounds <- true; return nil }) }()
+	go func() { done <- r.Periodic(ctx, Period, func(context.Context) error { rounds <- true; return nil }) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
