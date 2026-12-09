@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -125,7 +126,7 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 			return s, err
 		}
 	}
-	r := &run{o: o, d: d, rc: rc, c: c, s: &s}
+	r := &run{o: o, d: d, rc: rc, c: c, s: &s, su: su}
 	r.steps(ctx)
 	return s, r.finish(ctx)
 }
@@ -137,6 +138,7 @@ type run struct {
 	d       Deps
 	rc      RunContext
 	c       g0a.Call
+	su      setup
 	s       *Session
 	ran     []string
 	mons    monitorSet
@@ -145,6 +147,30 @@ type run struct {
 	started bool // workload or inputs on the VMs: tear down
 	smoke   []g0a.Check
 	errs    []error
+}
+
+// checkModules is g0a.CheckModules, which reads the lab host's
+// /proc/modules; tests replace it.
+var checkModules = g0a.CheckModules
+
+// missingModules is why the run must not start: a kernel module the rules
+// it loads need is not loaded, and nft would load it.
+func (r *run) missingModules() []string {
+	var rules []string
+	for _, t := range r.su.timed {
+		rules = append(rules, t.Rule)
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	why, err := checkModules(rules...)
+	if err != nil {
+		return []string{judge.PreconditionKernelModule.Reason(err.Error())}
+	}
+	if why != "" {
+		return []string{string(why)}
+	}
+	return nil
 }
 
 func (r *run) exec(item string, err error) {
@@ -157,6 +183,7 @@ func (r *run) steps(ctx context.Context) {
 	if r.ran = PreCheckRan(why); err != nil {
 		why = append(why, reason("lab-build", "%v", err))
 	}
+	why = append(why, r.missingModules()...)
 	if s.Gates.NotStarted = why; len(why) > 0 {
 		return
 	}

@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // fakeOps records each step of a run; fail makes the named step fail.
@@ -231,6 +232,28 @@ func TestRunM01Order(t *testing.T) {
 	}
 	if !s.Verdict.OK || !g.Passed() || len(s.Readings) != 8 || !s.End.After(s.Start) {
 		t.Errorf("verdict %+v, gates passed %v, %d readings", s.Verdict, g.Passed(), len(s.Readings))
+	}
+}
+
+func TestRunM01KernelModule(t *testing.T) {
+	old := checkModules
+	t.Cleanup(func() { checkModules = old })
+	var got []string
+	checkModules = func(rules ...string) (runjson.Reason, error) {
+		got = rules
+		return "precondition/kernel-module: nft_numgen not loaded", nil
+	}
+	o := &fakeOps{}
+	s, _ := runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "T7"}})
+	if len(got) != 1 || !strings.Contains(got[0], " numgen inc mod 2 == 0 ") {
+		t.Errorf("checked the modules of %q, want T7's half block", got)
+	}
+	if !slices.Equal(s.Gates.NotStarted, []string{"precondition/kernel-module: nft_numgen not loaded"}) || slices.Contains(o.steps, "markNeedsRevert") {
+		t.Errorf("not started %q, steps %q; want no start", s.Gates.NotStarted, o.steps)
+	}
+	got = nil
+	if runFakeItem(t, &fakeOps{}, &Item{Item: baseline.Item{CaseID: "T6", Variant: "kill"}}); got != nil {
+		t.Errorf("checked the modules of %q for an item with no rules", got)
 	}
 }
 

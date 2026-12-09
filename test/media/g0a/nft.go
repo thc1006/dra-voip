@@ -91,7 +91,12 @@ func PreBlockRule(t topology.Topology, c Call, variant string) (string, error) {
 // the rest still reaches the callee. Check it with CheckModules.
 func HalfBlockRule(t topology.Topology, c Call) (string, error) {
 	rule, err := PortBlockRule(t, c)
-	return strings.Replace(rule, " counter drop", " numgen inc mod 2 == 0 counter drop", 1), err
+	return HalfBlock(rule), err
+}
+
+// HalfBlock makes a port block rule drop only every second packet.
+func HalfBlock(rule string) string {
+	return strings.Replace(rule, " counter drop", " numgen inc mod 2 == 0 counter drop", 1)
 }
 
 // NFT is nftclock with nft -a -e -i running for the whole call: G0a's in

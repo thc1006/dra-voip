@@ -67,6 +67,9 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{calleeEnv: g0a.KillEnv(c), killed: true}, nil
 	case it.CaseID == "T8" && it.Variant == "1.5s":
 		return setup{calleeEnv: g0a.PauseEnv(c)}, nil
+	case it.CaseID == "T7":
+		block, err := portBlockRule(t, c, g0a.BlockID)
+		return setup{timed: []g0a.Timed{{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "half-block", Rule: g0a.HalfBlock(block)}}}, err
 	case it.CaseID == "T5" && it.Variant == "port-block":
 		// The same block twice: the first leaves the second nothing.
 		pre, err := portBlockRule(t, c, g0a.PreBlockID)

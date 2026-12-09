@@ -58,7 +58,7 @@ with FILE's sha256 and the seed N, random by default, and writes
 checks.txt in place of smoke.txt. Nothing judges the run yet, which its
 outcome says. A check run's outcome also says it counts toward no
 baseline. G0b runs the oracle's self-tests 1 to 4a, T1 0ms, T5
-port-block, T6 kill and no-auto-rec and T8 1.5s so far.
+port-block, T6 kill and no-auto-rec, T7 and T8 1.5s so far.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 

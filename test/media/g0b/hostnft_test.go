@@ -54,6 +54,17 @@ func TestT5PortBlockRules(t *testing.T) {
 	}
 }
 
+func TestT7Rule(t *testing.T) {
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "T7"}}, topology.G0b(), m01)
+	want := `add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 ip daddr 10.77.0.11 udp dport 20000-20255 numgen inc mod 2 == 0 counter drop comment "dravoip:block"`
+	if err != nil || len(su.timed) != 1 || su.timed[0] != (g0a.Timed{After: 8 * time.Second, ID: "block", Kind: "half-block", Rule: want}) {
+		t.Fatalf("timed %+v, %v; want the half block at 8 s", su.timed, err)
+	}
+	if err := lab.LintInjection(want); err != nil {
+		t.Error(err)
+	}
+}
+
 // fakeHostNftclock answers as nftclock does: each inject at 1 s, and a
 // listing of the lab table with a count per rule.
 const fakeHostNftclock = `while read -r verb rest; do
