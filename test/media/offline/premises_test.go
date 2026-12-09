@@ -1,0 +1,92 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package offline
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+func health(edit func(h *runjson.CaptureHealth)) []runjson.CaptureHealth {
+	h := runjson.CaptureHealth{Capture: "bridge", Ready: runjson.Ready{OK: true}, Stop: runjson.StopHealth{OK: true},
+		Drops: runjson.Drops{OK: true}, Continuity: runjson.Continuity{Control: "ua-b rtp"}}
+	edit(&h)
+	return []runjson.CaptureHealth{h}
+}
+
+func TestCaptures(t *testing.T) {
+	seen := []runjson.Marker{{ID: "mark-before", Side: "before", SeenAt: &t0}, {ID: "mark-after", Side: "after", SeenAt: &t0}}
+	for _, tc := range []struct {
+		name string
+		hs   []runjson.CaptureHealth
+		want baseline.Premise
+	}{
+		{"complete", health(func(*runjson.CaptureHealth) {}), baseline.PremiseCapture},
+		{"not ready", health(func(h *runjson.CaptureHealth) { h.Ready.OK = false }), ""},
+		{"not stopped cleanly", health(func(h *runjson.CaptureHealth) { h.Stop.OK = false }), ""},
+		{"drops", health(func(h *runjson.CaptureHealth) { h.Drops.OK = false }), ""},
+		{"control gap", health(func(h *runjson.CaptureHealth) { h.Continuity.Gaps = []runjson.Gap{{From: t0, To: t0}} }), ""},
+		{"by markers", health(func(h *runjson.CaptureHealth) { h.Continuity = runjson.Continuity{Markers: seen} }), baseline.PremiseCaptureByMarkers},
+		{"marker after not seen", health(func(h *runjson.CaptureHealth) {
+			h.Continuity = runjson.Continuity{Markers: []runjson.Marker{seen[0], {ID: "mark-after", Side: "after"}}}
+		}), ""},
+		{"no capture", nil, ""},
+	} {
+		if got, ok := captures(tc.hs); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s: %q %v, want %q", tc.name, got, ok, tc.want)
+		}
+	}
+}
+
+func TestPremises(t *testing.T) {
+	dir := t.TempDir()
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		if err := os.MkdirAll(filepath.Join(dir, ua, "out"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := "1796788852.903823 1796788852.904212 START 6\n1796788864.908130 1796788864.908225 STOP 6\n"
+	cont := "1796788866.411847 1796788866.411962 CONT 6\n"
+	if err := os.WriteFile(filepath.Join(dir, "ua-b", "out", "wrapper.log"), []byte(stop+cont), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wav.Write(filepath.Join(dir, "ua-a", "out", "rec.wav"), 8000, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := runjson.Run{UAs: []runjson.UA{{Name: "ua-a"}, {Name: "ua-b"}}, CaptureHealth: health(func(*runjson.CaptureHealth) {})}
+	want := []baseline.Premise{baseline.PremiseCapture, baseline.PremiseStopAndCont, baseline.PremiseNoFrames}
+	if got := premises(dir, r); !slices.Equal(got, want) {
+		t.Errorf("premises %q, want %q", got, want)
+	}
+	// STOP in one wrapper and CONT in another are no pause and resume.
+	if err := os.WriteFile(filepath.Join(dir, "ua-a", "out", "wrapper.log"), []byte(stop), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ua-b", "out", "wrapper.log"), []byte(cont), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want = []baseline.Premise{baseline.PremiseCapture, baseline.PremiseNoFrames}
+	if got := premises(dir, r); !slices.Equal(got, want) {
+		t.Errorf("STOP and CONT in two wrappers: premises %q, want %q", got, want)
+	}
+}

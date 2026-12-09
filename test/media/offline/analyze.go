@@ -81,7 +81,7 @@ func Analyze(in Input) (Result, error) {
 	if err := analysis.Write(in.Dir, a); err != nil {
 		return Result{}, err
 	}
-	s := baseline.Seen{Judgments: a.Judgments}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r)}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }
