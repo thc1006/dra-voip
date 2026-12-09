@@ -125,13 +125,6 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	// A run without the capture has none of it.
 	_ = RecordBridgeCalls(&r, in.Dir, in.Topology, calls, in.Session.Call.Markers)
-	// Only a capture measured whole: a request it lacks would go uncounted.
-	if m, err := MeasureNGSizes(in.Dir, in.Topology); err == nil {
-		r.Events.NGCommands = m.NGCommands
-		for _, q := range m.NGRequests {
-			r.NGRequests = append(r.NGRequests, runjson.NGRequest{At: utc(q.At), Relay: q.Relay, Command: q.Command, Bytes: q.Bytes})
-		}
-	}
 	r.G0aBridgeNetfilter = bridgeNetfilter(in.Dir, r.Environment == "g0a-docker")
 	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
 		return r, err
@@ -165,15 +158,22 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 
 // RecordBridgeCalls records in r what the bridge capture of the run in
 // dir shows of calls on t: each call's Call-ID, the ports its relay gave
-// its UAs, the RTP loss of each direction, and the health of r's one
-// capture, if it has one, by the first call's control traffic or the
-// markers around it. Unless the capture is whole, the loss is marked as
-// of an incomplete capture. Only smoke runs may lack the loss; the rtp
-// link type check tells why.
+// its UAs, the RTP loss of each direction, the NG requests, and the health
+// of r's one capture, if it has one, by the first call's control traffic
+// or the markers around it. Unless the capture is whole, the loss is
+// marked as of an incomplete capture. Only smoke runs may lack the loss;
+// the rtp link type check tells why.
 func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []Call, markers []runjson.Marker) error {
 	udps, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
 	if err != nil {
 		return err
+	}
+	// Only a capture measured whole: a request it lacks would go uncounted.
+	if m, err := MeasureNGSizes(dir, t); err == nil {
+		r.Events.NGCommands = m.NGCommands
+		for _, q := range m.NGRequests {
+			r.NGRequests = append(r.NGRequests, runjson.NGRequest{At: utc(q.At), Relay: q.Relay, Command: q.Command, Bytes: q.Bytes})
+		}
 	}
 	var legs Legs // the first call's
 	for i, c := range calls {
