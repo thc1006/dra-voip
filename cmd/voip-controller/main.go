@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -79,7 +80,16 @@ func run(args []string, stderr io.Writer) int {
 		warn(err)
 		return 2
 	}
-	if *namespaces != "" && (relay.RelayImage == "" || relay.RTPengineImage == "") {
+	var managed []string
+	if *namespaces != "" {
+		managed = strings.Split(*namespaces, ",")
+	}
+	if slices.Contains(managed, "") {
+		// An empty namespace would make the informers watch every namespace.
+		warn(fmt.Errorf("--managed-namespaces %q has an empty namespace", *namespaces))
+		return 2
+	}
+	if managed != nil && (relay.RelayImage == "" || relay.RTPengineImage == "") {
 		warn(fmt.Errorf("--managed-namespaces needs --relay-image and --rtpengine-image"))
 		return 2
 	}
@@ -91,8 +101,8 @@ func run(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	if *namespaces != "" {
-		if err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, strings.Split(*namespaces, ",")); err != nil {
+	if managed != nil {
+		if err := controller.NewRelays(kc, relay, c.Warn, log).Start(ctx, managed); err != nil {
 			warn(err)
 			return 1
 		}
