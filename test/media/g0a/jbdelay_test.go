@@ -114,3 +114,22 @@ func TestJBBoundsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestDecide(t *testing.T) {
+	for _, tc := range []struct {
+		lower, upper float64
+		want         runjson.JBOutcome
+	}{
+		{443.5, 466.5, "pass"},
+		{400, 423, "pass"},
+		{380, 399.9, "fail"},
+		{390, 400, "undetermined"},
+		// Anchor bounds 280 ms wide, as a paused run had them.
+		{355, 635, "undetermined"},
+	} {
+		d := runjson.JBDelay{LowerMs: &tc.lower, UpperMs: &tc.upper}
+		if decide(&d); d.Outcome != tc.want || d.Reason == "" {
+			t.Errorf("decide [%v, %v] = %q, %q, want %q", tc.lower, tc.upper, d.Outcome, d.Reason, tc.want)
+		}
+	}
+}

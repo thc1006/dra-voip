@@ -112,3 +112,21 @@ func jbBounds(d *runjson.JBDelay, ticks []pjlog.Line) error {
 	d.LowerMs, d.UpperMs = new(calib.Ms(e.Sub(*d.Arrival)-tick-late)), new(calib.Ms(e.Sub(*d.Arrival)+time.Millisecond))
 	return nil
 }
+
+// t2Floor is T2's condition on the delay in ms: 80% of --jb-max-size,
+// pjmedia's default max prefetch.
+const t2Floor = 400.0
+
+// decide sets d's outcome from its bounds, guarded on both sides: pass
+// only when the lower bound reaches t2Floor, fail only when the upper one
+// is below it, and undetermined when they hold it between them.
+func decide(d *runjson.JBDelay) {
+	switch lo, hi := *d.LowerMs, *d.UpperMs; {
+	case lo >= t2Floor:
+		d.Outcome, d.Reason = "pass", fmt.Sprintf("the lower bound, %.1f ms, is at least %v ms", lo, t2Floor)
+	case hi < t2Floor:
+		d.Outcome, d.Reason = "fail", fmt.Sprintf("the upper bound, %.1f ms, is below %v ms", hi, t2Floor)
+	default:
+		d.Outcome, d.Reason = "undetermined", fmt.Sprintf("the bounds, %.1f and %.1f ms, hold %v ms between them", lo, hi, t2Floor)
+	}
+}
