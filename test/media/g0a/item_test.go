@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +31,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
+// testBins are tool paths the fakes do not run.
+var testBins = Bins{Nftclock: "/bin/nftclock", Pidwatch: "/bin/pidwatch", Ngquery: "/bin/ngquery", Injector: "/bin/injector"}
+
 func TestRunItemT5PortBlock(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
 	f := m01Host(t)
@@ -40,7 +44,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 0 bytes 0 drop comment "dravoip:block"
 	}
 }`)
-	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T5", "port-block")
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, testBins, "T5", "port-block", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +71,8 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}, {"T8", "400ms"}} {
-		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", item[0], item[1]); err == nil {
+	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "400ms"}} {
+		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, testBins, item[0], item[1], 0); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
 	}
@@ -79,7 +83,7 @@ func TestRunItemT7(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
 	f := m01Host(t)
 	d, log := portBlockDeps(t, f, clk)
-	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T7", "")
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, testBins, "T7", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,13 +99,28 @@ func TestRunItemT7(t *testing.T) {
 
 func TestRunItemT7NoNumgen(t *testing.T) {
 	modules(t, "nf_tables 1 0 - Live 0x0\n")
-	f := m01Host(t)
-	_, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "T7", "")
-	if err == nil || !strings.HasPrefix(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
+	f := m01Host(t).on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil)).
+		on("ps -a --filter label=io.dravoip.run=", fixed("", nil)).on("network ls --filter label=io.dravoip.run=", fixed("", nil))
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	dir := runDir(t)
+	s, err := runItem(t.Context(), d, dir, "20251204T000000Z-ab12", m01, testBins, "T7", "", 0)
+	if err == nil || !strings.Contains(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
 		t.Errorf("error %v, want the missing nft_numgen", err)
 	}
-	if c := f.calls(); len(c) > 0 {
-		t.Errorf("podman was called: %q", c)
+	if c := f.calls(); slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, "network create") }) {
+		t.Errorf("the run created its network: %q", c)
+	}
+	if len(s.NotStarted) != 1 || !strings.Contains(string(s.NotStarted[0]), "nft_numgen") || s.Setup.Capture.Tcpdump == "" {
+		t.Fatalf("not started %q, tcpdump %q; want nft_numgen and the version", s.NotStarted, s.Setup.Capture.Tcpdump)
+	}
+	o := runjson.Outcome{Declared: "fail", Reasons: s.NotStarted, NotCounted: s.NotStarted}
+	r, err := Evidence(EvidenceInput{Dir: dir, CaseID: "T7", Purpose: "baseline", Topology: topology.G0a(), Call: m01, Session: s,
+		Runtime: d.rt, Outcome: &o, Seed: &runjson.Seed{Value: 1}, OracleSHA256: runjson.SHA256(strings.Repeat("ab", 32))})
+	if err == nil {
+		err = WriteRunJSON(dir, r)
+	}
+	if err != nil {
+		t.Errorf("run.json of a run that did not start: %v", err)
 	}
 }
 
@@ -122,7 +141,7 @@ func TestRunItemSelfTests(t *testing.T) {
 		"3": `#!define G0_OFFER_FLAGS "replace-origin media-echo=backwards"` + "\n",
 	} {
 		dir := runDir(t)
-		if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", variant); err != nil {
+		if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "selftest", variant, 0); err != nil {
 			t.Fatalf("self-test %s: %v", variant, err)
 		}
 		if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {
@@ -133,7 +152,7 @@ func TestRunItemSelfTests(t *testing.T) {
 
 func TestRunItemSelfTest4a(t *testing.T) {
 	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", "4a"); err != nil {
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "selftest", "4a", 0); err != nil {
 		t.Fatal(err)
 	}
 	for ua, mix := range map[string]*playfile.Mix{"ua-a": nil, "ua-b": {Freq: 1523, FromSecond: 5}} {
@@ -147,7 +166,7 @@ func TestRunItemSelfTest4a(t *testing.T) {
 }
 
 func TestRunItemWrongAdvertisedIP(t *testing.T) {
-	s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "M20", "wrong-advertised-ip")
+	s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, testBins, "M20", "wrong-advertised-ip", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +184,7 @@ func TestRunItemWrongAdvertisedIP(t *testing.T) {
 
 func TestRunItemT6NoAutoRec(t *testing.T) {
 	for variant, relay1 := range map[string]string{"no-auto-rec": "10.77.10.11!10.77.10.11", "wrong-ip-no-auto-rec": "10.77.10.11!192.0.2.1"} {
-		s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", variant)
+		s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, testBins, "T6", variant, 0)
 		if err != nil {
 			t.Fatalf("%s: %v", variant, err)
 		}
@@ -185,7 +204,7 @@ func TestRunItemT6NoAutoRec(t *testing.T) {
 func TestRunItemT6Kill(t *testing.T) {
 	f := m01Host(t).on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
 	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, "/bin/nftclock", "T6", "kill"); err != nil {
+	if _, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, testBins, "T6", "kill", 0); err != nil {
 		t.Fatal(err)
 	}
 	c := f.calls()
@@ -199,7 +218,7 @@ func TestRunItemT6Kill(t *testing.T) {
 		t.Errorf("evidence files %+v, %v; want ua-b-wrapper-log", files, err)
 	}
 	// A callee that was not killed fails the run.
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", "kill"); err == nil ||
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, testBins, "T6", "kill", 0); err == nil ||
 		!strings.Contains(err.Error(), "exited with 0, want 137") {
 		t.Errorf("error %v, want the callee's exit 0", err)
 	}
@@ -207,8 +226,116 @@ func TestRunItemT6Kill(t *testing.T) {
 
 func TestRunItemT8(t *testing.T) {
 	f := m01Host(t)
-	if _, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "T8", "1.5s"); err != nil {
+	if _, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, testBins, "T8", "1.5s", 0); err != nil {
 		t.Fatal(err)
 	}
 	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=12000 -e PJSUA_PAUSE_FOR_MS=1500 ")
+}
+
+func TestRunItemCrosstalk(t *testing.T) {
+	for variant, set := range map[string]string{"different-relay": "2", "same-relay": "1"} {
+		f := m01Host(t)
+		dir := runDir(t)
+		s, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, testBins, "crosstalk", variant, 1234)
+		if err != nil {
+			t.Fatalf("%s: %v", variant, err)
+		}
+		c := f.calls()
+		callsInOrder(t, c, run("ua-b "), run("ua-d "), run("ua-a "), "sleep 232ms", run("ua-c "), "call ended",
+			"exec dravoip-g0a-ua-c sh -c printf", "exec dravoip-g0a-ua-a sh -c printf", "exec dravoip-g0a-ua-d sh -c printf")
+		if n := len(slices.DeleteFunc(slices.Clone(c), func(s string) bool { return s != "call ended" })); n != 2 || len(s.Call.UAs) != 4 {
+			t.Errorf("%s: %d call ends, UAs %+v; want two and four", variant, n, s.Call.UAs)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-sets.cfg"))
+		if want := `if ($fU == "ua-c") { $var(set) = ` + set + `; }`; err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("%s: g0-sets.cfg %q, %v; want %s", variant, b, err, want)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ua-d/in/tone.wav")); err != nil {
+			t.Errorf("%s: %v", variant, err)
+		}
+	}
+}
+
+func TestEvidenceBesideCall(t *testing.T) {
+	beside := Call{"ua-c", "ua-d", 20 * time.Second}
+	r, _ := smokeRunIn(t, func(dir string, in *EvidenceInput) {
+		in.Session.Beside = &beside
+		for _, ua := range []string{"ua-c", "ua-d"} {
+			out := filepath.Join(dir, ua, "out")
+			if err := os.MkdirAll(out, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeUAOut(t, out, nil)
+			if err := wav.Write(filepath.Join(out, "rec.wav"), 8000, make([]int16, 8000)); err != nil {
+				t.Fatal(err)
+			}
+			writePoll(t, out)
+			in.Session.Call.UAs = append(in.Session.Call.UAs, Container{Name: "dravoip-g0a-" + ua, Image: in.Session.Call.UAs[0].Image})
+		}
+	})
+	var uas []string
+	for _, u := range r.UAs {
+		uas = append(uas, string(u.Name))
+	}
+	if slices.Sort(uas); !slices.Equal(uas, []string{"ua-a", "ua-b", "ua-c", "ua-d"}) {
+		t.Errorf("UA records %q, want all four", uas)
+	}
+}
+
+func TestRunItemSelfTest5(t *testing.T) {
+	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-ngquery ", fixed("d6:result2:oke", nil))
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	dir, bins := runDir(t), testBins
+	bins.Ngquery = filepath.Join(t.TempDir(), "ngquery")
+	writeFile(t, filepath.Dir(bins.Ngquery), "ngquery", "static binary")
+	if _, err := runItem(t.Context(), d, dir, "r1", m01, bins, "selftest", "5", 0); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-ngquery ", "call ended")
+	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-ngquery ", "--network container:dravoip-g0a-relay-1 ",
+		"-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ", " ngquery -ng 10.77.10.11:25001 -call-id c1")
+	if b, err := os.ReadFile(filepath.Join(dir, QueryFile)); string(b) != "d6:result2:oke" {
+		t.Errorf("%s: %q, %v", QueryFile, b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), "force-transcoding") {
+		t.Errorf("g0-variant.cfg %q, %v; want force-transcoding", b, err)
+	}
+}
+
+func TestRunItemSelfTest4b(t *testing.T) {
+	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-injector ",
+		fixed("sent 7 160 1764806405000000000\nsent 8 320 1764806405020500000\nsent 9 480 1764806405041000000\n", nil))
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	// The capture has the caller's offer, with its RTP address.
+	p := newPcapFile(t)
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.21", 4000)))
+	captures(&d, p)
+	dir, bins := runDir(t), testBins
+	bins.Injector = filepath.Join(t.TempDir(), "injector")
+	writeFile(t, filepath.Dir(bins.Injector), "injector", "static binary")
+	s, err := runItem(t.Context(), d, dir, "r1", m01, bins, "selftest", "4b", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-injector ", "call ended")
+	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-injector ", "--network dravoip-g0a --ip 10.77.10.30 ",
+		"-v "+bins.Injector+":/usr/local/bin/injector:ro ", " injector foreign -to 10.77.10.21:4000 -duration 13s")
+	if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || in[0].Kind != "foreign-rtp" || *in[0].WidthMs != 20.5 {
+		t.Errorf("injections %+v, want foreign-rtp observed, 20.5 ms wide", in)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "injections/foreign.readings.txt")); !strings.HasPrefix(string(b), "sent 7 160 ") {
+		t.Errorf("readings %q", b)
+	}
+}
+
+// captures makes d's fake tcpdump write p.
+func captures(d *deps, p *pcapFile) {
+	capture := d.td.Command
+	d.td.Command = func(bridge string) *exec.Cmd {
+		cmd := capture(bridge)
+		cmd.Args[len(cmd.Args)-1] = p.path
+		return cmd
+	}
 }

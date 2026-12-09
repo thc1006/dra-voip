@@ -39,7 +39,8 @@ const (
 	preBlockAfter = 3 * time.Second
 )
 
-// timed is an nft rule a run injects at a time after the connect.
+// timed is an nft rule, or for kind stop-relay the stop, that a run
+// injects at a time after the connect.
 type timed struct {
 	after time.Duration
 	id    string
@@ -84,6 +85,11 @@ func runTimed(ctx context.Context, d deps, dir, runID string, c Call, nftclock s
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
 	d.extra, d.nft = 1, true
+	for _, in := range ts {
+		if in.rule != "" {
+			d.rules = append(d.rules, in.rule)
+		}
+	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		n, err := r.startNFT(ctx, nftclock)
 		if n == nil {
@@ -117,7 +123,8 @@ func (r *runner) startNFT(ctx context.Context, bin string) (*NFT, error) {
 	return n, r.step("start "+s.Name, err)
 }
 
-// block waits for the connect and injects each of ts at its time.
+// block waits for the connect and injects each of ts at its time: a stop
+// of relay-1, or a rule through n.
 func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []timed) error {
 	at, err := r.connect(ctx, c)
 	if err != nil {
@@ -125,7 +132,12 @@ func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []timed) error {
 	}
 	for _, in := range ts {
 		r.until(at.Add(in.after))
-		if err := r.inject(ctx, n, in.id, in.kind, in.rule); err != nil {
+		if in.kind == "stop-relay" {
+			err = r.stopRelay(ctx)
+		} else {
+			err = r.inject(ctx, n, in.id, in.kind, in.rule)
+		}
+		if err != nil {
 			return err
 		}
 	}

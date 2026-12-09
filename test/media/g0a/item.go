@@ -18,9 +18,7 @@ package g0a
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/netip"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
@@ -42,24 +40,45 @@ var selfTests = map[string]kamailiocfg.Variant{
 // its start.
 const killAt = "PJSUA_KILL_AT_MS"
 
-// wrongIP is what relay-1 advertises for a wrong IP: TEST-NET-1, which
-// nothing on G0a's internal network reaches.
-var wrongIP = netip.MustParseAddr("192.0.2.1")
+// Bins are the host paths of the tools a run mounts or runs: nftclock
+// where an item injects, pidwatch where it stops relay-1, ngquery where
+// it queries relay-1, injector where it sends RTP of its own.
+type Bins struct{ Nftclock, Pidwatch, Ngquery, Injector string }
 
 // RunItem runs call c as RunM01 does, as variant of item caseID of the G0
-// baseline, with nftclock at host path bin where the item injects.
-func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
-	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bin, caseID, variant)
+// baseline, with the tools at bins. seed picks what the item leaves to
+// chance.
+func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
+	return runItem(ctx, defaultDeps(rt, td), dir, runID, c, bins, caseID, variant, seed)
 }
 
-func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID, variant string) (Session, error) {
+func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
 	switch caseID {
+	case "crosstalk":
+		t := topology.G0a()
+		switch variant {
+		case "same-relay":
+			d.variant = kamailiocfg.Variant{SameRelay: true}
+			t = d.variant.Topology(t)
+		case "different-relay":
+		default:
+			return Session{}, fmt.Errorf("g0a does not run item %s, variant %q", caseID, variant)
+		}
+		// ua-c starts 0 to 500 ms after ua-a is ready.
+		d.beside, d.besideAfter = &Call{"ua-c", "ua-d", c.Duration}, time.Duration(seed%501)*time.Millisecond
+		return runSession(ctx, d, t, dir, runID, c)
 	case "selftest":
 		t := topology.G0a()
 		if variant == "4a" {
 			third, _ := t.UA("ua-c")
 			d.mix = &playfile.Mix{Freq: tone.Frequencies[third.Tone], FromSecond: 5}
 			return runSession(ctx, d, t, dir, runID, c)
+		}
+		switch variant {
+		case "4b":
+			return runForeignRTP(ctx, d, dir, runID, c, bins.Injector)
+		case "5":
+			return runForceTranscoding(ctx, d, dir, runID, c, bins.Ngquery)
 		}
 		v, ok := selfTests[variant]
 		if !ok {
@@ -70,9 +89,11 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 	case "M20":
 		switch variant {
 		case "port-block":
-			return runPortBlock(ctx, d, dir, runID, c, bin)
+			return runPortBlock(ctx, d, dir, runID, c, bins.Nftclock)
+		case "stop-relay":
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, nil)
 		case "wrong-advertised-ip":
-			d.advertise = wrongIP
+			d.advertise = WrongAdvertisedIP
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
 	case "T6":
@@ -82,7 +103,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 			d.calleeEnv = map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		case "wrong-ip-no-auto-rec":
-			d.advertise = wrongIP
+			d.advertise = WrongAdvertisedIP
 			fallthrough
 		case "no-auto-rec":
 			d.noAutoRec = true
@@ -101,32 +122,44 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, caseID
 		if err != nil {
 			return Session{}, err
 		}
-		return runT1(ctx, d, dir, runID, c, bin, delay)
-	case "T5":
-		if variant != "port-block" {
-			break
+		return runT1(ctx, d, dir, runID, c, bins.Nftclock, delay)
+	case "T3":
+		switch variant {
+		case "no-stop":
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, 0, nil)
+		case "late-stop":
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, c.Duration-2*time.Second, nil)
 		}
+	case "T4":
+		d = stopRelayDeps(d, c, bins.Pidwatch)
+		// The caller hangs up 2 s after the stop; ua-c's call stays as it is.
+		c.Duration = 10 * time.Second
+		return runStopRelay(ctx, d, dir, runID, c, injectAfter, nil)
+	case "T9":
+		// The forged RTP runs for the call's duration less 10 s from the
+		// injector's start.
+		return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, func(ctx context.Context, r *runner) error {
+			return r.forge(ctx, c, bins.Injector, c.Duration-injectAfter-2*time.Second)
+		})
+	case "T5":
 		t := topology.G0a()
 		pre, err := PreBlockRule(t, c, variant)
 		if err != nil {
 			return Session{}, err
 		}
+		if variant == "stop-relay" {
+			return runTimed(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, bins.Nftclock,
+				[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, stopID, "stop-relay", ""}})
+		}
 		rule, _ := PortBlockRule(t, c)
-		return runTimed(ctx, d, dir, runID, c, bin,
+		return runTimed(ctx, d, dir, runID, c, bins.Nftclock,
 			[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, blockID, "port-block", rule}})
 	case "T7":
 		rule, err := HalfBlockRule(topology.G0a(), c)
 		if err != nil {
 			return Session{}, err
 		}
-		// G0a loads no module, and nft would load nft_numgen.
-		switch why, err := CheckModules(rule); {
-		case err != nil:
-			return Session{}, err
-		case why != "":
-			return Session{}, errors.New(string(why))
-		}
-		return runTimed(ctx, d, dir, runID, c, bin, []timed{{injectAfter, blockID, "half-block", rule}})
+		return runTimed(ctx, d, dir, runID, c, bins.Nftclock, []timed{{injectAfter, blockID, "half-block", rule}})
 	}
 	return Session{}, fmt.Errorf("g0a does not run item %s, variant %q", caseID, variant)
 }

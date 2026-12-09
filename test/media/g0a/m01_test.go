@@ -180,7 +180,7 @@ func m01Deps(t *testing.T, f *fake) deps {
 		logWait:       time.Second,
 		uaWait:        time.Second,
 		now:           time.Now,
-		sleep:         func(time.Duration) { f.event("sleep") },
+		sleep:         func(d time.Duration) { f.event("sleep " + d.String()) },
 	}
 }
 

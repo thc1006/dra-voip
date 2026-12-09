@@ -38,6 +38,14 @@ func TestG0aBridgeNetfilter(t *testing.T) {
 		{"nat chain before", func(r *Run) { g(r).Ruleset.Before.NatChain = true; *g(r).Ruleset.After = g(r).Ruleset.Before }, "notStarted", "precondition/host-state"},
 		{"started without after", func(r *Run) { g(r).Load.After = nil }, p + ".load.after", "required"},
 		{"podman without containers", func(r *Run) { g(r).Containers = nil }, p + ".containers", "required in g0a-podman"},
+		{"not started before the bridge", func(r *Run) {
+			notStartedBaseline(r, "precondition/kernel-module: nft_numgen is not loaded")
+			r.G0aBridgeNetfilter = nil
+		}, "", ""},
+		{"not started by the host state, without it", func(r *Run) {
+			notStartedBaseline(r, hostState)
+			r.G0aBridgeNetfilter = nil
+		}, p, "required in g0a-podman"},
 	})
 	checkChanges(t, "g0a-calibration", []change{
 		{"calibration with ct rules before", func(r *Run) { g(r).Ruleset.Before.CtRules = true; *g(r).Ruleset.After = g(r).Ruleset.Before }, "notStarted", "precondition/host-state"},
@@ -68,4 +76,11 @@ func g0aState() *G0aBridgeNetfilter {
 		Ruleset: RulesetPair{rs, &rs}, IPFrag: IPFragPair{IPFrag{}, &IPFrag{}},
 		Containers: &Containers{}, Load: LoadPair{Load{}, &Load{}},
 	}
+}
+
+// notStartedBaseline makes r a baseline run that did not start for reasons.
+func notStartedBaseline(r *Run, reasons ...Reason) {
+	r.NotStarted, r.Directions, r.Captures, r.CaptureHealth, r.UAs, r.Relays = reasons, nil, nil, nil, nil, nil
+	r.Resolved, r.Events, r.NGRequests, r.Injections, r.Judgments = Resolved{}, Events{}, nil, nil, nil
+	r.Outcome.Holds, r.Outcome.Reasons, r.Outcome.NotCounted = false, reasons, reasons
 }

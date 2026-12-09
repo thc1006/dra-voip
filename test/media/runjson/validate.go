@@ -221,9 +221,13 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 			}
 			return
 		}
+		// A container that has not finished has no FinishedAt: the runtime
+		// reports the zero time, and such a value cannot be accepted.
+		fin, ok := v.Interface().(FinishedAt)
+		running := ok && !fin.Accepted
 		for f := range v.Type().Fields() {
 			name, opt := jsonField(f)
-			c.value(join(path, name), v.FieldByIndex(f.Index), opt)
+			c.value(join(path, name), v.FieldByIndex(f.Index), opt || running && name == "value")
 		}
 	case reflect.Map:
 		keys := v.MapKeys()

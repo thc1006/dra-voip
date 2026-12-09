@@ -104,6 +104,19 @@ func TestLifecycle(t *testing.T) {
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Label(ctx, "dravoip-x", "k") }},
 		{name: "label unset", stdout: "<no value>\n", argv: `container inspect --format {{index .Config.Labels "k"}} dravoip-x`, want: "",
 			call: func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.Label(ctx, "dravoip-x", "k") }},
+		{name: "state", argv: "container inspect --format {{json .State}} dravoip-x",
+			stdout: `{"Status":"exited","Running":false,"Pid":0,"ExitCode":137,"Error":"","StartedAt":"2026-12-09T08:00:00.5Z","FinishedAt":"2026-12-09T08:00:30.25Z"}`,
+			want:   containers.State{ExitCode: 137, StartedAt: time.Date(2026, 12, 9, 8, 0, 0, 5e8, time.UTC), FinishedAt: time.Date(2026, 12, 9, 8, 0, 30, 25e7, time.UTC)},
+			call:   func(ctx context.Context, rt *containers.Runtime) (any, error) { return rt.State(ctx, "dravoip-x") }},
+		{name: "mac", stdout: "8a:1f:00:00:00:0b\n", argv: `container inspect --format {{(index .NetworkSettings.Networks "dravoip-n").MacAddress}} dravoip-x`,
+			want: "8a:1f:00:00:00:0b", call: mac},
+		{name: "mac empty", stdout: "\n", argv: `container inspect --format {{(index .NetworkSettings.Networks "dravoip-n").MacAddress}} dravoip-x`,
+			wantErr: true, call: mac},
+		{name: "died", stdout: "2026-12-09 08:00:30.2 +0000 UTC container died 3f2a (name=dravoip-x)\n", call: died,
+			want: "2026-12-09 08:00:30.2 +0000 UTC container died 3f2a (name=dravoip-x)\n",
+			argv: "events --filter container=dravoip-x --filter event=died --since 2026-12-09T08:00:00Z --until 2026-12-09T08:01:00.5Z"},
+		{name: "not died", want: "", call: died,
+			argv: "events --filter container=dravoip-x --filter event=died --since 2026-12-09T08:00:00Z --until 2026-12-09T08:01:00.5Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt, calls := fakeRuntime(tc.stdout, tc.stderr, tc.err)
@@ -123,6 +136,15 @@ func TestLifecycle(t *testing.T) {
 
 func exists(ctx context.Context, rt *containers.Runtime) (any, error) {
 	return rt.Exists(ctx, "dravoip-x")
+}
+
+func mac(ctx context.Context, rt *containers.Runtime) (any, error) {
+	return rt.MAC(ctx, "dravoip-x", "dravoip-n")
+}
+
+func died(ctx context.Context, rt *containers.Runtime) (any, error) {
+	at := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	return rt.DiedEvents(ctx, "dravoip-x", at, at.Add(time.Minute+500*time.Millisecond))
 }
 
 func imageExists(ctx context.Context, rt *containers.Runtime) (any, error) {
@@ -192,5 +214,16 @@ func TestLifecycleRefusesForeignName(t *testing.T) {
 	}
 	if len(*calls) != 0 {
 		t.Errorf("Cmd called: %v", *calls)
+	}
+}
+
+func TestDiedDocker(t *testing.T) {
+	rt, calls := fakeRuntime("", "", nil)
+	rt.Name = "docker"
+	if _, err := died(t.Context(), rt); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || !slices.Contains((*calls)[0], "event=die") {
+		t.Errorf("argv %q, want docker's event=die", *calls)
 	}
 }

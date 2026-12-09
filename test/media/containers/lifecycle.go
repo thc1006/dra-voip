@@ -177,6 +177,53 @@ func (r *Runtime) Label(ctx context.Context, name, key string) (string, error) {
 	return r.inspect(ctx, "container", name, `{{index .Config.Labels "`+key+`"}}`)
 }
 
+// State is what inspect reports of a container's process. Pid is on the
+// host, and 0 once the process exited.
+type State struct {
+	Running               bool
+	Pid, ExitCode         int
+	Error                 string
+	StartedAt, FinishedAt time.Time
+}
+
+// State returns a container's state.
+func (r *Runtime) State(ctx context.Context, name string) (State, error) {
+	var s State
+	if err := checkName(name); err != nil {
+		return s, err
+	}
+	out, err := r.inspect(ctx, "container", name, "{{json .State}}")
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &s)
+	}
+	return s, err
+}
+
+// MAC returns a container's MAC address on network.
+func (r *Runtime) MAC(ctx context.Context, name, network string) (string, error) {
+	if err := checkName(name); err != nil {
+		return "", err
+	}
+	mac, err := r.inspect(ctx, "container", name, `{{(index .NetworkSettings.Networks "`+network+`").MacAddress}}`)
+	if err == nil && mac == "" {
+		err = fmt.Errorf("%s inspect: %s has no MAC address on %s", r.Name, name, network)
+	}
+	return mac, err
+}
+
+// DiedEvents returns the events, one a line, in which the runtime logged
+// between since and until that container name died: podman's died event,
+// docker's die.
+func (r *Runtime) DiedEvents(ctx context.Context, name string, since, until time.Time) (string, error) {
+	event := "died"
+	if r.Name == "docker" {
+		event = "die"
+	}
+	out, _, err := r.run(ctx, "events", "--filter", "container="+name, "--filter", "event="+event,
+		"--since", since.UTC().Format(time.RFC3339Nano), "--until", until.UTC().Format(time.RFC3339Nano))
+	return string(out), err
+}
+
 func (r *Runtime) inspect(ctx context.Context, kind, name, format string) (string, error) {
 	out, _, err := r.run(ctx, kind, "inspect", "--format", format, name)
 	if err != nil {

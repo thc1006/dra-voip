@@ -41,18 +41,27 @@ type deps struct {
 	waitConnect   func(ctx context.Context, pcap string, callee netip.AddrPort, ended <-chan struct{}, timeout time.Duration) (time.Time, error)
 	maxContainers int
 	// extra is how many containers the run adds to a call's; nft, whether
-	// one of them is the nft-helper; variant, how its Kamailio config
+	// it uses the nft-helper image; pin, whether relay-1 is a permanent
+	// neighbor of the call's UAs; variant, how its Kamailio config
 	// differs from M01's; mix, a tone mixed into the callee's play file;
 	// advertise, the address relay-1 puts in its SDP, if not its own;
 	// noAutoRec, whether the callee runs without --auto-rec; calleeEnv,
-	// the environment of the callee's wrapper.
-	extra     int
-	nft       bool
-	variant   kamailiocfg.Variant
-	mix       *playfile.Mix
-	advertise netip.Addr
-	noAutoRec bool
-	calleeEnv map[string]string
+	// the environment of the callee's wrapper; beside, a second call whose
+	// caller starts besideAfter after the first's; pidwatch, the host path
+	// of pidwatch, which then watches relay-1 for a stop.
+	extra       int
+	nft, pin    bool
+	variant     kamailiocfg.Variant
+	mix         *playfile.Mix
+	advertise   netip.Addr
+	noAutoRec   bool
+	calleeEnv   map[string]string
+	beside      *Call
+	besideAfter time.Duration
+	pidwatch    string
+	// rules are nft rules whose kernel modules must be loaded before the
+	// run starts anything.
+	rules []string
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -113,6 +122,9 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		return s, err
 	}
 	adds := runContainers + d.extra
+	if d.beside != nil {
+		adds += 2
+	}
 	if t.RelaysOutside {
 		// Kamailio and the two UAs.
 		adds = 3 + d.extra
@@ -131,9 +143,14 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 			return s, err
 		}
 	}
+	if d.beside != nil {
+		if err := layOutUAs(dir, t, *d.beside, 0, DefaultTone, d.rt.Name); err != nil {
+			return s, err
+		}
+	}
 	r := &runner{d: d, session: &session{rt: d.rt, runID: runID, dir: dir, now: d.now, sleep: d.sleep, mask: hostPaths(dir)}, t: t,
 		labels: map[string]string{toolLabel: toolName, runLabel: runID}}
-	r.rec.Start = d.now()
+	r.rec.Start, r.rec.Beside = d.now(), d.beside
 	r.logf("run %s: %s calls %s for %v", runID, c.Caller, c.Callee, c.Duration)
 	defer func() {
 		// Its own context, so a canceled run is still torn down.
@@ -147,7 +164,10 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 			err = errors.Join(err, fmt.Errorf("g0run.log is incomplete: %w", r.logErr))
 		}
 	}()
-	if err = r.setUp(ctx); err == nil {
+	switch err = r.setUp(ctx); {
+	case err == nil && d.pidwatch != "":
+		err = r.watched(ctx, calls)
+	case err == nil:
 		err = calls(ctx, r)
 	}
 	return s, err
@@ -169,6 +189,9 @@ func (r *runner) setUp(ctx context.Context) error {
 		return err
 	}
 	if err := r.step("record build inputs", r.recordBuildInputs(ctx)); err != nil {
+		return err
+	}
+	if err := r.checkModules(ctx); err != nil {
 		return err
 	}
 	var relays []topology.Relay // the relays this run starts
@@ -257,10 +280,21 @@ func (r *runner) setUp(ctx context.Context) error {
 // once both UAs are up.
 func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []string, during func(context.Context) error) error {
 	t := r.t
-	for _, ua := range []struct {
+	type ua struct {
 		name string
 		args []string
-	}{{c.Callee, calleeArgs}, {c.Caller, callerArgs}} {
+	}
+	uas, calls := []ua{{c.Callee, calleeArgs}, {c.Caller, callerArgs}}, []Call{c}
+	if b := r.d.beside; b != nil {
+		bCallee, _ := CalleeArgs(t, *b) // checked by RunItem
+		bCaller, _ := CallerArgs(t, *b)
+		uas = []ua{{c.Callee, calleeArgs}, {b.Callee, bCallee}, {c.Caller, callerArgs}, {b.Caller, bCaller}}
+		calls = append(calls, *b)
+	}
+	for _, ua := range uas {
+		if r.d.beside != nil && ua.name == r.d.beside.Caller {
+			r.d.sleep(r.d.besideAfter)
+		}
 		u, _ := t.UA(ua.name) // checked by CallerArgs
 		s := uaSpec(t, r.dir, r.labels, u, ua.args)
 		if ua.name == c.Callee {
@@ -273,22 +307,32 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		if err := r.step(s.Name+" ready", WaitUA(ctx, r.rt, s.Name, r.d.uaWait)); err != nil {
 			return err
 		}
+		if r.d.pin && (ua.name == c.Caller || ua.name == c.Callee) {
+			if err := r.pinRelay(ctx, ua.name); err != nil {
+				return err
+			}
+		}
 	}
 	if during != nil {
 		if err := during(ctx); err != nil {
 			return err
 		}
 	}
-	caller, _ := t.UA(c.Caller)
 	pcap := filepath.Join(r.dir, "capture/bridge.pcap")
-	var err error
-	r.callEnd, err = r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), r.captureEnded, c.Duration+30*time.Second)
-	if err := r.step("call end", err); err != nil {
-		return err
+	for i, c := range calls {
+		caller, _ := t.UA(c.Caller)
+		end, err := r.d.waitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), r.captureEnded, c.Duration+30*time.Second)
+		if err := r.step(c.Caller+"'s call end", err); err != nil {
+			return err
+		}
+		if i == 0 {
+			r.callEnd = end
+		}
 	}
 	r.readKamailioCfg(ctx, "end")
 	var errs []error
-	for _, ua := range []string{c.Caller, c.Callee} {
+	for _, ua := range slices.Backward(uas) {
+		ua := ua.name
 		n := containerName(t, ua)
 		quit, want := QuitUA, 0
 		if ua == c.Callee && r.d.calleeEnv[killAt] != "" {

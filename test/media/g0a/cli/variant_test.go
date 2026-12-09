@@ -55,9 +55,9 @@ func TestVariantT1(t *testing.T) {
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
 	baselineFile, _ := filepath.Abs("../../runjson/testdata/g0a-baseline.json")
 	var item string
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _, caseID, variant string) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, caseID, variant string, _ uint64) (g0a.Session, error) {
 		item = caseID + " " + variant
-		s := g0a.Session{Call: g0a.CallRecord{Injections: []runjson.Injection{{ID: "unblock", Kind: "unblock"}}}}
+		s := g0a.Session{Call: g0a.CallRecord{Injections: []runjson.Injection{{ID: "unblock", Kind: "unblock", Observer: "nftclock"}}}}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return s, err
 		}
@@ -107,7 +107,7 @@ func TestVariantSeed(t *testing.T) {
 func TestVariantNotJudged(t *testing.T) {
 	fakeRun(t, nil, func() {})
 	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
-	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _, _, _ string) (g0a.Session, error) {
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return g0a.Session{}, err
 		}
@@ -126,5 +126,30 @@ func TestVariantNotJudged(t *testing.T) {
 	if o == nil || o.Holds || o.NotCounted != nil || !slices.Equal(o.Reasons, want) ||
 		!slices.Equal(o.DeclaredReasons, []runjson.Reason{"derivation/wav-structure: declared"}) {
 		t.Errorf("outcome %+v; want %q only, counted, with the declared reason", o, want)
+	}
+}
+
+func TestVariantPidwatch(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	var pidwatch string
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, b g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+		pidwatch = b.Pidwatch
+		s := g0a.Session{Call: g0a.CallRecord{Injections: []runjson.Injection{{ID: "stop", Kind: "stop-relay", Observer: "pidwatch"}}}}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return s, err
+		}
+		return s, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	t.Cleanup(func() { runItem = g0a.RunItem })
+	var in g0a.EvidenceInput
+	fixture := evidence
+	evidence = func(i g0a.EvidenceInput) (runjson.Run, error) {
+		in = i
+		return fixture(i)
+	}
+	run2("variant", "-case", "M20", "-variant", "stop-relay", "-out", filepath.Join(t.TempDir(), "run"), "-oracle", oracleFile, "-pidwatch", "bin/pw")
+	if want, _ := filepath.Abs("bin/pw"); pidwatch != want || in.CaseID != "M20" || in.Tools != nil {
+		t.Errorf("pidwatch %q, evidence of %q, tools %v; want %s, M20 and no nftclock, which did not run", pidwatch, in.CaseID, in.Tools, want)
 	}
 }

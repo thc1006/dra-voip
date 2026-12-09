@@ -83,7 +83,11 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		return r, err
 	}
 	r.RunID = runjson.RunID(strings.TrimSpace(string(id)))
-	files, err := evidenceFiles(in.Dir, in.Call)
+	calls := []Call{in.Call}
+	if b := in.Session.Beside; b != nil {
+		calls = append(calls, *b)
+	}
+	files, err := evidenceFiles(in.Dir, calls...)
 	if err != nil {
 		return r, err
 	}
@@ -121,13 +125,20 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	if udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, "capture/bridge.pcap")); err == nil {
 		// Only smoke runs may lack the loss; the rtp link type check tells why.
-		callID, legs, ok := sipCall(udps, in.Topology, in.Call)
-		if callID != "" {
-			r.Resolved.CallIDs, r.Events.Calls = []string{callID}, 1
-			r.Resolved.RelayPorts = relayPorts(in.Topology, in.Call, callID, legs)
-		}
-		if ok {
-			r.Directions, _ = directionLoss(udps, st, legs, callID, in.Call)
+		var legs Legs // the first call's, whose control traffic shows the capture's health
+		for i, c := range calls {
+			callID, l, ok := sipCall(udps, in.Topology, c)
+			if i == 0 {
+				legs = l
+			}
+			if callID != "" {
+				r.Resolved.CallIDs, r.Events.Calls = append(r.Resolved.CallIDs, callID), r.Events.Calls+1
+				r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, relayPorts(in.Topology, c, callID, l)...)
+			}
+			if ok {
+				d, _ := directionLoss(udps, st, l, callID, c)
+				r.Directions = append(r.Directions, d...)
+			}
 		}
 		var h *runjson.CaptureHealth
 		var whole bool
@@ -159,6 +170,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
 		return r, err
 	}
+	r.NotStarted = in.Session.NotStarted
 	r.Build.Images = BuildImages(in.Dir, in.Session.Setup.Images, ref)
 	if r.Build.Pjsua, err = PjsuaBuild(filepath.Join(in.Dir, "images/pjsua")); err != nil {
 		return r, err
@@ -397,10 +409,14 @@ const RecFile = "/run/pjsua/rec.wav"
 
 // evidenceFiles lists the files of run directory dir that a judgment reads
 // and that exist, with their IDs and kinds.
-func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
+func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	type entry struct{ id, kind, path string }
 	var list []entry
-	for _, ua := range []string{c.Caller, c.Callee} {
+	var uas []string
+	for _, c := range calls {
+		uas = append(uas, c.Caller, c.Callee)
+	}
+	for _, ua := range uas {
 		list = append(list, entry{ua + "-wav", "wav", ua + "/out/rec.wav"}, entry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
 			entry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, entry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			entry{ua + "-tone", "tone", ua + "/in/tone.wav"}, entry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})
@@ -417,7 +433,9 @@ func evidenceFiles(dir string, c Call) ([]runjson.File, error) {
 		entry{"bridge-snmp-before", "ip-counters", snmpFiles[0]}, entry{"bridge-snmp-after", "ip-counters", snmpFiles[1]},
 		entry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"}, entry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"},
 		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
-		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File})
+		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File},
+		entry{"relay-1-state", "container-state", "injections/relay-1-state.json"},
+		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"}, entry{"ng-query", "ng-query", QueryFile})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {
 		return nil, err

@@ -1296,6 +1296,12 @@ func TestFinishedAt(t *testing.T) {
 			f := r.Injections[0].FinishedAt
 			f.Accepted, f.ExitCode, f.Reason = false, -1, "exit code -1: the container state is unknown"
 		}, "", ""},
+		{"still running", func(r *Run) {
+			stop(r)
+			f := r.Injections[0].FinishedAt
+			f.Accepted, f.Value, f.Reason = false, time.Time{}, "it still runs"
+		}, "", ""},
+		{"accepted without a value", func(r *Run) { stop(r); r.Injections[0].FinishedAt.Value = time.Time{} }, "injections[0].finishedAt.value", "required"},
 	})
 	checkChanges(t, "g0a-baseline", []change{
 		{"port-block with finishedAt", func(r *Run) {

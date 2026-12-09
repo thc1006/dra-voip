@@ -57,7 +57,9 @@ const usage = `usage: g0run m01 (-out DIR | -out-root DIR) [-duration 20s] [-min
        g0run portblock (-out DIR | -out-root DIR) [-min-available GiB] [-nftclock PATH]
                  [-podman-root DIR -podman-runroot DIR]
        g0run variant -case C [-variant V] (-out DIR | -out-root DIR) -oracle FILE [-seed N]
-                 [-min-available GiB] [-nftclock PATH] [-podman-root DIR -podman-runroot DIR]
+                 [-min-available GiB] [-nftclock PATH] [-pidwatch PATH] [-ngquery PATH]
+                 [-injector PATH]
+                 [-podman-root DIR -podman-runroot DIR]
        g0run analyze -out DIR
        g0run ng-sizes -dir DIR
 
@@ -90,13 +92,22 @@ and run.json has the injection.
 variant runs the m01 call of 20s as item C, variant V, of the G0 baseline
 and writes the run's record to DIR/run.json, as a baseline run with the
 item's declared outcome and FILE's sha256. FILE is an oracle-v1.json; it
-need not be approved yet. N seeds nothing yet and is random by default.
-The outcome holds only once the run is judged, which g0run does not do
-yet. It writes the run check to DIR/checks.txt and stdout. Items it runs:
-the self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only
-the relay's answer in the SDP, or has the relay echo the caller's media;
+need not be approved yet. N is random by default and picks how long after
+ua-a is ready ua-c starts, 0 to 500 ms, in crosstalk. The outcome holds
+only once the run is judged, which g0run does not do yet. It writes the
+run check to DIR/checks.txt and stdout. Items it runs: crosstalk with
+variant different-relay, in which ua-c calls ua-d through relay-2 during
+ua-a's call, or same-relay, in which both calls go through relay-1; the
+self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only the
+relay's answer in the SDP, or has the relay echo the caller's media;
 self-test 4a, in which ua-b's play file mixes in 1523 Hz from its fifth
-second; M20 with variant wrong-advertised-ip, in which relay-1 puts
+second; self-test 4b, in which the static injector at PATH,
+_output/bin/injector by default, sends RTP of its own from 10.77.10.30 to
+ua-a's RTP address in its offer from 5 s after the connect, for 13 s
+from its own start; self-test 5, whose Kamailio config has relay-1 force transcoding,
+and which queries relay-1 about the call 5 s after the connect with the
+static ngquery at PATH, _output/bin/ngquery by default, in relay-1's
+network namespace; M20 with variant wrong-advertised-ip, in which relay-1 puts
 192.0.2.1 in its SDP; T6 with variant kill, in which ua-b's wrapper kills
 pjsua 25 s after its start, after the call, in place of q; no-auto-rec, in
 which ua-b runs without --auto-rec; or wrong-ip-no-auto-rec, which adds
@@ -107,7 +118,17 @@ with variant 0ms, 200ms or 2000ms, which holds ua-b's media back until
 that long after the connect; T5 with variant port-block, which drops
 ua-a's media 3 s after the connect and again, under a second rule, at 8 s;
 T7, which drops every second packet of ua-a's media from 8 s, and needs
-nft_numgen loaded. Another item fails the run. Exit status: 0 when the run
+nft_numgen loaded; and, with pidwatch at PATH, _output/bin/pidwatch by
+default, timing relay-1's exit on the host, M20 with variant stop-relay,
+which stops relay-1 8 s after the connect while ua-c calls ua-d through
+relay-2, and on the same setup T3 with variant no-stop, which stops
+nothing, or late-stop, which stops relay-1 18 s after the connect; T4,
+whose ua-a hangs up 10 s after the connect; and T5 with variant
+stop-relay, which drops relay-1's media to ua-b 3 s after the connect,
+or once ua-c's UAs are up if that is later, with nftclock; and T9, which
+stops relay-1 as M20 stop-relay does and then, with injector at PATH,
+forges relay-1's RTP to ua-b with ua-a's tone for 10 s from the
+injector's start. Another item fails the run. Exit status: 0 when the run
 check is ok and run.json is written, 1 otherwise, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run
@@ -183,6 +204,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		outcome.Reasons, outcome.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
 		in.CaseID, in.Variant, in.Purpose = o.item.CaseID, o.item.Variant, "baseline"
 		in.Seed, in.OracleSHA256, in.Outcome = &runjson.Seed{Value: o.seed}, runjson.SHA256(sum), &outcome
+		if o.item.CaseID == "crosstalk" {
+			in.Seed.Controls = []runjson.SeedControl{"call-start-jitter"}
+		}
+		// Both of same-relay's calls go through relay-1, as RunItem set them.
+		if o.item.Variant == "same-relay" {
+			in.Topology = kamailiocfg.Variant{SameRelay: true}.Topology(t)
+		}
 	}
 	// A signal cancels the run; RunM01 still tears it down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -202,7 +230,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "portblock":
 		s, runErr = runPortBlock(ctx, rt, td, dir, runID, c, o.nftclock)
 	case "variant":
-		s, runErr = runItem(ctx, rt, td, dir, runID, c, o.nftclock, o.item.CaseID, o.item.Variant)
+		s, runErr = runItem(ctx, rt, td, dir, runID, c, g0a.Bins{Nftclock: o.nftclock, Pidwatch: o.pidwatch, Ngquery: o.ngquery, Injector: o.injector}, o.item.CaseID, o.item.Variant, o.seed)
 	default:
 		s, runErr = runM01(ctx, rt, td, t, dir, runID, c)
 	}
@@ -215,7 +243,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	in.Dir, in.Session, in.Injections = dir, s, s.Call.Injections
-	if o.kind == "variant" && len(s.Call.Injections) > 0 {
+	// A run that did not start is not counted, for the reasons it gives.
+	if o.kind == "variant" && len(s.NotStarted) > 0 {
+		in.Outcome.Reasons, in.Outcome.NotCounted = s.NotStarted, s.NotStarted
+	}
+	if o.kind == "variant" && slices.ContainsFunc(s.Call.Injections, func(in runjson.Injection) bool { return in.Observer == "nftclock" }) {
 		sum, err := lab.FileSHA256(o.nftclock)
 		if err != nil {
 			warn(err)
@@ -359,6 +391,9 @@ type runOpts struct {
 	dir, root    string
 	minAvailable string
 	nftclock     string // portblock's and variant's, absolute
+	pidwatch     string // variant's, absolute
+	ngquery      string // variant's, absolute
+	injector     string // variant's, absolute
 	item         baseline.Item
 	oracle       string
 	seed         uint64
@@ -392,6 +427,9 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 		f.StringVar(&o.oracle, "oracle", "", "")
 		// run.json's readers may hold numbers as doubles.
 		f.Uint64Var(&o.seed, "seed", rand.Uint64N(1<<53), "")
+		f.StringVar(&o.pidwatch, "pidwatch", "_output/bin/pidwatch", "")
+		f.StringVar(&o.ngquery, "ngquery", "_output/bin/ngquery", "")
+		f.StringVar(&o.injector, "injector", "_output/bin/injector", "")
 		fallthrough
 	default:
 		f.StringVar(&o.nftclock, "nftclock", "_output/bin/nftclock", "")
@@ -402,9 +440,12 @@ func parse(args []string, t topology.Topology) (runOpts, error) {
 	if err := f.Parse(args[1:]); err != nil {
 		return o, err
 	}
-	if o.nftclock != "" {
+	for _, p := range []*string{&o.nftclock, &o.pidwatch, &o.ngquery, &o.injector} {
+		if *p == "" {
+			continue
+		}
 		var err error
-		if o.nftclock, err = filepath.Abs(o.nftclock); err != nil {
+		if *p, err = filepath.Abs(*p); err != nil {
 			return o, err
 		}
 	}
