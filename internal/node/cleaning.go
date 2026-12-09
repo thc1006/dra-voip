@@ -233,9 +233,9 @@ const CoolingTime = 30 * time.Second
 // a holder that cooled for CoolingTime in this boot with no inbound
 // media packets since its base. Packets since, or a counter below the
 // base, put the block in Quarantined instead (design L712, L713). A block
-// cooling since an earlier boot starts cooling again. A relaxation
-// confirmed after its answer was lost is committed first; no other
-// begins while it is open.
+// cooling since an earlier boot starts cooling again. A relaxation to
+// Available confirmed after its answer was lost, of a cooled or an added
+// block, is completed first; no other begins while it is open.
 func (n *Node) FinishCooling(ctx context.Context) error {
 	var cooled []state.NamedBlock
 	var confirmed *reconcile.Intent
@@ -277,7 +277,7 @@ func (n *Node) FinishCooling(ctx context.Context) error {
 		return err
 	}
 	if confirmed != nil {
-		return n.commitOffer(ctx, *confirmed)
+		return n.complete(ctx, *confirmed)
 	}
 	var errs []error
 	for _, b := range cooled {

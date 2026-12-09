@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 func init() { period = 50 * time.Millisecond }
@@ -258,6 +260,28 @@ func TestRunPublishesChangesOnly(t *testing.T) {
 	}
 	if got := r.count("update", "resourceslices") + r.count("create", "resourceslices"); got != writes {
 		t.Errorf("%d slice writes in 10 rounds without a change, want none", got-writes)
+	}
+}
+
+// A block added to the record of a running node is published without a
+// taint, next to the one it had, with no restart.
+func TestRunPublishesAddedBlock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	eo, b := grownEO(t, 20256)
+	tn.api.mu.Lock()
+	tn.api.eo.Spec = eo.Spec
+	tn.api.put(tn.api.eo.Status)
+	tn.api.mu.Unlock()
+	got := map[string]int{}
+	for _, d := range r.devices(t, 2) {
+		got[d.Name] = len(d.Taints)
+	}
+	if want := map[string]int{testBlock: 0, endpoint.DeviceName(b): 0}; !reflect.DeepEqual(got, want) {
+		t.Errorf("devices and their taints %v, want %v", got, want)
 	}
 }
 
@@ -545,29 +569,17 @@ func completesRow5(t *testing.T, in reconcile.Intent, left string, shown bool, w
 	if err != nil {
 		t.Fatal(err)
 	}
-	var w []ids.WriteID
-	var target uint64
 	err = state.Update(db, func(tx *state.LocalTx) error {
-		stored, _, err := tx.Intent(testRecord, in.TxnID)
-		if err != nil {
-			return err
-		}
-		target = stored.TargetGen
-		if w, err = tx.Attempts(testRecord, in.TxnID); err != nil {
-			return err
-		}
 		return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
 			b.State, b.StateBootID = left, tn.BootID
 			return nil
 		})
 	})
-	if err := errors.Join(err, db.Close()); err != nil || len(w) != 1 {
-		t.Fatalf("attempts %v, %v", w, err)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
 	}
 	if shown {
-		st := tn.api.eo.Status
-		st.TxnID, st.WriteID, st.Generation = in.TxnID.String(), w[0].String(), int64(target)
-		tn.api.put(st)
+		showCAS(t, tn, dir, in.TxnID)
 	}
 	r := startRunIn(t, tn, dir)
 	r.devices(t, 1)
@@ -579,6 +591,85 @@ func completesRow5(t *testing.T, in reconcile.Intent, left string, shown bool, w
 	}
 	if err := r.stop(); err != nil {
 		t.Error(err)
+	}
+}
+
+// showCAS puts on the record the CAS of intent txn, which dir's state.db
+// holds sent once.
+func showCAS(t *testing.T, tn *testNode, dir string, txn ids.TxnID) {
+	t.Helper()
+	db, err := state.OpenDB(filepath.Join(dir, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w []ids.WriteID
+	var in state.Intent
+	err = state.Update(db, func(tx *state.LocalTx) (err error) {
+		if in, _, err = tx.Intent(testRecord, txn); err != nil {
+			return err
+		}
+		w, err = tx.Attempts(testRecord, txn)
+		return err
+	})
+	if err := errors.Join(err, db.Close()); err != nil || len(w) != 1 {
+		t.Fatalf("attempts %v, %v", w, err)
+	}
+	st := tn.api.eo.Status
+	st.TxnID, st.WriteID, st.Generation = txn.String(), w[0].String(), int64(in.TargetGen)
+	tn.api.put(st)
+}
+
+// A relaxation that adds a block, left uncommitted after its CAS took
+// effect, is completed at the next start from the record's block (row
+// 5): Available, Retired if the record retired it since, or not stored
+// if the record does not list it. The node serves its record after that
+// start and the one after it.
+func TestRunCompletesAddedBlock(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		shown, retired bool
+		listed         bool
+		want           string // the block's state, "" if not stored
+	}{
+		{"CAS on the record", true, false, true, "Available"},
+		{"CAS sent again", false, false, true, "Available"},
+		{"retired since", true, true, true, "Retired"},
+		{"not listed", true, false, false, ""},
+	} {
+		tn := newTestNode(t)
+		tn.api.eo = testEO()
+		tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+		eo, b := grownEO(t, 20256)
+		name := endpoint.DeviceName(b)
+		dir := t.TempDir()
+		in := reconcile.Intent{TxnID: ids.TxnID{5}, Kind: reconcile.AddBlock, State: reconcile.Sent,
+			Body: reconcile.Body{Block: name, ToState: "Available"}}
+		leaveIntent(t, tn, dir, in)
+		if c.listed {
+			tn.api.eo.Spec = eo.Spec
+			tn.api.eo.Spec.Blocks[1].Retired = c.retired
+		}
+		if c.shown {
+			showCAS(t, tn, dir, in.TxnID)
+		}
+		devices := 1
+		if c.want == "Available" {
+			devices = 2
+		}
+		for range 2 {
+			r := startRunIn(t, tn, dir)
+			d := r.devices(t, devices)
+			if i := slices.IndexFunc(d, func(d resourceapi.Device) bool { return d.Name == name }); (i >= 0) != (devices == 2) || i >= 0 && len(d[i].Taints) != 0 {
+				t.Errorf("%s: devices %+v, want %s published without taints only if Available", c.name, d, name)
+			}
+			if got, ok := tn.stored(t, name); got.State != c.want || ok != (c.want != "") {
+				t.Errorf("%s: block %+v, stored %v; want %q", c.name, got, ok, c.want)
+			}
+			tn.noIntent(t, c.name)
+			if err := r.stop(); err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+		}
 	}
 }
 

@@ -1,0 +1,236 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// grownEO is testEO with a second block of 256 media ports from media,
+// the next gateIngress and relayBackend ports and set ID 2. It returns
+// the block.
+func grownEO(t *testing.T, media int64) (v1alpha1.EndpointOwnership, endpoint.Block) {
+	t.Helper()
+	eo := testEO()
+	return eo, grow(t, &eo, media, 1)
+}
+
+// grow appends to eo a block like its first, with 256 media ports from
+// media and its gateIngress and relayBackend ports and set ID k higher.
+func grow(t *testing.T, eo *v1alpha1.EndpointOwnership, media int64, k int32) endpoint.Block {
+	t.Helper()
+	e := eo.Spec.Blocks[0]
+	e.MediaFirst, e.MediaLast = media, media+255
+	e.GateIngress.Port, e.RelayBackend.Port, e.KamailioSetID = e.GateIngress.Port+k, e.RelayBackend.Port+k, e.KamailioSetID+k
+	b, _ := endpoint.ParseBlockEntry(eo.Spec, e)
+	e.Name = endpoint.DeviceName(b)
+	if _, err := endpoint.ParseBlockEntry(eo.Spec, e); err != nil {
+		t.Fatal(err)
+	}
+	eo.Spec.Blocks = append(eo.Spec.Blocks, e)
+	return b
+}
+
+// stored reads block name of testRecord.
+func (tn *testNode) stored(t *testing.T, name string) (state.BlockRecord, bool) {
+	t.Helper()
+	var b state.BlockRecord
+	var ok bool
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) {
+		b, ok, err = tx.Block(testRecord, name)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, ok
+}
+
+// A block the record gains is Available after a relaxation, once.
+func TestAddBlocksAddsListedBlock(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	name := endpoint.DeviceName(b)
+	tn.api.eo.Spec = eo.Spec
+	if err := tn.AddBlocks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := tn.stored(t, name); !ok || got.State != "Available" || got.StateBootID != testUID {
+		t.Errorf("block %s: %+v, stored %v; want Available in boot %s", name, got, ok, testUID)
+	}
+	if st := tn.api.eo.Status; st.Generation != 1 || st.TxnID == "" {
+		t.Errorf("record at generation %d, txnID %q; want 1 with the relaxation's", st.Generation, st.TxnID)
+	}
+	want := `"kind":"block-state","data":{"block":"` + name + `","from":"","to":"Available"}`
+	if !strings.Contains(tn.log.String(), want) {
+		t.Errorf("events %q, want %s", tn.log.String(), want)
+	}
+	tn.noIntent(t, "after the block was added")
+	writes := len(tn.api.history)
+	if err := tn.AddBlocks(context.Background()); err != nil || len(tn.api.history) != writes {
+		t.Errorf("second round: %v, %d status writes; want none", err, len(tn.api.history)-writes)
+	}
+}
+
+// A block retired by the time its base is read again is not added.
+func TestAddBlockRetiredAtBase(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	eo.Spec.Blocks[1].Retired = true
+	tn.api.eo.Spec = eo.Spec
+	err := tn.addBlock(context.Background(), b)
+	if err == nil || !strings.Contains(err.Error(), "unretired") {
+		t.Errorf("addBlock = %v, want refused as retired", err)
+	}
+	if _, ok := tn.stored(t, endpoint.DeviceName(b)); ok || tn.api.eo.Status.Generation != 0 {
+		t.Errorf("block stored %v, record at generation %d; want neither", ok, tn.api.eo.Status.Generation)
+	}
+	err = tn.Ledger.update(context.Background(), func(tx *ledgerTx) error {
+		all, err := tx.Intents()
+		if slices.ContainsFunc(all, func(in reconcile.Intent) bool { return !in.Abandoned }) {
+			t.Errorf("intents %+v after the refused relaxation, want it abandoned", all)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A block that collides with a stored one, or whose ports a socket holds
+// or a scan does not show, is not added; a clean retirement frees media.
+func TestAddBlockHeldBack(t *testing.T) {
+	done := sockdiag.Dump{Complete: true}
+	for _, c := range []struct {
+		name           string
+		media          int64
+		retired, clean bool // testBlock
+		udp            sockdiag.Dump
+		added          bool
+	}{
+		{"socket on its media", 20256, false, false, gateDump("10.77.0.11:20300", 77), false},
+		{"scan incomplete", 20256, false, false, sockdiag.Dump{}, false},
+		{"media of testBlock", 20128, false, false, done, false},
+		{"media of testBlock, retired unclean", 20128, true, false, done, false},
+		{"media of testBlock, retired clean", 20128, true, true, done, true},
+	} {
+		tn := newTestNode(t)
+		eo, b := grownEO(t, c.media)
+		tn.api.eo.Spec = eo.Spec
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: c.udp}
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(r *state.BlockRecord) error {
+				if c.retired {
+					r.State, r.RetiredFrom, r.RetiredClean = "Retired", "Available", c.clean
+				}
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = tn.AddBlocks(context.Background())
+		if _, ok := tn.stored(t, endpoint.DeviceName(b)); ok != c.added || (err == nil) != c.added {
+			t.Errorf("%s: AddBlocks = %v, block stored %v; want stored %v", c.name, err, ok, c.added)
+		}
+		if gen := tn.api.eo.Status.Generation; c.added != (gen == 1) {
+			t.Errorf("%s: record at generation %d", c.name, gen)
+		}
+	}
+}
+
+// A block held back holds back only the later blocks that collide with
+// it.
+func TestAddBlocksLaterHeldBack(t *testing.T) {
+	tn := newTestNode(t)
+	eo := testEO()
+	a := grow(t, &eo, 20256, 1)
+	overlaps := grow(t, &eo, 20384, 2)
+	apart := grow(t, &eo, 20768, 3)
+	tn.api.eo.Spec = eo.Spec
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:20300", 77)}
+	err := tn.AddBlocks(context.Background())
+	for _, c := range []struct {
+		name string
+		b    endpoint.Block
+		want bool
+	}{{"socket on its media", a, false}, {"overlaps it", overlaps, false}, {"apart", apart, true}} {
+		if _, ok := tn.stored(t, endpoint.DeviceName(c.b)); ok != c.want {
+			t.Errorf("%s: stored %v, want %v (AddBlocks = %v)", c.name, ok, c.want, err)
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), "waits") {
+		t.Errorf("AddBlocks = %v, want the socket and the overlapping block's wait", err)
+	}
+}
+
+// An added block's relaxation whose CAS answer was lost is settled by the
+// next round, instead of holding the record.
+func TestAddBlockAfterLostCAS(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.lostCAS = 1
+	ctx := context.Background()
+	if err := tn.AddBlocks(ctx); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx), tn.AddBlocks(ctx))
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || !ok || got.State != "Available" {
+		t.Errorf("next round: %v, block %+v, stored %v; want Available", err, got, ok)
+	}
+	tn.noIntent(t, "after the next round")
+}
+
+// An added block whose CAS answer was lost, and which the record retires
+// before the next round, is stored Retired; the record relaxes again.
+func TestAddBlockRetiredAfterLostCAS(t *testing.T) {
+	tn := newTestNode(t)
+	eo, b := grownEO(t, 20256)
+	tn.api.eo.Spec = eo.Spec
+	tn.api.lostCAS = 1
+	ctx := context.Background()
+	if err := tn.AddBlocks(ctx); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("first round: %v, want an unknown CAS outcome", err)
+	}
+	eo.Spec.Blocks[1].Retired = true
+	tn.api.eo.Spec = eo.Spec
+	tn.api.put(tn.api.eo.Status)
+	err := errors.Join(tn.Reconcile.SyncTightenings(ctx), tn.FinishCooling(ctx), tn.AddBlocks(ctx))
+	if got, ok := tn.stored(t, endpoint.DeviceName(b)); err != nil || got.State != "Retired" {
+		t.Errorf("next round: %v, block %+v, stored %v; want Retired", err, got, ok)
+	}
+	tn.noIntent(t, "after the next round")
+	later := grow(t, &eo, 20768, 2)
+	tn.api.eo.Spec = eo.Spec
+	err = tn.AddBlocks(ctx)
+	if got, ok := tn.stored(t, endpoint.DeviceName(later)); err != nil || got.State != "Available" {
+		t.Errorf("later block: %v, block %+v, stored %v; want Available", err, got, ok)
+	}
+}

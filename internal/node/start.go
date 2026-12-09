@@ -272,10 +272,11 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 
 // complete is row 5 (design L420) for intent in, whose CAS took effect:
 // an initialization is committed, a grant once its files are written, an
-// AuthorizeStart of this boot while its caller runs, and a relaxation of
-// a block cooling in this boot makes it Available. An AuthorizeStart
-// whose caller has ended is abandoned. Any other intent, one of an
-// earlier boot, stops the start.
+// AuthorizeStart of this boot while its caller runs, a relaxation of a
+// block cooling in this boot makes it Available, and one of a block
+// state.db does not hold adds it. An AuthorizeStart whose caller has
+// ended is abandoned. Any other intent, one of an earlier boot, stops
+// the start.
 func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
@@ -302,10 +303,14 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 		return n.commitAuthorize(ctx, in)
 	case in.Body.ToState == "Available":
 		var b state.BlockRecord
-		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, _, err = tx.tx.Block(n.Record, in.Body.Block); return err }); err != nil {
+		var ok bool
+		if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { b, ok, err = tx.tx.Block(n.Record, in.Body.Block); return err }); err != nil {
 			return err
 		}
-		if b.State == "Cooling" && b.StateBootID == n.BootID {
+		switch {
+		case !ok:
+			return n.completeAdd(ctx, in)
+		case b.State == "Cooling" && b.StateBootID == n.BootID:
 			return n.commitOffer(ctx, in)
 		}
 	}
@@ -375,9 +380,7 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 			return err
 		}
 		for _, b := range blocks {
-			def := strings.Split(strings.TrimSuffix(string(endpoint.CanonicalBytes(b)), "\n"), "\n")
-			rec := state.BlockRecord{Def: def, State: "Available", StateBootID: n.BootID, StateBoottime: n.Boottime()}
-			if err := tx.tx.AddBlock(n.Record, rec); err != nil {
+			if err := tx.tx.AddBlock(n.Record, n.available(b)); err != nil {
 				return err
 			}
 		}
@@ -391,6 +394,12 @@ func (n *Node) initialize(ctx context.Context, incarnation int64, blocks []endpo
 		return err
 	}
 	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+}
+
+// available is b as a new block record, Available from now.
+func (n *Node) available(b endpoint.Block) state.BlockRecord {
+	def := strings.Split(strings.TrimSuffix(string(endpoint.CanonicalBytes(b)), "\n"), "\n")
+	return state.BlockRecord{Def: def, State: "Available", StateBootID: n.BootID, StateBoottime: n.Boottime()}
 }
 
 // scan is what the socket scan finds on the ports of blocks.
