@@ -202,3 +202,21 @@ func TestMainRetireAndAck(t *testing.T) {
 		t.Errorf("ack-conflicts: exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
 	}
 }
+
+func TestMainTransfer(t *testing.T) {
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11",
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}}}}
+	connect(t, c)
+	var stdout, stderr bytes.Buffer
+	args := []string{"transfer", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-statement", "no other copy"}
+	want := "transferred lab.10.77.0.11 to node w1; conflictAck 0 to 2 (2 conflicts acknowledged)\n"
+	if rc := Main(args, &stdout, &stderr); rc != 0 || stdout.String() != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+	if o := c.updated[0].Owners[1]; o.Reason != "transfer" || o.FencingRef != "no other copy" || o.RetiredClaimUIDs[0] != "uid-1" {
+		t.Errorf("owner %+v", o)
+	}
+	if rc := Main(args[:len(args)-2], &stdout, &stderr); rc != 2 {
+		t.Errorf("no -statement: exit %d, want 2", rc)
+	}
+}

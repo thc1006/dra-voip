@@ -47,6 +47,8 @@ const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
        dra-voip-plan add-block -plan FILE -record NAME [-kubeconfig FILE]
        dra-voip-plan retire -record NAME -block DEVICE [-kubeconfig FILE]
        dra-voip-plan ack-conflicts -record NAME [-kubeconfig FILE]
+       dra-voip-plan transfer -realm REALM -ip IP -node NODE -machine-uuid UUID
+           [-fencing-ref REF] -statement TEXT [-kubeconfig FILE]
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -76,6 +78,14 @@ node again before relays use the new blocks.
 
 retire sets retired on the block DEVICE of the record NAME. ack-conflicts sets
 the record's conflictAck to its number of conflicts.
+
+transfer hands the record REALM.IP to NODE on the machine UUID after the old
+machine was fenced: REF names the record of its fencing, such as the
+hypervisor's destroy, and TEXT states that it has no other copy. Back to the
+same machine, TEXT alone will do; each further transfer needs a new REF. It
+retires the claims the old node's relays held in the record's blocks, refuses
+while a Pod uses one, and acknowledges the record's conflicts in the same
+write.
 
 The subcommands that reach the cluster use -kubeconfig, or else
 $KUBECONFIG, ~/.kube/config or the in-cluster configuration.
@@ -143,6 +153,7 @@ var subcommands = map[string]func(context.Context, []string, io.Writer) error{
 	"add-block":     addBlock,
 	"retire":        retire,
 	"ack-conflicts": ackConflicts,
+	"transfer":      transfer,
 	"node-facts":    nodeFacts,
 }
 
@@ -405,6 +416,39 @@ func ackConflicts(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "%s: conflictAck %d to %d (%d conflicts acknowledged)\n", *name, a.From, a.To, a.To-a.From)
+	return err
+}
+
+func transfer(ctx context.Context, args []string, stdout io.Writer) error {
+	var o plan.TransferOptions
+	f := flag.NewFlagSet("transfer", flag.ContinueOnError)
+	f.StringVar(&o.Realm, "realm", "", "")
+	f.StringVar(&o.LocalIP, "ip", "", "")
+	f.StringVar(&o.Node, "node", "", "")
+	f.StringVar(&o.MachineUUID, "machine-uuid", "", "")
+	f.StringVar(&o.FencingRef, "fencing-ref", "", optional)
+	f.StringVar(&o.Statement, "statement", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if err := checkName(o.Realm, o.LocalIP); err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	a, err := plan.Transfer(ctx, c, o)
+	if err != nil {
+		return err
+	}
+	did := "transferred"
+	if !a.Appended {
+		did = "was transferred already:"
+	}
+	_, err = fmt.Fprintf(stdout, "%s %s.%s to node %s; conflictAck %d to %d (%d conflicts acknowledged)\n",
+		did, o.Realm, o.LocalIP, o.Node, a.From, a.To, a.To-a.From)
 	return err
 }
 
