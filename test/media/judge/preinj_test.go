@@ -90,6 +90,24 @@ func TestPreInjection(t *testing.T) {
 	}
 }
 
+// TestPreInjectionOneOver is one participating cell short of N, when the
+// injection comes at frame 2400, and an unchecked run of 2400 frames one
+// over a G_max of 2399.
+func TestPreInjectionOneOver(t *testing.T) {
+	cells, l := preCells(nil, nil, nil)
+	j := judge.PreInjection(dir, "ua-b/out/rec.wav", cells, l, 2400, preRules)
+	if want := []string{"observation-requirement/pre-injection-cells"}; !slices.Equal(keys(j), want) {
+		t.Errorf("three cells: %q, want %q", j.Reasons, want)
+	}
+	rules := preRules
+	rules.GMax = 2399
+	cells, l = preCells([]int{11, 12, 13}, nil, nil)
+	j = judge.PreInjection(dir, "ua-b/out/rec.wav", cells, l, 12000, rules)
+	if want := []string{"declared-limit/pre-injection-gap"}; !slices.Equal(keys(j), want) {
+		t.Errorf("2400 frames unchecked: %q, want %q", j.Reasons, want)
+	}
+}
+
 // TestUnaffected wants the direction the injection leaves alone to pass.
 func TestUnaffected(t *testing.T) {
 	ok := judge.Unaffected(dir, "ua-a/out/rec.wav", grid.PassResult{Result: "pass"})

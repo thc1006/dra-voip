@@ -21,12 +21,9 @@ import (
 	"math"
 	"slices"
 
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
-
-// sendErrorPeriodMs is how often pjsua logs Error sending RTP when no
-// packet goes out: every 51st of 20 ms packets (stream.c L71).
-const sendErrorPeriodMs = 51 * 20
 
 // Candidate returns p with b, which Compose filled from runs, in place of
 // the batch of its name, completed from the same runs: the derived tail
@@ -34,7 +31,8 @@ const sendErrorPeriodMs = 51 * 20
 // and the tail on, the pre-cut and Error sending RTP tolerances, the
 // injection distributions and the load. stops say why it may not be
 // written: a clean run's least jitter buffer delay over the derived one,
-// Q over 5% or no negative window, and what Check finds.
+// Q over 5% or no negative window, an injection or a direction without
+// RTP that no included run measured, and what Check finds.
 func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []string) {
 	m, d := p.Pjmedia, b.Derivation
 	d.JBMaxMs, d.WSOLADelayMs, d.FrameMs = float64(m.JBMaxMs.Value), float64(m.WSOLADelayMs.Value), float64(m.FrameMs.Value)
@@ -53,6 +51,7 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 	var negative []Share
 	var width, finished []float64
 	var sendErr float64
+	noRTP := false
 	preCut := map[string]float64{}
 	load := oracle.HostLoad{CPUSomeAvg10: noRange(), LoadAvg1: noRange(), Containers: noRange()}
 	for _, r := range included(b, runs) {
@@ -73,7 +72,8 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 				negative = append(negative, s)
 			}
 			if dir.SendErrorGapMaxMs > 0 {
-				sendErr = max(sendErr, dir.SendErrorGapMaxMs-sendErrorPeriodMs)
+				noRTP = true
+				sendErr = max(sendErr, dir.SendErrorGapMaxMs-Ms(judge.SendErrorPeriod))
 			}
 		}
 		if in := r.Injection; in != nil {
@@ -88,6 +88,14 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 		grow(&load.CPUSomeAvg10, r.Load.CPUSomeAvg10)
 		grow(&load.LoadAvg1, r.Load.LoadAvg1)
 		grow(&load.Containers, float64(r.Load.Containers))
+	}
+	for _, v := range []string{"port-block", "stop-relay"} {
+		if _, ok := preCut[v]; !ok {
+			stops = append(stops, v+" runs: none included measured the injection")
+		}
+	}
+	if !noRTP {
+		stops = append(stops, "no direction without RTP in an included run, so no Error sending RTP tolerance")
 	}
 	q, ok := Q(negative)
 	if !ok {

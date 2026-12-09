@@ -95,6 +95,20 @@ func TestAnchorPauseKeepsNetwork(t *testing.T) {
 	}
 }
 
+// TestVoidKeepsOwnReasons leaves a placed check that is already void with
+// its own reasons when the WAV anchors are void too.
+func TestVoidKeepsOwnReasons(t *testing.T) {
+	in := []judge.Judgment{
+		jg(judge.WAVAnchors, judge.Void, judge.ToleranceAnchorGap.Reason("x")),
+		jg(judge.Pass, judge.Void, judge.ObservationCoverage.Reason("x")),
+	}
+	js := judge.Combine(in, false)
+	want := []string{"pass void observation-requirement/coverage", "wav-anchors void sample-tolerance/anchor-gap"}
+	if got := audioSummary(js); !slices.Equal(got, want) || js[0].Notes != nil {
+		t.Errorf("%q with pass notes %q, want %q and none", got, js[0].Notes, want)
+	}
+}
+
 // TestTailBoundVoidsNegativeOnly voids only the negative window on a
 // timing void from the derived tail bound, which PASS does not use.
 func TestTailBoundVoidsNegativeOnly(t *testing.T) {

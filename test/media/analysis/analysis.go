@@ -26,6 +26,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/align"
+	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 )
 
@@ -81,12 +83,88 @@ type Direction struct {
 	Arrival                 Column          `json:"arrival"`
 	Delivery                Column          `json:"delivery"`
 	// ReceivingVM is "not covered" in G0a, which has no capture there.
-	ReceivingVM string          `json:"receivingVM"`
-	EndMarker   judge.EndStatus `json:"endMarker"`
-	// FirstSample is T1's first real sample; Mix is self-test 4a's
-	// assertions. Each is nil where the run has none.
+	ReceivingVM string `json:"receivingVM"`
+	// EndMarker, nil for a variant where the end marker does not apply, is
+	// the marker at the end; FirstSample is T1's first real sample and Mix
+	// self-test 4a's assertions, each nil where the run has none.
+	EndMarker   *EndMarker   `json:"endMarker,omitempty"`
 	FirstSample *FirstSample `json:"firstSample,omitempty"`
 	Mix         *Mix         `json:"mix,omitempty"`
+	// Tail is nil without an injection, Coverage where PASS is not judged.
+	Tail     *Tail     `json:"tail,omitempty"`
+	Coverage *Coverage `json:"coverage,omitempty"`
+	Frames   []Frame   `json:"frames"`
+}
+
+// Frame is where a frame of a received packet is in the recording, and
+// how it was placed there.
+type Frame struct {
+	Seq uint16 `json:"seq"`
+	// Frame is 0 or 1, the packet's first or second 80 samples.
+	Frame  int    `json:"frame"`
+	Method string `json:"method"`
+	// Pos is -1 if unplaced; Lo and Hi bound it.
+	Pos int64 `json:"pos"`
+	Lo  int64 `json:"lo"`
+	Hi  int64 `json:"hi"`
+}
+
+var methods = [...]string{align.Unplaced: "unplaced", align.Exact: "exact", align.Correlated: "correlated", align.Bracketed: "bracketed"}
+
+// Frames returns placed, align.Place's frames of recv, by sequence number.
+func Frames(recv align.Stream, placed []align.Placed) []Frame {
+	var out []Frame
+	for _, p := range placed {
+		out = append(out, Frame{recv.Pkts[p.Pkt].Seq, p.Frame, methods[p.Method], p.Pos, p.Lo, p.Hi})
+	}
+	return out
+}
+
+// Coverage is what PASS observed: its participating and nominal cells,
+// the frames checked only in subwindows, and the total and longest run
+// of frames that no check covers.
+type Coverage struct {
+	Participating    int   `json:"participating"`
+	Nominal          int   `json:"nominal"`
+	SubOnly          int64 `json:"subOnlyFrames"`
+	Unchecked        int64 `json:"uncheckedFrames"`
+	LongestUnchecked int64 `json:"longestUncheckedFrames"`
+}
+
+// CoverageOf returns the coverage of r.
+func CoverageOf(r grid.PassResult) *Coverage {
+	return &Coverage{r.Participating, r.Nominal, r.SubOnly, r.Unchecked, r.LongestUnchecked}
+}
+
+// Tail is judge.Tail's start of the negative window, with the jitter
+// buffer delay of the last packet before the injection and the bounds of
+// the widest anchor gap from the injection to the window.
+type Tail struct {
+	Frame   int64 `json:"frame"`
+	Derived bool  `json:"derived"`
+	// Lag is a derived tail's lag in callbacks.
+	Lag int64 `json:"lag"`
+	// Delay is nil when that packet was not placed.
+	Delay            *Delay  `json:"delay"`
+	AnchorGapLowerMs float64 `json:"anchorGapLowerMs"`
+	AnchorGapUpperMs float64 `json:"anchorGapUpperMs"`
+}
+
+// Delay is a judge.Delay: the least and most jitter buffer delay in
+// frames, and whether the least and the most are over the derived delay.
+type Delay struct {
+	Least   int64 `json:"leastFrames"`
+	Most    int64 `json:"mostFrames"`
+	Exceeds bool  `json:"overDerived"`
+	Maybe   bool  `json:"possiblyOver"`
+}
+
+// EndMarker is a judge.EndMarker: the last marker received whole before
+// the BYE, its second, and its frame in the recording, -1 if none.
+type EndMarker struct {
+	Status judge.EndStatus `json:"status"`
+	Second int             `json:"second"`
+	Pos    int64           `json:"pos"`
 }
 
 // FirstSample is the first sample from the peer placed in the recording:

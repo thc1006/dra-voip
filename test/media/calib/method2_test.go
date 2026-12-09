@@ -140,6 +140,14 @@ func TestResidualFloorOnly(t *testing.T) {
 	}
 }
 
+// TestResidualFloorValue takes 3 and -1 twice: a mean of 1 and squared
+// deviations of 16 give 2*4/16, plus 4 rounding steps.
+func TestResidualFloorValue(t *testing.T) {
+	if got, want := calib.ResidualFloor([]int16{3, -1, 3, -1}), 0.5+0x1p-50; got != want {
+		t.Errorf("floor = %v, want %v", got, want)
+	}
+}
+
 // TestMethod2KeepsAmplitudeOnly accepts a marker whose amplitude alone
 // changed, at its label, and rejects one shifted by 80 samples: inserted
 // before and dropped after, or the reverse, so that equal distances put

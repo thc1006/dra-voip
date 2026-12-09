@@ -106,6 +106,7 @@ func TestRTCPSeenViolations(t *testing.T) {
 		{"lengths short of the payload", datagram(2000, "10.77.10.21:4001", "10.77.10.11:20145", append(slices.Clone(good), 0, 0, 0, 0)), "content/rtcp-header"},
 		{"lengths past the payload", datagram(2000, "10.77.10.21:4001", "10.77.10.11:20145", good[:len(good)-4]), "content/rtcp-header"},
 		{"another SSRC", datagram(2000, "10.77.10.21:4001", "10.77.10.11:20145", senderReport(8, false)), "content/rtcp-ssrc"},
+		{"shorter than 8 bytes", datagram(2000, "10.77.10.21:4001", "10.77.10.11:20145", rtcpPacket(0, 201, nil)), "content/rtcp-header"},
 	} {
 		j := seen([]capture.UDP{tc.u}, callerRTP)
 		var got []string
@@ -131,6 +132,33 @@ func TestRTCPSeenSeveral(t *testing.T) {
 	}
 	if want := []judge.Key{judge.ContentRTCPEndpoint, judge.ContentRTCPHeader}; j.Result != judge.Fail || !slices.Equal(got, want) {
 		t.Errorf("%s %q, want fail on %q", j.Result, j.Reasons, want)
+	}
+}
+
+// TestRTCPSSRCPerPoint compares an SSRC with the RTP at the same capture
+// point only: ua-a's RTP has SSRC 7 at the bridge and 8 at vm-ua-a.
+func TestRTCPSSRCPerPoint(t *testing.T) {
+	vmRTP := callerRTP
+	vmRTP.Key.CapturePoint, vmRTP.Key.SSRC = "vm-ua-a", 8
+	u := []capture.UDP{datagram(2000, "10.77.10.21:4001", "10.77.10.11:20145", senderReport(8, false))}
+	bridge := judge.RTCPSeen(dir, callLegs, u, []rtp.Leg{callerRTP, vmRTP}, "bridge")
+	vm := judge.RTCPSeen(dir, callLegs, u, []rtp.Leg{callerRTP, vmRTP}, "vm-ua-a")
+	if bridge.Result != judge.Fail || vm.Result != judge.Holds {
+		t.Errorf("SSRC 8 at the bridge %s %q, at vm-ua-a %s %q, want fail, then holds", bridge.Result, bridge.Reasons, vm.Result, vm.Reasons)
+	}
+}
+
+// TestRTCPRelayStopped holds when the relay's RTCP and RTP to ua-b stop
+// at 8 s, as when the relay is stopped, and ua-b's RTCP goes on.
+func TestRTCPRelayStopped(t *testing.T) {
+	toB := rtp.Leg{Key: rtp.Key{CapturePoint: "bridge", Src: relayB, Dst: bRTP, SSRC: 7},
+		Packets: []rtp.Packet{{At: msAt(1040)}, {At: msAt(7990)}}}
+	udps := append(fourLegs(), datagram(6001, "10.77.10.11:20171", "10.77.10.22:4001", senderReport(7, false)))
+	for _, ms := range []int{6002, 11002, 16002} {
+		udps = append(udps, datagram(ms, "10.77.10.22:4001", "10.77.10.11:20171", senderReport(9, false)))
+	}
+	if j := seen(udps, callerRTP, toB); j.Result != judge.Holds {
+		t.Errorf("%s %q, want holds", j.Result, j.Reasons)
 	}
 }
 

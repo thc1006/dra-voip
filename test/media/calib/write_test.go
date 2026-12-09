@@ -145,7 +145,7 @@ func TestWithMethod2(t *testing.T) {
 		t.Errorf("Check: %q", problems)
 	}
 	i := slices.IndexFunc(c.Provenance, func(v oracle.Provenance) bool { return v.Key == "method2.residualTol" })
-	if v := c.Provenance[i]; v.Data != "20 markers labeled by plcgen 1, path plc, wsola, ins, del" || v.Margin != "x1.5 plus 1e-08, the residual's resolution" {
+	if v := c.Provenance[i]; v.Data != "20 markers labeled by plcgen 1, path plc, wsola, ins, del" || v.Margin != "x1.5 plus 1e-08, the residual's resolution for a marker played at half its amplitude or more, with no gain before PCMU encoding" {
 		t.Errorf("residualTol provenance %+v", v)
 	}
 	if p.Provenance[i].Data != "test fixture" {

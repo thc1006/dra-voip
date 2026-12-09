@@ -66,7 +66,7 @@ func JudgePackets(d Direction, l Legs, udps []capture.UDP, point string, fragmen
 	var direct, foreign []capture.UDP
 	for _, u := range udps {
 		switch {
-		case l.ua(u.Src.Addr()) && l.ua(u.Dst.Addr()) && u.Src.Addr() != u.Dst.Addr():
+		case l.ua(u.Src.Addr()) && l.ua(u.Dst.Addr()):
 			direct = append(direct, u)
 		case l.media(u.Dst) && !l.party(u.Src):
 			foreign = append(foreign, u)

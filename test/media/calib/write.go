@@ -120,7 +120,7 @@ func WithMethod2(p oracle.Params, m Method2, g oracle.Generator) oracle.Params {
 	from := map[string][2]string{
 		"method2.correlation":   {fmt.Sprintf("midpoint of the lowest correct %g and the highest wrong %g", m.MinCorrect, m.MaxWrong), "none"},
 		"method2.secondPeakGap": {fmt.Sprintf("half the smallest margin of correct over wrong, %g", m.MinMargin), "none"},
-		"method2.residualTol":   {fmt.Sprintf("largest residual %g", m.MaxResidual), fmt.Sprintf("x1.5 plus %g, the residual's resolution", m.Floor)},
+		"method2.residualTol":   {fmt.Sprintf("largest residual %g", m.MaxResidual), fmt.Sprintf("x1.5 plus %g, the residual's resolution for a marker played at half its amplitude or more, with no gain before PCMU encoding", m.Floor)},
 	}
 	if !t.Enabled {
 		why := fmt.Sprintf("method 2 disabled: %d markers, at least %d needed", m.Markers, MinLabeled)

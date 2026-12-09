@@ -120,6 +120,7 @@ func TestComposeStops(t *testing.T) {
 		want string
 	}{
 		{"another tone", func(r *calib.Run) { r.TonePhases = 8 }, "tone"},
+		{"another amplitude", func(r *calib.Run) { r.ToneAmplitude = 4096 }, "tone"},
 		{"w0 far out", func(r *calib.Run) { r.Directions[0].W0MinusBoundMs = new(51.4) }, "w0"},
 		{"w0 far below", func(r *calib.Run) { r.Directions[0].W0MinusBoundMs = new(-4.0) }, "w0"},
 		{"length far out", func(r *calib.Run) { r.Directions[0].LengthMinusDisconnectMs = new(-9.1) }, "recording length"},
@@ -134,11 +135,26 @@ func TestComposeStops(t *testing.T) {
 			t.Errorf("%s: stops %v, want one on %q", tc.name, stops, tc.want)
 		}
 	}
-	// At three times the reference range it still holds.
+	// At three times the reference range it still holds; in float64 that
+	// is 51.300000000000004 ms, not 51.3.
+	hi := 17.1
 	runs := []calib.Run{calRun("g0a-podman", "clean", 1, 2, 40)}
-	runs[0].Directions[0].W0MinusBoundMs, runs[0].Directions[0].LengthMinusDisconnectMs = new(51.3), new(-9.0)
+	runs[0].Directions[0].W0MinusBoundMs, runs[0].Directions[0].LengthMinusDisconnectMs = new(3*hi), new(-9.0)
 	if _, stops := calib.Compose(podmanBatch(), runs); len(stops) > 0 {
 		t.Errorf("at three times the range: stops %v", stops)
+	}
+}
+
+// TestComposeAtEquality counts a peer level exactly on the midpoint of
+// clean levels 1 and 2^-40 as the tone heard, and a gap exactly at the
+// clean threshold as within it.
+func TestComposeAtEquality(t *testing.T) {
+	runs := []calib.Run{calRun("g0a-podman", "clean", 1, 2, 60), calRun("g0a-podman", "port-block", 1, 2, 65)}
+	runs[0].Directions[0].Cell = calib.Levels{PresentMin: 1, PresentMax: 1, AbsentMin: 0x1p-40, AbsentMax: 0x1p-40}
+	runs[0].Directions[0].PeerCells = []float64{0x1p-20, 1, 1, 1}
+	b, stops := calib.Compose(podmanBatch(), runs)
+	if len(stops) > 0 || math.Abs(b.P-0.98) > 1e-12 || b.AnchorGapMs.PortBlock.CleanOnlyVoids != 0 {
+		t.Errorf("p %v, port block voids %d, stops %q; want 4 of 4 less 2 points and none", b.P, b.AnchorGapMs.PortBlock.CleanOnlyVoids, stops)
 	}
 }
 

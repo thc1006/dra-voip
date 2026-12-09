@@ -70,6 +70,13 @@ func TestNegativeNetwork(t *testing.T) {
 		{"port block, a leak", pair(1, 8500, 8510), true, [][]string{
 			{"negative-arrival", "fail", "acceptance-limit/d-dir: packets that break the rule: 1"},
 			{"negative-delivery", "fail", "content/negative-delivery: packets that break the rule: 1"}}},
+		{"port block, a clean packet before the late one", append(pair(1, 7980, 7995), pair(2, 7999, 8100)...), true, [][]string{
+			{"negative-arrival", "fail", "acceptance-limit/d-dir: packets that break the rule: 1",
+				"acceptance-limit/d-dir: in transit beyond the calibrated range: 1 of them reached the relay before E_min"},
+			{"negative-delivery", "void", "observation-requirement/uncertain-packets: packets the rule cannot place: 1"}}},
+		{"port block, seen at the relay at E_min", pair(1, 8000, 8100), true, [][]string{
+			{"negative-arrival", "fail", "acceptance-limit/d-dir: packets that break the rule: 1"},
+			{"negative-delivery", "void", "observation-requirement/uncertain-packets: packets the rule cannot place: 1"}}},
 		{"relay stop", pair(1, 7999, 8100), false, [][]string{
 			{"negative-arrival", "fail", "acceptance-limit/d-dir: packets that break the rule: 1"}}},
 	} {
