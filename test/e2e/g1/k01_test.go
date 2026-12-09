@@ -67,10 +67,14 @@ func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	r.Commits.Analyzer = r.Commits.Test
 	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
 	first, other := k.c.workers[0], k.c.workers[1]
-	if strings.HasPrefix(variant, "rev-") {
-		first, other = other, first
+	switch {
+	case variant == "control-trap":
+		r.Observations = k.trap(imgs[2])
+	case strings.HasPrefix(variant, "rev-"):
+		r.Observations = k.steps(other, first)
+	default:
+		r.Observations = k.steps(first, other)
 	}
-	r.Observations = k.steps(first, other)
 	r.End = time.Now().UTC()
 	r.Judge()
 	if err := r.Write(dir); err != nil {
@@ -261,18 +265,7 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 		k.save(runjson.ID([]string{"watch-pods", "watch-claims"}[i]), "api-snapshot", "watches/"+filepath.Base(f), b)
 	}
 	s := Setup{Want: map[string]string{"relay-1": first, "relay-2": "", "relay-3": ""}, Input: map[string]string{}}
-	var eos v1alpha1.EndpointOwnershipList
-	var nodes corev1.NodeList
-	var all corev1.PodList
-	if err := errors.Join(k.get(&eos, "endpointownerships"), k.get(&nodes, "nodes"), k.get(&all, "pods", "-A")); err != nil {
-		k.t.Fatal(err)
-	}
-	s.Records, s.Pods = eos.Items, all.Items
-	for _, n := range nodes.Items {
-		if slices.Contains(k.c.workers, n.Name) {
-			s.Workers = append(s.Workers, n)
-		}
-	}
+	controlPlanes := k.state(&s)
 	for _, rl := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}, {"voip-ns1", "relay-3"}} {
 		var cm corev1.ConfigMap
 		if err := k.get(&cm, "-n", rl.ns, "configmap", "voip-relays"); err != nil {
@@ -287,7 +280,25 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 		}
 		s.Relays = append(s.Relays, r)
 	}
-	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.workers), len(nodes.Items)-len(k.c.workers))
+	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.workers), controlPlanes)
+}
+
+// state fills s with the inventory, the workers and every Pod, and
+// returns the number of nodes that are not workers.
+func (k *caseRun) state(s *Setup) int {
+	var eos v1alpha1.EndpointOwnershipList
+	var nodes corev1.NodeList
+	var all corev1.PodList
+	if err := errors.Join(k.get(&eos, "endpointownerships"), k.get(&nodes, "nodes"), k.get(&all, "pods", "-A")); err != nil {
+		k.t.Fatal(err)
+	}
+	s.Records, s.Pods = eos.Items, all.Items
+	for _, n := range nodes.Items {
+		if slices.Contains(k.c.workers, n.Name) {
+			s.Workers = append(s.Workers, n)
+		}
+	}
+	return len(nodes.Items) - len(s.Workers)
 }
 
 // del deletes relay-1 and judges how relay-3 takes its block on first:

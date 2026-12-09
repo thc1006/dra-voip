@@ -40,7 +40,8 @@ var (
 	seed     = flag.Uint64("seed", 0, "the seed of the variants' order; 0 draws one")
 )
 
-// k01Variants are K01's variants. Only the *-del ones are run so far.
+// k01Variants are K01's variants. The *-add ones and control-reclaim do
+// not run yet.
 var k01Variants = []string{"fwd-add", "fwd-del", "rev-add", "rev-del", "control-trap", "control-reclaim"}
 
 // TestG1 runs a case's variants in the order the seed draws, each on a
@@ -61,7 +62,7 @@ func TestG1(t *testing.T) {
 		imgs := images(t, strings.TrimSpace(string(root)))
 		var files []string
 		for _, v := range a.Variants {
-			if !strings.HasSuffix(v, "-del") {
+			if !strings.HasSuffix(v, "-del") && v != "control-trap" {
 				continue
 			}
 			t.Run(v, func(t *testing.T) {
