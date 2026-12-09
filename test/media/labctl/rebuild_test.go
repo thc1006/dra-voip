@@ -528,7 +528,7 @@ func TestRunG0runInterrupts(t *testing.T) {
 func TestRunG0runLeavesOrphan(t *testing.T) {
 	old := g0runGrace
 	g0runGrace = 200 * time.Millisecond
-	t.Cleanup(func() { g0runGrace = old })
+	t.Cleanup(func() { g0runGrace, leftRunning.procs = old, nil })
 	p, pid := fakeG0run(t, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	var child int
@@ -543,6 +543,10 @@ func TestRunG0runLeavesOrphan(t *testing.T) {
 	}
 	if err := syscall.Kill(child, 0); err != nil {
 		t.Errorf("the child was killed: %v; want it left running", err)
+	}
+	ticks, _ := startTicks(child)
+	if want := []JobProc{{PID: child, StartTicks: ticks}}; !slices.Equal(leftRunning.procs, want) {
+		t.Errorf("left running %+v; want %+v", leftRunning.procs, want)
 	}
 }
 

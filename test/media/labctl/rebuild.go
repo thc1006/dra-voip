@@ -387,7 +387,8 @@ var g0runGrace = 5 * time.Minute
 // /dev/null and extra from fd 3 on, and returns its exit status. When ctx
 // ends it sends the process one SIGINT, never SIGKILL, so that g0run can
 // tear its run down. A process still running g0runGrace later is left
-// running, and is an error; so is one that did not start. Both give -1.
+// running, kept in leftRunning, and is an error; so is one that did not
+// start. Both give -1.
 func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = os.Stdout, os.Stderr, extra
@@ -409,6 +410,9 @@ func runG0run(ctx context.Context, argv []string, extra []*os.File) (int, error)
 	case <-time.After(g0runGrace):
 	}
 	ticks, _ := startTicks(cmd.Process.Pid)
+	leftRunning.Lock()
+	leftRunning.procs = append(leftRunning.procs, JobProc{PID: cmd.Process.Pid, StartTicks: ticks})
+	leftRunning.Unlock()
 	return -1, fmt.Errorf("g0run (pid %d, start %d) did not exit within %v of SIGINT; it still holds the lab lock",
 		cmd.Process.Pid, ticks, g0runGrace)
 }

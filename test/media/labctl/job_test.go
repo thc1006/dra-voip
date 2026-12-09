@@ -18,7 +18,9 @@ package labctl
 
 import (
 	"bytes"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -203,5 +205,45 @@ func TestJobCancel(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "ints")); err != nil || string(b) != "int\n" {
 		t.Errorf("g0run got %q SIGINTs, %v; want one", b, err)
+	}
+}
+
+func TestJobDoneStillRunning(t *testing.T) {
+	// A rebuild in the supervisor's process left a g0run running.
+	sleep := exec.Command("sleep", "30")
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sleep.Process.Kill(); _ = sleep.Wait() })
+	ticks, err := startTicks(sleep.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := JobProc{PID: sleep.Process.Pid, StartTicks: ticks}
+	leftRunning.procs = []JobProc{orphan}
+	t.Cleanup(func() { leftRunning.procs = nil })
+	state := t.TempDir()
+	dir := jobDir(state, "j1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(dir, "job.json"), mustJSON(JobRecord{Schema: 1, JobID: "j1", Argv: []string{"version"}, MaxSeconds: 60})); err != nil {
+		t.Fatal(err)
+	}
+	if code := supervise(state, "j1", io.Discard); code != 0 {
+		t.Fatalf("supervise: exit %d; want 0", code)
+	}
+	for _, sub := range []string{"status", "wait", "cancel"} {
+		code, out := job(t, sub, "-state", state, "j1")
+		if code != exitUnknown || !strings.Contains(out, "still runs and holds the lab lock") || !strings.Contains(out, strconv.Itoa(orphan.PID)) {
+			t.Errorf("%s: exit %d, %q; want %d, unknown, naming pid %d", sub, code, out, exitUnknown, orphan.PID)
+		}
+	}
+	if err := sleep.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sleep.Wait()
+	if code, out := job(t, "status", "-state", state, "j1"); code != 0 || out != "done 0\n" {
+		t.Errorf("status once it ended: exit %d, %q; want 0, done 0", code, out)
 	}
 }
