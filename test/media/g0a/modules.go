@@ -17,6 +17,8 @@ limitations under the License.
 package g0a
 
 import (
+	"context"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -27,6 +29,22 @@ import (
 
 // procModules lists the loaded kernel modules; a variable for tests.
 var procModules = "/proc/modules"
+
+// checkModules stops the run, as not started, when a module r.d.rules
+// need is not loaded. The record then has the tool versions too.
+func (r *runner) checkModules(ctx context.Context) error {
+	if len(r.d.rules) == 0 {
+		return nil
+	}
+	why, err := CheckModules(r.d.rules...)
+	if err != nil || why == "" {
+		return r.step("check kernel modules", err)
+	}
+	cr := &r.rec.Setup.Capture
+	cr.Tcpdump, cr.Libpcap, err = tcpdumpVersions(ctx, r.rt)
+	r.rec.NotStarted = []runjson.Reason{why}
+	return r.step("check kernel modules", errors.Join(errors.New(string(why)), err))
+}
 
 // CheckModules returns a precondition/kernel-module reason naming the
 // modules rules need that are not loaded, or "" if all are: nf_tables, and

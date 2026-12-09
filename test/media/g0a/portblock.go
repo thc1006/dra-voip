@@ -85,6 +85,11 @@ func runTimed(ctx context.Context, d deps, dir, runID string, c Call, nftclock s
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
 	d.extra, d.nft = 1, true
+	for _, in := range ts {
+		if in.rule != "" {
+			d.rules = append(d.rules, in.rule)
+		}
+	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		n, err := r.startNFT(ctx, nftclock)
 		if n == nil {

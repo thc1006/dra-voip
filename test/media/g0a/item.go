@@ -18,7 +18,6 @@ package g0a
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -159,13 +158,6 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		rule, err := HalfBlockRule(topology.G0a(), c)
 		if err != nil {
 			return Session{}, err
-		}
-		// G0a loads no module, and nft would load nft_numgen.
-		switch why, err := CheckModules(rule); {
-		case err != nil:
-			return Session{}, err
-		case why != "":
-			return Session{}, errors.New(string(why))
 		}
 		return runTimed(ctx, d, dir, runID, c, bins.Nftclock, []timed{{injectAfter, blockID, "half-block", rule}})
 	}

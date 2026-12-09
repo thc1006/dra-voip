@@ -243,6 +243,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	in.Dir, in.Session, in.Injections = dir, s, s.Call.Injections
+	// A run that did not start is not counted, for the reasons it gives.
+	if o.kind == "variant" && len(s.NotStarted) > 0 {
+		in.Outcome.Reasons, in.Outcome.NotCounted = s.NotStarted, s.NotStarted
+	}
 	if o.kind == "variant" && slices.ContainsFunc(s.Call.Injections, func(in runjson.Injection) bool { return in.Observer == "nftclock" }) {
 		sum, err := lab.FileSHA256(o.nftclock)
 		if err != nil {

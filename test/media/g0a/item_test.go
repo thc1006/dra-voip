@@ -99,13 +99,28 @@ func TestRunItemT7(t *testing.T) {
 
 func TestRunItemT7NoNumgen(t *testing.T) {
 	modules(t, "nf_tables 1 0 - Live 0x0\n")
-	f := m01Host(t)
-	_, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, testBins, "T7", "", 0)
-	if err == nil || !strings.HasPrefix(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
+	f := m01Host(t).on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil)).
+		on("ps -a --filter label=io.dravoip.run=", fixed("", nil)).on("network ls --filter label=io.dravoip.run=", fixed("", nil))
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	dir := runDir(t)
+	s, err := runItem(t.Context(), d, dir, "20251204T000000Z-ab12", m01, testBins, "T7", "", 0)
+	if err == nil || !strings.Contains(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
 		t.Errorf("error %v, want the missing nft_numgen", err)
 	}
-	if c := f.calls(); len(c) > 0 {
-		t.Errorf("podman was called: %q", c)
+	if c := f.calls(); slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, "network create") }) {
+		t.Errorf("the run created its network: %q", c)
+	}
+	if len(s.NotStarted) != 1 || !strings.Contains(string(s.NotStarted[0]), "nft_numgen") || s.Setup.Capture.Tcpdump == "" {
+		t.Fatalf("not started %q, tcpdump %q; want nft_numgen and the version", s.NotStarted, s.Setup.Capture.Tcpdump)
+	}
+	o := runjson.Outcome{Declared: "fail", Reasons: s.NotStarted, NotCounted: s.NotStarted}
+	r, err := Evidence(EvidenceInput{Dir: dir, CaseID: "T7", Purpose: "baseline", Topology: topology.G0a(), Call: m01, Session: s,
+		Runtime: d.rt, Outcome: &o, Seed: &runjson.Seed{Value: 1}, OracleSHA256: runjson.SHA256(strings.Repeat("ab", 32))})
+	if err == nil {
+		err = WriteRunJSON(dir, r)
+	}
+	if err != nil {
+		t.Errorf("run.json of a run that did not start: %v", err)
 	}
 }
 

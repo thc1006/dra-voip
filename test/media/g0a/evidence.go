@@ -170,6 +170,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if r.Kamailio, err = kamailioRecord(in, files); err != nil {
 		return r, err
 	}
+	r.NotStarted = in.Session.NotStarted
 	r.Build.Images = BuildImages(in.Dir, in.Session.Setup.Images, ref)
 	if r.Build.Pjsua, err = PjsuaBuild(filepath.Join(in.Dir, "images/pjsua")); err != nil {
 		return r, err

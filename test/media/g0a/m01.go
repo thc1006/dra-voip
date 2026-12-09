@@ -59,6 +59,9 @@ type deps struct {
 	beside      *Call
 	besideAfter time.Duration
 	pidwatch    string
+	// rules are nft rules whose kernel modules must be loaded before the
+	// run starts anything.
+	rules []string
 	// logWait bounds the wait for a relay's or Kamailio's ready line; uaWait,
 	// for a UA's prompt.
 	logWait, uaWait time.Duration
@@ -186,6 +189,9 @@ func (r *runner) setUp(ctx context.Context) error {
 		return err
 	}
 	if err := r.step("record build inputs", r.recordBuildInputs(ctx)); err != nil {
+		return err
+	}
+	if err := r.checkModules(ctx); err != nil {
 		return err
 	}
 	var relays []topology.Relay // the relays this run starts
