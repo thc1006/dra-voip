@@ -26,7 +26,8 @@
 # bind, none if empty: the device is quarantined, it has a quarantine (a
 # BlockQuarantine), or relay-2 has ended. FAKE_DENIAL is the error of
 # the server's dry run of the Pod
-# with a second container, none if empty, FAKE_RELAY_LOG the log of
+# with a second container, none if empty, FAKE_ADMIN_DENIAL that of the
+# administrator's dry run of relay-3's copy, FAKE_RELAY_LOG the log of
 # relay-3, FAKE_EPOCHS the number of RelayEpochs of its claim
 # c-1, besides one of an older claim, FAKE_STOPPED the termination message
 # of dra-voip-node on the worker, none if empty, and FAKE_SLICE what
@@ -47,7 +48,9 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log
 denial='The Pod "relay-1" is invalid: ValidatingAdmissionPolicy '"'"'relay-pods.dra.voip'"'"' with binding '"'"'relay-pods.dra.voip'"'"' denied request: exactly one container of a relay Pod, init containers included, uses a claim'
+admin_denial='The Pod "relay-twice" is invalid: ValidatingAdmissionPolicy '"'"'relay-pods.dra.voip'"'"' with binding '"'"'relay-pods.dra.voip'"'"' denied request: only voip-controller creates Pods in a relay namespace'
 export FAKE_PREPARE='' FAKE_SLICE=same FAKE_STOPPED='record rec-1: reconcile row 9 is not handled yet' FAKE_DENIAL=$denial FAKE_EPOCHS=1
+export FAKE_ADMIN_DENIAL=$admin_denial
 export FAKE_RELAY_LOG='level=INFO msg="holding an epoch" claim=c-1 device=dev-a epoch=e1'
 export FAKE_TAINT2=Quarantined FAKE_BQS=1 FAKE_EXIT2=137 FAKE_RELAY4=Unschedulable FAKE_BEFORE=''
 
@@ -110,7 +113,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
         \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]},
       \"status\": {\"phase\": \"Running\", \"resourceClaimStatuses\": [{\"name\": \"endpoint\", \"resourceClaimName\": \"relay-3-endpoint-x\"}]}}"
     ;;
-  "create --dry-run=server") [[ -z $FAKE_DENIAL ]] || { echo "$FAKE_DENIAL" >&2; exit 1; } ;;
+  "create --dry-run=server")
+    d=$FAKE_ADMIN_DENIAL
+    if [[ $5 == --as=* ]]; then d=$FAKE_DENIAL; fi
+    [[ -z $d ]] || { echo "$d" >&2; exit 1; }
+    ;;
   "logs -n")
     if [[ $5 != dra-voip-system ]]; then echo "$FAKE_RELAY_LOG" && exit; fi
     echo started
@@ -208,6 +215,8 @@ check "relay-4 is deleted" logged kubectl "delete -n voip-ns2 pod/relay-4"
 check "the relay Pod alone is in twice.json" test "$(jq -sc 'map(.kind)' "$tmp/out/twice.json")" == '["Pod"]'
 check "the server's admission decides on twice.json for voip-controller" logged kubectl \
   "create --dry-run=server --as=system:serviceaccount:dra-voip-system:voip-controller -f $tmp/out/twice.json"
+check "the server's admission decides on relay.json for the administrator" logged kubectl \
+  "create --dry-run=server -f $tmp/out/relay.json"
 check "the relay is unchanged" pod '.spec.containers[0] | .name == "relay" and .command == ["/opt/voip-relay/voip-relay", "run", "--demo-media"]'
 check "a second container is the relay, renamed" pod '.spec.containers[1] == (.spec.containers[0] | .name = "again")'
 check "relay-2 is gone first" logged kubectl "delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true"
@@ -273,6 +282,12 @@ check "a second container admitted fails" has "admission let a second container 
 
 FAKE_DENIAL='The Pod "relay-1" is invalid: spec.containers[1].name: Duplicate value: "again"' run "$tmp/out"
 check "a denial for another reason fails" has "the Pod was denied for another reason"
+
+FAKE_ADMIN_DENIAL='' run "$tmp/out"
+check "a relay Pod admitted from the administrator fails" has "admission let the administrator create a relay Pod"
+
+FAKE_ADMIN_DENIAL=$denial run "$tmp/out"
+check "the administrator's Pod denied for another reason fails" has "the administrator's Pod was denied for another reason"
 
 for c in "reply:two Prepares of claim c-1 got different replies" \
   "checkpoint:the kubelet's DRA checkpoint does not hold dra.voip/endpoint=claim-c-1 for claim c-1" \

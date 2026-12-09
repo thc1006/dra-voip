@@ -25,7 +25,9 @@
 # worker2 may run, cannot be scheduled. Then, with relay-2 gone, a
 # copy of relay-3 with a second container on the same claim, where a
 # second process would ask for the block's epoch, is denied by the chart's
-# admission policy, also to voip-controller. dra-voip-node
+# admission policy, also to voip-controller, and the administrator may
+# not create even a plain copy, since only voip-controller creates relay
+# Pods. dra-voip-node
 # would refuse that process too, with AlreadyAuthorized; the cluster
 # cannot reach that path any more, so unit tests cover it: internal/node's
 # TestAuthorizeSameProcessAgain, TestAuthorizeOtherBootOrPID and
@@ -163,6 +165,13 @@ if "${kubectl[@]}" create --dry-run=server --as=system:serviceaccount:dra-voip-s
 fi
 grep -qF "exactly one container of a relay Pod, init containers included, uses a claim" "$out/twice.err" ||
   fail "the Pod was denied for another reason; see $out/twice.err"
+
+say "a relay Pod from the administrator"
+if "${kubectl[@]}" create --dry-run=server -f "$out/relay.json" 2>"$out/admin.err"; then
+  fail "admission let the administrator create a relay Pod; see $out/relay.json"
+fi
+grep -qF "only voip-controller creates Pods in a relay namespace" "$out/admin.err" ||
+  fail "the administrator's Pod was denied for another reason; see $out/admin.err"
 
 say "the same claim prepared again"
 # The binary is no evidence, so it stays out of OUT_DIR.
