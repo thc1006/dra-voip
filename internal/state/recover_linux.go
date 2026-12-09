@@ -81,6 +81,28 @@ func recovered(dir, bootID string, now time.Time, nr, or Report, hasOld bool) (s
 	if nr.Verdict == Incomplete {
 		return "", errors.New(nr.Evidence)
 	}
+	if !hasOld && nr.Fresh {
+		ok := true
+		if nr.Marker != nil {
+			// The archived file may be gone too; then only the layout counts.
+			_, err := os.Lstat(nr.Marker.Path)
+			switch {
+			case err == nil:
+				ok, err = markerOf(dir, nr, nr.Marker.Path)
+			case errors.Is(err, fs.ErrNotExist):
+				err = nil
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+		if ok {
+			if err := os.Rename(newPath, path); err != nil {
+				return "", err
+			}
+			return "renamed state.db.new to state.db", syncDir(dir)
+		}
+	}
 	arch, err := archiveDir(dir, bootID, now)
 	if err != nil {
 		return "", err

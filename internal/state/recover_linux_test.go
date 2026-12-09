@@ -139,3 +139,47 @@ func TestRecoverRefuses(t *testing.T) {
 		}
 	}
 }
+
+// A state.db.new alone is renamed when it is a first creation, or a new
+// database of the path whose archived file is gone or is the one it
+// marks; anything else is set aside for a first creation.
+func TestRecoverOnlyNew(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		marker func(dir string) *Marker
+		want   string
+	}{
+		{"first creation", func(string) *Marker { return nil }, "renamed"},
+		{"marked file gone", func(dir string) *Marker {
+			mk := testMarker
+			mk.Path = filepath.Join(dir, "archive", "x", DBName)
+			return &mk
+		}, "renamed"},
+		{"marked file differs", func(dir string) *Marker {
+			mk := testMarker
+			mk.Path = filepath.Join(dir, "archive", "x", DBName)
+			if err := os.MkdirAll(filepath.Dir(mk.Path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(mk.Path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return &mk
+		}, "set state.db.new aside"},
+	} {
+		dir := t.TempDir()
+		if err := newDB(dir, testMeta.ProductUUID, tc.marker(dir)); err != nil {
+			t.Fatal(err)
+		}
+		recoverIn(t, dir, tc.want)
+		_, err := os.Lstat(filepath.Join(dir, DBName))
+		if renamed := err == nil; renamed != (tc.want == "renamed") {
+			t.Errorf("%s: %s there: %t", tc.name, DBName, renamed)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, NewDBName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recoverIn(t, dir, "set state.db.new aside")
+}

@@ -27,6 +27,8 @@ import (
 	"syscall"
 	"testing"
 
+	bolt "go.etcd.io/bbolt"
+
 	"github.com/thc1006/dra-voip/internal/fault"
 )
 
@@ -77,4 +79,41 @@ func TestArchiveDBChild(t *testing.T) {
 	fault.Dir = dir
 	_, err := ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow)
 	t.Fatalf("not killed: %v", err)
+}
+
+// A first creation killed at either point is recovered to a first
+// database with no marker: state.db.new is renamed when it was
+// committed, or set aside for a new creation.
+func TestCreateDBKilledRecovers(t *testing.T) {
+	for _, point := range []string{fault.CreateAfterOpen, fault.CreateBeforeRename} {
+		dir := t.TempDir()
+		faults := `[{"point":"` + point + `","action":"kill","count":1}]`
+		if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte(faults), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestCreateDBChild$")
+		cmd.Env = append(os.Environ(), "DRAVOIP_CREATE_CHILD="+dir)
+		_ = cmd.Run()
+		if _, r := Recover(context.Background(), dir, testBootID, testNow); r.Verdict != 0 {
+			t.Fatalf("%s: Recover: %+v", point, r)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, DBName)); os.IsNotExist(err) {
+			if err := CreateDB(dir, testMeta.ProductUUID); err != nil {
+				t.Fatalf("%s: %v", point, err)
+			}
+		}
+		db, err := OpenDB(filepath.Join(dir, DBName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.View(func(tx *bolt.Tx) error {
+			if n := keys(tx.Bucket([]byte("markers"))); n != 0 {
+				t.Errorf("%s: %d markers", point, n)
+			}
+			return verifyCounts(tx)
+		}); err != nil {
+			t.Error(err)
+		}
+		_ = db.Close()
+	}
 }
