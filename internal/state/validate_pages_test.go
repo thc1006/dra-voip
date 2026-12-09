@@ -148,3 +148,82 @@ func TestVerifyElementOutOfPage(t *testing.T) {
 		}
 	}
 }
+
+// A page that names another id is Corrupt before bbolt reads it. Without
+// a freelist page, Tx.Check rebuilds the freelist in a goroutine of its
+// own, where bbolt's assertion on the id kills the verifying process.
+func TestVerifyPageID(t *testing.T) {
+	e := binary.NativeEndian
+	path, b := created(t)
+	newer := 0
+	if e.Uint64(b[4096+64:]) > e.Uint64(b[64:]) {
+		newer = 4096
+	}
+	e.PutUint64(b[newer+48:], noFreelist)
+	setVersion(b, newer, boltVersion, true) // the same version, a new checksum
+	root := e.Uint64(b[newer+32:])
+	e.PutUint64(b[root*4096:], 12345)
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	want := fmt.Sprintf("page %d says it is page 12345", root)
+	if r := Verify(ctx, path, testMeta.ProductUUID, 0); r.Verdict != Corrupt || !strings.Contains(r.Evidence, want) {
+		t.Errorf("root page named 12345: %+v, want corrupt with %q", r, want)
+	}
+}
+
+// A freelist page whose ids run past it is Corrupt before bbolt reads it:
+// Tx.Check reads the ids in its own goroutine, where a fault kills the
+// verifying process. The count of 0xffff, kept in the first id, needs a
+// freelist page long enough for 0xffff ids to fit.
+func TestVerifyFreelistPastPage(t *testing.T) {
+	e := binary.NativeEndian
+	path, b := created(t)
+	long := filepath.Join(t.TempDir(), DBName)
+	db, err := bolt.Open(long, 0o600, &bolt.Options{PageSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, db, func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("b"))
+		return errors.Join(err, b.Put([]byte("k"), make([]byte, 1<<20)))
+	})
+	mustUpdate(t, db, func(tx *bolt.Tx) error { return tx.Bucket([]byte("b")).Delete([]byte("k")) })
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lb, _ := os.ReadFile(long)
+	for _, tc := range []struct {
+		name, path string
+		b          []byte
+		edit       func(b []byte, free int)
+	}{
+		{"count", path, b, func(b []byte, free int) { e.PutUint16(b[free+10:], 0xfffe) }},
+		{"leading count", long, lb, func(b []byte, free int) {
+			if free+129*4096 > len(b) {
+				t.Fatalf("freelist page at %d of a %d-byte file", free, len(b))
+			}
+			e.PutUint32(b[free+12:], 128) // room for 66046 ids
+			e.PutUint16(b[free+10:], 0xffff)
+			e.PutUint64(b[free+pageHeader:], 1<<30)
+		}},
+	} {
+		bad := bytes.Clone(tc.b)
+		newer := 0
+		if e.Uint64(bad[4096+64:]) > e.Uint64(bad[64:]) {
+			newer = 4096
+		}
+		tc.edit(bad, int(e.Uint64(bad[newer+48:]))*4096)
+		if err := os.WriteFile(tc.path, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		r := Verify(ctx, tc.path, testMeta.ProductUUID, 0)
+		cancel()
+		if r.Verdict != Corrupt || !strings.Contains(r.Evidence, "freelist page") {
+			t.Errorf("%s: %+v, want corrupt", tc.name, r)
+		}
+	}
+}

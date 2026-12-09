@@ -25,6 +25,7 @@ import (
 // Page layout of bbolt v1.5.0, internal/common/page.go.
 const (
 	branchPage, leafPage = 0x01, 0x02
+	freelistPage         = 0x10
 	bucketLeaf           = 0x01
 	pageHeader, element  = 16, 16
 	bucketHeader         = 16
@@ -39,10 +40,24 @@ func checkPages(f *os.File, m boltMeta) error {
 	bad := func(format string, a ...any) error {
 		return &ValueError{Corrupt, nil, fmt.Sprintf(format, a...)}
 	}
-	if m.freelist != noFreelist && (m.freelist < 2 || m.freelist >= m.pgid) {
-		return bad("freelist page %d of %d pages", m.freelist, m.pgid)
-	}
 	e := binary.NativeEndian
+	if m.freelist != noFreelist {
+		if m.freelist < 2 || m.freelist >= m.pgid {
+			return bad("freelist page %d of %d pages", m.freelist, m.pgid)
+		}
+		p, err := readPage(f, m.freelist, m.pgid)
+		if err != nil {
+			return err
+		}
+		// A count of 0xffff is in the first id's place.
+		ids, room := uint64(e.Uint16(p[10:])), uint64(len(p)-pageHeader)/8
+		if ids == 0xffff {
+			ids, room = e.Uint64(p[pageHeader:]), room-1
+		}
+		if e.Uint16(p[8:]) != freelistPage || ids > room {
+			return bad("freelist page %d: flags %#x, %d ids", m.freelist, e.Uint16(p[8:]), ids)
+		}
+	}
 	seen := map[uint64]bool{}
 	var walk func(id uint64) error
 	walk = func(id uint64) error {
@@ -50,16 +65,8 @@ func checkPages(f *os.File, m boltMeta) error {
 			return bad("page %d of %d pages is not a tree page or is reached twice", id, m.pgid)
 		}
 		seen[id] = true
-		hdr := make([]byte, pageHeader)
-		if _, err := readAt(f, hdr, int64(id)*4096); err != nil {
-			return err
-		}
-		overflow := uint64(e.Uint32(hdr[12:]))
-		if id+overflow >= m.pgid {
-			return bad("page %d overflows %d pages past page %d", id, overflow, m.pgid)
-		}
-		p := make([]byte, (overflow+1)*4096)
-		if _, err := readAt(f, p, int64(id)*4096); err != nil {
+		p, err := readPage(f, id, m.pgid)
+		if err != nil {
 			return err
 		}
 		flags, count := e.Uint16(p[8:]), int(e.Uint16(p[10:]))
@@ -101,6 +108,27 @@ func checkPages(f *os.File, m boltMeta) error {
 		return nil
 	}
 	return walk(m.root)
+}
+
+// readPage reads page id of a file of pages pages with its overflow pages.
+// The page must name its own id, as bbolt asserts when it reads it.
+func readPage(f *os.File, id, pages uint64) ([]byte, error) {
+	hdr := make([]byte, pageHeader)
+	if _, err := readAt(f, hdr, int64(id)*4096); err != nil {
+		return nil, err
+	}
+	overflow := uint64(binary.NativeEndian.Uint32(hdr[12:]))
+	if id+overflow >= pages {
+		return nil, &ValueError{Corrupt, nil, fmt.Sprintf("page %d overflows %d pages past page %d", id, overflow, pages)}
+	}
+	if got := binary.NativeEndian.Uint64(hdr); got != id {
+		return nil, &ValueError{Corrupt, nil, fmt.Sprintf("page %d says it is page %d", id, got)}
+	}
+	p := make([]byte, (overflow+1)*4096)
+	if _, err := readAt(f, p, int64(id)*4096); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 // inlineLeaf reports whether v, an inline bucket, holds what bbolt inlines:
