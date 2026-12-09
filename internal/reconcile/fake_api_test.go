@@ -54,6 +54,8 @@ type fakeAPI struct {
 	afterGet func()
 	// loseReply makes a status write take effect and fail all the same.
 	loseReply func(eo *v1alpha1.EndpointOwnership) bool
+	// down fails every read and write, as an API server out of reach.
+	down bool
 }
 
 func newFakeAPI(eo *v1alpha1.EndpointOwnership) *fakeAPI {
@@ -66,6 +68,9 @@ func (a *fakeAPI) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwner
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	eo, err := a.latest().DeepCopy(), ctx.Err()
+	if a.down {
+		return nil, time.Time{}, errors.New("connection refused")
+	}
 	if a.afterGet != nil {
 		a.afterGet()
 	}
@@ -77,6 +82,9 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	defer a.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if a.down {
+		return nil, errors.New("connection refused")
 	}
 	if rv != a.latest().ResourceVersion {
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
