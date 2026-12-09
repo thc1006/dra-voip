@@ -73,12 +73,12 @@ type Config struct {
 
 // Run is dra-voip-node: it takes the node's locks, opens state.db, makes
 // the claims and journal directories, reconciles the record the node
-// owns and rebuilds its claims' files, then registers with the kubelet
-// and publishes the record's blocks each round, every reconcile.Period,
-// until ctx ends; once the record is served, reconcile.Periodic runs the
-// rounds. n carries the host probes and the directories; Run sets its
-// record. A row of the reconcile table the node does not handle ends Run
-// with a RowError.
+// owns and rebuilds its claims' files, then registers with the kubelet,
+// adds the blocks the record gains and publishes the record's blocks
+// each round, every reconcile.Period, until ctx ends; once the record is
+// served, reconcile.Periodic runs the rounds. n carries the host probes
+// and the directories; Run sets its record. A row of the reconcile table
+// the node does not handle ends Run with a RowError.
 func Run(ctx context.Context, n *Node, cfg Config) error {
 	lock, db, err := openState(cfg.StateDir, cfg.Socket, cfg.MachineUUID)
 	if err != nil {
@@ -167,7 +167,7 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	// check decides whether Periodic writes a heartbeat after it.
 	round := func(ctx context.Context) error {
 		err := errors.Join(n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx), n.ScanSockets(ctx),
-			n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube), pb.publish(ctx, cfg.Kube, n, n.NodeName))
+			n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube), n.AddBlocks(ctx), pb.publish(ctx, cfg.Kube, n, n.NodeName))
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
 		}

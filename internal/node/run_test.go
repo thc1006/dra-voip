@@ -263,6 +263,28 @@ func TestRunPublishesChangesOnly(t *testing.T) {
 	}
 }
 
+// A block added to the record of a running node is published without a
+// taint, next to the one it had, with no restart.
+func TestRunPublishesAddedBlock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	eo, b := grownEO(t, 20256)
+	tn.api.mu.Lock()
+	tn.api.eo.Spec = eo.Spec
+	tn.api.put(tn.api.eo.Status)
+	tn.api.mu.Unlock()
+	got := map[string]int{}
+	for _, d := range r.devices(t, 2) {
+		got[d.Name] = len(d.Taints)
+	}
+	if want := map[string]int{testBlock: 0, endpoint.DeviceName(b): 0}; !reflect.DeepEqual(got, want) {
+		t.Errorf("devices and their taints %v, want %v", got, want)
+	}
+}
+
 // Every start of one boot uses the bootNonce of its first start, so a
 // restart finds the record in step; a bootNonce the node never stored is
 // row 10.
