@@ -54,10 +54,12 @@ type fakeAPI struct {
 	afterGet func()
 	// loseReply makes a status write take effect and fail all the same.
 	loseReply func(eo *v1alpha1.EndpointOwnership) bool
+	// down fails every read and write, as an API server out of reach.
+	down bool
 }
 
 func newFakeAPI(eo *v1alpha1.EndpointOwnership) *fakeAPI {
-	return &fakeAPI{history: []*v1alpha1.EndpointOwnership{eo.DeepCopy()}, controller: SourceNone}
+	return &fakeAPI{history: []*v1alpha1.EndpointOwnership{eo.DeepCopy()}, controller: v1alpha1.WitnessSourceNone}
 }
 
 func (a *fakeAPI) latest() *v1alpha1.EndpointOwnership { return a.history[len(a.history)-1] }
@@ -66,6 +68,9 @@ func (a *fakeAPI) Get(ctx context.Context, name string) (*v1alpha1.EndpointOwner
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	eo, err := a.latest().DeepCopy(), ctx.Err()
+	if a.down {
+		return nil, time.Time{}, errors.New("connection refused")
+	}
 	if a.afterGet != nil {
 		a.afterGet()
 	}
@@ -77,6 +82,9 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	defer a.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if a.down {
+		return nil, errors.New("connection refused")
 	}
 	if rv != a.latest().ResourceVersion {
 		return nil, apierrors.NewConflict(schema.GroupResource{Resource: "endpointownerships"}, eo.Name, nil)
@@ -106,7 +114,7 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	case a.controller != "":
 		st.Witness = v1alpha1.Witness{Nonce: req, Source: a.controller, ReadTime: a.readTime.Format(time.RFC3339Nano),
 			Counts: a.counts, Unattributed: a.unattributed}
-		if a.controller == SourceKamailio {
+		if a.controller == v1alpha1.WitnessSourceKamailio {
 			st.Witness.KamailioToken = "kt"
 		}
 		a.put(st)

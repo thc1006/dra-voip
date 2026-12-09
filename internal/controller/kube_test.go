@@ -59,7 +59,7 @@ func pending(rv string) *v1alpha1.EndpointOwnership {
 	return &v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "lab.10.77.0.11", ResourceVersion: rv},
 		Spec: v1alpha1.EndpointOwnershipSpec{Realm: "lab", LocalIP: "10.77.0.11"},
 		Status: v1alpha1.EndpointOwnershipStatus{Generation: 4, WriteID: "w", WitnessRequest: v1alpha1.WitnessRequest{Nonce: nonce2},
-			Witness: v1alpha1.Witness{Nonce: nonce1, Source: SourceKamailio, KamailioToken: "t", ReadTime: "r",
+			Witness: v1alpha1.Witness{Nonce: nonce1, Source: v1alpha1.WitnessSourceKamailio, KamailioToken: "t", ReadTime: "r",
 				Counts: []v1alpha1.WitnessCount{{SetID: 1, Dialogs: 2}}, Unattributed: 3}}}
 }
 
@@ -109,11 +109,11 @@ func TestAnswerPutsWholeStatus(t *testing.T) {
 	if o != (Ownership{Name: "lab.10.77.0.11", ResourceVersion: "1", RequestNonce: nonce2, WitnessNonce: nonce1}) {
 		t.Fatalf("got %+v", o)
 	}
-	if err := k.Answer(t.Context(), o.Name, "1", Witness{Nonce: nonce2, Source: SourceNone, ReadTime: "2026-12-08T00:00:00Z"}); err != nil {
+	if err := k.Answer(t.Context(), o.Name, "1", Witness{Nonce: nonce2, Source: v1alpha1.WitnessSourceNone, ReadTime: "2026-12-08T00:00:00Z"}); err != nil {
 		t.Fatal(err)
 	}
 	want := pending("1")
-	want.Status.Witness = v1alpha1.Witness{Nonce: nonce2, Source: SourceNone, ReadTime: "2026-12-08T00:00:00Z"}
+	want.Status.Witness = v1alpha1.Witness{Nonce: nonce2, Source: v1alpha1.WitnessSourceNone, ReadTime: "2026-12-08T00:00:00Z"}
 	if got := putOf(t, f); !reflect.DeepEqual(got, want) {
 		t.Errorf("put %+v\nwant %+v", got, want)
 	}

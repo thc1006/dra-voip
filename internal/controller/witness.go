@@ -25,12 +25,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-)
 
-// Witness sources, the values of --witness-source.
-const (
-	SourceKamailio = "kamailio"
-	SourceNone     = "none"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // Ownership is what the controller reads of an EndpointOwnership.
@@ -78,7 +74,7 @@ type Config struct {
 // ParseWitnessSource checks a --witness-source, which has no default.
 func ParseWitnessSource(s string) (string, error) {
 	switch s {
-	case SourceKamailio, SourceNone:
+	case v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceNone:
 		return s, nil
 	case "":
 		return "", errors.New("--witness-source is required: kamailio, or none to run without Kamailio")
@@ -92,7 +88,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if src == SourceKamailio {
+	if src == v1alpha1.WitnessSourceKamailio {
 		return errors.New("--witness-source kamailio: reading Kamailio is not implemented")
 	}
 	log := cmp.Or(cfg.Log, slog.Default())
@@ -118,7 +114,7 @@ func Run(ctx context.Context, cfg Config) error {
 			return
 		}
 		// The read time is this process's CLOCK_REALTIME.
-		w := Witness{Nonce: o.RequestNonce, Source: SourceNone, ReadTime: time.Now().UTC().Format(time.RFC3339Nano)}
+		w := Witness{Nonce: o.RequestNonce, Source: v1alpha1.WitnessSourceNone, ReadTime: time.Now().UTC().Format(time.RFC3339Nano)}
 		err := cfg.Client.Answer(ctx, o.Name, o.ResourceVersion, w)
 		if err == nil {
 			return

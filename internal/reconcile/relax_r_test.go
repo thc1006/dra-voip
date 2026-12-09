@@ -19,6 +19,7 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -227,5 +228,28 @@ func TestExternalLockAfterPerUID(t *testing.T) {
 			}()
 			c.f()
 		}()
+	}
+}
+
+// TestRelaxKeepsLockRank takes the external lock again below the witness
+// request of a relaxation: the rank check refuses it.
+func TestRelaxKeepsLockRank(t *testing.T) {
+	r, _, a := withAPI()
+	var nested []any
+	a.onUpdate = func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
+		if isCAS(eo) {
+			return nil
+		}
+		defer func() { nested = append(nested, recover()) }()
+		if _, unlock, err := locks.Acquire(ctx, locks.External, locks.NewLock(), 0); err == nil {
+			unlock()
+		}
+		return nil
+	}
+	if _, err := r.Relax(t.Context(), Grant, Body{Block: "b"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(nested) == 0 || slices.Contains(nested, nil) {
+		t.Errorf("nested takes of the external lock: %v, want each refused", nested)
 	}
 }

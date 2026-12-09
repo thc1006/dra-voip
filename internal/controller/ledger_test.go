@@ -109,19 +109,43 @@ func TestLedgerMarkerWrittenFirst(t *testing.T) {
 	}
 }
 
+// TestLedgerReplacedBeforeTemplate replaces the ledger, after the marker is
+// written, by a new one or by a copy that keeps the marker under a new UID.
 func TestLedgerReplacedBeforeTemplate(t *testing.T) {
-	c := cluster(ledger(nil))
-	// The ledger is deleted and created again, with a new UID, after the
-	// marker is written.
-	c.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
-		l := ledger(nil)
-		l.UID = "ledger-2"
-		return true, l, nil
-	})
-	if _, err := startTemplate(t.Context(), c, ledger(nil)); err == nil {
-		t.Error("no error")
+	for _, data := range []map[string]string{nil, {markerKey: "ledger-1"}} {
+		c := cluster(ledger(nil))
+		c.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+			l := ledger(data)
+			l.UID = "ledger-2"
+			return true, l, nil
+		})
+		if _, err := startTemplate(t.Context(), c, ledger(nil)); err == nil {
+			t.Errorf("ledger-2 with %q: no error", data)
+		}
+		if _, err := c.ResourceV1().ResourceClaimTemplates("voip-ns1").Get(t.Context(), templateName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+			t.Errorf("ledger-2 with %q: template %v, want none", data, err)
+		}
 	}
-	if _, err := c.ResourceV1().ResourceClaimTemplates("voip-ns1").Get(t.Context(), templateName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Errorf("template: %v, want none", err)
+}
+
+// TestTemplateAfterRestart restarts the controller after it wrote the
+// marker and before it created the template.
+func TestTemplateAfterRestart(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
+	crash := true
+	c.PrependReactor("create", "resourceclaimtemplates", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return crash, nil, errors.New("crash")
+	})
+	if err := NewRelays(c, images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
+		t.Error("sync with the template refused: no error")
+	}
+	crash = false
+	var ev events
+	if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.ResourceV1().ResourceClaimTemplates("voip-ns1").Get(t.Context(), templateName, metav1.GetOptions{})
+	if err != nil || len(pods(t, c)) != 1 || len(ev) > 0 {
+		t.Errorf("template %v, Pods %q, events %q; want the template, relay-1 and no event", err, pods(t, c), ev)
 	}
 }

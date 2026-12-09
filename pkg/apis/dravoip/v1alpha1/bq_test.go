@@ -54,18 +54,7 @@ func TestBlockQuarantineStructure(t *testing.T) {
 		{"block 28", "spec.block", labBlock(0).Name + "0", tooLong, ""},
 		{"event ID 33", "spec.eventID", long(33), tooLong, ""},
 		{"event ID not hex", "spec.eventID", long(31) + "g", field.ErrorTypeInvalid, ""},
-		{"reason 64", "spec.reason", long(64), ok, ""},
-		{"reason 65", "spec.reason", long(65), tooLong, ""},
 		{"no reason", "spec.reason", nil, field.ErrorTypeRequired, ""},
-		{"reason of 64 letters", "spec.reason", strings.Repeat("R", 64), ok, ""},
-		{"reason with digits, colon and comma", "spec.reason", "Cooling:Inbound,2_x", ok, ""},
-		{"empty reason", "spec.reason", "", field.ErrorTypeInvalid, ""},
-		{"reason with a space", "spec.reason", "has space", field.ErrorTypeInvalid, ""},
-		{"reason with a hyphen", "spec.reason", "a-b", field.ErrorTypeInvalid, ""},
-		{"reason starting with a digit", "spec.reason", "9starts", field.ErrorTypeInvalid, ""},
-		{"reason ending with an underscore", "spec.reason", "trailing_", ok, ""},
-		{"reason ending with a colon", "spec.reason", "trailing:", field.ErrorTypeInvalid, ""},
-		{"reason with a slash", "spec.reason", "x/y", field.ErrorTypeInvalid, ""},
 		{"256 epochs", "spec.epochs", list(t, 256, func(int) string { return hex32 }), ok, ""},
 		{"257 epochs", "spec.epochs", list(t, 257, func(int) string { return hex32 }), field.ErrorTypeTooMany, ""},
 		{"epoch 33", "spec.epochs", []any{long(33)}, tooLong, "spec.epochs[0]"},
@@ -81,6 +70,20 @@ func TestBlockQuarantineStructure(t *testing.T) {
 	})
 }
 
+func TestBlockQuarantineReasonEnum(t *testing.T) {
+	var cases []fieldCase
+	for _, r := range []string{"ForeignMachine", "TransferInit", "LocalStateUntrusted", "DuplicateIdentity", "LocalStateStale",
+		"EpochRollback", "StartingAcrossBoot", "SharedClaim", "ForeignSocket", "CleaningEvidenceConflict", "CleaningDeadline",
+		"CoolingInbound", "CounterReset", "UnplannedEnd"} {
+		cases = append(cases, fieldCase{r, "spec.reason", r, "", ""})
+	}
+	// Each would match a Condition's reason.
+	for _, r := range []string{"Other", "Cooling:Inbound,2_x", "foreignSocket", strings.Repeat("R", 64)} {
+		cases = append(cases, fieldCase{r, "spec.reason", r, field.ErrorTypeNotSupported, ""})
+	}
+	checkFields(t, bqCRD, blockQuarantine, cases)
+}
+
 func TestBlockQuarantineImmutable(t *testing.T) {
 	none := func(*BlockQuarantine) {}
 	runRules(t, bqCRD, blockQuarantine, []ruleCase[BlockQuarantine]{
@@ -89,7 +92,7 @@ func TestBlockQuarantineImmutable(t *testing.T) {
 		{"node", none, func(b *BlockQuarantine) { b.Spec.Node = "worker-b" }, msgFrozen, true},
 		{"block", none, func(b *BlockQuarantine) { b.Spec.Block = labBlock(1).Name }, msgFrozen, true},
 		{"event", none, func(b *BlockQuarantine) { b.Spec.EventID = hex32 }, msgFrozen, true},
-		{"reason", none, func(b *BlockQuarantine) { b.Spec.Reason = "Other" }, msgFrozen, true},
+		{"reason", none, func(b *BlockQuarantine) { b.Spec.Reason = "CounterReset" }, msgFrozen, true},
 		{"epoch added", none, func(b *BlockQuarantine) { b.Spec.Epochs = append(b.Spec.Epochs, eventID) }, msgFrozen, true},
 		{"call removed", none, func(b *BlockQuarantine) { b.Spec.OpenCallIDs = nil }, msgFrozen, true},
 		{"state", none, func(b *BlockQuarantine) { b.Spec.BlockState = "Starting" }, msgFrozen, true},

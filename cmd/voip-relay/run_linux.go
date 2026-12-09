@@ -36,7 +36,7 @@ var mountDir = files.MountDir
 
 // runRelay reads endpoint.json, binds the gate, gets an epoch and holds it
 // until SIGTERM, which ends the relay before ConfirmStart.
-func runRelay(demoMedia, twice bool, log *slog.Logger) error {
+func runRelay(demoMedia bool, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	e, err := relay.ReadEndpoint(mountDir)
@@ -57,14 +57,6 @@ func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 	}
 	defer func() { _ = conn.Close() }()
 	log.Info("holding an epoch", "claim", e.ClaimUID, "device", e.DeviceName, "epoch", epoch)
-	if twice {
-		// The same process asking again gets its epoch back with OK.
-		c, r, err := relay.AuthorizeOnce(ctx, dialNode)
-		if c != nil {
-			_ = c.Close()
-		}
-		log.Info("second AuthorizeStart", "result", r.Result, "epoch", r.Epoch, "detail", r.Detail, "err", err)
-	}
 	l, err := relay.ServeReady(readySocket)
 	if err != nil {
 		return err
@@ -75,20 +67,6 @@ func runRelay(demoMedia, twice bool, log *slog.Logger) error {
 		return relay.DemoMedia(ctx, e, gate, log)
 	}
 	<-ctx.Done()
-	return nil
-}
-
-// authorizeOnce asks for the claim's epoch without the gate, as a second
-// process of the claim would.
-func authorizeOnce(log *slog.Logger) error {
-	c, r, err := relay.AuthorizeOnce(context.Background(), dialNode)
-	if c != nil {
-		_ = c.Close()
-	}
-	if err != nil {
-		return err
-	}
-	log.Info("AuthorizeStart", "result", r.Result, "epoch", r.Epoch, "detail", r.Detail)
 	return nil
 }
 

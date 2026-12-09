@@ -121,7 +121,7 @@ spec:
                   properties:
                     machineUUID: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
                     nodeName: {type: string, maxLength: 253, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
-                    incarnation: {type: integer, minimum: 1}
+                    incarnation: {type: integer, minimum: 1, maximum: 2147483647}
                     reason: {type: string, enum: [enroll, transfer, reenroll]}
                     at: {type: string, format: date-time, maxLength: 35}
                     fencingRef: {type: string, minLength: 1, maxLength: 512, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
@@ -131,7 +131,7 @@ spec:
                       maxItems: 64
                       items: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
               retired: {type: boolean, default: false}
-              conflictAck: {type: integer, default: 0}
+              conflictAck: {type: integer, minimum: 0, default: 0}
           status:
             type: object
             x-kubernetes-validations:
@@ -157,9 +157,9 @@ spec:
                 (self.witness.source == 'none') == (!has(self.witness.kamailioToken) || self.witness.kamailioToken == '')
               message: kamailioToken must be empty when the witness source is none and set otherwise
             properties:
-              generation: {type: integer}
+              generation: {type: integer, minimum: 0}
               txnID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
-              writerIncarnation: {type: integer}
+              writerIncarnation: {type: integer, minimum: 1, maximum: 2147483647}
               bootNonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
               writeID: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
               witnessRequest:
@@ -167,7 +167,7 @@ spec:
                 required: [nonce]
                 properties:
                   nonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
-                  setIDs: {type: array, maxItems: 256, items: {type: integer}}
+                  setIDs: {type: array, maxItems: 256, items: {type: integer, format: int32, minimum: 1, maximum: 2147483647}}
               witness:
                 type: object
                 required: [nonce, source, readTime, unattributed]
@@ -183,11 +183,11 @@ spec:
                       type: object
                       required: [setID, claimUID, epoch, dialogs]
                       properties:
-                        setID: {type: integer}
+                        setID: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
                         claimUID: {type: string, maxLength: 36, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
                         epoch: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
-                        dialogs: {type: integer}
-                  unattributed: {type: integer}
+                        dialogs: {type: integer, minimum: 0}
+                  unattributed: {type: integer, minimum: 0}
               retiredBlocks:
                 type: array
                 maxItems: 256

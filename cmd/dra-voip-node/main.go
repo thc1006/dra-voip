@@ -30,8 +30,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -68,8 +68,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *nodeName == "":
 		warn(fmt.Errorf("no --node-name and no $NODE_NAME"))
 		return 2
-	case !slices.Contains([]string{reconcile.SourceKamailio, reconcile.SourceNone}, *source):
-		warn(fmt.Errorf("--witness-source %q is not %s or %s", *source, reconcile.SourceKamailio, reconcile.SourceNone))
+	case !slices.Contains([]string{v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceNone}, *source):
+		warn(fmt.Errorf("--witness-source %q is not %s or %s", *source, v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceNone))
 		return 2
 	case *namespaces == "":
 		warn(fmt.Errorf("no --managed-namespaces"))

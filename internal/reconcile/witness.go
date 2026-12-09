@@ -32,12 +32,6 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// Witness sources, the values of --witness-source.
-const (
-	SourceKamailio = "kamailio"
-	SourceNone     = "none"
-)
-
 // WitnessAge is how old a witness may be at the Date of the base read.
 const WitnessAge = 5 * time.Second
 
@@ -151,10 +145,10 @@ func (r *Reconciler) await(ctx context.Context, n ids.Nonce, rv string) (v1alpha
 }
 
 // setIDs returns the record's Kamailio sets, each once.
-func setIDs(eo *v1alpha1.EndpointOwnership) []int64 {
-	var s []int64
+func setIDs(eo *v1alpha1.EndpointOwnership) []int32 {
+	var s []int32
 	for _, b := range eo.Spec.Blocks {
-		s = append(s, int64(b.KamailioSetID))
+		s = append(s, b.KamailioSetID)
 	}
 	slices.Sort(s)
 	return slices.Compact(s)

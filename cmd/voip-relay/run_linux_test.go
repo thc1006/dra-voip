@@ -25,7 +25,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -45,22 +44,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// node answers AuthorizeStart with reply. After an OK it gives the same
-// reply to the same process and AlreadyAuthorized to another one.
-type node struct {
-	reply authority.Reply
-	given *atomic.Int64
-}
+// node answers AuthorizeStart with reply.
+type node struct{ reply authority.Reply }
 
-func (n node) AuthorizeStart(_ context.Context, c authority.Caller) authority.Reply {
-	if n.reply.Result != authority.OK {
-		return n.reply
-	}
-	if n.given.CompareAndSwap(0, int64(c.PID)) || n.given.Load() == int64(c.PID) {
-		return n.reply
-	}
-	return authority.Reply{Result: authority.AlreadyAuthorized, Detail: "epoch held"}
-}
+func (n node) AuthorizeStart(context.Context, authority.Caller) authority.Reply { return n.reply }
 func (node) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
 	return authority.Reply{Result: authority.BadRequest}
 }
@@ -111,7 +98,7 @@ func fakeNode(t *testing.T, b endpoint.Block, reply authority.Reply) {
 	if err := os.WriteFile(filepath.Join(dir, files.EndpointName), j, files.EndpointMode); err != nil {
 		t.Fatal(err)
 	}
-	s, err := authority.Listen(dir, node{reply, new(atomic.Int64)}, func(string, int, int) error { return nil })
+	s, err := authority.Listen(dir, node{reply}, func(string, int, int) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +126,7 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	fakeNode(t, b, authority.Reply{Result: authority.OK, Epoch: "0123456789abcdef0123456789abcdef"})
 	var stderr syncBuffer
 	done := make(chan int, 1)
-	go func() { done <- run([]string{"run", "--demo-authorize-twice"}, &stderr) }()
+	go func() { done <- run([]string{"run"}, &stderr) }()
 	for end := time.Now().Add(10 * time.Second); relay.Probe(readySocket) != nil; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("not ready: %s", stderr.String())
@@ -153,31 +140,11 @@ func TestRunHoldsEpochUntilSIGTERM(t *testing.T) {
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if rc := <-done; rc != 0 || !strings.Contains(stderr.String(), "holding an epoch") ||
-		!strings.Contains(stderr.String(), `msg="second AuthorizeStart" result=OK epoch=0123456789abcdef0123456789abcdef`) {
+	if rc := <-done; rc != 0 || !strings.Contains(stderr.String(), "holding an epoch") {
 		t.Errorf("exit %d, stderr %q", rc, stderr.String())
 	}
 	if _, err := os.Stat(terminationLog); err == nil {
 		t.Error("termination message after SIGTERM")
-	}
-}
-
-func TestAuthorizeLogsRefusal(t *testing.T) {
-	fakeNode(t, hostBlock(t), authority.Reply{Result: authority.AlreadyAuthorized, Detail: "epoch held"})
-	var stderr bytes.Buffer
-	if rc := run([]string{"authorize"}, &stderr); rc != 0 ||
-		!strings.Contains(stderr.String(), `msg=AuthorizeStart result=AlreadyAuthorized epoch="" detail="epoch held"`) {
-		t.Errorf("exit %d, stderr %q", rc, stderr.String())
-	}
-}
-
-func TestAuthorizeNeedsNode(t *testing.T) {
-	old := mountDir
-	t.Cleanup(func() { mountDir = old })
-	mountDir = t.TempDir()
-	var stderr bytes.Buffer
-	if rc := run([]string{"authorize"}, &stderr); rc != 1 || !strings.Contains(stderr.String(), "voip-relay authorize: dial unix") {
-		t.Errorf("exit %d, stderr %q", rc, stderr.String())
 	}
 }
 

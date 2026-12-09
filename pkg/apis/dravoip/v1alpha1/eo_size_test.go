@@ -33,7 +33,7 @@ import (
 // eoWorstCase is the size the chosen limits give, to be changed with them.
 const (
 	eoBudget    = 512 << 10
-	eoWorstCase = 424943
+	eoWorstCase = 418978
 )
 
 // plainText is the pattern of the CRDs' free-text strings: printable ASCII

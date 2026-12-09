@@ -29,10 +29,14 @@ import (
 
 // The ledger of a managed namespace maps each relay name the controller
 // admitted to its Pod's UID, "" until known. The chart creates it, and the
-// controller sets markerKey to its UID before the first template.
+// controller sets markerKey to its UID before the first template. On a
+// ledger replaced since, the controller writes a token under tokenKey,
+// which the administrator confirms in the annotation replacesAnnotation.
 const (
-	ledgerName = "voip-relays-ledger"
-	markerKey  = "ledger_initialized"
+	ledgerName         = "voip-relays-ledger"
+	markerKey          = "ledger_initialized"
+	tokenKey           = "ledger_replaced_token"
+	replacesAnnotation = "dra.voip/replaces-ledger"
 )
 
 // writeLedger sets a key of the ledger as read, at its resourceVersion, and
