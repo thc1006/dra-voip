@@ -256,6 +256,20 @@ func TestStep2RetriesInSameProcess(t *testing.T) {
 	}
 }
 
+func TestUIDsRecordedWhenOnePodFails(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": "", "relay-2": ""}))
+	c.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return a.(k8stesting.CreateAction).GetObject().(*corev1.Pod).Name == "relay-1", nil, errors.New("refused")
+	})
+	if err := NewRelays(c, images, new(events).warn, quiet).sync(t.Context(), "voip-ns1"); err == nil {
+		t.Error("sync with relay-1's Pod refused: no error")
+	}
+	// relay-2 is admitted at 104 and its Pod created at 105.
+	if got, want := ledgerData(t, c), map[string]string{markerKey: "ledger-1", "relay-1": "", "relay-2": "uid-105"}; !maps.Equal(got, want) {
+		t.Errorf("ledger %q, want %q", got, want)
+	}
+}
+
 func TestRelaysStart(t *testing.T) {
 	c := cluster(ledger(nil))
 	w, err := c.CoreV1().Pods("voip-ns1").Watch(t.Context(), metav1.ListOptions{})

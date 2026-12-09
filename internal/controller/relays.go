@@ -211,10 +211,8 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 	if l, err = r.admit(ctx, l, hasTemplate); err != nil {
 		return err
 	}
-	if err := r.createAdmitted(ctx, ns); err != nil {
-		return err
-	}
-	return r.recordUIDs(ctx, l)
+	// A relay whose Pod fails keeps no other from its UID.
+	return errors.Join(r.createAdmitted(ctx, ns), r.recordUIDs(ctx, l))
 }
 
 // admit writes each new relay of the input into the ledger l, the point
