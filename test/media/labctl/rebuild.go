@@ -301,19 +301,16 @@ func inputSources(o RebuildOptions) (files, downloads []Input) {
 		Input{Name: "flannel-cni-plugin", Version: v.FlannelCNIImage})
 }
 
-// runIDForm is the form of a run ID, which g0run checks too.
-var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
-
 // m01RunID and m01G0run make the run ID of an M01 and run its g0run;
 // tests replace them.
-var m01RunID, m01G0run = newID, runG0run
+var m01RunID, m01G0run = lab.NewRunID, runG0run
 
 // runM01 runs g0run lab m01 on build under a new run ID and fills m
 // from its exit status and the records it wrote. It fails unless
 // m.SmokeOK.
 func runM01(ctx context.Context, e Env, o RebuildOptions, build lab.BuildRecord, m *M01Result) error {
 	m.RunID = m01RunID()
-	if !runIDForm.MatchString(m.RunID) {
+	if !lab.RunIDForm.MatchString(m.RunID) {
 		return fmt.Errorf("m01/run-id: run ID %q is not of the form 20060102T150405Z-abcd", m.RunID)
 	}
 	m.Dir = filepath.Join("G0", m.RunID)

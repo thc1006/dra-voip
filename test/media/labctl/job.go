@@ -18,8 +18,6 @@ package labctl
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +33,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
 // JobRecord is jobs/<jobID>/job.json: what a job runs and its supervisor,
@@ -154,7 +153,7 @@ func startJob(state string, argv []string) (string, error) {
 			return "", fmt.Errorf("no g0run to run: %w", err)
 		}
 	}
-	id := newID()
+	id := lab.NewRunID()
 	dir := jobDir(state, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -184,13 +183,6 @@ func startJob(state string, argv []string) (string, error) {
 	}
 	_ = cmd.Process.Release()
 	return id, writeFile(filepath.Join(dir, "job.json"), mustJSON(rec))
-}
-
-// newID returns <UTC time>-<4 hex digits>, the form of job and run IDs.
-func newID() string {
-	var r [2]byte
-	_, _ = rand.Read(r[:]) // never fails
-	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(r[:])
 }
 
 func mustJSON(v any) []byte {
