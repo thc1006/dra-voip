@@ -96,7 +96,8 @@ func decide(it Item, js []judge.Judgment, mix *judge.Mix) (failure, held, seen b
 }
 
 // everyRun are the kinds the analyzer judges in every run; passKinds are
-// those it adds in a run declared pass. A condition is timing: T1's
+// those it adds in a run declared pass. A negative item also needs both
+// negative kinds and the sender's evidence. A condition is timing: T1's
 // first sample and T2's jitter buffer delay, and T2's negative control.
 var (
 	everyRun  = []judge.Kind{judge.SDP, judge.Packets, judge.RTCP, judge.RecordingLength, judge.WAVAnchors}
@@ -112,7 +113,7 @@ func missing(it Item, js []judge.Judgment) (judge.Kind, bool) {
 	case "pass":
 		need = append(slices.Clone(everyRun), passKinds...)
 	case "negative":
-		need = everyRun
+		need = slices.Concat(everyRun, negatives, []judge.Kind{judge.SenderEvidence})
 	case "condition":
 		need = append(slices.Clone(everyRun), judge.Timing)
 		if it.CaseID == "T2" {

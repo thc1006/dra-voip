@@ -88,7 +88,10 @@ func Analyze(in Input) (Result, error) {
 	if len(cs) > 0 {
 		c := cs[0]
 		if l, ok := legs[c.CallID]; ok {
-			evs = events(r.Injections, c, l.Legs, groups, b, ms(widthMax), judge.Interval{From: connects[c.CallID], To: byes[c.CallID]})
+			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
+			evs = events(r.Injections, c, l.Legs, groups, b, ms(widthMax), call)
+			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
+			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, pts[0], b, call.To)...)
 		}
 	}
 	var mix *judge.Mix

@@ -198,7 +198,7 @@ func TestDeclaredResults(t *testing.T) {
 // judged returns js with a holding judgment of each kind the analyzer
 // always gives that js lack.
 func judged(js ...judge.Judgment) []judge.Judgment {
-	for _, k := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing}, negatives) {
+	for _, k := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing, judge.SenderEvidence}, negatives) {
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {
 			js = append(js, jd(k, judge.Holds))
 		}
@@ -218,6 +218,8 @@ func TestMissingKind(t *testing.T) {
 		{"M01", "", without(judge.SDP), "no sdp judgment"},
 		{"M01", "", without(judge.Crosstalk), "no crosstalk judgment"},
 		{"M20", "port-block", without(judge.RTCP), "no rtcp judgment"},
+		{"M20", "port-block", without(judge.NegativeAudio), "no negative-audio judgment"},
+		{"M20", "stop-relay", without(judge.SenderEvidence), "no sender-evidence judgment"},
 		{"T1", "200ms", without(judge.WAVAnchors), "no wav-anchors judgment"},
 		// T1 and T2 declare timing; T2 also its negative control.
 		{"T1", "200ms", without(judge.Timing), "no timing judgment"},
