@@ -251,6 +251,7 @@ check "demo lists relay-2 after relay-1 is Ready" before "wait -n voip-ns1 --for
 check "demo lists relay-3 after relay-2 is Ready" before "wait -n voip-ns2 --for=condition=Ready pod/relay-2" "$(add voip-ns1 relay-3 "")"
 check "demo looks for relay-1 again after it is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "get -n voip-ns1 pod relay-1 --ignore-not-found"
 check "demo waits for relay-3 after relay-1 is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "wait -n voip-ns1 --for=condition=Ready pod/relay-3"
+check "demo waits for relay-3 less than the scheduler's 5 minutes" logged kubectl "wait -n voip-ns1 --for=condition=Ready pod/relay-3 --timeout=120s"
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"

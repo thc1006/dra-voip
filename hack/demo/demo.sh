@@ -305,8 +305,10 @@ for _ in {1..15}; do
 done
 
 step "relay-3 takes the freed block"
-# The block is cleaned and cooled for 30 s first.
-"${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=300s || fail "relay-3 is not Ready"
+# The block is cleaned and cooled for 30 s first. The wait stays well under
+# the 5 minutes after which kube-scheduler tries an unschedulable Pod again
+# anyway, so relay-3 is placed by the update of the block's ResourceSlice.
+"${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-3 --timeout=120s || fail "relay-3 is not Ready"
 node=$("${kubectl[@]}" get -n "$ns" pod relay-3 -o jsonpath='{.spec.nodeName}')
 claim3=$(claim "$ns" relay-3)
 got=$(jq -r '.status.allocation.devices.results[0].device' <<<"$claim3")
