@@ -71,8 +71,8 @@ func portBlockChecks(udps []capture.UDP, t topology.Topology, c Call, injs []run
 
 // blockInjection checks the block's injection and returns it, if any.
 func blockInjection(injs []runjson.Injection) (*runjson.Injection, Check) {
-	c := Check{Name: "inject " + blockID}
-	i := slices.IndexFunc(injs, func(in runjson.Injection) bool { return in.ID == blockID })
+	c := Check{Name: "inject " + BlockID}
+	i := slices.IndexFunc(injs, func(in runjson.Injection) bool { return in.ID == BlockID })
 	if i < 0 {
 		c.Err = errors.New("no injection")
 		return nil, c

@@ -113,7 +113,7 @@ func TestRunStopRelay(t *testing.T) {
 	d, _ := portBlockDeps(t, f, clk)
 	d.pidwatch = bin
 	dir := runDir(t)
-	s, err := runTimed(t.Context(), d, dir, "r1", m01, "/bin/nftclock", []timed{{injectAfter, stopID, "stop-relay", ""}})
+	s, err := runTimed(t.Context(), d, dir, "r1", m01, "/bin/nftclock", []Timed{{InjectAfter, StopID, "stop-relay", ""}})
 	if err != nil {
 		t.Fatal(err)
 	}

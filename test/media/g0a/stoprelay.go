@@ -40,8 +40,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// stopID names the stop of relay-1, pauseID its pause.
-const stopID, pauseID = "stop", "pause"
+// StopID names the stop of relay-1, pauseID its pause.
+const StopID, pauseID = "stop", "pause"
 
 // procRoot is where a run reads relay-1's /proc files; a variable for tests.
 var procRoot = "/proc"
@@ -70,12 +70,12 @@ func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop t
 	t := topology.G0a()
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
-	var ts []timed
+	var ts []Timed
 	if d.pauseAt > 0 {
-		ts = append(ts, timed{d.pauseAt, pauseID, "pause", ""})
+		ts = append(ts, Timed{d.pauseAt, pauseID, "pause", ""})
 	}
 	if stop > 0 {
-		ts = append(ts, timed{stop, stopID, "stop-relay", ""})
+		ts = append(ts, Timed{stop, StopID, "stop-relay", ""})
 	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
 		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
@@ -190,8 +190,8 @@ func (r *runner) endWatch(ctx context.Context, w *watch) error {
 	w.lines += string(rest)
 	err = errors.Join(err, w.cmd.Wait())
 	role := hostRole()
-	in := runjson.Injection{ID: stopID, Kind: "stop-relay", Observer: "pidwatch", Host: runjson.Name(role),
-		Clock: "CLOCK_REALTIME@" + role, Target: &w.target, Readings: stopID + "-readings"}
+	in := runjson.Injection{ID: StopID, Kind: "stop-relay", Observer: "pidwatch", Host: runjson.Name(role),
+		Clock: "CLOCK_REALTIME@" + role, Target: &w.target, Readings: StopID + "-readings"}
 	lines := strings.Split(strings.TrimSuffix(w.lines, "\n"), "\n")
 	f := strings.Fields(lines[len(lines)-1])
 	var at []time.Time
@@ -212,7 +212,7 @@ func (r *runner) endWatch(ctx context.Context, w *watch) error {
 	}
 	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
 	if werr == nil {
-		werr = os.WriteFile(filepath.Join(r.dir, "injections", stopID+".readings.txt"), []byte(w.lines), 0o644)
+		werr = os.WriteFile(filepath.Join(r.dir, "injections", StopID+".readings.txt"), []byte(w.lines), 0o644)
 	}
 	werr = errors.Join(r.step("write "+string(in.Readings), werr), r.relayExit(ctx, &in))
 	r.rec.Call.Injections = append(r.rec.Call.Injections, in)

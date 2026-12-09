@@ -62,8 +62,8 @@ var g0aTable = NFTTable{Name: "inet dravoip", Chain: "in", Host: hostRole(), Pre
 // and the wait for its end.
 type NFTStart func(ctx context.Context, stderr io.Writer) (io.WriteCloser, io.ReadCloser, func() error, error)
 
-// preBlockID names T5's rule loaded 3 s after the connect.
-const preBlockID = "pre-block"
+// PreBlockID names T5's rule loaded 3 s after the connect.
+const PreBlockID = "pre-block"
 
 // PreBlockRule is T5's rule of variant port-block or stop-relay, loaded
 // 3 s after the connect, which drops c's media before the injection under
@@ -77,12 +77,12 @@ func PreBlockRule(t topology.Topology, c Call, variant string) (string, error) {
 	}
 	switch variant {
 	case "port-block":
-		return strings.Replace(rule, "dravoip:"+blockID, "dravoip:"+preBlockID, 1), nil
+		return strings.Replace(rule, "dravoip:"+BlockID, "dravoip:"+PreBlockID, 1), nil
 	case "stop-relay":
 		callee, _ := t.UA(c.Callee) // PortBlockRule checked c
 		r := t.Relays[0]
 		return fmt.Sprintf(`add rule inet dravoip out ip daddr %s udp sport %d-%d counter drop comment "dravoip:%s"`,
-			callee.IP, r.MediaMin, r.MediaMax, preBlockID), nil
+			callee.IP, r.MediaMin, r.MediaMax, PreBlockID), nil
 	}
 	return "", fmt.Errorf("T5 has no variant %q", variant)
 }

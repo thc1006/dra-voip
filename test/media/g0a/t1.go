@@ -26,8 +26,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// unblockID names T1's rule, which holds the callee's media back.
-const unblockID = "unblock"
+// UnblockID names T1's rule, which holds the callee's media back.
+const UnblockID = "unblock"
 
 // t1Match selects what T1 holds back: c's callee's media to relay-1.
 func t1Match(t topology.Topology, c Call) (string, error) {
@@ -57,8 +57,8 @@ func runT1(ctx context.Context, d deps, dir, runID string, c Call, nftclock stri
 		}
 		var release string
 		if err == nil {
-			release, err = n.Hold(unblockID, match)
-			err = r.step("hold "+unblockID, err)
+			release, err = n.Hold(UnblockID, match)
+			err = r.step("hold "+UnblockID, err)
 		}
 		if err == nil {
 			// The caller dials as it starts, before the run sees its prompt,
@@ -102,8 +102,8 @@ func (r *runner) releaseAfter(ctx context.Context, n *NFT, c Call, cmd string, d
 	if out.injErr = ctx.Err(); out.injErr != nil {
 		return out
 	}
-	out.held, out.heldErr = n.Counter(unblockID)
-	in, err := n.Inject(unblockID, "unblock", cmd)
+	out.held, out.heldErr = n.Counter(UnblockID)
+	in, err := n.Inject(UnblockID, "unblock", cmd)
 	out.in, out.injErr = &in, err
 	return out
 }
@@ -116,11 +116,11 @@ func (r *runner) recordRelease(rel released) error {
 	}
 	switch {
 	case rel.in == nil:
-		return r.step("inject "+unblockID, rel.injErr)
+		return r.step("inject "+UnblockID, rel.injErr)
 	case rel.heldErr != nil:
-		r.problem(fmt.Sprintf("counter of %s before the release: %v", unblockID, rel.heldErr))
+		r.problem(fmt.Sprintf("counter of %s before the release: %v", UnblockID, rel.heldErr))
 	default:
-		r.logf("counter %s before the release: %d packets", unblockID, rel.held)
+		r.logf("counter %s before the release: %d packets", UnblockID, rel.held)
 	}
 	return r.recordInjection(*rel.in, rel.injErr)
 }
