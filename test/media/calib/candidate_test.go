@@ -166,3 +166,23 @@ func TestCandidateFinishedAtNotMeasured(t *testing.T) {
 		t.Errorf("stops %q, want one for FinishedAt", stops)
 	}
 }
+
+// TestCandidateWidthLimit gives the port block 100 widths up to 1.49 ms:
+// the batch's own limit becomes 1.49 ms plus half, rounded up to 2.5 ms.
+func TestCandidateWidthLimit(t *testing.T) {
+	runs := candidateRuns()
+	block := runs[4]
+	for i := range 99 {
+		b := block
+		b.Injection = &calib.Injection{PreCutMs: 18, WidthMs: 0.5 + float64(i+1)/100}
+		runs = append(runs, b)
+	}
+	b, stops := candidate(t, runs, 0)
+	got := 0.0
+	if b.InjectionWidthLimitMs != nil {
+		got = *b.InjectionWidthLimitMs
+	}
+	if got != 2.5 || len(stops) > 0 {
+		t.Errorf("limit %g ms, stops %q; want 2.5 ms and no stop", got, stops)
+	}
+}
