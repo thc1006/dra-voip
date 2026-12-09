@@ -23,12 +23,15 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // fakeEO serves one record and keeps what was written; err, when set,
@@ -69,7 +72,7 @@ func labEO() *v1alpha1.EndpointOwnership {
 }
 
 func TestKubeClientGetConverts(t *testing.T) {
-	c := NewClient(nil, &fakeEO{eo: labEO()})
+	c := NewClient(nil, &fakeEO{eo: labEO()}, nil)
 	r, err := c.Get(t.Context(), "lab.10.77.0.11")
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +93,7 @@ func TestKubeClientGetConverts(t *testing.T) {
 
 func TestKubeClientUpdatePutsWholeObject(t *testing.T) {
 	f := &fakeEO{eo: labEO()}
-	c := NewClient(nil, f)
+	c := NewClient(nil, f, nil)
 	r, err := c.Get(t.Context(), "lab.10.77.0.11")
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +121,7 @@ func TestKubeClientCreate(t *testing.T) {
 	f := &fakeEO{eo: labEO()}
 	o := Owner{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll", At: "t0"}
 	r := &Record{Name: "lab.10.77.0.11", Finalizers: []string{Finalizer}, Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4", Owners: []Owner{o}}
-	if err := NewClient(nil, f).Create(t.Context(), r); err != nil {
+	if err := NewClient(nil, f, nil).Create(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
 	want := labEO()
@@ -138,7 +141,7 @@ func TestKubeClientErrorsMap(t *testing.T) {
 		{apierrors.NewAlreadyExists(gr, "x"), ErrExists},
 		{apierrors.NewConflict(gr, "x", errors.New("changed")), ErrConflict},
 	} {
-		c := NewClient(nil, &fakeEO{eo: labEO(), err: tc.err})
+		c := NewClient(nil, &fakeEO{eo: labEO(), err: tc.err}, nil)
 		_, gerr := c.Get(t.Context(), "x")
 		cerr := c.Create(t.Context(), &Record{})
 		if !errors.Is(gerr, tc.want) || !errors.Is(cerr, tc.want) {
@@ -149,8 +152,49 @@ func TestKubeClientErrorsMap(t *testing.T) {
 
 func TestKubeClientSystemUUID(t *testing.T) {
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "w1"}, Status: corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{SystemUUID: uuidA}}}
-	got, err := NewClient(fake.NewClientset(n), nil).SystemUUID(t.Context(), "w1")
+	got, err := NewClient(fake.NewClientset(n), nil, nil).SystemUUID(t.Context(), "w1")
 	if err != nil || got != uuidA {
 		t.Errorf("SystemUUID = %q, %v; want %s", got, err, uuidA)
+	}
+}
+
+type fakeEpochs []v1alpha1.RelayEpochSpec
+
+func (f fakeEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	l := &v1alpha1.RelayEpochList{}
+	for _, s := range f {
+		l.Items = append(l.Items, v1alpha1.RelayEpoch{Spec: s})
+	}
+	return l, nil
+}
+
+// claim is a ResourceClaim allocated device in pool, used by pods.
+func claim(uid, driver, pool, device string, pods ...string) *resourceapi.ResourceClaim {
+	c := &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: uid, Namespace: "ns", UID: types.UID(uid)},
+		Status: resourceapi.ResourceClaimStatus{Allocation: &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Request: "r", Driver: driver, Pool: pool, Device: device}}}}}}
+	for _, p := range pods {
+		c.Status.ReservedFor = append(c.Status.ReservedFor, resourceapi.ResourceClaimConsumerReference{Resource: "pods", Name: p, UID: types.UID(p)})
+	}
+	return c
+}
+
+func TestKubeClientClaims(t *testing.T) {
+	re := fakeEpochs{{Node: "w1", Block: "ep-1", ClaimUID: "c-epoch"}, {Node: "w1", Block: "ep-9", ClaimUID: "c-other-block"},
+		{Node: "w2", Block: "ep-1", ClaimUID: "c-other-node"}, {Node: "w1", Block: "ep-2", ClaimUID: "c-both"}}
+	worker := claim("c-alloc", endpoint.DriverName, "w1", "ep-1")
+	worker.Status.ReservedFor = []resourceapi.ResourceClaimConsumerReference{{APIGroup: "example.com", Resource: "workers", Name: "w"}}
+	kc := fake.NewClientset(claim("c-both", endpoint.DriverName, "w1", "ep-2", "relay-0"), worker,
+		claim("c-other-driver", "other.example.com", "w1", "ep-1", "x"), claim("c-other-pool", endpoint.DriverName, "w2", "ep-1", "y"),
+		claim("c-other-device", endpoint.DriverName, "w1", "ep-9", "z"), &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "ns"}})
+	uids, pods, err := NewClient(kc, nil, re).Claims(t.Context(), "w1", []string{"ep-1", "ep-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"c-alloc", "c-both", "c-epoch"}; !reflect.DeepEqual(uids, want) {
+		t.Errorf("uids %q, want %q", uids, want)
+	}
+	if want := []string{"ns/relay-0"}; !reflect.DeepEqual(pods, want) {
+		t.Errorf("pods %q, want %q", pods, want)
 	}
 }

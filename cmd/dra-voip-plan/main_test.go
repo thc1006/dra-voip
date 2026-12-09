@@ -52,6 +52,9 @@ func (f *fakeClient) Create(_ context.Context, r *plan.Record) error {
 	return nil
 }
 func (f *fakeClient) SystemUUID(context.Context, string) (string, error) { return machine, nil }
+func (f *fakeClient) Claims(context.Context, string, []string) ([]string, []string, error) {
+	return []string{"uid-1"}, nil, nil
+}
 
 // connect makes c the cluster and returns the kubeconfig of the last
 // connection.

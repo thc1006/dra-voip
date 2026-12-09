@@ -39,7 +39,7 @@ func fakeCluster(t *testing.T, facts string) {
 	t.Helper()
 	oldKube, oldExec, oldSelf := newKube, nodeExec, self
 	t.Cleanup(func() { newKube, nodeExec, self = oldKube, oldExec, oldSelf })
-	newKube = func(string) (kubernetes.Interface, plan.Ownerships, error) {
+	newKube = func(string) (kubernetes.Interface, plan.Records, error) {
 		apiserver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "kube-apiserver-n1", Namespace: "kube-system",
 			Labels: map[string]string{"component": "kube-apiserver"}}}
 		return fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}, apiserver), noRecords{}, nil
@@ -57,8 +57,7 @@ const good = `{"NetNSMode":"ioctl","PortRange":"32768 60999","UnprivilegedPortSt
 	"UDP":{"Complete":true},"TCP":{"Complete":true},"KubeletVerbosity":"4",
 	"Containerd":{"EnableCDI":true,"CDISpecDirs":["/var/run/cdi"]}}`
 
-// noRecords lists no records; preflight only lists them.
-type noRecords struct{ plan.Ownerships }
+type noRecords struct{}
 
 func (noRecords) List(context.Context, metav1.ListOptions) (*v1alpha1.EndpointOwnershipList, error) {
 	return &v1alpha1.EndpointOwnershipList{}, nil

@@ -42,6 +42,8 @@ type fakeClient struct {
 	updates int
 	meddle  func(*fakeClient)
 	lost    int // this many updates take effect but fail
+	// Claims returns uids and pods and records its arguments in claimsOf.
+	uids, pods, claimsOf []string
 }
 
 func newFake() *fakeClient {
@@ -107,6 +109,11 @@ func (f *fakeClient) Update(_ context.Context, r *Record) error {
 		return errors.New("reply lost")
 	}
 	return nil
+}
+
+func (f *fakeClient) Claims(_ context.Context, node string, blocks []string) ([]string, []string, error) {
+	f.claimsOf = append(f.claimsOf, node+" "+strings.Join(blocks, ","))
+	return f.uids, f.pods, nil
 }
 
 func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) {

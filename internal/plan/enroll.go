@@ -72,6 +72,10 @@ type Client interface {
 	Update(ctx context.Context, r *Record) error
 	// SystemUUID returns the Node's status.nodeInfo.systemUUID.
 	SystemUUID(ctx context.Context, node string) (string, error)
+	// Claims returns the UIDs of the claims that relays held on node in
+	// blocks, by RelayEpoch or by allocation, and the Pods that still use
+	// any of them.
+	Claims(ctx context.Context, node string, blocks []string) (uids, pods []string, err error)
 }
 
 // The form the kernel writes product_uuid in, which the node compares.

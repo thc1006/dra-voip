@@ -21,11 +21,13 @@ import (
 	"fmt"
 	"slices"
 
+	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Ownerships reads and writes EndpointOwnerships; *kube.EO is one.
@@ -36,17 +38,23 @@ type Ownerships interface {
 	Update(ctx context.Context, eo *v1alpha1.EndpointOwnership) (*v1alpha1.EndpointOwnership, error)
 }
 
+// Epochs lists RelayEpochs; *kube.RelayEpochs is one.
+type Epochs interface {
+	List(ctx context.Context, opts metav1.ListOptions) (*v1alpha1.RelayEpochList, error)
+}
+
 // kubeClient is the Client of a cluster. It keeps each record it reads, so
 // that an update puts the whole object back.
 type kubeClient struct {
 	eo   Ownerships
+	re   Epochs
 	kc   kubernetes.Interface
 	read map[string]*v1alpha1.EndpointOwnership
 }
 
-// NewClient returns the Client of the cluster that kc and eo reach.
-func NewClient(kc kubernetes.Interface, eo Ownerships) Client {
-	return &kubeClient{eo: eo, kc: kc, read: map[string]*v1alpha1.EndpointOwnership{}}
+// NewClient returns the Client of the cluster that kc, eo and re reach.
+func NewClient(kc kubernetes.Interface, eo Ownerships, re Epochs) Client {
+	return &kubeClient{eo: eo, re: re, kc: kc, read: map[string]*v1alpha1.EndpointOwnership{}}
 }
 
 // kubeError maps the API errors the subcommands judge to Client's errors.
@@ -126,6 +134,38 @@ func (c *kubeClient) SystemUUID(ctx context.Context, node string) (string, error
 		return "", err
 	}
 	return n.Status.NodeInfo.SystemUUID, nil
+}
+
+func (c *kubeClient) Claims(ctx context.Context, node string, blocks []string) (uids, pods []string, err error) {
+	res, err := c.re.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range res.Items {
+		if e.Spec.Node == node && slices.Contains(blocks, e.Spec.Block) {
+			uids = append(uids, e.Spec.ClaimUID)
+		}
+	}
+	cs, err := c.kc.ResourceV1().ResourceClaims("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, rc := range cs.Items {
+		a := rc.Status.Allocation
+		if a == nil || !slices.ContainsFunc(a.Devices.Results, func(r resourceapi.DeviceRequestAllocationResult) bool {
+			return r.Driver == endpoint.DriverName && r.Pool == node && slices.Contains(blocks, r.Device)
+		}) {
+			continue
+		}
+		uids = append(uids, string(rc.UID))
+		for _, p := range rc.Status.ReservedFor {
+			if p.APIGroup == "" && p.Resource == "pods" {
+				pods = append(pods, rc.Namespace+"/"+p.Name)
+			}
+		}
+	}
+	slices.Sort(uids)
+	return slices.Compact(uids), pods, nil
 }
 
 func owners(in []Owner) []v1alpha1.Owner {

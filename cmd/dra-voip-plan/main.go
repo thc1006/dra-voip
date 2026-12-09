@@ -86,15 +86,27 @@ func main() { os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // newClient connects to the cluster; a seam for tests.
 var newClient = func(kubeconfig string) (plan.Client, error) {
-	kc, eo, err := newKube(kubeconfig)
+	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
 		return nil, err
 	}
-	return plan.NewClient(kc, eo), nil
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	eo, err := kube.NewEO(cfg)
+	if err != nil {
+		return nil, err
+	}
+	re, err := kube.NewRelayEpochs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return plan.NewClient(kc, eo, re), nil
 }
 
 // newKube connects to the cluster; a seam for tests.
-var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Ownerships, error) {
+var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Records, error) {
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
 		return nil, nil, err
