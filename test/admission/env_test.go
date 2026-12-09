@@ -204,11 +204,14 @@ func startOnce(t *testing.T, bin, dir string, admin, anon *tls.Config, ports []i
 	}
 }
 
-// exited returns the error of name, which exited, from its output in dir.
+// exited returns the error of name, which exited first, from the output in
+// dir. Both logs count: when etcd loses its port, kube-apiserver exits too.
 func exited(dir, name string) error {
-	b, _ := os.ReadFile(filepath.Join(dir, name+".log"))
-	if bytes.Contains(b, []byte("address already in use")) {
-		return fmt.Errorf("%s exited: %w", name, errPortTaken)
+	for _, log := range []string{"etcd.log", "kube-apiserver.log"} {
+		b, _ := os.ReadFile(filepath.Join(dir, log))
+		if bytes.Contains(b, []byte("address already in use")) {
+			return fmt.Errorf("%s exited: %w in %s", name, errPortTaken, log)
+		}
 	}
 	return fmt.Errorf("%s exited", name)
 }
@@ -317,6 +320,22 @@ func TestEnvStartsAgainOnTakenPort(t *testing.T) {
 	e := startEnv(t)
 	if code, body := e.Admin().Do(t, http.MethodGet, "/version", nil); code != http.StatusOK || picks != 2 {
 		t.Errorf("GET /version after %d picks of ports: %d %s, want 200 after 2", picks, code, body)
+	}
+}
+
+func TestExitedAfterEtcdLostPort(t *testing.T) {
+	dir := t.TempDir()
+	logs := map[string]string{
+		"etcd.log":           `{"level":"fatal","msg":"discovery failed","error":"listen tcp 127.0.0.1:41533: bind: address already in use"}`,
+		"kube-apiserver.log": `"command failed" err="error creating storage factory: etcd grpc connection not ready: context deadline exceeded"`,
+	}
+	for name, s := range logs {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := exited(dir, "kube-apiserver"); !errors.Is(err, errPortTaken) {
+		t.Errorf("exited(kube-apiserver) = %v, want %v", err, errPortTaken)
 	}
 }
 
