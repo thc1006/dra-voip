@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -48,14 +50,16 @@ func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path
 	return nil
 }
 
-// Judge sets the verdict from the observations, the precondition first.
-// A precondition that does not hold decides it; otherwise a fail makes
-// it FAIL and a void INVALID. The cause of either is unknown until
-// looked into.
+// Judge sets the verdict from the observations. A case's precondition,
+// the observation whose kind ends in -precondition, decides it when it
+// does not hold; otherwise a fail makes it FAIL and a void INVALID. The
+// cause of either is unknown until looked into.
 func (r *VariantRun) Judge() {
 	obs := r.Observations
-	if len(obs) > 0 && obs[0].Result != "holds" {
-		obs = obs[:1]
+	if i := slices.IndexFunc(obs, func(o Observation) bool {
+		return strings.HasSuffix(o.Kind, "-precondition") && o.Result != "holds"
+	}); i >= 0 {
+		obs = obs[i : i+1]
 	}
 	var fails, voids []runjson.Reason
 	for _, o := range obs {

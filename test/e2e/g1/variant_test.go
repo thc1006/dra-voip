@@ -38,7 +38,8 @@ func TestJudge(t *testing.T) {
 		{"all hold", []Observation{holds, holds}, runjson.Verdict{Value: "PASS"}},
 		{"a fail over a void", []Observation{holds, void, fail}, runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: fail.Reasons}},
 		{"a void", []Observation{holds, void}, runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: void.Reasons}},
-		{"setup not K01's", []Observation{setup, fail}, runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: setup.Reasons}},
+		{"setup not K01's", []Observation{fail, setup}, runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: setup.Reasons}},
+		{"a void first is no precondition", []Observation{void, fail}, runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: fail.Reasons}},
 	} {
 		r := VariantRun{Observations: tc.obs}
 		r.Judge()
