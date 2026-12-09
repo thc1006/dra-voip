@@ -35,7 +35,8 @@ import (
 )
 
 // RunM01 runs call c on the lab in rc.Dir, which it claims for rc.RunID,
-// in the order of the plan: gates on local state and leftovers, monitors,
+// as the smoke M01 or, with rc.Item, as that item's variant of it, in the
+// order of the plan: gates on local state and leftovers, monitors,
 // the other gates, probes and the pre-run clock check, the needs-revert
 // mark and the run count, inputs to the VMs, captures, relays and
 // Kamailio, the images, the call, the outputs, the probes' tail, the

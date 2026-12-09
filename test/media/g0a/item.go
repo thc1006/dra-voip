@@ -35,9 +35,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// selfTests are the Kamailio configs of the oracle's self-tests that
+// SelfTests are the Kamailio configs of the oracle's self-tests that
 // differ from M01 in that alone (11.1).
-var selfTests = map[string]kamailiocfg.Variant{
+var SelfTests = map[string]kamailiocfg.Variant{
 	"1": {NoRelay: true},
 	"2": {AnswerOnly: true},
 	"3": {OfferFlags: []string{kamailiocfg.EchoBackwards}},
@@ -91,7 +91,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		case "5":
 			return runForceTranscoding(ctx, d, dir, runID, c, bins.Ngquery)
 		}
-		v, ok := selfTests[variant]
+		v, ok := SelfTests[variant]
 		if !ok {
 			break
 		}

@@ -39,6 +39,8 @@ type Sets struct {
 type RunContext struct {
 	RunID, Dir string
 	Sets       Sets
+	// Item is the baseline item the run runs; nil for the smoke M01.
+	Item *Item
 }
 
 // MachineSets returns the Sets of call c on l. extraClock adds VMs whose

@@ -150,7 +150,7 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {
 		return s, err
 	}
-	if err := writeVariant(dir, d.variant); err != nil {
+	if err := WriteVariant(dir, d.variant); err != nil {
 		return s, err
 	}
 	if d.mix != nil {

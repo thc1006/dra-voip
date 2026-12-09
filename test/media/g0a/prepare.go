@@ -134,7 +134,7 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-sets.cfg"), sets.Bytes(), 0o644); err != nil {
 		return err
 	}
-	if err := writeVariant(dir, kamailiocfg.Variant{}); err != nil {
+	if err := WriteVariant(dir, kamailiocfg.Variant{}); err != nil {
 		return err
 	}
 	return nil
@@ -167,8 +167,8 @@ func layOutUAs(dir string, t topology.Topology, c Call, seed uint64, tn Tone, ru
 	return nil
 }
 
-// writeVariant writes the Kamailio config of variant v to run directory dir.
-func writeVariant(dir string, v kamailiocfg.Variant) error {
+// WriteVariant writes the Kamailio config of variant v to run directory dir.
+func WriteVariant(dir string, v kamailiocfg.Variant) error {
 	var b bytes.Buffer
 	if err := kamailiocfg.WriteVariant(&b, v); err != nil {
 		return err

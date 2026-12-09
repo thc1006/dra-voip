@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -109,8 +110,18 @@ func stopContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Session, error) {
-	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID}
+	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID, Item: rc.Item}
+	var v kamailiocfg.Variant
+	if rc.Item != nil {
+		var err error
+		if v, err = rc.Item.kamailio(); err != nil {
+			return s, err
+		}
+	}
 	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
+		return s, err
+	}
+	if err := g0a.WriteVariant(rc.Dir, v); err != nil {
 		return s, err
 	}
 	r := &run{o: o, d: d, rc: rc, c: c, s: &s}
@@ -273,7 +284,8 @@ func (r *run) finish(ctx context.Context) error {
 			r.errs = append(r.errs, evErr)
 		}
 	}
-	if s.Measured {
+	// The oracle judges an item's run, not the smoke checks.
+	if s.Measured && s.Item == nil {
 		r.smoke = o.analyze(rc, r.c)
 		s.Smoke = r.smoke
 		s.Summaries = summaries(rc, s)

@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
@@ -178,9 +179,14 @@ func (fakeCaps) BridgeDone() <-chan struct{} { return nil }
 // runFake runs M01 on o and reads back its gates and verdict, which must
 // pass their checks.
 func runFake(t *testing.T, o *fakeOps) (Session, lab.GatesRecord) {
+	return runFakeItem(t, o, nil)
+}
+
+// runFakeItem is runFake of item it.
+func runFakeItem(t *testing.T, o *fakeOps, it *Item) (Session, lab.GatesRecord) {
 	o.t, o.t0 = t, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	d := testDeps(t, newLabFake(t))
-	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"), Sets: Sets{Boot: d.Lab.Names(), Steal: d.Lab.StealHosts(), Clock: []string{"ua-1", "ua-2"}}}
+	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"), Sets: Sets{Boot: d.Lab.Names(), Steal: d.Lab.StealHosts(), Clock: []string{"ua-1", "ua-2"}}, Item: it}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if o.abort != nil {
@@ -224,6 +230,30 @@ func TestRunM01Order(t *testing.T) {
 	}
 	if !s.Verdict.OK || !g.Passed() || len(s.Readings) != 8 || !s.End.After(s.Start) {
 		t.Errorf("verdict %+v, gates passed %v, %d readings", s.Verdict, g.Passed(), len(s.Readings))
+	}
+}
+
+func TestRunM01SelfTest(t *testing.T) {
+	o := &fakeOps{}
+	it := &Item{Item: baseline.Item{CaseID: "selftest", Variant: "1"}}
+	s, _ := runFakeItem(t, o, it)
+	if slices.Contains(o.steps, "analyze") || !s.Verdict.OK || s.Item != it {
+		t.Errorf("steps %q, verdict %+v, item %v", o.steps, s.Verdict, s.Item)
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "kamailio", "g0-variant.cfg"))
+	if err != nil || !strings.Contains(string(b), "#!define G0_NO_RELAY\n") {
+		t.Errorf("g0-variant.cfg: %v\n%s", err, b)
+	}
+}
+
+func TestRunM01ItemNotRun(t *testing.T) {
+	d := testDeps(t, newLabFake(t))
+	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"),
+		Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}}}
+	o := &fakeOps{t: t}
+	_, err := runM01(context.Background(), o, d, rc, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second})
+	if _, serr := os.Stat(rc.Dir); err == nil || len(o.steps) > 0 || serr == nil {
+		t.Errorf("error %v, steps %q, run directory made: %v", err, o.steps, serr == nil)
 	}
 }
 
