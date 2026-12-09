@@ -1129,11 +1129,13 @@ type Run struct {
 	Commits Commits `json:"commits"`
 	// OracleSHA256 is the hash of oracle-v1.json, set for the media runs
 	// that use it.
-	OracleSHA256 SHA256      `json:"oracleSHA256,omitempty"`
-	Seed         *Seed       `json:"seed,omitempty"`
-	Resolved     Resolved    `json:"resolved"`
-	Events       Events      `json:"events"`
-	NGRequests   []NGRequest `json:"ngRequests,omitempty"`
+	OracleSHA256 SHA256   `json:"oracleSHA256,omitempty"`
+	Seed         *Seed    `json:"seed,omitempty"`
+	Resolved     Resolved `json:"resolved"`
+	Events       Events   `json:"events"`
+	// NGRequests is empty in a G0 run whose capture reported kernel drops:
+	// the NG requests are then unknown, not none.
+	NGRequests []NGRequest `json:"ngRequests,omitempty"`
 
 	// Files are the raw inputs of the judgments, for others to judge again.
 	Files  []File    `json:"files,omitempty"`
