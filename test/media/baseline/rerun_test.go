@@ -168,9 +168,15 @@ func TestEnvironmentOnly(t *testing.T) {
 	if a := Next(itemT6Kill, r, []runjson.RerunCategory{"environment"}); a.Decision != Uncounted {
 		t.Errorf("after a rerun: %+v, want Uncounted", a)
 	}
+	// A definite violation stands beside a premise not met, as in
+	// Outcome, but not beside a change of host state.
 	r.Judgments = append(r.Judgments, rtcpFail)
+	if a := Next(itemT6Kill, r, nil); a.Decision != Keep {
+		t.Errorf("with a definite violation: %+v, want Keep", a)
+	}
+	r.NotCounted = append(r.NotCounted, hostState)
 	if a := Next(itemT6Kill, r, nil); a.Decision != Uncounted {
-		t.Errorf("with a definite violation: %+v, want Uncounted", a)
+		t.Errorf("with a definite violation and a host state change: %+v, want Uncounted", a)
 	}
 	// A container that did not come up leaves the capture incomplete.
 	down := "execution/premise: capture-completeness void, dravoip-g0a-ua-b did not start"

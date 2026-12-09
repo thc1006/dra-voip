@@ -250,3 +250,42 @@ func TestRTCPMissingCountsForM01Alone(t *testing.T) {
 		}
 	}
 }
+
+// TestNextAgreesWithOutcome runs Next and Outcome on the same runs: a
+// declared result Outcome finds missing is Next's OracleError, and a run
+// Outcome counts, held or failed, is one Next keeps.
+func TestNextAgreesWithOutcome(t *testing.T) {
+	mixMissing := jd(judge.Crosstalk, judge.Fail, "content/crosstalk: 1523 Hz in cell 61")
+	missing := jd(judge.RTCP, judge.Fail, "content/rtcp-missing: bridge: no RTCP from 10.77.10.11 to 10.77.10.22")
+	for _, c := range []struct {
+		name, caseID, variant string
+		js                    []judge.Judgment
+		reached               bool
+		want                  Decision
+	}{
+		{"pass with no pass judgment", "M01", "", []judge.Judgment{jd(judge.NegativeArrival, judge.Holds)}, true, OracleError},
+		{"negative with no negative judgment", "M20", "port-block", []judge.Judgment{passHolds}, true, OracleError},
+		{"condition with no judgment", "T1", "200ms", nil, true, OracleError},
+		{"injection-invalid reason on a void", "T3", "no-stop",
+			[]judge.Judgment{jd(judge.InjectionPreconditions, judge.Void, notObserved.Reasons...)}, true, OracleError},
+		{"declared reason missing beside RTCP missing", "T3", "no-stop", []judge.Judgment{missing}, true, OracleError},
+		{"a declared check void, the other holding", "selftest", "1",
+			[]judge.Judgment{jd(judge.SDP, judge.Void, "observation-requirement/capture-drops: 1 kernel drop"), jd(judge.Packets, judge.Holds)}, true, OracleError},
+		{"crosstalk without the mix", "selftest", "4a", []judge.Judgment{mixMissing}, true, OracleError},
+		{"a failure with a premise not reached", "T3", "no-stop", []judge.Judgment{notObserved, rtcpFail}, false, Keep},
+		{"declared reason found", "T3", "no-stop", []judge.Judgment{notObserved}, true, Keep},
+	} {
+		it := item(t, c.caseID, c.variant)
+		s, r := Seen{Judgments: c.js, Premises: it.Premises}, RunResult{Judgments: c.js}
+		if !c.reached {
+			s.Premises = nil
+			r.NotCounted = []string{judge.ExecutionPremise.Reason("pidwatch-running not reached")}
+		}
+		o, why := Outcome(it, s)
+		oracle := slices.Contains(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
+		a := Next(it, r, nil)
+		if a.Decision != c.want || oracle != (c.want == OracleError) || c.want == Keep && o.NotCounted != nil {
+			t.Errorf("%s: Next %v (%s), Outcome %+v (%s); want decision %v", c.name, a.Decision, a.Why, o, why, c.want)
+		}
+	}
+}

@@ -52,11 +52,8 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			}
 		}
 	}
-	js := s.Judgments
-	if it.CaseID != "M01" {
-		js = slices.DeleteFunc(slices.Clone(js), rtcpMissing)
-	}
-	if why, ok := failed(it, js); ok {
+	failure, held, seen, why := decide(it, s.Judgments, s.Mix)
+	if failure {
 		return o, why
 	}
 	for _, p := range it.Premises {
@@ -67,16 +64,29 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			return o, fmt.Sprintf("premise %s not reached", p)
 		}
 	}
-	held, seen, why := holds(it, js)
-	if held && it.CaseID == "selftest" && it.Variant == "4a" {
-		held, why = mixed(s.Mix)
-		seen = held
-	}
 	if !seen {
 		o.Reasons = append(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
 	}
 	o.Holds = held
 	return o, why
+}
+
+// decide says how a run of it came out apart from its premises: failure
+// when a judgment undoes it, otherwise whether it holds, with seen false
+// when the declared result is missing. Outcome and Next both use it.
+func decide(it Item, js []judge.Judgment, mix *judge.Mix) (failure, held, seen bool, why string) {
+	if it.CaseID != "M01" {
+		js = slices.DeleteFunc(slices.Clone(js), rtcpMissing)
+	}
+	if why, ok := failed(it, js); ok {
+		return true, false, true, why
+	}
+	held, seen, why = holds(it, js)
+	if held && it.CaseID == "selftest" && it.Variant == "4a" {
+		held, why = mixed(mix)
+		seen = held
+	}
+	return false, held, seen, why
 }
 
 // rtcpMissing reports whether j fails only for a leg without RTCP.
