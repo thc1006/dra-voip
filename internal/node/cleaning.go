@@ -68,16 +68,29 @@ func (n *Node) WatchEpochs(ctx context.Context) error {
 
 // relayEnded records that the relay of epoch ended. A Starting block goes
 // to Cleaning, or to Quarantined after a boot change (design L720), and
-// the claim's config directory and stored files go once nothing holds
-// the block for the claim, under the claim's per-UID lock.
+// a Serving block to Quarantined (L280). The claim's config directory and
+// stored files go once nothing holds the block for the claim, under the
+// claim's per-UID lock.
 func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 	var e state.Epoch
+	serving := false
 	err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) {
-		e, _, err = tx.tx.Epoch(n.Record, epoch)
+		if e, _, err = tx.tx.Epoch(n.Record, epoch); err != nil {
+			return err
+		}
+		b, _, err := tx.tx.Block(n.Record, e.Block)
+		serving = b.State == "Serving" && b.Epoch == epoch
 		return err
 	})
 	if err != nil {
 		return err
+	}
+	// Only a reported drain ends a Serving relay as planned (G2). Until its
+	// end is recorded below, a restart watches the epoch again.
+	if serving {
+		if err := n.quarantine(ctx, e.Block, "Serving", "UnplannedEnd"); err != nil {
+			return err
+		}
 	}
 	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
 	if err != nil {
