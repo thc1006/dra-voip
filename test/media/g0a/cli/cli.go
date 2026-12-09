@@ -114,7 +114,12 @@ T7, which drops every second packet of ua-a's media from 8 s, and needs
 nft_numgen loaded; and, with pidwatch at PATH, _output/bin/pidwatch by
 default, timing relay-1's exit on the host, M20 with variant stop-relay,
 which stops relay-1 8 s after the connect while ua-c calls ua-d through
-relay-2. Another item fails the run. Exit status: 0 when the run
+relay-2, and on the same setup T3 with variant no-stop, which stops
+nothing, or late-stop, which stops relay-1 18 s after the connect; T4,
+whose ua-a hangs up 10 s after the connect; and T5 with variant
+stop-relay, which drops relay-1's media to ua-b 3 s after the connect,
+or once ua-c's UAs are up if that is later, with nftclock. Another item
+fails the run. Exit status: 0 when the run
 check is ok and run.json is written, 1 otherwise, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run

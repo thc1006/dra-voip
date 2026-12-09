@@ -114,14 +114,27 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bin, pidwat
 			return Session{}, err
 		}
 		return runT1(ctx, d, dir, runID, c, bin, delay)
-	case "T5":
-		if variant != "port-block" {
-			break
+	case "T3":
+		switch variant {
+		case "no-stop":
+			return runStopRelay(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, 0)
+		case "late-stop":
+			return runStopRelay(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, c.Duration-2*time.Second)
 		}
+	case "T4":
+		d = stopRelayDeps(d, c, pidwatch)
+		// The caller hangs up 2 s after the stop; ua-c's call stays as it is.
+		c.Duration = 10 * time.Second
+		return runStopRelay(ctx, d, dir, runID, c, injectAfter)
+	case "T5":
 		t := topology.G0a()
 		pre, err := PreBlockRule(t, c, variant)
 		if err != nil {
 			return Session{}, err
+		}
+		if variant == "stop-relay" {
+			return runTimed(ctx, stopRelayDeps(d, c, pidwatch), dir, runID, c, bin,
+				[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, stopID, "stop-relay", ""}})
 		}
 		rule, _ := PortBlockRule(t, c)
 		return runTimed(ctx, d, dir, runID, c, bin,

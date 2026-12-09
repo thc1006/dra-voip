@@ -235,3 +235,37 @@ func TestUAEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestRunItemStopVariants(t *testing.T) {
+	for _, tc := range []struct {
+		caseID, variant string
+		order           []string // calls after ua-c starts
+		duration        string   // in ua-a's argv
+		kinds           []runjson.InjectionKind
+	}{
+		{"T3", "no-stop", []string{"connected", "call ended", "stop -t 10 dravoip-g0a-relay-1"}, "--duration=20", []runjson.InjectionKind{"stop-relay"}},
+		{"T3", "late-stop", []string{"connected", "sleep 18s", "stop -t 10 dravoip-g0a-relay-1", "call ended"}, "--duration=20", []runjson.InjectionKind{"stop-relay"}},
+		{"T4", "", []string{"connected", "sleep 8s", "stop -t 10 dravoip-g0a-relay-1", "call ended"}, "--duration=10", []runjson.InjectionKind{"stop-relay"}},
+		{"T5", "stop-relay", []string{"connected", "sleep 3s", "sleep 5s", "stop -t 10 dravoip-g0a-relay-1", "call ended"}, "--duration=20",
+			[]runjson.InjectionKind{"pre-block", "stop-relay"}},
+	} {
+		f, bin := stopRelayHost(t)
+		f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil))
+		d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+		s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", bin, tc.caseID, tc.variant, 0)
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.caseID, tc.variant, err)
+		}
+		c := f.calls()
+		callsInOrder(t, c, append([]string{run("ua-c ")}, tc.order...)...)
+		argvHas(t, c, run("ua-a "), tc.duration+" ")
+		argvHas(t, c, run("ua-c "), "--duration=20 ")
+		var kinds []runjson.InjectionKind
+		for _, in := range s.Call.Injections {
+			kinds = append(kinds, in.Kind)
+		}
+		if !slices.Equal(kinds, tc.kinds) {
+			t.Errorf("%s %s: injections %q, want %q", tc.caseID, tc.variant, kinds, tc.kinds)
+		}
+	}
+}
