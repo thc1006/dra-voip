@@ -19,6 +19,8 @@ package g0a
 import (
 	"math"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -153,6 +155,33 @@ func TestCrossCheck(t *testing.T) {
 		if d.Outcome != tc.want || *d.AnchorLeastMs != tc.leastMs || *d.AnchorMostMs != tc.mostMs {
 			t.Errorf("%s: crossCheck = %q, [%v, %v] (%s), want %q, [%v, %v]", tc.name, d.Outcome, *d.AnchorLeastMs, *d.AnchorMostMs,
 				d.Reason, tc.want, tc.leastMs, tc.mostMs)
+		}
+	}
+}
+
+func TestMeasureJBDelayRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "capture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := newPcapFileAt(t, filepath.Join(dir, "capture/bridge.pcap"))
+	relay, b := netip.MustParseAddrPort("10.77.10.11:20040"), netip.MustParseAddrPort("10.77.10.22:4000")
+	pkt := []byte{0x80, 0, 0x01, 0xf3, 0, 0x01, 0x37, 0xe0, 0, 0, 0x12, 0x34, 0xff, 0xff}
+	p.udp(relay, b, pkt)
+	stop := p.at.Add(10 * time.Millisecond)
+	p.udp(relay, b, pkt)
+	stopped := []runjson.Injection{{ID: "stop", Kind: "stop-relay", Observed: true, EMin: &stop}}
+	for _, tc := range []struct {
+		name       string
+		injections []runjson.Injection
+		want       string
+	}{
+		{"no stop", nil, "no observed stop of relay-1"},
+		{"a packet after the stop", stopped, "1 packets from relay-1 reached 10.77.10.22:4000 after the stop began"},
+	} {
+		d := MeasureJBDelay(dir, m01, tc.injections)
+		if d.Outcome != "invalid" || d.Reason != tc.want || d.Arrival != nil || d.LowerMs != nil {
+			t.Errorf("%s: MeasureJBDelay = %+v, want invalid, %q and nothing measured", tc.name, d, tc.want)
 		}
 	}
 }

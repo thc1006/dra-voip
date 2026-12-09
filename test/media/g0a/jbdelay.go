@@ -17,19 +17,28 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/align"
+	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
 )
 
 // tick is the bridge's period, --ptime.
@@ -141,4 +150,95 @@ func crossCheck(d *runjson.JBDelay, dl judge.Delay) {
 	if lo := d.LowerMs; lo != nil && (*lo < least || *lo > most) {
 		d.Outcome, d.Reason = "invalid", fmt.Sprintf("the lower bound, %.1f ms, is outside the anchors' bounds, %.1f and %.1f ms", *lo, least, most)
 	}
+}
+
+// MeasureJBDelay measures and decides T2's jitter buffer delay in run
+// directory dir of call c, whose injections stopped relay-1. What it could
+// not measure makes the delay invalid, with the reason.
+func MeasureJBDelay(dir string, c Call, injections []runjson.Injection) runjson.JBDelay {
+	d := runjson.JBDelay{}
+	if err := measureJBDelay(&d, dir, c, injections); err != nil {
+		d.Outcome, d.Reason = "invalid", err.Error()
+	}
+	return d
+}
+
+func measureJBDelay(d *runjson.JBDelay, dir string, c Call, injections []runjson.Injection) error {
+	i := slices.IndexFunc(injections, func(in runjson.Injection) bool { return in.Kind == "stop-relay" && in.Observed })
+	if i < 0 {
+		return errors.New("no observed stop of relay-1")
+	}
+	stop := *injections[i].EMin
+	t := topology.G0a()
+	callee, _ := t.UA(c.Callee)
+	relay, to := t.Relays[0].IP, netip.AddrPortFrom(callee.IP, callee.RTPPort)
+	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		return err
+	}
+	// The delay is that of the last packet ua-b got, so none may come later.
+	if n := len(slices.DeleteFunc(slices.Clone(udps), func(u capture.UDP) bool {
+		return u.Src.Addr() != relay || u.Dst != to || u.At.Before(stop)
+	})); n > 0 {
+		return fmt.Errorf("%d packets from relay-1 reached %s after the stop began", n, to)
+	}
+	legs, _ := rtp.Group("bridge", udps)
+	legs = slices.DeleteFunc(legs, func(l rtp.Leg) bool { return l.Key.Src.Addr() != relay || l.Key.Dst != to })
+	if len(legs) != 1 {
+		return fmt.Errorf("%d RTP streams from relay-1 to %s, want 1", len(legs), to)
+	}
+	recv := align.FromLeg(legs[0])
+	last := len(recv.Pkts) - 1
+	d.Arrival = new(utc(recv.Pkts[last].At))
+
+	b, err := os.ReadFile(filepath.Join(dir, c.Callee, "out/pjsua.log"))
+	if err != nil {
+		return err
+	}
+	lines, err := pjlog.Parse(bytes.NewReader(b), udps[len(udps)-1].At)
+	if err != nil {
+		return err
+	}
+	lo, hi, err := logClock(pjlog.SIPMessages(lines), udps, netip.AddrPortFrom(callee.IP, t.SIPPort))
+	if err != nil {
+		return err
+	}
+	d.LogClockMinMs, d.LogClockMaxMs = new(calib.Ms(lo)), new(calib.Ms(hi))
+	if lo > 0 || hi <= 0 {
+		return fmt.Errorf("%s's log clock is not the capture's: it is %v to %v off", c.Callee, lo, hi)
+	}
+	if err := jbBounds(d, pjlog.Ticks(lines)); err != nil {
+		return err
+	}
+	decide(d)
+
+	reads, err := ReadPolls(filepath.Join(dir, c.Callee, "out"))
+	if err != nil {
+		return err
+	}
+	r := anchors.Find(reads, 0)
+	if r.Void != "" {
+		return errors.New(r.Void)
+	}
+	_, samples, err := wav.Read(filepath.Join(dir, c.Callee, "out/rec.wav"))
+	if err != nil {
+		return err
+	}
+	play, err := PlaySpec(t, c.Caller, c, 0, DefaultTone)
+	if err != nil {
+		return err
+	}
+	cm, err := align.MapContent(recv, []playfile.Spec{play})
+	if err != nil {
+		return err
+	}
+	placed := align.Place(samples, recv, cm, nil, play, align.Method2{})
+	j := slices.IndexFunc(placed, func(p align.Placed) bool { return p.Pkt == last && p.Frame == 0 && p.Lo >= 0 })
+	if j < 0 {
+		return errors.New("the last packet is not placed in the recording")
+	}
+	p := judge.LastPacket{Arrival: recv.Pkts[last].At.UnixNano(), Placed: true, Lo: placed[j].Lo, Hi: placed[j].Hi}
+	// Least and Most do not depend on the media timing.
+	crossCheck(d, judge.CheckDelay(r, p, int64(len(samples)), judge.Media{}, judge.Clocks{}))
+	return nil
 }
