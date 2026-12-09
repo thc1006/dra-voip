@@ -18,8 +18,11 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,5 +87,74 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 	}
 	if _, err := os.Stat("out"); err == nil {
 		t.Errorf("the refused suite new made out")
+	}
+}
+
+// newScratchSuite makes a suite of the unapproved test oracle under
+// scratch and returns its directory and the oracle's path.
+func newScratchSuite(t *testing.T) (dir, oracleFile string) {
+	t.Helper()
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-allow-unapproved"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	return strings.TrimSpace(stdout.String()), oracleFile
+}
+
+func TestSuiteCaptureRunsVariant(t *testing.T) {
+	dir, oracleFile := newScratchSuite(t)
+	var calls [][]string
+	old := runVariant
+	t.Cleanup(func() { runVariant = old })
+	runVariant = func(args []string, stdout, _ io.Writer) int {
+		calls = append(calls, args)
+		if len(calls) == 3 {
+			return 1 // no run directory: the capture stops
+		}
+		run := filepath.Join(dir, fmt.Sprint("run", len(calls)))
+		if err := os.Mkdir(run, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fmt.Fprintln(stdout, run)
+		return 1 // a failed check still leaves a run
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "capture", "-dir", dir, "-oracle", oracleFile, "--", "-nftclock", "/x"}, &stdout, &stderr); rc != 1 {
+		t.Fatalf("suite capture = %d, want 1 where a run left no directory", rc)
+	}
+	s, _ := suite.Load(dir)
+	if s.Runs[0].RunID != "run1" || s.Runs[1].RunID != "run2" || s.Runs[2].RunID != "" {
+		t.Errorf("run IDs %q %q %q, want run1 run2 and none", s.Runs[0].RunID, s.Runs[1].RunID, s.Runs[2].RunID)
+	}
+	want := []string{"variant", "-case", s.Runs[0].CaseID, "-variant", string(s.Runs[0].Variant), "-out-root", dir, "-oracle", oracleFile, "-nftclock", "/x"}
+	if !slices.Equal(calls[0], want) {
+		t.Errorf("first call %q, want %q", calls[0], want)
+	}
+}
+
+func TestSuiteCaptureRefusesOtherOracle(t *testing.T) {
+	dir, oracleFile := newScratchSuite(t)
+	b, err := os.ReadFile(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "oracle-v1.json")
+	if err := os.WriteFile(other, append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := runVariant
+	t.Cleanup(func() { runVariant = old })
+	runVariant = func([]string, io.Writer, io.Writer) int {
+		t.Fatal("g0run variant ran with another oracle")
+		return 0
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "capture", "-dir", dir, "-oracle", other}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "the suite's oracle") {
+		t.Errorf("suite capture with another oracle = %d, stderr %q; want 1 and the two hashes", rc, &stderr)
 	}
 }
