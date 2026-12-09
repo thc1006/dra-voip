@@ -330,3 +330,38 @@ func TestLabTableRandom(t *testing.T) {
 		})
 	}
 }
+
+func TestLintInjection(t *testing.T) {
+	for _, cmd := range []string{
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 ip daddr 10.77.0.11 udp dport 20000-20255 counter drop comment "dravoip:block"`,
+		`add rule bridge dravoip_lab pre iifname "lm-worker-a" ip saddr 10.77.0.11 ip daddr 10.77.0.22 udp sport 20000-20255 counter drop comment "dravoip:pre-block"`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 udp dport 20000-20255 numgen inc mod 2 == 0 counter drop comment "dravoip:block"`,
+		`replace rule bridge dravoip_lab pre handle 12 iifname "lm-ua-2" ip saddr 10.77.0.22 udp dport 20000 counter comment "dravoip:hold"`,
+		`list table bridge dravoip_lab`,
+	} {
+		if err := LintInjection(cmd); err != nil {
+			t.Errorf("LintInjection(%s) = %v", cmd, err)
+		}
+	}
+	for _, cmd := range []string{
+		`add rule inet dravoip in ip saddr 10.77.0.21 counter drop`,
+		`add rule bridge dravoip_lab post iifname "lm-ua-1" counter drop`,
+		`delete table bridge dravoip_lab`,
+		`add rule bridge dravoip_lab pre iifname "eth0" counter drop`,
+		`add rule bridge dravoip_lab pre iifname lm-ua-1 counter drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" oifname "lm-ua-2" counter drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ct state new drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" jump other`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip6 saddr ::1 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21/24 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" udp dport 0-70000 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" numgen inc mod 3 == 0 drop`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" drop comment "other"`,
+		`add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr`,
+		`replace rule bridge dravoip_lab pre handle x iifname "lm-ua-1" counter`,
+	} {
+		if err := LintInjection(cmd); err == nil {
+			t.Errorf("LintInjection(%s) = nil, want an error", cmd)
+		}
+	}
+}

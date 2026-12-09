@@ -20,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -150,6 +152,66 @@ func LintTable(text string, taps []string) error {
 		return errors.New("unclosed {")
 	}
 	return nil
+}
+
+// injectionComment is the comment of an injected rule, which names it.
+var injectionComment = regexp.MustCompile(`^"dravoip:[a-z0-9-]+"$`)
+
+// LintInjection rejects an nft command that does more than the G0b
+// injections: add rule, or replace rule by its handle, in chain pre of
+// table bridge dravoip_lab, or list table bridge dravoip_lab. A rule
+// matches iifname and a lab VM's media tap, then only ip saddr or daddr
+// with an IPv4 address, udp sport or dport with a port or a range,
+// numgen inc mod 2 == 0, counter, drop, and comment "dravoip:<id>".
+func LintInjection(cmd string) error {
+	f := strings.Fields(cmd)
+	pre := []string{"rule", "bridge", "dravoip_lab", "pre"}
+	var rule []string
+	switch {
+	case slices.Equal(f, []string{"list", "table", "bridge", "dravoip_lab"}):
+		return nil
+	case len(f) > 5 && f[0] == "add" && slices.Equal(f[1:5], pre):
+		rule = f[5:]
+	case len(f) > 7 && f[0] == "replace" && slices.Equal(f[1:5], pre) && f[5] == "handle" && allBytes(f[6], isDigit):
+		rule = f[7:]
+	default:
+		return fmt.Errorf("%q is not add rule, replace rule or list table in bridge dravoip_lab", cmd)
+	}
+	if len(rule) < 2 || rule[0] != "iifname" || !slices.ContainsFunc(labTaps(), func(t string) bool { return rule[1] == strconv.Quote(t) }) {
+		return fmt.Errorf("%q does not start with iifname and a lab tap", cmd)
+	}
+	rest := slices.Concat(rule[2:], []string{"", "", "", "", ""}) // room to look ahead
+	for i := 0; i < len(rule)-2; i++ {
+		w, ok := rest[i], false
+		switch w {
+		case "ip":
+			a, err := netip.ParseAddr(rest[i+2])
+			ok = (rest[i+1] == "saddr" || rest[i+1] == "daddr") && err == nil && a.Is4()
+			i += 2
+		case "udp":
+			lo, hi, _ := strings.Cut(rest[i+2], "-")
+			ok = (rest[i+1] == "sport" || rest[i+1] == "dport") && port(lo) && (hi == "" || port(hi))
+			i += 2
+		case "numgen":
+			ok = slices.Equal(rest[i+1:i+6], []string{"inc", "mod", "2", "==", "0"})
+			i += 5
+		case "comment":
+			ok = injectionComment.MatchString(rest[i+1])
+			i++
+		case "counter", "drop":
+			ok = true
+		}
+		if !ok {
+			return fmt.Errorf("%q has a %s that no injection needs", cmd, w)
+		}
+	}
+	return nil
+}
+
+// port reports whether s is a port number, 1 to 65535.
+func port(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && allBytes(s, isDigit) && n >= 1 && n <= 65535
 }
 
 // lintChain is what a chain declared by the time its } is read: nft
