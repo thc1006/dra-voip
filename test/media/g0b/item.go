@@ -54,8 +54,9 @@ func (it *Item) ExtraClock() []string {
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
 // wrapper, whether the callee records, whether its wrapper kills it, the
-// rules it loads on the lab host after the connect, and what T1 holds
-// back from before the call until its unblock.
+// rules it loads on the lab host or the stop of relay-1 after the
+// connect, what T1 holds back from before the call until its unblock,
+// whether pidwatch watches relay-1, and the call's duration if not c's.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -64,6 +65,18 @@ type setup struct {
 	killed    bool
 	timed     []g0a.Timed
 	hold      string
+	watch     bool
+	duration  time.Duration
+}
+
+// stopAt is the stop of relay-1 after the connect.
+func stopAt(after time.Duration) g0a.Timed {
+	return g0a.Timed{After: after, ID: g0a.StopID, Kind: "stop-relay"}
+}
+
+// stops reports whether su stops relay-1, which leaves the lab to revert.
+func (su setup) stops() bool {
+	return slices.ContainsFunc(su.timed, func(t g0a.Timed) bool { return t.Kind == "stop-relay" })
 }
 
 // setupOf returns the setup of item it of call c on t, none for the smoke
@@ -87,6 +100,17 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{calleeEnv: g0a.KillEnv(c), killed: true}, nil
 	case it.CaseID == "T8" && it.Variant == "1.5s":
 		return setup{calleeEnv: g0a.PauseEnv(c)}, nil
+	case it.CaseID == "T3" && it.Variant == "no-stop":
+		return setup{watch: true}, nil
+	case it.CaseID == "T3" && it.Variant == "late-stop":
+		return setup{watch: true, timed: []g0a.Timed{stopAt(c.Duration - 2*time.Second)}}, nil
+	case it.CaseID == "T4":
+		// The caller hangs up 2 s after the stop.
+		return setup{watch: true, duration: 10 * time.Second, timed: []g0a.Timed{stopAt(g0a.InjectAfter)}}, nil
+	case it.CaseID == "T5" && it.Variant == "stop-relay":
+		pre, err := preBlockRelayRule(t, c)
+		return setup{watch: true, timed: []g0a.Timed{{After: g0a.PreBlockAfter, ID: g0a.PreBlockID, Kind: "pre-block", Rule: pre},
+			stopAt(g0a.InjectAfter)}}, err
 	case it.CaseID == "T7":
 		block, err := portBlockRule(t, c, g0a.BlockID)
 		return setup{timed: []g0a.Timed{{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "half-block", Rule: g0a.HalfBlock(block)}}}, err

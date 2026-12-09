@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -108,5 +110,36 @@ func TestPushTool(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Errorf("the run directory keeps %v", left)
+	}
+}
+
+func TestStopRelaySetups(t *testing.T) {
+	tp := topology.G0b()
+	pre := `add rule bridge dravoip_lab pre iifname "lm-worker-a" ip saddr 10.77.0.11 ip daddr 10.77.0.22 udp sport 20000-20255 counter drop comment "dravoip:pre-block"`
+	for _, tc := range []struct {
+		caseID, variant string
+		timed           []g0a.Timed
+		duration        time.Duration
+	}{
+		{"T3", "no-stop", nil, 0},
+		{"T3", "late-stop", []g0a.Timed{{After: 18 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0},
+		{"T4", "", []g0a.Timed{{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 10 * time.Second},
+		{"T5", "stop-relay", []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: pre},
+			{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0},
+	} {
+		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
+		if err != nil || !su.watch || !slices.Equal(su.timed, tc.timed) || su.duration != tc.duration {
+			t.Errorf("%s %s: %+v, %v; want watched, timed %+v, duration %v", tc.caseID, tc.variant, su, err, tc.timed, tc.duration)
+		}
+	}
+	if err := lab.LintInjection(pre); err != nil {
+		t.Error(err)
+	}
+	// pidwatch reads worker-a's clock in just the runs that watch relay-1.
+	for _, it := range baseline.Items("g0b") {
+		item := &Item{Item: it}
+		if su, err := setupOf(item, tp, m01); err == nil && su.watch != (item.ExtraClock() != nil) {
+			t.Errorf("%s %s: watch %v, extra clock %q", it.CaseID, it.Variant, su.watch, item.ExtraClock())
+		}
 	}
 }

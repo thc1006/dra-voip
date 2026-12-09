@@ -115,6 +115,9 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	if err != nil {
 		return s, err
 	}
+	if su.duration > 0 {
+		c.Duration = su.duration
+	}
 	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
 		return s, err
 	}
@@ -349,7 +352,8 @@ func (r *run) record(cleanupErr error) error {
 			return err
 		}
 	}
-	if s.Verdict.OK {
+	// A stop of relay-1 leaves the lab to revert, even when the run held.
+	if s.Verdict.OK && !r.su.stops() {
 		return r.o.clearNeedsRevert(s.RunID)
 	}
 	return nil

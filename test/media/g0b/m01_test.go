@@ -49,6 +49,7 @@ type fakeOps struct {
 	abort        chan struct{}
 	t0           time.Time
 	n            int
+	callLen      time.Duration // the duration of the call it ran
 }
 
 func (o *fakeOps) step(name string) error { o.steps = append(o.steps, name); return o.fail[name] }
@@ -100,6 +101,7 @@ func (o *fakeOps) checkImages(context.Context, RunContext, g0a.Call) []string {
 }
 
 func (o *fakeOps) call(_ context.Context, rc RunContext, c g0a.Call, _ <-chan struct{}) (time.Time, error) {
+	o.callLen = c.Duration
 	if o.ctx != nil {
 		o.ctx()
 	}
@@ -254,6 +256,19 @@ func TestRunM01KernelModule(t *testing.T) {
 	got = nil
 	if runFakeItem(t, &fakeOps{}, &Item{Item: baseline.Item{CaseID: "T6", Variant: "kill"}}); got != nil {
 		t.Errorf("checked the modules of %q for an item with no rules", got)
+	}
+}
+
+// A run that stops relay-1 leaves the lab to revert, even when it held.
+func TestRunM01RelayStop(t *testing.T) {
+	o := &fakeOps{}
+	s, _ := runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "T4"}})
+	if !s.Verdict.OK || slices.Contains(o.steps, "clearNeedsRevert") || o.callLen != 10*time.Second {
+		t.Errorf("verdict ok %v, steps %q, call of %v; want the mark kept and T4's 10 s call", s.Verdict.OK, o.steps, o.callLen)
+	}
+	o = &fakeOps{}
+	if runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "T3", Variant: "no-stop"}}); !slices.Contains(o.steps, "clearNeedsRevert") {
+		t.Errorf("T3 no-stop stops nothing, yet kept the mark: %q", o.steps)
 	}
 }
 

@@ -75,6 +75,25 @@ func portBlockRule(t topology.Topology, c g0a.Call, id string) (string, error) {
 	return fmt.Sprintf(`add rule bridge dravoip_lab pre %s counter drop comment "dravoip:%s"`, match, id), err
 }
 
+// preBlockRelayRule drops what call c's relay sends the callee from its
+// media ports, under T5's pre-block (11.2).
+func preBlockRelayRule(t topology.Topology, c g0a.Call) (string, error) {
+	callee, err := t.UA(c.Callee)
+	if err != nil {
+		return "", err
+	}
+	relay, err := t.Relay(t.Sets[c.Caller])
+	if err != nil {
+		return "", err
+	}
+	vm, err := lab.G0b().HostOf(relay.Name)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`add rule bridge dravoip_lab pre iifname %q ip saddr %s ip daddr %s udp sport %d-%d counter drop comment "dravoip:%s"`,
+		lab.MediaTap(vm.Name), relay.IP, callee.IP, relay.MediaMin, relay.MediaMax, g0a.PreBlockID), nil
+}
+
 // hostNFT is the nftclock of a run that injects on the lab host, with
 // the lab table's stateless listing from before it, what it injected, and
 // the command that ends T1's hold.
@@ -142,39 +161,44 @@ func (h *hostNFT) hold(match string) (err error) {
 	return err
 }
 
-// inject waits for the connect and loads each of ts at its time after
-// it, an unblock as the release of the hold. A rule nft did not take is
-// recorded, not an error.
-func (h *hostNFT) inject(ctx context.Context, connect func(context.Context) (time.Time, error), ts []g0a.Timed) error {
+// atTimes waits for the connect and does each of ts at its time after it.
+func atTimes(ctx context.Context, d Deps, connect func(context.Context) (time.Time, error), ts []g0a.Timed, do func(g0a.Timed) error) error {
 	at, err := connect(ctx)
 	if err != nil {
 		return err
 	}
 	for _, t := range ts {
-		if err := h.d.Sleep(ctx, at.Add(t.After).Sub(h.d.Now())); err != nil {
+		if err := d.Sleep(ctx, at.Add(t.After).Sub(d.Now())); err != nil {
 			return err
 		}
-		rule := t.Rule
-		if t.Kind == "unblock" {
-			// The release resets the count, which Counter keeps in the
-			// readings.
-			_, _ = h.nft.Counter(t.ID)
-			rule = h.release
-		}
-		in, err := h.nft.Inject(t.ID, t.Kind, rule)
-		h.ins = append(h.ins, in)
-		if err != nil {
+		if err := do(t); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// load loads t's rule, an unblock as the release of the hold. A rule nft
+// did not take is recorded, not an error.
+func (h *hostNFT) load(t g0a.Timed) error {
+	rule := t.Rule
+	if t.Kind == "unblock" {
+		// The release resets the count, which Counter keeps in the
+		// readings.
+		_, _ = h.nft.Counter(t.ID)
+		rule = h.release
+	}
+	in, err := h.nft.Inject(t.ID, t.Kind, rule)
+	h.ins = append(h.ins, in)
+	return err
+}
+
 // stop reads the counter of each injected rule, which did not exist before
-// the call, ends nftclock and keeps the injections. It then keeps the lab
-// table with its counters and loads the table of the build again, which
-// drops the injected rules: the table must list as it did before.
-func (h *hostNFT) stop(ctx context.Context) error {
+// the call, and ends nftclock. It then keeps the lab table with its
+// counters and loads the table of the build again, which drops the
+// injected rules: the table must list as it did before. It returns the
+// injections.
+func (h *hostNFT) stop(ctx context.Context) ([]runjson.Injection, error) {
 	var errs []error
 	for i, in := range h.ins {
 		if in.Kind == "unblock" {
@@ -188,8 +212,7 @@ func (h *hostNFT) stop(ctx context.Context) error {
 		h.ins[i].NFTCounter = &runjson.NFTCounter{After: n}
 	}
 	stderr, err := h.nft.Close()
-	errs = append(errs, err, os.WriteFile(filepath.Join(h.dir, nftclockStderr), []byte(stderr), 0o644),
-		lab.WriteRecord(filepath.Join(h.dir, injectionsFile), h.ins))
+	errs = append(errs, err, os.WriteFile(filepath.Join(h.dir, nftclockStderr), []byte(stderr), 0o644))
 	after, err := h.d.sudo(ctx, "nft", "-j", "list", "table", "bridge", "dravoip_lab")
 	if err == nil {
 		err = os.MkdirAll(filepath.Join(h.dir, "lab", "after"), 0o700)
@@ -216,5 +239,5 @@ func (h *hostNFT) stop(ctx context.Context) error {
 	if err != nil {
 		errs = append(errs, fmt.Errorf("restore the lab table: %w", err))
 	}
-	return errors.Join(errs...)
+	return h.ins, errors.Join(errs...)
 }

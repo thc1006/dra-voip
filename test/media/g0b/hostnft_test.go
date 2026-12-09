@@ -18,7 +18,6 @@ package g0b
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -155,17 +154,10 @@ iifname "lm-ua-1" counter packets 0 bytes 0 drop comment "dravoip:block"`)
 	ts := []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: rule + `"dravoip:pre-block"`},
 		{After: 8 * time.Second, ID: "block", Kind: "port-block", Rule: rule + `"dravoip:block"`}}
 	connect := func(context.Context) (time.Time, error) { return time.Unix(0, 0), nil }
-	if err := h.inject(t.Context(), connect, ts); err != nil {
+	if err := atTimes(t.Context(), d, connect, ts, h.load); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.stop(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	var ins []runjson.Injection
-	b, err := os.ReadFile(filepath.Join(dir, injectionsFile))
-	if err == nil {
-		err = json.Unmarshal(b, &ins)
-	}
+	ins, err := h.stop(t.Context())
 	sum, _ := os.ReadFile(filepath.Join(dir, nftclockSum))
 	if err != nil || len(ins) != 2 || len(sum) != 65 {
 		t.Fatalf("injections %+v, %v; nftclock %q", ins, err, sum)
@@ -198,22 +190,15 @@ func TestHostNFTHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	connect := func(context.Context) (time.Time, error) { return time.Unix(0, 0), nil }
-	if err := h.inject(t.Context(), connect, su.timed); err != nil {
+	if err := atTimes(t.Context(), d, connect, su.timed, h.load); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.stop(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	var ins []runjson.Injection
-	b, err := os.ReadFile(filepath.Join(dir, injectionsFile))
-	if err == nil {
-		err = json.Unmarshal(b, &ins)
-	}
+	ins, err := h.stop(t.Context())
 	release := `replace rule bridge dravoip_lab pre handle 7 ` + match + ` counter comment "dravoip:unblock"`
 	if err != nil || len(ins) != 1 || !ins[0].Observed || ins[0].Rule != release || ins[0].NFTCounter != nil {
 		t.Errorf("injections %+v, %v; want the release, observed, with no counter", ins, err)
 	}
-	b, _ = os.ReadFile(filepath.Join(dir, "injections", "unblock.readings.txt"))
+	b, _ := os.ReadFile(filepath.Join(dir, "injections", "unblock.readings.txt"))
 	if !strings.Contains(string(b), "dravoip:unblock\" # handle 7") || !strings.Contains(string(b), "inject unblock ") {
 		t.Errorf("readings lack the hold or the release:\n%s", b)
 	}
@@ -232,7 +217,7 @@ func TestHostNFTTableErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.stop(t.Context()); err == nil || !strings.Contains(err.Error(), "restore the lab table") {
+	if _, err := h.stop(t.Context()); err == nil || !strings.Contains(err.Error(), "restore the lab table") {
 		t.Errorf("a table that lists otherwise after the reload: %v, want an error", err)
 	}
 }

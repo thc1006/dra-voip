@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -331,19 +332,27 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	su, _ := setupOf(rc.Item, t, c) // checked by uaRuns
 	var h *hostNFT
-	if len(su.timed) > 0 {
+	var w *relayWatch
+	defer func() {
+		sctx, cancel := stopContext(ctx)
+		defer cancel()
+		err = errors.Join(err, endInjections(sctx, rc, h, w))
+	}()
+	if su.watch {
+		// Long enough for a stop 2 s before the end of a call that
+		// connects late.
+		if w, err = watchRelay(ctx, o.d, rc, c.Duration+30*time.Second); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if su.hold != "" || slices.ContainsFunc(su.timed, func(t g0a.Timed) bool { return t.Rule != "" }) {
 		if h, err = startHostNFT(ctx, o.d, rc.Dir); err != nil {
 			return time.Time{}, err
 		}
-		defer func() {
-			sctx, cancel := stopContext(ctx)
-			err = errors.Join(err, h.stop(sctx))
-			cancel()
-		}()
-		if su.hold != "" {
-			if err := h.hold(su.hold); err != nil {
-				return time.Time{}, err
-			}
+	}
+	if su.hold != "" {
+		if err := h.hold(su.hold); err != nil {
+			return time.Time{}, err
 		}
 	}
 	want := ""
@@ -371,11 +380,16 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	}
 	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
 	var ierr error
-	if h != nil {
+	if len(su.timed) > 0 {
 		callee, _ := t.UA(c.Callee)
-		ierr = h.inject(ctx, func(ctx context.Context) (time.Time, error) {
+		ierr = atTimes(ctx, o.d, func(ctx context.Context) (time.Time, error) {
 			return g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(callee.IP, t.SIPPort), ended, 30*time.Second)
-		}, su.timed)
+		}, su.timed, func(tm g0a.Timed) error {
+			if tm.Kind == "stop-relay" {
+				return w.stop(ctx)
+			}
+			return h.load(tm)
+		})
 	}
 	caller, _ := t.UA(c.Caller)
 	end, err = g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
@@ -389,6 +403,28 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		errs = append(errs, qerr)
 	}
 	return end, errors.Join(append([]error{err}, errs...)...)
+}
+
+// endInjections ends what injected in run rc, nftclock h and pidwatch w,
+// either of them nil, and keeps their injections in one record.
+func endInjections(ctx context.Context, rc RunContext, h *hostNFT, w *relayWatch) error {
+	var ins []runjson.Injection
+	var errs []error
+	if h != nil {
+		hi, err := h.stop(ctx)
+		ins, errs = append(ins, hi...), append(errs, err)
+	}
+	if w != nil {
+		in, err := w.end(ctx)
+		if err == nil {
+			ins = append(ins, in)
+		}
+		errs = append(errs, err)
+	}
+	if h != nil || w != nil {
+		errs = append(errs, lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), ins))
+	}
+	return errors.Join(errs...)
 }
 
 // uaRun is a UA of a call: its container, and how the call ends it and
