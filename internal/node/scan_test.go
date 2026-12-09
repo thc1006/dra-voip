@@ -1,0 +1,190 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+)
+
+// childSocket starts a child process that alone holds a UDP socket, as
+// RTPengine holds the media sockets of its relay, and returns the
+// child and the socket's inode.
+func childSocket(t *testing.T) (*exec.Cmd, uint64) {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.File()
+	_ = c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		t.Fatal(err)
+	}
+	return sleeper(t, f), st.Ino
+}
+
+// selfPIDNS returns the inode of this process's PID namespace.
+func selfPIDNS(t *testing.T) uint64 {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Stat("/proc/self/ns/pid", &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Ino
+}
+
+func TestSocketOwners(t *testing.T) {
+	own := ownSocket(t)
+	child, held := childSocket(t)
+	const nobody = 1 << 60
+	owners, err := socketOwners([]uint64{own, held, nobody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := selfPIDNS(t)
+	for _, c := range []struct {
+		name  string
+		inode uint64
+		want  []owner
+	}{
+		{"this process's", own, []owner{{os.Getpid(), ns}}},
+		{"the child's alone", held, []owner{{child.Process.Pid, ns}}},
+		{"no one's", nobody, nil},
+	} {
+		if got := owners[c.inode]; !slices.Equal(got, c.want) {
+			t.Errorf("%s socket: owners %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Two rounds of the periodic scan with testBlock in a state and the
+// sockets of the case on its ports: the relay's own, as RTPengine's on
+// media and relayBackend, stay; any other moves the block to Quarantined.
+func TestScanSockets(t *testing.T) {
+	ns := selfPIDNS(t)
+	_, rtpengine := childSocket(t)
+	own := ownSocket(t)
+	const nobody = 1 << 60
+	udp := func(addr string, inode uint64) sockdiag.Socket {
+		return sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort(addr), Inode: inode}
+	}
+	notPod := &proc.CallerError{Check: proc.FailCgroup, Err: errors.New("another Pod")}
+	for _, c := range []struct {
+		name    string
+		state   string
+		relayNS uint64 // the relay's PID namespace, from Starting on
+		caller  error  // of the caller check, in Prepared
+		sockets []sockdiag.Socket
+		want    [2]string // after each round
+	}{
+		{"the relay's child on media and relayBackend", "Starting", ns, nil, []sockdiag.Socket{udp("10.77.0.11:20000", rtpengine),
+			udp("10.77.0.11:25001", own), {Proto: sockdiag.TCP, Local: netip.MustParseAddrPort("127.0.0.1:26001"), Inode: rtpengine}},
+			[2]string{"Starting", "Starting"}},
+		{"another PID namespace on media", "Starting", 1, nil, []sockdiag.Socket{udp("0.0.0.0:20255", rtpengine)},
+			[2]string{"Quarantined", "Quarantined"}},
+		{"no holder", "Starting", ns, nil, []sockdiag.Socket{udp("10.77.0.11:20000", nobody)}, [2]string{"Starting", "Quarantined"}},
+		{"the Pod's relay on gateIngress", "Prepared", 0, nil, []sockdiag.Socket{udp("10.77.0.11:25001", own)}, [2]string{"Prepared", "Prepared"}},
+		{"another Pod on gateIngress", "Prepared", 0, notPod, []sockdiag.Socket{udp("10.77.0.11:25001", own)},
+			[2]string{"Quarantined", "Quarantined"}},
+		{"two sockets on gateIngress", "Prepared", 0, nil, []sockdiag.Socket{udp("10.77.0.11:25001", own), udp("0.0.0.0:25001", rtpengine)},
+			[2]string{"Quarantined", "Quarantined"}},
+		{"media while Prepared", "Prepared", 0, nil, []sockdiag.Socket{udp("10.77.0.11:20001", own)}, [2]string{"Quarantined", "Quarantined"}},
+		{"gateIngress while Cooling", "Cooling", 0, nil, []sockdiag.Socket{udp("10.77.0.11:25001", own)}, [2]string{"Quarantined", "Quarantined"}},
+	} {
+		tn := newTestNode(t)
+		switch c.state {
+		case "Prepared":
+			tn.mustPrepare(t)
+		case "Starting":
+			// Not this process: a quarantine kills the relay.
+			relay := sleeper(t)
+			tn.Caller = func(int, int, string) (proc.Identity, error) {
+				return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID, PIDNamespace: c.relayNS}, nil
+			}
+			alive := true
+			tn.started(t, &alive)
+		case "Cooling":
+			tn.cooling(t, 0)
+		}
+		tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, c.caller }
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true}, sockdiag.TCP: {Complete: true}}
+		for _, s := range c.sockets {
+			d := tn.dumps[s.Proto]
+			d.Sockets = append(d.Sockets, s)
+			tn.dumps[s.Proto] = d
+		}
+		for round, want := range c.want {
+			if err := tn.ScanSockets(context.Background()); err != nil || tn.block(t).State != want {
+				t.Errorf("%s, round %d: %v, block %s, want %s", c.name, round+1, err, tn.block(t).State, want)
+			}
+		}
+		if r := tn.reason(t); c.want[1] == "Quarantined" && r != "ForeignSocket" {
+			t.Errorf("%s: reason %q, want ForeignSocket", c.name, r)
+		}
+	}
+}
+
+// A scan records the sockets on a block's ports, with their holders' PID
+// namespaces, when they differ from the last scan's.
+func TestScanSocketSetEvents(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	ns, own := selfPIDNS(t), ownSocket(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, nil }
+	gate := gateDump("10.77.0.11:25001", own)
+	sets := func() []string {
+		var out []string
+		for line := range strings.Lines(tn.log.String()) {
+			if _, data, ok := strings.Cut(line, `"kind":"socket-set","data":`); ok {
+				out = append(out, strings.TrimSpace(data))
+			}
+		}
+		return out
+	}
+	for _, d := range []sockdiag.Dump{gate, gate, {Complete: true}} {
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: d}
+		if err := tn.ScanSockets(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := fmt.Sprintf(`{"block":%q,"sockets":[{"proto":1,"local":"10.77.0.11:25001","inode":%d,"pidNSs":[%d]}]}}`, testBlock, own, ns)
+	want := []string{held, fmt.Sprintf(`{"block":%q,"sockets":[]}}`, testBlock)}
+	if got := sets(); !slices.Equal(got, want) {
+		t.Errorf("socket-set events %q, want %q", got, want)
+	}
+}

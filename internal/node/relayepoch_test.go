@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/thc1006/dra-voip/internal/authority"
@@ -38,6 +39,7 @@ import (
 type fakeRelayEpochs struct {
 	objs     map[string]*v1alpha1.RelayEpoch
 	onCreate func() error
+	lists    int
 }
 
 func (f *fakeRelayEpochs) Create(_ context.Context, re *v1alpha1.RelayEpoch) (*v1alpha1.RelayEpoch, error) {
@@ -61,6 +63,23 @@ func (f *fakeRelayEpochs) Get(_ context.Context, name string) (*v1alpha1.RelayEp
 		return re.DeepCopy(), nil
 	}
 	return nil, apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, name)
+}
+
+func (f *fakeRelayEpochs) List(context.Context, metav1.ListOptions) (*v1alpha1.RelayEpochList, error) {
+	f.lists++
+	l := &v1alpha1.RelayEpochList{}
+	for _, re := range f.objs {
+		l.Items = append(l.Items, *re.DeepCopy())
+	}
+	return l, nil
+}
+
+func (f *fakeRelayEpochs) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+	if f.objs[name] == nil {
+		return apierrors.NewNotFound(schema.GroupResource{Group: "dra.voip", Resource: "relayepochs"}, name)
+	}
+	delete(f.objs, name)
+	return nil
 }
 
 // recorded returns the RelayEpoch name state.db keeps for epoch.

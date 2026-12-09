@@ -55,8 +55,9 @@ type Node struct {
 	// Dump scans the host's network namespace: sockdiag.Read outside tests.
 	Dump func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error)
 	// Caller checks a claim socket's caller for Pod podUID: proc.CheckCaller.
-	Caller      func(pidfd, pid int, podUID string) (proc.Identity, error)
-	RelayEpochs RelayEpochs
+	Caller           func(pidfd, pid int, podUID string) (proc.Identity, error)
+	RelayEpochs      RelayEpochs
+	BlockQuarantines BlockQuarantines
 	// Alive tells whether a relay still runs: proc.Identity.Alive.
 	Alive func(proc.Identity) (bool, error)
 	// Packets counts block's inbound media packets: nftcount media-<block>.
@@ -71,6 +72,9 @@ type Node struct {
 	closed  sync.WaitGroup                // the requests of closed sockets
 	gone    map[string]podGone            // by claim UID; the periodic round's own
 	listed  int64                         // CLOCK_BOOTTIME of gone's list of claims
+	unowned map[uint64]bool               // sockets the last scan found no holder of; the round's own
+	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
+	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
 }
 
 // uidLock returns uid's per-UID lock.
