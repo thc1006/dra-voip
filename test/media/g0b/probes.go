@@ -40,7 +40,8 @@ type HostNS int64
 type VMNS int64
 
 // Reading is one reading on VM's clock that a run maps to the main
-// timeline: Source is w0, wavpoll, recorder-disconnect or anchor.
+// timeline: Source is w0, wavpoll, recorder-disconnect, anchor, or the
+// observer of an injection.
 type Reading struct {
 	VM, Source string
 	At         VMNS

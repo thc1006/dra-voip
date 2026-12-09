@@ -690,6 +690,19 @@ func TestEvidenceUnrecordedUA(t *testing.T) {
 	}
 }
 
+// worker-a, whose clock times a relay stop, stays in the clock set: no
+// UA runs on it.
+func TestEvidenceWorkerClock(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	fakeBridgeCalls(t, new([]string))
+	rc.Sets.Clock = append(rc.Sets.Clock, "worker-a")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || !slices.Equal(r.Clocks.Set, []runjson.Name{"ua-1", "ua-2", "worker-a"}) {
+		t.Errorf("clock set %v, %v", r.Clocks.Set, err)
+	}
+}
+
 func TestEvidenceRunWindows(t *testing.T) {
 	s, d, rc := evidenceRun(t)
 	ua2 := s.After.VMs["ua-2"]

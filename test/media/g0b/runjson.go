@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,7 +77,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
 		return r, err
 	}
-	if err := hostInjections(&r, rc.Dir); err != nil {
+	if err := recordInjections(&r, rc); err != nil {
 		return r, err
 	}
 	if err := kubeConfigSums(r.Build.Kubernetes, d.Lab, rc.Dir); err != nil {
@@ -96,7 +97,8 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	krc := rc
 	if r.UAs != nil {
 		krc.Sets.Clock = slices.DeleteFunc(slices.Clone(rc.Sets.Clock), func(vm string) bool {
-			return !slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return u.Host == runjson.Name(vm) })
+			v, _ := d.Lab.VM(vm)
+			return v.Role == lab.RoleUA && !slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return u.Host == runjson.Name(vm) })
 		})
 	}
 	r.Clocks = clocks(s, krc, ref)
@@ -519,28 +521,73 @@ func tools(t *runjson.Tools, images []g0a.Image, dir string) error {
 	return err
 }
 
-// hostInjections adds to r what the run in dir injected on the lab host,
-// and the SHA-256 of the nftclock that did, if it injected.
-func hostInjections(r *runjson.Run, dir string) error {
-	b, err := os.ReadFile(filepath.Join(dir, injectionsFile))
+// recordInjections adds to r what run rc injected, each on the main
+// timeline, and the SHA-256 of the nftclock that injected, if one did.
+func recordInjections(r *runjson.Run, rc RunContext) error {
+	b, err := os.ReadFile(filepath.Join(rc.Dir, injectionsFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &r.Injections)
 	}
-	var sum []byte
-	if err == nil {
-		sum, err = os.ReadFile(filepath.Join(dir, nftclockSum))
-	}
 	if err != nil {
 		return err
 	}
-	r.Build.Tools.Nftclock = runjson.SHA256(strings.TrimSpace(string(sum)))
-	for _, in := range r.Injections {
+	for i, in := range r.Injections {
 		if in.Kind != "pre-block" {
 			r.Events.FaultInjections++
 		}
+		if in.Observer == "nftclock" && r.Build.Tools.Nftclock == "" {
+			sum, err := os.ReadFile(filepath.Join(rc.Dir, nftclockSum))
+			if err != nil {
+				return err
+			}
+			r.Build.Tools.Nftclock = runjson.SHA256(strings.TrimSpace(string(sum)))
+		}
+		if in.Host != lab.HostRole {
+			if err := toMain(&r.Injections[i], probeFile(rc, string(in.Host))); err != nil {
+				return fmt.Errorf("injection %s: %w", in.ID, err)
+			}
+		}
+	}
+	return nil
+}
+
+// toMain moves injection in, on a VM's clock, to the main timeline by its
+// ε_rel: the larger of the bounds the VM's probes in file give at its two
+// ends. Without a bound at an end, or with no end, it has none.
+func toMain(in *runjson.Injection, file string) error {
+	rec, err := readRecord(file)
+	if err != nil {
+		return err
+	}
+	var eps float64
+	for _, t := range []*time.Time{in.EMin, in.EMax} {
+		if t == nil {
+			continue
+		}
+		_, _, e, err := clock.Epsilon(rec.Probes, t.UnixNano(), lab.BuildRateBound)
+		if errors.Is(err, clock.ErrEmptyIntersection) {
+			in.EpsilonRelEmpty = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		eps = max(eps, e)
+	}
+	if in.EMin == nil {
+		in.EpsilonRelEmpty = true
+		return nil
+	}
+	ms, d := eps/1e6, time.Duration(math.Ceil(eps))
+	lo := in.EMin.Add(-d)
+	in.EpsilonRelMs, in.EMinMain = &ms, &lo
+	if in.EMax != nil {
+		hi := in.EMax.Add(d)
+		width := float64(hi.Sub(lo)) / float64(time.Millisecond)
+		in.EMaxMain, in.WidthMs = &hi, &width
 	}
 	return nil
 }

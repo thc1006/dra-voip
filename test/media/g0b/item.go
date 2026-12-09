@@ -42,6 +42,15 @@ type Item struct {
 	Check        bool
 }
 
+// ExtraClock is the VMs besides the UAs' whose clocks a run of it reads:
+// worker-a, relay-1's, where pidwatch times relay-1's stop.
+func (it *Item) ExtraClock() []string {
+	if it != nil && (it.CaseID == "T3" || it.CaseID == "T4" || it.CaseID == "T5" && it.Variant == "stop-relay") {
+		return []string{"worker-a"}
+	}
+	return nil
+}
+
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
 // wrapper, whether the callee records, whether its wrapper kills it, the

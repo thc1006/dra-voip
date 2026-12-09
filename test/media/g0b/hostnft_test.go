@@ -19,6 +19,8 @@ package g0b
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -257,5 +259,59 @@ func TestEvidenceHostInjections(t *testing.T) {
 	// The fake run's files make it invalid, but not in these fields.
 	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(injections|events\.faultInjections|build\.tools\.nftclock)\b`).MatchString(err.Error()) {
 		t.Errorf("run.json: %v", err)
+	}
+}
+
+func TestItemExtraClock(t *testing.T) {
+	for _, tc := range []struct {
+		it   *Item
+		want []string
+	}{
+		{nil, nil},
+		{&Item{Item: baseline.Item{CaseID: "T3", Variant: "no-stop"}}, []string{"worker-a"}},
+		{&Item{Item: baseline.Item{CaseID: "T4"}}, []string{"worker-a"}},
+		{&Item{Item: baseline.Item{CaseID: "T5", Variant: "stop-relay"}}, []string{"worker-a"}},
+		{&Item{Item: baseline.Item{CaseID: "T5", Variant: "port-block"}}, nil},
+	} {
+		if got := tc.it.ExtraClock(); !slices.Equal(got, tc.want) {
+			t.Errorf("%+v: %q, want %q", tc.it, got, tc.want)
+		}
+	}
+}
+
+func TestToMain(t *testing.T) {
+	// worker-a's clock runs 1 ms ahead of the host's; each probe takes
+	// 110 us there and back.
+	var b strings.Builder
+	b.WriteString("host hb 1 2\n")
+	for i := range 100 {
+		h := int64(i) * 10_000_000
+		fmt.Fprintf(&b, "%d %d %d %d %d 0 0 vb 3 4\n", i, h, h+1_050_000, h+1_060_000, h+110_000)
+	}
+	file := filepath.Join(t.TempDir(), "probe-worker-a.txt")
+	writeFile(t, file, b.String())
+	lo, hi := time.Unix(0, 500_000_000).UTC(), time.Unix(0, 500_200_000).UTC()
+	in := runjson.Injection{ID: "stop", Host: "worker-a", Observed: true, EMin: &lo, EMax: &hi}
+	if err := toMain(&in, file); err != nil {
+		t.Fatal(err)
+	}
+	if in.EpsilonRelMs == nil || in.EpsilonRelEmpty {
+		t.Fatalf("no epsilonRelMs, empty %v", in.EpsilonRelEmpty)
+	}
+	// 1.05 ms from the probe's T2, and up to R = 0.25 of the way to it.
+	if e := *in.EpsilonRelMs; e < 1.05 || e > 1.6 {
+		t.Errorf("epsilonRelMs %v, want 1.05 to 1.6", e)
+	}
+	eps := time.Duration(math.Ceil(*in.EpsilonRelMs * 1e6))
+	if !in.EMinMain.Equal(lo.Add(-eps)) || !in.EMaxMain.Equal(hi.Add(eps)) || *in.WidthMs != float64(hi.Sub(lo)+2*eps)/1e6 {
+		t.Errorf("main [%v, %v] width %v, want [%v, %v]", in.EMinMain, in.EMaxMain, *in.WidthMs, lo.Add(-eps), hi.Add(eps))
+	}
+	running := runjson.Injection{ID: "stop", Host: "worker-a", EMin: &lo}
+	if err := toMain(&running, file); err != nil || running.EMinMain == nil || running.EMaxMain != nil || running.WidthMs != nil {
+		t.Errorf("not observed: %+v, %v; want only eMinMain", running, err)
+	}
+	none := runjson.Injection{ID: "stop", Host: "worker-a"}
+	if err := toMain(&none, file); err != nil || !none.EpsilonRelEmpty || none.EpsilonRelMs != nil {
+		t.Errorf("no ends: %+v, %v; want epsilonRelEmpty", none, err)
 	}
 }

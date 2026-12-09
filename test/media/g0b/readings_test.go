@@ -20,9 +20,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 func TestReadings(t *testing.T) {
@@ -44,6 +46,20 @@ func TestReadings(t *testing.T) {
 	rs, err := readings(rc, lab.G0b(), c)
 	if err != nil || len(rs) != 8 || rs[0] != (Reading{"ua-1", "wavpoll", 10000 * ms}) || rs[7] != (Reading{"ua-2", "wavpoll", 10180 * ms}) {
 		t.Errorf("readings %+v, %v", rs, err)
+	}
+	// An injection timed on worker-a's clock adds its two ends; one on the
+	// lab host's adds none.
+	at, at2 := time.Unix(10, 5e8), time.Unix(10, 6e8)
+	ins := []runjson.Injection{{ID: "stop", Observer: "pidwatch", Host: "worker-a", EMin: &at, EMax: &at2},
+		{ID: "block", Observer: "nftclock", Host: lab.HostRole, EMin: &at, EMax: &at2}}
+	if err := os.MkdirAll(filepath.Join(rc.Dir, "injections"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), ins); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readings(rc, lab.G0b(), c); err != nil || len(got) != 10 || got[0] != (Reading{"worker-a", "pidwatch", 10500 * ms}) || got[1].At != 10600*ms {
+		t.Errorf("readings with injections %+v, %v", got, err)
 	}
 	if err := os.MkdirAll(filepath.Join(rc.Dir, "clock"), 0o700); err != nil {
 		t.Fatal(err)
