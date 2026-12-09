@@ -61,7 +61,7 @@ func TestSchemaIsJSON(t *testing.T) {
 // hash here.
 var schemaSHA256 = map[int]string{
 	1: "d63625ed1f1dfc71f5dab4f98fa7e0abd054fcf5b0ef508b0bb1f0213dc59cf2",
-	2: "8eefe0a8ad342b698dc7964f994414132b1b9ec699813fc49188aa852db63d2b",
+	2: "ef0a7de43053e0c198f1e34e478dad9551a848c3fa5d5e23aed1b46b33839d09",
 }
 
 func TestSchemaPinned(t *testing.T) {

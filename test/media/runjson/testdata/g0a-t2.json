@@ -1,0 +1,664 @@
+{
+  "schemaVersion": 2,
+  "caseID": "T2",
+  "runID": "20261204T150000Z-0c3d",
+  "attempt": 1,
+  "purpose": "baseline",
+  "environment": "g0a-podman",
+  "start": "2026-12-04T15:00:00.25Z",
+  "end": "2026-12-04T15:01:10.75Z",
+  "outcome": {
+    "declared": "condition",
+    "reasons": [
+      "execution/not-judged: g0run does not judge runs"
+    ],
+    "holds": false
+  },
+  "commits": {
+    "test": "12005b1545337c945c8c5b04ad48e4c1a4e73a111f9901aab9836dac453d469e",
+    "analyzer": "f872136e7f3fe61f0ffd6a75a5dd2b19df00081cf214e2f9215eec49fa62cf26"
+  },
+  "oracleSHA256": "a59905e6c33d9ba48825f9324438c8fe4e1aa2d822620cf87c7866a5b992a17e",
+  "seed": {
+    "value": 4242,
+    "controls": [
+      "test-order",
+      "call-start-jitter",
+      "tone-phase"
+    ]
+  },
+  "resolved": {
+    "callIDs": [
+      "5d0e81@ua-a"
+    ],
+    "relayPorts": [
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-a",
+        "component": "rtp",
+        "port": 30000
+      },
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-a",
+        "component": "rtcp",
+        "port": 30001
+      },
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-b",
+        "component": "rtp",
+        "port": 30002
+      },
+      {
+        "relay": "relay-1",
+        "callID": "5d0e81@ua-a",
+        "ua": "ua-b",
+        "component": "rtcp",
+        "port": 30003
+      }
+    ]
+  },
+  "events": {
+    "calls": 1,
+    "ngCommands": 4,
+    "faultInjections": 1
+  },
+  "ngRequests": [
+    {
+      "at": "2026-12-04T15:00:00.75Z",
+      "relay": "relay-1",
+      "command": "ping",
+      "bytes": 41
+    },
+    {
+      "at": "2026-12-04T15:00:02.5Z",
+      "relay": "relay-1",
+      "command": "offer",
+      "bytes": 567
+    },
+    {
+      "at": "2026-12-04T15:00:03Z",
+      "relay": "relay-1",
+      "command": "answer",
+      "bytes": 608
+    },
+    {
+      "at": "2026-12-04T15:01:08.75Z",
+      "relay": "relay-1",
+      "command": "delete",
+      "bytes": 190
+    }
+  ],
+  "files": [
+    {
+      "id": "analysis",
+      "kind": "analysis",
+      "path": "analysis.json",
+      "sha256": "17df74e08d862a3f0bfec8003cd56f5c76324b756b27cdacbc0d49a847758cb1",
+      "bytes": 18234
+    },
+    {
+      "id": "ua-a-wav",
+      "kind": "wav",
+      "path": "ua-a/out/rec.wav",
+      "sha256": "cd64817dd895d4a0e716d5e95315dbaf9f14ba7c17e8058151afcb6d8c405845",
+      "bytes": 1280044
+    },
+    {
+      "id": "ua-a-log",
+      "kind": "pjsua-log",
+      "path": "ua-a/out/pjsua.log",
+      "sha256": "ec89918c7d9ffc39175b9dc6f5156c9c99bca8bef74ad57b8b2fb6504827fe65",
+      "bytes": 48211
+    },
+    {
+      "id": "ua-a-stdout",
+      "kind": "pjsua-stdout",
+      "path": "ua-a/out/stdout.log",
+      "sha256": "32495e295f67076f7c3f33f9807dac788a86676f956e77c9ba0453133a2b5c10",
+      "bytes": 3120
+    },
+    {
+      "id": "ua-a-wav-poll",
+      "kind": "wav-poll",
+      "path": "ua-a/out/wavpoll.txt",
+      "sha256": "3e3676aee227516c622639e637ebb5f8fd354f5027a5e755648025f7481a8014",
+      "bytes": 9000
+    },
+    {
+      "id": "ua-b-wav",
+      "kind": "wav",
+      "path": "ua-b/out/rec.wav",
+      "sha256": "3e98ac9bef33efa304dc307aa4df2d07d65b3a609ed2d6b1086e01f23e1235cb",
+      "bytes": 1280044
+    },
+    {
+      "id": "ua-b-log",
+      "kind": "pjsua-log",
+      "path": "ua-b/out/pjsua.log",
+      "sha256": "d5b3f1d2a32feae60726bc0575a069028307b2434ced898b3d194c7011189152",
+      "bytes": 48211
+    },
+    {
+      "id": "ua-b-stdout",
+      "kind": "pjsua-stdout",
+      "path": "ua-b/out/stdout.log",
+      "sha256": "21fe051f1456b77299bf2ac06887daeb8d814bcef5aa60e57a8133ed26793370",
+      "bytes": 3120
+    },
+    {
+      "id": "ua-b-wav-poll",
+      "kind": "wav-poll",
+      "path": "ua-b/out/wavpoll.txt",
+      "sha256": "96513bc334e6bea038b36b6caeddeb1b2027e826d06cfffcd0a2b66d7d9e2b17",
+      "bytes": 9000
+    },
+    {
+      "id": "sbom-pjsua",
+      "kind": "sbom",
+      "path": "sbom/pjsua.spdx.json",
+      "sha256": "a5b486e36684a628a4fc4d368ce125d37ea245100a2505ce3d04d59a27bcc884",
+      "bytes": 90211
+    },
+    {
+      "id": "sbom-rtpengine",
+      "kind": "sbom",
+      "path": "sbom/rtpengine.spdx.json",
+      "sha256": "db8d9624303c7390dbfd3d22d89479b323ad5450bcecbfcd60c430d79b220556",
+      "bytes": 120533
+    },
+    {
+      "id": "bridge-pcap",
+      "kind": "pcap",
+      "path": "capture/bridge.pcap",
+      "sha256": "5e6d497be8f84d5eff0eb4a72185eee47f4d1cc44740660cef47d40d53251268",
+      "bytes": 1904332
+    },
+    {
+      "id": "bridge-stderr",
+      "kind": "tcpdump-stderr",
+      "path": "capture/tcpdump.stderr",
+      "sha256": "a1ed606932ed0e19c07b233dd2785c16e821661319718dddfa9667d6e7562657",
+      "bytes": 161
+    },
+    {
+      "id": "bridge-link-stats",
+      "kind": "link-stats",
+      "path": "capture/bridge-link.json",
+      "sha256": "3b06bf1f69e5e87ded779b73b0d455d78d59b30041de18c0d91eb9b1771a3dab",
+      "bytes": 4410
+    },
+    {
+      "id": "stop-readings",
+      "kind": "observer-readings",
+      "path": "injection/stop-readings.txt",
+      "sha256": "3cf2c9f243ba86a177657a60e9019e54c6c456e7146833f01d51b00976e62348",
+      "bytes": 1532
+    }
+  ],
+  "uas": [
+    {
+      "name": "ua-a",
+      "host": "g0a-host",
+      "image": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+      "argv": [
+        "pjsua",
+        "--null-audio",
+        "--rec-file=/run/pjsua/rec.wav",
+        "--auto-rec",
+        "sip:ua-b@10.89.0.12"
+      ],
+      "wav": "ua-a-wav",
+      "log": "ua-a-log",
+      "stdout": "ua-a-stdout",
+      "wavPoll": "ua-a-wav-poll"
+    },
+    {
+      "name": "ua-b",
+      "host": "g0a-host",
+      "image": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+      "argv": [
+        "pjsua",
+        "--null-audio",
+        "--rec-file=/run/pjsua/rec.wav",
+        "--auto-rec",
+        "--auto-answer=200"
+      ],
+      "wav": "ua-b-wav",
+      "log": "ua-b-log",
+      "stdout": "ua-b-stdout",
+      "wavPoll": "ua-b-wav-poll"
+    }
+  ],
+  "relays": [
+    {
+      "name": "relay-1",
+      "host": "g0a-host",
+      "image": "sha256:a9caba74da432f13b79a1c78f4d6b901eccb362354dc8a7765aea337a8b4d87d",
+      "argv": [
+        "rtpengine",
+        "--config-file=none",
+        "--foreground",
+        "--table=-1"
+      ]
+    }
+  ],
+  "build": {
+    "images": [
+      {
+        "name": "pjsua",
+        "ref": "localhost/dra-voip/pjsua:2.18",
+        "id": "sha256:033ecd8cfb0513ca67850e253443d208ffbe629a33dc13e7cd631f2bc1581beb",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "2.18",
+          "commit": "bd4a7189d83d94237b6f42f3b8274664dbe6ff94",
+          "patch": {
+            "description": "Flush the WAV recorder after every write",
+            "content": "fixture text: flush the WAV file after each write",
+            "sha256": "fd7404b8acc793bd8b8585656854b15d601db8aea3753456ddd2e99d0bd1eb0e"
+          }
+        },
+        "sbom": "sbom-pjsua"
+      },
+      {
+        "name": "rtpengine",
+        "ref": "localhost/dra-voip/rtpengine:mr26.0.1.30",
+        "id": "sha256:a9caba74da432f13b79a1c78f4d6b901eccb362354dc8a7765aea337a8b4d87d",
+        "base": "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+        "aptSnapshot": {
+          "debian": "20261201T000000Z",
+          "debianSecurity": "20261201T000000Z"
+        },
+        "upstream": {
+          "version": "mr26.0.1.30",
+          "commit": "b72a11e868e8a462c84d1129c0b741b752465639"
+        },
+        "sbom": "sbom-rtpengine"
+      },
+      {
+        "name": "kamailio",
+        "ref": "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "id": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",
+        "repoDigest": "ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4",
+        "upstream": {
+          "version": "6.1.6"
+        }
+      }
+    ],
+    "pjsua": {
+      "conferenceBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
+      "configSiteSHA256": "1703e0720c7b699bf5705b0b3d9412b12b5467fb5c95f4a7704c4fd59596a60d"
+    },
+    "tools": {
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "go": "go1.26.11",
+      "containerRuntime": "podman 5.4.2",
+      "pjsua": "2.18",
+      "sipp": "v3.8.0",
+      "nftclock": "0bfb8e689e552ee5df69fce27c60e09bdffe65caf09016ba314559abc253cd6e"
+    },
+    "kernels": [
+      {
+        "host": "g0a-host",
+        "role": "g0a-host",
+        "release": "6.12.88+deb13-amd64"
+      }
+    ]
+  },
+  "kamailio": {
+    "image": "sha256:3cdabdd00fc88f50ed6e05f29d24a1b494a4b212053a61c055abbc3c8a1f334a",
+    "cfgSHA256": "5dcfa3ee5323437035eb659751d7f68ee98ea13a2b34aeb7351fe7b3f61ca135",
+    "setsSHA256": "e96902603dee6828ad2ebefd03640d2b4dd49a2388966487058ab0a330af5ce3",
+    "modparams": {
+      "rtpengine.ping_interval": "60",
+      "rtpengine.ping_mode": "1"
+    },
+    "cfgReads": [
+      {
+        "at": "start",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0"
+      },
+      {
+        "at": "start",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1"
+      },
+      {
+        "at": "end",
+        "group": "core",
+        "name": "use_dns_failover",
+        "value": "0"
+      },
+      {
+        "at": "end",
+        "group": "tm",
+        "name": "cancel_b_method",
+        "value": "1"
+      }
+    ]
+  },
+  "captures": [
+    {
+      "id": "bridge",
+      "host": "g0a-host",
+      "netns": "rootless-netns",
+      "interface": "podman1",
+      "linkType": "EN10MB",
+      "tcpdump": "4.99.5",
+      "libpcap": "1.10.5",
+      "filter": "",
+      "snaplen": 262144,
+      "immediateMode": true,
+      "start": "2026-12-04T15:00:00.25Z",
+      "end": "2026-12-04T15:01:10.75Z",
+      "stderr": "tcpdump: listening on podman1, link-type EN10MB, snapshot length 262144 bytes\n6012 packets captured\n6012 packets received by filter\n0 packets dropped by kernel\n",
+      "stop": {
+        "signal": "SIGINT",
+        "at": "2026-12-04T15:01:10.45Z",
+        "exitCode": 0
+      },
+      "lastPacketAt": "2026-12-04T15:01:09.25Z",
+      "tailComplete": true,
+      "statsPrinted": true,
+      "kernelDrops": 0,
+      "droppedByInterface": null,
+      "promisc": [
+        {
+          "at": "2026-12-04T15:00:00.25Z",
+          "on": true
+        },
+        {
+          "at": "2026-12-04T15:01:10.75Z",
+          "on": true
+        }
+      ],
+      "pcap": "bridge-pcap",
+      "stderrFile": "bridge-stderr",
+      "txDropped": {
+        "before": 12,
+        "after": 15,
+        "stats": "bridge-link-stats"
+      }
+    }
+  ],
+  "captureHealth": [
+    {
+      "capture": "bridge",
+      "ready": {
+        "listeningAt": "2026-12-04T15:00:00.75Z",
+        "callStartAt": "2026-12-04T15:00:02.25Z",
+        "connectAt": "2026-12-04T15:00:02.75Z",
+        "carriesSIP": true,
+        "inviteAndOK": true,
+        "rtpBothWays": true,
+        "ok": true
+      },
+      "continuity": {
+        "control": "ua-b rtp"
+      },
+      "stop": {
+        "intervalEnd": "2026-12-04T15:01:09Z",
+        "ok": true
+      },
+      "drops": {
+        "ok": true
+      },
+      "deliveryNote": "may-not-be-delivered"
+    }
+  ],
+  "directions": [
+    {
+      "callID": "5d0e81@ua-a",
+      "from": "ua-a",
+      "to": "ua-b",
+      "firstRTPOffsetMs": 21.375,
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "endToEnd": {
+          "lost": 2,
+          "denominator": 3000,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": false,
+          "gap": 0,
+          "sender": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "receiver": {
+            "packets": 2999,
+            "duplicates": 1,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        }
+      },
+      "otherSSRCs": [
+        {
+          "ssrc": 305419896,
+          "packets": 3,
+          "legs": [
+            "relayToReceiver"
+          ]
+        }
+      ]
+    },
+    {
+      "callID": "5d0e81@ua-a",
+      "from": "ua-b",
+      "to": "ua-a",
+      "firstRTPOffsetMs": 19.5,
+      "loss": {
+        "senderToRelay": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "relayToReceiver": {
+          "unestimable": "one capture point",
+          "lost": 0,
+          "denominator": 0,
+          "extra": 0,
+          "segments": 0,
+          "receiverOnly": false,
+          "gap": 0
+        },
+        "endToEnd": {
+          "lost": 0,
+          "denominator": 3000,
+          "extra": 0,
+          "segments": 1,
+          "receiverOnly": false,
+          "gap": 0,
+          "sender": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          },
+          "receiver": {
+            "packets": 3000,
+            "duplicates": 0,
+            "reordered": 0,
+            "conflicts": 0
+          }
+        }
+      }
+    }
+  ],
+  "injections": [
+    {
+      "id": "stop",
+      "kind": "stop-relay",
+      "observer": "pidwatch",
+      "host": "g0a-host",
+      "clock": "CLOCK_REALTIME@g0a-host",
+      "target": {
+        "pid": 4242,
+        "startTime": 369839580,
+        "cmdline": "rtpengine --config-file=none --foreground --log-stderr --table=-1 --interface=10.89.0.11!10.89.0.11 --port-min=20000 --port-max=20255 --listen-ng=10.89.0.11:25001"
+      },
+      "observed": true,
+      "eMin": "2026-12-04T15:00:30.25Z",
+      "eMax": "2026-12-04T15:00:30.2513Z",
+      "readings": "stop-readings",
+      "eMinMain": "2026-12-04T15:00:30.25Z",
+      "eMaxMain": "2026-12-04T15:00:30.2513Z",
+      "widthMs": 1.3,
+      "finishedAt": {
+        "value": "2026-12-04T15:00:30.2498Z",
+        "exitCode": 0,
+        "startedAt": "2026-12-04T15:00:01.5Z",
+        "accepted": true
+      },
+      "diedEvent": true
+    }
+  ],
+  "judgments": [
+    {
+      "id": "negative-arrival-ua-a",
+      "direction": {
+        "callID": "5d0e81@ua-a",
+        "from": "ua-a",
+        "to": "ua-b"
+      },
+      "kind": "negative-arrival",
+      "result": "holds",
+      "evidence": [
+        "bridge",
+        "ua-a-wav"
+      ],
+      "evidenceFrom": "2026-12-04T15:00:05.25Z",
+      "evidenceTo": "2026-12-04T15:01:05.75Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": true
+    },
+    {
+      "id": "packets-ua-b",
+      "direction": {
+        "callID": "5d0e81@ua-a",
+        "from": "ua-b",
+        "to": "ua-a"
+      },
+      "kind": "packets",
+      "result": "holds",
+      "evidence": [
+        "bridge",
+        "ua-a-wav"
+      ],
+      "evidenceFrom": "2026-12-04T15:00:05.25Z",
+      "evidenceTo": "2026-12-04T15:01:05.75Z",
+      "inEventUncertainty": false,
+      "maintenanceSensitive": false
+    }
+  ],
+  "g0aBridgeNetfilter": {
+    "netns": "rootless-netns",
+    "brNetfilterLoaded": false,
+    "nfConntrackBridgeLoaded": false,
+    "global": null,
+    "bridge": {
+      "name": "podman1",
+      "nfCallIptables": 0,
+      "nfCallIp6tables": 0,
+      "nfCallArptables": 0
+    },
+    "ruleset": {
+      "before": {
+        "ctRules": false,
+        "natChain": false,
+        "rulesetSHA256": "4c1f8e2a9b3d5f7061a2c4e6f8091b3d5e7f9a1c3e5b7d9f0a2c4e6b8d0f1a3c"
+      },
+      "after": {
+        "ctRules": false,
+        "natChain": false,
+        "rulesetSHA256": "4c1f8e2a9b3d5f7061a2c4e6f8091b3d5e7f9a1c3e5b7d9f0a2c4e6b8d0f1a3c"
+      }
+    },
+    "ipFrag": {
+      "before": {
+        "reasmReqds": 12,
+        "reasmOKs": 6,
+        "reasmFails": 0,
+        "fragOKs": 0,
+        "fragFails": 0,
+        "fragCreates": 0
+      },
+      "after": {
+        "reasmReqds": 12,
+        "reasmOKs": 6,
+        "reasmFails": 0,
+        "fragOKs": 0,
+        "fragFails": 0,
+        "fragCreates": 0
+      }
+    },
+    "containers": {
+      "running": 6,
+      "internal": 6
+    },
+    "load": {
+      "before": {
+        "someAvg10": 0.5,
+        "load1": 1.25,
+        "load5": 1.5,
+        "load15": 1.75
+      },
+      "after": {
+        "someAvg10": 0.75,
+        "load1": 1.5,
+        "load5": 1.5,
+        "load15": 1.75
+      }
+    }
+  },
+  "jbDelay": {
+    "outcome": "pass",
+    "reason": "the lower bound, 443.9 ms, is at least 400 ms and within the anchors' [375, 655] ms",
+    "arrival": "2026-12-04T15:00:30.2181Z",
+    "empty": "2026-12-04T15:00:30.684Z",
+    "latenessMs": 2,
+    "lowerMs": 443.9,
+    "upperMs": 466.9,
+    "anchorLeastMs": 375,
+    "anchorMostMs": 655,
+    "logClockMinMs": -0.264,
+    "logClockMaxMs": 0.442
+  }
+}

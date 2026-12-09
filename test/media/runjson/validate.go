@@ -100,6 +100,8 @@ var enums = map[reflect.Type][]string{
 	reflect.TypeFor[MaintenanceSource](): maintenanceSources,
 	reflect.TypeFor[MonitorEnd]():        {"stopped", "failed-to-start", "exited-early", "lost"},
 	reflect.TypeFor[G0aNetns]():          {"rootless-netns", "host"},
+
+	reflect.TypeFor[JBOutcome](): {"pass", "fail", "undetermined", "invalid"},
 }
 
 // reasonCategories classify reasons. The first seven say why a judgment
@@ -186,6 +188,9 @@ func (r Run) Validate() error {
 	c.monitors(&r)
 	c.kernelState(&r)
 	c.g0aBridgeNetfilter(&r)
+	if r.JBDelay != nil && r.CaseID != "T2" {
+		c.add("jbDelay", "is only for T2")
+	}
 	c.judgmentWindows(&r)
 	c.monitorVoid(&r)
 	c.judgmentRules(&r)

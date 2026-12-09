@@ -1157,6 +1157,31 @@ type Run struct {
 	Lab    *Lab    `json:"lab,omitempty"`
 	// G0aBridgeNetfilter is the netfilter state of the G0a netns.
 	G0aBridgeNetfilter *G0aBridgeNetfilter `json:"g0aBridgeNetfilter,omitempty"`
+	// JBDelay is set only for T2.
+	JBDelay *JBDelay `json:"jbDelay,omitempty"`
+}
+
+// JBOutcome is what T2 concludes from its jitter buffer delay.
+type JBOutcome string
+
+// JBDelay is T2's jitter buffer delay of ua-b's last RTP from relay-1
+// before the stop, from its arrival at the bridge to its playout. Lower
+// and upper bound it from Empty, ua-b's first log line of an empty jitter
+// buffer after Arrival, and LatenessMs, how late that line's tick ran; the
+// recording anchors bound it again. ua-b's log clock less the capture's
+// is in [LogClockMinMs, LogClockMaxMs). A value not measured is null.
+type JBDelay struct {
+	Outcome       JBOutcome  `json:"outcome"`
+	Reason        string     `json:"reason"`
+	Arrival       *time.Time `json:"arrival"`
+	Empty         *time.Time `json:"empty"`
+	LatenessMs    *float64   `json:"latenessMs"`
+	LowerMs       *float64   `json:"lowerMs"`
+	UpperMs       *float64   `json:"upperMs"`
+	AnchorLeastMs *float64   `json:"anchorLeastMs"`
+	AnchorMostMs  *float64   `json:"anchorMostMs"`
+	LogClockMinMs *float64   `json:"logClockMinMs"`
+	LogClockMaxMs *float64   `json:"logClockMaxMs"`
 }
 
 // fieldError is a problem with the value at a JSON path.
