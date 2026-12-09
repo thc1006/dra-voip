@@ -143,3 +143,23 @@ func TestStopRelaySetups(t *testing.T) {
 		}
 	}
 }
+
+func TestSelfTest5(t *testing.T) {
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "selftest", Variant: "5"}}, topology.G0b(), m01)
+	if err != nil || !slices.Equal(su.kamailio.OfferFlags, []string{"force-transcoding"}) ||
+		!slices.Equal(su.timed, []g0a.Timed{{After: 5 * time.Second, ID: "query"}}) {
+		t.Fatalf("setup %+v, %v; want force-transcoding and the query at 5 s", su, err)
+	}
+	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) { return "d6:result2:oke", "", nil }}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
+	if err := queryRelay(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", "call-7"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/ngquery -ng 10.77.0.11:25001 -call-id call-7") {
+		t.Errorf("commands %q", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.QueryFile)); err != nil || string(b) != "d6:result2:oke" {
+		t.Errorf("%s: %q, %v", g0a.QueryFile, b, err)
+	}
+}

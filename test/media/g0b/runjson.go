@@ -844,7 +844,8 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 			fileEntry{"chronyd-" + m, "chronyd-log", "lab/chronyd-" + m + ".txt"})
 	}
 	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"},
-		fileEntry{"nftclock-stderr", "harness-log", nftclockStderr}, fileEntry{"nft-table-after", "nft-counters", tableAfter})
+		fileEntry{"nftclock-stderr", "harness-log", nftclockStderr}, fileEntry{"nft-table-after", "nft-counters", tableAfter},
+		fileEntry{"ng-query", "ng-query", g0a.QueryFile})
 	for _, id := range []string{g0a.PreBlockID, g0a.BlockID, g0a.UnblockID, g0a.StopID} {
 		list = append(list, fileEntry{id + "-readings", "observer-readings", "injections/" + id + ".readings.txt"})
 	}

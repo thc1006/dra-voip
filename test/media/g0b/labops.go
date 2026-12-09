@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -355,6 +356,14 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			return time.Time{}, err
 		}
 	}
+	tools := path.Join(RunsDir, rc.RunID+"-tools")
+	if slices.ContainsFunc(su.timed, func(t g0a.Timed) bool { return t.ID == queryID }) {
+		vm, _ := o.d.Lab.HostOf(t.Relays[0].Name)
+		defer func() { _, _ = o.d.vm(context.WithoutCancel(ctx), vm.Name, "rm", "-rf", "--", tools) }()
+		if err := pushTool(ctx, o.d, rc.Dir, vm, "ngquery", tools); err != nil {
+			return time.Time{}, err
+		}
+	}
 	want := ""
 	for _, w := range o.wantImages() {
 		if w.Ref == g0a.PjsuaImage {
@@ -385,8 +394,15 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		ierr = atTimes(ctx, o.d, func(ctx context.Context) (time.Time, error) {
 			return g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(callee.IP, t.SIPPort), ended, 30*time.Second)
 		}, su.timed, func(tm g0a.Timed) error {
-			if tm.Kind == "stop-relay" {
+			switch {
+			case tm.Kind == "stop-relay":
 				return w.stop(ctx)
+			case tm.ID == queryID:
+				inv, err := g0a.CallerInvite(ctx, pcap, t, c, ended)
+				if err != nil {
+					return fmt.Errorf("no Call-ID for the query: %w", err)
+				}
+				return queryRelay(ctx, o.d, rc, tools, inv.CallID)
 			}
 			return h.load(tm)
 		})

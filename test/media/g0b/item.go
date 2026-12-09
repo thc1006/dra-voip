@@ -125,6 +125,10 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		m := g0a.SelfTest4aMix(t)
 		return setup{mix: &m}, nil
 	}
+	if it.CaseID == "selftest" && it.Variant == "5" {
+		return setup{kamailio: kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.ForceTranscoding}},
+			timed: []g0a.Timed{{After: g0a.QueryAfter, ID: queryID}}}, nil
+	}
 	if v, ok := g0a.SelfTests[it.Variant]; ok && it.CaseID == "selftest" {
 		return setup{kamailio: v}, nil
 	}
