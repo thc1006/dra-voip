@@ -28,7 +28,8 @@ import (
 // its verdict, as an administrator asks for a database the node refuses.
 // It holds the node's locks, socket and the lock file in dir, throughout,
 // and fails at once while a node holds them. It checks dir and recovers
-// what a crash left first, as a start does.
+// what a crash left first, as a start does. A state.db that is a new
+// database with a marker is archived already.
 func ArchiveUnreadable(dir, socket, productUUID, bootID string, now time.Time) (arch string, err error) {
 	lock, err := AcquireLock(socket, filepath.Join(dir, filepath.Base(LockPath)))
 	if err != nil {
@@ -40,6 +41,10 @@ func ArchiveUnreadable(dir, socket, productUUID, bootID string, now time.Time) (
 	}
 	if _, r := Recover(context.Background(), dir, bootID, now); r.Verdict != 0 {
 		return "", fmt.Errorf("recovery before the archive: %v: %s", r.Verdict, r.Evidence)
+	}
+	// A run that stopped after its new database was finished just now.
+	if r := Inspect(context.Background(), filepath.Join(dir, DBName)); r.Fresh && r.Marker != nil {
+		return filepath.Dir(r.Marker.Path), nil
 	}
 	return ArchiveDB(dir, productUUID, bootID, "archive-unreadable", now)
 }

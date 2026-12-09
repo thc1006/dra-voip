@@ -29,8 +29,9 @@ import (
 // Recover finishes or undoes what a crash left in dir when NewDBName is
 // there, deciding by the contents of both files, not their names. It
 // returns what it did, for the node's Event, and a refusal: Unreadable
-// when either file is one this binary does not read, which it leaves
-// alone, and Incomplete when it could not decide or act. The node calls
+// when either file is one this binary does not read and not part of a
+// corruption path, which it leaves alone, and Incomplete when it could
+// not decide or act. The node calls
 // it after CheckStateDir and before Verify.
 func Recover(ctx context.Context, dir, bootID string, now time.Time) (string, Report) {
 	path, newPath := filepath.Join(dir, DBName), filepath.Join(dir, NewDBName)
@@ -38,46 +39,61 @@ func Recover(ctx context.Context, dir, bootID string, now time.Time) (string, Re
 		return "", Report{}
 	}
 	nr := Inspect(ctx, newPath)
-	_, err := os.Lstat(path)
-	hasOld := err == nil
+	_, serr := os.Lstat(path)
+	hasOld := serr == nil
 	var or Report
 	if hasOld {
 		or = Inspect(ctx, path)
 	}
-	for _, r := range []Report{nr, or} {
-		if r.Verdict == Unreadable {
-			return "", r
-		}
+	var done string
+	var err error
+	if hasOld {
+		// A marker finds the archived file without reading it, so the
+		// path goes on even when this binary does not read that file.
+		done, err = resumed(dir, nr, or)
 	}
-	done, err := recovered(dir, bootID, now, nr, or, hasOld)
+	if done == "" && err == nil {
+		for _, r := range []Report{nr, or} {
+			if r.Verdict == Unreadable {
+				return "", r
+			}
+		}
+		done, err = recovered(dir, bootID, now, nr, hasOld)
+	}
 	if err != nil {
 		return done, Report{Verdict: Incomplete, Evidence: err.Error()}
 	}
 	return done, Report{}
 }
 
-// recovered acts on nr and or, the reports of NewDBName and of DBName,
-// which is there when hasOld is set.
-func recovered(dir, bootID string, now time.Time, nr, or Report, hasOld bool) (string, error) {
+// resumed goes on with a corruption path that stopped before its
+// exchange, or after it: nr and or are the reports of NewDBName and
+// DBName. It does nothing when neither is a new database marking the
+// other.
+func resumed(dir string, nr, or Report) (string, error) {
 	path, newPath := filepath.Join(dir, DBName), filepath.Join(dir, NewDBName)
-	if hasOld {
-		// The corruption path stopped before its exchange, or after it.
-		if ok, err := markerOf(dir, nr, path); err != nil || ok {
-			if err == nil {
-				err = exchange(dir)
-			}
-			if err != nil {
-				return "", err
-			}
-			return "exchanged the corrupt state.db with its new database", archiveOld(dir, nr.Marker.Path)
+	if ok, err := markerOf(dir, nr, path); err != nil || ok {
+		if err == nil {
+			err = exchange(dir)
 		}
-		if ok, err := markerOf(dir, or, newPath); err != nil || ok {
-			if err != nil {
-				return "", err
-			}
-			return "archived the corrupt state database", archiveOld(dir, or.Marker.Path)
+		if err != nil {
+			return "", err
 		}
+		return "exchanged the corrupt state.db with its new database", archiveOld(dir, nr.Marker.Path)
 	}
+	if ok, err := markerOf(dir, or, newPath); err != nil || ok {
+		if err != nil {
+			return "", err
+		}
+		return "archived the corrupt state database", archiveOld(dir, or.Marker.Path)
+	}
+	return "", nil
+}
+
+// recovered acts on nr, the report of NewDBName, when it is not part of
+// a corruption path; DBName is there when hasOld is set.
+func recovered(dir, bootID string, now time.Time, nr Report, hasOld bool) (string, error) {
+	path, newPath := filepath.Join(dir, DBName), filepath.Join(dir, NewDBName)
 	if nr.Verdict == Incomplete {
 		return "", errors.New(nr.Evidence)
 	}

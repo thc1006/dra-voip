@@ -18,9 +18,12 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // The archive waits for no node: it fails while one holds the locks and
@@ -55,4 +58,43 @@ func TestArchiveUnreadable(t *testing.T) {
 		t.Error("the archived file differs")
 	}
 	archived(t, dir, old)
+}
+
+// An archive of a database this binary does not read, stopped before or
+// after its exchange, is finished by the next run, which archives the
+// file once.
+func TestArchiveUnreadableInterrupted(t *testing.T) {
+	for _, swapped := range []bool{false, true} {
+		dir := stateDir(t)
+		if err := os.Remove(filepath.Join(dir, NewDBName)); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, DBName)
+		b, _ := os.ReadFile(path)
+		b = newerSchema(t, path, b)
+		old, _ := os.Stat(path)
+		socket := socketName(t, "run")
+		exchangeOnce := renameExchange
+		renameExchange = func(string) error { return syscall.EINVAL }
+		if swapped {
+			// Exchange, then stop before the archive rename.
+			renameExchange = func(dir string) error { return errors.Join(exchangeOnce(dir), syscall.EIO) }
+		}
+		_, err := ArchiveUnreadable(dir, socket, testMeta.ProductUUID, testBootID, testNow)
+		renameExchange = exchangeOnce
+		if err == nil {
+			t.Fatalf("swapped %t: the run did not stop", swapped)
+		}
+		arch, err := ArchiveUnreadable(dir, socket, testMeta.ProductUUID, testBootID, testNow.Add(time.Second))
+		if err != nil {
+			t.Fatalf("swapped %t: the next run: %v", swapped, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(arch, DBName)); !bytes.Equal(got, b) {
+			t.Errorf("swapped %t: the archived file differs", swapped)
+		}
+		archived(t, dir, old)
+		if es, _ := os.ReadDir(filepath.Join(dir, "archive")); len(es) != 1 {
+			t.Errorf("swapped %t: %d archive directories, want the run's only", swapped, len(es))
+		}
+	}
 }

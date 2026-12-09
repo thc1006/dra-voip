@@ -43,11 +43,11 @@ func archived(t *testing.T, dir string, old fs.FileInfo) {
 	}
 }
 
-// stoppedBeforeExchange leaves dir as the corruption path does when it
-// stops after the new database, and returns the old file's info.
-func stoppedBeforeExchange(t *testing.T) (string, fs.FileInfo) {
+// stoppedBeforeExchange leaves the directory of path, a state.db, as the
+// corruption path does when it stops after the new database, and returns
+// the directory and the old file's info.
+func stoppedBeforeExchange(t *testing.T, path string) (string, fs.FileInfo) {
 	t.Helper()
-	path, _ := created(t)
 	old, _ := os.Stat(path)
 	defer func(f func(string) error) { renameExchange = f }(renameExchange)
 	renameExchange = func(string) error { return syscall.EINVAL }
@@ -67,7 +67,8 @@ func recoverIn(t *testing.T, dir, want string) {
 
 // A path stopped before its exchange goes on from the exchange.
 func TestRecoverExchange(t *testing.T) {
-	dir, old := stoppedBeforeExchange(t)
+	path, _ := created(t)
+	dir, old := stoppedBeforeExchange(t, path)
 	recoverIn(t, dir, "exchanged")
 	archived(t, dir, old)
 }
@@ -75,7 +76,8 @@ func TestRecoverExchange(t *testing.T) {
 // After the exchange the old file may not read at all: its inode and
 // size are enough to finish the path, and no file is removed.
 func TestRecoverArchiveUnreadable(t *testing.T) {
-	dir, old := stoppedBeforeExchange(t)
+	path, _ := created(t)
+	dir, old := stoppedBeforeExchange(t, path)
 	if err := exchange(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -182,4 +184,36 @@ func TestRecoverOnlyNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	recoverIn(t, dir, "set state.db.new aside")
+}
+
+// newerSchema writes path as b with meta/schema 2, which this binary
+// does not read, and returns the new bytes.
+func newerSchema(t *testing.T, path string, b []byte) []byte {
+	t.Helper()
+	return edited(t, path, b, func(tx *bolt.Tx) error {
+		m, err := readMeta(tx)
+		m.Schema = 2
+		return errors.Join(err, putMeta(tx, m))
+	})
+}
+
+// A corruption path of a file this binary does not read goes on from
+// either point a crash leaves: the marker finds the file without reading it.
+func TestRecoverUnreadableArchive(t *testing.T) {
+	for _, swapped := range []bool{false, true} {
+		path, b := created(t)
+		b = newerSchema(t, path, b)
+		dir, old := stoppedBeforeExchange(t, path)
+		if swapped {
+			if err := exchange(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recoverIn(t, dir, "")
+		archived(t, dir, old)
+		mk := firstMarker(t, filepath.Join(dir, DBName))
+		if got, _ := os.ReadFile(mk.Path); !bytes.Equal(got, b) {
+			t.Errorf("swapped %t: the archived file differs", swapped)
+		}
+	}
 }
