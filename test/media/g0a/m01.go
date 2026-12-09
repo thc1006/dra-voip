@@ -48,7 +48,8 @@ type deps struct {
 	// noAutoRec, whether the callee runs without --auto-rec; calleeEnv,
 	// the environment of the callee's wrapper; beside, a second call whose
 	// caller starts besideAfter after the first's; pidwatch, the host path
-	// of pidwatch, which then watches relay-1 for a stop.
+	// of pidwatch, which then watches relay-1 for a stop; marks, the host
+	// path of the injector, which then marks the capture around the call.
 	extra       int
 	nft, pin    bool
 	variant     kamailiocfg.Variant
@@ -59,6 +60,7 @@ type deps struct {
 	beside      *Call
 	besideAfter time.Duration
 	pidwatch    string
+	marks       string
 	// rules are nft rules whose kernel modules must be loaded before the
 	// run starts anything.
 	rules []string
@@ -111,7 +113,16 @@ func runSession(ctx context.Context, d deps, t topology.Topology, dir, runID str
 		calleeArgs = slices.DeleteFunc(calleeArgs, func(a string) bool { return a == "--auto-rec" })
 	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
-		return r.call(ctx, c, callerArgs, calleeArgs, nil)
+		if d.marks == "" {
+			return r.call(ctx, c, callerArgs, calleeArgs, nil)
+		}
+		if err := r.mark(ctx, d.marks, "before"); err != nil {
+			return err
+		}
+		if err := r.call(ctx, c, callerArgs, calleeArgs, nil); err != nil {
+			return err
+		}
+		return r.mark(ctx, d.marks, "after")
 	})
 }
 

@@ -61,6 +61,9 @@ type CallRecord struct {
 	// for it; End, that of the 200 for the caller's BYE. Zero if none.
 	Connect, End time.Time
 	Injections   []runjson.Injection
+	// Markers are the markers sent before and after the call, if it has
+	// no traffic of its own; SeenAt is left to the capture's health.
+	Markers []runjson.Marker
 }
 
 // Image is an image a run used: its ID with the sha256: prefix, and for

@@ -121,16 +121,7 @@ func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.Inje
 		Clock: "CLOCK_REALTIME@" + role, Readings: runjson.ID(id + "-readings")}
 	var out []byte
 	if err == nil {
-		s := containers.Spec{Name: containerName(r.t, "injector"), Image: NftHelperImage, Labels: r.labels,
-			Network: r.t.Network, IP: r.t.Injector.IP, CapAdd: caps,
-			Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/injector", ReadOnly: true}},
-			Args:   append([]string{"injector"}, args...)}
-		if err = r.room(); err == nil {
-			r.containers = append(r.containers, s.Name)
-			r.live++
-			out, err = r.rt.RunOnce(ctx, r.byID(s))
-			r.live--
-		}
+		out, err = r.runInjector(ctx, bin, caps, args...)
 	}
 	var sent []time.Time
 	for l := range strings.Lines(string(out)) {
@@ -156,4 +147,61 @@ func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.Inje
 		werr = os.WriteFile(filepath.Join(r.dir, "injections", id+".readings.txt"), out, 0o644)
 	}
 	return r.step("write "+string(in.Readings), werr)
+}
+
+// runInjector runs injector, at host path bin, with args in a one-shot
+// container at the injector's address, with capabilities caps.
+func (r *runner) runInjector(ctx context.Context, bin string, caps []string, args ...string) ([]byte, error) {
+	s := containers.Spec{Name: containerName(r.t, "injector"), Image: NftHelperImage, Labels: r.labels,
+		Network: r.t.Network, IP: r.t.Injector.IP, CapAdd: caps,
+		Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/injector", ReadOnly: true}},
+		Args:   append([]string{"injector"}, args...)}
+	if err := r.room(); err != nil {
+		return nil, err
+	}
+	r.containers = append(r.containers, s.Name)
+	r.live++
+	out, err := r.rt.RunOnce(ctx, r.byID(s))
+	r.live--
+	return out, err
+}
+
+// markersFile holds what the injector printed for a run's markers, which
+// go to discardPort on relay-1.
+const (
+	markersFile = "capture/markers.txt"
+	discardPort = 9
+)
+
+// mark sends the marker for side from the injector, at host path bin, to
+// relay-1's discard port: for a call with no traffic of its own, markers
+// before and after it show the capture ran (8.1). One it could not send
+// is a problem of the run, which goes on.
+func (r *runner) mark(ctx context.Context, bin string, side runjson.MarkerSide) error {
+	sum, _, err := hashFile(bin)
+	if err != nil {
+		return r.step("hash injector", err)
+	}
+	r.logf("injector %s, sha256 %s", bin, sum)
+	to := netip.AddrPortFrom(r.t.Relays[0].IP, discardPort)
+	out, err := r.runInjector(ctx, bin, nil, "mark", "-to", to.String(), "-run", r.runID, "-when", string(side))
+	f := strings.Fields(string(out))
+	if err == nil && (len(f) != 4 || f[0] != "mark" || f[1] != string(side)) {
+		err = fmt.Errorf("injector printed %q", out)
+	}
+	var ns int64
+	if err == nil {
+		ns, err = strconv.ParseInt(f[2], 10, 64)
+	}
+	if err != nil {
+		r.problem(fmt.Sprintf("marker %s: %v", side, err))
+		return nil
+	}
+	r.rec.Call.Markers = append(r.rec.Call.Markers, runjson.Marker{ID: "mark-" + string(side), Side: side, SentAt: time.Unix(0, ns).UTC()})
+	w, err := os.OpenFile(filepath.Join(r.dir, markersFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err == nil {
+		_, err = w.Write(out)
+		err = errors.Join(err, w.Close())
+	}
+	return r.step("mark "+string(side), err)
 }

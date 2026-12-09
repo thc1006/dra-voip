@@ -93,7 +93,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		case "stop-relay":
 			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, nil)
 		case "wrong-advertised-ip":
-			d.advertise = WrongAdvertisedIP
+			d.advertise, d.nft, d.marks = WrongAdvertisedIP, true, bins.Injector
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		}
 	case "T6":
@@ -103,7 +103,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 			d.calleeEnv = map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		case "wrong-ip-no-auto-rec":
-			d.advertise = WrongAdvertisedIP
+			d.advertise, d.nft, d.marks = WrongAdvertisedIP, true, bins.Injector
 			fallthrough
 		case "no-auto-rec":
 			d.noAutoRec = true
