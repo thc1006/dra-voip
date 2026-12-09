@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -87,6 +88,11 @@ func TestUARuns(t *testing.T) {
 			t.Fatalf("%v: %+v, %v", tc.item, uas, err)
 		}
 		callee, caller := uas[0], uas[1]
+		stop := map[bool]uintptr{false: reflect.ValueOf(StopUA).Pointer(), true: reflect.ValueOf(g0a.WaitUAExit).Pointer()}
+		if killed := tc.exit != 0; reflect.ValueOf(callee.stop).Pointer() != stop[killed] || reflect.ValueOf(caller.stop).Pointer() != stop[false] {
+			t.Errorf("%v: the callee is stopped by its wrapper's kill %v, the caller by q %v; want the callee waited for %v",
+				tc.item, reflect.ValueOf(callee.stop).Pointer() == stop[true], reflect.ValueOf(caller.stop).Pointer() == stop[false], killed)
+		}
 		if !maps.Equal(callee.spec.Env, tc.env) || callee.exit != tc.exit || caller.spec.Env != nil || caller.exit != 0 ||
 			callee.spec.Name != "dravoip-g0b-ua-b" || !slices.Contains(callee.spec.Args, "--auto-rec") {
 			t.Errorf("%v: callee env %v, exit %d, name %s; caller env %v, exit %d; want env %v, exit %d",
