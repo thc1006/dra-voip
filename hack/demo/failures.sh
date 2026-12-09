@@ -16,8 +16,13 @@
 
 # Usage: hack/demo/failures.sh OUT_DIR
 #
-# Two failures the G1 objects stop, shown on the cluster that
-# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left, once relay-2 is deleted. A
+# Failures the G1 objects stop, shown on the cluster that DEMO_KEEP=1
+# hack/demo/demo.sh OUT_DIR left. First, while relay-2 runs and its block
+# is Starting with no BlockQuarantine, a process of worker2's node binds
+# a port in the media range of the block: within two scans the block
+# is Quarantined with one BlockQuarantine, relay-2 is killed, and once
+# relay-2 is deleted the device stays Quarantined, so relay-4, which only
+# worker2 may run, cannot be scheduled. Then, with relay-2 gone, a
 # copy of relay-3 with a second container on the same claim, where a
 # second process would ask for the block's epoch, is denied by the chart's
 # admission policy, also to voip-controller. dra-voip-node
@@ -45,6 +50,7 @@ set -o errexit -o nounset -o pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 name=dravoip-g1-demo
 worker=$name-worker
+worker2=$name-worker2
 ns=voip-ns1
 
 if (($# != 1)) || [[ ! -f $1/manifests.yaml ]]; then
@@ -83,8 +89,65 @@ granted_slices() {
     {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
 }
 
-# The demo leaves relay-2 on the other worker.
+# slice_shows STATE: worker2's slice, saved to OUT_DIR, shows $device2 in
+# STATE.
+slice_shows() {
+  "${kubectl[@]}" get resourceslices --field-selector "spec.nodeName=$worker2" -o json >"$out/slices-$worker2.json" &&
+    jq -e --arg d "$device2" --arg s "$1" \
+      'any(.items[].spec.devices[]?; .name == $d and any(.taints[]?; .key == "dra.voip/state" and .value == $s))' \
+      "$out/slices-$worker2.json" >/dev/null
+}
+
+say "a foreign socket in a block"
+eo2=$("${kubectl[@]}" get endpointownerships -o json |
+  jq --arg n "$worker2" 'first(.items[] | select(.spec.owners[-1].nodeName == $n))')
+device2=$(jq -r '.spec.blocks[0].name' <<<"$eo2")
+addr=$(jq -r '"\(.spec.localIP):\(.spec.blocks[0].mediaLast)"' <<<"$eo2")
+# Otherwise a quarantine of relay-2's own sockets would pass for the
+# foreign socket's.
+slice_shows Starting || fail "$device2 is not Starting before the bind; see $out/slices-$worker2.json"
+"${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines-before.json"
+jq -e --arg d "$device2" 'all(.items[]; .spec.block != $d)' "$out/blockquarantines-before.json" >/dev/null ||
+  fail "$device2 has a BlockQuarantine before the bind; see $out/blockquarantines-before.json"
+"${kubectl[@]}" get pod relay-2 -n voip-ns2 -o json >"$out/relay-2-before.json"
+jq -e '.status.containerStatuses[]? | select(.name == "relay") | .state.running' "$out/relay-2-before.json" >/dev/null ||
+  fail "relay-2 does not run before the bind; see $out/relay-2-before.json"
+# Not relay-2's: a process of the node, in its own PID namespace.
+podman exec -d "$worker2" perl -MIO::Socket::INET -e \
+  'my $s = IO::Socket::INET->new(Proto => "udp", LocalAddr => $ARGV[0]) or die "bind $ARGV[0]: $!\n"; sleep 600' "$addr"
+# Two scans, 5 s apart, and the API's latency.
+tries=15
+until slice_shows Quarantined; do
+  if ! ((--tries)); then
+    podman exec "$worker2" cat /proc/net/udp >"$out/udp-$worker2.txt" || true
+    "${kubectl[@]}" logs -n dra-voip-system --tail=-1 "$("${kubectl[@]}" get pods -n dra-voip-system -o name \
+      -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker2")" >"$out/node-$worker2.log" || true
+    fail "$device2 is not Quarantined 15 s after a socket was bound to $addr; see $out/udp-$worker2.txt and $out/node-$worker2.log"
+  fi
+  sleep 1
+done
+"${kubectl[@]}" get blockquarantines -o json >"$out/blockquarantines.json"
+n=$(jq --arg d "$device2" '[.items[] | select(.spec.block == $d)] | length' "$out/blockquarantines.json")
+[[ $n == 1 ]] || fail "$n BlockQuarantines of $device2, want 1; see $out/blockquarantines.json"
+jq -e --arg d "$device2" --arg n "$worker2" 'any(.items[].spec; .block == $d and .node == $n and .reason == "ForeignSocket")' \
+  "$out/blockquarantines.json" >/dev/null || fail "the BlockQuarantine of $device2 is not for ForeignSocket; see $out/blockquarantines.json"
+tries=30
+until "${kubectl[@]}" get pod relay-2 -n voip-ns2 -o json >"$out/relay-2.json" &&
+  jq -e '.status.containerStatuses[]? | select(.name == "relay") | .state.terminated.exitCode == 137' "$out/relay-2.json" >/dev/null; do
+  ((--tries)) || fail "relay-2 was not killed within 30 s of the quarantine; see $out/relay-2.json"
+  sleep 1
+done
 "${kubectl[@]}" delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true --timeout=120s
+slice_shows Quarantined || fail "$device2 is no longer Quarantined once relay-2 is gone"
+"${kubectl[@]}" patch -n voip-ns2 configmap voip-relays --type merge -p "{\"data\": {\"relay-4\": \"$worker2\"}}"
+tries=60
+until "${kubectl[@]}" get pod relay-4 -n voip-ns2 -o json >"$out/relay-4.json" &&
+  jq -e '.spec.nodeName == null and any(.status.conditions[]?; .type == "PodScheduled" and .reason == "Unschedulable" and
+    (.message | contains("cannot allocate all claims")))' "$out/relay-4.json" >/dev/null; do
+  ((--tries)) || fail "relay-4 was not found unschedulable within 60 s; see $out/relay-4.json"
+  sleep 1
+done
+"${kubectl[@]}" delete -n voip-ns2 pod/relay-4 --wait=true --timeout=120s
 
 say "a second container for one claim"
 # relay-3's spec as voip-controller made it, without what the scheduler set.
