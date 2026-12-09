@@ -39,8 +39,9 @@ import (
 
 const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            -machine-uuid-from virsh|file -source DOMAIN|FILE [-incarnation N]
+           [-kubeconfig FILE]
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
-           -machine-uuid UUID -incarnation N
+           -machine-uuid UUID -incarnation N [-kubeconfig FILE]
        dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
        dra-voip-plan plan -inventory FILE -o FILE
 
@@ -65,17 +66,24 @@ plan checks the blocks of an inventory FILE and writes each record's blocks,
 named by device name, to a new file -o. It prints a line for each wrong field
 or collision and then writes nothing.
 
+The subcommands that reach the cluster use -kubeconfig, or else
+$KUBECONFIG, ~/.kube/config or the in-cluster configuration.
+
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
 func main() { os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // newClient connects to the cluster; a seam for tests.
-var newClient = func() (plan.Client, error) {
-	return nil, errors.New("this build has no cluster client")
+var newClient = func(kubeconfig string) (plan.Client, error) {
+	kc, eo, err := newKube(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return plan.NewClient(kc, eo), nil
 }
 
 // newKube connects to the cluster; a seam for tests.
-var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Records, error) {
+var newKube = func(kubeconfig string) (kubernetes.Interface, plan.Ownerships, error) {
 	cfg, err := kube.RESTConfig(kubeconfig)
 	if err != nil {
 		return nil, nil, err
@@ -183,6 +191,7 @@ func enroll(ctx context.Context, args []string, stdout io.Writer) error {
 	f.StringVar(&from, "machine-uuid-from", "", "")
 	f.StringVar(&source, "source", "", "")
 	f.Int64Var(&o.Incarnation, "incarnation", 0, "")
+	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -197,7 +206,7 @@ func enroll(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	o.MachineUUID = m
-	c, err := newClient()
+	c, err := newClient(*kubeconfig)
 	if err != nil {
 		return err
 	}
@@ -216,6 +225,7 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 	f.StringVar(&o.Node, "node", "", "")
 	f.StringVar(&o.MachineUUID, "machine-uuid", "", "")
 	f.Int64Var(&o.Incarnation, "incarnation", 0, "")
+	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -225,7 +235,7 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := checkName(o.Realm, o.LocalIP); err != nil {
 		return err
 	}
-	c, err := newClient()
+	c, err := newClient(*kubeconfig)
 	if err != nil {
 		return err
 	}

@@ -51,15 +51,34 @@ func (f *fakeClient) Create(_ context.Context, r *plan.Record) error {
 }
 func (f *fakeClient) SystemUUID(context.Context, string) (string, error) { return machine, nil }
 
-func connect(t *testing.T, c plan.Client) {
+// connect makes c the cluster and returns the kubeconfig of the last
+// connection.
+func connect(t *testing.T, c plan.Client) *string {
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func() (plan.Client, error) {
+	kubeconfig := new(string)
+	newClient = func(k string) (plan.Client, error) {
+		*kubeconfig = k
 		if c == nil {
 			t.Error("connected to the cluster")
 			return nil, errors.New("no client")
 		}
 		return c, nil
+	}
+	return kubeconfig
+}
+
+func TestKubeconfigFlag(t *testing.T) {
+	c := &fakeClient{}
+	for _, args := range [][]string{
+		{"enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid-from", "file", "-source", uuidFile(t, machine)},
+		{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-incarnation", "3"},
+	} {
+		kubeconfig := connect(t, c)
+		var stdout, stderr bytes.Buffer
+		if rc := Main(append(args, "-kubeconfig", "/k"), &stdout, &stderr); rc != 0 || *kubeconfig != "/k" {
+			t.Errorf("%s: exit %d, kubeconfig %q, stderr %q; want 0 and /k", args[0], rc, *kubeconfig, stderr.String())
+		}
 	}
 }
 
