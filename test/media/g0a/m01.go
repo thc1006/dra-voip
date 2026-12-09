@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -308,8 +309,10 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		}
 		u, _ := t.UA(ua.name) // checked by CallerArgs
 		s := uaSpec(t, r.dir, r.labels, u, ua.args)
-		if ua.name == c.Callee {
-			s.Env = r.d.calleeEnv
+		if ua.name == c.Callee && len(r.d.calleeEnv) > 0 {
+			s.Env = maps.Clone(r.d.calleeEnv)
+			s.Env[connectFileEnv] = connectFile
+			r.logf("%s schedule: %v", s.Name, s.Env)
 		}
 		r.logf("%s pjsua argv:\n\t%s", s.Name, strings.Join(ua.args, "\n\t"))
 		if err := r.start(ctx, s, ua.args); err != nil {
@@ -322,6 +325,11 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 			if err := r.pinRelay(ctx, ua.name); err != nil {
 				return err
 			}
+		}
+	}
+	if len(r.d.calleeEnv) > 0 {
+		if err := r.giveConnect(ctx, c); err != nil {
+			return err
 		}
 	}
 	if during != nil {
@@ -359,6 +367,9 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 			}
 		}
 		errs = append(errs, r.step(step, err))
+	}
+	if len(r.d.calleeEnv) > 0 {
+		r.checkConnect(c)
 	}
 	return errors.Join(errs...)
 }

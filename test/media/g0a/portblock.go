@@ -144,8 +144,11 @@ func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []timed) error {
 	return nil
 }
 
-// connect waits for c's connect and records it.
+// connect waits for c's connect and records it, once.
 func (r *runner) connect(ctx context.Context, c Call) (time.Time, error) {
+	if !r.rec.Call.Connect.IsZero() {
+		return r.rec.Call.Connect, nil
+	}
 	at, err := r.waitConnect(ctx, c)
 	r.rec.Call.Connect = at
 	return at, r.step("call connect", err)
