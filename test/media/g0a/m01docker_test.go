@@ -72,7 +72,11 @@ func dockerM01Host(t *testing.T) (*fake, *containers.Runtime) {
 		on("host cat /proc/net/snmp", fixed(snmpIdle, nil)).
 		on("host ip -s -j link show "+dockerBridge, fixed(linkStats("0"), nil)).
 		on("host sudo -n tcpdump --version", fixed("tcpdump version 4.99.4\nlibpcap version 1.10.4\n", nil)).
-		on("host ip -o link show "+dockerBridge, fixed(strings.ReplaceAll(linkPromisc, "podman4", dockerBridge), nil))
+		on("host ip -o link show "+dockerBridge, fixed(strings.ReplaceAll(linkPromisc, "podman4", dockerBridge), nil)).
+		on("host lsmod", fixed(lsmodBrNF, nil)).
+		on("host sh -c "+catOrAbsent+" sh /proc/sys/net/bridge/", fixed("0\n", nil)).
+		on("host ip -d -j link show "+dockerBridge, fixed(bridgeLinkJ, nil)).
+		on("host sudo -n /usr/sbin/nft -j list ruleset", fixed(natRuleset, nil))
 	rt := f.runtime()
 	rt.Name = "docker"
 	rt.Host = func(ctx context.Context, args ...string) ([]byte, []byte, error) {

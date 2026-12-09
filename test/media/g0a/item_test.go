@@ -1,0 +1,214 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
+	"github.com/thc1006/dra-voip/test/media/wav"
+)
+
+func TestRunItemT5PortBlock(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1764806400, 0)}
+	f := m01Host(t)
+	d, log := portBlockDeps(t, f, clk)
+	t.Setenv("LISTING", `table inet dravoip {
+	chain in {
+		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 412 bytes 82400 drop comment "dravoip:pre-block"
+		ip saddr 10.77.10.21 udp dport 20000-20255 counter packets 0 bytes 0 drop comment "dravoip:block"
+	}
+}`)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T5", "port-block")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callsInOrder(t, f.calls(), "connected", "sleep 3s", "sleep 5s", "call ended")
+	pre, _ := PreBlockRule(topology.G0a(), m01, "port-block")
+	rule, _ := PortBlockRule(topology.G0a(), m01)
+	b, _ := os.ReadFile(log)
+	if want := "inject pre-block " + pre + "\ninject block " + rule + "\nlist list table inet dravoip\nlist list table inet dravoip\n"; !strings.HasSuffix(string(b), want) {
+		t.Errorf("nftclock got:\n%s\nwant it to end in:\n%s", b, want)
+	}
+	want := []struct {
+		kind    runjson.InjectionKind
+		counter int64
+	}{{"pre-block", 412}, {"port-block", 0}}
+	if len(s.Call.Injections) != len(want) {
+		t.Fatalf("injections %+v, want %d", s.Call.Injections, len(want))
+	}
+	for i, w := range want {
+		in := s.Call.Injections[i]
+		if !in.Observed || in.Kind != w.kind || in.NFTCounter == nil || in.NFTCounter.After != w.counter {
+			t.Errorf("injection %d: %+v, counter %v; want %s with %d", i, in, in.NFTCounter, w.kind, w.counter)
+		}
+	}
+}
+
+func TestRunItemUnknown(t *testing.T) {
+	for _, item := range [][2]string{{"T5", "stop-relay"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}, {"T8", "400ms"}} {
+		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, "/bin/nftclock", item[0], item[1]); err == nil {
+			t.Errorf("item %q: no error", item)
+		}
+	}
+}
+
+func TestRunItemT7(t *testing.T) {
+	modules(t, "nf_tables 1 0 - Live 0x0\nnft_numgen 1 0 - Live 0x0\n")
+	clk := &fakeClock{t: time.Unix(1764806400, 0)}
+	f := m01Host(t)
+	d, log := portBlockDeps(t, f, clk)
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, "/bin/nftclock", "T7", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, _ := HalfBlockRule(topology.G0a(), m01)
+	b, _ := os.ReadFile(log)
+	if want := "inject block " + rule + "\nlist list table inet dravoip\n"; !strings.HasSuffix(string(b), want) {
+		t.Errorf("nftclock got:\n%s\nwant it to end in:\n%s", b, want)
+	}
+	if len(s.Call.Injections) != 1 || s.Call.Injections[0].Kind != "half-block" || s.Call.Injections[0].NFTCounter == nil {
+		t.Errorf("injections %+v, want one half-block with a counter", s.Call.Injections)
+	}
+}
+
+func TestRunItemT7NoNumgen(t *testing.T) {
+	modules(t, "nf_tables 1 0 - Live 0x0\n")
+	f := m01Host(t)
+	_, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "T7", "")
+	if err == nil || !strings.HasPrefix(err.Error(), "precondition/kernel-module: ") || !strings.Contains(err.Error(), "nft_numgen") {
+		t.Errorf("error %v, want the missing nft_numgen", err)
+	}
+	if c := f.calls(); len(c) > 0 {
+		t.Errorf("podman was called: %q", c)
+	}
+}
+
+// modules points procModules at a file that lists loaded.
+func modules(t *testing.T, loaded string) {
+	old := procModules
+	t.Cleanup(func() { procModules = old })
+	procModules = filepath.Join(t.TempDir(), "modules")
+	if err := os.WriteFile(procModules, []byte(loaded), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunItemSelfTests(t *testing.T) {
+	for variant, want := range map[string]string{
+		"1": "#!define G0_NO_RELAY\n",
+		"2": "#!define G0_ANSWER_ONLY\n",
+		"3": `#!define G0_OFFER_FLAGS "replace-origin media-echo=backwards"` + "\n",
+	} {
+		dir := runDir(t)
+		if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", variant); err != nil {
+			t.Fatalf("self-test %s: %v", variant, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("self-test %s: g0-variant.cfg %q, %v; want %q in it", variant, b, err, want)
+		}
+	}
+}
+
+func TestRunItemSelfTest4a(t *testing.T) {
+	dir := runDir(t)
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, "/bin/nftclock", "selftest", "4a"); err != nil {
+		t.Fatal(err)
+	}
+	for ua, mix := range map[string]*playfile.Mix{"ua-a": nil, "ua-b": {Freq: 1523, FromSecond: 5}} {
+		s, _ := PlaySpec(topology.G0a(), ua, m01, 0, DefaultTone)
+		s.Mix = mix
+		_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
+		if err != nil || !slices.Equal(got, playfile.Build(s)) {
+			t.Errorf("%s: play file differs from %+v, %v", ua, s, err)
+		}
+	}
+}
+
+func TestRunItemWrongAdvertisedIP(t *testing.T) {
+	s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "M20", "wrong-advertised-ip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"dravoip-g0a-relay-1": "--interface=10.77.10.11!192.0.2.1", "dravoip-g0a-relay-2": "--interface=10.77.10.12!10.77.10.12"}
+	for _, c := range s.Setup.Containers {
+		if w, ok := want[c.Name]; ok && !slices.Contains(c.Argv, w) {
+			t.Errorf("%s argv %q lacks %s", c.Name, c.Argv, w)
+		}
+		delete(want, c.Name)
+	}
+	if len(want) > 0 {
+		t.Errorf("no relays %v", want)
+	}
+}
+
+func TestRunItemT6NoAutoRec(t *testing.T) {
+	for variant, relay1 := range map[string]string{"no-auto-rec": "10.77.10.11!10.77.10.11", "wrong-ip-no-auto-rec": "10.77.10.11!192.0.2.1"} {
+		s, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", variant)
+		if err != nil {
+			t.Fatalf("%s: %v", variant, err)
+		}
+		for _, c := range s.Call.UAs {
+			if got, want := slices.Contains(c.Argv, "--auto-rec"), c.Name == "dravoip-g0a-ua-a"; got != want {
+				t.Errorf("%s: %s has --auto-rec %v, want %v", variant, c.Name, got, want)
+			}
+		}
+		if !slices.ContainsFunc(s.Setup.Containers, func(c Container) bool {
+			return c.Name == "dravoip-g0a-relay-1" && slices.Contains(c.Argv, "--interface="+relay1)
+		}) {
+			t.Errorf("%s: relay-1 does not run with --interface=%s", variant, relay1)
+		}
+	}
+}
+
+func TestRunItemT6Kill(t *testing.T) {
+	f := m01Host(t).on("wait dravoip-g0a-ua-b", fixed("137\n", nil))
+	dir := runDir(t)
+	if _, err := runItem(t.Context(), m01Deps(t, f), dir, "r1", m01, "/bin/nftclock", "T6", "kill"); err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	argvHas(t, c, run("ua-b "), "-e PJSUA_KILL_AT_MS=25000 ")
+	if slices.ContainsFunc(c, func(s string) bool { return strings.HasPrefix(s, "exec dravoip-g0a-ua-b sh -c printf") }) {
+		t.Error("q was sent to the callee its wrapper kills")
+	}
+	writeFile(t, dir, "ua-b/out/wrapper.log", "1.0 1.1 START 7\n25.0 25.1 KILL 7\n")
+	files, err := evidenceFiles(dir, m01)
+	if err != nil || !slices.ContainsFunc(files, func(f runjson.File) bool { return f.ID == "ua-b-wrapper-log" && f.Kind == "wrapper-log" }) {
+		t.Errorf("evidence files %+v, %v; want ua-b-wrapper-log", files, err)
+	}
+	// A callee that was not killed fails the run.
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), runDir(t), "r1", m01, "/bin/nftclock", "T6", "kill"); err == nil ||
+		!strings.Contains(err.Error(), "exited with 0, want 137") {
+		t.Errorf("error %v, want the callee's exit 0", err)
+	}
+}
+
+func TestRunItemT8(t *testing.T) {
+	f := m01Host(t)
+	if _, err := runItem(t.Context(), m01Deps(t, f), runDir(t), "r1", m01, "/bin/nftclock", "T8", "1.5s"); err != nil {
+		t.Fatal(err)
+	}
+	argvHas(t, f.calls(), run("ua-b "), "-e PJSUA_PAUSE_AT_MS=12000 -e PJSUA_PAUSE_FOR_MS=1500 ")
+}

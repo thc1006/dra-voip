@@ -108,7 +108,8 @@ func newM01Host(t *testing.T, killCheck func()) *fake {
 		on("unshare --rootless-netns cat /proc/net/snmp", fixed(snmpIdle, nil)).
 		on("unshare --rootless-netns ip -s -j link show podman9", fixed(linkStats("0"), nil)).
 		on("unshare --rootless-netns tcpdump --version", fixed("tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil)).
-		on("unshare --rootless-netns ip -o link show podman9", fixed(strings.ReplaceAll(linkPromisc, "podman4", "podman9"), nil))
+		on("unshare --rootless-netns ip -o link show podman9", fixed(strings.ReplaceAll(linkPromisc, "podman4", "podman9"), nil)).
+		hostState("podman9", "0\n")
 	// Teardown.
 	return f.on("container exists", func(args []string) (string, string, error) {
 		mu.Lock()

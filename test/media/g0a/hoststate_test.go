@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const (
@@ -38,10 +39,13 @@ const (
 
 // hostStateFake answers the netns reads of ReadHostState, with sysctl as
 // each bridge-nf-call setting.
-func hostStateFake(t *testing.T, sysctl string) *fake {
-	return newFake(t).
-		on("unshare --rootless-netns sh -c "+catOrAbsent+" sh /proc/sys/net/bridge/", fixed(sysctl, nil)).
-		on("unshare --rootless-netns ip -d -j link show podman4", fixed(bridgeLinkJ, nil)).
+func hostStateFake(t *testing.T, sysctl string) *fake { return newFake(t).hostState("podman4", sysctl) }
+
+// hostState adds to f the reads of a host state of bridge, with sysctl
+// for each bridge-nf-call setting.
+func (f *fake) hostState(bridge, sysctl string) *fake {
+	return f.on("unshare --rootless-netns sh -c "+catOrAbsent+" sh /proc/sys/net/bridge/", fixed(sysctl, nil)).
+		on("unshare --rootless-netns ip -d -j link show "+bridge, fixed(bridgeLinkJ, nil)).
 		on("unshare --rootless-netns /usr/sbin/nft -j list ruleset", fixed(natRuleset, nil)).
 		on("network ls --format json", fixed(`[{"name":"podman","internal":false},{"name":"dravoip-g0a","internal":true}]`, nil)).
 		on("ps --format json", fixed(`[{"Networks":["dravoip-g0a"]},{"Networks":["podman"]}]`, nil))
@@ -176,5 +180,30 @@ func TestBridgeNetfilterRecord(t *testing.T) {
 	writeFile(t, dir, HostStateFiles[1], `{"ruleset": {"rulesetSHA256": "`+strings.Repeat("ab", 32)+`"}, "extra": 1}`)
 	if r := evidence(t, dir, captureSession()); r.G0aBridgeNetfilter != nil {
 		t.Errorf("g0aBridgeNetfilter %+v from a file WriteHostState did not write", r.G0aBridgeNetfilter)
+	}
+}
+
+func TestRunRecordsHostState(t *testing.T) {
+	hostLoad(t)
+	// The first nft read fails, the one after it does not.
+	tries := 0
+	f := m01Host(t).on("unshare --rootless-netns /usr/sbin/nft -j list ruleset", func([]string) (string, string, error) {
+		tries++
+		if tries == 1 {
+			return "", "", exit(1)
+		}
+		return natRuleset, "", nil
+	})
+	dir := runDir(t)
+	if _, err := runSession(t.Context(), m01Deps(t, f), topology.G0a(), dir, "r1", m01); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range HostStateFiles {
+		if s, err := readHostState(filepath.Join(dir, name)); err != nil || s.Ruleset.RulesetSHA256 == "" {
+			t.Errorf("%s: %+v, %v; want a complete reading", name, s, err)
+		}
+	}
+	if tries != 3 {
+		t.Errorf("nft read %d times, want 3: twice before, once after", tries)
 	}
 }

@@ -86,8 +86,10 @@ func (f *fake) calls() []string {
 	return slices.Clone(f.log)
 }
 
+// runtime runs podman calls on f; lsmod on the host answers lsmodHost's
+// modules, unlogged.
 func (f *fake) runtime() *containers.Runtime {
-	return &containers.Runtime{Name: "podman", Cmd: func(ctx context.Context, args ...string) ([]byte, []byte, error) {
+	return &containers.Runtime{Name: "podman", Host: lsmodHost(new([]string)), Cmd: func(ctx context.Context, args ...string) ([]byte, []byte, error) {
 		argv := strings.Join(args, " ")
 		// Rules match past the flags of a libpod instance; the log keeps them.
 		match := argv

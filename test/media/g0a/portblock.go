@@ -35,7 +35,17 @@ const (
 	blockID = "block"
 	// injectAfter is when the port block comes after the connect (11.1).
 	injectAfter = 8 * time.Second
+	// preBlockAfter is when T5's first rule comes after the connect.
+	preBlockAfter = 3 * time.Second
 )
+
+// timed is an nft rule a run injects at a time after the connect.
+type timed struct {
+	after time.Duration
+	id    string
+	kind  runjson.InjectionKind
+	rule  string
+}
 
 // PortBlockRule drops, in relay-1's network namespace, the UDP that c's
 // caller sends to the relay's media ports, and counts it (11.1, M20).
@@ -59,12 +69,19 @@ func RunPortBlock(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, 
 }
 
 func runPortBlock(ctx context.Context, d deps, dir, runID string, c Call, nftclock string) (Session, error) {
-	t := topology.G0a()
-	rule, err := PortBlockRule(t, c)
+	rule, err := PortBlockRule(topology.G0a(), c)
 	if err != nil {
 		return Session{}, err
 	}
-	calleeArgs, _ := CalleeArgs(t, c) // same checks as above
+	return runTimed(ctx, d, dir, runID, c, nftclock, []timed{{injectAfter, blockID, "port-block", rule}})
+}
+
+// runTimed runs call c as RunM01 does, with nftclock in relay-1's netns
+// injecting each of ts at its time, and reads their counters after the
+// call. ts's rules must be checked for c.
+func runTimed(ctx context.Context, d deps, dir, runID string, c Call, nftclock string, ts []timed) (Session, error) {
+	t := topology.G0a()
+	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
 	d.extra, d.nft = 1, true
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
@@ -73,7 +90,7 @@ func runPortBlock(ctx context.Context, d deps, dir, runID string, c Call, nftclo
 			return err
 		}
 		if err == nil {
-			err = r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error { return r.block(ctx, n, c, rule) })
+			err = r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error { return r.block(ctx, n, c, ts) })
 			err = errors.Join(err, r.count(n))
 		}
 		return errors.Join(err, r.closeNFT(n))
@@ -100,47 +117,66 @@ func (r *runner) startNFT(ctx context.Context, bin string) (*NFT, error) {
 	return n, r.step("start "+s.Name, err)
 }
 
-// block waits for the connect and blocks the caller's media injectAfter
-// later. A block nft did not take is recorded, not an error: the call
-// goes on, for its evidence.
-func (r *runner) block(ctx context.Context, n *NFT, c Call, rule string) error {
+// block waits for the connect and injects each of ts at its time.
+func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []timed) error {
+	at, err := r.connect(ctx, c)
+	if err != nil {
+		return err
+	}
+	for _, in := range ts {
+		r.until(at.Add(in.after))
+		if err := r.inject(ctx, n, in.id, in.kind, in.rule); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// connect waits for c's connect and records it.
+func (r *runner) connect(ctx context.Context, c Call) (time.Time, error) {
 	callee, _ := r.t.UA(c.Callee)
 	at, err := r.d.waitConnect(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), netip.AddrPortFrom(callee.IP, r.t.SIPPort),
 		r.captureEnded, 30*time.Second)
-	if err := r.step("call connect", err); err != nil {
-		return err
-	}
 	r.rec.Call.Connect = at
-	if d := at.Add(injectAfter).Sub(r.d.now()); d > 0 {
+	return at, r.step("call connect", err)
+}
+
+// until sleeps until t.
+func (r *runner) until(t time.Time) {
+	if d := t.Sub(r.d.now()); d > 0 {
 		r.d.sleep(d)
 	}
+}
+
+// inject loads rule as injection id of kind. One nft did not take is
+// recorded, not an error: the call goes on, for its evidence.
+func (r *runner) inject(ctx context.Context, n *NFT, id string, kind runjson.InjectionKind, rule string) error {
 	if err := ctx.Err(); err != nil {
-		return r.step("inject "+blockID, err)
+		return r.step("inject "+id, err)
 	}
-	in, err := n.Inject(blockID, "port-block", rule)
+	in, err := n.Inject(id, kind, rule)
 	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
 	if in.Observed {
-		r.logf("inject %s: [%s, %s], %.3f ms wide", blockID, in.EMin.Format(time.RFC3339Nano), in.EMax.Format(time.RFC3339Nano), *in.WidthMs)
+		r.logf("inject %s: [%s, %s], %.3f ms wide", id, in.EMin.Format(time.RFC3339Nano), in.EMax.Format(time.RFC3339Nano), *in.WidthMs)
 	} else {
-		r.logf("inject %s: not observed: %s", blockID, in.NotObservedReason)
+		r.logf("inject %s: not observed: %s", id, in.NotObservedReason)
 	}
 	return r.step("write "+string(in.Readings), err)
 }
 
-// count reads the counter of the injected rule after the call; the rule
+// count reads the counter of each injected rule after the call; a rule
 // did not exist before, so it starts at 0. A counter it cannot read is a
 // problem of the run, which keeps the rest of its evidence.
 func (r *runner) count(n *NFT) error {
-	if len(r.rec.Call.Injections) == 0 {
-		return nil
+	for i, in := range r.rec.Call.Injections {
+		after, err := n.Counter(string(in.ID))
+		if err != nil {
+			r.problem(fmt.Sprintf("counter of injection %s: %v", in.ID, err))
+			continue
+		}
+		r.rec.Call.Injections[i].NFTCounter = &runjson.NFTCounter{After: after}
+		r.logf("counter %s: %d packets", in.ID, after)
 	}
-	after, err := n.Counter(blockID)
-	if err != nil {
-		r.problem(fmt.Sprintf("counter of injection %s: %v", blockID, err))
-		return nil
-	}
-	r.rec.Call.Injections[0].NFTCounter = &runjson.NFTCounter{After: after}
-	r.logf("counter %s: %d packets", blockID, after)
 	return nil
 }
 

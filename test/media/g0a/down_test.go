@@ -44,7 +44,7 @@ var stopped = StopResult{DropsKnown: true, Stderr: "tcpdump: listening on podman
 
 // downHost is a fake host on which every container of run r1 exists.
 func downHost(t *testing.T) *fake {
-	return newFake(t).
+	return hostStateFake(t, "absent\n").
 		on("container exists", fixed("", nil)).
 		on(`container inspect --format {{index .Config.Labels "io.dravoip.run"}}`, fixed("r1\n", nil)).
 		on("logs ", func(args []string) (string, string, error) { return "out of " + args[1] + "\n", "", nil }).

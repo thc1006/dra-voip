@@ -230,6 +230,25 @@ func bridgeNetfilter(dir string, docker bool) *runjson.G0aBridgeNetfilter {
 	return g
 }
 
+// recordHostState writes a reading of the bridge's netns to file in the
+// run directory. A reading with a failed read is taken once more; what
+// still fails stays in the file.
+func (s *session) recordHostState(ctx context.Context, file string) error {
+	var def *containers.Runtime
+	if root, _ := s.rt.Instance(); root != "" {
+		def = s.rt.Default()
+	}
+	st := ReadHostState(ctx, s.rt, def, s.rec.Setup.Bridge)
+	if len(st.Errors) > 0 {
+		s.logf("record %s: %s; reading again", file, strings.Join(st.Errors, "; "))
+		st = ReadHostState(ctx, s.rt, def, s.rec.Setup.Bridge)
+	}
+	for i, e := range st.Errors {
+		st.Errors[i] = s.masked(e)
+	}
+	return WriteHostState(filepath.Join(s.dir, file), st)
+}
+
 // WriteHostState writes s to path as JSON.
 func WriteHostState(path string, s HostState) error {
 	b, err := encodeHostState(s)

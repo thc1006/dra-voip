@@ -145,11 +145,7 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-sets.cfg"), sets.Bytes(), 0o644); err != nil {
 		return err
 	}
-	var variant bytes.Buffer
-	if err := kamailiocfg.WriteVariant(&variant, kamailiocfg.Variant{}); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-variant.cfg"), variant.Bytes(), 0o644); err != nil {
+	if err := writeVariant(dir, kamailiocfg.Variant{}); err != nil {
 		return err
 	}
 	for _, s := range specs {
@@ -158,6 +154,26 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 		}
 	}
 	return nil
+}
+
+// writeVariant writes the Kamailio config of variant v to run directory dir.
+func writeVariant(dir string, v kamailiocfg.Variant) error {
+	var b bytes.Buffer
+	if err := kamailiocfg.WriteVariant(&b, v); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "kamailio/g0-variant.cfg"), b.Bytes(), 0o644)
+}
+
+// writeMix rewrites the play file of c's callee in run directory dir with
+// m mixed in.
+func writeMix(dir string, t topology.Topology, c Call, m playfile.Mix) error {
+	s, err := PlaySpec(t, c.Callee, c, 0, DefaultTone)
+	if err != nil {
+		return err
+	}
+	s.Mix = &m
+	return wav.Write(filepath.Join(dir, c.Callee, "in/tone.wav"), sampleRate, playfile.Build(s))
 }
 
 // PlaySpec returns the play file of ua, the caller or callee of c: ua's
