@@ -1,0 +1,72 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+func TestJudge(t *testing.T) {
+	holds := Observation{Kind: "k01-precondition", Result: "holds"}
+	void := Observation{Kind: "k01-del-order", Result: "void", Reasons: []runjson.Reason{"observation-requirement/k01-del-order: v"}}
+	fail := Observation{Kind: "k01-ready", Result: "fail", Reasons: []runjson.Reason{"acceptance-limit/k01-ready: f"}}
+	setup := Observation{Kind: "k01-precondition", Result: "void", Reasons: []runjson.Reason{"precondition/k01-precondition: p"}}
+	for _, tc := range []struct {
+		name string
+		obs  []Observation
+		want runjson.Verdict
+	}{
+		{"all hold", []Observation{holds, holds}, runjson.Verdict{Value: "PASS"}},
+		{"a fail over a void", []Observation{holds, void, fail}, runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: fail.Reasons}},
+		{"a void", []Observation{holds, void}, runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: void.Reasons}},
+		{"setup not K01's", []Observation{fail, setup}, runjson.Verdict{Value: "INVALID", Cause: "unknown", Reasons: setup.Reasons}},
+		{"a void first is no precondition", []Observation{void, fail}, runjson.Verdict{Value: "FAIL", Cause: "unknown", Reasons: fail.Reasons}},
+	} {
+		r := VariantRun{Observations: tc.obs}
+		r.Judge()
+		if got := *r.Verdict; got.Value != tc.want.Value || got.Cause != tc.want.Cause || !slices.Equal(got.Reasons, tc.want.Reasons) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSaveAndWrite(t *testing.T) {
+	dir := t.TempDir()
+	var r VariantRun
+	if err := r.Save(dir, "events-worker", "component-log", "nodes/worker-events.jsonl", []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	want := runjson.File{ID: "events-worker", Kind: "component-log", Path: "nodes/worker-events.jsonl",
+		SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Bytes: 3}
+	if len(r.Files) != 1 || r.Files[0] != want {
+		t.Errorf("files: got %+v, want %+v", r.Files, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "nodes", "worker-events.jsonl")); err != nil || string(b) != "abc" {
+		t.Errorf("saved file: got %q, %v", b, err)
+	}
+	if err := r.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Write(dir); err == nil {
+		t.Error("run.json was written twice")
+	}
+}

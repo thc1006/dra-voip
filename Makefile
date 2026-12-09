@@ -26,7 +26,7 @@ GOLANGCI_LINT_FLAGS ?=
 # Build tags whose files must be vetted and linted too. lint runs a second
 # time without g0a and dravoip_faults, for the files that build only without
 # them.
-GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe
+GO_BUILD_TAGS_BASE := upstream,markerfull,clockprobe,e2e
 GO_BUILD_TAGS := $(GO_BUILD_TAGS_BASE),g0a,dravoip_faults
 
 .PHONY: test smoke-g0a lint verify apply-crds verify-boilerplate verify-gofmt verify-govet verify-gomod verify-shellcheck verify-hack verify-endpoint-vectors verify-codegen fetch-codegen clockprobe test-clockprobe lab-tools print-build-tags nftclock test-nftclock demo baseline-g0a
