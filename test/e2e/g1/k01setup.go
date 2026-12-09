@@ -53,9 +53,14 @@ func Precondition(s Setup) Observation {
 			c.fail("%s has node affinity %q, not its input %q", r.Pod.Name, got, s.Input[r.Pod.Name])
 		}
 	}
-	if len(c.fails) > 0 {
-		return c.done()
+	if len(c.fails) == 0 {
+		c.setup(s)
 	}
+	return c.done()
+}
+
+// setup voids c for each fact of s that is not K01's setup.
+func (c *check) setup(s Setup) {
 	if !maps.Equal(s.Input, s.Want) {
 		c.voidf("precondition", "voip-relays reads %v, not %v", s.Input, s.Want)
 	}
@@ -99,7 +104,6 @@ func Precondition(s Setup) Observation {
 	if len(uids) != len(s.Relays) {
 		c.voidf("precondition", "%d relays share %d claim UIDs", len(s.Relays), len(uids))
 	}
-	return c.done()
 }
 
 // affinity returns the nodes a Pod's required node affinity allows, as
