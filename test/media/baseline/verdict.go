@@ -52,11 +52,8 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			}
 		}
 	}
-	js := s.Judgments
-	if it.CaseID != "M01" {
-		js = slices.DeleteFunc(slices.Clone(js), rtcpMissing)
-	}
-	if why, ok := failed(it, js); ok {
+	failure, held, seen, why := decide(it, s.Judgments, s.Mix)
+	if failure {
 		return o, why
 	}
 	for _, p := range it.Premises {
@@ -67,16 +64,29 @@ func Outcome(it Item, s Seen) (runjson.Outcome, string) {
 			return o, fmt.Sprintf("premise %s not reached", p)
 		}
 	}
-	held, seen, why := holds(it, js)
-	if held && it.CaseID == "selftest" && it.Variant == "4a" {
-		held, why = mixed(s.Mix)
-		seen = held
-	}
 	if !seen {
 		o.Reasons = append(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(why)))
 	}
 	o.Holds = held
 	return o, why
+}
+
+// decide says how a run of it came out apart from its premises: failure
+// when a judgment undoes it, otherwise whether it holds, with seen false
+// when the declared result is missing. Outcome and Next both use it.
+func decide(it Item, js []judge.Judgment, mix *judge.Mix) (failure, held, seen bool, why string) {
+	if it.CaseID != "M01" {
+		js = slices.DeleteFunc(slices.Clone(js), rtcpMissing)
+	}
+	if why, ok := failed(it, js); ok {
+		return true, false, true, why
+	}
+	held, seen, why = holds(it, js)
+	if held && it.CaseID == "selftest" && it.Variant == "4a" {
+		held, why = mixed(mix)
+		seen = held
+	}
+	return false, held, seen, why
 }
 
 // rtcpMissing reports whether j fails only for a leg without RTCP.
@@ -118,7 +128,9 @@ func failed(it Item, js []judge.Judgment) (string, bool) {
 
 // holds decides an outcome from judgments with no failure that undoes
 // it; seen is false when the declared result is missing. An item
-// declared fail holds if each declared check fails, whatever else fails.
+// declared fail holds if each declared check fails, whatever else fails;
+// a declared check that holds, or has no judgment with nothing void, is
+// a missing result even beside a void one.
 // A void or injection-invalid item holds if each declared reason is on a
 // judgment with the declared result, whatever else is void. Pass and
 // negative need a judgment of their kind; they and condition need every
@@ -129,14 +141,19 @@ func holds(it Item, js []judge.Judgment) (held, seen bool, why string) {
 		voids := slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void || j.Result == judge.InjectionInvalid })
 		for _, k := range it.Checks {
 			switch res, found := result(js, k); {
-			case !found:
-				// With something void, the analyzer may have had no input for it.
-				return false, voids, fmt.Sprintf("declared check %s has no judgment", k)
+			case !found && !voids:
+				return false, false, fmt.Sprintf("declared check %s has no judgment", k)
 			case res == judge.Holds:
 				return false, false, fmt.Sprintf("declared check %s holds", k)
-			case res != judge.Fail:
-				return false, true, fmt.Sprintf("declared check %s is %s", k, res)
+			case why == "" && !found:
+				// With something void, the analyzer may have had no input for it.
+				why = fmt.Sprintf("declared check %s has no judgment", k)
+			case why == "" && res != judge.Fail:
+				why = fmt.Sprintf("declared check %s is %s", k, res)
 			}
+		}
+		if why != "" {
+			return false, true, why
 		}
 		return true, true, "declared checks fail"
 	case "void", "injection-invalid":

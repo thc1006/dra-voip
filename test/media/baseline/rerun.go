@@ -64,6 +64,8 @@ type RunResult struct {
 	// PauseMissed is set when T8's pause missed the span the anchors
 	// check. Next adds an execution/premise reason if NotCounted has none.
 	PauseMissed bool
+	// Mix is where self-test 4a's third tone came in; nil if not found.
+	Mix *judge.Mix
 }
 
 // Decision says what follows a run.
@@ -96,65 +98,34 @@ type Action struct {
 
 // Next decides what follows a run of it; done lists the categories of
 // the reruns already made for the same attempt. A rerun always has a
-// reason. For an item declared void or injection-invalid, Next checks the
-// declared reasons only to tell a result that stands from an oracle
-// error; the outcome of the run is worked out apart from this.
+// reason. It decides the run as Outcome does: a failure that undoes the
+// item stands even with a premise not met, a run that holds is kept, and
+// a missing declared result is an oracle error. A void run is run again.
 func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 	a := Action{}
-	var fails, voids bool
 	for _, j := range r.Judgments {
 		if j.Result != judge.Holds {
 			a.Reasons = append(a.Reasons, j.Reasons...)
 		}
-		fails = fails || j.Result == judge.Fail
-		voids = voids || j.Result == judge.Void || j.Result == judge.InjectionInvalid
 	}
+	failure, held, seen, why := decide(it, r.Judgments, r.Mix)
 	if len(r.NotCounted) > 0 || r.PauseMissed {
 		nc := slices.Clone(r.NotCounted)
 		if r.PauseMissed && !slices.ContainsFunc(nc, func(s string) bool { return judge.KeyOf(s) == judge.ExecutionPremise }) {
 			nc = append(nc, judge.ExecutionPremise.Reason("the pause missed the span the anchors check"))
 		}
 		a.Reasons = append(nc, a.Reasons...)
-		return a.environment(it, r, fails, done)
-	}
-	switch it.Declared {
-	case "fail":
-		// A FAIL of each declared check is the result; FAILs of other kinds
-		// do no harm then.
-		voided := false
-		for _, k := range it.Checks {
-			switch res, seen := result(r.Judgments, k); {
-			case !seen && !voids:
-				// Nothing was void, so the analyzer left the check out.
-				return a.with(OracleError, fmt.Sprintf("declared check %s has no judgment", k))
-			case res == judge.Holds:
-				return a.with(OracleError, fmt.Sprintf("declared check %s holds", k))
-			case res != judge.Fail:
-				voided = true
-			}
+		if !failure || slices.ContainsFunc(nc, func(s string) bool { return judge.KeyOf(s) != judge.ExecutionPremise }) {
+			return a.environment(it, r, failure, done)
 		}
-		if !voided {
-			return a.with(Keep, "declared checks fail")
-		}
-		return a.once(done, "void-or-invalid", "a declared check is void")
-	case "void", "injection-invalid":
-		if fails {
-			return a.with(Keep, "a definite violation is not run again")
-		}
-		for _, k := range it.DeclaredReasons {
-			if !slices.ContainsFunc(a.Reasons, func(s string) bool { return judge.KeyOf(s) == k }) {
-				return a.with(OracleError, fmt.Sprintf("declared reason %s is missing", k))
-			}
-		}
-		return a.with(Keep, "declared reasons found")
 	}
 	switch {
-	case fails:
-		return a.with(Keep, "a definite violation is not run again")
-	case voids:
-		return a.once(done, "void-or-invalid", "void without a definite violation")
+	case failure || held:
+		return a.with(Keep, why)
+	case !seen:
+		return a.with(OracleError, why)
 	}
-	return a.with(Keep, "every judgment holds")
+	return a.once(done, "void-or-invalid", why)
 }
 
 // result sums up the judgments of kind k: fail if one fails, holds if
