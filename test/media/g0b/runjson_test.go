@@ -21,7 +21,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -583,6 +585,40 @@ func TestEvidenceItem(t *testing.T) {
 	s.Gates.NotStarted = []string{"precondition/lab-table: missing"}
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !slices.Equal(r.Outcome.NotCounted, r.NotStarted) || len(r.NotStarted) != 1 {
 		t.Errorf("not started: %v, %+v", err, r.Outcome)
+	}
+}
+
+func TestEvidenceWrapperPremise(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	items := baseline.Items("g0b")
+	for _, tc := range []struct {
+		caseID, variant, log string
+		notCounted           []runjson.Reason
+	}{
+		{"T8", "1.5s", "", []runjson.Reason{"execution/premise: stop-and-cont not reached"}},
+		{"T8", "1.5s", "1.0 1.1 START 7\n12.0 12.1 STOP 7\n", []runjson.Reason{"execution/premise: stop-and-cont not reached"}},
+		{"T8", "1.5s", "1.0 1.1 START 7\n12.0 12.1 STOP 7\n13.5 13.6 CONT 7\n", nil},
+		{"T6", "kill", "1.0 1.1 START 7\n", []runjson.Reason{"execution/premise: wrapper-kill not reached"}},
+		{"T6", "kill", "1.0 1.1 START 7\n25.0 25.1 KILL 7\n", nil},
+	} {
+		it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == tc.caseID && it.Variant == tc.variant })]
+		s.Item = &Item{Item: it, Seed: 7, OracleSHA256: strings.Repeat("e", 64)}
+		log := filepath.Join(rc.Dir, "ua-b/out/wrapper.log")
+		if err := os.Remove(log); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if tc.log != "" {
+			writeFile(t, log, tc.log)
+		}
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "ua-b-wrapper-log" && f.Kind == "wrapper-log" })
+		if o := r.Outcome; !slices.Equal(o.NotCounted, tc.notCounted) || o.Holds || !slices.Contains(o.Reasons, "execution/not-judged: g0run does not judge runs") ||
+			listed != (tc.log != "") {
+			t.Errorf("%s %s, wrapper.log %q: outcome %+v, wrapper.log listed %v; want notCounted %q", tc.caseID, tc.variant, tc.log, o, listed, tc.notCounted)
+		}
 	}
 }
 

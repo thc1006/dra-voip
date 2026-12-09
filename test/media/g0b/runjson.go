@@ -57,7 +57,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if s.Item == nil {
 		r.Smoke = smokeChecks(s)
 	} else {
-		r.Outcome = notJudged(s.Item, r.NotStarted)
+		r.Outcome = notJudged(s.Item, rc.Dir, c, r.NotStarted)
 		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), "baseline"
 		r.Seed, r.OracleSHA256 = &runjson.Seed{Value: s.Item.Seed}, runjson.SHA256(s.Item.OracleSHA256)
 	}
@@ -112,15 +112,48 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	return r, err
 }
 
-// notJudged is the outcome of a run of it that nothing judged: what it
-// declares, and that the run does not count when it did not start.
-func notJudged(it *Item, notStarted []runjson.Reason) *runjson.Outcome {
+// wrapperPremises are the premises the callee's wrapper.log shows, by the
+// signals the wrapper must have sent.
+var wrapperPremises = map[baseline.Premise][]string{
+	baseline.PremiseWrapperKill: {"KILL"},
+	baseline.PremiseStopAndCont: {"STOP", "CONT"},
+}
+
+// notJudged is the outcome of a run of it, call c in dir, that nothing
+// judged: what it declares, and that the run does not count when it did
+// not start, or when the callee's wrapper.log lacks a signal a premise of
+// it needs.
+func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *runjson.Outcome {
 	o, _ := baseline.Outcome(it.Item, baseline.Seen{})
-	o.Reasons, o.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
+	notJudged := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))
+	o.Reasons, o.NotCounted = []runjson.Reason{notJudged}, nil
 	if len(notStarted) > 0 {
 		o.Reasons, o.NotCounted = notStarted, notStarted
+		return &o
+	}
+	sent := wrapperSignals(filepath.Join(dir, c.Callee, "out", "wrapper.log"))
+	// The other premises are the analyzer's to check.
+	reached := slices.DeleteFunc(slices.Clone(it.Premises), func(p baseline.Premise) bool {
+		need, ok := wrapperPremises[p]
+		return ok && slices.ContainsFunc(need, func(s string) bool { return !slices.Contains(sent, s) })
+	})
+	if p, _ := baseline.Outcome(it.Item, baseline.Seen{Premises: reached}); len(p.NotCounted) > 0 {
+		o.Reasons, o.NotCounted = append(p.NotCounted, notJudged), p.NotCounted
 	}
 	return &o
+}
+
+// wrapperSignals returns the signals pjsua's wrapper logged in name, each
+// line's third word; none when it wrote no log.
+func wrapperSignals(name string) []string {
+	b, _ := os.ReadFile(name)
+	var sent []string
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Fields(l); len(f) == 4 {
+			sent = append(sent, f[2])
+		}
+	}
+	return sent
 }
 
 // bridgeCapture is the capture of the lab's media bridge by the lab host's
@@ -660,7 +693,8 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	var list []fileEntry
 	for _, ua := range []string{c.Caller, c.Callee} {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
-			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"})
+			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
+			fileEntry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})
 	}
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
