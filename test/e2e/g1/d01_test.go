@@ -49,6 +49,17 @@ func TestSameUID(t *testing.T) {
 		{"a CAS", func(r *Retry) { r.Generation[1] = 4 }, []runjson.JudgmentResult{"holds", "holds", "fail"}},
 		{"no record found", func(r *Retry) { r.Generation = [2]int64{} }, []runjson.JudgmentResult{"holds", "holds", "void"}},
 		{"a file rewritten", func(r *Retry) { r.FilesAfter = map[string]string{"cdi": "1", "endpoint.json": "9"} }, []runjson.JudgmentResult{"holds", "holds", "fail"}},
+		{"Prepared again by kubelet", func(r *Retry) {
+			r.Replies, r.Again, r.Sandboxes = nil, []string{"dra.voip/endpoint=claim-c1"}, [2]string{"s1", "s2"}
+		}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{"Prepared again with an error", func(r *Retry) {
+			r.Replies, r.Again, r.Sandboxes = nil, []string{"error: BlockHeld: no"}, [2]string{"s1", "s2"}
+		}, []runjson.JudgmentResult{"fail", "holds", "holds"}},
+		{"Prepared again in the same sandbox", func(r *Retry) {
+			r.Replies, r.Again, r.Sandboxes = nil, []string{"dra.voip/endpoint=claim-c1"}, [2]string{"s1", "s1"}
+		}, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"Prepared again, sandboxes not seen", func(r *Retry) { r.Replies, r.Again = nil, []string{"dra.voip/endpoint=claim-c1"} }, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"not Prepared again", func(r *Retry) { r.Replies, r.Sandboxes = nil, [2]string{"s1", "s2"} }, []runjson.JudgmentResult{"void", "holds", "holds"}},
 	} {
 		r := retry()
 		tc.change(&r)
@@ -59,5 +70,19 @@ func TestSameUID(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPreparedAgain(t *testing.T) {
+	const ok = `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`
+	r := record("prepare-result", `{"claim":"c1","error":"retry: not yet","retry":true}`, "prepare-result", ok,
+		"prepare-result", ok, "prepare-result", `{"claim":"c2","cdiID":"dra.voip/endpoint=claim-c2"}`, "prepare-result", ok,
+		"prepare-result", `{"claim":"c1","error":"BlockHeld: no"}`)
+	// Events 1 to 3 came before the sandbox was stopped.
+	if got, want := PreparedAgain(r, "c1", 3), []string{"dra.voip/endpoint=claim-c1", "error: BlockHeld: no"}; !slices.Equal(got, want) {
+		t.Errorf("after event 3: got %q, want %q", got, want)
+	}
+	if got := PreparedAgain(r, "c1", 6); len(got) != 0 {
+		t.Errorf("after the last event: got %q, want none", got)
 	}
 }
