@@ -25,25 +25,35 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// grownEO is testEO with a second block after testBlock: the next media,
-// gateIngress and relayBackend ports and set ID 2. It returns the block.
-func grownEO(t *testing.T) (v1alpha1.EndpointOwnership, endpoint.Block) {
+// grownEO is testEO with a second block of 256 media ports from media,
+// the next gateIngress and relayBackend ports and set ID 2. It returns
+// the block.
+func grownEO(t *testing.T, media int64) (v1alpha1.EndpointOwnership, endpoint.Block) {
 	t.Helper()
 	eo := testEO()
+	return eo, grow(t, &eo, media, 1)
+}
+
+// grow appends to eo a block like its first, with 256 media ports from
+// media and its gateIngress and relayBackend ports and set ID k higher.
+func grow(t *testing.T, eo *v1alpha1.EndpointOwnership, media int64, k int32) endpoint.Block {
+	t.Helper()
 	e := eo.Spec.Blocks[0]
-	e.MediaFirst, e.MediaLast, e.GateIngress.Port, e.RelayBackend.Port, e.KamailioSetID = 20256, 20511, 25002, 26002, 2
+	e.MediaFirst, e.MediaLast = media, media+255
+	e.GateIngress.Port, e.RelayBackend.Port, e.KamailioSetID = e.GateIngress.Port+k, e.RelayBackend.Port+k, e.KamailioSetID+k
 	b, _ := endpoint.ParseBlockEntry(eo.Spec, e)
 	e.Name = endpoint.DeviceName(b)
 	if _, err := endpoint.ParseBlockEntry(eo.Spec, e); err != nil {
 		t.Fatal(err)
 	}
 	eo.Spec.Blocks = append(eo.Spec.Blocks, e)
-	return eo, b
+	return b
 }
 
 // stored reads block name of testRecord.
@@ -64,7 +74,7 @@ func (tn *testNode) stored(t *testing.T, name string) (state.BlockRecord, bool) 
 // A block the record gains is Available after a relaxation, once.
 func TestAddBlocksAddsListedBlock(t *testing.T) {
 	tn := newTestNode(t)
-	eo, b := grownEO(t)
+	eo, b := grownEO(t, 20256)
 	name := endpoint.DeviceName(b)
 	tn.api.eo.Spec = eo.Spec
 	if err := tn.AddBlocks(context.Background()); err != nil {
@@ -90,7 +100,7 @@ func TestAddBlocksAddsListedBlock(t *testing.T) {
 // A block retired by the time its base is read again is not added.
 func TestAddBlockRetiredAtBase(t *testing.T) {
 	tn := newTestNode(t)
-	eo, b := grownEO(t)
+	eo, b := grownEO(t, 20256)
 	eo.Spec.Blocks[1].Retired = true
 	tn.api.eo.Spec = eo.Spec
 	err := tn.addBlock(context.Background(), b)
@@ -109,5 +119,72 @@ func TestAddBlockRetiredAtBase(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A block that collides with a stored one, or whose ports a socket holds
+// or a scan does not show, is not added; a clean retirement frees media.
+func TestAddBlockHeldBack(t *testing.T) {
+	done := sockdiag.Dump{Complete: true}
+	for _, c := range []struct {
+		name           string
+		media          int64
+		retired, clean bool // testBlock
+		udp            sockdiag.Dump
+		added          bool
+	}{
+		{"socket on its media", 20256, false, false, gateDump("10.77.0.11:20300", 77), false},
+		{"scan incomplete", 20256, false, false, sockdiag.Dump{}, false},
+		{"media of testBlock", 20128, false, false, done, false},
+		{"media of testBlock, retired unclean", 20128, true, false, done, false},
+		{"media of testBlock, retired clean", 20128, true, true, done, true},
+	} {
+		tn := newTestNode(t)
+		eo, b := grownEO(t, c.media)
+		tn.api.eo.Spec = eo.Spec
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: c.udp}
+		err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+			return tx.ChangeBlock(testRecord, testBlock, func(r *state.BlockRecord) error {
+				if c.retired {
+					r.State, r.RetiredFrom, r.RetiredClean = "Retired", "Available", c.clean
+				}
+				return nil
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = tn.AddBlocks(context.Background())
+		if _, ok := tn.stored(t, endpoint.DeviceName(b)); ok != c.added || (err == nil) != c.added {
+			t.Errorf("%s: AddBlocks = %v, block stored %v; want stored %v", c.name, err, ok, c.added)
+		}
+		if gen := tn.api.eo.Status.Generation; c.added != (gen == 1) {
+			t.Errorf("%s: record at generation %d", c.name, gen)
+		}
+	}
+}
+
+// A block held back holds back only the later blocks that collide with
+// it.
+func TestAddBlocksLaterHeldBack(t *testing.T) {
+	tn := newTestNode(t)
+	eo := testEO()
+	a := grow(t, &eo, 20256, 1)
+	overlaps := grow(t, &eo, 20384, 2)
+	apart := grow(t, &eo, 20768, 3)
+	tn.api.eo.Spec = eo.Spec
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:20300", 77)}
+	err := tn.AddBlocks(context.Background())
+	for _, c := range []struct {
+		name string
+		b    endpoint.Block
+		want bool
+	}{{"socket on its media", a, false}, {"overlaps it", overlaps, false}, {"apart", apart, true}} {
+		if _, ok := tn.stored(t, endpoint.DeviceName(c.b)); ok != c.want {
+			t.Errorf("%s: stored %v, want %v (AddBlocks = %v)", c.name, ok, c.want, err)
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), "waits") {
+		t.Errorf("AddBlocks = %v, want the socket and the overlapping block's wait", err)
 	}
 }
