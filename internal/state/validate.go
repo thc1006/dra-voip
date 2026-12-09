@@ -127,15 +127,23 @@ func reported(out []byte, code int) Report {
 //	                          and writes one Report line, with the
 //	                          verdict's exit status
 //	inspect PATH              the same for the check before a recovery
+//	export PATH PRODUCT_UUID  writes the database at PATH, a copy, as
+//	                          JSON Lines
 func Command(args []string, stdout, stderr io.Writer) int {
 	var r Report
 	switch {
+	case len(args) == 3 && args[0] == "export":
+		if err := Export(context.Background(), stdout, args[1], args[2]); err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
 	case len(args) == 3 && args[0] == "verify":
 		r = verifyFile(args[1], args[2])
 	case len(args) == 2 && args[0] == "inspect":
 		r = inspectFile(args[1])
 	default:
-		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID | inspect PATH")
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID | inspect PATH | export PATH PRODUCT_UUID")
 		return 2
 	}
 	line, _ := json.Marshal(r)
