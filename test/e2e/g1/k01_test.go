@@ -41,8 +41,8 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// k01Run is one variant of K01 as it runs.
-type k01Run struct {
+// caseRun is one variant of a case as it runs.
+type caseRun struct {
 	t   *testing.T
 	c   *cluster
 	r   *VariantRun
@@ -65,7 +65,7 @@ func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	}
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
-	k := &k01Run{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
 	first, other := k.c.workers[0], k.c.workers[1]
 	if strings.HasPrefix(variant, "rev-") {
 		first, other = other, first
@@ -79,13 +79,13 @@ func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	return r
 }
 
-func (k *k01Run) save(id runjson.ID, kind runjson.FileKind, path string, b []byte) {
+func (k *caseRun) save(id runjson.ID, kind runjson.FileKind, path string, b []byte) {
 	if err := k.r.Save(k.dir, id, kind, path, b); err != nil {
 		k.t.Fatal(err)
 	}
 }
 
-func (k *k01Run) snapshot(step string) {
+func (k *caseRun) snapshot(step string) {
 	b, err := k.c.snapshot()
 	if err != nil {
 		k.t.Fatal(err)
@@ -94,7 +94,7 @@ func (k *k01Run) snapshot(step string) {
 }
 
 // get decodes the object kubectl gets with args into v.
-func (k *k01Run) get(v any, args ...string) error {
+func (k *caseRun) get(v any, args ...string) error {
 	b, err := k.c.kubectl(append([]string{"get", "-o", "json"}, args...)...)
 	if err != nil {
 		return err
@@ -104,7 +104,7 @@ func (k *k01Run) get(v any, args ...string) error {
 
 // relay returns a relay Pod and its claim; ok is false while the Pod
 // has no claim.
-func (k *k01Run) relay(ns, name string) (r Relay, ok bool) {
+func (k *caseRun) relay(ns, name string) (r Relay, ok bool) {
 	if k.get(&r.Pod, "-n", ns, "pod", name) != nil || len(r.Pod.Status.ResourceClaimStatuses) == 0 {
 		return r, false
 	}
@@ -113,7 +113,7 @@ func (k *k01Run) relay(ns, name string) (r Relay, ok bool) {
 }
 
 // add lists relay name, on nodes if any, in the voip-relays of ns.
-func (k *k01Run) add(ns, name, nodes string) {
+func (k *caseRun) add(ns, name, nodes string) {
 	patch := fmt.Sprintf(`{"data": {%q: %q}}`, name, nodes)
 	if _, err := k.c.kubectl("patch", "-n", ns, "configmap", "voip-relays", "--type", "merge", "-p", patch); err != nil {
 		k.t.Fatal(err)
@@ -122,7 +122,7 @@ func (k *k01Run) add(ns, name, nodes string) {
 
 // published reports whether each worker publishes one device of
 // dra.voip, without a taint.
-func (k *k01Run) published() bool {
+func (k *caseRun) published() bool {
 	var list resourceapi.ResourceSliceList
 	if k.get(&list, "resourceslices") != nil {
 		return false
@@ -149,7 +149,7 @@ func ready(p corev1.Pod) bool {
 
 // steps runs K01 from the inventory on; relay-1 goes to first and
 // relay-2 to other.
-func (k *k01Run) steps(first, other string) []Observation {
+func (k *caseRun) steps(first, other string) []Observation {
 	c := check{kind: "k01-ready"}
 	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
 		k.t.Fatal(err)
@@ -220,7 +220,7 @@ func (k *k01Run) steps(first, other string) []Observation {
 
 // wait adds relay-3 under watches of voip-ns1 and judges, 60 s later,
 // why it waits and what K01 started from.
-func (k *k01Run) wait(first string) (pre, pending Observation) {
+func (k *caseRun) wait(first string) (pre, pending Observation) {
 	pods, claims := filepath.Join(k.dir, "watches", "pods.json"), filepath.Join(k.dir, "watches", "claims.json")
 	pw, err := k.c.watch(pods, "pods", "-n", "voip-ns1")
 	if err != nil {
@@ -292,7 +292,7 @@ func (k *k01Run) wait(first string) (pre, pending Observation) {
 
 // del deletes relay-1 and judges how relay-3 takes its block on first:
 // k01-del, k01-del-order and k01-no-recreate.
-func (k *k01Run) del(first string) []Observation {
+func (k *caseRun) del(first string) []Observation {
 	del, norec := check{kind: "k01-del"}, check{kind: "k01-no-recreate"}
 	old, ok1 := k.relay("voip-ns1", "relay-1")
 	waiter, ok3 := k.relay("voip-ns1", "relay-3")
@@ -335,7 +335,7 @@ func (k *k01Run) del(first string) []Observation {
 
 // logs saves the logs of voip-controller, of dra-voip-node and kubelet on
 // each worker, and returns the event records of dra-voip-node by node.
-func (k *k01Run) logs() map[string][]events.Event {
+func (k *caseRun) logs() map[string][]events.Event {
 	var pods corev1.PodList
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods"); err != nil {
 		k.t.Fatal(err)
