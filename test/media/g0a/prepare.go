@@ -134,7 +134,7 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	if err := os.WriteFile(filepath.Join(dir, "kamailio/g0-sets.cfg"), sets.Bytes(), 0o644); err != nil {
 		return err
 	}
-	if err := writeVariant(dir, kamailiocfg.Variant{}); err != nil {
+	if err := WriteVariant(dir, kamailiocfg.Variant{}); err != nil {
 		return err
 	}
 	return nil
@@ -167,8 +167,8 @@ func layOutUAs(dir string, t topology.Topology, c Call, seed uint64, tn Tone, ru
 	return nil
 }
 
-// writeVariant writes the Kamailio config of variant v to run directory dir.
-func writeVariant(dir string, v kamailiocfg.Variant) error {
+// WriteVariant writes the Kamailio config of variant v to run directory dir.
+func WriteVariant(dir string, v kamailiocfg.Variant) error {
 	var b bytes.Buffer
 	if err := kamailiocfg.WriteVariant(&b, v); err != nil {
 		return err
@@ -176,9 +176,9 @@ func writeVariant(dir string, v kamailiocfg.Variant) error {
 	return os.WriteFile(filepath.Join(dir, "kamailio/g0-variant.cfg"), b.Bytes(), 0o644)
 }
 
-// writeMix rewrites the play file of c's callee in run directory dir with
+// WriteMix rewrites the play file of c's callee in run directory dir with
 // m mixed in.
-func writeMix(dir string, t topology.Topology, c Call, m playfile.Mix) error {
+func WriteMix(dir string, t topology.Topology, c Call, m playfile.Mix) error {
 	s, err := MixedSpec(t, c, m)
 	if err != nil {
 		return err
@@ -187,7 +187,7 @@ func writeMix(dir string, t topology.Topology, c Call, m playfile.Mix) error {
 }
 
 // MixedSpec returns the play file of c's callee with m mixed in, as
-// writeMix writes it.
+// WriteMix writes it.
 func MixedSpec(t topology.Topology, c Call, m playfile.Mix) (playfile.Spec, error) {
 	s, err := PlaySpec(t, c.Callee, c, 0, DefaultTone)
 	s.Mix = &m

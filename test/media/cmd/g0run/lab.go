@@ -24,23 +24,28 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+       g0run lab variant -case C [-variant V] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -48,6 +53,11 @@ seven parts of the run's verdict to DIR/smoke.txt and stdout, and the
 run's record to DIR/run.json, which the evidence part holds to valid.
 It is a smoke check with the lab's gates, not a design 8.1 verdict. It
 takes the lab lock, or with -lock-fd the one its parent holds on fd N.
+lab variant runs the call as item C, variant V, of the G0b baseline,
+with FILE's sha256 and the seed N, random by default, and writes
+checks.txt in place of smoke.txt. Nothing judges the run yet, which its
+outcome says. G0b runs the oracle's self-tests 1 to 4a, T6 kill and
+no-auto-rec and T8 1.5s so far.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -64,29 +74,52 @@ var (
 )
 
 type labArgs struct {
-	state, out, runID string
-	lockFD            int
-	call              g0a.Call
+	kind, state, out, runID string
+	lockFD                  int
+	call                    g0a.Call
+	// item is lab variant's; its oracle is loaded before the run.
+	item   *g0b.Item
+	oracle string
 }
 
 func parseLab(args []string) (labArgs, error) {
 	a := labArgs{call: g0a.Call{Caller: "ua-a", Callee: "ua-b"}, lockFD: -1}
-	if len(args) == 0 || args[0] != "m01" {
-		return a, errors.New("no m01")
+	if len(args) == 0 || args[0] != "m01" && args[0] != "variant" {
+		return a, errors.New("no m01 or variant")
 	}
-	f := flag.NewFlagSet("lab m01", flag.ContinueOnError)
+	a.kind = args[0]
+	f := flag.NewFlagSet("lab "+a.kind, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.StringVar(&a.state, "state", "", "")
 	f.StringVar(&a.out, "out", "", "")
 	f.StringVar(&a.runID, "run-id", "", "")
 	f.IntVar(&a.lockFD, "lock-fd", -1, "")
 	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
+	var caseID, variant string
+	var seed uint64
+	if a.kind == "variant" {
+		f.StringVar(&caseID, "case", "", "")
+		f.StringVar(&variant, "variant", "", "")
+		f.StringVar(&a.oracle, "oracle", "", "")
+		f.Uint64Var(&seed, "seed", rand.Uint64N(1<<53), "")
+	}
 	if err := f.Parse(args[1:]); err != nil {
 		return a, err
 	}
+	if a.kind == "variant" {
+		items := baseline.Items("g0b")
+		i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == caseID && it.Variant == variant })
+		switch {
+		case i < 0:
+			return a, fmt.Errorf("no G0b baseline item %q, variant %q", caseID, variant)
+		case a.oracle == "":
+			return a, errors.New("lab variant needs -oracle")
+		}
+		a.item = &g0b.Item{Item: items[i], Seed: seed}
+	}
 	switch {
 	case a.state == "" || a.out == "":
-		return a, errors.New("lab m01 needs -state and -out")
+		return a, fmt.Errorf("lab %s needs -state and -out", a.kind)
 	case f.NArg() > 0:
 		return a, fmt.Errorf("unexpected %q", f.Args())
 	case a.runID != "" && !runIDForm.MatchString(a.runID):
@@ -158,11 +191,17 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 		warn(err)
 		return 1
 	}
+	if a.item != nil {
+		if _, a.item.OracleSHA256, err = oracle.Load(a.oracle); err != nil {
+			warn(err)
+			return 1
+		}
+	}
 	var lock *os.File
 	if a.lockFD >= 0 {
 		lock, err = labctl.InheritedLock(a.lockFD)
 	} else {
-		lock, err = labctl.Lock("g0run lab m01", a.state)
+		lock, err = labctl.Lock("g0run lab "+a.kind, a.state)
 	}
 	if err != nil {
 		warn(err)
@@ -188,9 +227,9 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 	defer signal.Stop(sig)
 	ctx, stop := cancelOnSignals(context.Background(), sig)
 	defer stop()
-	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets}, a.call)
+	s, err := runLab(ctx, d, g0b.RunContext{RunID: a.runID, Dir: dir, Sets: sets, Item: a.item}, a.call)
 	if err != nil {
-		warn(fmt.Errorf("lab m01: %w", err))
+		warn(fmt.Errorf("lab %s: %w", a.kind, err))
 		return 1
 	}
 	if err := report(s, dir, stdout); err != nil {
@@ -203,11 +242,18 @@ func labMain(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// report writes smoke.txt, then stdout: what the run is, its smoke
-// checks, each gate and the verdict's parts, all from the one verdict.
+// report writes smoke.txt, or an item's checks.txt, then stdout: what the
+// run is, its smoke checks, each gate and the verdict's parts, all from
+// the one verdict.
 func report(s g0b.Session, dir string, stdout io.Writer) error {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "G0b M01 run %s on build %s: smoke checks and lab gates of one call, not a design 8.1 verdict\n", s.RunID, s.BuildID)
+	name := "smoke.txt"
+	if it := s.Item; it != nil {
+		name = "checks.txt"
+		fmt.Fprintf(&b, "G0b %s %s run %s on build %s: lab gates of one call, not judged yet\n", it.CaseID, it.Variant, s.RunID, s.BuildID)
+	} else {
+		fmt.Fprintf(&b, "G0b M01 run %s on build %s: smoke checks and lab gates of one call, not a design 8.1 verdict\n", s.RunID, s.BuildID)
+	}
 	_ = g0a.WriteReport(&b, s.Smoke) // a bytes.Buffer does not fail
 	var g lab.GatesRecord
 	raw, err := os.ReadFile(filepath.Join(dir, "lab", "gates.json"))
@@ -235,7 +281,7 @@ func report(s g0b.Session, dir string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(&b, "verdict ok %v\n", s.Verdict.OK)
 	err = errors.Join(err, os.WriteFile(filepath.Join(dir, "lab", "gates.txt"), gates.Bytes(), 0o600))
-	err = errors.Join(err, os.WriteFile(filepath.Join(dir, "smoke.txt"), b.Bytes(), 0o600))
+	err = errors.Join(err, os.WriteFile(filepath.Join(dir, name), b.Bytes(), 0o600))
 	_, werr := stdout.Write(b.Bytes())
 	return errors.Join(err, werr)
 }

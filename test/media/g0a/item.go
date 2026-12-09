@@ -35,12 +35,21 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// selfTests are the Kamailio configs of the oracle's self-tests that
+// SelfTests are the Kamailio configs of the oracle's self-tests that
 // differ from M01 in that alone (11.1).
-var selfTests = map[string]kamailiocfg.Variant{
+var SelfTests = map[string]kamailiocfg.Variant{
 	"1": {NoRelay: true},
 	"2": {AnswerOnly: true},
 	"3": {OfferFlags: []string{kamailiocfg.EchoBackwards}},
+}
+
+// PauseEnv is the environment of the callee's wrapper in T8 1.5s of call
+// c for a wrapper that counts from pjsua's start, as G0b's lab image's
+// does: it stops pjsua for 1.5 s mid-call.
+func PauseEnv(c Call) map[string]string {
+	// The callee starts a few seconds before the connect.
+	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration/2 + 2*time.Second).Milliseconds()),
+		"PJSUA_PAUSE_FOR_MS": "1500"}
 }
 
 // killAt is the wrapper's setting for when it kills pjsua, in ms after
@@ -50,6 +59,14 @@ const killAt = "PJSUA_KILL_AT_MS"
 // t8PauseAt is when T8 400ms stops the callee, after the connect: just
 // after the port block, which comes injectAfter after it.
 const t8PauseAt = injectAfter + 100*time.Millisecond
+
+// KillEnv is the environment of the callee's wrapper in T6 kill of call c:
+// it kills pjsua with SIGKILL 5 s after the call, which the caller ends
+// c's duration after the connect. A wrapper that counts from pjsua's
+// start, which comes before the connect, still kills after the call.
+func KillEnv(c Call) map[string]string {
+	return map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
+}
 
 // Bins are the host paths of the tools a run mounts or runs: nftclock
 // where an item injects, pidwatch where it stops relay-1, ngquery where
@@ -91,7 +108,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		case "5":
 			return runForceTranscoding(ctx, d, dir, runID, c, bins.Ngquery)
 		}
-		v, ok := selfTests[variant]
+		v, ok := SelfTests[variant]
 		if !ok {
 			break
 		}
@@ -110,9 +127,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 	case "T6":
 		switch variant {
 		case "kill":
-			// 5 s after the call, which the caller ends c.Duration after the
-			// connect.
-			d.calleeEnv = map[string]string{killAt: fmt.Sprint((c.Duration + 5*time.Second).Milliseconds())}
+			d.calleeEnv = KillEnv(c)
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
 		case "wrong-ip-no-auto-rec":
 			d.advertise, d.nft, d.marks = WrongAdvertisedIP, true, bins.Injector

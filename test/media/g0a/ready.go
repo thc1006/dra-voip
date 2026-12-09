@@ -120,9 +120,9 @@ func QuitUA(ctx context.Context, rt *containers.Runtime, name string) (int, erro
 	return code, cut(ctx, err)
 }
 
-// waitUA waits, within quitWait, for UA container name to exit without a
-// q and returns its exit code.
-func waitUA(ctx context.Context, rt *containers.Runtime, name string) (int, error) {
+// WaitUAExit waits, within quitWait, for UA container name to exit without
+// a q and returns its exit code.
+func WaitUAExit(ctx context.Context, rt *containers.Runtime, name string) (int, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, quitWait, fmt.Errorf("%s did not exit within %v", name, quitWait))
 	defer cancel()
 	code, err := rt.Wait(ctx, name)

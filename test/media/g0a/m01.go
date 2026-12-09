@@ -150,11 +150,11 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {
 		return s, err
 	}
-	if err := writeVariant(dir, d.variant); err != nil {
+	if err := WriteVariant(dir, d.variant); err != nil {
 		return s, err
 	}
 	if d.mix != nil {
-		if err := writeMix(dir, t, c, *d.mix); err != nil {
+		if err := WriteMix(dir, t, c, *d.mix); err != nil {
 			return s, err
 		}
 	}
@@ -362,7 +362,7 @@ func (r *runner) call(ctx context.Context, c Call, callerArgs, calleeArgs []stri
 		quit, want := QuitUA, 0
 		if ua == c.Callee && r.d.calleeEnv[killAt] != "" {
 			// Its wrapper kills pjsua, with SIGKILL, in place of q.
-			quit, want = waitUA, 128+9
+			quit, want = WaitUAExit, 128+9
 		}
 		code, err := quit(ctx, r.rt, n)
 		step := n + " quit"

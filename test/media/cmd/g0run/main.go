@@ -16,8 +16,9 @@ limitations under the License.
 
 // Command g0run runs the G0a media smoke call on rootless podman and
 // measures the NG requests of a finished one; see package cli. g0run lab
-// m01 runs M01 on the lab, g0run suite runs a G0 baseline suite and
-// g0run calibrate makes a candidate oracle from a calibration suite.
+// m01 runs M01 on the lab, g0run lab variant an item of the G0b
+// baseline, g0run suite runs a G0 baseline suite and g0run calibrate
+// makes a candidate oracle from a calibration suite.
 package main
 
 import (

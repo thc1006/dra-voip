@@ -45,7 +45,7 @@ func fakeLab(t *testing.T, failPart string) *g0b.RunContext {
 	labDeps = defaultDeps
 	runLab = func(_ context.Context, d g0b.Deps, rc g0b.RunContext, _ g0a.Call) (g0b.Session, error) {
 		got = rc
-		s := g0b.Session{RunID: rc.RunID, Dir: rc.Dir, Smoke: []g0a.Check{{Name: "call confirmed"}}}
+		s := g0b.Session{RunID: rc.RunID, Dir: rc.Dir, Smoke: []g0a.Check{{Name: "call confirmed"}}, Item: rc.Item}
 		s.Verdict = lab.FinalVerdict{Schema: lab.VerdictSchema, RunID: rc.RunID, OK: failPart == ""}
 		for _, p := range lab.VerdictParts {
 			vp := lab.VerdictPart{Name: p, OK: p != failPart}
@@ -72,6 +72,42 @@ func TestLabM01Usage(t *testing.T) {
 	} {
 		var stderr bytes.Buffer
 		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage: g0run lab m01") {
+			t.Errorf("%q: exit %d, %s", args, code, stderr.String())
+		}
+	}
+}
+
+func TestLabVariant(t *testing.T) {
+	got := fakeLab(t, "")
+	file := filepath.Join("..", "..", "oracle", "testdata", "oracle-v1.json")
+	sum, err := lab.FileSHA256(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "run")
+	var stdout bytes.Buffer
+	args := []string{"lab", "variant", "-case", "selftest", "-variant", "2", "-oracle", file, "-seed", "5", "-state", t.TempDir(), "-out", out}
+	if code := run(args, &stdout, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if it := got.Item; it == nil || it.CaseID != "selftest" || it.Variant != "2" || it.Declared != "fail" || it.Seed != 5 || it.OracleSHA256 != sum {
+		t.Errorf("item %+v", got.Item)
+	}
+	b, err := os.ReadFile(filepath.Join(out, "checks.txt"))
+	if err != nil || !bytes.Equal(b, stdout.Bytes()) || !strings.HasPrefix(string(b), "G0b selftest 2 run ") {
+		t.Errorf("checks.txt %q, %v", b, err)
+	}
+}
+
+func TestLabVariantUsage(t *testing.T) {
+	fakeLab(t, "")
+	for _, args := range [][]string{
+		{"lab", "variant", "-case", "selftest", "-variant", "9", "-oracle", "f", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "T2", "-oracle", "f", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "selftest", "-variant", "1", "-state", "s", "-out", "x"},
+	} {
+		var stderr bytes.Buffer
+		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "g0run lab variant -case C") {
 			t.Errorf("%q: exit %d, %s", args, code, stderr.String())
 		}
 	}

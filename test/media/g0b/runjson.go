@@ -30,9 +30,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -52,7 +54,13 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	ref := refs(r.Files)
-	r.Smoke = smokeChecks(s)
+	if s.Item == nil {
+		r.Smoke = smokeChecks(s)
+	} else {
+		r.Outcome = notJudged(s.Item, rc.Dir, c, r.NotStarted)
+		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), "baseline"
+		r.Seed, r.OracleSHA256 = &runjson.Seed{Value: s.Item.Seed}, runjson.SHA256(s.Item.OracleSHA256)
+	}
 	r.Build = build(s, d)
 	images, err := buildImages(d, rc.Dir)
 	if err != nil {
@@ -71,8 +79,22 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	if r.Kamailio, err = kamailioRecord(d, rc.Dir, r.Files); err != nil {
 		return r, err
 	}
-	r.Clocks = clocks(s, rc, ref)
-	chrony(r.Clocks, s, rc, ref)
+	// The call starts only once the relays and both UAs run their images.
+	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
+		if r.UAs, r.Relays, err = processes(d, c, s.Item, ref); err != nil {
+			return r, err
+		}
+	}
+	// A UA that left no record measured nothing: its VM's clock is not
+	// read, and its legs are not measured.
+	krc := rc
+	if r.UAs != nil {
+		krc.Sets.Clock = slices.DeleteFunc(slices.Clone(rc.Sets.Clock), func(vm string) bool {
+			return !slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return u.Host == runjson.Name(vm) })
+		})
+	}
+	r.Clocks = clocks(s, krc, ref)
+	chrony(r.Clocks, s, krc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
 		return r, err
 	}
@@ -91,43 +113,91 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		}
 	}
 	if len(r.NotStarted) == 0 {
-		if r.Captures, r.CaptureHealth, err = bridgeCapture(d, rc.Dir, r.Build.Tools, c); err != nil {
+		if r.Captures, err = bridgeCapture(rc.Dir, r.Build.Tools); err != nil {
 			return r, err
 		}
+		// A run without the capture has none of its calls.
+		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, nil)
 	}
-	// The call starts only once the relays and both UAs run their images.
-	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
-		r.UAs, r.Relays, err = processes(d, c, ref)
+	if r.UAs != nil {
+		recorded := func(ua string) bool {
+			return slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return string(u.Name) == ua })
+		}
+		r.Resolved.RelayPorts = slices.DeleteFunc(r.Resolved.RelayPorts, func(p runjson.RelayPort) bool { return !recorded(p.UA) })
+		r.Directions = slices.DeleteFunc(r.Directions, func(d runjson.Direction) bool { return !recorded(string(d.From)) || !recorded(string(d.To)) })
 	}
-	return r, err
+	return r, nil
+}
+
+// recordBridgeCalls is g0a.RecordBridgeCalls; tests replace it.
+var recordBridgeCalls = g0a.RecordBridgeCalls
+
+// wrapperPremises are the premises the callee's wrapper.log shows, by the
+// signals the wrapper must have sent.
+var wrapperPremises = map[baseline.Premise][]string{
+	baseline.PremiseWrapperKill: {"KILL"},
+	baseline.PremiseStopAndCont: {"STOP", "CONT"},
+}
+
+// notJudged is the outcome of a run of it, call c in dir, that nothing
+// judged: what it declares, and that the run does not count when it did
+// not start, or when the callee's wrapper.log lacks a signal a premise of
+// it needs.
+func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *runjson.Outcome {
+	o, _ := baseline.Outcome(it.Item, baseline.Seen{})
+	notJudged := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))
+	o.Reasons, o.NotCounted = []runjson.Reason{notJudged}, nil
+	if len(notStarted) > 0 {
+		o.Reasons, o.NotCounted = notStarted, notStarted
+		return &o
+	}
+	sent := wrapperSignals(filepath.Join(dir, c.Callee, "out", "wrapper.log"))
+	// The other premises are the analyzer's to check.
+	reached := slices.DeleteFunc(slices.Clone(it.Premises), func(p baseline.Premise) bool {
+		need, ok := wrapperPremises[p]
+		return ok && slices.ContainsFunc(need, func(s string) bool { return !slices.Contains(sent, s) })
+	})
+	if p, _ := baseline.Outcome(it.Item, baseline.Seen{Premises: reached}); len(p.NotCounted) > 0 {
+		o.Reasons, o.NotCounted = append(p.NotCounted, notJudged), p.NotCounted
+	}
+	return &o
+}
+
+// wrapperSignals returns the signals pjsua's wrapper logged in name, each
+// line's third word; none when it wrote no log.
+func wrapperSignals(name string) []string {
+	b, _ := os.ReadFile(name)
+	var sent []string
+	for l := range strings.Lines(string(b)) {
+		if f := strings.Fields(l); len(f) == 4 {
+			sent = append(sent, f[2])
+		}
+	}
+	return sent
 }
 
 // bridgeCapture is the capture of the lab's media bridge by the lab host's
-// tcpdump, whose versions are in t, and its health for call c, from the
-// files of the run in dir. A run stopped before its captures has none.
-func bridgeCapture(d Deps, dir string, t runjson.Tools, c g0a.Call) ([]runjson.Capture, []runjson.CaptureHealth, error) {
+// tcpdump, whose versions are in t, from the files of the run in dir. A
+// run stopped before its captures has none.
+func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
 	var cr g0a.CaptureRecord
 	b, err := os.ReadFile(filepath.Join(dir, bridgeRecord))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &cr)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	cr.Tcpdump, cr.Libpcap = t.Tcpdump, t.Libpcap
 	cp := g0a.BridgeCapture(dir, cr)
 	if cp == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", lab.MediaBridge
-	h, _ := g0a.BridgeCaptureHealth(dir, *cp, d.Topology, c)
-	if h == nil {
-		return []runjson.Capture{*cp}, nil, nil
-	}
-	return []runjson.Capture{*cp}, []runjson.CaptureHealth{*h}, nil
+	return []runjson.Capture{*cp}, nil
 }
 
 // refs returns a function that gives id back if files has it, or "".
@@ -182,6 +252,7 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 			From: w.From.UTC(), To: w.To.UTC(), Source: "steal-time", Record: ref("steal-" + lab.HostRole),
 			Detail: fmt.Sprintf("steal over %.2f of the lab host's CPU time between samples about 1 s apart", StealThreshold)})
 	}
+	l.Maintenance = append(l.Maintenance, runWindows(s, ref)...)
 	k.Before = kernelReadings(kernelStates(s.Gates.Host, s.Gates.VMs), ref("kernel-before"))
 	if s.Measured {
 		after := kernelStates(s.After.Host, s.After.VMs)
@@ -189,6 +260,30 @@ func labRecord(s Session, d Deps, rc RunContext, ref func(string) runjson.ID) (*
 		k.TaintAdded = s.After.TaintAdded != 0
 	}
 	return l, nil
+}
+
+// runWindows are the maintenance windows of the sources other than steal
+// time that fired in run s: a machine that booted again, a clock chronyd
+// stepped, kernel clock messages. None tells when within the run, so each
+// window is the whole run.
+func runWindows(s Session, ref func(string) runjson.ID) []runjson.Maintenance {
+	var out []runjson.Maintenance
+	add := func(src runjson.MaintenanceSource, m, record, detail string) {
+		out = append(out, runjson.Maintenance{ID: runjson.ID(string(src) + "-" + m), From: s.Start.UTC(), To: s.End.UTC(),
+			Source: src, Record: ref(record), Detail: detail})
+	}
+	for _, m := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(s.BootChanged, s.After.BootIDChanged)))) {
+		add("boot-id-change", m, "kernel-after", m+" booted again during the run")
+	}
+	for _, m := range s.Stepped {
+		add("clock-step", m, "chronyd-"+m, "chronyd stepped the clock of "+m)
+	}
+	for _, rec := range s.Monitors {
+		if rec.Source == "kernel-clock-message" && rec.Samples > 0 {
+			add("kernel-clock-message", rec.Host, "kernel-"+rec.Host, fmt.Sprintf("%d kernel clock messages on %s", rec.Samples, rec.Host))
+		}
+	}
+	return out
 }
 
 // monitored are the sources of maintenance windows a run watches.
@@ -498,18 +593,23 @@ func cpuModel() string {
 	return ""
 }
 
-// processes are the UAs and the relays of call c, by the images the build
-// loaded, which the image-id gate found running.
-func processes(d Deps, c g0a.Call, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
+// processes are the UAs of call c, as item it runs them, and the relays,
+// by the images the build loaded, which the image-id gate found running.
+func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
 	image := map[string]runjson.ImageID{}
 	for _, im := range d.Build.Images {
 		image[im.Ref] = runjson.ImageID(im.ConfigDigest)
 	}
+	su, err := setupOf(it, d.Topology, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	caller, callee, err := uaArgs(d.Topology, c, su)
 	var uas []runjson.UA
 	for _, ua := range []string{c.Caller, c.Callee} {
-		args, err := g0a.CallerArgs(d.Topology, c)
+		args := caller
 		if ua == c.Callee {
-			args, err = g0a.CalleeArgs(d.Topology, c)
+			args = callee
 		}
 		vm, herr := d.Lab.HostOf(ua)
 		if err = errors.Join(err, herr); err != nil {
@@ -638,14 +738,16 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	var list []fileEntry
 	for _, ua := range []string{c.Caller, c.Callee} {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
-			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"})
+			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
+			fileEntry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})
 	}
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
 	}
 	list = append(list, fileEntry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, fileEntry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"})
 	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
-		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
+		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
+		fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
 	// The images we build that a G0b run uses.
 	for _, im := range []string{"pjsua", "rtpengine"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
@@ -658,6 +760,9 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 			fileEntry{"chronyd-" + m, "chronyd-log", "lab/chronyd-" + m + ".txt"})
 	}
 	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"})
+	for _, m := range append([]string{lab.HostRole}, rc.Sets.Boot...) {
+		list = append(list, fileEntry{"kernel-" + m, "kernel-log", "lab/kernel-" + m + ".txt"})
+	}
 	list = append(list, fileEntry{"boot-before", "boot-check", "lab/before/vms.json"},
 		fileEntry{"kernel-before", "kernel-state", "lab/before/kernel.json"}, fileEntry{"kernel-after", "kernel-state", "lab/after/kernel.json"},
 		fileEntry{"bridge-netfilter-before", "bridge-netfilter", "lab/before/host.json"},

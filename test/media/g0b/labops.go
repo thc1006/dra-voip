@@ -28,14 +28,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // RunM01 runs call c on the lab in rc.Dir, which it claims for rc.RunID,
-// in the order of the plan: gates on local state and leftovers, monitors,
+// as the smoke M01 or, with rc.Item, as that item's variant of it, in the
+// order of the plan: gates on local state and leftovers, monitors,
 // the other gates, probes and the pre-run clock check, the needs-revert
 // mark and the run count, inputs to the VMs, captures, relays and
 // Kamailio, the images, the call, the outputs, the probes' tail, the
@@ -253,8 +256,9 @@ func (o labOps) wantImages() []WantImage {
 
 // checkImages compares each running container of the run's Pods, by the
 // CRI's image_id on its node, and the pjsua image on each ua VM with what
-// the build loaded.
-func (o labOps) checkImages(ctx context.Context, rc RunContext) []string {
+// the build loaded, and checks that its wrapper reads the settings the
+// callee of item rc.Item's call c needs.
+func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string {
 	var got []RunningImage
 	var bad []string
 	pods := map[string]string{"kube-system/kamailio-cp": "kamailio"}
@@ -307,36 +311,35 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext) []string {
 			bad = append(bad, fmt.Sprintf("%s: %v", vm, err))
 		}
 	}
+	su, _ := setupOf(rc.Item, o.d.Topology, c) // checked by runM01
+	if err := wrapperReads(o.d, su.calleeEnv); err != nil {
+		bad = append(bad, err.Error())
+	}
 	return bad
 }
 
 // call starts the callee's UA, then the caller's, each in podman on its
 // VM, waits for the 200 to the caller's BYE in the bridge capture, and
-// quits both, waiting for each to exit.
+// quits both, or waits for a callee its wrapper kills, until each exits.
 func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
 	t := o.d.Topology
-	calleeArgs, err := g0a.CalleeArgs(t, c)
+	uas, err := uaRuns(t, rc, c)
 	if err != nil {
 		return time.Time{}, err
 	}
-	callerArgs, _ := g0a.CallerArgs(t, c)
 	want := ""
 	for _, w := range o.wantImages() {
 		if w.Ref == g0a.PjsuaImage {
 			want = w.ConfigDigest
 		}
 	}
-	for _, ua := range []struct {
-		name string
-		args []string
-	}{{c.Callee, calleeArgs}, {c.Caller, callerArgs}} {
-		u, _ := t.UA(ua.name)
+	for _, ua := range uas {
 		vm, err := o.d.Lab.HostOf(ua.name)
 		if err != nil {
 			return time.Time{}, err
 		}
 		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
-		s := UASpec(t, u, rc.RunID, ua.args)
+		s := ua.spec
 		if err := rt.Start(ctx, s); err != nil {
 			return time.Time{}, fmt.Errorf("start %s: %w", s.Name, err)
 		}
@@ -351,15 +354,47 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	end, err := g0a.WaitCallEnd(ctx, filepath.Join(rc.Dir, "capture", "bridge.pcap"),
 		netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
 	var errs []error
-	for _, ua := range []string{c.Caller, c.Callee} {
-		vm, _ := o.d.Lab.HostOf(ua)
-		code, qerr := StopUA(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), t.Network+"-"+ua)
-		if qerr == nil && code != 0 {
-			qerr = fmt.Errorf("%s exited %d", ua, code)
+	for _, ua := range slices.Backward(uas) {
+		vm, _ := o.d.Lab.HostOf(ua.name)
+		code, qerr := ua.stop(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), ua.spec.Name)
+		if qerr == nil && code != ua.exit {
+			qerr = fmt.Errorf("%s exited %d, want %d", ua.name, code, ua.exit)
 		}
 		errs = append(errs, qerr)
 	}
 	return end, errors.Join(append([]error{err}, errs...)...)
+}
+
+// uaRun is a UA of a call: its container, and how the call ends it and
+// with what exit code.
+type uaRun struct {
+	name string
+	spec containers.Spec
+	stop func(context.Context, *containers.Runtime, string) (int, error)
+	exit int
+}
+
+// uaRuns returns the callee and the caller of call c of run rc on t, in
+// the order they start: each quits on q, but a callee whose wrapper kills
+// pjsua is waited for.
+func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
+	su, err := setupOf(rc.Item, t, c)
+	if err != nil {
+		return nil, err
+	}
+	caller, callee, err := uaArgs(t, c, su)
+	if err != nil {
+		return nil, err
+	}
+	ee, _ := t.UA(c.Callee)
+	er, _ := t.UA(c.Caller)
+	uas := []uaRun{{c.Callee, UASpec(t, ee, rc.RunID, callee), StopUA, 0}, {c.Caller, UASpec(t, er, rc.RunID, caller), StopUA, 0}}
+	uas[0].spec.Env = su.calleeEnv
+	if su.killed {
+		// SIGKILL, in place of q.
+		uas[0].stop, uas[0].exit = g0a.WaitUAExit, 128+9
+	}
+	return uas, nil
 }
 
 func (o labOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {

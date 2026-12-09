@@ -1,0 +1,102 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"maps"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+func TestUAArgs(t *testing.T) {
+	tp := topology.G0b()
+	m01Caller, m01Callee, _ := uaArgs(tp, m01, setup{})
+	for _, tc := range []struct {
+		caseID, variant string
+		callee          []string
+		env             map[string]string
+		killed          bool
+	}{
+		{"T6", "no-auto-rec", slices.DeleteFunc(slices.Clone(m01Callee), func(a string) bool { return a == "--auto-rec" }), nil, false},
+		{"T6", "kill", m01Callee, g0a.KillEnv(m01), true},
+		{"T8", "1.5s", m01Callee, g0a.PauseEnv(m01), false},
+	} {
+		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caller, callee, err := uaArgs(tp, m01, su)
+		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) || su.killed != tc.killed {
+			t.Errorf("%s %s: caller %q, callee %q, env %v, killed %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, su.killed, err, tc.callee, tc.env)
+		}
+	}
+}
+
+func TestWrapperReads(t *testing.T) {
+	_, d, _ := evidenceRun(t)
+	kill := g0a.KillEnv(m01)
+	if err := wrapperReads(d, nil); err != nil {
+		t.Errorf("no settings: %v", err)
+	}
+	if err := wrapperReads(d, kill); err == nil {
+		t.Error("no pjsua archive: nil, want an error")
+	}
+	pj := &d.Build.Images[0]
+	for _, tc := range []struct {
+		wrapper string
+		ok      bool
+	}{{"", false}, {`after "$PJSUA_PAUSE_AT_MS"`, false}, {`after "$PJSUA_KILL_AT_MS" && send KILL`, true}} {
+		pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, nil, tc.wrapper)
+		if err := wrapperReads(d, kill); (err == nil) != tc.ok {
+			t.Errorf("wrapper %q: %v, want ok %v", tc.wrapper, err, tc.ok)
+		}
+	}
+}
+
+func TestUARuns(t *testing.T) {
+	tp := topology.G0b()
+	for _, tc := range []struct {
+		item *Item
+		env  map[string]string
+		exit int
+	}{
+		{nil, nil, 0},
+		{&Item{Item: baseline.Item{CaseID: "T8", Variant: "1.5s"}}, g0a.PauseEnv(m01), 0},
+		{&Item{Item: baseline.Item{CaseID: "T6", Variant: "kill"}}, g0a.KillEnv(m01), 128 + 9},
+	} {
+		uas, err := uaRuns(tp, RunContext{RunID: testRunID, Item: tc.item}, m01)
+		if err != nil || len(uas) != 2 || uas[0].name != "ua-b" || uas[1].name != "ua-a" {
+			t.Fatalf("%v: %+v, %v", tc.item, uas, err)
+		}
+		callee, caller := uas[0], uas[1]
+		stop := map[bool]uintptr{false: reflect.ValueOf(StopUA).Pointer(), true: reflect.ValueOf(g0a.WaitUAExit).Pointer()}
+		if killed := tc.exit != 0; reflect.ValueOf(callee.stop).Pointer() != stop[killed] || reflect.ValueOf(caller.stop).Pointer() != stop[false] {
+			t.Errorf("%v: the callee is stopped by its wrapper's kill %v, the caller by q %v; want the callee waited for %v",
+				tc.item, reflect.ValueOf(callee.stop).Pointer() == stop[true], reflect.ValueOf(caller.stop).Pointer() == stop[false], killed)
+		}
+		if !maps.Equal(callee.spec.Env, tc.env) || callee.exit != tc.exit || caller.spec.Env != nil || caller.exit != 0 ||
+			callee.spec.Name != "dravoip-g0b-ua-b" || !slices.Contains(callee.spec.Args, "--auto-rec") {
+			t.Errorf("%v: callee env %v, exit %d, name %s; caller env %v, exit %d; want env %v, exit %d",
+				tc.item, callee.spec.Env, callee.exit, callee.spec.Name, caller.spec.Env, caller.exit, tc.env, tc.exit)
+		}
+	}
+}

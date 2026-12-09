@@ -53,6 +53,8 @@ type Session struct {
 	BootChanged []string
 	Stepped     []string
 	Smoke       []g0a.Check
+	// Item is the baseline item the run ran; nil for the smoke M01.
+	Item *Item
 	// ProbesStopped is when the probes were stopped, on the host's clock.
 	ProbesStopped time.Time
 }
@@ -89,7 +91,7 @@ func Judge(s Session, smoke []g0a.Check, cleanupErr, evidenceErr error) lab.Fina
 		}
 		add(part, e)
 	}
-	if s.Measured && len(smoke) == 0 && len(s.Execution) == 0 {
+	if s.Measured && s.Item == nil && len(smoke) == 0 && len(s.Execution) == 0 {
 		add("smoke", "execution/smoke: no smoke checks ran")
 	}
 	for _, c := range smoke {

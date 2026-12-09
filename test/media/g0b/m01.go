@@ -41,7 +41,7 @@ type ops interface {
 	push(ctx context.Context, rc RunContext, c g0a.Call) error
 	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
 	startWorkload(ctx context.Context, rc RunContext) error
-	checkImages(ctx context.Context, rc RunContext) []string
+	checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string
 	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error)
 	pull(ctx context.Context, rc RunContext, c g0a.Call) error
 	postRun(ctx context.Context, rc RunContext, before GateResult) (After, error)
@@ -109,9 +109,21 @@ func stopContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Session, error) {
-	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID}
+	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID, Item: rc.Item}
+	su, err := setupOf(rc.Item, d.Topology, c)
+	if err != nil {
+		return s, err
+	}
 	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
 		return s, err
+	}
+	if err := g0a.WriteVariant(rc.Dir, su.kamailio); err != nil {
+		return s, err
+	}
+	if su.mix != nil {
+		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix); err != nil {
+			return s, err
+		}
 	}
 	r := &run{o: o, d: d, rc: rc, c: c, s: &s}
 	r.steps(ctx)
@@ -196,7 +208,7 @@ func (r *run) steps(ctx context.Context) {
 		return
 	}
 	r.ran = append(r.ran, "image-id")
-	if bad := o.checkImages(ctx, rc); len(bad) > 0 {
+	if bad := o.checkImages(ctx, rc, r.c); len(bad) > 0 {
 		for _, b := range bad {
 			s.Gates.NotStarted = append(s.Gates.NotStarted, reason("image-id", "%s", b))
 		}
@@ -273,9 +285,12 @@ func (r *run) finish(ctx context.Context) error {
 			r.errs = append(r.errs, evErr)
 		}
 	}
-	if s.Measured {
+	// The oracle judges an item's run, not the smoke checks.
+	if s.Measured && s.Item == nil {
 		r.smoke = o.analyze(rc, r.c)
 		s.Smoke = r.smoke
+	}
+	if s.Measured {
 		s.Summaries = summaries(rc, s)
 	}
 	return r.record(cleanupErr)

@@ -21,10 +21,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +35,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -147,9 +151,10 @@ func tarOf(t *testing.T, files map[string][]byte) []byte {
 	return b.Bytes()
 }
 
-// pjsuaArchive writes a docker archive of an image of ours with labels and
-// two layers of build inputs to dir, and returns its config digest.
-func pjsuaArchive(t *testing.T, dir string, labels map[string]string) string {
+// pjsuaArchive writes a docker archive of an image of ours with labels,
+// two layers of build inputs and wrapper, if not empty, as pjsua's wrapper
+// to dir, and returns its config digest.
+func pjsuaArchive(t *testing.T, dir string, labels map[string]string, wrapper string) string {
 	t.Helper()
 	config, err := json.Marshal(map[string]any{"config": map[string]any{"Labels": labels}})
 	if err != nil {
@@ -157,8 +162,12 @@ func pjsuaArchive(t *testing.T, dir string, labels map[string]string) string {
 	}
 	digest := sha(config)
 	old := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("old\n"), "usr/bin/pjsua": []byte("elf")})
-	top := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("libpj 2.18\n"), inputsPrefix + "configure-args.txt": nil,
-		inputsPrefix + "conf-backend.txt": []byte("PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n"), inputsPrefix + "config-site.sha256": []byte(strings.Repeat("7", 64) + "  config_site.h\n")})
+	files := map[string][]byte{inputsPrefix + "sbom.txt": []byte("libpj 2.18\n"), inputsPrefix + "configure-args.txt": nil,
+		inputsPrefix + "conf-backend.txt": []byte("PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n"), inputsPrefix + "config-site.sha256": []byte(strings.Repeat("7", 64) + "  config_site.h\n")}
+	if wrapper != "" {
+		files["./usr/local/bin/pjsua-wrapper"] = []byte(wrapper)
+	}
+	top := tarOf(t, files)
 	manifest := `[{"Config":"` + digest + `.json","Layers":["old.tar","top.tar"]}]`
 	writeFile(t, filepath.Join(dir, "images", "pjsua.tar"), string(tarOf(t, map[string][]byte{
 		"manifest.json": []byte(manifest), digest + ".json": config, "old.tar": old, "top.tar": top})))
@@ -171,7 +180,7 @@ func TestEvidenceImages(t *testing.T) {
 		"dra-voip.apt-snapshot.debian": "20261130T210532Z", "dra-voip.apt-snapshot.debian-security": "20261130T220659Z",
 		"dra-voip.upstream.version": "2.18-9-g1ddb4e0f", "dra-voip.upstream.commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a"}
 	pj := &d.Build.Images[0]
-	pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, labels)
+	pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, labels, "")
 	if err := copyBuildInputs(d, rc.Dir); err != nil {
 		t.Fatal(err)
 	}
@@ -549,6 +558,153 @@ func TestEvidenceSmokeScope(t *testing.T) {
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Smoke[0].OK ||
 		r.Smoke[0].Error != "precondition/lab-table: missing; execution/call: pjsua exited 1" || r.Smoke[2].OK {
 		t.Errorf("a run held back: %v, %+v", err, r.Smoke)
+	}
+}
+
+func TestEvidenceItem(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	items := baseline.Items("g0b")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "selftest" && it.Variant == "1" })]
+	s.Item = &Item{Item: it, Seed: 7, OracleSHA256: strings.Repeat("e", 64)}
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	s.Verdict = Judge(s, nil, nil, nil)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Purpose != "baseline" || r.CaseID != it.CaseID || r.Variant != runjson.Variant(it.Variant) || r.Seed.Value != 7 ||
+		r.OracleSHA256 != runjson.SHA256(s.Item.OracleSHA256) || r.Smoke != nil {
+		t.Errorf("identity: %s %s %s %+v %s, smoke %+v", r.Purpose, r.CaseID, r.Variant, r.Seed, r.OracleSHA256, r.Smoke)
+	}
+	if o := r.Outcome; o == nil || o.Declared != it.Declared || o.Holds || !slices.Equal(o.Reasons, []runjson.Reason{"execution/not-judged: g0run does not judge runs"}) {
+		t.Errorf("outcome %+v", o)
+	}
+	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "kamailio-variant" }) {
+		t.Errorf("no kamailio-variant in %+v", r.Files)
+	}
+	// The fake run's files make it invalid, but not in these fields.
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(purpose|caseID|variant|seed|oracleSHA256|outcome|smoke)\b`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+	// A run that did not start does not count, for the reasons it gives.
+	s.Gates.NotStarted = []string{"precondition/lab-table: missing"}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !slices.Equal(r.Outcome.NotCounted, r.NotStarted) || len(r.NotStarted) != 1 {
+		t.Errorf("not started: %v, %+v", err, r.Outcome)
+	}
+}
+
+func TestEvidenceWrapperPremise(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	items := baseline.Items("g0b")
+	for _, tc := range []struct {
+		caseID, variant, log string
+		notCounted           []runjson.Reason
+	}{
+		{"T8", "1.5s", "", []runjson.Reason{"execution/premise: stop-and-cont not reached"}},
+		{"T8", "1.5s", "1.0 1.1 START 7\n12.0 12.1 STOP 7\n", []runjson.Reason{"execution/premise: stop-and-cont not reached"}},
+		{"T8", "1.5s", "1.0 1.1 START 7\n12.0 12.1 STOP 7\n13.5 13.6 CONT 7\n", nil},
+		{"T6", "kill", "1.0 1.1 START 7\n", []runjson.Reason{"execution/premise: wrapper-kill not reached"}},
+		{"T6", "kill", "1.0 1.1 START 7\n25.0 25.1 KILL 7\n", nil},
+	} {
+		it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == tc.caseID && it.Variant == tc.variant })]
+		s.Item = &Item{Item: it, Seed: 7, OracleSHA256: strings.Repeat("e", 64)}
+		log := filepath.Join(rc.Dir, "ua-b/out/wrapper.log")
+		if err := os.Remove(log); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if tc.log != "" {
+			writeFile(t, log, tc.log)
+		}
+		r, err := Evidence(s, d, rc, evidenceCall)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed := slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "ua-b-wrapper-log" && f.Kind == "wrapper-log" })
+		if o := r.Outcome; !slices.Equal(o.NotCounted, tc.notCounted) || o.Holds || !slices.Contains(o.Reasons, "execution/not-judged: g0run does not judge runs") ||
+			listed != (tc.log != "") {
+			t.Errorf("%s %s, wrapper.log %q: outcome %+v, wrapper.log listed %v; want notCounted %q", tc.caseID, tc.variant, tc.log, o, listed, tc.notCounted)
+		}
+	}
+}
+
+// fakeBridgeCalls makes the bridge capture show call c with a relay port
+// and a direction each way, and records the run directory and calls.
+func fakeBridgeCalls(t *testing.T, got *[]string) {
+	old := recordBridgeCalls
+	t.Cleanup(func() { recordBridgeCalls = old })
+	recordBridgeCalls = func(r *runjson.Run, dir string, _ topology.Topology, calls []g0a.Call, _ []runjson.Marker) error {
+		*got = append(*got, fmt.Sprint(dir, calls))
+		r.Resolved.CallIDs, r.Events.Calls = []string{"call-1"}, 1
+		for _, ua := range []string{"ua-a", "ua-b"} {
+			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, runjson.RelayPort{Relay: "relay-1", CallID: "call-1", UA: ua, Component: "rtp", Port: 20000})
+		}
+		r.Directions = []runjson.Direction{{CallID: "call-1", From: "ua-a", To: "ua-b"}, {CallID: "call-1", From: "ua-b", To: "ua-a"}}
+		return nil
+	}
+}
+
+func TestEvidenceBridgeCalls(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	var got []string
+	fakeBridgeCalls(t, &got)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprint(rc.Dir, []g0a.Call{evidenceCall}); !slices.Equal(got, []string{want}) || len(r.Directions) != 2 || len(r.Resolved.RelayPorts) != 2 {
+		t.Errorf("bridge calls read %q, want %q; directions %+v, relay ports %+v", got, want, r.Directions, r.Resolved.RelayPorts)
+	}
+}
+
+// A UA that left no record measured nothing; the rest of the run is
+// still recorded and holds to Validate in what that changes. The fake run
+// has no chronyd records at all.
+func TestEvidenceUnrecordedUA(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	var got []string
+	fakeBridgeCalls(t, &got)
+	if err := os.Remove(filepath.Join(rc.Dir, "ua-b/out/wavpoll.txt")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.UAs) != 1 || r.UAs[0].Name != "ua-a" || len(r.Resolved.RelayPorts) != 1 || r.Resolved.RelayPorts[0].UA != "ua-a" ||
+		len(r.Directions) != 0 || !slices.Equal(r.Clocks.Set, []runjson.Name{"ua-1"}) {
+		t.Errorf("uas %+v, relay ports %+v, directions %+v, clock set %v", r.UAs, r.Resolved.RelayPorts, r.Directions, r.Clocks.Set)
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`not in uas|(?m)^(clocks\.set|clocks\.clocksource|uas)\b`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+}
+
+func TestEvidenceRunWindows(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	ua2 := s.After.VMs["ua-2"]
+	ua2.Kernel.BootID = "ua-2-second-boot"
+	s.After.VMs = maps.Clone(s.After.VMs)
+	s.After.VMs["ua-2"] = ua2
+	s.BootChanged, s.After.BootIDChanged, s.Stepped = []string{"ua-2"}, []string{"ua-2"}, []string{"ua-1"}
+	s.Monitors = []MonitorRecord{{Source: "kernel-clock-message", Host: "cp", Samples: 2}, {Source: "kernel-clock-message", Host: "ua-1"}}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range r.Lab.Maintenance {
+		if m.Record == "" || !m.From.Equal(r.Start) || !m.To.Equal(r.End) {
+			t.Errorf("window %+v: want a record and the whole run", m)
+		}
+		got = append(got, string(m.ID))
+	}
+	if want := []string{"boot-id-change-ua-2", "clock-step-ua-1", "kernel-clock-message-cp"}; !slices.Equal(got, want) {
+		t.Errorf("windows %q, want %q", got, want)
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^lab\.maintenance`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
 	}
 }
 
