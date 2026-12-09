@@ -25,8 +25,11 @@ package runjson
 // failed.
 func (c *checker) g0aBridgeNetfilter(r *Run) {
 	g := r.G0aBridgeNetfilter
+	// A run stopped before its bridge existed could read none of it, unless
+	// the reading is what stopped it.
+	early := len(r.NotStarted) > 0 && !setOf(r.NotStarted, reasonKey)["precondition/host-state"]
 	switch {
-	case g == nil && r.g0a() && r.Purpose != "smoke" && !r.failed("run") && !r.failed("g0a-bridge-netfilter"):
+	case g == nil && r.g0a() && r.Purpose != "smoke" && !early && !r.failed("run") && !r.failed("g0a-bridge-netfilter"):
 		c.add("g0aBridgeNetfilter", "is required in %s", r.Environment)
 	case g != nil && !r.g0a():
 		c.add("g0aBridgeNetfilter", "is only for G0a runs")
