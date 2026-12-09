@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -130,6 +131,28 @@ func TestDecide(t *testing.T) {
 		d := runjson.JBDelay{LowerMs: &tc.lower, UpperMs: &tc.upper}
 		if decide(&d); d.Outcome != tc.want || d.Reason == "" {
 			t.Errorf("decide [%v, %v] = %q, %q, want %q", tc.lower, tc.upper, d.Outcome, d.Reason, tc.want)
+		}
+	}
+}
+
+func TestCrossCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		least, most     int64 // frames
+		want            runjson.JBOutcome
+		leastMs, mostMs float64
+	}{
+		{"inside", 3000, 5240, "pass", 375, 655},
+		{"at the least", 3548, 5240, "pass", 443.5, 655},
+		{"below the least", 3560, 5800, "invalid", 445, 725},
+		{"above the most", 1000, 3540, "invalid", 125, 442.5},
+	} {
+		d := runjson.JBDelay{LowerMs: new(443.5), UpperMs: new(466.5)}
+		decide(&d)
+		crossCheck(&d, judge.Delay{Least: tc.least, Most: tc.most})
+		if d.Outcome != tc.want || *d.AnchorLeastMs != tc.leastMs || *d.AnchorMostMs != tc.mostMs {
+			t.Errorf("%s: crossCheck = %q, [%v, %v] (%s), want %q, [%v, %v]", tc.name, d.Outcome, *d.AnchorLeastMs, *d.AnchorMostMs,
+				d.Reason, tc.want, tc.leastMs, tc.mostMs)
 		}
 	}
 }

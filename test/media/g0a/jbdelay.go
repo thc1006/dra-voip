@@ -27,6 +27,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -128,5 +129,16 @@ func decide(d *runjson.JBDelay) {
 		d.Outcome, d.Reason = "fail", fmt.Sprintf("the upper bound, %.1f ms, is below %v ms", hi, t2Floor)
 	default:
 		d.Outcome, d.Reason = "undetermined", fmt.Sprintf("the bounds, %.1f and %.1f ms, hold %v ms between them", lo, hi, t2Floor)
+	}
+}
+
+// crossCheck records in d the bounds the recording anchors give the same
+// delay, dl from judge.CheckDelay in frames, and makes d invalid when its
+// lower bound is outside them: one of the two measures is then wrong.
+func crossCheck(d *runjson.JBDelay, dl judge.Delay) {
+	least, most := float64(dl.Least)*1000/sampleRate, float64(dl.Most)*1000/sampleRate
+	d.AnchorLeastMs, d.AnchorMostMs = &least, &most
+	if lo := d.LowerMs; lo != nil && (*lo < least || *lo > most) {
+		d.Outcome, d.Reason = "invalid", fmt.Sprintf("the lower bound, %.1f ms, is outside the anchors' bounds, %.1f and %.1f ms", *lo, least, most)
 	}
 }
