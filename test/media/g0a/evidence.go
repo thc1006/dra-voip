@@ -123,42 +123,8 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	if c := captureRecord(in); c != nil {
 		r.Captures = []runjson.Capture{*c}
 	}
-	if udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, "capture/bridge.pcap")); err == nil {
-		// Only smoke runs may lack the loss; the rtp link type check tells why.
-		var legs Legs // the first call's, whose control traffic shows the capture's health
-		for i, c := range calls {
-			callID, l, ok := sipCall(udps, in.Topology, c)
-			if i == 0 {
-				legs = l
-			}
-			if callID != "" {
-				r.Resolved.CallIDs, r.Events.Calls = append(r.Resolved.CallIDs, callID), r.Events.Calls+1
-				r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, relayPorts(in.Topology, c, callID, l)...)
-			}
-			if ok {
-				d, _ := directionLoss(udps, st, l, callID, c)
-				r.Directions = append(r.Directions, d...)
-			}
-		}
-		var h *runjson.CaptureHealth
-		var whole bool
-		if len(r.Captures) == 1 {
-			h, whole = captureHealth(r.Captures[0], udps, in.Topology, in.Call, legs, in.Session.Call.Markers)
-		}
-		// None without the caller's INVITE: there is no call to judge it by.
-		if h != nil {
-			r.CaptureHealth = []runjson.CaptureHealth{*h}
-			// The counts stand, but say which capture was not whole.
-			for i := range r.Directions {
-				l := &r.Directions[i].Loss
-				for _, x := range []*runjson.LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
-					if !whole {
-						x.CaptureIncomplete = []runjson.ID{h.Capture}
-					}
-				}
-			}
-		}
-	}
+	// A run without the capture has none of it.
+	_ = RecordBridgeCalls(&r, in.Dir, in.Topology, calls, in.Session.Call.Markers)
 	// Only a capture measured whole: a request it lacks would go uncounted.
 	if m, err := MeasureNGSizes(in.Dir, in.Topology); err == nil {
 		r.Events.NGCommands = m.NGCommands
@@ -195,6 +161,55 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 	}
 	r.Commits, err = commits()
 	return r, err
+}
+
+// RecordBridgeCalls records in r what the bridge capture of the run in
+// dir shows of calls on t: each call's Call-ID, the ports its relay gave
+// its UAs, the RTP loss of each direction, and the health of r's one
+// capture, if it has one, by the first call's control traffic or the
+// markers around it. Unless the capture is whole, the loss is marked as
+// of an incomplete capture. Only smoke runs may lack the loss; the rtp
+// link type check tells why.
+func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []Call, markers []runjson.Marker) error {
+	udps, st, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
+	if err != nil {
+		return err
+	}
+	var legs Legs // the first call's
+	for i, c := range calls {
+		callID, l, ok := sipCall(udps, t, c)
+		if i == 0 {
+			legs = l
+		}
+		if callID != "" {
+			r.Resolved.CallIDs, r.Events.Calls = append(r.Resolved.CallIDs, callID), r.Events.Calls+1
+			r.Resolved.RelayPorts = append(r.Resolved.RelayPorts, relayPorts(t, c, callID, l)...)
+		}
+		if ok {
+			d, _ := directionLoss(udps, st, l, callID, c)
+			r.Directions = append(r.Directions, d...)
+		}
+	}
+	if len(r.Captures) != 1 {
+		return nil
+	}
+	h, whole := captureHealth(r.Captures[0], udps, t, calls[0], legs, markers)
+	// None without the caller's INVITE: there is no call to judge it by.
+	if h == nil {
+		return nil
+	}
+	r.CaptureHealth = []runjson.CaptureHealth{*h}
+	if whole {
+		return nil
+	}
+	// The counts stand, but say which capture was not whole.
+	for i := range r.Directions {
+		l := &r.Directions[i].Loss
+		for _, x := range []*runjson.LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
+			x.CaptureIncomplete = []runjson.ID{h.Capture}
+		}
+	}
+	return nil
 }
 
 // relayPorts are the RTP ports the relay of call callID, c, gave each UA in

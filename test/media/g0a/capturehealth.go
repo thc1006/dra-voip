@@ -18,7 +18,6 @@ package g0a
 
 import (
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -105,18 +104,6 @@ func around(markers []runjson.Marker, from, to time.Time) bool {
 		after = after || m.Side == "after" && m.SeenAt != nil && m.SeenAt.After(to)
 	}
 	return before && after
-}
-
-// BridgeCaptureHealth returns the health of the bridge capture cp of call
-// c on t in the run in dir, and whether it is whole from the connect to
-// the first BYE; nil without the caller's INVITE or the capture.
-func BridgeCaptureHealth(dir string, cp runjson.Capture, t topology.Topology, c Call) (*runjson.CaptureHealth, bool) {
-	udps, _, err := capture.ReadUDP(filepath.Join(dir, "capture/bridge.pcap"))
-	if err != nil {
-		return nil, false
-	}
-	_, legs, _ := sipCall(udps, t, c)
-	return captureHealth(cp, udps, t, c, legs, nil)
 }
 
 // CallTimes returns the capture times of call c's first INVITE from the

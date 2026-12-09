@@ -48,8 +48,10 @@ func TestCaptureHealthFromRun(t *testing.T) {
 		t.Errorf("captureIncomplete %v of a whole capture", incomplete)
 	}
 	// G0b reads the same capture from the run directory.
-	if h, whole := BridgeCaptureHealth(dir, r.Captures[0], topology.G0a(), m01); h == nil || !whole || !reflect.DeepEqual(*h, want[0]) {
-		t.Errorf("BridgeCaptureHealth: %+v, whole %v", h, whole)
+	g0b := runjson.Run{Captures: r.Captures}
+	if err := RecordBridgeCalls(&g0b, dir, topology.G0a(), []Call{m01}, nil); err != nil || !reflect.DeepEqual(g0b.CaptureHealth, want) ||
+		!reflect.DeepEqual(g0b.Directions, r.Directions) || len(r.Directions) != 2 || !reflect.DeepEqual(g0b.Resolved, r.Resolved) {
+		t.Errorf("RecordBridgeCalls: %v\n%+v\nwant the run's\n%+v", err, g0b, r)
 	}
 	if err := WriteRunJSON(dir, r); err != nil {
 		t.Error(err)

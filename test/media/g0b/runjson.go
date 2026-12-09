@@ -99,9 +99,11 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		}
 	}
 	if len(r.NotStarted) == 0 {
-		if r.Captures, r.CaptureHealth, err = bridgeCapture(d, rc.Dir, r.Build.Tools, c); err != nil {
+		if r.Captures, err = bridgeCapture(rc.Dir, r.Build.Tools); err != nil {
 			return r, err
 		}
+		// A run without the capture has none of its calls.
+		_ = g0a.RecordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, nil)
 	}
 	// The call starts only once the relays and both UAs run their images.
 	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
@@ -122,31 +124,27 @@ func notJudged(it *Item, notStarted []runjson.Reason) *runjson.Outcome {
 }
 
 // bridgeCapture is the capture of the lab's media bridge by the lab host's
-// tcpdump, whose versions are in t, and its health for call c, from the
-// files of the run in dir. A run stopped before its captures has none.
-func bridgeCapture(d Deps, dir string, t runjson.Tools, c g0a.Call) ([]runjson.Capture, []runjson.CaptureHealth, error) {
+// tcpdump, whose versions are in t, from the files of the run in dir. A
+// run stopped before its captures has none.
+func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
 	var cr g0a.CaptureRecord
 	b, err := os.ReadFile(filepath.Join(dir, bridgeRecord))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &cr)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	cr.Tcpdump, cr.Libpcap = t.Tcpdump, t.Libpcap
 	cp := g0a.BridgeCapture(dir, cr)
 	if cp == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", lab.MediaBridge
-	h, _ := g0a.BridgeCaptureHealth(dir, *cp, d.Topology, c)
-	if h == nil {
-		return []runjson.Capture{*cp}, nil, nil
-	}
-	return []runjson.Capture{*cp}, []runjson.CaptureHealth{*h}, nil
+	return []runjson.Capture{*cp}, nil
 }
 
 // refs returns a function that gives id back if files has it, or "".
