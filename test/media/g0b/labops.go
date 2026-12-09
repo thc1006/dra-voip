@@ -316,11 +316,14 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext) []string {
 // quits both, waiting for each to exit.
 func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
 	t := o.d.Topology
-	calleeArgs, err := g0a.CalleeArgs(t, c)
+	su, err := setupOf(rc.Item, t, c)
 	if err != nil {
 		return time.Time{}, err
 	}
-	callerArgs, _ := g0a.CallerArgs(t, c)
+	callerArgs, calleeArgs, err := uaArgs(t, c, su)
+	if err != nil {
+		return time.Time{}, err
+	}
 	want := ""
 	for _, w := range o.wantImages() {
 		if w.Ref == g0a.PjsuaImage {
@@ -330,7 +333,8 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	for _, ua := range []struct {
 		name string
 		args []string
-	}{{c.Callee, calleeArgs}, {c.Caller, callerArgs}} {
+		env  map[string]string
+	}{{c.Callee, calleeArgs, su.calleeEnv}, {c.Caller, callerArgs, nil}} {
 		u, _ := t.UA(ua.name)
 		vm, err := o.d.Lab.HostOf(ua.name)
 		if err != nil {
@@ -338,6 +342,7 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
 		s := UASpec(t, u, rc.RunID, ua.args)
+		s.Env = ua.env
 		if err := rt.Start(ctx, s); err != nil {
 			return time.Time{}, fmt.Errorf("start %s: %w", s.Name, err)
 		}

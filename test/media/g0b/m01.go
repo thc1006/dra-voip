@@ -110,12 +110,9 @@ func stopContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Session, error) {
 	s := Session{RunID: rc.RunID, Dir: rc.Dir, BuildID: d.Build.BuildID, Item: rc.Item}
-	var su setup
-	if rc.Item != nil {
-		var err error
-		if su, err = setupOf(*rc.Item, d.Topology); err != nil {
-			return s, err
-		}
+	su, err := setupOf(rc.Item, d.Topology, c)
+	if err != nil {
+		return s, err
 	}
 	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
 		return s, err

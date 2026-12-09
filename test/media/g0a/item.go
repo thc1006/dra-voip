@@ -43,6 +43,15 @@ var SelfTests = map[string]kamailiocfg.Variant{
 	"3": {OfferFlags: []string{kamailiocfg.EchoBackwards}},
 }
 
+// PauseEnv is the environment of the callee's wrapper in T8 1.5s of call
+// c for a wrapper that counts from pjsua's start, as G0b's lab image's
+// does: it stops pjsua for 1.5 s mid-call.
+func PauseEnv(c Call) map[string]string {
+	// The callee starts a few seconds before the connect.
+	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((c.Duration/2 + 2*time.Second).Milliseconds()),
+		"PJSUA_PAUSE_FOR_MS": "1500"}
+}
+
 // killAt is the wrapper's setting for when it kills pjsua, in ms after
 // the connect.
 const killAt = "PJSUA_KILL_AT_MS"

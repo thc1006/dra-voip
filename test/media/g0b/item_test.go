@@ -1,0 +1,49 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"maps"
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+func TestUAArgs(t *testing.T) {
+	tp := topology.G0b()
+	m01Caller, m01Callee, _ := uaArgs(tp, m01, setup{})
+	for _, tc := range []struct {
+		caseID, variant string
+		callee          []string
+		env             map[string]string
+	}{
+		{"T6", "no-auto-rec", slices.DeleteFunc(slices.Clone(m01Callee), func(a string) bool { return a == "--auto-rec" }), nil},
+		{"T8", "1.5s", m01Callee, g0a.PauseEnv(m01)},
+	} {
+		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caller, callee, err := uaArgs(tp, m01, su)
+		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) {
+			t.Errorf("%s %s: caller %q, callee %q, env %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, err, tc.callee, tc.env)
+		}
+	}
+}

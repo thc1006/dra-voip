@@ -105,7 +105,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	}
 	// The call starts only once the relays and both UAs run their images.
 	if len(r.NotStarted) == 0 && !s.CallEnd.IsZero() {
-		r.UAs, r.Relays, err = processes(d, c, ref)
+		r.UAs, r.Relays, err = processes(d, c, s.Item, ref)
 	}
 	return r, err
 }
@@ -517,18 +517,23 @@ func cpuModel() string {
 	return ""
 }
 
-// processes are the UAs and the relays of call c, by the images the build
-// loaded, which the image-id gate found running.
-func processes(d Deps, c g0a.Call, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
+// processes are the UAs of call c, as item it runs them, and the relays,
+// by the images the build loaded, which the image-id gate found running.
+func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
 	image := map[string]runjson.ImageID{}
 	for _, im := range d.Build.Images {
 		image[im.Ref] = runjson.ImageID(im.ConfigDigest)
 	}
+	su, err := setupOf(it, d.Topology, c)
+	if err != nil {
+		return nil, nil, err
+	}
+	caller, callee, err := uaArgs(d.Topology, c, su)
 	var uas []runjson.UA
 	for _, ua := range []string{c.Caller, c.Callee} {
-		args, err := g0a.CallerArgs(d.Topology, c)
+		args := caller
 		if ua == c.Callee {
-			args, err = g0a.CalleeArgs(d.Topology, c)
+			args = callee
 		}
 		vm, herr := d.Lab.HostOf(ua)
 		if err = errors.Join(err, herr); err != nil {

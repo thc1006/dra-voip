@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -34,16 +35,27 @@ type Item struct {
 	OracleSHA256 string
 }
 
-// setup is how the inputs of an item's run differ from M01's: its
-// Kamailio config and a tone mixed into the callee's play file.
+// setup is how an item's run differs from M01's before the call: its
+// Kamailio config, a tone mixed into the callee's play file, the
+// environment of the callee's wrapper and whether the callee records.
 type setup struct {
-	kamailio kamailiocfg.Variant
-	mix      *playfile.Mix
+	kamailio  kamailiocfg.Variant
+	mix       *playfile.Mix
+	calleeEnv map[string]string
+	noAutoRec bool
 }
 
-// setupOf returns the setup of item it on t. G0b runs only the self-tests
-// that differ from M01 in their setup alone.
-func setupOf(it Item, t topology.Topology) (setup, error) {
+// setupOf returns the setup of item it of call c on t, none for the smoke
+// M01. G0b runs only the items that differ from M01 in their setup alone.
+func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
+	switch {
+	case it == nil:
+		return setup{}, nil
+	case it.CaseID == "T6" && it.Variant == "no-auto-rec":
+		return setup{noAutoRec: true}, nil
+	case it.CaseID == "T8" && it.Variant == "1.5s":
+		return setup{calleeEnv: g0a.PauseEnv(c)}, nil
+	}
 	if it.CaseID == "selftest" && it.Variant == "4a" {
 		m := g0a.SelfTest4aMix(t)
 		return setup{mix: &m}, nil
@@ -52,4 +64,17 @@ func setupOf(it Item, t topology.Topology) (setup, error) {
 		return setup{kamailio: v}, nil
 	}
 	return setup{}, fmt.Errorf("g0b does not run item %s, variant %q", it.CaseID, it.Variant)
+}
+
+// uaArgs returns pjsua's argv of the caller and the callee of call c on t
+// with setup su.
+func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string, err error) {
+	if callee, err = g0a.CalleeArgs(t, c); err != nil {
+		return nil, nil, err
+	}
+	caller, _ = g0a.CallerArgs(t, c)
+	if su.noAutoRec {
+		callee = slices.DeleteFunc(callee, func(a string) bool { return a == "--auto-rec" })
+	}
+	return caller, callee, nil
 }
