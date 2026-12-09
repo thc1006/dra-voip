@@ -43,7 +43,8 @@
 # before it registers and writes no slice. The worker's slices that list
 # the block, before and after, go to OUT_DIR/slices-before-loss.json and
 # OUT_DIR/slices-after-loss.json. Each check goes to OUT_DIR/failures.txt.
-# The cluster is deleted at the end.
+# The cluster is deleted at the end. CONTAINER_RUNTIME selects podman
+# (default) or docker, as in hack/demo/demo.sh.
 
 set -o errexit -o nounset -o pipefail
 
@@ -52,6 +53,7 @@ name=dravoip-g1-demo
 worker=$name-worker
 worker2=$name-worker2
 ns=voip-ns1
+runtime=${CONTAINER_RUNTIME:-podman}
 
 if (($# != 1)) || [[ ! -f $1/manifests.yaml ]]; then
   echo "usage: $0 OUT_DIR, the directory of a DEMO_KEEP=1 run of hack/demo/demo.sh" >&2
@@ -77,7 +79,7 @@ worker_eo() {
 # generation of the worker's EndpointOwnership and the sha256 of the
 # CDI spec and endpoint.json of relay-3's claim.
 held() {
-  { worker_eo | jq .status.generation && podman exec "$worker" sha256sum "${files[@]}"; } >"$out/held-$1.txt"
+  { worker_eo | jq .status.generation && "$runtime" exec "$worker" sha256sum "${files[@]}"; } >"$out/held-$1.txt"
 }
 # node_events prints the event lines of dra-voip-node on the worker.
 node_events() {
@@ -113,13 +115,14 @@ jq -e --arg d "$device2" 'all(.items[]; .spec.block != $d)' "$out/blockquarantin
 jq -e '.status.containerStatuses[]? | select(.name == "relay") | .state.running' "$out/relay-2-before.json" >/dev/null ||
   fail "relay-2 does not run before the bind; see $out/relay-2-before.json"
 # Not relay-2's: a process of the node, in its own PID namespace.
-podman exec -d "$worker2" perl -MIO::Socket::INET -e \
+# shellcheck disable=SC2016 # expanded by perl
+"$runtime" exec -d "$worker2" perl -MIO::Socket::INET -e \
   'my $s = IO::Socket::INET->new(Proto => "udp", LocalAddr => $ARGV[0]) or die "bind $ARGV[0]: $!\n"; sleep 600' "$addr"
 # Two scans, 5 s apart, and the API's latency.
 tries=15
 until slice_shows Quarantined; do
   if ! ((--tries)); then
-    podman exec "$worker2" cat /proc/net/udp >"$out/udp-$worker2.txt" || true
+    "$runtime" exec "$worker2" cat /proc/net/udp >"$out/udp-$worker2.txt" || true
     "${kubectl[@]}" logs -n dra-voip-system --tail=-1 "$("${kubectl[@]}" get pods -n dra-voip-system -o name \
       -l app.kubernetes.io/name=dra-voip-node --field-selector "spec.nodeName=$worker2")" >"$out/node-$worker2.log" || true
     fail "$device2 is not Quarantined 15 s after a socket was bound to $addr; see $out/udp-$worker2.txt and $out/node-$worker2.log"
@@ -165,7 +168,7 @@ say "the same claim prepared again"
 # The binary is no evidence, so it stays out of OUT_DIR.
 bin=$(mktemp -d)
 (cd "$root" && CGO_ENABLED=0 go build -o "$bin/prepare" ./hack/demo/prepare)
-podman cp "$bin/prepare" "$worker:/usr/local/bin/dravoip-prepare"
+"$runtime" cp "$bin/prepare" "$worker:/usr/local/bin/dravoip-prepare"
 rm -r "$bin"
 claim3=$("${kubectl[@]}" get -n "$ns" pod relay-3 -o json | jq -r '.status.resourceClaimStatuses[0].resourceClaimName')
 uid3=$("${kubectl[@]}" get -n "$ns" resourceclaim "$claim3" -o json | jq -r .metadata.uid)
@@ -173,7 +176,7 @@ files=("/var/run/cdi/dra.voip-claim-$uid3.json" "/var/lib/dra-voip/claims/$uid3/
 held before
 node_events >"$out/events-before.jsonl"
 for i in 1 2; do
-  podman exec "$worker" timeout 60 dravoip-prepare -namespace "$ns" -name "$claim3" -uid "$uid3" >"$out/prepare-$i.json" ||
+  "$runtime" exec "$worker" timeout 60 dravoip-prepare -namespace "$ns" -name "$claim3" -uid "$uid3" >"$out/prepare-$i.json" ||
     fail "Prepare $i of claim $uid3 failed; see $out/prepare-$i.json"
 done
 held after
@@ -181,7 +184,7 @@ node_events >"$out/events-after.jsonl"
 cmp -s "$out/prepare-1.json" "$out/prepare-2.json" ||
   fail "two Prepares of claim $uid3 got different replies; see $out/prepare-1.json and $out/prepare-2.json"
 cdi=$(jq -r --arg u "$uid3" '.claims[$u].devices[0].cdi_device_ids[0]' "$out/prepare-1.json")
-podman exec "$worker" cat /var/lib/kubelet/dra_manager_state >"$out/dra-checkpoint.json"
+"$runtime" exec "$worker" cat /var/lib/kubelet/dra_manager_state >"$out/dra-checkpoint.json"
 jq -e --arg u "$uid3" --arg c "$cdi" '.Data | fromjson | .ClaimInfoStateList[] | select(.ClaimUID == $u) |
   .DriverState["dra.voip"].Devices | map(.CDIDeviceIDs) == [[$c]]' "$out/dra-checkpoint.json" >/dev/null ||
   fail "the kubelet's DRA checkpoint does not hold $cdi for claim $uid3; see $out/dra-checkpoint.json"
@@ -213,7 +216,7 @@ device=$(jq -r '.spec.blocks[0].name' <<<"$eo")
 granted_slices >"$out/slices-before-loss.json"
 jq -e 'any(.[]; .device.taints // [] | length > 0)' "$out/slices-before-loss.json" >/dev/null ||
   fail "$worker lists $device without taints before the loss, so the check below cannot fail; see $out/slices-before-loss.json"
-podman exec "$worker" rm /var/lib/dra-voip/state.db
+"$runtime" exec "$worker" rm /var/lib/dra-voip/state.db
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type json \
   -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/dra.voip~1demo"}]'
 # Its record in the API says that this incarnation wrote it, and
