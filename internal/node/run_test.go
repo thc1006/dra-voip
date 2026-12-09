@@ -332,6 +332,41 @@ func TestRunNewBootWritesNonce(t *testing.T) {
 	}
 }
 
+// A restore of etcd to before the boot puts the earlier boot's bootNonce
+// back, and the next round writes this boot's again (design L394).
+func TestRunWritesBackNonce(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.mu.Lock()
+	before := tn.api.eo.Status
+	tn.api.mu.Unlock()
+	tn.BootID = otherUID
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	tn.api.mu.Lock()
+	tn.api.put(before)
+	tn.api.mu.Unlock()
+	want := tn.Reconcile.BootNonce.String()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tn.api.mu.Lock()
+		got := tn.api.eo.Status.BootNonce
+		tn.api.mu.Unlock()
+		if got == want {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("record's bootNonce %s after 10 s, want this boot's %s", got, want)
+		}
+	}
+}
+
 // leaveIntent starts and stops a node on dir, then leaves in open in its
 // state.db, sent once unless it is Written, as a process that ended
 // would; without a base, its base is the record as the node left it.

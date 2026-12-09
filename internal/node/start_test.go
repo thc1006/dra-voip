@@ -521,3 +521,51 @@ func TestRewatchEarlierBoot(t *testing.T) {
 		t.Errorf("block %s with epoch %v, end %q, %d relays watched; want Quarantined with %v, ended and none", b.State, b.Epoch, end, len(tn.relays), epoch)
 	}
 }
+
+// A record that carries an earlier boot's bootNonce, as after a restore
+// of etcd to before the boot, gets this boot's back once the table finds
+// it normal and no intent is open, also with a tightening to sync.
+func TestWriteBackNonce(t *testing.T) {
+	quarantine := reconcile.Change{Block: testBlock, ToState: "Quarantined", Reason: "BootChange"}
+	for _, c := range []struct {
+		name  string
+		setup func(*testNode) error
+		want  ids.Nonce
+	}{
+		{"earlier boot", func(*testNode) error { return nil }, ids.Nonce{10}},
+		{"tightening not synced", func(tn *testNode) error {
+			return tn.Ledger.Update(func(tx reconcile.Tx) error { return tn.Reconcile.Tighten(tx, quarantine) })
+		}, ids.Nonce{10}},
+		{"intent open", func(tn *testNode) error {
+			return tn.Ledger.Update(func(tx reconcile.Tx) error {
+				in := reconcile.Intent{TxnID: ids.TxnID{1}, Kind: reconcile.AddBlock, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+				return tx.WriteIntent(in)
+			})
+		}, ids.Nonce{9}},
+		{"foreign bootNonce", func(tn *testNode) error {
+			st := tn.api.eo.Status
+			st.BootNonce = ids.Nonce{7}.String()
+			tn.api.put(st)
+			return nil
+		}, ids.Nonce{7}},
+	} {
+		tn := newStartNode(t)
+		if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+		tn.reboot(t)
+		if err := c.setup(tn); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if err := tn.writeBackNonce(t.Context()); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got := tn.api.eo.Status.BootNonce; got != c.want.String() {
+			t.Errorf("%s: record's bootNonce %s, want %s", c.name, got, c.want)
+		}
+		// Only this boot's bootNonce lets the tightening sync.
+		if err := tn.Reconcile.SyncTightenings(t.Context()); c.want == (ids.Nonce{10}) && err != nil {
+			t.Errorf("%s: sync after the write-back: %v", c.name, err)
+		}
+	}
+}

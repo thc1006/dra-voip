@@ -99,26 +99,13 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 	if err != nil {
 		return err
 	}
-	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: n.scan(ctx, blocks)}
+	scan := n.scan(ctx, blocks)
+	var l reconcile.Local
 	var d reconcile.Decision
 	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
-		// A record that is not there, or does not read, is left to
-		// initialize: CreateRecord refuses to write over one.
-		if g, err := tx.tx.Gen(n.Record); err == nil {
-			l.HasRecord = g.AckedGen > 0
-			l.Incarnation, l.LocalGen, l.AckedGen = int64(g.Incarnation), g.LocalGen, g.AckedGen
-			if l.OpenIntents, err = tx.Intents(); err != nil {
-				return err
-			}
-		}
-		boots, err := tx.tx.Boots()
-		if err != nil {
+		if l, err = n.local(tx, scan); err != nil {
 			return err
 		}
-		l.NonceSeen = func(x ids.Nonce) bool {
-			return slices.ContainsFunc(boots, func(b state.BootEntry) bool { return b.Nonce == x })
-		}
-		l.WriteIDSeen = func(w ids.WriteID) bool { ok, _ := tx.WriteIDSeen(w); return ok }
 		d = reconcile.Evaluate(l, e)
 		switch {
 		case d.Row == 11 && d.Then == 12:
@@ -168,6 +155,27 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return err
 	}
 	return n.writeNonce(ctx, eo)
+}
+
+// local is the reconcile table's view of n's record in tx, with the
+// socket scan's result.
+func (n *Node) local(tx *ledgerTx, scan reconcile.Scan) (reconcile.Local, error) {
+	l := reconcile.Local{MachineUUID: n.Reconcile.MachineUUID, Scan: scan}
+	// A record that is not there, or does not read, is left to
+	// initialize: CreateRecord refuses to write over one.
+	if g, err := tx.tx.Gen(n.Record); err == nil {
+		l.HasRecord = g.AckedGen > 0
+		l.Incarnation, l.LocalGen, l.AckedGen = int64(g.Incarnation), g.LocalGen, g.AckedGen
+		if l.OpenIntents, err = tx.Intents(); err != nil {
+			return l, err
+		}
+	}
+	boots, err := tx.tx.Boots()
+	l.NonceSeen = func(x ids.Nonce) bool {
+		return slices.ContainsFunc(boots, func(b state.BootEntry) bool { return b.Nonce == x })
+	}
+	l.WriteIDSeen = func(w ids.WriteID) bool { ok, _ := tx.WriteIDSeen(w); return ok }
+	return l, err
 }
 
 // leaveBoot abandons the intents an earlier boot left open (design L378
@@ -305,8 +313,8 @@ func (n *Node) complete(ctx context.Context, in reconcile.Intent) error {
 }
 
 // writeNonce writes this boot's bootNonce into eo, with a new writeID,
-// at eo's resourceVersion (design L393); a failed write is retried with
-// the next start round.
+// at eo's resourceVersion (design L393); a failed write is retried at
+// the next round.
 func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	var w ids.WriteID
 	if err := n.Ledger.update(ctx, func(tx *ledgerTx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {
@@ -320,6 +328,38 @@ func (n *Node) writeNonce(ctx context.Context, eo *v1alpha1.EndpointOwnership) e
 		return fmt.Errorf("%w: bootNonce: %w", reconcile.ErrRetry, err)
 	}
 	return nil
+}
+
+// writeBackNonce writes this boot's bootNonce over an earlier boot's, as
+// a restore of etcd to before the boot leaves it (design L394): until
+// then no relaxation or sync passes its base check. It writes only when
+// the reconcile table finds the record normal (row 12) and no intent is
+// open (design L393).
+func (n *Node) writeBackNonce(ctx context.Context) error {
+	gctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	eo, _, err := n.Reconcile.External.Get(gctx, n.Record)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("%w: read record %s: %w", reconcile.ErrRetry, n.Record, err)
+	}
+	e, err := external(eo)
+	if err != nil || e.BootNonce == n.Reconcile.BootNonce || e.BootNonce == (ids.Nonce{}) {
+		return err
+	}
+	var l reconcile.Local
+	var d reconcile.Decision
+	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		// The scan matters only without a local record.
+		if l, err = n.local(tx, reconcile.ScanUnknown); err != nil {
+			return err
+		}
+		d = reconcile.Evaluate(l, e)
+		return nil
+	})
+	if err != nil || d.Row != 12 || slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }) {
+		return err
+	}
+	return n.writeNonce(ctx, eo)
 }
 
 // initialize is row 6: the record and its blocks, Available, unless an
