@@ -27,6 +27,17 @@ While a failure is investigated, it is recorded as FAIL with the cause not yet k
 failure traced to the environment is recorded as INVALID, and its issue names the
 environment as the cause.
 
+A failure that rests on timing, or on media that did not arrive, can come from
+maintenance of the lab host. When every failure of a run is of that kind and overlaps a
+maintenance window, the run is BLOCKED, its failures are still recorded, and the run is
+repeated once. Until then the case is PENDING. A case with a run that maintenance blocks
+twice is BLOCKED and gets an issue. If the lab's bridge netfilter changed or a kernel
+taint was added during such a run, the run is INVALID, not BLOCKED.
+
+A case is judged from its three runs. If one of them is INVALID, the case is INVALID.
+Otherwise, if one is BLOCKED, the case is BLOCKED. Otherwise the case is PASS when all
+three pass, FAIL when all three fail, and FLAKY when they disagree.
+
 In the environment column, `kind` is a kind cluster and `lab` is the cluster of libvirt
 virtual machines. G4 runs in the lab and on external hosts; of its cases, N01 to N03 are
 the ones that need an external host. The evidence column links
