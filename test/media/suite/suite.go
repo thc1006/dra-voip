@@ -41,6 +41,8 @@ type Suite struct {
 	Purpose      runjson.Purpose     `json:"purpose"`
 	Seed         uint64              `json:"seed"`
 	OracleSHA256 runjson.SHA256      `json:"oracleSHA256"`
+	// Unapproved: the oracle is not approved, so the suite stays in Scratch.
+	Unapproved bool `json:"unapproved,omitzero"`
 	// Runs are in capture order; a rerun is added at the end.
 	Runs []Run `json:"runs"`
 }
