@@ -20,11 +20,69 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/thc1006/dra-voip/internal/fault"
 )
+
+// renameExchange swaps NewDBName and DBName in dir; tests make it fail.
+var renameExchange = func(dir string) error {
+	return unix.Renameat2(unix.AT_FDCWD, filepath.Join(dir, NewDBName), unix.AT_FDCWD, filepath.Join(dir, DBName), unix.RENAME_EXCHANGE)
+}
+
+// ArchiveDB takes dir's DBName, found corrupt for reason, out of use: it
+// hashes the file, makes archive/<bootID>-<ns>, builds NewDBName with a
+// marker of the file, exchanges the two and renames the old file into
+// the archive directory, which it returns. DBName is there at every
+// point a crash may stop it.
+func ArchiveDB(dir, productUUID, bootID, reason string, now time.Time) (string, error) {
+	mk, err := markOf(filepath.Join(dir, DBName))
+	if err != nil {
+		return "", err
+	}
+	arch := filepath.Join(dir, "archive", fmt.Sprintf("%s-%d", bootID, now.UnixNano()))
+	if err := mkdirSynced(filepath.Dir(arch)); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if err := mkdirSynced(arch); err != nil {
+		return "", err
+	}
+	mk.Path, mk.Reason, mk.BootID, mk.Time = filepath.Join(arch, DBName), reason, bootID, now.UnixNano()
+	if err := newDB(dir, productUUID, &mk); err != nil {
+		return "", err
+	}
+	if err := fault.Point(fault.CorruptAfterNewDB); err != nil {
+		return "", err
+	}
+	if err := renameExchange(dir); err != nil {
+		return "", fmt.Errorf("exchange %s and %s in %s, with no fallback to two renames: %w", NewDBName, DBName, dir, err)
+	}
+	if err := syncDir(dir); err != nil {
+		return "", err
+	}
+	if err := fault.Point(fault.CorruptAfterSwap); err != nil {
+		return "", err
+	}
+	return arch, archiveOld(dir, mk.Path)
+}
+
+// archiveOld renames NewDBName, the old database after the exchange, to
+// to, in the archive directory, and syncs both directories.
+func archiveOld(dir, to string) error {
+	if err := os.Rename(filepath.Join(dir, NewDBName), to); err != nil {
+		return err
+	}
+	if err := errors.Join(syncDir(filepath.Dir(to)), syncDir(dir)); err != nil {
+		return err
+	}
+	return fault.Point(fault.CorruptAfterArchiveRename)
+}
 
 // markOf is a marker of the file at path: its SHA-256, or "unreadable"
 // and the offset where reading stopped, its size, inode and file system.
@@ -55,4 +113,12 @@ func markOf(path string) (Marker, error) {
 			return mk, nil
 		}
 	}
+}
+
+// mkdirSynced makes the directory dir with mode 0700 and syncs its parent.
+func mkdirSynced(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(dir))
 }

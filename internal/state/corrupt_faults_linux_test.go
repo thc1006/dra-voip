@@ -1,0 +1,74 @@
+//go:build dravoip_faults
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/fault"
+)
+
+// A corruption path killed after any step leaves state.db there, as the
+// old file or the new database, and the old file whole under one name.
+func TestArchiveDBKilled(t *testing.T) {
+	for _, tc := range []struct {
+		point          string
+		oldAt, marksAt string // relative to the state directory
+	}{
+		{fault.CorruptAfterNewDB, DBName, NewDBName},
+		{fault.CorruptAfterSwap, NewDBName, DBName},
+		{fault.CorruptAfterArchiveRename, filepath.Join("archive", testBootID+"-1765065600000000007", DBName), DBName},
+	} {
+		path, _ := created(t)
+		dir := filepath.Dir(path)
+		old, _ := os.Stat(path)
+		faults := `[{"point":"` + tc.point + `","action":"kill","count":1}]`
+		if err := os.WriteFile(filepath.Join(dir, "faults.json"), []byte(faults), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestArchiveDBChild$")
+		cmd.Env = append(os.Environ(), "DRAVOIP_ARCHIVE_CHILD="+dir)
+		out, err := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+			t.Fatalf("%s: child was not killed: %v\n%s", tc.point, err, out)
+		}
+		if fi, err := os.Stat(filepath.Join(dir, tc.oldAt)); err != nil || !os.SameFile(fi, old) {
+			t.Errorf("%s: %s is not the old file: %v", tc.point, tc.oldAt, err)
+		}
+		if mk := firstMarker(t, filepath.Join(dir, tc.marksAt)); mk.Inode != old.Sys().(*syscall.Stat_t).Ino {
+			t.Errorf("%s: marker of %s %+v", tc.point, tc.marksAt, mk)
+		}
+	}
+}
+
+func TestArchiveDBChild(t *testing.T) {
+	dir := os.Getenv("DRAVOIP_ARCHIVE_CHILD")
+	if dir == "" {
+		t.Skip("run by TestArchiveDBKilled")
+	}
+	fault.Dir = dir
+	_, err := ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow)
+	t.Fatalf("not killed: %v", err)
+}

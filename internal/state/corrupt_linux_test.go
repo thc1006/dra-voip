@@ -17,12 +17,83 @@ limitations under the License.
 package state
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
+
+var testNow = time.Unix(1765065600, 7)
+
+// firstMarker reads marker 1 of the database at path.
+func firstMarker(t *testing.T, path string) Marker {
+	t.Helper()
+	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != 0 {
+		t.Fatalf("verify %s: %+v", path, r)
+	}
+	db, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var mk Marker
+	k := []byte{0, 0, 0, 0, 0, 0, 0, 1}
+	if err := db.View(func(tx *bolt.Tx) error {
+		return openJSON(bs("markers"), k, getValue(tx, bs("markers"), k), KindMarker, &mk)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return mk
+}
+
+// The old file ends up whole in the archive directory, and state.db is a
+// new database whose marker names it.
+func TestArchiveDB(t *testing.T) {
+	path, b := created(t)
+	dir := filepath.Dir(path)
+	old, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arch, err := ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow)
+	if want := filepath.Join(dir, "archive", testBootID+"-1765065600000000007"); err != nil || arch != want {
+		t.Fatalf("ArchiveDB = %q, %v; want %q", arch, err, want)
+	}
+	moved := filepath.Join(arch, DBName)
+	if fi, err := os.Stat(moved); err != nil || !os.SameFile(fi, old) {
+		t.Errorf("%s is not the old file: %v", moved, err)
+	}
+	if got, _ := os.ReadFile(moved); !bytes.Equal(got, b) {
+		t.Error("the archived file changed")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, NewDBName)); !os.IsNotExist(err) {
+		t.Errorf("%s is left: %v", NewDBName, err)
+	}
+	sum := sha256.Sum256(b)
+	want := Marker{Path: moved, SHA256: hex.EncodeToString(sum[:]), ReadTo: uint64(len(b)), Size: uint64(len(b)),
+		Reason: "crc32c mismatch", BootID: testBootID, Time: testNow.UnixNano(), Inode: old.Sys().(*syscall.Stat_t).Ino}
+	mk := firstMarker(t, path)
+	mk.FSID = [2]int32{}
+	if mk != want {
+		t.Errorf("marker %+v\nwant %+v", mk, want)
+	}
+	m, _ := readCreated(t, dir)
+	if m.WriterMaxSchema != MaxSupportedSchema() || m.ProductUUID != testMeta.ProductUUID {
+		t.Errorf("meta %+v", m)
+	}
+	for _, d := range []string{filepath.Dir(arch), arch} {
+		if fi, err := os.Lstat(d); err != nil || fi.Mode() != os.ModeDir|0o700 {
+			t.Errorf("%s: %v, %v", d, fi.Mode(), err)
+		}
+	}
+}
 
 // A marker holds the file's hash, size and inode; a read error stops the
 // hash, and the marker says where.
@@ -42,5 +113,24 @@ func TestMarkOf(t *testing.T) {
 	}
 	if mk, err := markOf(path); err != nil || mk.SHA256 != "unreadable" || mk.ReadTo != 4096 || mk.Size != uint64(len(b)) {
 		t.Errorf("markOf = %+v, %v; want unreadable at 4096 of %d", mk, err, len(b))
+	}
+}
+
+// Without RENAME_EXCHANGE the path stops after the new database: state.db
+// is still the old file, never missing between two renames.
+func TestArchiveDBNoExchange(t *testing.T) {
+	path, _ := created(t)
+	dir := filepath.Dir(path)
+	old, _ := os.Stat(path)
+	defer func(f func(string) error) { renameExchange = f }(renameExchange)
+	renameExchange = func(string) error { return syscall.EINVAL }
+	if _, err := ArchiveDB(dir, testMeta.ProductUUID, testBootID, "crc32c mismatch", testNow); !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("ArchiveDB = %v, want EINVAL", err)
+	}
+	if fi, err := os.Stat(path); err != nil || !os.SameFile(fi, old) {
+		t.Errorf("%s is not the old file: %v", path, err)
+	}
+	if mk := firstMarker(t, filepath.Join(dir, NewDBName)); mk.Inode != old.Sys().(*syscall.Stat_t).Ino {
+		t.Errorf("marker %+v", mk)
 	}
 }
