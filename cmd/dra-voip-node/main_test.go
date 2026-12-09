@@ -33,6 +33,7 @@ func TestUsage(t *testing.T) {
 		{"no witness source", ok[1:], "--witness-source"},
 		{"other witness source", append([]string{"--witness-source=etcd"}, ok[1:]...), "etcd"},
 		{"no namespaces", ok[:1], "--managed-namespaces"},
+		{"empty namespace", []string{"--witness-source=none", "--managed-namespaces=voip-demo,"}, `"voip-demo," has an empty namespace`},
 		{"argument", append(ok, "extra"), "extra"},
 		{"no node", append(ok, "--node-name="), "NODE_NAME"},
 	} {
