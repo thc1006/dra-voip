@@ -620,3 +620,32 @@ func TestEvidenceKamailio(t *testing.T) {
 		t.Errorf("kamailio: %+v", k)
 	}
 }
+
+func TestEvidenceBridgeCapture(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	// A pcap with no packet: no call to judge the capture's health by.
+	pcap := []byte{0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1, 0, 0, 0}
+	writeFile(t, filepath.Join(rc.Dir, "capture/bridge.pcap"), string(pcap))
+	writeFile(t, filepath.Join(rc.Dir, "capture/tcpdump.stderr"), "tcpdump: listening on lab-media, link-type EN10MB (Ethernet)\n0 packets captured\n0 packets received by filter\n0 packets dropped by kernel\n")
+	writeFile(t, filepath.Join(rc.Dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5\n")
+	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Captures != nil {
+		t.Errorf("a run without the bridge's record: %v, %+v", err, r.Captures)
+	}
+	start := s.Start.Add(5 * time.Second)
+	writeFile(t, filepath.Join(rc.Dir, bridgeRecord), fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
+		start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano), start.Add(61*time.Second).Format(time.RFC3339Nano)))
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || len(r.Captures) != 1 {
+		t.Fatalf("captures: %v, %+v", err, r.Captures)
+	}
+	c := r.Captures[0]
+	if c.Host != lab.HostRole || c.Netns != "host" || c.Interface != lab.MediaBridge || c.Tcpdump != "4.99.5" || !c.ImmediateMode ||
+		c.Stop.Signal != "SIGINT" || c.KernelDrops == nil || c.PCAP != "bridge-pcap" || c.LinkType != "EN10MB" || r.CaptureHealth != nil {
+		t.Errorf("capture: %+v, health %+v", c, r.CaptureHealth)
+	}
+	// A run that a gate held back started no capture.
+	s.Gates.NotStarted = []string{"precondition/image-id: relay-1 runs another image"}
+	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Captures != nil {
+		t.Errorf("a run held back: %v, %+v", err, r.Captures)
+	}
+}

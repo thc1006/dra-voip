@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -174,6 +175,16 @@ func TestHostTcpdumpExitCode(t *testing.T) {
 		if fi, err := os.Stat(filepath.Join(dir, "capture", f)); err != nil || fi.Size() == 0 {
 			t.Errorf("%s: %v", f, err)
 		}
+	}
+	// The bridge's times and command line, for run.json.
+	var cr g0a.CaptureRecord
+	b, err := os.ReadFile(filepath.Join(dir, bridgeRecord))
+	if err == nil {
+		err = json.Unmarshal(b, &cr)
+	}
+	if err != nil || cr.Start.IsZero() || cr.End.Before(cr.Start) || cr.Stop.ExitCode != 3 ||
+		!slices.Contains(cr.Argv, "--immediate-mode") || !slices.Contains(cr.Argv, lab.MediaBridge) {
+		t.Errorf("%s: %+v, %v", bridgeRecord, cr, err)
 	}
 }
 
