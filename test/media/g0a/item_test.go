@@ -18,6 +18,7 @@ package g0a
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,7 +32,7 @@ import (
 )
 
 // testBins are tool paths the fakes do not run.
-var testBins = Bins{Nftclock: "/bin/nftclock", Pidwatch: "/bin/pidwatch", Ngquery: "/bin/ngquery"}
+var testBins = Bins{Nftclock: "/bin/nftclock", Pidwatch: "/bin/pidwatch", Ngquery: "/bin/ngquery", Injector: "/bin/injector"}
 
 func TestRunItemT5PortBlock(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1764806400, 0)}
@@ -70,7 +71,7 @@ func TestRunItemT5PortBlock(t *testing.T) {
 }
 
 func TestRunItemUnknown(t *testing.T) {
-	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4b"}, {"selftest", "6"}, {"T8", "400ms"}} {
+	for _, item := range [][2]string{{"T5", "pre-block"}, {"T1", "later"}, {"M02", ""}, {"selftest", "4c"}, {"selftest", "6"}, {"T8", "400ms"}} {
 		if _, err := runItem(t.Context(), deps{}, runDir(t), "r1", m01, testBins, item[0], item[1], 0); err == nil {
 			t.Errorf("item %q: no error", item)
 		}
@@ -284,5 +285,37 @@ func TestRunItemSelfTest5(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), "force-transcoding") {
 		t.Errorf("g0-variant.cfg %q, %v; want force-transcoding", b, err)
+	}
+}
+
+func TestRunItemSelfTest4b(t *testing.T) {
+	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-injector ",
+		fixed("sent 7 160 1764806405000000000\nsent 8 320 1764806405020500000\nsent 9 480 1764806405041000000\n", nil))
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	// The capture has the caller's offer, with its RTP address.
+	p := newPcapFile(t)
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.21", 4000)))
+	capture := d.td.Command
+	d.td.Command = func(bridge string) *exec.Cmd {
+		cmd := capture(bridge)
+		cmd.Args[len(cmd.Args)-1] = p.path
+		return cmd
+	}
+	dir, bins := runDir(t), testBins
+	bins.Injector = filepath.Join(t.TempDir(), "injector")
+	writeFile(t, filepath.Dir(bins.Injector), "injector", "static binary")
+	s, err := runItem(t.Context(), d, dir, "r1", m01, bins, "selftest", "4b", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-injector ", "call ended")
+	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-injector ", "--network dravoip-g0a --ip 10.77.10.30 ",
+		"-v "+bins.Injector+":/usr/local/bin/injector:ro ", " injector foreign -to 10.77.10.21:4000 -duration 13s")
+	if in := s.Call.Injections; len(in) != 1 || !in[0].Observed || in[0].Kind != "foreign-rtp" || *in[0].WidthMs != 20.5 {
+		t.Errorf("injections %+v, want foreign-rtp observed, 20.5 ms wide", in)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "injections/foreign.readings.txt")); !strings.HasPrefix(string(b), "sent 7 160 ") {
+		t.Errorf("readings %q", b)
 	}
 }

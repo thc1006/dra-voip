@@ -1,0 +1,118 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0a
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+// foreignID names self-test 4b's foreign RTP.
+const foreignID = "foreign"
+
+// runForeignRTP runs call c as RunM01 does, and 5 s after the connect the
+// injector, at host path bin, sends RTP of its own to the caller's RTP
+// address from its SDP for the call's duration less 7 s, counted from its
+// own start (self-test 4b).
+func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin string) (Session, error) {
+	t := topology.G0a()
+	calleeArgs, _ := CalleeArgs(t, c)
+	callerArgs, _ := CallerArgs(t, c)
+	d.extra, d.nft = 1, true
+	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
+		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
+			at, err := r.connect(ctx, c)
+			if err != nil {
+				return err
+			}
+			r.until(at.Add(queryAfter))
+			return r.foreign(ctx, c, bin, c.Duration-queryAfter-2*time.Second)
+		})
+	})
+}
+
+// foreign runs injector foreign for d at the injector's address. Its
+// output goes to the readings, and the first two sends bound the first
+// packet's. An injection it could not make is recorded, not an error.
+func (r *runner) foreign(ctx context.Context, c Call, bin string, d time.Duration) error {
+	sum, _, err := hashFile(bin)
+	if err != nil {
+		return r.step("hash injector", err)
+	}
+	r.logf("injector %s, sha256 %s", bin, sum)
+	role := hostRole()
+	in := runjson.Injection{ID: foreignID, Kind: "foreign-rtp", Observer: "injector", Host: runjson.Name(role),
+		Clock: "CLOCK_REALTIME@" + role, Readings: foreignID + "-readings"}
+	var out []byte
+	inv, err := r.callerInvite(ctx, c)
+	var sdp sipmsg.SDP
+	if err == nil {
+		sdp, err = sipmsg.ParseSDP(inv.m.Body)
+	}
+	if err == nil && sdp.Audio == nil {
+		err = errors.New("no audio in the caller's offer")
+	}
+	if err == nil {
+		to := netip.AddrPortFrom(sdp.ConnAddr, sdp.Audio.Port)
+		s := containers.Spec{Name: containerName(r.t, "injector"), Image: NftHelperImage, Labels: r.labels,
+			Network: r.t.Network, IP: r.t.Injector.IP,
+			Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/injector", ReadOnly: true}},
+			Args:   []string{"injector", "foreign", "-to", to.String(), "-duration", d.String()}}
+		if err = r.room(); err == nil {
+			r.containers = append(r.containers, s.Name)
+			r.live++
+			out, err = r.rt.RunOnce(ctx, r.byID(s))
+			r.live--
+		}
+	}
+	var sent []time.Time
+	for l := range strings.Lines(string(out)) {
+		if f := strings.Fields(l); len(f) == 4 && f[0] == "sent" {
+			ns, perr := strconv.ParseInt(f[3], 10, 64)
+			err = errors.Join(err, perr)
+			sent = append(sent, time.Unix(0, ns).UTC())
+		}
+	}
+	if err == nil && len(sent) < 2 {
+		err = fmt.Errorf("%d packets sent", len(sent))
+	}
+	if err != nil {
+		in.NotObservedReason = err.Error()
+	} else {
+		width := float64(sent[1].Sub(sent[0])) / float64(time.Millisecond)
+		in.Observed, in.EMin, in.EMax, in.EMinMain, in.EMaxMain, in.WidthMs = true, &sent[0], &sent[1], &sent[0], &sent[1], &width
+	}
+	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
+	r.logf("inject %s: %d packets sent, %v", foreignID, len(sent), err)
+	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
+	if werr == nil {
+		werr = os.WriteFile(filepath.Join(r.dir, "injections", foreignID+".readings.txt"), out, 0o644)
+	}
+	return r.step("write "+string(in.Readings), werr)
+}
