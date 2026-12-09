@@ -355,7 +355,7 @@ func (r *runner) checkKamailio(ctx context.Context) error {
 	// that stop, before down reads its log.
 	r.containers = append(r.containers, s.Name)
 	out, err := r.rt.Run(ctx, r.byID(s))
-	if werr := os.WriteFile(filepath.Join(r.dir, "logs/kamailio-check.log"), []byte(r.masked(string(out))), 0o644); err == nil {
+	if werr := os.WriteFile(filepath.Join(r.dir, KamailioCheckLog), []byte(r.masked(string(out))), 0o644); err == nil {
 		err = werr
 	}
 	// It has exited unless ctx ended: check its image and remove it now, if

@@ -17,6 +17,10 @@ limitations under the License.
 package g0b
 
 import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -27,9 +31,11 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/thc1006/dra-voip/config/kamailio"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -55,8 +61,8 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 	b.Images = []lab.ImageRef{
 		{Name: "pjsua", Ref: g0a.PjsuaImage, ConfigDigest: "sha256:" + strings.Repeat("1", 64)},
 		{Name: "rtpengine", Ref: g0a.RTPengineImage, ConfigDigest: "sha256:" + strings.Repeat("2", 64)},
-		{Name: "kamailio", Ref: "ghcr.io/kamailio/kamailio-ci:6.1.6@sha256:" + strings.Repeat("3", 64),
-			ConfigDigest: "sha256:" + strings.Repeat("4", 64), RepoDigests: []string{"ghcr.io/kamailio/kamailio-ci@sha256:" + strings.Repeat("3", 64)}},
+		{Name: "kamailio", Ref: kamailiocfg.Image, ConfigDigest: "sha256:" + strings.Repeat("4", 64),
+			RepoDigests: []string{"ghcr.io/kamailio/kamailio-ci@sha256:232dffbfb979cb74400df0df4c0519470aeb096acb3380388f28627b811084c4"}},
 	}
 	d := Deps{Lab: lab.G0b(), Topology: topology.G0b(), StateDir: t.TempDir(), Build: b,
 		Commits: runjson.Commits{Test: runjson.Commit(strings.Repeat("d", 64)), Analyzer: runjson.Commit(strings.Repeat("d", 64))}}
@@ -72,6 +78,8 @@ func evidenceRun(t *testing.T) (Session, Deps, RunContext) {
 	for _, f := range evidenceFiles(rc, evidenceCall) {
 		writeFile(t, filepath.Join(rc.Dir, f.path), f.id+"\n")
 	}
+	writeFile(t, filepath.Join(rc.Dir, "kamailio/g0.cfg"), string(kamailio.G0))
+	writeFile(t, filepath.Join(rc.Dir, g0a.KamailioCheckLog), "config file ok, exiting...\n")
 	writeFile(t, filepath.Join(d.StateDir, "builds", b.BuildID, "build.json"), "{}\n")
 	writeFile(t, filepath.Join(hostRunDir(d, rc), "before", "ip-rule.txt"), "0:\tfrom all lookup local\n")
 	s.Gates.Host.BridgeAt, s.After.Host.BridgeAt = start.Add(time.Second), s.End.Add(-time.Second)
@@ -120,8 +128,56 @@ func TestEvidenceBuild(t *testing.T) {
 	}
 }
 
+// tarOf is a tar of files, by name.
+func tarOf(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	tw := tar.NewWriter(&b)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(files[name])), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(files[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// pjsuaArchive writes a docker archive of an image of ours with labels and
+// two layers of build inputs to dir, and returns its config digest.
+func pjsuaArchive(t *testing.T, dir string, labels map[string]string) string {
+	t.Helper()
+	config, err := json.Marshal(map[string]any{"config": map[string]any{"Labels": labels}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha(config)
+	old := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("old\n"), "usr/bin/pjsua": []byte("elf")})
+	top := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("libpj 2.18\n"), inputsPrefix + "configure-args.txt": nil,
+		inputsPrefix + "conf-backend.txt": []byte("PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n"), inputsPrefix + "config-site.sha256": []byte(strings.Repeat("7", 64) + "  config_site.h\n")})
+	manifest := `[{"Config":"` + digest + `.json","Layers":["old.tar","top.tar"]}]`
+	writeFile(t, filepath.Join(dir, "images", "pjsua.tar"), string(tarOf(t, map[string][]byte{
+		"manifest.json": []byte(manifest), digest + ".json": config, "old.tar": old, "top.tar": top})))
+	return "sha256:" + digest
+}
+
 func TestEvidenceImages(t *testing.T) {
 	s, d, rc := evidenceRun(t)
+	labels := map[string]string{"dra-voip.base": "docker.io/library/debian:trixie-slim@sha256:" + strings.Repeat("8", 64),
+		"dra-voip.apt-snapshot.debian": "20261130T210532Z", "dra-voip.apt-snapshot.debian-security": "20261130T220659Z",
+		"dra-voip.upstream.version": "2.18-9-g1ddb4e0f", "dra-voip.upstream.commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a"}
+	pj := &d.Build.Images[0]
+	pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, labels)
+	if err := copyBuildInputs(d, rc.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "images/pjsua/sbom.txt")); err != nil || string(b) != "libpj 2.18\n" {
+		t.Errorf("sbom of the top layer: %q, %v", b, err)
+	}
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +190,17 @@ func TestEvidenceImages(t *testing.T) {
 		k.RepoDigest != runjson.PinnedRef(d.Build.Images[2].RepoDigests[0]) || k.Upstream.Version != "6.1.6" {
 		t.Errorf("kamailio image: %+v", k)
 	}
-	if p := ids["pjsua"]; p.ID != runjson.ImageID(d.Build.Images[0].ConfigDigest) || p.RepoDigest != "" {
+	if p := ids["pjsua"]; p.ID != runjson.ImageID(pj.ConfigDigest) || p.SBOM != "pjsua-sbom" || p.AptSnapshot == nil ||
+		p.Base != runjson.PinnedRef(labels["dra-voip.base"]) || p.Upstream.Commit != "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a" {
 		t.Errorf("pjsua image: %+v", p)
+	}
+	if p := r.Build.Pjsua; p == nil || p.ConferenceBackend != "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND" || p.ConfigSiteSHA256 != runjson.SHA256(strings.Repeat("7", 64)) {
+		t.Errorf("pjsua build: %+v", p)
+	}
+	// An archive of another image is refused.
+	pj.ConfigDigest = "sha256:" + strings.Repeat("9", 64)
+	if err := copyBuildInputs(d, rc.Dir); err == nil || !strings.Contains(err.Error(), "has no config") {
+		t.Errorf("another config: %v", err)
 	}
 }
 
@@ -456,5 +521,102 @@ func TestEvidenceChrony(t *testing.T) {
 	s.Gates.VMs = nil
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Clocks.Convergence != nil || r.Clocks.DomainEvents != nil {
 		t.Errorf("a run stopped early: %v, %+v", err, r.Clocks)
+	}
+}
+
+func TestEvidenceTools(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	d.Build.Images[0].Kind = "archive"
+	writeFile(t, filepath.Join(rc.Dir, "images/pjsua", labelsFile), `{"dra-voip.upstream.version":"2.18-9-g1ddb4e0f"}`)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || r.Build.Tools.Tcpdump != "" || r.Build.Tools.Pjsua != "2.18-9-g1ddb4e0f" {
+		t.Errorf("a run without the tcpdump version: %v, %+v", err, r.Build.Tools)
+	}
+	writeFile(t, filepath.Join(rc.Dir, "lab/tcpdump-version.txt"), "tcpdump version 4.99.5\nlibpcap version 1.10.5 (with TPACKET_V3)\nOpenSSL 3.5.1\n")
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Build.Tools.Tcpdump != "4.99.5" || r.Build.Tools.Libpcap != "1.10.5" {
+		t.Errorf("tools: %v, %+v", err, r.Build.Tools)
+	}
+}
+
+func TestRecordBuild(t *testing.T) {
+	f := newLabFake(t)
+	f.answer = func(where string, argv []string) (string, error, bool) {
+		switch cmd := strings.Join(argv, " "); {
+		case where == "" && cmd == "tcpdump --version":
+			return "tcpdump version 4.99.5\nlibpcap version 1.10.5\n", nil, true
+		case where == "cp" && strings.HasSuffix(cmd, "exec -n kube-system kamailio-cp -c kamailio -- kamailio -c -f /cfg/g0.cfg"):
+			return "config file ok, exiting...\n", nil, true
+		case where != "" && cmd == "sudo -n sha256sum -- /var/lib/kubelet/config.yaml /etc/containerd/config.toml":
+			return strings.Repeat("a", 64) + "  /var/lib/kubelet/config.yaml\n" + strings.Repeat("b", 64) + "  /etc/containerd/config.toml\n", nil, true
+		}
+		return "", nil, false
+	}
+	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
+	writeFile(t, filepath.Join(rc.Dir, "lab", "gates.json"), "{}")
+	writeFile(t, filepath.Join(rc.Dir, "logs", "dravoip-g0b-kamailio.log"), "")
+	o := labOps{testDeps(t, f)}
+	if err := o.recordBuild(context.Background(), rc); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/tcpdump-version.txt")); err != nil || !strings.HasPrefix(string(b), "tcpdump version 4.99.5") {
+		t.Errorf("tcpdump-version.txt: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil || string(b) != "config file ok, exiting...\n" {
+		t.Errorf("%s: %q, %v", g0a.KamailioCheckLog, b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "lab/kube-configs.sha256")); err != nil || strings.Count(string(b), "\n") != 6 || strings.Contains(string(b), "ua-") ||
+		!strings.HasPrefix(string(b), "cp "+strings.Repeat("a", 64)) {
+		t.Errorf("kube-configs.sha256: %q, %v", b, err)
+	}
+}
+
+func TestEvidenceKubeConfigs(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	sums := func(worker string) string {
+		var b strings.Builder
+		for _, vm := range []string{"cp", "worker-a", "worker-b"} {
+			k := strings.Repeat("a", 64)
+			if vm == "worker-b" {
+				k = worker
+			}
+			b.WriteString(vm + " " + k + "  /var/lib/kubelet/config.yaml\n" + vm + " " + strings.Repeat("b", 64) + "  /etc/containerd/config.toml\n")
+		}
+		return b.String()
+	}
+	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), sums(strings.Repeat("a", 64)))
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if k := r.Build.Kubernetes; err != nil || k.KubeletConfigSHA256 != runjson.SHA256(strings.Repeat("a", 64)) ||
+		k.ContainerdConfigSHA256 != runjson.SHA256(strings.Repeat("b", 64)) {
+		t.Errorf("config sums: %v, %+v", err, k)
+	}
+	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), sums(strings.Repeat("c", 64)))
+	if _, err := Evidence(s, d, rc, evidenceCall); err == nil || !strings.Contains(err.Error(), "2 SHA-256 of /var/lib/kubelet/config.yaml") {
+		t.Errorf("worker-b's kubelet config differs: %v", err)
+	}
+	// worker-b was not read: the other two do not stand for the cluster.
+	all := sums(strings.Repeat("a", 64))
+	writeFile(t, filepath.Join(rc.Dir, "lab/kube-configs.sha256"), all[:strings.Index(all, "worker-b ")])
+	if _, err := Evidence(s, d, rc, evidenceCall); err == nil || !strings.Contains(err.Error(), "from worker-b") {
+		t.Errorf("worker-b not read: %v", err)
+	}
+}
+
+func TestEvidenceKamailio(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	if err := os.Remove(filepath.Join(rc.Dir, g0a.KamailioCheckLog)); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Evidence(s, d, rc, evidenceCall); err != nil || r.Kamailio != nil {
+		t.Errorf("a run without kamailio -c: %v, %+v", err, r.Kamailio)
+	}
+	writeFile(t, filepath.Join(rc.Dir, g0a.KamailioCheckLog), "config file ok, exiting...\n")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := r.Kamailio
+	if k == nil || k.Image != runjson.ImageID(d.Build.Images[2].ConfigDigest) || k.CfgSHA256 != runjson.SHA256(sha(kamailio.G0)) ||
+		len(k.CfgReads) != 4 || k.CfgReads[3].At != "end" || k.Modparams["rtpengine.ping_interval"] != "60" {
+		t.Errorf("kamailio: %+v", k)
 	}
 }

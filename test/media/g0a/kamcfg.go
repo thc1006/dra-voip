@@ -47,13 +47,13 @@ type kamailioVar struct {
 // kamailioCfg are the settings read back; both have a fixup in 6.1.6.
 var kamailioCfg = []kamailioVar{{"core", "use_dns_failover", true, "0"}, {"tm", "cancel_b_method", true, "1"}}
 
-// kamailioCheckLog holds what kamailio -c printed of the run's config.
-const kamailioCheckLog = "logs/kamailio-check.log"
+// KamailioCheckLog holds what kamailio -c printed of the run's config.
+const KamailioCheckLog = "logs/kamailio-check.log"
 
 // configReason is why a value comes from the config with SHA-256 sum.
 func configReason(sum string) string {
 	return "Kamailio 6.1.6 cfg.get refuses a variable with a fixup; value of the config files, kamailio/g0.cfg sha256 " +
-		sum + ", which kamailio -c accepted (" + kamailioCheckLog + ")"
+		sum + ", which kamailio -c accepted (" + KamailioCheckLog + ")"
 }
 
 // configEvidence returns the SHA-256 of the run's kamailio/g0.cfg if it is
@@ -67,9 +67,9 @@ func configEvidence(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	check, err := os.ReadFile(filepath.Join(dir, kamailioCheckLog))
+	check, err := os.ReadFile(filepath.Join(dir, KamailioCheckLog))
 	if err == nil && !bytes.Contains(check, []byte("config file ok")) {
-		err = fmt.Errorf("%s has no \"config file ok\"", kamailioCheckLog)
+		err = fmt.Errorf("%s has no \"config file ok\"", KamailioCheckLog)
 	}
 	if err != nil {
 		return "", err
@@ -87,17 +87,12 @@ func (r *runner) readKamailioCfg(ctx context.Context, at runjson.CfgReadAt) {
 	name := containerName(r.t, "kamailio")
 	for _, k := range kamailioCfg {
 		if k.fixup {
-			sum, err := configEvidence(r.dir)
-			var v string
-			if err == nil {
-				v, err = configValue(r.dir, k)
-			}
+			c, err := configRead(r.dir, at, k)
 			if err != nil {
 				r.problem(fmt.Sprintf("%s.%s from the config at the %s: %v", k.group, k.name, at, err))
 				continue
 			}
-			r.rec.Setup.CfgReads = append(r.rec.Setup.CfgReads, runjson.CfgRead{At: at, Group: k.group, Name: k.name, Value: v,
-				Source: "config", Reason: configReason(sum)})
+			r.rec.Setup.CfgReads = append(r.rec.Setup.CfgReads, c)
 			continue
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -113,6 +108,35 @@ func (r *runner) readKamailioCfg(ctx context.Context, at runjson.CfgReadAt) {
 		}
 		r.rec.Setup.CfgReads = append(r.rec.Setup.CfgReads, runjson.CfgRead{At: at, Group: k.group, Name: k.name, Value: v, Source: "rpc"})
 	}
+}
+
+// configRead is the read of k at at from the config files in run
+// directory dir.
+func configRead(dir string, at runjson.CfgReadAt, k kamailioVar) (runjson.CfgRead, error) {
+	sum, err := configEvidence(dir)
+	var v string
+	if err == nil {
+		v, err = configValue(dir, k)
+	}
+	return runjson.CfgRead{At: at, Group: k.group, Name: k.name, Value: v, Source: "config", Reason: configReason(sum)}, err
+}
+
+// KamailioConfigReads are the reads at at of the Kamailio settings
+// run.json records, from the config files in run directory dir, as for
+// a Kamailio that cannot read them over RPC.
+func KamailioConfigReads(dir string, at runjson.CfgReadAt) ([]runjson.CfgRead, error) {
+	var out []runjson.CfgRead
+	for _, k := range kamailioCfg {
+		if !k.fixup {
+			return nil, fmt.Errorf("%s.%s is read over RPC", k.group, k.name)
+		}
+		c, err := configRead(dir, at, k)
+		if err != nil {
+			return nil, fmt.Errorf("%s.%s: %w", k.group, k.name, err)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // configValue returns the value kamailio/g0.cfg in run directory dir sets
@@ -168,9 +192,9 @@ var pingDefaults = map[string]string{"ping_interval": "60", "ping_mode": "1"}
 
 var pingParam = regexp.MustCompile(`(?m)^[ \t]*modparam\("rtpengine",[ \t]*"(ping_interval|ping_mode)",[ \t]*(-?[0-9]+)\)`)
 
-// modparams returns the effective rtpengine ping parameters of the Kamailio
+// Modparams returns the effective rtpengine ping parameters of the Kamailio
 // config file cfg; the last setting of one counts.
-func modparams(cfg string) (map[string]string, error) {
+func Modparams(cfg string) (map[string]string, error) {
 	b, err := os.ReadFile(cfg)
 	if err != nil {
 		return nil, err

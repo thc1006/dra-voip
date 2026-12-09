@@ -42,10 +42,10 @@ type PreRunResult struct {
 	Reason            string
 }
 
-// window picks the pre-run window of ps: from the probe startProbe gives,
-// each answered probe whose host t1 is within 10 s of its t1. last is the
-// window's last answered probe, -1 without a start; filled tells whether
-// a later probe shows the window complete.
+// window picks the pre-run window of ps: from the probe startProbe gives
+// to the first answered probe at least 10 s after it by the host's t1, so
+// that the window spans 10 s. last is the window's last answered probe,
+// -1 without a start; filled tells whether that probe has come.
 func window(ps []clock.Probe) (r PreRunResult, last int, filled bool) {
 	start := startProbe(ps)
 	if start < 0 {
@@ -53,13 +53,13 @@ func window(ps []clock.Probe) (r PreRunResult, last int, filled bool) {
 	}
 	end := ps[start].T1 + int64(preRunSpan)
 	r.Warmup, r.From, last = start, HostNS(ps[start].T1), start
-	for i := start; i < len(ps) && ps[i].T1 <= end; i++ {
+	for i := start; i < len(ps) && !filled; i++ {
 		if !ps[i].Lost {
-			r.Evaluated, last = r.Evaluated+1, i
+			r.Evaluated, last, filled = r.Evaluated+1, i, ps[i].T1 >= end
 		}
 	}
 	r.To = HostNS(ps[last].T1)
-	return r, last, ps[len(ps)-1].T1 > end
+	return r, last, filled
 }
 
 // startProbe is the first answered probe after the warm-up that some

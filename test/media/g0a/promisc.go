@@ -118,6 +118,12 @@ func tcpdumpVersions(ctx context.Context, rt *containers.Runtime) (tcpdump, libp
 	if err != nil {
 		return "", "", err
 	}
+	return ParseTcpdumpVersion(out)
+}
+
+// ParseTcpdumpVersion returns the tcpdump and libpcap versions that
+// tcpdump --version printed in out.
+func ParseTcpdumpVersion(out []byte) (tcpdump, libpcap string, err error) {
 	t, l := tcpdumpVersion.FindSubmatch(out), libpcapVersion.FindSubmatch(out)
 	if t == nil || l == nil {
 		return "", "", fmt.Errorf("no tcpdump or libpcap version in %q", out)

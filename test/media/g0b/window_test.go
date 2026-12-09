@@ -60,7 +60,21 @@ func TestPreRunWindowOnHostClock(t *testing.T) {
 		HostNS(ps[0].T1) >= r.From || !ok || ps[last].T1 != int64(r.To) {
 		t.Errorf("window %+v, last %d, filled %v", r, last, ok)
 	}
-	if _, _, ok := window(ps[:5051]); ok {
-		t.Error("a record ending at the window's end is filled")
+	if _, _, ok := window(ps[:5050]); ok {
+		t.Error("a record ending 2 ms before the window's end is filled")
+	}
+}
+
+func TestPreRunWindowSpansTenSeconds(t *testing.T) {
+	// The probe at 10 s is gone: the last before it is at 9.998 s, as on
+	// the lab, so the window ends at the next one, at 10.002 s.
+	ps := parse(t, probeLines(5000, 6000, 0, 0.1))
+	ps = append(ps[:5050:5050], ps[5051:]...)
+	r, last, ok := window(ps)
+	if r.To-r.From != HostNS(10002*time.Millisecond) || !ok || ps[last].T1 != int64(r.To) || r.Evaluated != 5001 {
+		t.Errorf("window %+v, last %d, filled %v; want 10.002 s", r, last, ok)
+	}
+	if _, _, ok := window(ps[:5050]); ok {
+		t.Error("a record ending at 9.998 s is filled")
 	}
 }

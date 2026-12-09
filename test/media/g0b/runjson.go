@@ -33,6 +33,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -52,6 +53,23 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	}
 	ref := refs(r.Files)
 	r.Build = build(s, d)
+	images, err := buildImages(d, rc.Dir)
+	if err != nil {
+		return r, err
+	}
+	r.Build.Images = g0a.BuildImages(rc.Dir, images, ref)
+	if r.Build.Pjsua, err = g0a.PjsuaBuild(filepath.Join(rc.Dir, "images", "pjsua")); err != nil {
+		return r, err
+	}
+	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
+		return r, err
+	}
+	if err := kubeConfigSums(r.Build.Kubernetes, d.Lab, rc.Dir); err != nil {
+		return r, err
+	}
+	if r.Kamailio, err = kamailioRecord(d, rc.Dir, r.Files); err != nil {
+		return r, err
+	}
 	r.Clocks = clocks(s, rc, ref)
 	chrony(r.Clocks, s, rc, ref)
 	if r.Lab, err = labRecord(s, d, rc, ref); err != nil {
@@ -297,9 +315,8 @@ func printable(s string) string {
 	}, s)
 }
 
-// build is what the run ran on: the images the build loaded, the tools,
-// each machine's kernel as the run read it, and the lab's platform and
-// cluster.
+// build is what the run ran on: the tools, each machine's kernel as the
+// run read it, and the lab's platform and cluster.
 func build(s Session, d Deps) runjson.Build {
 	v := d.Build.Versions
 	b := runjson.Build{
@@ -309,15 +326,6 @@ func build(s Session, d Deps) runjson.Build {
 		// The build's checks hold SystemdCgroup to true.
 		Kubernetes: &runjson.Kubernetes{Version: v.Kubernetes, Containerd: v.Containerd, Runc: v.Runc,
 			CNIPlugins: strings.Split(v.KubernetesCNIDeb, "-")[0], Flannel: v.Flannel, SystemdCgroup: true},
-	}
-	for _, im := range d.Build.Images {
-		ri := runjson.Image{Name: im.Name, Ref: im.Ref, ID: runjson.ImageID(im.ConfigDigest)}
-		// A pulled image is name:tag@digest.
-		if named, _, ok := strings.Cut(im.Ref, "@"); ok && len(im.RepoDigests) > 0 {
-			ri.RepoDigest = runjson.PinnedRef(im.RepoDigests[0])
-			ri.Upstream.Version = named[strings.LastIndex(named, ":")+1:]
-		}
-		b.Images = append(b.Images, ri)
 	}
 	for _, vm := range d.Lab.Names() {
 		f, ok := s.Gates.VMs[vm]
@@ -331,6 +339,98 @@ func build(s Session, d Deps) runjson.Build {
 				ProcCmdline: br.ProcCmdline, Record: "boot-before"}})
 	}
 	return b
+}
+
+// tools adds to t the versions of tcpdump and libpcap on the lab host,
+// which the run kept in dir, and pjsua's, which its image's label gives.
+func tools(t *runjson.Tools, images []g0a.Image, dir string) error {
+	for _, im := range images {
+		if im.Ref == g0a.PjsuaImage {
+			t.Pjsua = im.Labels["dra-voip.upstream.version"]
+		}
+	}
+	out, err := os.ReadFile(filepath.Join(dir, "lab", "tcpdump-version.txt"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the run stopped before its workload
+	}
+	if err == nil {
+		t.Tcpdump, t.Libpcap, err = g0a.ParseTcpdumpVersion(out)
+	}
+	return err
+}
+
+// kubeConfigSums adds to k the SHA-256 of the kubelet's and containerd's
+// configs, which every node must have alike, from the sums the run kept
+// in dir.
+func kubeConfigSums(k *runjson.Kubernetes, l lab.Lab, dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "lab", "kube-configs.sha256"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the run stopped before its workload
+	}
+	if err != nil {
+		return err
+	}
+	// sums[file][node] is the SHA-256 of file on node.
+	sums := map[string]map[string]string{}
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Fields(line); len(f) == 3 {
+			if sums[f[2]] == nil {
+				sums[f[2]] = map[string]string{}
+			}
+			sums[f[2]][f[0]] = f[1]
+		}
+	}
+	for i, field := range []*runjson.SHA256{&k.KubeletConfigSHA256, &k.ContainerdConfigSHA256} {
+		seen := map[string]bool{}
+		for _, node := range clusterNodes(l) {
+			sum, ok := sums[kubeConfigs[i]][node]
+			if !ok {
+				return fmt.Errorf("no SHA-256 of %s from %s", kubeConfigs[i], node)
+			}
+			seen[sum] = true
+		}
+		if len(seen) != 1 {
+			return fmt.Errorf("the nodes have %d SHA-256 of %s, want one", len(seen), kubeConfigs[i])
+		}
+		*field = runjson.SHA256(slices.Collect(maps.Keys(seen))[0])
+	}
+	return nil
+}
+
+// kamailioRecord is the Kamailio of the run in dir: its image as the
+// build loaded it, its config files and the settings read from them,
+// which kamailio -c accepted in the running Kamailio. A run that started
+// no Kamailio has none.
+func kamailioRecord(d Deps, dir string, files []runjson.File) (*runjson.Kamailio, error) {
+	if _, err := os.Stat(filepath.Join(dir, g0a.KamailioCheckLog)); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	k := &runjson.Kamailio{}
+	for _, im := range d.Build.Images {
+		if im.Ref == kamailiocfg.Image {
+			k.Image = runjson.ImageID(im.ConfigDigest)
+		}
+	}
+	for _, f := range files {
+		switch f.ID {
+		case "kamailio-cfg":
+			k.CfgSHA256 = f.SHA256
+		case "kamailio-sets":
+			k.SetsSHA256 = f.SHA256
+		}
+	}
+	var err error
+	if k.Modparams, err = g0a.Modparams(filepath.Join(dir, "kamailio", "g0.cfg")); err != nil {
+		return nil, err
+	}
+	for _, at := range []runjson.CfgReadAt{"start", "end"} {
+		reads, err := g0a.KamailioConfigReads(dir, at)
+		if err != nil {
+			return nil, err
+		}
+		k.CfgReads = append(k.CfgReads, reads...)
+	}
+	return k, nil
 }
 
 // cpuModel is the lab host's CPU model, as /proc/cpuinfo names it.
@@ -488,6 +588,12 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	}
 	for _, m := range lab.G0b().StealHosts() {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
+	}
+	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
+		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
+	// The images we build that a G0b run uses.
+	for _, im := range []string{"pjsua", "rtpengine"} {
+		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})
 	}
 	for _, vm := range rc.Sets.Clock {
 		list = append(list, fileEntry{"probe-" + vm, "clock-probes", "clock/probe-" + vm + ".txt"})

@@ -1732,6 +1732,26 @@ func TestG0aFileKinds(t *testing.T) {
 	}
 }
 
+// Only a run that applies netem has a netem calibration and qdiscs.
+func TestNetemRecords(t *testing.T) {
+	none := func(r *Run) { r.Lab.NetemCalibration, r.Lab.TCQdisc = "", "" }
+	checkChanges(t, "g0b-baseline", []change{
+		{"g0b M20 without netem", none, "", ""},
+		{"g0b robustness", func(r *Run) { none(r); r.Purpose = "robustness" }, "lab.netemCalibration", "is required for a run that applies netem"},
+		{"qdiscs alone", func(r *Run) { r.Lab.NetemCalibration = "" }, "lab", "has one of netemCalibration and tcQdisc"},
+	})
+	checkChanges(t, "lab-formal", []change{
+		{"lab run without netem", none, "lab.tcQdisc", "is required for a run that applies netem"},
+	})
+	// T1 drops packets with nft, not netem.
+	r := fixture(t, "g0b-baseline")
+	none(&r)
+	r.CaseID, r.Variant = "T1", "200ms"
+	if err := r.Validate(); strings.Contains(fmt.Sprint(err), "netem") {
+		t.Errorf("a G0b T1 without netem: %v", err)
+	}
+}
+
 // A G0b run keeps its gates, verdict and readings of the lab as records.
 func TestLabRecordKind(t *testing.T) {
 	r := fixture(t, "g0b-baseline")

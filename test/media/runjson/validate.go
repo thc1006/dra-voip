@@ -1662,6 +1662,21 @@ func (c *checker) lab(r *Run) {
 	if l == nil {
 		return
 	}
+	// Lab runs and G0b's robustness runs measure under netem; T1 and an
+	// M01 in G0b do not.
+	if r.Environment == "lab" || r.Purpose == "robustness" {
+		for _, f := range []struct {
+			name string
+			id   ID
+		}{{"netemCalibration", l.NetemCalibration}, {"tcQdisc", l.TCQdisc}} {
+			if f.id == "" {
+				c.add(join("lab", f.name), "is required for a run that applies netem")
+			}
+		}
+	}
+	if (l.NetemCalibration == "") != (l.TCQdisc == "") {
+		c.add("lab", "has one of netemCalibration and tcQdisc; a run that applies netem has both")
+	}
 	c.fileRef(r, "lab.netemCalibration", l.NetemCalibration, "netem-calibration")
 	c.fileRef(r, "lab.tcQdisc", l.TCQdisc, "tc-qdisc")
 	c.fileRef(r, "lab.nftRuleset", l.NFTRuleset, "nft-ruleset")

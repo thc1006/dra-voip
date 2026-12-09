@@ -679,10 +679,11 @@ type NFTCounter struct {
 // Lab is the state of the lab around a run. The file IDs hold only this
 // project's nft table and qdiscs; the host's nftables ruleset, its ip
 // rules and one extra routing table those rules select are kept only as
-// HostStateSHA256.
+// HostStateSHA256. NetemCalibration and TCQdisc are for a run that
+// applied netem.
 type Lab struct {
-	NetemCalibration ID                   `json:"netemCalibration"`
-	TCQdisc          ID                   `json:"tcQdisc"`
+	NetemCalibration ID                   `json:"netemCalibration,omitempty"`
+	TCQdisc          ID                   `json:"tcQdisc,omitempty"`
 	NFTRuleset       ID                   `json:"nftRuleset"`
 	HostStateSHA256  SHA256               `json:"hostStateSHA256"`
 	BridgeNetfilter  BridgeNetfilterState `json:"bridgeNetfilter"`
