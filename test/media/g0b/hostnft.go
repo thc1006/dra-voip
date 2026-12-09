@@ -120,7 +120,9 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 	}
 	n, err := g0a.AttachNFT(ctx, func(ctx context.Context, stderr io.Writer) (io.WriteCloser, io.ReadCloser, func() error, error) {
 		cmd := hostCommand(ctx, c.Argv[0], c.Argv[1:]...)
-		cmd.Stderr = stderr
+		// Without TERM, which sudo passes on, nft -i warns that the
+		// terminal is unknown, and nftclock breaks its session on that.
+		cmd.Env, cmd.Stderr = append(os.Environ(), "TERM=dumb"), stderr
 		in, ierr := cmd.StdinPipe()
 		out, oerr := cmd.StdoutPipe()
 		if err := errors.Join(ierr, oerr); err != nil {
