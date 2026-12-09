@@ -48,20 +48,34 @@ var rootBuckets = []string{"meta", "markers", "boots", "claims.granted", "claims
 // dir, so a crash leaves no half-made DBName. A NewDBName left by a crash
 // stops a later creation.
 func CreateDB(dir, productUUID string) error {
-	if err := lowerUUID("productUUID", productUUID); err != nil {
+	path, newPath := filepath.Join(dir, DBName), filepath.Join(dir, NewDBName)
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(err, fmt.Errorf("%s is there: not a first creation", path))
+	}
+	if err := newDB(dir, productUUID, nil); err != nil {
 		return err
 	}
-	path, newPath := filepath.Join(dir, DBName), filepath.Join(dir, NewDBName)
-	for _, p := range []string{path, newPath} {
-		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
-			return errors.Join(err, fmt.Errorf("%s is there: not a first creation", p))
-		}
+	if err := fault.Point(fault.CreateBeforeRename); err != nil {
+		return err
+	}
+	if err := os.Rename(newPath, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+// newDB builds a new NewDBName in dir, which must not be there: the empty
+// layout, every meta key with a new dbID and, unless mk is nil, the one
+// marker mk, committed in one transaction.
+func newDB(dir, productUUID string, mk *Marker) error {
+	if err := lowerUUID("productUUID", productUUID); err != nil {
+		return err
 	}
 	m := Meta{Schema: TargetSchema, ProductUUID: productUUID, WriterMaxSchema: MaxSupportedSchema()}
 	if _, err := rand.Read(m.DBID[:]); err != nil {
 		return err
 	}
-	db, err := bolt.Open(newPath, 0o600, &bolt.Options{Timeout: OpenTimeout, PageSize: 4096, OpenFile: exclusive})
+	db, err := bolt.Open(filepath.Join(dir, NewDBName), 0o600, &bolt.Options{Timeout: OpenTimeout, PageSize: 4096, OpenFile: exclusive})
 	if err != nil {
 		return err
 	}
@@ -74,17 +88,19 @@ func CreateDB(dir, productUUID string) error {
 				return err
 			}
 		}
-		return putMeta(tx, m)
+		if err := putMeta(tx, m); err != nil || mk == nil {
+			return err
+		}
+		if _, err := putMarker(tx, *mk); err != nil {
+			return err
+		}
+		return putCounts(tx, Counts{Markers: 1})
 	})
-	if err := errors.Join(err, db.Close()); err != nil {
-		return err
-	}
-	if err := fault.Point(fault.CreateBeforeRename); err != nil {
-		return err
-	}
-	if err := os.Rename(newPath, path); err != nil {
-		return err
-	}
+	return errors.Join(err, db.Close())
+}
+
+// syncDir fsyncs the directory dir, so that its entries reach the disk.
+func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
