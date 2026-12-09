@@ -103,12 +103,17 @@ func TestRelayPod(t *testing.T) {
 			t.Errorf("relay-1 command %q lacks %s", cmd, want)
 		}
 	}
-	// T6 wrong-ip-no-auto-rec: relay-1 alone advertises TEST-NET-1.
-	su, _ := setupOf(&Item{Item: baseline.Item{CaseID: "T6", Variant: "wrong-ip-no-auto-rec"}}, tp, m01)
-	for _, r := range tp.Relays {
-		adv := slices.Contains(relayArgs(tp, r, su), "--interface="+r.IP.String()+"!192.0.2.1")
-		if adv != (r.Name == "relay-1") || !su.marks || !su.noAutoRec || su.tool != "injector" {
-			t.Errorf("%s: advertises 192.0.2.1 %v; setup %+v", r.Name, adv, su)
+	// A wrong advertised IP: relay-1 alone advertises TEST-NET-1.
+	for _, it := range []baseline.Item{{CaseID: "M20", Variant: "wrong-advertised-ip"}, {CaseID: "T6", Variant: "wrong-ip-no-auto-rec"}} {
+		su, err := setupOf(&Item{Item: it}, tp, m01)
+		if err != nil {
+			t.Fatalf("%s %s: %v", it.CaseID, it.Variant, err)
+		}
+		for _, r := range tp.Relays {
+			adv := slices.Contains(relayArgs(tp, r, su), "--interface="+r.IP.String()+"!192.0.2.1")
+			if adv != (r.Name == "relay-1") || !su.marks || su.noAutoRec != (it.CaseID == "T6") || su.tool != "injector" {
+				t.Errorf("%s %s, %s: advertises 192.0.2.1 %v; setup %+v", it.CaseID, it.Variant, r.Name, adv, su)
+			}
 		}
 	}
 }
