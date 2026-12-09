@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -60,26 +61,66 @@ func runT1(ctx context.Context, d deps, dir, runID string, c Call, nftclock stri
 			err = r.step("hold "+unblockID, err)
 		}
 		if err == nil {
-			err = r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
-				return r.release(ctx, n, c, release, delay)
+			// The caller dials as it starts, before the run sees its prompt,
+			// so the release waits for the connect beside the UAs' start.
+			rctx, cancel := context.WithCancel(ctx)
+			done, got := make(chan released, 1), false
+			go func() { done <- r.releaseAfter(rctx, n, c, release, delay) }()
+			err = r.call(ctx, c, callerArgs, calleeArgs, func(context.Context) error {
+				got = true
+				return r.recordRelease(<-done)
 			})
+			cancel()
+			if !got {
+				<-done
+			}
 		}
 		return errors.Join(err, r.closeNFT(n))
 	})
 }
 
-// release ends T1's hold delay after the connect. It reads the hold's
-// counter first, as the release resets it.
-func (r *runner) release(ctx context.Context, n *NFT, c Call, cmd string, delay time.Duration) error {
-	at, err := r.connect(ctx, c)
-	if err != nil {
+// released is what T1's release saw: the connect, the hold's counter
+// just before the release, and the release.
+type released struct {
+	at              time.Time
+	connErr         error
+	held            int64
+	heldErr, injErr error
+	in              *runjson.Injection
+}
+
+// releaseAfter ends T1's hold delay after c's connect. It reads the hold's
+// counter first, as the release resets it. It runs beside the UAs' start,
+// so it uses only r's deps and n.
+func (r *runner) releaseAfter(ctx context.Context, n *NFT, c Call, cmd string, delay time.Duration) released {
+	var out released
+	out.at, out.connErr = r.waitConnect(ctx, c)
+	if out.connErr != nil {
+		return out
+	}
+	r.until(out.at.Add(delay))
+	if out.injErr = ctx.Err(); out.injErr != nil {
+		return out
+	}
+	out.held, out.heldErr = n.Counter(unblockID)
+	in, err := n.Inject(unblockID, "unblock", cmd)
+	out.in, out.injErr = &in, err
+	return out
+}
+
+// recordRelease records what releaseAfter saw, as connect and inject do.
+func (r *runner) recordRelease(rel released) error {
+	r.rec.Call.Connect = rel.at
+	if err := r.step("call connect", rel.connErr); err != nil {
 		return err
 	}
-	r.until(at.Add(delay))
-	if held, err := n.Counter(unblockID); err != nil {
-		r.problem(fmt.Sprintf("counter of %s before the release: %v", unblockID, err))
-	} else {
-		r.logf("counter %s before the release: %d packets", unblockID, held)
+	switch {
+	case rel.in == nil:
+		return r.step("inject "+unblockID, rel.injErr)
+	case rel.heldErr != nil:
+		r.problem(fmt.Sprintf("counter of %s before the release: %v", unblockID, rel.heldErr))
+	default:
+		r.logf("counter %s before the release: %d packets", unblockID, rel.held)
 	}
-	return r.inject(ctx, n, unblockID, "unblock", cmd)
+	return r.recordInjection(*rel.in, rel.injErr)
 }

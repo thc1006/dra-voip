@@ -146,11 +146,17 @@ func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []timed) error {
 
 // connect waits for c's connect and records it.
 func (r *runner) connect(ctx context.Context, c Call) (time.Time, error) {
-	callee, _ := r.t.UA(c.Callee)
-	at, err := r.d.waitConnect(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), netip.AddrPortFrom(callee.IP, r.t.SIPPort),
-		r.captureEnded, 30*time.Second)
+	at, err := r.waitConnect(ctx, c)
 	r.rec.Call.Connect = at
 	return at, r.step("call connect", err)
+}
+
+// waitConnect waits for c's connect in the capture; it changes nothing
+// in r.
+func (r *runner) waitConnect(ctx context.Context, c Call) (time.Time, error) {
+	callee, _ := r.t.UA(c.Callee)
+	return r.d.waitConnect(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), netip.AddrPortFrom(callee.IP, r.t.SIPPort),
+		r.captureEnded, 30*time.Second)
 }
 
 // until sleeps until t.
@@ -166,12 +172,17 @@ func (r *runner) inject(ctx context.Context, n *NFT, id string, kind runjson.Inj
 	if err := ctx.Err(); err != nil {
 		return r.step("inject "+id, err)
 	}
-	in, err := n.Inject(id, kind, rule)
+	return r.recordInjection(n.Inject(id, kind, rule))
+}
+
+// recordInjection records in, made through nftclock; err is the write of
+// its readings.
+func (r *runner) recordInjection(in runjson.Injection, err error) error {
 	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
 	if in.Observed {
-		r.logf("inject %s: [%s, %s], %.3f ms wide", id, in.EMin.Format(time.RFC3339Nano), in.EMax.Format(time.RFC3339Nano), *in.WidthMs)
+		r.logf("inject %s: [%s, %s], %.3f ms wide", in.ID, in.EMin.Format(time.RFC3339Nano), in.EMax.Format(time.RFC3339Nano), *in.WidthMs)
 	} else {
-		r.logf("inject %s: not observed: %s", id, in.NotObservedReason)
+		r.logf("inject %s: not observed: %s", in.ID, in.NotObservedReason)
 	}
 	return r.step("write "+string(in.Readings), err)
 }
