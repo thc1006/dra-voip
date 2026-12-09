@@ -70,3 +70,27 @@ func TestWrapperReads(t *testing.T) {
 		}
 	}
 }
+
+func TestUARuns(t *testing.T) {
+	tp := topology.G0b()
+	for _, tc := range []struct {
+		item *Item
+		env  map[string]string
+		exit int
+	}{
+		{nil, nil, 0},
+		{&Item{Item: baseline.Item{CaseID: "T8", Variant: "1.5s"}}, g0a.PauseEnv(m01), 0},
+		{&Item{Item: baseline.Item{CaseID: "T6", Variant: "kill"}}, g0a.KillEnv(m01), 128 + 9},
+	} {
+		uas, err := uaRuns(tp, RunContext{RunID: testRunID, Item: tc.item}, m01)
+		if err != nil || len(uas) != 2 || uas[0].name != "ua-b" || uas[1].name != "ua-a" {
+			t.Fatalf("%v: %+v, %v", tc.item, uas, err)
+		}
+		callee, caller := uas[0], uas[1]
+		if !maps.Equal(callee.spec.Env, tc.env) || callee.exit != tc.exit || caller.spec.Env != nil || caller.exit != 0 ||
+			callee.spec.Name != "dravoip-g0b-ua-b" || !slices.Contains(callee.spec.Args, "--auto-rec") {
+			t.Errorf("%v: callee env %v, exit %d, name %s; caller env %v, exit %d; want env %v, exit %d",
+				tc.item, callee.spec.Env, callee.exit, callee.spec.Name, caller.spec.Env, caller.exit, tc.env, tc.exit)
+		}
+	}
+}
