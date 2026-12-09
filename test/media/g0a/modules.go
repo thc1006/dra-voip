@@ -40,10 +40,17 @@ func (r *runner) checkModules(ctx context.Context) error {
 	if err != nil || why == "" {
 		return r.step("check kernel modules", err)
 	}
+	return r.notStarted(ctx, "check kernel modules", why)
+}
+
+// notStarted records that the run stops before its network for why, with
+// what its record still needs, and fails step.
+func (r *runner) notStarted(ctx context.Context, step string, why runjson.Reason) error {
 	cr := &r.rec.Setup.Capture
+	var err error
 	cr.Tcpdump, cr.Libpcap, err = tcpdumpVersions(ctx, r.rt)
 	r.rec.NotStarted = []runjson.Reason{why}
-	return r.step("check kernel modules", errors.Join(errors.New(string(why)), err))
+	return r.step(step, errors.Join(errors.New(string(why)), err))
 }
 
 // CheckModules returns a precondition/kernel-module reason naming the

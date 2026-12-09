@@ -27,8 +27,10 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -217,4 +219,28 @@ func (r *runner) checkConnect(c Call) {
 		}
 	}
 	r.problem(fmt.Sprintf("the callee's schedule does not count from the connect: %v", cmp.Or(err, errors.New("wrapper.log has no CONNECT line"))))
+}
+
+// checkWrapper holds back a run whose callee has a schedule when the
+// pjsua image's wrapper does not read connectFileEnv: an older wrapper
+// counts the schedule from pjsua's start.
+func (r *runner) checkWrapper(ctx context.Context) error {
+	if len(r.d.calleeEnv) == 0 {
+		return nil
+	}
+	const step = "check the pjsua wrapper"
+	s := containers.Spec{Name: containerName(r.t, "wrapper-check"), Image: PjsuaImage, Labels: r.labels,
+		Args: []string{"grep", "-q", connectFileEnv, "/usr/local/bin/pjsua-wrapper"}}
+	if err := r.room(); err != nil {
+		return r.step(step, err)
+	}
+	r.containers = append(r.containers, s.Name)
+	r.live++
+	_, err := r.rt.RunOnce(ctx, r.byID(s))
+	r.live--
+	var exit *containers.ExitError
+	if !errors.As(err, &exit) || exit.Code != 1 {
+		return r.step(step, err)
+	}
+	return r.notStarted(ctx, step, runjson.Reason(judge.PreconditionImageID.Reason("the wrapper of "+PjsuaImage+" does not read "+connectFileEnv)))
 }

@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -303,6 +304,42 @@ func TestRunItemT8(t *testing.T) {
 	}
 	if len(s.Problems) > 0 {
 		t.Errorf("problems %q", s.Problems)
+	}
+}
+
+// TestRunItemOldWrapper: a callee's schedule on a pjsua image whose
+// wrapper does not read the connect file holds the run back.
+func TestRunItemOldWrapper(t *testing.T) {
+	f := m01Host(t).on("run --rm --pull=never --name dravoip-g0a-wrapper-check", fixed("", exit(1))).
+		on("version --format {{.Client.Version}}", fixed("5.4.2\n", nil)).
+		on("ps -a --filter label=io.dravoip.run=", fixed("", nil)).on("network ls --filter label=io.dravoip.run=", fixed("", nil))
+	d, dir := scheduleDeps(t, f), runDir(t)
+	s, err := runItem(t.Context(), d, dir, "20251204T000000Z-ab12", m01, testBins, "T8", "1.5s", 0)
+	if err == nil || len(s.NotStarted) != 1 || !strings.HasPrefix(string(s.NotStarted[0]), "precondition/image-id: ") {
+		t.Fatalf("error %v, not started %q; want precondition/image-id", err, s.NotStarted)
+	}
+	i := slices.IndexFunc(baseline.Items("g0a-podman"), func(it baseline.Item) bool { return it.CaseID == "T8" && it.Variant == "1.5s" })
+	o, _ := baseline.Outcome(baseline.Items("g0a-podman")[i], baseline.Seen{})
+	o.Reasons, o.NotCounted = s.NotStarted, s.NotStarted
+	r, err := Evidence(EvidenceInput{Dir: dir, CaseID: "T8", Variant: "1.5s", Purpose: "baseline", Topology: topology.G0a(), Call: m01,
+		Session: s, Runtime: d.rt, Outcome: &o, Seed: &runjson.Seed{Value: 1}, OracleSHA256: runjson.SHA256(strings.Repeat("ab", 32))})
+	if err == nil {
+		err = WriteRunJSON(dir, r)
+	}
+	if err != nil {
+		t.Errorf("run.json of a run held back: %v", err)
+	}
+	argvHas(t, f.calls(), "run --rm --pull=never --name dravoip-g0a-wrapper-check", " grep -q PJSUA_CONNECT_FILE /usr/local/bin/pjsua-wrapper")
+	if slices.ContainsFunc(f.calls(), func(c string) bool { return strings.HasPrefix(c, run("ua-")) }) {
+		t.Error("a UA started")
+	}
+	// Without a schedule nothing reads the wrapper.
+	g := m01Host(t)
+	if _, err := runItem(t.Context(), m01Deps(t, g), runDir(t), "r1", m01, testBins, "selftest", "1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(g.calls(), func(c string) bool { return strings.Contains(c, "wrapper-check") }) {
+		t.Error("a run with no schedule checked the wrapper")
 	}
 }
 

@@ -206,6 +206,9 @@ func (r *runner) setUp(ctx context.Context) error {
 	if err := r.checkModules(ctx); err != nil {
 		return err
 	}
+	if err := r.checkWrapper(ctx); err != nil {
+		return err
+	}
 	var relays []topology.Relay // the relays this run starts
 	r.rec.Setup.Network = t.Network
 	if !t.RelaysOutside {
