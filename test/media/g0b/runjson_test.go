@@ -151,9 +151,10 @@ func tarOf(t *testing.T, files map[string][]byte) []byte {
 	return b.Bytes()
 }
 
-// pjsuaArchive writes a docker archive of an image of ours with labels and
-// two layers of build inputs to dir, and returns its config digest.
-func pjsuaArchive(t *testing.T, dir string, labels map[string]string) string {
+// pjsuaArchive writes a docker archive of an image of ours with labels,
+// two layers of build inputs and wrapper, if not empty, as pjsua's wrapper
+// to dir, and returns its config digest.
+func pjsuaArchive(t *testing.T, dir string, labels map[string]string, wrapper string) string {
 	t.Helper()
 	config, err := json.Marshal(map[string]any{"config": map[string]any{"Labels": labels}})
 	if err != nil {
@@ -161,8 +162,12 @@ func pjsuaArchive(t *testing.T, dir string, labels map[string]string) string {
 	}
 	digest := sha(config)
 	old := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("old\n"), "usr/bin/pjsua": []byte("elf")})
-	top := tarOf(t, map[string][]byte{inputsPrefix + "sbom.txt": []byte("libpj 2.18\n"), inputsPrefix + "configure-args.txt": nil,
-		inputsPrefix + "conf-backend.txt": []byte("PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n"), inputsPrefix + "config-site.sha256": []byte(strings.Repeat("7", 64) + "  config_site.h\n")})
+	files := map[string][]byte{inputsPrefix + "sbom.txt": []byte("libpj 2.18\n"), inputsPrefix + "configure-args.txt": nil,
+		inputsPrefix + "conf-backend.txt": []byte("PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND\n"), inputsPrefix + "config-site.sha256": []byte(strings.Repeat("7", 64) + "  config_site.h\n")}
+	if wrapper != "" {
+		files["./usr/local/bin/pjsua-wrapper"] = []byte(wrapper)
+	}
+	top := tarOf(t, files)
 	manifest := `[{"Config":"` + digest + `.json","Layers":["old.tar","top.tar"]}]`
 	writeFile(t, filepath.Join(dir, "images", "pjsua.tar"), string(tarOf(t, map[string][]byte{
 		"manifest.json": []byte(manifest), digest + ".json": config, "old.tar": old, "top.tar": top})))
@@ -175,7 +180,7 @@ func TestEvidenceImages(t *testing.T) {
 		"dra-voip.apt-snapshot.debian": "20261130T210532Z", "dra-voip.apt-snapshot.debian-security": "20261130T220659Z",
 		"dra-voip.upstream.version": "2.18-9-g1ddb4e0f", "dra-voip.upstream.commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a"}
 	pj := &d.Build.Images[0]
-	pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, labels)
+	pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, labels, "")
 	if err := copyBuildInputs(d, rc.Dir); err != nil {
 		t.Fatal(err)
 	}

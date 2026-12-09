@@ -254,8 +254,9 @@ func (o labOps) wantImages() []WantImage {
 
 // checkImages compares each running container of the run's Pods, by the
 // CRI's image_id on its node, and the pjsua image on each ua VM with what
-// the build loaded.
-func (o labOps) checkImages(ctx context.Context, rc RunContext) []string {
+// the build loaded, and checks that its wrapper reads the settings the
+// callee of item rc.Item's call c needs.
+func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string {
 	var got []RunningImage
 	var bad []string
 	pods := map[string]string{"kube-system/kamailio-cp": "kamailio"}
@@ -307,6 +308,10 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext) []string {
 		if err := CheckUAImage(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, v.Mgmt), g0a.PjsuaImage, want); err != nil {
 			bad = append(bad, fmt.Sprintf("%s: %v", vm, err))
 		}
+	}
+	su, _ := setupOf(rc.Item, o.d.Topology, c) // checked by runM01
+	if err := wrapperReads(o.d, su.calleeEnv); err != nil {
+		bad = append(bad, err.Error())
 	}
 	return bad
 }

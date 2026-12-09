@@ -49,3 +49,24 @@ func TestUAArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestWrapperReads(t *testing.T) {
+	_, d, _ := evidenceRun(t)
+	kill := g0a.KillEnv(m01)
+	if err := wrapperReads(d, nil); err != nil {
+		t.Errorf("no settings: %v", err)
+	}
+	if err := wrapperReads(d, kill); err == nil {
+		t.Error("no pjsua archive: nil, want an error")
+	}
+	pj := &d.Build.Images[0]
+	for _, tc := range []struct {
+		wrapper string
+		ok      bool
+	}{{"", false}, {`after "$PJSUA_PAUSE_AT_MS"`, false}, {`after "$PJSUA_KILL_AT_MS" && send KILL`, true}} {
+		pj.Kind, pj.Archive, pj.ConfigDigest = "archive", "pjsua.tar", pjsuaArchive(t, d.StateDir, nil, tc.wrapper)
+		if err := wrapperReads(d, kill); (err == nil) != tc.ok {
+			t.Errorf("wrapper %q: %v, want ok %v", tc.wrapper, err, tc.ok)
+		}
+	}
+}

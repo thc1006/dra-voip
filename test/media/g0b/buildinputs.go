@@ -142,8 +142,12 @@ func archiveImage(name, digest string) (map[string]string, map[string][]byte, er
 	return c.Config.Labels, inputs, nil
 }
 
+// wrapperInput names the pjsua wrapper among the build inputs: the
+// wrapper settings a run gives the callee rest on it.
+const wrapperInput = "pjsua-wrapper"
+
 // layerInputs returns the files directly under inputsPrefix in the layer
-// tar r.
+// tar r, and the pjsua wrapper as wrapperInput.
 func layerInputs(r io.Reader) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	tr := tar.NewReader(r)
@@ -155,7 +159,11 @@ func layerInputs(r io.Reader) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		base, ok := strings.CutPrefix(strings.TrimPrefix(h.Name, "./"), inputsPrefix)
+		name := strings.TrimPrefix(h.Name, "./")
+		base, ok := strings.CutPrefix(name, inputsPrefix)
+		if name == "usr/local/bin/pjsua-wrapper" {
+			base, ok = wrapperInput, true
+		}
 		if !ok || h.Typeflag != tar.TypeReg || base == "" || strings.Contains(base, "/") {
 			continue
 		}

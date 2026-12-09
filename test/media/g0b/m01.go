@@ -41,7 +41,7 @@ type ops interface {
 	push(ctx context.Context, rc RunContext, c g0a.Call) error
 	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
 	startWorkload(ctx context.Context, rc RunContext) error
-	checkImages(ctx context.Context, rc RunContext) []string
+	checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string
 	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error)
 	pull(ctx context.Context, rc RunContext, c g0a.Call) error
 	postRun(ctx context.Context, rc RunContext, before GateResult) (After, error)
@@ -208,7 +208,7 @@ func (r *run) steps(ctx context.Context) {
 		return
 	}
 	r.ran = append(r.ran, "image-id")
-	if bad := o.checkImages(ctx, rc); len(bad) > 0 {
+	if bad := o.checkImages(ctx, rc, r.c); len(bad) > 0 {
 		for _, b := range bad {
 			s.Gates.NotStarted = append(s.Gates.NotStarted, reason("image-id", "%s", b))
 		}

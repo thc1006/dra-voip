@@ -17,12 +17,16 @@ limitations under the License.
 package g0b
 
 import (
+	"bytes"
 	"fmt"
+	"maps"
+	"path/filepath"
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -67,6 +71,30 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{kamailio: v}, nil
 	}
 	return setup{}, fmt.Errorf("g0b does not run item %s, variant %q", it.CaseID, it.Variant)
+}
+
+// wrapperReads fails unless the wrapper in the pjsua image the build of d
+// loaded reads each setting of env: a run whose callee needs a pause or a
+// kill the wrapper ignores would run as M01.
+func wrapperReads(d Deps, env map[string]string) error {
+	if len(env) == 0 {
+		return nil
+	}
+	i := slices.IndexFunc(d.Build.Images, func(im lab.ImageRef) bool { return im.Ref == g0a.PjsuaImage && im.Kind == "archive" })
+	if i < 0 {
+		return fmt.Errorf("pjsua: the build loaded no archive of %s to read its wrapper from", g0a.PjsuaImage)
+	}
+	im := d.Build.Images[i]
+	_, inputs, err := archiveImage(filepath.Join(d.StateDir, "images", im.Archive), im.ConfigDigest)
+	if err != nil {
+		return fmt.Errorf("pjsua: %w", err)
+	}
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if !bytes.Contains(inputs[wrapperInput], []byte(k)) {
+			return fmt.Errorf("pjsua: the wrapper of the image the build loaded does not read %s; rebuild the lab with a newer pjsua image", k)
+		}
+	}
+	return nil
 }
 
 // uaArgs returns pjsua's argv of the caller and the callee of call c on t

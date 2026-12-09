@@ -93,7 +93,7 @@ func (o *fakeOps) startCaptures(context.Context, RunContext) (captureSet, error)
 	return fakeCaps{o}, o.step("startCaptures")
 }
 func (o *fakeOps) startWorkload(context.Context, RunContext) error { return o.step("startWorkload") }
-func (o *fakeOps) checkImages(context.Context, RunContext) []string {
+func (o *fakeOps) checkImages(context.Context, RunContext, g0a.Call) []string {
 	_ = o.step("checkImages")
 	return o.why["checkImages"]
 }
