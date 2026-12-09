@@ -17,6 +17,7 @@ limitations under the License.
 package offline
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -75,6 +76,7 @@ func Analyze(in Input) (Result, error) {
 			groups, _ = rtp.Group(pts[0].ID, pts[0].udps)
 		}
 	}
+	var mix *judge.Mix
 	for _, rd := range r.Directions {
 		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
 		m, js, h := recording(in.Dir, d, b, byes[d.CallID])
@@ -92,10 +94,14 @@ func Analyze(in Input) (Result, error) {
 			tn := g0a.OracleTone(in.Oracle)
 			var errs [2]error
 			h.play, errs[0] = g0a.PlaySpec(in.Topology, d.From, c, r.Seed.Value, tn)
+			if in.Item.CaseID == "selftest" && in.Item.Variant == "4a" && d.From == c.Callee {
+				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology))
+			}
 			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
 			if errs == [2]error{} {
-				am, ajs := audio(d, h, in.Oracle, b, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
-				m.Frames, m.Coverage = am.Frames, am.Coverage
+				am, ajs, x := audio(d, h, in.Oracle, b, connects[d.CallID].UnixNano(), byes[d.CallID].UnixNano(), to.Tone, from.Tone, in.Item.Declared == "pass")
+				m.Frames, m.Coverage, m.Mix = am.Frames, am.Coverage, am.Mix
+				mix = cmp.Or(mix, x)
 				js = append(js, ajs...)
 			}
 		}
@@ -106,7 +112,7 @@ func Analyze(in Input) (Result, error) {
 	if err := analysis.Write(in.Dir, a); err != nil {
 		return Result{}, err
 	}
-	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r)}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }

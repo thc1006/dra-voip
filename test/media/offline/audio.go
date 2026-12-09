@@ -48,8 +48,9 @@ type heard struct {
 // call that connected at connect and saw its first BYE at bye, ns on the
 // main time line; peer indexes the sender's tone. A clean call must
 // also match frame for frame. Without a play file the stream maps to, or
-// without anchors, nothing is placed and the three are void.
-func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect, bye int64, own, peer int, clean bool) (analysis.Direction, []judge.Judgment) {
+// without anchors, nothing is placed and the three are void. A play file
+// with a mix also gives where its third tone came in, if found.
+func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect, bye int64, own, peer int, clean bool) (analysis.Direction, []judge.Judgment, *judge.Mix) {
 	m := analysis.Direction{Direction: d}
 	void := func(reason string) []judge.Judgment {
 		var out []judge.Judgment
@@ -61,12 +62,12 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 	// A relay that echoes plays the receiver its own file.
 	cm, err := align.MapContent(h.recv, []playfile.Spec{h.play, h.own})
 	if err != nil {
-		return m, void(judge.ObservationMarkers.Reason("the stream maps to no play file: " + err.Error()))
+		return m, void(judge.ObservationMarkers.Reason("the stream maps to no play file: " + err.Error())), nil
 	}
 	n := int64(len(h.wav))
 	w, ok := judge.PassWindow(h.r, connect, bye, 0, n)
 	if !ok {
-		return m, void(anchorVoids[h.r.Void].Reason(h.r.Void))
+		return m, void(anchorVoids[h.r.Void].Reason(h.r.Void)), nil
 	}
 	m2 := align.Method2{Enabled: p.Method2.Enabled, MinCorr: p.Method2.Correlation, MinGap: p.Method2.SecondPeakGap, MaxResidual: p.Method2.ResidualTol}
 	play := h.play
@@ -84,8 +85,9 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 			absent = append(absent, i)
 		}
 	}
-	res := grid.Pass(grid.Span{From: w.From, To: w.To}, cells, grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude),
-		grid.Roles{Peer: peer, Absent: absent}, grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb},
+	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
+	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
+	res := grid.Pass(grid.Span{From: w.From, To: w.To}, cells, levels, grid.Roles{Peer: peer, Absent: absent}, th,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	m.Coverage = analysis.CoverageOf(res)
 	js := judge.Audio(d, d.To+"-wav", res, own, nil)
@@ -114,7 +116,15 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 			}
 		}
 	}
-	return m, js
+	var mix *judge.Mix
+	if x := play.Mix; x != nil {
+		third := slices.Index(p.Tone.Frequencies[:], x.Freq)
+		if got, ok := judge.CheckMix(placed, int64(x.FromSecond)*8000, cells, levels, th, peer, third); ok {
+			mix = &got
+			m.Mix = analysis.MixOf(got)
+		}
+	}
+	return m, js, mix
 }
 
 // excludes returns the recording spans of play's markers: each located

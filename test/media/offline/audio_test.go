@@ -89,7 +89,7 @@ func TestAudio(t *testing.T) {
 		if tc.edit != nil {
 			tc.edit(&h)
 		}
-		m, js := audio(d, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, true)
+		m, js, _ := audio(d, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, true)
 		var got []string
 		for _, j := range js {
 			s := fmt.Sprintf("%s %s", j.Kind, j.Result)
@@ -104,5 +104,30 @@ func TestAudio(t *testing.T) {
 		if tc.name == "clean" && (len(m.Frames) != 2*len(h.recv.Pkts) || m.Coverage == nil) {
 			t.Errorf("clean: %d frames, coverage %v, want %d frames and a coverage", len(m.Frames), m.Coverage, 2*len(h.recv.Pkts))
 		}
+	}
+}
+
+// TestAudioMix judges a play file that mixes in a third tone from its
+// third second, as self-test 4a's does: crosstalk fails, and the third
+// tone came in where the file mixes it in.
+func TestAudioMix(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6,
+		Mix: &playfile.Mix{Freq: p.Tone.Frequencies[2], FromSecond: 3}}
+	h := played(p, a)
+	h.play, h.own = a, playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	m, js, mix := audio(judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, false)
+	if js[2].Kind != judge.Crosstalk || js[2].Result != judge.Fail {
+		t.Errorf("crosstalk %+v, want it to fail", js[2])
+	}
+	if mix == nil || !mix.Holds() || m.Mix == nil || !m.Mix.Holds {
+		t.Errorf("mix %+v, analysis %+v, want one that holds", mix, m.Mix)
 	}
 }
