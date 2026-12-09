@@ -31,7 +31,7 @@
     "seed": {"anyOf": [{"$ref": "#/$defs/Seed"}, {"type": "null"}]},
     "resolved": {"$ref": "#/$defs/Resolved"},
     "events": {"$ref": "#/$defs/Events"},
-    "ngRequests": {"type": "array", "items": {"$ref": "#/$defs/NGRequest"}},
+    "ngRequests": {"type": "array", "items": {"$ref": "#/$defs/NGRequest"}, "description": "Empty in a G0 run whose capture reported kernel drops: the NG requests are then unknown, not none."},
     "files": {"type": "array", "items": {"$ref": "#/$defs/File"}, "description": "The raw inputs of the judgments."},
     "uas": {"type": "array", "items": {"$ref": "#/$defs/UA"}},
     "relays": {"type": "array", "items": {"$ref": "#/$defs/Process"}},
@@ -66,7 +66,7 @@
         "value": {"$ref": "#/$defs/VerdictValue"},
         "cause": {"$ref": "#/$defs/Cause"},
         "reasons": {"type": "array", "items": {"$ref": "#/$defs/Reason"}},
-        "rerunRequired": {"type": "boolean", "description": "Set on a run blocked by maintenance, which runs again."}
+        "rerunRequired": {"type": "boolean", "description": "Set on a run blocked by maintenance that does not replace one, which runs again once."}
       }
     },
     "VerdictValue": {"enum": ["PASS", "FAIL", "BLOCKED", "INVALID"], "description": "FLAKY and PENDING are verdicts of a case only."},
@@ -361,8 +361,8 @@
         "lastPacketAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}], "description": "Time of the last complete record, null if none."},
         "tailComplete": {"type": "boolean"},
         "statsPrinted": {"type": "boolean"},
-        "kernelDrops": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no statistics."},
-        "droppedByInterface": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "Null when tcpdump printed no such count, which it leaves out when the count is 0."},
+        "kernelDrops": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}], "description": "Null when tcpdump printed no statistics."},
+        "droppedByInterface": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}], "description": "Null when tcpdump printed no such count, which it leaves out when the count is 0."},
         "promisc": {"type": "array", "items": {"$ref": "#/$defs/PromiscSample"}},
         "pcap": {"$ref": "#/$defs/ID"},
         "stderrFile": {"$ref": "#/$defs/ID"},

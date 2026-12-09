@@ -363,6 +363,8 @@ func TestFailWithMaintenance(t *testing.T) {
 	blocked := func(r *Run) {
 		*r.Verdict = Verdict{Value: "BLOCKED", Cause: "environment", Reasons: []Reason{stealKey}, RerunRequired: true}
 	}
+	// This run replaces one blocked by maintenance.
+	maintenanceRerun := func(r *Run) { r.Reruns[0].Category = "maintenance" }
 	freq := func(in bool) func(r *Run) {
 		return func(r *Run) {
 			failing(r, "crosstalk", "content/third-tone: 1400 Hz")
@@ -374,6 +376,8 @@ func TestFailWithMaintenance(t *testing.T) {
 		{"in a window, FAIL", all(fail("negative-arrival", arrival), addWindow, verdict("FAIL", "unknown", arrival)), "verdict.value", "want BLOCKED"},
 		{"in a window, BLOCKED", all(fail("negative-arrival", arrival), addWindow, blocked), "", ""},
 		{"in a window, BLOCKED without rerun", all(fail("negative-arrival", arrival), addWindow, blocked, func(r *Run) { r.Verdict.RerunRequired = false }), "verdict.rerunRequired", "true"},
+		{"blocked again, BLOCKED with rerun", all(fail("negative-arrival", arrival), addWindow, blocked, maintenanceRerun), "verdict.rerunRequired", "want false"},
+		{"blocked again, BLOCKED", all(fail("negative-arrival", arrival), addWindow, blocked, maintenanceRerun, func(r *Run) { r.Verdict.RerunRequired = false }), "", ""},
 		{"in a window, BLOCKED without the source", all(fail("negative-arrival", arrival), addWindow, blocked, func(r *Run) { r.Verdict.Reasons = []Reason{"maintenance/clock-step: x"} }), "verdict.reasons", "maintenance/steal-time"},
 		{"outside windows, BLOCKED", all(fail("negative-arrival", arrival), blocked), "verdict.value", "want FAIL"},
 		{"outside windows, FAIL", all(fail("negative-arrival", arrival), verdict("FAIL", "unknown", arrival)), "", ""},

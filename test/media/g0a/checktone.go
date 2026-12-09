@@ -18,28 +18,27 @@ package g0a
 
 import (
 	"fmt"
+	"math"
+	"math/cmplx"
 
+	"github.com/thc1006/dra-voip/test/media/playfile"
 	"github.com/thc1006/dra-voip/test/media/tone"
 )
 
 // CheckTone looks at the middle second of a recording for the peer's tone,
-// want, and against the recorder's own, other. want must reach a tenth of
-// the magnitude a tone at the run's amplitude would have, so silence
-// fails, and other must stay at or under a hundredth of want. These are
-// smoke bounds, not calibrated ones. The peer's time markers alone raise
-// other to as much as 0.0057 of want in a 20 s call and 0.0092 in calls of
-// up to 30 minutes. A jitter buffer adjustment inside the second can fail
-// the check, and in calls longer than M01's 20 s, so can one concealed
-// packet.
+// want, and against the recorder's own, other. It leaves out the 20 ms
+// that fit want worst, where the peer's time marker is, so the tone alone
+// raises other to at most 0.0012 of want in a call of any length. want
+// must reach a tenth of the magnitude a tone at the run's amplitude would
+// have, so silence fails, and other must stay at or under a hundredth of
+// want. These are smoke bounds, not calibrated ones; a jitter buffer
+// adjustment inside the second can fail the check.
 func CheckTone(samples []int16, want, other float64, amplitude int) error {
 	if len(samples) < sampleRate {
 		return fmt.Errorf("%d samples, less than a second", len(samples))
 	}
-	x := make([]float64, sampleRate)
 	mid := len(samples)/2 - sampleRate/2
-	for i := range x {
-		x[i] = float64(samples[mid+i])
-	}
+	x := withoutMarker(samples[mid:mid+sampleRate], want)
 	own := tone.Magnitude(x, want, sampleRate, tone.Rect)
 	leak := tone.Magnitude(x, other, sampleRate, tone.Rect)
 	floor := float64(amplitude) * sampleRate / 2 / 10
@@ -51,4 +50,38 @@ func CheckTone(samples []int16, want, other float64, amplitude int) error {
 		return fmt.Errorf("%g Hz magnitude %.3g is over a hundredth of %g Hz's %.3g", other, leak, want, own)
 	}
 	return nil
+}
+
+// withoutMarker returns the second s without the MarkerSamples that differ
+// most from the fit of want. The tone has whole cycles in a second, so the
+// span may wrap around, and the rest stays one stretch of tone.
+func withoutMarker(s []int16, want float64) []float64 {
+	n, m := len(s), playfile.MarkerSamples
+	turn := func(k int) complex128 { return cmplx.Exp(complex(0, 2*math.Pi*want*float64(k)/sampleRate)) }
+	var c complex128
+	for k, v := range s {
+		c += complex(float64(v), 0) / turn(k)
+	}
+	c *= complex(2/float64(n), 0)
+	res := make([]float64, n)
+	for k, v := range s {
+		d := float64(v) - real(c*turn(k))
+		res[k] = d * d
+	}
+	var sum float64
+	for k := range m {
+		sum += res[k]
+	}
+	worst, at := sum, 0
+	for k := 1; k < n; k++ {
+		sum += res[(k+m-1)%n] - res[k-1]
+		if sum > worst {
+			worst, at = sum, k
+		}
+	}
+	x := make([]float64, 0, n-m)
+	for k := at + m; k < at+n; k++ {
+		x = append(x, float64(s[k%n]))
+	}
+	return x
 }

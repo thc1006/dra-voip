@@ -55,7 +55,7 @@ func TestCheckCleanNotRefreshed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			useBoot(t, alive)
 			f := cleanHost(t)
-			wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers), AliveFile, "podman ps")
+			wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false), AliveFile, "podman ps")
 			if calls := f.calls(); len(calls) > 0 {
 				t.Errorf("podman called before the refresh check: %q", calls)
 			}
@@ -65,7 +65,7 @@ func TestCheckCleanNotRefreshed(t *testing.T) {
 
 func TestCheckCleanRefreshed(t *testing.T) {
 	useBoot(t, []byte(bootID))
-	if err := CheckClean(t.Context(), inInstance(t, cleanHost(t).runtime()), topology.G0a(), m01, runContainers); err != nil {
+	if err := CheckClean(t.Context(), inInstance(t, cleanHost(t).runtime()), topology.G0a(), m01, runContainers, false); err != nil {
 		t.Error(err)
 	}
 	// The default instance refreshes for itself; nothing to check.
@@ -79,7 +79,7 @@ func TestMissingImageInstance(t *testing.T) {
 	useBoot(t, []byte(bootID))
 	for name, ref := range map[string]string{"rtpengine": RTPengineImage, "pjsua": PjsuaImage} {
 		f := cleanHost(t).on("image exists "+ref, fixed("", exit(1)))
-		wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers),
+		wantErr(t, CheckClean(t.Context(), inInstance(t, f.runtime()), topology.G0a(), m01, runContainers, false),
 			"hack/build-images.sh "+name+", then podman save "+ref+" | "+g0aPodman+"load")
 	}
 }

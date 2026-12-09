@@ -45,6 +45,8 @@ type UDP struct {
 	IfIndex int
 	// CaptureInterface is the pcapng interface index, or -1 for pcap.
 	CaptureInterface int
+	// Reassembled is set for a datagram put together from IP fragments.
+	Reassembled bool
 }
 
 // Stats describes what one read saw: a call to ReadUDP, ReadUDPHosts or
@@ -343,7 +345,10 @@ func decode(out []UDP, st *Stats, re *reassembler, lt layers.LinkType, ci gopack
 				n := len(out)
 				// The header is the first fragment's, which may carry options the others lack.
 				out = decodeIPv4(out, st, whole, int(whole[0]&0x0f)*4, ci.Timestamp, ifindex, capIf)
-				st.Reassembled += len(out) - n
+				if len(out) > n {
+					out[n].Reassembled = true
+					st.Reassembled++
+				}
 			}
 		}
 		return out

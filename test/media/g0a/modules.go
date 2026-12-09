@@ -19,7 +19,10 @@ package g0a
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -27,8 +30,12 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// procModules lists the loaded kernel modules; a variable for tests.
-var procModules = "/proc/modules"
+var (
+	// procModules lists the loaded kernel modules; a variable for tests.
+	procModules = "/proc/modules"
+	// libModules holds each kernel release's modules.builtin.
+	libModules = "/lib/modules"
+)
 
 // checkModules stops the run, as not started, when a module r.d.rules
 // need is not loaded. The record then has the tool versions too.
@@ -54,8 +61,9 @@ func (r *runner) notStarted(ctx context.Context, step string, why runjson.Reason
 }
 
 // CheckModules returns a precondition/kernel-module reason naming the
-// modules rules need that are not loaded, or "" if all are: nf_tables, and
-// nft_numgen for numgen. G0a never loads a module, and nft would.
+// modules rules need that are neither loaded nor built in, or "" if none:
+// nf_tables, and nft_numgen for numgen. G0a never loads a module, and nft
+// would.
 func CheckModules(rules ...string) (runjson.Reason, error) {
 	need := []string{"nf_tables"}
 	if slices.ContainsFunc(rules, func(r string) bool { return strings.Contains(r, " numgen ") }) {
@@ -65,12 +73,24 @@ func CheckModules(rules ...string) (runjson.Reason, error) {
 	if err != nil {
 		return "", err
 	}
-	var loaded []string
+	var have []string
 	for l := range strings.Lines(string(b)) {
 		name, _, _ := strings.Cut(l, " ")
-		loaded = append(loaded, name)
+		have = append(have, name)
 	}
-	missing := slices.DeleteFunc(need, func(m string) bool { return slices.Contains(loaded, m) })
+	release, err := os.ReadFile(osRelease)
+	if err != nil {
+		return "", err
+	}
+	// A missing file lists no built-in module.
+	b, err = os.ReadFile(filepath.Join(libModules, strings.TrimSpace(string(release)), "modules.builtin"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	for l := range strings.Lines(string(b)) {
+		have = append(have, strings.TrimSuffix(path.Base(strings.TrimSpace(l)), ".ko"))
+	}
+	missing := slices.DeleteFunc(need, func(m string) bool { return slices.Contains(have, m) })
 	if len(missing) == 0 {
 		return "", nil
 	}

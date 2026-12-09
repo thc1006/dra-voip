@@ -144,7 +144,7 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		// Kamailio and the two UAs.
 		adds = 3 + d.extra
 	}
-	if err := CheckClean(ctx, d.rt, t, c, adds); err != nil {
+	if err := CheckClean(ctx, d.rt, t, c, adds, d.nft); err != nil {
 		return s, err
 	}
 	if err := Prepare(dir, runID, t, c, 0, d.rt.Name); err != nil {

@@ -31,28 +31,42 @@ func TestCheckModules(t *testing.T) {
 		tables = "nf_tables 372736 772 nft_ct, Live 0xffffffffc1023000\n"
 		numgen = "nft_numgen 12288 3 - Live 0xffffffffc18c4000\n"
 	)
-	old := procModules
-	t.Cleanup(func() { procModules = old })
+	dir := t.TempDir()
+	oldModules, oldBuiltin, oldRelease := procModules, libModules, osRelease
+	t.Cleanup(func() { procModules, libModules, osRelease = oldModules, oldBuiltin, oldRelease })
+	procModules, libModules, osRelease = filepath.Join(dir, "modules"), dir, filepath.Join(dir, "osrelease")
+	writeFile(t, dir, "osrelease", "6.12.88+deb13-amd64\n")
+	builtin := filepath.Join(dir, "6.12.88+deb13-amd64", "modules.builtin")
+	if err := os.Mkdir(filepath.Dir(builtin), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, modules string
-		rules         []string
-		want          runjson.Reason
+		name, modules, builtin string
+		rules                  []string
+		want                   runjson.Reason
 	}{
-		{"numgen loaded", tables + numgen, []string{block, half}, ""},
-		{"numgen missing", tables, []string{block, half}, "precondition/kernel-module: nft_numgen not loaded"},
-		{"numgen not needed", tables, []string{block}, ""},
-		{"nothing loaded", "", []string{half}, "precondition/kernel-module: nf_tables and nft_numgen not loaded"},
-		{"nft_numgen_x is not nft_numgen", tables + "nft_numgen_x 1 0 - Live 0x0\n", []string{half}, "precondition/kernel-module: nft_numgen not loaded"},
+		{"numgen loaded", tables + numgen, "", []string{block, half}, ""},
+		{"numgen missing", tables, "", []string{block, half}, "precondition/kernel-module: nft_numgen not loaded"},
+		{"numgen not needed", tables, "", []string{block}, ""},
+		{"nothing loaded", "", "", []string{half}, "precondition/kernel-module: nf_tables and nft_numgen not loaded"},
+		{"nft_numgen_x is not nft_numgen", tables + "nft_numgen_x 1 0 - Live 0x0\n", "", []string{half}, "precondition/kernel-module: nft_numgen not loaded"},
+		{"both built in", "", "kernel/net/netfilter/nf_tables.ko\nkernel/net/netfilter/nft_numgen.ko\n", []string{half}, ""},
+		{"nf_tables built in", numgen, "kernel/net/netfilter/nf_tables.ko\n", []string{half}, ""},
 	} {
-		procModules = filepath.Join(t.TempDir(), "modules")
-		if err := os.WriteFile(procModules, []byte(tc.modules), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, dir, "modules", tc.modules)
+		writeFile(t, filepath.Dir(builtin), "modules.builtin", tc.builtin)
 		if got, err := CheckModules(tc.rules...); err != nil || got != tc.want {
 			t.Errorf("%s: CheckModules = %q, %v; want %q", tc.name, got, err, tc.want)
 		}
 	}
-	procModules = filepath.Join(t.TempDir(), "none")
+	writeFile(t, dir, "modules", tables)
+	if err := os.Remove(builtin); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := CheckModules(block); err != nil || got != "" {
+		t.Errorf("no modules.builtin: CheckModules = %q, %v; want \"\"", got, err)
+	}
+	procModules = filepath.Join(dir, "none")
 	if _, err := CheckModules(half); err == nil {
 		t.Error("no modules file: no error")
 	}

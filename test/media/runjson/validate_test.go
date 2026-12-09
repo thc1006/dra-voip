@@ -548,7 +548,7 @@ func TestReruns(t *testing.T) {
 		{"two void-or-invalid", func(r *Run) { r.Reruns = []Rerun{rerun("void-or-invalid", 1), rerun("void-or-invalid", 2)} }, "reruns", "at most 1"},
 		{"void-or-invalid and environment", func(r *Run) { r.Reruns = []Rerun{rerun("environment", 1), rerun("void-or-invalid", 2)} }, "reruns", "at most 1"},
 		{"maintenance and void-or-invalid", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1), rerun("void-or-invalid", 2)} }, "", ""},
-		{"two maintenance", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1), rerun("maintenance", 2)} }, "", ""},
+		{"two maintenance", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1), rerun("maintenance", 2)} }, "reruns", "2 maintenance reruns, at most 1"},
 		{"same run twice", func(r *Run) { r.Reruns = []Rerun{rerun("maintenance", 1), rerun("maintenance", 1)} }, "reruns[1].runID", "twice"},
 		{"other", func(r *Run) { r.Reruns = []Rerun{rerun("other", 1)} }, "reruns[0].category", "not one of"},
 		{"no reasons", func(r *Run) { r.Reruns[0].Reasons = nil }, "reruns[0].reasons", "at least one"},

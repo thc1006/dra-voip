@@ -61,7 +61,7 @@ func TestSchemaIsJSON(t *testing.T) {
 // hash here.
 var schemaSHA256 = map[int]string{
 	1: "d63625ed1f1dfc71f5dab4f98fa7e0abd054fcf5b0ef508b0bb1f0213dc59cf2",
-	2: "ef0a7de43053e0c198f1e34e478dad9551a848c3fa5d5e23aed1b46b33839d09",
+	2: "7a7cd71a8d4e6bdd6b2037d1f29bbfdb70b8f28d921d63d1fca7c520189679bf",
 }
 
 func TestSchemaPinned(t *testing.T) {
@@ -139,6 +139,9 @@ func typeSchema(t reflect.Type, defs map[string]any) any {
 	return map[string]any{"type": t.Kind().String()}
 }
 
+// nonNegative are a capture's drop counts, which Validate refuses below 0.
+var nonNegative = map[string]bool{"Capture.KernelDrops": true, "Capture.DroppedByInterface": true}
+
 // objectSchema requires exactly the fields that are not omitempty or
 // omitzero, which Decode requires too.
 func objectSchema(t reflect.Type, defs map[string]any) map[string]any {
@@ -147,6 +150,10 @@ func objectSchema(t reflect.Type, defs map[string]any) map[string]any {
 	for f := range t.Fields() {
 		name, optional := jsonField(f)
 		props[name] = typeSchema(f.Type, defs)
+		if nonNegative[t.Name()+"."+f.Name] {
+			// Both are pointers: the integer is the first of anyOf.
+			props[name].(map[string]any)["anyOf"].([]any)[0].(map[string]any)["minimum"] = 0.0
+		}
 		if !optional {
 			required = append(required, name)
 		}
@@ -272,6 +279,8 @@ func TestFixturesMatchSchema(t *testing.T) {
 		{"seed 2^64", "g0a-baseline", `"value": 4242`, `"value": 18446744073709551616`, "at '/seed/value'", "seed.value"},
 		{"null modparam", "g0a-baseline", `"modparams": {`, `"modparams": {"tm.fr_timer": null,`, "at '/kamailio/modparams/tm.fr_timer'", "kamailio.modparams.tm.fr_timer: must not be null"},
 		{"ssrc 2^32", "g0a-baseline", `"ssrc": 305419896`, `"ssrc": 4294967296`, "at '/directions/0/otherSSRCs/0/ssrc'", "ssrc"},
+		{"kernel drops -1", "g0a-smoke", `"kernelDrops": 0`, `"kernelDrops": -1`, "at '/captures/0/kernelDrops'", "captures[0].kernelDrops: is negative"},
+		{"interface drops -1", "g0a-smoke", `"droppedByInterface": null`, `"droppedByInterface": -1`, "at '/captures/0/droppedByInterface'", "captures[0].droppedByInterface: is negative"},
 		{"start time -1", "g0b-baseline", `"startTime": 982211`, `"startTime": -1`, "at '/injections/0/target/startTime'", "startTime"},
 	} {
 		data := readFile(t, "testdata/"+tc.fixture+".json")
