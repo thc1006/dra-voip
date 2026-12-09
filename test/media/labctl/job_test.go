@@ -294,3 +294,36 @@ func TestJobDoneStillRunning(t *testing.T) {
 		t.Errorf("status once it ended: exit %d, %q; want 0, done 0", code, out)
 	}
 }
+
+func TestStartTicks(t *testing.T) {
+	// A command name may hold ") Z", which is not the state.
+	odd := filepath.Join(t.TempDir(), "x) Z y")
+	if err := os.Symlink("/bin/sleep", odd); err != nil {
+		t.Fatal(err)
+	}
+	running := exec.Command(odd, "30")
+	zombie := exec.Command("true")
+	for _, c := range []*exec.Cmd{running, zombie} {
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = running.Process.Kill(); _ = running.Wait(); _ = zombie.Wait() })
+	if ticks, err := startTicks(running.Process.Pid); err != nil || ticks == 0 {
+		t.Errorf("running %q: %d, %v; want its start time", odd, ticks, err)
+	}
+	// true has exited once its stat says so, and is not waited for yet.
+	for i := 0; ; i++ {
+		b, _ := os.ReadFile("/proc/" + strconv.Itoa(zombie.Process.Pid) + "/stat")
+		if strings.Contains(string(b), ") Z ") {
+			break
+		}
+		if i == 500 {
+			t.Fatalf("true never exited: %q", b)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ticks, err := startTicks(zombie.Process.Pid); err == nil {
+		t.Errorf("zombie: %d; want an error", ticks)
+	}
+}

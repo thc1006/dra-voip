@@ -17,6 +17,7 @@ limitations under the License.
 package labctl
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -28,12 +29,12 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/proc"
 )
 
 // JobRecord is jobs/<jobID>/job.json: what a job runs and its supervisor,
@@ -93,22 +94,18 @@ var selfArgv = func() ([]string, error) {
 
 func jobDir(state, id string) string { return filepath.Join(state, "jobs", id) }
 
-// startTicks reads the start time of pid, field 22 of /proc/<pid>/stat;
-// a process that has exited, a zombie included, has none.
+// startTicks reads the start time of pid from /proc/<pid>/stat; a
+// process that has exited, a zombie included, has none.
 func startTicks(pid int) (uint64, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return 0, err
 	}
-	i := strings.LastIndexByte(string(b), ')')
-	f := strings.Fields(string(b[i+1:]))
-	if i < 0 || len(f) < 20 {
-		return 0, fmt.Errorf("/proc/%d/stat: %q", pid, b)
-	}
-	if f[0] == "Z" {
+	// The state follows the command name.
+	if i := bytes.LastIndexByte(b, ')'); i >= 0 && bytes.HasPrefix(b[i+1:], []byte(" Z")) {
 		return 0, fmt.Errorf("process %d has exited", pid)
 	}
-	return strconv.ParseUint(f[19], 10, 64)
+	return proc.StartTicks(b)
 }
 
 func jobMain(args []string, stdout, stderr io.Writer) int {
