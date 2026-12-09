@@ -30,9 +30,10 @@
 # device, FAKE_FAIL=early prepares relay-3's claim before its block is
 # Available, FAKE_FAIL=nocool makes the block Available from another state
 # than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
-# FAKE_FAIL=kamailio removes the Kamailio image and FAKE_FAIL=modules loads
-# a kernel module. $FAKE_LOG/all logs every fake's calls in order. Set
-# VERBOSE=1 to print passing checks too.
+# FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=modules loads a
+# kernel module and FAKE_FAIL=snapshotter gives docker the containerd image
+# store. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to
+# print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -81,6 +82,7 @@ runtime='case "$1 $2" in
       echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]"
     fi
     ;;
+  "info --format") if [[ $FAKE_FAIL == snapshotter ]]; then echo "[[driver-type io.containerd.snapshotter.v1]]"; else echo "[[Backing Filesystem extfs]]"; fi ;;
   "image inspect") [[ $FAKE_FAIL != kamailio || ${*: -1} != ghcr.io/kamailio/* ]] && echo id1 ;;
   "exec dravoip-g1-demo-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
   inspect*) if [[ ${*: -1} == *worker2 ]]; then echo 10.89.1.4; else echo 10.89.1.3; fi ;;
@@ -219,6 +221,7 @@ before() {
 repo
 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
 check "demo succeeds" test "$rc" -eq 0
+check "demo with podman runs no docker" test ! -e "$tmp/log/docker"
 check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' "the call's images" 'the cluster' 'the images' \
   "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the second relay' 'relay-3 waits' 'the call' "the relay's end" \
   'relay-3 takes the freed block' 'the summary' 'done')"
@@ -390,6 +393,11 @@ check "demo succeeds with docker" test "$rc" -eq 0
 check "demo with docker runs no podman" test ! -e "$tmp/log/podman"
 check "demo with docker calls on the IPv4 subnet of docker's network" logged go "-subnet 172.18.0.0/16 -relay 10.89.1.3"
 check "demo with docker reads the relay's image ID on its node" logged docker "exec dravoip-g1-demo-worker crictl inspecti"
+
+repo
+CONTAINER_RUNTIME=docker FAKE_FAIL=snapshotter KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "docker's containerd image store fails demo" has "the demo needs the classic store"
+check "docker's containerd image store stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
 run
 check "demo without OUT_DIR is a usage error" test "$rc" -eq 2

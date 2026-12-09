@@ -181,6 +181,11 @@ trap finish EXIT
 
 # The images build from HEAD, so a change not committed would not be in them.
 git -C "$root" diff --quiet HEAD || fail "the images build from HEAD; commit or stash the changes first"
+# docker's containerd image store gives an image the ID of its manifest, not
+# of its config as the nodes do, so g0run would not find the relay's image.
+if [[ $runtime == docker && $(docker info --format '{{.DriverStatus}}') == *io.containerd.snapshotter* ]]; then
+  fail "docker runs the containerd image store; the demo needs the classic store (features.containerd-snapshotter false)"
+fi
 
 step "the node image"
 if [[ ! -f $KIND_NODE_IMAGE_RECORD ]]; then
