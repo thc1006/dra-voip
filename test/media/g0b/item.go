@@ -190,6 +190,41 @@ func wrapperReads(d Deps, env map[string]string) error {
 	return nil
 }
 
+// calls are the calls of a run of it: c and, in a crosstalk item, ua-c's
+// call of ua-d beside it.
+func (it *Item) calls(c g0a.Call) []g0a.Call {
+	if it != nil && it.CaseID == "crosstalk" {
+		return []g0a.Call{c, {Caller: "ua-c", Callee: "ua-d", Duration: c.Duration}}
+	}
+	return []g0a.Call{c}
+}
+
+// uaNames are the UAs of calls, each caller before its callee.
+func uaNames(calls []g0a.Call) []string {
+	var names []string
+	for _, c := range calls {
+		names = append(names, c.Caller, c.Callee)
+	}
+	return names
+}
+
+// callArgs returns pjsua's argv of each UA of the calls of a run of it
+// with call c on t, by name: setup su changes c's alone.
+func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][]string, error) {
+	args := map[string][]string{}
+	for i, call := range it.calls(c) {
+		if i > 0 {
+			su = setup{}
+		}
+		caller, callee, err := uaArgs(t, call, su)
+		if err != nil {
+			return nil, err
+		}
+		args[call.Caller], args[call.Callee] = caller, callee
+	}
+	return args, nil
+}
+
 // uaArgs returns pjsua's argv of the caller and the callee of call c on t
 // with setup su.
 func uaArgs(t topology.Topology, c g0a.Call, su setup) (caller, callee []string, err error) {

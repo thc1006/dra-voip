@@ -681,8 +681,9 @@ func cpuModel() string {
 	return ""
 }
 
-// processes are the UAs of call c, as item it runs them, and the relays,
-// by the images the build loaded, which the image-id gate found running.
+// processes are the UAs of the calls of a run of it with call c, and the
+// relays, by the images the build loaded, which the image-id gate found
+// running.
 func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
 	image := map[string]runjson.ImageID{}
 	for _, im := range d.Build.Images {
@@ -692,19 +693,15 @@ func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]run
 	if err != nil {
 		return nil, nil, err
 	}
-	caller, callee, err := uaArgs(d.Topology, c, su)
+	args, err := callArgs(d.Topology, it, c, su)
 	var uas []runjson.UA
-	for _, ua := range []string{c.Caller, c.Callee} {
-		args := caller
-		if ua == c.Callee {
-			args = callee
-		}
+	for _, ua := range uaNames(it.calls(c)) {
 		vm, herr := d.Lab.HostOf(ua)
 		if err = errors.Join(err, herr); err != nil {
 			return nil, nil, err
 		}
 		u := runjson.UA{Name: runjson.Name(ua), Host: runjson.Name(vm.Name), Image: image[g0a.PjsuaImage],
-			Argv: append([]string{"pjsua"}, args...), WAV: ref(ua + "-wav"), Log: ref(ua + "-log"),
+			Argv: append([]string{"pjsua"}, args[ua]...), WAV: ref(ua + "-wav"), Log: ref(ua + "-log"),
 			Stdout: ref(ua + "-stdout"), WAVPoll: ref(ua + "-wav-poll")}
 		// As in G0a, only the log may be missing, as when pjsua was killed.
 		if u.WAV != "" && u.Stdout != "" && u.WAVPoll != "" {
@@ -824,7 +821,7 @@ type fileEntry struct{ id, kind, path string }
 // evidenceFiles are the files of run rc of call c that run.json may name.
 func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	var list []fileEntry
-	for _, ua := range []string{c.Caller, c.Callee} {
+	for _, ua := range uaNames(rc.Item.calls(c)) {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
 			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			fileEntry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})

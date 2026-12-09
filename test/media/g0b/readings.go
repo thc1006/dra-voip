@@ -56,7 +56,7 @@ func readings(rc RunContext, l lab.Lab, c g0a.Call) ([]Reading, error) {
 			}
 		}
 	}
-	for _, ua := range []string{c.Caller, c.Callee} {
+	for _, ua := range uaNames(rc.Item.calls(c)) {
 		vm, err := l.HostOf(ua)
 		if err != nil {
 			return nil, err

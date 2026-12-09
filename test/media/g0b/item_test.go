@@ -20,6 +20,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -49,6 +50,24 @@ func TestUAArgs(t *testing.T) {
 		caller, callee, err := uaArgs(tp, m01, su)
 		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) || su.killed != tc.killed {
 			t.Errorf("%s %s: caller %q, callee %q, env %v, killed %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, su.killed, err, tc.callee, tc.env)
+		}
+	}
+}
+
+func TestCallArgs(t *testing.T) {
+	tp := topology.G0b()
+	it := &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}
+	beside := g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: m01.Duration}
+	if got := it.calls(m01); !slices.Equal(got, []g0a.Call{m01, beside}) {
+		t.Fatalf("calls %+v, want m01 and %+v", got, beside)
+	}
+	args, err := callArgs(tp, it, m01, setup{noAutoRec: true})
+	if err != nil || len(args) != 4 {
+		t.Fatalf("args %q, %v; want four UAs", args, err)
+	}
+	for ua, rec := range map[string]bool{"ua-a": true, "ua-b": false, "ua-c": true, "ua-d": true} {
+		if got := slices.Contains(args[ua], "--auto-rec"); got != rec || !slices.ContainsFunc(args[ua], func(a string) bool { return strings.HasPrefix(a, "--id=sip:"+ua+"@") }) {
+			t.Errorf("%s: argv %q, --auto-rec %v; want %v", ua, args[ua], got, rec)
 		}
 	}
 }

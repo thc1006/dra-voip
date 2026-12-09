@@ -114,7 +114,7 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 			return err
 		}
 	}
-	if err := layOutUAs(dir, t, c, seed, tn, runtime); err != nil {
+	if err := LayOutUAs(dir, t, c, seed, tn, runtime); err != nil {
 		return err
 	}
 	b, err := json.Marshal(callJSON{c.Caller, c.Callee, c.Duration.String()})
@@ -140,9 +140,9 @@ func PrepareTone(dir, runID string, t topology.Topology, c Call, seed uint64, tn
 	return nil
 }
 
-// layOutUAs makes the in and out directories of c's UAs in run directory
+// LayOutUAs makes the in and out directories of c's UAs in run directory
 // dir and writes their play files.
-func layOutUAs(dir string, t topology.Topology, c Call, seed uint64, tn Tone, runtime string) error {
+func LayOutUAs(dir string, t topology.Topology, c Call, seed uint64, tn Tone, runtime string) error {
 	for _, ua := range []string{c.Caller, c.Callee} {
 		s, err := PlaySpec(t, ua, c, seed, tn)
 		if err != nil {

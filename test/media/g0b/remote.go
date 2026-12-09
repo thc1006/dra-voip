@@ -95,7 +95,7 @@ func UASpec(t topology.Topology, ua topology.UA, runID string, args []string) co
 // own and checked against the local manifest (lab.PushFiles). The run's
 // directories must not exist yet. It returns the files pushed to each VM,
 // keyed by VM name, relative to the run's directory there.
-func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, c g0a.Call) (map[string]lab.Manifest, error) {
+func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
 	if err := checkRunID(runID); err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runI
 		return fail(err)
 	}
 	run := path.Join(RunsDir, runID)
-	for _, ua := range []string{c.Caller, c.Callee} {
+	for _, ua := range uaNames(calls) {
 		vm, err := l.HostOf(ua)
 		if err != nil {
 			return fail(err)
@@ -166,12 +166,12 @@ func PushRunDir(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runI
 // on its own and checked against the remote manifest (lab.PullFiles). It
 // returns the files pulled from each VM, keyed by VM name, relative to the
 // run's directory there.
-func PullOutputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, c g0a.Call) (map[string]lab.Manifest, error) {
+func PullOutputs(ctx context.Context, e lab.Exec, s lab.SSH, l lab.Lab, dir, runID string, calls ...g0a.Call) (map[string]lab.Manifest, error) {
 	if err := checkRunID(runID); err != nil {
 		return nil, err
 	}
 	pulled := map[string]lab.Manifest{}
-	for _, ua := range []string{c.Caller, c.Callee} {
+	for _, ua := range uaNames(calls) {
 		vm, err := l.HostOf(ua)
 		if err != nil {
 			return nil, err

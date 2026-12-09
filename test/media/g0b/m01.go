@@ -121,6 +121,11 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
 		return s, err
 	}
+	for _, b := range rc.Item.calls(c)[1:] {
+		if err := g0a.LayOutUAs(rc.Dir, d.Topology, b, 0, g0a.DefaultTone, "podman"); err != nil {
+			return s, err
+		}
+	}
 	if err := g0a.WriteVariant(rc.Dir, su.kamailio); err != nil {
 		return s, err
 	}

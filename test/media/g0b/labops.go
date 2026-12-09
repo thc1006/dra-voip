@@ -182,7 +182,7 @@ func (o labOps) kubectl(ctx context.Context, stdin []byte, args ...string) ([]by
 }
 
 func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
-	_, err := PushRunDir(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, c)
+	_, err := PushRunDir(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
 	return err
 }
 
@@ -562,7 +562,7 @@ func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 }
 
 func (o labOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
-	_, err := PullOutputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, c)
+	_, err := PullOutputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
 	return err
 }
 
