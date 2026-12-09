@@ -19,6 +19,7 @@ limitations under the License.
 package state
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -31,6 +32,7 @@ import (
 
 // A corruption path killed after any step leaves state.db there, as the
 // old file or the new database, and the old file whole under one name.
+// The recovery then finishes the path.
 func TestArchiveDBKilled(t *testing.T) {
 	for _, tc := range []struct {
 		point          string
@@ -60,6 +62,10 @@ func TestArchiveDBKilled(t *testing.T) {
 		if mk := firstMarker(t, filepath.Join(dir, tc.marksAt)); mk.Inode != old.Sys().(*syscall.Stat_t).Ino {
 			t.Errorf("%s: marker of %s %+v", tc.point, tc.marksAt, mk)
 		}
+		if _, r := Recover(context.Background(), dir, testBootID, testNow); r.Verdict != 0 {
+			t.Errorf("%s: Recover: %+v", tc.point, r)
+		}
+		archived(t, dir, old)
 	}
 }
 

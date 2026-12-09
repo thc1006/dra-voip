@@ -46,11 +46,8 @@ func ArchiveDB(dir, productUUID, bootID, reason string, now time.Time) (string, 
 	if err != nil {
 		return "", err
 	}
-	arch := filepath.Join(dir, "archive", fmt.Sprintf("%s-%d", bootID, now.UnixNano()))
-	if err := mkdirSynced(filepath.Dir(arch)); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", err
-	}
-	if err := mkdirSynced(arch); err != nil {
+	arch, err := archiveDir(dir, bootID, now)
+	if err != nil {
 		return "", err
 	}
 	mk.Path, mk.Reason, mk.BootID, mk.Time = filepath.Join(arch, DBName), reason, bootID, now.UnixNano()
@@ -60,28 +57,43 @@ func ArchiveDB(dir, productUUID, bootID, reason string, now time.Time) (string, 
 	if err := fault.Point(fault.CorruptAfterNewDB); err != nil {
 		return "", err
 	}
+	if err := exchange(dir); err != nil {
+		return "", err
+	}
+	if err := archiveOld(dir, mk.Path); err != nil {
+		return "", err
+	}
+	return arch, fault.Point(fault.CorruptAfterArchiveRename)
+}
+
+// archiveDir makes archive/<bootID>-<ns> in dir, and archive/ first if
+// it is not there.
+func archiveDir(dir, bootID string, now time.Time) (string, error) {
+	arch := filepath.Join(dir, "archive", fmt.Sprintf("%s-%d", bootID, now.UnixNano()))
+	if err := mkdirSynced(filepath.Dir(arch)); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	return arch, mkdirSynced(arch)
+}
+
+// exchange swaps NewDBName, the new database, and DBName, the old one.
+func exchange(dir string) error {
 	if err := renameExchange(dir); err != nil {
-		return "", fmt.Errorf("exchange %s and %s in %s, with no fallback to two renames: %w", NewDBName, DBName, dir, err)
+		return fmt.Errorf("exchange %s and %s in %s, with no fallback to two renames: %w", NewDBName, DBName, dir, err)
 	}
 	if err := syncDir(dir); err != nil {
-		return "", err
+		return err
 	}
-	if err := fault.Point(fault.CorruptAfterSwap); err != nil {
-		return "", err
-	}
-	return arch, archiveOld(dir, mk.Path)
+	return fault.Point(fault.CorruptAfterSwap)
 }
 
 // archiveOld renames NewDBName, the old database after the exchange, to
-// to, in the archive directory, and syncs both directories.
+// to, in an archive directory, and syncs both directories.
 func archiveOld(dir, to string) error {
 	if err := os.Rename(filepath.Join(dir, NewDBName), to); err != nil {
 		return err
 	}
-	if err := errors.Join(syncDir(filepath.Dir(to)), syncDir(dir)); err != nil {
-		return err
-	}
-	return fault.Point(fault.CorruptAfterArchiveRename)
+	return errors.Join(syncDir(filepath.Dir(to)), syncDir(dir))
 }
 
 // markOf is a marker of the file at path: its SHA-256, or "unreadable"
