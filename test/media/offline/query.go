@@ -21,9 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -47,8 +49,9 @@ func parseQuery(b []byte) (judge.Query, error) {
 		return judge.Query{}, errors.New("no tags in the reply")
 	}
 	var q judge.Query
-	for _, tag := range tags {
-		t, _ := tag.(map[string]any)
+	// Bencode sorts a dictionary by key; the map does not keep that order.
+	for _, k := range slices.Sorted(maps.Keys(tags)) {
+		t, _ := tags[k].(map[string]any)
 		medias, _ := t["medias"].([]any)
 		for _, m := range medias {
 			md, _ := m.(map[string]any)

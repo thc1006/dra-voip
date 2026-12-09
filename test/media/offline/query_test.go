@@ -45,6 +45,19 @@ func TestParseQuery(t *testing.T) {
 	}
 }
 
+// TestParseQueryTags keeps the medias of two tags in the reply's order,
+// which bencode sorts by tag.
+func TestParseQueryTags(t *testing.T) {
+	two := "d6:result2:ok4:tagsd3:abcd3:tag3:abc6:mediasld5:codec9:PCMU/8000eee" +
+		"3:xyzd3:tag3:xyz6:mediasld5:codec9:PCMA/8000eeeee"
+	for range 20 {
+		q, err := parseQuery([]byte(two))
+		if err != nil || len(q.Medias) != 2 || q.Medias[0].Codec != "PCMU/8000" {
+			t.Fatalf("parseQuery = %+v, %v, want PCMU/8000 then PCMA/8000", q.Medias, err)
+		}
+	}
+}
+
 // TestQueriedFile judges no transcoding only with a query reply, and voids
 // it when the reply does not read.
 func TestQueriedFile(t *testing.T) {
