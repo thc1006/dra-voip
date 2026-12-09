@@ -76,8 +76,67 @@ func (s claimSocket) AuthorizeStart(ctx context.Context, c authority.Caller) aut
 	return r
 }
 
-func (s claimSocket) ConfirmStart(context.Context, authority.Caller, string) authority.Reply {
-	return authority.Reply{Result: authority.Unavailable, Detail: "ConfirmStart is not served yet"}
+// ConfirmStart moves the block of the caller's epoch from Starting to
+// Serving in one local transaction, before the reply (design L273 to
+// L281). A confirm already written gets OK again, held or not.
+func (s claimSocket) ConfirmStart(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
+	id, e, r := s.n.callerEpoch(s.uid, c, epoch)
+	if r.Result != authority.OK {
+		return r
+	}
+	err := s.n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+		// The request may have waited for the local lock.
+		if r := s.n.sameCaller(c, e); r.Result != authority.OK {
+			return "", refusal{r}
+		}
+		switch {
+		case b.Epoch == id && b.State == "Serving":
+			return b.State, nil
+		case b.ClaimUID != s.uid:
+			return "", refusal{authority.Reply{Result: authority.Revoked, Detail: "the claim no longer holds block " + e.Block}}
+		case b.Epoch != id || b.State != "Starting":
+			return "", refusal{authority.Reply{Result: authority.NotPrepared, Detail: "block " + e.Block + " is " + b.State}}
+		}
+		return "Serving", s.n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Serving", ClaimUID: s.uid, Reason: "ConfirmStart"})
+	})
+	var ref refusal
+	if errors.As(err, &ref) {
+		return ref.Reply
+	}
+	if err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	return authority.Reply{Result: authority.OK}
+}
+
+// callerEpoch returns claim uid's epoch that s names, once the caller is
+// the process it was authorized for (design L262).
+func (n *Node) callerEpoch(uid string, c authority.Caller, s string) (ids.EpochID, state.Epoch, authority.Reply) {
+	var e state.Epoch
+	id, err := ids.ParseEpochID(s)
+	if err != nil {
+		return id, e, authority.Reply{Result: authority.BadRequest, Detail: err.Error()}
+	}
+	ok := false
+	if err := n.Ledger.view(func(tx *ledgerTx) (err error) { e, ok, err = tx.tx.Epoch(n.Record, id); return err }); err != nil {
+		return id, e, authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	if !ok || e.ClaimUID != uid {
+		return id, e, authority.Reply{Result: authority.CallerRejected, Detail: "epoch " + s + " is not this claim's"}
+	}
+	return id, e, n.sameCaller(c, e)
+}
+
+// sameCaller checks that c is the process of epoch e and still runs.
+func (n *Node) sameCaller(c authority.Caller, e state.Epoch) authority.Reply {
+	alive, err := n.Alive(proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID})
+	switch {
+	case err != nil:
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	case c.PID != int(e.CallerPID) || !alive:
+		return authority.Reply{Result: authority.CallerRejected, Detail: fmt.Sprintf("process %d is not the running relay of the epoch", c.PID)}
+	}
+	return authority.Reply{Result: authority.OK}
 }
 
 func (s claimSocket) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
