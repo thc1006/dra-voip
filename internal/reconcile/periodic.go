@@ -24,23 +24,38 @@ import (
 // Period is the interval of the periodic check.
 const Period = 5 * time.Second
 
+// heartbeatPeriod is how often the periodic check writes a heartbeat.
+const heartbeatPeriod = 10 * time.Second
+
 // Periodic runs a round every Period until ctx ends: it syncs the
-// tightenings, then calls round, which moves the node's deadlines on. A
-// failure is logged and the next round runs.
+// tightenings, then calls round, which moves the node's deadlines on.
+// After a round that succeeds, it writes a heartbeat once heartbeatPeriod
+// has passed since the last one. A failure is logged and the next round
+// runs.
 func (r *Reconciler) Periodic(ctx context.Context, round func(context.Context) error) error {
 	t := r.Clock.NewTicker(Period)
 	defer t.Stop()
+	var now, beat time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-t.C():
+		case now = <-t.C():
 		}
 		if err := r.SyncTightenings(ctx); err != nil {
 			r.Log.Warn("tightenings not synced", "record", r.Name, "err", err)
 		}
 		if err := round(ctx); err != nil {
 			r.Log.Warn("periodic round failed", "record", r.Name, "err", err)
+			continue
 		}
+		if now.Sub(beat) < heartbeatPeriod {
+			continue
+		}
+		if err := r.heartbeat(ctx); err != nil {
+			r.Log.Warn("heartbeat not written", "record", r.Name, "err", err)
+			continue
+		}
+		beat = now
 	}
 }

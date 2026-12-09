@@ -23,6 +23,8 @@ import (
 	"time"
 
 	clocktesting "k8s.io/utils/clock/testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 func TestPeriodicRunsEvery5s(t *testing.T) {
@@ -85,5 +87,77 @@ func TestPeriodicRunsEvery5s(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Periodic did not stop")
+	}
+}
+
+// periodic runs r.Periodic with rounds that succeed until the test ends.
+// It returns a function that moves the clock by d, waits for the round,
+// and reports whether a heartbeat followed it.
+func periodic(t *testing.T, r *Reconciler, a *fakeAPI) func(d time.Duration) bool {
+	clk := r.Clock.(*clocktesting.FakeClock)
+	rounds, beats := make(chan bool), make(chan bool, 1)
+	a.onUpdate = func(context.Context, *v1alpha1.EndpointOwnership) error {
+		beats <- true
+		return nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- r.Periodic(ctx, func(context.Context) error { rounds <- true; return nil }) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Periodic ended with %v, want context.Canceled", err)
+		}
+	})
+	for deadline := time.Now().Add(10 * time.Second); !clk.HasWaiters(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no ticker")
+		}
+	}
+	return func(d time.Duration) bool {
+		t.Helper()
+		clk.Step(d)
+		select {
+		case <-rounds:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no round %v on", d)
+		}
+		select {
+		case <-beats:
+			return true
+		case <-time.After(200 * time.Millisecond):
+			return false
+		}
+	}
+}
+
+func TestHeartbeatEvery10s(t *testing.T) {
+	r, _, a := withAPI()
+	step := periodic(t, r, a)
+	for i, want := range []bool{true, false, true, false, true} {
+		if got := step(Period); got != want {
+			t.Errorf("round %d: heartbeat %v, want %v", i+1, got, want)
+		}
+	}
+}
+
+func TestPeriodicSkipsWhenAPIDown(t *testing.T) {
+	r, l, a := withAPI()
+	step := periodic(t, r, a)
+	a.mu.Lock()
+	a.down = true
+	a.mu.Unlock()
+	if step(Period) {
+		t.Error("heartbeat with the API down")
+	}
+	if rec := l.record(); rec.local != 5 || rec.acked != 5 || len(rec.intents) > 0 || len(rec.syncs) > 0 {
+		t.Errorf("record %+v after a round with the API down, want it as it was", rec)
+	}
+	a.mu.Lock()
+	a.down = false
+	a.mu.Unlock()
+	// The next round tries again, before heartbeatPeriod.
+	if !step(Period) {
+		t.Error("no heartbeat once the API is back")
 	}
 }
