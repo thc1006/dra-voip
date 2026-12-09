@@ -59,6 +59,10 @@ type Report struct {
 	// The stored meta/schema and meta/writerMaxSchema, 0 if not read.
 	Schema          uint32 `json:"schema,omitempty"`
 	WriterMaxSchema uint32 `json:"writerMaxSchema,omitempty"`
+	// Fresh is a database of Inspect with only the empty layout, meta and
+	// at most one marker, Marker.
+	Fresh  bool    `json:"fresh,omitempty"`
+	Marker *Marker `json:"marker,omitempty"`
 }
 
 // selfExe is this binary, which runs the verification.
@@ -69,8 +73,20 @@ var selfExe = "/proc/self/exe"
 // verify`, and returns the verdict it reports. A child
 // that ends any other way, or when ctx does, gave no verdict: Incomplete.
 func Verify(ctx context.Context, path, productUUID string) Report {
+	return runChild(ctx, "verify", path, productUUID)
+}
+
+// Inspect is the check before a recovery of the file at path, in a
+// child process, `state inspect`: whether this binary reads it, and
+// whether it is a fresh database.
+func Inspect(ctx context.Context, path string) Report {
+	return runChild(ctx, "inspect", path)
+}
+
+// runChild runs `state ARGS` and returns the Report it writes.
+func runChild(ctx context.Context, args ...string) Report {
 	var out, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, selfExe, "state", "verify", path, productUUID)
+	cmd := exec.CommandContext(ctx, selfExe, append([]string{"state"}, args...)...)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	err := cmd.Run()
 	r := Report{Verdict: Incomplete, Evidence: fmt.Sprint(err)}
@@ -110,21 +126,38 @@ func reported(out []byte, code int) Report {
 //	verify PATH PRODUCT_UUID  verifies the state database at PATH read-only
 //	                          and writes one Report line, with the
 //	                          verdict's exit status
+//	inspect PATH              the same for the check before a recovery
 func Command(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 3 || args[0] != "verify" {
-		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID")
+	var r Report
+	switch {
+	case len(args) == 3 && args[0] == "verify":
+		r = verifyFile(args[1], args[2])
+	case len(args) == 2 && args[0] == "inspect":
+		r = inspectFile(args[1])
+	default:
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID | inspect PATH")
 		return 2
 	}
-	r := verifyFile(args[1], args[2])
 	line, _ := json.Marshal(r)
 	_, _ = stdout.Write(append(line, '\n'))
 	return r.Verdict.ExitCode()
 }
 
-// verifyFile verifies the database at path. A fault reading the mapped
-// file is an I/O error, Incomplete; any other panic is bbolt's assertion
-// on a bad page, Corrupt.
-func verifyFile(path, productUUID string) (r Report) {
+// verifyFile verifies the database at path.
+func verifyFile(path, productUUID string) Report {
+	return readFile(path, func(tx *bolt.Tx, r *Report, at *[][]byte) error {
+		if err := checkSchemaAndOwner(tx, productUUID, r); err != nil || r.Verdict != 0 {
+			return err
+		}
+		return scan(tx, at)
+	})
+}
+
+// readFile reads the database at path up to bbolt's check, then calls
+// check, which sets the verdict, or the path it reads in at for a panic.
+// A fault reading the mapped file is an I/O error, Incomplete; any other
+// panic is bbolt's assertion on a bad page, Corrupt.
+func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) error) (r Report) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var at [][]byte
 	defer func() {
@@ -164,10 +197,7 @@ func verifyFile(path, productUUID string) (r Report) {
 		if checked != nil {
 			return nil
 		}
-		if err := checkSchemaAndOwner(tx, productUUID, &r); err != nil || r.Verdict != 0 {
-			return err
-		}
-		return scan(tx, &at)
+		return check(tx, &r, &at)
 	})
 	if checked != nil {
 		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}
