@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -305,5 +306,27 @@ func TestRunItemT9(t *testing.T) {
 	}
 	if want := []runjson.InjectionKind{"forged-rtp", "stop-relay"}; !slices.Equal(kinds, want) {
 		t.Errorf("injections %q, want %q", kinds, want)
+	}
+}
+
+func TestPidwatchStop(t *testing.T) {
+	target := runjson.Target{PID: 7}
+	for _, tc := range []struct {
+		out      string
+		err      error
+		observed bool
+		eMin     bool
+		why      string
+	}{
+		{"watching 7\nexited 1000 2000\n", nil, true, true, ""},
+		{"watching 7\nrunning 1000\n", nil, false, true, "relay-1 still ran when pidwatch was ended"},
+		{"watching 7\nexited 2000 1000\n", nil, false, false, `pidwatch printed "exited 2000 1000"`},
+		{"", errors.New("exit status 1"), false, false, `pidwatch printed "" (exit status 1): no pidfd`},
+	} {
+		in := PidwatchStop(tc.out, "no pidfd\n", tc.err, "worker-a", target)
+		if in.Observed != tc.observed || (in.EMin != nil) != tc.eMin || !strings.HasPrefix(in.NotObservedReason, tc.why) ||
+			in.Host != "worker-a" || in.Clock != "CLOCK_REALTIME@worker-a" || *in.Target != target || in.Kind != "stop-relay" {
+			t.Errorf("%q: %+v", tc.out, in)
+		}
 	}
 }

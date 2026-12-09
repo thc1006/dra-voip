@@ -189,10 +189,31 @@ func (r *runner) endWatch(ctx context.Context, w *watch) error {
 	rest, err := io.ReadAll(w.out)
 	w.lines += string(rest)
 	err = errors.Join(err, w.cmd.Wait())
-	role := hostRole()
-	in := runjson.Injection{ID: StopID, Kind: "stop-relay", Observer: "pidwatch", Host: runjson.Name(role),
-		Clock: "CLOCK_REALTIME@" + role, Target: &w.target, Readings: StopID + "-readings"}
-	lines := strings.Split(strings.TrimSuffix(w.lines, "\n"), "\n")
+	in := PidwatchStop(w.lines, w.stderr.String(), err, hostRole(), w.target)
+	// No ε_rel: the host's clock is the main timeline.
+	in.EMinMain, in.EMaxMain = in.EMin, in.EMax
+	if in.Observed {
+		width := float64(in.EMax.Sub(*in.EMin)) / float64(time.Millisecond)
+		in.WidthMs = &width
+	}
+	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
+	if werr == nil {
+		werr = os.WriteFile(filepath.Join(r.dir, "injections", StopID+".readings.txt"), []byte(w.lines), 0o644)
+	}
+	werr = errors.Join(r.step("write "+string(in.Readings), werr), r.relayExit(ctx, &in))
+	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
+	return werr
+}
+
+// PidwatchStop is the stop of relay-1 whose pidwatch, on host's clock,
+// printed out and stderr and exited with err: observed, from E_min to
+// E_max, once relay-1 exited; not observed, from the last time pidwatch
+// saw it run, when it still ran; or not observed for what pidwatch
+// printed otherwise.
+func PidwatchStop(out, stderr string, err error, host string, target runjson.Target) runjson.Injection {
+	in := runjson.Injection{ID: StopID, Kind: "stop-relay", Observer: "pidwatch", Host: runjson.Name(host),
+		Clock: "CLOCK_REALTIME@" + host, Target: &target, Readings: StopID + "-readings"}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	f := strings.Fields(lines[len(lines)-1])
 	var at []time.Time
 	for _, v := range f[min(1, len(f)):] {
@@ -202,21 +223,14 @@ func (r *runner) endWatch(ctx context.Context, w *watch) error {
 	}
 	switch {
 	case err == nil && len(f) == 3 && f[0] == "exited" && !at[0].After(at[1]):
-		width := float64(at[1].Sub(at[0])) / float64(time.Millisecond)
-		in.Observed, in.EMin, in.EMax, in.EMinMain, in.EMaxMain, in.WidthMs = true, &at[0], &at[1], &at[0], &at[1], &width
+		in.Observed, in.EMin, in.EMax = true, &at[0], &at[1]
 	case err == nil && len(f) == 2 && f[0] == "running":
 		in.NotObservedReason = "relay-1 still ran when pidwatch was ended"
-		in.EMin, in.EMinMain = &at[0], &at[0]
+		in.EMin = &at[0]
 	default:
-		in.NotObservedReason = fmt.Sprintf("pidwatch printed %q (%v): %s", lines[len(lines)-1], err, strings.TrimSpace(w.stderr.String()))
+		in.NotObservedReason = fmt.Sprintf("pidwatch printed %q (%v): %s", lines[len(lines)-1], err, strings.TrimSpace(stderr))
 	}
-	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
-	if werr == nil {
-		werr = os.WriteFile(filepath.Join(r.dir, "injections", StopID+".readings.txt"), []byte(w.lines), 0o644)
-	}
-	werr = errors.Join(r.step("write "+string(in.Readings), werr), r.relayExit(ctx, &in))
-	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
-	return werr
+	return in
 }
 
 // relayExit adds to in relay-1's exit as the runtime reports it, which
