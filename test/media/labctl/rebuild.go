@@ -67,6 +67,9 @@ type M01Result struct {
 	ConvergenceSeconds float64 `json:"convergenceSeconds"`
 }
 
+// rebuildSchema is the schema of RebuildRecord.
+const rebuildSchema = 3
+
 // RebuildRecord is G0/lab-build/rebuild-<buildID>.json in the evidence
 // directory: one cycle from the running lab of PrevBuildID to the lab of
 // BuildID. Seconds runs from the start of down to the end of the last
@@ -184,7 +187,7 @@ func rebuildOnce(ctx context.Context, e Env, o RebuildOptions, n int) (RebuildRe
 	if err != nil {
 		return RebuildRecord{}, fmt.Errorf("%w; build one with labctl up and labctl snapshot", err)
 	}
-	r := RebuildRecord{Schema: 3, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
+	r := RebuildRecord{Schema: rebuildSchema, Attempt: n, PrevBuildID: s.Current.StateFile.BuildID, Commit: commit,
 		HostRole: lab.HostRole, StartInventory: inv}
 	// Down removes the keys; build.json stays.
 	r.PrevKnownHostsSHA256 = r.fileSHA256("previous known_hosts", knownHosts(e, r.PrevBuildID))

@@ -249,19 +249,22 @@ func TestRebuildInputs(t *testing.T) {
 		name      string
 		baseImage bool // given with -base-image
 		flannel   bool // in the cache
+		m01       bool
 		host      []string
 		downloads []string
 	}{
-		{"cached base image", false, false,
+		{"cached base image", false, false, true,
 			[]string{"base-image", "labctl", "resp", "probe", "g0run", "rtpengine"}, append([]string{"flannel-manifest"}, pinned...)},
-		{"base image file and cached manifest", true, true,
+		{"base image file and cached manifest", true, true, true,
 			[]string{"base-image", "flannel-manifest", "labctl", "resp", "probe", "g0run", "rtpengine"}, pinned},
+		{"without -m01", false, false, false,
+			[]string{"base-image", "labctl", "resp", "probe", "rtpengine"}, append([]string{"flannel-manifest"}, pinned...)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, e := rebuildHost(t, "sha256:1111")
 			f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
 			o := m01Options(t, f, "20261207T100500Z-aaaa")
-			o.Times = 1
+			o.Times, o.M01 = 1, c.m01
 			if c.baseImage {
 				o.Up.BaseImage = filepath.Join(t.TempDir(), "base.qcow2")
 				if err := os.WriteFile(o.Up.BaseImage, []byte("base.qcow2"), 0o600); err != nil {
@@ -278,7 +281,11 @@ func TestRebuildInputs(t *testing.T) {
 			if err != nil || len(recs) != 1 {
 				t.Fatalf("%d records, %v; want 1", len(recs), err)
 			}
-			r := recs[0]
+			// The evidence copy is the one that must name no host path.
+			var r RebuildRecord
+			if err := readJSON(filepath.Join(e.EvidenceDir, "G0", "lab-build", "rebuild-"+recs[0].BuildID+".json"), &r); err != nil {
+				t.Fatal(err)
+			}
 			var host, downloads []string
 			for _, in := range r.HostInputs {
 				host = append(host, in.Name)
@@ -289,8 +296,8 @@ func TestRebuildInputs(t *testing.T) {
 			for _, in := range r.Downloads {
 				downloads = append(downloads, in.Name)
 			}
-			if r.Schema != 3 || !slices.Equal(host, c.host) || !slices.Equal(downloads, c.downloads) || r.CompareErrors != nil {
-				t.Fatalf("schema %d, host inputs %q, downloads %q, errors %q; want 3, %q, %q, none", r.Schema, host, downloads, r.CompareErrors, c.host, c.downloads)
+			if r.Schema != rebuildSchema || !slices.Equal(host, c.host) || !slices.Equal(downloads, c.downloads) || r.CompareErrors != nil {
+				t.Fatalf("schema %d, host inputs %q, downloads %q, errors %q; want %d, %q, %q, none", r.Schema, host, downloads, r.CompareErrors, rebuildSchema, c.host, c.downloads)
 			}
 			if base := r.HostInputs[0]; c.baseImage && (base.File != "base.qcow2" || base.SHA256 != sha256Hex("base.qcow2")) {
 				t.Errorf("base image %+v; want base.qcow2 with its SHA-256", base)
@@ -412,7 +419,7 @@ func TestWriteRebuildKeepsRecords(t *testing.T) {
 	e := Env{StateDir: t.TempDir(), EvidenceDir: t.TempDir()}
 	start := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	for i := range 2 {
-		r := RebuildRecord{Schema: 1, Attempt: i + 1, PrevBuildID: testBuild, Start: start.Add(time.Duration(i) * time.Minute)}
+		r := RebuildRecord{Schema: rebuildSchema, Attempt: i + 1, PrevBuildID: testBuild, Start: start.Add(time.Duration(i) * time.Minute)}
 		if err := writeRebuild(e, r); err != nil {
 			t.Fatalf("failure %d before up: %v", i+1, err)
 		}
@@ -431,7 +438,7 @@ func TestWriteRebuildKeepsRecords(t *testing.T) {
 			t.Errorf("%s holds the records of attempts %v; want [1 2]", d, attempts)
 		}
 	}
-	err := writeRebuild(e, RebuildRecord{Schema: 1, Attempt: 3, PrevBuildID: testBuild, Start: start})
+	err := writeRebuild(e, RebuildRecord{Schema: rebuildSchema, Attempt: 3, PrevBuildID: testBuild, Start: start})
 	if err == nil || !strings.Contains(err.Error(), "exists already") {
 		t.Errorf("a third record at the first one's start: %v; want it refused", err)
 	}
