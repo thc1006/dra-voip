@@ -17,7 +17,6 @@ limitations under the License.
 package g0b
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +29,7 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/labctl"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -95,13 +95,11 @@ func preBlockRelayRule(t topology.Topology, c g0a.Call) (string, error) {
 }
 
 // hostNFT is the nftclock of a run that injects on the lab host, with
-// the lab table's stateless listing from before it, what it injected, and
-// the command that ends T1's hold.
+// what it injected and the command that ends T1's hold.
 type hostNFT struct {
 	d       Deps
 	dir     string
 	nft     *g0a.NFT
-	before  []byte
 	ins     []runjson.Injection
 	release string
 }
@@ -152,7 +150,7 @@ func startHostNFT(ctx context.Context, d Deps, dir string) (*hostNFT, error) {
 	if n == nil {
 		return nil, err
 	}
-	return &hostNFT{d: d, dir: dir, nft: n, before: before}, err
+	return &hostNFT{d: d, dir: dir, nft: n}, err
 }
 
 // hold drops what match selects from now on, until an unblock (T1).
@@ -196,7 +194,7 @@ func (h *hostNFT) load(t g0a.Timed) error {
 // stop reads the counter of each injected rule, which did not exist before
 // the call, and ends nftclock. It then keeps the lab table with its
 // counters and loads the table of the build again, which drops the
-// injected rules: the table must list as it did before. It returns the
+// injected rules: the table must list as loaded. It returns the
 // injections.
 func (h *hostNFT) stop(ctx context.Context) ([]runjson.Injection, error) {
 	var errs []error
@@ -221,22 +219,7 @@ func (h *hostNFT) stop(ctx context.Context) ([]runjson.Injection, error) {
 		err = os.WriteFile(filepath.Join(h.dir, tableAfter), after, 0o600)
 	}
 	errs = append(errs, err)
-	text, err := os.ReadFile(filepath.Join(h.d.StateDir, "builds", h.d.Build.BuildID, "table.nft"))
-	var c lab.SudoCall
-	if err == nil {
-		c, err = lab.Sudo(lab.SudoCall{Argv: []string{"nft", "-f", "-"}, Stdin: text}, h.d.StateDir)
-	}
-	if err == nil {
-		_, _, err = h.d.Exec(ctx, c.Argv, c.Stdin)
-	}
-	var now []byte
-	if err == nil {
-		now, err = h.d.sudo(ctx, "nft", "-s", "list", "table", "bridge", "dravoip_lab")
-	}
-	if err == nil && !bytes.Equal(now, h.before) {
-		err = errors.New("the lab table lists otherwise after its reload than before the run")
-	}
-	if err != nil {
+	if err := labctl.RestoreTable(ctx, h.d.env(), h.d.Build.BuildID); err != nil {
 		errs = append(errs, fmt.Errorf("restore the lab table: %w", err))
 	}
 	return h.ins, errors.Join(errs...)

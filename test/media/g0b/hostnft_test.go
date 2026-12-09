@@ -90,18 +90,12 @@ done`
 // before and after the reload, and a build that loaded table.nft.
 func hostNFTDeps(t *testing.T, before, after string) (Deps, *[]string) {
 	t.Helper()
-	state := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	table := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1"})
-	if err := os.WriteFile(filepath.Join(state, "builds", "b1", "table.nft"), []byte(table), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var cmds []string
 	loaded := false
-	d := Deps{StateDir: state, Build: lab.BuildRecord{BuildID: "b1"}, Now: func() time.Time { return time.Unix(0, 0) },
+	d := Deps{StateDir: t.TempDir(), Build: testBuild(), Now: func() time.Time { return time.Unix(0, 0) },
 		Sleep: func(context.Context, time.Duration) error { return nil }}
+	newBuildWithTable(t, d, true, before)
 	d.Exec = func(_ context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
 		line := strings.Join(argv, " ")
 		cmds = append(cmds, line)

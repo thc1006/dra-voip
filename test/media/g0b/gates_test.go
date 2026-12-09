@@ -30,11 +30,11 @@ import (
 func TestHostGatesPass(t *testing.T) {
 	useHost(t, hostFiles())
 	f := newLabFake(t)
-	h, ran, why := hostGates(context.Background(), testDeps(t, f))
+	h, ran, why := hostGates(context.Background(), builtDeps(t, f))
 	if len(why) > 0 {
 		t.Fatalf("a healthy host: %q", why)
 	}
-	want := []string{"bridge-netfilter", "lab-table", "lab-table-counter", "libvirt-tables", "ip-forward",
+	want := []string{"bridge-netfilter", "lab-table", "lab-table-counter", "lab-table-clean", "libvirt-tables", "ip-forward",
 		"kernel-taint", "kernel-release", "libvirt-version", "host-memory"}
 	if !slices.Equal(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
@@ -59,6 +59,8 @@ func TestHostGatesDrift(t *testing.T) {
 			answer: answerTo("sudo -n -- nft list tables", "table ip libvirt_network\ntable ip6 libvirt_network\n")},
 		{want: "precondition/lab-table-counter: the probe counter went from 0 to 0",
 			answer: answerTo("sudo -n python3 -I -c", "60\n")},
+		{want: "precondition/lab-table-clean: table bridge dravoip_lab lists with SHA-256",
+			answer: answerTo("sudo -n -- nft -s list table bridge dravoip_lab", "table bridge dravoip_lab {\n\tchain pre {\n\t\tip daddr 10.77.0.11 drop comment \"dravoip:block\"\n\t}\n}\n")},
 		{want: "precondition/libvirt-tables: table ip libvirt_network is missing",
 			answer: answerTo("sudo -n -- nft list tables", "table bridge dravoip_lab\ntable ip6 libvirt_network\n")},
 		{want: "precondition/libvirt-tables: table ip libvirt_network is missing",
@@ -81,7 +83,7 @@ func TestHostGatesDrift(t *testing.T) {
 			useHost(t, files)
 			f := newLabFake(t)
 			f.answer = tc.answer
-			_, _, why := hostGates(context.Background(), testDeps(t, f))
+			_, _, why := hostGates(context.Background(), builtDeps(t, f))
 			if len(why) != 1 || !strings.HasPrefix(why[0], tc.want) {
 				t.Errorf("reasons %q, want one starting %q", why, tc.want)
 			}
@@ -116,7 +118,7 @@ func TestHostGatesNoVersions(t *testing.T) {
 	useHost(t, hostFiles())
 	f := newLabFake(t)
 	f.answer = answerTo("virsh -c qemu:///system version", "")
-	d := testDeps(t, f)
+	d := builtDeps(t, f)
 	d.Build.HostStates[0].Libvirt, d.Build.HostStates[0].QEMU = "", ""
 	if _, _, why := hostGates(context.Background(), d); len(why) != 1 || !strings.HasPrefix(why[0], "precondition/libvirt-version: ") {
 		t.Errorf("no versions on either side: %q", why)
