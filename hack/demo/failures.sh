@@ -17,15 +17,17 @@
 # Usage: hack/demo/failures.sh OUT_DIR
 #
 # Two failures the G1 objects stop, shown on the cluster that
-# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left. A relay Pod with a second
-# container on the same claim, where a second process would ask for the
-# block's epoch, is denied by the chart's admission policy. dra-voip-node
+# DEMO_KEEP=1 hack/demo/demo.sh OUT_DIR left, once relay-2 is deleted. A
+# copy of relay-3 with a second container on the same claim, where a
+# second process would ask for the block's epoch, is denied by the chart's
+# admission policy, also to voip-controller. dra-voip-node
 # would refuse that process too, with AlreadyAuthorized; the cluster
 # cannot reach that path any more, so unit tests cover it: internal/node's
 # TestAuthorizeSameProcessAgain, TestAuthorizeOtherBootOrPID and
 # TestAuthorizeTwiceOneEpoch, and cmd/voip-relay's TestAuthorizeLogsRefusal
-# for the relay's log of the refusal. relay-1 then runs again, alone on its
-# new claim, which gets one RelayEpoch, and is deleted. While its block is
+# for the relay's log of the refusal. relay-3, which the demo left on
+# relay-1's block, holds the one RelayEpoch of its claim, and is deleted.
+# While its block is
 # still tainted, dra-voip-node leaves the worker, the worker's state.db is
 # removed and the node comes back: the EndpointOwnership remembers that the
 # block was granted, so the node stops on row 9 of the reconcile table
@@ -61,30 +63,29 @@ granted_slices() {
     {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
 }
 
-# The demo leaves relay-2 on the other worker and relay-3 on this one.
+# The demo leaves relay-2 on the other worker.
 "${kubectl[@]}" delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true --timeout=120s
-"${kubectl[@]}" delete -n "$ns" pod/relay-3 --ignore-not-found --wait=true --timeout=120s
 
 say "a second container for one claim"
-"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" |
-  jq 'select(.kind == "Pod" and .metadata.name == "relay-1")' >"$out/relay.json"
+# relay-3's spec as voip-controller made it, without what the scheduler set.
+"${kubectl[@]}" get -n "$ns" pod relay-3 -o json | jq '{apiVersion, kind,
+  metadata: {name: "relay-twice", namespace: .metadata.namespace}, spec: (.spec | del(.nodeName, .priority))}' >"$out/relay.json"
 jq '.spec.containers += [.spec.containers[0] | .name = "again"]' "$out/relay.json" >"$out/twice.json"
-if "${kubectl[@]}" create --dry-run=server -f "$out/twice.json" 2>"$out/twice.err"; then
+if "${kubectl[@]}" create --dry-run=server --as=system:serviceaccount:dra-voip-system:voip-controller \
+  -f "$out/twice.json" 2>"$out/twice.err"; then
   fail "admission let a second container use the relay's claim; see $out/twice.json"
 fi
 grep -qF "exactly one container of a relay Pod, init containers included, uses a claim" "$out/twice.err" ||
   fail "the Pod was denied for another reason; see $out/twice.err"
 
-say "relay-1 again, alone on its claim"
-"${kubectl[@]}" apply -f "$out/relay.json"
-"${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s || fail "relay-1 is not Ready again"
-"${kubectl[@]}" logs -n "$ns" relay-1 -c relay >"$out/relay-again.log"
-claim=$(sed -n 's/.*msg="holding an epoch" claim=\([^ ]*\).*/\1/p' "$out/relay-again.log")
-[[ -n $claim ]] || fail "relay-1 logged no claim; see $out/relay-again.log"
-# Nothing deletes a RelayEpoch yet, so the demo's relay left one of its own.
+say "relay-3 alone on its claim"
+"${kubectl[@]}" logs -n "$ns" relay-3 -c relay >"$out/relay-3.log"
+claim=$(sed -n 's/.*msg="holding an epoch" claim=\([^ ]*\).*/\1/p' "$out/relay-3.log")
+[[ -n $claim ]] || fail "relay-3 logged no claim; see $out/relay-3.log"
+# Nothing deletes a RelayEpoch yet, so relay-1 left one of its own.
 epochs=$("${kubectl[@]}" get relayepochs -o json | jq --arg c "$claim" '[.items[] | select(.spec.claimUID == $c)] | length')
 [[ $epochs == 1 ]] || fail "$epochs RelayEpochs of claim $claim, want 1"
-"${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s
+"${kubectl[@]}" delete -n "$ns" pod/relay-3 --wait=true --timeout=120s
 
 say "the node's records lost"
 eo=$("${kubectl[@]}" get endpointownerships -o json |
