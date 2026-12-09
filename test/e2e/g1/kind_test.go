@@ -1,0 +1,168 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+)
+
+// clusterName is the kind cluster of every G1 case; one runs at a time.
+const clusterName = "dravoip-g1-e2e"
+
+// cluster is a kind cluster of hack/kind/cluster.sh with the chart
+// installed. Workers are its two workers, the first one first.
+type cluster struct {
+	root, dir string
+	workers   []string
+	manifests string // the EndpointOwnerships, applied by the case
+}
+
+// command runs a program from the repository root and returns its stdout.
+func command(root, name string, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = root
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, stderr.Bytes())
+	}
+	return out, nil
+}
+
+func (c *cluster) kubectl(args ...string) ([]byte, error) {
+	return command(c.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig")}, args...)...)
+}
+
+// images builds the images the chart takes where _output/images does not
+// record them for HEAD, as hack/demo/demo.sh does, and returns them in
+// the order of the chart's values.
+func images(t *testing.T, root string) []string {
+	if _, err := command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
+		t.Fatal("the images build from HEAD; commit or stash the changes first")
+	}
+	node := cmp.Or(os.Getenv("KIND_NODE_IMAGE_RECORD"), filepath.Join(root, "_output", "kind-node", "node-image.json"))
+	if _, err := os.Stat(node); err != nil {
+		if _, err := command(root, "hack/kind/build-node-image.sh", filepath.Dir(node)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("KIND_NODE_IMAGE_RECORD", node)
+	head, err := command(root, "git", "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, name := range []string{"dra-voip-node", "voip-controller", "voip-relay", "rtpengine"} {
+		var rec struct {
+			Image, ImageID string
+			Upstream       struct{ Commit string }
+		}
+		b, _ := os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
+		_ = json.Unmarshal(b, &rec)
+		built := rec.Upstream.Commit == strings.TrimSpace(string(head))
+		if name == "rtpengine" {
+			id, _ := command(root, "podman", "image", "inspect", "--format", "{{.Id}}", g0a.RTPengineImage)
+			built = rec.ImageID != "" && rec.ImageID == strings.TrimSpace(string(id))
+		}
+		if !built {
+			if _, err := command(root, "hack/build-images.sh", name); err != nil {
+				t.Fatal(err)
+			}
+			b, _ = os.ReadFile(filepath.Join(root, "_output", "images", name+".json"))
+			if err := json.Unmarshal(b, &rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out = append(out, rec.Image)
+	}
+	return out
+}
+
+// newCluster creates the cluster in dir, loads images, installs the nft
+// rules and the chart, and deletes the cluster when t ends.
+func newCluster(t *testing.T, root, dir string, images []string) *cluster {
+	c := &cluster{root: root, dir: dir, workers: []string{clusterName + "-worker", clusterName + "-worker2"}}
+	if _, err := command(root, "hack/kind/cluster.sh", "create", clusterName, dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := command(root, "hack/kind/cluster.sh", "delete", clusterName, dir); err != nil {
+			t.Error(err)
+		}
+	})
+	out, err := command(root, "hack/kind/cluster.sh", append([]string{"load", clusterName}, images...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digests := strings.Fields(string(out))
+	var ips, uuids []string
+	for _, w := range c.workers {
+		ip, err := command(root, "podman", "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", clusterName), w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uuid, err := c.kubectl("get", "node", w, "-o", "jsonpath={.status.nodeInfo.systemUUID}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ips, uuids = append(ips, strings.TrimSpace(string(ip))), append(uuids, string(uuid))
+	}
+	eo, err := command(root, "go", "run", "./hack/demo/manifests", "-node", strings.Join(c.workers, ","),
+		"-ip", strings.Join(ips, ","), "-machine-uuid", strings.Join(uuids, ","))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.manifests = filepath.Join(dir, "manifests.yaml")
+	if err := os.WriteFile(c.manifests, eo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range c.workers {
+		if _, err := command(root, "hack/kind/nft.sh", w, c.manifests); err != nil {
+			t.Fatal(err)
+		}
+	}
+	helm, err := command(root, "hack/fetch-helm.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range []string{"voip-ns1", "voip-ns2"} {
+		if _, err := c.kubectl("create", "namespace", ns); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := command(root, filepath.Join(strings.TrimSpace(string(helm)), "v4.3.3", "helm"), "install", "dra-voip", "deployments/helm/dra-voip",
+		"--kubeconfig", filepath.Join(dir, "kubeconfig"), "--namespace", "dra-voip-system", "--create-namespace", "--wait", "--timeout", "5m",
+		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
+		"--set", "images.node="+digests[0], "--set", "images.controller="+digests[1],
+		"--set", "relay.image="+digests[2], "--set", "relay.rtpengineImage="+digests[3]); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
