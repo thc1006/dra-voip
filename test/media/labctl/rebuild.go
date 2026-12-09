@@ -40,7 +40,6 @@ import (
 // RebuildOptions are the choices of labctl rebuild: how each lab is built,
 // how many cycles run, and whether each ends with an M01 call of Duration
 // by the g0run at G0run, which gets Lock, the lab lock, as fd 3.
-// NewRunID and RunG0run default to newID and runG0run.
 type RebuildOptions struct {
 	Up       UpOptions
 	Times    int
@@ -48,8 +47,6 @@ type RebuildOptions struct {
 	G0run    string
 	Duration time.Duration
 	Lock     *os.File
-	NewRunID func() string
-	RunG0run func(ctx context.Context, argv []string, extra []*os.File) (code int, err error)
 }
 
 // M01Result is the M01 run of a rebuild cycle. Dir is its evidence
@@ -304,24 +301,21 @@ func inputSources(o RebuildOptions) (files, downloads []Input) {
 // runIDForm is the form of a run ID, which g0run checks too.
 var runIDForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$`)
 
+// m01RunID and m01G0run make the run ID of an M01 and run its g0run;
+// tests replace them.
+var m01RunID, m01G0run = newID, runG0run
+
 // runM01 runs g0run lab m01 on build under a new run ID and fills m
 // from its exit status and the records it wrote. It fails unless
 // m.SmokeOK.
 func runM01(ctx context.Context, e Env, o RebuildOptions, build lab.BuildRecord, m *M01Result) error {
-	newRunID, run := o.NewRunID, o.RunG0run
-	if newRunID == nil {
-		newRunID = newID
-	}
-	if run == nil {
-		run = runG0run
-	}
-	m.RunID = newRunID()
+	m.RunID = m01RunID()
 	if !runIDForm.MatchString(m.RunID) {
 		return fmt.Errorf("m01/run-id: run ID %q is not of the form 20060102T150405Z-abcd", m.RunID)
 	}
 	m.Dir = filepath.Join("G0", m.RunID)
 	dir := filepath.Join(e.EvidenceDir, m.Dir)
-	code, err := run(ctx, []string{o.G0run, "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", m.RunID,
+	code, err := m01G0run(ctx, []string{o.G0run, "lab", "m01", "-state", e.StateDir, "-out", dir, "-run-id", m.RunID,
 		"-duration", o.Duration.String(), "-lock-fd", "3"}, []*os.File{o.Lock})
 	m.ExitStatus = code
 	if err != nil {

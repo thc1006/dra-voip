@@ -639,8 +639,8 @@ func labRunJSON(t *testing.T, id string) runjson.Run {
 	return r
 }
 
-// m01Options are rebuild options with an M01 run by f, under the run IDs
-// ids in turn.
+// m01Options are rebuild options with an M01, and make f run it under the
+// run IDs ids in turn until the test ends.
 func m01Options(t *testing.T, f *fakeM01, ids ...string) RebuildOptions {
 	lock, err := os.Create(filepath.Join(t.TempDir(), "lock"))
 	if err != nil {
@@ -651,23 +651,26 @@ func m01Options(t *testing.T, f *fakeM01, ids ...string) RebuildOptions {
 	if err := os.WriteFile(g0run, []byte("g0run"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	oldID, oldRun := m01RunID, m01G0run
+	m01RunID = func() string {
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	}
+	m01G0run = f.run
+	t.Cleanup(func() { m01RunID, m01G0run = oldID, oldRun })
 	return RebuildOptions{Up: UpOptions{VMUser: "dravoip", Snapshot: true}, Times: 2, M01: true, G0run: g0run,
-		Duration: 20 * time.Second, Lock: lock, RunG0run: f.run, NewRunID: func() string {
-			id := ids[0]
-			ids = ids[1:]
-			return id
-		}}
+		Duration: 20 * time.Second, Lock: lock}
 }
 
 func TestRebuildM01(t *testing.T) {
 	h, e := rebuildHost(t, "sha256:1111")
 	f := &fakeM01{t: t, verdict: passing[lab.FinalVerdict], gates: passing[lab.GatesRecord]}
 	var destroyed []int
-	run := f.run
 	o := m01Options(t, f, "20261207T100500Z-aaaa", "20261207T110500Z-bbbb")
-	o.RunG0run = func(ctx context.Context, argv []string, extra []*os.File) (int, error) {
+	m01G0run = func(ctx context.Context, argv []string, extra []*os.File) (int, error) {
 		destroyed = append(destroyed, len(h.virshCalls("destroy")))
-		return run(ctx, argv, extra)
+		return f.run(ctx, argv, extra)
 	}
 	recs, err := Rebuild(t.Context(), e, o)
 	if err != nil || len(recs) != 2 {
