@@ -56,7 +56,7 @@ type Variant string
 // or a diagnostic rerun of an earlier one.
 type Role string
 
-// Purpose says why a run was made.
+// Purpose says why a run was made. A check counts toward no baseline.
 type Purpose string
 
 // Environment is where a run ran.

@@ -45,7 +45,7 @@ import (
 )
 
 const labUsage = `usage: g0run lab m01 -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
-       g0run lab variant -case C [-variant V] -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
+       g0run lab variant -case C [-variant V] -purpose baseline|check -oracle FILE [-seed N] -state DIR -out DIR [-duration 20s] [-lock-fd N] [-run-id ID]
 
 lab m01 calls ua-b from ua-a on the G0b lab of the current build in the
 state directory DIR, then writes the smoke checks, each gate and the
@@ -56,7 +56,8 @@ takes the lab lock, or with -lock-fd the one its parent holds on fd N.
 lab variant runs the call as item C, variant V, of the G0b baseline,
 with FILE's sha256 and the seed N, random by default, and writes
 checks.txt in place of smoke.txt. Nothing judges the run yet, which its
-outcome says. G0b runs the oracle's self-tests 1 to 4a, T6 kill and
+outcome says. A check run's outcome also says it counts toward no
+baseline. G0b runs the oracle's self-tests 1 to 4a, T6 kill and
 no-auto-rec and T8 1.5s so far.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
@@ -95,11 +96,12 @@ func parseLab(args []string) (labArgs, error) {
 	f.StringVar(&a.runID, "run-id", "", "")
 	f.IntVar(&a.lockFD, "lock-fd", -1, "")
 	f.DurationVar(&a.call.Duration, "duration", 20*time.Second, "")
-	var caseID, variant string
+	var caseID, variant, purpose string
 	var seed uint64
 	if a.kind == "variant" {
 		f.StringVar(&caseID, "case", "", "")
 		f.StringVar(&variant, "variant", "", "")
+		f.StringVar(&purpose, "purpose", "", "")
 		f.StringVar(&a.oracle, "oracle", "", "")
 		f.Uint64Var(&seed, "seed", rand.Uint64N(1<<53), "")
 	}
@@ -114,8 +116,10 @@ func parseLab(args []string) (labArgs, error) {
 			return a, fmt.Errorf("no G0b baseline item %q, variant %q", caseID, variant)
 		case a.oracle == "":
 			return a, errors.New("lab variant needs -oracle")
+		case purpose != "baseline" && purpose != "check":
+			return a, fmt.Errorf("lab variant needs -purpose baseline or check, not %q", purpose)
 		}
-		a.item = &g0b.Item{Item: items[i], Seed: seed}
+		a.item = &g0b.Item{Item: items[i], Seed: seed, Check: purpose == "check"}
 	}
 	switch {
 	case a.state == "" || a.out == "":
@@ -250,7 +254,11 @@ func report(s g0b.Session, dir string, stdout io.Writer) error {
 	name := "smoke.txt"
 	if it := s.Item; it != nil {
 		name = "checks.txt"
-		fmt.Fprintf(&b, "G0b %s %s run %s on build %s: lab gates of one call, not judged yet\n", it.CaseID, it.Variant, s.RunID, s.BuildID)
+		purpose := "baseline"
+		if it.Check {
+			purpose = "check"
+		}
+		fmt.Fprintf(&b, "G0b %s %s %s run %s on build %s: lab gates of one call, not judged yet\n", it.CaseID, it.Variant, purpose, s.RunID, s.BuildID)
 	} else {
 		fmt.Fprintf(&b, "G0b M01 run %s on build %s: smoke checks and lab gates of one call, not a design 8.1 verdict\n", s.RunID, s.BuildID)
 	}

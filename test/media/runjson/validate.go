@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	purposes      = []string{"smoke", "calibration", "baseline", "robustness", "formal"}
+	purposes      = []string{"smoke", "calibration", "baseline", "check", "robustness", "formal"}
 	roles         = []string{"formal", "diagnostic"}
 	environments  = []string{"g0a-podman", "g0a-docker", "g0b", "lab", "kind"}
 	verdictValues = []string{"PASS", "FAIL", "BLOCKED", "INVALID"}
@@ -279,6 +279,15 @@ func (c *checker) value(path string, v reflect.Value, optional bool) {
 	}
 }
 
+// itemPurpose is the purpose whose G0 items r may run: a check runs a
+// baseline item.
+func (r *Run) itemPurpose() Purpose {
+	if r.Purpose == "check" {
+		return "baseline"
+	}
+	return r.Purpose
+}
+
 // g0 reports whether r ran in a G0 environment.
 func (r *Run) g0() bool {
 	return r.Environment == "g0a-podman" || r.Environment == "g0a-docker" || r.Environment == "g0b"
@@ -291,6 +300,8 @@ func (c *checker) identity(r *Run) {
 		c.add("environment", "a formal run is not in a G0 environment")
 	case r.Purpose == "robustness" && r.Environment != "g0b":
 		c.add("environment", "robustness runs are only in g0b")
+	case r.Purpose == "check" && r.Environment != "g0b":
+		c.add("environment", "check runs are only in g0b")
 	case !r.g0() && (r.Purpose == "baseline" || r.Purpose == "calibration"):
 		c.add("purpose", "%s runs are G0 work, not for %s", r.Purpose, r.Environment)
 	}
@@ -390,7 +401,7 @@ func (c *checker) results(r *Run) {
 		purposes []Purpose
 	}{
 		{"verdict", r.Verdict != nil, []Purpose{"formal"}},
-		{"outcome", r.Outcome != nil, []Purpose{"baseline", "robustness"}},
+		{"outcome", r.Outcome != nil, []Purpose{"baseline", "check", "robustness"}},
 		{"calibration", r.Calibration != nil, []Purpose{"calibration"}},
 		{"smoke", len(r.Smoke) > 0, []Purpose{"smoke"}},
 	} {
@@ -599,7 +610,7 @@ func (c *checker) item(r *Run) {
 	}
 	var rows []g0Item
 	for _, it := range g0Items {
-		if it.purpose == r.Purpose && it.caseID == r.CaseID {
+		if it.purpose == r.itemPurpose() && it.caseID == r.CaseID {
 			rows = append(rows, it)
 		}
 	}

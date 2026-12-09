@@ -59,6 +59,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	} else {
 		r.Outcome = notJudged(s.Item, rc.Dir, c, r.NotStarted)
 		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), "baseline"
+		if s.Item.Check {
+			r.Purpose = "check"
+		}
 		r.Seed, r.OracleSHA256 = &runjson.Seed{Value: s.Item.Seed}, runjson.SHA256(s.Item.OracleSHA256)
 	}
 	r.Build = build(s, d)
@@ -141,8 +144,8 @@ var wrapperPremises = map[baseline.Premise][]string{
 
 // notJudged is the outcome of a run of it, call c in dir, that nothing
 // judged: what it declares, and that the run does not count when it did
-// not start, or when the callee's wrapper.log lacks a signal a premise of
-// it needs.
+// not start, when the callee's wrapper.log lacks a signal a premise of it
+// needs, or when it is a check.
 func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *runjson.Outcome {
 	o, _ := baseline.Outcome(it.Item, baseline.Seen{})
 	notJudged := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))
@@ -159,6 +162,11 @@ func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *r
 	})
 	if p, _ := baseline.Outcome(it.Item, baseline.Seen{Premises: reached}); len(p.NotCounted) > 0 {
 		o.Reasons, o.NotCounted = append(p.NotCounted, notJudged), p.NotCounted
+	}
+	// A check also says why it counts toward nothing.
+	if it.Check {
+		check := runjson.Reason("execution/check-run: g0run lab variant -purpose check counts toward no baseline")
+		o.Reasons, o.NotCounted = slices.Concat(o.Reasons, []runjson.Reason{check}), slices.Concat(o.NotCounted, []runjson.Reason{check})
 	}
 	return &o
 }

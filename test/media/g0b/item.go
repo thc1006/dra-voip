@@ -32,11 +32,13 @@ import (
 )
 
 // Item is a G0 baseline item a run runs, with its seed and the SHA-256 of
-// the oracle file it runs with.
+// the oracle file it runs with. Check marks a check of the lab, which
+// counts toward no baseline.
 type Item struct {
 	baseline.Item
 	Seed         uint64
 	OracleSHA256 string
+	Check        bool
 }
 
 // setup is how an item's run differs from M01's: its Kamailio config, a
