@@ -108,3 +108,43 @@ func TestVerifyInlineBucket(t *testing.T) {
 		}
 	}
 }
+
+// An element whose key or value ends past its page, or past its inline
+// bucket, is Corrupt before bbolt reads it: bbolt adds the element's pos to
+// the element's address unchecked, and faults outside the map.
+func TestVerifyElementOutOfPage(t *testing.T) {
+	e := binary.NativeEndian
+	path, b := created(t)
+	newer := 0
+	if e.Uint64(b[4096+64:]) > e.Uint64(b[64:]) {
+		newer = 4096
+	}
+	root := int(e.Uint64(b[newer+32:])) * 4096
+	meta := root + pageHeader + 6*element // the seventh root bucket
+	inline := meta + int(e.Uint32(b[meta+4:])+e.Uint32(b[meta+8:])) + bucketHeader
+	bpath, bb, broot := branchFile(t)
+	branch := int(broot) * 4096
+	leaf := int(e.Uint64(bb[branch+pageHeader+8:])) * 4096
+	for _, tc := range []struct {
+		name, path string
+		b          []byte
+		pos        int
+		want       string
+	}{
+		{"leaf", bpath, bb, leaf + pageHeader + 4, "element 0 out of the page"},
+		{"branch", bpath, bb, branch + pageHeader, "element 0 out of the page"},
+		{"inline", path, b, inline + pageHeader + 4, "inline bucket 6"},
+	} {
+		bad := bytes.Clone(tc.b)
+		e.PutUint32(bad[tc.pos:], 1<<30)
+		if err := os.WriteFile(tc.path, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		r := Verify(ctx, tc.path, testMeta.ProductUUID, 0)
+		cancel()
+		if r.Verdict != Corrupt || !strings.Contains(r.Evidence, tc.want) {
+			t.Errorf("%s: %+v, want corrupt with %q", tc.name, r, tc.want)
+		}
+	}
+}

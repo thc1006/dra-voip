@@ -67,27 +67,34 @@ func checkPages(f *os.File, m boltMeta) error {
 			return bad("page %d: flags %#x, %d elements", id, flags, count)
 		}
 		for i := range count {
-			el := p[pageHeader+i*element:]
+			off := pageHeader + i*element
+			el := p[off:]
 			if flags == branchPage {
+				if uint64(off)+uint64(e.Uint32(el))+uint64(e.Uint32(el[4:])) > uint64(len(p)) {
+					return bad("page %d: element %d out of the page", id, i)
+				}
 				if err := walk(e.Uint64(el[8:])); err != nil {
 					return err
 				}
 				continue
 			}
+			end, vsize := leafEnd(p, i), uint64(e.Uint32(el[12:]))
+			if end > uint64(len(p)) {
+				return bad("page %d: element %d out of the page", id, i)
+			}
 			// A bucket's value starts with its root page, 0 when inline.
-			pos, ksize, vsize := uint64(e.Uint32(el[4:])), uint64(e.Uint32(el[8:])), uint64(e.Uint32(el[12:]))
 			if e.Uint32(el)&bucketLeaf == 0 {
 				continue
 			}
-			start := uint64(pageHeader+i*element) + pos + ksize
-			if vsize < 8 || start+vsize > uint64(len(p)) {
-				return bad("page %d: bucket %d out of the page", id, i)
+			if vsize < 8 {
+				return bad("page %d: bucket %d has %d bytes", id, i, vsize)
 			}
-			if root := e.Uint64(p[start:]); root != 0 {
+			v := p[end-vsize : end]
+			if root := e.Uint64(v); root != 0 {
 				if err := walk(root); err != nil {
 					return err
 				}
-			} else if !inlineLeaf(p[start : start+vsize]) {
+			} else if !inlineLeaf(v) {
 				return bad("page %d: inline bucket %d is not a leaf of values", id, i)
 			}
 		}
@@ -109,9 +116,16 @@ func inlineLeaf(v []byte) bool {
 		return false
 	}
 	for i := range count {
-		if e.Uint32(p[pageHeader+i*element:])&bucketLeaf != 0 {
+		if leafEnd(p, i) > uint64(len(p)) || e.Uint32(p[pageHeader+i*element:])&bucketLeaf != 0 {
 			return false
 		}
 	}
 	return true
+}
+
+// leafEnd is the offset in page p past the value of leaf element i. bbolt
+// reads the key and value at the element's offset plus its pos, unchecked.
+func leafEnd(p []byte, i int) uint64 {
+	e, off := binary.NativeEndian, pageHeader+i*element
+	return uint64(off) + uint64(e.Uint32(p[off+4:])) + uint64(e.Uint32(p[off+8:])) + uint64(e.Uint32(p[off+12:]))
 }
