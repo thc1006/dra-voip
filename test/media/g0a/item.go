@@ -60,6 +60,15 @@ const killAt = "PJSUA_KILL_AT_MS"
 // after the port block, which comes InjectAfter after it.
 const t8PauseAt = InjectAfter + 100*time.Millisecond
 
+// BlockPauseEnv is the callee wrapper's environment in T8 400ms for a
+// wrapper that counts from pjsua's start, as G0b's lab image's does: a
+// 400 ms stop that starts 200 ms before to 300 ms after the port block,
+// for a connect 1.6 to 2.1 s after that start.
+func BlockPauseEnv() map[string]string {
+	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((InjectAfter + 1900*time.Millisecond).Milliseconds()),
+		"PJSUA_PAUSE_FOR_MS": "400"}
+}
+
 // KillEnv is the environment of the callee's wrapper in T6 kill of call c:
 // it kills pjsua with SIGKILL 5 s after the call, which the caller ends
 // c's duration after the connect. A wrapper that counts from pjsua's

@@ -135,9 +135,13 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	case it.CaseID == "T7":
 		block, err := portBlockRule(t, c, g0a.BlockID)
 		return setup{timed: []g0a.Timed{{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "half-block", Rule: g0a.HalfBlock(block)}}}, err
-	case it.CaseID == "M20" && it.Variant == "port-block":
+	case it.CaseID == "M20" && it.Variant == "port-block", it.CaseID == "T8" && it.Variant == "400ms":
 		block, err := portBlockRule(t, c, g0a.BlockID)
-		return setup{timed: []g0a.Timed{{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "port-block", Rule: block}}}, err
+		su := setup{timed: []g0a.Timed{{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "port-block", Rule: block}}}
+		if it.CaseID == "T8" {
+			su.calleeEnv = g0a.BlockPauseEnv()
+		}
+		return su, err
 	case it.CaseID == "T5" && it.Variant == "port-block":
 		// The same block twice: the first leaves the second nothing.
 		pre, err := portBlockRule(t, c, g0a.PreBlockID)
