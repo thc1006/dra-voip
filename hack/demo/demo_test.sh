@@ -17,16 +17,23 @@
 # Usage: hack/demo/demo_test.sh
 #
 # Runs hack/demo/demo.sh in a copy of the repository whose hack scripts are
-# fakes, with fake podman, kubectl, go and sleep on PATH, so no cluster or
-# container is made. Each fake logs its arguments to $FAKE_LOG/<name>.
-# FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=laststate
-# gives its watch only a last state, FAKE_FAIL=gone keeps it from going
-# away, FAKE_FAIL=placed gives relay-3 a node while it waits,
-# FAKE_FAIL=early prepares relay-3's claim before its block is Available,
-# FAKE_FAIL=recreated shows relay-1 again after it is gone,
-# and FAKE_FAIL=kamailio
-# removes the Kamailio image. $FAKE_LOG/all logs every fake's calls in
-# order. Set VERBOSE=1 to print passing checks too.
+# fakes, with fake podman, docker, kubectl, go and sleep on PATH, so no
+# cluster or container is made. Each fake logs its arguments to
+# $FAKE_LOG/<name>. CONTAINER_RUNTIME=docker runs the demo with docker.
+# FAKE_FAIL=ready keeps the relay from being Ready, FAKE_FAIL=unallocated
+# leaves its claim without a device, FAKE_FAIL=laststate gives its watch
+# only a last state, FAKE_FAIL=gone keeps it from going away,
+# FAKE_FAIL=relay2 puts relay-2 on the first worker, FAKE_FAIL=placed gives
+# relay-3 a node while it waits, FAKE_FAIL=reason gives it another reason to
+# wait, FAKE_FAIL=allocated allocates its claim while it waits,
+# FAKE_FAIL=node3 and FAKE_FAIL=device3 start it on another worker or
+# device, FAKE_FAIL=early prepares relay-3's claim before its block is
+# Available, FAKE_FAIL=nocool makes the block Available from another state
+# than Cooling, FAKE_FAIL=recreated shows relay-1 again after it is gone,
+# FAKE_FAIL=kamailio removes the Kamailio image, FAKE_FAIL=modules loads a
+# kernel module and FAKE_FAIL=snapshotter gives docker the containerd image
+# store. $FAKE_LOG/all logs every fake's calls in order. Set VERBOSE=1 to
+# print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -66,13 +73,22 @@ echo "{\"image\": \"localhost/dra-voip/$1:t\", \"imageID\": \"id1\", \"upstream\
 }
 
 mkdir -p "$tmp/bin"
-fake "$tmp/bin" podman 'case "$1 $2" in
-  "network inspect") echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]" ;;
-  "image inspect") echo id1 ;;
-  "image exists") [[ $FAKE_FAIL != kamailio || $3 != ghcr.io/kamailio/* ]] ;;
+# docker differs from podman only in its network's JSON.
+runtime='case "$1 $2" in
+  "network inspect")
+    if [[ ${0##*/} == docker ]]; then
+      echo "[{\"IPAM\": {\"Config\": [{\"Subnet\": \"172.18.0.0/16\"}, {\"Subnet\": \"fc00:f853::/64\"}]}}]"
+    else
+      echo "[{\"subnets\": [{\"subnet\": \"fc00:f853::/64\"}, {\"subnet\": \"10.89.1.0/24\"}]}]"
+    fi
+    ;;
+  "info --format") if [[ $FAKE_FAIL == snapshotter ]]; then echo "[[driver-type io.containerd.snapshotter.v1]]"; else echo "[[Backing Filesystem extfs]]"; fi ;;
+  "image inspect") [[ $FAKE_FAIL != kamailio || ${*: -1} != ghcr.io/kamailio/* ]] && echo id1 ;;
   "exec dravoip-g1-demo-worker") echo "{\"status\": {\"id\": \"sha256:i1\"}}" ;;
   inspect*) if [[ ${*: -1} == *worker2 ]]; then echo 10.89.1.4; else echo 10.89.1.3; fi ;;
 esac'
+fake "$tmp/bin" podman "$runtime"
+fake "$tmp/bin" docker "$runtime"
 fake "$tmp/bin" go 'printf -- "---\nkind: EndpointOwnership\n---\napiVersion: v1\nkind: Pod\n"'
 # HEAD is c1; FAKE_DIRTY=1 gives the tree uncommitted changes.
 fake "$tmp/bin" git '[[ $3 != diff ]] || exit "${FAKE_DIRTY:-0}"
@@ -109,19 +125,27 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       fi
       exec "$REAL_SLEEP" 60
     elif [[ $* == *"pod relay-2 -o jsonpath={.spec.nodeName}" ]]; then
-      echo dravoip-g1-demo-worker2
+      if [[ $FAKE_FAIL == relay2 ]]; then echo dravoip-g1-demo-worker; else echo dravoip-g1-demo-worker2; fi
     elif [[ $* == *"pod relay-3 -o jsonpath={.spec.nodeName}" ]]; then
-      echo dravoip-g1-demo-worker
+      if [[ $FAKE_FAIL == node3 ]]; then echo dravoip-g1-demo-worker2; else echo dravoip-g1-demo-worker; fi
     elif [[ $* == *" -o jsonpath={.status.resourceClaimStatuses[0].resourceClaimName}" ]]; then
       echo "$7-endpoint-x"
     elif [[ $* == *"resourceclaim -o json relay-"* ]]; then
       # relay-3 gets relay-1 block once relay-1 is deleted.
-      if [[ $* == *relay-3* ]] && ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then echo "{\"status\": {}}"; exit; fi
-      echo "{\"metadata\": {\"uid\": \"u-${*: -1}\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"d1\"}]}}}}"
+      if [[ $* == *relay-1* && $FAKE_FAIL == unallocated ]]; then echo "{\"status\": {}}"; exit; fi
+      if [[ $* == *relay-3* && $FAKE_FAIL != allocated ]] && ! grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then
+        echo "{\"status\": {}}"
+        exit
+      fi
+      d=d1
+      if [[ $* == *relay-3* && $FAKE_FAIL == device3 ]]; then d=d2; fi
+      echo "{\"metadata\": {\"uid\": \"u-${*: -1}\"}, \"status\": {\"allocation\": {\"devices\": {\"results\": [{\"device\": \"$d\"}]}}}}"
     elif [[ $* == *"pod relay-3 -o json" ]]; then
       if [[ $FAKE_FAIL == placed ]]; then echo "{\"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\"}}"; exit; fi
+      why="1 node(s) had untolerated taint(s), 2 cannot allocate all claims."
+      if [[ $FAKE_FAIL == reason ]]; then why="3 Insufficient cpu."; fi
       echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
-        \"message\": \"0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims.\"}]}}"
+        \"message\": \"0/3 nodes are available: $why\"}]}}"
     elif [[ $* == *"pod relay-1 --ignore-not-found -o name" ]]; then
       if [[ $FAKE_FAIL == recreated ]]; then echo pod/relay-1; fi
     elif [[ $* == *"configmap voip-relays-ledger -o json" ]]; then
@@ -137,10 +161,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
   "logs -n")
     if [[ $5 != dra-voip-system ]]; then echo "relay log"; exit; fi
     # FAKE_FAIL=early prepares relay-3 claim before its block is Available.
-    free=2 prep=3
+    free=2 prep=3 from=Cooling
     if [[ $FAKE_FAIL == early ]]; then free=3 prep=2; fi
+    if [[ $FAKE_FAIL == nocool ]]; then from=Quarantined; fi
     printf "%s\n" started "dravoip-event {\"seq\": 1, \"kind\": \"prepare\"}" \
-      "dravoip-event {\"seq\": $free, \"kind\": \"block-state\", \"data\": {\"block\": \"d1\", \"to\": \"Available\"}}" \
+      "dravoip-event {\"seq\": $free, \"kind\": \"block-state\", \"data\": {\"block\": \"d1\", \"from\": \"$from\", \"to\": \"Available\"}}" \
       "dravoip-event {\"seq\": $prep, \"kind\": \"prepare-result\", \"data\": {\"claim\": \"u-relay-3-endpoint-x\", \"cdiID\": \"c\"}}" ;;
   "get pods")
     if [[ $* == *" -l app.kubernetes.io/name=dra-voip-node "* ]]; then
@@ -196,6 +221,7 @@ before() {
 repo
 KIND_NODE_IMAGE_RECORD=$tmp/none/node-image.json run "$tmp/out"
 check "demo succeeds" test "$rc" -eq 0
+check "demo with podman runs no docker" test ! -e "$tmp/log/docker"
 check "demo takes its steps in order" steps "$(printf 'demo: %s\n' 'the node image' "the call's images" 'the cluster' 'the images' \
   "the demo's manifests" 'the nft rules' 'the chart' 'the relay' 'the second relay' 'relay-3 waits' 'the call' "the relay's end" \
   'relay-3 takes the freed block' 'the summary' 'done')"
@@ -228,6 +254,7 @@ check "demo lists relay-2 after relay-1 is Ready" before "wait -n voip-ns1 --for
 check "demo lists relay-3 after relay-2 is Ready" before "wait -n voip-ns2 --for=condition=Ready pod/relay-2" "$(add voip-ns1 relay-3 "")"
 check "demo looks for relay-1 again after it is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "get -n voip-ns1 pod relay-1 --ignore-not-found"
 check "demo waits for relay-3 after relay-1 is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "wait -n voip-ns1 --for=condition=Ready pod/relay-3"
+check "demo waits for relay-3 less than the scheduler's 5 minutes" logged kubectl "wait -n voip-ns1 --for=condition=Ready pod/relay-3 --timeout=120s"
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
   "run ./test/media/cmd/g0run m01 -out $tmp/out/call -network dravoip-g1-demo -subnet 10.89.1.0/24 -relay 10.89.1.3"
@@ -305,6 +332,10 @@ check "a relay not Ready deletes the cluster" logged cluster.sh "delete dravoip-
 check "a relay not Ready shows its Pod first" has 'Pending {"waiting": {"reason": "ContainerCreating"}}'
 check "a relay not Ready shows its log" has "relay log"
 
+repo
+FAKE_FAIL=unallocated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-1 claim without a device stops demo at once" grep -qxF "demo: stopped at: the relay" "$tmp/out/steps.txt"
+
 # relay-1 does not restart, so an earlier container's end is not its end.
 repo
 FAKE_FAIL=laststate KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
@@ -320,17 +351,53 @@ FAKE_FAIL=placed KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay-3 with a node fails demo" grep -qxF "demo: stopped at: relay-3 waits" "$tmp/out/steps.txt"
 
 repo
+FAKE_FAIL=reason KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-3 Pending for another reason fails demo" has "no PodScheduled condition of relay-3 that no node can allocate its claim"
+
+repo
+FAKE_FAIL=allocated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "an allocated claim of a waiting relay-3 fails demo" has "relay-3's claim is allocated"
+
+repo
+FAKE_FAIL=relay2 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-2 on the first worker fails demo" has "relay-2 runs on dravoip-g1-demo-worker, not on dravoip-g1-demo-worker2"
+
+repo
+FAKE_FAIL=node3 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-3 on the second worker fails demo" has "relay-3 runs on dravoip-g1-demo-worker2 with d1, not on dravoip-g1-demo-worker with d1"
+
+repo
+FAKE_FAIL=device3 KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-3 on another block fails demo" has "relay-3 runs on dravoip-g1-demo-worker with d2, not on dravoip-g1-demo-worker with d1"
+
+repo
 FAKE_FAIL=recreated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay-1 created again fails demo" has "voip-controller created relay-1 again"
 
 repo
 FAKE_FAIL=early KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
-check "a Prepare of relay-3 before its block is Available fails demo" has "relay-3's claim was not prepared after d1 was Available"
+check "a Prepare of relay-3 before its block is Available fails demo" has "relay-3's claim was not prepared after d1 moved from Cooling"
+
+repo
+FAKE_FAIL=nocool KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a block Available but not from Cooling fails demo" has "relay-3's claim was not prepared after d1 moved from Cooling"
 
 repo
 FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a new kernel module fails demo" test "$rc" -eq 1
 check "a new kernel module is named" has "> nf_conntrack"
+
+repo
+CONTAINER_RUNTIME=docker KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "demo succeeds with docker" test "$rc" -eq 0
+check "demo with docker runs no podman" test ! -e "$tmp/log/podman"
+check "demo with docker calls on the IPv4 subnet of docker's network" logged go "-subnet 172.18.0.0/16 -relay 10.89.1.3"
+check "demo with docker reads the relay's image ID on its node" logged docker "exec dravoip-g1-demo-worker crictl inspecti"
+
+repo
+CONTAINER_RUNTIME=docker FAKE_FAIL=snapshotter KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "docker's containerd image store fails demo" has "the demo needs the classic store"
+check "docker's containerd image store stops demo before the cluster" test ! -e "$tmp/log/cluster.sh"
 
 run
 check "demo without OUT_DIR is a usage error" test "$rc" -eq 2
