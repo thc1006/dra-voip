@@ -19,6 +19,8 @@ package g0a
 import (
 	"net/netip"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
@@ -33,8 +35,9 @@ import (
 // the capture is whole from the connect to the first BYE. The control
 // traffic is the callee's RTP to the relay: the bridge carries what the
 // receiving UA sends (8.3). Without the caller's INVITE there is no call
-// to judge the capture by, and it returns nil.
-func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs) (*runjson.CaptureHealth, bool) {
+// to judge the capture by, and it returns nil. A call with markers has
+// no control traffic: the markers stand in for it (8.1).
+func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, c Call, legs Legs, markers []runjson.Marker) (*runjson.CaptureHealth, bool) {
 	f := health.CaptureFacts{ListeningAt: cp.Start, CaptureStart: cp.Start, CaptureEnd: cp.End, Signal: string(cp.Stop.Signal),
 		ExitCode: cp.Stop.ExitCode, ImmediateMode: cp.ImmediateMode, StatsPrinted: cp.StatsPrinted, TailComplete: cp.TailComplete,
 		CarriesSIP: true, KernelDrops: cp.KernelDrops}
@@ -70,8 +73,38 @@ func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, 
 	if tx := cp.TxDropped; tx != nil && tx.After > tx.Before {
 		out.DeliveryNote = "may-not-be-delivered"
 	}
+	if len(markers) > 0 {
+		out.Continuity = runjson.Continuity{Markers: seen(markers, udps, t)}
+		return &out, h.ReadyOK && h.StopOK && h.DropsOK && around(out.Continuity.Markers, f.ConnectAt, f.IntervalEnd)
+	}
 	whole, _ := h.Complete(f.ConnectAt, f.IntervalEnd)
 	return &out, whole
+}
+
+// seen returns markers with the time the capture saw each go to relay-1's
+// discard port, if it did.
+func seen(markers []runjson.Marker, udps []capture.UDP, t topology.Topology) []runjson.Marker {
+	out := slices.Clone(markers)
+	for i, m := range out {
+		for _, u := range udps {
+			if u.Src.Addr() == t.Injector.IP && u.Dst == netip.AddrPortFrom(t.Relays[0].IP, discardPort) && strings.HasSuffix(string(u.Payload), " "+string(m.Side)) {
+				out[i].SeenAt = new(u.At)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// around reports whether the capture saw a marker before from and one
+// after to.
+func around(markers []runjson.Marker, from, to time.Time) bool {
+	var before, after bool
+	for _, m := range markers {
+		before = before || m.Side == "before" && m.SeenAt != nil && m.SeenAt.Before(from)
+		after = after || m.Side == "after" && m.SeenAt != nil && m.SeenAt.After(to)
+	}
+	return before && after
 }
 
 // BridgeCaptureHealth returns the health of the bridge capture cp of call
@@ -83,7 +116,7 @@ func BridgeCaptureHealth(dir string, cp runjson.Capture, t topology.Topology, c 
 		return nil, false
 	}
 	_, legs, _ := sipCall(udps, t, c)
-	return captureHealth(cp, udps, t, c, legs)
+	return captureHealth(cp, udps, t, c, legs, nil)
 }
 
 // callTimes returns the capture times of call c's first INVITE from the
