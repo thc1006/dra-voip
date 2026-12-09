@@ -320,11 +320,11 @@ for n in "$ns" "$ns2"; do
   jq -r --arg f "ledger-$n.json" '"\($f): the relay ledger of voip-controller: " +
     (.data // {} | to_entries | map("\(.key)=\(.value)") | join(" "))' "$out/summary/ledger-$n.json" >>"$out/summary/summary.txt"
 done
-# In the event log of the worker's dra-voip-node, the block was Available
-# again before relay-3's claim was prepared.
+# In the event log of the worker's dra-voip-node, the block moved from
+# Cooling to Available before relay-3's claim was prepared.
 jq -s -e --arg b "$device" --arg c "$(jq -r .metadata.uid <<<"$claim3")" '
-  ([.[] | select(.kind == "block-state" and .data.block == $b and .data.to == "Available") | .seq] | max) as $free |
+  ([.[] | select(.kind == "block-state" and .data.block == $b and .data.from == "Cooling" and .data.to == "Available") | .seq] | max) as $free |
   ([.[] | select(.kind == "prepare-result" and .data.claim == $c and .data.cdiID != null) | .seq] | min) as $prep |
   $free != null and $prep != null and $free < $prep' "$out/summary/node-$worker-events.jsonl" >/dev/null ||
-  fail "relay-3's claim was not prepared after $device was Available; see $out/summary/node-$worker-events.jsonl"
+  fail "relay-3's claim was not prepared after $device moved from Cooling to Available; see $out/summary/node-$worker-events.jsonl"
 step "done"

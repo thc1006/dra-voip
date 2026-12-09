@@ -27,10 +27,11 @@
 # gives it another reason to wait, FAKE_FAIL=allocated allocates its claim
 # while it waits, FAKE_FAIL=node3 and FAKE_FAIL=device3 start it on another
 # worker or device, FAKE_FAIL=early prepares relay-3's claim before its
-# block is Available, FAKE_FAIL=recreated shows relay-1 again after it is
-# gone, FAKE_FAIL=kamailio removes the Kamailio image and FAKE_FAIL=modules
-# loads a kernel module. $FAKE_LOG/all logs every fake's calls in order.
-# Set VERBOSE=1 to print passing checks too.
+# block is Available, FAKE_FAIL=nocool makes the block Available from
+# another state than Cooling, FAKE_FAIL=recreated shows relay-1 again
+# after it is gone, FAKE_FAIL=kamailio removes the Kamailio image and
+# FAKE_FAIL=modules loads a kernel module. $FAKE_LOG/all logs every fake's
+# calls in order. Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -156,10 +157,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
   "logs -n")
     if [[ $5 != dra-voip-system ]]; then echo "relay log"; exit; fi
     # FAKE_FAIL=early prepares relay-3 claim before its block is Available.
-    free=2 prep=3
+    free=2 prep=3 from=Cooling
     if [[ $FAKE_FAIL == early ]]; then free=3 prep=2; fi
+    if [[ $FAKE_FAIL == nocool ]]; then from=Quarantined; fi
     printf "%s\n" started "dravoip-event {\"seq\": 1, \"kind\": \"prepare\"}" \
-      "dravoip-event {\"seq\": $free, \"kind\": \"block-state\", \"data\": {\"block\": \"d1\", \"to\": \"Available\"}}" \
+      "dravoip-event {\"seq\": $free, \"kind\": \"block-state\", \"data\": {\"block\": \"d1\", \"from\": \"$from\", \"to\": \"Available\"}}" \
       "dravoip-event {\"seq\": $prep, \"kind\": \"prepare-result\", \"data\": {\"claim\": \"u-relay-3-endpoint-x\", \"cdiID\": \"c\"}}" ;;
   "get pods")
     if [[ $* == *" -l app.kubernetes.io/name=dra-voip-node "* ]]; then
@@ -364,7 +366,11 @@ check "a relay-1 created again fails demo" has "voip-controller created relay-1 
 
 repo
 FAKE_FAIL=early KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
-check "a Prepare of relay-3 before its block is Available fails demo" has "relay-3's claim was not prepared after d1 was Available"
+check "a Prepare of relay-3 before its block is Available fails demo" has "relay-3's claim was not prepared after d1 moved from Cooling"
+
+repo
+FAKE_FAIL=nocool KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a block Available but not from Cooling fails demo" has "relay-3's claim was not prepared after d1 moved from Cooling"
 
 repo
 FAKE_FAIL=modules KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
