@@ -28,6 +28,7 @@ jobs:
       images: ${{ steps.filter.outputs.images }}
       image-names: ${{ steps.filter.outputs.image-names }}
       media: ${{ steps.filter.outputs.media }}
+      smoke: ${{ steps.filter.outputs.smoke }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,12 +43,12 @@ jobs:
         run: |
           # all is the G0 images; the Go images are named.
           every='all dra-voip-node voip-controller voip-relay'
-          code=true images=true media=true workflows=true image_names=$every
+          code=true images=true media=true smoke=true workflows=true image_names=$every
           changed=$RUNNER_TEMP/changed
           # HEAD is the pull request merge commit; its first parent is the base tip.
           if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
             git -c core.quotePath=false diff -z --no-renames --name-only HEAD^1 HEAD >"$changed"; then
-            code=false images=false media=false workflows=false image_names=''
+            code=false images=false media=false smoke=false workflows=false image_names=''
             all_images=false
             count=0
             while IFS= read -r -d '' f; do
@@ -90,11 +91,17 @@ jobs:
               case $f in
                 test/media/* | config/* | go.mod | go.sum) media=true ;;
               esac
+              # The smoke call also needs the pjsua and RTPengine images and
+              # the evidence mask.
+              case $f in
+                test/media/* | config/* | go.mod | go.sum | images/pjsua/* | images/rtpengine/* | \
+                  hack/build-images.sh | hack/build-inputs_test.sh | hack/verify-evidence-mask.sh) smoke=true ;;
+              esac
               case $f in
                 .github/*) workflows=true ;;
               esac
               case $f in
-                .github/workflows/ci.yml) code=true images=true media=true workflows=true all_images=true ;;
+                .github/workflows/ci.yml) code=true images=true media=true smoke=true workflows=true all_images=true ;;
               esac
             done <"$changed"
             if [[ $all_images == true ]]; then
@@ -105,7 +112,7 @@ jobs:
             echo "::warning::cannot list the changed files; running every gate"
           fi
           printf '%s\n' "code=$code" "images=$images" "image-names=${image_names# }" \
-            "media=$media" "workflows=$workflows" |
+            "media=$media" "smoke=$smoke" "workflows=$workflows" |
             tee -a "$GITHUB_OUTPUT"
 
   # No path condition: make verify checks files anywhere in the tree.
@@ -486,6 +493,63 @@ jobs:
       # TestLateInvite2xxAfterDelete needs the images.
       - run: go test -tags g0a -skip '^TestLateInvite2xxAfterDelete$' ./test/media/g0a/
 
+  # Runs the G0a smoke call, TestM01Smoke, on the runner's docker with the
+  # pjsua and RTPengine images built here, and uploads its run directory
+  # once the evidence mask passes. The images are not uploaded.
+  g0a-docker:
+    needs: changes
+    if: needs.changes.outputs.smoke == 'true'
+    runs-on: ubuntu-24.04
+    # The images job builds the two images in 4 minutes with podman, and
+    # go test ends the smoke within its 10 minute -timeout.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CONTAINER_RUNTIME: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the pjsua and RTPengine images
+        run: hack/build-images.sh pjsua rtpengine
+      # The smoke run pulls nothing.
+      - name: Pull the Kamailio image
+        run: |
+          image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
+          if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
+            echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
+            exit 1
+          fi
+          docker pull "$image"
+      # The test prints the smoke checks only when one fails, so they are
+      # printed after a pass. A name that matches no test fails the step.
+      - name: Run the smoke call
+        id: smoke
+        run: |
+          go test -count=1 -tags g0a -v -run '^TestM01Smoke$' ./test/media/g0a/cli/ 2>&1 |
+            tee "$RUNNER_TEMP/smoke.log"
+          grep -q '^--- PASS: TestM01Smoke ' "$RUNNER_TEMP/smoke.log"
+          cat _output/g0a/*/smoke.txt
+      # Artifacts are public, so the run directory is uploaded only when the
+      # mask finds no host detail in it, also after a failed call.
+      - name: Check the evidence mask
+        id: mask
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: hack/verify-evidence-mask.sh _output/g0a
+      - name: Upload the smoke evidence
+        if: ${{ !cancelled() && steps.mask.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: g0a-docker-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _output/g0a/
+          if-no-files-found: error
+          retention-days: 14
+
   # Builds and smoke-tests the changed images, and runs the pjsua wrapper test
   # when pjsua is one of them and the clock probe test when nft-helper is.
   # Nothing is pushed or cached; only the text records of the builds are
@@ -625,7 +689,7 @@ jobs:
 
   # The only required check. Skipped jobs pass; failed or cancelled ones do not.
   ci-ok:
-    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, images, kind, dco]
+    needs: [changes, verify, lint, vuln, unit, workflow-lint, media, g0a-docker, images, kind, dco]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

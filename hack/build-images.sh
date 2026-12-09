@@ -26,7 +26,7 @@
 # buildLog the name of the attempt's log in _output/images.
 # all is the G0 images. The Go images build from an export of HEAD with its
 # modules vendored, without a network, and are tagged with HEAD's commit.
-# CONTAINER_RUNTIME selects podman (default) or docker; CI runs only podman.
+# CONTAINER_RUNTIME selects podman (default) or docker; CI runs both.
 
 set -o errexit -o nounset -o pipefail
 
