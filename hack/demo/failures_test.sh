@@ -17,9 +17,10 @@
 # Usage: hack/demo/failures_test.sh
 #
 # Runs hack/demo/failures.sh in a copy of the repository with a fake
-# cluster.sh, and fake kubectl, podman and sleep on PATH, so no cluster is
-# needed. FAKE_TAINT2 is the dra.voip/state taint of dev-z, worker2's
-# device, FAKE_BQS the number of its BlockQuarantines, FAKE_EXIT2 the exit
+# cluster.sh, and fake kubectl, podman, docker and sleep on PATH, so no
+# cluster is needed. Some cases run with CONTAINER_RUNTIME=docker.
+# FAKE_TAINT2 is the dra.voip/state taint of dev-z, worker2's device,
+# FAKE_BQS the number of its BlockQuarantines, FAKE_EXIT2 the exit
 # code of relay-2, none if empty, FAKE_RELAY4 the PodScheduled reason of
 # relay-4, all after the bind. FAKE_BEFORE names what is wrong before the
 # bind, none if empty: the device is quarantined, it has a quarantine (a
@@ -61,8 +62,8 @@ cp "$hack/failures.sh" "$r/hack/demo/"
 fake "$r" hack/kind/cluster.sh ''
 fake "$tmp/bin" go ''
 # prepared: dravoip-prepare ran, as often as the first argument says if any.
-fake "$tmp/bin" prepared '(($(grep -c "timeout 60 dravoip-prepare" "$FAKE_LOG/podman" 2>/dev/null) >= ${1:-1}))'
-fake "$tmp/bin" podman 'cdi=dra.voip/endpoint=claim-c-1 hash=h1
+fake "$tmp/bin" prepared '(($(grep -c "timeout 60 dravoip-prepare" "$FAKE_LOG/${CONTAINER_RUNTIME:-podman}" 2>/dev/null) >= ${1:-1}))'
+runtime='cdi=dra.voip/endpoint=claim-c-1 hash=h1
 case "$3 $4" in
   "timeout 60")
     if [[ $FAKE_PREPARE == reply ]] && prepared 2; then cdi=other; fi
@@ -74,8 +75,10 @@ case "$3 $4" in
     if [[ $FAKE_PREPARE == files ]] && prepared; then hash=h2; fi
     echo "$hash  $4" ;;
 esac'
+fake "$tmp/bin" podman "$runtime"
+fake "$tmp/bin" docker "$runtime"
 # bound: the perl process bound worker2's port.
-fake "$tmp/bin" bound 'grep -q perl "$FAKE_LOG/podman" 2>/dev/null'
+fake "$tmp/bin" bound 'grep -q perl "$FAKE_LOG/${CONTAINER_RUNTIME:-podman}" 2>/dev/null'
 fake "$tmp/bin" sleep ''
 fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get pod")
@@ -226,6 +229,12 @@ check "the slice before the loss is written down" test "$(jq -c 'map(.name, .res
 check "the slice after the loss is written down" test -s "$tmp/out/slices-after-loss.json"
 check "the end is written down" test "$(tail -1 "$tmp/out/failures.txt")" == "failures: done"
 check "the cluster is deleted" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
+check "failures with podman run no docker" test ! -e "$tmp/log/docker"
+
+CONTAINER_RUNTIME=docker run "$tmp/out"
+check "all failures are stopped with docker" test "$rc" -eq 0
+check "failures with docker run no podman" test ! -e "$tmp/log/podman"
+check "the worker loses state.db with docker" logged docker "exec dravoip-g1-demo-worker rm /var/lib/dra-voip/state.db"
 
 FAKE_BEFORE=quarantined run "$tmp/out"
 check "a block quarantined before the bind fails" has "dev-z is not Starting before the bind"
@@ -240,6 +249,9 @@ FAKE_TAINT2=Starting run "$tmp/out"
 check "a block not quarantined fails" has "dev-z is not Quarantined 15 s after a socket was bound to 10.0.0.2:20255"
 check "a block not quarantined writes down worker2's UDP sockets" logged podman "exec dravoip-g1-demo-worker2 cat /proc/net/udp"
 check "a block not quarantined writes down worker2's node log" logged kubectl "logs -n dra-voip-system --tail=-1"
+
+CONTAINER_RUNTIME=docker FAKE_TAINT2=Starting run "$tmp/out"
+check "a block not quarantined with docker writes down worker2's UDP sockets" logged docker "exec dravoip-g1-demo-worker2 cat /proc/net/udp"
 
 FAKE_BQS=0 run "$tmp/out"
 check "no BlockQuarantine fails" has "0 BlockQuarantines of dev-z, want 1"
