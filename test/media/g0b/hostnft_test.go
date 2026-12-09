@@ -1,0 +1,159 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// fakeHostNftclock answers as nftclock does: each inject at 1 s, and a
+// listing of the lab table with a count per rule.
+const fakeHostNftclock = `while read -r verb rest; do
+	case $verb in
+	inject) echo "inject ${rest%% *} 1000000000 1000500000" ;;
+	list) printf '%s\n' "$LISTING"; echo end ;;
+	esac
+done`
+
+// hostNFTDeps fakes the lab host's sudo nft, with the table it lists
+// before and after the reload, and a build that loaded table.nft.
+func hostNFTDeps(t *testing.T, before, after string) (Deps, *[]string) {
+	t.Helper()
+	state := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(state, "builds", "b1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	table := lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1"})
+	if err := os.WriteFile(filepath.Join(state, "builds", "b1", "table.nft"), []byte(table), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var cmds []string
+	loaded := false
+	d := Deps{StateDir: state, Build: lab.BuildRecord{BuildID: "b1"}, Now: func() time.Time { return time.Unix(0, 0) },
+		Sleep: func(context.Context, time.Duration) error { return nil }}
+	d.Exec = func(_ context.Context, argv []string, stdin []byte) ([]byte, []byte, error) {
+		line := strings.Join(argv, " ")
+		cmds = append(cmds, line)
+		switch line {
+		case "sudo -n -- nft -f -":
+			loaded = string(stdin) == table
+		case "sudo -n -- nft -s list table bridge dravoip_lab":
+			if loaded {
+				return []byte(after), nil, nil
+			}
+			return []byte(before), nil, nil
+		}
+		return []byte("{}"), nil, nil
+	}
+	return d, &cmds
+}
+
+// fakeNftclockBeside puts a file nftclock beside the test binary, where
+// the root allowlist wants it, and runs the fake nftclock in its place.
+func fakeNftclockBeside(t *testing.T) (bin string, argv *[]string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin = filepath.Join(filepath.Dir(exe), "nftclock")
+	if err := os.WriteFile(bin, []byte("nftclock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(bin) })
+	var got []string
+	old := hostCommand
+	hostCommand = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		got = append([]string{name}, args...)
+		return exec.CommandContext(ctx, "sh", "-c", fakeHostNftclock)
+	}
+	t.Cleanup(func() { hostCommand = old })
+	return bin, &got
+}
+
+func TestHostNFT(t *testing.T) {
+	bin, argv := fakeNftclockBeside(t)
+	listing := "table bridge dravoip_lab {\n\tchain pre {\n\t\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n\t}\n}\n"
+	t.Setenv("LISTING", `iifname "lm-ua-1" counter packets 412 bytes 82400 drop comment "dravoip:pre-block"
+iifname "lm-ua-1" counter packets 0 bytes 0 drop comment "dravoip:block"`)
+	d, cmds := hostNFTDeps(t, listing, listing)
+	dir := t.TempDir()
+	h, err := startHostNFT(t.Context(), d, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"sudo", "-n", "--", bin, "-a", "-nft", "/usr/sbin/nft"}; !slices.Equal(*argv, want) {
+		t.Errorf("nftclock argv %q, want %q", *argv, want)
+	}
+	rule := `add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.0.21 counter drop comment `
+	ts := []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: rule + `"dravoip:pre-block"`},
+		{After: 8 * time.Second, ID: "block", Kind: "port-block", Rule: rule + `"dravoip:block"`}}
+	connect := func(context.Context) (time.Time, error) { return time.Unix(0, 0), nil }
+	if err := h.inject(t.Context(), connect, ts); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var ins []runjson.Injection
+	b, err := os.ReadFile(filepath.Join(dir, injectionsFile))
+	if err == nil {
+		err = json.Unmarshal(b, &ins)
+	}
+	sum, _ := os.ReadFile(filepath.Join(dir, nftclockSum))
+	if err != nil || len(ins) != 2 || len(sum) != 65 {
+		t.Fatalf("injections %+v, %v; nftclock %q", ins, err, sum)
+	}
+	for i, want := range []int64{412, 0} {
+		if in := ins[i]; !in.Observed || in.Host != lab.HostRole || in.NFTCounter == nil || in.NFTCounter.After != want {
+			t.Errorf("injection %d: %+v, want observed on %s with %d packets", i, in, lab.HostRole, want)
+		}
+	}
+	if !slices.Contains(*cmds, "sudo -n -- nft -f -") {
+		t.Errorf("the table was not reloaded: %q", *cmds)
+	}
+}
+
+func TestHostNFTTableErrors(t *testing.T) {
+	fakeNftclockBeside(t)
+	clean := "chain pre {\n\tiifname \"lm-ua-1\" ether type 0x88b5 counter comment \"dravoip:probe\"\n}\n"
+	left := clean + "\tiifname \"lm-ua-1\" counter drop comment \"dravoip:block\"\n"
+	d, _ := hostNFTDeps(t, left, clean)
+	if _, err := startHostNFT(t.Context(), d, t.TempDir()); err == nil || !strings.Contains(err.Error(), "earlier run") {
+		t.Errorf("a table with a rule left: %v, want an error", err)
+	}
+	d, _ = hostNFTDeps(t, clean, left)
+	h, err := startHostNFT(t.Context(), d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.stop(t.Context()); err == nil || !strings.Contains(err.Error(), "restore the lab table") {
+		t.Errorf("a table that lists otherwise after the reload: %v, want an error", err)
+	}
+}
