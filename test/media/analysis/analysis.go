@@ -97,11 +97,13 @@ type Direction struct {
 }
 
 // Frame is where a frame of a received packet is in the recording, and
-// how it was placed there.
+// how it was placed there. Seq and Timestamp name the packet: Seq alone
+// repeats after 65536 packets, about 22 minutes.
 type Frame struct {
-	Seq uint16 `json:"seq"`
-	// Frame is 0 or 1, the packet's first or second 80 samples.
-	Frame  int    `json:"frame"`
+	Seq       uint16 `json:"seq"`
+	Timestamp uint32 `json:"timestamp"`
+	// Half is 0 or 1, the packet's first or second 80 samples.
+	Half   int    `json:"half"`
 	Method string `json:"method"`
 	// Pos is -1 if unplaced; Lo and Hi bound it.
 	Pos int64 `json:"pos"`
@@ -115,7 +117,8 @@ var methods = [...]string{align.Unplaced: "unplaced", align.Exact: "exact", alig
 func Frames(recv align.Stream, placed []align.Placed) []Frame {
 	var out []Frame
 	for _, p := range placed {
-		out = append(out, Frame{recv.Pkts[p.Pkt].Seq, p.Frame, methods[p.Method], p.Pos, p.Lo, p.Hi})
+		pkt := recv.Pkts[p.Pkt]
+		out = append(out, Frame{pkt.Seq, pkt.TS, p.Frame, methods[p.Method], p.Pos, p.Lo, p.Hi})
 	}
 	return out
 }
@@ -136,12 +139,15 @@ func CoverageOf(r grid.PassResult) *Coverage {
 	return &Coverage{r.Participating, r.Nominal, r.SubOnly, r.Unchecked, r.LongestUnchecked}
 }
 
-// Tail is judge.Tail's start of the negative window, with the jitter
-// buffer delay of the last packet before the injection and the bounds of
+// Tail is judge.Tail's start of the negative window and its anchor, with
+// the jitter buffer delay of the last packet before the injection and the bounds of
 // the widest anchor gap from the injection to the window.
 type Tail struct {
 	Frame   int64 `json:"frame"`
 	Derived bool  `json:"derived"`
+	// Anchor is the poll index of the anchor that bounds a derived tail,
+	// -1 if none.
+	Anchor int `json:"anchor"`
 	// Lag is a derived tail's lag in callbacks.
 	Lag int64 `json:"lag"`
 	// Delay is nil when that packet was not placed.
