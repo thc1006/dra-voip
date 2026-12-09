@@ -18,6 +18,7 @@ package g0b
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -161,5 +163,32 @@ func TestSelfTest5(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.QueryFile)); err != nil || string(b) != "d6:result2:oke" {
 		t.Errorf("%s: %q, %v", g0a.QueryFile, b, err)
+	}
+}
+
+func TestSelfTest4b(t *testing.T) {
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "selftest", Variant: "4b"}}, topology.G0b(), m01)
+	if err != nil || su.tool != "injector" || !slices.Equal(su.timed, []g0a.Timed{{After: 5 * time.Second, ID: "foreign", Kind: "foreign-rtp"}}) {
+		t.Fatalf("setup %+v, %v; want the injector's foreign RTP at 5 s", su, err)
+	}
+	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
+		return "sent 7 160 1000000000\nsent 8 320 1020000000\n", "", nil
+	}}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
+	inv := sipmsg.Message{Body: []byte("v=0\r\no=- 1 1 IN IP4 10.77.0.21\r\ns=-\r\nc=IN IP4 10.77.0.21\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n")}
+	in, err := sendForeign(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", inv, nil, 13*time.Second)
+	if err != nil || !in.Observed || in.Host != "ua-2" || in.Kind != "foreign-rtp" {
+		t.Errorf("injection %+v, %v; want observed on ua-2", in, err)
+	}
+	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/injector foreign -from 10.77.0.25 -to 10.77.0.21:4000 -duration 13s") {
+		t.Errorf("commands %q", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "injections", "foreign.readings.txt")); err != nil || !strings.HasPrefix(string(b), "sent 7 ") {
+		t.Errorf("readings %q, %v", b, err)
+	}
+	in, err = sendForeign(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", sipmsg.Message{}, errors.New("no INVITE"), 13*time.Second)
+	if err != nil || in.Observed || in.NotObservedReason != "no INVITE" || len(f.argvs()) != 1 {
+		t.Errorf("without the offer: %+v, %v, commands %q; want it recorded as not sent", in, err, f.argvs())
 	}
 }

@@ -56,7 +56,9 @@ func (it *Item) ExtraClock() []string {
 // wrapper, whether the callee records, whether its wrapper kills it, the
 // rules it loads on the lab host or the stop of relay-1 after the
 // connect, what T1 holds back from before the call until its unblock,
-// whether pidwatch watches relay-1, and the call's duration if not c's.
+// whether pidwatch watches relay-1, the call's duration if not c's, and
+// the lab tool it runs on a VM: ngquery on relay-1's, the injector on
+// its own.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
@@ -67,6 +69,7 @@ type setup struct {
 	hold      string
 	watch     bool
 	duration  time.Duration
+	tool      string
 }
 
 // stopAt is the stop of relay-1 after the connect.
@@ -127,7 +130,10 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	}
 	if it.CaseID == "selftest" && it.Variant == "5" {
 		return setup{kamailio: kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.ForceTranscoding}},
-			timed: []g0a.Timed{{After: g0a.QueryAfter, ID: queryID}}}, nil
+			timed: []g0a.Timed{{After: g0a.QueryAfter, ID: queryID}}, tool: "ngquery"}, nil
+	}
+	if it.CaseID == "selftest" && it.Variant == "4b" {
+		return setup{timed: []g0a.Timed{{After: g0a.QueryAfter, ID: foreignID, Kind: "foreign-rtp"}}, tool: "injector"}, nil
 	}
 	if v, ok := g0a.SelfTests[it.Variant]; ok && it.CaseID == "selftest" {
 		return setup{kamailio: v}, nil

@@ -334,10 +334,11 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	su, _ := setupOf(rc.Item, t, c) // checked by uaRuns
 	var h *hostNFT
 	var w *relayWatch
+	var sent []runjson.Injection // by a tool on a VM
 	defer func() {
 		sctx, cancel := stopContext(ctx)
 		defer cancel()
-		err = errors.Join(err, endInjections(sctx, rc, h, w))
+		err = errors.Join(err, endInjections(sctx, rc, h, w, sent))
 	}()
 	if su.watch {
 		// Long enough for a stop 2 s before the end of a call that
@@ -357,10 +358,14 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 	}
 	tools := path.Join(RunsDir, rc.RunID+"-tools")
-	if slices.ContainsFunc(su.timed, func(t g0a.Timed) bool { return t.ID == queryID }) {
-		vm, _ := o.d.Lab.HostOf(t.Relays[0].Name)
+	if su.tool != "" {
+		host := t.Injector.Name
+		if su.tool == "ngquery" {
+			host = t.Relays[0].Name
+		}
+		vm, _ := o.d.Lab.HostOf(host)
 		defer func() { _, _ = o.d.vm(context.WithoutCancel(ctx), vm.Name, "rm", "-rf", "--", tools) }()
-		if err := pushTool(ctx, o.d, rc.Dir, vm, "ngquery", tools); err != nil {
+		if err := pushTool(ctx, o.d, rc.Dir, vm, su.tool, tools); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -397,6 +402,12 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			switch {
 			case tm.Kind == "stop-relay":
 				return w.stop(ctx)
+			case tm.Kind == "foreign-rtp":
+				// It ends 2 s before the caller hangs up.
+				inv, err := g0a.CallerInvite(ctx, pcap, t, c, ended)
+				in, err := sendForeign(ctx, o.d, rc, tools, inv, err, c.Duration-g0a.QueryAfter-2*time.Second)
+				sent = append(sent, in)
+				return err
 			case tm.ID == queryID:
 				inv, err := g0a.CallerInvite(ctx, pcap, t, c, ended)
 				if err != nil {
@@ -422,8 +433,9 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 }
 
 // endInjections ends what injected in run rc, nftclock h and pidwatch w,
-// either of them nil, and keeps their injections in one record.
-func endInjections(ctx context.Context, rc RunContext, h *hostNFT, w *relayWatch) error {
+// either of them nil, and keeps their injections in one record, with
+// those sent from a VM.
+func endInjections(ctx context.Context, rc RunContext, h *hostNFT, w *relayWatch, sent []runjson.Injection) error {
 	var ins []runjson.Injection
 	var errs []error
 	if h != nil {
@@ -437,7 +449,7 @@ func endInjections(ctx context.Context, rc RunContext, h *hostNFT, w *relayWatch
 		}
 		errs = append(errs, err)
 	}
-	if h != nil || w != nil {
+	if ins = append(ins, sent...); len(ins) > 0 {
 		errs = append(errs, lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), ins))
 	}
 	return errors.Join(errs...)
