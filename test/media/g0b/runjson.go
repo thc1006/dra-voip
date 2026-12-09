@@ -30,9 +30,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -52,7 +54,13 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	ref := refs(r.Files)
-	r.Smoke = smokeChecks(s)
+	if s.Item == nil {
+		r.Smoke = smokeChecks(s)
+	} else {
+		r.Outcome = notJudged(s.Item, r.NotStarted)
+		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), "baseline"
+		r.Seed, r.OracleSHA256 = &runjson.Seed{Value: s.Item.Seed}, runjson.SHA256(s.Item.OracleSHA256)
+	}
 	r.Build = build(s, d)
 	images, err := buildImages(d, rc.Dir)
 	if err != nil {
@@ -100,6 +108,17 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		r.UAs, r.Relays, err = processes(d, c, ref)
 	}
 	return r, err
+}
+
+// notJudged is the outcome of a run of it that nothing judged: what it
+// declares, and that the run does not count when it did not start.
+func notJudged(it *Item, notStarted []runjson.Reason) *runjson.Outcome {
+	o, _ := baseline.Outcome(it.Item, baseline.Seen{})
+	o.Reasons, o.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
+	if len(notStarted) > 0 {
+		o.Reasons, o.NotCounted = notStarted, notStarted
+	}
+	return &o
 }
 
 // bridgeCapture is the capture of the lab's media bridge by the lab host's
@@ -645,7 +664,8 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	}
 	list = append(list, fileEntry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, fileEntry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"})
 	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
-		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
+		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
+		fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})
 	// The images we build that a G0b run uses.
 	for _, im := range []string{"pjsua", "rtpengine"} {
 		list = append(list, fileEntry{im + "-sbom", "sbom", "images/" + im + "/sbom.txt"})

@@ -25,6 +25,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/config/kamailio"
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -549,6 +551,38 @@ func TestEvidenceSmokeScope(t *testing.T) {
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || r.Smoke[0].OK ||
 		r.Smoke[0].Error != "precondition/lab-table: missing; execution/call: pjsua exited 1" || r.Smoke[2].OK {
 		t.Errorf("a run held back: %v, %+v", err, r.Smoke)
+	}
+}
+
+func TestEvidenceItem(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	items := baseline.Items("g0b")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "selftest" && it.Variant == "1" })]
+	s.Item = &Item{Item: it, Seed: 7, OracleSHA256: strings.Repeat("e", 64)}
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	s.Verdict = Judge(s, nil, nil, nil)
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Purpose != "baseline" || r.CaseID != it.CaseID || r.Variant != runjson.Variant(it.Variant) || r.Seed.Value != 7 ||
+		r.OracleSHA256 != runjson.SHA256(s.Item.OracleSHA256) || r.Smoke != nil {
+		t.Errorf("identity: %s %s %s %+v %s, smoke %+v", r.Purpose, r.CaseID, r.Variant, r.Seed, r.OracleSHA256, r.Smoke)
+	}
+	if o := r.Outcome; o == nil || o.Declared != it.Declared || o.Holds || !slices.Equal(o.Reasons, []runjson.Reason{"execution/not-judged: g0run does not judge runs"}) {
+		t.Errorf("outcome %+v", o)
+	}
+	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool { return f.ID == "kamailio-variant" }) {
+		t.Errorf("no kamailio-variant in %+v", r.Files)
+	}
+	// The fake run's files make it invalid, but not in these fields.
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(purpose|caseID|variant|seed|oracleSHA256|outcome|smoke)\b`).MatchString(err.Error()) {
+		t.Errorf("run.json: %v", err)
+	}
+	// A run that did not start does not count, for the reasons it gives.
+	s.Gates.NotStarted = []string{"precondition/lab-table: missing"}
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !slices.Equal(r.Outcome.NotCounted, r.NotStarted) || len(r.NotStarted) != 1 {
+		t.Errorf("not started: %v, %+v", err, r.Outcome)
 	}
 }
 
