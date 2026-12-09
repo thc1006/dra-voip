@@ -116,13 +116,31 @@ func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.Inje
 		return r.step("hash injector", herr)
 	}
 	r.logf("injector %s, sha256 %s", bin, sum)
-	role := hostRole()
-	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "injector", Host: runjson.Name(role),
-		Clock: "CLOCK_REALTIME@" + role, Readings: runjson.ID(id + "-readings")}
 	var out []byte
 	if err == nil {
 		out, err = r.runInjector(ctx, bin, caps, args...)
 	}
+	in := InjectorSends(id, kind, out, err, hostRole())
+	if in.Observed {
+		// No ε_rel: the host's clock is the main timeline.
+		width := float64(in.EMax.Sub(*in.EMin)) / float64(time.Millisecond)
+		in.EMinMain, in.EMaxMain, in.WidthMs = in.EMin, in.EMax, &width
+	}
+	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
+	r.logf("inject %s: observed %v %s", id, in.Observed, in.NotObservedReason)
+	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
+	if werr == nil {
+		werr = os.WriteFile(filepath.Join(r.dir, "injections", id+".readings.txt"), out, 0o644)
+	}
+	return r.step("write "+string(in.Readings), werr)
+}
+
+// InjectorSends is injection id of kind that the injector, on host's
+// clock, printed as out, exiting with err: observed from its first send to
+// its second, which bound the first packet's, once it sent two.
+func InjectorSends(id string, kind runjson.InjectionKind, out []byte, err error, host string) runjson.Injection {
+	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "injector", Host: runjson.Name(host),
+		Clock: "CLOCK_REALTIME@" + host, Readings: runjson.ID(id + "-readings")}
 	var sent []time.Time
 	for l := range strings.Lines(string(out)) {
 		if f := strings.Fields(l); len(f) == 4 && f[0] == "sent" {
@@ -136,17 +154,10 @@ func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.Inje
 	}
 	if err != nil {
 		in.NotObservedReason = err.Error()
-	} else {
-		width := float64(sent[1].Sub(sent[0])) / float64(time.Millisecond)
-		in.Observed, in.EMin, in.EMax, in.EMinMain, in.EMaxMain, in.WidthMs = true, &sent[0], &sent[1], &sent[0], &sent[1], &width
+		return in
 	}
-	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
-	r.logf("inject %s: %d packets sent, %v", id, len(sent), err)
-	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
-	if werr == nil {
-		werr = os.WriteFile(filepath.Join(r.dir, "injections", id+".readings.txt"), out, 0o644)
-	}
-	return r.step("write "+string(in.Readings), werr)
+	in.Observed, in.EMin, in.EMax = true, &sent[0], &sent[1]
+	return in
 }
 
 // runInjector runs injector, at host path bin, with args in a one-shot

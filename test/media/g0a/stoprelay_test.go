@@ -330,3 +330,24 @@ func TestPidwatchStop(t *testing.T) {
 		}
 	}
 }
+
+func TestInjectorSends(t *testing.T) {
+	for _, tc := range []struct {
+		out      string
+		err      error
+		observed bool
+		why      string
+	}{
+		{"sent 1 160 1000\nsent 2 320 21000\nsent 3 480 41000\n", nil, true, ""},
+		{"sent 1 160 1000\n", nil, false, "1 packets sent"},
+		{"", errors.New("no SDP"), false, "no SDP"},
+	} {
+		in := InjectorSends("foreign", "foreign-rtp", []byte(tc.out), tc.err, "ua-2")
+		if in.Observed != tc.observed || in.NotObservedReason != tc.why || in.Host != "ua-2" || in.Readings != "foreign-readings" {
+			t.Errorf("%q: %+v", tc.out, in)
+		}
+		if in.Observed && (in.EMin.UnixNano() != 1000 || in.EMax.UnixNano() != 21000) {
+			t.Errorf("%q: [%v, %v], want the first two sends", tc.out, in.EMin, in.EMax)
+		}
+	}
+}
