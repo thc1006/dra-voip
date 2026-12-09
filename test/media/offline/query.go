@@ -1,0 +1,156 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package offline
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/rtp"
+)
+
+// parseQuery reads the bencoded reply to an NG query: the codec and flags
+// of each media under each tag.
+func parseQuery(b []byte) (judge.Query, error) {
+	v, n, err := bdecode(b, 0)
+	if err == nil && n != len(b) {
+		err = errors.New("data after the reply")
+	}
+	if err != nil {
+		return judge.Query{}, err
+	}
+	reply, _ := v.(map[string]any)
+	tags, ok := reply["tags"].(map[string]any)
+	if !ok {
+		return judge.Query{}, errors.New("no tags in the reply")
+	}
+	var q judge.Query
+	for _, tag := range tags {
+		t, _ := tag.(map[string]any)
+		medias, _ := t["medias"].([]any)
+		for _, m := range medias {
+			md, _ := m.(map[string]any)
+			codec, _ := md["codec"].(string)
+			var flags []string
+			fl, _ := md["flags"].([]any)
+			for _, f := range fl {
+				s, _ := f.(string)
+				flags = append(flags, s)
+			}
+			q.Medias = append(q.Medias, judge.QueryMedia{Codec: codec, Flags: flags})
+		}
+	}
+	return q, nil
+}
+
+// bdecode decodes the bencoded value at b[i:] into a string, an int64, a
+// list or a dictionary, and returns it with the index after it.
+func bdecode(b []byte, i int) (any, int, error) {
+	if i >= len(b) {
+		return nil, i, errors.New("bencode cut short")
+	}
+	switch c := b[i]; {
+	case c == 'i':
+		end := bytes.IndexByte(b[i:], 'e')
+		if end < 0 {
+			return nil, i, errors.New("bencode integer cut short")
+		}
+		n, err := strconv.ParseInt(string(b[i+1:i+end]), 10, 64)
+		return n, i + end + 1, err
+	case c == 'l' || c == 'd':
+		var list []any
+		dict := map[string]any{}
+		for i++; i < len(b) && b[i] != 'e'; {
+			var k, v any
+			var err error
+			if c == 'd' {
+				if k, i, err = bdecode(b, i); err != nil {
+					return nil, i, err
+				}
+			}
+			if v, i, err = bdecode(b, i); err != nil {
+				return nil, i, err
+			}
+			if c == 'l' {
+				list = append(list, v)
+				continue
+			}
+			key, ok := k.(string)
+			if !ok {
+				return nil, i, errors.New("bencode key is not a string")
+			}
+			dict[key] = v
+		}
+		if i >= len(b) {
+			return nil, i, errors.New("bencode list cut short")
+		}
+		if c == 'd' {
+			return dict, i + 1, nil
+		}
+		return list, i + 1, nil
+	case c >= '0' && c <= '9':
+		colon := bytes.IndexByte(b[i:], ':')
+		if colon < 0 {
+			return nil, i, errors.New("bencode string cut short")
+		}
+		n, err := strconv.Atoi(string(b[i : i+colon]))
+		start := i + colon + 1
+		if err != nil || n < 0 || start+n > len(b) {
+			return nil, i, fmt.Errorf("bencode string length at %d", i)
+		}
+		return string(b[start : start+n]), start + n, nil
+	}
+	return nil, i, fmt.Errorf("bencode: unexpected %q at %d", b[i], i)
+}
+
+// queried judges, for the run in dir with a reply to an NG query, that
+// the relay did not transcode either direction of each call cs, with
+// legs, as capture point point saw its RTP, groups.
+func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups []rtp.Leg, point string) []judge.Judgment {
+	b, err := os.ReadFile(filepath.Join(dir, g0a.QueryFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	q, err := parseQuery(b)
+	var out []judge.Judgment
+	for _, c := range cs {
+		l, ok := legs[c.CallID]
+		if !ok {
+			continue
+		}
+		back := judge.Direction{CallID: c.CallID, From: c.To, To: c.From}
+		for _, d := range []struct {
+			dir      judge.Direction
+			up, down netip.AddrPort
+		}{{c, l.RelayForCaller.RTP, l.Callee.RTP}, {back, l.RelayForCallee.RTP, l.Caller.RTP}} {
+			j := judge.Transcoding(d.dir, groups, point, d.up, d.down, q, point, "ng-query")
+			if err != nil {
+				j.Result, j.Reasons = judge.Void, []string{judge.ObservationNGQuery.Reason(g0a.QueryFile + ": " + err.Error())}
+			}
+			out = append(out, j)
+		}
+	}
+	return out
+}

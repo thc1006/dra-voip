@@ -76,6 +76,9 @@ func Analyze(in Input) (Result, error) {
 			groups, _ = rtp.Group(pts[0].ID, pts[0].udps)
 		}
 	}
+	if len(pts) > 0 {
+		a.Judgments = append(a.Judgments, queried(in.Dir, cs, legs, groups, pts[0].ID)...)
+	}
 	var mix *judge.Mix
 	for _, rd := range r.Directions {
 		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
