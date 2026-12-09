@@ -295,12 +295,7 @@ func TestRunItemSelfTest4b(t *testing.T) {
 	// The capture has the caller's offer, with its RTP address.
 	p := newPcapFile(t)
 	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", sdp("10.77.10.21", 4000)))
-	capture := d.td.Command
-	d.td.Command = func(bridge string) *exec.Cmd {
-		cmd := capture(bridge)
-		cmd.Args[len(cmd.Args)-1] = p.path
-		return cmd
-	}
+	captures(&d, p)
 	dir, bins := runDir(t), testBins
 	bins.Injector = filepath.Join(t.TempDir(), "injector")
 	writeFile(t, filepath.Dir(bins.Injector), "injector", "static binary")
@@ -317,5 +312,15 @@ func TestRunItemSelfTest4b(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "injections/foreign.readings.txt")); !strings.HasPrefix(string(b), "sent 7 160 ") {
 		t.Errorf("readings %q", b)
+	}
+}
+
+// captures makes d's fake tcpdump write p.
+func captures(d *deps, p *pcapFile) {
+	capture := d.td.Command
+	d.td.Command = func(bridge string) *exec.Cmd {
+		cmd := capture(bridge)
+		cmd.Args[len(cmd.Args)-1] = p.path
+		return cmd
 	}
 }

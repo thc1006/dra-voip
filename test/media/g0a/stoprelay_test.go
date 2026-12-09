@@ -17,6 +17,8 @@ limitations under the License.
 package g0a
 
 import (
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -267,5 +270,37 @@ func TestRunItemStopVariants(t *testing.T) {
 		if !slices.Equal(kinds, tc.kinds) {
 			t.Errorf("%s %s: injections %q, want %q", tc.caseID, tc.variant, kinds, tc.kinds)
 		}
+	}
+}
+
+func TestRunItemT9(t *testing.T) {
+	f, bin := stopRelayHost(t)
+	f.on(relayMAC, fixed("8a:1f:00:00:00:0b\n", nil)).
+		on("run --rm --pull=never --name dravoip-g0a-injector ", fixed("sent 501 80160 1764806408100000000\nsent 502 80320 1764806408120000000\n", nil))
+	d, _ := portBlockDeps(t, f, &fakeClock{t: time.Unix(1764806400, 0)})
+	// relay-1's RTP to ua-b, the last with SSRC 4660, sequence number 500
+	// and timestamp 80000.
+	p := newPcapFile(t)
+	p.udp(netip.MustParseAddrPort("10.77.10.11:20040"), netip.MustParseAddrPort("10.77.10.22:4000"),
+		[]byte{0x80, 0, 0x01, 0xf3, 0, 0x01, 0x37, 0xe0, 0, 0, 0x12, 0x34, 0xff, 0xff})
+	p.udp(netip.MustParseAddrPort("10.77.10.11:20040"), netip.MustParseAddrPort("10.77.10.22:4000"),
+		[]byte{0x80, 0, 0x01, 0xf4, 0, 0x01, 0x38, 0x80, 0, 0, 0x12, 0x34, 0xff, 0xff})
+	captures(&d, p)
+	bins := Bins{Pidwatch: bin, Injector: bin}
+	s, err := runItem(t.Context(), d, runDir(t), "r1", m01, bins, "T9", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.calls()
+	callsInOrder(t, c, "connected", "sleep 8s", "stop -t 10 dravoip-g0a-relay-1", "run --rm --pull=never --name dravoip-g0a-injector ", "call ended")
+	a, _ := topology.G0a().UA("ua-a")
+	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-injector ", "--cap-add NET_RAW ",
+		fmt.Sprintf(" injector forge -from 10.77.10.11:20040 -to 10.77.10.22:4000 -ssrc 4660 -seq 500 -ts 80000 -duration 10s -freq %v", tone.Frequencies[a.Tone]))
+	var kinds []runjson.InjectionKind
+	for _, in := range s.Call.Injections {
+		kinds = append(kinds, in.Kind)
+	}
+	if want := []runjson.InjectionKind{"forged-rtp", "stop-relay"}; !slices.Equal(kinds, want) {
+		t.Errorf("injections %q, want %q", kinds, want)
 	}
 }

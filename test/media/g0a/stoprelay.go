@@ -64,8 +64,9 @@ func stopRelayDeps(d deps, c Call, pidwatch string) deps {
 }
 
 // runStopRelay runs call c as RunM01 does, with d from stopRelayDeps, and
-// stops relay-1 stop after the connect; 0 sends no stop.
-func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop time.Duration) (Session, error) {
+// stops relay-1 stop after the connect, then runs then, if set; 0 sends
+// no stop.
+func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop time.Duration, then func(context.Context, *runner) error) (Session, error) {
 	t := topology.G0a()
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
@@ -74,7 +75,13 @@ func runStopRelay(ctx context.Context, d deps, dir, runID string, c Call, stop t
 		ts = []timed{{stop, stopID, "stop-relay", ""}}
 	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
-		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error { return r.block(ctx, nil, c, ts) })
+		return r.call(ctx, c, callerArgs, calleeArgs, func(ctx context.Context) error {
+			err := r.block(ctx, nil, c, ts)
+			if err != nil || then == nil {
+				return err
+			}
+			return then(ctx, r)
+		})
 	})
 }
 

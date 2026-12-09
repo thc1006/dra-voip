@@ -27,14 +27,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/containers"
+	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/tone"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// foreignID names self-test 4b's foreign RTP.
-const foreignID = "foreign"
+// foreignID names self-test 4b's foreign RTP, forgeID T9's forged RTP.
+const (
+	foreignID = "foreign"
+	forgeID   = "forge"
+)
 
 // runForeignRTP runs call c as RunM01 does, and 5 s after the connect the
 // injector, at host path bin, sends RTP of its own to the caller's RTP
@@ -57,19 +63,10 @@ func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin s
 	})
 }
 
-// foreign runs injector foreign for d at the injector's address. Its
-// output goes to the readings, and the first two sends bound the first
-// packet's. An injection it could not make is recorded, not an error.
+// foreign sends RTP of its own to c's caller, from the injector's
+// address, for d.
 func (r *runner) foreign(ctx context.Context, c Call, bin string, d time.Duration) error {
-	sum, _, err := hashFile(bin)
-	if err != nil {
-		return r.step("hash injector", err)
-	}
-	r.logf("injector %s, sha256 %s", bin, sum)
-	role := hostRole()
-	in := runjson.Injection{ID: foreignID, Kind: "foreign-rtp", Observer: "injector", Host: runjson.Name(role),
-		Clock: "CLOCK_REALTIME@" + role, Readings: foreignID + "-readings"}
-	var out []byte
+	var to netip.AddrPort
 	inv, err := r.callerInvite(ctx, c)
 	var sdp sipmsg.SDP
 	if err == nil {
@@ -79,11 +76,55 @@ func (r *runner) foreign(ctx context.Context, c Call, bin string, d time.Duratio
 		err = errors.New("no audio in the caller's offer")
 	}
 	if err == nil {
-		to := netip.AddrPortFrom(sdp.ConnAddr, sdp.Audio.Port)
+		to = netip.AddrPortFrom(sdp.ConnAddr, sdp.Audio.Port)
+	}
+	return r.injector(ctx, bin, foreignID, "foreign-rtp", nil, err, "foreign", "-to", to.String(), "-duration", d.String())
+}
+
+// forge continues relay-1's last RTP to c's callee in the capture, from
+// relay-1's address and port, with the caller's tone, for d (T9).
+func (r *runner) forge(ctx context.Context, c Call, bin string, d time.Duration) error {
+	caller, _ := r.t.UA(c.Caller)
+	callee, _ := r.t.UA(c.Callee)
+	relay, to := r.t.Relays[0].IP, netip.AddrPortFrom(callee.IP, callee.RTPPort)
+	var from netip.AddrPort
+	var h rtp.Header
+	err := follow(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.captureEnded, 5*time.Second, func(udps []capture.UDP) bool {
+		for _, u := range udps {
+			if hh, _, err := rtp.Parse(u.Payload); err == nil && u.Src.Addr() == relay && u.Dst == to {
+				from, h = u.Src, hh
+			}
+		}
+		return from.IsValid()
+	})
+	if err != nil {
+		err = fmt.Errorf("no RTP from %s to %s: %w", relay, to, err)
+	}
+	return r.injector(ctx, bin, forgeID, "forged-rtp", []string{"NET_RAW"}, err, "forge", "-from", from.String(), "-to", to.String(),
+		"-ssrc", fmt.Sprint(h.SSRC), "-seq", fmt.Sprint(h.Seq), "-ts", fmt.Sprint(h.Timestamp),
+		"-duration", d.String(), "-freq", fmt.Sprint(tone.Frequencies[caller.Tone]))
+}
+
+// injector runs injector with args in a one-shot container at the
+// injector's address, with capabilities caps, as injection id of kind,
+// unless err says why it cannot. The output goes to the readings, and the
+// first two sends bound the first packet's. An injection it could not
+// make is recorded, not an error.
+func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.InjectionKind, caps []string, err error, args ...string) error {
+	sum, _, herr := hashFile(bin)
+	if herr != nil {
+		return r.step("hash injector", herr)
+	}
+	r.logf("injector %s, sha256 %s", bin, sum)
+	role := hostRole()
+	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "injector", Host: runjson.Name(role),
+		Clock: "CLOCK_REALTIME@" + role, Readings: runjson.ID(id + "-readings")}
+	var out []byte
+	if err == nil {
 		s := containers.Spec{Name: containerName(r.t, "injector"), Image: NftHelperImage, Labels: r.labels,
-			Network: r.t.Network, IP: r.t.Injector.IP,
+			Network: r.t.Network, IP: r.t.Injector.IP, CapAdd: caps,
 			Mounts: []containers.Mount{{Host: bin, Container: "/usr/local/bin/injector", ReadOnly: true}},
-			Args:   []string{"injector", "foreign", "-to", to.String(), "-duration", d.String()}}
+			Args:   append([]string{"injector"}, args...)}
 		if err = r.room(); err == nil {
 			r.containers = append(r.containers, s.Name)
 			r.live++
@@ -109,10 +150,10 @@ func (r *runner) foreign(ctx context.Context, c Call, bin string, d time.Duratio
 		in.Observed, in.EMin, in.EMax, in.EMinMain, in.EMaxMain, in.WidthMs = true, &sent[0], &sent[1], &sent[0], &sent[1], &width
 	}
 	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
-	r.logf("inject %s: %d packets sent, %v", foreignID, len(sent), err)
+	r.logf("inject %s: %d packets sent, %v", id, len(sent), err)
 	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
 	if werr == nil {
-		werr = os.WriteFile(filepath.Join(r.dir, "injections", foreignID+".readings.txt"), out, 0o644)
+		werr = os.WriteFile(filepath.Join(r.dir, "injections", id+".readings.txt"), out, 0o644)
 	}
 	return r.step("write "+string(in.Readings), werr)
 }

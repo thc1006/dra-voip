@@ -92,7 +92,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		case "port-block":
 			return runPortBlock(ctx, d, dir, runID, c, bins.Nftclock)
 		case "stop-relay":
-			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter)
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, nil)
 		case "wrong-advertised-ip":
 			d.advertise = WrongAdvertisedIP
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
@@ -127,15 +127,21 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 	case "T3":
 		switch variant {
 		case "no-stop":
-			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, 0)
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, 0, nil)
 		case "late-stop":
-			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, c.Duration-2*time.Second)
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, c.Duration-2*time.Second, nil)
 		}
 	case "T4":
 		d = stopRelayDeps(d, c, bins.Pidwatch)
 		// The caller hangs up 2 s after the stop; ua-c's call stays as it is.
 		c.Duration = 10 * time.Second
-		return runStopRelay(ctx, d, dir, runID, c, injectAfter)
+		return runStopRelay(ctx, d, dir, runID, c, injectAfter, nil)
+	case "T9":
+		// The forged RTP runs for the call's duration less 10 s from the
+		// injector's start.
+		return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, func(ctx context.Context, r *runner) error {
+			return r.forge(ctx, c, bins.Injector, c.Duration-injectAfter-2*time.Second)
+		})
 	case "T5":
 		t := topology.G0a()
 		pre, err := PreBlockRule(t, c, variant)

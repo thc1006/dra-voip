@@ -125,8 +125,10 @@ relay-2, and on the same setup T3 with variant no-stop, which stops
 nothing, or late-stop, which stops relay-1 18 s after the connect; T4,
 whose ua-a hangs up 10 s after the connect; and T5 with variant
 stop-relay, which drops relay-1's media to ua-b 3 s after the connect,
-or once ua-c's UAs are up if that is later, with nftclock. Another item
-fails the run. Exit status: 0 when the run
+or once ua-c's UAs are up if that is later, with nftclock; and T9, which
+stops relay-1 as M20 stop-relay does and then, with injector at PATH,
+forges relay-1's RTP to ua-b with ua-a's tone for 10 s from the
+injector's start. Another item fails the run. Exit status: 0 when the run
 check is ok and run.json is written, 1 otherwise, 2 for a usage error.
 
 analyze runs the smoke checks of m01 but the run itself again on run
