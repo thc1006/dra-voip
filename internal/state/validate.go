@@ -187,9 +187,12 @@ func readFile(path string, check func(tx *bolt.Tx, r *Report, at *[][]byte) erro
 	if err != nil {
 		return Report{Verdict: Incomplete, Evidence: err.Error()}
 	}
-	r, lost := checkMetas(f, size)
+	r, m, lost := checkMetas(f, size)
 	if r.Verdict != 0 {
 		return r
+	}
+	if err := checkPages(f, m); err != nil {
+		return failed(err)
 	}
 	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout, OpenFile: openOwned})
 	if err != nil {

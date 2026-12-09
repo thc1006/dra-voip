@@ -1,0 +1,94 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"encoding/binary"
+	"fmt"
+	"os"
+)
+
+// Page layout of bbolt v1.5.0, internal/common/page.go.
+const (
+	branchPage, leafPage = 0x01, 0x02
+	bucketLeaf           = 0x01
+	pageHeader, element  = 16, 16
+	noFreelist           = 1<<64 - 1
+)
+
+// checkPages walks the page tree of m in f with pread before bbolt maps
+// it. bbolt reads a page before it checks the page's id, so an id past
+// the end of the file would fault or read memory that is not the file;
+// here it is Corrupt. Each page is walked once, so a loop ends.
+func checkPages(f *os.File, m boltMeta) error {
+	bad := func(format string, a ...any) error {
+		return &ValueError{Corrupt, nil, fmt.Sprintf(format, a...)}
+	}
+	if m.freelist != noFreelist && (m.freelist < 2 || m.freelist >= m.pgid) {
+		return bad("freelist page %d of %d pages", m.freelist, m.pgid)
+	}
+	e := binary.NativeEndian
+	seen := map[uint64]bool{}
+	var walk func(id uint64) error
+	walk = func(id uint64) error {
+		if id < 2 || id >= m.pgid || seen[id] {
+			return bad("page %d of %d pages is not a tree page or is reached twice", id, m.pgid)
+		}
+		seen[id] = true
+		hdr := make([]byte, pageHeader)
+		if _, err := readAt(f, hdr, int64(id)*4096); err != nil {
+			return err
+		}
+		overflow := uint64(e.Uint32(hdr[12:]))
+		if id+overflow >= m.pgid {
+			return bad("page %d overflows %d pages past page %d", id, overflow, m.pgid)
+		}
+		p := make([]byte, (overflow+1)*4096)
+		if _, err := readAt(f, p, int64(id)*4096); err != nil {
+			return err
+		}
+		flags, count := e.Uint16(p[8:]), int(e.Uint16(p[10:]))
+		if (flags != branchPage && flags != leafPage) || pageHeader+count*element > len(p) {
+			return bad("page %d: flags %#x, %d elements", id, flags, count)
+		}
+		for i := range count {
+			el := p[pageHeader+i*element:]
+			if flags == branchPage {
+				if err := walk(e.Uint64(el[8:])); err != nil {
+					return err
+				}
+				continue
+			}
+			// A bucket's value starts with its root page, 0 when inline.
+			pos, ksize, vsize := uint64(e.Uint32(el[4:])), uint64(e.Uint32(el[8:])), uint64(e.Uint32(el[12:]))
+			if e.Uint32(el) != bucketLeaf {
+				continue
+			}
+			start := uint64(pageHeader+i*element) + pos + ksize
+			if vsize < 8 || start+vsize > uint64(len(p)) {
+				return bad("page %d: bucket %d out of the page", id, i)
+			}
+			if root := e.Uint64(p[start:]); root != 0 {
+				if err := walk(root); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(m.root)
+}

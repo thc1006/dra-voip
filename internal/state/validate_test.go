@@ -189,7 +189,7 @@ func TestVerifyFile(t *testing.T) {
 	}{
 		{"empty", nil, Corrupt, "0 bytes"},
 		{"one page", b[:4096], Corrupt, "4096 bytes"},
-		{"junk in a page", junk, Corrupt, "Page expected to be: 4"},
+		{"junk in a page", junk, Corrupt, "page 4 overflows"},
 	} {
 		if err := os.WriteFile(path, tc.bytes, 0o600); err != nil {
 			t.Fatal(err)
