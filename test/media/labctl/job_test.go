@@ -160,13 +160,6 @@ func TestJobStartNeedsG0run(t *testing.T) {
 
 func TestJobKilledIsUnknown(t *testing.T) {
 	state := jobLab(t, "echo $$ > \"$HOME/g0run.pid\"\nexec sleep 30\n")
-	t.Cleanup(func() {
-		if b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "g0run.pid")); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +171,18 @@ func TestJobKilledIsUnknown(t *testing.T) {
 	if code, out := job(t, "status", "-state", state, id); code != exitRunning || out != "running\n" {
 		t.Errorf("status: exit %d, %q", code, out)
 	}
+	// A g0run that has not started yet would write its pid into HOME
+	// after the test.
+	pid := 0
+	for i := 0; pid == 0; i++ {
+		if i == 500 {
+			t.Fatal("g0run never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+		b, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), "g0run.pid"))
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	if err := syscall.Kill(rec.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
