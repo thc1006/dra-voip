@@ -93,9 +93,9 @@ type InventoryBlock struct {
 	GivenName     *string   `json:"givenName,omitempty"`
 }
 
-// Load reads the inventory file at path: at most 1 MiB of
-// UTF-8 JSON, decoded strictly, with the apiVersion and kind of an
-// inventory. Plan checks the rest.
+// Load reads the inventory file at path: at most 1 MiB of UTF-8 JSON,
+// decoded strictly, with the apiVersion and kind of an inventory. Plan
+// checks the rest.
 func Load(path string) (*Inventory, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -106,15 +106,23 @@ func Load(path string) (*Inventory, error) {
 	if err != nil {
 		return nil, err
 	}
+	inv, err := decode(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return inv, nil
+}
+
+func decode(b []byte) (*Inventory, error) {
 	if len(b) > maxInventory {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxInventory)
+		return nil, fmt.Errorf("larger than %d bytes", maxInventory)
 	}
 	var inv Inventory
 	if err := files.DecodeStrict(b, &inv); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	if inv.APIVersion == nil || *inv.APIVersion != inventoryAPIVersion || inv.Kind == nil || *inv.Kind != inventoryKind {
-		return nil, fmt.Errorf("%s: not an apiVersion %s kind %s", path, inventoryAPIVersion, inventoryKind)
+		return nil, fmt.Errorf("not an apiVersion %s kind %s", inventoryAPIVersion, inventoryKind)
 	}
 	return &inv, nil
 }

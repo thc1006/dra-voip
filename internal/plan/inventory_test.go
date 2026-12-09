@@ -47,23 +47,26 @@ func TestLoadBaseLab(t *testing.T) {
 	}
 }
 
+// rejected are inventories Load refuses, by why.
+var rejected = map[string]string{
+	"no apiVersion":     `{"kind": "Inventory"}`,
+	"null apiVersion":   `{"apiVersion": null, "kind": "Inventory"}`,
+	"other apiVersion":  `{"apiVersion": "dra.voip/v1alpha1", "kind": "Inventory"}`,
+	"no kind":           `{"apiVersion": "plan.dra.voip/v1alpha1"}`,
+	"lowercase kind":    `{"apiVersion": "plan.dra.voip/v1alpha1", "kind": "inventory"}`,
+	"duplicate key":     head + `, "nodes": {}, "nodes": {}}`,
+	"duplicate node":    head + `, "nodes": {"a": {}, "a": {}}}`,
+	"unknown field":     head + `, "node": {}}`,
+	"case variant key":  head + `, "Nodes": {}}`,
+	"invalid UTF-8":     head + ", \"nodes\": {\"\xff\": {}}}",
+	"trailing value":    head + `} {}`,
+	"leading zero":      head + `, "serviceNodePortRange": {"first": 030000, "last": 32767}}`,
+	"YAML":              "apiVersion: plan.dra.voip/v1alpha1\nkind: Inventory\n",
+	"string for number": head + `, "serviceNodePortRange": {"first": "30000", "last": 32767}}`,
+}
+
 func TestLoadRejects(t *testing.T) {
-	for name, data := range map[string]string{
-		"no apiVersion":     `{"kind": "Inventory"}`,
-		"null apiVersion":   `{"apiVersion": null, "kind": "Inventory"}`,
-		"other apiVersion":  `{"apiVersion": "dra.voip/v1alpha1", "kind": "Inventory"}`,
-		"no kind":           `{"apiVersion": "plan.dra.voip/v1alpha1"}`,
-		"lowercase kind":    `{"apiVersion": "plan.dra.voip/v1alpha1", "kind": "inventory"}`,
-		"duplicate key":     head + `, "nodes": {}, "nodes": {}}`,
-		"duplicate node":    head + `, "nodes": {"a": {}, "a": {}}}`,
-		"unknown field":     head + `, "node": {}}`,
-		"case variant key":  head + `, "Nodes": {}}`,
-		"invalid UTF-8":     head + ", \"nodes\": {\"\xff\": {}}}",
-		"trailing value":    head + `} {}`,
-		"leading zero":      head + `, "serviceNodePortRange": {"first": 030000, "last": 32767}}`,
-		"YAML":              "apiVersion: plan.dra.voip/v1alpha1\nkind: Inventory\n",
-		"string for number": head + `, "serviceNodePortRange": {"first": "30000", "last": 32767}}`,
-	} {
+	for name, data := range rejected {
 		if _, err := Load(writeFile(t, data)); err == nil {
 			t.Errorf("%s: Load(%q) = nil error, want one", name, data)
 		}
