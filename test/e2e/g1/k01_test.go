@@ -19,6 +19,7 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -186,7 +188,13 @@ func (k *k01Run) steps(first, other string) []Observation {
 	k.snapshot("2-running")
 	running := c.done()
 	pre, pending := k.wait(first)
-	return []Observation{pre, pending, running}
+	obs := append([]Observation{pre, pending, running}, k.del(first)...)
+	for _, kind := range []string{"k01-consistency", "k01-no-dup-tuple"} {
+		c := check{kind: kind}
+		c.voidf("observation-requirement", "the e2e test does not measure it yet")
+		obs = append(obs, c.done())
+	}
+	return obs
 }
 
 // wait adds relay-3 under watches of voip-ns1 and judges, 60 s later,
@@ -259,4 +267,77 @@ func (k *k01Run) wait(first string) (pre, pending Observation) {
 		s.Relays = append(s.Relays, r)
 	}
 	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.workers), len(nodes.Items)-len(k.c.workers))
+}
+
+// del deletes relay-1 and judges how relay-3 takes its block on first:
+// k01-del, k01-del-order and k01-no-recreate.
+func (k *k01Run) del(first string) []Observation {
+	del, norec := check{kind: "k01-del"}, check{kind: "k01-no-recreate"}
+	old, ok1 := k.relay("voip-ns1", "relay-1")
+	waiter, ok3 := k.relay("voip-ns1", "relay-3")
+	if !ok1 || !ok3 || old.Claim.Status.Allocation == nil {
+		k.t.Fatal("relay-1, relay-3 or a claim of theirs is missing")
+	}
+	device := old.Claim.Status.Allocation.Devices.Results[0].Device
+	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+		k.t.Fatal(err)
+	}
+	var r Relay
+	if _, ok := waitFor(300*time.Second, func() bool { r, _ = k.relay("voip-ns1", "relay-3"); return ready(r.Pod) }); !ok {
+		del.fail("relay-3 was not Ready within 300 s of relay-1's delete")
+	} else if got := r.Claim.Status.Allocation.Devices.Results[0].Device; r.Pod.Spec.NodeName != first || got != device {
+		del.fail("relay-3 runs on %s with %s, not on %s with relay-1's %s", r.Pod.Spec.NodeName, got, first, device)
+	}
+	if r.Claim.UID != waiter.Claim.UID || r.Claim.UID == old.Claim.UID {
+		norec.fail("relay-3's claim is %s, was %s before relay-1's delete and relay-1's is %s", r.Claim.UID, waiter.Claim.UID, old.Claim.UID)
+	}
+	// voip-controller's ledger keeps relay-1, so it never comes back.
+	for range 15 {
+		var p corev1.Pod
+		if k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil && p.UID != old.Pod.UID {
+			norec.fail("relay-1 was created again as %s", p.UID)
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	k.snapshot("4-deleted")
+	record := k.logs(first)
+	for _, e := range record {
+		var d struct{ Block, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && d.Block == device && d.To == "Quarantined" {
+			del.fail("%s was Quarantined in event %d", device, e.Seq)
+		}
+	}
+	return []Observation{del.done(), DelOrder(record, device, string(waiter.Claim.UID)), norec.done()}
+}
+
+// logs saves the logs of voip-controller, of dra-voip-node and kubelet on
+// each worker, and returns the event record of dra-voip-node on node.
+func (k *k01Run) logs(node string) []events.Event {
+	var pods corev1.PodList
+	if err := k.get(&pods, "-n", "dra-voip-system", "pods"); err != nil {
+		k.t.Fatal(err)
+	}
+	var record []events.Event
+	for _, p := range pods.Items {
+		b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		name := p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
+		k.save(runjson.ID(name), "component-log", "logs/"+name+".log", b)
+		if p.Spec.NodeName == node && p.Labels["app.kubernetes.io/name"] == "dra-voip-node" {
+			if record, err = ReadEvents(bytes.NewReader(b)); err != nil {
+				k.t.Fatal(err)
+			}
+		}
+	}
+	for _, w := range k.c.workers {
+		b, err := command(k.c.root, "podman", "exec", w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.save(runjson.ID("kubelet-"+w), "component-log", "logs/kubelet-"+w+".log", b)
+	}
+	return record
 }
