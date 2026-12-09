@@ -18,7 +18,13 @@
 #
 # Runs hack/demo/failures.sh in a copy of the repository with a fake
 # cluster.sh, and fake kubectl, podman and sleep on PATH, so no cluster is
-# needed. FAKE_DENIAL is the error of the server's dry run of the Pod
+# needed. FAKE_TAINT2 is the dra.voip/state taint of dev-z, worker2's
+# device, FAKE_BQS the number of its BlockQuarantines, FAKE_EXIT2 the exit
+# code of relay-2, none if empty, FAKE_RELAY4 the PodScheduled reason of
+# relay-4, all after the bind. FAKE_BEFORE names what is wrong before the
+# bind, none if empty: the device is quarantined, it has a quarantine (a
+# BlockQuarantine), or relay-2 has ended. FAKE_DENIAL is the error of
+# the server's dry run of the Pod
 # with a second container, none if empty, FAKE_RELAY_LOG the log of
 # relay-3, FAKE_EPOCHS the number of RelayEpochs of its claim
 # c-1, besides one of an older claim, FAKE_STOPPED the termination message
@@ -42,6 +48,7 @@ export FAKE_LOG=$tmp/log
 denial='The Pod "relay-1" is invalid: ValidatingAdmissionPolicy '"'"'relay-pods.dra.voip'"'"' with binding '"'"'relay-pods.dra.voip'"'"' denied request: exactly one container of a relay Pod, init containers included, uses a claim'
 export FAKE_PREPARE='' FAKE_SLICE=same FAKE_STOPPED='record rec-1: reconcile row 9 is not handled yet' FAKE_DENIAL=$denial FAKE_EPOCHS=1
 export FAKE_RELAY_LOG='level=INFO msg="holding an epoch" claim=c-1 device=dev-a epoch=e1'
+export FAKE_TAINT2=Quarantined FAKE_BQS=1 FAKE_EXIT2=137 FAKE_RELAY4=Unschedulable FAKE_BEFORE=''
 
 fake() { # DIR NAME BODY
   printf '#!/usr/bin/env bash\necho "$*" >>"$FAKE_LOG/%s"\n%s\n' "${2##*/}" "$3" >"$1/$2"
@@ -67,8 +74,32 @@ case "$3 $4" in
     if [[ $FAKE_PREPARE == files ]] && prepared; then hash=h2; fi
     echo "$hash  $4" ;;
 esac'
+# bound: the perl process bound worker2's port.
+fake "$tmp/bin" bound 'grep -q perl "$FAKE_LOG/podman" 2>/dev/null'
 fake "$tmp/bin" sleep ''
 fake "$tmp/bin" kubectl 'case "$3 $4" in
+  "get pod")
+    case $5 in
+      relay-2)
+        e=$FAKE_EXIT2
+        if ! bound; then
+          e=
+          if [[ $FAKE_BEFORE == ended ]]; then e=137; fi
+        fi
+        jq -n --arg e "$e" "{status: {containerStatuses: [{name: \"relay\",
+        state: (if \$e == \"\" then {running: {}} else {terminated: {exitCode: (\$e | tonumber)}} end)}]}}" ;;
+      relay-4) jq -n --arg r "$FAKE_RELAY4" "{spec: {}, status: {conditions: [{type: \"PodScheduled\", reason: \$r,
+        message: \"0/3 nodes are available: 1 cannot allocate all claims.\"}]}}" ;;
+    esac
+    ;;
+  "get blockquarantines")
+    n=$FAKE_BQS
+    if ! bound; then
+      n=0
+      if [[ $FAKE_BEFORE == quarantine ]]; then n=1; fi
+    fi
+    jq -n --argjson n "$n" "{items: [range(\$n) |
+    {spec: {node: \"dravoip-g1-demo-worker2\", block: \"dev-z\", reason: \"ForeignSocket\"}}]}" ;;
   "get -n")
     if [[ $6 == resourceclaim ]]; then echo "{\"metadata\": {\"uid\": \"c-1\"}}"; exit; fi
     echo "{\"apiVersion\": \"v1\", \"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-3\", \"namespace\": \"voip-ns1\", \"uid\": \"p-3\"},
@@ -92,7 +123,8 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
     gen=7
     if [[ $FAKE_PREPARE == generation ]] && prepared; then gen=8; fi
     echo "{\"items\": [
-    {\"metadata\": {\"name\": \"rec-0\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-z\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker2\"}]}},
+    {\"metadata\": {\"name\": \"rec-0\"}, \"spec\": {\"localIP\": \"10.0.0.2\", \"blocks\": [{\"name\": \"dev-z\", \"mediaLast\": 20255}],
+      \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker2\"}]}},
     {\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker\"}]},
       \"status\": {\"generation\": $gen}}]}" ;;
   "get pods")
@@ -102,10 +134,19 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       else {state: {waiting: {reason: \"CrashLoopBackOff\"}}, lastState: {terminated: {reason: \"Error\", message: \$m}}} end]}}]}"
     ;;
   "get resourceslices")
+    if [[ $5 == --field-selector ]]; then
+      t=$FAKE_TAINT2
+      if ! bound; then
+        t=Starting
+        if [[ $FAKE_BEFORE == quarantined ]]; then t=Quarantined; fi
+      fi
+      echo "{\"items\": [{\"spec\": {\"devices\": [{\"name\": \"dev-z\", \"taints\": [{\"key\": \"dra.voip/state\", \"value\": \"$t\"}]}]}}]}"
+      exit
+    fi
     rv=1 taints="[{\"key\": \"dra.voip/state\", \"value\": \"Cleaning\", \"effect\": \"NoSchedule\"}]"
     if [[ $FAKE_SLICE == untainted ]]; then
       taints="[]"
-    elif (($(grep -c "get resourceslices" "$FAKE_LOG/kubectl") > 1)); then
+    elif (($(grep -c "get resourceslices -o json" "$FAKE_LOG/kubectl") > 1)); then
       case $FAKE_SLICE in
         rewritten) rv=2 ;;
         free) rv=2 taints="[]" ;;
@@ -150,7 +191,17 @@ before() {
 pod() { jq -e "$1" "$tmp/out/twice.json" >/dev/null; }
 
 run "$tmp/out"
-check "both failures are stopped" test "$rc" -eq 0
+check "all failures are stopped" test "$rc" -eq 0
+check "a process of worker2's node binds the block's last media port" logged podman \
+  "exec -d dravoip-g1-demo-worker2 perl -MIO::Socket::INET -e"
+# A socket held in no variable is closed at once.
+check "the process keeps its socket" logged podman 'my $s = IO::Socket::INET->new'
+check "the bound address is worker2's" logged podman "10.0.0.2:20255"
+check "the BlockQuarantines are written down" test -s "$tmp/out/blockquarantines.json"
+check "relay-2 is deleted once it was killed" before "get pod relay-2" "delete -n voip-ns2 pod/relay-2"
+check "voip-controller is asked for relay-4 on worker2" logged kubectl '"relay-4": "dravoip-g1-demo-worker2"'
+check "relay-4 is asked for after relay-2 is gone" before "delete -n voip-ns2 pod/relay-2" "configmap voip-relays"
+check "relay-4 is deleted" logged kubectl "delete -n voip-ns2 pod/relay-4"
 check "the relay Pod alone is in twice.json" test "$(jq -sc 'map(.kind)' "$tmp/out/twice.json")" == '["Pod"]'
 check "the server's admission decides on twice.json for voip-controller" logged kubectl \
   "create --dry-run=server --as=system:serviceaccount:dra-voip-system:voip-controller -f $tmp/out/twice.json"
@@ -175,6 +226,35 @@ check "the slice before the loss is written down" test "$(jq -c 'map(.name, .res
 check "the slice after the loss is written down" test -s "$tmp/out/slices-after-loss.json"
 check "the end is written down" test "$(tail -1 "$tmp/out/failures.txt")" == "failures: done"
 check "the cluster is deleted" logged cluster.sh "delete dravoip-g1-demo $tmp/out/cluster"
+
+FAKE_BEFORE=quarantined run "$tmp/out"
+check "a block quarantined before the bind fails" has "dev-z is not Starting before the bind"
+
+FAKE_BEFORE=quarantine run "$tmp/out"
+check "a BlockQuarantine before the bind fails" has "dev-z has a BlockQuarantine before the bind"
+
+FAKE_BEFORE=ended run "$tmp/out"
+check "relay-2 ended before the bind fails" has "relay-2 does not run before the bind"
+
+FAKE_TAINT2=Starting run "$tmp/out"
+check "a block not quarantined fails" has "dev-z is not Quarantined 15 s after a socket was bound to 10.0.0.2:20255"
+check "a block not quarantined writes down worker2's UDP sockets" logged podman "exec dravoip-g1-demo-worker2 cat /proc/net/udp"
+check "a block not quarantined writes down worker2's node log" logged kubectl "logs -n dra-voip-system --tail=-1"
+
+FAKE_BQS=0 run "$tmp/out"
+check "no BlockQuarantine fails" has "0 BlockQuarantines of dev-z, want 1"
+
+FAKE_BQS=2 run "$tmp/out"
+check "two BlockQuarantines fail" has "2 BlockQuarantines of dev-z, want 1"
+
+FAKE_EXIT2='' run "$tmp/out"
+check "relay-2 still running fails" has "relay-2 was not killed within 30 s of the quarantine"
+
+FAKE_EXIT2=0 run "$tmp/out"
+check "relay-2 that ended by itself fails" has "relay-2 was not killed within 30 s of the quarantine"
+
+FAKE_RELAY4=Scheduled run "$tmp/out"
+check "relay-4 not found unschedulable fails" has "relay-4 was not found unschedulable within 60 s"
 
 FAKE_DENIAL='' run "$tmp/out"
 check "a second container admitted fails" has "admission let a second container use the relay's claim"
