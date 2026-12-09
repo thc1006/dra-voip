@@ -279,6 +279,73 @@ func TestTokenRewriteRateLimited(t *testing.T) {
 	})
 }
 
+// TestRestoreNeedsThreeEqual confirms a replaced ledger: only the process
+// whose token is on the ledger and in the annotation goes on.
+func TestRestoreNeedsThreeEqual(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}), claimTemplate("voip-ns1", "ledger-0"))
+		cms := c.CoreV1().ConfigMaps("voip-ns1")
+		edit := func(name string, f func(*corev1.ConfigMap)) *corev1.ConfigMap {
+			t.Helper()
+			cm, err := cms.Get(t.Context(), name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f(cm)
+			if cm, err = cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			return cm
+		}
+		confirm := func(token string) *corev1.ConfigMap {
+			return edit(ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = token })
+		}
+		var ev events
+		r1, r2 := NewRelays(c, images, ev.warn, quiet), NewRelays(c, images, ev.warn, quiet)
+		sync := func(r *Relays) {
+			t.Helper()
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync(r1)
+		token1 := ledgerData(t, c)[tokenKey]
+		confirm("another")
+		sync(r1)
+		// r2 replaces r1's token before the administrator confirms it.
+		sync(r2)
+		confirm(token1)
+		sync(r1)
+		sync(r2)
+		if _, ok := ledgerData(t, c)[markerKey]; ok || len(pods(t, c)) > 0 {
+			t.Fatalf("ledger %q and Pods %q, want no marker and no Pod before the confirmation of the token on the ledger", ledgerData(t, c), pods(t, c))
+		}
+		copied := confirm(ledgerData(t, c)[tokenKey])
+		sync(r1)
+		sync(r2)
+		l, err := cms.Get(t.Context(), ledgerName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ledger(map[string]string{markerKey: "ledger-1"})
+		if !maps.Equal(l.Data, want.Data) || !maps.Equal(l.Labels, want.Labels) || !maps.Equal(l.Annotations, want.Annotations) {
+			t.Errorf("confirmed ledger %+v, want the marker and the metadata of %+v", l, want.ObjectMeta)
+		}
+		sync(r2)
+		if got := pods(t, c); len(got) != 1 {
+			t.Errorf("Pods %q after the confirmation, want relay-1", got)
+		}
+		// The copy taken before the confirmation is written back.
+		edit(inputName, func(in *corev1.ConfigMap) { in.Data["relay-2"] = "" })
+		edit(ledgerName, func(l *corev1.ConfigMap) { l.Data, l.Annotations = copied.Data, copied.Annotations })
+		sync(r2)
+		if got := ledgerData(t, c)[tokenKey]; got == copied.Data[tokenKey] || len(pods(t, c)) != 1 || len(ev) != 3 {
+			t.Errorf("token %q, Pods %q, events %q after the copy is written back; want a new token, relay-1 alone and 3 LedgerReplaced",
+				got, pods(t, c), ev)
+		}
+	})
+}
+
 func TestStep2RetriesInSameProcess(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
 	fail := true

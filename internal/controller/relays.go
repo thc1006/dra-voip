@@ -132,9 +132,25 @@ type token struct {
 // replaced keeps ns from new relays while its ledger l is replaced. It
 // writes a token to l, at most once a minute, unless l has the one this
 // process wrote to it: a token from before a restart is never confirmed.
+// Once the administrator confirms that token, l gets the marker back.
 func (r *Relays) replaced(ctx context.Context, l *corev1.ConfigMap, why string) error {
 	tok, ok := r.tokens[l.Namespace]
-	if ok && tok.ledger == l.UID && tok.value == l.Data[tokenKey] || time.Since(tok.written) < time.Minute {
+	if ok && tok.ledger == l.UID && tok.value == l.Data[tokenKey] {
+		if l.Annotations[replacesAnnotation] != tok.value {
+			return nil
+		}
+		l = l.DeepCopy()
+		l.Data[markerKey] = string(l.UID)
+		delete(l.Data, tokenKey)
+		delete(l.Annotations, replacesAnnotation)
+		if _, err := r.client.CoreV1().ConfigMaps(l.Namespace).Update(ctx, l, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
+		delete(r.tokens, l.Namespace)
+		r.log.Info("replaced ledger confirmed", "namespace", l.Namespace, "ledger", l.UID)
+		return nil
+	}
+	if time.Since(tok.written) < time.Minute {
 		return nil
 	}
 	value := rand.Text()
