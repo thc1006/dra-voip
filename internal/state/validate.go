@@ -26,7 +26,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"runtime/debug"
+	"strconv"
+	"strings"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -59,6 +62,10 @@ type Report struct {
 	// The stored meta/schema and meta/writerMaxSchema, 0 if not read.
 	Schema          uint32 `json:"schema,omitempty"`
 	WriterMaxSchema uint32 `json:"writerMaxSchema,omitempty"`
+	// Fresh is a database of Inspect with only the empty layout, meta and
+	// at most one marker, Marker.
+	Fresh  bool    `json:"fresh,omitempty"`
+	Marker *Marker `json:"marker,omitempty"`
 }
 
 // selfExe is this binary, which runs the verification.
@@ -68,9 +75,23 @@ var selfExe = "/proc/self/exe"
 // machine of productUUID, in a child process of this binary, `state
 // verify`, and returns the verdict it reports. A child
 // that ends any other way, or when ctx does, gave no verdict: Incomplete.
-func Verify(ctx context.Context, path, productUUID string) Report {
+// unwritten is the transaction of a failed commit SettleCommit found did
+// not happen, or 0: its meta page may be half written.
+func Verify(ctx context.Context, path, productUUID string, unwritten uint64) Report {
+	return runChild(ctx, "verify", path, productUUID, strconv.FormatUint(unwritten, 10))
+}
+
+// Inspect is the check before a recovery of the file at path, in a
+// child process, `state inspect`: whether this binary reads it, and
+// whether it is a fresh database.
+func Inspect(ctx context.Context, path string) Report {
+	return runChild(ctx, "inspect", path)
+}
+
+// runChild runs `state ARGS` and returns the Report it writes.
+func runChild(ctx context.Context, args ...string) Report {
 	var out, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, selfExe, "state", "verify", path, productUUID)
+	cmd := exec.CommandContext(ctx, selfExe, append([]string{"state"}, args...)...)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	err := cmd.Run()
 	r := Report{Verdict: Incomplete, Evidence: fmt.Sprint(err)}
@@ -107,34 +128,74 @@ func reported(out []byte, code int) Report {
 
 // Command is `dra-voip-node state ARGS`, which ARGS selects:
 //
-//	verify PATH PRODUCT_UUID  verifies the state database at PATH read-only
+//	verify PATH PRODUCT_UUID TXID
+//	                          verifies the state database at PATH read-only
 //	                          and writes one Report line, with the
-//	                          verdict's exit status
+//	                          verdict's exit status; TXID is Verify's unwritten
+//	inspect PATH              the same for the check before a recovery
+//	export PATH PRODUCT_UUID  writes the database at PATH, a copy, as
+//	                          JSON Lines
 func Command(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 3 || args[0] != "verify" {
-		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID")
+	var r Report
+	switch {
+	case len(args) == 3 && args[0] == "export":
+		if err := Export(context.Background(), stdout, args[1], args[2]); err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	case len(args) == 4 && args[0] == "verify":
+		unwritten, err := strconv.ParseUint(args[3], 10, 64)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 2
+		}
+		r = verifyFile(args[1], args[2], unwritten)
+	case len(args) == 2 && args[0] == "inspect":
+		r = inspectFile(args[1])
+	default:
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID TXID | inspect PATH | export PATH PRODUCT_UUID")
 		return 2
 	}
-	r := verifyFile(args[1], args[2])
 	line, _ := json.Marshal(r)
 	_, _ = stdout.Write(append(line, '\n'))
 	return r.Verdict.ExitCode()
 }
 
-// verifyFile verifies the database at path. A fault reading the mapped
-// file is an I/O error, Incomplete; any other panic is bbolt's assertion
-// on a bad page, Corrupt.
-func verifyFile(path, productUUID string) (r Report) {
+// verifyFile verifies the database at path.
+func verifyFile(path, productUUID string, unwritten uint64) Report {
+	return readFile(path, unwritten, func(tx *bolt.Tx, r *Report, at *[][]byte) error {
+		if err := checkSchemaAndOwner(tx, productUUID, r); err != nil || r.Verdict != 0 {
+			return err
+		}
+		return scan(tx, at)
+	})
+}
+
+// readFile reads the database at path up to bbolt's check, then calls
+// check, which sets the verdict, or the path it reads in at for a panic.
+// A newer meta page that is not valid is no lost commit when it is the
+// page of transaction unwritten, which did not happen.
+// A fault reading the mapped file is an I/O error, and a runtime error
+// outside bbolt the verifier's own: both Incomplete. Any other panic is
+// bbolt's on a bad page, Corrupt.
+func readFile(path string, unwritten uint64, check func(tx *bolt.Tx, r *Report, at *[][]byte) error) (r Report) {
 	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 	var at [][]byte
+	var mapped, size uintptr
 	defer func() {
 		p := recover()
 		if p == nil {
 			return
 		}
 		r = Report{Verdict: Corrupt, Evidence: fmt.Sprintf("panic: %v", p), Path: at, Schema: r.Schema, WriterMaxSchema: r.WriterMaxSchema}
-		if f, ok := p.(interface{ Addr() uintptr }); ok {
+		f, fault := p.(interface{ Addr() uintptr })
+		_, rterr := p.(runtime.Error)
+		switch {
+		case fault && f.Addr()-mapped < size:
 			r.Verdict, r.Evidence = Incomplete, fmt.Sprintf("fault at %#x: %v", f.Addr(), p)
+		case rterr && !raisedInBolt():
+			r.Verdict, r.Evidence = Incomplete, fmt.Sprintf("verifier error: %v", p)
 		}
 	}()
 	f, err := openOwned(path, os.O_RDONLY, 0)
@@ -142,19 +203,24 @@ func verifyFile(path, productUUID string) (r Report) {
 		return failed(err)
 	}
 	defer func() { _ = f.Close() }()
-	size, err := prefetch(f)
+	fsize, err := prefetch(f)
 	if err != nil {
 		return Report{Verdict: Incomplete, Evidence: err.Error()}
 	}
-	r, lost := checkMetas(f, size)
+	r, m, lost := checkMetas(f, fsize)
+	lost = lost && (unwritten == 0 || m.page == unwritten%2)
 	if r.Verdict != 0 {
 		return r
+	}
+	if err := checkPages(f, m); err != nil {
+		return failed(err)
 	}
 	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: OpenTimeout, OpenFile: openOwned})
 	if err != nil {
 		return failed(err)
 	}
 	defer func() { _ = db.Close() }()
+	mapped, size = db.Info().Data, uintptr(fsize)
 	var checked error
 	err = db.View(func(tx *bolt.Tx) error {
 		// Check's goroutine reads the map until it closes the channel.
@@ -164,10 +230,7 @@ func verifyFile(path, productUUID string) (r Report) {
 		if checked != nil {
 			return nil
 		}
-		if err := checkSchemaAndOwner(tx, productUUID, &r); err != nil || r.Verdict != 0 {
-			return err
-		}
-		return scan(tx, &at)
+		return check(tx, &r, &at)
 	})
 	if checked != nil {
 		return Report{Verdict: Corrupt, Evidence: "bbolt check: " + checked.Error()}
@@ -179,6 +242,26 @@ func verifyFile(path, productUUID string) (r Report) {
 	}
 	r.LostCommit = lost && r.Verdict == 0
 	return r
+}
+
+// raisedInBolt reports whether the panic being recovered was raised in
+// bbolt's code.
+func raisedInBolt() bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs)])
+	panicking := false
+	for {
+		f, more := frames.Next()
+		switch {
+		case f.Function == "runtime.gopanic":
+			panicking = true
+		case panicking && !strings.HasPrefix(f.Function, "runtime."):
+			return strings.HasPrefix(f.Function, "go.etcd.io/bbolt")
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // readAt is (*os.File).ReadAt, an I/O error in tests.

@@ -19,6 +19,7 @@ package state
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,7 +103,7 @@ func unchanged(t *testing.T, path string, want []byte) {
 
 func TestVerify(t *testing.T) {
 	path, b := created(t)
-	if r := Verify(context.Background(), path, testMeta.ProductUUID); r.Verdict != 0 {
+	if r := Verify(context.Background(), path, testMeta.ProductUUID, 0); r.Verdict != 0 {
 		t.Errorf("new database: %+v, want usable", r)
 	}
 	unchanged(t, path, b)
@@ -118,7 +119,7 @@ func TestVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(path)
-	r := Verify(context.Background(), path, testMeta.ProductUUID)
+	r := Verify(context.Background(), path, testMeta.ProductUUID, 0)
 	if r.Verdict != Corrupt || string(bytes.Join(r.Path, []byte("/"))) != "meta/counts" {
 		t.Errorf("a key meta/counts leaves out: %+v, want corrupt at meta/counts", r)
 	}
@@ -142,7 +143,7 @@ func TestVerifyRecordPath(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	r := Verify(context.Background(), path, testMeta.ProductUUID)
+	r := Verify(context.Background(), path, testMeta.ProductUUID, 0)
 	if r.Verdict != Corrupt || len(r.Path) < 2 || string(r.Path[1]) != testRecord {
 		t.Errorf("a record without its gen: %+v, want corrupt at %s", r, testRecord)
 	}
@@ -167,7 +168,7 @@ func TestVerifyIncomplete(t *testing.T) {
 			t.Setenv(childEnv, tc.child)
 			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
 			defer cancel()
-			if r := Verify(ctx, path, testMeta.ProductUUID); r.Verdict != Incomplete || !slices.ContainsFunc(strings.Split(tc.why, "|"), func(w string) bool { return strings.Contains(r.Evidence, w) }) {
+			if r := Verify(ctx, path, testMeta.ProductUUID, 0); r.Verdict != Incomplete || !slices.ContainsFunc(strings.Split(tc.why, "|"), func(w string) bool { return strings.Contains(r.Evidence, w) }) {
 				t.Errorf("%+v, want incomplete for %q", r, tc.why)
 			}
 			unchanged(t, path, b)
@@ -189,12 +190,12 @@ func TestVerifyFile(t *testing.T) {
 	}{
 		{"empty", nil, Corrupt, "0 bytes"},
 		{"one page", b[:4096], Corrupt, "4096 bytes"},
-		{"junk in a page", junk, Corrupt, "Page expected to be: 4"},
+		{"junk in a page", junk, Corrupt, "page 4 overflows"},
 	} {
 		if err := os.WriteFile(path, tc.bytes, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != tc.want || !strings.Contains(r.Evidence, tc.why) {
+		if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != tc.want || !strings.Contains(r.Evidence, tc.why) {
 			t.Errorf("%s: %+v, want %v for %q", tc.name, r, tc.want, tc.why)
 		}
 	}
@@ -204,7 +205,27 @@ func TestVerifyFile(t *testing.T) {
 	}
 	readAt = func(f *os.File, p []byte, off int64) (int, error) { return 0, syscall.EIO }
 	t.Cleanup(func() { readAt = (*os.File).ReadAt })
-	if r := verifyFile(path, testMeta.ProductUUID); r.Verdict != Incomplete || !strings.Contains(r.Evidence, "input/output error") {
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != Incomplete || !strings.Contains(r.Evidence, "input/output error") {
 		t.Errorf("EIO reading ahead: %+v, want incomplete", r)
+	}
+}
+
+// A runtime error says something about the file only when bbolt raised
+// it; one in the verifier's own code is no verdict.
+func TestVerifyPanicSource(t *testing.T) {
+	path, _ := created(t)
+	for _, tc := range []struct {
+		name  string
+		check func(tx *bolt.Tx) error
+		want  Verdict
+	}{
+		{"in bbolt", func(*bolt.Tx) error { return (*bolt.Bucket)(nil).Put(nil, nil) }, Corrupt},
+		{"in the verifier", func(*bolt.Tx) error { i := len(rootBuckets); return errors.New(rootBuckets[i]) }, Incomplete},
+		{"an assertion", func(*bolt.Tx) error { panic("page 3 already freed") }, Corrupt},
+	} {
+		r := readFile(path, 0, func(tx *bolt.Tx, _ *Report, _ *[][]byte) error { return tc.check(tx) })
+		if r.Verdict != tc.want {
+			t.Errorf("%s: %+v, want %v", tc.name, r, tc.want)
+		}
 	}
 }

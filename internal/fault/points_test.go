@@ -53,6 +53,9 @@ func TestPointNamesComplete(t *testing.T) {
 		"start/register-early",
 		"files/after-claims-dir-fsync",
 		"files/delete-own-after-abandon",
+		"corrupt/after-new-db",
+		"corrupt/after-swap",
+		"corrupt/after-archive-rename",
 	}
 	if !slices.Equal(all, want) {
 		t.Errorf("points\n%q\nwant\n%q", all, want)

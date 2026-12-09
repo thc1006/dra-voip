@@ -127,7 +127,7 @@ func TestStateFilesOpenNoLinks(t *testing.T) {
 	if _, err := OpenDB(link); err == nil {
 		t.Error("OpenDB opened a link")
 	}
-	if r := verifyFile(link, testMeta.ProductUUID); r.Verdict != Incomplete {
+	if r := verifyFile(link, testMeta.ProductUUID, 0); r.Verdict != Incomplete {
 		t.Errorf("verifying a link: %+v, want incomplete", r)
 	}
 	if got, _ := os.ReadFile(path); string(got) != string(b) {
@@ -148,7 +148,7 @@ func TestStateFilesOpenNoLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan Report, 1)
-	go func() { done <- verifyFile(fifo, testMeta.ProductUUID) }()
+	go func() { done <- verifyFile(fifo, testMeta.ProductUUID, 0) }()
 	select {
 	case r := <-done:
 		if r.Verdict != Incomplete || !strings.Contains(r.Evidence, "prw") {

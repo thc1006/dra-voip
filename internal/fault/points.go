@@ -57,6 +57,10 @@ const (
 	FilesAfterClaimsDirFsync = "files/after-claims-dir-fsync"
 	// Removal of a writer's files of an abandoned intent; an error fails it.
 	FilesDeleteOwnAfterAbandon = "files/delete-own-after-abandon"
+	// The steps of the corruption path, in their order.
+	CorruptAfterNewDB         = "corrupt/after-new-db"
+	CorruptAfterSwap          = "corrupt/after-swap"
+	CorruptAfterArchiveRename = "corrupt/after-archive-rename"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -93,4 +97,7 @@ var all = []string{
 	StartRegisterEarly,
 	FilesAfterClaimsDirFsync,
 	FilesDeleteOwnAfterAbandon,
+	CorruptAfterNewDB,
+	CorruptAfterSwap,
+	CorruptAfterArchiveRename,
 }

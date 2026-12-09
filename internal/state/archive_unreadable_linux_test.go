@@ -1,0 +1,100 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package state
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The archive waits for no node: it fails while one holds the locks and
+// leaves state.db alone, and archives it whole once they are free.
+func TestArchiveUnreadable(t *testing.T) {
+	dir := stateDir(t)
+	if err := os.Remove(filepath.Join(dir, NewDBName)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, DBName)
+	b, _ := os.ReadFile(path)
+	old, _ := os.Stat(path)
+	socket := socketName(t, "node")
+	node, err := AcquireLock(socket, filepath.Join(dir, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ArchiveUnreadable(dir, socket, testMeta.ProductUUID, testBootID, testNow); err == nil {
+		t.Error("archived while a node holds the locks")
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, b) {
+		t.Error("state.db changed under a node")
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	arch, err := ArchiveUnreadable(dir, socket, testMeta.ProductUUID, testBootID, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(arch, DBName)); !bytes.Equal(got, b) {
+		t.Error("the archived file differs")
+	}
+	archived(t, dir, old)
+}
+
+// An archive of a database this binary does not read, stopped before or
+// after its exchange, is finished by the next run, which archives the
+// file once.
+func TestArchiveUnreadableInterrupted(t *testing.T) {
+	for _, swapped := range []bool{false, true} {
+		dir := stateDir(t)
+		if err := os.Remove(filepath.Join(dir, NewDBName)); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, DBName)
+		b, _ := os.ReadFile(path)
+		b = newerSchema(t, path, b)
+		old, _ := os.Stat(path)
+		socket := socketName(t, "run")
+		exchangeOnce := renameExchange
+		renameExchange = func(string) error { return syscall.EINVAL }
+		if swapped {
+			// Exchange, then stop before the archive rename.
+			renameExchange = func(dir string) error { return errors.Join(exchangeOnce(dir), syscall.EIO) }
+		}
+		_, err := ArchiveUnreadable(dir, socket, testMeta.ProductUUID, testBootID, testNow)
+		renameExchange = exchangeOnce
+		if err == nil {
+			t.Fatalf("swapped %t: the run did not stop", swapped)
+		}
+		arch, err := ArchiveUnreadable(dir, socket, testMeta.ProductUUID, testBootID, testNow.Add(time.Second))
+		if err != nil {
+			t.Fatalf("swapped %t: the next run: %v", swapped, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(arch, DBName)); !bytes.Equal(got, b) {
+			t.Errorf("swapped %t: the archived file differs", swapped)
+		}
+		archived(t, dir, old)
+		if es, _ := os.ReadDir(filepath.Join(dir, "archive")); len(es) != 1 {
+			t.Errorf("swapped %t: %d archive directories, want the run's only", swapped, len(es))
+		}
+	}
+}

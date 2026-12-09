@@ -120,11 +120,6 @@ func (b *BlockRecord) checkFields() error {
 // another transaction.
 type LocalTx struct{ tx *bolt.Tx }
 
-// Update runs f in one read-write transaction of db.
-func Update(db *bolt.DB, f func(*LocalTx) error) error {
-	return db.Update(func(tx *bolt.Tx) error { return f(&LocalTx{tx}) })
-}
-
 // View runs f in one read-only transaction of db, which writes nothing.
 func View(db *bolt.DB, f func(*LocalTx) error) error {
 	return db.View(func(tx *bolt.Tx) error { return f(&LocalTx{tx}) })

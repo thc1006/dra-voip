@@ -153,3 +153,27 @@ func TestExclusiveOpen(t *testing.T) {
 		t.Error("created a file through a symlink")
 	}
 }
+
+// A new database may carry one marker, counted, and still verifies.
+func TestNewDBWithMarker(t *testing.T) {
+	dir := t.TempDir()
+	if err := newDB(dir, testMeta.ProductUUID, &testMarker); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, NewDBName)
+	if r := verifyFile(path, testMeta.ProductUUID, 0); r.Verdict != 0 {
+		t.Fatalf("verify: %+v", r)
+	}
+	db, err := OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var got Marker
+	if err := db.View(func(tx *bolt.Tx) error {
+		k := []byte{0, 0, 0, 0, 0, 0, 0, 1}
+		return openJSON(bs("markers"), k, getValue(tx, bs("markers"), k), KindMarker, &got)
+	}); err != nil || got != testMarker {
+		t.Errorf("marker %+v, %v; want %+v", got, err, testMarker)
+	}
+}
