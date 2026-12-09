@@ -71,6 +71,7 @@ func directCall() []capture.UDP {
 func TestNetworkDirectCall(t *testing.T) {
 	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	a := network(topology.G0a(), []judge.Direction{d}, 20*time.Second, []seen{{Point: G0aPoints[0], udps: directCall()}})
+	number(a.Judgments)
 	var got []string
 	for _, j := range a.Judgments {
 		got = append(got, fmt.Sprintf("%s %s %s>%s %s", j.ID, j.Kind, j.Direction.From, j.Direction.To, j.Result))

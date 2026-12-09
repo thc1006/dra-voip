@@ -112,7 +112,7 @@ func CheckPolls(dir string) Check {
 		c.Err = fmt.Errorf("wavpoll exited with %s", strings.TrimSpace(string(b)))
 		return c
 	}
-	reads, err := readPolls(dir)
+	reads, err := ReadPolls(dir)
 	if err != nil {
 		c.Err = err
 		return c
@@ -128,7 +128,7 @@ func CheckPolls(dir string) Check {
 // anchors.
 func checkAnchors(dir string) Check {
 	c := Check{Name: "recording anchors"}
-	reads, err := readPolls(dir)
+	reads, err := ReadPolls(dir)
 	if err != nil {
 		c.Err = err
 		return c
@@ -170,8 +170,8 @@ func recorderDisconnect(dir string, reads []anchors.Read) int64 {
 	return at.UnixNano()
 }
 
-// readPolls parses wavpoll.txt in a UA's out directory.
-func readPolls(dir string) ([]anchors.Read, error) {
+// ReadPolls parses wavpoll.txt in a UA's out directory.
+func ReadPolls(dir string) ([]anchors.Read, error) {
 	f, err := os.Open(filepath.Join(dir, "wavpoll.txt"))
 	if err != nil {
 		return nil, err

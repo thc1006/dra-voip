@@ -36,7 +36,7 @@ import (
 
 // Analyze judges the run in in.Dir, writes its analysis.File there and
 // returns the outcome of in.Item. It fails if run.json, call.json or a
-// capture cannot be read.
+// capture cannot be read, or the oracle has no batch for the run.
 func Analyze(in Input) (Result, error) {
 	f, err := os.Open(filepath.Join(in.Dir, "run.json"))
 	if err != nil {
@@ -59,8 +59,25 @@ func Analyze(in Input) (Result, error) {
 		}
 		pts = append(pts, seen{p, udps, st})
 	}
-	a := network(in.Topology, calls(r.Directions), call.Duration, pts)
+	b, err := in.Oracle.Batch(string(r.Environment))
+	if err != nil {
+		return Result{}, err
+	}
+	cs := calls(r.Directions)
+	a := network(in.Topology, cs, call.Duration, pts)
 	a.RunID = string(r.RunID)
+	byes := map[string]time.Time{}
+	for _, c := range cs {
+		if len(pts) > 0 {
+			_, _, byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+		}
+	}
+	for _, d := range r.Directions {
+		m, js := recording(in.Dir, judge.Direction{CallID: d.CallID, From: string(d.From), To: string(d.To)}, b, byes[d.CallID])
+		a.Directions = append(a.Directions, m)
+		a.Judgments = append(a.Judgments, js...)
+	}
+	number(a.Judgments)
 	if err := analysis.Write(in.Dir, a); err != nil {
 		return Result{}, err
 	}
@@ -122,12 +139,17 @@ func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts [
 		}
 		a.Judgments = append(a.Judgments, js...)
 	}
-	n := map[judge.Kind]int{}
-	for i, j := range a.Judgments {
-		n[j.Kind]++
-		a.Judgments[i].ID = fmt.Sprintf("%s-%d", j.Kind, n[j.Kind])
-	}
 	return a
+}
+
+// number gives each of js an ID: its kind and its place among those of
+// that kind.
+func number(js []judge.Judgment) {
+	n := map[judge.Kind]int{}
+	for i, j := range js {
+		n[j.Kind]++
+		js[i].ID = fmt.Sprintf("%s-%d", j.Kind, n[j.Kind])
+	}
 }
 
 // unseen says why the SDPs of a call cannot be judged: the capture lacks

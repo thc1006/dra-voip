@@ -47,7 +47,7 @@ func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, 
 	if cp.LastPacketAt != nil {
 		f.LastPacketAt = *cp.LastPacketAt
 	}
-	f.CallStartAt, f.ConnectAt, f.IntervalEnd, f.InviteAndOK = callTimes(udps, t, c)
+	f.CallStartAt, f.ConnectAt, f.IntervalEnd, f.InviteAndOK = CallTimes(udps, t, c)
 	if f.CallStartAt.IsZero() {
 		return nil, false
 	}
@@ -119,11 +119,11 @@ func BridgeCaptureHealth(dir string, cp runjson.Capture, t topology.Topology, c 
 	return captureHealth(cp, udps, t, c, legs, nil)
 }
 
-// callTimes returns the capture times of call c's first INVITE from the
+// CallTimes returns the capture times of call c's first INVITE from the
 // caller to Kamailio, of the ACK to the callee for it and of the call's
 // first BYE, zero for one the capture lacks, and whether the caller got
 // a 200 for that INVITE.
-func callTimes(udps []capture.UDP, t topology.Topology, c Call) (start, connect, end time.Time, inviteAndOK bool) {
+func CallTimes(udps []capture.UDP, t topology.Topology, c Call) (start, connect, end time.Time, inviteAndOK bool) {
 	caller, callee, err := c.check(t)
 	if err != nil {
 		return
