@@ -125,3 +125,51 @@ func TestSendErrorsRemote(t *testing.T) {
 		t.Errorf("no errors: got %v, %v", got, err)
 	}
 }
+
+func TestTicks(t *testing.T) {
+	const other = "strm0x7f5710099990"
+	lines := parse(t, line("12:00:01.200", strm, ' ', 0, "Jitter buffer empty (prefetch=0), plc invoked")+
+		line("12:00:01.234", strm, '!', 0, "Resetting jitter buffer in stream playback start")+
+		line("12:00:01.234", strm, ' ', 0, "Jitter buffer reset")+
+		line("12:00:01.254", strm, '!', 0, "Starting talksprut..")+
+		line("12:00:01.260", strm, '!', 0, "RTP status: badpt=0, badssrc=0, dup=0, outorder=0, probation=-1, restart=0")+
+		line("12:00:01.274", other, '!', 0, "Jitter buffer empty (prefetch=0), plc invoked")+
+		line("12:00:02.034", strm, '!', 0, "Jitter buffer empty (prefetch=0), plc invoked")+
+		line("12:00:02.054", strm, ' ', 0, "Jitter buffer is bufferring (prefetch=0)")+
+		line("12:00:02.634", strm, ' ', 0, "Jitter buffer starts returning normal frames (after 30 empty/lost)")+
+		line("12:00:03.014", strm, ' ', 0, "Frame lost, recovered!"))
+	var got []string
+	for _, l := range pjlog.Ticks(lines) {
+		got = append(got, l.At.Format("05.000"))
+	}
+	// From the playback start on, the stream's get_frame lines only.
+	if want := []string{"01.234", "02.034", "02.054", "02.634", "03.014"}; !slices.Equal(got, want) {
+		t.Errorf("Ticks at %v, want %v", got, want)
+	}
+}
+
+func TestTicksNoPlayback(t *testing.T) {
+	lines := parse(t, line("12:00:02.034", strm, '!', 0, "Jitter buffer empty (prefetch=0), plc invoked"))
+	if got := pjlog.Ticks(lines); len(got) != 0 {
+		t.Errorf("Ticks = %v, want none before a playback start", got)
+	}
+}
+
+func TestSIPMessages(t *testing.T) {
+	lines := parse(t, line("12:00:01.525", "pjsua_core.c", ' ', 1, "RX 52 bytes Request msg ACK/cseq=7 (rdata0x1) from UDP 10.77.10.5:5060:")+
+		"ACK sip:ua-b@10.77.10.22:5060 SIP/2.0\r\nCSeq: 7 ACK\r\n\r\n\n--end msg--\n"+
+		line("12:00:01.526", "pjsua_core.c", ' ', 6, "TX 27 bytes Response msg 200/BYE/cseq=8 (tdta0x2) to UDP 10.77.10.5:5060:")+
+		"SIP/2.0 200 OK\r\nCSeq: 8 BYE\r\n\n--end msg--\n"+
+		line("12:00:01.527", "pjsua_core.c", ' ', 0, "TX 3 bytes cut short")+
+		"no end\n"+
+		line("12:00:01.528", "sip_endpoint.c", ' ', 0, "RX 3 bytes not from the logger:")+
+		"x\n--end msg--\n")
+	got := pjlog.SIPMessages(lines)
+	want := []pjlog.SIP{
+		{At: utc("2026-12-05T12:00:01.525Z"), Text: "ACK sip:ua-b@10.77.10.22:5060 SIP/2.0\nCSeq: 7 ACK\n\n"},
+		{At: utc("2026-12-05T12:00:01.526Z"), Sent: true, Text: "SIP/2.0 200 OK\nCSeq: 8 BYE\n"},
+	}
+	if !slices.EqualFunc(got, want, func(a, b pjlog.SIP) bool { return a.At.Equal(b.At) && a.Sent == b.Sent && a.Text == b.Text }) {
+		t.Errorf("SIPMessages = %+v, want %+v", got, want)
+	}
+}

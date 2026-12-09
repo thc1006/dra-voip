@@ -21,16 +21,19 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
-// W0 returns the time of WAV sample 0: 20 ms after the first
-// "Resetting jitter buffer in stream playback start" (stream.c L342 to
-// L343), which the stream logs when the bridge first takes a frame from it.
+// playbackStart is what a stream logs when the bridge first takes a frame
+// from it (stream.c L342 to L343).
+const playbackStart = "Resetting jitter buffer in stream playback start"
+
+// W0 returns the time of WAV sample 0: 20 ms after the first playbackStart.
 func W0(lines []Line) (time.Time, bool) {
 	for _, l := range lines {
-		if l.Text == "Resetting jitter buffer in stream playback start" {
+		if l.Text == playbackStart {
 			return l.At.Add(20 * time.Millisecond), true
 		}
 	}
@@ -61,6 +64,51 @@ func JBEvents(lines []Line) []time.Time {
 		if strings.HasPrefix(l.Text, "Jitter buffer empty") || strings.HasPrefix(l.Text, "Frame lost") {
 			out = append(out, l.At)
 		}
+	}
+	return out
+}
+
+// getFrameLines start the lines a stream logs from its get_frame, which the
+// bridge calls once a tick (stream.c L342 to L343, L418, L460 to L462, L497
+// to L498, L581 to L584).
+var getFrameLines = []string{playbackStart, "Frame lost", "Jitter buffer empty",
+	"Jitter buffer is bufferring", "Jitter buffer starts returning normal frames"}
+
+// Ticks returns the lines the first stream to start playback logged from
+// its get_frame, from that start on: each has the time of a bridge tick.
+func Ticks(lines []Line) []Line {
+	var out []Line
+	for _, l := range lines {
+		if len(out) == 0 && l.Text != playbackStart || len(out) > 0 && l.Sender != out[0].Sender {
+			continue
+		}
+		if slices.ContainsFunc(getFrameLines, func(p string) bool { return strings.HasPrefix(l.Text, p) }) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// SIP is a SIP message pjsua logged (pjsua_core.c L495 to L507, L524 to
+// L536): one it sends before it sends it, one it receives after.
+type SIP struct {
+	At   time.Time
+	Sent bool
+	// Text is the message, with "\n" where the datagram has "\r\n".
+	Text string
+}
+
+// SIPMessages returns the SIP messages in lines.
+func SIPMessages(lines []Line) []SIP {
+	var out []SIP
+	for _, l := range lines {
+		head, msg, ok := strings.Cut(l.Text, "\n")
+		msg, end := strings.CutSuffix(msg, "\n--end msg--")
+		dir, _, _ := strings.Cut(head, " ")
+		if l.Sender != "pjsua_core.c" || !ok || !end || dir != "TX" && dir != "RX" {
+			continue
+		}
+		out = append(out, SIP{At: l.At, Sent: dir == "TX", Text: msg})
 	}
 	return out
 }
