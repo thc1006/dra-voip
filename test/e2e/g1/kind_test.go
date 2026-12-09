@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
@@ -165,4 +166,23 @@ func newCluster(t *testing.T, root, dir string, images []string) *cluster {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// waitFor calls ok every 2 s until it returns true, for at most d, and
+// returns how long that took.
+func waitFor(d time.Duration, ok func() bool) (time.Duration, bool) {
+	start := time.Now()
+	for !ok() {
+		if time.Since(start) > d {
+			return time.Since(start), false
+		}
+		time.Sleep(2 * time.Second)
+	}
+	return time.Since(start), true
+}
+
+// snapshot is the objects of every case at one step, for the evidence.
+func (c *cluster) snapshot() ([]byte, error) {
+	return c.kubectl("get", "-A", "-o", "json",
+		"pods,resourceclaims,events,resourceslices,endpointownerships,relayepochs,blockquarantines,nodes,configmaps")
 }

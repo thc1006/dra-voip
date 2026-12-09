@@ -1,0 +1,184 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// k01Run is one variant of K01 as it runs.
+type k01Run struct {
+	t   *testing.T
+	c   *cluster
+	r   *VariantRun
+	dir string
+}
+
+// k01 runs a variant of K01 on a cluster of its own and writes its
+// run.json to dir. A failure of the setup stops it without one.
+func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run) VariantRun {
+	r := VariantRun{Run: r0}
+	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
+	head, err := command(root, "git", "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
+	r.Commits.Analyzer = r.Commits.Test
+	k := &k01Run{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+	first, other := k.c.workers[0], k.c.workers[1]
+	if strings.HasPrefix(variant, "rev-") {
+		first, other = other, first
+	}
+	r.Observations = k.steps(first, other)
+	r.End = time.Now().UTC()
+	r.Judge()
+	if err := r.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (k *k01Run) save(id runjson.ID, kind runjson.FileKind, path string, b []byte) {
+	if err := k.r.Save(k.dir, id, kind, path, b); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+func (k *k01Run) snapshot(step string) {
+	b, err := k.c.snapshot()
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save(runjson.ID("snapshot-"+step), "api-snapshot", "snapshots/"+step+".json", b)
+}
+
+// get decodes the object kubectl gets with args into v.
+func (k *k01Run) get(v any, args ...string) error {
+	b, err := k.c.kubectl(append([]string{"get", "-o", "json"}, args...)...)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// relay returns a relay Pod and its claim; ok is false while the Pod
+// has no claim.
+func (k *k01Run) relay(ns, name string) (r Relay, ok bool) {
+	if k.get(&r.Pod, "-n", ns, "pod", name) != nil || len(r.Pod.Status.ResourceClaimStatuses) == 0 {
+		return r, false
+	}
+	cs := r.Pod.Status.ResourceClaimStatuses[0]
+	return r, cs.ResourceClaimName != nil && k.get(&r.Claim, "-n", ns, "resourceclaim", *cs.ResourceClaimName) == nil
+}
+
+// add lists relay name, on nodes if any, in the voip-relays of ns.
+func (k *k01Run) add(ns, name, nodes string) {
+	patch := fmt.Sprintf(`{"data": {%q: %q}}`, name, nodes)
+	if _, err := k.c.kubectl("patch", "-n", ns, "configmap", "voip-relays", "--type", "merge", "-p", patch); err != nil {
+		k.t.Fatal(err)
+	}
+}
+
+// published reports whether each worker publishes one device of
+// dra.voip, without a taint.
+func (k *k01Run) published() bool {
+	var list resourceapi.ResourceSliceList
+	if k.get(&list, "resourceslices") != nil {
+		return false
+	}
+	n := map[string]int{}
+	for _, s := range list.Items {
+		for _, d := range s.Spec.Devices {
+			if s.Spec.Driver == "dra.voip" && s.Spec.NodeName != nil && len(d.Taints) == 0 {
+				n[*s.Spec.NodeName]++
+			}
+		}
+	}
+	return n[k.c.workers[0]] == 1 && n[k.c.workers[1]] == 1
+}
+
+func ready(p corev1.Pod) bool {
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return p.Status.Phase == corev1.PodRunning && c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// steps runs K01 from the inventory on; relay-1 goes to first and
+// relay-2 to other.
+func (k *k01Run) steps(first, other string) []Observation {
+	c := check{kind: "k01-ready"}
+	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+		k.t.Fatal(err)
+	}
+	took, ok := waitFor(120*time.Second, k.published)
+	k.snapshot("1-inventory")
+	if !ok {
+		c.fail("the workers did not each publish one device without a taint in 120 s")
+		return []Observation{c.done()}
+	}
+	if took > 10*time.Second {
+		c.fail("the workers published their devices %d ms after the inventory, over 10 s", took.Milliseconds())
+	}
+	for _, ns := range []string{"voip-ns1", "voip-ns2"} {
+		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", ns); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+	for _, rl := range []struct{ ns, name, input, node string }{{"voip-ns1", "relay-1", first, first}, {"voip-ns2", "relay-2", "", other}} {
+		k.add(rl.ns, rl.name, rl.input)
+		var r Relay
+		took, ok := waitFor(300*time.Second, func() bool { r, _ = k.relay(rl.ns, rl.name); return ready(r.Pod) })
+		if !ok {
+			c.fail("%s was not Ready in 300 s", rl.name)
+			return []Observation{c.done()}
+		}
+		if took > 60*time.Second {
+			c.fail("%s was Ready %d ms after its input, over 60 s", rl.name, took.Milliseconds())
+		}
+		if r.Pod.Spec.NodeName != rl.node {
+			c.fail("%s runs on %s, not on %s", rl.name, r.Pod.Spec.NodeName, rl.node)
+		}
+		for _, s := range r.Pod.Status.ContainerStatuses {
+			id, _ := strings.CutPrefix(s.ContainerID, "containerd://")
+			b, err := command(k.c.root, "podman", "exec", r.Pod.Spec.NodeName, "crictl", "inspect", id)
+			if err != nil || s.Started == nil || !*s.Started {
+				c.voidf("observation-requirement", "container %s of %s: started %v, crictl inspect: %v", s.Name, rl.name, s.Started, err)
+				continue
+			}
+			k.save(runjson.ID(rl.name+"-"+s.Name), "container-state", "containers/"+rl.name+"-"+s.Name+".json", b)
+		}
+	}
+	k.snapshot("2-running")
+	return []Observation{c.done()}
+}
