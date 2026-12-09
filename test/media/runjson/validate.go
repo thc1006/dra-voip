@@ -632,8 +632,8 @@ func (c *checker) item(r *Run) {
 
 // reruns checks the reruns of a baseline or formal run. A run voided or
 // with an ineffective injection is run again at most once, and T8 400ms
-// up to three times for a pause that missed the anchor check. Runs blocked
-// by maintenance are run again without limit.
+// up to three times for a pause that missed the anchor check. A run blocked
+// by maintenance is run again once, outside those limits.
 func (c *checker) reruns(r *Run) {
 	if len(r.Reruns) > 0 && r.Purpose != "baseline" && r.Purpose != "formal" {
 		c.add("reruns", "are only for baseline and formal runs")
@@ -658,6 +658,9 @@ func (c *checker) reruns(r *Run) {
 	}
 	if n["void-or-invalid"]+n["environment"] > 1 {
 		c.add("reruns", "has %d void-or-invalid and environment reruns, at most 1", n["void-or-invalid"]+n["environment"])
+	}
+	if n["maintenance"] > 1 {
+		c.add("reruns", "has %d maintenance reruns, at most 1", n["maintenance"])
 	}
 	if n["t8-pause"] > 3 {
 		c.add("reruns", "has %d t8-pause reruns, at most 3", n["t8-pause"])

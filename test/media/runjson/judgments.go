@@ -285,6 +285,8 @@ func (c *checker) derived(r *Run) {
 			sources[m.ID] = m.Source
 		}
 	}
+	// A run blocked by maintenance is run again once.
+	replaces := slices.ContainsFunc(r.Reruns, func(rr Rerun) bool { return rr.Category == "maintenance" })
 	failed, kept := false, false
 	maint := map[string]bool{} // keys of the windows that discount a failure
 	var discounted [][]string  // those keys for each failure in a window
@@ -353,7 +355,9 @@ func (c *checker) derived(r *Run) {
 			switch {
 			case v.Value != "BLOCKED":
 				c.add("verdict.value", "is %s, want BLOCKED: every failure lies in a maintenance window", v.Value)
-			case !v.RerunRequired:
+			case v.RerunRequired && replaces:
+				c.add("verdict.rerunRequired", "is true, but this run replaces one blocked by maintenance and is not run again; want false")
+			case !v.RerunRequired && !replaces:
 				c.add("verdict.rerunRequired", "is false, but a run blocked by maintenance must be run again; want true")
 			case !slices.ContainsFunc(v.Reasons, func(n Reason) bool { return maint[reasonKey(n)] }):
 				c.add("verdict.reasons", "lack the source of a window, one of %v", slices.Sorted(maps.Keys(maint)))
