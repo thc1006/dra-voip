@@ -144,15 +144,6 @@ func (k *caseRun) published() bool {
 	return n[k.c.workers[0]] == 1 && n[k.c.workers[1]] == 1
 }
 
-func ready(p corev1.Pod) bool {
-	for _, c := range p.Status.Conditions {
-		if c.Type == corev1.PodReady {
-			return p.Status.Phase == corev1.PodRunning && c.Status == corev1.ConditionTrue
-		}
-	}
-	return false
-}
-
 // steps runs K01 from the inventory on; relay-1 goes to first and
 // relay-2 to other.
 func (k *caseRun) steps(first, other string) []Observation {
