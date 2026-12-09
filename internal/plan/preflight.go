@@ -113,9 +113,12 @@ const probeScript = `f=$(mktemp) && trap 'rm -f "$f"' EXIT && cat >"$f" && chmod
 
 // readHost runs probe, a dra-voip-plan binary for the node, as node-facts
 // on node with the nft counters of the node's blocks.
-func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []namedBlock) (HostFacts, error) {
+func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []namedBlock, installed bool) (HostFacts, error) {
 	var f HostFacts
 	argv := []string{"sh", "-c", probeScript, "sh", "node-facts"}
+	if installed {
+		argv = append(argv, "-installed")
+	}
 	if len(blocks) > 0 {
 		var cs []string
 		for _, b := range blocks {
@@ -135,9 +138,12 @@ func readHost(ctx context.Context, ex Exec, node string, probe []byte, blocks []
 	return f, nil
 }
 
-// checkHost adds the results of the node's host probes.
-func checkHost(r *Report, node string, f HostFacts) {
-	r.add("state-dir", node, errOf(f.Errs["state-dir"]))
+// checkHost adds the results of the node's host probes; the state
+// directory's only before the install.
+func checkHost(r *Report, node string, f HostFacts, installed bool) {
+	if !installed {
+		r.add("state-dir", node, errOf(f.Errs["state-dir"]))
+	}
 	r.add("peer-pidfd", node, errOf(f.Errs["peer-pidfd"]))
 	if f.NetNSMode == "ioctl" {
 		r.add("netns-ioctl", node, nil)
@@ -166,6 +172,16 @@ const notChecked = "device classes, G0b relay Pods, PSA admission configuration,
 // Preflight runs the checks of a cluster before dra-voip is installed or
 // upgraded. probe is the dra-voip-plan binary that ex runs on each node.
 func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte) (Report, error) {
+	r, err := checkNodes(ctx, kc, rs, ex, probe, false)
+	if err != nil {
+		return nil, err
+	}
+	r.add("not-checked", "cluster", errors.New(notChecked))
+	return r, nil
+}
+
+// checkNodes runs the node items, before the install or after it.
+func checkNodes(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec, probe []byte, installed bool) (Report, error) {
 	nodes, err := kc.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
@@ -178,16 +194,15 @@ func Preflight(ctx context.Context, kc kubernetes.Interface, rs Records, ex Exec
 	nodePort, err := nodePortRange(ctx, kc)
 	r.add("node-port-range", "cluster", err)
 	for _, n := range nodes.Items {
-		f, err := readHost(ctx, ex, n.Name, probe, blocks[n.Name])
+		f, err := readHost(ctx, ex, n.Name, probe, blocks[n.Name], installed)
 		if err != nil {
 			r.add("node-facts", n.Name, err)
 			continue
 		}
-		checkHost(&r, n.Name, f)
-		checkPorts(&r, n.Name, f, nodePort, blocks[n.Name])
+		checkHost(&r, n.Name, f, installed)
+		checkPorts(&r, n.Name, f, nodePort, blocks[n.Name], installed)
 		_, cp := n.Labels["node-role.kubernetes.io/control-plane"]
 		checkRuntime(&r, n.Name, f, !cp)
 	}
-	r.add("not-checked", "cluster", errors.New(notChecked))
 	return r, nil
 }

@@ -39,9 +39,17 @@ import (
 
 const usage = `usage: dra-voip-plan enroll -realm REALM -ip IP -node NODE
            -machine-uuid-from virsh|file -source DOMAIN|FILE [-incarnation N]
+           [-kubeconfig FILE]
        dra-voip-plan reenroll -realm REALM -ip IP -node NODE
-           -machine-uuid UUID -incarnation N
+           -machine-uuid UUID -incarnation N [-kubeconfig FILE]
        dra-voip-plan preflight -exec podman|ssh [-kubeconfig FILE]
+       dra-voip-plan postinstall-check -exec podman|ssh [-kubeconfig FILE]
+       dra-voip-plan plan -inventory FILE -o FILE
+       dra-voip-plan add-block -plan FILE -record NAME [-kubeconfig FILE]
+       dra-voip-plan retire -record NAME -block DEVICE [-kubeconfig FILE]
+       dra-voip-plan ack-conflicts -record NAME [-kubeconfig FILE]
+       dra-voip-plan transfer -realm REALM -ip IP -node NODE -machine-uuid UUID
+           [-fencing-ref REF] -statement TEXT [-kubeconfig FILE]
 
 enroll creates the EndpointOwnership REALM.IP, owned by NODE. The machine's
 UUID comes from virsh domuuid of a libvirt domain, or from a file such as a
@@ -60,13 +68,57 @@ a copy of itself on each node: with podman exec in the kind node container,
 or with ssh and sudo on the host, of the node's name. It is partial: its
 last line lists the items it does not check yet, and it fails.
 
+postinstall-check checks the cluster after dra-voip is installed or upgraded
+and before it is used, the same way: the node items of preflight again, with
+/readyz held by dra-voip-node, and that dra-voip-node and voip-controller are
+Ready with one witness source. It is partial and fails, as preflight does.
+
+plan checks the blocks of an inventory FILE and writes each record's blocks,
+named by device name, to a new file -o. It prints a line for each wrong field
+or collision and then writes nothing.
+
+add-block appends to the record NAME the blocks that the plan FILE, written
+by plan, has for it after the ones it has, unless one collides with a block
+of any record in the cluster. Run the nft install script on the record's
+node again before relays use the new blocks.
+
+retire sets retired on the block DEVICE of the record NAME. ack-conflicts sets
+the record's conflictAck to its number of conflicts.
+
+transfer hands the record REALM.IP to NODE on the machine UUID after the old
+machine was fenced: REF names the record of its fencing, such as the
+hypervisor's destroy, and TEXT states that it has no other copy. Back to the
+same machine, TEXT alone will do; each further transfer needs a new REF. It
+retires the claims the old node's relays held in the record's blocks, refuses
+while a Pod uses one, and acknowledges the record's conflicts in the same
+write.
+
+The subcommands that reach the cluster use -kubeconfig, or else
+$KUBECONFIG, ~/.kube/config or the in-cluster configuration.
+
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
 func main() { os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // newClient connects to the cluster; a seam for tests.
-var newClient = func() (plan.Client, error) {
-	return nil, errors.New("this build has no cluster client")
+var newClient = func(kubeconfig string) (plan.Client, error) {
+	cfg, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	kc, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	eo, err := kube.NewEO(cfg)
+	if err != nil {
+		return nil, err
+	}
+	re, err := kube.NewRelayEpochs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return plan.NewClient(kc, eo, re), nil
 }
 
 // newKube connects to the cluster; a seam for tests.
@@ -100,10 +152,16 @@ var self = func() ([]byte, error) {
 }
 
 var subcommands = map[string]func(context.Context, []string, io.Writer) error{
-	"enroll":     enroll,
-	"reenroll":   reenroll,
-	"preflight":  preflight,
-	"node-facts": nodeFacts,
+	"enroll":            enroll,
+	"reenroll":          reenroll,
+	"preflight":         preflight,
+	"postinstall-check": postinstallCheck,
+	"plan":              planBlocks,
+	"add-block":         addBlock,
+	"retire":            retire,
+	"ack-conflicts":     ackConflicts,
+	"transfer":          transfer,
+	"node-facts":        nodeFacts,
 }
 
 // optional marks a string flag that may be left empty.
@@ -177,6 +235,7 @@ func enroll(ctx context.Context, args []string, stdout io.Writer) error {
 	f.StringVar(&from, "machine-uuid-from", "", "")
 	f.StringVar(&source, "source", "", "")
 	f.Int64Var(&o.Incarnation, "incarnation", 0, "")
+	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -191,7 +250,7 @@ func enroll(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	o.MachineUUID = m
-	c, err := newClient()
+	c, err := newClient(*kubeconfig)
 	if err != nil {
 		return err
 	}
@@ -210,6 +269,7 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 	f.StringVar(&o.Node, "node", "", "")
 	f.StringVar(&o.MachineUUID, "machine-uuid", "", "")
 	f.Int64Var(&o.Incarnation, "incarnation", 0, "")
+	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
 		return err
 	}
@@ -219,7 +279,7 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := checkName(o.Realm, o.LocalIP); err != nil {
 		return err
 	}
-	c, err := newClient()
+	c, err := newClient(*kubeconfig)
 	if err != nil {
 		return err
 	}
@@ -237,7 +297,19 @@ func reenroll(ctx context.Context, args []string, stdout io.Writer) error {
 }
 
 func preflight(ctx context.Context, args []string, stdout io.Writer) error {
-	f := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	return checkCluster(ctx, "preflight", plan.Preflight, "installed", args, stdout)
+}
+
+func postinstallCheck(ctx context.Context, args []string, stdout io.Writer) error {
+	return checkCluster(ctx, "postinstall-check", plan.PostinstallCheck, "used", args, stdout)
+}
+
+// checkCluster runs check, preflight's or postinstall-check's, and prints
+// its report; on a failure dra-voip must not be what.
+func checkCluster(ctx context.Context, name string,
+	check func(context.Context, kubernetes.Interface, plan.Records, plan.Exec, []byte) (plan.Report, error),
+	what string, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	via := f.String("exec", "", "")
 	kubeconfig := f.String("kubeconfig", "", optional)
 	if err := parse(f, args); err != nil {
@@ -255,7 +327,7 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	r, err := plan.Preflight(ctx, kc, rs, ex, probe)
+	r, err := check(ctx, kc, rs, ex, probe)
 	if err != nil {
 		return err
 	}
@@ -263,19 +335,151 @@ func preflight(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	if !r.OK() {
-		return errors.New("an item failed; dra-voip must not be installed")
+		return fmt.Errorf("an item failed; dra-voip must not be %s", what)
 	}
 	return nil
+}
+
+func planBlocks(_ context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("plan", flag.ContinueOnError)
+	in := f.String("inventory", "", "")
+	out := f.String("o", "", "")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	inv, err := plan.Load(*in)
+	if err != nil {
+		return err
+	}
+	o, err := plan.Plan(inv)
+	if err != nil {
+		return err
+	}
+	if err := plan.WriteOutput(*out, o); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "planned %d records into %s\n", len(o.Records), *out)
+	return err
+}
+
+func addBlock(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("add-block", flag.ContinueOnError)
+	planFile := f.String("plan", "", "")
+	name := f.String("record", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	out, err := plan.LoadOutput(*planFile)
+	if err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	added, err := plan.AddBlock(ctx, c, out, *name)
+	if err != nil {
+		return err
+	}
+	if len(added) == 0 {
+		_, err = fmt.Fprintf(stdout, "%s has every block of the plan\n", *name)
+		return err
+	}
+	for _, b := range added {
+		if _, err := fmt.Fprintf(stdout, "added %s to %s\n", b.Name, *name); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintln(stdout, "install the nft counters of the new blocks on the record's node before relays use them")
+	return err
+}
+
+func retire(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("retire", flag.ContinueOnError)
+	name := f.String("record", "", "")
+	block := f.String("block", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	did, err := plan.Retire(ctx, c, *name, *block)
+	if err != nil {
+		return err
+	}
+	was := "retired"
+	if !did {
+		was = "was retired already:"
+	}
+	_, err = fmt.Fprintf(stdout, "%s block %s of %s\n", was, *block, *name)
+	return err
+}
+
+func ackConflicts(ctx context.Context, args []string, stdout io.Writer) error {
+	f := flag.NewFlagSet("ack-conflicts", flag.ContinueOnError)
+	name := f.String("record", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	a, err := plan.AckConflicts(ctx, c, *name)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "%s: conflictAck %d to %d (%d conflicts acknowledged)\n", *name, a.From, a.To, a.To-a.From)
+	return err
+}
+
+func transfer(ctx context.Context, args []string, stdout io.Writer) error {
+	var o plan.TransferOptions
+	f := flag.NewFlagSet("transfer", flag.ContinueOnError)
+	f.StringVar(&o.Realm, "realm", "", "")
+	f.StringVar(&o.LocalIP, "ip", "", "")
+	f.StringVar(&o.Node, "node", "", "")
+	f.StringVar(&o.MachineUUID, "machine-uuid", "", "")
+	f.StringVar(&o.FencingRef, "fencing-ref", "", optional)
+	f.StringVar(&o.Statement, "statement", "", "")
+	kubeconfig := f.String("kubeconfig", "", optional)
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if err := checkName(o.Realm, o.LocalIP); err != nil {
+		return err
+	}
+	c, err := newClient(*kubeconfig)
+	if err != nil {
+		return err
+	}
+	a, err := plan.Transfer(ctx, c, o)
+	if err != nil {
+		return err
+	}
+	did := "transferred"
+	if !a.Appended {
+		did = "was transferred already:"
+	}
+	_, err = fmt.Fprintf(stdout, "%s %s.%s to node %s; conflictAck %d to %d (%d conflicts acknowledged)\n",
+		did, o.Realm, o.LocalIP, o.Node, a.From, a.To, a.To-a.From)
+	return err
 }
 
 // nodeFacts is what preflight runs on each node; it prints JSON.
 func nodeFacts(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("node-facts", flag.ContinueOnError)
 	counters := f.String("counters", "", optional)
+	installed := f.Bool("installed", false, "")
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	h, err := collectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }))
+	h, err := collectHost(ctx, strings.FieldsFunc(*counters, func(r rune) bool { return r == ',' }), *installed)
 	if err != nil {
 		return err
 	}

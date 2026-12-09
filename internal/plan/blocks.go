@@ -1,0 +1,162 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package plan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// AddBlock appends to record name the blocks that out plans for it after
+// the ones it has, unless one collides with the blocks of any record, and
+// returns them. Without such blocks it writes nothing.
+func AddBlock(ctx context.Context, c Client, out *Output, name string) ([]v1alpha1.BlockEntry, error) {
+	i := slices.IndexFunc(out.Records, func(r OutputRecord) bool { return r.Name == name })
+	if i < 0 {
+		return nil, fmt.Errorf("the plan has no record %s", name)
+	}
+	planned := out.Records[i]
+	for {
+		r, err := c.Get(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		n := len(r.Blocks)
+		switch {
+		case n > len(planned.Blocks) || !slices.Equal(r.Blocks, planned.Blocks[:n]):
+			return nil, fmt.Errorf("%s: its %d blocks are not the first of the %d the plan has", name, n, len(planned.Blocks))
+		case ownerNode(r) != planned.NodeName:
+			return nil, fmt.Errorf("%s is %s, not on node %s as planned", name, describe(r.Owners), planned.NodeName)
+		case n == len(planned.Blocks):
+			return nil, nil
+		}
+		add := planned.Blocks[n:]
+		if err := checkNew(ctx, c, r, add); err != nil {
+			return nil, err
+		}
+		r.Blocks = append(r.Blocks, add...)
+		// On a conflict, judge the record again as it is now.
+		if err := c.Update(ctx, r); !errors.Is(err, ErrConflict) {
+			return add, err
+		}
+	}
+}
+
+func ownerNode(r *Record) string {
+	if len(r.Owners) == 0 {
+		return ""
+	}
+	return r.Owners[len(r.Owners)-1].NodeName
+}
+
+// checkNew fails with a line for each collision of the blocks add of r
+// with the blocks of every record, retired ones included.
+func checkNew(ctx context.Context, c Client, r *Record, add []v1alpha1.BlockEntry) error {
+	rs, err := c.List(ctx)
+	if err != nil {
+		return err
+	}
+	rs = append(slices.DeleteFunc(rs, func(x *Record) bool { return x.Name == r.Name }), r)
+	var existing []endpoint.Placed
+	var host []endpoint.HostListener
+	for _, x := range rs {
+		node := ownerNode(x)
+		if !slices.ContainsFunc(host, func(h endpoint.HostListener) bool { return h.Node == node }) {
+			host = append(host, endpoint.NodeHostListeners(node)...)
+		}
+		for _, e := range x.Blocks {
+			p, err := placed(x, node, e)
+			if err != nil {
+				return fmt.Errorf("%s block %s: %w", x.Name, e.Name, err)
+			}
+			existing = append(existing, p)
+		}
+	}
+	var errs []error
+	for _, e := range add {
+		cand, err := placed(r, ownerNode(r), e)
+		if err != nil {
+			return fmt.Errorf("planned block %s: %w", e.Name, err)
+		}
+		for _, col := range endpoint.Collisions(existing, host, cand) {
+			errs = append(errs, errors.New(col.String()))
+		}
+		existing = append(existing, cand)
+	}
+	return errors.Join(errs...)
+}
+
+func placed(r *Record, node string, e v1alpha1.BlockEntry) (endpoint.Placed, error) {
+	b, err := endpoint.ParseBlockEntry(v1alpha1.EndpointOwnershipSpec{Realm: r.Realm, LocalIP: r.LocalIP}, e)
+	p := endpoint.Placed{Node: node, Name: e.Name, Block: b, Retired: e.Retired}
+	if clean, ok := r.RetiredClean[e.Name]; ok {
+		p.Clean = &clean
+	}
+	return p, err
+}
+
+// Retire sets retired on the block of record name, and reports whether it
+// was not retired before.
+func Retire(ctx context.Context, c Client, name, block string) (bool, error) {
+	for {
+		r, err := c.Get(ctx, name)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", name, err)
+		}
+		i := slices.IndexFunc(r.Blocks, func(e v1alpha1.BlockEntry) bool { return e.Name == block })
+		switch {
+		case i < 0:
+			return false, fmt.Errorf("%s has no block %s", name, block)
+		case r.Blocks[i].Retired:
+			return false, nil
+		}
+		r.Blocks[i].Retired = true
+		if err := c.Update(ctx, r); !errors.Is(err, ErrConflict) {
+			return err == nil, err
+		}
+	}
+}
+
+// AckConflicts sets conflictAck of record name to its number of conflicts.
+// Like Reenroll, it fails if more conflicts come while it writes.
+func AckConflicts(ctx context.Context, c Client, name string) (Ack, error) {
+	seen := int64(-1)
+	for {
+		r, err := c.Get(ctx, name)
+		if err != nil {
+			return Ack{}, fmt.Errorf("%s: %w", name, err)
+		}
+		if seen >= 0 && r.Conflicts > seen {
+			return Ack{}, fmt.Errorf("%s got %d more conflicts while it was being written; look at them and run ack-conflicts again",
+				name, r.Conflicts-seen)
+		}
+		seen = r.Conflicts
+		a := Ack{From: r.ConflictAck, To: r.Conflicts}
+		if a.From == a.To {
+			return a, nil
+		}
+		r.ConflictAck = r.Conflicts
+		if err := c.Update(ctx, r); !errors.Is(err, ErrConflict) {
+			return a, err
+		}
+	}
+}

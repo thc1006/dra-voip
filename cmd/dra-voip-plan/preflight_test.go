@@ -89,12 +89,27 @@ func TestMainPreflight(t *testing.T) {
 	}
 }
 
+func TestMainPostinstallCheck(t *testing.T) {
+	fakeCluster(t, good)
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"postinstall-check", "-exec", "podman"}, &stdout, &stderr); rc != 1 ||
+		!strings.Contains(stdout.String(), "FAIL node-ready cluster: no DaemonSet dra-voip-node\n") ||
+		strings.Contains(stdout.String(), "state-dir") || !strings.Contains(stderr.String(), "must not be used") {
+		t.Errorf("exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+	var stdout2, stderr2 bytes.Buffer
+	if rc := Main([]string{"postinstall-check"}, &stdout2, &stderr2); rc != 2 {
+		t.Errorf("no -exec: exit %d, want 2", rc)
+	}
+}
+
 func TestMainNodeFacts(t *testing.T) {
 	old := collectHost
 	t.Cleanup(func() { collectHost = old })
 	var counters []string
-	collectHost = func(_ context.Context, c []string) (plan.HostFacts, error) {
-		counters = c
+	var installed bool
+	collectHost = func(_ context.Context, c []string, i bool) (plan.HostFacts, error) {
+		counters, installed = c, i
 		return plan.HostFacts{NetNSMode: "ioctl", KubeletVerbosity: "4"}, nil
 	}
 	var stdout, stderr bytes.Buffer
@@ -105,7 +120,10 @@ func TestMainNodeFacts(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &f); err != nil || f.NetNSMode != "ioctl" || f.KubeletVerbosity != "4" {
 		t.Errorf("%+v, %v, stdout %q", f, err, stdout.String())
 	}
-	if !slices.Equal(counters, []string{"media-ep-1", "media-ep-2"}) {
-		t.Errorf("counters %q", counters)
+	if !slices.Equal(counters, []string{"media-ep-1", "media-ep-2"}) || installed {
+		t.Errorf("counters %q, installed %v", counters, installed)
+	}
+	if rc := Main([]string{"node-facts", "-installed"}, &stdout, &stderr); rc != 0 || !installed {
+		t.Errorf("-installed: exit %d, installed %v", rc, installed)
 	}
 }

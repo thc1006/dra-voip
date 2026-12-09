@@ -42,6 +42,8 @@ type fakeClient struct {
 	updates int
 	meddle  func(*fakeClient)
 	lost    int // this many updates take effect but fail
+	// Claims returns uids and pods and records its arguments in claimsOf.
+	uids, pods, claimsOf []string
 }
 
 func newFake() *fakeClient {
@@ -52,6 +54,7 @@ func clone(r *Record) *Record {
 	c := *r
 	c.Finalizers = slices.Clone(r.Finalizers)
 	c.Owners = slices.Clone(r.Owners)
+	c.Blocks = slices.Clone(r.Blocks)
 	return &c
 }
 
@@ -67,6 +70,14 @@ func (f *fakeClient) Get(_ context.Context, name string) (*Record, error) {
 		return nil, ErrNotFound
 	}
 	return clone(r), nil
+}
+
+func (f *fakeClient) List(context.Context) ([]*Record, error) {
+	var rs []*Record
+	for _, r := range f.records {
+		rs = append(rs, clone(r))
+	}
+	return rs, nil
 }
 
 func (f *fakeClient) Create(_ context.Context, r *Record) error {
@@ -91,13 +102,18 @@ func (f *fakeClient) Update(_ context.Context, r *Record) error {
 		return ErrConflict
 	}
 	n := clone(old)
-	n.Owners, n.ConflictAck = slices.Clone(r.Owners), r.ConflictAck
+	n.Owners, n.ConflictAck, n.Blocks = slices.Clone(r.Owners), r.ConflictAck, slices.Clone(r.Blocks)
 	f.put(n)
 	if f.lost > 0 {
 		f.lost--
 		return errors.New("reply lost")
 	}
 	return nil
+}
+
+func (f *fakeClient) Claims(_ context.Context, node string, blocks []string) ([]string, []string, error) {
+	f.claimsOf = append(f.claimsOf, node+" "+strings.Join(blocks, ","))
+	return f.uids, f.pods, nil
 }
 
 func (f *fakeClient) SystemUUID(_ context.Context, node string) (string, error) {

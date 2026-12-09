@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/plan"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 const machine = "6f1c2a4e-9b3d-4e8a-a1f0-2c5d7e9b0a13"
@@ -38,9 +39,10 @@ func (f *fakeClient) Get(_ context.Context, name string) (*plan.Record, error) {
 		return nil, plan.ErrNotFound
 	}
 	r := *f.created[0]
-	r.Owners, r.Conflicts = slices.Clone(r.Owners), 2
+	r.Owners, r.Blocks, r.Conflicts = slices.Clone(r.Owners), slices.Clone(r.Blocks), 2
 	return &r, nil
 }
+func (f *fakeClient) List(context.Context) ([]*plan.Record, error) { return f.created, nil }
 func (f *fakeClient) Update(_ context.Context, r *plan.Record) error {
 	f.updated = append(f.updated, r)
 	return nil
@@ -50,16 +52,38 @@ func (f *fakeClient) Create(_ context.Context, r *plan.Record) error {
 	return nil
 }
 func (f *fakeClient) SystemUUID(context.Context, string) (string, error) { return machine, nil }
+func (f *fakeClient) Claims(context.Context, string, []string) ([]string, []string, error) {
+	return []string{"uid-1"}, nil, nil
+}
 
-func connect(t *testing.T, c plan.Client) {
+// connect makes c the cluster and returns the kubeconfig of the last
+// connection.
+func connect(t *testing.T, c plan.Client) *string {
 	old := newClient
 	t.Cleanup(func() { newClient = old })
-	newClient = func() (plan.Client, error) {
+	kubeconfig := new(string)
+	newClient = func(k string) (plan.Client, error) {
+		*kubeconfig = k
 		if c == nil {
 			t.Error("connected to the cluster")
 			return nil, errors.New("no client")
 		}
 		return c, nil
+	}
+	return kubeconfig
+}
+
+func TestKubeconfigFlag(t *testing.T) {
+	c := &fakeClient{}
+	for _, args := range [][]string{
+		{"enroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid-from", "file", "-source", uuidFile(t, machine)},
+		{"reenroll", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-incarnation", "3"},
+	} {
+		kubeconfig := connect(t, c)
+		var stdout, stderr bytes.Buffer
+		if rc := Main(append(args, "-kubeconfig", "/k"), &stdout, &stderr); rc != 0 || *kubeconfig != "/k" {
+			t.Errorf("%s: exit %d, kubeconfig %q, stderr %q; want 0 and /k", args[0], rc, *kubeconfig, stderr.String())
+		}
 	}
 }
 
@@ -160,5 +184,39 @@ func TestMainReenroll(t *testing.T) {
 	stdout.Reset()
 	if rc := Main(args, &stdout, &stderr); rc != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "later incarnation") {
 		t.Errorf("incarnation 1: exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+}
+
+func TestMainRetireAndAck(t *testing.T) {
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11", ConflictAck: 1, Blocks: []v1alpha1.BlockEntry{{Name: "ep-1"}}}}}
+	connect(t, c)
+	var stdout, stderr bytes.Buffer
+	if rc := Main([]string{"retire", "-record", "lab.10.77.0.11", "-block", "ep-1"}, &stdout, &stderr); rc != 0 ||
+		stdout.String() != "retired block ep-1 of lab.10.77.0.11\n" || len(c.updated) != 1 || !c.updated[0].Blocks[0].Retired {
+		t.Errorf("retire: exit %d, stdout %q, stderr %q, updates %+v", rc, stdout.String(), stderr.String(), c.updated)
+	}
+	stdout.Reset()
+	want := "lab.10.77.0.11: conflictAck 1 to 2 (1 conflicts acknowledged)\n"
+	if rc := Main([]string{"ack-conflicts", "-record", "lab.10.77.0.11"}, &stdout, &stderr); rc != 0 || stdout.String() != want ||
+		len(c.updated) != 2 || c.updated[1].ConflictAck != 2 {
+		t.Errorf("ack-conflicts: exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+}
+
+func TestMainTransfer(t *testing.T) {
+	c := &fakeClient{created: []*plan.Record{{Name: "lab.10.77.0.11",
+		Owners: []plan.Owner{{MachineUUID: machine, NodeName: "w1", Incarnation: 1, Reason: "enroll"}}}}}
+	connect(t, c)
+	var stdout, stderr bytes.Buffer
+	args := []string{"transfer", "-realm", "lab", "-ip", "10.77.0.11", "-node", "w1", "-machine-uuid", machine, "-statement", "no other copy"}
+	want := "transferred lab.10.77.0.11 to node w1; conflictAck 0 to 2 (2 conflicts acknowledged)\n"
+	if rc := Main(args, &stdout, &stderr); rc != 0 || stdout.String() != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q", rc, stdout.String(), stderr.String())
+	}
+	if o := c.updated[0].Owners[1]; o.Reason != "transfer" || o.FencingRef != "no other copy" || o.RetiredClaimUIDs[0] != "uid-1" {
+		t.Errorf("owner %+v", o)
+	}
+	if rc := Main(args[:len(args)-2], &stdout, &stderr); rc != 2 {
+		t.Errorf("no -statement: exit %d, want 2", rc)
 	}
 }
