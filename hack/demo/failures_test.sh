@@ -25,7 +25,10 @@
 # of dra-voip-node on the worker, none if empty, and FAKE_SLICE what
 # becomes of the worker's slice, which lists dev-a as Cleaning before the
 # node leaves: same, rewritten, free or gone, or untainted when it lists
-# dev-a without taints before. Set VERBOSE=1 to print passing checks too.
+# dev-a without taints before. FAKE_PREPARE names what the repeated
+# Prepare of relay-3's claim c-1 gets wrong, none if empty: the second
+# reply, the checkpoint's CDI device, the record's generation, the claim's
+# files or a grant. Set VERBOSE=1 to print passing checks too.
 
 # The fakes' bodies are expanded when the fakes run.
 # shellcheck disable=SC2016
@@ -37,7 +40,7 @@ trap 'rm -rf "$tmp"' EXIT
 fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log
 denial='The Pod "relay-1" is invalid: ValidatingAdmissionPolicy '"'"'relay-pods.dra.voip'"'"' with binding '"'"'relay-pods.dra.voip'"'"' denied request: exactly one container of a relay Pod, init containers included, uses a claim'
-export FAKE_SLICE=same FAKE_STOPPED='record rec-1: reconcile row 9 is not handled yet' FAKE_DENIAL=$denial FAKE_EPOCHS=1
+export FAKE_PREPARE='' FAKE_SLICE=same FAKE_STOPPED='record rec-1: reconcile row 9 is not handled yet' FAKE_DENIAL=$denial FAKE_EPOCHS=1
 export FAKE_RELAY_LOG='level=INFO msg="holding an epoch" claim=c-1 device=dev-a epoch=e1'
 
 fake() { # DIR NAME BODY
@@ -49,23 +52,51 @@ r=$tmp/root
 mkdir -p "$r/hack/demo" "$r/hack/kind" "$tmp/bin"
 cp "$hack/failures.sh" "$r/hack/demo/"
 fake "$r" hack/kind/cluster.sh ''
-fake "$tmp/bin" podman ''
+fake "$tmp/bin" go ''
+# prepared: dravoip-prepare ran, as often as the first argument says if any.
+fake "$tmp/bin" prepared '(($(grep -c "timeout 60 dravoip-prepare" "$FAKE_LOG/podman" 2>/dev/null) >= ${1:-1}))'
+fake "$tmp/bin" podman 'cdi=dra.voip/endpoint=claim-c-1 hash=h1
+case "$3 $4" in
+  "timeout 60")
+    if [[ $FAKE_PREPARE == reply ]] && prepared 2; then cdi=other; fi
+    echo "{\"claims\":{\"c-1\":{\"devices\":[{\"cdi_device_ids\":[\"$cdi\"]}]}}}" ;;
+  "cat /var/lib/kubelet/dra_manager_state")
+    if [[ $FAKE_PREPARE == checkpoint ]]; then cdi=other; fi
+    jq -n --arg c "$cdi" "{Data: ({ClaimInfoStateList: [{ClaimUID: \"c-1\", DriverState: {\"dra.voip\": {Devices: [{CDIDeviceIDs: [\$c]}]}}}]} | tojson)}" ;;
+  "sha256sum /var/run/cdi/dra.voip-claim-c-1.json")
+    if [[ $FAKE_PREPARE == files ]] && prepared; then hash=h2; fi
+    echo "$hash  $4" ;;
+esac'
 fake "$tmp/bin" sleep ''
 fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get -n")
+    if [[ $6 == resourceclaim ]]; then echo "{\"metadata\": {\"uid\": \"c-1\"}}"; exit; fi
     echo "{\"apiVersion\": \"v1\", \"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-3\", \"namespace\": \"voip-ns1\", \"uid\": \"p-3\"},
       \"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\", \"priority\": 0, \"containers\": [{\"name\": \"relay\",
         \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]},
-      \"status\": {\"phase\": \"Running\"}}"
+      \"status\": {\"phase\": \"Running\", \"resourceClaimStatuses\": [{\"name\": \"endpoint\", \"resourceClaimName\": \"relay-3-endpoint-x\"}]}}"
     ;;
   "create --dry-run=server") [[ -z $FAKE_DENIAL ]] || { echo "$FAKE_DENIAL" >&2; exit 1; } ;;
-  "logs -n") echo "$FAKE_RELAY_LOG" ;;
+  "logs -n")
+    if [[ $5 != dra-voip-system ]]; then echo "$FAKE_RELAY_LOG" && exit; fi
+    echo started
+    echo "dravoip-event {\"seq\": 1, \"kind\": \"block-state\"}"
+    if prepared; then
+      printf "dravoip-event {\"seq\": %s, \"kind\": \"%s\"}\n" 2 prepare 3 prepare-result 4 prepare 5 prepare-result
+      if [[ $FAKE_PREPARE == grant ]]; then echo "dravoip-event {\"seq\": 6, \"kind\": \"block-state\"}"; fi
+    fi
+    ;;
   "get relayepochs") jq -n --argjson n "$FAKE_EPOCHS" "{items: ([{spec: {claimUID: \"c-0\"}}] + [range(\$n) | {spec: {claimUID: \"c-1\"}}])}" ;;
   # The record of the other worker comes first.
-  "get endpointownerships") echo "{\"items\": [
+  "get endpointownerships")
+    gen=7
+    if [[ $FAKE_PREPARE == generation ]] && prepared; then gen=8; fi
+    echo "{\"items\": [
     {\"metadata\": {\"name\": \"rec-0\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-z\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker2\"}]}},
-    {\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker\"}]}}]}" ;;
+    {\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker\"}]},
+      \"status\": {\"generation\": $gen}}]}" ;;
   "get pods")
+    if [[ $* == *" -o name" ]]; then echo pod/node-a && exit; fi
     jq -n --arg m "$FAKE_STOPPED" "{items: [{spec: {nodeName: \"dravoip-g1-demo-worker\"}, status: {containerStatuses: [
       if \$m == \"\" then {state: {waiting: {reason: \"ContainerCreating\"}}}
       else {state: {waiting: {reason: \"CrashLoopBackOff\"}}, lastState: {terminated: {reason: \"Error\", message: \$m}}} end]}}]}"
@@ -129,6 +160,12 @@ check "relay-2 is gone first" logged kubectl "delete -n voip-ns2 pod/relay-2 --i
 check "the copy of relay-3 has a name of its own and no node" pod '.metadata == {name: "relay-twice", namespace: "voip-ns1"} and
   (.spec | has("nodeName") or has("priority") | not)'
 check "relay-3 is read live" logged kubectl "get -n voip-ns1 pod relay-3 -o json"
+bin=$(sed -n 's|^build -o \(.*\) ./hack/demo/prepare$|\1|p' "$tmp/log/go")
+check "prepare is built outside the run directory" test -n "$bin" -a "${bin#"$tmp/out"}" == "$bin"
+check "prepare goes into the worker" logged podman "cp $bin dravoip-g1-demo-worker:/usr/local/bin/dravoip-prepare"
+check "the built prepare is removed" test ! -e "$(dirname "$bin")"
+check "relay-3's claim is prepared twice more" test "$(grep -c "exec dravoip-g1-demo-worker timeout 60 dravoip-prepare -namespace voip-ns1 -name relay-3-endpoint-x -uid c-1" "$tmp/log/podman")" -eq 2
+check "the events are read from the worker's node" logged kubectl "logs -n dra-voip-system pod/node-a"
 check "relay-3 is deleted before the node leaves" before "delete -n voip-ns1 pod/relay-3 --wait=true" '"dra.voip/demo":"away"'
 check "relay-3 is not deleted first" test "$(grep -c "delete -n voip-ns1 pod/relay-3" "$tmp/log/kubectl")" -eq 1
 check "the node leaves the worker" logged kubectl '"nodeSelector":{"dra.voip/demo":"away"}'
@@ -144,6 +181,15 @@ check "a second container admitted fails" has "admission let a second container 
 
 FAKE_DENIAL='The Pod "relay-1" is invalid: spec.containers[1].name: Duplicate value: "again"' run "$tmp/out"
 check "a denial for another reason fails" has "the Pod was denied for another reason"
+
+for c in "reply:two Prepares of claim c-1 got different replies" \
+  "checkpoint:the kubelet's DRA checkpoint does not hold dra.voip/endpoint=claim-c-1 for claim c-1" \
+  "generation:a repeated Prepare changed the record's generation or the claim's files" \
+  "files:a repeated Prepare changed the record's generation or the claim's files" \
+  "grant:dra-voip-node did not answer the two Prepares without a grant"; do
+  FAKE_PREPARE=${c%%:*} run "$tmp/out"
+  check "a repeated Prepare that changes the ${c%%:*} fails" has "${c#*:}"
+done
 
 FAKE_RELAY_LOG='level=INFO msg=started' run "$tmp/out"
 check "a relay log without its claim fails" has "relay-3 logged no claim"

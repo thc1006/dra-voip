@@ -25,7 +25,11 @@
 # cannot reach that path any more, so unit tests cover it: internal/node's
 # TestAuthorizeSameProcessAgain, TestAuthorizeOtherBootOrPID and
 # TestAuthorizeTwiceOneEpoch, and cmd/voip-relay's TestAuthorizeLogsRefusal
-# for the relay's log of the refusal. relay-3, which the demo left on
+# for the relay's log of the refusal. The kubelet's Prepare of relay-3's
+# claim, sent twice more from inside the worker with hack/demo/prepare,
+# gets the same reply both times, with the CDI device in the kubelet's DRA
+# checkpoint; the record's generation, the claim's files and the block's
+# state stay as they were. relay-3, which the demo left on
 # relay-1's block, holds the one RelayEpoch of its claim, and is deleted.
 # While its block is
 # still tainted, dra-voip-node leaves the worker, the worker's state.db is
@@ -58,6 +62,22 @@ fail() {
 }
 # granted_slices prints the worker's slices that list $device: name,
 # resourceVersion and the device as published.
+# worker_eo prints the worker's EndpointOwnership.
+worker_eo() {
+  "${kubectl[@]}" get endpointownerships -o json |
+    jq --arg n "$worker" 'first(.items[] | select(.spec.owners[-1].nodeName == $n))'
+}
+# held SUFFIX writes what a repeated Prepare must leave as it is: the
+# generation of the worker's EndpointOwnership and the sha256 of the
+# CDI spec and endpoint.json of relay-3's claim.
+held() {
+  { worker_eo | jq .status.generation && podman exec "$worker" sha256sum "${files[@]}"; } >"$out/held-$1.txt"
+}
+# node_events prints the event lines of dra-voip-node on the worker.
+node_events() {
+  "${kubectl[@]}" logs -n dra-voip-system "$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node \
+    --field-selector "spec.nodeName=$worker" -o name)" | sed -n 's/^dravoip-event //p'
+}
 granted_slices() {
   "${kubectl[@]}" get resourceslices -o json | jq --arg n "$worker" --arg d "$device" '[.items[] | select(.spec.nodeName == $n) |
     {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
@@ -78,6 +98,38 @@ fi
 grep -qF "exactly one container of a relay Pod, init containers included, uses a claim" "$out/twice.err" ||
   fail "the Pod was denied for another reason; see $out/twice.err"
 
+say "the same claim prepared again"
+# The binary is no evidence, so it stays out of OUT_DIR.
+bin=$(mktemp -d)
+(cd "$root" && CGO_ENABLED=0 go build -o "$bin/prepare" ./hack/demo/prepare)
+podman cp "$bin/prepare" "$worker:/usr/local/bin/dravoip-prepare"
+rm -r "$bin"
+claim3=$("${kubectl[@]}" get -n "$ns" pod relay-3 -o json | jq -r '.status.resourceClaimStatuses[0].resourceClaimName')
+uid3=$("${kubectl[@]}" get -n "$ns" resourceclaim "$claim3" -o json | jq -r .metadata.uid)
+files=("/var/run/cdi/dra.voip-claim-$uid3.json" "/var/lib/dra-voip/claims/$uid3/endpoint.json")
+held before
+node_events >"$out/events-before.jsonl"
+for i in 1 2; do
+  podman exec "$worker" timeout 60 dravoip-prepare -namespace "$ns" -name "$claim3" -uid "$uid3" >"$out/prepare-$i.json" ||
+    fail "Prepare $i of claim $uid3 failed; see $out/prepare-$i.json"
+done
+held after
+node_events >"$out/events-after.jsonl"
+cmp -s "$out/prepare-1.json" "$out/prepare-2.json" ||
+  fail "two Prepares of claim $uid3 got different replies; see $out/prepare-1.json and $out/prepare-2.json"
+cdi=$(jq -r --arg u "$uid3" '.claims[$u].devices[0].cdi_device_ids[0]' "$out/prepare-1.json")
+podman exec "$worker" cat /var/lib/kubelet/dra_manager_state >"$out/dra-checkpoint.json"
+jq -e --arg u "$uid3" --arg c "$cdi" '.Data | fromjson | .ClaimInfoStateList[] | select(.ClaimUID == $u) |
+  .DriverState["dra.voip"].Devices | map(.CDIDeviceIDs) == [[$c]]' "$out/dra-checkpoint.json" >/dev/null ||
+  fail "the kubelet's DRA checkpoint does not hold $cdi for claim $uid3; see $out/dra-checkpoint.json"
+cmp -s "$out/held-before.txt" "$out/held-after.txt" ||
+  fail "a repeated Prepare changed the record's generation or the claim's files; see $out/held-before.txt and $out/held-after.txt"
+# A grant commits a block-state change; dra-voip-node logged the two
+# Prepares and nothing else that commits.
+jq -s -e --slurpfile b "$out/events-before.jsonl" '($b | map(.seq) | max) as $m | [.[] | select(.seq > $m) | .kind] |
+  (map(select(. == "prepare-result")) | length) == 2 and all(. != "block-state")' "$out/events-after.jsonl" >/dev/null ||
+  fail "dra-voip-node did not answer the two Prepares without a grant; see $out/events-after.jsonl"
+
 say "relay-3 alone on its claim"
 "${kubectl[@]}" logs -n "$ns" relay-3 -c relay >"$out/relay-3.log"
 claim=$(sed -n 's/.*msg="holding an epoch" claim=\([^ ]*\).*/\1/p' "$out/relay-3.log")
@@ -88,8 +140,7 @@ epochs=$("${kubectl[@]}" get relayepochs -o json | jq --arg c "$claim" '[.items[
 "${kubectl[@]}" delete -n "$ns" pod/relay-3 --wait=true --timeout=120s
 
 say "the node's records lost"
-eo=$("${kubectl[@]}" get endpointownerships -o json |
-  jq --arg n "$worker" 'first(.items[] | select(.spec.owners[-1].nodeName == $n))')
+eo=$(worker_eo)
 record=$(jq -r '.metadata.name' <<<"$eo")
 device=$(jq -r '.spec.blocks[0].name' <<<"$eo")
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type merge \
