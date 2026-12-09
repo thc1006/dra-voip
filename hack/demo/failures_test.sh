@@ -19,8 +19,8 @@
 # Runs hack/demo/failures.sh in a copy of the repository with a fake
 # cluster.sh, and fake kubectl, podman and sleep on PATH, so no cluster is
 # needed. FAKE_DENIAL is the error of the server's dry run of the Pod
-# with a second container, none if empty, FAKE_RELAY_LOG the log of relay-1
-# when it runs again, FAKE_EPOCHS the number of RelayEpochs of its claim
+# with a second container, none if empty, FAKE_RELAY_LOG the log of
+# relay-3, FAKE_EPOCHS the number of RelayEpochs of its claim
 # c-1, besides one of an older claim, FAKE_STOPPED the termination message
 # of dra-voip-node on the worker, none if empty, and FAKE_SLICE what
 # becomes of the worker's slice, which lists dev-a as Cleaning before the
@@ -52,10 +52,11 @@ fake "$r" hack/kind/cluster.sh ''
 fake "$tmp/bin" podman ''
 fake "$tmp/bin" sleep ''
 fake "$tmp/bin" kubectl 'case "$3 $4" in
-  "create --dry-run=client")
-    echo "{\"kind\": \"EndpointOwnership\"}"
-    echo "{\"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-2\"}, \"spec\": {\"containers\": [{\"name\": \"other\"}]}}"
-    echo "{\"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-1\"}, \"spec\": {\"containers\": [{\"name\": \"relay\", \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]}}"
+  "get -n")
+    echo "{\"apiVersion\": \"v1\", \"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-3\", \"namespace\": \"voip-ns1\", \"uid\": \"p-3\"},
+      \"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\", \"priority\": 0, \"containers\": [{\"name\": \"relay\",
+        \"command\": [\"/opt/voip-relay/voip-relay\", \"run\", \"--demo-media\"], \"readinessProbe\": {}, \"resources\": {\"claims\": [{\"name\": \"endpoint\"}]}}]},
+      \"status\": {\"phase\": \"Running\"}}"
     ;;
   "create --dry-run=server") [[ -z $FAKE_DENIAL ]] || { echo "$FAKE_DENIAL" >&2; exit 1; } ;;
   "logs -n") echo "$FAKE_RELAY_LOG" ;;
@@ -107,20 +108,29 @@ check() { # NAME COMMAND...
 }
 has() { grep -qF -- "$1" <<<"$err"; }
 logged() { grep -qF -- "$2" "$tmp/log/$1" 2>/dev/null; }
+# before A B: kubectl was called with A before B.
+before() {
+  local a b
+  a=$(grep -nF -- "$1" "$tmp/log/kubectl" | head -n 1 | cut -d: -f1)
+  b=$(grep -nF -- "$2" "$tmp/log/kubectl" | head -n 1 | cut -d: -f1)
+  [[ -n $a && -n $b ]] && ((a < b))
+}
 
 pod() { jq -e "$1" "$tmp/out/twice.json" >/dev/null; }
 
 run "$tmp/out"
 check "both failures are stopped" test "$rc" -eq 0
 check "the relay Pod alone is in twice.json" test "$(jq -sc 'map(.kind)' "$tmp/out/twice.json")" == '["Pod"]'
-check "the server's admission decides on twice.json" logged kubectl "create --dry-run=server -f $tmp/out/twice.json"
+check "the server's admission decides on twice.json for voip-controller" logged kubectl \
+  "create --dry-run=server --as=system:serviceaccount:dra-voip-system:voip-controller -f $tmp/out/twice.json"
 check "the relay is unchanged" pod '.spec.containers[0] | .name == "relay" and .command == ["/opt/voip-relay/voip-relay", "run", "--demo-media"]'
 check "a second container is the relay, renamed" pod '.spec.containers[1] == (.spec.containers[0] | .name = "again")'
 check "relay-2 is gone first" logged kubectl "delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true"
-check "relay-3 is gone first" logged kubectl "delete -n voip-ns1 pod/relay-3 --ignore-not-found --wait=true"
-check "relay-1 runs again alone" test "$(jq -c '[.spec.containers[].name]' "$tmp/out/relay.json")" == '["relay"]'
-check "relay-1 is applied again" logged kubectl "apply -f $tmp/out/relay.json"
-check "relay-1 is deleted before the node leaves" logged kubectl "delete -n voip-ns1 pod/relay-1"
+check "the copy of relay-3 has a name of its own and no node" pod '.metadata == {name: "relay-twice", namespace: "voip-ns1"} and
+  (.spec | has("nodeName") or has("priority") | not)'
+check "relay-3 is read live" logged kubectl "get -n voip-ns1 pod relay-3 -o json"
+check "relay-3 is deleted before the node leaves" before "delete -n voip-ns1 pod/relay-3 --wait=true" '"dra.voip/demo":"away"'
+check "relay-3 is not deleted first" test "$(grep -c "delete -n voip-ns1 pod/relay-3" "$tmp/log/kubectl")" -eq 1
 check "the node leaves the worker" logged kubectl '"nodeSelector":{"dra.voip/demo":"away"}'
 check "the worker loses state.db" logged podman "exec dravoip-g1-demo-worker rm /var/lib/dra-voip/state.db"
 check "the node comes back" logged kubectl '"path":"/spec/template/spec/nodeSelector/dra.voip~1demo"'
@@ -136,7 +146,7 @@ FAKE_DENIAL='The Pod "relay-1" is invalid: spec.containers[1].name: Duplicate va
 check "a denial for another reason fails" has "the Pod was denied for another reason"
 
 FAKE_RELAY_LOG='level=INFO msg=started' run "$tmp/out"
-check "a relay log without its claim fails" has "relay-1 logged no claim"
+check "a relay log without its claim fails" has "relay-3 logged no claim"
 
 FAKE_EPOCHS=2 run "$tmp/out"
 check "two RelayEpochs fail" has "2 RelayEpochs of claim c-1, want 1"
