@@ -129,3 +129,31 @@ func TestQueuedConfirmRechecksRelay(t *testing.T) {
 		t.Errorf("block %s, want Starting", b.State)
 	}
 }
+
+// retire sends RetireEpoch of epoch on testUID's socket from this process.
+func (tn *testNode) retire(ctx context.Context, epoch ids.EpochID) authority.Reply {
+	return claimSocket{tn.Node, testUID}.RetireEpoch(ctx, authority.Caller{PID: os.Getpid()}, epoch.String())
+}
+
+// RetireEpoch records nothing while its caller runs through the request.
+// Once the caller ends within the request, it records the end without
+// WatchEpochs, and the Starting block goes to Cleaning.
+func TestRetireEpochRecorded(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*retirePoll)
+	defer cancel()
+	if r := tn.retire(ctx, epoch); r.Result != authority.Unavailable || tn.ended(t, epoch) != "" || tn.block(t).State != "Starting" {
+		t.Errorf("caller runs: reply %+v, end %q, block %s; want Unavailable, none, Starting", r, tn.ended(t, epoch), tn.block(t).State)
+	}
+	checks := 0
+	tn.Alive = func(proc.Identity) (bool, error) {
+		checks++
+		return checks < 3, nil
+	}
+	r := tn.retire(context.Background(), epoch)
+	if b := tn.block(t); r.Result != authority.OK || tn.ended(t, epoch) != "exited" || b.State != "Cleaning" {
+		t.Errorf("caller ended: reply %+v, end %q, block %s; want OK, exited, Cleaning", r, tn.ended(t, epoch), b.State)
+	}
+}

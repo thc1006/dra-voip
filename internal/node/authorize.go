@@ -26,6 +26,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -142,8 +143,39 @@ func (n *Node) sameCaller(c authority.Caller, e state.Epoch) authority.Reply {
 	return authority.Reply{Result: authority.OK}
 }
 
-func (s claimSocket) RetireEpoch(context.Context, authority.Caller, string) authority.Reply {
-	return authority.Reply{Result: authority.Unavailable, Detail: "RetireEpoch is not served yet"}
+// retirePoll is how often RetireEpoch looks whether its caller has ended.
+const retirePoll = 100 * time.Millisecond
+
+// RetireEpoch records the end of the caller's epoch as soon as the caller
+// has ended, within the request: WatchEpochs would notice it a round
+// later (design L286, L292). A relay sends it as it ends; the reply comes
+// after the relay is gone.
+func (s claimSocket) RetireEpoch(ctx context.Context, c authority.Caller, epoch string) authority.Reply {
+	id, e, r := s.n.callerEpoch(s.uid, c, epoch)
+	if r.Result != authority.OK {
+		return r
+	}
+	relay := proc.Identity{PID: int(e.CallerPID), StartTicks: e.CallerStart, BootID: e.BootID}
+	t := time.NewTicker(retirePoll)
+	defer t.Stop()
+	for {
+		alive, err := s.n.Alive(relay)
+		if err != nil {
+			return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+		}
+		if !alive {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return authority.Reply{Result: authority.Unavailable, Detail: "the relay still runs"}
+		case <-t.C:
+		}
+	}
+	if err := s.n.relayEnded(ctx, id); err != nil {
+		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+	}
+	return authority.Reply{Result: authority.OK}
 }
 
 // authorize is AuthorizeStart for claim uid (design L264 to L272): the
