@@ -32,12 +32,6 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// Witness sources, the values of --witness-source.
-const (
-	SourceKamailio = "kamailio"
-	SourceNone     = "none"
-)
-
 // WitnessAge is how old a witness may be at the Date of the base read.
 const WitnessAge = 5 * time.Second
 

@@ -38,7 +38,7 @@ func withAPI() (*Reconciler, *fakeLedger, *fakeAPI) {
 	a := newFakeAPI(base())
 	a.date, a.readTime = date, date
 	r := New(Config{Name: recordName, MachineUUID: thisMachine, Incarnation: 2, BootNonce: thisBoot,
-		WitnessSource: SourceNone, External: a, Ledger: l, Clock: clocktesting.NewFakeClock(time.Now())})
+		WitnessSource: v1alpha1.WitnessSourceNone, External: a, Ledger: l, Clock: clocktesting.NewFakeClock(time.Now())})
 	return r, l, a
 }
 
@@ -65,10 +65,10 @@ func TestWitnessNoneMode(t *testing.T) {
 		node, controller string
 		ok               bool
 	}{
-		{SourceNone, SourceNone, true},
-		{SourceNone, SourceKamailio, false},
-		{SourceKamailio, SourceNone, false},
-		{SourceKamailio, SourceKamailio, true},
+		{v1alpha1.WitnessSourceNone, v1alpha1.WitnessSourceNone, true},
+		{v1alpha1.WitnessSourceNone, v1alpha1.WitnessSourceKamailio, false},
+		{v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceNone, false},
+		{v1alpha1.WitnessSourceKamailio, v1alpha1.WitnessSourceKamailio, true},
 	} {
 		r, _, a := withAPI()
 		r.WitnessSource, a.controller = c.node, c.controller

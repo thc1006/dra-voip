@@ -104,6 +104,13 @@ type Witness struct {
 	Unattributed  int64          `json:"unattributed"`
 }
 
+// The sources of a Witness, which the controller and the nodes are each
+// started with.
+const (
+	WitnessSourceKamailio = "kamailio"
+	WitnessSourceNone     = "none"
+)
+
 // WitnessCount is the number of dialogs of one (set, claim, epoch).
 type WitnessCount struct {
 	SetID    int32  `json:"setID"`

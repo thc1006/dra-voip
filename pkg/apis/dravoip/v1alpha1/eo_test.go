@@ -265,6 +265,8 @@ func TestEOStructure(t *testing.T) {
 		{"witness nonce 33", "status.witness.nonce", long(33), tooLong, ""},
 		{"witness nonce upper case", "status.witness.nonce", strings.ToUpper(hex32), invalid, ""},
 		{"witness source other", "status.witness.source", "other", enum, ""},
+		{"witness source kamailio", "status.witness.source", WitnessSourceKamailio, ok, ""},
+		{"witness source none", "status.witness.source", WitnessSourceNone, ok, ""},
 		{"token 32", "status.witness.kamailioToken", long(32), ok, ""},
 		{"token 33", "status.witness.kamailioToken", long(33), tooLong, ""},
 		{"readTime 35", "status.witness.readTime", "2026-12-07T08:00:00.123456789+08:00", ok, ""},

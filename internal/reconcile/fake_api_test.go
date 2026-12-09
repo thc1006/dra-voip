@@ -57,7 +57,7 @@ type fakeAPI struct {
 }
 
 func newFakeAPI(eo *v1alpha1.EndpointOwnership) *fakeAPI {
-	return &fakeAPI{history: []*v1alpha1.EndpointOwnership{eo.DeepCopy()}, controller: SourceNone}
+	return &fakeAPI{history: []*v1alpha1.EndpointOwnership{eo.DeepCopy()}, controller: v1alpha1.WitnessSourceNone}
 }
 
 func (a *fakeAPI) latest() *v1alpha1.EndpointOwnership { return a.history[len(a.history)-1] }
@@ -106,7 +106,7 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	case a.controller != "":
 		st.Witness = v1alpha1.Witness{Nonce: req, Source: a.controller, ReadTime: a.readTime.Format(time.RFC3339Nano),
 			Counts: a.counts, Unattributed: a.unattributed}
-		if a.controller == SourceKamailio {
+		if a.controller == v1alpha1.WitnessSourceKamailio {
 			st.Witness.KamailioToken = "kt"
 		}
 		a.put(st)
