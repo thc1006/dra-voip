@@ -61,6 +61,20 @@ spec:
     relayBackend: {transport: TCP, bindIP: 127.0.0.1, port: 26001}
     kamailioSetID: 1
     authority: dra
+  owners:
+  - {machineUUID: 6c1e0f0a, nodeName: dravoip-g1-demo-worker, incarnation: 1, reason: enroll, at: "2026-12-09T00:00:00Z"}
+---
+apiVersion: dra.voip/v1alpha1
+kind: EndpointOwnership
+metadata:
+  name: demo.10.89.0.4
+spec:
+  realm: demo
+  localIP: 10.89.0.4
+  blocks:
+  - name: ep-000000000000000000000000
+  owners:
+  - {machineUUID: 7d2f1a1b, nodeName: dravoip-g1-demo-worker2, incarnation: 1, reason: enroll, at: "2026-12-09T00:00:00Z"}
 EOF2
 
 run() { # MANIFESTS
@@ -86,6 +100,7 @@ run "$tmp/eo.yaml"
 check "install: exit 0" test "$rc" = 0
 check "install: one batch with the counter" \
   grep -qxF 'add counter inet dravoip media-ep-f61a6f48406132a702f67b14' "$FAKE_LOG/batch"
+check "install: no counter of another node's block" test "$(grep -c '^add counter' "$FAKE_LOG/batch")" = 1
 check "install: checks the same batch first" cmp -s "$FAKE_LOG/checked" "$FAKE_LOG/batch"
 check "install: check before install" test "$(head -n 2 "$FAKE_LOG/calls")" == \
   "$(printf 'exec -i dravoip-g1-demo-worker nft %s\n' '-c -f -' '-f -')"
@@ -100,8 +115,14 @@ check "batch nft refuses: nothing installed" test ! -e "$FAKE_LOG/batch"
 printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: relay-1\n' >"$tmp/pod.yaml"
 run "$tmp/pod.yaml"
 check "no blocks: fails" test "$rc" != 0
-check "no blocks: says so" grep -qF 'no blocks in the input' <<<"$err"
+check "no blocks: says so" grep -qF 'no blocks of node dravoip-g1-demo-worker in the input' <<<"$err"
 check "no blocks: node untouched" test ! -e "$FAKE_LOG/calls"
+
+# Only the second record, which dravoip-g1-demo-worker2 owns.
+awk 'NR > 1 && /^---$/ {p = 1} p' "$tmp/eo.yaml" >"$tmp/other.yaml"
+run "$tmp/other.yaml"
+check "another node's block only: fails" test "$rc" != 0
+check "another node's block only: node untouched" test ! -e "$FAKE_LOG/calls"
 
 run "$tmp/missing.yaml"
 check "no manifests: fails" test "$rc" != 0

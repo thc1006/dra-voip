@@ -66,12 +66,14 @@ needs to build a kind node image for Kubernetes v1.37.3, so the first run needs
 network access. The images of the DRA VoIP programs are built from HEAD, and
 the demo does not start while the work tree has uncommitted changes.
 
-The demo creates the kind cluster `dravoip-g1-demo` on podman, installs the
-chart and starts one relay Pod. Once the relay is Ready, the demo places the
-media test's call through it with g0run. It then deletes the relay Pod and
-waits until its block is free again. Each step is logged in `steps.txt` in the
-run directory, and `summary/summary.txt` says what the other files in
-`summary/` show.
+The demo creates the kind cluster `dravoip-g1-demo` on podman with one block
+on each of its two workers, and installs the chart. It starts three relay
+Pods: relay-1 and relay-2 get the two blocks, and relay-3 stays Pending
+because no block is free. The demo places the media test's call through
+relay-1 with g0run. It then deletes relay-1 and waits until relay-3 runs on
+the block that relay-1 held. Each step is logged in `steps.txt` in the run
+directory, and `summary/summary.txt` says what the other files in `summary/`
+show.
 
 At the end, even after a failure, the demo deletes the cluster with its local
 registry and podman network. With `DEMO_KEEP=1` they stay: use

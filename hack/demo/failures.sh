@@ -61,8 +61,13 @@ granted_slices() {
     {name: .metadata.name, resourceVersion: .metadata.resourceVersion, device: (.spec.devices[]? | select(.name == $d))}]'
 }
 
+# The demo leaves relay-2 on the other worker and relay-3 on this one.
+"${kubectl[@]}" delete -n voip-ns2 pod/relay-2 --ignore-not-found --wait=true --timeout=120s
+"${kubectl[@]}" delete -n "$ns" pod/relay-3 --ignore-not-found --wait=true --timeout=120s
+
 say "a second container for one claim"
-"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" | jq 'select(.kind == "Pod")' >"$out/relay.json"
+"${kubectl[@]}" create --dry-run=client -o json -f "$out/manifests.yaml" |
+  jq 'select(.kind == "Pod" and .metadata.name == "relay-1")' >"$out/relay.json"
 jq '.spec.containers += [.spec.containers[0] | .name = "again"]' "$out/relay.json" >"$out/twice.json"
 if "${kubectl[@]}" create --dry-run=server -f "$out/twice.json" 2>"$out/twice.err"; then
   fail "admission let a second container use the relay's claim; see $out/twice.json"
@@ -82,9 +87,10 @@ epochs=$("${kubectl[@]}" get relayepochs -o json | jq --arg c "$claim" '[.items[
 "${kubectl[@]}" delete -n "$ns" pod/relay-1 --wait=true --timeout=120s
 
 say "the node's records lost"
-eo=$("${kubectl[@]}" get endpointownerships -o json)
-record=$(jq -r '.items[0].metadata.name' <<<"$eo")
-device=$(jq -r '.items[0].spec.blocks[0].name' <<<"$eo")
+eo=$("${kubectl[@]}" get endpointownerships -o json |
+  jq --arg n "$worker" 'first(.items[] | select(.spec.owners[-1].nodeName == $n))')
+record=$(jq -r '.metadata.name' <<<"$eo")
+device=$(jq -r '.spec.blocks[0].name' <<<"$eo")
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type merge \
   -p '{"spec":{"template":{"spec":{"nodeSelector":{"dra.voip/demo":"away"}}}}}'
 "${kubectl[@]}" wait -n dra-voip-system --for=delete pod -l app.kubernetes.io/name=dra-voip-node --timeout=120s
