@@ -227,11 +227,56 @@ func TestLedgerWithoutMarkerIsReplaced(t *testing.T) {
 		if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
 		}
-		if got := pods(t, c); len(got) > 0 || !maps.Equal(ledgerData(t, c), data) || !slices.Equal(ev, events{"LedgerReplaced"}) {
-			t.Errorf("ledger data %q: Pods %q, ledger %q, events %q; want no Pod, the ledger as it was and LedgerReplaced",
-				data, got, ledgerData(t, c), ev)
+		got := ledgerData(t, c)
+		token := got[tokenKey]
+		delete(got, tokenKey)
+		if len(pods(t, c)) > 0 || token == "" || !maps.Equal(got, data) || !slices.Equal(ev, events{"LedgerReplaced"}) {
+			t.Errorf("ledger data %q: Pods %q, ledger %q with token %q, events %q; want no Pod, the ledger as it was with a token and LedgerReplaced",
+				data, pods(t, c), got, token, ev)
 		}
 	}
+}
+
+// TestTokenRewriteRateLimited runs two processes on a replaced ledger: each
+// writes a token of its own at most once a minute, and a restarted one
+// writes a new token at once.
+func TestTokenRewriteRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}), claimTemplate("voip-ns1", "ledger-0"))
+		var logs bytes.Buffer
+		var ev events
+		newRelays := func() *Relays { return NewRelays(c, images, ev.warn, slog.New(slog.NewTextHandler(&logs, nil))) }
+		tokens := []string{""}
+		sync := func(r *Relays, rewrites bool) {
+			t.Helper()
+			if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+				t.Fatal(err)
+			}
+			last, token := tokens[len(tokens)-1], ledgerData(t, c)[tokenKey]
+			if (token != last) != rewrites || token == "" {
+				t.Errorf("after %d tokens: token %q, want a rewrite %v", len(tokens), token, rewrites)
+			}
+			if token != last {
+				tokens = append(tokens, token)
+			}
+		}
+		r1, r2 := newRelays(), newRelays()
+		sync(r1, true)
+		sync(r1, false)
+		sync(r2, true)
+		sync(r1, false)
+		time.Sleep(time.Minute)
+		sync(r1, true)
+		sync(newRelays(), true)
+		if len(ev) != 4 || len(pods(t, c)) > 0 {
+			t.Errorf("events %q and Pods %q, want 4 LedgerReplaced and no Pod", ev, pods(t, c))
+		}
+		for _, token := range tokens[1:] {
+			if !strings.Contains(logs.String(), replacesAnnotation+"="+token) {
+				t.Errorf("no event asks for %s=%s; log:\n%s", replacesAnnotation, token, &logs)
+			}
+		}
+	})
 }
 
 func TestStep2RetriesInSameProcess(t *testing.T) {
