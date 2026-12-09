@@ -18,27 +18,29 @@
 #
 # The G1 demo on kind: creates the cluster dravoip-g1-demo, builds and loads
 # the images, applies the demo's EndpointOwnerships, one block on each
-# worker, and the claim templates of voip-ns1 and voip-ns2, installs the
-# static nft rules and the chart. It starts relay-1 on the first worker
-# and waits for it to be Ready and to hold a RelayEpoch, starts relay-2,
-# which goes to the second worker, and relay-3, which stays Pending: no
-# worker can allocate its claim. It places the G0a call through relay-1
-# with g0run and deletes relay-1; relay-3 then gets relay-1's block, which
-# dra-voip-node's events show to be Available before relay-3's Prepare.
-# The
-# relay runs RTPengine without ConfirmStart, so the block stays Starting
-# during the call: a demo-only departure from G1, which has no media. A
-# Go image is built again unless _output/images records it for
-# HEAD; uncommitted changes stop the demo first. Before the cluster, the
-# call's rtpengine and pjsua are built again unless _output/images records
-# the image podman has, and a missing Kamailio image stops the demo. Every
-# step goes to OUT_DIR/steps.txt; the cluster is deleted at the end unless
-# DEMO_KEEP=1. A change in the loaded kernel modules fails
-# the demo. The node image is the one KIND_NODE_IMAGE_RECORD describes, or
-# the one built into _output/kind-node. OUT_DIR/summary holds a snapshot of
-# the EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
-# relay-1, relay-3's wait and relay-3's start, and the log and event lines
-# of dra-voip-node on each node; summary.txt says what each file shows.
+# worker, installs the static nft rules and the chart, with voip-controller
+# creating the relays that voip-relays lists in voip-ns1 and voip-ns2. It
+# lists relay-1 on the first worker and waits for it to be Ready and to
+# hold a RelayEpoch, then relay-2, which goes to the second worker, and
+# relay-3, which stays Pending: no worker can allocate its claim. It places
+# the G0a call through relay-1 with g0run and deletes relay-1, which
+# voip-controller does not create again; relay-3 then gets relay-1's
+# block, which dra-voip-node's events show to be Available before
+# relay-3's Prepare. The relays run RTPengine without ConfirmStart
+# (relay.demoMedia), so a block stays Starting during the call: a
+# demo-only departure from G1, which has no media. A Go image is built
+# again unless _output/images records it for HEAD; uncommitted changes stop
+# the demo first. Before the cluster, the call's rtpengine and pjsua are
+# built again unless _output/images records the image podman has, and a
+# missing Kamailio image stops the demo. Every step goes to
+# OUT_DIR/steps.txt; the cluster is deleted at the end unless DEMO_KEEP=1.
+# A change in the loaded kernel modules fails the demo. The node image is
+# the one KIND_NODE_IMAGE_RECORD describes, or the one built into
+# _output/kind-node. OUT_DIR/summary holds a snapshot of the
+# EndpointOwnerships, RelayEpochs and ResourceSlices after the chart,
+# relay-1, relay-3's wait and relay-3's start, the relay ledgers at the
+# end, and the log and event lines of dra-voip-node on each node;
+# summary.txt says what each file shows.
 
 set -o errexit -o nounset -o pipefail
 
@@ -128,6 +130,13 @@ node_logs() {
   done <<<"$pods"
 }
 
+# add_relay NS NAME NODES lists relay NAME, on one of NODES if any, in the
+# voip-relays of NS and waits for voip-controller to create its Pod.
+add_relay() {
+  "${kubectl[@]}" patch -n "$1" configmap voip-relays --type merge -p "{\"data\": {\"$2\": \"$3\"}}"
+  wait_for 60 "Pod $2 from voip-controller" "${kubectl[@]}" get -n "$1" pod "$2"
+}
+
 # unschedulable: relay-3 has no node, and the scheduler found that no worker
 # can allocate its claim.
 unschedulable() {
@@ -214,14 +223,8 @@ done
 ip=${ips[0]}
 # kind's network has an IPv6 subnet too.
 subnet=$(podman network inspect "$name" | jq -r 'first(.[0].subnets[].subnet | select(contains(":") | not))')
-(cd "$root" && go run ./hack/demo/manifests -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" -machine-uuid "${uuids[0]},${uuids[1]}" \
-  -relay-image "${digests[2]}" -rtpengine-image "${digests[3]}") >"$out/manifests.yaml"
-# The chart admits in the relay namespace only what relay-1's containers
-# run. kubectl reads relay-1 alone: the cluster has no CRDs yet.
-csplit -s -z -f "$out/manifest-" "$out/manifests.yaml" '/^---$/' '{*}'
-relays=$("${kubectl[@]}" create --dry-run=client -o json -f "$(grep -l '^kind: Pod$' "$out"/manifest-* | head -n 1)" |
-  jq -c '[.spec.initContainers[]?, .spec.containers[] |
-    {image, command, args: (.args // []), readinessProbe: (.readinessProbe.exec.command // [])}]')
+(cd "$root" && go run ./hack/demo/manifests -node "$worker,$worker2" -ip "${ips[0]},${ips[1]}" \
+  -machine-uuid "${uuids[0]},${uuids[1]}") >"$out/manifests.yaml"
 
 step "the nft rules"
 for n in "$worker" "$worker2"; do
@@ -235,15 +238,19 @@ helm=$("$root/hack/fetch-helm.sh")/v4.3.3/helm
 "$helm" install dra-voip "$root/deployments/helm/dra-voip" --kubeconfig "$out/cluster/kubeconfig" \
   --namespace dra-voip-system --create-namespace --wait --timeout 5m \
   --set witness.source=none --set "managedNamespaces={$ns,$ns2}" \
-  --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" --set-json "relayContainers=$relays"
+  --set "images.node=${digests[0]}" --set "images.controller=${digests[1]}" \
+  --set "relay.image=${digests[2]}" --set "relay.rtpengineImage=${digests[3]}" --set relay.demoMedia=true
 snapshot 1-chart "the chart installed"
 
 step "the relay"
-"${kubectl[@]}" apply -f "$out/manifests.yaml" -l '!relay'
+"${kubectl[@]}" apply -f "$out/manifests.yaml"
 for n in "$worker" "$worker2"; do
   wait_for 120 "ResourceSlice of $n" slice "$n"
 done
-"${kubectl[@]}" apply -f "$out/manifests.yaml" -l relay=relay-1
+for n in "$ns" "$ns2"; do
+  "${kubectl[@]}" create configmap voip-relays -n "$n"
+done
+add_relay "$ns" relay-1 "$worker"
 if ! "${kubectl[@]}" wait -n "$ns" --for=condition=Ready pod/relay-1 --timeout=300s; then
   # The Pod says why first; the claim would only say it is gone.
   "${kubectl[@]}" get -n "$ns" pod relay-1 -o jsonpath='{.status.phase} {.status.containerStatuses[*].state}{"\n"}' >&2 || true
@@ -255,13 +262,13 @@ device=$(claim "$ns" relay-1 | jq -r '.status.allocation.devices.results[0].devi
 snapshot 2-relay "relay-1 Ready with a RelayEpoch"
 
 step "the second relay"
-"${kubectl[@]}" apply -f "$out/manifests.yaml" -l relay=relay-2
+add_relay "$ns2" relay-2 ""
 "${kubectl[@]}" wait -n "$ns2" --for=condition=Ready pod/relay-2 --timeout=300s || fail "relay-2 is not Ready"
 node=$("${kubectl[@]}" get -n "$ns2" pod relay-2 -o jsonpath='{.spec.nodeName}')
 [[ $node == "$worker2" ]] || fail "relay-2 runs on $node, not on $worker2"
 
 step "relay-3 waits"
-"${kubectl[@]}" apply -f "$out/manifests.yaml" -l relay=relay-3
+add_relay "$ns" relay-3 ""
 wait_for 60 "PodScheduled condition of relay-3 that no node can allocate its claim" unschedulable
 claim "$ns" relay-3 | jq -e '.status.allocation == null' >/dev/null || fail "relay-3's claim is allocated"
 snapshot 3-pending "relay-1 and relay-2 Ready, relay-3 Pending"
@@ -286,6 +293,12 @@ wait_for 60 "termination message of relay-1" ended
 "${kubectl[@]}" wait -n "$ns" --for=delete pod/relay-1 --timeout=60s
 kill "$watcher" 2>/dev/null || true
 watcher=
+# voip-controller's ledger keeps relay-1, so it is not created again.
+for _ in {1..15}; do
+  [[ -z $("${kubectl[@]}" get -n "$ns" pod relay-1 --ignore-not-found -o name) ]] ||
+    fail "voip-controller created relay-1 again"
+  sleep 2
+done
 
 step "relay-3 takes the freed block"
 # The block is cleaned and cooled for 30 s first.
@@ -298,6 +311,11 @@ snapshot 4-relay-3 "relay-1 gone, relay-3 Ready on its block"
 
 step "the summary"
 node_logs
+for n in "$ns" "$ns2"; do
+  "${kubectl[@]}" get -n "$n" configmap voip-relays-ledger -o json >"$out/summary/ledger-$n.json"
+  jq -r --arg f "ledger-$n.json" '"\($f): the relay ledger of voip-controller: " +
+    (.data // {} | to_entries | map("\(.key)=\(.value)") | join(" "))' "$out/summary/ledger-$n.json" >>"$out/summary/summary.txt"
+done
 # In the event log of the worker's dra-voip-node, the block was Available
 # again before relay-3's claim was prepared.
 jq -s -e --arg b "$device" --arg c "$(jq -r .metadata.uid <<<"$claim3")" '

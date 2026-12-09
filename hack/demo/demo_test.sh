@@ -23,6 +23,7 @@
 # gives its watch only a last state, FAKE_FAIL=gone keeps it from going
 # away, FAKE_FAIL=placed gives relay-3 a node while it waits,
 # FAKE_FAIL=early prepares relay-3's claim before its block is Available,
+# FAKE_FAIL=recreated shows relay-1 again after it is gone,
 # and FAKE_FAIL=kamailio
 # removes the Kamailio image. $FAKE_LOG/all logs every fake's calls in
 # order. Set VERBOSE=1 to print passing checks too.
@@ -82,12 +83,6 @@ fake "$tmp/bin" lsmod 'printf "Module Size Used\nnf_tables 1 0\n"
 [[ $FAKE_FAIL != modules || $(wc -l <"$FAKE_LOG/lsmod") -lt 2 ]] || echo "nf_conntrack 1 0"'
 fake "$tmp/bin" kubectl 'case "$3 $4" in
   "get node") if [[ $5 == *worker2 ]]; then echo uuid-2; else echo uuid-1; fi ;;
-  "create --dry-run=client")
-    grep -q "^kind: Pod$" "${@: -1}" || exit 1
-    echo "{\"spec\": {\"initContainers\": [{\"name\": \"install\", \"image\": \"r@sha256:d\", \"command\": [\"voip-relay\", \"install\"]}],
-      \"containers\": [{\"name\": \"relay\", \"image\": \"e@sha256:d\", \"command\": [\"voip-relay\", \"run\"], \"args\": [\"-v\"],
-        \"readinessProbe\": {\"exec\": {\"command\": [\"voip-relay\", \"probe\"]}}}]}}"
-    ;;
   "get resourceslices") echo "{\"items\": [{\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker\"}},
     {\"spec\": {\"driver\": \"dra.voip\", \"nodeName\": \"dravoip-g1-demo-worker2\"}}]}" ;;
   "get relayepochs") echo "{\"items\": [{}]}" ;;
@@ -127,6 +122,10 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       if [[ $FAKE_FAIL == placed ]]; then echo "{\"spec\": {\"nodeName\": \"dravoip-g1-demo-worker\"}}"; exit; fi
       echo "{\"spec\": {}, \"status\": {\"conditions\": [{\"type\": \"PodScheduled\", \"reason\": \"Unschedulable\",
         \"message\": \"0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 cannot allocate all claims.\"}]}}"
+    elif [[ $* == *"pod relay-1 --ignore-not-found -o name" ]]; then
+      if [[ $FAKE_FAIL == recreated ]]; then echo pod/relay-1; fi
+    elif [[ $* == *"configmap voip-relays-ledger -o json" ]]; then
+      echo "{\"data\": {\"ledger_initialized\": \"l-$5\", \"relay-1\": \"p-1\"}}"
     elif [[ $* == *" -o json" ]]; then
       echo "{\"spec\": {\"containers\": [{\"name\": \"relay\", \"image\": \"r@sha256:d\", \"command\": [\"voip-relay\", \"run\"]}]}}"
     elif grep -q " delete -n voip-ns1 pod/relay-1 " "$FAKE_LOG/kubectl"; then
@@ -208,7 +207,7 @@ check "demo creates and deletes its own cluster" logged cluster.sh "delete dravo
 check "demo loads the three images and RTPengine" logged cluster.sh \
   "load dravoip-g1-demo localhost/dra-voip/dra-voip-node:t localhost/dra-voip/voip-controller:t localhost/dra-voip/voip-relay:t localhost/dra-voip/rtpengine:mr26.0.1.30"
 check "demo makes the manifests for both workers" logged go \
-  "run ./hack/demo/manifests -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2 -relay-image localhost/dra-voip/voip-relay:t@sha256:d -rtpengine-image localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d"
+  "run ./hack/demo/manifests -node dravoip-g1-demo-worker,dravoip-g1-demo-worker2 -ip 10.89.1.3,10.89.1.4 -machine-uuid uuid-1,uuid-2"
 for n in worker worker2; do
   check "demo installs the nft rules of $n from the manifests" logged nft.sh "dravoip-g1-demo-$n $tmp/out/manifests.yaml"
 done
@@ -217,12 +216,17 @@ check "demo installs the chart by digest" logged helm \
   "--set images.node=localhost/dra-voip/dra-voip-node:t@sha256:d --set images.controller=localhost/dra-voip/voip-controller:t@sha256:d"
 check "demo makes the second relay namespace" logged kubectl "create namespace voip-ns2"
 check "demo manages the namespaces its Pod Security exempts" logged helm "--set managedNamespaces={voip-ns1,voip-ns2}"
-check "demo lets relay-1's containers run, init first" logged helm \
-  '--set-json relayContainers=[{"image":"r@sha256:d","command":["voip-relay","install"],"args":[],"readinessProbe":[]},{"image":"e@sha256:d","command":["voip-relay","run"],"args":["-v"],"readinessProbe":["voip-relay","probe"]}]'
-check "demo applies the records and templates first" before "apply -f $tmp/out/manifests.yaml -l !relay" \
-  "apply -f $tmp/out/manifests.yaml -l relay=relay-1"
-check "demo starts relay-2 after relay-1 is Ready" before "wait -n voip-ns1 --for=condition=Ready pod/relay-1" "apply -f $tmp/out/manifests.yaml -l relay=relay-2"
-check "demo starts relay-3 after relay-2 is Ready" before "wait -n voip-ns2 --for=condition=Ready pod/relay-2" "apply -f $tmp/out/manifests.yaml -l relay=relay-3"
+check "demo has voip-controller create the relays with the demo's media" logged helm \
+  "--set relay.image=localhost/dra-voip/voip-relay:t@sha256:d --set relay.rtpengineImage=localhost/dra-voip/rtpengine:mr26.0.1.30@sha256:d --set relay.demoMedia=true"
+for n in voip-ns1 voip-ns2; do
+  check "demo lists no relay in $n at first" before "create configmap voip-relays -n $n" "patch -n $n configmap voip-relays"
+done
+add() { echo "patch -n $1 configmap voip-relays --type merge -p {\"data\": {\"$2\": \"$3\"}}"; }
+check "demo lists relay-1 on the first worker after the records" before "apply -f $tmp/out/manifests.yaml" "$(add voip-ns1 relay-1 dravoip-g1-demo-worker)"
+check "demo waits for voip-controller's relay-1" before "$(add voip-ns1 relay-1 dravoip-g1-demo-worker)" "get -n voip-ns1 pod relay-1"
+check "demo lists relay-2 after relay-1 is Ready" before "wait -n voip-ns1 --for=condition=Ready pod/relay-1" "$(add voip-ns2 relay-2 "")"
+check "demo lists relay-3 after relay-2 is Ready" before "wait -n voip-ns2 --for=condition=Ready pod/relay-2" "$(add voip-ns1 relay-3 "")"
+check "demo looks for relay-1 again after it is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "get -n voip-ns1 pod relay-1 --ignore-not-found"
 check "demo waits for relay-3 after relay-1 is gone" before "wait -n voip-ns1 --for=delete pod/relay-1" "wait -n voip-ns1 --for=condition=Ready pod/relay-3"
 check "demo waits for a RelayEpoch" logged kubectl "get relayepochs -o json"
 check "demo calls through the relay on the cluster's network" logged go \
@@ -245,11 +249,14 @@ for pod in a:worker b:worker2; do
   check "demo keeps dra-voip-node's log on $node" logged kubectl "logs -n dra-voip-system node-${pod%:*} --all-containers"
   check "demo keeps dra-voip-node's events on $node" test "$(jq -s -c 'map(.seq)' "$tmp/out/summary/node-dravoip-g1-demo-$node-events.jsonl")" == "[1,2,3]"
 done
-check "demo says what each node's log shows" test "$(tail -n 4 "$tmp/out/summary/summary.txt")" == "$(printf '%s\n' \
+check "demo says what each node's log shows" test "$(tail -n 6 "$tmp/out/summary/summary.txt" | head -n 4)" == "$(printf '%s\n' \
   "node-dravoip-g1-demo-worker.log: dra-voip-node's log on dravoip-g1-demo-worker, 4 lines" \
   "node-dravoip-g1-demo-worker-events.jsonl: its 3 events: block-state 1, prepare 1, prepare-result 1" \
   "node-dravoip-g1-demo-worker2.log: dra-voip-node's log on dravoip-g1-demo-worker2, 4 lines" \
   "node-dravoip-g1-demo-worker2-events.jsonl: its 3 events: block-state 1, prepare 1, prepare-result 1")"
+check "demo keeps both relay ledgers" test "$(tail -n 2 "$tmp/out/summary/summary.txt")" == "$(printf '%s\n' \
+  "ledger-voip-ns1.json: the relay ledger of voip-controller: ledger_initialized=l-voip-ns1 relay-1=p-1" \
+  "ledger-voip-ns2.json: the relay ledger of voip-controller: ledger_initialized=l-voip-ns2 relay-1=p-1")"
 check "demo reads the slices of both workers" test "$(grep -c 'get resourceslices' "$tmp/log/kubectl")" -eq 2
 
 repo
@@ -311,6 +318,10 @@ check "a demo that fails stops its watch of relay-1" gone "$(<"$tmp/log/watch.pi
 repo
 FAKE_FAIL=placed KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
 check "a relay-3 with a node fails demo" grep -qxF "demo: stopped at: relay-3 waits" "$tmp/out/steps.txt"
+
+repo
+FAKE_FAIL=recreated KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
+check "a relay-1 created again fails demo" has "voip-controller created relay-1 again"
 
 repo
 FAKE_FAIL=early KIND_NODE_IMAGE_RECORD=$tmp/record.json run "$tmp/out"
