@@ -155,8 +155,8 @@ func TestRunNoStop(t *testing.T) {
 	if in := s.Call.Injections; len(in) != 1 || in[0].Observed || in[0].EMin == nil || in[0].EMax != nil ||
 		in[0].NotObservedReason != "relay-1 still ran when pidwatch was ended" {
 		t.Errorf("injections %+v, want the stop not observed, with eMin only", in)
-	} else if f := in[0].FinishedAt; f == nil || f.Accepted || !strings.HasPrefix(f.Reason, "it still runs; ") || in[0].DiedEvent == nil || *in[0].DiedEvent {
-		t.Errorf("finishedAt %+v, died event %v; want it not accepted as relay-1 runs, no event", f, in[0].DiedEvent)
+	} else if f := in[0].FinishedAt; f == nil || f.Accepted || !f.Value.IsZero() || f.Reason != "it still runs" || in[0].DiedEvent == nil || *in[0].DiedEvent {
+		t.Errorf("finishedAt %+v, died event %v; want none, as relay-1 runs, and no event", f, in[0].DiedEvent)
 	}
 }
 

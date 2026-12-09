@@ -212,18 +212,21 @@ func (r *runner) relayExit(ctx context.Context, in *runjson.Injection) error {
 	}
 	died := events != ""
 	f := &runjson.FinishedAt{Value: utc(st.FinishedAt), ExitCode: st.ExitCode, Error: st.Error, StartedAt: utc(st.StartedAt)}
-	var why []string
+	// A relay still running has no FinishedAt to check.
+	why := []string{"it still runs"}
+	if !st.Running {
+		why = nil
+	}
 	for _, c := range []struct {
 		fails bool
 		why   string
 	}{
-		{st.Running, "it still runs"},
 		{st.ExitCode == -1, "exit code -1: the runtime found no exit file"},
 		{st.Error != "", "State.Error is set"},
 		{!st.StartedAt.Before(st.FinishedAt), "StartedAt is not before FinishedAt"},
 		{st.FinishedAt.Before(r.rec.Call.Connect) || r.callEnd.IsZero() || st.FinishedAt.After(r.callEnd), "FinishedAt is not in the call"},
 	} {
-		if c.fails {
+		if c.fails && !st.Running {
 			why = append(why, c.why)
 		}
 	}
