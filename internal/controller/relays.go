@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -79,8 +80,10 @@ type Relays struct {
 	// The relays admitted by this process whose Pod is not created yet,
 	// by namespace/name.
 	admitted map[string]*corev1.Pod
-	// What was logged once, by message or by reason and relay.
+	// What was logged once, by reason and relay.
 	logged map[string]bool
+	// The errors of each namespace's input logged since it last changed.
+	leftOut map[string]map[string]bool
 	// When stop last reported each reason/namespace.
 	stopped map[string]time.Time
 	// done is closed when what Start started has ended.
@@ -91,7 +94,7 @@ type Relays struct {
 // Event.
 func NewRelays(c kubernetes.Interface, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
 	return &Relays{client: c, pod: pod, warn: warn, log: log,
-		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}, stopped: map[string]time.Time{}}
+		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}, leftOut: map[string]map[string]bool{}, stopped: map[string]time.Time{}}
 }
 
 // event logs msg and records it as a Warning Event.
@@ -227,11 +230,14 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 		return nil, err
 	}
 	relays, errs := relayInput(in)
+	logged := map[string]bool{}
 	for _, err := range errs {
-		if r.once(err.Error()) {
+		if !r.leftOut[l.Namespace][err.Error()] {
 			r.log.Warn("relay left out", "err", err)
 		}
+		logged[err.Error()] = true
 	}
+	r.leftOut[l.Namespace] = logged
 	if !hasTemplate {
 		if l, err = startTemplate(ctx, r.client, l); err != nil {
 			return nil, err
@@ -274,7 +280,11 @@ func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
 // and deleted.
 func (r *Relays) recordUIDs(ctx context.Context, l *corev1.ConfigMap) error {
 	for _, name := range slices.Sorted(maps.Keys(l.Data)) {
-		if l.Data[name] != "" || r.admitted[l.Namespace+"/"+name] != nil {
+		v := l.Data[name]
+		if v != "" && name != markerKey && !isUUID(v) && r.once("NotUUID "+l.Namespace+"/"+name) {
+			r.log.Warn("relay's ledger value is not a UUID; it is not created again", "namespace", l.Namespace, "relay", name, "value", v)
+		}
+		if v != "" || r.admitted[l.Namespace+"/"+name] != nil {
 			continue
 		}
 		pod, err := r.client.CoreV1().Pods(l.Namespace).Get(ctx, name, metav1.GetOptions{})
@@ -293,4 +303,10 @@ func (r *Relays) recordUIDs(ctx context.Context, l *corev1.ConfigMap) error {
 		}
 	}
 	return nil
+}
+
+// isUUID is true for a UUID in the form the API server writes a UID in.
+func isUUID(s string) bool {
+	u, err := uuid.Parse(s)
+	return err == nil && u.String() == s
 }

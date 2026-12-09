@@ -17,8 +17,10 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -267,6 +269,45 @@ func TestUIDsRecordedWhenOnePodFails(t *testing.T) {
 	// relay-2 is admitted at 104 and its Pod created at 105.
 	if got, want := ledgerData(t, c), map[string]string{markerKey: "ledger-1", "relay-1": "", "relay-2": "uid-105"}; !maps.Equal(got, want) {
 		t.Errorf("ledger %q, want %q", got, want)
+	}
+}
+
+func TestLedgerValueNotUUIDLogged(t *testing.T) {
+	l := ledger(map[string]string{markerKey: "ledger-1", "relay-1": "by hand", "relay-2": "0f4c6c43-6f8e-4a5e-9b0b-8f4ad1f3c2a1"})
+	c := cluster(l, input(map[string]string{"relay-1": "", "relay-2": ""}))
+	var logs bytes.Buffer
+	r := NewRelays(c, images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(logs.String(), "not a UUID"); got != 1 || !strings.Contains(logs.String(), `"by hand"`) || len(pods(t, c)) > 0 {
+		t.Errorf("%d lines on a value that is not a UUID, Pods %q, log:\n%s\nwant one line on relay-1 and no Pod", got, pods(t, c), &logs)
+	}
+}
+
+// TestInputErrorsForgotten changes the bad name of voip-relays: each is
+// logged once while the input has it, and again when it comes back.
+func TestInputErrorsForgotten(t *testing.T) {
+	c := cluster(ledger(nil), input(nil))
+	var logs bytes.Buffer
+	r := NewRelays(c, images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	for _, bad := range []string{"Relay-1", "Relay-1", "Relay-2", "Relay-1"} {
+		in, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), inputName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Data = map[string]string{bad: ""}
+		if _, err := c.CoreV1().ConfigMaps("voip-ns1").Update(t.Context(), in, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(logs.String(), "relay left out"); got != 3 {
+		t.Errorf("%d lines, want 3; log:\n%s", got, &logs)
 	}
 }
 
