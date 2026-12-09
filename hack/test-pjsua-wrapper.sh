@@ -22,7 +22,8 @@
 # or stuck wavpoll loses none of pjsua's files, that it refuses a relative
 # OUTDIR and one that holds an exit-status, and that a copy that fails part
 # way leaves no exit-status in OUTDIR. It also checks the pause and the kill
-# the wrapper sends pjsua on schedule, that a schedule stopped between a
+# the wrapper sends pjsua on schedule, counted from the connect time it is
+# given, that a schedule stopped between a
 # kill and its line in wrapper.log still writes the line and is waited
 # for before the copy, and that it refuses a bad schedule. KILL_RACE_RUNS
 # sets how many runs that check makes, 300 by default.
@@ -299,11 +300,24 @@ signaled() {
   echo "${before/./} ${after/./}"
 }
 
-# Paused 400 ms one second after pjsua starts: the STOP goes out no sooner
-# than 1 s after the start, and the CONT no sooner than 400 ms after the
-# STOP. How much later is only recorded; it depends on the host.
-start pause -e PJSUA_PAUSE_AT_MS=1000 -e PJSUA_PAUSE_FOR_MS=400
+# connect CASE writes the connect's time, 1 s ago, where PJSUA_CONNECT_FILE
+# points, as the runner does once it sees the call connect; pjsua here has
+# no call. It fails if the wrapper has logged a connect before the file.
+connect() {
+  rt exec "$ctr" grep -q ' CONNECT ' /run/pjsua/wrapper.log 2>/dev/null &&
+    fail "$ctr: a CONNECT line before the connect file"
+  printf '%s\n' "$(date -d '1 second ago' +%s.%6N)" >"$work/$1/connect.tmp"
+  mv "$work/$1/connect.tmp" "$work/$1/connect"
+}
+
+# Paused 400 ms two seconds after a connect 1 s before the file is
+# written: the STOP goes out no sooner than 2 s after the connect's time,
+# and the CONT no sooner than 400 ms after the STOP. How much later is only
+# recorded; it depends on the host.
+start pause -e PJSUA_PAUSE_AT_MS=2000 -e PJSUA_PAUSE_FOR_MS=400 -e PJSUA_CONNECT_FILE=/out/connect
 wait_ready
+sleep 1
+connect pause
 end=$((SECONDS + 30))
 until rt exec "$ctr" grep -q ' CONT ' /run/pjsua/wrapper.log 2>/dev/null; do
   ((SECONDS < end)) || fail "$ctr: no CONT in wrapper.log within 30 s"
@@ -312,22 +326,28 @@ done
 rt exec "$ctr" sh -c 'printf "q\n" > /run/pjsua/stdin' ||
   fail "$ctr: could not send q"
 finish pause 0
-read -r _ started <<<"$(signaled pause START)"
+# A failure inside $(...) would only end the subshell.
+line=$(signaled pause CONNECT) || exit 1
+read -r connected _ <<<"$line"
+[[ $connected == "$(tr -d . <"$work/pause/connect")" ]] || fail "$ctr: CONNECT $connected, not the file's time"
 read -r stop stopped <<<"$(signaled pause STOP)"
 read -r cont _ <<<"$(signaled pause CONT)"
-((stop - started >= 1000000)) || fail "$ctr: STOP $((stop - started)) us after the start, want at least 1000000"
+((stop - connected >= 2000000)) || fail "$ctr: STOP $((stop - connected)) us after the connect, want at least 2000000"
 ((cont - stopped >= 400000)) || fail "$ctr: CONT $((cont - stopped)) us after STOP, want at least 400000"
-echo "pause: STOP $((stop - started)) us after the start, CONT $((cont - stopped)) us after STOP"
+echo "pause: STOP $((stop - connected)) us after the connect, CONT $((cont - stopped)) us after STOP"
 done_case pause
 
-# Killed 5 s after it starts, without a "q".
-start kill-at -e PJSUA_KILL_AT_MS=5000
+# Killed 5 s after the connect, without a "q".
+start kill-at -e PJSUA_KILL_AT_MS=5000 -e PJSUA_CONNECT_FILE=/out/connect
 wait_ready
+sleep 1
+connect kill-at
 finish kill-at 137
-read -r _ started <<<"$(signaled kill-at START)"
+line=$(signaled kill-at CONNECT) || exit 1
+read -r connected _ <<<"$line"
 read -r kill _ <<<"$(signaled kill-at KILL)"
-((kill - started >= 5000000)) || fail "$ctr: KILL $((kill - started)) us after the start, want at least 5000000"
-echo "kill-at: KILL $((kill - started)) us after the start"
+((kill - connected >= 5000000)) || fail "$ctr: KILL $((kill - connected)) us after the connect, want at least 5000000"
+echo "kill-at: KILL $((kill - connected)) us after the connect"
 done_case kill-at
 
 # killed LOG succeeds when LOG has a KILL line for the pjsua of its START
@@ -341,12 +361,13 @@ killed() {
 # its line in wrapper.log are never parted. The wrapper stops a schedule
 # with SIGTERM once pjsua is gone; here the schedule gets that SIGTERM
 # between the kill and the line every time, from PJSUA_SEND_HOOK, which
-# signals its parent. A sleep stands in for pjsua.
+# signals its parent. A sleep that writes the connect file stands in for
+# pjsua.
 runs=${KILL_RACE_RUNS:-300}
 name=dravoip-test-pjsua-wrapper-kill-race
 refuse_leftover "$name"
 mkdir "$work/kill-race"
-printf '#!/bin/sh\nexec sleep 1000\n' >"$work/sleeping-pjsua"
+printf '#!/bin/sh\ndate +%%s.%%6N >connect\nexec sleep 1000\n' >"$work/sleeping-pjsua"
 # shellcheck disable=SC2016 # expanded by the hook
 printf '#!/bin/sh\nkill -TERM "$PPID"\n' >"$work/stop-schedule"
 chmod 0755 "$work/sleeping-pjsua" "$work/stop-schedule"
@@ -358,7 +379,7 @@ esac
 ctr=$name
 # shellcheck disable=SC2016 # expanded by the container's shell
 rt_for 900 run --rm --name "$name" "${user[@]}" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
-  --memory=16g --memory-swap=16g --network none -e PJSUA_KILL_AT_MS=20 -e PJSUA_SEND_HOOK=/usr/local/bin/stop-schedule \
+  --memory=16g --memory-swap=16g --network none -e PJSUA_KILL_AT_MS=20 -e PJSUA_CONNECT_FILE=/run/pjsua/connect -e PJSUA_SEND_HOOK=/usr/local/bin/stop-schedule \
   -v "$work/kill-race:/out" -v "$work/sleeping-pjsua:/usr/local/bin/pjsua:ro" \
   -v "$work/stop-schedule:/usr/local/bin/stop-schedule:ro" "$image" bash -c '
     for ((i = 1; i <= $1; i++)); do
@@ -391,7 +412,7 @@ esac
 ctr=$name
 # shellcheck disable=SC2016 # expanded by the container's shell
 rt_for 300 run --rm --name "$name" "${user[@]}" --tmpfs /run/pjsua:rw,size=256m,mode=1777 \
-  --memory=16g --memory-swap=16g --network none -e PJSUA_KILL_AT_MS=20 -e PJSUA_SEND_HOOK=/usr/local/bin/hold-schedule \
+  --memory=16g --memory-swap=16g --network none -e PJSUA_KILL_AT_MS=20 -e PJSUA_CONNECT_FILE=/run/pjsua/connect -e PJSUA_SEND_HOOK=/usr/local/bin/hold-schedule \
   -v "$work/kill-wait:/out" -v "$work/sleeping-pjsua:/usr/local/bin/pjsua:ro" \
   -v "$work/hold-schedule:/usr/local/bin/hold-schedule:ro" "$image" bash -c '
     for ((i = 1; i <= 5; i++)); do
@@ -407,9 +428,9 @@ done
 ((lost == 0)) || fail "$name: $lost of 5 runs copied wrapper.log without the KILL line"
 echo "PASS: kill-wait"
 
-# A pause without its start, or a time that is not a whole number of ms,
-# is a usage error before pjsua starts.
-for env in PJSUA_PAUSE_FOR_MS=400 PJSUA_PAUSE_AT_MS=1000 PJSUA_KILL_AT_MS=1.5; do
+# A pause without its start, a time that is not a whole number of ms, or a
+# schedule without PJSUA_CONNECT_FILE is a usage error before pjsua starts.
+for env in PJSUA_PAUSE_FOR_MS=400 PJSUA_PAUSE_AT_MS=1000 PJSUA_KILL_AT_MS=1.5 PJSUA_KILL_AT_MS=1000; do
   name=dravoip-test-pjsua-wrapper-bad-schedule
   refuse_leftover "$name"
   ctr=$name
