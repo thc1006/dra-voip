@@ -287,6 +287,9 @@ func (h *fakeHost) sudo(cmd string) ([]byte, []byte, error) {
 	case "nft delete table bridge dravoip_lab":
 		h.labTable = ""
 		return nil, nil, nil
+	case "nft -f -":
+		h.labTable = labListing
+		return nil, nil, nil
 	case "nft -s list table bridge dravoip_lab":
 		if h.labTable == "" {
 			return nil, nil, &lab.ExitError{Code: 1, Stderr: "Error: No such file or directory"}
