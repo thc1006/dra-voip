@@ -65,6 +65,10 @@ func Analyze(in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	widthMax, err := in.Oracle.InjectionWidthLimit(string(r.Environment))
+	if err != nil {
+		return Result{}, err
+	}
 	cs := calls(r.Directions)
 	a, legs := network(in.Topology, cs, call.Duration, pts)
 	a.RunID = string(r.RunID)
@@ -79,10 +83,23 @@ func Analyze(in Input) (Result, error) {
 	if len(pts) > 0 {
 		a.Judgments = append(a.Judgments, queried(in.Dir, cs, legs, groups, pts[0].ID)...)
 	}
+	// The run's first call is the one its injections cut.
+	var evs []judge.Judgment
+	if len(cs) > 0 {
+		c := cs[0]
+		if l, ok := legs[c.CallID]; ok {
+			evs = events(r.Injections, c, l.Legs, groups, b, ms(widthMax), judge.Interval{From: connects[c.CallID], To: byes[c.CallID]})
+		}
+	}
 	var mix *judge.Mix
 	for _, rd := range r.Directions {
 		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
 		m, js, h := recording(in.Dir, d, b, byes[d.CallID])
+		for _, e := range evs {
+			if e.Direction == d {
+				js = append(js, e)
+			}
+		}
 		l, ok := legs[d.CallID]
 		// A run with an injection has no PASS over the whole call.
 		if ok && r.Seed != nil && len(r.Injections) == 0 && (in.Item.Declared == "pass" || in.Item.Declared == "fail") {
