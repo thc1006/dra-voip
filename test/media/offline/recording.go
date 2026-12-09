@@ -42,10 +42,11 @@ var anchorVoids = map[string]judge.Key{
 
 // recording judges the recording of d's receiver in run directory dir:
 // its length against pjsua.log, within b's tolerance, and its anchors.
-// bye is the call's first BYE. A file missing or not read leaves what
+// bye is the call's first BYE. It also returns what audio needs of the
+// recording. A file missing or not read leaves what
 // needs it void under observation-requirement/input, which no item
 // declares; only the files read give the reasons of what they show.
-func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (analysis.Direction, []judge.Judgment) {
+func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (analysis.Direction, []judge.Judgment, heard) {
 	out := filepath.Join(dir, d.To, "out")
 	evidence := []string{d.To + "-wav", d.To + "-log", d.To + "-wav-poll"}
 	length := judge.Judgment{Direction: d, Kind: judge.RecordingLength, Result: judge.Holds, Evidence: evidence}
@@ -89,7 +90,7 @@ func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (an
 	if statErr == nil {
 		size = st.Size()
 	}
-	info, _, _ := wav.Read(filepath.Join(out, "rec.wav"))
+	info, samples, _ := wav.Read(filepath.Join(out, "rec.wav"))
 	l := align.RecordingLength(info, size, disc, w0, bye)
 	why := l.Check(ms(b.RecordingLengthMs.Lo), ms(b.RecordingLengthMs.Hi))
 	reason := judge.Key(why).Reason(fmt.Sprintf("%v long, %v off the log", l.Duration, l.MinusDisconnect))
@@ -105,7 +106,7 @@ func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (an
 		length.Result, length.Reasons = judge.Void, []string{reason}
 	}
 	m := analysis.Direction{Direction: d, LengthMinusDisconnectMs: float64(l.MinusDisconnect) / float64(time.Millisecond), ReceivingVM: "not covered"}
-	return m, []judge.Judgment{length, anchor}
+	return m, []judge.Judgment{length, anchor}, heard{wav: samples, r: r, jb: pjlog.JBEvents(lines), disc: disc}
 }
 
 // readLog parses pjsua.log in a UA's out directory, dated by ref.

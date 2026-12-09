@@ -89,7 +89,7 @@ func TestRecording(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		_, js := recording(dir, d, b, t0.Add(20*time.Second))
+		_, js, _ := recording(dir, d, b, t0.Add(20*time.Second))
 		got := make([]string, len(js))
 		for i, j := range js {
 			got[i] = strings.TrimSpace(string(j.Result) + " " + strings.Join(j.Reasons, "; "))
@@ -104,7 +104,7 @@ func TestRecording(t *testing.T) {
 // TestRecordingNoBYE dates the log by the last poll when the capture has
 // no BYE.
 func TestRecordingNoBYE(t *testing.T) {
-	m, js := recording(uaOut(t, 18.5, 20500*time.Millisecond), judge.Direction{From: "ua-a", To: "ua-b"},
+	m, js, _ := recording(uaOut(t, 18.5, 20500*time.Millisecond), judge.Direction{From: "ua-a", To: "ua-b"},
 		oracle.Batch{RecordingLengthMs: oracle.Interval{Lo: -4.5, Hi: 2.5}}, time.Time{})
 	if m.LengthMinusDisconnectMs != -1500 || js[0].Result != judge.Void || js[1].Result != judge.Holds {
 		t.Errorf("length less the disconnect %v ms, judgments %+v, want -1500 ms, void and holds", m.LengthMinusDisconnectMs, js)
