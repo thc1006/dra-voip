@@ -100,6 +100,9 @@ func TestReassembleFive(t *testing.T) {
 	if !got[0].At.Equal(base.Add(4 * time.Millisecond)) {
 		t.Errorf("At = %v, want the last fragment's time", got[0].At)
 	}
+	if !got[0].Reassembled {
+		t.Error("Reassembled = false, want true")
+	}
 	if got[0].Src.String() != "10.77.10.11:25001" || got[0].Dst.String() != "10.77.10.21:5060" {
 		t.Errorf("%v to %v", got[0].Src, got[0].Dst)
 	}

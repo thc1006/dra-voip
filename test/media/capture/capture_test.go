@@ -272,6 +272,11 @@ func TestFragment(t *testing.T) {
 	if len(got) != 3 {
 		t.Errorf("got %d UDP packets, want 3", len(got))
 	}
+	for i, u := range got {
+		if u.Reassembled {
+			t.Errorf("packet %d: Reassembled = true, want false", i)
+		}
+	}
 }
 
 func TestSnaplen(t *testing.T) {
