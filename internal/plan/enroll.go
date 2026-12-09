@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // Finalizer keeps an EndpointOwnership from being deleted.
@@ -46,6 +48,9 @@ type Record struct {
 	ConflictAck              int64
 	// Conflicts is the length of status.conflicts.
 	Conflicts int64
+	Blocks    []v1alpha1.BlockEntry
+	// RetiredClean is status.retiredBlocks, clean by block name.
+	RetiredClean map[string]bool
 }
 
 // Errors a Client returns, possibly wrapped.
@@ -58,10 +63,12 @@ var (
 // Client reads and writes EndpointOwnerships and reads Nodes.
 type Client interface {
 	Get(ctx context.Context, name string) (*Record, error)
+	List(ctx context.Context) ([]*Record, error)
 	// Create creates r with no blocks.
 	Create(ctx context.Context, r *Record) error
-	// Update sets spec.owners and spec.conflictAck to r's if the record is
-	// still at r.ResourceVersion, and fails with ErrConflict if not.
+	// Update sets spec.owners, spec.conflictAck and spec.blocks to r's if
+	// the record is still at r.ResourceVersion, and fails with ErrConflict
+	// if not.
 	Update(ctx context.Context, r *Record) error
 	// SystemUUID returns the Node's status.nodeInfo.systemUUID.
 	SystemUUID(ctx context.Context, node string) (string, error)

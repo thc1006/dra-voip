@@ -19,6 +19,7 @@ package plan
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -67,14 +68,33 @@ func (c *kubeClient) Get(ctx context.Context, name string) (*Record, error) {
 		return nil, kubeError(err)
 	}
 	c.read[name] = eo
+	return recordOf(eo), nil
+}
+
+func (c *kubeClient) List(ctx context.Context) ([]*Record, error) {
+	l, err := c.eo.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var rs []*Record
+	for i := range l.Items {
+		rs = append(rs, recordOf(&l.Items[i]))
+	}
+	return rs, nil
+}
+
+func recordOf(eo *v1alpha1.EndpointOwnership) *Record {
 	s := eo.Spec
 	r := &Record{Name: eo.Name, ResourceVersion: eo.ResourceVersion, Finalizers: eo.Finalizers,
 		Realm: s.Realm, LocalIP: s.LocalIP, IPFamily: s.IPFamily, ConflictAck: s.ConflictAck,
-		Conflicts: int64(len(eo.Status.Conflicts))}
+		Conflicts: int64(len(eo.Status.Conflicts)), Blocks: slices.Clone(s.Blocks), RetiredClean: map[string]bool{}}
 	for _, o := range s.Owners {
 		r.Owners = append(r.Owners, Owner(o))
 	}
-	return r, nil
+	for _, b := range eo.Status.RetiredBlocks {
+		r.RetiredClean[b.Name] = b.Clean
+	}
+	return r
 }
 
 func (c *kubeClient) Create(ctx context.Context, r *Record) error {
@@ -87,14 +107,15 @@ func (c *kubeClient) Create(ctx context.Context, r *Record) error {
 	return kubeError(err)
 }
 
-// Update puts the record as Get read it, with r's owners and conflictAck.
+// Update puts the record as Get read it, with r's owners, conflictAck and
+// blocks.
 func (c *kubeClient) Update(ctx context.Context, r *Record) error {
 	eo := c.read[r.Name]
 	if eo == nil || eo.ResourceVersion != r.ResourceVersion {
 		return fmt.Errorf("%s at resourceVersion %s was not read: %w", r.Name, r.ResourceVersion, ErrConflict)
 	}
 	eo = eo.DeepCopy()
-	eo.Spec.Owners, eo.Spec.ConflictAck = owners(r.Owners), r.ConflictAck
+	eo.Spec.Owners, eo.Spec.ConflictAck, eo.Spec.Blocks = owners(r.Owners), r.ConflictAck, r.Blocks
 	_, err := c.eo.Update(ctx, eo)
 	return kubeError(err)
 }

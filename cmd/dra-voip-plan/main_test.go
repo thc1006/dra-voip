@@ -41,6 +41,7 @@ func (f *fakeClient) Get(_ context.Context, name string) (*plan.Record, error) {
 	r.Owners, r.Conflicts = slices.Clone(r.Owners), 2
 	return &r, nil
 }
+func (f *fakeClient) List(context.Context) ([]*plan.Record, error) { return f.created, nil }
 func (f *fakeClient) Update(_ context.Context, r *plan.Record) error {
 	f.updated = append(f.updated, r)
 	return nil

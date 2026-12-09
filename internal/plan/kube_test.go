@@ -63,20 +63,28 @@ func labEO() *v1alpha1.EndpointOwnership {
 		Spec: v1alpha1.EndpointOwnershipSpec{Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4", ConflictAck: 1,
 			Blocks: []v1alpha1.BlockEntry{{Name: labA1, AdvertisedIP: "10.77.0.11"}},
 			Owners: []v1alpha1.Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll", At: "t0"}}},
-		Status: v1alpha1.EndpointOwnershipStatus{Generation: 3, Conflicts: []v1alpha1.Conflict{{NodeName: "w2"}, {NodeName: "w2"}}},
+		Status: v1alpha1.EndpointOwnershipStatus{Generation: 3, Conflicts: []v1alpha1.Conflict{{NodeName: "w2"}, {NodeName: "w2"}},
+			RetiredBlocks: []v1alpha1.RetiredBlock{{Name: "ep-1", Clean: true}}},
 	}
 }
 
 func TestKubeClientGetConverts(t *testing.T) {
-	r, err := NewClient(nil, &fakeEO{eo: labEO()}).Get(t.Context(), "lab.10.77.0.11")
+	c := NewClient(nil, &fakeEO{eo: labEO()})
+	r, err := c.Get(t.Context(), "lab.10.77.0.11")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := &Record{Name: "lab.10.77.0.11", ResourceVersion: "7", Finalizers: []string{Finalizer},
 		Realm: "lab", LocalIP: "10.77.0.11", IPFamily: "IPv4", ConflictAck: 1, Conflicts: 2,
-		Owners: []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll", At: "t0"}}}
+		Owners:       []Owner{{MachineUUID: uuidA, NodeName: "w1", Incarnation: 1, Reason: "enroll", At: "t0"}},
+		Blocks:       []v1alpha1.BlockEntry{{Name: labA1, AdvertisedIP: "10.77.0.11"}},
+		RetiredClean: map[string]bool{"ep-1": true}}
 	if !reflect.DeepEqual(r, want) {
 		t.Errorf("Get:\n%+v\nwant\n%+v", r, want)
+	}
+	rs, err := c.List(t.Context())
+	if err != nil || len(rs) != 1 || !reflect.DeepEqual(rs[0], want) {
+		t.Errorf("List: %+v, %v; want %+v", rs, err, want)
 	}
 }
 
@@ -89,12 +97,14 @@ func TestKubeClientUpdatePutsWholeObject(t *testing.T) {
 	}
 	r.Owners = append(r.Owners, Owner{MachineUUID: uuidB, NodeName: "w2", Incarnation: 2, Reason: "transfer"})
 	r.ConflictAck, r.Realm = 2, "changed"
+	r.Blocks = append(r.Blocks, v1alpha1.BlockEntry{Name: "ep-2"})
 	if err := c.Update(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
 	want := labEO()
 	want.Spec.Owners = append(want.Spec.Owners, v1alpha1.Owner{MachineUUID: uuidB, NodeName: "w2", Incarnation: 2, Reason: "transfer"})
 	want.Spec.ConflictAck = 2
+	want.Spec.Blocks = append(want.Spec.Blocks, v1alpha1.BlockEntry{Name: "ep-2"})
 	if len(f.updated) != 1 || !reflect.DeepEqual(f.updated[0], want) {
 		t.Errorf("Update put %+v, want %+v", f.updated, want)
 	}

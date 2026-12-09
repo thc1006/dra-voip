@@ -52,6 +52,7 @@ func clone(r *Record) *Record {
 	c := *r
 	c.Finalizers = slices.Clone(r.Finalizers)
 	c.Owners = slices.Clone(r.Owners)
+	c.Blocks = slices.Clone(r.Blocks)
 	return &c
 }
 
@@ -67,6 +68,14 @@ func (f *fakeClient) Get(_ context.Context, name string) (*Record, error) {
 		return nil, ErrNotFound
 	}
 	return clone(r), nil
+}
+
+func (f *fakeClient) List(context.Context) ([]*Record, error) {
+	var rs []*Record
+	for _, r := range f.records {
+		rs = append(rs, clone(r))
+	}
+	return rs, nil
 }
 
 func (f *fakeClient) Create(_ context.Context, r *Record) error {
@@ -91,7 +100,7 @@ func (f *fakeClient) Update(_ context.Context, r *Record) error {
 		return ErrConflict
 	}
 	n := clone(old)
-	n.Owners, n.ConflictAck = slices.Clone(r.Owners), r.ConflictAck
+	n.Owners, n.ConflictAck, n.Blocks = slices.Clone(r.Owners), r.ConflictAck, slices.Clone(r.Blocks)
 	f.put(n)
 	if f.lost > 0 {
 		f.lost--
