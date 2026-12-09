@@ -94,6 +94,21 @@ func ledgerData(t *testing.T, c kubernetes.Interface) map[string]string {
 	return l.Data
 }
 
+// edit writes back voip-ns1's ConfigMap name as f changes it.
+func edit(t *testing.T, c kubernetes.Interface, name string, f func(*corev1.ConfigMap)) *corev1.ConfigMap {
+	t.Helper()
+	cms := c.CoreV1().ConfigMaps("voip-ns1")
+	cm, err := cms.Get(t.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f(cm)
+	if cm, err = cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	return cm
+}
+
 func TestRelaysCreated(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": "worker", "relay-2": ""}))
 	var ev events
@@ -284,21 +299,8 @@ func TestTokenRewriteRateLimited(t *testing.T) {
 func TestRestoreNeedsThreeEqual(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}), claimTemplate("voip-ns1", "ledger-0"))
-		cms := c.CoreV1().ConfigMaps("voip-ns1")
-		edit := func(name string, f func(*corev1.ConfigMap)) *corev1.ConfigMap {
-			t.Helper()
-			cm, err := cms.Get(t.Context(), name, metav1.GetOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			f(cm)
-			if cm, err = cms.Update(t.Context(), cm, metav1.UpdateOptions{}); err != nil {
-				t.Fatal(err)
-			}
-			return cm
-		}
 		confirm := func(token string) *corev1.ConfigMap {
-			return edit(ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = token })
+			return edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = token })
 		}
 		var ev events
 		r1, r2 := NewRelays(c, images, ev.warn, quiet), NewRelays(c, images, ev.warn, quiet)
@@ -323,7 +325,7 @@ func TestRestoreNeedsThreeEqual(t *testing.T) {
 		copied := confirm(ledgerData(t, c)[tokenKey])
 		sync(r1)
 		sync(r2)
-		l, err := cms.Get(t.Context(), ledgerName, metav1.GetOptions{})
+		l, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), ledgerName, metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,14 +338,48 @@ func TestRestoreNeedsThreeEqual(t *testing.T) {
 			t.Errorf("Pods %q after the confirmation, want relay-1", got)
 		}
 		// The copy taken before the confirmation is written back.
-		edit(inputName, func(in *corev1.ConfigMap) { in.Data["relay-2"] = "" })
-		edit(ledgerName, func(l *corev1.ConfigMap) { l.Data, l.Annotations = copied.Data, copied.Annotations })
+		edit(t, c, inputName, func(in *corev1.ConfigMap) { in.Data["relay-2"] = "" })
+		edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.Data, l.Annotations = copied.Data, copied.Annotations })
 		sync(r2)
 		if got := ledgerData(t, c)[tokenKey]; got == copied.Data[tokenKey] || len(pods(t, c)) != 1 || len(ev) != 3 {
 			t.Errorf("token %q, Pods %q, events %q after the copy is written back; want a new token, relay-1 alone and 3 LedgerReplaced",
 				got, pods(t, c), ev)
 		}
 	})
+}
+
+// TestSameUIDMissingNameReplaced writes back a copy of the ledger from
+// before relay-1, with a valid marker, and deletes relay-1's Pod.
+func TestSameUIDMissingNameReplaced(t *testing.T) {
+	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
+	var logs bytes.Buffer
+	var ev events
+	r := NewRelays(c, images, ev.warn, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, c, ledgerName, func(l *corev1.ConfigMap) { delete(l.Data, "relay-1") })
+	edit(t, c, inputName, func(in *corev1.ConfigMap) { in.Data["relay-2"] = "" })
+	if err := c.CoreV1().Pods("voip-ns1").Delete(t.Context(), "relay-1", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+		t.Fatal(err)
+	}
+	l := ledgerData(t, c)
+	if _, ok := l["relay-2"]; ok || len(pods(t, c)) > 0 || !slices.Equal(ev, events{"LedgerReplaced"}) || !strings.Contains(logs.String(), "lost relay-1") {
+		t.Errorf("ledger %q, Pods %q, events %q, log:\n%s\nwant no relay, and LedgerReplaced on relay-1", l, pods(t, c), ev, &logs)
+	}
+	// Once confirmed, relay-1 is a new name.
+	edit(t, c, ledgerName, func(l *corev1.ConfigMap) { l.Annotations[replacesAnnotation] = l.Data[tokenKey] })
+	for range 2 {
+		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pods(t, c); len(got) != 2 || len(ev) != 1 {
+		t.Errorf("Pods %q and events %q after the confirmation, want relay-1 and relay-2 and no new event", got, ev)
+	}
 }
 
 func TestStep2RetriesInSameProcess(t *testing.T) {
@@ -406,14 +442,7 @@ func TestInputErrorsForgotten(t *testing.T) {
 	var logs bytes.Buffer
 	r := NewRelays(c, images, new(events).warn, slog.New(slog.NewTextHandler(&logs, nil)))
 	for _, bad := range []string{"Relay-1", "Relay-1", "Relay-2", "Relay-1"} {
-		in, err := c.CoreV1().ConfigMaps("voip-ns1").Get(t.Context(), inputName, metav1.GetOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		in.Data = map[string]string{bad: ""}
-		if _, err := c.CoreV1().ConfigMaps("voip-ns1").Update(t.Context(), in, metav1.UpdateOptions{}); err != nil {
-			t.Fatal(err)
-		}
+		edit(t, c, inputName, func(in *corev1.ConfigMap) { in.Data = map[string]string{bad: ""} })
 		if err := r.sync(t.Context(), "voip-ns1"); err != nil {
 			t.Fatal(err)
 		}

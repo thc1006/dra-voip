@@ -91,6 +91,8 @@ type Relays struct {
 	// The token this process last wrote to each namespace's replaced
 	// ledger, and when.
 	tokens map[string]token
+	// The relay names this process saw in each namespace's ledger.
+	seen map[string]ledgerNames
 	// done is closed when what Start started has ended.
 	done chan struct{}
 }
@@ -100,7 +102,7 @@ type Relays struct {
 func NewRelays(c kubernetes.Interface, pod RelayPod, warn func(ctx context.Context, reason, message string) error, log *slog.Logger) *Relays {
 	return &Relays{client: c, pod: pod, warn: warn, log: log,
 		admitted: map[string]*corev1.Pod{}, logged: map[string]bool{}, leftOut: map[string]map[string]bool{},
-		stopped: map[string]time.Time{}, tokens: map[string]token{}}
+		stopped: map[string]time.Time{}, tokens: map[string]token{}, seen: map[string]ledgerNames{}}
 }
 
 // event logs msg and records it as a Warning Event.
@@ -146,6 +148,8 @@ func (r *Relays) replaced(ctx context.Context, l *corev1.ConfigMap, why string) 
 		if _, err := r.client.CoreV1().ConfigMaps(l.Namespace).Update(ctx, l, metav1.UpdateOptions{}); err != nil {
 			return err
 		}
+		// The names l lost are confirmed lost.
+		r.remember(l)
 		delete(r.tokens, l.Namespace)
 		r.log.Info("replaced ledger confirmed", "namespace", l.Namespace, "ledger", l.UID)
 		return nil
@@ -161,6 +165,31 @@ func (r *Relays) replaced(ctx context.Context, l *corev1.ConfigMap, why string) 
 	r.event(ctx, "LedgerReplaced", fmt.Sprintf("%s: %s, so no relay is created there; once the relays it lost may be created again, annotate it %s=%s",
 		l.Namespace, why, replacesAnnotation, value))
 	return nil
+}
+
+// ledgerNames are the relay names of a ledger, by its UID.
+type ledgerNames struct {
+	ledger types.UID
+	names  []string
+}
+
+// remember sets the names seen in the namespace of the ledger l to its
+// relay names.
+func (r *Relays) remember(l *corev1.ConfigMap) {
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(l.Data)), func(k string) bool { return k == markerKey || k == tokenKey })
+	r.seen[l.Namespace] = ledgerNames{l.UID, names}
+}
+
+// lost returns the relay names seen in the ledger l that it lacks now.
+func (r *Relays) lost(l *corev1.ConfigMap) []string {
+	seen := r.seen[l.Namespace]
+	if seen.ledger != l.UID {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(seen.names), func(n string) bool {
+		_, ok := l.Data[n]
+		return ok
+	})
 }
 
 // relayResync is how often a namespace is synced when nothing changes,
@@ -258,9 +287,15 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 		why := fmt.Sprintf("the ledger %s has %s %q, not its UID %s", ledgerName, markerKey, marker, l.UID)
 		return errors.Join(r.replaced(ctx, l, why), r.createAdmitted(ctx, ns))
 	}
+	if lost := r.lost(l); len(lost) > 0 {
+		why := fmt.Sprintf("the ledger %s lost %s", ledgerName, strings.Join(lost, ", "))
+		return errors.Join(r.replaced(ctx, l, why), r.createAdmitted(ctx, ns))
+	}
+	r.remember(l)
 	if l, err = r.admit(ctx, l, hasTemplate); err != nil {
 		return err
 	}
+	r.remember(l)
 	// A relay whose Pod fails keeps no other from its UID.
 	return errors.Join(r.createAdmitted(ctx, ns), r.recordUIDs(ctx, l))
 }
