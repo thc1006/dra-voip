@@ -129,7 +129,7 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 			return r, err
 		}
 		// A run without the capture has none of its calls.
-		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, markers)
+		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, s.Item.calls(c), markers)
 	}
 	if r.UAs != nil {
 		recorded := func(ua string) bool {

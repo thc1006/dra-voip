@@ -326,13 +326,14 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 	return bad
 }
 
-// call starts the callee's UA, then the caller's, each in podman on its
-// VM, does the item's timed steps after the connect, waits for the 200 to
-// the caller's BYE in the bridge capture, and quits both, or waits for a
-// callee its wrapper kills, until each exits. Before the UAs it starts
-// what the steps need: pidwatch on relay-1, nftclock on the lab host, a
-// tool on a VM, and the first mark. What injected is ended, and the lab
-// table restored, after the call, whatever stopped it.
+// call starts the UAs of the run's calls, the callees first, each in
+// podman on its VM, does the item's timed steps after c's connect, waits
+// for the 200 to each caller's BYE in the bridge capture, and quits the
+// UAs, or waits for a callee its wrapper kills, until each exits; it
+// returns the end of c. Before the UAs it starts what the steps need:
+// pidwatch on relay-1, nftclock on the lab host, a tool on a VM, and the
+// first mark. What injected is ended, and the lab table restored, after
+// the call, whatever stopped it.
 func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (end time.Time, err error) {
 	t := o.d.Topology
 	uas, err := uaRuns(t, rc, c)
@@ -395,6 +396,9 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
 		s := ua.spec
+		if err := o.d.Sleep(ctx, ua.after); err != nil {
+			return time.Time{}, err
+		}
 		if err := rt.Start(ctx, s); err != nil {
 			return time.Time{}, fmt.Errorf("start %s: %w", s.Name, err)
 		}
@@ -434,6 +438,11 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 	caller, _ := t.UA(c.Caller)
 	end, err = g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
 	errs := []error{ierr}
+	for _, b := range rc.Item.calls(c)[1:] {
+		caller, _ := t.UA(b.Caller)
+		_, werr := g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, b.Duration+30*time.Second)
+		errs = append(errs, werr)
+	}
 	for _, ua := range slices.Backward(uas) {
 		vm, _ := o.d.Lab.HostOf(ua.name)
 		code, qerr := ua.stop(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), ua.spec.Name)
@@ -529,30 +538,40 @@ func endInjections(ctx context.Context, rc RunContext, h *hostNFT, w *relayWatch
 	return errors.Join(errs...)
 }
 
-// uaRun is a UA of a call: its container, and how the call ends it and
-// with what exit code.
+// uaRun is a UA of a call: its container, how the call ends it and with
+// what exit code, and how long after the UA before it it starts.
 type uaRun struct {
-	name string
-	spec containers.Spec
-	stop func(context.Context, *containers.Runtime, string) (int, error)
-	exit int
+	name  string
+	spec  containers.Spec
+	stop  func(context.Context, *containers.Runtime, string) (int, error)
+	exit  int
+	after time.Duration
 }
 
-// uaRuns returns the callee and the caller of call c of run rc on t, in
-// the order they start: each quits on q, but a callee whose wrapper kills
-// pjsua is waited for.
+// uaRuns returns the UAs of the calls of run rc with call c on t, in the
+// order they start, the callees first: each quits on q, but a callee whose
+// wrapper kills pjsua is waited for. The caller of a second call starts 0
+// to 500 ms, as the item's seed picks, after the first's is ready.
 func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 	su, err := setupOf(rc.Item, t, c)
 	if err != nil {
 		return nil, err
 	}
-	caller, callee, err := uaArgs(t, c, su)
+	args, err := callArgs(t, rc.Item, c, su)
 	if err != nil {
 		return nil, err
 	}
-	ee, _ := t.UA(c.Callee)
-	er, _ := t.UA(c.Caller)
-	uas := []uaRun{{c.Callee, UASpec(t, ee, rc.RunID, callee), StopUA, 0}, {c.Caller, UASpec(t, er, rc.RunID, caller), StopUA, 0}}
+	var callees, callers []uaRun
+	for _, call := range rc.Item.calls(c) {
+		ee, _ := t.UA(call.Callee)
+		er, _ := t.UA(call.Caller)
+		callees = append(callees, uaRun{name: call.Callee, spec: UASpec(t, ee, rc.RunID, args[call.Callee]), stop: StopUA})
+		callers = append(callers, uaRun{name: call.Caller, spec: UASpec(t, er, rc.RunID, args[call.Caller]), stop: StopUA})
+	}
+	if len(callers) > 1 {
+		callers[1].after = time.Duration(rc.Item.Seed%501) * time.Millisecond
+	}
+	uas := append(callees, callers...)
 	uas[0].spec.Env = su.calleeEnv
 	if su.killed {
 		// SIGKILL, in place of q.

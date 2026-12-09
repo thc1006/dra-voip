@@ -17,7 +17,10 @@ limitations under the License.
 package g0b
 
 import (
+	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -118,6 +121,28 @@ func TestUARuns(t *testing.T) {
 			callee.spec.Name != "dravoip-g0b-ua-b" || !slices.Contains(callee.spec.Args, "--auto-rec") {
 			t.Errorf("%v: callee env %v, exit %d, name %s; caller env %v, exit %d; want env %v, exit %d",
 				tc.item, callee.spec.Env, callee.exit, callee.spec.Name, caller.spec.Env, caller.exit, tc.env, tc.exit)
+		}
+	}
+}
+
+func TestUARunsTwoCalls(t *testing.T) {
+	it := &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}, Seed: 1351}
+	uas, err := uaRuns(topology.G0b(), RunContext{RunID: testRunID, Item: it}, m01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, ua := range uas {
+		got = append(got, fmt.Sprintf("%s %v", ua.name, ua.after))
+	}
+	// 1351 % 501 ms.
+	if want := []string{"ua-b 0s", "ua-d 0s", "ua-a 0s", "ua-c 349ms"}; !slices.Equal(got, want) {
+		t.Errorf("UAs in start order %q, want %q", got, want)
+	}
+	s, _ := runFakeItem(t, &fakeOps{}, it)
+	for _, ua := range []string{"ua-c", "ua-d"} {
+		if _, err := os.Stat(filepath.Join(s.Dir, ua, "in", "tone.wav")); err != nil {
+			t.Errorf("%s: no play file: %v", ua, err)
 		}
 	}
 }

@@ -112,6 +112,8 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 		return setup{hold: match, timed: []g0a.Timed{{After: delay, ID: g0a.UnblockID, Kind: "unblock"}}}, err
 	case it.CaseID == "T6" && it.Variant == "no-auto-rec":
 		return setup{noAutoRec: true}, nil
+	case it.CaseID == "crosstalk" && it.Variant == "different-relay":
+		return setup{}, nil
 	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
 		// No RTP reaches the bridge: the marks show the capture ran.
 		return setup{advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
