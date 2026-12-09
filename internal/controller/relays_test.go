@@ -382,6 +382,35 @@ func TestSameUIDMissingNameReplaced(t *testing.T) {
 	}
 }
 
+// TestRestartRebuildsFromLedgerAndPods starts with relay-1's Pod, uid-9,
+// and relay-2 new in the input.
+func TestRestartRebuildsFromLedgerAndPods(t *testing.T) {
+	for _, tc := range []struct {
+		relay1  string // relay-1's ledger value, "none" for no entry
+		created bool
+	}{
+		{"uid-9", true},
+		{"", true},
+		{"none", false},
+		{"uid-8", false},
+	} {
+		data := map[string]string{markerKey: "ledger-1", "relay-1": tc.relay1}
+		if tc.relay1 == "none" {
+			delete(data, "relay-1")
+		}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "relay-1", Namespace: "voip-ns1", UID: "uid-9"}}
+		c := cluster(ledger(data), input(map[string]string{"relay-1": "", "relay-2": ""}), claimTemplate("voip-ns1", "ledger-1"), pod)
+		var ev events
+		if err := NewRelays(c, images, ev.warn, quiet).sync(t.Context(), "voip-ns1"); err != nil {
+			t.Fatal(err)
+		}
+		_, created := pods(t, c)["relay-2"]
+		if created != tc.created || (len(ev) > 0) == tc.created {
+			t.Errorf("relay-1 %q in the ledger: relay-2 created %v, events %q; want %v and LedgerReplaced if not", tc.relay1, created, ev, tc.created)
+		}
+	}
+}
+
 func TestStep2RetriesInSameProcess(t *testing.T) {
 	c := cluster(ledger(nil), input(map[string]string{"relay-1": ""}))
 	fail := true

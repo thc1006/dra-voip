@@ -180,16 +180,31 @@ func (r *Relays) remember(l *corev1.ConfigMap) {
 	r.seen[l.Namespace] = ledgerNames{l.UID, names}
 }
 
-// lost returns the relay names seen in the ledger l that it lacks now.
-func (r *Relays) lost(l *corev1.ConfigMap) []string {
-	seen := r.seen[l.Namespace]
-	if seen.ledger != l.UID {
-		return nil
+// lost returns the relay names the ledger l does not hold as it should:
+// those seen in it before, or, on the first read in this process, those of
+// a Pod that l lacks or holds under another UID.
+func (r *Relays) lost(ctx context.Context, l *corev1.ConfigMap) ([]string, error) {
+	if seen, ok := r.seen[l.Namespace]; ok {
+		if seen.ledger != l.UID {
+			return nil, nil
+		}
+		return slices.DeleteFunc(slices.Clone(seen.names), func(n string) bool {
+			_, ok := l.Data[n]
+			return ok
+		}), nil
 	}
-	return slices.DeleteFunc(slices.Clone(seen.names), func(n string) bool {
-		_, ok := l.Data[n]
-		return ok
-	})
+	pods, err := r.client.CoreV1().Pods(l.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var lost []string
+	for _, p := range pods.Items {
+		if uid, ok := l.Data[p.Name]; !ok || uid != "" && uid != string(p.UID) {
+			lost = append(lost, p.Name)
+		}
+	}
+	slices.Sort(lost)
+	return lost, nil
 }
 
 // relayResync is how often a namespace is synced when nothing changes,
@@ -287,7 +302,11 @@ func (r *Relays) sync(ctx context.Context, ns string) error {
 		why := fmt.Sprintf("the ledger %s has %s %q, not its UID %s", ledgerName, markerKey, marker, l.UID)
 		return errors.Join(r.replaced(ctx, l, why), r.createAdmitted(ctx, ns))
 	}
-	if lost := r.lost(l); len(lost) > 0 {
+	lost, err := r.lost(ctx, l)
+	if err != nil {
+		return err
+	}
+	if len(lost) > 0 {
 		why := fmt.Sprintf("the ledger %s lost %s", ledgerName, strings.Join(lost, ", "))
 		return errors.Join(r.replaced(ctx, l, why), r.createAdmitted(ctx, ns))
 	}
