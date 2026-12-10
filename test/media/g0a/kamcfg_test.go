@@ -77,7 +77,8 @@ func TestCfgReads(t *testing.T) {
 	r := evidence(t, ev, es)
 	if k := r.Kamailio; k == nil || k.Image != runjson.ImageID(es.Setup.Containers[2].Image) || k.CfgSHA256 != sums["kamailio-cfg"] ||
 		k.SetsSHA256 != sums["kamailio-sets"] || !slices.Equal(k.CfgReads, s.Setup.CfgReads) ||
-		!maps.Equal(k.Modparams, map[string]string{"rtpengine.ping_interval": "60", "rtpengine.ping_mode": "1"}) {
+		!maps.Equal(k.Modparams, map[string]string{"rtpengine.ping_interval": "60", "rtpengine.ping_mode": "1",
+			"rtpengine.rtpengine_tout_ms": "1000", "rtpengine.rtpengine_retr": "5"}) {
 		t.Errorf("kamailio %+v", r.Kamailio)
 	}
 }
@@ -246,15 +247,22 @@ func TestKamailioConfigReads(t *testing.T) {
 func TestModparams(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "g0.cfg")
-	for _, tc := range []struct{ cfg, interval, mode string }{
-		{string(kamailio.G0), "60", "1"},
-		{string(kamailio.G0) + "modparam(\"rtpengine\", \"ping_interval\", 0)\n", "0", "1"},
-		{string(kamailio.G0) + "# modparam(\"rtpengine\", \"ping_mode\", 0)\nmodparam(\"rtpengine\",\"ping_mode\",2)\n", "60", "2"},
+	for _, tc := range []struct{ cfg, interval, mode, tout string }{
+		{string(kamailio.G0), "60", "1", "1000"},
+		{string(kamailio.G0) + "modparam(\"rtpengine\", \"ping_interval\", 0)\n", "0", "1", "1000"},
+		{string(kamailio.G0) + "# modparam(\"rtpengine\", \"ping_mode\", 0)\nmodparam(\"rtpengine\",\"ping_mode\",2)\n", "60", "2", "1000"},
+		{string(kamailio.G0) + "modparam(\"rtpengine\", \"rtpengine_tout_ms\", 500)\n", "60", "1", "500"},
 	} {
 		writeFile(t, dir, "g0.cfg", tc.cfg)
 		m, err := Modparams(cfg)
-		if err != nil || m["rtpengine.ping_interval"] != tc.interval || m["rtpengine.ping_mode"] != tc.mode {
-			t.Errorf("modparams = %v, %v; want %s and %s", m, err, tc.interval, tc.mode)
+		if err != nil || m["rtpengine.ping_interval"] != tc.interval || m["rtpengine.ping_mode"] != tc.mode ||
+			m["rtpengine.rtpengine_tout_ms"] != tc.tout || m["rtpengine.rtpengine_retr"] != "5" {
+			t.Errorf("modparams = %v, %v; want %s, %s, %s and 5", m, err, tc.interval, tc.mode, tc.tout)
+		}
+	}
+	for _, p := range []string{`modparam("rtpengine", "rtpengine_tout_ms", 1000)`, `modparam("rtpengine", "rtpengine_retr", 5)`} {
+		if !strings.Contains(string(kamailio.G0), p) {
+			t.Errorf("g0.cfg does not set %s", p)
 		}
 	}
 	if !strings.Contains(string(kamailio.G0), `loadmodule "cfg_rpc.so"`) || !strings.Contains(string(kamailio.G0), `modparam("ctl", "binrpc", "`+ctlSocket+`")`) {
