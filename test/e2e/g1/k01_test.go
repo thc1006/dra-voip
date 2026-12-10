@@ -355,9 +355,10 @@ func (k *caseRun) logs() map[string][]events.Event {
 	}
 	records := map[string][]events.Event{}
 	for _, p := range pods.Items {
+		// A container that never ran has no log; its record stays empty.
 		b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, "--all-containers")
 		if err != nil {
-			k.t.Fatal(err)
+			k.t.Log(err)
 		}
 		name := p.Labels["app.kubernetes.io/name"] + "-" + p.Spec.NodeName
 		k.save(runjson.ID(name), "component-log", "logs/"+name+".log", b)

@@ -1,0 +1,214 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"bytes"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+func TestOnePublisher(t *testing.T) {
+	owned := func(s resourceapi.ResourceSlice, uid string) resourceapi.ResourceSlice {
+		s.OwnerReferences = []metav1.OwnerReference{{Kind: "Node", Name: worker1, UID: "n1"}}
+		s.UID = types.UID("s" + uid)
+		return s
+	}
+	upgraded := func() Publishers {
+		return Publishers{Polls: [][]string{{"old"}, {}, {"new"}}, Whole: true, Block: blockA, Kept: true,
+			Slices: []resourceapi.ResourceSlice{tainted("10", "Starting"), tainted("11", "Starting")},
+			Before: []resourceapi.ResourceSlice{owned(tainted("10", "Starting"), "1")},
+			After:  []resourceapi.ResourceSlice{owned(tainted("11", "Starting"), "2")}}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(p *Publishers)
+		want   runjson.JudgmentResult
+	}{
+		{"one at a time", func(*Publishers) {}, "holds"},
+		{"two Ready", func(p *Publishers) { p.Polls[1] = []string{"old", "new"} }, "fail"},
+		{"first publication untainted", func(p *Publishers) { p.Slices = append(p.Slices, tainted("12", "")) }, "fail"},
+		{"relay not kept", func(p *Publishers) { p.Kept = false }, "fail"},
+		{"published again", func(p *Publishers) { p.After[0].Spec.Devices[0].Taints[0].TimeAdded = &metav1.Time{} }, "holds"},
+		{"taint gone after", func(p *Publishers) {
+			p.Same, p.After = true, []resourceapi.ResourceSlice{owned(tainted("12", ""), "2")}
+		}, "fail"},
+		{"owner changed", func(p *Publishers) { p.Same, p.After[0].OwnerReferences[0].UID = true, "n2" }, "fail"},
+		{"no relay, slices kept", func(p *Publishers) { p.Same, p.Block, p.Kept = true, "", false }, "holds"},
+		{"slices not read", func(p *Publishers) { p.Same, p.Before = true, nil }, "void"},
+		{"not upgraded", func(p *Publishers) { p.Setup, p.Polls[1] = "dra-voip-node kept its Pod", []string{"old", "new"} }, "void"},
+		{"watch broke", func(p *Publishers) { p.Whole = false }, "void"},
+		{"no polls", func(p *Publishers) { p.Polls = nil }, "void"},
+	} {
+		p := upgraded()
+		c.change(&p)
+		if got := OnePublisher(p); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+func TestOnePublisherUpgrade(t *testing.T) {
+	end := time.Date(2026, 12, 10, 4, 8, 10, 0, time.UTC)
+	pod := func(uid string, finished bool) corev1.Pod {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)}}
+		s := corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
+		if finished {
+			s.State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(end)}}
+		}
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{s}
+		return p
+	}
+	at := func(ms int) map[string][]time.Time {
+		return map[string][]time.Time{"new": {end.Add(time.Duration(ms) * time.Millisecond)}}
+	}
+	running, ended, created := pod("old", false), pod("old", true), pod("new", false)
+	for _, c := range []struct {
+		name      string
+		pods      []corev1.Pod
+		registers map[string][]time.Time
+		whole     bool
+		want      runjson.JudgmentResult
+	}{
+		{"created after the old one ended", []corev1.Pod{running, ended, created}, nil, true, "holds"},
+		{"beside it, registered after", []corev1.Pod{running, created, ended}, at(1800), true, "holds"},
+		{"beside it, registered before it finished", []corev1.Pod{running, created, ended}, at(-500), true, "fail"},
+		{"beside it, refused", []corev1.Pod{running, created, ended}, map[string][]time.Time{"new": nil}, true, "holds"},
+		{"registered in that second", []corev1.Pod{running, created, ended}, at(400), true, "void"},
+		{"beside it, logs not read", []corev1.Pod{running, created, ended}, nil, true, "void"},
+		{"end not seen", []corev1.Pod{running, created}, at(1800), true, "void"},
+		{"watch broke", []corev1.Pod{running, ended, created}, nil, false, "void"},
+	} {
+		p := Publishers{Polls: [][]string{{"old"}, {"new"}}, Whole: true,
+			Upgrade: &Upgrade{Pods: c.pods, Whole: c.whole, Old: "old", Registers: c.registers}}
+		if got := OnePublisher(p); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+func TestSecondRefused(t *testing.T) {
+	const held = "dra-voip-node: another dra-voip-node holds @dra-voip-node in this network namespace, pid 812: address already in use"
+	const port = "dra-voip-node: port 9440 for /readyz is held by 127.0.0.1:9440 of uid 0 (socket inode 906686382)"
+	const registered = `dravoip-event {"seq":2,"kind":"register","data":{"node":"w"}}` + "\n"
+	for _, c := range []struct {
+		name string
+		s    Second
+		want runjson.JudgmentResult
+	}{
+		{"socket held, ended", Second{Scheduled: true, Exits: 2, Log: held}, "holds"},
+		{"port held, ended", Second{Scheduled: true, Exits: 1, Log: port}, "void"},
+		{"log lost, message kept", Second{Scheduled: true, Exits: 1, Message: held}, "holds"},
+		{"nothing read", Second{Scheduled: true, Exits: 1}, "void"},
+		{"ended without the reason", Second{Scheduled: true, Exits: 2, Log: "panic"}, "fail"},
+		{"stuck", Second{Scheduled: true, Log: held}, "fail"},
+		{"registered", Second{Scheduled: true, Exits: 1, Log: registered + held}, "fail"},
+		{"elsewhere", Second{}, "void"},
+	} {
+		if got := SecondRefused(c.s); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+func TestWritesRefused(t *testing.T) {
+	const denied = `resourceslices.resource.k8s.io "x" is forbidden: ValidatingAdmissionPolicy 'resourceslices.dra.voip' with binding ` +
+		`'resourceslices.dra.voip' denied request: dra-voip-node writes the dra.voip ResourceSlices of its own node only`
+	const rbac = `resourceslices.resource.k8s.io is forbidden: User "system:serviceaccount:dra-voip-system:e2e-other" cannot create resource`
+	for _, c := range []struct {
+		name string
+		errs []string
+		want runjson.JudgmentResult
+	}{
+		{"both denied", []string{denied, denied}, "holds"},
+		{"update went through", []string{denied, ""}, "fail"},
+		{"RBAC refused", []string{rbac, denied}, "void"},
+		{"none tried", nil, "void"},
+	} {
+		if got := WritesRefused(c.errs); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+func TestReadyzSource(t *testing.T) {
+	src, err := os.ReadFile("../../../pkg/endpoint/collision.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readyzSource(src, 9441)
+	want := bytes.Replace(src, []byte("const NodeReadyzPort = 9440\n"), []byte("const NodeReadyzPort = 9441\n"), 1)
+	if err != nil || !bytes.Equal(got, want) || bytes.Equal(got, src) {
+		t.Errorf("readyzSource: %v, or not collision.go with port 9441", err)
+	}
+	if _, err := readyzSource([]byte("package endpoint\n"), 9441); err == nil {
+		t.Error("readyzSource of a file without NodeReadyzPort: no error")
+	}
+}
+
+func TestSecondDaemonSet(t *testing.T) {
+	hostPath := func(name, path string) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path}}}
+	}
+	labels := map[string]string{"app.kubernetes.io/name": "dra-voip-node"}
+	first := appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node", Namespace: "dra-voip-system"}, Spec: appsv1.DaemonSetSpec{
+		Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels},
+			Spec: corev1.PodSpec{HostNetwork: true, ServiceAccountName: "dra-voip-node",
+				Containers: []corev1.Container{{Name: "node", Image: "node@sha256:1", ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+					HTTPGet: &corev1.HTTPGetAction{Host: "127.0.0.1", Port: intstr.FromInt(9440), Path: "/readyz"}}}}},
+				Volumes: []corev1.Volume{hostPath("state", "/var/lib/dra-voip"), hostPath("run", "/run/dra-voip"), hostPath("plugin", "/var/lib/kubelet/plugins/dra.voip")}}}}}
+	for _, otherPath := range []bool{false, true} {
+		kept := *first.DeepCopy()
+		got := secondDaemonSet(first, worker1, "node@sha256:2", otherPath)
+		if !reflect.DeepEqual(first, kept) {
+			t.Fatalf("otherPath %t: the first DaemonSet changed", otherPath)
+		}
+		// Undo the changes the copy is to have; the rest must be the first's.
+		spec := got.Spec.Template.Spec
+		c := spec.Containers[0]
+		if got.Name == first.Name || c.Image != "node@sha256:2" || c.ReadinessProbe.HTTPGet.Port != intstr.FromInt(9441) ||
+			!reflect.DeepEqual(spec.NodeSelector, map[string]string{corev1.LabelHostname: worker1}) {
+			t.Errorf("otherPath %t: name %s, image %s, probe port %v, node selector %v", otherPath, got.Name, c.Image, c.ReadinessProbe.HTTPGet.Port, spec.NodeSelector)
+		}
+		moved := 0
+		for i, v := range spec.Volumes {
+			if v.HostPath.Path != first.Spec.Template.Spec.Volumes[i].HostPath.Path {
+				moved++
+				spec.Volumes[i] = first.Spec.Template.Spec.Volumes[i]
+			}
+		}
+		if want := map[bool]int{false: 0, true: 2}[otherPath]; moved != want {
+			t.Errorf("otherPath %t: %d hostPaths moved, want %d", otherPath, moved, want)
+		}
+		c.Image, c.ReadinessProbe.HTTPGet.Port = first.Spec.Template.Spec.Containers[0].Image, intstr.FromInt(9440)
+		spec.Containers, spec.NodeSelector = []corev1.Container{c}, nil
+		if !reflect.DeepEqual(spec, first.Spec.Template.Spec) {
+			t.Errorf("otherPath %t: the copy's Pod spec differs in more than node, image, probe port and hostPaths:\n%+v\n%+v", otherPath, spec, first.Spec.Template.Spec)
+		}
+	}
+}
