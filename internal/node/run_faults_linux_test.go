@@ -20,10 +20,12 @@ package node
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -106,5 +108,33 @@ func TestRunCommitErrorBefore(t *testing.T) {
 	defer tn.bqs.mu.Unlock()
 	if len(tn.bqs.objs) != 0 {
 		t.Errorf("%d BlockQuarantines, want none", len(tn.bqs.objs))
+	}
+}
+
+// A commit of unknown outcome, at store/commit-error-after, ends Run with
+// its error once the marker names this boot and the commit.
+func TestRunCommitErrorAfter(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	fail := faultsIn(t)
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	fail(fault.StoreCommitErrorAfter, 1)
+	var ce *state.CommitError
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		var ok bool
+		if ce, ok = errors.AsType[*state.CommitError](err); !ok || !ce.Unknown {
+			t.Fatalf("Run = %v, want a commit of unknown outcome", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not end")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "run", "commit-error"))
+	if f := strings.Fields(string(b)); err != nil || len(f) != 4 || f[1] != testUID || f[3] != fmt.Sprint(ce.TxID) {
+		t.Errorf("marker %q, %v; want this boot's, of transaction %d", b, err, ce.TxID)
 	}
 }

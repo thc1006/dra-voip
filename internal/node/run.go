@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -87,13 +88,31 @@ type Config struct {
 // ctx ends; once the record is served, reconcile.Periodic runs the rounds.
 // n carries the host probes and the directories; Run sets its record. A
 // row of the reconcile table the node does not handle ends Run with a
-// RowError.
-func Run(ctx context.Context, n *Node, cfg Config) error {
+// RowError, and a commit whose outcome is unknown with its
+// *state.CommitError, once the marker of the commit is written.
+func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	lock, db, err := openState(ctx, cfg.StateDir, cfg.Socket, cfg.MachineUUID, n.BootID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
+	ctx, cancel := context.WithCancel(ctx)
+	var unknown atomic.Pointer[state.CommitError]
+	defer func() {
+		cancel()
+		if ce := unknown.Load(); ce != nil {
+			err = ce
+		}
+	}()
+	// The next start in this boot settles the commit (design L403).
+	stop := func(ce *state.CommitError) {
+		unknown.Store(ce)
+		marker := filepath.Join(cfg.RunDir, filepath.Base(state.CommitErrorPath))
+		if err := state.NoteCommitError(marker, n.BootID, ce, time.Now()); err != nil {
+			slog.Error("commit error marker not written", "err", err)
+		}
+		cancel()
+	}
 	// Root's and 0700, like the state directory.
 	for _, d := range []string{n.Claims, n.Journal} {
 		if err := files.MakeDir(d, 0o700); err != nil {
@@ -111,6 +130,9 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	// The StateArchived Event goes out once a start.
 	reported := false
 	nonce, err := bootNonce(db, n.BootID)
+	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
+		stop(ce)
+	}
 	if err != nil {
 		return err
 	}
@@ -161,7 +183,7 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		}
 		n.Record = eo.Name
 		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart,
-			Mirror: cfg.RunDir}
+			Mirror: cfg.RunDir, Stop: stop}
 		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
 			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
 			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger, Quarantine: n.quarantine})

@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -45,8 +46,12 @@ type options struct {
 	namespaces               []string
 }
 
-// run returns 2 for a usage error and 1 when the node stops on an error,
-// which also goes to the termination log.
+// commitErrorExit is the exit status of a node that stopped on a commit
+// whose outcome is unknown; its next start settles the commit.
+const commitErrorExit = 90
+
+// run returns 2 for a usage error and exitStatus when the node stops on
+// an error, which also goes to the termination log.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "state" {
 		return state.Command(args[1:], stdout, stderr)
@@ -85,7 +90,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := serve(ctx, o, stdout); err != nil {
 		warn(err)
 		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0o644)
-		return 1
+		return exitStatus(err)
 	}
 	return 0
+}
+
+// exitStatus is the exit status of a node that stopped on err.
+func exitStatus(err error) int {
+	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
+		return commitErrorExit
+	}
+	return 1
 }
