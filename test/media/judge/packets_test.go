@@ -75,6 +75,8 @@ func TestPackets(t *testing.T) {
 		{"clean", nil, nil},
 		{"direct to the callee", []capture.UDP{udp(2000, "10.77.10.21:4000", "10.77.10.22:4000")},
 			[]string{"content/packets: 1 direct between the UAs, first 10.77.10.21:4000 to 10.77.10.22:4000 at 12:00:02.000"}},
+		{"direct both ways", []capture.UDP{udp(2000, "10.77.10.21:4000", "10.77.10.22:4000"), udp(3000, "10.77.10.22:4000", "10.77.10.21:4000")},
+			[]string{"content/packets: 2 direct between the UAs, first 10.77.10.21:4000 to 10.77.10.22:4000 at 12:00:02.000"}},
 		{"a foreign source to the caller", []capture.UDP{udp(5000, "10.77.10.30:4000", "10.77.10.21:4000")},
 			[]string{"content/packets: 1 from outside the call, first 10.77.10.30:4000 to 10.77.10.21:4000 at 12:00:05.000"}},
 		{"the other call's relay port to the caller", []capture.UDP{udp(6000, "10.77.10.11:20230", "10.77.10.21:4000")},
@@ -89,6 +91,10 @@ func TestPackets(t *testing.T) {
 		}
 		if j.Kind != judge.Packets || j.Result != want || !slices.Equal(j.Reasons, tc.want) {
 			t.Errorf("%s: %s %s %q, want packets %s %q", tc.name, j.Kind, j.Result, j.Reasons, want, tc.want)
+		}
+		// A failure spans the datagrams that break the rule.
+		if n := len(tc.extra); n > 0 && (!j.EvidenceFrom.Equal(tc.extra[0].At) || !j.EvidenceTo.Equal(tc.extra[n-1].At)) {
+			t.Errorf("%s: evidence from %v to %v, want %v to %v", tc.name, j.EvidenceFrom, j.EvidenceTo, tc.extra[0].At, tc.extra[n-1].At)
 		}
 	}
 }
