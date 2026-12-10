@@ -722,18 +722,37 @@ func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 
 // A relay authorized in an earlier boot ended with it: at start its epoch
 // ends and its Starting block goes to Quarantined, since a Confirm may
-// have started its RTPengine.
+// have started its RTPengine. A later sync creates the BlockQuarantine
+// whose Create failed.
 func TestRewatchEarlierBoot(t *testing.T) {
 	tn := newTestNode(t)
 	alive := true
 	epoch := tn.started(t, &alive)
 	tn.relays = nil
 	tn.reboot(t)
-	if err := tn.rewatch(t.Context()); err != nil {
-		t.Fatal(err)
+	refused := errors.New("refused")
+	tn.bqs.err = refused
+	if err := tn.rewatch(t.Context()); !errors.Is(err, refused) || !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("rewatch = %v, want %v as a retry", err, refused)
 	}
 	if b, end := tn.block(t), tn.ended(t, epoch); b.State != "Quarantined" || b.Epoch != epoch || end == "" || len(tn.relays) != 0 {
 		t.Errorf("block %s with epoch %v, end %q, %d relays watched; want Quarantined with %v, ended and none", b.State, b.Epoch, end, len(tn.relays), epoch)
+	}
+	tn.bqs.err = nil
+	tn.syncAcrossBoot(t, "Starting", epoch)
+}
+
+// syncAcrossBoot syncs the BlockQuarantines and checks that the one made
+// is for StartingAcrossBoot, from state from under epoch.
+func (tn *testNode) syncAcrossBoot(t *testing.T, from string, epoch ids.EpochID) {
+	t.Helper()
+	if err := tn.SyncBlockQuarantines(t.Context()); err != nil || len(tn.bqs.objs) != 1 {
+		t.Fatalf("sync = %v, %d BlockQuarantines; want 1", err, len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if s := bq.Spec; s.Reason != "StartingAcrossBoot" || s.BlockState != from || !slices.Equal(s.Epochs, []string{epoch.String()}) {
+			t.Errorf("reason %s from %s with epochs %v, want StartingAcrossBoot from %s with %v", s.Reason, s.BlockState, s.Epochs, from, epoch)
+		}
 	}
 }
 

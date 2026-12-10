@@ -57,17 +57,26 @@ func (n *Node) quarantine(ctx context.Context, block, from, reason string) error
 			return b.State, nil
 		}
 		epoch = b.Epoch
-		rand.Read(event[:])
-		e := state.Event{Block: block, Reason: reason, BlockState: from, Epoch: b.Epoch, ObservedAt: time.Now().UnixNano()}
-		if err := tx.tx.AddEvent(n.Record, event, e); err != nil {
-			return "", err
-		}
-		return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: block, ToState: "Quarantined", ClaimUID: b.ClaimUID, Reason: reason})
+		var err error
+		event, err = n.addQuarantine(tx, state.Event{Block: block, Reason: reason, BlockState: from, Epoch: b.Epoch}, b.ClaimUID)
+		return "Quarantined", err
 	})
 	if err != nil || event == (ids.EventID{}) {
 		return err
 	}
 	return errors.Join(n.killRelay(epoch), n.blockQuarantine(ctx, event))
+}
+
+// addQuarantine records quarantine event e, observed now, in tx and
+// tightens its block to Quarantined for claim uid.
+func (n *Node) addQuarantine(tx *ledgerTx, e state.Event, uid string) (ids.EventID, error) {
+	var event ids.EventID
+	rand.Read(event[:])
+	e.ObservedAt = time.Now().UnixNano()
+	if err := tx.tx.AddEvent(n.Record, event, e); err != nil {
+		return event, err
+	}
+	return event, n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Quarantined", ClaimUID: uid, Reason: e.Reason})
 }
 
 // SyncBlockQuarantines creates the BlockQuarantine of each quarantine
