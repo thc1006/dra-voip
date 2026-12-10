@@ -19,7 +19,6 @@ limitations under the License.
 package node
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding"
@@ -34,6 +33,7 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -49,8 +49,22 @@ import (
 // checkStateDir is state.CheckStateDir; a seam for tests.
 var checkStateDir = state.CheckStateDir
 
-// verifyAgain is state.VerifyAgain; a seam for tests.
-var verifyAgain = state.VerifyAgain
+// verifyDB and verifyAgain are state.Verify and state.VerifyAgain; seams
+// for tests.
+var (
+	verifyDB    = state.Verify
+	verifyAgain = state.VerifyAgain
+)
+
+// verified is what a start's verification of state.db found besides its
+// verdict.
+type verified struct {
+	// lostCommit is the note in the run directory of a last commit
+	// this boot's state.db may have lost, "" for none.
+	lostCommit string
+	excluded   []string // the causes of the mismatches that did not stand
+	suspect    bool     // the boot's excluded mismatches reached the threshold
+}
 
 // runFile is the file of path, such as state.CommitErrorPath, in the run
 // directory runDir.
@@ -64,98 +78,116 @@ func runFile(runDir, path string) string { return filepath.Join(runDir, filepath
 // runDir names is settled: a corrupt one is archived, and the new
 // database in its place, which marks the archive, opened. Any other
 // verdict but a usable database stops the start, and leaves the marker.
-// When a start of this boot found that state.db may have lost its last
-// commit, lostCommit is the note in runDir that keeps this for later
-// starts, as the next commit writes over the meta page that showed it.
-func openState(ctx context.Context, dir, runDir, socket, productUUID, bootID string) (_ *state.Lock, _ *bolt.DB, lostCommit string, _ error) {
+// v is verify's, also when the start stops, with the note of a lost
+// commit that a start of this boot left: the next commit writes over the
+// meta page that showed the loss.
+func openState(ctx context.Context, dir, runDir, socket, productUUID, bootID string) (_ *state.Lock, _ *bolt.DB, v verified, _ error) {
 	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, v, err
 	}
 	path := filepath.Join(dir, state.DBName)
 	err = checkStateDir(dir)
-	lost := false
 	if err == nil {
-		lost, err = verify(ctx, dir, runDir, productUUID, bootID)
+		v, err = verify(ctx, dir, runDir, productUUID, bootID)
 	}
 	note := runFile(runDir, state.LostCommitPath)
 	switch {
-	case err == nil && lost:
+	case err == nil && v.lostCommit != "":
 		err = state.NoteLostCommit(note, bootID)
 	case err == nil:
-		lost, err = state.LostCommitNoted(note, bootID)
+		var noted bool
+		if noted, err = state.LostCommitNoted(note, bootID); noted {
+			v.lostCommit = note
+		}
 	}
 	var db *bolt.DB
 	if err == nil {
 		db, err = state.OpenDB(path)
 	}
 	if err != nil {
-		return nil, nil, "", errors.Join(err, lock.Close())
+		return nil, nil, v, errors.Join(err, lock.Close())
 	}
 	if err := os.Remove(runFile(runDir, state.CommitErrorPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, "", errors.Join(err, db.Close(), lock.Close())
+		return nil, nil, v, errors.Join(err, db.Close(), lock.Close())
 	}
-	if lost {
-		lostCommit = note
-	}
-	return lock, db, lostCommit, nil
+	return lock, db, v, nil
 }
 
 // verify recovers dir after a crash, then verifies its state.db, or makes
 // the first one. A corrupt one, or one whose mismatch the verification
 // excluded, is verified again (VerifyAgain): it is archived when both
 // find it corrupt, and used when the second finds it usable, which counts
-// an excluded mismatch in runDir's host health. It reports whether the
-// last commit may be lost.
-func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (lostCommit bool, err error) {
+// an excluded mismatch in runDir's host health.
+func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (v verified, err error) {
 	done, r := state.Recover(ctx, dir, bootID, time.Now())
 	if r.Verdict != 0 {
-		return false, &state.RefusalError{Path: filepath.Join(dir, state.NewDBName), Report: r}
+		return v, &state.RefusalError{Path: filepath.Join(dir, state.NewDBName), Report: r}
 	}
 	if done != "" {
 		slog.Warn("state directory recovered", "dir", dir, "done", done)
 	}
 	path := filepath.Join(dir, state.DBName)
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return false, state.CreateDB(dir, productUUID)
+		return v, state.CreateDB(dir, productUUID)
 	}
 	unwritten, err := state.SettleCommit(path, runFile(runDir, state.CommitErrorPath), bootID)
 	if err != nil {
-		return false, &state.RefusalError{Path: path, Report: state.Report{Verdict: state.Incomplete, Evidence: "before the verification: " + err.Error()}}
+		return v, &state.RefusalError{Path: path, Report: state.Report{Verdict: state.Incomplete, Evidence: "before the verification: " + err.Error()}}
 	}
-	r = state.Verify(ctx, path, productUUID, unwritten)
+	r = verifyDB(ctx, path, productUUID, unwritten)
 	if r.Verdict == state.Corrupt || r.Excluded != "" {
 		// Before an archive, whatever the evidence (design L403).
 		first := r
 		r = verifyAgain(ctx, path, productUUID, unwritten)
+		for _, cause := range []string{first.Excluded, r.Excluded} {
+			if cause != "" {
+				v.excluded = append(v.excluded, cause)
+			}
+		}
 		switch {
 		case r.Verdict == state.Corrupt && first.Verdict == state.Corrupt:
 			_, err := state.ArchiveDB(dir, productUUID, bootID, first.Evidence, time.Now())
-			return false, err
+			return v, err
 		case r.Verdict == state.Corrupt:
 			r = state.Report{Verdict: state.Incomplete, Evidence: fmt.Sprintf("%s, after a mismatch excluded: %s", r.Evidence, first.Evidence)}
 		case r.Verdict == 0:
-			noteExclusion(runFile(runDir, state.HostHealthPath), bootID, first)
+			if first.Verdict == state.Corrupt {
+				v.excluded = append(v.excluded, "second verification")
+			}
+			health := runFile(runDir, state.HostHealthPath)
+			if v.suspect, err = state.NoteExclusion(health, bootID, time.Now()); err != nil {
+				slog.Warn("host health not written", "path", health, "err", err)
+			}
 		}
 	}
 	if r.Verdict != 0 {
-		return false, &state.RefusalError{Path: path, Report: r}
+		return v, &state.RefusalError{Path: path, Report: r}
 	}
-	return r.LostCommit, nil
+	if r.LostCommit {
+		v.lostCommit = runFile(runDir, state.LostCommitPath)
+	}
+	return v, nil
 }
 
-// noteExclusion counts an excluded mismatch of the verification first in
-// this boot's host health at health, once a second one found state.db
-// usable.
-func noteExclusion(health, bootID string, first state.Report) {
-	slog.Warn("StateMismatchExcluded: a second verification found state.db usable",
-		"excluded", cmp.Or(first.Excluded, "rerun"), "evidence", first.Evidence)
-	suspect, err := state.NoteExclusion(health, bootID, time.Now())
-	switch {
-	case err != nil:
-		slog.Warn("host health not written", "path", health, "err", err)
-	case suspect:
-		slog.Warn("StateHostIntegritySuspect: drain this node and check its hardware", "path", health)
+// reportVerified sends the Events of a start's verification: each
+// mismatch it excluded, the boot's host integrity once excluded
+// mismatches reach the threshold, and a refusal of state.db, which it
+// also logs.
+func (n *Node) reportVerified(ctx context.Context, v verified, err error) {
+	ctx, cancel := context.WithTimeout(ctx, reconcile.TAPI)
+	defer cancel()
+	for i, cause := range v.excluded {
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "StateMismatchExcluded", fmt.Sprintf("%d %s", i+1, cause),
+			fmt.Sprintf("a %s mismatch did not stand: excluded by %s", state.DBName, cause))
+	}
+	if v.suspect {
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "StateHostIntegritySuspect", "",
+			fmt.Sprintf("%s mismatches were excluded twice or more in this boot: drain this node and check its hardware", state.DBName))
+	}
+	if re, ok := errors.AsType[*state.RefusalError](err); ok {
+		slog.Error("state database refused", "err", err)
+		n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "StateRefused", re.Path, err.Error())
 	}
 }
 

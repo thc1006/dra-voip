@@ -92,16 +92,14 @@ type Config struct {
 // *state.CommitError, once the marker of the commit is written.
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	marker := runFile(cfg.RunDir, state.CommitErrorPath)
-	lock, db, lost, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
-	if re, ok := errors.AsType[*state.RefusalError](err); ok {
-		slog.Error("state database refused", "err", err)
-		publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName).Send(ctx, corev1.EventTypeWarning, "StateRefused", re.Path, err.Error())
-	}
+	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
+	lock, db, v, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
+	n.reportVerified(ctx, v, err)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = errors.Join(db.Close(), lock.Close()) }()
-	n.lostCommit = lost
+	n.lostCommit = v.lostCommit
 	ctx, cancel := context.WithCancel(ctx)
 	var unknown atomic.Pointer[state.CommitError]
 	defer func() {
@@ -127,7 +125,6 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if err := n.selfCheck(ctx); err != nil {
 		return err
 	}
-	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
 	d := Driver{events: n.kubeEvents}
 	// The node registers once a round found no record of its own or
 	// rebuilt the held claims' files of its record (design L227).

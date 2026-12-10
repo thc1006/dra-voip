@@ -400,6 +400,57 @@ func TestOpenStateSettlesMarker(t *testing.T) {
 	}
 }
 
+// A mismatch the verification child excluded, which a second
+// verification clears, is a Warning Event with its cause; the boot's
+// second one also asks for the host to be checked. A start whose second
+// verification excludes a mismatch too is refused, with an Event for
+// each, and counts none.
+func TestRunExcludedMismatchEvents(t *testing.T) {
+	first, again := verifyDB, verifyAgain
+	t.Cleanup(func() { verifyDB, verifyAgain = first, again })
+	verifyDB = func(context.Context, string, string, uint64) state.Report {
+		return state.Report{Verdict: state.Incomplete, Evidence: "crc32c mismatch", Excluded: "cpu"}
+	}
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	for start, c := range []struct {
+		second   state.Report
+		excluded string // the causes the Events name
+		suspect  int
+	}{
+		{state.Report{}, "cpu", 0},
+		{state.Report{Verdict: state.Incomplete, Excluded: "page cache"}, "cpu page cache", 0},
+		{state.Report{}, "cpu", 1},
+	} {
+		verifyAgain = func(context.Context, string, string, uint64) state.Report { return c.second }
+		r := startRunIn(t, tn, dir)
+		if c.second.Verdict != 0 {
+			if _, ok := errors.AsType[*state.RefusalError](<-r.done); !ok {
+				t.Fatalf("start %d: Run went on, want it refused", start)
+			}
+			r.done <- nil
+		} else {
+			r.devices(t, 1)
+			if err := r.stop(); err != nil {
+				t.Fatalf("start %d: %v", start, err)
+			}
+		}
+		var causes []string
+		for _, msg := range nodeEvents(t, r.kube, "StateMismatchExcluded") {
+			causes = append(causes, msg[strings.LastIndex(msg, "by ")+3:])
+		}
+		got := nodeEvents(t, r.kube, "StateHostIntegritySuspect")
+		if strings.Join(causes, " ") != c.excluded || len(got) != c.suspect {
+			t.Errorf("start %d: StateMismatchExcluded by %q, StateHostIntegritySuspect %q; want %q and %d", start, causes, got, c.excluded, c.suspect)
+		}
+	}
+}
+
 // A refused start ends Run with the verdict and its way out, and says so
 // in an Event.
 func TestRunRefusesForeign(t *testing.T) {

@@ -57,7 +57,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 	newHost = func(_ string, n *node.Node) (node.Config, error) {
 		n.Boottime = func() int64 { return 1 }
 		return node.Config{StateDir: dir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
-			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"}, nil
+			MachineUUID: "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22", Kube: fake.NewClientset()}, nil
 	}
 	var stderr bytes.Buffer
 	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &bytes.Buffer{}, &stderr)
