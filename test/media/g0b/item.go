@@ -30,17 +30,19 @@ import (
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // Item is a G0 baseline item a run runs, with its seed and the SHA-256 of
-// the oracle file it runs with. Check marks a check of the lab, which
-// counts toward no baseline.
+// the oracle file it runs with. Purpose is the run's, baseline if empty:
+// a check of the lab counts toward no baseline, and a calibration run is
+// measured, not judged.
 type Item struct {
 	baseline.Item
 	Seed         uint64
 	OracleSHA256 string
-	Check        bool
+	Purpose      runjson.Purpose
 }
 
 // ExtraClock is the VMs besides the UAs' whose clocks a run of it reads:
@@ -99,7 +101,7 @@ func (su setup) stops() bool {
 // M01. G0b runs only the items that differ from M01 in their setup alone.
 func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
-	case it == nil:
+	case it == nil, it.CaseID == "M01":
 		return setup{}, nil
 	case it.CaseID == "T1":
 		// The callee's media is held back from before the call until delay

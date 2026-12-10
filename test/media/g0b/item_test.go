@@ -45,6 +45,7 @@ func TestUAArgs(t *testing.T) {
 		{"T8", "1.5s", m01Callee, g0a.PauseEnv(m01), false},
 		{"T8", "400ms", m01Callee, g0a.BlockPauseEnv(), false},
 		{"T1", "0ms", m01Callee, nil, false},
+		{"M01", "", m01Callee, nil, false},
 	} {
 		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
 		if err != nil {
