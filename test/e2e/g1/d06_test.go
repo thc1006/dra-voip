@@ -1,0 +1,96 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"testing"
+
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+const unknownUID = "5c1a7e0b-2f3d-4c8e-9a6b-1d0e3f7a2b94"
+
+// Keys of state.db values, as Unknown keys them; the UIDs' keys are 0x01
+// and the UUID's bytes.
+const (
+	revokedKey = "claims.revoked 015c1a7e0b2f3d4c8e9a6b1d0e3f7a2b94"
+	grantedKey = "claims.granted 01f5b3c794f7124e859d2006e56fdc8009"
+	countsKey  = "meta 636f756e7473"
+	genKey     = "rec/demo.10.89.3.2 67656e"
+	blockKey   = "rec/demo.10.89.3.2/blocks 65702d32"
+	widKey     = "rec/demo.10.89.3.2/wid 0000000000000001"
+)
+
+// revokedUnknown is an Unknown as D06 measures it when dra-voip-node
+// revokes the UID, with a heartbeat between the two reads.
+func revokedUnknown() Unknown {
+	eo := func(writeID string) *v1alpha1.EndpointOwnership {
+		return &v1alpha1.EndpointOwnership{ObjectMeta: metav1.ObjectMeta{Name: "demo.10.89.3.2"},
+			Status: v1alpha1.EndpointOwnershipStatus{Generation: 2, WriteID: writeID}}
+	}
+	slice := []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573"}}}}
+	return Unknown{UID: unknownUID, Reply: []byte(`{"claims":{"` + unknownUID + `":{}}}`),
+		State: [2]map[string][]byte{
+			{grantedKey: []byte(`{"record":"demo.10.89.3.2"}`), countsKey: []byte(`{"claims.granted":1,"claims.revoked":0}`),
+				genKey: []byte(`{"localGen":2,"nextSeq":3}`), blockKey: []byte(`{"state":"Starting"}`), widKey: []byte("a")},
+			{grantedKey: []byte(`{"record":"demo.10.89.3.2"}`), countsKey: []byte(`{"claims.granted":1,"claims.revoked":1}`),
+				genKey: []byte(`{"localGen":2,"nextSeq":4}`), blockKey: []byte(`{"state":"Starting"}`), widKey: []byte("ab"),
+				revokedKey: []byte(`{"record":"","source":"Unprepare"}`)},
+		},
+		Files:  [2]map[string]string{{"/var/run/cdi/x.json": "aa"}, {"/var/run/cdi/x.json": "aa"}},
+		Record: [2]*v1alpha1.EndpointOwnership{eo("01"), eo("02")},
+		Slices: [2][]resourceapi.ResourceSliceSpec{slice, slice},
+	}
+}
+
+func TestNoopUnprepare(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(u *Unknown)
+		want   runjson.JudgmentResult
+	}{
+		{"revoked, with a heartbeat", func(*Unknown) {}, "holds"},
+		{"error", func(u *Unknown) { u.Reply = []byte(`{"claims":{"` + unknownUID + `":{"error":"EIO"}}}`) }, "fail"},
+		{"reply without the claim", func(u *Unknown) { u.Reply = []byte(`{}`) }, "fail"},
+		{"no revocation", func(u *Unknown) { delete(u.State[1], revokedKey) }, "fail"},
+		{"block changed", func(u *Unknown) { u.State[1][blockKey] = []byte(`{"state":"Cleaning"}`) }, "fail"},
+		{"grant removed", func(u *Unknown) { delete(u.State[1], grantedKey) }, "fail"},
+		{"localGen moved", func(u *Unknown) { u.State[1][genKey] = []byte(`{"localGen":3,"nextSeq":4}`) }, "fail"},
+		{"two counts moved", func(u *Unknown) { u.State[1][countsKey] = []byte(`{"claims.granted":0,"claims.revoked":1}`) }, "fail"},
+		{"file removed", func(u *Unknown) { u.Files[1] = map[string]string{} }, "fail"},
+		{"record changed", func(u *Unknown) { u.Record[1].Status.Generation = 3 }, "fail"},
+		{"slice tainted", func(u *Unknown) {
+			u.Slices[1] = []resourceapi.ResourceSliceSpec{{Driver: "dra.voip", Devices: []resourceapi.Device{{Name: "ep-2313342264abdeea97916573",
+				Taints: []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Cleaning"}}}}}}
+		}, "fail"},
+		{"UID a claim's", func(u *Unknown) { u.Known = true }, "void"},
+		{"UID in state.db", func(u *Unknown) { u.State[0][revokedKey] = []byte(`{}`) }, "void"},
+		{"no reply", func(u *Unknown) { u.Reply = nil }, "void"},
+		{"no claim files before", func(u *Unknown) { u.Files = [2]map[string]string{{}, {}} }, "void"},
+		{"record not read", func(u *Unknown) { u.Record[1] = nil }, "void"},
+	} {
+		u := revokedUnknown()
+		c.change(&u)
+		if got := NoopUnprepare(u); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
