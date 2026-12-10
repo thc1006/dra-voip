@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,12 +34,15 @@ import (
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // Evidence returns the run.json record of G0b run s of call c, on the lab
@@ -130,6 +134,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		}
 		// A run without the capture has none of its calls.
 		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, s.Item.calls(c), markers)
+		if err := tapCaptures(&r, rc.Dir, d.Lab, d.Topology, s.Item.calls(c)[0], markers); err != nil {
+			return r, err
+		}
 	}
 	if r.UAs != nil {
 		recorded := func(ua string) bool {
@@ -199,8 +206,19 @@ func wrapperSignals(name string) []string {
 // tcpdump, whose versions are in t, from the files of the run in dir. A
 // run stopped before its captures has none.
 func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
+	cp, err := hostCapture(dir, lab.MediaBridge, t)
+	if cp == nil || err != nil {
+		return nil, err
+	}
+	return []runjson.Capture{*cp}, nil
+}
+
+// hostCapture is the capture on iface of the run in dir by the lab host's
+// tcpdump, whose versions are in t; nil if the run left none.
+func hostCapture(dir, iface string, t runjson.Tools) (*runjson.Capture, error) {
 	var cr g0a.CaptureRecord
-	b, err := os.ReadFile(filepath.Join(dir, bridgeRecord))
+	pcap, stderr, exit, record := captureFiles(dir, iface)
+	b, err := os.ReadFile(record)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -211,12 +229,107 @@ func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
 		return nil, err
 	}
 	cr.Tcpdump, cr.Libpcap = t.Tcpdump, t.Libpcap
-	cp := g0a.BridgeCapture(dir, cr)
-	if cp == nil {
-		return nil, nil
+	id := runjson.ID("bridge")
+	if iface != lab.MediaBridge {
+		id = runjson.ID("tap-" + iface)
 	}
-	cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", lab.MediaBridge
-	return []runjson.Capture{*cp}, nil
+	cp := g0a.CaptureOf(cr, g0a.CaptureFiles{ID: id, PCAPID: id + "-pcap", StderrID: id + "-stderr", PCAP: pcap, Stderr: stderr, Exit: exit})
+	if cp != nil {
+		cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", iface
+	}
+	return cp, nil
+}
+
+// tapCaptures adds to r each VM tap's capture of the run in dir and its
+// health by call c on t, as tapHealth gives it. Each loss count lists the
+// taps not whole.
+func tapCaptures(r *runjson.Run, dir string, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker) error {
+	var taps []runjson.Capture
+	udps := map[string][]capture.UDP{}
+	for _, vm := range l.Names() {
+		cp, err := hostCapture(dir, lab.MediaTap(vm), r.Build.Tools)
+		if cp == nil || err != nil {
+			return err
+		}
+		taps = append(taps, *cp)
+		pcap, _, _, _ := captureFiles(dir, lab.MediaTap(vm))
+		udps[vm], _, _ = capture.ReadUDP(pcap)
+	}
+	r.Captures = append(r.Captures, taps...)
+	for _, h := range tapHealth(taps, udps, l, t, c, markers) {
+		r.CaptureHealth = append(r.CaptureHealth, h)
+		if !h.Whole() {
+			g0a.AddIncomplete(r, h.Capture)
+		}
+	}
+	return nil
+}
+
+// tapHealth returns the health of taps, the tap captures of l's VMs in
+// order, whose datagrams are udps by VM, by call c on t, timed as cp's tap
+// saw it; none if it saw no INVITE. The taps of cp and of c's UAs carry
+// SIP: they hold c's INVITE and its 200 OK to or from Kamailio or the UA.
+// The tap of c's relay holds RTP both ways or not. Control traffic is the
+// RTP of a tap's UA, at the relay's tap each UA's RTP to it, and none
+// elsewhere (8.3); markers stand in for it.
+func tapHealth(taps []runjson.Capture, udps map[string][]capture.UDP, l lab.Lab, t topology.Topology, c g0a.Call, markers []runjson.Marker) []runjson.CaptureHealth {
+	kam, _ := l.HostOf("kamailio")
+	callID, legs, _ := g0a.SIPCall(udps[kam.Name], t, c)
+	var p g0a.Point
+	p.Start, p.Connect, p.End, _ = g0a.CallTimes(udps[kam.Name], t, c)
+	relay, err := t.Relay(t.Sets[c.Caller])
+	if p.Start.IsZero() || err != nil {
+		return nil
+	}
+	relayVM, _ := l.HostOf(relay.Name)
+	callerLeg, calleeLeg := [2]netip.AddrPort{legs.Caller, legs.RelayForCaller}, [2]netip.AddrPort{legs.Callee, legs.RelayForCallee}
+	toUA := [][2]netip.AddrPort{{legs.RelayForCaller, legs.Caller}, {legs.RelayForCallee, legs.Callee}}
+	sip := map[string]netip.AddrPort{kam.Name: netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)}
+	control := map[string][][2]netip.AddrPort{relayVM.Name: {callerLeg, calleeLeg}}
+	name := map[string]string{relayVM.Name: c.Caller + " and " + c.Callee + " rtp to " + relay.Name}
+	for ua, leg := range map[string][2]netip.AddrPort{c.Caller: callerLeg, c.Callee: calleeLeg} {
+		u, _ := t.UA(ua)
+		vm, _ := l.HostOf(ua)
+		sip[vm.Name], control[vm.Name], name[vm.Name] = netip.AddrPortFrom(u.IP, t.SIPPort), [][2]netip.AddrPort{leg}, ua+" rtp"
+	}
+	var out []runjson.CaptureHealth
+	for i, vm := range l.Names() {
+		q := p
+		q.Control = name[vm]
+		if at, ok := sip[vm]; ok {
+			q.CarriesSIP, q.InviteAndOK = true, inviteAndOK(udps[vm], callID, at)
+		}
+		var back bool
+		for _, u := range udps[vm] {
+			leg := [2]netip.AddrPort{u.Src, u.Dst}
+			if slices.Contains(control[vm], leg) {
+				q.ControlAt = append(q.ControlAt, u.At.UTC())
+			}
+			back = back || slices.Contains(toUA, leg)
+		}
+		q.RTPBothWays = vm == relayVM.Name && len(q.ControlAt) > 0 && back
+		if len(markers) > 0 {
+			q.Markers = g0a.SeenMarkers(markers, udps[vm], t)
+		}
+		h, _ := g0a.PointHealth(taps[i], q)
+		out = append(out, h)
+	}
+	return out
+}
+
+// inviteAndOK reports whether udps hold an INVITE of call callID to or
+// from at and a 200 OK for one.
+func inviteAndOK(udps []capture.UDP, callID string, at netip.AddrPort) bool {
+	var invite, ok bool
+	for _, u := range udps {
+		m, err := sipmsg.Parse(u.Payload)
+		if err != nil || m.CallID != callID || u.Src != at && u.Dst != at {
+			continue
+		}
+		invite = invite || m.IsRequest && m.Method == "INVITE"
+		ok = ok || !m.IsRequest && m.CSeqMethod == "INVITE" && m.Status == 200
+	}
+	return invite && ok
 }
 
 // refs returns a function that gives id back if files has it, or "".
@@ -832,10 +945,10 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
 	}
 	list = append(list, fileEntry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, fileEntry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"})
-	// The analyzer's capture points, which its judgments name.
+	// The taps' captures, which the analyzer's judgments name.
 	for _, vm := range lab.G0b().Names() {
-		pcap, _, _ := captureFiles("", lab.MediaTap(vm))
-		list = append(list, fileEntry{tapID(vm), "pcap", pcap})
+		pcap, stderr, _, _ := captureFiles("", lab.MediaTap(vm))
+		list = append(list, fileEntry{tapID(vm) + "-pcap", "pcap", pcap}, fileEntry{tapID(vm) + "-stderr", "tcpdump-stderr", stderr})
 	}
 	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
 		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},

@@ -56,32 +56,30 @@ func HostTcpdump(stateDir string) g0a.Tcpdump {
 	}}
 }
 
-// captureFiles are the pcap, stderr and exit files of iface's capture under
-// dir/capture. The bridge's keep the G0a names, which g0a.Analyze reads.
-func captureFiles(dir, iface string) (pcap, stderr, exit string) {
+// captureFiles are the pcap, stderr, exit and record files of iface's
+// capture under dir/capture. The bridge's keep the G0a names, which
+// g0a.Analyze reads.
+func captureFiles(dir, iface string) (pcap, stderr, exit, record string) {
 	if iface == lab.MediaBridge {
 		d := filepath.Join(dir, "capture")
-		return filepath.Join(d, "bridge.pcap"), filepath.Join(d, "tcpdump.stderr"), filepath.Join(d, "tcpdump.exit")
+		return filepath.Join(d, "bridge.pcap"), filepath.Join(d, "tcpdump.stderr"), filepath.Join(d, "tcpdump.exit"), filepath.Join(d, "bridge.json")
 	}
 	base := filepath.Join(dir, "capture", "tap-"+iface)
-	return base + ".pcap", base + ".stderr", base + ".exit"
+	return base + ".pcap", base + ".stderr", base + ".exit", base + ".json"
 }
 
 // tapID is the ID of the capture of VM vm's tap.
 func tapID(vm string) string { return "tap-" + lab.MediaTap(vm) }
 
-// Captures are the host captures of one run. bridge is the media
-// bridge's start, stop and command line, for run.json.
+// Captures are the host captures of one run, with each one's start, stop
+// and command line, for run.json.
 type Captures struct {
-	dir    string
-	host   func(context.Context, ...string) ([]byte, error)
-	ifaces []string
-	caps   []*g0a.Capture
-	bridge g0a.CaptureRecord
+	dir     string
+	host    func(context.Context, ...string) ([]byte, error)
+	ifaces  []string
+	caps    []*g0a.Capture
+	records []g0a.CaptureRecord
 }
-
-// bridgeRecord is where a run keeps the media bridge capture's record.
-const bridgeRecord = "capture/bridge.json"
 
 // StartCaptures starts a capture on each of CaptureIfaces(l) into
 // dir/capture, each listening before the next starts, then records the
@@ -90,16 +88,14 @@ const bridgeRecord = "capture/bridge.json"
 func StartCaptures(ctx context.Context, td g0a.Tcpdump, host func(context.Context, ...string) ([]byte, error), l lab.Lab, dir string) (*Captures, error) {
 	cs := &Captures{dir: dir, host: host}
 	for _, iface := range CaptureIfaces(l) {
-		pcap, stderr, _ := captureFiles(dir, iface)
+		pcap, stderr, _, _ := captureFiles(dir, iface)
 		c, err := td.StartFiles(ctx, iface, pcap, stderr)
 		if err != nil {
 			_, serr := cs.Stop(ctx)
 			return nil, errors.Join(fmt.Errorf("capture on %s: %w", iface, err), serr)
 		}
 		cs.ifaces, cs.caps = append(cs.ifaces, iface), append(cs.caps, c)
-		if iface == lab.MediaBridge {
-			cs.bridge.Start, cs.bridge.Argv = time.Now().UTC(), td.Command(iface).Args
-		}
+		cs.records = append(cs.records, g0a.CaptureRecord{Start: time.Now().UTC(), Argv: td.Command(iface).Args})
 	}
 	if err := cs.recordLinkStats(ctx, g0a.LinkStatsFiles[0]); err != nil {
 		_, serr := cs.Stop(ctx)
@@ -119,30 +115,28 @@ func (cs *Captures) recordLinkStats(ctx context.Context, file string) error {
 }
 
 // Stop stops every capture, records the media bridge's link statistics and
-// returns each result by interface. Each capture that exited gets its exit
-// code, in decimal and a newline, in its exit file; a G0b run has no G0a
-// down to write the bridge's.
+// returns each result by interface. Each capture gets its record file and,
+// if it exited, its exit code, in decimal and a newline, in its exit file;
+// a G0b run has no G0a down to write the bridge's.
 func (cs *Captures) Stop(ctx context.Context) (map[string]g0a.StopResult, error) {
 	res := map[string]g0a.StopResult{}
 	var errs []error
 	for i, c := range cs.caps {
-		iface := cs.ifaces[i]
+		iface, rec := cs.ifaces[i], &cs.records[i]
 		at := time.Now().UTC()
 		r, err := c.Stop()
-		if iface == lab.MediaBridge {
-			cs.bridge.End, cs.bridge.Stop = time.Now().UTC(), r
-			if r.Signaled {
-				cs.bridge.SignalAt = at
-			}
-			errs = append(errs, lab.WriteRecord(filepath.Join(cs.dir, bridgeRecord), cs.bridge))
+		rec.End, rec.Stop = time.Now().UTC(), r
+		if r.Signaled {
+			rec.SignalAt = at
 		}
+		_, _, exit, record := captureFiles(cs.dir, iface)
+		errs = append(errs, lab.WriteRecord(record, *rec))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("capture on %s: %w", iface, err))
 		}
 		select {
 		case <-c.Done():
 			res[iface] = r
-			_, _, exit := captureFiles(cs.dir, iface)
 			if err := os.WriteFile(exit, []byte(strconv.Itoa(r.ExitCode)+"\n"), 0o644); err != nil {
 				errs = append(errs, err)
 			}

@@ -134,8 +134,8 @@ func TestEvidenceOneCall(t *testing.T) {
 	}
 	other := capture.UDP{Src: sipA, Dst: sipKam, IfIndex: -1, CaptureInterface: -1,
 		Payload: sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c2", "ua-a", sdp("10.77.10.21", 4002))}
-	callID, legs, ok := sipCall(append(udps, other), topology.G0a(), m01)
+	callID, legs, ok := SIPCall(append(udps, other), topology.G0a(), m01)
 	if callID != "c1" || !ok || legs.Caller != rtpLegs.Caller {
-		t.Errorf("sipCall = %s, %+v, %v; want c1 and its legs", callID, legs, ok)
+		t.Errorf("SIPCall = %s, %+v, %v; want c1 and its legs", callID, legs, ok)
 	}
 }

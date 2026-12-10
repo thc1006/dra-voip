@@ -18,6 +18,7 @@ package labctl
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -95,12 +96,15 @@ func TestJobHelper(t *testing.T) {
 }
 
 // jobLab makes this test binary labctl and script the g0run beside it.
+// Each g0run notes its pid and start time in g0run.pids, and what a job
+// left running is killed when the test ends.
 func jobLab(t *testing.T, script string) string {
 	t.Setenv("LABCTL_JOB_HELPER", "1")
 	home := tempHome(t)
 	g0run := filepath.Join(home, "g0run")
 	t.Setenv("LABCTL_JOB_BIN", home)
-	if err := os.WriteFile(g0run, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+	note := fmt.Sprintf("(read -r s < /proc/$$/stat; set -- $s; echo $$ ${22}) >> %q\n", filepath.Join(home, "g0run.pids"))
+	if err := os.WriteFile(g0run, []byte("#!/bin/sh\n"+note+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	oldSelf, oldBeside, oldPoll := selfArgv, besideLabctl, jobPoll
@@ -108,7 +112,59 @@ func jobLab(t *testing.T, script string) string {
 	besideLabctl = func(name string) (string, error) { return filepath.Join(home, name), nil }
 	jobPoll = 20 * time.Millisecond
 	t.Cleanup(func() { selfArgv, besideLabctl, jobPoll = oldSelf, oldBeside, oldPoll })
+	t.Cleanup(func() { stopJobs(t, home) })
 	return filepath.Join(home, "state")
+}
+
+// stopJobs kills the supervisors of home's jobs that still run, then the
+// process groups of home's g0runs, and waits for each to end: a g0run
+// whose sh dropped the cancel's SIGINT loops on after its supervisor is
+// gone.
+func stopJobs(t *testing.T, home string) {
+	wait := func(what string, alive func() bool) {
+		for i := 0; alive(); i++ {
+			if i == 250 {
+				t.Errorf("%s still runs 5 s after SIGKILL", what)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(home, "state", "jobs", "*", "job.json"))
+	for _, f := range files {
+		var rec JobRecord
+		if readJSON(f, &rec) != nil {
+			continue
+		}
+		if ticks, err := startTicks(rec.PID); err == nil && ticks == rec.StartTicks {
+			_ = syscall.Kill(rec.PID, syscall.SIGKILL)
+			wait(fmt.Sprintf("supervisor %d", rec.PID), func() bool {
+				_, err := startTicks(rec.PID)
+				return err == nil
+			})
+		}
+	}
+	for _, g := range g0runs(home) {
+		if ticks, err := startTicks(g.PID); err != nil || ticks != g.StartTicks {
+			continue
+		}
+		// g0run leads a process group of its own.
+		_ = syscall.Kill(-g.PID, syscall.SIGKILL)
+		wait(fmt.Sprintf("process group %d", g.PID), func() bool { return syscall.Kill(-g.PID, 0) == nil })
+	}
+}
+
+// g0runs returns the g0runs of home by the pid and start time they noted.
+func g0runs(home string) []JobProc {
+	b, _ := os.ReadFile(filepath.Join(home, "g0run.pids"))
+	var procs []JobProc
+	for l := range strings.Lines(string(b)) {
+		var p JobProc
+		if _, err := fmt.Sscan(l, &p.PID, &p.StartTicks); err == nil {
+			procs = append(procs, p)
+		}
+	}
+	return procs
 }
 
 func job(t *testing.T, args ...string) (int, string) {
@@ -125,6 +181,55 @@ func startG0run(t *testing.T, state string) string {
 		t.Fatalf("start: exit %d, %q", code, out)
 	}
 	return id
+}
+
+// waitG0run waits for a g0run of jobLab's to note its pid and returns it.
+func waitG0run(t *testing.T) int {
+	t.Helper()
+	for i := 0; ; i++ {
+		if procs := g0runs(os.Getenv("HOME")); len(procs) > 0 {
+			return procs[0].PID
+		}
+		if i == 500 {
+			t.Fatal("g0run never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestJobLeavesNoG0run(t *testing.T) {
+	for _, c := range []struct{ name, script string }{
+		// The cancel never reaches it, as when sh drops an early SIGINT.
+		{"ignored cancel", "trap '' INT\nwhile :; do sleep 0.05; done\n"},
+		// exec gives it another command line.
+		{"exec", "exec sleep 30\n"},
+	} {
+		var rec JobRecord
+		var pid int
+		ok := t.Run(c.name, func(t *testing.T) {
+			state := jobLab(t, c.script)
+			if err := os.Mkdir(state, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			id := startG0run(t, state)
+			if err := readJSON(filepath.Join(jobDir(state, id), "job.json"), &rec); err != nil {
+				t.Fatal(err)
+			}
+			pid = waitG0run(t)
+		})
+		if !ok {
+			continue
+		}
+		if ticks, err := startTicks(rec.PID); err == nil && ticks == rec.StartTicks {
+			_ = syscall.Kill(rec.PID, syscall.SIGKILL)
+			t.Errorf("%s: supervisor %d outlived its test", c.name, rec.PID)
+		}
+		// g0run leads a process group of its own.
+		if syscall.Kill(-pid, 0) == nil {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			t.Errorf("%s: g0run %d or a process it started outlived its test", c.name, pid)
+		}
+	}
 }
 
 // waitFile waits for the file a fake g0run makes once its trap is set.
@@ -173,7 +278,7 @@ func TestJobStartNeedsG0run(t *testing.T) {
 }
 
 func TestJobKilledIsUnknown(t *testing.T) {
-	state := jobLab(t, "echo $$ > \"$HOME/g0run.pid\"\nexec sleep 30\n")
+	state := jobLab(t, "exec sleep 30\n")
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -187,16 +292,7 @@ func TestJobKilledIsUnknown(t *testing.T) {
 	}
 	// A g0run that has not started yet would write its pid into HOME
 	// after the test.
-	pid := 0
-	for i := 0; pid == 0; i++ {
-		if i == 500 {
-			t.Fatal("g0run never started")
-		}
-		time.Sleep(10 * time.Millisecond)
-		b, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), "g0run.pid"))
-		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
-	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	waitG0run(t)
 	if err := syscall.Kill(rec.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}

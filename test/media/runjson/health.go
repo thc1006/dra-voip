@@ -148,11 +148,11 @@ func (c *checker) continuity(p string, cp Capture, h CaptureHealth) {
 	}
 }
 
-// whole reports whether h's capture is whole from the connect to the
+// Whole reports whether h's capture is whole from the connect to the
 // first BYE: its oks hold and no gap lasts over 100 ms within that
 // interval. Only the part of a gap inside it counts, as in
 // evidence.Health.Complete.
-func whole(h CaptureHealth) bool {
+func (h CaptureHealth) Whole() bool {
 	if !h.Ready.OK || !h.Stop.OK || !h.Drops.OK {
 		return false
 	}
@@ -182,7 +182,7 @@ func (c *checker) captureIncomplete(r *Run) {
 	ids := setOf(r.Captures, func(cp Capture) ID { return cp.ID })
 	broken := map[ID]bool{}
 	for _, h := range r.CaptureHealth {
-		broken[h.Capture] = !whole(h)
+		broken[h.Capture] = !h.Whole()
 	}
 	for i, d := range r.Directions {
 		for _, l := range []struct {

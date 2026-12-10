@@ -76,7 +76,7 @@ func TestPremises(t *testing.T) {
 	}
 	r := runjson.Run{UAs: []runjson.UA{{Name: "ua-a"}, {Name: "ua-b"}}, CaptureHealth: health(func(*runjson.CaptureHealth) {})}
 	want := []baseline.Premise{baseline.PremiseCapture, baseline.PremiseStopAndCont, baseline.PremiseNoFrames}
-	if got := premises(dir, r, t0); !slices.Equal(got, want) {
+	if got := premises(dir, r, r.CaptureHealth, t0); !slices.Equal(got, want) {
 		t.Errorf("premises %q, want %q", got, want)
 	}
 	// STOP in one wrapper and CONT in another are no pause and resume.
@@ -87,7 +87,7 @@ func TestPremises(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []baseline.Premise{baseline.PremiseCapture, baseline.PremiseNoFrames}
-	if got := premises(dir, r, t0); !slices.Equal(got, want) {
+	if got := premises(dir, r, r.CaptureHealth, t0); !slices.Equal(got, want) {
 		t.Errorf("STOP and CONT in two wrappers: premises %q, want %q", got, want)
 	}
 }

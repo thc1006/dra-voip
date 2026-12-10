@@ -39,7 +39,7 @@ func columns(legs []rtp.Leg, block bool, txDropped int) []judge.Judgment {
 		Points: bridge(judge.ArrivalInterval(inj.From, dDir, sec(20)))}
 	var delivery *judge.Column
 	if block {
-		delivery = &judge.Column{Verdicts: judge.Delivery(legs, toRelay, toB, inj),
+		delivery = &judge.Column{Verdicts: judge.Delivery(legs, toRelay, judge.Sight{}, toB, inj),
 			Points: bridge(judge.DeliveryInterval(inj.From, sec(20)))}
 	}
 	return judge.NegativeNetwork(dir, arrival, delivery, inj, txDropped)

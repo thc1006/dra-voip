@@ -184,7 +184,7 @@ func settle(r *Run) {
 		}
 	}
 	for _, h := range r.CaptureHealth {
-		if !whole(h) {
+		if !h.Whole() {
 			incomplete(r, h.Capture)
 		}
 	}

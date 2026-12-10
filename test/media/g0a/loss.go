@@ -94,9 +94,9 @@ func peerLeg(groups []rtp.Leg, src, dst netip.AddrPort) *rtp.Leg {
 	return &rtp.Leg{Key: rtp.Key{CapturePoint: "bridge", IfIndex: -1, CaptureInterface: -1, Src: src, Dst: dst}}
 }
 
-// sipCall returns the Call-ID of call c and the RTP addresses from its SDP,
+// SIPCall returns the Call-ID of call c and the RTP addresses from its SDP,
 // and whether the capture had all four.
-func sipCall(udps []capture.UDP, t topology.Topology, c Call) (string, Legs, bool) {
+func SIPCall(udps []capture.UDP, t topology.Topology, c Call) (string, Legs, bool) {
 	caller, _, err := c.check(t)
 	if err != nil {
 		return "", Legs{}, false

@@ -235,3 +235,24 @@ func TestRecordingClock(t *testing.T) {
 		t.Errorf("g0a: %+v, %q, %q, want the host's clock", c, f, why)
 	}
 }
+
+func TestUAHealth(t *testing.T) {
+	r := runjson.Run{Directions: []runjson.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c1", From: "ua-b", To: "ua-a"}}}
+	for _, id := range []runjson.ID{"bridge", "tap-lm-cp", "tap-lm-worker-a", "tap-lm-worker-b", "tap-lm-ua-1", "tap-lm-ua-2"} {
+		r.CaptureHealth = append(r.CaptureHealth, runjson.CaptureHealth{Capture: id})
+	}
+	g0b := sights{hosts: map[string]string{"ua-a": "tap-lm-ua-1", "ua-b": "tap-lm-ua-2", "relay-1": "tap-lm-worker-a"}, first: "tap-lm-cp"}
+	for _, tc := range []struct {
+		name string
+		s    sights
+		want []runjson.ID
+	}{{"g0b", g0b, []runjson.ID{"tap-lm-ua-1", "tap-lm-ua-2"}}, {"g0a", sights{first: "bridge"}, []runjson.ID{"bridge"}}} {
+		var got []runjson.ID
+		for _, h := range uaHealth(r, tc.s) {
+			got = append(got, h.Capture)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
