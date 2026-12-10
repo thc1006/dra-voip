@@ -36,9 +36,9 @@ import (
 // second is a second consumer of a claim.
 var second = resourceapi.ResourceClaimConsumerReference{Resource: "pods", Name: "second", UID: "0b6f3c2e-8d4a-4e1f-9c7b-2a5d6e8f9a0b"}
 
-// quarantineEvents returns the messages of the BlockQuarantined Events
-// about worker-a.
-func quarantineEvents(t *testing.T, kube kubernetes.Interface) []string {
+// nodeEvents returns the messages of the Events with reason about
+// worker-a.
+func nodeEvents(t *testing.T, kube kubernetes.Interface, reason string) []string {
 	t.Helper()
 	list, err := kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
 	if err != nil {
@@ -46,7 +46,7 @@ func quarantineEvents(t *testing.T, kube kubernetes.Interface) []string {
 	}
 	var got []string
 	for _, ev := range list.Items {
-		if ev.Reason == "BlockQuarantined" && ev.InvolvedObject.Kind == "Node" && ev.InvolvedObject.Name == "worker-a" {
+		if ev.Reason == reason && ev.InvolvedObject.Kind == "Node" && ev.InvolvedObject.Name == "worker-a" {
 			got = append(got, ev.Message)
 		}
 	}
@@ -104,7 +104,7 @@ func TestQuarantineShared(t *testing.T) {
 		if len(tn.bqs.objs) != n {
 			t.Errorf("%s: %d BlockQuarantines, want %d", c.name, len(tn.bqs.objs), n)
 		}
-		if got := quarantineEvents(t, tn.kube); len(got) != n || n == 1 && !strings.Contains(got[0], testBlock+" went from "+c.state+" to Quarantined (SharedClaim)") {
+		if got := nodeEvents(t, tn.kube, "BlockQuarantined"); len(got) != n || n == 1 && !strings.Contains(got[0], testBlock+" went from "+c.state+" to Quarantined (SharedClaim)") {
 			t.Errorf("%s: Events %q, want %d naming %s from %s", c.name, got, n, testBlock, c.state)
 		}
 		for _, bq := range tn.bqs.objs {
@@ -127,7 +127,7 @@ func TestSharedClaimEventAfterFailedCreate(t *testing.T) {
 	if err := tn.quarantineShared(t.Context(), claim); !errors.Is(err, refused) || tn.block(t).State != "Quarantined" {
 		t.Fatalf("quarantineShared = %v, block %s; want %v and Quarantined", err, tn.block(t).State, refused)
 	}
-	if got := quarantineEvents(t, tn.kube); len(got) != 0 {
+	if got := nodeEvents(t, tn.kube, "BlockQuarantined"); len(got) != 0 {
 		t.Errorf("Events %q before the BlockQuarantine exists, want none", got)
 	}
 	tn.bqs.err = nil
@@ -135,7 +135,7 @@ func TestSharedClaimEventAfterFailedCreate(t *testing.T) {
 		t.Fatalf("sync = %v, %d BlockQuarantines; want 1", err, len(tn.bqs.objs))
 	}
 	for _, bq := range tn.bqs.objs {
-		if got := quarantineEvents(t, tn.kube); len(got) != 1 || !strings.Contains(got[0], "event "+bq.Spec.EventID) {
+		if got := nodeEvents(t, tn.kube, "BlockQuarantined"); len(got) != 1 || !strings.Contains(got[0], "event "+bq.Spec.EventID) {
 			t.Errorf("Events %q, want one naming event %s", got, bq.Spec.EventID)
 		}
 	}
@@ -166,10 +166,10 @@ func TestRunQuarantinesSharedClaim(t *testing.T) {
 		t.Errorf("claim with a second consumer: block shows %s, want Quarantined", got)
 	}
 	// The Event follows the BlockQuarantine.
-	for deadline := time.Now().Add(10 * time.Second); len(quarantineEvents(t, r.kube)) == 0 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(10 * time.Second); len(nodeEvents(t, r.kube, "BlockQuarantined")) == 0 && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if got := quarantineEvents(t, r.kube); len(got) != 1 || !strings.Contains(got[0], "(SharedClaim)") {
+	if got := nodeEvents(t, r.kube, "BlockQuarantined"); len(got) != 1 || !strings.Contains(got[0], "(SharedClaim)") {
 		t.Errorf("Events %q, want one for SharedClaim", got)
 	}
 }

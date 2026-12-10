@@ -42,6 +42,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/publish"
+	"github.com/thc1006/dra-voip/internal/publish/publishtest"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -160,7 +161,7 @@ func newTestNode(t *testing.T) *testNode {
 		}
 	}
 	n.Events = events.New(&tn.log, testUID, func() (int64, int64) { return 0, 0 })
-	tn.kube = fake.NewClientset()
+	tn.kube = publishtest.EventsClient()
 	n.kubeEvents = publish.NewNodeEvents(tn.kube.CoreV1(), n.NodeName)
 	n.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
 		tn.dumpsMu.Lock()

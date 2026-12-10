@@ -17,7 +17,6 @@ limitations under the License.
 package publish
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -25,28 +24,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
-)
 
-// eventsClient is a fake client that names an Event from its
-// GenerateName, as the API server does.
-func eventsClient() *fake.Clientset {
-	client := fake.NewClientset()
-	n := 0
-	client.PrependReactor("create", "events", func(a k8stesting.Action) (bool, runtime.Object, error) {
-		ev := a.(k8stesting.CreateAction).GetObject().(*corev1.Event)
-		n++
-		ev.Name = fmt.Sprint(ev.GenerateName, n)
-		return false, nil, nil
-	})
-	return client
-}
+	"github.com/thc1006/dra-voip/internal/publish/publishtest"
+)
 
 func TestNodeEventsOncePerMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		client := eventsClient()
+		client := publishtest.EventsClient()
 		e := NewNodeEvents(client.CoreV1(), node)
 		e.Send(t.Context(), corev1.EventTypeWarning, "BlockNotPublished", "ep-a", "ep-a collides")
 		e.Send(t.Context(), corev1.EventTypeWarning, "BlockNotPublished", "ep-a", "ep-a collides again")

@@ -29,12 +29,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 	"k8s.io/dynamic-resource-allocation/resourceslice"
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/publish"
+	"github.com/thc1006/dra-voip/internal/publish/publishtest"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 )
 
@@ -87,7 +87,7 @@ func TestHandleErrorSendsPublishFailed(t *testing.T) {
 			"processing ResourceSlice objects, a configuration error: "},
 		"grpc": {errors.New("listener closed"), ""},
 	} {
-		client := fake.NewClientset()
+		client := publishtest.EventsClient()
 		d := Driver{events: publish.NewNodeEvents(client.CoreV1(), "worker-1")}
 		d.HandleError(t.Context(), c.err, "processing ResourceSlice objects")
 		list, err := client.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
