@@ -81,3 +81,31 @@ func TestPoliciesBound(t *testing.T) {
 		t.Errorf("policies and the namespaces they cover, nil for all:\n got %q\nwant %q", got, want)
 	}
 }
+
+// TestCreatorRuleNeedsRelayImage checks that only a chart with relay.image,
+// whose voip-controller creates the relays, lets no one else create them.
+func TestCreatorRuleNeedsRelayImage(t *testing.T) {
+	withImage := []string{"--set", "relay.image=" + relayImage, "--set", "relay.rtpengineImage=" + rtpengineImage}
+	for _, c := range []struct {
+		args []string
+		want int
+	}{{nil, 0}, {withImage, 1}} {
+		objs := mustRender(t, c.args...)
+		for name, msg := range map[string]string{
+			"relay-pods.dra.voip":             "only voip-controller creates Pods in a relay namespace",
+			"resourceclaimtemplates.dra.voip": "only voip-controller creates claim templates of the class dra.voip",
+		} {
+			var p admissionv1.ValidatingAdmissionPolicy
+			get(t, objs, "ValidatingAdmissionPolicy", name, &p)
+			n := 0
+			for _, v := range p.Spec.Validations {
+				if v.Message == msg {
+					n++
+				}
+			}
+			if n != c.want {
+				t.Errorf("args %q: %s has %d validations %q, want %d", c.args, name, n, msg, c.want)
+			}
+		}
+	}
+}

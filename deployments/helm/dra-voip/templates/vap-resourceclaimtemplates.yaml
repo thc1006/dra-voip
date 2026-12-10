@@ -1,8 +1,9 @@
 {{- include "dra-voip.checkManagedNamespaces" . -}}
 # A claim template of the class dra.voip is only in a relay namespace. Its
 # requests of the class take no toleration, which would allow a block whose
-# taint says it is not free, and no admin access. Requests of other
-# versions, whose requests have another shape, are converted to v1 first.
+# taint says it is not free, and no admin access. With relay.image set,
+# only voip-controller creates one. Requests of other versions, whose requests have another
+# shape, are converted to v1 first.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -34,6 +35,10 @@ spec:
         variables.requests.all(r, r.?firstAvailable.orValue([]).all(s,
         s.deviceClassName != 'dra.voip' || !has(s.tolerations)))
       message: a request of the class dra.voip has no tolerations and no adminAccess
+    {{- if .Values.relay.image }}
+    - expression: request.operation != 'CREATE' || {{ include "dra-voip.isCtl" . }}
+      message: only voip-controller creates claim templates of the class dra.voip
+    {{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

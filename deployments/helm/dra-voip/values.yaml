@@ -14,7 +14,10 @@ images:
   controller: ""
 
 # The relay Pods voip-controller creates from each managed namespace's
-# ConfigMap voip-relays. With image empty it creates none.
+# ConfigMap voip-relays. With image set, only voip-controller may create
+# Pods and dra.voip claim templates in the managed namespaces. With image
+# empty it creates none, and whoever RBAC allows creates them, within
+# the other admission rules.
 relay:
   # voip-relay's image, which installs it, and the RTPengine image it runs
   # in, by digest.

@@ -53,10 +53,19 @@ const adminGroup = "kubeadm:cluster-admins"
 // kubeadmAdmin returns a client authenticated as a member of adminGroup.
 func kubeadmAdmin(e *env) *client { return e.As("kubernetes-admin", []string{adminGroup}, nil) }
 
+// withRelayImage are the values with which voip-controller creates the
+// relays, and so the only identity allowed to.
+var withRelayImage = []string{"--set", "relay.image=relay@sha256:" + strings.Repeat("1", 64),
+	"--set", "relay.rtpengineImage=rtpengine@sha256:" + strings.Repeat("2", 64)}
+
+// ctlClient returns a client authenticated as voip-controller, the only
+// identity the chart lets create relay Pods and their claim templates.
+func ctlClient(e *env) *client { return e.As(ctlUser, []string{"system:serviceaccounts"}, nil) }
+
 // install creates the three namespaces, adminGroup's binding and the
 // chart's CRDs and objects in e, as helm install with witness.source none
-// would.
-func install(t *testing.T, e *env) {
+// and args would.
+func install(t *testing.T, e *env, args ...string) {
 	t.Helper()
 	helm := helmtest.Bin(t, filepath.Join("..", "..", "_output", "helm"), helmtest.Version)
 	digest := "@sha256:" + strings.Repeat("0", 64)
@@ -64,6 +73,7 @@ func install(t *testing.T, e *env) {
 		"--namespace", system, "--kube-version", kubeVersion, "--include-crds", "--set", "witness.source=none",
 		"--set", "managedNamespaces={"+managed+"}", "--set", "images.node=node"+digest, "--set", "images.controller=controller"+digest,
 		"--set-json", "relayContainers="+relayContainersJSON)
+	cmd.Args = append(cmd.Args, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
