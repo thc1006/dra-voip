@@ -41,10 +41,10 @@ var HostStateFiles = [2]string{"capture/host-state-before.json", "capture/host-s
 // HostState is one reading of the netns of the G0a bridge and of the
 // host: the host's bridge netfilter modules, the netns's bridge-nf-call
 // settings, nil when it has none, the bridge's flags, the netns's
-// ruleset and the host's load. On podman, Containers counts the running
-// containers of the G0a instance, and DefaultRunning those of the
-// default instance when G0a runs in another. Errors say which reads
-// failed.
+// ruleset, and the host's load and CPU model. On podman, Containers
+// counts the running containers of the G0a instance, and DefaultRunning
+// those of the default instance when G0a runs in another. Errors say
+// which reads failed.
 type HostState struct {
 	BrNetfilterLoaded       bool                `json:"brNetfilterLoaded"`
 	NfConntrackBridgeLoaded bool                `json:"nfConntrackBridgeLoaded"`
@@ -52,14 +52,15 @@ type HostState struct {
 	Bridge                  runjson.BridgeFlags `json:"bridge"`
 	Ruleset                 runjson.Ruleset     `json:"ruleset"`
 	Load                    runjson.Load        `json:"load"`
+	CPUModel                string              `json:"cpuModel,omitempty"`
 	Containers              *runjson.Containers `json:"containers,omitempty"`
 	DefaultRunning          *int                `json:"defaultRunning,omitempty"`
 	Errors                  []string            `json:"errors,omitempty"`
 }
 
-// pressureCPU and loadavg are read for the host's load; tests point them
-// elsewhere.
-var pressureCPU, loadavg = "/proc/pressure/cpu", "/proc/loadavg"
+// pressureCPU and loadavg are read for the host's load, cpuinfo for its
+// CPU model; tests point them elsewhere.
+var pressureCPU, loadavg, cpuinfo = "/proc/pressure/cpu", "/proc/loadavg", "/proc/cpuinfo"
 
 // catOrAbsent prints $1, or "absent" if it does not exist.
 const catOrAbsent = `if [ -e "$1" ]; then cat "$1"; else echo absent; fi`
@@ -120,6 +121,10 @@ func ReadHostState(ctx context.Context, rt, def *containers.Runtime, bridge stri
 		}},
 		{"load", func() (err error) {
 			s.Load, err = ReadLoad()
+			return err
+		}},
+		{"cpuinfo", func() (err error) {
+			s.CPUModel, err = readCPUModel()
 			return err
 		}},
 	}
@@ -190,6 +195,20 @@ func ReadLoad() (runjson.Load, error) {
 		}
 	}
 	return l, err
+}
+
+// readCPUModel returns the first model name in cpuinfo.
+func readCPUModel() (string, error) {
+	b, err := os.ReadFile(cpuinfo)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(b)) {
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "model name" {
+			return strings.TrimSpace(v), nil
+		}
+	}
+	return "", fmt.Errorf("%s has no model name", cpuinfo)
 }
 
 // bridgeNetfilter returns the g0aBridgeNetfilter record of run directory

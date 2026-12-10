@@ -52,15 +52,19 @@ func (f *fake) hostState(bridge, sysctl string) *fake {
 }
 
 // hostLoad points the load's files at a CPU pressure of 1.5 and load
-// averages 8.22, 6.76 and 10.76.
+// averages 8.22, 6.76 and 10.76, and cpuinfo at two CPUs of cpuModel.
 func hostLoad(t *testing.T) {
 	dir := t.TempDir()
-	old := [2]string{pressureCPU, loadavg}
-	pressureCPU, loadavg = filepath.Join(dir, "cpu"), filepath.Join(dir, "loadavg")
-	t.Cleanup(func() { pressureCPU, loadavg = old[0], old[1] })
+	old := [3]string{pressureCPU, loadavg, cpuinfo}
+	pressureCPU, loadavg, cpuinfo = filepath.Join(dir, "cpu"), filepath.Join(dir, "loadavg"), filepath.Join(dir, "cpuinfo")
+	t.Cleanup(func() { pressureCPU, loadavg, cpuinfo = old[0], old[1], old[2] })
 	writeFile(t, dir, "cpu", "some avg10=1.50 avg60=0.01 avg300=0.00 total=47324215430\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
 	writeFile(t, dir, "loadavg", "8.22 6.76 10.76 7/5312 619384\n")
+	cpu := "processor\t: %d\nvendor_id\t: AuthenticAMD\nmodel name\t: " + cpuModel + "\nflags\t\t: fpu\n\n"
+	writeFile(t, dir, "cpuinfo", fmt.Sprintf(cpu, 0)+fmt.Sprintf(cpu, 1))
 }
+
+const cpuModel = "AMD EPYC 7763 64-Core Processor"
 
 // lsmodHost answers lsmod on the host and logs the call in log.
 func lsmodHost(log *[]string) func(context.Context, ...string) ([]byte, []byte, error) {
@@ -81,6 +85,7 @@ func TestReadHostState(t *testing.T) {
 		Bridge:     runjson.BridgeFlags{Name: "podman4"},
 		Ruleset:    runjson.Ruleset{CtRules: true, NatChain: true, RulesetSHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256([]byte(natRuleset))))},
 		Load:       runjson.Load{SomeAvg10: 1.5, Load1: 8.22, Load5: 6.76, Load15: 10.76},
+		CPUModel:   cpuModel,
 		Containers: &runjson.Containers{Running: 2, Internal: 1}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadHostState\n%+v\nwant\n%+v", got, want)
@@ -103,8 +108,12 @@ func TestReadHostState(t *testing.T) {
 	if got := ReadHostState(t.Context(), rt, def, "podman4"); got.DefaultRunning == nil || *got.DefaultRunning != 3 || got.Containers.Running != 2 {
 		t.Errorf("containers %+v, default instance %v; want 2 and 3", got.Containers, got.DefaultRunning)
 	}
+	writeFile(t, filepath.Dir(cpuinfo), "cpuinfo", "processor\t: 0\nfeatures\t: fp asimd\n")
+	if got := ReadHostState(t.Context(), rt, nil, "podman4"); len(got.Errors) != 1 || !strings.HasPrefix(got.Errors[0], "cpuinfo: ") {
+		t.Errorf("errors %q, want the cpuinfo read", got.Errors)
+	}
 	loadavg = filepath.Join(t.TempDir(), "none")
-	if got := ReadHostState(t.Context(), rt, nil, "podman4"); len(got.Errors) != 1 || !strings.HasPrefix(got.Errors[0], "load: ") {
+	if got := ReadHostState(t.Context(), rt, nil, "podman4"); len(got.Errors) != 2 || !strings.HasPrefix(got.Errors[0], "load: ") {
 		t.Errorf("errors %q, want the load read", got.Errors)
 	}
 }
