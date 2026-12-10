@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -31,6 +32,9 @@ type SDP struct {
 	ConnAddr netip.Addr
 	// Audio is nil when there is no audio m-line.
 	Audio *Media
+	// Version is the o= line's session version, which goes up by one when
+	// a UA changes its SDP (RFC 3264 section 8); zero without an o= line.
+	Version uint64
 }
 
 // Media is the audio m-line.
@@ -42,7 +46,13 @@ type Media struct {
 	// since the RTP port plus one is only a default for stacks that omit it.
 	RTCPPort uint16
 	RTCPAddr netip.Addr
+	// Dir is the stream's direction: sendrecv, sendonly, recvonly or
+	// inactive. A session-level one applies when the stream has none, and
+	// sendrecv when neither has one (RFC 3264 section 5.1).
+	Dir string
 }
+
+var directions = []string{"sendrecv", "sendonly", "recvonly", "inactive"}
 
 // ParseSDP reads a session description. It accepts at most one audio
 // m-line, and IPv4 addresses only.
@@ -51,6 +61,7 @@ func ParseSDP(b []byte) (SDP, error) {
 		s           SDP
 		sessionConn netip.Addr
 		mediaConn   netip.Addr
+		sessionDir  = "sendrecv"
 		inAudio     bool
 		sawMedia    bool
 	)
@@ -90,18 +101,32 @@ func ParseSDP(b []byte) (SDP, error) {
 				return SDP{}, err
 			}
 			s.Audio = m
+		case 'o':
+			f := strings.Fields(val)
+			if len(f) != 6 {
+				return SDP{}, fmt.Errorf("sdp: bad o= line %q", line)
+			}
+			v, err := strconv.ParseUint(f[2], 10, 64)
+			if err != nil {
+				return SDP{}, fmt.Errorf("sdp: bad session version %q", f[2])
+			}
+			s.Version = v
 		case 'a':
-			if !inAudio {
-				continue
-			}
-			attr, ok := strings.CutPrefix(val, "rtcp:")
-			if !ok {
-				continue
-			}
-			if err := parseRTCP(s.Audio, attr); err != nil {
-				return SDP{}, err
+			dir := slices.Contains(directions, val)
+			switch {
+			case dir && !sawMedia:
+				sessionDir = val
+			case dir && inAudio:
+				s.Audio.Dir = val
+			case inAudio && strings.HasPrefix(val, "rtcp:"):
+				if err := parseRTCP(s.Audio, strings.TrimPrefix(val, "rtcp:")); err != nil {
+					return SDP{}, err
+				}
 			}
 		}
+	}
+	if s.Audio != nil && s.Audio.Dir == "" {
+		s.Audio.Dir = sessionDir
 	}
 	s.ConnAddr = sessionConn
 	if mediaConn.IsValid() {

@@ -55,6 +55,46 @@ func TestSDPBasic(t *testing.T) {
 	}
 }
 
+func TestSDPVersionAndDirection(t *testing.T) {
+	// The resume offer of a pjsua call, trimmed.
+	s, err := ParseSDP(sdp(
+		"v=0",
+		"o=- 4005865011 4005865013 IN IP4 10.77.10.21",
+		"s=pjmedia",
+		"t=0 0",
+		"m=audio 4000 RTP/AVP 0 120",
+		"c=IN IP4 10.77.10.21",
+		"a=rtcp:4001 IN IP4 10.77.10.21",
+		"a=sendrecv",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Version != 4005865013 || s.Audio.Dir != "sendrecv" {
+		t.Errorf("Version %d, Dir %q; want 4005865013, sendrecv", s.Version, s.Audio.Dir)
+	}
+	for _, tc := range []struct {
+		lines []string
+		want  string
+	}{
+		{[]string{"m=audio 4000 RTP/AVP 0", "a=inactive"}, "inactive"},
+		{[]string{"a=recvonly", "m=audio 4000 RTP/AVP 0"}, "recvonly"},
+		{[]string{"a=recvonly", "m=audio 4000 RTP/AVP 0", "a=sendonly"}, "sendonly"},
+		{[]string{"m=audio 4000 RTP/AVP 0"}, "sendrecv"},
+		{[]string{"m=video 5000 RTP/AVP 96", "a=inactive", "m=audio 4000 RTP/AVP 0"}, "sendrecv"},
+	} {
+		s, err := ParseSDP(sdp(append([]string{"v=0", "c=IN IP4 10.77.10.21", "t=0 0"}, tc.lines...)...))
+		if err != nil || s.Audio.Dir != tc.want {
+			t.Errorf("%q: Dir %q, %v; want %q", tc.lines, s.Audio.Dir, err, tc.want)
+		}
+	}
+	for _, o := range []string{"o=- 1 x IN IP4 10.77.10.21", "o=- 1 1 IN IP4", "o=- 1 18446744073709551616 IN IP4 10.77.10.21"} {
+		if _, err := ParseSDP(sdp("v=0", o, "c=IN IP4 10.77.10.21", "t=0 0", "m=audio 4000 RTP/AVP 0")); err == nil {
+			t.Errorf("%q: want error", o)
+		}
+	}
+}
+
 func TestSDPRTCPWithAddr(t *testing.T) {
 	s, err := ParseSDP(sdp(
 		"v=0",

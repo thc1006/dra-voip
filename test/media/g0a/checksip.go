@@ -54,7 +54,8 @@ var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip of
 // caller's set. Each message of the call must go between Kamailio and one
 // of the two UAs. A datagram to or from the SIP port that does not parse,
 // keep-alives aside, fails the checks that need a message to be absent.
-// Only one INVITE transaction per call is in scope.
+// Only one INVITE transaction per call is in scope; CheckDialog judges a
+// call with re-INVITEs.
 func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var legs Legs
 	caller, callee, err := c.check(t)
@@ -65,26 +66,9 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	callerSIP := netip.AddrPortFrom(caller.IP, t.SIPPort)
 	kamSIP := netip.AddrPortFrom(t.Kamailio.IP, t.SIPPort)
 	calleeSIP := netip.AddrPortFrom(callee.IP, t.SIPPort)
-	var call []sipPacket
 	var invite *sipPacket
 	if err == nil {
 		invite = callerInvite(udps, callerSIP, kamSIP)
-	}
-	unparsed := 0
-	for _, u := range udps {
-		if err != nil || (u.Src.Port() != t.SIPPort && u.Dst.Port() != t.SIPPort) {
-			continue
-		}
-		m, perr := sipmsg.Parse(u.Payload)
-		if perr != nil {
-			if !errors.Is(perr, sipmsg.ErrKeepAlive) {
-				unparsed++
-			}
-			continue
-		}
-		if invite != nil && m.CallID == invite.m.CallID {
-			call = append(call, sipPacket{u.Src, u.Dst, u.At, m})
-		}
 	}
 	if err == nil && invite == nil {
 		err = fmt.Errorf("no INVITE from %s to %s", callerSIP, kamSIP)
@@ -96,6 +80,7 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		}
 		return legs, checks
 	}
+	call, unparsedErr := callMessages(udps, t.SIPPort, invite.m.CallID)
 
 	var offer, calleeAnswer, answer, byeOK, failure, early *sipPacket
 	byes := map[uint32]bool{} // CSeq numbers of the caller's BYEs
@@ -125,11 +110,6 @@ func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 		case m.CSeqMethod == "INVITE" && m.Status < 200 && len(m.Body) > 0 && early == nil:
 			early = p
 		}
-	}
-	// Any of them may be the message that must be absent.
-	var unparsedErr error
-	if unparsed > 0 {
-		unparsedErr = fmt.Errorf("SIP datagrams that did not parse: %d", unparsed)
 	}
 	byeMsg := fmt.Sprintf("no 200 from %s to %s for the caller's BYE", kamSIP, callerSIP)
 	if len(byes) == 0 {
@@ -187,6 +167,33 @@ func otherInvite(call []sipPacket, invite *sipPacket, callee netip.Addr) error {
 	return nil
 }
 
+// callMessages returns the messages with Call-ID id among the datagrams to
+// or from port, and an error that counts those that did not parse,
+// keep-alives aside: any of them may be a message that must be absent.
+func callMessages(udps []capture.UDP, port uint16, id string) ([]sipPacket, error) {
+	var call []sipPacket
+	unparsed := 0
+	for _, u := range udps {
+		if u.Src.Port() != port && u.Dst.Port() != port {
+			continue
+		}
+		m, err := sipmsg.Parse(u.Payload)
+		if err != nil {
+			if !errors.Is(err, sipmsg.ErrKeepAlive) {
+				unparsed++
+			}
+			continue
+		}
+		if m.CallID == id {
+			call = append(call, sipPacket{u.Src, u.Dst, u.At, m})
+		}
+	}
+	if unparsed > 0 {
+		return call, fmt.Errorf("SIP datagrams that did not parse: %d", unparsed)
+	}
+	return call, nil
+}
+
 // callerInvite returns the caller's first INVITE to Kamailio, whose Call-ID
 // names the call, or nil.
 func callerInvite(udps []capture.UDP, callerSIP, kamSIP netip.AddrPort) *sipPacket {
@@ -220,16 +227,22 @@ func absent(p *sipPacket, format string) error {
 	return nil
 }
 
-// sdpAddr returns the audio RTP address of m's SDP body. Only a body
-// declared application/sdp is read as SDP.
-func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
+// audioSDP returns m's SDP, and an error unless it has an audio stream.
+// Only a body declared application/sdp is read as SDP.
+func audioSDP(m sipmsg.Message) (sipmsg.SDP, error) {
 	if mt, _, err := mime.ParseMediaType(m.ContentType); err != nil || mt != "application/sdp" {
-		return netip.AddrPort{}, fmt.Errorf("no SDP: Content-Type is %q", m.ContentType)
+		return sipmsg.SDP{}, fmt.Errorf("no SDP: Content-Type is %q", m.ContentType)
 	}
 	s, err := sipmsg.ParseSDP(m.Body)
 	if err == nil && s.Audio == nil {
 		err = errors.New("no audio stream in the SDP")
 	}
+	return s, err
+}
+
+// sdpAddr returns the audio RTP address of m's SDP body.
+func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
+	s, err := audioSDP(m)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
