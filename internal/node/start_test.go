@@ -398,6 +398,90 @@ func TestReconcileStartIsolates(t *testing.T) {
 	}
 }
 
+// Row 7 archives the record of the incarnation before a transfer and
+// initializes one of the new incarnation, its block Quarantined and every
+// owner's retired Claim UIDs retired; writeIDs go on.
+func TestReconcileStartTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	old, err := tn.gen(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retired = "5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f"
+	tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners,
+		v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 2, RetiredClaimUIDs: []string{retired}})
+	tn.Reconcile.Incarnation = 2
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("row 7: %v", err)
+	}
+	g, err := tn.gen(t)
+	if err != nil || g.Incarnation != 2 || g.AckedGen != 1 || g.FirstSeq != old.NextSeq {
+		t.Errorf("record after row 7: %+v, %v; want incarnation 2 at generation 1 from sequence %d", g, err, old.NextSeq)
+	}
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+	}
+	var ok bool
+	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { _, ok, err = tx.Claim(state.Retired, retired); return err })
+	if err != nil || !ok {
+		t.Errorf("retired claim %s stored: %t, %v", retired, ok, err)
+	}
+	if st := tn.api.eo.Status; st.WriterIncarnation != 2 || st.Generation != 1 {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 2", st)
+	}
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "TransferInit" {
+			t.Errorf("BlockQuarantine for %s, want TransferInit", bq.Spec.Reason)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+	}
+}
+
+// A row 7 that stopped before its initialization's CAS, or whose CAS
+// failed or took effect with its answer lost, completes at a later start.
+func TestReconcileStartTransferResumes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		fail func(tn *testNode)
+	}{
+		{"stopped before the CAS", func(tn *testNode) { tn.bqs.err = errors.New("BlockQuarantine refused") }},
+		{"CAS refused", func(tn *testNode) { tn.api.statusErrs = 100 }},
+		{"answer lost", func(tn *testNode) { tn.api.lostCAS = 1 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newStartNode(t)
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			old, _ := tn.gen(t)
+			tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 2})
+			tn.Reconcile.Incarnation = 2
+			c.fail(tn)
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil {
+				t.Fatal("row 7 with its CAS failing: no error")
+			}
+			tn.api.statusErrs, tn.api.lostCAS, tn.bqs.err = 0, 0, nil
+			var err error
+			for range 3 {
+				if err = tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil {
+					break
+				}
+			}
+			if g, gerr := tn.gen(t); err != nil || g.Incarnation != 2 || g.AckedGen != 1 || g.FirstSeq != old.NextSeq {
+				t.Errorf("later starts: %v; record %+v, %v; want incarnation 2 at generation 1 from sequence %d", err, g, gerr, old.NextSeq)
+			}
+			if b := tn.block(t); b.State != "Quarantined" {
+				t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+			}
+		})
+	}
+}
+
 func TestReconcileStartWaitsForScan(t *testing.T) {
 	tn := newStartNode(t)
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.TCP: {}}

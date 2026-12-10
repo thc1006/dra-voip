@@ -38,14 +38,15 @@ import (
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
-// isolated is the BlockQuarantine reason of each row that isolates.
-var isolated = map[int]string{9: "LocalStateUntrusted", 10: "DuplicateIdentity", 13: "LocalStateStale"}
+// isolated is the BlockQuarantine reason of each row that isolates; row
+// 7 does so as it initializes.
+var isolated = map[int]string{7: "TransferInit", 9: "LocalStateUntrusted", 10: "DuplicateIdentity", 13: "LocalStateStale"}
 
 // isolate is rows 9, 10 and 13 of the reconcile table at start (design
-// L428 to L432): the local state is not to be trusted, so each block of
-// blocks moves to Quarantined in state.db only, nothing synced, with a
-// BlockQuarantine each, and each relay on them is killed. A record or
-// block state.db does not hold is added, Quarantined.
+// L428 to L432), and part of row 7: the local state is not to be trusted,
+// so each block of blocks moves to Quarantined in state.db only, nothing
+// synced, with a BlockQuarantine each, and each relay on them is killed. A
+// record or block state.db does not hold is added, Quarantined.
 func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint.Block, row int) error {
 	var events []ids.EventID
 	var moved []state.Event
