@@ -19,12 +19,14 @@ package offline
 import (
 	"errors"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/evidence"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -120,6 +122,42 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 			w := judge.NegativeWindow{From: span.From, To: span.To}
 			out = append(out, judge.SenderCells(d, w, sent, from))
 		}
+	}
+	return out
+}
+
+// wrongIP judges both directions of call c, with legs l, whose relay put
+// an address in the SDP that neither UA can reach, as negative over the
+// whole call, from the connect to the BYE (8.1): no RTP of c reaches
+// either UA at its capture point in s, and each sender's evidence, its
+// packets or the Error sending RTP lines in its out directory under dir,
+// covers the call. hs is the run's capture health.
+func wrongIP(dir string, c judge.Direction, l judge.Legs, hs []runjson.CaptureHealth, s sights, b oracle.Batch, call judge.Interval) []judge.Judgment {
+	var out []judge.Judgment
+	for _, d := range []judge.Direction{c, {CallID: c.CallID, From: c.To, To: c.From}} {
+		_, ua := legTo(l, c, d.To)
+		up, src := legTo(l, c, d.From)
+		at, from := s.point(d.To), s.point(d.From)
+		arrival := judge.Column{Verdicts: judge.Arrival(s.legs[at], judge.Sight{Point: at, Dst: ua}, judge.Interval{From: call.From, To: call.From}, 0),
+			Points: []judge.Point{{ID: at, Health: pointHealth(hs, at), Need: call}}}
+		out = append(out, judge.NegativeNetwork(d, arrival, nil, call, 0)...)
+		var sent []rtp.Packet
+		for _, g := range s.legs[from] {
+			if g.Key.Src == src && g.Key.Dst == up {
+				sent = append(sent, g.Packets...)
+			}
+		}
+		lines, err := readLog(filepath.Join(dir, d.From, "out"), "stdout.log", call.To)
+		var errs []time.Time
+		if err == nil {
+			errs, err = pjlog.SendErrors(lines)
+		}
+		if err != nil && len(sent) == 0 {
+			out = append(out, judge.Judgment{Direction: d, Kind: judge.SenderEvidence, Result: judge.Void,
+				Reasons: []string{judge.ObservationInput.Reason(d.From + "/out/" + err.Error())}})
+			continue
+		}
+		out = append(out, judge.NoRTPSender(d, call, sent, from, errs, d.From+"-stdout", ms(b.SendErrorTolMs)))
 	}
 	return out
 }

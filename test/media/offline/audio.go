@@ -227,13 +227,30 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	if err == nil {
 		ex = excludes(play, hits, placed)
 	}
-	cells := grid.Plan(n, grid.Span{From: tail.Frame, To: end}, ex, p.Grid)
+	return negativeCells(d, h, p, b, grid.Span{From: tail.Frame, To: end}, ex, judge.Upto(inj.To, bye.Add(-500*time.Millisecond)), peer)
+}
+
+// negativeWhole judges the audio of direction d, which has no RTP, as
+// negative over its whole recording, which is not aligned (8.1); call is
+// the connect to the BYE on the main time line.
+func negativeWhole(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, call judge.Interval, peer int) []judge.Judgment {
+	if len(h.wav) == 0 {
+		return []judge.Judgment{{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: h.evidence(d),
+			Reasons: []string{judge.ObservationInput.Reason(d.To + "/out/rec.wav: no samples")}}}
+	}
+	return negativeCells(d, h, p, b, grid.Span{From: 0, To: int64(len(h.wav))}, nil, call, peer)
+}
+
+// negativeCells judges the cells of h's recording over frames, less ex,
+// against q as d's negative audio over span on the main time line, with
+// the injection precondition on their number.
+func negativeCells(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, frames grid.Span, ex []grid.Exclude, span judge.Interval, peer int) []judge.Judgment {
+	cells := grid.Plan(int64(len(h.wav)), frames, ex, p.Grid)
 	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
 	res := grid.Negative(cells, levels, peer, th, b.Q)
-	span := judge.Upto(inj.To, bye.Add(-500*time.Millisecond))
 	w := judge.NegativeWindow{From: span.From, To: span.To, Cells: res.Participating, WAV: d.To + "-wav"}
-	j := judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Holds, Evidence: evidence, EvidenceFrom: w.From, EvidenceTo: w.To}
+	j := judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Holds, Evidence: h.evidence(d), EvidenceFrom: w.From, EvidenceTo: w.To}
 	switch {
 	case res.OverQ:
 		j.Result = judge.Fail

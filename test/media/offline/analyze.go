@@ -65,7 +65,9 @@ func Analyze(in Input) (Result, error) {
 			a.Judgments = append(a.Judgments, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p, in.Item.Query)...)
 		}
 	}
-	// The run's first call is the one its injections cut.
+	// The run's first call is the one its injections cut, or whose relay
+	// advertised a wrong address.
+	wrong := in.Item.Variant == "wrong-advertised-ip" || in.Item.Variant == "wrong-ip-no-auto-rec"
 	var evs []judge.Judgment
 	if len(cs) > 0 {
 		c := cs[0]
@@ -74,6 +76,9 @@ func Analyze(in Input) (Result, error) {
 			evs = events(r.Injections, c, l.Legs, sight, b, ms(widthMax), call)
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, b, call.To)...)
+			if wrong {
+				evs = append(evs, wrongIP(in.Dir, c, l.Legs, r.CaptureHealth, sight, b, call)...)
+			}
 		}
 	}
 	var mix *judge.Mix
@@ -134,6 +139,9 @@ func Analyze(in Input) (Result, error) {
 					continue
 				}
 				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
+			}
+			if wrong && d.CallID == cs[0].CallID {
+				js = append(js, negativeWhole(d, h, in.Oracle, b, judge.Interval{From: connects[d.CallID], To: byes[d.CallID]}, from.Tone)...)
 			}
 		}
 		a.Directions = append(a.Directions, m)

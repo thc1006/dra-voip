@@ -403,3 +403,38 @@ func TestExcludesLocatedMarkers(t *testing.T) {
 		t.Errorf("excludes = %+v, want %+v", got, want)
 	}
 }
+
+// TestNegativeWhole judges a direction with no RTP over its whole
+// recording, which is not aligned: silence holds, the peer's tone fails,
+// and no recording is void.
+func TestNegativeWhole(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	call := judge.Interval{From: t0, To: t0.Add(6 * time.Second)}
+	silent := heard{wav: make([]int16, 6*8000), r: anchors.Result{Void: "no anchor"}}
+	for _, tc := range []struct {
+		name string
+		h    heard
+		want []judge.Result
+	}{
+		{"silence", silent, []judge.Result{judge.Holds, judge.Holds}},
+		{"the peer's tone", played(p, a), []judge.Result{judge.Holds, judge.Fail}},
+		{"no recording", heard{}, []judge.Result{judge.Void}},
+	} {
+		var got []judge.Result
+		for _, j := range negativeWhole(d, tc.h, p, b, call, 0) {
+			got = append(got, j.Result)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

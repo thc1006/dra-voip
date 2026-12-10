@@ -20,6 +20,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -252,4 +254,39 @@ func TestNegative(t *testing.T) {
 func onePoint(id string, udps []capture.UDP) sights {
 	legs, _ := rtp.Group(id, udps)
 	return sights{legs: map[string][]rtp.Leg{id: legs}, first: id}
+}
+
+// TestWrongIP judges both directions of a call whose relay advertised an
+// address no UA reaches as negative over the whole call: ua-a logs Error
+// sending RTP every 1020 ms, ua-b only once, and the relay's one packet
+// to ua-b after the connect breaks the arrival rule.
+func TestWrongIP(t *testing.T) {
+	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+	l := judge.Legs{Caller: ep("10.77.10.21:4000"), Callee: ep("10.77.10.22:4000"),
+		RelayForCaller: ep("192.0.2.1:20000"), RelayForCallee: ep("192.0.2.1:20002")}
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	call := judge.Interval{From: t0, To: t0.Add(5 * time.Second)}
+	dir := t.TempDir()
+	line := func(d time.Duration) string {
+		return fmt.Sprintf("%s %22s  Error sending RTP: Network is unreachable\n", t0.Add(d).Format("15:04:05.000"), "strm0x7f5710023bb8")
+	}
+	for ua, log := range map[string]string{"ua-a": line(time.Second) + line(2020*time.Millisecond) + line(3040*time.Millisecond) + line(4060*time.Millisecond),
+		"ua-b": line(time.Second)} {
+		if err := os.MkdirAll(filepath.Join(dir, ua, "out"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ua, "out", "stdout.log"), []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := append([]byte{0x80, 0, 0, 1, 0, 0, 0, 160, 0, 0, 0, 7}, make([]byte, 160)...)
+	bridge := onePoint("bridge", []capture.UDP{{At: t0.Add(time.Second), Src: netip.MustParseAddrPort("10.77.10.11:20002"), Dst: l.Callee.RTP, Payload: payload}})
+	var got []string
+	for _, j := range wrongIP(dir, c, l, health(func(*runjson.CaptureHealth) {}), bridge, oracle.Batch{SendErrorTolMs: 20}, call) {
+		got = append(got, fmt.Sprintf("%s %s %s", j.Kind, j.Direction.To, j.Result))
+	}
+	want := []string{"negative-arrival ua-b fail", "sender-evidence ua-b holds", "negative-arrival ua-a holds", "sender-evidence ua-a injection-invalid"}
+	if !slices.Equal(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
 }
