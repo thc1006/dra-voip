@@ -26,6 +26,7 @@ const (
 	msgConflicts = "conflicts can only be appended"
 	msgClean     = "a retired block stays in retiredBlocks, and clean only goes from true to false"
 	msgToken     = "kamailioToken must be empty when the witness source is none and set otherwise"
+	msgCounts    = "dialogs must be accepted plus establishing plus established when any of them is set"
 )
 
 // gen sets the generation and writer incarnation; 0 leaves a field out.
@@ -93,5 +94,18 @@ func TestEOWitnessToken(t *testing.T) {
 		{"kamailio with token", nil, witness("kamailio", hex32), msgToken, false},
 		{"kamailio without token", nil, witness("kamailio", ""), msgToken, true},
 		{"no witness", nil, func(e *EndpointOwnership) { e.Status.Witness = Witness{} }, msgToken, false},
+	})
+}
+
+func TestEOWitnessCounts(t *testing.T) {
+	count := func(c WitnessCount) func(*EndpointOwnership) {
+		return func(e *EndpointOwnership) { e.Status.Witness.Counts = []WitnessCount{c} }
+	}
+	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
+		{"dialogs only, as older writers send", nil, count(WitnessCount{Dialogs: 2}), msgCounts, false},
+		{"dialogs of each state", nil, count(WitnessCount{Dialogs: 3, Accepted: 1, Establishing: 1, Established: 1}), msgCounts, false},
+		{"ended dialogs only", nil, count(WitnessCount{TerminalOutstanding: 2}), msgCounts, false},
+		{"more dialogs than states", nil, count(WitnessCount{Dialogs: 3, Established: 2}), msgCounts, true},
+		{"fewer dialogs than states", nil, count(WitnessCount{Dialogs: 1, Accepted: 1, Established: 1}), msgCounts, true},
 	})
 }

@@ -94,12 +94,14 @@ type WitnessRequest struct {
 	SetIDs []int32 `json:"setIDs,omitempty"`
 }
 
-// Witness answers the request with the same nonce.
+// Witness answers the request with the same nonce. AdmissionSeq is
+// Kamailio's count of begun admissions, the same before and after the read.
 type Witness struct {
 	Nonce         string         `json:"nonce"`
 	Source        string         `json:"source"`
 	KamailioToken string         `json:"kamailioToken,omitempty"`
 	ReadTime      string         `json:"readTime"`
+	AdmissionSeq  int64          `json:"admissionSeq,omitzero"`
 	Counts        []WitnessCount `json:"counts,omitempty"`
 	Unattributed  int64          `json:"unattributed"`
 }
@@ -111,12 +113,20 @@ const (
 	WitnessSourceNone     = "none"
 )
 
-// WitnessCount is the number of dialogs of one (set, claim, epoch).
+// WitnessCount is the number of dialogs of one (set, claim, epoch) by
+// Kamailio dialog state: Accepted in state 1, Establishing in 2 and 3 and
+// Established in 4. Dialogs is their sum, the only count of older writers.
+// TerminalOutstanding are the ended dialogs that still owe evidence of
+// their end: a late 2xx can take a deleted dialog back to state 3.
 type WitnessCount struct {
-	SetID    int32  `json:"setID"`
-	ClaimUID string `json:"claimUID"`
-	Epoch    string `json:"epoch"`
-	Dialogs  int64  `json:"dialogs"`
+	SetID               int32  `json:"setID"`
+	ClaimUID            string `json:"claimUID"`
+	Epoch               string `json:"epoch"`
+	Dialogs             int64  `json:"dialogs"`
+	Accepted            int64  `json:"accepted,omitzero"`
+	Establishing        int64  `json:"establishing,omitzero"`
+	Established         int64  `json:"established,omitzero"`
+	TerminalOutstanding int64  `json:"terminalOutstanding,omitzero"`
 }
 
 // RetiredBlock records that a block was retired; Clean says it was retired

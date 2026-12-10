@@ -337,7 +337,9 @@ func TestEONumericBounds(t *testing.T) {
 	count := func(v int64) bool { return v >= 0 }
 	incarnation := func(v int64) bool { return v >= 1 && v <= 2147483647 }
 	checkFields(t, eoCRD, lab, append(
-		cases([]string{"spec.conflictAck", "status.generation", "status.witness.unattributed", "status.witness.counts.0.dialogs"}, count),
+		cases([]string{"spec.conflictAck", "status.generation", "status.witness.unattributed", "status.witness.admissionSeq",
+			"status.witness.counts.0.dialogs", "status.witness.counts.0.accepted", "status.witness.counts.0.establishing",
+			"status.witness.counts.0.established", "status.witness.counts.0.terminalOutstanding"}, count),
 		cases([]string{"spec.owners.0.incarnation", "status.writerIncarnation"}, incarnation)...))
 	checkFields(t, reCRD, relayEpoch, cases([]string{"spec.incarnation"}, incarnation))
 }

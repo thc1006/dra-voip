@@ -18,10 +18,14 @@ package admission
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
 // endpointOwnership returns a record of node, enrolled, without blocks.
@@ -213,4 +217,50 @@ func TestEOStatusWriters(t *testing.T) {
 	denied(t, nodeA, http.MethodPut, put, status("generation", 2), ownerWrites)
 	denied(t, nodeB, http.MethodPut, put, status("retiredBlocks", retired(false)), retiredWrites)
 	allowed(t, nodeB, http.MethodPut, put, status("generation", 0, "writerIncarnation", 2, "retiredBlocks", retired(false)))
+}
+
+// A witness keeps its counts through kube-apiserver and the Go types, and a
+// witness of an older controller, with dialogs only, stays as it is through
+// a node's status write.
+func TestEOWitnessCountsRoundTrip(t *testing.T) {
+	e := startEnv(t)
+	install(t, e)
+	admin, nodeA := kubeadmAdmin(e), nodeAs(e, "worker-a")
+	ctl := e.As(ctlUser, []string{"system:serviceaccounts"}, nil)
+	mustCreate(t, admin, endpointOwnership("worker-a"))
+	path := objectPath(endpointOwnership("worker-a"))
+	get := func() *v1alpha1.EndpointOwnership {
+		code, body := admin.Do(t, http.MethodGet, path, nil)
+		var eo v1alpha1.EndpointOwnership
+		if err := json.Unmarshal(body, &eo); code != http.StatusOK || err != nil {
+			t.Fatalf("GET %s: %d %s", path, code, body)
+		}
+		return &eo
+	}
+	hex := strings.Repeat("1", 32)
+	row := map[string]any{"setID": 1, "claimUID": "c", "epoch": hex, "dialogs": 2}
+	old := getObject(t, admin, path)
+	old["status"] = map[string]any{"witness": map[string]any{"nonce": hex, "source": "none",
+		"readTime": "2026-12-09T00:00:01Z", "unattributed": 0, "counts": []any{row}}}
+	allowed(t, ctl, http.MethodPut, path+"/status", old)
+
+	eo := get()
+	eo.Status.WitnessRequest = v1alpha1.WitnessRequest{Nonce: strings.Repeat("2", 32)}
+	allowed(t, nodeA, http.MethodPut, path+"/status", eo)
+	got := getObject(t, admin, path)["status"].(map[string]any)["witness"].(map[string]any)["counts"].([]any)[0]
+	if fmt.Sprint(got) != fmt.Sprint(row) {
+		t.Errorf("count after the node's write %v, want %v", got, row)
+	}
+
+	eo = get()
+	eo.Status.Witness.AdmissionSeq = 7
+	eo.Status.Witness.Counts = []v1alpha1.WitnessCount{{SetID: 1, ClaimUID: "c", Epoch: hex, Dialogs: 3,
+		Accepted: 1, Establishing: 1, Established: 1, TerminalOutstanding: 4}}
+	allowed(t, ctl, http.MethodPut, path+"/status", eo)
+	if got := get().Status.Witness; !reflect.DeepEqual(got, eo.Status.Witness) {
+		t.Errorf("witness read back %+v, want %+v", got, eo.Status.Witness)
+	}
+	eo = get()
+	eo.Status.Witness.Counts[0].Dialogs = 4
+	denied(t, ctl, http.MethodPut, path+"/status", eo, "dialogs must be accepted plus establishing plus established")
 }
