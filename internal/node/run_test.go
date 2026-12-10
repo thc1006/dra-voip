@@ -41,6 +41,7 @@ import (
 	"testing"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	corev1 "k8s.io/api/core/v1"
@@ -1295,4 +1296,65 @@ func TestReadyzConnectionLimit(t *testing.T) {
 		t.Fatalf("request past %d held connections: %v after %v, want an answer once they are cut off", readyzConns, err, time.Since(start))
 	}
 	_ = resp.Body.Close()
+}
+
+// newestTx is the newest transaction of the state.db in dir, which no Run
+// has open.
+func newestTx(t *testing.T, dir string) uint64 {
+	t.Helper()
+	db, err := bolt.Open(filepath.Join(dir, state.DBName), 0o600, &bolt.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id uint64
+	_ = db.View(func(tx *bolt.Tx) error { id = uint64(tx.ID()); return nil })
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A start attempt that ends in ErrRetry hands its ledger to the next
+// one: once the generation mirror failed, no later attempt commits.
+func TestRunKeepsLedgerAcrossAttempts(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	before := newestTx(t, dir)
+	// A new boot, whose /run has a directory where the mirror's
+	// temporary file goes.
+	tn.BootID = otherUID
+	run := filepath.Join(dir, "run")
+	if err := os.RemoveAll(run); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(run, testRecord+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var scans atomic.Int32
+	dump := tn.Dump
+	tn.Dump = func(ctx context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
+		scans.Add(1)
+		return dump(ctx, p)
+	}
+	r = startRunIn(t, tn, dir)
+	// Each attempt scans the block's sockets twice.
+	for deadline := time.Now().Add(10 * time.Second); scans.Load() < 6; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d socket scans in 10 s, want three start attempts", scans.Load())
+		}
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	// The boot's bootNonce, then the first attempt's reconcile.
+	if got := newestTx(t, dir) - before; got != 2 {
+		t.Errorf("%d commits over %d socket scans, want 2", got, scans.Load())
+	}
 }

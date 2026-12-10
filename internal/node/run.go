@@ -136,6 +136,9 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
+	// One ledger for the run, so that a stop, a freeze or a mirror behind
+	// state.db outlasts a start attempt that fails.
+	var ledger *Ledger
 	var helper *kubeletplugin.Helper
 	attempt := 0 // the Publisher starts one plugin at a time
 	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
@@ -182,8 +185,11 @@ func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 			return err
 		}
 		n.Record = eo.Name
-		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart,
-			Mirror: cfg.RunDir, Stop: stop}
+		if ledger == nil || ledger.Record != eo.Name {
+			ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart,
+				Mirror: cfg.RunDir, Stop: stop}
+		}
+		n.Ledger = ledger
 		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
 			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
 			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger, Quarantine: n.quarantine})

@@ -28,8 +28,6 @@ import (
 	"testing"
 	"time"
 
-	bolt "go.etcd.io/bbolt"
-
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -153,14 +151,8 @@ func TestRunCommitErrorAfter(t *testing.T) {
 	if f := strings.Fields(string(b)); err != nil || len(f) != 4 || f[1] != testUID || f[3] != fmt.Sprint(ce.TxID) {
 		t.Errorf("marker %q, %v; want this boot's, of transaction %d", b, err, ce.TxID)
 	}
-	db, err := bolt.Open(filepath.Join(dir, state.DBName), 0o600, &bolt.Options{ReadOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var newest uint64
-	_ = db.View(func(tx *bolt.Tx) error { newest = uint64(tx.ID()); return nil })
-	if err := db.Close(); err != nil || newest != ce.TxID {
-		t.Fatalf("newest transaction on the disk %d, %v; want the failed commit's %d", newest, err, ce.TxID)
+	if newest := newestTx(t, dir); newest != ce.TxID {
+		t.Fatalf("newest transaction on the disk %d, want the failed commit's %d", newest, ce.TxID)
 	}
 	r = startRunIn(t, tn, dir)
 	if d := r.devices(t, 1); len(d[0].Taints) != 0 {
