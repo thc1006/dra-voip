@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
@@ -69,6 +70,9 @@ func (n *Node) PrepareResourceClaims(ctx context.Context, claims []*resourceapi.
 			out[c.UID] = kubeletplugin.PrepareResult{Devices: []kubeletplugin.Device{dev}}
 		}
 		_ = n.Events.Record("prepare-result", result)
+	}
+	if err := fault.Point(fault.PrepareBeforeReply); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
