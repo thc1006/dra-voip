@@ -53,6 +53,9 @@ type Item struct {
 	// before its reasons count.
 	Premises []Premise
 	Rerun    Policy
+	// Query is set when each run queries the relay of every call, so
+	// that no transcoding is judged: G0a's M01, crosstalk, M20 and T2.
+	Query bool
 }
 
 // RunResult is what one run of an item came to.

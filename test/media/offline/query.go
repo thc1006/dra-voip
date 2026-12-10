@@ -130,13 +130,20 @@ func bdecode(b []byte, i int) (any, int, error) {
 
 // queried judges, for the run in dir with a reply to an NG query, that
 // the relay did not transcode either direction of each call cs, with
-// legs, as capture point point saw its RTP, groups.
-func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups []rtp.Leg, point string) []judge.Judgment {
+// legs, as capture point point saw its RTP, groups. Without the reply,
+// the judgment is void if need is set, and not made otherwise.
+func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups []rtp.Leg, point string, need bool) []judge.Judgment {
 	b, err := os.ReadFile(filepath.Join(dir, g0a.QueryFile))
-	if errors.Is(err, fs.ErrNotExist) {
+	missing := errors.Is(err, fs.ErrNotExist)
+	if missing && !need {
 		return nil
 	}
-	q, err := parseQuery(b)
+	var q judge.Query
+	if missing {
+		err = errors.New("missing")
+	} else if err == nil {
+		q, err = parseQuery(b)
+	}
 	var out []judge.Judgment
 	for _, c := range cs {
 		l, ok := legs[c.CallID]
@@ -149,6 +156,9 @@ func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups 
 			up, down netip.AddrPort
 		}{{c, l.RelayForCaller.RTP, l.Callee.RTP}, {back, l.RelayForCallee.RTP, l.Caller.RTP}} {
 			j := judge.Transcoding(d.dir, groups, point, d.up, d.down, q, point, "ng-query")
+			if missing {
+				j.Evidence = []string{point}
+			}
 			if err != nil {
 				j.Result, j.Reasons = judge.Void, []string{judge.ObservationNGQuery.Reason(g0a.QueryFile + ": " + err.Error())}
 			}

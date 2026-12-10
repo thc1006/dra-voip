@@ -120,6 +120,9 @@ func missing(it Item, js []judge.Judgment) (judge.Kind, bool) {
 			need = append(need, negatives...)
 		}
 	}
+	if it.Query {
+		need = append(need, judge.NoTranscoding)
+	}
 	for _, k := range need {
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {
 			return k, true

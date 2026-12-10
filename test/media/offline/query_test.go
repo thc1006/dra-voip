@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,8 +65,13 @@ func TestQueriedFile(t *testing.T) {
 	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	legs := map[string]callLegs{"c1": {caller: "ua-a", callee: "ua-b"}}
 	dir := t.TempDir()
-	if js := queried(dir, []judge.Direction{c}, legs, nil, "bridge"); js != nil {
+	if js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", false); js != nil {
 		t.Errorf("no reply: %+v, want no judgment", js)
+	}
+	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge", true)
+	if len(js) != 2 || js[0].Result != judge.Void || !strings.HasPrefix(js[0].Reasons[0], string(judge.ObservationNGQuery)) ||
+		!slices.Equal(js[0].Evidence, []string{"bridge"}) {
+		t.Errorf("no reply where needed: %+v, want two void no-transcoding judgments from the capture alone", js)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
 		t.Fatal(err)
@@ -73,7 +79,7 @@ func TestQueriedFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ng", "query.bencode"), []byte(reply[:20]), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	js := queried(dir, []judge.Direction{c}, legs, nil, "bridge")
+	js = queried(dir, []judge.Direction{c}, legs, nil, "bridge", false)
 	if len(js) != 2 || js[0].Result != judge.Void || !strings.HasPrefix(js[0].Reasons[0], string(judge.ObservationNGQuery)) || js[1].Direction.From != "ua-b" {
 		t.Errorf("reply cut short: %+v, want two void no-transcoding judgments", js)
 	}

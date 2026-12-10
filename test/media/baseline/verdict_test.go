@@ -198,7 +198,7 @@ func TestDeclaredResults(t *testing.T) {
 // judged returns js with a holding judgment of each kind the analyzer
 // always gives that js lack.
 func judged(js ...judge.Judgment) []judge.Judgment {
-	for _, k := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing, judge.SenderEvidence}, negatives) {
+	for _, k := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing, judge.SenderEvidence, judge.NoTranscoding}, negatives) {
 		if !slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Kind == k }) {
 			js = append(js, jd(k, judge.Holds))
 		}
@@ -230,6 +230,30 @@ func TestMissingKind(t *testing.T) {
 		if o.Holds || why != c.why || !slices.Contains(o.Reasons, runjson.Reason(judge.DerivationDeclaredResult.Reason(c.why))) {
 			t.Errorf("%s %s: %+v (%s), want it not to hold for %q", c.caseID, c.variant, o, why, c.why)
 		}
+	}
+	// G0a's M01, crosstalk, M20 and T2 need no transcoding; G0b's do not.
+	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker"} {
+		for _, it := range Items(env) {
+			if !it.Query {
+				continue
+			}
+			js := slices.DeleteFunc(judged(jd(judge.NegativeArrival, judge.Holds)), func(j judge.Judgment) bool { return j.Kind == judge.NoTranscoding })
+			if o, why := Outcome(it, Seen{Judgments: js, Premises: it.Premises}); o.Holds || why != "no no-transcoding judgment" {
+				t.Errorf("%s %s %s without no transcoding: %+v (%s), want it not to hold", env, it.CaseID, it.Variant, o, why)
+			}
+		}
+	}
+	var queried []string
+	for _, it := range Items("g0a-podman") {
+		if it.Query {
+			queried = append(queried, it.CaseID+" "+it.Variant)
+		}
+	}
+	if want := []string{"M01 ", "crosstalk different-relay", "crosstalk same-relay", "M20 port-block", "M20 stop-relay", "M20 wrong-advertised-ip", "T2 "}; !slices.Equal(queried, want) {
+		t.Errorf("G0a items that need the query: %q, want %q", queried, want)
+	}
+	if slices.ContainsFunc(Items("g0b"), func(it Item) bool { return it.Query }) {
+		t.Error("a G0b item needs the query")
 	}
 	// A self-test needs only its declared checks.
 	if o, why := Outcome(item(t, "selftest", "2"), Seen{Judgments: []judge.Judgment{sdpFail}}); !o.Holds {
