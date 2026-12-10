@@ -130,6 +130,17 @@ func (k *caseRun) published() bool {
 	return n[k.c.workers[0]] == 1 && n[k.c.workers[1]] == 1
 }
 
+// inventory applies the EndpointOwnerships and waits up to 120 s until
+// each worker publishes its device.
+func (k *caseRun) inventory() {
+	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, ok := waitFor(120*time.Second, k.published); !ok {
+		k.t.Fatal("the workers did not publish their devices in 120 s")
+	}
+}
+
 // steps runs K01 from the inventory on; relay-1 goes to first and
 // relay-2 to other, and branch frees or adds a block on first.
 func (k *caseRun) steps(first, other string, branch func(first string) []Observation) []Observation {
@@ -204,45 +215,11 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 // wait adds relay-3 under watches of voip-ns1 and judges, 60 s later,
 // why it waits and what K01 started from.
 func (k *caseRun) wait(first string) (pre, pending Observation) {
-	pods, claims := filepath.Join(k.dir, "watches", "pods.json"), filepath.Join(k.dir, "watches", "claims.json")
-	pw, err := k.c.watch(pods, "pods", "-n", "voip-ns1")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	cw, err := k.c.watch(claims, "resourceclaims", "-n", "voip-ns1")
-	if err != nil {
-		k.t.Fatal(err)
-	}
+	pw, cw := k.watchRelays("voip-ns1")
 	k.add("voip-ns1", "relay-3", "")
 	time.Sleep(60 * time.Second)
-	podsWhole, claimsWhole := pw.stop(), cw.stop()
+	w := k.waited(pw, cw, "relay-3")
 	k.snapshot("3-pending")
-	w := Waiter{Whole: podsWhole && claimsWhole}
-	allPods, err := objects[corev1.Pod](pods)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	for _, p := range allPods {
-		if p.Name == "relay-3" {
-			w.Pods = append(w.Pods, p)
-		}
-	}
-	allClaims, err := objects[resourceapi.ResourceClaim](claims)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	for _, cl := range allClaims {
-		if len(w.Pods) > 0 && len(cl.OwnerReferences) > 0 && cl.OwnerReferences[0].UID == w.Pods[0].UID {
-			w.Claims = append(w.Claims, cl)
-		}
-	}
-	for i, f := range []string{pods, claims} {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			k.t.Fatal(err)
-		}
-		k.save(runjson.ID([]string{"watch-pods", "watch-claims"}[i]), "api-snapshot", "watches/"+filepath.Base(f), b)
-	}
 	s := Setup{Want: map[string]string{"relay-1": first, "relay-2": "", "relay-3": ""}, Input: map[string]string{}}
 	controlPlanes := k.state(&s)
 	for _, rl := range []struct{ ns, name string }{{"voip-ns1", "relay-1"}, {"voip-ns2", "relay-2"}, {"voip-ns1", "relay-3"}} {
@@ -260,6 +237,52 @@ func (k *caseRun) wait(first string) (pre, pending Observation) {
 		s.Relays = append(s.Relays, r)
 	}
 	return Precondition(s), PendingReason(w, s.Relays[:2], len(k.c.workers), controlPlanes)
+}
+
+// watchRelays starts watches of the Pods and claims of ns.
+func (k *caseRun) watchRelays(ns string) (pods, claims *watch) {
+	pods, err := k.c.watch(filepath.Join(k.dir, "watches", "pods.json"), "pods", "-n", ns)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	claims, err = k.c.watch(filepath.Join(k.dir, "watches", "claims.json"), "resourceclaims", "-n", ns)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return pods, claims
+}
+
+// waited stops the watches of watchRelays, saves them and returns what
+// they saw of Pod name and its claim.
+func (k *caseRun) waited(pods, claims *watch, name string) Waiter {
+	podsWhole, claimsWhole := pods.stop(), claims.stop()
+	w := Waiter{Whole: podsWhole && claimsWhole}
+	allPods, err := objects[corev1.Pod](pods.file)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	for _, p := range allPods {
+		if p.Name == name {
+			w.Pods = append(w.Pods, p)
+		}
+	}
+	allClaims, err := objects[resourceapi.ResourceClaim](claims.file)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	for _, cl := range allClaims {
+		if len(w.Pods) > 0 && len(cl.OwnerReferences) > 0 && cl.OwnerReferences[0].UID == w.Pods[0].UID {
+			w.Claims = append(w.Claims, cl)
+		}
+	}
+	for i, f := range []string{pods.file, claims.file} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.save(runjson.ID([]string{"watch-pods", "watch-claims"}[i]), "api-snapshot", "watches/"+filepath.Base(f), b)
+	}
+	return w
 }
 
 // state fills s with the inventory, the workers and every Pod, and

@@ -54,6 +54,7 @@ var cases = []struct {
 	run            func(k *caseRun, variant string) []Observation
 }{
 	{"K01", k01Variants, nil, (*caseRun).k01},
+	{"K02", []string{""}, nil, (*caseRun).k02},
 	{"D01", d01Variants, []string{"reply-timeout"}, (*caseRun).d01},
 }
 

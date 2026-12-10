@@ -191,9 +191,10 @@ func (c *cluster) snapshot() ([]byte, error) {
 		"pods,resourceclaims,events,resourceslices,endpointownerships,relayepochs,blockquarantines,nodes,configmaps")
 }
 
-// watch is kubectl get --watch of some objects, written to a file.
+// watch is kubectl get --watch of some objects, written to file.
 type watch struct {
 	cmd  *exec.Cmd
+	file string
 	done chan struct{}
 }
 
@@ -213,7 +214,7 @@ func (c *cluster) watch(file string, args ...string) (*watch, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, errors.Join(err, f.Close())
 	}
-	w := &watch{cmd: cmd, done: make(chan struct{})}
+	w := &watch{cmd: cmd, file: file, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		_ = f.Close()
