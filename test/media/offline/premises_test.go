@@ -98,6 +98,11 @@ func TestInjected(t *testing.T) {
 	block := runjson.Injection{Kind: "port-block", Observer: "nftclock", Observed: true}
 	unseen := func(in runjson.Injection) runjson.Injection { in.Observed = false; return in }
 	running := func(at time.Time) runjson.Injection { in := unseen(stop); in.EMin = &at; return in }
+	died := func(in runjson.Injection) runjson.Injection { in.DiedEvent = new(true); return in }
+	finished := func(in runjson.Injection, ok bool) runjson.Injection {
+		in.FinishedAt = &runjson.FinishedAt{Accepted: ok}
+		return in
+	}
 	for _, tc := range []struct {
 		name string
 		ins  []runjson.Injection
@@ -107,6 +112,10 @@ func TestInjected(t *testing.T) {
 		{"stop not seen", []runjson.Injection{unseen(stop)}, nil},
 		{"running after the BYE", []runjson.Injection{running(t0.Add(time.Second))}, []baseline.Premise{baseline.PremisePidwatchRunning}},
 		{"running only up to the BYE", []runjson.Injection{running(t0.Add(-time.Second))}, nil},
+		{"running, with a died event", []runjson.Injection{died(running(t0.Add(time.Second)))}, nil},
+		{"running, with an accepted FinishedAt", []runjson.Injection{finished(running(t0.Add(time.Second)), true)}, nil},
+		{"running, FinishedAt not accepted", []runjson.Injection{finished(running(t0.Add(time.Second)), false)},
+			[]baseline.Premise{baseline.PremisePidwatchRunning}},
 		{"T5 port-block", []runjson.Injection{pre, block},
 			[]baseline.Premise{baseline.PremisePreBlockLoad, baseline.PremisePreBlockCounter, baseline.PremiseBothLoads}},
 		{"counter unchanged", []runjson.Injection{{Kind: "pre-block", Observer: "nftclock", Observed: true, NFTCounter: &runjson.NFTCounter{}}, block},

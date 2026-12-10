@@ -17,14 +17,23 @@ limitations under the License.
 package offline
 
 import (
+	"bytes"
 	"fmt"
+	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
+
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -109,6 +118,73 @@ func TestNetworkNoSIP(t *testing.T) {
 	want := []string{"sdp ua-a>ua-b void " + why, "sdp ua-b>ua-a void " + why, "packets ua-a>ua-b void " + why, "rtcp ua-a>ua-b void " + why}
 	if !slices.Equal(got, want) {
 		t.Errorf("judgments %q, want %q", got, want)
+	}
+}
+
+// writePcap writes udps to the pcap at name, in the run directory dir.
+func writePcap(t *testing.T, dir, name string, udps []capture.UDP) {
+	t.Helper()
+	var b bytes.Buffer
+	w := pcapgo.NewWriter(&b)
+	if err := w.WriteFileHeader(65535, layers.LinkTypeEthernet); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range udps {
+		frame := gopacket.NewSerializeBuffer()
+		err := gopacket.SerializeLayers(frame, gopacket.SerializeOptions{FixLengths: true},
+			&layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 2}, EthernetType: layers.EthernetTypeIPv4},
+			&layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: u.Src.Addr().AsSlice(), DstIP: u.Dst.Addr().AsSlice()},
+			&layers.UDP{SrcPort: layers.UDPPort(u.Src.Port()), DstPort: layers.UDPPort(u.Dst.Port())}, gopacket.Payload(u.Payload))
+		n := len(frame.Bytes())
+		if err == nil {
+			err = w.WritePacket(gopacket.CaptureInfo{Timestamp: u.At, Length: n, CaptureLength: n}, frame.Bytes())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestUnobserved judges a relay stop pidwatch did not see in a run
+// directory, on the call of directCall: ua-b got the relay's packet
+// 10 ms before the BYE, ua-a none.
+func TestUnobserved(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	udps := directCall()
+	bye := sipMsg("BYE sip:ua-b@10.77.10.22 SIP/2.0", "2 BYE", "10.77.10.21:4000")
+	udps = append(udps, capture.UDP{At: udps[len(udps)-1].At.Add(10 * time.Millisecond), Src: sipA, Dst: sipKam, Payload: bye})
+	writePcap(t, dir, G0aPoints[0].Path, udps)
+	if err := os.WriteFile(filepath.Join(dir, "call.json"), []byte(`{"caller":"ua-a","callee":"ua-b","duration":"20s"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stop := runjson.Injection{ID: "stop", Kind: "stop-relay", Observer: "pidwatch"}
+	r := runjson.Run{Environment: "g0a-podman", Injections: []runjson.Injection{stop},
+		Directions: []runjson.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c1", From: "ua-b", To: "ua-a"}}}
+	in := Input{Dir: dir, Oracle: p, Topology: topology.G0a(), Points: G0aPoints}
+	js, err := Unobserved(in, r)
+	var got []string
+	for _, j := range js {
+		got = append(got, fmt.Sprintf("%s %s %s", j.ID, j.Direction.To, judge.KeyOf(j.Reasons[0])))
+	}
+	want := []string{"injection-preconditions-1 ua-b observation-requirement/injection-event", "injection-preconditions-2 ua-a sample-tolerance/pre-cut"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("judgments %q (%v), want %q", got, err, want)
+	}
+	// An observed stop needs none, and nothing is read.
+	stop.Observed = true
+	r.Injections = []runjson.Injection{stop}
+	if js, err := Unobserved(Input{Dir: t.TempDir()}, r); js != nil || err != nil {
+		t.Errorf("observed stop: %+v (%v), want none", js, err)
 	}
 }
 

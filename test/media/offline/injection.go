@@ -48,9 +48,15 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, 
 		if fa := in.FinishedAt; fa != nil {
 			f.Finished = &judge.Finished{At: fa.Value, StartedAt: fa.StartedAt, ExitCode: fa.ExitCode, Error: fa.Error}
 		}
+		f.DiedEvent = in.DiedEvent != nil && *in.DiedEvent
+		// A stop not observed is read until the BYE.
+		end := f.At.To
+		if !in.Observed {
+			end = call.To
+		}
 		for _, d := range cut(in, c) {
 			relay, ua := legTo(l, c, d.To)
-			f.LastBefore = lastBefore(s.of(d.To), relay, ua, f.At.To)
+			f.LastBefore = lastBefore(s.of(d.To), relay, ua, end)
 			out = append(out, judge.InjectionEvent(d, f, judge.InjectionRules{PreCutTol: ms(tol), WidthMax: widthMax}, call))
 		}
 	}

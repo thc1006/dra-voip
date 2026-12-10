@@ -96,9 +96,10 @@ func captures(hs []runjson.CaptureHealth) (baseline.Premise, bool) {
 }
 
 // injected returns the premises the observers of injections saw: pidwatch
-// saw the relay exit, or still running after end, nftclock loaded T5's
-// rule at 3 s, its counter went up, and it loaded the second rule too.
-// Another injection not observed shows nothing.
+// saw the relay exit, or still running after end with the runtime showing
+// no exit either, nftclock loaded T5's rule at 3 s, its counter went up,
+// and it loaded the second rule too. Another injection not observed shows
+// nothing.
 func injected(injections []runjson.Injection, end time.Time) []baseline.Premise {
 	var out []baseline.Premise
 	seen := func(kind runjson.InjectionKind, observer string) *runjson.Injection {
@@ -115,7 +116,10 @@ func injected(injections []runjson.Injection, end time.Time) []baseline.Premise 
 	for _, in := range injections {
 		// pidwatch watches from before the calls; EMin of a stop it did
 		// not see is when it last saw the relay run.
-		if in.Kind == "stop-relay" && in.Observer == "pidwatch" && !in.Observed && in.EMin != nil && !end.IsZero() && !in.EMin.Before(end) {
+		watched := in.Kind == "stop-relay" && in.Observer == "pidwatch" && !in.Observed && in.EMin != nil && !end.IsZero() && !in.EMin.Before(end)
+		// A died event or an accepted FinishedAt says pidwatch missed the exit.
+		exited := in.DiedEvent != nil && *in.DiedEvent || in.FinishedAt != nil && in.FinishedAt.Accepted
+		if watched && !exited {
 			out = append(out, baseline.PremisePidwatchRunning)
 		}
 	}

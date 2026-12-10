@@ -22,12 +22,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
@@ -222,5 +226,94 @@ func TestVariantT2JBDelay(t *testing.T) {
 	r, err := runjson.Decode(f)
 	if err != nil || r.JBDelay == nil || r.JBDelay.Outcome != "undetermined" || !slices.Equal(measured, stop) {
 		t.Errorf("run.json jbDelay %+v (%v), measured on %+v; want the measured delay of the stop", r.JBDelay, err, measured)
+	}
+}
+
+// TestVariantNoStop writes the run.json of a run whose stop is never
+// observed, of T3 no-stop or of a calibration of M20 stop-relay: runjson
+// refuses it without a judgment of the stop.
+func TestVariantNoStop(t *testing.T) {
+	fakeRun(t, nil, func() {})
+	oracleFile, _ := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	params, _, err := oracle.Load(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noStop, _ := filepath.Abs("../../runjson/testdata/g0a-t3-no-stop.json")
+	runItem = func(_ context.Context, _ *containers.Runtime, _ g0a.Tcpdump, dir, runID string, _ g0a.Call, _ g0a.Bins, _, _ string, _ uint64) (g0a.Session, error) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return g0a.Session{}, err
+		}
+		return g0a.Session{}, os.WriteFile(filepath.Join(dir, g0a.RunIDFile), []byte(runID+"\n"), 0o644)
+	}
+	why := "observation-requirement/injection-event: the relay did not exit: it ran and forwarded until the BYE"
+	var judged offline.Input
+	unobserved = func(in offline.Input, r runjson.Run) ([]judge.Judgment, error) {
+		judged = in
+		var js []judge.Judgment
+		for i, d := range r.Directions {
+			js = append(js, judge.Judgment{ID: fmt.Sprintf("injection-preconditions-%d", i+1), Kind: judge.InjectionPreconditions,
+				Direction: judge.Direction{CallID: d.CallID, From: string(d.From), To: string(d.To)},
+				Result:    judge.InjectionInvalid, Reasons: []string{why}, Evidence: []string{"stop"}})
+		}
+		return js, nil
+	}
+	// The record of the fixture, with what Evidence takes from its input.
+	evidence = func(in g0a.EvidenceInput) (runjson.Run, error) {
+		f, err := os.Open(noStop)
+		if err != nil {
+			return runjson.Run{}, err
+		}
+		defer func() { _ = f.Close() }()
+		r, err := runjson.Decode(f)
+		r.CaseID, r.Variant, r.Purpose, r.OracleSHA256 = in.CaseID, runjson.Variant(in.Variant), in.Purpose, in.OracleSHA256
+		r.Outcome, r.Calibration, r.Judgments = in.Outcome, in.Calibration, nil
+		for _, j := range in.Judgments {
+			r.Judgments = append(r.Judgments, g0a.Judgment(j))
+		}
+		if in.Judgments == nil {
+			r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool { return f.Kind == "analysis" })
+		}
+		return r, err
+	}
+	t.Cleanup(func() { runItem, unobserved = g0a.RunItem, offline.Unobserved })
+	for _, tc := range []struct {
+		args []string
+		// The outcome's reasons; nil for a calibration run, which has no
+		// outcome.
+		reasons []runjson.Reason
+	}{
+		{[]string{"-case", "T3", "-variant", "no-stop"}, []runjson.Reason{"execution/not-judged: g0run does not judge runs", runjson.Reason(why)}},
+		{[]string{"-case", "M20", "-variant", "stop-relay", "-purpose", "calibration"}, nil},
+	} {
+		out := filepath.Join(t.TempDir(), "run")
+		if code, _, stderr := run2(append(append([]string{"variant"}, tc.args...), "-out", out, "-oracle", oracleFile)...); code != 0 {
+			t.Fatalf("%v: exit %d, stderr %q", tc.args, code, stderr)
+		}
+		f, err := os.Open(filepath.Join(out, "run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := runjson.Decode(f)
+		_ = f.Close()
+		if err != nil || len(r.Judgments) != 2 {
+			t.Errorf("%v: run.json judgments %+v (%v); want both directions'", tc.args, r.Judgments, err)
+		}
+		cal := runjson.Calibration{ExcludedReason: "execution/not-judged: g0run does not measure runs"}
+		if tc.reasons == nil && (r.Outcome != nil || r.Calibration == nil || *r.Calibration != cal) {
+			t.Errorf("%v: run.json outcome %+v, calibration %+v; want no outcome and %+v", tc.args, r.Outcome, r.Calibration, cal)
+		}
+		if tc.reasons != nil && (r.Outcome == nil || r.Outcome.Holds || !slices.Equal(r.Outcome.Reasons, tc.reasons)) {
+			t.Errorf("%v: run.json outcome %+v; want reasons %q, not holding", tc.args, r.Outcome, tc.reasons)
+		}
+		if _, err := os.Stat(filepath.Join(out, "analysis.json")); err != nil || judged.Dir != out || !slices.Equal(judged.Points, offline.G0aPoints) {
+			t.Errorf("%v: analysis.json: %v; judged %s at %v, want %s at the bridge", tc.args, err, judged.Dir, judged.Points, out)
+		}
+		if !reflect.DeepEqual(judged.Oracle, params) {
+			t.Errorf("%v: judged with an oracle of revision %d and %d batches; want -oracle's", tc.args, judged.Oracle.Revision, len(judged.Oracle.Batches))
+		}
+		if !reflect.DeepEqual(judged.Topology, topology.G0a()) {
+			t.Errorf("%v: judged on topology %+v; want G0a's", tc.args, judged.Topology)
+		}
 	}
 }

@@ -178,12 +178,56 @@ func load(in Input) (runjson.Run, g0a.Call, []seen, sights, error) {
 	if err != nil {
 		return runjson.Run{}, g0a.Call{}, nil, sight, err
 	}
+	pts, sight, err := points(in)
+	if err != nil {
+		return runjson.Run{}, g0a.Call{}, nil, sight, err
+	}
+	return r, call, pts, sight, nil
+}
+
+// Unobserved judges, as Analyze does, the preconditions of each injection
+// of run r, in in.Dir, that its observer did not see take effect: g0run
+// cannot write run.json without them. It returns none when the capture
+// lacks the SDPs of r's first call, which such an injection cuts.
+func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
+	ins := slices.DeleteFunc(slices.Clone(r.Injections), func(i runjson.Injection) bool { return i.Observed })
+	cs := calls(r.Directions)
+	if len(ins) == 0 || len(cs) == 0 {
+		return nil, nil
+	}
+	call, err := g0a.ReadCall(in.Dir)
+	if err != nil {
+		return nil, err
+	}
+	pts, sight, err := points(in)
+	if err != nil {
+		return nil, err
+	}
+	b, err := in.Oracle.Batch(string(r.Environment))
+	if err != nil {
+		return nil, err
+	}
+	c := cs[0]
+	_, legs := network(in.Topology, cs[:1], call.Duration, pts)
+	l, ok := legs[c.CallID]
+	if !ok {
+		return nil, nil
+	}
+	_, connect, bye, _ := g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
+	js := events(ins, c, l.Legs, sight, b, 0, judge.Interval{From: connect, To: bye})
+	number(js)
+	return js, nil
+}
+
+// points reads the captures of in's points, and which point sees each
+// host.
+func points(in Input) ([]seen, sights, error) {
 	var pts []seen
-	sight = sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints}
+	sight := sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints}
 	for _, p := range in.Points {
 		udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
 		if err != nil {
-			return runjson.Run{}, g0a.Call{}, nil, sight, fmt.Errorf("capture %s: %w", p.ID, err)
+			return nil, sights{}, fmt.Errorf("capture %s: %w", p.ID, err)
 		}
 		pts = append(pts, seen{p, udps, st})
 		sight.legs[p.ID], _ = rtp.Group(p.ID, udps)
@@ -191,10 +235,10 @@ func load(in Input) (runjson.Run, g0a.Call, []seen, sights, error) {
 	}
 	for host, id := range in.HostPoints {
 		if _, ok := sight.legs[id]; !ok {
-			return runjson.Run{}, g0a.Call{}, nil, sight, fmt.Errorf("host %s: no capture point %s", host, id)
+			return nil, sights{}, fmt.Errorf("host %s: no capture point %s", host, id)
 		}
 	}
-	return r, call, pts, sight, nil
+	return pts, sight, nil
 }
 
 // recordingClock says how the recording of UA ua in run r relates to the

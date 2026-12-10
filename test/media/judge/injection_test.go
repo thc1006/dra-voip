@@ -108,6 +108,37 @@ func TestInjectionFinishedAt(t *testing.T) {
 	}
 }
 
+// TestInjectionUnobservedStop finds T3 no-stop's result only when no
+// sign shows the relay exit.
+func TestInjectionUnobservedStop(t *testing.T) {
+	ran := judge.InjectionFacts{ID: "stop-1", Stop: true, LastBefore: msAt(19990),
+		Finished: &judge.Finished{StartedAt: sec(0.5)}}
+	for _, tc := range []struct {
+		name string
+		edit func(*judge.InjectionFacts)
+		want []string
+	}{
+		{"ran until the BYE", func(*judge.InjectionFacts) {}, []string{"observation-requirement/injection-event"}},
+		{"no FinishedAt, as in G0b", func(f *judge.InjectionFacts) { f.Finished = nil },
+			[]string{"observation-requirement/injection-event"}},
+		{"last packet 30 ms before the BYE", func(f *judge.InjectionFacts) { f.LastBefore = msAt(19970) },
+			[]string{"observation-requirement/injection-event"}},
+		{"died event", func(f *judge.InjectionFacts) { f.DiedEvent = true }, []string{"observation-requirement/finished-at"}},
+		{"FinishedAt in the call", func(f *judge.InjectionFacts) { f.Finished = stopFacts.Finished },
+			[]string{"observation-requirement/finished-at"}},
+		{"last packet 31 ms before the BYE", func(f *judge.InjectionFacts) { f.LastBefore = msAt(19969) },
+			[]string{"sample-tolerance/pre-cut"}},
+		{"no packet", func(f *judge.InjectionFacts) { f.LastBefore = time.Time{} }, []string{"sample-tolerance/pre-cut"}},
+	} {
+		f := ran
+		tc.edit(&f)
+		j := judge.InjectionEvent(dir, f, injRules, callSpan)
+		if j.Result != judge.InjectionInvalid || !slices.Equal(keys(j), tc.want) {
+			t.Errorf("%s: %s %q, want injection-invalid %q", tc.name, j.Result, j.Reasons, tc.want)
+		}
+	}
+}
+
 // TestInjectionOutcome fails a seen violation even when the injection
 // was invalid, but not when the event never appeared.
 func TestInjectionOutcome(t *testing.T) {

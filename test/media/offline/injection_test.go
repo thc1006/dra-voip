@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/capture"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
@@ -37,7 +38,8 @@ func TestEvents(t *testing.T) {
 		RelayForCaller: ep("10.77.10.11:20000"), RelayForCallee: ep("10.77.10.11:20002")}
 	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
 	eMin, eMax := t0.Add(8*time.Second), t0.Add(8*time.Second+2*time.Millisecond)
-	// The relay's last packets before E_max: to ua-b 10 ms, to ua-a 100 ms.
+	// The relay's last packets before E_max: to ua-b 10 ms, to ua-a 100 ms;
+	// and before the BYE, 8 ms to each.
 	sent := func(src, dst judge.Endpoint, ats ...time.Duration) rtp.Leg {
 		g := rtp.Leg{Key: rtp.Key{Src: src.RTP, Dst: dst.RTP}}
 		for _, at := range ats {
@@ -45,8 +47,8 @@ func TestEvents(t *testing.T) {
 		}
 		return g
 	}
-	groups := []rtp.Leg{sent(l.RelayForCallee, l.Callee, -30*time.Millisecond, -10*time.Millisecond, 10*time.Millisecond),
-		sent(l.RelayForCaller, l.Caller, -100*time.Millisecond), sent(l.Caller, l.RelayForCaller, -time.Millisecond)}
+	groups := []rtp.Leg{sent(l.RelayForCallee, l.Callee, -30*time.Millisecond, -10*time.Millisecond, 10*time.Millisecond, 11990*time.Millisecond),
+		sent(l.RelayForCaller, l.Caller, -100*time.Millisecond, 11990*time.Millisecond), sent(l.Caller, l.RelayForCaller, -time.Millisecond)}
 	at := sights{legs: map[string][]rtp.Leg{"bridge": groups}, first: "bridge"}
 	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{PortBlock: 40, StopRelay: 120}}
 	call := judge.Interval{From: t0, To: t0.Add(20 * time.Second)}
@@ -63,6 +65,8 @@ func TestEvents(t *testing.T) {
 		{"stop", stop, []string{"holds", "holds"}},
 		{"stop not observed", runjson.Injection{ID: "stop", Kind: "stop-relay"},
 			[]string{"injection-invalid observation-requirement/injection-event", "injection-invalid observation-requirement/injection-event"}},
+		{"stop not observed, died", runjson.Injection{ID: "stop", Kind: "stop-relay", DiedEvent: new(true)},
+			[]string{"injection-invalid observation-requirement/finished-at", "injection-invalid observation-requirement/finished-at"}},
 		{"counter unchanged", runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
 			NFTCounter: &runjson.NFTCounter{Before: 605, After: 605}}, []string{"injection-invalid observation-requirement/nft-counter"}},
 		{"no counter", runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax},
@@ -86,6 +90,55 @@ func TestEvents(t *testing.T) {
 	js := events([]runjson.Injection{stop}, c, l, at, b, 15*time.Millisecond, call)
 	if len(js) != 2 || js[0].Result != judge.Holds || js[1].Direction.To != "ua-a" || judge.KeyOf(js[1].Reasons[0]) != judge.TolerancePreCut {
 		t.Errorf("stop with 40 ms: %+v, want ua-a's direction invalid for pre-cut", js)
+	}
+}
+
+// TestT3NoStop takes T3 no-stop to each outcome: the relay ran and
+// forwarded until the BYE; it stopped forwarding while pidwatch and the
+// runtime saw it run; the runtime saw it exit, which pidwatch missed.
+func TestT3NoStop(t *testing.T) {
+	ep := func(s string) judge.Endpoint { return judge.Endpoint{RTP: netip.MustParseAddrPort(s)} }
+	l := judge.Legs{Caller: ep("10.77.10.21:4000"), Callee: ep("10.77.10.22:4000"),
+		RelayForCaller: ep("10.77.10.11:20000"), RelayForCallee: ep("10.77.10.11:20002")}
+	c := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	call := judge.Interval{From: t0, To: t0.Add(20 * time.Second)}
+	// The relay's last packet to each UA, until when it forwarded.
+	forwarded := func(until time.Time) sights {
+		legs := []rtp.Leg{{Key: rtp.Key{Src: l.RelayForCallee.RTP, Dst: l.Callee.RTP}, Packets: []rtp.Packet{{At: until}}},
+			{Key: rtp.Key{Src: l.RelayForCaller.RTP, Dst: l.Caller.RTP}, Packets: []rtp.Packet{{At: until}}}}
+		return sights{legs: map[string][]rtp.Leg{"bridge": legs}, first: "bridge"}
+	}
+	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{StopRelay: 120}}
+	ran := t0.Add(25 * time.Second)
+	stop := runjson.Injection{ID: "stop", Kind: "stop-relay", Observer: "pidwatch", EMin: &ran,
+		FinishedAt: &runjson.FinishedAt{Reason: "it still runs"}, DiedEvent: new(false)}
+	items := baseline.Items("g0a-podman")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "T3" && it.Variant == "no-stop" })]
+	for _, tc := range []struct {
+		name     string
+		until    time.Duration
+		died     bool
+		holds    bool
+		decision baseline.Decision
+	}{
+		{"pass", 19990 * time.Millisecond, false, true, baseline.Keep},
+		{"fail", 8 * time.Second, false, false, baseline.OracleError},
+		{"void", 19990 * time.Millisecond, true, false, baseline.Rerun},
+	} {
+		in := stop
+		in.DiedEvent = new(tc.died)
+		ins := []runjson.Injection{in}
+		js := events(ins, c, l, forwarded(t0.Add(tc.until)), b, 0, call)
+		seen := baseline.Seen{Judgments: js, Premises: append([]baseline.Premise{baseline.PremiseCapture}, injected(ins, call.To)...)}
+		o, why := baseline.Outcome(it, seen)
+		var notCounted []string
+		for _, r := range o.NotCounted {
+			notCounted = append(notCounted, string(r))
+		}
+		a := baseline.Next(it, baseline.RunResult{Judgments: js, NotCounted: notCounted}, nil)
+		if o.Holds != tc.holds || a.Decision != tc.decision {
+			t.Errorf("%s: holds %v (%s), decision %v, want %v and %v", tc.name, o.Holds, why, a.Decision, tc.holds, tc.decision)
+		}
 	}
 }
 
