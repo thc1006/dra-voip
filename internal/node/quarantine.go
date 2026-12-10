@@ -69,6 +69,20 @@ func (n *Node) quarantine(ctx context.Context, block, from, reason string) error
 	return errors.Join(n.killRelay(epoch), n.blockQuarantine(ctx, event))
 }
 
+// SyncBlockQuarantines creates the BlockQuarantine of each quarantine
+// event that has none yet, as after a failed Create (design L567).
+func (n *Node) SyncBlockQuarantines(ctx context.Context) error {
+	var events []ids.EventID
+	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
+		events, err = tx.tx.UnsyncedEvents(n.Record)
+		return err
+	})
+	for _, event := range events {
+		err = errors.Join(err, n.blockQuarantine(ctx, event))
+	}
+	return err
+}
+
 // killRelay sends SIGKILL through a pidfd to the relay of epoch while it
 // runs (design L295, L722).
 func (n *Node) killRelay(epoch ids.EpochID) error {
@@ -96,7 +110,8 @@ func (n *Node) killRelay(epoch ids.EpochID) error {
 // blockQuarantine creates the BlockQuarantine of event from what state.db
 // keeps of it, unless it did before, and records its name. An object of
 // that name for another node, block or event moves it to the long name; a
-// second collision only warns.
+// second collision warns, and the next round tries again. An old event
+// keeps no reason to create one with, so it is only reported, once.
 func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 	var e state.Event
 	err := n.Ledger.view(func(tx *ledgerTx) error {
@@ -109,6 +124,17 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 	})
 	if err != nil || e.Synced {
 		return err
+	}
+	if e.Old() {
+		if !n.old[event] {
+			slog.Warn("no BlockQuarantine for an event stored without its reason", "block", e.Block, "event", event.String())
+			_ = n.Events.Record("blockquarantine-unknown", map[string]string{"block": e.Block, "event": event.String()})
+		}
+		if n.old == nil {
+			n.old = map[ids.EventID]bool{}
+		}
+		n.old[event] = true
+		return nil
 	}
 	spec := v1alpha1.BlockQuarantineSpec{Node: n.NodeName, Block: e.Block, EventID: event.String(), Reason: e.Reason,
 		BlockState: e.BlockState, ObservedAt: time.Unix(0, e.ObservedAt).UTC().Format(time.RFC3339Nano)}

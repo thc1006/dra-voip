@@ -20,8 +20,11 @@ package node
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -36,14 +39,19 @@ import (
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
-// fakeBlockQuarantines keeps BlockQuarantines by name. onCreate runs
-// first and may put an object under the name.
+// fakeBlockQuarantines keeps BlockQuarantines by name. Create fails with
+// err while it is set; onCreate runs first and may put an object under
+// the name.
 type fakeBlockQuarantines struct {
 	objs     map[string]*v1alpha1.BlockQuarantine
 	onCreate func(*v1alpha1.BlockQuarantine)
+	err      error
 }
 
 func (f *fakeBlockQuarantines) Create(_ context.Context, bq *v1alpha1.BlockQuarantine) (*v1alpha1.BlockQuarantine, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	if f.objs == nil {
 		f.objs = map[string]*v1alpha1.BlockQuarantine{}
 	}
@@ -152,6 +160,81 @@ func TestBlockQuarantineNameCollision(t *testing.T) {
 				t.Errorf("%s: recorded %q, want %s", c.name, got, want)
 			}
 		}
+	}
+}
+
+// A BlockQuarantine whose Create failed is created by a later sync, as of
+// the move to Quarantined; an event once synced is not tried again.
+func TestBlockQuarantineAfterFailedCreate(t *testing.T) {
+	tn := newTestNode(t)
+	relay := sleeper(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID}, nil
+	}
+	alive := true
+	epoch := tn.started(t, &alive)
+	refused := errors.New("refused")
+	tn.bqs.err = refused
+	before := time.Now()
+	if err := tn.quarantine(t.Context(), testBlock, "Starting", "ForeignSocket"); !errors.Is(err, refused) || tn.block(t).State != "Quarantined" {
+		t.Fatalf("quarantine = %v, block %s; want %v and Quarantined", err, tn.block(t).State, refused)
+	}
+	moved := time.Now()
+	if err := tn.SyncBlockQuarantines(t.Context()); !errors.Is(err, refused) {
+		t.Errorf("sync while Create fails = %v, want %v", err, refused)
+	}
+	tn.bqs.err = nil
+	if err := tn.SyncBlockQuarantines(t.Context()); err != nil || len(tn.bqs.objs) != 1 {
+		t.Fatalf("sync = %v, %d BlockQuarantines; want 1", err, len(tn.bqs.objs))
+	}
+	for name, bq := range tn.bqs.objs {
+		s := bq.Spec
+		if s.Reason != "ForeignSocket" || s.BlockState != "Starting" || !slices.Equal(s.Epochs, []string{epoch.String()}) {
+			t.Errorf("spec %+v, want from Starting with epoch %v for ForeignSocket", s, epoch)
+		}
+		if at, err := time.Parse(time.RFC3339Nano, s.ObservedAt); err != nil || at.Before(before) || at.After(moved) {
+			t.Errorf("observedAt %s, want between %v and %v", s.ObservedAt, before, moved)
+		}
+		if e := tn.event(t, bq); e.BlockQuarantine != name || !e.Synced {
+			t.Errorf("event %+v, want %s synced", e, name)
+		}
+	}
+	tn.bqs.err = refused
+	if err := tn.SyncBlockQuarantines(t.Context()); err != nil {
+		t.Errorf("sync after the event is synced = %v, want no Create", err)
+	}
+}
+
+// An event stored before the spec's fields, as origin/main wrote it after
+// a failed Create, gets no BlockQuarantine and is reported once; a later
+// event of the record gets its own.
+func TestBlockQuarantineOldEvent(t *testing.T) {
+	tn := newTestNode(t)
+	old := ids.EventID{1}
+	if err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+		return tx.AddEvent(testRecord, old, state.Event{Block: testBlock})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tn.quarantineLate(t)
+	for range 2 {
+		if err := tn.SyncBlockQuarantines(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want the later event's alone", len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "CleaningDeadline" {
+			t.Errorf("BlockQuarantine for %q, want CleaningDeadline", bq.Spec.Reason)
+		}
+	}
+	if e := tn.event(t, &v1alpha1.BlockQuarantine{Spec: v1alpha1.BlockQuarantineSpec{EventID: old.String()}}); e.Synced {
+		t.Error("the old event is synced")
+	}
+	if c := strings.Count(tn.log.String(), `"kind":"blockquarantine-unknown"`); c != 1 {
+		t.Errorf("old event reported %d times, want once", c)
 	}
 }
 

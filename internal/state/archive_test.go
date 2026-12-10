@@ -142,11 +142,31 @@ func TestEventWithoutAddedFields(t *testing.T) {
 		if err != nil || !ok || !e.Old() || e.Block != testDevice || e.Synced {
 			t.Errorf("Event = %+v, %v, %v; want an old unsynced event of %s", e, ok, err, testDevice)
 		}
+		if got, err := tx.UnsyncedEvents(testRecord); err != nil || !slices.Equal(got, []ids.EventID{testEventID}) {
+			t.Errorf("UnsyncedEvents = %v, %v; want %v", got, err, testEventID)
+		}
 		return tx.ChangeEvent(testRecord, testEventID, func(e *Event) error { e.Synced = true; return nil })
 	})
 	localUpdate(t, db, func(tx *LocalTx) error {
 		if e, _, err := tx.Event(testRecord, testEventID); err != nil || !e.Synced {
 			t.Errorf("Event after the change = %+v, %v; want synced", e, err)
+		}
+		return nil
+	})
+}
+
+func TestUnsyncedEvents(t *testing.T) {
+	localUpdate(t, recordDB(t), func(tx *LocalTx) error {
+		synced := testEvent
+		synced.Synced = true
+		if err := tx.AddEvent(testRecord, ids.EventID{0xef}, synced); err != nil {
+			return err
+		}
+		if got, err := tx.UnsyncedEvents(testRecord); err != nil || !slices.Equal(got, []ids.EventID{testEventID}) {
+			t.Errorf("UnsyncedEvents = %v, %v; want %v", got, err, testEventID)
+		}
+		if got, err := tx.UnsyncedEvents("lab.10.77.0.99"); err != nil || got != nil {
+			t.Errorf("UnsyncedEvents of no record = %v, %v", got, err)
 		}
 		return nil
 	})

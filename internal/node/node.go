@@ -75,6 +75,7 @@ type Node struct {
 	unowned map[uint64]bool               // sockets the last scan found no holder of; the round's own
 	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own
+	old     map[ids.EventID]bool          // old events reported; the round's own
 }
 
 // uidLock returns uid's per-UID lock.
