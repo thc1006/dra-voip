@@ -4,7 +4,9 @@
 # changes a process, and no volume but emptyDir and the ServiceAccount
 # token can put a program in place of the listed one. kubelet restarts a
 # container whose definition changes, whatever the restartPolicy, so an
-# update keeps the images too.
+# update keeps the images. The API keeps the rest of a container, so only
+# a create is checked against relayContainers, and a Pod whose image an
+# upgrade drops can still be updated and deleted.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -25,7 +27,7 @@ spec:
       expression: object.spec.containers + object.spec.?initContainers.orValue([])
   validations:
     - expression: >-
-        variables.containers.all(c, variables.allowed.exists(a, a[0] == [c.image] &&
+        request.operation != 'CREATE' || variables.containers.all(c, variables.allowed.exists(a, a[0] == [c.image] &&
         a[1] == c.?command.orValue([]) && a[2] == c.?args.orValue([]) &&
         a[3] == c.?readinessProbe.?exec.?command.orValue([])))
       message: every container of a relay Pod runs an image, command, args and readiness probe that relayContainers lists
