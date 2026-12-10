@@ -136,6 +136,15 @@ func TestQuarantine(t *testing.T) {
 		}, "void"},
 		{"still Starting after the bound", func(s *Shared) { s.Slices[0].Spec.Devices[0].Taints[0].Value = "Starting" }, "fail"},
 		{"no slice of the node", func(s *Shared) { s.Slices[0].Spec.NodeName = new("worker2") }, "void"},
+		{"Quarantined only in another driver's slice", func(s *Shared) {
+			other := *s.Slices[0].DeepCopy()
+			other.Spec.Driver = "gpu.example.com"
+			s.Slices[0].Spec.Devices[0].Taints[0].Value = "Starting"
+			s.Slices = append(s.Slices, other)
+		}, "fail"},
+		{"taint with another effect", func(s *Shared) {
+			s.Slices[0].Spec.Devices[0].Taints[0].Effect = resourceapi.DeviceTaintEffectNoExecute
+		}, "fail"},
 		{"no BlockQuarantine", func(s *Shared) { s.Quarantines[0].Spec.Block = "a1" }, "fail"},
 		{"no Event", func(s *Shared) { s.Events = nil }, "fail"},
 		{"second bind", func(s *Shared) {

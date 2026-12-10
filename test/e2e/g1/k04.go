@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // Request is a request sent to the API server to see what admission does
@@ -163,10 +164,11 @@ const publishBound = reconcile.Period + 10*time.Second
 // Quarantine judges k04-quarantine: from Mark on, dra-voip-node moves the
 // shared claim's block to Quarantined and no socket set it records lists
 // two sockets on relay-1's gateIngress; a BlockQuarantine and an Event
-// name the block, and at End its device is published with the taint
-// dra.voip/state=Quarantined. A missing taint fails it only when End is
-// publishBound after the BlockQuarantine's time, or there is none; before
-// that, or with no slice of the node, it voids it.
+// name the block, and at End the driver's slice publishes its device
+// with the NoSchedule taint dra.voip/state=Quarantined. A missing taint
+// fails it only when End is publishBound after the BlockQuarantine's
+// time, or there is none; before that, or with no slice of the node, it
+// voids it.
 func Quarantine(s Shared) Observation {
 	c := check{kind: "k04-quarantine"}
 	c.shared(s)
@@ -214,7 +216,7 @@ func Quarantine(s Shared) Observation {
 	case s.End.Before(at.Add(publishBound)):
 		c.voidf("observation-requirement", "the slices were read %s after the quarantine, within the %s a taint may take", s.End.Sub(at), publishBound)
 	default:
-		c.fail("no slice of %s publishes %s with the taint dra.voip/state=Quarantined", s.Node, block)
+		c.fail("no slice of %s publishes %s with the taint dra.voip/state=Quarantined:NoSchedule", s.Node, block)
 	}
 	if !slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == s.Node && q.Spec.Block == block }) {
 		c.fail("no BlockQuarantine names %s on %s", block, s.Node)
@@ -225,11 +227,12 @@ func Quarantine(s Shared) Observation {
 	return c.done()
 }
 
-// stateTaint returns the dra.voip/state taint that the slices of node
-// publish on device block, and whether node has a slice.
+// stateTaint returns the NoSchedule dra.voip/state taint that the
+// driver's slices of node publish on device block, and whether node has
+// such a slice.
 func stateTaint(published []resourceapi.ResourceSlice, node, block string) (state string, seen bool) {
 	for _, sl := range published {
-		if sl.Spec.NodeName == nil || *sl.Spec.NodeName != node {
+		if sl.Spec.Driver != endpoint.DriverName || sl.Spec.NodeName == nil || *sl.Spec.NodeName != node {
 			continue
 		}
 		seen = true
@@ -238,7 +241,7 @@ func stateTaint(published []resourceapi.ResourceSlice, node, block string) (stat
 				continue
 			}
 			for _, t := range d.Taints {
-				if t.Key == "dra.voip/state" {
+				if t.Key == "dra.voip/state" && t.Effect == resourceapi.DeviceTaintEffectNoSchedule {
 					state = t.Value
 				}
 			}
