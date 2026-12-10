@@ -26,7 +26,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"testing"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -36,34 +35,24 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// d01Variants are D01's variants. reply-timeout does not run yet.
+// d01Variants are D01's variants.
 var d01Variants = []string{"reply-timeout", "grpc-replay", "sandbox-recreate"}
 
-// d01 runs a variant of D01 on a cluster of its own. In grpc-replay
-// relay-1 runs on the first worker, and its claim is prepared twice more
-// through dra-voip-node's plugin socket on that node. In
-// sandbox-recreate a Pod that only sleeps runs there instead, and
-// kubelet prepares its claim again when it makes the Pod's sandbox anew.
-func d01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run) VariantRun {
-	r := VariantRun{Run: r0}
-	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
-	head, err := command(root, "git", "rev-parse", "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
-	r.Commits.Analyzer = r.Commits.Test
-	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+// d01 runs a variant of D01. In grpc-replay relay-1 runs on the first
+// worker, and its claim is prepared twice more through dra-voip-node's
+// plugin socket on that node. In sandbox-recreate a Pod that only sleeps
+// runs there instead, and kubelet prepares its claim again when it makes
+// the Pod's sandbox anew.
+func (k *caseRun) d01(variant string) []Observation {
 	worker := k.c.workers[0]
 	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
-		t.Fatal(err)
+		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(120*time.Second, k.published); !ok {
-		t.Fatal("the workers did not publish their devices in 120 s")
+		k.t.Fatal("the workers did not publish their devices in 120 s")
 	}
 	name := "relay-1"
 	if variant == "sandbox-recreate" {
@@ -71,7 +60,7 @@ func d01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 		k.sleeper(worker, k.c.images[3])
 	} else {
 		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
-			t.Fatal(err)
+			k.t.Fatal(err)
 		}
 		k.add("voip-ns1", name, worker)
 	}
@@ -79,7 +68,7 @@ func d01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	if _, ok := waitFor(300*time.Second, func() bool { rl, _ = k.relay("voip-ns1", name); return ready(rl.Pod) }); !ok {
 		k.snapshot("1-not-ready")
 		k.logs()
-		t.Fatalf("%s was not Ready in 300 s", name)
+		k.t.Fatalf("%s was not Ready in 300 s", name)
 	}
 	k.snapshot("1-running")
 	retry := Retry{UID: string(rl.Claim.UID)}
@@ -92,9 +81,9 @@ func d01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 		retry.Replies = k.replay(worker, rl.Claim)
 	}
 	retry.Granted[1], retry.Generation[1], retry.FilesAfter = k.held(worker, paths, "after")
-	b, err := command(root, "podman", "exec", worker, "cat", "/var/lib/kubelet/dra_manager_state")
+	b, err := command(k.c.root, "podman", "exec", worker, "cat", "/var/lib/kubelet/dra_manager_state")
 	if err != nil {
-		t.Fatal(err)
+		k.t.Fatal(err)
 	}
 	k.save("kubelet-dra-checkpoint", "component-log", "kubelet-dra-checkpoint.json", b)
 	retry.Checkpoint = checkpointCDI(b, retry.UID)
@@ -103,13 +92,7 @@ func d01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	if variant == "sandbox-recreate" {
 		retry.Again = PreparedAgain(records[worker], retry.UID, stopped)
 	}
-	r.Observations = SameUID(retry)
-	r.End = time.Now().UTC()
-	r.Judge()
-	if err := r.Write(dir); err != nil {
-		t.Fatal(err)
-	}
-	return r
+	return SameUID(retry)
 }
 
 // replay sends the NodePrepareResources of claim twice to dra-voip-node's

@@ -37,7 +37,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -54,18 +53,8 @@ type caseRun struct {
 	records map[string][]events.Event
 }
 
-// k01 runs a variant of K01 on a cluster of its own and writes its
-// run.json to dir. A failure of the setup stops it without one.
-func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run) VariantRun {
-	r := VariantRun{Run: r0}
-	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
-	head, err := command(root, "git", "rev-parse", "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
-	r.Commits.Analyzer = r.Commits.Test
-	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+// k01 runs a variant of K01.
+func (k *caseRun) k01(variant string) []Observation {
 	first, other := k.c.workers[0], k.c.workers[1]
 	branch := k.del
 	if strings.HasSuffix(variant, "-add") {
@@ -73,20 +62,13 @@ func k01(t *testing.T, root, dir, variant string, imgs []string, r0 runjson.Run)
 	}
 	switch {
 	case variant == "control-trap":
-		r.Observations = k.trap(imgs[2])
+		return k.trap(k.c.images[2])
 	case variant == "control-reclaim":
-		r.Observations = k.reclaim(first, imgs[2])
+		return k.reclaim(first, k.c.images[2])
 	case strings.HasPrefix(variant, "rev-"):
-		r.Observations = k.steps(other, first, branch)
-	default:
-		r.Observations = k.steps(first, other, branch)
+		return k.steps(other, first, branch)
 	}
-	r.End = time.Now().UTC()
-	r.Judge()
-	if err := r.Write(dir); err != nil {
-		t.Fatal(err)
-	}
-	return r
+	return k.steps(first, other, branch)
 }
 
 func (k *caseRun) save(id runjson.ID, kind runjson.FileKind, path string, b []byte) {
