@@ -357,3 +357,21 @@ func TestJudgeRegisterEarly(t *testing.T) {
 		}
 	}
 }
+
+func TestD11Run(t *testing.T) {
+	a := Attempt{CaseID: "D11-G1", Series: 3, PlanSHA256: "p", Attempt: 2}
+	s := runjson.Seed{Value: 7}
+	for _, tc := range []struct {
+		purpose runjson.Purpose
+		role    runjson.Role
+	}{{"formal", "formal"}, {"check", ""}} {
+		r, err := D11Run(tc.purpose, a, "prepared", s)
+		if err != nil || r.Purpose != tc.purpose || r.Role != tc.role || r.Environment != "lab" || r.Variant != "prepared" ||
+			r.Series != 3 || r.Attempt != 2 || r.PlanSHA256 != "p" || r.Seed.Value != 7 {
+			t.Errorf("%s: %+v, %v", tc.purpose, r, err)
+		}
+	}
+	if _, err := D11Run("robustness", a, "prepared", s); err == nil {
+		t.Error("robustness: no error")
+	}
+}

@@ -488,19 +488,8 @@ func journalSpan(dir, machine string) (JournalStart, journalEnd, error) {
 // measured run, after.
 func bridgeNetfilter(s Session, ref func(string) runjson.ID) runjson.BridgeNetfilterState {
 	check := func(h HostFacts, file string) *runjson.BridgeNetfilter {
-		b := h.Bridge
-		names := []string{lab.MediaBridge, lab.MgmtBridge}
-		ok, _ := b.LabOK(names)
-		c := &runjson.BridgeNetfilter{At: h.BridgeAt.UTC(), BrNetfilterLoaded: b.BrNetfilterLoaded, BridgeCtRules: b.BridgeCtRules,
-			NfConntrackBridgeLoaded: b.NFConntrackBridgeLoaded, File: ref(file), OK: ok}
-		if g := b.Global; g != nil {
-			c.Global = &runjson.NFCall{BridgeNfCallIptables: g.IPTables, BridgeNfCallIp6tables: g.IP6Tables, BridgeNfCallArptables: g.ARPTables}
-		}
-		for _, n := range names {
-			f := b.Bridges[n]
-			c.Bridges = append(c.Bridges, runjson.BridgeFlags{Name: n, NFCallIptables: f.IPTables, NFCallIp6tables: f.IP6Tables, NFCallArptables: f.ARPTables})
-		}
-		return c
+		c := h.Bridge.Record(h.BridgeAt, ref(file), []string{lab.MediaBridge, lab.MgmtBridge})
+		return &c
 	}
 	bn := runjson.BridgeNetfilterState{Before: *check(s.Gates.Host, "bridge-netfilter-before")}
 	if s.Measured {

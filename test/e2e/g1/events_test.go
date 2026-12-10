@@ -33,4 +33,11 @@ dravoip-event {"seq":2,"bootID":"b","boottime":7,"realtime":8,"kind":"block-stat
 	if _, err := ReadEvents(strings.NewReader("dravoip-event {\"seq\":\n")); err == nil {
 		t.Error("ReadEvents read a cut event line")
 	}
+	// The observer's record after a hard reset of worker-a, as the lab
+	// left it on 2026-12-10.
+	reset := "dravoip-event {\"seq\":9,\"bootID\":\"old\",\"kind\":\"inotify\",\"data\":{}}\n" + strings.Repeat("\x00", 1325) +
+		"dravoip-event {\"seq\":1,\"bootID\":\"new\",\"kind\":\"start\",\"data\":{}}\n"
+	if got, err := ReadEvents(strings.NewReader(reset)); err != nil || len(got) != 2 || got[1].BootID != "new" || got[1].Seq != 1 {
+		t.Errorf("ReadEvents after zeros: got %+v, %v", got, err)
+	}
 }

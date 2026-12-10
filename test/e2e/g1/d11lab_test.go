@@ -47,21 +47,30 @@ var d11Variants = []string{"starting", "prepared", "register-early"}
 // TestD11 runs D11-G1's variants on the lab in the order the seed draws,
 // each with hack/lab/d11.sh on the lab host LAB_HOST (ssh config
 // LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
-// STAGE there, and writes the attempt's summary.
+// STAGE there, and writes the attempt's summary. A formal run first
+// checks the stage's image records, stageImages, against HEAD.
 //
-//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE
+//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE -purpose=formal
 func TestD11(t *testing.T) {
 	host := os.Getenv("LAB_HOST")
 	if *env != "lab" || *evidence == "" || *stage == "" || host == "" {
 		t.Fatalf("needs -env=lab, -evidence, -stage and LAB_HOST, not %q, %q, %q and %q", *env, *evidence, *stage, host)
 	}
+	if *purpose != "formal" && *purpose != "check" {
+		t.Fatalf("-purpose is %q, want formal or check", *purpose)
+	}
 	dir := filepath.Join(*evidence, "D11-G1")
+	if *purpose == "formal" {
+		formalImages(t, host, dir)
+	}
 	a, s := plan(t, dir, "D11-G1", d11Variants)
 	var runs []string
 	for _, v := range a.Variants {
 		t.Run(v, func(t *testing.T) {
-			r := runjson.Run{CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-				Purpose: "check", Environment: "lab", Seed: &s}
+			r, err := D11Run(runjson.Purpose(*purpose), a, v, s)
+			if err != nil {
+				t.Fatal(err)
+			}
 			vr := d11(t, host, filepath.Join(dir, v), r)
 			t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 		})
@@ -76,7 +85,48 @@ func TestD11(t *testing.T) {
 	t.Logf("D11-G1 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
 }
 
-var stage = flag.String("stage", "", "D11-G1's stage directory on the lab host")
+// formalImages refuses a formal run unless the tree is clean and the
+// images in the stage were built from HEAD, and keeps the stage's records
+// of them in dir/images.
+func formalImages(t *testing.T, host, dir string) {
+	if _, err := command(".", "git", "diff", "--quiet", "HEAD"); err != nil {
+		t.Fatal("a formal run's images are built from HEAD; commit or stash the changes first")
+	}
+	head, err := command(".", "git", "rev-parse", "HEAD")
+	if err == nil {
+		err = os.MkdirAll(filepath.Join(dir, "images"), 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := map[string][]byte{}
+	for _, name := range stageImages {
+		b, err := command(".", "ssh", append(sshArgs(host), "--", "cat", path.Join(*stage, name))...)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, "images", name), b, 0o644)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		records[name] = b
+	}
+	if err := FormalImages(records, strings.TrimSpace(string(head))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sshArgs are ssh's arguments for host, with LAB_SSH_CONFIG if set.
+func sshArgs(host string) []string {
+	if c := os.Getenv("LAB_SSH_CONFIG"); c != "" {
+		return []string{"-F", c, host}
+	}
+	return []string{host}
+}
+
+var (
+	stage   = flag.String("stage", "", "D11-G1's stage directory on the lab host")
+	purpose = flag.String("purpose", "check", "D11-G1's purpose: formal or check")
+)
 
 // d11 runs variant r.Variant with d11.sh on host, copies what it
 // collected to dir/raw and judges it.
@@ -89,10 +139,7 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 	}
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
-	ssh := []string{host}
-	if c := os.Getenv("LAB_SSH_CONFIG"); c != "" {
-		ssh = []string{"-F", c, host}
-	}
+	ssh := sshArgs(host)
 	out := path.Join("dra-voip-d11", "runs", string(r.RunID))
 	log, err := command(".", "ssh", append(ssh, "--", path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
 	if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
@@ -103,11 +150,47 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 		t.Fatal(err)
 	}
 	r.Observations = judgeD11(t, &r, dir)
+	recordLab(t, &r, dir)
 	r.End = time.Now().UTC()
 	if err := r.Write(dir); err != nil {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// recordLab sets r's lab block and lab commit from the lab host's state
+// that d11.sh saved in dir/raw/lab, and lists the files the block names.
+func recordLab(t *testing.T, r *VariantRun, dir string) {
+	var steps [2]LabState
+	for i, step := range []string{"before", "after"} {
+		s, err := ReadLabState(func(name string) ([]byte, error) {
+			return os.ReadFile(filepath.Join(dir, "raw", "lab", step, name))
+		})
+		if err != nil {
+			t.Errorf("lab state %s: %v", step, err)
+			return
+		}
+		b, err := json.MarshalIndent(s.Bridge, "", "  ")
+		if err == nil {
+			err = r.Save(dir, runjson.ID("bridge-netfilter-"+step), "bridge-netfilter", "lab/"+step+"/bridge-netfilter.json", append(b, '\n'))
+		}
+		// The qdiscs show that no netem was applied.
+		if q, qerr := os.ReadFile(filepath.Join(dir, "raw", "lab", step, "qdiscs.txt")); err == nil {
+			err = errors.Join(qerr, r.Save(dir, runjson.ID("qdiscs-"+step), "harness-log", "raw/lab/"+step+"/qdiscs.txt", q))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps[i] = s
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "raw", "lab", "before", "nft-ruleset.txt"))
+	if err == nil {
+		err = r.Save(dir, "nft-ruleset", "nft-ruleset", "raw/lab/before/nft-ruleset.txt", b)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Lab, r.Commits.Lab = D11Lab(steps[0], steps[1]), steps[0].Commit
 }
 
 // judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,

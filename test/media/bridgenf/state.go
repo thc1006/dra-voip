@@ -20,6 +20,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // State is one bridge netfilter reading of a host.
@@ -77,6 +80,22 @@ func (s State) LabOK(bridges []string) (bool, []string) {
 		why = append(why, "a bridge family rule or object uses ct")
 	}
 	return len(why) == 0, why
+}
+
+// Record is s as run.json keeps it, read at at and saved in file: the
+// flags of bridges in that order, and whether LabOK passes them.
+func (s State) Record(at time.Time, file runjson.ID, bridges []string) runjson.BridgeNetfilter {
+	ok, _ := s.LabOK(bridges)
+	c := runjson.BridgeNetfilter{At: at.UTC(), BrNetfilterLoaded: s.BrNetfilterLoaded, BridgeCtRules: s.BridgeCtRules,
+		NfConntrackBridgeLoaded: s.NFConntrackBridgeLoaded, File: file, OK: ok}
+	if g := s.Global; g != nil {
+		c.Global = &runjson.NFCall{BridgeNfCallIptables: g.IPTables, BridgeNfCallIp6tables: g.IP6Tables, BridgeNfCallArptables: g.ARPTables}
+	}
+	for _, n := range bridges {
+		f := s.Bridges[n]
+		c.Bridges = append(c.Bridges, runjson.BridgeFlags{Name: n, NFCallIptables: f.IPTables, NFCallIp6tables: f.IP6Tables, NFCallArptables: f.ARPTables})
+	}
+	return c
 }
 
 // Changed returns the names of the fields that differ. It sees only net

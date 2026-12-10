@@ -18,6 +18,7 @@ package g1
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"path"
 	"slices"
@@ -438,4 +439,19 @@ func d11Voids(obs []Observation) []runjson.Reason {
 		}
 	}
 	return voids
+}
+
+// D11Run is the run.json of D11-G1's variant v in attempt a before it
+// runs. A formal run counts for the case's verdict; a check run does not.
+func D11Run(purpose runjson.Purpose, a Attempt, v string, s runjson.Seed) (runjson.Run, error) {
+	r := runjson.Run{CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
+		Purpose: purpose, Environment: "lab", Seed: &s}
+	switch purpose {
+	case "formal":
+		r.Role = "formal"
+	case "check":
+	default:
+		return r, fmt.Errorf("purpose %q is not formal or check", purpose)
+	}
+	return r, nil
 }

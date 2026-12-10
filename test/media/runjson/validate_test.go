@@ -1779,6 +1779,13 @@ func TestNetemRecords(t *testing.T) {
 	if err := r.Validate(); strings.Contains(fmt.Sprint(err), "netem") {
 		t.Errorf("a G0b T1 without netem: %v", err)
 	}
+	// D11-G1 resets a VM and makes no call.
+	r = fixture(t, "lab-formal")
+	none(&r)
+	r.CaseID, r.UAs = "D11-G1", nil
+	if err := r.Validate(); strings.Contains(fmt.Sprint(err), "netem") {
+		t.Errorf("a lab run without calls: %v", err)
+	}
 }
 
 // A G0b run keeps its gates, verdict and readings of the lab as records.

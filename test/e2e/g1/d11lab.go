@@ -1,0 +1,125 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// LabState is the lab host as hack/lab/d11.sh saved it at one step of a
+// D11-G1 variant: when, its bridge netfilter reading, the hash of the
+// host's state and the commit the lab was built from.
+type LabState struct {
+	At         time.Time
+	Bridge     bridgenf.State
+	HostSHA256 runjson.SHA256
+	Commit     runjson.Commit
+}
+
+// labBridges are the bridges of the lab.
+var labBridges = []string{lab.MediaBridge, lab.MgmtBridge}
+
+// ReadLabState reads a step's state from the files d11.sh saved for it;
+// read returns a file's bytes by name.
+func ReadLabState(read func(name string) ([]byte, error)) (LabState, error) {
+	var errs []error
+	file := func(name string) []byte {
+		b, err := read(name)
+		errs = append(errs, err)
+		return b
+	}
+	text := func(name string) string { return strings.TrimSpace(string(file(name))) }
+	var s LabState
+	var err error
+	s.At, err = time.Parse(time.RFC3339Nano, text("at.txt"))
+	errs = append(errs, err)
+	s.HostSHA256, s.Commit = runjson.SHA256(text("host-state-sha256.txt")), runjson.Commit(text("lab-commit.txt"))
+	b := &s.Bridge
+	b.BrNetfilterLoaded, b.NFConntrackBridgeLoaded = bridgenf.ParseLsmod(text("lsmod.txt"))
+	calls := map[string]string{}
+	for l := range strings.Lines(text("bridge-nf-call.txt")) {
+		if name, v, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
+			calls[name] = v
+		}
+	}
+	b.Global, err = bridgenf.ReadGlobal(func(name string) ([]byte, error) {
+		if v, ok := calls[name]; ok {
+			return []byte(v), nil
+		}
+		return nil, fs.ErrNotExist
+	})
+	errs = append(errs, err)
+	b.Bridges = map[string]bridgenf.Flags{}
+	for _, br := range labBridges {
+		name, f, err := bridgenf.ParseLink(file("link-" + br + ".json"))
+		b.Bridges[name] = f
+		errs = append(errs, err)
+	}
+	b.BridgeCtRules, err = bridgenf.BridgeCtRules(file("bridge-ruleset.json"))
+	return s, errors.Join(append(errs, err)...)
+}
+
+// D11Lab is the lab block of a D11-G1 run from the lab host before and
+// after it. The run's files hold the lab's nft table as nft-ruleset and
+// the two bridge netfilter readings as bridge-netfilter-before and
+// bridge-netfilter-after. D11-G1 applies no netem.
+func D11Lab(before, after LabState) *runjson.Lab {
+	a := after.Bridge.Record(after.At, "bridge-netfilter-after", labBridges)
+	return &runjson.Lab{NFTRuleset: "nft-ruleset", HostStateSHA256: before.HostSHA256,
+		BridgeNetfilter: runjson.BridgeNetfilterState{Before: before.Bridge.Record(before.At, "bridge-netfilter-before", labBridges),
+			After: &a, Changed: len(bridgenf.Changed(before.Bridge, after.Bridge)) > 0}}
+}
+
+// stageImages are the records of the images in D11-G1's stage: one by
+// hack/build-images.sh for each Go image, and the go version -m output
+// of the dravoip_faults binary that register-early's node image adds.
+var stageImages = []string{"dra-voip-node.json", "voip-controller.json", "voip-relay.json", "dra-voip-node-faults.buildinfo"}
+
+// FormalImages checks that the stage's records, by name, are of images
+// built from commit head, as a formal run needs.
+func FormalImages(records map[string][]byte, head string) error {
+	var errs []error
+	for _, name := range stageImages {
+		b, ok := records[name]
+		if !ok {
+			errs = append(errs, fmt.Errorf("no %s", name))
+			continue
+		}
+		if strings.HasSuffix(name, ".buildinfo") {
+			for _, l := range []string{"-tags=dravoip_faults", "vcs.revision=" + head, "vcs.modified=false"} {
+				if !strings.Contains(string(b), "\tbuild\t"+l+"\n") {
+					errs = append(errs, fmt.Errorf("%s lacks %s", name, l))
+				}
+			}
+			continue
+		}
+		var rec struct{ Upstream struct{ Commit string } }
+		if err := json.Unmarshal(b, &rec); err != nil || rec.Upstream.Commit != head {
+			errs = append(errs, fmt.Errorf("%s is of commit %q, not %s: %v", name, rec.Upstream.Commit, head, err))
+		}
+	}
+	return errors.Join(errs...)
+}
