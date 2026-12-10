@@ -38,7 +38,7 @@ func TestParseQuery(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(q.Medias, want) {
 		t.Errorf("parseQuery = %+v, %v, want %+v", q.Medias, err, want)
 	}
-	for _, bad := range []string{reply[:len(reply)-1], reply + "x", "d4:tags", "d4:tagsi1ee", "di1ei2ee"} {
+	for _, bad := range []string{reply[:len(reply)-1], reply + "x", "d4:tags", "d4:tagsi1ee", "di1ei2ee", "9223372036854775807:x", "2147483647:x"} {
 		if _, err := parseQuery([]byte(bad)); err == nil {
 			t.Errorf("parseQuery(%q) took it", bad)
 		}
