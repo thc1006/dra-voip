@@ -1,0 +1,402 @@
+# Architecture
+
+Last reviewed on 2026-12-10, with part of G1 merged into `main`.
+
+DRA VoIP gives each RTPengine relay a fixed endpoint block: an address on one
+node, a UDP media range, a gate port that receives Kamailio's commands, and a
+backend port between the gate and RTPengine. A relay writes the block's
+advertised address and media ports into the SDP of its calls, and Kamailio's
+rtpengine module sends each call's later commands to the relay that took it. A
+block must therefore stay the same while a call uses it, and must not go to a
+second relay while the first may still send or receive media.
+
+Kubernetes Dynamic Resource Allocation (DRA) decides which block each relay's
+ResourceClaim is allocated. Whether the claim may use it is decided by
+`dra-voip-node`, the node driver, from its local state: the state of every block
+it publishes, kept on its disk. Three custom resources connect that local state
+to the cluster:
+
+- `EndpointOwnership` names the machine that may publish the blocks of one
+  address. Without it, a second machine joined under the same node name could
+  publish the same address and ports as free.
+- `RelayEpoch` names one start of one relay on one block. A block keeps its gate
+  port from one relay to the next, and from G2 the epoch lets the gate refuse a
+  command meant for another start.
+- `BlockQuarantine` reports each time a node took a block out of service because
+  it could no longer trust who used the block or that no old call still sends to
+  it. The node's local state records the quarantine first, and the node then
+  creates the object. In v1 such a block is only retired, so its ports never go
+  to a new call.
+
+Stages: G0 is a media baseline without DRA, G1 the DRA core without media, G2
+adds calls through Kamailio and the gate, G3 faults, G4 other profiles; v1 is
+all five ([acceptance table](docs/acceptance.md)).
+
+## What Kubernetes leaves to the driver
+
+On a normal Pod deletion the kubelet stops every container before it unprepares
+the claim (`SyncTerminatingPod` in
+[`kubelet.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet.go)).
+Otherwise:
+
+- The kubelet may call Prepare more than once for a claim. The plugin library
+  calls the driver "the last line of defense" against two workloads using one
+  device (`DRAPlugin` in
+  [`draplugin.go`](https://github.com/kubernetes/dynamic-resource-allocation/blob/v0.37.3/kubeletplugin/draplugin.go)).
+- The library reads the claim from the API before it takes its lock, and
+  Unprepare takes the lock without reading (`NodePrepareResources`,
+  `NodeUnprepareResources`). If the kubelet gives up on a Prepare after its
+  default 45-second call timeout
+  ([`dra_plugin.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/plugin/dra_plugin.go))
+  and sends Unprepare, the Prepare can reach the driver after the Unprepare.
+- The kubelet unprepares the claims of a Pod it no longer counts as active
+  without waiting for its containers, so after a forced deletion Unprepare can
+  arrive while the relay still runs (`reconcileLoop` in
+  [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/manager.go)).
+  After an unexpected node shutdown, drivers "should not expect
+  `UnprepareNodeResources` to be always called"
+  ([KEP-4381](https://github.com/kubernetes/enhancements/blob/880183cf97e9b175f6c22e454085a88c54959165/keps/sig-node/4381-dra-structured-parameters/README.md#handling-non-graceful-node-shutdowns)).
+- A `NoSchedule` device taint lets Pods that bypass the scheduler start
+  (`DeviceTaintEffectNoSchedule` in
+  [`types.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/api/resource/v1/types.go)).
+  Taints also vanish with their ResourceSlices, which the kubelet deletes when
+  it starts
+  ([`dra_plugin_manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/plugin/dra_plugin_manager.go))
+  and 30 seconds after a driver stops being reachable (`defaultWipingDelay` in
+  [`manager.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/cm/dra/manager.go)).
+- A ResourceSlice for one node's devices names that node by `nodeName`; the DRA
+  API has no field for the machine behind a node name.
+
+So Prepare checks the block's state itself, Unprepare leaves an entry that
+refuses a late Prepare, and `EndpointOwnership` names the machine.
+
+## Components and who writes what
+
+| Component | Runs as | Writes |
+|---|---|---|
+| `dra-voip-node` | DaemonSet with host network and host PID | its local state and its node's ResourceSlices; the status of `EndpointOwnership` while it is the owner; `RelayEpoch`; `BlockQuarantine`; planned for G1: a conflict on an `EndpointOwnership` it finds foreign |
+| `voip-controller` | Deployment, one replica, `Recreate` strategy | the witness in `EndpointOwnership`, relay Pods, the claim template of each managed namespace and the ledger; from G2: drain requests and Kamailio status in `RelayEpoch` |
+| `voip-relay` | PID 1 of each relay container | nothing in the API; it asks `dra-voip-node` to authorize its start, and in the demo it runs RTPengine and the gate |
+| administrator | the `dra-voip-plan` tool | the spec of `EndpointOwnership` |
+
+The ledger is an empty ConfigMap `voip-relays-ledger` that the chart creates in
+each managed namespace and keeps on uninstall
+([`ledgers.yaml`](deployments/helm/dra-voip/templates/ledgers.yaml)). The
+controller records each relay's name there before it creates the Pod, so that a
+deleted relay is not created again. One case still breaks this: if the reply to
+a Pod's create request is lost and the Pod is deleted before the next round, the
+controller sends the request again and makes a second Pod under the same name
+([#1890](https://github.com/thc1006/dra-voip/issues/1890)). In G1 the
+controller reads the relays to create from a ConfigMap `voip-relays` in each
+managed namespace; G2 replaces that input.
+
+`dra-voip-node` keeps its local state in `/var/lib/dra-voip/state.db`, a bbolt
+database. Two locks, both built, keep a second `dra-voip-node` on the machine
+from running: an abstract unix socket `@dra-voip-node` in the host network namespace
+and a flock on `/var/lib/dra-voip/lock` ([`internal/state`](internal/state)).
+
+## A block's states
+
+The local state gives each block a state and a holder, the claim UID that
+Prepare granted it to. Every state except Available carries a `NoSchedule`
+device taint with the key `dra.voip/state`, and so does an Available block while
+the node driver has stopped making the blocks of its address more available; a
+Retired block is not published. Prepare checks the state either way. All of this
+is built except the taint on an Available block. Planned for G1 are that taint
+and, of the moves below, those to Retired, the initialization after a transfer,
+and a quarantine by the reconcile table or for a second Pod.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Available: first initialization, or a new block
+    [*] --> Quarantined: initialization after a transfer
+    Available --> Prepared: Prepare grants it
+    Available --> Retired: marked retired
+    Prepared --> Starting: AuthorizeStart
+    Prepared --> Cleaning: Unprepare before any start
+    Starting --> Serving: ConfirmStart on disk (G2)
+    Starting --> Cleaning: relay ended before ConfirmStart, same boot
+    Starting --> Quarantined: a reboot in between
+    Serving --> Draining: drain started (G2)
+    Serving --> Cleaning: drain finished (G2)
+    Draining --> Cleaning: drain finished (G2)
+    Serving --> Quarantined: any exit until G2, then crash or other exit
+    Draining --> Quarantined: crash or other exit (G2)
+    Cleaning --> Cooling: all evidence on disk
+    Cleaning --> Quarantined: conflicting evidence or deadline
+    Cooling --> Available: cooling over, no inbound packets
+    Cooling --> Retired: cooling over, marked retired
+    Cooling --> Quarantined: inbound packets or counter reset
+    Quarantined --> Retired: marked retired
+```
+
+Blocks also move to Quarantined when the reconcile table quarantines, when a
+second Pod uses the claim, or when a foreign socket holds their ports. In G1 the
+relay sends no `ConfirmStart`; only the demo starts RTPengine, and its block
+stays Starting for the whole call.
+
+Before Cooling, G1 needs evidence that the relay process authorized for the
+epoch has ended and that a complete socket scan finds no socket on the block's
+ports; a block never authorized needs only the scan. The authorized process is
+PID 1 of the relay container's PID namespace (`CheckCaller`), and when it ends
+the kernel kills every other process in that namespace
+(`zap_pid_ns_processes` in
+[`pid_namespace.c`](https://github.com/torvalds/linux/blob/v6.12/kernel/pid_namespace.c)).
+G2 adds evidence from the gate, the relay's journal and Kamailio. Cooling waits
+30 seconds and counts inbound packets on the media range with an nftables
+counter. Only a block retired from Available or at the end of Cooling frees its
+media and backend ports, and a gate port is never given to another block, even
+after its own block retires ([`collision.go`](pkg/endpoint/collision.go)).
+
+## EndpointOwnership
+
+Built: the CRD and its rules, `Evaluate`, the conditional writes, what rows 6
+and 12 of the table do at start and part of rows 5 and 11, and the
+`dra-voip-plan` commands `enroll`, `reenroll`, `add-block`, `retire`,
+`ack-conflicts` and `transfer`. Planned for G1: the rest of the table, including
+what `dra-voip-node` does after a transfer or a retirement.
+
+### A second machine under the same node name
+
+Machine A owns `192.0.2.10` and runs relays with calls. A loses contact with the
+control plane, and an operator joins machine B under A's node name with the same
+address. Without `EndpointOwnership`, B's driver starts with an empty local
+state, finds no socket on the ports and publishes every block as free, and two
+machines offer the same address and ports. With it, B finds that the owner's
+machine UUID is not its own, so `Evaluate` returns row 3 and B's `dra-voip-node`
+stops with an error before it registers or publishes anything. This needs B to
+report a machine UUID other than A's. In the design B also appends a conflict,
+and A, when it next reads `EndpointOwnership` before a Prepare, sees the
+unacknowledged conflict and stops making blocks more available while its relays
+keep running. A's side is built: a change that makes a block more available
+fails on a record with an unacknowledged conflict. No code appends a conflict
+yet. To check:
+`Evaluate` returns row 3 for a foreign owner and row 4 for an unacknowledged
+conflict (`TestRows1To4` in [`internal/reconcile`](internal/reconcile)).
+
+### How it works
+
+There is one cluster-scoped `EndpointOwnership` for each `realm` (a scope in
+which addresses must not collide) and `localIP` (the address RTPengine binds
+to), named `<realm>.<localIP>`
+([CRD](deployments/helm/dra-voip/crds/endpointownerships.yaml)). The
+administrator writes the blocks and a list of owners; the last owner is current.
+Each owner names a machine UUID, a node name and an incarnation that each
+transfer raises by one. The machine UUID is taken from outside the machine, for
+example from the hypervisor. The owner's `dra-voip-node` writes the status: a
+generation of its local state, a random `bootNonce` per boot and a new `writeID`
+per write.
+
+A change that makes a block more available, such as a grant, is first written to
+`EndpointOwnership` on the resourceVersion the node driver read, and only if the
+object still shows this machine as owner, this boot's `bootNonce`, a `writeID`
+this machine wrote and no unacknowledged conflict. It also needs a fresh
+witness: the controller's count of live Kamailio dialogs on this address. Other
+changes reach `EndpointOwnership` later.
+
+The node driver compares its local state with `EndpointOwnership`, and the
+first matching row of a table decides
+([`Evaluate`](internal/reconcile/table.go)). The design runs this at start,
+after a write with an unknown outcome, and periodically. On `main` it runs at
+start, where a row other than 5, 6, 11 and 12 stops `dra-voip-node` with an
+error before it registers; later rounds use it only to write this boot's
+`bootNonce` back on row 12. In the design, if `EndpointOwnership` looks older,
+for example after an etcd restore, the node driver stops making blocks more
+available, keeps its relays running and writes its values back, or waits for
+the administrator to enroll the address again when the object is gone or older
+than the last transfer. If the local state looks older or foreign, it
+quarantines every block of the address and stops its relays. The way out is a
+`transfer` to a new incarnation after the administrator has fenced every other
+copy of the machine; the new owner starts with every block Quarantined.
+
+On every update, the CRD keeps `realm` and `localIP` fixed, lets blocks and
+owners only be appended, and lets the generation go down only when the writer's
+incarnation goes up. Kubernetes does not apply these rules to a create, so a
+re-created object or a restored etcd starts from whatever the new object holds;
+the table handles that case.
+
+### What it does not do
+
+A copy of the machine that cannot reach the API and was never fenced is not
+detected, so no machine may be copied or restored before it is fenced. If etcd
+and the local state both go back, only the witness can tell, and only while
+Kamailio still has a call on the address. The controller does not read Kamailio
+yet: with `--witness-source kamailio` it exits with an error, and with `none`,
+as in the demo, it answers every request with an empty witness marked
+`source: none`, so G1 does not detect this case.
+
+## RelayEpoch
+
+Built: the CRD and its rules, `CheckCaller`, start authorization, the objects,
+epoch retirement, and the node driver's answers to `ConfirmStart` and
+`RetireEpoch`, which no relay sends yet. From G2: the gate's check.
+
+### A second relay on the same block
+
+A relay Pod is force-deleted during calls while its RTPengine still runs, and
+Unprepare can come at once. A naive driver frees the block for a second relay,
+and binding the media ports would not stop the second RTPengine: RTPengine sets
+`SO_REUSEADDR` on the sockets it binds through `open_socket` in
+[`lib/socket.c`](https://github.com/sipwise/rtpengine/blob/mr26.0.1.30/lib/socket.c),
+its media ports among them, and Linux lets two UDP sockets in one network
+namespace that both set it bind the same address and port (`udp_lib_lport_inuse`
+in [`udp.c`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp.c)).
+
+In this design the block returns to Available only once the first relay's
+PID 1 has ended and no socket holds its ports, so Prepare refuses a new claim on
+it. Once a claim is authorized, another process of it that passes the caller
+check gets `AlreadyAuthorized`, and the gate port, bound without
+`SO_REUSEADDR`, cannot be bound twice in the host network namespace. From G2
+Kamailio sends the claim UID and epoch with every command of a call. The gate
+will refuse a pair that is not its own, so a command for one start cannot act on
+a later start on the same gate port. The gate on `main` forwards each command
+unchanged. To check: start authorization is tested by `TestAuthorizeRefusals`
+in [`internal/node`](internal/node), and its caller check by
+`TestCheckCallerRejects` in [`internal/proc`](internal/proc).
+
+### How it works
+
+A `RelayEpoch` is one start of one relay on one block
+([CRD](deployments/helm/dra-voip/crds/relayepochs.yaml)). Its epoch is a 128-bit
+random value: it identifies a start but does not order two starts, and the local
+state says which one is current. The CRD lets its phase only move forward.
+
+1. The relay binds its gate port, then asks `dra-voip-node` for `AuthorizeStart`
+   over a unix socket.
+2. The node driver checks through the caller's pidfd that it is PID 1 of a
+   container in the claim's Pod (`CheckCaller`).
+3. It authorizes each claim once, and the same process asking again gets the
+   same epoch. Another process gets `AlreadyAuthorized`, a claim revoked first
+   gets `Revoked`, and a claim that does not hold a Prepared block gets
+   `NotPrepared`. Of these answers, the relay retries only `Unavailable`.
+4. After the local commit it creates the `RelayEpoch` and returns the epoch.
+5. When the relay's PID 1 exits, the node driver retires the epoch itself.
+
+The object carries the epoch out of the node. The controller reads it to
+register the relay in Kamailio (G2), and a transfer reads it to list the old
+incarnation's claims. An object naming an epoch the local state lacks shows that
+the local state went back. The object is not kept for good: once the block is
+granted again, the node driver deletes the objects of its earlier claims. The
+local state keeps every claim UID it granted or revoked permanently, so Prepare
+refuses a claim it granted before and no longer holds, or revoked, such as one
+that an etcd restore brings back.
+
+### What it does not do
+
+Epochs, nonces and write IDs assume that random numbers do not repeat, which on
+a VM restored from a memory snapshot needs a vmgenid device. `Recreate` waits
+for the old controller Pod only during a rollout, so a controller that was
+paused while its replacement took over could still send a late change to
+Kamailio; G2 adds a check for that
+([#1364](https://github.com/thc1006/dra-voip/issues/1364)).
+
+## BlockQuarantine
+
+Built: the CRD and its rules, and the objects. Planned for G1: an object for a
+block quarantined across a reboot
+([#1569](https://github.com/thc1006/dra-voip/issues/1569)), and trying again a
+create request that failed
+([#1895](https://github.com/thc1006/dra-voip/issues/1895)).
+
+### Old RTP after a killed relay
+
+From G2, a relay in Serving is killed during calls, and one call's BYE never
+reaches the far end, which keeps sending RTP to the block's media ports. Without
+quarantine the block is free once the Pod is gone, and a new relay on it sooner
+or later hands that port to a new call and receives the old far end's RTP there.
+With quarantine, the relay did not end with a planned drain, so the block goes
+to Quarantined and a `BlockQuarantine` records why. In the G1 demo the block
+stays Starting, so a relay killed during a demo call takes the block through
+Cleaning to Cooling, where packets that arrive during the 30 seconds move it to
+Quarantined; a far end that stays silent for longer and then sends again is not
+seen. To check: a block retired unclean keeps its ports in
+`TestPublicTupleApproved` and `TestRetiredWithoutStatus`
+([`pkg/endpoint`](pkg/endpoint)).
+
+### How it works
+
+A `BlockQuarantine` holds the block, the reason, the epochs involved, the call
+IDs still open and the block's state, and no one may change it
+([CRD](deployments/helm/dra-voip/crds/blockquarantines.yaml)). Each time a
+block enters Quarantined, except across a reboot, `dra-voip-node` records the
+quarantine in its local state, kills the block's relay if one runs and then
+creates one; an object for a new reason found while the block is already
+Quarantined is planned. Only an
+administrator may delete it. The local state stays the authority;
+`BlockQuarantine` explains it to the people who decide on retirement.
+
+### What it does not do
+
+Cooling detects late packets but does not prove that a sender has stopped. v1
+does not isolate media between calls that one relay serves within one epoch:
+RTPengine can give a port of one call to the next, and late RTP of the first
+call can reach the second. This is a known limitation of v1, measured in G3.
+
+## Prepare and Unprepare
+
+Both are built. Prepare first stores its intent, with the bytes of both files,
+in `state.db`. Then it makes the conditional write to `EndpointOwnership`, and
+only after that write takes effect does it write the files; it commits once they
+read back. So a crash at any step resolves on the next attempt. The tests'
+crash points are named after these steps
+([`points.go`](internal/fault/points.go)).
+
+```mermaid
+sequenceDiagram
+    participant L as plugin library
+    participant N as dra-voip-node
+    participant DB as state.db
+    participant API as API server
+    L->>API: GET ResourceClaim, before the library lock
+    L->>N: PrepareResourceClaims, under the lock
+    N->>DB: does this claim already hold the block?
+    Note over N,DB: if so and not revoked, rewrite missing files and return the same CDI ID
+    N->>N: check the claim, revocations, holder, state and sockets
+    N->>DB: write the intent with the bytes of endpoint.json and the CDI spec
+    N->>API: witness request, read EndpointOwnership, update its status
+    N->>N: write the CDI spec and the configuration, read them back
+    N->>DB: commit Prepared
+    N-->>L: CDI device ID
+```
+
+Prepare refuses a claim UID this machine granted before and no longer holds, and
+any revoked one; an incomplete socket scan counts as unknown. After a crash, an
+update that took effect is finished by the next attempt from the stored bytes.
+Every rebuild uses the same bytes, so a rebuilt file matches the one a running
+relay has. An intent from before a reboot, or one whose conditional write was
+never sent, is abandoned.
+
+Unprepare writes a revocation entry, deletes the CDI spec and then the
+configuration directory, and clears the holder last, without an API call: on a
+normal termination the kubelet waits for it before it reports the Pod
+terminated. When an authorized relay still runs, as after a forced deletion,
+Unprepare keeps the configuration directory and its socket until the relay ends.
+A failed step keeps the holder, so other claims are refused until the kubelet
+retries. A never-seen claim UID still gets a revocation entry, which stops the
+late Prepare. The block's state follows the relay, except that a block Prepared
+and never authorized moves to Cleaning.
+
+After a restart of `dra-voip-node` in the same boot, it watches each running
+relay again and serves the socket of each claim it still holds. It does not yet
+check the sockets of those relays
+([#1903](https://github.com/thc1006/dra-voip/issues/1903)) or serve the socket
+of a revoked claim whose relay still runs
+([#1900](https://github.com/thc1006/dra-voip/issues/1900)).
+
+## Tests
+
+Unit tests check the CRD rules in
+[`pkg/apis/dravoip/v1alpha1`](pkg/apis/dravoip/v1alpha1) and the reconcile table
+in [`internal/reconcile`](internal/reconcile) (`TestRowsByOwnership` and the
+`TestRows` tests). End-to-end tests on kind for K01 to K04 and D01 are in
+[`test/e2e/g1`](test/e2e/g1). The cases in
+[`docs/acceptance.md`](docs/acceptance.md) decide when a stage is complete;
+none has a verdict yet.
+
+## Not in this design
+
+- Returning a Quarantined block to service.
+- Keeping a call alive when its relay Pod is killed.
+- Tenants who act in bad faith, and root processes on the node.
+- Fencing at a shared public address, and a handover between two `dra-voip-node`
+  instances during an upgrade (G4).
