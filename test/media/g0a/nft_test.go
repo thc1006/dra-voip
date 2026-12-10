@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -319,5 +320,21 @@ func TestHalfBlockRule(t *testing.T) {
 	want := `add rule inet dravoip in ip saddr 10.77.10.21 udp dport 20000-20255 numgen inc mod 2 == 0 counter drop comment "dravoip:block"`
 	if err != nil || got != want {
 		t.Errorf("HalfBlockRule = %q, %v; want %q", got, err, want)
+	}
+}
+
+// TestAppendReadingsWriteError writes readings to /dev/full, where each
+// write fails.
+func TestAppendReadingsWriteError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "injections"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/full", filepath.Join(dir, "injections", "block.readings.txt")); err != nil {
+		t.Fatal(err)
+	}
+	n := &NFT{dir: dir}
+	if err := n.appendReadings("block", []string{"inject block 1 2"}); !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("appendReadings to /dev/full: %v, want ENOSPC", err)
 	}
 }
