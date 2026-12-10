@@ -56,7 +56,7 @@ func flowName(c Call) string { return c.Callee + " to " + c.Caller + " after the
 func portBlockChecks(udps []capture.UDP, t topology.Topology, c Call, injs []runjson.Injection) []Check {
 	in, inj := blockInjection(injs)
 	leak, flow := Check{Name: leakName(c)}, Check{Name: flowName(c)}
-	callID, legs, ok := sipCall(udps, t, c)
+	callID, legs, ok := SIPCall(udps, t, c)
 	switch {
 	case in == nil || in.EMax == nil:
 		leak.Err, flow.Err = errors.New("no E_max"), errors.New("no E_max")

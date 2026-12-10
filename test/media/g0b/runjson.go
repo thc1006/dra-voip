@@ -199,8 +199,18 @@ func wrapperSignals(name string) []string {
 // tcpdump, whose versions are in t, from the files of the run in dir. A
 // run stopped before its captures has none.
 func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
+	cp, err := hostCapture(dir, lab.MediaBridge, t)
+	if cp == nil || err != nil {
+		return nil, err
+	}
+	return []runjson.Capture{*cp}, nil
+}
+
+// hostCapture is the capture on iface of the run in dir by the lab host's
+// tcpdump, whose versions are in t; nil if the run left none.
+func hostCapture(dir, iface string, t runjson.Tools) (*runjson.Capture, error) {
 	var cr g0a.CaptureRecord
-	_, _, _, record := captureFiles(dir, lab.MediaBridge)
+	pcap, stderr, exit, record := captureFiles(dir, iface)
 	b, err := os.ReadFile(record)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -212,12 +222,11 @@ func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
 		return nil, err
 	}
 	cr.Tcpdump, cr.Libpcap = t.Tcpdump, t.Libpcap
-	cp := g0a.BridgeCapture(dir, cr)
-	if cp == nil {
-		return nil, nil
+	cp := g0a.CaptureOf(cr, g0a.CaptureFiles{ID: "bridge", PCAPID: "bridge-pcap", StderrID: "bridge-stderr", PCAP: pcap, Stderr: stderr, Exit: exit})
+	if cp != nil {
+		cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", iface
 	}
-	cp.Host, cp.Netns, cp.Interface = lab.HostRole, "host", lab.MediaBridge
-	return []runjson.Capture{*cp}, nil
+	return cp, nil
 }
 
 // refs returns a function that gives id back if files has it, or "".

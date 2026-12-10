@@ -176,7 +176,7 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 	}
 	var legs Legs // the first call's
 	for i, c := range calls {
-		callID, l, ok := sipCall(udps, t, c)
+		callID, l, ok := SIPCall(udps, t, c)
 		if i == 0 {
 			legs = l
 		}
@@ -202,13 +202,18 @@ func RecordBridgeCalls(r *runjson.Run, dir string, t topology.Topology, calls []
 		return nil
 	}
 	// The counts stand, but say which capture was not whole.
+	AddIncomplete(r, h.Capture)
+	return nil
+}
+
+// AddIncomplete lists capture id as not whole in each loss count of r.
+func AddIncomplete(r *runjson.Run, id runjson.ID) {
 	for i := range r.Directions {
 		l := &r.Directions[i].Loss
 		for _, x := range []*runjson.LossResult{&l.SenderToRelay, &l.RelayToReceiver, &l.EndToEnd} {
-			x.CaptureIncomplete = []runjson.ID{h.Capture}
+			x.CaptureIncomplete = append(x.CaptureIncomplete, id)
 		}
 	}
-	return nil
 }
 
 // relayPorts are the RTP ports the relay of call callID, c, gave each UA in
@@ -341,7 +346,7 @@ var (
 // run left too little for a valid one: no capture, stderr or promisc
 // reading.
 func captureRecord(in EvidenceInput) *runjson.Capture {
-	c := BridgeCapture(in.Dir, in.Session.Setup.Capture)
+	c := CaptureOf(in.Session.Setup.Capture, bridgeFiles(in.Dir))
 	promisc := promiscSamples(filepath.Join(in.Dir, promiscFile))
 	if c == nil || len(promisc) == 0 {
 		return nil
@@ -356,21 +361,33 @@ func captureRecord(in EvidenceInput) *runjson.Capture {
 	return c
 }
 
-// BridgeCapture returns the record of the bridge capture of the run in
-// dir, which cr recorded, from capture/bridge.pcap and tcpdump's stderr
-// and exit status, or nil if the run left no capture or stderr. The
-// caller says where it ran.
-func BridgeCapture(dir string, cr CaptureRecord) *runjson.Capture {
-	pcap := filepath.Join(dir, "capture/bridge.pcap")
-	stderr, err := os.ReadFile(filepath.Join(dir, "capture/tcpdump.stderr"))
-	_, st, rerr := capture.ReadUDP(pcap)
+// CaptureFiles are a capture's ID and those of its pcap and stderr files
+// in run.json, and the paths of its pcap, tcpdump's stderr and the file
+// with tcpdump's exit status.
+type CaptureFiles struct {
+	ID, PCAPID, StderrID runjson.ID
+	PCAP, Stderr, Exit   string
+}
+
+// bridgeFiles are the files of the bridge capture of the run in dir.
+func bridgeFiles(dir string) CaptureFiles {
+	return CaptureFiles{ID: "bridge", PCAPID: "bridge-pcap", StderrID: "bridge-stderr", PCAP: filepath.Join(dir, "capture/bridge.pcap"),
+		Stderr: filepath.Join(dir, "capture/tcpdump.stderr"), Exit: filepath.Join(dir, "capture/tcpdump.exit")}
+}
+
+// CaptureOf returns the record of the capture in f, which cr recorded,
+// from its pcap and tcpdump's stderr and exit status, or nil if the run
+// left no capture or stderr. The caller says where it ran.
+func CaptureOf(cr CaptureRecord, f CaptureFiles) *runjson.Capture {
+	stderr, err := os.ReadFile(f.Stderr)
+	_, st, rerr := capture.ReadUDP(f.PCAP)
 	if cr.Start.IsZero() || err != nil || rerr != nil {
 		return nil
 	}
-	c := &runjson.Capture{ID: "bridge", Tcpdump: cr.Tcpdump, Libpcap: cr.Libpcap, Snaplen: int(st.Snaplen),
+	c := &runjson.Capture{ID: f.ID, Tcpdump: cr.Tcpdump, Libpcap: cr.Libpcap, Snaplen: int(st.Snaplen),
 		Start: cr.Start, End: cr.End, Stderr: string(stderr), Stop: runjson.CaptureStop{Signal: "none", ExitCode: -1},
 		TailComplete: !st.IncompleteTail, StatsPrinted: tcpdumpCaptured.Match(stderr),
-		PCAP: "bridge-pcap", StderrFile: "bridge-stderr"}
+		PCAP: f.PCAPID, StderrFile: f.StderrID}
 	// libpcap's name, as run.json wants; st.LinkType is gopacket's.
 	if m := tcpdumpLinkType.FindSubmatch(stderr); m != nil {
 		c.LinkType = runjson.LinkType(m[1])
@@ -382,7 +399,7 @@ func BridgeCapture(dir string, cr CaptureRecord) *runjson.Capture {
 		c.Stop.Signal, c.Stop.At = "SIGINT", &cr.SignalAt
 	}
 	// down writes it once tcpdump has exited.
-	if b, err := os.ReadFile(filepath.Join(dir, "capture/tcpdump.exit")); err == nil {
+	if b, err := os.ReadFile(f.Exit); err == nil {
 		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
 			c.Stop.ExitCode = n
 		}
@@ -397,7 +414,7 @@ func BridgeCapture(dir string, cr CaptureRecord) *runjson.Capture {
 		n, _ := strconv.Atoi(string(m[1]))
 		c.DroppedByInterface = &n
 	}
-	if at, ok, err := capture.LastRecordTime(pcap); err == nil && ok {
+	if at, ok, err := capture.LastRecordTime(f.PCAP); err == nil && ok {
 		at = utc(at)
 		c.LastPacketAt = &at
 	}
