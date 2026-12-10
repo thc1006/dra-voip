@@ -102,8 +102,10 @@ type Action struct {
 // Next decides what follows a run of it; done lists the categories of
 // the reruns already made for the same attempt. A rerun always has a
 // reason. It decides the run as Outcome does: a failure that undoes the
-// item stands even with a premise not met, a run that holds is kept, and
-// a missing declared result is an oracle error. A void run is run again.
+// item stands even with a premise not met, a run that lacks a kind it
+// must be judged on does not count for timing and is an oracle error
+// otherwise, a run that holds is kept, and a missing declared result is
+// an oracle error. A void run is run again.
 func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 	a := Action{}
 	for _, j := range r.Judgments {
@@ -122,7 +124,12 @@ func Next(it Item, r RunResult, done []runjson.RerunCategory) Action {
 			return a.environment(it, r, failure, done)
 		}
 	}
+	k, lacks := missing(it, r.Judgments)
 	switch {
+	case !failure && lacks && k == judge.Timing:
+		return a.with(Uncounted, "timing is not judged")
+	case !failure && lacks:
+		return a.with(OracleError, fmt.Sprintf("no %s judgment", k))
 	case failure || held:
 		return a.with(Keep, why)
 	case !seen:

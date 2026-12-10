@@ -102,13 +102,13 @@ func TestRerunHasReason(t *testing.T) {
 		t.Errorf("no packets judgment: %+v, want OracleError", a)
 	}
 	// A void without a reason cannot be recorded as a rerun.
-	if a := Next(itemM01, RunResult{Judgments: []judge.Judgment{jd(judge.Pass, judge.Void)}}, nil); a.Decision != Uncounted {
+	if a := Next(itemM01, RunResult{Judgments: judged(jd(judge.Pass, judge.Void))}, nil); a.Decision != Uncounted {
 		t.Errorf("void without reasons: %+v, want Uncounted", a)
 	}
 }
 
 func TestVoidRerunOnce(t *testing.T) {
-	r := RunResult{Judgments: []judge.Judgment{passVoid, passHolds}}
+	r := RunResult{Judgments: judged(passVoid, passHolds)}
 	if a := Next(itemM01, r, nil); a.Decision != Rerun || a.Category != "void-or-invalid" || !slices.Equal(a.Reasons, passVoid.Reasons) {
 		t.Errorf("first void: %+v, want a void-or-invalid rerun with its reasons", a)
 	}
@@ -117,7 +117,7 @@ func TestVoidRerunOnce(t *testing.T) {
 			t.Errorf("void after %q: %+v, want Uncounted", done, a)
 		}
 	}
-	if a := Next(itemM01, RunResult{Judgments: []judge.Judgment{passHolds}}, nil); a.Decision != Keep {
+	if a := Next(itemM01, RunResult{Judgments: judged(passHolds)}, nil); a.Decision != Keep {
 		t.Errorf("all hold: %+v, want Keep", a)
 	}
 }
@@ -255,6 +255,35 @@ func TestNotRunAgain(t *testing.T) {
 			if a := Next(it, r, nil); a.Decision != Uncounted {
 				t.Errorf("%s, %s: %+v, want Uncounted", it.Declared, s, a)
 			}
+		}
+	}
+}
+
+// TestNextMissingKind decides a run that lacks a kind it must be judged
+// on as Outcome does, though every judgment it has holds.
+func TestNextMissingKind(t *testing.T) {
+	t1 := Item{CaseID: "T1", Variant: "200ms", Declared: "condition"}
+	without := func(k judge.Kind) []judge.Judgment {
+		var js []judge.Judgment
+		for _, kk := range slices.Concat(everyRun, passKinds, []judge.Kind{judge.Timing}) {
+			if kk != k {
+				js = append(js, jd(kk, judge.Holds))
+			}
+		}
+		return js
+	}
+	for _, tc := range []struct {
+		name string
+		it   Item
+		js   []judge.Judgment
+		want Decision
+	}{
+		{"condition without timing", t1, without(judge.Timing), Uncounted},
+		{"pass without recording-length", itemM01, without(judge.RecordingLength), OracleError},
+		{"pass with every kind", itemM01, without(""), Keep},
+	} {
+		if a := Next(tc.it, RunResult{Judgments: tc.js}, nil); a.Decision != tc.want {
+			t.Errorf("%s: %+v, want %v", tc.name, a, tc.want)
 		}
 	}
 }
