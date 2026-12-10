@@ -268,11 +268,12 @@ func TestStaleHolder(t *testing.T) {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}
-	held := []events.Event{refused, unprepared}
-	for i := range held {
-		held[i].Seq = uint64(i + 1)
+	// A fault that did not fire voids the variant, whatever the record.
+	unfired := []events.Event{refused, refused}
+	for i := range unfired {
+		unfired[i].Seq = uint64(i + 1)
 	}
-	if got := StaleHolder(held, blockA, old, taker, 0); got.Result != "void" {
+	if got := StaleHolder(unfired, blockA, old, taker, 0); got.Result != "void" {
 		t.Errorf("fault never fired: %s %q, want void", got.Result, got.Reasons)
 	}
 }

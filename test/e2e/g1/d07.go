@@ -298,6 +298,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 	c := check{kind: "d07-stale-holder-kept"}
 	if hits == 0 {
 		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
+		return c.done()
 	}
 	released := uint64(math.MaxUint64)
 	for i, e := range record {
