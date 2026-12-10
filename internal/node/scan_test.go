@@ -159,6 +159,62 @@ func TestScanSockets(t *testing.T) {
 	}
 }
 
+// A relay of this boot watched again after a restart has its PID namespace
+// back, so the scan judges the sockets of its block: one that no process
+// holds in two scans moves the block to Quarantined.
+func TestScanAfterRewatch(t *testing.T) {
+	tn := newTestNode(t)
+	// Not this process: a quarantine kills the relay.
+	relay := sleeper(t)
+	ns := selfPIDNS(t)
+	tn.Caller = func(int, int, string) (proc.Identity, error) {
+		return proc.Identity{PID: relay.Process.Pid, StartTicks: 7, BootID: testUID, PIDNamespace: ns}, nil
+	}
+	alive := true
+	epoch := tn.started(t, &alive)
+	tn.relays = nil
+	if err := tn.rewatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := tn.relays[epoch].PIDNamespace; got != ns {
+		t.Errorf("relay watched again in PID namespace %d, want %d", got, ns)
+	}
+	nobody := sockdiag.Socket{Proto: sockdiag.UDP, Local: netip.MustParseAddrPort("10.77.0.11:20000"), Inode: 1 << 60}
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: {Complete: true, Sockets: []sockdiag.Socket{nobody}}}
+	for round, want := range []string{"Starting", "Quarantined"} {
+		if err := tn.ScanSockets(t.Context()); err != nil || tn.block(t).State != want {
+			t.Errorf("round %d: %v, block %s, want %s", round+1, err, tn.block(t).State, want)
+		}
+	}
+}
+
+// withPIDNamespace keeps the PID namespace only for a process that still
+// runs as the identity names; a relay that has ended is no error.
+func TestWithPIDNamespace(t *testing.T) {
+	ended := exec.Command("true")
+	if err := ended.Run(); err != nil {
+		t.Fatal(err)
+	}
+	running := sleeper(t)
+	ns := selfPIDNS(t)
+	for _, c := range []struct {
+		name  string
+		pid   int
+		alive bool
+		want  uint64
+	}{
+		{"running", running.Process.Pid, true, ns},
+		{"another process now", running.Process.Pid, false, 0},
+		{"no process", ended.Process.Pid, true, 0},
+	} {
+		n := &Node{Alive: func(proc.Identity) (bool, error) { return c.alive, nil }}
+		id, err := n.withPIDNamespace(proc.Identity{PID: c.pid, StartTicks: 7, BootID: testUID})
+		if err != nil || id.PIDNamespace != c.want {
+			t.Errorf("%s: namespace %d, %v; want %d", c.name, id.PIDNamespace, err, c.want)
+		}
+	}
+}
+
 // A scan records the sockets on a block's ports, with their holders' PID
 // namespaces, when they differ from the last scan's.
 func TestScanSocketSetEvents(t *testing.T) {

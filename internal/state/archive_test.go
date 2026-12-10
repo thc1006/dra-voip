@@ -18,6 +18,8 @@ package state
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -31,7 +33,7 @@ var (
 	testEpochID = ids.EpochID{0xe0}
 	testEpoch   = Epoch{Block: testDevice, ClaimUID: testUID, CallerPID: 4242, CallerStart: 98765, BootID: testBootID, RelayEpoch: "re-" + strings.Repeat("1", 40)}
 	testEventID = ids.EventID{0xee}
-	testEvent   = Event{Block: testDevice, BlockQuarantine: "bq-" + strings.Repeat("2", 64), Synced: false}
+	testEvent   = Event{Block: testDevice, Reason: "ForeignSocket", BlockState: "Starting", Epoch: testEpochID, ObservedAt: 1765353600000000000, BlockQuarantine: "bq-" + strings.Repeat("2", 64), Synced: false}
 	testChange  = Change{Block: testDevice, ToState: "Quarantined", ClaimUID: testUID, Reason: "ForeignSocket"}
 )
 
@@ -89,8 +91,10 @@ func TestEpochsEventsSyncs(t *testing.T) {
 		"epoch name":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: testBootID, RelayEpoch: "re-1"}).checkFields(),
 		"epoch boot":  (&Epoch{Block: testDevice, ClaimUID: testUID, BootID: ""}).checkFields(),
 		"epoch claim": (&Epoch{Block: testDevice, BootID: testBootID}).checkFields(),
-		"event name":  (&Event{Block: testDevice, BlockQuarantine: "re-" + strings.Repeat("2", 64)}).checkFields(),
-		"event block": (&Event{Block: "x"}).checkFields(),
+		"event name":  (&Event{Block: testDevice, Reason: "x", BlockState: "Starting", BlockQuarantine: "re-" + strings.Repeat("2", 64)}).checkFields(),
+		"event block": (&Event{Block: "x", Reason: "x", BlockState: "Starting"}).checkFields(),
+		"event state": (&Event{Block: testDevice, Reason: "x", BlockState: "Ready"}).checkFields(),
+		"event cause": (&Event{Block: testDevice, BlockState: "Starting"}).checkFields(),
 		"change":      (&Change{Block: testDevice, ToState: "Ready", Reason: "x"}).checkFields(),
 		"no reason":   (&Change{Block: testDevice, ToState: "Cleaning"}).checkFields(),
 	} {
@@ -100,6 +104,72 @@ func TestEpochsEventsSyncs(t *testing.T) {
 	}
 	checkZeroRoundTrip(t, Epoch{})
 	checkZeroRoundTrip(t, Event{})
+}
+
+// A quarantine event as origin/main's writer stored it, before the added
+// fields: the bytes of its line in the golden file then. The database stays
+// usable, the event reads as old and unsynced, and a change writes it whole.
+func TestEventWithoutAddedFields(t *testing.T) {
+	path, _ := created(t)
+	events := bs("rec", testRecord, "events")
+	payload := `{"block":"` + testDevice + `","blockQuarantine":"bq-` + strings.Repeat("2", 64) + `","synced":false}`
+	value := Seal(events, testEventID[:], Header{KindEvent, payloadV1, JSON}, []byte(payload))
+	if got := fmt.Sprintf("%x %x", value[:headerLen], value[len(value)-4:]); got != "44560116000101000000008e 6032ddcf" {
+		t.Fatalf("header and crc32c %s, want the golden line's", got)
+	}
+	db, err := bolt.Open(path, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localUpdate(t, db, func(tx *LocalTx) error {
+		if err := tx.CreateRecord(testRecord, Gen{Incarnation: 1}); err != nil {
+			return err
+		}
+		return put(tx.tx, events, testEventID[:], value)
+	})
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if r := Verify(context.Background(), path, testMeta.ProductUUID, 0); r.Verdict != 0 {
+		t.Fatalf("Verify: %+v, want usable", r)
+	}
+	if db, err = bolt.Open(path, 0o600, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	localUpdate(t, db, func(tx *LocalTx) error {
+		e, ok, err := tx.Event(testRecord, testEventID)
+		if err != nil || !ok || !e.Old() || e.Block != testDevice || e.Synced {
+			t.Errorf("Event = %+v, %v, %v; want an old unsynced event of %s", e, ok, err, testDevice)
+		}
+		if got, err := tx.UnsyncedEvents(testRecord); err != nil || !slices.Equal(got, []ids.EventID{testEventID}) {
+			t.Errorf("UnsyncedEvents = %v, %v; want %v", got, err, testEventID)
+		}
+		return tx.ChangeEvent(testRecord, testEventID, func(e *Event) error { e.Synced = true; return nil })
+	})
+	localUpdate(t, db, func(tx *LocalTx) error {
+		if e, _, err := tx.Event(testRecord, testEventID); err != nil || !e.Synced {
+			t.Errorf("Event after the change = %+v, %v; want synced", e, err)
+		}
+		return nil
+	})
+}
+
+func TestUnsyncedEvents(t *testing.T) {
+	localUpdate(t, recordDB(t), func(tx *LocalTx) error {
+		synced := testEvent
+		synced.Synced = true
+		if err := tx.AddEvent(testRecord, ids.EventID{0xef}, synced); err != nil {
+			return err
+		}
+		if got, err := tx.UnsyncedEvents(testRecord); err != nil || !slices.Equal(got, []ids.EventID{testEventID}) {
+			t.Errorf("UnsyncedEvents = %v, %v; want %v", got, err, testEventID)
+		}
+		if got, err := tx.UnsyncedEvents("lab.10.77.0.99"); err != nil || got != nil {
+			t.Errorf("UnsyncedEvents of no record = %v, %v", got, err)
+		}
+		return nil
+	})
 }
 
 func TestClaimEpochs(t *testing.T) {

@@ -170,9 +170,9 @@ func pairedSurrogates(p []byte) error {
 
 var textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
 
-// present checks that raw has every field of t, at every depth, and that
-// none is null; the decoder takes a missing field or null as the zero
-// value.
+// present checks that raw has every field of t, at every depth, but a
+// field tagged added, and that none is null; the decoder takes a missing
+// field or null as the zero value.
 func present(raw []byte, t reflect.Type) error {
 	if string(raw) == "null" {
 		return errors.New("null")
@@ -195,6 +195,9 @@ func present(raw []byte, t reflect.Type) error {
 		for i := range t.NumField() {
 			name := t.Field(i).Tag.Get("json")
 			f, ok := fields[name]
+			if !ok && t.Field(i).Tag.Get("added") != "" {
+				continue
+			}
 			if !ok {
 				return fmt.Errorf("no field %q", name)
 			}
