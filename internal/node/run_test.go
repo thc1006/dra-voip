@@ -1099,6 +1099,36 @@ func TestRunAcrossBootCreateFails(t *testing.T) {
 	}
 }
 
+// A RelayEpoch the API server lost is back after a periodic round.
+func TestRunRecreatesLostRelayEpoch(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
+	rep, err := tn.ask(testUID)
+	if err != nil || rep.Result != authority.OK {
+		t.Fatalf("AuthorizeStart: %+v, %v", rep, err)
+	}
+	name := v1alpha1.RelayEpochName("worker-a", testBlock, rep.Epoch, false)
+	if err := tn.res.Delete(t.Context(), name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		_, err := tn.res.Get(t.Context(), name)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("RelayEpoch %s not created again: %v", name, err)
+		}
+	}
+}
+
 // A failed self check stops the start before the node registers, and
 // names the check (design L209).
 func TestRunSelfCheckFails(t *testing.T) {

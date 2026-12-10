@@ -221,7 +221,7 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	// check decides whether Periodic writes a heartbeat after it.
 	round := func(ctx context.Context) error {
 		err := errors.Join(n.WatchEpochs(ctx), n.Clean(ctx), n.FinishCooling(ctx), n.ScanSockets(ctx), n.SyncBlockQuarantines(ctx),
-			n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube), n.AddBlocks(ctx), pb.publish(ctx, cfg.Kube, n, n.NodeName))
+			n.SyncRelayEpochs(ctx), n.CollectEpochs(ctx), n.reportPodsGone(ctx, cfg.Kube), n.AddBlocks(ctx), pb.publish(ctx, cfg.Kube, n, n.NodeName))
 		if err != nil {
 			slog.Warn("periodic round failed", "err", err)
 		}
