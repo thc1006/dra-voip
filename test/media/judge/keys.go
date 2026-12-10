@@ -92,6 +92,9 @@ const (
 	// ExecutionUAFrameLoss: in a calibration run, a UA logged a lost frame
 	// on a direction no injection cut.
 	ExecutionUAFrameLoss Key = "execution/ua-frame-loss"
+	// ExecutionRecorderOverrun: in a calibration run, a recording ran a
+	// bridge frame or more past its disconnect with no lost or empty frame.
+	ExecutionRecorderOverrun Key = "execution/recorder-overrun"
 	// ExecutionNotJudged: no analyzer has judged the run yet.
 	ExecutionNotJudged Key = "execution/not-judged"
 
@@ -122,7 +125,7 @@ func Keys() []Key {
 		LimitGap, LimitPreInjectionSpan, LimitPreInjectionGap, LimitInjectionWidth,
 		AcceptancePPercent, AcceptanceQPercent, AcceptanceDDir,
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,
-		ExecutionPremise, ExecutionHostStateChange, ExecutionUAFrameLoss, ExecutionNotJudged,
+		ExecutionPremise, ExecutionHostStateChange, ExecutionUAFrameLoss, ExecutionRecorderOverrun, ExecutionNotJudged,
 		PreconditionKernelModule, PreconditionHostState, PreconditionImageID,
 		PreconditionBuildRecord, PreconditionOraclePjmedia, PreconditionHostLoad,
 	}

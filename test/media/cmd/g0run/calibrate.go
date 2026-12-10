@@ -129,14 +129,14 @@ func calibrate(oracleFile, base, dir, out string) error {
 		runs, byID[string(r.RunID)] = append(runs, cr), cr
 		left := slices.ContainsFunc(cr.Reasons, func(s string) bool {
 			k := judge.KeyOf(s)
-			return k == judge.PreconditionHostLoad || k == judge.ExecutionUAFrameLoss
+			return k == judge.PreconditionHostLoad || k == judge.ExecutionUAFrameLoss || k == judge.ExecutionRecorderOverrun
 		})
 		if len(r.Reruns) >= frameLossReruns && left {
 			noisy = append(noisy, attempt(r))
 		}
 	}
 	if len(noisy) > 0 {
-		return fmt.Errorf("the runner is too noisy: lost frames or the load gate left out each of the %d runs of %s", frameLossReruns+1, strings.Join(noisy, ", "))
+		return fmt.Errorf("the runner is too noisy: lost frames, a recorder overrun or the load gate left out each of the %d runs of %s", frameLossReruns+1, strings.Join(noisy, ", "))
 	}
 	b, stops := calib.Compose(b, s.ID, runs)
 	cand, more := calib.Candidate(p, b, s.ID, runs)

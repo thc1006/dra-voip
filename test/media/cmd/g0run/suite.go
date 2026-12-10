@@ -328,7 +328,8 @@ func calibrationItems(items []baseline.Item) []baseline.Item {
 }
 
 // frameLossReruns is how many times a calibration item is run again for
-// a UA's lost frames before the runner counts as too noisy.
+// a UA's lost frames or a recorder overrun before the runner counts as
+// too noisy.
 const frameLossReruns = 3
 
 // measureCalibration measures each run of the calibration suite s in
@@ -361,13 +362,16 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 			res.Reasons = append(res.Reasons, runjson.Reason(why))
 		}
 		// A run started over the load gate is run again, but not a rerun;
-		// once a UA lost frames where nothing cut, up to frameLossReruns
-		// times, whichever of the two left the later runs out.
+		// once a UA lost frames where nothing cut or a recorder overran,
+		// up to frameLossReruns times, whichever left the later runs out.
 		has := func(rs []runjson.Reason, k judge.Key) bool {
 			return slices.ContainsFunc(rs, func(s runjson.Reason) bool { return judge.KeyOf(string(s)) == k })
 		}
-		over, lost := has(res.Reasons, judge.PreconditionHostLoad), has(res.Reasons, judge.ExecutionUAFrameLoss)
-		lossy := lost || slices.ContainsFunc(r.Reruns, func(x runjson.Rerun) bool { return has(x.Reasons, judge.ExecutionUAFrameLoss) })
+		flawed := func(rs []runjson.Reason) bool {
+			return has(rs, judge.ExecutionUAFrameLoss) || has(rs, judge.ExecutionRecorderOverrun)
+		}
+		over, lost := has(res.Reasons, judge.PreconditionHostLoad), flawed(res.Reasons)
+		lossy := lost || slices.ContainsFunc(r.Reruns, func(x runjson.Rerun) bool { return flawed(x.Reasons) })
 		if (over || lost) && (len(r.Reruns) == 0 || lossy && len(r.Reruns) < frameLossReruns) {
 			res.Decision, res.Category = "rerun", "environment"
 		}
