@@ -18,8 +18,6 @@ package pjlog
 
 import (
 	"errors"
-	"fmt"
-	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -113,25 +111,12 @@ func SIPMessages(lines []Line) []SIP {
 	return out
 }
 
-var peerRE = regexp.MustCompile(`, peer=(\S+)$`)
-
-// SendErrors returns the times of the "Error sending RTP" lines of the
-// stream that sent to remote (stream.c L1327 to L1335). Those lines name
-// the stream only by its address in memory, so stdout must hold the call
-// dump pjsua writes at the end of the call, with remote as the audio peer,
-// and all the lines must come from one stream.
-func SendErrors(stdout []Line, remote netip.AddrPort) ([]time.Time, error) {
-	peer := false
-	for _, l := range stdout {
-		for s := range strings.SplitSeq(l.Text, "\n") {
-			if m := peerRE.FindStringSubmatch(s); m != nil && m[1] == remote.String() {
-				peer = true
-			}
-		}
-	}
-	if !peer {
-		return nil, fmt.Errorf("no call dump with peer %v", remote)
-	}
+// SendErrors returns the times of the "Error sending RTP" lines of
+// stdout (stream.c L1327 to L1335), which must all come from one stream:
+// the call's. The SDP says where that stream sends; the call dump cannot,
+// as its peer is where RTP came from, "-" when none did (pjsua_dump.c
+// L289 to L300).
+func SendErrors(stdout []Line) ([]time.Time, error) {
 	var (
 		out    []time.Time
 		stream string

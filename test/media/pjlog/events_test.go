@@ -17,7 +17,6 @@ limitations under the License.
 package pjlog_test
 
 import (
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -92,36 +91,26 @@ func TestJBEvents(t *testing.T) {
 	}
 }
 
-func TestSendErrorsRemote(t *testing.T) {
-	wrong := netip.MustParseAddrPort("10.77.10.99:4000")
+func TestSendErrors(t *testing.T) {
+	// A call to an address it cannot reach, whose dump names no peer as
+	// no RTP came.
 	stdout := line("12:00:01.000", strm, '!', 0, "Error sending RTP: Network is unreachable (PJ_STATUS_FROM_OS(101)) [status=120101]") +
 		line("12:00:01.500", strm, ' ', 0, "Error sending RTP/DTMF end packet: Network is unreachable") +
 		line("12:00:02.020", strm, ' ', 0, "Error sending RTP: Network is unreachable (PJ_STATUS_FROM_OS(101)) [status=120101]") +
-		line("12:00:21.000", "pjsua_media.c", ' ', 7, "  [DISCONNECTED] To: <sip:ua-a@10.77.10.21>") +
-		"    #0 audio PCMU @8kHz, sendrecv, peer=10.77.10.99:4000\n"
+		line("12:00:21.000", "pjsua_media.c", ' ', 7, "  [CONFIRMED] To: <sip:ua-b@10.77.10.22>") +
+		"    #0 audio PCMU @8kHz, sendrecv, peer=-\n"
 	lines := parse(t, stdout)
-	got, err := pjlog.SendErrors(lines, wrong)
+	got, err := pjlog.SendErrors(lines)
 	want := []time.Time{utc("2026-12-05T12:00:01Z"), utc("2026-12-05T12:00:02.020Z")}
 	if err != nil || !slices.EqualFunc(got, want, time.Time.Equal) {
 		t.Errorf("SendErrors = %v, %v, want %v", got, err, want)
 	}
 
-	// The errors are of the stream to the dump's peer only.
-	if got, err := pjlog.SendErrors(lines, netip.MustParseAddrPort("10.77.10.99:400")); err == nil {
-		t.Errorf("another peer: got %v, want an error", got)
-	}
-	if got, err := pjlog.SendErrors(lines[:3], wrong); err == nil {
-		t.Errorf("no dump: got %v, want an error", got)
-	}
 	two := parse(t, stdout+line("12:00:22.000", "strm0x7f5710099990", ' ', 0, "Error sending RTP: Network is unreachable"))
-	if got, err := pjlog.SendErrors(two, wrong); err == nil {
+	if got, err := pjlog.SendErrors(two); err == nil {
 		t.Errorf("two streams: got %v, want an error", got)
 	}
-
-	// A call without send errors has none.
-	quiet := parse(t, line("12:00:21.000", "pjsua_media.c", ' ', 7, "  [DISCONNECTED]")+
-		"    #0 audio PCMU @8kHz, sendrecv, peer=10.77.10.99:4000\n")
-	if got, err := pjlog.SendErrors(quiet, wrong); err != nil || len(got) != 0 {
+	if got, err := pjlog.SendErrors(lines[3:]); err != nil || len(got) != 0 {
 		t.Errorf("no errors: got %v, %v", got, err)
 	}
 }
