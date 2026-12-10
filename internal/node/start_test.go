@@ -677,7 +677,8 @@ func TestReconcileStartEarlierBootRelaxation(t *testing.T) {
 
 // An AuthorizeStart of an earlier boot, whose CAS took effect without an
 // answer, is abandoned at start, and its block goes to Quarantined under
-// the intent's epoch.
+// the intent's epoch. After a failed Create of its BlockQuarantine, the
+// next start goes on and a sync creates it.
 func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 	tn := newStartNode(t)
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
@@ -702,9 +703,16 @@ func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 	}
 	tn.reboot(t)
 	tn.dumps = nil
-	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
-		t.Fatalf("reconcileStart: %v", err)
+	refused := errors.New("refused")
+	tn.bqs.err = refused
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, refused) || !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("reconcileStart = %v, want %v as a retry", err, refused)
 	}
+	tn.bqs.err = nil
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("reconcileStart again: %v", err)
+	}
+	tn.syncAcrossBoot(t, "Prepared", in.Body.Epoch)
 	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 		e, ok, err := tx.Epoch(testRecord, in.Body.Epoch)
 		if b, _, _ := tx.Block(testRecord, testBlock); b.State != "Quarantined" || b.Epoch != in.Body.Epoch || !ok || e.BootID != testUID {
@@ -760,7 +768,7 @@ func (tn *testNode) syncAcrossBoot(t *testing.T, from string, epoch ids.EpochID)
 // of etcd to before the boot, gets this boot's back once the table finds
 // it normal and no intent is open, also with a tightening to sync.
 func TestWriteBackNonce(t *testing.T) {
-	quarantine := reconcile.Change{Block: testBlock, ToState: "Quarantined", Reason: "BootChange"}
+	quarantine := reconcile.Change{Block: testBlock, ToState: "Quarantined", Reason: "StartingAcrossBoot"}
 	for _, c := range []struct {
 		name  string
 		setup func(*testNode) error
