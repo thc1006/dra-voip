@@ -111,7 +111,7 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 	res := grid.Pass(grid.Span{From: w.From, To: w.To}, cells, levels, roles(p, peer), th,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	m.Coverage = analysis.CoverageOf(res)
-	js := judge.Audio(d, d.To+"-wav", res, own, nil)
+	js := judge.Audio(d, d.To+"-wav", judge.CallInterval(time.Unix(0, connect), time.Unix(0, bye)), res, own, nil)
 	for i := range js {
 		js[i] = h.cite(js[i])
 	}

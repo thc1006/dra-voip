@@ -24,13 +24,14 @@ import (
 )
 
 // Audio splits a direction's PASS over its window, res, into its three
-// kinds; own indexes the receiver's own tone. The peer's tone short of
-// P% fails pass. The own tone in a cell or subwindow fails own-frequency,
-// and the third or fourth tone fails crosstalk. A check with nothing
-// seen but short coverage is void. inEvent are the tones that must be
-// absent heard between an event's bounds, in no cell for sure; the check
-// of each is marked.
-func Audio(d Direction, wav string, res grid.PassResult, own int, inEvent []int) []Judgment {
+// kinds; own indexes the receiver's own tone and over is the call on the
+// main time line, their evidence span. The peer's tone short of P% fails
+// pass. The own tone in a cell or subwindow fails own-frequency, and the
+// third or fourth tone fails crosstalk. A check with nothing seen but
+// short coverage is void. inEvent are the tones that must be absent
+// heard between an event's bounds, in no cell for sure; the check of
+// each is marked.
+func Audio(d Direction, wav string, over Interval, res grid.PassResult, own int, inEvent []int) []Judgment {
 	var cover []string
 	for _, r := range res.Reasons {
 		if k := Key(r); k == ObservationCoverage || k == LimitGap {
@@ -38,7 +39,7 @@ func Audio(d Direction, wav string, res grid.PassResult, own int, inEvent []int)
 				res.Participating, res.Nominal, res.LongestUnchecked)))
 		}
 	}
-	pass := Judgment{Direction: d, Kind: Pass, Result: Holds, Evidence: []string{wav}}
+	pass := Judgment{Direction: d, Kind: Pass, Result: Holds, Evidence: []string{wav}, EvidenceFrom: over.From, EvidenceTo: over.To}
 	if slices.Contains(res.Reasons, string(AcceptancePPercent)) {
 		pass.Result, pass.Reasons = Fail, []string{AcceptancePPercent.Reason(fmt.Sprintf("%d of %d participating cells hold the peer's tone", res.WithPeer, res.Participating))}
 	} else if cover != nil {
@@ -46,7 +47,7 @@ func Audio(d Direction, wav string, res grid.PassResult, own int, inEvent []int)
 	}
 	out := []Judgment{pass}
 	for _, k := range []Kind{OwnFrequency, Crosstalk} {
-		j := Judgment{Direction: d, Kind: k, Result: Holds, Evidence: []string{wav}}
+		j := Judgment{Direction: d, Kind: k, Result: Holds, Evidence: []string{wav}, EvidenceFrom: over.From, EvidenceTo: over.To}
 		var hits []grid.Hit
 		for _, h := range res.Hits {
 			if toneKind(h.Tone, own) == k {

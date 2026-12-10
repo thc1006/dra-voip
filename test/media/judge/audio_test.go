@@ -70,9 +70,22 @@ func TestAudio(t *testing.T) {
 			"own-frequency void declared-limit/gap", "crosstalk void declared-limit/gap"}},
 		{"own tone between an event's bounds", clean, []int{1}, []string{"pass holds", "own-frequency holds in-event", "crosstalk holds"}},
 	} {
-		got := audioSummary(judge.Audio(dir, "ua-b/out/rec.wav", tc.res, 1, tc.inEvent))
+		got := audioSummary(judge.Audio(dir, "ua-b/out/rec.wav", judge.Interval{}, tc.res, 1, tc.inEvent))
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestAudioEvidenceWindow gives each check the call as its evidence
+// span, which run.json needs for a failure.
+func TestAudioEvidenceWindow(t *testing.T) {
+	res := grid.PassResult{Result: "fail", Reasons: []string{"content/pass"}, Participating: 150, Nominal: 185, WithPeer: 150,
+		Hits: []grid.Hit{{Cell: 41, Sub: 2, Tone: 3, LevelDb: -9}}}
+	over := judge.Interval{From: msAt(1000), To: msAt(21000)}
+	for _, j := range judge.Audio(dir, "ua-b/out/rec.wav", over, res, 1, nil) {
+		if !j.EvidenceFrom.Equal(over.From) || !j.EvidenceTo.Equal(over.To) {
+			t.Errorf("%s %s from %v to %v, want %v to %v", j.Kind, j.Result, j.EvidenceFrom, j.EvidenceTo, over.From, over.To)
 		}
 	}
 }
@@ -83,7 +96,7 @@ func TestAudio(t *testing.T) {
 func TestEchoOwnFrequencyFails(t *testing.T) {
 	echo := grid.PassResult{Result: "fail", Reasons: []string{"acceptance-limit/p-percent", "content/pass"},
 		Participating: 150, Nominal: 185, Hits: []grid.Hit{{Cell: 10, Sub: -1, Tone: 0}, {Cell: 11, Sub: -1, Tone: 0}}}
-	got := audioSummary(judge.Audio(judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, "ua-a/out/rec.wav", echo, 0, nil))
+	got := audioSummary(judge.Audio(judge.Direction{CallID: "c1", From: "ua-b", To: "ua-a"}, "ua-a/out/rec.wav", judge.Interval{}, echo, 0, nil))
 	want := []string{"pass fail acceptance-limit/p-percent", "own-frequency fail content/own-frequency", "crosstalk holds"}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
