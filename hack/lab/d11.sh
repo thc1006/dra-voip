@@ -25,7 +25,8 @@
 # the records of the new boot. STAGE holds chart/, images/*.oci.tar,
 # images.env (NODE, NODE_FAULTS, CONTROLLER, RELAY: each image's name),
 # and bin/ with manifests, observer, dra-voip-observer.service and
-# prepare (with -unprepare). From the lab lock on, ~/dra-voip-remote/QUIET
+# prepare (with -unprepare). OUT/lab has the lab host's state before and
+# after, and OUT.host what of it names other people's tables. From the lab lock on, ~/dra-voip-remote/QUIET
 # exists, and the remote gate's jobs have ended before the first records.
 # Exit status: 0 when OUT is complete, 75 when the lab is locked or remote
 # jobs did not drain, 1 otherwise.
@@ -150,6 +151,43 @@ probe() {
   on "$a" "sudo test -e /var/run/cdi/dra.voip-claim-$1.json && echo spec; sudo test -d /var/lib/dra-voip/claims/$1 && echo config; echo checked" || true
 }
 
+# lab_state records the lab host into $out/lab/$1 for run.json's lab block:
+# the lab's nft table, the qdiscs of the lab's bridges and their ports,
+# what the bridge netfilter check reads, and the SHA-256 of the host's
+# nftables ruleset, ip rules and routing table 52, as name, size and
+# bytes of each in name order. Those three name other people's tables, so
+# they stay next to OUT, not in it.
+# shellcheck disable=SC2024 # the user writes the files, not root
+lab_state() {
+  local d=$out/lab/$1 h=$out.host/$1 l f
+  mkdir -p "$d"
+  (umask 077 && mkdir -p "$h")
+  date -u +%FT%T.%NZ >"$d/at.txt"
+  jq -r .commit "$build/build.json" >"$d/lab-commit.txt"
+  sudo -n nft -s list table bridge dravoip_lab >"$d/nft-ruleset.txt"
+  sudo -n nft -j list ruleset bridge >"$d/bridge-ruleset.json"
+  lsmod >"$d/lsmod.txt"
+  for f in iptables ip6tables arptables; do
+    f=/proc/sys/net/bridge/bridge-nf-call-$f
+    [[ ! -e $f ]] || echo "${f##*/} $(cat "$f")"
+  done >"$d/bridge-nf-call.txt"
+  for l in lab-media lab-mgmt; do
+    ip -d -j link show "$l" >"$d/link-$l.json"
+    for f in "$l" $(ip -j link show master "$l" | jq -r '.[].ifname'); do
+      echo "dev $f"
+      /usr/sbin/tc qdisc show dev "$f"
+    done
+  done >"$d/qdiscs.txt"
+  sudo -n nft -s list ruleset >"$h/nft-ruleset.txt"
+  ip rule >"$h/ip-rule.txt"
+  # With no table 52, ip prints [] and exits 2.
+  ip -j route show table 52 >"$h/table52.json" || [[ $? == 2 && $(tr -d '[:space:]' <"$h/table52.json") == "[]" ]]
+  for f in "$h"/*; do
+    printf '%s\n%d\n' "${f##*/}" "$(stat -c %s "$f")"
+    cat "$f"
+  done | sha256sum | cut -d' ' -f1 >"$d/host-state-sha256.txt"
+}
+
 # drained waits up to 40 min for the remote gate's jobs to end; QUIET,
 # set with the lab lock and again each time round, keeps new ones from
 # starting. A job's shell that only waits, as one does for QUIET to go,
@@ -203,6 +241,7 @@ printf 'pid %d\ncommand d11 %s\nstate %s\n' $$ "$variant" "$state" >"$HOME/.dra-
 trap 'rm -f ~/dra-voip-remote/QUIET' EXIT
 touch ~/dra-voip-remote/QUIET
 log "QUIET set"
+lab_state before
 install
 if [[ $variant != register-early ]]; then
   log "relay-r, then its Unprepare through the plugin socket"
@@ -295,5 +334,6 @@ if [[ $variant == register-early ]]; then
 fi
 k get events -A -o json >"$out/after/events.json"
 on "$a" 'sudo journalctl -b -u kubelet -u containerd -u dra-voip-observer --no-pager -o short-iso-precise' >"$out/after/journal.txt" || true
+lab_state after
 rm -f ~/dra-voip-remote/QUIET
 log "done"
