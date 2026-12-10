@@ -29,6 +29,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 func TestDaemonSet(t *testing.T) {
@@ -69,11 +71,11 @@ func TestDaemonSet(t *testing.T) {
 	if r.Requests.Cpu().IsZero() || r.Requests.Memory().IsZero() || r.Limits.Cpu().IsZero() || r.Limits.Memory().IsZero() {
 		t.Errorf("resources %+v, want CPU and memory requests and limits", r)
 	}
-	// 9440 is endpoint.NodeReadyzPort, which planners keep free on every node.
-	readyz := corev1.HTTPGetAction{Host: "127.0.0.1", Port: intstr.FromInt32(9440), Path: "/readyz"}
+	readyz := corev1.HTTPGetAction{Host: "127.0.0.1", Port: intstr.FromInt32(endpoint.NodeReadyzPort), Path: "/readyz"}
 	if r := c.ReadinessProbe; r == nil || !reflect.DeepEqual(r.HTTPGet, &readyz) || r.PeriodSeconds != 5 || r.TimeoutSeconds != 2 ||
 		r.FailureThreshold != 3 {
-		t.Errorf("readinessProbe %+v, want GET http://127.0.0.1:9440/readyz every 5 s, 2 s timeout, 3 failures", c.ReadinessProbe)
+		t.Errorf("readinessProbe %+v, want GET http://127.0.0.1:%d/readyz every 5 s, 2 s timeout, 3 failures",
+			c.ReadinessProbe, endpoint.NodeReadyzPort)
 	}
 	if c.LivenessProbe != nil || c.StartupProbe != nil {
 		t.Errorf("liveness probe %+v, startup probe %+v, want none", c.LivenessProbe, c.StartupProbe)

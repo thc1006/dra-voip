@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,12 +180,16 @@ func TestCRDsOnlyInCrdsDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var plurals []string
 	for _, f := range files {
 		plural, _ := strings.CutSuffix(filepath.Base(f), ".yaml")
-		if plural != "endpointownerships" && plural != "relayepochs" && plural != "blockquarantines" {
-			t.Errorf("%s: crds/ holds only the three CRDs", f)
-			continue
-		}
+		plurals = append(plurals, plural)
+	}
+	if want := []string{"blockquarantines", "endpointownerships", "relayepochs"}; !slices.Equal(plurals, want) {
+		t.Fatalf("crds/ holds %q, want %q", plurals, want)
+	}
+	for i, f := range files {
+		plural := plurals[i]
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
