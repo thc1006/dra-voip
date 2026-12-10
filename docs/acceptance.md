@@ -51,7 +51,7 @@ describes.
 | K01 | G1 | Yes | kind | PENDING | | |
 | K02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k02) | |
 | K03 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k03) | |
-| K04 | G1 | Yes | kind | PENDING | | |
+| K04 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#k04) | |
 | D01 | G1 | Yes | kind | PENDING | | |
 | D02 | G1 | Yes | kind | PASS | [G1 baseline](baselines/g1.md#d02) | |
 | D04 | G1 | Yes | kind | PENDING | | |
