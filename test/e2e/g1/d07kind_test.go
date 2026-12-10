@@ -19,6 +19,7 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	planner "github.com/thc1006/dra-voip/internal/plan"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -54,6 +56,9 @@ var d07Files = map[string]string{
 func (k *caseRun) d07(variant string) []Observation {
 	worker := k.c.workers[0]
 	k.inventory()
+	if variant == "force-delete-window" {
+		k.faultImage()
+	}
 	rl := k.relayOn(worker)
 	k.snapshot("1-running")
 	if variant == "force-delete-window" {
@@ -231,13 +236,18 @@ func (k *caseRun) kubeletJournal(node string) string {
 	return string(b)
 }
 
-// stale runs force-delete-window: while dra-voip-node is off node,
-// relay-1's Pod and claim are force-deleted, and a Pod that only sleeps,
-// bound to node, gets a claim whose allocation and reservation the test
-// writes as relay-1's block, as the scheduler would not give a tainted
-// block. Then dra-voip-node comes
-// back. The claim is written before, so that kubelet may prepare it
-// before it sends the Unprepare of relay-1's claim.
+// unprepareFault fails every revocation's write with EIO until
+// faults.json is removed.
+const unprepareFault = `[{"point":"unprepare/revoke-write","action":"error","errno":5,"count":1000}]`
+
+// stale runs force-delete-window on a dra-voip-node built with fault
+// points: while it is off node, relay-1's Pod and claim are
+// force-deleted, and a Pod that only sleeps, bound to node, gets a claim
+// whose allocation and reservation the test identity writes as relay-1's
+// block, as the scheduler would not give a tainted block. Then
+// dra-voip-node comes back with unprepareFault, which keeps kubelet's
+// Unprepare of relay-1's claim failing until the record shows a Prepare
+// of the new claim refused; then the fault goes, for up to 300 s each.
 func (k *caseRun) stale(node string, rl Relay) Observation {
 	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
 	c := check{kind: "d07-stale-holder-kept"}
@@ -270,19 +280,49 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	out, err := k.c.kubectl("patch", "-n", "voip-ns1", "resourceclaim", taker.Claim.Name, "--subresource", "status", "--type", "merge", "-p", string(alloc))
+	out, err := k.c.kubectl("--as", k.allocationWriter(), "patch", "-n", "voip-ns1", "resourceclaim", taker.Claim.Name,
+		"--subresource", "status", "--type", "merge", "-p", string(alloc))
 	k.save("allocation", "harness-log", "allocation.txt", out)
 	if err != nil {
 		k.t.Fatal(err)
 	}
+	if _, err := k.c.exec(node, "sh", "-c", `printf %s "$1" > /var/lib/dra-voip/faults.json`, "fault", unprepareFault); err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("faults", "harness-log", "faults.json", []byte(unprepareFault))
 	k.nodeAway(node, false)
 	if _, ok := waitFor(180*time.Second, func() bool { return k.nodeStarted(node) }); !ok {
 		c.voidf("precondition", "dra-voip-node did not start again on %s", node)
 		return c.done()
 	}
-	waitFor(180*time.Second, func() bool { taker, _ = k.relay("voip-ns1", "sleeper"); return ready(taker.Pod) })
-	k.snapshot("3-taken")
-	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID), 0)
+	// seen reads the record on node without saving it, for an event of
+	// kind for claim: refused by item 3 or 4, or else without an error.
+	seen := func(kind, claim string, refused bool) bool {
+		pods := k.nodePods(node)
+		if len(pods) != 1 {
+			return false
+		}
+		b, _ := k.c.kubectl("logs", "-n", "dra-voip-system", pods[0].Name)
+		record, _ := ReadEvents(bytes.NewReader(b))
+		return slices.ContainsFunc(record, func(e events.Event) bool {
+			var d struct{ Claim, Error string }
+			if e.Kind != kind || json.Unmarshal(e.Data, &d) != nil || d.Claim != claim {
+				return false
+			}
+			if refused {
+				return strings.Contains(d.Error, refusals[0]) || strings.Contains(d.Error, refusals[1])
+			}
+			return d.Error == ""
+		})
+	}
+	waitFor(300*time.Second, func() bool { return seen("prepare-result", string(taker.Claim.UID), true) })
+	if _, err := k.c.exec(node, "rm", "-f", "/var/lib/dra-voip/faults.json"); err != nil {
+		k.t.Fatal(err)
+	}
+	waitFor(300*time.Second, func() bool { return seen("unprepare-result", string(rl.Claim.UID), false) })
+	k.snapshot("3-released")
+	hits := k.faultHits(node, "unprepare/revoke-write")
+	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID), hits)
 }
 
 // record returns node's EndpointOwnership, the one whose last owner it is.
