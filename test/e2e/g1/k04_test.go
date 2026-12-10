@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -26,6 +27,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -87,7 +91,54 @@ func shared() Shared {
 	return Shared{Unbound: true, Node: "worker", Second: second, Before: claim("relay-1-uid"), Whole: true,
 		Claims:  []resourceapi.ResourceClaim{claim("relay-1-uid"), claim("relay-1-uid", "second-uid"), claim("relay-1-uid")},
 		Journal: journalLine(t0.Add(-time.Minute), "") + journalLine(t0.Add(-50*time.Second), "c1") + journalLine(t0.Add(time.Minute), ""),
-		Record:  r, Mark: r[2], End: t0.Add(50 * time.Second)}
+		Record:  r, Mark: r[2], End: t0.Add(50 * time.Second),
+		Gate: files.EndpointListener{BindIP: "10.89.3.2", Port: 25001, Transport: "UDP"}}
+}
+
+// quarantined returns a watch-negative control in which dra-voip-node
+// quarantines a0 as k04-quarantine wants.
+func quarantined() Shared {
+	s := shared()
+	s.Record = append(s.Record, record("a", "", "b", "", "c", "", "d", "",
+		"socket-set", `{"block":"a0","sockets":[{"proto":1,"local":"10.89.3.2:25001","inode":7,"pidNSs":[9]}]}`,
+		"block-state", `{"block":"a0","from":"Starting","to":"Quarantined"}`)[4:]...)
+	sl := slice("worker", "worker", "a0")
+	sl.Spec.Devices[0].Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Quarantined", Effect: resourceapi.DeviceTaintEffectNoSchedule}}
+	s.Slices = []resourceapi.ResourceSlice{sl}
+	s.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker", Block: "a0", Reason: "SecondConsumer"}}}
+	s.Events = []corev1.Event{{Reason: "BlockQuarantined", Message: "a0 has a second consumer"}}
+	return s
+}
+
+func TestQuarantine(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Shared)
+		want   runjson.JudgmentResult
+	}{
+		{"quarantined", func(*Shared) {}, "holds"},
+		{"nothing happens", func(s *Shared) { *s = shared() }, "fail"},
+		{"binding still there", func(s *Shared) { s.Unbound = false }, "void"},
+		{"on another node, nothing happens", func(s *Shared) {
+			*s = shared()
+			s.Second.Spec.NodeName = "worker2"
+		}, "void"},
+		{"record with a gap", func(s *Shared) { s.Record = s.Record[1:] }, "void"},
+		{"not in the record", func(s *Shared) { s.Record = s.Record[:5] }, "fail"},
+		{"slice without the taint", func(s *Shared) { s.Slices[0].Spec.Devices[0].Taints = nil }, "fail"},
+		{"no BlockQuarantine", func(s *Shared) { s.Quarantines[0].Spec.Block = "a1" }, "fail"},
+		{"no Event", func(s *Shared) { s.Events = nil }, "fail"},
+		{"second bind", func(s *Shared) {
+			s.Record = append(s.Record, events.Event{Seq: 7, Kind: "socket-set",
+				Data: json.RawMessage(`{"block":"a0","sockets":[{"proto":1,"local":"10.89.3.2:25001","inode":7},{"proto":1,"local":"10.89.3.2:25001","inode":8}]}`)})
+		}, "fail"},
+	} {
+		s := quarantined()
+		tc.change(&s)
+		if o := Quarantine(s); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
 }
 
 func TestNoSecondPrepare(t *testing.T) {

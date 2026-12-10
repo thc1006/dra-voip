@@ -71,8 +71,7 @@ func Consistency(relays []Bound, published []resourceapi.ResourceSlice) Observat
 // was prepared, lists a socket bound to the listener g. The next claim's
 // relay on block binds the same listener.
 func gateBound(record []events.Event, claim, block string, g files.EndpointListener) bool {
-	proto := map[string]sockdiag.Proto{"UDP": sockdiag.UDP, "TCP": sockdiag.TCP}[g.Transport]
-	local := net.JoinHostPort(g.BindIP, strconv.FormatInt(g.Port, 10))
+	proto, local := socketOf(g)
 	prepared := false
 	for _, e := range record {
 		var d struct {
@@ -103,6 +102,12 @@ func gateBound(record []events.Event, claim, block string, g files.EndpointListe
 		}
 	}
 	return false
+}
+
+// socketOf returns the protocol and local address of a socket bound to
+// listener g, as a socket-set event lists them.
+func socketOf(g files.EndpointListener) (sockdiag.Proto, string) {
+	return map[string]sockdiag.Proto{"UDP": sockdiag.UDP, "TCP": sockdiag.TCP}[g.Transport], net.JoinHostPort(g.BindIP, strconv.FormatInt(g.Port, 10))
 }
 
 // NoDupTuple judges k01-no-dup-tuple: no two relays on one node bind the
