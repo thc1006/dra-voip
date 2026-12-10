@@ -54,7 +54,8 @@ var sipCheckNames = []string{"sip caller user", "sip offer from caller", "sip of
 // caller's set. Each message of the call must go between Kamailio and one
 // of the two UAs. A datagram to or from the SIP port that does not parse,
 // keep-alives aside, fails the checks that need a message to be absent.
-// Only one INVITE transaction per call is in scope.
+// Only one INVITE transaction per call is in scope; CheckDialog judges a
+// call with re-INVITEs.
 func CheckSIP(udps []capture.UDP, t topology.Topology, c Call) (Legs, []Check) {
 	var legs Legs
 	caller, callee, err := c.check(t)
