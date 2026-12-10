@@ -89,10 +89,12 @@ func rules(w io.Writer, r io.Reader, node string) error {
 	if len(counters) == 0 {
 		return fmt.Errorf("no blocks of node %s in the input", node)
 	}
-	// Counters come before the rules that name them.
+	// Counters come before the rules that name them. Prerouting at raw - 1
+	// runs before conntrack, the routing decision and every chain at a
+	// standard priority, so a packet any of them drops is counted (design L755).
 	_, err := fmt.Fprintf(w, "add table inet %[1]s\n"+
-		"add chain inet %[1]s input { type filter hook input priority 0; policy accept; }\n"+
-		"%[2]sflush chain inet %[1]s input\n%[3]s", nftcount.Table, strings.Join(counters, ""), strings.Join(lines, ""))
+		"add chain inet %[1]s prerouting { type filter hook prerouting priority raw - 1; policy accept; }\n"+
+		"%[2]sflush chain inet %[1]s prerouting\n%[3]s", nftcount.Table, strings.Join(counters, ""), strings.Join(lines, ""))
 	return err
 }
 
@@ -103,6 +105,6 @@ func count(name string, b endpoint.Block) string {
 	if b.AdvertisedIP != b.LocalIP {
 		daddr = "{ " + daddr + ", " + b.AdvertisedIP.String() + " }"
 	}
-	return fmt.Sprintf("add rule inet %s input ip daddr %s udp dport %d-%d counter name %q\n",
+	return fmt.Sprintf("add rule inet %s prerouting ip daddr %s udp dport %d-%d counter name %q\n",
 		nftcount.Table, daddr, b.MediaFirst, b.MediaLast, nftcount.MediaCounter(name))
 }
