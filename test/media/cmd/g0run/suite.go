@@ -327,6 +327,10 @@ func calibrationItems(items []baseline.Item) []baseline.Item {
 	return out
 }
 
+// frameLossReruns is how many times a calibration item is run again for
+// a UA's lost frames before the runner counts as too noisy.
+const frameLossReruns = 3
+
 // measureCalibration measures each run of the calibration suite s in
 // dir with oracle p into the run's calib.json, against the host state of
 // the suite's first run.
@@ -356,8 +360,15 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 		for _, why := range c.Reasons {
 			res.Reasons = append(res.Reasons, runjson.Reason(why))
 		}
-		// A run started over the load gate is run again, but not a rerun.
-		if slices.ContainsFunc(c.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.PreconditionHostLoad }) && len(r.Reruns) == 0 {
+		// A run started over the load gate is run again, but not a rerun;
+		// once a UA lost frames where nothing cut, up to frameLossReruns
+		// times, whichever of the two left the later runs out.
+		has := func(rs []runjson.Reason, k judge.Key) bool {
+			return slices.ContainsFunc(rs, func(s runjson.Reason) bool { return judge.KeyOf(string(s)) == k })
+		}
+		over, lost := has(res.Reasons, judge.PreconditionHostLoad), has(res.Reasons, judge.ExecutionUAFrameLoss)
+		lossy := lost || slices.ContainsFunc(r.Reruns, func(x runjson.Rerun) bool { return has(x.Reasons, judge.ExecutionUAFrameLoss) })
+		if (over || lost) && (len(r.Reruns) == 0 || lossy && len(r.Reruns) < frameLossReruns) {
 			res.Decision, res.Category = "rerun", "environment"
 		}
 		return res, nil

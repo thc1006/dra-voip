@@ -74,7 +74,8 @@ jobs:
           go build -o _output/bin/ ./test/media/cmd/g0run
       # A calibration batch runs with an oracle not yet approved, so its
       # suite goes under _output/scratch. The analysis adds a rerun for a
-      # run started over the load gate; a second pass captures it.
+      # run started over the load gate, or up to three for a UA's lost
+      # frames; each pass captures the reruns of the one before.
       - name: Run the suite
         id: suite
         timeout-minutes: 100
@@ -89,7 +90,7 @@ jobs:
           [[ -z $ONLY ]] || only=(-only "$ONLY")
           dir=$(_output/bin/g0run suite new -env g0a-docker -purpose "$PURPOSE" -oracle "$ORACLE" "${root[@]}" "${only[@]}")
           echo "dir=$dir" >>"$GITHUB_OUTPUT"
-          for pass in 1 2; do
+          for pass in 1 2 3 4; do
             _output/bin/g0run suite capture -dir "$dir" -oracle "$ORACLE"
             _output/bin/g0run suite analyze -dir "$dir" -oracle "$ORACLE"
             pending=$(jq '[.runs[] | select((.runID // "") == "")] | length' "$dir/suite.json")
