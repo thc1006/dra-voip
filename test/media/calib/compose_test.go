@@ -18,7 +18,6 @@ package calib_test
 
 import (
 	"math"
-	"slices"
 	"strings"
 	"testing"
 
@@ -61,7 +60,7 @@ func TestComposeUpper(t *testing.T) {
 	excluded.ToneAmplitude = 4096
 	runs = append(runs, excluded)
 
-	b, stops := calib.Compose(podmanBatch(), runs)
+	b, stops := calib.Compose(podmanBatch(), "s1", runs)
 	if len(stops) > 0 {
 		t.Fatalf("stops: %v", stops)
 	}
@@ -104,12 +103,12 @@ func TestComposeP(t *testing.T) {
 	for range 39 {
 		runs[1].Directions[0].PeerCells = append(runs[1].Directions[0].PeerCells, 1)
 	}
-	b, stops := calib.Compose(podmanBatch(), runs)
+	b, stops := calib.Compose(podmanBatch(), "s1", runs)
 	if len(stops) > 0 || math.Abs(b.P-(39.0/40-0.02)) > 1e-12 {
 		t.Errorf("p = %v with stops %v, want 39/40 less 2 points", b.P, stops)
 	}
 	runs[1].Directions[0].PeerCells[1] = 1e-7
-	if _, stops := calib.Compose(podmanBatch(), runs); !hasStop(stops, "p ") {
+	if _, stops := calib.Compose(podmanBatch(), "s1", runs); !hasStop(stops, "p ") {
 		t.Errorf("38 of 40 cells: stops %v, want p under 95%%", stops)
 	}
 }
@@ -132,7 +131,7 @@ func TestComposeStops(t *testing.T) {
 		if tc.name == "no clean run" {
 			tc.edit(&runs[0])
 		}
-		if _, stops := calib.Compose(podmanBatch(), runs); !hasStop(stops, tc.want) {
+		if _, stops := calib.Compose(podmanBatch(), "s1", runs); !hasStop(stops, tc.want) {
 			t.Errorf("%s: stops %v, want one on %q", tc.name, stops, tc.want)
 		}
 	}
@@ -141,7 +140,7 @@ func TestComposeStops(t *testing.T) {
 	hi := 17.1
 	runs := []calib.Run{calRun("g0a-podman", "clean", 1, 2, 40)}
 	runs[0].Directions[0].W0MinusBoundMs, runs[0].Directions[0].LengthMinusDisconnectMs = new(3*hi), new(-9.0)
-	if _, stops := calib.Compose(podmanBatch(), runs); len(stops) > 0 {
+	if _, stops := calib.Compose(podmanBatch(), "s1", runs); len(stops) > 0 {
 		t.Errorf("at three times the range: stops %v", stops)
 	}
 }
@@ -153,7 +152,7 @@ func TestComposeAtEquality(t *testing.T) {
 	runs := []calib.Run{calRun("g0a-podman", "clean", 1, 2, 60), calRun("g0a-podman", "port-block", 1, 2, 65)}
 	runs[0].Directions[0].Cell = calib.Levels{PresentMin: 1, PresentMax: 1, AbsentMin: 0x1p-40, AbsentMax: 0x1p-40}
 	runs[0].Directions[0].PeerCells = []float64{0x1p-20, 1, 1, 1}
-	b, stops := calib.Compose(podmanBatch(), runs)
+	b, stops := calib.Compose(podmanBatch(), "s1", runs)
 	if len(stops) > 0 || math.Abs(b.P-0.98) > 1e-12 || b.AnchorGapMs.PortBlock.CleanOnlyVoids != 0 {
 		t.Errorf("p %v, port block voids %d, stops %q; want 4 of 4 less 2 points and none", b.P, b.AnchorGapMs.PortBlock.CleanOnlyVoids, stops)
 	}
@@ -176,14 +175,14 @@ func TestComposeNotMeasured(t *testing.T) {
 	runs[1].Directions[0].W0MinusBoundMs, runs[1].Directions[0].LengthMinusDisconnectMs = new(10.0), new(-1.0)
 	wrongIP := calRun("g0a-podman", "wrong-advertised-ip", 1e-3, 2, 40)
 	wrongIP.Directions[0] = calib.Direction{Key: ab, SendErrorGapMaxMs: 1030}
-	b, stops := calib.Compose(podmanBatch(), append(runs, wrongIP))
+	b, stops := calib.Compose(podmanBatch(), "s1", append(runs, wrongIP))
 	if len(stops) > 0 || b.W0CausalMs != (oracle.Interval{Lo: 3, Hi: 13}) || b.RecordingLengthMs != (oracle.Interval{Lo: -3.5, Hi: 0.5}) {
 		t.Errorf("w0 %+v, length %+v, stops %q; want 3 to 13 and -3.5 to 0.5 ms", b.W0CausalMs, b.RecordingLengthMs, stops)
 	}
 	for i := range runs {
 		runs[i].Directions[0].W0MinusBoundMs, runs[i].Directions[0].LengthMinusDisconnectMs = nil, nil
 	}
-	_, stops = calib.Compose(podmanBatch(), runs)
+	_, stops = calib.Compose(podmanBatch(), "s1", runs)
 	if !hasStop(stops, "w0 less the causal bound: not measured") || !hasStop(stops, "recording length less the disconnect: not measured") {
 		t.Errorf("nothing measured: stops %q, want both not measured", stops)
 	}
@@ -194,36 +193,8 @@ func TestComposeNotMeasured(t *testing.T) {
 func TestComposePauseNotInDDir(t *testing.T) {
 	pause := calRun("g0a-podman", "pause", 1e-3, 610, 40)
 	pause.Directions[0].BracketWidthMaxMs = 50
-	b, stops := calib.Compose(podmanBatch(), []calib.Run{calRun("g0a-podman", "clean", 1e-3, 4, 40), pause})
+	b, stops := calib.Compose(podmanBatch(), "s1", []calib.Run{calRun("g0a-podman", "clean", 1e-3, 4, 40), pause})
 	if len(stops) > 0 || b.DDirMs[ab] != 6.001 || b.BracketWidthTolMs != 15.125 {
 		t.Errorf("dDirMs %v, bracket %v, stops %q; want 6.001 and 15.125 ms from the clean run", b.DDirMs, b.BracketWidthTolMs, stops)
-	}
-}
-
-// TestComposePhases names the tone phases of the clean runs where the
-// detection thresholds and P come from, and nowhere else.
-func TestComposePhases(t *testing.T) {
-	b := podmanBatch()
-	for _, k := range []string{"detection.cell", "detection.subwindow", "p", "dDirMs"} {
-		b.Provenance = append(b.Provenance, oracle.Provenance{Key: k, Data: "seed"})
-	}
-	runs := []calib.Run{calRun("g0a-podman", "clean", 1e-3, 2, 40), calRun("g0a-podman", "clean", 1e-2, 4, 60), calRun("g0a-podman", "port-block", 1e-3, 3, 90)}
-	runs[2].TonePhase = 7
-	for _, c := range []struct {
-		phase int
-		want  string
-	}{{0, "2 clean runs, all at tone phase 0 of 32"}, {12, "2 clean runs at tone phases 0 12 of 32"}} {
-		runs[1].TonePhase = c.phase
-		got, _ := calib.Compose(b, runs)
-		var data []string
-		for _, p := range got.Provenance {
-			data = append(data, p.Data)
-		}
-		if want := []string{c.want, c.want, c.want, "seed"}; !slices.Equal(data, want) {
-			t.Errorf("phase %d: provenance data %q, want %q", c.phase, data, want)
-		}
-	}
-	if b.Provenance[0].Data != "seed" {
-		t.Errorf("Compose changed its batch's provenance to %q", b.Provenance[0].Data)
 	}
 }

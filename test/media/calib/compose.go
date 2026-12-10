@@ -18,6 +18,7 @@ package calib
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -37,6 +38,9 @@ const (
 // from: clean calls and M20's variants. T2's paused runs check the tail.
 var dDirVariants = []string{"clean", "port-block", "stop-relay", "wrong-advertised-ip"}
 
+// anchorVariants have anchor gap thresholds: clean calls and injections.
+var anchorVariants = []string{"clean", "port-block", "stop-relay"}
+
 // Reference ranges of the quantities with no prior limit, in ms: a stop
 // for a look when an extreme is over three times an end.
 var (
@@ -44,15 +48,15 @@ var (
 	lengthRef   = oracle.Interval{Lo: -3.0, Hi: 1.0}
 )
 
-// Compose returns batch b with what its included calibration runs
-// measured: D_dir and the bracket width tolerance (of clean and M20 runs
-// only), the w0 and recording length intervals, the anchor gap
-// thresholds, the detection thresholds and P, whose provenance names the
-// tone phases the clean runs played. Runs of other environments
-// are not b's. stops say why no candidate may be written: runs with
-// another tone, an interval no run measured or with an extreme over three
-// times its reference range, no clean run or P under 95%.
-func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
+// Compose returns batch b with what its included calibration runs, of
+// the suite with ID suite, measured: D_dir and the bracket width tolerance
+// (of clean and M20 runs only), the w0 and recording length intervals,
+// the anchor gap thresholds, the detection thresholds and P. Their
+// provenance names the suite and the runs whose measures each came from. Runs of other environments are not b's.
+// stops say why no candidate may be written: runs with another tone, an
+// interval no run measured or with an extreme over three times its
+// reference range, no clean run or P under 95%.
+func Compose(b oracle.Batch, suite string, runs []Run) (oracle.Batch, []string) {
 	var clean []Run
 	in := included(b, runs)
 	if len(in) == 0 {
@@ -63,28 +67,40 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 	b.DDirMs = map[string]float64{}
 	transit := map[string]float64{}
 	w0, length, gaps := noRange(), noRange(), map[string]float64{}
+	from := counts{}
 	var bracket float64
 	for _, r := range in {
 		if r.ToneAmplitude != in[0].ToneAmplitude || r.TonePhases != in[0].TonePhases {
 			stops = append(stops, fmt.Sprintf("tone amplitude %d and %d phases, but %d and %d in the first run",
 				r.ToneAmplitude, r.TonePhases, in[0].ToneAmplitude, in[0].TonePhases))
 		}
+		var used []string
 		if r.Variant == "clean" {
 			clean = append(clean, r)
+			used = append(used, cleanKeys...)
 		}
 		for _, d := range r.Directions {
 			if slices.Contains(dDirVariants, r.Variant) {
 				transit[d.Key] = max(transit[d.Key], d.TransitMaxMs)
 				bracket = max(bracket, d.BracketWidthMaxMs)
+				// A direction without RTP, as of a wrong advertised IP,
+				// measured neither; a bracket width of 0 is a measure.
+				if d.TransitMaxMs > 0 {
+					used = append(used, "dDirMs", "bracketWidthTolMs")
+				}
 			}
 			if v := d.W0MinusBoundMs; v != nil {
 				grow(&w0, *v)
+				used = append(used, "w0CausalMs")
 			}
 			if v := d.LengthMinusDisconnectMs; v != nil {
 				grow(&length, *v)
+				used = append(used, "recordingLengthMs")
 			}
 			gaps[r.Variant] = max(gaps[r.Variant], d.AnchorGapMaxMs)
+			used = appendIf(used, d.AnchorGapMaxMs > 0 && slices.Contains(anchorVariants, r.Variant), "anchorGapMs")
 		}
+		from.add(r.Variant, used)
 	}
 	for k, v := range transit {
 		b.DDirMs[k] = Ms(UpperLimit(dur(v), captureRes))
@@ -100,7 +116,7 @@ func Compose(b oracle.Batch, runs []Run) (oracle.Batch, []string) {
 		return b, append(stops, "clean runs: none included, so no detection threshold or P")
 	}
 	b.Detection = detection(clean)
-	b.Provenance = phased(b.Provenance, clean)
+	b.Provenance = sourced(b.Provenance, suite, from, phases(clean))
 	p, ok := P(shares(clean, b.Detection.Cell.MidpointDb))
 	if !ok {
 		stops = append(stops, fmt.Sprintf("p %g: the worst clean share less 2 points is under 95%%", p))
@@ -154,7 +170,7 @@ func anchorGaps(runs []Run, most map[string]float64) oracle.AnchorGaps {
 		}
 		return g
 	}
-	return oracle.AnchorGaps{Clean: gap("clean"), PortBlock: gap("port-block"), StopRelay: gap("stop-relay")}
+	return oracle.AnchorGaps{Clean: gap(anchorVariants[0]), PortBlock: gap(anchorVariants[1]), StopRelay: gap(anchorVariants[2])}
 }
 
 // detection returns the cell and subwindow thresholds of the clean runs.
@@ -174,26 +190,65 @@ func detection(clean []Run) oracle.Detection {
 	return oracle.Detection{Cell: threshold(cell), Subwindow: threshold(sub)}
 }
 
-// phased returns ps with the data of the detection thresholds and P,
-// which clean runs set, naming the tone phases those runs played.
-func phased(ps []oracle.Provenance, clean []Run) []oracle.Provenance {
-	var phases []int
-	for _, r := range clean {
-		phases = append(phases, r.TonePhase)
+// counts are, for each provenance key, how many runs of each variant
+// its value was computed from.
+type counts map[string]map[string]int
+
+// add counts a run of variant once for each of keys.
+func (c counts) add(variant string, keys []string) {
+	slices.Sort(keys)
+	for _, k := range slices.Compact(keys) {
+		if c[k] == nil {
+			c[k] = map[string]int{}
+		}
+		c[k][variant]++
 	}
-	slices.Sort(phases)
-	phases = slices.Compact(phases)
-	data := fmt.Sprintf("%d clean runs, all at tone phase %d of %d", len(clean), phases[0], clean[0].TonePhases)
-	if len(phases) > 1 {
-		data = fmt.Sprintf("%d clean runs at tone phases %s of %d", len(clean), strings.Trim(fmt.Sprint(phases), "[]"), clean[0].TonePhases)
+}
+
+func appendIf(keys []string, ok bool, key string) []string {
+	if ok {
+		return append(keys, key)
 	}
+	return keys
+}
+
+// cleanKeys are the keys clean runs set, whose data names their phases.
+var cleanKeys = []string{"detection.cell", "detection.subwindow", "p"}
+
+// sourced returns ps with the data of each key in from: the suite and
+// how many runs of each variant its value came from, and for cleanKeys
+// the tone phases of phased.
+func sourced(ps []oracle.Provenance, suite string, from counts, phased string) []oracle.Provenance {
 	ps = slices.Clone(ps)
 	for i, p := range ps {
-		if p.Key == "detection.cell" || p.Key == "detection.subwindow" || p.Key == "p" {
-			ps[i].Data = data
+		n, ok := from[p.Key]
+		if !ok {
+			continue
+		}
+		var s []string
+		for _, v := range slices.Sorted(maps.Keys(n)) {
+			s = append(s, fmt.Sprintf("%d %s", n[v], v))
+		}
+		ps[i].Data = fmt.Sprintf("suite %s, runs: %s", suite, strings.Join(s, ", "))
+		if slices.Contains(cleanKeys, p.Key) {
+			ps[i].Data += phased
 		}
 	}
 	return ps
+}
+
+// phases names the tone phases clean runs played.
+func phases(clean []Run) string {
+	var ph []int
+	for _, r := range clean {
+		ph = append(ph, r.TonePhase)
+	}
+	slices.Sort(ph)
+	ph = slices.Compact(ph)
+	if len(ph) == 1 {
+		return fmt.Sprintf(", all at tone phase %d of %d", ph[0], clean[0].TonePhases)
+	}
+	return fmt.Sprintf(", at tone phases %s of %d", strings.Trim(fmt.Sprint(ph), "[]"), clean[0].TonePhases)
 }
 
 // shares counts, per clean direction, the participating cells whose peer

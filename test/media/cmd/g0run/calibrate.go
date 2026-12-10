@@ -105,8 +105,8 @@ func calibrate(oracleFile, dir, out string) error {
 		}
 		runs, byID[string(r.RunID)] = append(runs, cr), cr
 	}
-	b, stops := calib.Compose(b, runs)
-	cand, more := calib.Candidate(p, b, runs)
+	b, stops := calib.Compose(b, s.ID, runs)
+	cand, more := calib.Candidate(p, b, s.ID, runs)
 	stops = append(stops, more...)
 	if b, err = cand.Batch(string(s.Environment)); err != nil {
 		return err
