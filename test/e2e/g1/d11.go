@@ -31,13 +31,22 @@ import (
 
 // Reset is what D11-G1 measured around the reset of worker-a: the claim
 // UID and the SHA-256 of its CDI spec and endpoint.json by path before
-// the reset, the boot IDs before and after, and the event records of
-// dra-voip-node and of the observer.
+// the reset, and, before and after it, the boot ID in /proc and in the
+// Node, the CDI ID kubelet's DRA checkpoint holds for the claim, and
+// every ResourceClaim's UID with the device it is allocated; the event
+// records of dra-voip-node and of the observer; and, in prepared and
+// register-early, the relay's containers before the reset, -1 if not
+// counted, and the SHA-256 of the endpoint.json its container read after
+// the boot.
 type Reset struct {
-	UID            string
-	Files          map[string]string
-	Boots          [2]string
-	Node, Observer []events.Event
+	UID              string
+	Files            map[string]string
+	Boots, NodeBoots [2]string
+	Checkpoint       [2]string
+	Claims           [2]map[string]string
+	Node, Observer   []events.Event
+	Containers       int
+	Container        string
 }
 
 // RebuildBeforeRegister judges d11-rebuild-before-register from the
@@ -161,4 +170,105 @@ func rebuilt(record []events.Event, p string) bool {
 		}
 	}
 	return synced && read
+}
+
+// BootChanged judges d11-boot-id-changed: worker-a's boot ID in /proc and
+// in its Node changed across the reset. Otherwise, or when one was not
+// read, no reboot is shown, and the variant is void.
+func BootChanged(r Reset) Observation {
+	c := check{kind: "d11-boot-id-changed"}
+	for _, b := range [][2]string{r.Boots, r.NodeBoots} {
+		if b[0] == "" || b[1] == "" || b[0] == b[1] {
+			c.voidf("environment-assumption", "worker-a's boot ID was %q, then %q: no reboot shown", b[0], b[1])
+		}
+	}
+	return c.done()
+}
+
+// SameCDI judges d11-same-cdi: kubelet's DRA checkpoint holds the claim's
+// CDI ID across the reset, and dra-voip-node reads each file back in the
+// new boot with the bytes it had before. In prepared, the Prepares
+// kubelet sends after the boot also get the CDI ID, and the relay's
+// container reads the same endpoint.json. A checkpoint without the claim
+// before the reset, or in prepared a relay with containers then, voids it
+// whatever else it sees.
+func SameCDI(r Reset, prepared bool) Observation {
+	c := check{kind: "d11-same-cdi"}
+	want := files.CDIID(r.UID)
+	if r.Checkpoint[0] != want {
+		c.voidf("environment-assumption", "kubelet's DRA checkpoint held %q for claim %s before the reset, not %s", r.Checkpoint[0], r.UID, want)
+	}
+	if prepared && r.Containers != 0 {
+		c.voidf("environment-assumption", "the relay had %d containers before the reset, not none (-1: not counted)", r.Containers)
+	}
+	if len(c.void) > 0 {
+		return c.done()
+	}
+	if r.Checkpoint[1] != want {
+		c.fail("kubelet's DRA checkpoint holds %q for claim %s after the reset, not %s", r.Checkpoint[1], r.UID, want)
+	}
+	node := inBoot(r.Node, r.Boots[1])
+	for _, p := range slices.Sorted(maps.Keys(r.Files)) {
+		switch got := readBack(node, p); got {
+		case "":
+			c.voidf("observation-requirement", "dra-voip-node did not read %s back in boot %s", p, r.Boots[1])
+		case r.Files[p]:
+		default:
+			c.fail("%s read back as %s, not %s as before the reset", p, got, r.Files[p])
+		}
+	}
+	if !prepared {
+		return c.done()
+	}
+	again := PreparedAgain(node, r.UID, 0)
+	if len(again) == 0 {
+		c.voidf("observation-requirement", "kubelet did not prepare claim %s again in boot %s", r.UID, r.Boots[1])
+	}
+	for i, got := range again {
+		if got != want {
+			c.fail("Prepare %d of claim %s after the boot gave %s, not %s", i+1, r.UID, got, want)
+		}
+	}
+	endpoint := path.Join(files.ClaimsDir, r.UID, files.EndpointName)
+	switch r.Container {
+	case "":
+		c.voidf("observation-requirement", "the relay's container did not read %s", files.EndpointName)
+	case r.Files[endpoint]:
+	default:
+		c.fail("the relay's container read an %s of SHA-256 %s, not %s as before the reset", files.EndpointName, r.Container, r.Files[endpoint])
+	}
+	return c.done()
+}
+
+// readBack returns the SHA-256 of the last read-back of p in record.
+func readBack(record []events.Event, p string) string {
+	var sum string
+	for _, e := range record {
+		var d struct{ Path, SHA256 string }
+		if e.Kind == "read-back" && json.Unmarshal(e.Data, &d) == nil && d.Path == p {
+			sum = d.SHA256
+		}
+	}
+	return sum
+}
+
+// NoNewAllocation judges d11-no-new-allocation: after the reset there is
+// no ResourceClaim that was not there before, and none is allocated
+// another device.
+func NoNewAllocation(r Reset) Observation {
+	c := check{kind: "d11-no-new-allocation"}
+	if len(r.Claims[0]) == 0 || len(r.Claims[1]) == 0 {
+		c.voidf("observation-requirement", "%d ResourceClaims were listed before the reset and %d after", len(r.Claims[0]), len(r.Claims[1]))
+		return c.done()
+	}
+	for _, uid := range slices.Sorted(maps.Keys(r.Claims[1])) {
+		before, ok := r.Claims[0][uid]
+		switch after := r.Claims[1][uid]; {
+		case !ok:
+			c.fail("claim %s, allocated %q, is new after the reset", uid, after)
+		case after != before:
+			c.fail("claim %s was allocated %q before the reset, then %q", uid, before, after)
+		}
+	}
+	return c.done()
 }

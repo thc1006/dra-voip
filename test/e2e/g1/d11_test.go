@@ -66,8 +66,11 @@ func observerRecord() []events.Event {
 }
 
 func d11Reset() Reset {
+	cdi := "dra.voip/endpoint=claim-c1"
 	return Reset{UID: "c1", Files: map[string]string{d11Spec: "s1", d11Endpoint: "e1"}, Boots: [2]string{"old", "new"},
-		Node: rebuildRecord(), Observer: observerRecord()}
+		NodeBoots: [2]string{"old", "new"}, Checkpoint: [2]string{cdi, cdi},
+		Claims: [2]map[string]string{{"c1": "ep-1", "c2": "ep-2"}, {"c1": "ep-1", "c2": "ep-2"}},
+		Node:   rebuildRecord(), Observer: observerRecord(), Container: "e1"}
 }
 
 // registerFirst swaps the spec's rename and the register event of r.
@@ -127,6 +130,83 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		r := d11Reset()
 		tc.change(&r)
 		if o := RebuildBeforeRegister(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestBootChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Reset)
+		want   runjson.JudgmentResult
+	}{
+		{"a reboot", func(*Reset) {}, "holds"},
+		{"the same boot", func(r *Reset) { r.Boots[1] = "old" }, "void"},
+		{"the Node's boot ID unchanged", func(r *Reset) { r.NodeBoots[1] = "old" }, "void"},
+		{"not measured", func(r *Reset) { r.NodeBoots = [2]string{} }, "void"},
+		{"the Node's boot ID after not read", func(r *Reset) { r.NodeBoots[1] = "" }, "void"},
+	} {
+		r := d11Reset()
+		tc.change(&r)
+		if o := BootChanged(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestSameCDI(t *testing.T) {
+	again := stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)
+	again[0].Seq = 8
+	for _, tc := range []struct {
+		name     string
+		prepared bool
+		change   func(*Reset)
+		want     runjson.JudgmentResult
+	}{
+		{"starting", false, func(*Reset) {}, "holds"},
+		{"prepared", true, func(r *Reset) { r.Node = append(r.Node, again...) }, "holds"},
+		{"prepared, not prepared again", true, func(*Reset) {}, "void"},
+		{"prepared again with an error", true, func(r *Reset) {
+			r.Node = append(r.Node, again...)
+			r.Node[7].Data = []byte(`{"claim":"c1","error":"BlockNotAvailable: block ep-1 is Quarantined"}`)
+		}, "fail"},
+		{"the container read other bytes", true, func(r *Reset) { r.Node, r.Container = append(r.Node, again...), "e2" }, "fail"},
+		{"the container not read", true, func(r *Reset) { r.Node, r.Container = append(r.Node, again...), "" }, "void"},
+		{"a container before the reset", true, func(r *Reset) { r.Node, r.Containers = append(r.Node, again...), 1 }, "void"},
+		{"a container before the reset that read other bytes", true, func(r *Reset) {
+			r.Node, r.Containers, r.Container = append(r.Node, again...), 1, "e2"
+		}, "void"},
+		{"the containers before the reset not counted", true, func(r *Reset) { r.Node, r.Containers = append(r.Node, again...), -1 }, "void"},
+		{"another spec read back", false, func(r *Reset) { r.Files[d11Spec] = "s0" }, "fail"},
+		{"no read-back", false, func(r *Reset) { r.Node = r.Node[:3] }, "void"},
+		{"not in the checkpoint before", false, func(r *Reset) { r.Checkpoint[0] = "" }, "void"},
+		{"gone from the checkpoint after", false, func(r *Reset) { r.Checkpoint[1] = "" }, "fail"},
+		{"in neither checkpoint", false, func(r *Reset) { r.Checkpoint = [2]string{} }, "void"},
+	} {
+		r := d11Reset()
+		tc.change(&r)
+		if o := SameCDI(r, tc.prepared); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestNoNewAllocation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Reset)
+		want   runjson.JudgmentResult
+	}{
+		{"the same claims", func(*Reset) {}, "holds"},
+		{"a new claim", func(r *Reset) { r.Claims[1]["c3"] = "ep-3" }, "fail"},
+		{"another device", func(r *Reset) { r.Claims[1]["c2"] = "ep-3" }, "fail"},
+		{"not listed before", func(r *Reset) { r.Claims[0] = nil }, "void"},
+		{"not listed after", func(r *Reset) { r.Claims[1] = nil }, "void"},
+	} {
+		r := d11Reset()
+		tc.change(&r)
+		if o := NoNewAllocation(r); o.Result != tc.want {
 			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}
