@@ -49,19 +49,24 @@ var d11Variants = []string{"starting", "prepared", "register-early"}
 // LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
 // STAGE there, and writes the attempt's summary.
 //
-//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE
+//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE -purpose=formal
 func TestD11(t *testing.T) {
 	host := os.Getenv("LAB_HOST")
 	if *env != "lab" || *evidence == "" || *stage == "" || host == "" {
 		t.Fatalf("needs -env=lab, -evidence, -stage and LAB_HOST, not %q, %q, %q and %q", *env, *evidence, *stage, host)
+	}
+	if *purpose != "formal" && *purpose != "check" {
+		t.Fatalf("-purpose is %q, want formal or check", *purpose)
 	}
 	dir := filepath.Join(*evidence, "D11-G1")
 	a, s := plan(t, dir, "D11-G1", d11Variants)
 	var runs []string
 	for _, v := range a.Variants {
 		t.Run(v, func(t *testing.T) {
-			r := runjson.Run{CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-				Purpose: "check", Environment: "lab", Seed: &s}
+			r, err := D11Run(runjson.Purpose(*purpose), a, v, s)
+			if err != nil {
+				t.Fatal(err)
+			}
 			vr := d11(t, host, filepath.Join(dir, v), r)
 			t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 		})
@@ -76,7 +81,10 @@ func TestD11(t *testing.T) {
 	t.Logf("D11-G1 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
 }
 
-var stage = flag.String("stage", "", "D11-G1's stage directory on the lab host")
+var (
+	stage   = flag.String("stage", "", "D11-G1's stage directory on the lab host")
+	purpose = flag.String("purpose", "check", "D11-G1's purpose: formal or check")
+)
 
 // d11 runs variant r.Variant with d11.sh on host, copies what it
 // collected to dir/raw and judges it.
