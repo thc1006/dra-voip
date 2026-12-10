@@ -18,6 +18,7 @@ package g1
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -31,24 +32,43 @@ var refusals = []string{"BlockHeld: ", "BlockNotAvailable: "}
 // whose relay was deleted while the waiter's claim waited for it. The
 // round starts when block first leaves Available and ends with its
 // commit from Cooling to Available; until that commit every Prepare of
-// the waiter is refused by item 3 or 4.
+// the waiter is refused by item 3 or 4, and no publication or slice the
+// node saw shows block without a taint after one of its kind showed it
+// with a taint.
 func DelOrder(record []events.Event, block, waiter string) Observation {
 	c := check{kind: "k01-del-order"}
 	var left, free uint64
+	// Of each kind, whether an event after left showed block with a taint,
+	// and the first event after that which showed it without one.
+	tainted, untainted := map[string]bool{}, map[string]uint64{}
 	for i, e := range record {
 		if e.Seq != uint64(i+1) {
 			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
 			return c.done()
 		}
-		if free != 0 || e.Kind != "block-state" && e.Kind != "prepare-result" {
+		if !slices.Contains([]string{"block-state", "prepare-result", "publish-resources", "slice-seen"}, e.Kind) {
 			continue
 		}
-		var d struct{ Block, From, To, Claim, CDIID, Error string }
+		var d struct {
+			Block, From, To, Claim, CDIID, Error string
+			Devices                              map[string]string
+		}
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			c.voidf("observation-requirement", "event %d: %v", e.Seq, err)
 			continue
 		}
+		t, ok := d.Devices[block]
 		switch {
+		case e.Kind == "publish-resources" || e.Kind == "slice-seen":
+			// One read before left, or the slice it replaces, is not new.
+			switch {
+			case left == 0 || !ok || untainted[e.Kind] != 0:
+			case t != "":
+				tainted[e.Kind] = true
+			case tainted[e.Kind]:
+				untainted[e.Kind] = e.Seq
+			}
+		case free != 0:
 		case d.Block == block && left == 0 && d.From == "Available":
 			left = e.Seq
 		case d.Block == block && left != 0 && d.From == "Cooling" && d.To == "Available":
@@ -65,10 +85,14 @@ func DelOrder(record []events.Event, block, waiter string) Observation {
 		c.voidf("observation-requirement", "%s never left Available", block)
 	case free == 0:
 		c.voidf("observation-requirement", "%s left Available in event %d and was not Available again", block, left)
-	default:
-		// The order of the commit and the first publication without a
-		// taint needs events dra-voip-node does not write yet.
-		c.voidf("observation-requirement", "the record shows neither the devices given to PublishResources nor the slices the node watched, so event %d cannot be ordered before %s is published without a taint", free, block)
+	}
+	for _, kind := range []string{"publish-resources", "slice-seen"} {
+		switch seq := untainted[kind]; {
+		case seq != 0 && (free == 0 || seq < free):
+			c.fail("%s event %d shows %s without a taint before its commit to Available", kind, seq, block)
+		case seq == 0 && free != 0:
+			c.voidf("observation-requirement", "no %s event after event %d shows %s with a taint and then without one", kind, left, block)
+		}
 	}
 	return c.done()
 }
