@@ -33,6 +33,7 @@ const testBootID = "0b5c2f9e-4d1a-4c3b-9e8f-7a6b5c4d3e2f"
 // fails here.
 type line struct {
 	Seq      uint64          `json:"seq"`
+	Process  string          `json:"process"`
 	BootID   string          `json:"bootID"`
 	Boottime int64           `json:"boottime"`
 	Realtime int64           `json:"realtime"`
@@ -104,6 +105,27 @@ func TestEventSequenceContiguous(t *testing.T) {
 		if e := decode(t, l); e.Seq != uint64(i+1) {
 			t.Fatalf("line %d has seq %d", i+1, e.Seq)
 		}
+	}
+}
+
+// A restarted process numbers its events from 1 again, under a process
+// ID of its own.
+func TestEventProcess(t *testing.T) {
+	var buf bytes.Buffer
+	for range 2 {
+		r := New(&buf, testBootID, fixedClock)
+		for range 2 {
+			if err := r.Record("k", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var got []line
+	for _, l := range lines(t, buf.String()) {
+		got = append(got, decode(t, l))
+	}
+	if p := got[0].Process; p == "" || got[1].Process != p || got[2].Process == p || got[3].Process != got[2].Process {
+		t.Errorf("events %+v: want one process ID on the first two and another on the last two", got)
 	}
 }
 

@@ -18,6 +18,7 @@ limitations under the License.
 package events
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ const Prefix = "dravoip-event "
 // Event is one line after Prefix.
 type Event struct {
 	Seq      uint64          `json:"seq"`      // from 1 in this process
+	Process  string          `json:"process"`  // random, one per process
 	BootID   string          `json:"bootID"`   // the kernel's boot ID
 	Boottime int64           `json:"boottime"` // CLOCK_BOOTTIME, ns
 	Realtime int64           `json:"realtime"` // CLOCK_REALTIME, ns since the epoch
@@ -41,17 +43,19 @@ type Event struct {
 // the order of the numbers. A lost event keeps its number, so the record
 // shows the gap.
 type Recorder struct {
-	mu     sync.Mutex
-	w      io.Writer
-	bootID string
-	clock  func() (boottime, realtime int64)
-	seq    uint64
-	cut    bool // the last write may have left a line open
+	mu      sync.Mutex
+	w       io.Writer
+	process string
+	bootID  string
+	clock   func() (boottime, realtime int64)
+	seq     uint64
+	cut     bool // the last write may have left a line open
 }
 
-// New returns a Recorder. clock reads CLOCK_BOOTTIME and CLOCK_REALTIME.
+// New returns a Recorder with a new random process ID; a process makes
+// one. clock reads CLOCK_BOOTTIME and CLOCK_REALTIME.
 func New(w io.Writer, bootID string, clock func() (boottime, realtime int64)) *Recorder {
-	return &Recorder{w: w, bootID: bootID, clock: clock}
+	return &Recorder{w: w, process: rand.Text(), bootID: bootID, clock: clock}
 }
 
 // Record writes an event with data as its JSON content.
@@ -64,7 +68,7 @@ func (r *Recorder) Record(kind string, data any) error {
 		return fmt.Errorf("event %d (%s): %w", r.seq, kind, err)
 	}
 	bt, rt := r.clock()
-	b, _ := json.Marshal(Event{Seq: r.seq, BootID: r.bootID, Boottime: bt, Realtime: rt, Kind: kind, Data: d})
+	b, _ := json.Marshal(Event{Seq: r.seq, Process: r.process, BootID: r.bootID, Boottime: bt, Realtime: rt, Kind: kind, Data: d})
 	var l []byte
 	if r.cut {
 		l = append(l, '\n')
