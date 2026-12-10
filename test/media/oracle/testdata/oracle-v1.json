@@ -405,6 +405,7 @@
         "medianMs": 0.5,
         "maxMs": 0.9
       },
+      "injectionWidthLimitMs": 2,
       "finishedAtMinusEMaxMs": {
         "n": 5,
         "minMs": -8,
@@ -526,6 +527,13 @@
           "data": "test fixture",
           "statistic": "maximum",
           "margin": "x1.5 plus 1 ms"
+        },
+        {
+          "key": "injectionWidthLimitMs",
+          "class": "declared-limit",
+          "data": "test fixture",
+          "statistic": "none",
+          "margin": "none"
         },
         {
           "key": "epsilonRelMs",
