@@ -59,6 +59,7 @@ var cases = []struct {
 	{"K04", k04Variants, nil, (*caseRun).k04},
 	{"D01", d01Variants, nil, (*caseRun).d01},
 	{"D02", d02Variants, nil, (*caseRun).d02},
+	{"D04", d04Variants, nil, (*caseRun).d04},
 	{"D05", d05Variants, nil, (*caseRun).d05},
 	{"D06", d06Variants, nil, (*caseRun).d06},
 	{"D07", d07Variants, nil, (*caseRun).d07},
