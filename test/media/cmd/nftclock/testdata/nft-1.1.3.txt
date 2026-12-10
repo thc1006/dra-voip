@@ -1,0 +1,141 @@
+add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.20.21 ip daddr 10.77.20.11 udp dport 30000-30099 counter drop comment "dravoip:block"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00312d61 0x00000000 0x00000000 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ cmp eq reg 1 0x15144d0a ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+[ cmp eq reg 1 0x0b144d0a ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ range eq reg 1 0x00003075 0x00009375 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x0edravoip:block\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-worker-a" ip saddr 10.77.20.11 ip daddr 10.77.20.22 udp sport 30000-30099 counter drop comment "dravoip:pre-block"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x772d6d6c 0x656b726f 0x00612d72 0x00000000 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ cmp eq reg 1 0x0b144d0a ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+[ cmp eq reg 1 0x16144d0a ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 0 => reg 1 ]
+[ range eq reg 1 0x00003075 0x00009375 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x12dravoip:pre-block\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-1" ip saddr 10.77.20.21 ip daddr 10.77.20.11 udp dport 30000-30099 numgen inc mod 2 == 0 counter drop comment "dravoip:block"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00312d61 0x00000000 0x00000000 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ cmp eq reg 1 0x15144d0a ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+[ cmp eq reg 1 0x0b144d0a ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ range eq reg 1 0x00003075 0x00009375 ]
+[ numgen reg 1 = inc mod 2 ]
+[ cmp eq reg 1 0x00000000 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x0edravoip:block\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-2" ip saddr 10.77.20.22 ip daddr 10.77.20.11 udp dport 30000-30099 counter comment "dravoip:unblock"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00322d61 0x00000000 0x00000000 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ cmp eq reg 1 0x16144d0a ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+[ cmp eq reg 1 0x0b144d0a ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ range eq reg 1 0x00003075 0x00009375 ]
+[ counter pkts 0 bytes 0 ]
+userdata = { \x00\x10dravoip:unblock\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-2" udp dport 30000 counter drop comment "dravoip:single"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00322d61 0x00000000 0x00000000 ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ cmp eq reg 1 0x00003075 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x0fdravoip:single\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-2" udp dport 30000-30000 counter drop comment "dravoip:equal-ends"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00322d61 0x00000000 0x00000000 ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ cmp eq reg 1 0x00003075 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x13dravoip:equal-ends\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-2" ip daddr 10.77.20.11 counter drop comment "dravoip:daddr-only"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00322d61 0x00000000 0x00000000 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+[ cmp eq reg 1 0x0b144d0a ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x13dravoip:daddr-only\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-2" udp dport 30000-30099 ip saddr 10.77.20.22 counter drop comment "dravoip:udp-first"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00322d61 0x00000000 0x00000000 ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ range eq reg 1 0x00003075 0x00009375 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ cmp eq reg 1 0x16144d0a ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x12dravoip:udp-first\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-2" ip saddr 10.77.20.22 udp sport 1-65535 ip daddr 10.77.20.11 udp dport 30000 counter drop comment "dravoip:mixed"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00322d61 0x00000000 0x00000000 ]
+[ meta load protocol => reg 1 ]
+[ cmp eq reg 1 0x00000008 ]
+[ payload load 4b @ network header + 12 => reg 1 ]
+[ cmp eq reg 1 0x16144d0a ]
+[ meta load l4proto => reg 1 ]
+[ cmp eq reg 1 0x00000011 ]
+[ payload load 2b @ transport header + 0 => reg 1 ]
+[ range eq reg 1 0x00000100 0x0000ffff ]
+[ payload load 4b @ network header + 16 => reg 1 ]
+[ cmp eq reg 1 0x0b144d0a ]
+[ payload load 2b @ transport header + 2 => reg 1 ]
+[ cmp eq reg 1 0x00003075 ]
+[ counter pkts 0 bytes 0 ]
+[ immediate reg 0 drop ]
+userdata = { \x00\x0edravoip:mixed\x00 }
+
+add rule bridge dravoip_lab pre iifname "lm-ua-2" counter comment "dravoip:count-only"
+[ meta load iifname => reg 1 ]
+[ cmp eq reg 1 0x752d6d6c 0x00322d61 0x00000000 0x00000000 ]
+[ counter pkts 0 bytes 0 ]
+userdata = { \x00\x13dravoip:count-only\x00 }
