@@ -91,8 +91,8 @@ type Config struct {
 // RowError, and a commit whose outcome is unknown with its
 // *state.CommitError, once the marker of the commit is written.
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
-	marker := filepath.Join(cfg.RunDir, filepath.Base(state.CommitErrorPath))
-	lock, db, err := openState(ctx, cfg.StateDir, marker, cfg.Socket, cfg.MachineUUID, n.BootID)
+	marker := runFile(cfg.RunDir, state.CommitErrorPath)
+	lock, db, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
 	if err != nil {
 		return err
 	}

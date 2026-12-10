@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding"
@@ -48,15 +49,22 @@ import (
 // checkStateDir is state.CheckStateDir; a seam for tests.
 var checkStateDir = state.CheckStateDir
 
+// verifyAgain is state.VerifyAgain; a seam for tests.
+var verifyAgain = state.VerifyAgain
+
+// runFile is the file of path, such as state.CommitErrorPath, in the run
+// directory runDir.
+func runFile(runDir, path string) string { return filepath.Join(runDir, filepath.Base(path)) }
+
 // openState takes the single-instance locks, the abstract socket and the
 // flock of the lock file in dir, and checks dir against its baseline,
 // whose difference stops the start. Then it opens dir's state.db, made
 // first if it is not there, once what a crash left is recovered. An
-// existing state.db is verified first, after the commit the marker at
-// marker names is settled: a corrupt one is archived, and the new
+// existing state.db is verified first, after the commit the marker in
+// runDir names is settled: a corrupt one is archived, and the new
 // database in its place, which marks the archive, opened. Any other
 // verdict but a usable database stops the start, and leaves the marker.
-func openState(ctx context.Context, dir, marker, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
+func openState(ctx context.Context, dir, runDir, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
 	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
 		return nil, nil, err
@@ -64,7 +72,7 @@ func openState(ctx context.Context, dir, marker, socket, productUUID, bootID str
 	path := filepath.Join(dir, state.DBName)
 	err = checkStateDir(dir)
 	if err == nil {
-		err = verify(ctx, dir, marker, productUUID, bootID)
+		err = verify(ctx, dir, runDir, productUUID, bootID)
 	}
 	var db *bolt.DB
 	if err == nil {
@@ -73,15 +81,18 @@ func openState(ctx context.Context, dir, marker, socket, productUUID, bootID str
 	if err != nil {
 		return nil, nil, errors.Join(err, lock.Close())
 	}
-	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.Remove(runFile(runDir, state.CommitErrorPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, errors.Join(err, db.Close(), lock.Close())
 	}
 	return lock, db, nil
 }
 
 // verify recovers dir after a crash, then verifies its state.db, or makes
-// the first one, and archives it if it is corrupt.
-func verify(ctx context.Context, dir, marker, productUUID, bootID string) error {
+// the first one. A corrupt one, or one whose mismatch the verification
+// excluded, is verified again (VerifyAgain): it is archived when both
+// find it corrupt, and used when the second finds it usable, which counts
+// an excluded mismatch in runDir's host health.
+func verify(ctx context.Context, dir, runDir, productUUID, bootID string) error {
 	done, r := state.Recover(ctx, dir, bootID, time.Now())
 	if r.Verdict != 0 {
 		return fmt.Errorf("recovery of %s: %v: %s", state.NewDBName, r.Verdict, r.Evidence)
@@ -93,18 +104,43 @@ func verify(ctx context.Context, dir, marker, productUUID, bootID string) error 
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return state.CreateDB(dir, productUUID)
 	}
-	unwritten, err := state.SettleCommit(path, marker, bootID)
+	unwritten, err := state.SettleCommit(path, runFile(runDir, state.CommitErrorPath), bootID)
 	if err != nil {
 		return fmt.Errorf("%s: %v: settle a failed commit: %w", path, state.Incomplete, err)
 	}
-	switch r := state.Verify(ctx, path, productUUID, unwritten); r.Verdict {
-	case 0:
-		return nil
-	case state.Corrupt:
-		_, err := state.ArchiveDB(dir, productUUID, bootID, r.Evidence, time.Now())
-		return err
-	default:
+	r = state.Verify(ctx, path, productUUID, unwritten)
+	if r.Verdict == state.Corrupt || r.Excluded != "" {
+		// Before an archive, whatever the evidence (design L403).
+		first := r
+		r = verifyAgain(ctx, path, productUUID, unwritten)
+		switch {
+		case r.Verdict == state.Corrupt && first.Verdict == state.Corrupt:
+			_, err := state.ArchiveDB(dir, productUUID, bootID, first.Evidence, time.Now())
+			return err
+		case r.Verdict == state.Corrupt:
+			r = state.Report{Verdict: state.Incomplete, Evidence: fmt.Sprintf("%s, after a mismatch excluded: %s", r.Evidence, first.Evidence)}
+		case r.Verdict == 0:
+			noteExclusion(runFile(runDir, state.HostHealthPath), bootID, first)
+		}
+	}
+	if r.Verdict != 0 {
 		return fmt.Errorf("%s: %v: %s", path, r.Verdict, r.Evidence)
+	}
+	return nil
+}
+
+// noteExclusion counts an excluded mismatch of the verification first in
+// this boot's host health at health, once a second one found state.db
+// usable.
+func noteExclusion(health, bootID string, first state.Report) {
+	slog.Warn("StateMismatchExcluded: a second verification found state.db usable",
+		"excluded", cmp.Or(first.Excluded, "rerun"), "evidence", first.Evidence)
+	suspect, err := state.NoteExclusion(health, bootID, time.Now())
+	switch {
+	case err != nil:
+		slog.Warn("host health not written", "path", health, "err", err)
+	case suspect:
+		slog.Warn("StateHostIntegritySuspect: drain this node and check its hardware", "path", health)
 	}
 }
 

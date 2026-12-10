@@ -46,8 +46,8 @@ import (
 
 const testMachine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 
-// noMarker is a commit error marker that is never there.
-const noMarker = "/nonexistent/dravoip-node-test/commit-error"
+// noRun is a run directory that is never there.
+const noRun = "/nonexistent/dravoip-node-test"
 
 // testSocket is an abstract socket name of this test in this process only.
 func testSocket(t *testing.T) string {
@@ -76,7 +76,7 @@ func TestOpenStateChecksDir(t *testing.T) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "drwxr-xr-x") {
+	if _, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "drwxr-xr-x") {
 		t.Errorf("open of a state directory with mode 0755: %v, want it refused", err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, state.DBName)); !errors.Is(err, fs.ErrNotExist) {
@@ -86,14 +86,14 @@ func TestOpenStateChecksDir(t *testing.T) {
 
 func TestOpenStateFirstStart(t *testing.T) {
 	dir := t.TempDir()
-	lock, db, err := openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID)
+	lock, db, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openState(t.Context(), dir, noMarker, testSocket(t)+"-2", testMachine, testUID); err == nil || !strings.Contains(err.Error(), "flock") {
+	if _, _, err := openState(t.Context(), dir, noRun, testSocket(t)+"-2", testMachine, testUID); err == nil || !strings.Contains(err.Error(), "flock") {
 		t.Errorf("second open while the first holds the lock file: %v, want the flock refused", err)
 	}
-	if _, _, err := openState(t.Context(), t.TempDir(), noMarker, testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "network namespace") {
+	if _, _, err := openState(t.Context(), t.TempDir(), noRun, testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "network namespace") {
 		t.Errorf("second open while the first holds the socket: %v, want the socket refused", err)
 	}
 	if err := db.Close(); err != nil {
@@ -103,7 +103,7 @@ func TestOpenStateFirstStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A later start opens the same database: CreateDB would refuse it.
-	lock, db, err = openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID)
+	lock, db, err = openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatalf("second start: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestOpenStateArchivesCorrupt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lock, db, err := openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID)
+	lock, db, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestOpenStateArchivesCorrupt(t *testing.T) {
 // the file is archived, and the node does not panic in bbolt.
 func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
 	dir := t.TempDir()
-	lock, db, err := openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID)
+	lock, db, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	corrupt, _ := os.ReadFile(path)
-	lock, db, err = openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID)
+	lock, db, err = openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +187,76 @@ func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
 	}
 }
 
+// A corrupt verdict stands only when a second verification, after the
+// disk and the page cache are compared, finds the file corrupt too.
+// Whatever the first finds, one the second clears counts as an excluded
+// mismatch of this boot, and the start goes on; a second that does not
+// complete refuses the start.
+func TestVerifyCorroboratesCorrupt(t *testing.T) {
+	again := verifyAgain
+	t.Cleanup(func() { verifyAgain = again })
+	run := t.TempDir()
+	hostHealth := filepath.Join(run, "host-health")
+	verifyAgain = func(context.Context, string, string, uint64) state.Report { return state.Report{} }
+	for i, tc := range []struct {
+		first []byte // state.db, which the first verification finds corrupt
+		count string // of host-health after the start
+	}{
+		{[]byte("x"), "1"},
+		{nil, "2"}, // a page overwritten as D07 does
+	} {
+		dir := t.TempDir()
+		if err := state.CreateDB(dir, testMachine); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, state.DBName)
+		db, err := state.OpenDB(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = state.Update(db, func(tx *state.LocalTx) error {
+			return tx.CreateRecord(testRecord, state.Gen{Incarnation: 1, FirstSeq: 1, NextSeq: 1})
+		})
+		if err = errors.Join(err, db.Close()); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(path)
+		if tc.first != nil {
+			b = tc.first
+		} else {
+			copy(b[3*4096:], bytes.Repeat([]byte{0xff}, 4096))
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err = verify(t.Context(), dir, run, testMachine, testUID)
+		line, _ := os.ReadFile(hostHealth)
+		count := ""
+		if f := strings.Fields(string(line)); len(f) > 2 {
+			count = f[2]
+		}
+		if _, aerr := os.Lstat(filepath.Join(dir, "archive")); err != nil || aerr == nil || count != tc.count {
+			t.Errorf("case %d: %v, archive %v, host-health %q; want a start, nothing archived, count %s", i, err, aerr, line, tc.count)
+		}
+	}
+
+	// A start whose page cache holds other bytes than the disk, as
+	// VerifyAgain finds, is refused, and nothing is archived or counted.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, state.DBName), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verifyAgain = func(context.Context, string, string, uint64) state.Report {
+		return state.Report{Verdict: state.Incomplete, Evidence: "the page at 0 differs on disk from the page cache"}
+	}
+	before, _ := os.ReadFile(hostHealth)
+	_, _, err := openState(t.Context(), dir, run, testSocket(t), testMachine, testUID)
+	after, _ := os.ReadFile(hostHealth)
+	if _, aerr := os.Lstat(filepath.Join(dir, "archive")); err == nil || !strings.Contains(err.Error(), "differs") || aerr == nil || !bytes.Equal(before, after) {
+		t.Errorf("a page cache that differs from the disk: %v, archive %v, host-health %q then %q; want refused, nothing archived or counted", err, aerr, before, after)
+	}
+}
+
 // A state.db of another machine stops the start and is left as it is.
 func TestOpenStateRefusesForeign(t *testing.T) {
 	dir := t.TempDir()
@@ -194,7 +264,7 @@ func TestOpenStateRefusesForeign(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, state.DBName))
-	_, _, err := openState(t.Context(), dir, noMarker, testSocket(t), testMachine, testUID)
+	_, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
 	if err == nil || !strings.Contains(err.Error(), "foreign") {
 		t.Fatalf("open of another machine's state.db: %v, want it refused as foreign", err)
 	}
@@ -215,14 +285,14 @@ func TestOpenStateSettlesMarker(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("v1 "+testUID+" 1 x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := openState(t.Context(), dir, marker, testSocket(t), testMachine, testUID)
+	_, _, err := openState(t.Context(), dir, filepath.Dir(marker), testSocket(t), testMachine, testUID)
 	if _, serr := os.Stat(marker); err == nil || !strings.Contains(err.Error(), "incomplete") || serr != nil {
 		t.Fatalf("start with an unreadable marker: %v, marker %v; want incomplete and the marker kept", err, serr)
 	}
 	if err := state.NoteCommitError(marker, testUID, &state.CommitError{TxID: 1}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	lock, db, err := openState(t.Context(), dir, marker, testSocket(t), testMachine, testUID)
+	lock, db, err := openState(t.Context(), dir, filepath.Dir(marker), testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
