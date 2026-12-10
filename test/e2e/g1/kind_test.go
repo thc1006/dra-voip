@@ -67,6 +67,17 @@ func (c *cluster) exec(node string, args ...string) ([]byte, error) {
 	return command(c.root, c.runtime, append([]string{"exec", node}, args...)...)
 }
 
+// helm runs hack/fetch-helm.sh's helm on the cluster, in the chart's
+// namespace.
+func (c *cluster) helm(args ...string) ([]byte, error) {
+	dir, err := command(c.root, "hack/fetch-helm.sh")
+	if err != nil {
+		return nil, err
+	}
+	return command(c.root, filepath.Join(strings.TrimSpace(string(dir)), "v4.3.3", "helm"),
+		append(args, "--kubeconfig", filepath.Join(c.dir, "kubeconfig"), "--namespace", "dra-voip-system")...)
+}
+
 func (c *cluster) kubectl(args ...string) ([]byte, error) {
 	return command(c.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig")}, args...)...)
 }
@@ -168,17 +179,12 @@ func newCluster(t *testing.T, root, dir string, images []string) *cluster {
 			t.Fatal(err)
 		}
 	}
-	helm, err := command(root, "hack/fetch-helm.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, ns := range []string{"voip-ns1", "voip-ns2"} {
 		if _, err := c.kubectl("create", "namespace", ns); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := command(root, filepath.Join(strings.TrimSpace(string(helm)), "v4.3.3", "helm"), "install", "dra-voip", "deployments/helm/dra-voip",
-		"--kubeconfig", filepath.Join(dir, "kubeconfig"), "--namespace", "dra-voip-system", "--create-namespace", "--wait", "--timeout", "5m",
+	if _, err := c.helm("install", "dra-voip", "deployments/helm/dra-voip", "--create-namespace", "--wait", "--timeout", "5m",
 		"--set", "witness.source=none", "--set", "managedNamespaces={voip-ns1,voip-ns2}",
 		"--set", "images.node="+digests[0], "--set", "images.controller="+digests[1],
 		"--set", "relay.image="+digests[2], "--set", "relay.rtpengineImage="+digests[3]); err != nil {

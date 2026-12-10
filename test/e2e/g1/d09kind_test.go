@@ -1,0 +1,312 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// d09Variants are D09-MVP's variants.
+var d09Variants = []string{"upgrade", "same-hostpath", "other-hostpath", "other-sa"}
+
+// publishers selects the Pods of dra-voip-node and of the second DaemonSet.
+const publishers = "app.kubernetes.io/name in (dra-voip-node,dra-voip-node-second)"
+
+// d09 runs a variant of D09-MVP on the first worker, under a watch of its
+// slices: an upgrade of dra-voip-node's image while relay-1 runs there,
+// also under a watch of its dra-voip-node Pods, a second DaemonSet on the
+// same or another hostPath, or writes of a dra.voip slice by another
+// service account.
+func (k *caseRun) d09(variant string) []Observation {
+	worker := k.c.workers[0]
+	k.inventory()
+	p := Publishers{Same: variant != "upgrade"}
+	if variant == "upgrade" {
+		p.Block = k.relayOn(worker).Claim.Status.Allocation.Devices.Results[0].Device
+	}
+	relay, conflicts := k.relayUID(), len(k.record(worker).Status.Conflicts)
+	p.Before = k.nodeSlices(worker)
+	file := filepath.Join(k.dir, "watches", "slices.json")
+	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.snapshot("1-before")
+	var refused Observation
+	switch variant {
+	case "upgrade":
+		pods := filepath.Join(k.dir, "watches", "pods.json")
+		pw, err := k.c.watch(pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node", "--field-selector", "spec.nodeName="+worker)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		p.Upgrade = &Upgrade{}
+		if old := k.nodePods(worker); len(old) == 1 {
+			p.Upgrade.Old = string(old[0].UID)
+		}
+		p.Polls, p.Setup = k.upgrade(worker)
+		p.Upgrade.Whole = pw.stop()
+		if p.Upgrade.Pods, err = objects[corev1.Pod](pods); err != nil {
+			k.t.Fatal(err)
+		}
+		p.Upgrade.Registers = k.registers(p.Upgrade.Pods, p.Upgrade.Old)
+	case "other-sa":
+		before, _ := k.publishers(worker)
+		refused = WritesRefused(k.otherWrites(worker))
+		after, _ := k.publishers(worker)
+		p.Polls = [][]string{before, after}
+	default:
+		var s Second
+		p.Polls, s = k.second(worker, variant == "other-hostpath")
+		refused = SecondRefused(s)
+	}
+	p.Whole = sw.stop()
+	if p.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+		k.t.Fatal(err)
+	}
+	p.After = k.nodeSlices(worker)
+	p.Kept = relay != "" && k.relayUID() == relay && len(k.record(worker).Status.Conflicts) == conflicts
+	k.snapshot("2-after")
+	k.logs()
+	if variant == "upgrade" {
+		return []Observation{OnePublisher(p)}
+	}
+	return []Observation{OnePublisher(p), refused}
+}
+
+// relayUID returns the UID of relay-1 in voip-ns1 while it is Ready, or "".
+func (k *caseRun) relayUID() string {
+	if r, _ := k.relay("voip-ns1", "relay-1"); ready(r.Pod) {
+		return string(r.Pod.UID)
+	}
+	return ""
+}
+
+// nodeSlices returns node's dra.voip slices.
+func (k *caseRun) nodeSlices(node string) []resourceapi.ResourceSlice {
+	var list resourceapi.ResourceSliceList
+	if err := k.get(&list, "resourceslices", "--field-selector", "spec.nodeName="+node); err != nil {
+		k.t.Fatal(err)
+	}
+	return list.Items
+}
+
+// registers returns, by the UID of each Pod in pods but old that is
+// still there and had at most one container before its current one, the
+// times of the register events in the logs of its containers.
+func (k *caseRun) registers(pods []corev1.Pod, old string) map[string][]time.Time {
+	out, tried := map[string][]time.Time{}, map[string]bool{old: true}
+	for _, p := range pods {
+		if tried[string(p.UID)] {
+			continue
+		}
+		tried[string(p.UID)] = true
+		var now corev1.Pod
+		if k.get(&now, "-n", "dra-voip-system", "pod", p.Name) != nil || now.UID != p.UID ||
+			len(now.Status.ContainerStatuses) != 1 || now.Status.ContainerStatuses[0].RestartCount > 1 {
+			continue
+		}
+		var times []time.Time
+		read := true
+		for i := range now.Status.ContainerStatuses[0].RestartCount + 1 {
+			b, err := k.c.kubectl("logs", "-n", "dra-voip-system", p.Name, fmt.Sprintf("--previous=%t", i == 1))
+			if i == 1 {
+				k.save(runjson.ID("previous-"+p.Name), "component-log", "logs/previous-"+p.Name+".log", b)
+			}
+			record, rerr := ReadEvents(bytes.NewReader(b))
+			read = read && err == nil && rerr == nil
+			for _, e := range record {
+				if e.Kind == "register" {
+					times = append(times, time.Unix(0, e.Realtime))
+				}
+			}
+		}
+		if read {
+			out[string(p.UID)] = times
+		}
+	}
+	return out
+}
+
+// publishers returns the UIDs of the Pods of the chart's dra-voip-node
+// DaemonSet on node, but those being deleted, which the DaemonSet
+// replaces at once, and the Pods of the second one there.
+func (k *caseRun) publishers(node string) (uids []string, second []corev1.Pod) {
+	var pods corev1.PodList
+	if err := k.get(&pods, "-n", "dra-voip-system", "pods", "-l", publishers, "--field-selector", "spec.nodeName="+node); err != nil {
+		k.t.Fatal(err)
+	}
+	for _, p := range pods.Items {
+		switch {
+		case p.Labels["app.kubernetes.io/name"] == "dra-voip-node-second":
+			second = append(second, p)
+		case p.DeletionTimestamp == nil:
+			uids = append(uids, string(p.UID))
+		}
+	}
+	return uids, second
+}
+
+// upgrade upgrades the chart with dra-voip-node's image under a label of
+// its own, and lists the Pods of dra-voip-node on node every second for
+// up to 180 s, until a new one is the only one there and Ready. It
+// returns the polls and why the upgrade did not replace the Pod, if it
+// did not.
+func (k *caseRun) upgrade(node string) ([][]string, string) {
+	var rec struct{ Image string }
+	b, err := os.ReadFile(filepath.Join(k.c.root, "_output", "images", "dra-voip-node.json"))
+	if err != nil || json.Unmarshal(b, &rec) != nil {
+		k.t.Fatalf("the record of dra-voip-node's image: %v", err)
+	}
+	ctx := filepath.Join(k.dir, "upgrade")
+	image := "localhost/dra-voip/dra-voip-node:e2e-upgrade"
+	if err := os.MkdirAll(ctx, 0o755); err != nil {
+		k.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ctx, "Containerfile"), fmt.Appendf(nil, "FROM %s\nLABEL dra-voip.e2e=upgrade\n", rec.Image), 0o644); err != nil {
+		k.t.Fatal(err)
+	}
+	if _, err := command(k.c.root, k.c.runtime, "build", "-t", image, ctx); err != nil {
+		k.t.Fatal(err)
+	}
+	digest, err := command(k.c.root, "hack/kind/cluster.sh", "load", clusterName, image)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	old := k.nodePods(node)
+	out, err := k.c.helm("upgrade", "dra-voip", "deployments/helm/dra-voip", "--reuse-values", "--set", "images.node="+strings.TrimSpace(string(digest)))
+	k.save("helm-upgrade", "harness-log", "helm-upgrade.txt", out)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	var polls [][]string
+	for start := time.Now(); time.Since(start) < 180*time.Second; time.Sleep(time.Second) {
+		uids, _ := k.publishers(node)
+		polls = append(polls, uids)
+		if len(uids) == 1 && (len(old) != 1 || uids[0] != string(old[0].UID)) && k.nodeReady(node) {
+			return polls, ""
+		}
+	}
+	return polls, "no new dra-voip-node Pod was Ready on " + node + " within 180 s of the upgrade"
+}
+
+// second runs, on node, a copy of dra-voip-node's DaemonSet with the
+// same service account, on another hostPath for its state if otherPath,
+// and lists the Pods of both on node every second for up to 120 s, until
+// the copy's container ended.
+func (k *caseRun) second(node string, otherPath bool) ([][]string, Second) {
+	var ds appsv1.DaemonSet
+	if err := k.get(&ds, "-n", "dra-voip-system", "daemonset", "dra-voip-node"); err != nil {
+		k.t.Fatal(err)
+	}
+	labels := map[string]string{"app.kubernetes.io/name": "dra-voip-node-second"}
+	spec := ds.Spec
+	spec.Selector, spec.Template.Labels = &metav1.LabelSelector{MatchLabels: labels}, labels
+	spec.Template.Spec.NodeSelector = map[string]string{corev1.LabelHostname: node}
+	for _, v := range spec.Template.Spec.Volumes {
+		if h := v.HostPath; otherPath && h != nil && (h.Path == "/var/lib/dra-voip" || h.Path == "/run/dra-voip") {
+			h.Path, h.Type = h.Path+"-second", new(corev1.HostPathDirectoryOrCreate)
+		}
+	}
+	k.apply("second-daemonset", appsv1.DaemonSet{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "DaemonSet"},
+		ObjectMeta: metav1.ObjectMeta{Name: "dra-voip-node-second", Namespace: "dra-voip-system"}, Spec: spec})
+	var polls [][]string
+	var s Second
+	var pod corev1.Pod
+	for start := time.Now(); time.Since(start) < 120*time.Second && s.Exits == 0; time.Sleep(time.Second) {
+		uids, second := k.publishers(node)
+		polls = append(polls, uids)
+		for _, p := range second {
+			pod, s.Scheduled = p, true
+			for _, c := range p.Status.ContainerStatuses {
+				s.Exits = int(c.RestartCount)
+				if c.State.Terminated != nil {
+					s.Exits++
+				}
+				if t := cmp.Or(c.State.Terminated, c.LastTerminationState.Terminated); t != nil {
+					s.Message = t.Message
+				}
+			}
+		}
+	}
+	if s.Scheduled {
+		args := []string{"logs", "-n", "dra-voip-system", pod.Name}
+		if s.Exits > 0 && pod.Status.ContainerStatuses[0].State.Terminated == nil {
+			args = append(args, "--previous")
+		}
+		b, err := k.c.kubectl(args...)
+		if err != nil {
+			k.t.Log(err)
+		}
+		k.save("second-log", "component-log", "logs/dra-voip-node-second.log", b)
+		s.Log = string(b)
+	}
+	return polls, s
+}
+
+// otherWrites creates and updates a dra.voip slice of node as another
+// service account, which RBAC allows to write slices, and returns the
+// errors, "" for a write that went through.
+func (k *caseRun) otherWrites(node string) []string {
+	const sa = "e2e-other"
+	k.apply("other-sa",
+		corev1.ServiceAccount{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}, ObjectMeta: metav1.ObjectMeta{Name: sa, Namespace: "default"}},
+		rbacv1.ClusterRole{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole"}, ObjectMeta: metav1.ObjectMeta{Name: sa},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"get", "list", "create", "update", "patch"}}}},
+		rbacv1.ClusterRoleBinding{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRoleBinding"}, ObjectMeta: metav1.ObjectMeta{Name: sa},
+			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: sa},
+			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: sa, Namespace: "default"}}})
+	as := "--as=system:serviceaccount:default:" + sa
+	slice := resourceapi.ResourceSlice{TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceSlice"}, ObjectMeta: metav1.ObjectMeta{Name: "e2e-other"},
+		Spec: resourceapi.ResourceSliceSpec{Driver: "dra.voip", NodeName: &node, Pool: resourceapi.ResourcePool{Name: node + "-e2e", ResourceSliceCount: 1}}}
+	b, err := json.Marshal(slice)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	f := filepath.Join(k.dir, "other-slice.json")
+	if err := os.WriteFile(f, b, 0o644); err != nil {
+		k.t.Fatal(err)
+	}
+	var errs []string
+	for _, args := range [][]string{{"create", "-f", f, as}, {"label", "resourceslice", k.nodeSlices(node)[0].Name, "e2e=other", as}} {
+		out, err := k.c.kubectl(args...)
+		e := ""
+		if err != nil {
+			e = err.Error()
+		}
+		k.save(runjson.ID("other-"+args[0]), "harness-log", "other-"+args[0]+".txt", append(out, e...))
+		errs = append(errs, e)
+	}
+	return errs
+}
