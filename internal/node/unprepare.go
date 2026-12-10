@@ -198,12 +198,13 @@ func (n *Node) release(ctx context.Context, uid, block string) error {
 	return nil
 }
 
-// PodGoneTime is how long a block stays held for a Pod that its claim no
-// longer names before the node reports it.
-const PodGoneTime = 2 * time.Minute
-
-// podsGoneEvery is how often the report lists the claims.
-const podsGoneEvery = PodGoneTime / 4
+// PodGoneTime is how long the lists of claims, every podsGoneEvery or a
+// little more, show a held block's Pod gone before the node reports it: 2
+// to 3 minutes after the claim stops naming the Pod.
+const (
+	PodGoneTime   = 2 * time.Minute
+	podsGoneEvery = PodGoneTime / 4
+)
 
 // podGone is a held block whose claim no longer names its Pod: since when,
 // in CLOCK_BOOTTIME, and whether it was reported.
@@ -218,7 +219,7 @@ type podGone struct {
 // The node cannot read Pods; the claims of its namespaces name their Pods.
 func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) error {
 	now := n.Boottime()
-	if n.gone != nil && time.Duration(now-n.listed) < podsGoneEvery {
+	if n.listed != 0 && time.Duration(now-n.listed) < podsGoneEvery {
 		return nil
 	}
 	var held []state.NamedBlock
@@ -235,9 +236,10 @@ func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) er
 		return err
 	}
 	if len(held) == 0 {
-		n.gone = nil
+		n.gone, n.listed = nil, 0
 		return nil
 	}
+	n.listed = now
 	reserved := map[string]bool{} // claim UID/Pod UID
 	for _, ns := range n.Namespaces {
 		l, err := kube.ResourceV1().ResourceClaims(ns).List(ctx, metav1.ListOptions{})
@@ -268,6 +270,6 @@ func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) er
 		}
 		gone[b.ClaimUID] = g
 	}
-	n.gone, n.listed = gone, now
+	n.gone = gone
 	return nil
 }
