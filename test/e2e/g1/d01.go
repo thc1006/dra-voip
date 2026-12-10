@@ -40,7 +40,8 @@ import (
 // reply to the first Prepare; Again is then every Prepare of the claim,
 // Hits the delays in the node's fault-hits.log and Failed kubelet's
 // FailedPrepareDynamicResources events of the Pod. Gap is whether the
-// record Again was read from misses an event.
+// record Again was read from misses an event. Committed is whether
+// claims.granted held the claim when measured before.
 type Retry struct {
 	UID                     string
 	Replies                 [][]byte
@@ -51,6 +52,7 @@ type Retry struct {
 	Hits                    int
 	Failed                  int
 	Checkpoint              string
+	Committed               bool
 	Granted, Generation     [2]int64
 	FilesBefore, FilesAfter map[string]string
 }
@@ -98,6 +100,11 @@ func SameUID(r Retry) []Observation {
 		if i > 0 && !bytes.Equal(b, r.Replies[0]) {
 			same.fail("reply %d differs from reply 1", i+1)
 		}
+	}
+	if !r.Committed {
+		grant.voidf("observation-requirement", "claim %s was not in claims.granted when the node was measured before", r.UID)
+		cas.voidf("observation-requirement", "claim %s was not in claims.granted when the node was measured before", r.UID)
+		return []Observation{same.done(), grant.done(), cas.done()}
 	}
 	if r.Granted[1] != r.Granted[0] {
 		grant.fail("claims.granted went from %d to %d keys", r.Granted[0], r.Granted[1])

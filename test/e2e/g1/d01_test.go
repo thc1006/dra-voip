@@ -29,7 +29,7 @@ func TestSameUID(t *testing.T) {
 	hashes := map[string]string{"cdi": "1", "endpoint.json": "2"}
 	retry := func() Retry {
 		return Retry{UID: "c1", Replies: [][]byte{[]byte(reply), []byte(reply)}, Checkpoint: "dra.voip/endpoint=claim-c1",
-			Granted: [2]int64{1, 1}, Generation: [2]int64{3, 3}, FilesBefore: hashes, FilesAfter: hashes}
+			Committed: true, Granted: [2]int64{1, 1}, Generation: [2]int64{3, 3}, FilesBefore: hashes, FilesAfter: hashes}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -47,6 +47,8 @@ func TestSameUID(t *testing.T) {
 		{"replies differ", func(r *Retry) { r.Replies[1] = append([]byte(reply), ' ') }, []runjson.JudgmentResult{"fail", "holds", "holds"}},
 		{"a new grant", func(r *Retry) { r.Granted[1] = 2 }, []runjson.JudgmentResult{"holds", "fail", "holds"}},
 		{"a CAS", func(r *Retry) { r.Generation[1] = 4 }, []runjson.JudgmentResult{"holds", "holds", "fail"}},
+		{"measured before the grant's commit", func(r *Retry) { r.Committed, r.Granted[0], r.Generation[0] = false, 0, 2 },
+			[]runjson.JudgmentResult{"holds", "void", "void"}},
 		{"no record found", func(r *Retry) { r.Generation = [2]int64{} }, []runjson.JudgmentResult{"holds", "holds", "void"}},
 		{"a file rewritten", func(r *Retry) { r.FilesAfter = map[string]string{"cdi": "1", "endpoint.json": "9"} }, []runjson.JudgmentResult{"holds", "holds", "fail"}},
 		{"Prepared again by kubelet", func(r *Retry) {

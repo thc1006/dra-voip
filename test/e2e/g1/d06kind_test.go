@@ -78,7 +78,7 @@ func (k *caseRun) d06(variant string) []Observation {
 	if !faults {
 		return []Observation{NoopUnprepare(u)}
 	}
-	u.Hits = k.faultHits(worker, "unprepare/revoke-write")
+	u.Hits = k.faultHits(worker, "unprepare/revoke-write", "error")
 	return []Observation{RetryableUnprepare(u)}
 }
 
@@ -92,14 +92,14 @@ func (k *caseRun) faultImage() {
 }
 
 // faultHits saves fault-hits.log of node and returns how often the fault
-// at point returned an error.
-func (k *caseRun) faultHits(node, point string) int {
+// at point did action.
+func (k *caseRun) faultHits(node, point, action string) int {
 	hits, err := k.c.exec(node, "sh", "-c", "cat /var/lib/dra-voip/fault-hits.log 2>/dev/null || true")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.save("fault-hits", "fault-hits", "fault-hits.log", hits)
-	return strings.Count(string(hits), point+" error\n")
+	return strings.Count(string(hits), point+" "+action+"\n")
 }
 
 // relayOn runs relay-1 in voip-ns1 on node.
