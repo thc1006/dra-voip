@@ -23,6 +23,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,24 +98,26 @@ func TestWitnessWithoutToken(t *testing.T) {
 }
 
 // witnessBlocks returns a record's blocks and those of state.db: a is the
-// target, b and e are held, d has no local record, and e and f share set 5.
+// target, b and e are held, c is Cooling, d has no local record, e and f
+// share set 5, g is Quarantined and h Retired.
 func witnessBlocks() ([]v1alpha1.BlockEntry, map[string]Holding) {
-	blocks := []v1alpha1.BlockEntry{{Name: "a", KamailioSetID: 1}, {Name: "b", KamailioSetID: 2},
-		{Name: "d", KamailioSetID: 4}, {Name: "e", KamailioSetID: 5}, {Name: "f", KamailioSetID: 5}}
+	var blocks []v1alpha1.BlockEntry
+	for name, set := range map[string]int32{"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 5, "g": 7, "h": 8} {
+		blocks = append(blocks, v1alpha1.BlockEntry{Name: name, KamailioSetID: set})
+	}
 	held := map[string]Holding{"a": {State: "Available"}, "b": {State: "Serving", Epoch: ids.EpochID{2}, ClaimUID: "claim-b"},
-		"e": {State: "Serving", Epoch: ids.EpochID{5}, ClaimUID: "claim-e"}, "f": {State: "Available"}}
+		"c": {State: "Cooling", Epoch: ids.EpochID{3}, ClaimUID: "claim-c"}, "e": {State: "Serving", Epoch: ids.EpochID{5}, ClaimUID: "claim-e"},
+		"f": {State: "Available"}, "g": {State: "Quarantined", Epoch: ids.EpochID{7}, ClaimUID: "claim-g"}, "h": {State: "Retired"}}
 	return blocks, held
 }
 
-// call is one dialog on set, attributed to the holder of block b in
-// witnessBlocks.
-func call(set int32, b string) v1alpha1.WitnessCount {
-	_, held := witnessBlocks()
-	return v1alpha1.WitnessCount{SetID: set, ClaimUID: held[b].ClaimUID, Epoch: held[b].Epoch.String(), Dialogs: 1}
+// call is one dialog on set of claim and epoch.
+func call(set int32, claim string, epoch byte) v1alpha1.WitnessCount {
+	return v1alpha1.WitnessCount{SetID: set, ClaimUID: claim, Epoch: ids.EpochID{epoch}.String(), Dialogs: 1}
 }
 
 func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
-	zero := call(1, "a")
+	zero := call(1, "claim-a", 1)
 	zero.Dialogs = 0
 	for _, c := range []struct {
 		name         string
@@ -122,29 +125,62 @@ func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
 		counts       []v1alpha1.WitnessCount
 		unattributed int64
 		back, warn   bool
+		quarantined  []string
 	}{
 		{name: "no dialog"},
 		{name: "a row of zero dialogs on the target", counts: []v1alpha1.WitnessCount{zero}},
-		{name: "a call on another block", counts: []v1alpha1.WitnessCount{call(2, "b")}},
-		{name: "a call on the target", counts: []v1alpha1.WitnessCount{call(1, "a")}, back: true},
+		{name: "a call on another block", counts: []v1alpha1.WitnessCount{call(2, "claim-b", 2)}},
+		{name: "a call on the target", counts: []v1alpha1.WitnessCount{call(1, "claim-a", 1)}, back: true,
+			quarantined: []string{"a from Available for WitnessDialog"}},
+		{name: "calls on the target and on another block", counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1), call(1, "claim-a", 1)},
+			back: true, quarantined: []string{"a from Available for WitnessDialog", "b from Serving for WitnessMismatch"}},
+		{name: "a call on an earlier epoch of another block", counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1)},
+			quarantined: []string{"b from Serving for WitnessMismatch"}},
+		{name: "a call for another claim on another block", counts: []v1alpha1.WitnessCount{call(2, "claim-x", 2)},
+			quarantined: []string{"b from Serving for WitnessMismatch"}},
+		{name: "a call on a block its epoch no longer holds", counts: []v1alpha1.WitnessCount{call(3, "claim-c", 3)},
+			quarantined: []string{"c from Cooling for WitnessMismatch"}},
+		{name: "two calls on one block", counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1), call(2, "claim-b", 8)},
+			quarantined: []string{"b from Serving for WitnessMismatch"}},
+		{name: "a call on a quarantined block", counts: []v1alpha1.WitnessCount{call(7, "claim-g", 6)}},
+		{name: "a call on a retired block", counts: []v1alpha1.WitnessCount{call(8, "claim-h", 8)}},
 		{name: "a dialog not attributed", unattributed: 1, back: true, warn: true},
-		{name: "a call on a set of no block", counts: []v1alpha1.WitnessCount{call(9, "b")}, back: true, warn: true},
-		{name: "a call on a block with no local record", counts: []v1alpha1.WitnessCount{call(4, "b")}, back: true, warn: true},
-		{name: "a call on a set of two blocks", counts: []v1alpha1.WitnessCount{call(5, "e")}, back: true, warn: true},
-		{name: "an initialization with a call on a held block", kind: Init6, counts: []v1alpha1.WitnessCount{call(2, "b")},
+		{name: "a call on a set of no block", counts: []v1alpha1.WitnessCount{call(9, "claim-b", 2)}, back: true, warn: true},
+		{name: "a call on a block with no local record", counts: []v1alpha1.WitnessCount{call(4, "claim-d", 4)}, back: true, warn: true},
+		{name: "a call on a set of two blocks", counts: []v1alpha1.WitnessCount{call(5, "claim-x", 5)}, back: true, warn: true},
+		{name: "an initialization with a call on a block", kind: Init6, counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1)},
 			back: true, warn: true},
 	} {
 		var log bytes.Buffer
-		r := New(Config{Name: recordName, Log: slog.New(slog.NewTextHandler(&log, nil))})
+		var quarantined []string
+		r := New(Config{Name: recordName, Log: slog.New(slog.NewTextHandler(&log, nil)),
+			Quarantine: func(_ context.Context, block, from, reason string) error {
+				quarantined = append(quarantined, block+" from "+from+" for "+reason)
+				return nil
+			}})
 		blocks, held := witnessBlocks()
 		w := v1alpha1.Witness{Counts: c.counts, Unattributed: c.unattributed}
-		err := r.judge(cmp.Or(c.kind, Grant), "a", w, blocks, held)
+		err := r.judge(t.Context(), cmp.Or(c.kind, Grant), "a", w, blocks, held)
 		if (err != nil) != c.back || err != nil && !errors.Is(err, ErrRetry) {
 			t.Errorf("%s: %v, want held back %v", c.name, err, c.back)
 		}
 		if warned := strings.Contains(log.String(), "level=WARN"); warned != c.warn {
 			t.Errorf("%s: warned %v, want %v: %s", c.name, warned, c.warn, log.String())
 		}
+		if !slices.Equal(quarantined, c.quarantined) {
+			t.Errorf("%s: quarantined %q, want %q", c.name, quarantined, c.quarantined)
+		}
+	}
+}
+
+// A block the witness shows a foreign call on and that cannot be
+// quarantined holds the relaxation back.
+func TestWitnessQuarantineFails(t *testing.T) {
+	r := New(Config{Quarantine: func(context.Context, string, string, string) error { return errors.New("disk full") }})
+	blocks, held := witnessBlocks()
+	w := v1alpha1.Witness{Counts: []v1alpha1.WitnessCount{call(2, "claim-b", 1)}}
+	if err := r.judge(t.Context(), Grant, "a", w, blocks, held); !errors.Is(err, ErrRetry) {
+		t.Errorf("%v, want ErrRetry", err)
 	}
 }
 
@@ -156,7 +192,7 @@ func TestWitnessJudgedWithStateDB(t *testing.T) {
 		if local {
 			l.rec.held = held
 		}
-		a.counts = []v1alpha1.WitnessCount{call(2, "b")}
+		a.counts = []v1alpha1.WitnessCount{call(2, "claim-b", 2)}
 		if _, err := r.witness(t.Context(), Grant, "a", ids.Nonce{5}); (err == nil) != local {
 			t.Errorf("block b in state.db %v: %v", local, err)
 		}

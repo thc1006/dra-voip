@@ -74,7 +74,7 @@ func TestBlockQuarantineReasonEnum(t *testing.T) {
 	var cases []fieldCase
 	for _, r := range []string{"ForeignMachine", "TransferInit", "LocalStateUntrusted", "DuplicateIdentity", "LocalStateStale",
 		"EpochRollback", "StartingAcrossBoot", "SharedClaim", "ForeignSocket", "CleaningEvidenceConflict", "CleaningDeadline",
-		"CoolingInbound", "CounterReset", "UnplannedEnd"} {
+		"CoolingInbound", "CounterReset", "UnplannedEnd", "WitnessDialog", "WitnessMismatch"} {
 		cases = append(cases, fieldCase{r, "spec.reason", r, "", ""})
 	}
 	// Each would match a Condition's reason.

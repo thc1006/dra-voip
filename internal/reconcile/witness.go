@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -118,7 +119,7 @@ func (r *Reconciler) witness(ctx context.Context, kind RelaxKind, target string,
 			continue
 		}
 		if err == nil {
-			err = r.judge(kind, target, w, eo.Spec.Blocks, held)
+			err = r.judge(ctx, kind, target, w, eo.Spec.Blocks, held)
 		}
 		return w, err
 	}
@@ -159,17 +160,24 @@ func (r *Reconciler) await(ctx context.Context, n ids.Nonce, rv string) (v1alpha
 	}
 }
 
+// holdingStates are the states of a block that its latest epoch holds.
+var holdingStates = []string{"Starting", "Serving", "Draining", "Cleaning"}
+
 // judge compares witness w of a relaxation of kind on block target with
 // the record's blocks and those held in state.db when the request was
-// written (design L484, L485). A dialog holds the relaxation back when it
-// is on target, on a set of no single block in state.db, not attributed,
-// or anywhere in an initialization's witness.
-func (r *Reconciler) judge(kind RelaxKind, target string, w v1alpha1.Witness, blocks []v1alpha1.BlockEntry, held map[string]Holding) error {
+// written (design L483 to L485). A block with a dialog that its epoch
+// does not hold goes to Quarantined for WitnessMismatch, and target with
+// any dialog for WitnessDialog.
+// A dialog holds the relaxation back when it is on target, on a set of
+// no single block in state.db, not attributed, or anywhere in an
+// initialization's witness.
+func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w v1alpha1.Witness, blocks []v1alpha1.BlockEntry, held map[string]Holding) error {
 	bySet := map[int32][]string{}
 	for _, b := range blocks {
 		bySet[b.KamailioSetID] = append(bySet[b.KamailioSetID], b.Name)
 	}
 	var unheld []string
+	quarantine := map[string]string{} // the reason, by block
 	if w.Unattributed > 0 {
 		unheld = append(unheld, fmt.Sprintf("%d not attributed", w.Unattributed))
 	}
@@ -179,13 +187,24 @@ func (r *Reconciler) judge(kind RelaxKind, target string, w v1alpha1.Witness, bl
 		if names := bySet[c.SetID]; len(names) == 1 {
 			block = names[0]
 		}
-		_, local := held[block]
+		h, local := held[block]
 		switch {
 		case c.Dialogs == 0:
 		case kind == Init6, !local:
 			unheld = append(unheld, fmt.Sprintf("%d on set %d", c.Dialogs, c.SetID))
 		case block == target:
 			onTarget = true
+			quarantine[block] = "WitnessDialog"
+		case !slices.Contains(holdingStates, h.State) || h.Epoch.String() != c.Epoch || h.ClaimUID != c.ClaimUID:
+			quarantine[block] = "WitnessMismatch"
+		}
+	}
+	var errs []error
+	for _, b := range slices.Sorted(maps.Keys(quarantine)) {
+		// A retired block keeps its state, and no block is on its ports
+		// while every retirement is unclean (design L483).
+		if from := held[b].State; from != "Quarantined" && from != "Retired" {
+			errs = append(errs, r.Quarantine(ctx, b, from, quarantine[b]))
 		}
 	}
 	if len(unheld) > 0 {
@@ -193,9 +212,12 @@ func (r *Reconciler) judge(kind RelaxKind, target string, w v1alpha1.Witness, bl
 	}
 	switch {
 	case onTarget:
-		return fmt.Errorf("%w: the witness shows dialogs on block %s", ErrRetry, target)
+		errs = append(errs, fmt.Errorf("the witness shows dialogs on block %s", target))
 	case len(unheld) > 0:
-		return fmt.Errorf("%w: the witness shows dialogs %s", ErrRetry, strings.Join(unheld, ", "))
+		errs = append(errs, fmt.Errorf("the witness shows dialogs %s", strings.Join(unheld, ", ")))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w: %w", ErrRetry, err)
 	}
 	return nil
 }

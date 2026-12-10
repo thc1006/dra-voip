@@ -57,6 +57,8 @@ type Config struct {
 	Ledger        Ledger
 	Clock         clock.WithTickerAndDelayedExecution // the real clock if nil
 	Log           *slog.Logger                        // slog.Default() if nil
+	// Quarantine moves block from state from to Quarantined for reason.
+	Quarantine func(ctx context.Context, block, from, reason string) error
 }
 
 // Reconciler runs the relaxations of one record.
