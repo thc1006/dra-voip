@@ -156,7 +156,8 @@ clockprobe:
 	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/resp hack/lab/clockprobe/resp.c
 	$(CC) -O2 -static -Wall -Wextra -Werror -o _output/clockprobe/probe hack/lab/clockprobe/probe.c
 
-# The lab tools for the lab host, static, with the full commit ID: make
+# The lab tools for the lab host, static, with the full commit ID, and the
+# script that archives a G0b suite there: make
 # expands $(shell ...) here, where $(git ...) would be one of its own
 # variables, empty. A short or SHA-1 commit is refused, not padded.
 LAB_COMMIT = $(shell git rev-parse --verify 'HEAD^{commit}')
@@ -172,7 +173,7 @@ lab-tools: clockprobe
 	mkdir -p _output/lab/bin
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LAB_LDFLAGS)' -o _output/lab/bin/ ./test/media/cmd/labctl ./test/media/cmd/g0run \
 		./test/media/cmd/nftclock ./test/media/cmd/pidwatch ./test/media/cmd/ngquery ./test/media/cmd/injector
-	cp _output/clockprobe/probe _output/clockprobe/resp _output/lab/bin/
+	cp _output/clockprobe/probe _output/clockprobe/resp hack/archive-suite.sh _output/lab/bin/
 
 # Needs podman and the nft-helper image, so verify does not run it.
 test-clockprobe:

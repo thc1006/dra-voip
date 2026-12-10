@@ -30,10 +30,10 @@ import (
 )
 
 // events judges the preconditions of the injections that cut call c,
-// with legs l, as the bridge saw it in groups; see cut. Other
-// injections, such as T5's pre-block, are judged by what they do to
-// the recording. call is c's connect to its BYE.
-func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, groups []rtp.Leg, b oracle.Batch, widthMax time.Duration, call judge.Interval) []judge.Judgment {
+// with legs l, as the receiver's capture point in s saw it; see cut.
+// Other injections, such as T5's pre-block, are judged by what they do
+// to the recording. call is c's connect to its BYE.
+func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, b oracle.Batch, widthMax time.Duration, call judge.Interval) []judge.Judgment {
 	var out []judge.Judgment
 	for _, in := range ins {
 		tol := b.PreCutTolMs.PortBlock
@@ -51,7 +51,7 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, groups []r
 		for _, d := range cut(in, c) {
 			relay, ua := legTo(l, c, d.To)
 			f.LastBefore = time.Time{}
-			for _, g := range groups {
+			for _, g := range s.of(d.To) {
 				for _, p := range g.Packets {
 					if g.Key.Src == relay && g.Key.Dst == ua && !p.At.After(f.At.To) && p.At.After(f.LastBefore) {
 						f.LastBefore = p.At
@@ -65,13 +65,13 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, groups []r
 }
 
 // negative judges the network side of each observed injection that cuts
-// call c, with legs l through relay, at capture point p: the arrival
-// column, the delivery column of a block, and whether the sender kept
-// sending to the relay from E_max to half a second before bye, c's BYE.
-// hs is the run's capture health.
-func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direction, l judge.Legs, relay string, p seen, b oracle.Batch, bye time.Time) []judge.Judgment {
-	groups, _ := rtp.Group(p.ID, p.udps)
-	h := pointHealth(hs, p.ID)
+// call c, with legs l through relay: the arrival column at the
+// receiver's capture point in s, the delivery column of a block there and
+// at the sender's, and whether the sender kept sending to the relay from
+// E_max to half a second before bye, c's BYE, at the sender's. hs is the
+// run's capture health. In G0b the delivery column is read at the hosts'
+// taps, not at the VMs' captures on any interface, which runs lack.
+func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direction, l judge.Legs, relay string, s sights, b oracle.Batch, bye time.Time) []judge.Judgment {
 	var out []judge.Judgment
 	for _, in := range ins {
 		inj, ok := at(in)
@@ -87,13 +87,19 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 			}
 			_, ua := legTo(l, c, d.To)
 			up, src := legTo(l, c, d.From)
-			recv := judge.Sight{Point: p.ID, Dst: ua}
-			arrival := judge.Column{Verdicts: judge.Arrival(groups, recv, inj, dDir),
-				Points: []judge.Point{{ID: p.ID, Health: h, Need: judge.ArrivalInterval(inj.From, dDir, bye)}}}
+			at, from := s.point(d.To), s.point(d.From)
+			recv := judge.Sight{Point: at, Dst: ua}
+			arrival := judge.Column{Verdicts: judge.Arrival(s.legs[at], recv, inj, dDir),
+				Points: []judge.Point{{ID: at, Health: pointHealth(hs, at), Need: judge.ArrivalInterval(inj.From, dDir, bye)}}}
 			var delivery *judge.Column
 			if in.Kind != "stop-relay" {
-				delivery = &judge.Column{Verdicts: judge.Delivery(groups, judge.Sight{Point: p.ID, Dst: up}, recv, inj),
-					Points: []judge.Point{{ID: p.ID, Health: h, Need: judge.DeliveryInterval(inj.From, bye)}}}
+				need := judge.DeliveryInterval(inj.From, bye)
+				legs, points := s.legs[at], []judge.Point{{ID: at, Health: pointHealth(hs, at), Need: need}}
+				if from != at {
+					legs = slices.Concat(s.legs[from], legs)
+					points = append(points, judge.Point{ID: from, Health: pointHealth(hs, from), Need: need})
+				}
+				delivery = &judge.Column{Verdicts: judge.Delivery(legs, judge.Sight{Point: from, Dst: up}, recv, inj), Points: points}
 			}
 			out = append(out, judge.NegativeNetwork(d, arrival, delivery, inj, 0)...)
 			if bye.IsZero() {
@@ -102,13 +108,13 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 				continue
 			}
 			var sent []rtp.Packet
-			for _, g := range groups {
+			for _, g := range s.legs[from] {
 				if g.Key.Src == src && g.Key.Dst == up {
 					sent = append(sent, g.Packets...)
 				}
 			}
 			w := judge.NegativeWindow{From: inj.To, To: bye.Add(-500 * time.Millisecond)}
-			out = append(out, judge.SenderCells(d, w, sent, p.ID))
+			out = append(out, judge.SenderCells(d, w, sent, from))
 		}
 	}
 	return out

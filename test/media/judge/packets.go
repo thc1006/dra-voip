@@ -83,6 +83,12 @@ func JudgePackets(d Direction, l Legs, udps []capture.UDP, point string, fragmen
 		j.Result = Fail
 		j.Reasons = append(j.Reasons, Content(Packets).Reason(fmt.Sprintf("%d %s, first %v to %v at %s",
 			len(f.us), f.what, u.Src, u.Dst, u.At.Format("15:04:05.000"))))
+		for _, u := range f.us {
+			if j.EvidenceFrom.IsZero() || u.At.Before(j.EvidenceFrom) {
+				j.EvidenceFrom = u.At
+			}
+			j.EvidenceTo = latest(j.EvidenceTo, u.At)
+		}
 	}
 	return j
 }

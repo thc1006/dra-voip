@@ -28,13 +28,17 @@ import (
 
 // Input is a run to judge: its directory, which holds its run.json, the
 // baseline item it ran as, the oracle it is judged by, the topology of
-// its variant and its capture points.
+// its variant and its capture points. The first point's SIP gives the
+// calls. HostPoints names the point that sees the traffic of a host of
+// the topology, such as its VM's tap; the first point for a host not
+// listed.
 type Input struct {
-	Dir      string
-	Item     baseline.Item
-	Oracle   oracle.Params
-	Topology topology.Topology
-	Points   []Point
+	Dir        string
+	Item       baseline.Item
+	Oracle     oracle.Params
+	Topology   topology.Topology
+	Points     []Point
+	HostPoints map[string]string
 }
 
 // Point is a capture point: its ID, as run.json's captures name it, and

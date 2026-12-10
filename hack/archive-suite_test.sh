@@ -75,6 +75,16 @@ for f in "$r1/run.json" "$r1/capture/bridge.pcap" "$r2/run.json" index/g0a-podma
   [[ -f $g0/$f ]] || { echo "FAIL archive: no $f"; fails=$((fails + 1)); }
 done
 
+# With HOST -, the suite goes to this host's home, and ssh is not used.
+mkdir "$tmp/nossh" && printf '#!/bin/sh\nexit 1\n' >"$tmp/nossh/ssh" && chmod +x "$tmp/nossh/ssh"
+rm -rf "${tmp:?}/home" && mkdir "$tmp/home"
+rc=0
+HOME=$tmp/home PATH="$tmp/nossh:$PATH" "$hack/archive-suite.sh" "$ok" - >/dev/null 2>"$tmp/err" || rc=$?
+if [[ $rc != 0 || ! -f $g0/$r1/capture/bridge.pcap || ! -f $g0/index/g0a-podman/20261209T125900Z-cccc.json ]]; then
+  echo "FAIL this host: exit $rc; stderr: $(<"$tmp/err")"
+  fails=$((fails + 1))
+fi
+
 check unapproved 1 "$(suite unapproved '.unapproved = true')" "not approved"
 check "not analyzed" 1 "$(suite pending '.runs[1].result = null')" "not analyzed"
 check "bad run ID" 1 "$(suite badid '.runs[1].runID = "x; rm -rf ~"')" "not a run or suite ID"

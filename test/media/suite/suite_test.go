@@ -74,6 +74,23 @@ func TestPlanFollowsSeed(t *testing.T) {
 	}
 }
 
+func TestGroups(t *testing.T) {
+	items := baseline.Items("g0b")
+	runs := Groups(items, 3, 7)
+	if len(runs) != 3*len(items) {
+		t.Fatalf("Groups has %d runs, want %d", len(runs), 3*len(items))
+	}
+	for i, r := range runs {
+		first := runs[i-i%3]
+		if r.CaseID != first.CaseID || r.Variant != first.Variant || r.Attempt != i%3+1 {
+			t.Errorf("run %d is %s %s attempt %d, want %s %s attempt %d", i, r.CaseID, r.Variant, r.Attempt, first.CaseID, first.Variant, i%3+1)
+		}
+	}
+	if got := order(runs, 1); !slices.Equal(got, order(Plan(items, 1, 7), 1)) {
+		t.Errorf("items in the order %q, want Plan's", got)
+	}
+}
+
 func TestSaveLoad(t *testing.T) {
 	dir := t.TempDir()
 	s := Suite{ID: "s1", Environment: "g0a-podman", Purpose: "baseline", Seed: 7, Runs: Plan(baseline.Items("g0a-podman")[:2], 1, 7)}

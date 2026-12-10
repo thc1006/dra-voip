@@ -16,7 +16,8 @@
 
 # Usage: hack/archive-suite.sh DIR HOST
 #
-# Archives the G0 suite in DIR on the lab host HOST, over ssh: each run
+# Archives the G0 suite in DIR on the lab host HOST, over ssh, or on this
+# host when HOST is -, as for a G0b suite on the lab host: each run
 # directory to ~/dra-voip-evidence/G0/RUN-ID/, and suite.json and
 # SHA256SUMS to ~/dra-voip-evidence/G0/index/ENV/SUITE-ID.json and
 # SUITE-ID.SHA256SUMS. It refuses a suite of an oracle that is not
@@ -29,9 +30,20 @@
 set -o errexit -o nounset -o pipefail
 
 [[ $# == 2 ]] || { echo "usage: $0 DIR HOST" >&2; exit 2; }
-dir=$1 host=$2
+dir=$1 host=$2 where=$2
+[[ $host != - ]] || where="this host"
 
 fail() { echo "archive-suite: $*" >&2; exit 1; }
+
+# on runs the shell command $1 on HOST, with this script's stdin.
+on() {
+  if [[ $host == - ]]; then
+    bash -c "$1"
+  else
+    # shellcheck disable=SC2029 # the callers expand the names on purpose
+    ssh "$host" "$1"
+  fi
+}
 
 suite=$dir/suite.json
 jq -e '.unapproved != true' "$suite" >/dev/null || fail "$suite: the oracle is not approved"
@@ -55,20 +67,16 @@ while IFS= read -r -d '' f; do
 done < <(cd "$dir" && find "${runs[@]}" -mindepth 1 ! -type d -print0)
 
 index=index/$env
-# shellcheck disable=SC2029 # the names are expanded here on purpose
-ssh "$host" "cd ~ && mkdir -p dra-voip-evidence/G0/$index && cd dra-voip-evidence/G0 &&
+on "cd ~ && mkdir -p dra-voip-evidence/G0/$index && cd dra-voip-evidence/G0 &&
   for p in ${runs[*]} $index/$id.json $index/$id.SHA256SUMS $index/$id.SHA256SUMS.part; do
     if [ -e \"\$p\" ]; then echo \"\$p is archived already\" >&2; exit 1; fi
-  done" || fail "$host has part of suite $id already"
+  done" || fail "$where has part of suite $id already"
 (cd "$dir" && find "${runs[@]}" -mindepth 1 ! -type d -print0) |
   tar -C "$dir" --null --no-recursion -T - -cf - |
-  ssh "$host" 'tar -C ~/dra-voip-evidence/G0 --keep-old-files -xf -'
-# shellcheck disable=SC2029
-ssh "$host" "cat > ~/dra-voip-evidence/G0/$index/$id.SHA256SUMS.part" <"$dir/SHA256SUMS"
+  on 'tar -C ~/dra-voip-evidence/G0 --keep-old-files -xf -'
+on "cat > ~/dra-voip-evidence/G0/$index/$id.SHA256SUMS.part" <"$dir/SHA256SUMS"
 # suite.json in the index marks the suite archived, so it goes last.
-# shellcheck disable=SC2029
-ssh "$host" "cd ~/dra-voip-evidence/G0 && sha256sum --check --quiet --strict $index/$id.SHA256SUMS.part &&
-  mv $index/$id.SHA256SUMS.part $index/$id.SHA256SUMS" || fail "$host: a file does not match SHA256SUMS"
-# shellcheck disable=SC2029
-ssh "$host" "cat > ~/dra-voip-evidence/G0/$index/$id.json" <"$suite"
-echo "archived suite $id on $host"
+on "cd ~/dra-voip-evidence/G0 && sha256sum --check --quiet --strict $index/$id.SHA256SUMS.part &&
+  mv $index/$id.SHA256SUMS.part $index/$id.SHA256SUMS" || fail "$where: a file does not match SHA256SUMS"
+on "cat > ~/dra-voip-evidence/G0/$index/$id.json" <"$suite"
+echo "archived suite $id on $where"

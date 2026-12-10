@@ -114,8 +114,8 @@ func WriteRunJSON(dir string, r runjson.Run) error {
 	return nil
 }
 
-// judgment is j as run.json records it.
-func judgment(j judge.Judgment) runjson.Judgment {
+// Judgment returns j as run.json records it.
+func Judgment(j judge.Judgment) runjson.Judgment {
 	r := runjson.Judgment{ID: runjson.ID(j.ID), Kind: runjson.JudgmentKind(j.Kind), Result: runjson.JudgmentResult(j.Result),
 		EvidenceFrom: optional(utc(j.EvidenceFrom)), EvidenceTo: optional(utc(j.EvidenceTo)), InEventUncertainty: j.InEventUncertainty}
 	if d := j.Direction; d != (judge.Direction{}) {

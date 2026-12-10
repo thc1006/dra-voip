@@ -54,12 +54,18 @@ subcommands:
   job       start, status, wait or cancel a subcommand or g0run as a job
             that outlives the ssh session: labctl job start -state DIR --
             g0run lab m01 ...
+  suite     run the G0b suite in -dir DIR, made by g0run suite new, with
+            its oracle -oracle FILE [-g0run FILE]: g0run lab variant runs
+            each run on the current build's lab and g0run suite analyze
+            judges it; the lab is reverted before each item's group,
+            after a run not kept and when it is marked to revert
 
 Exit status: 0 on success, 1 on failure, 2 for a usage error.`
 
 // flags are the options of the subcommands.
 type flags struct {
 	state, evidence, uri, vmUser, build, baseImage, g0run string
+	dir, oracle                                           string
 	times                                                 int
 	m01                                                   bool
 	duration                                              time.Duration
@@ -84,7 +90,13 @@ func parseFlags(name string, args []string) (flags, error) {
 		fs.IntVar(&f.times, "times", 1, "")
 		fs.BoolVar(&f.m01, "m01", false, "")
 		fs.DurationVar(&f.duration, "duration", 20*time.Second, "")
+	}
+	if name == "rebuild" || name == "suite" {
 		fs.StringVar(&f.g0run, "g0run", "", "")
+	}
+	if name == "suite" {
+		fs.StringVar(&f.dir, "dir", "", "")
+		fs.StringVar(&f.oracle, "oracle", "", "")
 	}
 	if err := fs.Parse(args); err != nil {
 		return f, err
@@ -96,6 +108,8 @@ func parseFlags(name string, args []string) (flags, error) {
 		return f, fmt.Errorf("-uri %q: only %s", f.uri, SystemURI)
 	case name == "rebuild" && f.times < 1:
 		return f, fmt.Errorf("-times %d: at least 1", f.times)
+	case name == "suite" && (f.dir == "" || f.oracle == ""):
+		return f, errors.New("suite needs -dir and -oracle")
 	}
 	// The ssh key under it must be an absolute path, as must the base
 	// image.
@@ -105,6 +119,11 @@ func parseFlags(name string, args []string) (flags, error) {
 	}
 	if err == nil && f.g0run != "" {
 		f.g0run, err = filepath.Abs(f.g0run)
+	}
+	if err == nil && name == "suite" {
+		if f.dir, err = filepath.Abs(f.dir); err == nil {
+			f.oracle, err = filepath.Abs(f.oracle)
+		}
 	}
 	return f, err
 }
@@ -147,7 +166,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "job":
 		return jobMain(args, stdout, stderr)
-	case "up", "down", "check", "snapshot", "revert", "rebuild":
+	case "up", "down", "check", "snapshot", "revert", "rebuild", "suite":
 	default:
 		return fail(2, fmt.Errorf("unknown subcommand %q", cmd))
 	}
@@ -225,6 +244,15 @@ func run(ctx context.Context, cmd string, e Env, f flags, lock *os.File, stdout 
 		return errors.New("no current lab build")
 	case cmd == "snapshot":
 		return Snapshot(ctx, e, s.Current.StateFile.BuildID, lab.SnapshotName)
+	case cmd == "suite":
+		o := SuiteOptions{Dir: f.dir, Oracle: f.oracle, G0run: f.g0run, Lock: lock}
+		if o.G0run == "" {
+			o.G0run, err = besideLabctl("g0run")
+		}
+		if err != nil {
+			return fmt.Errorf("no g0run to run: %w", err)
+		}
+		return RunSuite(ctx, e, s.Current.StateFile.BuildID, o)
 	}
 	return Revert(ctx, e, s.Current.StateFile.BuildID, lab.SnapshotName)
 }

@@ -75,6 +75,20 @@ func Plan(items []baseline.Item, attempts int, seed uint64) []Run {
 	return runs
 }
 
+// Groups returns attempts runs of each item, an item's runs back to back,
+// the items in the order Plan shuffles by seed. A G0b lab is reverted
+// before each item's first run, so grouped runs save reverts.
+func Groups(items []baseline.Item, attempts int, seed uint64) []Run {
+	var runs []Run
+	for _, r := range Plan(items, 1, seed) {
+		for a := 1; a <= attempts; a++ {
+			r.Attempt = a
+			runs = append(runs, r)
+		}
+	}
+	return runs
+}
+
 // Only returns, in their order, the items that list names. list is a
 // comma-separated list of CASE, for each variant of the case, or
 // CASE/VARIANT. Each name must name an item.

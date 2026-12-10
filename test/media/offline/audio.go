@@ -32,8 +32,9 @@ import (
 
 // heard is what a direction's receiver recorded and how to place it: the
 // recording, the stream it played, the sender's and its own play files,
-// the recording's anchors, the jitter buffer events pjsua logged and the
-// recorder disconnect.
+// the recording's anchors, the jitter buffer events pjsua logged, the
+// recorder disconnect, and how the recording's clock relates to the main
+// time line and the probe file that says so.
 type heard struct {
 	wav       []int16
 	recv      align.Stream
@@ -41,6 +42,8 @@ type heard struct {
 	r         anchors.Result
 	jb        []time.Time
 	disc      time.Time
+	clk       judge.Clocks
+	probes    string
 }
 
 // audio places h's packets in its recording and judges PASS, the
@@ -138,6 +141,9 @@ func place(h heard, p oracle.Params) (playfile.Spec, []align.MarkerHit, []align.
 // past the recording's end, nothing is measured and it is void.
 func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, dDir time.Duration, bye time.Time, peer int) []judge.Judgment {
 	evidence := []string{d.To + "-wav"}
+	if h.probes != "" {
+		evidence = append(evidence, h.probes)
+	}
 	void := func(reason string) []judge.Judgment {
 		return []judge.Judgment{{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: evidence, Reasons: []string{reason}}}
 	}
@@ -160,7 +166,7 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	jm := p.Pjmedia
 	media := judge.Media{JBMaxMs: jm.JBMaxMs.Value, WSOLADelayMs: jm.WSOLADelayMs.Value, FrameMs: jm.FrameMs.Value,
 		PLCMaxMs: jm.PLCMaxMs.Value, BridgePtimeMs: jm.BridgePtimeMs.Value}
-	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media, judge.Clocks{})
+	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media, h.clk)
 	end := judge.ToWAV(h.r, judge.At(bye.Add(-500*time.Millisecond).UnixNano()), 0, n).Lo.Frames
 	if end > n {
 		return void(judge.ObservationInput.Reason(fmt.Sprintf("%s/out/rec.wav ends at frame %d, before the negative window at %d", d.To, n, end)))

@@ -55,12 +55,20 @@ func Analyze(in Input) (Result, error) {
 		return Result{}, err
 	}
 	var pts []seen
+	sight := sights{legs: map[string][]rtp.Leg{}, hosts: in.HostPoints}
 	for _, p := range in.Points {
 		udps, st, err := capture.ReadUDP(filepath.Join(in.Dir, p.Path))
 		if err != nil {
 			return Result{}, fmt.Errorf("capture %s: %w", p.ID, err)
 		}
 		pts = append(pts, seen{p, udps, st})
+		sight.legs[p.ID], _ = rtp.Group(p.ID, udps)
+		sight.first = cmp.Or(sight.first, p.ID)
+	}
+	for host, id := range in.HostPoints {
+		if _, ok := sight.legs[id]; !ok {
+			return Result{}, fmt.Errorf("host %s: no capture point %s", host, id)
+		}
 	}
 	b, err := in.Oracle.Batch(string(r.Environment))
 	if err != nil {
@@ -73,16 +81,14 @@ func Analyze(in Input) (Result, error) {
 	cs := calls(r.Directions)
 	a, legs := network(in.Topology, cs, call.Duration, pts)
 	a.RunID = string(r.RunID)
-	var groups []rtp.Leg
 	connects, byes := map[string]time.Time{}, map[string]time.Time{}
 	for _, c := range cs {
 		if len(pts) > 0 {
 			_, connects[c.CallID], byes[c.CallID], _ = g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
-			groups, _ = rtp.Group(pts[0].ID, pts[0].udps)
+			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
+			p := sight.point(relay.Name)
+			a.Judgments = append(a.Judgments, queried(in.Dir, []judge.Direction{c}, legs, sight.legs[p], p)...)
 		}
-	}
-	if len(pts) > 0 {
-		a.Judgments = append(a.Judgments, queried(in.Dir, cs, legs, groups, pts[0].ID)...)
 	}
 	// The run's first call is the one its injections cut.
 	var evs []judge.Judgment
@@ -90,9 +96,9 @@ func Analyze(in Input) (Result, error) {
 		c := cs[0]
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
-			evs = events(r.Injections, c, l.Legs, groups, b, ms(widthMax), call)
+			evs = events(r.Injections, c, l.Legs, sight, b, ms(widthMax), call)
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
-			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, pts[0], b, call.To)...)
+			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, b, call.To)...)
 		}
 	}
 	var mix *judge.Mix
@@ -111,7 +117,7 @@ func Analyze(in Input) (Result, error) {
 			if d.To == c.Caller {
 				src, dst = l.RelayForCaller.RTP, l.Caller.RTP
 			}
-			h.recv, _ = align.PeerStream(groups, src, dst)
+			h.recv, _ = align.PeerStream(sight.of(d.To), src, dst)
 			from, _ := in.Topology.UA(d.From)
 			to, _ := in.Topology.UA(d.To)
 			tn := g0a.OracleTone(in.Oracle)
@@ -146,8 +152,13 @@ func Analyze(in Input) (Result, error) {
 				}
 				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
 				dDir, err := dDirOf(b, d, relay.Name)
+				var why []string
+				h.clk, h.probes, why = recordingClock(r, d.To)
 				if err != nil {
-					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
+					why = append(why, judge.ObservationInput.Reason(err.Error()))
+				}
+				if len(why) > 0 {
+					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Reasons: why})
 					continue
 				}
 				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
@@ -175,6 +186,45 @@ func Analyze(in Input) (Result, error) {
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }
+
+// recordingClock says how the recording of UA ua in run r relates to the
+// main time line: in G0b it runs on its VM's clock, within the largest
+// epsilon_rel the probes of that VM, in file probes, measured. why are the
+// reasons that void that bound, as run.json's rule gives them. The VM's
+// offset theta is not applied, here or to the recording's other times.
+func recordingClock(r runjson.Run, ua string) (c judge.Clocks, probes string, why []string) {
+	if r.Environment != "g0b" {
+		return judge.Clocks{}, "", nil
+	}
+	i := slices.IndexFunc(r.UAs, func(u runjson.UA) bool { return string(u.Name) == ua })
+	if i < 0 || r.Clocks == nil {
+		return judge.Clocks{}, "", []string{judge.ObservationInput.Reason("run.json has no VM or no clocks of " + ua)}
+	}
+	vm := r.UAs[i].Host
+	k := slices.IndexFunc(r.Clocks.Probes, func(p runjson.Probes) bool { return p.VM == vm && p.MaxEpsilonMs != nil })
+	if k < 0 {
+		return judge.Clocks{}, "", []string{judge.ObservationInput.Reason("run.json has no epsilon_rel of " + string(vm))}
+	}
+	p := r.Clocks.Probes[k]
+	for _, key := range r.Clocks.Void()[p.File] {
+		why = append(why, judge.Key(key).Reason("the clock of "+string(vm)))
+	}
+	return judge.Clocks{VM: true, EpsilonRel: int64(*p.MaxEpsilonMs * float64(time.Millisecond))}, string(p.File), why
+}
+
+// sights are the RTP legs each capture point saw, by its ID, and the
+// point that sees each host's own traffic; first for a host not in hosts.
+type sights struct {
+	legs  map[string][]rtp.Leg
+	hosts map[string]string
+	first string
+}
+
+// point returns the ID of the capture point that sees host.
+func (s sights) point(host string) string { return cmp.Or(s.hosts[host], s.first) }
+
+// of returns the legs the point of host saw.
+func (s sights) of(host string) []rtp.Leg { return s.legs[s.point(host)] }
 
 // seen is what a capture point saw.
 type seen struct {
@@ -214,6 +264,7 @@ func network(t topology.Topology, cs []judge.Direction, dur time.Duration, pts [
 		if len(pts) > 0 {
 			l, _ := g0a.CheckSIP(pts[0].udps, t, c)
 			sdps = l.SDPs
+			sdps.Evidence = pts[0].ID
 		}
 		relay, err := t.Relay(t.Sets[c.Caller])
 		if why := unseen(sdps, err); why != "" {

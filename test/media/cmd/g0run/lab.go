@@ -55,9 +55,10 @@ It is a smoke check with the lab's gates, not a design 8.1 verdict. It
 takes the lab lock, or with -lock-fd the one its parent holds on fd N.
 lab variant runs the call as item C, variant V, of the G0b baseline,
 with FILE's sha256 and the seed N, random by default, and writes
-checks.txt in place of smoke.txt. Nothing judges the run yet, which its
-outcome says. A check run's outcome also says it counts toward no
-baseline. G0b runs every item of the G0b baseline but M01.
+checks.txt in place of smoke.txt. g0run suite analyze judges the run;
+until then its outcome says it is not judged. A check run's outcome
+also says it counts toward no baseline. G0b runs every item of the G0b
+baseline but M01.
 Exit status: 0 when the verdict holds, 1 when the run or any part
 failed, 2 for a usage error.`
 
@@ -258,7 +259,7 @@ func report(s g0b.Session, dir string, stdout io.Writer) error {
 		if it.Check {
 			purpose = "check"
 		}
-		fmt.Fprintf(&b, "G0b %s %s %s run %s on build %s: lab gates of one call, not judged yet\n", it.CaseID, it.Variant, purpose, s.RunID, s.BuildID)
+		fmt.Fprintf(&b, "G0b %s %s %s run %s on build %s: lab gates of one call, judged by g0run suite analyze\n", it.CaseID, it.Variant, purpose, s.RunID, s.BuildID)
 	} else {
 		fmt.Fprintf(&b, "G0b M01 run %s on build %s: smoke checks and lab gates of one call, not a design 8.1 verdict\n", s.RunID, s.BuildID)
 	}

@@ -88,6 +88,11 @@ func TestNetworkDirectCall(t *testing.T) {
 	if want := []judge.Parse{{Path: "capture/bridge.pcap", UnparsedSIP: 1}}; !slices.Equal(a.Parse, want) {
 		t.Errorf("parse %+v, want %+v", a.Parse, want)
 	}
+	// The SDPs are judged on the first point, here cp's tap.
+	a, _ = network(topology.G0a(), []judge.Direction{d}, 20*time.Second, []seen{{Point: Point{ID: "tap-lm-cp"}, udps: directCall()}})
+	if j := a.Judgments[0]; j.Kind != judge.SDP || !slices.Equal(j.Evidence, []string{"tap-lm-cp"}) {
+		t.Errorf("first judgment %s on %q, want sdp on tap-lm-cp", j.Kind, j.Evidence)
+	}
 }
 
 // TestNetworkNoSIP judges a call whose SIP the capture lacks: what rests
@@ -115,5 +120,42 @@ func TestCalls(t *testing.T) {
 	want := []judge.Direction{{CallID: "c1", From: "ua-a", To: "ua-b"}, {CallID: "c2", From: "ua-c", To: "ua-d"}}
 	if got := calls(ds); !slices.Equal(got, want) {
 		t.Errorf("calls %v, want %v", got, want)
+	}
+}
+
+func TestRecordingClock(t *testing.T) {
+	eps := 3.5
+	r := runjson.Run{Environment: "g0b", UAs: []runjson.UA{{Name: "ua-b", Host: "ua-2"}},
+		Clocks: &runjson.Clocks{LimitMs: 20, Probes: []runjson.Probes{{VM: "ua-1"}, {VM: "ua-2", File: "probe-ua-2", MaxEpsilonMs: &eps, Feasible: true}}}}
+	if c, f, why := recordingClock(r, "ua-b"); why != nil || f != "probe-ua-2" || c != (judge.Clocks{VM: true, EpsilonRel: 3_500_000}) {
+		t.Errorf("g0b ua-b: %+v, %q, %q, want ua-2's 3.5 ms in probe-ua-2", c, f, why)
+	}
+	if c, _, why := recordingClock(r, "ua-a"); why == nil {
+		t.Errorf("g0b ua-a, not in uas: %+v, want it void", c)
+	}
+	// The probes' own record voids the bound, as run.json's rule does.
+	keys := func() []judge.Key {
+		_, _, why := recordingClock(r, "ua-b")
+		var out []judge.Key
+		for _, w := range why {
+			out = append(out, judge.KeyOf(w))
+		}
+		return out
+	}
+	r.Clocks.Probes[1].Feasible = false
+	if got, want := keys(), []judge.Key{"environment-assumption/clock-infeasible"}; !slices.Equal(got, want) {
+		t.Errorf("g0b ua-b infeasible: %q, want %q", got, want)
+	}
+	r.Clocks.Probes[1].Feasible, eps = true, 25
+	if got, want := keys(), []judge.Key{"declared-limit/epsilon-rel"}; !slices.Equal(got, want) {
+		t.Errorf("g0b ua-b at 25 ms: %q, want %q", got, want)
+	}
+	r.Clocks.Probes[1].MaxEpsilonMs = nil
+	if c, _, why := recordingClock(r, "ua-b"); why == nil {
+		t.Errorf("g0b ua-b without epsilon: %+v, want it void", c)
+	}
+	r.Environment = "g0a-podman"
+	if c, f, why := recordingClock(r, "ua-b"); why != nil || f != "" || c != (judge.Clocks{}) {
+		t.Errorf("g0a: %+v, %q, %q, want the host's clock", c, f, why)
 	}
 }

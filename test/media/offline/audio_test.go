@@ -175,6 +175,8 @@ func TestNegativeAudio(t *testing.T) {
 			[]string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells", "negative-audio holds"}},
 		{"no cell left", 5 * time.Second, true, nil, []string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells",
 			"negative-audio void observation-requirement/negative-window-cells"}},
+		{"cut, on a VM's clock within 700 ms", 2 * time.Second, true, func(h *heard) { h.clk = judge.Clocks{VM: true, EpsilonRel: 7e8} },
+			[]string{"injection-preconditions injection-invalid observation-requirement/negative-window-cells", "negative-audio holds"}},
 		{"no anchor", 2 * time.Second, true, func(h *heard) { h.r = anchors.Result{Void: "no anchor"} }, []string{"negative-audio void derivation/no-anchor"}},
 		{"no recording", 2 * time.Second, true, func(h *heard) { h.wav = nil }, []string{"negative-audio void observation-requirement/input"}},
 		{"recording cut short", 2 * time.Second, true, func(h *heard) { h.wav = h.wav[:3*8000] }, []string{"negative-audio void observation-requirement/input"}},
@@ -200,6 +202,14 @@ func TestNegativeAudio(t *testing.T) {
 	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, 5*time.Millisecond, time.Time{}, 0)
 	if got := key(js[0]); len(js) != 1 || got != "negative-audio void observation-requirement/input" {
 		t.Errorf("no BYE: %q of %d, want negative-audio void observation-requirement/input alone", got, len(js))
+	}
+	// The probes of the VM's clock are evidence, which run.json's rule
+	// voids with that clock.
+	h := cut(played(p, a), 2*time.Second)
+	h.play, h.own, h.clk, h.probes = a, own, judge.Clocks{VM: true, EpsilonRel: 1e6}, "probe-ua-2"
+	js = negativeAudio(d, h, p, b, inj, 5*time.Millisecond, bye, 0)
+	if j := js[len(js)-1]; !slices.Equal(j.Evidence, []string{"ua-b-wav", "probe-ua-2"}) {
+		t.Errorf("on a VM's clock: %s on %q, want ua-b-wav and probe-ua-2", j.Kind, j.Evidence)
 	}
 	// The PASS from E_max of a direction the injection leaves alone.
 	for _, tc := range []struct {
