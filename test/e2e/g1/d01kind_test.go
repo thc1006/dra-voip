@@ -77,7 +77,7 @@ func (k *caseRun) d01(variant string) []Observation {
 		retry.Replies = k.replay(worker, rl.Claim)
 	}
 	retry.Granted[1], retry.Generation[1], retry.FilesAfter = k.held(worker, paths, "after")
-	b, err := command(k.c.root, "podman", "exec", worker, "cat", "/var/lib/kubelet/dra_manager_state")
+	b, err := k.c.exec(worker, "cat", "/var/lib/kubelet/dra_manager_state")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -91,20 +91,25 @@ func (k *caseRun) d01(variant string) []Observation {
 	return SameUID(retry)
 }
 
-// replay sends the NodePrepareResources of claim twice to dra-voip-node's
-// plugin socket on node, with hack/demo/prepare built static and copied
-// there, and returns the replies.
-func (k *caseRun) replay(node string, claim resourceapi.ResourceClaim) [][]byte {
+// installPrepare builds hack/demo/prepare static and copies it into
+// node as dravoip-prepare.
+func (k *caseRun) installPrepare(node string) {
 	tool := filepath.Join(k.dir, "prepare")
 	if _, err := command(k.c.root, "env", "CGO_ENABLED=0", "go", "build", "-o", tool, "./hack/demo/prepare"); err != nil {
 		k.t.Fatal(err)
 	}
-	if _, err := command(k.c.root, "podman", "cp", tool, node+":/usr/local/bin/dravoip-prepare"); err != nil {
+	if _, err := command(k.c.root, k.c.runtime, "cp", tool, node+":/usr/local/bin/dravoip-prepare"); err != nil {
 		k.t.Fatal(err)
 	}
+}
+
+// replay sends the NodePrepareResources of claim twice to dra-voip-node's
+// plugin socket on node with dravoip-prepare, and returns the replies.
+func (k *caseRun) replay(node string, claim resourceapi.ResourceClaim) [][]byte {
+	k.installPrepare(node)
 	var replies [][]byte
 	for i := range 2 {
-		b, err := command(k.c.root, "podman", "exec", node, "timeout", "60", "dravoip-prepare",
+		b, err := k.c.exec(node, "timeout", "60", "dravoip-prepare",
 			"-namespace", "voip-ns1", "-name", claim.Name, "-uid", string(claim.UID))
 		if err != nil {
 			k.t.Log(err)
@@ -136,7 +141,7 @@ func (k *caseRun) sleeper(node, image string) {
 // dra-voip-node on node before the stop.
 func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stopped uint64) {
 	crictl := func(args ...string) string {
-		b, err := command(k.c.root, "podman", append([]string{"exec", node, "crictl", "--timeout", "30s"}, args...)...)
+		b, err := k.c.exec(node, append([]string{"crictl", "--timeout", "30s"}, args...)...)
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -147,11 +152,11 @@ func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stop
 	}
 	old := sandbox()
 	since := fmt.Sprintf("@%d", time.Now().Unix())
-	if _, err := command(k.c.root, "podman", "exec", node, "systemctl", "restart", "kubelet"); err != nil {
+	if _, err := k.c.exec(node, "systemctl", "restart", "kubelet"); err != nil {
 		k.t.Fatal(err)
 	}
 	if _, ok := waitFor(120*time.Second, func() bool {
-		b, _ := command(k.c.root, "podman", "exec", node, "journalctl", "-u", "kubelet", "--no-pager", "--since", since)
+		b, _ := k.c.exec(node, "journalctl", "-u", "kubelet", "--no-pager", "--since", since)
 		for l := range strings.Lines(string(b)) {
 			if strings.Contains(l, `"Registered DRA plugin"`) && strings.Contains(l, "dra.voip") {
 				return true
@@ -192,20 +197,27 @@ func (k *caseRun) lastEvent(node, step string) events.Event {
 	return record[len(record)-1]
 }
 
+// stateDB copies the state.db of node to state-STEP.db of the run and
+// opens the copy read-only.
+func (k *caseRun) stateDB(node, step string) *bolt.DB {
+	b, err := k.c.exec(node, "cat", "/var/lib/dra-voip/state.db")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save(runjson.ID("state-db-"+step), "state-db", "state-"+step+".db", b)
+	db, err := bolt.Open(filepath.Join(k.dir, "state-"+step+".db"), 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	return db
+}
+
 // held returns, on node, the keys of claims.granted in state.db, the
 // status.generation of node's record, 0 without one, and the SHA-256 of
 // each of paths.
 func (k *caseRun) held(node string, paths []string, step string) (granted, generation int64, sums map[string]string) {
-	db, err := command(k.c.root, "podman", "exec", node, "cat", "/var/lib/dra-voip/state.db")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	k.save(runjson.ID("state-db-"+step), "state-db", "state-"+step+".db", db)
-	bdb, err := bolt.Open(filepath.Join(k.dir, "state-"+step+".db"), 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	err = bdb.View(func(tx *bolt.Tx) error {
+	bdb := k.stateDB(node, step)
+	err := bdb.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("claims.granted"))
 		if b == nil {
 			return fmt.Errorf("state.db of %s has no claims.granted", node)
@@ -225,7 +237,7 @@ func (k *caseRun) held(node string, paths []string, step string) (granted, gener
 			generation = eo.Status.Generation
 		}
 	}
-	out, err := command(k.c.root, "podman", append([]string{"exec", node, "sha256sum"}, paths...)...)
+	out, err := k.c.exec(node, append([]string{"sha256sum"}, paths...)...)
 	if err != nil {
 		k.t.Fatal(err)
 	}

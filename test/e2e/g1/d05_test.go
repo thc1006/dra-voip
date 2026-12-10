@@ -1,0 +1,119 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"maps"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+const (
+	spec1, spec2 = "/var/run/cdi/dra.voip-claim-u1.json", "/var/run/cdi/dra.voip-claim-u2.json"
+	dir1, dir2   = "/var/lib/dra-voip/claims/u1/", "/var/lib/dra-voip/claims/u2/"
+)
+
+// unprepared1 is relay-1's claim u1 on block b1 unprepared while relay-2's
+// u2 holds b2: the node before, while relay-1 still runs, and after it
+// ended, with the Unprepare at 100 s.
+func unprepared1() Unprepared {
+	held := func(f map[string]string, b1 string, revoked bool) Held {
+		h := Held{Files: f, Granted: map[string]state.ClaimEntry{"u1": {Block: "b1"}, "u2": {Block: "b2"}}, Revoked: map[string]state.ClaimEntry{},
+			Blocks:  map[string]state.BlockRecord{"b1": {State: "Starting", ClaimUID: b1}, "b2": {State: "Starting", ClaimUID: "u2"}},
+			Devices: map[string]string{"b1": `{"name":"b1"}`, "b2": `{"name":"b2"}`}}
+		if revoked {
+			h.Revoked["u1"] = state.ClaimEntry{Block: "b1"}
+		}
+		return h
+	}
+	files := map[string]string{spec1: "s1", spec2: "s2", dir1 + "endpoint.json": "e1", dir1 + "node.sock": "socket",
+		dir2 + "endpoint.json": "e2", dir2 + "node.sock": "socket"}
+	mid, after := maps.Clone(files), maps.Clone(files)
+	delete(mid, spec1)
+	for _, p := range []string{spec1, dir1 + "endpoint.json", dir1 + "node.sock"} {
+		delete(after, p)
+	}
+	ev := func(seq uint64, kind, data string) events.Event {
+		return events.Event{Seq: seq, Realtime: int64(100 * time.Second), Kind: kind, Data: []byte(data)}
+	}
+	return Unprepared{Variant: "relay-alive", UID: "u1", Other: "u2", Before: held(files, "u1", false), Steps: []Held{held(mid, "", true), held(after, "", true)},
+		Record: []events.Event{ev(1, "unprepare", `{"claims":["u1"]}`), ev(2, "unprepare-result", `{"claim":"u1"}`)},
+		Alive:  true, Ended: true}
+}
+
+func TestOwnEffects(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Unprepared)
+		want   runjson.JudgmentResult
+	}{
+		{"only relay-1's effects", func(*Unprepared) {}, "holds"},
+		{"after the claim was seen gone", func(u *Unprepared) { u.Variant, u.Deleted = "claim-deleted", time.Unix(99, 900) }, "holds"},
+		{"relay-2's endpoint.json rewritten", func(u *Unprepared) { u.Steps[0].Files[dir2+"endpoint.json"] = "e9" }, "fail"},
+		{"relay-2's spec deleted at the end", func(u *Unprepared) { delete(u.Steps[1].Files, spec2) }, "fail"},
+		{"relay-2's device changed", func(u *Unprepared) { u.Steps[1].Devices["b2"] = `{"name":"b2","taints":[]}` }, "fail"},
+		{"relay-2's block released", func(u *Unprepared) { u.Steps[0].Blocks["b2"] = state.BlockRecord{State: "Cleaning"} }, "fail"},
+		{"relay-2's grant gone", func(u *Unprepared) { delete(u.Steps[1].Granted, "u2") }, "fail"},
+		{"relay-1's spec left", func(u *Unprepared) { u.Steps[0].Files[spec1] = "s1" }, "fail"},
+		{"relay-1 not revoked", func(u *Unprepared) { delete(u.Steps[0].Revoked, "u1") }, "fail"},
+		{"relay-1 still holds b1", func(u *Unprepared) { u.Steps[0].Blocks["b1"] = state.BlockRecord{State: "Starting", ClaimUID: "u1"} }, "fail"},
+		{"Unprepare failed", func(u *Unprepared) { u.Record[1].Data = []byte(`{"claim":"u1","error":"busy"}`) }, "void"},
+		{"an event lost", func(u *Unprepared) { u.Record[1].Seq = 3 }, "void"},
+		{"Unprepare before the claim was seen gone", func(u *Unprepared) { u.Variant, u.Deleted = "claim-deleted", time.Unix(100, 500) }, "void"},
+		{"claim not seen gone", func(u *Unprepared) { u.Variant = "claim-deleted" }, "void"},
+		{"relay-2's device not measured", func(u *Unprepared) { delete(u.Before.Devices, "b2") }, "void"},
+		{"nothing measured after", func(u *Unprepared) { u.Steps = nil }, "void"},
+		{"relay-2 changed while the Unprepare failed", func(u *Unprepared) {
+			u.Record[1].Data = []byte(`{"claim":"u1","error":"busy"}`)
+			delete(u.Steps[0].Files, spec2)
+		}, "fail"},
+	} {
+		u := unprepared1()
+		tc.change(&u)
+		if o := OwnEffects(u); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestConfigKept(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Unprepared)
+		want   runjson.JudgmentResult
+	}{
+		{"kept until relay-1 ended", func(*Unprepared) {}, "holds"},
+		{"endpoint.json deleted while relay-1 runs", func(u *Unprepared) { delete(u.Steps[0].Files, dir1+"endpoint.json") }, "fail"},
+		{"socket deleted while relay-1 runs", func(u *Unprepared) { delete(u.Steps[0].Files, dir1+"node.sock") }, "fail"},
+		{"endpoint.json rewritten while relay-1 runs", func(u *Unprepared) { u.Steps[0].Files[dir1+"endpoint.json"] = "e9" }, "fail"},
+		{"left after relay-1 ended", func(u *Unprepared) { u.Steps[1].Files[dir1+"endpoint.json"] = "e1" }, "fail"},
+		{"relay-1 ended before", func(u *Unprepared) { u.Alive = false; delete(u.Steps[0].Files, dir1+"endpoint.json") }, "void"},
+		{"relay-1 never ended", func(u *Unprepared) { u.Ended = false }, "void"},
+		{"one step", func(u *Unprepared) { u.Steps = u.Steps[:1] }, "void"},
+		{"socket not measured before", func(u *Unprepared) { delete(u.Before.Files, dir1+"node.sock") }, "void"},
+	} {
+		u := unprepared1()
+		tc.change(&u)
+		if o := ConfigKept(u); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}

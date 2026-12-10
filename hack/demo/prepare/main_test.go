@@ -32,11 +32,19 @@ const uid = "0f6c8a52-3d1e-4b7a-9c2f-5e8d1a7b3c40"
 
 var args = []string{"-namespace", "voip-ns1", "-name", "relay-1-endpoint-x7k2p", "-uid", uid}
 
-// plugin answers each Prepare with reply and passes on the request.
+// plugin answers each Prepare with reply, each Unprepare with
+// unprepared, and passes on the requests.
 type plugin struct {
 	drapb.UnimplementedDRAPluginServer
-	reply *drapb.NodePrepareResourcesResponse
-	got   chan *drapb.NodePrepareResourcesRequest
+	reply      *drapb.NodePrepareResourcesResponse
+	unprepared *drapb.NodeUnprepareResourcesResponse
+	got        chan *drapb.NodePrepareResourcesRequest
+	gotU       chan *drapb.NodeUnprepareResourcesRequest
+}
+
+func (p *plugin) NodeUnprepareResources(_ context.Context, req *drapb.NodeUnprepareResourcesRequest) (*drapb.NodeUnprepareResourcesResponse, error) {
+	p.gotU <- req
+	return p.unprepared, nil
 }
 
 func (p *plugin) NodePrepareResources(_ context.Context, req *drapb.NodePrepareResourcesRequest) (*drapb.NodePrepareResourcesResponse, error) {
@@ -52,7 +60,7 @@ func serve(t *testing.T, reply *drapb.NodePrepareResourcesResponse) (string, *pl
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &plugin{reply: reply, got: make(chan *drapb.NodePrepareResourcesRequest, 1)}
+	p := &plugin{reply: reply, got: make(chan *drapb.NodePrepareResourcesRequest, 1), gotU: make(chan *drapb.NodeUnprepareResourcesRequest, 1)}
 	s := grpc.NewServer()
 	drapb.RegisterDRAPluginServer(s, p)
 	go func() { _ = s.Serve(l) }()
@@ -92,6 +100,34 @@ func TestPrepareNotPrepared(t *testing.T) {
 		rc := cli(args, sock, &stdout, &stderr)
 		if rc != 1 || !strings.Contains(stderr.String(), "is not prepared") || !strings.HasPrefix(stdout.String(), `{`) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1, the reply and why", c.name, rc, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestUnprepare(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		reply  map[string]*drapb.NodeUnprepareResourceResponse
+		rc     int
+		stdout string
+	}{
+		{"done", map[string]*drapb.NodeUnprepareResourceResponse{uid: {}}, 0, `{"claims":{"` + uid + `":{}}}` + "\n"},
+		{"error", map[string]*drapb.NodeUnprepareResourceResponse{uid: {Error: "busy"}}, 1, `{"claims":{"` + uid + `":{"error":"busy"}}}` + "\n"},
+		{"claim missing", nil, 1, "{}\n"},
+	} {
+		sock, p := serve(t, nil)
+		p.unprepared = &drapb.NodeUnprepareResourcesResponse{Claims: c.reply}
+		var stdout, stderr bytes.Buffer
+		if rc := cli(append([]string{"-unprepare"}, args...), sock, &stdout, &stderr); rc != c.rc || stdout.String() != c.stdout {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want %d and %q", c.name, rc, stdout.String(), stderr.String(), c.rc, c.stdout)
+		}
+		select {
+		case req := <-p.gotU:
+			if got := req.Claims; len(got) != 1 || got[0].Namespace != "voip-ns1" || got[0].Name != "relay-1-endpoint-x7k2p" || got[0].Uid != uid {
+				t.Errorf("%s: request claims %v, want only voip-ns1/relay-1-endpoint-x7k2p %s", c.name, got, uid)
+			}
+		default:
+			t.Errorf("%s: no Unprepare was sent", c.name)
 		}
 	}
 }

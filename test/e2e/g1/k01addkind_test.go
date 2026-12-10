@@ -114,7 +114,7 @@ func (k *caseRun) running() ([]Relay, map[string]string) {
 		if !ok {
 			continue
 		}
-		b, err := command(k.c.root, "podman", "exec", r.Pod.Spec.NodeName, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
+		b, err := k.c.exec(r.Pod.Spec.NodeName, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
 		if err != nil {
 			continue
 		}

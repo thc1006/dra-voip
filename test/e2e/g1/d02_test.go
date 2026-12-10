@@ -1,0 +1,129 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// renamed is claim ep as o, unprepared, and made again as n.
+func renamed() Renamed {
+	var record []events.Event
+	for i, d := range []struct{ kind, data string }{
+		{"prepare-result", `{"claim":"o","cdiID":"dra.voip/endpoint=claim-o"}`},
+		{"authorize-result", `{"claim":"o","result":"OK","epoch":"e1"}`},
+		{"unprepare-result", `{"claim":"o"}`},
+		{"prepare-result", `{"claim":"n","error":"BlockNotAvailable: block b is Cooling"}`},
+		{"prepare-result", `{"claim":"n","cdiID":"dra.voip/endpoint=claim-n"}`},
+		{"authorize-result", `{"claim":"n","result":"OK","epoch":"e2"}`},
+	} {
+		record = append(record, events.Event{Seq: uint64(i + 1), Kind: d.kind, Data: []byte(d.data)})
+	}
+	return Renamed{Old: "o", New: "n", Record: record, After: Held{
+		Files:   map[string]string{"/var/run/cdi/dra.voip-claim-n.json": "s", "/var/lib/dra-voip/claims/n/endpoint.json": "e"},
+		Revoked: map[string]state.ClaimEntry{"o": {Block: "b"}}}}
+}
+
+func TestNoInherit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Renamed)
+		want   runjson.JudgmentResult
+	}{
+		{"nothing inherited", func(*Renamed) {}, "holds"},
+		{"the old CDI ID", func(r *Renamed) { r.Record[4].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-o"}`) }, "fail"},
+		{"the old epoch", func(r *Renamed) { r.Record[5].Data = []byte(`{"claim":"n","result":"OK","epoch":"e1"}`) }, "fail"},
+		{"the old spec left", func(r *Renamed) { r.After.Files["/var/run/cdi/dra.voip-claim-o.json"] = "s" }, "fail"},
+		{"the old config left", func(r *Renamed) { r.After.Files["/var/lib/dra-voip/claims/o/endpoint.json"] = "e" }, "fail"},
+		{"no new spec", func(r *Renamed) { delete(r.After.Files, "/var/run/cdi/dra.voip-claim-n.json") }, "fail"},
+		{"old UID not revoked", func(r *Renamed) { r.After.Revoked = nil }, "fail"},
+		{"the same UID", func(r *Renamed) { r.New = "o" }, "void"},
+		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Data = []byte(`{"claim":"o","error":"busy"}`) }, "void"},
+		{"no epoch of the new UID", func(r *Renamed) { r.Record[5].Data = []byte(`{"claim":"n","result":"Revoked"}`) }, "void"},
+		{"an event lost", func(r *Renamed) { r.Record = append(r.Record[:1], r.Record[2:]...) }, "void"},
+	} {
+		r := renamed()
+		tc.change(&r)
+		if o := NoInherit(r); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+// forced is claim n refused by item 3 while o holds b, by item 4 while b
+// cools, and prepared once b is Available at 50 s; the node is sampled at
+// 10 s and 40 s.
+func forced() Forced {
+	var record []events.Event
+	for i, d := range []struct {
+		at         int64
+		kind, data string
+	}{
+		{1, "prepare-result", `{"claim":"n","error":"retry: BlockHeld: block b is held by claim o"}`},
+		{2, "unprepare-result", `{"claim":"o"}`},
+		{3, "block-state", `{"block":"b","from":"Starting","to":"Cleaning"}`},
+		{4, "prepare-result", `{"claim":"n","error":"BlockNotAvailable: block b is Cooling"}`},
+		{50, "block-state", `{"block":"b","from":"Cooling","to":"Available"}`},
+		{51, "prepare-result", `{"claim":"n","cdiID":"dra.voip/endpoint=claim-n"}`},
+	} {
+		record = append(record, events.Event{Seq: uint64(i + 1), Realtime: d.at * int64(time.Second), Kind: d.kind, Data: []byte(d.data)})
+	}
+	sample := func(at int64) Sample {
+		return Sample{At: at * int64(time.Second), Held: Held{Files: map[string]string{"/var/run/cdi/dra.voip-claim-o.json": "s"},
+			Blocks: map[string]state.BlockRecord{"b": {State: "Cooling"}}}}
+	}
+	return Forced{Old: "o", New: "n", Block: "b", Written: "b", Record: record, Samples: []Sample{sample(10), sample(40)},
+		Kubelet: []string{"prepare dynamic resources: ... BlockHeld: block b is held by claim o"}}
+}
+
+func TestRejectUntilAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Forced)
+		want   runjson.JudgmentResult
+	}{
+		{"refused until Available", func(*Forced) {}, "holds"},
+		{"a grant in flight after Available", func(f *Forced) {
+			f.Samples = append(f.Samples, Sample{At: int64(50 * time.Second), Held: Held{Grants: map[string]bool{"n": true}}})
+		}, "holds"},
+		{"prepared while Cooling", func(f *Forced) { f.Record[3].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-n"}`) }, "fail"},
+		{"prepared as another claim", func(f *Forced) { f.Record[5].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-o"}`) }, "fail"},
+		{"a spec left by a refusal", func(f *Forced) { f.Samples[1].Files["/var/run/cdi/dra.voip-claim-n.json"] = "s" }, "fail"},
+		{"a config left by a refusal", func(f *Forced) { f.Samples[0].Files["/var/lib/dra-voip/claims/n/endpoint.json"] = "e" }, "fail"},
+		{"held after a refusal", func(f *Forced) { f.Samples[1].Blocks["b"] = state.BlockRecord{State: "Cooling", ClaimUID: "n"} }, "fail"},
+		{"a grant intent after a refusal", func(f *Forced) { f.Samples[0].Grants = map[string]bool{"n": true} }, "fail"},
+		{"allocated another device", func(f *Forced) { f.Written = "b2" }, "void"},
+		{"Available before a Prepare", func(f *Forced) { f.Record[0].Kind, f.Record[3].Kind = "prepare", "prepare" }, "void"},
+		{"never prepared", func(f *Forced) { f.Record = f.Record[:5] }, "void"},
+		{"never Available again", func(f *Forced) { f.Record = f.Record[:4] }, "void"},
+		{"refused by something else", func(f *Forced) { f.Record[3].Data = []byte(`{"claim":"n","error":"claim n: get: forbidden"}`) }, "void"},
+		{"kubelet names neither reason", func(f *Forced) { f.Kubelet = []string{"claim not allocated"} }, "void"},
+		{"no sample before Available", func(f *Forced) { f.Samples = nil }, "void"},
+		{"an event lost", func(f *Forced) { f.Record[2].Seq = 9 }, "void"},
+	} {
+		f := forced()
+		tc.change(&f)
+		if o := RejectUntilAvailable(f); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}

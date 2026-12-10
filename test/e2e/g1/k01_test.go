@@ -178,7 +178,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 		}
 		for _, s := range r.Pod.Status.ContainerStatuses {
 			id, _ := strings.CutPrefix(s.ContainerID, "containerd://")
-			b, err := command(k.c.root, "podman", "exec", r.Pod.Spec.NodeName, "crictl", "inspect", id)
+			b, err := k.c.exec(r.Pod.Spec.NodeName, "crictl", "inspect", id)
 			if err != nil || s.Started == nil || !*s.Started {
 				c.voidf("observation-requirement", "container %s of %s: started %v, crictl inspect: %v", s.Name, rl.name, s.Started, err)
 				continue
@@ -186,7 +186,7 @@ func (k *caseRun) steps(first, other string, branch func(first string) []Observa
 			k.save(runjson.ID(rl.name+"-"+s.Name), "container-state", "containers/"+rl.name+"-"+s.Name+".json", b)
 		}
 		// The relay's mount of its claim's directory; no one execs into a relay.
-		b, err := command(k.c.root, "podman", "exec", rl.node, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
+		b, err := k.c.exec(rl.node, "cat", path.Join(files.ClaimsDir, string(r.Claim.UID), files.EndpointName))
 		if err != nil {
 			k.t.Fatal(err)
 		}
@@ -368,7 +368,7 @@ func (k *caseRun) logs() map[string][]events.Event {
 		}
 	}
 	for _, w := range k.c.workers {
-		b, err := command(k.c.root, "podman", "exec", w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
+		b, err := k.c.exec(w, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-precise")
 		if err != nil {
 			k.t.Fatal(err)
 		}
