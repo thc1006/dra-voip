@@ -65,6 +65,8 @@ func (k *caseRun) k04(variant string) []Observation {
 		return k.watchNegative(rl)
 	case "adminaccess-prepare":
 		return k.adminAccess(rl)
+	case "two-containers":
+		return k.twoContainers(rl)
 	}
 	k.t.Fatalf("K04 has no variant %q", variant)
 	return nil
@@ -204,6 +206,69 @@ func (k *caseRun) adminAccess(rl Relay) []Observation {
 	k.snapshot("2-admin")
 	a.Record = k.logs()[other]
 	return []Observation{AdminPrepare(a)}
+}
+
+// twoContainers deletes the binding of relay-pods.dra.voip and, as
+// voip-controller, makes a copy of relay-1 on the other worker with a
+// second relay container on the same template claim. It waits up to
+// 180 s until both containers have started, one has ended and one is
+// Ready.
+func (k *caseRun) twoContainers(rl Relay) []Observation {
+	other := k.c.workers[1]
+	var w Twice
+	b, err := k.c.kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
+	_, err = k.c.kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	w.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
+	w.Mark = k.lastEvent(other, "before-twice")
+	p := copyPod(rl.Pod, "twice")
+	again := *p.Spec.Containers[0].DeepCopy()
+	again.Name = "again"
+	p.Spec.Containers = append(p.Spec.Containers, again)
+	p.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values = []string{other}
+	k.admit("twice", controllerSA, p)
+	waitFor(180*time.Second, func() bool {
+		var q corev1.Pod
+		if k.get(&q, "-n", "voip-ns1", "pod", "twice") != nil {
+			return false
+		}
+		started, ended, ready := 0, false, false
+		for _, s := range q.Status.ContainerStatuses {
+			if s.ContainerID != "" {
+				started++
+			}
+			ended = ended || s.State.Terminated != nil
+			ready = ready || s.Ready
+		}
+		return started == 2 && ended && ready
+	})
+	r, ok := k.relay("voip-ns1", "twice")
+	if !ok {
+		k.t.Fatal("twice or its claim is missing")
+	}
+	w.Pod, w.Claim = r.Pod, r.Claim
+	ep, err := command(k.c.root, "podman", "exec", other, "cat", path.Join(files.ClaimsDir, string(w.Claim.UID), files.EndpointName))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("twice-endpoint", "container-state", "containers/twice-endpoint.json", ep)
+	e, err := files.DecodeEndpointJSON(ep)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	w.Gate = e.GateIngress
+	var epochs v1alpha1.RelayEpochList
+	var bqs v1alpha1.BlockQuarantineList
+	if err := errors.Join(k.get(&epochs, "relayepochs"), k.get(&bqs, "blockquarantines")); err != nil {
+		k.t.Fatal(err)
+	}
+	w.Epochs, w.Quarantines = epochs.Items, bqs.Items
+	k.snapshot("2-twice")
+	w.Record = k.logs()[other]
+	return []Observation{TwoContainers(w)}
 }
 
 // admit saves obj as name.json and creates it as user unless it is
