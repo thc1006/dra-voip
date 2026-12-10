@@ -115,6 +115,75 @@ func d07Unmeasured() []Observation {
 	return []Observation{c.done()}
 }
 
+// Exit is what D07's exit did on the worker Node once relay-1's Pod was
+// deleted: Setup says why it could not start, if it could not, and
+// Recreated whether voip-controller made relay-1 again. Errors are the
+// failures of transfer, retire and add-block, and Restarted is set when
+// dra-voip-node took row 7 only after a restart. Old are the record's
+// blocks, Inits those with a TransferInit BlockQuarantine of Node, and
+// New the added block, which Relay is to run on. Slices are the
+// versions of Node's slices a watch saw (Whole when it ran throughout),
+// and Record the events of dra-voip-node there from the recovery on.
+type Exit struct {
+	Node, Setup string
+	Recreated   bool
+	Errors      []string
+	Restarted   bool
+	Old, Inits  []string
+	New         string
+	Relay       Relay
+	Slices      []resourceapi.ResourceSlice
+	Whole       bool
+	Record      []events.Event
+}
+
+// TransferExit judges d07-transfer-exit: after a transfer to the same
+// machine dra-voip-node takes row 7 by itself, which Quarantines every
+// old block, the tools retire them and add a block, a relay runs on the
+// new block, and no old block is Available or published without a
+// taint.
+func TransferExit(x Exit) Observation {
+	c := check{kind: "d07-transfer-exit"}
+	if x.Setup != "" {
+		c.voidf("precondition", "%s", x.Setup)
+		return c.done()
+	}
+	if len(x.Old) == 0 || !x.Whole || len(x.Record) == 0 {
+		c.voidf("observation-requirement", "%d old blocks, slice watch whole %t, %d events", len(x.Old), x.Whole, len(x.Record))
+	}
+	if x.Recreated {
+		c.fail("voip-controller made relay-1 again after its delete")
+	}
+	for _, e := range x.Errors {
+		c.fail("%s", e)
+	}
+	if x.Restarted {
+		c.fail("dra-voip-node did not take row 7 within 60 s of the transfer, only after a restart")
+	}
+	for _, b := range x.Old {
+		if !slices.Contains(x.Inits, b) {
+			c.fail("%s has no TransferInit BlockQuarantine of %s", b, x.Node)
+		}
+	}
+	for _, e := range x.Record {
+		var d struct{ Block, To string }
+		if e.Kind == "block-state" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(x.Old, d.Block) && d.To == "Available" {
+			c.fail("%s was Available again in event %d", d.Block, e.Seq)
+		}
+	}
+	for _, s := range x.Slices {
+		for _, d := range s.Spec.Devices {
+			if slices.Contains(x.Old, d.Name) && len(d.Taints) == 0 {
+				c.fail("%s is published without a taint in slice %s at resourceVersion %s", d.Name, s.Name, s.ResourceVersion)
+			}
+		}
+	}
+	if got := device(x.Relay.Claim); !ready(x.Relay.Pod) || got != x.Node+"/"+x.New {
+		c.fail("the new relay is Ready %t on device %q, want the added block %s/%s", ready(x.Relay.Pod), got, x.Node, x.New)
+	}
+	return c.done()
+}
+
 // Archived is what D07's corrupt variant found after dra-voip-node came
 // back: the SHA-256 of the corrupted state.db, the files under the state
 // directory's archive and those under the CDI and claims directories with

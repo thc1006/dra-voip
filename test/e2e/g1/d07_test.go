@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -94,6 +95,43 @@ func TestD07Unmeasured(t *testing.T) {
 	r.Judge()
 	if o := r.Observations[1]; len(r.Observations) != 2 || o.Kind != "d07-transfer-exit" || o.Result != "void" || r.Verdict.Value != "INVALID" {
 		t.Errorf("%v and %s, want d07-transfer-exit void and INVALID", r.Observations[1:], r.Verdict.Value)
+	}
+}
+
+func TestTransferExit(t *testing.T) {
+	const blockB = "ep-6c1b2e3f4a5d6e7f8091a2b3"
+	exited := func() Exit {
+		x := Exit{Node: worker1, Whole: true, Old: []string{blockA}, Inits: []string{blockA}, New: blockB,
+			Slices: []resourceapi.ResourceSlice{tainted("20", "Quarantined")},
+			Record: []events.Event{blockState(1, blockA, "Quarantined")}}
+		x.Relay.Pod.Status.Phase = corev1.PodRunning
+		x.Relay.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		x.Relay.Claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Pool: worker1, Device: blockB}}}}
+		return x
+	}
+	for _, c := range []struct {
+		name   string
+		change func(x *Exit)
+		want   runjson.JudgmentResult
+	}{
+		{"exited", func(*Exit) {}, "holds"},
+		{"relay-1 made again", func(x *Exit) { x.Recreated = true }, "fail"},
+		{"transfer refused", func(x *Exit) { x.Errors = []string{"transfer: Pods still use the claims"} }, "fail"},
+		{"row 7 only after a restart", func(x *Exit) { x.Restarted = true }, "fail"},
+		{"no TransferInit", func(x *Exit) { x.Inits = nil }, "fail"},
+		{"old block Available", func(x *Exit) { x.Record = append(x.Record, blockState(2, blockA, "Available")) }, "fail"},
+		{"old block untainted", func(x *Exit) { x.Slices = append(x.Slices, tainted("21", "")) }, "fail"},
+		{"relay on an old block", func(x *Exit) { x.Relay.Claim.Status.Allocation.Devices.Results[0].Device = blockA }, "fail"},
+		{"relay not Ready", func(x *Exit) { x.Relay.Pod.Status.Conditions = nil }, "fail"},
+		{"relay-1 not gone", func(x *Exit) { x.Setup = "relay-1's Pod was still there 120 s after its delete" }, "void"},
+		{"watch broken", func(x *Exit) { x.Whole = false }, "void"},
+	} {
+		x := exited()
+		c.change(&x)
+		if got := TransferExit(x); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
 	}
 }
 
