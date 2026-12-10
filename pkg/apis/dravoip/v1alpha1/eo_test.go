@@ -262,6 +262,8 @@ func TestEOStructure(t *testing.T) {
 		{"request nonce upper case", "status.witnessRequest.nonce", strings.ToUpper(hex32), invalid, ""},
 		{"256 set ids", "status.witnessRequest.setIDs", list(t, 256, func(int) int32 { return 1 }), ok, ""},
 		{"257 set ids", "status.witnessRequest.setIDs", list(t, 257, func(int) int32 { return 1 }), tooMany, ""},
+		{"256 closed set ids", "status.witness.closedSetIDs", list(t, 256, func(int) int32 { return 1 }), ok, ""},
+		{"257 closed set ids", "status.witness.closedSetIDs", list(t, 257, func(int) int32 { return 1 }), tooMany, ""},
 		{"witness nonce 33", "status.witness.nonce", long(33), tooLong, ""},
 		{"witness nonce upper case", "status.witness.nonce", strings.ToUpper(hex32), invalid, ""},
 		{"witness source other", "status.witness.source", "other", enum, ""},
@@ -337,7 +339,7 @@ func TestEONumericBounds(t *testing.T) {
 	count := func(v int64) bool { return v >= 0 }
 	incarnation := func(v int64) bool { return v >= 1 && v <= 2147483647 }
 	checkFields(t, eoCRD, lab, append(
-		cases([]string{"spec.conflictAck", "status.generation", "status.witness.unattributed", "status.witness.admissionSeq",
+		cases([]string{"spec.conflictAck", "status.generation", "status.witness.unattributed",
 			"status.witness.counts.0.dialogs", "status.witness.counts.0.accepted", "status.witness.counts.0.establishing",
 			"status.witness.counts.0.established", "status.witness.counts.0.terminalOutstanding"}, count),
 		cases([]string{"spec.owners.0.incarnation", "status.writerIncarnation"}, incarnation)...))
@@ -345,8 +347,14 @@ func TestEONumericBounds(t *testing.T) {
 }
 
 func TestWitnessSetIDInt32(t *testing.T) {
+	closed := func() EndpointOwnership {
+		e := lab()
+		e.Status.Witness.Source, e.Status.Witness.KamailioToken = WitnessSourceKamailio, hex32
+		e.Status.Witness.ClosedSetIDs = []int32{1}
+		return e
+	}
 	var cases []fieldCase
-	for _, p := range []string{"status.witnessRequest.setIDs.0", "status.witness.counts.0.setID"} {
+	for _, p := range []string{"status.witnessRequest.setIDs.0", "status.witness.closedSetIDs.0", "status.witness.counts.0.setID"} {
 		for _, v := range []int64{0, 1, 2147483647, 2147483648} {
 			c := fieldCase{fmt.Sprintf("%s %d", p, v), p, v, field.ErrorTypeInvalid, ""}
 			if v == 1 || v == 2147483647 {
@@ -355,7 +363,7 @@ func TestWitnessSetIDInt32(t *testing.T) {
 			cases = append(cases, c)
 		}
 	}
-	checkFields(t, eoCRD, lab, cases)
+	checkFields(t, eoCRD, closed, cases)
 }
 
 func TestTypesMatchCRD(t *testing.T) {

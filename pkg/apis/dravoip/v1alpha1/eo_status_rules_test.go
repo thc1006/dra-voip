@@ -27,6 +27,7 @@ const (
 	msgClean     = "a retired block stays in retiredBlocks, and clean only goes from true to false"
 	msgToken     = "kamailioToken must be empty when the witness source is none and set otherwise"
 	msgCounts    = "dialogs must be accepted plus establishing plus established when any of them is set"
+	msgClosed    = "closedSetIDs must be empty when the witness source is none"
 )
 
 // gen sets the generation and writer incarnation; 0 leaves a field out.
@@ -94,6 +95,21 @@ func TestEOWitnessToken(t *testing.T) {
 		{"kamailio with token", nil, witness("kamailio", hex32), msgToken, false},
 		{"kamailio without token", nil, witness("kamailio", ""), msgToken, true},
 		{"no witness", nil, func(e *EndpointOwnership) { e.Status.Witness = Witness{} }, msgToken, false},
+	})
+}
+
+func TestEOWitnessClosedSets(t *testing.T) {
+	closed := func(source, token string, ids ...int32) func(*EndpointOwnership) {
+		return func(e *EndpointOwnership) {
+			e.Status.Witness.Source, e.Status.Witness.KamailioToken = source, token
+			e.Status.Witness.ClosedSetIDs = ids
+		}
+	}
+	runRules(t, eoCRD, lab, []ruleCase[EndpointOwnership]{
+		{"none without closed sets", nil, closed("none", ""), msgClosed, false},
+		{"none with a closed set", nil, closed("none", "", 1), msgClosed, true},
+		{"kamailio with a closed set", nil, closed("kamailio", hex32, 1), msgClosed, false},
+		{"kamailio without closed sets", nil, closed("kamailio", hex32), msgClosed, false},
 	})
 }
 

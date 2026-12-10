@@ -94,14 +94,15 @@ type WitnessRequest struct {
 	SetIDs []int32 `json:"setIDs,omitempty"`
 }
 
-// Witness answers the request with the same nonce. AdmissionSeq is
-// Kamailio's count of begun admissions, the same before and after the read.
+// Witness answers the request with the same nonce. ClosedSetIDs are the
+// requested sets that the read found out of Kamailio's candidates and with
+// no admission in flight, so their counts are exact.
 type Witness struct {
 	Nonce         string         `json:"nonce"`
 	Source        string         `json:"source"`
 	KamailioToken string         `json:"kamailioToken,omitempty"`
 	ReadTime      string         `json:"readTime"`
-	AdmissionSeq  int64          `json:"admissionSeq,omitzero"`
+	ClosedSetIDs  []int32        `json:"closedSetIDs,omitempty"`
 	Counts        []WitnessCount `json:"counts,omitempty"`
 	Unattributed  int64          `json:"unattributed"`
 }

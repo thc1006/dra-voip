@@ -219,9 +219,9 @@ func TestEOStatusWriters(t *testing.T) {
 	allowed(t, nodeB, http.MethodPut, put, status("generation", 0, "writerIncarnation", 2, "retiredBlocks", retired(false)))
 }
 
-// A witness keeps its counts through kube-apiserver and the Go types, and a
-// witness of an older controller, with dialogs only, stays as it is through
-// a node's status write.
+// A witness keeps its counts and closed sets through kube-apiserver and the
+// Go types, and a witness of an older controller, with dialogs only and no
+// closed sets, stays as it is through a node's status write.
 func TestEOWitnessCountsRoundTrip(t *testing.T) {
 	e := startEnv(t)
 	install(t, e)
@@ -239,21 +239,23 @@ func TestEOWitnessCountsRoundTrip(t *testing.T) {
 	}
 	hex := strings.Repeat("1", 32)
 	row := map[string]any{"setID": 1, "claimUID": "c", "epoch": hex, "dialogs": 2}
+	witness := map[string]any{"nonce": hex, "source": "none",
+		"readTime": "2026-12-09T00:00:01Z", "unattributed": 0, "counts": []any{row}}
 	old := getObject(t, admin, path)
-	old["status"] = map[string]any{"witness": map[string]any{"nonce": hex, "source": "none",
-		"readTime": "2026-12-09T00:00:01Z", "unattributed": 0, "counts": []any{row}}}
+	old["status"] = map[string]any{"witness": witness}
 	allowed(t, ctl, http.MethodPut, path+"/status", old)
 
 	eo := get()
 	eo.Status.WitnessRequest = v1alpha1.WitnessRequest{Nonce: strings.Repeat("2", 32)}
 	allowed(t, nodeA, http.MethodPut, path+"/status", eo)
-	got := getObject(t, admin, path)["status"].(map[string]any)["witness"].(map[string]any)["counts"].([]any)[0]
-	if fmt.Sprint(got) != fmt.Sprint(row) {
-		t.Errorf("count after the node's write %v, want %v", got, row)
+	got := getObject(t, admin, path)["status"].(map[string]any)["witness"]
+	if fmt.Sprint(got) != fmt.Sprint(witness) {
+		t.Errorf("witness after the node's write %v, want %v", got, witness)
 	}
 
 	eo = get()
-	eo.Status.Witness.AdmissionSeq = 7
+	eo.Status.Witness.Source, eo.Status.Witness.KamailioToken = "kamailio", hex
+	eo.Status.Witness.ClosedSetIDs = []int32{1}
 	eo.Status.Witness.Counts = []v1alpha1.WitnessCount{{SetID: 1, ClaimUID: "c", Epoch: hex, Dialogs: 3,
 		Accepted: 1, Establishing: 1, Established: 1, TerminalOutstanding: 4}}
 	allowed(t, ctl, http.MethodPut, path+"/status", eo)
@@ -263,4 +265,7 @@ func TestEOWitnessCountsRoundTrip(t *testing.T) {
 	eo = get()
 	eo.Status.Witness.Counts[0].Dialogs = 4
 	denied(t, ctl, http.MethodPut, path+"/status", eo, "dialogs must be accepted plus establishing plus established")
+	eo = get()
+	eo.Status.Witness.Source, eo.Status.Witness.KamailioToken = "none", ""
+	denied(t, ctl, http.MethodPut, path+"/status", eo, "closedSetIDs must be empty when the witness source is none")
 }
