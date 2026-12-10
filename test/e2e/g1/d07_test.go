@@ -137,3 +137,39 @@ func TestRecoveryEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestStaleHolder(t *testing.T) {
+	const old, taker = "7a1c3e0a-1da5-4584-a4be-c1546b607098", "b9cec4c4-0000-4000-8000-000000000002"
+	result := func(kind, claim, field, value string) events.Event {
+		b, _ := json.Marshal(map[string]string{"claim": claim, field: value})
+		return events.Event{Kind: kind, Data: b}
+	}
+	refused := result("prepare-result", taker, "error", "BlockHeld: "+blockA+" is held by claim "+old)
+	unprepared := result("unprepare-result", old, "error", "")
+	prepared := result("prepare-result", taker, "cdiID", "dra.voip/endpoint=claim-"+taker)
+	for _, c := range []struct {
+		name   string
+		record []events.Event
+		gap    bool
+		want   runjson.JudgmentResult
+	}{
+		{"held until kubelet's Unprepare", []events.Event{refused, unprepared, blockState(0, blockA, "Cleaning"), prepared}, false, "holds"},
+		{"held, no Unprepare yet", []events.Event{refused, refused}, false, "holds"},
+		{"prepared first", []events.Event{prepared, unprepared}, false, "fail"},
+		{"relay ended, still held", []events.Event{blockState(0, blockA, "Cleaning"), blockState(0, blockA, "Cooling"), refused, unprepared}, false, "holds"},
+		{"freed at start", []events.Event{blockState(0, blockA, "Available"), refused, unprepared}, false, "fail"},
+		{"no Prepare before the Unprepare", []events.Event{unprepared, refused}, false, "void"},
+		{"refused for another reason", []events.Event{result("prepare-result", taker, "error", "not one allocated device"), unprepared}, false, "void"},
+		{"event missing", []events.Event{refused, refused, unprepared}, true, "void"},
+	} {
+		for i := range c.record {
+			c.record[i].Seq = uint64(i + 1)
+		}
+		if c.gap {
+			c.record = c.record[1:]
+		}
+		if got := StaleHolder(c.record, blockA, old, taker); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}

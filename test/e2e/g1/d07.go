@@ -18,6 +18,7 @@ package g1
 
 import (
 	"encoding/json"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -175,6 +176,53 @@ func RecoveryEvidence(a Archived) Observation {
 	}
 	if !spec {
 		c.fail("relay-1's CDI spec is not under %s", archiveDir)
+	}
+	return c.done()
+}
+
+// StaleHolder judges d07-stale-holder-kept from the event record of
+// dra-voip-node after it came back: relay-1's claim old was force-deleted
+// while dra-voip-node was away, and claim taker was then given its block.
+// Each Prepare of taker is refused by item 3 or 4 until kubelet's
+// Unprepare of old succeeds, and the block is not Available before that:
+// it keeps its holder. An ended relay still takes it through Cleaning and
+// Cooling.
+func StaleHolder(record []events.Event, block, old, taker string) Observation {
+	c := check{kind: "d07-stale-holder-kept"}
+	released := uint64(math.MaxUint64)
+	for i, e := range record {
+		var d struct{ Claim, Error string }
+		if e.Seq != uint64(i+1) {
+			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
+			return c.done()
+		}
+		if e.Kind == "unprepare-result" && json.Unmarshal(e.Data, &d) == nil && d.Claim == old && d.Error == "" {
+			released = min(released, e.Seq)
+		}
+	}
+	refused := 0
+	for _, e := range record {
+		if e.Seq > released {
+			break
+		}
+		var d struct{ Block, To, Claim, CDIID, Error string }
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "block-state" && d.Block == block && d.To == "Available":
+			c.fail("%s was Available in event %d, before kubelet's Unprepare of %s", block, e.Seq, old)
+		case e.Kind != "prepare-result" || d.Claim != taker:
+		case d.CDIID != "":
+			c.fail("claim %s was prepared in event %d, before kubelet's Unprepare of %s", taker, e.Seq, old)
+		case !strings.Contains(d.Error, refusals[0]) && !strings.Contains(d.Error, refusals[1]):
+			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", taker, e.Seq, d.Error)
+		default:
+			refused++
+		}
+	}
+	if refused == 0 && len(c.fails) == 0 {
+		c.voidf("observation-requirement", "no Prepare of claim %s before kubelet's Unprepare of %s, in %d events", taker, old, len(record))
 	}
 	return c.done()
 }
