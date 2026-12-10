@@ -41,6 +41,7 @@ func TestPoliciesBound(t *testing.T) {
 		"relay-interactive.dra.voip":        relays,
 		"relay-pods.dra.voip":               relays,
 		"relay-images.dra.voip":             relays,
+		"relay-pod-metadata.dra.voip":       relays,
 		"resourceclaims.dra.voip":           nil,
 		"resourceclaimtemplates.dra.voip":   nil,
 		"extended-resource.dra.voip":        nil,
@@ -48,7 +49,8 @@ func TestPoliciesBound(t *testing.T) {
 		"pod-security-labels.dra.voip":      nil,
 		"run-as-user.dra.voip":              {namespace},
 	}
-	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}")
+	objs := mustRender(t, "--set", "managedNamespaces={relay-a,relay-b}", "--set", "relay.image="+relayImage,
+		"--set", "relay.rtpengineImage="+rtpengineImage)
 	got := map[string][]string{}
 	for _, o := range objs {
 		if o.kind != "ValidatingAdmissionPolicy" {
@@ -83,7 +85,8 @@ func TestPoliciesBound(t *testing.T) {
 }
 
 // TestCreatorRuleNeedsRelayImage checks that only a chart with relay.image,
-// whose voip-controller creates the relays, lets no one else create them.
+// whose voip-controller creates the relays, lets no one else create them
+// or change their labels and annotations.
 func TestCreatorRuleNeedsRelayImage(t *testing.T) {
 	withImage := []string{"--set", "relay.image=" + relayImage, "--set", "relay.rtpengineImage=" + rtpengineImage}
 	for _, c := range []struct {
@@ -91,6 +94,15 @@ func TestCreatorRuleNeedsRelayImage(t *testing.T) {
 		want int
 	}{{nil, 0}, {withImage, 1}} {
 		objs := mustRender(t, c.args...)
+		meta := 0
+		for _, o := range objs {
+			if o.name == "relay-pod-metadata.dra.voip" {
+				meta++
+			}
+		}
+		if meta != 2*c.want {
+			t.Errorf("args %q: %d objects named relay-pod-metadata.dra.voip, want %d", c.args, meta, 2*c.want)
+		}
 		for name, msg := range map[string]string{
 			"relay-pods.dra.voip":             "only voip-controller creates Pods in a relay namespace",
 			"resourceclaimtemplates.dra.voip": "only voip-controller creates claim templates of the class dra.voip",

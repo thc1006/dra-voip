@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -257,6 +258,52 @@ func TestPodUpdateKeepsImages(t *testing.T) {
 	labeled := getObject(t, admin, path)
 	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
 	allowed(t, admin, http.MethodPut, path, labeled)
+}
+
+func TestPodStatusKeepsMetadata(t *testing.T) {
+	e := startEnv(t)
+	install(t, e, withRelayImage...)
+	admin := kubeadmAdmin(e)
+	const evict = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+	p := relayPod(t, managed, nil)
+	p["metadata"].(map[string]any)["annotations"] = map[string]any{evict: "false"}
+	path := objectPath(p)
+	mustCreate(t, ctlClient(e), p)
+	const msg = "the labels and annotations of a relay Pod do not change"
+	evictable := getObject(t, admin, path)
+	delete(evictable["metadata"].(map[string]any)["annotations"].(map[string]any), evict)
+	untilDenied(t, admin, http.MethodPut, path+"/status", evictable, msg)
+	denied(t, admin, http.MethodPut, path, evictable, msg)
+	labeled := getObject(t, admin, path)
+	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
+	denied(t, admin, http.MethodPut, path+"/status", labeled, msg)
+
+	// The kubelet's status updates pass, also when an upgrade adds a rule
+	// to relay-pods that the Pod fails.
+	vap := "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/relay-pods.dra.voip"
+	policy := getObject(t, e.Admin(), vap)
+	spec := policy["spec"].(map[string]any)
+	spec["validations"] = append(spec["validations"].([]any), map[string]any{"expression": "false", "message": "added by an upgrade"})
+	allowed(t, e.Admin(), http.MethodPut, vap, policy)
+	untilDenied(t, admin, http.MethodPut, path, getObject(t, admin, path), "added by an upgrade")
+	kubelet := e.As("system:node:worker-a", []string{"system:nodes", "system:masters"}, nil)
+	ready := getObject(t, kubelet, path)
+	ready["status"] = map[string]any{"phase": "Running", "conditions": []any{
+		map[string]any{"type": "PodScheduled", "status": "True"},
+		map[string]any{"type": "Initialized", "status": "True"},
+		map[string]any{"type": "ContainersReady", "status": "True"},
+		map[string]any{"type": "Ready", "status": "True"}}}
+	allowed(t, kubelet, http.MethodPut, path+"/status", ready)
+	got := getObject(t, admin, path)["metadata"].(map[string]any)["annotations"]
+	if want := map[string]any{evict: "false"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("annotations after the status updates: %v, want %v", got, want)
+	}
+
+	other := pod(unmanaged, "p")
+	mustCreate(t, admin, other)
+	labeled = getObject(t, admin, objectPath(other))
+	labeled["metadata"].(map[string]any)["labels"] = map[string]any{"a": "b"}
+	allowed(t, admin, http.MethodPut, objectPath(other)+"/status", labeled)
 }
 
 // TestCreatorRuleNeedsRelayImage checks that without relay.image, when
