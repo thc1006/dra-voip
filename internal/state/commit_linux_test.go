@@ -17,6 +17,8 @@ limitations under the License.
 package state
 
 import (
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"testing"
 
@@ -44,5 +46,23 @@ func TestSettleCommit(t *testing.T) {
 		if got != tc.want || err != nil {
 			t.Errorf("marker of %d, newest %d: %d, %v; want %d", tc.txid, last, got, err, tc.want)
 		}
+	}
+}
+
+// A later start of the boot compares the disk with the page cache with
+// or without a marker; the first start does not. A file that is not
+// there shows which reads it.
+func TestSettleCommitComparesLaterStarts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), DBName)
+	run := t.TempDir()
+	marker := filepath.Join(run, "commit-error")
+	if _, err := SettleCommit(path, marker, testBootID); err != nil {
+		t.Errorf("first start of the boot: %v, want no compare", err)
+	}
+	if err := WriteMirror(run, testRecord, Gen{Incarnation: 1, LocalGen: 1, AckedGen: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SettleCommit(path, marker, testBootID); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("later start without a marker: %v, want the compare's error", err)
 	}
 }
