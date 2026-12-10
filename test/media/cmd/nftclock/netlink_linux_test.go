@@ -1,0 +1,136 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/nftables"
+	"github.com/google/nftables/userdata"
+)
+
+// fakeConn keeps the rules of labChain. Its Flush takes 2 ms and fails
+// with err, if set.
+type fakeConn struct {
+	rules          []*nftables.Rule
+	batch          []*nftables.Rule
+	next           uint64
+	added, flushed time.Time
+	err            error
+}
+
+func (c *fakeConn) AddRule(r *nftables.Rule) *nftables.Rule {
+	c.added = time.Now()
+	c.batch = append(c.batch, r)
+	return r
+}
+
+func (c *fakeConn) ReplaceRule(r *nftables.Rule) *nftables.Rule { return c.AddRule(r) }
+
+func (c *fakeConn) Flush() error {
+	time.Sleep(2 * time.Millisecond)
+	defer func() { c.batch, c.flushed = nil, time.Now() }()
+	if c.err != nil {
+		return c.err
+	}
+	for _, r := range c.batch {
+		n := &nftables.Rule{UserData: r.UserData}
+		c.next++
+		n.Handle = c.next
+		i := len(c.rules)
+		for j, old := range c.rules {
+			if old.Handle == r.Handle {
+				i = j
+			}
+		}
+		if i == len(c.rules) {
+			c.rules = append(c.rules, n)
+		} else {
+			c.rules[i] = n
+		}
+	}
+	return nil
+}
+
+func (c *fakeConn) GetRules(*nftables.Table, *nftables.Chain) ([]*nftables.Rule, error) {
+	return c.rules, nil
+}
+
+func loadAll(c *fakeConn, cmds ...string) []string {
+	var out bytes.Buffer
+	s := &session{out: &out}
+	for _, cmd := range cmds {
+		s.doNetlink(c, cmd)
+	}
+	return strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+}
+
+const hold = `add rule bridge dravoip_lab pre iifname "lm-ua-2" udp dport 30000-30099 counter drop comment "dravoip:unblock"`
+
+func TestNetlinkInject(t *testing.T) {
+	c := &fakeConn{}
+	release := `replace rule bridge dravoip_lab pre handle 1 iifname "lm-ua-2" udp dport 30000-30099 counter comment "dravoip:unblock"`
+	lines := loadAll(c, "prep "+hold, "inject unblock "+release)
+	want := []string{"echo prep " + hold + " # handle 1", "ok", "echo unblock " + release + " # handle 2"}
+	if len(lines) != 4 || strings.Join(lines[:3], "\n") != strings.Join(want, "\n") {
+		t.Fatalf("lines:\n%s\nwant:\n%s\ninject unblock E_MIN E_MAX", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	f := strings.Fields(lines[3])
+	if len(f) != 4 || f[0] != "inject" || f[1] != "unblock" {
+		t.Fatalf("reply %q, want inject unblock E_MIN E_MAX", lines[3])
+	}
+	eMin, err1 := strconv.ParseInt(f[2], 10, 64)
+	eMax, err2 := strconv.ParseInt(f[3], 10, 64)
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatalf("reply %q: %v", lines[3], err)
+	}
+	if eMin > c.added.UnixNano() || eMax < c.flushed.UnixNano() {
+		t.Errorf("[%d, %d] does not hold the rule's add at %d and the flush's return at %d",
+			eMin, eMax, c.added.UnixNano(), c.flushed.UnixNano())
+	}
+}
+
+func TestNetlinkErrors(t *testing.T) {
+	c := &fakeConn{}
+	lines := loadAll(c, `inject block add rule bridge dravoip_lab pre iifname "lm-ua-2" counter log comment "dravoip:block"`,
+		"flush ruleset", "prep add table bridge dravoip_lab")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "error block ") || lines[1] != "error flush unknown command" ||
+		!strings.HasPrefix(lines[2], "error prep not add or replace rule") || len(c.rules) != 0 {
+		t.Errorf("lines %q, %d rules; want three errors and no rule", lines, len(c.rules))
+	}
+	c.err = errors.New("no such table")
+	if lines := loadAll(c, "inject block "+hold); len(lines) != 1 || lines[0] != "error block no such table" {
+		t.Errorf("lines %q, want the flush's error", lines)
+	}
+}
+
+func TestNetlinkHandleNotFound(t *testing.T) {
+	// Two rules with the comment: the load is timed, but no handle is
+	// echoed.
+	c := &fakeConn{rules: []*nftables.Rule{{Handle: 9, UserData: userdata.AppendString(nil, userdata.TypeComment, "dravoip:unblock")}}, next: 9}
+	lines := loadAll(c, "inject unblock "+hold)
+	if want := fmt.Sprintf("detail unblock 2 rules with comment %q, want 1", "dravoip:unblock"); len(lines) != 2 || lines[0] != want ||
+		!strings.HasPrefix(lines[1], "inject unblock ") {
+		t.Errorf("lines %q, want %q and the inject reply", lines, want)
+	}
+}
