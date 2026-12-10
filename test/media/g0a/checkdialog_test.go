@@ -145,6 +145,11 @@ func TestCheckDialogRefused(t *testing.T) {
 	if got := fmt.Sprint(f["sip invite 2"], "; ", f["sip invite 3"]); got != "CSeq 17766 INVITE refused with 488; CSeq 17767 INVITE refused with 488" {
 		t.Errorf("got %s, want only the refusals", got)
 	}
+	// The caller ACKs the 488.
+	f = checkDialog(slices.Delete(call, txSteps+2, txSteps+3), holdOffers)
+	if err := f["sip invite 2"]; err == nil || !strings.Contains(err.Error(), "no ACK from 10.77.10.21:5060") {
+		t.Errorf("sip invite 2: %v, want the missing ACK", err)
+	}
 }
 
 func TestCheckDialogHops(t *testing.T) {
@@ -169,6 +174,50 @@ func TestCheckDialogHops(t *testing.T) {
 	wantFailed(t, checkDialog(holdCall()[:2*txSteps], holdOffers), "sip invite 3", "only 2 INVITE transactions")
 	// No INVITE from the caller to Kamailio.
 	wantOnly(t, checkDialog(nil, holdOffers), "sip invite 1", "sip invite 2", "sip invite 3", "sip no other invite transaction")
+}
+
+func TestCheckDialogNoAck(t *testing.T) {
+	for _, i := range []int{txAck, txAckOn} {
+		s := holdCall()
+		hop := fmt.Sprintf("no ACK from %s to %s", s[txSteps+i].src, s[txSteps+i].dst)
+		wantFailed(t, checkDialog(slices.Delete(s, txSteps+i, txSteps+i+1), holdOffers), "sip invite 2", hop)
+		// An ACK with the CSeq method INVITE does not count.
+		s = holdCall()
+		s[txSteps+i].msg = bytes.Replace(s[txSteps+i].msg, []byte("2867 ACK"), []byte("2867 INVITE"), 1)
+		wantFailed(t, checkDialog(s, holdOffers), "sip invite 2", hop)
+	}
+}
+
+func TestCheckDialogTags(t *testing.T) {
+	for _, i := range []int{txInvite, txInviteOn, txAnswer, txAnswerOn, txAck, txAckOn} {
+		s := holdCall()
+		s[txSteps+i].msg = bytes.Replace(s[txSteps+i].msg, []byte("tag=b"), []byte("tag=c"), 1)
+		wantFailed(t, checkDialog(s, holdOffers), "sip invite 2", `"c"`, `want "a" and "b"`)
+	}
+	// The callee's requests swap them.
+	s := calleeHold()
+	s[txSteps+txAck].msg = dialogMsg("ACK sip:x@10.77.10.21 SIP/2.0", "3941 ACK", "c", "a", "")
+	wantFailed(t, checkDialog(s, calleeOffers), "sip invite 2", `want "b" and "a"`)
+	// The callee's tag is the one in its 200.
+	s = holdCall()
+	for i := range s {
+		s[i].msg = bytes.ReplaceAll(s[i].msg, []byte("tag=b"), []byte("tag=x"))
+	}
+	if f := checkDialog(s, holdOffers); len(f) > 0 {
+		t.Errorf("callee tag x: failed %v", f)
+	}
+	// The caller's first INVITE has no To tag.
+	s = holdCall()
+	s[txInvite].msg = dialogMsg("INVITE sip:x@10.77.10.22 SIP/2.0", "2866 INVITE", "a", "b", dirSDP("10.77.10.21", 4000, 11, "sendrecv"))
+	wantFailed(t, checkDialog(s, holdOffers), "sip invite 1", `want "a" and ""`)
+	// A dialog without one of its tags is no dialog.
+	for tag, want := range map[string]string{";tag=a": `From tag "" and To tag "b"`, ";tag=b": `From tag "a" and To tag ""`} {
+		s = holdCall()
+		for i := range s {
+			s[i].msg = bytes.ReplaceAll(s[i].msg, []byte(tag), nil)
+		}
+		wantFailed(t, checkDialog(s, holdOffers), "sip invite 1", want)
+	}
 }
 
 func TestCheckDialogCSeq(t *testing.T) {

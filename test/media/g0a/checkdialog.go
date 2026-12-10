@@ -32,10 +32,12 @@ type Offer struct {
 	Dir        string
 }
 
-// dialog is a call's SIP messages through one proxy.
+// dialog is a call's SIP messages through one proxy, and the dialog's tags:
+// the From tag of the caller's INVITE and the To tag of the callee's answer.
 type dialog struct {
 	call                  []sipPacket
 	caller, proxy, callee netip.AddrPort
+	callerTag, calleeTag  string
 }
 
 // txKey names a request of the dialog by its sender and CSeq number. A
@@ -57,8 +59,9 @@ type inviteTx struct {
 // offers, in the order the INVITEs reach the proxy, and one that fails on
 // any other INVITE transaction. The first is the caller's INVITE, the
 // others re-INVITEs such as a hold and a resume. Each goes from its sender
-// through the proxy to the other UA with the sender's next CSeq number,
-// and gets a 2xx on both hops; a refused one fails its check.
+// through the proxy to the other UA with the dialog's tags and the
+// sender's next CSeq number, and gets a 2xx that the sender ACKs on both
+// hops; a refused one fails its check.
 func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offers []Offer) []Check {
 	checks := make([]Check, len(offers)+1)
 	for i := range offers {
@@ -73,14 +76,17 @@ func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offer
 		return checks
 	}
 	call, unparsedErr := callMessages(udps, proxy.Port(), invite.m.CallID)
-	d := dialog{call: call, caller: caller, proxy: proxy, callee: callee}
+	d := dialog{call: call, caller: caller, proxy: proxy, callee: callee, callerTag: invite.m.FromTag}
+	if p := d.find(callee, proxy, invite.m.CSeqNum, "INVITE", false); p != nil {
+		d.calleeTag = p.m.ToTag
+	}
 	txs := d.txs()
 	for i, o := range offers {
 		if i >= len(txs) {
 			checks[i].Err = fmt.Errorf("only %d INVITE transactions", len(txs))
 			continue
 		}
-		checks[i].Err = d.check(txs[i], o)
+		checks[i].Err = d.check(txs[i], o, i == 0)
 	}
 	txs = txs[:min(len(txs), len(offers))]
 	checks[len(offers)].Err = errors.Join(d.other(txs), unparsedErr)
@@ -119,36 +125,51 @@ func (d *dialog) txs() []inviteTx {
 	return txs
 }
 
-// check judges tx, which o describes.
-func (d *dialog) check(tx inviteTx, o Offer) error {
-	s, r := d.caller, d.callee
+// check judges tx, which o describes; initial marks the caller's INVITE,
+// which has no To tag yet.
+func (d *dialog) check(tx inviteTx, o Offer, initial bool) error {
+	s, r, sTag, rTag := d.caller, d.callee, d.callerTag, d.calleeTag
 	if tx.byCallee {
-		s, r = r, s
+		s, r, sTag, rTag = r, s, rTag, sTag
 	}
 	errs := []error{tx.err}
+	if initial && (sTag == "" || rTag == "") {
+		errs = append(errs, fmt.Errorf("dialog has From tag %q and To tag %q, want both", sTag, rTag))
+	}
 	if tx.byCallee != o.FromCallee {
 		errs = append(errs, fmt.Errorf("CSeq %d INVITE comes from %s", tx.cseq, s))
 	}
-	// get returns tx's message from src to dst, or an error.
+	// get returns tx's message from src to dst, and an error unless it is
+	// there with the tags of tx's request.
 	get := func(src, dst netip.AddrPort, method string, request bool) (*sipPacket, error) {
-		what := method
+		what, to := method, rTag
 		if !request {
 			what = "final response"
 		}
+		if initial && request && method == "INVITE" {
+			to = ""
+		}
 		p := d.find(src, dst, tx.cseq, method, request)
-		if p == nil {
+		switch {
+		case p == nil:
 			return nil, fmt.Errorf("no %s from %s to %s for CSeq %d", what, src, dst, tx.cseq)
+		case p.m.FromTag != sTag || p.m.ToTag != to:
+			return p, fmt.Errorf("%s from %s to %s has tags %q and %q, want %q and %q", what, src, dst,
+				p.m.FromTag, p.m.ToTag, sTag, to)
 		}
 		return p, nil
 	}
+	_, upErr := get(s, d.proxy, "INVITE", true)
 	final, finalErr := get(d.proxy, s, "INVITE", false)
-	errs = append(errs, finalErr)
+	_, ackErr := get(s, d.proxy, "ACK", true)
+	errs = append(errs, upErr, finalErr, ackErr)
 	if final != nil && final.m.Status >= 300 {
 		return errors.Join(append(errs, fmt.Errorf("CSeq %d INVITE refused with %d", tx.cseq, final.m.Status))...)
 	}
 	_, downErr := get(d.proxy, r, "INVITE", true)
 	_, answerErr := get(r, d.proxy, "INVITE", false)
-	return errors.Join(append(errs, downErr, answerErr)...)
+	_, ackDownErr := get(d.proxy, r, "ACK", true)
+	return errors.Join(append(errs, downErr, answerErr, ackDownErr)...)
 }
 
 // find returns the first request with CSeq n and method from src to dst,
