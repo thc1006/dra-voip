@@ -52,8 +52,8 @@ func TestSuiteNewThenAnalyze(t *testing.T) {
 		t.Fatalf("suite new printed %q, want a directory under %s", dir, suite.Scratch)
 	}
 	s, err := suite.Load(dir)
-	if err != nil || !s.Unapproved || s.Seed != 7 || len(s.Runs) != 84 {
-		t.Fatalf("suite.json = %+v, %v; want unapproved, seed 7, 84 runs", s, err)
+	if err != nil || !s.Unapproved || s.Seed != 7 || len(s.Runs) != 84 || s.LoadGate == nil || *s.LoadGate != loadGate {
+		t.Fatalf("suite.json = %+v, %v; want unapproved, seed 7, 84 runs, gate %+v", s, err, loadGate)
 	}
 	s.Runs[0].RunID = "r1"
 	if err := os.Mkdir(filepath.Join(dir, "r1"), 0o755); err != nil {
@@ -162,6 +162,10 @@ func newScratchSuite(t *testing.T) (dir, oracleFile string) {
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
+	// A G0a suite waits for the host's load before each capture.
+	old := readLoad
+	t.Cleanup(func() { readLoad = old })
+	readLoad = func() (runjson.Load, error) { return runjson.Load{}, nil }
 	var stdout, stderr bytes.Buffer
 	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-allow-unapproved"}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
@@ -255,8 +259,8 @@ func TestSuiteG0b(t *testing.T) {
 	}
 	dir := strings.TrimSpace(stdout.String())
 	s, err := suite.Load(dir)
-	if err != nil || s.Purpose != "check" || s.Environment != "g0b" {
-		t.Fatalf("suite.json = %+v, %v; want a g0b check", s, err)
+	if err != nil || s.Purpose != "check" || s.Environment != "g0b" || s.LoadGate != nil {
+		t.Fatalf("suite.json = %+v, %v; want a g0b check with no load gate", s, err)
 	}
 	var runs []string
 	for _, r := range s.Runs {

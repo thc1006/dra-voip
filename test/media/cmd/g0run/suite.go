@@ -64,9 +64,9 @@ by seed N, of four runs of M01 and one of each M20 variant and of T2.
 suite capture runs, in order, each run of a G0a suite in DIR that is not
 captured yet, as g0run variant -out-root DIR runs it with
 VARIANT-FLAGS, with -purpose calibration in a calibration suite, and
-records its run ID in suite.json. Before each run of a calibration
-suite, it waits up to 10 minutes for the host's load1 to be at most the
-suite's start gate of 32, and records in suite.json how the wait ended.
+records its run ID in suite.json. Before each run of a G0a suite, it
+waits up to 10 minutes for the host's load1 to be at most the suite's
+start gate of 32, and records in suite.json how the wait ended.
 FILE must be the suite's oracle. A run that leaves no run directory
 stops the capture; a later capture goes on from that run.
 
@@ -107,12 +107,12 @@ func captureRun(oracleFile string, purpose runjson.Purpose, flags []string, stdo
 	}
 }
 
-// loadGate is the start gate of a calibration suite, the one the G0a
-// podman batch of 2026-12-10 was captured under.
+// loadGate is the start gate of a G0a suite, the one the G0a podman
+// calibration batch of 2026-12-10 was captured under.
 var loadGate = suite.LoadGate{Load1: 32, WaitS: 600}
 
-// readLoad and loadPoll are how and how often a calibration capture reads
-// the load while it waits for the gate, seams for tests.
+// readLoad and loadPoll are how and how often a G0a capture reads the
+// load while it waits for the gate, seams for tests.
 var readLoad, loadPoll = g0a.ReadLoad, 30 * time.Second
 
 // gated captures run r with capture once the load1 that readLoad reads
@@ -232,11 +232,14 @@ func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose
 	s := suite.Suite{ID: g0a.NewRunID(), Environment: env, Purpose: purpose, Seed: seed, OracleSHA256: sum, Unapproved: !approved}
 	switch {
 	case purpose == "calibration":
-		s.Runs, s.LoadGate = suite.Plan(items, 5, seed), new(loadGate)
+		s.Runs = suite.Plan(items, 5, seed)
 	case env == "g0b":
 		s.Runs = suite.Groups(items, 3, seed)
 	default:
 		s.Runs = suite.Plan(items, 3, seed)
+	}
+	if env != "g0b" {
+		s.LoadGate = new(loadGate)
 	}
 	if !approved {
 		root = suite.Scratch
