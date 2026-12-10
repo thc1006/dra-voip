@@ -275,19 +275,13 @@ func (n *Node) authorize(ctx context.Context, uid string, c authority.Caller) au
 }
 
 // settleStart settles in, the AuthorizeStart of an earlier request whose
-// CAS answer was lost. Sent again if still unknown, it is committed for
-// its own caller, the live process asking (row 5). Any other caller waits
-// while that caller runs, and asks again once its start is abandoned.
+// CAS answer was lost. For its own caller, the live process asking, it is
+// sent again if still unknown and committed (row 5). Any other caller
+// waits while that caller runs, and asks again once its start is
+// abandoned, without its CAS sent again.
 func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Identity) authority.Reply {
-	var err error
-	if in.State == reconcile.Sent {
-		in, err = n.Reconcile.RetryCAS(ctx, in.TxnID)
-	}
 	b := in.Body
-	switch {
-	case err != nil:
-		return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
-	case b.CallerPID != uint32(id.PID) || b.CallerStart != id.StartTicks || b.CallerBootID != id.BootID:
+	if b.CallerPID != uint32(id.PID) || b.CallerStart != id.StartTicks || b.CallerBootID != id.BootID {
 		ended, err := n.abandonEnded(ctx, in)
 		switch {
 		case err != nil:
@@ -296,6 +290,12 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 			return authority.Reply{Result: authority.Unavailable, Detail: "the start of an ended caller is abandoned"}
 		}
 		return authority.Reply{Result: authority.Unavailable, Detail: "another caller's start of this claim is not settled"}
+	}
+	var err error
+	if in.State == reconcile.Sent {
+		if in, err = n.Reconcile.RetryCAS(ctx, in.TxnID); err != nil {
+			return authority.Reply{Result: authority.Unavailable, Detail: err.Error()}
+		}
 	}
 	err = n.commitAuthorize(context.WithoutCancel(ctx), in)
 	var r refusal
@@ -310,12 +310,16 @@ func (n *Node) settleStart(ctx context.Context, in reconcile.Intent, id proc.Ide
 }
 
 // abandonEnded abandons AuthorizeStart intent in if its caller has ended,
-// as row 5 does instead of a commit, and reports whether it did.
+// as row 5 does instead of a commit, and reports whether it did. A failed
+// check is ErrRetry, so that a start tries again in its next round.
 func (n *Node) abandonEnded(ctx context.Context, in reconcile.Intent) (bool, error) {
 	b := in.Body
 	alive, err := n.Alive(proc.Identity{PID: int(b.CallerPID), StartTicks: b.CallerStart, BootID: b.CallerBootID})
-	if err != nil || alive {
-		return false, err
+	if err != nil {
+		return false, fmt.Errorf("%w: caller of %v: %w", reconcile.ErrRetry, in.TxnID, err)
+	}
+	if alive {
+		return false, nil
 	}
 	return true, n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
 }

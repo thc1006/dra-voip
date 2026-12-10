@@ -63,6 +63,7 @@ type fakeAPI struct {
 	listErrs   int // List fails this many times next
 	statusErrs int // UpdateStatus fails this many times first
 	lostCAS    int // this many CASes take effect and fail all the same
+	casErrs    int // this many CASes fail without taking effect
 	// counts are the dialogs each witness shows.
 	counts []v1alpha1.WitnessCount
 }
@@ -93,6 +94,10 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if cas && a.casErrs > 0 {
+		a.casErrs--
+		return nil, errors.New("connection reset")
 	}
 	request := eo.Status.WitnessRequest.Nonce != a.eo.Status.WitnessRequest.Nonce
 	a.put(eo.Status)
@@ -187,7 +192,8 @@ func newTestNode(t *testing.T) *testNode {
 	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
 	boot := ids.Nonce{9}
 	n.Reconcile = reconcile.New(reconcile.Config{Name: testRecord, MachineUUID: machine, Incarnation: 1, BootNonce: boot,
-		WitnessSource: v1alpha1.WitnessSourceNone, External: &tn.api, Ledger: n.Ledger, Quarantine: n.quarantine})
+		WitnessSource: v1alpha1.WitnessSourceNone, External: &tn.api, Ledger: n.Ledger, Quarantine: n.quarantine,
+		AbandonEnded: n.abandonEnded})
 	// The record as this node last wrote it, at generation 0.
 	var w ids.WriteID
 	if err := n.Ledger.Update(func(tx reconcile.Tx) (err error) { w, err = tx.NextWriteID(); return err }); err != nil {

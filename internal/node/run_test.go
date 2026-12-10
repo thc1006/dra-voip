@@ -1058,6 +1058,47 @@ func TestRunWatchesRelayAfterRestart(t *testing.T) {
 	}
 }
 
+// A failed Create of the BlockQuarantine for a relay of an earlier boot
+// does not end the start: a later round creates it.
+func TestRunAcrossBootCreateFails(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatal(err)
+	}
+	tn.setDumps(map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))})
+	if rep, err := tn.ask(testUID); err != nil || rep.Result != authority.OK {
+		t.Fatalf("AuthorizeStart: %+v, %v", rep, err)
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.relays = nil
+	tn.setDumps(nil)
+	tn.BootID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	tn.bqs.err = errors.New("refused")
+	r = startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	tn.bqs.mu.Lock()
+	tn.bqs.err = nil
+	tn.bqs.mu.Unlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		tn.bqs.mu.Lock()
+		n := len(tn.bqs.objs)
+		tn.bqs.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d BlockQuarantines after the start, want 1", n)
+		}
+	}
+}
+
 // A failed self check stops the start before the node registers, and
 // names the check (design L209).
 func TestRunSelfCheckFails(t *testing.T) {

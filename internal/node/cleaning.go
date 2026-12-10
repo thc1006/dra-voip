@@ -92,13 +92,13 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 			return err
 		}
 	}
-	ctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
+	uctx, release, err := locks.Acquire(ctx, locks.PerUID, n.uidLock(e.ClaimUID), locks.PerUIDWait)
 	if err != nil {
 		return err
 	}
-	defer release()
 	held := false
-	err = n.commitBlockState(ctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
+	var event ids.EventID
+	err = n.commitBlockState(uctx, e.Block, func(tx *ledgerTx, b state.BlockRecord) (string, error) {
 		held = b.ClaimUID == e.ClaimUID
 		err := tx.tx.ChangeEpoch(n.Record, epoch, func(e *state.Epoch) error {
 			e.End = "exited"
@@ -113,22 +113,30 @@ func (n *Node) relayEnded(ctx context.Context, epoch ids.EpochID) error {
 			return b.State, err
 		case e.BootID != n.BootID:
 			// A disk snapshot can fall between its Authorize and Confirm.
-			return "Quarantined", n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Quarantined", ClaimUID: e.ClaimUID, Reason: "BootChange"})
+			event, err = n.addQuarantine(tx, state.Event{Block: e.Block, Reason: "StartingAcrossBoot", BlockState: b.State, Epoch: epoch}, e.ClaimUID)
+			return "Quarantined", err
 		}
 		return "Cleaning", n.Reconcile.Tighten(tx, reconcile.Change{Block: e.Block, ToState: "Cleaning", ClaimUID: e.ClaimUID, Reason: "RelayEnded"})
 	})
+	if err == nil && !held {
+		n.stopServing(e.ClaimUID)
+		err = files.RemoveConfigDir(n.Claims, e.ClaimUID)
+	}
+	release()
 	if err != nil {
 		return err
-	}
-	if !held {
-		n.stopServing(e.ClaimUID)
-		if err := files.RemoveConfigDir(n.Claims, e.ClaimUID); err != nil {
-			return err
-		}
 	}
 	n.mu.Lock()
 	delete(n.relays, epoch)
 	n.mu.Unlock()
+	if event == (ids.EventID{}) {
+		return nil
+	}
+	// No relay of an earlier boot is left to kill. A failed Create does not
+	// end the start: SyncBlockQuarantines tries it again.
+	if err := n.blockQuarantine(ctx, event); err != nil {
+		return fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	}
 	return nil
 }
 

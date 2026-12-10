@@ -121,6 +121,38 @@ func TestRelayEndAfterUnprepare(t *testing.T) {
 	}
 }
 
+// A crash after the end of a relay is committed, past Unprepare, and
+// before its config directory goes, leaves the directory to the next
+// start, whose scan moves it to the archive (decision 22).
+func TestRelayEndCrashBeforeConfigRemoval(t *testing.T) {
+	tn := newTestNode(t)
+	alive := true
+	epoch := tn.started(t, &alive)
+	if err := tn.unprepare(t, testUID); err != nil {
+		t.Fatal(err)
+	}
+	alive = false
+	if err := tn.WatchEpochs(t.Context()); err != nil || tn.ended(t, epoch) == "" {
+		t.Fatalf("WatchEpochs: %v, end %q", err, tn.ended(t, epoch))
+	}
+	// Only files change after the commit: put back what it removed.
+	dir := filepath.Join(tn.Claims, testUID)
+	if err := errors.Join(os.Mkdir(dir, 0o755), os.WriteFile(filepath.Join(dir, "endpoint.json"), []byte("{}\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	tn.relays = nil
+	arch, err := tn.archiveOrphans(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.rewatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(arch, testUID, "endpoint.json")); err != nil || !errors.Is(tn.configDir(), os.ErrNotExist) {
+		t.Errorf("archived %v, config directory %v; want it moved to the archive", err, tn.configDir())
+	}
+}
+
 // A relay that ends after its confirm was written may have served calls:
 // its block goes to Quarantined, with a BlockQuarantine (design L280).
 func TestRelayEndAfterConfirm(t *testing.T) {

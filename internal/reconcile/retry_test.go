@@ -97,13 +97,15 @@ func TestWriteAppliedReplyLost(t *testing.T) {
 }
 
 // The sync of the tightenings first settles a CAS whose answer was lost,
-// other than a grant's, which waits for its claim's next Prepare.
+// other than a grant's, which waits for its claim's next Prepare. The
+// AuthorizeStart's caller still runs.
 func TestSyncRetriesUnknownCAS(t *testing.T) {
 	for _, c := range []struct {
 		kind RelaxKind
 		want IntentState
 	}{{AuthorizeStart, Confirmed}, {CoolingToAvailable, Confirmed}, {Grant, Sent}} {
 		r, l, a := withAPI()
+		r.AbandonEnded = func(context.Context, Intent) (bool, error) { return false, nil }
 		a.loseReply = isCAS
 		if _, err := r.Relax(t.Context(), c.kind, Body{Block: "b"}, nil); !errors.Is(err, ErrUnknown) {
 			t.Fatalf("kind %d: %v", c.kind, err)

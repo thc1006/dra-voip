@@ -59,6 +59,9 @@ type Config struct {
 	Log           *slog.Logger                        // slog.Default() if nil
 	// Quarantine moves block from state from to Quarantined for reason.
 	Quarantine func(ctx context.Context, block, from, reason string) error
+	// AbandonEnded abandons AuthorizeStart intent in if its caller has
+	// ended, and reports whether it did.
+	AbandonEnded func(ctx context.Context, in Intent) (bool, error)
 }
 
 // Reconciler runs the relaxations of one record.
