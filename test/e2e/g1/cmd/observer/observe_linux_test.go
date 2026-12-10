@@ -181,3 +181,22 @@ func TestObserveLostWatch(t *testing.T) {
 		t.Errorf("record %s, want IN_DELETE_SELF before IN_IGNORED", l.b.String())
 	}
 }
+
+// systemd's Type=notify gets READY=1.
+func TestNotify(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notify")
+	c, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	t.Setenv("NOTIFY_SOCKET", path)
+	if err := notify(); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 64)
+	n, err := c.Read(b)
+	if err != nil || string(b[:n]) != "READY=1" {
+		t.Errorf("got %q, %v; want READY=1", b[:n], err)
+	}
+}

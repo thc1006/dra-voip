@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,7 +83,7 @@ func observeTo(ctx context.Context, record string, dirs []string) error {
 	if err := rec.Record("start", map[string]int{"pid": os.Getpid()}); err != nil {
 		return err
 	}
-	err = observe(ctx, rec, dirs, func() error { return nil })
+	err = observe(ctx, rec, dirs, notify)
 	stop := map[string]string{}
 	if err != nil {
 		stop["error"] = err.Error()
@@ -173,4 +174,18 @@ func identify(path string) (uint64, string) {
 		return st.Ino, "dir"
 	}
 	return st.Ino, "other"
+}
+
+// notify sends systemd READY=1 when it started observer as Type=notify.
+func notify() error {
+	addr := os.Getenv("NOTIFY_SOCKET")
+	if addr == "" {
+		return nil
+	}
+	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: addr, Net: "unixgram"})
+	if err != nil {
+		return err
+	}
+	_, err = c.Write([]byte("READY=1"))
+	return errors.Join(err, c.Close())
 }

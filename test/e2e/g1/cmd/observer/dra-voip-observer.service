@@ -1,0 +1,13 @@
+# D11-G1's observer on a lab worker: containerd and the kubelet start only
+# once its watches are in place.
+[Unit]
+Description=Observer of the CDI spec directory and the kubelet plugin registry
+Before=containerd.service kubelet.service
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/dra-voip-observer /var/run/cdi /var/lib/kubelet/plugins_registry
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
