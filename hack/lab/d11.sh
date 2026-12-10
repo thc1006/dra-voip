@@ -225,7 +225,7 @@ reset() {
 }
 
 node_log() {
-  k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o name)"
+  k logs -n dra-voip-system "$(k get pod -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --field-selector spec.nodeName=worker-a -o name)" "$@"
 }
 
 # events greps dra-voip-node's events of kind $1 in the boot $boot for $2:
@@ -327,6 +327,9 @@ EOF
   probe "$nuid" >"$out/after/c6-files.txt"
   on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$out/after/state-c6.db"
 fi
+# The container before the current one may have started in the new boot
+# too.
+node_log --previous >"$out/after/dra-voip-node-previous.log" || log "kubectl logs --previous: exit $?"
 node_log >"$out/after/dra-voip-node.log"
 on "$a" 'sudo cat /var/lib/dra-voip-observer/record; systemctl show -p ActiveState -p MainPID -p NRestarts dra-voip-observer' >"$out/after/observer.txt"
 if [[ $variant == register-early ]]; then

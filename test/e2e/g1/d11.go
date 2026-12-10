@@ -38,8 +38,9 @@ import (
 // the reset, and, before and after it, the boot ID in /proc and in the
 // Node, the CDI ID kubelet's DRA checkpoint holds for the claim, and
 // every ResourceClaim's UID with the device it is allocated; the event
-// records of dra-voip-node and of the observer; and, in prepared and
-// register-early, the relay's containers before the reset, -1 if not
+// records of dra-voip-node and of the observer, and kubelet's journal of
+// the new boot in journalctl's short-iso-precise form; and, in prepared
+// and register-early, the relay's containers before the reset, -1 if not
 // counted, and the SHA-256 of the endpoint.json its container read after
 // the boot.
 type Reset struct {
@@ -49,6 +50,7 @@ type Reset struct {
 	Checkpoint       [2]string
 	Claims           [2]map[string]string
 	Node, Observer   []events.Event
+	Journal          string
 	Containers       int
 	Container        string
 }
@@ -60,15 +62,26 @@ type Reset struct {
 // directory synced and the file read back; and the observer sees the
 // spec renamed in before the registrar socket is made. A process's
 // record with a gap in its numbers, or one that ends before the register
-// event without a gap, is void, and so is an observer that was not ready
-// first, lost a watch or events, or restarted, whatever the records show
-// of the order.
+// event without a gap, is void, and so are records without one process
+// for each start of dra-voip-node's container in kubelet's journal, and
+// an observer that was not ready first, lost a watch or events, or
+// restarted, whatever the records show of the order.
 func RebuildBeforeRegister(r Reset) Observation {
 	c := check{kind: "d11-rebuild-before-register"}
 	procs := byProcess(inBoot(r.Node, r.Boots[1]))
 	if len(procs) == 0 {
 		c.voidf("observation-requirement", "dra-voip-node has no events in boot %s", r.Boots[1])
 		return c.done()
+	}
+	// Without a process for each start, a process the log does show may
+	// still have registered first, so judging goes on.
+	switch starts, _, _ := kubeletLines(r.Journal, `"Event occurred" object="dra-voip-system/dra-voip-node-`,
+		`fieldPath="spec.containers{node}"`, `reason="Started"`); {
+	case len(starts) == 0:
+		c.voidf("observation-requirement", "kubelet's journal of boot %s shows no start of dra-voip-node's container", r.Boots[1])
+	case len(starts) != len(procs):
+		c.voidf("observation-requirement", "dra-voip-node's log holds the records of %d processes in boot %s, and kubelet's journal shows %d starts of its container",
+			len(procs), r.Boots[1], len(starts))
 	}
 	registers := make([]int, len(procs))
 	for n, node := range procs {
@@ -84,7 +97,8 @@ func RebuildBeforeRegister(r Reset) Observation {
 			return c.done()
 		}
 	}
-	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, files.CDIFileName(r.UID)); len(c.void) > 0 {
+	voids := len(c.void)
+	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, files.CDIFileName(r.UID)); len(c.void) > voids {
 		return c.done()
 	}
 	if len(r.Files) != 2 {

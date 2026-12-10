@@ -17,7 +17,9 @@ limitations under the License.
 package g1
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/internal/events"
@@ -51,6 +53,13 @@ func rebuildRecord() []events.Event {
 	), 1000)
 }
 
+// started is kubelet's journal line for a start of dra-voip-node's
+// container at second s past 15:33.
+func started(s int) string {
+	return fmt.Sprintf(`2026-12-10T15:33:%02d.261858+00:00 worker-a kubelet[860]: I1210 15:33:%02d.261736     860 event.go:395] "Event occurred" `+
+		`object="dra-voip-system/dra-voip-node-d896d" fieldPath="spec.containers{node}" kind="Pod" apiVersion="v1" type="Normal" reason="Started" message="Container started"`+"\n", s, s)
+}
+
 // observerRecord is the observer's record of the same boot.
 func observerRecord() []events.Event {
 	return stamp(record(
@@ -70,11 +79,12 @@ func d11Reset() Reset {
 	return Reset{UID: "c1", Files: map[string]string{d11Spec: "s1", d11Endpoint: "e1"}, Boots: [2]string{"old", "new"},
 		NodeBoots: [2]string{"old", "new"}, Checkpoint: [2]string{cdi, cdi},
 		Claims: [2]map[string]string{{"c1": "ep-1", "c2": "ep-2"}, {"c1": "ep-1", "c2": "ep-2"}},
-		Node:   rebuildRecord(), Observer: observerRecord(), Container: "e1"}
+		Node:   rebuildRecord(), Observer: observerRecord(), Journal: started(51), Container: "e1"}
 }
 
 // restarted gives r's record to process "p1" and adds the same record of
-// a second process "p2" in the boot, numbered from 1 again.
+// a second process "p2" in the boot, numbered from 1 again, and its
+// container's start.
 func restarted(r *Reset) {
 	again := rebuildRecord()
 	for i := range r.Node {
@@ -82,6 +92,7 @@ func restarted(r *Reset) {
 		again[i].Boottime += 1000
 	}
 	r.Node = append(r.Node, again...)
+	r.Journal += started(53)
 }
 
 // registerFirst swaps the spec's rename and the register event of r.
@@ -124,6 +135,11 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		{"the observer restarted", func(r *Reset) { r.Observer = append(r.Observer, stamp(record("start", `{"pid":301}`), 90)...) }, "void"},
 		{"an observer line missing", func(r *Reset) { r.Observer = slices.Delete(r.Observer, 4, 5) }, "void"},
 		{"no socket seen", func(r *Reset) { r.Observer = r.Observer[:7] }, "void"},
+		{"another container started", func(r *Reset) { r.Journal += strings.ReplaceAll(started(52), "{node}", "{kube-proxy}") }, "holds"},
+		{"a start whose process the log lacks", func(r *Reset) { r.Journal += started(53) }, "void"},
+		{"no journal", func(r *Reset) { r.Journal = "" }, "void"},
+		{"a process without a start", func(r *Reset) { restarted(r); r.Journal = started(51) }, "void"},
+		{"register first, a start the log lacks", func(r *Reset) { registerFirst(r); r.Journal += started(53) }, "fail"},
 		{"dra-voip-node restarted in the boot", restarted, "holds"},
 		{"restarted, then register first", func(r *Reset) {
 			restarted(r)

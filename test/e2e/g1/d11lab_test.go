@@ -229,8 +229,10 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	x := Reset{UID: field("harness-log", "relay-1.txt", 1), Files: sums(read("files-before", "cdi-spec", "before/files.txt")),
 		Boots:     [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
 		NodeBoots: [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
-		Node:      record("dra-voip-node-after", "component-log", "after/dra-voip-node.log"),
+		Node: append(record("dra-voip-node-previous", "component-log", "after/dra-voip-node-previous.log"),
+			record("dra-voip-node-after", "component-log", "after/dra-voip-node.log")...),
 		Observer:  record("observer-readings", "observer-readings", "after/observer.txt"),
+		Journal:   string(read("journal-after", "component-log", "after/journal.txt")),
 		Container: field("harness-log", "after/container-endpoint-sha256.txt", 0)}
 	n, err := strconv.Atoi(field("harness-log", "before/relay-1-containers.txt", 0))
 	if err != nil {
