@@ -34,6 +34,26 @@ func judgment(k judge.Kind, r judge.Result, key judge.Key) judge.Judgment {
 	return judge.Judgment{Kind: k, Result: r, Reasons: []string{key.Reason("why")}}
 }
 
+func TestOverLoadGate(t *testing.T) {
+	for _, c := range []struct {
+		g    calib.Gate
+		l    calib.Load
+		want string
+	}{
+		{calib.Gate{Load1: 32}, calib.Load{LoadAvg1: 32, CPUSomeAvg10: 5}, ""},
+		{calib.Gate{Load1: 32}, calib.Load{LoadAvg1: 1989.91, CPUSomeAvg10: 21.18},
+			"precondition/host-load: load1 1989.91 before the capture, over the batch's start gate of 32, with CPU pressure some avg10 21.18"},
+		{calib.Gate{Load1: 20}, calib.Load{LoadAvg1: 25},
+			"precondition/host-load: load1 25 before the capture, over the batch's start gate of 20, with CPU pressure some avg10 0"},
+		{calib.Gate{Load1: 32, Expired: true}, calib.Load{LoadAvg1: 31.5, CPUSomeAvg10: 2},
+			"precondition/host-load: the wait for the batch's start gate of load1 32 ran out; load1 31.5 before the capture, with CPU pressure some avg10 2"},
+	} {
+		if why := calib.OverLoadGate(c.g, c.l); why != c.want {
+			t.Errorf("OverLoadGate(%+v, %+v) = %q, want %q", c.g, c.l, why, c.want)
+		}
+	}
+}
+
 func TestExclusion(t *testing.T) {
 	holds := []judge.Judgment{{Kind: judge.Packets, Result: judge.Holds}}
 	natOn := host()

@@ -25,6 +25,29 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
+// Gate is the start gate a calibration run was captured under: its
+// batch's load1 gate, and Expired if the wait for it ran out.
+type Gate struct {
+	Load1   float64
+	Expired bool
+}
+
+// OverLoadGate returns why a calibration run captured under gate g, with
+// load l read before the capture, is left out, or "": the wait for the
+// gate ran out, or l's load1 is over it. The reason gives the CPU
+// pressure too. The suite runs such a run again, once.
+func OverLoadGate(g Gate, l Load) string {
+	switch {
+	case g.Expired:
+		return judge.PreconditionHostLoad.Reason(fmt.Sprintf("the wait for the batch's start gate of load1 %g ran out; load1 %g before the capture, with CPU pressure some avg10 %g",
+			g.Load1, l.LoadAvg1, l.CPUSomeAvg10))
+	case l.LoadAvg1 > g.Load1:
+		return judge.PreconditionHostLoad.Reason(fmt.Sprintf("load1 %g before the capture, over the batch's start gate of %g, with CPU pressure some avg10 %g",
+			l.LoadAvg1, g.Load1, l.CPUSomeAvg10))
+	}
+	return ""
+}
+
 // HostState is what a calibration run's host must share with the first
 // run of its batch: the bridge netfilter reading, and whether the capture
 // netns has ct rules or a NAT chain. Ruleset hashes are not compared.

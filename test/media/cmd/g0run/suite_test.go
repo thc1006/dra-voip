@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/suite"
 )
 
@@ -271,12 +272,13 @@ func TestSuiteCalibration(t *testing.T) {
 		count[r.CaseID+" "+string(r.Variant)]++
 	}
 	want := map[string]int{"M01 ": 20, "M20 port-block": 5, "M20 stop-relay": 5, "M20 wrong-advertised-ip": 5, "T2 ": 5}
-	if s.Purpose != "calibration" || !maps.Equal(count, want) {
-		t.Fatalf("suite %s of runs %v, want calibration of %v", s.Purpose, count, want)
+	if s.Purpose != "calibration" || !maps.Equal(count, want) || s.LoadGate == nil || *s.LoadGate != loadGate {
+		t.Fatalf("suite %s of runs %v, load gate %+v; want calibration of %v, gate %+v", s.Purpose, count, s.LoadGate, want, loadGate)
 	}
 
-	old, oldCal := runVariant, calibrateRun
-	t.Cleanup(func() { runVariant, calibrateRun = old, oldCal })
+	old, oldCal, oldLoad := runVariant, calibrateRun, readLoad
+	t.Cleanup(func() { runVariant, calibrateRun, readLoad = old, oldCal, oldLoad })
+	readLoad = func() (runjson.Load, error) { return runjson.Load{}, nil }
 	var args []string
 	runVariant = func(a []string, _, _ io.Writer) int {
 		args = a
@@ -288,7 +290,7 @@ func TestSuiteCalibration(t *testing.T) {
 	}
 
 	var seen []string
-	calibrateRun = func(in offline.Input, first *calib.HostState) (calib.Run, calib.HostState, error) {
+	calibrateRun = func(in offline.Input, first *calib.HostState, _ calib.Gate) (calib.Run, calib.HostState, error) {
 		relay, _ := in.Topology.Relay(1)
 		seen = append(seen, fmt.Sprintf("%s %s %t", filepath.Base(in.Dir), relay.IP, first != nil))
 		if filepath.Base(in.Dir) == "r2" {
@@ -322,5 +324,114 @@ func TestSuiteCalibration(t *testing.T) {
 	// r1 again for its host state, then r3 against it.
 	if want := []string{"r1 10.77.10.11 false", "r2 192.0.2.1 true", "r1 10.77.10.11 false", "r3 10.77.10.11 true"}; !slices.Equal(seen, want) {
 		t.Errorf("measured %q, want %q", seen, want)
+	}
+}
+
+// TestSuiteCalibrationCaptureGate captures each run of a calibration
+// suite once load1 is at most the gate, or once the wait ran out, and
+// records how the wait ended.
+func TestSuiteCalibrationCaptureGate(t *testing.T) {
+	_, oracleFile := newScratchSuite(t)
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-purpose", "calibration", "-oracle", oracleFile, "-allow-unapproved"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	old, oldLoad, oldPoll := runVariant, readLoad, loadPoll
+	t.Cleanup(func() { runVariant, readLoad, loadPoll = old, oldLoad, oldPoll })
+	loadPoll = 0
+	var loads []float64
+	reads := 0
+	readLoad = func() (runjson.Load, error) {
+		reads++
+		return runjson.Load{Load1: loads[reads-1]}, nil
+	}
+	var started []int
+	runVariant = func(_ []string, stdout, _ io.Writer) int {
+		started = append(started, reads)
+		if len(started)%2 == 0 {
+			return 1 // no run directory: the capture stops
+		}
+		run := filepath.Join(dir, fmt.Sprint("run", len(started)))
+		if err := os.Mkdir(run, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fmt.Fprintln(stdout, run)
+		return 0
+	}
+	loads = []float64{40, 35, 32, 1}
+	run([]string{"suite", "capture", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr)
+	s, _ := suite.Load(dir)
+	if w := s.Runs[0].LoadWait; !slices.Equal(started, []int{3, 4}) || w == nil || *w != (suite.LoadWait{Load1: 32}) {
+		t.Errorf("g0run variant after reads %v, first wait %+v; want after reads 3 and 4, a wait that ended at load1 32", started, w)
+	}
+	s.LoadGate.WaitS = 0
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	loads = append(loads, 50, 1)
+	run([]string{"suite", "capture", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr)
+	s, _ = suite.Load(dir)
+	if r := s.Runs[1]; r.RunID != "run3" || r.LoadWait == nil || *r.LoadWait != (suite.LoadWait{Load1: 50, Expired: true}) {
+		t.Errorf("second run %+v, wait %+v; want run3 captured after a wait that ran out at load1 50", r, r.LoadWait)
+	}
+}
+
+// TestSuiteCalibrationLoadGate measures each run against the suite's
+// own load gate, and runs a run left out for it again, but not its rerun.
+// A calibration suite with no gate is not measured.
+func TestSuiteCalibrationLoadGate(t *testing.T) {
+	_, oracleFile := newScratchSuite(t)
+	_, sum, err := oracle.Load(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	s := suite.Suite{ID: "s1", Environment: "g0a-podman", Purpose: "calibration", OracleSHA256: runjson.SHA256(sum), Unapproved: true,
+		Runs: []suite.Run{{CaseID: "M20", Variant: "stop-relay", Attempt: 2, RunID: "r1"}}}
+	for _, id := range []string{"r1", "r2"} {
+		if err := os.Mkdir(filepath.Join(dir, id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "loadGate") {
+		t.Errorf("suite analyze with no load gate = %d, stderr %q; want 1, no loadGate", rc, &stderr)
+	}
+	s.LoadGate = &suite.LoadGate{Load1: 20, WaitS: 600}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	old := calibrateRun
+	t.Cleanup(func() { calibrateRun = old })
+	var gates []calib.Gate
+	calibrateRun = func(_ offline.Input, _ *calib.HostState, g calib.Gate) (calib.Run, calib.HostState, error) {
+		gates = append(gates, g)
+		return calib.Run{Reasons: []string{calib.OverLoadGate(g, calib.Load{LoadAvg1: 25})}}, calib.HostState{}, nil
+	}
+	for range 2 {
+		if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+			t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+		}
+		s, _ = suite.Load(dir)
+		s.Runs[len(s.Runs)-1].RunID = "r2"
+		s.Runs[len(s.Runs)-1].LoadWait = &suite.LoadWait{Load1: 21, WaitedS: 600, Expired: true}
+		if err := s.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, _ = suite.Load(dir)
+	if len(s.Runs) != 2 || s.Runs[0].Result.Decision != "rerun" || s.Runs[1].Result.Decision != "keep" {
+		t.Fatalf("runs %+v; want r1 run again once, as r2", s.Runs)
+	}
+	if again := s.Runs[1]; again.CaseID != "M20" || again.Variant != "stop-relay" || again.Attempt != 2 || len(again.Reruns) != 1 || again.Reruns[0].RunID != "r1" || again.Reruns[0].Category != "environment" {
+		t.Errorf("rerun %+v; want stop-relay attempt 2 in place of r1, for the environment", again)
+	}
+	// r1 is measured again as the suite's first run.
+	if want := []calib.Gate{{Load1: 20}, {Load1: 20}, {Load1: 20, Expired: true}}; !slices.Equal(gates, want) {
+		t.Errorf("gates %+v, want %+v", gates, want)
 	}
 }

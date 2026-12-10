@@ -119,7 +119,7 @@ func ReadHostState(ctx context.Context, rt, def *containers.Runtime, bridge stri
 			return errors.Join(err, natErr)
 		}},
 		{"load", func() (err error) {
-			s.Load, err = readLoad()
+			s.Load, err = ReadLoad()
 			return err
 		}},
 	}
@@ -166,9 +166,9 @@ func natChain(nftJSON []byte) (bool, error) {
 	return false, nil
 }
 
-// readLoad reads some avg10 of the host's CPU pressure and its load
+// ReadLoad reads some avg10 of the host's CPU pressure and its load
 // averages.
-func readLoad() (runjson.Load, error) {
+func ReadLoad() (runjson.Load, error) {
 	var l runjson.Load
 	psi, err := os.ReadFile(pressureCPU)
 	if err != nil {

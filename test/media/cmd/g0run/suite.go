@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/calib"
@@ -64,9 +65,11 @@ by seed N, of four runs of M01 and one of each M20 variant and of T2.
 suite capture runs, in order, each run of a G0a suite in DIR that is not
 captured yet, as g0run variant -out-root DIR runs it with
 VARIANT-FLAGS, with -purpose calibration in a calibration suite, and
-records its run ID in suite.json. FILE must be the suite's oracle. A run
-that leaves no run directory stops the capture; a later capture goes on
-from that run.
+records its run ID in suite.json. Before each run of a calibration
+suite, it waits up to 10 minutes for the host's load1 to be at most the
+suite's start gate of 32, and records in suite.json how the wait ended.
+FILE must be the suite's oracle. A run that leaves no run directory
+stops the capture; a later capture goes on from that run.
 
 suite analyze analyzes each captured run of the suite in DIR, records
 in suite.json what follows it, adds the reruns it needs for the next
@@ -75,7 +78,10 @@ captures the runs of a g0b suite, and suite analyze judges each with
 the suite's oracle FILE and writes the judgments to its run.json. No
 analyzer judges a G0a run yet, so each is recorded as not judged. In a
 calibration suite, it measures each run with the suite's oracle FILE
-into the run's calib.json, which g0run calibrate reads.
+into the run's calib.json, which g0run calibrate reads. A run whose
+wait for the start gate ran out, or whose host read a load1 over the
+gate before its capture, is left out and, unless it is a rerun itself,
+run again.
 
 Exit status: 0 on success, 1 on an error, 2 for a usage error.`
 
@@ -100,6 +106,54 @@ func captureRun(oracleFile string, purpose runjson.Purpose, flags []string, stdo
 			return "", fmt.Errorf("g0run variant left no run directory under %s", dir)
 		}
 		return runjson.RunID(filepath.Base(run)), nil
+	}
+}
+
+// loadGate is the start gate of a calibration suite, the one the G0a
+// podman batch of 2026-12-10 was captured under.
+var loadGate = suite.LoadGate{Load1: 32, WaitS: 600}
+
+// readLoad and loadPoll are how and how often a calibration capture reads
+// the load while it waits for the gate, seams for tests.
+var readLoad, loadPoll = g0a.ReadLoad, 30 * time.Second
+
+// gated captures run r with capture once the load1 that readLoad reads
+// is at most g's, or g's wait ran out, and records how the wait ended in
+// the run, the first not captured yet.
+func gated(g suite.LoadGate, capture suite.Capturer) suite.Capturer {
+	return func(ctx context.Context, dir string, r suite.Run) (runjson.RunID, error) {
+		var w suite.LoadWait
+		start := time.Now()
+		for {
+			l, err := readLoad()
+			if err != nil {
+				return "", err
+			}
+			waited := time.Since(start)
+			w = suite.LoadWait{Load1: l.Load1, WaitedS: int(waited.Seconds())}
+			if l.Load1 <= g.Load1 {
+				break
+			}
+			if waited >= time.Duration(g.WaitS)*time.Second {
+				w.Expired = true
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(loadPoll):
+			}
+		}
+		s, err := suite.Load(dir)
+		if err != nil {
+			return "", err
+		}
+		i := slices.IndexFunc(s.Runs, func(r suite.Run) bool { return r.RunID == "" })
+		s.Runs[i].LoadWait = &w
+		if err := s.Save(dir); err != nil {
+			return "", err
+		}
+		return capture(ctx, dir, r)
 	}
 }
 
@@ -188,7 +242,7 @@ func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose
 	s := suite.Suite{ID: g0a.NewRunID(), Environment: env, Purpose: purpose, Seed: seed, OracleSHA256: sum, Unapproved: !approved}
 	switch {
 	case purpose == "calibration":
-		s.Runs = suite.Plan(items, 5, seed)
+		s.Runs, s.LoadGate = suite.Plan(items, 5, seed), new(loadGate)
 	case env == "g0b":
 		s.Runs = suite.Groups(items, 3, seed)
 	default:
@@ -224,7 +278,11 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 	// itself down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return suite.Capture(ctx, dir, captureRun(oracleFile, s.Purpose, flags, stdout, stderr))
+	c := captureRun(oracleFile, s.Purpose, flags, stdout, stderr)
+	if s.LoadGate != nil {
+		c = gated(*s.LoadGate, c)
+	}
+	return suite.Capture(ctx, dir, c)
 }
 
 // analyze analyzes the suite in dir: a g0b suite's runs with g0b.Analyze
@@ -273,6 +331,9 @@ func calibrationItems(items []baseline.Item) []baseline.Item {
 // dir with oracle p into the run's calib.json, against the host state of
 // the suite's first run.
 func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
+	if s.LoadGate == nil {
+		return errors.New("the calibration suite has no loadGate")
+	}
 	var first *calib.HostState
 	measure := func(run string, r suite.Run) (suite.Result, error) {
 		t := topology.G0a()
@@ -280,7 +341,8 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 			i := slices.IndexFunc(t.Relays, func(x topology.Relay) bool { return x.Name == "relay-1" })
 			t.Relays[i].IP = g0a.WrongAdvertisedIP
 		}
-		c, h, err := calibrateRun(offline.Input{Dir: run, Oracle: p, Topology: t, Points: offline.G0aPoints}, first)
+		gate := calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
+		c, h, err := calibrateRun(offline.Input{Dir: run, Oracle: p, Topology: t, Points: offline.G0aPoints}, first, gate)
 		if err != nil {
 			return suite.Result{}, err
 		}
@@ -293,6 +355,10 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 		}
 		for _, why := range c.Reasons {
 			res.Reasons = append(res.Reasons, runjson.Reason(why))
+		}
+		// A run started over the load gate is run again, but not a rerun.
+		if slices.ContainsFunc(c.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.PreconditionHostLoad }) && len(r.Reruns) == 0 {
+			res.Decision, res.Category = "rerun", "environment"
 		}
 		return res, nil
 	}

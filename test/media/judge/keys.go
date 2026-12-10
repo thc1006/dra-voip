@@ -97,6 +97,9 @@ const (
 	PreconditionImageID       Key = "precondition/image-id"
 	PreconditionBuildRecord   Key = "precondition/build-record"
 	PreconditionOraclePjmedia Key = "precondition/oracle-pjmedia"
+	// PreconditionHostLoad: a calibration run started over its batch's
+	// load gate.
+	PreconditionHostLoad Key = "precondition/host-load"
 )
 
 // Keys returns every key above.
@@ -118,7 +121,7 @@ func Keys() []Key {
 		ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC, ContentRTCPMissing,
 		ExecutionPremise, ExecutionHostStateChange, ExecutionNotJudged,
 		PreconditionKernelModule, PreconditionHostState, PreconditionImageID,
-		PreconditionBuildRecord, PreconditionOraclePjmedia,
+		PreconditionBuildRecord, PreconditionOraclePjmedia, PreconditionHostLoad,
 	}
 }
 

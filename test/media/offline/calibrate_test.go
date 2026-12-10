@@ -120,7 +120,8 @@ func TestSendErrorGap(t *testing.T) {
 // TestCalibrate measures a port block whose capture holds no packet: it
 // records the injection's width and the load, and leaves the run out for
 // the gap run.json shows in the capture, and then also for a NAT chain
-// that came during the capture.
+// that came during the capture, and for a start over the gate or after
+// its wait ran out.
 func TestCalibrate(t *testing.T) {
 	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
 	if err != nil {
@@ -154,7 +155,8 @@ func TestCalibrate(t *testing.T) {
 		}
 	}
 	in := Input{Dir: dir, Oracle: p, Topology: topology.G0a(), Points: G0aPoints}
-	r, first, err := Calibrate(in, nil)
+	gate := calib.Gate{Load1: 32}
+	r, first, err := Calibrate(in, nil, gate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +172,14 @@ func TestCalibrate(t *testing.T) {
 	if err := g0a.WriteHostState(filepath.Join(dir, g0a.HostStateFiles[1]), g0a.HostState{Bridge: st.Bridge, Ruleset: runjson.Ruleset{NatChain: true}}); err != nil {
 		t.Fatal(err)
 	}
-	r, _, err = Calibrate(in, &first)
+	r, _, err = Calibrate(in, &first, gate)
 	if err != nil || len(r.Reasons) != 2 || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.ExecutionHostStateChange }) {
 		t.Errorf("a NAT chain after the capture: reasons %q, %v; want the run left out for a host state change", r.Reasons, err)
+	}
+	for _, g := range []calib.Gate{{Load1: 2.5}, {Load1: 32, Expired: true}} {
+		r, _, err = Calibrate(in, &first, g)
+		if err != nil || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.PreconditionHostLoad }) {
+			t.Errorf("load1 3 before the capture, gate %+v: reasons %q, %v; want the run left out for the load gate", g, r.Reasons, err)
+		}
 	}
 }

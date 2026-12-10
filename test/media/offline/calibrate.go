@@ -38,8 +38,9 @@ import (
 // its environment and writes what it measured to the run's calib.RunFile.
 // first is the host state of the batch's first run, nil for that run;
 // Calibrate returns the run's own. Nothing it measures or leaves out
-// rests on a threshold still to be calibrated.
-func Calibrate(in Input, first *calib.HostState) (calib.Run, calib.HostState, error) {
+// rests on a threshold still to be calibrated; a run that started over
+// gate, the batch's start gate, is left out too.
+func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, calib.HostState, error) {
 	r, call, pts, sight, err := load(in)
 	if err != nil {
 		return calib.Run{}, calib.HostState{}, err
@@ -158,6 +159,9 @@ func Calibrate(in Input, first *calib.HostState) (calib.Run, calib.HostState, er
 	}
 	if leaks > 0 {
 		reasons = append(reasons, judge.Content(judge.NegativeDelivery).Reason(fmt.Sprintf("%d packets passed the block after E_max", leaks)))
+	}
+	if why := calib.OverLoadGate(gate, run.Load); why != "" {
+		reasons = append(reasons, why)
 	}
 	reasons = append(reasons, calib.Exclusion(js, mismatched, before, hostState(hs[1]), *first, r.Environment == "g0a-podman")...)
 	run.Reasons, run.Included = reasons, len(reasons) == 0
