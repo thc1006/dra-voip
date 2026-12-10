@@ -322,7 +322,8 @@ func (n *Node) abandonLeft(ctx context.Context, in reconcile.Intent) error {
 // settleLeft settles the intents an earlier process left open (decision
 // 8): one never sent is abandoned and a sent one goes through RetryCAS,
 // and one that took effect is completed as row 5. A sent grant stays open
-// for the claim's next Prepare, which settles and commits it in one call.
+// for the claim's next Prepare, which settles and commits it in one call;
+// a sent AuthorizeStart whose caller has ended is abandoned instead.
 func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open bool, err error) {
 	for _, in := range intents {
 		switch {
@@ -333,6 +334,11 @@ func (n *Node) settleLeft(ctx context.Context, intents []reconcile.Intent) (open
 			continue
 		case in.State == reconcile.Written:
 			err = n.Ledger.update(ctx, func(tx *ledgerTx) error { return tx.Abandon(in.TxnID) })
+		case in.Kind == reconcile.AuthorizeStart && in.State == reconcile.Sent:
+			var ended bool
+			if ended, err = n.abandonEnded(ctx, in); err == nil && !ended {
+				in, err = n.Reconcile.RetryCAS(ctx, in.TxnID)
+			}
 		case in.State == reconcile.Sent:
 			in, err = n.Reconcile.RetryCAS(ctx, in.TxnID)
 		}

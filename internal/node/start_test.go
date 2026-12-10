@@ -529,6 +529,29 @@ func TestReconcileStartAuthorizeRow5(t *testing.T) {
 	}
 }
 
+// An AuthorizeStart whose CAS went out and did not take effect is
+// abandoned at start once its caller has ended, without its CAS sent
+// again.
+func TestReconcileStartAuthorizeCallerEnded(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.casErrs = 1
+	if r := tn.authorize(t); r.Result != authority.Unavailable {
+		t.Fatalf("reply %+v, want Unavailable", r)
+	}
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
+	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cas := 0
+	tn.api.onCAS = func() { cas++ }
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || cas != 0 || tn.block(t).State != "Prepared" {
+		t.Errorf("reconcileStart: %v, %d CASes, block %s; want no CAS and Prepared", err, cas, tn.block(t).State)
+	}
+}
+
 // A restart writes a held claim's files back from state.db and serves its
 // socket; a revoked holder gets neither.
 func TestRebuildHeldClaims(t *testing.T) {

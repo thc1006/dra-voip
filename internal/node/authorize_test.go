@@ -20,6 +20,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -34,6 +35,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -334,13 +336,13 @@ func TestAuthorizeAfterLostCAS(t *testing.T) {
 }
 
 // After a lost CAS answer, the relay ends and a new process of its Pod
-// asks: the ended caller's start is abandoned, and the new process gets
-// one of its own.
+// asks: the ended caller's start is abandoned without its CAS sent again,
+// and the new process gets one of its own.
 func TestAuthorizeAfterCallerEnded(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
 	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
-	tn.api.lostCAS = 1
+	tn.api.casErrs = 1
 	if r := tn.authorize(t); r.Result != authority.Unavailable {
 		t.Fatalf("first request %+v, want Unavailable", r)
 	}
@@ -348,13 +350,15 @@ func TestAuthorizeAfterCallerEnded(t *testing.T) {
 		return proc.Identity{PID: pid, StartTicks: 8, BootID: testUID, PIDNamespace: 1}, nil
 	}
 	tn.Alive = func(id proc.Identity) (bool, error) { return id.StartTicks == 8, nil }
+	cas := 0
+	tn.api.onCAS = func() { cas++ }
 	var r authority.Reply
 	for range 2 {
 		r = tn.authorize(t)
 	}
 	epoch, err := ids.ParseEpochID(r.Epoch)
-	if r.Result != authority.OK || err != nil {
-		t.Fatalf("the new process asks twice: %+v, %v; want OK", r, err)
+	if r.Result != authority.OK || err != nil || cas != 1 {
+		t.Fatalf("the new process asks twice: %+v, %v, %d CASes; want OK after its own", r, err, cas)
 	}
 	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
 		e, _, err := tx.Epoch(testRecord, epoch)
@@ -365,6 +369,39 @@ func TestAuthorizeAfterCallerEnded(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The round sends a start's CAS of unknown outcome again while its caller
+// runs, and abandons the start without a CAS once the caller has ended.
+func TestSyncTighteningsAuthorizeCaller(t *testing.T) {
+	for _, c := range []struct {
+		alive     bool
+		cas       int
+		abandoned bool
+	}{{true, 1, false}, {false, 0, true}} {
+		tn := newTestNode(t)
+		tn.mustPrepare(t)
+		tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+		tn.api.casErrs = 1
+		if r := tn.authorize(t); r.Result != authority.Unavailable {
+			t.Fatalf("%+v: reply %+v, want Unavailable", c, r)
+		}
+		tn.Alive = func(proc.Identity) (bool, error) { return c.alive, nil }
+		cas := 0
+		tn.api.onCAS = func() { cas++ }
+		err := tn.Reconcile.SyncTightenings(t.Context())
+		var in reconcile.Intent
+		err = errors.Join(err, tn.Ledger.view(func(tx *ledgerTx) error {
+			open, err := tx.Intents()
+			if len(open) == 1 {
+				in = open[0]
+			}
+			return err
+		}))
+		if err != nil || cas != c.cas || in.Abandoned != c.abandoned {
+			t.Errorf("%+v: SyncTightenings: %v, %d CASes, intent abandoned %v", c, err, cas, in.Abandoned)
+		}
 	}
 }
 
