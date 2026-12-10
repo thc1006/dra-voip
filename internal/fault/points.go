@@ -31,7 +31,7 @@ const (
 	PrepareAfterCAS            = "prepare/after-cas"
 	PrepareCDIWrite            = "prepare/cdi-write"
 	PrepareConfigWrite         = "prepare/config-write"
-	PrepareReadback            = "prepare/readback"
+	PrepareReadback            = "prepare/readback" // before the compare of what it read
 	PrepareBeforeCommit        = "prepare/before-commit"
 	PrepareBeforeReply         = "prepare/before-reply"
 	UnprepareRevokeWrite       = "unprepare/revoke-write"
