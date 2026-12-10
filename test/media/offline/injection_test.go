@@ -47,6 +47,7 @@ func TestEvents(t *testing.T) {
 	}
 	groups := []rtp.Leg{sent(l.RelayForCallee, l.Callee, -30*time.Millisecond, -10*time.Millisecond, 10*time.Millisecond),
 		sent(l.RelayForCaller, l.Caller, -100*time.Millisecond), sent(l.Caller, l.RelayForCaller, -time.Millisecond)}
+	at := sights{legs: map[string][]rtp.Leg{"bridge": groups}, first: "bridge"}
 	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{PortBlock: 40, StopRelay: 120}}
 	call := judge.Interval{From: t0, To: t0.Add(20 * time.Second)}
 	block := runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
@@ -69,7 +70,7 @@ func TestEvents(t *testing.T) {
 		{"pre-block", runjson.Injection{ID: "pre", Kind: "pre-block", Observed: true}, nil},
 	} {
 		var got []string
-		for _, j := range events([]runjson.Injection{tc.in}, c, l, groups, b, 15*time.Millisecond, call) {
+		for _, j := range events([]runjson.Injection{tc.in}, c, l, at, b, 15*time.Millisecond, call) {
 			s := string(j.Result)
 			if len(j.Reasons) > 0 {
 				s += " " + string(judge.KeyOf(j.Reasons[0]))
@@ -82,7 +83,7 @@ func TestEvents(t *testing.T) {
 	}
 	// With a 40 ms tolerance for a stop, ua-a's last packet came too early.
 	b.PreCutTolMs.StopRelay = 40
-	js := events([]runjson.Injection{stop}, c, l, groups, b, 15*time.Millisecond, call)
+	js := events([]runjson.Injection{stop}, c, l, at, b, 15*time.Millisecond, call)
 	if len(js) != 2 || js[0].Result != judge.Holds || js[1].Direction.To != "ua-a" || judge.KeyOf(js[1].Reasons[0]) != judge.TolerancePreCut {
 		t.Errorf("stop with 40 ms: %+v, want ua-a's direction invalid for pre-cut", js)
 	}
@@ -118,7 +119,7 @@ func TestNegative(t *testing.T) {
 		sending = append(sending, capture.UDP{At: eMax.Add(time.Duration(i) * 20 * time.Millisecond), Src: l.Caller.RTP, Dst: l.RelayForCaller.RTP, Payload: payload})
 	}
 	udps = append(udps, sending...)
-	bridge := seen{Point: Point{ID: "bridge"}, udps: udps}
+	bridge := onePoint("bridge", udps)
 	b := oracle.Batch{DDirMs: map[string]float64{"ua-a/relay-1/ua-b": 4.5, "ua-b/relay-1/ua-a": 4.25}}
 	hs := health(func(*runjson.CaptureHealth) {})
 	block := runjson.Injection{Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax}
@@ -151,10 +152,33 @@ func TestNegative(t *testing.T) {
 		}
 	}
 	// Without its packet 2, the port block holds in both columns.
-	bridge.udps = slices.Concat(udps[:2], sending)
+	bridge = onePoint("bridge", slices.Concat(udps[:2], sending))
 	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", bridge, b, t0.Add(20*time.Second)) {
 		if j.Result != judge.Holds {
 			t.Errorf("port block with no packet after it: %s %s %v, want it to hold", j.Kind, j.Result, j.Reasons)
 		}
 	}
+	// On G0b's taps, ua-b's sees what reaches it, ua-a's what it sends, and
+	// cp's, the first, no RTP.
+	taps := sights{legs: map[string][]rtp.Leg{"tap-lm-cp": nil}, first: "tap-lm-cp",
+		hosts: map[string]string{"ua-a": "tap-lm-ua-1", "ua-b": "tap-lm-ua-2"}}
+	for id, us := range map[string][]capture.UDP{"tap-lm-ua-1": slices.Concat(udps[:1], udps[2:3], sending), "tap-lm-ua-2": {udps[1], udps[3]}} {
+		taps.legs[id], _ = rtp.Group(id, us)
+	}
+	hs = append(hs, health(func(h *runjson.CaptureHealth) { h.Capture = "tap-lm-ua-1" })[0],
+		health(func(h *runjson.CaptureHealth) { h.Capture = "tap-lm-ua-2" })[0])
+	var got []string
+	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", taps, b, t0.Add(20*time.Second)) {
+		got = append(got, fmt.Sprintf("%s %s %v", j.Kind, j.Result, j.Evidence))
+	}
+	want := []string{"negative-arrival fail [tap-lm-ua-2]", "negative-delivery fail [tap-lm-ua-2 tap-lm-ua-1]", "sender-evidence holds [tap-lm-ua-1]"}
+	if !slices.Equal(got, want) {
+		t.Errorf("port block on taps: %q, want %q", got, want)
+	}
+}
+
+// onePoint is the sights of a run with one capture point, id, that saw udps.
+func onePoint(id string, udps []capture.UDP) sights {
+	legs, _ := rtp.Group(id, udps)
+	return sights{legs: map[string][]rtp.Leg{id: legs}, first: id}
 }

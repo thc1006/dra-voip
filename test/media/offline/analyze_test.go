@@ -88,6 +88,11 @@ func TestNetworkDirectCall(t *testing.T) {
 	if want := []judge.Parse{{Path: "capture/bridge.pcap", UnparsedSIP: 1}}; !slices.Equal(a.Parse, want) {
 		t.Errorf("parse %+v, want %+v", a.Parse, want)
 	}
+	// The SDPs are judged on the first point, here cp's tap.
+	a, _ = network(topology.G0a(), []judge.Direction{d}, 20*time.Second, []seen{{Point: Point{ID: "tap-lm-cp"}, udps: directCall()}})
+	if j := a.Judgments[0]; j.Kind != judge.SDP || !slices.Equal(j.Evidence, []string{"tap-lm-cp"}) {
+		t.Errorf("first judgment %s on %q, want sdp on tap-lm-cp", j.Kind, j.Evidence)
+	}
 }
 
 // TestNetworkNoSIP judges a call whose SIP the capture lacks: what rests
