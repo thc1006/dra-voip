@@ -33,6 +33,7 @@ import (
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
@@ -165,7 +166,7 @@ func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stop
 	}); !ok {
 		k.t.Fatalf("dra-voip-node was not registered with kubelet on %s 120 s after its restart", node)
 	}
-	stopped = k.lastEvent(node)
+	stopped = k.lastEvent(node, "before-stop").Seq
 	crictl("stopp", old)
 	var now string
 	waitFor(300*time.Second, func() bool {
@@ -177,9 +178,9 @@ func (k *caseRun) recreate(node string, p corev1.Pod) (sandboxes [2]string, stop
 	return [2]string{old, now}, stopped
 }
 
-// lastEvent saves the log of dra-voip-node on node and returns the
-// number of its last event.
-func (k *caseRun) lastEvent(node string) uint64 {
+// lastEvent saves the log of dra-voip-node on node as of step and
+// returns its last event.
+func (k *caseRun) lastEvent(node, step string) events.Event {
 	var pods corev1.PodList
 	if err := k.get(&pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node", "--field-selector", "spec.nodeName="+node); err != nil || len(pods.Items) != 1 {
 		k.t.Fatalf("dra-voip-node on %s: %d Pods, %v", node, len(pods.Items), err)
@@ -188,12 +189,12 @@ func (k *caseRun) lastEvent(node string) uint64 {
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	k.save("dra-voip-node-before-stop", "component-log", "logs/dra-voip-node-before-stop.log", b)
+	k.save(runjson.ID("dra-voip-node-"+step), "component-log", "logs/dra-voip-node-"+step+".log", b)
 	record, err := ReadEvents(bytes.NewReader(b))
 	if err != nil || len(record) == 0 {
 		k.t.Fatalf("the event record of dra-voip-node on %s: %d events, %v", node, len(record), err)
 	}
-	return record[len(record)-1].Seq
+	return record[len(record)-1]
 }
 
 // held returns, on node, the keys of claims.granted in state.db, the

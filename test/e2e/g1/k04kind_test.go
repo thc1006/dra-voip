@@ -20,13 +20,19 @@ package g1
 
 import (
 	"encoding/json"
+	"errors"
+	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -54,6 +60,8 @@ func (k *caseRun) k04(variant string) []Observation {
 	switch variant {
 	case "admission":
 		return k.admission(rl)
+	case "watch-negative":
+		return k.watchNegative(rl)
 	}
 	k.t.Fatalf("K04 has no variant %q", variant)
 	return nil
@@ -91,6 +99,82 @@ func (k *caseRun) admission(rl Relay) []Observation {
 	}
 	k.snapshot("2-requests")
 	return []Observation{Rejects(requests)}
+}
+
+// watchNegative deletes the binding of the policy that denies a Pod that
+// names a claim, and makes a copy of relay-1 that names relay-1's claim
+// under watches of voip-ns1. It waits until the copy is bound and up to
+// 60 s more for a BlockQuarantine of relay-1's block.
+func (k *caseRun) watchNegative(rl Relay) []Observation {
+	node := rl.Pod.Spec.NodeName
+	s := Shared{Node: node, Before: rl.Claim}
+	b, err := k.c.kubectl("delete", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
+	_, err = k.c.kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
+	s.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
+	ep, err := command(k.c.root, "podman", "exec", node, "cat", path.Join(files.ClaimsDir, string(rl.Claim.UID), files.EndpointName))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("relay-1-endpoint", "container-state", "containers/relay-1-endpoint.json", ep)
+	e, err := files.DecodeEndpointJSON(ep)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	s.Gate = e.GateIngress
+	s.Mark = k.lastEvent(node, "before-second")
+	pw, cw := k.watchRelays("voip-ns1")
+	second := copyPod(rl.Pod, "second")
+	second.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimName: &rl.Claim.Name}}
+	k.admit("second", "", second)
+	waitFor(120*time.Second, func() bool {
+		return k.get(&s.Second, "-n", "voip-ns1", "pod", "second") == nil && s.Second.Spec.NodeName != ""
+	})
+	_, block, _ := strings.Cut(device(rl.Claim), "/")
+	waitFor(60*time.Second, func() bool {
+		var bqs v1alpha1.BlockQuarantineList
+		return k.get(&bqs, "blockquarantines") == nil && slices.ContainsFunc(bqs.Items, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
+	})
+	s.End = time.Now()
+	w := k.waited(pw, cw, "relay-1")
+	s.Claims, s.Whole = w.Claims, w.Whole
+	var published resourceapi.ResourceSliceList
+	var bqs v1alpha1.BlockQuarantineList
+	var evs corev1.EventList
+	if err := errors.Join(k.get(&s.Second, "-n", "voip-ns1", "pod", "second"), k.get(&published, "resourceslices"), k.get(&bqs, "blockquarantines"), k.get(&evs, "-A", "events")); err != nil {
+		k.t.Fatal(err)
+	}
+	s.Slices, s.Quarantines, s.Events = published.Items, bqs.Items, evs.Items
+	journal, err := command(k.c.root, "podman", "exec", node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("kubelet-journal", "component-log", "logs/kubelet-"+node+"-iso.log", journal)
+	s.Journal = string(journal)
+	k.snapshot("2-shared")
+	s.Record = k.logs()[node]
+	return []Observation{NoSecondPrepare(s), Quarantine(s)}
+}
+
+// admit saves obj as name.json and creates it as user unless it is
+// empty, trying again for up to 30 s while admission denies it: the
+// deletion of a binding takes a moment to reach admission.
+func (k *caseRun) admit(name, user string, obj any) {
+	b, err := json.Marshal(obj)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save(runjson.ID(name), "api-snapshot", name+".json", b)
+	args := []string{"create", "-f", filepath.Join(k.dir, name+".json")}
+	if user != "" {
+		args = append(args, "--as", user)
+	}
+	if _, ok := waitFor(30*time.Second, func() bool { _, err = k.c.kubectl(args...); return err == nil }); !ok {
+		k.t.Fatal(err)
+	}
 }
 
 // copyPod returns Pod name with the spec of p as a client sends it,
