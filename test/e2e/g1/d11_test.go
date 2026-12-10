@@ -270,3 +270,71 @@ func TestQuarantinedRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgeD11(t *testing.T) {
+	newClaim := func(r *Reset) { r.Claims[1]["c3"] = "ep-3" }
+	for _, tc := range []struct {
+		name     string
+		prepared bool
+		change   func(*Reset, *Replay, *Forcing)
+		want     runjson.VerdictValue
+	}{
+		{"all hold", false, func(*Reset, *Replay, *Forcing) {}, "PASS"},
+		{"a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { newClaim(r) }, "FAIL"},
+		{"the replay void and a new claim", false, func(r *Reset, p *Replay, _ *Forcing) { newClaim(r); p.Reply = nil }, "FAIL"},
+		{"the same boot in /proc, register first", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.Boots[0] = "new"
+			registerFirst(r)
+		}, "INVALID"},
+		{"the Node's boot ID unchanged, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { r.NodeBoots[1] = "old"; newClaim(r) }, "INVALID"},
+		{"not in the checkpoint before, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Checkpoint[0] = ""; newClaim(r) }, "INVALID"},
+		{"a container before the reset, a new claim", true, func(r *Reset, _ *Replay, _ *Forcing) { r.Containers = 1; newClaim(r) }, "INVALID"},
+		{"not revoked before the reset, a new claim", false, func(r *Reset, p *Replay, _ *Forcing) { p.Revoked = false; newClaim(r) }, "INVALID"},
+		{"C6 given another device, a new claim", false, func(r *Reset, _ *Replay, f *Forcing) { f.Written = "ep-2"; newClaim(r) }, "INVALID"},
+		{"the observer lost a watch, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
+			newClaim(r)
+		}, "INVALID"},
+	} {
+		r, p, f := d11Reset(), d11Replay(), d11Forcing()
+		again := stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)
+		again[0].Seq = 8
+		r.Node = append(r.Node, again...)
+		tc.change(&r, &p, &f)
+		v := VariantRun{Observations: []Observation{RebuildBeforeRegister(r), SameCDI(r, tc.prepared), NoNewAllocation(r), BootChanged(r),
+			RevokedReplayRejected(p), QuarantinedRejected(f)}}
+		v.JudgeD11()
+		if v.Verdict.Value != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, v.Verdict.Value, v.Verdict.Reasons, tc.want)
+		}
+	}
+}
+
+func TestJudgeRegisterEarly(t *testing.T) {
+	early := d11Reset()
+	registerFirst(&early)
+	for _, tc := range []struct {
+		name string
+		r    Reset
+		hit  bool
+		want runjson.VerdictValue
+	}{
+		{"registered early", early, true, "PASS"},
+		{"the point not hit", early, false, "INVALID"},
+		{"the order not seen", d11Reset(), true, "INVALID"},
+		{"no reboot", func() Reset { r := early; r.NodeBoots[1] = "old"; return r }(), true, "INVALID"},
+		{"a container before the reset", func() Reset { r := early; r.Containers = 2; return r }(), true, "INVALID"},
+		{"the observer lost a watch", func() Reset {
+			r := early
+			r.Observer = slices.Clone(r.Observer)
+			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
+			return r
+		}(), true, "INVALID"},
+	} {
+		v := VariantRun{Observations: []Observation{RebuildBeforeRegister(tc.r), SameCDI(tc.r, true), BootChanged(tc.r)}}
+		v.JudgeRegisterEarly(tc.hit)
+		if v.Verdict.Value != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, v.Verdict.Value, v.Verdict.Reasons, tc.want)
+		}
+	}
+}
