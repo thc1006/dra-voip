@@ -77,6 +77,14 @@ type Summary struct {
 	Reasons     []runjson.Reason     `json:"reasons,omitempty"`
 }
 
+// failure is s's verdict and reasons as an error unless s is PASS.
+func (s Summary) failure() error {
+	if s.Verdict == "PASS" {
+		return nil
+	}
+	return fmt.Errorf("%s series %d attempt %d is %s: %q", s.CaseID, s.Series, s.Attempt, s.Verdict, s.Reasons)
+}
+
 // VariantRuns are a variant's runs, earliest first.
 type VariantRuns struct {
 	Variant string     `json:"variant"`

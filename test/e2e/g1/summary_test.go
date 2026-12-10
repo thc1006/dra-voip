@@ -173,3 +173,25 @@ func TestComposeRefusesOtherAttempts(t *testing.T) {
 		})
 	}
 }
+
+func TestSummaryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		runs []Run
+		want string
+	}{
+		{[]Run{run("main", "100000", "PASS"), run("two-containers", "100100", "PASS")}, ""},
+		{[]Run{run("main", "100000", "FAIL"), run("two-containers", "100100", "PASS")},
+			`K04 series 1 attempt 2 is FAIL: ["execution/variant-fail: \"main\" run 20261208T100000Z-0a1b is FAIL"]`},
+		{[]Run{run("main", "100000", "PASS")},
+			`K04 series 1 attempt 2 is INVALID: ["execution/missing-variant: \"two-containers\" has no run"]`},
+	} {
+		s := Compose(testAttempt, tc.runs)
+		got := ""
+		if err := s.failure(); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s summary: failure() = %q, want %q", s.Verdict, got, tc.want)
+		}
+	}
+}

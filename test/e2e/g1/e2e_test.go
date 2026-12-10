@@ -67,7 +67,8 @@ var cases = []struct {
 }
 
 // TestG1 runs a case's variants in the order the seed draws, each on a
-// cluster of its own, and writes the attempt's summary.
+// cluster of its own, and writes the attempt's summary. A case whose
+// attempt is not PASS fails.
 //
 //	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -evidence=DIR
 func TestG1(t *testing.T) {
@@ -106,7 +107,9 @@ func TestG1(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("%s series %d attempt %d: %s %q", c.id, a.Series, a.Attempt, sum.Verdict, sum.Reasons)
+			if err := sum.failure(); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
