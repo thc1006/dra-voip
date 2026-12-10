@@ -188,11 +188,19 @@ var holdingStates = []string{"Starting", "Serving", "Draining", "Cleaning"}
 // any dialog for WitnessDialog.
 // A dialog holds the relaxation back when it is on target, on a set of
 // no single block in state.db, not attributed, or anywhere in an
-// initialization's witness.
+// initialization's witness. With a Kamailio witness, so does a set the
+// record gives to two blocks, retired ones included: a set's dialogs
+// belong to its one block.
 func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w v1alpha1.Witness, blocks []v1alpha1.BlockEntry, held map[string]Holding) error {
 	bySet := map[int32][]string{}
 	for _, b := range blocks {
 		bySet[b.KamailioSetID] = append(bySet[b.KamailioSetID], b.Name)
+	}
+	for _, set := range slices.Sorted(maps.Keys(bySet)) {
+		if names := bySet[set]; len(names) > 1 && r.WitnessSource == v1alpha1.WitnessSourceKamailio {
+			r.Log.Warn("the record gives one Kamailio set to two blocks", "record", r.Name, "set", set, "blocks", names)
+			return fmt.Errorf("%w: blocks %s share Kamailio set %d", ErrRetry, strings.Join(names, ", "), set)
+		}
 	}
 	var unheld []string
 	quarantine := map[string]string{} // the reason, by block

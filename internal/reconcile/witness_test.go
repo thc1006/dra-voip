@@ -77,6 +77,10 @@ func TestWitnessNoneMode(t *testing.T) {
 	} {
 		r, _, a := withAPI()
 		r.WitnessSource, a.controller = c.node, c.controller
+		// A Kamailio witness needs one block per set; base() has set 3 twice.
+		if c.node == v1alpha1.WitnessSourceKamailio {
+			a.history[0].Spec.Blocks = a.history[0].Spec.Blocks[:2]
+		}
 		// An ignored answer is followed by a replaced request, which
 		// ends the wait after one rewrite.
 		a.replaceAnswered = !c.ok
@@ -172,6 +176,37 @@ func TestWitnessHoldsBackOnlyItsBlock(t *testing.T) {
 		}
 		if !slices.Equal(quarantined, c.quarantined) {
 			t.Errorf("%s: quarantined %q, want %q", c.name, quarantined, c.quarantined)
+		}
+	}
+}
+
+// A record that gives one set to two blocks, a retired one too, holds the
+// relaxation back on a Kamailio witness, whether or not it shows a dialog
+// on the set. A witness of source none relaxes as before.
+func TestWitnessSetOfTwoBlocks(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		source     string
+		retired    bool
+		counts     []v1alpha1.WitnessCount
+		back, warn bool
+	}{
+		{name: "no dialog", source: v1alpha1.WitnessSourceKamailio, back: true, warn: true},
+		{name: "a retired block", source: v1alpha1.WitnessSourceKamailio, retired: true, back: true, warn: true},
+		{name: "a call on the set", source: v1alpha1.WitnessSourceKamailio, counts: []v1alpha1.WitnessCount{call(2, "claim-x", 2)},
+			back: true, warn: true},
+		{name: "source none", source: v1alpha1.WitnessSourceNone},
+	} {
+		var log bytes.Buffer
+		r := New(Config{Name: recordName, WitnessSource: c.source, Log: slog.New(slog.NewTextHandler(&log, nil))})
+		blocks := []v1alpha1.BlockEntry{{Name: "a", KamailioSetID: 1}, {Name: "b", KamailioSetID: 2},
+			{Name: "x", KamailioSetID: 2, Retired: c.retired}}
+		err := r.judge(t.Context(), Grant, "a", v1alpha1.Witness{Counts: c.counts}, blocks, nil)
+		if (err != nil) != c.back || err != nil && !errors.Is(err, ErrRetry) {
+			t.Errorf("%s: %v, want held back %v", c.name, err, c.back)
+		}
+		if warned := strings.Contains(log.String(), "level=WARN"); warned != c.warn {
+			t.Errorf("%s: warned %v, want %v: %s", c.name, warned, c.warn, log.String())
 		}
 	}
 }
