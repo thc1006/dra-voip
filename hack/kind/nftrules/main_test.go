@@ -82,12 +82,12 @@ func TestRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := fmt.Sprintf(`add table inet dravoip
-add chain inet dravoip input { type filter hook input priority 0; policy accept; }
+add chain inet dravoip prerouting { type filter hook prerouting priority raw - 1; policy accept; }
 add counter inet dravoip media-%[1]s
 add counter inet dravoip media-%[2]s
-flush chain inet dravoip input
-add rule inet dravoip input ip daddr 10.89.0.3 udp dport 20000-20255 counter name "media-%[1]s"
-add rule inet dravoip input ip daddr { 10.89.0.3, 192.0.2.7 } udp dport 30000-30003 counter name "media-%[2]s"
+flush chain inet dravoip prerouting
+add rule inet dravoip prerouting ip daddr 10.89.0.3 udp dport 20000-20255 counter name "media-%[1]s"
+add rule inet dravoip prerouting ip daddr { 10.89.0.3, 192.0.2.7 } udp dport 30000-30003 counter name "media-%[2]s"
 `, a.Name, b.Name)
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
