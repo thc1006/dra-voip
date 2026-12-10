@@ -82,7 +82,17 @@ func holdCall() []sipStep {
 		tx("a", "b", 2868, 13, 14, "sendrecv"))
 }
 
-var holdOffers = []Offer{{Dir: "sendrecv"}, {Dir: "inactive"}, {Dir: "sendrecv"}}
+// calleeHold is call c1 that ua-b puts on hold and resumes, with the CSeq
+// numbers of another lab call: each UA numbers its own requests.
+func calleeHold() []sipStep {
+	return slices.Concat(tx("a", "", 25888, 419, 420, "sendrecv"), tx("b", "a", 3941, 421, 420, "inactive"),
+		tx("b", "a", 3942, 422, 421, "sendrecv"))
+}
+
+var (
+	holdOffers   = []Offer{{Dir: "sendrecv"}, {Dir: "inactive"}, {Dir: "sendrecv"}}
+	calleeOffers = []Offer{{Dir: "sendrecv"}, {FromCallee: true, Dir: "inactive"}, {FromCallee: true, Dir: "sendrecv"}}
+)
 
 func checkDialog(steps []sipStep, offers []Offer) map[string]error {
 	return failed(CheckDialog(sipFlow(steps), sipA, sipKam, sipB, offers))
@@ -107,8 +117,7 @@ func TestCheckDialogHoldResume(t *testing.T) {
 		t.Errorf("with an INFO: failed %v", f)
 	}
 	// The callee was to send them.
-	byCallee := []Offer{{Dir: "sendrecv"}, {FromCallee: true, Dir: "inactive"}, {FromCallee: true, Dir: "sendrecv"}}
-	f := checkDialog(holdCall(), byCallee)
+	f := checkDialog(holdCall(), calleeOffers)
 	wantOnly(t, f, "sip invite 2", "sip invite 3")
 	if err := f["sip invite 2"]; err == nil || !strings.Contains(err.Error(), "comes from 10.77.10.21:5060") {
 		t.Errorf("sip invite 2: %v, want the sender", err)
@@ -151,9 +160,42 @@ func TestCheckDialogHops(t *testing.T) {
 	// The hold goes to another port of Kamailio, so the resume stands in for it.
 	s := holdCall()
 	s[txSteps].dst = netip.AddrPortFrom(s[txSteps].dst.Addr(), 5070)
-	wantFailed(t, checkDialog(s, holdOffers), "sip invite 3", "only 2 INVITE transactions")
+	f := checkDialog(s, holdOffers)
+	wantOnly(t, f, "sip invite 3", "sip no other invite transaction")
+	if err := f["sip invite 3"]; err == nil || !strings.Contains(err.Error(), "only 2 INVITE transactions") {
+		t.Errorf("sip invite 3: %v, want the missing transaction", err)
+	}
 	// The resume is missing.
 	wantFailed(t, checkDialog(holdCall()[:2*txSteps], holdOffers), "sip invite 3", "only 2 INVITE transactions")
 	// No INVITE from the caller to Kamailio.
-	wantOnly(t, checkDialog(nil, holdOffers), "sip invite 1", "sip invite 2", "sip invite 3")
+	wantOnly(t, checkDialog(nil, holdOffers), "sip invite 1", "sip invite 2", "sip invite 3", "sip no other invite transaction")
+}
+
+func TestCheckDialogCSeq(t *testing.T) {
+	if f := checkDialog(calleeHold(), calleeOffers); len(f) > 0 {
+		t.Errorf("hold by the callee: failed %v", f)
+	}
+	// The resume takes a number below the hold's.
+	call := slices.Concat(tx("a", "", 2866, 11, 12, "sendrecv"), tx("a", "b", 2868, 12, 13, "inactive"),
+		tx("a", "b", 2867, 13, 14, "sendrecv"))
+	f := checkDialog(call, holdOffers)
+	wantOnly(t, f, "sip invite 2", "sip invite 3")
+	if err := f["sip invite 3"]; err == nil || !strings.Contains(err.Error(), "CSeq 2867 INVITE follows CSeq 2868") {
+		t.Errorf("sip invite 3: %v, want the CSeq order", err)
+	}
+	// The callee skips a number.
+	call = slices.Concat(calleeHold()[:2*txSteps], tx("b", "a", 3943, 422, 421, "sendrecv"))
+	wantFailed(t, checkDialog(call, calleeOffers), "sip invite 3", "CSeq 3943 INVITE follows CSeq 3941")
+}
+
+func TestCheckDialogOtherInvite(t *testing.T) {
+	more := slices.Concat(holdCall(), tx("a", "b", 2869, 14, 15, "sendrecv"))
+	wantFailed(t, checkDialog(more, holdOffers), "sip no other invite transaction", "CSeq 2869")
+	// Kamailio sends the caller an INVITE that ua-b never sent it.
+	s := slices.Insert(holdCall(), txSteps, tx("b", "a", 9, 1, 2, "sendrecv")[txInviteOn])
+	wantFailed(t, checkDialog(s, holdOffers), "sip no other invite transaction", "CSeq 9",
+		"from 10.77.10.5:5060 to 10.77.10.21:5060")
+	// A datagram that does not parse may be one.
+	s = slices.Insert(holdCall(), txSteps, sipStep{sipKam, sipA, []byte("INVITE x\r\n\r\n")})
+	wantFailed(t, checkDialog(s, holdOffers), "sip no other invite transaction", "did not parse: 1")
 }

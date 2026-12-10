@@ -46,17 +46,25 @@ type txKey struct {
 	cseq     uint32
 }
 
+// inviteTx is an INVITE transaction; err says what is wrong with its CSeq.
+type inviteTx struct {
+	txKey
+	err error
+}
+
 // CheckDialog judges the INVITE transactions of the call that starts with
-// the caller's first INVITE to the proxy, with one check for each of
-// offers in the order the INVITEs reach the proxy. The first is the
-// caller's INVITE, the others re-INVITEs such as a hold and a resume. Each
-// goes from its sender through the proxy to the other UA and gets a 2xx on
-// both hops; a refused one fails its check.
+// the caller's first INVITE to the proxy. It makes one check for each of
+// offers, in the order the INVITEs reach the proxy, and one that fails on
+// any other INVITE transaction. The first is the caller's INVITE, the
+// others re-INVITEs such as a hold and a resume. Each goes from its sender
+// through the proxy to the other UA with the sender's next CSeq number,
+// and gets a 2xx on both hops; a refused one fails its check.
 func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offers []Offer) []Check {
-	checks := make([]Check, len(offers))
+	checks := make([]Check, len(offers)+1)
 	for i := range offers {
 		checks[i].Name = fmt.Sprintf("sip invite %d", i+1)
 	}
+	checks[len(offers)].Name = "sip no other invite transaction"
 	invite := callerInvite(udps, caller, proxy)
 	if invite == nil {
 		for i := range checks {
@@ -64,7 +72,7 @@ func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offer
 		}
 		return checks
 	}
-	call, _ := callMessages(udps, proxy.Port(), invite.m.CallID)
+	call, unparsedErr := callMessages(udps, proxy.Port(), invite.m.CallID)
 	d := dialog{call: call, caller: caller, proxy: proxy, callee: callee}
 	txs := d.txs()
 	for i, o := range offers {
@@ -74,32 +82,50 @@ func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offer
 		}
 		checks[i].Err = d.check(txs[i], o)
 	}
+	txs = txs[:min(len(txs), len(offers))]
+	checks[len(offers)].Err = errors.Join(d.other(txs), unparsedErr)
 	return checks
 }
 
 // txs returns the INVITE transactions in the order their INVITE reached
-// the proxy from a UA.
-func (d *dialog) txs() []txKey {
-	var txs []txKey
+// the proxy from a UA. A UA numbers each request one up from its last (RFC
+// 3261 section 12.2.1.1); an ACK or CANCEL takes the number of the request
+// before it.
+func (d *dialog) txs() []inviteTx {
+	var txs []inviteTx
+	seen := map[txKey]bool{}
+	last := map[bool]uint32{}
 	for _, p := range d.call {
 		m := p.m
-		if !m.IsRequest || m.Method != "INVITE" || p.dst != d.proxy || p.src != d.caller && p.src != d.callee {
+		if !m.IsRequest || p.dst != d.proxy || p.src != d.caller && p.src != d.callee {
 			continue
 		}
-		if k := (txKey{p.src == d.callee, m.CSeqNum}); !slices.Contains(txs, k) {
-			txs = append(txs, k)
+		k := txKey{p.src == d.callee, m.CSeqNum}
+		if seen[k] {
+			continue
 		}
+		seen[k] = true
+		prev, ok := last[k.byCallee]
+		last[k.byCallee] = k.cseq
+		if m.Method != "INVITE" {
+			continue
+		}
+		tx := inviteTx{txKey: k}
+		if ok && k.cseq != prev+1 {
+			tx.err = fmt.Errorf("CSeq %d INVITE follows CSeq %d of the same UA", k.cseq, prev)
+		}
+		txs = append(txs, tx)
 	}
 	return txs
 }
 
 // check judges tx, which o describes.
-func (d *dialog) check(tx txKey, o Offer) error {
+func (d *dialog) check(tx inviteTx, o Offer) error {
 	s, r := d.caller, d.callee
 	if tx.byCallee {
 		s, r = r, s
 	}
-	var errs []error
+	errs := []error{tx.err}
 	if tx.byCallee != o.FromCallee {
 		errs = append(errs, fmt.Errorf("CSeq %d INVITE comes from %s", tx.cseq, s))
 	}
@@ -133,6 +159,25 @@ func (d *dialog) find(src, dst netip.AddrPort, n uint32, method string, request 
 		m := p.m
 		if p.on(src, dst) && m.CSeqNum == n && m.CSeqMethod == method && m.IsRequest == request && (request || m.Status >= 200) {
 			return p
+		}
+	}
+	return nil
+}
+
+// other reports a message of an INVITE transaction not in txs.
+func (d *dialog) other(txs []inviteTx) error {
+	for _, p := range d.call {
+		m := p.m
+		if m.CSeqMethod != "INVITE" {
+			continue
+		}
+		byCallee := p.src == d.callee || p.dst == d.caller
+		if !m.IsRequest {
+			byCallee = p.dst == d.callee || p.src == d.caller
+		}
+		k := txKey{byCallee, m.CSeqNum}
+		if !slices.ContainsFunc(txs, func(tx inviteTx) bool { return tx.txKey == k }) {
+			return fmt.Errorf("another INVITE transaction, CSeq %d, from %s to %s", m.CSeqNum, p.src, p.dst)
 		}
 	}
 	return nil
