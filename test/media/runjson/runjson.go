@@ -681,7 +681,7 @@ type NFTCounter struct {
 // project's nft table and qdiscs; the host's nftables ruleset, its ip
 // rules and one extra routing table those rules select are kept only as
 // HostStateSHA256. NetemCalibration and TCQdisc are for a run that
-// applied netem.
+// applied netem: a lab run with calls or a G0b robustness run.
 type Lab struct {
 	NetemCalibration ID                   `json:"netemCalibration,omitempty"`
 	TCQdisc          ID                   `json:"tcQdisc,omitempty"`
