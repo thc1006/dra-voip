@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/rtp"
 	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 func TestEvents(t *testing.T) {
@@ -306,5 +307,26 @@ func TestWrongIP(t *testing.T) {
 	want := []string{"negative-arrival ua-b fail", "sender-evidence ua-b holds", "negative-arrival ua-a holds", "sender-evidence ua-a injection-invalid"}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// TestFixtureDDirKeys checks that the test oracle's batches have a d_dir
+// for each direction of M01 under the key the analysis looks up.
+func TestFixtureDDirKeys(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for env, tp := range map[string]topology.Topology{"g0a-podman": topology.G0a(), "g0b": topology.G0b()} {
+		b, err := p.Batch(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []judge.Direction{{From: "ua-a", To: "ua-b"}, {From: "ua-b", To: "ua-a"}} {
+			relay, _ := tp.Relay(tp.Sets["ua-a"])
+			if _, err := dDirOf(b, d, relay.Name); err != nil {
+				t.Errorf("%s: %v", env, err)
+			}
+		}
 	}
 }

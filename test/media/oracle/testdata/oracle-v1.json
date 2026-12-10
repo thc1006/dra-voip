@@ -365,8 +365,8 @@
       "p": 0.97,
       "q": 0.03,
       "dDirMs": {
-        "ua-1/relay/ua-2": 30,
-        "ua-2/relay/ua-1": 31.5
+        "ua-a/relay-1/ua-b": 30,
+        "ua-b/relay-1/ua-a": 31.5
       },
       "w0CausalMs": {
         "lo": -0.5,
