@@ -1,0 +1,68 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package publish
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+)
+
+// NodeEvents creates Events about a Node in namespace default, each
+// reason and subject at most once a minute.
+type NodeEvents struct {
+	client corev1client.EventsGetter
+	node   string
+
+	mu   sync.Mutex
+	sent map[string]time.Time // by reason and subject
+}
+
+// NewNodeEvents returns the NodeEvents of node.
+func NewNodeEvents(client corev1client.EventsGetter, node string) *NodeEvents {
+	return &NodeEvents{client: client, node: node, sent: map[string]time.Time{}}
+}
+
+// Send creates an Event of type typ with reason and message, unless one
+// with reason and subject went out less than a minute ago. It logs a
+// failure to create it.
+func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message string) {
+	key := reason + "/" + subject
+	e.mu.Lock()
+	if time.Since(e.sent[key]) < time.Minute {
+		e.mu.Unlock()
+		return
+	}
+	e.sent[key] = time.Now()
+	e.mu.Unlock()
+	now := metav1.Now()
+	ev := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{GenerateName: e.node + ".", Namespace: metav1.NamespaceDefault},
+		InvolvedObject: corev1.ObjectReference{APIVersion: "v1", Kind: "Node", Name: e.node},
+		Reason:         reason, Message: message, Type: typ,
+		Source:         corev1.EventSource{Component: "dra-voip-node", Host: e.node},
+		FirstTimestamp: now, LastTimestamp: now, Count: 1,
+	}
+	if _, err := e.client.Events(metav1.NamespaceDefault).Create(ctx, ev, metav1.CreateOptions{}); err != nil {
+		slog.Warn("event not recorded", "reason", reason, "err", err)
+	}
+}

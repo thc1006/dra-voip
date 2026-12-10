@@ -24,16 +24,22 @@ import (
 	"fmt"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
+// errCollides says that a block collides with another one of its record.
+var errCollides = errors.New("collides")
+
 // AddBlocks makes each unretired block of n's record that state.db does
 // not hold Available through the relaxation that adds a block (design
 // L361, L695), in the order of spec.blocks. A block that collides with
-// an earlier one not added waits for it (design L233).
+// an earlier one not added waits for it (design L233). A block held back
+// by a collision gets a BlockNotPublished Event.
 func (n *Node) AddBlocks(ctx context.Context) error {
 	eo, err := n.readRecord(ctx)
 	if err != nil {
@@ -64,9 +70,12 @@ func (n *Node) AddBlocks(ctx context.Context) error {
 	for _, b := range added {
 		p := endpoint.Placed{Name: endpoint.DeviceName(b), Block: b}
 		if cs := endpoint.Collisions(held, nil, p); len(cs) > 0 {
-			err = fmt.Errorf("block %s waits: %v", p.Name, cs)
+			err = fmt.Errorf("block %s waits, as it %w: %v", p.Name, errCollides, cs)
 		} else {
 			err = n.addBlock(ctx, b)
+		}
+		if errors.Is(err, errCollides) {
+			n.kubeEvents.Send(ctx, corev1.EventTypeWarning, "BlockNotPublished", p.Name, err.Error())
 		}
 		if err != nil {
 			held = append(held, p)
@@ -130,7 +139,7 @@ func (n *Node) fits(tx *state.LocalTx, b endpoint.Block) error {
 	}
 	name := endpoint.DeviceName(b)
 	if cs := endpoint.Collisions(placed, nil, endpoint.Placed{Name: name, Block: b}); len(cs) > 0 {
-		return fmt.Errorf("block %s collides: %v", name, cs)
+		return fmt.Errorf("block %s %w: %v", name, errCollides, cs)
 	}
 	return nil
 }
