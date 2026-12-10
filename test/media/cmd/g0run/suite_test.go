@@ -120,6 +120,39 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 	}
 }
 
+// TestSuiteAnalyzeTone refuses to judge G0a runs by an oracle whose tone
+// is not the one they play.
+func TestSuiteAnalyzeTone(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(oracleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	other := filepath.Join(t.TempDir(), "oracle-v1.json")
+	if err := os.WriteFile(other, bytes.Replace(b, []byte(`"phases": 32`), []byte(`"phases": 16`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", other, "-allow-unapproved", "-seed", "7"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(string, oracle.Params) (baseline.RunResult, error) {
+		t.Error("a run was judged by an oracle of another tone")
+		return baseline.RunResult{}, nil
+	}
+	stderr.Reset()
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", other}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "tone") {
+		t.Errorf("suite analyze = %d, stderr %q; want 1, a tone error", rc, &stderr)
+	}
+}
+
 // newScratchSuite makes a suite of the unapproved test oracle under
 // scratch and returns its directory and the oracle's path.
 func newScratchSuite(t *testing.T) (dir, oracleFile string) {

@@ -290,6 +290,11 @@ func analyze(dir, oracleFile string) error {
 	if runjson.SHA256(sum) != s.OracleSHA256 {
 		return fmt.Errorf("%s has sha256 %s, but the suite's oracle has %s", oracleFile, sum, s.OracleSHA256)
 	}
+	// G0a runs play g0a.DefaultTone; a tone of the oracle's own would place
+	// nothing where it was played.
+	if t := g0a.OracleTone(p); s.Environment != "g0b" && t != g0a.DefaultTone {
+		return fmt.Errorf("%s has tone %+v, but G0a runs play %+v", oracleFile, t, g0a.DefaultTone)
+	}
 	if s.Purpose == "calibration" {
 		return measureCalibration(dir, s, p)
 	}
