@@ -105,7 +105,8 @@ func quarantined() Shared {
 	sl := slice("worker", "worker", "a0")
 	sl.Spec.Devices[0].Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: "Quarantined", Effect: resourceapi.DeviceTaintEffectNoSchedule}}
 	s.Slices = []resourceapi.ResourceSlice{sl}
-	s.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker", Block: "a0", Reason: "SecondConsumer"}}}
+	s.Quarantines = []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: "worker", Block: "a0", Reason: "SecondConsumer",
+		ObservedAt: s.Second.CreationTimestamp.Add(5 * time.Second).Format(time.RFC3339Nano)}}}
 	s.Events = []corev1.Event{{Reason: "BlockQuarantined", Message: "a0 has a second consumer"}}
 	return s
 }
@@ -126,6 +127,13 @@ func TestQuarantine(t *testing.T) {
 		{"record with a gap", func(s *Shared) { s.Record = s.Record[1:] }, "void"},
 		{"not in the record", func(s *Shared) { s.Record = s.Record[:5] }, "fail"},
 		{"slice without the taint", func(s *Shared) { s.Slices[0].Spec.Devices[0].Taints = nil }, "fail"},
+		{"taint within the bound", func(s *Shared) { s.End = s.Second.CreationTimestamp.Add(8 * time.Second) }, "holds"},
+		{"still Starting within the bound", func(s *Shared) {
+			s.Slices[0].Spec.Devices[0].Taints[0].Value = "Starting"
+			s.End = s.Second.CreationTimestamp.Add(8 * time.Second)
+		}, "void"},
+		{"still Starting after the bound", func(s *Shared) { s.Slices[0].Spec.Devices[0].Taints[0].Value = "Starting" }, "fail"},
+		{"no slice of the node", func(s *Shared) { s.Slices[0].Spec.NodeName = new("worker2") }, "void"},
 		{"no BlockQuarantine", func(s *Shared) { s.Quarantines[0].Spec.Block = "a1" }, "fail"},
 		{"no Event", func(s *Shared) { s.Events = nil }, "fail"},
 		{"second bind", func(s *Shared) {

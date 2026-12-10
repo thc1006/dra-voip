@@ -28,6 +28,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -151,11 +152,16 @@ func (c *check) shared(s Shared) {
 	}
 }
 
+// publishBound is one periodic round plus the 10 s a slice may lag before the node reports it out of sync.
+const publishBound = reconcile.Period + 10*time.Second
+
 // Quarantine judges k04-quarantine: from Mark on, dra-voip-node moves the
 // shared claim's block to Quarantined and no socket set it records lists
-// two sockets on relay-1's gateIngress; at End the block's device is
-// published with the taint dra.voip/state=Quarantined, and a
-// BlockQuarantine and an Event name the block.
+// two sockets on relay-1's gateIngress; a BlockQuarantine and an Event
+// name the block, and at End its device is published with the taint
+// dra.voip/state=Quarantined. A missing taint fails it only when End is
+// publishBound after the BlockQuarantine's time, or there is none; before
+// that, or with no slice of the node, it voids it.
 func Quarantine(s Shared) Observation {
 	c := check{kind: "k04-quarantine"}
 	c.shared(s)
@@ -194,13 +200,16 @@ func Quarantine(s Shared) Observation {
 	if ok && !quarantined {
 		c.fail("dra-voip-node did not move %s to Quarantined", block)
 	}
-	taint := resourceapi.DeviceTaint{Key: "dra.voip/state", Value: "Quarantined", Effect: resourceapi.DeviceTaintEffectNoSchedule}
-	if !slices.ContainsFunc(s.Slices, func(sl resourceapi.ResourceSlice) bool {
-		return sl.Spec.NodeName != nil && *sl.Spec.NodeName == s.Node && slices.ContainsFunc(sl.Spec.Devices, func(d resourceapi.Device) bool {
-			return d.Name == block && slices.ContainsFunc(d.Taints, func(t resourceapi.DeviceTaint) bool { return t.Key == taint.Key && t.Value == taint.Value })
-		})
-	}) {
-		c.fail("no slice of %s publishes %s with the taint %s=%s", s.Node, block, taint.Key, taint.Value)
+	state, seen := stateTaint(s.Slices, s.Node, block)
+	at := quarantinedAt(s.Quarantines, s.Node, block)
+	switch {
+	case !seen:
+		c.voidf("observation-requirement", "no slice of %s was there at %s", s.Node, s.End)
+	case state == "Quarantined":
+	case s.End.Before(at.Add(publishBound)):
+		c.voidf("observation-requirement", "the slices were read %s after the quarantine, within the %s a taint may take", s.End.Sub(at), publishBound)
+	default:
+		c.fail("no slice of %s publishes %s with the taint dra.voip/state=Quarantined", s.Node, block)
 	}
 	if !slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == s.Node && q.Spec.Block == block }) {
 		c.fail("no BlockQuarantine names %s on %s", block, s.Node)
@@ -209,6 +218,39 @@ func Quarantine(s Shared) Observation {
 		c.fail("no Event names %s", block)
 	}
 	return c.done()
+}
+
+// stateTaint returns the dra.voip/state taint that the slices of node
+// publish on device block, and whether node has a slice.
+func stateTaint(published []resourceapi.ResourceSlice, node, block string) (state string, seen bool) {
+	for _, sl := range published {
+		if sl.Spec.NodeName == nil || *sl.Spec.NodeName != node {
+			continue
+		}
+		seen = true
+		for _, d := range sl.Spec.Devices {
+			if d.Name != block {
+				continue
+			}
+			for _, t := range d.Taints {
+				if t.Key == "dra.voip/state" {
+					state = t.Value
+				}
+			}
+		}
+	}
+	return state, seen
+}
+
+// quarantinedAt returns the time of the BlockQuarantine of block on node,
+// or the zero time.
+func quarantinedAt(qs []v1alpha1.BlockQuarantine, node, block string) time.Time {
+	i := slices.IndexFunc(qs, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == node && q.Spec.Block == block })
+	if i < 0 {
+		return time.Time{}
+	}
+	t, _ := time.Parse(time.RFC3339Nano, qs[i].Spec.ObservedAt)
+	return t
 }
 
 // device returns the pool and device of a claim's one allocated device,
