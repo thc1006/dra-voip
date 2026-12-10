@@ -123,17 +123,20 @@ func FailClosed(r Recovery) Observation {
 // New the added block, which Relay is to run on. Slices are the
 // versions of Node's slices a watch saw (Whole when it ran throughout),
 // and Record the events of dra-voip-node there from the recovery on.
+// Unseen is why a read of relay-1 after its delete failed, and Unread
+// why Relay was not read.
 type Exit struct {
-	Node, Setup string
-	Recreated   bool
-	Errors      []string
-	Restarted   bool
-	Old, Inits  []string
-	New         string
-	Relay       Relay
-	Slices      []resourceapi.ResourceSlice
-	Whole       bool
-	Record      []events.Event
+	Node, Setup    string
+	Recreated      bool
+	Unseen, Unread error
+	Errors         []string
+	Restarted      bool
+	Old, Inits     []string
+	New            string
+	Relay          Relay
+	Slices         []resourceapi.ResourceSlice
+	Whole          bool
+	Record         []events.Event
 }
 
 // TransferExit judges d07-transfer-exit: after a transfer to the same
@@ -149,6 +152,9 @@ func TransferExit(x Exit) Observation {
 	}
 	if len(x.Old) == 0 || !x.Whole || len(x.Record) == 0 {
 		c.voidf("observation-requirement", "%d old blocks, slice watch whole %t, %d events", len(x.Old), x.Whole, len(x.Record))
+	}
+	if x.Unseen != nil {
+		c.voidf("observation-requirement", "a read of relay-1 after its delete failed: %v", x.Unseen)
 	}
 	if x.Recreated {
 		c.fail("voip-controller made relay-1 again after its delete")
@@ -177,7 +183,12 @@ func TransferExit(x Exit) Observation {
 			}
 		}
 	}
-	if got := device(x.Relay.Claim); !ready(x.Relay.Pod) || got != x.Node+"/"+x.New {
+	switch got := device(x.Relay.Claim); {
+	case x.Unread != nil:
+		c.voidf("observation-requirement", "the new relay was not read: %v", x.Unread)
+	case ready(x.Relay.Pod) && x.Relay.Claim.UID == "":
+		c.voidf("observation-requirement", "the new relay is Ready and its claim was not read")
+	case !ready(x.Relay.Pod) || got != x.Node+"/"+x.New:
 		c.fail("the new relay is Ready %t on device %q, want the added block %s/%s", ready(x.Relay.Pod), got, x.Node, x.New)
 	}
 	return c.done()
@@ -242,12 +253,14 @@ func RecoveryEvidence(a Archived) Observation {
 
 // OldClaim is what D07's corrupt variant saw of relay-1's claim UID
 // after relay-1's Pod, which the SIGKILL ended, was deleted: whether the
-// Pod was gone within 120 s, kubelet's journal on the worker, which is to
-// cover Start, when dra-voip-node was let back, to End, when the wait for
-// the Pod ended, and the event record of dra-voip-node there.
+// Pod was gone within 120 s, or why that was not seen (Unseen), kubelet's
+// journal on the worker, which is to cover Start, when dra-voip-node was
+// let back, to End, when the wait for the Pod ended, and the event record
+// of dra-voip-node there.
 type OldClaim struct {
 	UID        string
 	Gone       bool
+	Unseen     error
 	Journal    string
 	Start, End time.Time
 	Record     []events.Event
@@ -262,7 +275,10 @@ func UnprepareAfterCorrupt(o OldClaim) Observation {
 		c.voidf("observation-requirement", "claim %q, %d events", o.UID, len(o.Record))
 		return c.done()
 	}
-	if !o.Gone {
+	switch {
+	case o.Unseen != nil:
+		c.voidf("observation-requirement", "relay-1's Pod was not seen gone: %v", o.Unseen)
+	case !o.Gone:
 		c.fail("relay-1's Pod was still there 120 s after its delete")
 	}
 	calls, first, last := kubeletLines(o.Journal, `"Calling NodeUnprepareResource rpc"`, `uid:\"`+o.UID+`\"`)

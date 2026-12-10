@@ -18,6 +18,7 @@ package g1
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -129,6 +130,7 @@ func TestTransferExit(t *testing.T) {
 			Record: []events.Event{blockState(1, blockA, "Quarantined")}}
 		x.Relay.Pod.Status.Phase = corev1.PodRunning
 		x.Relay.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		x.Relay.Claim.UID = "c2f0a6d1-5b7e-4c3a-9d8e-1f2a3b4c5d6e"
 		x.Relay.Claim.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
 			Results: []resourceapi.DeviceRequestAllocationResult{{Pool: worker1, Device: blockB}}}}
 		return x
@@ -149,6 +151,11 @@ func TestTransferExit(t *testing.T) {
 		{"relay not Ready", func(x *Exit) { x.Relay.Pod.Status.Conditions = nil }, "fail"},
 		{"relay-1 not gone", func(x *Exit) { x.Setup = "relay-1's Pod was still there 120 s after its delete" }, "void"},
 		{"watch broken", func(x *Exit) { x.Whole = false }, "void"},
+		{"relay-1 not read", func(x *Exit) { x.Unseen = errors.New("The connection to the server was refused") }, "void"},
+		{"new relay not read", func(x *Exit) {
+			x.Relay, x.Unread = Relay{}, errors.New("The connection to the server was refused")
+		}, "void"},
+		{"new relay's claim not read", func(x *Exit) { x.Relay.Claim = resourceapi.ResourceClaim{} }, "void"},
 	} {
 		x := exited()
 		c.change(&x)
@@ -219,6 +226,7 @@ func TestUnprepareAfterCorrupt(t *testing.T) {
 		{"released", func(*OldClaim) {}, "holds"},
 		{"released, one space", func(o *OldClaim) { o.Journal = journal(old, " ", "") }, "holds"},
 		{"Pod stays Terminating", func(o *OldClaim) { o.Gone = false }, "fail"},
+		{"Pod not read", func(o *OldClaim) { o.Gone, o.Unseen = false, errors.New("The connection to the server was refused") }, "void"},
 		{"kubelet's Unprepare failed", func(o *OldClaim) { o.Journal = journal(old, "  ", `error:\"BlockHeld\"`) }, "fail"},
 		{"recorded with an error", func(o *OldClaim) { o.Record = []events.Event{result(old, "input/output error")} }, "fail"},
 		{"journal not read", func(o *OldClaim) { o.Journal = "" }, "void"},

@@ -109,12 +109,13 @@ func (k *caseRun) d07(variant string) []Observation {
 	}
 	r.Conflicts[1] = len(k.record(worker).Status.Conflicts)
 	var p corev1.Pod
-	if k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil {
-		r.Killed = slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
-			t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
-			return t != nil && t.ExitCode == 137
-		})
+	if err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1"); err != nil {
+		k.t.Fatal(err)
 	}
+	r.Killed = slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+		t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
+		return t != nil && t.ExitCode == 137
+	})
 	k.snapshot("3-back")
 	r.Record = k.logs()[worker]
 	obs := []Observation{Away(r), FailClosed(r)}
@@ -124,13 +125,19 @@ func (k *caseRun) d07(variant string) []Observation {
 	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
-	_, gone := waitFor(120*time.Second, func() bool { var p corev1.Pod; return k.get(&p, "-n", "voip-ns1", "pod", "relay-1") != nil })
-	o := OldClaim{UID: string(rl.Claim.UID), Gone: gone, Start: back, End: time.Now()}
+	var unseen error
+	_, deleted := waitFor(120*time.Second, func() bool {
+		var p corev1.Pod
+		var ok bool
+		ok, unseen = gone(k.get(&p, "-n", "voip-ns1", "pod", "relay-1"), "relay-1")
+		return ok
+	})
+	o := OldClaim{UID: string(rl.Claim.UID), Gone: deleted, Unseen: unseen, Start: back, End: time.Now()}
 	k.snapshot("4-relay-1-deleted")
 	if variant == "corrupt" {
 		o.Record = k.logs()[worker]
 	}
-	x := k.exit(worker, eo, gone)
+	x := k.exit(worker, eo, deleted, unseen)
 	x.Whole = xw.stop()
 	if x.Slices, err = objects[resourceapi.ResourceSlice](exitFile); err != nil {
 		k.t.Fatal(err)
@@ -145,27 +152,39 @@ func (k *caseRun) d07(variant string) []Observation {
 	return append(obs, TransferExit(x))
 }
 
-// exit takes D07's way out on node once relay-1's Pod was deleted: it
-// transfers eo to the same machine and waits up to 60 s for row 7, and
-// restarts dra-voip-node if it did not come; then it retires every old
-// block, adds one and runs relay-2 there.
-func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, gone bool) Exit {
+// exit takes D07's way out on node once relay-1's Pod was deleted, or
+// was not seen gone for unseen: it transfers eo to the same machine and
+// waits up to 60 s for row 7, and restarts dra-voip-node if it did not
+// come; then it retires every old block, adds one and runs relay-2 there.
+func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, deleted bool, unseen error) Exit {
 	x := Exit{Node: node}
 	for _, b := range eo.Spec.Blocks {
 		x.Old = append(x.Old, b.Name)
 	}
-	if !gone {
+	switch {
+	case unseen != nil:
+		x.Setup = "relay-1's Pod was not seen gone: " + unseen.Error()
+		return x
+	case !deleted:
 		x.Setup = "relay-1's Pod was still there 120 s after its delete"
 		return x
 	}
 	// voip-controller never makes a name of its ledger again.
 	waitFor(30*time.Second, func() bool {
 		var p corev1.Pod
-		x.Recreated = k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil
+		err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1")
+		if _, err := gone(err, "relay-1"); err != nil {
+			x.Unseen = err
+		}
+		x.Recreated = err == nil
 		return x.Recreated
 	})
+	tool := filepath.Join(k.t.TempDir(), "dra-voip-plan")
+	if _, err := command(k.c.root, "go", "build", "-o", tool, "./cmd/dra-voip-plan"); err != nil {
+		k.t.Fatal(err)
+	}
 	plan := func(step string, args ...string) {
-		out, err := command(k.c.root, "go", append(append([]string{"run", "./cmd/dra-voip-plan"}, args...), "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))...)
+		out, err := command(k.c.root, tool, append(args, "-kubeconfig", filepath.Join(k.c.dir, "kubeconfig"))...)
 		k.save(runjson.ID("plan-"+step), "harness-log", "plan-"+step+".txt", out)
 		if err != nil {
 			x.Errors = append(x.Errors, fmt.Sprintf("%s: %v: %s", args[0], err, strings.TrimSpace(string(out))))
@@ -229,6 +248,10 @@ func (k *caseRun) exit(node string, eo v1alpha1.EndpointOwnership, gone bool) Ex
 	}
 	k.add("voip-ns1", "relay-2", node)
 	waitFor(300*time.Second, func() bool { x.Relay, _ = k.relay("voip-ns1", "relay-2"); return ready(x.Relay.Pod) })
+	// relay drops its read errors; read the Pod again if it returned none.
+	if x.Relay.Pod.UID == "" {
+		_, x.Unread = gone(k.get(&x.Relay.Pod, "-n", "voip-ns1", "pod", "relay-2"), "relay-2")
+	}
 	k.snapshot("6-exited")
 	return x
 }
@@ -266,12 +289,14 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--grace-period=0", "--force"); err != nil {
 		k.t.Fatal(err)
 	}
-	gone := func() bool {
+	var unseen error
+	if _, ok := waitFor(60*time.Second, func() bool {
 		var cl resourceapi.ResourceClaim
-		return k.get(&cl, "-n", "voip-ns1", "resourceclaim", rl.Claim.Name) != nil
-	}
-	if _, ok := waitFor(60*time.Second, gone); !ok {
-		k.t.Fatalf("relay-1's claim %s was still there 60 s after relay-1's delete", rl.Claim.Name)
+		var ok bool
+		ok, unseen = gone(k.get(&cl, "-n", "voip-ns1", "resourceclaim", rl.Claim.Name), rl.Claim.Name)
+		return ok
+	}); !ok {
+		k.t.Fatalf("relay-1's claim %s was not seen gone 60 s after relay-1's delete: %v", rl.Claim.Name, unseen)
 	}
 	k.snapshot("2-deleted")
 	k.sleeper(node, k.c.images[3], true)
