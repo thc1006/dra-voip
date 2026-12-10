@@ -49,12 +49,7 @@ var d01Variants = []string{"reply-timeout", "grpc-replay", "sandbox-recreate"}
 // the Pod's sandbox anew.
 func (k *caseRun) d01(variant string) []Observation {
 	worker := k.c.workers[0]
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
-		k.t.Fatal(err)
-	}
-	if _, ok := waitFor(120*time.Second, k.published); !ok {
-		k.t.Fatal("the workers did not publish their devices in 120 s")
-	}
+	k.inventory()
 	name := "relay-1"
 	if variant == "sandbox-recreate" {
 		name = "sleeper"
