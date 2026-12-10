@@ -105,14 +105,14 @@ func TestRejectUntilAvailable(t *testing.T) {
 	}{
 		{"refused until Available", func(*Forced) {}, "holds"},
 		{"a grant in flight after Available", func(f *Forced) {
-			f.Samples = append(f.Samples, Sample{At: int64(50 * time.Second), Held: Held{Grants: map[string]bool{"n": true}}})
+			f.Samples = append(f.Samples, Sample{At: int64(50 * time.Second), Held: Held{Grants: map[string]state.Intent{"n": {}}}})
 		}, "holds"},
 		{"prepared while Cooling", func(f *Forced) { f.Record[3].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-n"}`) }, "fail"},
 		{"prepared as another claim", func(f *Forced) { f.Record[5].Data = []byte(`{"claim":"n","cdiID":"dra.voip/endpoint=claim-o"}`) }, "fail"},
 		{"a spec left by a refusal", func(f *Forced) { f.Samples[1].Files["/var/run/cdi/dra.voip-claim-n.json"] = "s" }, "fail"},
 		{"a config left by a refusal", func(f *Forced) { f.Samples[0].Files["/var/lib/dra-voip/claims/n/endpoint.json"] = "e" }, "fail"},
 		{"held after a refusal", func(f *Forced) { f.Samples[1].Blocks["b"] = state.BlockRecord{State: "Cooling", ClaimUID: "n"} }, "fail"},
-		{"a grant intent after a refusal", func(f *Forced) { f.Samples[0].Grants = map[string]bool{"n": true} }, "fail"},
+		{"a grant intent after a refusal", func(f *Forced) { f.Samples[0].Grants = map[string]state.Intent{"n": {}} }, "fail"},
 		{"allocated another device", func(f *Forced) { f.Written = "b2" }, "void"},
 		{"Available before a Prepare", func(f *Forced) { f.Record[0].Kind, f.Record[3].Kind = "prepare", "prepare" }, "void"},
 		{"never prepared", func(f *Forced) { f.Record = f.Record[:5] }, "void"},

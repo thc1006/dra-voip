@@ -30,13 +30,13 @@ import (
 
 // Held is what a node held at one step: the SHA-256 of each file under
 // its CDI and claims directories by path, or "socket", the entries of
-// claims.granted and claims.revoked by claim UID, the claims with an open
-// grant intent, its blocks' records and the devices it publishes, as
+// claims.granted and claims.revoked by claim UID, the open grant intents
+// by claim UID, its blocks' records and the devices it publishes, as
 // JSON, by name.
 type Held struct {
 	Files            map[string]string
 	Granted, Revoked map[string]state.ClaimEntry
-	Grants           map[string]bool
+	Grants           map[string]state.Intent
 	Blocks           map[string]state.BlockRecord
 	Devices          map[string]string
 }
