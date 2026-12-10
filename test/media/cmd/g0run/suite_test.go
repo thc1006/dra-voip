@@ -26,7 +26,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/suite"
 )
 
@@ -74,7 +76,7 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 	for _, args := range [][]string{
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile},
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-out-root", "out", "-allow-unapproved"},
-		{"suite", "new", "-env", "g0b", "-oracle", oracleFile, "-out-root", "out"},
+		{"suite", "new", "-env", "g0a-podman", "-purpose", "check", "-oracle", oracleFile, "-out-root", "out"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if rc := run(args, &stdout, &stderr); rc != 2 {
@@ -176,5 +178,75 @@ func TestSuiteNewOnly(t *testing.T) {
 	}
 	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-allow-unapproved", "-only", "M02"}, &stdout, &stderr); rc != 2 {
 		t.Errorf("suite new -only M02 = %d, want 2", rc)
+	}
+}
+
+func TestSuiteG0b(t *testing.T) {
+	oracleFile, err := filepath.Abs("../../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	args := []string{"suite", "new", "-env", "g0b", "-purpose", "check", "-oracle", oracleFile, "-allow-unapproved", "-seed", "7", "-only", "selftest/1,T6/kill"}
+	if rc := run(args, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	s, err := suite.Load(dir)
+	if err != nil || s.Purpose != "check" || s.Environment != "g0b" {
+		t.Fatalf("suite.json = %+v, %v; want a g0b check", s, err)
+	}
+	var runs []string
+	for _, r := range s.Runs {
+		runs = append(runs, fmt.Sprintf("%s %s %d", r.CaseID, r.Variant, r.Attempt))
+	}
+	grouped := [][]string{{"selftest 1 1", "selftest 1 2", "selftest 1 3", "T6 kill 1", "T6 kill 2", "T6 kill 3"},
+		{"T6 kill 1", "T6 kill 2", "T6 kill 3", "selftest 1 1", "selftest 1 2", "selftest 1 3"}}
+	if !slices.ContainsFunc(grouped, func(want []string) bool { return slices.Equal(runs, want) }) {
+		t.Errorf("runs %q, want each item's three back to back", runs)
+	}
+	if rc := run([]string{"suite", "new", "-env", "g0b", "-oracle", oracleFile, "-allow-unapproved", "-only", "M01"}, &stdout, &stderr); rc != 2 {
+		t.Errorf("suite new -env g0b -only M01 = %d, want 2: G0b runs M01 apart", rc)
+	}
+	stderr.Reset()
+	if rc := run([]string{"suite", "capture", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "labctl suite") {
+		t.Errorf("suite capture of a g0b suite = %d, stderr %q; want 1, labctl suite", rc, &stderr)
+	}
+	s.Runs[0].RunID = "r1"
+	if err := os.Mkdir(filepath.Join(dir, "r1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir}, &stdout, &stderr); rc != 1 {
+		t.Errorf("suite analyze of a g0b suite without -oracle = %d, want 1", rc)
+	}
+	var analyzed []string
+	old := analyzeG0b
+	t.Cleanup(func() { analyzeG0b = old })
+	analyzeG0b = func(run string, p oracle.Params) (baseline.RunResult, error) {
+		analyzed = append(analyzed, run)
+		return baseline.RunResult{NotCounted: []string{"execution/premise: wrapper-kill not reached"}}, nil
+	}
+	other := filepath.Join(t.TempDir(), "oracle.json")
+	b, err := os.ReadFile(oracleFile)
+	if err == nil {
+		err = os.WriteFile(other, append(b, '\n'), 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", other}, &stdout, &stderr); rc != 1 || !strings.Contains(stderr.String(), "sha256") || analyzed != nil {
+		t.Errorf("suite analyze with another oracle = %d, stderr %q, analyzed %q; want 1, a sha256 error, none", rc, &stderr, analyzed)
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+	}
+	s, _ = suite.Load(dir)
+	if !slices.Equal(analyzed, []string{filepath.Join(dir, "r1")}) || s.Runs[0].Result == nil {
+		t.Errorf("analyzed %q, result %+v; want r1 judged by g0b.Analyze", analyzed, s.Runs[0].Result)
 	}
 }
