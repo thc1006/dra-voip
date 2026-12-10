@@ -32,7 +32,9 @@ import (
 // Approved maps the SHA-256 of each approved oracle-v1.json to a note on
 // its approval. The change that approves a file adds its hash here and a
 // copy of it as approved/<sha256>.json.
-var Approved = map[string]string{}
+var Approved = map[string]string{
+	"d9677a3cbd56120733414244d6fcde8e0c5250aec07529ba60ff8fa22ee2ff6d": "g0a-podman batch from suite 20261210T101414Z-43e7, 40 calls; approved by the maintainer on 2026-12-10",
+}
 
 //go:embed all:approved
 var approved embed.FS

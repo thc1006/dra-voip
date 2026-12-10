@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,10 +27,11 @@ import (
 	"testing/fstest"
 )
 
-// approve adds sums to Approved for the rest of the test.
+// approve makes sums the only approved hashes for the rest of the test.
 func approve(t *testing.T, sums ...string) {
-	saved := maps.Clone(Approved)
+	saved := Approved
 	t.Cleanup(func() { Approved = saved })
+	Approved = map[string]string{}
 	for _, s := range sums {
 		Approved[s] = "test"
 	}
@@ -82,6 +82,15 @@ func TestApprovedCopies(t *testing.T) {
 	} {
 		if errs := checkCopies(c.fsys); len(errs) != c.want {
 			t.Errorf("%s: %v, want %d problems", name, errs, c.want)
+		}
+	}
+}
+
+// TestApprovedLoad loads each approved copy as a baseline loads its file.
+func TestApprovedLoad(t *testing.T) {
+	for sha := range Approved {
+		if _, got, err := LoadApproved(filepath.Join("approved", sha+".json")); err != nil || got != sha {
+			t.Errorf("%s: got %s, %v", sha, got, err)
 		}
 	}
 }
