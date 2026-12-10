@@ -127,6 +127,20 @@ func startG0run(t *testing.T, state string) string {
 	return id
 }
 
+// waitFile waits for the file a fake g0run makes once its trap is set.
+func waitFile(t *testing.T, path string) {
+	t.Helper()
+	for i := 0; ; i++ {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if i == 500 {
+			t.Fatalf("g0run never made %s", path)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestJobG0runDone(t *testing.T) {
 	state := jobLab(t, "echo \"g0run $*\"\nexit 1\n")
 	if err := os.Mkdir(state, 0o700); err != nil {
@@ -197,12 +211,12 @@ func TestJobKilledIsUnknown(t *testing.T) {
 
 func TestJobCancel(t *testing.T) {
 	// g0run notes each SIGINT and takes a moment for its teardown.
-	state := jobLab(t, "trap 'echo int >> \"$HOME/ints\"; sleep 0.3; exit 130' INT\nwhile :; do sleep 0.05; done\n")
+	state := jobLab(t, "trap 'echo int >> \"$HOME/ints\"; sleep 0.3; exit 130' INT\ntouch \"$HOME/started\"\nwhile :; do sleep 0.05; done\n")
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	id := startG0run(t, state)
-	time.Sleep(200 * time.Millisecond)
+	waitFile(t, filepath.Join(os.Getenv("HOME"), "started"))
 	if code, out := job(t, "cancel", "-state", state, id); code != 0 || out != "canceled\n" {
 		t.Errorf("cancel: exit %d, %q", code, out)
 	}
@@ -221,7 +235,7 @@ func TestJobCancelRebuildDuringM01(t *testing.T) {
 	// The job's labctl runs a rebuild on the fake lab, whose M01 is a
 	// g0run that notes each SIGINT and takes a second for its teardown.
 	mark := filepath.Join(t.TempDir(), "g0run")
-	state := jobLab(t, "touch "+mark+".started\ntrap 'echo int >> "+mark+".ints; sleep 1; exit 130' INT\nwhile :; do sleep 0.05; done\n")
+	state := jobLab(t, "trap 'echo int >> "+mark+".ints; sleep 1; exit 130' INT\ntouch "+mark+".started\nwhile :; do sleep 0.05; done\n")
 	t.Setenv("LABCTL_JOB_REBUILD", "1")
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
@@ -232,15 +246,7 @@ func TestJobCancelRebuildDuringM01(t *testing.T) {
 	if code != 0 || !ok {
 		t.Fatalf("start: exit %d, %q", code, out)
 	}
-	for i := 0; ; i++ {
-		if _, err := os.Stat(mark + ".started"); err == nil {
-			break
-		}
-		if i == 500 {
-			t.Fatal("the rebuild never started its M01")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitFile(t, mark+".started")
 	// Two cancels during g0run's teardown: the supervisor gets both,
 	// g0run only the first.
 	first := make(chan string)

@@ -289,6 +289,10 @@ func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 	if err := readJSON(filepath.Join(dir, "job.json"), &rec); err != nil {
 		return rec, nil, "", err
 	}
+	// The supervisor writes done.json before it exits, so it is read after
+	// the supervisor is looked for.
+	t, err := startTicks(rec.PID)
+	running := err == nil && rec.PID > 0 && t == rec.StartTicks
 	var d JobDone
 	switch err := readJSON(filepath.Join(dir, "done.json"), &d); {
 	case err == nil:
@@ -301,7 +305,7 @@ func jobState(state, id string) (JobRecord, *JobDone, string, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return rec, nil, "", err
 	}
-	if t, err := startTicks(rec.PID); err == nil && rec.PID > 0 && t == rec.StartTicks {
+	if running {
 		return rec, nil, "running", nil
 	}
 	return rec, nil, "unknown", nil
