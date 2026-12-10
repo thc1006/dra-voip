@@ -67,6 +67,31 @@ func TestManifests(t *testing.T) {
 	}
 }
 
+// Each worker's second block takes the next media ports and the next
+// gate and backend ports.
+func TestManifestsBlocks(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if rc := cli(append([]string{"-blocks", "2"}, args...), &stdout, &stderr); rc != 0 {
+		t.Fatalf("exit %d, stderr %q", rc, stderr.String())
+	}
+	var eo v1alpha1.EndpointOwnership
+	if err := yaml.UnmarshalStrict([]byte(strings.Split(strings.TrimPrefix(stdout.String(), "---\n"), "---\n")[0]), &eo); err != nil {
+		t.Fatal(err)
+	}
+	if len(eo.Spec.Blocks) != 2 {
+		t.Fatalf("%d blocks, want 2", len(eo.Spec.Blocks))
+	}
+	e := eo.Spec.Blocks[1]
+	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
+		MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority,
+		GateIngress:  endpoint.RawListener{Transport: e.GateIngress.Transport, BindIP: e.GateIngress.BindIP, Port: int64(e.GateIngress.Port)},
+		RelayBackend: endpoint.RawListener{Transport: e.RelayBackend.Transport, BindIP: e.RelayBackend.BindIP, Port: int64(e.RelayBackend.Port)}})
+	if err != nil || e.Name != endpoint.DeviceName(b) || e.Name == eo.Spec.Blocks[0].Name || e.MediaFirst != 20256 || e.MediaLast != 20511 ||
+		e.GateIngress.Port != 25002 || e.RelayBackend.Port != 26002 {
+		t.Errorf("second block %+v, %v", e, err)
+	}
+}
+
 func TestManifestsUsage(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -75,6 +100,8 @@ func TestManifestsUsage(t *testing.T) {
 		{nil, 2},
 		{args[:4], 2},
 		{append(slices.Clone(args), "extra"), 2},
+		{append([]string{"-blocks", "0"}, args...), 2},
+		{append([]string{"-blocks", "9"}, args...), 2},
 		{append(slices.Clone(args[:2]), append([]string{"-ip", "10.89.0.3"}, args[4:]...)...), 2},
 		{append(slices.Clone(args[:2]), append([]string{"-ip", "10.89.0.3,127.0.0.1"}, args[4:]...)...), 1},
 	} {
