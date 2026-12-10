@@ -18,30 +18,29 @@
 #
 # Failures the G1 objects stop, shown on the cluster that DEMO_KEEP=1
 # hack/demo/demo.sh OUT_DIR left. First, while relay-2 runs and its block
-# is Starting with no BlockQuarantine, a process of worker2's node binds
-# a port in the media range of the block: within two scans the block
-# is Quarantined with one BlockQuarantine, relay-2 is killed, and once
+# is Starting with no BlockQuarantine, a process of worker2's node binds a
+# port in the media range of the block: within two scans the block is
+# Quarantined with one BlockQuarantine, relay-2 is killed, and once
 # relay-2 is deleted the device stays Quarantined, so relay-4, which only
-# worker2 may run, cannot be scheduled. Then, with relay-2 gone, a
-# copy of relay-3 with a second container on the same claim, where a
-# second process would ask for the block's epoch, is denied by the chart's
-# admission policy, also to voip-controller, and the administrator may
-# not create even a plain copy, since only voip-controller creates relay
-# Pods. dra-voip-node
-# would refuse that process too, with AlreadyAuthorized; the cluster
-# cannot reach that path any more, so unit tests cover it: internal/node's
-# TestAuthorizeSameProcessAgain, TestAuthorizeOtherBootOrPID and
-# TestAuthorizeTwiceOneEpoch, and cmd/voip-relay's TestAuthorizeLogsRefusal
-# for the relay's log of the refusal. The kubelet's Prepare of relay-3's
-# claim, sent twice more from inside the worker with hack/demo/prepare,
-# gets the same reply both times, with the CDI device in the kubelet's DRA
-# checkpoint; the record's generation, the claim's files and the block's
-# state stay as they were. relay-3, which the demo left on
-# relay-1's block, holds the one RelayEpoch of its claim, and is deleted.
-# While its block is
-# still tainted, dra-voip-node leaves the worker, the worker's state.db is
-# removed and the node comes back: the EndpointOwnership remembers that the
-# block was granted, so the node does not trust its new state.db. It
+# worker2 may run, cannot be scheduled. Then, with relay-2 gone, a copy of
+# relay-3 with a second container on the same claim, where a second
+# process would ask for the block's epoch, is denied by the chart's
+# admission policy, also to voip-controller, and the administrator may not
+# create even a plain copy, since only voip-controller creates relay Pods.
+# dra-voip-node would refuse that process too, with AlreadyAuthorized; the
+# cluster cannot reach that path any more, so unit tests cover it:
+# internal/node's TestAuthorizeSameProcessAgain,
+# TestAuthorizeOtherBootOrPID and TestAuthorizeTwiceOneEpoch, and
+# cmd/voip-relay's TestAuthorizeLogsRefusal for the relay's log of the
+# refusal. The kubelet's Prepare of relay-3's claim, sent twice more from
+# inside the worker with hack/demo/prepare, gets the same reply both
+# times, with the CDI device in the kubelet's DRA checkpoint; the record's
+# generation, the claim's files and the block's state stay as they were.
+# relay-3, which the demo left on relay-1's block, holds the one
+# RelayEpoch of its claim, and is deleted. While its block is still
+# tainted, dra-voip-node leaves the worker, the worker's state.db is
+# removed and the node comes back: the EndpointOwnership remembers that
+# the block was granted, so the node does not trust its new state.db. It
 # Quarantines the block with a new BlockQuarantine and publishes it again
 # with that taint. The worker's slices that list the block, before and
 # after, go to OUT_DIR/slices-before-loss.json and

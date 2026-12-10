@@ -37,7 +37,6 @@ import (
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
-	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -92,6 +91,9 @@ func TestPrepareServesSocket(t *testing.T) {
 	}
 }
 
+// returnWait bounds what must not wait for a request in flight, slow fsyncs included.
+const returnWait = 10 * time.Second
+
 // Unprepare closes the socket of a request in flight and returns without
 // waiting for it: the request may wait on the API, and the helper runs
 // Prepare and Unprepare one at a time.
@@ -110,7 +112,7 @@ func TestUnprepareDuringAuthorize(t *testing.T) {
 		case err := <-unprepared:
 			unprepared <- err
 			returned <- true
-		case <-time.After(locks.PerUIDWait):
+		case <-time.After(returnWait):
 			returned <- false
 		}
 	}
@@ -119,7 +121,7 @@ func TestUnprepareDuringAuthorize(t *testing.T) {
 	}
 	during := <-returned
 	if err := <-unprepared; err != nil || !during {
-		t.Errorf("Unprepare: %v, returned during the CAS %v; want it back within %v", err, during, locks.PerUIDWait)
+		t.Errorf("Unprepare: %v, returned during the CAS %v; want it back within %v", err, during, returnWait)
 	}
 	if err := tn.configDir(); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("config directory: %v, want it gone", err)
@@ -155,6 +157,16 @@ func TestStopServingAllAfterUnprepare(t *testing.T) {
 	<-stopped
 }
 
+// txid returns bbolt's transaction ID, which every write commit moves.
+func (tn *testNode) txid(t *testing.T) int {
+	t.Helper()
+	var id int
+	if err := tn.Ledger.DB.View(func(tx *bolt.Tx) error { id = tx.ID(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // A caller the claim socket refuses is refused before AuthorizeStart runs,
 // and writes nothing to state.db: neither the record's generations nor
 // bbolt's transaction ID move.
@@ -162,22 +174,18 @@ func TestRefusedCallerWritesNothing(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
 	tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, errors.New("not the relay") }
-	written := func() (state.Gen, int) {
+	gen := func() state.Gen {
 		var g state.Gen
-		var txid int
-		err := errors.Join(
-			state.View(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err }),
-			tn.Ledger.DB.View(func(tx *bolt.Tx) error { txid = tx.ID(); return nil }))
-		if err != nil {
+		if err := state.View(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err }); err != nil {
 			t.Fatal(err)
 		}
-		return g, txid
+		return g
 	}
-	g0, txid0 := written()
+	g0, txid0 := gen(), tn.txid(t)
 	if r, err := tn.ask(testUID); err != nil || r.Result != authority.CallerRejected {
 		t.Fatalf("reply %+v, %v; want CallerRejected", r, err)
 	}
-	if g, txid := written(); g != g0 || txid != txid0 {
+	if g, txid := gen(), tn.txid(t); g != g0 || txid != txid0 {
 		t.Errorf("after a refused caller: gen %+v, txid %d; want %+v, %d", g, txid, g0, txid0)
 	}
 	if strings.Contains(tn.log.String(), `"kind":"authorize-result"`) {
@@ -224,8 +232,8 @@ func TestRelayEndedDuringRequest(t *testing.T) {
 	select {
 	case err := <-ended:
 		ended <- err
-	case <-time.After(locks.PerUIDWait):
-		t.Errorf("the relay's end still waits for the request after %v", locks.PerUIDWait)
+	case <-time.After(returnWait):
+		t.Errorf("the relay's end still waits for the request after %v", returnWait)
 	}
 	close(w.release)
 	if err := <-ended; err != nil {

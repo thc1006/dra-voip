@@ -74,7 +74,7 @@ type Node struct {
 	relays  map[ids.EpochID]proc.Identity // authorized by this process
 	closed  sync.WaitGroup                // the requests of closed sockets
 	gone    map[string]podGone            // by claim UID; the periodic round's own
-	listed  int64                         // CLOCK_BOOTTIME of gone's list of claims
+	listed  int64                         // CLOCK_BOOTTIME of the last list of claims, 0 for none
 	unowned map[uint64]bool               // sockets the last scan found no holder of; the round's own
 	sockets map[string]string             // by block, the last scan's sockets as recorded; the round's own
 	swept   map[string]string             // by block, the holder CollectEpochs ran for; the round's own

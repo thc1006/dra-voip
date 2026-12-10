@@ -31,8 +31,10 @@ import (
 
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
 	"github.com/thc1006/dra-voip/internal/files"
@@ -279,6 +281,24 @@ func TestRequestEvents(t *testing.T) {
 	}
 }
 
+// The held-block report and Unprepare's look at the relay only read
+// state.db, so bbolt's transaction ID stays.
+func TestUnprepareReadsWriteNothing(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	kube := fake.NewClientset(testClaim(testUID))
+	before := tn.txid(t)
+	if _, _, err := tn.relayAlive(testUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reportPodsGone(t.Context(), kube); err != nil {
+		t.Fatal(err)
+	}
+	if after := tn.txid(t); after != before {
+		t.Errorf("txid %d after relayAlive and reportPodsGone, want %d", after, before)
+	}
+}
+
 // A block whose claim is gone from the API stays held until kubelet calls
 // Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once. The
 // claims are listed at most once per podsGoneEvery.
@@ -321,19 +341,50 @@ func TestReportPodsGone(t *testing.T) {
 		if events != s.want || warnings != s.want {
 			t.Errorf("after %v, claim deleted %v: %d events and %d warnings, want %d", s.after, s.deleted, events, warnings, s.want)
 		}
-		lists := 0
-		for _, a := range kube.Actions() {
-			if a.GetVerb() == "list" {
-				lists++
-			}
-		}
-		if lists != s.lists {
-			t.Errorf("after %v: %d lists of claims, want %d", s.after, lists, s.lists)
+		if got := lists(kube); got != s.lists {
+			t.Errorf("after %v: %d lists of claims, want %d", s.after, got, s.lists)
 		}
 	}
 	want := `"kind":"pod-gone","data":{"block":"` + testBlock + `","claim":"` + testUID + `","pod":"` + testPod + `"}`
 	if !strings.Contains(tn.log.String(), want) {
 		t.Errorf("events %q, want %s", tn.log.String(), want)
+	}
+}
+
+// lists counts kube's lists of claims.
+func lists(kube *fake.Clientset) int {
+	n := 0
+	for _, a := range kube.Actions() {
+		if a.GetVerb() == "list" {
+			n++
+		}
+	}
+	return n
+}
+
+// A round whose list of claims fails waits podsGoneEvery for the next
+// list, as one that succeeds does.
+func TestReportPodsGoneListFails(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	kube := fake.NewClientset(testClaim(testUID))
+	kube.PrependReactor("list", "resourceclaims", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("no API server")
+	})
+	for _, s := range []struct {
+		after  time.Duration
+		lists  int
+		failed bool
+	}{
+		{0, 1, true},
+		{podsGoneEvery - 1, 1, false},
+		{podsGoneEvery, 2, true},
+	} {
+		tn.Boottime = func() int64 { return 42 + int64(s.after) }
+		err := tn.reportPodsGone(t.Context(), kube)
+		if got := lists(kube); got != s.lists || (err != nil) != s.failed {
+			t.Errorf("after %v: %d lists of claims, error %v; want %d lists, an error %v", s.after, got, err, s.lists, s.failed)
+		}
 	}
 }
 
