@@ -19,10 +19,15 @@ limitations under the License.
 package node
 
 import (
+	"context"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -125,4 +130,68 @@ func TestRunTransferWithoutRestart(t *testing.T) {
 		t.Fatalf("Run ended: %v", err)
 	default:
 	}
+}
+
+// The start compares state.db with /run before the table; a round does
+// not, so a mirror ahead leaves the block as it is.
+func TestReconcileRoundIgnoresMirror(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.Ledger.Mirror = t.TempDir()
+	if err := state.WriteMirror(tn.Ledger.Mirror, testRecord, state.Gen{Incarnation: 1, LocalGen: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if b := tn.block(t); b.State != "Available" || len(tn.bqs.objs) != 0 {
+		t.Errorf("block %s is %q with %d BlockQuarantines, want Available with none", testBlock, b.State, len(tn.bqs.objs))
+	}
+}
+
+// A relaxation the start would settle is left to its caller by a round:
+// one not sent yet, and an AuthorizeStart the record shows (row 5).
+func TestReconcileRoundLeavesRelaxations(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	written := reconcile.Intent{TxnID: ids.TxnID{7}, Kind: reconcile.CoolingToAvailable, TargetGen: 2, Body: reconcile.Body{Block: testBlock, ToState: "Available"}}
+	if err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error { return tx.WriteIntent(written) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if in := tn.intents(t); len(in) != 1 || in[0].TxnID != written.TxnID || in[0].Abandoned {
+		t.Errorf("intents %+v after a round, want %v open", in, written.TxnID)
+	}
+
+	tn = newTestNode(t)
+	tn.mustPrepare(t)
+	tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", ownSocket(t))}
+	tn.api.lostCAS = 1
+	if r := tn.authorize(t); r.Result != authority.Unavailable {
+		t.Fatalf("reply %+v, want Unavailable", r)
+	}
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	in := tn.intents(t)
+	if b := tn.block(t); b.State != "Prepared" || len(in) != 1 || in[0].Kind != reconcile.AuthorizeStart || in[0].State != reconcile.Sent {
+		t.Errorf("block %q, intents %+v after a round; want Prepared and the AuthorizeStart still sent", b.State, in)
+	}
+}
+
+// intents returns the open intents of the record.
+func (tn *testNode) intents(t *testing.T) []reconcile.Intent {
+	t.Helper()
+	var all []reconcile.Intent
+	err := tn.Ledger.update(context.Background(), func(tx *ledgerTx) (err error) { all, err = tx.Intents(); return err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(all, func(in reconcile.Intent) bool { return in.Abandoned })
 }
