@@ -64,6 +64,11 @@ func TestD11(t *testing.T) {
 		formalImages(t, host, dir)
 	}
 	a, s := plan(t, dir, "D11-G1", d11Variants)
+	r0, err := D11Run(runjson.Purpose(*purpose), a, "", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Role, a.Purpose, a.Environment = r0.Role, r0.Purpose, r0.Environment
 	var runs []string
 	for _, v := range a.Variants {
 		t.Run(v, func(t *testing.T) {

@@ -27,12 +27,14 @@ import (
 
 const testPlan = runjson.SHA256("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
 
-var testAttempt = Attempt{CaseID: "K04", Series: 1, PlanSHA256: testPlan, Attempt: 2, Variants: []string{"main", "two-containers"}}
+var testAttempt = Attempt{CaseID: "K04", Series: 1, PlanSHA256: testPlan, Attempt: 2, Variants: []string{"main", "two-containers"},
+	Role: "formal", Purpose: "formal", Environment: "kind"}
 
 // run is a run of testAttempt; at is its time, which orders run IDs.
 func run(variant, at string, v runjson.VerdictValue, reruns ...runjson.Rerun) Run {
 	id := runjson.RunID("20261208T" + at + "Z-0a1b")
-	return Run{CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Verdict: &runjson.Verdict{Value: v}, Reruns: reruns}
+	return Run{CaseID: "K04", Variant: variant, RunID: id, Attempt: 2, Series: 1, PlanSHA256: testPlan,
+		Role: "formal", Purpose: "formal", Environment: "kind", Verdict: &runjson.Verdict{Value: v}, Reruns: reruns}
 }
 
 func replaces(at string, c runjson.RerunCategory) runjson.Rerun {
@@ -51,7 +53,7 @@ func items(rs []runjson.Reason) []string {
 }
 
 func TestComposeAttempt(t *testing.T) {
-	smoke := Run{CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2}
+	smoke := Run{CaseID: "K04", Variant: "main", RunID: "20261208T100000Z-0a1b", Attempt: 2, Series: 1, PlanSHA256: testPlan, Purpose: "smoke", Environment: "kind"}
 	flaky := run("main", "100000", "FLAKY")
 	for _, tc := range []struct {
 		name  string
@@ -89,13 +91,13 @@ func TestComposeAttempt(t *testing.T) {
 		{"missing rerun", []Run{
 			run("main", "100200", "PASS", replaces("100000", "void-or-invalid")), run("two-containers", "100100", "PASS"),
 		}, "INVALID", []string{"missing-rerun"}},
-		{"not formal", []Run{smoke, run("two-containers", "100100", "PASS")}, "INVALID", []string{"spliced-run"}},
+		{"not formal", []Run{smoke, run("two-containers", "100100", "PASS")}, "INVALID", []string{"spliced-run", "spliced-run"}},
 		{"case verdict", []Run{flaky, run("two-containers", "100100", "PASS")}, "INVALID", []string{"spliced-run"}},
 		{"replaced by each other", []Run{
 			run("main", "100000", "PASS", replaces("100200", "void-or-invalid")), run("main", "100200", "PASS", replaces("100000", "void-or-invalid")),
 			run("two-containers", "100100", "PASS"),
 		}, "INVALID", []string{"rerun-limit", "missing-variant"}},
-		{"splice over a fail", []Run{smoke, run("two-containers", "100100", "FAIL")}, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"splice over a fail", []Run{smoke, run("two-containers", "100100", "FAIL")}, "INVALID", []string{"spliced-run", "spliced-run", "variant-fail"}},
 		{"duplicate variant", []Run{
 			run("main", "100000", "PASS"), run("main", "100200", "PASS"), run("two-containers", "100100", "PASS"),
 		}, "INVALID", []string{"duplicate-variant"}},
@@ -120,8 +122,10 @@ func TestComposeListsEveryRun(t *testing.T) {
 		run("main", "100200", "PASS", replaces("100000", "void-or-invalid")),
 		first,
 	})
-	if s.CaseID != "K04" || s.Series != 1 || s.PlanSHA256 != testPlan || s.Attempt != 2 {
-		t.Errorf("Compose names %s series %d plan %s attempt %d", s.CaseID, s.Series, s.PlanSHA256, s.Attempt)
+	if s.CaseID != "K04" || s.Series != 1 || s.PlanSHA256 != testPlan || s.Attempt != 2 ||
+		s.Role != "formal" || s.Purpose != "formal" || s.Environment != "kind" {
+		t.Errorf("Compose names %s series %d plan %s attempt %d, role %s, purpose %s, environment %s",
+			s.CaseID, s.Series, s.PlanSHA256, s.Attempt, s.Role, s.Purpose, s.Environment)
 	}
 	var got []string
 	for _, v := range s.Variants {
@@ -151,7 +155,13 @@ func TestComposeRefusesOtherAttempts(t *testing.T) {
 		{"other attempt", func(r *Run) { r.Attempt = 1 }, "INVALID", []string{"spliced-run", "variant-fail"}},
 		{"other series", func(r *Run) { r.Series = 2 }, "INVALID", []string{"spliced-run", "variant-fail"}},
 		{"other plan", func(r *Run) { r.PlanSHA256 = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752" }, "INVALID", []string{"spliced-run", "variant-fail"}},
-		{"same series and plan", func(r *Run) { r.Series, r.PlanSHA256 = 1, testPlan }, "FAIL", []string{"variant-fail"}},
+		{"no series", func(r *Run) { r.Series = 0 }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"no plan", func(r *Run) { r.PlanSHA256 = "" }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"check run", func(r *Run) { r.Role, r.Purpose = "", "check" }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"diagnostic run", func(r *Run) { r.Role = "diagnostic" }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"other environment", func(r *Run) { r.Environment = "lab" }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"runjson's schema", func(r *Run) { r.SchemaVersion = runjson.SchemaVersion }, "INVALID", []string{"spliced-run", "variant-fail"}},
+		{"same attempt", func(*Run) {}, "FAIL", []string{"variant-fail"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			main := run("main", "100000", "PASS")
@@ -161,5 +171,27 @@ func TestComposeRefusesOtherAttempts(t *testing.T) {
 				t.Errorf("Compose = %s %q, want %s with items %q", s.Verdict, s.Reasons, tc.want, tc.items)
 			}
 		})
+	}
+}
+
+func TestSummaryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		runs []Run
+		want string
+	}{
+		{[]Run{run("main", "100000", "PASS"), run("two-containers", "100100", "PASS")}, ""},
+		{[]Run{run("main", "100000", "FAIL"), run("two-containers", "100100", "PASS")},
+			`K04 series 1 attempt 2 is FAIL: ["execution/variant-fail: \"main\" run 20261208T100000Z-0a1b is FAIL"]`},
+		{[]Run{run("main", "100000", "PASS")},
+			`K04 series 1 attempt 2 is INVALID: ["execution/missing-variant: \"two-containers\" has no run"]`},
+	} {
+		s := Compose(testAttempt, tc.runs)
+		got := ""
+		if err := s.failure(); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s summary: failure() = %q, want %q", s.Verdict, got, tc.want)
+		}
 	}
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package admission
 
 import (
+	"bytes"
 	"net/http"
 	"testing"
 )
@@ -58,10 +59,37 @@ func TestInteractiveDenied(t *testing.T) {
 		// Outside the relay namespaces the request gets past admission and
 		// fails for want of a node.
 		for _, c := range calls {
-			if code, body := kubeadmAdmin(e).Do(t, c.method, c.path, nil); code == http.StatusUnprocessableEntity {
-				t.Errorf("%s %s: %d %s, want it past admission", c.method, c.path, code, body)
+			if code, body := kubeadmAdmin(e).Do(t, c.method, c.path, nil); !noHost(code, body) {
+				t.Errorf("%s %s: %d %s, want %d with %q", c.method, c.path, code, body, http.StatusBadRequest, noHostMsg)
 			}
 		}
 		allowed(t, kubeadmAdmin(e), http.MethodPut, path+"/ephemeralcontainers", withDebug)
+	}
+}
+
+const noHostMsg = "does not have a host assigned"
+
+// noHost reports whether code and body are kube-apiserver's refusal of an
+// exec or attach of a Pod without a node, which comes after admission.
+func noHost(code int, body []byte) bool {
+	return code == http.StatusBadRequest && bytes.Contains(body, []byte(noHostMsg))
+}
+
+func TestNoHost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+		want bool
+	}{
+		{"no node", http.StatusBadRequest, `{"kind":"Status","message":"pod relay-x does not have a host assigned","code":400}`, true},
+		{"transport error", 0, "dial tcp 127.0.0.1:6443: connect: connection refused", false},
+		{"denied", http.StatusUnprocessableEntity, `{"kind":"Status","message":"no one execs into","code":422}`, false},
+		{"forbidden", http.StatusForbidden, `{"kind":"Status","message":"forbidden","code":403}`, false},
+		{"another bad request", http.StatusBadRequest, `{"kind":"Status","message":"container c is not valid","code":400}`, false},
+	} {
+		if got := noHost(tc.code, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: noHost(%d, %q) = %v, want %v", tc.name, tc.code, tc.body, got, tc.want)
+		}
 	}
 }

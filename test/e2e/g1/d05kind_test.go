@@ -77,10 +77,10 @@ func (k *caseRun) d05(variant string) []Observation {
 	if variant == "claim-deleted" {
 		u.Deleted = k.deleteFrozen(node, rl[0])
 		spec := path.Join(files.CDIDir, files.CDIFileName(u.UID))
-		waitFor(300*time.Second, func() bool { _, err := k.c.exec(node, "test", "-e", spec); return err != nil })
+		waitFor(300*time.Second, func() bool { noSpec, _ := k.absent(node, spec); return noSpec })
 		u.Steps = []Held{k.measure(node, record, "after", uids)}
 	} else {
-		u.Alive, u.Ended, u.Steps = k.unprepareAlive(node, record, rl[0], uids)
+		u.Alive, u.Ended, u.Steps, u.Unseen = k.unprepareAlive(node, record, rl[0], uids)
 	}
 	k.snapshot("2-unprepared")
 	u.Record = k.logs()[node]
@@ -122,8 +122,9 @@ func (k *caseRun) deleteFrozen(node string, r Relay) time.Time {
 // plugin socket on node while r runs, measures node, deletes r and
 // measures node again once r has ended and its config directory is gone,
 // or 180 s later. alive is whether r's container ran, the same one,
-// until the first measure; ended whether r's Pod was gone in 300 s.
-func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (alive, ended bool, steps []Held) {
+// until the first measure; ended whether r's Pod was gone in 300 s, and
+// unseen why its end or the directory's removal was not seen.
+func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (alive, ended bool, steps []Held, unseen error) {
 	running := func(p corev1.Pod) string {
 		for _, s := range p.Status.ContainerStatuses {
 			if s.Name == "relay" && s.State.Running != nil {
@@ -145,10 +146,25 @@ func (k *caseRun) unprepareAlive(node, record string, r Relay, uids []string) (a
 	if _, err := k.c.kubectl("delete", "-n", r.Pod.Namespace, "pod", r.Pod.Name, "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
-	_, ended = waitFor(300*time.Second, func() bool { return k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name) != nil })
+	var endErr, dirErr error
+	_, ended = waitFor(300*time.Second, func() bool {
+		ok, err := gone(k.get(&p, "-n", r.Pod.Namespace, "pod", r.Pod.Name), r.Pod.Name)
+		endErr = err
+		return ok
+	})
 	dir := path.Join(files.ClaimsDir, string(r.Claim.UID))
-	waitFor(180*time.Second, func() bool { _, err := k.c.exec(node, "test", "-e", dir); return err != nil })
-	return alive, ended, append(steps, k.measure(node, record, "after", uids))
+	waitFor(180*time.Second, func() bool {
+		ok, err := k.absent(node, dir)
+		dirErr = err
+		return ok
+	})
+	return alive, ended, append(steps, k.measure(node, record, "after", uids)), errors.Join(endErr, dirErr)
+}
+
+// absent reports whether nothing is at p on node; an error says it could
+// not look.
+func (k *caseRun) absent(node, p string) (bool, error) {
+	return testedAbsent(k.c.exec(node, "sh", "-c", `test -e "$1" || echo absent`, "sh", p))
 }
 
 // twoBlocks applies the inventory with a second block, after NextBlock,

@@ -18,6 +18,7 @@ package g1
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -44,6 +45,22 @@ func (c *check) fail(format string, args ...any) {
 // voidf voids the observation; category says why, as in a run.json reason.
 func (c *check) voidf(category, format string, args ...any) {
 	c.void = append(c.void, runjson.Reason(fmt.Sprintf("%s/%s: ", category, c.kind)+fmt.Sprintf(format, args...)))
+}
+
+// gone reports whether err, from kubectl's read of the object name, is
+// its NotFound. Any other error is returned: the object was not seen.
+func gone(err error, name string) (bool, error) {
+	if err != nil && strings.Contains(err.Error(), "(NotFound)") && strings.Contains(err.Error(), fmt.Sprintf("%q not found", name)) {
+		return true, nil
+	}
+	return false, err
+}
+
+// testedAbsent reports whether out and err, from a shell on a node that
+// ran test -e "$1" || echo absent, say nothing is at the path. Any error
+// is returned: the shell may not have run.
+func testedAbsent(out []byte, err error) (bool, error) {
+	return err == nil && string(out) == "absent\n", err
 }
 
 // done fails the observation if anything failed, else voids it if

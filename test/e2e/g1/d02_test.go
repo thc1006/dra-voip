@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -60,6 +61,7 @@ func TestNoInherit(t *testing.T) {
 		{"no Unprepare of the old UID", func(r *Renamed) { r.Record[2].Data = []byte(`{"claim":"o","error":"busy"}`) }, "void"},
 		{"no epoch of the new UID", func(r *Renamed) { r.Record[5].Data = []byte(`{"claim":"n","result":"Revoked"}`) }, "void"},
 		{"an event lost", func(r *Renamed) { r.Record = append(r.Record[:1], r.Record[2:]...) }, "void"},
+		{"old claim not seen gone", func(r *Renamed) { r.Unseen = errors.New("connection refused") }, "void"},
 	} {
 		r := renamed()
 		tc.change(&r)

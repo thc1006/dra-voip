@@ -326,13 +326,22 @@ func (k *caseRun) del(first string) []Observation {
 		norec.fail("relay-3's claim is %s, was %s before relay-1's delete and relay-1's is %s", r.Claim.UID, waiter.Claim.UID, old.Claim.UID)
 	}
 	// voip-controller's ledger keeps relay-1, so it never comes back.
+	unread := 0
+	var last error
 	for range 15 {
 		var p corev1.Pod
-		if k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil && p.UID != old.Pod.UID {
+		err := k.get(&p, "-n", "voip-ns1", "pod", "relay-1")
+		if err == nil && p.UID != old.Pod.UID {
 			norec.fail("relay-1 was created again as %s", p.UID)
 			break
 		}
+		if ok, _ := gone(err, "relay-1"); err != nil && !ok {
+			unread, last = unread+1, err
+		}
 		time.Sleep(2 * time.Second)
+	}
+	if unread > 0 {
+		norec.voidf("observation-requirement", "%d reads of relay-1 failed, the last: %v", unread, last)
 	}
 	k.snapshot("4-deleted")
 	k.records = k.logs()

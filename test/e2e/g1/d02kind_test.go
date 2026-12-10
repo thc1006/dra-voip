@@ -20,6 +20,7 @@ package g1
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -79,11 +80,17 @@ func (k *caseRun) d02(variant string) []Observation {
 	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-ep-1", "resourceclaim/ep", "--wait=false"); err != nil {
 		k.t.Fatal(err)
 	}
+	var unseen error
 	if _, ok := waitFor(300*time.Second, func() bool {
-		_, err := k.c.exec(node, "test", "-e", spec)
-		return err != nil && k.get(&resourceapi.ResourceClaim{}, "-n", "voip-ns1", "resourceclaim", "ep") != nil
+		noSpec, err1 := k.absent(node, spec)
+		noClaim, err2 := gone(k.get(&resourceapi.ResourceClaim{}, "-n", "voip-ns1", "resourceclaim", "ep"), "ep")
+		unseen = errors.Join(err1, err2)
+		return noSpec && noClaim
 	}); !ok {
 		k.snapshot("2-not-deleted")
+		if unseen != nil {
+			return []Observation{NoInherit(Renamed{Old: string(old.Claim.UID), Unseen: unseen})}
+		}
 		k.t.Fatal("claim ep was not deleted and unprepared in 300 s")
 	}
 	k.snapshot("2-deleted")

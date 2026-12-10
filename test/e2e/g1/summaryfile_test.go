@@ -55,7 +55,7 @@ func hexSum(b []byte) runjson.SHA256 { return runjson.SHA256(fmt.Sprintf("%x", s
 // writeAttempt writes testAttempt's runs: main voided once, then passed.
 func writeAttempt(t *testing.T, root string) [][]byte {
 	void := []runjson.Reason{"precondition/k04-setup: void"}
-	base := runjson.Run{SchemaVersion: 1, CaseID: "K04", Attempt: 2, Purpose: "formal", Environment: "kind"}
+	base := runjson.Run{CaseID: "K04", Attempt: 2, Series: 1, PlanSHA256: testPlan, Role: "formal", Purpose: "formal", Environment: "kind"}
 	first, second, third := base, base, base
 	first.Variant, first.RunID = "main", "20261208T100000Z-0a1b"
 	first.Verdict = &runjson.Verdict{Value: "INVALID", Cause: "environment", Reasons: void}
@@ -149,6 +149,8 @@ func TestWriteSummaryRefuses(t *testing.T) {
 		{"upper-case plan", with(func(a *Attempt) { a.PlanSHA256 = "9F" + testPlan[2:] }), testFiles},
 		{"no variants", with(func(a *Attempt) { a.Variants = nil }), testFiles},
 		{"variant twice", with(func(a *Attempt) { a.Variants = []string{"main", "two-containers", "main"} }), testFiles},
+		{"no purpose", with(func(a *Attempt) { a.Purpose = "" }), testFiles},
+		{"no environment", with(func(a *Attempt) { a.Environment = "" }), testFiles},
 		{"outside the evidence", testAttempt, []string{"../run.json"}},
 		{"absolute", testAttempt, []string{"ABS"}},
 		{"missing run.json", testAttempt, []string{"main-3/run.json"}},

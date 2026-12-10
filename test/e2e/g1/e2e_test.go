@@ -67,7 +67,8 @@ var cases = []struct {
 }
 
 // TestG1 runs a case's variants in the order the seed draws, each on a
-// cluster of its own, and writes the attempt's summary.
+// cluster of its own, and writes the attempt's summary. A case whose
+// attempt is not PASS fails.
 //
 //	go test ./test/e2e/g1 -tags e2e -count=1 -timeout 60m -run 'TestG1/K01$' -args -evidence=DIR
 func TestG1(t *testing.T) {
@@ -83,6 +84,7 @@ func TestG1(t *testing.T) {
 		t.Run(c.id, func(t *testing.T) {
 			dir := filepath.Join(*evidence, c.id)
 			a, s := plan(t, dir, c.id, c.variants)
+			a.Role, a.Purpose, a.Environment = "formal", "formal", "kind"
 			imgs := images(t, root)
 			var files []string
 			for _, v := range a.Variants {
@@ -92,7 +94,7 @@ func TestG1(t *testing.T) {
 				t.Run(v, func(t *testing.T) {
 					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, runjson.Run{
 						CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-						Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
+						Role: a.Role, Purpose: a.Purpose, Environment: a.Environment, Seed: &s})
 					t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 				})
 				// A variant whose setup failed has no run.json; the summary
@@ -105,7 +107,9 @@ func TestG1(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("%s series %d attempt %d: %s %q", c.id, a.Series, a.Attempt, sum.Verdict, sum.Reasons)
+			if err := sum.failure(); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
