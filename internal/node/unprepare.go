@@ -84,7 +84,7 @@ func (n *Node) unprepare(ctx context.Context, uid string) error {
 	if err := fault.Point(fault.UnprepareAfterCDIDelete); err != nil {
 		return err
 	}
-	block, relay, err := n.relayAlive(ctx, uid)
+	block, relay, err := n.relayAlive(uid)
 	if err != nil {
 		return err
 	}
@@ -146,8 +146,8 @@ func (n *Node) revoke(ctx context.Context, uid string) error {
 
 // relayAlive returns the block uid holds, if any, and whether a relay
 // authorized for uid has not ended, which outlives the hold.
-func (n *Node) relayAlive(ctx context.Context, uid string) (block string, alive bool, err error) {
-	err = n.Ledger.update(ctx, func(tx *ledgerTx) error {
+func (n *Node) relayAlive(uid string) (block string, alive bool, err error) {
+	err = n.Ledger.view(func(tx *ledgerTx) error {
 		g, ok, err := tx.tx.Claim(state.Granted, uid)
 		if err != nil || !ok {
 			return err
@@ -222,7 +222,7 @@ func (n *Node) reportPodsGone(ctx context.Context, kube kubernetes.Interface) er
 		return nil
 	}
 	var held []state.NamedBlock
-	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+	err := n.Ledger.view(func(tx *ledgerTx) error {
 		all, err := tx.tx.Blocks(n.Record)
 		for _, b := range all {
 			if b.ClaimUID != "" {

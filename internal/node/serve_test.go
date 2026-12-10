@@ -155,6 +155,16 @@ func TestStopServingAllAfterUnprepare(t *testing.T) {
 	<-stopped
 }
 
+// txid returns bbolt's transaction ID, which every write commit moves.
+func (tn *testNode) txid(t *testing.T) int {
+	t.Helper()
+	var id int
+	if err := tn.Ledger.DB.View(func(tx *bolt.Tx) error { id = tx.ID(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // A caller the claim socket refuses is refused before AuthorizeStart runs,
 // and writes nothing to state.db: neither the record's generations nor
 // bbolt's transaction ID move.
@@ -162,22 +172,18 @@ func TestRefusedCallerWritesNothing(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
 	tn.Caller = func(int, int, string) (proc.Identity, error) { return proc.Identity{}, errors.New("not the relay") }
-	written := func() (state.Gen, int) {
+	gen := func() state.Gen {
 		var g state.Gen
-		var txid int
-		err := errors.Join(
-			state.View(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err }),
-			tn.Ledger.DB.View(func(tx *bolt.Tx) error { txid = tx.ID(); return nil }))
-		if err != nil {
+		if err := state.View(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(testRecord); return err }); err != nil {
 			t.Fatal(err)
 		}
-		return g, txid
+		return g
 	}
-	g0, txid0 := written()
+	g0, txid0 := gen(), tn.txid(t)
 	if r, err := tn.ask(testUID); err != nil || r.Result != authority.CallerRejected {
 		t.Fatalf("reply %+v, %v; want CallerRejected", r, err)
 	}
-	if g, txid := written(); g != g0 || txid != txid0 {
+	if g, txid := gen(), tn.txid(t); g != g0 || txid != txid0 {
 		t.Errorf("after a refused caller: gen %+v, txid %d; want %+v, %d", g, txid, g0, txid0)
 	}
 	if strings.Contains(tn.log.String(), `"kind":"authorize-result"`) {

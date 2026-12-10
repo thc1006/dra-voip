@@ -279,6 +279,24 @@ func TestRequestEvents(t *testing.T) {
 	}
 }
 
+// The held-block report and Unprepare's look at the relay only read
+// state.db, so bbolt's transaction ID stays.
+func TestUnprepareReadsWriteNothing(t *testing.T) {
+	tn := newTestNode(t)
+	tn.mustPrepare(t)
+	kube := fake.NewClientset(testClaim(testUID))
+	before := tn.txid(t)
+	if _, _, err := tn.relayAlive(testUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reportPodsGone(t.Context(), kube); err != nil {
+		t.Fatal(err)
+	}
+	if after := tn.txid(t); after != before {
+		t.Errorf("txid %d after relayAlive and reportPodsGone, want %d", after, before)
+	}
+}
+
 // A block whose claim is gone from the API stays held until kubelet calls
 // Unprepare; past PodGoneTime of CLOCK_BOOTTIME it is reported, once. The
 // claims are listed at most once per podsGoneEvery.
