@@ -153,9 +153,13 @@ func TestObserveOrder(t *testing.T) {
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, d.Name+" "+strings.Join(d.Mask, "|"))
+		// The temporary file may be gone by the time lstat looks.
+		if d.Name == "spec.json.tmp" {
+			d.Type = ""
+		}
+		got = append(got, d.Name+" "+strings.Join(d.Mask, "|")+" "+d.Type)
 	}
-	want := []string{"spec.json.tmp IN_CREATE", "spec.json.tmp IN_MOVED_FROM", "spec.json IN_MOVED_TO", "reg.sock IN_CREATE"}
+	want := []string{"spec.json.tmp IN_CREATE ", "spec.json.tmp IN_MOVED_FROM ", "spec.json IN_MOVED_TO file", "reg.sock IN_CREATE socket"}
 	if !slices.Equal(got, want) {
 		t.Errorf("events %q, want %q", got, want)
 	}
