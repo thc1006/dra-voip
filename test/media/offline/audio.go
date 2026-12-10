@@ -32,16 +32,19 @@ import (
 
 // heard is what a direction's receiver recorded and how to place it: the
 // recording, the stream it played, the sender's and its own play files,
-// the recording's anchors, the jitter buffer events pjsua logged, the
-// recorder disconnect, and how the recording's clock relates to the main
-// time line and the probe file that says so.
+// the recording's anchors and the polls they come from, the jitter buffer
+// events pjsua logged, the recorder disconnect, w0, the recording's
+// length, and how its clock relates to the main time line and the probe
+// file that says so.
 type heard struct {
 	wav       []int16
 	recv      align.Stream
 	play, own playfile.Spec
 	r         anchors.Result
+	reads     []anchors.Read
 	jb        []time.Time
-	disc      time.Time
+	disc, w0  time.Time
+	length    align.Length
 	clk       judge.Clocks
 	probes    string
 }
