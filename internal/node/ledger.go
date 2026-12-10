@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -42,6 +43,9 @@ type Ledger struct {
 	GrantFiles func(tx *state.LocalTx, b reconcile.Body) (state.GrantFiles, error)
 	// StartCheck checks an AuthorizeStart again as its intent is written.
 	StartCheck func(tx *state.LocalTx, b reconcile.Body) error
+	// Mirror is the tmpfs directory of the record's generation mirror,
+	// /run/dra-voip outside tests; none is written if it is empty.
+	Mirror string
 }
 
 // localLock is the local lock of decision 21: a node has one state.db.
@@ -55,7 +59,24 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		return err
 	}
 	defer release()
-	return state.Update(l.DB, func(tx *state.LocalTx) error { return f(&ledgerTx{l, tx}) })
+	var g state.Gen
+	err = state.Update(l.DB, func(tx *state.LocalTx) error {
+		if err := f(&ledgerTx{l, tx}); err != nil {
+			return err
+		}
+		g, _ = tx.Gen(l.Record)
+		return nil
+	})
+	// After the commit and under the local lock (design L406), once a
+	// generation was written out: until then a failed initialization
+	// lowers localGen again, and a record isolated without its state has
+	// none.
+	if err == nil && l.Mirror != "" && g.AckedGen > 0 {
+		if merr := state.WriteMirror(l.Mirror, l.Record, g); merr != nil {
+			slog.Warn("generation mirror not written", "record", l.Record, "err", merr)
+		}
+	}
+	return err
 }
 
 // Update runs f in one state.db transaction.

@@ -33,10 +33,20 @@ import (
 	"github.com/thc1006/dra-voip/internal/state"
 )
 
+// TestMain serves `state`, as run does: the node verifies state.db in a
+// child process of this binary.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "state" {
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
 // A node that cannot start says why in the termination log.
 func TestRefusalInTerminationLog(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, state.NewDBName), nil, 0o600); err != nil {
+	// Another machine's state.db.
+	if err := state.CreateDB(dir, "0b8e1c55-6f8e-4a53-9a0d-1f2e3d4c5b6a"); err != nil {
 		t.Fatal(err)
 	}
 	terminationLog = filepath.Join(t.TempDir(), "termination-log")
@@ -48,7 +58,7 @@ func TestRefusalInTerminationLog(t *testing.T) {
 	var stderr bytes.Buffer
 	code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &bytes.Buffer{}, &stderr)
 	msg, err := os.ReadFile(terminationLog)
-	if code != 1 || err != nil || !strings.Contains(string(msg), state.NewDBName) {
+	if code != 1 || err != nil || !strings.Contains(string(msg), state.DBName+": foreign") {
 		t.Errorf("run = %d, termination log %q, %v; want 1 and the reason", code, msg, err)
 	}
 }

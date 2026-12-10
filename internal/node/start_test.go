@@ -26,10 +26,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -48,16 +51,25 @@ func testSocket(t *testing.T) string {
 	return fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name())
 }
 
+// TestMain serves `state`, as dra-voip-node does: openState verifies
+// state.db in a child process of this binary.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "state" {
+		os.Exit(state.Command(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
 func TestOpenStateFirstStart(t *testing.T) {
 	dir := t.TempDir()
-	lock, db, err := openState(dir, testSocket(t), testMachine)
+	lock, db, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openState(dir, testSocket(t)+"-2", testMachine); err == nil || !strings.Contains(err.Error(), "flock") {
+	if _, _, err := openState(t.Context(), dir, testSocket(t)+"-2", testMachine, testUID); err == nil || !strings.Contains(err.Error(), "flock") {
 		t.Errorf("second open while the first holds the lock file: %v, want the flock refused", err)
 	}
-	if _, _, err := openState(t.TempDir(), testSocket(t), testMachine); err == nil || !strings.Contains(err.Error(), "network namespace") {
+	if _, _, err := openState(t.Context(), t.TempDir(), testSocket(t), testMachine, testUID); err == nil || !strings.Contains(err.Error(), "network namespace") {
 		t.Errorf("second open while the first holds the socket: %v, want the socket refused", err)
 	}
 	if err := db.Close(); err != nil {
@@ -67,43 +79,104 @@ func TestOpenStateFirstStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A later start opens the same database: CreateDB would refuse it.
-	lock, db, err = openState(dir, testSocket(t), testMachine)
+	lock, db, err = openState(t.Context(), dir, testSocket(t), testMachine, testUID)
 	if err != nil {
 		t.Fatalf("second start: %v", err)
+	}
+	if p := archived(t, db); p != "" {
+		t.Errorf("second start: marker of an archive %s", p)
 	}
 	_ = db.Close()
 	_ = lock.Close()
 }
 
-func TestOpenStateLeftNewDB(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		files []string
-	}{
-		{"new only", []string{state.NewDBName}},
-		{"both", []string{state.NewDBName, state.DBName}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
-			for _, f := range c.files {
-				if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			_, _, err := openState(dir, testSocket(t), testMachine)
-			if err == nil || !strings.Contains(err.Error(), state.NewDBName) {
-				t.Errorf("open with %q: %v, want %s refused", c.files, err, state.NewDBName)
-			}
-			if b, _ := os.ReadFile(filepath.Join(dir, state.NewDBName)); string(b) != "x" {
-				t.Errorf("%s changed to %q", state.NewDBName, b)
-			}
-			// The lock is free again.
-			lock, err := state.AcquireLock(testSocket(t), filepath.Join(dir, "lock"))
-			if err != nil {
-				t.Fatalf("lock after a refused start: %v", err)
-			}
-			_ = lock.Close()
-		})
+// archived is the archived file db's marker names, "" without one.
+func archived(t *testing.T, db *bolt.DB) string {
+	t.Helper()
+	var mk state.Marker
+	if err := state.View(db, func(tx *state.LocalTx) (err error) { mk, _, err = tx.Marker(); return err }); err != nil {
+		t.Fatal(err)
+	}
+	return mk.Path
+}
+
+// A state.db.new left by a crash is set aside, and a corrupt state.db is
+// archived with its SHA-256; a new state.db opens in its place.
+func TestOpenStateArchivesCorrupt(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{state.NewDBName, state.DBName} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lock, db, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := archived(t, db)
+	_ = db.Close()
+	_ = lock.Close()
+	if b, err := os.ReadFile(p); string(b) != "x" {
+		t.Errorf("archived %s: %q, %v; want the corrupt file", state.DBName, b, err)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "archive", "*", state.NewDBName))
+	if _, err := os.Lstat(filepath.Join(dir, state.NewDBName)); len(left) != 1 || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s set aside as %q; in place: %v", state.NewDBName, left, err)
+	}
+}
+
+// A page of state.db overwritten, as D07 does, is found before any read:
+// the file is archived, and the node does not panic in bbolt.
+func TestOpenStateArchivesOverwrittenPage(t *testing.T) {
+	dir := t.TempDir()
+	lock, db, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return tx.CreateRecord(testRecord, state.Gen{Incarnation: 1, FirstSeq: 1, NextSeq: 1})
+	})
+	_ = db.Close()
+	_ = lock.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, state.DBName)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt(bytes.Repeat([]byte{0xff}, 4096), 3*4096)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	corrupt, _ := os.ReadFile(path)
+	lock, db, err = openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := archived(t, db)
+	_ = db.Close()
+	_ = lock.Close()
+	if b, _ := os.ReadFile(p); p == "" || !bytes.Equal(b, corrupt) {
+		t.Errorf("archive %q holds %d bytes, want the %d of the corrupt file", p, len(b), len(corrupt))
+	}
+}
+
+// A state.db of another machine stops the start and is left as it is.
+func TestOpenStateRefusesForeign(t *testing.T) {
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testUID); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, state.DBName))
+	_, _, err := openState(t.Context(), dir, testSocket(t), testMachine, testUID)
+	if err == nil || !strings.Contains(err.Error(), "foreign") {
+		t.Fatalf("open of another machine's state.db: %v, want it refused as foreign", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, state.DBName))
+	if _, aerr := os.Lstat(filepath.Join(dir, "archive")); !bytes.Equal(before, after) || aerr == nil {
+		t.Error("a refused start changed the state directory")
 	}
 }
 
@@ -246,28 +319,170 @@ func TestReconcileStartInitLeftOpen(t *testing.T) {
 	}
 }
 
-func TestReconcileStartRefusesOtherRows(t *testing.T) {
+func TestReconcileStartRefusesOtherMachine(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+	if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+		t.Fatalf("reconcileStart: %v, want row 3 refused", err)
+	}
+	if _, err := tn.gen(t); err == nil {
+		t.Error("a refused row stored the record")
+	}
+}
+
+// Rows 9 and 13 Quarantine every block of the record, in state.db only,
+// with a BlockQuarantine each; a block state.db lost is added so. Row 9
+// appends a conflict. A next start below row 4 adds none.
+func TestReconcileStartIsolates(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		edit func(tn *testNode)
-		row  int
+		name     string
+		edit     func(t *testing.T, tn *testNode)
+		reason   string
+		conflict bool
 	}{
-		{"written before", func(tn *testNode) { tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1 }, 9},
-		{"socket on the block", func(tn *testNode) {
+		{"written before", func(_ *testing.T, tn *testNode) {
+			tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1
+		}, "LocalStateUntrusted", true},
+		{"socket on the block", func(_ *testing.T, tn *testNode) {
 			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
-		}, 9},
-		{"other machine", func(tn *testNode) { tn.api.eo.Spec.Owners[0].MachineUUID = testUID }, 3},
+		}, "LocalStateUntrusted", true},
+		{"stale", func(t *testing.T, tn *testNode) {
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			tn.api.eo.Status.Generation = 5
+		}, "LocalStateStale", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newStartNode(t)
-			c.edit(tn)
-			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
-			var row *RowError
-			if !errors.As(err, &row) || row.Row != c.row {
-				t.Fatalf("reconcileStart: %v, want row %d refused", err, c.row)
+			c.edit(t, tn)
+			before := tn.api.eo.Status
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatalf("reconcileStart: %v", err)
 			}
-			if _, err := tn.gen(t); err == nil {
-				t.Error("a refused row stored the record")
+			got := tn.api.eo.Status.Conflicts
+			want := v1alpha1.Conflict{NodeName: "worker-a", MachineUUID: testMachine, BootNonce: (ids.Nonce{9}).String(), Reason: c.reason}
+			if len(got) > 0 {
+				got[0].At = ""
+			}
+			if c.conflict != slices.Contains(got, want) || len(got) > 1 {
+				t.Errorf("conflicts %+v, want %+v: %t", got, want, c.conflict)
+			}
+			if !c.conflict {
+				tn.api.eo.Status.Conflicts = []v1alpha1.Conflict{{Reason: "below row 4"}}
+			}
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatalf("reconcileStart below row 4: %v", err)
+			}
+			if len(tn.api.eo.Status.Conflicts) != 1 {
+				t.Errorf("%d conflicts after a start below row 4, want 1", len(tn.api.eo.Status.Conflicts))
+			}
+			if b := tn.block(t); b.State != "Quarantined" {
+				t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+			}
+			if len(tn.bqs.objs) != 1 {
+				t.Fatalf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+			}
+			for _, bq := range tn.bqs.objs {
+				if bq.Spec.Block != testBlock || bq.Spec.Reason != c.reason {
+					t.Errorf("BlockQuarantine of %s for %s, want %s for %s", bq.Spec.Block, bq.Spec.Reason, testBlock, c.reason)
+				}
+			}
+			after := tn.api.eo.Status
+			after.Conflicts = nil
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("status went from %+v to %+v; want it not synced", before, after)
+			}
+		})
+	}
+}
+
+// Row 7 archives the record of the incarnation before a transfer and
+// initializes one of the new incarnation, its block Quarantined and every
+// owner's retired Claim UIDs retired; writeIDs go on. A generation mirror
+// ahead of state.db does not stop it.
+func TestReconcileStartTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	old, err := tn.gen(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A mirror ahead of state.db, as after a lost state.db in this boot.
+	tn.Ledger.Mirror = t.TempDir()
+	if err := state.WriteMirror(tn.Ledger.Mirror, testRecord, state.Gen{Incarnation: 1, LocalGen: 9}); err != nil {
+		t.Fatal(err)
+	}
+	const retired = "5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f"
+	tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners,
+		v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 2, RetiredClaimUIDs: []string{retired}})
+	tn.Reconcile.Incarnation = 2
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatalf("row 7: %v", err)
+	}
+	g, err := tn.gen(t)
+	if err != nil || g.Incarnation != 2 || g.AckedGen != 1 || g.FirstSeq != old.NextSeq {
+		t.Errorf("record after row 7: %+v, %v; want incarnation 2 at generation 1 from sequence %d", g, err, old.NextSeq)
+	}
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+	}
+	var ok bool
+	err = state.Update(tn.Ledger.DB, func(tx *state.LocalTx) (err error) { _, ok, err = tx.Claim(state.Retired, retired); return err })
+	if err != nil || !ok {
+		t.Errorf("retired claim %s stored: %t, %v", retired, ok, err)
+	}
+	if st := tn.api.eo.Status; st.WriterIncarnation != 2 || st.Generation != 1 {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 2", st)
+	}
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "TransferInit" {
+			t.Errorf("BlockQuarantine for %s, want TransferInit", bq.Spec.Reason)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+	}
+}
+
+// A row 7 that stopped before its initialization's CAS, or whose CAS
+// failed or took effect with its answer lost, completes at a later start.
+func TestReconcileStartTransferResumes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		fail func(tn *testNode)
+	}{
+		{"stopped before the CAS", func(tn *testNode) { tn.bqs.err = errors.New("BlockQuarantine refused") }},
+		{"CAS refused", func(tn *testNode) { tn.api.statusErrs = 100 }},
+		{"answer lost", func(tn *testNode) { tn.api.lostCAS = 1 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tn := newStartNode(t)
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			old, _ := tn.gen(t)
+			tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: "worker-a", Incarnation: 2})
+			tn.Reconcile.Incarnation = 2
+			c.fail(tn)
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil {
+				t.Fatal("row 7 with its CAS failing: no error")
+			}
+			tn.api.statusErrs, tn.api.lostCAS, tn.bqs.err = 0, 0, nil
+			var err error
+			for range 3 {
+				if err = tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil {
+					break
+				}
+			}
+			if g, gerr := tn.gen(t); err != nil || g.Incarnation != 2 || g.AckedGen != 1 || g.FirstSeq != old.NextSeq {
+				t.Errorf("later starts: %v; record %+v, %v; want incarnation 2 at generation 1 from sequence %d", err, g, gerr, old.NextSeq)
+			}
+			if b := tn.block(t); b.State != "Quarantined" {
+				t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
 			}
 		})
 	}

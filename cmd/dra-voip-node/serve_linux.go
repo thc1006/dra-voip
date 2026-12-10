@@ -111,7 +111,8 @@ var newHost = func(kubeconfig string, n *node.Node) (node.Config, error) {
 	if err != nil {
 		return node.Config{}, err
 	}
-	return node.Config{StateDir: filepath.Dir(state.LockPath), Socket: state.SocketName, MachineUUID: machine,
+	return node.Config{StateDir: filepath.Dir(state.LockPath), RunDir: filepath.Dir(state.CommitErrorPath),
+		Socket: state.SocketName, MachineUUID: machine,
 		Store: store, Kube: kc, PluginDir: filepath.Join(kubeletplugin.KubeletPluginsDir, endpoint.DriverName),
 		RegistrarDir: kubeletplugin.KubeletRegistryDir, Readyz: readyz}, nil
 }

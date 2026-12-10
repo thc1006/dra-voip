@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,24 +46,17 @@ import (
 
 // openState takes the single-instance locks, the abstract socket and the
 // flock of the lock file in dir, then opens dir's state.db, made first
-// if neither it nor state.db.new is there. A state.db.new left by a crash
-// stops the start: its recovery is not written yet.
-func openState(dir, socket, productUUID string) (*state.Lock, *bolt.DB, error) {
+// if it is not there, once what a crash left is recovered. An existing
+// state.db is verified first: a corrupt one is archived, and the new
+// database in its place, which marks the archive, opened. Any other
+// verdict but a usable database stops the start.
+func openState(ctx context.Context, dir, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
 	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
 		return nil, nil, err
 	}
 	path := filepath.Join(dir, state.DBName)
-	_, err = os.Lstat(filepath.Join(dir, state.NewDBName))
-	switch {
-	case err == nil:
-		err = fmt.Errorf("%s is there: the recovery after a crash is not supported yet", state.NewDBName)
-	case errors.Is(err, fs.ErrNotExist):
-		err = nil
-		if _, serr := os.Lstat(path); errors.Is(serr, fs.ErrNotExist) {
-			err = state.CreateDB(dir, productUUID)
-		}
-	}
+	err = verify(ctx, dir, productUUID, bootID)
 	var db *bolt.DB
 	if err == nil {
 		db, err = state.OpenDB(path)
@@ -71,6 +65,42 @@ func openState(dir, socket, productUUID string) (*state.Lock, *bolt.DB, error) {
 		return nil, nil, errors.Join(err, lock.Close())
 	}
 	return lock, db, nil
+}
+
+// verify recovers dir after a crash, then verifies its state.db, or makes
+// the first one, and archives it if it is corrupt.
+func verify(ctx context.Context, dir, productUUID, bootID string) error {
+	done, r := state.Recover(ctx, dir, bootID, time.Now())
+	if r.Verdict != 0 {
+		return fmt.Errorf("recovery of %s: %v: %s", state.NewDBName, r.Verdict, r.Evidence)
+	}
+	if done != "" {
+		slog.Warn("state directory recovered", "dir", dir, "done", done)
+	}
+	path := filepath.Join(dir, state.DBName)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return state.CreateDB(dir, productUUID)
+	}
+	switch r := state.Verify(ctx, path, productUUID, 0); r.Verdict {
+	case 0:
+		return nil
+	case state.Corrupt:
+		_, err := state.ArchiveDB(dir, productUUID, bootID, r.Evidence, time.Now())
+		return err
+	default:
+		return fmt.Errorf("%s: %v: %s", path, r.Verdict, r.Evidence)
+	}
+}
+
+// newArchive returns the marker of a state.db the corruption path made,
+// while record has acked no generation in it.
+func newArchive(tx *state.LocalTx, record string) (state.Marker, bool, error) {
+	mk, ok, err := tx.Marker()
+	if err != nil || !ok {
+		return mk, false, err
+	}
+	g, _ := tx.Gen(record)
+	return mk, g.AckedGen == 0, nil
 }
 
 // RowError is a row of the reconcile table this node does not handle
@@ -86,10 +116,13 @@ func (e *RowError) Error() string {
 
 // reconcileStart runs the reconcile table for n's record against eo at
 // start (design L415): row 5 completes an intent of this boot or an
-// initialization, row 6 initializes the record, row 11 goes on to row 12,
-// and row 12 is the normal case, where the first start of a boot writes
-// its bootNonce once the intents an earlier boot left are abandoned. A
-// round without a conclusion is retried.
+// initialization, rows 6 and 7 initialize the record, after a transfer
+// with its blocks Quarantined, rows 9, 10 and 13 isolate its blocks, 9 and
+// 10 with a conflict, as do 10 and 13 below row 4 without one, which is
+// frozen otherwise, row 11 goes on to row 12, and row 12 is the normal
+// case, where the first start of a boot writes its bootNonce once the
+// intents an earlier boot left are abandoned. A round without a conclusion
+// is retried.
 func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnership) error {
 	blocks, err := specBlocks(eo)
 	if err != nil {
@@ -107,6 +140,22 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			return err
 		}
 		d = reconcile.Evaluate(l, e)
+		// state.db went back within this boot (design L405): row 13 before
+		// the table. A new database of a corruption path is left to row 9
+		// until its record acks a generation (design L407), and one a
+		// transfer leaves behind to row 7.
+		_, archived, err := newArchive(tx.tx, n.Record)
+		if err != nil {
+			return err
+		}
+		if n.Ledger.Mirror != "" && !archived && d.Row != 7 {
+			g, _ := tx.tx.Gen(n.Record)
+			ahead, err := state.MirrorAhead(n.Ledger.Mirror, n.Record, g)
+			if err != nil || ahead {
+				d = reconcile.Decision{Row: 13}
+				return err
+			}
+		}
 		switch {
 		case d.Row == 11 && d.Then == 12:
 			// A CAS that came after its intent was abandoned: the larger
@@ -128,7 +177,8 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 			return err
 		}
 		return n.reconcileStart(ctx, eo)
-	case d.Row == 6 && slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }):
+	case (d.Row == 6 || d.Row == 7 && l.Incarnation == eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation) &&
+		slices.ContainsFunc(l.OpenIntents, func(in reconcile.Intent) bool { return !in.Abandoned }):
 		// An earlier initialization is open, and its CAS did not take
 		// effect. The next round goes on from the record settling it left.
 		if _, err := n.settleLeft(ctx, l.OpenIntents); err != nil {
@@ -137,6 +187,21 @@ func (n *Node) reconcileStart(ctx context.Context, eo *v1alpha1.EndpointOwnershi
 		return fmt.Errorf("%w: record %s: an initialization left open was settled", reconcile.ErrRetry, n.Record)
 	case d.Row == 6:
 		return n.initialize(ctx, eo.Spec.Owners[0].Incarnation, blocks)
+	case d.Row == 7:
+		return n.transfer(ctx, eo, blocks)
+	case isolated[d.Row] != "":
+		err := n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Row)
+		if err != nil || d.Row == 13 {
+			return err
+		}
+		return n.addConflict(ctx, isolated[d.Row])
+	case d.Row == 4 && len(d.Under4) == 1 && isolated[d.Under4[0]] != "":
+		return n.isolate(ctx, eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, blocks, d.Under4[0])
+	case d.Row == 4 && len(d.Under4) == 0:
+		// Frozen: no relaxation passes its base check while a conflict is
+		// unacked.
+		slog.Warn("record frozen by unacked conflicts", "record", n.Record, "conflicts", e.UnackedConflicts)
+		return nil
 	case d.Row != 5 && d.Row != 12 && d.Then != 12:
 		return &RowError{n.Record, d.Row}
 	}

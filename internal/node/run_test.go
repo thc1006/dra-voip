@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -122,7 +123,11 @@ func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
 	r.pluginDir, r.registrar = short(), short()
 	// Run makes the claims and journal directories.
 	tn.Claims, tn.Journal = filepath.Join(dir, "claims"), filepath.Join(dir, "journal")
-	cfg := Config{StateDir: dir, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
+	run := filepath.Join(dir, "run")
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{StateDir: dir, RunDir: run, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
 		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: r.registrar, Readyz: l}
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
 	r.stop = sync.OnceValue(func() error {
@@ -196,18 +201,49 @@ func TestRunServesRecordWhenItAppears(t *testing.T) {
 	}
 }
 
+// A corrupt state.db is archived at start, and a Warning Event about the
+// Node names the archive.
+func TestRunEventNamesArchive(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo.Name = ""
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, state.DBName), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := startRunIn(t, tn, dir)
+	arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*"))
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		evs, err := r.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(evs.Items) == 1 && len(arch) == 1 {
+			e := evs.Items[0]
+			if e.Reason != "StateArchived" || e.InvolvedObject.Name != tn.NodeName || !strings.Contains(e.Message, arch[0]) {
+				t.Errorf("event %s about %s: %q, want StateArchived naming %s", e.Reason, e.InvolvedObject.Name, e.Message, arch[0])
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("events %+v, archive %q; want one Event naming the archive", evs.Items, arch)
+		}
+		arch, _ = filepath.Glob(filepath.Join(dir, "archive", "*"))
+	}
+}
+
 // A record on a row the node does not handle ends Run before it
 // registers.
 func TestRunRefusesRow(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
-	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 	r := startRun(t, tn)
 	select {
 	case err := <-r.done:
 		r.done <- nil
-		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 9 {
-			t.Fatalf("Run = %v, want row 9", err)
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+			t.Fatalf("Run = %v, want row 3", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not end")
@@ -215,6 +251,25 @@ func TestRunRefusesRow(t *testing.T) {
 	if list, _ := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{}); len(list.Items) != 0 {
 		t.Errorf("%d slices published by a refused start", len(list.Items))
 	}
+}
+
+// tainted waits until the node publishes its one device with a taint.
+func (r *testRun) tainted(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); len(r.devices(t, 1)[0].Taints) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the device was not published with a taint")
+		}
+	}
+}
+
+// A start in row 9 goes on with the block Quarantined: it is published
+// with a taint.
+func TestRunIsolatesRow9(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
+	startRun(t, tn).tainted(t)
 }
 
 func TestOwnedLastOwner(t *testing.T) {
@@ -348,9 +403,122 @@ func TestRunRepublishesDeletedSlices(t *testing.T) {
 	}
 }
 
+// A state.db removed within a boot, its generation mirror still there, is
+// row 13 (design L405): the block is Quarantined, with no conflict.
+func TestRunMirrorAheadIsRow13(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, state.DBName)); err != nil {
+		t.Fatal(err)
+	}
+	startRunIn(t, tn, dir).tainted(t)
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	if c := tn.api.eo.Status.Conflicts; len(c) != 0 {
+		t.Errorf("conflicts %+v, want none in row 13", c)
+	}
+}
+
+// servedThenCorrupt is a node that served its record in dir, so this
+// boot's mirror is there, and then found its state.db corrupt.
+func servedThenCorrupt(t *testing.T) (*testNode, string) {
+	t.Helper()
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	r := startRunIn(t, tn, dir)
+	r.devices(t, 1)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, state.DBName), bytes.Repeat([]byte("x"), 9000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return tn, dir
+}
+
+// archivedRow9 checks a start of a new database of a corruption path once
+// it published the device tainted and ended: one Event naming the
+// archive, and row 9 with its conflict.
+func (r *testRun) archivedRow9(t *testing.T, dir string) {
+	t.Helper()
+	r.tainted(t)
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*", state.DBName))
+	evs, err := r.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(arch) != 1 || len(evs.Items) != 1 || evs.Items[0].Reason != "StateArchived" || !strings.Contains(evs.Items[0].Message, filepath.Dir(arch[0])) {
+		t.Errorf("archived %q, Events %+v; want one StateArchived naming the one archive", arch, evs.Items)
+	}
+	if c := r.api.eo.Status.Conflicts; len(c) != 1 || c[0].Reason != "LocalStateUntrusted" {
+		t.Errorf("conflicts %+v, want row 9's", c)
+	}
+	for _, bq := range r.bqs.objs {
+		if bq.Spec.Reason != "LocalStateUntrusted" {
+			t.Errorf("BlockQuarantine %s for %s, want row 9's", bq.Name, bq.Spec.Reason)
+		}
+	}
+}
+
+// A corrupt state.db archived while this boot's mirror is there is row 9
+// (design L407), also when the start that archived it stopped before its
+// conflict was written.
+func TestRunArchivedWithMirror(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		stop bool
+	}{{"uninterrupted", false}, {"stopped before its conflict", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			tn, dir := servedThenCorrupt(t)
+			if c.stop {
+				stopBeforeConflict(t, tn, dir)
+			}
+			startRunIn(t, tn, dir).archivedRow9(t, dir)
+		})
+	}
+}
+
+// stopBeforeConflict starts the node in dir and stops it once it tried
+// to write a conflict, which the API server refuses.
+func stopBeforeConflict(t *testing.T, tn *testNode, dir string) {
+	t.Helper()
+	const refused = 1000
+	tn.api.mu.Lock()
+	tn.api.statusErrs = refused
+	tn.api.mu.Unlock()
+	r := startRunIn(t, tn, dir)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		tn.api.mu.Lock()
+		tried := tn.api.statusErrs < refused
+		tn.api.mu.Unlock()
+		if tried {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the start wrote no conflict in 10 s")
+		}
+	}
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.statusErrs = 0
+}
+
 // Every start of one boot uses the bootNonce of its first start, so a
 // restart finds the record in step; a bootNonce the node never stored is
-// row 10.
+// row 10, which Quarantines the block.
 func TestRunRestartsInOneBoot(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
@@ -376,16 +544,7 @@ func TestRunRestartsInOneBoot(t *testing.T) {
 	if err != nil || len(boots) != 1 || boots[0].BootID != testUID || boots[0].Nonce.String() != ext {
 		t.Fatalf("boots %+v, %v; want one, boot %s with the external bootNonce %s", boots, err, testUID, ext)
 	}
-	r := startRunIn(t, tn, dir)
-	select {
-	case err := <-r.done:
-		r.done <- nil
-		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 10 {
-			t.Errorf("start with a foreign bootNonce: %v, want row 10", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run with a foreign bootNonce did not end")
-	}
+	startRunIn(t, tn, dir).tainted(t)
 }
 
 // Every start of one boot uses the boot's bootNonce, and the first start
@@ -921,6 +1080,26 @@ func TestRunSelfCheckFails(t *testing.T) {
 	}
 	if log := tn.log.String(); strings.Contains(log, `"kind":"register"`) || !strings.Contains(log, `"kind":"self-check"`) {
 		t.Errorf("events %q, want self-check and no register", log)
+	}
+}
+
+// Run moves the files of a claim state.db does not know to the archive
+// before it serves the record.
+func TestRunArchivesOrphans(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	const orphan = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+	tn.Claims = filepath.Join(dir, "claims")
+	if err := os.Mkdir(tn.Claims, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeClaimFiles(t, tn, orphan)
+	startRunIn(t, tn, dir).devices(t, 1)
+	moved, _ := filepath.Glob(filepath.Join(dir, "archive", "*", orphan, "endpoint.json"))
+	if _, err := os.Lstat(filepath.Join(tn.CDI, files.CDIFileName(orphan))); len(moved) != 1 || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("config directory archived as %q; CDI spec in place: %v; want both moved", moved, err)
 	}
 }
 

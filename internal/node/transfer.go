@@ -1,0 +1,76 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"context"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/pkg/endpoint"
+)
+
+// transfer is row 7 (design L426), the first start after a transfer to
+// this machine: the local record, if any, is archived, never trusted, and
+// a new one of the owner's incarnation holds every owner's retired Claim
+// UIDs and each block, Quarantined, which only retire takes on (design
+// 7.7). Then the initialization's relaxation. writeIDs go on from the
+// archived record's sequence.
+func (n *Node) transfer(ctx context.Context, eo *v1alpha1.EndpointOwnership, blocks []endpoint.Block) error {
+	inc := eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation
+	err := n.Ledger.update(ctx, func(tx *ledgerTx) error {
+		g, err := tx.tx.Gen(n.Record)
+		switch {
+		case err == nil && g.Incarnation == uint64(inc):
+			// An earlier start made it; its failed initializations took
+			// generations that were never written.
+			return tx.SetGens(g.AckedGen, g.AckedGen)
+		case err == nil:
+			if err := tx.tx.ArchiveRecord(n.Record); err != nil {
+				return err
+			}
+		}
+		next := max(g.NextSeq, 1)
+		if err := tx.tx.CreateRecord(n.Record, state.Gen{Incarnation: uint64(inc), FirstSeq: next, NextSeq: next}); err != nil {
+			return err
+		}
+		for _, o := range eo.Spec.Owners {
+			for _, uid := range o.RetiredClaimUIDs {
+				e := state.ClaimEntry{Record: n.Record, Time: time.Now().UnixNano(), Source: state.SourceOwners}
+				if _, err := tx.tx.AddClaim(state.Retired, uid, e); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		err = n.isolate(ctx, inc, blocks, 7)
+	}
+	if err != nil {
+		return err
+	}
+	in, err := n.Reconcile.Relax(ctx, reconcile.Init7, reconcile.Body{}, nil)
+	if err != nil {
+		return err
+	}
+	return n.Ledger.update(context.WithoutCancel(ctx), func(tx *ledgerTx) error { return n.Reconcile.Commit(tx, in.TxnID) })
+}
