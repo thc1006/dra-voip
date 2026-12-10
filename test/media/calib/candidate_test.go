@@ -199,6 +199,22 @@ func TestCandidateRunners(t *testing.T) {
 	}
 }
 
+// TestCandidateDockerWidths gives a docker batch's width limit the
+// widths of each variant; a podman batch keeps its declared text.
+func TestCandidateDockerWidths(t *testing.T) {
+	runs := candidateRuns()
+	podman, _ := candidate(t, runs, 0)
+	for i := range runs {
+		runs[i].Environment, runs[i].Runner = "g0a-docker", &oracle.Runner{Kernel: "7.0.0-1020-azure", CPU: "x"}
+	}
+	docker, _ := candidate(t, runs, 0)
+	i := slices.IndexFunc(docker.Provenance, func(p oracle.Provenance) bool { return p.Key == "injectionWidthLimitMs" })
+	want := podman.Provenance[i].Data + "; suite s1 measured port-block 0.5 to 0.5 ms (n 1), stop-relay 2 to 2 ms (n 1)"
+	if got := docker.Provenance[i].Data; got != want {
+		t.Errorf("docker width limit data %q, want %q", got, want)
+	}
+}
+
 // TestCandidateWidthLimit keeps g0a-podman's declared width limit over
 // the one port block's width, and stops at a port block wider than it.
 func TestCandidateWidthLimit(t *testing.T) {
