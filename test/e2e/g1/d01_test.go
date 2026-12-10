@@ -60,6 +60,25 @@ func TestSameUID(t *testing.T) {
 		}, []runjson.JudgmentResult{"void", "holds", "holds"}},
 		{"Prepared again, sandboxes not seen", func(r *Retry) { r.Replies, r.Again = nil, []string{"dra.voip/endpoint=claim-c1"} }, []runjson.JudgmentResult{"void", "holds", "holds"}},
 		{"not Prepared again", func(r *Retry) { r.Replies, r.Sandboxes = nil, [2]string{"s1", "s2"} }, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"Prepared again after the reply timed out", func(r *Retry) {
+			r.Replies, r.Delayed, r.Hits, r.Failed = nil, true, 1, 1
+			r.Again = []string{"dra.voip/endpoint=claim-c1", "dra.voip/endpoint=claim-c1"}
+		}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{"reply delay not hit", func(r *Retry) {
+			r.Replies, r.Delayed, r.Failed = nil, true, 1
+			r.Again = []string{"dra.voip/endpoint=claim-c1", "dra.voip/endpoint=claim-c1"}
+		}, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"reply delayed, kubelet saw no failure", func(r *Retry) {
+			r.Replies, r.Delayed, r.Hits = nil, true, 1
+			r.Again = []string{"dra.voip/endpoint=claim-c1", "dra.voip/endpoint=claim-c1"}
+		}, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"an event lost from the record", func(r *Retry) {
+			r.Replies, r.Delayed, r.Hits, r.Failed, r.Gap = nil, true, 1, 1, true
+			r.Again = []string{"dra.voip/endpoint=claim-c1", "dra.voip/endpoint=claim-c1"}
+		}, []runjson.JudgmentResult{"void", "holds", "holds"}},
+		{"reply delayed, Prepared once", func(r *Retry) {
+			r.Replies, r.Delayed, r.Hits, r.Failed, r.Again = nil, true, 1, 1, []string{"dra.voip/endpoint=claim-c1"}
+		}, []runjson.JudgmentResult{"void", "holds", "holds"}},
 	} {
 		r := retry()
 		tc.change(&r)

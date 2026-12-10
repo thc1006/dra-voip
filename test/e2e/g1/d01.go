@@ -24,6 +24,7 @@ import (
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
 )
 
@@ -35,12 +36,20 @@ import (
 // after them the keys of claims.granted, the record's status.generation
 // and the SHA-256 of the claim's CDI spec and endpoint.json by path. A
 // zero generation was not measured: a record that a node wrote has one
-// of at least 1.
+// of at least 1. In reply-timeout (Delayed) a fault point delays the
+// reply to the first Prepare; Again is then every Prepare of the claim,
+// Hits the delays in the node's fault-hits.log and Failed kubelet's
+// FailedPrepareDynamicResources events of the Pod. Gap is whether the
+// record Again was read from misses an event.
 type Retry struct {
 	UID                     string
 	Replies                 [][]byte
 	Again                   []string
+	Gap                     bool
 	Sandboxes               [2]string
+	Delayed                 bool
+	Hits                    int
+	Failed                  int
 	Checkpoint              string
 	Granted, Generation     [2]int64
 	FilesBefore, FilesAfter map[string]string
@@ -58,9 +67,18 @@ func SameUID(r Retry) []Observation {
 		same.fail("kubelet's DRA checkpoint holds %s for claim %s, not %s", r.Checkpoint, r.UID, want)
 	}
 	sb := r.Sandboxes
-	if len(r.Replies) < 2 && (len(r.Again) == 0 || sb[0] == "" || sb[1] == "" || sb[0] == sb[1]) {
+	switch {
+	case r.Delayed:
+		if r.Hits == 0 || r.Failed == 0 || len(r.Again) < 2 {
+			same.voidf("observation-requirement", "fault point %s delayed %d replies; %d Prepares of claim %s failed for kubelet, %d answered",
+				fault.PrepareBeforeReply, r.Hits, r.Failed, r.UID, len(r.Again))
+		}
+	case len(r.Replies) < 2 && (len(r.Again) == 0 || sb[0] == "" || sb[1] == "" || sb[0] == sb[1]):
 		same.voidf("observation-requirement", "%d replies, and %d Prepares of claim %s after sandbox %q was replaced by %q",
 			len(r.Replies), len(r.Again), r.UID, sb[0], sb[1])
+	}
+	if r.Gap {
+		same.voidf("observation-requirement", "dra-voip-node's record misses an event, which may be a Prepare of claim %s", r.UID)
 	}
 	for i, got := range r.Again {
 		if got != want {
