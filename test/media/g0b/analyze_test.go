@@ -17,12 +17,16 @@ limitations under the License.
 package g0b
 
 import (
+	"errors"
 	"maps"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
@@ -130,5 +134,47 @@ func TestRobustnessOutcome(t *testing.T) {
 		if got := robustnessOutcome(tc.o, tc.js); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestAnalyzePauseMissed runs T8 400ms again when its pause missed the
+// span the anchors check, as G0a does.
+func TestAnalyzePauseMissed(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Open("../runjson/testdata/g0b-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r.CaseID, r.Variant, r.Injections, r.Judgments, r.Events.FaultInjections = "T8", "400ms", nil, nil, 0
+	// T8 stops no relay: worker-a's clock is not read.
+	c := r.Clocks
+	c.Set = []runjson.Name{"ua-1", "ua-2"}
+	c.Clocksource = slices.DeleteFunc(c.Clocksource, func(x runjson.Clocksource) bool { return x.Host == "worker-a" })
+	c.Probes = slices.DeleteFunc(c.Probes, func(x runjson.Probes) bool { return x.VM == "worker-a" })
+	c.Chronyd = slices.DeleteFunc(c.Chronyd, func(x runjson.Chronyd) bool { return x.Host == "worker-a" })
+	c.Convergence.VMs = slices.DeleteFunc(c.Convergence.VMs, func(x runjson.VMConvergence) bool { return x.VM == "worker-a" })
+	declared := []runjson.Reason{"sample-tolerance/anchor-gap: declared"}
+	r.Outcome = &runjson.Outcome{Declared: "void", DeclaredReasons: declared, Reasons: []runjson.Reason{"execution/not-judged: g0run does not judge runs"}}
+	if err := g0a.WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "lab"), 0o700), lab.WriteRecord(filepath.Join(dir, "lab", "verdict.json"), lab.FinalVerdict{})); err != nil {
+		t.Fatal(err)
+	}
+	missed := runjson.Reason("execution/premise: pause-in-check not reached")
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(in offline.Input) (offline.Result, error) {
+		s := baseline.Seen{Premises: []baseline.Premise{baseline.PremiseCapture, baseline.PremiseStopAndCont}}
+		o := runjson.Outcome{Declared: "void", DeclaredReasons: declared, Reasons: []runjson.Reason{missed}, NotCounted: []runjson.Reason{missed}}
+		return offline.Result{Seen: s, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID)})
+	}
+	res, err := Analyze(dir, oracle.Params{})
+	if err != nil || !res.PauseMissed {
+		t.Errorf("Analyze: %+v, %v; want the pause missed", res, err)
 	}
 }
