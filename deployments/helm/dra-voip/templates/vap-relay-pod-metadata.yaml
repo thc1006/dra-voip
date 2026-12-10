@@ -1,0 +1,38 @@
+{{- if .Values.relay.image }}
+{{- include "dra-voip.checkManagedNamespaces" . -}}
+# The labels and annotations voip-controller gives a relay Pod do not
+# change, also through pods/status, which writes them too. A policy of its
+# own keeps the spec rules of relay-pods, which a running Pod may fail
+# after an upgrade, off the kubelet's status updates.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relay-pod-metadata.dra.voip
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [pods, pods/status]
+  validations:
+    - expression: >-
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({})
+      message: the labels and annotations of a relay Pod do not change
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: relay-pod-metadata.dra.voip
+spec:
+  policyName: relay-pod-metadata.dra.voip
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ toJson .Values.managedNamespaces }}
+{{- end }}
