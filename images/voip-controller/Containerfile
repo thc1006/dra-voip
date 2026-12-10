@@ -15,10 +15,10 @@
 # voip-controller. Build with hack/build-images.sh voip-controller, from an
 # export of HEAD with vendored modules and no network.
 
-ARG GO_IMAGE=docker.io/library/golang:1.26.11@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+ARG GO_IMAGE=docker.io/library/golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8
 ARG BASE=gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 # sha256 of sbom.txt, the binary's go version -m.
-ARG SBOM_SHA256=947104bd83f92f00fe7847c30bec5751c4e7fdc0c742a74eb19f394e56396947
+ARG SBOM_SHA256=2cd210c4480cf36b4c367ab1d88bf3a8e4d980d4d619c4f0a6773342497e5809
 
 FROM ${GO_IMAGE} AS build
 ARG JOBS
