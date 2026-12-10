@@ -231,13 +231,14 @@ func TestRunEventNamesArchive(t *testing.T) {
 func TestRunRefusesRow(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
-	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
 	r := startRun(t, tn)
 	select {
 	case err := <-r.done:
 		r.done <- nil
-		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 9 {
-			t.Fatalf("Run = %v, want row 9", err)
+		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+			t.Fatalf("Run = %v, want row 3", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not end")
@@ -245,6 +246,25 @@ func TestRunRefusesRow(t *testing.T) {
 	if list, _ := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{}); len(list.Items) != 0 {
 		t.Errorf("%d slices published by a refused start", len(list.Items))
 	}
+}
+
+// tainted waits until the node publishes its one device with a taint.
+func (r *testRun) tainted(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); len(r.devices(t, 1)[0].Taints) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the device was not published with a taint")
+		}
+	}
+}
+
+// A start in row 9 goes on with the block Quarantined: it is published
+// with a taint.
+func TestRunIsolatesRow9(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{Generation: 3, WriterIncarnation: 1})
+	startRun(t, tn).tainted(t)
 }
 
 func TestOwnedLastOwner(t *testing.T) {
@@ -380,7 +400,7 @@ func TestRunRepublishesDeletedSlices(t *testing.T) {
 
 // Every start of one boot uses the bootNonce of its first start, so a
 // restart finds the record in step; a bootNonce the node never stored is
-// row 10.
+// row 10, which Quarantines the block.
 func TestRunRestartsInOneBoot(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
@@ -406,16 +426,7 @@ func TestRunRestartsInOneBoot(t *testing.T) {
 	if err != nil || len(boots) != 1 || boots[0].BootID != testUID || boots[0].Nonce.String() != ext {
 		t.Fatalf("boots %+v, %v; want one, boot %s with the external bootNonce %s", boots, err, testUID, ext)
 	}
-	r := startRunIn(t, tn, dir)
-	select {
-	case err := <-r.done:
-		r.done <- nil
-		if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 10 {
-			t.Errorf("start with a foreign bootNonce: %v, want row 10", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run with a foreign bootNonce did not end")
-	}
+	startRunIn(t, tn, dir).tainted(t)
 }
 
 // Every start of one boot uses the boot's bootNonce, and the first start

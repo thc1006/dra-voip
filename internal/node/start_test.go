@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -318,28 +319,65 @@ func TestReconcileStartInitLeftOpen(t *testing.T) {
 	}
 }
 
-func TestReconcileStartRefusesOtherRows(t *testing.T) {
+func TestReconcileStartRefusesOtherMachine(t *testing.T) {
+	tn := newStartNode(t)
+	tn.api.eo.Spec.Owners[0].MachineUUID = testUID
+	err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
+	if row, ok := errors.AsType[*RowError](err); !ok || row.Row != 3 {
+		t.Fatalf("reconcileStart: %v, want row 3 refused", err)
+	}
+	if _, err := tn.gen(t); err == nil {
+		t.Error("a refused row stored the record")
+	}
+}
+
+// Rows 9 and 13 Quarantine every block of the record, in state.db only,
+// with a BlockQuarantine each; a block state.db lost is added so. A next
+// start below row 4 leaves them as they are.
+func TestReconcileStartIsolates(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		edit func(tn *testNode)
-		row  int
+		name   string
+		edit   func(t *testing.T, tn *testNode)
+		reason string
 	}{
-		{"written before", func(tn *testNode) { tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1 }, 9},
-		{"socket on the block", func(tn *testNode) {
+		{"written before", func(_ *testing.T, tn *testNode) {
+			tn.api.eo.Status.Generation, tn.api.eo.Status.WriterIncarnation = 3, 1
+		}, "LocalStateUntrusted"},
+		{"socket on the block", func(_ *testing.T, tn *testNode) {
 			tn.dumps = map[sockdiag.Proto]sockdiag.Dump{sockdiag.UDP: gateDump("10.77.0.11:25001", 5)}
-		}, 9},
-		{"other machine", func(tn *testNode) { tn.api.eo.Spec.Owners[0].MachineUUID = testUID }, 3},
+		}, "LocalStateUntrusted"},
+		{"stale", func(t *testing.T, tn *testNode) {
+			if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+				t.Fatal(err)
+			}
+			tn.api.eo.Status.Generation = 5
+		}, "LocalStateStale"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tn := newStartNode(t)
-			c.edit(tn)
-			err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy())
-			var row *RowError
-			if !errors.As(err, &row) || row.Row != c.row {
-				t.Fatalf("reconcileStart: %v, want row %d refused", err, c.row)
+			c.edit(t, tn)
+			before := tn.api.eo.Status
+			for range 2 {
+				if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+					t.Fatalf("reconcileStart: %v", err)
+				}
+				tn.api.eo.Status.Conflicts = []v1alpha1.Conflict{{Reason: "below row 4"}}
 			}
-			if _, err := tn.gen(t); err == nil {
-				t.Error("a refused row stored the record")
+			if b := tn.block(t); b.State != "Quarantined" {
+				t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+			}
+			if len(tn.bqs.objs) != 1 {
+				t.Fatalf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+			}
+			for _, bq := range tn.bqs.objs {
+				if bq.Spec.Block != testBlock || bq.Spec.Reason != c.reason {
+					t.Errorf("BlockQuarantine of %s for %s, want %s for %s", bq.Spec.Block, bq.Spec.Reason, testBlock, c.reason)
+				}
+			}
+			after := tn.api.eo.Status
+			after.Conflicts = nil
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("status went from %+v to %+v; want it not synced", before, after)
 			}
 		})
 	}

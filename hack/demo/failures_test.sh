@@ -29,11 +29,11 @@
 # with a second container, none if empty, FAKE_ADMIN_DENIAL that of the
 # administrator's dry run of relay-3's copy, FAKE_RELAY_LOG the log of
 # relay-3, FAKE_EPOCHS the number of RelayEpochs of its claim
-# c-1, besides one of an older claim, FAKE_STOPPED the termination message
-# of dra-voip-node on the worker, none if empty, and FAKE_SLICE what
-# becomes of the worker's slice, which lists dev-a as Cleaning before the
-# node leaves: same, rewritten, free or gone, or untainted when it lists
-# dev-a without taints before. FAKE_PREPARE names what the repeated
+# c-1, besides one of an older claim, FAKE_LOSS_BQS the number of
+# BlockQuarantines of dev-a once the worker lost state.db, and FAKE_SLICE
+# what becomes of the worker's slice, which lists dev-a as Cleaning before
+# the node leaves: quarantined (written again with that taint), same,
+# free or gone. FAKE_PREPARE names what the repeated
 # Prepare of relay-3's claim c-1 gets wrong, none if empty: the second
 # reply, the checkpoint's CDI device, the record's generation, the claim's
 # files or a grant. Set VERBOSE=1 to print passing checks too.
@@ -49,7 +49,7 @@ fails=0 passes=0 rc=0 err=
 export FAKE_LOG=$tmp/log
 denial='The Pod "relay-1" is invalid: ValidatingAdmissionPolicy '"'"'relay-pods.dra.voip'"'"' with binding '"'"'relay-pods.dra.voip'"'"' denied request: exactly one container of a relay Pod, init containers included, uses a claim'
 admin_denial='The Pod "relay-twice" is invalid: ValidatingAdmissionPolicy '"'"'relay-pods.dra.voip'"'"' with binding '"'"'relay-pods.dra.voip'"'"' denied request: only voip-controller creates Pods in a relay namespace'
-export FAKE_PREPARE='' FAKE_SLICE=same FAKE_STOPPED='record rec-1: reconcile row 9 is not handled yet' FAKE_DENIAL=$denial FAKE_EPOCHS=1
+export FAKE_PREPARE='' FAKE_SLICE=quarantined FAKE_LOSS_BQS=1 FAKE_DENIAL=$denial FAKE_EPOCHS=1
 export FAKE_ADMIN_DENIAL=$admin_denial
 export FAKE_RELAY_LOG='level=INFO msg="holding an epoch" claim=c-1 device=dev-a epoch=e1'
 export FAKE_TAINT2=Quarantined FAKE_BQS=1 FAKE_EXIT2=137 FAKE_RELAY4=Unschedulable FAKE_BEFORE=''
@@ -104,8 +104,11 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       n=0
       if [[ $FAKE_BEFORE == quarantine ]]; then n=1; fi
     fi
-    jq -n --argjson n "$n" "{items: [range(\$n) |
-    {spec: {node: \"dravoip-g1-demo-worker2\", block: \"dev-z\", reason: \"ForeignSocket\"}}]}" ;;
+    l=0
+    if grep -q "rm /var/lib/dra-voip/state.db" "$FAKE_LOG/${CONTAINER_RUNTIME:-podman}"; then l=$FAKE_LOSS_BQS; fi
+    jq -n --argjson n "$n" --argjson l "$l" "{items: ([range(\$n) |
+    {spec: {node: \"dravoip-g1-demo-worker2\", block: \"dev-z\", reason: \"ForeignSocket\"}}] + [range(\$l) |
+    {spec: {node: \"dravoip-g1-demo-worker\", block: \"dev-a\", reason: \"LocalStateStale\"}}])}" ;;
   "get -n")
     if [[ $6 == resourceclaim ]]; then echo "{\"metadata\": {\"uid\": \"c-1\"}}"; exit; fi
     echo "{\"apiVersion\": \"v1\", \"kind\": \"Pod\", \"metadata\": {\"name\": \"relay-3\", \"namespace\": \"voip-ns1\", \"uid\": \"p-3\"},
@@ -137,12 +140,7 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker2\"}]}},
     {\"metadata\": {\"name\": \"rec-1\"}, \"spec\": {\"blocks\": [{\"name\": \"dev-a\"}], \"owners\": [{\"nodeName\": \"dravoip-g1-demo-worker\"}]},
       \"status\": {\"generation\": $gen}}]}" ;;
-  "get pods")
-    if [[ $* == *" -o name" ]]; then echo pod/node-a && exit; fi
-    jq -n --arg m "$FAKE_STOPPED" "{items: [{spec: {nodeName: \"dravoip-g1-demo-worker\"}, status: {containerStatuses: [
-      if \$m == \"\" then {state: {waiting: {reason: \"ContainerCreating\"}}}
-      else {state: {waiting: {reason: \"CrashLoopBackOff\"}}, lastState: {terminated: {reason: \"Error\", message: \$m}}} end]}}]}"
-    ;;
+  "get pods") echo pod/node-a ;;
   "get resourceslices")
     if [[ $5 == --field-selector ]]; then
       t=$FAKE_TAINT2
@@ -154,11 +152,9 @@ fake "$tmp/bin" kubectl 'case "$3 $4" in
       exit
     fi
     rv=1 taints="[{\"key\": \"dra.voip/state\", \"value\": \"Cleaning\", \"effect\": \"NoSchedule\"}]"
-    if [[ $FAKE_SLICE == untainted ]]; then
-      taints="[]"
-    elif (($(grep -c "get resourceslices -o json" "$FAKE_LOG/kubectl") > 1)); then
+    if (($(grep -c "get resourceslices -o json" "$FAKE_LOG/kubectl") > 1)); then
       case $FAKE_SLICE in
-        rewritten) rv=2 ;;
+        quarantined) rv=2 taints="[{\"key\": \"dra.voip/state\", \"value\": \"Quarantined\", \"effect\": \"NoSchedule\"}]" ;;
         free) rv=2 taints="[]" ;;
         gone) echo "{\"items\": []}" && exit ;;
       esac
@@ -304,24 +300,14 @@ check "a relay log without its claim fails" has "relay-3 logged no claim"
 FAKE_EPOCHS=2 run "$tmp/out"
 check "two RelayEpochs fail" has "2 RelayEpochs of claim c-1, want 1"
 
-FAKE_SLICE=untainted run "$tmp/out"
-check "an untainted block before the loss fails" has "dravoip-g1-demo-worker lists dev-a without taints before the loss"
-
-FAKE_STOPPED='' run "$tmp/out"
-check "a node that never comes back fails" has "dra-voip-node did not come back on dravoip-g1-demo-worker and stop within 120 s"
-
-FAKE_STOPPED='panic: nil map' run "$tmp/out"
-check "a node stopped for another reason fails" has 'dra-voip-node stopped with "panic: nil map", not "record rec-1: reconcile row 9 is not handled yet"'
-
-FAKE_SLICE=rewritten run "$tmp/out"
-check "a slice written again fails" has "dravoip-g1-demo-worker publishes dev-a again after losing its records"
-
-FAKE_SLICE=free run "$tmp/out"
-check "a block shown as free fails" has "dravoip-g1-demo-worker shows dev-a without the taints it had"
+lost="dra-voip-node did not come back on dravoip-g1-demo-worker and Quarantine dev-a within 120 s"
+FAKE_LOSS_BQS=0 run "$tmp/out"
+check "a block lost without a new BlockQuarantine fails" has "$lost"
 check "a failure still deletes the cluster" logged cluster.sh "delete dravoip-g1-demo"
-
-FAKE_SLICE=gone run "$tmp/out"
-check "a slice deleted after the node left is no new write" test "$rc" -eq 0
+for c in same free gone; do
+  FAKE_SLICE=$c run "$tmp/out"
+  check "a slice left $c after the loss fails" has "$lost"
+done
 
 run "$tmp/none"
 check "a directory without a demo run is a usage error" test "$rc" -eq 2

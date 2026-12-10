@@ -41,9 +41,10 @@
 # While its block is
 # still tainted, dra-voip-node leaves the worker, the worker's state.db is
 # removed and the node comes back: the EndpointOwnership remembers that the
-# block was granted, so the node stops on row 9 of the reconcile table
-# before it registers and writes no slice. The worker's slices that list
-# the block, before and after, go to OUT_DIR/slices-before-loss.json and
+# block was granted, so the node does not trust its new state.db. It
+# Quarantines the block with a new BlockQuarantine and publishes it again
+# with that taint. The worker's slices that list the block, before and
+# after, go to OUT_DIR/slices-before-loss.json and
 # OUT_DIR/slices-after-loss.json. Each check goes to OUT_DIR/failures.txt.
 # The cluster is deleted at the end. CONTAINER_RUNTIME selects podman
 # (default) or docker, as in hack/demo/demo.sh.
@@ -216,35 +217,30 @@ epochs=$("${kubectl[@]}" get relayepochs -o json | jq --arg c "$claim" '[.items[
 
 say "the node's records lost"
 eo=$(worker_eo)
-record=$(jq -r '.metadata.name' <<<"$eo")
 device=$(jq -r '.spec.blocks[0].name' <<<"$eo")
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type merge \
   -p '{"spec":{"template":{"spec":{"nodeSelector":{"dra.voip/demo":"away"}}}}}'
 "${kubectl[@]}" wait -n dra-voip-system --for=delete pod -l app.kubernetes.io/name=dra-voip-node --timeout=120s
 # What the node wrote last stays in the API after it left.
 granted_slices >"$out/slices-before-loss.json"
-jq -e 'any(.[]; .device.taints // [] | length > 0)' "$out/slices-before-loss.json" >/dev/null ||
-  fail "$worker lists $device without taints before the loss, so the check below cannot fail; see $out/slices-before-loss.json"
+quarantines() {
+  "${kubectl[@]}" get blockquarantines -o json |
+    jq --arg n "$worker" --arg d "$device" '[.items[] | select(.spec.node == $n and .spec.block == $d)] | length'
+}
+before=$(quarantines)
 "$runtime" exec "$worker" rm /var/lib/dra-voip/state.db
 "${kubectl[@]}" patch -n dra-voip-system daemonset/dra-voip-node --type json \
   -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/dra.voip~1demo"}]'
 # Its record in the API says that this incarnation wrote it, and
-# state.db has none: the local state went back.
-want="record $record: reconcile row 9 is not handled yet"
+# state.db has none: the local state went back. The node comes back and
+# Quarantines the record's blocks, each with a new BlockQuarantine, and
+# publishes them again with that taint.
 tries=60
-until stopped=$("${kubectl[@]}" get pods -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node -o json |
-  jq -r --arg n "$worker" 'first(.items[] | select(.spec.nodeName == $n) | .status.containerStatuses[]? |
-    (.state.terminated // .lastState.terminated // empty) | .message // .reason)') && [[ -n $stopped ]]; do
-  ((--tries)) || fail "dra-voip-node did not come back on $worker and stop within 120 s"
+until (($(quarantines) > before)) && granted_slices >"$out/slices-after-loss.json" &&
+  jq -e --slurpfile before "$out/slices-before-loss.json" 'any(.[]; . as $s | ($before[0] | all(.resourceVersion != $s.resourceVersion)) and
+    any(.device.taints[]?; .key == "dra.voip/state" and .value == "Quarantined"))' "$out/slices-after-loss.json" >/dev/null; do
+  ((--tries)) || fail "dra-voip-node did not come back on $worker and Quarantine $device within 120 s; see $out/slices-after-loss.json"
   sleep 2
 done
 "${kubectl[@]}" logs -n dra-voip-system -l app.kubernetes.io/name=dra-voip-node --tail=-1 >"$out/node-after-loss.log" || true
-[[ $stopped == "$want" ]] || fail "dra-voip-node stopped with \"$stopped\", not \"$want\"; see $out/node-after-loss.log"
-granted_slices >"$out/slices-after-loss.json"
-compare=(--slurpfile before "$out/slices-before-loss.json" "$out/slices-after-loss.json")
-jq -e '($before[0] | map(.device.taints // []) | add // []) as $t | all(.[]; .device.taints // [] | contains($t))' "${compare[@]}" >/dev/null ||
-  fail "$worker shows $device without the taints it had; see $out/slices-after-loss.json"
-# A slice deleted since is no new write.
-jq -e 'all(.[]; . as $s | $before[0] | any(.name == $s.name and .resourceVersion == $s.resourceVersion))' "${compare[@]}" >/dev/null ||
-  fail "$worker publishes $device again after losing its records; see $out/slices-before-loss.json and $out/slices-after-loss.json"
 say "done"
