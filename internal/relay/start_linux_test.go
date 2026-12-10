@@ -172,6 +172,20 @@ func TestAuthorizeStopsWithContext(t *testing.T) {
 	})
 }
 
+func TestCancelEndsAttempt(t *testing.T) {
+	// At 116 s no retry fits in the budget any more.
+	for _, at := range []time.Duration{time.Second, 116 * time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(at, cancel)
+			n := &node{replies: []any{nil}, start: time.Now()}
+			if _, _, err := Authorize(ctx, n.dial); !errors.Is(err, context.Canceled) || time.Since(n.start) != at {
+				t.Errorf("cancel at %v: %v after %v", at, err, time.Since(n.start))
+			}
+		})
+	}
+}
+
 func reuseAddr(fd uintptr) (int, error) {
 	return syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR)
 }

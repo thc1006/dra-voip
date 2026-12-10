@@ -39,8 +39,8 @@ const (
 
 // Authorize asks dra-voip-node for an epoch on connections from dial. It
 // retries Unavailable and failed connections; any other result ends it,
-// and so does the end of retryBudget or of ctx's deadline, even during an
-// attempt. The connection it returns holds the epoch while it stays open.
+// and so does the end of retryBudget or of ctx, even during an attempt.
+// The connection it returns holds the epoch while it stays open.
 func Authorize(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, string, error) {
 	end := time.Now().Add(retryBudget)
 	actx, cancel := context.WithDeadline(ctx, end)
@@ -53,6 +53,9 @@ func Authorize(ctx context.Context, dial func(context.Context) (net.Conn, error)
 		}
 		if c != nil {
 			_ = c.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
 		}
 		if err == nil {
 			err = fmt.Errorf("%s: %s", r.Result, r.Detail)
@@ -73,7 +76,7 @@ func Authorize(ctx context.Context, dial func(context.Context) (net.Conn, error)
 }
 
 // AuthorizeOnce sends one AuthorizeStart and reads the reply within
-// authority.RequestTimeout and before ctx's deadline.
+// authority.RequestTimeout and before ctx ends.
 func AuthorizeOnce(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, authority.Reply, error) {
 	var r authority.Reply
 	c, err := dial(ctx)
@@ -87,6 +90,8 @@ func AuthorizeOnce(ctx context.Context, dial func(context.Context) (net.Conn, er
 	if err := c.SetDeadline(deadline); err != nil {
 		return c, r, err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	defer stop()
 	if _, err := c.Write(authority.EncodeRequest(authority.Request{V: 1, Op: authority.OpAuthorizeStart})); err != nil {
 		return c, r, err
 	}
@@ -99,6 +104,11 @@ func AuthorizeOnce(ctx context.Context, dial func(context.Context) (net.Conn, er
 	}
 	if r.Op != authority.OpAuthorizeStart {
 		return c, r, fmt.Errorf("reply to op %q", r.Op)
+	}
+	// A reply read as ctx ends is too late, and the AfterFunc could still
+	// set its deadline after the one below.
+	if !stop() {
+		return c, r, ctx.Err()
 	}
 	return c, r, c.SetDeadline(time.Time{})
 }
