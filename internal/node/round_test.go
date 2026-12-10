@@ -1,0 +1,128 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package node
+
+import (
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// transferHere adds an owner of incarnation 2 on this machine to the
+// record, as dra-voip-plan transfer does.
+func (tn *testNode) transferHere() {
+	tn.api.mu.Lock()
+	defer tn.api.mu.Unlock()
+	tn.api.eo.Spec.Owners = append(tn.api.eo.Spec.Owners, v1alpha1.Owner{MachineUUID: testMachine, NodeName: tn.NodeName, Incarnation: 2})
+	tn.api.put(tn.api.eo.Status)
+}
+
+// A transfer while the node runs takes row 7 in one round, with the
+// Reconciler still at the incarnation of the start.
+func TestReconcileRoundTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	if err := tn.reconcileRound(t.Context()); err != nil {
+		t.Fatalf("round after the transfer: %v", err)
+	}
+	if g, err := tn.gen(t); err != nil || g.Incarnation != 2 || g.AckedGen != 1 {
+		t.Errorf("record %+v, %v; want incarnation 2 at generation 1", g, err)
+	}
+	if b := tn.block(t); b.State != "Quarantined" {
+		t.Errorf("block %s is %q, want Quarantined", testBlock, b.State)
+	}
+	if st := tn.api.eo.Status; st.WriterIncarnation != 2 || st.Generation != 1 {
+		t.Errorf("external status %+v; want generation 1 written by incarnation 2", st)
+	}
+	for _, bq := range tn.bqs.objs {
+		if bq.Spec.Reason != "TransferInit" {
+			t.Errorf("BlockQuarantine for %s, want TransferInit", bq.Spec.Reason)
+		}
+	}
+	if len(tn.bqs.objs) != 1 {
+		t.Errorf("%d BlockQuarantines, want 1", len(tn.bqs.objs))
+	}
+}
+
+// relayEpochSpec takes the incarnation from state.db, so that it reads
+// nothing a round's row 7 CAS writes, under the external lock, in the
+// Reconciler.
+func TestRelayEpochSpecBesideTransfer(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.transferHere()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := tn.reconcileRound(t.Context()); err != nil {
+			t.Errorf("round after the transfer: %v", err)
+		}
+	}()
+	e := state.Epoch{Block: testBlock, ClaimUID: testUID}
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		// The new record has no block until the isolation; only the
+		// reads matter here.
+		_ = tn.Ledger.view(func(tx *ledgerTx) error {
+			_, err := tn.relayEpochSpec(tx.tx, ids.EpochID{3}, e)
+			return err
+		})
+	}
+}
+
+// The running node takes row 7 after a transfer, without a restart, and
+// publishes its block with a taint.
+func TestRunTransferWithoutRestart(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	tn.transferHere()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		tn.api.mu.Lock()
+		st := tn.api.eo.Status
+		tn.api.mu.Unlock()
+		if st.WriterIncarnation == 2 && st.Generation == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status %+v 10 s after the transfer, want generation 1 written by incarnation 2", st)
+		}
+	}
+	r.tainted(t)
+	select {
+	case err := <-r.done:
+		r.done <- err
+		t.Fatalf("Run ended: %v", err)
+	default:
+	}
+}
