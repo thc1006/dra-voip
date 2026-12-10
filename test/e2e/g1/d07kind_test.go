@@ -20,6 +20,7 @@ package g1
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -52,6 +53,9 @@ func (k *caseRun) d07(variant string) []Observation {
 	k.inventory()
 	rl := k.relayOn(worker)
 	k.snapshot("1-running")
+	if variant == "force-delete-window" {
+		return []Observation{k.stale(worker, rl)}
+	}
 	r := Recovery{Node: worker, Conflict: variant != "removed-same-boot", Kill: variant == "corrupt"}
 	eo := k.record(worker)
 	for _, b := range eo.Spec.Blocks {
@@ -98,6 +102,60 @@ func (k *caseRun) d07(variant string) []Observation {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
 	}
 	return obs
+}
+
+// stale runs force-delete-window: while dra-voip-node is off node,
+// relay-1's Pod and claim are force-deleted, and a Pod that only sleeps,
+// bound to node, gets a claim whose allocation and reservation the test
+// writes as relay-1's block, as the scheduler would not give a tainted
+// block. Then dra-voip-node comes
+// back. The claim is written before, so that kubelet may prepare it
+// before it sends the Unprepare of relay-1's claim.
+func (k *caseRun) stale(node string, rl Relay) Observation {
+	block := rl.Claim.Status.Allocation.Devices.Results[0].Device
+	c := check{kind: "d07-stale-holder-kept"}
+	if !k.nodeAway(node, true) {
+		c.voidf("precondition", "dra-voip-node did not leave %s in 120 s", node)
+		return c.done()
+	}
+	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--grace-period=0", "--force"); err != nil {
+		k.t.Fatal(err)
+	}
+	gone := func() bool {
+		var cl resourceapi.ResourceClaim
+		return k.get(&cl, "-n", "voip-ns1", "resourceclaim", rl.Claim.Name) != nil
+	}
+	if _, ok := waitFor(60*time.Second, gone); !ok {
+		k.t.Fatalf("relay-1's claim %s was still there 60 s after relay-1's delete", rl.Claim.Name)
+	}
+	k.snapshot("2-deleted")
+	k.sleeper(node, k.c.images[3], true)
+	var taker Relay
+	if _, ok := waitFor(60*time.Second, func() bool { var ok bool; taker, ok = k.relay("voip-ns1", "sleeper"); return ok }); !ok {
+		k.t.Fatal("the sleeper had no claim in 60 s")
+	}
+	reserved := []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "sleeper", UID: taker.Pod.UID}}
+	alloc, err := json.Marshal(map[string]any{"status": map[string]any{"reservedFor": reserved, "allocation": resourceapi.AllocationResult{
+		Devices: resourceapi.DeviceAllocationResult{Results: []resourceapi.DeviceRequestAllocationResult{
+			{Request: "endpoint", Driver: "dra.voip", Pool: node, Device: block}}},
+		NodeSelector: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchFields: []corev1.NodeSelectorRequirement{
+			{Key: "metadata.name", Operator: corev1.NodeSelectorOpIn, Values: []string{node}}}}}}}}})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	out, err := k.c.kubectl("patch", "-n", "voip-ns1", "resourceclaim", taker.Claim.Name, "--subresource", "status", "--type", "merge", "-p", string(alloc))
+	k.save("allocation", "harness-log", "allocation.txt", out)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.nodeAway(node, false)
+	if _, ok := waitFor(180*time.Second, func() bool { return k.nodeStarted(node) }); !ok {
+		c.voidf("precondition", "dra-voip-node did not start again on %s", node)
+		return c.done()
+	}
+	waitFor(180*time.Second, func() bool { taker, _ = k.relay("voip-ns1", "sleeper"); return ready(taker.Pod) })
+	k.snapshot("3-taken")
+	return StaleHolder(k.logs()[node], block, string(rl.Claim.UID), string(taker.Claim.UID))
 }
 
 // record returns node's EndpointOwnership, the one whose last owner it is.

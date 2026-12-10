@@ -53,7 +53,7 @@ func (k *caseRun) d01(variant string) []Observation {
 	name := "relay-1"
 	if variant == "sandbox-recreate" {
 		name = "sleeper"
-		k.sleeper(worker, k.c.images[3])
+		k.sleeper(worker, k.c.images[3], false)
 	} else {
 		if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
 			k.t.Fatal(err)
@@ -121,8 +121,10 @@ func (k *caseRun) replay(node string, claim resourceapi.ResourceClaim) [][]byte 
 }
 
 // sleeper turns admission off and runs, in voip-ns1 on node, a Pod that
-// only sleeps, with a claim from a template of its own.
-func (k *caseRun) sleeper(node, image string) {
+// only sleeps, with a claim from a template of its own. A bound Pod
+// names node itself, so the scheduler neither places it nor allocates
+// its claim.
+func (k *caseRun) sleeper(node, image string, bound bool) {
 	k.admissionOff()
 	t := resourceapi.ResourceClaimTemplate{TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceClaimTemplate"},
 		ObjectMeta: metav1.ObjectMeta{Name: "sleeper", Namespace: "voip-ns1"},
@@ -131,6 +133,9 @@ func (k *caseRun) sleeper(node, image string) {
 		Spec: corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelHostname: node}, Containers: []corev1.Container{{Name: "sleep", Image: image,
 			Command: []string{"sleep", "infinity"}, Resources: corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: "endpoint"}}}}},
 			ResourceClaims: []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimTemplateName: new("sleeper")}}}}
+	if bound {
+		p.Spec.NodeSelector, p.Spec.NodeName = nil, node
+	}
 	k.apply("sleeper", t, p)
 }
 

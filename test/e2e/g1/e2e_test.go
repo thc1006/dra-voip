@@ -61,7 +61,7 @@ var cases = []struct {
 	{"D02", d02Variants, nil, (*caseRun).d02},
 	{"D05", d05Variants, nil, (*caseRun).d05},
 	{"D06", d06Variants, nil, (*caseRun).d06},
-	{"D07", d07Variants, []string{"force-delete-window"}, (*caseRun).d07},
+	{"D07", d07Variants, nil, (*caseRun).d07},
 	{"D09-MVP", d09Variants, nil, (*caseRun).d09},
 	{"D10", d10Variants, nil, (*caseRun).d10},
 }
