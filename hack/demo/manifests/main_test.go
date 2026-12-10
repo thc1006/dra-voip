@@ -52,11 +52,8 @@ func TestManifests(t *testing.T) {
 	}
 
 	e := eo.Spec.Blocks[0]
-	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
-		MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority,
-		GateIngress:  endpoint.RawListener{Transport: e.GateIngress.Transport, BindIP: e.GateIngress.BindIP, Port: int64(e.GateIngress.Port)},
-		RelayBackend: endpoint.RawListener{Transport: e.RelayBackend.Transport, BindIP: e.RelayBackend.BindIP, Port: int64(e.RelayBackend.Port)}})
-	if err != nil || e.Name != endpoint.DeviceName(b) || eo.Name != "demo.10.89.0.3" || e.GateIngress.Port != 25001 || e.RelayBackend.BindIP != "127.0.0.1" {
+	_, err := endpoint.ParseBlockEntry(eo.Spec, e)
+	if err != nil || eo.Name != "demo.10.89.0.3" || e.GateIngress.Port != 25001 || e.RelayBackend.BindIP != "127.0.0.1" {
 		t.Errorf("record %+v, %v", eo, err)
 	}
 	if o := eo.Spec.Owners; len(o) != 1 || o[0].NodeName != worker || o[0].MachineUUID != machine || o[0].Incarnation != 1 || o[0].Reason != "enroll" {
@@ -82,13 +79,40 @@ func TestManifestsBlocks(t *testing.T) {
 		t.Fatalf("%d blocks, want 2", len(eo.Spec.Blocks))
 	}
 	e := eo.Spec.Blocks[1]
-	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: eo.Spec.Realm, LocalIP: eo.Spec.LocalIP, AdvertisedIP: e.AdvertisedIP,
-		MediaFirst: e.MediaFirst, MediaLast: e.MediaLast, KamailioSetID: int64(e.KamailioSetID), Authority: e.Authority,
-		GateIngress:  endpoint.RawListener{Transport: e.GateIngress.Transport, BindIP: e.GateIngress.BindIP, Port: int64(e.GateIngress.Port)},
-		RelayBackend: endpoint.RawListener{Transport: e.RelayBackend.Transport, BindIP: e.RelayBackend.BindIP, Port: int64(e.RelayBackend.Port)}})
-	if err != nil || e.Name != endpoint.DeviceName(b) || e.Name == eo.Spec.Blocks[0].Name || e.MediaFirst != 20256 || e.MediaLast != 20511 ||
+	_, err := endpoint.ParseBlockEntry(eo.Spec, e)
+	if err != nil || e.Name == eo.Spec.Blocks[0].Name || e.MediaFirst != 20256 || e.MediaLast != 20511 ||
 		e.GateIngress.Port != 25002 || e.RelayBackend.Port != 26002 {
 		t.Errorf("second block %+v, %v", e, err)
+	}
+}
+
+// TestManifestsCollisions places every generated block, in order, through
+// the planner's collision check.
+func TestManifestsCollisions(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if rc := cli(append([]string{"-blocks", "8"}, args...), &stdout, &stderr); rc != 0 {
+		t.Fatalf("exit %d, stderr %q", rc, stderr.String())
+	}
+	var placed []endpoint.Placed
+	for _, doc := range strings.Split(strings.TrimPrefix(stdout.String(), "---\n"), "---\n") {
+		var eo v1alpha1.EndpointOwnership
+		if err := yaml.UnmarshalStrict([]byte(doc), &eo); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range eo.Spec.Blocks {
+			b, err := endpoint.ParseBlockEntry(eo.Spec, e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := endpoint.Placed{Node: eo.Spec.Owners[0].NodeName, Name: e.Name, Block: b}
+			if cs := endpoint.Collisions(placed, nil, p); len(cs) > 0 {
+				t.Errorf("block %s of %s, set %d: %v; want no collision", e.Name, eo.Name, e.KamailioSetID, cs)
+			}
+			placed = append(placed, p)
+		}
+	}
+	if len(placed) != 16 {
+		t.Errorf("%d blocks, want 16", len(placed))
 	}
 }
 

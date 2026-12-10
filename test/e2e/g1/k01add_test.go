@@ -133,9 +133,9 @@ func TestNextBlock(t *testing.T) {
 	// Two workers with a block each, made as the demo makes them.
 	var records []v1alpha1.EndpointOwnership
 	var existing []endpoint.Placed
-	for _, w := range []struct{ node, ip string }{{"worker", "10.89.3.2"}, {"worker2", "10.89.3.3"}} {
+	for i, w := range []struct{ node, ip string }{{"worker", "10.89.3.2"}, {"worker2", "10.89.3.3"}} {
 		spec := v1alpha1.EndpointOwnershipSpec{Realm: "demo", LocalIP: w.ip, IPFamily: "IPv4", Owners: []v1alpha1.Owner{{NodeName: w.node}}}
-		e := v1alpha1.BlockEntry{AdvertisedIP: w.ip, MediaFirst: 20000, MediaLast: 20255, KamailioSetID: 1, Authority: "dra",
+		e := v1alpha1.BlockEntry{AdvertisedIP: w.ip, MediaFirst: 20000, MediaLast: 20255, KamailioSetID: int32(i + 1), Authority: "dra",
 			GateIngress:  v1alpha1.ListenerSpec{Transport: "UDP", BindIP: w.ip, Port: 25001},
 			RelayBackend: v1alpha1.ListenerSpec{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001}}
 		b, _ := endpoint.ParseBlockEntry(spec, e) // fails only for the name, not set yet
