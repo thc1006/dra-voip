@@ -32,16 +32,19 @@ import (
 	"syscall"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/g0a/cli"
 	"github.com/thc1006/dra-voip/test/media/g0b"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/suite"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST] [-purpose check]
+const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST] [-purpose P]
        g0run suite capture -dir DIR -oracle FILE [-- VARIANT-FLAGS...]
        g0run suite analyze -dir DIR [-oracle FILE]
 
@@ -54,30 +57,39 @@ directory under DIR, named by the suite ID, writes its suite.json and
 prints the directory. FILE must be approved; with -allow-unapproved,
 the suite goes under _output/scratch instead. With -only, the suite
 runs only the items LIST names, comma-separated, each as CASE for all
-its variants or as CASE/VARIANT.
+its variants or as CASE/VARIANT. With -purpose calibration, a G0a suite
+is a calibration batch instead: five rounds, each in an order shuffled
+by seed N, of four runs of M01 and one of each M20 variant and of T2.
 
 suite capture runs, in order, each run of a G0a suite in DIR that is not
 captured yet, as g0run variant -out-root DIR runs it with
-VARIANT-FLAGS, and records its run ID in suite.json. FILE must be the
-suite's oracle. A run that leaves no run directory stops the capture; a
-later capture goes on from that run.
+VARIANT-FLAGS, with -purpose calibration in a calibration suite, and
+records its run ID in suite.json. FILE must be the suite's oracle. A run
+that leaves no run directory stops the capture; a later capture goes on
+from that run.
 
 suite analyze analyzes each captured run of the suite in DIR, records
 in suite.json what follows it, adds the reruns it needs for the next
 capture, and lists the run's files in DIR/SHA256SUMS. labctl suite
 captures the runs of a g0b suite, and suite analyze judges each with
 the suite's oracle FILE and writes the judgments to its run.json. No
-analyzer judges a G0a run yet, so each is recorded as not judged.
+analyzer judges a G0a run yet, so each is recorded as not judged. In a
+calibration suite, it measures each run with the suite's oracle FILE
+into the run's calib.json, which g0run calibrate reads.
 
 Exit status: 0 on success, 1 on an error, 2 for a usage error.`
 
 // runVariant is g0run variant, a seam for tests.
 var runVariant = cli.Run
 
-// captureRun captures run r of a suite in dir with g0run variant.
-func captureRun(oracleFile string, flags []string, stdout, stderr io.Writer) suite.Capturer {
+// captureRun captures run r of a suite of purpose in dir with g0run
+// variant.
+func captureRun(oracleFile string, purpose runjson.Purpose, flags []string, stdout, stderr io.Writer) suite.Capturer {
 	return func(_ context.Context, dir string, r suite.Run) (runjson.RunID, error) {
 		args := []string{"variant", "-case", r.CaseID, "-variant", string(r.Variant), "-out-root", dir, "-oracle", oracleFile}
+		if purpose == "calibration" {
+			args = append(args, "-purpose", "calibration")
+		}
 		var out bytes.Buffer
 		// A failed check still leaves a run to analyze.
 		_ = runVariant(append(args, flags...), &out, stderr)
@@ -100,6 +112,9 @@ var analyzeRun suite.Analyzer = func(string) (baseline.RunResult, error) {
 
 // analyzeG0b is g0b.Analyze, a seam for tests.
 var analyzeG0b = g0b.Analyze
+
+// calibrateRun is offline.Calibrate, a seam for tests.
+var calibrateRun = offline.Calibrate
 
 func suiteMain(args []string, stdout, stderr io.Writer) int {
 	usage := func(err error) int {
@@ -128,8 +143,8 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 	case args[0] != "new":
 	case *env != "g0a-podman" && *env != "g0a-docker" && *env != "g0b":
 		err = fmt.Errorf("-env %q is not g0a-podman, g0a-docker or g0b", *env)
-	case *purpose != "baseline" && (*purpose != "check" || *env != "g0b"):
-		err = fmt.Errorf("-purpose %q is not baseline, or check of g0b", *purpose)
+	case *purpose != "baseline" && (*purpose != "check" || *env != "g0b") && (*purpose != "calibration" || *env == "g0b"):
+		err = fmt.Errorf("-purpose %q is not baseline, check of g0b or calibration of G0a", *purpose)
 	case *oracleFile == "":
 		err = errors.New("no -oracle")
 	case *allow == (*root != ""):
@@ -147,6 +162,9 @@ func suiteMain(args []string, stdout, stderr io.Writer) int {
 		items := baseline.Items(runjson.Environment(*env))
 		if *env == "g0b" {
 			items = slices.DeleteFunc(items, func(it baseline.Item) bool { return it.CaseID == "M01" })
+		}
+		if *purpose == "calibration" {
+			items = calibrationItems(items)
 		}
 		if *only != "" {
 			if items, err = suite.Only(items, *only); err != nil {
@@ -168,9 +186,13 @@ func newSuite(stdout io.Writer, env runjson.Environment, purpose runjson.Purpose
 		return err
 	}
 	s := suite.Suite{ID: g0a.NewRunID(), Environment: env, Purpose: purpose, Seed: seed, OracleSHA256: sum, Unapproved: !approved}
-	s.Runs = suite.Plan(items, 3, seed)
-	if env == "g0b" {
+	switch {
+	case purpose == "calibration":
+		s.Runs = suite.Plan(items, 5, seed)
+	case env == "g0b":
 		s.Runs = suite.Groups(items, 3, seed)
+	default:
+		s.Runs = suite.Plan(items, 3, seed)
 	}
 	if !approved {
 		root = suite.Scratch
@@ -202,21 +224,22 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 	// itself down.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return suite.Capture(ctx, dir, captureRun(oracleFile, flags, stdout, stderr))
+	return suite.Capture(ctx, dir, captureRun(oracleFile, s.Purpose, flags, stdout, stderr))
 }
 
 // analyze analyzes the suite in dir: a g0b suite's runs with g0b.Analyze
-// and the suite's oracle, oracleFile.
+// and the suite's oracle, oracleFile, and a calibration suite's with
+// measureCalibration.
 func analyze(dir, oracleFile string) error {
 	s, err := suite.Load(dir)
 	if err != nil {
 		return err
 	}
-	if s.Environment != "g0b" {
+	if s.Environment != "g0b" && s.Purpose != "calibration" {
 		return suite.Analyze(dir, analyzeRun)
 	}
 	if oracleFile == "" {
-		return errors.New("a g0b suite needs -oracle")
+		return errors.New("a g0b or calibration suite needs -oracle")
 	}
 	p, sum, err := oracle.Load(oracleFile)
 	if err != nil {
@@ -225,5 +248,59 @@ func analyze(dir, oracleFile string) error {
 	if runjson.SHA256(sum) != s.OracleSHA256 {
 		return fmt.Errorf("%s has sha256 %s, but the suite's oracle has %s", oracleFile, sum, s.OracleSHA256)
 	}
+	if s.Purpose == "calibration" {
+		return measureCalibration(dir, s, p)
+	}
 	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
+}
+
+// calibrationItems are the items of a round of a G0a calibration batch:
+// M01 four times, and each M20 variant and T2 once.
+func calibrationItems(items []baseline.Item) []baseline.Item {
+	var out []baseline.Item
+	for _, it := range items {
+		switch it.CaseID {
+		case "M01":
+			out = append(out, it, it, it, it)
+		case "M20", "T2":
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// measureCalibration measures each run of the calibration suite s in
+// dir with oracle p into the run's calib.json, against the host state of
+// the suite's first run.
+func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
+	var first *calib.HostState
+	measure := func(run string, r suite.Run) (suite.Result, error) {
+		t := topology.G0a()
+		if r.Variant == "wrong-advertised-ip" {
+			i := slices.IndexFunc(t.Relays, func(x topology.Relay) bool { return x.Name == "relay-1" })
+			t.Relays[i].IP = g0a.WrongAdvertisedIP
+		}
+		c, h, err := calibrateRun(offline.Input{Dir: run, Oracle: p, Topology: t, Points: offline.G0aPoints}, first)
+		if err != nil {
+			return suite.Result{}, err
+		}
+		if first == nil {
+			first = &h
+		}
+		res := suite.Result{Decision: "keep", Why: "included in the batch"}
+		if !c.Included {
+			res.Why = "left out of the batch"
+		}
+		for _, why := range c.Reasons {
+			res.Reasons = append(res.Reasons, runjson.Reason(why))
+		}
+		return res, nil
+	}
+	// An earlier analyze may have measured the first run already.
+	if i := slices.IndexFunc(s.Runs, func(r suite.Run) bool { return r.RunID != "" }); i >= 0 && s.Runs[i].Result != nil {
+		if _, err := measure(filepath.Join(dir, string(s.Runs[i].RunID)), s.Runs[i]); err != nil {
+			return err
+		}
+	}
+	return suite.Measure(dir, measure)
 }

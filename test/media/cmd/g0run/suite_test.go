@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,9 @@ import (
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/calib"
 	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/suite"
 )
@@ -77,6 +80,7 @@ func TestSuiteNewRefusesUnapproved(t *testing.T) {
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile},
 		{"suite", "new", "-env", "g0a-podman", "-oracle", oracleFile, "-out-root", "out", "-allow-unapproved"},
 		{"suite", "new", "-env", "g0a-podman", "-purpose", "check", "-oracle", oracleFile, "-out-root", "out"},
+		{"suite", "new", "-env", "g0b", "-purpose", "calibration", "-oracle", oracleFile, "-out-root", "out"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if rc := run(args, &stdout, &stderr); rc != 2 {
@@ -248,5 +252,75 @@ func TestSuiteG0b(t *testing.T) {
 	s, _ = suite.Load(dir)
 	if !slices.Equal(analyzed, []string{filepath.Join(dir, "r1")}) || s.Runs[0].Result == nil {
 		t.Errorf("analyzed %q, result %+v; want r1 judged by g0b.Analyze", analyzed, s.Runs[0].Result)
+	}
+}
+
+// TestSuiteCalibration plans a calibration batch, captures it with g0run
+// variant -purpose calibration and measures each run against the first
+// run's host state, relay-1 at the wrong address in wrong-advertised-ip.
+func TestSuiteCalibration(t *testing.T) {
+	_, oracleFile := newScratchSuite(t)
+	var stdout, stderr bytes.Buffer
+	if rc := run([]string{"suite", "new", "-env", "g0a-podman", "-purpose", "calibration", "-oracle", oracleFile, "-allow-unapproved", "-seed", "7"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite new = %d, stderr %s", rc, &stderr)
+	}
+	dir := strings.TrimSpace(stdout.String())
+	s, _ := suite.Load(dir)
+	count := map[string]int{}
+	for _, r := range s.Runs {
+		count[r.CaseID+" "+string(r.Variant)]++
+	}
+	want := map[string]int{"M01 ": 20, "M20 port-block": 5, "M20 stop-relay": 5, "M20 wrong-advertised-ip": 5, "T2 ": 5}
+	if s.Purpose != "calibration" || !maps.Equal(count, want) {
+		t.Fatalf("suite %s of runs %v, want calibration of %v", s.Purpose, count, want)
+	}
+
+	old, oldCal := runVariant, calibrateRun
+	t.Cleanup(func() { runVariant, calibrateRun = old, oldCal })
+	var args []string
+	runVariant = func(a []string, _, _ io.Writer) int {
+		args = a
+		return 1 // no run directory: the capture stops
+	}
+	run([]string{"suite", "capture", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr)
+	if !slices.Contains(args, "-purpose") || args[slices.Index(args, "-purpose")+1] != "calibration" {
+		t.Errorf("g0run variant %q, want -purpose calibration", args)
+	}
+
+	var seen []string
+	calibrateRun = func(in offline.Input, first *calib.HostState) (calib.Run, calib.HostState, error) {
+		relay, _ := in.Topology.Relay(1)
+		seen = append(seen, fmt.Sprintf("%s %s %t", filepath.Base(in.Dir), relay.IP, first != nil))
+		if filepath.Base(in.Dir) == "r2" {
+			return calib.Run{Reasons: []string{"precondition/host-state: differs"}}, calib.HostState{}, nil
+		}
+		return calib.Run{Included: true}, calib.HostState{}, nil
+	}
+	s.Runs[0], s.Runs[1], s.Runs[2] = suite.Run{CaseID: "M01", Attempt: 1, RunID: "r1"}, suite.Run{CaseID: "M20", Variant: "wrong-advertised-ip", Attempt: 1, RunID: "r2"}, suite.Run{CaseID: "M01", Attempt: 1}
+	for _, id := range []string{"r1", "r2", "r3"} {
+		if err := os.Mkdir(filepath.Join(dir, id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+	}
+	s, _ = suite.Load(dir)
+	if r := s.Runs[1].Result; s.Runs[0].Result.Why != "included in the batch" || r.Why != "left out of the batch" || len(r.Reasons) != 1 {
+		t.Errorf("results %+v and %+v, want r1 included and r2 left out", s.Runs[0].Result, r)
+	}
+	s.Runs[2].RunID = "r3"
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite analyze again = %d, stderr %s", rc, &stderr)
+	}
+	// r1 again for its host state, then r3 against it.
+	if want := []string{"r1 10.77.10.11 false", "r2 192.0.2.1 true", "r1 10.77.10.11 false", "r3 10.77.10.11 true"}; !slices.Equal(seen, want) {
+		t.Errorf("measured %q, want %q", seen, want)
 	}
 }
