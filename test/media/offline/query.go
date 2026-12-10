@@ -159,7 +159,11 @@ func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups 
 			if missing {
 				j.Evidence = []string{point}
 			}
-			if err != nil {
+			// A payload that differs past the relay fails without the reply.
+			switch {
+			case err != nil && j.Result == judge.Fail:
+				j.Notes = append(j.Notes, g0a.QueryFile+": "+err.Error())
+			case err != nil:
 				j.Result, j.Reasons = judge.Void, []string{judge.ObservationNGQuery.Reason(g0a.QueryFile + ": " + err.Error())}
 			}
 			out = append(out, j)
