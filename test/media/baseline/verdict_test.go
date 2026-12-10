@@ -241,8 +241,7 @@ func TestMissingKind(t *testing.T) {
 		{"M20", "port-block", without(judge.NegativeAudio), "no negative-audio judgment"},
 		{"M20", "stop-relay", without(judge.SenderEvidence), "no sender-evidence judgment"},
 		{"T1", "200ms", without(judge.WAVAnchors), "no wav-anchors judgment"},
-		// T1 and T2 declare timing; T2 also its negative control.
-		{"T1", "200ms", without(judge.Timing), "no timing judgment"},
+		// T2 declares its negative control beside timing.
 		{"T2", "", without(judge.NegativeArrival), "no negative-arrival judgment"},
 	} {
 		it := item(t, c.caseID, c.variant)
@@ -278,6 +277,24 @@ func TestMissingKind(t *testing.T) {
 	// A self-test needs only its declared checks.
 	if o, why := Outcome(item(t, "selftest", "2"), Seen{Judgments: []judge.Judgment{sdpFail}}); !o.Holds {
 		t.Errorf("self-test 2 with only sdp: %+v (%s), want it to hold", o, why)
+	}
+}
+
+// TestTimingNotJudged does not count a run of an item that declares
+// timing, which no analyzer judges yet, unless a failure undoes it.
+func TestTimingNotJudged(t *testing.T) {
+	for _, c := range []struct{ caseID, variant string }{{"T1", "0ms"}, {"T1", "200ms"}, {"T1", "2000ms"}, {"T2", ""}} {
+		it := item(t, c.caseID, c.variant)
+		js := slices.DeleteFunc(judged(jd(judge.NegativeArrival, judge.Holds)), func(j judge.Judgment) bool { return j.Kind == judge.Timing })
+		o, _ := Outcome(it, Seen{Judgments: js, Premises: it.Premises})
+		if o.Holds || len(o.NotCounted) != 1 || judge.KeyOf(string(o.NotCounted[0])) != judge.ExecutionNotJudged {
+			t.Errorf("%s %s without timing: %+v, want not counted as not judged", c.caseID, c.variant, o)
+		}
+	}
+	it := item(t, "T1", "200ms")
+	js := append(slices.DeleteFunc(judged(), func(j judge.Judgment) bool { return j.Kind == judge.Timing }), sdpFail)
+	if o, _ := Outcome(it, Seen{Judgments: js}); o.NotCounted != nil {
+		t.Errorf("T1 with an sdp failure: %+v, want the failure counted", o)
 	}
 }
 
