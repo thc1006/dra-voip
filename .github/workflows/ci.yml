@@ -647,6 +647,87 @@ jobs:
       - name: Show the node image record
         run: jq . "$RUNNER_TEMP/kind/node-image.json"
 
+  # Runs the G1 demo, make demo and then hack/demo/failures.sh on the
+  # cluster it keeps, on the runner's docker, and uploads the text records
+  # it writes; no image. A job of its own, since kind is one of ci-ok's
+  # needs: the demo joins them once it has passed 10 times in a row on
+  # main. The node image cannot leave the kind job, so it is built again.
+  demo:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    # The kind job's 55 minutes, and 35 for the images and the demo.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      CONTAINER_RUNTIME: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go images vendor their modules here, and the demo runs Go code.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install kind
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error \
+            --retry 3 --output "$RUNNER_TEMP/bin/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/bin/kind" |
+            sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # Where the demo looks for it.
+      - name: Build the kind node image
+        run: hack/kind/build-node-image.sh _output/kind-node
+      - name: Build the pjsua and RTPengine images
+        run: hack/build-images.sh pjsua rtpengine
+      - name: Build the Go images
+        run: hack/build-images.sh dra-voip-node voip-controller voip-relay
+      - name: Pull the Kamailio image
+        run: |
+          image=$(sed -n 's/^const Image = "\(.*\)"$/\1/p' test/media/kamailiocfg/kamailiocfg.go)
+          if [[ $image != ghcr.io/kamailio/kamailio-ci:*@sha256:* ]]; then
+            echo "::error::no pinned image in test/media/kamailiocfg/kamailiocfg.go"
+            exit 1
+          fi
+          docker pull "$image"
+      # The demo fails a run during which the host loaded kernel modules.
+      # These are the ones docker hosts loaded in their first demo.
+      - name: Load the kernel modules the demo needs
+        run: |
+          sudo modprobe -a inet_diag ip_tables ipt_REJECT nf_conntrack_netlink nf_reject_ipv4 \
+            nfnetlink_acct nfnetlink_queue nft_ct nft_queue tcp_diag udp_diag veth xt_comment \
+            xt_nat xt_nfacct xt_statistic
+      - name: Run the demo
+        id: demo
+        env:
+          DEMO_KEEP: '1'
+        run: make demo
+      # The demo's run directory is the only one under _output/demo.
+      - name: Show the failures the G1 objects stop
+        if: steps.demo.outcome == 'success'
+        run: hack/demo/failures.sh _output/demo/*/
+      - name: Upload the demo records
+        if: ${{ !cancelled() && steps.demo.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            _output/demo/*/steps.txt
+            _output/demo/*/failures.txt
+            _output/demo/*/summary/
+          if-no-files-found: error
+          retention-days: 14
+      # failures.sh deletes it too, but runs only after a passing demo.
+      - name: Delete the cluster
+        if: always() && steps.demo.outcome != 'skipped'
+        run: hack/kind/cluster.sh delete dravoip-g1-demo _output/demo/*/cluster
+
   dco:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
