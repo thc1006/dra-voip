@@ -170,10 +170,8 @@ func TestNewDBWithMarker(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	var got Marker
-	if err := db.View(func(tx *bolt.Tx) error {
-		k := []byte{0, 0, 0, 0, 0, 0, 0, 1}
-		return openJSON(bs("markers"), k, getValue(tx, bs("markers"), k), KindMarker, &got)
-	}); err != nil || got != testMarker {
-		t.Errorf("marker %+v, %v; want %+v", got, err, testMarker)
+	var ok bool
+	if err := View(db, func(tx *LocalTx) (err error) { got, ok, err = tx.Marker(); return err }); err != nil || !ok || got != testMarker {
+		t.Errorf("marker %+v, %t, %v; want %+v", got, ok, err, testMarker)
 	}
 }

@@ -142,6 +142,16 @@ func readMetaBinary(tx *bolt.Tx, key string) ([]byte, error) {
 	return payload, err
 }
 
+// Marker returns the newest marker, of the database this one replaced.
+func (l *LocalTx) Marker() (Marker, bool, error) {
+	var m Marker
+	k, v := l.tx.Bucket([]byte("markers")).Cursor().Last()
+	if k == nil {
+		return m, false, nil
+	}
+	return m, true, openJSON(bs("markers"), k, v, KindMarker, &m)
+}
+
 // putMarker adds a marker under the next sequence number.
 func putMarker(tx *bolt.Tx, m Marker) (uint64, error) {
 	var seq uint64 = 1
