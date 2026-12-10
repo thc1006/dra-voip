@@ -36,7 +36,7 @@ type VariantRun struct {
 }
 
 // Save writes b to path in the run directory dir and lists it in the
-// run's files.
+// run's files, in place of an earlier listing of path.
 func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path string, b []byte) error {
 	name := filepath.Join(dir, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
@@ -45,6 +45,7 @@ func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path
 	if err := os.WriteFile(name, b, 0o644); err != nil {
 		return err
 	}
+	r.Files = slices.DeleteFunc(r.Files, func(f runjson.File) bool { return f.Path == runjson.RelPath(path) })
 	r.Files = append(r.Files, runjson.File{ID: id, Kind: kind, Path: runjson.RelPath(path),
 		SHA256: runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))), Bytes: int64(len(b))})
 	return nil

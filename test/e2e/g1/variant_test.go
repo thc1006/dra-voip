@@ -87,3 +87,18 @@ func TestSaveWaitError(t *testing.T) {
 		t.Errorf("kept %q (%v), files %+v, want the error as harness log wait-config-dir", b, err, r.Files)
 	}
 }
+
+func TestSaveAgain(t *testing.T) {
+	dir := t.TempDir()
+	var r VariantRun
+	for _, b := range []string{"abc", "x"} {
+		if err := r.Save(dir, "state-db-commit", "state-db", "state-commit.db", []byte(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := runjson.File{ID: "state-db-commit", Kind: "state-db", Path: "state-commit.db",
+		SHA256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", Bytes: 1}
+	if len(r.Files) != 1 || r.Files[0] != want {
+		t.Errorf("files: got %+v, want %+v", r.Files, want)
+	}
+}
