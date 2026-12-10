@@ -17,8 +17,16 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
 )
 
 // Request is a request sent to the API server to see what admission does
@@ -54,4 +62,123 @@ func Rejects(requests []Request) Observation {
 		c.voidf("observation-requirement", "no request was sent")
 	}
 	return c.done()
+}
+
+// Shared is what K04's watch-negative control saw. With the binding of
+// the policy that denies it deleted (Unbound), a second Pod names
+// relay-1's claim and runs on relay-1's node. Before is the claim before
+// the second Pod, and Claims its versions that a watch saw from then
+// until End, without a break if Whole. Journal is kubelet's journal of
+// the node in journalctl's short-iso-precise form, and Record the record
+// of the node's dra-voip-node at End, whose last event before the second
+// Pod was made is Mark.
+type Shared struct {
+	Unbound bool
+	Node    string
+	Second  corev1.Pod
+	Before  resourceapi.ResourceClaim
+	Claims  []resourceapi.ResourceClaim
+	Whole   bool
+	Journal string
+	Record  []events.Event
+	Mark    events.Event
+	End     time.Time
+}
+
+// NoSecondPrepare judges k04-no-second-prepare: a version of the claim
+// is reserved for the second Pod too, every version keeps its device,
+// and from the second Pod
+// on neither kubelet's journal nor dra-voip-node's record shows a
+// Prepare of the claim. A second Pod that does not share the claim as
+// set up voids it and nothing else is judged; a journal that does not
+// cover that time, or a record that does not go on from Mark without a
+// gap, voids it too.
+func NoSecondPrepare(s Shared) Observation {
+	c := check{kind: "k04-no-second-prepare"}
+	uid := string(s.Before.UID)
+	if !s.Unbound {
+		c.voidf("precondition", "the binding of relay-pods.dra.voip was still there")
+	}
+	if s.Second.Spec.NodeName != s.Node {
+		c.voidf("precondition", "the second Pod is on %q, not on %s", s.Second.Spec.NodeName, s.Node)
+	}
+	if !s.Whole || !slices.ContainsFunc(s.Claims, func(cl resourceapi.ResourceClaim) bool {
+		return slices.ContainsFunc(cl.Status.ReservedFor, func(r resourceapi.ResourceClaimConsumerReference) bool { return r.UID == s.Second.UID })
+	}) {
+		c.voidf("precondition", "the watch of claim %s broke or never saw it reserved for the second Pod %s", uid, s.Second.UID)
+	}
+	if len(c.void) > 0 {
+		return c.done()
+	}
+	for _, cl := range s.Claims {
+		if b, a := device(s.Before), device(cl); b == "" || a != b {
+			c.fail("claim %s had device %q before the second Pod and %q at resourceVersion %s", uid, b, a, cl.ResourceVersion)
+		}
+	}
+	start := s.Second.CreationTimestamp.Time
+	calls, first, last := kubeletPrepares(s.Journal, uid)
+	if first.IsZero() || first.After(start) || last.Before(s.End) {
+		c.voidf("observation-requirement", "kubelet's journal runs from %s to %s, not over %s to %s", first, last, start, s.End)
+	}
+	for _, t := range calls {
+		if !t.Before(start) {
+			c.fail("kubelet called NodePrepareResources for claim %s at %s, after the second Pod was made", uid, t)
+		}
+	}
+	after, ok := since(s.Record, s.Mark)
+	if !ok {
+		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq)
+	}
+	for _, e := range after {
+		var d struct{ Claims []string }
+		if e.Kind == "prepare" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(d.Claims, uid) {
+			c.fail("dra-voip-node got a Prepare of claim %s in event %d", uid, e.Seq)
+		}
+	}
+	return c.done()
+}
+
+// device returns the pool and device of a claim's one allocated device,
+// or "".
+func device(cl resourceapi.ResourceClaim) string {
+	if a := cl.Status.Allocation; a != nil && len(a.Devices.Results) == 1 {
+		return a.Devices.Results[0].Pool + "/" + a.Devices.Results[0].Device
+	}
+	return ""
+}
+
+// kubeletPrepares returns the times of the lines of a kubelet journal,
+// in journalctl's short-iso-precise form, that call NodePrepareResources
+// for claim uid, and the times of its first and last lines.
+func kubeletPrepares(journal, uid string) (calls []time.Time, first, last time.Time) {
+	for l := range strings.Lines(journal) {
+		stamp, _, _ := strings.Cut(l, " ")
+		t, err := time.Parse("2006-01-02T15:04:05.999999Z07:00", stamp)
+		if err != nil {
+			continue
+		}
+		if first.IsZero() {
+			first = t
+		}
+		last = t
+		if strings.Contains(l, `"Calling NodePrepareResources rpc"`) && strings.Contains(l, `uid:\"`+uid+`\"`) {
+			calls = append(calls, t)
+		}
+	}
+	return calls, first, last
+}
+
+// since returns the events of record after mark, the last event of an
+// earlier read, or false unless record is one process's whole record
+// that still holds mark.
+func since(record []events.Event, mark events.Event) ([]events.Event, bool) {
+	for i, e := range record {
+		if e.Seq != uint64(i+1) {
+			return nil, false
+		}
+	}
+	if mark.Seq == 0 || uint64(len(record)) < mark.Seq || record[mark.Seq-1].Realtime != mark.Realtime {
+		return nil, false
+	}
+	return record[mark.Seq:], true
 }

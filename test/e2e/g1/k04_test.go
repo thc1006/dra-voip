@@ -17,7 +17,14 @@ limitations under the License.
 package g1
 
 import (
+	"fmt"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -45,6 +52,77 @@ func TestRejects(t *testing.T) {
 		{"control denied", []Request{second, {Name: "controller-pod", Control: true, Reply: byName}}, "void"},
 	} {
 		if o := Rejects(tc.requests); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+// journalLine is a line of kubelet's journal at t; with a claim, the
+// call of NodePrepareResources for it.
+func journalLine(t time.Time, claim string) string {
+	msg := "prober.go:120] \"Probe succeeded\""
+	if claim != "" {
+		msg = `dra_plugin.go:97] "Calling NodePrepareResources rpc" driverName="dra.voip" request="claims:{namespace:\"voip-ns1\"  uid:\"` + claim + `\"  name:\"relay-1-endpoint-x8llv\"}"`
+	}
+	return fmt.Sprintf("%s worker kubelet[268]: I1210 %s %s\n", t.Format("2006-01-02T15:04:05.000000-07:00"), t.Format("15:04:05.000000"), msg)
+}
+
+// shared returns a watch-negative control that holds: relay-1's claim c1
+// was prepared before the second Pod, at t0, and never after.
+func shared() Shared {
+	t0 := time.Date(2026, 12, 10, 2, 10, 0, 0, time.UTC)
+	claim := func(pods ...types.UID) resourceapi.ResourceClaim {
+		cl := running("relay-1", "worker", "a0").Claim
+		cl.UID = "c1"
+		cl.Status.ReservedFor = nil
+		for _, p := range pods {
+			cl.Status.ReservedFor = append(cl.Status.ReservedFor, resourceapi.ResourceClaimConsumerReference{Resource: "pods", UID: p})
+		}
+		return cl
+	}
+	second := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "second", UID: "second-uid", CreationTimestamp: metav1.NewTime(t0)}}
+	second.Spec.NodeName = "worker"
+	r := record("register", `{}`, "prepare", `{"claims":["c1"]}`, "prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`,
+		"authorize-result", `{"claim":"c1","result":"AlreadyAuthorized"}`)
+	return Shared{Unbound: true, Node: "worker", Second: second, Before: claim("relay-1-uid"), Whole: true,
+		Claims:  []resourceapi.ResourceClaim{claim("relay-1-uid"), claim("relay-1-uid", "second-uid"), claim("relay-1-uid")},
+		Journal: journalLine(t0.Add(-time.Minute), "") + journalLine(t0.Add(-50*time.Second), "c1") + journalLine(t0.Add(time.Minute), ""),
+		Record:  r, Mark: r[2], End: t0.Add(50 * time.Second)}
+}
+
+func TestNoSecondPrepare(t *testing.T) {
+	t0 := time.Date(2026, 12, 10, 2, 10, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		change func(*Shared)
+		want   runjson.JudgmentResult
+	}{
+		{"prepared once, before the second Pod", func(*Shared) {}, "holds"},
+		{"binding still there", func(s *Shared) { s.Unbound = false }, "void"},
+		{"second Pod on another node", func(s *Shared) { s.Second.Spec.NodeName = "worker2" }, "void"},
+		{"claim not reserved for the second Pod", func(s *Shared) { s.Claims = s.Claims[:1] }, "void"},
+		{"claim watch broke", func(s *Shared) { s.Whole = false }, "void"},
+		{"on another node, prepared there", func(s *Shared) {
+			s.Second.Spec.NodeName = "worker2"
+			s.Journal += journalLine(t0.Add(70*time.Second), "c1")
+		}, "void"},
+		{"another device after", func(s *Shared) { s.Claims[2].Status.Allocation.Devices.Results[0].Device = "a1" }, "fail"},
+		{"kubelet prepares it again", func(s *Shared) { s.Journal += journalLine(t0.Add(70*time.Second), "c1") }, "fail"},
+		{"journal ends early", func(s *Shared) { s.End = t0.Add(2 * time.Minute) }, "void"},
+		{"journal starts late", func(s *Shared) {
+			s.Journal = journalLine(t0.Add(time.Second), "") + journalLine(t0.Add(time.Minute), "")
+		}, "void"},
+		{"dra-voip-node gets a Prepare", func(s *Shared) {
+			s.Record = append(s.Record, record("a", "", "b", "", "c", "", "d", "", "prepare", `{"claims":["c9","c1"]}`)[4])
+		}, "fail"},
+		{"record with a gap", func(s *Shared) {
+			s.Record = append(s.Record, record("a", "", "b", "", "c", "", "d", "", "e", "", "f", "")[5])
+		}, "void"},
+		{"record of a new process", func(s *Shared) { s.Mark.Realtime = 1 }, "void"},
+	} {
+		s := shared()
+		tc.change(&s)
+		if o := NoSecondPrepare(s); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}
