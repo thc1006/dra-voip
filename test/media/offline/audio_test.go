@@ -273,8 +273,10 @@ func TestNegativeAudio(t *testing.T) {
 	h := cut(played(p, a), 2*time.Second)
 	h.play, h.own, h.clk, h.probes = a, own, judge.Clocks{VM: true, EpsilonRel: 1e6}, "probe-ua-2"
 	js = negativeAudio(d, h, p, b, inj, 5*time.Millisecond, bye, 0)
-	if j := js[len(js)-1]; !slices.Equal(j.Evidence, []string{"ua-b-wav", "probe-ua-2"}) {
-		t.Errorf("on a VM's clock: %s on %q, want ua-b-wav and probe-ua-2", j.Kind, j.Evidence)
+	for _, j := range js {
+		if !slices.Equal(j.Evidence, []string{"ua-b-wav", "probe-ua-2"}) {
+			t.Errorf("on a VM's clock: %s on %q, want ua-b-wav and probe-ua-2", j.Kind, j.Evidence)
+		}
 	}
 	// The PASS from E_max of a direction the injection leaves alone.
 	for _, tc := range []struct {

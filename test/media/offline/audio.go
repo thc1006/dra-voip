@@ -230,7 +230,7 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 		j.Result = judge.Void
 		j.Reasons = []string{judge.ObservationNegativeWindowCells.Reason("no participating cell")}
 	}
-	return []judge.Judgment{judge.WindowCells(d, w, p.Counts.K), j}
+	return []judge.Judgment{h.cite(judge.WindowCells(d, w, p.Counts.K)), j}
 }
 
 // unaffected judges the PASS of direction d, which the injection at inj
