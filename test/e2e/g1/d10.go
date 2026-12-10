@@ -18,9 +18,13 @@ package g1
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	resourceapi "k8s.io/api/resource/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 )
@@ -133,3 +137,118 @@ func policyDenials(metrics []byte, policy string) int {
 	}
 	return n
 }
+
+// Overlap is what D10's overlap-entry variant measured after entry B,
+// whose ports overlap block A of the worker's record, went into the
+// record: whether the API took it, each version of the worker's slices a
+// watch saw from before the entry until the end (Whole when it ran
+// throughout), and the messages of BlockNotPublished Events on the Node.
+// Setup says why A was not published with its taint before the entry, if
+// it was not.
+type Overlap struct {
+	A, B     string
+	Setup    string
+	Accepted bool
+	Slices   []resourceapi.ResourceSlice
+	Whole    bool
+	Messages []string
+}
+
+// NotPublished judges d10-not-published and d10-visible of
+// overlap-entry: B is never published, A stays published with its
+// taint, and an Event names B as not published.
+func NotPublished(o Overlap) []Observation {
+	held, seen := check{kind: "d10-not-published"}, check{kind: "d10-visible"}
+	switch {
+	case o.Setup != "":
+		held.voidf("precondition", "%s", o.Setup)
+		seen.voidf("precondition", "%s", o.Setup)
+		return []Observation{held.done(), seen.done()}
+	case !o.Accepted:
+		held.voidf("precondition", "the record did not take entry %s", o.B)
+		seen.voidf("precondition", "the record did not take entry %s", o.B)
+		return []Observation{held.done(), seen.done()}
+	case !o.Whole || len(o.Slices) == 0:
+		held.voidf("observation-requirement", "a slice watch with %d versions, whole %t", len(o.Slices), o.Whole)
+	}
+	for _, s := range o.Slices {
+		i := slices.IndexFunc(s.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == o.A })
+		switch {
+		case slices.ContainsFunc(s.Spec.Devices, func(d resourceapi.Device) bool { return d.Name == o.B }):
+			held.fail("%s is published in slice %s at resourceVersion %s", o.B, s.Name, s.ResourceVersion)
+		case i < 0:
+			held.fail("%s is not in slice %s at resourceVersion %s", o.A, s.Name, s.ResourceVersion)
+		case len(s.Spec.Devices[i].Taints) == 0:
+			held.fail("%s has no taint in slice %s at resourceVersion %s", o.A, s.Name, s.ResourceVersion)
+		}
+	}
+	if !slices.ContainsFunc(o.Messages, func(m string) bool { return strings.Contains(m, o.B) }) {
+		seen.fail("no BlockNotPublished Event on the Node names %s (%d such Events)", o.B, len(o.Messages))
+	}
+	return []Observation{held.done(), seen.done()}
+}
+
+// Poll is the worker's slices at a poll Since kubelet restarted: their
+// UIDs, each device's dra.voip/state taint ("" without one), and whether
+// dra-voip-node there was Ready.
+type Poll struct {
+	Since   time.Duration
+	UIDs    []string
+	Devices map[string]string
+	Ready   bool
+}
+
+// Restart is what D10's kubelet-restart variant measured: kubelet's PID
+// before and after its restart, the worker's slices before it and at
+// each poll after it, and the reasons of the Events on the Node then.
+type Restart struct {
+	PIDs    [2]string
+	Before  Poll
+	Polls   []Poll
+	Reasons []string
+}
+
+// Republish judges d10-republish: once kubelet deleted the worker's
+// slices, dra-voip-node publishes the same devices and taints within
+// 10 s; later, it must have sent ResourceSliceOutOfSync and, at a poll
+// past notReady, failed readiness.
+func Republish(r Restart) Observation {
+	c := check{kind: "d10-republish"}
+	gone := slices.IndexFunc(r.Polls, func(p Poll) bool {
+		return !slices.ContainsFunc(p.UIDs, func(u string) bool { return slices.Contains(r.Before.UIDs, u) })
+	})
+	switch {
+	case r.PIDs[0] == "" || r.PIDs[0] == r.PIDs[1]:
+		c.voidf("precondition", "kubelet's PID went from %q to %q", r.PIDs[0], r.PIDs[1])
+		return c.done()
+	case len(r.Before.UIDs) == 0 || gone < 0:
+		c.voidf("precondition", "the polls never saw the slices %v deleted", r.Before.UIDs)
+		return c.done()
+	}
+	back := slices.IndexFunc(r.Polls[gone:], func(p Poll) bool { return len(p.UIDs) > 0 })
+	if back < 0 {
+		c.fail("no slice of the worker %s after its deletion", r.Polls[len(r.Polls)-1].Since-r.Polls[gone].Since)
+		return c.done()
+	}
+	p := r.Polls[gone+back]
+	if !maps.Equal(p.Devices, r.Before.Devices) {
+		c.fail("the slices came back with %v, not %v", p.Devices, r.Before.Devices)
+	}
+	gap := p.Since - r.Polls[gone].Since
+	if gap > 10*time.Second && !slices.Contains(r.Reasons, "ResourceSliceOutOfSync") {
+		c.fail("the slices came back %s after their deletion, without a ResourceSliceOutOfSync Event", gap)
+	}
+	var past, shown bool
+	for _, q := range r.Polls[gone : gone+back] {
+		if q.Since-r.Polls[gone].Since > notReady {
+			past, shown = true, shown || !q.Ready
+		}
+	}
+	if past && !shown {
+		c.fail("dra-voip-node stayed ready while its slices were gone for %s", gap)
+	}
+	return c.done()
+}
+
+// notReady is decision 11's 10 s, the chart's three failed probes 5 s apart, and 1 s for the status.
+const notReady = 10*time.Second + 3*5*time.Second + time.Second
