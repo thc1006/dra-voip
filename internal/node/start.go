@@ -498,8 +498,9 @@ func (n *Node) rebuild(ctx context.Context) error {
 
 // rewatch watches again each relay of this boot that an earlier process
 // authorized and that has not ended (design L286): the epoch of its block
-// names the relay's PID, start time and boot. A relay of an earlier boot
-// has ended.
+// names the relay's PID, start time and boot, and withPIDNamespace adds
+// the relay's PID namespace for the socket scan. A relay of an earlier
+// boot has ended.
 func (n *Node) rewatch(ctx context.Context) error {
 	relays := map[ids.EpochID]proc.Identity{}
 	var ended []ids.EpochID
@@ -527,12 +528,34 @@ func (n *Node) rewatch(ctx context.Context) error {
 		return nil
 	})
 	for epoch, id := range relays {
+		id, nserr := n.withPIDNamespace(id)
+		err = errors.Join(err, nserr)
 		n.watch(epoch, id)
 	}
 	for _, epoch := range ended {
 		err = errors.Join(err, n.relayEnded(ctx, epoch))
 	}
 	return err
+}
+
+// withPIDNamespace returns id with its process's PID namespace, which
+// state.db does not keep. A process keeps its PID namespace for life, and
+// Alive checks the one read against the start time, so it is the one the
+// relay was authorized in (design L772). A relay that has ended gets none.
+func (n *Node) withPIDNamespace(id proc.Identity) (proc.Identity, error) {
+	ns, err := proc.PIDNamespace(id.PID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return id, nil
+	}
+	if err != nil {
+		return id, err
+	}
+	with := id
+	with.PIDNamespace = ns
+	if alive, err := n.Alive(with); err != nil || !alive {
+		return id, err
+	}
+	return with, nil
 }
 
 // bootNonce returns this boot's bootNonce from state.db, made and stored

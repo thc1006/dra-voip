@@ -114,8 +114,8 @@ func (n *Node) foreign(b state.NamedBlock, def endpoint.Block, udp, tcp sockdiag
 		n.mu.Lock()
 		relay, ok := n.relays[b.Epoch]
 		n.mu.Unlock()
-		// A relay watched again after a restart has no PID namespace on
-		// record; its sockets are not judged.
+		// A relay rewatch found ended has no PID namespace; WatchEpochs
+		// ends its epoch.
 		if !ok || relay.PIDNamespace == 0 {
 			return false, nil
 		}

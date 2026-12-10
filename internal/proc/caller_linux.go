@@ -134,11 +134,20 @@ func identify(pid int) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
+	ns, err := PIDNamespace(pid)
+	if err != nil {
+		return Identity{}, err
+	}
+	return Identity{PID: pid, StartTicks: ticks, BootID: boot, PIDNamespace: ns}, nil
+}
+
+// PIDNamespace returns the inode of the PID namespace of process pid.
+func PIDNamespace(pid int) (uint64, error) {
 	var ns unix.Stat_t
 	if err := unix.Stat(procPath(pid, "ns/pid"), &ns); err != nil {
-		return Identity{}, &os.PathError{Op: "stat", Path: procPath(pid, "ns/pid"), Err: err}
+		return 0, &os.PathError{Op: "stat", Path: procPath(pid, "ns/pid"), Err: err}
 	}
-	return Identity{PID: pid, StartTicks: ticks, BootID: boot, PIDNamespace: ns.Ino}, nil
+	return ns.Ino, nil
 }
 
 var openPidfd = func(pid int) (int, error) { return unix.PidfdOpen(pid, 0) }
