@@ -18,6 +18,7 @@ package admission
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ const relayPodJSON = `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "
 // containers run, and its relay with another image.
 const relayContainersJSON = `[
 {"image": "voip-relay@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-  "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]},
+  "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"], "init": true},
 {"image": "rtpengine@sha256:2222222222222222222222222222222222222222222222222222222222222222",
   "command": ["/opt/voip-relay/voip-relay", "run", "--demo-media"], "readinessProbe": ["/opt/voip-relay/voip-relay", "probe"]},
 {"image": "rtpengine@sha256:3333333333333333333333333333333333333333333333333333333333333333",
@@ -196,6 +197,12 @@ func TestImageAllowlist(t *testing.T) {
 		},
 		func(spec map[string]any) { container(spec, "relay")["args"] = []any{"--demo-authorize-twice"} },
 		func(spec map[string]any) { delete(container(spec, "install"), "command") },
+		// The install entry is for init containers only.
+		func(spec map[string]any) {
+			c := maps.Clone(container(spec, "install"))
+			c["name"] = "again"
+			spec["containers"] = append(spec["containers"].([]any), c)
+		},
 		func(spec map[string]any) { container(spec, "relay")["readinessProbe"] = shell },
 	} {
 		denied(t, ctl, http.MethodPost, list, relayPod(t, managed, edit), msg)

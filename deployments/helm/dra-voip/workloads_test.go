@@ -167,7 +167,7 @@ func TestWitnessSourceDefault(t *testing.T) {
 
 func TestControllerRelays(t *testing.T) {
 	bin := "/opt/voip-relay/voip-relay"
-	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}}
+	install := []any{[]any{relayImage}, []any{"voip-relay", "install", bin}, []any{}, []any{}, []any{"init"}}
 	for _, demo := range []bool{false, true} {
 		args := []string{"--set-json", `managedNamespaces=["relay-a","relay-b"]`, "--set", "relay.image=" + relayImage,
 			"--set", "relay.rtpengineImage=" + rtpengineImage}
@@ -192,7 +192,7 @@ func TestControllerRelays(t *testing.T) {
 		if err := json.Unmarshal([]byte(p.Spec.Variables[0].Expression), &allowed); err != nil || p.Spec.Variables[0].Name != "allowed" {
 			t.Fatalf("variable %+v: %v", p.Spec.Variables[0], err)
 		}
-		want := []any{install, []any{[]any{rtpengineImage}, run, []any{}, []any{bin, "probe"}}, install}
+		want := []any{install, []any{[]any{rtpengineImage}, run, []any{}, []any{bin, "probe"}, []any{}}, install}
 		if !reflect.DeepEqual(allowed, want) {
 			t.Errorf("demoMedia %v: allowed %v, want %v", demo, allowed, want)
 		}

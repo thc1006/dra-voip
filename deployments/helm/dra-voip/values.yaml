@@ -29,12 +29,14 @@ relay:
 
 # What a relay Pod's containers, init containers included, may run: each
 # container's image, by digest, command, args and readiness probe command
-# must equal one entry's. The entries of relay come first. Required
-# unless relay.image is set. An entry:
+# must equal one entry's, whose init is true for an init container and
+# false for any other. The entries of relay come first. Required unless
+# relay.image is set. An entry:
 #   - image: NAME@sha256:<64 hex>
 #     command: [/opt/voip-relay/voip-relay, run]
 #     args: []
 #     readinessProbe: [/opt/voip-relay/voip-relay, probe]
+#     init: false
 relayContainers: []
 
 # dra-voip-node, one per node.

@@ -41,7 +41,7 @@ const (
 	controllerImage = "localhost/dra-voip/voip-controller@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	relayImage      = "localhost/dra-voip/voip-relay@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	rtpengineImage  = "localhost/dra-voip/rtpengine@sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-	relayContainers = `[{"image": "` + relayImage + `", "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"]}]`
+	relayContainers = `[{"image": "` + relayImage + `", "command": ["voip-relay", "install", "/opt/voip-relay/voip-relay"], "init": true}]`
 )
 
 // object is one rendered object and the helm binary that rendered it.
