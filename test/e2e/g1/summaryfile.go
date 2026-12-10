@@ -45,6 +45,8 @@ func (a Attempt) check() error {
 		return errors.New("attempt has no variants")
 	case len(slices.Compact(slices.Sorted(slices.Values(a.Variants)))) != len(a.Variants):
 		return errors.New("attempt lists a variant twice")
+	case a.Purpose == "" || a.Environment == "":
+		return errors.New("attempt has no purpose or environment")
 	}
 	return nil
 }

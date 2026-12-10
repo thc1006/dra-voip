@@ -83,6 +83,7 @@ func TestG1(t *testing.T) {
 		t.Run(c.id, func(t *testing.T) {
 			dir := filepath.Join(*evidence, c.id)
 			a, s := plan(t, dir, c.id, c.variants)
+			a.Role, a.Purpose, a.Environment = "formal", "formal", "kind"
 			imgs := images(t, root)
 			var files []string
 			for _, v := range a.Variants {
@@ -92,7 +93,7 @@ func TestG1(t *testing.T) {
 				t.Run(v, func(t *testing.T) {
 					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, runjson.Run{
 						CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-						Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
+						Role: a.Role, Purpose: a.Purpose, Environment: a.Environment, Seed: &s})
 					t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
 				})
 				// A variant whose setup failed has no run.json; the summary

@@ -27,40 +27,54 @@ import (
 )
 
 // Attempt is one attempt of a case and the variants its plan runs; a case
-// without variants has the one variant "".
+// without variants has the one variant "". Each of its runs has its role,
+// purpose and environment.
 type Attempt struct {
-	CaseID     string
-	Series     int
-	PlanSHA256 runjson.SHA256
-	Attempt    int
-	Variants   []string
+	CaseID      string
+	Series      int
+	PlanSHA256  runjson.SHA256
+	Attempt     int
+	Variants    []string
+	Role        runjson.Role
+	Purpose     runjson.Purpose
+	Environment runjson.Environment
 }
 
-// Run is what a summary reads from one run.json. Series and PlanSHA256
-// are checked only when the run.json has them.
+// runSchema is the schemaVersion of a G1 run.json; see VariantRun.
+const runSchema = 0
+
+// Run is what a summary reads from one run.json.
 type Run struct {
-	CaseID     string           `json:"caseID"`
-	Variant    string           `json:"variant"`
-	RunID      runjson.RunID    `json:"runID"`
-	Attempt    int              `json:"attempt"`
-	Series     int              `json:"series"`
-	PlanSHA256 runjson.SHA256   `json:"planSHA256"`
-	Verdict    *runjson.Verdict `json:"verdict"`
-	Reruns     []runjson.Rerun  `json:"reruns"`
+	SchemaVersion int                 `json:"schemaVersion"`
+	CaseID        string              `json:"caseID"`
+	Variant       string              `json:"variant"`
+	RunID         runjson.RunID       `json:"runID"`
+	Attempt       int                 `json:"attempt"`
+	Series        int                 `json:"series"`
+	PlanSHA256    runjson.SHA256      `json:"planSHA256"`
+	Role          runjson.Role        `json:"role"`
+	Purpose       runjson.Purpose     `json:"purpose"`
+	Environment   runjson.Environment `json:"environment"`
+	Verdict       *runjson.Verdict    `json:"verdict"`
+	Reruns        []runjson.Rerun     `json:"reruns"`
 	// File is the run.json's path in the evidence and SHA256 its hash.
 	File   string         `json:"-"`
 	SHA256 runjson.SHA256 `json:"-"`
 }
 
-// Summary is the series-<s>-attempt-<n>.json of an attempt.
+// Summary is the series-<s>-attempt-<n>.json of an attempt. Only a
+// formal attempt's verdict counts toward its case.
 type Summary struct {
-	CaseID     string               `json:"caseID"`
-	Series     int                  `json:"series"`
-	PlanSHA256 runjson.SHA256       `json:"planSHA256"`
-	Attempt    int                  `json:"attempt"`
-	Variants   []VariantRuns        `json:"variants"`
-	Verdict    runjson.VerdictValue `json:"verdict"`
-	Reasons    []runjson.Reason     `json:"reasons,omitempty"`
+	CaseID      string               `json:"caseID"`
+	Series      int                  `json:"series"`
+	PlanSHA256  runjson.SHA256       `json:"planSHA256"`
+	Attempt     int                  `json:"attempt"`
+	Role        runjson.Role         `json:"role,omitempty"`
+	Purpose     runjson.Purpose      `json:"purpose"`
+	Environment runjson.Environment  `json:"environment"`
+	Variants    []VariantRuns        `json:"variants"`
+	Verdict     runjson.VerdictValue `json:"verdict"`
+	Reasons     []runjson.Reason     `json:"reasons,omitempty"`
 }
 
 // VariantRuns are a variant's runs, earliest first.
@@ -79,17 +93,22 @@ type RunEntry struct {
 	Reruns  []runjson.Rerun      `json:"reruns,omitempty"`
 }
 
-// foreign says why r is a run of another case, attempt, series or plan, or "".
+// foreign says why r is not a G1 run of a's case, attempt, series and
+// plan, with its role, purpose and environment, or "".
 func (a Attempt) foreign(r Run) string {
 	switch {
+	case r.SchemaVersion != runSchema:
+		return fmt.Sprintf("has schema version %d", r.SchemaVersion)
 	case r.CaseID != a.CaseID:
 		return "is case " + r.CaseID
 	case r.Attempt != a.Attempt:
 		return fmt.Sprintf("is attempt %d", r.Attempt)
-	case r.Series != 0 && r.Series != a.Series:
+	case r.Series != a.Series:
 		return fmt.Sprintf("is series %d", r.Series)
-	case r.PlanSHA256 != "" && r.PlanSHA256 != a.PlanSHA256:
-		return "has plan " + string(r.PlanSHA256)
+	case r.PlanSHA256 != a.PlanSHA256:
+		return fmt.Sprintf("has plan %q", r.PlanSHA256)
+	case r.Role != a.Role || r.Purpose != a.Purpose || r.Environment != a.Environment:
+		return fmt.Sprintf("has role %q, purpose %q and environment %q", r.Role, r.Purpose, r.Environment)
 	}
 	return ""
 }
@@ -101,9 +120,10 @@ func reason(item, format string, args ...any) runjson.Reason {
 // Compose judges an attempt from its runs. A FAIL fails it, even one a
 // rerun replaced; else a variant that is void, missing or rerun as void
 // twice makes it INVALID, then a blocked one BLOCKED. Runs that are not
-// formal runs of the plan make it INVALID over a FAIL, kept as a reason.
+// a's runs make it INVALID over a FAIL, kept as a reason.
 func Compose(a Attempt, runs []Run) Summary {
-	s := Summary{CaseID: a.CaseID, Series: a.Series, PlanSHA256: a.PlanSHA256, Attempt: a.Attempt}
+	s := Summary{CaseID: a.CaseID, Series: a.Series, PlanSHA256: a.PlanSHA256, Attempt: a.Attempt,
+		Role: a.Role, Purpose: a.Purpose, Environment: a.Environment}
 	var splice, fail, void, blocked []runjson.Reason
 	groups := map[string][]Run{}
 	for _, r := range runs {
