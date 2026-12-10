@@ -1,0 +1,112 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// k02Message is what the scheduler says of relay-b, which may run only
+// on a worker whose block is held.
+const k02Message = "0/3 nodes are available: 1 cannot allocate all claims, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s). preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."
+
+// made returns relay name as voip-controller makes it from nodes, 2 s
+// after the write.
+func made(name, nodes string) Made {
+	p := pending("")
+	p.Name = name
+	p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "endpoint", ResourceClaimTemplateName: new("relay-endpoint")}}
+	p.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{nodes}}},
+		}}}}}
+	in := map[string]string{name: nodes}
+	return Made{Name: name, Want: in, Got: in, RV: "1000", Pod: &p, After: 2 * time.Second}
+}
+
+func TestWrongNode(t *testing.T) {
+	scheduled := pending("")
+	scheduled.Spec.NodeName = "worker"
+	onA := resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{UID: "claim-b"}}
+	onA.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+		Results: []resourceapi.DeviceRequestAllocationResult{{Driver: "dra.voip", Pool: "worker", Device: "a0"}}}}
+	for _, tc := range []struct {
+		name   string
+		change func(*Made, *Waiter, *[]corev1.Event, map[string]int)
+		want   runjson.JudgmentResult
+	}{
+		{"waits for b", func(*Made, *Waiter, *[]corev1.Event, map[string]int) {}, "holds"},
+		{"input read back otherwise", func(m *Made, _ *Waiter, _ *[]corev1.Event, _ map[string]int) {
+			m.Got = map[string]string{"relay-b": "worker"}
+		}, "void"},
+		{"no Pod", func(m *Made, _ *Waiter, _ *[]corev1.Event, _ map[string]int) { m.Pod = nil }, "fail"},
+		{"Pod after 61 s", func(m *Made, _ *Waiter, _ *[]corev1.Event, _ map[string]int) { m.After = 61 * time.Second }, "fail"},
+		{"affinity to a", func(m *Made, _ *Waiter, _ *[]corev1.Event, _ map[string]int) { m.Want["relay-b"] = "worker" }, "fail"},
+		{"b free at the start", func(_ *Made, _ *Waiter, _ *[]corev1.Event, h map[string]int) { h["worker2"] = 0 }, "void"},
+		{"a held at the start", func(_ *Made, _ *Waiter, _ *[]corev1.Event, h map[string]int) { h["worker"] = 1 }, "void"},
+		{"b free at the start and relay-b runs there", func(_ *Made, w *Waiter, _ *[]corev1.Event, h map[string]int) {
+			h["worker2"] = 0
+			w.Pods = append(w.Pods, scheduled)
+		}, "void"},
+		{"watch broke", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) { w.Whole = false }, "void"},
+		{"no scheduling event", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) { *e = nil }, "void"},
+		{"scheduled on a", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) {
+			w.Pods = append(w.Pods, scheduled)
+		}, "fail"},
+		{"claim given a's device", func(_ *Made, w *Waiter, _ *[]corev1.Event, _ map[string]int) {
+			w.Claims = append(w.Claims, onA)
+		}, "fail"},
+		{"a cannot allocate either", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
+			(*e)[0].Message = x2
+		}, "fail"},
+		{"b short of CPU", func(_ *Made, _ *Waiter, e *[]corev1.Event, _ map[string]int) {
+			(*e)[0].Message = "0/3 nodes are available: 1 Insufficient cpu, 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s)."
+		}, "fail"},
+	} {
+		m := made("relay-b", "worker2")
+		w := Waiter{Pods: []corev1.Pod{pending(""), pending(k02Message)}, Claims: make([]resourceapi.ResourceClaim, 2), Whole: true}
+		events := []corev1.Event{{Reason: "FailedScheduling", Message: k02Message}}
+		h := map[string]int{"worker2": 1}
+		tc.change(&m, &w, &events, h)
+		if o := WrongNode(m, w, events, h, "worker", "worker2", 3); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+// k02Slices are the slices of worker and worker2, one device each.
+var k02Slices = []resourceapi.ResourceSlice{slice("worker", "worker", "a0"), slice("worker2", "worker2", "b0")}
+
+func TestHolders(t *testing.T) {
+	claim := func(pool, device string) resourceapi.ResourceClaim {
+		var cl resourceapi.ResourceClaim
+		cl.Status.Allocation = &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{
+			Results: []resourceapi.DeviceRequestAllocationResult{{Driver: "dra.voip", Pool: pool, Device: device}}}}
+		return cl
+	}
+	got := holders(k02Slices, []resourceapi.ResourceClaim{claim("worker2", "b0"), {}, claim("worker", "b0")})
+	if len(got) != 2 || got["worker2"] != 1 || got[""] != 1 {
+		t.Errorf("got %v, want worker2 holding 1 and 1 claim of a device no slice publishes", got)
+	}
+}

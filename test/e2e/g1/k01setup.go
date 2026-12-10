@@ -45,18 +45,24 @@ type Setup struct {
 func Precondition(s Setup) Observation {
 	c := check{kind: "k01-precondition"}
 	for _, r := range s.Relays {
-		claims := r.Pod.Spec.ResourceClaims
-		if len(claims) != 1 || claims[0].ResourceClaimTemplateName == nil || claims[0].ResourceClaimName != nil {
-			c.fail("%s does not take its claim from a template alone", r.Pod.Name)
-		}
-		if got := affinity(r.Pod); got != s.Input[r.Pod.Name] {
-			c.fail("%s has node affinity %q, not its input %q", r.Pod.Name, got, s.Input[r.Pod.Name])
-		}
+		c.relayPod(r.Pod, s.Input[r.Pod.Name])
 	}
 	if len(c.fails) == 0 {
 		c.setup(s)
 	}
 	return c.done()
+}
+
+// relayPod fails c unless Pod p takes one claim, from a template, and
+// has the nodes of its input as its affinity.
+func (c *check) relayPod(p corev1.Pod, input string) {
+	claims := p.Spec.ResourceClaims
+	if len(claims) != 1 || claims[0].ResourceClaimTemplateName == nil || claims[0].ResourceClaimName != nil {
+		c.fail("%s does not take its claim from a template alone", p.Name)
+	}
+	if got := affinity(p); got != input {
+		c.fail("%s has node affinity %q, not its input %q", p.Name, got, input)
+	}
 }
 
 // setup voids c for each fact of s that is not K01's setup.
