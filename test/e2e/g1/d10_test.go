@@ -79,3 +79,15 @@ func TestSecondLayer(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyDenials(t *testing.T) {
+	metrics := []byte(`# TYPE apiserver_validating_admission_policy_check_total counter
+apiserver_validating_admission_policy_check_total{enforcement_action="deny",error_type="no_error",policy="p",policy_binding="p"} 3
+apiserver_validating_admission_policy_check_total{enforcement_action="deny",error_type="invalid_error",policy="p",policy_binding="p"} 1
+apiserver_validating_admission_policy_check_total{enforcement_action="warn",error_type="no_error",policy="p",policy_binding="p"} 5
+apiserver_validating_admission_policy_check_total{enforcement_action="deny",error_type="no_error",policy="other",policy_binding="other"} 7
+`)
+	if got := policyDenials(metrics, "p"); got != 4 {
+		t.Errorf("policyDenials: %d, want 4", got)
+	}
+}

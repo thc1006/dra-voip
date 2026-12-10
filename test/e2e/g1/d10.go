@@ -19,6 +19,8 @@ package g1
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
 )
@@ -115,4 +117,19 @@ func SecondLayer(record []events.Event, block, claim string) Observation {
 		c.voidf("observation-requirement", "no Prepare of claim %s between events %d and %d, so the second layer was not reached", claim, freed, available)
 	}
 	return c.done()
+}
+
+// policyDenials sums, in the apiserver's metrics, the checks of the
+// admission policy that ended in a denial.
+func policyDenials(metrics []byte, policy string) int {
+	n := 0
+	for l := range strings.Lines(string(metrics)) {
+		if strings.HasPrefix(l, "apiserver_validating_admission_policy_check_total{") &&
+			strings.Contains(l, `policy="`+policy+`"`) && strings.Contains(l, `enforcement_action="deny"`) {
+			f := strings.Fields(l)
+			v, _ := strconv.ParseFloat(f[len(f)-1], 64)
+			n += int(v)
+		}
+	}
+	return n
 }

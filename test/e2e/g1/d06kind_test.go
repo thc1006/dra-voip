@@ -39,6 +39,7 @@ var d06Variants = []string{"healthy", "revoke-write-fails"}
 // there, as kubelet sends it.
 func (k *caseRun) d06(string) []Observation {
 	worker := k.c.workers[0]
+	k.inventory()
 	k.relayOn(worker)
 	k.snapshot("1-running")
 	k.installPrepare(worker)
@@ -64,9 +65,8 @@ func (k *caseRun) d06(string) []Observation {
 	return []Observation{NoopUnprepare(u)}
 }
 
-// relayOn applies the inventory and runs relay-1 in voip-ns1 on node.
+// relayOn runs relay-1 in voip-ns1 on node.
 func (k *caseRun) relayOn(node string) Relay {
-	k.inventory()
 	if _, err := k.c.kubectl("create", "configmap", "voip-relays", "-n", "voip-ns1"); err != nil {
 		k.t.Fatal(err)
 	}

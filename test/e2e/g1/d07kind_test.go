@@ -49,6 +49,7 @@ var d07Files = map[string]string{
 // dra-voip-node leaves the worker, its files change, and it comes back.
 func (k *caseRun) d07(variant string) []Observation {
 	worker := k.c.workers[0]
+	k.inventory()
 	rl := k.relayOn(worker)
 	k.snapshot("1-running")
 	r := Recovery{Node: worker, Conflict: variant != "removed-same-boot", Kill: variant == "corrupt"}
