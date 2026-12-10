@@ -207,10 +207,15 @@ func (p Params) InjectionWidthLimit(env string) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return b.widthLimit(p.Limits), nil
+}
+
+// widthLimit is b's own injection width limit, or l's.
+func (b Batch) widthLimit(l Limits) float64 {
 	if b.InjectionWidthLimitMs != nil {
-		return *b.InjectionWidthLimitMs, nil
+		return *b.InjectionWidthLimitMs
 	}
-	return p.Limits.InjectionWidthMs, nil
+	return l.InjectionWidthMs
 }
 
 // checkBatches reports batches that are unknown, repeated, serve other

@@ -314,10 +314,10 @@
         },
         {
           "key": "injectionWidthLimitMs",
-          "class": "sample-tolerance",
-          "data": "100 g0run portblock runs in G0a on rootless podman, 2026-12-07 and 2026-12-08",
-          "statistic": "maximum",
-          "margin": "x1.5, rounded up to 0.5 ms"
+          "class": "declared-limit",
+          "data": "declared: a width only widens [E_min, E_max], which the judgment reads in 100 ms cells; none of 100 g0run portblock runs in G0a on rootless podman, 2026-12-07 and 2026-12-08, was wider than 5.339 ms",
+          "statistic": "none",
+          "margin": "none"
         }
       ]
     },

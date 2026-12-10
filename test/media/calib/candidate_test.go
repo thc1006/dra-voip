@@ -27,9 +27,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 )
 
-// widthStop is what Check says of a width limit resting on one sample.
-const widthStop = "batches[0] (g0a-podman): injectionWidthMs.n 1 is under 100"
-
 // candidateRuns are two clean runs, a relay stop, a wrong advertised IP
 // and a port block whose negative window holds the peer's tone in one
 // cell, 790 ms after E_max, of 40.
@@ -74,8 +71,8 @@ func candidate(t *testing.T, runs []calib.Run, dDir float64) (oracle.Batch, []st
 
 func TestCandidate(t *testing.T) {
 	b, stops := candidate(t, candidateRuns(), 0)
-	if !slices.Equal(stops, []string{widthStop}) {
-		t.Errorf("stops %q, want only %q", stops, widthStop)
+	if len(stops) > 0 {
+		t.Errorf("stops %q, want none", stops)
 	}
 	// 500 + 5 + 10 + 20 + 240 + 20 + 5 (w0's high end) + 0 + 4.5 (the
 	// template's alignment error).
@@ -167,22 +164,21 @@ func TestCandidateFinishedAtNotMeasured(t *testing.T) {
 	}
 }
 
-// TestCandidateWidthLimit gives the port block 100 widths up to 1.49 ms:
-// the batch's own limit becomes 1.49 ms plus half, rounded up to 2.5 ms.
+// TestCandidateWidthLimit keeps g0a-podman's declared width limit over
+// the one port block's width, and stops at a port block wider than it.
 func TestCandidateWidthLimit(t *testing.T) {
-	runs := candidateRuns()
-	block := runs[4]
-	for i := range 99 {
-		b := block
-		b.Injection = &calib.Injection{PreCutMs: 18, WidthMs: 0.5 + float64(i+1)/100}
-		runs = append(runs, b)
-	}
-	b, stops := candidate(t, runs, 0)
+	b, _ := candidate(t, candidateRuns(), 0)
 	got := 0.0
 	if b.InjectionWidthLimitMs != nil {
 		got = *b.InjectionWidthLimitMs
 	}
-	if got != 2.5 || len(stops) > 0 {
-		t.Errorf("limit %g ms, stops %q; want 2.5 ms and no stop", got, stops)
+	if got != 8.5 {
+		t.Errorf("limit %g ms, want the declared 8.5 ms", got)
+	}
+	runs := candidateRuns()
+	runs[4].Injection.WidthMs = 9
+	want := "batches[0] (g0a-podman): injectionWidthMs.maxMs 9 ms is over the limit 8.5 ms"
+	if _, stops := candidate(t, runs, 0); !hasStop(stops, want) {
+		t.Errorf("a port block 9 ms wide: stops %q, want %q", stops, want)
 	}
 }

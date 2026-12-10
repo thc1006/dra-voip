@@ -29,8 +29,7 @@ import (
 // the batch of its name, completed from the same runs: the derived tail
 // from p's pinned pjmedia values, Q over each negative window from D_dir
 // and the tail on, the pre-cut and Error sending RTP tolerances, the
-// injection distributions, the batch's own injection width limit if it
-// has one, and the load. stops say why it may not be
+// injection distributions and the load. stops say why it may not be
 // written: a clean run's least jitter buffer delay over the derived one,
 // Q over 5% or no negative window, an injection, a stop-relay
 // FinishedAt or a direction without RTP that no included run measured,
@@ -113,10 +112,6 @@ func Candidate(p oracle.Params, b oracle.Batch, runs []Run) (oracle.Params, []st
 	}
 	b.SendErrorTolMs = Ms(UpperLimit(dur(sendErr), logRes))
 	b.InjectionWidthMs, b.FinishedAtMinusEMaxMs = distribution(width), distribution(finished)
-	// A batch with a width limit of its own calibrates it.
-	if b.InjectionWidthLimitMs != nil {
-		b.InjectionWidthLimitMs = new(math.Ceil(b.InjectionWidthMs.MaxMs*1.5/0.5) * 0.5)
-	}
 	b.Load = load
 
 	i := slices.IndexFunc(p.Batches, func(o oracle.Batch) bool { return o.Name == b.Name })
