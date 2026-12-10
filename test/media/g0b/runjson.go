@@ -830,6 +830,11 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 		list = append(list, fileEntry{"steal-" + m, "steal-time", "lab/steal-" + m + ".txt"})
 	}
 	list = append(list, fileEntry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, fileEntry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"})
+	// The analyzer's capture points, which its judgments name.
+	for _, vm := range lab.G0b().Names() {
+		pcap, _, _ := captureFiles("", lab.MediaTap(vm))
+		list = append(list, fileEntry{tapID(vm), "pcap", pcap})
+	}
 	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},
 		fileEntry{"kamailio-sets", "kamailio-cfg", "kamailio/g0-sets.cfg"}, fileEntry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
 		fileEntry{"kamailio-check", "kamailio-check", g0a.KamailioCheckLog})

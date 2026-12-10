@@ -636,6 +636,20 @@ func TestEvidenceWrapperPremise(t *testing.T) {
 	}
 }
 
+func TestEvidenceTapFiles(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	writeFile(t, filepath.Join(rc.Dir, "capture", "tap-lm-ua-2.pcap"), "pcap")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(r.Files, func(f runjson.File) bool {
+		return f.ID == "tap-lm-ua-2" && f.Kind == "pcap" && f.Path == "capture/tap-lm-ua-2.pcap"
+	}) {
+		t.Errorf("files %+v, want ua-2's tap capture as tap-lm-ua-2", r.Files)
+	}
+}
+
 // fakeBridgeCalls makes the bridge capture show call c with a relay port
 // and a direction each way, and records the run directory and calls.
 func fakeBridgeCalls(t *testing.T, got *[]string) {

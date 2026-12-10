@@ -67,6 +67,9 @@ func captureFiles(dir, iface string) (pcap, stderr, exit string) {
 	return base + ".pcap", base + ".stderr", base + ".exit"
 }
 
+// tapID is the ID of the capture of VM vm's tap.
+func tapID(vm string) string { return "tap-" + lab.MediaTap(vm) }
+
 // Captures are the host captures of one run. bridge is the media
 // bridge's start, stop and command line, for run.json.
 type Captures struct {
