@@ -220,11 +220,11 @@ func (k *caseRun) devices(node string, all bool) ([]resourceapi.Device, []byte) 
 }
 
 // measure returns what node holds at step for the claims uids in its
-// files, in its state.db for record and in its slices, and saves what it
-// read.
+// files, in its state.db for record (with every open grant intent) and in
+// its slices, and saves what it read.
 func (k *caseRun) measure(node, record, step string, uids []string) Held {
 	h := Held{Files: map[string]string{}, Granted: map[string]state.ClaimEntry{}, Revoked: map[string]state.ClaimEntry{},
-		Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
+		Grants: map[string]bool{}, Blocks: map[string]state.BlockRecord{}, Devices: map[string]string{}}
 	out, err := k.c.exec(node, "find", files.CDIDir, files.ClaimsDir, "-mindepth", "1",
 		"(", "-type", "f", "-exec", "sha256sum", "{}", "+", ")", "-o", "(", "-type", "s", "-printf", "socket  %p\\n", ")")
 	if err != nil {
@@ -244,6 +244,19 @@ func (k *caseRun) measure(node, record, step string, uids []string) Held {
 		}
 		for _, b := range blocks {
 			h.Blocks[b.Name] = b.BlockRecord
+		}
+		intents, err := tx.Intents(record)
+		if err != nil {
+			return err
+		}
+		for _, in := range intents {
+			abandoned, err := tx.Abandoned(record, in.TxnID)
+			if err != nil {
+				return err
+			}
+			if in.Kind == state.IntentGrant && !abandoned {
+				h.Grants[in.Body.ClaimUID] = true
+			}
 		}
 		for _, uid := range uids {
 			for bucket, m := range map[state.ClaimBucket]map[string]state.ClaimEntry{state.Granted: h.Granted, state.Revoked: h.Revoked} {
