@@ -255,3 +255,63 @@ func since(record []events.Event, mark events.Event) ([]events.Event, bool) {
 	}
 	return record[mark.Seq:], true
 }
+
+// Admin is what K04's adminaccess-prepare control saw. With the binding
+// of the policy on claim templates deleted (Unbound), voip-ns1 labeled
+// for admin access (Labeled) and its RoleBinding letting dra-voip-node
+// read claims (Bound), a Pod there got Claim from a template that asks
+// for admin access. Record is the record of dra-voip-node on the Pod's
+// node, whose last event before the Pod was made is Mark.
+type Admin struct {
+	Unbound, Labeled, Bound bool
+	Claim                   resourceapi.ResourceClaim
+	Record                  []events.Event
+	Mark                    events.Event
+}
+
+// AdminPrepare judges k04-adminaccess-prepare-reject: Prepare refuses the
+// claim by item 2's check of admin access, and never prepares it, nor
+// does any block go to Prepared. A setup that does not let the claim
+// reach Prepare with admin access voids it, and nothing else is judged.
+// Unless dra-voip-node refused it so, the check was not reached, which
+// voids it too.
+func AdminPrepare(a Admin) Observation {
+	c := check{kind: "k04-adminaccess-prepare-reject"}
+	uid := string(a.Claim.UID)
+	if !a.Unbound {
+		c.voidf("precondition", "the binding of resourceclaimtemplates.dra.voip was still there")
+	}
+	if !a.Labeled || !a.Bound {
+		c.voidf("precondition", "voip-ns1 has the admin access label %v and dra-voip-node's RoleBinding %v", a.Labeled, a.Bound)
+	}
+	if al := a.Claim.Status.Allocation; al == nil || len(al.Devices.Results) != 1 || al.Devices.Results[0].AdminAccess == nil || !*al.Devices.Results[0].AdminAccess {
+		c.voidf("environment-assumption", "claim %s is not allocated one device with admin access", uid)
+	}
+	if len(c.void) > 0 {
+		return c.done()
+	}
+	after, ok := since(a.Record, a.Mark)
+	if !ok {
+		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", a.Mark.Seq)
+	}
+	refused := false
+	for _, e := range after {
+		var d struct{ Claim, CDIID, Error, Block, To string }
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "block-state" && d.To == "Prepared":
+			c.fail("%s went to Prepared in event %d", d.Block, e.Seq)
+		case e.Kind != "prepare-result" || d.Claim != uid:
+		case d.CDIID != "":
+			c.fail("dra-voip-node prepared claim %s in event %d", uid, e.Seq)
+		case strings.Contains(d.Error, "allocation with admin access or tolerations"):
+			refused = true
+		}
+	}
+	if ok && !refused {
+		c.voidf("observation-requirement", "dra-voip-node never refused claim %s for its admin access", uid)
+	}
+	return c.done()
+}

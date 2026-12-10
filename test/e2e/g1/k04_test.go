@@ -178,3 +178,46 @@ func TestNoSecondPrepare(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminPrepare(t *testing.T) {
+	const refused = `{"claim":"c2","error":"claim c2: allocation with admin access or tolerations","retry":false}`
+	admin := func() Admin {
+		cl := running("admin", "worker2", "b0").Claim
+		cl.UID = "c2"
+		cl.Status.Allocation.Devices.Results[0].AdminAccess = new(true)
+		r := record("register", `{}`, "prepare", `{"claims":["c2"]}`, "prepare-result", refused)
+		return Admin{Unbound: true, Labeled: true, Bound: true, Claim: cl, Record: r, Mark: r[0]}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Admin)
+		want   runjson.JudgmentResult
+	}{
+		{"refused by item 2", func(*Admin) {}, "holds"},
+		{"prepared", func(a *Admin) {
+			a.Record = append(a.Record, record("a", "", "b", "", "c", "", "prepare-result", `{"claim":"c2","cdiID":"dra.voip/endpoint=claim-c2"}`)[3])
+		}, "fail"},
+		{"a block went to Prepared", func(a *Admin) {
+			a.Record = append(a.Record, record("a", "", "b", "", "c", "", "block-state", `{"block":"b0","from":"Available","to":"Prepared"}`)[3])
+		}, "fail"},
+		{"binding still there", func(a *Admin) { a.Unbound = false }, "void"},
+		{"no admin access label", func(a *Admin) { a.Labeled = false }, "void"},
+		{"no RoleBinding", func(a *Admin) { a.Bound = false }, "void"},
+		{"allocated without admin access", func(a *Admin) { a.Claim.Status.Allocation.Devices.Results[0].AdminAccess = nil }, "void"},
+		{"allocated without admin access and prepared", func(a *Admin) {
+			a.Claim.Status.Allocation.Devices.Results[0].AdminAccess = nil
+			a.Record[2].Data = json.RawMessage(`{"claim":"c2","cdiID":"dra.voip/endpoint=claim-c2"}`)
+		}, "void"},
+		{"never prepared", func(a *Admin) { a.Record = a.Record[:2] }, "void"},
+		{"refused for another reason", func(a *Admin) {
+			a.Record[2].Data = json.RawMessage(`{"claim":"c2","error":"claim c2 is not reserved for one Pod"}`)
+		}, "void"},
+		{"record with a gap", func(a *Admin) { a.Record = append(a.Record[:1], a.Record[2]) }, "void"},
+	} {
+		a := admin()
+		tc.change(&a)
+		if o := AdminPrepare(a); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
