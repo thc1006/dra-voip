@@ -50,10 +50,14 @@ func (r *VariantRun) Save(dir string, id runjson.ID, kind runjson.FileKind, path
 	return nil
 }
 
+// unreached are the observations whose void does not change a verdict:
+// the design lets D10's second layer go unreached.
+var unreached = []string{"d10-second-layer"}
+
 // Judge sets the verdict from the observations. A case's precondition,
 // the observation whose kind ends in -precondition, decides it when it
-// does not hold; otherwise a fail makes it FAIL and a void INVALID. The
-// cause of either is unknown until looked into.
+// does not hold; otherwise a fail makes it FAIL and a void INVALID, but
+// for one of unreached. The cause of either is unknown until looked into.
 func (r *VariantRun) Judge() {
 	obs := r.Observations
 	if i := slices.IndexFunc(obs, func(o Observation) bool {
@@ -67,7 +71,9 @@ func (r *VariantRun) Judge() {
 		case "fail":
 			fails = append(fails, o.Reasons...)
 		case "void":
-			voids = append(voids, o.Reasons...)
+			if !slices.Contains(unreached, o.Kind) {
+				voids = append(voids, o.Reasons...)
+			}
 		}
 	}
 	r.Verdict = &runjson.Verdict{Value: "PASS"}
