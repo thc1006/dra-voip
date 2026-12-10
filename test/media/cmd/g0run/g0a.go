@@ -29,17 +29,24 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// analyzeOffline is offline.Analyze, a seam for tests.
-var analyzeOffline = offline.Analyze
+// analyzeOffline and analyzerCommits are offline.Analyze and
+// g0a.Commits, seams for tests.
+var analyzeOffline, analyzerCommits = offline.Analyze, g0a.Commits
 
 // analyzeG0a judges the G0a baseline run in dir by o, on the bridge
 // capture and the topology of its item, and writes the result to its
-// run.json as offline.JudgeRun does. A run whose capture netns changed
+// run.json as offline.JudgeRun does, with the commit that analyzed it,
+// which may be later than the run's. A run whose capture netns changed
 // during the capture does not count, but its failures stand.
 func analyzeG0a(dir string, o oracle.Params) (baseline.RunResult, error) {
 	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
 		return analyzeOffline(offline.Input{Dir: dir, Item: it, Oracle: o, Topology: itemTopology(it), Points: offline.G0aPoints})
 	}, func(r *runjson.Run, res offline.Result) (runjson.Outcome, error) {
+		c, err := analyzerCommits()
+		if err != nil {
+			return runjson.Outcome{}, err
+		}
+		r.Commits.Analyzer = c.Analyzer
 		out := res.Outcome
 		if g := r.G0aBridgeNetfilter; g != nil && g.Ruleset.Changed() {
 			why := runjson.Reason(judge.ExecutionHostStateChange.Reason("the capture netns gained or lost ct rules or a nat chain"))

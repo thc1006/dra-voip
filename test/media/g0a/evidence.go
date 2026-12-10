@@ -151,7 +151,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 			r.Directions[i].FirstRTPOffsetMs = new(float64(off) / float64(time.Millisecond))
 		}
 	}
-	r.Commits, err = commits()
+	r.Commits, err = Commits()
 	return r, err
 }
 

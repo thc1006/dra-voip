@@ -32,10 +32,16 @@ import (
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
+// analyzer is the commit that analyzes the runs of these tests.
+const analyzer = "6f7554a1cb68d729bda8dd68aa29572c408807020f6e277991a22720a4ad0545"
+
 // g0aRunDir returns a run directory holding the G0a baseline fixture,
-// an M20 port-block run, as its run.json.
+// an M20 port-block run, as its run.json, and analyzes as analyzer.
 func g0aRunDir(t *testing.T) string {
 	t.Helper()
+	old := analyzerCommits
+	t.Cleanup(func() { analyzerCommits = old })
+	analyzerCommits = func() (runjson.Commits, error) { return runjson.Commits{Test: analyzer, Analyzer: analyzer}, nil }
 	b, err := os.ReadFile("../../runjson/testdata/g0a-baseline.json")
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +101,9 @@ func TestAnalyzeG0a(t *testing.T) {
 	}
 	if len(r.Judgments) != 1 || r.Judgments[0].ID != "sdp-ua-a" {
 		t.Errorf("run.json judgments %+v, want the analyzer's only", r.Judgments)
+	}
+	if r.Commits.Analyzer != analyzer || r.Commits.Test == analyzer {
+		t.Errorf("run.json commits %+v, want the run's test commit and analyzer %s", r.Commits, analyzer)
 	}
 	sum, _, err := g0a.HashFile(filepath.Join(dir, analysis.File))
 	if err != nil {

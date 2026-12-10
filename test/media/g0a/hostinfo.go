@@ -42,9 +42,9 @@ var (
 	commitHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// commits returns the commit under test, which also analyzes the run, and
+// Commits returns the commit under test, which also analyzes the run, and
 // whether the worktree had changes.
-func commits() (runjson.Commits, error) {
+func Commits() (runjson.Commits, error) {
 	c := os.Getenv(TestCommitVar)
 	if c == "" {
 		out, err := git("rev-parse", "--verify", "HEAD^{commit}")
