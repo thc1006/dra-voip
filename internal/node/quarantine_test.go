@@ -19,10 +19,13 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -243,6 +246,86 @@ func TestBlockQuarantineOldEvent(t *testing.T) {
 	}
 	if c := strings.Count(tn.log.String(), `"kind":"blockquarantine-unknown"`); c != 1 {
 		t.Errorf("old event reported %d times, want once", c)
+	}
+}
+
+// A recorded BlockQuarantine that went away is created again under its
+// name and spec while its block is Quarantined, also under the long name.
+// An object with another spec under that name stays and is reported, and
+// a retired block's is not created again.
+func TestBlockQuarantineLost(t *testing.T) {
+	const other = "0123456789abcdef0123456789abcdef"
+	var logged bytes.Buffer
+	def := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(def) })
+	for _, c := range []struct {
+		name    string
+		long    bool   // the short name is another event's
+		there   string // the reason of an object under the recorded name
+		retired bool
+		want    bool // the object is created again
+	}{
+		{"short name", false, "", false, true},
+		{"long name", true, "", false, true},
+		{"other spec there", false, "WitnessDialog", false, false},
+		{"retired block", false, "", true, false},
+	} {
+		tn := newTestNode(t)
+		if c.long {
+			tn.bqs.onCreate = func(bq *v1alpha1.BlockQuarantine) {
+				if len(tn.bqs.objs) == 0 {
+					there := bq.DeepCopy()
+					there.Spec.EventID = other
+					tn.bqs.objs[bq.Name] = there
+				}
+			}
+		}
+		tn.quarantineLate(t)
+		tn.bqs.onCreate = nil
+		var created *v1alpha1.BlockQuarantine
+		for _, bq := range tn.bqs.objs {
+			if bq.Spec.EventID != other {
+				created = bq
+			}
+		}
+		name := created.Name
+		if want := v1alpha1.BlockQuarantineName("worker-a", testBlock, created.Spec.EventID, c.long); name != want {
+			t.Fatalf("%s: created %s, want %s", c.name, name, want)
+		}
+		delete(tn.bqs.objs, name)
+		if c.there != "" {
+			there := created.DeepCopy()
+			there.Spec.Reason = c.there
+			tn.bqs.objs[name] = there
+		}
+		if c.retired {
+			err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error {
+				return tx.ChangeBlock(testRecord, testBlock, func(b *state.BlockRecord) error {
+					b.State, b.RetiredFrom = "Retired", "Quarantined"
+					return nil
+				})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		logged.Reset()
+		if err := tn.SyncBlockQuarantines(t.Context()); err != nil {
+			t.Fatalf("%s: sync: %v", c.name, err)
+		}
+		got := tn.bqs.objs[name]
+		if reported := strings.Contains(logged.String(), "holds another spec"); reported != (c.there != "") {
+			t.Errorf("%s: reported another spec %v, want %v", c.name, reported, c.there != "")
+		}
+		switch {
+		case c.want && !reflect.DeepEqual(got, created):
+			t.Errorf("%s: %s is %+v, want spec %+v", c.name, name, got, created.Spec)
+		case c.there != "" && (got == nil || got.Spec.Reason != c.there):
+			t.Errorf("%s: %s is %+v, want the object for %s", c.name, name, got, c.there)
+		case !c.want && c.there == "" && got != nil:
+			t.Errorf("%s: %s created again", c.name, name)
+		}
 	}
 }
 

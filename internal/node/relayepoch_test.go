@@ -19,8 +19,11 @@ limitations under the License.
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 
@@ -173,6 +176,80 @@ func TestRelayEpochNameCollision(t *testing.T) {
 		want := map[string]string{"short": short, "long": long}[c.want]
 		if got := tn.recorded(t, epoch); got != want || len(tn.res.objs) != c.objects {
 			t.Errorf("%s: recorded %q with %d objects, want %q with %d", c.name, got, len(tn.res.objs), want, c.objects)
+		}
+	}
+}
+
+// A recorded RelayEpoch of the block's claim that went away is created
+// again under its name and spec, also under the long name. An object
+// under that name stays; one with another spec than a drain request is
+// reported. One of an earlier claim that CollectEpochs deleted is not
+// created again.
+func TestRelayEpochLost(t *testing.T) {
+	const other = "0123456789abcdef0123456789abcdef"
+	const earlier = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	var logged bytes.Buffer
+	def := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(def) })
+	for _, c := range []struct {
+		name     string
+		claim    string
+		long     bool                           // the short name is another epoch's
+		there    func(*v1alpha1.RelayEpochSpec) // changes the object left under the recorded name
+		want     bool                           // the object is created again
+		reported bool
+	}{
+		{"short name", testUID, false, nil, true, false},
+		{"long name", testUID, true, nil, true, false},
+		{"drain asked", testUID, false, func(s *v1alpha1.RelayEpochSpec) { s.Drain.Requested = true }, false, false},
+		{"other spec there", testUID, false, func(s *v1alpha1.RelayEpochSpec) { s.PodUID = earlier }, false, true},
+		{"earlier claim", earlier, false, nil, false, false},
+	} {
+		tn := newTestNode(t)
+		tn.prepared(t)
+		epoch := tn.addEpoch(t, c.claim)
+		tn.res.objs = map[string]*v1alpha1.RelayEpoch{}
+		if c.long {
+			taken := v1alpha1.RelayEpochSpec{Node: "worker-a", Block: testBlock, ClaimUID: testUID, PodUID: testPod, Epoch: other, SetID: 1, Incarnation: 1}
+			tn.res.objs[v1alpha1.RelayEpochName("worker-a", testBlock, epoch.String(), false)] = &v1alpha1.RelayEpoch{Spec: taken}
+		}
+		if err := tn.relayEpoch(t.Context(), epoch); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		name := tn.recorded(t, epoch)
+		created := tn.res.objs[name]
+		if want := v1alpha1.RelayEpochName("worker-a", testBlock, epoch.String(), c.long); name != want || created == nil {
+			t.Fatalf("%s: recorded %q with %v, want %s created", c.name, name, created, want)
+		}
+		var there *v1alpha1.RelayEpoch
+		switch {
+		case c.claim != testUID:
+			if err := tn.CollectEpochs(t.Context()); err != nil || tn.res.objs[name] != nil {
+				t.Fatalf("%s: CollectEpochs = %v, %s still there", c.name, err, name)
+			}
+		case c.there != nil:
+			there = created.DeepCopy()
+			c.there(&there.Spec)
+			tn.res.objs[name] = there.DeepCopy()
+		default:
+			delete(tn.res.objs, name)
+		}
+		logged.Reset()
+		if err := tn.SyncRelayEpochs(t.Context()); err != nil {
+			t.Fatalf("%s: sync: %v", c.name, err)
+		}
+		got := tn.res.objs[name]
+		if reported := strings.Contains(logged.String(), "holds another spec"); reported != c.reported {
+			t.Errorf("%s: reported another spec %v, want %v", c.name, reported, c.reported)
+		}
+		switch {
+		case c.want && (got == nil || got.Spec != created.Spec):
+			t.Errorf("%s: %s is %+v, want spec %+v", c.name, name, got, created.Spec)
+		case there != nil && (got == nil || got.Spec != there.Spec):
+			t.Errorf("%s: %s is %+v, want spec %+v left", c.name, name, got, there.Spec)
+		case !c.want && there == nil && got != nil:
+			t.Errorf("%s: %s created again", c.name, name)
 		}
 	}
 }

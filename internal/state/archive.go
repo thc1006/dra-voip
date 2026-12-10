@@ -166,10 +166,9 @@ func (l *LocalTx) ChangeEvent(r string, id ids.EventID, f func(*Event) error) er
 	return putJSON(l.tx, bs("rec", r, "events"), id[:], KindEvent, &e)
 }
 
-// UnsyncedEvents returns the IDs of the events of record r whose
-// BlockQuarantine is not synced, in ID order. A value that does not open
-// or decode fails the whole list.
-func (l *LocalTx) UnsyncedEvents(r string) ([]ids.EventID, error) {
+// Events returns the IDs of the events of record r, in ID order. A value
+// that does not open or decode fails the whole list.
+func (l *LocalTx) Events(r string) ([]ids.EventID, error) {
 	path := bs("rec", r, "events")
 	b := bucketAt(l.tx, path)
 	if b == nil {
@@ -182,9 +181,7 @@ func (l *LocalTx) UnsyncedEvents(r string) ([]ids.EventID, error) {
 		if err := openJSON(path, k, v, KindEvent, &e); err != nil {
 			return nil, err
 		}
-		if !e.Synced {
-			out = append(out, ids.EventID(k))
-		}
+		out = append(out, ids.EventID(k))
 	}
 	return out, nil
 }

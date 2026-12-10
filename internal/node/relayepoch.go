@@ -20,6 +20,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -56,13 +57,7 @@ func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
 			return fmt.Errorf("no epoch %v", epoch)
 		}
 		created = e.RelayEpoch != ""
-		b, _, err := tx.tx.Block(n.Record, e.Block)
-		if err != nil {
-			return err
-		}
-		blk, err := n.blockOf(tx.tx, e.Block)
-		spec = v1alpha1.RelayEpochSpec{Node: n.NodeName, Block: e.Block, ClaimUID: e.ClaimUID, PodUID: b.PodUID,
-			Epoch: epoch.String(), SetID: blk.KamailioSetID, Incarnation: n.Reconcile.Incarnation}
+		spec, err = n.relayEpochSpec(tx.tx, epoch, e)
 		return err
 	})
 	if err != nil || created {
@@ -94,4 +89,73 @@ func (n *Node) relayEpoch(ctx context.Context, epoch ids.EpochID) error {
 	}
 	slog.Warn("RelayEpoch names taken by other epochs", "block", spec.Block, "epoch", spec.Epoch)
 	return nil
+}
+
+// relayEpochSpec is the spec of the RelayEpoch of epoch e.
+func (n *Node) relayEpochSpec(tx *state.LocalTx, epoch ids.EpochID, e state.Epoch) (v1alpha1.RelayEpochSpec, error) {
+	b, _, err := tx.Block(n.Record, e.Block)
+	if err != nil {
+		return v1alpha1.RelayEpochSpec{}, err
+	}
+	blk, err := n.blockOf(tx, e.Block)
+	return v1alpha1.RelayEpochSpec{Node: n.NodeName, Block: e.Block, ClaimUID: e.ClaimUID, PodUID: b.PodUID,
+		Epoch: epoch.String(), SetID: blk.KamailioSetID, Incarnation: n.Reconcile.Incarnation}, err
+}
+
+// SyncRelayEpochs creates again, under the name state.db records, each
+// RelayEpoch of a block's current claim that went away, as to an etcd
+// restore (design L567, L571). An object of that name with another spec
+// stays and is reported. Those of earlier claims are CollectEpochs's to
+// delete, and a released claim's keep no Pod UID to create one with.
+func (n *Node) SyncRelayEpochs(ctx context.Context) error {
+	recorded := map[string]v1alpha1.RelayEpochSpec{}
+	err := n.Ledger.view(func(tx *ledgerTx) error {
+		blocks, err := tx.tx.Blocks(n.Record)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			if b.ClaimUID == "" {
+				continue
+			}
+			epochs, err := tx.tx.ClaimEpochs(n.Record, b.ClaimUID)
+			if err != nil {
+				return err
+			}
+			for _, epoch := range epochs {
+				e, _, err := tx.tx.Epoch(n.Record, epoch)
+				if err == nil && e.RelayEpoch != "" {
+					recorded[e.RelayEpoch], err = n.relayEpochSpec(tx.tx, epoch, e)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	locks.NoAPI(ctx)
+	var errs []error
+	for name, spec := range recorded {
+		got, err := n.RelayEpochs.Get(ctx, name)
+		switch {
+		case err == nil:
+			s := got.Spec
+			s.Drain = spec.Drain // the controller's
+			if s != spec {
+				slog.Warn("recorded RelayEpoch name holds another spec", "name", name, "epoch", spec.Epoch, "other", s.Epoch)
+			}
+		case apierrors.IsNotFound(err):
+			if _, err = n.RelayEpochs.Create(ctx, &v1alpha1.RelayEpoch{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}); err == nil {
+				slog.Warn("RelayEpoch created again", "name", name, "block", spec.Block, "epoch", spec.Epoch)
+			}
+			errs = append(errs, err)
+		default:
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
