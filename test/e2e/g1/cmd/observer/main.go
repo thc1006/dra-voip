@@ -34,11 +34,12 @@ const usage = `usage: observer [-record FILE] DIR...
 observer makes each DIR that is not there, root's with mode 0755, and
 records that it did, then watches every DIR with one inotify instance.
 Once all watches are in place it records "ready". Each inotify event
-after that is a line of the record, in the order the kernel queued it.
-The lines are dra-voip-node's event lines, numbered from 1 in this
-process, appended to FILE (default /var/lib/dra-voip-observer/record).
-It runs until SIGTERM, and records "stop" then. Exit status: 0 after
-SIGTERM, 1 when the watch fails, 2 for a usage error.`
+after that is a line of the record, in the order the kernel queued it;
+a created or moved-in entry carries its inode and file type. The lines
+are dra-voip-node's event lines, numbered from 1 in this process,
+appended to FILE (default /var/lib/dra-voip-observer/record). It runs
+until SIGTERM, and records "stop" then. Exit status: 0 after SIGTERM, 1
+when the watch fails, 2 for a usage error.`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

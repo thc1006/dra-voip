@@ -49,12 +49,15 @@ var maskNames = []struct {
 	{unix.IN_ISDIR, "IN_ISDIR"},
 }
 
-// entry is the data of an "inotify" line.
+// entry is the data of an "inotify" line. Ino and Type are what lstat
+// found right after the event, for a created or moved-in name.
 type entry struct {
 	Dir    string   `json:"dir"`
 	Name   string   `json:"name,omitempty"`
 	Mask   []string `json:"mask"`
 	Cookie uint32   `json:"cookie,omitempty"`
+	Ino    uint64   `json:"ino,omitempty"`
+	Type   string   `json:"type,omitempty"`
 }
 
 // observeTo appends the record of dirs to the file record.
@@ -144,9 +147,30 @@ func observe(ctx context.Context, rec *events.Recorder, dirs []string, ready fun
 					e.Mask = append(e.Mask, n.name)
 				}
 			}
+			if m&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
+				e.Ino, e.Type = identify(filepath.Join(e.Dir, e.Name))
+			}
 			if err := rec.Record("inotify", e); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// identify returns the inode and file type of path, or the type "gone"
+// once it is.
+func identify(path string) (uint64, string) {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		return 0, "gone"
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFSOCK:
+		return st.Ino, "socket"
+	case unix.S_IFREG:
+		return st.Ino, "file"
+	case unix.S_IFDIR:
+		return st.Ino, "dir"
+	}
+	return st.Ino, "other"
 }
