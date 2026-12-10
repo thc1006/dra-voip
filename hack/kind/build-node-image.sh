@@ -16,7 +16,7 @@
 
 # Usage: hack/kind/build-node-image.sh OUTPUT_DIR
 #
-# Builds the kind node image localhost/dra-voip/kind-node:v1.37.3, which kind
+# Builds the kind node image localhost/dra-voip/kind-node:v1.37.4, which kind
 # v0.33.0 does not publish, from the official server tarball after checking
 # its sha512 and sha256, on the kindest/base image pinned by digest. kind
 # builds a different image every time, so OUTPUT_DIR gets node-image.json
@@ -33,14 +33,14 @@
 set -o errexit -o nounset -o pipefail
 
 kind_version=v0.33.0
-version=v1.37.3
-commit=f81a9c5f95912fd97b7c8aa4966301aeae84a253
+version=v1.37.4
+commit=f1f5c455cad34a306c94bf844cc68f5feb1ee861
 base=docker.io/kindest/base:v20260820-69b56db7@sha256:8098fa3cae05bc15d9c4b93a566d19e1f8e65a25e26ebeb993b6cb41142cf791
 image=localhost/dra-voip/kind-node:$version
 url=https://dl.k8s.io/release/$version/kubernetes-server-linux-amd64.tar.gz
 # The .sha256 and .sha512 files next to the tarball on dl.k8s.io.
-sha256=929d626044d729a248891c3138a6d75246e744be04b526cefa2efb019bdde8db
-sha512=67652f4ad6ea361297dd3dfa1f97da0da43c3f174da7f11e6056338efe931e6884571188a863990de5473c2a02498ccbde64cfd540a5bab3fd1cbb0b0fee09af
+sha256=9eace9fc3ead3fe07f5aad6392548ef39a742d2b9892cadf647d4367df9d821b
+sha512=2980da65049d274c4b8dadcaf84f7a7d24525941100ed2e1d4e5d4b0ee9eba069a7dac33766afdbe22585cf33b27d5de923264f1332e9ebad3b3a17cdf8725a6
 archive=kind-node-$version.tar
 runtime=${CONTAINER_RUNTIME:-podman}
 

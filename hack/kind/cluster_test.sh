@@ -38,8 +38,8 @@ export FAKE_KIND=v0.33.0 FAKE_IMAGE_ID=id-1 FAKE_NODE_IMAGE_ID=id-1
 export KIND_NODE_IMAGE_RECORD=$tmp/node-image.json XDG_RUNTIME_DIR=$tmp
 # The docker checks below set it themselves.
 unset CONTAINER_RUNTIME
-jq -n '{image: "localhost/dra-voip/kind-node:v1.37.3", imageID: "id-1", digest: "sha256:built",
-  archivePath: "/a/kind-node-v1.37.3.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
+jq -n '{image: "localhost/dra-voip/kind-node:v1.37.4", imageID: "id-1", digest: "sha256:built",
+  archivePath: "/a/kind-node-v1.37.4.tar", archiveSHA256: "a256"}' >"$KIND_NODE_IMAGE_RECORD"
 
 mkdir "$tmp/bin"
 cat >"$tmp/bin/kind" <<'EOF'
@@ -121,11 +121,11 @@ case "$1 $2" in
       crictl) [[ $FAKE_FAIL != pull || $2 != *worker2 ]] ;;
       kubectl)
         case $6 in
-          version) echo '{"serverVersion": {"gitVersion": "v1.37.3"}}' ;;
+          version) echo '{"serverVersion": {"gitVersion": "v1.37.4"}}' ;;
           wait) [[ $FAKE_FAIL != ready ]] ;;
           *) c="{\"type\": \"Ready\", \"status\": \"True\", \"lastTransitionTime\": \"t-$8\"}"
             if [[ $FAKE_FAIL == noready && $8 == *worker2 ]]; then c='{"type": "MemoryPressure"}'; fi
-            echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.3 on $8\"}, \"conditions\": [$c]}}" ;;
+            echo "{\"status\": {\"nodeInfo\": {\"kubeletVersion\": \"v1.37.4 on $8\"}, \"conditions\": [$c]}}" ;;
         esac
         ;;
     esac
@@ -204,18 +204,18 @@ run create "$name" "$tmp/out"
 check "create succeeds" test "$rc" -eq 0
 check "create with podman leaves the network to kind" calls podman '^network create' 0
 check "create uses the G1 config, image and own kubeconfig" grep -qxF \
-  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.3 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
+  "create cluster --name $name --config hack/kind/cluster.yaml --image localhost/dra-voip/kind-node:v1.37.4 --kubeconfig $tmp/out/kubeconfig --wait 300s in $root with podman $name $name" \
   "$tmp/log/kind"
 
 check "create records the versions" json '[.kind, .podman, .image, .server.gitVersion] | join(" ")' \
-  "kind v0.33.0 go1.26.7 linux/amd64 5.4.2 localhost/dra-voip/kind-node:v1.37.3 v1.37.3"
+  "kind v0.33.0 go1.26.7 linux/amd64 5.4.2 localhost/dra-voip/kind-node:v1.37.4 v1.37.4"
 check "create records the default NodePort range" json \
   '.serviceNodePortRange + " " + .serviceNodePortRangeSource' "30000-32767 default"
 check "create records each node" json '[.nodes[] | .name + " " + .imageID + " " + .nodeInfo.kubeletVersion] | join(", ")' \
-  "$name-control-plane id-1 v1.37.3 on $name-control-plane, $name-worker id-1 v1.37.3 on $name-worker, $name-worker2 id-1 v1.37.3 on $name-worker2"
+  "$name-control-plane id-1 v1.37.4 on $name-control-plane, $name-worker id-1 v1.37.4 on $name-worker, $name-worker2 id-1 v1.37.4 on $name-worker2"
 check "create records the node image it used" json \
   '.nodeImage | [.record, .imageID, .digest, .archivePath, .archiveSHA256, .usedDigest] | join(" ")' \
-  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built /a/kind-node-v1.37.3.tar a256 sha256:used"
+  "$KIND_NODE_IMAGE_RECORD id-1 sha256:built /a/kind-node-v1.37.4.tar a256 sha256:used"
 configs=$(cd "$root" && sha256sum hack/kind/cluster.yaml hack/kind/pod-security.yaml | awk '{print $1}' | tr '\n' ' ')
 check "create records its config files" json \
   '[.configs["hack/kind/cluster.yaml"], .configs["hack/kind/pod-security.yaml"]] | join(" ") + " "' "$configs"

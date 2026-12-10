@@ -16,10 +16,10 @@
 # hack/build-images.sh dra-voip-node, from an export of HEAD with vendored
 # modules and no network.
 
-ARG GO_IMAGE=docker.io/library/golang:1.26.11@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62
+ARG GO_IMAGE=docker.io/library/golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8
 ARG BASE=gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 # sha256 of sbom.txt, the binary's go version -m.
-ARG SBOM_SHA256=982cb98996b800122625adf7a7be28ed629fc5fe38d03192496b8c667ea27ebe
+ARG SBOM_SHA256=470b18cadaa31d821518758381ac293d7f211b6722033b2240c352af20319430
 
 FROM ${GO_IMAGE} AS build
 ARG JOBS
