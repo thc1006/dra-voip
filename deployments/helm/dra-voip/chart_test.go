@@ -65,7 +65,7 @@ func render(t *testing.T, args ...string) ([]object, error) {
 func renderWith(t *testing.T, version string, args ...string) ([]object, error) {
 	t.Helper()
 	helm := helmtest.Bin(t, filepath.Join("..", "..", "..", "_output", "helm"), version)
-	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.3",
+	args = append([]string{"template", "dra-voip", ".", "--namespace", namespace, "--kube-version", "v1.37.4",
 		"--set", "images.node=" + nodeImage, "--set", "images.controller=" + controllerImage, "--set-json", `managedNamespaces=["relay-a"]`,
 		"--set-json", "relayContainers=" + relayContainers}, args...)
 	var stderr bytes.Buffer
