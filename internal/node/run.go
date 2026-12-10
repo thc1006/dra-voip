@@ -39,6 +39,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
 
+	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -113,6 +114,23 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	var helper *kubeletplugin.Helper
+	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+		_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
+		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
+			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
+			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
+			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
+		helper = h
+		return h, err
+	})}
+	// Before state.db closes, no kubelet call or socket request is left
+	// to write to it.
+	defer func() {
+		helper.Stop()
+		d.calls.Wait()
+		n.stopServingAll()
+	}()
 	adopt := func(ctx context.Context) error {
 		if d.node.Load() != nil {
 			return nil
@@ -143,6 +161,14 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		if err := n.reconcileStart(ctx, eo); err != nil {
 			return err
 		}
+		// D11-G1's counterexample registers before the rebuild.
+		err = fault.Point(fault.StartRegisterEarly)
+		if errors.Is(err, fault.ErrReorder) {
+			err = pb.publish(ctx, cfg.Kube, nil, n.NodeName)
+		}
+		if err != nil {
+			return err
+		}
 		if err := n.rebuild(ctx); err != nil {
 			return err
 		}
@@ -166,23 +192,6 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		}
 		slog.Warn("first round failed", "err", err)
 	}
-	var helper *kubeletplugin.Helper
-	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
-		_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
-		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
-			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
-			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
-			kubeletplugin.RegistrarDirectoryPath(cfg.RegistrarDir))
-		helper = h
-		return h, err
-	})}
-	// Before state.db closes, no kubelet call or socket request is left
-	// to write to it.
-	defer func() {
-		helper.Stop()
-		d.calls.Wait()
-		n.stopServingAll()
-	}()
 	wctx, stopWatch := context.WithCancel(ctx)
 	var watching sync.WaitGroup
 	watching.Go(func() { pb.p.Watch(wctx, cfg.Kube, d.events) })
