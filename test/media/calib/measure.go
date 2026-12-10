@@ -78,8 +78,14 @@ func NegativeLevels(cells []grid.Cell, l grid.Levels, peer int, eMax int64) []Ne
 }
 
 // AnchorGapMax returns the largest upper bound of the gap between two
-// adjacent ordinary anchors, 0 with fewer than two.
-func AnchorGapMax(r anchors.Result) time.Duration {
+// adjacent ordinary anchors of r, 0 with fewer than two. With cut, only
+// the gaps anchors.Paused checks in reads count: from the last anchor
+// before cut.Lower, the injection, to the first after cut.Upper, the
+// negative window's start, ns on the main time line.
+func AnchorGapMax(r anchors.Result, reads []anchors.Read, cut *anchors.Span) time.Duration {
+	if cut != nil {
+		return time.Duration(anchors.Paused(r, reads, cut.Lower, cut.Upper, 0, math.MaxInt64).Widest.Upper)
+	}
 	var most int64
 	for i := 1; i < len(r.Ordinary); i++ {
 		most = max(most, anchors.Gap(r.Ordinary[i-1], r.Ordinary[i]).Upper)

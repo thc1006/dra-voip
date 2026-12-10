@@ -77,11 +77,16 @@ func TestAnchorGapMax(t *testing.T) {
 		{Prev: read(120e6, 121e6), At: read(140e6, 141e6)},
 	}}
 	// Upper bounds: 101 - 0 = 101 ms, then 141 - 80 = 61 ms.
-	if got := calib.AnchorGapMax(r); got != 101*time.Millisecond {
+	if got := calib.AnchorGapMax(r, nil, nil); got != 101*time.Millisecond {
 		t.Errorf("AnchorGapMax = %v, want 101ms", got)
 	}
-	if got := calib.AnchorGapMax(anchors.Result{Ordinary: r.Ordinary[:1]}); got != 0 {
+	if got := calib.AnchorGapMax(anchors.Result{Ordinary: r.Ordinary[:1]}, nil, nil); got != 0 {
 		t.Errorf("AnchorGapMax of one anchor = %v, want 0", got)
+	}
+	// An injection at 110 ms and a window from 115 ms check only the gap
+	// from the second anchor to the third.
+	if got := calib.AnchorGapMax(r, nil, &anchors.Span{Lower: 110e6, Upper: 115e6}); got != 61*time.Millisecond {
+		t.Errorf("AnchorGapMax around an injection = %v, want 61ms", got)
 	}
 }
 
