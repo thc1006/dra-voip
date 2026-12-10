@@ -144,7 +144,7 @@ func Evidence(in EvidenceInput) (runjson.Run, error) {
 		}
 	}
 	for _, j := range in.Judgments {
-		r.Judgments = append(r.Judgments, judgment(j))
+		r.Judgments = append(r.Judgments, Judgment(j))
 	}
 	for i, d := range r.Directions {
 		if off, ok := in.FirstRTPOffsets[runjson.DirectionKey{CallID: d.CallID, From: d.From, To: d.To}]; ok {
