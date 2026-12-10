@@ -20,14 +20,18 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+	"k8s.io/dynamic-resource-allocation/resourceslice"
 
 	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
@@ -37,8 +41,9 @@ import (
 // Node of the record this node owns, once there is one; before that, it
 // prepares and unprepares nothing and asks the kubelet to call again.
 type Driver struct {
-	node  atomic.Pointer[Node]
-	calls sync.WaitGroup // the kubelet's calls in flight
+	node   atomic.Pointer[Node]
+	calls  sync.WaitGroup // the kubelet's calls in flight
+	events *publish.NodeEvents
 }
 
 var _ kubeletplugin.DRAPlugin = (*Driver)(nil)
@@ -74,9 +79,21 @@ func (d *Driver) UnprepareResourceClaims(ctx context.Context, claims []kubeletpl
 	return out, nil
 }
 
-// HandleError logs errors of the helper's background work.
-func (d *Driver) HandleError(_ context.Context, err error, msg string) {
-	slog.Error(msg, "err", err)
+// HandleError logs errors of the helper's background work. The helper's
+// slice controller hands over its errors as recoverable ones; each goes
+// out as a ResourceSlicePublishFailed Event too.
+func (d *Driver) HandleError(ctx context.Context, err error, msg string) {
+	if !errors.Is(err, kubeletplugin.ErrRecoverable) {
+		slog.Error(msg, "err", err)
+		return
+	}
+	kind := "transient"
+	// Dropped fields and invalid slices do not mend on retry.
+	if _, ok := errors.AsType[*resourceslice.DroppedFieldsError](err); ok || apierrors.IsInvalid(err) {
+		kind = "configuration"
+	}
+	slog.Error(msg, "err", err, "kind", kind)
+	d.events.Send(ctx, corev1.EventTypeWarning, "ResourceSlicePublishFailed", "", fmt.Sprintf("%s, a %s error: %v", msg, kind, err))
 }
 
 // WatchHealthStatus declines: blocks have no device health.
