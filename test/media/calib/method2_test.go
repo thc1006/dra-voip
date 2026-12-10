@@ -18,11 +18,16 @@ package calib_test
 
 import (
 	"math"
+	"os"
+	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/calib"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
@@ -168,5 +173,45 @@ func TestMethod2KeepsAmplitudeOnly(t *testing.T) {
 		if !ok || m.Accept(s.Correct, s.Wrong) {
 			t.Errorf("label %+d samples off: %+v, %v, want rejected by %+v", -shift, s, ok, m)
 		}
+	}
+}
+
+// TestSeedMethod2 derives method 2 from the markers plcgen labeled, as
+// test/media/oracle-v1.json records it: the residual floor is the largest
+// of the reference markers of the generator's inputs, 20 s of each UA.
+func TestSeedMethod2(t *testing.T) {
+	seed, _, err := oracle.Load("../oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels, err := os.ReadFile("testdata/method2-labels.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s []calib.Sample
+	for line := range strings.Lines(string(labels)) {
+		c := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if strings.HasPrefix(c[0], "#") || c[0] == "job" {
+			continue
+		}
+		if len(c) != 4 {
+			t.Fatalf("label line %q, want 4 fields", line)
+		}
+		correct, err1 := strconv.ParseFloat(c[2], 64)
+		wrong, err2 := strconv.ParseFloat(c[3], 64)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("label line %q: %v, %v", line, err1, err2)
+		}
+		s = append(s, calib.Sample{Correct: correct, Wrong: wrong})
+	}
+	var floor float64
+	for _, ua := range []string{"ua-a", "ua-b", "ua-c", "ua-d"} {
+		for sec := range 20 {
+			floor = max(floor, calib.ResidualFloor(playfile.Reference(playfile.Marker(ua, sec, seed.Tone.Amplitude))))
+		}
+	}
+	want := calib.WithMethod2(seed, calib.DeriveMethod2(s, floor), seed.Method2.Generator)
+	if !reflect.DeepEqual(seed.Method2, want.Method2) || !slices.Equal(seed.Provenance, want.Provenance) {
+		t.Errorf("seed method2 %+v\nprovenance %+v\nwant %+v\n%+v", seed.Method2, seed.Provenance, want.Method2, want.Provenance)
 	}
 }

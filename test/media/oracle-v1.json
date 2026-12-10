@@ -1,0 +1,415 @@
+{
+  "version": 1,
+  "revision": 1,
+  "previousSHA256": "",
+  "changed": [
+    "top-level",
+    "g0a-podman"
+  ],
+  "tone": {
+    "frequencies": [
+      643,
+      1031,
+      1523,
+      1987
+    ],
+    "amplitude": 8192,
+    "phases": 32
+  },
+  "marker": {
+    "generator": "sha256-pcg-mod-v1",
+    "samples": 160,
+    "periodSamples": 8000,
+    "offset": 0,
+    "amplitude": 8192,
+    "seedRule": "first 8 bytes, big-endian, of sha256(\"dra-voip marker v1\\u0000\" + ua + \"\\u0000\" + decimal second)"
+  },
+  "grid": {
+    "window": "hann",
+    "cellMs": 100,
+    "subMs": 40,
+    "normalization": "dB relative to an ideal tone at the tone amplitude, same window and length",
+    "spillMs": 85
+  },
+  "counts": {
+    "n": 10,
+    "k": 20,
+    "minCells": 20
+  },
+  "coverage": {
+    "cMin": 0.5,
+    "gMaxMs": 500,
+    "preInjectionSpanCells": 20
+  },
+  "limits": {
+    "injectionWidthMs": 2,
+    "anchorPriorMs": 300
+  },
+  "pjmedia": {
+    "commit": "1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a",
+    "confBackend": "PJMEDIA_CONF_PARALLEL_BRIDGE_BACKEND",
+    "jbMaxMs": {
+      "value": 500,
+      "source": "pjsua --jb-max-size=500; pjmedia/src/pjmedia/stream.c L2256 to L2267"
+    },
+    "jbInitFrames": {
+      "value": 0,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2290 to L2299"
+    },
+    "jbMinPreFrames": {
+      "value": 1,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2269 to L2278"
+    },
+    "jbMaxPreFrames": {
+      "value": 40,
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L460; pjmedia/src/pjmedia/stream.c L2280 to L2289"
+    },
+    "jbDiscard": {
+      "value": "PJMEDIA_JB_DISCARD_PROGRESSIVE",
+      "source": "pjsip/src/pjsua-lib/pjsua_core.c L461"
+    },
+    "frameMs": {
+      "value": 10,
+      "source": "pjmedia/src/pjmedia/g711.c L42"
+    },
+    "plcMaxMs": {
+      "value": 240,
+      "source": "pjmedia/include/pjmedia/config.h L360"
+    },
+    "wsolaDelayMs": {
+      "value": 5,
+      "source": "pjmedia/include/pjmedia/config.h L328"
+    },
+    "wsolaMaxExpandMs": {
+      "value": 80,
+      "source": "pjmedia/include/pjmedia/config.h L301"
+    },
+    "bridgePtimeMs": {
+      "value": 20,
+      "source": "pjsip/include/pjsua-lib/pjsua.h L8407"
+    }
+  },
+  "assumptions": [
+    "Between a packet's capture and its jitter buffer the recorder takes at most one more callback."
+  ],
+  "method2": {
+    "enabled": true,
+    "correlation": 0.6881152304338598,
+    "secondPeakGap": 0.3118847695661402,
+    "residualTol": 1.0436392907983933e-07,
+    "generator": {
+      "version": "plcgen 8b13ad679c00a4db3f6d759fc1e656f24d9721ac369e7994bb45f3a4b37021ac, pjproject 2.18 1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a",
+      "path": [
+        "plc",
+        "wsola",
+        "ins",
+        "del"
+      ],
+      "distribution": "15 kinds of one operation, plc, wsola, ins or del of 1 to 24 frames, within 5 frames before or after the marker of each second from 1 to 18; and 3 mixes of 6 operations whose places the seed draws. Inputs: ua-a to ua-d at tone phases 0, 8, 16 and 24 of 32, amplitude 8192, 20 s. The wrong correlation is the highest anywhere else in the recording.",
+      "seed": 1,
+      "labels": 5738
+    }
+  },
+  "batches": [
+    {
+      "name": "g0a-podman",
+      "environments": [
+        "g0a-podman"
+      ],
+      "hostState": {
+        "ctRules": false,
+        "natChain": false
+      },
+      "dDirPriorMs": 20,
+      "derivation": {
+        "jbMaxMs": 500,
+        "wsolaDelayMs": 5,
+        "frameMs": 10,
+        "dDirPriorMs": 20,
+        "plcMs": 240,
+        "bridgeMs": 20,
+        "w0CausalHiMs": 0,
+        "epsilonRelMs": 0,
+        "alignErrorMaxMs": 1,
+        "totalMs": 0
+      },
+      "detection": {
+        "cell": {
+          "presentMin": 0,
+          "absentMax": 0,
+          "midpointDb": 0,
+          "marginLowDb": 0,
+          "marginHighDb": 0,
+          "gapDb": 0
+        },
+        "subwindow": {
+          "presentMin": 0,
+          "absentMax": 0,
+          "midpointDb": 0,
+          "marginLowDb": 0,
+          "marginHighDb": 0,
+          "gapDb": 0
+        }
+      },
+      "p": 0,
+      "q": 0,
+      "dDirMs": {},
+      "w0CausalMs": {
+        "lo": 0,
+        "hi": 0
+      },
+      "recordingLengthMs": {
+        "lo": 0,
+        "hi": 0
+      },
+      "bracketWidthTolMs": 0,
+      "anchorGapMs": {
+        "clean": {
+          "thresholdMs": 0,
+          "maxMs": 0,
+          "cleanOnlyVoids": 0
+        },
+        "port-block": {
+          "thresholdMs": 0,
+          "maxMs": 0,
+          "cleanOnlyVoids": 0
+        },
+        "stop-relay": {
+          "thresholdMs": 0,
+          "maxMs": 0,
+          "cleanOnlyVoids": 0
+        }
+      },
+      "preCutTolMs": {
+        "port-block": 0,
+        "stop-relay": 0
+      },
+      "sendErrorTolMs": 0,
+      "injectionWidthMs": {
+        "n": 0,
+        "minMs": 0,
+        "medianMs": 0,
+        "maxMs": 0
+      },
+      "injectionWidthLimitMs": 8.5,
+      "finishedAtMinusEMaxMs": {
+        "n": 0,
+        "minMs": 0,
+        "medianMs": 0,
+        "maxMs": 0
+      },
+      "finishedAtSemantics": {
+        "result": "the ctime of the exit file conmon writes after the relay exits, from the kernel's coarse clock: it has no lower bound and may read up to about 10 ms before the clock read just before the write, so it is checked against the call, not taken as an end of [E_min, E_max]",
+        "source": "podman v5.4.2 libpod/container_internal.go L198, pkg/ctime/ctime_linux.go L11 to L14; Linux v6.12 fs/inode.c L2644 to L2650, kernel/time/timekeeping.c L2384 to L2392"
+      },
+      "load": {
+        "cpuSomeAvg10": {
+          "lo": 0,
+          "hi": 0
+        },
+        "loadAvg1": {
+          "lo": 0,
+          "hi": 0
+        },
+        "containers": {
+          "lo": 0,
+          "hi": 0
+        }
+      },
+      "runners": [],
+      "provenance": [
+        {
+          "key": "dDirPriorMs",
+          "class": "declared-limit",
+          "data": "design 8.1: the prior network delay of G0a, 20 ms",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "derivation",
+          "class": "derivation",
+          "data": "pinned pjmedia values, dDirPriorMs, w0CausalMs.hi and alignErrorMaxMs, the 1 ms a callback may run early (design 8.1)",
+          "statistic": "sum",
+          "margin": "none"
+        },
+        {
+          "key": "detection.cell",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "midpoint of the lowest peer level and the highest level of a tone that must be absent",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "detection.subwindow",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "midpoint of the lowest peer level and the highest level of a tone that must be absent, in 40 ms subwindows",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "p",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "worst share of cells with the peer tone in a clean call",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "q",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "worst share of cells with the peer tone in a negative window",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "dDirMs",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum transit per direction",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "w0CausalMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "extremes",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "recordingLengthMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "extremes",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "bracketWidthTolMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "anchorGapMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "largest gap of the clean runs, or of the variant's runs if larger",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "preCutTolMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum per variant",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "sendErrorTolMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum time between Error sending RTP lines, less their 1020 ms period",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "injectionWidthLimitMs",
+          "class": "declared-limit",
+          "data": "owner decision of 2026-12-10: a width only widens [E_min, E_max], which the judgment reads in 100 ms cells; none of 100 g0run portblock runs in G0a on rootless podman, 2026-12-07 and 2026-12-08, was wider than 5.339 ms",
+          "statistic": "none",
+          "margin": "none"
+        }
+      ]
+    }
+  ],
+  "provenance": [
+    {
+      "key": "counts.n",
+      "class": "observation-requirement",
+      "data": "design 8.1: N, the participating cells before an injection in which both directions must pass, is 10",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "counts.k",
+      "class": "observation-requirement",
+      "data": "design 8.1: K, the participating cells a negative window needs, is 20, so that 5% is at least one cell",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "counts.minCells",
+      "class": "observation-requirement",
+      "data": "design 8.1: a PASS needs at least 20 participating cells",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "coverage.cMin",
+      "class": "observation-requirement",
+      "data": "owner decision of 2026-12-06, design 8.1: a PASS needs participating cells in at least 50% of its nominal cells",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "coverage.gMaxMs",
+      "class": "declared-limit",
+      "data": "owner decision of 2026-12-06, design 8.1: no stretch without a check longer than 500 ms",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "coverage.preInjectionSpanCells",
+      "class": "declared-limit",
+      "data": "counts.n over coverage.cMin, rounded up",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "limits.injectionWidthMs",
+      "class": "declared-limit",
+      "data": "design 8.1: the initial limit of 2 ms on E_max less E_min; owner decision of 2026-12-10: a batch may declare its own",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "limits.anchorPriorMs",
+      "class": "declared-limit",
+      "data": "design 8.1: no anchor gap threshold may exceed the prior of 300 ms",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "pjmedia",
+      "class": "derivation",
+      "data": "pjproject 1ddb4e0f, at the source line of each value",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "assumptions",
+      "class": "environment-assumption",
+      "data": "design 8.1: the derived tail bound rests on it, and pjmedia's source cannot show it",
+      "statistic": "none",
+      "margin": "none"
+    },
+    {
+      "key": "method2.correlation",
+      "class": "sample-tolerance",
+      "data": "5738 markers labeled by plcgen 8b13ad679c00a4db3f6d759fc1e656f24d9721ac369e7994bb45f3a4b37021ac, pjproject 2.18 1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a, path plc, wsola, ins, del",
+      "statistic": "midpoint of the lowest correct 1 and the highest wrong 0.37623046086771966",
+      "margin": "none"
+    },
+    {
+      "key": "method2.secondPeakGap",
+      "class": "sample-tolerance",
+      "data": "5738 markers labeled by plcgen 8b13ad679c00a4db3f6d759fc1e656f24d9721ac369e7994bb45f3a4b37021ac, pjproject 2.18 1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a, path plc, wsola, ins, del",
+      "statistic": "half the smallest margin of correct over wrong, 0.6237695391322804",
+      "margin": "none"
+    },
+    {
+      "key": "method2.residualTol",
+      "class": "sample-tolerance",
+      "data": "5738 markers labeled by plcgen 8b13ad679c00a4db3f6d759fc1e656f24d9721ac369e7994bb45f3a4b37021ac, pjproject 2.18 1ddb4e0f07f168ee7a943a2d9b7f9a59bd35d77a, path plc, wsola, ins, del",
+      "statistic": "largest residual 0",
+      "margin": "x1.5 plus 1.0436392907983933e-07, the residual's resolution for a marker played at half its amplitude or more, with no gain before PCMU encoding"
+    }
+  ]
+}
