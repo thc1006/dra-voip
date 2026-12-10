@@ -48,6 +48,9 @@ if command -v file >/dev/null; then
     file "$bin/$f" | grep -q 'statically linked' || fail "$bin/$f is not static: $(file "$bin/$f")"
   done
 fi
+if ! cmp -s hack/archive-suite.sh "$bin/archive-suite.sh" || [[ ! -x $bin/archive-suite.sh ]]; then
+  fail "$bin/archive-suite.sh is not hack's"
+fi
 if ((fails)); then
   exit 1
 fi
