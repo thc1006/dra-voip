@@ -120,7 +120,7 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 	k.save("binding-deleted", "harness-log", "binding-deleted.txt", b)
 	_, err = k.c.kubectl("get", "validatingadmissionpolicybinding", "relay-pods.dra.voip")
 	s.Unbound = err != nil && strings.Contains(err.Error(), "NotFound")
-	ep, err := command(k.c.root, "podman", "exec", node, "cat", path.Join(files.ClaimsDir, string(rl.Claim.UID), files.EndpointName))
+	ep, err := k.c.exec(node, "cat", path.Join(files.ClaimsDir, string(rl.Claim.UID), files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 		k.t.Fatal(err)
 	}
 	s.Slices, s.Quarantines, s.Events = published.Items, bqs.Items, evs.Items
-	journal, err := command(k.c.root, "podman", "exec", node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
+	journal, err := k.c.exec(node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func (k *caseRun) twoContainers(rl Relay) []Observation {
 		k.t.Fatal("twice or its claim is missing")
 	}
 	w.Pod, w.Claim = r.Pod, r.Claim
-	ep, err := command(k.c.root, "podman", "exec", other, "cat", path.Join(files.ClaimsDir, string(w.Claim.UID), files.EndpointName))
+	ep, err := k.c.exec(other, "cat", path.Join(files.ClaimsDir, string(w.Claim.UID), files.EndpointName))
 	if err != nil {
 		k.t.Fatal(err)
 	}

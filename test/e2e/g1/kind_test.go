@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 )
 
@@ -42,6 +43,7 @@ const clusterName = "dravoip-g1-e2e"
 // installed. Workers are its two workers, the first one first.
 type cluster struct {
 	root, dir string
+	runtime   string // podman or docker, as CONTAINER_RUNTIME names
 	workers   []string
 	manifests string   // the EndpointOwnerships, applied by the case
 	images    []string // the chart's images, as the nodes pull them by digest
@@ -60,6 +62,11 @@ func command(root, name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
+// exec runs a command in the container of node.
+func (c *cluster) exec(node string, args ...string) ([]byte, error) {
+	return command(c.root, c.runtime, append([]string{"exec", node}, args...)...)
+}
+
 func (c *cluster) kubectl(args ...string) ([]byte, error) {
 	return command(c.root, "kubectl", append([]string{"--kubeconfig", filepath.Join(c.dir, "kubeconfig")}, args...)...)
 }
@@ -70,6 +77,10 @@ func (c *cluster) kubectl(args ...string) ([]byte, error) {
 func images(t *testing.T, root string) []string {
 	if _, err := command(root, "git", "diff", "--quiet", "HEAD"); err != nil {
 		t.Fatal("the images build from HEAD; commit or stash the changes first")
+	}
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
 	}
 	node := cmp.Or(os.Getenv("KIND_NODE_IMAGE_RECORD"), filepath.Join(root, "_output", "kind-node", "node-image.json"))
 	if _, err := os.Stat(node); err != nil {
@@ -92,7 +103,7 @@ func images(t *testing.T, root string) []string {
 		_ = json.Unmarshal(b, &rec)
 		built := rec.Upstream.Commit == strings.TrimSpace(string(head))
 		if name == "rtpengine" {
-			id, _ := command(root, "podman", "image", "inspect", "--format", "{{.Id}}", g0a.RTPengineImage)
+			id, _ := command(root, rt.Name, "image", "inspect", "--format", "{{.Id}}", g0a.RTPengineImage)
 			built = rec.ImageID != "" && rec.ImageID == strings.TrimSpace(string(id))
 		}
 		if !built {
@@ -112,7 +123,11 @@ func images(t *testing.T, root string) []string {
 // newCluster creates the cluster in dir, loads images, installs the nft
 // rules and the chart, and deletes the cluster when t ends.
 func newCluster(t *testing.T, root, dir string, images []string) *cluster {
-	c := &cluster{root: root, dir: dir, workers: []string{clusterName + "-worker", clusterName + "-worker2"}}
+	rt, err := containers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &cluster{root: root, dir: dir, runtime: rt.Name, workers: []string{clusterName + "-worker", clusterName + "-worker2"}}
 	if _, err := command(root, "hack/kind/cluster.sh", "create", clusterName, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +144,7 @@ func newCluster(t *testing.T, root, dir string, images []string) *cluster {
 	c.images = digests
 	var ips, uuids []string
 	for _, w := range c.workers {
-		ip, err := command(root, "podman", "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", clusterName), w)
+		ip, err := command(root, c.runtime, "inspect", "--format", fmt.Sprintf("{{(index .NetworkSettings.Networks %q).IPAddress}}", clusterName), w)
 		if err != nil {
 			t.Fatal(err)
 		}
