@@ -93,6 +93,7 @@ func Analyze(in Input) (Result, error) {
 				src, dst = l.RelayForCaller.RTP, l.Caller.RTP
 			}
 			h.recv, _ = align.PeerStream(sight.of(d.To), src, dst)
+			h.clk, h.probes, h.clockVoid = recordingClock(r, d.To)
 			from, _ := in.Topology.UA(d.From)
 			to, _ := in.Topology.UA(d.To)
 			tn := g0a.OracleTone(in.Oracle)
@@ -127,13 +128,9 @@ func Analyze(in Input) (Result, error) {
 				}
 				relay, _ := in.Topology.Relay(in.Topology.Sets[c.Caller])
 				dDir, err := dDirOf(b, d, relay.Name)
-				var why []string
-				h.clk, h.probes, why = recordingClock(r, d.To)
 				if err != nil {
-					why = append(why, judge.ObservationInput.Reason(err.Error()))
-				}
-				if len(why) > 0 {
-					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Reasons: why})
+					js = append(js, judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: h.evidence(d),
+						Reasons: []string{judge.ObservationInput.Reason(err.Error())}})
 					continue
 				}
 				js = append(js, negativeAudio(d, h, in.Oracle, b, span, dDir, byes[d.CallID], from.Tone)...)
@@ -242,10 +239,10 @@ func points(in Input) ([]seen, sights, error) {
 }
 
 // recordingClock says how the recording of UA ua in run r relates to the
-// main time line: in G0b it runs on its VM's clock, within the largest
-// epsilon_rel the probes of that VM, in file probes, measured. why are the
-// reasons that void that bound, as run.json's rule gives them. The VM's
-// offset theta is not applied, here or to the recording's other times.
+// main time line: in G0b it runs on its VM's clock, whose offset theta
+// from the host's is within the largest epsilon_rel the probes of that
+// VM, in file probes, measured. why are the reasons that void that bound,
+// as run.json's rule gives them.
 func recordingClock(r runjson.Run, ua string) (c judge.Clocks, probes string, why []string) {
 	if r.Environment != "g0b" {
 		return judge.Clocks{}, "", nil

@@ -107,6 +107,71 @@ func TestAudio(t *testing.T) {
 	}
 }
 
+// onVM puts h's anchors and recorder disconnect on a VM's clock theta
+// ahead of the host's, within epsilon_rel |theta|.
+func onVM(h *heard, theta time.Duration) {
+	for i := range h.r.Ordinary {
+		a := &h.r.Ordinary[i]
+		for _, rd := range []*anchors.Read{&a.Prev, &a.At} {
+			rd.Start += int64(theta)
+			rd.End += int64(theta)
+		}
+	}
+	h.disc = h.disc.Add(theta)
+	h.clk = judge.Clocks{VM: true, EpsilonRel: int64(max(theta, -theta))}
+}
+
+// TestAudioVMClock judges recordings whose anchors and recorder
+// disconnect are read on a VM's clock 400 ms ahead of the host's.
+func TestAudioVMClock(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Batch("g0a-podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := playfile.Spec{UA: "ua-a", Freq: p.Tone.Frequencies[0], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	own := playfile.Spec{UA: "ua-b", Freq: p.Tone.Frequencies[1], Amplitude: p.Tone.Amplitude, Seconds: 6}
+	d := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}
+	for _, tc := range []struct {
+		name  string
+		edit  func(h *heard)
+		clean bool
+		want  []string
+	}{
+		// Taken at 0 ms, the anchors would start the PASS window at 0.84 s.
+		{"own tone up to 1 s", func(h *heard) { copy(h.wav, playfile.Build(own)[:8000]) }, false,
+			[]string{"pass holds", "own-frequency holds", "crosstalk holds"}},
+		// The packet at 5.3 s comes within 800 ms of the disconnect at 6 s.
+		{"packet lost at 5.3 s", func(h *heard) { clear(h.wav[265*160 : 266*160]) }, true,
+			[]string{"pass holds", "own-frequency holds", "crosstalk holds"}},
+		{"void clock", func(h *heard) { h.clockVoid = []string{"declared-limit/epsilon-rel: 25 ms during the run, over 20 ms"} }, false,
+			[]string{"pass void declared-limit/epsilon-rel", "own-frequency void declared-limit/epsilon-rel", "crosstalk void declared-limit/epsilon-rel"}},
+	} {
+		h := played(p, a)
+		h.play, h.own, h.probes = a, own, "probe-ua-2"
+		tc.edit(&h)
+		onVM(&h, 400*time.Millisecond)
+		_, js, _ := audio(d, h, p, b, t0.UnixNano(), t0.Add(6*time.Second).UnixNano(), 1, 0, tc.clean)
+		var got []string
+		for _, j := range js {
+			s := fmt.Sprintf("%s %s", j.Kind, j.Result)
+			if len(j.Reasons) > 0 {
+				s += " " + string(judge.KeyOf(j.Reasons[0]))
+			}
+			got = append(got, s)
+			if !slices.Equal(j.Evidence, []string{"ua-b-wav", "probe-ua-2"}) {
+				t.Errorf("%s: %s on %q, want ua-b-wav and probe-ua-2", tc.name, j.Kind, j.Evidence)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: judgments %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestAudioMix judges a play file that mixes in a third tone from its
 // third second, as self-test 4a's does: crosstalk fails, and the third
 // tone came in where the file mixes it in.
@@ -262,6 +327,10 @@ func TestPreCells(t *testing.T) {
 		{"recording cut short", func(h *heard) { h.wav = h.wav[:2*8000] }, judge.Void, judge.ObservationInput},
 		{"no connect", func(*heard) { connect = time.Time{} }, judge.Void, judge.ObservationInput},
 		{"injection within a second of the connect", func(*heard) { connect = t0.Add(3500 * time.Millisecond) }, judge.Void, judge.ObservationInput},
+		// Taken at 0 ms, anchors 400 ms behind would end the cells at 4.18 s.
+		{"silent from 4 s, on a VM's clock 400 ms behind", func(h *heard) { clear(h.wav[4*8000:]); onVM(h, -400*time.Millisecond) }, judge.Holds, ""},
+		{"void clock", func(h *heard) { h.clockVoid = []string{"environment-assumption/clock-step: chronyd stepped the clock"} },
+			judge.Void, "environment-assumption/clock-step"},
 	} {
 		h := played(p, a)
 		h.play, h.own = a, own

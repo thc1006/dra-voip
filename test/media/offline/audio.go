@@ -34,8 +34,8 @@ import (
 // recording, the stream it played, the sender's and its own play files,
 // the recording's anchors and the polls they come from, the jitter buffer
 // events pjsua logged, the recorder disconnect, w0, the recording's
-// length, and how its clock relates to the main time line and the probe
-// file that says so.
+// length, how its clock relates to the main time line, the probe file
+// that says so, and why that is void.
 type heard struct {
 	wav       []int16
 	recv      align.Stream
@@ -47,6 +47,30 @@ type heard struct {
 	length    align.Length
 	clk       judge.Clocks
 	probes    string
+	clockVoid []string
+}
+
+// evidence is what a judgment of d's recording rests on: the recording
+// and the probes of its clock, if it runs on a VM's.
+func (h heard) evidence(d judge.Direction) []string {
+	if h.probes == "" {
+		return []string{d.To + "-wav"}
+	}
+	return []string{d.To + "-wav", h.probes}
+}
+
+// toWAV bounds t, on the main time line, in h's recording, whose anchors
+// are read on the recording's clock.
+func (h heard) toWAV(t time.Time) judge.InWAV {
+	return judge.ToWAV(h.r, judge.At(t.UnixNano()), h.clk.EpsilonRel, int64(len(h.wav)))
+}
+
+// cite adds the probes of h's clock to the evidence of j.
+func (h heard) cite(j judge.Judgment) judge.Judgment {
+	if h.probes != "" {
+		j.Evidence = append(j.Evidence, h.probes)
+	}
+	return j
 }
 
 // audio places h's packets in its recording and judges PASS, the
@@ -58,19 +82,22 @@ type heard struct {
 // with a mix also gives where its third tone came in, if found.
 func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect, bye int64, own, peer int, clean bool) (analysis.Direction, []judge.Judgment, *judge.Mix) {
 	m := analysis.Direction{Direction: d}
-	void := func(reason string) []judge.Judgment {
+	void := func(reasons ...string) []judge.Judgment {
 		var out []judge.Judgment
 		for _, k := range []judge.Kind{judge.Pass, judge.OwnFrequency, judge.Crosstalk} {
-			out = append(out, judge.Judgment{Direction: d, Kind: k, Result: judge.Void, Reasons: []string{reason}, Evidence: []string{d.To + "-wav"}})
+			out = append(out, judge.Judgment{Direction: d, Kind: k, Result: judge.Void, Reasons: reasons, Evidence: h.evidence(d)})
 		}
 		return out
+	}
+	if len(h.clockVoid) > 0 {
+		return m, void(h.clockVoid...), nil
 	}
 	play, hits, placed, err := place(h, p)
 	if err != nil {
 		return m, void(judge.ObservationMarkers.Reason("the stream maps to no play file: " + err.Error())), nil
 	}
 	n := int64(len(h.wav))
-	w, ok := judge.PassWindow(h.r, connect, bye, 0, n)
+	w, ok := judge.PassWindow(h.r, connect, bye, h.clk.EpsilonRel, n)
 	if !ok {
 		return m, void(anchorVoids[h.r.Void].Reason(h.r.Void)), nil
 	}
@@ -83,6 +110,9 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
 	m.Coverage = analysis.CoverageOf(res)
 	js := judge.Audio(d, d.To+"-wav", res, own, nil)
+	for i := range js {
+		js[i] = h.cite(js[i])
+	}
 	if clean {
 		why := judge.ObservationDisconnectLog.Reason("no recorder disconnect to end the clean match at")
 		if !h.disc.IsZero() {
@@ -111,10 +141,11 @@ func audio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, connect,
 
 // cleanMismatch returns the packets of a clean call that h's recording
 // does not hold sample for sample, as placed. A packet that comes within
-// the playout tail bound of the recorder disconnect may still sit in the
-// jitter buffer when it stops, so it is not checked.
+// the playout tail bound of the recorder disconnect, on the recording's
+// clock, may still sit in the jitter buffer when it stops, so it is not
+// checked.
 func cleanMismatch(h heard, placed []align.Placed, p oracle.Params, b oracle.Batch) []int {
-	cut := h.disc.Add(-ms(b.Derivation.TotalMs))
+	cut := h.disc.Add(-ms(b.Derivation.TotalMs) - time.Duration(h.clk.EpsilonRel))
 	recv := h.recv
 	k := slices.IndexFunc(recv.Pkts, func(k align.Pkt) bool { return !k.At.Before(cut) })
 	kept := placed
@@ -156,15 +187,12 @@ func place(h heard, p oracle.Params) (playfile.Spec, []align.MarkerHit, []align.
 // peer's tone, peer. Without the recording or the BYE, or with a window
 // past the recording's end, nothing is measured and it is void.
 func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, dDir time.Duration, bye time.Time, peer int) []judge.Judgment {
-	evidence := []string{d.To + "-wav"}
-	if h.probes != "" {
-		evidence = append(evidence, h.probes)
+	evidence := h.evidence(d)
+	void := func(reasons ...string) []judge.Judgment {
+		return []judge.Judgment{{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: evidence, Reasons: reasons}}
 	}
-	void := func(reason string) []judge.Judgment {
-		return []judge.Judgment{{Direction: d, Kind: judge.NegativeAudio, Result: judge.Void, Evidence: evidence, Reasons: []string{reason}}}
-	}
-	if why := unread(d, h, "BYE", bye); why != "" {
-		return void(why)
+	if why := unread(d, h, "BYE", bye); why != nil {
+		return void(why...)
 	}
 	n, eMax := int64(len(h.wav)), inj.To.UnixNano()
 	play, hits, placed, err := place(h, p)
@@ -180,7 +208,7 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 		last.Placed, last.Lo, last.Hi = true, placed[i].Lo, placed[i].Hi
 	}
 	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media(p), h.clk)
-	end := judge.ToWAV(h.r, judge.At(bye.Add(-500*time.Millisecond).UnixNano()), 0, n).Lo.Frames
+	end := h.toWAV(bye.Add(-500 * time.Millisecond)).Lo.Frames
 	if end > n {
 		return void(judge.ObservationInput.Reason(fmt.Sprintf("%s/out/rec.wav ends at frame %d, before the negative window at %d", d.To, n, end)))
 	}
@@ -209,11 +237,11 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 // leaves alone, from E_max to half a second before bye, the BYE of the
 // call it cuts; peer indexes the sender's tone.
 func unaffected(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, bye time.Time, peer int) judge.Judgment {
-	if why := unread(d, h, "BYE", bye); why != "" {
-		return judge.Judgment{Direction: d, Kind: judge.InjectionPreconditions, Result: judge.Void, Evidence: []string{d.To + "-wav"}, Reasons: []string{why}}
+	if why := unread(d, h, "BYE", bye); why != nil {
+		return judge.Judgment{Direction: d, Kind: judge.InjectionPreconditions, Result: judge.Void, Evidence: h.evidence(d), Reasons: why}
 	}
 	n := int64(len(h.wav))
-	w, _ := judge.Between(judge.ToWAV(h.r, judge.At(inj.To.UnixNano()), 0, n), judge.ToWAV(h.r, judge.At(bye.Add(-500*time.Millisecond).UnixNano()), 0, n))
+	w, _ := judge.Between(h.toWAV(inj.To), h.toWAV(bye.Add(-500*time.Millisecond)))
 	var ex []grid.Exclude
 	if play, hits, placed, err := place(h, p); err == nil {
 		ex = excludes(play, hits, placed)
@@ -224,7 +252,7 @@ func unaffected(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
 	res := grid.Pass(span, cells, levels, roles(p, peer), th,
 		grid.Coverage{MinCells: p.Counts.MinCells, CMin: p.Coverage.CMin, GMax: int64(p.Coverage.GMaxMs * 8)}, b.P)
-	return judge.Unaffected(d, d.To+"-wav", res)
+	return h.cite(judge.Unaffected(d, d.To+"-wav", res))
 }
 
 // preCells judges the cells of direction d's recording before the
@@ -232,13 +260,13 @@ func unaffected(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj
 // conditions for the peer's tone. Without the recording or the connect,
 // or with no span there in the recording, it is void.
 func preCells(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj judge.Interval, connect time.Time, peer int) judge.Judgment {
-	void := judge.Judgment{Direction: d, Kind: judge.InjectionPreconditions, Result: judge.Void, Evidence: []string{d.To + "-wav"}}
-	if why := unread(d, h, "connect", connect); why != "" {
-		void.Reasons = []string{why}
+	void := judge.Judgment{Direction: d, Kind: judge.InjectionPreconditions, Result: judge.Void, Evidence: h.evidence(d)}
+	if why := unread(d, h, "connect", connect); why != nil {
+		void.Reasons = why
 		return void
 	}
 	n := int64(len(h.wav))
-	w, ok := judge.Between(judge.ToWAV(h.r, judge.At(connect.Add(time.Second).UnixNano()), 0, n), judge.ToWAV(h.r, judge.At(inj.From.UnixNano()), 0, n))
+	w, ok := judge.Between(h.toWAV(connect.Add(time.Second)), h.toWAV(inj.From))
 	if !ok || w.To > n {
 		void.Reasons = []string{judge.ObservationInput.Reason(fmt.Sprintf("frames %d to %d of %s/out/rec.wav, %d long, hold no cell before E_min", w.From, w.To, d.To, n))}
 		return void
@@ -251,7 +279,7 @@ func preCells(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, inj j
 	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	rules := judge.PreRules{Roles: roles(p, peer), P: b.P, N: p.Counts.N, Span: p.Coverage.PreInjectionSpanCells, GMax: int64(p.Coverage.GMaxMs * 8),
 		Thresholds: grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}}
-	return judge.PreInjection(d, d.To+"-wav", cells, levels, w.To, rules)
+	return h.cite(judge.PreInjection(d, d.To+"-wav", cells, levels, w.To, rules))
 }
 
 // roles are the tones PASS looks for: the peer's, and the others absent.
@@ -266,17 +294,20 @@ func roles(p oracle.Params, peer int) grid.Roles {
 }
 
 // unread says why h cannot be measured from or up to the call's event at
-// t: void anchors, no samples, or no such event in the capture.
-func unread(d judge.Direction, h heard, event string, t time.Time) string {
+// t: a void clock, void anchors, no samples, or no such event in the
+// capture.
+func unread(d judge.Direction, h heard, event string, t time.Time) []string {
 	switch {
+	case len(h.clockVoid) > 0:
+		return h.clockVoid
 	case h.r.Void != "":
-		return anchorVoids[h.r.Void].Reason(h.r.Void)
+		return []string{anchorVoids[h.r.Void].Reason(h.r.Void)}
 	case len(h.wav) == 0:
-		return judge.ObservationInput.Reason(d.To + "/out/rec.wav: no samples")
+		return []string{judge.ObservationInput.Reason(d.To + "/out/rec.wav: no samples")}
 	case t.IsZero():
-		return judge.ObservationInput.Reason("the capture has no " + event)
+		return []string{judge.ObservationInput.Reason("the capture has no " + event)}
 	}
-	return ""
+	return nil
 }
 
 // excludes returns the recording spans of play's markers: each located
