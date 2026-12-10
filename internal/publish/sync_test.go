@@ -25,6 +25,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -167,4 +168,66 @@ func nodeReasons(t *testing.T, client *fake.Clientset) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// TestRepublishWhenDeleted deletes the node's slices three times: once,
+// again within 30 s, and once the Node has a new UID. Out of sync, they
+// are published again 30 s after the first republication.
+func TestRepublishWhenDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entries := []Entry{entry(t, 0, "Prepared")}
+		nd := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node, UID: "uid-1"}}
+		client := eventsClient()
+		if _, err := client.CoreV1().Nodes().Create(t.Context(), nd, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		plugin := &fakePlugin{}
+		p := NewPublisher(t.Context(), node, func(context.Context, types.UID) (Plugin, error) { return plugin, nil })
+		if err := p.Publish(t.Context(), "uid-1", entries); err != nil {
+			t.Fatal(err)
+		}
+		go p.Watch(t.Context(), client, NewNodeEvents(client.CoreV1(), node))
+		deleteSlices := func() {
+			for _, s := range published(entries, 1) {
+				if _, err := client.ResourceV1().ResourceSlices().Create(t.Context(), s, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(2 * time.Second)
+			for _, s := range published(entries, 1) {
+				if err := client.ResourceV1().ResourceSlices().Delete(t.Context(), s.Name, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		deleteSlices()
+		if got := plugin.publications(); len(got) != 2 || fmt.Sprint(got[1]) != fmt.Sprint(got[0]) {
+			t.Fatalf("after the deletion: published %d times, want the same pool twice", len(got))
+		}
+		deleteSlices()
+		if got := plugin.publications(); len(got) != 2 {
+			t.Errorf("after a second deletion within 30 s: published %d times, want 2", len(got))
+		}
+		time.Sleep(25 * time.Second)
+		synctest.Wait()
+		if got := plugin.publications(); len(got) != 2 {
+			t.Errorf("out of sync, 28 s after the republication: published %d times, want 2", len(got))
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if got := plugin.publications(); len(got) != 3 {
+			t.Errorf("out of sync, 33 s after the republication: published %d times, want 3", len(got))
+		}
+		nd.UID = "uid-2"
+		if _, err := client.CoreV1().Nodes().Update(t.Context(), nd, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Second)
+		deleteSlices()
+		if got := plugin.publications(); len(got) != 3 {
+			t.Errorf("after a deletion for a Node with a new UID: published %d times, want 3", len(got))
+		}
+	})
 }

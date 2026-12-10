@@ -39,10 +39,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -86,6 +89,7 @@ type testRun struct {
 	kube      *fake.Clientset
 	readyz    string
 	pluginDir string
+	registrar string
 	done      chan error
 	stop      func() error // ends Run and returns its error, once
 }
@@ -115,11 +119,11 @@ func startRunIn(t *testing.T, tn *testNode, dir string) *testRun {
 	r := &testRun{testNode: tn, readyz: "http://" + l.Addr().String() + "/readyz", done: make(chan error, 1),
 		kube: fake.NewClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: tn.NodeName, UID: "4f1c"}})}
 	ctx, cancel := context.WithCancel(t.Context())
-	r.pluginDir = short()
+	r.pluginDir, r.registrar = short(), short()
 	// Run makes the claims and journal directories.
 	tn.Claims, tn.Journal = filepath.Join(dir, "claims"), filepath.Join(dir, "journal")
 	cfg := Config{StateDir: dir, Socket: testSocket(t), MachineUUID: testMachine, WitnessSource: "none",
-		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: short(), Readyz: l}
+		Store: &tn.api, Kube: r.kube, PluginDir: r.pluginDir, RegistrarDir: r.registrar, Readyz: l}
 	go func() { r.done <- Run(ctx, tn.Node, cfg) }()
 	r.stop = sync.OnceValue(func() error {
 		cancel()
@@ -294,6 +298,53 @@ func TestRunPublishesAddedBlock(t *testing.T) {
 	}
 	if want := map[string]int{testBlock: 0, endpoint.DeviceName(b): 0}; !reflect.DeepEqual(got, want) {
 		t.Errorf("devices and their taints %v, want %v", got, want)
+	}
+}
+
+// Slices the kubelet deletes while it registers the plugin again are
+// published again at once, the same, through the real helper, with no
+// data race against the registration.
+func TestRunRepublishesDeletedSlices(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	r := startRun(t, tn)
+	before := r.devices(t, 1)
+	socks, err := filepath.Glob(filepath.Join(r.registrar, "*-reg.sock"))
+	if err != nil || len(socks) != 1 {
+		t.Fatalf("registrar sockets %q, %v; want one", socks, err)
+	}
+	conn, err := grpc.NewClient("unix://"+socks[0], grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	kubelet := registerapi.NewRegistrationClient(conn)
+	ctx, stop := context.WithCancel(t.Context())
+	var registering sync.WaitGroup
+	registering.Go(func() {
+		for ctx.Err() == nil {
+			_, _ = kubelet.GetInfo(ctx, &registerapi.InfoRequest{})
+			_, _ = kubelet.NotifyRegistrationStatus(ctx, &registerapi.RegistrationStatus{PluginRegistered: true})
+		}
+	})
+	defer func() {
+		stop()
+		registering.Wait()
+	}()
+	list, err := r.kube.ResourceV1().ResourceSlices().List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list.Items {
+		if err := r.kube.ResourceV1().ResourceSlices().Delete(t.Context(), s.Name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	// devices gives up after 10 s, the helper's own resync after 30 s.
+	if after := r.devices(t, 1); !reflect.DeepEqual(after, before) {
+		t.Errorf("devices published again after %s: %+v, want %+v", time.Since(start), after, before)
 	}
 }
 

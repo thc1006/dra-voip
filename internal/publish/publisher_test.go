@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"sync"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -38,6 +39,7 @@ var _ Plugin = (*kubeletplugin.Helper)(nil)
 type fakePlugin struct {
 	ctx       context.Context
 	uid       types.UID
+	mu        sync.Mutex // for Watch's republications
 	published []resourceslice.DriverResources
 	stopped   bool
 	err       error // returned by PublishResources
@@ -47,8 +49,16 @@ func (f *fakePlugin) PublishResources(_ context.Context, r resourceslice.DriverR
 	if f.err != nil {
 		return f.err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.published = append(f.published, r)
 	return nil
+}
+
+func (f *fakePlugin) publications() []resourceslice.DriverResources {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.published)
 }
 
 func (f *fakePlugin) Stop() { f.stopped = true }

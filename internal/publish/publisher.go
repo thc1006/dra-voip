@@ -49,14 +49,15 @@ type Publisher struct {
 	ctx   context.Context
 	start func(ctx context.Context, uid types.UID) (Plugin, error)
 
-	mu        sync.Mutex
-	uid       types.UID
-	plugin    Plugin
-	pool      resourceslice.Pool // last published
-	published atomic.Bool
-	seen      atomic.Bool // check found the slices match since the plugin started
-	outOfSync atomic.Bool // see check
-	since     time.Time   // when check found the slices begin to differ; check's own
+	mu          sync.Mutex
+	uid         types.UID
+	plugin      Plugin
+	pool        resourceslice.Pool // last published
+	republished time.Time
+	published   atomic.Bool
+	seen        atomic.Bool // check found the slices match since the plugin started
+	outOfSync   atomic.Bool // see check
+	since       time.Time   // when check found the slices begin to differ; check's own
 }
 
 // NewPublisher returns a Publisher for node whose plugins run under ctx,

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -38,15 +39,26 @@ import (
 )
 
 // staleAfter is how long the node's slices may differ from its pool
-// before /readyz fails (D10's threshold).
-const staleAfter = 10 * time.Second
+// before /readyz fails (D10's threshold); republishEvery is the least
+// time between two republications, the helper's own resync delay.
+const (
+	staleAfter     = 10 * time.Second
+	republishEvery = 30 * time.Second
+)
 
 // Watch compares the node's slices with the pool last published, through
-// check, every second until ctx ends.
+// check, every second until ctx ends. Once a slice is deleted, as the
+// kubelet deletes them when it starts, and while they are out of sync,
+// republish publishes the pool again.
 func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events *NodeEvents) {
 	inf := resourceinformers.NewFilteredResourceSliceInformer(kube, 0, cache.Indexers{}, func(o *metav1.ListOptions) {
 		o.FieldSelector = fields.Set{"spec.nodeName": p.node, "spec.driver": endpoint.DriverName}.String()
 	})
+	var deleted atomic.Bool
+	if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{DeleteFunc: func(any) { deleted.Store(true) }}); err != nil {
+		slog.Error("ResourceSlices not watched", "err", err)
+		return
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { inf.RunWithContext(ctx) })
@@ -60,6 +72,11 @@ func (p *Publisher) Watch(ctx context.Context, kube kubernetes.Interface, events
 		}
 		if !inf.HasSynced() || !p.published.Load() {
 			continue
+		}
+		if deleted.Swap(false) || p.outOfSync.Load() {
+			if err := p.republish(ctx, kube); err != nil {
+				slog.Warn("ResourceSlices not published again", "err", err)
+			}
 		}
 		var got []*resourceapi.ResourceSlice
 		for _, o := range inf.GetStore().List() {
@@ -152,4 +169,23 @@ func taints(d resourceapi.Device) string {
 		t = append(t, x.Key+"="+x.Value+":"+string(x.Effect))
 	}
 	return strings.Join(t, ",")
+}
+
+// republish publishes the last pool again through the running plugin, at
+// most once every republishEvery, while the Node's UID is the plugin's.
+// The helper would wait its resync delay after a slice's deletion; a
+// new UID gets a new plugin in the next Publish.
+func (p *Publisher) republish(ctx context.Context, kube kubernetes.Interface) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.plugin == nil || time.Since(p.republished) < republishEvery {
+		return nil
+	}
+	nd, err := kube.CoreV1().Nodes().Get(ctx, p.node, metav1.GetOptions{})
+	if err != nil || nd.UID != p.uid {
+		return err
+	}
+	p.republished = time.Now()
+	slog.Info("publishing the node's ResourceSlices again")
+	return p.plugin.PublishResources(ctx, resourceslice.DriverResources{Pools: map[string]resourceslice.Pool{p.node: p.pool}})
 }
