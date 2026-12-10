@@ -43,7 +43,7 @@ const (
 	ConfirmBeforeWrite         = "confirm/before-write"
 	SyncAfterCAS               = "sync/after-cas"
 	HeartbeatAfterCAS          = "heartbeat/after-cas"
-	ReconcileRow5Files         = "reconcile/row5-files"
+	ReconcileRow5Files         = "reconcile/row5-files" // before the files of a grant
 	WIDAfterChunkReseal        = "wid/after-chunk-reseal"
 	CreateAfterOpen            = "create/after-open"
 	CreateBeforeRename         = "create/before-rename"

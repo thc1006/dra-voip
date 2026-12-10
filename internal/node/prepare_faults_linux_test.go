@@ -29,6 +29,8 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 )
 
 // A Prepare call that fails at prepare/before-reply has handled each of
@@ -48,5 +50,54 @@ func TestPrepareBeforeReplyFault(t *testing.T) {
 	requests := tn.api.requests
 	if ids, err := tn.prepare(t); err != nil || !slices.Equal(ids, []string{files.CDIID(testUID)}) || tn.api.requests != requests {
 		t.Errorf("second Prepare: CDI IDs %v, %v, %d API requests; want %s and none", ids, err, tn.api.requests-requests, files.CDIID(testUID))
+	}
+}
+
+// A grant whose files row 5 fails to write keeps its intent open, and
+// the next round commits it.
+func TestRow5FilesFaultKeepsIntent(t *testing.T) {
+	tn := newTestNode(t)
+	in := tn.openGrant(t, reconcile.Confirmed)
+	failOnce(t, fault.ReconcileRow5Files)
+	if err := tn.complete(t.Context(), in); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("row 5 = %v, want EIO", err)
+	}
+	err := tn.Ledger.update(t.Context(), func(tx *ledgerTx) error {
+		all, err := tx.Intents()
+		if !slices.ContainsFunc(all, func(o reconcile.Intent) bool { return o.TxnID == in.TxnID && !o.Abandoned }) {
+			t.Errorf("intents %+v, want the grant open", all)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.complete(t.Context(), in); err != nil {
+		t.Fatalf("next round: %v", err)
+	}
+	tn.checkGranted(t, "next round")
+}
+
+// Row 5 calls reconcile/row5-files only for a grant: an initialization
+// whose CAS took effect commits.
+func TestRow5FilesOnlyForGrants(t *testing.T) {
+	tn := newTestNode(t)
+	in := reconcile.Intent{TxnID: ids.TxnID{8}, Kind: reconcile.Init6, Init: true, TargetGen: 1}
+	err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+		if err := tx.SetGens(1, 0); err != nil {
+			return err
+		}
+		if err := tx.WriteIntent(in); err != nil {
+			return err
+		}
+		in.State = reconcile.Confirmed
+		return tx.ChangeIntent(in)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failOnce(t, fault.ReconcileRow5Files)
+	if err := tn.complete(t.Context(), in); err != nil {
+		t.Errorf("row 5 of an initialization = %v, want no error", err)
 	}
 }
