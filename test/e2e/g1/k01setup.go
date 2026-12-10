@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
@@ -45,18 +46,24 @@ type Setup struct {
 func Precondition(s Setup) Observation {
 	c := check{kind: "k01-precondition"}
 	for _, r := range s.Relays {
-		claims := r.Pod.Spec.ResourceClaims
-		if len(claims) != 1 || claims[0].ResourceClaimTemplateName == nil || claims[0].ResourceClaimName != nil {
-			c.fail("%s does not take its claim from a template alone", r.Pod.Name)
-		}
-		if got := affinity(r.Pod); got != s.Input[r.Pod.Name] {
-			c.fail("%s has node affinity %q, not its input %q", r.Pod.Name, got, s.Input[r.Pod.Name])
-		}
+		c.relayPod(r.Pod, s.Input[r.Pod.Name])
 	}
 	if len(c.fails) == 0 {
 		c.setup(s)
 	}
 	return c.done()
+}
+
+// relayPod fails c unless Pod p takes one claim, from a template, and
+// has the nodes of its input as its affinity.
+func (c *check) relayPod(p corev1.Pod, input string) {
+	claims := p.Spec.ResourceClaims
+	if len(claims) != 1 || claims[0].ResourceClaimTemplateName == nil || claims[0].ResourceClaimName != nil {
+		c.fail("%s does not take its claim from a template alone", p.Name)
+	}
+	if got := affinity(p); got != input {
+		c.fail("%s has node affinity %q, not its input %q", p.Name, got, input)
+	}
 }
 
 // setup voids c for each fact of s that is not K01's setup.
@@ -94,16 +101,20 @@ func (c *check) setup(s Setup) {
 	uids := map[string]bool{}
 	for _, r := range s.Relays {
 		uids[string(r.Claim.UID)] = true
-		owner := slices.ContainsFunc(r.Claim.OwnerReferences, func(o metav1.OwnerReference) bool {
-			return o.Kind == "Pod" && o.UID == r.Pod.UID && o.Controller != nil && *o.Controller
-		})
-		if !owner {
+		if !ownedBy(r.Claim, r.Pod) {
 			c.voidf("precondition", "claim %s is not owned by its Pod %s %s", r.Claim.UID, r.Pod.Name, r.Pod.UID)
 		}
 	}
 	if len(uids) != len(s.Relays) {
 		c.voidf("precondition", "%d relays share %d claim UIDs", len(s.Relays), len(uids))
 	}
+}
+
+// ownedBy reports whether Pod p is the controlling owner of claim cl.
+func ownedBy(cl resourceapi.ResourceClaim, p corev1.Pod) bool {
+	return slices.ContainsFunc(cl.OwnerReferences, func(o metav1.OwnerReference) bool {
+		return o.Kind == "Pod" && o.UID == p.UID && o.Controller != nil && *o.Controller
+	})
 }
 
 // affinity returns the nodes a Pod's required node affinity allows, as

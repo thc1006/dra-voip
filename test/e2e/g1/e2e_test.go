@@ -26,9 +26,12 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
@@ -43,6 +46,20 @@ var (
 // k01Variants are K01's variants.
 var k01Variants = []string{"fwd-add", "fwd-del", "rev-add", "rev-del", "control-trap", "control-reclaim"}
 
+// cases are the cases TestG1 runs: their variants, the variants that do
+// not run yet, and what runs a variant on a cluster.
+var cases = []struct {
+	id             string
+	variants, skip []string
+	run            func(k *caseRun, variant string) []Observation
+}{
+	{"K01", k01Variants, nil, (*caseRun).k01},
+	{"K02", []string{""}, nil, (*caseRun).k02},
+	{"K03", []string{""}, nil, (*caseRun).k03},
+	{"K04", k04Variants, nil, (*caseRun).k04},
+	{"D01", d01Variants, []string{"reply-timeout"}, (*caseRun).d01},
+}
+
 // TestG1 runs a case's variants in the order the seed draws, each on a
 // cluster of its own, and writes the attempt's summary.
 //
@@ -51,59 +68,61 @@ func TestG1(t *testing.T) {
 	if *env != "kind" || *evidence == "" {
 		t.Fatalf("needs -env=kind and -evidence, not %q and %q", *env, *evidence)
 	}
-	root, err := command(".", "git", "rev-parse", "--show-toplevel")
+	out, err := command(".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Run("K01", func(t *testing.T) {
-		dir := filepath.Join(*evidence, "K01")
-		a, s := plan(t, dir, "K01", k01Variants)
-		imgs := images(t, strings.TrimSpace(string(root)))
-		var files []string
-		for _, v := range a.Variants {
-			t.Run(v, func(t *testing.T) {
-				vr := k01(t, strings.TrimSpace(string(root)), filepath.Join(dir, v), v, imgs, runjson.Run{
-					CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-					Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
-				t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
-			})
-			// A variant whose setup failed has no run.json; the summary
-			// names it as missing.
-			if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
-				files = append(files, filepath.Join(v, "run.json"))
+	root := strings.TrimSpace(string(out))
+	for _, c := range cases {
+		t.Run(c.id, func(t *testing.T) {
+			dir := filepath.Join(*evidence, c.id)
+			a, s := plan(t, dir, c.id, c.variants)
+			imgs := images(t, root)
+			var files []string
+			for _, v := range a.Variants {
+				if slices.Contains(c.skip, v) {
+					continue
+				}
+				t.Run(v, func(t *testing.T) {
+					vr := runVariant(t, root, filepath.Join(dir, v), imgs, c.run, runjson.Run{
+						CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
+						Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
+					t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
+				})
+				// A variant whose setup failed has no run.json; the summary
+				// names it as missing.
+				if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
+					files = append(files, filepath.Join(v, "run.json"))
+				}
 			}
-		}
-		sum, err := WriteSummary(dir, a, files)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("K01 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
-	})
-	t.Run("D01", func(t *testing.T) {
-		dir := filepath.Join(*evidence, "D01")
-		a, s := plan(t, dir, "D01", d01Variants)
-		imgs := images(t, strings.TrimSpace(string(root)))
-		var files []string
-		for _, v := range a.Variants {
-			if v == "reply-timeout" {
-				continue
+			sum, err := WriteSummary(dir, a, files)
+			if err != nil {
+				t.Fatal(err)
 			}
-			t.Run(v, func(t *testing.T) {
-				vr := d01(t, strings.TrimSpace(string(root)), filepath.Join(dir, v), v, imgs, runjson.Run{
-					CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
-					Role: "formal", Purpose: "formal", Environment: "kind", Seed: &s})
-				t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
-			})
-			if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
-				files = append(files, filepath.Join(v, "run.json"))
-			}
-		}
-		sum, err := WriteSummary(dir, a, files)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("D01 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
-	})
+			t.Logf("%s series %d attempt %d: %s %q", c.id, a.Series, a.Attempt, sum.Verdict, sum.Reasons)
+		})
+	}
+}
+
+// runVariant runs a variant of a case on a cluster of its own and writes
+// its run.json to dir. A failure of the setup stops it without one.
+func runVariant(t *testing.T, root, dir string, imgs []string, run func(*caseRun, string) []Observation, r0 runjson.Run) VariantRun {
+	r := VariantRun{Run: r0}
+	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
+	head, err := command(root, "git", "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
+	r.Commits.Analyzer = r.Commits.Test
+	k := &caseRun{t: t, c: newCluster(t, root, filepath.Join(dir, "cluster"), imgs), r: &r, dir: dir}
+	r.Observations = run(k, string(r0.Variant))
+	r.End = time.Now().UTC()
+	r.Judge()
+	if err := r.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // plan writes the plan of an attempt of caseID to dir/plan.json: the

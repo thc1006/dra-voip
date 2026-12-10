@@ -81,12 +81,7 @@ func (k *caseRun) consumers(name, node, image string, pods ...string) {
 // trap runs K01's control-trap: three Pods share one named claim.
 func (k *caseRun) trap(image string) []Observation {
 	k.admissionOff()
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
-		k.t.Fatal(err)
-	}
-	if _, ok := waitFor(120*time.Second, k.published); !ok {
-		k.t.Fatal("the workers did not publish their devices in 120 s")
-	}
+	k.inventory()
 	pods := []string{"trap-1", "trap-2", "trap-3"}
 	k.consumers("shared", "", image, pods...)
 	s := Setup{Want: map[string]string{}, Input: map[string]string{}}
@@ -113,12 +108,7 @@ func (k *caseRun) trap(image string) []Observation {
 // claim are deleted while a competitor's claim waits for its device.
 func (k *caseRun) reclaim(first, image string) []Observation {
 	k.admissionOff()
-	if _, err := k.c.kubectl("apply", "-f", k.c.manifests); err != nil {
-		k.t.Fatal(err)
-	}
-	if _, ok := waitFor(120*time.Second, k.published); !ok {
-		k.t.Fatal("the workers did not publish their devices in 120 s")
-	}
+	k.inventory()
 	k.consumers("held", first, image, "holder-1", "holder-2")
 	if _, ok := waitFor(120*time.Second, func() bool {
 		var cl resourceapi.ResourceClaim

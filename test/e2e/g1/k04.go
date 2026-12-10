@@ -1,0 +1,317 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// Request is a request sent to the API server to see what admission does
+// with it. Policy and Message are the ValidatingAdmissionPolicy and the
+// message that should deny it, both empty when any policy may; a
+// Control is one that admission should let through. Reply is the
+// server's answer.
+type Request struct {
+	Name, Policy, Message string
+	Control, Allowed      bool
+	Reply                 string
+}
+
+// Rejects judges k04-admission-rejects: admission denies each request
+// with its policy and message, and lets each control through. A request
+// that is let through fails it. One denied otherwise, or a control that
+// is denied, tested nothing and voids it.
+func Rejects(requests []Request) Observation {
+	c := check{kind: "k04-admission-rejects"}
+	for _, r := range requests {
+		denied := strings.Contains(r.Reply, fmt.Sprintf("ValidatingAdmissionPolicy '%s", r.Policy)) &&
+			strings.Contains(r.Reply, "denied request: "+r.Message)
+		switch {
+		case r.Control && !r.Allowed:
+			c.voidf("precondition", "the control %s was not allowed: %s", r.Name, r.Reply)
+		case !r.Control && r.Allowed:
+			c.fail("admission allowed %s", r.Name)
+		case !r.Control && !denied:
+			c.voidf("precondition", "%s was refused, but not by %q with %q: %s", r.Name, r.Policy, r.Message, r.Reply)
+		}
+	}
+	if len(requests) == 0 {
+		c.voidf("observation-requirement", "no request was sent")
+	}
+	return c.done()
+}
+
+// Shared is what K04's watch-negative control saw. With the binding of
+// the policy that denies it deleted (Unbound), a second Pod names
+// relay-1's claim and runs on relay-1's node. Before is the claim before
+// the second Pod, and Claims its versions that a watch saw from then
+// until End, without a break if Whole. Journal is kubelet's journal of
+// the node in journalctl's short-iso-precise form, and Record the record
+// of the node's dra-voip-node at End, whose last event before the second
+// Pod was made is Mark. Gate is relay-1's gateIngress, and Slices,
+// Quarantines and Events what the API held at End.
+type Shared struct {
+	Unbound     bool
+	Node        string
+	Second      corev1.Pod
+	Before      resourceapi.ResourceClaim
+	Claims      []resourceapi.ResourceClaim
+	Whole       bool
+	Journal     string
+	Record      []events.Event
+	Mark        events.Event
+	End         time.Time
+	Gate        files.EndpointListener
+	Slices      []resourceapi.ResourceSlice
+	Quarantines []v1alpha1.BlockQuarantine
+	Events      []corev1.Event
+}
+
+// NoSecondPrepare judges k04-no-second-prepare: a version of the claim
+// is reserved for the second Pod too, every version keeps its device,
+// and from the second Pod on neither kubelet's journal nor
+// dra-voip-node's record shows a Prepare of the claim. A second Pod that
+// does not share the claim as set up voids it and nothing else is
+// judged; a journal that does not cover that time, or a record that does
+// not go on from Mark without a gap, voids it too.
+func NoSecondPrepare(s Shared) Observation {
+	c := check{kind: "k04-no-second-prepare"}
+	uid := string(s.Before.UID)
+	c.shared(s)
+	if len(c.void) > 0 {
+		return c.done()
+	}
+	for _, cl := range s.Claims {
+		if b, a := device(s.Before), device(cl); b == "" || a != b {
+			c.fail("claim %s had device %q before the second Pod and %q at resourceVersion %s", uid, b, a, cl.ResourceVersion)
+		}
+	}
+	start := s.Second.CreationTimestamp.Time
+	calls, first, last := kubeletPrepares(s.Journal, uid)
+	if first.IsZero() || first.After(start) || last.Before(s.End) {
+		c.voidf("observation-requirement", "kubelet's journal runs from %s to %s, not over %s to %s", first, last, start, s.End)
+	}
+	for _, t := range calls {
+		if !t.Before(start) {
+			c.fail("kubelet called NodePrepareResources for claim %s at %s, after the second Pod was made", uid, t)
+		}
+	}
+	after, ok := since(s.Record, s.Mark)
+	if !ok {
+		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq)
+	}
+	for _, e := range after {
+		var d struct{ Claims []string }
+		if e.Kind == "prepare" && json.Unmarshal(e.Data, &d) == nil && slices.Contains(d.Claims, uid) {
+			c.fail("dra-voip-node got a Prepare of claim %s in event %d", uid, e.Seq)
+		}
+	}
+	return c.done()
+}
+
+// shared voids c unless the second Pod shares the claim as the control
+// sets it up; then nothing else is judged.
+func (c *check) shared(s Shared) {
+	if !s.Unbound {
+		c.voidf("precondition", "the binding of relay-pods.dra.voip was still there")
+	}
+	if s.Second.Spec.NodeName != s.Node {
+		c.voidf("precondition", "the second Pod is on %q, not on %s", s.Second.Spec.NodeName, s.Node)
+	}
+	if !s.Whole || !slices.ContainsFunc(s.Claims, func(cl resourceapi.ResourceClaim) bool {
+		return slices.ContainsFunc(cl.Status.ReservedFor, func(r resourceapi.ResourceClaimConsumerReference) bool { return r.UID == s.Second.UID })
+	}) {
+		c.voidf("precondition", "the watch of claim %s broke or never saw it reserved for the second Pod %s", s.Before.UID, s.Second.UID)
+	}
+}
+
+// Quarantine judges k04-quarantine: from Mark on, dra-voip-node moves the
+// shared claim's block to Quarantined and no socket set it records lists
+// two sockets on relay-1's gateIngress; at End the block's device is
+// published with the taint dra.voip/state=Quarantined, and a
+// BlockQuarantine and an Event name the block.
+func Quarantine(s Shared) Observation {
+	c := check{kind: "k04-quarantine"}
+	c.shared(s)
+	if len(c.void) > 0 {
+		return c.done()
+	}
+	_, block, _ := strings.Cut(device(s.Before), "/")
+	after, ok := since(s.Record, s.Mark)
+	if !ok {
+		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", s.Mark.Seq)
+	}
+	proto, local := socketOf(s.Gate)
+	quarantined := false
+	for _, e := range after {
+		var d struct {
+			Block, To string
+			Sockets   []struct {
+				Proto sockdiag.Proto
+				Local string
+			}
+		}
+		if json.Unmarshal(e.Data, &d) != nil || d.Block != block {
+			continue
+		}
+		quarantined = quarantined || e.Kind == "block-state" && d.To == "Quarantined"
+		n := 0
+		for _, k := range d.Sockets {
+			if k.Proto == proto && k.Local == local {
+				n++
+			}
+		}
+		if e.Kind == "socket-set" && n > 1 {
+			c.fail("event %d lists %d sockets on gateIngress %s", e.Seq, n, local)
+		}
+	}
+	if ok && !quarantined {
+		c.fail("dra-voip-node did not move %s to Quarantined", block)
+	}
+	taint := resourceapi.DeviceTaint{Key: "dra.voip/state", Value: "Quarantined", Effect: resourceapi.DeviceTaintEffectNoSchedule}
+	if !slices.ContainsFunc(s.Slices, func(sl resourceapi.ResourceSlice) bool {
+		return sl.Spec.NodeName != nil && *sl.Spec.NodeName == s.Node && slices.ContainsFunc(sl.Spec.Devices, func(d resourceapi.Device) bool {
+			return d.Name == block && slices.ContainsFunc(d.Taints, func(t resourceapi.DeviceTaint) bool { return t.Key == taint.Key && t.Value == taint.Value })
+		})
+	}) {
+		c.fail("no slice of %s publishes %s with the taint %s=%s", s.Node, block, taint.Key, taint.Value)
+	}
+	if !slices.ContainsFunc(s.Quarantines, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Node == s.Node && q.Spec.Block == block }) {
+		c.fail("no BlockQuarantine names %s on %s", block, s.Node)
+	}
+	if !slices.ContainsFunc(s.Events, func(e corev1.Event) bool { return strings.Contains(e.Message, block) }) {
+		c.fail("no Event names %s", block)
+	}
+	return c.done()
+}
+
+// device returns the pool and device of a claim's one allocated device,
+// or "".
+func device(cl resourceapi.ResourceClaim) string {
+	if a := cl.Status.Allocation; a != nil && len(a.Devices.Results) == 1 {
+		return a.Devices.Results[0].Pool + "/" + a.Devices.Results[0].Device
+	}
+	return ""
+}
+
+// kubeletPrepares returns the times of the lines of a kubelet journal,
+// in journalctl's short-iso-precise form, that call NodePrepareResources
+// for claim uid, and the times of its first and last lines.
+func kubeletPrepares(journal, uid string) (calls []time.Time, first, last time.Time) {
+	for l := range strings.Lines(journal) {
+		stamp, _, _ := strings.Cut(l, " ")
+		t, err := time.Parse("2006-01-02T15:04:05.999999Z07:00", stamp)
+		if err != nil {
+			continue
+		}
+		if first.IsZero() {
+			first = t
+		}
+		last = t
+		if strings.Contains(l, `"Calling NodePrepareResources rpc"`) && strings.Contains(l, `uid:\"`+uid+`\"`) {
+			calls = append(calls, t)
+		}
+	}
+	return calls, first, last
+}
+
+// since returns the events of record after mark, the last event of an
+// earlier read, or false unless record is one process's whole record
+// that still holds mark.
+func since(record []events.Event, mark events.Event) ([]events.Event, bool) {
+	for i, e := range record {
+		if e.Seq != uint64(i+1) {
+			return nil, false
+		}
+	}
+	if mark.Seq == 0 || uint64(len(record)) < mark.Seq || record[mark.Seq-1].Realtime != mark.Realtime {
+		return nil, false
+	}
+	return record[mark.Seq:], true
+}
+
+// Admin is what K04's adminaccess-prepare control saw. With the binding
+// of the policy on claim templates deleted (Unbound), voip-ns1 labeled
+// for admin access (Labeled) and its RoleBinding letting dra-voip-node
+// read claims (Bound), a Pod there got Claim from a template that asks
+// for admin access. Record is the record of dra-voip-node on the Pod's
+// node, whose last event before the Pod was made is Mark.
+type Admin struct {
+	Unbound, Labeled, Bound bool
+	Claim                   resourceapi.ResourceClaim
+	Record                  []events.Event
+	Mark                    events.Event
+}
+
+// AdminPrepare judges k04-adminaccess-prepare-reject: Prepare refuses the
+// claim by item 2's check of admin access, and never prepares it, nor
+// does any block go to Prepared. A setup that does not let the claim
+// reach Prepare with admin access voids it, and nothing else is judged.
+// Unless dra-voip-node refused it so, the check was not reached, which
+// voids it too.
+func AdminPrepare(a Admin) Observation {
+	c := check{kind: "k04-adminaccess-prepare-reject"}
+	uid := string(a.Claim.UID)
+	if !a.Unbound {
+		c.voidf("precondition", "the binding of resourceclaimtemplates.dra.voip was still there")
+	}
+	if !a.Labeled || !a.Bound {
+		c.voidf("precondition", "voip-ns1 has the admin access label %v and dra-voip-node's RoleBinding %v", a.Labeled, a.Bound)
+	}
+	if al := a.Claim.Status.Allocation; al == nil || len(al.Devices.Results) != 1 || al.Devices.Results[0].AdminAccess == nil || !*al.Devices.Results[0].AdminAccess {
+		c.voidf("environment-assumption", "claim %s is not allocated one device with admin access", uid)
+	}
+	if len(c.void) > 0 {
+		return c.done()
+	}
+	after, ok := since(a.Record, a.Mark)
+	if !ok {
+		c.voidf("observation-requirement", "dra-voip-node's record has a gap or is not the one of event %d", a.Mark.Seq)
+	}
+	refused := false
+	for _, e := range after {
+		var d struct{ Claim, CDIID, Error, Block, To string }
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "block-state" && d.To == "Prepared":
+			c.fail("%s went to Prepared in event %d", d.Block, e.Seq)
+		case e.Kind != "prepare-result" || d.Claim != uid:
+		case d.CDIID != "":
+			c.fail("dra-voip-node prepared claim %s in event %d", uid, e.Seq)
+		case strings.Contains(d.Error, "allocation with admin access or tolerations"):
+			refused = true
+		}
+	}
+	if ok && !refused {
+		c.voidf("observation-requirement", "dra-voip-node never refused claim %s for its admin access", uid)
+	}
+	return c.done()
+}
