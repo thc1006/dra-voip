@@ -108,17 +108,26 @@ head=$(git -C "$repo" rev-parse HEAD)
 export LAB_ROOT=$repo MAKE=fakemake
 rc=0
 "$dir/lab.sh" push 2>"$tmp/err" || rc=$?
-[[ $rc == 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$head" ]] || fail "push: exit $rc, $(<"$tmp/err")"
-got=$(cd "$REMOTE/dra-voip-lab/bin/$head" && ls)
+clean=$(readlink "$REMOTE/dra-voip-lab/bin/current")
+[[ $rc == 0 && $clean == "$head".* ]] || fail "push: exit $rc, current is $clean, $(<"$tmp/err")"
+got=$(cd "$REMOTE/dra-voip-lab/bin/current" && ls)
 [[ $got == $'archive-suite.sh\ng0run\ninjector\nlabctl\nnftclock\nngquery\npidwatch\nprobe\nresp' ]] || fail "pushed $got"
-cmp -s "$repo/_output/lab/bin/g0run" "$REMOTE/dra-voip-lab/bin/$head/g0run" || fail "g0run differs"
+cmp -s "$repo/_output/lab/bin/g0run" "$REMOTE/dra-voip-lab/bin/current/g0run" || fail "g0run differs"
+# A second push of the same clean commit that fails leaves current's files.
+cp -R "$repo/_output/lab/bin" "$tmp/clean"
+rc=0
+SCP_FAIL=probe "$dir/lab.sh" push 2>/dev/null || rc=$?
+[[ $rc != 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$clean" ]] || fail "a failed second clean push: exit $rc"
+for f in labctl g0run probe resp; do
+  cmp -s "$tmp/clean/$f" "$REMOTE/dra-voip-lab/bin/current/$f" || fail "a failed second clean push changed $f"
+done
 touch "$repo/new"
 rc=0
 "$dir/lab.sh" push 2>/dev/null || rc=$?
-[[ $rc == 1 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$head" ]] || fail "a dirty tree: exit $rc"
+[[ $rc == 1 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$clean" ]] || fail "a dirty tree: exit $rc"
 rc=0
 LAB_ALLOW_DIRTY=1 SCP_FAIL=probe "$dir/lab.sh" push 2>/dev/null || rc=$?
-[[ $rc != 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$head" ]] || fail "a failed copy moved current: exit $rc"
+[[ $rc != 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$clean" ]] || fail "a failed copy moved current: exit $rc"
 LAB_ALLOW_DIRTY=1 "$dir/lab.sh" push 2>/dev/null || fail "LAB_ALLOW_DIRTY=1"
 first=$(readlink "$REMOTE/dra-voip-lab/bin/current")
 [[ $first == "$head"-dirty.* ]] || fail "dirty push is $first, not $head-dirty.*"

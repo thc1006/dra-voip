@@ -44,13 +44,15 @@ func NewNodeEvents(client corev1client.EventsGetter, node string) *NodeEvents {
 
 // Send creates an Event of type typ with reason and message, unless one
 // with reason and subject went out less than a minute ago. It logs a
-// failure to create it.
-func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message string) {
+// failure to create it, and reports whether the Event went out, now or
+// then.
+func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message string) bool {
 	key := reason + "/" + subject
 	e.mu.Lock()
-	if time.Since(e.sent[key]) < time.Minute {
+	last := e.sent[key]
+	if time.Since(last) < time.Minute {
 		e.mu.Unlock()
-		return
+		return true
 	}
 	e.sent[key] = time.Now()
 	e.mu.Unlock()
@@ -64,5 +66,11 @@ func (e *NodeEvents) Send(ctx context.Context, typ, reason, subject, message str
 	}
 	if _, err := e.client.Events(metav1.NamespaceDefault).Create(ctx, ev, metav1.CreateOptions{}); err != nil {
 		slog.Warn("event not recorded", "reason", reason, "err", err)
+		// A failed Event may go again.
+		e.mu.Lock()
+		e.sent[key] = last
+		e.mu.Unlock()
+		return false
 	}
+	return true
 }

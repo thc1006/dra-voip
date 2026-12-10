@@ -23,11 +23,12 @@
 #
 # push builds the lab tools with make lab-tools, among them those a G0b
 # run puts on a VM and archive-suite.sh, which archives a G0b suite on
-# the lab host, and copies each file to its final path in
-# dra-voip-lab/bin/<commit> on the lab host, checks the
+# the lab host, and copies each file to its final path in a new
+# dra-voip-lab/bin/<commit>.XXXXXX on the lab host, checks the
 # copies by sha256, and only then points dra-voip-lab/bin/current at
 # them. A dirty work tree is refused unless LAB_ALLOW_DIRTY=1, which goes
-# to a new <commit>-dirty.XXXXXX each time.
+# to a new <commit>-dirty.XXXXXX. Earlier directories stay: a job started
+# before a push runs the tools of the directory current named then.
 #
 # run starts the command as a labctl job on the lab host, then waits for
 # it and exits with its status. When ssh drops, the job goes on: lab.sh
@@ -70,7 +71,7 @@ remote() {
 
 # push builds the lab tools and puts them on the lab host file by file.
 push() {
-  local root commit dest f dirty=
+  local root commit dest f
   root=${LAB_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
   cd "$root"
   commit=$(git rev-parse --verify 'HEAD^{commit}')
@@ -78,19 +79,15 @@ push() {
   dest=$commit
   if [[ -n $(git status --porcelain) ]]; then
     [[ ${LAB_ALLOW_DIRTY:-} == 1 ]] || { echo "lab.sh: the work tree has changes; LAB_ALLOW_DIRTY=1 pushes them" >&2; exit 1; }
-    dirty=1
+    dest=$commit-dirty
   fi
   "${MAKE:-make}" lab-tools >&2
   # The scripts below run on the lab host, with their own arguments.
+  # A failed push, even of the same commit, must not change the files
+  # current names, so each push copies into a new directory.
   # shellcheck disable=SC2016
-  if [[ -n $dirty ]]; then
-    # Two dirty trees of one commit differ: a failed push must not mix
-    # its files into the directory current names.
-    dest=$(rsh sh -c 'umask 077 && mktemp -d "$1.XXXXXX"' sh "dra-voip-lab/bin/$commit-dirty")
-    dest=${dest##*/}
-  else
-    rsh sh -c 'umask 077 && mkdir -p "$1"' sh "dra-voip-lab/bin/$dest"
-  fi
+  dest=$(rsh sh -c 'umask 077 && mktemp -d "$1.XXXXXX"' sh "dra-voip-lab/bin/$dest")
+  dest=${dest##*/}
   local files=(labctl g0run probe resp nftclock pidwatch ngquery injector archive-suite.sh)
   for f in "${files[@]}"; do
     scp -q "${opts[@]}" "_output/lab/bin/$f" "$LAB_HOST:dra-voip-lab/bin/$dest/$f"
