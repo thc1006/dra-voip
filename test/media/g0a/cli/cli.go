@@ -40,12 +40,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/offline"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
@@ -97,9 +99,10 @@ a calibration run, not yet measured, in place of the outcome and FILE's
 sha256. N is random by default and picks the phase of
 the play files' tone and, in crosstalk, how long after ua-a is ready
 ua-c starts, 0 to 500 ms. The outcome holds
-only once the run is judged, which g0run does not do yet. It writes the
-run check to DIR/checks.txt and stdout. Items it runs: M01, the call
-alone; crosstalk with
+only once the run is judged, which g0run does not do yet; it judges just
+an injection that was not observed, which run.json needs, into
+DIR/analysis.json. It writes the run check to DIR/checks.txt and stdout.
+Items it runs: M01, the call alone; crosstalk with
 variant different-relay, in which ua-c calls ua-d through relay-2 during
 ua-a's call, or same-relay, in which both calls go through relay-1; the
 self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only the
@@ -154,13 +157,14 @@ nothing. Exit status: 0 on success, 1 when the capture cannot be measured or
 the output fails, 2 for a usage error.`
 
 // runM01, runPortBlock, runItem, analyze, analyzePortBlock, blockChecks,
-// evidence and measureJBDelay are seams for tests.
+// evidence, measureJBDelay and unobserved are seams for tests.
 var (
 	runM01, runPortBlock      = g0a.RunM01, g0a.RunPortBlock
 	runItem                   = g0a.RunItem
 	analyze, analyzePortBlock = g0a.Analyze, g0a.AnalyzePortBlock
 	blockChecks, evidence     = g0a.PortBlockChecks, g0a.Evidence
 	measureJBDelay            = g0a.MeasureJBDelay
+	unobserved                = offline.Unobserved
 )
 
 // Run runs g0run with args and returns its exit status.
@@ -204,8 +208,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		in.CaseID, in.Variant, in.Tools = "M20", "port-block", map[string]string{"nftclock": sum}
 	}
+	var params oracle.Params
 	if o.kind == "variant" {
-		_, sum, err := oracle.Load(o.oracle)
+		var sum string
+		params, sum, err = oracle.Load(o.oracle)
 		if err != nil {
 			warn(err)
 			return 1
@@ -275,6 +281,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		in.Tools = map[string]string{"nftclock": sum}
 	}
 	r, recErr := evidence(in)
+	if recErr == nil && o.kind == "variant" {
+		var judged bool
+		if judged, recErr = judgeUnobserved(&in, r, params); judged && recErr == nil {
+			// Again, with the judgments and the analysis file.
+			r, recErr = evidence(in)
+		}
+	}
 	if recErr == nil {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
 	}
@@ -322,6 +335,27 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// judgeUnobserved judges the injections of r, the run of in, that were not
+// observed, which run.json needs: it writes them to the analysis file,
+// sets them as in's judgments and adds their reasons to in's outcome, if
+// in has one: a calibration run has none. judged is false when r has
+// no such injection.
+func judgeUnobserved(in *g0a.EvidenceInput, r runjson.Run, p oracle.Params) (judged bool, err error) {
+	js, err := unobserved(offline.Input{Dir: in.Dir, Oracle: p, Topology: in.Topology, Points: offline.G0aPoints}, r)
+	if err != nil || len(js) == 0 {
+		return false, err
+	}
+	in.Judgments = js
+	for _, j := range js {
+		for _, n := range j.Reasons {
+			if o := in.Outcome; o != nil && !slices.Contains(o.Reasons, runjson.Reason(n)) {
+				o.Reasons = append(o.Reasons, runjson.Reason(n))
+			}
+		}
+	}
+	return true, analysis.Write(in.Dir, analysis.Analysis{RunID: string(r.RunID), Judgments: js})
 }
 
 // analyzeDir is g0run analyze.
