@@ -171,12 +171,15 @@ spec:
               witness:
                 type: object
                 required: [nonce, source, readTime, unattributed]
+                x-kubernetes-validations:
+                - rule: self.source == 'kamailio' || !has(self.closedSetIDs)
+                  message: closedSetIDs must be empty when the witness source is none
                 properties:
                   nonce: {type: string, maxLength: 32, pattern: '^[0-9a-f]{32}$'}
                   source: {type: string, enum: [kamailio, none]}
                   kamailioToken: {type: string, maxLength: 32, pattern: '^[ !#-%''-;=?-\[\]-~]*$'}
                   readTime: {type: string, format: date-time, maxLength: 35}
-                  admissionSeq: {type: integer, minimum: 0}
+                  closedSetIDs: {type: array, maxItems: 256, items: {type: integer, format: int32, minimum: 1, maximum: 2147483647}}
                   counts:
                     type: array
                     maxItems: 256
