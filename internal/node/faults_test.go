@@ -23,12 +23,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/thc1006/dra-voip/internal/fault"
 )
 
-// The fault points of this build stay quiet: no faults.json is there.
-func init() { fault.Dir = "/nonexistent/dravoip-node-test" }
+// The fault points of this build stay quiet: no faults.json is there. A
+// failed commit freezes a running node's writes for at most 100 ms.
+func init() {
+	fault.Dir = "/nonexistent/dravoip-node-test"
+	maxBackoff = 100 * time.Millisecond
+}
 
 // faultsIn points fault.Dir at a new directory for the rest of the test,
 // so it must come before Run starts. The function it returns makes the

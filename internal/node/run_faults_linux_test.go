@@ -32,6 +32,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
@@ -78,8 +79,9 @@ func TestRunRegisterEarly(t *testing.T) {
 }
 
 // A commit that did not happen, at store/commit-error-before, fails its
-// call but does not end the node or Quarantine a block: a Prepare fails
-// while commits fail and succeeds once they do not.
+// call but does not end the node or Quarantine a block: a Prepare fails,
+// retryable, while commits fail, and succeeds once they do not and the
+// freeze after the last failure is over.
 func TestRunCommitErrorBefore(t *testing.T) {
 	tn := newTestNode(t)
 	tn.api.eo = testEO()
@@ -88,15 +90,23 @@ func TestRunCommitErrorBefore(t *testing.T) {
 	r := startRun(t, tn)
 	r.devices(t, 1)
 	fail(fault.StoreCommitErrorBefore, 1000)
-	_, err := tn.prepare(t)
-	if ce, ok := errors.AsType[*state.CommitError](err); !ok || ce.Unknown {
-		t.Fatalf("Prepare while commits fail: %v, want a commit that did not happen", err)
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("Prepare while commits fail: %v, want a retryable error", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(fault.Dir, "fault-hits.log")); !strings.Contains(string(b), fault.StoreCommitErrorBefore) {
+		t.Fatalf("fault-hits.log %q does not name %s", b, fault.StoreCommitErrorBefore)
 	}
 	if err := os.Remove(filepath.Join(fault.Dir, "faults.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tn.prepare(t); err != nil {
-		t.Fatalf("Prepare once commits succeed: %v", err)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		_, err := tn.prepare(t)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Prepare 5 s after commits succeed again: %v", err)
+		}
 	}
 	select {
 	case err := <-r.done:

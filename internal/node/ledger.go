@@ -52,7 +52,14 @@ type Ledger struct {
 	Stop    func(*state.CommitError)
 	unknown *state.CommitError // under the local lock
 	behind  bool               // the mirror is older than state.db, under the local lock
+	// After a commit that did not happen, no transaction runs before
+	// frozen; backoff doubles with each such commit. Under the local lock.
+	frozen  time.Time
+	backoff time.Duration
 }
+
+// maxBackoff bounds the freeze after a commit that did not happen.
+var maxBackoff = 30 * time.Second
 
 // localLock is the local lock of decision 21: a node has one state.db.
 var localLock = locks.NewLock()
@@ -67,6 +74,9 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 	defer release()
 	if l.unknown != nil {
 		return l.unknown
+	}
+	if l.Now().Before(l.frozen) {
+		return fmt.Errorf("%w: record %s: state.db writes wait until %v after a failed commit", reconcile.ErrRetry, l.Record, l.frozen)
 	}
 	// No state changes until the mirror is written (design L406).
 	if l.behind {
@@ -86,9 +96,17 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		g, _ = tx.Gen(l.Record)
 		return nil
 	})
-	if ce, ok := errors.AsType[*state.CommitError](err); ok && ce.Unknown {
+	switch ce, ok := errors.AsType[*state.CommitError](err); {
+	case ok && ce.Unknown:
 		l.unknown = ce
 		l.Stop(ce)
+	case ok:
+		// It did not happen: freeze, then try again (design L403).
+		l.backoff = min(max(2*l.backoff, time.Second), maxBackoff)
+		l.frozen = l.Now().Add(l.backoff)
+		err = fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	case err == nil:
+		l.backoff = 0
 	}
 	// After the commit and under the local lock (design L406), once a
 	// generation was written out: until then a failed initialization

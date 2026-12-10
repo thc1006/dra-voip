@@ -47,3 +47,36 @@ func TestLedgerStopsAfterUnknownCommit(t *testing.T) {
 		t.Errorf("Stop called with %v, want once with %v", stops, ce)
 	}
 }
+
+// A commit that did not happen fails retryable and freezes the ledger:
+// no transaction runs for a second, then two after a second such commit,
+// and a commit that succeeds ends the freezes.
+func TestLedgerFreezesAfterFailedCommit(t *testing.T) {
+	old := maxBackoff
+	maxBackoff = time.Minute
+	defer func() { maxBackoff = old }()
+	now := time.Unix(100, 0)
+	l := &Ledger{DB: testDB(t), Record: testRecord, Now: func() time.Time { return now }}
+	faultsIn(t)(fault.StoreCommitErrorBefore, 2)
+	for _, c := range []struct {
+		after time.Duration
+		want  string // ran, refused or failed
+	}{{0, "failed"}, {0, "refused"}, {time.Second, "failed"}, {2 * time.Second, "refused"}, {3 * time.Second, "ran"}, {3 * time.Second, "ran"}} {
+		now = time.Unix(100, 0).Add(c.after)
+		ran := false
+		err := l.Update(func(reconcile.Tx) error { ran = true; return nil })
+		ce, failed := errors.AsType[*state.CommitError](err)
+		got := "ran"
+		switch {
+		case failed && !ce.Unknown && errors.Is(err, reconcile.ErrRetry):
+			got = "failed"
+		case !ran && errors.Is(err, reconcile.ErrRetry):
+			got = "refused"
+		case err != nil:
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("Update at +%v: %s, want %s", c.after, got, c.want)
+		}
+	}
+}
