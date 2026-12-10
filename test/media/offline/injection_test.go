@@ -74,6 +74,12 @@ func TestEvents(t *testing.T) {
 		{"no counter", runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax},
 			[]string{"injection-invalid observation-requirement/nft-counter"}},
 		{"pre-block", runjson.Injection{ID: "pre", Kind: "pre-block", Observed: true}, nil},
+		{"foreign RTP", runjson.Injection{ID: "foreign", Kind: "foreign-rtp", Observed: true}, nil},
+		// Self-test 4b's injector failed: run.json needs the judgment.
+		{"foreign RTP not observed", runjson.Injection{ID: "foreign", Kind: "foreign-rtp"},
+			[]string{"injection-invalid observation-requirement/injection-event"}},
+		{"pre-block not observed", runjson.Injection{ID: "pre", Kind: "pre-block"},
+			[]string{"injection-invalid observation-requirement/injection-event"}},
 	} {
 		var got []string
 		for _, j := range events([]runjson.Injection{tc.in}, c, l, at, b, 15*time.Millisecond, call) {
@@ -86,6 +92,10 @@ func TestEvents(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	// The injector's foreign RTP goes to ua-a.
+	if js := events([]runjson.Injection{{ID: "foreign", Kind: "foreign-rtp"}}, c, l, at, b, 0, call); len(js) != 1 || js[0].Direction.To != "ua-a" {
+		t.Errorf("foreign RTP not observed: %+v, want one judgment toward ua-a", js)
 	}
 	// With a 40 ms tolerance for a stop, ua-a's last packet came too early.
 	b.PreCutTolMs.StopRelay = 40

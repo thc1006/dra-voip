@@ -56,7 +56,17 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, 
 		if !in.Observed {
 			end = call.To
 		}
-		for _, d := range cut(in, c) {
+		ds := cut(in, c)
+		if len(ds) == 0 && !in.Observed {
+			// One that cuts no call did not take effect either: judge it on
+			// the direction it sends into, toward the caller for foreign RTP.
+			d := c
+			if in.Kind == "foreign-rtp" {
+				d = judge.Direction{CallID: c.CallID, From: c.To, To: c.From}
+			}
+			ds = []judge.Direction{d}
+		}
+		for _, d := range ds {
 			relay, ua := legTo(l, c, d.To)
 			f.LastBefore = lastBefore(s.of(d.To), relay, ua, end)
 			out = append(out, judge.InjectionEvent(d, f, judge.InjectionRules{PreCutTol: ms(tol), WidthMax: widthMax}, call))
