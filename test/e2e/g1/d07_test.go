@@ -1,0 +1,139 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+
+	resourceapi "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+const (
+	worker1 = "dravoip-g1-e2e-worker"
+	blockA  = "ep-2313342264abdeea97916573"
+)
+
+// tainted is a version of worker1's slice with blockA, tainted with
+// state when it is not "".
+func tainted(rv, state string) resourceapi.ResourceSlice {
+	d := resourceapi.Device{Name: blockA}
+	if state != "" {
+		d.Taints = []resourceapi.DeviceTaint{{Key: "dra.voip/state", Value: state, Effect: resourceapi.DeviceTaintEffectNoSchedule}}
+	}
+	return resourceapi.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "s", ResourceVersion: rv}, Spec: resourceapi.ResourceSliceSpec{Devices: []resourceapi.Device{d}}}
+}
+
+func blockState(seq uint64, block, to string) events.Event {
+	b, _ := json.Marshal(map[string]string{"block": block, "to": to})
+	return events.Event{Seq: seq, Kind: "block-state", Data: b}
+}
+
+// recovered is a Recovery of the corrupt variant as dra-voip-node is to
+// handle it.
+func recovered() Recovery {
+	return Recovery{Node: worker1, Blocks: []string{blockA}, Whole: true, Restarted: true, Conflict: true, Kill: true, Killed: true,
+		Slices:      []resourceapi.ResourceSlice{tainted("10", "Quarantined")},
+		Record:      []events.Event{{Seq: 1, Kind: "register"}, blockState(2, blockA, "Quarantined")},
+		Conflicts:   [2]int{0, 1},
+		Quarantines: []v1alpha1.BlockQuarantine{{Spec: v1alpha1.BlockQuarantineSpec{Node: worker1, Block: blockA}}},
+	}
+}
+
+func TestFailClosed(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(r *Recovery)
+		want   runjson.JudgmentResult
+	}{
+		{"quarantined", func(*Recovery) {}, "holds"},
+		{"published without a taint", func(r *Recovery) { r.Slices = append(r.Slices, tainted("11", "")) }, "fail"},
+		{"Available again", func(r *Recovery) { r.Record = append(r.Record, blockState(3, blockA, "Available")) }, "fail"},
+		{"no BlockQuarantine", func(r *Recovery) { r.Quarantines = nil }, "fail"},
+		{"BlockQuarantine of another node", func(r *Recovery) { r.Quarantines[0].Spec.Node = "dravoip-g1-e2e-worker2" }, "fail"},
+		{"not Quarantined", func(r *Recovery) { r.Record = r.Record[:1] }, "fail"},
+		{"no new conflict", func(r *Recovery) { r.Conflicts[1] = 0 }, "fail"},
+		{"relay not killed", func(r *Recovery) { r.Killed = false }, "fail"},
+		{"no conflict needed", func(r *Recovery) { r.Conflict, r.Conflicts[1] = false, 0 }, "holds"},
+		{"setup did not hold", func(r *Recovery) { r.Setup, r.Quarantines = "dra-voip-node did not leave", nil }, "void"},
+		{"did not start again", func(r *Recovery) { r.Restarted, r.Quarantines = false, nil }, "void"},
+		{"watch broke", func(r *Recovery) { r.Whole = false }, "void"},
+		{"no events", func(r *Recovery) { r.Record = nil }, "void"},
+		{"no events and no BlockQuarantine", func(r *Recovery) { r.Record, r.Quarantines = nil, nil }, "fail"},
+		{"conflicts not read", func(r *Recovery) { r.Conflicts[1] = -1 }, "void"},
+	} {
+		r := recovered()
+		c.change(&r)
+		if got := FailClosed(r); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
+func TestD07Unmeasured(t *testing.T) {
+	for variant, want := range map[string][]string{
+		"corrupt":           {"d07-transfer-exit void", "d07-unprepare-after-corrupt void"},
+		"removed-same-boot": {"d07-transfer-exit void"},
+	} {
+		r := VariantRun{Observations: append([]Observation{FailClosed(recovered())}, d07Unmeasured(variant)...)}
+		r.Judge()
+		var got []string
+		for _, o := range r.Observations[1:] {
+			got = append(got, o.Kind+" "+string(o.Result))
+		}
+		if !slices.Equal(got, want) || r.Verdict.Value != "INVALID" {
+			t.Errorf("%s: %v and %s, want %v and INVALID", variant, got, r.Verdict.Value, want)
+		}
+	}
+}
+
+func TestRecoveryEvidence(t *testing.T) {
+	const claim = "f5b3c794-f712-4e85-9d20-06e56fdc8009"
+	archived := func() Archived {
+		return Archived{Corrupted: "c0", Claim: claim,
+			Archive:  map[string]string{"/var/lib/dra-voip/archive/b-1/state.db": "c0", "/var/lib/dra-voip/archive/b-1/dra.voip-claim-" + claim + ".json": "s1"},
+			Files:    map[string]string{"/var/run/cdi/dra.voip-claim-other.json": "s2"},
+			State:    map[string][]byte{"markers 0000000000000001": []byte("{}")},
+			Messages: []string{"state.db archived to /var/lib/dra-voip/archive/b-1"}}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(a *Archived)
+		want   runjson.JudgmentResult
+	}{
+		{"archived", func(*Archived) {}, "holds"},
+		{"file not archived", func(a *Archived) { a.Archive["/var/lib/dra-voip/archive/b-1/state.db"] = "c1" }, "fail"},
+		{"no marker", func(a *Archived) { a.State = nil }, "fail"},
+		{"no Event", func(a *Archived) { a.Messages = []string{"state.db is corrupt"} }, "fail"},
+		{"CDI spec left", func(a *Archived) { a.Files["/var/run/cdi/dra.voip-claim-"+claim+".json"] = "s1" }, "fail"},
+		{"config directory left", func(a *Archived) { a.Files["/var/lib/dra-voip/claims/"+claim+"/endpoint.json"] = "e" }, "fail"},
+		{"CDI spec not in the archive", func(a *Archived) { delete(a.Archive, "/var/lib/dra-voip/archive/b-1/dra.voip-claim-"+claim+".json") }, "fail"},
+		{"archive not read", func(a *Archived) { a.Archive = nil }, "void"},
+	} {
+		a := archived()
+		c.change(&a)
+		if got := RecoveryEvidence(a); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
