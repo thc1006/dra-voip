@@ -19,6 +19,7 @@ package g1
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
@@ -190,27 +191,44 @@ func TestRecoveryEvidence(t *testing.T) {
 
 func TestUnprepareAfterCorrupt(t *testing.T) {
 	const old = "7a1c3e0a-1da5-4584-a4be-c1546b607098"
-	done := func(claim, value string) string {
-		return `2026-12-10T05:22:01.417235+00:00 worker kubelet[251]: I1210 05:22:01.417132     251 dra_plugin.go:148] ` +
-			`"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"` + claim + `\"  value:{` + value + `}}" err=null` + "\n"
+	start := time.Date(2026, 12, 10, 5, 21, 0, 0, time.UTC)
+	end := start.Add(2 * time.Minute)
+	line := func(at time.Time, msg string) string {
+		return at.Format("2006-01-02T15:04:05.000000Z07:00") + " worker kubelet[251]: I1210 dra_plugin.go:148] " + msg + "\n"
+	}
+	// kubelet's journal on kind, where protobuf's text puts two spaces
+	// between fields; sep sets them.
+	journal := func(claim, sep, value string) string {
+		return line(start.Add(-time.Minute), `"Syncing iptables rules"`) +
+			line(start.Add(time.Minute), `"Calling NodeUnprepareResource rpc" driverName="dra.voip" request="claims:{namespace:\"voip-ns1\"`+sep+`uid:\"`+claim+`\"`+sep+`name:\"relay-1-endpoint-86qgk\"}"`) +
+			line(start.Add(time.Minute), `"Done calling NodeUnprepareResources rpc" driverName="dra.voip" response="claims:{key:\"`+claim+`\"`+sep+`value:{`+value+`}}" err=null`) +
+			line(end.Add(time.Second), `"SyncLoop (housekeeping)"`)
 	}
 	result := func(claim, err string) events.Event {
 		b, _ := json.Marshal(map[string]string{"claim": claim, "error": err})
 		return events.Event{Seq: 2, Kind: "unprepare-result", Data: b}
 	}
+	released := func() OldClaim {
+		return OldClaim{UID: old, Gone: true, Journal: journal(old, "  ", ""), Start: start, End: end, Record: []events.Event{result(old, "")}}
+	}
 	for _, c := range []struct {
-		name string
-		o    OldClaim
-		want runjson.JudgmentResult
+		name   string
+		change func(o *OldClaim)
+		want   runjson.JudgmentResult
 	}{
-		{"released", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "holds"},
-		{"Pod stays Terminating", OldClaim{UID: old, Journal: done(old, ""), Record: []events.Event{result(old, "")}}, "fail"},
-		{"kubelet's Unprepare failed", OldClaim{UID: old, Gone: true, Journal: done(old, `error:\"BlockHeld\"`), Record: []events.Event{result(old, "")}}, "fail"},
-		{"another claim released", OldClaim{UID: old, Gone: true, Journal: done("b9cec4c4-0000-4000-8000-000000000002", ""), Record: []events.Event{result(old, "")}}, "fail"},
-		{"recorded with an error", OldClaim{UID: old, Gone: true, Journal: done(old, ""), Record: []events.Event{result(old, "input/output error")}}, "fail"},
-		{"journal not read", OldClaim{UID: old, Gone: true, Record: []events.Event{result(old, "")}}, "void"},
+		{"released", func(*OldClaim) {}, "holds"},
+		{"released, one space", func(o *OldClaim) { o.Journal = journal(old, " ", "") }, "holds"},
+		{"Pod stays Terminating", func(o *OldClaim) { o.Gone = false }, "fail"},
+		{"kubelet's Unprepare failed", func(o *OldClaim) { o.Journal = journal(old, "  ", `error:\"BlockHeld\"`) }, "fail"},
+		{"recorded with an error", func(o *OldClaim) { o.Record = []events.Event{result(old, "input/output error")} }, "fail"},
+		{"journal not read", func(o *OldClaim) { o.Journal = "" }, "void"},
+		{"journal starts late", func(o *OldClaim) { o.Start = start.Add(-2 * time.Minute) }, "void"},
+		{"journal ends early", func(o *OldClaim) { o.End = end.Add(time.Minute) }, "void"},
+		{"no Unprepare call of the claim", func(o *OldClaim) { o.Journal = journal("b9cec4c4-0000-4000-8000-000000000002", "  ", "") }, "void"},
 	} {
-		if got := UnprepareAfterCorrupt(c.o); got.Result != c.want {
+		o := released()
+		c.change(&o)
+		if got := UnprepareAfterCorrupt(o); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
 	}

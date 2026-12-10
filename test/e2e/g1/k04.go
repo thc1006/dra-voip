@@ -271,8 +271,9 @@ func device(cl resourceapi.ResourceClaim) string {
 }
 
 // kubeletLines returns the times of the lines of a kubelet journal, in
-// journalctl's short-iso-precise form, that hold every one of marks, and
-// the times of its first and last lines.
+// journalctl's short-iso-precise form, that hold every one of marks with
+// each run of white space read as one space, and the times of its first
+// and last lines.
 func kubeletLines(journal string, marks ...string) (calls []time.Time, first, last time.Time) {
 	for l := range strings.Lines(journal) {
 		stamp, _, _ := strings.Cut(l, " ")
@@ -284,6 +285,7 @@ func kubeletLines(journal string, marks ...string) (calls []time.Time, first, la
 			first = t
 		}
 		last = t
+		l = strings.Join(strings.Fields(l), " ")
 		if !slices.ContainsFunc(marks, func(m string) bool { return !strings.Contains(l, m) }) {
 			calls = append(calls, t)
 		}

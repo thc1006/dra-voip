@@ -94,6 +94,7 @@ func (k *caseRun) d07(variant string) []Observation {
 		}
 	}
 	k.snapshot("2-away")
+	back := time.Now()
 	k.nodeAway(worker, false)
 	_, r.Restarted = waitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
 	waitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
@@ -124,9 +125,10 @@ func (k *caseRun) d07(variant string) []Observation {
 		k.t.Fatal(err)
 	}
 	_, gone := waitFor(120*time.Second, func() bool { var p corev1.Pod; return k.get(&p, "-n", "voip-ns1", "pod", "relay-1") != nil })
+	o := OldClaim{UID: string(rl.Claim.UID), Gone: gone, Start: back, End: time.Now()}
 	k.snapshot("4-relay-1-deleted")
 	if variant == "corrupt" {
-		obs = append(obs, UnprepareAfterCorrupt(OldClaim{UID: string(rl.Claim.UID), Gone: gone, Journal: k.kubeletJournal(worker), Record: k.logs()[worker]}))
+		o.Record = k.logs()[worker]
 	}
 	x := k.exit(worker, eo, gone)
 	x.Whole = xw.stop()
@@ -134,6 +136,12 @@ func (k *caseRun) d07(variant string) []Observation {
 		k.t.Fatal(err)
 	}
 	x.Record = append(x.Record, k.logs()[worker]...)
+	if variant == "corrupt" {
+		// kubelet can be quiet once the Pod is gone; after the exit its
+		// journal runs past End.
+		o.Journal = k.kubeletJournal(worker)
+		obs = append(obs, UnprepareAfterCorrupt(o))
+	}
 	return append(obs, TransferExit(x))
 }
 

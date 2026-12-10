@@ -22,6 +22,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	resourceapi "k8s.io/api/resource/v1"
 
@@ -241,13 +242,15 @@ func RecoveryEvidence(a Archived) Observation {
 
 // OldClaim is what D07's corrupt variant saw of relay-1's claim UID
 // after relay-1's Pod, which the SIGKILL ended, was deleted: whether the
-// Pod was gone within 120 s, kubelet's journal on the worker and the
-// event record of dra-voip-node there.
+// Pod was gone within 120 s, kubelet's journal on the worker, which is to
+// cover Start, when dra-voip-node was let back, to End, when the wait for
+// the Pod ended, and the event record of dra-voip-node there.
 type OldClaim struct {
-	UID     string
-	Gone    bool
-	Journal string
-	Record  []events.Event
+	UID        string
+	Gone       bool
+	Journal    string
+	Start, End time.Time
+	Record     []events.Event
 }
 
 // UnprepareAfterCorrupt judges d07-unprepare-after-corrupt: kubelet's
@@ -255,14 +258,23 @@ type OldClaim struct {
 // the Pod does not stay Terminating.
 func UnprepareAfterCorrupt(o OldClaim) Observation {
 	c := check{kind: "d07-unprepare-after-corrupt"}
-	if o.UID == "" || o.Journal == "" || len(o.Record) == 0 {
-		c.voidf("observation-requirement", "claim %q, a journal of %d bytes, %d events", o.UID, len(o.Journal), len(o.Record))
+	if o.UID == "" || len(o.Record) == 0 {
+		c.voidf("observation-requirement", "claim %q, %d events", o.UID, len(o.Record))
 		return c.done()
 	}
 	if !o.Gone {
 		c.fail("relay-1's Pod was still there 120 s after its delete")
 	}
-	if done, _, _ := kubeletLines(o.Journal, `"Done calling NodeUnprepareResources rpc"`, `key:\"`+o.UID+`\"  value:{}`, "err=null"); len(done) == 0 {
+	calls, first, last := kubeletLines(o.Journal, `"Calling NodeUnprepareResource rpc"`, `uid:\"`+o.UID+`\"`)
+	switch {
+	case first.IsZero() || first.After(o.Start) || last.Before(o.End):
+		c.voidf("observation-requirement", "kubelet's journal runs from %s to %s, not over %s to %s", first, last, o.Start, o.End)
+		return c.done()
+	case len(calls) == 0:
+		c.voidf("observation-requirement", "kubelet's journal has no Unprepare call of claim %s", o.UID)
+		return c.done()
+	}
+	if done, _, _ := kubeletLines(o.Journal, `"Done calling NodeUnprepareResources rpc"`, `key:\"`+o.UID+`\" value:{}`, "err=null"); len(done) == 0 {
 		c.fail("kubelet's journal has no Unprepare of claim %s that succeeded", o.UID)
 	}
 	if !slices.ContainsFunc(o.Record, func(e events.Event) bool {
