@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -161,20 +162,47 @@ func checkBoot(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
 	return cs
 }
 
-// checkGenID wants each VM's domain to have a VM generation ID device.
-func checkGenID(_ context.Context, _ Env, rec *lab.BuildRecord) []lab.Check {
+// genIDDevice is where the guest's vmgenid driver links QEMU's device.
+const genIDDevice = "/sys/bus/platform/drivers/vmgenid/QEMUVGID:00"
+
+// checkGenID wants each VM's domain to have a VM generation ID device, and
+// the guest's vmgenid driver to have bound it.
+func checkGenID(ctx context.Context, e Env, rec *lab.BuildRecord) []lab.Check {
 	var cs []lab.Check
-	for _, v := range rec.VMs {
-		if v.Boot.Kernel == "" {
+	for _, r := range rec.VMs {
+		v, err := e.Lab.VM(r.Name)
+		if err != nil || r.Boot.Kernel == "" {
 			continue // VMFacts failed
 		}
-		var err error
-		if !v.GenID {
+		if !r.GenID {
 			err = errors.New("the domain has no <genid>")
+		} else if _, err = e.onVM(ctx, v, "readlink", genIDDevice); err != nil {
+			err = fmt.Errorf("the guest's vmgenid driver has no device: %w", err)
 		}
-		cs = append(cs, result("genid/"+v.Name, err))
+		cs = append(cs, result("genid/"+r.Name, err))
 	}
 	return cs
+}
+
+// checkQEMUGenID fails unless libvirt says that a domain like the lab's,
+// KVM on q35, can have a <genid>; up cannot define the lab otherwise.
+func checkQEMUGenID(ctx context.Context, e Env) error {
+	out, err := e.virsh(ctx, "domcapabilities", "--virttype", "kvm", "--arch", "x86_64", "--machine", "q35")
+	if err != nil {
+		return err
+	}
+	var caps struct {
+		GenID struct {
+			Supported string `xml:"supported,attr"`
+		} `xml:"features>genid"`
+	}
+	if err := xml.Unmarshal(out, &caps); err != nil {
+		return fmt.Errorf("virsh domcapabilities: %w", err)
+	}
+	if caps.GenID.Supported != "yes" {
+		return errors.New("the host's QEMU cannot give a domain a <genid>")
+	}
+	return nil
 }
 
 // checkTimesync wants chronyd alone to set the clock of each VM:

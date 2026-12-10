@@ -123,6 +123,34 @@ func TestFragmentCountersRaised(t *testing.T) {
 	}
 }
 
+// TestPacketsReassembled fails on datagrams reassembled from IP fragments
+// as on any other, unless the fragment counters rose: then they void the
+// judgment, and only a datagram sent whole fails it.
+func TestPacketsReassembled(t *testing.T) {
+	direct, foreign := udp(2000, "10.77.10.21:4000", "10.77.10.22:4000"), udp(5000, "10.77.10.30:4000", "10.77.10.21:4000")
+	direct.Reassembled, foreign.Reassembled = true, true
+	whole := udp(6000, "10.77.10.22:4000", "10.77.10.21:4000")
+	for _, tc := range []struct {
+		name   string
+		raised bool
+		extra  []capture.UDP
+		want   judge.Result
+		reason string
+	}{
+		{"counters steady", false, []capture.UDP{direct, foreign}, judge.Fail,
+			"content/packets: 1 direct between the UAs, first 10.77.10.21:4000 to 10.77.10.22:4000 at 12:00:02.000"},
+		{"counters rose", true, []capture.UDP{direct, foreign}, judge.Void,
+			"observation-requirement/uncertain-packets: 2 reassembled from IP fragments while the counters rose, first 10.77.10.21:4000 to 10.77.10.22:4000 at 12:00:02.000"},
+		{"counters rose, one sent whole", true, []capture.UDP{direct, whole}, judge.Fail,
+			"content/packets: 1 direct between the UAs, first 10.77.10.22:4000 to 10.77.10.21:4000 at 12:00:06.000"},
+	} {
+		j := judge.JudgePackets(dir, callLegs, append(clean(), tc.extra...), "capture/bridge.pcap", tc.raised)
+		if j.Result != tc.want || len(j.Reasons) == 0 || j.Reasons[0] != tc.reason {
+			t.Errorf("%s: %s %q, want %s with %q first", tc.name, j.Result, j.Reasons, tc.want, tc.reason)
+		}
+	}
+}
+
 func TestBelongs(t *testing.T) {
 	for _, tc := range []struct {
 		u    capture.UDP

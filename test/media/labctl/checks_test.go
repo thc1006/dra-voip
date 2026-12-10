@@ -67,6 +67,7 @@ func (h *vmHost) builtLab() *lab.BuildRecord {
 		h.vmFail[v.Name+" "+timesyncdCmd] = &lab.ExitError{Code: 1}
 		h.vmFail[v.Name+" systemctl is-active systemd-timesyncd"] = &lab.ExitError{Code: 4}
 		h.run[v.Name+" systemctl is-active chrony"] = "active\n"
+		h.run[v.Name+" readlink "+genIDDevice] = "../../../../devices/platform/QEMUVGID:00\n"
 		if v.Role != lab.RoleUA {
 			h.labPackages(v.Name)
 			h.labNodeImages(v.Name)
@@ -178,6 +179,7 @@ func TestChecksFail(t *testing.T) {
 			d := h.domains[lab.DomainName("ua-2")]
 			d.xml = strings.Replace(d.xml, "<genid></genid>", "", 1)
 		}},
+		{"no genid device", "genid/worker-a", func(h *vmHost) { h.vmFail["worker-a readlink "+genIDDevice] = &lab.ExitError{Code: 1} }},
 		{"release", "boot/ua-1", func(h *vmHost) { h.run["ua-1 uname -r"] = "6.12.119+deb13-cloud-amd64\n" }},
 		{"cmdline", "boot/cp", func(h *vmHost) { h.run["cp cat /proc/cmdline"] = testCmdline + " quiet\n" }},
 		{"timesyncd installed", "timesync/ua-2", func(h *vmHost) {

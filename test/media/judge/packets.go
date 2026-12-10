@@ -57,18 +57,24 @@ func (l Legs) media(a netip.AddrPort) bool {
 // call; a second call on the same relay is outside it only when it sends
 // here.
 // When the IP fragment counters rose over the capture, its fragments are
-// the analyzer's input only, and the judgment notes so.
+// the analyzer's input only: the judgment notes so, and a datagram it
+// would fail on that was reassembled from them voids it instead, unless
+// another datagram fails it.
 func JudgePackets(d Direction, l Legs, udps []capture.UDP, point string, fragmentsRaised bool) Judgment {
 	j := Judgment{Direction: d, Kind: Packets, Result: Holds, Evidence: []string{point}}
 	if fragmentsRaised {
 		j.Notes = []string{"the IP fragment counters rose during the capture: its fragments are the analyzer's input only, not evidence of what was sent"}
 	}
-	var direct, foreign []capture.UDP
+	var direct, foreign, pieced []capture.UDP
 	for _, u := range udps {
+		isDirect := l.ua(u.Src.Addr()) && l.ua(u.Dst.Addr())
+		isForeign := !isDirect && l.media(u.Dst) && !l.party(u.Src)
 		switch {
-		case l.ua(u.Src.Addr()) && l.ua(u.Dst.Addr()):
+		case fragmentsRaised && u.Reassembled && (isDirect || isForeign):
+			pieced = append(pieced, u)
+		case isDirect:
 			direct = append(direct, u)
-		case l.media(u.Dst) && !l.party(u.Src):
+		case isForeign:
 			foreign = append(foreign, u)
 		}
 	}
@@ -83,12 +89,24 @@ func JudgePackets(d Direction, l Legs, udps []capture.UDP, point string, fragmen
 		j.Result = Fail
 		j.Reasons = append(j.Reasons, Content(Packets).Reason(fmt.Sprintf("%d %s, first %v to %v at %s",
 			len(f.us), f.what, u.Src, u.Dst, u.At.Format("15:04:05.000"))))
-		for _, u := range f.us {
-			if j.EvidenceFrom.IsZero() || u.At.Before(j.EvidenceFrom) {
-				j.EvidenceFrom = u.At
-			}
-			j.EvidenceTo = latest(j.EvidenceTo, u.At)
-		}
+		j.spanEvidence(f.us)
+	}
+	if j.Result == Holds && len(pieced) > 0 {
+		u := pieced[0]
+		j.Result = Void
+		j.Reasons = []string{ObservationUncertainPackets.Reason(fmt.Sprintf("%d reassembled from IP fragments while the counters rose, first %v to %v at %s",
+			len(pieced), u.Src, u.Dst, u.At.Format("15:04:05.000")))}
+		j.spanEvidence(pieced)
 	}
 	return j
+}
+
+// spanEvidence widens j's evidence to the times of us.
+func (j *Judgment) spanEvidence(us []capture.UDP) {
+	for _, u := range us {
+		if j.EvidenceFrom.IsZero() || u.At.Before(j.EvidenceFrom) {
+			j.EvidenceFrom = u.At
+		}
+		j.EvidenceTo = latest(j.EvidenceTo, u.At)
+	}
 }
