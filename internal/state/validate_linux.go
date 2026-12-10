@@ -18,8 +18,10 @@ package state
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 )
@@ -71,4 +73,15 @@ func CompareDirect(path string) error {
 		}
 		off += int64(n)
 	}
+}
+
+// VerifyAgain is the check before archiving the database at path that
+// Verify found Corrupt or whose mismatch it excluded. Once CompareDirect
+// finds the disk and the page cache the same, Incomplete otherwise, it
+// verifies the file again on another physical core than Verify's.
+func VerifyAgain(ctx context.Context, path, productUUID string, unwritten uint64) Report {
+	if err := CompareDirect(path); err != nil {
+		return Report{Verdict: Incomplete, Evidence: err.Error()}
+	}
+	return runChild(ctx, 1, "verify", path, productUUID, strconv.FormatUint(unwritten, 10))
 }

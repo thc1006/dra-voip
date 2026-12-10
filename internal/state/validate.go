@@ -79,22 +79,23 @@ var selfExe = "/proc/self/exe"
 // unwritten is the transaction of a failed commit SettleCommit found did
 // not happen, or 0: its meta page may be half written.
 func Verify(ctx context.Context, path, productUUID string, unwritten uint64) Report {
-	return runChild(ctx, "verify", path, productUUID, strconv.FormatUint(unwritten, 10))
+	return runChild(ctx, 0, "verify", path, productUUID, strconv.FormatUint(unwritten, 10))
 }
 
 // Inspect is the check before a recovery of the file at path, in a
 // child process, `state inspect`: whether this binary reads it, and
 // whether it is a fresh database.
 func Inspect(ctx context.Context, path string) Report {
-	return runChild(ctx, "inspect", path)
+	return runChild(ctx, 0, "inspect", path)
 }
 
-// runChild runs `state ARGS` and returns the Report it writes.
-func runChild(ctx context.Context, args ...string) Report {
+// runChild runs `state ARGS` pinned to the physical core at index core
+// and returns the Report it writes.
+func runChild(ctx context.Context, core int, args ...string) Report {
 	var out, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, selfExe, append([]string{"state"}, args...)...)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	err := startPinned(cmd, 0)
+	err := startPinned(cmd, core)
 	if err == nil {
 		err = cmd.Wait()
 	}
