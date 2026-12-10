@@ -1,0 +1,151 @@
+//go:build linux
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/events"
+)
+
+// lines is a record that a test reads while observe writes it.
+type lines struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+// events decodes the record so far.
+func (l *lines) events(t *testing.T) []events.Event {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []events.Event
+	for line := range strings.Lines(l.b.String()) {
+		var e events.Event
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, events.Prefix)), &e); err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// start runs observe on dirs until the test ends, once it is ready.
+func start(t *testing.T, dirs ...string) *lines {
+	t.Helper()
+	l := new(lines)
+	ctx, cancel := context.WithCancel(context.Background())
+	ready, done := make(chan struct{}), make(chan struct{})
+	var err error
+	go func() {
+		err = observe(ctx, events.New(l, "", func() (int64, int64) { return 0, 0 }), dirs, func() error { close(ready); return nil })
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case <-ready:
+	case <-done:
+		t.Fatalf("observe = %v before ready", err)
+	}
+	return l
+}
+
+// wait returns the record once some line's data contains want.
+func wait(t *testing.T, l *lines, want string) []events.Event {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		r := l.events(t)
+		if slices.ContainsFunc(r, func(e events.Event) bool { return strings.Contains(string(e.Data), want) }) {
+			return r
+		}
+	}
+	t.Fatalf("no line with %s in %s", want, l.b.String())
+	return nil
+}
+
+// Events of both directories come in the kernel's order: a spec renamed
+// into one before a socket is bound in the other.
+func TestObserveOrder(t *testing.T) {
+	cdi, reg := t.TempDir(), t.TempDir()
+	l := start(t, cdi, reg)
+	spec := filepath.Join(cdi, "spec.json")
+	if err := os.WriteFile(spec+".tmp", []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(spec+".tmp", spec); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", filepath.Join(reg, "reg.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	r := wait(t, l, "reg.sock")
+	var got []string
+	for _, e := range r[3:] {
+		var d entry
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, d.Name+" "+strings.Join(d.Mask, "|"))
+	}
+	want := []string{"spec.json.tmp IN_CREATE", "spec.json.tmp IN_MOVED_FROM", "spec.json IN_MOVED_TO", "reg.sock IN_CREATE"}
+	if !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+}
+
+// A watched directory that goes away ends its watch, which the record
+// shows.
+func TestObserveLostWatch(t *testing.T) {
+	cdi := filepath.Join(t.TempDir(), "cdi")
+	if err := os.Mkdir(cdi, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	l := start(t, cdi)
+	if err := os.Remove(cdi); err != nil {
+		t.Fatal(err)
+	}
+	r := wait(t, l, "IN_IGNORED")
+	if !strings.Contains(string(r[len(r)-2].Data), "IN_DELETE_SELF") {
+		t.Errorf("record %s, want IN_DELETE_SELF before IN_IGNORED", l.b.String())
+	}
+}
