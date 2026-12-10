@@ -1047,6 +1047,12 @@ type RulesetPair struct {
 	After  *Ruleset `json:"after"`
 }
 
+// Changed reports whether the netns gained or lost rules that use ct or
+// a chain of type nat during the capture.
+func (p RulesetPair) Changed() bool {
+	return p.After != nil && (p.Before.CtRules != p.After.CtRules || p.Before.NatChain != p.After.NatChain)
+}
+
 // Ruleset says whether a ruleset has rules that use ct and a chain of
 // type nat, with the SHA-256 of its text, which run.json does not hold.
 type Ruleset struct {

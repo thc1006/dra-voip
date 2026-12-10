@@ -279,11 +279,7 @@ func (c *checker) derived(r *Run) {
 	)
 	changed := r.Lab != nil && r.Lab.BridgeNetfilter.Changed
 	taint := r.Lab != nil && r.Lab.KernelState.TaintAdded
-	host := false
-	if g := r.G0aBridgeNetfilter; g != nil && g.Ruleset.After != nil {
-		b, a := g.Ruleset.Before, *g.Ruleset.After
-		host = b.CtRules != a.CtRules || b.NatChain != a.NatChain
-	}
+	host := r.G0aBridgeNetfilter != nil && r.G0aBridgeNetfilter.Ruleset.Changed()
 	sources := map[ID]MaintenanceSource{}
 	if r.Lab != nil {
 		for _, m := range r.Lab.Maintenance {

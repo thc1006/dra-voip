@@ -144,3 +144,38 @@ func TestItemTopology(t *testing.T) {
 		}
 	}
 }
+
+// TestAnalyzeG0aHostStateChange does not count a run whose capture netns
+// changed during the capture, and keeps its failure.
+func TestAnalyzeG0aHostStateChange(t *testing.T) {
+	dir := g0aRunDir(t)
+	change := "execution/host-state-change: the capture netns gained or lost ct rules or a nat chain"
+	r := readRun(t, dir)
+	r.G0aBridgeNetfilter.Ruleset.After.CtRules = true
+	r.Outcome = &runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{runjson.Reason(change)}, NotCounted: []runjson.Reason{runjson.Reason(change)}}
+	if err := g0a.WriteRunJSON(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 4, 15, 0, 5, 0, time.UTC)
+	failed := judge.Judgment{ID: "sdp-ua-a", Kind: judge.SDP, Result: judge.Fail, Reasons: []string{"content/sdp: not relay-1"},
+		Evidence: []string{"bridge"}, EvidenceFrom: at, EvidenceTo: at}
+	old := analyzeOffline
+	t.Cleanup(func() { analyzeOffline = old })
+	analyzeOffline = func(in offline.Input) (offline.Result, error) {
+		o := runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{"content/sdp: not relay-1"}}
+		js := []judge.Judgment{failed}
+		return offline.Result{Seen: baseline.Seen{Judgments: js}, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: "20261204T150000Z-0c3d", Judgments: js})
+	}
+	res, err := analyzeG0a(dir, oracle.Params{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.NotCounted, []string{change}) || len(res.Judgments) != 1 || res.Judgments[0].Result != judge.Fail {
+		t.Errorf("result %+v, want the failure, not counted for the change", res)
+	}
+	o := readRun(t, dir).Outcome
+	want := []runjson.Reason{"content/sdp: not relay-1", runjson.Reason(change)}
+	if o == nil || o.Holds || !slices.Equal(o.Reasons, want) || !slices.Equal(o.NotCounted, []runjson.Reason{runjson.Reason(change)}) {
+		t.Errorf("run.json outcome %+v, want reasons %q, not counted for the change", o, want)
+	}
+}
