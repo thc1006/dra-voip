@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"path"
 	"slices"
-	"strings"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -156,7 +155,7 @@ func RejectUntilAvailable(f Forced) Observation {
 			if d.CDIID != files.CDIID(f.New) {
 				c.fail("claim %s was prepared as %s", f.New, d.CDIID)
 			}
-		case !strings.Contains(d.Error, refusals[0]) && !strings.Contains(d.Error, refusals[1]):
+		case !refusal(d.Error):
 			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", f.New, e.Seq, d.Error)
 		default:
 			tried = true
@@ -168,7 +167,7 @@ func RejectUntilAvailable(f Forced) Observation {
 	if !prepared {
 		c.voidf("observation-requirement", "no Prepare of claim %s succeeded", f.New)
 	}
-	if !slices.ContainsFunc(f.Kubelet, func(m string) bool { return strings.Contains(m, refusals[0]) || strings.Contains(m, refusals[1]) }) {
+	if !slices.ContainsFunc(f.Kubelet, refusal) {
 		c.voidf("observation-requirement", "kubelet's failed Prepares of claim %s name neither reason: %q", f.New, f.Kubelet)
 	}
 	spec, config := path.Join(files.CDIDir, files.CDIFileName(f.New)), path.Join(files.ClaimsDir, f.New, files.EndpointName)

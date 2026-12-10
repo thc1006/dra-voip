@@ -326,7 +326,7 @@ func StaleHolder(record []events.Event, block, old, taker string, hits int) Obse
 		case e.Kind != "prepare-result" || d.Claim != taker:
 		case d.CDIID != "":
 			c.fail("claim %s was prepared in event %d, before kubelet's Unprepare of %s", taker, e.Seq, old)
-		case !strings.Contains(d.Error, refusals[0]) && !strings.Contains(d.Error, refusals[1]):
+		case !refusal(d.Error):
 			c.voidf("observation-requirement", "claim %s was refused in event %d by none of items 3 and 4: %q", taker, e.Seq, d.Error)
 		default:
 			refused++

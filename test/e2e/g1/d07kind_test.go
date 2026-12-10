@@ -318,7 +318,7 @@ func (k *caseRun) stale(node string, rl Relay) Observation {
 				return false
 			}
 			if refused {
-				return strings.Contains(d.Error, refusals[0]) || strings.Contains(d.Error, refusals[1])
+				return refusal(d.Error)
 			}
 			return d.Error == ""
 		})
