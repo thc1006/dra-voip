@@ -32,12 +32,17 @@ import (
 	"github.com/thc1006/dra-voip/test/media/suite"
 )
 
-const calibrateUsage = `usage: g0run calibrate -oracle FILE -suite DIR -out OUT
+const calibrateUsage = `usage: g0run calibrate -oracle FILE -suite DIR -out OUT [-base BASE]
 
 calibrate makes a candidate oracle from the calibration suite in DIR,
 once every run of it is captured: the calib.json of each run sets the
 batch of the suite's environment, in place of FILE's, which the suite
-ran with. The candidate must bring each self-test to its declared
+ran with. With -base, the candidate revises BASE instead: it keeps
+BASE's top-level keys and other batches, and fills BASE's batch. BASE
+must have FILE's tone, marker, grid and pjmedia values, which the runs
+were measured with. Method 2 and the batch's derivation also enter the
+measures and are not compared: show that the runs measure the same
+under the candidate before it is approved. The candidate must bring each self-test to its declared
 outcome. Then it writes the candidate and its summary to
 OUT/oracle-v1.json and OUT/calibration-summary.md. When a step stops,
 it prints why to stderr and writes nothing.
@@ -49,6 +54,7 @@ func calibrateMain(args []string, stderr io.Writer) int {
 	f := flag.NewFlagSet("calibrate", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	oracleFile, dir, out := f.String("oracle", "", ""), f.String("suite", "", ""), f.String("out", "", "")
+	base := f.String("base", "", "")
 	err := f.Parse(args)
 	switch {
 	case err != nil:
@@ -61,14 +67,14 @@ func calibrateMain(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "g0run calibrate: %v\n%s\n", err, calibrateUsage)
 		return 2
 	}
-	if err := calibrate(*oracleFile, *dir, *out); err != nil {
+	if err := calibrate(*oracleFile, *base, *dir, *out); err != nil {
 		_, _ = fmt.Fprintf(stderr, "g0run calibrate: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func calibrate(oracleFile, dir, out string) error {
+func calibrate(oracleFile, base, dir, out string) error {
 	s, err := suite.Load(dir)
 	if err != nil {
 		return err
@@ -82,6 +88,16 @@ func calibrate(oracleFile, dir, out string) error {
 	}
 	if sum != string(s.OracleSHA256) {
 		return fmt.Errorf("%s has sha256 %s, but the suite ran with %s", oracleFile, sum, s.OracleSHA256)
+	}
+	if base != "" {
+		q, _, err := oracle.Load(base)
+		if err != nil {
+			return err
+		}
+		if q.Tone != p.Tone || q.Marker != p.Marker || q.Grid != p.Grid || pjmediaValues(q.Pjmedia) != pjmediaValues(p.Pjmedia) {
+			return fmt.Errorf("%s has another tone, marker, grid or pjmedia than %s, which the runs were measured with", base, oracleFile)
+		}
+		p = q
 	}
 	b, err := p.Batch(string(s.Environment))
 	if err != nil {
@@ -134,4 +150,14 @@ func selfTestStops(env runjson.Environment, b oracle.Batch) []string {
 		}
 	}
 	return stops
+}
+
+// pjmediaValues returns m without the source lines it cites.
+func pjmediaValues(m oracle.Pjmedia) oracle.Pjmedia {
+	for _, v := range []*oracle.Sourced{&m.JBMaxMs, &m.JBInitFrames, &m.JBMinPreFrames, &m.JBMaxPreFrames,
+		&m.FrameMs, &m.PLCMaxMs, &m.WSOLADelayMs, &m.WSOLAMaxExpandMs, &m.BridgePtimeMs} {
+		v.Source = ""
+	}
+	m.JBDiscard.Source = ""
+	return m
 }
