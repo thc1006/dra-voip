@@ -358,6 +358,7 @@ func (r *Relays) admit(ctx context.Context, l *corev1.ConfigMap, hasTemplate boo
 
 // createAdmitted creates the Pods of the relays of ns that this process
 // admitted, whatever the ledger is now: an admitted name is not given up.
+// A Create is sent again only after the API server refused it.
 func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
 	var errs []error
 	for _, key := range slices.Sorted(maps.Keys(r.admitted)) {
@@ -368,6 +369,13 @@ func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
 		_, err := r.client.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
 		if err != nil && !apierrors.IsAlreadyExists(err) {
 			errs = append(errs, err)
+			// Only a 4xx status shows that nothing was written. After any
+			// other error the Pod may exist: recordUIDs looks for it.
+			var status apierrors.APIStatus
+			if !errors.As(err, &status) || status.Status().Code/100 != 4 {
+				r.log.Warn("relay's Create has no known outcome; it is not sent again", "namespace", ns, "relay", pod.Name, "err", err)
+				delete(r.admitted, key)
+			}
 			continue
 		}
 		r.log.Info("relay created", "namespace", ns, "relay", pod.Name, "admittedBy", pod.Annotations[admittedByAnnotation])
@@ -377,8 +385,8 @@ func (r *Relays) createAdmitted(ctx context.Context, ns string) error {
 }
 
 // recordUIDs writes into the ledger l the UID of each relay Pod it lacks.
-// It creates no Pod: one admitted before a restart may have been created
-// and deleted.
+// It creates no Pod: one admitted before a restart, or whose Create had no
+// known outcome, may have been created and deleted.
 func (r *Relays) recordUIDs(ctx context.Context, l *corev1.ConfigMap) error {
 	for _, name := range slices.Sorted(maps.Keys(l.Data)) {
 		v := l.Data[name]
