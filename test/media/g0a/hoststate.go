@@ -199,7 +199,7 @@ func bridgeNetfilter(dir string, docker bool) *runjson.G0aBridgeNetfilter {
 	var st [2]HostState
 	var frag [2]runjson.IPFrag
 	for i := range 2 {
-		s, err := readHostState(filepath.Join(dir, HostStateFiles[i]))
+		s, err := ReadHostStateFile(filepath.Join(dir, HostStateFiles[i]))
 		var snmp []byte
 		if err == nil {
 			snmp, err = os.ReadFile(filepath.Join(dir, snmpFiles[i]))
@@ -263,10 +263,10 @@ func encodeHostState(s HostState) ([]byte, error) {
 	return append(b, '\n'), err
 }
 
-// readHostState reads a file WriteHostState wrote, and fails if a read
+// ReadHostStateFile reads a file WriteHostState wrote, and fails if a read
 // of that state failed. It takes only what WriteHostState would write
 // again byte for byte: a key missing or added would read as clean.
-func readHostState(path string) (HostState, error) {
+func ReadHostStateFile(path string) (HostState, error) {
 	var s HostState
 	b, err := os.ReadFile(path)
 	if err == nil {

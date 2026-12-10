@@ -17,18 +17,26 @@ limitations under the License.
 package offline
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
+	"github.com/thc1006/dra-voip/test/media/calib"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 // calibrated is ua-b's recording of ua-a's tone in a 6 s call, as played
@@ -106,5 +114,64 @@ func TestSendErrorGap(t *testing.T) {
 	}
 	if gap, err := sendErrorGap(t.TempDir(), t0, t0.Add(3*time.Second)); gap != 0 || err == nil {
 		t.Errorf("no stdout.log: gap %g ms, %v; want an error", gap, err)
+	}
+}
+
+// TestCalibrate measures a port block whose capture holds no packet: it
+// records the injection's width and the load, and leaves the run out for
+// the gap run.json shows in the capture, and then also for a NAT chain
+// that came during the capture.
+func TestCalibrate(t *testing.T) {
+	p, _, err := oracle.Load("../oracle/testdata/oracle-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	f, err := os.Open("../runjson/testdata/g0a-calibration.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := runjson.Decode(f)
+	if err = errors.Join(err, f.Close(), g0a.WriteRunJSON(dir, run)); err != nil {
+		t.Fatal(err)
+	}
+	// A pcap file header with no packet.
+	pcap := binary.LittleEndian.AppendUint32(nil, 0xa1b2c3d4)
+	pcap = binary.LittleEndian.AppendUint16(binary.LittleEndian.AppendUint16(pcap, 2), 4)
+	pcap = binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(pcap, 0), 0), 65535), 1)
+	for name, b := range map[string][]byte{g0a.CallFile: []byte(`{"caller": "ua-a", "callee": "ua-b", "duration": "20s"}`), "capture/bridge.pcap": pcap} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := g0a.HostState{Bridge: runjson.BridgeFlags{Name: "podman1"}, Load: runjson.Load{SomeAvg10: 0.5, Load1: 3}, Containers: &runjson.Containers{Running: 6}}
+	for _, f := range g0a.HostStateFiles {
+		if err := g0a.WriteHostState(filepath.Join(dir, f), st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := Input{Dir: dir, Oracle: p, Topology: topology.G0a(), Points: G0aPoints}
+	r, first, err := Calibrate(in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Variant != "port-block" || r.Injection == nil || r.Injection.WidthMs != 0.512 || r.Load != (calib.Load{CPUSomeAvg10: 0.5, LoadAvg1: 3, Containers: 6}) {
+		t.Errorf("run %+v; want a port block 0.512 ms wide, under load 3", r)
+	}
+	if r.Included || len(r.Reasons) != 1 || judge.KeyOf(r.Reasons[0]) != judge.ObservationCaptureContinuity {
+		t.Errorf("a gap in the capture: reasons %q; want the run left out for capture continuity alone", r.Reasons)
+	}
+	if got, err := calib.ReadRun(dir); err != nil || !reflect.DeepEqual(got, r) {
+		t.Errorf("calib.json %+v, %v; want %+v", got, err, r)
+	}
+	if err := g0a.WriteHostState(filepath.Join(dir, g0a.HostStateFiles[1]), g0a.HostState{Bridge: st.Bridge, Ruleset: runjson.Ruleset{NatChain: true}}); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err = Calibrate(in, &first)
+	if err != nil || len(r.Reasons) != 2 || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.ExecutionHostStateChange }) {
+		t.Errorf("a NAT chain after the capture: reasons %q, %v; want the run left out for a host state change", r.Reasons, err)
 	}
 }

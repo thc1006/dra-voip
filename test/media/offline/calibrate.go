@@ -17,16 +17,152 @@ limitations under the License.
 package offline
 
 import (
+	"fmt"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
+	"github.com/thc1006/dra-voip/test/media/bridgenf"
 	"github.com/thc1006/dra-voip/test/media/calib"
+	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/pjlog"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// Calibrate measures the G0a calibration run in in.Dir for the batch of
+// its environment and writes what it measured to the run's calib.RunFile.
+// first is the host state of the batch's first run, nil for that run;
+// Calibrate returns the run's own. Nothing it measures or leaves out
+// rests on a threshold still to be calibrated.
+func Calibrate(in Input, first *calib.HostState) (calib.Run, calib.HostState, error) {
+	r, call, pts, sight, err := load(in)
+	if err != nil {
+		return calib.Run{}, calib.HostState{}, err
+	}
+	b, err := in.Oracle.Batch(string(r.Environment))
+	if err != nil {
+		return calib.Run{}, calib.HostState{}, err
+	}
+	var hs [2]g0a.HostState
+	for i, f := range g0a.HostStateFiles {
+		if hs[i], err = g0a.ReadHostStateFile(filepath.Join(in.Dir, f)); err != nil {
+			return calib.Run{}, calib.HostState{}, err
+		}
+	}
+	before := hostState(hs[0])
+	if first == nil {
+		first = &before
+	}
+	variant := map[string]string{"M01": "clean", "T2": "pause"}[r.CaseID]
+	if variant == "" {
+		variant = string(r.Variant)
+	}
+	run := calib.Run{Environment: string(r.Environment), Variant: variant, ToneAmplitude: in.Oracle.Tone.Amplitude,
+		TonePhases: in.Oracle.Tone.Phases, HostState: before.Netns, Load: calib.Load{CPUSomeAvg10: hs[0].Load.SomeAvg10, LoadAvg1: hs[0].Load.Load1}}
+	if c := hs[0].Containers; c != nil {
+		run.Load.Containers = c.Running
+	}
+
+	var reasons []string
+	if _, ok := captures(r.CaptureHealth); !ok {
+		reasons = append(reasons, judge.ObservationCaptureContinuity.Reason("a capture point was not ready, did not stop cleanly, dropped packets or has a gap"))
+	}
+	var inj *runjson.Injection
+	for i, x := range r.Injections {
+		if x.Kind == "port-block" || x.Kind == "stop-relay" {
+			inj = &r.Injections[i]
+		}
+	}
+	span, known := judge.Interval{}, false
+	if inj != nil {
+		span, known = at(*inj)
+		known = known && inj.Observed
+	}
+	if slices.Contains([]string{"port-block", "stop-relay", "pause"}, variant) && !known {
+		reasons = append(reasons, judge.ObservationInjectionEvent.Reason("no observed port-block or stop-relay with E_min and E_max"))
+	}
+	var seed uint64
+	if r.Seed != nil {
+		seed = r.Seed.Value
+	}
+	cs := calls(r.Directions)
+	a, legs := network(in.Topology, cs, call.Duration, pts)
+	js := a.Judgments
+	var mismatched []int
+	preCut, leaks := 0.0, 0
+	for _, rd := range r.Directions {
+		d := judge.Direction{CallID: rd.CallID, From: string(rd.From), To: string(rd.To)}
+		c := cs[slices.IndexFunc(cs, func(c judge.Direction) bool { return c.CallID == d.CallID })]
+		gc := g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration}
+		connect, bye := time.Time{}, time.Time{}
+		if len(pts) > 0 {
+			_, connect, bye, _ = g0a.CallTimes(pts[0].udps, in.Topology, gc)
+		}
+		_, rjs, h := recording(in.Dir, d, b, bye)
+		js = append(js, rjs...)
+		var cutAt *judge.Interval
+		if known && slices.Contains(cut(*inj, cs[0]), d) {
+			cutAt = &span
+		}
+		relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
+		key := judge.DirKey(d.From, relay.Name, d.To)
+		l, ok := legs[d.CallID]
+		if !ok {
+			run.Directions = append(run.Directions, calib.Direction{Key: key})
+			continue
+		}
+		src, dst := legTo(l.Legs, c, d.To)
+		up, _ := legTo(l.Legs, c, d.From)
+		pt := sight.point(d.To)
+		h.recv, _ = align.PeerStream(sight.legs[pt], src, dst)
+		h.play, _ = g0a.PlaySpec(in.Topology, d.From, gc, seed, g0a.OracleTone(in.Oracle))
+		h.own, _ = g0a.PlaySpec(in.Topology, d.To, gc, seed, g0a.OracleTone(in.Oracle))
+		from, _ := in.Topology.UA(d.From)
+		m, bad := measure(h, in.Oracle, b, variant == "clean", cutAt, connect, bye, from.Tone)
+		m.Key = key
+		mismatched = append(mismatched, bad...)
+		if tr := judge.DirTransit(key, sight.legs[pt], pt, up, pt, dst); len(tr.Times) > 0 {
+			m.TransitMaxMs = calib.Ms(tr.Max)
+		}
+		if cutAt != nil {
+			if last := lastBefore(sight.legs[pt], src, dst, span.To); !last.IsZero() {
+				preCut = max(preCut, calib.Ms(span.To.Sub(last)))
+			}
+			if inj.Kind == "port-block" {
+				for _, v := range judge.Delivery(sight.legs[pt], judge.Sight{Point: pt, Dst: up}, judge.Sight{Point: pt, Dst: dst}, span) {
+					if v.Verdict == judge.Violation {
+						leaks++
+					}
+				}
+			}
+		}
+		if len(h.recv.Pkts) == 0 {
+			gap, err := sendErrorGap(filepath.Join(in.Dir, d.From, "out"), connect, bye)
+			if err != nil {
+				reasons = append(reasons, judge.ObservationInput.Reason(d.From+"/out/"+err.Error()))
+			}
+			m.SendErrorGapMaxMs = gap
+		}
+		run.Directions = append(run.Directions, m)
+	}
+	if known {
+		run.Injection = &calib.Injection{PreCutMs: preCut, WidthMs: calib.Ms(span.To.Sub(span.From))}
+		if fa := inj.FinishedAt; fa != nil && fa.Accepted {
+			run.Injection.FinishedAtMinusEMaxMs = new(calib.Ms(fa.Value.Sub(span.To)))
+		}
+	}
+	if leaks > 0 {
+		reasons = append(reasons, judge.Content(judge.NegativeDelivery).Reason(fmt.Sprintf("%d packets passed the block after E_max", leaks)))
+	}
+	reasons = append(reasons, calib.Exclusion(js, mismatched, before, hostState(hs[1]), *first, r.Environment == "g0a-podman")...)
+	run.Reasons, run.Included = reasons, len(reasons) == 0
+	return run, before, calib.WriteRun(in.Dir, run)
+}
 
 // measure returns what h, a direction's recording, shows for calibration:
 // its length less the disconnect; its anchor gaps, over the whole call if
@@ -116,4 +252,15 @@ func sendErrorGap(out string, connect, bye time.Time) (float64, error) {
 		most = max(most, ends[i].Sub(ends[i-1]))
 	}
 	return calib.Ms(most), nil
+}
+
+// hostState is what a calibration compares of a G0a host state reading.
+func hostState(h g0a.HostState) calib.HostState {
+	f := h.Bridge
+	s := bridgenf.State{BrNetfilterLoaded: h.BrNetfilterLoaded, NFConntrackBridgeLoaded: h.NfConntrackBridgeLoaded,
+		Bridges: map[string]bridgenf.Flags{f.Name: {IPTables: f.NFCallIptables, IP6Tables: f.NFCallIp6tables, ARPTables: f.NFCallArptables}}}
+	if g := h.Global; g != nil {
+		s.Global = &bridgenf.Flags{IPTables: g.BridgeNfCallIptables, IP6Tables: g.BridgeNfCallIp6tables, ARPTables: g.BridgeNfCallArptables}
+	}
+	return calib.HostState{Bridge: s, Netns: oracle.HostState{CTRules: h.Ruleset.CtRules, NATChain: h.Ruleset.NatChain}}
 }
