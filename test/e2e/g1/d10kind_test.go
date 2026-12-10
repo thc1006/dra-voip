@@ -19,6 +19,8 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,6 +31,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
 
 // d10Variants are D10's variants.
@@ -42,6 +46,10 @@ func (k *caseRun) d10(variant string) []Observation {
 	switch variant {
 	case "publish-denied":
 		return k.denied()
+	case "overlap-entry":
+		return k.overlap()
+	case "kubelet-restart":
+		return []Observation{Republish(k.restart())}
 	}
 	k.t.Fatalf("D10 has no variant %s", variant)
 	return nil
@@ -97,6 +105,121 @@ func (k *caseRun) denied() []Observation {
 	b, err := os.ReadFile(filepath.Join(k.dir, "logs", "dra-voip-node-"+worker+".log"))
 	d.Logged = err == nil && strings.Contains(string(b), denyPolicy)
 	return []Observation{Visible(d), Readiness(d), SecondLayer(records[worker], block, string(waiter.Claim.UID))}
+}
+
+// overlap runs overlap-entry: with relay-1 on the first worker, an
+// administrator adds to the worker's record an entry whose media ports
+// overlap the half of its block, with ports and a set ID of its own.
+func (k *caseRun) overlap() []Observation {
+	worker := k.c.workers[0]
+	k.inventory()
+	k.relayOn(worker)
+	eo := k.record(worker)
+	a := eo.Spec.Blocks[0]
+	b := a
+	b.MediaFirst, b.MediaLast = a.MediaFirst+(a.MediaLast+1-a.MediaFirst)/2, a.MediaLast+(a.MediaLast+1-a.MediaFirst)/2
+	b.GateIngress.Port, b.RelayBackend.Port, b.KamailioSetID = a.GateIngress.Port+1, a.RelayBackend.Port+1, a.KamailioSetID+100
+	blk, _ := endpoint.ParseBlockEntry(eo.Spec, b)
+	b.Name = endpoint.DeviceName(blk)
+	if _, err := endpoint.ParseBlockEntry(eo.Spec, b); err != nil {
+		k.t.Fatal(err)
+	}
+	o := Overlap{A: a.Name, B: b.Name}
+	// Decision 11 gives a new taint 10 s to reach the slice; waiting for it
+	// keeps the watch from starting on a version from before relay-1.
+	if _, ok := waitFor(15*time.Second, func() bool { return k.taint(worker, a.Name) != "" }); !ok {
+		o.Setup = a.Name + " had no taint in the worker's slices 15 s after relay-1 was Ready"
+	}
+	file := filepath.Join(k.dir, "watches", "slices.json")
+	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.snapshot("2-before")
+	patch, err := json.Marshal([]map[string]any{{"op": "add", "path": "/spec/blocks/-", "value": b}})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	out, err := k.c.kubectl("patch", "endpointownership", eo.Name, "--type", "json", "-p", string(patch))
+	k.save("patch", "harness-log", "patch.txt", append(out, []byte(fmt.Sprint(err))...))
+	o.Accepted = err == nil
+	notPublished := func() bool {
+		o.Messages = nil
+		var evs corev1.EventList
+		if err := k.get(&evs, "events", "-A", "--field-selector", "reason=BlockNotPublished,involvedObject.name="+worker); err != nil {
+			k.t.Fatal(err)
+		}
+		for _, e := range evs.Items {
+			o.Messages = append(o.Messages, e.Message)
+		}
+		return slices.ContainsFunc(o.Messages, func(m string) bool { return strings.Contains(m, b.Name) })
+	}
+	if o.Accepted {
+		waitFor(60*time.Second, notPublished)
+	}
+	o.Whole = sw.stop()
+	if o.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+		k.t.Fatal(err)
+	}
+	k.snapshot("3-after")
+	k.logs()
+	return NotPublished(o)
+}
+
+// restart runs kubelet-restart: with relay-1 on the first worker, it
+// restarts kubelet there and polls the worker's slices every 500 ms
+// for up to 90 s, until they are back after their deletion.
+func (k *caseRun) restart() Restart {
+	worker := k.c.workers[0]
+	k.inventory()
+	k.relayOn(worker)
+	pid := func() string {
+		out, err := k.c.exec(worker, "systemctl", "show", "-p", "MainPID", "--value", "kubelet")
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	poll := func(since time.Duration) Poll {
+		p := Poll{Since: since, Devices: map[string]string{}, Ready: k.nodeReady(worker)}
+		var list resourceapi.ResourceSliceList
+		if err := k.get(&list, "resourceslices", "--field-selector", "spec.nodeName="+worker); err != nil {
+			k.t.Fatal(err)
+		}
+		for _, s := range list.Items {
+			p.UIDs = append(p.UIDs, string(s.UID))
+			for _, d := range s.Spec.Devices {
+				p.Devices[d.Name] = ""
+				if len(d.Taints) > 0 {
+					p.Devices[d.Name] = d.Taints[0].Value
+				}
+			}
+		}
+		return p
+	}
+	r := Restart{PIDs: [2]string{pid()}, Before: poll(0)}
+	k.snapshot("2-before")
+	start := time.Now()
+	if _, err := k.c.exec(worker, "systemctl", "restart", "kubelet"); err != nil {
+		k.t.Fatal(err)
+	}
+	for gone := false; time.Since(start) < 90*time.Second; time.Sleep(500 * time.Millisecond) {
+		p := poll(time.Since(start))
+		r.Polls = append(r.Polls, p)
+		if gone && len(p.UIDs) > 0 {
+			break
+		}
+		gone = gone || !slices.ContainsFunc(p.UIDs, func(u string) bool { return slices.Contains(r.Before.UIDs, u) })
+	}
+	r.PIDs[1], r.Reasons = pid(), k.nodeReasons(worker)
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("polls", "timeline", "polls.json", b)
+	k.snapshot("3-after")
+	k.logs()
+	return r
 }
 
 // denials returns the denials of denyPolicy the apiserver counted.
