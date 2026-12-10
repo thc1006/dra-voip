@@ -56,6 +56,8 @@ func TestPointNamesComplete(t *testing.T) {
 		"corrupt/after-new-db",
 		"corrupt/after-swap",
 		"corrupt/after-archive-rename",
+		"store/commit-error-before",
+		"store/commit-error-after",
 	}
 	if !slices.Equal(all, want) {
 		t.Errorf("points\n%q\nwant\n%q", all, want)

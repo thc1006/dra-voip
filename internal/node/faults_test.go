@@ -18,7 +18,31 @@ limitations under the License.
 
 package node
 
-import "github.com/thc1006/dra-voip/internal/fault"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/fault"
+)
 
 // The fault points of this build stay quiet: no faults.json is there.
 func init() { fault.Dir = "/nonexistent/dravoip-node-test" }
+
+// faultsIn points fault.Dir at a new directory for the rest of the test,
+// so it must come before Run starts. The function it returns makes the
+// next count hits of point fail with EIO.
+func faultsIn(t *testing.T) func(point string, count int) {
+	t.Helper()
+	old := fault.Dir
+	fault.Dir = t.TempDir()
+	t.Cleanup(func() { fault.Dir = old })
+	return func(point string, count int) {
+		t.Helper()
+		faults := fmt.Sprintf(`[{"point":%q,"action":"error","count":%d,"errno":5}]`, point, count)
+		if err := os.WriteFile(filepath.Join(fault.Dir, "faults.json"), []byte(faults), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

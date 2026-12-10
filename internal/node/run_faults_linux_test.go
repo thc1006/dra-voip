@@ -19,6 +19,7 @@ limitations under the License.
 package node
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/thc1006/dra-voip/internal/fault"
 	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 )
 
@@ -67,5 +69,42 @@ func TestRunRegisterEarly(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(fault.Dir, "fault-hits.log")); !strings.Contains(string(b), fault.StartRegisterEarly) {
 		t.Errorf("fault-hits.log %q does not name %s", b, fault.StartRegisterEarly)
+	}
+}
+
+// A commit that did not happen, at store/commit-error-before, fails its
+// call but does not end the node or Quarantine a block: a Prepare fails
+// while commits fail and succeeds once they do not.
+func TestRunCommitErrorBefore(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	fail := faultsIn(t)
+	r := startRun(t, tn)
+	r.devices(t, 1)
+	fail(fault.StoreCommitErrorBefore, 1000)
+	_, err := tn.prepare(t)
+	if ce, ok := errors.AsType[*state.CommitError](err); !ok || ce.Unknown {
+		t.Fatalf("Prepare while commits fail: %v, want a commit that did not happen", err)
+	}
+	if err := os.Remove(filepath.Join(fault.Dir, "faults.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tn.prepare(t); err != nil {
+		t.Fatalf("Prepare once commits succeed: %v", err)
+	}
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		t.Fatalf("Run ended: %v", err)
+	default:
+	}
+	if d := r.devices(t, 1); len(d[0].Taints) != 0 {
+		t.Errorf("device %+v, want no taint", d[0])
+	}
+	tn.bqs.mu.Lock()
+	defer tn.bqs.mu.Unlock()
+	if len(tn.bqs.objs) != 0 {
+		t.Errorf("%d BlockQuarantines, want none", len(tn.bqs.objs))
 	}
 }
