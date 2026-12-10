@@ -66,6 +66,13 @@ func TestSameUID(t *testing.T) {
 			r.Replies, r.Delayed, r.Hits, r.Failed = nil, true, 1, 1
 			r.Again = []string{"dra.voip/endpoint=claim-c1", "dra.voip/endpoint=claim-c1"}
 		}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{"the relay started after the reply timed out", func(r *Retry) {
+			r.Replies, r.Delayed, r.Hits, r.Failed = nil, true, 1, 1
+			r.Again = []string{"dra.voip/endpoint=claim-c1", "dra.voip/endpoint=claim-c1"}
+			r.Generation, r.Epochs = [2]int64{2, 3}, [2]int64{0, 1}
+		}, []runjson.JudgmentResult{"holds", "holds", "holds"}},
+		{"a CAS besides the relay's start", func(r *Retry) { r.Generation, r.Epochs = [2]int64{2, 4}, [2]int64{0, 1} },
+			[]runjson.JudgmentResult{"holds", "holds", "fail"}},
 		{"reply delay not hit", func(r *Retry) {
 			r.Replies, r.Delayed, r.Failed = nil, true, 1
 			r.Again = []string{"dra.voip/endpoint=claim-c1", "dra.voip/endpoint=claim-c1"}

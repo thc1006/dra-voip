@@ -33,15 +33,16 @@ import (
 // dra-voip-node answered to those kubelet sent (Again) after the Pod's
 // sandbox was stopped and the sandbox before and after (Sandboxes), the
 // CDI ID kubelet's DRA checkpoint holds for the claim, and before and
-// after them the keys of claims.granted, the record's status.generation
-// and the SHA-256 of the claim's CDI spec and endpoint.json by path. A
-// zero generation was not measured: a record that a node wrote has one
-// of at least 1. In reply-timeout (Delayed) a fault point delays the
-// reply to the first Prepare; Again is then every Prepare of the claim,
-// Hits the delays in the node's fault-hits.log and Failed kubelet's
-// FailedPrepareDynamicResources events of the Pod. Gap is whether the
-// record Again was read from misses an event. Committed is whether
-// claims.granted held the claim when measured before.
+// after them the keys of claims.granted, the record's status.generation,
+// the claim's RelayEpochs (Epochs) and the SHA-256 of the claim's CDI
+// spec and endpoint.json by path. A zero generation was not measured: a
+// record that a node wrote has one of at least 1. In reply-timeout
+// (Delayed) a fault point delays the reply to the first Prepare; Again
+// is then every Prepare of the claim, Hits the delays in the node's
+// fault-hits.log and Failed kubelet's FailedPrepareDynamicResources
+// events of the Pod. Gap is whether the record Again was read from
+// misses an event. Committed is whether claims.granted held the claim
+// when measured before.
 type Retry struct {
 	UID                     string
 	Replies                 [][]byte
@@ -54,10 +55,13 @@ type Retry struct {
 	Checkpoint              string
 	Committed               bool
 	Granted, Generation     [2]int64
+	Epochs                  [2]int64
 	FilesBefore, FilesAfter map[string]string
 }
 
-// SameUID judges d01-same-cdi, d01-no-new-grant and d01-no-cas.
+// SameUID judges d01-same-cdi, d01-no-new-grant and d01-no-cas. Each
+// RelayEpoch the claim gains comes with the CAS of a relay's
+// AuthorizeStart, which is not a retry's.
 func SameUID(r Retry) []Observation {
 	same, grant, cas := check{kind: "d01-same-cdi"}, check{kind: "d01-no-new-grant"}, check{kind: "d01-no-cas"}
 	want := files.CDIID(r.UID)
@@ -112,8 +116,9 @@ func SameUID(r Retry) []Observation {
 	switch {
 	case r.Generation[0] == 0 || r.Generation[1] == 0:
 		cas.voidf("observation-requirement", "the record's status.generation was not measured: %d, then %d", r.Generation[0], r.Generation[1])
-	case r.Generation[1] != r.Generation[0]:
-		cas.fail("the record's status.generation went from %d to %d", r.Generation[0], r.Generation[1])
+	case r.Generation[1]-r.Generation[0] != r.Epochs[1]-r.Epochs[0]:
+		cas.fail("the record's status.generation went from %d to %d, and the claim's RelayEpochs from %d to %d",
+			r.Generation[0], r.Generation[1], r.Epochs[0], r.Epochs[1])
 	}
 	if len(r.FilesBefore) != 2 {
 		cas.voidf("observation-requirement", "the hashes of %d files, not of the CDI spec and endpoint.json", len(r.FilesBefore))

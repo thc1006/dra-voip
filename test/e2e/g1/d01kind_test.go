@@ -73,7 +73,7 @@ func (k *caseRun) d01(variant string) []Observation {
 	before := func() {
 		retry.UID = string(rl.Claim.UID)
 		var record string
-		retry.Granted[0], record, retry.Generation[0], retry.FilesBefore = k.held(worker, retry.UID, "before")
+		retry.Granted[0], record, retry.Epochs[0], retry.Generation[0], retry.FilesBefore = k.held(worker, retry.UID, "before")
 		retry.Committed = record != ""
 	}
 	if retry.Delayed {
@@ -102,7 +102,7 @@ func (k *caseRun) d01(variant string) []Observation {
 		before()
 		retry.Replies = k.replay(worker, rl.Claim)
 	}
-	retry.Granted[1], _, retry.Generation[1], retry.FilesAfter = k.held(worker, retry.UID, "after")
+	retry.Granted[1], _, retry.Epochs[1], retry.Generation[1], retry.FilesAfter = k.held(worker, retry.UID, "after")
 	b, err := k.c.exec(worker, "cat", "/var/lib/kubelet/dra_manager_state")
 	if err != nil {
 		k.t.Fatal(err)
@@ -302,10 +302,21 @@ func (k *caseRun) granted(node, uid, step string) (n int64, record string) {
 }
 
 // held returns, on node, the keys of claims.granted in state.db, the
-// record of uid's grant, "" without one, its status.generation, 0
-// without it, and the SHA-256 of uid's CDI spec and endpoint.json.
-func (k *caseRun) held(node, uid, step string) (granted int64, record string, generation int64, sums map[string]string) {
+// record of uid's grant, "" without one, uid's RelayEpochs, the
+// record's status.generation, 0 without it, and the SHA-256 of uid's CDI
+// spec and endpoint.json.
+func (k *caseRun) held(node, uid, step string) (granted int64, record string, epochs, generation int64, sums map[string]string) {
 	granted, record = k.granted(node, uid, step)
+	// Before the record: a RelayEpoch is made after its CAS.
+	var res v1alpha1.RelayEpochList
+	if err := k.get(&res, "relayepochs"); err != nil {
+		k.t.Fatal(err)
+	}
+	for _, re := range res.Items {
+		if re.Spec.ClaimUID == uid {
+			epochs++
+		}
+	}
 	if record != "" {
 		var eo v1alpha1.EndpointOwnership
 		if err := k.get(&eo, "endpointownership", record); err != nil {
@@ -324,7 +335,7 @@ func (k *caseRun) held(node, uid, step string) (granted int64, record string, ge
 			sums[p] = sum
 		}
 	}
-	return granted, record, generation, sums
+	return granted, record, epochs, generation, sums
 }
 
 // checkpointCDI returns the CDI ID that kubelet's DRA checkpoint holds
