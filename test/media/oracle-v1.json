@@ -317,6 +317,213 @@
           "margin": "none"
         }
       ]
+    },
+    {
+      "name": "g0a-docker",
+      "environments": [
+        "g0a-docker"
+      ],
+      "hostState": {
+        "ctRules": false,
+        "natChain": false
+      },
+      "dDirPriorMs": 20,
+      "derivation": {
+        "jbMaxMs": 500,
+        "wsolaDelayMs": 5,
+        "frameMs": 10,
+        "dDirPriorMs": 20,
+        "plcMs": 240,
+        "bridgeMs": 20,
+        "w0CausalHiMs": 0,
+        "epsilonRelMs": 0,
+        "alignErrorMaxMs": 1,
+        "totalMs": 0
+      },
+      "detection": {
+        "cell": {
+          "presentMin": 0,
+          "absentMax": 0,
+          "midpointDb": 0,
+          "marginLowDb": 0,
+          "marginHighDb": 0,
+          "gapDb": 0
+        },
+        "subwindow": {
+          "presentMin": 0,
+          "absentMax": 0,
+          "midpointDb": 0,
+          "marginLowDb": 0,
+          "marginHighDb": 0,
+          "gapDb": 0
+        }
+      },
+      "p": 0,
+      "q": 0,
+      "dDirMs": {},
+      "w0CausalMs": {
+        "lo": 0,
+        "hi": 0
+      },
+      "recordingLengthMs": {
+        "lo": 0,
+        "hi": 0
+      },
+      "bracketWidthTolMs": 0,
+      "anchorGapMs": {
+        "clean": {
+          "thresholdMs": 0,
+          "maxMs": 0,
+          "cleanOnlyVoids": 0
+        },
+        "port-block": {
+          "thresholdMs": 0,
+          "maxMs": 0,
+          "cleanOnlyVoids": 0
+        },
+        "stop-relay": {
+          "thresholdMs": 0,
+          "maxMs": 0,
+          "cleanOnlyVoids": 0
+        }
+      },
+      "preCutTolMs": {
+        "port-block": 0,
+        "stop-relay": 0
+      },
+      "sendErrorTolMs": 0,
+      "injectionWidthMs": {
+        "n": 0,
+        "minMs": 0,
+        "medianMs": 0,
+        "maxMs": 0
+      },
+      "injectionWidthLimitMs": 8.5,
+      "finishedAtMinusEMaxMs": {
+        "n": 0,
+        "minMs": 0,
+        "medianMs": 0,
+        "maxMs": 0
+      },
+      "finishedAtSemantics": {
+        "result": "the time containerd's runc shim reads as it handles the relay's exit, after the exit, which docker takes from the TaskExit event into State.FinishedAt: its delay after the exit has no bound, so it is checked against the call, not taken as an end of [E_min, E_max]",
+        "source": "moby v28.0.4 libcontainerd/remote/client.go L665 to L672, daemon/monitor.go L80 to L82 and L120, container/state.go L315 to L319; containerd v2.4.2 cmd/containerd-shim-runc-v2/task/service.go L766 to L791, process/init.go L285 to L286"
+      },
+      "load": {
+        "cpuSomeAvg10": {
+          "lo": 0,
+          "hi": 0
+        },
+        "loadAvg1": {
+          "lo": 0,
+          "hi": 0
+        },
+        "containers": {
+          "lo": 0,
+          "hi": 0
+        }
+      },
+      "runners": [],
+      "provenance": [
+        {
+          "key": "dDirPriorMs",
+          "class": "declared-limit",
+          "data": "design 8.1: the prior network delay of G0a, 20 ms",
+          "statistic": "none",
+          "margin": "none"
+        },
+        {
+          "key": "derivation",
+          "class": "derivation",
+          "data": "pinned pjmedia values, dDirPriorMs, w0CausalMs.hi and alignErrorMaxMs, the 1 ms a callback may run early (design 8.1)",
+          "statistic": "sum",
+          "margin": "none"
+        },
+        {
+          "key": "detection.cell",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "midpoint of the lowest peer level and the highest level of a tone that must be absent",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "detection.subwindow",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "midpoint of the lowest peer level and the highest level of a tone that must be absent, in 40 ms subwindows",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "p",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "worst share of cells with the peer tone in a clean call",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "q",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "worst share of cells with the peer tone in a negative window",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "dDirMs",
+          "class": "acceptance-limit",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum transit per direction",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "w0CausalMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "extremes",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "recordingLengthMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "extremes",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "bracketWidthTolMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "anchorGapMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "largest gap of the clean runs, or of the variant's runs if larger",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "preCutTolMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum per variant",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "sendErrorTolMs",
+          "class": "sample-tolerance",
+          "data": "not calibrated: g0run calibrate sets it from the runs of a calibration suite",
+          "statistic": "maximum time between Error sending RTP lines, less their 1020 ms period",
+          "margin": "set by g0run calibrate"
+        },
+        {
+          "key": "injectionWidthLimitMs",
+          "class": "declared-limit",
+          "data": "decision of 2026-12-10, for the reason of g0a-podman's limit: a width only widens [E_min, E_max], which the judgment reads in 100 ms cells, and the port block is the same nftclock rule in relay-1's network namespace on both runtimes; the 100 g0run portblock runs, none wider than 5.339 ms, were on rootless podman, 2026-12-07 and 2026-12-08; on docker, the one port-block run of a rehearsal of the calibration job on 2026-12-10 was 1.298 ms wide",
+          "statistic": "none",
+          "margin": "none"
+        }
+      ]
     }
   ],
   "provenance": [

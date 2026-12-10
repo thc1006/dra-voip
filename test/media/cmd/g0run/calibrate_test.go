@@ -272,22 +272,34 @@ func writeOracle(t *testing.T, p oracle.Params) string {
 	return path
 }
 
-// TestCalibrateSeed calibrates the seed, test/media/oracle-v1.json: every
-// value it leaves to calibration is set, and the candidate holds.
+// TestCalibrateSeed calibrates each G0a batch of the seed,
+// test/media/oracle-v1.json: every value it leaves to calibration is set,
+// and the candidate holds.
 func TestCalibrateSeed(t *testing.T) {
-	dir := calibrationSuite(t, calibrationRuns(100))
-	out := t.TempDir()
-	var stderr bytes.Buffer
-	if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
-		t.Fatalf("calibrate = %d, stderr %s", rc, &stderr)
-	}
-	b, err := os.ReadFile(filepath.Join(out, calib.CandidateFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range []string{"not calibrated", "set by g0run calibrate", "fixture"} {
-		if bytes.Contains(b, []byte(s)) {
-			t.Errorf("candidate still says %q", s)
+	for _, env := range []runjson.Environment{"g0a-podman", "g0a-docker"} {
+		runs := calibrationRuns(100)
+		for i := range runs {
+			runs[i].Environment = string(env)
+		}
+		dir := calibrationSuite(t, runs)
+		s, _ := suite.Load(dir)
+		s.Environment = env
+		if err := s.Save(dir); err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		var stderr bytes.Buffer
+		if rc := run([]string{"calibrate", "-oracle", testOracle, "-base", "../../oracle-v1.json", "-suite", dir, "-out", out}, nil, &stderr); rc != 0 {
+			t.Fatalf("%s: calibrate = %d, stderr %s", env, rc, &stderr)
+		}
+		b, err := os.ReadFile(filepath.Join(out, calib.CandidateFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{"not calibrated", "set by g0run calibrate", "fixture"} {
+			if bytes.Contains(b, []byte(s)) {
+				t.Errorf("%s: candidate still says %q", env, s)
+			}
 		}
 	}
 }
