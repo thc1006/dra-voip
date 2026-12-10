@@ -155,6 +155,22 @@ func TestRunItemSelfTests(t *testing.T) {
 }
 
 // TestRunItemSelfTest4a also checks that the seed picks the tone's phase.
+// TestRunItemM01 runs the clean call with its play files at the phase
+// seed 37 picks.
+func TestRunItemM01(t *testing.T) {
+	dir := runDir(t)
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "M01", "", 37); err != nil {
+		t.Fatal(err)
+	}
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		s, _ := PlaySpec(topology.G0a(), ua, m01, 37, DefaultTone)
+		_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
+		if err != nil || !slices.Equal(got, playfile.Build(s)) {
+			t.Errorf("%s: play file differs from %+v, %v", ua, s, err)
+		}
+	}
+}
+
 func TestRunItemSelfTest4a(t *testing.T) {
 	dir := runDir(t)
 	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "selftest", "4a", 37); err != nil {

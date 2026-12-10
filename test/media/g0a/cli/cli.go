@@ -96,7 +96,8 @@ need not be approved yet. N is random by default and picks the phase of
 the play files' tone and, in crosstalk, how long after ua-a is ready
 ua-c starts, 0 to 500 ms. The outcome holds
 only once the run is judged, which g0run does not do yet. It writes the
-run check to DIR/checks.txt and stdout. Items it runs: crosstalk with
+run check to DIR/checks.txt and stdout. Items it runs: M01, the call
+alone; crosstalk with
 variant different-relay, in which ua-c calls ua-d through relay-2 during
 ua-a's call, or same-relay, in which both calls go through relay-1; the
 self-tests 1, 2 and 3, whose Kamailio config calls no relay, puts only the
