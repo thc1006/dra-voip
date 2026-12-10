@@ -156,8 +156,26 @@ func (r *Reconciler) await(ctx context.Context, n ids.Nonce, rv string) (v1alpha
 		if w.Source == v1alpha1.WitnessSourceKamailio && w.KamailioToken == "" {
 			return w, fmt.Errorf("%w: the witness has no Kamailio token", ErrRetry)
 		}
-		return w, nil
+		return w, checkCounts(w.Counts)
 	}
+}
+
+// checkCounts returns ErrRetry for counts that cannot be judged: two rows
+// of one (set, claim, epoch), or a row whose dialogs are not the sum of
+// its states, as from a controller older than them.
+func checkCounts(counts []v1alpha1.WitnessCount) error {
+	seen := map[v1alpha1.WitnessCount]bool{}
+	for _, c := range counts {
+		if c.Dialogs != c.Accepted+c.Establishing+c.Established {
+			return fmt.Errorf("%w: the witness counts %d dialogs on set %d without their states", ErrRetry, c.Dialogs, c.SetID)
+		}
+		k := v1alpha1.WitnessCount{SetID: c.SetID, ClaimUID: c.ClaimUID, Epoch: c.Epoch}
+		if seen[k] {
+			return fmt.Errorf("%w: the witness counts set %d, claim %s, epoch %s twice", ErrRetry, c.SetID, c.ClaimUID, c.Epoch)
+		}
+		seen[k] = true
+	}
+	return nil
 }
 
 // holdingStates are the states of a block that its latest epoch holds.
@@ -188,10 +206,11 @@ func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w
 			block = names[0]
 		}
 		h, local := held[block]
+		n := c.Accepted + c.Establishing + c.Established + c.TerminalOutstanding
 		switch {
-		case c.Dialogs == 0:
+		case n == 0:
 		case kind == Init6, !local:
-			unheld = append(unheld, fmt.Sprintf("%d on set %d", c.Dialogs, c.SetID))
+			unheld = append(unheld, fmt.Sprintf("%d on set %d", n, c.SetID))
 		case block == target:
 			onTarget = true
 			quarantine[block] = "WitnessDialog"
