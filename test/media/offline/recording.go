@@ -106,7 +106,7 @@ func recording(dir string, d judge.Direction, b oracle.Batch, bye time.Time) (an
 		length.Result, length.Reasons = judge.Void, []string{reason}
 	}
 	m := analysis.Direction{Direction: d, LengthMinusDisconnectMs: float64(l.MinusDisconnect) / float64(time.Millisecond), ReceivingVM: "not covered"}
-	return m, []judge.Judgment{length, anchor}, heard{wav: samples, r: r, reads: reads, jb: pjlog.JBEvents(lines), disc: disc, w0: w0, length: l}
+	return m, []judge.Judgment{length, anchor}, heard{wav: samples, r: r, reads: reads, jb: pjlog.JBEvents(lines), lost: pjlog.FrameLost(lines), disc: disc, w0: w0, length: l}
 }
 
 // readLog parses the log name in a UA's out directory, dated by ref.

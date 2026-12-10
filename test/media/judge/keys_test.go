@@ -56,7 +56,7 @@ func TestKeys(t *testing.T) {
 		"acceptance-limit/p-percent", "acceptance-limit/q-percent", "acceptance-limit/d-dir",
 		"content/rtcp-mux", "content/rtcp-endpoint", "content/rtcp-header",
 		"content/rtcp-ssrc", "content/rtcp-missing",
-		"execution/premise", "execution/host-state-change", "execution/not-judged",
+		"execution/premise", "execution/host-state-change", "execution/ua-frame-loss", "execution/not-judged",
 		"precondition/kernel-module", "precondition/host-state", "precondition/host-load", "precondition/image-id",
 		"precondition/build-record", "precondition/oracle-pjmedia",
 	}

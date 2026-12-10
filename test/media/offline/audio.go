@@ -27,6 +27,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/pjlog"
 	"github.com/thc1006/dra-voip/test/media/playfile"
 )
 
@@ -43,6 +44,7 @@ type heard struct {
 	r         anchors.Result
 	reads     []anchors.Read
 	jb        []time.Time
+	lost      pjlog.Line
 	disc, w0  time.Time
 	length    align.Length
 	clk       judge.Clocks

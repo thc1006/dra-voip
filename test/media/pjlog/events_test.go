@@ -91,6 +91,18 @@ func TestJBEvents(t *testing.T) {
 	}
 }
 
+func TestFrameLost(t *testing.T) {
+	lines := parse(t, line("12:00:02.000", strm, ' ', 0, "Jitter buffer empty (prefetch=0), plc invoked")+
+		line("12:00:03.000", strm, ' ', 0, "Frame lost, recovered!")+
+		line("12:00:04.000", strm, ' ', 0, "Frame lost!"))
+	if got := pjlog.FrameLost(lines); got.Text != "Frame lost, recovered!" || !got.At.Equal(utc("2026-12-05T12:00:03Z")) {
+		t.Errorf("FrameLost = %+v, want the line at 12:00:03", got)
+	}
+	if got := pjlog.FrameLost(lines[:1]); got != (pjlog.Line{}) {
+		t.Errorf("FrameLost of an empty buffer alone = %+v, want none", got)
+	}
+}
+
 func TestSendErrors(t *testing.T) {
 	// A call to an address it cannot reach, whose dump names no peer as
 	// no RTP came.

@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,5 +209,25 @@ func TestCalibrate(t *testing.T) {
 		if err != nil || !slices.ContainsFunc(r.Reasons, func(s string) bool { return judge.KeyOf(s) == judge.PreconditionHostLoad }) {
 			t.Errorf("load1 3 before the capture, gate %+v: reasons %q, %v; want the run left out for the load gate", g, r.Reasons, err)
 		}
+	}
+	// Both UAs log a lost frame; only the direction the block left alone counts.
+	poll := fmt.Sprintf("%d %d 0\n", t0.UnixNano(), t0.UnixNano()+1e5)
+	lost := fmt.Sprintf("15:00:35.000 %22s  Frame lost, recovered!\n", "strm0x1")
+	for _, ua := range []string{"ua-a", "ua-b"} {
+		out := filepath.Join(dir, ua, "out")
+		if err := errors.Join(os.MkdirAll(out, 0o755), os.WriteFile(filepath.Join(out, "wavpoll.txt"), []byte(poll), 0o644),
+			os.WriteFile(filepath.Join(out, "pjsua.log"), []byte(lost), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _, err = Calibrate(in, &first, gate)
+	var losses []string
+	for _, s := range r.Reasons {
+		if judge.KeyOf(s) == judge.ExecutionUAFrameLoss {
+			losses = append(losses, s)
+		}
+	}
+	if err != nil || len(losses) != 1 || !strings.HasSuffix(losses[0], "/out/pjsua.log 15:00:35.000: Frame lost, recovered!") {
+		t.Errorf("lost frames in both UAs' logs: reasons %q, %v; want one, with the log line, for the direction not blocked", r.Reasons, err)
 	}
 }
