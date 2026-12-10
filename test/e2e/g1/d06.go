@@ -42,7 +42,7 @@ import (
 // joined with "/", a space and the key in hex), the SHA-256 of each file
 // under its CDI and claims directories by path, its EndpointOwnership
 // and the specs of its ResourceSlices. Known is whether a claim had the
-// UID before.
+// UID before, Hits the number of times the fault fired.
 type Unknown struct {
 	UID    string
 	Known  bool
@@ -51,6 +51,7 @@ type Unknown struct {
 	Files  [2]map[string]string
 	Record [2]*v1alpha1.EndpointOwnership
 	Slices [2][]resourceapi.ResourceSliceSpec
+	Hits   int
 }
 
 // NoopUnprepare judges d06-noop-success: the Unprepare succeeds, adds
@@ -83,6 +84,22 @@ func NoopUnprepare(u Unknown) Observation {
 	}
 	if !reflect.DeepEqual(u.Slices[0], u.Slices[1]) {
 		c.fail("the node's slices changed")
+	}
+	return c.done()
+}
+
+// RetryableUnprepare judges d06-retryable-on-store-failure: when the
+// revocation cannot be written, the Unprepare does not succeed, so
+// kubelet calls it again.
+func RetryableUnprepare(u Unknown) Observation {
+	c := check{kind: "d06-retryable-on-store-failure"}
+	if !u.measured(&c) {
+		return c.done()
+	}
+	if u.Hits == 0 {
+		c.voidf("precondition", "the fault at %s did not fire", "unprepare/revoke-write")
+	} else if u.failed() == "" {
+		c.fail("the Unprepare of %s succeeded, though its revocation could not be written", u.UID)
 	}
 	return c.done()
 }

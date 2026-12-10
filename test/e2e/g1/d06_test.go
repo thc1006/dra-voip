@@ -102,6 +102,28 @@ func TestNoopUnprepare(t *testing.T) {
 	}
 }
 
+func TestRetryableUnprepare(t *testing.T) {
+	failed := []byte(`{"claims":{"` + unknownUID + `":{"error":"fault at unprepare/revoke-write: input/output error"}}}`)
+	for _, c := range []struct {
+		name  string
+		reply []byte
+		hits  int
+		want  runjson.JudgmentResult
+	}{
+		{"error", failed, 1, "holds"},
+		{"success", []byte(`{"claims":{"` + unknownUID + `":{}}}`), 1, "fail"},
+		{"fault did not fire", failed, 0, "void"},
+		{"no reply", nil, 1, "void"},
+	} {
+		u := revokedUnknown()
+		u.Reply, u.Hits = c.reply, c.hits
+		delete(u.State[1], revokedKey)
+		if got := RetryableUnprepare(u); got.Result != c.want {
+			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
+		}
+	}
+}
+
 func TestStateValues(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "state.db")
 	db, err := bolt.Open(file, 0o600, nil)
