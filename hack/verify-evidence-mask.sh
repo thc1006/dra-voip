@@ -272,25 +272,34 @@ while IFS= read -r -d '' f; do
     hits=1
     continue
   fi
+  # A scanner that fails prints no hit, so its status counts too; grep
+  # exits 1 when nothing matches.
+  unread=
   if [[ $enc == binary ]]; then
     # Read once more without NUL bytes: UTF-16 text with no byte order mark,
     # which file(1) calls binary, has one next to each ASCII character.
     LC_ALL=C tr -d '\000' <"$f" >"$nonul"
     n=0 a=0
     for g in "$f" "$nonul"; do
-      c=$(LC_ALL=C grep -c -a -i -F "${patterns[@]}" "$g") || true
-      h=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | MASK_HOSTS=$hosts awk "$hostword" | wc -l)
+      rc=0
+      c=$(LC_ALL=C grep -c -a -i -F "${patterns[@]}" "$g") || rc=$?
+      ((rc <= 1)) || unread=1
+      h=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | MASK_HOSTS=$hosts awk "$hostword" | wc -l) || unread=1
       c=$((c + h))
       if [[ -n $user ]]; then
-        u=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | MASK_USER=$user awk "$userword" | wc -l)
+        u=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | MASK_USER=$user awk "$userword" | wc -l) || unread=1
         c=$((c + u))
       fi
       n=$((c > n ? c : n))
-      c=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | awk "$addresses" | wc -l)
+      c=$(LC_ALL=C tr -c '[:print:]\t\n' '\n' <"$g" | awk "$addresses" | wc -l) || unread=1
       a=$((c > a ? c : a))
     done
     if ((n + a)); then
       echo "$f: $n lines with a masked string, $a with an address" >&2
+      hits=1
+    fi
+    if [[ -n $unread ]]; then
+      echo "$f: cannot read all of it" >&2
       hits=1
     fi
     # The packet headers, as tcpdump prints them. Read from standard input,
@@ -316,21 +325,31 @@ while IFS= read -r -d '' f; do
     echo "$f:$line: masked string" >&2
     hits=1
   done < <(LC_ALL=C grep -a -n -i -F "${patterns[@]}" "$f" | cut -d: -f1)
+  rc=0
+  wait "$!" || rc=$?
+  ((rc <= 1)) || unread=1
   while IFS= read -r line; do
     echo "$f:$line: host name" >&2
     hits=1
   done < <(MASK_HOSTS=$hosts awk "$hostword" "$f")
+  wait "$!" || unread=1
   if [[ -n $user ]]; then
     while IFS= read -r line; do
       echo "$f:$line: user name" >&2
       hits=1
     done < <(MASK_USER=$user awk "$userword" "$f")
+    wait "$!" || unread=1
   fi
   if [[ ${f##*/} != sbom.txt ]]; then
     while IFS= read -r line; do
       echo "$f:$line: address" >&2
       hits=1
     done < <(awk "$addresses" "$f")
+    wait "$!" || unread=1
+  fi
+  if [[ -n $unread ]]; then
+    echo "$f: cannot read all of it" >&2
+    hits=1
   fi
 done <"$list"
 if ((names)); then

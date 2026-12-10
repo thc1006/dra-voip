@@ -324,6 +324,27 @@ printf 'clean\n' >"$tmp/outside.log"
 ln -s "$tmp/outside.log" "$d/link.log"
 check "symlink" "$d" 1 "$d/link.log"
 
+# A grep or awk that fails when its last argument matches FAIL_ARG, a file by
+# default, as on a read error after the -r check.
+mkdir "$tmp/fail"
+cat >"$tmp/fail/scanner" <<'FAKE'
+#!/usr/bin/env bash
+if [[ ${0##*/} == "$FAIL_TOOL" && ${!#} == ${FAIL_ARG:-*/a.log} ]]; then
+  echo "$FAIL_TOOL: read error" >&2
+  exit 2
+fi
+PATH=${PATH#*:} exec "${0##*/}" "$@"
+FAKE
+chmod +x "$tmp/fail/scanner"
+ln -s scanner "$tmp/fail/grep"
+ln -s scanner "$tmp/fail/awk"
+for tool in grep awk; do
+  scan "$tool fails" 1 a.log 'clean' PATH="$tmp/fail:$tmp/bin:$PATH" FAIL_TOOL=$tool
+done
+scan "grep fails on a binary file" 1 a.log 'clean\0' PATH="$tmp/fail:$tmp/bin:$PATH" FAIL_TOOL=grep
+# In a binary file awk reads standard input; its program names MASK_HOSTS.
+scan "awk fails on a binary file" 1 a.log 'clean\0' PATH="$tmp/fail:$tmp/bin:$PATH" FAIL_TOOL=awk 'FAIL_ARG=*MASK_HOSTS*'
+
 # PATH holds only what the check needs, without file or without hostname.
 d=$(mktemp -d "$tmp/ev.XXXXXX")
 printf 'clean\n' >"$d/a.log"
