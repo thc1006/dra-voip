@@ -219,6 +219,20 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 		last.Placed, last.Lo, last.Hi = true, placed[i].Lo, placed[i].Hi
 	}
 	tail := judge.NegativeStart(h.r, last, eMax, int64(dDir), n, int64(ms(b.BracketWidthTolMs)), media(p), h.clk)
+	// A delay of the direction's own over the derived one voids a derived
+	// tail: the derivation does not hold here.
+	var worst judge.Delay
+	for _, x := range placed {
+		if x.Frame == 0 && x.Pos >= 0 {
+			pkt := judge.LastPacket{Arrival: h.recv.Pkts[x.Pkt].At.UnixNano(), Placed: true, Lo: x.Lo, Hi: x.Hi}
+			if d := judge.CheckDelay(h.r, pkt, n, media(p), h.clk); d.Least > worst.Least {
+				worst = d
+			}
+		}
+	}
+	if why := tail.Void(worst); why != nil {
+		return void(why...)
+	}
 	end := h.toWAV(bye.Add(-500 * time.Millisecond)).Lo.Frames
 	if end > n {
 		return void(judge.ObservationInput.Reason(fmt.Sprintf("%s/out/rec.wav ends at frame %d, before the negative window at %d", d.To, n, end)))

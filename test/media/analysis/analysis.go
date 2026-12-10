@@ -156,11 +156,12 @@ type Tail struct {
 	AnchorGapUpperMs float64 `json:"anchorGapUpperMs"`
 }
 
-// Delay is a judge.Delay: the least and most jitter buffer delay in
-// frames, and whether the least and the most are over the derived delay.
+// Delay is a judge.Delay: the least and most jitter buffer delay and the
+// derived one, in frames, and whether the least and the most are over it.
 type Delay struct {
 	Least   int64 `json:"leastFrames"`
 	Most    int64 `json:"mostFrames"`
+	Derived int64 `json:"derivedFrames"`
 	Exceeds bool  `json:"overDerived"`
 	Maybe   bool  `json:"possiblyOver"`
 }

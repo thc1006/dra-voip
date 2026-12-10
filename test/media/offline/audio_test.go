@@ -265,6 +265,20 @@ func TestNegativeAudio(t *testing.T) {
 		}
 	}
 	inj := judge.Interval{From: t0.Add(2 * time.Second), To: t0.Add(2*time.Second + time.Millisecond)}
+	// Played 700 ms late, over the derived delay of 515 ms, a derived tail
+	// is void; a measured one, which this delay does not touch, is not.
+	late := cut(played(p, a), 4*time.Second)
+	late.play, late.own = a, own
+	late.wav = append(make([]int16, 5600), late.wav[:len(late.wav)-5600]...)
+	at4 := judge.Interval{From: t0.Add(4 * time.Second), To: t0.Add(4*time.Second + time.Millisecond)}
+	derived := b
+	derived.BracketWidthTolMs = -1
+	if js := negativeAudio(d, late, p, derived, at4, 5*time.Millisecond, bye, 0); len(js) != 1 || key(js[0]) != "negative-audio void derivation/tail-bound-exceeded" {
+		t.Errorf("own delay over the derived one: %+v, want negative-audio void for the tail bound", js)
+	}
+	if js := negativeAudio(d, late, p, b, at4, 5*time.Millisecond, bye, 0); slices.ContainsFunc(js, func(j judge.Judgment) bool { return j.Result == judge.Void }) {
+		t.Errorf("own delay over the derived one, measured tail: %+v, want no void", js)
+	}
 	js := negativeAudio(d, cut(played(p, a), 2*time.Second), p, b, inj, 5*time.Millisecond, time.Time{}, 0)
 	if got := key(js[0]); len(js) != 1 || got != "negative-audio void observation-requirement/input" {
 		t.Errorf("no BYE: %q of %d, want negative-audio void observation-requirement/input alone", got, len(js))
