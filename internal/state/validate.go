@@ -73,7 +73,8 @@ var selfExe = "/proc/self/exe"
 
 // Verify checks the state database at path, which must belong to the
 // machine of productUUID, in a child process of this binary, `state
-// verify`, and returns the verdict it reports. A child
+// verify`, pinned to one physical core, and returns the verdict it
+// reports. A child
 // that ends any other way, or when ctx does, gave no verdict: Incomplete.
 // unwritten is the transaction of a failed commit SettleCommit found did
 // not happen, or 0: its meta page may be half written.
@@ -93,7 +94,10 @@ func runChild(ctx context.Context, args ...string) Report {
 	var out, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, selfExe, append([]string{"state"}, args...)...)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
-	err := cmd.Run()
+	err := startPinned(cmd, 0)
+	if err == nil {
+		err = cmd.Wait()
+	}
 	r := Report{Verdict: Incomplete, Evidence: fmt.Sprint(err)}
 	if ps := cmd.ProcessState; ps != nil && ps.Exited() {
 		r = reported(out.Bytes(), ps.ExitCode())

@@ -18,7 +18,14 @@ limitations under the License.
 
 package state
 
-import bolt "go.etcd.io/bbolt"
+import (
+	"os/exec"
+
+	bolt "go.etcd.io/bbolt"
+)
 
 // recheck has no O_DIRECT or CPU affinity off Linux: a mismatch stands.
 func recheck(*bolt.Tx, [][]byte, []byte, []byte) (string, error) { return "", nil }
+
+// startPinned starts cmd: there is no CPU affinity off Linux.
+func startPinned(cmd *exec.Cmd, _ int) error { return cmd.Start() }

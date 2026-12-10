@@ -17,11 +17,13 @@ limitations under the License.
 package state
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -107,5 +109,43 @@ func TestOnOtherCore(t *testing.T) {
 	}()
 	if ran := <-done; ran == cores[0] || ran.Count() == 0 {
 		t.Errorf("summed again on %v, the core the caller is pinned to", ran)
+	}
+}
+
+// Verify's child runs on one physical core, every thread of it, which a
+// child can only inherit, and learns the CPUs its parent may use.
+func TestVerifyChildPinned(t *testing.T) {
+	var allowed unix.CPUSet
+	if err := unix.SchedGetaffinity(0, &allowed); err != nil {
+		t.Fatal(err)
+	}
+	cores, err := physicalCores(allowed)
+	if err != nil || len(cores) < 2 {
+		t.Skipf("%d physical cores: %v", len(cores), err)
+	}
+	// A child that reports its mask and what it was handed.
+	selfExe = filepath.Join(t.TempDir(), "child")
+	t.Cleanup(func() { selfExe = "/proc/self/exe" })
+	script := `#!/bin/sh
+printf '{"verdict":0,"evidence":"%s %s"}\n' "$(grep Cpus_allowed_list /proc/self/status | cut -f2)" "$` + cpusEnv + `"
+exit 80
+`
+	if err := os.WriteFile(selfExe, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Run it a few times: a pin would stay on the main thread, which holds
+	// the allowed CPUs, once its goroutine took it.
+	for i := range 10 {
+		r := Verify(context.Background(), "state.db", testMeta.ProductUUID, 0)
+		got := strings.Fields(r.Evidence)
+		if r.Verdict != 0 || len(got) != 2 {
+			t.Fatalf("child %d: %+v", i, r)
+		}
+		if mask, err := parseCPUList(got[0]); err != nil || mask != cores[0] {
+			t.Errorf("child %d ran on CPUs %s, want the physical core %v", i, got[0], cores[0])
+		}
+		if list, err := parseCPUList(got[1]); err != nil || list != allowed {
+			t.Errorf("child %d was handed CPUs %s, want %v", i, got[1], allowed)
+		}
 	}
 }
