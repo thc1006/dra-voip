@@ -355,6 +355,7 @@ func TestRunLostCommitIsRow13(t *testing.T) {
 }
 
 // A state.db of another machine stops the start and is left as it is.
+// The error, which goes to the termination message, gives the way out.
 func TestOpenStateRefusesForeign(t *testing.T) {
 	dir := t.TempDir()
 	if err := state.CreateDB(dir, testUID); err != nil {
@@ -362,8 +363,8 @@ func TestOpenStateRefusesForeign(t *testing.T) {
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, state.DBName))
 	_, _, _, err := openState(t.Context(), dir, noRun, testSocket(t), testMachine, testUID)
-	if err == nil || !strings.Contains(err.Error(), "foreign") {
-		t.Fatalf("open of another machine's state.db: %v, want it refused as foreign", err)
+	if err == nil || !strings.Contains(err.Error(), "foreign") || !strings.Contains(err.Error(), "state archive-unreadable") {
+		t.Fatalf("open of another machine's state.db: %v, want it refused as foreign with the way out", err)
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, state.DBName))
 	if _, aerr := os.Lstat(filepath.Join(dir, "archive")); !bytes.Equal(before, after) || aerr == nil {
@@ -396,6 +397,31 @@ func TestOpenStateSettlesMarker(t *testing.T) {
 	_ = errors.Join(db.Close(), lock.Close())
 	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("marker after a start: %v, want it removed", err)
+	}
+}
+
+// A refused start ends Run with the verdict and its way out, and says so
+// in an Event.
+func TestRunRefusesForeign(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo = testEO()
+	tn.api.put(v1alpha1.EndpointOwnershipStatus{})
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testUID); err != nil {
+		t.Fatal(err)
+	}
+	r := startRunIn(t, tn, dir)
+	select {
+	case err := <-r.done:
+		r.done <- nil
+		if re, ok := errors.AsType[*state.RefusalError](err); !ok || re.Report.Verdict != state.Foreign {
+			t.Fatalf("Run = %v, want a refusal as foreign", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not end")
+	}
+	if got := nodeEvents(t, r.kube, "StateRefused"); len(got) != 1 || !strings.Contains(got[0], "state archive-unreadable") {
+		t.Errorf("StateRefused Events %q, want one with the way out", got)
 	}
 }
 

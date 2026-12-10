@@ -110,7 +110,7 @@ func openState(ctx context.Context, dir, runDir, socket, productUUID, bootID str
 func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (lostCommit bool, err error) {
 	done, r := state.Recover(ctx, dir, bootID, time.Now())
 	if r.Verdict != 0 {
-		return false, fmt.Errorf("recovery of %s: %v: %s", state.NewDBName, r.Verdict, r.Evidence)
+		return false, &state.RefusalError{Path: filepath.Join(dir, state.NewDBName), Report: r}
 	}
 	if done != "" {
 		slog.Warn("state directory recovered", "dir", dir, "done", done)
@@ -121,7 +121,7 @@ func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (lostC
 	}
 	unwritten, err := state.SettleCommit(path, runFile(runDir, state.CommitErrorPath), bootID)
 	if err != nil {
-		return false, fmt.Errorf("%s: %v: settle a failed commit: %w", path, state.Incomplete, err)
+		return false, &state.RefusalError{Path: path, Report: state.Report{Verdict: state.Incomplete, Evidence: "before the verification: " + err.Error()}}
 	}
 	r = state.Verify(ctx, path, productUUID, unwritten)
 	if r.Verdict == state.Corrupt || r.Excluded != "" {
@@ -139,7 +139,7 @@ func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (lostC
 		}
 	}
 	if r.Verdict != 0 {
-		return false, fmt.Errorf("%s: %v: %s", path, r.Verdict, r.Evidence)
+		return false, &state.RefusalError{Path: path, Report: r}
 	}
 	return r.LostCommit, nil
 }

@@ -93,6 +93,10 @@ type Config struct {
 func Run(ctx context.Context, n *Node, cfg Config) (err error) {
 	marker := runFile(cfg.RunDir, state.CommitErrorPath)
 	lock, db, lost, err := openState(ctx, cfg.StateDir, cfg.RunDir, cfg.Socket, cfg.MachineUUID, n.BootID)
+	if re, ok := errors.AsType[*state.RefusalError](err); ok {
+		slog.Error("state database refused", "err", err)
+		publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName).Send(ctx, corev1.EventTypeWarning, "StateRefused", re.Path, err.Error())
+	}
 	if err != nil {
 		return err
 	}

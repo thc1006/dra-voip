@@ -29,7 +29,12 @@ import (
 	"syscall"
 	"testing"
 
+	bolt "go.etcd.io/bbolt"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/thc1006/dra-voip/internal/node"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/internal/state/statetest"
 )
 
 // TestMain serves `state`, as run does: the node verifies state.db in a
@@ -59,6 +64,51 @@ func TestRefusalInTerminationLog(t *testing.T) {
 	msg, err := os.ReadFile(terminationLog)
 	if code != 1 || err != nil || !strings.Contains(string(msg), dir+" is drwxr-xr-x") {
 		t.Errorf("run = %d, termination log %q, %v; want 1 and the reason", code, msg, err)
+	}
+}
+
+// A start that refuses state.db ends with its verdict's exit status and
+// writes the refusal, with its way out, to the termination log.
+func TestRefusalExitStatus(t *testing.T) {
+	const machine = "6a2f41a3-c54c-4ce8-b2d2-0324e1c32e22"
+	for _, c := range []struct {
+		name  string
+		state func(dir, runDir string) error
+		want  state.Verdict
+	}{
+		{"foreign", func(dir, _ string) error { return state.CreateDB(dir, "0b8e1c55-6f8e-4a53-9a0d-1f2e3d4c5b6a") }, state.Foreign},
+		{"unreadable", func(dir, _ string) error {
+			// A page size this binary does not read.
+			db, err := bolt.Open(filepath.Join(dir, state.DBName), 0o600, &bolt.Options{PageSize: 16384})
+			if err != nil {
+				return err
+			}
+			return db.Close()
+		}, state.Unreadable},
+		{"incomplete", func(dir, runDir string) error {
+			// A commit-error marker the start cannot read.
+			return errors.Join(state.CreateDB(dir, machine), os.WriteFile(filepath.Join(runDir, "commit-error"), []byte("v1 x\n"), 0o600))
+		}, state.Incomplete},
+	} {
+		dir, runDir := filepath.Join(statetest.DiskTemp(t), "state"), t.TempDir()
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.state(dir, runDir); err != nil {
+			t.Fatal(err)
+		}
+		terminationLog = filepath.Join(t.TempDir(), "termination-log")
+		newHost = func(_ string, n *node.Node) (node.Config, error) {
+			n.Boottime = func() int64 { return 1 }
+			return node.Config{StateDir: dir, RunDir: runDir, Socket: fmt.Sprintf("@dra-voip-node-test-%d-%s", os.Getpid(), t.Name()),
+				MachineUUID: machine, Kube: fake.NewClientset()}, nil
+		}
+		code := run([]string{"--node-name=worker-a", "--witness-source=none", "--managed-namespaces=voip-demo"}, &bytes.Buffer{}, &bytes.Buffer{})
+		msg, err := os.ReadFile(terminationLog)
+		if code != c.want.ExitCode() || err != nil || !strings.Contains(string(msg), "state database "+c.want.String()) ||
+			!strings.Contains(string(msg), "state archive-unreadable") {
+			t.Errorf("%s: run = %d, termination log %q, %v; want %d and the refusal", c.name, code, msg, err, c.want.ExitCode())
+		}
 	}
 }
 

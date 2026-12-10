@@ -100,14 +100,19 @@ func TestArchiveUnreadableInterrupted(t *testing.T) {
 	}
 }
 
-// `dra-voip-node state archive-unreadable` archives the node's state.db
-// and writes where to.
+// `dra-voip-node state archive-unreadable` archives the node's state.db,
+// here another machine's, which a start refuses, and writes where to.
 func TestArchiveUnreadableCommand(t *testing.T) {
 	dir := stateDir(t)
-	if err := os.Remove(filepath.Join(dir, NewDBName)); err != nil {
+	path := filepath.Join(dir, DBName)
+	for _, f := range []string{NewDBName, DBName} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := CreateDB(dir, "0b8e1c55-6f8e-4a53-9a0d-1f2e3d4c5b6a"); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, DBName)
 	b, _ := os.ReadFile(path)
 	old, _ := os.Stat(path)
 	host := archiveHost

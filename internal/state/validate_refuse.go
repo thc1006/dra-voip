@@ -37,3 +37,13 @@ func (r Report) Refusal() string {
 	return fmt.Sprintf("state database %v: %s; stored schema %d, writer max schema %d; this binary reads schemas %v; %s",
 		r.Verdict, r.Evidence, r.Schema, r.WriterMaxSchema, SupportedSchemas, way)
 }
+
+// RefusalError is a start that refuses the state database at Path on
+// Report. Its message is the report's Refusal, and dra-voip-node exits
+// with the verdict's ExitCode.
+type RefusalError struct {
+	Path   string
+	Report Report
+}
+
+func (e *RefusalError) Error() string { return e.Path + ": " + e.Report.Refusal() }
