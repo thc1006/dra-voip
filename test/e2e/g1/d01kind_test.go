@@ -125,6 +125,7 @@ func (k *caseRun) d01(variant string) []Observation {
 			k.t.Fatal(err)
 		}
 		retry.Failed = len(failed.Items)
+		retry.Journal = k.kubeletJournal(worker)
 	}
 	return SameUID(retry)
 }

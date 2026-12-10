@@ -101,6 +101,43 @@ func TestSameUID(t *testing.T) {
 	}
 }
 
+// firstCall and secondCall are the kubelet journal lines that call
+// NodePrepareResources in D01's reply-timeout run of 20261210T142645Z,
+// their short-precise time stamps written in short-iso-precise form.
+const (
+	firstCall  = `2026-12-10T15:05:25.565336+00:00 dravoip-g1-e2e-worker kubelet[246]: I1210 15:05:25.564852     246 dra_plugin.go:97] "Calling NodePrepareResources rpc" logger="dra-plugin" driverName="dra.voip" endpoint="/var/lib/kubelet/plugins/dra.voip/dra.sock" request="claims:{namespace:\"voip-ns1\"  uid:\"4b87abd7-9377-427e-b873-8becc3fe405f\"  name:\"relay-1-endpoint-8z5gf\"}"` + "\n"
+	secondCall = `2026-12-10T15:07:11.963465+00:00 dravoip-g1-e2e-worker kubelet[246]: I1210 15:07:11.963117     246 dra_plugin.go:97] "Calling NodePrepareResources rpc" logger="dra-plugin" driverName="dra.voip" endpoint="/var/lib/kubelet/plugins/dra.voip/dra.sock" request="claims:{namespace:\"voip-ns1\"  uid:\"4b87abd7-9377-427e-b873-8becc3fe405f\"  name:\"relay-1-endpoint-8z5gf\"}"` + "\n"
+)
+
+func TestSameUIDKubeletRetry(t *testing.T) {
+	const uid = "4b87abd7-9377-427e-b873-8becc3fe405f"
+	cdi := "dra.voip/endpoint=claim-" + uid
+	hashes := map[string]string{"cdi": "4c2b3c6d", "endpoint.json": "a61a47ac"}
+	for _, tc := range []struct {
+		name    string
+		journal string
+		failed  int
+		want    runjson.JudgmentResult
+	}{
+		{"the run", firstCall + secondCall, 1, "holds"},
+		{"one call in the journal", firstCall, 1, "void"},
+		{"calls 30 s apart", firstCall + strings.Replace(secondCall, "15:07:11", "15:05:55", 1), 1, "void"},
+		{"no journal", "", 1, "holds"},
+		{"no journal, no failure event", "", 0, "void"},
+	} {
+		r := Retry{UID: uid, Again: []string{cdi, cdi}, Delayed: true, Hits: 1, Failed: tc.failed, Journal: tc.journal,
+			Checkpoint: cdi, Committed: true, Granted: [2]int64{1, 1}, Generation: [2]int64{2, 3}, Epochs: [2]int64{0, 1},
+			FilesBefore: hashes, FilesAfter: hashes}
+		var got []runjson.JudgmentResult
+		for _, o := range SameUID(r) {
+			got = append(got, o.Result)
+		}
+		if want := []runjson.JudgmentResult{tc.want, "holds", "holds"}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", tc.name, got, want)
+		}
+	}
+}
+
 func TestPreparedAgain(t *testing.T) {
 	const ok = `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`
 	r := record("prepare-result", `{"claim":"c1","error":"retry: not yet","retry":true}`, "prepare-result", ok,

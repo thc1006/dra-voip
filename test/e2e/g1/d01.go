@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"time"
 
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 
@@ -39,10 +40,11 @@ import (
 // record that a node wrote has one of at least 1. In reply-timeout
 // (Delayed) a fault point delays the reply to the first Prepare; Again
 // is then every Prepare of the claim, Hits the delays in the node's
-// fault-hits.log and Failed kubelet's FailedPrepareDynamicResources
-// events of the Pod. Gap is whether the record Again was read from
-// misses an event. Committed is whether claims.granted held the claim
-// when measured before.
+// fault-hits.log, Failed kubelet's FailedPrepareDynamicResources events
+// of the Pod and Journal kubelet's journal in short-iso-precise form.
+// Gap is whether the record Again was read from misses an event.
+// Committed is whether claims.granted held the claim when measured
+// before.
 type Retry struct {
 	UID                     string
 	Replies                 [][]byte
@@ -52,6 +54,7 @@ type Retry struct {
 	Delayed                 bool
 	Hits                    int
 	Failed                  int
+	Journal                 string
 	Checkpoint              string
 	Committed               bool
 	Granted, Generation     [2]int64
@@ -75,9 +78,13 @@ func SameUID(r Retry) []Observation {
 	sb := r.Sandboxes
 	switch {
 	case r.Delayed:
-		if r.Hits == 0 || r.Failed == 0 || len(r.Again) < 2 {
-			same.voidf("observation-requirement", "fault point %s delayed %d replies; %d Prepares of claim %s failed for kubelet, %d answered",
-				fault.PrepareBeforeReply, r.Hits, r.Failed, r.UID, len(r.Again))
+		// kubelet calls again after its 45 s timeout; with an empty
+		// journal, its events alone show the retry.
+		calls, first, _ := kubeletLines(r.Journal, `"Calling NodePrepareResources rpc"`, `uid:\"`+r.UID+`\"`)
+		again := first.IsZero() || len(calls) >= 2 && calls[1].Sub(calls[0]) >= 45*time.Second
+		if r.Hits == 0 || r.Failed == 0 || !again || len(r.Again) < 2 {
+			same.voidf("observation-requirement", "fault point %s delayed %d replies; %d Prepares of claim %s failed for kubelet, whose journal calls it at %v; %d answered",
+				fault.PrepareBeforeReply, r.Hits, r.Failed, r.UID, calls, len(r.Again))
 		}
 	case len(r.Replies) < 2 && (len(r.Again) == 0 || sb[0] == "" || sb[1] == "" || sb[0] == sb[1]):
 		same.voidf("observation-requirement", "%d replies, and %d Prepares of claim %s after sandbox %q was replaced by %q",
