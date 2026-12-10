@@ -22,7 +22,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -48,7 +50,7 @@ func (r *Reconciler) toBase(ctx context.Context, kind RelaxKind, body Body) (Int
 	var w v1alpha1.Witness
 	if kind != Init7 {
 		rand.Read(in.Witness[:])
-		if w, err = r.witness(ctx, kind, in.Witness); err != nil {
+		if w, err = r.witness(ctx, kind, body.Block, in.Witness); err != nil {
 			return in, nil, err
 		}
 		if kind == Grant {
@@ -84,14 +86,23 @@ func (r *Reconciler) toBase(ctx context.Context, kind RelaxKind, body Body) (Int
 }
 
 // witness writes a witness request with nonce n and waits for the answer,
-// step 2. A request replaced meanwhile is written again, once.
-func (r *Reconciler) witness(ctx context.Context, kind RelaxKind, n ids.Nonce) (v1alpha1.Witness, error) {
+// step 2, which it judges for a relaxation on block target. A request
+// replaced meanwhile is written again, once.
+func (r *Reconciler) witness(ctx context.Context, kind RelaxKind, target string, n ids.Nonce) (v1alpha1.Witness, error) {
 	for range 2 {
 		eo, _, err := r.External.Get(ctx, r.Name)
 		if err != nil {
 			return v1alpha1.Witness{}, fmt.Errorf("%w: witness request: %w", ErrRetry, err)
 		}
-		if err := r.Ledger.Update(func(tx Tx) error { return r.checkBase(tx, kind, eo) }); err != nil {
+		var held map[string]Holding
+		err = r.Ledger.Update(func(tx Tx) error {
+			if err := r.checkBase(tx, kind, eo); err != nil {
+				return err
+			}
+			held, err = tx.Holdings()
+			return err
+		})
+		if err != nil {
 			return v1alpha1.Witness{}, err
 		}
 		rv := eo.ResourceVersion
@@ -104,9 +115,13 @@ func (r *Reconciler) witness(ctx context.Context, kind RelaxKind, n ids.Nonce) (
 			return v1alpha1.Witness{}, fmt.Errorf("%w: witness request: %w", ErrRetry, err)
 		}
 		w, err := r.await(ctx, n, eo.ResourceVersion)
-		if !errors.Is(err, errReplaced) {
-			return w, err
+		if errors.Is(err, errReplaced) {
+			continue
 		}
+		if err == nil {
+			err = r.judge(ctx, kind, target, w, eo.Spec.Blocks, held)
+		}
+		return w, err
 	}
 	return v1alpha1.Witness{}, fmt.Errorf("%w: witness request replaced twice", ErrRetry)
 }
@@ -137,11 +152,74 @@ func (r *Reconciler) await(ctx context.Context, n ids.Nonce, rv string) (v1alpha
 		if w.Nonce != n.String() || w.Source != r.WitnessSource {
 			continue
 		}
-		if len(w.Counts) > 0 || w.Unattributed > 0 {
-			return w, fmt.Errorf("%w: the witness shows dialogs", ErrRetry)
+		// Only the token shows that the read stayed in one Kamailio lifetime.
+		if w.Source == v1alpha1.WitnessSourceKamailio && w.KamailioToken == "" {
+			return w, fmt.Errorf("%w: the witness has no Kamailio token", ErrRetry)
 		}
 		return w, nil
 	}
+}
+
+// holdingStates are the states of a block that its latest epoch holds.
+var holdingStates = []string{"Starting", "Serving", "Draining", "Cleaning"}
+
+// judge compares witness w of a relaxation of kind on block target with
+// the record's blocks and those held in state.db when the request was
+// written (design L483 to L485). A block with a dialog that its epoch
+// does not hold goes to Quarantined for WitnessMismatch, and target with
+// any dialog for WitnessDialog.
+// A dialog holds the relaxation back when it is on target, on a set of
+// no single block in state.db, not attributed, or anywhere in an
+// initialization's witness.
+func (r *Reconciler) judge(ctx context.Context, kind RelaxKind, target string, w v1alpha1.Witness, blocks []v1alpha1.BlockEntry, held map[string]Holding) error {
+	bySet := map[int32][]string{}
+	for _, b := range blocks {
+		bySet[b.KamailioSetID] = append(bySet[b.KamailioSetID], b.Name)
+	}
+	var unheld []string
+	quarantine := map[string]string{} // the reason, by block
+	if w.Unattributed > 0 {
+		unheld = append(unheld, fmt.Sprintf("%d not attributed", w.Unattributed))
+	}
+	onTarget := false
+	for _, c := range w.Counts {
+		var block string
+		if names := bySet[c.SetID]; len(names) == 1 {
+			block = names[0]
+		}
+		h, local := held[block]
+		switch {
+		case c.Dialogs == 0:
+		case kind == Init6, !local:
+			unheld = append(unheld, fmt.Sprintf("%d on set %d", c.Dialogs, c.SetID))
+		case block == target:
+			onTarget = true
+			quarantine[block] = "WitnessDialog"
+		case !slices.Contains(holdingStates, h.State) || h.Epoch.String() != c.Epoch || h.ClaimUID != c.ClaimUID:
+			quarantine[block] = "WitnessMismatch"
+		}
+	}
+	var errs []error
+	for _, b := range slices.Sorted(maps.Keys(quarantine)) {
+		// A retired block keeps its state, and no block is on its ports
+		// while every retirement is unclean (design L483).
+		if from := held[b].State; from != "Quarantined" && from != "Retired" {
+			errs = append(errs, r.Quarantine(ctx, b, from, quarantine[b]))
+		}
+	}
+	if len(unheld) > 0 {
+		r.Log.Warn("the witness shows dialogs that no block of this node holds", "record", r.Name, "dialogs", unheld)
+	}
+	switch {
+	case onTarget:
+		errs = append(errs, fmt.Errorf("the witness shows dialogs on block %s", target))
+	case len(unheld) > 0:
+		errs = append(errs, fmt.Errorf("the witness shows dialogs %s", strings.Join(unheld, ", ")))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w: %w", ErrRetry, err)
+	}
+	return nil
 }
 
 // setIDs returns the record's Kamailio sets, each once.

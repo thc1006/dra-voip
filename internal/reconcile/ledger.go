@@ -42,6 +42,14 @@ type Body struct {
 	CallerBootID     string
 }
 
+// Holding is a block in state.db as a witness is compared with it: its
+// state and latest epoch, and the claim that epoch was authorized for.
+type Holding struct {
+	State    string
+	Epoch    ids.EpochID
+	ClaimUID string
+}
+
 // Change is one tightening of a block, kept until it is synced.
 type Change struct {
 	Block, ToState, ClaimUID, Reason string
@@ -76,6 +84,8 @@ type Tx interface {
 	AddSync(gen uint64, c Change) error
 	DeleteSync(gen uint64) error
 	WriteIDSeen(w ids.WriteID) (bool, error)
+	// Holdings returns the record's blocks by name.
+	Holdings() (map[string]Holding, error)
 }
 
 // Ledger is the record in state.db.

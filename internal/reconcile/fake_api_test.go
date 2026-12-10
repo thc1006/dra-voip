@@ -47,6 +47,8 @@ type fakeAPI struct {
 	replace int
 	// replaceAnswered replaces each witness request after its answer.
 	replaceAnswered bool
+	// noToken leaves out the token of a kamailio witness.
+	noToken bool
 	// onUpdate sees each status write first; an error fails it.
 	onUpdate func(ctx context.Context, eo *v1alpha1.EndpointOwnership) error
 	requests int // witness requests written
@@ -114,7 +116,7 @@ func (a *fakeAPI) UpdateStatus(ctx context.Context, eo *v1alpha1.EndpointOwnersh
 	case a.controller != "":
 		st.Witness = v1alpha1.Witness{Nonce: req, Source: a.controller, ReadTime: a.readTime.Format(time.RFC3339Nano),
 			Counts: a.counts, Unattributed: a.unattributed}
-		if a.controller == v1alpha1.WitnessSourceKamailio {
+		if a.controller == v1alpha1.WitnessSourceKamailio && !a.noToken {
 			st.Witness.KamailioToken = "kt"
 		}
 		a.put(st)

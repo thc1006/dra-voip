@@ -292,3 +292,22 @@ func TestQuarantineSparesOtherProcess(t *testing.T) {
 		t.Errorf("process ended with %v, want SIGTERM", err)
 	}
 }
+
+// A Prepare whose witness shows a call on the block's set quarantines the
+// block instead (design L484).
+func TestWitnessCallQuarantinesBlock(t *testing.T) {
+	tn := newTestNode(t)
+	tn.api.eo.Spec.Blocks = []v1alpha1.BlockEntry{{Name: testBlock, KamailioSetID: 1}}
+	tn.api.counts = []v1alpha1.WitnessCount{{SetID: 1, ClaimUID: testUID, Epoch: ids.EpochID{3}.String(), Dialogs: 1}}
+	if _, err := tn.prepare(t); err == nil {
+		t.Fatal("Prepare granted a block the witness shows a call on")
+	}
+	if s := tn.block(t).State; s != "Quarantined" || len(tn.bqs.objs) != 1 {
+		t.Fatalf("block %s with %d BlockQuarantines, want Quarantined with 1", s, len(tn.bqs.objs))
+	}
+	for _, bq := range tn.bqs.objs {
+		if s := bq.Spec; s.Reason != "WitnessDialog" || s.BlockState != "Available" {
+			t.Errorf("reason %s from %s, want WitnessDialog from Available", s.Reason, s.BlockState)
+		}
+	}
+}

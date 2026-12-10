@@ -43,6 +43,7 @@ type fakeRecord struct {
 	intents      []Intent
 	writeIDs     []ids.WriteID
 	syncs        map[uint64]Change
+	held         map[string]Holding
 }
 
 func (l *fakeLedger) Update(f func(Tx) error) error {
@@ -97,6 +98,8 @@ func (t *fakeTx) WriteIntent(in Intent) error {
 func (t *fakeTx) WriteIDSeen(w ids.WriteID) (bool, error) {
 	return slices.Contains(t.rec.writeIDs, w), nil
 }
+
+func (t *fakeTx) Holdings() (map[string]Holding, error) { return t.rec.held, nil }
 
 func (t *fakeTx) ChangeIntent(in Intent) error {
 	i := t.index(in.TxnID)
