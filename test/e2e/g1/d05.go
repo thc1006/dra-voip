@@ -43,14 +43,17 @@ type Held struct {
 // relay-1 was unprepared while the claim Other of relay-2 held a block:
 // the node before, at each step after the Unprepare, and its event
 // record. In claim-deleted, Deleted is when the test first saw relay-1's
-// claim gone from the API, so after its delete.
+// claim gone from the API, so after its delete. Alive is whether
+// relay-1's container ran, the same one, until Steps[0] was measured,
+// and Ended whether relay-1 had ended by the last step.
 type Unprepared struct {
-	Variant    string
-	UID, Other string
-	Before     Held
-	Steps      []Held
-	Record     []events.Event
-	Deleted    time.Time
+	Variant      string
+	UID, Other   string
+	Before       Held
+	Steps        []Held
+	Record       []events.Event
+	Deleted      time.Time
+	Alive, Ended bool
 }
 
 // OwnEffects judges d05-own-effects-only: by the first step the
@@ -132,4 +135,35 @@ func same(a, b any) bool {
 	x, err1 := json.Marshal(a)
 	y, err2 := json.Marshal(b)
 	return err1 == nil && err2 == nil && string(x) == string(y)
+}
+
+// ConfigKept judges d05-config-kept-while-alive: relay-1's config
+// directory, its endpoint.json and the node's socket, stayed as they were
+// while relay-1 ran after its Unprepare, and was gone once it ended.
+func ConfigKept(u Unprepared) Observation {
+	c := check{kind: "d05-config-kept-while-alive"}
+	dir := path.Join(files.ClaimsDir, u.UID) + "/"
+	kept := []string{dir + files.EndpointName, dir + files.SocketName}
+	switch {
+	case !u.Alive:
+		c.voidf("environment-assumption", "relay-1 did not run until its config directory was measured after the Unprepare")
+		return c.done()
+	case !u.Ended:
+		c.voidf("environment-assumption", "relay-1 had not ended by the last step")
+		return c.done()
+	case len(u.Steps) < 2 || u.Before.Files[kept[0]] == "" || u.Before.Files[kept[1]] == "":
+		c.voidf("observation-requirement", "relay-1's config directory was not measured before and at two steps after")
+		return c.done()
+	}
+	for p, sum := range u.Before.Files {
+		if strings.HasPrefix(p, dir) && u.Steps[0].Files[p] != sum {
+			c.fail("%s is %q while relay-1 runs, was %q", p, u.Steps[0].Files[p], sum)
+		}
+	}
+	for p := range u.Steps[len(u.Steps)-1].Files {
+		if strings.HasPrefix(p, dir) {
+			c.fail("%s is left after relay-1 ended", p)
+		}
+	}
+	return c.done()
 }

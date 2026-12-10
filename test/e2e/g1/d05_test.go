@@ -56,7 +56,7 @@ func unprepared1() Unprepared {
 	}
 	return Unprepared{Variant: "relay-alive", UID: "u1", Other: "u2", Before: held(files, "u1", false), Steps: []Held{held(mid, "", true), held(after, "", true)},
 		Record: []events.Event{ev(1, "unprepare", `{"claims":["u1"]}`), ev(2, "unprepare-result", `{"claim":"u1"}`)},
-	}
+		Alive:  true, Ended: true}
 }
 
 func TestOwnEffects(t *testing.T) {
@@ -89,6 +89,30 @@ func TestOwnEffects(t *testing.T) {
 		u := unprepared1()
 		tc.change(&u)
 		if o := OwnEffects(u); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestConfigKept(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Unprepared)
+		want   runjson.JudgmentResult
+	}{
+		{"kept until relay-1 ended", func(*Unprepared) {}, "holds"},
+		{"endpoint.json deleted while relay-1 runs", func(u *Unprepared) { delete(u.Steps[0].Files, dir1+"endpoint.json") }, "fail"},
+		{"socket deleted while relay-1 runs", func(u *Unprepared) { delete(u.Steps[0].Files, dir1+"node.sock") }, "fail"},
+		{"endpoint.json rewritten while relay-1 runs", func(u *Unprepared) { u.Steps[0].Files[dir1+"endpoint.json"] = "e9" }, "fail"},
+		{"left after relay-1 ended", func(u *Unprepared) { u.Steps[1].Files[dir1+"endpoint.json"] = "e1" }, "fail"},
+		{"relay-1 ended before", func(u *Unprepared) { u.Alive = false; delete(u.Steps[0].Files, dir1+"endpoint.json") }, "void"},
+		{"relay-1 never ended", func(u *Unprepared) { u.Ended = false }, "void"},
+		{"one step", func(u *Unprepared) { u.Steps = u.Steps[:1] }, "void"},
+		{"socket not measured before", func(u *Unprepared) { delete(u.Before.Files, dir1+"node.sock") }, "void"},
+	} {
+		u := unprepared1()
+		tc.change(&u)
+		if o := ConfigKept(u); o.Result != tc.want {
 			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
 		}
 	}
