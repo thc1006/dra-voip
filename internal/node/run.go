@@ -106,7 +106,11 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		if d.node.Load() != nil {
 			return nil
 		}
-		all, err := cfg.Store.List(ctx)
+		// An API server not reached yet, as right after a boot, would
+		// hold the round for the client's 30 s dial timeout.
+		lctx, cancel := context.WithTimeout(ctx, 2*reconcile.TAPI)
+		all, err := cfg.Store.List(lctx)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("%w: list records: %w", reconcile.ErrRetry, err)
 		}
@@ -133,12 +137,15 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		concluded = true
 		return nil
 	}
-	if err := adopt(ctx); err != nil && !errors.Is(err, reconcile.ErrRetry) {
-		return err
+	if err := adopt(ctx); err != nil {
+		if !errors.Is(err, reconcile.ErrRetry) {
+			return err
+		}
+		slog.Warn("first round failed", "err", err)
 	}
-	_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
 	var helper *kubeletplugin.Helper
 	pb := publication{p: publish.NewPublisher(ctx, n.NodeName, func(ctx context.Context, uid types.UID) (publish.Plugin, error) {
+		_ = n.Events.Record("register", map[string]string{"node": n.NodeName})
 		h, err := kubeletplugin.Start(ctx, &d, kubeletplugin.DriverName(endpoint.DriverName),
 			kubeletplugin.NodeName(n.NodeName), kubeletplugin.NodeUID(uid), kubeletplugin.KubeClient(cfg.Kube),
 			kubeletplugin.HealthService(false), kubeletplugin.PluginDataDirectoryPath(cfg.PluginDir),
