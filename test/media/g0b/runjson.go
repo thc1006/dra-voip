@@ -174,11 +174,13 @@ func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *r
 	}
 	// A check also says why it counts toward nothing.
 	if it.Check {
-		check := runjson.Reason("execution/check-run: g0run lab variant -purpose check counts toward no baseline")
-		o.Reasons, o.NotCounted = slices.Concat(o.Reasons, []runjson.Reason{check}), slices.Concat(o.NotCounted, []runjson.Reason{check})
+		o.Reasons, o.NotCounted = slices.Concat(o.Reasons, []runjson.Reason{checkRun}), slices.Concat(o.NotCounted, []runjson.Reason{checkRun})
 	}
 	return &o
 }
+
+// checkRun is why a check run counts toward no baseline.
+const checkRun runjson.Reason = "execution/check-run: g0run lab variant -purpose check counts toward no baseline"
 
 // wrapperSignals returns the signals pjsua's wrapper logged in name, each
 // line's third word; none when it wrote no log.
