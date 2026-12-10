@@ -227,16 +227,22 @@ func absent(p *sipPacket, format string) error {
 	return nil
 }
 
-// sdpAddr returns the audio RTP address of m's SDP body. Only a body
-// declared application/sdp is read as SDP.
-func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
+// audioSDP returns m's SDP, and an error unless it has an audio stream.
+// Only a body declared application/sdp is read as SDP.
+func audioSDP(m sipmsg.Message) (sipmsg.SDP, error) {
 	if mt, _, err := mime.ParseMediaType(m.ContentType); err != nil || mt != "application/sdp" {
-		return netip.AddrPort{}, fmt.Errorf("no SDP: Content-Type is %q", m.ContentType)
+		return sipmsg.SDP{}, fmt.Errorf("no SDP: Content-Type is %q", m.ContentType)
 	}
 	s, err := sipmsg.ParseSDP(m.Body)
 	if err == nil && s.Audio == nil {
 		err = errors.New("no audio stream in the SDP")
 	}
+	return s, err
+}
+
+// sdpAddr returns the audio RTP address of m's SDP body.
+func sdpAddr(m sipmsg.Message) (netip.AddrPort, error) {
+	s, err := audioSDP(m)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}

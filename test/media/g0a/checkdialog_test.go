@@ -137,34 +137,60 @@ func refused(n, v int, dir string) []sipStep {
 
 func TestCheckDialogRefused(t *testing.T) {
 	// A lab call through g0.cfg: pjsua resumes with the SDP it had before
-	// the refused hold.
+	// the refused hold, which takes the version back.
 	call := slices.Concat(tx("a", "", 17765, 643, 644, "sendrecv"), refused(17766, 644, "inactive"),
 		refused(17767, 643, "sendrecv"))
 	f := checkDialog(call, holdOffers)
 	wantOnly(t, f, "sip invite 2", "sip invite 3")
-	if got := fmt.Sprint(f["sip invite 2"], "; ", f["sip invite 3"]); got != "CSeq 17766 INVITE refused with 488; CSeq 17767 INVITE refused with 488" {
-		t.Errorf("got %s, want only the refusals", got)
+	if got := fmt.Sprint(f["sip invite 2"], "; ", f["sip invite 3"]); got != "CSeq 17766 INVITE refused with 488; "+
+		"SDP from 10.77.10.21:5060 to 10.77.10.5:5060 for CSeq 17767 has version 643 after 644\n"+
+		"CSeq 17767 INVITE refused with 488" {
+		t.Errorf("got %s, want the refusals and the version", got)
+	}
+	// After the refusal, an offer takes the next version or repeats the
+	// refused SDP whole.
+	resume := func(v int) error {
+		return checkDialog(slices.Concat(call[:txSteps+3], refused(17767, v, "sendrecv")), holdOffers)["sip invite 3"]
+	}
+	if err := resume(645); err == nil || err.Error() != "CSeq 17767 INVITE refused with 488" {
+		t.Errorf("resume with version 645: %v, want only the refusal", err)
+	}
+	if err := resume(644); err == nil || !strings.Contains(err.Error(), "repeats version 644 with another body") {
+		t.Errorf("resume with version 644: %v, want the version", err)
 	}
 	// The caller ACKs the 488.
 	f = checkDialog(slices.Delete(call, txSteps+2, txSteps+3), holdOffers)
 	if err := f["sip invite 2"]; err == nil || !strings.Contains(err.Error(), "no ACK from 10.77.10.21:5060") {
 		t.Errorf("sip invite 2: %v, want the missing ACK", err)
 	}
+	// ua-b refuses the hold that Kamailio forwards, and ua-a resumes with
+	// the version after the refused one.
+	hold := tx("a", "b", 2867, 12, 13, "inactive")
+	for _, i := range []int{txAnswer, txAnswerOn} {
+		hold[i].msg = dialogMsg("SIP/2.0 488 Not Acceptable Here", "2867 INVITE", "a", "b", "")
+	}
+	f = checkDialog(slices.Concat(holdCall()[:txSteps], hold, tx("a", "b", 2868, 13, 13, "sendrecv")), holdOffers)
+	wantOnly(t, f, "sip invite 2")
+	if err := f["sip invite 2"]; err == nil || err.Error() != "CSeq 2867 INVITE refused with 488" {
+		t.Errorf("sip invite 2: %v, want only the refusal", err)
+	}
 }
 
 func TestCheckDialogHops(t *testing.T) {
 	for i, want := range map[int]string{txInviteOn: "no INVITE from 10.77.10.5:5060 to 10.77.10.22:5060",
 		txAnswer: "no final response from 10.77.10.22:5060", txAnswerOn: "no final response from 10.77.10.5:5060"} {
-		s := slices.Delete(holdCall(), txSteps+i, txSteps+i+1)
-		wantFailed(t, checkDialog(s, holdOffers), "sip invite 2", want)
+		// Taken from the resume: without one of the hold's, the resume's SDP
+		// would also skip a version on that hop.
+		s := slices.Delete(holdCall(), 2*txSteps+i, 2*txSteps+i+1)
+		wantFailed(t, checkDialog(s, holdOffers), "sip invite 3", want)
 		// Or on another hop.
 		s = holdCall()
-		s[txSteps+i].dst = netip.AddrPortFrom(s[txSteps+i].dst.Addr(), 5070)
-		wantFailed(t, checkDialog(s, holdOffers), "sip invite 2", want)
+		s[2*txSteps+i].dst = netip.AddrPortFrom(s[2*txSteps+i].dst.Addr(), 5070)
+		wantFailed(t, checkDialog(s, holdOffers), "sip invite 3", want)
 	}
-	// The hold goes to another port of Kamailio, so the resume stands in for it.
+	// The resume goes to another port of Kamailio.
 	s := holdCall()
-	s[txSteps].dst = netip.AddrPortFrom(s[txSteps].dst.Addr(), 5070)
+	s[2*txSteps].dst = netip.AddrPortFrom(s[2*txSteps].dst.Addr(), 5070)
 	f := checkDialog(s, holdOffers)
 	wantOnly(t, f, "sip invite 3", "sip no other invite transaction")
 	if err := f["sip invite 3"]; err == nil || !strings.Contains(err.Error(), "only 2 INVITE transactions") {
@@ -217,6 +243,73 @@ func TestCheckDialogTags(t *testing.T) {
 			s[i].msg = bytes.ReplaceAll(s[i].msg, []byte(tag), nil)
 		}
 		wantFailed(t, checkDialog(s, holdOffers), "sip invite 1", want)
+	}
+}
+
+func TestCheckDialogAnswer(t *testing.T) {
+	// The hold's 200s carry the resume's answer, and the other way round.
+	s := holdCall()
+	for _, i := range []int{txAnswer, txAnswerOn} {
+		hold, resume := s[txSteps+i].msg, s[2*txSteps+i].msg
+		s[txSteps+i].msg = bytes.Replace(resume, []byte("2868 INVITE"), []byte("2867 INVITE"), 1)
+		s[2*txSteps+i].msg = bytes.Replace(hold, []byte("2867 INVITE"), []byte("2868 INVITE"), 1)
+	}
+	f := checkDialog(s, holdOffers)
+	wantOnly(t, f, "sip invite 2", "sip invite 3")
+	for _, want := range []string{"has a=sendrecv, want a=inactive", "has version 14 after 12"} {
+		if err := f["sip invite 2"]; err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("sip invite 2: %v, want %q", err, want)
+		}
+	}
+	// The SDP on each hop counts.
+	for _, i := range []int{txInvite, txInviteOn, txAnswer, txAnswerOn} {
+		s := holdCall()
+		s[txSteps+i].msg = bytes.Replace(s[txSteps+i].msg, []byte("a=inactive"), []byte("a=sendrecv"), 1)
+		want := fmt.Sprintf("SDP from %s to %s for CSeq 2867 has a=sendrecv", s[txSteps+i].src, s[txSteps+i].dst)
+		wantFailed(t, checkDialog(s, holdOffers), "sip invite 2", want)
+	}
+	// A hold that offers a=sendonly, as pjsua's legacy one does, gets
+	// a=recvonly, and the other way round.
+	for offer, answer := range map[string]string{"sendonly": "recvonly", "recvonly": "sendonly"} {
+		s := slices.Concat(holdCall()[:txSteps], tx("a", "b", 2867, 12, 13, offer), holdCall()[2*txSteps:])
+		for _, i := range []int{txAnswer, txAnswerOn} {
+			s[txSteps+i].msg = bytes.Replace(s[txSteps+i].msg, []byte("a="+offer), []byte("a="+answer), 1)
+		}
+		if f := checkDialog(s, []Offer{{Dir: "sendrecv"}, {Dir: offer}, {Dir: "sendrecv"}}); len(f) > 0 {
+			t.Errorf("hold with a=%s: failed %v", offer, f)
+		}
+	}
+	// A 200 with the CSeq of another transaction or method answers nothing.
+	for _, cseq := range []string{"2867 INVITE", "2868 UPDATE"} {
+		s := holdCall()
+		s[2*txSteps+txAnswerOn].msg = dialogMsg("SIP/2.0 200 OK", cseq, "a", "b", dirSDP("10.77.10.11", 20002, 14, "sendrecv"))
+		wantFailed(t, checkDialog(s, holdOffers), "sip invite 3", "no final response from 10.77.10.5:5060 to 10.77.10.21:5060")
+	}
+}
+
+func TestCheckDialogVersion(t *testing.T) {
+	for _, tc := range []struct {
+		i    int
+		tx   []sipStep
+		want string
+	}{
+		{1, tx("a", "b", 2867, 14, 13, "inactive"), "has version 14 after 11"},
+		{1, tx("a", "b", 2867, 11, 13, "inactive"), "repeats version 11 with another body"},
+		// The resume repeats the first offer and answer whole.
+		{2, tx("a", "b", 2868, 11, 12, "sendrecv"), "has version 11 after 12"},
+		{2, tx("a", "b", 2868, 13, 12, "sendrecv"), "has version 12 after 13"},
+	} {
+		s := holdCall()
+		name := fmt.Sprint("sip invite ", tc.i+1)
+		f := checkDialog(slices.Concat(s[:tc.i*txSteps], tc.tx, s[(tc.i+1)*txSteps:]), holdOffers)
+		if err := f[name]; err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+	// A second hold repeats the first whole.
+	s := slices.Concat(holdCall()[:2*txSteps], tx("a", "b", 2868, 12, 13, "inactive"))
+	if f := checkDialog(s, []Offer{{Dir: "sendrecv"}, {Dir: "inactive"}, {Dir: "inactive"}}); len(f) > 0 {
+		t.Errorf("hold twice: failed %v", f)
 	}
 }
 

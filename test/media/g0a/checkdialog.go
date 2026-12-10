@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -32,12 +33,24 @@ type Offer struct {
 	Dir        string
 }
 
-// dialog is a call's SIP messages through one proxy, and the dialog's tags:
-// the From tag of the caller's INVITE and the To tag of the callee's answer.
+// answerDir is the direction that answers an offered one (RFC 3264
+// section 6.1).
+var answerDir = map[string]string{"sendrecv": "sendrecv", "sendonly": "recvonly", "recvonly": "sendonly", "inactive": "inactive"}
+
+// dialog is a call's SIP messages through one proxy, the dialog's tags (the
+// From tag of the caller's INVITE and the To tag of the callee's answer),
+// and the last SDP each hop has carried.
 type dialog struct {
 	call                  []sipPacket
 	caller, proxy, callee netip.AddrPort
 	callerTag, calleeTag  string
+	sdps                  map[[2]netip.AddrPort]lastSDP
+}
+
+// lastSDP is the version and body of the last SDP on a hop.
+type lastSDP struct {
+	version uint64
+	body    []byte
 }
 
 // txKey names a request of the dialog by its sender and CSeq number. A
@@ -61,7 +74,9 @@ type inviteTx struct {
 // others re-INVITEs such as a hold and a resume. Each goes from its sender
 // through the proxy to the other UA with the dialog's tags and the
 // sender's next CSeq number, and gets a 2xx that the sender ACKs on both
-// hops; a refused one fails its check.
+// hops; a refused one fails its check. Its SDP offers the Offer's Dir, the
+// 2xx answers that offer, and each SDP on a hop takes the next version or
+// repeats the last one.
 func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offers []Offer) []Check {
 	checks := make([]Check, len(offers)+1)
 	for i := range offers {
@@ -76,7 +91,8 @@ func CheckDialog(udps []capture.UDP, caller, proxy, callee netip.AddrPort, offer
 		return checks
 	}
 	call, unparsedErr := callMessages(udps, proxy.Port(), invite.m.CallID)
-	d := dialog{call: call, caller: caller, proxy: proxy, callee: callee, callerTag: invite.m.FromTag}
+	d := dialog{call: call, caller: caller, proxy: proxy, callee: callee, callerTag: invite.m.FromTag,
+		sdps: map[[2]netip.AddrPort]lastSDP{}}
 	if p := d.find(callee, proxy, invite.m.CSeqNum, "INVITE", false); p != nil {
 		d.calleeTag = p.m.ToTag
 	}
@@ -159,17 +175,52 @@ func (d *dialog) check(tx inviteTx, o Offer, initial bool) error {
 		}
 		return p, nil
 	}
-	_, upErr := get(s, d.proxy, "INVITE", true)
+	up, upErr := get(s, d.proxy, "INVITE", true)
 	final, finalErr := get(d.proxy, s, "INVITE", false)
 	_, ackErr := get(s, d.proxy, "ACK", true)
-	errs = append(errs, upErr, finalErr, ackErr)
+	down, downErr := get(d.proxy, r, "INVITE", true)
+	errs = append(errs, upErr, finalErr, ackErr, d.sdp(up, o.Dir))
 	if final != nil && final.m.Status >= 300 {
+		// When the receiver refused it, the offer went over its hop too.
+		if down != nil {
+			errs = append(errs, downErr, d.sdp(down, o.Dir))
+		}
 		return errors.Join(append(errs, fmt.Errorf("CSeq %d INVITE refused with %d", tx.cseq, final.m.Status))...)
 	}
-	_, downErr := get(d.proxy, r, "INVITE", true)
-	_, answerErr := get(r, d.proxy, "INVITE", false)
+	answer, answerErr := get(r, d.proxy, "INVITE", false)
 	_, ackDownErr := get(d.proxy, r, "ACK", true)
-	return errors.Join(append(errs, downErr, answerErr, ackDownErr)...)
+	return errors.Join(append(errs, downErr, answerErr, ackDownErr, d.sdp(down, o.Dir),
+		d.sdp(answer, answerDir[o.Dir]), d.sdp(final, answerDir[o.Dir]))...)
+}
+
+// sdp checks that p's SDP asks for direction dir. On its hop it repeats the
+// last SDP whole or takes the next version, also after a refused offer (RFC
+// 3264 section 8, RFC 6337 section 5.2.5).
+func (d *dialog) sdp(p *sipPacket, dir string) error {
+	if p == nil {
+		return nil
+	}
+	what := fmt.Sprintf("SDP from %s to %s for CSeq %d", p.src, p.dst, p.m.CSeqNum)
+	s, err := audioSDP(p.m)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if s.Audio.Dir != dir {
+		err = fmt.Errorf("%s has a=%s, want a=%s", what, s.Audio.Dir, dir)
+	}
+	hop := [2]netip.AddrPort{p.src, p.dst}
+	last, ok := d.sdps[hop]
+	d.sdps[hop] = lastSDP{s.Version, p.m.Body}
+	if !ok {
+		return err
+	}
+	switch {
+	case s.Version == last.version && !bytes.Equal(p.m.Body, last.body):
+		err = errors.Join(err, fmt.Errorf("%s repeats version %d with another body", what, s.Version))
+	case s.Version != last.version && s.Version != last.version+1:
+		err = errors.Join(err, fmt.Errorf("%s has version %d after %d", what, s.Version, last.version))
+	}
+	return err
 }
 
 // find returns the first request with CSeq n and method from src to dst,
