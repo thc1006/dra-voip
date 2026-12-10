@@ -244,6 +244,12 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 		case <-t.C:
 		}
 	}
+	stopped, err := n.watchClaims(ctx, cfg.Kube)
+	if err != nil {
+		return err
+	}
+	// A claim's check writes to state.db.
+	defer stopped()
 	// Periodic ends only when ctx does.
 	_ = n.Reconcile.Periodic(ctx, period, round)
 	return nil

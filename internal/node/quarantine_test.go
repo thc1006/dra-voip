@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -46,9 +47,14 @@ type fakeBlockQuarantines struct {
 	objs     map[string]*v1alpha1.BlockQuarantine
 	onCreate func(*v1alpha1.BlockQuarantine)
 	err      error
+
+	// mu guards objs against a running node's round and claim watch.
+	mu sync.Mutex
 }
 
 func (f *fakeBlockQuarantines) Create(_ context.Context, bq *v1alpha1.BlockQuarantine) (*v1alpha1.BlockQuarantine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -66,6 +72,8 @@ func (f *fakeBlockQuarantines) Create(_ context.Context, bq *v1alpha1.BlockQuara
 }
 
 func (f *fakeBlockQuarantines) Get(_ context.Context, name string) (*v1alpha1.BlockQuarantine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if bq := f.objs[name]; bq != nil {
 		return bq.DeepCopy(), nil
 	}
