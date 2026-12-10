@@ -43,8 +43,9 @@ spec:
   policyName: relayepochs.dra.voip
   validationActions: [Deny]
 ---
-# A dra-voip-node creates the BlockQuarantines of its own node; no one
-# changes one, and only an administrator deletes it.
+# A dra-voip-node creates the BlockQuarantines of its own node, and only an
+# administrator deletes it. An update only removes finalizers once it is
+# deleted, as the garbage collector does after a foreground or orphan delete.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -62,8 +63,13 @@ spec:
         request.operation != 'CREATE' || ({{ include "dra-voip.isNode" . }} &&
         request.userInfo.extra[?'authentication.kubernetes.io/node-name'].orValue([]) == [object.spec.node])
       message: a dra-voip-node creates the BlockQuarantines of its own node only
-    - expression: request.operation != 'UPDATE'
-      message: no one updates a BlockQuarantine
+    - expression: >-
+        request.operation != 'UPDATE' || (has(oldObject.metadata.deletionTimestamp) &&
+        object.metadata.?labels == oldObject.metadata.?labels &&
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.metadata.?finalizers.orValue([]).all(f, f in oldObject.metadata.?finalizers.orValue([])))
+      message: a BlockQuarantine only loses finalizers once it is deleted
     - expression: >-
         request.operation != 'DELETE' || {{ include "dra-voip.isAdmin" . }}
       message: only an administrator deletes a BlockQuarantine
