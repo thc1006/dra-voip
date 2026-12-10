@@ -17,9 +17,13 @@ limitations under the License.
 package bridgenf
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 var labBridges = []string{"lab-media", "lab-mgmt"}
@@ -87,5 +91,20 @@ func TestChanged(t *testing.T) {
 		if got := Changed(loaded, after); !slices.Equal(got, []string{field}) {
 			t.Errorf("%s changed: Changed = %q; want %s", field, got, field)
 		}
+	}
+}
+
+func TestRecord(t *testing.T) {
+	s := unloaded()
+	s.BrNetfilterLoaded, s.Global = true, &Flags{IP6Tables: 1}
+	s.Bridges["lab-mgmt"] = Flags{ARPTables: 1}
+	at := time.Date(2026, 12, 10, 22, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	want := runjson.BridgeNetfilter{At: at.UTC(), BrNetfilterLoaded: true, Global: &runjson.NFCall{BridgeNfCallIp6tables: 1},
+		Bridges: []runjson.BridgeFlags{{Name: "lab-media"}, {Name: "lab-mgmt", NFCallArptables: 1}}, File: "bn"}
+	if got := s.Record(at, "bn", labBridges); !reflect.DeepEqual(got, want) {
+		t.Errorf("Record: %+v, want %+v", got, want)
+	}
+	if got := unloaded().Record(at, "bn", labBridges); !got.OK || got.Global != nil || len(got.Bridges) != 2 {
+		t.Errorf("Record of a host without br_netfilter: %+v", got)
 	}
 }
