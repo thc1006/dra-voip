@@ -1,0 +1,135 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"encoding/json"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/internal/state"
+)
+
+// Held is what a node held at one step: the SHA-256 of each file under
+// its CDI and claims directories by path, or "socket", the entries of
+// claims.granted and claims.revoked by claim UID, its blocks' records
+// and the devices it publishes, as JSON, by name.
+type Held struct {
+	Files            map[string]string
+	Granted, Revoked map[string]state.ClaimEntry
+	Blocks           map[string]state.BlockRecord
+	Devices          map[string]string
+}
+
+// Unprepared is what D05 measured on a node where the claim UID of
+// relay-1 was unprepared while the claim Other of relay-2 held a block:
+// the node before, at each step after the Unprepare, and its event
+// record. In claim-deleted, Deleted is when the test first saw relay-1's
+// claim gone from the API, so after its delete.
+type Unprepared struct {
+	Variant    string
+	UID, Other string
+	Before     Held
+	Steps      []Held
+	Record     []events.Event
+	Deleted    time.Time
+}
+
+// OwnEffects judges d05-own-effects-only: by the first step the
+// Unprepare removed relay-1's CDI spec, recorded its revocation and
+// cleared its block's holder, and at no step did any file of another
+// claim, or relay-2's grant, block record or device, change.
+func OwnEffects(u Unprepared) Observation {
+	c := check{kind: "d05-own-effects-only"}
+	spec := path.Join(files.CDIDir, files.CDIFileName(u.UID))
+	mine, other := u.Before.Granted[u.UID], u.Before.Granted[u.Other]
+	if u.Before.Files[spec] == "" || u.Before.Files[path.Join(files.CDIDir, files.CDIFileName(u.Other))] == "" ||
+		mine.Block == "" || other.Block == "" || u.Before.Devices[other.Block] == "" || len(u.Steps) == 0 {
+		c.voidf("observation-requirement", "claims %s and %s, their specs, blocks and relay-2's device were not all measured before, or nothing after",
+			u.UID, u.Other)
+		return c.done()
+	}
+	at, done := unprepared(&c, u.Record, u.UID)
+	if u.Variant == "claim-deleted" && done && (u.Deleted.IsZero() || at <= u.Deleted.UnixNano()) {
+		c.voidf("environment-assumption", "claim %s was unprepared at %s, not after it was seen gone (%s)",
+			u.UID, time.Unix(0, at).UTC().Format(time.RFC3339Nano), u.Deleted.UTC().Format(time.RFC3339Nano))
+	}
+	first := u.Steps[0]
+	if _, ok := first.Files[spec]; ok && done {
+		c.fail("relay-1's CDI spec %s is left after its Unprepare", spec)
+	}
+	if _, ok := first.Revoked[u.UID]; !ok && done {
+		c.fail("claim %s is not in claims.revoked after its Unprepare", u.UID)
+	}
+	if b := first.Blocks[mine.Block]; b.ClaimUID == u.UID && done {
+		c.fail("block %s is still held by claim %s after its Unprepare", mine.Block, u.UID)
+	}
+	for i, s := range u.Steps {
+		for p, sum := range u.Before.Files {
+			if !strings.Contains(p, u.UID) && s.Files[p] != sum {
+				c.fail("step %d: %s is %q, was %q", i+1, p, s.Files[p], sum)
+			}
+		}
+		if !same(s.Granted[u.Other], other) || !same(s.Blocks[other.Block], u.Before.Blocks[other.Block]) {
+			c.fail("step %d: relay-2's grant or block record changed: %+v, %+v", i+1, s.Granted[u.Other], s.Blocks[other.Block])
+		}
+		if s.Devices[other.Block] != u.Before.Devices[other.Block] {
+			c.fail("step %d: relay-2's device %s is %s, was %s", i+1, other.Block, s.Devices[other.Block], u.Before.Devices[other.Block])
+		}
+	}
+	return c.done()
+}
+
+// unprepared returns when the node's first Unprepare of uid started and
+// whether one of uid succeeded; c is void without one, or when the record
+// is not whole.
+func unprepared(c *check, record []events.Event, uid string) (at int64, done bool) {
+	for i, e := range record {
+		if e.Seq != uint64(i+1) {
+			c.voidf("observation-requirement", "event %d is missing from the record", i+1)
+			return 0, false
+		}
+		var d struct {
+			Claims       []string
+			Claim, Error string
+		}
+		if json.Unmarshal(e.Data, &d) != nil {
+			continue
+		}
+		switch {
+		case e.Kind == "unprepare" && at == 0 && slices.Contains(d.Claims, uid):
+			at = e.Realtime
+		case e.Kind == "unprepare-result" && d.Claim == uid && d.Error == "":
+			done = true
+		}
+	}
+	if !done {
+		c.voidf("observation-requirement", "dra-voip-node recorded no Unprepare of claim %s that succeeded", uid)
+	}
+	return at, done
+}
+
+// same reports whether a and b are equal as JSON.
+func same(a, b any) bool {
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && string(x) == string(y)
+}
