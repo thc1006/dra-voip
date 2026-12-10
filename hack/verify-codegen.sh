@@ -27,7 +27,7 @@ GO=${GO:-go}
 # The generator runs in module mode from the scratch module, which requires
 # this version: `go run pkg@version` also looks up the module's deprecation in
 # its newest listed version, and fails when that version cannot be fetched.
-genmod=k8s.io/code-generator@v0.37.3
+genmod=k8s.io/code-generator@v0.37.4
 gen=k8s.io/code-generator/cmd/deepcopy-gen
 root=$(git rev-parse --show-toplevel)
 cd "$root"
