@@ -37,7 +37,7 @@ var DDirPriorMs = map[string]float64{"g0a-podman": 20, "g0a-docker": 20, "g0b": 
 
 // injectionWidthLimitMs are the batches that declare an injection width
 // limit of their own, in place of limits.injectionWidthMs.
-var injectionWidthLimitMs = map[string]float64{"g0a-podman": 8.5}
+var injectionWidthLimitMs = map[string]float64{"g0a-podman": 8.5, "g0a-docker": 8.5}
 
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
