@@ -165,6 +165,32 @@ func TestWriteFileKeepsSameBytes(t *testing.T) {
 	}
 }
 
+// A retry after a failed directory sync finds the bytes in place; it syncs
+// the directory before it reports them written, and keeps the file.
+func TestWriteFileRetrySyncsDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, EndpointName)
+	failed := errors.New("sync failed")
+	syncs := 0
+	old := syncDir
+	syncDir = func(string) error { syncs++; return failed }
+	t.Cleanup(func() { syncDir = old })
+	if _, err := WriteFile(discard, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); !errors.Is(err, failed) {
+		t.Fatalf("first call = %v, want %v", err, failed)
+	}
+	before := lstatFile(t, path)
+	if _, err := WriteFile(discard, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); !errors.Is(err, failed) || syncs != 2 {
+		t.Errorf("retry while the sync fails = %v after %d syncs, want %v after 2", err, syncs, failed)
+	}
+	syncDir = func(d string) error { syncs++; return old(d) }
+	if _, err := WriteFile(discard, dir, EndpointName, EndpointName, []byte("x\n"), EndpointMode); err != nil || syncs != 3 {
+		t.Errorf("retry = %v after %d syncs, want nil after 3", err, syncs)
+	}
+	if !os.SameFile(before, lstatFile(t, path)) {
+		t.Error("the retry replaced the file")
+	}
+}
+
 func lstatFile(t *testing.T, path string) os.FileInfo {
 	t.Helper()
 	fi, err := os.Lstat(path)

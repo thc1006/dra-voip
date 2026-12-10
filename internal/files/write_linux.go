@@ -39,17 +39,23 @@ var randText = rand.Text
 func CDITempPrefix(uid string) string { return "dra.voip-claim-" + uid }
 
 // WriteFile makes dir/final hold data. A final file that holds data
-// already stays; one that holds other bytes is recorded in rec and the
-// log with both SHA-256. Otherwise it writes a temporary file named tmp,
-// a random part and ".tmp" in dir itself, made with O_EXCL and
-// O_NOFOLLOW, syncs it, renames it to final, syncs dir and reads final
-// back, recording the last three steps in rec. Until the rename, an error
-// removes the temporary file. It returns what it read of final.
+// already stays, and dir is synced; one that holds other bytes is
+// recorded in rec and the log with both SHA-256. Otherwise it writes a
+// temporary file named tmp, a random part and ".tmp" in dir itself, made
+// with O_EXCL and O_NOFOLLOW, syncs it, renames it to final, syncs dir
+// and reads final back, recording the last three steps in rec. Until the
+// rename, an error removes the temporary file. It returns what it read of
+// final.
 func WriteFile(rec *events.Recorder, dir, final, tmp string, data []byte, mode os.FileMode) (got []byte, err error) {
 	path := filepath.Join(dir, final)
 	found, err := readNoFollow(path)
 	switch {
 	case err == nil && bytes.Equal(found, data):
+		// An earlier call may have renamed it and failed before this sync.
+		if err := syncDir(dir); err != nil {
+			return nil, err
+		}
+		_ = rec.Record("dir-fsync", map[string]string{"dir": dir})
 		_ = rec.Record("read-back", map[string]string{"path": path, "sha256": fmt.Sprintf("%x", sha256.Sum256(found))})
 		return found, nil
 	case err == nil:
