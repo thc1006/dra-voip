@@ -21,8 +21,10 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 
 	"k8s.io/dynamic-resource-allocation/kubeletplugin"
+	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -269,6 +271,92 @@ func NoNewAllocation(r Reset) Observation {
 		case after != before:
 			c.fail("claim %s was allocated %q before the reset, then %q", uid, before, after)
 		}
+	}
+	return c.done()
+}
+
+// Replay is C5 of D11-G1: relay-r's claim, whose Unprepare dra-voip-node
+// recorded as a revocation before the reset, the reply to its Prepare sent
+// again after the boot, and, if Checked, whether worker-a then had a block
+// held by it, its CDI spec or its config directory.
+type Replay struct {
+	UID                           string
+	Revoked                       bool
+	Reply                         []byte
+	Holder, Spec, Config, Checked bool
+}
+
+// RevokedReplayRejected judges d11-revoked-replay-rejected: the Prepare
+// of a claim revoked before the reset is refused after it by item 2,
+// ClaimRevoked, and leaves no holder, spec or config directory. A
+// revocation not in state.db before the reset voids it whatever the reply.
+func RevokedReplayRejected(r Replay) Observation {
+	c := check{kind: "d11-revoked-replay-rejected"}
+	if !r.Revoked {
+		c.voidf("environment-assumption", "state.db did not hold the revocation of claim %s before the reset", r.UID)
+		return c.done()
+	}
+	var reply drapb.NodePrepareResourcesResponse
+	err := json.Unmarshal(r.Reply, &reply)
+	switch got := reply.Claims[r.UID]; {
+	case err != nil || got == nil:
+		c.voidf("observation-requirement", "no reply for claim %s: %s", r.UID, r.Reply)
+	case got.Error == "":
+		c.fail("the Prepare of the revoked claim %s succeeded after the boot: %s", r.UID, r.Reply)
+	case !strings.Contains(got.Error, "ClaimRevoked"):
+		c.fail("the Prepare of the revoked claim %s was refused for another reason: %q", r.UID, got.Error)
+	}
+	switch {
+	case !r.Checked:
+		c.voidf("observation-requirement", "worker-a's state.db, CDI spec and config directory were not read after the Prepare of claim %s", r.UID)
+	case r.Holder || r.Spec || r.Config:
+		c.fail("after the Prepare, claim %s holds a block %v, has a CDI spec %v and a config directory %v", r.UID, r.Holder, r.Spec, r.Config)
+	}
+	return c.done()
+}
+
+// Forcing is C6 of D11-G1, in starting only: the relay's block and its
+// state after the boot, the new claim that was allocated the device
+// Written, what dra-voip-node's Prepares of it gave (see PreparedAgain),
+// and, if Checked, whether worker-a then had a block held by it, its CDI
+// spec or its config directory.
+type Forcing struct {
+	Block, State, UID, Written    string
+	Results                       []string
+	Holder, Spec, Config, Checked bool
+}
+
+// QuarantinedRejected judges d11-quarantined-new-uid-rejected: the block
+// of a relay that was Starting across the boot is Quarantined, and every
+// Prepare of a new claim allocated it is refused by item 3 or 4,
+// BlockHeld or BlockNotAvailable, leaving no holder, spec or config
+// directory. An allocation not written to the block voids it.
+func QuarantinedRejected(f Forcing) Observation {
+	c := check{kind: "d11-quarantined-new-uid-rejected"}
+	if f.Written != f.Block {
+		c.voidf("environment-assumption", "claim %s was allocated %q, not the relay's block %s", f.UID, f.Written, f.Block)
+		return c.done()
+	}
+	if len(f.Results) == 0 {
+		c.voidf("observation-requirement", "dra-voip-node got no Prepare of claim %s", f.UID)
+	}
+	for i, res := range f.Results {
+		switch {
+		case !strings.HasPrefix(res, "error: "):
+			c.fail("Prepare %d of claim %s gave %s", i+1, f.UID, res)
+		case !strings.Contains(res, "BlockHeld") && !strings.Contains(res, "BlockNotAvailable"):
+			c.fail("Prepare %d of claim %s was refused by neither item 3 nor item 4: %q", i+1, f.UID, res)
+		}
+	}
+	if !f.Checked {
+		c.voidf("observation-requirement", "worker-a's state.db, CDI spec and config directory were not read after the Prepares of claim %s", f.UID)
+		return c.done()
+	}
+	if f.State != "Quarantined" {
+		c.fail("block %s is %q after the boot, not Quarantined", f.Block, f.State)
+	}
+	if f.Holder || f.Spec || f.Config {
+		c.fail("claim %s holds a block %v, has a CDI spec %v and a config directory %v", f.UID, f.Holder, f.Spec, f.Config)
 	}
 	return c.done()
 }
