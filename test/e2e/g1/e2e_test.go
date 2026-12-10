@@ -55,6 +55,7 @@ var cases = []struct {
 }{
 	{"K01", k01Variants, nil, (*caseRun).k01},
 	{"K02", []string{""}, nil, (*caseRun).k02},
+	{"K03", []string{""}, nil, (*caseRun).k03},
 	{"D01", d01Variants, []string{"reply-timeout"}, (*caseRun).d01},
 }
 
