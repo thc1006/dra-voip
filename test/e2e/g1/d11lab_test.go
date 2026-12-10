@@ -1,0 +1,279 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/internal/state"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+// d11Variants are D11-G1's variants.
+var d11Variants = []string{"starting", "prepared", "register-early"}
+
+// TestD11 runs D11-G1's variants on the lab in the order the seed draws,
+// each with hack/lab/d11.sh on the lab host LAB_HOST (ssh config
+// LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
+// STAGE there, and writes the attempt's summary.
+//
+//	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE
+func TestD11(t *testing.T) {
+	host := os.Getenv("LAB_HOST")
+	if *env != "lab" || *evidence == "" || *stage == "" || host == "" {
+		t.Fatalf("needs -env=lab, -evidence, -stage and LAB_HOST, not %q, %q, %q and %q", *env, *evidence, *stage, host)
+	}
+	dir := filepath.Join(*evidence, "D11-G1")
+	a, s := plan(t, dir, "D11-G1", d11Variants)
+	var runs []string
+	for _, v := range a.Variants {
+		t.Run(v, func(t *testing.T) {
+			r := runjson.Run{CaseID: a.CaseID, Variant: runjson.Variant(v), Attempt: a.Attempt, Series: a.Series, PlanSHA256: a.PlanSHA256,
+				Purpose: "check", Environment: "lab", Seed: &s}
+			vr := d11(t, host, filepath.Join(dir, v), r)
+			t.Logf("%s: %s %q", v, vr.Verdict.Value, vr.Verdict.Reasons)
+		})
+		if _, err := os.Stat(filepath.Join(dir, v, "run.json")); err == nil {
+			runs = append(runs, filepath.Join(v, "run.json"))
+		}
+	}
+	sum, err := WriteSummary(dir, a, runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("D11-G1 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
+}
+
+var stage = flag.String("stage", "", "D11-G1's stage directory on the lab host")
+
+// d11 runs variant r.Variant with d11.sh on host, copies what it
+// collected to dir/raw and judges it.
+func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
+	r := VariantRun{Run: r0}
+	r.RunID, r.Start = runjson.RunID(g0a.NewRunID()), time.Now().UTC()
+	head, err := command(".", "git", "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
+	r.Commits.Analyzer = r.Commits.Test
+	ssh := []string{host}
+	if c := os.Getenv("LAB_SSH_CONFIG"); c != "" {
+		ssh = []string{"-F", c, host}
+	}
+	out := path.Join("dra-voip-d11", "runs", string(r.RunID))
+	log, err := command(".", "ssh", append(ssh, "--", path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
+	if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	pull := append([]string{"-c", `ssh "$@" | tar -x -C "$0"`, filepath.Join(dir, "raw")}, append(ssh, "--", "tar", "-C", out, "-cf", "-", ".")...)
+	if _, err := command(".", "sh", pull...); err != nil {
+		t.Fatal(err)
+	}
+	r.Observations = judgeD11(t, &r, dir)
+	r.End = time.Now().UTC()
+	if err := r.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// judgeD11 reads what d11.sh collected in dir/raw, lists it in r's files,
+// judges it and sets r's verdict.
+func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
+	read := func(id runjson.ID, kind runjson.FileKind, name string) []byte {
+		b, err := os.ReadFile(filepath.Join(dir, "raw", name))
+		if err != nil {
+			t.Logf("%s: %v", name, err)
+			return nil
+		}
+		if err := r.Save(dir, id, kind, path.Join("raw", name), b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	field := func(kind runjson.FileKind, name string, i int) string {
+		f := strings.Fields(string(read(runjson.ID(strings.NewReplacer("/", "-", ".", "-").Replace(name)), kind, name)))
+		if len(f) <= i {
+			return ""
+		}
+		return f[i]
+	}
+	record := func(id runjson.ID, kind runjson.FileKind, name string) []events.Event {
+		r, err := ReadEvents(bytes.NewReader(read(id, kind, name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	x := Reset{UID: field("harness-log", "relay-1.txt", 1), Files: sums(read("files-before", "cdi-spec", "before/files.txt")),
+		Boots:     [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
+		NodeBoots: [2]string{field("harness-log", "before/node-boot-id.txt", 0), field("harness-log", "after/node-boot-id.txt", 0)},
+		Node:      record("dra-voip-node-after", "component-log", "after/dra-voip-node.log"),
+		Observer:  record("observer-readings", "observer-readings", "after/observer.txt"),
+		Container: field("harness-log", "after/container-endpoint-sha256.txt", 0)}
+	n, err := strconv.Atoi(field("harness-log", "before/relay-1-containers.txt", 0))
+	if err != nil {
+		n = -1
+	}
+	x.Containers = n
+	for i, step := range []string{"before", "after"} {
+		x.Checkpoint[i] = checkpointCDI(read(runjson.ID("kubelet-checkpoint-"+step), "kubelet-checkpoint", step+"/checkpoint.json"), x.UID)
+		x.Claims[i] = allocated(t, read(runjson.ID("claims-"+step), "api-snapshot", step+"/claims.json"))
+	}
+	read("timeline", "timeline", "steps.txt")
+	reset := runjson.Injection{ID: "vm-reset", Kind: "vm-reset", Observer: "lab-host", Host: "worker-a", Clock: "CLOCK_REALTIME",
+		Observed: x.Boots[1] != "" && x.Boots[0] != x.Boots[1]}
+	r.Injections = append(r.Injections, reset)
+	obs := []Observation{RebuildBeforeRegister(x), SameCDI(x, r.Variant != "starting"), NoNewAllocation(x), BootChanged(x)}
+	if r.Variant == "register-early" {
+		hit := strings.Contains(string(read("fault-hits", "fault-hits", "after/fault-hits.log")), "start/register-early")
+		r.Injections = append(r.Injections, runjson.Injection{ID: "fault-point", Kind: "fault-point", Observer: "worker-a",
+			Host: "worker-a", Clock: "CLOCK_REALTIME", Rule: "start/register-early reorder", Observed: hit})
+		r.Observations = obs
+		r.JudgeRegisterEarly(hit)
+		return obs
+	}
+	rclaim := field("harness-log", "relay-r.txt", 1)
+	spec, config, checked := nodeFiles(read("relay-r-files", "harness-log", "after/relay-r-files.txt"))
+	replay := Replay{UID: rclaim, Revoked: revoked(t, filepath.Join(dir, "raw", "before", "state.db"), rclaim),
+		Reply: read("prepare-relay-r", "harness-log", "after/prepare-relay-r.json"), Spec: spec, Config: config}
+	held, ok := holder(t, filepath.Join(dir, "raw", "after", "state-relay-r.db"), rclaim)
+	replay.Holder, replay.Checked = held != "", checked && ok
+	obs = append(obs, RevokedReplayRejected(replay))
+	if r.Variant == "starting" {
+		var claim resourceapi.ResourceClaim
+		_ = json.Unmarshal(read("c6-claim", "api-snapshot", "after/c6-claim.json"), &claim)
+		f := Forcing{UID: string(claim.UID), Block: x.Claims[0][x.UID], Written: device(claim),
+			Results: PreparedAgain(inBoot(x.Node, x.Boots[1]), string(claim.UID), 0)}
+		f.Spec, f.Config, checked = nodeFiles(read("c6-files", "harness-log", "after/c6-files.txt"))
+		db := filepath.Join(dir, "raw", "after", "state-c6.db")
+		held, ok := holder(t, db, f.UID)
+		f.Holder, f.Checked = held != "", checked && ok
+		f.State = blockState(t, db, path.Base(f.Block))
+		obs = append(obs, QuarantinedRejected(f))
+	}
+	r.Observations = obs
+	r.JudgeD11()
+	return obs
+}
+
+// d11Record is worker-a's record, as hack/demo/manifests names it.
+const d11Record = "demo.10.78.0.11"
+
+// sums returns the SHA-256 by path in the output of sha256sum.
+func sums(b []byte) map[string]string {
+	out := map[string]string{}
+	for l := range strings.Lines(string(b)) {
+		if sum, p, ok := strings.Cut(strings.TrimSpace(l), "  "); ok {
+			out[p] = sum
+		}
+	}
+	return out
+}
+
+// allocated returns each claim's UID in the ResourceClaimList b with the
+// pool and device it is allocated, "" for none.
+func allocated(t *testing.T, b []byte) map[string]string {
+	var list resourceapi.ResourceClaimList
+	if err := json.Unmarshal(b, &list); err != nil {
+		t.Logf("claims: %v", err)
+		return nil
+	}
+	out := map[string]string{}
+	for _, c := range list.Items {
+		out[string(c.UID)] = device(c)
+	}
+	return out
+}
+
+// nodeFiles reads d11.sh's lines "spec" and "config": a claim's CDI spec
+// and config directory were on worker-a, and "checked": the probe ran.
+func nodeFiles(b []byte) (spec, config, checked bool) {
+	f := strings.Fields(string(b))
+	return slices.Contains(f, "spec"), slices.Contains(f, "config"), slices.Contains(f, "checked")
+}
+
+// viewD11 runs f on worker-a's record in the copy of state.db at db and
+// reports whether it could.
+func viewD11(t *testing.T, db string, f func(*state.LocalTx) error) bool {
+	d, err := bolt.Open(db, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		t.Logf("%s: %v", db, err)
+		return false
+	}
+	if err := errors.Join(state.View(d, f), d.Close()); err != nil {
+		t.Logf("%s: %v", db, err)
+		return false
+	}
+	return true
+}
+
+// revoked reports whether state.db at db holds uid's revocation.
+func revoked(t *testing.T, db, uid string) bool {
+	var ok bool
+	viewD11(t, db, func(tx *state.LocalTx) (err error) {
+		_, ok, err = tx.Claim(state.Revoked, uid)
+		return err
+	})
+	return ok
+}
+
+// holder returns the block of worker-a's record that uid holds, if any,
+// and whether state.db at db could be read.
+func holder(t *testing.T, db, uid string) (string, bool) {
+	var held string
+	ok := viewD11(t, db, func(tx *state.LocalTx) error {
+		blocks, err := tx.Blocks(d11Record)
+		for _, b := range blocks {
+			if b.ClaimUID == uid {
+				held = b.Name
+			}
+		}
+		return err
+	})
+	return held, ok
+}
+
+// blockState returns the state of worker-a's block in state.db at db.
+func blockState(t *testing.T, db, block string) string {
+	var s string
+	viewD11(t, db, func(tx *state.LocalTx) error {
+		b, _, err := tx.Block(d11Record, block)
+		s = b.State
+		return err
+	})
+	return s
+}

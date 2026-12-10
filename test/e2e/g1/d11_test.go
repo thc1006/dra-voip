@@ -1,0 +1,359 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/thc1006/dra-voip/internal/events"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+)
+
+const (
+	d11Spec     = "/var/run/cdi/dra.voip-claim-c1.json"
+	d11Endpoint = "/var/lib/dra-voip/claims/c1/endpoint.json"
+)
+
+// stamp puts the events of r in the boot "new", 10 ns apart from ns.
+func stamp(r []events.Event, ns int64) []events.Event {
+	for i := range r {
+		r[i].BootID, r[i].Boottime = "new", ns+int64(10*i)
+	}
+	return r
+}
+
+// rebuildRecord is dra-voip-node's record of a boot that writes the spec
+// back and keeps endpoint.json, then registers.
+func rebuildRecord() []events.Event {
+	return stamp(record(
+		"self-check", `{}`,
+		"rename", `{"path":"`+d11Spec+`"}`,
+		"dir-fsync", `{"dir":"/var/run/cdi"}`,
+		"read-back", `{"path":"`+d11Spec+`","sha256":"s1"}`,
+		"dir-fsync", `{"dir":"/var/lib/dra-voip/claims/c1"}`,
+		"read-back", `{"path":"`+d11Endpoint+`","sha256":"e1"}`,
+		"register", `{"node":"worker-a"}`,
+	), 1000)
+}
+
+// observerRecord is the observer's record of the same boot.
+func observerRecord() []events.Event {
+	return stamp(record(
+		"start", `{"pid":300}`,
+		"watch", `{"dir":"/var/run/cdi"}`,
+		"watch", `{"dir":"/var/lib/kubelet/plugins_registry"}`,
+		"ready", `{}`,
+		"inotify", `{"dir":"/var/run/cdi","name":"dra.voip-claim-c1.json.x.tmp","mask":["IN_CREATE"]}`,
+		"inotify", `{"dir":"/var/run/cdi","name":"dra.voip-claim-c1.json","mask":["IN_MOVED_TO"]}`,
+		"inotify", `{"dir":"/var/lib/kubelet/plugins_registry","name":"dra.voip-reg.sock","mask":["IN_DELETE"]}`,
+		"inotify", `{"dir":"/var/lib/kubelet/plugins_registry","name":"dra.voip-reg.sock","mask":["IN_CREATE"]}`,
+	), 10)
+}
+
+func d11Reset() Reset {
+	cdi := "dra.voip/endpoint=claim-c1"
+	return Reset{UID: "c1", Files: map[string]string{d11Spec: "s1", d11Endpoint: "e1"}, Boots: [2]string{"old", "new"},
+		NodeBoots: [2]string{"old", "new"}, Checkpoint: [2]string{cdi, cdi},
+		Claims: [2]map[string]string{{"c1": "ep-1", "c2": "ep-2"}, {"c1": "ep-1", "c2": "ep-2"}},
+		Node:   rebuildRecord(), Observer: observerRecord(), Container: "e1"}
+}
+
+// restarted gives r's record to process "p1" and adds the same record of
+// a second process "p2" in the boot, numbered from 1 again.
+func restarted(r *Reset) {
+	again := rebuildRecord()
+	for i := range r.Node {
+		r.Node[i].Process, again[i].Process = "p1", "p2"
+		again[i].Boottime += 1000
+	}
+	r.Node = append(r.Node, again...)
+}
+
+// registerFirst swaps the spec's rename and the register event of r.
+func registerFirst(r *Reset) {
+	r.Node[1], r.Node[6] = r.Node[6], r.Node[1]
+	r.Node[1].Seq, r.Node[6].Seq = 2, 7
+}
+
+func TestRebuildBeforeRegister(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Reset)
+		want   runjson.JudgmentResult
+	}{
+		{"spec renamed, endpoint.json kept", func(*Reset) {}, "holds"},
+		{"both renamed", func(r *Reset) {
+			r.Node = slices.Insert(r.Node, 4, events.Event{BootID: "new", Kind: "rename", Data: []byte(`{"path":"` + d11Endpoint + `"}`)})
+			for i := range r.Node {
+				r.Node[i].Seq = uint64(i + 1)
+			}
+		}, "holds"},
+		{"register before the spec's rename", registerFirst, "fail"},
+		{"no directory sync of the kept file", func(r *Reset) { r.Node[4].Data = []byte(`{"dir":"/var/lib/dra-voip/claims"}`) }, "fail"},
+		{"the spec renamed after its sync", func(r *Reset) {
+			r.Node[1], r.Node[2] = r.Node[2], r.Node[1]
+			r.Node[1].Seq, r.Node[2].Seq = 2, 3
+		}, "fail"},
+		{"a gap", func(r *Reset) { r.Node = slices.Delete(r.Node, 2, 3) }, "void"},
+		{"the head lost", func(r *Reset) { r.Node = r.Node[1:] }, "void"},
+		{"the tail lost", func(r *Reset) { r.Node = r.Node[:6] }, "void"},
+		{"events of the old boot only", func(r *Reset) { r.Boots[1] = "newer" }, "void"},
+		{"one file hashed", func(r *Reset) { delete(r.Files, d11Endpoint) }, "void"},
+		{"the socket made before the spec", func(r *Reset) { r.Observer[5].Data, r.Observer[7].Data = r.Observer[7].Data, r.Observer[5].Data }, "fail"},
+		{"the observer ready late", func(r *Reset) { r.Observer = stamp(r.Observer, 1000) }, "void"},
+		{"no ready line", func(r *Reset) { r.Observer[3].Kind = "watch" }, "void"},
+		{"an overflow", func(r *Reset) { r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`) }, "void"},
+		{"a lost watch", func(r *Reset) {
+			r.Observer[6].Data = []byte(`{"dir":"/var/lib/kubelet/plugins_registry","mask":["IN_IGNORED"]}`)
+		}, "void"},
+		{"the observer restarted", func(r *Reset) { r.Observer = append(r.Observer, stamp(record("start", `{"pid":301}`), 90)...) }, "void"},
+		{"an observer line missing", func(r *Reset) { r.Observer = slices.Delete(r.Observer, 4, 5) }, "void"},
+		{"no socket seen", func(r *Reset) { r.Observer = r.Observer[:7] }, "void"},
+		{"dra-voip-node restarted in the boot", restarted, "holds"},
+		{"restarted, then register first", func(r *Reset) {
+			restarted(r)
+			r.Node[8], r.Node[13] = r.Node[13], r.Node[8]
+			r.Node[8].Seq, r.Node[13].Seq = 2, 7
+		}, "fail"},
+		{"restarted, a gap in the second process", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 9, 10) }, "void"},
+		{"restarted before registering", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 6, 7) }, "void"},
+		{"register first, the observer ready late", func(r *Reset) { registerFirst(r); r.Observer = stamp(r.Observer, 1000) }, "void"},
+		{"register first, an overflow", func(r *Reset) {
+			registerFirst(r)
+			r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`)
+		}, "void"},
+		{"the socket first after an overflow", func(r *Reset) {
+			r.Observer[4].Data = []byte(`{"mask":["IN_Q_OVERFLOW"]}`)
+			r.Observer[5].Data, r.Observer[7].Data = r.Observer[7].Data, r.Observer[5].Data
+		}, "void"},
+		{"register first, the observer restarted", func(r *Reset) {
+			registerFirst(r)
+			r.Observer = append(r.Observer, stamp(record("start", `{"pid":301}`), 90)...)
+		}, "void"},
+	} {
+		r := d11Reset()
+		tc.change(&r)
+		if o := RebuildBeforeRegister(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestBootChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Reset)
+		want   runjson.JudgmentResult
+	}{
+		{"a reboot", func(*Reset) {}, "holds"},
+		{"the same boot", func(r *Reset) { r.Boots[1] = "old" }, "void"},
+		{"the Node's boot ID unchanged", func(r *Reset) { r.NodeBoots[1] = "old" }, "void"},
+		{"not measured", func(r *Reset) { r.NodeBoots = [2]string{} }, "void"},
+		{"the Node's boot ID after not read", func(r *Reset) { r.NodeBoots[1] = "" }, "void"},
+	} {
+		r := d11Reset()
+		tc.change(&r)
+		if o := BootChanged(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestSameCDI(t *testing.T) {
+	again := stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)
+	again[0].Seq = 8
+	for _, tc := range []struct {
+		name     string
+		prepared bool
+		change   func(*Reset)
+		want     runjson.JudgmentResult
+	}{
+		{"starting", false, func(*Reset) {}, "holds"},
+		{"prepared", true, func(r *Reset) { r.Node = append(r.Node, again...) }, "holds"},
+		{"prepared, not prepared again", true, func(*Reset) {}, "void"},
+		{"prepared again with an error", true, func(r *Reset) {
+			r.Node = append(r.Node, again...)
+			r.Node[7].Data = []byte(`{"claim":"c1","error":"BlockNotAvailable: block ep-1 is Quarantined"}`)
+		}, "fail"},
+		{"the container read other bytes", true, func(r *Reset) { r.Node, r.Container = append(r.Node, again...), "e2" }, "fail"},
+		{"the container not read", true, func(r *Reset) { r.Node, r.Container = append(r.Node, again...), "" }, "void"},
+		{"a container before the reset", true, func(r *Reset) { r.Node, r.Containers = append(r.Node, again...), 1 }, "void"},
+		{"a container before the reset that read other bytes", true, func(r *Reset) {
+			r.Node, r.Containers, r.Container = append(r.Node, again...), 1, "e2"
+		}, "void"},
+		{"the containers before the reset not counted", true, func(r *Reset) { r.Node, r.Containers = append(r.Node, again...), -1 }, "void"},
+		{"another spec read back", false, func(r *Reset) { r.Files[d11Spec] = "s0" }, "fail"},
+		{"no read-back", false, func(r *Reset) { r.Node = r.Node[:3] }, "void"},
+		{"not in the checkpoint before", false, func(r *Reset) { r.Checkpoint[0] = "" }, "void"},
+		{"gone from the checkpoint after", false, func(r *Reset) { r.Checkpoint[1] = "" }, "fail"},
+		{"in neither checkpoint", false, func(r *Reset) { r.Checkpoint = [2]string{} }, "void"},
+	} {
+		r := d11Reset()
+		tc.change(&r)
+		if o := SameCDI(r, tc.prepared); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestNoNewAllocation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Reset)
+		want   runjson.JudgmentResult
+	}{
+		{"the same claims", func(*Reset) {}, "holds"},
+		{"a new claim", func(r *Reset) { r.Claims[1]["c3"] = "ep-3" }, "fail"},
+		{"another device", func(r *Reset) { r.Claims[1]["c2"] = "ep-3" }, "fail"},
+		{"not listed before", func(r *Reset) { r.Claims[0] = nil }, "void"},
+		{"not listed after", func(r *Reset) { r.Claims[1] = nil }, "void"},
+	} {
+		r := d11Reset()
+		tc.change(&r)
+		if o := NoNewAllocation(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func d11Replay() Replay {
+	return Replay{UID: "r1", Revoked: true, Reply: []byte(`{"claims":{"r1":{"error":"ClaimRevoked: claim r1 was unprepared"}}}`), Checked: true}
+}
+
+func TestRevokedReplayRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Replay)
+		want   runjson.JudgmentResult
+	}{
+		{"refused as revoked", func(*Replay) {}, "holds"},
+		{"prepared", func(r *Replay) {
+			r.Reply = []byte(`{"claims":{"r1":{"devices":[{"cdi_device_ids":["dra.voip/endpoint=claim-r1"]}]}}}`)
+		}, "fail"},
+		{"another reason", func(r *Replay) { r.Reply = []byte(`{"claims":{"r1":{"error":"BlockHeld: no"}}}`) }, "fail"},
+		{"a spec left", func(r *Replay) { r.Spec = true }, "fail"},
+		{"no reply", func(r *Replay) { r.Reply = nil }, "void"},
+		{"not revoked before the reset", func(r *Replay) { r.Revoked = false }, "void"},
+		{"not revoked before the reset, then prepared", func(r *Replay) {
+			r.Revoked, r.Reply = false, []byte(`{"claims":{"r1":{"devices":[{"cdi_device_ids":["dra.voip/endpoint=claim-r1"]}]}}}`)
+		}, "void"},
+		{"not checked for what is left", func(r *Replay) { r.Checked = false }, "void"},
+	} {
+		r := d11Replay()
+		tc.change(&r)
+		if o := RevokedReplayRejected(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func d11Forcing() Forcing {
+	return Forcing{Block: "ep-1", State: "Quarantined", UID: "n1", Written: "ep-1", Checked: true,
+		Results: []string{"error: retry: BlockHeld: block ep-1 is held by claim c1", "error: BlockNotAvailable: block ep-1 is Quarantined"}}
+}
+
+func TestQuarantinedRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Forcing)
+		want   runjson.JudgmentResult
+	}{
+		{"held and not available", func(*Forcing) {}, "holds"},
+		{"prepared", func(f *Forcing) { f.Results = append(f.Results, "dra.voip/endpoint=claim-n1") }, "fail"},
+		{"another reason", func(f *Forcing) { f.Results = []string{"error: ClaimRevoked: no"} }, "fail"},
+		{"not quarantined", func(f *Forcing) { f.State = "Starting" }, "fail"},
+		{"a holder left", func(f *Forcing) { f.Holder = true }, "fail"},
+		{"no Prepare", func(f *Forcing) { f.Results = nil }, "void"},
+		{"another device", func(f *Forcing) { f.Written = "ep-2" }, "void"},
+		{"state.db not read", func(f *Forcing) { f.State, f.Checked = "", false }, "void"},
+	} {
+		f := d11Forcing()
+		tc.change(&f)
+		if o := QuarantinedRejected(f); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func TestJudgeD11(t *testing.T) {
+	newClaim := func(r *Reset) { r.Claims[1]["c3"] = "ep-3" }
+	for _, tc := range []struct {
+		name     string
+		prepared bool
+		change   func(*Reset, *Replay, *Forcing)
+		want     runjson.VerdictValue
+	}{
+		{"all hold", false, func(*Reset, *Replay, *Forcing) {}, "PASS"},
+		{"a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { newClaim(r) }, "FAIL"},
+		{"the replay void and a new claim", false, func(r *Reset, p *Replay, _ *Forcing) { newClaim(r); p.Reply = nil }, "FAIL"},
+		{"the same boot in /proc, register first", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.Boots[0] = "new"
+			registerFirst(r)
+		}, "INVALID"},
+		{"the Node's boot ID unchanged, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { r.NodeBoots[1] = "old"; newClaim(r) }, "INVALID"},
+		{"not in the checkpoint before, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) { r.Checkpoint[0] = ""; newClaim(r) }, "INVALID"},
+		{"a container before the reset, a new claim", true, func(r *Reset, _ *Replay, _ *Forcing) { r.Containers = 1; newClaim(r) }, "INVALID"},
+		{"not revoked before the reset, a new claim", false, func(r *Reset, p *Replay, _ *Forcing) { p.Revoked = false; newClaim(r) }, "INVALID"},
+		{"C6 given another device, a new claim", false, func(r *Reset, _ *Replay, f *Forcing) { f.Written = "ep-2"; newClaim(r) }, "INVALID"},
+		{"the observer lost a watch, a new claim", false, func(r *Reset, _ *Replay, _ *Forcing) {
+			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
+			newClaim(r)
+		}, "INVALID"},
+	} {
+		r, p, f := d11Reset(), d11Replay(), d11Forcing()
+		again := stamp(record("prepare-result", `{"claim":"c1","cdiID":"dra.voip/endpoint=claim-c1"}`), 2000)
+		again[0].Seq = 8
+		r.Node = append(r.Node, again...)
+		tc.change(&r, &p, &f)
+		v := VariantRun{Observations: []Observation{RebuildBeforeRegister(r), SameCDI(r, tc.prepared), NoNewAllocation(r), BootChanged(r),
+			RevokedReplayRejected(p), QuarantinedRejected(f)}}
+		v.JudgeD11()
+		if v.Verdict.Value != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, v.Verdict.Value, v.Verdict.Reasons, tc.want)
+		}
+	}
+}
+
+func TestJudgeRegisterEarly(t *testing.T) {
+	early := d11Reset()
+	registerFirst(&early)
+	for _, tc := range []struct {
+		name string
+		r    Reset
+		hit  bool
+		want runjson.VerdictValue
+	}{
+		{"registered early", early, true, "PASS"},
+		{"the point not hit", early, false, "INVALID"},
+		{"the order not seen", d11Reset(), true, "INVALID"},
+		{"no reboot", func() Reset { r := early; r.NodeBoots[1] = "old"; return r }(), true, "INVALID"},
+		{"a container before the reset", func() Reset { r := early; r.Containers = 2; return r }(), true, "INVALID"},
+		{"the observer lost a watch", func() Reset {
+			r := early
+			r.Observer = slices.Clone(r.Observer)
+			r.Observer[6].Data = []byte(`{"mask":["IN_IGNORED"]}`)
+			return r
+		}(), true, "INVALID"},
+	} {
+		v := VariantRun{Observations: []Observation{RebuildBeforeRegister(tc.r), SameCDI(tc.r, true), BootChanged(tc.r)}}
+		v.JudgeRegisterEarly(tc.hit)
+		if v.Verdict.Value != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, v.Verdict.Value, v.Verdict.Reasons, tc.want)
+		}
+	}
+}

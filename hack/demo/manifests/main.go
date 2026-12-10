@@ -18,7 +18,7 @@ limitations under the License.
 // worker, for kubectl apply. It is for the demo only and stands in for
 // dra-voip-plan.
 //
-// Usage: manifests -node NODE,... -ip IP,... -machine-uuid UUID,...
+// Usage: manifests [-blocks N] -node NODE,... -ip IP,... -machine-uuid UUID,...
 package main
 
 import (
@@ -49,17 +49,18 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	nodes := fs.String("node", "", "the workers that own a block each, comma-separated")
 	ips := fs.String("ip", "", "the workers' IPv4 addresses on the kind network, in the same order")
 	machines := fs.String("machine-uuid", "", "the workers' systemUUIDs, in the same order")
+	blocks := fs.Int("blocks", 1, "the blocks of each worker, 1 to 8")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	node, ip, machine := strings.Split(*nodes, ","), strings.Split(*ips, ","), strings.Split(*machines, ",")
-	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || fs.NArg() > 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: manifests -node NODE,... -ip IP,... -machine-uuid UUID,...")
+	if *nodes == "" || len(ip) != len(node) || len(machine) != len(node) || *blocks < 1 || *blocks > 8 || fs.NArg() > 0 {
+		_, _ = fmt.Fprintln(stderr, "usage: manifests [-blocks N] -node NODE,... -ip IP,... -machine-uuid UUID,...")
 		return 2
 	}
 	var objs []any
 	for i := range node {
-		eo, err := ownership(node[i], ip[i], machine[i])
+		eo, err := ownership(node[i], ip[i], machine[i], *blocks)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "manifests: %v\n", err)
 			return 1
@@ -73,25 +74,30 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// ownership is the record of ip with one block, owned by node.
-func ownership(node, ip, machine string) (*v1alpha1.EndpointOwnership, error) {
-	b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: realm, LocalIP: ip, AdvertisedIP: ip, MediaFirst: 20000, MediaLast: 20255,
-		GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: ip, Port: 25001},
-		RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001},
-		KamailioSetID: 1, Authority: string(endpoint.AuthorityDRA)})
-	if err != nil {
-		return nil, err
-	}
+// ownership is the record of ip with n blocks, owned by node. Block i
+// has media ports 20000+256i to 20255+256i and gate and backend ports
+// 25001+i and 26001+i: block 0 has the G0a relay's.
+func ownership(node, ip, machine string, n int) (*v1alpha1.EndpointOwnership, error) {
 	listener := func(l endpoint.Listener) v1alpha1.ListenerSpec {
 		return v1alpha1.ListenerSpec{Transport: l.Transport, BindIP: l.BindIP.String(), Port: int32(l.Port)}
+	}
+	var blocks []v1alpha1.BlockEntry
+	for i := range int64(n) {
+		b, err := endpoint.ParseBlock(endpoint.RawBlock{Realm: realm, LocalIP: ip, AdvertisedIP: ip, MediaFirst: 20000 + 256*i, MediaLast: 20255 + 256*i,
+			GateIngress:   endpoint.RawListener{Transport: "UDP", BindIP: ip, Port: 25001 + i},
+			RelayBackend:  endpoint.RawListener{Transport: "TCP", BindIP: "127.0.0.1", Port: 26001 + i},
+			KamailioSetID: 1, Authority: string(endpoint.AuthorityDRA)})
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, v1alpha1.BlockEntry{Name: endpoint.DeviceName(b), AdvertisedIP: ip, MediaFirst: int64(b.MediaFirst),
+			MediaLast: int64(b.MediaLast), GateIngress: listener(b.GateIngress), RelayBackend: listener(b.RelayBackend),
+			KamailioSetID: b.KamailioSetID, Authority: string(b.Authority)})
 	}
 	return &v1alpha1.EndpointOwnership{
 		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.SchemeGroupVersion.String(), Kind: "EndpointOwnership"},
 		ObjectMeta: metav1.ObjectMeta{Name: realm + "." + ip, Finalizers: []string{plan.Finalizer}},
-		Spec: v1alpha1.EndpointOwnershipSpec{Realm: realm, LocalIP: ip, IPFamily: "IPv4",
-			Blocks: []v1alpha1.BlockEntry{{Name: endpoint.DeviceName(b), AdvertisedIP: ip, MediaFirst: int64(b.MediaFirst),
-				MediaLast: int64(b.MediaLast), GateIngress: listener(b.GateIngress), RelayBackend: listener(b.RelayBackend),
-				KamailioSetID: b.KamailioSetID, Authority: string(b.Authority)}},
+		Spec: v1alpha1.EndpointOwnershipSpec{Realm: realm, LocalIP: ip, IPFamily: "IPv4", Blocks: blocks,
 			Owners: []v1alpha1.Owner{{MachineUUID: machine, NodeName: node, Incarnation: 1, Reason: "enroll",
 				At: time.Now().UTC().Format(time.RFC3339Nano)}}},
 	}, nil
