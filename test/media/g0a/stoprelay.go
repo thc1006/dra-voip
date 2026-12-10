@@ -117,7 +117,7 @@ func (r *runner) watchRelay(ctx context.Context) (*watch, error) {
 	if err != nil {
 		return nil, r.step("watch "+name, err)
 	}
-	sum, _, err := hashFile(r.d.pidwatch)
+	sum, _, err := HashFile(r.d.pidwatch)
 	if err != nil {
 		return nil, r.step("hash pidwatch", err)
 	}

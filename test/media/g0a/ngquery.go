@@ -82,7 +82,7 @@ func CallerInvite(ctx context.Context, pcap string, t topology.Topology, c Call,
 // relay-1's netns. A query that fails is a problem of the run, which goes
 // on for its evidence.
 func (r *runner) query(ctx context.Context, c Call, bin string) error {
-	sum, _, err := hashFile(bin)
+	sum, _, err := HashFile(bin)
 	if err != nil {
 		return r.step("hash ngquery", err)
 	}

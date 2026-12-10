@@ -485,7 +485,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	}
 	var files []runjson.File
 	for _, e := range list {
-		sum, n, err := hashFile(filepath.Join(dir, e.path))
+		sum, n, err := HashFile(filepath.Join(dir, e.path))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -498,8 +498,8 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	return files, nil
 }
 
-// hashFile returns the SHA-256 and size of a file.
-func hashFile(name string) (string, int64, error) {
+// HashFile returns the SHA-256 and size of a file.
+func HashFile(name string) (string, int64, error) {
 	f, err := os.Open(name)
 	if err != nil {
 		return "", 0, err

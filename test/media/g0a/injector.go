@@ -111,7 +111,7 @@ func (r *runner) forge(ctx context.Context, c Call, bin string, d time.Duration)
 // first two sends bound the first packet's. An injection it could not
 // make is recorded, not an error.
 func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.InjectionKind, caps []string, err error, args ...string) error {
-	sum, _, herr := hashFile(bin)
+	sum, _, herr := HashFile(bin)
 	if herr != nil {
 		return r.step("hash injector", herr)
 	}
@@ -200,7 +200,7 @@ func ParseMark(out []byte, side runjson.MarkerSide) (runjson.Marker, error) {
 // before and after it show the capture ran (8.1). One it could not send
 // is a problem of the run, which goes on.
 func (r *runner) mark(ctx context.Context, bin string, side runjson.MarkerSide) error {
-	sum, _, err := hashFile(bin)
+	sum, _, err := HashFile(bin)
 	if err != nil {
 		return r.step("hash injector", err)
 	}

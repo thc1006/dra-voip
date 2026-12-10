@@ -18,15 +18,11 @@ package g0b
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 
-	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
-	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/offline"
@@ -39,51 +35,22 @@ import (
 var analyzeRun = offline.Analyze
 
 // Analyze judges the G0b run in dir by o and writes to its run.json the
-// judgments, the analysis file and the outcome. A run that did not start
-// is not judged.
+// judgments, the analysis file and the outcome, which the lab's verdict
+// amends. A run that did not start is not judged.
 func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
-	f, err := os.Open(filepath.Join(dir, "run.json"))
-	if err != nil {
-		return baseline.RunResult{}, err
-	}
-	r, err := runjson.Decode(f)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return baseline.RunResult{}, err
-	}
-	items := baseline.Items("g0b")
-	i := slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == r.CaseID && runjson.Variant(it.Variant) == r.Variant })
-	switch {
-	case r.Outcome == nil || i < 0:
-		return baseline.RunResult{}, fmt.Errorf("run %s is not of a G0b baseline item", r.RunID)
-	case len(r.NotStarted) > 0:
-		return baseline.RunResult{NotCounted: reasonStrings(r.Outcome.NotCounted)}, nil
-	}
-	res, err := analyzeRun(analysisInput(dir, items[i], o))
-	if err != nil {
-		return baseline.RunResult{}, err
-	}
-	var v lab.FinalVerdict
-	b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
-	if err == nil {
-		err = json.Unmarshal(b, &v)
-	}
-	if err != nil {
-		return baseline.RunResult{}, err
-	}
-	out := outcome(r, res, v)
-	r.Outcome, r.Judgments = &out, nil
-	for _, j := range res.Seen.Judgments {
-		r.Judgments = append(r.Judgments, g0a.Judgment(j))
-	}
-	file, err := listFiles(dir, []fileEntry{{"analysis", "analysis", analysis.File}})
-	if err != nil {
-		return baseline.RunResult{}, err
-	}
-	r.Files = append(slices.DeleteFunc(r.Files, func(f runjson.File) bool { return f.ID == "analysis" }), file...)
-	if err := g0a.WriteRunJSON(dir, r); err != nil {
-		return baseline.RunResult{}, err
-	}
-	return baseline.RunResult{Judgments: res.Seen.Judgments, NotCounted: reasonStrings(out.NotCounted), Mix: res.Seen.Mix}, nil
+	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
+		return analyzeRun(analysisInput(dir, it, o))
+	}, func(r *runjson.Run, res offline.Result) (runjson.Outcome, error) {
+		var v lab.FinalVerdict
+		b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
+		if err == nil {
+			err = json.Unmarshal(b, &v)
+		}
+		if err != nil {
+			return runjson.Outcome{}, err
+		}
+		return outcome(*r, res, v), nil
+	})
 }
 
 // analysisInput is what the analyzer reads of a run of it in dir: each
@@ -146,13 +113,4 @@ func outcome(r runjson.Run, res offline.Result, v lab.FinalVerdict) runjson.Outc
 		o.Reasons = append(o.Reasons, checkRun)
 	}
 	return o
-}
-
-// reasonStrings returns rs as strings.
-func reasonStrings(rs []runjson.Reason) []string {
-	var out []string
-	for _, r := range rs {
-		out = append(out, string(r))
-	}
-	return out
 }
