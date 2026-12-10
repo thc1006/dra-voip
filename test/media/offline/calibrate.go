@@ -139,7 +139,7 @@ func Calibrate(in Input, first *calib.HostState, gate calib.Gate) (calib.Run, ca
 				preCut = max(preCut, calib.Ms(span.To.Sub(last)))
 			}
 			if inj.Kind == "port-block" {
-				for _, v := range judge.Delivery(sight.legs[pt], judge.Sight{Point: pt, Dst: up}, judge.Sight{Point: pt, Dst: dst}, span) {
+				for _, v := range judge.Delivery(sight.legs[pt], judge.Sight{Point: pt, Dst: up}, judge.Sight{}, judge.Sight{Point: pt, Dst: dst}, span) {
 					if v.Verdict == judge.Violation {
 						leaks++
 					}

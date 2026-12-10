@@ -63,7 +63,7 @@ func TestDelivery(t *testing.T) {
 		{"unpaired after E_min", -1, 8010, judge.Uncertain},
 		{"unpaired before E_min", -1, 7990, judge.Clear},
 	} {
-		got := judge.Delivery(pair(3, tc.up, tc.down), toRelay, toB, inj)
+		got := judge.Delivery(pair(3, tc.up, tc.down), toRelay, judge.Sight{}, toB, inj)
 		if len(got) != 1 || got[0].Verdict != tc.want {
 			t.Errorf("%s: %+v, want one packet %s", tc.name, got, tc.want)
 			continue
@@ -78,8 +78,29 @@ func TestDelivery(t *testing.T) {
 // injection point and went no further: they show that it kept sending.
 func TestDeliverySenderEvidence(t *testing.T) {
 	legs := append(pair(1, 7990, 7999), pair(2, 8500, -1)...)
-	got := judge.Delivery(legs, toRelay, toB, inj)
+	got := judge.Delivery(legs, toRelay, judge.Sight{}, toB, inj)
 	if len(got) != 1 || got[0].Seq != 1 || got[0].Verdict != judge.Clear {
 		t.Errorf("verdicts %+v, want seq 1 alone, clear", got)
+	}
+}
+
+// TestDeliveryPastInjectionPoint takes ua-a's packet seen past the
+// injection point, at the relay's capture point, as the end of its
+// passage too.
+func TestDeliveryPastInjectionPoint(t *testing.T) {
+	past := judge.Sight{Point: "worker", Dst: relayA}
+	for _, tc := range []struct {
+		name string
+		at   int
+		want judge.Verdict
+	}{
+		{"past it before E_min", 7999, judge.Clear},
+		{"past it after E_min", 8001, judge.Uncertain},
+	} {
+		legs := append(pair(3, 7998, 8005), rtp.Leg{Key: rtp.Key{CapturePoint: "worker", Src: aRTP, Dst: relayA, SSRC: 7},
+			Packets: []rtp.Packet{{At: msAt(tc.at), Seq: 3, Timestamp: 480}}})
+		if got := judge.Delivery(legs, toRelay, past, toB, inj); len(got) != 1 || got[0].Verdict != tc.want {
+			t.Errorf("%s: %+v, want one packet %s", tc.name, got, tc.want)
+		}
 	}
 }

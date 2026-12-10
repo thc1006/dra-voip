@@ -228,6 +228,24 @@ func TestNegative(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("port block on taps: %q, want %q", got, want)
 	}
+	// ua-a's packet 3 reaches relay-1's tap, past the block, before E_min,
+	// and ua-b's after it: it passed before the block.
+	p3 := func(at time.Duration, src, dst judge.Endpoint) capture.UDP {
+		payload := append([]byte{0x80, 0, 0, 3, 0, 0, 1, 224, 0, 0, 0, 7}, make([]byte, 160)...)
+		return capture.UDP{At: eMin.Add(at), Src: src.RTP, Dst: dst.RTP, Payload: payload}
+	}
+	taps.hosts["relay-1"] = "tap-lm-worker-a"
+	for id, us := range map[string][]capture.UDP{"tap-lm-ua-1": slices.Concat(udps[:1], []capture.UDP{p3(-5*time.Millisecond, l.Caller, l.RelayForCaller)}, sending),
+		"tap-lm-worker-a": {p3(-2*time.Millisecond, l.Caller, l.RelayForCaller)}, "tap-lm-ua-2": {udps[1], p3(3*time.Millisecond, l.RelayForCallee, l.Callee)}} {
+		taps.legs[id], _ = rtp.Group(id, us)
+	}
+	got = nil
+	for _, j := range negative([]runjson.Injection{block}, hs, c, l, "relay-1", taps, b, t0.Add(20*time.Second)) {
+		got = append(got, fmt.Sprintf("%s %s %v", j.Kind, j.Result, j.Reasons))
+	}
+	if want := "negative-delivery holds []"; !slices.Contains(got, want) {
+		t.Errorf("packet seen past the block before E_min: %q, want %q", got, want)
+	}
 }
 
 // onePoint is the sights of a run with one capture point, id, that saw udps.

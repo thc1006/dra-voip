@@ -66,10 +66,12 @@ func events(ins []runjson.Injection, c judge.Direction, l judge.Legs, s sights, 
 // negative judges the network side of each observed injection that cuts
 // call c, with legs l through relay: the arrival column at the
 // receiver's capture point in s, the delivery column of a block there and
-// at the sender's, and whether the sender kept sending to the relay from
-// E_max to half a second before bye, c's BYE, at the sender's. hs is the
-// run's capture health. In G0b the delivery column is read at the hosts'
-// taps, not at the VMs' captures on any interface, which runs lack.
+// at the sender's, upstream of the block, with the sender's packet seen
+// past the block at the relay's in G0b, and whether the sender kept
+// sending to the relay from E_max to half a second before bye, c's BYE,
+// at the sender's. hs is the run's capture health. The delivery column
+// lacks 8.1's third end, the receiving VM's capture on any interface,
+// which G0b runs do not take.
 func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direction, l judge.Legs, relay string, s sights, b oracle.Batch, bye time.Time) []judge.Judgment {
 	var out []judge.Judgment
 	for _, in := range ins {
@@ -98,7 +100,9 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 					legs = slices.Concat(s.legs[from], legs)
 					points = append(points, judge.Point{ID: from, Health: pointHealth(hs, from), Need: need})
 				}
-				delivery = &judge.Column{Verdicts: judge.Delivery(legs, judge.Sight{Point: from, Dst: up}, recv, inj), Points: points}
+				// G0a sees past its block only at the receiver's point.
+				past := judge.Sight{Point: s.hosts[relay], Dst: up}
+				delivery = &judge.Column{Verdicts: judge.Delivery(slices.Concat(legs, s.legs[past.Point]), judge.Sight{Point: from, Dst: up}, past, recv, inj), Points: points}
 			}
 			out = append(out, judge.NegativeNetwork(d, arrival, delivery, inj, 0)...)
 			if bye.IsZero() {
