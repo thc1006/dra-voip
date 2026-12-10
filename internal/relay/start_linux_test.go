@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -36,13 +37,19 @@ import (
 const epoch = "0123456789abcdef0123456789abcdef"
 
 // node answers each AuthorizeStart with the next of replies, the last one
-// again when they run out; a nil reply never answers, and a dial error
-// fails the dial. It records when each dial happened.
+// again when they run out; a nil reply never answers, a late reply answers
+// after its delay, and a dial error fails the dial. It records when each
+// dial happened.
 type node struct {
 	replies []any
 	dials   []time.Duration
 	start   time.Time
 	held    net.Conn // the server side of the last connection
+}
+
+type late struct {
+	after time.Duration
+	r     authority.Reply
 }
 
 func (n *node) dial(context.Context) (net.Conn, error) {
@@ -56,6 +63,10 @@ func (n *node) dial(context.Context) (net.Conn, error) {
 	go func() {
 		if _, err := bufio.NewReader(server).ReadSlice('\n'); err != nil || r == nil {
 			return
+		}
+		if l, ok := r.(late); ok {
+			time.Sleep(l.after)
+			r = l.r
 		}
 		_, _ = server.Write(authority.EncodeReply(r.(authority.Reply)))
 	}()
@@ -92,6 +103,26 @@ func TestRetryBudget(t *testing.T) {
 		if last := n.dials[len(n.dials)-1]; last != 117500*time.Millisecond {
 			t.Errorf("last attempt at %v", last)
 		}
+	})
+}
+
+func TestLateReplyAfterBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		busy := slices.Repeat([]any{reply(authority.Unavailable, "external lock busy")}, 26)
+		n := &node{replies: append(busy, late{20 * time.Second, reply(authority.OK, "")}), start: time.Now()}
+		c, _, err := Authorize(t.Context(), n.dial)
+		took := time.Since(n.start)
+		if err == nil {
+			_ = c.Close()
+		}
+		if last := n.dials[len(n.dials)-1]; last != 117500*time.Millisecond {
+			t.Errorf("last attempt at %v", last)
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) || took != retryBudget {
+			t.Errorf("%v after %v, want a timeout after %v", err, took, retryBudget)
+		}
+		// Let the late reply find the connection closed.
+		time.Sleep(time.Minute)
 	})
 }
 

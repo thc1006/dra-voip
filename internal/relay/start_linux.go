@@ -38,13 +38,16 @@ const (
 )
 
 // Authorize asks dra-voip-node for an epoch on connections from dial. It
-// retries Unavailable and failed connections; any other result ends it.
-// The connection it returns holds the epoch while it stays open.
+// retries Unavailable and failed connections; any other result ends it,
+// and so does the end of retryBudget or of ctx's deadline, even during an
+// attempt. The connection it returns holds the epoch while it stays open.
 func Authorize(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, string, error) {
 	end := time.Now().Add(retryBudget)
+	actx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
 	wait := firstRetry
 	for {
-		c, r, err := AuthorizeOnce(ctx, dial)
+		c, r, err := AuthorizeOnce(actx, dial)
 		if err == nil && r.Result == authority.OK {
 			return c, r.Epoch, nil
 		}
@@ -70,14 +73,18 @@ func Authorize(ctx context.Context, dial func(context.Context) (net.Conn, error)
 }
 
 // AuthorizeOnce sends one AuthorizeStart and reads the reply within
-// authority.RequestTimeout.
+// authority.RequestTimeout and before ctx's deadline.
 func AuthorizeOnce(ctx context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, authority.Reply, error) {
 	var r authority.Reply
 	c, err := dial(ctx)
 	if err != nil {
 		return nil, r, err
 	}
-	if err := c.SetDeadline(time.Now().Add(authority.RequestTimeout)); err != nil {
+	deadline := time.Now().Add(authority.RequestTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := c.SetDeadline(deadline); err != nil {
 		return c, r, err
 	}
 	if _, err := c.Write(authority.EncodeRequest(authority.Request{V: 1, Op: authority.OpAuthorizeStart})); err != nil {
