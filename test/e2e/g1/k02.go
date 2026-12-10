@@ -127,3 +127,45 @@ func WrongNode(m Made, w Waiter, events []corev1.Event, held map[string]int, a, 
 	}
 	return c.done()
 }
+
+// Placed is a relay of K02 that may run only on Node, as it was once
+// Ready; Ready is false when it was not Ready in time.
+type Placed struct {
+	Relay
+	Name, Node string
+	Ready      bool
+}
+
+// NodeBinding judges k02-node-binding: voip-controller made relay m as
+// made checks it, and each relay runs on its node with a device that a
+// slice of that node publishes. A claim that held a's block when m was
+// listed voids it, and then only made is judged.
+func NodeBinding(m Made, held map[string]int, a string, relays []Placed, published []resourceapi.ResourceSlice) Observation {
+	c := check{kind: "k02-node-binding"}
+	c.made(m)
+	if held[a] != 0 {
+		c.voidf("precondition", "%s had %d claims when %s was listed, not none", a, held[a], m.Name)
+	}
+	if len(c.void) > 0 {
+		return c.done()
+	}
+	for _, r := range relays {
+		if !r.Ready {
+			c.fail("%s was not Ready within 300 s", r.Name)
+			continue
+		}
+		if r.Pod.Spec.NodeName != r.Node {
+			c.fail("%s runs on %s, not on %s", r.Name, r.Pod.Spec.NodeName, r.Node)
+		}
+		al := r.Claim.Status.Allocation
+		if al == nil || len(al.Devices.Results) != 1 {
+			c.fail("claim %s of %s is not allocated one device", r.Claim.UID, r.Name)
+			continue
+		}
+		d := al.Devices.Results[0]
+		if n := nodeOf(published, d); n != r.Pod.Spec.NodeName {
+			c.fail("%s runs on %s with %s/%s, which a slice of %q publishes", r.Name, r.Pod.Spec.NodeName, d.Pool, d.Device, n)
+		}
+	}
+	return c.done()
+}

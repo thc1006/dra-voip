@@ -110,3 +110,44 @@ func TestHolders(t *testing.T) {
 		t.Errorf("got %v, want worker2 holding 1 and 1 claim of a device no slice publishes", got)
 	}
 }
+
+func TestNodeBinding(t *testing.T) {
+	placed := func(name, node, pool, device string) Placed {
+		r := running(name, pool, device)
+		r.Pod.Spec.NodeName = node
+		return Placed{Relay: r, Name: name, Node: node, Ready: true}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Made, map[string]int, []Placed)
+		want   runjson.JudgmentResult
+	}{
+		{"each on its node", func(*Made, map[string]int, []Placed) {}, "holds"},
+		{"a held when relay-a was listed", func(_ *Made, h map[string]int, _ []Placed) { h["worker"] = 1 }, "void"},
+		{"a held and relay-a never Ready", func(_ *Made, h map[string]int, p []Placed) {
+			h["worker"] = 1
+			p[1].Ready = false
+		}, "void"},
+		{"relay-a without affinity", func(m *Made, _ map[string]int, _ []Placed) { m.Pod.Spec.Affinity = nil }, "fail"},
+		{"relay-b never Ready", func(_ *Made, _ map[string]int, p []Placed) { p[0].Ready = false }, "fail"},
+		{"relay-a on b with b's device", func(_ *Made, _ map[string]int, p []Placed) {
+			p[1] = placed("relay-a", "worker2", "worker2", "b0")
+			p[1].Node = "worker"
+		}, "fail"},
+		{"relay-b with a's device", func(_ *Made, _ map[string]int, p []Placed) {
+			p[0].Claim.Status.Allocation.Devices.Results[0].Pool = "worker"
+			p[0].Claim.Status.Allocation.Devices.Results[0].Device = "a0"
+		}, "fail"},
+		{"relay-a with a device no slice publishes", func(_ *Made, _ map[string]int, p []Placed) {
+			p[1].Claim.Status.Allocation.Devices.Results[0].Device = "a9"
+		}, "fail"},
+	} {
+		m := made("relay-a", "worker")
+		relays := []Placed{placed("relay-b", "worker2", "worker2", "b0"), placed("relay-a", "worker", "worker", "a0")}
+		h := map[string]int{}
+		tc.change(&m, h, relays)
+		if o := NodeBinding(m, h, "worker", relays, k02Slices); o.Result != tc.want {
+			t.Errorf("%s: got %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
