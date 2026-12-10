@@ -200,7 +200,8 @@ func wrapperSignals(name string) []string {
 // run stopped before its captures has none.
 func bridgeCapture(dir string, t runjson.Tools) ([]runjson.Capture, error) {
 	var cr g0a.CaptureRecord
-	b, err := os.ReadFile(filepath.Join(dir, bridgeRecord))
+	_, _, _, record := captureFiles(dir, lab.MediaBridge)
+	b, err := os.ReadFile(record)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -834,7 +835,7 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	list = append(list, fileEntry{"bridge-pcap", "pcap", "capture/bridge.pcap"}, fileEntry{"bridge-stderr", "tcpdump-stderr", "capture/tcpdump.stderr"})
 	// The analyzer's capture points, which its judgments name.
 	for _, vm := range lab.G0b().Names() {
-		pcap, _, _ := captureFiles("", lab.MediaTap(vm))
+		pcap, _, _, _ := captureFiles("", lab.MediaTap(vm))
 		list = append(list, fileEntry{tapID(vm), "pcap", pcap})
 	}
 	list = append(list, fileEntry{"kamailio-cfg", "kamailio-cfg", "kamailio/g0.cfg"},

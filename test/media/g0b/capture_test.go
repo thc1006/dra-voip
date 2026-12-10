@@ -176,15 +176,18 @@ func TestHostTcpdumpExitCode(t *testing.T) {
 			t.Errorf("%s: %v", f, err)
 		}
 	}
-	// The bridge's times and command line, for run.json.
-	var cr g0a.CaptureRecord
-	b, err := os.ReadFile(filepath.Join(dir, bridgeRecord))
-	if err == nil {
-		err = json.Unmarshal(b, &cr)
-	}
-	if err != nil || cr.Start.IsZero() || cr.End.Before(cr.Start) || cr.Stop.ExitCode != 3 ||
-		!slices.Contains(cr.Argv, "--immediate-mode") || !slices.Contains(cr.Argv, lab.MediaBridge) {
-		t.Errorf("%s: %+v, %v", bridgeRecord, cr, err)
+	// Each capture's times and command line, for run.json.
+	for _, iface := range CaptureIfaces(lab.G0b()) {
+		var cr g0a.CaptureRecord
+		_, _, _, record := captureFiles(dir, iface)
+		b, err := os.ReadFile(record)
+		if err == nil {
+			err = json.Unmarshal(b, &cr)
+		}
+		if err != nil || cr.Start.IsZero() || cr.SignalAt.Before(cr.Start) || cr.End.Before(cr.SignalAt) || cr.Stop.ExitCode != 3 ||
+			!slices.Contains(cr.Argv, "--immediate-mode") || !slices.Contains(cr.Argv, iface) {
+			t.Errorf("%s: %+v, %v", record, cr, err)
+		}
 	}
 }
 

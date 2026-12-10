@@ -864,7 +864,8 @@ func TestEvidenceBridgeCapture(t *testing.T) {
 		t.Errorf("a run without the bridge's record: %v, %+v", err, r.Captures)
 	}
 	start := s.Start.Add(5 * time.Second)
-	writeFile(t, filepath.Join(rc.Dir, bridgeRecord), fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
+	_, _, _, record := captureFiles(rc.Dir, lab.MediaBridge)
+	writeFile(t, record, fmt.Sprintf(`{"Start":%q,"SignalAt":%q,"End":%q,"Argv":["sudo","tcpdump","--immediate-mode"]}`,
 		start.Format(time.RFC3339Nano), start.Add(time.Minute).Format(time.RFC3339Nano), start.Add(61*time.Second).Format(time.RFC3339Nano)))
 	r, err := Evidence(s, d, rc, evidenceCall)
 	if err != nil || len(r.Captures) != 1 {

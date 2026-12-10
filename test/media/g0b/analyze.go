@@ -98,7 +98,7 @@ func analysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input 
 	cp, _ := l.HostOf("kamailio")
 	vms := slices.DeleteFunc(l.Names(), func(vm string) bool { return vm == cp.Name })
 	for _, vm := range append([]string{cp.Name}, vms...) {
-		pcap, _, _ := captureFiles("", lab.MediaTap(vm))
+		pcap, _, _, _ := captureFiles("", lab.MediaTap(vm))
 		in.Points = append(in.Points, offline.Point{ID: tapID(vm), Path: pcap})
 	}
 	var hosts []string
