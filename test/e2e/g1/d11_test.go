@@ -211,3 +211,62 @@ func TestNoNewAllocation(t *testing.T) {
 		}
 	}
 }
+
+func d11Replay() Replay {
+	return Replay{UID: "r1", Revoked: true, Reply: []byte(`{"claims":{"r1":{"error":"ClaimRevoked: claim r1 was unprepared"}}}`), Checked: true}
+}
+
+func TestRevokedReplayRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Replay)
+		want   runjson.JudgmentResult
+	}{
+		{"refused as revoked", func(*Replay) {}, "holds"},
+		{"prepared", func(r *Replay) {
+			r.Reply = []byte(`{"claims":{"r1":{"devices":[{"cdi_device_ids":["dra.voip/endpoint=claim-r1"]}]}}}`)
+		}, "fail"},
+		{"another reason", func(r *Replay) { r.Reply = []byte(`{"claims":{"r1":{"error":"BlockHeld: no"}}}`) }, "fail"},
+		{"a spec left", func(r *Replay) { r.Spec = true }, "fail"},
+		{"no reply", func(r *Replay) { r.Reply = nil }, "void"},
+		{"not revoked before the reset", func(r *Replay) { r.Revoked = false }, "void"},
+		{"not revoked before the reset, then prepared", func(r *Replay) {
+			r.Revoked, r.Reply = false, []byte(`{"claims":{"r1":{"devices":[{"cdi_device_ids":["dra.voip/endpoint=claim-r1"]}]}}}`)
+		}, "void"},
+		{"not checked for what is left", func(r *Replay) { r.Checked = false }, "void"},
+	} {
+		r := d11Replay()
+		tc.change(&r)
+		if o := RevokedReplayRejected(r); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
+
+func d11Forcing() Forcing {
+	return Forcing{Block: "ep-1", State: "Quarantined", UID: "n1", Written: "ep-1", Checked: true,
+		Results: []string{"error: retry: BlockHeld: block ep-1 is held by claim c1", "error: BlockNotAvailable: block ep-1 is Quarantined"}}
+}
+
+func TestQuarantinedRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Forcing)
+		want   runjson.JudgmentResult
+	}{
+		{"held and not available", func(*Forcing) {}, "holds"},
+		{"prepared", func(f *Forcing) { f.Results = append(f.Results, "dra.voip/endpoint=claim-n1") }, "fail"},
+		{"another reason", func(f *Forcing) { f.Results = []string{"error: ClaimRevoked: no"} }, "fail"},
+		{"not quarantined", func(f *Forcing) { f.State = "Starting" }, "fail"},
+		{"a holder left", func(f *Forcing) { f.Holder = true }, "fail"},
+		{"no Prepare", func(f *Forcing) { f.Results = nil }, "void"},
+		{"another device", func(f *Forcing) { f.Written = "ep-2" }, "void"},
+		{"state.db not read", func(f *Forcing) { f.State, f.Checked = "", false }, "void"},
+	} {
+		f := d11Forcing()
+		tc.change(&f)
+		if o := QuarantinedRejected(f); o.Result != tc.want {
+			t.Errorf("%s: %s %q, want %s", tc.name, o.Result, o.Reasons, tc.want)
+		}
+	}
+}
