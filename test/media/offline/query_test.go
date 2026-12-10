@@ -79,7 +79,7 @@ func TestQueriedFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ng", "query.bencode"), []byte(reply[:20]), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-a.bencode"), []byte(reply[:20]), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	js = queried(dir, []judge.Direction{c}, legs, nil, "bridge", false)
@@ -105,11 +105,28 @@ func TestQueriedFileKeepsFailure(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "ng", "query.bencode"), []byte(reply[:20]), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-a.bencode"), []byte(reply[:20]), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	js := queried(dir, []judge.Direction{c}, legs, []rtp.Leg{in, out}, "bridge", false)
 	if len(js) != 2 || js[0].Result != judge.Fail || len(js[0].Notes) == 0 || js[1].Result != judge.Void {
 		t.Errorf("reply cut short, a payload differs: %+v, want a failure with a note, then void", js)
+	}
+}
+
+// TestQueriedEachCall judges each call from its own reply.
+func TestQueriedEachCall(t *testing.T) {
+	ab, cd := judge.Direction{CallID: "c1", From: "ua-a", To: "ua-b"}, judge.Direction{CallID: "c2", From: "ua-c", To: "ua-d"}
+	legs := map[string]callLegs{"c1": {caller: "ua-a", callee: "ua-b"}, "c2": {caller: "ua-c", callee: "ua-d"}}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "ng"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ng", "query-ua-c.bencode"), []byte(reply), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	js := queried(dir, []judge.Direction{ab, cd}, legs, nil, "bridge", false)
+	if len(js) != 2 || js[0].Direction != cd || js[0].Result != judge.Fail || !reflect.DeepEqual(js[0].Evidence, []string{"bridge", "ua-c-ng-query"}) {
+		t.Errorf("only ua-c's reply: %+v, want two judgments of ua-c's call from ua-c-ng-query", js)
 	}
 }

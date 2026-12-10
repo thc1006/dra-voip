@@ -469,8 +469,8 @@ func TestRunItemSelfTest5(t *testing.T) {
 	callsInOrder(t, c, run("ua-a "), "connected", "sleep 5s", "run --rm --pull=never --name dravoip-g0a-ngquery ", "call ended")
 	argvHas(t, c, "run --rm --pull=never --name dravoip-g0a-ngquery ", "--network container:dravoip-g0a-relay-1 ",
 		"-v "+bins.Ngquery+":/usr/local/bin/ngquery:ro ", " ngquery -ng 10.77.10.11:25001 -call-id c1")
-	if b, err := os.ReadFile(filepath.Join(dir, QueryFile)); string(b) != "d6:result2:oke" {
-		t.Errorf("%s: %q, %v", QueryFile, b, err)
+	if b, err := os.ReadFile(filepath.Join(dir, QueryFile("ua-a"))); string(b) != "d6:result2:oke" {
+		t.Errorf("%s: %q, %v", QueryFile("ua-a"), b, err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "kamailio/g0-variant.cfg")); err != nil || !strings.Contains(string(b), "force-transcoding") {
 		t.Errorf("g0-variant.cfg %q, %v; want force-transcoding", b, err)

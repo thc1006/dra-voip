@@ -128,43 +128,45 @@ func bdecode(b []byte, i int) (any, int, error) {
 	return nil, i, fmt.Errorf("bencode: unexpected %q at %d", b[i], i)
 }
 
-// queried judges, for the run in dir with a reply to an NG query, that
-// the relay did not transcode either direction of each call cs, with
-// legs, as capture point point saw its RTP, groups. Without the reply,
-// the judgment is void if need is set, and not made otherwise.
+// queried judges, for the run in dir with a reply to an NG query of
+// each call cs, that the relay did not transcode either direction of the
+// call, with legs, as capture point point saw its RTP, groups. Without a
+// call's reply, its judgments are void if need is set, and not made
+// otherwise.
 func queried(dir string, cs []judge.Direction, legs map[string]callLegs, groups []rtp.Leg, point string, need bool) []judge.Judgment {
-	b, err := os.ReadFile(filepath.Join(dir, g0a.QueryFile))
-	missing := errors.Is(err, fs.ErrNotExist)
-	if missing && !need {
-		return nil
-	}
-	var q judge.Query
-	if missing {
-		err = errors.New("missing")
-	} else if err == nil {
-		q, err = parseQuery(b)
-	}
 	var out []judge.Judgment
 	for _, c := range cs {
 		l, ok := legs[c.CallID]
 		if !ok {
 			continue
 		}
+		file := g0a.QueryFile(c.From)
+		b, err := os.ReadFile(filepath.Join(dir, file))
+		missing := errors.Is(err, fs.ErrNotExist)
+		if missing && !need {
+			continue
+		}
+		var q judge.Query
+		if missing {
+			err = errors.New("missing")
+		} else if err == nil {
+			q, err = parseQuery(b)
+		}
 		back := judge.Direction{CallID: c.CallID, From: c.To, To: c.From}
 		for _, d := range []struct {
 			dir      judge.Direction
 			up, down netip.AddrPort
 		}{{c, l.RelayForCaller.RTP, l.Callee.RTP}, {back, l.RelayForCallee.RTP, l.Caller.RTP}} {
-			j := judge.Transcoding(d.dir, groups, point, d.up, d.down, q, point, "ng-query")
+			j := judge.Transcoding(d.dir, groups, point, d.up, d.down, q, point, c.From+"-ng-query")
 			if missing {
 				j.Evidence = []string{point}
 			}
 			// A payload that differs past the relay fails without the reply.
 			switch {
 			case err != nil && j.Result == judge.Fail:
-				j.Notes = append(j.Notes, g0a.QueryFile+": "+err.Error())
+				j.Notes = append(j.Notes, file+": "+err.Error())
 			case err != nil:
-				j.Result, j.Reasons = judge.Void, []string{judge.ObservationNGQuery.Reason(g0a.QueryFile + ": " + err.Error())}
+				j.Result, j.Reasons = judge.Void, []string{judge.ObservationNGQuery.Reason(file + ": " + err.Error())}
 			}
 			out = append(out, j)
 		}

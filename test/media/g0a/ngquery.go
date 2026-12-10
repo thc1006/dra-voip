@@ -31,8 +31,9 @@ import (
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
-// QueryFile holds relay-1's reply to self-test 5's query, as ngquery wrote it.
-const QueryFile = "ng/query.bencode"
+// QueryFile is where a run keeps the reply to its query of the relay of
+// the call caller places, as ngquery wrote it.
+func QueryFile(caller string) string { return "ng/query-" + caller + ".bencode" }
 
 // QueryAfter is when self-test 5 queries relay-1, and self-test 4b starts
 // its foreign RTP, after the connect.
@@ -111,8 +112,9 @@ func (r *runner) query(ctx context.Context, c Call, bin string) error {
 		r.problem(fmt.Sprintf("query %s: %v", relay.Name, err))
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Join(r.dir, filepath.Dir(QueryFile)), 0o755); err != nil {
-		return r.step("write "+QueryFile, err)
+	file := QueryFile(c.Caller)
+	if err := os.MkdirAll(filepath.Join(r.dir, filepath.Dir(file)), 0o755); err != nil {
+		return r.step("write "+file, err)
 	}
-	return r.step("write "+QueryFile, os.WriteFile(filepath.Join(r.dir, QueryFile), out, 0o644))
+	return r.step("write "+file, os.WriteFile(filepath.Join(r.dir, file), out, 0o644))
 }

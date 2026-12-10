@@ -446,6 +446,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 	var uas []string
 	for _, c := range calls {
 		uas = append(uas, c.Caller, c.Callee)
+		list = append(list, entry{c.Caller + "-ng-query", "ng-query", QueryFile(c.Caller)})
 	}
 	for _, ua := range uas {
 		list = append(list, entry{ua + "-wav", "wav", ua + "/out/rec.wav"}, entry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
@@ -466,7 +467,7 @@ func evidenceFiles(dir string, calls ...Call) ([]runjson.File, error) {
 		entry{"kamailio-variant", "kamailio-cfg", "kamailio/g0-variant.cfg"},
 		entry{"call-params", "call-params", CallFile}, entry{"analysis", "analysis", analysis.File},
 		entry{"relay-1-state", "container-state", "injections/relay-1-state.json"},
-		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"}, entry{"ng-query", "ng-query", QueryFile})
+		entry{"relay-1-events", "container-events", "injections/relay-1-events.txt"})
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*.log"))
 	if err != nil {
 		return nil, err

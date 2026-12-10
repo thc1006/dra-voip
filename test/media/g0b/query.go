@@ -30,21 +30,22 @@ import (
 // queryID names self-test 5's query of relay-1 among a run's timed steps.
 const queryID = "query"
 
-// queryRelay asks relay-1 about the call of callID with the ngquery in
-// tools on relay-1's VM, and keeps the reply in g0a.QueryFile (self-test
-// 5). Sent on that VM, the query does not cross the lab bridge, where it
+// queryRelay asks relay-1 about the call of callID, which caller places,
+// with the ngquery in tools on relay-1's VM, and keeps the reply in the
+// call's g0a.QueryFile (self-test 5). Sent on that VM, the query does not cross the lab bridge, where it
 // would count as Kamailio's NG.
-func queryRelay(ctx context.Context, d Deps, rc RunContext, tools, callID string) error {
+func queryRelay(ctx context.Context, d Deps, rc RunContext, tools, caller, callID string) error {
 	relay := d.Topology.Relays[0]
 	vm, err := d.Lab.HostOf(relay.Name)
 	if err != nil {
 		return err
 	}
-	out, err := d.vm(ctx, vm.Name, path.Join(tools, "ngquery"), "-ng", netip.AddrPortFrom(relay.IP, relay.NGPort).String(), "-call-id", callID)
+	ng := netip.AddrPortFrom(relay.IP, relay.NGPort).String()
+	out, err := d.vm(ctx, vm.Name, path.Join(tools, "ngquery"), "-ng", ng, "-call-id", callID)
 	if err != nil {
 		return fmt.Errorf("query %s: %w", relay.Name, err)
 	}
-	file := filepath.Join(rc.Dir, g0a.QueryFile)
+	file := filepath.Join(rc.Dir, g0a.QueryFile(caller))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
