@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -133,12 +135,13 @@ func TestAddBlockHeldBack(t *testing.T) {
 		retired, clean bool // testBlock
 		udp            sockdiag.Dump
 		added          bool
+		collides       bool // gets a BlockNotPublished Event
 	}{
-		{"socket on its media", 20256, false, false, gateDump("10.77.0.11:20300", 77), false},
-		{"scan incomplete", 20256, false, false, sockdiag.Dump{}, false},
-		{"media of testBlock", 20128, false, false, done, false},
-		{"media of testBlock, retired unclean", 20128, true, false, done, false},
-		{"media of testBlock, retired clean", 20128, true, true, done, true},
+		{"socket on its media", 20256, false, false, gateDump("10.77.0.11:20300", 77), false, false},
+		{"scan incomplete", 20256, false, false, sockdiag.Dump{}, false, false},
+		{"media of testBlock", 20128, false, false, done, false, true},
+		{"media of testBlock, retired unclean", 20128, true, false, done, false, true},
+		{"media of testBlock, retired clean", 20128, true, true, done, true, false},
 	} {
 		tn := newTestNode(t)
 		eo, b := grownEO(t, c.media)
@@ -162,7 +165,26 @@ func TestAddBlockHeldBack(t *testing.T) {
 		if gen := tn.api.eo.Status.Generation; c.added != (gen == 1) {
 			t.Errorf("%s: record at generation %d", c.name, gen)
 		}
+		if got := tn.notPublished(t); c.collides != (len(got) == 1 && strings.Contains(got[0], endpoint.DeviceName(b))) {
+			t.Errorf("%s: BlockNotPublished Events %q, want one naming %s: %v", c.name, got, endpoint.DeviceName(b), c.collides)
+		}
 	}
+}
+
+// notPublished returns the messages of the BlockNotPublished Events.
+func (tn *testNode) notPublished(t *testing.T) []string {
+	t.Helper()
+	list, err := tn.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range list.Items {
+		if ev.Reason == "BlockNotPublished" && ev.InvolvedObject.Name == tn.NodeName {
+			out = append(out, ev.Message)
+		}
+	}
+	return out
 }
 
 // A block held back holds back only the later blocks that collide with
@@ -187,6 +209,9 @@ func TestAddBlocksLaterHeldBack(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "waits") {
 		t.Errorf("AddBlocks = %v, want the socket and the overlapping block's wait", err)
+	}
+	if got := tn.notPublished(t); len(got) != 1 || !strings.Contains(got[0], endpoint.DeviceName(overlaps)) {
+		t.Errorf("BlockNotPublished Events %q, want one naming %s", got, endpoint.DeviceName(overlaps))
 	}
 }
 

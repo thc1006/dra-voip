@@ -95,7 +95,8 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 	if err := n.selfCheck(ctx); err != nil {
 		return err
 	}
-	d := Driver{events: publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)}
+	n.kubeEvents = publish.NewNodeEvents(cfg.Kube.CoreV1(), n.NodeName)
+	d := Driver{events: n.kubeEvents}
 	// The node registers once a round found no record of its own or
 	// rebuilt the held claims' files of its record (design L227).
 	concluded := false

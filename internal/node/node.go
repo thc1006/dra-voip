@@ -32,6 +32,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -64,6 +65,8 @@ type Node struct {
 	Packets func(ctx context.Context, block string) (uint64, error)
 	// SelfCheck is hostcheck.SelfCheck outside tests.
 	SelfCheck func(context.Context) hostcheck.Report
+	// kubeEvents sends the Events about the node's Node.
+	kubeEvents *publish.NodeEvents
 
 	mu      sync.Mutex
 	uids    map[string]*locks.Lock

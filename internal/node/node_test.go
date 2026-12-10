@@ -33,6 +33,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/thc1006/dra-voip/internal/events"
 	"github.com/thc1006/dra-voip/internal/files"
@@ -40,6 +41,7 @@ import (
 	"github.com/thc1006/dra-voip/internal/ids"
 	"github.com/thc1006/dra-voip/internal/locks"
 	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/publish"
 	"github.com/thc1006/dra-voip/internal/reconcile"
 	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
@@ -135,6 +137,7 @@ type testNode struct {
 	res   fakeRelayEpochs
 	bqs   fakeBlockQuarantines
 	dumps map[sockdiag.Proto]sockdiag.Dump // complete and empty if not set
+	kube  *fake.Clientset                  // holds kubeEvents' Events
 
 	// dumpsMu guards dumps, which the periodic scan of a running node reads.
 	dumpsMu sync.Mutex
@@ -155,6 +158,8 @@ func newTestNode(t *testing.T) *testNode {
 		}
 	}
 	n.Events = events.New(&tn.log, testUID, func() (int64, int64) { return 0, 0 })
+	tn.kube = fake.NewClientset()
+	n.kubeEvents = publish.NewNodeEvents(tn.kube.CoreV1(), n.NodeName)
 	n.Dump = func(_ context.Context, p sockdiag.Proto) (sockdiag.Dump, error) {
 		tn.dumpsMu.Lock()
 		defer tn.dumpsMu.Unlock()
