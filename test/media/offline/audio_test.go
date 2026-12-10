@@ -25,6 +25,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/align"
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/g711"
+	"github.com/thc1006/dra-voip/test/media/grid"
 	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/playfile"
@@ -346,5 +347,23 @@ func TestPreCells(t *testing.T) {
 		if j.Kind != judge.InjectionPreconditions || j.Result != tc.result || key != tc.key {
 			t.Errorf("%s: %s %s %v, want %s %q", tc.name, j.Kind, j.Result, j.Reasons, tc.result, tc.key)
 		}
+	}
+}
+
+// TestExcludesUnlocatedMarker excludes a marker that was received whole
+// but not located by the brackets of its frames, not by position -1.
+func TestExcludesUnlocatedMarker(t *testing.T) {
+	play := playfile.Spec{UA: "ua-a", Seconds: 2}
+	m0, m1 := playfile.MarkerStart(play, 0), playfile.MarkerStart(play, 1)
+	hits := []align.MarkerHit{{Second: 0, Content: m0, Pos: 400, Method: align.Exact}, {Second: 1, Content: m1, Pos: -1, Method: align.Unplaced}}
+	placed := []align.Placed{
+		{Content: m0 + playfile.MarkerSamples, Method: align.Exact, Pos: 560, Lo: 560, Hi: 560},
+		{Content: m1, Method: align.Bracketed, Pos: -1, Lo: 8100, Hi: 8500},
+		{Content: m1 + 80, Method: align.Bracketed, Pos: -1, Lo: 8180, Hi: 8580},
+	}
+	want := []grid.Exclude{{Span: grid.Span{From: 400, To: 560}}, {Span: grid.Span{From: 8100, To: 8580}, Bracket: true},
+		{Span: grid.Span{From: 8180, To: 8660}, Bracket: true}}
+	if got := excludes(play, hits, placed); !slices.Equal(got, want) {
+		t.Errorf("excludes = %+v, want %+v", got, want)
 	}
 }

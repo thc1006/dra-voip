@@ -327,13 +327,16 @@ func unread(d judge.Direction, h heard, event string, t time.Time) []string {
 func excludes(play playfile.Spec, hits []align.MarkerHit, placed []align.Placed) []grid.Exclude {
 	var out []grid.Exclude
 	for _, h := range hits {
+		if h.Pos < 0 {
+			continue
+		}
 		end := h.Content + playfile.MarkerSamples
 		exact := slices.ContainsFunc(placed, func(p align.Placed) bool { return p.Content == end && p.Method == align.Exact })
 		out = append(out, grid.Exclude{Span: grid.Span{From: h.Pos, To: h.Pos + playfile.MarkerSamples}, Spill: !exact})
 	}
 	for sec := range play.Seconds {
 		m := playfile.MarkerStart(play, sec)
-		if slices.ContainsFunc(hits, func(h align.MarkerHit) bool { return h.Content == m }) {
+		if slices.ContainsFunc(hits, func(h align.MarkerHit) bool { return h.Content == m && h.Pos >= 0 }) {
 			continue
 		}
 		for _, p := range placed {
