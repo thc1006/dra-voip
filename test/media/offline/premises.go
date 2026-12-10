@@ -32,13 +32,14 @@ import (
 // run.json r and its UAs' out directories show: the health hs of the
 // captures the premise rests on, what the injections' observers saw, what
 // a pjsua wrapper logged and a recording with no frames. end is the last
-// BYE of the calls, zero if one has none. A file missing shows nothing.
-func premises(dir string, r runjson.Run, hs []runjson.CaptureHealth, end time.Time) []baseline.Premise {
+// BYE of the calls, zero if one has none, and bye the BYE of the call the
+// injections cut. A file missing shows nothing.
+func premises(dir string, r runjson.Run, hs []runjson.CaptureHealth, end, bye time.Time) []baseline.Premise {
 	var out []baseline.Premise
 	if p, ok := captures(hs); ok {
 		out = append(out, p)
 	}
-	out = append(out, injected(r.Injections, end)...)
+	out = append(out, injected(r.Injections, end, bye)...)
 	var kill, stopCont, noFrames bool
 	for _, ua := range r.UAs {
 		b, _ := os.ReadFile(filepath.Join(dir, string(ua.Name), "out", "wrapper.log"))
@@ -96,11 +97,11 @@ func captures(hs []runjson.CaptureHealth) (baseline.Premise, bool) {
 }
 
 // injected returns the premises the observers of injections saw: pidwatch
-// saw the relay exit, or still running after end with the runtime showing
-// no exit either, nftclock loaded T5's rule at 3 s, its counter went up,
-// and it loaded the second rule too. Another injection not observed shows
-// nothing.
-func injected(injections []runjson.Injection, end time.Time) []baseline.Premise {
+// saw the relay exit before bye, so the stop cut the call, or still
+// running after end with the runtime showing no exit either, nftclock
+// loaded T5's rule at 3 s, its counter went up, and it loaded the second
+// rule too. Another injection not observed shows nothing.
+func injected(injections []runjson.Injection, end, bye time.Time) []baseline.Premise {
 	var out []baseline.Premise
 	seen := func(kind runjson.InjectionKind, observer string) *runjson.Injection {
 		for i, in := range injections {
@@ -110,7 +111,7 @@ func injected(injections []runjson.Injection, end time.Time) []baseline.Premise 
 		}
 		return nil
 	}
-	if seen("stop-relay", "pidwatch") != nil {
+	if in := seen("stop-relay", "pidwatch"); in != nil && in.EMax != nil && in.EMax.Before(bye) {
 		out = append(out, baseline.PremisePidwatchExit)
 	}
 	for _, in := range injections {

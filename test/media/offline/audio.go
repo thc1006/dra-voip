@@ -231,7 +231,8 @@ func negativeAudio(d judge.Direction, h heard, p oracle.Params, b oracle.Batch, 
 	levels := grid.Measure(h.wav, cells, p.Tone.Frequencies, p.Tone.Amplitude)
 	th := grid.Thresholds{CellDb: b.Detection.Cell.MidpointDb, SubDb: b.Detection.Subwindow.MidpointDb}
 	res := grid.Negative(cells, levels, peer, th, b.Q)
-	w := judge.NegativeWindow{From: inj.To, To: bye.Add(-500 * time.Millisecond), Cells: res.Participating, WAV: d.To + "-wav"}
+	span := judge.Upto(inj.To, bye.Add(-500*time.Millisecond))
+	w := judge.NegativeWindow{From: span.From, To: span.To, Cells: res.Participating, WAV: d.To + "-wav"}
 	j := judge.Judgment{Direction: d, Kind: judge.NegativeAudio, Result: judge.Holds, Evidence: evidence, EvidenceFrom: w.From, EvidenceTo: w.To}
 	switch {
 	case res.OverQ:

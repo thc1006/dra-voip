@@ -129,7 +129,7 @@ func TestT3NoStop(t *testing.T) {
 		in.DiedEvent = new(tc.died)
 		ins := []runjson.Injection{in}
 		js := events(ins, c, l, forwarded(t0.Add(tc.until)), b, 0, call)
-		seen := baseline.Seen{Judgments: js, Premises: append([]baseline.Premise{baseline.PremiseCapture}, injected(ins, call.To)...)}
+		seen := baseline.Seen{Judgments: js, Premises: append([]baseline.Premise{baseline.PremiseCapture}, injected(ins, call.To, call.To)...)}
 		o, why := baseline.Outcome(it, seen)
 		var notCounted []string
 		for _, r := range o.NotCounted {

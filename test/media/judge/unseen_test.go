@@ -196,6 +196,18 @@ func TestNotSeenPoints(t *testing.T) {
 	}
 }
 
+// TestNotSeenLateInjection voids a point whose need ends before it starts,
+// as when a stop came 40 s after the BYE, with its evidence running from
+// the BYE to the stop, which run.json needs.
+func TestNotSeenLateInjection(t *testing.T) {
+	p := judge.Point{ID: "bridge", Health: evidence.Assess(facts(true)), Need: judge.ArrivalInterval(sec(60), 20*time.Millisecond, sec(20))}
+	for _, j := range judge.NotSeen(judge.NegativeArrival, dir, judge.Seen{}, []judge.Point{p}) {
+		if j.EvidenceTo.Before(j.EvidenceFrom) || j.EvidenceFrom != sec(20) || j.EvidenceTo != sec(60.02) {
+			t.Errorf("%s %s from %v to %v, want from 20 s to 60.02 s", j.Kind, j.Result, j.EvidenceFrom, j.EvidenceTo)
+		}
+	}
+}
+
 // TestNotSeenMarkers judges a call to a wrong advertised address, which
 // has no control traffic: nothing seen holds with both markers and is void
 // without the one after.
@@ -227,5 +239,14 @@ func TestNotSeenNoPoints(t *testing.T) {
 	got := judge.NotSeen(judge.NegativeArrival, dir, judge.Seen{Definite: 1}, nil)
 	if len(got) != 2 || got[0].Result != judge.Fail || !reflect.DeepEqual(got[1], void) {
 		t.Errorf("a violation: %+v, want a fail and the void", got)
+	}
+}
+
+func TestUpto(t *testing.T) {
+	if got, want := judge.Upto(sec(8), sec(20)), (judge.Interval{From: sec(8), To: sec(20)}); got != want {
+		t.Errorf("Upto(8 s, 20 s) = %v, want %v", got, want)
+	}
+	if got, want := judge.Upto(sec(40), sec(19.5)), (judge.Interval{From: sec(40), To: sec(40)}); got != want {
+		t.Errorf("Upto(40 s, 19.5 s) = %v, want %v, empty", got, want)
 	}
 }

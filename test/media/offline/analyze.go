@@ -154,7 +154,11 @@ func Analyze(in Input) (Result, error) {
 			end = b
 		}
 	}
-	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, uaHealth(r, sight), end), Mix: mix}
+	var bye time.Time
+	if len(cs) > 0 {
+		bye = byes[cs[0].CallID]
+	}
+	s := baseline.Seen{Judgments: a.Judgments, Premises: premises(in.Dir, r, uaHealth(r, sight), end, bye), Mix: mix}
 	o, why := baseline.Outcome(in.Item, s)
 	return Result{a, s, o, why}, nil
 }

@@ -116,7 +116,8 @@ func negative(ins []runjson.Injection, hs []runjson.CaptureHealth, c judge.Direc
 					sent = append(sent, g.Packets...)
 				}
 			}
-			w := judge.NegativeWindow{From: inj.To, To: bye.Add(-500 * time.Millisecond)}
+			span := judge.Upto(inj.To, bye.Add(-500*time.Millisecond))
+			w := judge.NegativeWindow{From: span.From, To: span.To}
 			out = append(out, judge.SenderCells(d, w, sent, from))
 		}
 	}

@@ -36,7 +36,8 @@ const (
 	// PremisePidwatchRunning: pidwatch saw the relay run all through the
 	// call, and the runtime saw no exit.
 	PremisePidwatchRunning Premise = "pidwatch-running"
-	// PremisePidwatchExit: pidwatch saw the relay exit.
+	// PremisePidwatchExit: pidwatch saw the relay exit before the BYE of
+	// the call the stop cuts.
 	PremisePidwatchExit Premise = "pidwatch-exit"
 	// PremiseBothLoads: both rules of T5 port-block loaded.
 	PremiseBothLoads Premise = "both-loads"
