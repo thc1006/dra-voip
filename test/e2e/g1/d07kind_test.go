@@ -103,11 +103,30 @@ func (k *caseRun) d07(variant string) []Observation {
 	}
 	k.snapshot("3-back")
 	r.Record = k.logs()[worker]
-	obs := append([]Observation{FailClosed(r)}, d07Unmeasured(variant)...)
+	obs := append([]Observation{FailClosed(r)}, d07Unmeasured()...)
 	if variant == "corrupt" {
 		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
 	}
+	if _, err := k.c.kubectl("delete", "-n", "voip-ns1", "pod/relay-1", "--wait=false"); err != nil {
+		k.t.Fatal(err)
+	}
+	_, gone := waitFor(120*time.Second, func() bool { var p corev1.Pod; return k.get(&p, "-n", "voip-ns1", "pod", "relay-1") != nil })
+	k.snapshot("4-relay-1-deleted")
+	if variant == "corrupt" {
+		obs = append(obs, UnprepareAfterCorrupt(OldClaim{UID: string(rl.Claim.UID), Gone: gone, Journal: k.kubeletJournal(worker), Record: k.logs()[worker]}))
+	}
 	return obs
+}
+
+// kubeletJournal saves and returns kubelet's journal on node, with
+// microseconds and the time zone.
+func (k *caseRun) kubeletJournal(node string) string {
+	b, err := k.c.exec(node, "journalctl", "-u", "kubelet", "--no-pager", "-o", "short-iso-precise")
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save("kubelet-journal", "component-log", "logs/kubelet-"+node+"-iso.log", b)
+	return string(b)
 }
 
 // stale runs force-delete-window: while dra-voip-node is off node,

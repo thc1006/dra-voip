@@ -107,20 +107,12 @@ func FailClosed(r Recovery) Observation {
 	return c.done()
 }
 
-// d07Unmeasured returns, void, the observations of D07's file variant
+// d07Unmeasured returns, void, the observation of D07's file variants
 // that no step measures yet.
-func d07Unmeasured(variant string) []Observation {
-	kinds := []string{"d07-transfer-exit"}
-	if variant == "corrupt" {
-		kinds = append(kinds, "d07-unprepare-after-corrupt")
-	}
-	var obs []Observation
-	for _, k := range kinds {
-		c := check{kind: k}
-		c.voidf("observation-requirement", "no step measures it yet")
-		obs = append(obs, c.done())
-	}
-	return obs
+func d07Unmeasured() []Observation {
+	c := check{kind: "d07-transfer-exit"}
+	c.voidf("observation-requirement", "no step measures it yet")
+	return []Observation{c.done()}
 }
 
 // Archived is what D07's corrupt variant found after dra-voip-node came

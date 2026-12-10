@@ -18,7 +18,6 @@ package g1
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 
 	resourceapi "k8s.io/api/resource/v1"
@@ -91,19 +90,10 @@ func TestFailClosed(t *testing.T) {
 }
 
 func TestD07Unmeasured(t *testing.T) {
-	for variant, want := range map[string][]string{
-		"corrupt":           {"d07-transfer-exit void", "d07-unprepare-after-corrupt void"},
-		"removed-same-boot": {"d07-transfer-exit void"},
-	} {
-		r := VariantRun{Observations: append([]Observation{FailClosed(recovered())}, d07Unmeasured(variant)...)}
-		r.Judge()
-		var got []string
-		for _, o := range r.Observations[1:] {
-			got = append(got, o.Kind+" "+string(o.Result))
-		}
-		if !slices.Equal(got, want) || r.Verdict.Value != "INVALID" {
-			t.Errorf("%s: %v and %s, want %v and INVALID", variant, got, r.Verdict.Value, want)
-		}
+	r := VariantRun{Observations: append([]Observation{FailClosed(recovered())}, d07Unmeasured()...)}
+	r.Judge()
+	if o := r.Observations[1]; len(r.Observations) != 2 || o.Kind != "d07-transfer-exit" || o.Result != "void" || r.Verdict.Value != "INVALID" {
+		t.Errorf("%v and %s, want d07-transfer-exit void and INVALID", r.Observations[1:], r.Verdict.Value)
 	}
 }
 
