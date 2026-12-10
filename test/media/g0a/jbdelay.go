@@ -153,17 +153,18 @@ func crossCheck(d *runjson.JBDelay, dl judge.Delay) {
 }
 
 // MeasureJBDelay measures and decides T2's jitter buffer delay in run
-// directory dir of call c, whose injections stopped relay-1. What it could
-// not measure makes the delay invalid, with the reason.
-func MeasureJBDelay(dir string, c Call, injections []runjson.Injection) runjson.JBDelay {
+// directory dir of call c, whose injections stopped relay-1 and whose
+// play files have the phase seed picks. What it could not measure makes
+// the delay invalid, with the reason.
+func MeasureJBDelay(dir string, c Call, injections []runjson.Injection, seed uint64) runjson.JBDelay {
 	d := runjson.JBDelay{}
-	if err := measureJBDelay(&d, dir, c, injections); err != nil {
+	if err := measureJBDelay(&d, dir, c, injections, seed); err != nil {
 		d.Outcome, d.Reason = "invalid", err.Error()
 	}
 	return d
 }
 
-func measureJBDelay(d *runjson.JBDelay, dir string, c Call, injections []runjson.Injection) error {
+func measureJBDelay(d *runjson.JBDelay, dir string, c Call, injections []runjson.Injection, seed uint64) error {
 	i := slices.IndexFunc(injections, func(in runjson.Injection) bool { return in.Kind == "stop-relay" && in.Observed })
 	if i < 0 {
 		return errors.New("no observed stop of relay-1")
@@ -224,7 +225,7 @@ func measureJBDelay(d *runjson.JBDelay, dir string, c Call, injections []runjson
 	if err != nil {
 		return err
 	}
-	play, err := PlaySpec(t, c.Caller, c, 0, DefaultTone)
+	play, err := PlaySpec(t, c.Caller, c, seed, DefaultTone)
 	if err != nil {
 		return err
 	}

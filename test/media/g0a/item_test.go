@@ -154,13 +154,14 @@ func TestRunItemSelfTests(t *testing.T) {
 	}
 }
 
+// TestRunItemSelfTest4a also checks that the seed picks the tone's phase.
 func TestRunItemSelfTest4a(t *testing.T) {
 	dir := runDir(t)
-	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "selftest", "4a", 0); err != nil {
+	if _, err := runItem(t.Context(), m01Deps(t, m01Host(t)), dir, "r1", m01, testBins, "selftest", "4a", 37); err != nil {
 		t.Fatal(err)
 	}
 	for ua, mix := range map[string]*playfile.Mix{"ua-a": nil, "ua-b": {Freq: 1523, FromSecond: 5}} {
-		s, _ := PlaySpec(topology.G0a(), ua, m01, 0, DefaultTone)
+		s, _ := PlaySpec(topology.G0a(), ua, m01, 37, DefaultTone)
 		s.Mix = mix
 		_, got, err := wav.Read(filepath.Join(dir, ua, "in/tone.wav"))
 		if err != nil || !slices.Equal(got, playfile.Build(s)) {

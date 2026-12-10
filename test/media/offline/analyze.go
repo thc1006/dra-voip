@@ -124,7 +124,7 @@ func Analyze(in Input) (Result, error) {
 			var errs [2]error
 			h.play, errs[0] = g0a.PlaySpec(in.Topology, d.From, c, r.Seed.Value, tn)
 			if in.Item.CaseID == "selftest" && in.Item.Variant == "4a" && d.From == c.Callee {
-				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology))
+				h.play, errs[0] = g0a.MixedSpec(in.Topology, c, g0a.SelfTest4aMix(in.Topology), r.Seed.Value)
 			}
 			h.own, errs[1] = g0a.PlaySpec(in.Topology, d.To, c, r.Seed.Value, tn)
 			// A run with an injection has no PASS over the whole call.

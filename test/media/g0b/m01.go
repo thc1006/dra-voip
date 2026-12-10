@@ -130,7 +130,7 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 		return s, err
 	}
 	if su.mix != nil {
-		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix); err != nil {
+		if err := g0a.WriteMix(rc.Dir, d.Topology, c, *su.mix, 0); err != nil {
 			return s, err
 		}
 	}

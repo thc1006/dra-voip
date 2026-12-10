@@ -90,6 +90,7 @@ func RunItem(ctx context.Context, rt *containers.Runtime, td Tcpdump, dir, runID
 }
 
 func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, caseID, variant string, seed uint64) (Session, error) {
+	d.seed = seed
 	switch caseID {
 	case "crosstalk":
 		t := topology.G0a()

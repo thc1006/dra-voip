@@ -177,9 +177,9 @@ func WriteVariant(dir string, v kamailiocfg.Variant) error {
 }
 
 // WriteMix rewrites the play file of c's callee in run directory dir with
-// m mixed in.
-func WriteMix(dir string, t topology.Topology, c Call, m playfile.Mix) error {
-	s, err := MixedSpec(t, c, m)
+// m mixed in, at the phase seed picks.
+func WriteMix(dir string, t topology.Topology, c Call, m playfile.Mix, seed uint64) error {
+	s, err := MixedSpec(t, c, m, seed)
 	if err != nil {
 		return err
 	}
@@ -188,8 +188,8 @@ func WriteMix(dir string, t topology.Topology, c Call, m playfile.Mix) error {
 
 // MixedSpec returns the play file of c's callee with m mixed in, as
 // WriteMix writes it.
-func MixedSpec(t topology.Topology, c Call, m playfile.Mix) (playfile.Spec, error) {
-	s, err := PlaySpec(t, c.Callee, c, 0, DefaultTone)
+func MixedSpec(t topology.Topology, c Call, m playfile.Mix, seed uint64) (playfile.Spec, error) {
+	s, err := PlaySpec(t, c.Callee, c, seed, DefaultTone)
 	s.Mix = &m
 	return s, err
 }

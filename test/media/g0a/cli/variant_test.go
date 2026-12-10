@@ -81,7 +81,7 @@ func TestVariantT1(t *testing.T) {
 	}
 	b, _ := os.ReadFile(oracleFile)
 	o := in.Outcome
-	if in.CaseID != "T1" || in.Variant != "200ms" || in.Purpose != "baseline" || in.Seed.Value != 7 ||
+	if in.CaseID != "T1" || in.Variant != "200ms" || in.Purpose != "baseline" || in.Seed.Value != 7 || !slices.Equal(in.Seed.Controls, []runjson.SeedControl{"tone-phase"}) ||
 		in.OracleSHA256 != runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b))) || o == nil || o.Declared != "condition" || o.Holds {
 		t.Errorf("evidence input %+v, outcome %+v", in, o)
 	}
@@ -177,7 +177,7 @@ func TestVariantT2JBDelay(t *testing.T) {
 		return r, err
 	}
 	var measured []runjson.Injection
-	measureJBDelay = func(_ string, _ g0a.Call, in []runjson.Injection) runjson.JBDelay {
+	measureJBDelay = func(_ string, _ g0a.Call, in []runjson.Injection, _ uint64) runjson.JBDelay {
 		measured = in
 		return runjson.JBDelay{Outcome: "undetermined", Reason: "x"}
 	}

@@ -92,8 +92,9 @@ and run.json has the injection.
 variant runs the m01 call of 20s as item C, variant V, of the G0 baseline
 and writes the run's record to DIR/run.json, as a baseline run with the
 item's declared outcome and FILE's sha256. FILE is an oracle-v1.json; it
-need not be approved yet. N is random by default and picks how long after
-ua-a is ready ua-c starts, 0 to 500 ms, in crosstalk. The outcome holds
+need not be approved yet. N is random by default and picks the phase of
+the play files' tone and, in crosstalk, how long after ua-a is ready
+ua-c starts, 0 to 500 ms. The outcome holds
 only once the run is judged, which g0run does not do yet. It writes the
 run check to DIR/checks.txt and stdout. Items it runs: crosstalk with
 variant different-relay, in which ua-c calls ua-d through relay-2 during
@@ -210,9 +211,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		outcome, _ := baseline.Outcome(o.item, baseline.Seen{})
 		outcome.Reasons, outcome.NotCounted = []runjson.Reason{runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))}, nil
 		in.CaseID, in.Variant, in.Purpose = o.item.CaseID, o.item.Variant, "baseline"
-		in.Seed, in.OracleSHA256, in.Outcome = &runjson.Seed{Value: o.seed}, runjson.SHA256(sum), &outcome
+		in.Seed, in.OracleSHA256, in.Outcome = &runjson.Seed{Value: o.seed, Controls: []runjson.SeedControl{"tone-phase"}}, runjson.SHA256(sum), &outcome
 		if o.item.CaseID == "crosstalk" {
-			in.Seed.Controls = []runjson.SeedControl{"call-start-jitter"}
+			in.Seed.Controls = append(in.Seed.Controls, "call-start-jitter")
 		}
 		// Both of same-relay's calls go through relay-1, as RunItem set them.
 		if o.item.Variant == "same-relay" {
@@ -267,7 +268,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		s.Problems = append(s.Problems, g0a.EvidenceProblems(r)...)
 	}
 	if recErr == nil && o.kind == "variant" && o.item.CaseID == "T2" {
-		r.JBDelay = new(measureJBDelay(dir, c, s.Call.Injections))
+		r.JBDelay = new(measureJBDelay(dir, c, s.Call.Injections, o.seed))
 	}
 	var checks []g0a.Check
 	report := "smoke.txt"
