@@ -17,11 +17,16 @@ limitations under the License.
 package g1
 
 import (
+	"errors"
+	"path/filepath"
+	"reflect"
 	"testing"
 
+	bolt "go.etcd.io/bbolt"
 	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 )
@@ -92,5 +97,39 @@ func TestNoopUnprepare(t *testing.T) {
 		if got := NoopUnprepare(u); got.Result != c.want {
 			t.Errorf("%s: %s %q, want %s", c.name, got.Result, got.Reasons, c.want)
 		}
+	}
+}
+
+func TestStateValues(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "state.db")
+	db, err := bolt.Open(file, 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := []byte(`{"localGen":2,"nextSeq":3}`)
+	err = db.Update(func(tx *bolt.Tx) error {
+		meta, err := tx.CreateBucket([]byte("meta"))
+		if err != nil {
+			return err
+		}
+		rec, err := tx.CreateBucket([]byte("rec"))
+		if err != nil {
+			return err
+		}
+		r, err := rec.CreateBucket([]byte("demo.10.89.3.2"))
+		if err != nil {
+			return err
+		}
+		path := [][]byte{[]byte("rec"), []byte("demo.10.89.3.2")}
+		return errors.Join(meta.Put([]byte("x"), []byte("raw")),
+			r.Put([]byte("gen"), state.Seal(path, []byte("gen"), state.Header{Kind: state.KindGen, Version: 1, Encoding: state.JSON}, gen)))
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := stateValues(file)
+	want := map[string][]byte{"meta 78": []byte("raw"), genKey: gen}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("stateValues: %q, %v; want %q", got, err, want)
 	}
 }

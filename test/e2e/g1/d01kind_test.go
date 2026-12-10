@@ -197,19 +197,34 @@ func (k *caseRun) lastEvent(node, step string) events.Event {
 	return record[len(record)-1]
 }
 
-// stateDB copies the state.db of node to state-STEP.db of the run and
-// opens the copy read-only.
+// stateDB opens the copy of node's state.db that stateFile saves at
+// step, read-only.
 func (k *caseRun) stateDB(node, step string) *bolt.DB {
-	b, err := k.c.exec(node, "cat", "/var/lib/dra-voip/state.db")
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	k.save(runjson.ID("state-db-"+step), "state-db", "state-"+step+".db", b)
-	db, err := bolt.Open(filepath.Join(k.dir, "state-"+step+".db"), 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	db, err := bolt.Open(k.stateFile(node, step), 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	return db
+}
+
+// stateFile saves a copy of state.db on node as state-STEP.db and
+// returns its path. It reads the file until two reads agree, so that no
+// write of dra-voip-node falls into the copy.
+func (k *caseRun) stateFile(node, step string) string {
+	var last []byte
+	for range 5 {
+		db, err := k.c.exec(node, "cat", "/var/lib/dra-voip/state.db")
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		if bytes.Equal(db, last) {
+			k.save(runjson.ID("state-db-"+step), "state-db", "state-"+step+".db", db)
+			return filepath.Join(k.dir, "state-"+step+".db")
+		}
+		last = db
+	}
+	k.t.Fatalf("state.db on %s changed between each of five reads", node)
+	return ""
 }
 
 // held returns, on node, the keys of claims.granted in state.db, the

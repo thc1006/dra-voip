@@ -20,11 +20,15 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
+	bolt "go.etcd.io/bbolt"
 	resourceapi "k8s.io/api/resource/v1"
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 
@@ -164,4 +168,32 @@ func sameBut(b, a []byte, field string, step float64) bool {
 	delete(ma, field)
 	grew := na == nb+step || (step == -1 && na >= nb)
 	return okb && oka && grew && reflect.DeepEqual(mb, ma)
+}
+
+// stateValues returns the values of the state database in file by their
+// bucket path joined with "/", a space and the key in hex: the payload
+// of each value that opens, the stored bytes of any other.
+func stateValues(file string) (map[string][]byte, error) {
+	db, err := bolt.Open(file, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{}
+	var walk func(b *bolt.Bucket, path [][]byte) error
+	walk = func(b *bolt.Bucket, path [][]byte) error {
+		return b.ForEach(func(k, v []byte) error {
+			if v == nil {
+				return walk(b.Bucket(k), append(path[:len(path):len(path)], k))
+			}
+			if _, payload, err := state.Open(path, k, v); err == nil {
+				v = payload
+			}
+			out[string(bytes.Join(path, []byte("/")))+fmt.Sprintf(" %x", k)] = bytes.Clone(v)
+			return nil
+		})
+	}
+	err = db.View(func(tx *bolt.Tx) error {
+		return tx.ForEach(func(name []byte, b *bolt.Bucket) error { return walk(b, [][]byte{name}) })
+	})
+	return out, errors.Join(err, db.Close())
 }
