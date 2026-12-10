@@ -187,6 +187,7 @@ func TestFillFaultKeepsIntent(t *testing.T) {
 	}{
 		{fault.PrepareConfigWrite, false},
 		{fault.PrepareCDIWrite, true},
+		{fault.PrepareBeforeCommit, true},
 	} {
 		f := newFillTest(t)
 		faults(t, `[{"point":"`+c.point+`","action":"error","count":1,"errno":5}]`)
@@ -222,6 +223,7 @@ func TestFillFaultOrder(t *testing.T) {
 	for _, c := range []struct{ first, then string }{
 		{fault.PrepareConfigWrite, fault.PrepareCDIWrite},
 		{fault.PrepareCDIWrite, fault.PrepareReadback},
+		{fault.PrepareReadback, fault.PrepareBeforeCommit},
 	} {
 		f := newFillTest(t)
 		faults(t, `[{"point":"`+c.first+`","action":"error","count":1,"errno":5},

@@ -78,6 +78,9 @@ func Fill(ctx context.Context, uid string, d FillDeps) (bool, error) {
 	if back.CDI, err = ReadBackCDI(filepath.Join(d.CDI, CDIFileName(uid)), stored.CDI); err != nil {
 		return false, err
 	}
+	if err := fault.Point(fault.PrepareBeforeCommit); err != nil {
+		return false, err
+	}
 	committed, err := d.Commit(ctx, back)
 	if err != nil || committed {
 		return committed, err
