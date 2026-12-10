@@ -18,6 +18,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -405,6 +406,29 @@ func TestSuiteCalibrationG0b(t *testing.T) {
 	want := map[string]int{"M01 ": 20, "M20 port-block": 5, "M20 stop-relay": 5, "M20 wrong-advertised-ip": 5}
 	if s.Environment != "g0b" || s.Purpose != "calibration" || !maps.Equal(count, want) || s.LoadGate != nil {
 		t.Errorf("suite %s %s of runs %v, load gate %+v; want g0b calibration of %v, no gate", s.Environment, s.Purpose, count, s.LoadGate, want)
+	}
+
+	// suite analyze measures a run on G0b's capture points.
+	old := calibrateRun
+	t.Cleanup(func() { calibrateRun = old })
+	var points []offline.Point
+	var gate calib.Gate
+	calibrateRun = func(in offline.Input, _ *calib.HostState, g calib.Gate) (calib.Run, calib.HostState, error) {
+		points, gate = in.Points, g
+		return calib.Run{Included: true}, calib.HostState{}, nil
+	}
+	dir := strings.TrimSpace(stdout.String())
+	s.Runs[0].RunID = "r1"
+	if err := errors.Join(os.Mkdir(filepath.Join(dir, "r1"), 0o755), s.Save(dir)); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
+	}
+	s, _ = suite.Load(dir)
+	if r := s.Runs[0].Result; r == nil || r.Why != "included in the batch" || len(points) < 2 || points[0].ID == "bridge" || gate != (calib.Gate{}) {
+		t.Errorf("result %+v, points %v, gate %+v; want r1 measured on the VM taps with no gate", r, points, gate)
 	}
 }
 

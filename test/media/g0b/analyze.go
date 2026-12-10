@@ -39,7 +39,7 @@ var analyzeRun = offline.Analyze
 // amends. A run that did not start is not judged.
 func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
-		return analyzeRun(analysisInput(dir, it, o))
+		return analyzeRun(AnalysisInput(dir, it, o))
 	}, func(r *runjson.Run, res offline.Result) (runjson.Outcome, error) {
 		var v lab.FinalVerdict
 		b, err := os.ReadFile(filepath.Join(dir, "lab", "verdict.json"))
@@ -53,10 +53,10 @@ func Analyze(dir string, o oracle.Params) (baseline.RunResult, error) {
 	})
 }
 
-// analysisInput is what the analyzer reads of a run of it in dir: each
+// AnalysisInput is what the analyzer reads of a run of it in dir: each
 // VM's tap, cp's first for the calls' SIP, and for each host of the
 // topology its VM's tap. The bridge is for M01's smoke check only.
-func analysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input {
+func AnalysisInput(dir string, it baseline.Item, o oracle.Params) offline.Input {
 	l := lab.G0b()
 	t := (&Item{Item: it}).Topology(topology.G0b())
 	in := offline.Input{Dir: dir, Item: it, Oracle: o, Topology: t, HostPoints: map[string]string{}}

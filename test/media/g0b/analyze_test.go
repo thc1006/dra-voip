@@ -30,7 +30,7 @@ import (
 )
 
 func TestAnalysisInput(t *testing.T) {
-	in := analysisInput("run", baseline.Item{CaseID: "selftest", Variant: "1"}, oracle.Params{})
+	in := AnalysisInput("run", baseline.Item{CaseID: "selftest", Variant: "1"}, oracle.Params{})
 	var points []string
 	for _, p := range in.Points {
 		points = append(points, p.ID+" "+p.Path)

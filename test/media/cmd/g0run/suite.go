@@ -344,16 +344,23 @@ const frameLossReruns = 3
 
 // measureCalibration measures each run of the calibration suite s in
 // dir with oracle p into the run's calib.json, against the host state of
-// the suite's first run.
+// the suite's first run: a G0b run as the analyzer reads it, with no
+// load gate.
 func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
-	if s.LoadGate == nil {
+	if s.LoadGate == nil && s.Environment != "g0b" {
 		return errors.New("the calibration suite has no loadGate")
 	}
 	var first *calib.HostState
 	measure := func(run string, r suite.Run) (suite.Result, error) {
-		t := itemTopology(baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)})
-		gate := calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
-		c, h, err := calibrateRun(offline.Input{Dir: run, Oracle: p, Topology: t, Points: offline.G0aPoints}, first, gate)
+		it := baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)}
+		in := offline.Input{Dir: run, Oracle: p, Topology: itemTopology(it), Points: offline.G0aPoints}
+		var gate calib.Gate
+		if s.Environment == "g0b" {
+			in = g0b.AnalysisInput(run, it, p)
+		} else {
+			gate = calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
+		}
+		c, h, err := calibrateRun(in, first, gate)
 		if err != nil {
 			return suite.Result{}, err
 		}
