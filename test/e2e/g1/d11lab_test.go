@@ -47,7 +47,8 @@ var d11Variants = []string{"starting", "prepared", "register-early"}
 // TestD11 runs D11-G1's variants on the lab in the order the seed draws,
 // each with hack/lab/d11.sh on the lab host LAB_HOST (ssh config
 // LAB_SSH_CONFIG, as hack/lab/lab.sh takes them) from the stage directory
-// STAGE there, and writes the attempt's summary.
+// STAGE there, and writes the attempt's summary. A formal run first
+// checks the stage's image records, stageImages, against HEAD.
 //
 //	LAB_HOST=host go test ./test/e2e/g1 -tags e2e -count=1 -timeout 120m -run TestD11 -args -env=lab -evidence=DIR -stage=STAGE -purpose=formal
 func TestD11(t *testing.T) {
@@ -59,6 +60,9 @@ func TestD11(t *testing.T) {
 		t.Fatalf("-purpose is %q, want formal or check", *purpose)
 	}
 	dir := filepath.Join(*evidence, "D11-G1")
+	if *purpose == "formal" {
+		formalImages(t, host, dir)
+	}
 	a, s := plan(t, dir, "D11-G1", d11Variants)
 	var runs []string
 	for _, v := range a.Variants {
@@ -81,6 +85,44 @@ func TestD11(t *testing.T) {
 	t.Logf("D11-G1 series %d attempt %d: %s %q", a.Series, a.Attempt, sum.Verdict, sum.Reasons)
 }
 
+// formalImages refuses a formal run unless the tree is clean and the
+// images in the stage were built from HEAD, and keeps the stage's records
+// of them in dir/images.
+func formalImages(t *testing.T, host, dir string) {
+	if _, err := command(".", "git", "diff", "--quiet", "HEAD"); err != nil {
+		t.Fatal("a formal run's images are built from HEAD; commit or stash the changes first")
+	}
+	head, err := command(".", "git", "rev-parse", "HEAD")
+	if err == nil {
+		err = os.MkdirAll(filepath.Join(dir, "images"), 0o755)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := map[string][]byte{}
+	for _, name := range stageImages {
+		b, err := command(".", "ssh", append(sshArgs(host), "--", "cat", path.Join(*stage, name))...)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, "images", name), b, 0o644)
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		records[name] = b
+	}
+	if err := FormalImages(records, strings.TrimSpace(string(head))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sshArgs are ssh's arguments for host, with LAB_SSH_CONFIG if set.
+func sshArgs(host string) []string {
+	if c := os.Getenv("LAB_SSH_CONFIG"); c != "" {
+		return []string{"-F", c, host}
+	}
+	return []string{host}
+}
+
 var (
 	stage   = flag.String("stage", "", "D11-G1's stage directory on the lab host")
 	purpose = flag.String("purpose", "check", "D11-G1's purpose: formal or check")
@@ -97,10 +139,7 @@ func d11(t *testing.T, host, dir string, r0 runjson.Run) VariantRun {
 	}
 	r.Commits.Test = runjson.Commit(strings.TrimSpace(string(head)))
 	r.Commits.Analyzer = r.Commits.Test
-	ssh := []string{host}
-	if c := os.Getenv("LAB_SSH_CONFIG"); c != "" {
-		ssh = []string{"-F", c, host}
-	}
+	ssh := sshArgs(host)
 	out := path.Join("dra-voip-d11", "runs", string(r.RunID))
 	log, err := command(".", "ssh", append(ssh, "--", path.Join(*stage, "d11.sh"), string(r.Variant), *stage, out)...)
 	if err := errors.Join(err, os.MkdirAll(filepath.Join(dir, "raw"), 0o755), os.WriteFile(filepath.Join(dir, "d11.log"), log, 0o644)); err != nil {

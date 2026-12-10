@@ -104,3 +104,39 @@ func TestReadLabStateFails(t *testing.T) {
 		t.Error("a veth for lab-mgmt: no error")
 	}
 }
+
+func TestFormalImages(t *testing.T) {
+	head := strings.Repeat("3", 64)
+	rec := func(commit string) []byte {
+		return []byte(`{"image":"x","upstream":{"version":"v","commit":"` + commit + `"}}`)
+	}
+	info := func(commit string) []byte {
+		return []byte("x: go1.26.11\n\tpath\tgithub.com/thc1006/dra-voip/cmd/dra-voip-node\n\tbuild\t-tags=dravoip_faults\n\tbuild\t-trimpath=true\n" +
+			"\tbuild\tvcs=git\n\tbuild\tvcs.revision=" + commit + "\n\tbuild\tvcs.modified=false\n")
+	}
+	good := func() map[string][]byte {
+		return map[string][]byte{"dra-voip-node.json": rec(head), "voip-controller.json": rec(head), "voip-relay.json": rec(head),
+			"dra-voip-node-faults.buildinfo": info(head)}
+	}
+	if err := FormalImages(good(), head); err != nil {
+		t.Errorf("images of HEAD: %v", err)
+	}
+	for name, change := range map[string]func(map[string][]byte){
+		"a relay of another commit": func(m map[string][]byte) { m["voip-relay.json"] = rec(strings.Repeat("4", 64)) },
+		"no controller record":      func(m map[string][]byte) { delete(m, "voip-controller.json") },
+		"a node record not JSON":    func(m map[string][]byte) { m["dra-voip-node.json"] = []byte("x") },
+		"faults of another commit":  func(m map[string][]byte) { m["dra-voip-node-faults.buildinfo"] = info(strings.Repeat("4", 64)) },
+		"faults from a dirty tree": func(m map[string][]byte) {
+			m["dra-voip-node-faults.buildinfo"] = []byte(strings.Replace(string(info(head)), "modified=false", "modified=true", 1))
+		},
+		"faults without the tag": func(m map[string][]byte) {
+			m["dra-voip-node-faults.buildinfo"] = []byte(strings.Replace(string(info(head)), "\tbuild\t-tags=dravoip_faults\n", "", 1))
+		},
+	} {
+		m := good()
+		change(m)
+		if err := FormalImages(m, head); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}

@@ -17,7 +17,9 @@ limitations under the License.
 package g1
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 	"time"
@@ -89,4 +91,35 @@ func D11Lab(before, after LabState) *runjson.Lab {
 	return &runjson.Lab{NFTRuleset: "nft-ruleset", HostStateSHA256: before.HostSHA256,
 		BridgeNetfilter: runjson.BridgeNetfilterState{Before: before.Bridge.Record(before.At, "bridge-netfilter-before", labBridges),
 			After: &a, Changed: len(bridgenf.Changed(before.Bridge, after.Bridge)) > 0}}
+}
+
+// stageImages are the records of the images in D11-G1's stage: one by
+// hack/build-images.sh for each Go image, and the go version -m output
+// of the dravoip_faults binary that register-early's node image adds.
+var stageImages = []string{"dra-voip-node.json", "voip-controller.json", "voip-relay.json", "dra-voip-node-faults.buildinfo"}
+
+// FormalImages checks that the stage's records, by name, are of images
+// built from commit head, as a formal run needs.
+func FormalImages(records map[string][]byte, head string) error {
+	var errs []error
+	for _, name := range stageImages {
+		b, ok := records[name]
+		if !ok {
+			errs = append(errs, fmt.Errorf("no %s", name))
+			continue
+		}
+		if strings.HasSuffix(name, ".buildinfo") {
+			for _, l := range []string{"-tags=dravoip_faults", "vcs.revision=" + head, "vcs.modified=false"} {
+				if !strings.Contains(string(b), "\tbuild\t"+l+"\n") {
+					errs = append(errs, fmt.Errorf("%s lacks %s", name, l))
+				}
+			}
+			continue
+		}
+		var rec struct{ Upstream struct{ Commit string } }
+		if err := json.Unmarshal(b, &rec); err != nil || rec.Upstream.Commit != head {
+			errs = append(errs, fmt.Errorf("%s is of commit %q, not %s: %v", name, rec.Upstream.Commit, head, err))
+		}
+	}
+	return errors.Join(errs...)
 }
