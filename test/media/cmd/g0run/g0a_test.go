@@ -213,3 +213,19 @@ func TestAnalyzeG0aPauseMissed(t *testing.T) {
 		t.Errorf("result %+v, %v; want the pause missed", res, err)
 	}
 }
+
+// TestAnalyzeG0aNoRunJSON does not count a run that wrote no run.json,
+// as g0run variant leaves one whose record failed validation, and goes
+// on with the suite.
+func TestAnalyzeG0aNoRunJSON(t *testing.T) {
+	old := analyzeOffline
+	t.Cleanup(func() { analyzeOffline = old })
+	analyzeOffline = func(offline.Input) (offline.Result, error) {
+		t.Error("a run without run.json was analyzed")
+		return offline.Result{}, nil
+	}
+	res, err := analyzeG0a(t.TempDir(), oracle.Params{})
+	if err != nil || len(res.NotCounted) != 1 || judge.KeyOf(res.NotCounted[0]) != judge.ExecutionNotJudged {
+		t.Errorf("result %+v, %v; want not counted as not judged", res, err)
+	}
+}

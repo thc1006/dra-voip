@@ -17,6 +17,10 @@ limitations under the License.
 package main
 
 import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -36,9 +40,13 @@ var analyzeOffline, analyzerCommits = offline.Analyze, g0a.Commits
 // analyzeG0a judges the G0a baseline run in dir by o, on the bridge
 // capture and the topology of its item, and writes the result to its
 // run.json as offline.JudgeRun does, with the commit that analyzed it,
-// which may be later than the run's. A run whose capture netns changed
-// during the capture does not count, but its failures stand.
+// which may be later than the run's. A run that wrote no run.json is not
+// judged; one whose capture netns changed during the capture does not
+// count, but its failures stand.
 func analyzeG0a(dir string, o oracle.Params) (baseline.RunResult, error) {
+	if _, err := os.Stat(filepath.Join(dir, "run.json")); errors.Is(err, fs.ErrNotExist) {
+		return baseline.RunResult{NotCounted: []string{judge.ExecutionNotJudged.Reason("the run wrote no run.json")}}, nil
+	}
 	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
 		return analyzeOffline(offline.Input{Dir: dir, Item: it, Oracle: o, Topology: itemTopology(it), Points: offline.G0aPoints})
 	}, func(r *runjson.Run, res offline.Result) (runjson.Outcome, error) {
