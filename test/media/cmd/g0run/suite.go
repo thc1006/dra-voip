@@ -304,6 +304,17 @@ func analyze(dir, oracleFile string) error {
 	if s.Purpose == "calibration" {
 		return measureCalibration(dir, s, p)
 	}
+	// run.json names the commit that analyzed a G0a run, which must then
+	// be all there is to the analyzer.
+	if s.Environment != "g0b" && !s.Unapproved {
+		c, err := analyzerCommits()
+		if err != nil {
+			return err
+		}
+		if c.TestDirty {
+			return fmt.Errorf("the analyzer's worktree at %s has uncommitted changes; analyze an approved suite from a clean one", c.Analyzer)
+		}
+	}
 	if s.Environment == "g0b" {
 		return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
 	}

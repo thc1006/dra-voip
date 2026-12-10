@@ -563,3 +563,30 @@ func TestSuiteCalibrationLoadGate(t *testing.T) {
 		t.Errorf("gates %+v, want %+v", gates, want)
 	}
 }
+
+// TestSuiteAnalyzeDirty refuses to analyze an approved G0a suite from a
+// worktree with uncommitted changes, which run.json would not show.
+func TestSuiteAnalyzeDirty(t *testing.T) {
+	dir, oracleFile := newScratchSuite(t)
+	s, err := suite.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Unapproved = false
+	if err := s.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	oldCommits, oldRun := analyzerCommits, analyzeRun
+	t.Cleanup(func() { analyzerCommits, analyzeRun = oldCommits, oldRun })
+	analyzeRun = func(string, oracle.Params, *suite.LoadGate) (baseline.RunResult, error) {
+		return baseline.RunResult{}, nil
+	}
+	for _, dirty := range []bool{true, false} {
+		analyzerCommits = func() (runjson.Commits, error) { return runjson.Commits{Analyzer: analyzer, TestDirty: dirty}, nil }
+		var stdout, stderr bytes.Buffer
+		rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr)
+		if dirty != (rc == 1 && strings.Contains(stderr.String(), "uncommitted changes")) || !dirty && rc != 0 {
+			t.Errorf("dirty %v: suite analyze = %d, stderr %q", dirty, rc, &stderr)
+		}
+	}
+}
