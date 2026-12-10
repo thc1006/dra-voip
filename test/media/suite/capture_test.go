@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -85,5 +86,46 @@ func TestCaptureStopsOnCancel(t *testing.T) {
 	}
 	if got, want := runIDs(t, dir), []runjson.RunID{"run1", ""}; !slices.Equal(got, want) {
 		t.Errorf("run IDs = %q, want %q", got, want)
+	}
+}
+
+func TestCaptureReadsAnalysisBetweenRuns(t *testing.T) {
+	dir := newSuite(t, 2)
+	n := 0
+	analyzeFirst := func(context.Context, string, Run) (runjson.RunID, error) {
+		// The second run analyzes the first and adds its rerun.
+		if n++; n == 2 {
+			s, err := Load(dir)
+			if err != nil {
+				return "", err
+			}
+			s.Runs[0].Result = &Result{Decision: "rerun"}
+			s.Runs = append(s.Runs, Run{CaseID: s.Runs[0].CaseID, Variant: s.Runs[0].Variant, Attempt: 1})
+			if err := s.Save(dir); err != nil {
+				return "", err
+			}
+		}
+		return runjson.RunID(fmt.Sprint("run", n)), nil
+	}
+	if err := Capture(t.Context(), dir, analyzeFirst); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := Load(dir)
+	if got, want := runIDs(t, dir), []runjson.RunID{"run1", "run2", "run3"}; !slices.Equal(got, want) || s.Runs[0].Result == nil {
+		t.Errorf("run IDs = %q, first result %+v; want %q and the first run's result kept", got, s.Runs[0].Result, want)
+	}
+}
+
+func TestCaptureNoRunID(t *testing.T) {
+	dir := newSuite(t, 1)
+	n := 0
+	noID := func(context.Context, string, Run) (runjson.RunID, error) {
+		if n++; n > 1 {
+			return "", errors.New("captured again")
+		}
+		return "", nil
+	}
+	if err := Capture(t.Context(), dir, noID); err == nil || !strings.Contains(err.Error(), "no run ID") {
+		t.Errorf("Capture with a capturer that gives no run ID = %v, want a no run ID error", err)
 	}
 }
