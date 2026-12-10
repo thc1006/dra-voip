@@ -108,8 +108,10 @@ func (k *caseRun) admission(rl Relay) []Observation {
 
 // watchNegative deletes the binding of the policy that denies a Pod that
 // names a claim, and makes a copy of relay-1 that names relay-1's claim
-// under watches of voip-ns1. It waits until the copy is bound and up to
-// 60 s more for a BlockQuarantine of relay-1's block.
+// under watches of voip-ns1. It waits until the copy is bound, up to 60 s
+// more for a BlockQuarantine of relay-1's block, and then until the
+// block's slice shows Quarantined, up to publishBound after the
+// BlockQuarantine's time.
 func (k *caseRun) watchNegative(rl Relay) []Observation {
 	node := rl.Pod.Spec.NodeName
 	s := Shared{Node: node, Before: rl.Claim}
@@ -139,10 +141,20 @@ func (k *caseRun) watchNegative(rl Relay) []Observation {
 		return k.get(&s.Second, "-n", "voip-ns1", "pod", "second") == nil && s.Second.Spec.NodeName != ""
 	})
 	_, block, _ := strings.Cut(device(rl.Claim), "/")
+	var made v1alpha1.BlockQuarantineList
 	waitFor(60*time.Second, func() bool {
-		var bqs v1alpha1.BlockQuarantineList
-		return k.get(&bqs, "blockquarantines") == nil && slices.ContainsFunc(bqs.Items, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
+		return k.get(&made, "blockquarantines") == nil && slices.ContainsFunc(made.Items, func(q v1alpha1.BlockQuarantine) bool { return q.Spec.Block == block })
 	})
+	at := quarantinedAt(made.Items, node, block)
+	_, tainted := waitFor(time.Until(at.Add(publishBound)), func() bool {
+		var sl resourceapi.ResourceSliceList
+		if k.get(&sl, "resourceslices") != nil {
+			return false
+		}
+		state, _ := stateTaint(sl.Items, node, block)
+		return state == "Quarantined"
+	})
+	k.t.Logf("Quarantined taint seen %v, %s after the BlockQuarantine's time %s", tainted, time.Since(at).Round(time.Millisecond), at)
 	s.End = time.Now()
 	w := k.waited(pw, cw, "relay-1")
 	s.Claims, s.Whole = w.Claims, w.Whole
