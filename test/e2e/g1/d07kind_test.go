@@ -1,0 +1,191 @@
+//go:build e2e
+
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g1
+
+import (
+	"cmp"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourceapi "k8s.io/api/resource/v1"
+
+	"github.com/thc1006/dra-voip/internal/files"
+	"github.com/thc1006/dra-voip/pkg/apis/dravoip/v1alpha1"
+)
+
+// d07Variants are D07's variants.
+var d07Variants = []string{"corrupt", "removed-same-boot", "removed-with-run-mirror", "force-delete-window"}
+
+// d07Files are what each variant does to the first worker's files while
+// dra-voip-node is off it: overwrite a page of state.db with random
+// bytes, or remove it, with the generation mirror in /run/dra-voip too.
+var d07Files = map[string]string{
+	"corrupt":                 "dd if=/dev/urandom of=/var/lib/dra-voip/state.db bs=4096 seek=3 count=1 conv=notrunc status=none",
+	"removed-same-boot":       "rm /var/lib/dra-voip/state.db",
+	"removed-with-run-mirror": "rm /var/lib/dra-voip/state.db && find /run/dra-voip -mindepth 1 -delete && test -z \"$(ls -A /run/dra-voip)\"",
+}
+
+// d07 runs a variant of D07 on the first worker, where relay-1 runs:
+// dra-voip-node leaves the worker, its files change, and it comes back.
+func (k *caseRun) d07(variant string) []Observation {
+	worker := k.c.workers[0]
+	rl := k.relayOn(worker)
+	k.snapshot("1-running")
+	r := Recovery{Node: worker, Conflict: variant != "removed-same-boot", Kill: variant == "corrupt"}
+	eo := k.record(worker)
+	for _, b := range eo.Spec.Blocks {
+		r.Blocks = append(r.Blocks, b.Name)
+	}
+	r.Conflicts = [2]int{len(eo.Status.Conflicts), -1}
+	file := filepath.Join(k.dir, "watches", "slices.json")
+	sw, err := k.c.watch(file, "resourceslices", "--field-selector", "spec.nodeName="+worker)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	var corrupted string
+	if !k.nodeAway(worker, true) {
+		r.Setup = "dra-voip-node did not leave " + worker + " in 120 s"
+	} else {
+		before := k.sha256(worker, "/var/lib/dra-voip/state.db")
+		if _, err := k.c.exec(worker, "sh", "-c", d07Files[variant]); err != nil {
+			r.Setup = err.Error()
+		}
+		if corrupted = k.sha256(worker, "/var/lib/dra-voip/state.db"); variant == "corrupt" && corrupted == before {
+			r.Setup = "state.db kept its SHA-256 " + before
+		}
+	}
+	k.snapshot("2-away")
+	k.nodeAway(worker, false)
+	_, r.Restarted = waitFor(180*time.Second, func() bool { return k.nodeStarted(worker) })
+	waitFor(120*time.Second, func() bool { r.Quarantines = k.quarantines(); return len(r.Quarantines) >= len(r.Blocks) })
+	r.Whole = sw.stop()
+	if r.Slices, err = objects[resourceapi.ResourceSlice](file); err != nil {
+		k.t.Fatal(err)
+	}
+	r.Conflicts[1] = len(k.record(worker).Status.Conflicts)
+	var p corev1.Pod
+	if k.get(&p, "-n", "voip-ns1", "pod", "relay-1") == nil {
+		r.Killed = slices.ContainsFunc(p.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool {
+			t := cmp.Or(s.State.Terminated, s.LastTerminationState.Terminated)
+			return t != nil && t.ExitCode == 137
+		})
+	}
+	k.snapshot("3-back")
+	r.Record = k.logs()[worker]
+	obs := append([]Observation{FailClosed(r)}, d07Unmeasured(variant)...)
+	if variant == "corrupt" {
+		obs = append(obs, RecoveryEvidence(k.archived(worker, corrupted, string(rl.Claim.UID))))
+	}
+	return obs
+}
+
+// record returns node's EndpointOwnership, the one whose last owner it is.
+func (k *caseRun) record(node string) v1alpha1.EndpointOwnership {
+	var eos v1alpha1.EndpointOwnershipList
+	if err := k.get(&eos, "endpointownerships"); err != nil {
+		k.t.Fatal(err)
+	}
+	for _, eo := range eos.Items {
+		if o := eo.Spec.Owners; len(o) > 0 && o[len(o)-1].NodeName == node {
+			return eo
+		}
+	}
+	k.t.Fatalf("no EndpointOwnership of %s", node)
+	return v1alpha1.EndpointOwnership{}
+}
+
+// nodeAway keeps dra-voip-node off node, by an affinity of its
+// DaemonSet, or lets it back, and reports whether, when away, its Pod
+// left node within 120 s.
+func (k *caseRun) nodeAway(node string, away bool) bool {
+	patch := `{"spec":{"template":{"spec":{"affinity":null}}}}`
+	if away {
+		patch = fmt.Sprintf(`{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":`+
+			`{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"NotIn","values":[%q]}]}]}}}}}}}`, node)
+	}
+	if _, err := k.c.kubectl("patch", "-n", "dra-voip-system", "daemonset", "dra-voip-node", "--type", "merge", "-p", patch); err != nil {
+		k.t.Fatal(err)
+	}
+	_, gone := waitFor(120*time.Second, func() bool { return len(k.nodePods(node)) == 0 })
+	return !away || gone
+}
+
+// nodePods returns the dra-voip-node Pods on node.
+func (k *caseRun) nodePods(node string) []corev1.Pod {
+	var pods corev1.PodList
+	if err := k.get(&pods, "-n", "dra-voip-system", "pods", "-l", "app.kubernetes.io/name=dra-voip-node",
+		"--field-selector", "spec.nodeName="+node); err != nil {
+		k.t.Fatal(err)
+	}
+	return pods.Items
+}
+
+// nodeStarted reports whether the container of a dra-voip-node Pod on
+// node has started, whether it is still running or not.
+func (k *caseRun) nodeStarted(node string) bool {
+	for _, p := range k.nodePods(node) {
+		for _, s := range p.Status.ContainerStatuses {
+			if s.State.Running != nil || s.State.Terminated != nil || s.RestartCount > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// quarantines lists the BlockQuarantines.
+func (k *caseRun) quarantines() []v1alpha1.BlockQuarantine {
+	var bqs v1alpha1.BlockQuarantineList
+	if err := k.get(&bqs, "blockquarantines"); err != nil {
+		k.t.Fatal(err)
+	}
+	return bqs.Items
+}
+
+// sha256 returns the SHA-256 of file on node, "" when it is not there.
+func (k *caseRun) sha256(node, file string) string {
+	out, err := k.c.exec(node, "sh", "-c", "test ! -e "+file+" || sha256sum "+file)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	sum, _, _ := strings.Cut(string(out), " ")
+	return strings.TrimSpace(sum)
+}
+
+// archived reads what D07's corrupt variant keeps on node after
+// dra-voip-node came back; claim is relay-1's.
+func (k *caseRun) archived(node, corrupted, claim string) Archived {
+	a := Archived{Corrupted: corrupted, Claim: claim, Files: k.sums(node, "claim-files-back", files.CDIDir, files.ClaimsDir),
+		Archive: k.sums(node, "archive", archiveDir)}
+	if values, err := stateValues(k.stateFile(node, "back")); err == nil {
+		a.State = values
+	}
+	var evs corev1.EventList
+	if err := k.get(&evs, "events", "-A"); err != nil {
+		k.t.Fatal(err)
+	}
+	for _, e := range evs.Items {
+		a.Messages = append(a.Messages, e.Message)
+	}
+	return a
+}

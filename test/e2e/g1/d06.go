@@ -172,12 +172,18 @@ func sameBut(b, a []byte, field string, step float64) bool {
 
 // stateValues returns the values of the state database in file by their
 // bucket path joined with "/", a space and the key in hex: the payload
-// of each value that opens, the stored bytes of any other.
-func stateValues(file string) (map[string][]byte, error) {
+// of each value that opens, the stored bytes of any other. A file that
+// bbolt panics on, as on a corrupted page, gives an error.
+func stateValues(file string) (_ map[string][]byte, err error) {
 	db, err := bolt.Open(file, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if p := recover(); p != nil {
+			err = errors.Join(fmt.Errorf("%s: %v", file, p), db.Close())
+		}
+	}()
 	out := map[string][]byte{}
 	var walk func(b *bolt.Bucket, path [][]byte) error
 	walk = func(b *bolt.Bucket, path [][]byte) error {

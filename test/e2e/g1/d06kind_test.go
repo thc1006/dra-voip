@@ -20,7 +20,6 @@ package g1
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -89,18 +88,7 @@ func (k *caseRun) nodeState(node, step string) (map[string][]byte, map[string]st
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	out, err := k.c.exec(node, "sh", "-c",
-		fmt.Sprintf("find %s %s -type f -print0 | xargs -0r sha256sum", files.CDIDir, files.ClaimsDir))
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	k.save(runjson.ID("claim-files-"+step), "cdi-spec", "claim-files-"+step+".txt", out)
-	sums := map[string]string{}
-	for l := range strings.Lines(string(out)) {
-		if sum, p, ok := strings.Cut(strings.TrimSpace(l), "  "); ok {
-			sums[p] = sum
-		}
-	}
+	sums := k.sums(node, "claim-files-"+step, files.CDIDir, files.ClaimsDir)
 	var eos v1alpha1.EndpointOwnershipList
 	var slices resourceapi.ResourceSliceList
 	if err := errors.Join(k.get(&eos, "endpointownerships"), k.get(&slices, "resourceslices")); err != nil {
@@ -119,4 +107,22 @@ func (k *caseRun) nodeState(node, step string) (map[string][]byte, map[string]st
 		}
 	}
 	return values, sums, record, specs
+}
+
+// sums saves as NAME.txt and returns the SHA-256 of each file under
+// dirs on node by path; a directory that is not there has none.
+func (k *caseRun) sums(node, name string, dirs ...string) map[string]string {
+	script := `for d; do if [ -d "$d" ]; then find "$d" -type f -print0; fi; done | xargs -0r sha256sum`
+	out, err := k.c.exec(node, append([]string{"sh", "-c", script, "sums"}, dirs...)...)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	k.save(runjson.ID(name), "cdi-spec", name+".txt", out)
+	sums := map[string]string{}
+	for l := range strings.Lines(string(out)) {
+		if sum, p, ok := strings.Cut(strings.TrimSpace(l), "  "); ok {
+			sums[p] = sum
+		}
+	}
+	return sums
 }

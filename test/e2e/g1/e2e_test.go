@@ -61,6 +61,7 @@ var cases = []struct {
 	{"D02", d02Variants, nil, (*caseRun).d02},
 	{"D05", d05Variants, nil, (*caseRun).d05},
 	{"D06", d06Variants, []string{"revoke-write-fails"}, (*caseRun).d06},
+	{"D07", d07Variants, []string{"force-delete-window"}, (*caseRun).d07},
 }
 
 // TestG1 runs a case's variants in the order the seed draws, each on a

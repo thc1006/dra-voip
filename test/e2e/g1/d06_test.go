@@ -17,7 +17,9 @@ limitations under the License.
 package g1
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -131,5 +133,35 @@ func TestStateValues(t *testing.T) {
 	want := map[string][]byte{"meta 78": []byte("raw"), genKey: gen}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("stateValues: %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestStateValuesCorrupt(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "state.db")
+	db, err := bolt.Open(file, 0o600, &bolt.Options{PageSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("meta"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("x"), bytes.Repeat([]byte("v"), 100))
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every page after the two meta pages.
+	copy(b[2*4096:], bytes.Repeat([]byte{0xff}, len(b)))
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := stateValues(file); err == nil {
+		t.Errorf("stateValues of a file with its pages overwritten: %q, want an error", got)
 	}
 }
