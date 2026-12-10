@@ -47,7 +47,7 @@ func (n *Node) reconcileRound(ctx context.Context) error {
 	var d reconcile.Decision
 	err = n.Ledger.view(func(tx *ledgerTx) error {
 		// The scan matters only without a local record.
-		if l, err = n.local(tx, reconcile.ScanUnknown); err != nil {
+		if l, err = n.local(tx, reconcile.ScanUnknown, e.WriteID); err != nil {
 			return err
 		}
 		d = reconcile.Evaluate(l, e)

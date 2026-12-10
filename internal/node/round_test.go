@@ -20,9 +20,12 @@ package node
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/thc1006/dra-voip/internal/authority"
 	"github.com/thc1006/dra-voip/internal/ids"
@@ -166,6 +169,29 @@ func TestReconcileRoundIsolates(t *testing.T) {
 		if n := len(tn.api.eo.Status.Conflicts); len(tn.bqs.objs) != 1 || n != c.conflicts {
 			t.Errorf("row %d: %d BlockQuarantines and %d conflicts, want 1 and %d", c.row, len(tn.bqs.objs), n, c.conflicts)
 		}
+	}
+}
+
+// A writeID history that does not read leaves the round without a
+// conclusion, instead of taking the record's writeID as foreign (row 10).
+func TestReconcileRoundHistoryUnread(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	err := tn.Ledger.DB.Update(func(tx *bolt.Tx) error {
+		wid := tx.Bucket([]byte("rec")).Bucket([]byte(testRecord)).Bucket([]byte("wid"))
+		k, _ := wid.Cursor().First()
+		return wid.Put(k, []byte("not a chunk"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileRound(t.Context()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Errorf("round: %v, want ErrRetry", err)
+	}
+	if b := tn.block(t); b.State != "Available" || len(tn.api.eo.Status.Conflicts) != 0 {
+		t.Errorf("block %s is %q with %d conflicts, want Available and none", testBlock, b.State, len(tn.api.eo.Status.Conflicts))
 	}
 }
 
