@@ -347,11 +347,12 @@ type Replay struct {
 // RevokedReplayRejected judges d11-revoked-replay-rejected: the Prepare
 // of a claim revoked before the reset is refused after it by item 2,
 // ClaimRevoked, and leaves no holder, spec or config directory. A
-// revocation not in state.db before the reset voids it whatever the reply.
+// revocation not in a usable copy of state.db before the reset voids it
+// whatever the reply.
 func RevokedReplayRejected(r Replay) Observation {
 	c := check{kind: "d11-revoked-replay-rejected"}
 	if !r.Revoked {
-		c.voidf("environment-assumption", "state.db did not hold the revocation of claim %s before the reset", r.UID)
+		c.voidf("environment-assumption", "the revocation of claim %s is not in a usable copy of state.db before the reset", r.UID)
 		return c.done()
 	}
 	var reply drapb.NodePrepareResourcesResponse

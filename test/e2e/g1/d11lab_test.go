@@ -20,9 +20,11 @@ package g1
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -212,8 +214,9 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		}
 		return b
 	}
+	fileID := func(name string) runjson.ID { return runjson.ID(strings.NewReplacer("/", "-", ".", "-").Replace(name)) }
 	field := func(kind runjson.FileKind, name string, i int) string {
-		f := strings.Fields(string(read(runjson.ID(strings.NewReplacer("/", "-", ".", "-").Replace(name)), kind, name)))
+		f := strings.Fields(string(read(fileID(name), kind, name)))
 		if len(f) <= i {
 			return ""
 		}
@@ -225,6 +228,17 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 			t.Fatal(err)
 		}
 		return r
+	}
+	// stateDB returns the path of the copy of state.db that d11.sh took
+	// as name.db, or "" when the one it took right after differs: a write
+	// of dra-voip-node may have fallen into either.
+	stateDB := func(name string) string {
+		b := read(fileID(name+".db"), "state-db", name+".db")
+		if len(b) == 0 || !bytes.Equal(b, read(fileID(name+"-again.db"), "state-db", name+"-again.db")) {
+			t.Logf("%s.db: none, or not the same as the copy after it", name)
+			return ""
+		}
+		return filepath.Join(dir, "raw", name+".db")
 	}
 	x := Reset{UID: field("harness-log", "relay-1.txt", 1), Files: sums(read("files-before", "cdi-spec", "before/files.txt")),
 		Boots:     [2]string{field("kernel-state", "before/boot-id.txt", 0), field("kernel-state", "after/boot-id.txt", 0)},
@@ -258,9 +272,9 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	}
 	rclaim := field("harness-log", "relay-r.txt", 1)
 	spec, config, checked := nodeFiles(read("relay-r-files", "harness-log", "after/relay-r-files.txt"))
-	replay := Replay{UID: rclaim, Revoked: revoked(t, filepath.Join(dir, "raw", "before", "state.db"), rclaim),
+	replay := Replay{UID: rclaim, Revoked: revoked(t, stateDB("before/state"), rclaim),
 		Reply: read("prepare-relay-r", "harness-log", "after/prepare-relay-r.json"), Spec: spec, Config: config}
-	held, ok := holder(t, filepath.Join(dir, "raw", "after", "state-relay-r.db"), rclaim)
+	held, ok := holder(t, stateDB("after/state-relay-r"), rclaim)
 	replay.Holder, replay.Checked = held != "", checked && ok
 	obs = append(obs, RevokedReplayRejected(replay))
 	if r.Variant == "starting" {
@@ -269,7 +283,7 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 		f := Forcing{UID: string(claim.UID), Block: x.Claims[0][x.UID], Written: device(claim),
 			Results: PreparedAgain(inBoot(x.Node, x.Boots[1]), string(claim.UID), 0)}
 		f.Spec, f.Config, checked = nodeFiles(read("c6-files", "harness-log", "after/c6-files.txt"))
-		db := filepath.Join(dir, "raw", "after", "state-c6.db")
+		db := stateDB("after/state-c6")
 		held, ok := holder(t, db, f.UID)
 		f.Holder, f.Checked = held != "", checked && ok
 		f.State = storedBlockState(t, db, path.Base(f.Block))
@@ -278,6 +292,74 @@ func judgeD11(t *testing.T, r *VariantRun, dir string) []Observation {
 	r.Observations = obs
 	r.JudgeD11()
 	return obs
+}
+
+func TestJudgeD11StateDB(t *testing.T) {
+	src, uid := t.TempDir(), "b9cec4c4-0000-4000-8000-000000000001"
+	if err := state.CreateDB(src, "4c4c4544-0000-1010-8000-b3c04f4b4b32"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.OpenDB(filepath.Join(src, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		_, err := tx.AddClaim(state.Revoked, uid, state.ClaimEntry{Time: 1, Source: state.SourceUnprepare})
+		return err
+	})
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(src, state.DBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies := []string{"before/state", "after/state-relay-r", "after/state-c6"}
+	// read reports whether the observation of kind has no reason with text.
+	read := func(obs []Observation, kind, text string) bool {
+		i := slices.IndexFunc(obs, func(o Observation) bool { return o.Kind == kind })
+		return !slices.ContainsFunc(obs[i].Reasons, func(s runjson.Reason) bool { return strings.Contains(string(s), text) })
+	}
+	for _, tc := range []struct {
+		differs string
+		want    [3]bool
+	}{
+		{"", [3]bool{true, true, true}},
+		{"before/state", [3]bool{false, true, true}},
+		{"after/state-relay-r", [3]bool{true, false, true}},
+		{"after/state-c6", [3]bool{true, true, false}},
+	} {
+		dir := t.TempDir()
+		raw := map[string][]byte{"relay-r.txt": []byte("relay-r-claim " + uid + "\n"),
+			"after/relay-r-files.txt": []byte("checked\n"), "after/c6-files.txt": []byte("checked\n")}
+		for _, c := range copies {
+			raw[c+".db"], raw[c+"-again.db"] = b, b
+		}
+		if tc.differs != "" {
+			raw[tc.differs+"-again.db"] = append(slices.Clone(b), 0)
+		}
+		for name, data := range raw {
+			p := filepath.Join(dir, "raw", name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, data, 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := VariantRun{Run: runjson.Run{Variant: "starting"}}
+		obs := judgeD11(t, &r, dir)
+		sum := runjson.SHA256(fmt.Sprintf("%x", sha256.Sum256(b)))
+		for _, c := range copies {
+			if !slices.ContainsFunc(r.Files, func(f runjson.File) bool {
+				return f.Path == runjson.RelPath("raw/"+c+".db") && f.Kind == "state-db" && f.SHA256 == sum
+			}) {
+				t.Errorf("%q differs: no raw/%s.db of kind state-db and SHA-256 %s in %+v", tc.differs, c, sum, r.Files)
+			}
+		}
+		got := [3]bool{read(obs, "d11-revoked-replay-rejected", "revocation"), read(obs, "d11-revoked-replay-rejected", "were not read"),
+			read(obs, "d11-quarantined-new-uid-rejected", "were not read")}
+		if got != tc.want {
+			t.Errorf("%q differs: revocation, relay-r's and C6's state.db read %v, want %v", tc.differs, got, tc.want)
+		}
+	}
 }
 
 // d11Record is worker-a's record, as hack/demo/manifests names it.
@@ -316,9 +398,12 @@ func nodeFiles(b []byte) (spec, config, checked bool) {
 	return slices.Contains(f, "spec"), slices.Contains(f, "config"), slices.Contains(f, "checked")
 }
 
-// viewD11 runs f on worker-a's record in the copy of state.db at db and
-// reports whether it could.
+// viewD11 runs f on worker-a's record in the copy of state.db at db, ""
+// for none, and reports whether it could.
 func viewD11(t *testing.T, db string, f func(*state.LocalTx) error) bool {
+	if db == "" {
+		return false
+	}
 	d, err := bolt.Open(db, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
 		t.Logf("%s: %v", db, err)

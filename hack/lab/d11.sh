@@ -129,6 +129,19 @@ relay() {
   echo "$claim $(k get resourceclaim -n voip-ns1 "$claim" -o jsonpath='{.metadata.uid}')"
 }
 
+# state_db copies worker-a's state.db to $1.db and $1-again.db, one right
+# after the other, until the two agree, at most five times: a write of
+# dra-voip-node during a copy makes them differ.
+state_db() {
+  on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$1-again.db"
+  for _ in 1 2 3 4; do
+    mv "$1-again.db" "$1.db"
+    on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$1-again.db"
+    cmp -s "$1.db" "$1-again.db" && return
+  done
+  log "${1#"$out/"}.db: no two of five copies in a row agree"
+}
+
 # capture records worker-a and the cluster into $out/$1.
 capture() {
   local d=$out/$1
@@ -139,7 +152,7 @@ capture() {
   k get resourceclaims -A -o json >"$d/claims.json"
   k get pods,resourceslices,endpointownerships,blockquarantines -A -o json >"$d/snapshot.json"
   on "$a" 'sudo stat -c "%i %W %n" /var/lib/kubelet/plugins_registry/*; sudo ls -la /var/run/cdi /var/lib/dra-voip/claims' >"$d/stat.txt" 2>&1 || true
-  on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$d/state.db"
+  state_db "$d/state"
   # Empty, not 0, when crictl fails.
   on "$a" 'p=$(sudo crictl pods --name "^relay-1$" -q) && c=$(for i in $p; do sudo crictl ps -a --pod "$i" -q || exit 1; done) &&
     echo "$c" | grep -c .' >"$d/relay-1-containers.txt" || true
@@ -279,7 +292,7 @@ if [[ $variant != register-early ]]; then
   on "$a" "sudo /tmp/prepare -namespace voip-ns1 -name $rclaim -uid $ruid" >"$out/after/prepare-relay-r.json" ||
     log "prepare of relay-r's claim: exit $?"
   probe "$ruid" >"$out/after/relay-r-files.txt"
-  on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$out/after/state-relay-r.db"
+  state_db "$out/after/state-relay-r"
 fi
 if [[ $variant != starting ]]; then
   wait_for 180 'events prepare-result "$uid"'
@@ -325,7 +338,7 @@ EOF
   nuid=$(jq -r .metadata.uid "$out/after/c6-claim.json")
   wait_for 120 'events prepare-result "$nuid"' || true
   probe "$nuid" >"$out/after/c6-files.txt"
-  on "$a" 'sudo cat /var/lib/dra-voip/state.db' >"$out/after/state-c6.db"
+  state_db "$out/after/state-c6"
 fi
 # The container before the current one may have started in the new boot
 # too.
