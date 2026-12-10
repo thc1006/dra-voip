@@ -39,7 +39,7 @@ var foreignFreq = tone.Frequencies[3]
 func foreign(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("foreign", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	to := f.String("to", "", "")
+	to, from := f.String("to", "", ""), f.String("from", "", "")
 	d := f.Duration("duration", 0, "")
 	amplitude := f.Float64("amplitude", g0a.ToneAmplitude, "")
 	err := f.Parse(args)
@@ -53,10 +53,14 @@ func foreign(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	default:
 		dst, err = netip.ParseAddrPort(*to)
 	}
+	var src netip.Addr
+	if err == nil && *from != "" {
+		src, err = netip.ParseAddr(*from)
+	}
 	if err != nil {
 		return usageError(stderr, err)
 	}
-	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(dst))
+	c, err := net.DialUDP("udp", laddr(src), net.UDPAddrFromAddrPort(dst))
 	if err != nil {
 		return failed(stderr, err)
 	}

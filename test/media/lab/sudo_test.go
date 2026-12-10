@@ -51,7 +51,15 @@ func stateFile(t *testing.T) (state, file string) {
 	return state, file
 }
 
+// beside makes the running lab tool /opt/lab/bin/g0run.
+func beside(t *testing.T) {
+	old := executable
+	executable = func() (string, error) { return "/opt/lab/bin/g0run", nil }
+	t.Cleanup(func() { executable = old })
+}
+
 func TestSudoAllowed(t *testing.T) {
+	beside(t)
 	state, src := stateFile(t)
 	boot := filepath.Join(state, "work", "vmlinuz")
 	if err := os.WriteFile(boot, []byte("kernel"), 0o600); err != nil {
@@ -84,6 +92,7 @@ func TestSudoAllowed(t *testing.T) {
 		call("cat -- /sys/kernel/security/apparmor/profiles"),
 		call("cat -- " + img + "/cp-serial.log"),
 		call("cat -- " + img + "/cp-serial.log.1"),
+		call("/opt/lab/bin/nftclock -a -nft /usr/sbin/nft"),
 		call("tcpdump -i lab-media --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lm-ua-1 --immediate-mode -s 0 -U -w -"),
 		call("tcpdump -i lg-worker-b --immediate-mode -s 0 -U -w -"),
@@ -112,8 +121,13 @@ func TestSudoAllowed(t *testing.T) {
 }
 
 func TestSudoRefused(t *testing.T) {
+	beside(t)
 	state := t.TempDir()
 	refused := []SudoCall{
+		call("/tmp/nftclock -a -nft /usr/sbin/nft"),
+		call("nftclock -a -nft /usr/sbin/nft"),
+		call("/opt/lab/bin/nftclock -a -nft /tmp/nft"),
+		call("/opt/lab/bin/nftclock -nft /usr/sbin/nft"),
 		call("rm -rf /"),
 		call("systemctl restart nftables"),
 		call("cat /etc/shadow"),

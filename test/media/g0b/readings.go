@@ -18,24 +18,45 @@ package g0b
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/anchors"
 	"github.com/thc1006/dra-voip/test/media/clock"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
-// readings are the VM readings of a run: the start and end of each poll
-// of each UA's recording, on its VM's clock. The UA wrapper writes no
-// other reading yet.
+// readings are the VM readings of a run, on each VM's clock: the start
+// and end of each poll of each UA's recording, and the ends of each
+// injection a tool timed on a VM. The UA wrapper writes no other reading
+// yet.
 func readings(rc RunContext, l lab.Lab, c g0a.Call) ([]Reading, error) {
 	var out []Reading
-	for _, ua := range []string{c.Caller, c.Callee} {
+	b, err := os.ReadFile(filepath.Join(rc.Dir, injectionsFile))
+	var ins []runjson.Injection
+	if err == nil {
+		err = json.Unmarshal(b, &ins)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, in := range ins {
+		for _, t := range []*time.Time{in.EMin, in.EMax} {
+			if in.Host != lab.HostRole && t != nil {
+				out = append(out, Reading{VM: string(in.Host), Source: string(in.Observer), At: VMNS(t.UnixNano())})
+			}
+		}
+	}
+	for _, ua := range uaNames(rc.Item.calls(c)) {
 		vm, err := l.HostOf(ua)
 		if err != nil {
 			return nil, err

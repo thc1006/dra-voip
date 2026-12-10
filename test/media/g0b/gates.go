@@ -134,6 +134,7 @@ func hostGates(ctx context.Context, d Deps) (h HostFacts, ran, why []string) {
 		h.ProbeCounterBefore, h.ProbeCounterAfter, err = labctl.SendProbeFrame(ctx, d.env())
 		take("lab-table-counter", err, when(h.ProbeCounterAfter != h.ProbeCounterBefore+1,
 			"the probe counter went from %d to %d, want one more", h.ProbeCounterBefore, h.ProbeCounterAfter))
+		take("lab-table-clean", labctl.CheckTable(ctx, d.env(), d.Build.BuildID), "")
 	}
 	take("libvirt-tables", terr, when(!has("table ip libvirt_network"), "table ip libvirt_network is missing"))
 	fwd, err := hostInt("proc/sys/net/ipv4/ip_forward")

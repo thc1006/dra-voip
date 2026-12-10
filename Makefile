@@ -170,7 +170,8 @@ lab-tools: clockprobe
 	@[[ $(LAB_COMMIT) =~ ^[0-9a-f]{64}$$ && $(LAB_FORMAT) == sha256 ]] || \
 		{ echo "lab-tools: commit '$(LAB_COMMIT)' is not a SHA-256 object ID" >&2; exit 1; }
 	mkdir -p _output/lab/bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LAB_LDFLAGS)' -o _output/lab/bin/ ./test/media/cmd/labctl ./test/media/cmd/g0run
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LAB_LDFLAGS)' -o _output/lab/bin/ ./test/media/cmd/labctl ./test/media/cmd/g0run \
+		./test/media/cmd/nftclock ./test/media/cmd/pidwatch ./test/media/cmd/ngquery ./test/media/cmd/injector
 	cp _output/clockprobe/probe _output/clockprobe/resp _output/lab/bin/
 
 # Needs podman and the nft-helper image, so verify does not run it.

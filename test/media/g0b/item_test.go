@@ -17,9 +17,13 @@ limitations under the License.
 package g0b
 
 import (
+	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
@@ -39,6 +43,8 @@ func TestUAArgs(t *testing.T) {
 		{"T6", "no-auto-rec", slices.DeleteFunc(slices.Clone(m01Callee), func(a string) bool { return a == "--auto-rec" }), nil, false},
 		{"T6", "kill", m01Callee, g0a.KillEnv(m01), true},
 		{"T8", "1.5s", m01Callee, g0a.PauseEnv(m01), false},
+		{"T8", "400ms", m01Callee, g0a.BlockPauseEnv(), false},
+		{"T1", "0ms", m01Callee, nil, false},
 	} {
 		su, err := setupOf(&Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}, tp, m01)
 		if err != nil {
@@ -47,6 +53,24 @@ func TestUAArgs(t *testing.T) {
 		caller, callee, err := uaArgs(tp, m01, su)
 		if err != nil || !slices.Equal(caller, m01Caller) || !slices.Equal(callee, tc.callee) || !maps.Equal(su.calleeEnv, tc.env) || su.killed != tc.killed {
 			t.Errorf("%s %s: caller %q, callee %q, env %v, killed %v, %v; want callee %q, env %v", tc.caseID, tc.variant, caller, callee, su.calleeEnv, su.killed, err, tc.callee, tc.env)
+		}
+	}
+}
+
+func TestCallArgs(t *testing.T) {
+	tp := topology.G0b()
+	it := &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}
+	beside := g0a.Call{Caller: "ua-c", Callee: "ua-d", Duration: m01.Duration}
+	if got := it.calls(m01); !slices.Equal(got, []g0a.Call{m01, beside}) {
+		t.Fatalf("calls %+v, want m01 and %+v", got, beside)
+	}
+	args, err := callArgs(tp, it, m01, setup{noAutoRec: true})
+	if err != nil || len(args) != 4 {
+		t.Fatalf("args %q, %v; want four UAs", args, err)
+	}
+	for ua, rec := range map[string]bool{"ua-a": true, "ua-b": false, "ua-c": true, "ua-d": true} {
+		if got := slices.Contains(args[ua], "--auto-rec"); got != rec || !slices.ContainsFunc(args[ua], func(a string) bool { return strings.HasPrefix(a, "--id=sip:"+ua+"@") }) {
+			t.Errorf("%s: argv %q, --auto-rec %v; want %v", ua, args[ua], got, rec)
 		}
 	}
 }
@@ -97,6 +121,43 @@ func TestUARuns(t *testing.T) {
 			callee.spec.Name != "dravoip-g0b-ua-b" || !slices.Contains(callee.spec.Args, "--auto-rec") {
 			t.Errorf("%v: callee env %v, exit %d, name %s; caller env %v, exit %d; want env %v, exit %d",
 				tc.item, callee.spec.Env, callee.exit, callee.spec.Name, caller.spec.Env, caller.exit, tc.env, tc.exit)
+		}
+	}
+}
+
+func TestUARunsTwoCalls(t *testing.T) {
+	for _, v := range []string{"different-relay", "same-relay"} {
+		it := &Item{Item: baseline.Item{CaseID: "crosstalk", Variant: v}, Seed: 1351}
+		uas, err := uaRuns(it.Topology(topology.G0b()), RunContext{RunID: testRunID, Item: it}, m01)
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		var got []string
+		for _, ua := range uas {
+			got = append(got, fmt.Sprintf("%s %v", ua.name, ua.after))
+		}
+		// 1351 % 501 ms.
+		if want := []string{"ua-b 0s", "ua-d 0s", "ua-a 0s", "ua-c 349ms"}; !slices.Equal(got, want) {
+			t.Errorf("%s: UAs in start order %q, want %q", v, got, want)
+		}
+		s, _ := runFakeItem(t, &fakeOps{}, it)
+		for _, ua := range []string{"ua-c", "ua-d"} {
+			if _, err := os.Stat(filepath.Join(s.Dir, ua, "in", "tone.wav")); err != nil {
+				t.Errorf("%s, %s: no play file: %v", v, ua, err)
+			}
+		}
+	}
+}
+
+func TestSetupOfEveryItem(t *testing.T) {
+	for _, it := range baseline.Items("g0b") {
+		// M01's baseline runs are not among G0b's lab groups.
+		if it.CaseID == "M01" {
+			continue
+		}
+		item := &Item{Item: it}
+		if _, err := setupOf(item, item.Topology(topology.G0b()), m01); err != nil {
+			t.Errorf("%s %s: %v", it.CaseID, it.Variant, err)
 		}
 	}
 }

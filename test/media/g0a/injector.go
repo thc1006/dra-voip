@@ -57,8 +57,8 @@ func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin s
 			if err != nil {
 				return err
 			}
-			r.until(at.Add(queryAfter))
-			return r.foreign(ctx, c, bin, c.Duration-queryAfter-2*time.Second)
+			r.until(at.Add(QueryAfter))
+			return r.foreign(ctx, c, bin, c.Duration-QueryAfter-2*time.Second)
 		})
 	})
 }
@@ -67,10 +67,10 @@ func runForeignRTP(ctx context.Context, d deps, dir, runID string, c Call, bin s
 // address, for d.
 func (r *runner) foreign(ctx context.Context, c Call, bin string, d time.Duration) error {
 	var to netip.AddrPort
-	inv, err := r.callerInvite(ctx, c)
+	inv, err := CallerInvite(ctx, filepath.Join(r.dir, "capture/bridge.pcap"), r.t, c, r.captureEnded)
 	var sdp sipmsg.SDP
 	if err == nil {
-		sdp, err = sipmsg.ParseSDP(inv.m.Body)
+		sdp, err = sipmsg.ParseSDP(inv.Body)
 	}
 	if err == nil && sdp.Audio == nil {
 		err = errors.New("no audio in the caller's offer")
@@ -116,13 +116,31 @@ func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.Inje
 		return r.step("hash injector", herr)
 	}
 	r.logf("injector %s, sha256 %s", bin, sum)
-	role := hostRole()
-	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "injector", Host: runjson.Name(role),
-		Clock: "CLOCK_REALTIME@" + role, Readings: runjson.ID(id + "-readings")}
 	var out []byte
 	if err == nil {
 		out, err = r.runInjector(ctx, bin, caps, args...)
 	}
+	in := InjectorSends(id, kind, out, err, hostRole())
+	if in.Observed {
+		// No ε_rel: the host's clock is the main timeline.
+		width := float64(in.EMax.Sub(*in.EMin)) / float64(time.Millisecond)
+		in.EMinMain, in.EMaxMain, in.WidthMs = in.EMin, in.EMax, &width
+	}
+	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
+	r.logf("inject %s: observed %v %s", id, in.Observed, in.NotObservedReason)
+	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
+	if werr == nil {
+		werr = os.WriteFile(filepath.Join(r.dir, "injections", id+".readings.txt"), out, 0o644)
+	}
+	return r.step("write "+string(in.Readings), werr)
+}
+
+// InjectorSends is injection id of kind that the injector, on host's
+// clock, printed as out, exiting with err: observed from its first send to
+// its second, which bound the first packet's, once it sent two.
+func InjectorSends(id string, kind runjson.InjectionKind, out []byte, err error, host string) runjson.Injection {
+	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "injector", Host: runjson.Name(host),
+		Clock: "CLOCK_REALTIME@" + host, Readings: runjson.ID(id + "-readings")}
 	var sent []time.Time
 	for l := range strings.Lines(string(out)) {
 		if f := strings.Fields(l); len(f) == 4 && f[0] == "sent" {
@@ -136,17 +154,10 @@ func (r *runner) injector(ctx context.Context, bin, id string, kind runjson.Inje
 	}
 	if err != nil {
 		in.NotObservedReason = err.Error()
-	} else {
-		width := float64(sent[1].Sub(sent[0])) / float64(time.Millisecond)
-		in.Observed, in.EMin, in.EMax, in.EMinMain, in.EMaxMain, in.WidthMs = true, &sent[0], &sent[1], &sent[0], &sent[1], &width
+		return in
 	}
-	r.rec.Call.Injections = append(r.rec.Call.Injections, in)
-	r.logf("inject %s: %d packets sent, %v", id, len(sent), err)
-	werr := os.MkdirAll(filepath.Join(r.dir, "injections"), 0o755)
-	if werr == nil {
-		werr = os.WriteFile(filepath.Join(r.dir, "injections", id+".readings.txt"), out, 0o644)
-	}
-	return r.step("write "+string(in.Readings), werr)
+	in.Observed, in.EMin, in.EMax = true, &sent[0], &sent[1]
+	return in
 }
 
 // runInjector runs injector, at host path bin, with args in a one-shot
@@ -167,11 +178,22 @@ func (r *runner) runInjector(ctx context.Context, bin string, caps []string, arg
 }
 
 // markersFile holds what the injector printed for a run's markers, which
-// go to discardPort on relay-1.
+// go to DiscardPort on relay-1.
 const (
 	markersFile = "capture/markers.txt"
-	discardPort = 9
+	DiscardPort = 9
 )
+
+// ParseMark returns the marker for side that injector mark printed as
+// out, sent when the injector last read its clock before the send.
+func ParseMark(out []byte, side runjson.MarkerSide) (runjson.Marker, error) {
+	f := strings.Fields(string(out))
+	if len(f) != 4 || f[0] != "mark" || f[1] != string(side) {
+		return runjson.Marker{}, fmt.Errorf("injector printed %q", out)
+	}
+	ns, err := strconv.ParseInt(f[2], 10, 64)
+	return runjson.Marker{ID: "mark-" + string(side), Side: side, SentAt: time.Unix(0, ns).UTC()}, err
+}
 
 // mark sends the marker for side from the injector, at host path bin, to
 // relay-1's discard port: for a call with no traffic of its own, markers
@@ -183,21 +205,17 @@ func (r *runner) mark(ctx context.Context, bin string, side runjson.MarkerSide) 
 		return r.step("hash injector", err)
 	}
 	r.logf("injector %s, sha256 %s", bin, sum)
-	to := netip.AddrPortFrom(r.t.Relays[0].IP, discardPort)
+	to := netip.AddrPortFrom(r.t.Relays[0].IP, DiscardPort)
 	out, err := r.runInjector(ctx, bin, nil, "mark", "-to", to.String(), "-run", r.runID, "-when", string(side))
-	f := strings.Fields(string(out))
-	if err == nil && (len(f) != 4 || f[0] != "mark" || f[1] != string(side)) {
-		err = fmt.Errorf("injector printed %q", out)
-	}
-	var ns int64
+	var m runjson.Marker
 	if err == nil {
-		ns, err = strconv.ParseInt(f[2], 10, 64)
+		m, err = ParseMark(out, side)
 	}
 	if err != nil {
 		r.problem(fmt.Sprintf("marker %s: %v", side, err))
 		return nil
 	}
-	r.rec.Call.Markers = append(r.rec.Call.Markers, runjson.Marker{ID: "mark-" + string(side), Side: side, SentAt: time.Unix(0, ns).UTC()})
+	r.rec.Call.Markers = append(r.rec.Call.Markers, m)
 	w, err := os.OpenFile(filepath.Join(r.dir, markersFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err == nil {
 		_, err = w.Write(out)

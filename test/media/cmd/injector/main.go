@@ -21,19 +21,21 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
 )
 
-const usage = `usage: injector foreign -to IP:PORT -duration D [-amplitude A]
+const usage = `usage: injector foreign [-from IP] -to IP:PORT -duration D [-amplitude A]
        injector forge -from IP:PORT -to IP:PORT -ssrc N -seq N -ts N -duration D [-freq F] [-amplitude A]
-       injector mark -to IP:PORT -run ID -when before|after
+       injector mark [-from IP] -to IP:PORT -run ID -when before|after
 
 foreign sends RTP with PCMU of tone D, 1987 Hz, peaking at -amplitude
 (the UAs' tone peak by default), under a new random SSRC, from
-this host's address to IP:PORT: one packet of 20 ms for each 20 ms of
-the duration. Each packet goes out 20 ms after the one before was sent,
+this host's address, or -from, to IP:PORT: one packet of 20 ms for each
+20 ms of the duration. Each packet goes out 20 ms after the one before was sent,
 never sooner, so a late packet does not start a burst. It prints
 "sent SEQ TS UNIXNANO" for each, the time read right before the send.
 
@@ -43,8 +45,8 @@ needs CAP_NET_RAW. Its packets continue a stream whose last packet had
 SSRC N, sequence number -seq and timestamp -ts; all three must be given.
 
 mark sends one UDP datagram, "DRAVOIP-MARK v1 ID before" or "... after",
-to IP:PORT, the discard port of a relay, which is neither a media nor an
-NG port. Sent before a call and after it, the two marks bound the capture
+from this host's address, or -from, to IP:PORT, the discard port of a
+relay, which is neither a media nor an NG port. Sent before a call and after it, the two marks bound the capture
 of a call that has no traffic of its own to show the capture ran. It
 prints "mark WHEN BEFORE AFTER", the times read right before and after
 the send.
@@ -71,6 +73,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return usageError(stderr, fmt.Errorf("no foreign, forge or mark: %q", args))
+}
+
+// laddr is the address to send from: src, or the kernel's choice of the
+// host's address when src is not set.
+func laddr(src netip.Addr) *net.UDPAddr {
+	if !src.IsValid() {
+		return nil
+	}
+	return net.UDPAddrFromAddrPort(netip.AddrPortFrom(src, 0))
 }
 
 func usageError(stderr io.Writer, err error) int {

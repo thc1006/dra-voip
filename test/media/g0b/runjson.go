@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -59,6 +60,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	} else {
 		r.Outcome = notJudged(s.Item, rc.Dir, c, r.NotStarted)
 		r.CaseID, r.Variant, r.Purpose = s.Item.CaseID, runjson.Variant(s.Item.Variant), "baseline"
+		if s.Item.Check {
+			r.Purpose = "check"
+		}
 		r.Seed, r.OracleSHA256 = &runjson.Seed{Value: s.Item.Seed}, runjson.SHA256(s.Item.OracleSHA256)
 	}
 	r.Build = build(s, d)
@@ -71,6 +75,9 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		return r, err
 	}
 	if err := tools(&r.Build.Tools, images, rc.Dir); err != nil {
+		return r, err
+	}
+	if err := recordInjections(&r, rc); err != nil {
 		return r, err
 	}
 	if err := kubeConfigSums(r.Build.Kubernetes, d.Lab, rc.Dir); err != nil {
@@ -90,7 +97,8 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 	krc := rc
 	if r.UAs != nil {
 		krc.Sets.Clock = slices.DeleteFunc(slices.Clone(rc.Sets.Clock), func(vm string) bool {
-			return !slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return u.Host == runjson.Name(vm) })
+			v, _ := d.Lab.VM(vm)
+			return v.Role == lab.RoleUA && !slices.ContainsFunc(r.UAs, func(u runjson.UA) bool { return u.Host == runjson.Name(vm) })
 		})
 	}
 	r.Clocks = clocks(s, krc, ref)
@@ -116,8 +124,12 @@ func Evidence(s Session, d Deps, rc RunContext, c g0a.Call) (runjson.Run, error)
 		if r.Captures, err = bridgeCapture(rc.Dir, r.Build.Tools); err != nil {
 			return r, err
 		}
+		markers, err := readMarkers(rc.Dir)
+		if err != nil {
+			return r, err
+		}
 		// A run without the capture has none of its calls.
-		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, []g0a.Call{c}, nil)
+		_ = recordBridgeCalls(&r, rc.Dir, d.Topology, s.Item.calls(c), markers)
 	}
 	if r.UAs != nil {
 		recorded := func(ua string) bool {
@@ -141,8 +153,8 @@ var wrapperPremises = map[baseline.Premise][]string{
 
 // notJudged is the outcome of a run of it, call c in dir, that nothing
 // judged: what it declares, and that the run does not count when it did
-// not start, or when the callee's wrapper.log lacks a signal a premise of
-// it needs.
+// not start, when the callee's wrapper.log lacks a signal a premise of it
+// needs, or when it is a check.
 func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *runjson.Outcome {
 	o, _ := baseline.Outcome(it.Item, baseline.Seen{})
 	notJudged := runjson.Reason(judge.ExecutionNotJudged.Reason("g0run does not judge runs"))
@@ -159,6 +171,11 @@ func notJudged(it *Item, dir string, c g0a.Call, notStarted []runjson.Reason) *r
 	})
 	if p, _ := baseline.Outcome(it.Item, baseline.Seen{Premises: reached}); len(p.NotCounted) > 0 {
 		o.Reasons, o.NotCounted = append(p.NotCounted, notJudged), p.NotCounted
+	}
+	// A check also says why it counts toward nothing.
+	if it.Check {
+		check := runjson.Reason("execution/check-run: g0run lab variant -purpose check counts toward no baseline")
+		o.Reasons, o.NotCounted = slices.Concat(o.Reasons, []runjson.Reason{check}), slices.Concat(o.NotCounted, []runjson.Reason{check})
 	}
 	return &o
 }
@@ -508,6 +525,77 @@ func tools(t *runjson.Tools, images []g0a.Image, dir string) error {
 	return err
 }
 
+// recordInjections adds to r what run rc injected, each on the main
+// timeline, and the SHA-256 of the nftclock that injected, if one did.
+func recordInjections(r *runjson.Run, rc RunContext) error {
+	b, err := os.ReadFile(filepath.Join(rc.Dir, injectionsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &r.Injections)
+	}
+	if err != nil {
+		return err
+	}
+	for i, in := range r.Injections {
+		if in.Kind != "pre-block" {
+			r.Events.FaultInjections++
+		}
+		if in.Observer == "nftclock" && r.Build.Tools.Nftclock == "" {
+			sum, err := os.ReadFile(filepath.Join(rc.Dir, nftclockSum))
+			if err != nil {
+				return err
+			}
+			r.Build.Tools.Nftclock = runjson.SHA256(strings.TrimSpace(string(sum)))
+		}
+		if in.Host != lab.HostRole {
+			if err := toMain(&r.Injections[i], probeFile(rc, string(in.Host))); err != nil {
+				return fmt.Errorf("injection %s: %w", in.ID, err)
+			}
+		}
+	}
+	return nil
+}
+
+// toMain moves injection in, on a VM's clock, to the main timeline by its
+// ε_rel: the larger of the bounds the VM's probes in file give at its two
+// ends. Without a bound at an end, or with no end, it has none.
+func toMain(in *runjson.Injection, file string) error {
+	rec, err := readRecord(file)
+	if err != nil {
+		return err
+	}
+	var eps float64
+	for _, t := range []*time.Time{in.EMin, in.EMax} {
+		if t == nil {
+			continue
+		}
+		_, _, e, err := clock.Epsilon(rec.Probes, t.UnixNano(), lab.BuildRateBound)
+		if errors.Is(err, clock.ErrEmptyIntersection) {
+			in.EpsilonRelEmpty = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		eps = max(eps, e)
+	}
+	if in.EMin == nil {
+		in.EpsilonRelEmpty = true
+		return nil
+	}
+	ms, d := eps/1e6, time.Duration(math.Ceil(eps))
+	lo := in.EMin.Add(-d)
+	in.EpsilonRelMs, in.EMinMain = &ms, &lo
+	if in.EMax != nil {
+		hi := in.EMax.Add(d)
+		width := float64(hi.Sub(lo)) / float64(time.Millisecond)
+		in.EMaxMain, in.WidthMs = &hi, &width
+	}
+	return nil
+}
+
 // kubeConfigSums adds to k the SHA-256 of the kubelet's and containerd's
 // configs, which every node must have alike, from the sums the run kept
 // in dir.
@@ -593,8 +681,9 @@ func cpuModel() string {
 	return ""
 }
 
-// processes are the UAs of call c, as item it runs them, and the relays,
-// by the images the build loaded, which the image-id gate found running.
+// processes are the UAs of the calls of a run of it with call c, and the
+// relays, by the images the build loaded, which the image-id gate found
+// running.
 func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]runjson.UA, []runjson.Process, error) {
 	image := map[string]runjson.ImageID{}
 	for _, im := range d.Build.Images {
@@ -604,19 +693,15 @@ func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]run
 	if err != nil {
 		return nil, nil, err
 	}
-	caller, callee, err := uaArgs(d.Topology, c, su)
+	args, err := callArgs(d.Topology, it, c, su)
 	var uas []runjson.UA
-	for _, ua := range []string{c.Caller, c.Callee} {
-		args := caller
-		if ua == c.Callee {
-			args = callee
-		}
+	for _, ua := range uaNames(it.calls(c)) {
 		vm, herr := d.Lab.HostOf(ua)
 		if err = errors.Join(err, herr); err != nil {
 			return nil, nil, err
 		}
 		u := runjson.UA{Name: runjson.Name(ua), Host: runjson.Name(vm.Name), Image: image[g0a.PjsuaImage],
-			Argv: append([]string{"pjsua"}, args...), WAV: ref(ua + "-wav"), Log: ref(ua + "-log"),
+			Argv: append([]string{"pjsua"}, args[ua]...), WAV: ref(ua + "-wav"), Log: ref(ua + "-log"),
 			Stdout: ref(ua + "-stdout"), WAVPoll: ref(ua + "-wav-poll")}
 		// As in G0a, only the log may be missing, as when pjsua was killed.
 		if u.WAV != "" && u.Stdout != "" && u.WAVPoll != "" {
@@ -630,7 +715,7 @@ func processes(d Deps, c g0a.Call, it *Item, ref func(string) runjson.ID) ([]run
 			return nil, nil, err
 		}
 		relays = append(relays, runjson.Process{Name: runjson.Name(rl.Name), Host: runjson.Name(vm.Name),
-			Image: image[g0a.RTPengineImage], Argv: g0a.RelayArgs(rl)})
+			Image: image[g0a.RTPengineImage], Argv: relayArgs(d.Topology, rl, su)})
 	}
 	return uas, relays, nil
 }
@@ -736,7 +821,7 @@ type fileEntry struct{ id, kind, path string }
 // evidenceFiles are the files of run rc of call c that run.json may name.
 func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 	var list []fileEntry
-	for _, ua := range []string{c.Caller, c.Callee} {
+	for _, ua := range uaNames(rc.Item.calls(c)) {
 		list = append(list, fileEntry{ua + "-wav", "wav", ua + "/out/rec.wav"}, fileEntry{ua + "-log", "pjsua-log", ua + "/out/pjsua.log"},
 			fileEntry{ua + "-stdout", "pjsua-stdout", ua + "/out/stdout.log"}, fileEntry{ua + "-wav-poll", "wav-poll", ua + "/out/wavpoll.txt"},
 			fileEntry{ua + "-wrapper-log", "wrapper-log", ua + "/out/wrapper.log"})
@@ -759,7 +844,12 @@ func evidenceFiles(rc RunContext, c g0a.Call) []fileEntry {
 		list = append(list, fileEntry{"tracking-" + m, "chrony-tracking", "lab/chrony-tracking-" + m + ".txt"},
 			fileEntry{"chronyd-" + m, "chronyd-log", "lab/chronyd-" + m + ".txt"})
 	}
-	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"})
+	list = append(list, fileEntry{"domain-events", "domain-events", "lab/domain-events.txt"},
+		fileEntry{"nftclock-stderr", "harness-log", nftclockStderr}, fileEntry{"nft-table-after", "nft-counters", tableAfter},
+		fileEntry{"ng-query", "ng-query", g0a.QueryFile})
+	for _, id := range []string{g0a.PreBlockID, g0a.BlockID, g0a.UnblockID, g0a.StopID, foreignID} {
+		list = append(list, fileEntry{id + "-readings", "observer-readings", "injections/" + id + ".readings.txt"})
+	}
 	for _, m := range append([]string{lab.HostRole}, rc.Sets.Boot...) {
 		list = append(list, fileEntry{"kernel-" + m, "kernel-log", "lab/kernel-" + m + ".txt"})
 	}

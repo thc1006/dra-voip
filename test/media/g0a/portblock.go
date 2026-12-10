@@ -31,21 +31,21 @@ import (
 )
 
 const (
-	// blockID names the port block's injection and its rule.
-	blockID = "block"
-	// injectAfter is when the port block comes after the connect (11.1).
-	injectAfter = 8 * time.Second
-	// preBlockAfter is when T5's first rule comes after the connect.
-	preBlockAfter = 3 * time.Second
+	// BlockID names the port block's injection and its rule.
+	BlockID = "block"
+	// InjectAfter is when the port block comes after the connect (11.1).
+	InjectAfter = 8 * time.Second
+	// PreBlockAfter is when T5's first rule comes after the connect.
+	PreBlockAfter = 3 * time.Second
 )
 
-// timed is an nft rule, or for kinds stop-relay and pause the stop and
+// Timed is an nft rule, or for kinds stop-relay and pause the stop and
 // pause of relay-1, that a run injects at a time after the connect.
-type timed struct {
-	after time.Duration
-	id    string
-	kind  runjson.InjectionKind
-	rule  string
+type Timed struct {
+	After time.Duration
+	ID    string
+	Kind  runjson.InjectionKind
+	Rule  string
 }
 
 // PortBlockRule drops, in relay-1's network namespace, the UDP that c's
@@ -60,7 +60,7 @@ func PortBlockRule(t topology.Topology, c Call) (string, error) {
 		err = fmt.Errorf("%s calls through %s, not %s, where the nft-helper is", c.Caller, relay.Name, t.Relays[0].Name)
 	}
 	return fmt.Sprintf(`add rule inet dravoip in ip saddr %s udp dport %d-%d counter drop comment "dravoip:%s"`,
-		caller.IP, relay.MediaMin, relay.MediaMax, blockID), err
+		caller.IP, relay.MediaMin, relay.MediaMax, BlockID), err
 }
 
 // RunPortBlock runs call c as RunM01 does and blocks the caller's media
@@ -74,20 +74,20 @@ func runPortBlock(ctx context.Context, d deps, dir, runID string, c Call, nftclo
 	if err != nil {
 		return Session{}, err
 	}
-	return runTimed(ctx, d, dir, runID, c, nftclock, []timed{{injectAfter, blockID, "port-block", rule}})
+	return runTimed(ctx, d, dir, runID, c, nftclock, []Timed{{InjectAfter, BlockID, "port-block", rule}})
 }
 
 // runTimed runs call c as RunM01 does, with nftclock in relay-1's netns
 // injecting each of ts at its time, and reads their counters after the
 // call. ts's rules must be checked for c.
-func runTimed(ctx context.Context, d deps, dir, runID string, c Call, nftclock string, ts []timed) (Session, error) {
+func runTimed(ctx context.Context, d deps, dir, runID string, c Call, nftclock string, ts []Timed) (Session, error) {
 	t := topology.G0a()
 	calleeArgs, _ := CalleeArgs(t, c)
 	callerArgs, _ := CallerArgs(t, c)
 	d.extra, d.nft = 1, true
 	for _, in := range ts {
-		if in.rule != "" {
-			d.rules = append(d.rules, in.rule)
+		if in.Rule != "" {
+			d.rules = append(d.rules, in.Rule)
 		}
 	}
 	return runWith(ctx, d, t, dir, runID, c, func(ctx context.Context, r *runner) error {
@@ -125,20 +125,20 @@ func (r *runner) startNFT(ctx context.Context, bin string) (*NFT, error) {
 
 // block waits for the connect and injects each of ts at its time: a stop
 // of relay-1, or a rule through n.
-func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []timed) error {
+func (r *runner) block(ctx context.Context, n *NFT, c Call, ts []Timed) error {
 	at, err := r.connect(ctx, c)
 	if err != nil {
 		return err
 	}
 	for _, in := range ts {
-		r.until(at.Add(in.after))
-		switch in.kind {
+		r.until(at.Add(in.After))
+		switch in.Kind {
 		case "stop-relay":
 			err = r.stopRelay(ctx)
 		case "pause":
 			err = r.pauseRelay(ctx)
 		default:
-			err = r.inject(ctx, n, in.id, in.kind, in.rule)
+			err = r.inject(ctx, n, in.ID, in.Kind, in.Rule)
 		}
 		if err != nil {
 			return err

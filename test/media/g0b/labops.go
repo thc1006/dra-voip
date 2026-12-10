@@ -18,11 +18,14 @@ package g0b
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,6 +36,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
 	"github.com/thc1006/dra-voip/test/media/lab"
 	"github.com/thc1006/dra-voip/test/media/labctl"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
@@ -178,7 +182,7 @@ func (o labOps) kubectl(ctx context.Context, stdin []byte, args ...string) ([]by
 }
 
 func (o labOps) push(ctx context.Context, rc RunContext, c g0a.Call) error {
-	_, err := PushRunDir(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, c)
+	_, err := PushRunDir(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
 	return err
 }
 
@@ -194,9 +198,13 @@ func (o labOps) startCaptures(ctx context.Context, rc RunContext) (captureSet, e
 // Startup complete, then Kamailio as a static Pod of this run, ready when
 // the container of its new UID logs G0-READY: relays first, as Kamailio
 // disables one it cannot reach.
-func (o labOps) startWorkload(ctx context.Context, rc RunContext) error {
+func (o labOps) startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error {
+	su, err := setupOf(rc.Item, o.d.Topology, c)
+	if err != nil {
+		return err
+	}
 	for _, r := range o.d.Topology.Relays {
-		pod, err := RelayPod(o.d.Topology, o.d.Lab, r, rc.RunID)
+		pod, err := RelayPod(o.d.Topology, o.d.Lab, r, rc.RunID, relayArgs(o.d.Topology, r, su))
 		if err == nil {
 			_, err = o.kubectl(ctx, pod, "apply", "-f", "-")
 		}
@@ -318,14 +326,62 @@ func (o labOps) checkImages(ctx context.Context, rc RunContext, c g0a.Call) []st
 	return bad
 }
 
-// call starts the callee's UA, then the caller's, each in podman on its
-// VM, waits for the 200 to the caller's BYE in the bridge capture, and
-// quits both, or waits for a callee its wrapper kills, until each exits.
-func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error) {
+// call starts the UAs of the run's calls, the callees first, each in
+// podman on its VM, does the item's timed steps after c's connect, waits
+// for the 200 to each caller's BYE in the bridge capture, and quits the
+// UAs, or waits for a callee its wrapper kills, until each exits; it
+// returns the end of c. Before the UAs it starts what the steps need:
+// pidwatch on relay-1, nftclock on the lab host, a tool on a VM, and the
+// first mark. What injected is ended, and the lab table restored, after
+// the call, whatever stopped it.
+func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (end time.Time, err error) {
 	t := o.d.Topology
 	uas, err := uaRuns(t, rc, c)
 	if err != nil {
 		return time.Time{}, err
+	}
+	su, _ := setupOf(rc.Item, t, c) // checked by uaRuns
+	var h *hostNFT
+	var w *relayWatch
+	var sent []runjson.Injection // by a tool on a VM
+	defer func() {
+		sctx, cancel := stopContext(ctx)
+		defer cancel()
+		err = errors.Join(err, endInjections(sctx, rc, h, w, sent))
+	}()
+	if su.watch {
+		// Long enough for a stop 2 s before the end of a call that
+		// connects late.
+		if w, err = watchRelay(ctx, o.d, rc, c.Duration+30*time.Second); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if su.hold != "" || slices.ContainsFunc(su.timed, func(t g0a.Timed) bool { return t.Rule != "" }) {
+		if h, err = startHostNFT(ctx, o.d, rc.Dir); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if su.hold != "" {
+		if err := h.hold(su.hold); err != nil {
+			return time.Time{}, err
+		}
+	}
+	tools := path.Join(RunsDir, rc.RunID+"-tools")
+	if su.tool != "" {
+		host := t.Injector.Name
+		if su.tool == "ngquery" {
+			host = t.Relays[0].Name
+		}
+		vm, _ := o.d.Lab.HostOf(host)
+		defer func() { _, _ = o.d.vm(context.WithoutCancel(ctx), vm.Name, "rm", "-rf", "--", tools) }()
+		if err := pushTool(ctx, o.d, rc.Dir, vm, su.tool, tools); err != nil {
+			return time.Time{}, err
+		}
+	}
+	if su.marks {
+		if err := o.mark(ctx, rc, tools, "before"); err != nil {
+			return time.Time{}, err
+		}
 	}
 	want := ""
 	for _, w := range o.wantImages() {
@@ -340,6 +396,9 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 		rt := RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt)
 		s := ua.spec
+		if err := o.d.Sleep(ctx, ua.after); err != nil {
+			return time.Time{}, err
+		}
 		if err := rt.Start(ctx, s); err != nil {
 			return time.Time{}, fmt.Errorf("start %s: %w", s.Name, err)
 		}
@@ -350,10 +409,40 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 			return time.Time{}, err
 		}
 	}
+	pcap := filepath.Join(rc.Dir, "capture", "bridge.pcap")
+	var ierr error
+	if len(su.timed) > 0 {
+		callee, _ := t.UA(c.Callee)
+		ierr = atTimes(ctx, o.d, func(ctx context.Context) (time.Time, error) {
+			return g0a.WaitConnect(ctx, pcap, netip.AddrPortFrom(callee.IP, t.SIPPort), ended, 30*time.Second)
+		}, su.timed, func(tm g0a.Timed) error {
+			switch {
+			case tm.Kind == "stop-relay":
+				return w.stop(ctx)
+			case tm.Kind == "foreign-rtp":
+				// It ends 2 s before the caller hangs up.
+				inv, err := g0a.CallerInvite(ctx, pcap, t, c, ended)
+				in, err := sendForeign(ctx, o.d, rc, tools, inv, err, c.Duration-g0a.QueryAfter-2*time.Second)
+				sent = append(sent, in)
+				return err
+			case tm.ID == queryID:
+				inv, err := g0a.CallerInvite(ctx, pcap, t, c, ended)
+				if err != nil {
+					return fmt.Errorf("no Call-ID for the query: %w", err)
+				}
+				return queryRelay(ctx, o.d, rc, tools, inv.CallID)
+			}
+			return h.load(tm)
+		})
+	}
 	caller, _ := t.UA(c.Caller)
-	end, err := g0a.WaitCallEnd(ctx, filepath.Join(rc.Dir, "capture", "bridge.pcap"),
-		netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
-	var errs []error
+	end, err = g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, c.Duration+30*time.Second)
+	errs := []error{ierr}
+	for _, b := range rc.Item.calls(c)[1:] {
+		caller, _ := t.UA(b.Caller)
+		_, werr := g0a.WaitCallEnd(ctx, pcap, netip.AddrPortFrom(caller.IP, t.SIPPort), ended, b.Duration+30*time.Second)
+		errs = append(errs, werr)
+	}
 	for _, ua := range slices.Backward(uas) {
 		vm, _ := o.d.Lab.HostOf(ua.name)
 		code, qerr := ua.stop(ctx, RemoteRuntime(o.d.Exec, o.d.SSH, vm.Mgmt), ua.spec.Name)
@@ -362,33 +451,127 @@ func (o labOps) call(ctx context.Context, rc RunContext, c g0a.Call, ended <-cha
 		}
 		errs = append(errs, qerr)
 	}
+	if su.marks {
+		errs = append(errs, o.mark(ctx, rc, tools, side("after")))
+	}
 	return end, errors.Join(append([]error{err}, errs...)...)
 }
 
-// uaRun is a UA of a call: its container, and how the call ends it and
-// with what exit code.
-type uaRun struct {
-	name string
-	spec containers.Spec
-	stop func(context.Context, *containers.Runtime, string) (int, error)
-	exit int
+// side is the side of a mark.
+type side = runjson.MarkerSide
+
+// markersFile keeps a run's marks.
+const markersFile = "capture/markers.json"
+
+// mark sends the marks for side from the injector's address, with the
+// injector in tools on the injector's VM, and adds them to the run's
+// markers: one to relay-1's discard port and one to ua-a's, so that a
+// capture point on either side of the media sees one.
+func (o labOps) mark(ctx context.Context, rc RunContext, tools string, s side) error {
+	t := o.d.Topology
+	vm, err := o.d.Lab.HostOf(t.Injector.Name)
+	if err != nil {
+		return err
+	}
+	ua, err := t.UA("ua-a")
+	if err != nil {
+		return err
+	}
+	ms, err := readMarkers(rc.Dir)
+	if err != nil {
+		return err
+	}
+	for _, to := range []netip.Addr{t.Relays[0].IP, ua.IP} {
+		out, err := o.d.vm(ctx, vm.Name, path.Join(tools, "injector"), "mark", "-from", t.Injector.IP.String(),
+			"-to", netip.AddrPortFrom(to, g0a.DiscardPort).String(), "-run", rc.RunID, "-when", string(s))
+		var m runjson.Marker
+		if err == nil {
+			m, err = g0a.ParseMark(out, s)
+		}
+		if err != nil {
+			return fmt.Errorf("mark %s to %s: %w", s, to, err)
+		}
+		if to == ua.IP {
+			m.ID = g0a.UAMarkID(s, ua.Name)
+		}
+		ms = append(ms, m)
+	}
+	if err := os.MkdirAll(filepath.Join(rc.Dir, "capture"), 0o755); err != nil {
+		return err
+	}
+	return lab.WriteRecord(filepath.Join(rc.Dir, markersFile), ms)
 }
 
-// uaRuns returns the callee and the caller of call c of run rc on t, in
-// the order they start: each quits on q, but a callee whose wrapper kills
-// pjsua is waited for.
+// readMarkers returns the marks of the run in dir, none if it made none.
+func readMarkers(dir string) ([]runjson.Marker, error) {
+	var ms []runjson.Marker
+	b, err := os.ReadFile(filepath.Join(dir, markersFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &ms)
+	}
+	return ms, err
+}
+
+// endInjections ends what injected in run rc, nftclock h and pidwatch w,
+// either of them nil, and keeps their injections in one record, with
+// those sent from a VM.
+func endInjections(ctx context.Context, rc RunContext, h *hostNFT, w *relayWatch, sent []runjson.Injection) error {
+	var ins []runjson.Injection
+	var errs []error
+	if h != nil {
+		hi, err := h.stop(ctx)
+		ins, errs = append(ins, hi...), append(errs, err)
+	}
+	if w != nil {
+		in, err := w.end(ctx)
+		if err == nil {
+			ins = append(ins, in)
+		}
+		errs = append(errs, err)
+	}
+	if ins = append(ins, sent...); len(ins) > 0 {
+		errs = append(errs, lab.WriteRecord(filepath.Join(rc.Dir, injectionsFile), ins))
+	}
+	return errors.Join(errs...)
+}
+
+// uaRun is a UA of a call: its container, how the call ends it and with
+// what exit code, and how long after the UA before it it starts.
+type uaRun struct {
+	name  string
+	spec  containers.Spec
+	stop  func(context.Context, *containers.Runtime, string) (int, error)
+	exit  int
+	after time.Duration
+}
+
+// uaRuns returns the UAs of the calls of run rc with call c on t, in the
+// order they start, the callees first: each quits on q, but a callee whose
+// wrapper kills pjsua is waited for. The caller of a second call starts 0
+// to 500 ms, as the item's seed picks, after the first's is ready.
 func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 	su, err := setupOf(rc.Item, t, c)
 	if err != nil {
 		return nil, err
 	}
-	caller, callee, err := uaArgs(t, c, su)
+	args, err := callArgs(t, rc.Item, c, su)
 	if err != nil {
 		return nil, err
 	}
-	ee, _ := t.UA(c.Callee)
-	er, _ := t.UA(c.Caller)
-	uas := []uaRun{{c.Callee, UASpec(t, ee, rc.RunID, callee), StopUA, 0}, {c.Caller, UASpec(t, er, rc.RunID, caller), StopUA, 0}}
+	var callees, callers []uaRun
+	for _, call := range rc.Item.calls(c) {
+		ee, _ := t.UA(call.Callee)
+		er, _ := t.UA(call.Caller)
+		callees = append(callees, uaRun{name: call.Callee, spec: UASpec(t, ee, rc.RunID, args[call.Callee]), stop: StopUA})
+		callers = append(callers, uaRun{name: call.Caller, spec: UASpec(t, er, rc.RunID, args[call.Caller]), stop: StopUA})
+	}
+	if len(callers) > 1 {
+		callers[1].after = time.Duration(rc.Item.Seed%501) * time.Millisecond
+	}
+	uas := append(callees, callers...)
 	uas[0].spec.Env = su.calleeEnv
 	if su.killed {
 		// SIGKILL, in place of q.
@@ -398,7 +581,7 @@ func uaRuns(t topology.Topology, rc RunContext, c g0a.Call) ([]uaRun, error) {
 }
 
 func (o labOps) pull(ctx context.Context, rc RunContext, c g0a.Call) error {
-	_, err := PullOutputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, c)
+	_, err := PullOutputs(ctx, o.d.Exec, o.d.SSH, o.d.Lab, rc.Dir, rc.RunID, rc.Item.calls(c)...)
 	return err
 }
 

@@ -239,7 +239,7 @@ func (f *labFake) healthy(where string, argv []string) (string, error) {
 		defer f.mu.Unlock()
 		return counterJSON(f.counter), nil
 	case cmd == "sudo -n -- nft -s list table bridge dravoip_lab":
-		return "table bridge dravoip_lab {\n}\n", nil
+		return fakeLabListing, nil
 	case cmd == "sudo -n -- nft -s list table ip libvirt_network":
 		return libvirtTable, nil
 	case cmd == "ip rule":
@@ -263,6 +263,9 @@ const libvirtTable = `table ip libvirt_network {
 }
 `
 
+// fakeLabListing is the lab table as the fake lists it without counters.
+const fakeLabListing = "table bridge dravoip_lab {\n}\n"
+
 // counterJSON is nft -j list table bridge dravoip_lab with the probe
 // counter at n.
 func counterJSON(n uint64) string {
@@ -274,6 +277,13 @@ func counterJSON(n uint64) string {
 
 // testDeps runs on f with a healthy build and a clock that moves only
 // when slept.
+// builtDeps is testDeps with the build current and its lab table loaded.
+func builtDeps(t *testing.T, f *labFake) Deps {
+	d := testDeps(t, f)
+	newBuild(t, d, true)
+	return d
+}
+
 func testDeps(t *testing.T, f *labFake) Deps {
 	var mu sync.Mutex
 	mono := time.Duration(0)

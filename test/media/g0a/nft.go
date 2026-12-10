@@ -46,8 +46,24 @@ var nftTimeout = 30 * time.Second
 var nftPrep = []string{"add table inet dravoip", "add chain inet dravoip in { type filter hook input priority 0; }",
 	"add chain inet dravoip out { type filter hook output priority 0; }"}
 
-// preBlockID names T5's rule loaded 3 s after the connect.
-const preBlockID = "pre-block"
+// NFTTable is where an NFT's rules go: Prep makes the table, Hold adds to
+// its chain Chain, Counter lists it. Each command nft gets passes Check,
+// if set. Host is the machine whose clock nftclock reads.
+type NFTTable struct {
+	Name, Chain, Host string
+	Prep              []string
+	Check             func(cmd string) error
+}
+
+// g0aTable is G0a's table in relay-1's network namespace.
+var g0aTable = NFTTable{Name: "inet dravoip", Chain: "in", Host: hostRole(), Prep: nftPrep}
+
+// NFTStart starts nftclock with stderr and returns its stdin, its stdout
+// and the wait for its end.
+type NFTStart func(ctx context.Context, stderr io.Writer) (io.WriteCloser, io.ReadCloser, func() error, error)
+
+// PreBlockID names T5's rule loaded 3 s after the connect.
+const PreBlockID = "pre-block"
 
 // PreBlockRule is T5's rule of variant port-block or stop-relay, loaded
 // 3 s after the connect, which drops c's media before the injection under
@@ -61,12 +77,12 @@ func PreBlockRule(t topology.Topology, c Call, variant string) (string, error) {
 	}
 	switch variant {
 	case "port-block":
-		return strings.Replace(rule, "dravoip:"+blockID, "dravoip:"+preBlockID, 1), nil
+		return strings.Replace(rule, "dravoip:"+BlockID, "dravoip:"+PreBlockID, 1), nil
 	case "stop-relay":
 		callee, _ := t.UA(c.Callee) // PortBlockRule checked c
 		r := t.Relays[0]
 		return fmt.Sprintf(`add rule inet dravoip out ip daddr %s udp sport %d-%d counter drop comment "dravoip:%s"`,
-			callee.IP, r.MediaMin, r.MediaMax, preBlockID), nil
+			callee.IP, r.MediaMin, r.MediaMax, PreBlockID), nil
 	}
 	return "", fmt.Errorf("T5 has no variant %q", variant)
 }
@@ -75,13 +91,19 @@ func PreBlockRule(t topology.Topology, c Call, variant string) (string, error) {
 // the rest still reaches the callee. Check it with CheckModules.
 func HalfBlockRule(t topology.Topology, c Call) (string, error) {
 	rule, err := PortBlockRule(t, c)
-	return strings.Replace(rule, " counter drop", " numgen inc mod 2 == 0 counter drop", 1), err
+	return HalfBlock(rule), err
 }
 
-// NFT is nftclock in the nft-helper container in relay-1's network
-// namespace, with nft -a -e -i running for the whole call.
+// HalfBlock makes a port block rule drop only every second packet.
+func HalfBlock(rule string) string {
+	return strings.Replace(rule, " counter drop", " numgen inc mod 2 == 0 counter drop", 1)
+}
+
+// NFT is nftclock with nft -a -e -i running for the whole call: G0a's in
+// the nft-helper container in relay-1's network namespace.
 type NFT struct {
 	dir    string // the run directory
+	table  NFTTable
 	in     io.WriteCloser
 	lines  chan string // nftclock's stdout, closed at its end
 	wait   func() error
@@ -102,14 +124,23 @@ func nftSpec(t topology.Topology, labels map[string]string, bin string) containe
 // chain. On an error after the start it returns the NFT too, for the
 // caller to close.
 func StartNFT(ctx context.Context, rt *containers.Runtime, s containers.Spec, dir string) (*NFT, error) {
+	return AttachNFT(ctx, func(ctx context.Context, stderr io.Writer) (io.WriteCloser, io.ReadCloser, func() error, error) {
+		return rt.RunAttached(ctx, s, stderr)
+	}, g0aTable, dir)
+}
+
+// AttachNFT starts nftclock with start for table t and run directory dir,
+// and makes t's Prep. On an error after the start it returns the NFT too,
+// for the caller to close.
+func AttachNFT(ctx context.Context, start NFTStart, t NFTTable, dir string) (*NFT, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var stderr bytes.Buffer
-	in, out, wait, err := rt.RunAttached(ctx, s, &stderr)
+	in, out, wait, err := start(ctx, &stderr)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	n := &NFT{dir: dir, in: in, lines: make(chan string, 64), wait: wait, cancel: cancel, stderr: &stderr}
+	n := &NFT{dir: dir, table: t, in: in, lines: make(chan string, 64), wait: wait, cancel: cancel, stderr: &stderr}
 	go func() {
 		sc := bufio.NewScanner(out)
 		for sc.Scan() {
@@ -117,21 +148,27 @@ func StartNFT(ctx context.Context, rt *containers.Runtime, s containers.Spec, di
 		}
 		close(n.lines)
 	}()
-	for _, c := range nftPrep {
-		if _, err := n.do("prep " + c); err != nil {
+	for _, c := range t.Prep {
+		if _, err := n.do("prep", c); err != nil {
 			return n, err
 		}
 	}
 	return n, nil
 }
 
-// do sends cmd and returns the lines of its reply, the last of them ok,
-// end, inject or error; an error line is an error too.
-func (n *NFT) do(cmd string) ([]string, error) {
+// do sends nftclock's verb with nft command cmd and returns the lines of
+// its reply, the last of them ok, end, inject or error; an error line is
+// an error too. For inject, verb holds the ID too.
+func (n *NFT) do(verb, cmd string) ([]string, error) {
 	if n.broken != nil {
 		return nil, n.broken
 	}
-	if _, err := io.WriteString(n.in, cmd+"\n"); err != nil {
+	if n.table.Check != nil {
+		if err := n.table.Check(cmd); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := io.WriteString(n.in, verb+" "+cmd+"\n"); err != nil {
 		n.broken = fmt.Errorf("nftclock: %w", err)
 		return nil, n.broken
 	}
@@ -153,7 +190,7 @@ func (n *NFT) do(cmd string) ([]string, error) {
 				return reply, fmt.Errorf("nftclock: %s", l)
 			}
 		case <-timer.C:
-			n.broken = fmt.Errorf("no reply from nftclock to %q in %v", cmd, nftTimeout)
+			n.broken = fmt.Errorf("no reply from nftclock to %q in %v", verb+" "+cmd, nftTimeout)
 			return reply, n.broken
 		}
 	}
@@ -165,10 +202,10 @@ func (n *NFT) do(cmd string) ([]string, error) {
 // or one that gets no reply, is not observed; the error is only for the
 // readings file.
 func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjson.Injection, error) {
-	role := hostRole()
+	role := n.table.Host
 	in := runjson.Injection{ID: runjson.ID(id), Kind: kind, Observer: "nftclock", Host: runjson.Name(role),
 		Clock: "CLOCK_REALTIME@" + role, Rule: rule, Readings: runjson.ID(id + "-readings")}
-	reply, err := n.do("inject " + id + " " + rule)
+	reply, err := n.do("inject "+id, rule)
 	werr := n.appendReadings(id, reply)
 	var eMin, eMax int64
 	if err == nil {
@@ -198,7 +235,7 @@ func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjso
 	width := float64(eMax-eMin) / float64(time.Millisecond)
 	in.Observed = true
 	in.EMin, in.EMax = &lo, &hi
-	// G0a has no ε_rel: the host's clock is the main timeline.
+	// No ε_rel: the host's clock is the main timeline.
 	in.EMinMain, in.EMaxMain = &lo, &hi
 	in.WidthMs = &width
 	return in, werr
@@ -207,19 +244,20 @@ func (n *NFT) Inject(id string, kind runjson.InjectionKind, rule string) (runjso
 // handleOf matches the handle nft -a echoes for an added rule.
 var handleOf = regexp.MustCompile(`^echo prep add rule .* # handle ([0-9]+)$`)
 
-// Hold drops what match selects in the in chain before the call (T1) and
-// returns the command that ends the drop, for an unblock Inject of id: a
-// replace, by the handle nft echoed, with a rule that only counts. The
+// Hold drops what match selects in the table's chain before the call (T1)
+// and returns the command that ends the drop, for an unblock Inject of id:
+// a replace, by the handle nft echoed, with a rule that only counts. The
 // replace resets the counter, so read Counter(id) before it.
 func (n *NFT) Hold(id, match string) (string, error) {
-	rule := fmt.Sprintf(`add rule inet dravoip in %s counter drop comment "dravoip:%s"`, match, id)
-	reply, err := n.do("prep " + rule)
+	t := n.table.Name + " " + n.table.Chain
+	rule := fmt.Sprintf(`add rule %s %s counter drop comment "dravoip:%s"`, t, match, id)
+	reply, err := n.do("prep", rule)
 	if err := errors.Join(err, n.appendReadings(id, reply)); err != nil {
 		return "", err
 	}
 	for _, l := range reply {
 		if m := handleOf.FindStringSubmatch(l); m != nil {
-			return fmt.Sprintf(`replace rule inet dravoip in handle %s %s counter comment "dravoip:%s"`, m[1], match, id), nil
+			return fmt.Sprintf(`replace rule %s handle %s %s counter comment "dravoip:%s"`, t, m[1], match, id), nil
 		}
 	}
 	return "", fmt.Errorf("nft echoed no handle for %q", rule)
@@ -231,7 +269,7 @@ var counterOf = regexp.MustCompile(`counter packets ([0-9]+) bytes [0-9]+ .*comm
 // Counter returns the packet count of the rule of injection id, from a
 // listing of the table, which it adds to the injection's readings file.
 func (n *NFT) Counter(id string) (int64, error) {
-	reply, err := n.do("list list table inet dravoip")
+	reply, err := n.do("list", "list table "+n.table.Name)
 	err = errors.Join(err, n.appendReadings(id, reply))
 	if err != nil {
 		return 0, err

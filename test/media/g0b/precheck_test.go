@@ -18,7 +18,10 @@ package g0b
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,10 +34,23 @@ import (
 )
 
 // newBuild makes build d.Build.BuildID the state directory's current one,
-// or only its pending one.
+// or only its pending one, with the fake's lab table.
 func newBuild(t *testing.T, d Deps, publish bool) {
+	newBuildWithTable(t, d, publish, fakeLabListing)
+}
+
+// newBuildWithTable is newBuild with a lab table that lists as listing
+// when loaded.
+func newBuildWithTable(t *testing.T, d Deps, publish bool, listing string) {
 	a, err := labctl.NewAttempt(d.StateDir, d.Build.BuildID, labctl.HostRaw{Phase: "before:prereq",
 		EtcBaseline: []byte(`{"appArmor":{},"qemu":{}}`)})
+	if err == nil {
+		r := labctl.Resource{Kind: labctl.KindTable, Name: "bridge dravoip_lab"}
+		err = a.Intent(r)
+		r.Detail = map[string]string{"sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(listing)))}
+		err = errors.Join(err, a.Created(r), os.WriteFile(filepath.Join(d.StateDir, "builds", d.Build.BuildID, "table.nft"),
+			[]byte(lab.LabTable(lab.TableConfig{ProbeTap: "lm-ua-1"})), 0o600))
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -127,11 +127,13 @@ func TestPurposeEnvironment(t *testing.T) {
 	checkChanges(t, "g0a-smoke", []change{
 		{"formal in G0a", func(r *Run) { r.Purpose = "formal" }, "environment", "G0"},
 		{"robustness in G0a", func(r *Run) { r.Purpose = "robustness" }, "environment", "g0b"},
+		{"check in G0a", func(r *Run) { r.Purpose = "check" }, "environment", "g0b"},
 		{"baseline in kind", func(r *Run) { r.Purpose, r.Environment = "baseline", "kind" }, "purpose", "G0"},
 		{"calibration in lab", func(r *Run) { r.Purpose, r.Environment = "calibration", "lab" }, "purpose", "G0"},
 	})
 	checkChanges(t, "g0b-baseline", []change{
 		{"robustness in G0b", func(r *Run) { r.Purpose = "robustness" }, "", ""},
+		{"check in G0b", func(r *Run) { r.Purpose = "check" }, "", ""},
 	})
 }
 

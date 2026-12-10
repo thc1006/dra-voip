@@ -177,6 +177,24 @@ func TestCaptureHealthMarkers(t *testing.T) {
 			t.Errorf("%s: markers %+v, want the before one seen at 5 ms", tc.name, m)
 		}
 	}
+	// A capture on the caller's side sees only the marks to ua-a.
+	ua, _ := topology.G0a().UA("ua-a")
+	toUA := func(side string, ms int) capture.UDP {
+		u := mark(side, ms)
+		u.Dst = netip.AddrPortFrom(ua.IP, DiscardPort)
+		return u
+	}
+	markers = append(markers, runjson.Marker{ID: UAMarkID("before", "ua-a"), Side: "before", SentAt: at(4)},
+		runjson.Marker{ID: UAMarkID("after", "ua-a"), Side: "after", SentAt: at(2999)})
+	udps := []capture.UDP{toUA("before", 6)}
+	for i, s := range steps {
+		udps = append(udps, capture.UDP{Src: s.src, Dst: s.dst, Payload: s.msg, At: at(10 + 10*i)})
+	}
+	udps = append(udps, toUA("after", 3001))
+	h, whole := captureHealth(cp, udps, topology.G0a(), m01, rtpLegs, markers)
+	if m := h.Continuity.Markers; !whole || len(m) != 2 || m[0].ID != "mark-before-ua-a" || !m[0].SeenAt.Equal(at(6)) || m[1].ID != "mark-after-ua-a" {
+		t.Errorf("ua-a's marks: whole %v, markers %+v; want one of each side, ua-a's, the before one seen at 6 ms", whole, m)
+	}
 }
 
 // captureIncomplete lists the captureIncomplete of every loss count of r.

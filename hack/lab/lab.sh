@@ -21,8 +21,9 @@
 #   LAB_HOST=host hack/lab/lab.sh run SUBCOMMAND|g0run ARGS...
 #   LAB_HOST=host hack/lab/lab.sh status|cancel JOB_ID
 #
-# push builds the lab tools with make lab-tools and copies each file to
-# its final path in dra-voip-lab/bin/<commit> on the lab host, checks the
+# push builds the lab tools with make lab-tools, among them those a G0b
+# run puts on a VM, and copies each file to its final path in
+# dra-voip-lab/bin/<commit> on the lab host, checks the
 # copies by sha256, and only then points dra-voip-lab/bin/current at
 # them. A dirty work tree is refused unless LAB_ALLOW_DIRTY=1, which goes
 # to a new <commit>-dirty.XXXXXX each time.
@@ -89,7 +90,7 @@ push() {
   else
     rsh sh -c 'umask 077 && mkdir -p "$1"' sh "dra-voip-lab/bin/$dest"
   fi
-  local files=(labctl g0run probe resp)
+  local files=(labctl g0run probe resp nftclock pidwatch ngquery injector)
   for f in "${files[@]}"; do
     scp -q "${opts[@]}" "_output/lab/bin/$f" "$LAB_HOST:dra-voip-lab/bin/$dest/$f"
   done

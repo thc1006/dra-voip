@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"math"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,9 +129,28 @@ func TestForeign(t *testing.T) {
 	t.Logf("median gap %v", gaps[len(gaps)/2])
 }
 
+// -from binds the source address: on a host with several, as ua-2, the
+// kernel would pick its main one.
+func TestFrom(t *testing.T) {
+	ua := listen(t)
+	for _, args := range [][]string{{"foreign", "-duration", "20ms"}, {"mark", "-run", "r1", "-when", "before"}} {
+		args = append(args, "-from", "127.0.0.2", "-to", ua.LocalAddr().String())
+		var errOut strings.Builder
+		if code := run(context.Background(), args, &strings.Builder{}, &errOut); code != 0 {
+			t.Fatalf("%q: exit status %d, stderr %q", args, code, errOut.String())
+		}
+		_ = ua.SetReadDeadline(time.Now().Add(time.Second))
+		_, src, err := ua.ReadFromUDPAddrPort(make([]byte, 2048))
+		if err != nil || src.Addr() != netip.MustParseAddr("127.0.0.2") {
+			t.Errorf("%q: from %v, %v; want 127.0.0.2", args, src, err)
+		}
+	}
+}
+
 func TestUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {"nope"}, {"foreign"}, {"foreign", "-to", "x"}, {"foreign", "-to", "127.0.0.1:4000", "-duration", "10ms"},
-		{"foreign", "-to", "127.0.0.1:4000", "extra"}} {
+		{"foreign", "-to", "127.0.0.1:4000", "extra"}, {"foreign", "-from", "x", "-to", "127.0.0.1:4000", "-duration", "20ms"},
+		{"mark", "-from", "10.0.0.256", "-to", "127.0.0.1:9", "-run", "r1", "-when", "after"}} {
 		if code := run(context.Background(), args, &strings.Builder{}, &strings.Builder{}); code != 2 {
 			t.Errorf("injector %q: exit status %d, want 2", args, code)
 		}

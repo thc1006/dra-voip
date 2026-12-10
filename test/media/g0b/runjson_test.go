@@ -586,6 +586,15 @@ func TestEvidenceItem(t *testing.T) {
 	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(purpose|caseID|variant|seed|oracleSHA256|outcome|smoke)\b`).MatchString(err.Error()) {
 		t.Errorf("run.json: %v", err)
 	}
+	// A check counts toward nothing, and says so.
+	s.Item.Check = true
+	check := runjson.Reason("execution/check-run: g0run lab variant -purpose check counts toward no baseline")
+	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !slices.Equal(r.Outcome.NotCounted, []runjson.Reason{check}) || !slices.Contains(r.Outcome.Reasons, check) || r.Purpose != "check" {
+		t.Errorf("check: %v, purpose %s, %+v", err, r.Purpose, r.Outcome)
+	}
+	if err := r.Validate(); err != nil && regexp.MustCompile(`(?m)^(outcome|purpose|environment|caseID)\b`).MatchString(err.Error()) {
+		t.Errorf("check run.json: %v", err)
+	}
 	// A run that did not start does not count, for the reasons it gives.
 	s.Gates.NotStarted = []string{"precondition/lab-table: missing"}
 	if r, err = Evidence(s, d, rc, evidenceCall); err != nil || !slices.Equal(r.Outcome.NotCounted, r.NotStarted) || len(r.NotStarted) != 1 {
@@ -678,6 +687,19 @@ func TestEvidenceUnrecordedUA(t *testing.T) {
 	}
 	if err := r.Validate(); err != nil && regexp.MustCompile(`not in uas|(?m)^(clocks\.set|clocks\.clocksource|uas)\b`).MatchString(err.Error()) {
 		t.Errorf("run.json: %v", err)
+	}
+}
+
+// worker-a, whose clock times a relay stop, stays in the clock set: no
+// UA runs on it.
+func TestEvidenceWorkerClock(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	fakeBridgeCalls(t, new([]string))
+	rc.Sets.Clock = append(rc.Sets.Clock, "worker-a")
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || !slices.Equal(r.Clocks.Set, []runjson.Name{"ua-1", "ua-2", "worker-a"}) {
+		t.Errorf("clock set %v, %v", r.Clocks.Set, err)
 	}
 }
 

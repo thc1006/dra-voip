@@ -18,6 +18,8 @@ package g0a
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,6 +221,48 @@ func TestHoldErrors(t *testing.T) {
 		if _, err := n.Hold("unblock", holdMatch); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Hold error = %v, want %q", tc.name, err, tc.want)
 		}
+	}
+}
+
+func TestAttachNFT(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "commands")
+	start := func(ctx context.Context, stderr io.Writer) (io.WriteCloser, io.ReadCloser, func() error, error) {
+		c := exec.CommandContext(ctx, "sh", "-c", fakeNftclock, "sh", log)
+		c.Stderr = stderr
+		in, _ := c.StdinPipe()
+		out, _ := c.StdoutPipe()
+		return in, out, c.Wait, c.Start()
+	}
+	bad := errors.New("not on the list")
+	table := NFTTable{Name: "bridge lab", Chain: "pre", Host: "lab-host", Check: func(cmd string) error {
+		if strings.Contains(cmd, "jump") {
+			return bad
+		}
+		return nil
+	}}
+	n, err := AttachNFT(t.Context(), start, table, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := n.Hold("unblock", holdMatch)
+	if want := `replace rule bridge lab pre handle 1 ` + holdMatch + ` counter comment "dravoip:unblock"`; err != nil || release != want {
+		t.Errorf("Hold = %q, %v; want %q", release, err, want)
+	}
+	if in, err := n.Inject("block", "port-block", "add rule bridge lab pre jump x"); err != nil || in.Observed || in.NotObservedReason != bad.Error() {
+		t.Errorf("Inject of a command Check refuses = %+v, %v", in, err)
+	}
+	if in, _ := n.Inject("unblock", "unblock", release); in.Host != "lab-host" || in.Clock != "CLOCK_REALTIME@lab-host" {
+		t.Errorf("Inject host %s, clock %s; want the table's", in.Host, in.Clock)
+	}
+	_, _ = n.Counter("unblock")
+	if _, err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	want := "prep add rule bridge lab pre " + holdMatch + ` counter drop comment "dravoip:unblock"` + "\ninject unblock " + release +
+		"\nlist list table bridge lab\n"
+	if string(b) != want {
+		t.Errorf("nftclock got\n%s\nwant\n%s", b, want)
 	}
 }
 

@@ -87,7 +87,24 @@ func baseLab(t *testing.T) (*snapHost, Env) {
 	if err := MarkNeedsRevert(e.StateDir, testBuild, NeedsRevert{Schema: 1, RunID: "run-1", Reason: "run-in-progress"}); err != nil {
 		t.Fatal(err)
 	}
+	loadTable(t, h, e)
 	return h, e
+}
+
+// loadTable records the lab table as loaded by the pending build and puts
+// it on h.
+func loadTable(t *testing.T, h *snapHost, e Env) {
+	t.Helper()
+	s, err := LoadState(e.StateDir)
+	if err == nil {
+		r := Resource{Kind: KindTable, Name: tableName, Detail: map[string]string{"sha256": sha256Hex(labListing)}}
+		err = errors.Join(s.Pending.Intent(Resource{Kind: KindTable, Name: tableName}), s.Pending.Created(r),
+			os.WriteFile(filepath.Join(buildDir(e.StateDir, testBuild), "table.nft"), []byte(lab.LabTable(lab.TableConfig{ProbeTap: lab.MediaTap("ua-1")})), 0o600))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.labTable = labListing
 }
 
 func revertKey(d string) string { return virshKey("snapshot-revert", d, lab.SnapshotName) }
@@ -242,7 +259,7 @@ func TestRevertLeavesGatesToRun(t *testing.T) {
 	for _, d := range ents {
 		names = append(names, d.Name())
 	}
-	if want := []string{"host", "resources.json", "revert.json", "snapshot.json", "state.json"}; !slices.Equal(names, want) {
+	if want := []string{"host", "resources.json", "revert.json", "snapshot.json", "state.json", "table.nft"}; !slices.Equal(names, want) {
 		t.Errorf("build files %q, want %q: a revert marks nothing checked", names, want)
 	}
 }
@@ -274,5 +291,22 @@ func TestRevertReadsBackCurrent(t *testing.T) {
 	}
 	if len(h.virshCalls("start")) != 0 {
 		t.Errorf("started %q", h.virshCalls("start"))
+	}
+}
+
+func TestRevertRestoresTable(t *testing.T) {
+	h, e := baseLab(t)
+	h.labTable = strings.Replace(labListing, "\t}\n", "\t\tip daddr 10.77.0.11 drop comment \"dravoip:block\"\n\t}\n", 1)
+	if err := CheckTable(t.Context(), e, testBuild); err == nil {
+		t.Fatal("CheckTable takes a table with a rule left in it")
+	}
+	if err := Revert(t.Context(), e, testBuild, lab.SnapshotName); err != nil {
+		t.Fatal(err)
+	}
+	if h.labTable != labListing || h.indexOf(sudoKey("nft", "-f", "-")) < 0 {
+		t.Errorf("lab table after the revert:\n%s\nwant it loaded again", h.labTable)
+	}
+	if err := CheckTable(t.Context(), e, testBuild); err != nil {
+		t.Errorf("CheckTable after the revert: %v", err)
 	}
 }

@@ -86,7 +86,7 @@ func AnalyzePortBlock(dir string, t topology.Topology, c Call) []Check {
 	checks := Analyze(dir, t, c)
 	caller, callee, err := c.check(t)
 	i := slices.IndexFunc(checks, func(ch Check) bool { return ch.Name == c.Callee+" tone" })
-	checks[i] = toneCheck(dir, c.Callee, caller, callee, err, injectAfter)
+	checks[i] = toneCheck(dir, c.Callee, caller, callee, err, InjectAfter)
 	return checks
 }
 

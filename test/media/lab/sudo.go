@@ -158,6 +158,13 @@ func allowed(c SudoCall, stateDir string) error {
 		}
 	case n == 3 && slices.Equal(a[:2], []string{"cat", "--"}) && labFile(a[2]) == "serial":
 		return nil
+	case n == 4 && slices.Equal(a[1:], []string{"-a", "-nft", "/usr/sbin/nft"}):
+		// It runs each nft command it reads, which the caller checks
+		// with LintInjection.
+		if bin, err := Tool("nftclock"); err != nil || a[0] != bin {
+			return fmt.Errorf("nftclock %s is not the one beside this tool: %v", a[0], err)
+		}
+		return nil
 	case n == 9 && a[0] == "tcpdump" && a[1] == "-i" && slices.Equal(a[3:], []string{"--immediate-mode", "-s", "0", "-U", "-w", "-"}):
 		if slices.Contains(captureIfaces(), a[2]) {
 			return nil
@@ -166,6 +173,15 @@ func allowed(c SudoCall, stateDir string) error {
 		return nil
 	}
 	return fmt.Errorf("no rule matches")
+}
+
+// executable is os.Executable; tests replace it.
+var executable = os.Executable
+
+// Tool is lab tool name, which lab.sh pushed beside the running one.
+func Tool(name string) (string, error) {
+	exe, err := executable()
+	return filepath.Join(filepath.Dir(exe), name), err
 }
 
 // labTaps are the taps the lab table may name: lm-<vm> of each VM.

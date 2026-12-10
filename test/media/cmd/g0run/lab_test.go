@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,25 +87,49 @@ func TestLabVariant(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "run")
 	var stdout bytes.Buffer
-	args := []string{"lab", "variant", "-case", "selftest", "-variant", "2", "-oracle", file, "-seed", "5", "-state", t.TempDir(), "-out", out}
+	args := []string{"lab", "variant", "-case", "selftest", "-variant", "2", "-purpose", "check", "-oracle", file, "-seed", "5", "-state", t.TempDir(), "-out", out}
 	if code := run(args, &stdout, &bytes.Buffer{}); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if it := got.Item; it == nil || it.CaseID != "selftest" || it.Variant != "2" || it.Declared != "fail" || it.Seed != 5 || it.OracleSHA256 != sum {
+	if it := got.Item; it == nil || it.CaseID != "selftest" || it.Variant != "2" || it.Declared != "fail" || it.Seed != 5 || it.OracleSHA256 != sum || !it.Check {
 		t.Errorf("item %+v", got.Item)
 	}
 	b, err := os.ReadFile(filepath.Join(out, "checks.txt"))
-	if err != nil || !bytes.Equal(b, stdout.Bytes()) || !strings.HasPrefix(string(b), "G0b selftest 2 run ") {
+	if err != nil || !bytes.Equal(b, stdout.Bytes()) || !strings.HasPrefix(string(b), "G0b selftest 2 check run ") {
 		t.Errorf("checks.txt %q, %v", b, err)
+	}
+}
+
+// Crosstalk same-relay routes ua-c, like ua-a, through relay-1.
+func TestLabVariantSameRelay(t *testing.T) {
+	fakeLab(t, "")
+	fake := runLab
+	sets := map[string]int{}
+	runLab = func(ctx context.Context, d g0b.Deps, rc g0b.RunContext, c g0a.Call) (g0b.Session, error) {
+		sets[rc.Item.Variant] = d.Topology.Sets["ua-c"]
+		return fake(ctx, d, rc, c)
+	}
+	file := filepath.Join("..", "..", "oracle", "testdata", "oracle-v1.json")
+	for _, v := range []string{"different-relay", "same-relay"} {
+		args := []string{"lab", "variant", "-case", "crosstalk", "-variant", v, "-purpose", "check", "-oracle", file,
+			"-state", t.TempDir(), "-out", filepath.Join(t.TempDir(), "run")}
+		if code := run(args, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {
+			t.Fatalf("%s: exit %d", v, code)
+		}
+	}
+	if want := map[string]int{"different-relay": 2, "same-relay": 1}; !maps.Equal(sets, want) {
+		t.Errorf("ua-c's relay set by variant %v, want %v", sets, want)
 	}
 }
 
 func TestLabVariantUsage(t *testing.T) {
 	fakeLab(t, "")
 	for _, args := range [][]string{
-		{"lab", "variant", "-case", "selftest", "-variant", "9", "-oracle", "f", "-state", "s", "-out", "x"},
-		{"lab", "variant", "-case", "T2", "-oracle", "f", "-state", "s", "-out", "x"},
-		{"lab", "variant", "-case", "selftest", "-variant", "1", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "selftest", "-variant", "9", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "T2", "-purpose", "check", "-oracle", "f", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "selftest", "-variant", "1", "-purpose", "check", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "selftest", "-variant", "1", "-oracle", "f", "-state", "s", "-out", "x"},
+		{"lab", "variant", "-case", "selftest", "-variant", "1", "-purpose", "formal", "-oracle", "f", "-state", "s", "-out", "x"},
 	} {
 		var stderr bytes.Buffer
 		if code := run(args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "g0run lab variant -case C") {

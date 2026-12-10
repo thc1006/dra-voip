@@ -20,8 +20,10 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"net/netip"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
@@ -32,22 +34,65 @@ import (
 )
 
 // Item is a G0 baseline item a run runs, with its seed and the SHA-256 of
-// the oracle file it runs with.
+// the oracle file it runs with. Check marks a check of the lab, which
+// counts toward no baseline.
 type Item struct {
 	baseline.Item
 	Seed         uint64
 	OracleSHA256 string
+	Check        bool
+}
+
+// ExtraClock is the VMs besides the UAs' whose clocks a run of it reads:
+// worker-a, relay-1's, where pidwatch times relay-1's stop.
+func (it *Item) ExtraClock() []string {
+	if it != nil && (it.CaseID == "T3" || it.CaseID == "T4" || it.Variant == "stop-relay") {
+		return []string{"worker-a"}
+	}
+	return nil
 }
 
 // setup is how an item's run differs from M01's: its Kamailio config, a
 // tone mixed into the callee's play file, the environment of the callee's
-// wrapper, whether the callee records and whether its wrapper kills it.
+// wrapper, whether the callee records, whether its wrapper kills it, the
+// rules it loads on the lab host or the stop of relay-1 after the
+// connect, what T1 holds back from before the call until its unblock,
+// whether pidwatch watches relay-1, the call's duration if not c's, the
+// lab tool it runs on a VM: ngquery on relay-1's, the injector on its
+// own, the address relay-1 advertises if not its own, and whether the
+// injector marks the bridge capture before and after the call.
 type setup struct {
 	kamailio  kamailiocfg.Variant
 	mix       *playfile.Mix
 	calleeEnv map[string]string
 	noAutoRec bool
 	killed    bool
+	timed     []g0a.Timed
+	hold      string
+	watch     bool
+	duration  time.Duration
+	tool      string
+	advertise netip.Addr
+	marks     bool
+}
+
+// relayArgs is relay r's command line on t in a run of su: relay-1 puts
+// su.advertise in its SDP, if set.
+func relayArgs(t topology.Topology, r topology.Relay, su setup) []string {
+	if su.advertise.IsValid() && r.Name == t.Relays[0].Name {
+		return g0a.AdvertisingRelayArgs(r, su.advertise)
+	}
+	return g0a.RelayArgs(r)
+}
+
+// stopAt is the stop of relay-1 after the connect.
+func stopAt(after time.Duration) g0a.Timed {
+	return g0a.Timed{After: after, ID: g0a.StopID, Kind: "stop-relay"}
+}
+
+// stops reports whether su stops relay-1, which leaves the lab to revert.
+func (su setup) stops() bool {
+	return slices.ContainsFunc(su.timed, func(t g0a.Timed) bool { return t.Kind == "stop-relay" })
 }
 
 // setupOf returns the setup of item it of call c on t, none for the smoke
@@ -56,16 +101,70 @@ func setupOf(it *Item, t topology.Topology, c g0a.Call) (setup, error) {
 	switch {
 	case it == nil:
 		return setup{}, nil
+	case it.CaseID == "T1":
+		// The callee's media is held back from before the call until delay
+		// after the connect; 0ms holds nothing back.
+		delay, err := time.ParseDuration(it.Variant)
+		if err != nil || delay == 0 {
+			return setup{}, err
+		}
+		match, err := mediaMatch(t, c, c.Callee)
+		return setup{hold: match, timed: []g0a.Timed{{After: delay, ID: g0a.UnblockID, Kind: "unblock"}}}, err
 	case it.CaseID == "T6" && it.Variant == "no-auto-rec":
 		return setup{noAutoRec: true}, nil
+	case it.CaseID == "crosstalk" && (it.Variant == "different-relay" || it.Variant == "same-relay"):
+		// Item.Topology routes same-relay's calls.
+		return setup{}, nil
+	case it.CaseID == "M20" && it.Variant == "wrong-advertised-ip":
+		// No RTP reaches the bridge: the marks show the capture ran.
+		return setup{advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
+	case it.CaseID == "T6" && it.Variant == "wrong-ip-no-auto-rec":
+		return setup{noAutoRec: true, advertise: g0a.WrongAdvertisedIP, marks: true, tool: "injector"}, nil
 	case it.CaseID == "T6" && it.Variant == "kill":
 		return setup{calleeEnv: g0a.KillEnv(c), killed: true}, nil
 	case it.CaseID == "T8" && it.Variant == "1.5s":
 		return setup{calleeEnv: g0a.PauseEnv(c)}, nil
+	case it.CaseID == "T3" && it.Variant == "no-stop":
+		return setup{watch: true}, nil
+	case it.CaseID == "T3" && it.Variant == "late-stop":
+		return setup{watch: true, timed: []g0a.Timed{stopAt(c.Duration - 2*time.Second)}}, nil
+	case it.CaseID == "M20" && it.Variant == "stop-relay":
+		// ua-c's call through relay-2 goes on.
+		return setup{watch: true, timed: []g0a.Timed{stopAt(g0a.InjectAfter)}}, nil
+	case it.CaseID == "T4":
+		// The caller hangs up 2 s after the stop.
+		return setup{watch: true, duration: 10 * time.Second, timed: []g0a.Timed{stopAt(g0a.InjectAfter)}}, nil
+	case it.CaseID == "T5" && it.Variant == "stop-relay":
+		pre, err := preBlockRelayRule(t, c)
+		return setup{watch: true, timed: []g0a.Timed{{After: g0a.PreBlockAfter, ID: g0a.PreBlockID, Kind: "pre-block", Rule: pre},
+			stopAt(g0a.InjectAfter)}}, err
+	case it.CaseID == "T7":
+		block, err := portBlockRule(t, c, g0a.BlockID)
+		return setup{timed: []g0a.Timed{{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "half-block", Rule: g0a.HalfBlock(block)}}}, err
+	case it.CaseID == "M20" && it.Variant == "port-block", it.CaseID == "T8" && it.Variant == "400ms":
+		block, err := portBlockRule(t, c, g0a.BlockID)
+		su := setup{timed: []g0a.Timed{{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "port-block", Rule: block}}}
+		if it.CaseID == "T8" {
+			su.calleeEnv = g0a.BlockPauseEnv()
+		}
+		return su, err
+	case it.CaseID == "T5" && it.Variant == "port-block":
+		// The same block twice: the first leaves the second nothing.
+		pre, err := portBlockRule(t, c, g0a.PreBlockID)
+		block, _ := portBlockRule(t, c, g0a.BlockID)
+		return setup{timed: []g0a.Timed{{After: g0a.PreBlockAfter, ID: g0a.PreBlockID, Kind: "pre-block", Rule: pre},
+			{After: g0a.InjectAfter, ID: g0a.BlockID, Kind: "port-block", Rule: block}}}, err
 	}
 	if it.CaseID == "selftest" && it.Variant == "4a" {
 		m := g0a.SelfTest4aMix(t)
 		return setup{mix: &m}, nil
+	}
+	if it.CaseID == "selftest" && it.Variant == "5" {
+		return setup{kamailio: kamailiocfg.Variant{OfferFlags: []string{kamailiocfg.ForceTranscoding}},
+			timed: []g0a.Timed{{After: g0a.QueryAfter, ID: queryID}}, tool: "ngquery"}, nil
+	}
+	if it.CaseID == "selftest" && it.Variant == "4b" {
+		return setup{timed: []g0a.Timed{{After: g0a.QueryAfter, ID: foreignID, Kind: "foreign-rtp"}}, tool: "injector"}, nil
 	}
 	if v, ok := g0a.SelfTests[it.Variant]; ok && it.CaseID == "selftest" {
 		return setup{kamailio: v}, nil
@@ -95,6 +194,50 @@ func wrapperReads(d Deps, env map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// Topology returns t with the relay sets of a run of it: crosstalk
+// same-relay puts every caller in relay-1's set.
+func (it *Item) Topology(t topology.Topology) topology.Topology {
+	if it != nil && it.CaseID == "crosstalk" && it.Variant == "same-relay" {
+		return kamailiocfg.Variant{SameRelay: true}.Topology(t)
+	}
+	return t
+}
+
+// calls are the calls of a run of it: c and, in a crosstalk item and M20
+// stop-relay, ua-c's call of ua-d beside it.
+func (it *Item) calls(c g0a.Call) []g0a.Call {
+	if it != nil && (it.CaseID == "crosstalk" || it.CaseID == "M20" && it.Variant == "stop-relay") {
+		return []g0a.Call{c, {Caller: "ua-c", Callee: "ua-d", Duration: c.Duration}}
+	}
+	return []g0a.Call{c}
+}
+
+// uaNames are the UAs of calls, each caller before its callee.
+func uaNames(calls []g0a.Call) []string {
+	var names []string
+	for _, c := range calls {
+		names = append(names, c.Caller, c.Callee)
+	}
+	return names
+}
+
+// callArgs returns pjsua's argv of each UA of the calls of a run of it
+// with call c on t, by name: setup su changes c's alone.
+func callArgs(t topology.Topology, it *Item, c g0a.Call, su setup) (map[string][]string, error) {
+	args := map[string][]string{}
+	for i, call := range it.calls(c) {
+		if i > 0 {
+			su = setup{}
+		}
+		caller, callee, err := uaArgs(t, call, su)
+		if err != nil {
+			return nil, err
+		}
+		args[call.Caller], args[call.Callee] = caller, callee
+	}
+	return args, nil
 }
 
 // uaArgs returns pjsua's argv of the caller and the callee of call c on t

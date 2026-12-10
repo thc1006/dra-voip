@@ -33,7 +33,7 @@ var runID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 func mark(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	f := flag.NewFlagSet("mark", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	to, run, when := f.String("to", "", ""), f.String("run", "", ""), f.String("when", "", "")
+	to, run, when, from := f.String("to", "", ""), f.String("run", "", ""), f.String("when", "", ""), f.String("from", "", "")
 	err := f.Parse(args)
 	var dst netip.AddrPort
 	switch {
@@ -47,10 +47,14 @@ func mark(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	default:
 		dst, err = netip.ParseAddrPort(*to)
 	}
+	var src netip.Addr
+	if err == nil && *from != "" {
+		src, err = netip.ParseAddr(*from)
+	}
 	if err != nil {
 		return usageError(stderr, err)
 	}
-	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(dst))
+	c, err := net.DialUDP("udp", laddr(src), net.UDPAddrFromAddrPort(dst))
 	if err != nil {
 		return failed(stderr, err)
 	}

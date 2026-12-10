@@ -40,7 +40,8 @@ type HostNS int64
 type VMNS int64
 
 // Reading is one reading on VM's clock that a run maps to the main
-// timeline: Source is w0, wavpoll, recorder-disconnect or anchor.
+// timeline: Source is w0, wavpoll, recorder-disconnect, anchor, or the
+// observer of an injection.
 type Reading struct {
 	VM, Source string
 	At         VMNS
@@ -48,10 +49,7 @@ type Reading struct {
 
 // probeBinary is probe next to g0run, where lab.sh push puts it; tests
 // replace it.
-var probeBinary = func() (string, error) {
-	exe, err := os.Executable()
-	return filepath.Join(filepath.Dir(exe), "probe"), err
-}
+var probeBinary = func() (string, error) { return lab.Tool("probe") }
 
 // The probe schedule: one probe every 2 ms to resp on port 9500.
 const (

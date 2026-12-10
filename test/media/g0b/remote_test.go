@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/containers"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
@@ -220,6 +221,40 @@ func TestPushRunDir(t *testing.T) {
 	// The run's directories must not exist yet.
 	if _, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, m01); err == nil {
 		t.Error("a second push of the same run passed")
+	}
+}
+
+func TestPushPullTwoCalls(t *testing.T) {
+	calls := (&Item{Item: baseline.Item{CaseID: "crosstalk", Variant: "different-relay"}}).calls(m01)
+	dir := prepared(t)
+	if err := g0a.LayOutUAs(dir, topology.G0b(), calls[1], 0, g0a.DefaultTone, "podman"); err != nil {
+		t.Fatal(err)
+	}
+	f := newFSVMs(t)
+	pushed, err := PushRunDir(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, calls...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ua, peer := range map[string]string{"ua-a": "ua-b", "ua-b": "ua-a", "ua-c": "ua-d", "ua-d": "ua-c"} {
+		uaOutputs(t, f, ua, peer)
+	}
+	pulled, err := PullOutputs(t.Context(), f.exec, testSSH(t), lab.G0b(), dir, testRunID, calls...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for vm, uas := range map[string][]string{"ua-1": {"ua-a", "ua-c"}, "ua-2": {"ua-b", "ua-d"}} {
+		var in, out []string
+		for _, f := range pushed[vm] {
+			in = append(in, f.Rel)
+		}
+		for _, f := range pulled[vm] {
+			if ua, _, _ := strings.Cut(f.Rel, "/"); !slices.Contains(out, ua) {
+				out = append(out, ua)
+			}
+		}
+		if !slices.Equal(in, []string{uas[0] + "/in/tone.wav", uas[1] + "/in/tone.wav"}) || !slices.Equal(out, uas) || len(pulled[vm]) != 10 {
+			t.Errorf("%s: pushed %q, pulled the outputs of %q (%d files); want the inputs and outputs of %q", vm, in, out, len(pulled[vm]), uas)
+		}
 	}
 }
 

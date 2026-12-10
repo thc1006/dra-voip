@@ -57,8 +57,17 @@ func PauseEnv(c Call) map[string]string {
 const killAt = "PJSUA_KILL_AT_MS"
 
 // t8PauseAt is when T8 400ms stops the callee, after the connect: just
-// after the port block, which comes injectAfter after it.
-const t8PauseAt = injectAfter + 100*time.Millisecond
+// after the port block, which comes InjectAfter after it.
+const t8PauseAt = InjectAfter + 100*time.Millisecond
+
+// BlockPauseEnv is the callee wrapper's environment in T8 400ms for a
+// wrapper that counts from pjsua's start, as G0b's lab image's does: a
+// 400 ms stop that starts 200 ms before to 300 ms after the port block,
+// for a connect 1.6 to 2.1 s after that start.
+func BlockPauseEnv() map[string]string {
+	return map[string]string{"PJSUA_PAUSE_AT_MS": fmt.Sprint((InjectAfter + 1900*time.Millisecond).Milliseconds()),
+		"PJSUA_PAUSE_FOR_MS": "400"}
+}
 
 // KillEnv is the environment of the callee's wrapper in T6 kill of call c:
 // it kills pjsua with SIGKILL 5 s after the call, which the caller ends
@@ -119,7 +128,7 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		case "port-block":
 			return runPortBlock(ctx, d, dir, runID, c, bins.Nftclock)
 		case "stop-relay":
-			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, nil)
+			return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, InjectAfter, nil)
 		case "wrong-advertised-ip":
 			d.advertise, d.nft, d.marks = WrongAdvertisedIP, true, bins.Injector
 			return runSession(ctx, d, topology.G0a(), dir, runID, c)
@@ -139,8 +148,8 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 	case "T2":
 		// relay-1 holds ua-a's media from 1.5 s to 0.9 s before the stop.
 		d = stopRelayDeps(d, c, bins.Pidwatch)
-		d.pauseAt = injectAfter - 1500*time.Millisecond
-		return runStopRelay(ctx, d, dir, runID, c, injectAfter, nil)
+		d.pauseAt = InjectAfter - 1500*time.Millisecond
+		return runStopRelay(ctx, d, dir, runID, c, InjectAfter, nil)
 	case "T8":
 		switch variant {
 		case "1.5s":
@@ -170,12 +179,12 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		d = stopRelayDeps(d, c, bins.Pidwatch)
 		// The caller hangs up 2 s after the stop; ua-c's call stays as it is.
 		c.Duration = 10 * time.Second
-		return runStopRelay(ctx, d, dir, runID, c, injectAfter, nil)
+		return runStopRelay(ctx, d, dir, runID, c, InjectAfter, nil)
 	case "T9":
 		// The forged RTP runs for the call's duration less 10 s from the
 		// injector's start.
-		return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, injectAfter, func(ctx context.Context, r *runner) error {
-			return r.forge(ctx, c, bins.Injector, c.Duration-injectAfter-2*time.Second)
+		return runStopRelay(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, InjectAfter, func(ctx context.Context, r *runner) error {
+			return r.forge(ctx, c, bins.Injector, c.Duration-InjectAfter-2*time.Second)
 		})
 	case "T5":
 		t := topology.G0a()
@@ -185,17 +194,17 @@ func runItem(ctx context.Context, d deps, dir, runID string, c Call, bins Bins, 
 		}
 		if variant == "stop-relay" {
 			return runTimed(ctx, stopRelayDeps(d, c, bins.Pidwatch), dir, runID, c, bins.Nftclock,
-				[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, stopID, "stop-relay", ""}})
+				[]Timed{{PreBlockAfter, PreBlockID, "pre-block", pre}, {InjectAfter, StopID, "stop-relay", ""}})
 		}
 		rule, _ := PortBlockRule(t, c)
 		return runTimed(ctx, d, dir, runID, c, bins.Nftclock,
-			[]timed{{preBlockAfter, preBlockID, "pre-block", pre}, {injectAfter, blockID, "port-block", rule}})
+			[]Timed{{PreBlockAfter, PreBlockID, "pre-block", pre}, {InjectAfter, BlockID, "port-block", rule}})
 	case "T7":
 		rule, err := HalfBlockRule(topology.G0a(), c)
 		if err != nil {
 			return Session{}, err
 		}
-		return runTimed(ctx, d, dir, runID, c, bins.Nftclock, []timed{{injectAfter, blockID, "half-block", rule}})
+		return runTimed(ctx, d, dir, runID, c, bins.Nftclock, []Timed{{InjectAfter, BlockID, "half-block", rule}})
 	}
 	return Session{}, fmt.Errorf("g0a does not run item %s, variant %q", caseID, variant)
 }

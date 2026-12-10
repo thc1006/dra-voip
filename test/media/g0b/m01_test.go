@@ -31,6 +31,7 @@ import (
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
 
 // fakeOps records each step of a run; fail makes the named step fail.
@@ -48,6 +49,7 @@ type fakeOps struct {
 	abort        chan struct{}
 	t0           time.Time
 	n            int
+	callLen      time.Duration // the duration of the call it ran
 }
 
 func (o *fakeOps) step(name string) error { o.steps = append(o.steps, name); return o.fail[name] }
@@ -63,7 +65,7 @@ func (o *fakeOps) startMonitors(context.Context, RunContext) (monitorSet, error)
 }
 
 func (o *fakeOps) preRun(context.Context, RunContext) (GateResult, error) {
-	g := GateResult{NotStarted: o.why["preRun"], Ran: slices.Clone(lab.GateNames[5:18]),
+	g := GateResult{NotStarted: o.why["preRun"], Ran: slices.Clone(lab.GateNames[5:19]),
 		ConvergenceSeconds: map[string]float64{"ua-1": 1, "ua-2": 2}}
 	if len(g.NotStarted) == 0 {
 		g.Ran = append(g.Ran, lab.ConvergenceGate)
@@ -92,13 +94,16 @@ func (o *fakeOps) push(context.Context, RunContext, g0a.Call) error {
 func (o *fakeOps) startCaptures(context.Context, RunContext) (captureSet, error) {
 	return fakeCaps{o}, o.step("startCaptures")
 }
-func (o *fakeOps) startWorkload(context.Context, RunContext) error { return o.step("startWorkload") }
+func (o *fakeOps) startWorkload(context.Context, RunContext, g0a.Call) error {
+	return o.step("startWorkload")
+}
 func (o *fakeOps) checkImages(context.Context, RunContext, g0a.Call) []string {
 	_ = o.step("checkImages")
 	return o.why["checkImages"]
 }
 
 func (o *fakeOps) call(_ context.Context, rc RunContext, c g0a.Call, _ <-chan struct{}) (time.Time, error) {
+	o.callLen = c.Duration
 	if o.ctx != nil {
 		o.ctx()
 	}
@@ -234,6 +239,41 @@ func TestRunM01Order(t *testing.T) {
 	}
 }
 
+func TestRunM01KernelModule(t *testing.T) {
+	old := checkModules
+	t.Cleanup(func() { checkModules = old })
+	var got []string
+	checkModules = func(rules ...string) (runjson.Reason, error) {
+		got = rules
+		return "precondition/kernel-module: nft_numgen not loaded", nil
+	}
+	o := &fakeOps{}
+	s, _ := runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "T7"}})
+	if len(got) != 1 || !strings.Contains(got[0], " numgen inc mod 2 == 0 ") {
+		t.Errorf("checked the modules of %q, want T7's half block", got)
+	}
+	if !slices.Equal(s.Gates.NotStarted, []string{"precondition/kernel-module: nft_numgen not loaded"}) || slices.Contains(o.steps, "markNeedsRevert") {
+		t.Errorf("not started %q, steps %q; want no start", s.Gates.NotStarted, o.steps)
+	}
+	got = nil
+	if runFakeItem(t, &fakeOps{}, &Item{Item: baseline.Item{CaseID: "T6", Variant: "kill"}}); got != nil {
+		t.Errorf("checked the modules of %q for an item with no rules", got)
+	}
+}
+
+// A run that stops relay-1 leaves the lab to revert, even when it held.
+func TestRunM01RelayStop(t *testing.T) {
+	o := &fakeOps{}
+	s, _ := runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "T4"}})
+	if !s.Verdict.OK || slices.Contains(o.steps, "clearNeedsRevert") || o.callLen != 10*time.Second {
+		t.Errorf("verdict ok %v, steps %q, call of %v; want the mark kept and T4's 10 s call", s.Verdict.OK, o.steps, o.callLen)
+	}
+	o = &fakeOps{}
+	if runFakeItem(t, o, &Item{Item: baseline.Item{CaseID: "T3", Variant: "no-stop"}}); !slices.Contains(o.steps, "clearNeedsRevert") {
+		t.Errorf("T3 no-stop stops nothing, yet kept the mark: %q", o.steps)
+	}
+}
+
 func TestRunM01SelfTest(t *testing.T) {
 	o := &fakeOps{}
 	it := &Item{Item: baseline.Item{CaseID: "selftest", Variant: "1"}}
@@ -265,7 +305,7 @@ func TestRunM01SelfTest4a(t *testing.T) {
 func TestRunM01ItemNotRun(t *testing.T) {
 	d := testDeps(t, newLabFake(t))
 	rc := RunContext{RunID: "20261207T120000Z-a1b2", Dir: filepath.Join(t.TempDir(), "run"),
-		Item: &Item{Item: baseline.Item{CaseID: "M20", Variant: "port-block"}}}
+		Item: &Item{Item: baseline.Item{CaseID: "T2"}}}
 	o := &fakeOps{t: t}
 	_, err := runM01(context.Background(), o, d, rc, g0a.Call{Caller: "ua-a", Callee: "ua-b", Duration: 20 * time.Second})
 	if _, serr := os.Stat(rc.Dir); err == nil || len(o.steps) > 0 || serr == nil {

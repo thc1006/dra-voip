@@ -17,6 +17,7 @@ limitations under the License.
 package g0a
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -113,7 +114,7 @@ func TestRunStopRelay(t *testing.T) {
 	d, _ := portBlockDeps(t, f, clk)
 	d.pidwatch = bin
 	dir := runDir(t)
-	s, err := runTimed(t.Context(), d, dir, "r1", m01, "/bin/nftclock", []timed{{injectAfter, stopID, "stop-relay", ""}})
+	s, err := runTimed(t.Context(), d, dir, "r1", m01, "/bin/nftclock", []Timed{{InjectAfter, StopID, "stop-relay", ""}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,5 +306,60 @@ func TestRunItemT9(t *testing.T) {
 	}
 	if want := []runjson.InjectionKind{"forged-rtp", "stop-relay"}; !slices.Equal(kinds, want) {
 		t.Errorf("injections %q, want %q", kinds, want)
+	}
+}
+
+func TestPidwatchStop(t *testing.T) {
+	target := runjson.Target{PID: 7}
+	for _, tc := range []struct {
+		out      string
+		err      error
+		observed bool
+		eMin     bool
+		why      string
+	}{
+		{"watching 7\nexited 1000 2000\n", nil, true, true, ""},
+		{"watching 7\nrunning 1000\n", nil, false, true, "relay-1 still ran when pidwatch was ended"},
+		{"watching 7\nexited 2000 1000\n", nil, false, false, `pidwatch printed "exited 2000 1000"`},
+		{"", errors.New("exit status 1"), false, false, `pidwatch printed "" (exit status 1): no pidfd`},
+	} {
+		in := PidwatchStop(tc.out, "no pidfd\n", tc.err, "worker-a", target)
+		if in.Observed != tc.observed || (in.EMin != nil) != tc.eMin || !strings.HasPrefix(in.NotObservedReason, tc.why) ||
+			in.Host != "worker-a" || in.Clock != "CLOCK_REALTIME@worker-a" || *in.Target != target || in.Kind != "stop-relay" {
+			t.Errorf("%q: %+v", tc.out, in)
+		}
+	}
+}
+
+func TestInjectorSends(t *testing.T) {
+	for _, tc := range []struct {
+		out      string
+		err      error
+		observed bool
+		why      string
+	}{
+		{"sent 1 160 1000\nsent 2 320 21000\nsent 3 480 41000\n", nil, true, ""},
+		{"sent 1 160 1000\n", nil, false, "1 packets sent"},
+		{"", errors.New("no SDP"), false, "no SDP"},
+	} {
+		in := InjectorSends("foreign", "foreign-rtp", []byte(tc.out), tc.err, "ua-2")
+		if in.Observed != tc.observed || in.NotObservedReason != tc.why || in.Host != "ua-2" || in.Readings != "foreign-readings" {
+			t.Errorf("%q: %+v", tc.out, in)
+		}
+		if in.Observed && (in.EMin.UnixNano() != 1000 || in.EMax.UnixNano() != 21000) {
+			t.Errorf("%q: [%v, %v], want the first two sends", tc.out, in.EMin, in.EMax)
+		}
+	}
+}
+
+func TestParseMark(t *testing.T) {
+	m, err := ParseMark([]byte("mark before 1000 2000\n"), "before")
+	if err != nil || m.ID != "mark-before" || m.Side != "before" || m.SentAt.UnixNano() != 1000 {
+		t.Errorf("ParseMark = %+v, %v", m, err)
+	}
+	for _, out := range []string{"", "mark after 1000 2000\n", "mark before x 2000\n"} {
+		if _, err := ParseMark([]byte(out), "before"); err == nil {
+			t.Errorf("ParseMark(%q): no error", out)
+		}
 	}
 }

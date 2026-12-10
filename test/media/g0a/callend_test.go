@@ -31,6 +31,7 @@ import (
 	"github.com/gopacket/gopacket/pcapgo"
 
 	"github.com/thc1006/dra-voip/test/media/capture"
+	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 var (
@@ -351,4 +352,20 @@ func TestConnectCaptureEnded(t *testing.T) {
 	close(ended)
 	_, err := WaitConnect(t.Context(), p.path, netip.MustParseAddrPort("10.77.10.22:5060"), ended, 5*time.Second)
 	wantErr(t, err, "got no ACK", "capture ended")
+}
+
+func TestCallerInvite(t *testing.T) {
+	p := newPcapFile(t)
+	// A request the caller sends elsewhere is not its INVITE to Kamailio.
+	p.udp(sipA, netip.MustParseAddrPort("10.77.10.22:5060"), sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c0", "ua-a", "v=0\r\n"))
+	p.udp(sipA, sipKam, sipMsg("INVITE sip:ua-b@10.77.10.22 SIP/2.0", "1 INVITE", "c1", "ua-a", "v=0\r\n"))
+	inv, err := CallerInvite(t.Context(), p.path, topology.G0a(), m01, nil)
+	if err != nil || inv.CallID != "c1" || string(inv.Body) != "v=0\r\n" {
+		t.Errorf("CallerInvite = Call-ID %q, body %q, %v; want c1's", inv.CallID, inv.Body, err)
+	}
+	ended := make(chan struct{})
+	close(ended)
+	if _, err := CallerInvite(t.Context(), newPcapFile(t).path, topology.G0a(), m01, ended); err == nil {
+		t.Error("CallerInvite of a capture without one: no error")
+	}
 }

@@ -58,7 +58,7 @@
     "ID": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$", "description": "Files, captures and injections share one namespace."},
     "RelPath": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$", "description": "A slash-separated path relative to the run directory."},
     "Commit": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "A commit of this repository, whose object names are SHA-256."},
-    "Purpose": {"enum": ["smoke", "calibration", "baseline", "robustness", "formal"]},
+    "Purpose": {"enum": ["smoke", "calibration", "baseline", "check", "robustness", "formal"]},
     "Environment": {"enum": ["g0a-podman", "g0a-docker", "g0b", "lab", "kind"]},
     "Verdict": {
       "type": "object", "additionalProperties": false, "required": ["value"],

@@ -92,7 +92,7 @@ git init -q --object-format=sha256 "$repo"
 cat >"$tmp/bin/fakemake" <<'FAKE'
 #!/bin/sh
 mkdir -p _output/lab/bin
-for f in labctl g0run probe resp; do printf '%s\n' "$f $(date +%N)" >"_output/lab/bin/$f"; chmod +x "_output/lab/bin/$f"; done
+for f in labctl g0run probe resp nftclock pidwatch ngquery injector; do printf '%s\n' "$f $(date +%N)" >"_output/lab/bin/$f"; chmod +x "_output/lab/bin/$f"; done
 FAKE
 cat >"$tmp/bin/scp" <<'FAKE'
 #!/bin/sh
@@ -110,7 +110,7 @@ rc=0
 "$dir/lab.sh" push 2>"$tmp/err" || rc=$?
 [[ $rc == 0 && $(readlink "$REMOTE/dra-voip-lab/bin/current") == "$head" ]] || fail "push: exit $rc, $(<"$tmp/err")"
 got=$(cd "$REMOTE/dra-voip-lab/bin/$head" && ls)
-[[ $got == $'g0run\nlabctl\nprobe\nresp' ]] || fail "pushed $got"
+[[ $got == $'g0run\ninjector\nlabctl\nnftclock\nngquery\npidwatch\nprobe\nresp' ]] || fail "pushed $got"
 cmp -s "$repo/_output/lab/bin/g0run" "$REMOTE/dra-voip-lab/bin/$head/g0run" || fail "g0run differs"
 touch "$repo/new"
 rc=0

@@ -163,7 +163,7 @@ func (c *checker) judgmentRules(r *Run) {
 		if o.Declared == "fail" && o.Holds {
 			for _, it := range g0Items {
 				variant := slices.Contains(it.variants, string(r.Variant)) || it.variants == nil && r.Variant == ""
-				if it.purpose != r.Purpose || it.caseID != r.CaseID || !variant {
+				if it.purpose != r.itemPurpose() || it.caseID != r.CaseID || !variant {
 					continue
 				}
 				for _, k := range it.checks {

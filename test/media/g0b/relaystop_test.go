@@ -1,0 +1,238 @@
+/*
+Copyright The DRA VoIP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package g0b
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/lab"
+	"github.com/thc1006/dra-voip/test/media/runjson"
+	"github.com/thc1006/dra-voip/test/media/sipmsg"
+	"github.com/thc1006/dra-voip/test/media/topology"
+)
+
+func TestRelayWatch(t *testing.T) {
+	var pushed []string
+	old := pushTool
+	pushTool = func(_ context.Context, _ Deps, _ string, vm lab.VM, name, remote string) error {
+		pushed = append(pushed, vm.Name, name, remote)
+		return nil
+	}
+	t.Cleanup(func() { pushTool = old })
+	f := &fakeVMs{t: t}
+	f.answer = func(c vmCall) (string, string, error) {
+		switch cmd := strings.Join(c.argv, " "); {
+		case strings.Contains(cmd, "kubectl") && slices.Contains(c.argv, "get"):
+			return relayPodJSON("u1", "r1", "containerd://c0ffee", "sha256:1"), "", nil
+		case strings.HasPrefix(cmd, "sudo -n crictl inspect -o json c0ffee"):
+			return `{"info": {"pid": 4242}}`, "", nil
+		case cmd == "cat -- /proc/4242/stat":
+			return "4242 (rtpengine) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7777 0 0\n", "", nil
+		case cmd == "cat -- /proc/4242/cmdline":
+			return "rtpengine\x00--foreground\x00--interface=10.77.0.11!10.77.0.11\x00", "", nil
+		case strings.HasPrefix(cmd, "sudo -n -- /var/lib/dravoip/runs/20261207T120000Z-ab12-tools/pidwatch -pid 4242 -timeout 50s -- rtpengine"):
+			return "watching 4242\nexited 1000000000 1000200000\n", "", nil
+		}
+		return "", "", nil
+	}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	rc := RunContext{RunID: "20261207T120000Z-ab12", Dir: t.TempDir()}
+	w, err := watchRelay(t.Context(), d, rc, 50*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	in, err := w.end(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := runjson.Target{PID: 4242, StartTime: 7777, Cmdline: "rtpengine --foreground --interface=10.77.0.11!10.77.0.11"}
+	if !in.Observed || in.Host != "worker-a" || *in.Target != want || in.EMax.Sub(*in.EMin) != 200*time.Microsecond {
+		t.Errorf("stop %+v, target %+v; want observed on worker-a, target %+v", in, in.Target, want)
+	}
+	if !slices.Equal(pushed, []string{"worker-a", "pidwatch", "/var/lib/dravoip/runs/20261207T120000Z-ab12-tools"}) {
+		t.Errorf("pushed %q", pushed)
+	}
+	argvs := strings.Join(f.argvs(), "\n")
+	for _, cmd := range []string{"delete pod relay-1 -n dravoip-g0b --wait=false", "rm -rf -- /var/lib/dravoip/runs/20261207T120000Z-ab12-tools"} {
+		if !strings.Contains(argvs, cmd) {
+			t.Errorf("no %q in\n%s", cmd, argvs)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "injections", "stop.readings.txt")); err != nil || !strings.HasPrefix(string(b), "watching 4242\n") {
+		t.Errorf("readings %q, %v", b, err)
+	}
+}
+
+func TestPushTool(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(filepath.Dir(exe), "pidwatch")
+	if err := os.WriteFile(bin, []byte("pidwatch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(bin) })
+	f := newFSVMs(t)
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b()}
+	vm, _ := d.Lab.VM("worker-a")
+	dir := t.TempDir()
+	if err := pushTool(t.Context(), d, dir, vm, "pidwatch", RunsDir+"/r1-tools"); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(f.local(vm.Mgmt.String(), RunsDir+"/r1-tools/pidwatch"))
+	if err != nil || fi.Mode().Perm()&0o100 == 0 {
+		t.Errorf("pidwatch on the VM: %v, %v; want an executable", fi, err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("the run directory keeps %v", left)
+	}
+}
+
+func TestStopRelaySetups(t *testing.T) {
+	tp := topology.G0b()
+	pre := `add rule bridge dravoip_lab pre iifname "lm-worker-a" ip saddr 10.77.0.11 ip daddr 10.77.0.22 udp sport 20000-20255 counter drop comment "dravoip:pre-block"`
+	for _, tc := range []struct {
+		caseID, variant string
+		timed           []g0a.Timed
+		duration        time.Duration
+		calls           int
+	}{
+		{"M20", "stop-relay", []g0a.Timed{{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0, 2},
+		{"T3", "no-stop", nil, 0, 1},
+		{"T3", "late-stop", []g0a.Timed{{After: 18 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0, 1},
+		{"T4", "", []g0a.Timed{{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 10 * time.Second, 1},
+		{"T5", "stop-relay", []g0a.Timed{{After: 3 * time.Second, ID: "pre-block", Kind: "pre-block", Rule: pre},
+			{After: 8 * time.Second, ID: "stop", Kind: "stop-relay"}}, 0, 1},
+	} {
+		it := &Item{Item: baseline.Item{CaseID: tc.caseID, Variant: tc.variant}}
+		su, err := setupOf(it, tp, m01)
+		if err != nil || !su.watch || !slices.Equal(su.timed, tc.timed) || su.duration != tc.duration || len(it.calls(m01)) != tc.calls {
+			t.Errorf("%s %s: %+v, %d calls, %v; want watched, timed %+v, duration %v, %d calls",
+				tc.caseID, tc.variant, su, len(it.calls(m01)), err, tc.timed, tc.duration, tc.calls)
+		}
+	}
+	if err := lab.LintInjection(pre); err != nil {
+		t.Error(err)
+	}
+	// pidwatch reads worker-a's clock in just the runs that watch relay-1.
+	for _, it := range baseline.Items("g0b") {
+		item := &Item{Item: it}
+		if su, err := setupOf(item, tp, m01); err == nil && su.watch != (item.ExtraClock() != nil) {
+			t.Errorf("%s %s: watch %v, extra clock %q", it.CaseID, it.Variant, su.watch, item.ExtraClock())
+		}
+	}
+}
+
+func TestSelfTest5(t *testing.T) {
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "selftest", Variant: "5"}}, topology.G0b(), m01)
+	if err != nil || !slices.Equal(su.kamailio.OfferFlags, []string{"force-transcoding"}) ||
+		!slices.Equal(su.timed, []g0a.Timed{{After: 5 * time.Second, ID: "query"}}) {
+		t.Fatalf("setup %+v, %v; want force-transcoding and the query at 5 s", su, err)
+	}
+	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) { return "d6:result2:oke", "", nil }}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
+	if err := queryRelay(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", "call-7"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/ngquery -ng 10.77.0.11:25001 -call-id call-7") {
+		t.Errorf("commands %q", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, g0a.QueryFile)); err != nil || string(b) != "d6:result2:oke" {
+		t.Errorf("%s: %q, %v", g0a.QueryFile, b, err)
+	}
+}
+
+func TestSelfTest4b(t *testing.T) {
+	su, err := setupOf(&Item{Item: baseline.Item{CaseID: "selftest", Variant: "4b"}}, topology.G0b(), m01)
+	if err != nil || su.tool != "injector" || !slices.Equal(su.timed, []g0a.Timed{{After: 5 * time.Second, ID: "foreign", Kind: "foreign-rtp"}}) {
+		t.Fatalf("setup %+v, %v; want the injector's foreign RTP at 5 s", su, err)
+	}
+	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
+		return "sent 7 160 1000000000\nsent 8 320 1020000000\n", "", nil
+	}}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
+	inv := sipmsg.Message{Body: []byte("v=0\r\no=- 1 1 IN IP4 10.77.0.21\r\ns=-\r\nc=IN IP4 10.77.0.21\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n")}
+	in, err := sendForeign(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", inv, nil, 13*time.Second)
+	if err != nil || !in.Observed || in.Host != "ua-2" || in.Kind != "foreign-rtp" {
+		t.Errorf("injection %+v, %v; want observed on ua-2", in, err)
+	}
+	if got := f.argvs(); len(got) != 1 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/injector foreign -from 10.77.0.25 -to 10.77.0.21:4000 -duration 13s") {
+		t.Errorf("commands %q", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(rc.Dir, "injections", "foreign.readings.txt")); err != nil || !strings.HasPrefix(string(b), "sent 7 ") {
+		t.Errorf("readings %q, %v", b, err)
+	}
+	in, err = sendForeign(t.Context(), d, rc, "/var/lib/dravoip/runs/r1-tools", sipmsg.Message{}, errors.New("no INVITE"), 13*time.Second)
+	if err != nil || in.Observed || in.NotObservedReason != "no INVITE" || len(f.argvs()) != 1 {
+		t.Errorf("without the offer: %+v, %v, commands %q; want it recorded as not sent", in, err, f.argvs())
+	}
+}
+
+func TestMarks(t *testing.T) {
+	f := &fakeVMs{t: t, answer: func(c vmCall) (string, string, error) {
+		return "mark " + c.argv[len(c.argv)-1] + " 1000 2000\n", "", nil
+	}}
+	d := Deps{Exec: f.exec, SSH: testSSH(t), Lab: lab.G0b(), Topology: topology.G0b()}
+	rc := RunContext{RunID: "r1", Dir: t.TempDir()}
+	for _, s := range []side{"before", "after"} {
+		if err := (labOps{d}).mark(t.Context(), rc, "/var/lib/dravoip/runs/r1-tools", s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms, err := readMarkers(rc.Dir)
+	var ids []string
+	for _, m := range ms {
+		ids = append(ids, m.ID)
+	}
+	if want := []string{"mark-before", "mark-before-ua-a", "mark-after", "mark-after-ua-a"}; err != nil || !slices.Equal(ids, want) || ms[3].Side != "after" || ms[3].SentAt.UnixNano() != 1000 {
+		t.Errorf("markers %+v, %v; want IDs %q", ms, err, want)
+	}
+	got := f.argvs()
+	if len(got) != 4 || !strings.Contains(got[0], "/var/lib/dravoip/runs/r1-tools/injector mark -from 10.77.0.25 -to 10.77.0.11:9 -run r1 -when before") ||
+		!strings.Contains(got[1], "injector mark -from 10.77.0.25 -to 10.77.0.21:9 -run r1 -when before") {
+		t.Errorf("commands %q; want marks to relay-1 and ua-a", got)
+	}
+}
+
+func TestEvidenceWrongIP(t *testing.T) {
+	s, d, rc := evidenceRun(t)
+	s.CallEnd = s.End.Add(-10 * time.Second)
+	fakeBridgeCalls(t, new([]string))
+	items := baseline.Items("g0b")
+	it := items[slices.IndexFunc(items, func(it baseline.Item) bool { return it.CaseID == "T6" && it.Variant == "wrong-ip-no-auto-rec" })]
+	s.Item = &Item{Item: it, Seed: 7, OracleSHA256: strings.Repeat("e", 64)}
+	r, err := Evidence(s, d, rc, evidenceCall)
+	if err != nil || len(r.Relays) != 2 || !slices.Contains(r.Relays[0].Argv, "--interface=10.77.0.11!192.0.2.1") ||
+		!slices.Contains(r.Relays[1].Argv, "--interface=10.77.0.12!10.77.0.12") {
+		t.Errorf("relays %+v, %v; want relay-1 advertising 192.0.2.1", r.Relays, err)
+	}
+}

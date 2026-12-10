@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
 	"github.com/thc1006/dra-voip/test/media/lab"
 )
 
@@ -40,7 +41,7 @@ type ops interface {
 	bumpRunCount() error
 	push(ctx context.Context, rc RunContext, c g0a.Call) error
 	startCaptures(ctx context.Context, rc RunContext) (captureSet, error)
-	startWorkload(ctx context.Context, rc RunContext) error
+	startWorkload(ctx context.Context, rc RunContext, c g0a.Call) error
 	checkImages(ctx context.Context, rc RunContext, c g0a.Call) []string
 	call(ctx context.Context, rc RunContext, c g0a.Call, ended <-chan struct{}) (time.Time, error)
 	pull(ctx context.Context, rc RunContext, c g0a.Call) error
@@ -114,8 +115,16 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 	if err != nil {
 		return s, err
 	}
+	if su.duration > 0 {
+		c.Duration = su.duration
+	}
 	if err := g0a.Prepare(rc.Dir, rc.RunID, d.Topology, c, 0, "podman"); err != nil {
 		return s, err
+	}
+	for _, b := range rc.Item.calls(c)[1:] {
+		if err := g0a.LayOutUAs(rc.Dir, d.Topology, b, 0, g0a.DefaultTone, "podman"); err != nil {
+			return s, err
+		}
 	}
 	if err := g0a.WriteVariant(rc.Dir, su.kamailio); err != nil {
 		return s, err
@@ -125,7 +134,7 @@ func runM01(ctx context.Context, o ops, d Deps, rc RunContext, c g0a.Call) (Sess
 			return s, err
 		}
 	}
-	r := &run{o: o, d: d, rc: rc, c: c, s: &s}
+	r := &run{o: o, d: d, rc: rc, c: c, s: &s, su: su}
 	r.steps(ctx)
 	return s, r.finish(ctx)
 }
@@ -137,6 +146,7 @@ type run struct {
 	d       Deps
 	rc      RunContext
 	c       g0a.Call
+	su      setup
 	s       *Session
 	ran     []string
 	mons    monitorSet
@@ -145,6 +155,30 @@ type run struct {
 	started bool // workload or inputs on the VMs: tear down
 	smoke   []g0a.Check
 	errs    []error
+}
+
+// checkModules is g0a.CheckModules, which reads the lab host's
+// /proc/modules; tests replace it.
+var checkModules = g0a.CheckModules
+
+// missingModules is why the run must not start: a kernel module the rules
+// it loads need is not loaded, and nft would load it.
+func (r *run) missingModules() []string {
+	var rules []string
+	for _, t := range r.su.timed {
+		rules = append(rules, t.Rule)
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	why, err := checkModules(rules...)
+	if err != nil {
+		return []string{judge.PreconditionKernelModule.Reason(err.Error())}
+	}
+	if why != "" {
+		return []string{string(why)}
+	}
+	return nil
 }
 
 func (r *run) exec(item string, err error) {
@@ -157,6 +191,7 @@ func (r *run) steps(ctx context.Context) {
 	if r.ran = PreCheckRan(why); err != nil {
 		why = append(why, reason("lab-build", "%v", err))
 	}
+	why = append(why, r.missingModules()...)
 	if s.Gates.NotStarted = why; len(why) > 0 {
 		return
 	}
@@ -203,7 +238,7 @@ func (r *run) steps(ctx context.Context) {
 		r.exec("capture", err)
 		return
 	}
-	if err := o.startWorkload(ctx, rc); err != nil {
+	if err := o.startWorkload(ctx, rc, r.c); err != nil {
 		r.exec("workload", err)
 		return
 	}
@@ -322,7 +357,8 @@ func (r *run) record(cleanupErr error) error {
 			return err
 		}
 	}
-	if s.Verdict.OK {
+	// A stop of relay-1 leaves the lab to revert, even when the run held.
+	if s.Verdict.OK && !r.su.stops() {
 		return r.o.clearNeedsRevert(s.RunID)
 	}
 	return nil

@@ -80,19 +80,35 @@ func captureHealth(cp runjson.Capture, udps []capture.UDP, t topology.Topology, 
 	return &out, whole
 }
 
-// seen returns markers with the time the capture saw each go to relay-1's
-// discard port, if it did.
+// seen returns one marker of each side with the time the capture saw it
+// go to its discard port: the first it saw, else the first.
 func seen(markers []runjson.Marker, udps []capture.UDP, t topology.Topology) []runjson.Marker {
-	out := slices.Clone(markers)
-	for i, m := range out {
+	var out []runjson.Marker
+	for _, m := range markers {
+		to := netip.AddrPortFrom(t.Relays[0].IP, DiscardPort)
+		if ua, err := t.UA(strings.TrimPrefix(m.ID, UAMarkID(m.Side, ""))); err == nil {
+			to = netip.AddrPortFrom(ua.IP, DiscardPort)
+		}
 		for _, u := range udps {
-			if u.Src.Addr() == t.Injector.IP && u.Dst == netip.AddrPortFrom(t.Relays[0].IP, discardPort) && strings.HasSuffix(string(u.Payload), " "+string(m.Side)) {
-				out[i].SeenAt = new(u.At)
+			if u.Src.Addr() == t.Injector.IP && u.Dst == to && strings.HasSuffix(string(u.Payload), " "+string(m.Side)) {
+				m.SeenAt = new(u.At)
 				break
 			}
 		}
+		switch i := slices.IndexFunc(out, func(o runjson.Marker) bool { return o.Side == m.Side }); {
+		case i < 0:
+			out = append(out, m)
+		case out[i].SeenAt == nil && m.SeenAt != nil:
+			out[i] = m
+		}
 	}
 	return out
+}
+
+// UAMarkID is the ID of the marker for side sent to ua's discard port;
+// one with the ID of ParseMark went to relay-1's.
+func UAMarkID(side runjson.MarkerSide, ua string) string {
+	return "mark-" + string(side) + "-" + ua
 }
 
 // around reports whether the capture saw a marker before from and one

@@ -159,7 +159,7 @@ func runWith(ctx context.Context, d deps, t topology.Topology, dir, runID string
 		}
 	}
 	if d.beside != nil {
-		if err := layOutUAs(dir, t, *d.beside, 0, DefaultTone, d.rt.Name); err != nil {
+		if err := LayOutUAs(dir, t, *d.beside, 0, DefaultTone, d.rt.Name); err != nil {
 			return s, err
 		}
 	}
