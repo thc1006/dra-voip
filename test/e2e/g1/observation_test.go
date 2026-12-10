@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -44,6 +45,51 @@ func TestCheckDone(t *testing.T) {
 		o := c.done("snapshot-1")
 		if o.Result != tc.want || !slices.Equal(o.Reasons, tc.wantReasons) || !slices.Equal(o.Evidence, []runjson.ID{"snapshot-1"}) {
 			t.Errorf("%s: got %+v, want %s with %q", tc.name, o, tc.want, tc.wantReasons)
+		}
+	}
+}
+
+func TestGone(t *testing.T) {
+	for _, tc := range []struct {
+		name, err string
+		want      bool
+	}{
+		{"read", "", false},
+		{"not found", `kubectl get: exit status 1: Error from server (NotFound): pods "relay-1" not found`, true},
+		{"another object not found", `kubectl get: exit status 1: Error from server (NotFound): pods "relay-2" not found`, false},
+		{"no such resource", "kubectl get: exit status 1: Error from server (NotFound): the server could not find the requested resource", false},
+		{"no API server", "kubectl get: exit status 1: The connection to the server 127.0.0.1:6443 was refused", false},
+		{"forbidden", `kubectl get: exit status 1: Error from server (Forbidden): pods "relay-1" is forbidden: User "u" cannot get resource "pods"`, false},
+		{"not JSON", "unexpected end of JSON input", false},
+	} {
+		var err error
+		if tc.err != "" {
+			err = errors.New(tc.err)
+		}
+		g, got := gone(err, "relay-1")
+		if g != tc.want || (got == nil) != (tc.want || err == nil) {
+			t.Errorf("%s: gone = %v, %v, want %v", tc.name, g, got, tc.want)
+		}
+	}
+}
+
+func TestTestedAbsent(t *testing.T) {
+	for _, tc := range []struct {
+		name, out, err string
+		want           bool
+	}{
+		{"absent", "absent\n", "", true},
+		{"present", "", "", false},
+		{"no container", "", "podman exec node sh: exit status 125: Error: no container with name or ID \"node\" found", false},
+		{"permission", "", "podman exec node sh: exit status 126: permission denied", false},
+	} {
+		var err error
+		if tc.err != "" {
+			err = errors.New(tc.err)
+		}
+		a, got := testedAbsent([]byte(tc.out), err)
+		if a != tc.want || got != err {
+			t.Errorf("%s: testedAbsent = %v, %v, want %v, %v", tc.name, a, got, tc.want, err)
 		}
 	}
 }

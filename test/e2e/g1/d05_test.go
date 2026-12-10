@@ -17,6 +17,7 @@ limitations under the License.
 package g1
 
 import (
+	"errors"
 	"maps"
 	"testing"
 	"time"
@@ -107,6 +108,10 @@ func TestConfigKept(t *testing.T) {
 		{"left after relay-1 ended", func(u *Unprepared) { u.Steps[1].Files[dir1+"endpoint.json"] = "e1" }, "fail"},
 		{"relay-1 ended before", func(u *Unprepared) { u.Alive = false; delete(u.Steps[0].Files, dir1+"endpoint.json") }, "void"},
 		{"relay-1 never ended", func(u *Unprepared) { u.Ended = false }, "void"},
+		{"config directory not seen gone", func(u *Unprepared) {
+			u.Steps[1].Files[dir1+"endpoint.json"] = "e1"
+			u.Unseen = errors.New("exec failed")
+		}, "void"},
 		{"one step", func(u *Unprepared) { u.Steps = u.Steps[:1] }, "void"},
 		{"socket not measured before", func(u *Unprepared) { delete(u.Before.Files, dir1+"node.sock") }, "void"},
 	} {

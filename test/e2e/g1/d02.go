@@ -29,11 +29,13 @@ import (
 // Renamed is what D02's sequential variant measured on the node: the UID
 // of the claim ep before it was deleted (Old) and after it was made again
 // (New), what the node held once the new claim's relay was Ready, and the
-// node's event record.
+// node's event record. Unseen is why the old claim and its spec were not
+// seen gone.
 type Renamed struct {
 	Old, New string
 	After    Held
 	Record   []events.Event
+	Unseen   error
 }
 
 // NoInherit judges d02-no-inherit: the old claim was unprepared, and the
@@ -41,6 +43,10 @@ type Renamed struct {
 // the old UID is revoked and its spec and config directory are gone.
 func NoInherit(r Renamed) Observation {
 	c := check{kind: "d02-no-inherit"}
+	if r.Unseen != nil {
+		c.voidf("observation-requirement", "claim %s and its spec were not seen gone: %v", r.Old, r.Unseen)
+		return c.done()
+	}
 	if r.Old == "" || r.New == "" || r.Old == r.New {
 		c.voidf("environment-assumption", "claim ep was %q, then %q: not a new UID", r.Old, r.New)
 		return c.done()

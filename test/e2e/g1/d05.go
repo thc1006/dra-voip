@@ -47,7 +47,8 @@ type Held struct {
 // record. In claim-deleted, Deleted is when the test first saw relay-1's
 // claim gone from the API, so after its delete. Alive is whether
 // relay-1's container ran, the same one, until Steps[0] was measured,
-// and Ended whether relay-1 had ended by the last step.
+// and Ended whether relay-1 had ended by the last step; Unseen is why
+// relay-1's end or its config directory's removal was not seen.
 type Unprepared struct {
 	Variant      string
 	UID, Other   string
@@ -56,6 +57,7 @@ type Unprepared struct {
 	Record       []events.Event
 	Deleted      time.Time
 	Alive, Ended bool
+	Unseen       error
 }
 
 // OwnEffects judges d05-own-effects-only: by the first step the
@@ -149,6 +151,9 @@ func ConfigKept(u Unprepared) Observation {
 	switch {
 	case !u.Alive:
 		c.voidf("environment-assumption", "relay-1 did not run until its config directory was measured after the Unprepare")
+		return c.done()
+	case u.Unseen != nil:
+		c.voidf("observation-requirement", "relay-1's end or its config directory's removal was not seen: %v", u.Unseen)
 		return c.done()
 	case !u.Ended:
 		c.voidf("environment-assumption", "relay-1 had not ended by the last step")
