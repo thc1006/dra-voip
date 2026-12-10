@@ -147,6 +147,10 @@ func verify(ctx context.Context, dir, runDir, productUUID, bootID string) (v ver
 		}
 		switch {
 		case r.Verdict == state.Corrupt && first.Verdict == state.Corrupt:
+			// The marker's transaction is the archived file's.
+			if err := os.Remove(runFile(runDir, state.CommitErrorPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return v, err
+			}
 			_, err := state.ArchiveDB(dir, productUUID, bootID, first.Evidence, time.Now())
 			return v, err
 		case r.Verdict == state.Corrupt:

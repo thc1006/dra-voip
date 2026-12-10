@@ -354,6 +354,47 @@ func TestRunLostCommitIsRow13(t *testing.T) {
 	}
 }
 
+// A commit-error marker names a transaction of the file the corruption
+// path archives: it goes before the new database takes its place, so
+// that no later start reads it against that database.
+func TestVerifyArchiveDropsCommitMarker(t *testing.T) {
+	dir := t.TempDir()
+	if err := state.CreateDB(dir, testMachine); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, state.DBName)
+	db, err := state.OpenDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = state.Update(db, func(tx *state.LocalTx) error {
+		return tx.CreateRecord(testRecord, state.Gen{Incarnation: 1, FirstSeq: 1, NextSeq: 1})
+	})
+	if err = errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	// A page overwritten as D07 does, and a marker of a commit before it.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt(bytes.Repeat([]byte{0xff}, 4096), 3*4096)
+	if err = errors.Join(err, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "commit-error")
+	if err := state.NoteCommitError(marker, testUID, &state.CommitError{TxID: 1, Unknown: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verify(t.Context(), dir, filepath.Dir(marker), testMachine, testUID); err != nil {
+		t.Fatal(err)
+	}
+	arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*", state.DBName))
+	if _, err := os.Lstat(marker); len(arch) != 1 || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("archived %q, marker %v; want one archive and no marker", arch, err)
+	}
+}
+
 // A state.db of another machine stops the start and is left as it is.
 // The error, which goes to the termination message, gives the way out.
 func TestOpenStateRefusesForeign(t *testing.T) {

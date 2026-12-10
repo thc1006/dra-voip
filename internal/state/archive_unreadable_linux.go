@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -32,8 +34,10 @@ import (
 // It holds the node's locks, socket and the lock file in dir, throughout,
 // and fails at once while a node holds them. It checks dir and recovers
 // what a crash left first, as a start does. A state.db that is a new
-// database with a marker is archived already.
-func ArchiveUnreadable(dir, socket, productUUID, bootID string, now time.Time) (arch string, err error) {
+// database with a marker is archived already. Before it archives, it
+// removes the commit-error marker at marker, whose transaction is the
+// archived file's.
+func ArchiveUnreadable(dir, marker, socket, productUUID, bootID string, now time.Time) (arch string, err error) {
 	lock, err := AcquireLock(socket, filepath.Join(dir, filepath.Base(LockPath)))
 	if err != nil {
 		return "", fmt.Errorf("%w; move dra-voip-node off this node first", err)
@@ -46,29 +50,33 @@ func ArchiveUnreadable(dir, socket, productUUID, bootID string, now time.Time) (
 		return "", fmt.Errorf("recovery before the archive: %v: %s", r.Verdict, r.Evidence)
 	}
 	// A run that stopped after its new database was finished just now.
+	// A marker there may be the new database's.
 	if r := Inspect(context.Background(), filepath.Join(dir, DBName)); r.Fresh && r.Marker != nil {
 		return filepath.Dir(r.Marker.Path), nil
+	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
 	return ArchiveDB(dir, productUUID, bootID, "archive-unreadable", now)
 }
 
 // archiveHost returns what `state archive-unreadable` works on: the
-// node's state directory and socket, and this host's product_uuid and
-// boot ID; a seam for tests.
-var archiveHost = func() (dir, socket, productUUID, bootID string, err error) {
+// node's state directory, commit-error marker and socket, and this
+// host's product_uuid and boot ID; a seam for tests.
+var archiveHost = func() (dir, marker, socket, productUUID, bootID string, err error) {
 	if productUUID, err = hostcheck.ProductUUID(); err == nil {
 		bootID, err = hostcheck.BootID()
 	}
-	return filepath.Dir(LockPath), SocketName, productUUID, bootID, err
+	return filepath.Dir(LockPath), CommitErrorPath, SocketName, productUUID, bootID, err
 }
 
 // archiveUnreadable is `state archive-unreadable`: it archives this
 // node's state.db with ArchiveUnreadable and writes the archive.
 func archiveUnreadable(stdout, stderr io.Writer) int {
-	dir, socket, productUUID, bootID, err := archiveHost()
+	dir, marker, socket, productUUID, bootID, err := archiveHost()
 	var arch string
 	if err == nil {
-		arch, err = ArchiveUnreadable(dir, socket, productUUID, bootID, time.Now())
+		arch, err = ArchiveUnreadable(dir, marker, socket, productUUID, bootID, time.Now())
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
