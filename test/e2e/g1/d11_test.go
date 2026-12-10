@@ -73,6 +73,17 @@ func d11Reset() Reset {
 		Node:   rebuildRecord(), Observer: observerRecord(), Container: "e1"}
 }
 
+// restarted gives r's record to process "p1" and adds the same record of
+// a second process "p2" in the boot, numbered from 1 again.
+func restarted(r *Reset) {
+	again := rebuildRecord()
+	for i := range r.Node {
+		r.Node[i].Process, again[i].Process = "p1", "p2"
+		again[i].Boottime += 1000
+	}
+	r.Node = append(r.Node, again...)
+}
+
 // registerFirst swaps the spec's rename and the register event of r.
 func registerFirst(r *Reset) {
 	r.Node[1], r.Node[6] = r.Node[6], r.Node[1]
@@ -113,6 +124,14 @@ func TestRebuildBeforeRegister(t *testing.T) {
 		{"the observer restarted", func(r *Reset) { r.Observer = append(r.Observer, stamp(record("start", `{"pid":301}`), 90)...) }, "void"},
 		{"an observer line missing", func(r *Reset) { r.Observer = slices.Delete(r.Observer, 4, 5) }, "void"},
 		{"no socket seen", func(r *Reset) { r.Observer = r.Observer[:7] }, "void"},
+		{"dra-voip-node restarted in the boot", restarted, "holds"},
+		{"restarted, then register first", func(r *Reset) {
+			restarted(r)
+			r.Node[8], r.Node[13] = r.Node[13], r.Node[8]
+			r.Node[8].Seq, r.Node[13].Seq = 2, 7
+		}, "fail"},
+		{"restarted, a gap in the second process", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 9, 10) }, "void"},
+		{"restarted before registering", func(r *Reset) { restarted(r); r.Node = slices.Delete(r.Node, 6, 7) }, "void"},
 		{"register first, the observer ready late", func(r *Reset) { registerFirst(r); r.Observer = stamp(r.Observer, 1000) }, "void"},
 		{"register first, an overflow", func(r *Reset) {
 			registerFirst(r)

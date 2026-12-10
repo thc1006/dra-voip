@@ -53,41 +53,69 @@ type Reset struct {
 }
 
 // RebuildBeforeRegister judges d11-rebuild-before-register from the
-// records of the new boot: before dra-voip-node starts to register,
-// each of the claim's files is renamed in, its directory synced and the
-// file read back, or, kept with its bytes across the boot, its directory
-// synced and the file read back; and the observer sees the spec renamed
-// in before the registrar socket is made. A record with a gap in its
-// numbers, or one that ends before the register event without a gap, is
-// void, and so is an observer that was not ready first, lost a watch or
-// events, or restarted, whatever the records show of the order.
+// records of the new boot: before each dra-voip-node process of the boot
+// starts to register, each of the claim's files is renamed in, its
+// directory synced and the file read back, or, kept with its bytes, its
+// directory synced and the file read back; and the observer sees the
+// spec renamed in before the registrar socket is made. A process's
+// record with a gap in its numbers, or one that ends before the register
+// event without a gap, is void, and so is an observer that was not ready
+// first, lost a watch or events, or restarted, whatever the records show
+// of the order.
 func RebuildBeforeRegister(r Reset) Observation {
 	c := check{kind: "d11-rebuild-before-register"}
-	node := inBoot(r.Node, r.Boots[1])
-	for i, e := range node {
-		if e.Seq != uint64(i+1) {
-			c.voidf("observation-requirement", "event %d of dra-voip-node in boot %s is missing", i+1, r.Boots[1])
+	procs := byProcess(inBoot(r.Node, r.Boots[1]))
+	if len(procs) == 0 {
+		c.voidf("observation-requirement", "dra-voip-node has no events in boot %s", r.Boots[1])
+		return c.done()
+	}
+	registers := make([]int, len(procs))
+	for n, node := range procs {
+		for i, e := range node {
+			if e.Seq != uint64(i+1) {
+				c.voidf("observation-requirement", "event %d of dra-voip-node's process %d in boot %s is missing", i+1, n+1, r.Boots[1])
+				return c.done()
+			}
+		}
+		registers[n] = slices.IndexFunc(node, func(e events.Event) bool { return e.Kind == "register" })
+		if registers[n] < 0 {
+			c.voidf("observation-requirement", "dra-voip-node's process %d in boot %s ends at event %d, before the register event", n+1, r.Boots[1], len(node))
 			return c.done()
 		}
 	}
-	register := slices.IndexFunc(node, func(e events.Event) bool { return e.Kind == "register" })
-	if register < 0 {
-		c.voidf("observation-requirement", "dra-voip-node's record of boot %s ends at event %d, before the register event", r.Boots[1], len(node))
-		return c.done()
-	}
-	if watched(&c, inBoot(r.Observer, r.Boots[1]), node[0].Boottime, files.CDIFileName(r.UID)); len(c.void) > 0 {
+	if watched(&c, inBoot(r.Observer, r.Boots[1]), procs[0][0].Boottime, files.CDIFileName(r.UID)); len(c.void) > 0 {
 		return c.done()
 	}
 	if len(r.Files) != 2 {
 		c.voidf("observation-requirement", "the hashes of %d files, not of the CDI spec and endpoint.json", len(r.Files))
 	}
-	for _, p := range slices.Sorted(maps.Keys(r.Files)) {
-		if !rebuilt(node[:register], p) {
-			c.fail("dra-voip-node started to register in event %d before %s was written back, its directory synced and the file read back",
-				node[register].Seq, p)
+	for n, node := range procs {
+		for _, p := range slices.Sorted(maps.Keys(r.Files)) {
+			if !rebuilt(node[:registers[n]], p) {
+				c.fail("dra-voip-node's process %d started to register in event %d before %s was written back, its directory synced and the file read back",
+					n+1, node[registers[n]].Seq, p)
+			}
 		}
 	}
 	return c.done()
+}
+
+// byProcess splits record by the dra-voip-node process that wrote each
+// event, in the order the processes first appear.
+func byProcess(record []events.Event) [][]events.Event {
+	var out [][]events.Event
+	index := map[string]int{}
+	for _, e := range record {
+		// Events without a process, recorded before it was, are one process.
+		i, ok := index[e.Process]
+		if !ok {
+			i = len(out)
+			index[e.Process] = i
+			out = append(out, nil)
+		}
+		out[i] = append(out[i], e)
+	}
+	return out
 }
 
 // watched checks the observer's record of the boot: ready before
