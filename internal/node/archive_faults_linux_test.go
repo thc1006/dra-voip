@@ -19,20 +19,16 @@ limitations under the License.
 package node
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/thc1006/dra-voip/internal/fault"
-	"github.com/thc1006/dra-voip/internal/state"
 )
 
 // A start that stops at any step of the corruption path leaves the next
-// start to finish it and send the Event naming the archive.
+// start to finish it, send the Event naming the archive and take row 9,
+// though this boot's mirror is there.
 func TestRunArchiveStopped(t *testing.T) {
 	for _, point := range []string{fault.CorruptAfterNewDB, fault.CorruptAfterSwap, fault.CorruptAfterArchiveRename} {
 		t.Run(point, func(t *testing.T) {
@@ -43,34 +39,13 @@ func TestRunArchiveStopped(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tn := newTestNode(t)
-			tn.api.eo.Name = ""
-			dir := t.TempDir()
-			corrupt := bytes.Repeat([]byte("x"), 9000)
-			if err := os.WriteFile(filepath.Join(dir, state.DBName), corrupt, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			tn, dir := servedThenCorrupt(t)
 			r := startRunIn(t, tn, dir)
 			if err := <-r.done; err == nil {
 				t.Fatal("first start: no error")
 			}
 			r.done <- nil
-			r = startRunIn(t, tn, dir)
-			r.devices(t, 0)
-			arch, _ := filepath.Glob(filepath.Join(dir, "archive", "*", state.DBName))
-			if len(arch) != 1 {
-				t.Fatalf("archived files %q, want one", arch)
-			}
-			if b, _ := os.ReadFile(arch[0]); !bytes.Equal(b, corrupt) {
-				t.Errorf("%s holds %d bytes, want the %d of the corrupt file", arch[0], len(b), len(corrupt))
-			}
-			evs, err := r.kube.CoreV1().Events(metav1.NamespaceDefault).List(t.Context(), metav1.ListOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(evs.Items) != 1 || evs.Items[0].Reason != "StateArchived" || !strings.Contains(evs.Items[0].Message, filepath.Dir(arch[0])) {
-				t.Errorf("Events %+v after the next start, want one StateArchived naming %s", evs.Items, filepath.Dir(arch[0]))
-			}
+			startRunIn(t, tn, dir).archivedRow9(t, dir)
 		})
 	}
 }

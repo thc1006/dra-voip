@@ -66,6 +66,7 @@ type Store interface {
 // Config is what Run needs besides the Node's host probes and directories.
 type Config struct {
 	StateDir      string // holds the lock file and state.db
+	RunDir        string // holds the generation mirrors, on tmpfs
 	Socket        string // the single-instance abstract socket
 	MachineUUID   string // the host's product_uuid
 	WitnessSource string
@@ -133,7 +134,8 @@ func Run(ctx context.Context, n *Node, cfg Config) error {
 			return err
 		}
 		n.Record = eo.Name
-		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart}
+		n.Ledger = &Ledger{DB: db, Record: eo.Name, Now: time.Now, GrantFiles: n.grantFiles, StartCheck: n.recheckStart,
+			Mirror: cfg.RunDir}
 		n.Reconcile = reconcile.New(reconcile.Config{Name: eo.Name, MachineUUID: cfg.MachineUUID,
 			Incarnation: eo.Spec.Owners[len(eo.Spec.Owners)-1].Incarnation, BootNonce: nonce,
 			WitnessSource: cfg.WitnessSource, External: cfg.Store, Ledger: n.Ledger, Quarantine: n.quarantine})
