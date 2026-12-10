@@ -29,9 +29,10 @@ import (
 )
 
 // notCheckedAfter are the postinstall-check items of the G1 design not
-// written yet; until they are, postinstall-check fails.
-const notCheckedAfter = "the node's state directory check at its start, its Pod log directory check, " +
-	"ledgers and their markers"
+// written yet; until they are, postinstall-check fails. The node checks
+// its state directory at its start and is not Ready when it differs.
+const notCheckedAfter = "the node's O_DIRECT and RENAME_EXCHANGE trials of its state directory, " +
+	"its Pod log directory check, ledgers and their markers"
 
 // PostinstallCheck runs the checks of a cluster after dra-voip is installed
 // or upgraded and before it is used: the node items of Preflight, with TCP
