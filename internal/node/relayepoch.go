@@ -97,9 +97,13 @@ func (n *Node) relayEpochSpec(tx *state.LocalTx, epoch ids.EpochID, e state.Epoc
 	if err != nil {
 		return v1alpha1.RelayEpochSpec{}, err
 	}
+	g, err := tx.Gen(n.Record)
+	if err != nil {
+		return v1alpha1.RelayEpochSpec{}, err
+	}
 	blk, err := n.blockOf(tx, e.Block)
 	return v1alpha1.RelayEpochSpec{Node: n.NodeName, Block: e.Block, ClaimUID: e.ClaimUID, PodUID: b.PodUID,
-		Epoch: epoch.String(), SetID: blk.KamailioSetID, Incarnation: n.Reconcile.Incarnation}, err
+		Epoch: epoch.String(), SetID: blk.KamailioSetID, Incarnation: int64(g.Incarnation)}, err
 }
 
 // SyncRelayEpochs creates again, under the name state.db records, each

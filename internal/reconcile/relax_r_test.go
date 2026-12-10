@@ -299,3 +299,25 @@ func TestRelaxKeepsLockRank(t *testing.T) {
 		t.Errorf("nested takes of the external lock: %v, want each refused", nested)
 	}
 }
+
+// A transfer to this machine while the node runs: row 7's CAS writes the
+// new owner's incarnation, and the relaxations after it pass their base
+// check.
+func TestInit7TakesNewIncarnation(t *testing.T) {
+	r, l, a := withAPI()
+	a.history[0].Spec.Owners = append(a.history[0].Spec.Owners, v1alpha1.Owner{MachineUUID: thisMachine, Incarnation: 3})
+	l.rec.local, l.rec.acked = 0, 0
+	in, err := r.Relax(t.Context(), Init7, Body{}, nil)
+	if err == nil {
+		err = l.Update(func(tx Tx) error { return r.Commit(tx, in.TxnID) })
+	}
+	if err != nil {
+		t.Fatalf("row 7: %v", err)
+	}
+	if got := a.latest().Status.WriterIncarnation; got != 3 {
+		t.Errorf("writerIncarnation %d after row 7, want 3", got)
+	}
+	if _, err := r.Relax(t.Context(), AddBlock, Body{Block: "b"}, nil); err != nil {
+		t.Errorf("relaxation after row 7: %v", err)
+	}
+}

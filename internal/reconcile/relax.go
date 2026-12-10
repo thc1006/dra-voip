@@ -50,7 +50,7 @@ var ErrUnknown = errors.New("CAS outcome unknown")
 type Config struct {
 	Name          string // of the EndpointOwnership
 	MachineUUID   string
-	Incarnation   int64
+	Incarnation   int64 // of the last owner; row 7's CAS moves it on, under the external lock
 	BootNonce     ids.Nonce
 	WitnessSource string
 	External      ExternalStore
@@ -155,6 +155,9 @@ func (r *Reconciler) cas(ctx context.Context, in Intent, base *v1alpha1.Endpoint
 	}
 	if err != nil {
 		return in, errors.Join(err, r.abandon(in.TxnID))
+	}
+	if in.Kind == Init7 {
+		r.Incarnation = base.Spec.Owners[len(base.Spec.Owners)-1].Incarnation
 	}
 	eo := base.DeepCopy()
 	st := &eo.Status
