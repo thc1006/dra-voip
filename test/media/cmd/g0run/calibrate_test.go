@@ -39,6 +39,7 @@ func calRun(variant string, present, transit, gap float64) calib.Run {
 	lv := calib.Levels{PresentMin: present, PresentMax: 1, AbsentMin: 1e-12, AbsentMax: 1e-9}
 	return calib.Run{
 		Environment: "g0a-podman", Variant: variant, ToneAmplitude: 8192, TonePhases: 32, Included: true,
+		Runner: &oracle.Runner{Kernel: "7.0.0-1020-azure", CPU: "AMD EPYC 7763 64-Core Processor"},
 		Directions: []calib.Direction{{
 			Key: "ua-a/relay-1/ua-b", TransitMaxMs: transit, PeerCells: []float64{present, 1, 1, 1},
 			Cell: lv, Subwindow: lv, W0MinusBoundMs: new(4.0), LengthMinusDisconnectMs: new(-1.0),

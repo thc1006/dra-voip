@@ -30,10 +30,11 @@ import (
 // same runs: the derived tail from p's pinned pjmedia values, Q over each
 // negative window from D_dir and the tail on, the pre-cut and Error
 // sending RTP tolerances, with the runs each came from, the injection
-// distributions and the load. stops say why it may not be written: a clean run's least jitter buffer delay over the derived one,
-// Q over 5% or no negative window, an injection, a stop-relay
-// FinishedAt or a direction without RTP that no included run measured,
-// and what Check finds.
+// distributions, the load and, for docker, the runners. stops say why
+// it may not be written: a clean run's least jitter buffer delay over
+// the derived one, Q over 5% or no negative window, an injection, a
+// stop-relay FinishedAt, a direction without RTP or a docker runner that
+// no included run measured, and what Check finds.
 func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracle.Params, []string) {
 	m, d := p.Pjmedia, b.Derivation
 	d.JBMaxMs, d.WSOLADelayMs, d.FrameMs = float64(m.JBMaxMs.Value), float64(m.WSOLADelayMs.Value), float64(m.FrameMs.Value)
@@ -56,6 +57,7 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 	preCut := map[string]float64{}
 	from := counts{}
 	load := oracle.HostLoad{CPUSomeAvg10: noRange(), LoadAvg1: noRange(), Containers: noRange()}
+	var runners []oracle.Runner
 	for _, r := range included(b, runs) {
 		var used []string
 		for _, dir := range r.Directions {
@@ -94,7 +96,17 @@ func Candidate(p oracle.Params, b oracle.Batch, suite string, runs []Run) (oracl
 		grow(&load.CPUSomeAvg10, r.Load.CPUSomeAvg10)
 		grow(&load.LoadAvg1, r.Load.LoadAvg1)
 		grow(&load.Containers, float64(r.Load.Containers))
+		if r.Runner != nil && !slices.Contains(runners, *r.Runner) {
+			runners = append(runners, *r.Runner)
+		}
 		from.add(r.Variant, used)
+	}
+	// GitHub gives each docker job a runner of its own.
+	if slices.Contains(b.Environments, "g0a-docker") {
+		if len(runners) == 0 {
+			stops = append(stops, "g0a-docker runs: none included recorded its runner")
+		}
+		b.Runners = runners
 	}
 	for _, v := range []string{"port-block", "stop-relay"} {
 		if _, ok := preCut[v]; !ok {

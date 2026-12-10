@@ -50,6 +50,8 @@ type Run struct {
 	Directions []Direction `json:"directions"`
 	Injection  *Injection  `json:"injection,omitempty"`
 	Load       Load        `json:"load"`
+	// Runner is the host the run was captured on, if it recorded its CPU.
+	Runner *oracle.Runner `json:"runner,omitempty"`
 }
 
 // Direction is one direction's transit, tone levels and what its
