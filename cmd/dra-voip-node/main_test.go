@@ -18,8 +18,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/thc1006/dra-voip/internal/state"
 )
 
 func TestUsage(t *testing.T) {
@@ -40,6 +44,22 @@ func TestUsage(t *testing.T) {
 		var stderr bytes.Buffer
 		if code := run(c.args, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), c.want) {
 			t.Errorf("%s: run = %d, %q; want 2 naming %s", c.name, code, stderr.String(), c.want)
+		}
+	}
+}
+
+// Only a commit whose outcome is unknown has an exit status of its own.
+func TestExitStatus(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("round: %w", &state.CommitError{TxID: 7, Unknown: true}), commitErrorExit},
+		{&state.CommitError{TxID: 7}, 1},
+		{errors.New("self check failed"), 1},
+	} {
+		if got := exitStatus(c.err); got != c.want {
+			t.Errorf("exitStatus(%v) = %d, want %d", c.err, got, c.want)
 		}
 	}
 }

@@ -48,16 +48,17 @@ import (
 // openState takes the single-instance locks, the abstract socket and the
 // flock of the lock file in dir, then opens dir's state.db, made first
 // if it is not there, once what a crash left is recovered. An existing
-// state.db is verified first: a corrupt one is archived, and the new
-// database in its place, which marks the archive, opened. Any other
-// verdict but a usable database stops the start.
-func openState(ctx context.Context, dir, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
+// state.db is verified first, after the commit the marker at marker
+// names is settled: a corrupt one is archived, and the new database in
+// its place, which marks the archive, opened. Any other verdict but a
+// usable database stops the start, and leaves the marker.
+func openState(ctx context.Context, dir, marker, socket, productUUID, bootID string) (*state.Lock, *bolt.DB, error) {
 	lock, err := state.AcquireLock(socket, filepath.Join(dir, filepath.Base(state.LockPath)))
 	if err != nil {
 		return nil, nil, err
 	}
 	path := filepath.Join(dir, state.DBName)
-	err = verify(ctx, dir, productUUID, bootID)
+	err = verify(ctx, dir, marker, productUUID, bootID)
 	var db *bolt.DB
 	if err == nil {
 		db, err = state.OpenDB(path)
@@ -65,12 +66,15 @@ func openState(ctx context.Context, dir, socket, productUUID, bootID string) (*s
 	if err != nil {
 		return nil, nil, errors.Join(err, lock.Close())
 	}
+	if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, errors.Join(err, db.Close(), lock.Close())
+	}
 	return lock, db, nil
 }
 
 // verify recovers dir after a crash, then verifies its state.db, or makes
 // the first one, and archives it if it is corrupt.
-func verify(ctx context.Context, dir, productUUID, bootID string) error {
+func verify(ctx context.Context, dir, marker, productUUID, bootID string) error {
 	done, r := state.Recover(ctx, dir, bootID, time.Now())
 	if r.Verdict != 0 {
 		return fmt.Errorf("recovery of %s: %v: %s", state.NewDBName, r.Verdict, r.Evidence)
@@ -82,7 +86,11 @@ func verify(ctx context.Context, dir, productUUID, bootID string) error {
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return state.CreateDB(dir, productUUID)
 	}
-	switch r := state.Verify(ctx, path, productUUID, 0); r.Verdict {
+	unwritten, err := state.SettleCommit(path, marker, bootID)
+	if err != nil {
+		return fmt.Errorf("%s: %v: settle a failed commit: %w", path, state.Incomplete, err)
+	}
+	switch r := state.Verify(ctx, path, productUUID, unwritten); r.Verdict {
 	case 0:
 		return nil
 	case state.Corrupt:

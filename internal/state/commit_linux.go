@@ -17,26 +17,38 @@ limitations under the License.
 package state
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
 
 // SettleCommit decides, before a start's verification, the commit whose
-// outcome a marker at markerPath of boot bootID left unknown. The page
-// cache may hold pages whose writeback failed, so it compares the disk
-// with the page cache first (CompareDirect), then reads the meta pages:
-// a newest one with the marker's transaction means it happened, and it
-// syncs the file again through a new descriptor. It returns the
-// transaction when it did not happen, for Verify, and 0 otherwise.
-// An error is Incomplete.
+// outcome a marker at markerPath of boot bootID left unknown. On any
+// start after the boot's first, which left an entry in the marker's
+// directory, the page cache may hold pages whose writeback failed, so
+// it compares the disk with the page cache first (CompareDirect), marker
+// or not. Then it reads the meta pages: a newest one with the marker's
+// transaction means it happened, and it syncs the file again through a
+// new descriptor. It returns the transaction when it did not happen,
+// for Verify, and 0 otherwise. An error is Incomplete.
 func SettleCommit(dbPath, markerPath, bootID string) (uint64, error) {
 	txid, err := commitMarker(markerPath, bootID)
-	if err != nil || txid == 0 {
+	if err != nil {
 		return 0, err
 	}
-	if err := CompareDirect(dbPath); err != nil {
+	// The directory is on tmpfs: a boot starts with it empty.
+	entries, err := os.ReadDir(filepath.Dir(markerPath))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	if err := CompareDirect(dbPath); err != nil || txid == 0 {
 		return 0, err
 	}
 	f, err := openOwned(dbPath, os.O_RDONLY, 0)

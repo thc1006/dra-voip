@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -46,7 +47,19 @@ type Ledger struct {
 	// Mirror is the tmpfs directory of the record's generation mirror,
 	// /run/dra-voip outside tests; none is written if it is empty.
 	Mirror string
+	// Stop is called, under the local lock, with a commit whose outcome
+	// is unknown. No write follows it (design L403).
+	Stop    func(*state.CommitError)
+	unknown *state.CommitError // under the local lock
+	behind  bool               // the mirror is older than state.db, under the local lock
+	// After a commit that did not happen, no transaction runs before
+	// frozen; backoff doubles with each such commit. Under the local lock.
+	frozen  time.Time
+	backoff time.Duration
 }
+
+// maxBackoff bounds the freeze after a commit that did not happen.
+var maxBackoff = 30 * time.Second
 
 // localLock is the local lock of decision 21: a node has one state.db.
 var localLock = locks.NewLock()
@@ -59,6 +72,22 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		return err
 	}
 	defer release()
+	if l.unknown != nil {
+		return l.unknown
+	}
+	if l.Now().Before(l.frozen) {
+		return fmt.Errorf("%w: record %s: state.db writes wait until %v after a failed commit", reconcile.ErrRetry, l.Record, l.frozen)
+	}
+	// No state changes until the mirror is written (design L406).
+	if l.behind {
+		var g state.Gen
+		if err := state.View(l.DB, func(tx *state.LocalTx) (err error) { g, err = tx.Gen(l.Record); return err }); err != nil {
+			return err
+		}
+		if err := l.writeMirror(g); err != nil {
+			return fmt.Errorf("%w: record %s: generation mirror: %w", reconcile.ErrRetry, l.Record, err)
+		}
+	}
 	var g state.Gen
 	err = state.Update(l.DB, func(tx *state.LocalTx) error {
 		if err := f(&ledgerTx{l, tx}); err != nil {
@@ -67,14 +96,35 @@ func (l *Ledger) update(ctx context.Context, f func(*ledgerTx) error) error {
 		g, _ = tx.Gen(l.Record)
 		return nil
 	})
+	switch ce, ok := errors.AsType[*state.CommitError](err); {
+	case ok && ce.Unknown:
+		l.unknown = ce
+		l.Stop(ce)
+	case ok:
+		// It did not happen: freeze, then try again (design L403).
+		l.backoff = min(max(2*l.backoff, time.Second), maxBackoff)
+		l.frozen = l.Now().Add(l.backoff)
+		err = fmt.Errorf("%w: %w", reconcile.ErrRetry, err)
+	case err == nil:
+		l.backoff = 0
+	}
 	// After the commit and under the local lock (design L406), once a
 	// generation was written out: until then a failed initialization
 	// lowers localGen again, and a record isolated without its state has
 	// none.
 	if err == nil && l.Mirror != "" && g.AckedGen > 0 {
-		if merr := state.WriteMirror(l.Mirror, l.Record, g); merr != nil {
-			slog.Warn("generation mirror not written", "record", l.Record, "err", merr)
-		}
+		_ = l.writeMirror(g)
+	}
+	return err
+}
+
+// writeMirror writes g to the record's generation mirror. Until a write
+// succeeds, the ledger makes no state change.
+func (l *Ledger) writeMirror(g state.Gen) error {
+	err := state.WriteMirror(l.Mirror, l.Record, g)
+	l.behind = err != nil
+	if err != nil {
+		slog.Error("generation mirror not written; state changes wait for it", "record", l.Record, "err", err)
 	}
 	return err
 }

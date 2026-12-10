@@ -61,6 +61,9 @@ const (
 	CorruptAfterNewDB         = "corrupt/after-new-db"
 	CorruptAfterSwap          = "corrupt/after-swap"
 	CorruptAfterArchiveRename = "corrupt/after-archive-rename"
+	// An error at either fails a state.db commit; -before skips the commit.
+	StoreCommitErrorBefore = "store/commit-error-before"
+	StoreCommitErrorAfter  = "store/commit-error-after"
 )
 
 // ErrReorder tells the caller of StartRegisterEarly to register first.
@@ -100,4 +103,6 @@ var all = []string{
 	CorruptAfterNewDB,
 	CorruptAfterSwap,
 	CorruptAfterArchiveRename,
+	StoreCommitErrorBefore,
+	StoreCommitErrorAfter,
 }

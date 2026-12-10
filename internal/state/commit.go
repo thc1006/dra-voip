@@ -24,6 +24,8 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+
+	"github.com/thc1006/dra-voip/internal/fault"
 )
 
 // CommitError is a commit of transaction TxID that failed. Unknown is
@@ -58,7 +60,13 @@ func Update(db *bolt.DB, f func(*LocalTx) error) error {
 		return err
 	}
 	id := uint64(tx.ID())
+	if err := fault.Point(fault.StoreCommitErrorBefore); err != nil {
+		return commitError(db.Path(), id, err)
+	}
 	if err := tx.Commit(); err != nil {
+		return commitError(db.Path(), id, err)
+	}
+	if err := fault.Point(fault.StoreCommitErrorAfter); err != nil {
 		return commitError(db.Path(), id, err)
 	}
 	return nil
