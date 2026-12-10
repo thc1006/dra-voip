@@ -702,6 +702,50 @@ func TestReconcileStartEarlierBootRelaxation(t *testing.T) {
 	}
 }
 
+// A grant of an earlier boot is abandoned at start only once its files
+// are gone: while its CDI spec cannot be removed, the grant stays open.
+func TestReconcileStartEarlierBootGrantFilesFirst(t *testing.T) {
+	tn := newStartNode(t)
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	tn.api.lostCAS = 1
+	if _, err := tn.prepare(t); !errors.Is(err, reconcile.ErrUnknown) {
+		t.Fatalf("prepare: %v, want an unknown CAS outcome", err)
+	}
+	// A directory that is not empty cannot be removed, even by root.
+	spec := filepath.Join(tn.CDI, files.CDIFileName(testUID))
+	if err := errors.Join(os.Mkdir(spec, 0o700), os.WriteFile(filepath.Join(spec, "x"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	tn.reboot(t)
+	open := func() int {
+		n := 0
+		err := tn.Ledger.Update(func(tx reconcile.Tx) error {
+			intents, err := tx.Intents()
+			for _, in := range intents {
+				if !in.Abandoned {
+					n++
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err == nil || open() != 1 {
+		t.Fatalf("reconcileStart with the spec stuck: %v, %d intents open; want an error and the grant open", err, open())
+	}
+	if err := os.RemoveAll(spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || open() != 0 {
+		t.Errorf("reconcileStart: %v, %d intents open; want none", err, open())
+	}
+}
+
 // An AuthorizeStart of an earlier boot, whose CAS took effect without an
 // answer, is abandoned at start, and its block goes to Quarantined under
 // the intent's epoch. After a failed Create of its BlockQuarantine, the
@@ -752,6 +796,9 @@ func TestReconcileStartEarlierBootAuthorize(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := tn.rewatch(t.Context()); err != nil || tn.ended(t, in.Body.Epoch) == "" {
+		t.Errorf("rewatch: %v, end %q; want the intent's epoch ended", err, tn.ended(t, in.Body.Epoch))
 	}
 }
 
