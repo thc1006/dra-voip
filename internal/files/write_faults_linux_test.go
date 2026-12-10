@@ -176,3 +176,28 @@ func TestAbandonDeleteEIOLeavesFileForUnprepare(t *testing.T) {
 		t.Errorf("the CDI spec is gone: %v", err)
 	}
 }
+
+// A fill that fails after a write keeps the intent: nothing commits, and
+// the next try commits.
+func TestFillFaultKeepsIntent(t *testing.T) {
+	for _, c := range []struct {
+		point string
+		cdi   bool // the CDI spec is written when the point fails
+	}{
+		{fault.PrepareConfigWrite, false},
+		{fault.PrepareCDIWrite, true},
+	} {
+		f := newFillTest(t)
+		faults(t, `[{"point":"`+c.point+`","action":"error","count":1,"errno":5}]`)
+		if _, err := Fill(context.Background(), testUID, f.deps); !errors.Is(err, syscall.EIO) || f.commits != 0 {
+			t.Fatalf("%s: Fill = %v after %d commits; want EIO and no commit", c.point, err, f.commits)
+		}
+		_, err := os.Lstat(f.cdiPath())
+		if _, eerr := os.Lstat(f.endpointPath()); eerr != nil || (err == nil) != c.cdi {
+			t.Errorf("%s: endpoint.json %v, CDI spec %v; want the CDI spec written %v", c.point, eerr, err, c.cdi)
+		}
+		if ok, err := Fill(context.Background(), testUID, f.deps); !ok || err != nil {
+			t.Errorf("%s: retry = %v, %v", c.point, ok, err)
+		}
+	}
+}

@@ -66,7 +66,13 @@ func Fill(ctx context.Context, uid string, d FillDeps) (bool, error) {
 	if back.Endpoint, err = WriteFile(d.Events, config, EndpointName, EndpointName, stored.Endpoint, EndpointMode); err != nil {
 		return false, err
 	}
+	if err := fault.Point(fault.PrepareConfigWrite); err != nil {
+		return false, err
+	}
 	if _, err := WriteFile(d.Events, d.CDI, CDIFileName(uid), CDITempPrefix(uid), stored.CDI, CDIMode); err != nil {
+		return false, err
+	}
+	if err := fault.Point(fault.PrepareCDIWrite); err != nil {
 		return false, err
 	}
 	if back.CDI, err = ReadBackCDI(filepath.Join(d.CDI, CDIFileName(uid)), stored.CDI); err != nil {
