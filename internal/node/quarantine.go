@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -80,11 +81,12 @@ func (n *Node) addQuarantine(tx *ledgerTx, e state.Event, uid string) (ids.Event
 }
 
 // SyncBlockQuarantines creates the BlockQuarantine of each quarantine
-// event that has none yet, as after a failed Create (design L567).
+// event that has none yet, as after a failed Create, and again one that
+// went away while its block is Quarantined (design L567).
 func (n *Node) SyncBlockQuarantines(ctx context.Context) error {
 	var events []ids.EventID
 	err := n.Ledger.view(func(tx *ledgerTx) (err error) {
-		events, err = tx.tx.UnsyncedEvents(n.Record)
+		events, err = tx.tx.Events(n.Record)
 		return err
 	})
 	for _, event := range events {
@@ -119,21 +121,26 @@ func (n *Node) killRelay(epoch ids.EpochID) error {
 
 // blockQuarantine creates the BlockQuarantine of event from what state.db
 // keeps of it, unless it did before, sends its Event and records its
-// name. An object of
-// that name for another node, block or event moves it to the long name; a
-// second collision warns, and the next round tries again. An old event
-// keeps no reason to create one with, so it is only reported, once.
+// name. An object of that name for another node, block or event moves it
+// to the long name; a second collision warns, and the next round tries
+// again. An old event keeps no reason to create one with, so it is only
+// reported, once. A recorded one is restored while the block is
+// Quarantined.
 func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 	var e state.Event
+	var b state.BlockRecord
 	err := n.Ledger.view(func(tx *ledgerTx) error {
 		var ok bool
 		var err error
 		if e, ok, err = tx.tx.Event(n.Record, event); err == nil && !ok {
 			err = fmt.Errorf("no event %v", event)
 		}
+		if err == nil {
+			b, _, err = tx.tx.Block(n.Record, e.Block)
+		}
 		return err
 	})
-	if err != nil || e.Synced {
+	if err != nil || e.Synced && (e.Old() || b.State != "Quarantined") {
 		return err
 	}
 	if e.Old() {
@@ -153,6 +160,9 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 		spec.Epochs = []string{e.Epoch.String()}
 	}
 	locks.NoAPI(ctx)
+	if e.Synced {
+		return n.restoreBlockQuarantine(ctx, e.BlockQuarantine, spec)
+	}
 	for _, long := range []bool{false, true} {
 		name := v1alpha1.BlockQuarantineName(spec.Node, spec.Block, spec.EventID, long)
 		_, err := n.BlockQuarantines.Create(ctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
@@ -177,5 +187,26 @@ func (n *Node) blockQuarantine(ctx context.Context, event ids.EventID) error {
 		})
 	}
 	slog.Warn("BlockQuarantine names taken by other events", "block", spec.Block, "event", spec.EventID)
+	return nil
+}
+
+// restoreBlockQuarantine creates the BlockQuarantine name again with spec
+// once it went away, as to an etcd restore (design L567, L571). An object
+// of that name with another spec stays and is reported.
+func (n *Node) restoreBlockQuarantine(ctx context.Context, name string, spec v1alpha1.BlockQuarantineSpec) error {
+	got, err := n.BlockQuarantines.Get(ctx, name)
+	if err == nil {
+		if !equality.Semantic.DeepEqual(got.Spec, spec) {
+			slog.Warn("recorded BlockQuarantine name holds another spec", "name", name, "event", spec.EventID, "other", got.Spec.EventID)
+		}
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+	if _, err := n.BlockQuarantines.Create(ctx, &v1alpha1.BlockQuarantine{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}); err != nil {
+		return err
+	}
+	slog.Warn("BlockQuarantine created again", "name", name, "block", spec.Block, "event", spec.EventID)
 	return nil
 }
