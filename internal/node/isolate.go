@@ -22,9 +22,16 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/thc1006/dra-voip/internal/ids"
+	"github.com/thc1006/dra-voip/internal/proc"
+	"github.com/thc1006/dra-voip/internal/reconcile"
+	"github.com/thc1006/dra-voip/internal/sockdiag"
 	"github.com/thc1006/dra-voip/internal/state"
 	"github.com/thc1006/dra-voip/pkg/endpoint"
 )
@@ -35,8 +42,8 @@ var isolated = map[int]string{9: "LocalStateUntrusted", 10: "DuplicateIdentity",
 // isolate is rows 9, 10 and 13 of the reconcile table at start (design
 // L428 to L432): the local state is not to be trusted, so each block of
 // blocks moves to Quarantined in state.db only, nothing synced, with a
-// BlockQuarantine each. A record or block state.db does not hold is
-// added, Quarantined.
+// BlockQuarantine each, and each relay on them is killed. A record or
+// block state.db does not hold is added, Quarantined.
 func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint.Block, row int) error {
 	var events []ids.EventID
 	var moved []state.Event
@@ -84,10 +91,73 @@ func (n *Node) isolate(ctx context.Context, incarnation int64, blocks []endpoint
 	if err != nil {
 		return err
 	}
-	var errs []error
+	errs := []error{n.killHolders(ctx, blocks)}
 	for i, e := range moved {
 		_ = n.Events.Record("block-state", map[string]string{"block": e.Block, "from": from[i], "to": "Quarantined"})
 		errs = append(errs, n.blockQuarantine(ctx, events[i]))
 	}
 	return errors.Join(errs...)
+}
+
+// podUIDs are the Pods the cgroup of process pid names.
+var podUIDs = func(pid int) ([]string, error) {
+	cg, err := proc.ReadCgroup(pid)
+	return proc.PodUIDsInCgroup(cg), err
+}
+
+// killHolders kills, with SIGKILL, each process that holds gateIngress of
+// a block of blocks and passes the caller check for the one Pod its cgroup
+// names, as a relay does; it does not need state.db (design L438). Any
+// other holder is only logged.
+func (n *Node) killHolders(ctx context.Context, blocks []endpoint.Block) error {
+	udp, _, err := n.dumps(ctx)
+	if err != nil {
+		return err
+	}
+	var inodes []uint64
+	for _, b := range blocks {
+		live, ok := sockdiag.Occupied(udp, b.GateIngress.BindIP, sockdiag.UDP, b.GateIngress.Port, b.GateIngress.Port).Periodic()
+		if !ok {
+			return fmt.Errorf("%w: socket scan incomplete", reconcile.ErrRetry)
+		}
+		for _, s := range live {
+			inodes = append(inodes, s.Inode)
+		}
+	}
+	owners, err := socketOwners(inodes)
+	if err != nil {
+		return err
+	}
+	pids := map[int]bool{}
+	for _, held := range owners {
+		for _, o := range held {
+			pids[o.pid] = true
+		}
+	}
+	var errs []error
+	for pid := range pids {
+		errs = append(errs, n.killHolder(pid))
+	}
+	return errors.Join(errs...)
+}
+
+// killHolder kills process pid if it is a relay.
+func (n *Node) killHolder(pid int) error {
+	pidfd, err := proc.PidfdOpen(pid)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+	uids, err := podUIDs(pid)
+	if err == nil && len(uids) == 1 {
+		_, err = n.Caller(pidfd, pid, uids[0])
+	}
+	if err != nil || len(uids) != 1 {
+		slog.Warn("a process that is not a relay holds a block's gateIngress; it is not killed", "pid", pid, "pods", uids, "err", err)
+		return nil
+	}
+	return proc.SendKill(pidfd)
 }
