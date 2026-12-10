@@ -531,7 +531,7 @@ func TestReconcileStartAuthorizeRow5(t *testing.T) {
 
 // An AuthorizeStart whose CAS went out and did not take effect is
 // abandoned at start once its caller has ended, without its CAS sent
-// again.
+// again. A failed check of the caller is retried.
 func TestReconcileStartAuthorizeCallerEnded(t *testing.T) {
 	tn := newTestNode(t)
 	tn.mustPrepare(t)
@@ -540,13 +540,17 @@ func TestReconcileStartAuthorizeCallerEnded(t *testing.T) {
 	if r := tn.authorize(t); r.Result != authority.Unavailable {
 		t.Fatalf("reply %+v, want Unavailable", r)
 	}
-	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
 	err := state.Update(tn.Ledger.DB, func(tx *state.LocalTx) error { return tx.AddBoot(testUID, state.Boot{Nonce: ids.Nonce{9}}) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	cas := 0
 	tn.api.onCAS = func() { cas++ }
+	tn.Alive = func(proc.Identity) (bool, error) { return false, errors.New("no /proc") }
+	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); !errors.Is(err, reconcile.ErrRetry) {
+		t.Fatalf("reconcileStart with a failed check = %v, want a retry", err)
+	}
+	tn.Alive = func(proc.Identity) (bool, error) { return false, nil }
 	if err := tn.reconcileStart(t.Context(), tn.api.eo.DeepCopy()); err != nil || cas != 0 || tn.block(t).State != "Prepared" {
 		t.Errorf("reconcileStart: %v, %d CASes, block %s; want no CAS and Prepared", err, cas, tn.block(t).State)
 	}
