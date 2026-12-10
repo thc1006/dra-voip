@@ -26,7 +26,7 @@ import (
 
 var (
 	callSpan   = judge.CallInterval(sec(1), sec(20))
-	injRules   = judge.InjectionRules{PreCutTol: 30 * time.Millisecond, WidthMax: 2 * time.Millisecond}
+	injRules   = judge.InjectionRules{PreCutTol: 30 * time.Millisecond, WidthMax: 2 * time.Millisecond, FinishedAt: true}
 	blockFacts = judge.InjectionFacts{ID: "block-1", Observed: true, At: inj, LastBefore: msAt(7990),
 		Counter: &judge.Counter{Before: 0, After: 12}}
 	stopFacts = judge.InjectionFacts{ID: "stop-1", Stop: true, Observed: true, At: inj, LastBefore: msAt(7990),
@@ -77,7 +77,8 @@ func TestInjectionEvent(t *testing.T) {
 }
 
 // TestInjectionFinishedAt checks the four conditions on a stopped relay's
-// FinishedAt; a relay stop has no counter and no width limit.
+// FinishedAt, which G0b does not need; a relay stop has no counter and no
+// width limit.
 func TestInjectionFinishedAt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -105,6 +106,11 @@ func TestInjectionFinishedAt(t *testing.T) {
 	f.Finished = nil
 	if j := judge.InjectionEvent(dir, f, injRules, callSpan); !slices.Equal(keys(j), []string{"observation-requirement/finished-at"}) {
 		t.Errorf("no FinishedAt: %q, want finished-at", j.Reasons)
+	}
+	g0b := injRules
+	g0b.FinishedAt = false
+	if j := judge.InjectionEvent(dir, f, g0b, callSpan); j.Result != judge.Holds {
+		t.Errorf("no FinishedAt in G0b: %s %q, want holds", j.Result, j.Reasons)
 	}
 }
 

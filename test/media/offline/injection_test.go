@@ -54,6 +54,7 @@ func TestEvents(t *testing.T) {
 	at := sights{legs: map[string][]rtp.Leg{"bridge": groups}, first: "bridge"}
 	b := oracle.Batch{PreCutTolMs: oracle.PerInjection{PortBlock: 40, StopRelay: 120}}
 	call := judge.Interval{From: t0, To: t0.Add(20 * time.Second)}
+	g0a := judge.InjectionRules{WidthMax: 15 * time.Millisecond, FinishedAt: true}
 	block := runjson.Injection{ID: "block", Kind: "port-block", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
 		NFTCounter: &runjson.NFTCounter{After: 605}}
 	stop := runjson.Injection{ID: "stop", Kind: "stop-relay", Observed: true, EMinMain: &eMin, EMaxMain: &eMax,
@@ -82,7 +83,7 @@ func TestEvents(t *testing.T) {
 			[]string{"injection-invalid observation-requirement/injection-event"}},
 	} {
 		var got []string
-		for _, j := range events([]runjson.Injection{tc.in}, c, l, at, b, 15*time.Millisecond, call) {
+		for _, j := range events([]runjson.Injection{tc.in}, c, l, at, b, g0a, call) {
 			s := string(j.Result)
 			if len(j.Reasons) > 0 {
 				s += " " + string(judge.KeyOf(j.Reasons[0]))
@@ -94,12 +95,19 @@ func TestEvents(t *testing.T) {
 		}
 	}
 	// The injector's foreign RTP goes to ua-a.
-	if js := events([]runjson.Injection{{ID: "foreign", Kind: "foreign-rtp"}}, c, l, at, b, 0, call); len(js) != 1 || js[0].Direction.To != "ua-a" {
+	if js := events([]runjson.Injection{{ID: "foreign", Kind: "foreign-rtp"}}, c, l, at, b, judge.InjectionRules{FinishedAt: true}, call); len(js) != 1 || js[0].Direction.To != "ua-a" {
 		t.Errorf("foreign RTP not observed: %+v, want one judgment toward ua-a", js)
+	}
+	// G0b's relay stop has no FinishedAt.
+	g0bStop := stop
+	g0bStop.FinishedAt = nil
+	js := events([]runjson.Injection{g0bStop}, c, l, at, b, judge.InjectionRules{WidthMax: 15 * time.Millisecond}, call)
+	if len(js) != 2 || js[0].Result != judge.Holds || js[1].Result != judge.Holds {
+		t.Errorf("G0b stop: %+v, want both directions to hold", js)
 	}
 	// With a 40 ms tolerance for a stop, ua-a's last packet came too early.
 	b.PreCutTolMs.StopRelay = 40
-	js := events([]runjson.Injection{stop}, c, l, at, b, 15*time.Millisecond, call)
+	js = events([]runjson.Injection{stop}, c, l, at, b, g0a, call)
 	if len(js) != 2 || js[0].Result != judge.Holds || js[1].Direction.To != "ua-a" || judge.KeyOf(js[1].Reasons[0]) != judge.TolerancePreCut {
 		t.Errorf("stop with 40 ms: %+v, want ua-a's direction invalid for pre-cut", js)
 	}
@@ -140,7 +148,7 @@ func TestT3NoStop(t *testing.T) {
 		in := stop
 		in.DiedEvent = new(tc.died)
 		ins := []runjson.Injection{in}
-		js := events(ins, c, l, forwarded(t0.Add(tc.until)), b, 0, call)
+		js := events(ins, c, l, forwarded(t0.Add(tc.until)), b, judge.InjectionRules{FinishedAt: true}, call)
 		seen := baseline.Seen{Judgments: js, Premises: append([]baseline.Premise{baseline.PremiseCapture}, injected(ins, call.To, call.To)...)}
 		o, why := baseline.Outcome(it, seen)
 		var notCounted []string

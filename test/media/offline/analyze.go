@@ -73,7 +73,8 @@ func Analyze(in Input) (Result, error) {
 		c := cs[0]
 		if l, ok := legs[c.CallID]; ok {
 			call := judge.Interval{From: connects[c.CallID], To: byes[c.CallID]}
-			evs = events(r.Injections, c, l.Legs, sight, b, ms(widthMax), call)
+			rules := judge.InjectionRules{WidthMax: ms(widthMax), FinishedAt: r.Environment != "g0b"}
+			evs = events(r.Injections, c, l.Legs, sight, b, rules, call)
 			relay, _ := in.Topology.Relay(in.Topology.Sets[c.From])
 			evs = append(evs, negative(r.Injections, r.CaptureHealth, c, l.Legs, relay.Name, sight, b, call.To)...)
 			if wrong {
@@ -223,7 +224,7 @@ func Unobserved(in Input, r runjson.Run) ([]judge.Judgment, error) {
 		return nil, nil
 	}
 	_, connect, bye, _ := g0a.CallTimes(pts[0].udps, in.Topology, g0a.Call{Caller: c.From, Callee: c.To, Duration: call.Duration})
-	js := events(ins, c, l.Legs, sight, b, 0, judge.Interval{From: connect, To: bye})
+	js := events(ins, c, l.Legs, sight, b, judge.InjectionRules{FinishedAt: r.Environment != "g0b"}, judge.Interval{From: connect, To: bye})
 	number(js)
 	return js, nil
 }

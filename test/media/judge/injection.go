@@ -51,16 +51,18 @@ type Finished struct {
 }
 
 // InjectionRules are the batch's pre-cut tolerance and a port block's
-// width limit.
+// width limit, and whether a relay stop needs a FinishedAt, as in G0a,
+// whose relay is a container.
 type InjectionRules struct {
 	PreCutTol, WidthMax time.Duration
+	FinishedAt          bool
 }
 
 // InjectionEvent judges the preconditions of injection f on direction d
 // that the event itself sets: it was observed; the relay's last packet
 // to the affected UA came within PreCutTol of E_max; a port block's rule
-// counted hits and was loaded within WidthMax; a relay stop's FinishedAt
-// is valid and within call. Each miss makes the injection invalid; see
+// counted hits and was loaded within WidthMax; a relay stop's FinishedAt,
+// if the rules need one, is valid and within call. Each miss makes the injection invalid; see
 // unobserved for one that was not observed.
 func InjectionEvent(d Direction, f InjectionFacts, r InjectionRules, call Interval) Judgment {
 	j := Judgment{Direction: d, Kind: InjectionPreconditions, Result: Holds, Evidence: []string{f.ID},
@@ -82,6 +84,7 @@ func InjectionEvent(d Direction, f InjectionFacts, r InjectionRules, call Interv
 		if w := f.At.To.Sub(f.At.From); w > r.WidthMax {
 			why = append(why, LimitInjectionWidth.Reason(fmt.Sprintf("%v wide, at most %v", w, r.WidthMax)))
 		}
+	case !r.FinishedAt:
 	case fin == nil:
 		why = append(why, ObservationFinishedAt.Reason("no FinishedAt"))
 	case !exited(*fin, call):
