@@ -72,12 +72,11 @@ stops the capture; a later capture goes on from that run.
 
 suite analyze analyzes each captured run of the suite in DIR, records
 in suite.json what follows it, adds the reruns it needs for the next
-capture, and lists the run's files in DIR/SHA256SUMS. labctl suite
-captures the runs of a g0b suite, and suite analyze judges each with
-the suite's oracle FILE and writes the judgments to its run.json. No
-analyzer judges a G0a run yet, so each is recorded as not judged, after
-FILE is checked as the suite's. In a calibration suite, it measures each
-run with FILE into the run's calib.json, which g0run calibrate reads. A run whose
+capture, and lists the run's files in DIR/SHA256SUMS. In a baseline
+suite, it judges each run with the suite's oracle FILE and writes the
+judgments and the outcome to its run.json; labctl suite captures the
+runs of a g0b suite. In a calibration suite, it measures each run with
+FILE into the run's calib.json, which g0run calibrate reads. A run whose
 wait for the start gate ran out, or whose host read a load1 over the
 gate before its capture, is left out and, unless it is a rerun itself,
 run again.
@@ -156,15 +155,9 @@ func gated(g suite.LoadGate, capture suite.Capturer) suite.Capturer {
 	}
 }
 
-// analyzeRun is the analysis step of g0run suite analyze, a seam for
-// tests. No analyzer judges a G0a run directory yet.
-var analyzeRun suite.Analyzer = func(string) (baseline.RunResult, error) {
-	why := judge.ExecutionNotJudged.Reason("no analyzer judges G0a runs yet")
-	return baseline.RunResult{NotCounted: []string{why}}, nil
-}
-
-// analyzeG0b is g0b.Analyze, a seam for tests.
-var analyzeG0b = g0b.Analyze
+// analyzeRun and analyzeG0b are analyzeG0a and g0b.Analyze, seams for
+// tests.
+var analyzeRun, analyzeG0b = analyzeG0a, g0b.Analyze
 
 // calibrateRun is offline.Calibrate, a seam for tests.
 var calibrateRun = offline.Calibrate
@@ -283,8 +276,8 @@ func capture(dir, oracleFile string, flags []string, stdout, stderr io.Writer) e
 }
 
 // analyze analyzes the suite in dir, whose oracle oracleFile must be: a
-// g0b suite's runs with g0b.Analyze and a calibration suite's with
-// measureCalibration.
+// G0a baseline suite's runs with analyzeG0a, a g0b suite's with
+// g0b.Analyze and a calibration suite's with measureCalibration.
 func analyze(dir, oracleFile string) error {
 	s, err := suite.Load(dir)
 	if err != nil {
@@ -300,10 +293,11 @@ func analyze(dir, oracleFile string) error {
 	if s.Purpose == "calibration" {
 		return measureCalibration(dir, s, p)
 	}
-	if s.Environment != "g0b" {
-		return suite.Analyze(dir, analyzeRun)
+	judgeRun := analyzeRun
+	if s.Environment == "g0b" {
+		judgeRun = analyzeG0b
 	}
-	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return analyzeG0b(run, p) })
+	return suite.Analyze(dir, func(run string) (baseline.RunResult, error) { return judgeRun(run, p) })
 }
 
 // calibrationItems are the items of a round of a G0a calibration batch:

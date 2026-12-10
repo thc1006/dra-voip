@@ -17,10 +17,114 @@ limitations under the License.
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	"github.com/thc1006/dra-voip/test/media/analysis"
 	"github.com/thc1006/dra-voip/test/media/baseline"
+	"github.com/thc1006/dra-voip/test/media/g0a"
+	"github.com/thc1006/dra-voip/test/media/judge"
+	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/oracle"
+	"github.com/thc1006/dra-voip/test/media/runjson"
 )
+
+// g0aRunDir returns a run directory holding the G0a baseline fixture,
+// an M20 port-block run, as its run.json.
+func g0aRunDir(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../../runjson/testdata/g0a-baseline.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func readRun(t *testing.T, dir string) runjson.Run {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	r, err := runjson.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestAnalyzeG0a judges a run at the bridge on its item's topology and
+// writes the analyzer's judgments, the analysis file and the outcome to
+// run.json.
+func TestAnalyzeG0a(t *testing.T) {
+	dir := g0aRunDir(t)
+	at := time.Date(2026, 12, 4, 15, 0, 5, 0, time.UTC)
+	held := judge.Judgment{ID: "sdp-ua-a", Kind: judge.SDP, Result: judge.Holds, Evidence: []string{"bridge"}, EvidenceFrom: at, EvidenceTo: at.Add(time.Minute)}
+	void := runjson.Reason("execution/premise: capture-complete not reached")
+	var got offline.Input
+	old := analyzeOffline
+	t.Cleanup(func() { analyzeOffline = old })
+	analyzeOffline = func(in offline.Input) (offline.Result, error) {
+		got = in
+		js := []judge.Judgment{held}
+		o := runjson.Outcome{Declared: "negative", Reasons: []runjson.Reason{void}, NotCounted: []runjson.Reason{void}}
+		return offline.Result{Seen: baseline.Seen{Judgments: js}, Outcome: o}, analysis.Write(in.Dir, analysis.Analysis{RunID: "20261204T150000Z-0c3d", Judgments: js})
+	}
+	res, err := analyzeG0a(dir, oracle.Params{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Dir != dir || got.Item.CaseID != "M20" || got.Item.Variant != "port-block" || !slices.Equal(got.Points, offline.G0aPoints) ||
+		len(got.Topology.Relays) != 2 {
+		t.Errorf("analyzed %+v, want the run's M20 port-block item at the bridge on the G0a topology", got)
+	}
+	if !slices.Equal(res.NotCounted, []string{string(void)}) || len(res.Judgments) != 1 {
+		t.Errorf("result %+v, want the judgment and not counted for %q", res, void)
+	}
+	r := readRun(t, dir)
+	if r.Outcome == nil || r.Outcome.Holds || !slices.Equal(r.Outcome.NotCounted, []runjson.Reason{void}) {
+		t.Errorf("run.json outcome %+v, want not counted for %q", r.Outcome, void)
+	}
+	if len(r.Judgments) != 1 || r.Judgments[0].ID != "sdp-ua-a" {
+		t.Errorf("run.json judgments %+v, want the analyzer's only", r.Judgments)
+	}
+	sum, _, err := g0a.HashFile(filepath.Join(dir, analysis.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(r.Files, func(f runjson.File) bool { return f.ID == "analysis" })
+	if i < 0 || string(r.Files[i].SHA256) != sum || slices.ContainsFunc(r.Files[i+1:], func(f runjson.File) bool { return f.ID == "analysis" }) {
+		t.Errorf("run.json files %+v, want one analysis entry with sha256 %s", r.Files, sum)
+	}
+}
+
+func TestAnalyzeG0aNotABaselineRun(t *testing.T) {
+	b, err := os.ReadFile("../../runjson/testdata/g0a-smoke.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := analyzeOffline
+	t.Cleanup(func() { analyzeOffline = old })
+	analyzeOffline = func(offline.Input) (offline.Result, error) {
+		t.Error("a smoke run was analyzed")
+		return offline.Result{}, nil
+	}
+	if _, err := analyzeG0a(dir, oracle.Params{}); err == nil {
+		t.Error("analyzeG0a of a smoke run = nil error, want one")
+	}
+}
 
 func TestItemTopology(t *testing.T) {
 	for _, tc := range []struct {

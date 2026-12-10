@@ -77,13 +77,20 @@ func TestSuiteNewThenAnalyze(t *testing.T) {
 	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", other}, &stdout, &stderr); rc != 1 {
 		t.Errorf("suite analyze with another oracle = %d, want 1", rc)
 	}
+	var analyzed []string
+	old := analyzeRun
+	t.Cleanup(func() { analyzeRun = old })
+	analyzeRun = func(run string, p oracle.Params) (baseline.RunResult, error) {
+		analyzed = append(analyzed, run)
+		return baseline.RunResult{NotCounted: []string{"execution/host-state-change: changed during the capture in Netns"}}, nil
+	}
 	if rc := run([]string{"suite", "analyze", "-dir", dir, "-oracle", oracleFile}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("suite analyze = %d, stderr %s", rc, &stderr)
 	}
 	s, _ = suite.Load(dir)
 	res := s.Runs[0].Result
-	if res == nil || res.Decision != "uncounted" || len(res.Reasons) != 1 || judge.KeyOf(string(res.Reasons[0])) != judge.ExecutionNotJudged {
-		t.Errorf("r1's result = %+v, want uncounted as not judged", res)
+	if !slices.Equal(analyzed, []string{filepath.Join(dir, "r1")}) || res == nil || len(res.Reasons) != 1 {
+		t.Errorf("analyzed %q, r1's result %+v; want r1 judged by analyzeG0a, with its reason", analyzed, res)
 	}
 }
 

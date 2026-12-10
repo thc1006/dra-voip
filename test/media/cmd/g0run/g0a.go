@@ -22,8 +22,22 @@ import (
 	"github.com/thc1006/dra-voip/test/media/baseline"
 	"github.com/thc1006/dra-voip/test/media/g0a"
 	"github.com/thc1006/dra-voip/test/media/kamailiocfg"
+	"github.com/thc1006/dra-voip/test/media/offline"
+	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/topology"
 )
+
+// analyzeOffline is offline.Analyze, a seam for tests.
+var analyzeOffline = offline.Analyze
+
+// analyzeG0a judges the G0a baseline run in dir by o, on the bridge
+// capture and the topology of its item, and writes the result to its
+// run.json as offline.JudgeRun does.
+func analyzeG0a(dir string, o oracle.Params) (baseline.RunResult, error) {
+	return offline.JudgeRun(dir, func(it baseline.Item) (offline.Result, error) {
+		return analyzeOffline(offline.Input{Dir: dir, Item: it, Oracle: o, Topology: itemTopology(it), Points: offline.G0aPoints})
+	}, nil)
+}
 
 // itemTopology is the G0a topology a run of it is judged on: in
 // crosstalk same-relay both calls use relay-1, and in the wrong
