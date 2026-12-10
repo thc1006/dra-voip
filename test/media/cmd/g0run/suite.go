@@ -42,7 +42,6 @@ import (
 	"github.com/thc1006/dra-voip/test/media/oracle"
 	"github.com/thc1006/dra-voip/test/media/runjson"
 	"github.com/thc1006/dra-voip/test/media/suite"
-	"github.com/thc1006/dra-voip/test/media/topology"
 )
 
 const suiteUsage = `usage: g0run suite new -env ENV -oracle FILE (-out-root DIR | -allow-unapproved) [-seed N] [-only LIST] [-purpose P]
@@ -341,11 +340,7 @@ func measureCalibration(dir string, s suite.Suite, p oracle.Params) error {
 	}
 	var first *calib.HostState
 	measure := func(run string, r suite.Run) (suite.Result, error) {
-		t := topology.G0a()
-		if r.Variant == "wrong-advertised-ip" {
-			i := slices.IndexFunc(t.Relays, func(x topology.Relay) bool { return x.Name == "relay-1" })
-			t.Relays[i].IP = g0a.WrongAdvertisedIP
-		}
+		t := itemTopology(baseline.Item{CaseID: r.CaseID, Variant: string(r.Variant)})
 		gate := calib.Gate{Load1: s.LoadGate.Load1, Expired: r.LoadWait != nil && r.LoadWait.Expired}
 		c, h, err := calibrateRun(offline.Input{Dir: run, Oracle: p, Topology: t, Points: offline.G0aPoints}, first, gate)
 		if err != nil {
