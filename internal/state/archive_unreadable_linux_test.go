@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -97,4 +98,30 @@ func TestArchiveUnreadableInterrupted(t *testing.T) {
 			t.Errorf("swapped %t: %d archive directories, want the run's only", swapped, len(es))
 		}
 	}
+}
+
+// `dra-voip-node state archive-unreadable` archives the node's state.db
+// and writes where to.
+func TestArchiveUnreadableCommand(t *testing.T) {
+	dir := stateDir(t)
+	if err := os.Remove(filepath.Join(dir, NewDBName)); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, DBName)
+	b, _ := os.ReadFile(path)
+	old, _ := os.Stat(path)
+	host := archiveHost
+	archiveHost = func() (string, string, string, string, error) {
+		return dir, socketName(t, "command"), testMeta.ProductUUID, testBootID, nil
+	}
+	t.Cleanup(func() { archiveHost = host })
+	var stdout, stderr bytes.Buffer
+	if code := Command([]string{"archive-unreadable"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit status %d: %s", code, stderr.String())
+	}
+	arch := strings.TrimSuffix(stdout.String(), "\n")
+	if got, _ := os.ReadFile(filepath.Join(arch, DBName)); !bytes.Equal(got, b) {
+		t.Errorf("%s does not hold the archived file", arch)
+	}
+	archived(t, dir, old)
 }

@@ -20,8 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"time"
+
+	"github.com/thc1006/dra-voip/internal/hostcheck"
 )
 
 // ArchiveUnreadable runs the corruption path on dir's state.db whatever
@@ -47,4 +50,30 @@ func ArchiveUnreadable(dir, socket, productUUID, bootID string, now time.Time) (
 		return filepath.Dir(r.Marker.Path), nil
 	}
 	return ArchiveDB(dir, productUUID, bootID, "archive-unreadable", now)
+}
+
+// archiveHost returns what `state archive-unreadable` works on: the
+// node's state directory and socket, and this host's product_uuid and
+// boot ID; a seam for tests.
+var archiveHost = func() (dir, socket, productUUID, bootID string, err error) {
+	if productUUID, err = hostcheck.ProductUUID(); err == nil {
+		bootID, err = hostcheck.BootID()
+	}
+	return filepath.Dir(LockPath), SocketName, productUUID, bootID, err
+}
+
+// archiveUnreadable is `state archive-unreadable`: it archives this
+// node's state.db with ArchiveUnreadable and writes the archive.
+func archiveUnreadable(stdout, stderr io.Writer) int {
+	dir, socket, productUUID, bootID, err := archiveHost()
+	var arch string
+	if err == nil {
+		arch, err = ArchiveUnreadable(dir, socket, productUUID, bootID, time.Now())
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	_, _ = fmt.Fprintln(stdout, arch)
+	return 0
 }

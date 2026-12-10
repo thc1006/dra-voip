@@ -140,6 +140,9 @@ func reported(out []byte, code int) Report {
 //	inspect PATH              the same for the check before a recovery
 //	export PATH PRODUCT_UUID  writes the database at PATH, a copy, as
 //	                          JSON Lines
+//	archive-unreadable        archives the node's state.db whatever its
+//	                          verdict (ArchiveUnreadable), while no
+//	                          node runs, and writes the archive
 func Command(args []string, stdout, stderr io.Writer) int {
 	var r Report
 	switch {
@@ -158,8 +161,10 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		r = verifyFile(args[1], args[2], unwritten)
 	case len(args) == 2 && args[0] == "inspect":
 		r = inspectFile(args[1])
+	case len(args) == 1 && args[0] == "archive-unreadable":
+		return archiveUnreadable(stdout, stderr)
 	default:
-		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID TXID | inspect PATH | export PATH PRODUCT_UUID")
+		_, _ = fmt.Fprintln(stderr, "usage: dra-voip-node state verify PATH PRODUCT_UUID TXID | inspect PATH | export PATH PRODUCT_UUID | archive-unreadable")
 		return 2
 	}
 	line, _ := json.Marshal(r)
