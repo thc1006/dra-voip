@@ -32,7 +32,8 @@ import (
 // header checks of RFC 3550 appendix A.2; and must start with the SSRC of
 // RTP on the same leg at this point, unless there is none or the leg is
 // not known. Each broken rule fails under its own key; RTCP muxed on RTP
-// is not also counted as sent to a wrong endpoint.
+// is not also counted as sent to a wrong endpoint. A failure's evidence
+// runs from the first datagram that broke a rule to the last.
 func RTCPSeen(d Direction, l Legs, rtcp []capture.UDP, legs []rtp.Leg, point string) Judgment {
 	j := Judgment{Direction: d, Kind: RTCP, Result: Holds, Evidence: []string{point}}
 	rtpPairs := [][2]netip.AddrPort{
@@ -66,10 +67,18 @@ func RTCPSeen(d Direction, l Legs, rtcp []capture.UDP, legs []rtp.Leg, point str
 		}
 	}
 	for _, k := range []Key{ContentRTCPMux, ContentRTCPEndpoint, ContentRTCPHeader, ContentRTCPSSRC} {
-		if us := bad[k]; us != nil {
-			j.Result = Fail
-			j.Reasons = append(j.Reasons, k.Reason(fmt.Sprintf("%d datagrams, first %v to %v at %s",
-				len(us), us[0].Src, us[0].Dst, us[0].At.Format("15:04:05.000"))))
+		us := bad[k]
+		if us == nil {
+			continue
+		}
+		j.Result = Fail
+		j.Reasons = append(j.Reasons, k.Reason(fmt.Sprintf("%d datagrams, first %v to %v at %s",
+			len(us), us[0].Src, us[0].Dst, us[0].At.Format("15:04:05.000"))))
+		if j.EvidenceFrom.IsZero() || us[0].At.Before(j.EvidenceFrom) {
+			j.EvidenceFrom = us[0].At
+		}
+		if last := us[len(us)-1].At; last.After(j.EvidenceTo) {
+			j.EvidenceTo = last
 		}
 	}
 	return j

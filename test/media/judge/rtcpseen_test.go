@@ -135,6 +135,20 @@ func TestRTCPSeenSeveral(t *testing.T) {
 	}
 }
 
+// TestRTCPSeenEvidenceSpan gives a failure the span of the datagrams
+// that broke a rule, which run.json needs for a failure.
+func TestRTCPSeenEvidenceSpan(t *testing.T) {
+	j := seen([]capture.UDP{
+		datagram(1250, "10.77.10.21:4001", "10.77.10.11:20145", senderReport(7, false)),
+		datagram(2000, "10.77.10.21:4000", "10.77.10.11:20144", senderReport(7, false)),
+		datagram(3500, "10.77.10.21:4009", "10.77.10.11:20145", senderReport(7, false)),
+		datagram(5000, "10.77.10.21:4001", "10.77.10.11:20145", senderReport(7, false)),
+	}, callerRTP)
+	if j.Result != judge.Fail || !j.EvidenceFrom.Equal(msAt(2000)) || !j.EvidenceTo.Equal(msAt(3500)) {
+		t.Errorf("%s from %v to %v, want fail from %v to %v", j.Result, j.EvidenceFrom, j.EvidenceTo, msAt(2000), msAt(3500))
+	}
+}
+
 // TestRTCPSSRCPerPoint compares an SSRC with the RTP at the same capture
 // point only: ua-a's RTP has SSRC 7 at the bridge and 8 at vm-ua-a.
 func TestRTCPSSRCPerPoint(t *testing.T) {
